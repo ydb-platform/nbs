@@ -246,6 +246,7 @@ void TBootstrapBase::SetBootstrapConfig(TBootstrapConfig config)
 
 void TBootstrapBase::Init()
 {
+    InitProcessCriticalEventsReporting();
     BootstrapLogging = CreateLoggingService("console", TLogSettings{});
     Log = BootstrapLogging->CreateLog("BLOCKSTORE_SERVER");
     SetCriticalEventsLog(Log);
@@ -387,14 +388,6 @@ void TBootstrapBase::Init()
             BootstrapConfig->ServerConfig->GetRootCertsFile(),
             std::move(certPathList));
     }
-
-    for (auto& event: PostponedCriticalEvents) {
-        ReportCriticalEvent(
-            event,
-            "",     // message
-            false); // verifyDebug
-    }
-    PostponedCriticalEvents.clear();
 
     RequestStats = CreateServerRequestStats(
         serverGroup,
