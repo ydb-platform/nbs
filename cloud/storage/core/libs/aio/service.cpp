@@ -2,6 +2,7 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/file_io_service.h>
+#include <cloud/storage/core/libs/common/file_io_stats.h>
 #include <cloud/storage/core/libs/common/thread.h>
 #include <cloud/storage/core/libs/common/write_sync_flags.h>
 
@@ -24,6 +25,7 @@ namespace {
 
 constexpr ui32 MAX_EVENTS_BATCH = 32;
 constexpr timespec WAIT_TIMEOUT = {1, 0}; // 1 sec
+constexpr TStringBuf BackendName = "aio";
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -42,6 +44,114 @@ auto MakeIOError(i64 ret)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+EFileIORequest GetRequestType(const iocb& io)
+{
+    const auto op = io.aio_lio_opcode;
+
+    if (op == IO_CMD_PREAD || op == IO_CMD_PREADV) {
+        return EFileIORequest::Read;
+    }
+
+    Y_DEBUG_ABORT_UNLESS(op == IO_CMD_PWRITE || op == IO_CMD_PWRITEV);
+    return EFileIORequest::Write;
+}
+
+// An iocb prepared by io_prep_* and accounted as a started request.
+// The iovec arrays must stay alive until the request is submitted.
+class TPreparedRequest
+{
+private:
+    std::unique_ptr<iocb> Request = std::make_unique<iocb>();
+
+    // Private: only the factories create requests, calling Start
+    // *after* io_prep_*, which zeroes the iocb
+    TPreparedRequest() = default;
+
+    void Start(TFileIOStats& stats, TFileIOCompletion* completion)
+    {
+        Request->data = completion;
+        completion->StartCycles =
+            stats.RequestStarted(GetRequestType(*Request));
+    }
+
+public:
+    static TPreparedRequest Read(
+        TFileIOStats& stats,
+        TFileHandle& file,
+        i64 offset,
+        TArrayRef<char> buffer,
+        TFileIOCompletion* completion)
+    {
+        TPreparedRequest req;
+        io_prep_pread(req.Get(), file, buffer.data(), buffer.size(), offset);
+        req.Start(stats, completion);
+        return req;
+    }
+
+    static TPreparedRequest ReadV(
+        TFileIOStats& stats,
+        TFileHandle& file,
+        i64 offset,
+        TArrayRef<iovec> iov,
+        TFileIOCompletion* completion)
+    {
+        TPreparedRequest req;
+        io_prep_preadv(req.Get(), file, iov.data(), iov.size(), offset);
+        req.Start(stats, completion);
+        return req;
+    }
+
+    static TPreparedRequest Write(
+        TFileIOStats& stats,
+        TFileHandle& file,
+        i64 offset,
+        TArrayRef<const char> buffer,
+        TFileIOCompletion* completion,
+        ui32 flags)
+    {
+        TPreparedRequest req;
+        io_prep_pwrite(
+            req.Get(),
+            file,
+            const_cast<char*>(buffer.data()),
+            buffer.size(),
+            offset);
+        req.Get()->aio_rw_flags = GetWriteSyncFlags(flags);
+        req.Start(stats, completion);
+        return req;
+    }
+
+    static TPreparedRequest WriteV(
+        TFileIOStats& stats,
+        TFileHandle& file,
+        i64 offset,
+        TArrayRef<iovec> iov,
+        TFileIOCompletion* completion,
+        ui32 flags)
+    {
+        TPreparedRequest req;
+        io_prep_pwritev2(
+            req.Get(),
+            file,
+            iov.data(),
+            iov.size(),
+            offset,
+            GetWriteSyncFlags(flags));
+        req.Start(stats, completion);
+        return req;
+    }
+
+    iocb* Get() const
+    {
+        return Request.get();
+    }
+
+    iocb* Release()
+    {
+        return Request.release();
+    }
+};
 
 class TAsyncIOContext
 {
@@ -124,14 +234,17 @@ class TAIOService final
     : public IFileIOService
 {
 private:
+    const TFileIOStatsPtr Stats;
+
     TAsyncIOContext IOContext;
 
     TThread PollerThread;
     std::atomic_flag ShouldStop = false;
 
 public:
-    explicit TAIOService(TAioServiceParams params)
-        : IOContext(params.MaxEvents)
+    TAIOService(TAioServiceParams params, TFileIOStatsPtr stats)
+        : Stats(std::move(stats))
+        , IOContext(params.MaxEvents)
         , PollerThread(
               std::bind_front(
                   &TAIOService::Run,
@@ -153,7 +266,7 @@ public:
         }
 
         // unblock the poller thread that may be blocked on io_getevents by
-        // initiating a read operation
+        // initiating a read operation (accounted in the stats)
 
         TFileHandle file {eventfd(1, EFD_NONBLOCK)};
 
@@ -175,18 +288,8 @@ public:
         TArrayRef<char> buffer,
         TFileIOCompletion* completion) override
     {
-        auto req = std::make_unique<iocb>();
-
-        io_prep_pread(
-            req.get(),
-            file,
-            buffer.data(),
-            buffer.size(),
-            offset);
-
-        req->data = completion;
-
-        Submit(std::move(req));
+        Submit(
+            TPreparedRequest::Read(*Stats, file, offset, buffer, completion));
     }
 
     void AsyncReadV(
@@ -195,24 +298,13 @@ public:
         const TVector<TArrayRef<char>>& buffers,
         TFileIOCompletion* completion) override
     {
-        auto req = std::make_unique<iocb>();
-
         TVector<iovec> iov(buffers.size());
         for (ui32 i = 0; i < buffers.size(); ++i) {
             iov[i].iov_base = static_cast<void*>(buffers[i].data());
             iov[i].iov_len = buffers[i].size();
         }
 
-        io_prep_preadv(
-            req.get(),
-            file,
-            iov.data(),
-            iov.size(),
-            offset);
-
-        req->data = completion;
-
-        Submit(std::move(req));
+        Submit(TPreparedRequest::ReadV(*Stats, file, offset, iov, completion));
     }
 
     void AsyncWrite(
@@ -222,22 +314,13 @@ public:
         TFileIOCompletion* completion,
         ui32 flags) override
     {
-        auto req = std::make_unique<iocb>();
-        const ui32 syncFlags = GetWriteSyncFlags(flags);
-        iovec iov;
-        iov.iov_base = const_cast<char*>(buffer.data());
-        iov.iov_len = buffer.size();
-        io_prep_pwritev2(
-            req.get(),
+        Submit(TPreparedRequest::Write(
+            *Stats,
             file,
-            &iov,
-            1,
             offset,
-            syncFlags);
-
-        req->data = completion;
-
-        Submit(std::move(req));
+            buffer,
+            completion,
+            flags));
     }
 
     void AsyncWriteV(
@@ -247,39 +330,50 @@ public:
         TFileIOCompletion* completion,
         ui32 flags) override
     {
-        auto req = std::make_unique<iocb>();
-        const ui32 syncFlags = GetWriteSyncFlags(flags);
-
         TVector<iovec> iov(buffers.size());
         for (ui32 i = 0; i < buffers.size(); ++i) {
             iov[i].iov_base = const_cast<char*>(buffers[i].data());
             iov[i].iov_len = buffers[i].size();
         }
-        io_prep_pwritev2(
-            req.get(),
+
+        Submit(TPreparedRequest::WriteV(
+            *Stats,
             file,
-            iov.data(),
-            iov.size(),
             offset,
-            syncFlags);
-
-        req->data = completion;
-
-        Submit(std::move(req));
+            iov,
+            completion,
+            flags));
     }
 
 private:
-    void Complete(
-        TFileIOCompletion* completion,
-        const NProto::TError& error,
-        ui32 bytes)
+    void Complete(const iocb& req, i64 ret)
     {
-        std::invoke(completion->Func, completion, error, bytes);
+        auto* completion = static_cast<TFileIOCompletion*>(req.data);
+
+        // the callback may destroy the completion
+        Stats->RequestCompleted(
+            GetRequestType(req),
+            completion->StartCycles,
+            ret < 0 ? 0 : ret,
+            ret < 0);
+
+        std::invoke(
+            completion->Func,
+            completion,
+            MakeIOError(ret),
+            static_cast<ui32>(ret));
     }
 
-    void Submit(std::unique_ptr<iocb> request)
+    void Reject(const iocb& req, const NProto::TError& error)
     {
-        iocb* ptr = request.get();
+        auto* completion = static_cast<TFileIOCompletion*>(req.data);
+        Stats->RequestRejected(GetRequestType(req));
+        std::invoke(completion->Func, completion, error, 0);
+    }
+
+    void Submit(TPreparedRequest request)
+    {
+        iocb* ptr = request.Get();
 
 #if defined(_tsan_enabled_)
         // tsan is not aware of barrier between io_submit/io_getevents
@@ -288,9 +382,9 @@ private:
         auto error = IOContext.Submit(ptr);
 
         if (HasError(error)) {
-            Complete(static_cast<TFileIOCompletion*>(ptr->data), error, 0);
+            Reject(*ptr, error);
         } else {
-            Y_UNUSED(request.release());  // ownership transferred
+            Y_UNUSED(request.Release());  // ownership transferred
         }
     }
 
@@ -313,10 +407,7 @@ private:
 #endif
                 const i64 ret = static_cast<i64>(ev.res); // it is really signed
 
-                Complete(
-                    static_cast<TFileIOCompletion*>(ev.data),
-                    MakeIOError(ret),
-                    ev.res);
+                Complete(*ptr, ret);
             }
         }
     }
@@ -329,11 +420,15 @@ class TAIOServiceFactory final
 {
 private:
     const TAioServiceParams Params;
+    const TFileIOStatsRegistryPtr StatsRegistry;
     ui32 Index = 0;
 
 public:
-    explicit TAIOServiceFactory(TAioServiceParams params)
+    explicit TAIOServiceFactory(
+            TAioServiceParams params,
+            TFileIOStatsRegistryPtr statsRegistry = nullptr)
         : Params(std::move(params))
+        , StatsRegistry(std::move(statsRegistry))
     {}
 
     IFileIOServicePtr CreateFileIOService() final
@@ -343,7 +438,9 @@ public:
         params.CompletionThreadName = TStringBuilder()
                                       << params.CompletionThreadName << index;
 
-        return std::make_shared<TAIOService>(std::move(params));
+        return std::make_shared<TAIOService>(
+            std::move(params),
+            RegisterFileIOStats(StatsRegistry, TString(BackendName)));
     }
 };
 
@@ -368,9 +465,13 @@ IFileIOServicePtr CreateThreadedAIOService(
     return CreateRoundRobinFileIOService(threadCount, factory);
 }
 
-IFileIOServiceFactoryPtr CreateAIOServiceFactory(TAioServiceParams params)
+IFileIOServiceFactoryPtr CreateAIOServiceFactory(
+    TAioServiceParams params,
+    TFileIOStatsRegistryPtr statsRegistry)
 {
-    return std::make_shared<TAIOServiceFactory>(std::move(params));
+    return std::make_shared<TAIOServiceFactory>(
+        std::move(params),
+        std::move(statsRegistry));
 }
 
 }   // namespace NCloud

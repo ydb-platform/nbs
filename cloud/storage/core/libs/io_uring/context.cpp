@@ -17,6 +17,39 @@ namespace {
 
 const TDuration DefaultTimeout = TDuration::Minutes(1);
 
+// A CQE doesn't carry the opcode, so the request type is kept in the lowest bit
+// of the user data, which is free since completions are 8-byte aligned
+constexpr ui64 WriteRequestTag = 1;
+
+static_assert(alignof(TFileIOCompletion) > WriteRequestTag);
+
+ui64 MakeUserData(TFileIOCompletion* completion, EFileIORequest request)
+{
+    const auto data = std::bit_cast<ui64>(completion);
+    return request == EFileIORequest::Write ? data | WriteRequestTag : data;
+}
+
+TFileIOCompletion* GetCompletion(ui64 userData)
+{
+    return std::bit_cast<TFileIOCompletion*>(userData & ~WriteRequestTag);
+}
+
+EFileIORequest GetRequestTypeFromUserData(ui64 userData)
+{
+    return userData & WriteRequestTag ? EFileIORequest::Write
+                                      : EFileIORequest::Read;
+}
+
+EFileIORequest GetRequestTypeFromOpcode(int op)
+{
+    if (op == IORING_OP_READ || op == IORING_OP_READV) {
+        return EFileIORequest::Read;
+    }
+
+    Y_DEBUG_ABORT_UNLESS(op == IORING_OP_WRITE || op == IORING_OP_WRITEV);
+    return EFileIORequest::Write;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 NProto::TError MakeSystemError(int code, TStringBuf message)
@@ -143,7 +176,10 @@ NProto::TError InitRing(io_uring* ring, ui32 entries, io_uring* wqOwner, ui32 fl
 ////////////////////////////////////////////////////////////////////////////////
 
 TContext::TContext(TParams params)
-    : SubmissionThread(CreateThreadPool(params.SubmissionThreadName, 1))
+    : Stats(
+          params.Stats ? std::move(params.Stats)
+                       : std::make_shared<TFileIOStats>())
+    , SubmissionThread(CreateThreadPool(params.SubmissionThreadName, 1))
     , CompletionThread(
           std::bind_front(
               &TContext::CompletionThreadProc,
@@ -242,32 +278,52 @@ void TContext::AsyncIO(
         { SubmitIO(op, fd, addr, len, offset, completion, sqeFlags, rwFlags); });
 }
 
-void TContext::AsyncNOP(TFileIOCompletion* completion, ui32 flags)
+TFileIOCompletion* TContext::StartRequest(
+    EFileIORequest request,
+    TFileIOCompletion* completion)
 {
-    SubmissionThread->ExecuteSimple([=, this] { SubmitNOP(completion, flags); });
+    completion->StartCycles = Stats->RequestStarted(request);
+    return completion;
 }
 
-void TContext::PostCompletion(TFileIOCompletion* completion, int res)
+void TContext::Reject(EFileIORequest request, TFileIOCompletion* completion)
 {
-    SubmissionThread->ExecuteSimple([=, this] { SubmitMsg(completion, res); });
+    Stats->RequestRejected(request);
+    completion->Func(completion, MakeError(E_REJECTED, "Overloaded"), 0);
 }
 
-void TContext::SubmitMsg(TFileIOCompletion* completion, int res)
+void TContext::PostCompletion(
+    EFileIORequest request,
+    TFileIOCompletion* completion,
+    int res)
+{
+    StartRequest(request, completion);
+
+    SubmissionThread->ExecuteSimple(
+        [=, this] { SubmitMsg(request, completion, res); });
+}
+
+void TContext::SubmitMsg(
+    EFileIORequest request,
+    TFileIOCompletion* completion,
+    int res)
 {
     io_uring_sqe* sqe = io_uring_get_sqe(&Ring);
     if (!sqe) {
-        completion->Func(completion, MakeError(E_REJECTED, "Overloaded"), 0);
+        Reject(request, completion);
         return;
     }
+
+    const ui64 userData = MakeUserData(completion, request);
 
     io_uring_prep_msg_ring(
         sqe,
         Ring.ring_fd,
         res,
-        std::bit_cast<ui64>(completion),
+        userData,
         0);   // flags
     io_uring_sqe_set_flags(sqe, IOSQE_CQE_SKIP_SUCCESS);
-    io_uring_sqe_set_data(sqe, completion);
+    io_uring_sqe_set_data64(sqe, userData);
 
     NSan::Release(completion);
 
@@ -289,14 +345,16 @@ void TContext::SubmitIO(
     ui32 sqeFlags,
     ui32 rwFlags)
 {
+    const auto request = GetRequestTypeFromOpcode(op);
+
     io_uring_sqe* sqe = io_uring_get_sqe(&Ring);
     if (!sqe) {
-        completion->Func(completion, MakeError(E_REJECTED, "Overloaded"), 0);
+        Reject(request, completion);
         return;
     }
 
     io_uring_prep_rw(op, sqe, fd, addr, len, offset);
-    io_uring_sqe_set_data(sqe, completion);
+    io_uring_sqe_set_data64(sqe, MakeUserData(completion, request));
     io_uring_sqe_set_flags(sqe, sqeFlags);
     sqe->rw_flags = rwFlags;
 
@@ -307,28 +365,6 @@ void TContext::SubmitIO(
     Y_ABORT_IF(
         HasError(error),
         "can't submit IO: %s",
-        FormatError(error).c_str());
-}
-
-void TContext::SubmitNOP(TFileIOCompletion* completion, ui32 flags)
-{
-    io_uring_sqe* sqe = io_uring_get_sqe(&Ring);
-    if (!sqe) {
-        completion->Func(completion, MakeError(E_REJECTED, "Overloaded"), 0);
-        return;
-    }
-
-    io_uring_prep_nop(sqe);
-    io_uring_sqe_set_data(sqe, completion);
-    io_uring_sqe_set_flags(sqe, flags);
-
-    NSan::Release(completion);
-
-    // TODO(sharpeye): more resilent error handling for io_uring_submit
-    const auto error = Submit(&Ring);
-    Y_ABORT_IF(
-        HasError(error),
-        "can't submit NOP: %s",
         FormatError(error).c_str());
 }
 
@@ -355,15 +391,22 @@ void TContext::SubmitStopSignal()
 
 void TContext::ProcessCompletion(io_uring_cqe* cqe)
 {
-    void* data = io_uring_cqe_get_data(cqe);
-    Y_DEBUG_ABORT_UNLESS(data);
+    const ui64 userData = io_uring_cqe_get_data64(cqe);
+    Y_DEBUG_ABORT_UNLESS(userData);
 
-    if (!data) {
+    if (!userData) {
         return;
     }
 
-    auto* completion = static_cast<TFileIOCompletion*>(data);
+    auto* completion = GetCompletion(userData);
     NSan::Acquire(completion);
+
+    // the callback may destroy the completion
+    Stats->RequestCompleted(
+        GetRequestTypeFromUserData(userData),
+        completion->StartCycles,
+        cqe->res < 0 ? 0 : cqe->res,
+        cqe->res < 0);
 
     if (cqe->res < 0) {
         completion->Func(
@@ -416,7 +459,7 @@ void TContext::AsyncWrite(
         buffer.data(),
         buffer.size(),
         offset,
-        completion,
+        StartRequest(EFileIORequest::Write, completion),
         sqeFlags,
         rwFlags);
 }
@@ -434,7 +477,7 @@ void TContext::AsyncRead(
         buffer.data(),
         buffer.size(),
         offset,
-        completion,
+        StartRequest(EFileIORequest::Read, completion),
         flags);
 }
 
@@ -452,7 +495,7 @@ void TContext::AsyncWriteV(
         buffers.data(),
         buffers.size(),
         offset,
-        completion,
+        StartRequest(EFileIORequest::Write, completion),
         sqeFlags,
         rwFlags);
 }
@@ -470,7 +513,7 @@ void TContext::AsyncReadV(
         buffers.data(),
         buffers.size(),
         offset,
-        completion,
+        StartRequest(EFileIORequest::Read, completion),
         flags);
 }
 

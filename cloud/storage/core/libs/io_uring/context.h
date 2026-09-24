@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cloud/storage/core/libs/common/file_io_stats.h>
 #include <cloud/storage/core/libs/common/public.h>
 
 #include <library/cpp/threading/future/future.h>
@@ -17,6 +18,8 @@ class TContext final
 {
 private:
     io_uring Ring = {};
+
+    const TFileIOStatsPtr Stats;
 
     ITaskQueuePtr SubmissionThread;
     TThread CompletionThread;
@@ -41,6 +44,9 @@ public:
 
         bool PropagateAffinityToKernelWorkers = false;
         ui32 Flags = 0;
+
+        // If not set, the statistics are collected but not published
+        TFileIOStatsPtr Stats;
     };
 
     explicit TContext(TParams params);
@@ -86,11 +92,21 @@ public:
         TFileIOCompletion* completion,
         ui32 flags = 0);
 
-    void AsyncNOP(TFileIOCompletion* completion, ui32 flags = 0);
-
-    void PostCompletion(TFileIOCompletion* completion, int res);
+    // Completes the operation with `res` through the ring without any I/O
+    void PostCompletion(
+        EFileIORequest request,
+        TFileIOCompletion* completion,
+        int res);
 
 private:
+    // Called before queueing to the submission thread, so that the operation
+    // time includes the queue wait
+    TFileIOCompletion* StartRequest(
+        EFileIORequest request,
+        TFileIOCompletion* completion);
+
+    void Reject(EFileIORequest request, TFileIOCompletion* completion);
+
     void SubmitIO(
         int op,
         int fd,
@@ -111,8 +127,10 @@ private:
         ui32 sqeFlags,
         ui32 rwFlags = 0);
 
-    void SubmitNOP(TFileIOCompletion* completion, ui32 flags);
-    void SubmitMsg(TFileIOCompletion* completion, int res);
+    void SubmitMsg(
+        EFileIORequest request,
+        TFileIOCompletion* completion,
+        int res);
     void SubmitStopSignal();
     void ProcessCompletion(io_uring_cqe* cqe);
     void CompletionThreadProc(const TString& threadName);
