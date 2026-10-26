@@ -230,9 +230,13 @@ public:
                 TStringStream counters;
                 TSimpleHttpClient("127.0.0.1", MonitoringPort, timeout, timeout)
                     .DoGet(BootstrapCountersPath, &counters);
+                const auto& body = counters.Str();
                 Y_ENSURE(
-                    counters.Str().Contains("\nStartupInProgress 1\n"),
-                    "Expected StartupInProgress=1 during registration");
+                    body.Contains("\nStartupInProgress 1\n") &&
+                        body.Contains("\nNodeRegistrationFailures 0\n") &&
+                        body.Contains("\nConfigFetchFailures 0\n"),
+                    "Unexpected bootstrap metrics during registration: "
+                        << body);
             } catch (const yexception& e) {
                 return {grpc::StatusCode::FAILED_PRECONDITION, e.what()};
             }

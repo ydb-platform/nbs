@@ -4,6 +4,7 @@
 #include <cloud/storage/core/libs/common/timer_test.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
+#include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/gmock_in_unittest/gmock.h>
 #include <library/cpp/testing/unittest/registar.h>
 
@@ -64,11 +65,13 @@ struct TFixture: public NUnitTest::TBaseFixture
     std::shared_ptr<TTestTimer> Timer;
     TLog Log;
     NKikimrConfig::TAppConfigPtr AppConfig;
+    NMonitoring::TDynamicCountersPtr Counters;
 
     void SetUp(NUnitTest::TTestContext& /*testContext*/) override
     {
         Timer = std::make_shared<TTestTimer>();
         AppConfig = std::make_shared<NKikimrConfig::TAppConfig>();
+        Counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
     }
 };
 
@@ -96,6 +99,7 @@ Y_UNIT_TEST_SUITE(TRegisterDynamicNodeTest)
             AppConfig,
             options,
             std::move(registrant),
+            *Counters,
             Log,
             Timer);
 
@@ -124,6 +128,7 @@ Y_UNIT_TEST_SUITE(TRegisterDynamicNodeTest)
             AppConfig,
             options,
             std::move(registrant),
+            *Counters,
             Log,
             Timer);
 
@@ -153,6 +158,7 @@ Y_UNIT_TEST_SUITE(TRegisterDynamicNodeTest)
                 AppConfig,
                 options,
                 std::move(registrant),
+                *Counters,
                 Log,
                 Timer),
             TServiceError);
@@ -162,6 +168,10 @@ Y_UNIT_TEST_SUITE(TRegisterDynamicNodeTest)
         ASSERT_EQ(2UL, sleepDurations.size());
         EXPECT_EQ(1s, sleepDurations[0]);
         EXPECT_EQ(1s, sleepDurations[1]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            Counters->GetCounter("NodeRegistrationFailures", true)
+                ->GetAtomic());
     }
 
     Y_UNIT_TEST_F(ShouldRetryConfigurationWithExponentialBackoff, TFixture)
@@ -182,6 +192,7 @@ Y_UNIT_TEST_SUITE(TRegisterDynamicNodeTest)
                 AppConfig,
                 options,
                 std::move(registrant),
+                *Counters,
                 Log,
                 Timer),
             TServiceError);
@@ -193,6 +204,8 @@ Y_UNIT_TEST_SUITE(TRegisterDynamicNodeTest)
         EXPECT_EQ(2s, sleepDurations[1]);
         EXPECT_EQ(4s, sleepDurations[2]);
         EXPECT_EQ(8s, sleepDurations[3]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            5, Counters->GetCounter("ConfigFetchFailures", true)->GetAtomic());
     }
 }
 

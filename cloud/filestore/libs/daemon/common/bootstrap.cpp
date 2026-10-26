@@ -410,6 +410,7 @@ void TBootstrapCommon::InitActorSystem()
         Configs->KikimrConfig,
         registerOpts,
         std::move(registrant),
+        *StartupMonitoring->GetBootstrapCounters(),
         Log);
 
     if (cmsConfig) {
