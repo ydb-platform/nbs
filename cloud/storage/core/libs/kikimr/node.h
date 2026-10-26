@@ -7,7 +7,7 @@
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/timer.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
-
+#include <cloud/storage/core/libs/diagnostics/public.h>
 #include <cloud/storage/core/protos/config_dispatcher_settings.pb.h>
 
 #include <contrib/ydb/core/config/init/init.h>
@@ -89,6 +89,9 @@ struct TRegisterDynamicNodeOptions
     // Parser for PrivateDatabaseConfigItem; empty disables its parsing.
     // Called only for a present section in the selected YAML configuration.
     NKikimr::NConfig::TOpaqueConfigParser PrivateDatabaseConfigParser;
+
+    // The service's counters=<service>/component=bootstrap subgroup.
+    NMonitoring::TDynamicCountersPtr InitializationCounters;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

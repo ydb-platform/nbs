@@ -478,6 +478,7 @@ bool TBootstrap::InitKikimrService()
         }
     }
 
+    registerOpts.InitializationCounters = MakeIntrusive<TDynamicCounters>();
     auto registrant =
         CreateNodeRegistrant(Configs->KikimrConfig, registerOpts, Log);
 
@@ -575,6 +576,12 @@ bool TBootstrap::InitKikimrService()
     args.LocalNVMeService = LocalNVMeService;
 
     ActorSystem = NStorage::CreateDiskAgentActorSystem(args);
+    ActorSystem->GetCounters()
+        ->GetSubgroup("counters", "blockstore")
+        ->RegisterSubgroup(
+            "component",
+            "bootstrap",
+            registerOpts.InitializationCounters);
 
     STORAGE_INFO("ActorSystem initialized");
 
