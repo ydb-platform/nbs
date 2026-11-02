@@ -738,3 +738,24 @@ func (s *StorageMock) UnlockDisk(
 
 	return s.Called(ctx, tx, diskID, taskID).Error(0)
 }
+
+func (s *StorageMock) FinishDiskTransfer(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	diskID string,
+	sourceCellID string,
+	targetCellID string,
+	createTaskID string,
+	transferTaskID string,
+) error {
+
+	return s.Called(
+		ctx,
+		tx,
+		diskID,
+		sourceCellID,
+		targetCellID,
+		createTaskID,
+		transferTaskID,
+	).Error(0)
+}

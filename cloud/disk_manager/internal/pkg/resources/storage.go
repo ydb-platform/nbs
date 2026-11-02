@@ -532,4 +532,14 @@ type Storage interface {
 		diskID string,
 		taskID string,
 	) error
+
+	FinishDiskTransfer(
+		ctx context.Context,
+		tx *persistence.Transaction,
+		diskID string,
+		sourceCellID string,
+		targetCellID string,
+		createTaskID string,
+		transferTaskID string,
+	) error
 }
