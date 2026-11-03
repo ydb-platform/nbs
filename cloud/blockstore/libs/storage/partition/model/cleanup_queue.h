@@ -3,13 +3,14 @@
 #include "public.h"
 
 #include <cloud/blockstore/libs/storage/partition_common/model/barrier.h>
-
 #include <cloud/blockstore/libs/storage/protos/part.pb.h>
 
 #include <cloud/storage/core/libs/tablet/model/commit.h>
 #include <cloud/storage/core/libs/tablet/model/partial_blob_id.h>
 
 #include <util/generic/vector.h>
+
+#include <optional>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
@@ -20,6 +21,8 @@ struct TCleanupQueueItem
     TPartialBlobId BlobId;
     ui64 CommitId = 0;
     NProto::TBlobMeta BlobMeta;
+    // Absent for legacy entries without blob metadata.
+    std::optional<ui32> LogicalBlocksCount;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -77,6 +80,7 @@ public:
         size_t limit) const;
 
     ui64 GetQueueBytes() const;
+    // Sum of logical data blocks, independent of blob compression.
     ui64 GetQueueBlocks() const;
     // Both bytes and blocks are classified by channel data kind.
     ui64 GetQueueMixedBytes() const;

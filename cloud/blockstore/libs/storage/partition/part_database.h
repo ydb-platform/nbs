@@ -242,7 +242,10 @@ public:
     // CleanupQueue
     //
 
-    void WriteCleanupQueue(const TPartialBlobId& blobId, ui64 commitId);
+    void WriteCleanupQueue(
+        const TPartialBlobId& blobId,
+        ui64 commitId,
+        ui32 logicalBlocksCount);
     void DeleteCleanupQueue(const TPartialBlobId& blobId, ui64 commitId);
 
     bool ReadCleanupQueue(TVector<TCleanupQueueItem>& items);

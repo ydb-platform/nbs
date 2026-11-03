@@ -566,7 +566,7 @@ Y_UNIT_TEST_SUITE(TRangeCompactionLogicTest)
                     TNotCompressedBlobMarker{});
             });
 
-        state.GetCleanupQueue().Add({blobId, executor.CommitId(), {}});
+        state.GetCleanupQueue().Add({blobId, executor.CommitId(), {}, 4});
 
         TTxPartition::TRangeCompaction args(
             0,

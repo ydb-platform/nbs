@@ -169,6 +169,14 @@ message TCompactionMapAdditionalData
 
 ////////////////////////////////////////////////////////////////////////////////
 
+message TCleanupQueueAdditionalData
+{
+    // Absent in legacy entries; zero for deletion markers.
+    optional uint32 LogicalBlocksCount = 1;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 // Progress marker for checkpoint-aware cleanup.
 message TCleanupMilestone
 {

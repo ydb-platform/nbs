@@ -1446,13 +1446,16 @@ bool TPartitionDatabaseImpl<TCounters>::ReadCheckpoints(
 template <typename TCounters>
 void TPartitionDatabaseImpl<TCounters>::WriteCleanupQueue(
     const TPartialBlobId& blobId,
-    ui64 commitId)
+    ui64 commitId,
+    ui32 logicalBlocksCount)
 {
     using TTable = TPartitionSchema::CleanupQueue;
 
+    NProto::TCleanupQueueAdditionalData additionalData;
+    additionalData.SetLogicalBlocksCount(logicalBlocksCount);
     Table<TTable>()
         .Key(commitId, blobId.CommitId(), blobId.UniqueId())
-        .Update();
+        .template Update<TTable::AdditionalData>(additionalData);
 }
 
 template <typename TCounters>
@@ -1486,7 +1489,30 @@ bool TPartitionDatabaseImpl<TCounters>::ReadCleanupQueue(
             it.template GetValue<TTable::CommitId>(),
             it.template GetValue<TTable::BlobId>());
 
-        items.emplace_back(blobId, commitId);
+        std::optional<ui32> logicalBlocksCount;
+        const auto additionalData =
+            it.template GetValueOrDefault<TTable::AdditionalData>();
+        if (additionalData.HasLogicalBlocksCount()) {
+            logicalBlocksCount = additionalData.GetLogicalBlocksCount();
+        } else if (IsDeletionMarker(blobId)) {
+            logicalBlocksCount = 0;
+        } else {
+            // Entries written before logical counts were persisted may already
+            // contain compressed blobs, so recover their counts from metadata.
+            TMaybe<NProto::TBlobMeta> blobMeta;
+            if (!ReadBlobMeta(blobId, blobMeta)) {
+                return false;
+            }
+            if (blobMeta && blobMeta->HasMixedBlocks()) {
+                logicalBlocksCount = blobMeta->GetMixedBlocks().BlocksSize();
+            } else if (blobMeta && blobMeta->HasMergedBlocks()) {
+                const auto& blocks = blobMeta->GetMergedBlocks();
+                logicalBlocksCount = blocks.GetEnd() - blocks.GetStart() + 1 -
+                                     blocks.GetSkipped();
+            }
+        }
+
+        items.push_back({blobId, commitId, {}, logicalBlocksCount});
 
         if (!it.Next()) {
             return false;   // not ready

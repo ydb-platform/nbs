@@ -152,7 +152,7 @@ TMixedAndMergedBlobsSetup SetupMixedAndMergedBlobs(
             setup.MixedBlobId = MoveToDataChannel(executor.MakeBlobId(3));
             state.WriteMixedBlocks(db, setup.MixedBlobId, {0, 1, 2}, 1);
             db.WriteBlobMeta(setup.MixedBlobId, setup.MixedBlobMeta);
-            db.WriteCleanupQueue(setup.MixedBlobId, deletionCommitId);
+            db.WriteCleanupQueue(setup.MixedBlobId, deletionCommitId, 3);
 
             setup.MergedBlobId = MoveToDataChannel(executor.MakeBlobId(4));
             db.WriteMergedBlocks(
@@ -161,11 +161,11 @@ TMixedAndMergedBlobsSetup SetupMixedAndMergedBlobs(
                 TBlockMask{},
                 TNotCompressedBlobMarker{});
             db.WriteBlobMeta(setup.MergedBlobId, setup.MergedBlobMeta);
-            db.WriteCleanupQueue(setup.MergedBlobId, deletionCommitId);
+            db.WriteCleanupQueue(setup.MergedBlobId, deletionCommitId, 4);
         });
 
-    state.GetCleanupQueue().Add({setup.MixedBlobId, deletionCommitId, {}});
-    state.GetCleanupQueue().Add({setup.MergedBlobId, deletionCommitId, {}});
+    state.GetCleanupQueue().Add({setup.MixedBlobId, deletionCommitId, {}, 3});
+    state.GetCleanupQueue().Add({setup.MergedBlobId, deletionCommitId, {}, 4});
 
     state.UpdateBlobCounters(
         setup.MixedBlobId,
@@ -740,11 +740,13 @@ Y_UNIT_TEST_SUITE(TCleanupTransactionTest)
         cleanupQueue.emplace_back(
             setup.MixedBlobId,
             deletionCommitId,
-            setup.MixedBlobMeta);
+            setup.MixedBlobMeta,
+            3);
         cleanupQueue.emplace_back(
             setup.MergedBlobId,
             deletionCommitId,
-            setup.MergedBlobMeta);
+            setup.MergedBlobMeta,
+            4);
 
         auto args = MakeCleanupArgs(
             cleanupQueue,
@@ -788,11 +790,13 @@ Y_UNIT_TEST_SUITE(TCleanupTransactionTest)
         cleanupQueue.emplace_back(
             setup.MixedBlobId,
             deletionCommitId,
-            setup.MixedBlobMeta);
+            setup.MixedBlobMeta,
+            3);
         cleanupQueue.emplace_back(
             setup.MergedBlobId,
             deletionCommitId,
-            setup.MergedBlobMeta);
+            setup.MergedBlobMeta,
+            4);
 
         auto args = MakeCleanupArgs(
             cleanupQueue,
@@ -843,11 +847,13 @@ Y_UNIT_TEST_SUITE(TCleanupTransactionTest)
         cleanupQueue.emplace_back(
             setup.MixedBlobId,
             deletionCommitId,
-            MakeMixedBlobMeta({0, 1}));
+            MakeMixedBlobMeta({0, 1}),
+            3);
         cleanupQueue.emplace_back(
             setup.MergedBlobId,
             deletionCommitId,
-            setup.MergedBlobMeta);
+            setup.MergedBlobMeta,
+            4);
 
         auto args = MakeCleanupArgs(
             cleanupQueue,
@@ -1029,7 +1035,10 @@ Y_UNIT_TEST_SUITE(TCleanupTransactionTest)
                     db.WriteBlobMeta(
                         blobId,
                         MakeMergedBlobMeta(tc.StartIndex, tc.EndIndex));
-                    db.WriteCleanupQueue(blobId, tc.DeletionCommitId);
+                    db.WriteCleanupQueue(
+                        blobId,
+                        tc.DeletionCommitId,
+                        tc.EndIndex - tc.StartIndex + 1);
                 }
 
                 for (size_t i = 0; i < mixedTestCases.size(); ++i) {
@@ -1052,7 +1061,10 @@ Y_UNIT_TEST_SUITE(TCleanupTransactionTest)
                     db.WriteBlobMeta(
                         blobId,
                         MakeMixedBlobMeta(tc.BlockIndices, tc.CommitIds));
-                    db.WriteCleanupQueue(blobId, tc.DeletionCommitId);
+                    db.WriteCleanupQueue(
+                        blobId,
+                        tc.DeletionCommitId,
+                        tc.BlockIndices.size());
                 }
             });
 
@@ -1065,7 +1077,10 @@ Y_UNIT_TEST_SUITE(TCleanupTransactionTest)
         for (size_t i = 0; i < mergedTestCases.size(); ++i) {
             const auto& tc = mergedTestCases[i];
             state.GetCleanupQueue().Add(
-                {mergedBlobIds[i], tc.DeletionCommitId, {}});
+                {mergedBlobIds[i],
+                 tc.DeletionCommitId,
+                 {},
+                 tc.EndIndex - tc.StartIndex + 1});
             mergedBlocksCount += tc.EndIndex - tc.StartIndex + 1;
             if (tc.ShouldBeCleanedUp) {
                 ++cleanedUpCount;
@@ -1076,7 +1091,10 @@ Y_UNIT_TEST_SUITE(TCleanupTransactionTest)
         for (size_t i = 0; i < mixedTestCases.size(); ++i) {
             const auto& tc = mixedTestCases[i];
             state.GetCleanupQueue().Add(
-                {mixedBlobIds[i], tc.DeletionCommitId, {}});
+                {mixedBlobIds[i],
+                 tc.DeletionCommitId,
+                 {},
+                 tc.BlockIndices.size()});
             mixedBlocksCount += tc.BlockIndices.size();
             if (tc.ShouldBeCleanedUp) {
                 ++cleanedUpCount;
