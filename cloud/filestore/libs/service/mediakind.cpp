@@ -29,8 +29,8 @@ TResultOrError<NCloud::NProto::EStorageMediaKind> ParseFileStoreMediaKind(
 TString FastShardStorageKindToString(NProto::EFastShardStorageKind kind)
 {
     switch (kind) {
-        case NProto::FAST_SHARD_STORAGE_MIRROR:
-            return "mirror";
+        case NProto::FAST_SHARD_STORAGE_NONREPL:
+            return "nonrepl";
         case NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR:
             return "quorum_mirror";
         default:
@@ -41,8 +41,8 @@ TString FastShardStorageKindToString(NProto::EFastShardStorageKind kind)
 TResultOrError<NProto::EFastShardStorageKind> ParseFastShardStorageKind(
     TStringBuf s)
 {
-    if (s == "mirror") {
-        return NProto::FAST_SHARD_STORAGE_MIRROR;
+    if (s == "nonrepl") {
+        return NProto::FAST_SHARD_STORAGE_NONREPL;
     }
 
     if (s == "quorum_mirror") {
@@ -53,7 +53,7 @@ TResultOrError<NProto::EFastShardStorageKind> ParseFastShardStorageKind(
         E_ARGUMENT,
         TStringBuilder()
             << "invalid fast shard storage kind: " << s
-            << ", should be one of 'mirror', 'quorum_mirror'");
+            << ", should be one of 'nonrepl', 'quorum_mirror'");
 }
 
 }   // namespace NCloud::NFileStore

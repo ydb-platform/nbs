@@ -486,11 +486,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
         // The replica count leaves out the main copy.
         const TCase cases[] = {
             {
-                "mirror",
+                "nonrepl",
                 512_MB,
-                NProto::FAST_SHARD_STORAGE_MIRROR,
-                NProto::STORAGE_MEDIA_SSD_MIRROR2,
-                1,
+                NProto::FAST_SHARD_STORAGE_NONREPL,
+                NProto::STORAGE_MEDIA_SSD_NONREPLICATED,
+                0,
             },
             {
                 "quorum",
@@ -559,7 +559,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
         }
 
         UNIT_ASSERT_VALUES_EQUAL(
-            "mirror_s2,mirror_s3,quorum_s2,quorum_s3",
+            "nonrepl_s2,nonrepl_s3,quorum_s2,quorum_s3",
             GetDiskIds(env));
 
         // A fast shard cannot use a device without a host.
@@ -572,7 +572,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 1,
                 2,
-                NProto::FAST_SHARD_STORAGE_MIRROR));
+                NProto::FAST_SHARD_STORAGE_NONREPL));
     }
 
     Y_UNIT_TEST(ShouldAddFastShardsForFileStoreSize)
@@ -588,7 +588,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 3 * BlocksCount,
                 1,
                 2,
-                NProto::FAST_SHARD_STORAGE_MIRROR));
+                NProto::FAST_SHARD_STORAGE_NONREPL));
         // Without a fast shard count it gets them.
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
@@ -598,7 +598,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 3 * BlocksCount,
                 1,
                 0,
-                NProto::FAST_SHARD_STORAGE_MIRROR));
+                NProto::FAST_SHARD_STORAGE_NONREPL));
         UNIT_ASSERT_VALUES_EQUAL(
             "test,test_s1,test_s2,test_s3,test_s4",
             GetFileStoreIds(env));
@@ -761,7 +761,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                     BlocksCount,
                     1,
                     2,
-                    NProto::FAST_SHARD_STORAGE_MIRROR));
+                    NProto::FAST_SHARD_STORAGE_NONREPL));
         }
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
@@ -771,7 +771,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 1,
                 2,
-                NProto::FAST_SHARD_STORAGE_MIRROR));
+                NProto::FAST_SHARD_STORAGE_NONREPL));
         UNIT_ASSERT_VALUES_EQUAL(
             "test_s2,test_s3",
             GetFastShardIds(env, "test"));
@@ -790,7 +790,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 1,
                 2,
-                NProto::FAST_SHARD_STORAGE_MIRROR));
+                NProto::FAST_SHARD_STORAGE_NONREPL));
 
         // The filesystem does not use the new shards until the retry.
         {
@@ -828,7 +828,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 1,
                 2,
-                NProto::FAST_SHARD_STORAGE_MIRROR));
+                NProto::FAST_SHARD_STORAGE_NONREPL));
 
         // A fast shard that is destroyed by its own id takes only its devices.
         // It is gone before its own destroy, which finds no shard.
@@ -851,7 +851,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 1,
                 2,
-                NProto::FAST_SHARD_STORAGE_MIRROR));
+                NProto::FAST_SHARD_STORAGE_NONREPL));
 
         // The devices are deallocated only after their shard is destroyed.
         {

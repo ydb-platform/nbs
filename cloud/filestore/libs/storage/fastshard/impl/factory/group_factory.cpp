@@ -1,12 +1,15 @@
 #include "group_factory.h"
 
 #include <cloud/fastshard/libs/sn/client/client.h>
+#include <cloud/fastshard/libs/storage_group/storage_group_nonrepl.h>
 #include <cloud/fastshard/libs/storage_group/storage_group_quorum.h>
+
+#include <util/string/builder.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
 using NCloud::NFastShard::CreateFiberTimer;
-using NCloud::NFastShard::CreateNaiveMirroredStorageGroup;
+using NCloud::NFastShard::CreateNonReplicatedStorageGroup;
 using NCloud::NFastShard::CreateQuorumMirroredStorageGroup;
 using NCloud::NFastShard::CreateStorageNodeClient;
 using NCloud::NFastShard::IStorageGroupPtr;
@@ -59,9 +62,17 @@ TResultOrError<IStorageGroupPtr> CreateStorageGroup(
             CreateFiberTimer());
     }
 
-    return CreateNaiveMirroredStorageGroup(
+    if (sg.DevicesSize() != 1) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "non-replicated storage group takes one device, "
+                << sg.DevicesSize() << " given");
+    }
+
+    return CreateNonReplicatedStorageGroup(
         std::move(groupConfig),
-        std::move(devices),
+        std::move(devices[0]),
         CreateFiberTimer());
 }
 

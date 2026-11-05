@@ -105,25 +105,6 @@ struct TStorageGroupConfig
 };
 
 /**
- * Returns an IStorageGroup which mirrors each write into all storage nodes and
- * reads from one of the nodes selecting it in a round-robin manner. The
- * implementation is naive in the sense that it does no crash recovery and is
- * basically a happy-path implementation intended for tests and prototyping. And
- * there's also no real m/n write / k/n read quorum here - it's just always
- * n/n for writes, 1/n for reads.
- *
- * @param config - See TStorageGroupConfig.
- * @param devices - Storage devices to mirror the data across.
- * @param timer - Time source for the retry deadline checks. Production
- *                callers should pass the timer returned by CreateFiberTimer().
- * @return - The constructed group.
- */
-IStorageGroupPtr CreateNaiveMirroredStorageGroup(
-    TStorageGroupConfig config,
-    TVector<TStorageDevice> devices,
-    ITimerPtr timer);
-
-/**
  * Returns an ITimer which sleeps by suspending the calling silk fiber, so a
  * sleep never blocks a fiber scheduler thread.
  *

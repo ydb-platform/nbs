@@ -95,7 +95,7 @@ struct TStorageNodeFixture
 
 struct TStorageFixture
 {
-    static constexpr ui32 NodeCount = 3;
+    static constexpr ui32 NodeCount = 1;
     TVector<TStorageNodeFixture> Nodes;
     NProtoPrivate::TPersistentFastShardConfig Config;
     IFileSystemShardPtr Shard;

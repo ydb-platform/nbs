@@ -38,11 +38,11 @@ Y_UNIT_TEST_SUITE(TMediaKindTest)
     {
         using namespace NProto;
 
-        auto kind = ParseFastShardStorageKind("mirror");
+        auto kind = ParseFastShardStorageKind("nonrepl");
         UNIT_ASSERT_C(!HasError(kind), FormatError(kind.GetError()));
-        UNIT_ASSERT_EQUAL(FAST_SHARD_STORAGE_MIRROR, kind.GetResult());
+        UNIT_ASSERT_EQUAL(FAST_SHARD_STORAGE_NONREPL, kind.GetResult());
         UNIT_ASSERT_VALUES_EQUAL(
-            "mirror",
+            "nonrepl",
             FastShardStorageKindToString(kind.GetResult()));
 
         kind = ParseFastShardStorageKind("quorum_mirror");
