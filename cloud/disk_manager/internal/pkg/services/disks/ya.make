@@ -11,6 +11,9 @@ SRCS(
     create_empty_disk_task.go
     create_overlay_disk_task.go
     delete_disk_task.go
+    disk_operation_execution_context.go
+    exclusive_disk_access.go
+    exclusive_disk_access_task.go
     migrate_disk_task.go
     resize_disk_task.go
     unassign_disk_task.go
@@ -26,6 +29,7 @@ GO_TEST_SRCS(
     create_overlay_disk_task_test.go
     delete_disk_disabled_zones_test.go
     delete_disk_task_test.go
+    exclusive_disk_access_task_test.go
     migrate_disk_task_test.go
     service_test.go
 )

@@ -125,18 +125,24 @@ func RegisterForExecution(
 	}
 
 	err = taskRegistry.RegisterForExecution("disks.ResizeDisk", func() tasks.Task {
-		return &resizeDiskTask{
-			nbsFactory: nbsFactory,
-		}
+		return newExclusiveDiskAccessTask(
+			&resizeDiskTask{
+				nbsFactory: nbsFactory,
+			},
+			resourceStorage,
+		)
 	})
 	if err != nil {
 		return err
 	}
 
 	err = taskRegistry.RegisterForExecution("disks.AlterDisk", func() tasks.Task {
-		return &alterDiskTask{
-			nbsFactory: nbsFactory,
-		}
+		return newExclusiveDiskAccessTask(
+			&alterDiskTask{
+				nbsFactory: nbsFactory,
+			},
+			resourceStorage,
+		)
 	})
 	if err != nil {
 		return err
@@ -172,14 +178,17 @@ func RegisterForExecution(
 	}
 
 	err = taskRegistry.RegisterForExecution("disks.MigrateDisk", func() tasks.Task {
-		return &migrateDiskTask{
-			disksConfig:     config,
-			scheduler:       taskScheduler,
-			poolService:     poolService,
-			resourceStorage: resourceStorage,
-			poolStorage:     poolStorage,
-			nbsFactory:      nbsFactory,
-		}
+		return newExclusiveDiskAccessTask(
+			&migrateDiskTask{
+				disksConfig:     config,
+				scheduler:       taskScheduler,
+				poolService:     poolService,
+				resourceStorage: resourceStorage,
+				poolStorage:     poolStorage,
+				nbsFactory:      nbsFactory,
+			},
+			resourceStorage,
+		)
 	})
 	if err != nil {
 		return err
