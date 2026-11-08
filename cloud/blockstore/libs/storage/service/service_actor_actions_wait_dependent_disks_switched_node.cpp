@@ -310,13 +310,6 @@ void TWaitDependentDisksToSwitchNodeActor::HandleGetVolumeInfoResponse(
 {
     const auto* msg = ev->Get();
     STORAGE_CHECK_PRECONDITION(DependentDiskStates.contains(ev->Cookie));
-    STORAGE_CHECK_PRECONDITION_C(
-        DependentDiskStates[ev->Cookie].GetDiskId() ==
-            msg->Record.GetVolume().GetDiskId(),
-        TStringBuilder() << "Stored disk id: "
-                         << DependentDiskStates[ev->Cookie].GetDiskId()
-                         << "; incoming disk id: "
-                         << msg->Record.GetVolume().GetDiskId());
 
     if (HasError(msg->GetError())) {
         LOG_WARN(
@@ -336,6 +329,14 @@ void TWaitDependentDisksToSwitchNodeActor::HandleGetVolumeInfoResponse(
         CheckAllVolumesAreSwitched(ctx);
         return;
     }
+
+    STORAGE_CHECK_PRECONDITION_C(
+        DependentDiskStates[ev->Cookie].GetDiskId() ==
+            msg->Record.GetVolume().GetDiskId(),
+        TStringBuilder() << "Stored disk id: "
+                         << DependentDiskStates[ev->Cookie].GetDiskId()
+                         << "; incoming disk id: "
+                         << msg->Record.GetVolume().GetDiskId());
 
     const bool oldNodeIdPresent =
         VolumeUsesNode(msg->Record.GetVolume(), Request.GetOldNodeId());
@@ -361,13 +362,6 @@ void TWaitDependentDisksToSwitchNodeActor::HandleWaitReadyResponse(
 {
     const auto* msg = ev->Get();
     STORAGE_CHECK_PRECONDITION(DependentDiskStates.contains(ev->Cookie));
-    STORAGE_CHECK_PRECONDITION_C(
-        DependentDiskStates[ev->Cookie].GetDiskId() ==
-            msg->Record.GetVolume().GetDiskId(),
-        TStringBuilder() << "Stored disk id: "
-                         << DependentDiskStates[ev->Cookie].GetDiskId()
-                         << "; incoming disk id: "
-                         << msg->Record.GetVolume().GetDiskId());
 
     if (HasError(msg->GetError())) {
         LOG_WARN(
@@ -380,6 +374,14 @@ void TWaitDependentDisksToSwitchNodeActor::HandleWaitReadyResponse(
         DependentDiskStates[ev->Cookie].SetDiskState(
             TWaitDependentDisksToSwitchNodeResponse::DISK_STATE_ERROR);
     } else {
+        STORAGE_CHECK_PRECONDITION_C(
+            DependentDiskStates[ev->Cookie].GetDiskId() ==
+                msg->Record.GetVolume().GetDiskId(),
+            TStringBuilder() << "Stored disk id: "
+                             << DependentDiskStates[ev->Cookie].GetDiskId()
+                             << "; incoming disk id: "
+                             << msg->Record.GetVolume().GetDiskId());
+
         LOG_DEBUG(
             ctx,
             TBlockStoreComponents::SERVICE,

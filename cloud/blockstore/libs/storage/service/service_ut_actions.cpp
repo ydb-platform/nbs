@@ -1,5 +1,6 @@
 #include "service_ut.h"
 
+#include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
 #include <cloud/blockstore/libs/storage/api/disk_registry.h>
 #include <cloud/blockstore/libs/storage/api/disk_registry_proxy.h>
 #include <cloud/blockstore/libs/storage/api/ss_proxy.h>
@@ -2106,6 +2107,75 @@ Y_UNIT_TEST_SUITE(TServiceActionsTest)
                         &output)
                         .ok());
         UNIT_ASSERT_VALUES_EQUAL(0, output.GetDependentDiskStates().size());
+    }
+
+    Y_UNIT_TEST(ShouldWaitDependentDisksToSwitchNodeVolumeErrorTest)
+    {
+        TTestEnv env(1, 1, 4, 1, MakeIntrusive<TDiskRegistryState>());
+
+        NMonitoring::TDynamicCountersPtr counters =
+            new NMonitoring::TDynamicCounters();
+        InitCriticalEventsCounter(counters);
+
+        NProto::TStorageServiceConfig config;
+        ui32 nodeIdx = SetupTestEnv(env, config);
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+
+        auto evFilter =
+            [&](TTestActorRuntimeBase& runtime, TAutoPtr<IEventHandle>& event)
+        {
+            IEventBase* response = nullptr;
+            switch (event->GetTypeRewrite()) {
+                case TEvDiskRegistry::EvGetDependentDisksResponse: {
+                    auto* msg = event->Get<
+                        TEvDiskRegistry::TEvGetDependentDisksResponse>();
+                    msg->Record.Clear();
+                    msg->Record.AddDependentDiskIds("nrd1");
+                    return false;
+                }
+                case TEvVolume::EvGetVolumeInfoRequest:
+                    response = new TEvVolume::TEvGetVolumeInfoResponse(
+                        MakeError(E_FAIL, "test error"));
+                    break;
+                case TEvVolume::EvWaitReadyRequest:
+                    response = new TEvVolume::TEvWaitReadyResponse(
+                        MakeError(E_FAIL, "test error"));
+                    break;
+                default:
+                    return false;
+            }
+            runtime.Send(new IEventHandle(
+                event->Sender,
+                event->Recipient,
+                response,
+                0,   // flags
+                event->Cookie));
+            return true;
+        };
+        env.GetRuntime().SetEventFilter(evFilter);
+
+        NProto::TWaitDependentDisksToSwitchNodeRequest request;
+        request.SetAgentId("localhost");
+        request.SetOldNodeId(50001);
+        TString jsonInput;
+        UNIT_ASSERT(
+            google::protobuf::util::MessageToJsonString(request, &jsonInput)
+                .ok());
+        const auto response =
+            service.ExecuteAction("WaitDependentDisksToSwitchNode", jsonInput);
+
+        NProto::TWaitDependentDisksToSwitchNodeResponse output;
+        UNIT_ASSERT(google::protobuf::util::JsonStringToMessage(
+                        response->Record.GetOutput(),
+                        &output)
+                        .ok());
+        UNIT_ASSERT_VALUES_EQUAL(1, output.GetDependentDiskStates().size());
+        UNIT_ASSERT_EQUAL(
+            NProto::TWaitDependentDisksToSwitchNodeResponse::DISK_STATE_ERROR,
+            output.GetDependentDiskStates(0).GetDiskState());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            counters->GetCounter("PreconditionFailed", true)->Val());
     }
 
     NProto::TStorageServiceConfig ExecuteGetStorageConfig(
