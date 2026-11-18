@@ -4,6 +4,7 @@
 
 #include "downtime_history.h"
 
+#include <cloud/blockstore/libs/common/latency_sli.h>
 #include <cloud/blockstore/libs/common/public.h>
 #include <cloud/blockstore/libs/service/context.h>
 #include <cloud/blockstore/libs/service/request.h>
@@ -36,6 +37,11 @@ enum class EVolumeStatsType
 struct IVolumeInfo
 {
     virtual ~IVolumeInfo() = default;
+
+    virtual TLatencySliCounters* GetLatencySli() const
+    {
+        return nullptr;
+    }
 
     virtual const NProto::TVolume& GetInfo() const = 0;
     virtual TDuration GetPossiblePostponeDuration() const = 0;
@@ -170,7 +176,8 @@ IVolumeStatsPtr CreateVolumeStats(
     TDiagnosticsConfigPtr diagnosticsConfig,
     TDuration inactiveClientsTimeout,
     EVolumeStatsType type,
-    ITimerPtr timer);
+    ITimerPtr timer,
+    TLatencySliConfigPtr latencySliConfig = {});
 
 IVolumeStatsPtr CreateVolumeStats(
     IMonitoringServicePtr monitoring,
