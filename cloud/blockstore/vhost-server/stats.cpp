@@ -6,79 +6,11 @@
 
 #include <util/datetime/cputimer.h>
 #include <util/stream/output.h>
-#include <util/system/event.h>
 
 #include <numeric>
 
 namespace NCloud::NBlockStore::NVHostServer {
 namespace {
-
-////////////////////////////////////////////////////////////////////////////////
-
-class TCompletionStats
-    : public ICompletionStats
-{
-private:
-    TSimpleStats CompletionStats;
-    bool IsCompletionStatsWaitTimeout = false;
-    std::atomic_bool NeedUpdateCompletionStats = false;
-    TAutoEvent CompletionStatsEvent;
-
-public:
-    std::optional<TSimpleStats> Get(TDuration timeout) override
-    {
-        if (!IsCompletionStatsWaitTimeout) {
-            NeedUpdateCompletionStats = true;
-        }
-
-        bool signaled =
-            CompletionStatsEvent.WaitT(timeout);
-        if (!signaled) {
-            IsCompletionStatsWaitTimeout = true;
-            return {};
-        }
-
-        IsCompletionStatsWaitTimeout = false;
-
-        return CompletionStats;
-    }
-
-    void Sync(const TSimpleStats& stats) override
-    {
-        if (!NeedUpdateCompletionStats) {
-            return;
-        }
-
-        CompletionStats.Completed = stats.Completed;
-        CompletionStats.CompFailed = stats.CompFailed;
-        CompletionStats.EncryptorErrors = stats.EncryptorErrors;
-
-        CompletionStats.Requests = stats.Requests;
-        CompletionStats.Times = stats.Times;
-        CompletionStats.Sizes = stats.Sizes;
-
-        NeedUpdateCompletionStats = false;
-        CompletionStatsEvent.Signal();
-    }
-
-    void Sync(const TAtomicStats& stats) override
-    {
-        if (!NeedUpdateCompletionStats) {
-            return;
-        }
-
-        CompletionStats.Completed = stats.Completed;
-        CompletionStats.CompFailed = stats.CompFailed;
-        CompletionStats.EncryptorErrors = stats.EncryptorErrors;
-
-        std::ranges::copy(stats.Requests, CompletionStats.Requests.begin());
-        std::ranges::copy(stats.Times, CompletionStats.Times.begin());
-        std::ranges::copy(stats.Sizes, CompletionStats.Sizes.begin());
-
-        NeedUpdateCompletionStats = false;
-        CompletionStatsEvent.Signal();
-    }
-};
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -150,7 +82,7 @@ void DumpStats(
     TSimpleStats& old,
     TDuration elapsed,
     IOutputStream& stream,
-    ui64 cyclesPerMs)
+    ui64 cyclesPerMs, const TLatencySliTable* latencySli, bool final)
 {
     const auto & stats = completeStats.SimpleStats;
 
@@ -170,6 +102,15 @@ void DumpStats(
         write("bytes", r.Bytes);
         write("errors", r.Errors);
         write("unaligned", r.Unaligned);
+        write("final_count", r.FinalCount);
+        write("final_errors", r.FinalErrors);
+
+        if (latencySli && latencySli->GetEnabled()) {
+            // Cumulative, disjoint counts: a skipped snapshot loses no data.
+            write("latency_good", stats.Requests[kind].LatencyGood);
+            write("latency_bad", stats.Requests[kind].LatencyBad);
+            write("latency_unknown", stats.Requests[kind].LatencyUnknown);
+        }
 
         WriteTimes(buf, stats.Times[kind], old.Times[kind], cyclesPerMs);
         WriteSizes(buf, stats.Sizes[kind], old.Sizes[kind]);
@@ -178,6 +119,19 @@ void DumpStats(
     };
 
     buf.BeginObject();
+
+    if (final) {
+        write("final", 1);
+    }
+    if (latencySli && latencySli->GetEnabled()) {
+        buf.WriteKey("latency_sli");
+        buf.BeginObject();
+        write("version", 3);
+        write("fresh", completeStats.Fresh);
+        buf.WriteKey("config_id");
+        buf.WriteString(latencySli->GetFingerprint());
+        buf.EndObject();
+    }
 
     write("elapsed_ms", elapsed.MilliSeconds());
     write("dequeued", stats.Dequeued - old.Dequeued);
@@ -208,11 +162,6 @@ void DumpStats(
     stream << Endl;
 
     old = stats;
-}
-
-ICompletionStatsPtr CreateCompletionStats()
-{
-    return std::make_shared<TCompletionStats>();
 }
 
 }   // namespace NCloud::NBlockStore::NVHostServer
