@@ -87,7 +87,7 @@ public:
         return Promise.GetFuture();
     }
 
-    void HandleError(ui32 error, TStringBuf message) final
+    void HandleError(ui32 error, TStringBuf message) override
     {
         SetResponse(TErrorResponse(error, TString(message)));
     }
@@ -163,6 +163,11 @@ public:
         , TraceSerializer(std::move(traceSerializer))
         , IsAlignedDataEnabled(isAlignedDataEnabled)
     {
+        if (CallContext->IsLatencyTimingEnabled() ||
+            Request->GetHeaders().GetInternal().GetReturnVolumeLatencyTiming())
+        {
+            Request->MutableHeaders()->SetLatencyTimingRequested(true);
+        }
         TraceSerializer->BuildTraceRequest(
             *Request->MutableHeaders()->MutableInternal()->MutableTrace(),
             CallContext->LWOrbit);
@@ -200,6 +205,12 @@ public:
     {
         auto resultOrError = Serializer->Parse(buffer);
         if (HasError(resultOrError)) {
+            if (!Request->GetHeaders()
+                     .GetInternal()
+                     .GetReturnVolumeLatencyTiming())
+            {
+                CallContext->MarkLatencyTimingIncomplete();
+            }
             SetResponse(TErrorResponse(resultOrError.GetError()));
             return;
         }
@@ -217,6 +228,12 @@ public:
                 StartTime,
                 GetCycleCount());
             responseMsg.MutableHeaders()->ClearTrace();
+        }
+
+        if (CallContext->IsLatencyTimingEnabled() &&
+            !Request->GetHeaders().GetInternal().GetReturnVolumeLatencyTiming())
+        {
+            CallContext->ConsumeLatencyTiming(*responseMsg.MutableHeaders());
         }
 
         TResponse localResponse;
@@ -237,6 +254,15 @@ public:
             Request->GetHeaders().GetInternal().GetParallelSplitPart());
 
         SetResponse(std::move(localResponse));
+    }
+
+    void HandleError(ui32 error, TStringBuf message) override
+    {
+        if (!Request->GetHeaders().GetInternal().GetReturnVolumeLatencyTiming())
+        {
+            CallContext->MarkLatencyTimingIncomplete();
+        }
+        TRequestHandlerBase::HandleError(error, message);
     }
 
 private:
@@ -315,6 +341,11 @@ public:
         , TraceSerializer(std::move(traceSerializer))
         , IsAlignedDataEnabled(isAlignedDataEnabled)
     {
+        if (CallContext->IsLatencyTimingEnabled() ||
+            Request->GetHeaders().GetInternal().GetReturnVolumeLatencyTiming())
+        {
+            Request->MutableHeaders()->SetLatencyTimingRequested(true);
+        }
         TraceSerializer->BuildTraceRequest(
             *Request->MutableHeaders()->MutableInternal()->MutableTrace(),
             CallContext->LWOrbit);
@@ -379,6 +410,12 @@ public:
     {
         auto resultOrError = Serializer->Parse(buffer);
         if (HasError(resultOrError)) {
+            if (!Request->GetHeaders()
+                     .GetInternal()
+                     .GetReturnVolumeLatencyTiming())
+            {
+                CallContext->MarkLatencyTimingIncomplete();
+            }
             SetResponse(TErrorResponse(resultOrError.GetError()));
             return;
         }
@@ -398,12 +435,26 @@ public:
             responseMsg.MutableHeaders()->ClearTrace();
         }
 
+        if (CallContext->IsLatencyTimingEnabled() &&
+            !Request->GetHeaders().GetInternal().GetReturnVolumeLatencyTiming())
+        {
+            CallContext->ConsumeLatencyTiming(*responseMsg.MutableHeaders());
+        }
         ConsumeRemoteThrottlerInfo(
             *CallContext,
             *responseMsg.MutableHeaders(),
             Request->GetHeaders().GetInternal().GetParallelSplitPart());
 
         SetResponse(std::move(responseMsg));
+    }
+
+    void HandleError(ui32 error, TStringBuf message) override
+    {
+        if (!Request->GetHeaders().GetInternal().GetReturnVolumeLatencyTiming())
+        {
+            CallContext->MarkLatencyTimingIncomplete();
+        }
+        TRequestHandlerBase::HandleError(error, message);
     }
 };
 
@@ -438,6 +489,11 @@ public:
         , TraceSerializer(std::move(traceSerializer))
         , IsAlignedDataEnabled(isAlignedDataEnabled)
     {
+        if (CallContext->IsLatencyTimingEnabled() ||
+            Request->GetHeaders().GetInternal().GetReturnVolumeLatencyTiming())
+        {
+            Request->MutableHeaders()->SetLatencyTimingRequested(true);
+        }
         TraceSerializer->BuildTraceRequest(
             *Request->MutableHeaders()->MutableInternal()->MutableTrace(),
             CallContext->LWOrbit);
@@ -473,6 +529,12 @@ public:
     {
         auto resultOrError = Serializer->Parse(buffer);
         if (HasError(resultOrError)) {
+            if (!Request->GetHeaders()
+                     .GetInternal()
+                     .GetReturnVolumeLatencyTiming())
+            {
+                CallContext->MarkLatencyTimingIncomplete();
+            }
             SetResponse(TErrorResponse(resultOrError.GetError()));
             return;
         }
@@ -490,12 +552,26 @@ public:
             GetCycleCount());
         responseMsg.MutableHeaders()->ClearTrace();
 
+        if (CallContext->IsLatencyTimingEnabled() &&
+            !Request->GetHeaders().GetInternal().GetReturnVolumeLatencyTiming())
+        {
+            CallContext->ConsumeLatencyTiming(*responseMsg.MutableHeaders());
+        }
         ConsumeRemoteThrottlerInfo(
             *CallContext,
             *responseMsg.MutableHeaders(),
             Request->GetHeaders().GetInternal().GetParallelSplitPart());
 
         SetResponse(std::move(responseMsg));
+    }
+
+    void HandleError(ui32 error, TStringBuf message) override
+    {
+        if (!Request->GetHeaders().GetInternal().GetReturnVolumeLatencyTiming())
+        {
+            CallContext->MarkLatencyTimingIncomplete();
+        }
+        TRequestHandlerBase::HandleError(error, message);
     }
 };
 
