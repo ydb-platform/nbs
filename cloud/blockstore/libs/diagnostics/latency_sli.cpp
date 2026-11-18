@@ -7,6 +7,7 @@ namespace NCloud::NBlockStore {
 TLatencySliCounters::TLatencySliCounters(TLatencySliTablePtr table,
                                          NMonitoring::TDynamicCountersPtr group)
     : Table(std::move(table))
+    , TableFingerprint(Table->GetFingerprint())
     , Group(std::move(group))
 {
     for (bool write: {false, true}) {
@@ -17,6 +18,17 @@ TLatencySliCounters::TLatencySliCounters(TLatencySliTablePtr table,
                               counters->GetCounter("LatencyTotalOps", true),
                               counters->GetCounter("LatencyUnknownOps", true)};
     }
+}
+
+NMonitoring::TDynamicCountersPtr TLatencySliCounters::GetExternalEndpointGroup(
+    const TString& socketPath) const
+{
+    return Group->GetSubgroup("endpoint", socketPath);
+}
+
+const TString& TLatencySliCounters::GetConfigFingerprint() const
+{
+    return TableFingerprint;
 }
 
 void TLatencySliCounters::Add(bool write, ui64 good, ui64 bad, ui64 unknown)

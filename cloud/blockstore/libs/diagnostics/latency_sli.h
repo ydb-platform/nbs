@@ -14,6 +14,7 @@ class TLatencySliCounters
 {
 private:
     const TLatencySliTablePtr Table;
+    const TString TableFingerprint;
     const NMonitoring::TDynamicCountersPtr Group;
     struct TCounters
     {
@@ -28,6 +29,10 @@ private:
 public:
     TLatencySliCounters(TLatencySliTablePtr table,
                         NMonitoring::TDynamicCountersPtr group);
+
+    NMonitoring::TDynamicCountersPtr GetExternalEndpointGroup(
+        const TString& socketPath) const;
+    const TString& GetConfigFingerprint() const;
 
     void Add(bool write, ui64 good, ui64 bad, ui64 unknown);
     void Complete(bool write, ui64 bytes, ui64 elapsedUs, bool failed);
