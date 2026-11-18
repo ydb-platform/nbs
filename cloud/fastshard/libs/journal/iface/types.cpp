@@ -49,4 +49,22 @@ TVector<TPageRangeRef> MakePageRangeRefs(
     return rangeRefs;
 }
 
+TVector<TPageRangeView> MakePageRangeViews(const TVector<TPageRange>& ranges)
+{
+    TVector<TPageRangeView> views;
+    views.reserve(ranges.size());
+
+    for (const auto& range: ranges) {
+        auto& view = views.emplace_back();
+        view.FirstPageNo = range.FirstPageNo;
+        view.Pages.reserve(range.Pages.size());
+
+        for (const auto& page: range.Pages) {
+            view.Pages.push_back(MakeWritePageView(page.Data(), page.Size()));
+        }
+    }
+
+    return views;
+}
+
 }   // namespace NCloud::NJournalled

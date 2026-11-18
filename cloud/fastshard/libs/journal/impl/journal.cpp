@@ -28,11 +28,6 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-ui64 PageCountOf(const TPageRange& range)
-{
-    return range.Pages.size();
-}
-
 ui64 PageCountOf(const TPageRangeView& view)
 {
     return view.Pages.size();
@@ -41,11 +36,6 @@ ui64 PageCountOf(const TPageRangeView& view)
 ui64 PageCountOf(const TPageMapping& mapping)
 {
     return mapping.Location.PageCount;
-}
-
-ui64 FirstPageNoOf(const TPageRange& range)
-{
-    return range.FirstPageNo;
 }
 
 ui64 FirstPageNoOf(const TPageRangeView& view)
@@ -225,35 +215,19 @@ NProto::TError FillPageRanges(
     return {};
 }
 
-TVector<TPageRangeRef> GetPageRangeRefs(const TVector<TPageRange>& ranges)
-{
-    TVector<TPageRangeRef> rangeRefs;
-    rangeRefs.reserve(ranges.size());
-
-    for (const auto& range: ranges) {
-        rangeRefs.push_back(
-            {.FirstPageNo = range.FirstPageNo,
-             .PageCount = range.Pages.size()});
-    }
-
-    return rangeRefs;
-}
-
-// Moves the pages out of the ranges, in the order of the ranges.
-TVector<TBuffer> ExtractPages(TVector<TPageRange> ranges)
+// Returns the pages of the ranges as one list, in the order of the ranges.
+TVector<TArrayRef<char>> GetPages(const TVector<TPageRangeView>& ranges)
 {
     size_t pageCount = 0;
     for (const auto& range: ranges) {
         pageCount += range.Pages.size();
     }
 
-    TVector<TBuffer> pages;
+    TVector<TArrayRef<char>> pages;
     pages.reserve(pageCount);
 
-    for (auto& range: ranges) {
-        for (auto& page: range.Pages) {
-            pages.push_back(std::move(page));
-        }
+    for (const auto& range: ranges) {
+        pages.insert(pages.end(), range.Pages.begin(), range.Pages.end());
     }
 
     return pages;
@@ -395,7 +369,7 @@ public:
     [[nodiscard]] TResultOrError<ui64> Restore() override;
 
     [[nodiscard]] TFuture<NProto::TError> Write(
-        TVector<TPageRange> ranges,
+        TVector<TPageRangeView> ranges,
         ui64 lsn,
         ui64 prevLsn) override;
 
@@ -429,7 +403,7 @@ private:
 
     TFuture<NProto::TError> WriteLogRecord(
         TLogRecord& record,
-        TVector<TPageRange> ranges);
+        TVector<TPageRangeView> ranges);
 
     void OnWriteLogRecord(NProto::TError error, TLogRecord& record);
 
@@ -715,7 +689,7 @@ TResultOrError<TVector<TBuffer>> TJournal::ReadLocations(
 }
 
 TFuture<NProto::TError> TJournal::Write(
-    TVector<TPageRange> ranges,
+    TVector<TPageRangeView> ranges,
     ui64 lsn,
     ui64 prevLsn)
 {
@@ -792,7 +766,7 @@ void TJournal::OnWriteLogRecord(NProto::TError error, TLogRecord& record)
 
 TFuture<NProto::TError> TJournal::WriteLogRecord(
     TLogRecord& record,
-    TVector<TPageRange> ranges)
+    TVector<TPageRangeView> ranges)
 {
     //
     // Allocate free journal pages for the pages of the request - they may be
@@ -800,8 +774,8 @@ TFuture<NProto::TError> TJournal::WriteLogRecord(
     // journal page
     //
 
-    auto requestPageRanges = GetPageRangeRefs(ranges);
-    auto pages = ExtractPages(std::move(ranges));
+    auto requestPageRanges = MakePageRangeRefs(ranges);
+    auto pages = GetPages(ranges);
 
     auto locations = DataStore->Allocate(pages.size());
     if (locations.empty() && !pages.empty()) {

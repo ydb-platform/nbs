@@ -21,7 +21,7 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 std::shared_ptr<NProto::TWriteBlocksRequest> CreateWriteBlocksRequest(
-    const TPageRange& range,
+    const TPageRangeView& range,
     ui32 blockSize,
     ui64 firstBlockIndex)
 {
@@ -34,7 +34,7 @@ std::shared_ptr<NProto::TWriteBlocksRequest> CreateWriteBlocksRequest(
     buffers.Reserve(range.Pages.size());
 
     for (const auto& page: range.Pages) {
-        buffers.Add()->assign(page.Data(), page.Size());
+        buffers.Add()->assign(page.data(), page.size());
     }
 
     return request;
@@ -102,7 +102,7 @@ NProto::TError ValidatePagesInRegion(
 }
 
 TResultOrError<ui32> ValidateWritePagesRequest(
-    const TVector<TPageRange>& ranges,
+    const TVector<TPageRangeView>& ranges,
     const TPageRangeRef& region)
 {
     ui32 blockSize = 0;
@@ -116,22 +116,24 @@ TResultOrError<ui32> ValidateWritePagesRequest(
             return MakeError(E_ARGUMENT, "empty page group");
         }
 
-        for (const TBuffer& block: range.Pages) {
-            if (block.Size() == 0) {
+        for (const auto& block: range.Pages) {
+            if (block.size() == 0) {
                 return MakeError(
                     E_ARGUMENT,
                     "invalid page data: block must not be empty");
             }
 
             if (blockSize == 0) {
-                blockSize = block.Size();
+                blockSize = block.size();
                 continue;
             }
 
-            if (blockSize != block.Size()) {
-                return MakeError(E_ARGUMENT, TStringBuilder()
-                    << "invalid page data: block size mismatch: expected "
-                    << blockSize << ", got " << block.Size());
+            if (blockSize != block.size()) {
+                return MakeError(
+                    E_ARGUMENT,
+                    TStringBuilder()
+                        << "invalid page data: block size mismatch: expected "
+                        << blockSize << ", got " << block.size());
             }
         }
 
@@ -230,15 +232,10 @@ NProto::TError ValidateZeroPagesRequest(
 // Copies the blocks that the storage adapter has read into the pages of the
 // views.
 NProto::TError OnReadPages(
-    const TFuture<void>& future,
-    TVector<TFuture<NProto::TReadBlocksResponse>>& futures,
-    const TVector<TPageRangeView>& rangeViews,
+    TVector<TFuture<NProto::TReadBlocksResponse>> futures,
+    TVector<TPageRangeView> rangeViews,
     ui32 blockSize)
 {
-    if (future.HasException()) {
-        return ResultOrError(future).GetError();
-    }
-
     for (size_t i = 0; i != rangeViews.size(); ++i) {
         NProto::TReadBlocksResponse sub = futures[i].ExtractValue();
         if (HasError(sub)) {
@@ -342,17 +339,23 @@ public:
         auto all = WaitAll(futures);
 
         return all.Apply(
-            [futures,
+            [futures = std::move(futures),
              rangeViews = std::move(rangeViews),
-             blockSize = BlockSize](
-                const TFuture<void>& future) mutable -> NProto::TError
+             blockSize = BlockSize](const TFuture<void>& future) mutable
             {
-                return OnReadPages(future, futures, rangeViews, blockSize);
+                if (future.HasException()) {
+                    return ResultOrError(future).GetError();
+                }
+
+                return OnReadPages(
+                    std::move(futures),
+                    std::move(rangeViews),
+                    blockSize);
             });
     }
 
     [[nodiscard]] TFuture<NProto::TError> WritePages(
-        TVector<TPageRange> ranges) final
+        TVector<TPageRangeView> ranges) final
     {
         ui32 requestBlockSize = 0;
         if (auto [bs, error] = ValidateWritePagesRequest(ranges, Region);

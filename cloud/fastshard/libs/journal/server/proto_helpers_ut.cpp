@@ -32,11 +32,11 @@ TPageRange MakePageRange(ui64 firstPageNo, const TVector<TString>& content)
     return range;
 }
 
-TVector<TString> GetContent(const TPageRange& range)
+TVector<TString> GetContent(const TPageRangeView& view)
 {
     TVector<TString> content;
-    for (const auto& page: range.Pages) {
-        content.emplace_back(page.Data(), page.Size());
+    for (const auto& page: view.Pages) {
+        content.emplace_back(page.data(), page.size());
     }
     return content;
 }
@@ -54,7 +54,8 @@ void CheckPageRangesOfRequest()
     AddPageGroup(request.MutablePageGroups(), 20, {});
     AddPageGroup(request.MutablePageGroups(), 30, {TString("d\0e", 3)});
 
-    const auto ranges = MakePageRanges(request);
+    // the views point to the pages of the request
+    const auto ranges = MakePageRangeViews(request);
 
     UNIT_ASSERT_VALUES_EQUAL(3, ranges.size());
     UNIT_ASSERT_VALUES_EQUAL(10, ranges[0].FirstPageNo);
@@ -68,7 +69,8 @@ void CheckPageRangesOfRequest()
         (TVector<TString>{TString("d\0e", 3)}),
         GetContent(ranges[2]));
 
-    UNIT_ASSERT_VALUES_EQUAL(0, MakePageRanges(TRequest()).size());
+    const TRequest empty;
+    UNIT_ASSERT_VALUES_EQUAL(0, MakePageRangeViews(empty).size());
 }
 
 constexpr ui32 PageSize = 8;
@@ -141,12 +143,12 @@ Y_UNIT_TEST_SUITE(TProtoHelpersTest)
             response.GetPageGroups(2).GetContent(0));
     }
 
-    Y_UNIT_TEST(ShouldMakePageRangesFromWritePagesRequest)
+    Y_UNIT_TEST(ShouldMakePageRangeViewsFromWritePagesRequest)
     {
         CheckPageRangesOfRequest<NProto::TWritePagesRequest>();
     }
 
-    Y_UNIT_TEST(ShouldMakePageRangesFromWriteLogRecordRequest)
+    Y_UNIT_TEST(ShouldMakePageRangeViewsFromWriteLogRecordRequest)
     {
         CheckPageRangesOfRequest<NProto::TWriteLogRecordRequest>();
     }
@@ -209,7 +211,11 @@ Y_UNIT_TEST_SUITE(TProtoHelpersTest)
         AddPageGroup(request.MutablePageGroups(), 30, {TString("d\0e", 3)});
 
         TJournalTail tail;
-        tail.Records.push_back({.Ranges = MakePageRanges(request)});
+        auto& record = tail.Records.emplace_back();
+        for (const auto& view: MakePageRangeViews(request)) {
+            record.Ranges.push_back(
+                MakePageRange(view.FirstPageNo, GetContent(view)));
+        }
 
         const auto response = MakeReadJournalTailResponse(tail);
 

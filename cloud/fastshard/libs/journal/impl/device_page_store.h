@@ -44,9 +44,11 @@ struct IDevicePageStore
     [[nodiscard]] virtual NProto::TError Free(
         const TVector<TPageRangeRef>& pageRanges) = 0;
 
+    // The pages are views. The caller must keep the data alive until the
+    // future is set.
     [[nodiscard]] virtual NThreading::TFuture<NProto::TError> Write(
         const TVector<TPageRangeRef>& pageRanges,
-        const TVector<TBuffer>& pages) = 0;
+        const TVector<TArrayRef<char>>& pages) = 0;
 
     // The buffers must stay valid until the returned future is set.
     [[nodiscard]] virtual NThreading::TFuture<NProto::TError> Read(
