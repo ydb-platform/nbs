@@ -245,6 +245,7 @@ public:
         TVector<ui64> Requests; // block indices, ui64 needed for integration
                                 // with sglist-related code
         ui32 GroupId = 0;
+        std::optional<NProto::TBlobCompressionInfo> CompressionMetadata;
 
         TBatchRequest() = default;
 
@@ -283,6 +284,7 @@ private:
     const bool ReportBlobIdsOnFailure;
     const NKikimrBlobStorage::EGetHandleClass BlobReadHandleClass;
     const bool IsBackgroundRequest;
+    const bool VerifyBlobCompressionMetadata;
 
     const ui64 CommitId;
     TBlobId2CompressionMetadataMap BlobId2CompressionMetadata;
@@ -321,7 +323,8 @@ public:
         TReadBlocksRequests ownRequests,
         TVector<IProfileLog::TBlockInfo> blockInfos,
         TBlobId2CompressionMetadataMap blobId2CompressionMetadata,
-        bool waitBaseDiskRequests);
+        bool waitBaseDiskRequests,
+        bool verifyBlobCompressionMetadata);
 
     void Bootstrap(const TActorContext& ctx);
 
@@ -391,7 +394,8 @@ TReadBlocksActor::TReadBlocksActor(
     TReadBlocksRequests ownRequests,
     TVector<IProfileLog::TBlockInfo> blockInfos,
     TBlobId2CompressionMetadataMap blobId2CompressionMetadata,
-    bool waitBaseDiskRequests)
+    bool waitBaseDiskRequests,
+    bool verifyBlobCompressionMetadata)
     : VolumeLabels(std::move(volumeLabels))
     , RequestInfo(std::move(requestInfo))
     , BlockDigestGenerator(blockDigestGenerator)
@@ -406,6 +410,7 @@ TReadBlocksActor::TReadBlocksActor(
     , ReportBlobIdsOnFailure(reportBlobIdsOnFailure)
     , BlobReadHandleClass(blobReadHandleClass)
     , IsBackgroundRequest(isBackgroundRequest)
+    , VerifyBlobCompressionMetadata(verifyBlobCompressionMetadata)
     , CommitId(commitId)
     , BlobId2CompressionMetadata(std::move(blobId2CompressionMetadata))
     , OwnRequests(std::move(ownRequests))
@@ -474,11 +479,31 @@ void TReadBlocksActor::ReadBlocks(
             current.GroupId);
     }
 
+    // A local caller can reuse its sglist as soon as we report missing
+    // metadata. Resolve every new batch before giving any read access to that
+    // sglist.
     for (ui32 batchIndex = batchRequestsOldSize;
             batchIndex < BatchRequests.size(); ++batchIndex)
     {
         auto& batch = BatchRequests[batchIndex];
 
+        auto [compressionMetadata, error] = GetBlobCompressionMetadata(
+            BlobId2CompressionMetadata,
+            batch.BlobId,
+            VerifyBlobCompressionMetadata,
+            ECompressionMetadataAccess::Extract);
+        if (HandleError(ctx, error)) {
+            return;
+        }
+
+        batch.CompressionMetadata = std::move(compressionMetadata);
+    }
+
+    for (ui32 batchIndex = batchRequestsOldSize;
+         batchIndex < BatchRequests.size();
+         ++batchIndex)
+    {
+        auto& batch = BatchRequests[batchIndex];
         RequestsScheduled += batch.Requests.size();
 
         auto request =
@@ -491,9 +516,7 @@ void TReadBlocksActor::ReadBlocks(
                 BlobReadHandleClass,
                 TInstant::Max(),   // deadline
                 ChecksumsEnabled,
-                ExtractCompressionMetadata(
-                    BlobId2CompressionMetadata,
-                    batch.BlobId));
+                std::move(batch.CompressionMetadata));
         request->IsBackgroundRequest = IsBackgroundRequest;
 
         if (!RequestInfo->CallContext->LWOrbit.Fork(request->CallContext->LWOrbit)) {
@@ -1357,7 +1380,8 @@ void TPartitionActor::CompleteReadBlocks(
             std::move(requests),
             std::move(args.BlockInfos),
             std::move(fullBlobId2CompressionMetadata),
-            describeBlocksRange.Defined());
+            describeBlocksRange.Defined(),
+            Config->GetVerifyBlobCompressionMetadata());
         Actors.Insert(readBlocksActorId);
 
         if (describeBlocksRange.Defined()) {
@@ -1376,6 +1400,7 @@ void TPartitionActor::CompleteReadBlocks(
                     *describeBlocksRange,
                     std::move(args.BlockMarks),
                     State->GetBlockSize(),
+                    Config->GetVerifyBlobCompressionMetadata(),
                     SelfId());
 
             Actors.Insert(describeBlocksActorId);
