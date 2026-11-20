@@ -676,7 +676,9 @@ func (s *storageYDB) ClearDeletingSnapshots(
 			declare $status as Int64;
 
 			delete from snapshots
-			where id = $snapshot_id and status = $status;
+			where id = $snapshot_id and
+				status = $status and
+				deleting_at = $deleting_at;
 
 			delete from deleting
 			where deleting_at = $deleting_at and snapshot_id = $snapshot_id

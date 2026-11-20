@@ -2,6 +2,7 @@ package dataplane
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -12,8 +13,10 @@ import (
 	storage_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/mocks"
 	storage_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
+	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -209,6 +212,69 @@ func TestCollectSnapshotsTaskCollectSeveralSnapshots(t *testing.T) {
 	execCtx.On("SaveState", ctx, mock.Anything).Return(assert.AnError).Times(1)
 
 	err = task.Run(ctx, execCtx)
+	require.Equal(t, assert.AnError, err)
+	mock.AssertExpectationsForObjects(t, scheduler, storage, execCtx)
+}
+
+func TestCollectSnapshotsTaskSchedulesNewTaskForEachDeletion(t *testing.T) {
+	ctx := newContext()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	storage := storage_mocks.NewStorageMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+
+	limit := 10
+	task := &collectSnapshotsTask{
+		scheduler:                       scheduler,
+		storage:                         storage,
+		snapshotCollectionTimeout:       time.Second,
+		snapshotCollectionInflightLimit: limit,
+		state:                           &protos.CollectSnapshotsTaskState{},
+	}
+
+	execCtx.On("GetTaskID").Return("collector")
+
+	deletingAt := time.UnixMicro(1700000000000001)
+	for i, taskID := range []string{"task1", "task2"} {
+		snapshot := &storage_protos.DeletingSnapshotKey{
+			DeletingAt: timestamppb.New(
+				deletingAt.Add(time.Duration(i) * time.Microsecond),
+			),
+			SnapshotId: "snapshot",
+		}
+		idempotencyKey := fmt.Sprintf(
+			"collector_snapshot_%v",
+			deletingAt.UnixMicro()+int64(i),
+		)
+
+		storage.On("GetSnapshotsToDelete", ctx, mock.Anything, limit).Return(
+			[]*storage_protos.DeletingSnapshotKey{snapshot},
+			nil,
+		).Once()
+		scheduler.On(
+			"ScheduleTask",
+			mock.MatchedBy(func(ctx context.Context) bool {
+				return headers.GetIdempotencyKey(ctx) == idempotencyKey
+			}),
+			"dataplane.DeleteSnapshotData",
+			"",
+			mock.Anything,
+		).Return(taskID, nil).Once()
+		scheduler.On(
+			"WaitAnyTasks",
+			ctx,
+			[]string{taskID},
+		).Return([]string{taskID}, nil).Once()
+		storage.On(
+			"ClearDeletingSnapshots",
+			ctx,
+			[]*storage_protos.DeletingSnapshotKey{snapshot},
+		).Return(nil).Once()
+	}
+
+	execCtx.On("SaveState", ctx).Return(nil).Times(3)
+	execCtx.On("SaveState", ctx).Return(assert.AnError).Once()
+
+	err := task.Run(ctx, execCtx)
 	require.Equal(t, assert.AnError, err)
 	mock.AssertExpectationsForObjects(t, scheduler, storage, execCtx)
 }
