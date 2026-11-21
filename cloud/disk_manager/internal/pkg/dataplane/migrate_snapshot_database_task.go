@@ -14,6 +14,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	tasks_common "github.com/ydb-platform/nbs/cloud/tasks/common"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
+	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -110,12 +111,21 @@ func (m *migrateSnapshotDatabaseTask) Run(
 		// are created by disabling snapshot creation tasks.
 		// Disabling snapshot creation is error-prone, thus we should perform
 		// it manually by disabling respective tasks in config.
+		dstSnapshots, err := m.dstStorage.ListSnapshots(ctx)
+		if err != nil {
+			return err
+		}
+
 		srcSnapshots, err := m.srcStorage.ListSnapshots(ctx)
 		if err != nil {
 			return err
 		}
 
-		dstSnapshots, err := m.dstStorage.ListSnapshots(ctx)
+		err = m.markDeletedSnapshots(
+			ctx,
+			execCtx,
+			dstSnapshots.Alive.Subtract(srcSnapshots.Ready),
+		)
 		if err != nil {
 			return err
 		}
@@ -151,7 +161,46 @@ func (m *migrateSnapshotDatabaseTask) GetResponse() proto.Message {
 	return &empty.Empty{}
 }
 
+func (m *migrateSnapshotDatabaseTask) IgnoreRetryLimit() bool {
+	return true
+}
+
 ////////////////////////////////////////////////////////////////////////////////
+
+func (m *migrateSnapshotDatabaseTask) markDeletedSnapshots(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+	snapshotIDs tasks_common.StringSet,
+) error {
+
+	for snapshotID := range snapshotIDs.Vals() {
+		srcSnapshotMeta, err := m.srcStorage.GetSnapshotMeta(ctx, snapshotID)
+		if err != nil {
+			return err
+		}
+
+		if srcSnapshotMeta != nil && srcSnapshotMeta.Ready {
+			continue
+		}
+
+		logging.Info(
+			ctx,
+			"marking the copy of deleted snapshot %v as deleting",
+			snapshotID,
+		)
+
+		_, err = m.dstStorage.DeletingSnapshot(
+			ctx,
+			snapshotID,
+			execCtx.GetTaskID(),
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
 
 func (m *migrateSnapshotDatabaseTask) migrateSnapshots(
 	ctx context.Context,
