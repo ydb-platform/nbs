@@ -14,6 +14,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	tasks_common "github.com/ydb-platform/nbs/cloud/tasks/common"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
+	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -110,15 +111,18 @@ func (m *migrateSnapshotDatabaseTask) Run(
 		// are created by disabling snapshot creation tasks.
 		// Disabling snapshot creation is error-prone, thus we should perform
 		// it manually by disabling respective tasks in config.
-		srcSnapshots, err := m.srcStorage.ListSnapshots(
+		dstSnapshots, err := m.dstStorage.ListSnapshots(
 			ctx,
-			[]storage.SnapshotStatus{storage.SnapshotStatusReady},
+			[]storage.SnapshotStatus{
+				storage.SnapshotStatusCreating,
+				storage.SnapshotStatusReady,
+			},
 		)
 		if err != nil {
 			return err
 		}
 
-		dstSnapshots, err := m.dstStorage.ListSnapshots(
+		srcSnapshots, err := m.srcStorage.ListSnapshots(
 			ctx,
 			[]storage.SnapshotStatus{storage.SnapshotStatusReady},
 		)
@@ -128,6 +132,16 @@ func (m *migrateSnapshotDatabaseTask) Run(
 
 		srcReadySnapshots := srcSnapshots[storage.SnapshotStatusReady]
 		dstReadySnapshots := dstSnapshots[storage.SnapshotStatusReady]
+
+		err = m.markDeletedSnapshots(
+			ctx,
+			execCtx,
+			dstSnapshots,
+			srcReadySnapshots,
+		)
+		if err != nil {
+			return err
+		}
 
 		snapshotsToMigrate := srcReadySnapshots.Subtract(dstReadySnapshots)
 		snapshotsToProcessCount := snapshotsToMigrate.Size()
@@ -160,7 +174,56 @@ func (m *migrateSnapshotDatabaseTask) GetResponse() proto.Message {
 	return &empty.Empty{}
 }
 
+func (m *migrateSnapshotDatabaseTask) IgnoreRetryLimit() bool {
+	return true
+}
+
 ////////////////////////////////////////////////////////////////////////////////
+
+func (m *migrateSnapshotDatabaseTask) markDeletedSnapshots(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+	dstSnapshots map[storage.SnapshotStatus]tasks_common.StringSet,
+	srcReadySnapshots tasks_common.StringSet,
+) error {
+
+	for _, snapshotIDs := range dstSnapshots {
+		for snapshotID := range snapshotIDs.Vals() {
+			if srcReadySnapshots.Has(snapshotID) {
+				continue
+			}
+
+			srcSnapshotMeta, err := m.srcStorage.GetSnapshotMeta(
+				ctx,
+				snapshotID,
+			)
+			if err != nil {
+				return err
+			}
+
+			if srcSnapshotMeta != nil && srcSnapshotMeta.Ready {
+				continue
+			}
+
+			logging.Info(
+				ctx,
+				"marking the copy of deleted snapshot %v as deleting",
+				snapshotID,
+			)
+
+			_, err = m.dstStorage.DeletingSnapshot(
+				ctx,
+				snapshotID,
+				execCtx.GetTaskID(),
+			)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
 
 func (m *migrateSnapshotDatabaseTask) migrateSnapshots(
 	ctx context.Context,
