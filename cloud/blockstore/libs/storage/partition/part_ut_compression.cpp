@@ -343,14 +343,6 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
                 blobPiece.GetCompressedMetadata().SerializeAsString());
 
             readsWithCompressionMetadata = 0;
-            partition.ScanDisk(10);
-            TDispatchOptions options;
-            options.FinalEvents.emplace_back(
-                TEvPartitionPrivate::EvScanDiskCompleted);
-            runtime->DispatchEvents(options, TDuration::Seconds(1));
-            UNIT_ASSERT_VALUES_EQUAL(1, readsWithCompressionMetadata);
-
-            readsWithCompressionMetadata = 0;
             partition.Compaction(
                 0,
                 TCompactionOptions().set(ToBit(ECompactionOption::Full)));

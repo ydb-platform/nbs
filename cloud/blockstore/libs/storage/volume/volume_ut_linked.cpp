@@ -3528,8 +3528,6 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
             TEvVolume::TEvGetCompactionStatusRequest,
             TEvVolume::TEvRebuildMetadataRequest,
             TEvVolume::TEvGetRebuildMetadataStatusRequest,
-            TEvVolume::TEvScanDiskRequest,
-            TEvVolume::TEvGetScanDiskStatusRequest,
             TEvVolume::TEvCheckRangeRequest>(
             *fixture.Runtime,
             followerDiskActor,

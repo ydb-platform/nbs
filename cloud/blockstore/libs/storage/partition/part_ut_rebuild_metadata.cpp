@@ -467,7 +467,7 @@ Y_UNIT_TEST_SUITE(TPartitionRebuildMetadataTest)
     }
 
     Y_UNIT_TEST(
-        ShouldPostponeBlockCountCalculationAndScanDiskUntilInflightWriteRequestsAreCompleted)
+        ShouldPostponeBlockCountCalculationUntilInflightWriteRequestsAreCompleted)
     {
         constexpr ui32 blockCount = 1024 * 1024;
         auto runtime = PrepareTestActorRuntime(DefaultConfig(), blockCount);
@@ -477,19 +477,18 @@ Y_UNIT_TEST_SUITE(TPartitionRebuildMetadataTest)
         TPartitionClient partition(*runtime);
         partition.WaitReady();
 
-        runtime->SetObserverFunc(
-            [&](TAutoPtr<IEventHandle>& event) mutable
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
             {
-                switch (event->GetTypeRewrite()) {
-                    case TEvPartitionPrivate::EvAddBlobsRequest: {
-                        writeCommitId =
-                            event
-                                ->Get<TEvPartitionPrivate::TEvAddBlobsRequest>()
-                                ->CommitId;
-                        return TTestActorRuntime::EEventAction::DROP;
-                    }
+                if (event->GetTypeRewrite() ==
+                    TEvPartitionPrivate::EvAddBlobsRequest)
+                {
+                    writeCommitId =
+                        event->Get<TEvPartitionPrivate::TEvAddBlobsRequest>()
+                            ->CommitId;
+                    return true;
                 }
-                return TTestActorRuntime::DefaultObserverFunc(event);
+                return false;
             });
 
         partition.SendWriteBlocksRequest(
@@ -505,16 +504,6 @@ Y_UNIT_TEST_SUITE(TPartitionRebuildMetadataTest)
 
             const auto response =
                 partition.RecvMetadataRebuildBlockCountResponse();
-            UNIT_ASSERT(FAILED(response->GetStatus()));
-        }
-
-        {
-            partition.SendScanDiskBatchRequest(
-                MakePartialBlobId(writeCommitId, 0),
-                100,
-                MakePartialBlobId(writeCommitId, 0));
-
-            const auto response = partition.RecvScanDiskBatchResponse();
             UNIT_ASSERT(FAILED(response->GetStatus()));
         }
     }

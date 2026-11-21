@@ -108,12 +108,6 @@ void TMultiPartitionWrapperActor::StateWork(
             TEvVolume::TEvGetRebuildMetadataStatusRequest,
             HandleRequest<TEvVolume::TGetRebuildMetadataStatusMethod>);
         HFunc(
-            TEvVolume::TEvScanDiskRequest,
-            HandleRequest<TEvVolume::TScanDiskMethod>);
-        HFunc(
-            TEvVolume::TEvGetScanDiskStatusRequest,
-            HandleRequest<TEvVolume::TGetScanDiskStatusMethod>);
-        HFunc(
             TEvVolume::TEvGetUsedBlocksRequest,
             HandleRequest<TEvVolume::TGetUsedBlocksMethod>);
         HFunc(

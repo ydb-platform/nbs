@@ -34,6 +34,3 @@ function forceCleanupAll() {
 function rebuildMetadata(rangesPerBatch) {
     document.forms['RebuildMetadata_' + rangesPerBatch].submit();
 }
-function scanDisk(blobsPerBatch) {
-    document.forms['ScanDisk_' + blobsPerBatch].submit();
-}

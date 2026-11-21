@@ -966,34 +966,6 @@ func TestFreeze(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestScanDisk(t *testing.T) {
-	ctx := newContext()
-	client := newClient(t, ctx)
-
-	diskID := t.Name()
-
-	err := client.Create(ctx, nbs.CreateDiskParams{
-		ID:          diskID,
-		BlocksCount: 4096,
-		BlockSize:   4096,
-		Kind:        types.DiskKind_DISK_KIND_SSD,
-	})
-	require.NoError(t, err)
-
-	_, err = client.GetScanDiskStatus(ctx, diskID)
-	require.Error(t, err)
-	require.True(t, isInternalError(err))
-
-	batchSize := uint32(10)
-
-	err = client.ScanDisk(ctx, diskID, batchSize)
-	require.NoError(t, err)
-
-	scanDiskStatus, err := client.GetScanDiskStatus(ctx, diskID)
-	require.NoError(t, err)
-	require.Empty(t, scanDiskStatus.BrokenBlobs)
-}
-
 func TestGetChangedBytes(t *testing.T) {
 	for _, checkpointType := range []nbs.CheckpointType{
 		nbs.CheckpointTypeNormal,

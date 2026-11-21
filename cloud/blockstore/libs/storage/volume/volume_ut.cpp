@@ -7734,6 +7734,125 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldRouteScanDiskBatchByPartitionIndex)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetMinChannelCount(4);
+        auto runtime = PrepareTestActorRuntime(config);
+
+        constexpr ui32 PartitionCount = 2;
+        constexpr ui32 BlocksPerPartition = 1024;
+
+        TVolumeClient volume(*runtime);
+        volume.UpdateVolumeConfig(
+            0,
+            0,
+            0,
+            0,
+            false,
+            1,
+            NProto::STORAGE_MEDIA_HYBRID,
+            BlocksPerPartition,
+            "vol0",
+            "cloud",
+            "folder",
+            PartitionCount,
+            2   // blocks per stripe
+        );
+        volume.WaitReady();
+
+        auto clientInfo = CreateVolumeClientInfo(
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_LOCAL,
+            false);
+        volume.AddClient(clientInfo);
+
+        volume.WriteBlocksLocal(
+            TBlockRange64::WithLength(0, PartitionCount * BlocksPerPartition),
+            clientInfo.GetClientId(),
+            GetBlockContent(1));
+
+        // The partition checks the blobs it lists.
+        THashSet<ui64> checkedTabletIds;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() == TEvBlobStorage::EvCheckIntegrity)
+                {
+                    using TEv = TEvBlobStorage::TEvCheckIntegrity;
+                    checkedTabletIds.insert(event->Get<TEv>()->Id.TabletID());
+                }
+                return false;
+            });
+
+        THashSet<ui64> tabletIds;
+        for (ui32 i = 0; i < PartitionCount; ++i) {
+            checkedTabletIds.clear();
+
+            NProto::TScanDiskBatchRequest request;
+            request.SetPartitionIndex(i);
+            request.SetBatchSize(100);
+            const auto response = volume.ScanDiskBatch(std::move(request));
+            const auto& record = response->Record;
+            UNIT_ASSERT_LT(0, record.GetBlobCounts().GetCheckedBlobs());
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                record.GetBlobCounts().GetUncheckedBlobs());
+            UNIT_ASSERT_VALUES_EQUAL(0, record.BlobResultsSize());
+            UNIT_ASSERT(record.GetIsCompleted());
+
+            UNIT_ASSERT_VALUES_EQUAL(1, checkedTabletIds.size());
+            tabletIds.insert(*checkedTabletIds.begin());
+        }
+        UNIT_ASSERT_VALUES_EQUAL(PartitionCount, tabletIds.size());
+    }
+
+    Y_UNIT_TEST(ShouldRejectScanDiskBatchWithPartitionIndexOutOfRange)
+    {
+        auto runtime = PrepareTestActorRuntime();
+
+        TVolumeClient volume(*runtime);
+        volume.UpdateVolumeConfig();
+        volume.WaitReady();
+
+        NProto::TScanDiskBatchRequest request;
+        request.SetPartitionIndex(1);
+        request.SetBatchSize(100);
+        volume.SendScanDiskBatchRequest(std::move(request));
+        const auto response = volume.RecvScanDiskBatchResponse();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_ARGUMENT,
+            response->GetStatus(),
+            response->GetErrorReason());
+    }
+
+    Y_UNIT_TEST(ShouldRejectScanDiskBatchForDiskRegistryBasedDisks)
+    {
+        auto runtime = PrepareTestActorRuntime();
+
+        TVolumeClient volume(*runtime);
+        volume.UpdateVolumeConfig(
+            0,
+            0,
+            0,
+            0,
+            false,
+            1,
+            NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED,
+            DefaultDeviceBlockSize * DefaultDeviceBlockCount /
+                DefaultBlockSize);
+        volume.WaitReady();
+
+        NProto::TScanDiskBatchRequest request;
+        request.SetBatchSize(100);
+        volume.SendScanDiskBatchRequest(std::move(request));
+        const auto response = volume.RecvScanDiskBatchResponse();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_NOT_IMPLEMENTED,
+            response->GetStatus(),
+            response->GetErrorReason());
+    }
+
     Y_UNIT_TEST(ShouldSetClientIdWhenAddingNewClient)
     {
         auto runtime = PrepareTestActorRuntime();

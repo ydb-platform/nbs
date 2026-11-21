@@ -1238,13 +1238,14 @@ private:
         const TEvVolume::TEvGetRebuildMetadataStatusResponse::TPtr& ev,
         const NActors::TActorContext& ctx);
 
-    void HandleScanDiskResponse(
-        const TEvVolume::TEvScanDiskResponse::TPtr& ev,
+    void HandleScanDiskBatchResponse(
+        const TEvVolume::TEvScanDiskBatchResponse::TPtr& ev,
         const NActors::TActorContext& ctx);
 
-    void HandleGetScanDiskStatusResponse(
-        const TEvVolume::TEvGetScanDiskStatusResponse::TPtr& ev,
-        const NActors::TActorContext& ctx);
+    template <typename TMethod>
+    void ForwardPartitionIndexRequest(
+        const NActors::TActorContext& ctx,
+        const typename TMethod::TRequest::TPtr& ev);
 
     void HandleReadBlocksResponse(
         const TEvService::TEvReadBlocksResponse::TPtr& ev,

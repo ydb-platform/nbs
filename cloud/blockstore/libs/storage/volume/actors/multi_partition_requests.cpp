@@ -574,38 +574,6 @@ NProto::TError ToPartitionRequests<TEvVolume::TGetRebuildMetadataStatusMethod>(
 }
 
 template <>
-NProto::TError ToPartitionRequests<TEvVolume::TScanDiskMethod>(
-    const TBriefPartitionInfoList& partitions,
-    const ui32 blockSize,
-    const ui32 blocksPerStripe,
-    const TEvVolume::TScanDiskMethod::TRequest::TPtr& ev,
-    TVector<TPartitionRequest<TEvVolume::TScanDiskMethod>>* requests,
-    TBlockRange64* blockRange)
-{
-    Y_UNUSED(blockSize);
-    Y_UNUSED(blocksPerStripe);
-    Y_UNUSED(blockRange);
-
-    return ToPartitionRequestsSimple(partitions, ev, requests);
-}
-
-template <>
-NProto::TError ToPartitionRequests<TEvVolume::TGetScanDiskStatusMethod>(
-    const TBriefPartitionInfoList& partitions,
-    const ui32 blockSize,
-    const ui32 blocksPerStripe,
-    const TEvVolume::TGetScanDiskStatusMethod::TRequest::TPtr& ev,
-    TVector<TPartitionRequest<TEvVolume::TGetScanDiskStatusMethod>>* requests,
-    TBlockRange64* blockRange)
-{
-    Y_UNUSED(blockSize);
-    Y_UNUSED(blocksPerStripe);
-    Y_UNUSED(blockRange);
-
-    return ToPartitionRequestsSimple(partitions, ev, requests);
-}
-
-template <>
 NProto::TError ToPartitionRequests<TEvVolume::TGetUsedBlocksMethod>(
     const TBriefPartitionInfoList& partitions,
     const ui32 blockSize,

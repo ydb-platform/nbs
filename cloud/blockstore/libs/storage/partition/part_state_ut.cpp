@@ -646,10 +646,6 @@ Y_UNIT_TEST_SUITE(TPartitionStateTest)
             UNIT_ASSERT_VALUES_EQUAL(
                 expectedTotal,
                 state.GetMetadataRebuildProgress().Total);
-            state.StartScanDisk();
-            UNIT_ASSERT_VALUES_EQUAL(
-                expectedTotal,
-                state.GetScanDiskProgress().TotalBlobs);
         }
     }
 

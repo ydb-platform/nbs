@@ -55,8 +55,7 @@ ui32 GetMaxIORequestsInFlight(
     xxx(DeleteCheckpointData,        __VA_ARGS__)                              \
     xxx(RebuildMetadata,             __VA_ARGS__)                              \
     xxx(GetRebuildMetadataStatus,    __VA_ARGS__)                              \
-    xxx(ScanDisk,                    __VA_ARGS__)                              \
-    xxx(GetScanDiskStatus,           __VA_ARGS__)                              \
+    xxx(ScanDiskBatch,               __VA_ARGS__)                              \
     xxx(CheckRange,                  __VA_ARGS__)                              \
     xxx(DescribeBlob,                __VA_ARGS__)                              \
 // BLOCKSTORE_VOLUME_FWD_TO_PARTITION_REQUESTS
