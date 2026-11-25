@@ -151,7 +151,9 @@ private:
         const TEvDiskRegistryProxy::TEvAllocateDevicesResponse::TPtr& ev,
         const TActorContext& ctx);
 
-    NProto::TError CheckCookie(ui64 cookie) const;
+    NProto::TError CheckResponse(
+        ui64 cookie,
+        const NProto::TError& error) const;
     const TString& GetShardId(ui32 shardIndex) const;
 
     void HandlePoisonPill(
@@ -267,12 +269,8 @@ void TMultiShardCreateActor::HandleCreateFileStoreResponse(
     const TActorContext& ctx)
 {
     const auto* msg = ev->Get();
-    if (HasError(msg->GetError())) {
-        ReplyAndDie(ctx, msg->GetError());
-        return;
-    }
-
-    if (const auto error = CheckCookie(ev->Cookie); HasError(error)) {
+    auto error = CheckResponse(ev->Cookie, msg->GetError());
+    if (HasError(error)) {
         ReplyAndDie(ctx, error);
         return;
     }
@@ -323,12 +321,8 @@ void TMultiShardCreateActor::HandleDescribeFileStoreResponse(
     const TActorContext& ctx)
 {
     const auto* msg = ev->Get();
-    if (HasError(msg->GetError())) {
-        ReplyAndDie(ctx, msg->GetError());
-        return;
-    }
-
-    if (const auto error = CheckCookie(ev->Cookie); HasError(error)) {
+    auto error = CheckResponse(ev->Cookie, msg->GetError());
+    if (HasError(error)) {
         ReplyAndDie(ctx, error);
         return;
     }
@@ -384,12 +378,8 @@ void TMultiShardCreateActor::HandleAllocateDevicesResponse(
     const TActorContext& ctx)
 {
     const auto* msg = ev->Get();
-    if (HasError(msg->GetError())) {
-        ReplyAndDie(ctx, msg->GetError());
-        return;
-    }
-
-    if (const auto error = CheckCookie(ev->Cookie); HasError(error)) {
+    auto error = CheckResponse(ev->Cookie, msg->GetError());
+    if (HasError(error)) {
         ReplyAndDie(ctx, error);
         return;
     }
@@ -404,7 +394,9 @@ void TMultiShardCreateActor::HandleAllocateDevicesResponse(
         shardConfig.Config.GetBlockSize());
 
     if (HasError(fastShardConfig)) {
-        ReplyAndDie(ctx, fastShardConfig.GetError());
+        ReplyAndDie(
+            ctx,
+            CheckResponse(ev->Cookie, fastShardConfig.GetError()));
         return;
     }
 
@@ -549,15 +541,24 @@ void TMultiShardCreateActor::HandleSaveStateResponse(
     UpdateInFlight = false;
     ReplyIfAllDone(ctx);
 }
-NProto::TError TMultiShardCreateActor::CheckCookie(ui64 cookie) const
+
+NProto::TError TMultiShardCreateActor::CheckResponse(
+    ui64 cookie,
+    const NProto::TError& error) const
 {
-    if (cookie < Config.ShardsToCreate.size()) {
+    if (cookie >= Config.ShardsToCreate.size()) {
+        return MakeError(
+            E_INVALID_STATE,
+            TStringBuilder() << "invalid cookie: " << cookie);
+    }
+
+    if (!HasError(error)) {
         return {};
     }
 
     return MakeError(
-        E_INVALID_STATE,
-        TStringBuilder() << "invalid cookie: " << cookie);
+        error.GetCode(),
+        TStringBuilder() << GetShardId(cookie) << ": " << error.GetMessage());
 }
 
 void TMultiShardCreateActor::HandlePoisonPill(
@@ -645,6 +646,35 @@ STFUNC(TMultiShardCreateActor::StateWork)
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
+
+TVector<TMultiShardCreateConfig::TShardConfig> ConvertToShardConfigs(
+    TVector<NKikimrFileStore::TConfig> ordinaryShards,
+    TVector<NKikimrFileStore::TConfig> fastShards,
+    std::optional<NProto::EFastShardStorageKind> fastShardStorageKind)
+{
+    using TShardTopology = NProtoPrivate::TShardTopology;
+
+    TVector<TMultiShardCreateConfig::TShardConfig> shards;
+    shards.reserve(ordinaryShards.size() + fastShards.size());
+
+    for (auto& config: ordinaryShards) {
+        auto& shard = shards.emplace_back();
+        shard.Config = std::move(config);
+        shard.Type = TShardTopology::E_ORDINARY;
+        shard.RoleMask = ProtoFlag(TShardTopology::E_FILE) |
+            ProtoFlag(TShardTopology::E_DIRECTORY);
+    }
+
+    for (auto& config: fastShards) {
+        auto& shard = shards.emplace_back();
+        shard.Config = std::move(config);
+        shard.Type = TShardTopology::E_FASTSHARD;
+        shard.RoleMask = ProtoFlag(TShardTopology::E_FILE);
+        shard.FastShardStorageKind = fastShardStorageKind;
+    }
+
+    return shards;
+}
 
 auto InitShardCreationState(
     const NProtoPrivate::TFileSystemShardCreationState& saved,

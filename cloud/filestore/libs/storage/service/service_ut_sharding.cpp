@@ -29,6 +29,8 @@
 #include <google/protobuf/util/json_util.h>
 #include <google/protobuf/util/message_differencer.h>
 
+#include <util/generic/set.h>
+
 namespace NCloud::NFileStore::NStorage {
 
 using namespace NActors;
@@ -6067,8 +6069,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         env.GetRuntime().Send(toSend, nodeIdx);
         {
             auto response = service.RecvCreateFileStoreResponse();
-            UNIT_ASSERT_VALUES_EQUAL(
-                FormatError(createShardError),
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                createShardError.GetCode(),
+                response->GetError().GetCode(),
                 FormatError(response->GetError()));
         }
 
@@ -6081,8 +6084,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         env.GetRuntime().Send(toSend, nodeIdx);
         {
             auto response = service.RecvCreateFileStoreResponse();
-            UNIT_ASSERT_VALUES_EQUAL(
-                FormatError(configureShardError),
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                configureShardError.GetCode(),
+                response->GetError().GetCode(),
                 FormatError(response->GetError()));
         }
 
@@ -6191,8 +6195,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SendCreateFileStoreRequest(fsId, blockCount);
         {
             auto response = service.RecvCreateFileStoreResponse();
-            UNIT_ASSERT_VALUES_EQUAL(
-                FormatError(createShardError),
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                createShardError.GetCode(),
+                response->GetError().GetCode(),
                 FormatError(response->GetError()));
         }
 
@@ -6717,8 +6722,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SendResizeFileStoreRequest(fsId, newBlockCount);
         {
             auto response = service.RecvResizeFileStoreResponse();
-            UNIT_ASSERT_VALUES_EQUAL(
-                FormatError(createShardError),
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                createShardError.GetCode(),
+                response->GetError().GetCode(),
                 FormatError(response->GetError()));
         }
 
@@ -7221,6 +7227,54 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         UNIT_ASSERT_VALUES_EQUAL(6, topology.ShardFileSystemIdsSize());
     }
 
+    SERVICE_TEST(ShouldFailResizeIfSavedShardCreationPlanDiffers)
+    {
+        config.SetAutomaticShardCreationEnabled(true);
+        config.SetShardAllocationUnit(1_GB);
+        config.SetAutomaticallyCreatedShardSize(2_GB);
+        config.SetMaxShardManagementRequestsInFlight(1);
+        TTestEnv env({}, config);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        service.CreateFileStore("test", 2_GB / 4_KB);
+        WaitForTabletStart(service);
+
+        // The tablet replies to a state save with the state of another plan.
+        using TRequest = TEvIndexTablet::TEvUnsafeChangeTabletStateRequest;
+        using TResponse = TEvIndexTablet::TEvUnsafeChangeTabletStateResponse;
+        TSet<TActorId> savers;
+        const auto requestObserver = env.GetRuntime().AddObserver<TRequest>(
+            [&](TRequest::TPtr& event)
+            {
+                const auto& record = event->Get()->Record;
+                if (record.GetShardCreationState().HasVersion()) {
+                    savers.insert(event->Sender);
+                }
+            });
+        const auto responseObserver = env.GetRuntime().AddObserver<TResponse>(
+            [&](TResponse::TPtr& event)
+            {
+                if (savers.contains(event->Recipient)) {
+                    auto* state =
+                        event->Get()->Record.MutableShardCreationState();
+                    state->SetTargetShardConfigHash(
+                        state->GetTargetShardConfigHash() + 1);
+                }
+            });
+
+        service.SendResizeFileStoreRequest("test", 6_GB / 4_KB);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_INVALID_STATE,
+            service.RecvResizeFileStoreResponse()->GetStatus());
+        UNIT_ASSERT(!savers.empty());
+
+        // The filesystem should keep its two shards.
+        const auto topology = GetFileSystemTopology(service, "test");
+        UNIT_ASSERT_VALUES_EQUAL(2, topology.ShardFileSystemIdsSize());
+    }
+
     SERVICE_TEST(ShouldContinueThrottledResizeWithoutPersistentShardCreationState)
     {
         config.SetAutomaticShardCreationEnabled(true);
@@ -7501,8 +7555,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         env.GetRuntime().Send(toSend, nodeIdx);
         {
             auto response = service.RecvResizeFileStoreResponse();
-            UNIT_ASSERT_VALUES_EQUAL(
-                FormatError(createShardError),
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                createShardError.GetCode(),
+                response->GetError().GetCode(),
                 FormatError(response->GetError()));
         }
 
@@ -7515,8 +7570,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         env.GetRuntime().Send(toSend, nodeIdx);
         {
             auto response = service.RecvResizeFileStoreResponse();
-            UNIT_ASSERT_VALUES_EQUAL(
-                FormatError(configureShardError),
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                configureShardError.GetCode(),
+                response->GetError().GetCode(),
                 FormatError(response->GetError()));
         }
 
@@ -11109,82 +11165,6 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         UNIT_ASSERT_VALUES_EQUAL(1, listResponse->Record.NodesSize());
     }
 
-    // TODO(2566) get rid of this test after migration
-    SERVICE_TEST(ShouldReportSevenBytesHandlesCount)
-    {
-        config.SetStrictFileSystemSizeEnforcementEnabled(true);
-        TShardedFileSystemConfig fsConfig;
-        CREATE_ENV_AND_SHARDED_FILESYSTEM();
-
-        auto headers = service.InitSession(fsConfig.FsId, "client");
-
-        auto registry = env.GetRegistry();
-
-        // Create some number of nodes and handles
-        TVector<ui64> handles;
-        TVector<ui64> nodes;
-        const ui64 filesCount = 128;
-        for (ui64 i = 0; i < filesCount; ++i) {
-            auto createNodeResponse =
-                service.CreateNode(
-                        headers,
-                        TCreateNodeArgs::File(
-                            RootNodeId,
-                            TStringBuilder() << "file" << i))
-                    ->Record;
-            const ui64 nodeId = createNodeResponse.GetNode().GetId();
-            nodes.push_back(nodeId);
-
-            const ui64 shardNo = i % 2 + 1;
-            UNIT_ASSERT(!IsSeventhByteUsed(nodeId));
-            UNIT_ASSERT_VALUES_EQUAL(shardNo, ExtractShardNo(nodeId));
-
-            const ui64 handle = service.CreateHandle(
-                headers,
-                fsConfig.FsId,
-                nodeId,
-                "",
-                TCreateHandleArgs::RDWR)->Record.GetHandle();
-            handles.push_back(handle);
-
-            UNIT_ASSERT(!IsSeventhByteUsed(handle));
-            UNIT_ASSERT_VALUES_EQUAL(shardNo, ExtractShardNo(handle));
-        }
-
-        env.GetRuntime().AdvanceCurrentTime(TDuration::Seconds(15));
-        NActors::TDispatchOptions options;
-        // As the main tablet is restarted after ConfigureShards we need to
-        // dispatch shard count + 2 EvUpdateCounters events.
-        options.FinalEvents.emplace_back(
-            TDispatchOptions::TFinalEventCondition(
-                TEvIndexTabletPrivate::EvUpdateCounters,
-                fsConfig.ShardIds().size() + 2));
-        env.GetRuntime().DispatchEvents(options);
-
-        TTestRegistryVisitor visitor;
-        registry->Visit(TInstant::Zero(), visitor);
-
-        // We should not create new handles that use seventh byte
-        visitor.ValidateExpectedCounters({
-            {{{"sensor", "SevenBytesHandlesCount"}, {"filesystem", "test"}},
-                0},
-            {{{"sensor", "SevenBytesHandlesCount"}, {"filesystem", "test_s1"}},
-                0},
-            {{{"sensor", "SevenBytesHandlesCount"}, {"filesystem", "test_s2"}},
-                0},
-            {{{"sensor", "UsedHandlesCount"}, {"filesystem", "test"}},
-                0},
-            {{{"sensor", "UsedHandlesCount"}, {"filesystem", "test_s1"}},
-                filesCount / 2},
-            {{{"sensor", "UsedHandlesCount"}, {"filesystem", "test_s2"}},
-                filesCount / 2}
-        });
-
-        for (ui64 i = 0; i < handles.size(); i++) {
-            service.DestroyHandle(headers, fsConfig.FsId, nodes[i], handles[i]);
-        }
-    }
-
     void DoShouldReportStrictFileSystemSizeEnforcementMetrics(
         NProto::TStorageConfig& config,
         bool strictFileSystemSizeEnforcementEnabled,
@@ -11531,28 +11511,6 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
               1},
              {{{"sensor", "SevenBytesHandlesCount"}, {"filesystem", "test_s4"}},
               1}});
-
-        // Try to resize to more than MaxOneByteShardCount shards.
-        const ui64 newShardCount = MaxOneByteShardCount + 8;
-        const ui64 newFsSize =
-            shardBlockCount * (newShardCount - 1) + shardBlockCount / 2;
-        service.ResizeFileStore(fsId, newFsSize);
-
-        WaitForTabletStart(service);
-
-        // The filesystem should be resized to have 255 (MaxOneByteShardCount)
-        // shards and a critical event should be raised.
-        const auto counters =
-            env.GetCounters()->FindSubgroup("component", "service");
-        UNIT_ASSERT(counters);
-        const auto counter = counters->GetCounter(
-            "AppCriticalEvents/TryingToUseTwoBytesShardNoWithObsoleteHandles");
-
-        UNIT_ASSERT_EQUAL(1, counter->GetAtomic());
-
-        const auto response = GetStorageStats(service, fsId);
-        const auto& stats = response.GetStats();
-        UNIT_ASSERT_EQUAL(MaxOneByteShardCount, stats.GetShardStats().size());
     }
 
     SERVICE_TEST(ShouldReturnListNodesMissingFromShardsWithUnsafeFlag)

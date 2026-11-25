@@ -36,6 +36,11 @@ struct TMultiShardCreateConfig
     std::optional<NProtoPrivate::TFileSystemShardCreationState> State;
 };
 
+TVector<TMultiShardCreateConfig::TShardConfig> ConvertToShardConfigs(
+    TVector<NKikimrFileStore::TConfig> ordinaryShards,
+    TVector<NKikimrFileStore::TConfig> fastShards,
+    std::optional<NProto::EFastShardStorageKind> fastShardStorageKind);
+
 auto InitShardCreationState(
     const NProtoPrivate::TFileSystemShardCreationState& saved,
     const TMultiShardCreateConfig& config)
