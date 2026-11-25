@@ -815,6 +815,9 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(VolumeBalancerEnabled,                      bool,       false         )\
     xxx(DiskRegistryBreakDevicesOnRemoveUnavailableHost,                       \
                                                  bool,      false           )\
+    xxx(VolumeBalancerAutoWarningEnabled,           bool,       false         )\
+    xxx(VolumeBalancerSufferCountThreshold,         ui32,       10            )\
+    xxx(VolumeBalancerWarningSampleCount,           ui32,       4             )\
 
 // BLOCKSTORE_STORAGE_CONFIG_RW
 // clang-format on

@@ -1839,4 +1839,16 @@ message TStorageServiceConfig
     // Allows to boot ydb BlobDepot tablet which are needed for
     // blobstorage groups decommition for NBS disks.
     optional bool AllowBlobDepotTablets = 567;
+
+    // Switch volume balancer to warning state automatically, if any of
+    // preempted volumes suffers.
+    optional bool VolumeBalancerAutoWarningEnabled = 568;
+
+    // The maximum value of SufferCount used to determine that preempted
+    // volume suffers to make a decision about an automatic warning.
+    optional uint32 VolumeBalancerSufferCountThreshold = 569;
+
+    // The number of SufferCount measurements required to make a decision
+    // about an automatic warning.
+    optional uint32 VolumeBalancerWarningSampleCount = 570;
 }
