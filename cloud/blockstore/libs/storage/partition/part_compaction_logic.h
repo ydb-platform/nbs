@@ -7,6 +7,7 @@
 #include <cloud/blockstore/libs/storage/core/public.h>
 #include <cloud/blockstore/libs/storage/model/channel_data_kind.h>
 #include <cloud/blockstore/libs/storage/partition/model/block_mask.h>
+#include <cloud/blockstore/libs/storage/partition_common/model/blob_compression_metadata.h>
 
 #include <cloud/storage/core/libs/common/block_buffer.h>
 #include <cloud/storage/core/libs/common/guarded_sglist.h>
@@ -19,6 +20,8 @@
 #include <util/generic/ptr.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
+
+#include <variant>
 
 namespace NKikimr {
     class TTabletStorageInfo;
@@ -46,7 +49,7 @@ struct TRangeCompactionInfo
 {
     const TBlockRange32 BlockRange;
     const TPartialBlobId OriginalBlobId;
-    const TPartialBlobId DataBlobId;
+    TPartialBlobId DataBlobId;
     const TBlockMask DataBlobSkipMask;
     const TPartialBlobId ZeroBlobId;
     const TBlockMask ZeroBlobSkipMask;
@@ -57,7 +60,8 @@ struct TRangeCompactionInfo
     TVector<std::optional<ui32>> BlockChecksums;
     const EChannelDataKind ChannelDataKind;
 
-    TGuardedBuffer<TBlockBuffer> BlobContent;
+    std::variant<TGuardedBuffer<TBlockBuffer>, TString> BlobContent;
+    TBlobCompressionMetadata CompressionMetadata;
     TVector<ui32> ZeroBlocks;
     TAffectedBlobs AffectedBlobs;
     TAffectedBlocks AffectedBlocks;
