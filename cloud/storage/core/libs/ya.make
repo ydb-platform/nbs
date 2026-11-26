@@ -7,6 +7,7 @@ RECURSE(
     compression
     coroutine
     daemon
+    device_mapper
     diagnostics
     endpoints
     features
