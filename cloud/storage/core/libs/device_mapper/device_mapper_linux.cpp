@@ -174,19 +174,19 @@ void CreateNode(const TDeviceInfo& info, ui64 dev)
     }
 }
 
-void RemoveNode(const TDeviceInfo& info)
+void RemoveNode(const TDeviceInfo& info, ui64 dev)
 {
     struct stat st = {};
-    if (lstat(info.Path.c_str(), &st) < 0) {
+    if (stat(info.Path.c_str(), &st) < 0) {
         if (errno == ENOENT) {
             return;
         }
         THROW_SYSTEM_ERROR("Cannot stat " << info.Path);
     }
-    if (!S_ISBLK(st.st_mode) && !S_ISLNK(st.st_mode)) {
+    if (!S_ISBLK(st.st_mode) || st.st_rdev != dev) {
         THROW_SERVICE_ERROR(
             E_INVALID_STATE,
-            "Device mapper path is not a device node: " << info.Path);
+            "Device mapper node does not match mapping: " << info.Path);
     }
     if (unlink(info.Path.c_str()) < 0 && errno != ENOENT) {
         THROW_SYSTEM_ERROR("Cannot remove " << info.Path);
@@ -265,15 +265,18 @@ TMapping GetMapping(TFileHandle& control, const TDeviceInfo& info)
     return {create.Header().dev, create.Header().flags, true};
 }
 
-void RemoveMapping(TFileHandle& control, const TDeviceInfo& info)
+// Returns the removed mapping's device number, or nullopt if it doesn't exist.
+std::optional<ui64> RemoveMapping(TFileHandle& control, const TDeviceInfo& info)
 {
-    if (!GetStatus(control, info)) {
-        return;
+    const auto status = GetStatus(control, info);
+    if (!status) {
+        return std::nullopt;
     }
 
-    // We don't use deferred removal, so busy mapping removal will fail
+    // We don't use deferred removal, so busy mapping removal will fail.
     TRequest remove({}, info.Uuid);
     remove.Submit(control, DM_DEV_REMOVE);
+    return status->dev;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -385,8 +388,9 @@ private:
         if (!control.IsOpen()) {
             THROW_SYSTEM_ERROR("Cannot open " << controlPath);
         }
-        RemoveMapping(control, info);
-        RemoveNode(info);
+        if (const auto dev = RemoveMapping(control, info)) {
+            RemoveNode(info, *dev);
+        }
     }
 
     void DoResize(const TString& path,const TString& mappedPath, ui64 bytes)
