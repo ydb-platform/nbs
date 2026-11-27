@@ -125,9 +125,10 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 FormatError(compressor.GetError()));
             auto blobOrError = compressor.GetResult()->CompressBlob(
                 sgListOrError.GetResult(),
-                false /* isSsd */,
+                false,   // isSsd
                 NKikimr::TBlobStorageGroupType(),
-                NKikimr::TErasureType::CrcModeNone);
+                NKikimr::TErasureType::CrcModeNone,
+                false);   // calculateChecksums
             UNIT_ASSERT_C(
                 !HasError(blobOrError.GetError()),
                 FormatError(blobOrError.GetError()));

@@ -357,7 +357,8 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlob(
     std::span<const TBlockDataRef> blobPayload,
     bool isSsd,
     const NKikimr::TBlobStorageGroupType& groupType,
-    NKikimr::TErasureType::ECrcMode crcMode) const
+    NKikimr::TErasureType::ECrcMode crcMode,
+    bool calculateChecksums) const
 {
     const auto& config = CompressionConfig;
     if (blobPayload.empty()) {
@@ -381,8 +382,19 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlob(
     auto data = TString::Uninitialized(originalSize);
     SgListCopy(blobPayload, TBlockDataRef(data.data(), data.size()));
 
+    TVector<ui32> checksums;
+    if (calculateChecksums) {
+        checksums.reserve(blobPayload.size());
+        for (size_t offset = 0; offset < data.size();
+             offset += config.BlockSize)
+        {
+            checksums.push_back(
+                ComputeDefaultDigest({data.data() + offset, config.BlockSize}));
+        }
+    }
+
     const auto chunkSize = static_cast<ui32>(config.ChunkSize);
-    return CompressChunks(
+    auto compressed = CompressChunks(
         Codec,
         config.BlockSize,
         chunkSize,
@@ -394,15 +406,29 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlob(
             config),
         data,
         SplitIntoChunks({static_cast<ui32>(originalSize)}, chunkSize));
+    if (HasError(compressed.GetError())) {
+        return compressed.GetError();
+    }
+    auto result = compressed.ExtractResult();
+    return TCompressedBlob{
+        std::move(result.Content),
+        std::move(result.Info),
+        std::move(checksums)};
 }
 
 TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
     std::span<const TBlockDataRef> blobPayload,
     bool isSsd,
     const NKikimr::TBlobStorageGroupType& groupType,
-    NKikimr::TErasureType::ECrcMode crcMode) const
+    NKikimr::TErasureType::ECrcMode crcMode,
+    bool calculateChecksums) const
 {
-    auto compressed = CompressBlob(blobPayload, isSsd, groupType, crcMode);
+    auto compressed = CompressBlob(
+        blobPayload,
+        isSsd,
+        groupType,
+        crcMode,
+        calculateChecksums);
     if (HasError(compressed.GetError())) {
         return compressed.GetError();
     }
