@@ -1,6 +1,9 @@
 #include "volume_ut.h"
 
 #include <cloud/blockstore/libs/common/constants.h>
+#include <cloud/blockstore/libs/configs_manager/events.h>
+#include <cloud/blockstore/libs/configs_manager/public.h>
+#include <cloud/blockstore/libs/configs_manager/testlib/dynconfig.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
 #include <cloud/blockstore/libs/storage/api/fresh_blocks_writer.h>
 #include <cloud/blockstore/libs/storage/api/volume_proxy.h>
@@ -10506,6 +10509,300 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
             volume.GetStorageConfig()
                 ->Record.GetStorageConfig()
                 .GetMaxMigrationIoDepth());
+    }
+
+    // Verify that global RW updates reach a running partition without a
+    // restart, while the persisted patch and live ICB overrides retain their
+    // priority.
+    Y_UNIT_TEST(ShouldUpdatePatchedStorageConfigWithoutRestartingPartitions)
+    {
+        // Start a partition with a local field equal to its global value.
+        NProto::TStorageServiceConfig config;
+        config.SetMaxReadWriteRangeSize(DefaultBlockSize);
+        config.SetMaxMigrationIoDepth(4);
+
+        auto runtime = PrepareTestActorRuntime(config);
+
+        // Use a test mailbox for ConfigsManager; send updates explicitly.
+        const auto manager = runtime->AllocateEdgeActor();
+        runtime->RegisterService(MakeConfigsManagerServiceId(), manager);
+
+        THashSet<TActorId> subscribers;
+        TActorId volumeActor;
+        ui32 partitionStarts = 0;
+
+        // Observe subscriptions, resolve the Volume actor and detect restarts.
+        runtime->SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                switch (event->GetTypeRewrite()) {
+                    case TEvConfigsManager::EvSetConfigSubscriptionRequest:
+                        // Remember senders to verify that Volume subscribes.
+                        subscribers.insert(event->Sender);
+                        break;
+
+                    case TEvVolume::EvGetStorageConfigRequest:
+                        // Resolve the tablet actor behind the client pipe
+                        // so configuration updates can be sent to it directly.
+                        volumeActor = event->GetRecipientRewrite();
+                        break;
+
+                    case TEvPartition::EvWaitReadyResponse:
+                        // Count readiness replies to detect partition restarts.
+                        ++partitionStarts;
+                        break;
+                }
+
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        TVolumeClient volume(*runtime);
+        volume.UpdateVolumeConfig();
+
+        // Mount a client for read requests used to check runtime updates.
+        auto client = CreateVolumeClientInfo(
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_REMOTE,
+            false);
+        volume.AddClient(client);
+        volume.WaitReady();
+
+        // Keep an explicit local value even when it matches the global value,
+        // so later global changes cannot replace it.
+        NProto::TStorageServiceConfig patch;
+        patch.SetMaxMigrationIoDepth(config.GetMaxMigrationIoDepth());
+        volume.ChangeStorageConfig(patch);
+        volume.WaitReady();
+
+        // Resolve Volume and record the baseline after the patch-triggered
+        // partition restart. Later dynamic updates must not increase this
+        // count.
+        volume.GetStorageConfig();
+        UNIT_ASSERT(subscribers.contains(volumeActor));
+        UNIT_ASSERT(partitionStarts > 0);
+        const ui32 initialPartitionStarts = partitionStarts;
+
+        // Reject a request that exceeds the initial limit.
+        const auto range = TBlockRange64::WithLength(0, 2);
+        volume.SendReadBlocksRequest(range, client.GetClientId());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            volume.RecvReadBlocksResponse()->GetStatus());
+
+        // Apply a new global limit via dynconfig and keep the explicit local
+        // migration value.
+        NProto::TBlockstoreConfig proto;
+        *proto.MutableStorageService() = config;
+        proto.MutableStorageService()->SetMaxReadWriteRangeSize(
+            2 * DefaultBlockSize);
+        proto.MutableStorageService()->SetMaxMigrationIoDepth(8);
+        auto provider =
+            std::make_shared<NTestDynconfig::TTestBlockstoreConfigProvider>(
+                proto);
+
+        // Deliver the dynconfig update and get the resulting configuration.
+        NTestDynconfig::SendDynconfigTo(*runtime, volumeActor, provider);
+        auto response = volume.GetStorageConfig();
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            4,
+            response->Record.GetStorageConfig().GetMaxMigrationIoDepth());
+
+        // Serve the previously rejected read without restarting partitions.
+        volume.ReadBlocks(range, client.GetClientId());
+        UNIT_ASSERT_VALUES_EQUAL(initialPartitionStarts, partitionStarts);
+
+        // Keep ICB above both sources and restore the local value afterwards.
+        auto& board = *runtime->GetAppData().Icb;
+        TAtomic previousValue = {};
+        board.SetValue("BlockStore_MaxMigrationIoDepth", 16, previousValue);
+
+        // Change the global value via dynconfig while the ICB override is
+        // active.
+        provider->Config.MutableStorageService()->SetMaxMigrationIoDepth(32);
+        provider->Publish();
+        NTestDynconfig::SendDynconfigTo(*runtime, volumeActor, provider);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            16,
+            volume.GetStorageConfig()
+                ->Record.GetStorageConfig()
+                .GetMaxMigrationIoDepth());
+
+        // Remove the ICB override and expose the persisted local value again.
+        board.RestoreDefault("BlockStore_MaxMigrationIoDepth");
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            4,
+            volume.GetStorageConfig()
+                ->Record.GetStorageConfig()
+                .GetMaxMigrationIoDepth());
+
+        // Remove a global field via dynconfig and use its compiled default on
+        // the same actor.
+        provider->Config.MutableStorageService()->ClearMaxReadWriteRangeSize();
+        provider->Publish();
+        NTestDynconfig::SendDynconfigTo(*runtime, volumeActor, provider);
+
+        // Wait for Volume to process the update before sending I/O to its
+        // partition.
+        volume.GetStorageConfig();
+
+        // Exceed the previous two-block limit to check the compiled default.
+        volume.ReadBlocks(
+            TBlockRange64::WithLength(0, 3),
+            client.GetClientId());
+        UNIT_ASSERT_VALUES_EQUAL(initialPartitionStarts, partitionStarts);
+
+        // Remove the local patch against the latest processed global values.
+        volume.ChangeStorageConfig(NProto::TStorageServiceConfig{});
+        volume.WaitReady();
+
+        // Check the latest global value and the restart caused by
+        // ChangeStorageConfig.
+        UNIT_ASSERT_VALUES_EQUAL(
+            32,
+            volume.GetStorageConfig()
+                ->Record.GetStorageConfig()
+                .GetMaxMigrationIoDepth());
+        UNIT_ASSERT(partitionStarts > initialPartitionStarts);
+    }
+
+    // Verify dynamic configuration updates for volumes with and without a local
+    // patch, including updates after the patch is reloaded from the database.
+    Y_UNIT_TEST(ShouldApplyDynamicStorageConfigBothWithAndWithoutPatch)
+    {
+        // Create two volumes sharing the same initial global configuration.
+        NProto::TStorageServiceConfig config;
+        config.SetMaxMigrationIoDepth(4);
+        config.SetMaxMigrationBandwidth(100);
+
+        auto runtime = PrepareTestActorRuntime(config);
+
+        // Resolve tablet actor IDs from requests sent through client pipes.
+        TActorId volumeActor;
+        runtime->SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                    TEvVolume::EvGetStorageConfigRequest)
+                {
+                    volumeActor = event->GetRecipientRewrite();
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        TVolumeClient first(*runtime);
+        first.UpdateVolumeConfig();
+        first.WaitReady();
+
+        // Give the first volume a local value that must survive global
+        // dynconfig updates.
+        NProto::TStorageServiceConfig patch;
+        patch.SetMaxMigrationIoDepth(3);
+        first.ChangeStorageConfig(patch);
+        first.WaitReady();
+
+        // Capture the patched volume actor for direct update delivery.
+        first.GetStorageConfig();
+        const auto firstActor = volumeActor;
+
+        // Start an unpatched volume with a different partition tablet so the
+        // two volumes do not try to boot the same partition.
+        TVolumeClient second(*runtime, 0, TestVolumeTablets[1]);
+        auto secondRequest = second.CreateUpdateVolumeConfigRequest();
+        secondRequest->Record.MutableVolumeConfig()->SetDiskId("vol1");
+        secondRequest->Record.MutablePartitions(0)->SetTabletId(
+            TestPartitionTablets[1]);
+
+        second.SendToPipe(std::move(secondRequest));
+        UNIT_ASSERT_VALUES_EQUAL(
+            NKikimrBlockStore::OK,
+            second.RecvUpdateVolumeConfigResponse()->Record.GetStatus());
+        second.WaitReady();
+
+        // Capture the unpatched volume actor separately.
+        second.GetStorageConfig();
+        const auto secondActor = volumeActor;
+        UNIT_ASSERT(firstActor != secondActor);
+
+        // Retain a notification while a newer global configuration is
+        // published.
+        NProto::TBlockstoreConfig proto;
+        *proto.MutableStorageService() = config;
+        proto.MutableStorageService()->SetMaxMigrationIoDepth(8);
+        proto.MutableStorageService()->SetMaxMigrationBandwidth(200);
+        auto provider =
+            std::make_shared<NTestDynconfig::TTestBlockstoreConfigProvider>(
+                proto);
+        const auto olderConfig = provider->Get();
+
+        // Publish newer values while retaining the old configuration for
+        // delivery to the patched volume.
+        provider->Config.MutableStorageService()->SetMaxMigrationIoDepth(16);
+        provider->Config.MutableStorageService()->SetMaxMigrationBandwidth(300);
+        provider->Publish();
+
+        // Process the retained dynconfig without reading the newer live
+        // proto or changing the other volume's configuration.
+        NTestDynconfig::SendDynconfigTo(*runtime, firstActor, olderConfig);
+        auto response = first.GetStorageConfig();
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            response->Record.GetStorageConfig().GetMaxMigrationIoDepth());
+        UNIT_ASSERT_VALUES_EQUAL(
+            200,
+            response->Record.GetStorageConfig().GetMaxMigrationBandwidth());
+
+        // Check that updating the patched volume did not change the other one.
+        response = second.GetStorageConfig();
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            4,
+            response->Record.GetStorageConfig().GetMaxMigrationIoDepth());
+        UNIT_ASSERT_VALUES_EQUAL(
+            100,
+            response->Record.GetStorageConfig().GetMaxMigrationBandwidth());
+
+        // Deliver the latest dynconfig only to the unpatched volume.
+        NTestDynconfig::SendDynconfigTo(*runtime, secondActor, provider);
+        response = second.GetStorageConfig();
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            16,
+            response->Record.GetStorageConfig().GetMaxMigrationIoDepth());
+        UNIT_ASSERT_VALUES_EQUAL(
+            300,
+            response->Record.GetStorageConfig().GetMaxMigrationBandwidth());
+
+        // Keep the patched volume on its previously processed global values.
+        UNIT_ASSERT_VALUES_EQUAL(
+            200,
+            first.GetStorageConfig()
+                ->Record.GetStorageConfig()
+                .GetMaxMigrationBandwidth());
+
+        // Reload the persisted patch and apply another global update.
+        first.RebootTablet();
+        first.WaitReady();
+
+        // Resolve the replacement tablet actor before sending it an update.
+        first.GetStorageConfig();
+        UNIT_ASSERT(volumeActor != firstActor);
+
+        // Combine the latest global values with the patch restored from the
+        // database.
+        NTestDynconfig::SendDynconfigTo(*runtime, volumeActor, provider);
+        response = first.GetStorageConfig();
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            response->Record.GetStorageConfig().GetMaxMigrationIoDepth());
+        UNIT_ASSERT_VALUES_EQUAL(
+            300,
+            response->Record.GetStorageConfig().GetMaxMigrationBandwidth());
     }
 
     Y_UNIT_TEST(ShouldGetStorageConfig)

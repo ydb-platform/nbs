@@ -48,7 +48,6 @@ resumes reading the raw value; it does not clamp the value returned by a getter.
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/generated_enum_reflection.h>
 #include <google/protobuf/text_format.h>
-#include <google/protobuf/util/message_differencer.h>
 
 #include <atomic>
 #include <bit>
@@ -1763,26 +1762,6 @@ BLOCKSTORE_DURATION_FEATURES(BLOCKSTORE_DURATION_FEATURE_GETTER)
 BLOCKSTORE_STRING_FEATURES(BLOCKSTORE_STRING_FEATURE_GETTER)
 
 #undef BLOCKSTORE_STRING_FEATURE_GETTER
-
-TStorageConfigPtr TStorageConfig::Merge(
-    TStorageConfigPtr config,
-    const NProto::TStorageServiceConfig& patch)
-{
-    const auto configProto = config->GetRwStorageConfigProto();
-    auto patchedConfigProto = *configProto;
-    patchedConfigProto.MergeFrom(patch);
-    if (google::protobuf::util::MessageDifferencer::Equals(
-            patchedConfigProto,
-            *configProto))
-    {
-        return config;
-    }
-
-    return std::make_shared<TStorageConfig>(
-        *config,
-        std::make_shared<const NProto::TStorageServiceConfig>(
-            std::move(patchedConfigProto)));
-}
 
 ui64 GetAllocationUnit(
     const TStorageConfig& config,
