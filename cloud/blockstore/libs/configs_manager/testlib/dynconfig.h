@@ -65,10 +65,18 @@ private:
 
 // Send a TEvConfigsManager::TEvConfigChanged configuration notice
 // without waiting for an acknowledgement or downstream updates.
-// Require a non-empty actorId and a non-null provider.
+// Require a non-empty 'actorId' and a non-null 'provider'.
 void SendDynconfigTo(
     NActors::TTestActorRuntime& runtime,
     NActors::TActorId actorId,
     IBlockstoreConfigGetterPtr provider);
+
+// Send the exact 'config' snapshot in a TEvConfigsManager::TEvConfigChanged
+// notification without waiting for processing by the consumer.
+// Require a non-empty 'actorId' and a non-null 'config'.
+void SendDynconfigTo(
+    NActors::TTestActorRuntime& runtime,
+    NActors::TActorId actorId,
+    IBlockstoreConfigPtr config);
 
 }   // namespace NCloud::NBlockStore::NTestDynconfig
