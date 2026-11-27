@@ -62,6 +62,7 @@ struct TRangeCompactionInfo
 
     std::variant<TGuardedBuffer<TBlockBuffer>, TString> BlobContent;
     TBlobCompressionMetadata CompressionMetadata;
+    bool CompressionFailed = false;
     TVector<ui32> ZeroBlocks;
     TAffectedBlobs AffectedBlobs;
     TAffectedBlocks AffectedBlocks;
