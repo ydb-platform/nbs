@@ -3,7 +3,8 @@
 #include "public.h"
 
 #include <cloud/blockstore/libs/common/block_range.h>
-#include <cloud/blockstore/libs/storage/protos/part.pb.h>
+
+#include <cloud/storage/core/protos/compression.pb.h>
 
 #include <util/generic/hash.h>
 #include <util/generic/vector.h>
@@ -19,13 +20,13 @@ struct TBlobToConfirm
     ui64 UniqueId;
     TBlockRange32 BlockRange;
     TVector<ui32> Checksums;
-    std::optional<NProto::TCompressionMetadata> CompressionMetadata;
+    std::optional<NProto::TBlobCompressionInfo> CompressionMetadata;
 
     TBlobToConfirm(
         ui64 uniqueId,
         const TBlockRange32& blockRange,
         const TVector<ui32>& checksums,
-        std::optional<NProto::TCompressionMetadata> compressionMetadata)
+        std::optional<NProto::TBlobCompressionInfo> compressionMetadata)
         : UniqueId(uniqueId)
         , BlockRange(blockRange)
         , Checksums(checksums)

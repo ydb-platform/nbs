@@ -1589,7 +1589,7 @@ bool TPartitionDatabaseImpl<TCounters>::ReadUnconfirmedBlobs(
             it.template GetValue<TTable::RangeStart>(),
             it.template GetValue<TTable::RangeEnd>());
 
-        std::optional<NProto::TCompressionMetadata> compressionMetadata;
+        std::optional<NProto::TBlobCompressionInfo> compressionMetadata;
         if (it.template HaveValue<TTable::CompressionMetadata>()) {
             compressionMetadata =
                 it.template GetValue<TTable::CompressionMetadata>();

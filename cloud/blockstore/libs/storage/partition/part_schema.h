@@ -421,7 +421,7 @@ struct TPartitionSchema
         struct CompressionMetadata
             : public Column<5, NKikimr::NScheme::NTypeIds::String>
         {
-            using Type = NProto::TCompressionMetadata;
+            using Type = NCloud::NProto::TBlobCompressionInfo;
         };
 
         using TKey = TableKey<CommitId, BlobId>;
