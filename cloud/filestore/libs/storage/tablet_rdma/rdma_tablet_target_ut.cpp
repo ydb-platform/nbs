@@ -267,8 +267,9 @@ Y_UNIT_TEST_SUITE(TRdmaTabletTargetTest)
         TEnv env;
 
         NProto::TRdmaConfig config;
-        config.SetListenAddress("::1");
-        config.SetListenPort(10022);
+        auto* endpoint = config.MutableTarget()->MutableEndpoint();
+        endpoint->SetHost("::1");
+        endpoint->SetPort(10022);
 
         auto target = env.CreateTarget(
             std::make_shared<TTestServer>(env.Endpoints),

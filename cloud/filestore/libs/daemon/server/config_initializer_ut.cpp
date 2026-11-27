@@ -344,9 +344,13 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
             Server {
                 Backlog: 64
             }
-            ListenAddress: "::1"
-            ListenPort: 10022
-            TabletRequestTimeout: 30000
+            Target {
+                Endpoint {
+                    Host: "::1"
+                    Port: 10022
+                }
+                TabletRequestTimeout: 30000
+            }
         )");
 
         auto options = CreateOptions();
@@ -356,11 +360,11 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
 
         UNIT_ASSERT(ci.RdmaConfig.GetServerEnabled());
         UNIT_ASSERT_VALUES_EQUAL(64, ci.RdmaConfig.GetServer().GetBacklog());
-        UNIT_ASSERT_VALUES_EQUAL("::1", ci.RdmaConfig.GetListenAddress());
-        UNIT_ASSERT_VALUES_EQUAL(10022, ci.RdmaConfig.GetListenPort());
-        UNIT_ASSERT_VALUES_EQUAL(
-            30000,
-            ci.RdmaConfig.GetTabletRequestTimeout());
+
+        const auto& target = ci.RdmaConfig.GetTarget();
+        UNIT_ASSERT_VALUES_EQUAL("::1", target.GetEndpoint().GetHost());
+        UNIT_ASSERT_VALUES_EQUAL(10022, target.GetEndpoint().GetPort());
+        UNIT_ASSERT_VALUES_EQUAL(30000, target.GetTabletRequestTimeout());
     }
 
     Y_UNIT_TEST(ShouldApplySystemTabletBackupPathFromCms)

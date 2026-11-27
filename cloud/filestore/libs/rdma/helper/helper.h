@@ -8,6 +8,11 @@ namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+NCloud::NStorage::NRdma::IClientPtr CreateRdmaClient(
+    ILoggingServicePtr logging,
+    IMonitoringServicePtr monitoring,
+    const NCloud::NProto::TRdmaClient& config);
+
 NCloud::NStorage::NRdma::IServerPtr CreateRdmaServer(
     ILoggingServicePtr logging,
     IMonitoringServicePtr monitoring,

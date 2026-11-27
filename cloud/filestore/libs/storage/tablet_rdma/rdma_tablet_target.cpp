@@ -101,16 +101,19 @@ IStartablePtr CreateRdmaTabletTarget(
     NCloud::NStorage::NRdma::IServerPtr server,
     TRdmaTabletRegistryPtr registry)
 {
+    const auto& target = config.GetTarget();
+    const auto& endpoint = target.GetEndpoint();
+
     TRdmaTabletTargetConfig targetConfig;
-    if (config.GetListenAddress()) {
-        targetConfig.ListenAddress = config.GetListenAddress();
+    if (endpoint.GetHost()) {
+        targetConfig.ListenAddress = endpoint.GetHost();
     }
-    if (config.GetListenPort()) {
-        targetConfig.ListenPort = config.GetListenPort();
+    if (endpoint.GetPort()) {
+        targetConfig.ListenPort = endpoint.GetPort();
     }
-    if (config.HasTabletRequestTimeout()) {
+    if (target.HasTabletRequestTimeout()) {
         targetConfig.TabletRequestTimeout =
-            TDuration::MilliSeconds(config.GetTabletRequestTimeout());
+            TDuration::MilliSeconds(target.GetTabletRequestTimeout());
     }
 
     return std::make_shared<TRdmaTabletTarget>(
