@@ -18,11 +18,15 @@ TTestBlockstoreConfigProvider::TTestBlockstoreConfigProvider(
     NProto::TBlockstoreConfig config,
     NStorage::TStorageConfigControlsPtr controls)
     : Config(std::move(config))
-    , Controls(
-          controls ? std::move(controls)
-                   : std::make_shared<NStorage::TStorageConfigControls>(
-                         Config.GetStorageService()))
-    , Holder(MakeBlockstoreConfig(Config, Controls, /*extraParameters=*/{}))
+    , StorageConfig(
+          controls ? std::make_shared<NStorage::TStorageConfig>(
+                         Config.GetStorageService(),
+                         nullptr,
+                         std::move(controls))
+                   : std::make_shared<NStorage::TStorageConfig>(
+                         Config.GetStorageService(),
+                         nullptr))
+    , Holder(BuildPublication())
 {}
 
 IBlockstoreConfigPtr TTestBlockstoreConfigProvider::Get() const
@@ -32,7 +36,22 @@ IBlockstoreConfigPtr TTestBlockstoreConfigProvider::Get() const
 
 void TTestBlockstoreConfigProvider::Publish()
 {
-    Holder.Set(MakeBlockstoreConfig(Config, Controls, /*extraParameters=*/{}));
+    Holder.Set(BuildPublication());
+}
+
+IBlockstoreConfigMutablePtr TTestBlockstoreConfigProvider::BuildPublication()
+{
+    auto publication = MakeBlockstoreConfig(
+        Config,
+        StorageConfig,
+        /*extraParameters=*/{});
+    const auto& publishedStorageConfig =
+        publication->GetPublishedStorageConfig();
+    StorageConfig->SetFeaturesConfig(
+        publishedStorageConfig->GetFeaturesConfig());
+    StorageConfig->SetRwStorageConfig(
+        publishedStorageConfig->GetRwStorageConfigProto());
+    return publication;
 }
 
 void SendDynconfigTo(

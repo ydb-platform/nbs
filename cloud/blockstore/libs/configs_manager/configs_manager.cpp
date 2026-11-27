@@ -122,8 +122,9 @@ private:
     // Monitoring metadata owned by the renderer and changed only by this actor.
     TBlockstoreConfigRenderer ConfigRenderer;
 
-    // ICB overrides shared by every published StorageConfig; non-null.
-    const NStorage::TStorageConfigControlsPtr StorageConfigControls;
+    // Live storage configuration reused by every publication and updated
+    // in runtime; non-null.
+    const NStorage::TStorageConfigMutablePtr StorageConfig;
 
     // ConfigsDispatcher actor; zero selects the node-local service.
     const TActorId ConfigsDispatcherId;
@@ -208,7 +209,7 @@ TConfigsManagerActor::TConfigsManagerActor(TConfigsManagerArgs args)
     , StaticConfig(std::move(args.StaticConfig))
     , StartupConfig(std::move(args.StartupConfig))
     , DynamicConfig(std::move(args.InitialDynamicConfig))
-    , StorageConfigControls(std::move(args.StorageConfigControls))
+    , StorageConfig(std::move(args.StorageConfig))
     , ConfigsDispatcherId(args.ConfigsDispatcherId)
 {
     InitRenderer(
@@ -539,7 +540,7 @@ void TConfigsManagerActor::Handle(
             StaticConfig,
             StartupConfig,
             newDynamicConfig,
-            StorageConfigControls,
+            StorageConfig,
             GetBlockstoreConfigExtraParameters(*currentConfig),
             diagnostics);
         rejectedSectionsReason = ReportConfigSectionsIssues(report, ctx);
@@ -554,9 +555,15 @@ void TConfigsManagerActor::Handle(
 
     // Publish before notifying consumers and acknowledging the dispatcher
     // so the new configuration is already available to readers.
+    const auto& storageConfig = newConfig->GetPublishedStorageConfig();
+    StorageConfig->SetRwStorageConfig(storageConfig->GetRwStorageConfigProto());
+    StorageConfig->GetControls()->UpdateDefaults(
+        *storageConfig->GetRwStorageConfigProto());
+    StorageConfig->SetFeaturesConfig(storageConfig->GetFeaturesConfig());
+
     ConfigHolder->Set(newConfig);
-    newConfig->GetStorageConfig()->UpdateControlsDefaults();
     DynamicConfig = std::move(newDynamicConfig);
+
     UpdateRendererOnAppliedConfig(
         ev,
         ctx,

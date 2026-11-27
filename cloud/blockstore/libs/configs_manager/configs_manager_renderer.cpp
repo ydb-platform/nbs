@@ -46,10 +46,13 @@ NProto::TBlockstoreConfig BuildEffectiveConfig(
     NProto::TBlockstoreConfig config;
 
     *config.MutableServer() = currentConfig.GetServerConfig()->GetAppConfig();
-    *config.MutableStorageService() =
-        currentConfig.GetStorageConfig()->GetEffectiveStorageConfigProto();
+    const auto& publishedStorageConfig =
+        currentConfig.GetPublishedStorageConfig();
+    auto& storage = *config.MutableStorageService();
+    storage = *publishedStorageConfig->GetRwStorageConfigProto();
+    currentConfig.GetStorageConfig()->GetControls()->ApplyOverridesTo(storage);
     *config.MutableFeatures() =
-        currentConfig.GetFeaturesConfig()->GetConfigProto();
+        publishedStorageConfig->GetFeaturesConfig()->GetConfigProto();
     *config.MutableDiagnostics() =
         currentConfig.GetDiagnosticsConfig()->GetConfigProto();
     *config.MutableDiscoveryService() =

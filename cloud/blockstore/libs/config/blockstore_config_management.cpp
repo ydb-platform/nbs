@@ -1,11 +1,3 @@
-/*******************************************************************************
-
-Configuration construction owns immutable runtime wrappers for all merged
-sections. Storage configuration copies retain the shared ICB controls and use
-the features wrapper created from the merged protobuf configuration.
-
-*******************************************************************************/
-
 #include "blockstore_config_management.h"
 
 #include "sections_update.h"
@@ -22,21 +14,21 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 // The private IBlockstoreConfig implementation and owner of its runtime
-// wrappers and protobuf sections. Only MakeBlockstoreConfig() and
-// MakeStartupBlockstoreConfig() create instances.
+// wrappers and protobuf sections.
 class TBlockstoreConfigImpl final: public IBlockstoreConfig
 {
 public:
     TBlockstoreConfigImpl(
         const NProto::TBlockstoreConfig& config,
         NFeatures::TFeaturesConfigPtr featuresConfig,
+        NStorage::TStorageServiceConfigPtr storageServiceConfig,
         NStorage::TStorageConfigPtr storageConfig,
         NStorage::TDiskAgentConfigPtr diskAgentConfig);
 
     const NServer::TServerAppConfigPtr& GetServerConfig() const override;
 
-    const NFeatures::TFeaturesConfigPtr&
-    GetFeaturesConfig() const override;
+    const NStorage::TStorageConfigPtr&
+    GetPublishedStorageConfig() const override;
 
     const NStorage::TStorageConfigPtr& GetStorageConfig() const override;
 
@@ -47,8 +39,7 @@ public:
 
     const NClient::TClientAppConfigPtr& GetEndpointConfig() const override;
 
-    const NStorage::TDiskAgentConfigPtr&
-    GetDiskAgentConfig() const override;
+    const NStorage::TDiskAgentConfigPtr& GetDiskAgentConfig() const override;
 
     const NStorage::TDiskRegistryProxyConfigPtr&
     GetDiskRegistryProxyConfig() const override;
@@ -57,16 +48,13 @@ public:
 
     const NRdma::TRdmaConfigPtr& GetRdmaConfig() const override;
 
-    const NYdbStats::TYdbStatsConfigPtr&
-    GetYdbStatsConfig() const override;
+    const NYdbStats::TYdbStatsConfigPtr& GetYdbStatsConfig() const override;
 
-    const NLogbroker::TLogbrokerConfigPtr&
-    GetLogbrokerConfig() const override;
+    const NLogbroker::TLogbrokerConfigPtr& GetLogbrokerConfig() const override;
 
     const NNotify::TNotifyConfigPtr& GetNotifyConfig() const override;
 
-    const NIamClient::TIamClientConfigPtr&
-    GetIamClientConfig() const override;
+    const NIamClient::TIamClientConfigPtr& GetIamClientConfig() const override;
 
     const TGrpcClientConfigPtr& GetKmsClientConfig() const override;
 
@@ -83,7 +71,7 @@ public:
 
 private:
     const NServer::TServerAppConfigPtr ServerConfig;
-    const NFeatures::TFeaturesConfigPtr FeaturesConfig;
+    const NStorage::TStorageConfigPtr PublishedStorageConfig;
     const NStorage::TStorageConfigPtr StorageConfig;
     const TDiagnosticsConfigPtr DiagnosticsConfig;
     const NDiscovery::TDiscoveryConfigPtr DiscoveryServiceConfig;
@@ -107,11 +95,15 @@ private:
 TBlockstoreConfigImpl::TBlockstoreConfigImpl(
     const NProto::TBlockstoreConfig& config,
     NFeatures::TFeaturesConfigPtr featuresConfig,
+    NStorage::TStorageServiceConfigPtr storageServiceConfig,
     NStorage::TStorageConfigPtr storageConfig,
     NStorage::TDiskAgentConfigPtr diskAgentConfig)
     : ServerConfig(
           std::make_shared<NServer::TServerAppConfig>(config.GetServer()))
-    , FeaturesConfig(std::move(featuresConfig))
+    , PublishedStorageConfig(std::make_shared<NStorage::TStorageConfig>(
+          *storageServiceConfig,
+          std::move(featuresConfig),
+          nullptr))
     , StorageConfig(std::move(storageConfig))
     , DiagnosticsConfig(
           std::make_shared<TDiagnosticsConfig>(config.GetDiagnostics()))
@@ -147,7 +139,7 @@ TBlockstoreConfigImpl::TBlockstoreConfigImpl(
           std::make_shared<NProto::TVolumeThrottlingServiceConfig>(
               config.GetVolumeThrottling()))
 {
-    Y_ABORT_UNLESS(FeaturesConfig);
+    Y_ABORT_UNLESS(PublishedStorageConfig->GetFeaturesConfig());
     Y_ABORT_UNLESS(StorageConfig);
     Y_ABORT_UNLESS(DiskAgentConfig);
 }
@@ -158,10 +150,10 @@ TBlockstoreConfigImpl::GetServerConfig() const
     return ServerConfig;
 }
 
-const NFeatures::TFeaturesConfigPtr&
-TBlockstoreConfigImpl::GetFeaturesConfig() const
+const NStorage::TStorageConfigPtr&
+TBlockstoreConfigImpl::GetPublishedStorageConfig() const
 {
-    return FeaturesConfig;
+    return PublishedStorageConfig;
 }
 
 const NStorage::TStorageConfigPtr&
@@ -170,8 +162,7 @@ TBlockstoreConfigImpl::GetStorageConfig() const
     return StorageConfig;
 }
 
-const TDiagnosticsConfigPtr&
-TBlockstoreConfigImpl::GetDiagnosticsConfig() const
+const TDiagnosticsConfigPtr& TBlockstoreConfigImpl::GetDiagnosticsConfig() const
 {
     return DiagnosticsConfig;
 }
@@ -200,8 +191,7 @@ TBlockstoreConfigImpl::GetDiskRegistryProxyConfig() const
     return DiskRegistryProxyConfig;
 }
 
-const NSpdk::TSpdkEnvConfigPtr&
-TBlockstoreConfigImpl::GetSpdkEnvConfig() const
+const NSpdk::TSpdkEnvConfigPtr& TBlockstoreConfigImpl::GetSpdkEnvConfig() const
 {
     return SpdkEnvConfig;
 }
@@ -223,8 +213,7 @@ TBlockstoreConfigImpl::GetLogbrokerConfig() const
     return LogbrokerConfig;
 }
 
-const NNotify::TNotifyConfigPtr&
-TBlockstoreConfigImpl::GetNotifyConfig() const
+const NNotify::TNotifyConfigPtr& TBlockstoreConfigImpl::GetNotifyConfig() const
 {
     return NotifyConfig;
 }
@@ -235,8 +224,7 @@ TBlockstoreConfigImpl::GetIamClientConfig() const
     return IamClientConfig;
 }
 
-const TGrpcClientConfigPtr&
-TBlockstoreConfigImpl::GetKmsClientConfig() const
+const TGrpcClientConfigPtr& TBlockstoreConfigImpl::GetKmsClientConfig() const
 {
     return KmsClientConfig;
 }
@@ -252,14 +240,12 @@ const TRootKmsConfigPtr& TBlockstoreConfigImpl::GetRootKmsConfig() const
     return RootKmsConfig;
 }
 
-const NCells::TCellsConfigPtr&
-TBlockstoreConfigImpl::GetCellsConfig() const
+const NCells::TCellsConfigPtr& TBlockstoreConfigImpl::GetCellsConfig() const
 {
     return CellsConfig;
 }
 
-const TLocalNVMeConfigPtr&
-TBlockstoreConfigImpl::GetLocalNVMeConfig() const
+const TLocalNVMeConfigPtr& TBlockstoreConfigImpl::GetLocalNVMeConfig() const
 {
     return LocalNVMeConfig;
 }
@@ -368,7 +354,8 @@ NConfig::TConfigPreparationDiagnostics NormalizeDynamicBlockstoreConfig(
 
         if (dynamicServer.HasPort() &&
             !dynamicConfig.GetDiscoveryService().HasConductorInstancePort() &&
-            staticDiscovery.GetConductorInstancePort() == staticServer.GetPort())
+            staticDiscovery.GetConductorInstancePort() ==
+                staticServer.GetPort())
         {
             dynamicConfig.MutableDiscoveryService()->SetConductorInstancePort(
                 dynamicServer.GetPort());
@@ -394,7 +381,7 @@ bool IsPrivateDatabaseConfigEnabled(
     return dynamicYamlConfigurationEnabled && !temporaryServer;
 }
 
-NProto::TBlockstoreConfig MergeBlockstoreConfigSources(
+NProto::TBlockstoreConfig MergeBlockstoreConfigProtos(
     const NProto::TBlockstoreConfig& staticConfig,
     const NProto::TBlockstoreConfig& dynamicConfig)
 {
@@ -418,7 +405,9 @@ TBlockstoreConfigExtraParameters GetBlockstoreConfigExtraParameters(
     };
 }
 
-IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
+////////////////////////////////////////////////////////////////////////////////
+
+TBlockstoreConfigBuildResult MakeBlockstoreConfig(
     const NProto::TBlockstoreConfig& config,
     NStorage::TStorageConfigControlsPtr controls,
     TBlockstoreConfigExtraParameters extraParameters)
@@ -430,6 +419,59 @@ IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
         config.GetStorageService(),
         featuresConfig,
         std::move(controls));
+    auto storageServiceConfig = storageConfig->GetRwStorageConfigProto();
+    auto diskAgentConfig = std::make_shared<NStorage::TDiskAgentConfig>(
+        config.GetDiskAgent(),
+        std::move(extraParameters.DiskAgent.Rack),
+        extraParameters.DiskAgent.NetworkMbitThroughput);
+
+    return {
+        .Config = MakeIntrusive<TBlockstoreConfigImpl>(
+            config,
+            std::move(featuresConfig),
+            std::move(storageServiceConfig),
+            storageConfig,
+            std::move(diskAgentConfig)),
+        .StorageConfig = std::move(storageConfig),
+    };
+}
+
+TBlockstoreConfigBuildResult MakeBlockstoreConfig(
+    const NProto::TBlockstoreConfig& config,
+    const NStorage::TStorageConfig& storageConfig,
+    const NStorage::TDiskAgentConfig& diskAgentConfig)
+{
+    auto featuresConfig =
+        std::make_shared<NFeatures::TFeaturesConfig>(config.GetFeatures());
+    auto storageConfigCopy = std::make_shared<NStorage::TStorageConfig>(
+        *storageConfig.GetRwStorageConfigProto(),
+        featuresConfig,
+        storageConfig.GetControls());
+    auto rawStorage = storageConfigCopy->GetRwStorageConfigProto();
+    auto diskAgentConfigCopy =
+        std::make_shared<NStorage::TDiskAgentConfig>(diskAgentConfig);
+
+    return {
+        .Config = MakeIntrusive<TBlockstoreConfigImpl>(
+            config,
+            std::move(featuresConfig),
+            std::move(rawStorage),
+            storageConfigCopy,
+            std::move(diskAgentConfigCopy)),
+        .StorageConfig = std::move(storageConfigCopy),
+    };
+}
+
+IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
+    const NProto::TBlockstoreConfig& config,
+    NStorage::TStorageConfigPtr sharedStorageConfig,
+    TBlockstoreConfigExtraParameters extraParameters)
+{
+    auto featuresConfig =
+        std::make_shared<NFeatures::TFeaturesConfig>(config.GetFeatures());
+    auto storageServiceConfig =
+        std::make_shared<const NProto::TStorageServiceConfig>(
+            config.GetStorageService());
     auto diskAgentConfig = std::make_shared<NStorage::TDiskAgentConfig>(
         config.GetDiskAgent(),
         std::move(extraParameters.DiskAgent.Rack),
@@ -438,28 +480,9 @@ IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
     return MakeIntrusive<TBlockstoreConfigImpl>(
         config,
         std::move(featuresConfig),
-        std::move(storageConfig),
+        std::move(storageServiceConfig),
+        std::move(sharedStorageConfig),
         std::move(diskAgentConfig));
-}
-
-IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
-    const NProto::TBlockstoreConfig& config,
-    const NStorage::TStorageConfig& storageConfig,
-    const NStorage::TDiskAgentConfig& diskAgentConfig)
-{
-    auto featuresConfig =
-        std::make_shared<NFeatures::TFeaturesConfig>(config.GetFeatures());
-    auto storageConfigCopy =
-        std::make_shared<NStorage::TStorageConfig>(storageConfig);
-    storageConfigCopy->SetFeaturesConfig(featuresConfig);
-    auto diskAgentConfigCopy =
-        std::make_shared<NStorage::TDiskAgentConfig>(diskAgentConfig);
-
-    return MakeIntrusive<TBlockstoreConfigImpl>(
-        config,
-        std::move(featuresConfig),
-        std::move(storageConfigCopy),
-        std::move(diskAgentConfigCopy));
 }
 
 TBlockstoreConfigBuildResult MakeStartupBlockstoreConfig(
@@ -472,18 +495,15 @@ TBlockstoreConfigBuildResult MakeStartupBlockstoreConfig(
     auto normalizationDiagnostics =
         NormalizeDynamicBlockstoreConfig(staticConfig, dynamicConfigCopy);
 
-    auto proto = MergeBlockstoreConfigSources(staticConfig, dynamicConfigCopy);
-    auto config = MakeBlockstoreConfig(
+    auto proto = MergeBlockstoreConfigProtos(staticConfig, dynamicConfigCopy);
+    auto result = MakeBlockstoreConfig(
         proto,
         std::move(controls),
         std::move(extraParameters));
-
-    return {
-        .Proto = std::move(proto),
-        .Config = std::move(config),
-        .HasDynamicOverrides = HasKnownFields(dynamicConfigCopy),
-        .NormalizationDiagnostics = std::move(normalizationDiagnostics),
-    };
+    result.Proto = std::move(proto);
+    result.HasDynamicOverrides = HasKnownFields(dynamicConfigCopy);
+    result.NormalizationDiagnostics = std::move(normalizationDiagnostics);
+    return result;
 }
 
 NConfig::TConfigPreparationDiagnostics PrepareRuntimeBlockstoreConfig(
@@ -492,7 +512,7 @@ NConfig::TConfigPreparationDiagnostics PrepareRuntimeBlockstoreConfig(
     const NProto::TBlockstoreConfig& dynamicConfig,
     NProto::TBlockstoreConfig& runtimeConfig)
 {
-    auto config = MergeBlockstoreConfigSources(staticConfig, dynamicConfig);
+    auto config = MergeBlockstoreConfigProtos(staticConfig, dynamicConfig);
     auto diagnostics =
         NConfig::FilterRuntimeConfig(staticConfig, startupConfig, config);
     runtimeConfig = std::move(config);
@@ -503,7 +523,7 @@ IBlockstoreConfigMutablePtr MakeRuntimeBlockstoreConfig(
     const NProto::TBlockstoreConfig& staticConfig,
     const NProto::TBlockstoreConfig& startupConfig,
     const NProto::TBlockstoreConfig& dynamicConfig,
-    NStorage::TStorageConfigControlsPtr controls,
+    NStorage::TStorageConfigPtr sharedStorageConfig,
     TBlockstoreConfigExtraParameters extraParameters,
     NConfig::TConfigPreparationDiagnostics& diagnostics)
 {
@@ -528,7 +548,7 @@ IBlockstoreConfigMutablePtr MakeRuntimeBlockstoreConfig(
     // throws; replace it only for a completed configuration.
     auto config = MakeBlockstoreConfig(
         runtimeConfig,
-        std::move(controls),
+        std::move(sharedStorageConfig),
         std::move(extraParameters));
     diagnostics = std::move(configDiagnostics);
     return config;
