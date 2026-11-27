@@ -4,8 +4,8 @@ Test configuration publications and notifications for direct ConfigsManager
 subscribers. Edit the public TTestBlockstoreConfigProvider::Config protobuf
 draft, call TTestBlockstoreConfigProvider::Publish(), and use SendDynconfigTo()
 to send the current snapshot to a consumer. Published protobuf values remain
-independent of draft edits. Published storage configurations share the same
-live ICB controls.
+independent of draft edits. Each publication refers to the same live Storage
+object, including its live feature rules and ICB controls.
 
 *******************************************************************************/
 
@@ -51,12 +51,16 @@ public:
     void Publish();
 
 private:
-    // Live ICB controls shared by all publications; non-null for this lifetime.
-    const NStorage::TStorageConfigControlsPtr Controls;
+    // Live storage configuration shared by all published aggregates.
+    const NStorage::TStorageConfigMutablePtr StorageConfig;
 
     // Latest publication retained by the provider; older configurations stay valid
     // while their readers retain them.
     TBlockstoreConfigHolder Holder;
+
+    // Build a snapshot from 'Config' and update RW values and feature rules
+    // in the shared 'StorageConfig'.
+    IBlockstoreConfigMutablePtr BuildPublication();
 };
 
 // Send a TEvConfigsManager::TEvConfigChanged configuration notice

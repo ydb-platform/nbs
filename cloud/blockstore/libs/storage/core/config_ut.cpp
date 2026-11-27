@@ -21,6 +21,8 @@ namespace NCloud::NBlockStore::NStorage {
 
 namespace {
 
+////////////////////////////////////////////////////////////////////////////////
+
 using TStorageProto = NProto::TStorageServiceConfig;
 
 // Check that a field has an applicable override with the expected value.
@@ -105,6 +107,136 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
     {
         const auto error = TStorageConfig::VerifyParameterMarkers();
         UNIT_ASSERT_C(!HasError(error), error.GetMessage());
+    }
+
+    // Check exact scalar encoding, removal and feature updates on a retained
+    // copy.
+    Y_UNIT_TEST(ShouldReplaceRawRwValuesAndShareFeatureUpdates)
+    {
+        // Retain both a local working copy and the initial raw publication.
+        TStorageConfig server({},
+                              std::make_shared<NFeatures::TFeaturesConfig>());
+        TStorageConfig volume(server);
+        auto initial = server.GetRwStorageConfigProto();
+        auto next = std::make_shared<TStorageProto>();
+        next->SetNonReplicatedAgentTimeoutGrowthFactor(2.75);
+        next->SetMaxReadWriteRangeSize(Max<ui64>());
+        next->SetHiveLockExpireTimeout(123);
+        server.SetRwStorageConfig(next);
+        UNIT_ASSERT_VALUES_EQUAL(
+            2.75, server.GetNonReplicatedAgentTimeoutGrowthFactor());
+        UNIT_ASSERT_VALUES_EQUAL(Max<ui64>(),
+                                 server.GetMaxReadWriteRangeSize());
+        UNIT_ASSERT_VALUES_EQUAL(TDuration::MilliSeconds(123),
+                                 server.GetHiveLockExpireTimeout());
+        UNIT_ASSERT(!initial->HasMaxReadWriteRangeSize());
+        UNIT_ASSERT_VALUES_UNEQUAL(Max<ui64>(),
+                                   volume.GetMaxReadWriteRangeSize());
+
+        // Advance shared feature rules independently of the local RW base.
+        NCloud::NProto::TFeaturesConfig rules;
+        auto* feature = rules.AddFeatures();
+        feature->SetName("UseRdma");
+        feature->MutableWhitelist()->AddEntityIds("volume");
+        server.SetFeaturesConfig(
+            std::make_shared<NFeatures::TFeaturesConfig>(rules));
+        UNIT_ASSERT(volume.IsUseRdmaFeatureEnabled({}, {}, "volume"));
+        UNIT_ASSERT(!volume.IsUseRdmaFeatureEnabled({}, {}, "other"));
+
+        // Restore compiled defaults by replacing the complete base with an
+        // empty proto.
+        server.SetRwStorageConfig(initial);
+        UNIT_ASSERT_VALUES_EQUAL(volume.GetMaxReadWriteRangeSize(),
+                                 server.GetMaxReadWriteRangeSize());
+        UNIT_ASSERT(
+            !server.GetRwStorageConfigProto()->HasMaxReadWriteRangeSize());
+    }
+
+    // Verify that construction copies both RO and RW fields from a shared proto.
+    Y_UNIT_TEST(ShouldCopyInputProtoOnConstruction)
+    {
+        // Create a configuration while retaining mutable access to its input.
+        const TStorageConfig source({}, nullptr);
+        auto proto = std::make_shared<TStorageProto>();
+        proto->SetWriteBlobThreshold(100);
+        proto->SetSchemeShardDir("/initial");
+        const TStorageConfig config(source, proto);
+        const auto retained = config.GetRwStorageConfigProto();
+
+        // Change the input and keep both getters and the stored proto unchanged.
+        proto->SetWriteBlobThreshold(200);
+        proto->SetSchemeShardDir("/changed");
+        UNIT_ASSERT_VALUES_EQUAL(100, config.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL("/initial", config.GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL(100, retained->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL("/initial", retained->GetSchemeShardDir());
+    }
+
+    // Verify that RW updates copy their input and preserve previously read protos.
+    Y_UNIT_TEST(ShouldCopyInputProtoOnRwUpdate)
+    {
+        // Apply an update while retaining mutable access to its input.
+        TStorageConfig config({}, nullptr);
+        auto proto = std::make_shared<TStorageProto>();
+        proto->SetWriteBlobThreshold(100);
+        config.SetRwStorageConfig(proto);
+        const auto retained = config.GetRwStorageConfigProto();
+
+        // Keep the accepted values until the modified input is applied again.
+        proto->SetWriteBlobThreshold(200);
+        UNIT_ASSERT_VALUES_EQUAL(100, config.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            100,
+            config.GetRwStorageConfigProto()->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(100, retained->GetWriteBlobThreshold());
+
+        // Reuse and then clear the input without changing either stored version.
+        config.SetRwStorageConfig(proto);
+        proto->Clear();
+        UNIT_ASSERT_VALUES_EQUAL(200, config.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            200,
+            config.GetRwStorageConfigProto()->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(100, retained->GetWriteBlobThreshold());
+    }
+
+    // Verify that RO and RW proto getters retain their separate input versions.
+    Y_UNIT_TEST(ShouldKeepRoProtoWhileReplacingRwProto)
+    {
+        // Retain both input views before applying a runtime update.
+        TStorageProto initial;
+        initial.SetSchemeShardDir("/initial");
+        initial.SetWriteBlobThreshold(100);
+        TStorageConfig config(initial, nullptr);
+        const auto roProto = config.GetRoStorageConfigProto();
+        const auto rwProto = config.GetRwStorageConfigProto();
+
+        // Supply a different RO value and omit the RW field in the new input.
+        auto update = std::make_shared<TStorageProto>();
+        update->SetSchemeShardDir("/updated");
+        config.SetRwStorageConfig(update);
+
+        // Keep the initial RO proto and its original RW field unchanged.
+        UNIT_ASSERT_VALUES_EQUAL(
+            "/initial",
+            config.GetRoStorageConfigProto()->GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL(
+            100,
+            config.GetRoStorageConfigProto()->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL("/initial", roProto->GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL(100, rwProto->GetWriteBlobThreshold());
+
+        // Check the new RW input and the unchanged construction-time RO values.
+        const auto updatedRwProto = config.GetRwStorageConfigProto();
+        UNIT_ASSERT_VALUES_EQUAL(
+            "/updated",
+            updatedRwProto->GetSchemeShardDir());
+        UNIT_ASSERT(!updatedRwProto->HasWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL("/initial", config.GetSchemeShardDir());
+        const TStorageConfig defaults({}, nullptr);
+        UNIT_ASSERT_VALUES_EQUAL(
+            defaults.GetWriteBlobThreshold(),
+            config.GetWriteBlobThreshold());
     }
 
     // Check changed and unchanged ui32 defaults, including an explicit zero.
