@@ -13,6 +13,50 @@ using namespace NKikimr::NTabletFlatExecutor;
 
 ////////////////////////////////////////////////////////////////////////////////
 
+NProto::TStorageServiceConfig TVolumeActor::MakePrivateStorageServiceConfig() const
+{
+    auto config = *GlobalLastStorageConfig->GetStorageConfigProto();
+    config.MergeFrom(StorageConfigPatch);
+    return config;
+}
+
+void TVolumeActor::SetStorageConfigPatch(NProto::TStorageServiceConfig patch)
+{
+    StorageConfigPatch = std::move(patch);
+    HasStorageConfigPatch = StorageConfigPatch.ByteSizeLong() != 0;
+    if (HasStorageConfigPatch) {
+        PrivateStorageConfig = std::make_shared<TStorageConfig>(
+            MakePrivateStorageServiceConfig(),
+            GlobalLastStorageConfig->GetFeaturesConfig(),
+            GlobalLiveStorageConfig->GetControls());
+        Config = PrivateStorageConfig;
+    } else {
+        PrivateStorageConfig.reset();
+        Config = GlobalLiveStorageConfig;
+    }
+}
+
+void TVolumeActor::HandleStorageConfigChanged(
+    const TEvConfigsManager::TEvConfigChanged::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ctx);
+
+    // Retain this update's global base for subsequent local patch changes.
+    GlobalLiveStorageConfig = ev->Get()->Config->GetLiveStorageConfig();
+    GlobalLastStorageConfig = ev->Get()->Config->GetStorageConfig();
+
+    // Reapply the patch only to the volume-owned configuration. The shared
+    // global object already receives updates independently of this actor.
+    if (HasStorageConfigPatch) {
+        PrivateStorageConfig->SetRwStorageAndFeaturesConfig(
+            MakePrivateStorageServiceConfig(),
+            GlobalLastStorageConfig->GetFeaturesConfig());
+    } else {
+        Config = GlobalLiveStorageConfig;
+    }
+}
+
 bool TVolumeActor::PrepareChangeStorageConfig(
     const TActorContext& ctx,
     TTransactionContext& tx,
@@ -56,9 +100,7 @@ void TVolumeActor::CompleteChangeStorageConfig(
         "ChangeStorageConfig",
         args.RequestInfo->CallContext->RequestId);
 
-    Config =
-        TStorageConfig::Merge(GlobalStorageConfig, args.ResultStorageConfig);
-    HasStorageConfigPatch = Config != GlobalStorageConfig;
+    SetStorageConfigPatch(std::move(args.ResultStorageConfig));
 
     // Recreate BlockDigestGenerator with the updated configuration
     BlockDigestGenerator =

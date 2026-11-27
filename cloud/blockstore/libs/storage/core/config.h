@@ -250,6 +250,7 @@ public:
     // match.
     [[nodiscard]] static NCloud::NProto::TError VerifyParameterMarkers();
 
+public:
     // Create a config with:
     //  - RO and RW values from 'storageServiceConfig'
     //  - feature rules from 'featuresConfig'
@@ -325,14 +326,6 @@ public:
     // Read related storage settings and feature rules from the same returned
     // configuration. Separate calls may return different configuration states.
     [[nodiscard]] TStorageConfigPtr GetConsistentConfig() const;
-
-    // Apply 'patch' to the current raw configuration of 'config'.
-    // 'config' is returned if the proto is unchanged. Otherwise a new instance
-    // is created from the patched proto, retaining the current feature rules
-    // and sharing ICB controls with 'config'.
-    [[nodiscard]] static TStorageConfigPtr Merge(
-        TStorageConfigPtr config,
-        const NProto::TStorageServiceConfig& patch);
 
     // Return the actual raw proto:
     //  - construction-time RO fields
