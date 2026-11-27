@@ -33,6 +33,11 @@ ui32 GetWriteSyncFlags(int flags)
     return flags & (O_SYNC | O_DSYNC);
 }
 
+bool IsDirectIo(int flags)
+{
+    return flags & (O_DIRECT | O_SYNC | O_DSYNC);
+}
+
 void InitNodeInfo(
     NProto::TProfileLogRequestInfo& profileLogRequest,
     bool dataOnly,
@@ -728,26 +733,15 @@ void TFileSystem::Read(
         }
     };
 
-    const auto strategy = GetWriteBackCacheRequestStrategy(fi);
+    auto future =
+        WriteBackCache
+            ? WriteBackCache.ReadData(
+                  std::move(callContext),
+                  std::move(request),
+                  IsDirectIo(fi->flags))
+            : Session->ReadData(std::move(callContext), std::move(request));
 
-    switch (strategy) {
-        case EWriteBackCacheRequestStrategy::DoNotUse: {
-            Session->ReadData(callContext, std::move(request))
-                .Subscribe(std::move(callback));
-            break;
-        }
-        case EWriteBackCacheRequestStrategy::UseDirect: {
-            WriteBackCache
-                .ReadDataDirect(std::move(callContext), std::move(request))
-                .Subscribe(std::move(callback));
-            break;
-        }
-        case EWriteBackCacheRequestStrategy::UseNonDirect: {
-            WriteBackCache.ReadData(callContext, std::move(request))
-                .Subscribe(std::move(callback));
-            break;
-        }
-    }
+    future.Subscribe(std::move(callback));
 }
 
 void TFileSystem::Write(
@@ -795,11 +789,30 @@ void TFileSystem::DoWrite(
     ui64 size,
     fuse_file_info* fi)
 {
-    const auto strategy = GetWriteBackCacheRequestStrategy(fi);
-
     const auto handle = fi->fh;
     const auto reqId = callContext->RequestId;
 
+    bool enqueued = false;
+    const auto enqueueToFSyncQueue = [&]
+    {
+        Y_ABORT_UNLESS(!enqueued);
+        FSyncQueue->Enqueue(reqId, TNodeId{ino}, THandle{handle});
+        enqueued = true;
+    };
+
+    TFuture<NProto::TWriteDataResponse> writeFuture;
+    if (WriteBackCache) {
+        writeFuture = WriteBackCache.WriteData(
+            callContext,
+            std::move(request),
+            enqueueToFSyncQueue,
+            IsDirectIo(fi->flags));
+    } else {
+        enqueueToFSyncQueue();
+        writeFuture = Session->WriteData(callContext, std::move(request));
+    }
+
+    // Capture enqueued after WriteData decides whether to register the write
     auto callback = [=, ptr = weak_from_this()](const auto& future)
     {
         auto self = ptr.lock();
@@ -810,7 +823,7 @@ void TFileSystem::DoWrite(
         const auto& response = future.GetValue();
         const auto& error = response.GetError();
 
-        if (strategy != EWriteBackCacheRequestStrategy::UseNonDirect) {
+        if (enqueued) {
             self->FSyncQueue
                 ->Dequeue(reqId, error, TNodeId{ino}, THandle{handle});
         }
@@ -826,28 +839,7 @@ void TFileSystem::DoWrite(
         }
     };
 
-    if (strategy != EWriteBackCacheRequestStrategy::UseNonDirect) {
-        FSyncQueue->Enqueue(reqId, TNodeId{ino}, THandle{handle});
-    }
-
-    switch (strategy) {
-        case EWriteBackCacheRequestStrategy::UseNonDirect: {
-            WriteBackCache.WriteData(callContext, std::move(request))
-                .Subscribe(std::move(callback));
-            break;
-        }
-        case EWriteBackCacheRequestStrategy::DoNotUse: {
-            Session->WriteData(callContext, std::move(request))
-                .Subscribe(std::move(callback));
-            break;
-        }
-        case EWriteBackCacheRequestStrategy::UseDirect: {
-            WriteBackCache
-                .WriteDataDirect(std::move(callContext), std::move(request))
-                .Subscribe(std::move(callback));
-            break;
-        }
-    }
+    writeFuture.Subscribe(std::move(callback));
 }
 
 void TFileSystem::WriteBuf(
@@ -1258,29 +1250,6 @@ void TFileSystem::FSyncDir(
     }
 
     future.Subscribe(std::move(waitCallback));
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-EWriteBackCacheRequestStrategy TFileSystem::GetWriteBackCacheRequestStrategy(
-    const fuse_file_info* fi) const
-{
-    if (!WriteBackCache) {
-        return EWriteBackCacheRequestStrategy::DoNotUse;
-    }
-
-    switch (WriteBackCache.GetMode()) {
-        case EWriteBackCacheMode::Normal:
-            return fi->flags & (O_DIRECT | O_SYNC | O_DSYNC)
-                       ? EWriteBackCacheRequestStrategy::UseDirect
-                       : EWriteBackCacheRequestStrategy::UseNonDirect;
-
-        case EWriteBackCacheMode::Draining:
-            return EWriteBackCacheRequestStrategy::UseDirect;
-
-        case EWriteBackCacheMode::Drained:
-            return EWriteBackCacheRequestStrategy::DoNotUse;
-    }
 }
 
 }   // namespace NCloud::NFileStore::NFuse

@@ -11,6 +11,7 @@
 
 #include <library/cpp/threading/future/future.h>
 
+#include <util/generic/function_ref.h>
 #include <util/generic/size_literals.h>
 
 #include <memory>
@@ -97,27 +98,6 @@ struct TWriteBackCacheArgs
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Only transition Normal -> Draining -> Drained is possible
-enum class EWriteBackCacheMode
-{
-    // WriteBackCache is used normally
-    // New cached WriteData requests are accepted
-    Normal,
-
-    // Drain was requested and has not completed
-    // New cached WriteData requests are not accepted and will return E_REJECTED
-    // Clients should continue working with WriteBackCache but use
-    // WriteDataDirect instead of WriteData
-    Draining,
-
-    // Drain is complete. There are no pending writes or cached entries.
-    // New cached WriteData requests are not accepted and will return E_REJECTED
-    // New operations may bypass the cache
-    Drained
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
 class TWriteBackCache final
 {
 private:
@@ -136,16 +116,12 @@ public:
         return !!Impl;
     }
 
-    // Returns current mode of WriteBackCache with weak memory ordering.
-    EWriteBackCacheMode GetMode() const;
-
     /* Puts WriteBackCache into draining mode - it prevents new WriteData
      * requests from being added to the cache and triggers flush
-     * (WriteDataDirect calls will still be allowed).
+     * (direct writes will still be allowed).
      *
-     * WriteBackCache will remain in EWriteBackCacheMode::Draining mode until
-     * all pending writes are processed and all cached data is flushed and
-     * evicted. Reads that pin cached data can delay drain completion.
+     * The cache finishes draining after pending writes are resolved and all
+     * cached entries are evicted. Read pins can delay drain completion.
      *
      * Does not drop cached data on flush errors except the scenario described
      * in ReleaseHandle().
@@ -156,7 +132,7 @@ public:
     void Drain();
 
     /* Irreversibly stops accepting cached writes and starts asynchronous
-     * flushing similar to Drain(). WriteDataDirect remains allowed.
+     * flushing similar to Drain(). Direct writes remain allowed.
      *
      * Unlike Drain(), cached data will be dropped on flush errors,
      * therefore completion does not guarantee persistence. Dropped requests
@@ -171,13 +147,34 @@ public:
     // A lock-free check whether WriteBackCache has been drained
     bool IsDrained() const;
 
+    /* After drain, reads go directly to the session. Before drain completes,
+     * a direct read runs under a barrier. A buffered read uses cached writes
+     * and reads from storage if the cache does not cover the full range.
+     * It pins the cached data it needs until the read ends.
+     * A cache failure before drain completes can leave the read pending.
+     */
     NThreading::TFuture<NProto::TReadDataResponse> ReadData(
         TCallContextPtr callContext,
-        std::shared_ptr<NProto::TReadDataRequest> request);
+        std::shared_ptr<NProto::TReadDataRequest> request,
+        bool isDirect);
 
+    /* Calls enqueueToFSyncQueue at most once, synchronously and before
+     * dispatch. The callback is used only during this call.
+     *
+     * Buffered writes complete once the data is stored in the cache.
+     * If drain starts before the cache accepts a buffered write, it can
+     * return E_REJECTED.
+     *
+     * Before drain completes, direct writes and writes during drain enter the
+     * fsync queue and run under a barrier. The barrier waits for earlier
+     * cached writes and blocks flushes until the direct write ends.
+     * After drain, writes enter the fsync queue and go straight to the session.
+     */
     NThreading::TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,
-        std::shared_ptr<NProto::TWriteDataRequest> request);
+        std::shared_ptr<NProto::TWriteDataRequest> request,
+        TFunctionRef<void()> enqueueToFSyncQueue,
+        bool isDirect);
 
     /* The method returns a future that is fulfilled when all WriteData requests
      * associated with the node and started before the call are flushed - this
@@ -216,32 +213,6 @@ public:
     NThreading::TFuture<NProto::TError> ReleaseHandle(
         ui64 nodeId,
         ui64 handle);
-
-    /* Read directly from the underlying storage under a barrier.
-     * An acquired barrier ensures that operation will not interfere with cache:
-     * - All cached WriteData requests prior to barrier acquisition are flushed
-     *   and evicted.
-     * - No flush may take place until the barrier is released.
-     * Note: the sequence point is barrier acquisition, not the request itself.
-     * It means that newer WriteData requests may be reordered and flushed while
-     * the barrier is in pending state.
-     */
-    NThreading::TFuture<NProto::TReadDataResponse> ReadDataDirect(
-        TCallContextPtr callContext,
-        std::shared_ptr<NProto::TReadDataRequest> request);
-
-    /* Write directly to the underlying storage under a barrier.
-     * An acquired barrier ensures that operation will not interfere with cache:
-     * - All cached WriteData requests prior to barrier acquisition are flushed
-     *   and evicted.
-     * - No flush may take place until the barrier is released.
-     * Note: the sequence point is barrier acquisition, not the request itself.
-     * It means that newer WriteData requests may be reordered and flushed while
-     * the barrier is in pending state.
-     */
-    NThreading::TFuture<NProto::TWriteDataResponse> WriteDataDirect(
-        TCallContextPtr callContext,
-        std::shared_ptr<NProto::TWriteDataRequest> request);
 
     /* Execute SetNodeAttr with taking awareness of changing node size under a
      * barrier.
