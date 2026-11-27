@@ -269,7 +269,8 @@ Y_UNIT_TEST_SUITE(TNonreplReadTests)
             blockSize,
             2 * blockSize,
             NCloud::NProto::COMPRESSION_CODEC_ZSTD_3,
-            blobSglist);
+            blobSglist,
+            false);   // calculateChecksums
         UNIT_ASSERT(!HasError(compressedOrError.GetError()));
         const auto compressed = compressedOrError.ExtractResult();
         NKikimr::TLogoBlobID
