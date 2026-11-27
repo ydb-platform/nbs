@@ -233,7 +233,7 @@ private:
     void InitBlockDigests();
 
     void ReadBlocks(const TActorContext& ctx);
-    NProto::TError CompressBlobsIfNeeded();
+    void CompressBlobsIfNeeded();
     void WriteBlobs(const TActorContext& ctx);
     void AddBlobs(const TActorContext& ctx);
     void MakeDiffs(TRangeCompactionInfo& rc);
@@ -709,10 +709,10 @@ void TCompactionActor::MakeDiffs(TRangeCompactionInfo& rc)
     }
 }
 
-NProto::TError TCompactionActor::CompressBlobsIfNeeded()
+void TCompactionActor::CompressBlobsIfNeeded()
 {
     if (!BlobCompressor) {
-        return {};
+        return;
     }
     for (auto& rc: RangeCompactionInfos) {
         if (rc.OriginalBlobId || !rc.DataBlobId ||
@@ -725,25 +725,43 @@ NProto::TError TCompactionActor::CompressBlobsIfNeeded()
                 .Get()
                 .GetBlocks(),
             IsSsd,
-            TabletInfo->ChannelInfo(rc.DataBlobId.Channel())->Type);
+            TabletInfo->ChannelInfo(rc.DataBlobId.Channel())->Type,
+            NKikimr::TErasureType::CrcModeNone,
+            false /* calculateChecksums */);
         if (compressed.GetError().GetCode() == S_ALREADY) {
             continue;
         }
         if (HasError(compressed.GetError())) {
-            return compressed.GetError();
+            ReportBlobCompressionError(
+                FormatError(compressed.GetError()),
+                {{"tabletId", TabletId}, {"blobId", ToString(rc.DataBlobId)}});
+            rc.CompressionFailed = true;
+            continue;
         }
         auto result = compressed.ExtractResult();
+        if (auto error = ValidateCompressionMetadata(
+                BlockSize,
+                result.Info,
+                static_cast<ui32>(result.Content.size()),
+                rc.DataBlobId.BlobSize() / BlockSize);
+            HasError(error))
+        {
+            ReportInvalidBlobCompressionMetadata(
+                FormatError(error),
+                {{"tabletId", TabletId}, {"blobId", ToString(rc.DataBlobId)}});
+            rc.CompressionFailed = true;
+            continue;
+        }
         rc.DataBlobId = TPartialBlobId(
             rc.DataBlobId.Generation(),
             rc.DataBlobId.Step(),
             rc.DataBlobId.Channel(),
-            static_cast<ui32>(result.Data.size()),
+            static_cast<ui32>(result.Content.size()),
             rc.DataBlobId.Cookie(),
             rc.DataBlobId.PartId());
-        rc.BlobContent = std::move(result.Data);
-        rc.CompressionMetadata = std::move(result.Compression);
+        rc.BlobContent = std::move(result.Content);
+        rc.CompressionMetadata = std::move(result.Info);
     }
-    return {};
 }
 
 void TCompactionActor::WriteBlobs(const TActorContext& ctx)
@@ -751,9 +769,7 @@ void TCompactionActor::WriteBlobs(const TActorContext& ctx)
     WriteBlobsStarted = ctx.Now();
 
     InitBlockDigests();
-    if (HandleError(ctx, CompressBlobsIfNeeded())) {
-        return;
-    }
+    CompressBlobsIfNeeded();
 
     const auto deadline = BlobStorageAsyncRequestTimeout
                               ? ctx.Now() + BlobStorageAsyncRequestTimeout
@@ -805,7 +821,7 @@ void TCompactionActor::WriteBlobs(const TActorContext& ctx)
                 std::move(content),
                 0,      // blockSizeForChecksums
                 true,   // async
-                !rc.CompressionMetadata &&
+                !rc.CompressionMetadata && !rc.CompressionFailed &&
                     rc.ChannelDataKind == EChannelDataKind::Merged,
                 deadline);   // deadline
 
@@ -864,7 +880,7 @@ void TCompactionActor::AddBlobs(const TActorContext& ctx)
             bool hasBlocksWithCommitIdGreaterThanCompactionCommitId,
             ui32 mixedBlocksSkipped,
             EChannelDataKind channelDataKind,
-            std::optional<NProto::TCompressionMetadata> compressionMetadata)
+            std::optional<NProto::TBlobCompressionInfo> compressionMetadata)
     {
         while (skipMask.Get(range.End - range.Start)) {
             Y_ABORT_UNLESS(range.End > range.Start);

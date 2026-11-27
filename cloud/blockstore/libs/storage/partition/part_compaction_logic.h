@@ -60,7 +60,8 @@ struct TRangeCompactionInfo
     const EChannelDataKind ChannelDataKind;
 
     std::variant<TGuardedBuffer<TBlockBuffer>, TString> BlobContent;
-    std::optional<NProto::TCompressionMetadata> CompressionMetadata;
+    std::optional<NProto::TBlobCompressionInfo> CompressionMetadata;
+    bool CompressionFailed = false;
     TVector<ui32> ZeroBlocks;
     TAffectedBlobs AffectedBlobs;
     TAffectedBlocks AffectedBlocks;
