@@ -59,7 +59,7 @@ Y_UNIT_TEST_SUITE(TFeaturesConfigSectionTest)
             "duplicate-dynamic-C-cloud");
 
         const auto result =
-            MergeBlockstoreConfigSources(staticConfig, dynamicConfig);
+            MergeBlockstoreConfigProtos(staticConfig, dynamicConfig);
 
         UNIT_ASSERT_VALUES_EQUAL(3, result.GetFeatures().FeaturesSize());
 
@@ -87,7 +87,8 @@ Y_UNIT_TEST_SUITE(TFeaturesConfigSectionTest)
                 std::make_shared<NStorage::TStorageConfigControls>(),
                 /*extraParameters=*/{})
                 .Config;
-        const auto& runtimeFeatures = *config->GetFeaturesConfig();
+        const auto& runtimeFeatures =
+            *config->GetPublishedStorageConfig()->GetFeaturesConfig();
 
         UNIT_ASSERT_VALUES_EQUAL(
             result.GetFeatures().SerializeAsString(),

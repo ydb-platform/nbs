@@ -72,7 +72,7 @@ TConfigInitializerYdb::BuildCurrentBlockstoreConfig() const
     }
     if (StorageConfig) {
         config.MutableStorageService()->CopyFrom(
-            StorageConfig->GetEffectiveStorageConfigProto());
+            *StorageConfig->GetRwStorageConfigProto());
     }
     if (DiskRegistryProxyConfig) {
         config.MutableDiskRegistryProxy()->CopyFrom(
@@ -325,10 +325,14 @@ void TConfigInitializerYdb::SetStorageConfig(
         config.SetSystemTabletBackupDirPath(SystemTabletBackupPathFromFile);
     }
 
-    auto storageConfig = std::make_shared<NStorage::TStorageConfig>(
-        std::move(config),
-        FeaturesConfig,
-        StorageConfigControls);
+    auto storageConfig = StorageConfigControls
+                             ? std::make_shared<NStorage::TStorageConfig>(
+                                   std::move(config),
+                                   FeaturesConfig,
+                                   StorageConfigControls)
+                             : std::make_shared<NStorage::TStorageConfig>(
+                                   std::move(config),
+                                   FeaturesConfig);
     StorageConfigControls = storageConfig->GetControls();
     storageConfig->UpdateControlsDefaults();
     StorageConfig = std::move(storageConfig);
@@ -415,7 +419,7 @@ void TConfigInitializerYdb::ApplyServerAppConfig(const TString& text)
     }
     if (StorageConfig) {
         ApplyStorageServiceConfig(
-            ProtoToText(StorageConfig->GetEffectiveStorageConfigProto()));
+            ProtoToText(*StorageConfig->GetRwStorageConfigProto()));
     }
     ApplyRootKmsConfig(ProtoToText(RootKmsConfig));
 }

@@ -512,7 +512,7 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
         const auto aggregate = MakeBlockstoreConfig(
             current,
             *ci.StorageConfig,
-            *ci.DiskAgentConfig);
+            *ci.DiskAgentConfig).Config;
         UNIT_ASSERT_VALUES_EQUAL(
             12345,
             aggregate->GetServerConfig()->GetPort());

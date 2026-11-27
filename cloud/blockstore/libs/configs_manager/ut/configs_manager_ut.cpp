@@ -196,8 +196,12 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
             300,
             updatedConfig->GetStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
-            200,
+            300,
             initialConfig->GetStorageConfig()->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            200,
+            initialConfig->GetPublishedStorageConfig()
+                ->GetCleanupThreshold());
 
         // Publish another field without overwriting the unchanged field's ICB.
         board.SetValue("BlockStore_CleanupThreshold", 500, previousValue);
@@ -217,10 +221,9 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
             500,
             initialConfig->GetStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
-            "200",
-            initialConfig->GetStorageConfig()
-                ->GetValueByName("CleanupThreshold")
-                .Value);
+            200,
+            initialConfig->GetPublishedStorageConfig()
+                ->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             "300",
             publishedConfig->GetStorageConfig()
@@ -254,7 +257,8 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
             resetConfig->GetStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            publishedConfig->GetStorageConfig()->GetCleanupThreshold());
+            publishedConfig->GetPublishedStorageConfig()
+                ->GetCleanupThreshold());
     }
 
     // Check initial delivery and independent updates without subscriber ACKs.
@@ -304,12 +308,90 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         UNIT_ASSERT_EQUAL(updated.Get(), delayedUpdate.Get());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
+            delayedUpdate->GetPublishedStorageConfig()
+                ->GetCleanupThreshold());
+        UNIT_ASSERT_EQUAL(
+            delayedUpdate->GetStorageConfig(),
+            reset->GetStorageConfig());
+        UNIT_ASSERT_VALUES_EQUAL(
+            100,
             delayedUpdate->GetStorageConfig()->GetCleanupThreshold());
         const auto delayedReset = WaitForConfigChanged(second);
         UNIT_ASSERT_EQUAL(reset.Get(), delayedReset.Get());
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            initial->GetStorageConfig()->GetCleanupThreshold());
+            initial->GetPublishedStorageConfig()->GetCleanupThreshold());
+    }
+
+    // Check that published Storage values and Features stay unchanged while
+    // the working TStorageConfig reflects runtime updates and ICB overrides.
+    Y_UNIT_TEST_F(
+        ShouldKeepStorageAndFeaturesOfDelayedPublication,
+        TConfigsManagerFixture)
+    {
+        // Start with an absent threshold and a feature addressed to the first
+        // disk.
+        NProto::TBlockstoreConfig startup;
+        auto* feature = startup.MutableFeatures()->AddFeatures();
+        feature->SetName("UseRdma");
+        feature->MutableWhitelist()->AddEntityIds("first");
+        StartManager({}, startup);
+        const auto subscriber = Runtime.AllocateEdgeActor();
+        Subscribe(subscriber);
+        const auto first = WaitForConfigChanged(subscriber);
+        const auto storage = first->GetStorageConfig();
+        const auto firstPublished = first->GetPublishedStorageConfig();
+        const auto defaultThreshold = firstPublished->GetCleanupThreshold();
+        const auto firstProto = firstPublished->GetRwStorageConfigProto();
+        UNIT_ASSERT_UNEQUAL(storage, firstPublished);
+        UNIT_ASSERT(!firstPublished->GetControls());
+        UNIT_ASSERT(!firstProto->HasCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            storage->GetCleanupThreshold(),
+            defaultThreshold);
+        UNIT_ASSERT(storage->IsUseRdmaFeatureEnabled({}, {}, "first"));
+
+        // Publish an explicit zero and replace the scope of the retained
+        // feature.
+        auto next = std::make_shared<NProto::TBlockstoreConfig>(startup);
+        next->MutableStorageService()->SetCleanupThreshold(0);
+        next->MutableFeatures()
+            ->MutableFeatures(0)
+            ->MutableWhitelist()
+            ->SetEntityIds(0, "second");
+        SendNotification(next, 110);
+        WaitForAck(110);
+        const auto second = WaitForConfigChanged(subscriber);
+        const auto secondPublished = second->GetPublishedStorageConfig();
+        const auto secondProto = secondPublished->GetRwStorageConfigProto();
+        UNIT_ASSERT(!secondPublished->GetControls());
+        UNIT_ASSERT_EQUAL(storage, second->GetStorageConfig());
+        UNIT_ASSERT(!firstProto->HasCleanupThreshold());
+        UNIT_ASSERT(secondProto->HasCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            defaultThreshold,
+            firstPublished->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(0, secondPublished->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(0, storage->GetCleanupThreshold());
+        UNIT_ASSERT(firstPublished->IsUseRdmaFeatureEnabled({}, {}, "first"));
+        UNIT_ASSERT(!firstPublished->IsUseRdmaFeatureEnabled({}, {}, "second"));
+        UNIT_ASSERT(!secondPublished->IsUseRdmaFeatureEnabled({}, {}, "first"));
+        UNIT_ASSERT(secondPublished->IsUseRdmaFeatureEnabled({}, {}, "second"));
+        UNIT_ASSERT(!storage->IsUseRdmaFeatureEnabled({}, {}, "first"));
+        UNIT_ASSERT(storage->IsUseRdmaFeatureEnabled({}, {}, "second"));
+
+        // Keep published getter values independent of operator overrides.
+        auto& board = *Runtime.GetAppData().Icb;
+        Controls->Register(board);
+        TAtomic previous = 0;
+        board.SetValue("BlockStore_CleanupThreshold", 7, previous);
+        UNIT_ASSERT_VALUES_EQUAL(7, storage->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(0, secondPublished->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            defaultThreshold,
+            firstPublished->GetCleanupThreshold());
+        board.RestoreDefault("BlockStore_CleanupThreshold");
+        UNIT_ASSERT_VALUES_EQUAL(0, storage->GetCleanupThreshold());
     }
 
     // Check delegated registration, refresh, and removal without duplicate
