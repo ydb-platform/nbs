@@ -181,17 +181,6 @@ public:
         ScheduleAutomaticFlushIfNeeded();
     }
 
-    // Only transition Normal -> Draining -> Drained is possible
-    EWriteBackCacheMode GetMode()
-    {
-        if (!State.IsDrainRequested()) {
-            return EWriteBackCacheMode::Normal;
-        }
-
-        return State.IsDrained() ? EWriteBackCacheMode::Drained
-                                 : EWriteBackCacheMode::Draining;
-    }
-
     void Drain()
     {
         State.Drain();
@@ -208,6 +197,42 @@ public:
     }
 
     TFuture<NProto::TReadDataResponse> ReadData(
+        TCallContextPtr callContext,
+        std::shared_ptr<NProto::TReadDataRequest> request,
+        bool isDirect)
+    {
+        if (State.IsDrained()) {
+            return Session->ReadData(
+                std::move(callContext),
+                std::move(request));
+        }
+        if (isDirect) {
+            return ReadDataDirect(std::move(callContext), std::move(request));
+        }
+        return ReadDataBuffered(std::move(callContext), std::move(request));
+    }
+
+    TFuture<NProto::TWriteDataResponse> WriteData(
+        TCallContextPtr callContext,
+        std::shared_ptr<NProto::TWriteDataRequest> request,
+        TFunctionRef<void()> enqueueToFSyncQueue,
+        bool isDirect)
+    {
+        if (State.IsDrained()) {
+            enqueueToFSyncQueue();
+            return Session->WriteData(
+                std::move(callContext),
+                std::move(request));
+        }
+        if (isDirect || State.IsDrainRequested()) {
+            enqueueToFSyncQueue();
+            return WriteDataDirect(std::move(callContext), std::move(request));
+        }
+
+        return WriteDataBuffered(std::move(callContext), std::move(request));
+    }
+
+    TFuture<NProto::TReadDataResponse> ReadDataBuffered(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TReadDataRequest> request)
     {
@@ -305,7 +330,7 @@ public:
         return future;
     }
 
-    TFuture<NProto::TWriteDataResponse> WriteData(
+    TFuture<NProto::TWriteDataResponse> WriteDataBuffered(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TWriteDataRequest> request)
     {
@@ -730,11 +755,6 @@ TWriteBackCache::TWriteBackCache(TWriteBackCacheArgs args)
 
 TWriteBackCache::~TWriteBackCache() = default;
 
-EWriteBackCacheMode TWriteBackCache::GetMode() const
-{
-    return Impl->GetMode();
-}
-
 void TWriteBackCache::Drain()
 {
     Impl->Drain();
@@ -752,16 +772,23 @@ bool TWriteBackCache::IsDrained() const
 
 TFuture<NProto::TReadDataResponse> TWriteBackCache::ReadData(
     TCallContextPtr callContext,
-    std::shared_ptr<NProto::TReadDataRequest> request)
+    std::shared_ptr<NProto::TReadDataRequest> request,
+    bool isDirect)
 {
-    return Impl->ReadData(std::move(callContext), std::move(request));
+    return Impl->ReadData(std::move(callContext), std::move(request), isDirect);
 }
 
 TFuture<NProto::TWriteDataResponse> TWriteBackCache::WriteData(
     TCallContextPtr callContext,
-    std::shared_ptr<NProto::TWriteDataRequest> request)
+    std::shared_ptr<NProto::TWriteDataRequest> request,
+    TFunctionRef<void()> enqueueToFSyncQueue,
+    bool isDirect)
 {
-    return Impl->WriteData(std::move(callContext), std::move(request));
+    return Impl->WriteData(
+        std::move(callContext),
+        std::move(request),
+        enqueueToFSyncQueue,
+        isDirect);
 }
 
 TFuture<NProto::TError> TWriteBackCache::FlushNodeData(ui64 nodeId)
@@ -777,20 +804,6 @@ TFuture<NProto::TError> TWriteBackCache::FlushAllData()
 TFuture<NProto::TError> TWriteBackCache::ReleaseHandle(ui64 nodeId, ui64 handle)
 {
     return Impl->ReleaseHandle(nodeId, handle);
-}
-
-TFuture<NProto::TReadDataResponse> TWriteBackCache::ReadDataDirect(
-    TCallContextPtr callContext,
-    std::shared_ptr<NProto::TReadDataRequest> request)
-{
-    return Impl->ReadDataDirect(std::move(callContext), std::move(request));
-}
-
-TFuture<NProto::TWriteDataResponse> TWriteBackCache::WriteDataDirect(
-    TCallContextPtr callContext,
-    std::shared_ptr<NProto::TWriteDataRequest> request)
-{
-    return Impl->WriteDataDirect(std::move(callContext), std::move(request));
 }
 
 TFuture<NProto::TSetNodeAttrResponse> TWriteBackCache::SetNodeAttr(
