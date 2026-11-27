@@ -24,6 +24,7 @@
 #include <util/generic/intrlist.h>
 
 #include <atomic>
+#include <optional>
 
 namespace NCloud::NFileStore::NFuse::NWriteBackCache {
 
@@ -126,8 +127,7 @@ public:
     // Reads state from the persistent storage and schedules node flush
     NProto::TError Init();
 
-    // Irreversibly stops accepting WriteData requests and triggers data flush.
-    // WriteData requests will fail with E_REJECTED error.
+    // Stops accepting buffered writes and starts flushing cached data.
     void Drain();
 
     // Shutdown() is a variation of Drain() that allows dropping cached data on
@@ -137,13 +137,16 @@ public:
     // Lock-free check for drain/shutdown requests
     bool IsDrainRequested() const;
 
-    // Lock-free check for drain completion
+    // Checks without locking whether drain was completed
     bool IsDrained() const;
 
-    // Add a WriteData request to the pending queue and completes the future
-    // when the request is stored in the persistent storage and becomes cached
-    NThreading::TFuture<NProto::TWriteDataResponse> AddWriteDataRequest(
-        std::shared_ptr<NProto::TWriteDataRequest> request);
+    // Queues a write and returns a future that completes when the persistent
+    // cache stores the write.
+    //
+    // Once drain starts, returns std::nullopt without reporting a critical
+    // event. The request remains available for direct execution.
+    std::optional<NThreading::TFuture<NProto::TWriteDataResponse>>
+    TryAddWriteDataRequest(std::shared_ptr<NProto::TWriteDataRequest>& request);
 
     NThreading::TFuture<NCloud::NProto::TError> AddFlushRequest(ui64 nodeId);
 

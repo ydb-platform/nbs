@@ -328,12 +328,16 @@ public:
         auto error = TUtils::ValidateWriteDataRequest(*request, FileSystemId);
         if (HasError(error)) {
             Y_DEBUG_ABORT_UNLESS(false, "%s", error.GetMessage().c_str());
-            NProto::TWriteDataResponse response;
-            *response.MutableError() = std::move(error);
-            return MakeFuture(std::move(response));
+            return MakeFuture<NProto::TWriteDataResponse>(
+                TErrorResponse(std::move(error)));
         }
 
-        return State.AddWriteDataRequest(std::move(request));
+        if (auto future = State.TryAddWriteDataRequest(request)) {
+            return std::move(*future);
+        }
+
+        onBypassCache();
+        return WriteDataDirect(std::move(callContext), std::move(request));
     }
 
     TFuture<NProto::TError> FlushNodeData(ui64 nodeId)
@@ -363,23 +367,6 @@ public:
              request = std::move(request)]() mutable
             {
                 return Session->ReadData(
-                    std::move(callContext),
-                    std::move(request));
-            });
-    }
-
-    TFuture<NProto::TWriteDataResponse> WriteDataDirect(
-        TCallContextPtr callContext,
-        std::shared_ptr<NProto::TWriteDataRequest> request)
-    {
-        const ui64 nodeId = request->GetNodeId();
-        return ExecuteRequestUnderBarrier<NProto::TWriteDataResponse>(
-            nodeId,
-            [this,
-             callContext = std::move(callContext),
-             request = std::move(request)]() mutable
-            {
-                return Session->WriteData(
                     std::move(callContext),
                     std::move(request));
             });
@@ -502,6 +489,22 @@ public:
     }
 
 private:
+    TFuture<NProto::TWriteDataResponse> WriteDataDirect(
+        TCallContextPtr callContext,
+        std::shared_ptr<NProto::TWriteDataRequest> request)
+    {
+        const ui64 nodeId = request->GetNodeId();
+        return ExecuteRequestUnderBarrier<NProto::TWriteDataResponse>(
+            nodeId,
+            [this,
+             callContext = std::move(callContext),
+             request = std::move(request)]() mutable {
+                return Session->WriteData(
+                    std::move(callContext),
+                    std::move(request));
+            });
+    }
+
     // Implementation of IQueuedOperationsProcessor
     void ScheduleFlushNode(ui64 nodeId) override
     {
