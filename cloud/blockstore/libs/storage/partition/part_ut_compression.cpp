@@ -18,9 +18,12 @@
 #include <cloud/storage/core/libs/tablet/blob_id.h>
 
 #include <library/cpp/blockcodecs/codecs.h>
+#include <library/cpp/blockcodecs/core/register.h>
+#include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/algorithm.h>
+#include <util/generic/scope.h>
 #include <util/generic/size_literals.h>
 #include <util/random/fast.h>
 
@@ -324,6 +327,52 @@ void TestScanWithMissingCompressionMetadata(bool duplicateBlob)
     UNIT_ASSERT_VALUES_EQUAL(1, missingMetadata->Val());
     UNIT_ASSERT_VALUES_EQUAL(duplicateBlob ? 1 : 0, reads);
 }
+
+enum class ECompressionFailure
+{
+    InvalidSettings,
+    CodecError,
+    InvalidMetadata,
+};
+
+class TFaultyCompressionCodec final: public NBlockCodecs::ICodec
+{
+private:
+    const bool ThrowOnCompress;
+
+public:
+    explicit TFaultyCompressionCodec(bool throwOnCompress)
+        : ThrowOnCompress(throwOnCompress)
+    {}
+
+    size_t DecompressedLength(const NBlockCodecs::TData&) const override
+    {
+        return 0;
+    }
+
+    size_t MaxCompressedLength(const NBlockCodecs::TData&) const override
+    {
+        return 0;
+    }
+
+    size_t Compress(const NBlockCodecs::TData&, void*) const override
+    {
+        if (ThrowOnCompress) {
+            ythrow NBlockCodecs::TCodecError() << "Injected compression error";
+        }
+        return 0;
+    }
+
+    size_t Decompress(const NBlockCodecs::TData&, void*) const override
+    {
+        return 0;
+    }
+
+    TStringBuf Name() const noexcept override
+    {
+        return "lz4-fast14-safe";
+    }
+};
 
 struct TPartitionWithRuntime
 {
@@ -952,6 +1001,163 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             }
             UNIT_ASSERT_VALUES_EQUAL(1, compressed);
             UNIT_ASSERT_VALUES_EQUAL(1, uncompressed);
+        }
+    }
+
+    void DoShouldWritePlainBlobOnCompressionFailure(
+        bool deferred,
+        ECompressionFailure failure)
+    {
+        // These tests deliberately trigger impossible events to verify
+        // fallback.
+        const auto abortGuard = DisableImpossibleEventsAbortForCurrentTest();
+
+        constexpr TStringBuf originalCodec = "partition-test-original-lz4";
+        NBlockCodecs::RegisterAlias(originalCodec, "lz4-fast14-safe");
+        Y_DEFER
+        {
+            NBlockCodecs::RegisterAlias("lz4-fast14-safe", originalCodec);
+        };
+        if (failure != ECompressionFailure::InvalidSettings) {
+            NBlockCodecs::RegisterCodec(MakeHolder<TFaultyCompressionCodec>(
+                failure == ECompressionFailure::CodecError));
+        }
+
+        NProto::TStorageServiceConfig config;
+        config.SetWriteBlobThreshold(1);
+        config.SetWriteBlobThresholdSSD(1);
+        config.SetAddingUnconfirmedBlobsEnabled(deferred);
+        config.SetMergedBlobsCompressionEnabled(true);
+        config.SetMergedBlobsCompressionChunkSize(
+            failure == ECompressionFailure::InvalidSettings
+                ? Max<ui64>()
+                : 3 * DefaultBlockSize);
+        auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
+        InitCriticalEventsCounter(counters);
+        TPartitionWithRuntime env(config);
+        auto& partition = env.Partition;
+        const auto range = TBlockRange32::WithLength(0, 9);
+        auto settingsErrors = counters->GetCounter(
+            GetCriticalEventForInvalidBlobCompressionSettings(),
+            true);
+        auto compressionErrors = counters->GetCounter(
+            GetCriticalEventForBlobCompressionError(),
+            true);
+        auto metadataErrors = counters->GetCounter(
+            GetCriticalEventForInvalidBlobCompressionMetadata(),
+            true);
+        ui32 writtenBlobs = 0;
+        ui32 indexedBlobs = 0;
+        ui32 unconfirmedBlobs = 0;
+        ui32 addConfirmedRequests = 0;
+        env.Runtime->SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                switch (event->GetTypeRewrite()) {
+                    case TEvPartitionCommonPrivate::EvWriteBlobRequest: {
+                        const auto* msg = event->Get<
+                            TEvPartitionCommonPrivate::TEvWriteBlobRequest>();
+                        ++writtenBlobs;
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            range.Size() * DefaultBlockSize,
+                            msg->BlobId.BlobSize());
+                        const auto* sgList =
+                            std::get_if<TGuardedSgList>(&msg->Data);
+                        UNIT_ASSERT(sgList);
+                        auto guard = sgList->Acquire();
+                        UNIT_ASSERT(guard);
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            range.Size() * DefaultBlockSize,
+                            SgListGetSize(guard.Get()));
+                        for (const auto& block: guard.Get()) {
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                TString(block.Size(), 'a'),
+                                block.AsStringBuf());
+                        }
+                        break;
+                    }
+                    case TEvPartitionPrivate::EvAddUnconfirmedBlobsRequest: {
+                        const auto* msg =
+                            event->Get<TEvPartitionPrivate::
+                                           TEvAddUnconfirmedBlobsRequest>();
+                        unconfirmedBlobs += msg->Blobs.size();
+                        for (const auto& blob: msg->Blobs) {
+                            UNIT_ASSERT(std::holds_alternative<
+                                        TNotCompressedBlobMarker>(
+                                blob.CompressionMetadata));
+                        }
+                        break;
+                    }
+                    case TEvPartitionPrivate::EvAddConfirmedBlobsRequest: {
+                        ++addConfirmedRequests;
+                        break;
+                    }
+                    case TEvPartitionPrivate::EvAddBlobsRequest: {
+                        const auto* msg = event->Get<
+                            TEvPartitionPrivate::TEvAddBlobsRequest>();
+                        if (msg->Mode != ADD_WRITE_RESULT) {
+                            break;
+                        }
+                        indexedBlobs += msg->MergedBlobs.size();
+                        for (const auto& blob: msg->MergedBlobs) {
+                            UNIT_ASSERT(std::holds_alternative<
+                                        TNotCompressedBlobMarker>(
+                                blob.CompressionMetadata));
+                        }
+                        break;
+                    }
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        partition.WriteBlocks(range, 'a');
+        if (!indexedBlobs) {
+            TDispatchOptions options;
+            options.CustomFinalCondition = [&]
+            {
+                return indexedBlobs != 0;
+            };
+            env.Runtime->DispatchEvents(options);
+        }
+        UNIT_ASSERT_VALUES_EQUAL(
+            failure == ECompressionFailure::CodecError ? 1 : 0,
+            compressionErrors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(
+            failure == ECompressionFailure::InvalidMetadata ? 1 : 0,
+            metadataErrors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(
+            failure == ECompressionFailure::InvalidSettings,
+            settingsErrors->Val() > 0);
+        UNIT_ASSERT_VALUES_EQUAL(1, writtenBlobs);
+        UNIT_ASSERT_VALUES_EQUAL(deferred ? 1 : 0, addConfirmedRequests);
+        UNIT_ASSERT_VALUES_EQUAL(deferred ? 1 : 0, unconfirmedBlobs);
+        UNIT_ASSERT_VALUES_EQUAL(1, indexedBlobs);
+    }
+
+    Y_UNIT_TEST(ShouldWritePlainBlobWhenCompressionSettingsAreInvalid)
+    {
+        for (const bool deferred: {false, true}) {
+            DoShouldWritePlainBlobOnCompressionFailure(
+                deferred,
+                ECompressionFailure::InvalidSettings);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldWritePlainBlobWhenCodecFails)
+    {
+        for (const bool deferred: {false, true}) {
+            DoShouldWritePlainBlobOnCompressionFailure(
+                deferred,
+                ECompressionFailure::CodecError);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldWritePlainBlobWhenCompressionMetadataIsInvalid)
+    {
+        for (const bool deferred: {false, true}) {
+            DoShouldWritePlainBlobOnCompressionFailure(
+                deferred,
+                ECompressionFailure::InvalidMetadata);
         }
     }
 }

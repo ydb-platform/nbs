@@ -1,6 +1,7 @@
 #include "part_actor.h"
 
 #include <cloud/blockstore/libs/diagnostics/block_digest.h>
+#include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/storage/partition_common/blob_compressor.h>
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
@@ -46,6 +47,7 @@ public:
         TVector<ui32> Checksums;
         std::variant<TGuardedSgList, TString> Content;
         TBlobCompressionMetadata CompressionMetadata;
+        bool CompressionFailed = false;
 
         TWriteBlobRequest(
             const TPartialBlobId& blobId,
@@ -60,7 +62,8 @@ public:
         bool WriteCompressedBlob() const
         {
             return std::holds_alternative<NProto::TBlobCompressionInfo>(
-                CompressionMetadata);
+                       CompressionMetadata) &&
+                   !CompressionFailed;
         }
     };
 
@@ -231,10 +234,33 @@ NProto::TError TWriteMergedBlocksActor::PrepareBlob(TWriteBlobRequest& request)
         return {};
     }
     if (HasError(compressedBlob.GetError())) {
-        return compressedBlob.GetError();
+        ReportBlobCompressionError(
+            FormatError(compressedBlob.GetError()),
+            {{"tabletId", TabletId}, {"blobId", ToString(request.BlobId)}});
+        request.CompressionFailed = true;
+        request.Content = std::move(guardedSgList);
+        return {};
     }
 
     auto result = compressedBlob.ExtractResult();
+    // The blob ID still describes the original, uncompressed payload.
+    const ui32 blockSize =
+        request.BlobId.BlobSize() / request.WriteRange.Size();
+    if (auto error = ValidateCompressionMetadata(
+            blockSize,
+            result.Info,
+            static_cast<ui32>(result.Content.size()),
+            request.WriteRange.Size());
+        HasError(error))
+    {
+        ReportInvalidBlobCompressionMetadata(
+            FormatError(error),
+            {{"tabletId", TabletId}, {"blobId", ToString(request.BlobId)}});
+        request.CompressionFailed = true;
+        request.Content = std::move(guardedSgList);
+        return {};
+    }
+
     request.BlobId = TPartialBlobId(
         request.BlobId.Generation(),
         request.BlobId.Step(),
@@ -260,10 +286,13 @@ void TWriteMergedBlocksActor::WriteBlobs(const TActorContext& ctx)
             req.BlobId,
             std::move(req.Content),
             req.WriteCompressedBlob() ? 0 : BlockSizeForChecksums,
-            false,                         // async
-            !req.WriteCompressedBlob());   // compressedSizeEstimationCandidate
+            false,   // async
+            !req.WriteCompressedBlob() &&
+                !req.CompressionFailed);   // compressedSizeEstimationCandidate
 
-        if (!RequestInfo->CallContext->LWOrbit.Fork(request->CallContext->LWOrbit)) {
+        if (!RequestInfo->CallContext->LWOrbit.Fork(
+                request->CallContext->LWOrbit))
+        {
             LWTRACK(
                 ForkFailed,
                 RequestInfo->CallContext->LWOrbit,
@@ -441,20 +470,21 @@ void TWriteMergedBlocksActor::HandleWriteBlobResponse(
         TabletId);
 
     auto& request = WriteBlobRequests[ev->Cookie];
-    if (BlobsToConfirm.empty()) {
-        if (!request.WriteCompressedBlob()) {
-            request.Checksums = std::move(msg->BlockChecksums);
-        }
-    } else {
+
+    const bool hasBlobsToConfirm = !BlobsToConfirm.empty();
+
+    if (hasBlobsToConfirm) {
         STORAGE_VERIFY(
             BlobsToConfirm.size() == WriteBlobRequests.size(),
             TWellKnownEntityTypes::TABLET,
             TabletId);
+    }
 
-        if (!request.WriteCompressedBlob()) {
-            BlobsToConfirm[ev->Cookie].Checksums =
-                std::move(msg->BlockChecksums);
-        }
+    if (!request.WriteCompressedBlob()) {
+        auto& checksumsDestination = hasBlobsToConfirm
+                                         ? BlobsToConfirm[ev->Cookie].Checksums
+                                         : request.Checksums;
+        checksumsDestination = std::move(msg->BlockChecksums);
     }
 
     STORAGE_VERIFY(
