@@ -2030,11 +2030,19 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         }
 
         // session1 should be recovered and session3 should be created even
-        // though session2 can't be recovered: it belongs to another client
-        tablet.CreateSessions(TVector<NProtoPrivate::TCreateSessionRequest>{
-            makeRequest("client1", "session1"),
-            makeRequest("client3", "session2"),
-            makeRequest("client3", "session3")});
+        // though session2 can't be recovered: it belongs to another client.
+        // The sender should get the error.
+        {
+            auto response = tablet.AssertCreateSessionsFailed(
+                TVector<NProtoPrivate::TCreateSessionRequest>{
+                    makeRequest("client1", "session1"),
+                    makeRequest("client3", "session2"),
+                    makeRequest("client3", "session3")});
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_INVALID_STATE,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
 
         {
             const auto sessions = describeSessions();

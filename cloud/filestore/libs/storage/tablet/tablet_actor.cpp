@@ -14,6 +14,7 @@
 #include <contrib/ydb/core/base/tablet_pipe.h>
 #include <contrib/ydb/core/node_whiteboard/node_whiteboard.h>
 
+#include <util/generic/algorithm.h>
 #include <util/generic/overloaded.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -1599,14 +1600,37 @@ void TIndexTabletActor::HandleShardRequestCompleted(
 {
     WorkerActors.erase(ev->Sender);
 
-    // the sync has delivered the sessions to a shard
-    SessionsBeingSynced.erase(ev->Sender);
+    auto& batch = SyncSessionsBatch;
+    auto it = batch.Shards.find(ev->Sender);
+    if (it != batch.Shards.end()) {
+        // A shard has processed the sessions which the sync has sent to it,
+        // or it hasn't responded in time.
+        const auto shardId = std::move(it->second);
+        batch.Shards.erase(it);
+        // the batch doesn't overlap with the session requests in this shard
+        // anymore
+        batch.ClientIds.erase(shardId);
+
+        if (HasError(ev->Get()->GetError())) {
+            auto* info = FindIfPtr(
+                batch.ShardSessionsInfos,
+                [&] (const auto& x) {
+                    return x.ShardId == shardId;
+                });
+            TABLET_VERIFY(info);
+            info->Error = ev->Get()->GetError();
+        }
+
+        if (batch.Shards.empty()) {
+            CompleteSyncSessionsBatch(ctx);
+        }
+    }
 
     // a session request has been processed by the shards
-    auto it = ShardSessionRequestActors.find(ev->Sender);
-    if (it != ShardSessionRequestActors.end()) {
-        const auto clientId = std::move(it->second);
-        ShardSessionRequestActors.erase(it);
+    auto requestIt = ShardSessionRequestActors.find(ev->Sender);
+    if (requestIt != ShardSessionRequestActors.end()) {
+        const auto clientId = std::move(requestIt->second);
+        ShardSessionRequestActors.erase(requestIt);
         OnSessionRequestCompleted(ctx, clientId);
     }
 }

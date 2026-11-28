@@ -193,17 +193,40 @@ private:
     bool SyncSessionsInProgress = false;
     // the sync should be started as soon as it's possible
     bool SyncSessionsRequested = false;
+    // The shards which have failed during the last sync. They are synced
+    // again soon, without waiting for the next regular sync.
+    TVector<TString> SyncSessionsFailedShardIds;
+    bool SyncSessionsRetryScheduled = false;
+
+    // The batch which the sync of the shard sessions is sending to the
+    // shards: a set of shards with the sessions which each of them needs.
+    // The sync sends the batches one by one.
+    struct TSyncSessionsBatch
+    {
+        // The sync gets the response when all the shards have responded. A
+        // shard which doesn't respond in time is not waited for.
+        TRequestInfoPtr RequestInfo;
+        TVector<TEvIndexTabletPrivate::TShardSessionsInfo> ShardSessionsInfos;
+        // the shards which haven't responded yet: the actor which sends the
+        // sessions to a shard -> shard id
+        THashMap<NActors::TActorId, TString> Shards;
+        // The (client, shard) pairs of the batch: shard id -> the clients
+        // whose sessions are sent to the shard. The pairs of a shard are here
+        // until the shard responds.
+        THashMap<TString, THashSet<TString>> ClientIds;
+    };
+    TSyncSessionsBatch SyncSessionsBatch;
 
     // The sync of the shard sessions doesn't overlap with the session requests
     // which the main tablet sends to all the shards (CreateSession which
     // changes the parameters of an existing session, ResetSession,
-    // DestroySession) if the shard sessions are created lazily. It's tracked
-    // per client, so the sessions and the requests of the other clients are
-    // not affected:
+    // DestroySession) if the shard sessions are created lazily. Only the
+    // (client, shard) pairs which overlap are affected:
     // * the sync leaves out the session of a client whose request is in
     //   progress and is launched again when the request is completed
-    // * a request is rejected while the sync is sending the session of its
-    //   client to a shard
+    // * a request is rejected only if the batch which the sync is sending to
+    //   the shards has the session of its client for a shard which hasn't
+    //   responded yet
     struct TSessionRequests
     {
         // CreateSession, ResetSession and DestroySession requests which
@@ -216,9 +239,6 @@ private:
     THashMap<TString, TSessionRequests> SessionRequests;
     // the actors which send these requests to the shards -> client id
     THashMap<NActors::TActorId, TString> ShardSessionRequestActors;
-    // The actors which send the sessions to the shards on behalf of the sync
-    // (an actor per shard) -> the clients whose sessions an actor is sending.
-    THashMap<NActors::TActorId, THashSet<TString>> SessionsBeingSynced;
 
     TDeque<NActors::IEventHandlePtr> WaitReadyRequests;
 
@@ -396,11 +416,13 @@ private:
     void RunRegularTasks(const NActors::TActorContext& ctx);
 
     void ScheduleSyncSessions(const NActors::TActorContext& ctx);
+    void ScheduleSyncSessionsRetry(const NActors::TActorContext& ctx);
     void RequestSyncSessions(const NActors::TActorContext& ctx);
     void StartSyncSessionsIfRequested(const NActors::TActorContext& ctx);
     void StartSyncSessions(
         const NActors::TActorContext& ctx,
-        TRequestInfoPtr requestInfo);
+        TRequestInfoPtr requestInfo,
+        bool failedShardsOnly);
     void OnSessionRequestStarted(const TString& clientId);
     void OnSessionRequestCompleted(
         const NActors::TActorContext& ctx,
@@ -417,6 +439,10 @@ private:
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,
         const NProtoPrivate::TCreateSessionRequest& request);
+    TEvIndexTabletPrivate::TShardSessionsInfo SendSessionsToShard(
+        const NActors::TActorContext& ctx,
+        TEvIndexTabletPrivate::TSyncShardSessionsRequest::TShard& shard);
+    void CompleteSyncSessionsBatch(const NActors::TActorContext& ctx);
     void RestartCheckpointDestruction(const NActors::TActorContext& ctx);
 
     void EnqueueFlushIfNeeded(const NActors::TActorContext& ctx);

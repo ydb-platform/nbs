@@ -21,6 +21,8 @@ private:
     const TRequestInfoPtr RequestInfo;
     const TRequest::ProtoRecordType Request;
     const TVector<TString> ShardIds;
+    // the shards are not waited for longer than this, zero - no timeout
+    const TDuration Timeout;
     ui32 ProcessedShards = 0;
 
     NProto::TProfileLogRequestInfo ProfileLogRequest;
@@ -35,7 +37,8 @@ public:
         TRequestInfoPtr requestInfo,
         TRequest::ProtoRecordType request,
         TVector<TString> shardIds,
-        std::unique_ptr<TResponse> response);
+        std::unique_ptr<TResponse> response,
+        TDuration timeout = {});
 
     void Bootstrap(const NActors::TActorContext& ctx);
 
@@ -49,6 +52,7 @@ private:
     {
         switch (ev->GetTypeRewrite()) {
             HFunc(NActors::TEvents::TEvPoisonPill, HandlePoisonPill);
+            HFunc(NActors::TEvents::TEvWakeup, HandleWakeup);
 
             HFunc(TResponse, HandleResponse);
 
@@ -69,6 +73,10 @@ private:
 
     void HandlePoisonPill(
         const NActors::TEvents::TEvPoisonPill::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    void HandleWakeup(
+        const NActors::TEvents::TEvWakeup::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void ReplyAndDie(
@@ -94,12 +102,14 @@ TShardRequestActor<TRequest, TResponse>::TShardRequestActor(
         TRequestInfoPtr requestInfo,
         TRequest::ProtoRecordType request,
         TVector<TString> shardIds,
-        std::unique_ptr<TResponse> response)
+        std::unique_ptr<TResponse> response,
+        TDuration timeout)
     : LogTag(std::move(logTag))
     , Tablet(tablet)
     , RequestInfo(std::move(requestInfo))
     , Request(std::move(request))
     , ShardIds(std::move(shardIds))
+    , Timeout(timeout)
     , Response(std::move(response))
 {}
 
@@ -108,6 +118,9 @@ void TShardRequestActor<TRequest, TResponse>::Bootstrap(
     const NActors::TActorContext& ctx)
 {
     SendRequests(ctx);
+    if (Timeout != TDuration::Zero()) {
+        ctx.Schedule(Timeout, new NActors::TEvents::TEvWakeup());
+    }
     TBase::Become(&TShardRequestActor<TRequest, TResponse>::StateWork);
 }
 
@@ -180,6 +193,27 @@ void TShardRequestActor<TRequest, TResponse>::HandlePoisonPill(
 {
     Y_UNUSED(ev);
     ReplyAndDie(ctx, MakeError(E_REJECTED, "tablet is shutting down"));
+}
+
+template <typename TRequest, typename TResponse>
+void TShardRequestActor<TRequest, TResponse>::HandleWakeup(
+    const NActors::TEvents::TEvWakeup::TPtr& ev,
+    const NActors::TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+
+    LOG_ERROR(
+        ctx,
+        TFileStoreComponents::TABLET_WORKER,
+        "%s %s timed out: %u of %lu shards have responded",
+        LogTag.c_str(),
+        Request.GetTypeName().Quote().c_str(),
+        ProcessedShards,
+        ShardIds.size());
+
+    ReplyAndDie(
+        ctx,
+        MakeError(E_TIMEOUT, "the shards haven't responded in time"));
 }
 
 template <typename TRequest, typename TResponse>

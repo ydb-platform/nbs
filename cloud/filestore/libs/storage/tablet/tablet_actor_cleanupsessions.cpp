@@ -16,21 +16,34 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Syncs the sessions of the main tablet with the shards. The shards are
+// processed in batches, one by one: the shards of a batch describe their
+// sessions, then the tablet sends them the sessions which they need. A shard
+// which doesn't respond in time is not waited for: it's reported as failed.
 class TSyncShardSessionsActor final
     : public TActorBootstrapped<TSyncShardSessionsActor>
 {
 private:
+    using TShard = TEvIndexTabletPrivate::TSyncShardSessionsRequest::TShard;
+
     const TString LogTag;
     const TActorId Tablet;
     const TVector<TString> ShardIds;
     // The shards which get all their sessions in a single request. The
     // sessions of the other shards are created by per-session requests.
     const THashSet<TString> BatchShardIds;
-    const ui32 MaxInflight;
+    // the max number of shards in a batch, 0 - all the shards
+    const ui32 MaxBatchSize;
+    // the shards are not waited for longer than this, zero - no timeout
+    const TDuration Timeout;
     const TRequestInfoPtr RequestInfo;
 
+    // the first shard of the next batch
     ui32 NextShardIdx = 0;
-    ui32 Inflight = 0;
+    // the shards of the current batch which haven't described their sessions
+    THashSet<ui32> DescribingShards;
+    // the shards of the current batch which have described their sessions
+    TVector<TShard> Shards;
 
     NProto::TError Error;
     TMap<TString, TEvIndexTabletPrivate::TShardSessionsInfo> Shard2Info;
@@ -41,7 +54,8 @@ public:
         TActorId tablet,
         TVector<TString> shardIds,
         THashSet<TString> batchShardIds,
-        ui32 maxInflight,
+        ui32 maxBatchSize,
+        TDuration timeout,
         TRequestInfoPtr requestInfo);
 
     void Bootstrap(const TActorContext& ctx);
@@ -49,33 +63,25 @@ public:
 private:
     STFUNC(StateWork);
 
-    void ProcessShards(const TActorContext& ctx);
+    void ProcessNextBatch(const TActorContext& ctx);
 
     void DescribeSessions(const TActorContext& ctx, ui32 shardIdx);
     void HandleDescribeSessionsResponse(
         const TEvIndexTablet::TEvDescribeSessionsResponse::TPtr& ev,
         const TActorContext& ctx);
+    void HandleDescribeSessionsTimeout(
+        const TEvents::TEvWakeup::TPtr& ev,
+        const TActorContext& ctx);
+    void OnShardFailed(const TString& shardId, const NProto::TError& error);
 
-    void SyncShardSessions(
-        const TActorContext& ctx,
-        ui32 shardIdx,
-        NProtoPrivate::TDescribeSessionsResponse response);
+    void SyncShardSessions(const TActorContext& ctx);
     void HandleSyncShardSessionsResponse(
         const TEvIndexTabletPrivate::TEvSyncShardSessionsResponse::TPtr& ev,
-        const TActorContext& ctx);
-
-    void HandleCreateSessionsResponse(
-        const TEvIndexTablet::TEvCreateSessionsResponse::TPtr& ev,
         const TActorContext& ctx);
 
     void HandlePoisonPill(
         const TEvents::TEvPoisonPill::TPtr& ev,
         const TActorContext& ctx);
-
-    void OnShardProcessed(
-        const TActorContext& ctx,
-        ui32 shardIdx,
-        const NProto::TError& error);
 
     void ReplyAndDie(const TActorContext& ctx);
 };
@@ -87,29 +93,45 @@ TSyncShardSessionsActor::TSyncShardSessionsActor(
         TActorId tablet,
         TVector<TString> shardIds,
         THashSet<TString> batchShardIds,
-        ui32 maxInflight,
+        ui32 maxBatchSize,
+        TDuration timeout,
         TRequestInfoPtr requestInfo)
     : LogTag(std::move(logTag))
     , Tablet(tablet)
     , ShardIds(std::move(shardIds))
     , BatchShardIds(std::move(batchShardIds))
-    , MaxInflight(maxInflight)
+    , MaxBatchSize(maxBatchSize)
+    , Timeout(timeout)
     , RequestInfo(std::move(requestInfo))
 {}
 
 void TSyncShardSessionsActor::Bootstrap(const TActorContext& ctx)
 {
-    ProcessShards(ctx);
     Become(&TThis::StateWork);
+    ProcessNextBatch(ctx);
 }
 
-void TSyncShardSessionsActor::ProcessShards(const TActorContext& ctx)
+void TSyncShardSessionsActor::ProcessNextBatch(const TActorContext& ctx)
 {
-    while (NextShardIdx < ShardIds.size()
-            && (!MaxInflight || Inflight < MaxInflight))
-    {
+    if (NextShardIdx == ShardIds.size()) {
+        // all the shards are processed
+        ReplyAndDie(ctx);
+        return;
+    }
+
+    ui32 batchSize = static_cast<ui32>(ShardIds.size()) - NextShardIdx;
+    if (MaxBatchSize) {
+        batchSize = Min(batchSize, MaxBatchSize);
+    }
+
+    for (ui32 i = 0; i < batchSize; ++i) {
+        DescribingShards.insert(NextShardIdx);
         DescribeSessions(ctx, NextShardIdx++);
-        ++Inflight;
+    }
+
+    if (Timeout != TDuration::Zero()) {
+        // the tag tells the batch which the timeout is scheduled for
+        ctx.Schedule(Timeout, new TEvents::TEvWakeup(NextShardIdx));
     }
 }
 
@@ -144,42 +166,92 @@ void TSyncShardSessionsActor::HandleDescribeSessionsResponse(
     auto* msg = ev->Get();
 
     TABLET_VERIFY(ev->Cookie < ShardIds.size());
-    const ui32 shardIdx = ev->Cookie;
+    const auto& shardId = ShardIds[ev->Cookie];
     LOG_DEBUG(ctx, TFileStoreComponents::TABLET_WORKER,
         "%s[%s] sessions described: %lu (error %s)",
         LogTag.c_str(),
-        ShardIds[shardIdx].c_str(),
+        shardId.c_str(),
         msg->Record.SessionsSize(),
         FormatError(msg->GetError()).c_str());
 
+    if (!DescribingShards.erase(static_cast<ui32>(ev->Cookie))) {
+        // the shard hasn't responded in time, it's not waited for anymore
+        return;
+    }
+
     if (HasError(msg->GetError())) {
-        OnShardProcessed(ctx, shardIdx, msg->GetError());
+        OnShardFailed(shardId, msg->GetError());
     } else {
-        SyncShardSessions(ctx, shardIdx, std::move(msg->Record));
+        Shards.push_back({
+            shardId,
+            BatchShardIds.contains(shardId),
+            std::move(msg->Record)});
+    }
+
+    if (DescribingShards.empty()) {
+        SyncShardSessions(ctx);
     }
 }
 
-void TSyncShardSessionsActor::SyncShardSessions(
-    const TActorContext& ctx,
-    ui32 shardIdx,
-    NProtoPrivate::TDescribeSessionsResponse response)
+void TSyncShardSessionsActor::HandleDescribeSessionsTimeout(
+    const TEvents::TEvWakeup::TPtr& ev,
+    const TActorContext& ctx)
 {
-    const auto& shardId = ShardIds[shardIdx];
+    if (ev->Get()->Tag != NextShardIdx || DescribingShards.empty()) {
+        // the shards of that batch have described their sessions
+        return;
+    }
+
+    for (const auto shardIdx: DescribingShards) {
+        const auto& shardId = ShardIds[shardIdx];
+        LOG_ERROR(ctx, TFileStoreComponents::TABLET_WORKER,
+            "%s[%s] sessions are not described in time",
+            LogTag.c_str(),
+            shardId.c_str());
+
+        OnShardFailed(
+            shardId,
+            MakeError(E_TIMEOUT, "the shard hasn't responded in time"));
+    }
+    DescribingShards.clear();
+
+    SyncShardSessions(ctx);
+}
+
+void TSyncShardSessionsActor::OnShardFailed(
+    const TString& shardId,
+    const NProto::TError& error)
+{
+    Error = error;
+
+    // there is no other info about a shard which has failed to describe its
+    // sessions
+    auto& info = Shard2Info[shardId];
+    info.ShardId = shardId;
+    info.Error = error;
+}
+
+void TSyncShardSessionsActor::SyncShardSessions(const TActorContext& ctx)
+{
+    if (Shards.empty()) {
+        // none of the shards of the batch has described its sessions
+        ProcessNextBatch(ctx);
+        return;
+    }
 
     using TRequest = TEvIndexTabletPrivate::TEvSyncShardSessionsRequest;
     auto request = std::make_unique<TRequest>();
-    request->ShardId = shardId;
-    request->BatchEnabled = BatchShardIds.contains(shardId);
-    request->Sessions = std::move(response);
+    request->Shards = std::move(Shards);
+    Shards = {};
 
     LOG_DEBUG(
         ctx,
         TFileStoreComponents::TABLET_WORKER,
-        "%s Sending SyncShardSessionsRequest for shard %s",
+        "%s Sending SyncShardSessionsRequest for %lu shards",
         LogTag.c_str(),
-        shardId.c_str());
+        request->Shards.size());
 
-    NCloud::Send(ctx, Tablet, std::move(request), shardIdx);
+    NCloud::Send(ctx, Tablet, std::move(request));
 }
 
 void TSyncShardSessionsActor::HandleSyncShardSessionsResponse(
@@ -188,62 +260,29 @@ void TSyncShardSessionsActor::HandleSyncShardSessionsResponse(
 {
     auto* msg = ev->Get();
 
-    TABLET_VERIFY(ev->Cookie < ShardIds.size());
-    const ui32 shardIdx = ev->Cookie;
-    LOG_DEBUG(ctx, TFileStoreComponents::TABLET_WORKER,
-        "%s[%s] sessions synced: %lu (error %s)",
-        LogTag.c_str(),
-        msg->Info.ShardId.c_str(),
-        msg->Info.SessionCount,
-        FormatError(msg->GetError()).c_str());
-
-    Shard2Info[ShardIds[shardIdx]] = std::move(msg->Info);
-
-    if (!HasError(msg->GetError()) && msg->BatchSent) {
-        // The tablet has sent the sessions to the shard in a single request,
-        // the shard is processed when it responds.
-        return;
+    if (HasError(msg->GetError())) {
+        // the batch is not processed
+        Error = msg->GetError();
     }
 
-    OnShardProcessed(ctx, shardIdx, msg->GetError());
-}
+    for (auto& info: msg->ShardSessionsInfos) {
+        LOG_DEBUG(ctx, TFileStoreComponents::TABLET_WORKER,
+            "%s[%s] sessions synced: %u (error %s)",
+            LogTag.c_str(),
+            info.ShardId.c_str(),
+            info.SessionCount,
+            FormatError(info.Error).c_str());
 
-void TSyncShardSessionsActor::HandleCreateSessionsResponse(
-    const TEvIndexTablet::TEvCreateSessionsResponse::TPtr& ev,
-    const TActorContext& ctx)
-{
-    auto* msg = ev->Get();
+        if (HasError(info.Error)) {
+            Error = info.Error;
+        }
 
-    TABLET_VERIFY(ev->Cookie < ShardIds.size());
-    const ui32 shardIdx = ev->Cookie;
-    LOG_DEBUG(ctx, TFileStoreComponents::TABLET_WORKER,
-        "%s[%s] sessions created (error %s)",
-        LogTag.c_str(),
-        ShardIds[shardIdx].c_str(),
-        FormatError(msg->GetError()).c_str());
-
-    OnShardProcessed(ctx, shardIdx, msg->GetError());
-}
-
-void TSyncShardSessionsActor::OnShardProcessed(
-    const TActorContext& ctx,
-    ui32 shardIdx,
-    const NProto::TError& error)
-{
-    if (HasError(error)) {
-        Error = error;
+        const auto shardId = info.ShardId;
+        Shard2Info[shardId] = std::move(info);
     }
 
-    // there is no other info if the shard has failed to describe its sessions
-    Shard2Info[ShardIds[shardIdx]].ShardId = ShardIds[shardIdx];
-
-    --Inflight;
-    ProcessShards(ctx);
-
-    if (!Inflight) {
-        // all the shards are processed
-        ReplyAndDie(ctx);
-    }
+    // the shards of the batch have got their sessions
+    ProcessNextBatch(ctx);
 }
 
 void TSyncShardSessionsActor::HandlePoisonPill(
@@ -281,6 +320,7 @@ STFUNC(TSyncShardSessionsActor::StateWork)
 {
     switch (ev->GetTypeRewrite()) {
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
+        HFunc(TEvents::TEvWakeup, HandleDescribeSessionsTimeout);
 
         HFunc(
             TEvIndexTablet::TEvDescribeSessionsResponse,
@@ -289,10 +329,6 @@ STFUNC(TSyncShardSessionsActor::StateWork)
         HFunc(
             TEvIndexTabletPrivate::TEvSyncShardSessionsResponse,
             HandleSyncShardSessionsResponse);
-
-        HFunc(
-            TEvIndexTablet::TEvCreateSessionsResponse,
-            HandleCreateSessionsResponse);
 
         default:
             HandleUnexpectedEvent(
@@ -464,13 +500,37 @@ void TIndexTabletActor::ScheduleSyncSessions(const TActorContext& ctx)
     }
 }
 
+void TIndexTabletActor::ScheduleSyncSessionsRetry(const TActorContext& ctx)
+{
+    const auto period = Config->GetShardSessionsSyncRetryPeriod();
+    if (SyncSessionsRetryScheduled
+            || SyncSessionsFailedShardIds.empty()
+            || !Config->GetLazyShardSessionsEnabled()
+            || period == TDuration::Zero())
+    {
+        return;
+    }
+
+    // The shards get the sessions mostly from the sync, so the ones which
+    // have failed don't wait for the next regular sync.
+    auto request =
+        std::make_unique<TEvIndexTabletPrivate::TEvSyncSessionsRequest>();
+    request->FailedShardsOnly = true;
+    ctx.Schedule(period, request.release());
+    SyncSessionsRetryScheduled = true;
+}
+
 void TIndexTabletActor::HandleSyncSessions(
     const TEvIndexTabletPrivate::TEvSyncSessionsRequest::TPtr& ev,
     const TActorContext& ctx)
 {
     auto* msg = ev->Get();
 
-    SyncSessionsScheduled = false;
+    if (msg->FailedShardsOnly) {
+        SyncSessionsRetryScheduled = false;
+    } else {
+        SyncSessionsScheduled = false;
+    }
 
     using TResponse = TEvIndexTabletPrivate::TEvSyncSessionsResponse;
 
@@ -488,8 +548,12 @@ void TIndexTabletActor::HandleSyncSessions(
     }
 
     if (Config->GetLazyShardSessionsEnabled() && SyncSessionsInProgress) {
-        // one more sync will be started right after the running one
-        SyncSessionsRequested = true;
+        if (!msg->FailedShardsOnly) {
+            // one more sync will be started right after the running one
+            SyncSessionsRequested = true;
+        }
+        // The shards which have failed don't need it: the running sync
+        // schedules their sync anew if they fail again.
 
         auto response = std::make_unique<TResponse>(MakeError(
             E_REJECTED,
@@ -506,20 +570,26 @@ void TIndexTabletActor::HandleSyncSessions(
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
-    StartSyncSessions(ctx, std::move(requestInfo));
+    StartSyncSessions(ctx, std::move(requestInfo), msg->FailedShardsOnly);
 }
 
 void TIndexTabletActor::StartSyncSessions(
     const TActorContext& ctx,
-    TRequestInfoPtr requestInfo)
+    TRequestInfoPtr requestInfo,
+    bool failedShardsOnly)
 {
     SyncSessionsInProgress = true;
     SyncSessionsRequested = false;
 
     const auto& fileSystem = GetFileSystem();
-    TVector<TString> shardIds(
-        fileSystem.GetShardFileSystemIds().begin(),
-        fileSystem.GetShardFileSystemIds().end());
+    TVector<TString> shardIds;
+    if (failedShardsOnly) {
+        shardIds = SyncSessionsFailedShardIds;
+    } else {
+        shardIds.assign(
+            fileSystem.GetShardFileSystemIds().begin(),
+            fileSystem.GetShardFileSystemIds().end());
+    }
 
     // The shards which work in adapter mode can't get all their sessions in
     // a single request, their sessions are created by per-session requests.
@@ -539,6 +609,7 @@ void TIndexTabletActor::StartSyncSessions(
         std::move(shardIds),
         std::move(batchShardIds),
         Config->GetMaxShardSessionsSyncInflight(),
+        Config->GetShardSessionsSyncTimeout(),
         std::move(requestInfo));
 
     auto actorId = NCloud::Register(ctx, std::move(actor));
@@ -563,7 +634,10 @@ void TIndexTabletActor::StartSyncSessionsIfRequested(const TActorContext& ctx)
         MakeIntrusive<TCallContext>());
     requestInfo->StartedTs = ctx.Now();
 
-    StartSyncSessions(ctx, std::move(requestInfo));
+    StartSyncSessions(
+        ctx,
+        std::move(requestInfo),
+        false);  // failedShardsOnly
 }
 
 void TIndexTabletActor::OnSessionRequestStarted(const TString& clientId)
@@ -596,8 +670,11 @@ void TIndexTabletActor::OnSessionRequestCompleted(
 
 bool TIndexTabletActor::IsSessionBeingSynced(const TString& clientId) const
 {
+    // A session request of a client is sent to all the shards, so it overlaps
+    // with the batch which the sync is sending if the batch has a (client,
+    // shard) pair of this client and the shard hasn't responded yet.
     return AnyOf(
-        SessionsBeingSynced,
+        SyncSessionsBatch.ClientIds,
         [&] (const auto& x) {
             return x.second.contains(clientId);
         });
@@ -615,26 +692,34 @@ void TIndexTabletActor::HandleSyncSessionsCompleted(
         FormatError(msg->GetError()).c_str());
 
     ui32 sessionsSynced = 0;
+    // each sync processes all the shards which have failed before it
+    SyncSessionsFailedShardIds.clear();
     for (const auto& shardSessionsInfo: msg->ShardSessionsInfos) {
         LOG_DEBUG(ctx, TFileStoreComponents::TABLET,
-            "%s Synced %lu sessions for shard %s",
+            "%s Synced %u sessions for shard %s (%s)",
             LogTag.c_str(),
             shardSessionsInfo.SessionCount,
-            shardSessionsInfo.ShardId.c_str());
+            shardSessionsInfo.ShardId.c_str(),
+            FormatError(shardSessionsInfo.Error).c_str());
 
         sessionsSynced += shardSessionsInfo.SessionCount;
+        if (HasError(shardSessionsInfo.Error)) {
+            SyncSessionsFailedShardIds.push_back(shardSessionsInfo.ShardId);
+        }
     }
 
     LOG_INFO(ctx, TFileStoreComponents::TABLET,
-        "%s Synced %u sessions for %lu shards",
+        "%s Synced %u sessions for %lu shards, %lu shards have failed",
         LogTag.c_str(),
         sessionsSynced,
-        msg->ShardSessionsInfos.size());
+        msg->ShardSessionsInfos.size(),
+        SyncSessionsFailedShardIds.size());
 
     WorkerActors.erase(ev->Sender);
     SyncSessionsInProgress = false;
 
     ScheduleSyncSessions(ctx);
+    ScheduleSyncSessionsRetry(ctx);
     StartSyncSessionsIfRequested(ctx);
 }
 

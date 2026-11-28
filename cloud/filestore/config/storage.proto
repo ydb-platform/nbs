@@ -1059,8 +1059,8 @@ message TStorageConfig
     //   shards don't process the session of the same client simultaneously.
     optional bool LazyShardSessionsEnabled = 571;
 
-    // The max number of shards which the sync of the shard sessions processes
-    // simultaneously.
+    // The sync of the shard sessions processes the shards in batches, one by
+    // one. The max number of shards in a batch, 0 - all the shards.
     optional uint32 MaxShardSessionsSyncInflight = 572;
 
     // The period of the sync of the shard sessions if LazyShardSessionsEnabled
@@ -1068,4 +1068,15 @@ message TStorageConfig
     // sync then, so it should run more often than once in
     // IdleSessionTimeout / 3. The latter is used if it's less.
     optional uint32 ShardSessionsSyncPeriod = 573;
+
+    // The sync of the shard sessions doesn't wait for a shard longer than
+    // this (in milliseconds): the shard is considered failed and the sync
+    // goes on with the other shards. 0 - no timeout.
+    optional uint32 ShardSessionsSyncTimeout = 574;
+
+    // The shards which have failed during the sync of the shard sessions are
+    // synced again after this period (in milliseconds), without waiting for
+    // the next regular sync. Used if LazyShardSessionsEnabled is set.
+    // 0 - no retries.
+    optional uint32 ShardSessionsSyncRetryPeriod = 575;
 }

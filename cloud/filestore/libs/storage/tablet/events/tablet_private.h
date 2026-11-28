@@ -214,10 +214,15 @@ struct TEvIndexTabletPrivate
     {
         TString ShardId;
         ui32 SessionCount = 0;
+        // The shard hasn't described its sessions or hasn't got the ones
+        // which it needs.
+        NProto::TError Error;
     };
 
     struct TSyncSessionsRequest
     {
+        // Sync only the shards which have failed during the previous sync.
+        bool FailedShardsOnly = false;
     };
 
     struct TSyncSessionsResponse
@@ -229,21 +234,28 @@ struct TEvIndexTabletPrivate
         TVector<TShardSessionsInfo> ShardSessionsInfos;
     };
 
+    // The sync of the shard sessions processes the shards in batches, one by
+    // one. The request has the shards of a batch with the sessions which
+    // they have. The tablet sends them the sessions which they need and
+    // responds when the shards have got the ones which are sent in single
+    // requests (CreateSessions) or when they haven't responded in time. The
+    // response has the info of each shard of the batch.
     struct TSyncShardSessionsRequest
     {
-        TString ShardId;
-        // The shard can get all its sessions in a single request.
-        bool BatchEnabled = false;
-        NProtoPrivate::TDescribeSessionsResponse Sessions;
+        struct TShard
+        {
+            TString ShardId;
+            // The shard can get all its sessions in a single request.
+            bool BatchEnabled = false;
+            NProtoPrivate::TDescribeSessionsResponse Sessions;
+        };
+
+        TVector<TShard> Shards;
     };
 
     struct TSyncShardSessionsResponse
     {
-        TShardSessionsInfo Info;
-        // The tablet has sent the sessions which the shard needs in a single
-        // request (CreateSessions). The response of the shard will be sent
-        // to the sender of TSyncShardSessionsRequest, with the same cookie.
-        bool BatchSent = false;
+        TVector<TShardSessionsInfo> ShardSessionsInfos;
     };
 
     //
