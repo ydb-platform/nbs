@@ -3,6 +3,9 @@
 
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
+#include <util/generic/algorithm.h>
+#include <util/generic/is_in.h>
+#include <util/generic/scope.h>
 #include <util/string/join.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -147,6 +150,7 @@ void FillFeatures(
     features->SetEnableRdmaForWrites(config.GetEnableRdmaForWrites());
     features->SetWriteDataZeroBlockStatsEnabled(
         config.GetWriteDataZeroBlockStatsEnabled());
+    features->SetLazyShardSessionsEnabled(config.GetLazyShardSessionsEnabled());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -197,6 +201,31 @@ TActorId DoRecoverSession(
     }
 
     return oldOwner;
+}
+
+// Checks whether CreateSession changes the parameters of an existing session.
+// The shards should get such a change before the client gets the response:
+// e.g. a shard which doesn't know the new subsession takes DestroySession of
+// the old one for the destruction of the whole session.
+bool AreSessionParamsChanged(
+    const TSession& session,
+    ui64 sessionSeqNo,
+    bool readOnly)
+{
+    if (sessionSeqNo > session.GetSessionSeqNo()
+            || (!readOnly && sessionSeqNo > session.GetSessionRwSeqNo()))
+    {
+        return true;
+    }
+
+    // The session has another subsession, i.e. it's being migrated. The
+    // change might be not delivered to all the shards yet: the request which
+    // made it could have failed in some of them, and this one is its retry.
+    return AnyOf(
+        session.SubSessions.GetAllSubSessions(),
+        [&] (const TSubSession& subSession) {
+            return subSession.SeqNo != sessionSeqNo;
+        });
 }
 
 void Convert(
@@ -266,6 +295,11 @@ using TDestroyStaleShardSessionActor = TShardRequestActor<
     TEvIndexTablet::TEvDestroySessionRequest,
     TEvIndexTablet::TEvDestroySessionResponse>;
 
+// sends all the sessions which a shard needs in a single request
+using TCreateShardSessionsBatchActor = TShardRequestActor<
+    TEvIndexTablet::TEvCreateSessionsRequest,
+    TEvIndexTablet::TEvCreateSessionsResponse>;
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -317,12 +351,64 @@ void TIndexTabletActor::HandleCreateSession(
             message.c_str());
     }
 
+    if (msg->Record.GetShardFileSystemId()) {
+        CreateSessionInShard(ctx, std::move(requestInfo), msg->Record);
+        return;
+    }
+
     AddInFlightRequest<TEvIndexTablet::TCreateSessionMethod>(*requestInfo);
+    OnSessionRequestStarted(GetClientId(msg->Record));
 
     ExecuteTx<TCreateSession>(
         ctx,
         std::move(requestInfo),
         std::move(msg->Record));
+}
+
+void TIndexTabletActor::CreateSessionInShard(
+    const TActorContext& ctx,
+    TRequestInfoPtr requestInfo,
+    const NProtoPrivate::TCreateSessionRequest& request)
+{
+    const auto& clientId = GetClientId(request);
+    const auto& sessionId = GetSessionId(request);
+    const auto seqNo = request.GetMountSeqNumber();
+    const auto& shardId = request.GetShardFileSystemId();
+
+    using TResponse = TEvIndexTablet::TEvCreateSessionResponse;
+
+    if (!IsMainTablet()
+            || !IsIn(GetFileSystem().GetShardFileSystemIds(), shardId))
+    {
+        auto response = std::make_unique<TResponse>(MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "invalid shard: " << shardId.Quote()));
+        NCloud::Reply(ctx, *requestInfo, std::move(response));
+        return;
+    }
+
+    // The session itself is not changed: the client which already has the
+    // session is going to use the shard.
+    const auto* session = FindSession(clientId, sessionId, seqNo);
+    const auto subSession = session
+        ? session->SubSessions.GetSubSessionBySeqNo(seqNo)
+        : std::nullopt;
+    if (!subSession) {
+        auto response = std::make_unique<TResponse>(
+            ErrorInvalidSession(clientId, sessionId, seqNo));
+        NCloud::Reply(ctx, *requestInfo, std::move(response));
+        return;
+    }
+
+    auto response = std::make_unique<TResponse>();
+    response->Record.SetSessionId(sessionId);
+
+    CreateSessionsInShards(
+        ctx,
+        std::move(requestInfo),
+        BuildCreateSessionRequest(*session, seqNo, subSession->ReadOnly),
+        std::move(response),
+        {shardId});
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -355,10 +441,28 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
 
     auto db = CreateIndexTabletDatabase(tx.DB);
 
+    // a request which changes the parameters of an existing session is sent
+    // to all the shards and can't be processed while the sync is sending this
+    // session to a shard
+    const auto canRecover = [&] (const TSession& session) {
+        args.ParamsChanged = AreSessionParamsChanged(session, seqNo, readOnly);
+        if (args.ParamsChanged && IsSessionBeingSynced(clientId)) {
+            args.Error = MakeError(
+                E_REJECTED,
+                "the session is being synced with the shards");
+            return false;
+        }
+        return true;
+    };
+
     // check if client reconnecting with known session id
     auto* session = FindSession(sessionId);
     if (session) {
         if (session->GetClientId() == clientId) {
+            if (!canRecover(*session)) {
+                return;
+            }
+
             args.SessionId = session->GetSessionId();
             auto toKill = DoRecoverSession(
                 *db,
@@ -412,6 +516,10 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
     if (args.Request.GetRestoreClientSession()) {
         auto* session = FindSessionByClientId(clientId);
         if (session) {
+            if (!canRecover(*session)) {
+                return;
+            }
+
             LOG_INFO(ctx, TFileStoreComponents::TABLET,
                 "%s CreateSession c:%s, s:%s recovered by client",
                 LogTag.c_str(),
@@ -500,6 +608,16 @@ void TIndexTabletActor::CompleteTx_CreateSession(
     TTxIndexTablet::TCreateSession& args)
 {
     RemoveInFlightRequest(*args.RequestInfo);
+
+    // the request is completed by the actor which sends it to the shards if
+    // it's sent there
+    const TString clientId = GetClientId(args.Request);
+    bool sentToShards = false;
+    Y_DEFER {
+        if (!sentToShards) {
+            OnSessionRequestCompleted(ctx, clientId);
+        }
+    };
 
     if (args.SessionInterrupted) {
         DeleteUnconfirmedDataForSession(args.SessionId, ctx);
@@ -590,18 +708,129 @@ void TIndexTabletActor::CompleteTx_CreateSession(
         return;
     }
 
+    if (Config->GetLazyShardSessionsEnabled() && !args.ParamsChanged) {
+        // The session is created in the shards lazily: a shard gets it upon
+        // CreateSession for this shard, which the client sends before it
+        // uses the shard, or from the sync.
+
+        // the responses of the shards usually make this change
+        if (response->Record.HasFileStore()
+                && !GetFastShardIds(GetFileSystem()).empty())
+        {
+            auto* f = response->Record.MutableFileStore()->MutableFeatures();
+            ProcessAdapterModeFeatures(*f);
+        }
+
+        LOG_INFO(ctx, TFileStoreComponents::TABLET,
+            "%s CreateSession completed, the shards will get the session"
+            " lazily (%s)",
+            LogTag.c_str(),
+            FormatError(args.Error).c_str());
+
+        NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+
+        RequestSyncSessions(ctx);
+        return;
+    }
+
     LOG_INFO(ctx, TFileStoreComponents::TABLET,
         "%s CreateSession completed - local (%s)",
         LogTag.c_str(),
         FormatError(args.Error).c_str());
 
-    CreateSessionsInShards(
+    auto actorId = CreateSessionsInShards(
         ctx,
         std::move(args.RequestInfo),
         std::move(args.Request),
         std::move(response),
         std::move(shardIds));
+    ShardSessionRequestActors.emplace(actorId, clientId);
+    sentToShards = true;
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+void TIndexTabletActor::HandleCreateSessions(
+    const TEvIndexTablet::TEvCreateSessionsRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    auto* msg = ev->Get();
+
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "%s CreateSessions: %d sessions",
+        LogTag.c_str(),
+        msg->Record.SessionsSize());
+
+    auto requestInfo = CreateRequestInfo(
+        ev->Sender,
+        ev->Cookie,
+        msg->CallContext);
+    requestInfo->StartedTs = ctx.Now();
+
+    AddInFlightRequest<TEvIndexTablet::TCreateSessionsMethod>(*requestInfo);
+
+    ExecuteTx<TCreateSessions>(
+        ctx,
+        std::move(requestInfo),
+        std::move(msg->Record));
+}
+
+bool TIndexTabletActor::PrepareTx_CreateSessions(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxIndexTablet::TCreateSessions& args)
+{
+    Y_UNUSED(ctx);
+    Y_UNUSED(tx);
+    Y_UNUSED(args);
+
+    return true;
+}
+
+void TIndexTabletActor::ExecuteTx_CreateSessions(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxIndexTablet::TCreateSessions& args)
+{
+    for (auto& session: args.Sessions) {
+        ExecuteTx_CreateSession(ctx, tx, session);
+    }
+}
+
+void TIndexTabletActor::CompleteTx_CreateSessions(
+    const TActorContext& ctx,
+    TTxIndexTablet::TCreateSessions& args)
+{
+    RemoveInFlightRequest(*args.RequestInfo);
+
+    for (const auto& session: args.Sessions) {
+        if (session.SessionInterrupted) {
+            DeleteUnconfirmedDataForSession(session.SessionId, ctx);
+        }
+
+        // a session which can't be created doesn't prevent the creation of
+        // the other ones
+        if (HasError(session.Error)) {
+            LOG_WARN(ctx, TFileStoreComponents::TABLET,
+                "%s CreateSessions: failed to create session c:%s, s:%s (%s)",
+                LogTag.c_str(),
+                GetClientId(session.Request).c_str(),
+                GetSessionId(session.Request).c_str(),
+                FormatError(session.Error).c_str());
+        }
+    }
+
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "%s CreateSessions completed: %lu sessions",
+        LogTag.c_str(),
+        args.Sessions.size());
+
+    auto response =
+        std::make_unique<TEvIndexTablet::TEvCreateSessionsResponse>();
+    NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+}
+
+////////////////////////////////////////////////////////////////////////////////
 
 void TIndexTabletActor::HandleSyncShardSessions(
     const TEvIndexTabletPrivate::TEvSyncShardSessionsRequest::TPtr& ev,
@@ -609,7 +838,13 @@ void TIndexTabletActor::HandleSyncShardSessions(
 {
     THashSet<TString> filter;
     for (auto& s: *ev->Get()->Sessions.MutableSessions()) {
-        if (!s.GetIsOrphan()) {
+        const auto* session = FindSession(s.GetSessionId());
+
+        // The shard doesn't need the session if it's active there and if the
+        // shard isn't behind the main tablet.
+        const bool upToDate =
+            !session || s.GetMaxRwSeqNo() >= session->GetMaxRwSeqNo();
+        if (!s.GetIsOrphan() && upToDate) {
             filter.insert(*s.MutableSessionId());
         }
 
@@ -617,7 +852,7 @@ void TIndexTabletActor::HandleSyncShardSessions(
         // all (not even as orphan) - stale, remove it. We don't touch a
         // session that is orphan on main: it may still come back before
         // its InactivityDeadline.
-        if (!FindSession(s.GetSessionId())) {
+        if (!session) {
             NProtoPrivate::TDestroySessionRequest request;
             request.MutableHeaders()->SetClientId(s.GetClientId());
             request.MutableHeaders()->SetSessionId(s.GetSessionId());
@@ -634,26 +869,65 @@ void TIndexTabletActor::HandleSyncShardSessions(
             WorkerActors.insert(actorId);
         }
     }
+    using TResponse = TEvIndexTabletPrivate::TEvSyncShardSessionsResponse;
+    auto response = std::make_unique<TResponse>();
+
     TEvIndexTabletPrivate::TShardSessionsInfo info;
     info.ShardId = std::move(ev->Get()->ShardId);
+    NProtoPrivate::TCreateSessionsRequest batch;
+    THashSet<TString> batchClientIds;
     for (auto& request: BuildCreateSessionRequests(filter)) {
-        CreateSessionsInShards(
-            ctx,
-            nullptr, // requestInfo
-            std::move(request),
-            nullptr, // response
-            {info.ShardId});
+        const auto& clientId = GetClientId(request);
+        if (Config->GetLazyShardSessionsEnabled()) {
+            if (auto* requests = SessionRequests.FindPtr(clientId)) {
+                // The session is being changed by a request of its client,
+                // or it might be. The sync leaves it out and is launched
+                // again when the request is completed.
+                requests->SkippedBySync = true;
+                continue;
+            }
+        }
+
+        if (ev->Get()->BatchEnabled) {
+            batchClientIds.insert(clientId);
+            *batch.AddSessions() = std::move(request);
+        } else {
+            CreateSessionsInShards(
+                ctx,
+                nullptr, // requestInfo
+                std::move(request),
+                nullptr, // response
+                {info.ShardId});
+        }
 
         ++info.SessionCount;
     }
 
-    using TResponse = TEvIndexTabletPrivate::TEvSyncShardSessionsResponse;
-    auto response = std::make_unique<TResponse>();
+    if (batch.SessionsSize()) {
+        // The shard gets all the sessions in a single request. Its response
+        // is sent to the sender of this request, i.e. to the sync actor.
+        auto actor = std::make_unique<TCreateShardSessionsBatchActor>(
+            LogTag,
+            SelfId(),
+            CreateRequestInfo(ev->Sender, ev->Cookie, ev->Get()->CallContext),
+            std::move(batch),
+            TVector<TString>{info.ShardId},
+            std::make_unique<TEvIndexTablet::TEvCreateSessionsResponse>());
+
+        auto actorId = NCloud::Register(ctx, std::move(actor));
+        WorkerActors.insert(actorId);
+        // the session requests of these clients are rejected until the shard
+        // responds
+        SessionsBeingSynced.emplace(actorId, std::move(batchClientIds));
+
+        response->BatchSent = true;
+    }
+
     response->Info = std::move(info);
     NCloud::Reply(ctx, *ev, std::move(response));
 }
 
-void TIndexTabletActor::CreateSessionsInShards(
+TActorId TIndexTabletActor::CreateSessionsInShards(
     const NActors::TActorContext& ctx,
     TRequestInfoPtr requestInfo,
     NProtoPrivate::TCreateSessionRequest request,
@@ -688,6 +962,7 @@ void TIndexTabletActor::CreateSessionsInShards(
 
     auto actorId = NCloud::Register(ctx, std::move(actor));
     WorkerActors.insert(actorId);
+    return actorId;
 }
 
 }   // namespace NCloud::NFileStore::NStorage

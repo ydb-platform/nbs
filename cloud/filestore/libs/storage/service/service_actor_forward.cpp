@@ -207,6 +207,7 @@ void TStorageServiceActor::ForwardRequest(
 
     InitProfileLogRequestInfo(inflight->AccessProfileLogRequest(), msg->Record);
     inflight->AccessProfileLogRequest().SetClientId(session->ClientId);
+    inflight->SetTarget(session->SessionId, msg->Record.GetFileSystemId());
     const bool blockChecksumsEnabled =
         filestore.GetFeatures().GetBlockChecksumsInProfileLogEnabled()
         || StorageConfig->GetBlockChecksumsInProfileLogEnabled();
@@ -338,6 +339,16 @@ void TStorageServiceActor::ForwardRequestToShard(
         return NCloud::Reply(ctx, *ev, std::move(response));
     }
 
+    if (!EnsureShardSession<TMethod>(
+            ctx,
+            ev,
+            *session,
+            seqNo,
+            fsId))
+    {
+        return;
+    }
+
     if (fsId) {
         msg->Record.SetFileSystemId(fsId);
     }
@@ -350,6 +361,7 @@ void TStorageServiceActor::ForwardRequestToShard(
 
     InitProfileLogRequestInfo(inflight->AccessProfileLogRequest(), msg->Record);
     inflight->AccessProfileLogRequest().SetClientId(session->ClientId);
+    inflight->SetTarget(session->SessionId, msg->Record.GetFileSystemId());
     TraceSerializer->BuildTraceRequest(
         *msg->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
         msg->CallContext->LWOrbit);

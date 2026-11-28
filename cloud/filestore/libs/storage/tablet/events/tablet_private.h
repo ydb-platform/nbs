@@ -232,12 +232,18 @@ struct TEvIndexTabletPrivate
     struct TSyncShardSessionsRequest
     {
         TString ShardId;
+        // The shard can get all its sessions in a single request.
+        bool BatchEnabled = false;
         NProtoPrivate::TDescribeSessionsResponse Sessions;
     };
 
     struct TSyncShardSessionsResponse
     {
         TShardSessionsInfo Info;
+        // The tablet has sent the sessions which the shard needs in a single
+        // request (CreateSessions). The response of the shard will be sent
+        // to the sender of TSyncShardSessionsRequest, with the same cookie.
+        bool BatchSent = false;
     };
 
     //

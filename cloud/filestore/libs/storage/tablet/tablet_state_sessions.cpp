@@ -477,6 +477,24 @@ void TIndexTabletState::AddSessionHistoryEntry(
     }
 }
 
+NProtoPrivate::TCreateSessionRequest
+TIndexTabletState::BuildCreateSessionRequest(
+    const TSession& session,
+    ui64 seqNo,
+    bool readOnly) const
+{
+    NProtoPrivate::TCreateSessionRequest request;
+    request.MutableHeaders()->SetSessionId(session.GetSessionId());
+    request.MutableHeaders()->SetClientId(session.GetClientId());
+    // FileSystemId is deliberately not set
+    request.SetCheckpointId(session.GetCheckpointId());
+    request.SetReadOnly(readOnly);
+    // we are passing SessionId, no need for the restore flag
+    request.SetRestoreClientSession(false);
+    request.SetMountSeqNumber(seqNo);
+    return request;
+}
+
 TIndexTabletState::TCreateSessionRequests
 TIndexTabletState::BuildCreateSessionRequests(
     const THashSet<TString>& filter) const
@@ -487,18 +505,10 @@ TIndexTabletState::BuildCreateSessionRequests(
             continue;
         }
 
-        NProtoPrivate::TCreateSessionRequest request;
-        request.MutableHeaders()->SetSessionId(s.GetSessionId());
-        request.MutableHeaders()->SetClientId(s.GetClientId());
-        // FileSystemId is deliberately not set
-        request.SetCheckpointId(s.GetCheckpointId());
-        // being explicit about our intentions
-        request.SetReadOnly(false);
-        // we are passing SessionId, no need for the restore flag
-        request.SetRestoreClientSession(false);
-        request.SetMountSeqNumber(s.GetMaxRwSeqNo());
-
-        requests.push_back(std::move(request));
+        requests.push_back(BuildCreateSessionRequest(
+            s,
+            s.GetMaxRwSeqNo(),
+            false /* readOnly */));
     }
     return requests;
 }

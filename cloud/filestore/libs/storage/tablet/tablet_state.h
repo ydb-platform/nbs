@@ -963,6 +963,11 @@ public:
         IIndexTabletDatabase& db,
         const TSessionHistoryEntry& entry, size_t maxEntryCount);
 
+    // Builds the request which creates or recovers the session in a shard.
+    NProtoPrivate::TCreateSessionRequest BuildCreateSessionRequest(
+        const TSession& session,
+        ui64 seqNo,
+        bool readOnly) const;
     using TCreateSessionRequests =
         TVector<NProtoPrivate::TCreateSessionRequest>;
     TCreateSessionRequests BuildCreateSessionRequests(

@@ -408,6 +408,15 @@ void TStorageServiceActor::HandleCreateNode(
                 std::move(error));
             return NCloud::Reply(ctx, *ev, std::move(response));
         }
+        if (!EnsureShardSession<TEvService::TCreateNodeMethod>(
+                ctx,
+                ev,
+                *session,
+                seqNo,
+                shardId))
+        {
+            return;
+        }
         msg->Record.SetFileSystemId(shardId);
     }
 
@@ -418,6 +427,15 @@ void TStorageServiceActor::HandleCreateNode(
             // created directly in one of the shards if the filestore is
             // sharded.
             if (const auto& shardId = session->SelectShard()) {
+                if (!EnsureShardSession<TEvService::TCreateNodeMethod>(
+                        ctx,
+                        ev,
+                        *session,
+                        seqNo,
+                        shardId))
+                {
+                    return;
+                }
                 msg->Record.SetFileSystemId(shardId);
                 msg->Record.SetNodeId(RootNodeId);
 
@@ -510,6 +528,11 @@ void TStorageServiceActor::HandleCreateNode(
                 inflight->AccessProfileLogRequest(),
                 msg->Record);
             inflight->AccessProfileLogRequest().SetClientId(session->ClientId);
+            // the request to the shard of the target node doesn't use the
+            // session
+            inflight->SetTarget(
+                session->SessionId,
+                msg->Record.GetFileSystemId());
 
             auto requestInfo =
                 CreateRequestInfo(SelfId(), cookie, msg->CallContext);

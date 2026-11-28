@@ -1386,6 +1386,16 @@ void TStorageServiceActor::HandleWriteData(
         return NCloud::Reply(ctx, *ev, std::move(response));
     }
 
+    if (!EnsureShardSession<TEvService::TWriteDataMethod>(
+            ctx,
+            ev,
+            *session,
+            seqNo,
+            fsId))
+    {
+        return;
+    }
+
     if (fsId) {
         msg->Record.SetFileSystemId(fsId);
     }
@@ -1423,6 +1433,7 @@ void TStorageServiceActor::HandleWriteData(
 
     InitProfileLogRequestInfo(inflight->AccessProfileLogRequest(), msg->Record);
     inflight->AccessProfileLogRequest().SetClientId(session->ClientId);
+    inflight->SetTarget(session->SessionId, msg->Record.GetFileSystemId());
     if (blockChecksumsEnabled) {
         CalculateWriteDataRequestChecksums(
             msg->Record,

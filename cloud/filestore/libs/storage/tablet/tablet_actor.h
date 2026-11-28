@@ -189,6 +189,37 @@ private:
     bool CleanupSessionsScheduled = false;
     bool EnqueueBlobIndexOpIfNeededScheduled = false;
 
+    // the sync of the shard sessions is running
+    bool SyncSessionsInProgress = false;
+    // the sync should be started as soon as it's possible
+    bool SyncSessionsRequested = false;
+
+    // The sync of the shard sessions doesn't overlap with the session requests
+    // which the main tablet sends to all the shards (CreateSession which
+    // changes the parameters of an existing session, ResetSession,
+    // DestroySession) if the shard sessions are created lazily. It's tracked
+    // per client, so the sessions and the requests of the other clients are
+    // not affected:
+    // * the sync leaves out the session of a client whose request is in
+    //   progress and is launched again when the request is completed
+    // * a request is rejected while the sync is sending the session of its
+    //   client to a shard
+    struct TSessionRequests
+    {
+        // CreateSession, ResetSession and DestroySession requests which
+        // haven't been completed yet, including their requests to the shards
+        ui32 InProgress = 0;
+        // the sync has left out the session of the client
+        bool SkippedBySync = false;
+    };
+    // client id -> the requests of the client
+    THashMap<TString, TSessionRequests> SessionRequests;
+    // the actors which send these requests to the shards -> client id
+    THashMap<NActors::TActorId, TString> ShardSessionRequestActors;
+    // The actors which send the sessions to the shards on behalf of the sync
+    // (an actor per shard) -> the clients whose sessions an actor is sending.
+    THashMap<NActors::TActorId, THashSet<TString>> SessionsBeingSynced;
+
     TDeque<NActors::IEventHandlePtr> WaitReadyRequests;
 
     TSet<NActors::TActorId> WorkerActors;
@@ -365,13 +396,27 @@ private:
     void RunRegularTasks(const NActors::TActorContext& ctx);
 
     void ScheduleSyncSessions(const NActors::TActorContext& ctx);
+    void RequestSyncSessions(const NActors::TActorContext& ctx);
+    void StartSyncSessionsIfRequested(const NActors::TActorContext& ctx);
+    void StartSyncSessions(
+        const NActors::TActorContext& ctx,
+        TRequestInfoPtr requestInfo);
+    void OnSessionRequestStarted(const TString& clientId);
+    void OnSessionRequestCompleted(
+        const NActors::TActorContext& ctx,
+        const TString& clientId);
+    bool IsSessionBeingSynced(const TString& clientId) const;
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
-    void CreateSessionsInShards(
+    NActors::TActorId CreateSessionsInShards(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,
         NProtoPrivate::TCreateSessionRequest request,
         std::unique_ptr<TEvIndexTablet::TEvCreateSessionResponse> response,
         TVector<TString> shardIds);
+    void CreateSessionInShard(
+        const NActors::TActorContext& ctx,
+        TRequestInfoPtr requestInfo,
+        const NProtoPrivate::TCreateSessionRequest& request);
     void RestartCheckpointDestruction(const NActors::TActorContext& ctx);
 
     void EnqueueFlushIfNeeded(const NActors::TActorContext& ctx);

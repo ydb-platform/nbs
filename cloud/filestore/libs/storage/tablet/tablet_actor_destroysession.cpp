@@ -3,6 +3,8 @@
 
 #include <cloud/filestore/libs/diagnostics/critical_events.h>
 
+#include <util/generic/scope.h>
+
 namespace NCloud::NFileStore::NStorage {
 
 using namespace NActors;
@@ -67,6 +69,17 @@ void TIndexTabletActor::HandleDestroySession(
         return;
     }
 
+    if (IsSessionBeingSynced(clientId)) {
+        auto response =
+            std::make_unique<TEvIndexTablet::TEvDestroySessionResponse>(
+                MakeError(
+                    E_REJECTED,
+                    "the session is being synced with the shards"));
+
+        NCloud::Reply(ctx, *ev, std::move(response));
+        return;
+    }
+
     auto requestInfo = CreateRequestInfo(
         ev->Sender,
         ev->Cookie,
@@ -74,6 +87,7 @@ void TIndexTabletActor::HandleDestroySession(
     requestInfo->StartedTs = ctx.Now();
 
     AddInFlightRequest<TEvIndexTablet::TDestroySessionMethod>(*requestInfo);
+    OnSessionRequestStarted(clientId);
 
     ExecuteTx<TDestroySession>(
         ctx,
@@ -208,6 +222,16 @@ void TIndexTabletActor::CompleteTx_DestroySession(
 
     RemoveInFlightRequest(*args.RequestInfo);
 
+    // the request is completed by the actor which sends it to the shards if
+    // it's sent there
+    const TString clientId = GetClientId(args.Request);
+    bool sentToShards = false;
+    Y_DEFER {
+        if (!sentToShards) {
+            OnSessionRequestCompleted(ctx, clientId);
+        }
+    };
+
     auto response =
         std::make_unique<TEvIndexTablet::TEvDestroySessionResponse>(args.Error);
 
@@ -245,6 +269,8 @@ void TIndexTabletActor::CompleteTx_DestroySession(
 
     auto actorId = NCloud::Register(ctx, std::move(actor));
     WorkerActors.insert(actorId);
+    ShardSessionRequestActors.emplace(actorId, clientId);
+    sentToShards = true;
 }
 
 }   // namespace NCloud::NFileStore::NStorage

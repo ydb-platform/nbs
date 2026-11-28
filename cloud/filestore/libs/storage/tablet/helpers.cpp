@@ -547,6 +547,18 @@ TVector<TString> GetFileShardIds(const NProto::TFileSystem& fileSystem)
     return fileShardIds;
 }
 
+THashSet<TString> GetFastShardIds(const NProto::TFileSystem& fileSystem)
+{
+    THashSet<TString> fastShardIds;
+    for (const auto& shard: fileSystem.GetShardTopology().GetShards()) {
+        if (shard.GetType() == NProtoPrivate::TShardTopology::E_FASTSHARD) {
+            fastShardIds.insert(shard.GetShardId());
+        }
+    }
+
+    return fastShardIds;
+}
+
 NProto::TError ValidateShardTopology(
     const NProtoPrivate::TShardTopology& currentTopology,
     const NProtoPrivate::TShardTopology& topology)

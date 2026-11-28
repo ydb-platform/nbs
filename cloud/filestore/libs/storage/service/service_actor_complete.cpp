@@ -83,6 +83,18 @@ void CompleteRequestImpl(
         TMethod::Name);
 
     const auto& error = record.GetError();
+    if (error.GetCode() == E_FS_INVALID_SESSION
+            && request->GetTargetFileSystemId())
+    {
+        // If it's a shard, the service will create the session there again
+        // before the next request of the client to this shard.
+        auto notification =
+            std::make_unique<TEvServicePrivate::TEvInvalidSession>();
+        notification->SessionId = request->GetSessionId();
+        notification->FileSystemId = request->GetTargetFileSystemId();
+        NCloud::Send(ctx, MakeStorageServiceId(), std::move(notification));
+    }
+
     requestStorage.CompleteAndErase(
         ctx.Now(),
         error,

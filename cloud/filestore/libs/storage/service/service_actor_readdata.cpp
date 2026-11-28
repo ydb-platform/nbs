@@ -335,6 +335,9 @@ void TReadDataActor::StartRequest(const TActorContext& ctx)
         state.RequestContext.ReadRequest);
     state.MainInFlightRequest->AccessProfileLogRequest().SetClientId(
         std::move(state.RequestContext.ClientId));
+    state.MainInFlightRequest->SetTarget(
+        GetSessionId(state.RequestContext.ReadRequest),
+        state.RequestContext.ReadRequest.GetFileSystemId());
 
     if (state.RequestContext.UseTwoStageRead) {
         DescribeData(ctx);
@@ -1348,6 +1351,16 @@ void TStorageServiceActor::HandleReadData(
         auto response = std::make_unique<TEvService::TEvReadDataResponse>(
             std::move(error));
         return NCloud::Reply(ctx, *ev, std::move(response));
+    }
+
+    if (!EnsureShardSession<TEvService::TReadDataMethod>(
+            ctx,
+            ev,
+            *session,
+            seqNo,
+            fsId))
+    {
+        return;
     }
 
     if (fsId) {

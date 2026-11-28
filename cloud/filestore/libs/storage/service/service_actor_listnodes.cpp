@@ -723,6 +723,15 @@ void TStorageServiceActor::HandleListNodes(
                     std::move(error));
             return NCloud::Reply(ctx, *ev, std::move(response));
         }
+        if (!EnsureShardSession<TEvService::TListNodesMethod>(
+                ctx,
+                ev,
+                *session,
+                seqNo,
+                shardId))
+        {
+            return;
+        }
         msg->Record.SetFileSystemId(shardId);
     }
 
@@ -734,6 +743,7 @@ void TStorageServiceActor::HandleListNodes(
 
     InitProfileLogRequestInfo(inflight->AccessProfileLogRequest(), msg->Record);
     inflight->AccessProfileLogRequest().SetClientId(session->ClientId);
+    inflight->SetTarget(session->SessionId, msg->Record.GetFileSystemId());
 
     auto requestInfo = CreateRequestInfo(SelfId(), cookie, msg->CallContext);
 

@@ -90,6 +90,11 @@ message TCreateSessionRequest
 
     // Don't return FileStore in the response.
     bool NoFileStoreInfo = 7;
+
+    // Makes the main tablet create the existing session in this shard: the
+    // client sends such a request before it uses the shard. The session
+    // isn't changed in the main tablet.
+    string ShardFileSystemId = 8;
 }
 
 message TCreateSessionResponse
@@ -127,6 +132,28 @@ message TDestroySessionRequest
 }
 
 message TDestroySessionResponse
+{
+    // Optional error, set only if error happened.
+    NCloud.NProto.TError Error = 1;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// CreateSessions request/response.
+
+message TCreateSessionsRequest
+{
+    // Optional request headers.
+    NProto.THeaders Headers = 1;
+
+    // FileSystem identifier.
+    string FileSystemId = 2;
+
+    // The sessions to create or to recover. Each of them is processed the way
+    // a separate CreateSession request is.
+    repeated TCreateSessionRequest Sessions = 3;
+}
+
+message TCreateSessionsResponse
 {
     // Optional error, set only if error happened.
     NCloud.NProto.TError Error = 1;

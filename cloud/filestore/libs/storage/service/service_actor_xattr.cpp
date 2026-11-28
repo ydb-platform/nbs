@@ -114,7 +114,7 @@ template <typename TMethod>
 void TStorageServiceActor::ForwardXAttrRequest(
     const TActorContext& ctx,
     const typename TMethod::TRequest::TPtr& ev,
-    const TSessionInfo* session)
+    TSessionInfo* session)
 {
     auto* msg = ev->Get();
 
@@ -148,6 +148,16 @@ void TStorageServiceActor::ForwardXAttrRequest(
         return NCloud::Reply(ctx, *ev, std::move(response));
     }
 
+    if (!EnsureShardSession<TMethod>(
+            ctx,
+            ev,
+            *session,
+            seqNo,
+            fsId))
+    {
+        return;
+    }
+
     if (fsId) {
         msg->Record.SetFileSystemId(fsId);
     }
@@ -159,6 +169,7 @@ void TStorageServiceActor::ForwardXAttrRequest(
         ctx.Now());
 
     InitProfileLogRequestInfo(inflight->AccessProfileLogRequest(), msg->Record);
+    inflight->SetTarget(session->SessionId, msg->Record.GetFileSystemId());
     TraceSerializer->BuildTraceRequest(
         *msg->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
         msg->CallContext->LWOrbit);
@@ -224,7 +235,7 @@ void TStorageServiceActor::HandleGetNodeXAttr(
     const TEvService::TEvGetNodeXAttrRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    const TSessionInfo* session =
+    TSessionInfo* session =
         GetAndValidateSession<TEvService::TGetNodeXAttrMethod>(ctx, ev);
     if (!session) {
         return;
@@ -260,7 +271,7 @@ void TStorageServiceActor::HandleListNodeXAttr(
     const TEvService::TEvListNodeXAttrRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    const TSessionInfo* session =
+    TSessionInfo* session =
         GetAndValidateSession<TEvService::TListNodeXAttrMethod>(ctx, ev);
     if (!session) {
         return;
@@ -294,7 +305,7 @@ void TStorageServiceActor::HandleSetNodeXAttr(
     const TEvService::TEvSetNodeXAttrRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    const TSessionInfo* session =
+    TSessionInfo* session =
         GetAndValidateSession<TEvService::TSetNodeXAttrMethod>(ctx, ev);
     if (!session) {
         return;

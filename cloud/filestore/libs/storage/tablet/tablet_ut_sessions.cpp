@@ -1969,6 +1969,153 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             tablet.DestroySession();
         }
     }
+
+    Y_UNIT_TEST(ShouldCreateSessionsInBatch)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+
+        auto makeRequest = [] (
+            const TString& clientId,
+            const TString& sessionId)
+        {
+            NProtoPrivate::TCreateSessionRequest request;
+            request.MutableHeaders()->SetClientId(clientId);
+            request.MutableHeaders()->SetSessionId(sessionId);
+            return request;
+        };
+
+        auto describeSessions = [&] () {
+            THashMap<TString, NProtoPrivate::TTabletSessionInfo> sessions;
+            auto response = tablet.DescribeSessions();
+            for (auto& session: *response->Record.MutableSessions()) {
+                const TString sessionId = session.GetSessionId();
+                sessions[sessionId] = std::move(session);
+            }
+            return sessions;
+        };
+
+        tablet.CreateSessions(TVector<NProtoPrivate::TCreateSessionRequest>{
+            makeRequest("client1", "session1"),
+            makeRequest("client2", "session2")});
+
+        {
+            const auto sessions = describeSessions();
+            UNIT_ASSERT_VALUES_EQUAL(2, sessions.size());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "client1",
+                sessions.at("session1").GetClientId());
+            UNIT_ASSERT(!sessions.at("session1").GetIsOrphan());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "client2",
+                sessions.at("session2").GetClientId());
+            UNIT_ASSERT(!sessions.at("session2").GetIsOrphan());
+        }
+
+        // the sessions should be usable
+        tablet.SetHeaders("client1", "session1", 0);
+        const ui64 nodeId =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "file"));
+        const ui64 handle = CreateHandle(tablet, nodeId);
+
+        // the sessions become orphan after the restart of the tablet
+        tablet.RebootTablet();
+
+        for (const auto& [sessionId, session]: describeSessions()) {
+            UNIT_ASSERT_C(session.GetIsOrphan(), sessionId);
+        }
+
+        // session1 should be recovered and session3 should be created even
+        // though session2 can't be recovered: it belongs to another client
+        tablet.CreateSessions(TVector<NProtoPrivate::TCreateSessionRequest>{
+            makeRequest("client1", "session1"),
+            makeRequest("client3", "session2"),
+            makeRequest("client3", "session3")});
+
+        {
+            const auto sessions = describeSessions();
+            UNIT_ASSERT_VALUES_EQUAL(3, sessions.size());
+            UNIT_ASSERT(!sessions.at("session1").GetIsOrphan());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "client2",
+                sessions.at("session2").GetClientId());
+            UNIT_ASSERT(sessions.at("session2").GetIsOrphan());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "client3",
+                sessions.at("session3").GetClientId());
+            UNIT_ASSERT(!sessions.at("session3").GetIsOrphan());
+        }
+
+        // the recovered session should keep its handles
+        tablet.SetHeaders("client1", "session1", 0);
+        tablet.AcquireLock(handle, 1, 0, 1_KB);
+    }
+
+    Y_UNIT_TEST(ShardShouldNotFailResetSessionIfThereIsNoSession)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+
+        // the main tablet doesn't reset the sessions which it doesn't have
+        {
+            auto response = tablet.AssertResetSessionFailed(
+                "client",
+                "session",
+                0,
+                "state");
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_FS_INVALID_SESSION,
+                response->GetError().GetCode(),
+                FormatError(response->GetError()));
+        }
+
+        const ui32 shardNo = 222;
+        const TString mainFsId = "main_fs";
+        const TString shardId = TStringBuilder() << mainFsId << "_s" << shardNo;
+        tablet.ConfigureAsShard(shardNo, mainFsId, shardId);
+
+        // the main tablet sends ResetSession to all the shards, including the
+        // ones which don't have the session
+        tablet.ResetSession("client", "session", 0, "state");
+
+        // the sessions which the shard has are reset as usual
+        tablet.InitSession("client", "session");
+
+        const ui64 nodeId =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "file"));
+        const ui64 handle = CreateHandle(tablet, nodeId);
+
+        tablet.ResetSession("client", "session", 0, "state");
+
+        {
+            auto response = tablet.AssertAcquireLockFailed(handle, 1, 0, 1_KB);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_FS_BADHANDLE,
+                response->GetError().GetCode(),
+                FormatError(response->GetError()));
+        }
+
+        // and the other clients still can't reset them
+        {
+            auto response = tablet.AssertResetSessionFailed(
+                "another_client",
+                "session",
+                0,
+                "state");
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_FS_INVALID_SESSION,
+                response->GetError().GetCode(),
+                FormatError(response->GetError()));
+        }
+    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage

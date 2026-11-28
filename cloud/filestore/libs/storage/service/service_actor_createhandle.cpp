@@ -36,6 +36,7 @@ private:
     IProfileLogPtr ProfileLog;
 
     const TDuration ShardPhaseDelay;
+    const bool LazyShardSessionsEnabled;
 
 public:
     TCreateHandleActor(
@@ -44,7 +45,8 @@ public:
         TString logTag,
         IRequestStatsPtr requestStats,
         IProfileLogPtr profileLog,
-        TDuration shardPhaseDelay);
+        TDuration shardPhaseDelay,
+        bool lazyShardSessionsEnabled);
 
     void Bootstrap(const TActorContext& ctx);
 
@@ -55,6 +57,12 @@ private:
 
     void HandleCreateHandleResponse(
         const TEvService::TEvCreateHandleResponse::TPtr& ev,
+        const TActorContext& ctx);
+
+    void CreateSessionInShard(const TActorContext& ctx);
+
+    void HandleCreateShardSessionResponse(
+        const TEvServicePrivate::TEvCreateShardSessionResponse::TPtr& ev,
         const TActorContext& ctx);
 
     void CreateHandleInShard(const TActorContext& ctx);
@@ -81,13 +89,15 @@ TCreateHandleActor::TCreateHandleActor(
         TString logTag,
         IRequestStatsPtr requestStats,
         IProfileLogPtr profileLog,
-        TDuration shardPhaseDelay)
+        TDuration shardPhaseDelay,
+        bool lazyShardSessionsEnabled)
     : RequestInfo(std::move(requestInfo))
     , CreateHandleRequest(std::move(createHandleRequest))
     , LogTag(std::move(logTag))
     , RequestStats(std::move(requestStats))
     , ProfileLog(std::move(profileLog))
     , ShardPhaseDelay(shardPhaseDelay)
+    , LazyShardSessionsEnabled(lazyShardSessionsEnabled)
 {
 }
 
@@ -113,6 +123,39 @@ void TCreateHandleActor::CreateHandleInLeader(const TActorContext& ctx)
 
     // forward request through tablet proxy
     ctx.Send(MakeIndexTabletProxyServiceId(), request.release());
+}
+
+void TCreateHandleActor::CreateSessionInShard(const TActorContext& ctx)
+{
+    if (!LazyShardSessionsEnabled) {
+        CreateHandleInShard(ctx);
+        return;
+    }
+
+    // The shard is known only now and the session might be not created there
+    // yet: the service creates it if needed.
+    auto request =
+        std::make_unique<TEvServicePrivate::TEvCreateShardSessionRequest>();
+    request->SessionId = GetSessionId(CreateHandleRequest);
+    request->SessionSeqNo = GetSessionSeqNo(CreateHandleRequest);
+    request->ShardId = LeaderResponse.GetShardFileSystemId();
+    request->RequestCookie = RequestInfo->Cookie;
+
+    NCloud::Send(ctx, MakeStorageServiceId(), std::move(request));
+}
+
+void TCreateHandleActor::HandleCreateShardSessionResponse(
+    const TEvServicePrivate::TEvCreateShardSessionResponse::TPtr& ev,
+    const TActorContext& ctx)
+{
+    const auto* msg = ev->Get();
+
+    if (HasError(msg->GetError())) {
+        HandleError(ctx, msg->GetError());
+        return;
+    }
+
+    CreateHandleInShard(ctx);
 }
 
 void TCreateHandleActor::CreateHandleInShard(const TActorContext& ctx)
@@ -206,7 +249,7 @@ void TCreateHandleActor::HandleCreateHandleResponse(
         ctx.Schedule(ShardPhaseDelay, new TEvents::TEvWakeup());
         return;
     }
-    CreateHandleInShard(ctx);
+    CreateSessionInShard(ctx);
 }
 
 void TCreateHandleActor::HandleWakeup(
@@ -214,7 +257,7 @@ void TCreateHandleActor::HandleWakeup(
     const TActorContext& ctx)
 {
     Y_UNUSED(ev);
-    CreateHandleInShard(ctx);
+    CreateSessionInShard(ctx);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -261,6 +304,9 @@ STFUNC(TCreateHandleActor::StateWork)
         HFunc(
             TEvService::TEvCreateHandleResponse,
             HandleCreateHandleResponse);
+        HFunc(
+            TEvServicePrivate::TEvCreateShardSessionResponse,
+            HandleCreateShardSessionResponse);
 
         default:
             HandleUnexpectedEvent(
@@ -330,6 +376,15 @@ void TStorageServiceActor::HandleCreateHandle(
                     std::move(error));
             return NCloud::Reply(ctx, *ev, std::move(response));
         }
+        if (!EnsureShardSession<TEvService::TCreateHandleMethod>(
+                ctx,
+                ev,
+                *session,
+                seqNo,
+                shardId))
+        {
+            return;
+        }
         msg->Record.SetFileSystemId(shardId);
     }
 
@@ -354,6 +409,7 @@ void TStorageServiceActor::HandleCreateHandle(
 
     InitProfileLogRequestInfo(inflight->AccessProfileLogRequest(), msg->Record);
     inflight->AccessProfileLogRequest().SetClientId(session->ClientId);
+    inflight->SetTarget(session->SessionId, msg->Record.GetFileSystemId());
 
     auto requestInfo = CreateRequestInfo(SelfId(), cookie, msg->CallContext);
 
@@ -363,7 +419,8 @@ void TStorageServiceActor::HandleCreateHandle(
         filestore.GetFileSystemId(),
         session->RequestStats,
         ProfileLog,
-        StorageConfig->GetArtificialShardPhaseDelay());
+        StorageConfig->GetArtificialShardPhaseDelay(),
+        filestore.GetFeatures().GetLazyShardSessionsEnabled());
 
     NCloud::Register(ctx, std::move(actor));
 }

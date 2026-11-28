@@ -1597,8 +1597,18 @@ void TIndexTabletActor::HandleShardRequestCompleted(
     const TEvIndexTabletPrivate::TEvShardRequestCompleted::TPtr& ev,
     const TActorContext& ctx)
 {
-    Y_UNUSED(ctx);
     WorkerActors.erase(ev->Sender);
+
+    // the sync has delivered the sessions to a shard
+    SessionsBeingSynced.erase(ev->Sender);
+
+    // a session request has been processed by the shards
+    auto it = ShardSessionRequestActors.find(ev->Sender);
+    if (it != ShardSessionRequestActors.end()) {
+        const auto clientId = std::move(it->second);
+        ShardSessionRequestActors.erase(it);
+        OnSessionRequestCompleted(ctx, clientId);
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1638,6 +1648,7 @@ bool TIndexTabletActor::HandleRequestsByFrozenTablet(STFUNC_SIG)
 
         FILESTORE_HANDLE_REQUEST(WaitReady, TEvIndexTablet)
         FILESTORE_HANDLE_REQUEST(CreateSession, TEvIndexTablet)
+        FILESTORE_HANDLE_REQUEST(CreateSessions, TEvIndexTablet)
 
 
         default:
