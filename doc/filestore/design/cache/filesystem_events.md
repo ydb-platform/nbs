@@ -144,6 +144,9 @@ Caches:
 | `TNodeRefCache` | ParentNodeId + Name | GetNodeAttr by name (Lookup) | NodeRefCacheTTL |
 | `TXAttrCache` | NodeId + Name | GetNodeXAttr, own SetNodeXAttr | XAttrCacheTTL or `XAttrCacheTimeout` if 0 |
 
+- All three are built on `TTTLCache` (`ttl_cache.h`): sharded by NodeId
+  (`TNodeRefCache` - by ParentNodeId), one lock per shard, the least recently
+  used entry is evicted first
 - The client consumes the events (registers its event handler) only if the
   session features have `FileSystemEventsEnabled` - the tablet's effective
   value, false in dry run mode. Without the handler the cache TTLs are
