@@ -170,7 +170,8 @@ struct TReadPlan
     std::span<const ui16> blockOffsets);
 
 // These overloads reuse the result of ValidateReadBlobInput for the same blob.
-// The offsets may be a sorted subset of the validated offsets.
+// The offsets may be a sorted subset of the validated offsets. An offset
+// outside the blob is not planned and is rejected by DecompressBlob.
 [[nodiscard]] TReadPlan PlanReadBlob(
     const TValidatedBlobRead& read,
     const NKikimr::TLogoBlobID& blobId,

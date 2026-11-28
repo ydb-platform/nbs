@@ -563,7 +563,8 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
         const auto sizes = GetChunkSizes(blob.Info, blobSize);
         UNIT_ASSERT_VALUES_EQUAL(ChunkSize, sizes[1]);
 
-        auto check = [&](const TVector<ui16>& blocks,
+        auto check = [&](size_t fragmentSize,
+                         const TVector<ui16>& blocks,
                          const TVector<std::pair<ui32, ui32>>& expectedQueries)
         {
             const auto plan = GetResultOrFail(PlanReadBlob(
@@ -580,10 +581,15 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
                 const auto& query = plan.Queries[i];
                 UNIT_ASSERT_VALUES_EQUAL(expectedQueries[i].first, query.Shift);
                 UNIT_ASSERT_VALUES_EQUAL(expectedQueries[i].second, query.Size);
-                inputs.Insert(
-                    inputs.End(),
-                    TRope(TString(TStringBuf(blob.Content)
-                                      .SubStr(query.Shift, query.Size))));
+                const auto data =
+                    TStringBuf(blob.Content).SubStr(query.Shift, query.Size);
+                for (size_t offset = 0; offset < data.size();
+                     offset += fragmentSize)
+                {
+                    inputs.Insert(
+                        inputs.End(),
+                        TRope(TString(data.SubStr(offset, fragmentSize))));
+                }
             }
 
             TString result(blocks.size() * BlockSize, '?');
@@ -611,10 +617,89 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
             }
         };
 
-        // Adjacent chunks are read by one query.
-        check({1, 2, 9, 10}, {{0, blobSize}});
-        check({0, 10}, {{0, sizes[0]}, {sizes[0] + sizes[1], sizes[2]}});
-        check({5}, {{sizes[0], sizes[1]}});
+        // A stored chunk is either contiguous or spans rope segments.
+        for (const size_t fragmentSize: TVector<size_t>{blobSize, 1000}) {
+            // Adjacent chunks are read by one query.
+            check(fragmentSize, {1, 2, 9, 10}, {{0, blobSize}});
+            check(
+                fragmentSize,
+                {0, 10},
+                {{0, sizes[0]}, {sizes[0] + sizes[1], sizes[2]}});
+            check(fragmentSize, {5}, {{sizes[0], sizes[1]}});
+        }
+    }
+
+    Y_UNIT_TEST(ShouldNotReadOutsideBlobForOffsetsWhichWereNotValidated)
+    {
+        // A full chunk and a chunk of one block.
+        const TString payload =
+            TString(ChunkSize, 'a') + TString(BlockSize, 'b');
+        const auto blob = GetResultOrFail(CompressBlob(
+            BlockSize,
+            ChunkSize,
+            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
+            MakeSgList(payload)));
+        const auto blobId = MakeBlobId(blob.Content.size());
+        const auto read = GetResultOrFail(ValidateReadBlobInput(
+            BlockSize,
+            blob.Info,
+            blob.Content.size(),
+            TVector<ui16>{8}));
+
+        auto readPlanned = [&](const TReadPlan& plan)
+        {
+            TRope inputs;
+            for (const auto& query: plan.Queries) {
+                inputs.Insert(
+                    inputs.End(),
+                    TRope(TString(TStringBuf(blob.Content)
+                                      .SubStr(query.Shift, query.Size))));
+            }
+            return inputs;
+        };
+
+        // Block 9 is inside the nominal size of the last chunk, the others
+        // are in no chunk at all.
+        for (const ui16 offset: TVector<ui16>{9, 16, Max<ui16>()}) {
+            const TVector<ui16> blocks = {8, offset};
+            const auto plan = PlanReadBlob(read, blobId, blocks);
+            UNIT_ASSERT_VALUES_EQUAL(1, plan.Queries.size());
+            UNIT_ASSERT_VALUES_EQUAL(
+                TBlockRange32::MakeOneBlock(8),
+                plan.QueryBlockRanges[0]);
+
+            TString result(blocks.size() * BlockSize, '?');
+            const auto error = DecompressBlob(
+                read,
+                readPlanned(plan),
+                blocks,
+                MakeSgList(result),
+                nullptr);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_REJECTED,
+                error.GetCode(),
+                FormatError(error));
+            UNIT_ASSERT_STRING_CONTAINS(
+                error.GetMessage(),
+                "outside the uncompressed blob");
+        }
+
+        // Offsets which are not sorted are served chunk by chunk.
+        const TVector<ui16> blocks = {8, 0};
+        const auto plan = PlanReadBlob(read, blobId, blocks);
+        UNIT_ASSERT_VALUES_EQUAL(2, plan.Queries.size());
+
+        TString result(blocks.size() * BlockSize, '?');
+        const auto error = DecompressBlob(
+            read,
+            readPlanned(plan),
+            blocks,
+            MakeSgList(result),
+            nullptr);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT_VALUES_EQUAL(
+            TString(BlockSize, 'b') + TString(BlockSize, 'a'),
+            result);
     }
 
     Y_UNIT_TEST(ShouldDeduplicateChunksAndCoalesceAdjacentReads)

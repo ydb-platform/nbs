@@ -9,6 +9,8 @@ PEERDIR(
     cloud/storage/core/libs/common
     cloud/storage/core/protos
 
+    contrib/ydb/library/actors/util
+
     library/cpp/blockcodecs
 )
 

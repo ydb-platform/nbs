@@ -9,25 +9,6 @@
 
 namespace NCloud {
 
-namespace {
-
-////////////////////////////////////////////////////////////////////////////////
-
-ui32 GetUncompressedChunkSize(
-    const NProto::TBlobCompressionInfo& info,
-    size_t chunk)
-{
-    if (info.HasExplicitChunks()) {
-        return info.GetExplicitChunks().GetUncompressedChunkSizes(chunk);
-    }
-    const auto& regular = info.GetRegularChunks();
-    return chunk + 1 == info.CompressedChunkSizesSize()
-        ? regular.GetLastUncompressedChunkSize()
-        : regular.GetMaxUncompressedChunkSize();
-}
-
-}   // namespace
-
 ////////////////////////////////////////////////////////////////////////////////
 
 bool IsWorthStoringCompressed(
@@ -155,127 +136,99 @@ TResultOrError<TBlobChunkLayout> TBlobChunkLayout::Create(
         return codec.GetError();
     }
 
-    const size_t chunkCount = info.CompressedChunkSizesSize();
+    const auto& compressedSizes = info.GetCompressedChunkSizes();
+    const size_t chunkCount = compressedSizes.size();
     if (!blockSize || !chunkCount) {
         return MakeError(E_ARGUMENT, TStringBuilder()
             << "invalid chunk count " << chunkCount << " or block size "
             << blockSize);
     }
 
+    TBlobChunkLayout layout;
+    layout.Codec = codec.GetResult();
+    layout.ChunkCount = chunkCount;
+    layout.StoredOffsets.yresize(chunkCount + 1);
+
+    const ui32* compressed = compressedSizes.data();
+    ui64* storedOffsets = layout.StoredOffsets.data();
+    ui64 storedOffset = 0;
+
+    const auto invalidChunk = [&] (size_t i, ui32 chunkSize) {
+        return MakeError(E_ARGUMENT, TStringBuilder()
+            << "chunk " << i << " has invalid sizes: " << compressed[i]
+            << " compressed, " << chunkSize << " uncompressed");
+    };
+
     if (info.HasRegularChunks()) {
         const auto& regular = info.GetRegularChunks();
         const ui32 maxSize = regular.GetMaxUncompressedChunkSize();
         const ui32 lastSize = regular.GetLastUncompressedChunkSize();
-        if (!maxSize || maxSize % blockSize != 0 || lastSize > maxSize) {
+        if (!maxSize || maxSize % blockSize != 0
+                || !lastSize || lastSize % blockSize != 0
+                || lastSize > maxSize)
+        {
             return MakeError(E_ARGUMENT, TStringBuilder()
                 << "invalid regular chunks: maximum " << maxSize
                 << ", last " << lastSize << ", block size " << blockSize);
         }
+
+        for (size_t i = 0; i < chunkCount; ++i) {
+            const ui32 chunkSize = i + 1 == chunkCount ? lastSize : maxSize;
+            if (compressed[i] >= chunkSize) {
+                return invalidChunk(i, chunkSize);
+            }
+            storedOffsets[i] = storedOffset;
+            storedOffset += compressed[i] ? compressed[i] : chunkSize;
+        }
+
+        layout.RegularChunkSize = maxSize;
+        layout.UncompressedSize =
+            static_cast<ui64>(chunkCount - 1) * maxSize + lastSize;
     } else if (info.HasExplicitChunks()) {
-        const size_t count =
-            info.GetExplicitChunks().UncompressedChunkSizesSize();
-        if (count != chunkCount) {
+        const auto& sizes =
+            info.GetExplicitChunks().GetUncompressedChunkSizes();
+        if (static_cast<size_t>(sizes.size()) != chunkCount) {
             return MakeError(E_ARGUMENT, TStringBuilder()
                 << "invalid chunk sizes: " << chunkCount << " stored, "
-                << count << " uncompressed");
+                << sizes.size() << " uncompressed");
         }
+
+        layout.Offsets.yresize(chunkCount + 1);
+        ui64 offset = 0;
+        for (size_t i = 0; i < chunkCount; ++i) {
+            const ui32 chunkSize = sizes[i];
+            if (!chunkSize || chunkSize % blockSize != 0
+                    || compressed[i] >= chunkSize)
+            {
+                return invalidChunk(i, chunkSize);
+            }
+            layout.Offsets[i] = offset;
+            offset += chunkSize;
+            storedOffsets[i] = storedOffset;
+            storedOffset += compressed[i] ? compressed[i] : chunkSize;
+        }
+
+        layout.Offsets[chunkCount] = offset;
+        layout.UncompressedSize = offset;
     } else {
         return MakeError(E_ARGUMENT, "missing uncompressed chunk layout");
     }
 
-    TBlobChunkLayout layout;
-    layout.Codec = codec.GetResult();
-    layout.Offsets.reserve(chunkCount + 1);
-    layout.StoredOffsets.reserve(chunkCount + 1);
-    layout.RawChunks.reserve(chunkCount);
+    storedOffsets[chunkCount] = storedOffset;
 
-    layout.Offsets.push_back(0);
-    layout.StoredOffsets.push_back(0);
-    for (size_t i = 0; i < chunkCount; ++i) {
-        const ui32 chunkSize = GetUncompressedChunkSize(info, i);
-        const ui32 compressedSize = info.GetCompressedChunkSizes(i);
-
-        if (!chunkSize || chunkSize % blockSize != 0
-                || compressedSize > chunkSize)
-        {
-            return MakeError(E_ARGUMENT, TStringBuilder()
-                << "chunk " << i << " has invalid sizes: " << compressedSize
-                << " compressed, " << chunkSize << " uncompressed");
-        }
-
-        const bool raw = !compressedSize;
-        layout.Offsets.push_back(layout.Offsets.back() + chunkSize);
-        layout.StoredOffsets.push_back(
-            layout.StoredOffsets.back() + (raw ? chunkSize : compressedSize));
-        layout.RawChunks.push_back(raw);
-    }
-
-    if (layout.StoredOffsets.back() != blobSize) {
+    if (storedOffset != blobSize) {
         return MakeError(E_ARGUMENT, TStringBuilder()
-            << "chunks occupy " << layout.StoredOffsets.back()
-            << " bytes, blob size is " << blobSize);
+            << "chunks occupy " << storedOffset << " bytes, blob size is "
+            << blobSize);
     }
 
     return layout;
 }
 
-const NBlockCodecs::ICodec* TBlobChunkLayout::GetCodec() const
+ui32 TBlobChunkLayout::FindExplicitChunk(ui64 offset) const
 {
-    return Codec;
-}
-
-ui32 TBlobChunkLayout::GetChunkCount() const
-{
-    return RawChunks.size();
-}
-
-ui64 TBlobChunkLayout::GetUncompressedSize() const
-{
-    return Offsets.empty() ? 0 : Offsets.back();
-}
-
-ui32 TBlobChunkLayout::GetChunkIndex(ui64 offset) const
-{
-    Y_ABORT_UNLESS(offset < GetUncompressedSize());
     const auto next = UpperBound(Offsets.begin(), Offsets.end(), offset);
     return std::distance(Offsets.begin(), next) - 1;
-}
-
-ui64 TBlobChunkLayout::GetChunkOffset(ui32 chunk) const
-{
-    return Offsets[chunk];
-}
-
-ui64 TBlobChunkLayout::GetChunkLength(ui32 chunk) const
-{
-    return Offsets[chunk + 1] - Offsets[chunk];
-}
-
-ui64 TBlobChunkLayout::GetSpanLength(ui32 firstChunk, ui32 lastChunk) const
-{
-    return Offsets[lastChunk + 1] - Offsets[firstChunk];
-}
-
-ui64 TBlobChunkLayout::GetStoredChunkOffset(ui32 chunk) const
-{
-    return StoredOffsets[chunk];
-}
-
-ui64 TBlobChunkLayout::GetStoredChunkLength(ui32 chunk) const
-{
-    return StoredOffsets[chunk + 1] - StoredOffsets[chunk];
-}
-
-ui64 TBlobChunkLayout::GetStoredSpanLength(
-    ui32 firstChunk,
-    ui32 lastChunk) const
-{
-    return StoredOffsets[lastChunk + 1] - StoredOffsets[firstChunk];
-}
-
-bool TBlobChunkLayout::IsRawChunk(ui32 chunk) const
-{
-    return RawChunks[chunk];
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -365,6 +318,84 @@ NProto::TError DecompressChunks(
     }
 
     return {};
+}
+
+TStringBuf ExtractContiguous(
+    TRope::TConstIterator& iter,
+    size_t size,
+    TBuffer& buffer)
+{
+    if (iter.ContiguousSize() >= size) {
+        const TStringBuf data(iter.ContiguousData(), size);
+        iter += size;
+        return data;
+    }
+
+    buffer.Resize(size);
+    iter.ExtractPlainDataAndAdvance(buffer.Data(), size);
+    return {buffer.Data(), size};
+}
+
+TStoredChunkReader::TStoredChunkReader(
+        const TBlobChunkLayout& layout,
+        const TRope& data)
+    : Layout(layout)
+    , Iter(data.Begin())
+    , RemainingBytes(data.GetSize())
+{}
+
+TResultOrError<TStringBuf> TStoredChunkReader::ReadChunk(ui32 chunk)
+{
+    if (chunk >= Layout.GetChunkCount()) {
+        return MakeError(E_ARGUMENT, TStringBuilder()
+            << "invalid chunk " << chunk << " of " << Layout.GetChunkCount());
+    }
+
+    const size_t storedSize = Layout.GetStoredChunkLength(chunk);
+    if (storedSize > RemainingBytes) {
+        return MakeError(E_ARGUMENT, TStringBuilder()
+            << "Incomplete compressed chunk " << chunk << ": expected "
+            << storedSize << " bytes, got " << RemainingBytes);
+    }
+
+    const auto stored = ExtractContiguous(Iter, storedSize, Stored);
+    RemainingBytes -= storedSize;
+
+    if (Layout.IsRawChunk(chunk)) {
+        return stored;
+    }
+
+    Decoded.Resize(Layout.GetChunkLength(chunk));
+    auto error = DecompressChunk(
+        Layout,
+        chunk,
+        stored,
+        TArrayRef<char>(Decoded.Data(), Decoded.Size()));
+    if (HasError(error)) {
+        return error;
+    }
+    return TStringBuf(Decoded.Data(), Decoded.Size());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+ui64 EstimateCompressedSize(
+    const NBlockCodecs::ICodec& codec,
+    TStringBuf data,
+    ui64 chunkSize)
+{
+    Y_ABORT_UNLESS(chunkSize > 0);
+    const ui64 uncompressedSize = data.size();
+
+    TString out;
+    ui64 compressedSize = 0;
+    while (data) {
+        const auto chunk = data.SubStr(0, Min<ui64>(chunkSize, data.size()));
+        out.ReserveAndResize(codec.MaxCompressedLength(chunk));
+        compressedSize += codec.Compress(chunk, out.begin());
+        data.Skip(chunk.size());
+    }
+    return Min(compressedSize, uncompressedSize);
 }
 
 }   // namespace NCloud
