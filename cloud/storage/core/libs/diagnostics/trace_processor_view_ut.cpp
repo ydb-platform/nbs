@@ -12,6 +12,8 @@
 
 #include <util/stream/str.h>
 
+#include <thread>
+
 namespace NCloud {
 
 #define TRACE_VIEW_UT_PROVIDER(PROBE, EVENT, GROUPS, TYPES, NAMES)             \
@@ -269,6 +271,40 @@ Y_UNIT_TEST_SUITE(TraceMonitoring)
                 });
             UNIT_ASSERT_VALUES_EQUAL(count, 1);
         }
+    }
+
+    Y_UNIT_TEST(ShouldKeepSnapshotWhileRingWraps)
+    {
+        TEnv env;
+        auto reader = std::make_shared<TTraceReaderWithRingBuffer>(
+            "st_trace_logger", "test");
+        env.Processor->Readers = {reader};
+        const auto first = env.Reader->Entries[1].TrackLog;
+        const auto second = env.Reader->Entries.back().TrackLog;
+        reader->Push(0, first);
+        ui32 count = 0;
+        reader->ForEach(
+            [&](const TEntry& entry)
+            {
+                // Overwrite every slot while the view still owns its first
+                // entry.
+                std::thread writer(
+                    [&]
+                    {
+                        for (ui32 i = 0; i < 1001; ++i) {
+                            reader->Push(0, second);
+                        }
+                    });
+                writer.join();
+                ++count;
+                UNIT_ASSERT_VALUES_EQUAL(entry.TrackLog.Items.front().Probe,
+                                         first.Items.front().Probe);
+            });
+        UNIT_ASSERT_VALUES_EQUAL(count, 1);
+        UNIT_ASSERT(!env.Render("random").Contains("disk-1"));
+        UNIT_ASSERT(!env.Render("json").Contains("disk-1"));
+        UNIT_ASSERT(env.Render("random").Contains("invalid"));
+        UNIT_ASSERT(env.Render("json").Contains("invalid"));
     }
 
     Y_UNIT_TEST(ShouldPreserveDefaultMonitoring)

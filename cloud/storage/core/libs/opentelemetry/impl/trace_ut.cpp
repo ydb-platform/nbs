@@ -723,10 +723,13 @@ Y_UNIT_TEST_SUITE(TraceConverter)
         {
             TOrbit parent;
             LWTRACK(NoParam, parent);
+            LWTRACK(RequestClockSync, parent, ui64{100000000});
             for (ui32 attempt = 0; attempt < 4; ++attempt) {
                 TOrbit child;
                 parent.Fork(child);
-                LWTRACK(IntParam, child, attempt);
+                if (attempt % 2) {
+                    LWTRACK(IntParam, child, attempt);
+                }
                 parent.Join(child);
             }
         }
@@ -738,6 +741,24 @@ Y_UNIT_TEST_SUITE(TraceConverter)
             void Push(TThread::TId, const TTrackLog& log)
             {
                 ++Count;
+                TVector<ui64> starts;
+                TVector<ui64> ends;
+                THashSet<ui64> sourceIds;
+                const auto anchor = log.Items[1].TimestampCycles;
+                for (const auto& item: log.Items) {
+                    const TStringBuf name = item.Probe->Event.Name;
+                    if (name == "Fork" || name == "Join") {
+                        const auto time =
+                            TInstant::MicroSeconds(100000000) +
+                            CyclesToDurationSafe(item.TimestampCycles - anchor);
+                        (name == "Fork" ? starts : ends)
+                            .push_back(time.NanoSeconds());
+                        sourceIds.insert(item.Params.Param[0].Get<ui64>());
+                    }
+                }
+                UNIT_ASSERT_VALUES_EQUAL(starts.size(), 4);
+                UNIT_ASSERT_VALUES_EQUAL(ends.size(), 4);
+                UNIT_ASSERT_VALUES_EQUAL(sourceIds.size(), 1);
                 const auto spans = ConvertToOpenTelemetrySpans(log).Spans;
                 UNIT_ASSERT_VALUES_EQUAL(spans.size(), 5);
                 THashSet<TString> ids;
@@ -747,9 +768,20 @@ Y_UNIT_TEST_SUITE(TraceConverter)
                 for (ui32 i = 1; i != spans.size(); ++i) {
                     UNIT_ASSERT_VALUES_EQUAL(
                         spans[i].parent_span_id(), spans[0].span_id());
-                    UNIT_ASSERT_VALUES_EQUAL(
-                        spans[i].events(0).attributes(0).value().int_value(),
-                        i - 1);
+                    UNIT_ASSERT_VALUES_EQUAL(spans[i].start_time_unix_nano(),
+                                             starts[i - 1]);
+                    UNIT_ASSERT_VALUES_EQUAL(spans[i].end_time_unix_nano(),
+                                             ends[i - 1]);
+                    UNIT_ASSERT_VALUES_EQUAL(spans[i].events_size(),
+                                             (i - 1) % 2);
+                    if (spans[i].events_size()) {
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            spans[i]
+                                .events(0)
+                                .attributes(0)
+                                .value()
+                                .int_value(), i - 1);
+                    }
                 }
             }
         } reader;

@@ -72,6 +72,7 @@ class Collector(trace_service_pb2_grpc.TraceServiceServicer):
         self.spans = {}
         self.receipts = []
         self.duplicates = []
+        self.sample_tags = {}
         self.server = grpc.server(concurrent.futures.ThreadPoolExecutor(max_workers=4))
         trace_service_pb2_grpc.add_TraceServiceServicer_to_server(self, self.server)
         self.port = self.server.add_insecure_port("127.0.0.1:0")
@@ -124,10 +125,14 @@ class Collector(trace_service_pb2_grpc.TraceServiceServicer):
                 service = next(
                     (a.value.string_value for a in resource.resource.attributes
                      if a.key == "service.name"), "")
+                tag = next((a.value.string_value for a in resource.resource.attributes
+                            if a.key == "tag"), "")
                 for scope in resource.scope_spans:
                     for span in scope.spans:
                         count += 1
                         key = (span.trace_id, span.span_id)
+                        if tag and len(self.spans) < 50000:
+                            self.sample_tags.setdefault(span.trace_id, set()).add(tag)
                         old = self.spans.get(key)
                         if old and old[1].SerializeToString() != span.SerializeToString():
                             self.duplicates.append([key[0].hex(), key[1].hex()])
@@ -165,7 +170,7 @@ class Collector(trace_service_pb2_grpc.TraceServiceServicer):
 
 
 class Environment:
-    def __init__(self, output, nbs_binary=None, sampling=1, viewer=True, throttling=True):
+    def __init__(self, output, nbs_binary=None, sampling=1, viewer=True, throttling=True, slow_sampling=0):
         self.output = Path(output)
         self.output.mkdir(parents=True, exist_ok=False)
         self.collector = Collector(self.output / "collector")
@@ -178,12 +183,12 @@ class Environment:
         self.nbs_binary = nbs_binary or common.binary_path("cloud/blockstore/apps/server/nbsd")
         self.ydb_binary = common.binary_path("contrib/ydb/apps/ydbd/ydbd")
         try:
-            self._start(sampling, viewer, throttling)
+            self._start(sampling, viewer, throttling, slow_sampling)
         except BaseException:
             self.close()
             raise
 
-    def _start(self, sampling, viewer, throttling):
+    def _start(self, sampling, viewer, throttling, slow_sampling):
         pools = [
             dict(name="dynamic_storage_pool:1", kind="rot", pdisk_user_kind=0),
             dict(name="dynamic_storage_pool:2", kind="ssd", pdisk_user_kind=0)]
@@ -218,7 +223,7 @@ class Environment:
 
         diagnostics = TDiagnosticsConfig()
         diagnostics.SamplingRate = sampling
-        diagnostics.SlowRequestSamplingRate = 0
+        diagnostics.SlowRequestSamplingRate = slow_sampling
         diagnostics.PassTraceIdToBlobstorage = True
         otel = diagnostics.OpentelemetryTraceConfig
         otel.ServiceName = "nbs-tracing-test"
@@ -359,7 +364,12 @@ def validate_trace(captured, request_id, operation, require_ydb=True, error=Fals
     assert links, (request_id, "No causal DSProxy link")
     assert any("GroupId" in attributes(span) for span in related), "Missing group"
     assert any(span.name.startswith("VDisk.") for span in related), "Missing VDisk"
-    assert all(children.get(key) for key in bridges), "Wire parent not exported"
+    for key in bridges:
+        span = captured[key][1]
+        parents = {(link.trace_id, link.span_id) for link in span.links
+                   if captured[link.trace_id, link.span_id][1].name == "NBS.BlobStorage.Dispatch"}
+        assert len(parents) == 1, ("ambiguous physical dispatch", key, parents)
+        assert children.get(parents.pop()), ("DSProxy did not use the exported wire parent", key)
     return dict(trace_id=tid.hex(), links=links, names=sorted({x.name for x in related}),
                 reached=sorted([[a.hex(), b.hex()] for a, b in reached]),
                 bridges=sorted([[a.hex(), b.hex()] for a, b in bridges]))

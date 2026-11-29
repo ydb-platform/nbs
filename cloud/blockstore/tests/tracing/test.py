@@ -144,6 +144,35 @@ def test_data_path_traces():
         env.close()
 
 
+@pytest.mark.parametrize("ordinary,tags", [
+    (0, {"SlowRequests"}), (1, {"AllRequests", "SlowRequests"})])
+def test_wire_parent_across_samplers(ordinary, tags):
+    output = Path(common.output_path("wire-parent-%s" % ordinary))
+    env = Environment(output, sampling=ordinary, slow_sampling=1)
+    try:
+        disk = "trace-shared-sampling"
+        session = env.volume(media_pb2.STORAGE_MEDIA_SSD, disk)
+        request_id = 731199
+        operation = "ReadBlocks"
+        env.call(operation, env.operation(operation, disk, session), request_id)
+
+        def both_exported():
+            with env.collector.lock:
+                return env.collector.sample_tags.get(trace_id(request_id)) == tags
+
+        assert wait_for(both_exported, timeout_seconds=120)
+        result, = wait_for_traces(env, [dict(operation=operation, request_id=request_id)])
+        captured = env.collector.snapshot()
+        targets = set()
+        for trace, span_id in result["bridges"]:
+            span = captured[bytes.fromhex(trace), bytes.fromhex(span_id)][1]
+            targets.update((link.trace_id, link.span_id) for link in span.links)
+        assert len(result["bridges"]) == len(tags)
+        assert len(targets) == 1
+    finally:
+        env.close()
+
+
 def test_tracing_performance():
     # The paired benchmark is an explicit acceptance scenario, not a CI default.
     if common.get_param("tracing_performance") != "true":

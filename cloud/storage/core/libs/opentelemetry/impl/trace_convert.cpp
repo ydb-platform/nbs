@@ -148,10 +148,9 @@ struct TLogItemsIterationContext
     TLogItemsIterationContext ConstructSubSpanIterationContext(
         ui64 subSpanCount)
     {
-        TLogItemsIterationContext res{
-            .Idx = Idx + 1,
-            .Count = Min(Idx + 1 + subSpanCount, Count)};
-        Idx += subSpanCount;
+        const ui64 size = Min(subSpanCount, Count - Idx - 1);
+        TLogItemsIterationContext res{.Idx = Idx + 1, .Count = Idx + 1 + size};
+        Idx += size;
         return res;
     }
 };
@@ -164,6 +163,9 @@ T FindFirst(
 {
     for (; iterationContext; iterationContext.Next()) {
         const auto& item = tl.Items[iterationContext.Idx];
+        if (!item.Probe) {
+            continue;
+        }
         for (size_t paramIdx = 0; paramIdx < item.SavedParamsCount; ++paramIdx)
         {
             if (strcmp(
@@ -244,18 +246,13 @@ class TTraceConverter
 private:
     const TTraceId TraceId;
     const TReferenceTimeCycle ReferenceTimeCycle;
-    const bool HasConflicts;
 
     THashSet<ui64> ReservedSpanIds;
 
 public:
-    TTraceConverter(
-            TTraceId traceId,
-            TReferenceTimeCycle referenceTimeCycle,
-            bool hasConflicts)
+    TTraceConverter(TTraceId traceId, TReferenceTimeCycle referenceTimeCycle)
         : TraceId(traceId)
         , ReferenceTimeCycle(referenceTimeCycle)
-        , HasConflicts(hasConflicts)
     {}
 
     TSpanTree ProcessItemsToSpanTree(const NLWTrace::TTrackLog& tl)
@@ -287,7 +284,13 @@ private:
             return spanTree;
         }
 
-        THashMap<ui64, ui64> spanIdToStartTime;
+        struct TPendingFork
+        {
+            ui64 Count = 0;
+            ui64 Start = 0;
+        };
+
+        THashMap<ui64, TPendingFork> pendingForks;
 
         const auto& firstItem = tl.Items[iterationContext.Idx];
         const auto* lastItem = &firstItem;
@@ -297,6 +300,9 @@ private:
 
         for (; iterationContext; iterationContext.Next()) {
             const auto& item = tl.Items[iterationContext.Idx];
+            if (!item.Probe) {
+                continue;
+            }
             const auto& name = item.Probe->Event.Name;
             if (lastItem->TimestampCycles < item.TimestampCycles) {
                 lastItem = &item;
@@ -306,7 +312,9 @@ private:
 
             if (TStringBuf(name) == "Fork") {
                 const auto childSpanId = item.Params.Param[0].Get<ui64>();
-                spanIdToStartTime[childSpanId] = curTimeStampNano;
+                auto& fork = pendingForks[childSpanId];
+                // Overlapping forks with the same id cannot be paired reliably.
+                fork.Start = ++fork.Count == 1 ? curTimeStampNano : 0;
                 continue;
             }
 
@@ -322,9 +330,19 @@ private:
                     iterationContext.ConstructSubSpanIterationContext(
                         itemsCount));
 
-                if (!HasConflicts) {
-                    subSpans.GetParentSpan().set_start_time_unix_nano(
-                        spanIdToStartTime[sourceSpanId]);
+                auto& child = subSpans.GetParentSpan();
+                if (const auto fork = pendingForks.find(sourceSpanId);
+                    fork != pendingForks.end())
+                {
+                    if (fork->second.Start) {
+                        child.set_start_time_unix_nano(fork->second.Start);
+                    }
+                    if (--fork->second.Count == 0) {
+                        pendingForks.erase(fork);
+                    }
+                }
+                if (!child.start_time_unix_nano()) {
+                    child.set_start_time_unix_nano(curTimeStampNano);
                 }
                 subSpans.GetParentSpan().set_end_time_unix_nano(
                     curTimeStampNano);
@@ -361,6 +379,9 @@ TReferenceTimeCycle GetReferenceTimeCycle(const NLWTrace::TTrackLog& tl)
     TReferenceTimeCycle requestStart;
     for (TLogItemsIterationContext ctx{0, tl.Items.size()}; ctx; ctx.Next()) {
         const auto& item = tl.Items[ctx.Idx];
+        if (!item.Probe) {
+            continue;
+        }
         const TStringBuf name = item.Probe->Event.Name;
         if (name == "Join") {
             // A joined request can carry an independent wall clock.
@@ -405,56 +426,6 @@ TReferenceTimeCycle GetReferenceTimeCycle(const NLWTrace::TTrackLog& tl)
         .ReferenceTimeCycle = GetCycleCount()};
 }
 
-struct TConflictDetecter
-{
-    THashSet<ui64> SeenSpanIds;
-    THashSet<ui64> SpanIdsDeclaredAndNotJoinedYet;
-
-    bool HasConflict(
-        const NLWTrace::TTrackLog& tl,
-        TLogItemsIterationContext iCtx, ui64 currentSpanId)
-    {
-        auto [_, inserted] = SeenSpanIds.insert(currentSpanId);
-        if (!inserted) {
-            return true;
-        }
-
-        for (; iCtx; iCtx.Next()) {
-            const auto& item = tl.Items[iCtx.Idx];
-            const auto& name = item.Probe->Event.Name;
-
-            if (TStringBuf(name) == "Fork") {
-                const auto childSpanId = item.Params.Param[0].Get<ui64>();
-                auto [_, inserted] =
-                    SpanIdsDeclaredAndNotJoinedYet.insert(childSpanId);
-                if (!inserted) {
-                    return true;
-                }
-                continue;
-            }
-
-            if (TStringBuf(name) != "Join") {
-                continue;
-            }
-
-            const auto childSpanId = item.Params.Param[0].Get<ui64>();
-            const auto itemsCount = item.Params.Param[1].Get<ui64>();
-
-            SpanIdsDeclaredAndNotJoinedYet.erase(childSpanId);
-
-            if (HasConflict(
-                    tl,
-                    iCtx.ConstructSubSpanIterationContext(itemsCount),
-                    childSpanId))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-};
-
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -479,8 +450,7 @@ TTraceInfo ConvertToOpenTelemetrySpans(const NLWTrace::TTrackLog& tl)
     }
     auto converter = TTraceConverter(
         {traceId, 0},   // traceId
-        GetReferenceTimeCycle(tl),
-        TConflictDetecter().HasConflict(tl, traceItCtx, 0));
+        GetReferenceTimeCycle(tl));
 
     traceInfo.Spans =
         TSpanTree::ExtractSpans(converter.ProcessItemsToSpanTree(tl));

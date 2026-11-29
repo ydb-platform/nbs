@@ -1,62 +1,51 @@
 #include "wilson_trace_compatibility.h"
 
-#include <util/random/random.h>
+#include <contrib/ydb/library/actors/wilson/wilson_span.h>
+
+#include <library/cpp/lwtrace/all.h>
 
 namespace NCloud {
 
-namespace {
+#define STORAGE_WILSON_PROVIDER(PROBE, EVENT, GROUPS, TYPES, NAMES)            \
+    PROBE(WilsonTraceHandoff, GROUPS(), TYPES(ui64, ui64),                     \
+          NAMES("wireRequestId", "wireSpanId"))
+
+LWTRACE_DECLARE_PROVIDER(STORAGE_WILSON_PROVIDER)
+LWTRACE_DEFINE_PROVIDER(STORAGE_WILSON_PROVIDER)
+LWTRACE_USING(STORAGE_WILSON_PROVIDER)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-ui64 GenerateSpanId()
+void RegisterWilsonTraceProbes(NLWTrace::TProbeRegistry& registry)
 {
-    for (;;) {
-        // SpanId can't be zero
-        if (const ui64 res = RandomNumber<ui64>(); res) {
-            return res;
-        }
-    }
+    registry.AddProbesList(LWTRACE_GET_PROBES(STORAGE_WILSON_PROVIDER));
 }
 
-}   // namespace
-
-////////////////////////////////////////////////////////////////////////////////
-
-NWilson::TTraceId GetTraceIdForRequestId(
-    NLWTrace::TOrbit& orbit,
-    ui64 requestId)
-{
-    if (requestId == 0 || !orbit.HasShuttles()) {
-        return {};
-    }
-
-    ui64 spanId = 0;
-
-    orbit.ForEachShuttle([&](const NLWTrace::IShuttle* s)
-                         { spanId = s->GetSpanId(); });
-
-    if (!spanId) {
-        spanId = GenerateSpanId();
-    }
-
-    return {
-        {requestId, 0},
-        spanId,
-        NWilson::TTraceId::MAX_VERBOSITY,
-        NWilson::TTraceId::MAX_TIME_TO_LIVE};
-}
-
-NWilson::TTraceId CreateTraceIdForRequestId(
-    NLWTrace::TOrbit& orbit, ui64 requestId)
+NWilson::TTraceId CreateTraceIdForRequestId(NLWTrace::TOrbit& orbit,
+                                            ui64 requestId)
 {
     if (!requestId || !orbit.HasShuttles()) {
         return {};
     }
-    return {
-        {requestId, 0},
-        GenerateSpanId(),
-        NWilson::TTraceId::MAX_VERBOSITY,
-        NWilson::TTraceId::MAX_TIME_TO_LIVE};
+
+    // Multiple requests and sampling sessions can share this physical send.
+    // Publish its parent once, then record a link in every participating orbit.
+    NWilson::TTraceId root({requestId, 0}, 0, NWilson::TTraceId::MAX_VERBOSITY,
+                           NWilson::TTraceId::MAX_TIME_TO_LIVE);
+    NWilson::TSpan handoff(0, std::move(root), "NBS.BlobStorage.Dispatch");
+    auto wire = handoff.GetTraceId();
+    ui64 spanId;
+    memcpy(&spanId, wire.GetSpanIdPtr(), sizeof(spanId));
+    LWTRACK(WilsonTraceHandoff, orbit, requestId, spanId);
+    handoff.End();
+    return {{requestId, 0}, spanId, wire.GetVerbosity(),
+            NWilson::TTraceId::MAX_TIME_TO_LIVE};
+}
+
+NWilson::TTraceId GetTraceIdForRequestId(NLWTrace::TOrbit& orbit,
+                                         ui64 requestId)
+{
+    return CreateTraceIdForRequestId(orbit, requestId);
 }
 
 }   // namespace NCloud

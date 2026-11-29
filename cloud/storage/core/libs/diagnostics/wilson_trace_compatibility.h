@@ -5,11 +5,15 @@
 
 #include <util/system/types.h>
 
+namespace NLWTrace {
+class TProbeRegistry;
+}
+
 namespace NCloud {
 
-// Function that extracts the spanId from the orbit and constructs the
-// NWilson::TTraceId from it and the requestId, which is used for tracing in
-// YDB. Thread-safe.
+void RegisterWilsonTraceProbes(NLWTrace::TProbeRegistry& registry);
+
+// Compatibility entry point for actors that dispatch BlobStorage requests.
 NWilson::TTraceId GetTraceIdForRequestId(
     NLWTrace::TOrbit& orbit, ui64 requestId);
 

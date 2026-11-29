@@ -339,6 +339,54 @@ Y_UNIT_TEST_SUITE(DiagnosticSpans)
         UNIT_ASSERT_VALUES_UNEQUAL(spans[1].span_id(), spans[2].span_id());
     }
 
+    Y_UNIT_TEST(ShouldLinkEachTrackToTheSamePhysicalDispatch)
+    {
+        const ui64 wireId = 42;
+        const ui64 physicalTrace[2] = {17, 0};
+        const TString wire(reinterpret_cast<const char*>(&wireId),
+                           sizeof(wireId));
+        const TString trace(reinterpret_cast<const char*>(physicalTrace),
+                            sizeof(physicalTrace));
+        THashSet<TString> localIds;
+        // The first two tracks model the normal and slow samples. The third
+        // comes from a second NBS request that shares the same physical Put.
+        for (ui64 id: {17, 17, 18, 19}) {
+            auto spans = MakeTrace(id);
+            if (id != 19) {
+                auto* marker = spans[0].add_events();
+                marker->set_name("WilsonTraceHandoff");
+                auto* request = marker->add_attributes();
+                request->set_key("wireRequestId");
+                request->mutable_value()->set_int_value(17);
+                auto* target = marker->add_attributes();
+                target->set_key("wireSpanId");
+                target->mutable_value()->set_int_value(wireId);
+                auto* begin =
+                    AddEvent(spans[0], "RequestSent_PartitionWorker_DSProxy",
+                             20, "WriteBlob", 17);
+                auto* parent = begin->add_attributes();
+                parent->set_key("spanId");
+                parent->mutable_value()->set_int_value(wireId);
+                AddEvent(spans[0], "ResponseSent_PartitionWorker_DSProxy", 30,
+                         "WriteBlob", 17);
+            }
+            AddDiagnosticSpans(spans);
+            if (id == 19) {
+                UNIT_ASSERT_VALUES_EQUAL(spans.size(), 1);
+                UNIT_ASSERT_VALUES_EQUAL(spans[0].links_size(), 0);
+                continue;
+            }
+            UNIT_ASSERT_VALUES_EQUAL(spans.size(), 2);
+            UNIT_ASSERT(localIds.insert(spans[1].span_id()).second);
+            UNIT_ASSERT_VALUES_UNEQUAL(spans[1].span_id(), wire);
+            for (const auto& span: spans) {
+                UNIT_ASSERT_VALUES_EQUAL(span.links_size(), 1);
+                UNIT_ASSERT_VALUES_EQUAL(span.links(0).trace_id(), trace);
+                UNIT_ASSERT_VALUES_EQUAL(span.links(0).span_id(), wire);
+            }
+        }
+    }
+
     Y_UNIT_TEST(ShouldHandleEmptyTrace)
     {
         TVector<Span> spans;

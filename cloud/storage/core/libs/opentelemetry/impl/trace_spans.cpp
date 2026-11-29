@@ -43,9 +43,9 @@ const AnyValue* FindAttribute(const Span_Event& event, TStringBuf name)
     return nullptr;
 }
 
-TString GetWireParentId(const Span_Event& event)
+TString GetWireParentId(const Span_Event& event, TStringBuf name = "spanId")
 {
-    const auto* value = FindAttribute(event, "spanId");
+    const auto* value = FindAttribute(event, name);
     if (!value || !value->has_int_value() || !value->int_value()) {
         return {};
     }
@@ -109,7 +109,29 @@ void AddDiagnosticSpans(TVector<Span>& spans)
     };
 
     TVector<Span> stages;
-    for (const auto& parent: spans) {
+    for (auto& parent: spans) {
+        THashMap<TString, TString> handoffs;
+        for (const auto& event: parent.events()) {
+            if (event.name() != "WilsonTraceHandoff") {
+                continue;
+            }
+            const auto* request = FindAttribute(event, "wireRequestId");
+            const auto id = GetWireParentId(event, "wireSpanId");
+            if (!id || !request || !request->has_int_value() ||
+                !request->int_value())
+            {
+                continue;
+            }
+            const ui64 trace[] = {static_cast<ui64>(request->int_value()), 0};
+            TString traceId(reinterpret_cast<const char*>(trace),
+                            sizeof(trace));
+            handoffs.emplace(id, traceId);
+            // Legacy senders only record the point where the orbit is handed
+            // off.
+            auto* link = parent.add_links();
+            link->set_trace_id(traceId);
+            link->set_span_id(id);
+        }
         for (const auto& stage: Stages) {
             THashMap<TRequestKey, const Span_Event*> pending;
             for (const auto& event: parent.events()) {
@@ -152,8 +174,17 @@ void AddDiagnosticSpans(TVector<Span>& spans)
                 const auto wireId = stage.Name == "BlobStorage"
                                         ? GetWireParentId(begin)
                                         : TString{};
-                span.set_span_id(
-                    wireId && wireIds.at(wireId) == 1 ? wireId : takeId());
+                if (const auto it = handoffs.find(wireId); it != handoffs.end())
+                {
+                    span.set_span_id(takeId());
+                    auto* link = span.add_links();
+                    link->set_trace_id(it->second);
+                    link->set_span_id(wireId);
+                } else {
+                    // Before WilsonTraceHandoff, the NBS stage owned this id.
+                    span.set_span_id(
+                        wireId && wireIds.at(wireId) == 1 ? wireId : takeId());
+                }
                 span.set_parent_span_id(parent.span_id());
                 span.set_name(TString(stage.Name) + "." + key->first);
                 span.set_kind(Span::SPAN_KIND_INTERNAL);

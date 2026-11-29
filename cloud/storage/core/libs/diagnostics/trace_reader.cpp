@@ -292,11 +292,14 @@ void TTraceReaderWithRingBuffer::Push(
     const auto cycles = GetCycleCount();
     const auto elapsed =
         CyclesToDurationSafe(cycles - Min(cycles, minSeenTimestamp));
-    RingBuffer.PushBack(
-        {.Ts = now - elapsed,
-         .Date = minSeenTimestamp,
-         .TrackLog = tl,
-         .Tag = Tag});
+    auto entry = std::make_shared<TEntry>();
+    entry->Ts = now - elapsed;
+    entry->Date = minSeenTimestamp;
+    entry->TrackLog = tl;
+    entry->Tag = Tag;
+    with_lock (Mutex) {
+        RingBuffer.PushBack(std::move(entry));
+    }
 }
 
 void TTraceReaderWithRingBuffer::Reset()
@@ -304,8 +307,17 @@ void TTraceReaderWithRingBuffer::Reset()
 
 void TTraceReaderWithRingBuffer::ForEach(std::function<void(const TEntry&)> fn)
 {
-    for (ui64 i = RingBuffer.FirstIndex(); i < RingBuffer.TotalSize(); ++i) {
-        fn(RingBuffer[i]);
+    TVector<std::shared_ptr<const TEntry>> snapshot;
+    with_lock (Mutex) {
+        snapshot.reserve(RingBuffer.AvailSize());
+        for (size_t i = RingBuffer.FirstIndex(); i < RingBuffer.TotalSize();
+             ++i)
+        {
+            snapshot.push_back(RingBuffer[i]);
+        }
+    }
+    for (const auto& entry: snapshot) {
+        fn(*entry);
     }
 }
 

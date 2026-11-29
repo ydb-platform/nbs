@@ -9602,6 +9602,87 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         TestCorrelateDataPathTraces(true);
     }
 
+    Y_UNIT_TEST(ShouldLinkBothFreshWritesToOneBlobPut)
+    {
+        auto config = DefaultConfig();
+        config.SetWriteRequestBatchingEnabled(true);
+        config.SetFreshChannelWriteRequestsEnabled(true);
+        auto runtime = PrepareTestActorRuntime(config);
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+
+        TAutoPtr<IEventHandle> processQueue;
+        bool holdQueue = true;
+        TVector<ui64> parents;
+        runtime->SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                        TEvPartitionPrivate::EvProcessWriteQueue &&
+                    holdQueue && !processQueue)
+                {
+                    processQueue = event.Release();
+                    return TTestActorRuntime::EEventAction::DROP;
+                }
+                if (event->GetTypeRewrite() == TEvBlobStorage::EvPut &&
+                    event->TraceId)
+                {
+                    ui64 parent = 0;
+                    memcpy(&parent, event->TraceId.GetSpanIdPtr(),
+                           sizeof(parent));
+                    parents.push_back(parent);
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+        TVector<std::shared_ptr<TShuttleTrace>> logs;
+        auto send = [&](ui32 block)
+        {
+            auto request = partition.CreateWriteBlocksRequest(block, 7);
+            const ui64 id = 700 + block;
+            request->CallContext->RequestId = id;
+            auto log = std::make_shared<TShuttleTrace>();
+            logs.push_back(log);
+            request->CallContext->LWOrbit.AddShuttle(
+                MakeIntrusive<TMockShuttle>(ui64{10}, id, log,
+                                            std::make_shared<ui64>(id * 10)));
+            partition.SendToPipe(std::move(request));
+        };
+
+        send(0);
+        runtime->DispatchEvents({}, TDuration::MilliSeconds(10));
+        UNIT_ASSERT(processQueue);
+        send(1);
+        runtime->DispatchEvents({}, TDuration::MilliSeconds(10));
+        UNIT_ASSERT(parents.empty());
+        // Release exactly the event held after the first write.
+        holdQueue = false;
+        auto queueEvent = processQueue.Release();
+        runtime->Send(queueEvent, 0, true);
+        for (ui32 i = 0; i < 2; ++i) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                partition.RecvWriteBlocksResponse()->GetStatus(), S_OK);
+        }
+        UNIT_ASSERT_VALUES_EQUAL(parents.size(), 1);
+        send(2);
+        UNIT_ASSERT_VALUES_EQUAL(
+            partition.RecvWriteBlocksResponse()->GetStatus(), S_OK);
+        UNIT_ASSERT_VALUES_EQUAL(parents.size(), 2);
+        UNIT_ASSERT_VALUES_UNEQUAL(parents[0], parents[1]);
+        for (size_t i = 0; i < logs.size(); ++i) {
+            ui32 handoffs = 0;
+            for (const auto& event: logs[i]->GetEvents()) {
+                if (event.GetName() == "WilsonTraceHandoff") {
+                    ++handoffs;
+                    UNIT_ASSERT_VALUES_EQUAL(event.GetParams(0).GetUintValue(),
+                                             i < 2 ? 700 : 702);
+                    UNIT_ASSERT_VALUES_EQUAL(event.GetParams(1).GetUintValue(),
+                                             parents[i < 2 ? 0 : 1]);
+                }
+            }
+            UNIT_ASSERT_VALUES_EQUAL(handoffs, 1);
+        }
+    }
+
     Y_UNIT_TEST(ShouldKeepConcurrentRequestsAndRetryAttemptsSeparate)
     {
         for (const bool retry: {false, true}) {

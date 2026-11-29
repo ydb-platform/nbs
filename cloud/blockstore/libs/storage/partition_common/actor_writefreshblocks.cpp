@@ -91,7 +91,9 @@ void TWriteFreshBlocksActor::Bootstrap(const NActors::TActorContext& ctx)
                 r.RequestInfo->CallContext->RequestId);
         }
 
-        if (r.RequestInfo->CallContext->LWOrbit.HasShuttles()) {
+        // The wire trace needs one valid request id. Each participating orbit
+        // records its own link to the same physical dispatch.
+        if (!requestId && r.RequestInfo->CallContext->LWOrbit.HasShuttles()) {
             requestId = r.RequestInfo->CallContext->RequestId;
         }
     }
