@@ -101,6 +101,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(CreateSessions,                     __VA_ARGS__)                       \
     xxx(ResetSession,                       __VA_ARGS__)                       \
     xxx(DestroySession,                     __VA_ARGS__)                       \
+    xxx(WriteSession,                       __VA_ARGS__)                       \
                                                                                \
     xxx(CreateCheckpoint,                   __VA_ARGS__)                       \
     xxx(DeleteCheckpoint,                   __VA_ARGS__)                       \
@@ -661,6 +662,27 @@ struct TTxIndexTablet
 
             Nodes.clear();
             Completed = false;
+        }
+    };
+
+    //
+    // WriteSession
+    //
+
+    // writes the session the way it is now
+    struct TWriteSession: TTxIndexTabletBase
+    {
+        const TRequestInfoPtr RequestInfo;
+        const TString SessionId;
+
+        TWriteSession(TRequestInfoPtr requestInfo, TString sessionId)
+            : RequestInfo(std::move(requestInfo))
+            , SessionId(std::move(sessionId))
+        {}
+
+        void Clear() override
+        {
+            // nothing to do
         }
     };
 

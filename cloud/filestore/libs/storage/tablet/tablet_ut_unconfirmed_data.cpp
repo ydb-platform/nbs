@@ -2435,6 +2435,72 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_UnconfirmedData)
         AssertStorageStats(client2, 0, 0);
     }
 
+    Y_UNIT_TEST(ShouldKeepUnconfirmedDataUponCreateSessionsForExistingSession)
+    {
+        constexpr ui32 block = 4_KB;
+
+        NProto::TStorageConfig storageConfig;
+        storageConfig.SetWriteBlobThreshold(1);
+        storageConfig.SetAddingUnconfirmedDataEnabled(true);
+        storageConfig.SetUnconfirmedDataCountHardLimit(10);
+
+        TTestEnv env({}, std::move(storageConfig));
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        auto& runtime = env.GetRuntime();
+
+        TIndexTabletClient client(runtime, nodeIdx, tabletId);
+        client.InitSession("client", "session");
+
+        auto id =
+            CreateNode(client, TCreateNodeArgs::File(RootNodeId, "test"));
+        ui64 handle = CreateHandle(client, id);
+
+        // the client is writing
+        const ui64 commitId =
+            GenerateBlobIdsAndPutBlob(env, client, id, handle, 0, block, 'a');
+        WaitForTabletCommit(env);
+        AssertStorageStats(client, 1, 0);
+
+        // The sync of the main tablet sends the session which the tablet
+        // already has. The sender is another one, but it's not the client
+        // which has connected anew: the session shouldn't be interrupted.
+        NProtoPrivate::TCreateSessionRequest request;
+        request.MutableHeaders()->SetClientId("client");
+        request.MutableHeaders()->SetSessionId("session");
+
+        TIndexTabletClient syncClient(
+            runtime,
+            nodeIdx,
+            tabletId,
+            {},
+            false /* updateConfig */);
+        syncClient.CreateSessions(
+            TVector<NProtoPrivate::TCreateSessionRequest>{request});
+        runtime.DispatchEvents({}, TDuration::Seconds(1));
+        AssertStorageStats(client, 1, 0);
+
+        // the write can be completed
+        client.ConfirmAddData(commitId);
+        AssertStorageStats(client, 0, 0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TString(block, 'a'),
+            ReadData(client, handle, block, 0));
+
+        // A session which is not the way the sync wants it to be is changed,
+        // i.e. it's interrupted.
+        GenerateBlobIdsAndPutBlob(env, client, id, handle, block, block, 'b');
+        WaitForTabletCommit(env);
+        AssertStorageStats(client, 1, 0);
+
+        request.SetReadOnly(true);
+        syncClient.CreateSessions(
+            TVector<NProtoPrivate::TCreateSessionRequest>{request});
+        runtime.DispatchEvents({}, TDuration::Seconds(1));
+        AssertStorageStats(client, 0, 0);
+    }
+
     Y_UNIT_TEST(ShouldRejectStaleConfirmAddDataAfterSessionRecovery)
     {
         constexpr ui32 block = 4_KB;

@@ -202,6 +202,19 @@ TActorId DoRecoverSession(
     return oldOwner;
 }
 
+// Checks whether the session already has the subsession of the request the
+// way the request wants it to be.
+bool HasSubSession(
+    const TSession& session,
+    const NProtoPrivate::TCreateSessionRequest& request)
+{
+    const auto subSession =
+        session.SubSessions.GetSubSessionBySeqNo(request.GetMountSeqNumber());
+    return session.GetClientId() == GetClientId(request)
+        && subSession
+        && subSession->ReadOnly == request.GetReadOnly();
+}
+
 // Checks whether CreateSession changes the parameters of an existing session:
 // what the client sets by this request and what the shards should have the
 // same. The shards should get such a change before the client gets the
@@ -228,6 +241,8 @@ bool AreSessionParamsChanged(
     // connection of the client to this tablet. A shard has its own ones.
     //
     // The handles, the locks and the like are not set by CreateSession.
+    //
+    // SubSessionSenders: goes with SubSessionsNotInShards, see below.
     //
     // What is left is the subsession of the request, i.e. its seqno and its
     // mode. MaxSeqNo and MaxRwSeqNo are derived from the subsessions.
@@ -260,7 +275,7 @@ bool AreSessionParamsChanged(
     // SubSessionsNotInShards: the request changes nothing, but some shards
     // might not have got the latest change of the subsession. The request is
     // likely to be the retry of the one which has failed in these shards.
-    return session.SubSessionsNotInShards.contains(seqNo);
+    return IsIn(session.GetSubSessionsNotInShards(), seqNo);
 }
 
 void Convert(
@@ -468,24 +483,28 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
     // A request which changes the parameters of an existing session is sent
     // to all the shards. It can't be processed while the sync is sending this
     // session to a shard.
-    const auto canRecover = [&] (TSession& session) {
+    const auto canRecover = [&] (const TSession& session) {
         args.ParamsChanged =
             hasShards && AreSessionParamsChanged(session, args.Request);
-        if (!args.ParamsChanged) {
-            return true;
-        }
-
-        if (IsSessionBeingSynced(clientId)) {
+        if (args.ParamsChanged && IsSessionBeingSynced(clientId)) {
             args.Error = MakeError(
                 E_REJECTED,
                 "the session is being synced with the shards");
             return false;
         }
 
-        // The shards don't have the subsession the way it's going to be here
-        // until all of them confirm the request.
-        session.SubSessionsNotInShards[seqNo] = TActorId();
         return true;
+    };
+
+    // The shards don't have the subsession the way it has become here until
+    // all of them confirm the request. It should be known after a restart as
+    // well, since the request might be retried then: the session is written
+    // the way it is now.
+    const auto onRecovered = [&] (TSession& session) {
+        if (args.ParamsChanged) {
+            session.OnSubSessionChanged(seqNo);
+            db->WriteSession(session);
+        }
     };
 
     // check if client reconnecting with known session id
@@ -508,6 +527,7 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
                 readOnly,
                 owner,
                 ctx);
+            onRecovered(*session);
             args.SessionInterrupted = true;
             if (toKill != owner) {
                 const auto subSession =
@@ -572,6 +592,7 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
                 readOnly,
                 owner,
                 ctx);
+            onRecovered(*session);
             const auto subSession =
                 session->SubSessions.GetSubSessionBySeqNo(seqNo);
             if (subSession) {
@@ -773,7 +794,7 @@ void TIndexTabletActor::CompleteTx_CreateSession(
 
     if (args.ParamsChanged) {
         // all the shards have the subsession when they respond to this actor
-        session->SubSessionsNotInShards[seqNo] = actorId;
+        session->SubSessionSenders[seqNo] = actorId;
     }
 }
 
@@ -822,6 +843,17 @@ void TIndexTabletActor::ExecuteTx_CreateSessions(
     TTxIndexTablet::TCreateSessions& args)
 {
     for (auto& session: args.Sessions) {
+        // The sessions are sent by the sync of the main tablet. It's not the
+        // client which connects anew, and it doesn't know what has happened
+        // here since it asked: the client might have already created the
+        // session in this tablet on its own. A session which is the way the
+        // sync wants it to be is left as is: recovering it would interrupt
+        // it, i.e. drop the data which its client is writing.
+        const auto* existing = FindSession(GetSessionId(session.Request));
+        if (existing && HasSubSession(*existing, session.Request)) {
+            continue;
+        }
+
         ExecuteTx_CreateSession(ctx, tx, session);
     }
 }
@@ -864,6 +896,44 @@ void TIndexTabletActor::CompleteTx_CreateSessions(
     auto response =
         std::make_unique<TEvIndexTablet::TEvCreateSessionsResponse>(error);
     NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+bool TIndexTabletActor::PrepareTx_WriteSession(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxIndexTablet::TWriteSession& args)
+{
+    Y_UNUSED(ctx);
+    Y_UNUSED(tx);
+    Y_UNUSED(args);
+
+    return true;
+}
+
+void TIndexTabletActor::ExecuteTx_WriteSession(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxIndexTablet::TWriteSession& args)
+{
+    Y_UNUSED(ctx);
+
+    // the session might have been destroyed already
+    if (const auto* session = FindSession(args.SessionId)) {
+        auto db = CreateIndexTabletDatabase(tx.DB);
+        db->WriteSession(*session);
+    }
+}
+
+void TIndexTabletActor::CompleteTx_WriteSession(
+    const TActorContext& ctx,
+    TTxIndexTablet::TWriteSession& args)
+{
+    LOG_DEBUG(ctx, TFileStoreComponents::TABLET,
+        "%s WriteSession completed (%s)",
+        LogTag.c_str(),
+        args.SessionId.Quote().c_str());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

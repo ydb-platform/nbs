@@ -187,6 +187,10 @@ message TSession
     uint64 RecoveryTimestampUs = 9;
 
     TPersistentSessionOptions PersistentOptions = 10 [deprecated = true];
+
+    // The seqnos of the subsessions which some shards might not have the way
+    // the main tablet has them, see TSession::OnSubSessionChanged.
+    repeated uint64 SubSessionsNotInShards = 11;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

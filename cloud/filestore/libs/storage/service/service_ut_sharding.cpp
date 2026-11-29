@@ -2359,6 +2359,132 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         UNIT_ASSERT_VALUES_EQUAL(2, shardIds.size());
     }
 
+    SERVICE_TEST(ShouldSendRetryOfFailedSessionChangeToAllShardsAfterRestart)
+    {
+        config.SetLazyShardSessionsEnabled(true);
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        TIndexTabletClient mainTablet(
+            env.GetRuntime(),
+            nodeIdx,
+            fsInfo.MainTabletId,
+            {}, // config
+            false // updateConfig
+        );
+
+        const TString clientId = "client";
+        const TString sessionId = "session";
+
+        // the client has a writable mount, both shards have its session
+        mainTablet.CreateSession(
+            clientId,
+            sessionId,
+            TString(),  // checkpointId
+            1);         // mountSeqNo
+        SyncShardSessions(env, nodeIdx, fsInfo.MainTabletId);
+
+        // the shards which CreateSession is sent to, the second one fails it
+        TSet<TString> shardIds;
+        bool failSecondShard = true;
+        env.GetRuntime().SetEventFilter(
+            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
+                if (event->GetTypeRewrite()
+                        != TEvIndexTablet::EvCreateSessionRequest)
+                {
+                    return false;
+                }
+
+                using TRequest = TEvIndexTablet::TEvCreateSessionRequest;
+                using TResponse = TEvIndexTablet::TEvCreateSessionResponse;
+                const auto& fsId =
+                    event->Get<TRequest>()->Record.GetFileSystemId();
+                if (fsId != fsConfig.Shard1Id && fsId != fsConfig.Shard2Id) {
+                    return false;
+                }
+
+                shardIds.insert(fsId);
+                if (!failSecondShard || fsId != fsConfig.Shard2Id) {
+                    return false;
+                }
+
+                // the shard doesn't get the request
+                auto response =
+                    std::make_unique<TResponse>(MakeError(E_IO, "error"));
+                runtime.Send(
+                    new IEventHandle(
+                        event->Sender,
+                        event->Recipient,
+                        response.release(),
+                        0,  // flags
+                        event->Cookie),
+                    nodeIdx);
+                return true;
+            });
+
+        // The client is being migrated: it gets the second mount, which is
+        // read-only. The main tablet adds the mount and sends it to all the
+        // shards, and one of them doesn't get it.
+        {
+            auto response = mainTablet.AssertCreateSessionFailed(
+                clientId,
+                sessionId,
+                TString(),  // checkpointId
+                2,          // mountSeqNo
+                true);      // readOnly
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_IO,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+        UNIT_ASSERT_VALUES_EQUAL(2, shardIds.size());
+
+        // sends the request of the second mount again, returns the number of
+        // the shards which it's sent to
+        auto retry = [&] () {
+            shardIds.clear();
+            mainTablet.CreateSession(
+                clientId,
+                sessionId,
+                TString(),  // checkpointId
+                2,          // mountSeqNo
+                true);      // readOnly
+            return shardIds.size();
+        };
+
+        // The main tablet is restarted. The retry doesn't change anything in
+        // it, but it's sent to all the shards as well: the main tablet still
+        // knows that not all of them have confirmed the change.
+        mainTablet.RebootTablet();
+        failSecondShard = false;
+        UNIT_ASSERT_VALUES_EQUAL(2, retry());
+
+        // all the shards have confirmed the change, the next request is not
+        // sent to them
+        UNIT_ASSERT_VALUES_EQUAL(0, retry());
+        SyncShardSessions(env, nodeIdx, fsInfo.MainTabletId);
+
+        // the main tablet knows it after a restart as well
+        mainTablet.RebootTablet();
+        UNIT_ASSERT_VALUES_EQUAL(0, retry());
+        SyncShardSessions(env, nodeIdx, fsInfo.MainTabletId);
+
+        // The first mount is destroyed. A shard which doesn't have the second
+        // one would destroy the whole session.
+        mainTablet.SetHeaders(clientId, sessionId, 1);
+        mainTablet.DestroySession();
+
+        for (const auto& shardId: fsConfig.ShardIds()) {
+            const auto sessions = DescribeSessions(service, shardId);
+            UNIT_ASSERT_VALUES_EQUAL_C(1, sessions.SessionsSize(), shardId);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                2,
+                sessions.GetSessions(0).GetMaxSeqNo(),
+                shardId);
+        }
+    }
+
     SERVICE_TEST(ShouldRejectSessionRequestsWhichOverlapWithSyncBatch)
     {
         config.SetLazyShardSessionsEnabled(true);
