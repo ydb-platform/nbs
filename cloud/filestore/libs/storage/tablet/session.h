@@ -189,6 +189,8 @@ struct TMonSessionInfo
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// NB: if you add a field here, to NProto::TSession or to TSubSession, take it
+// into account in AreSessionParamsChanged (tablet_actor_createsession.cpp).
 struct TSession
     : public TIntrusiveListItem<TSession>
     , public NProto::TSession
@@ -201,6 +203,15 @@ struct TSession
     TInstant InactivityDeadline;
 
     TSubSessions SubSessions;
+
+    // The subsessions which some shards might not have the way they are here.
+    // CreateSession which adds or changes a subsession is sent to all the
+    // shards, and the subsession is here until all of them confirm the latest
+    // of such requests: the request is in progress, or it has failed in some
+    // shards. CreateSession of such a subsession, e.g. a retry, is sent to
+    // all the shards again. By seqno, the value is the actor which sends the
+    // latest request to the shards. It's not persisted.
+    THashMap<ui64, NActors::TActorId> SubSessionsNotInShards;
 
 private:
     ui64 LastDupCacheEntryId = 1;

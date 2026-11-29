@@ -435,7 +435,8 @@ private:
     void OnSessionSyncCompleted(const TString& clientId);
     bool IsSessionBeingSynced(const TString& clientId) const;
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
-    void CreateSessionsInShards(
+    // returns the actor which sends the request to the shards
+    NActors::TActorId CreateSessionsInShards(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,
         NProtoPrivate::TCreateSessionRequest request,

@@ -522,7 +522,9 @@ struct TTxIndexTablet
         TString SessionId;
         bool SessionInterrupted = false;
         ui64 OwnerGeneration = 0;
-        // the request changes the parameters of an existing session
+        // The request changes the parameters of an existing session, or the
+        // shards might not have got their latest change. See
+        // AreSessionParamsChanged.
         bool ParamsChanged = false;
 
         TCreateSession(

@@ -3,7 +3,6 @@
 
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
-#include <util/generic/algorithm.h>
 #include <util/generic/is_in.h>
 #include <util/string/join.h>
 
@@ -202,29 +201,65 @@ TActorId DoRecoverSession(
     return oldOwner;
 }
 
-// Checks whether CreateSession changes the parameters of an existing session.
-// The shards should get such a change before the client gets the response:
-// e.g. a shard which doesn't know the new subsession takes DestroySession of
-// the old one for the destruction of the whole session.
+// Checks whether CreateSession changes the parameters of an existing session:
+// what the client sets by this request and what the shards should have the
+// same. The shards should get such a change before the client gets the
+// response, so the request is sent to all of them. A request which changes
+// nothing is not sent: the shards get the session lazily.
+//
+// NB: all the fields of a session - of NProto::TSession, TSession and
+// TSubSession - are taken into account here. If you add a field, add it here
+// as well: either CreateSession can't change it, or the shards don't need it,
+// or it should be compared with the request.
 bool AreSessionParamsChanged(
     const TSession& session,
-    ui64 sessionSeqNo,
-    bool readOnly)
+    const NProtoPrivate::TCreateSessionRequest& request)
 {
-    if (sessionSeqNo > session.GetSessionSeqNo()
-            || (!readOnly && sessionSeqNo > session.GetSessionRwSeqNo()))
-    {
+    // SessionId, ClientId: the session is found by them.
+    //
+    // CheckpointId, OriginFqdn: set when the session is created, CreateSession
+    // doesn't change them in an existing session.
+    //
+    // SessionState: set by ResetSession.
+    //
+    // RecoveryTimestampUs, InactivityDeadline, the owner of a subsession and
+    // its generation: any CreateSession changes them, but they describe the
+    // connection of the client to this tablet. A shard has its own ones.
+    //
+    // The handles, the locks and the like are not set by CreateSession.
+    //
+    // What is left is the subsession of the request, i.e. its seqno and its
+    // mode. MaxSeqNo and MaxRwSeqNo are derived from the subsessions.
+
+    const ui64 seqNo = request.GetMountSeqNumber();
+    const bool readOnly = request.GetReadOnly();
+
+    // MaxSeqNo: the subsession is new, e.g. a VM is being migrated. A shard
+    // which doesn't know it takes DestroySession of the old subsession for
+    // the destruction of the whole session.
+    if (seqNo > session.GetMaxSeqNo()) {
         return true;
     }
 
-    // The session has another subsession, i.e. it's being migrated. The
-    // change might be not delivered to all the shards yet: the request which
-    // made it could have failed in some of them, and this one is its retry.
-    return AnyOf(
-        session.SubSessions.GetAllSubSessions(),
-        [&] (const TSubSession& subSession) {
-            return subSession.SeqNo != sessionSeqNo;
-        });
+    // MaxRwSeqNo: the subsession starts to write. A shard which doesn't know
+    // it ignores ResetSession of this subsession.
+    if (!readOnly && seqNo > session.GetMaxRwSeqNo()) {
+        return true;
+    }
+
+    // TSubSession::ReadOnly: the mode of the subsession changes in any other
+    // way. If the session doesn't have the subsession though its seqno is not
+    // new, the client is connecting again, e.g. after the restart of the
+    // tablet. It's not a change.
+    const auto subSession = session.SubSessions.GetSubSessionBySeqNo(seqNo);
+    if (subSession && subSession->ReadOnly != readOnly) {
+        return true;
+    }
+
+    // SubSessionsNotInShards: the request changes nothing, but some shards
+    // might not have got the latest change of the subsession. The request is
+    // likely to be the retry of the one which has failed in these shards.
+    return session.SubSessionsNotInShards.contains(seqNo);
 }
 
 void Convert(
@@ -440,17 +475,29 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
 
     auto db = CreateIndexTabletDatabase(tx.DB);
 
-    // a request which changes the parameters of an existing session is sent
-    // to all the shards and can't be processed while the sync is sending this
-    // session to a shard
-    const auto canRecover = [&] (const TSession& session) {
-        args.ParamsChanged = AreSessionParamsChanged(session, seqNo, readOnly);
-        if (args.ParamsChanged && IsSessionBeingSynced(clientId)) {
+    const bool hasShards = IsMainTablet()
+        && !GetFileSystem().GetShardFileSystemIds().empty();
+
+    // A request which changes the parameters of an existing session is sent
+    // to all the shards. It can't be processed while the sync is sending this
+    // session to a shard.
+    const auto canRecover = [&] (TSession& session) {
+        args.ParamsChanged =
+            hasShards && AreSessionParamsChanged(session, args.Request);
+        if (!args.ParamsChanged) {
+            return true;
+        }
+
+        if (IsSessionBeingSynced(clientId)) {
             args.Error = MakeError(
                 E_REJECTED,
                 "the session is being synced with the shards");
             return false;
         }
+
+        // The shards don't have the subsession the way it's going to be here
+        // until all of them confirm the request.
+        session.SubSessionsNotInShards[seqNo] = TActorId();
         return true;
     };
 
@@ -735,13 +782,19 @@ void TIndexTabletActor::CompleteTx_CreateSession(
         LogTag.c_str(),
         FormatError(args.Error).c_str());
 
-    CreateSessionsInShards(
+    const ui64 seqNo = args.Request.GetMountSeqNumber();
+    const auto actorId = CreateSessionsInShards(
         ctx,
         std::move(args.RequestInfo),
         std::move(args.Request),
         std::move(response),
         std::move(shardIds),
         clientId);
+
+    if (args.ParamsChanged) {
+        // all the shards have the subsession when they respond to this actor
+        session->SubSessionsNotInShards[seqNo] = actorId;
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -974,7 +1027,7 @@ void TIndexTabletActor::CompleteSyncSessionsBatch(
     NCloud::Reply(ctx, *batch.RequestInfo, std::move(response));
 }
 
-void TIndexTabletActor::CreateSessionsInShards(
+TActorId TIndexTabletActor::CreateSessionsInShards(
     const NActors::TActorContext& ctx,
     TRequestInfoPtr requestInfo,
     NProtoPrivate::TCreateSessionRequest request,
@@ -1011,6 +1064,7 @@ void TIndexTabletActor::CreateSessionsInShards(
 
     auto actorId = NCloud::Register(ctx, std::move(actor));
     WorkerActors.insert(actorId);
+    return actorId;
 }
 
 }   // namespace NCloud::NFileStore::NStorage

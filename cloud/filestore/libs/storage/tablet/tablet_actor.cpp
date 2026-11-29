@@ -1629,6 +1629,18 @@ void TIndexTabletActor::HandleShardRequestCompleted(
 
     if (const auto& clientId = ev->Get()->ClientId) {
         // a session request has been processed by all the shards
+        auto* session = FindSessionByClientId(clientId);
+        if (session && !HasError(ev->Get()->GetError())) {
+            // If it's CreateSession which has added or changed a subsession,
+            // all the shards have the subsession now - unless a later request
+            // has changed it again.
+            EraseNodesIf(
+                session->SubSessionsNotInShards,
+                [&] (const auto& x) {
+                    return x.second == ev->Sender;
+                });
+        }
+
         OnSessionRequestCompleted(ctx, clientId);
     }
 }

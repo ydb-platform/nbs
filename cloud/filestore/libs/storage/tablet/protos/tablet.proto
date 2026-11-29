@@ -172,6 +172,8 @@ message TPersistentSessionOptions
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// NB: if you add a field, take it into account in AreSessionParamsChanged
+// (tablet_actor_createsession.cpp).
 message TSession
 {
     bytes SessionId = 1;
