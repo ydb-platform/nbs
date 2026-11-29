@@ -22,10 +22,7 @@ NProto::TError ValidateQuotaName(const TString& name)
     }
 
     if (name.size() > MaxQuotaName) {
-        return MakeError(
-            E_ARGUMENT,
-            TStringBuilder() << "quota name is too long, limit is "
-                             << MaxQuotaName);
+        return MakeError(E_ARGUMENT, "quota name is too long");
     }
 
     return {};
@@ -58,7 +55,7 @@ void TIndexTabletActor::HandleSetQuota(
     const TEvService::TEvSetQuotaRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    auto validator = [this] (const NProto::TSetQuotaRequest& request)
+    auto validator = [this](const NProto::TSetQuotaRequest& request)
     {
         return ValidateQuotaKey(IsMainTablet(), request);
     };
@@ -117,9 +114,7 @@ void TIndexTabletActor::ExecuteTx_SetQuota(
 
     if (!quotaId || !FindQuota(quotaId)) {
         if (GetQuotaCount() >= MaxQuotas) {
-            args.Error = MakeError(
-                E_ARGUMENT,
-                TStringBuilder() << "too many quotas, limit is " << MaxQuotas);
+            args.Error = MakeError(E_ARGUMENT, "too many quotas");
             return;
         }
     }
@@ -153,8 +148,8 @@ void TIndexTabletActor::CompleteTx_SetQuota(
     // only the main tablet propagates quota changes to the shards
     const auto& shards = GetFileSystem().GetShardFileSystemIds();
     auto shardIds = IsMainTablet()
-        ? TVector<TString>(shards.begin(), shards.end())
-        : TVector<TString>();
+                        ? TVector<TString>(shards.begin(), shards.end())
+                        : TVector<TString>();
     if (HasError(args.Error) || shardIds.empty()) {
         NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
         return;
@@ -192,7 +187,7 @@ void TIndexTabletActor::HandleDeleteQuota(
     const TEvService::TEvDeleteQuotaRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    auto validator = [this] (const NProto::TDeleteQuotaRequest& request)
+    auto validator = [this](const NProto::TDeleteQuotaRequest& request)
     {
         return ValidateQuotaKey(IsMainTablet(), request);
     };
@@ -271,8 +266,8 @@ void TIndexTabletActor::CompleteTx_DeleteQuota(
     // only the main tablet propagates quota changes to the shards
     const auto& shards = GetFileSystem().GetShardFileSystemIds();
     auto shardIds = IsMainTablet()
-        ? TVector<TString>(shards.begin(), shards.end())
-        : TVector<TString>();
+                        ? TVector<TString>(shards.begin(), shards.end())
+                        : TVector<TString>();
     if (HasError(args.Error) || !args.DeletedQuotaId || shardIds.empty()) {
         NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
         return;

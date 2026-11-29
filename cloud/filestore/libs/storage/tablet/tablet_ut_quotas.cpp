@@ -449,9 +449,14 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
             UNIT_ASSERT_VALUES_EQUAL(0, usages.size());
         }
 
-        // re-creating the quota starts usage tracking from a clean slate,
-        // rather than resurrecting the old, now-orphaned usage
-        tablet.SetQuota("quota1", 1_GB, 100);
+        // a re-created quota gets a new id, so the nodes still tagged with the
+        // deleted one are no longer charged
+        UNIT_ASSERT_VALUES_EQUAL(
+            2u,
+            tablet.SetQuota("quota1", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId());
+        CreateNode(tablet, TCreateNodeArgs::File(dirId, "file2"));
         {
             auto usages = tablet.ListQuotas()->Record.GetUsages();
             UNIT_ASSERT_VALUES_EQUAL(0, usages.size());
