@@ -618,6 +618,7 @@ private:
 
     TPooledBuffer SendBuffer {};
     TPooledBuffer RecvBuffer {};
+    TPooledBuffer InlineRecvBuffer {};
 
     TVector<TSendWr> SendWrs;
     TVector<TRecvWr> RecvWrs;
@@ -650,6 +651,8 @@ private:
     std::atomic<ui64> ReqIdPool{0};
 
     ui32 NegotiatedEagerRequestBytes = 0;
+    ui32 MaxInlineData = 0;
+    ui16 InlineResponseBytes = 0;
 
 public:
     static TClientEndpoint* FromEvent(rdma_cm_event* event)
@@ -677,6 +680,7 @@ public:
 
     // called from CM thread
     void CreateQP();
+    ui32 CreateQueuePair(ui32 maxInlineData);
     void SetupQP();
     void DestroyQP() noexcept;
     void StartReceive() noexcept;
@@ -725,7 +729,7 @@ private:
     void BindOutBuffer(TRequest* req, TSendWr* send) noexcept;
     void BindCompleted(TSendWr* send) noexcept;
     void RecvResponse(TRecvWr* recv) noexcept;
-    void RecvResponseCompleted(TRecvWr* recv) noexcept;
+    void RecvResponseCompleted(TRecvWr* recv, ui32 byteLen) noexcept;
     void InvalidateInBuffer(TRequest* req, TSendWr* send) noexcept;
     void InvalidateOutBuffer(TRequest* req, TSendWr* send) noexcept;
     void InvalidateCompleted(TSendWr* send) noexcept;
@@ -839,26 +843,24 @@ void TClientEndpoint::CreateQP()
         CompletionChannel.get(),
         0);   // comp_vector
 
-    ibv_qp_init_attr qp_attrs = {
-        .qp_context = nullptr,
-        .send_cq = CompletionQueue.get(),
-        .recv_cq = CompletionQueue.get(),
-        .cap = {
-            .max_send_wr = Config.SendQueueSize,
-            .max_recv_wr = Config.RecvQueueSize,
-            .max_send_sge = RDMA_MAX_SEND_SGE,
-            .max_recv_sge = RDMA_MAX_RECV_SGE,
-            .max_inline_data = 16,
-        },
-        .qp_type = IBV_QPT_RC,
-        .sq_sig_all = 1,
-    };
-
-    if (Config.VerbsQP) {
-        Connection->qp = Verbs->CreateQP(Connection->pd, &qp_attrs);
+    if (Config.MaxInlineRequestBytes) {
+        try {
+            MaxInlineData = CreateQueuePair(Config.MaxInlineRequestBytes);
+        } catch (const TServiceError& e) {
+            RDMA_WARN(
+                "unable to create QP with max_inline_data "
+                << Config.MaxInlineRequestBytes
+                << ", inline requests are disabled: " << e.what());
+            MaxInlineData = CreateQueuePair(RDMA_DEFAULT_INLINE_DATA);
+        }
     } else {
-        Verbs->RdmaCreateQP(Connection.get(), &qp_attrs);
+        MaxInlineData = CreateQueuePair(RDMA_DEFAULT_INLINE_DATA);
     }
+
+    InlineResponseBytes =
+        Config.MaxInlineResponseBytes > sizeof(TResponseMessage)
+            ? Config.MaxInlineResponseBytes - sizeof(TResponseMessage)
+            : 0;
 
     int sendFlags = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ;
     int recvFlags = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE;
@@ -887,6 +889,12 @@ void TClientEndpoint::CreateQP()
 
         RecvBuffer = RecvBuffers.AcquireBuffer(
             Config.RecvQueueSize * sizeof(TResponseMessage), true);
+
+        if (InlineResponseBytes) {
+            InlineRecvBuffer = RecvBuffers.AcquireBuffer(
+                Config.RecvQueueSize * InlineResponseBytes,
+                true);
+        }
     }
 
     SendWrs.resize(Config.SendQueueSize);
@@ -918,6 +926,7 @@ void TClientEndpoint::CreateQP()
 
     ui32 j = 0;
     ui64 responseMsg = RecvBuffer.Address;
+    ui64 responsePayload = InlineRecvBuffer.Address;
     for (auto& wr: RecvWrs) {
         wr.wr.wr_id = TWorkRequestId(RecvMagic, Generation, j++).Id;
         wr.wr.sg_list = wr.sg_list;
@@ -927,9 +936,45 @@ void TClientEndpoint::CreateQP()
         wr.sg_list[0].addr = responseMsg;
         wr.sg_list[0].length = sizeof(TResponseMessage);
 
+        if (InlineResponseBytes) {
+            wr.wr.num_sge = 2;
+
+            wr.sg_list[1].lkey = InlineRecvBuffer.LKey;
+            wr.sg_list[1].addr = responsePayload;
+            wr.sg_list[1].length = InlineResponseBytes;
+
+            responsePayload += InlineResponseBytes;
+        }
+
         RecvQueue.Push(&wr);
         responseMsg += sizeof(TResponseMessage);
     }
+}
+
+ui32 TClientEndpoint::CreateQueuePair(ui32 maxInlineData)
+{
+    ibv_qp_init_attr qp_attrs = {
+        .qp_context = nullptr,
+        .send_cq = CompletionQueue.get(),
+        .recv_cq = CompletionQueue.get(),
+        .cap = {
+            .max_send_wr = Config.SendQueueSize,
+            .max_recv_wr = Config.RecvQueueSize,
+            .max_send_sge = RDMA_MAX_SEND_SGE,
+            .max_recv_sge = RDMA_MAX_RECV_SGE,
+            .max_inline_data = maxInlineData,
+        },
+        .qp_type = IBV_QPT_RC,
+        .sq_sig_all = 1,
+    };
+
+    if (Config.VerbsQP) {
+        Connection->qp = Verbs->CreateQP(Connection->pd, &qp_attrs);
+    } else {
+        Verbs->RdmaCreateQP(Connection.get(), &qp_attrs);
+    }
+
+    return qp_attrs.cap.max_inline_data;
 }
 
 void TClientEndpoint::SetupQP()
@@ -966,6 +1011,7 @@ void TClientEndpoint::DestroyQP() noexcept
 
         if (RecvBuffers.Initialized()) {
             RecvBuffers.ReleaseBuffer(RecvBuffer);
+            RecvBuffers.ReleaseBuffer(InlineRecvBuffer);
         }
     }
 
@@ -1527,7 +1573,7 @@ void TClientEndpoint::HandleCompletionEvent(ibv_wc* wc) noexcept
         case IBV_WC_RECV: {
             TRecvWr* recv = &RecvWrs[id.Index];
             RDMA_TRACE(recv << " completed");
-            RecvResponseCompleted(recv);
+            RecvResponseCompleted(recv, wc->byte_len);
             break;
         }
 
@@ -1792,7 +1838,9 @@ void TClientEndpoint::RecvResponse(TRecvWr* recv) noexcept
     Counters->RecvResponseStarted();
 }
 
-void TClientEndpoint::RecvResponseCompleted(TRecvWr* recv) noexcept
+void TClientEndpoint::RecvResponseCompleted(
+    TRecvWr* recv,
+    ui32 byteLen) noexcept
 {
     auto* msg = recv->Message();
 
@@ -1809,11 +1857,35 @@ void TClientEndpoint::RecvResponseCompleted(TRecvWr* recv) noexcept
     const ui32 status = msg->Status;
     const ui32 responseBytes = msg->ResponseBytes;
 
+    auto* req = ActiveRequests.Get(reqId);
+
+    const bool inlined = byteLen > sizeof(TResponseMessage);
+
+    if (byteLen != sizeof(TResponseMessage) + (inlined ? responseBytes : 0) ||
+        (inlined && responseBytes > InlineResponseBytes) ||
+        (inlined && req && responseBytes > req->OutBuffer.Length))
+    {
+        RDMA_ERROR(
+            recv << " unexpected message length " << byteLen
+                 << ", response payload " << responseBytes);
+        Counters->RecvResponseCompleted();
+        Counters->Error();
+        RecvResponse(recv);
+        Disconnect();
+        return;
+    }
+
+    if (inlined && req) {
+        memcpy(
+            reinterpret_cast<void*>(req->OutBuffer.Address),
+            reinterpret_cast<const void*>(recv->sg_list[1].addr),
+            responseBytes);
+    }
+
     Counters->RecvResponseCompleted();
     RecvResponse(recv);
 
     // request has been aborted
-    auto* req = ActiveRequests.Get(reqId);
     if (!req) {
         return;
     }
@@ -3036,6 +3108,11 @@ void TClient::BeginConnect(TClientEndpoint* endpoint) noexcept
                     endpoint->ExternalData.Data(),
                     endpoint->ExternalData.Size()));
         }
+        if (endpoint->InlineResponseBytes) {
+            options.WriteValue(
+                RDMA_CONNECT_OPTION_INLINE_RESPONSE_BYTES,
+                endpoint->InlineResponseBytes);
+        }
 
         rdma_conn_param param = {
             .private_data = privateData,
@@ -3097,7 +3174,8 @@ void TClient::HandleConnected(
     RDMA_INFO(
         endpoint->Log,
         "connected (eager "
-            << endpoint->NegotiatedEagerRequestBytes << "B, sq/rq "
+            << endpoint->NegotiatedEagerRequestBytes << "B, max inline data "
+            << endpoint->MaxInlineData << "B, sq/rq "
             << endpoint->Config.SendQueueSize << "/"
             << endpoint->Config.RecvQueueSize << ", max buffer "
             << endpoint->Config.MaxBufferSize << "B)");

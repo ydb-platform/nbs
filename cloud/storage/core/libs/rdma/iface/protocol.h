@@ -167,10 +167,14 @@ static_assert(sizeof(TRejectMessage) == RDMA_PRIVATE_SIZE);
 enum {
     // size + data, handed to IServerEndpointHandler::HandleConnect
     RDMA_CONNECT_OPTION_EXTERNAL_DATA = 1,
+    // ui16, largest response payload the client receives alongside
+    // TResponseMessage
+    RDMA_CONNECT_OPTION_INLINE_RESPONSE_BYTES = 2,
 };
 
 static_assert(
-    sizeof(TConnectMessage) + 2 * sizeof(ui8) + RDMA_MAX_EXTERNAL_DATA_SIZE <=
+    sizeof(TConnectMessage) + 2 * sizeof(ui8) + RDMA_MAX_EXTERNAL_DATA_SIZE +
+            sizeof(ui8) + sizeof(ui16) <=
     RDMA_MAX_CONNECT_PRIVATE_SIZE);
 
 class TOptionWriter

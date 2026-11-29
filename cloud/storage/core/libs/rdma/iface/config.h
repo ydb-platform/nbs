@@ -5,6 +5,8 @@
 
 #include <cloud/storage/core/protos/rdma.pb.h>
 
+#include <util/generic/utility.h>
+#include <util/generic/ylimits.h>
 #include <util/system/yassert.h>
 
 #include <memory>
@@ -49,6 +51,11 @@ inline EWaitMode ConvertRdmaWaitMode(NProto::EWaitMode mode)
     }
 }
 
+inline ui16 ConvertRdmaInlineBytes(ui32 bytes)
+{
+    return Min<ui32>(bytes, Max<ui16>());
+}
+
 inline TClientConfig CreateClientConfig(const NProto::TRdmaClient& config)
 {
     TClientConfig result;
@@ -72,6 +79,8 @@ inline TClientConfig CreateClientConfig(const NProto::TRdmaClient& config)
     SET(ResolveTimeout, TDuration::MilliSeconds);
     SET(FlushTimeout, TDuration::MilliSeconds);
     SET(MaxEagerRequestBytes);
+    SET(MaxInlineRequestBytes, ConvertRdmaInlineBytes);
+    SET(MaxInlineResponseBytes, ConvertRdmaInlineBytes);
     SET(UseMemoryWindows);
     SET(MemoryWindowsPoolSize);
 
@@ -122,6 +131,7 @@ inline TServerConfig CreateServerConfig(const NProto::TRdmaServer& config)
     SET(RecvQueueSize);
     SET(StrictValidation);
     SET(MaxEagerRequestBytes);
+    SET(MaxInlineResponseBytes, ConvertRdmaInlineBytes);
 
     SET_OPTIONAL(QpRetryCount);
     SET_OPTIONAL(QpRnrRetryCount);

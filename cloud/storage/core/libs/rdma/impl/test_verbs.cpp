@@ -316,7 +316,10 @@ struct TTestVerbs
         }
 
         for (const auto& x: recvs) {
-            handleEvent(x->wr_id, IBV_WC_RECV, sizeof(TRequestMessage));
+            handleEvent(
+                x->wr_id,
+                IBV_WC_RECV,
+                x->sg_list ? x->sg_list[0].length : 0);
         }
 
         return true;

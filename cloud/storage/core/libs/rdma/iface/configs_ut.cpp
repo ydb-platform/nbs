@@ -179,4 +179,36 @@ TYPED_TEST(TOptionalFieldsTest, ShouldSetZeroValue)
     EXPECT_EQ(0, config.QpRnrRetryCount);
 }
 
+TEST(TInlineLimitsTest, ShouldReadInlineLimitsFromProto)
+{
+    NProto::TRdmaClient proto;
+    auto config = CreateClientConfig(proto);
+    EXPECT_EQ(0u, config.MaxInlineRequestBytes);
+    EXPECT_EQ(0u, config.MaxInlineResponseBytes);
+
+    proto.SetMaxInlineRequestBytes(512);
+    proto.SetMaxInlineResponseBytes(256);
+    config = CreateClientConfig(proto);
+    EXPECT_EQ(512u, config.MaxInlineRequestBytes);
+    EXPECT_EQ(256u, config.MaxInlineResponseBytes);
+
+    proto.SetMaxInlineRequestBytes(Max<ui16>() + 1);
+    proto.SetMaxInlineResponseBytes(Max<ui32>());
+    config = CreateClientConfig(proto);
+    EXPECT_EQ(Max<ui16>(), config.MaxInlineRequestBytes);
+    EXPECT_EQ(Max<ui16>(), config.MaxInlineResponseBytes);
+
+    NProto::TRdmaServer serverProto;
+    auto serverConfig = CreateServerConfig(serverProto);
+    EXPECT_EQ(0u, serverConfig.MaxInlineResponseBytes);
+
+    serverProto.SetMaxInlineResponseBytes(512);
+    serverConfig = CreateServerConfig(serverProto);
+    EXPECT_EQ(512u, serverConfig.MaxInlineResponseBytes);
+
+    serverProto.SetMaxInlineResponseBytes(Max<ui16>() + 1);
+    serverConfig = CreateServerConfig(serverProto);
+    EXPECT_EQ(Max<ui16>(), serverConfig.MaxInlineResponseBytes);
+}
+
 }   // namespace NCloud::NStorage::NRdma

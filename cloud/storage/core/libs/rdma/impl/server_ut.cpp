@@ -172,6 +172,14 @@ TString MakeExternalDataOption(TStringBuf externalData)
     return TString(buffer, options.Size());
 }
 
+TString MakeInlineResponseBytesOption(ui16 bytes)
+{
+    char buffer[RDMA_MAX_CONNECT_PRIVATE_SIZE];
+    TOptionWriter options(buffer, sizeof(buffer));
+    options.WriteValue(RDMA_CONNECT_OPTION_INLINE_RESPONSE_BYTES, bytes);
+    return TString(buffer, options.Size());
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 TEST(TRdmaServerTest, ShouldStartEndpoint)
@@ -479,7 +487,7 @@ TEST(TRdmaServerTest, ShouldHandleErrors)
 
     // emulate exchange with the client
 
-    ibv_recv_wr badWr;
+    ibv_recv_wr badWr{};
     badWr.wr_id = Max<ui64>();
     TVector<ibv_recv_wr*> recv;
 
@@ -1449,6 +1457,13 @@ TEST(TRdmaServerTest, ShouldParseConnectOptions)
         {TString("\x01", 1), Nothing()},
         // the data is shorter than its size
         {TString("\x01\x0axyz", 5), Nothing()},
+        {MakeInlineResponseBytesOption(256), ""},
+        {MakeExternalDataOption("pipe-5") + MakeInlineResponseBytesOption(256),
+         "pipe-5"},
+        // the limit is shorter than two bytes
+        {TString("\x02", 1), Nothing()},
+        {TString("\x02\x01", 2), Nothing()},
+        {MakeExternalDataOption("pipe-6") + TString("\x02\x01", 2), Nothing()},
     };
 
     struct TResult
@@ -1522,6 +1537,288 @@ TEST(TRdmaServerTest, ShouldParseConnectOptions)
                 expected ? RDMA_PROTO_REJECTED : RDMA_PROTO_INVALID_REQUEST,
                 results[i].Status)
                 << "test case " << i;
+        }
+    }
+}
+
+TEST(TRdmaServerTest, ShouldSendSmallResponsesInline)
+{
+    struct TTestCase
+    {
+        ui16 MaxInlineResponseBytes = 0;
+        // limit of the client, nothing if it does not receive inline responses
+        TMaybe<ui16> ClientInlineResponseBytes;
+        // the device creates a queue pair without inline data only
+        bool Refuse = false;
+        TVector<ui32> RequestedInlineData;
+        // largest response payload sent inline
+        ui32 InlineResponseBytes = 0;
+    };
+
+    const TTestCase testCases[] = {
+        {.MaxInlineResponseBytes = 512,
+         .ClientInlineResponseBytes = 256,
+         .RequestedInlineData = {512},
+         .InlineResponseBytes = 256},
+        // 100 - sizeof(TResponseMessage) = 84
+        {.MaxInlineResponseBytes = 100,
+         .ClientInlineResponseBytes = 256,
+         .RequestedInlineData = {100},
+         .InlineResponseBytes = 84},
+        {.MaxInlineResponseBytes = 512, .RequestedInlineData = {16}},
+        {.ClientInlineResponseBytes = 256, .RequestedInlineData = {16}},
+        {.MaxInlineResponseBytes = 512,
+         .ClientInlineResponseBytes = 256,
+         .Refuse = true,
+         .RequestedInlineData = {512, 16}},
+    };
+
+    struct TCapturingHandler final
+        : IServerHandler
+    {
+        std::atomic<int> Calls{0};
+        TStringBuf Out;
+        void* Context = nullptr;
+
+        TCallContextBasePtr CreateCallContext() override
+        {
+            return MakeIntrusive<TCallContextBase>(ui64{0});
+        }
+
+        void HandleRequest(
+            void* requestContext,
+            TCallContextBasePtr callContext,
+            TStringBuf in,
+            TStringBuf out) override
+        {
+            Y_UNUSED(callContext);
+            Y_UNUSED(in);
+
+            Out = out;
+            Context = requestContext;
+            ++Calls;
+        }
+    };
+
+    struct TPostedSend
+    {
+        int NumSge = 0;
+        unsigned int Flags = 0;
+        ui32 ResponseBytes = 0;
+        TString Payload;
+    };
+
+    for (const auto& testCase: testCases) {
+        auto context = MakeIntrusive<NVerbs::TTestContext>();
+
+        // flush posted WRs when the session enters the error state on Stop()
+        context->ModifyQP = [&](ibv_qp* qp, ibv_qp_attr* attr, int mask)
+        {
+            Y_UNUSED(qp);
+            if ((mask & IBV_QP_STATE) && attr->qp_state == IBV_QPS_ERR) {
+                NVerbs::Flush(context);
+            }
+        };
+
+        TMutex lock;
+        TVector<ui32> requestedInlineData;
+        TVector<TPostedSend> sends;
+        std::atomic<size_t> writes{0};
+
+        context->CreateQP = [&](rdma_cm_id* id, ibv_qp_init_attr* attr)
+        {
+            Y_UNUSED(id);
+            with_lock (lock) {
+                requestedInlineData.push_back(attr->cap.max_inline_data);
+            }
+
+            if (testCase.Refuse && attr->cap.max_inline_data > 16) {
+                STORAGE_THROW_SERVICE_ERROR(EINVAL) << "ibv_create_qp error";
+            }
+        };
+
+        auto acceptMessageSize = NThreading::NewPromise<size_t>();
+        context->HandleAccept = [&](rdma_cm_id* id, rdma_conn_param* param)
+        {
+            Y_UNUSED(id);
+            acceptMessageSize.TrySetValue(param->private_data_len);
+        };
+
+        context->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
+        {
+            if (wr->opcode == IBV_WR_RDMA_WRITE) {
+                ++writes;
+            }
+            if (wr->opcode == IBV_WR_SEND) {
+                const auto* msg = reinterpret_cast<const TResponseMessage*>(
+                    wr->sg_list[0].addr);
+
+                TPostedSend send = {
+                    .NumSge = wr->num_sge,
+                    .Flags = wr->send_flags,
+                    .ResponseBytes = msg->ResponseBytes,
+                };
+                if (wr->num_sge == 2) {
+                    send.Payload = TString(
+                        reinterpret_cast<const char*>(wr->sg_list[1].addr),
+                        wr->sg_list[1].length);
+                }
+                with_lock (lock) {
+                    sends.push_back(std::move(send));
+                }
+            }
+            PostSend<TResponseMessage>(context, qp, wr);
+        };
+
+        auto verbs = NVerbs::CreateTestVerbs(context);
+        auto monitoring = CreateMonitoringServiceStub();
+        auto serverConfig = std::make_shared<TServerConfig>();
+        serverConfig->QueueSize = 2;
+        serverConfig->MaxInlineResponseBytes = testCase.MaxInlineResponseBytes;
+
+        auto logging =
+            CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
+
+        auto server =
+            CreateTestServer(verbs, logging, monitoring, serverConfig);
+        server->Start();
+        Y_DEFER
+        {
+            server->Stop();
+        };
+
+        auto handler = std::make_shared<TCapturingHandler>();
+        auto endpoint = server->StartEndpoint("::", 10020, handler);
+
+        const auto connectMessage = MakeConnectMessage(
+            testCase.ClientInlineResponseBytes
+                ? MakeInlineResponseBytesOption(
+                      *testCase.ClientInlineResponseBytes)
+                : TString());
+        NVerbs::CreateConnection(
+            context,
+            connectMessage.data(),
+            connectMessage.size());
+
+        auto activeRecv =
+            GetServerCounters(monitoring)->GetCounter("ActiveRecv");
+        while (activeRecv->Val() != 2) {
+            SpinLockPause();
+        }
+
+        // the limit is not answered
+        ASSERT_EQ(
+            sizeof(TAcceptMessage),
+            acceptMessageSize.GetFuture().GetValueSync());
+        with_lock (lock) {
+            ASSERT_EQ(testCase.RequestedInlineData, requestedInlineData);
+        }
+
+        // takes the last posted recv WR, fills in the request header and
+        // completes it with the given byte count
+        auto receive = [&](ui16 reqId, ui32 byteLen)
+        {
+            auto guard = Guard(context->CompletionLock);
+            Y_ABORT_UNLESS(context->RecvEvents);
+
+            auto* recv = context->RecvEvents.back();
+            context->RecvEvents.pop_back();
+
+            auto* msg =
+                reinterpret_cast<TRequestMessage*>(recv->sg_list[0].addr);
+            memset(msg, 0, sizeof(*msg));
+            InitMessageHeader(msg);
+            msg->ReqId = reqId;
+            msg->Out.Length = 1_KB;
+
+            const ui64 wrId = recv->wr_id;
+            context->HandleCompletionEvent = [wrId, byteLen](ibv_wc* wc)
+            {
+                if (wc->opcode == IBV_WC_RECV && wc->wr_id == wrId) {
+                    wc->byte_len = byteLen;
+                }
+            };
+
+            context->ProcessedRecvEvents.push_back(recv);
+            context->CompletionHandle.Set();
+        };
+
+        size_t sendCount = 0;
+        auto waitSend = [&]
+        {
+            ++sendCount;
+            while (true) {
+                with_lock (lock) {
+                    if (sends.size() == sendCount) {
+                        return sends.back();
+                    }
+                }
+                SpinLockPause();
+            }
+        };
+
+        int calls = 0;
+        ui16 reqId = 0;
+        auto respond = [&](ui32 responseBytes)
+        {
+            receive(++reqId, sizeof(TRequestMessage));
+
+            ++calls;
+            while (handler->Calls.load() != calls) {
+                SpinLockPause();
+            }
+
+            memset(const_cast<char*>(handler->Out.data()), 'x', responseBytes);
+            endpoint->SendResponse(handler->Context, responseBytes);
+            return waitSend();
+        };
+
+        const ui32 limit = testCase.InlineResponseBytes;
+        const unsigned int flags = limit ? IBV_SEND_INLINE : 0;
+
+        if (limit) {
+            // the largest payload goes alongside the message
+            const auto send = respond(limit);
+            ASSERT_EQ(2, send.NumSge);
+            ASSERT_EQ(flags, send.Flags);
+            ASSERT_EQ(limit, send.ResponseBytes);
+            ASSERT_EQ(TString(limit, 'x'), send.Payload);
+            ASSERT_EQ(0u, writes.load());
+        }
+
+        {
+            // a payload above the limit is written before the message is sent
+            const auto send = respond(limit + 1);
+            ASSERT_EQ(1, send.NumSge);
+            ASSERT_EQ(flags, send.Flags);
+            ASSERT_EQ(limit + 1, send.ResponseBytes);
+            ASSERT_EQ(1u, writes.load());
+        }
+
+        {
+            const auto send = respond(0);
+            ASSERT_EQ(1, send.NumSge);
+            ASSERT_EQ(flags, send.Flags);
+            ASSERT_EQ(0u, send.ResponseBytes);
+            ASSERT_EQ(1u, writes.load());
+        }
+
+        {
+            // a malformed request is rejected with an error in the response
+            receive(++reqId, sizeof(TRequestMessage) + 1);
+
+            const auto send = waitSend();
+            ASSERT_LT(0u, send.ResponseBytes);
+            ASSERT_EQ(flags, send.Flags);
+            if (limit) {
+                ASSERT_EQ(2, send.NumSge);
+                ASSERT_EQ(send.ResponseBytes, send.Payload.size());
+                ASSERT_EQ(1u, writes.load());
+            } else {
+                ASSERT_EQ(1, send.NumSge);
+                ASSERT_EQ(2u, writes.load());
+            }
+            ASSERT_EQ(calls, handler->Calls.load());
         }
     }
 }

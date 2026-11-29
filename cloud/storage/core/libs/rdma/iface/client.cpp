@@ -95,6 +95,8 @@ void TClientConfig::DumpHtml(IOutputStream& out) const
                 ENTRY(QpMinRnrTimer, static_cast<ui32>(QpMinRnrTimer));
                 ENTRY(QpRnrRetryCount, static_cast<ui32>(QpRnrRetryCount));
                 ENTRY(MaxEagerRequestBytes, MaxEagerRequestBytes);
+                ENTRY(MaxInlineRequestBytes, MaxInlineRequestBytes);
+                ENTRY(MaxInlineResponseBytes, MaxInlineResponseBytes);
                 ENTRY(UseMemoryWindows, UseMemoryWindows);
                 ENTRY(MemoryWindowsPoolSize, MemoryWindowsPoolSize);
             }

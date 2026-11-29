@@ -111,6 +111,7 @@ void TServerConfig::DumpHtml(IOutputStream& out) const
                 ENTRY(QpMinRnrTimer, static_cast<ui32>(QpMinRnrTimer));
                 ENTRY(QpRnrRetryCount, static_cast<ui32>(QpRnrRetryCount));
                 ENTRY(MaxEagerRequestBytes, MaxEagerRequestBytes);
+                ENTRY(MaxInlineResponseBytes, MaxInlineResponseBytes);
             }
         }
     }

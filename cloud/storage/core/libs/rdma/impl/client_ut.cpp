@@ -14,6 +14,8 @@
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/gtest/gtest.h>
 
+#include <util/generic/algorithm.h>
+#include <util/generic/maybe.h>
 #include <util/generic/scope.h>
 #include <util/stream/printf.h>
 #include <util/system/mutex.h>
@@ -2510,6 +2512,503 @@ TEST(TRdmaClientTest, ShouldNotStartEndpointWithTooLargeExternalData)
         std::make_shared<TTestEndpointHandler>(),
         externalData);
     ASSERT_EQ(E_ARGUMENT, result.GetError().GetCode());
+}
+
+TEST(TRdmaClientTest, ShouldCreateQueuePairWithInlineData)
+{
+    struct TTestCase
+    {
+        ui16 MaxInlineRequestBytes = 0;
+        // the device creates a queue pair without inline data only
+        bool Refuse = false;
+        TVector<ui32> RequestedInlineData;
+    };
+
+    const TTestCase testCases[] = {
+        {.RequestedInlineData = {16}},
+        {.MaxInlineRequestBytes = 512, .RequestedInlineData = {512}},
+        {.MaxInlineRequestBytes = 512,
+         .Refuse = true,
+         .RequestedInlineData = {512, 16}},
+    };
+
+    for (const auto& testCase: testCases) {
+        auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+
+        TVector<ui32> requestedInlineData;
+        testContext->CreateQP = [&](rdma_cm_id* id, ibv_qp_init_attr* attr)
+        {
+            Y_UNUSED(id);
+            requestedInlineData.push_back(attr->cap.max_inline_data);
+
+            if (testCase.Refuse && attr->cap.max_inline_data > 16) {
+                STORAGE_THROW_SERVICE_ERROR(EINVAL) << "ibv_create_qp error";
+            }
+        };
+
+        // CreateQP and HandleConnect are called from the same thread
+        auto connectMessage =
+            NThreading::NewPromise<std::pair<size_t, TVector<ui32>>>();
+        testContext->HandleConnect = [&](auto* id, auto* param)
+        {
+            connectMessage.TrySetValue(
+                {param->private_data_len, requestedInlineData});
+
+            TAcceptMessage acceptMsg{};
+            InitMessageHeader(&acceptMsg);
+            NVerbs::EnqueueAcceptEvent(
+                testContext,
+                id,
+                &acceptMsg,
+                sizeof(acceptMsg));
+        };
+
+        auto verbs = NVerbs::CreateTestVerbs(testContext);
+        auto monitoring = CreateMonitoringServiceStub();
+        auto clientConfig = std::make_shared<TClientConfig>();
+        clientConfig->MaxInlineRequestBytes = testCase.MaxInlineRequestBytes;
+
+        auto logging =
+            CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
+
+        auto client =
+            CreateTestClient(verbs, logging, monitoring, clientConfig);
+        client->Start();
+        Y_DEFER
+        {
+            client->Stop();
+        };
+
+        auto endpoint = client->StartEndpoint("::", 10020).ExtractValueSync();
+
+        const auto [messageSize, requested] =
+            connectMessage.GetFuture().GetValueSync();
+
+        ASSERT_EQ(testCase.RequestedInlineData, requested);
+        // the limit of requests is not negotiated
+        ASSERT_EQ(sizeof(TConnectMessage), messageSize);
+    }
+}
+
+TEST(TRdmaClientTest, ShouldAnnounceInlineResponseBytesOnEveryConnect)
+{
+    struct TTestCase
+    {
+        TString ExternalData;
+        ui16 MaxInlineResponseBytes = 0;
+        TString Options;
+        // payload part of a recv WR
+        ui32 RecvPayloadBytes = 0;
+    };
+
+    // flag and limit of the response payload (256)
+    const TTestCase testCases[] = {
+        {.ExternalData = "",
+         .MaxInlineResponseBytes = sizeof(TResponseMessage) + 256,
+         .Options = TString("\x02\x00\x01", 3),
+         .RecvPayloadBytes = 256},
+        {.ExternalData = "pipe-1",
+         .MaxInlineResponseBytes = sizeof(TResponseMessage) + 256,
+         .Options = TString("\x01\x06pipe-1\x02\x00\x01", 11),
+         .RecvPayloadBytes = 256},
+        // no room for a payload
+        {.ExternalData = "",
+         .MaxInlineResponseBytes = sizeof(TResponseMessage),
+         .Options = "",
+         .RecvPayloadBytes = 0},
+    };
+
+    for (const auto& testCase: testCases) {
+        auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+
+        TMutex lock;
+        TVector<TString> connectMessages;
+
+        testContext->HandleConnect = [&](auto* id, auto* param)
+        {
+            with_lock (lock) {
+                connectMessages.emplace_back(
+                    static_cast<const char*>(param->private_data),
+                    param->private_data_len);
+            }
+
+            TAcceptMessage acceptMsg{};
+            InitMessageHeader(&acceptMsg);
+            NVerbs::EnqueueAcceptEvent(
+                testContext,
+                id,
+                &acceptMsg,
+                sizeof(acceptMsg));
+        };
+
+        auto verbs = NVerbs::CreateTestVerbs(testContext);
+        auto monitoring = CreateMonitoringServiceStub();
+        auto clientConfig = std::make_shared<TClientConfig>();
+        clientConfig->MaxInlineResponseBytes = testCase.MaxInlineResponseBytes;
+
+        auto logging =
+            CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
+
+        auto client =
+            CreateTestClient(verbs, logging, monitoring, clientConfig);
+        client->Start();
+        Y_DEFER
+        {
+            client->Stop();
+        };
+
+        auto handler = std::make_shared<TTestEndpointHandler>();
+
+        auto result = client->StartEndpoint(
+            "::",
+            10020,
+            handler,
+            TBuffer(testCase.ExternalData.data(), testCase.ExternalData.size()));
+        ASSERT_FALSE(HasError(result));
+
+        auto countConnected = [&]
+        {
+            size_t count = 0;
+            for (const auto& event: handler->GetEvents()) {
+                count += event == "connected";
+            }
+            return count;
+        };
+
+        for (size_t i = 0; i < 2; ++i) {
+            if (i) {
+                Disconnect(testContext);
+            }
+
+            // recv WRs are posted before the handler is notified
+            while (countConnected() != i + 1) {
+                SpinLockPause();
+            }
+
+            with_lock (lock) {
+                ASSERT_EQ(i + 1, connectMessages.size());
+                ASSERT_EQ(
+                    testCase.Options,
+                    connectMessages[i].substr(sizeof(TConnectMessage)));
+            }
+
+            with_lock (testContext->CompletionLock) {
+                ASSERT_EQ(
+                    clientConfig->RecvQueueSize,
+                    testContext->RecvEvents.size());
+
+                TVector<ui64> payloads;
+                for (const auto* recv: testContext->RecvEvents) {
+                    ASSERT_EQ(
+                        sizeof(TResponseMessage),
+                        recv->sg_list[0].length);
+
+                    if (testCase.RecvPayloadBytes) {
+                        ASSERT_EQ(2, recv->num_sge);
+                        ASSERT_EQ(
+                            testCase.RecvPayloadBytes,
+                            recv->sg_list[1].length);
+                        payloads.push_back(recv->sg_list[1].addr);
+                    } else {
+                        ASSERT_EQ(1, recv->num_sge);
+                    }
+                }
+
+                // the payload parts do not overlap
+                Sort(payloads);
+                for (size_t j = 1; j < payloads.size(); ++j) {
+                    ASSERT_LE(
+                        payloads[j - 1] + testCase.RecvPayloadBytes,
+                        payloads[j]);
+                }
+            }
+        }
+    }
+}
+
+TEST(TRdmaClientTest, ShouldReceiveInlineResponses)
+{
+    auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+    testContext->AllowConnect = true;
+
+    auto verbs = NVerbs::CreateTestVerbs(testContext);
+    auto monitoring = CreateMonitoringServiceStub();
+    auto clientConfig = std::make_shared<TClientConfig>();
+    clientConfig->MaxReconnectDelay = 5s;
+    clientConfig->MaxResponseDelay = 4s;
+    clientConfig->MaxInlineResponseBytes = sizeof(TResponseMessage) + 128;
+
+    auto logging =
+        CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
+
+    auto client = CreateTestClient(verbs, logging, monitoring, clientConfig);
+    client->Start();
+    Y_DEFER
+    {
+        client->Stop();
+    };
+
+    auto endpoint = client->StartEndpoint("::", 10020).ExtractValueSync();
+
+    testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
+    {
+        PostSend<TRequestMessage>(testContext, qp, wr);
+    };
+
+    // completes a recv WR with a response, the payload comes either
+    // alongside the message or not at all (as if written by RDMA_WRITE)
+    auto respond = [&](ui32 responseBytes, TStringBuf inlinePayload)
+    {
+        while (true) {
+            with_lock (testContext->CompletionLock) {
+                if (testContext->RecvEvents && testContext->ReqIds) {
+                    auto* re = testContext->RecvEvents.front();
+                    auto* responseMsg = reinterpret_cast<TResponseMessage*>(
+                        re->sg_list[0].addr);
+                    Zero(*responseMsg);
+                    InitMessageHeader(responseMsg);
+                    responseMsg->ReqId = testContext->ReqIds.front();
+                    responseMsg->ResponseBytes = responseBytes;
+
+                    memcpy(
+                        reinterpret_cast<char*>(re->sg_list[1].addr),
+                        inlinePayload.data(),
+                        inlinePayload.size());
+
+                    const ui64 wrId = re->wr_id;
+                    const ui32 byteLen =
+                        sizeof(TResponseMessage) + inlinePayload.size();
+                    testContext->HandleCompletionEvent =
+                        [wrId, byteLen](ibv_wc* wc)
+                    {
+                        if (wc->opcode == IBV_WC_RECV && wc->wr_id == wrId) {
+                            wc->byte_len = byteLen;
+                        }
+                    };
+
+                    testContext->ReqIds.pop_front();
+                    testContext->RecvEvents.pop_front();
+                    testContext->ProcessedRecvEvents.push_back(re);
+                    testContext->CompletionHandle.Set();
+                    break;
+                }
+            }
+        }
+    };
+
+    struct TResponse
+    {
+        ui32 Status = 0;
+        size_t ResponseBytes = 0;
+        TString Data;
+    };
+
+    auto execute = [&](ui32 responseBytes, TStringBuf inlinePayload)
+    {
+        TManualEvent ev;
+        TMaybe<TResponse> response;
+
+        auto ctx = std::make_unique<TRequestContext>();
+        ctx->Handler = [&](
+                           TStringBuf requestBuffer,
+                           TStringBuf responseBuffer,
+                           ui32 status,
+                           size_t bytes)
+        {
+            Y_UNUSED(requestBuffer);
+
+            response = TResponse{
+                .Status = status,
+                .ResponseBytes = bytes,
+                .Data = TString(responseBuffer.Head(bytes)),
+            };
+            ev.Signal();
+        };
+
+        auto request = endpoint->AllocateRequest(
+            std::make_shared<TClientHandler>(),
+            std::move(ctx),
+            1024,
+            1024);
+        Y_ABORT_UNLESS(!HasError(request));
+
+        // tells an inline payload from the buffer content
+        auto responseBuffer = request.GetResult()->ResponseBuffer;
+        memset(const_cast<char*>(responseBuffer.data()), 'r', 1024);
+
+        endpoint->SendRequest(
+            request.ExtractResult(),
+            MakeIntrusive<TCallContextBase>(0u));
+
+        respond(responseBytes, inlinePayload);
+        ev.WaitT(clientConfig->MaxResponseDelay + 1s);
+
+        return response;
+    };
+
+    const TString payload(100, 'x');
+
+    auto response = execute(payload.size(), payload);
+    ASSERT_TRUE(response.Defined());
+    ASSERT_EQ(static_cast<ui32>(RDMA_PROTO_OK), response->Status);
+    ASSERT_EQ(payload.size(), response->ResponseBytes);
+    ASSERT_EQ(payload, response->Data);
+
+    // the largest payload
+    const TString maxPayload(128, 'y');
+
+    response = execute(maxPayload.size(), maxPayload);
+    ASSERT_TRUE(response.Defined());
+    ASSERT_EQ(maxPayload.size(), response->ResponseBytes);
+    ASSERT_EQ(maxPayload, response->Data);
+
+    // the response buffer is left as it is without an inline payload
+    response = execute(7, {});
+    ASSERT_TRUE(response.Defined());
+    ASSERT_EQ(7u, response->ResponseBytes);
+    ASSERT_EQ(TString(7, 'r'), response->Data);
+
+    // recv WRs are posted again with the payload part
+    with_lock (testContext->CompletionLock) {
+        ASSERT_EQ(
+            clientConfig->RecvQueueSize,
+            testContext->RecvEvents.size());
+        for (const auto* recv: testContext->RecvEvents) {
+            ASSERT_EQ(2, recv->num_sge);
+            ASSERT_EQ(128u, recv->sg_list[1].length);
+        }
+    }
+
+    ASSERT_EQ(0, GetClientCounters(monitoring)->GetCounter("Errors")->Val());
+}
+
+TEST(TRdmaClientTest, ShouldDisconnectOnMalformedInlineResponse)
+{
+    struct TTestCase
+    {
+        ui32 ResponseBytes = 0;
+        ui32 ByteLen = 0;
+        // response buffer of the request
+        size_t MaxResponseBytes = 0;
+    };
+
+    const TTestCase testCases[] = {
+        // the payload is shorter than the message says
+        {.ResponseBytes = 100,
+         .ByteLen = sizeof(TResponseMessage) + 50,
+         .MaxResponseBytes = 1024},
+        // the payload is above the limit
+        {.ResponseBytes = 129,
+         .ByteLen = sizeof(TResponseMessage) + 129,
+         .MaxResponseBytes = 1024},
+        // the payload does not fit into the response buffer
+        {.ResponseBytes = 100,
+         .ByteLen = sizeof(TResponseMessage) + 100,
+         .MaxResponseBytes = 0},
+        // the message is cut
+        {.ResponseBytes = 0,
+         .ByteLen = sizeof(TResponseMessage) - 1,
+         .MaxResponseBytes = 1024},
+    };
+
+    for (const auto& testCase: testCases) {
+        auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+        testContext->AllowConnect = true;
+
+        std::atomic<bool> succeeded = false;
+
+        auto verbs = NVerbs::CreateTestVerbs(testContext);
+        auto monitoring = CreateMonitoringServiceStub();
+        auto clientConfig = std::make_shared<TClientConfig>();
+        clientConfig->MaxInlineResponseBytes = sizeof(TResponseMessage) + 128;
+
+        auto logging =
+            CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
+
+        auto client =
+            CreateTestClient(verbs, logging, monitoring, clientConfig);
+        client->Start();
+        Y_DEFER
+        {
+            client->Stop();
+        };
+
+        auto handler = std::make_shared<TTestEndpointHandler>();
+
+        auto result = client->StartEndpoint("::", 10020, handler);
+        ASSERT_FALSE(HasError(result));
+
+        while (handler->GetEvents().empty()) {
+            SpinLockPause();
+        }
+        ASSERT_EQ("connected", handler->GetEvents()[0]);
+
+        auto endpoint = result.ExtractResult();
+
+        testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
+        {
+            PostSend<TRequestMessage>(testContext, qp, wr);
+        };
+
+        auto ctx = std::make_unique<TRequestContext>();
+        ctx->Handler = [&](TStringBuf, TStringBuf, ui32 status, size_t)
+        {
+            if (status == RDMA_PROTO_OK) {
+                succeeded = true;
+            }
+        };
+
+        auto request = endpoint->AllocateRequest(
+            std::make_shared<TClientHandler>(),
+            std::move(ctx),
+            1024,
+            testCase.MaxResponseBytes);
+        ASSERT_FALSE(HasError(request.GetError()));
+
+        endpoint->SendRequest(
+            request.ExtractResult(),
+            MakeIntrusive<TCallContextBase>(0u));
+
+        while (true) {
+            auto guard = Guard(testContext->CompletionLock);
+
+            if (testContext->RecvEvents && testContext->ReqIds) {
+                auto* re = testContext->RecvEvents.front();
+                auto* responseMsg =
+                    reinterpret_cast<TResponseMessage*>(re->sg_list[0].addr);
+                Zero(*responseMsg);
+                InitMessageHeader(responseMsg);
+                responseMsg->ReqId = testContext->ReqIds.front();
+                responseMsg->ResponseBytes = testCase.ResponseBytes;
+
+                const ui64 wrId = re->wr_id;
+                const ui32 byteLen = testCase.ByteLen;
+                testContext->HandleCompletionEvent =
+                    [wrId, byteLen](ibv_wc* wc)
+                {
+                    if (wc->opcode == IBV_WC_RECV && wc->wr_id == wrId) {
+                        wc->byte_len = byteLen;
+                    }
+                };
+
+                testContext->ReqIds.pop_front();
+                testContext->RecvEvents.pop_front();
+                testContext->ProcessedRecvEvents.push_back(re);
+                testContext->CompletionHandle.Set();
+                break;
+            }
+        }
+
+        while (handler->GetEvents().size() < 2) {
+            SpinLockPause();
+        }
+        ASSERT_EQ("disconnected", handler->GetEvents()[1]);
+
+        ASSERT_FALSE(succeeded.load());
+        ASSERT_LE(
+            1,
+            GetClientCounters(monitoring)->GetCounter("Errors")->Val());
+    }
 }
 
 }   // namespace NCloud::NStorage::NRdma
