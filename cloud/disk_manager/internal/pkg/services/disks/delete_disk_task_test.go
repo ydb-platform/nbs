@@ -49,7 +49,6 @@ func testDeleteDiskTaskRun(t *testing.T, sync bool) {
 		Kind:         "ssd",
 		DeleteTaskID: "toplevel_task_id",
 	}
-	storage.On("GetDiskMeta", ctx, "disk").Return(diskMeta, nil).Once()
 	storage.On(
 		"DeleteDisk",
 		ctx,
@@ -89,7 +88,8 @@ func TestDeleteDiskTaskRun(t *testing.T) {
 func TestDeleteDiskTaskRunWithoutAnyZone(t *testing.T) {
 	ctx := context.Background()
 	storage := storage_mocks.NewStorageMock()
-	storage.On("GetDiskMeta", ctx, "disk").Return(&resources.DiskMeta{}, nil).Once()
+	storage.On("DeleteDisk", ctx, "disk", "toplevel_task_id", mock.Anything).
+		Return(&resources.DiskMeta{}, nil).Once()
 	task := &deleteDiskTask{
 		storage: storage,
 		request: &protos.DeleteDiskRequest{Disk: &types.Disk{DiskId: "disk"}},
@@ -100,7 +100,6 @@ func TestDeleteDiskTaskRunWithoutAnyZone(t *testing.T) {
 	require.ErrorContains(t, err, "zone is unknown")
 	require.False(t, errors.CanRetry(err))
 	storage.AssertExpectations(t)
-	storage.AssertNumberOfCalls(t, "DeleteDisk", 0)
 }
 
 func TestDeleteDiskSyncTaskRun(t *testing.T) {
@@ -128,7 +127,6 @@ func TestDeleteDiskTaskRunWithDiskCreatedFromImage(t *testing.T) {
 		state:       &protos.DeleteDiskTaskState{},
 	}
 
-	storage.On("GetDiskMeta", ctx, "disk").Return(&resources.DiskMeta{ZoneID: "zone"}, nil).Once()
 	storage.On(
 		"DeleteDisk",
 		ctx,
@@ -190,7 +188,6 @@ func TestDeleteDiskTaskCancel(t *testing.T) {
 		state:       &protos.DeleteDiskTaskState{},
 	}
 
-	storage.On("GetDiskMeta", ctx, "disk").Return(&resources.DiskMeta{ZoneID: "zone"}, nil).Once()
 	storage.On(
 		"DeleteDisk",
 		ctx,
@@ -278,7 +275,6 @@ func testDeleteDiskTaskEstimatedInflightDurationForLocalDisks(
 		}, nil)
 	}
 
-	storage.On("GetDiskMeta", ctx, "disk").Return(diskMeta, nil).Once()
 	storage.On(
 		"DeleteDisk",
 		ctx,

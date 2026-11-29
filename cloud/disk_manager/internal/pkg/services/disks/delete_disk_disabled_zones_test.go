@@ -113,7 +113,7 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 			disabledZones: disabledZone, expectedZone: "zone-d",
 		},
 		{
-			name: "missing disk", requestZone: "zone-a", disabledZones: disabledZone,
+			name: "missing disk without request zone", disabledZones: disabledZone,
 		},
 		{
 			name:        "missing disk with sync and disabled request zone",
@@ -129,7 +129,6 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 		},
 		{
 			name: "deleted disk with empty zone", diskMeta: &resources.DiskMeta{}, deleted: true,
-			requestZone: "zone-a",
 		},
 		{
 			name: "already deleted disk with different request zone", diskMeta: allowedDisk, deleted: true,
@@ -140,7 +139,7 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 			diskMeta: disabledDisk, deleted: true, requestZone: "zone-a", disabledZones: disabledZone, expectedZone: "zone-d",
 		},
 		{
-			name: "metadata read error", requestZone: "zone-a", errorAt: "GetDiskMeta",
+			name: "tombstone write error", errorAt: "DeleteDisk",
 		},
 		{
 			name: "metadata deletion error in disabled zone", diskMeta: disabledDisk, requestZone: "zone-d",
@@ -210,26 +209,18 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 				return nil
 			}
 			setupExpectations := func() {
-				meta := tc.diskMeta
-				storage.On("GetDiskMeta", ctx, "disk").Return(meta, errorFor("GetDiskMeta")).Once()
-				if tc.errorAt == "GetDiskMeta" || meta == nil {
-					return
-				}
-				deleteResult := meta
+				deleteResult := tc.diskMeta
 				if tc.deleted {
 					deleteResult = nil
 				}
 				storage.On("DeleteDisk", ctx, "disk", "toplevel_task_id", mock.Anything).
 					Return(deleteResult, errorFor("DeleteDisk")).Once()
-				if tc.errorAt == "DeleteDisk" {
+				if tc.errorAt == "DeleteDisk" || deleteResult == nil {
 					return
 				}
 				if tc.disabledZones.IsDisabled(tc.expectedZone) {
 					storage.On("DiskDeleted", ctx, "disk", mock.Anything).
 						Return(errorFor("DiskDeleted")).Once()
-					return
-				}
-				if tc.deleted {
 					return
 				}
 				if tc.sync && tc.expectNBS {

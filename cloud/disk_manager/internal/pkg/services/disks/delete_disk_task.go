@@ -60,18 +60,21 @@ func (t *deleteDiskTask) deleteDisk(
 	diskID := t.request.Disk.DiskId
 	sync := t.request.Sync
 
-	meta, err := t.storage.GetDiskMeta(ctx, diskID)
+	diskMeta, err := t.storage.DeleteDisk(
+		ctx,
+		diskID,
+		selfTaskID,
+		time.Now(),
+	)
 	if err != nil {
 		return err
 	}
 
-	if meta == nil {
+	if diskMeta == nil {
 		return nil
 	}
 
-	// Cancelling disk creation before its metadata exists leaves a tombstone
-	// with no zone.
-	zoneID := meta.ZoneID
+	zoneID := diskMeta.ZoneID
 	if len(zoneID) == 0 {
 		zoneID = t.request.Disk.ZoneId
 	}
@@ -86,21 +89,9 @@ func (t *deleteDiskTask) deleteDisk(
 			diskID,
 			zoneID,
 		)
-		// In a disabled zone, finish deletion in metadata. DiskDeleted requires DeleteDisk to mark the disk as deleting first.
-		_, err = t.storage.DeleteDisk(ctx, diskID, selfTaskID, time.Now())
-		if err != nil {
-			return err
-		}
 		return t.storage.DiskDeleted(ctx, diskID, time.Now())
 	}
 
-	diskMeta, err := t.storage.DeleteDisk(ctx, diskID, selfTaskID, time.Now())
-	if err != nil {
-		return err
-	}
-	if diskMeta == nil {
-		return nil
-	}
 	if sync {
 		err = t.setEstimate(ctx, execCtx, diskID, zoneID)
 		if err != nil {
