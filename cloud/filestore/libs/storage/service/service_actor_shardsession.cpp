@@ -130,6 +130,12 @@ void TStorageServiceActor::HandleShardSessionCreated(
                 shardIt->second.Created = true;
             }
         }
+
+        if (!HasError(error) && msg->Record.GetAdapterModeEnabled()) {
+            // The shard doesn't support some features, and the client hasn't
+            // sent it anything yet: the requests are postponed until now.
+            session->OnAdapterShardFound();
+        }
     }
 
     for (auto& postponed: request.PostponedRequests) {

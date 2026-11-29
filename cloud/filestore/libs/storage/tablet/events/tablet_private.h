@@ -236,10 +236,10 @@ struct TEvIndexTabletPrivate
 
     // The sync of the shard sessions processes the shards in batches, one by
     // one. The request has the shards of a batch with the sessions which
-    // they have. The tablet sends them the sessions which they need and
-    // responds when the shards have got the ones which are sent in single
-    // requests (CreateSessions) or when they haven't responded in time. The
-    // response has the info of each shard of the batch.
+    // they have. The tablet sends them the sessions which they need. If the
+    // shard sessions are created lazily, it responds when the shards have
+    // got these sessions or haven't responded in time. The response has the
+    // info of each shard of the batch.
     struct TSyncShardSessionsRequest
     {
         struct TShard

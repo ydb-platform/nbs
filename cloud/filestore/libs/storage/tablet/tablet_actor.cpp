@@ -1300,6 +1300,10 @@ void TIndexTabletActor::HandleDescribeSessions(
         *response->Record.AddSessions() = std::move(si);
     }
 
+    // in adapter mode the sessions are created one by one
+    response->Record.SetCreateSessionsSupported(
+        !GetFileSystem().GetIsFastShard());
+
     NCloud::Reply(ctx, *ev, std::move(response));
 }
 

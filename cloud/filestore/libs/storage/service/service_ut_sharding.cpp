@@ -503,6 +503,31 @@ THashMap<TString, NProtoPrivate::TTabletSessionInfo> DescribeSessionsById(
     return sessions;
 }
 
+// Makes the shard work in adapter mode. The main tablet isn't told about it:
+// the shard is still an ordinary one in its topology.
+void ConfigureShardInAdapterMode(
+    TServiceClient& service,
+    const TString& shardId,
+    ui32 shardNo)
+{
+    NProtoPrivate::TConfigureAsShardRequest request;
+    request.SetFileSystemId(shardId);
+    request.SetIsFastShard(true);
+    request.MutableFastShardConfig()->MutableMemConfig();
+    request.SetShardNo(shardNo);
+
+    TString buf;
+    google::protobuf::util::MessageToJsonString(request, &buf);
+    auto jsonResponse = service.ExecuteAction("configureasshard", buf);
+    NProtoPrivate::TConfigureAsShardResponse response;
+    UNIT_ASSERT(google::protobuf::util::JsonStringToMessage(
+        jsonResponse->Record.GetOutput(), &response).ok());
+    UNIT_ASSERT_VALUES_EQUAL_C(
+        S_OK,
+        response.GetError().GetCode(),
+        response.GetError().GetMessage());
+}
+
 // Runs the sync of the shard sessions and waits for its completion.
 void SyncShardSessions(TTestEnv& env, ui32 nodeIdx, ui64 mainTabletId)
 {
@@ -1181,24 +1206,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         // Configuring one of the shards to use the adapter mode.
         //
 
-        {
-            NProtoPrivate::TConfigureAsShardRequest request;
-            request.SetFileSystemId(fsConfig.Shard1Id);
-            request.SetIsFastShard(true);
-            request.MutableFastShardConfig()->MutableMemConfig();
-            request.SetShardNo(1);
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-            auto jsonResponse = service.ExecuteAction("configureasshard", buf);
-            NProtoPrivate::TConfigureAsShardResponse response;
-            UNIT_ASSERT(google::protobuf::util::JsonStringToMessage(
-                jsonResponse->Record.GetOutput(), &response).ok());
-            UNIT_ASSERT_VALUES_EQUAL_C(
-                S_OK,
-                response.GetError().GetCode(),
-                response.GetError().GetMessage());
-        }
+        ConfigureShardInAdapterMode(service, fsConfig.Shard1Id, 1);
 
         THeaders headers = {
             .FileSystemId = fsConfig.FsId,
@@ -1556,6 +1564,38 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         }
     }
 
+    SERVICE_TEST(ShouldSendSessionsOneByOneToShardInAdapterMode)
+    {
+        config.SetLazyShardSessionsEnabled(true);
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        // the main tablet doesn't know that the shard works in adapter mode
+        ConfigureShardInAdapterMode(service, fsConfig.Shard1Id, 1);
+
+        service.InitSession(fsConfig.FsId, "client");
+        SyncShardSessions(env, nodeIdx, fsInfo.MainTabletId);
+
+        TShardSessionRequests requests;
+        env.GetRuntime().SetEventFilter(
+            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
+                Y_UNUSED(runtime);
+                return requests.OnEvent(fsConfig.FsId, event);
+            });
+
+        // Such a shard doesn't describe its sessions, so each sync sends them
+        // to it. It can't get them in a single request and says so: the sync
+        // sends per-session requests and waits for them.
+        SyncShardSessions(env, nodeIdx, fsInfo.MainTabletId);
+
+        UNIT_ASSERT(requests.CreateSession.contains(fsConfig.Shard1Id));
+        UNIT_ASSERT(!requests.CreateSessions.contains(fsConfig.Shard1Id));
+        // the other shard has the session
+        UNIT_ASSERT(!requests.CreateSession.contains(fsConfig.Shard2Id));
+        UNIT_ASSERT(!requests.CreateSessions.contains(fsConfig.Shard2Id));
+    }
+
     SERVICE_TEST(ShouldValidateCreateSessionForShard)
     {
         config.SetLazyShardSessionsEnabled(true);
@@ -1629,6 +1669,47 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             RootNodeId,
             "file1",
             TCreateHandleArgs::CREATE);
+    }
+
+    SERVICE_TEST(ShouldReportAdapterModeUponCreateSessionForShard)
+    {
+        config.SetLazyShardSessionsEnabled(true);
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        // the main tablet doesn't know that the shard works in adapter mode
+        ConfigureShardInAdapterMode(service, fsConfig.Shard1Id, 1);
+
+        TIndexTabletClient mainTablet(
+            env.GetRuntime(),
+            nodeIdx,
+            fsInfo.MainTabletId,
+            {}, // config
+            false // updateConfig
+        );
+
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+        SyncShardSessions(env, nodeIdx, fsInfo.MainTabletId);
+
+        // The shard itself says it when the session is created in it, i.e.
+        // before the client uses the shard.
+        for (const auto& shardId: fsConfig.ShardIds()) {
+            auto request = mainTablet.CreateCreateSessionRequest(
+                headers.ClientId,
+                headers.SessionId);
+            request->Record.SetShardFileSystemId(shardId);
+            mainTablet.SendRequest(std::move(request));
+            auto response = mainTablet.RecvCreateSessionResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response->GetStatus(),
+                response->GetErrorReason());
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                shardId == fsConfig.Shard1Id,
+                response->Record.GetAdapterModeEnabled(),
+                shardId);
+        }
     }
 
     SERVICE_TEST(ShouldSelectShardOfParentlessFileOnceWithLazyShardSessions)

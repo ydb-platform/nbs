@@ -368,6 +368,11 @@ struct TSessionInfo
     // removed when it responds with E_FS_INVALID_SESSION.
     THashMap<TString, TShardSession> ShardSessions;
 
+    // A shard has told that it works in adapter mode when the session was
+    // created in it. The features which such a shard doesn't support are
+    // turned off in FileStore.
+    bool HasAdapterShards = false;
+
     void GetInfo(NProto::TSessionInfo& info, ui64 seqNo)
     {
         info.SetSessionId(SessionId);
@@ -379,11 +384,8 @@ struct TSessionInfo
         }
     }
 
-    void UpdateSessionState(TString state, NProto::TFileStore fileStore)
-    {
-        SessionState = std::move(state);
-        FileStore = std::move(fileStore);
-    }
+    void UpdateSessionState(TString state, NProto::TFileStore fileStore);
+    void OnAdapterShardFound();
 
     const TSubSessionInfo* FindSubSession(ui64 seqNo) const
     {

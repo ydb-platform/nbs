@@ -18,7 +18,6 @@
 
 #include <contrib/ydb/core/base/logoblob.h>
 
-#include <util/generic/hash_set.h>
 #include <util/generic/maybe.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
@@ -174,9 +173,6 @@ void RestoreShardTopology(
     NProtoPrivate::TShardTopology& topology);
 
 TVector<TString> GetFileShardIds(const NProto::TFileSystem& fileSystem);
-
-// The shards which work in adapter mode.
-THashSet<TString> GetFastShardIds(const NProto::TFileSystem& fileSystem);
 
 NProto::TError ValidateShardTopology(
     const NProtoPrivate::TShardTopology& currentTopology,

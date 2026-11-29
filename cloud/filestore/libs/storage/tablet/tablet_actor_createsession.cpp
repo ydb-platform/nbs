@@ -1,6 +1,7 @@
 #include "tablet_actor.h"
 #include "shard_request_actor.h"
 
+#include <cloud/filestore/libs/storage/core/helpers.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <util/generic/is_in.h>
@@ -282,24 +283,6 @@ void Convert(
     fileStore.SetShardNo(fileSystem.GetShardNo());
 }
 
-void ProcessAdapterModeFeatures(NProto::TFileStoreFeatures& f)
-{
-    //
-    // Adapter mode doesn't support multiple-stage IO yet. Disabling
-    // multiple-stage IO for the whole FS for simplicity if at least one shard
-    // is configured in adapter mode.
-    //
-
-    f.SetTwoStageReadEnabled(false);
-    f.SetThreeStageWriteEnabled(false);
-
-    // Adapter mode doesn't support external read/write data payloads yet.
-    // Disabling external read/write data payloads for the whole FS for
-    // simplicity if at least one shard is configured in adapter mode.
-    f.SetExternalReadDataPayload(false);
-    f.SetExternalWriteDataPayloadEnabled(false);
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 
 using TCreateShardSessionsActorBase = TShardRequestActor<
@@ -315,10 +298,14 @@ protected:
     void OnResponse(const NProtoPrivate::TCreateSessionResponse& record)
         override
     {
-        if (record.GetAdapterModeEnabled()
-                && Response
-                && Response->Record.HasFileStore())
-        {
+        if (!record.GetAdapterModeEnabled() || !Response) {
+            return;
+        }
+
+        // the sender of the request should know that a shard works in adapter
+        // mode even if it doesn't get the features
+        Response->Record.SetAdapterModeEnabled(true);
+        if (Response->Record.HasFileStore()) {
             auto* f = Response->Record.MutableFileStore()->MutableFeatures();
             ProcessAdapterModeFeatures(*f);
         }
@@ -754,15 +741,8 @@ void TIndexTabletActor::CompleteTx_CreateSession(
     if (Config->GetLazyShardSessionsEnabled() && !args.ParamsChanged) {
         // The session is created in the shards lazily: a shard gets it upon
         // CreateSession for this shard, which the client sends before it
-        // uses the shard, or from the sync.
-
-        // the responses of the shards usually make this change
-        if (response->Record.HasFileStore()
-                && !GetFastShardIds(GetFileSystem()).empty())
-        {
-            auto* f = response->Record.MutableFileStore()->MutableFeatures();
-            ProcessAdapterModeFeatures(*f);
-        }
+        // uses the shard, or from the sync. A shard which works in adapter
+        // mode tells it in its response to that request.
 
         LOG_INFO(ctx, TFileStoreComponents::TABLET,
             "%s CreateSession completed, the shards will get the session"
@@ -912,7 +892,7 @@ void TIndexTabletActor::HandleSyncShardSessions(
     }
 
     if (batch.Shards.empty()) {
-        // nothing is sent in single requests, there is nothing to wait for
+        // there is nothing to wait for
         CompleteSyncSessionsBatch(ctx);
     }
 }
@@ -958,12 +938,13 @@ TIndexTabletActor::SendSessionsToShard(
 
     TEvIndexTabletPrivate::TShardSessionsInfo info;
     info.ShardId = shard.ShardId;
+    const bool lazy = Config->GetLazyShardSessionsEnabled();
     // the sessions which the shard gets in a single request
     NProtoPrivate::TCreateSessionsRequest sessions;
     TVector<TString> clientIds;
     for (auto& request: BuildCreateSessionRequests(filter)) {
         auto clientId = GetClientId(request);
-        if (Config->GetLazyShardSessionsEnabled()) {
+        if (lazy) {
             auto* state = SessionSyncStates.FindPtr(clientId);
             if (state && state->InProgress) {
                 // The session is being changed by a request of its client,
@@ -981,12 +962,28 @@ TIndexTabletActor::SendSessionsToShard(
             clientIds.push_back(std::move(clientId));
             *sessions.AddSessions() = std::move(request);
         } else {
-            CreateSessionsInShards(
+            // The shard can't get its sessions in a single request, e.g. it
+            // works in adapter mode: each session is sent by its own request.
+            const auto actorId = CreateSessionsInShards(
                 ctx,
                 nullptr, // requestInfo
                 std::move(request),
                 nullptr, // response
-                {info.ShardId});
+                {info.ShardId},
+                TString(),  // clientId
+                lazy ? Config->GetShardSessionsSyncTimeout() : TDuration());
+
+            if (lazy) {
+                // These requests are a part of the batch as well: the batch
+                // waits for them, and the session requests of the client are
+                // rejected until the shard responds.
+                OnSessionSyncStarted(clientId);
+                SyncSessionsBatch.Shards.emplace(
+                    actorId,
+                    TSyncSessionsBatch::TShard{
+                        info.ShardId,
+                        {std::move(clientId)}});
+            }
         }
 
         ++info.SessionCount;
@@ -1033,7 +1030,8 @@ TActorId TIndexTabletActor::CreateSessionsInShards(
     NProtoPrivate::TCreateSessionRequest request,
     std::unique_ptr<TEvIndexTablet::TEvCreateSessionResponse> response,
     TVector<TString> shardIds,
-    TString clientId)
+    TString clientId,
+    TDuration timeout)
 {
     TString logTag = TStringBuilder() << LogTag
         << " s=" << request.GetHeaders().GetSessionId()
@@ -1060,7 +1058,8 @@ TActorId TIndexTabletActor::CreateSessionsInShards(
         std::move(request),
         std::move(shardIds),
         std::move(response),
-        std::move(clientId));
+        std::move(clientId),
+        timeout);
 
     auto actorId = NCloud::Register(ctx, std::move(actor));
     WorkerActors.insert(actorId);

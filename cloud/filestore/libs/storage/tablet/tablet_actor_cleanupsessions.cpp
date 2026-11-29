@@ -27,9 +27,9 @@ private:
     const TString LogTag;
     const TActorId Tablet;
     const TVector<TString> ShardIds;
-    // The shards which get all their sessions in a single request. The
-    // sessions of the other shards are created by per-session requests.
-    const THashSet<TString> BatchShardIds;
+    // The shards which support it get all their sessions in a single
+    // request. If it's false, all the shards get per-session requests.
+    const bool BatchEnabled;
     // the max number of shards in a batch, 0 - all the shards
     const ui32 MaxBatchSize;
     // the shards are not waited for longer than this, zero - no timeout
@@ -51,7 +51,7 @@ public:
         TString logTag,
         TActorId tablet,
         TVector<TString> shardIds,
-        THashSet<TString> batchShardIds,
+        bool batchEnabled,
         ui32 maxBatchSize,
         TDuration timeout,
         TRequestInfoPtr requestInfo);
@@ -90,14 +90,14 @@ TSyncShardSessionsActor::TSyncShardSessionsActor(
         TString logTag,
         TActorId tablet,
         TVector<TString> shardIds,
-        THashSet<TString> batchShardIds,
+        bool batchEnabled,
         ui32 maxBatchSize,
         TDuration timeout,
         TRequestInfoPtr requestInfo)
     : LogTag(std::move(logTag))
     , Tablet(tablet)
     , ShardIds(std::move(shardIds))
-    , BatchShardIds(std::move(batchShardIds))
+    , BatchEnabled(batchEnabled)
     , MaxBatchSize(maxBatchSize)
     , Timeout(timeout)
     , RequestInfo(std::move(requestInfo))
@@ -180,10 +180,11 @@ void TSyncShardSessionsActor::HandleDescribeSessionsResponse(
     if (HasError(msg->GetError())) {
         OnShardFailed(shardId, msg->GetError());
     } else {
-        Shards.push_back({
-            shardId,
-            BatchShardIds.contains(shardId),
-            std::move(msg->Record)});
+        // The shard itself tells whether it can get its sessions in a single
+        // request: e.g. a shard which works in adapter mode can't.
+        const bool batchEnabled =
+            BatchEnabled && msg->Record.GetCreateSessionsSupported();
+        Shards.push_back({shardId, batchEnabled, std::move(msg->Record)});
     }
 
     if (DescribingShards.empty()) {
@@ -589,23 +590,11 @@ void TIndexTabletActor::StartSyncSessions(
             fileSystem.GetShardFileSystemIds().end());
     }
 
-    // The shards which work in adapter mode can't get all their sessions in
-    // a single request, their sessions are created by per-session requests.
-    THashSet<TString> batchShardIds;
-    if (Config->GetLazyShardSessionsEnabled()) {
-        const auto fastShardIds = GetFastShardIds(fileSystem);
-        for (const auto& shardId: shardIds) {
-            if (!fastShardIds.contains(shardId)) {
-                batchShardIds.insert(shardId);
-            }
-        }
-    }
-
     auto actor = std::make_unique<TSyncShardSessionsActor>(
         LogTag,
         ctx.SelfID,
         std::move(shardIds),
-        std::move(batchShardIds),
+        Config->GetLazyShardSessionsEnabled(),  // batchEnabled
         Config->GetMaxShardSessionsSyncInflight(),
         Config->GetShardSessionsSyncTimeout(),
         std::move(requestInfo));

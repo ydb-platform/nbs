@@ -203,12 +203,14 @@ private:
     // The sync sends the batches one by one.
     struct TSyncSessionsBatch
     {
-        // a shard of the batch which hasn't responded yet
+        // A request of the batch which its shard hasn't responded to yet. A
+        // shard gets all the sessions which it needs in a single request or,
+        // if it can't, a request per session.
         struct TShard
         {
             TString ShardId;
             // The (client, shard) pairs of the batch: the clients whose
-            // sessions are sent to the shard.
+            // sessions the request has.
             TVector<TString> ClientIds;
         };
 
@@ -216,7 +218,7 @@ private:
         // shard which doesn't respond in time is not waited for.
         TRequestInfoPtr RequestInfo;
         TVector<TEvIndexTabletPrivate::TShardSessionsInfo> ShardSessionsInfos;
-        // by the actor which sends the sessions to the shard
+        // by the actor which sends the request
         THashMap<NActors::TActorId, TShard> Shards;
     };
     TSyncSessionsBatch SyncSessionsBatch;
@@ -442,7 +444,8 @@ private:
         NProtoPrivate::TCreateSessionRequest request,
         std::unique_ptr<TEvIndexTablet::TEvCreateSessionResponse> response,
         TVector<TString> shardIds,
-        TString clientId = {});
+        TString clientId = {},
+        TDuration timeout = {});
     void CreateSessionInShard(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,
