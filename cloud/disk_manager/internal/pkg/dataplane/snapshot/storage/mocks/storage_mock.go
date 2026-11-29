@@ -368,10 +368,11 @@ func (s *StorageMock) GetBackupChunkQueueLength(
 
 func (s *StorageMock) GetBackupChunksToDelete(
 	ctx context.Context,
+	afterChunkID string,
 	limit int,
 ) ([]string, error) {
 
-	args := s.Called(ctx, limit)
+	args := s.Called(ctx, afterChunkID, limit)
 	return args.Get(0).([]string), args.Error(1)
 }
 

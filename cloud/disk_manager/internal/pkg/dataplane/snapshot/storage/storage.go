@@ -246,8 +246,14 @@ type Storage interface {
 	GetBackupChunkQueueLength(ctx context.Context) (uint64, error)
 
 	// Returns chunks deleted from chunk_blobs whose follower objects are still
-	// to be deleted.
-	GetBackupChunksToDelete(ctx context.Context, limit int) ([]string, error)
+	// to be deleted: up to limit chunk IDs in order, after afterChunkID.
+	// An empty afterChunkID starts from the beginning. YDB returns no more
+	// than 1000 rows to the query, so a larger limit fails.
+	GetBackupChunksToDelete(
+		ctx context.Context,
+		afterChunkID string,
+		limit int,
+	) ([]string, error)
 
 	// Removes the chunks from the delete queue once their follower objects
 	// are deleted.

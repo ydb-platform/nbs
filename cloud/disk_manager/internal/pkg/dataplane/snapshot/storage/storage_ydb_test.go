@@ -2624,9 +2624,14 @@ func TestBackupChunkDeleteQueue(t *testing.T) {
 			deleteSnapshot(f, "snap1")
 			deleteSnapshot(f, "snap2")
 
-			got, err := f.storage.GetBackupChunksToDelete(f.ctx, 10)
+			got, err := f.storage.GetBackupChunksToDelete(f.ctx, "", 10)
 			require.NoError(t, err)
 			require.Equal(t, []string{queued}, got)
+
+			// The page after the queued chunk is empty.
+			rest, err := f.storage.GetBackupChunksToDelete(f.ctx, queued, 10)
+			require.NoError(t, err)
+			require.Empty(t, rest)
 
 			length, err := f.storage.GetBackupChunkDeleteQueueLength(f.ctx)
 			require.NoError(t, err)
@@ -2642,7 +2647,7 @@ func TestBackupChunkDeleteQueue(t *testing.T) {
 			err = f.storage.BackupChunksDeleted(f.ctx, got)
 			require.NoError(t, err)
 
-			got, err = f.storage.GetBackupChunksToDelete(f.ctx, 10)
+			got, err = f.storage.GetBackupChunksToDelete(f.ctx, "", 10)
 			require.NoError(t, err)
 			require.Empty(t, got)
 		})
@@ -2686,7 +2691,7 @@ func TestBackupChunkDeleteQueueTakesFollowerChunksTableOfConfig(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			got, err := second.GetBackupChunksToDelete(f.ctx, 10)
+			got, err := second.GetBackupChunksToDelete(f.ctx, "", 10)
 			require.NoError(t, err)
 			require.Equal(t, []string{ofSecond}, got)
 		})

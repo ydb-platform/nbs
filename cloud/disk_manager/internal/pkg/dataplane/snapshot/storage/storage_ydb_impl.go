@@ -2081,6 +2081,7 @@ func (s *storageYDB) BackupChunkFailed(
 
 func (s *storageYDB) GetBackupChunksToDelete(
 	ctx context.Context,
+	afterChunkID string,
 	limit int,
 ) (chunkIDs []string, err error) {
 
@@ -2089,12 +2090,16 @@ func (s *storageYDB) GetBackupChunksToDelete(
 	res, err := s.db.ExecuteRO(ctx, fmt.Sprintf(`
 		--!syntax_v1
 		pragma TablePathPrefix = "%v";
+		declare $after as Utf8;
 		declare $limit as Uint64;
 
 		select chunk_id
 		from backup_chunk_delete_queue
+		where chunk_id > $after
+		order by chunk_id
 		limit $limit
 	`, s.tablesPath),
+		persistence.ValueParam("$after", persistence.UTF8Value(afterChunkID)),
 		persistence.ValueParam("$limit", persistence.Uint64Value(uint64(limit))),
 	)
 	if err != nil {

@@ -2,6 +2,7 @@ package dataplane
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/golang/protobuf/proto"
 	"github.com/golang/protobuf/ptypes/empty"
@@ -23,6 +24,11 @@ type backupChunkDeleter interface {
 // Deletes the follower objects of chunks deleted from chunk_blobs. A chunk is
 // queued by its last unref; chunk IDs are never reused, so deleting the object
 // later cannot hit a live chunk.
+//
+// The queue is read in pages of batchSize by chunk_id and sent in requests of
+// backupChunkDeleteRequestSize keys, each confirmed in YDB on its own. Reading
+// the next page does not wait for the requests of the previous one: a slow
+// request holds one slot of inflightLimit, not the whole pass.
 type deleteBackupChunksTask struct {
 	storage       storage.Storage
 	backupS3      backupChunkDeleter
@@ -44,19 +50,18 @@ func (t *deleteBackupChunksTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
+	if t.inflightLimit < 1 {
+		return errors.NewNonRetriableErrorf("DeleteBackupChunksInflightLimit must be positive")
+	}
+
 	for {
-		chunkIDs, err := t.storage.GetBackupChunksToDelete(ctx, t.batchSize)
+		sent, err := t.deleteQueuedChunks(ctx)
 		if err != nil {
 			return err
 		}
 
-		if len(chunkIDs) == 0 {
+		if !sent {
 			return errors.NewInterruptExecutionError()
-		}
-
-		err = t.deleteChunks(ctx, chunkIDs)
-		if err != nil {
-			return err
 		}
 	}
 }
@@ -82,45 +87,67 @@ func (t *deleteBackupChunksTask) GetResponse() proto.Message {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Deleting a missing object succeeds, so a repeated batch is safe.
+// One pass over the queue. Returns whether any chunk was sent for deletion.
+// The keys of a failed request stay in the queue: the pass stops reading,
+// waits for the requests already sent and returns the error for a retry.
+func (t *deleteBackupChunksTask) deleteQueuedChunks(
+	ctx context.Context,
+) (bool, error) {
+
+	var group errgroup.Group
+	group.SetLimit(t.inflightLimit)
+	var failed atomic.Bool
+
+	sent := false
+	after := ""
+	var err error
+	for !failed.Load() {
+		var chunkIDs []string
+		chunkIDs, err = t.storage.GetBackupChunksToDelete(ctx, after, t.batchSize)
+		if err != nil || len(chunkIDs) == 0 {
+			break
+		}
+
+		for i := 0; i < len(chunkIDs); i += backupChunkDeleteRequestSize {
+			end := min(i+backupChunkDeleteRequestSize, len(chunkIDs))
+			batch := chunkIDs[i:end]
+			// Blocks while inflightLimit requests are running.
+			group.Go(func() error {
+				err := t.deleteChunks(ctx, batch)
+				if err != nil {
+					failed.Store(true)
+				}
+				return err
+			})
+		}
+
+		sent = true
+		after = chunkIDs[len(chunkIDs)-1]
+	}
+
+	groupErr := group.Wait()
+	if err != nil {
+		return sent, err
+	}
+	return sent, groupErr
+}
+
+// Deleting a missing object succeeds, so a repeated request is safe.
 func (t *deleteBackupChunksTask) deleteChunks(
 	ctx context.Context,
 	chunkIDs []string,
 ) error {
 
-	if t.inflightLimit < 1 {
-		return errors.NewNonRetriableErrorf("DeleteBackupChunksInflightLimit must be positive")
-	}
-
-	// Each S3 request reports once, including on partial failure.
-	requests := (len(chunkIDs) + backupChunkDeleteRequestSize - 1) / backupChunkDeleteRequestSize
-	completed := make(chan []string, requests)
-	var group errgroup.Group
-	group.SetLimit(t.inflightLimit)
-	for i := 0; i < len(chunkIDs); i += backupChunkDeleteRequestSize {
-		end := min(i+backupChunkDeleteRequestSize, len(chunkIDs))
-		batch := chunkIDs[i:end]
-		group.Go(func() error {
-			ids, err := t.backupS3.DeleteChunks(ctx, batch)
-			t.registry.Counter("backup/deletedChunks").Add(int64(len(ids)))
-
-			completed <- ids
-			return err
-		})
-	}
-
-	err := group.Wait()
-	close(completed)
-	var deleted []string
-	for ids := range completed {
-		deleted = append(deleted, ids...)
-	}
+	deleted, err := t.backupS3.DeleteChunks(ctx, chunkIDs)
+	t.registry.Counter("backup/deletedChunks").Add(int64(len(deleted)))
 	if len(deleted) == 0 {
 		return err
 	}
-	// Acknowledge successful deletes even if another key or request failed.
-	if err := t.storage.BackupChunksDeleted(ctx, deleted); err != nil {
-		return err
+
+	// Acknowledge the confirmed keys even if another key failed.
+	ackErr := t.storage.BackupChunksDeleted(ctx, deleted)
+	if ackErr != nil {
+		return ackErr
 	}
 	t.registry.Counter("backup/dequeuedChunks").Add(int64(len(deleted)))
 	return err

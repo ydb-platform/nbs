@@ -22,38 +22,63 @@ func (m *backupChunkDeleterMock) DeleteChunks(ctx context.Context, ids []string)
 	return args.Get(0).([]string), args.Error(1)
 }
 
+func chunkIDs(first, count int) []string {
+	ids := make([]string, count)
+	for i := range ids {
+		ids[i] = strconv.Itoa(first + i)
+	}
+	return ids
+}
+
+// A page of the queue is sent in requests of backupChunkDeleteRequestSize
+// keys. Each request confirms its own keys, and the keys of a failed key or
+// request wait in the queue for the next run.
 func TestDeleteBackupChunksTaskConfirmsPartialBatches(t *testing.T) {
 	ctx := test.NewContext()
 	follower := &backupChunkDeleterMock{}
 	storage := storage_mocks.NewStorageMock()
 
-	deleted := make([]string, backupChunkDeleteRequestSize-1)
-	for i := range deleted {
-		deleted[i] = strconv.Itoa(i)
-	}
-	firstBatch := append(deleted, "failed-key")
-	secondBatch := []string{"failed-request"}
-	queue := append(firstBatch, secondBatch...)
-	pending := []string{"failed-key", "failed-request"}
+	pageSize := 2 * backupChunkDeleteRequestSize
 	task := deleteBackupChunksTask{
 		storage:       storage,
 		backupS3:      follower,
-		batchSize:     len(queue),
+		batchSize:     pageSize,
 		inflightLimit: 2,
 		registry:      metrics.NewEmptyRegistry(),
 	}
 
+	// The first page is deleted in full by two requests.
+	firstPage := chunkIDs(0, pageSize)
+	for i := 0; i < pageSize; i += backupChunkDeleteRequestSize {
+		request := firstPage[i : i+backupChunkDeleteRequestSize]
+		follower.On("DeleteChunks", ctx, request).Return(request, nil).Once()
+		storage.On("BackupChunksDeleted", ctx, request).Return(nil).Once()
+	}
+
+	// The second page ends with a key S3 refuses and a request that fails.
+	deleted := chunkIDs(pageSize, backupChunkDeleteRequestSize-1)
+	partialRequest := append(deleted, "failed-key")
+	failedRequest := []string{"failed-request"}
+	secondPage := append(partialRequest, failedRequest...)
 	s3Err := errors.NewRetriableErrorf("S3 delete failed")
-	storage.On("GetBackupChunksToDelete", ctx, len(queue)).Return(queue, nil).Once()
-	follower.On("DeleteChunks", ctx, firstBatch).Return(deleted, s3Err).Once()
-	follower.On("DeleteChunks", ctx, secondBatch).Return([]string(nil), s3Err).Once()
+	follower.On("DeleteChunks", ctx, partialRequest).Return(deleted, s3Err).Once()
 	storage.On("BackupChunksDeleted", ctx, deleted).Return(nil).Once()
+	follower.On("DeleteChunks", ctx, failedRequest).Return([]string(nil), s3Err).Once()
+
+	storage.On("GetBackupChunksToDelete", ctx, "", pageSize).Return(firstPage, nil).Once()
+	storage.On("GetBackupChunksToDelete", ctx, firstPage[pageSize-1], pageSize).Return(secondPage, nil).Once()
+	// The run stops reading once a request has failed; the page after the
+	// second one is read only if the failure is noticed later.
+	storage.On("GetBackupChunksToDelete", ctx, "failed-request", pageSize).Return([]string{}, nil).Maybe()
 	require.ErrorIs(t, task.Run(ctx, nil), s3Err)
 
-	storage.On("GetBackupChunksToDelete", ctx, len(queue)).Return(pending, nil).Once()
+	// The next run finds only the two keys that were not confirmed.
+	pending := []string{"failed-request", "failed-key"}
+	storage.On("GetBackupChunksToDelete", ctx, "", pageSize).Return(pending, nil).Once()
+	storage.On("GetBackupChunksToDelete", ctx, "failed-key", pageSize).Return([]string{}, nil).Once()
 	follower.On("DeleteChunks", ctx, pending).Return(pending, nil).Once()
 	storage.On("BackupChunksDeleted", ctx, pending).Return(nil).Once()
-	storage.On("GetBackupChunksToDelete", ctx, len(queue)).Return([]string{}, nil).Once()
+	storage.On("GetBackupChunksToDelete", ctx, "", pageSize).Return([]string{}, nil).Once()
 	require.ErrorIs(t, task.Run(ctx, nil), errors.NewInterruptExecutionError())
 
 	follower.AssertExpectations(t)
