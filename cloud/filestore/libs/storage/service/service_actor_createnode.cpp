@@ -387,15 +387,6 @@ void TStorageServiceActor::HandleCreateNode(
 
     const NProto::TFileStore& filestore = session->FileStore;
 
-    // A request which had to wait for the session in a shard is handled anew
-    // (see EnsureShardSession). If it creates a parentless file, it keeps the
-    // shard which has been selected for it: the request is already addressed
-    // to this shard. Selecting once again would send it to the next shard,
-    // which may not have the session either.
-    const bool parentlessFileShardSelected =
-        filestore.GetFeatures().GetLazyShardSessionsEnabled() &&
-        msg->Record.GetFileSystemId() != filestore.GetFileSystemId();
-
     auto& headers = *msg->Record.MutableHeaders();
     headers.SetBehaveAsDirectoryTablet(
         filestore.GetFeatures().GetDirectoryCreationInShardsEnabled());
@@ -423,24 +414,21 @@ void TStorageServiceActor::HandleCreateNode(
             // file without a parent directory. Meaning that the file should be
             // created directly in one of the shards if the filestore is
             // sharded.
-            const TString shardId = parentlessFileShardSelected
-                ? msg->Record.GetFileSystemId()
-                : session->SelectShard();
-            if (shardId && !parentlessFileShardSelected) {
+            TString shardId;
+            if (!SelectShardByRoundRobin<TEvService::TCreateNodeMethod>(
+                    ctx,
+                    ev,
+                    *session,
+                    &shardId))
+            {
+                return;
+            }
+            if (shardId) {
                 msg->Record.SetFileSystemId(shardId);
                 msg->Record.SetNodeId(RootNodeId);
 
                 msg->Record.SetName(CreateGuidAsString());
                 msg->Record.ClearShardFileSystemId();
-            }
-            if (!EnsureShardSession<TEvService::TCreateNodeMethod>(
-                    ctx,
-                    ev,
-                    *session,
-                    seqNo,
-                    shardId))
-            {
-                return;
             }
             LOG_DEBUG(
                 ctx,

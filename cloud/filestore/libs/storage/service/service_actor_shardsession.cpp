@@ -138,6 +138,8 @@ void TStorageServiceActor::HandleShardSessionCreated(
         }
     }
 
+    // see SelectShardByRoundRobin
+    PostponedRequestShardId = request.ShardId;
     for (auto& postponed: request.PostponedRequests) {
         if (HasError(error)) {
             postponed.Reject(ctx, *postponed.Event, error);
@@ -147,6 +149,7 @@ void TStorageServiceActor::HandleShardSessionCreated(
             Receive(handle);
         }
     }
+    PostponedRequestShardId.clear();
 }
 
 void TStorageServiceActor::HandleCreateShardSession(

@@ -350,6 +350,10 @@ private:
     THashMap<ui64, TShardSessionRequest> ShardSessionRequests;
     ui64 LastShardSessionRequestId = 0;
 
+    // The shard which the postponed request that is being handled anew has
+    // waited for, see HandleShardSessionCreated. Empty for the other requests.
+    TString PostponedRequestShardId;
+
     bool IsShardSessionCreated(
         const TSessionInfo& session,
         const TString& shardId) const;
@@ -436,6 +440,33 @@ private:
             return false;
         }
 
+        if (!EnsureShardSession<TMethod>(ctx, ev, session, seqNo, id)) {
+            return false;
+        }
+
+        *shardId = std::move(id);
+        return true;
+    }
+
+    // Selects a shard of the session by round robin (empty: there are no
+    // shards) and makes sure that the session is created in this shard.
+    // Returns false if the request is postponed, see EnsureShardSession. The
+    // caller shouldn't use the request anymore in this case.
+    template <typename TMethod>
+    bool SelectShardByRoundRobin(
+        const NActors::TActorContext& ctx,
+        const typename TMethod::TRequest::TPtr& ev,
+        TSessionInfo& session,
+        TString* shardId)
+    {
+        // A postponed request is handled anew, and the round robin has moved
+        // on by then. The request takes the shard which it has waited for:
+        // the next one might not have the session either.
+        TString id = PostponedRequestShardId
+            ? PostponedRequestShardId
+            : session.SelectShard();
+
+        const ui64 seqNo = GetSessionSeqNo(ev->Get()->Record);
         if (!EnsureShardSession<TMethod>(ctx, ev, session, seqNo, id)) {
             return false;
         }
