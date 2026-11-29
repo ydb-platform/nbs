@@ -2124,6 +2124,125 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
                 FormatError(response->GetError()));
         }
     }
+
+    Y_UNIT_TEST(ShardShouldResetSessionWhichMainTabletHasReset)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+
+        const ui32 shardNo = 222;
+        const TString mainFsId = "main_fs";
+        const TString shardId = TStringBuilder() << mainFsId << "_s" << shardNo;
+        tablet.ConfigureAsShard(shardNo, mainFsId, shardId);
+
+        const auto resetSessionByMainTablet = [&] (ui64 seqNo) {
+            auto request = tablet.CreateResetSessionRequest(
+                "client",
+                "session",
+                seqNo,
+                "state");
+            auto* headers = request->Record.MutableHeaders();
+            headers->MutableInternal()->SetSessionResetByMainTablet(true);
+            tablet.SendRequest(std::move(request));
+
+            auto response = tablet.RecvResetSessionResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response->GetStatus(),
+                response->GetErrorReason());
+        };
+
+        // the shard knows only the second mount of the client
+        tablet.InitSession("client", "session", {}, 2);
+
+        const ui64 nodeId =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "file"));
+        const ui64 handle = CreateHandle(tablet, nodeId);
+
+        // so it ignores ResetSession of the third one
+        tablet.ResetSession("client", "session", 3, "state");
+        tablet.AcquireLock(handle, 1, 0, 1_KB);
+
+        // An outdated request: the main tablet reset the session when the
+        // first mount was the latest one. The shard knows a newer mount.
+        resetSessionByMainTablet(1);
+        tablet.AcquireLock(handle, 1, 1_KB, 1_KB);
+
+        // the main tablet has reset the session for the mount which the
+        // shard doesn't know yet
+        resetSessionByMainTablet(3);
+
+        {
+            auto response =
+                tablet.AssertAcquireLockFailed(handle, 1, 2_KB, 1_KB);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_FS_BADHANDLE,
+                response->GetError().GetCode(),
+                FormatError(response->GetError()));
+        }
+    }
+
+    Y_UNIT_TEST(ShardShouldDestroyWhatMainTabletHasDestroyed)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+
+        const ui32 shardNo = 222;
+        const TString mainFsId = "main_fs";
+        const TString shardId = TStringBuilder() << mainFsId << "_s" << shardNo;
+        tablet.ConfigureAsShard(shardNo, mainFsId, shardId);
+
+        const auto destroySession = [&] (
+            ui64 seqNo,
+            NProtoPrivate::EDestroySessionScope scope)
+        {
+            auto request = tablet.CreateDestroySessionRequest(seqNo);
+            request->Record.SetScope(scope);
+            tablet.SendRequest(std::move(request));
+
+            auto response = tablet.RecvDestroySessionResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response->GetStatus(),
+                response->GetErrorReason());
+        };
+
+        const auto sessionCount = [&] {
+            return tablet.DescribeSessions()->Record.SessionsSize();
+        };
+
+        // the shard knows only the second mount of the client
+        tablet.InitSession("client", "session", {}, 2);
+
+        // it doesn't destroy the session upon DestroySession of a mount which
+        // it doesn't know
+        destroySession(3, NProtoPrivate::DESTROY_SESSION_SCOPE_DEFAULT);
+        UNIT_ASSERT_VALUES_EQUAL(1, sessionCount());
+
+        // An outdated request: the main tablet destroyed the session when
+        // the first mount was the latest one. The shard knows a newer mount.
+        destroySession(1, NProtoPrivate::DESTROY_SESSION_SCOPE_SESSION);
+        UNIT_ASSERT_VALUES_EQUAL(1, sessionCount());
+
+        // The main tablet has the third mount as well, so it has destroyed
+        // only the second one. The shard would destroy the whole session if
+        // it decided itself.
+        destroySession(2, NProtoPrivate::DESTROY_SESSION_SCOPE_SUBSESSION);
+        UNIT_ASSERT_VALUES_EQUAL(1, sessionCount());
+
+        // the main tablet has destroyed the session with the mount which the
+        // shard doesn't know
+        destroySession(3, NProtoPrivate::DESTROY_SESSION_SCOPE_SESSION);
+        UNIT_ASSERT_VALUES_EQUAL(0, sessionCount());
+    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage

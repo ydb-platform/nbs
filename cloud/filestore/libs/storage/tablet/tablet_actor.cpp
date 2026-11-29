@@ -254,33 +254,17 @@ bool TIndexTabletActor::CheckSessionForDestroy(const TSession* session, ui64 seq
         session->GetSessionRwSeqNo() == seqNo;
 }
 
-void TIndexTabletActor::SetMainTabletSession(
-    const TSession& session,
-    NProto::THeaders& headers) const
+bool TIndexTabletActor::CheckSessionForDestroy(
+    const TSession* session,
+    ui64 seqNo,
+    bool checkedByMainTablet)
 {
-    if (!IsMainTablet() || !Config->GetLazyShardSessionsEnabled()) {
-        return;
+    if (!checkedByMainTablet) {
+        return CheckSessionForDestroy(session, seqNo);
     }
 
-    auto* mainTabletSession =
-        headers.MutableInternal()->MutableMainTabletSession();
-    mainTabletSession->SetMaxSeqNo(session.GetSessionSeqNo());
-    mainTabletSession->SetMaxRwSeqNo(session.GetSessionRwSeqNo());
-}
-
-void TIndexTabletActor::UseMainTabletSession(
-    TSession* session,
-    const NProto::THeaders& headers) const
-{
-    const auto& internal = headers.GetInternal();
-    if (IsMainTablet() || !internal.HasMainTabletSession()) {
-        return;
-    }
-
-    const auto& mainTabletSession = internal.GetMainTabletSession();
-    session->SetSeqNo(
-        mainTabletSession.GetMaxSeqNo(),
-        mainTabletSession.GetMaxRwSeqNo());
+    return session->GetSessionSeqNo() <= seqNo &&
+        session->GetSessionRwSeqNo() <= seqNo;
 }
 
 bool TIndexTabletActor::ReadNodesToRemoveForSessionHandles(

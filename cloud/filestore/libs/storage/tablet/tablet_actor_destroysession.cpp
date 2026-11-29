@@ -78,8 +78,6 @@ void TIndexTabletActor::HandleDestroySession(
         return;
     }
 
-    UseMainTabletSession(session, msg->Record.GetHeaders());
-
     auto requestInfo = CreateRequestInfo(
         ev->Sender,
         ev->Cookie,
@@ -113,7 +111,16 @@ bool TIndexTabletActor::PrepareTx_DestroySession(
         return true;
     }
 
-    if (!CheckSessionForDestroy(session, args.SessionSeqNo)) {
+    const auto scope = args.Request.GetScope();
+    if (scope == NProtoPrivate::DESTROY_SESSION_SCOPE_SUBSESSION) {
+        return true;
+    }
+
+    if (!CheckSessionForDestroy(
+            session,
+            args.SessionSeqNo,
+            scope == NProtoPrivate::DESTROY_SESSION_SCOPE_SESSION))
+    {
         return true;
     }
 
@@ -154,11 +161,24 @@ void TIndexTabletActor::ExecuteTx_DestroySession(
         return;
     }
 
-    if (!args.IsContinuation) {
-        SetMainTabletSession(*session, *args.Request.MutableHeaders());
+    // The main tablet tells its shards what to destroy, see
+    // CompleteTx_DestroySession.
+    const auto scope = args.Request.GetScope();
+    if (scope == NProtoPrivate::DESTROY_SESSION_SCOPE_SUBSESSION) {
+        // The session stays even if the shard knows no other subsessions.
+        // The seqno is forgotten as well: an outdated request is told by the
+        // seqnos which the shard knows.
+        session->ForgetSubSession(args.SessionSeqNo);
+        db->WriteSession(*session);
+        args.Completed = true;
+        return;
     }
 
-    if (!CheckSessionForDestroy(session, args.SessionSeqNo)) {
+    if (!CheckSessionForDestroy(
+            session,
+            args.SessionSeqNo,
+            scope == NProtoPrivate::DESTROY_SESSION_SCOPE_SESSION))
+    {
         if (args.IsContinuation) {
             args.Error = MakeError(
                 E_REJECTED,
@@ -174,6 +194,7 @@ void TIndexTabletActor::ExecuteTx_DestroySession(
         if (session->DeleteSubSession(args.SessionSeqNo)) {
             db->WriteSession(*session);
             args.Completed = true;
+            args.SubSessionOnly = true;
             return;
         }
     }
@@ -245,6 +266,19 @@ void TIndexTabletActor::CompleteTx_DestroySession(
 
         NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
         return;
+    }
+
+    if (Config->GetLazyShardSessionsEnabled()) {
+        // The shards get the sessions lazily and may have missed some changes
+        // of the session, so a shard can't decide by its own subsessions
+        // whether the request destroys the whole session. The main tablet
+        // has decided it and tells the shards what it has destroyed. A shard
+        // which is told to destroy the session checks only that it doesn't
+        // know a newer subsession.
+        args.Request.SetScope(
+            args.SubSessionOnly
+                ? NProtoPrivate::DESTROY_SESSION_SCOPE_SUBSESSION
+                : NProtoPrivate::DESTROY_SESSION_SCOPE_SESSION);
     }
 
     LOG_INFO(ctx, TFileStoreComponents::TABLET,

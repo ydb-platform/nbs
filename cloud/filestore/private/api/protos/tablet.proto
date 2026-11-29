@@ -123,6 +123,21 @@ message TCreateSessionResponse
 ////////////////////////////////////////////////////////////////////////////////
 // DestroySession request/response.
 
+enum EDestroySessionScope
+{
+    // The tablet decides by MaxSeqNo and MaxRwSeqNo of the session: the
+    // whole session if the request comes from its only subsession, the
+    // subsession of the request otherwise.
+    DESTROY_SESSION_SCOPE_DEFAULT = 0;
+    // The whole session. The tablet may not know the subsession of the
+    // request, but if it knows a newer one, the request is outdated: only the
+    // subsession of the request is destroyed.
+    DESTROY_SESSION_SCOPE_SESSION = 1;
+    // Only the subsession of the request (SessionSeqNo). The session stays
+    // even if the tablet knows no other subsessions.
+    DESTROY_SESSION_SCOPE_SUBSESSION = 2;
+}
+
 message TDestroySessionRequest
 {
     // Optional request headers.
@@ -130,6 +145,12 @@ message TDestroySessionRequest
 
     // FileSystem identifier.
     string FileSystemId = 2;
+
+    // What to destroy. The main tablet sets it in the requests which it sends
+    // to its shards: it tells them what it has destroyed itself. A shard may
+    // have missed some changes of the session (see LazyShardSessionsEnabled),
+    // so it can't decide it by its own subsessions.
+    EDestroySessionScope Scope = 3;
 }
 
 message TDestroySessionResponse

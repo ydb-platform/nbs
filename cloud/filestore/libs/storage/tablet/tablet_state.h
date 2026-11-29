@@ -211,6 +211,8 @@ struct TTrackedUnconfirmedData
 {
     NProto::TUnconfirmedData Data;
     TString SessionId;
+    // The subsession which GenerateBlobIds for this data has come from.
+    ui64 SessionSeqNo = 0;
     // Tablet-pipe server actor that accepted GenerateBlobIds for this data.
     NActors::TActorId PipeServerId;
 };

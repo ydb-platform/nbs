@@ -2501,6 +2501,77 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_UnconfirmedData)
         AssertStorageStats(client, 0, 0);
     }
 
+    Y_UNIT_TEST(ShardShouldInterruptOnlySubSessionWhichItAlreadyHas)
+    {
+        constexpr ui32 block = 4_KB;
+
+        NProto::TStorageConfig storageConfig;
+        storageConfig.SetWriteBlobThreshold(1);
+        storageConfig.SetAddingUnconfirmedDataEnabled(true);
+        storageConfig.SetUnconfirmedDataCountHardLimit(10);
+        storageConfig.SetLazyShardSessionsEnabled(true);
+
+        TTestEnv env({}, std::move(storageConfig));
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        auto& runtime = env.GetRuntime();
+
+        TIndexTabletClient oldMount(runtime, nodeIdx, tabletId);
+
+        const ui32 shardNo = 222;
+        const TString mainFsId = "main_fs";
+        const TString shardId = TStringBuilder() << mainFsId << "_s" << shardNo;
+        oldMount.ConfigureAsShard(shardNo, mainFsId, shardId);
+
+        // a VM is being migrated: its session has two mounts
+        oldMount.InitSession("client", "session", {}, 1);
+
+        TIndexTabletClient newMount(
+            runtime,
+            nodeIdx,
+            tabletId,
+            {},
+            false /* updateConfig */);
+        newMount.InitSession("client", "session", {}, 2);
+
+        auto id =
+            CreateNode(oldMount, TCreateNodeArgs::File(RootNodeId, "test"));
+        ui64 handle = CreateHandle(oldMount, id);
+
+        // both of them are writing
+        const ui64 oldMountCommitId =
+            GenerateBlobIdsAndPutBlob(env, oldMount, id, handle, 0, block, 'a');
+        const ui64 newMountCommitId = GenerateBlobIdsAndPutBlob(
+            env,
+            newMount,
+            id,
+            handle,
+            block,
+            block,
+            'b');
+        runtime.DispatchEvents({}, TDuration::Seconds(1));
+        AssertStorageStats(oldMount, 2, 0);
+
+        // The main tablet sends the new mount once more: its client is going
+        // to use the shard, e.g. after a restart. The shard already has the
+        // mount, so the session is not recovered, and only the data of the
+        // previous incarnation of this client is dropped.
+        newMount.CreateSession("client", "session", TString(), 2);
+        runtime.DispatchEvents({}, TDuration::Seconds(1));
+        AssertStorageStats(oldMount, 1, 0);
+
+        newMount.SendConfirmAddDataRequest(newMountCommitId);
+        newMount.AssertConfirmAddDataResponse(E_REJECTED);
+
+        // the write of the old mount can be completed
+        oldMount.ConfirmAddData(oldMountCommitId);
+        AssertStorageStats(oldMount, 0, 0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TString(block, 'a'),
+            ReadData(oldMount, handle, block, 0));
+    }
+
     Y_UNIT_TEST(ShouldRejectStaleConfirmAddDataAfterSessionRecovery)
     {
         constexpr ui32 block = 4_KB;

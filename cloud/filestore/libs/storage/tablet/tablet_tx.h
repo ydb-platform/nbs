@@ -521,6 +521,9 @@ struct TTxIndexTablet
 
         TString SessionId;
         bool SessionInterrupted = false;
+        // only the subsession of the request is interrupted, see
+        // ExecuteTx_CreateSession
+        bool SubSessionInterrupted = false;
         ui64 OwnerGeneration = 0;
         // the request changes the parameters of an existing session, see
         // AreSessionParamsChanged
@@ -539,6 +542,7 @@ struct TTxIndexTablet
 
             SessionId.clear();
             SessionInterrupted = false;
+            SubSessionInterrupted = false;
             OwnerGeneration = 0;
             ParamsChanged = false;
         }
@@ -592,6 +596,9 @@ struct TTxIndexTablet
 
         TNodeSet Nodes;
         bool Completed = false;
+        // the session has been reset: the request has come from its latest
+        // subsession
+        bool SessionReset = false;
 
         TResetSession(
                 TRequestInfoPtr requestInfo,
@@ -615,6 +622,7 @@ struct TTxIndexTablet
 
             Nodes.clear();
             Completed = false;
+            SessionReset = false;
         }
     };
 
@@ -637,6 +645,9 @@ struct TTxIndexTablet
         TNodeSet Nodes;
         ui64 CommitId = InvalidCommitId;
         bool Completed = false;
+        // only the subsession of the request has been destroyed: the session
+        // has the other ones
+        bool SubSessionOnly = false;
 
         TDestroySession(
                 TRequestInfoPtr requestInfo,
@@ -660,6 +671,7 @@ struct TTxIndexTablet
 
             Nodes.clear();
             Completed = false;
+            SubSessionOnly = false;
         }
     };
 

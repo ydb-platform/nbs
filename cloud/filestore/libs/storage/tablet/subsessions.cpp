@@ -157,6 +157,22 @@ ui32 TSubSessions::DeleteSubSession(ui64 sessionSeqNo)
     return true;
 }
 
+void TSubSessions::ForgetSubSession(ui64 sessionSeqNo)
+{
+    EraseIf(
+        SubSessions,
+        [&] (const auto& subsession) {
+            return subsession.SeqNo == sessionSeqNo;
+        });
+
+    if (sessionSeqNo == MaxSeenRwSeqNo) {
+        MaxSeenRwSeqNo = 0;
+    }
+    if (sessionSeqNo == MaxSeenSeqNo) {
+        MaxSeenSeqNo = MaxSeenRwSeqNo;
+    }
+}
+
 TVector<NActors::TActorId> TSubSessions::GetSubSessions() const
 {
     TVector<NActors::TActorId> ans;

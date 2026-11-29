@@ -235,12 +235,6 @@ public:
         SetMaxRwSeqNo(SubSessions.GetMaxSeenRwSeqNo());
     }
 
-    void SetSeqNo(ui64 maxSeqNo, ui64 maxRwSeqNo)
-    {
-        SubSessions.SetMaxSeenSeqNo(maxSeqNo, maxRwSeqNo);
-        UpdateSeqNo();
-    }
-
     NActors::TActorId UpdateSubSession(
         ui64 seqNo,
         bool readOnly,
@@ -268,6 +262,12 @@ public:
         auto result = SubSessions.DeleteSubSession(sessionSeqNo);
         UpdateSeqNo();
         return result;
+    }
+
+    void ForgetSubSession(ui64 sessionSeqNo)
+    {
+        SubSessions.ForgetSubSession(sessionSeqNo);
+        UpdateSeqNo();
     }
 
     TVector<NActors::TActorId> GetSubSessions() const

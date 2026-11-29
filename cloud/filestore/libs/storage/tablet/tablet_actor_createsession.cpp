@@ -483,6 +483,25 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
     auto* session = FindSession(sessionId);
     if (session) {
         if (session->GetClientId() == clientId) {
+            if (!IsMainTablet()
+                    && Config->GetLazyShardSessionsEnabled()
+                    && HasSubSession(*session, args.Request))
+            {
+                // A shard gets the sessions from the main tablet, and with
+                // the lazy sessions a request doesn't mean that the client
+                // has connected anew: the main tablet sends it when a client
+                // is going to use the shard. So a session which already has
+                // the subsession of the request is left as it is: recovering
+                // it would interrupt the whole session, i.e. drop the data
+                // which its other subsession (another mount of a VM which is
+                // being migrated) is writing. The client of this subsession
+                // might have been restarted though, so what's dropped is the
+                // data which its previous incarnation hasn't confirmed.
+                args.SessionId = session->GetSessionId();
+                args.SubSessionInterrupted = true;
+                return;
+            }
+
             if (!canRecover(*session)) {
                 return;
             }
@@ -635,6 +654,11 @@ void TIndexTabletActor::CompleteTx_CreateSession(
 
     if (args.SessionInterrupted) {
         DeleteUnconfirmedDataForSession(args.SessionId, ctx);
+    } else if (args.SubSessionInterrupted) {
+        DeleteUnconfirmedDataForSubSession(
+            args.SessionId,
+            args.Request.GetMountSeqNumber(),
+            ctx);
     }
 
     using TResponse = TEvIndexTablet::TEvCreateSessionResponse;

@@ -603,18 +603,15 @@ private:
         TTxIndexTablet::TAddBlob& args);
 
     bool CheckSessionForDestroy(const TSession* session, ui64 seqNo);
-
-    // The shards get the sessions lazily and may have missed some changes of
-    // a session, so ResetSession and DestroySession which the main tablet
-    // sends to the shards carry its MaxSeqNo and MaxRwSeqNo, and a shard uses
-    // them instead of its own ones: it makes the same decision as the main
-    // tablet.
-    void SetMainTabletSession(
-        const TSession& session,
-        NProto::THeaders& headers) const;
-    void UseMainTabletSession(
-        TSession* session,
-        const NProto::THeaders& headers) const;
+    // The same check in a shard, for a request which the main tablet has
+    // already made this check for (see LazyShardSessionsEnabled). The shard
+    // may have missed some changes of the session: it may not know the
+    // subsession of the request or that this subsession writes. But if it
+    // knows a newer subsession, the request is outdated and fails the check.
+    bool CheckSessionForDestroy(
+        const TSession* session,
+        ui64 seqNo,
+        bool checkedByMainTablet);
 
     bool ReadNodesToRemoveForSessionHandles(
         IIndexTabletDatabase& db,
@@ -1035,6 +1032,11 @@ private:
 
     void DeleteUnconfirmedDataForSession(
         const TString& sessionId,
+        const NActors::TActorContext& ctx);
+
+    void DeleteUnconfirmedDataForSubSession(
+        const TString& sessionId,
+        ui64 sessionSeqNo,
         const NActors::TActorContext& ctx);
 
     void DeleteUnconfirmedDataForPipeServer(

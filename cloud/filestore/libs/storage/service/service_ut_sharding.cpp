@@ -2263,6 +2263,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         // the second shard doesn't get the sessions, neither from the
         // requests of the clients nor from the sync
+        TSet<TString> shardsWithResetSession;
         env.GetRuntime().SetEventFilter(
             [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
                 // The filter is called when the request is being sent, and
@@ -2303,6 +2304,18 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                             event->Get<TRequest>()->Record.GetFileSystemId();
                         return fsId == fsConfig.Shard2Id
                             && fail(new TResponse(error));
+                    }
+
+                    case TEvService::EvResetSessionRequest: {
+                        using TRequest = TEvService::TEvResetSessionRequest;
+                        const auto& fsId =
+                            event->Get<TRequest>()->Record.GetFileSystemId();
+                        if (fsId == fsConfig.Shard1Id
+                                || fsId == fsConfig.Shard2Id)
+                        {
+                            shardsWithResetSession.insert(fsId);
+                        }
+                        break;
                     }
                 }
 
@@ -2351,14 +2364,22 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             }
         }
 
-        // ResetSession of the second mount. The shards use the seqnos of the
-        // main tablet: a shard which doesn't know the mount would ignore the
-        // request otherwise.
+        // ResetSession of the first mount resets nothing: the mount is not
+        // the latest one. The shards don't get it, the second shard would
+        // reset the session.
+        mainTablet.ResetSession("client1", "session1", 1, "stale_state");
+        UNIT_ASSERT_VALUES_EQUAL(0, shardsWithResetSession.size());
+
+        // ResetSession of the second mount. The main tablet resets the
+        // session and tells the shards to do the same: the second shard
+        // doesn't know the mount and would ignore the request.
         const TString sessionState = "some_state";
         mainTablet.ResetSession("client1", "session1", 2, sessionState);
+        UNIT_ASSERT_VALUES_EQUAL(2, shardsWithResetSession.size());
 
-        // DestroySession of the first mount. Such a shard would destroy the
-        // whole session otherwise.
+        // DestroySession of the first mount. The main tablet destroys only
+        // the mount and tells it to the shards: the second shard would
+        // destroy the whole session.
         mainTablet.SetHeaders("client2", "session2", 1);
         mainTablet.DestroySession();
 

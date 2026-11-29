@@ -275,6 +275,48 @@ Y_UNIT_TEST_SUITE(TSubSessions)
         size = subsessions.DeleteSubSession(TActorId(1, 1));
         UNIT_ASSERT_VALUES_EQUAL(0, size);
     }
+
+    Y_UNIT_TEST(ShouldForgetSubSession)
+    {
+        TSubSessions subsessions(0, 0);
+
+        subsessions.UpdateSubSession(
+            1,
+            false,
+            TActorId(0, 1),
+            TabletGeneration);
+        subsessions.UpdateSubSession(
+            2,
+            true,
+            TActorId(1, 1),
+            TabletGeneration);
+        UNIT_ASSERT_VALUES_EQUAL(2, subsessions.GetSize());
+        UNIT_ASSERT_VALUES_EQUAL(2, subsessions.GetMaxSeenSeqNo());
+        UNIT_ASSERT_VALUES_EQUAL(1, subsessions.GetMaxSeenRwSeqNo());
+
+        // there is no such subsession
+        subsessions.ForgetSubSession(3);
+        UNIT_ASSERT_VALUES_EQUAL(2, subsessions.GetSize());
+        UNIT_ASSERT_VALUES_EQUAL(2, subsessions.GetMaxSeenSeqNo());
+        UNIT_ASSERT_VALUES_EQUAL(1, subsessions.GetMaxSeenRwSeqNo());
+
+        subsessions.ForgetSubSession(2);
+        UNIT_ASSERT_VALUES_EQUAL(1, subsessions.GetSize());
+        UNIT_ASSERT_VALUES_EQUAL(1, subsessions.GetMaxSeenSeqNo());
+        UNIT_ASSERT_VALUES_EQUAL(1, subsessions.GetMaxSeenRwSeqNo());
+
+        // the last subsession: its seqno is forgotten as well
+        subsessions.ForgetSubSession(1);
+        UNIT_ASSERT_VALUES_EQUAL(0, subsessions.GetSize());
+        UNIT_ASSERT_VALUES_EQUAL(0, subsessions.GetMaxSeenSeqNo());
+        UNIT_ASSERT_VALUES_EQUAL(0, subsessions.GetMaxSeenRwSeqNo());
+
+        // a session which has just been loaded has only the seqnos
+        TSubSessions loaded(2, 1);
+        loaded.ForgetSubSession(2);
+        UNIT_ASSERT_VALUES_EQUAL(1, loaded.GetMaxSeenSeqNo());
+        UNIT_ASSERT_VALUES_EQUAL(1, loaded.GetMaxSeenRwSeqNo());
+    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage
