@@ -388,9 +388,12 @@ void TStorageServiceActor::HandleCreateNode(
     const NProto::TFileStore& filestore = session->FileStore;
 
     // A request which had to wait for the session in a shard is handled anew
-    // (see EnsureShardSession). If it creates a parentless file, it already
-    // has its shard then: the shard is selected only once.
+    // (see EnsureShardSession). If it creates a parentless file, it keeps the
+    // shard which has been selected for it: the request is already addressed
+    // to this shard. Selecting once again would send it to the next shard,
+    // which may not have the session either.
     const bool parentlessFileShardSelected =
+        filestore.GetFeatures().GetLazyShardSessionsEnabled() &&
         msg->Record.GetFileSystemId() != filestore.GetFileSystemId();
 
     auto& headers = *msg->Record.MutableHeaders();
