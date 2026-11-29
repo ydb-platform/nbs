@@ -330,11 +330,11 @@ class FilestoreCliClient:
 
         return common.execute(cmd, env=self.__env, check_exit_code=self.__check_exit_code).stdout
 
-    def set_quota(self, fs, quota_id, max_bytes, max_nodes):
+    def set_quota(self, fs, name, max_bytes, max_nodes):
         cmd = [
             self.__binary_path, "setquota",
             "--filesystem", fs,
-            "--quota-id", str(quota_id),
+            "--name", name,
             "--max-bytes", str(max_bytes),
             "--max-nodes", str(max_nodes),
             "--json",
@@ -342,11 +342,11 @@ class FilestoreCliClient:
 
         return common.execute(cmd, env=self.__env, check_exit_code=self.__check_exit_code).stdout
 
-    def delete_quota(self, fs, quota_id):
+    def delete_quota(self, fs, name):
         cmd = [
             self.__binary_path, "deletequota",
             "--filesystem", fs,
-            "--quota-id", str(quota_id),
+            "--name", name,
         ] + self.__cmd_opts()
 
         return common.execute(cmd, env=self.__env, check_exit_code=self.__check_exit_code).stdout

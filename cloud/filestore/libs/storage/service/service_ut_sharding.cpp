@@ -887,21 +887,47 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                 ->Record.GetQuotas();
         };
 
-        service.SetQuota(headers, fsConfig.FsId, 42, 1_GB, 100);
+        const ui32 quotaId =
+            service.SetQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         for (const auto& id: fsConfig.MainAndShardIds()) {
             const auto quotas = listQuotas(id);
             UNIT_ASSERT_VALUES_EQUAL_C(1, quotas.size(), id);
-            UNIT_ASSERT_VALUES_EQUAL_C(42u, quotas[0].GetQuotaId(), id);
+            UNIT_ASSERT_VALUES_EQUAL_C(quotaId, quotas[0].GetQuotaId(), id);
+            // the names are known to the main tablet only
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                id == fsConfig.FsId ? "quota" : "",
+                quotas[0].GetName(),
+                id);
             UNIT_ASSERT_VALUES_EQUAL_C(1_GB, quotas[0].GetMaxBytes(), id);
             UNIT_ASSERT_VALUES_EQUAL_C(100u, quotas[0].GetMaxNodes(), id);
         }
 
-        service.DeleteQuota(headers, fsConfig.FsId, 42);
+        // same name: the last received limits win, under the same id
+        UNIT_ASSERT_VALUES_EQUAL(
+            quotaId,
+            service.SetQuota(headers, fsConfig.FsId, "quota", 2_GB, 200)
+                ->Record.GetQuota()
+                .GetQuotaId());
+
+        for (const auto& id: fsConfig.MainAndShardIds()) {
+            const auto quotas = listQuotas(id);
+            UNIT_ASSERT_VALUES_EQUAL_C(1, quotas.size(), id);
+            UNIT_ASSERT_VALUES_EQUAL_C(quotaId, quotas[0].GetQuotaId(), id);
+            UNIT_ASSERT_VALUES_EQUAL_C(2_GB, quotas[0].GetMaxBytes(), id);
+            UNIT_ASSERT_VALUES_EQUAL_C(200u, quotas[0].GetMaxNodes(), id);
+        }
+
+        service.DeleteQuota(headers, fsConfig.FsId, "quota");
 
         for (const auto& id: fsConfig.MainAndShardIds()) {
             UNIT_ASSERT_VALUES_EQUAL_C(0, listQuotas(id).size(), id);
         }
+
+        // a retry is a no-op
+        service.DeleteQuota(headers, fsConfig.FsId, "quota");
     }
 
     SERVICE_TEST(ShouldAggregateQuotaUsageAcrossShards)
@@ -911,7 +937,10 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         auto headers = service.InitSession(fsConfig.FsId, "client");
 
-        service.SetQuota(headers, fsConfig.FsId, 42, 1_GB, 100);
+        const ui32 quotaId =
+            service.SetQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         // attach the quota to a directory on main - files are regular nodes,
         // so main auto-routes their creation into shards (round-robin) and
@@ -927,7 +956,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SetNodeAttr(
             headers,
             fsConfig.FsId,
-            TSetNodeAttrArgs(dirId).SetQuotaId(42));
+            TSetNodeAttrArgs(dirId).SetQuotaId(quotaId));
 
         constexpr ui32 fileCount = 4;
         constexpr ui64 fileSize = 100;
@@ -947,7 +976,10 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         // a second, distinct quota that only ever lands on one shard (a
         // single file)
-        service.SetQuota(headers, fsConfig.FsId, 43, 1_GB, 100);
+        const ui32 otherQuotaId =
+            service.SetQuota(headers, fsConfig.FsId, "other_quota", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         constexpr ui64 otherQuotaFileSize = 50;
         auto otherQuotaDirId =
@@ -960,7 +992,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SetNodeAttr(
             headers,
             fsConfig.FsId,
-            TSetNodeAttrArgs(otherQuotaDirId).SetQuotaId(43));
+            TSetNodeAttrArgs(otherQuotaDirId).SetQuotaId(otherQuotaId));
         auto otherQuotaFileId =
             service
                 .CreateNode(
@@ -976,8 +1008,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         for (const auto& shardId: fsConfig.ShardIds()) {
             const auto stats = GetStorageStats(service, shardId);
             const auto& usages = stats.GetStats().GetQuotaUsages();
-            UNIT_ASSERT_C(usages.contains(42), shardId);
-            const auto& usage = usages.at(42);
+            UNIT_ASSERT_C(usages.contains(quotaId), shardId);
+            const auto& usage = usages.at(quotaId);
             UNIT_ASSERT_C(usage.GetUsedNodes() > 0, shardId);
             UNIT_ASSERT_C(usage.GetUsedBytes() > 0, shardId);
         }
@@ -992,15 +1024,15 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         const auto& usages = aggregate.GetStats().GetQuotaUsages();
         UNIT_ASSERT_VALUES_EQUAL(2, usages.size());
 
-        UNIT_ASSERT(usages.contains(42));
-        const auto& usage42 = usages.at(42);
-        UNIT_ASSERT_VALUES_EQUAL(1 + fileCount, usage42.GetUsedNodes());
-        UNIT_ASSERT_VALUES_EQUAL(fileCount * fileSize, usage42.GetUsedBytes());
+        UNIT_ASSERT(usages.contains(quotaId));
+        const auto& usage = usages.at(quotaId);
+        UNIT_ASSERT_VALUES_EQUAL(1 + fileCount, usage.GetUsedNodes());
+        UNIT_ASSERT_VALUES_EQUAL(fileCount * fileSize, usage.GetUsedBytes());
 
-        UNIT_ASSERT(usages.contains(43));
-        const auto& usage43 = usages.at(43);
-        UNIT_ASSERT_VALUES_EQUAL(2, usage43.GetUsedNodes());
-        UNIT_ASSERT_VALUES_EQUAL(otherQuotaFileSize, usage43.GetUsedBytes());
+        UNIT_ASSERT(usages.contains(otherQuotaId));
+        const auto& otherUsage = usages.at(otherQuotaId);
+        UNIT_ASSERT_VALUES_EQUAL(2, otherUsage.GetUsedNodes());
+        UNIT_ASSERT_VALUES_EQUAL(otherQuotaFileSize, otherUsage.GetUsedBytes());
     }
 
     SERVICE_TEST(ShouldAggregateQuotaUsageInBackground)
@@ -1010,7 +1042,10 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         auto headers = service.InitSession(fsConfig.FsId, "client");
 
-        service.SetQuota(headers, fsConfig.FsId, 42, 1_GB, 100);
+        const ui32 quotaId =
+            service.SetQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         auto dirId = service
                          .CreateNode(
@@ -1021,7 +1056,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SetNodeAttr(
             headers,
             fsConfig.FsId,
-            TSetNodeAttrArgs(dirId).SetQuotaId(42));
+            TSetNodeAttrArgs(dirId).SetQuotaId(quotaId));
 
         auto fileId =
             service.CreateNode(headers, TCreateNodeArgs::File(dirId, "file"))
@@ -1066,8 +1101,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             GetStorageStats(service, fsConfig.FsId, Max<ui32>() /* cacheTTL */);
         const auto& usages = response.GetStats().GetQuotaUsages();
         UNIT_ASSERT_VALUES_EQUAL(1, usages.size());
-        UNIT_ASSERT(usages.contains(42));
-        const auto& usage = usages.at(42);
+        UNIT_ASSERT(usages.contains(quotaId));
+        const auto& usage = usages.at(quotaId);
         UNIT_ASSERT_VALUES_EQUAL(2, usage.GetUsedNodes());
         UNIT_ASSERT_VALUES_EQUAL(data.size(), usage.GetUsedBytes());
     }
@@ -3607,8 +3642,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         auto headers = service.InitSession(fsConfig.FsId, "client");
 
-        service.SetQuota(headers, fsConfig.FsId, 1, 1_GB, 100);
-        service.SetQuota(headers, fsConfig.FsId, 2, 1_GB, 100);
+        const ui32 quota1Id =
+            service.SetQuota(headers, fsConfig.FsId, "quota1", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
+        const ui32 quota2Id =
+            service.SetQuota(headers, fsConfig.FsId, "quota2", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         const auto dirAId =
             service
@@ -3618,7 +3659,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SetNodeAttr(
             headers,
             fsConfig.FsId,
-            TSetNodeAttrArgs(dirAId).SetQuotaId(1));
+            TSetNodeAttrArgs(dirAId).SetQuotaId(quota1Id));
 
         const auto dirBId =
             service
@@ -3628,7 +3669,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SetNodeAttr(
             headers,
             fsConfig.FsId,
-            TSetNodeAttrArgs(dirBId).SetQuotaId(2));
+            TSetNodeAttrArgs(dirBId).SetQuotaId(quota2Id));
 
         // target inherits QuotaId 1 from dirA and lands in a shard,
         // external to both dirA and dirB
@@ -3675,7 +3716,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SetNodeAttr(
             headers,
             fsConfig.FsId,
-            TSetNodeAttrArgs(dirCId).SetQuotaId(1));
+            TSetNodeAttrArgs(dirCId).SetQuotaId(quota1Id));
 
         auto linkResponse = service.CreateNode(
             headers,

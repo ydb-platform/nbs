@@ -306,21 +306,24 @@ public:
         return request;
     }
 
-    auto CreateSetQuotaRequest(ui32 quotaId, ui64 maxBytes, ui64 maxNodes = 0)
+    auto CreateSetQuotaRequest(
+        const TString& name,
+        ui64 maxBytes,
+        ui64 maxNodes = 0)
     {
         auto request =
             std::make_unique<TEvService::TEvSetQuotaRequest>();
-        request->Record.SetQuotaId(quotaId);
+        request->Record.SetName(name);
         request->Record.SetMaxBytes(maxBytes);
         request->Record.SetMaxNodes(maxNodes);
         return request;
     }
 
-    auto CreateDeleteQuotaRequest(ui32 quotaId)
+    auto CreateDeleteQuotaRequest(const TString& name)
     {
         auto request =
             std::make_unique<TEvService::TEvDeleteQuotaRequest>();
-        request->Record.SetQuotaId(quotaId);
+        request->Record.SetName(name);
         return request;
     }
 

@@ -1508,10 +1508,13 @@ public:
     ui32 GetQuotaCount() const;
 
     const NProto::TQuota* FindQuota(ui32 quotaId) const;
+    const NProto::TQuota* FindQuotaByName(const TString& name) const;
 
+    // quotaId == 0 allocates a new id
     const NProto::TQuota& SetQuota(
         IIndexTabletDatabase& db,
         ui32 quotaId,
+        const TString& name,
         ui64 maxBytes,
         ui64 maxNodes,
         TInstant now);

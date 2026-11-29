@@ -507,8 +507,9 @@ def test_set_node_attr_quota_id():
     result = json.dumps(__process_stat(stat))
     result += "\n"
 
-    client.set_quota("fs0", 42, 1024 * 1024 * 1024, 100)
-    client.set_node_attr("fs0", node_id, "--quota-id", 42)
+    quota = json.loads(
+        client.set_quota("fs0", "quota", 1024 * 1024 * 1024, 100))["Quota"]
+    client.set_node_attr("fs0", node_id, "--quota-id", quota["QuotaId"])
 
     out = client.stat("fs0", "/aaa")
     stat = json.loads(out)
@@ -528,20 +529,22 @@ def test_quotas():
     client, _ = __init_test()
     client.create("fs0", "test_cloud", "test_folder", BLOCK_SIZE, BLOCKS_COUNT)
 
-    quota = json.loads(client.set_quota("fs0", 42, 1024, 10))["Quota"]
-    assert quota["QuotaId"] == 42
+    quota = json.loads(client.set_quota("fs0", "quota", 1024, 10))["Quota"]
+    assert quota["Name"] == "quota"
+    assert quota["QuotaId"] != 0
     assert int(quota["MaxBytes"]) == 1024
 
-    # same id: the limits are updated
-    client.set_quota("fs0", 42, 2048, 20)
+    # same name: the limits are replaced, the id stays
+    updated = json.loads(client.set_quota("fs0", "quota", 2048, 20))["Quota"]
+    assert updated["QuotaId"] == quota["QuotaId"]
 
     quotas = json.loads(client.list_quotas("fs0")).get("Quotas", [])
     assert len(quotas) == 1
-    assert quotas[0]["QuotaId"] == 42
+    assert quotas[0]["Name"] == "quota"
     assert int(quotas[0]["MaxBytes"]) == 2048
     assert int(quotas[0]["MaxNodes"]) == 20
 
-    client.delete_quota("fs0", 42)
+    client.delete_quota("fs0", "quota")
     assert json.loads(client.list_quotas("fs0")).get("Quotas", []) == []
 
     client.destroy("fs0")

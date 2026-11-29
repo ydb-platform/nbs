@@ -16,6 +16,9 @@ namespace NCloud::NFileStore::NStorage {
 class TQuotaStore
 {
 private:
+    // Non-empty only in the main tablet: quota names are never propagated to
+    // the shards, which identify quotas by id only
+    THashMap<TString, ui32> QuotaIdByName;
     THashMap<ui32, NProto::TQuota> QuotaById;
     THashMap<ui32, TQuotaUsage> UsageByQuotaId;
 
@@ -24,6 +27,8 @@ public:
     void RemoveQuota(ui32 quotaId);
 
     [[nodiscard]] const NProto::TQuota* FindQuota(ui32 quotaId) const;
+    [[nodiscard]] const NProto::TQuota* FindQuotaByName(
+        const TString& name) const;
     [[nodiscard]] TVector<NProto::TQuota> GetQuotas() const;
     [[nodiscard]] ui32 GetQuotaCount() const;
 
