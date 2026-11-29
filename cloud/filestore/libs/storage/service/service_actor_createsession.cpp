@@ -901,16 +901,6 @@ void TStorageServiceActor::HandleSessionCreated(
                 actorId,
                 ownerGeneration);
         }
-
-        if (!sessionActor || *sessionActor != actorId) {
-            // A new session actor: the client has been started or restarted,
-            // or it's a new subsession. The session should be created in
-            // each of the shards again before the client uses it. A client
-            // which restores its session via the same actor (e.g. after
-            // E_FS_INVALID_SESSION) keeps the shards: the one which doesn't
-            // have the session is found in HandleInvalidSession.
-            session->ShardSessions.clear();
-        }
     } else if (session) {
         // else it's an old notify from a dead actor
         session->CreateDestroyState = ESessionCreateDestroyState::STATE_NONE;

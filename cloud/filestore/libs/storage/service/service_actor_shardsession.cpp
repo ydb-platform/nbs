@@ -21,19 +21,6 @@ struct TCreateShardSessionMethod
 
 ////////////////////////////////////////////////////////////////////////////////
 
-bool TStorageServiceActor::IsShardSessionCreated(
-    const TSessionInfo& session,
-    const TString& shardId) const
-{
-    const auto& features = session.FileStore.GetFeatures();
-    if (shardId.empty() || !features.GetLazyShardSessionsEnabled()) {
-        return true;
-    }
-
-    const auto* shardSession = session.ShardSessions.FindPtr(shardId);
-    return shardSession && shardSession->Created;
-}
-
 void TStorageServiceActor::CreateShardSession(
     const TActorContext& ctx,
     TSessionInfo& session,
@@ -41,16 +28,20 @@ void TStorageServiceActor::CreateShardSession(
     const TString& shardId,
     TPostponedRequest request)
 {
-    // the session is either absent in the shard or is being created there
-    auto [it, inserted] = session.ShardSessions.emplace(
-        shardId,
-        TSessionInfo::TShardSession{});
-    auto& requestId = it->second.RequestId;
+    // the session is found by this seqno
+    auto* subSession = session.SubSessions.FindPtr(seqNo);
+    Y_ABORT_UNLESS(subSession);
+
+    // a request which is already creating the subsession in the shard is
+    // joined
+    auto [it, inserted] = subSession->BeingCreatedInShards.emplace(shardId, 0);
+    auto& requestId = it->second;
     if (inserted) {
         requestId = ++LastShardSessionRequestId;
 
         auto& shardSessionRequest = ShardSessionRequests[requestId];
         shardSessionRequest.SessionId = session.SessionId;
+        shardSessionRequest.SeqNo = seqNo;
         shardSessionRequest.ShardId = shardId;
 
         LOG_INFO(
@@ -116,18 +107,17 @@ void TStorageServiceActor::HandleShardSessionCreated(
         request.ShardId.c_str(),
         FormatError(error).c_str());
 
-    // the request is outdated if the client has created the session anew
-    auto* session = State->FindSession(request.SessionId);
+    // the request is outdated if the subsession is gone or if the client has
+    // been restarted since then
+    auto* session = State->FindSession(request.SessionId, request.SeqNo);
     if (session) {
-        auto& shardSessions = session->ShardSessions;
-        auto shardIt = shardSessions.find(request.ShardId);
-        if (shardIt != shardSessions.end()
-                && shardIt->second.RequestId == ev->Cookie)
-        {
-            if (HasError(error)) {
-                shardSessions.erase(shardIt);
-            } else {
-                shardIt->second.Created = true;
+        auto& subSession = session->SubSessions[request.SeqNo];
+        auto& requestIds = subSession.BeingCreatedInShards;
+        auto shardIt = requestIds.find(request.ShardId);
+        if (shardIt != requestIds.end() && shardIt->second == ev->Cookie) {
+            requestIds.erase(shardIt);
+            if (!HasError(error)) {
+                subSession.CreatedInShards.insert(request.ShardId);
             }
         }
 
@@ -190,19 +180,22 @@ void TStorageServiceActor::HandleInvalidSession(
 {
     const auto* msg = ev->Get();
 
-    // A shard which doesn't have the session anymore (e.g. the shard has been
-    // restarted) gets it again before the next request of the client to this
-    // shard. The other shards are not affected.
     auto* session = State->FindSession(msg->SessionId);
     if (!session) {
         return;
     }
 
-    // a request which is creating the session in the shard is not affected
-    auto it = session->ShardSessions.find(msg->ShardId);
-    if (it != session->ShardSessions.end() && it->second.Created) {
-        session->ShardSessions.erase(it);
+    // The shard doesn't have the session anymore (e.g. the shard has been
+    // restarted), so each subsession is created there again before its next
+    // request to this shard. The other shards are not affected.
+    bool forgotten = false;
+    for (auto& [seqNo, subSession]: session->SubSessions) {
+        if (subSession.CreatedInShards.erase(msg->ShardId)) {
+            forgotten = true;
+        }
+    }
 
+    if (forgotten) {
         LOG_INFO(
             ctx,
             TFileStoreComponents::SERVICE,

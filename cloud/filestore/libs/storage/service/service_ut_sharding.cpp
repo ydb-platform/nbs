@@ -1824,6 +1824,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             UNIT_ASSERT_VALUES_EQUAL(usedShardIds, requests.CreateSession);
         }
 
+        const auto shardId = fsConfig.ShardIds()[ExtractShardNo(nodeId) - 1];
+
         // a client which creates its session anew (e.g. restores it) keeps
         // using the shards
         requests.CreateSession.clear();
@@ -1843,8 +1845,28 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         service.SetNodeAttr(headers, fsConfig.FsId, nodeId, 2_MB);
         UNIT_ASSERT_VALUES_EQUAL(1, requests.CreateSession.size());
-        UNIT_ASSERT(requests.CreateSession.contains(
-            fsConfig.ShardIds()[ExtractShardNo(nodeId) - 1]));
+        UNIT_ASSERT(requests.CreateSession.contains(shardId));
+
+        // A new subsession of the client (a new mount seqno) is created in a
+        // shard before it uses the shard as well
+        const auto headers1 = service.InitSession(
+            fsConfig.FsId,
+            "client",
+            "",     // checkpointId
+            true,   // restoreClientSession
+            1);     // sessionSeqNo
+        UNIT_ASSERT_VALUES_EQUAL(sessionId, headers1.SessionId);
+
+        // the main tablet has sent the new subsession to all the shards
+        requests.CreateSession.clear();
+        service.SetNodeAttr(headers1, fsConfig.FsId, nodeId, 3_MB);
+        UNIT_ASSERT_VALUES_EQUAL(1, requests.CreateSession.size());
+        UNIT_ASSERT(requests.CreateSession.contains(shardId));
+
+        // and the first one keeps its shards
+        requests.CreateSession.clear();
+        service.SetNodeAttr(headers, fsConfig.FsId, nodeId, 4_MB);
+        UNIT_ASSERT_VALUES_EQUAL(0, requests.CreateSession.size());
 
         // the sync hasn't sent anything to the shards
         UNIT_ASSERT_VALUES_EQUAL(0, requests.CreateSessions.size());

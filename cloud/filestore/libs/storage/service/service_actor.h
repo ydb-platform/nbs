@@ -319,10 +319,11 @@ private:
 
     //
     // The sessions are created in the shards lazily (see
-    // TStorageConfig::LazyShardSessionsEnabled): before a client uses a shard,
-    // its session is created there via the main tablet (CreateSession for
-    // this shard). It's done again for all the shards after a restart of the
-    // client and for a shard which has responded with E_FS_INVALID_SESSION.
+    // TStorageConfig::LazyShardSessionsEnabled): before a subsession of a
+    // client uses a shard, it's created there via the main tablet
+    // (CreateSession for this shard). It's done again for all the shards
+    // after a restart of the client (see TSessionInfo::AddSubSession) and
+    // for a shard which has responded with E_FS_INVALID_SESSION.
     //
 
     // A request which waits until the session is created in a shard.
@@ -342,6 +343,7 @@ private:
     struct TShardSessionRequest
     {
         TString SessionId;
+        ui64 SeqNo = 0;
         TString ShardId;
         TVector<TPostponedRequest> PostponedRequests;
     };
@@ -353,10 +355,6 @@ private:
     // The shard which the postponed request that is being handled anew has
     // waited for, see HandleShardSessionCreated. Empty for the other requests.
     TString PostponedRequestShardId;
-
-    bool IsShardSessionCreated(
-        const TSessionInfo& session,
-        const TString& shardId) const;
 
     void CreateShardSession(
         const NActors::TActorContext& ctx,
@@ -390,7 +388,14 @@ private:
         ui64 seqNo,
         const TString& shardId)
     {
-        if (IsShardSessionCreated(session, shardId)) {
+        // the request is sent right away if it doesn't go to a shard, if
+        // the sessions are not created in the shards lazily, or if the shard
+        // already has this subsession
+        const auto& features = session.FileStore.GetFeatures();
+        if (shardId.empty()
+                || !features.GetLazyShardSessionsEnabled()
+                || session.IsSubSessionCreatedInShard(seqNo, shardId))
+        {
             auto& callContext = *ev->Get()->CallContext;
             callContext.ShardId = shardId;
             callContext.SessionId = session.SessionId;
