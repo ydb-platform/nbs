@@ -377,8 +377,9 @@ private:
         const TEvServicePrivate::TEvInvalidSession::TPtr& ev,
         const NActors::TActorContext& ctx);
 
-    // Returns true if the request can be sent to the shard. Otherwise the
-    // request is postponed until the session is created in the shard: it
+    // Returns true if the request can be sent to the shard: the call context
+    // of the request gets the shard then, see HandleInvalidSession. Otherwise
+    // the request is postponed until the session is created in the shard: it
     // will be handled once again then. The caller shouldn't use the request
     // anymore in this case.
     template <typename TMethod>
@@ -390,6 +391,9 @@ private:
         const TString& shardId)
     {
         if (IsShardSessionCreated(session, shardId)) {
+            auto& callContext = *ev->Get()->CallContext;
+            callContext.ShardId = shardId;
+            callContext.SessionId = session.SessionId;
             return true;
         }
 

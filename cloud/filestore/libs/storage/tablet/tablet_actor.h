@@ -189,62 +189,26 @@ private:
     bool CleanupSessionsScheduled = false;
     bool EnqueueBlobIndexOpIfNeededScheduled = false;
 
-    // the sync of the shard sessions is running
+    // The batched sync of the shard sessions is running, see
+    // tablet_actor_syncshardsessions.cpp.
     bool SyncSessionsInProgress = false;
-    // the sync should be started as soon as it's possible
+    // one more should be started when it's completed
     bool SyncSessionsRequested = false;
-    // The shards which have failed during the last sync. They are synced
-    // again soon, without waiting for the next regular sync.
-    TVector<TString> SyncSessionsFailedShardIds;
-    bool SyncSessionsRetryScheduled = false;
+    // The last one wasn't complete: a shard has failed or hasn't responded in
+    // time, or a session has been left out. One more is started along with
+    // the regular tasks of the tablet, see RunRegularTasks.
+    bool SyncSessionsIncomplete = false;
 
-    // The batch which the sync of the shard sessions is sending to the
-    // shards: a set of shards with the sessions which each of them needs.
-    // The sync sends the batches one by one.
-    struct TSyncSessionsBatch
-    {
-        // A request of the batch which its shard hasn't responded to yet. A
-        // shard gets all the sessions which it needs in a single request or,
-        // if it can't, a request per session.
-        struct TShard
-        {
-            TString ShardId;
-            // The (client, shard) pairs of the batch: the clients whose
-            // sessions the request has.
-            TVector<TString> ClientIds;
-        };
-
-        // The sync gets the response when all the shards have responded. A
-        // shard which doesn't respond in time is not waited for.
-        TRequestInfoPtr RequestInfo;
-        TVector<TEvIndexTabletPrivate::TShardSessionsInfo> ShardSessionsInfos;
-        // by the actor which sends the request
-        THashMap<NActors::TActorId, TShard> Shards;
-    };
-    TSyncSessionsBatch SyncSessionsBatch;
-
-    // The sync of the shard sessions doesn't overlap with the session requests
-    // which the main tablet sends to all the shards (CreateSession which
-    // changes the parameters of an existing session, ResetSession,
-    // DestroySession) if the shard sessions are created lazily. Only the
-    // (client, shard) pairs which overlap are affected. The state of a
-    // client:
-    struct TSessionSyncState
-    {
-        // CreateSession, ResetSession and DestroySession requests of the
-        // client which haven't been completed yet, including their requests
-        // to the shards. The sync leaves out the session of the client.
-        ui32 InProgress = 0;
-        // The (client, shard) pairs of the batch which the sync is sending:
-        // the shards which are getting the session of the client and haven't
-        // responded yet. Such requests of the client are rejected.
-        ui32 BeingSynced = 0;
-        // The sync has left out the session of the client, so it's launched
-        // again when the requests are completed.
-        bool SkippedBySync = false;
-    };
-    // by client id
-    THashMap<TString, TSessionSyncState> SessionSyncStates;
+    // The sync doesn't overlap with the session requests which the main
+    // tablet sends to all the shards: CreateSession which changes the
+    // parameters of an existing session, ResetSession and DestroySession.
+    //
+    // The clients whose sessions are in the batch which the sync is sending
+    // to the shards. Such requests of these clients are rejected.
+    THashSet<TString> SessionsBeingSynced;
+    // The number of the session requests in flight by client id, see
+    // AddInFlightRequest. The sync leaves out the sessions of these clients.
+    THashMap<TString, ui32> SessionRequestsInFlight;
 
     TDeque<NActors::IEventHandlePtr> WaitReadyRequests;
 
@@ -422,38 +386,23 @@ private:
     void RunRegularTasks(const NActors::TActorContext& ctx);
 
     void ScheduleSyncSessions(const NActors::TActorContext& ctx);
-    void ScheduleSyncSessionsRetry(const NActors::TActorContext& ctx);
+    // see tablet_actor_syncshardsessions.cpp
+    void StartBatchedSyncSessions(
+        const NActors::TActorContext& ctx,
+        TRequestInfoPtr requestInfo);
     void RequestSyncSessions(const NActors::TActorContext& ctx);
-    void StartSyncSessionsIfRequested(const NActors::TActorContext& ctx);
-    void StartSyncSessions(
-        const NActors::TActorContext& ctx,
-        TRequestInfoPtr requestInfo,
-        bool failedShardsOnly);
-    void OnSessionRequestStarted(const TString& clientId);
-    void OnSessionRequestCompleted(
-        const NActors::TActorContext& ctx,
-        const TString& clientId);
-    void OnSessionSyncStarted(const TString& clientId);
-    void OnSessionSyncCompleted(const TString& clientId);
     bool IsSessionBeingSynced(const TString& clientId) const;
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
-    // returns the actor which sends the request to the shards
-    NActors::TActorId CreateSessionsInShards(
+    void CreateSessionsInShards(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,
         NProtoPrivate::TCreateSessionRequest request,
         std::unique_ptr<TEvIndexTablet::TEvCreateSessionResponse> response,
-        TVector<TString> shardIds,
-        TString clientId = {},
-        TDuration timeout = {});
+        TVector<TString> shardIds);
     void CreateSessionInShard(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,
         const NProtoPrivate::TCreateSessionRequest& request);
-    TEvIndexTabletPrivate::TShardSessionsInfo SendSessionsToShard(
-        const NActors::TActorContext& ctx,
-        TEvIndexTabletPrivate::TSyncShardSessionsRequest::TShard& shard);
-    void CompleteSyncSessionsBatch(const NActors::TActorContext& ctx);
     void RestartCheckpointDestruction(const NActors::TActorContext& ctx);
 
     void EnqueueFlushIfNeeded(const NActors::TActorContext& ctx);
@@ -503,6 +452,10 @@ private:
 
         AddInFlightRequest(requestInfo, cancelRoutine);
     }
+
+    // A session request which is sent to all the shards is in flight until
+    // they respond, see HandleShardRequestCompleted.
+    void AddSessionRequestInFlight(TRequestInfo& requestInfo);
 
     // Depending on whether the transaction is RO or RW, we will either attempt
     // to execute it using the in-memory index state, or it will be executed in
@@ -650,6 +603,18 @@ private:
         TTxIndexTablet::TAddBlob& args);
 
     bool CheckSessionForDestroy(const TSession* session, ui64 seqNo);
+
+    // The shards get the sessions lazily and may have missed some changes of
+    // a session, so ResetSession and DestroySession which the main tablet
+    // sends to the shards carry its MaxSeqNo and MaxRwSeqNo, and a shard uses
+    // them instead of its own ones: it makes the same decision as the main
+    // tablet.
+    void SetMainTabletSession(
+        const TSession& session,
+        NProto::THeaders& headers) const;
+    void UseMainTabletSession(
+        TSession* session,
+        const NProto::THeaders& headers) const;
 
     bool ReadNodesToRemoveForSessionHandles(
         IIndexTabletDatabase& db,

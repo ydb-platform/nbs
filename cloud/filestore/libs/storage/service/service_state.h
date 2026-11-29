@@ -61,9 +61,6 @@ private:
     NProto::TProfileLogRequestInfo ProfileLogRequest;
     std::atomic_bool Completed = false;
 
-    TString SessionId;
-    TString TargetFileSystemId;
-
 public:
     TInFlightRequest(
             NActors::TActorId sender,
@@ -156,25 +153,6 @@ public:
     const TChecksumCalcInfo& GetChecksumCalcInfo() const
     {
         return ChecksumCalcInfo;
-    }
-
-    // The session of the request and the filesystem to which the request is
-    // sent: the main one or a shard. If the response is E_FS_INVALID_SESSION,
-    // it's this filesystem which doesn't have the session.
-    void SetTarget(TString sessionId, TString fileSystemId)
-    {
-        SessionId = std::move(sessionId);
-        TargetFileSystemId = std::move(fileSystemId);
-    }
-
-    const TString& GetSessionId() const
-    {
-        return SessionId;
-    }
-
-    const TString& GetTargetFileSystemId() const
-    {
-        return TargetFileSystemId;
     }
 
     //

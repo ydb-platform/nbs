@@ -31,6 +31,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(Compaction,                             __VA_ARGS__)                   \
     xxx(CollectGarbage,                         __VA_ARGS__)                   \
     xxx(SyncSessions,                           __VA_ARGS__)                   \
+    xxx(SyncShardSessionsBatch,                 __VA_ARGS__)                   \
     xxx(CleanupSessions,                        __VA_ARGS__)                   \
     xxx(DeleteCheckpoint,                       __VA_ARGS__)                   \
     xxx(DumpCompactionRange,                    __VA_ARGS__)                   \
@@ -214,15 +215,10 @@ struct TEvIndexTabletPrivate
     {
         TString ShardId;
         ui32 SessionCount = 0;
-        // The shard hasn't described its sessions or hasn't got the ones
-        // which it needs.
-        NProto::TError Error;
     };
 
     struct TSyncSessionsRequest
     {
-        // Sync only the shards which have failed during the previous sync.
-        bool FailedShardsOnly = false;
     };
 
     struct TSyncSessionsResponse
@@ -234,28 +230,47 @@ struct TEvIndexTabletPrivate
         TVector<TShardSessionsInfo> ShardSessionsInfos;
     };
 
-    // The sync of the shard sessions processes the shards in batches, one by
-    // one. The request has the shards of a batch with the sessions which
-    // they have. The tablet sends them the sessions which they need. If the
-    // shard sessions are created lazily, it responds when the shards have
-    // got these sessions or haven't responded in time. The response has the
-    // info of each shard of the batch.
     struct TSyncShardSessionsRequest
+    {
+        TString ShardId;
+        NProtoPrivate::TDescribeSessionsResponse Sessions;
+    };
+
+    struct TSyncShardSessionsResponse
+    {
+        TShardSessionsInfo Info;
+    };
+
+    //
+    // SyncShardSessionsBatch: the sync of the shard sessions which processes
+    // the shards in batches, see TBatchedSyncShardSessionsActor. The request
+    // has the shards of a batch with the sessions which they have, the
+    // response has the sessions which each of these shards needs. The sync
+    // sends them to the shards and reports the completion of the batch.
+    //
+
+    struct TSyncShardSessionsBatchRequest
     {
         struct TShard
         {
             TString ShardId;
-            // The shard can get all its sessions in a single request.
-            bool BatchEnabled = false;
             NProtoPrivate::TDescribeSessionsResponse Sessions;
         };
 
         TVector<TShard> Shards;
     };
 
-    struct TSyncShardSessionsResponse
+    struct TSyncShardSessionsBatchResponse
     {
-        TVector<TShardSessionsInfo> ShardSessionsInfos;
+        // for each shard of the request, in the same order
+        TVector<NProtoPrivate::TCreateSessionsRequest> Sessions;
+        // The sessions of the clients whose session requests are in flight
+        // are left out: the sync is not complete.
+        bool SessionsLeftOut = false;
+    };
+
+    struct TSyncShardSessionsBatchCompleted
+    {
     };
 
     //
@@ -1198,6 +1213,16 @@ struct TEvIndexTabletPrivate
     };
 
     //
+    // A request which is sent to the shards by TShardRequestActor
+    //
+
+    struct TShardRequestCompleted
+    {
+        // the request of the client which the actor has replied to, if any
+        TRequestInfoPtr RequestInfo;
+    };
+
+    //
     // GetShardStats
     //
 
@@ -1206,18 +1231,6 @@ struct TEvIndexTabletPrivate
         NProtoPrivate::TStorageStats AggregateStats;
         TInstant StartedTs;
         bool IsBackgroundRequest = false;
-    };
-
-    //
-    // ShardRequestCompleted
-    //
-
-    struct TShardRequestCompleted
-    {
-        // The client whose session request (CreateSession, ResetSession or
-        // DestroySession) has been sent to all the shards. Empty for the
-        // other requests to the shards.
-        TString ClientId;
     };
 
     //

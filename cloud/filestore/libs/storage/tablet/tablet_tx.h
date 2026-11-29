@@ -101,7 +101,6 @@ namespace NCloud::NFileStore::NStorage {
     xxx(CreateSessions,                     __VA_ARGS__)                       \
     xxx(ResetSession,                       __VA_ARGS__)                       \
     xxx(DestroySession,                     __VA_ARGS__)                       \
-    xxx(WriteSession,                       __VA_ARGS__)                       \
                                                                                \
     xxx(CreateCheckpoint,                   __VA_ARGS__)                       \
     xxx(DeleteCheckpoint,                   __VA_ARGS__)                       \
@@ -523,9 +522,8 @@ struct TTxIndexTablet
         TString SessionId;
         bool SessionInterrupted = false;
         ui64 OwnerGeneration = 0;
-        // The request changes the parameters of an existing session, or the
-        // shards might not have got their latest change. See
-        // AreSessionParamsChanged.
+        // the request changes the parameters of an existing session, see
+        // AreSessionParamsChanged
         bool ParamsChanged = false;
 
         TCreateSession(
@@ -662,27 +660,6 @@ struct TTxIndexTablet
 
             Nodes.clear();
             Completed = false;
-        }
-    };
-
-    //
-    // WriteSession
-    //
-
-    // writes the session the way it is now
-    struct TWriteSession: TTxIndexTabletBase
-    {
-        const TRequestInfoPtr RequestInfo;
-        const TString SessionId;
-
-        TWriteSession(TRequestInfoPtr requestInfo, TString sessionId)
-            : RequestInfo(std::move(requestInfo))
-            , SessionId(std::move(sessionId))
-        {}
-
-        void Clear() override
-        {
-            // nothing to do
         }
     };
 

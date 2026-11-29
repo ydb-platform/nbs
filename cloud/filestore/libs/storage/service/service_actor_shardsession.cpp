@@ -170,11 +170,6 @@ void TStorageServiceActor::HandleCreateShardSession(
         return;
     }
 
-    if (auto* inflight = FindInFlightRequest(msg->RequestCookie)) {
-        // from now on the request is the one to the shard
-        inflight->SetTarget(session->SessionId, msg->ShardId);
-    }
-
     const bool created = EnsureShardSession<TCreateShardSessionMethod>(
         ctx,
         ev,
@@ -204,7 +199,7 @@ void TStorageServiceActor::HandleInvalidSession(
     }
 
     // a request which is creating the session in the shard is not affected
-    auto it = session->ShardSessions.find(msg->FileSystemId);
+    auto it = session->ShardSessions.find(msg->ShardId);
     if (it != session->ShardSessions.end() && it->second.Created) {
         session->ShardSessions.erase(it);
 
@@ -213,7 +208,7 @@ void TStorageServiceActor::HandleInvalidSession(
             TFileStoreComponents::SERVICE,
             "[s:%s] shard %s doesn't have the session",
             msg->SessionId.c_str(),
-            msg->FileSystemId.c_str());
+            msg->ShardId.c_str());
     }
 }
 

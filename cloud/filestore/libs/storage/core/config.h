@@ -495,7 +495,6 @@ public:
     ui32 GetMaxShardSessionsSyncInflight() const;
     TDuration GetShardSessionsSyncPeriod() const;
     TDuration GetShardSessionsSyncTimeout() const;
-    TDuration GetShardSessionsSyncRetryPeriod() const;
 };
 
 }   // namespace NCloud::NFileStore::NStorage

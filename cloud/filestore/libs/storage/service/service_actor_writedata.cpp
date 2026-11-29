@@ -1417,7 +1417,6 @@ void TStorageServiceActor::HandleWriteData(
 
     InitProfileLogRequestInfo(inflight->AccessProfileLogRequest(), msg->Record);
     inflight->AccessProfileLogRequest().SetClientId(session->ClientId);
-    inflight->SetTarget(session->SessionId, msg->Record.GetFileSystemId());
     if (blockChecksumsEnabled) {
         CalculateWriteDataRequestChecksums(
             msg->Record,

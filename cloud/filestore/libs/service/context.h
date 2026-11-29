@@ -42,6 +42,12 @@ public:
     // availability metric.
     ui64 AvailabilityIntervalSeqNo = 0;
 
+    // The shard which the storage service sends the request to (empty: the
+    // request is not sent to a shard) and the session of the request. The
+    // response of the request is the response of this shard.
+    TString ShardId;
+    TString SessionId;
+
     explicit TCallContext(ui64 requestId = 0);
     explicit TCallContext(TString fileSystemId, ui64 requestId = 0);
 

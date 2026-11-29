@@ -75,6 +75,18 @@ message THeaders
         }
 
         ERequestOrigin RequestOrigin = 6;
+
+        message TMainTabletSession
+        {
+            uint64 MaxSeqNo = 1;
+            uint64 MaxRwSeqNo = 2;
+        }
+
+        // Set by the main tablet in ResetSession and DestroySession which it
+        // sends to its shards. A shard may have missed some changes of the
+        // session (see LazyShardSessionsEnabled), so it uses MaxSeqNo and
+        // MaxRwSeqNo of the main tablet instead of its own ones.
+        TMainTabletSession MainTabletSession = 7;
     }
 
     // Internal header, should not be used outside.

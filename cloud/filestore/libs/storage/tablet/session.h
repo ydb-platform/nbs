@@ -14,7 +14,6 @@
 #include <library/cpp/cache/cache.h>
 
 #include <util/datetime/base.h>
-#include <util/generic/algorithm.h>
 #include <util/generic/deque.h>
 #include <util/generic/hash.h>
 #include <util/generic/hash_multi_map.h>
@@ -205,10 +204,6 @@ struct TSession
 
     TSubSessions SubSessions;
 
-    // The actors which send the latest changes of the subsessions to the
-    // shards, by seqno. See OnSubSessionChanged.
-    THashMap<ui64, NActors::TActorId> SubSessionSenders;
-
 private:
     ui64 LastDupCacheEntryId = 1;
     TDupCacheEntryList DupCacheEntries;
@@ -238,6 +233,12 @@ public:
     {
         SetMaxSeqNo(SubSessions.GetMaxSeenSeqNo());
         SetMaxRwSeqNo(SubSessions.GetMaxSeenRwSeqNo());
+    }
+
+    void SetSeqNo(ui64 maxSeqNo, ui64 maxRwSeqNo)
+    {
+        SubSessions.SetMaxSeenSeqNo(maxSeqNo, maxRwSeqNo);
+        UpdateSeqNo();
     }
 
     NActors::TActorId UpdateSubSession(
@@ -272,47 +273,6 @@ public:
     TVector<NActors::TActorId> GetSubSessions() const
     {
         return SubSessions.GetSubSessions();
-    }
-
-    // CreateSession which adds or changes a subsession is sent to all the
-    // shards. Some of them might not have the subsession the way it is here
-    // until all of them confirm the latest of such requests: the request is
-    // in progress, or it has failed in some shards. Meanwhile the seqno of
-    // the subsession is in SubSessionsNotInShards, and CreateSession of such
-    // a subsession, e.g. a retry, is sent to all the shards again.
-    // SubSessionsNotInShards is a part of NProto::TSession: the retry might
-    // come after a restart. So the session should be written after this call.
-    void OnSubSessionChanged(ui64 seqNo)
-    {
-        if (!IsIn(GetSubSessionsNotInShards(), seqNo)) {
-            AddSubSessionsNotInShards(seqNo);
-        }
-
-        // the request which is being sent to the shards is not the latest one
-        // anymore
-        SubSessionSenders.erase(seqNo);
-    }
-
-    // All the shards have confirmed the request of the sender. Returns true
-    // if it's the latest change of a subsession: the session should be
-    // written then.
-    bool OnSubSessionConfirmed(const NActors::TActorId& sender)
-    {
-        const auto it = FindIf(
-            SubSessionSenders,
-            [&] (const auto& x) {
-                return x.second == sender;
-            });
-        if (it == SubSessionSenders.end()) {
-            return false;
-        }
-
-        auto* seqNos = MutableSubSessionsNotInShards();
-        seqNos->erase(
-            std::remove(seqNos->begin(), seqNos->end(), it->first),
-            seqNos->end());
-        SubSessionSenders.erase(it);
-        return true;
     }
 
     ui64 GenerateDupCacheEntryId()

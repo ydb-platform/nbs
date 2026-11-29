@@ -516,11 +516,6 @@ void TStorageServiceActor::HandleCreateNode(
                 inflight->AccessProfileLogRequest(),
                 msg->Record);
             inflight->AccessProfileLogRequest().SetClientId(session->ClientId);
-            // the request to the shard of the target node doesn't use the
-            // session
-            inflight->SetTarget(
-                session->SessionId,
-                msg->Record.GetFileSystemId());
 
             auto requestInfo =
                 CreateRequestInfo(SelfId(), cookie, msg->CallContext);

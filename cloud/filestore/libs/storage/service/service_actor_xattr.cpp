@@ -155,7 +155,6 @@ void TStorageServiceActor::ForwardXAttrRequest(
         ctx.Now());
 
     InitProfileLogRequestInfo(inflight->AccessProfileLogRequest(), msg->Record);
-    inflight->SetTarget(session->SessionId, msg->Record.GetFileSystemId());
     TraceSerializer->BuildTraceRequest(
         *msg->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
         msg->CallContext->LWOrbit);

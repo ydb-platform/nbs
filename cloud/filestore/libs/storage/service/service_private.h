@@ -62,20 +62,17 @@ struct TEvServicePrivate
         TString SessionId;
         ui64 SessionSeqNo = 0;
         TString ShardId;
-        // the cookie of the in-flight request which is going to be sent to
-        // the shard
-        ui64 RequestCookie = 0;
     };
 
     //
-    // InvalidSession: a filesystem (the main one or a shard) has responded
-    // with E_FS_INVALID_SESSION to a request of the session
+    // InvalidSession: a shard has responded with E_FS_INVALID_SESSION to a
+    // request of the session
     //
 
     struct TInvalidSession
     {
         TString SessionId;
-        TString FileSystemId;
+        TString ShardId;
     };
 
     //

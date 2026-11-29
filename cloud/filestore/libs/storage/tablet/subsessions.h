@@ -83,6 +83,12 @@ public:
         return MaxSeenRwSeqNo;
     }
 
+    void SetMaxSeenSeqNo(ui64 maxSeenSeqNo, ui64 maxSeenRwSeqNo)
+    {
+        MaxSeenSeqNo = maxSeenSeqNo;
+        MaxSeenRwSeqNo = maxSeenRwSeqNo;
+    }
+
     std::optional<TSubSession> GetSubSessionBySeqNo(ui64 seqNo) const;
 
     bool ReadyToDestroy(ui64 seqNo) const;

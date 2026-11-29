@@ -139,7 +139,8 @@ void TCreateHandleActor::CreateSessionInShard(const TActorContext& ctx)
     request->SessionId = GetSessionId(CreateHandleRequest);
     request->SessionSeqNo = GetSessionSeqNo(CreateHandleRequest);
     request->ShardId = LeaderResponse.GetShardFileSystemId();
-    request->RequestCookie = RequestInfo->Cookie;
+    // it's CreateHandle which is going to be sent to the shard
+    request->CallContext = RequestInfo->CallContext;
 
     NCloud::Send(ctx, MakeStorageServiceId(), std::move(request));
 }
@@ -394,7 +395,6 @@ void TStorageServiceActor::HandleCreateHandle(
 
     InitProfileLogRequestInfo(inflight->AccessProfileLogRequest(), msg->Record);
     inflight->AccessProfileLogRequest().SetClientId(session->ClientId);
-    inflight->SetTarget(session->SessionId, msg->Record.GetFileSystemId());
 
     auto requestInfo = CreateRequestInfo(SelfId(), cookie, msg->CallContext);
 

@@ -84,14 +84,14 @@ void CompleteRequestImpl(
 
     const auto& error = record.GetError();
     if (error.GetCode() == E_FS_INVALID_SESSION
-            && request->GetTargetFileSystemId())
+            && request->CallContext->ShardId)
     {
-        // If it's a shard, the service will create the session there again
-        // before the next request of the client to this shard.
+        // The shard doesn't have the session: the service will create it
+        // there again before the next request of the client to this shard.
         auto notification =
             std::make_unique<TEvServicePrivate::TEvInvalidSession>();
-        notification->SessionId = request->GetSessionId();
-        notification->FileSystemId = request->GetTargetFileSystemId();
+        notification->SessionId = request->CallContext->SessionId;
+        notification->ShardId = request->CallContext->ShardId;
         NCloud::Send(ctx, MakeStorageServiceId(), std::move(notification));
     }
 

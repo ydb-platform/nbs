@@ -10,5 +10,6 @@
             "ClientId": "client1",
             "SessionState": "YW5vdGhlciBzZXNzaW9uIHN0YXRl"
         }
-    ]
+    ],
+    "CreateSessionsSupported": true
 }

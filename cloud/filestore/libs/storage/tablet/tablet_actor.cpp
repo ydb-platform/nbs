@@ -14,7 +14,6 @@
 #include <contrib/ydb/core/base/tablet_pipe.h>
 #include <contrib/ydb/core/node_whiteboard/node_whiteboard.h>
 
-#include <util/generic/algorithm.h>
 #include <util/generic/overloaded.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -255,6 +254,35 @@ bool TIndexTabletActor::CheckSessionForDestroy(const TSession* session, ui64 seq
         session->GetSessionRwSeqNo() == seqNo;
 }
 
+void TIndexTabletActor::SetMainTabletSession(
+    const TSession& session,
+    NProto::THeaders& headers) const
+{
+    if (!IsMainTablet() || !Config->GetLazyShardSessionsEnabled()) {
+        return;
+    }
+
+    auto* mainTabletSession =
+        headers.MutableInternal()->MutableMainTabletSession();
+    mainTabletSession->SetMaxSeqNo(session.GetSessionSeqNo());
+    mainTabletSession->SetMaxRwSeqNo(session.GetSessionRwSeqNo());
+}
+
+void TIndexTabletActor::UseMainTabletSession(
+    TSession* session,
+    const NProto::THeaders& headers) const
+{
+    const auto& internal = headers.GetInternal();
+    if (IsMainTablet() || !internal.HasMainTabletSession()) {
+        return;
+    }
+
+    const auto& mainTabletSession = internal.GetMainTabletSession();
+    session->SetSeqNo(
+        mainTabletSession.GetMaxSeqNo(),
+        mainTabletSession.GetMaxRwSeqNo());
+}
+
 bool TIndexTabletActor::ReadNodesToRemoveForSessionHandles(
     IIndexTabletDatabase& db,
     const TSession& session,
@@ -415,12 +443,35 @@ void TIndexTabletActor::AddInFlightRequest(
 
     TABLET_VERIFY(requestInfo.Empty());
     ActiveRequests.PushBack(&requestInfo);
+
+    if (requestInfo.SessionClientId) {
+        ++SessionRequestsInFlight[requestInfo.SessionClientId];
+    }
+}
+
+void TIndexTabletActor::AddSessionRequestInFlight(TRequestInfo& requestInfo)
+{
+    // the actor which sends the request to the shards replies to the client,
+    // so there is nothing to cancel
+    AddInFlightRequest(
+        requestInfo,
+        [] (const TActorContext& ctx, TRequestInfo& requestInfo) {
+            Y_UNUSED(ctx, requestInfo);
+        });
 }
 
 void TIndexTabletActor::RemoveInFlightRequest(TRequestInfo& requestInfo)
 {
     TABLET_VERIFY(!requestInfo.Empty());
     requestInfo.Unlink();
+
+    if (requestInfo.SessionClientId) {
+        auto it = SessionRequestsInFlight.find(requestInfo.SessionClientId);
+        TABLET_VERIFY(it != SessionRequestsInFlight.end());
+        if (--it->second == 0) {
+            SessionRequestsInFlight.erase(it);
+        }
+    }
 
     TABLET_VERIFY(requestInfo.RefCount() > 1);
     requestInfo.UnRef();
@@ -1602,53 +1653,15 @@ void TIndexTabletActor::HandleShardRequestCompleted(
     const TEvIndexTabletPrivate::TEvShardRequestCompleted::TPtr& ev,
     const TActorContext& ctx)
 {
+    Y_UNUSED(ctx);
+
+    // see AddSessionRequestInFlight
+    const auto& requestInfo = ev->Get()->RequestInfo;
+    if (requestInfo && requestInfo->SessionClientId) {
+        RemoveInFlightRequest(*requestInfo);
+    }
+
     WorkerActors.erase(ev->Sender);
-
-    auto& batch = SyncSessionsBatch;
-    auto it = batch.Shards.find(ev->Sender);
-    if (it != batch.Shards.end()) {
-        // A shard has processed the sessions which the sync has sent to it,
-        // or it hasn't responded in time.
-        if (HasError(ev->Get()->GetError())) {
-            auto* info = FindIfPtr(
-                batch.ShardSessionsInfos,
-                [&] (const auto& x) {
-                    return x.ShardId == it->second.ShardId;
-                });
-            TABLET_VERIFY(info);
-            info->Error = ev->Get()->GetError();
-        }
-
-        // the batch doesn't overlap with the session requests in this shard
-        // anymore
-        for (const auto& clientId: it->second.ClientIds) {
-            OnSessionSyncCompleted(clientId);
-        }
-
-        batch.Shards.erase(it);
-        if (batch.Shards.empty()) {
-            CompleteSyncSessionsBatch(ctx);
-        }
-    }
-
-    if (const auto& clientId = ev->Get()->ClientId) {
-        // a session request has been processed by all the shards
-        auto* session = FindSessionByClientId(clientId);
-        if (session
-                && !HasError(ev->Get()->GetError())
-                && session->OnSubSessionConfirmed(ev->Sender))
-        {
-            // It's CreateSession which has added or changed a subsession, and
-            // no later request has changed the subsession again: all the
-            // shards have it now.
-            ExecuteTx<TWriteSession>(
-                ctx,
-                TRequestInfoPtr(),
-                session->GetSessionId());
-        }
-
-        OnSessionRequestCompleted(ctx, clientId);
-    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2435,6 +2448,10 @@ void TIndexTabletActor::RunRegularTasks(const TActorContext& ctx)
 {
     DeleteOldResponseLogEntries(ctx);
     DestroyDeferredNodes(ctx);
+    if (SyncSessionsIncomplete) {
+        // it doesn't wait for the next regular sync of the shard sessions
+        RequestSyncSessions(ctx);
+    }
 
     ctx.Schedule(Config->GetTabletRegularTasksSchedulePeriod(),
         new TEvIndexTabletPrivate::TEvRunRegularTasks());

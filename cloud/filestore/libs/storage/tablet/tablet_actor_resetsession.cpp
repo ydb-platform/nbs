@@ -71,14 +71,16 @@ void TIndexTabletActor::HandleResetSession(
         return;
     }
 
+    UseMainTabletSession(session, msg->Record.GetHeaders());
+
     auto requestInfo = CreateRequestInfo(
         ev->Sender,
         ev->Cookie,
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
+    requestInfo->SessionClientId = clientId;
     AddInFlightRequest<TEvService::TResetSessionMethod>(*requestInfo);
-    OnSessionRequestStarted(clientId);
 
     ExecuteTx<TResetSession>(
         ctx,
@@ -146,6 +148,10 @@ void TIndexTabletActor::ExecuteTx_ResetSession(
         return;
     }
 
+    if (!args.IsContinuation) {
+        SetMainTabletSession(*session, *args.Request.MutableHeaders());
+    }
+
     if (!CheckSessionForDestroy(session, args.SessionSeqNo)) {
         if (args.IsContinuation) {
             args.Error = MakeError(
@@ -208,16 +214,11 @@ void TIndexTabletActor::CompleteTx_ResetSession(
 
     RemoveInFlightRequest(*args.RequestInfo);
 
-    // The request is completed either here, when it's replied to, or by the
-    // shards if it's sent to them.
-    const TString clientId = GetClientId(args.Request);
-
     auto response =
         std::make_unique<TEvService::TEvResetSessionResponse>(args.Error);
 
     if (HasError(args.Error)) {
         NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
-        OnSessionRequestCompleted(ctx, clientId);
         return;
     }
 
@@ -229,7 +230,6 @@ void TIndexTabletActor::CompleteTx_ResetSession(
             LogTag.c_str());
 
         NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
-        OnSessionRequestCompleted(ctx, clientId);
         return;
     }
 
@@ -239,14 +239,16 @@ void TIndexTabletActor::CompleteTx_ResetSession(
         LogTag.c_str(),
         JoinSeq(",", GetFileSystem().GetShardFileSystemIds()).c_str());
 
+    // the request is in flight until the shards respond
+    AddSessionRequestInFlight(*args.RequestInfo);
+
     auto actor = std::make_unique<TResetShardSessionsActor>(
         LogTag,
         SelfId(),
         std::move(args.RequestInfo),
         std::move(args.Request),
         TVector<TString>(shardIds.begin(), shardIds.end()),
-        std::move(response),
-        clientId);
+        std::move(response));
 
     auto actorId = NCloud::Register(ctx, std::move(actor));
     WorkerActors.insert(actorId);
