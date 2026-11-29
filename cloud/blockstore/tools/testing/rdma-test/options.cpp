@@ -128,6 +128,11 @@ void TOptions::Parse(int argc, char** argv)
         .DefaultValue(MaxEagerRequestBytes)
         .StoreResult(&MaxEagerRequestBytes);
 
+    opts.AddLongOption("max-eager-response-bytes")
+        .RequiredArgument("NUM")
+        .DefaultValue(MaxEagerResponseBytes)
+        .StoreResult(&MaxEagerResponseBytes);
+
     opts.AddLongOption("max-inline-request-bytes")
         .RequiredArgument("NUM")
         .DefaultValue(MaxInlineRequestBytes)

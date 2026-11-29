@@ -14,6 +14,7 @@
 
 #include <util/generic/maybe.h>
 #include <util/generic/scope.h>
+#include <util/generic/set.h>
 #include <util/stream/printf.h>
 #include <util/system/mutex.h>
 
@@ -172,11 +173,11 @@ TString MakeExternalDataOption(TStringBuf externalData)
     return TString(buffer, options.Size());
 }
 
-TString MakeInlineResponseBytesOption(ui16 bytes)
+TString MakeEagerResponseBytesOption(ui32 bytes)
 {
     char buffer[RDMA_MAX_CONNECT_PRIVATE_SIZE];
     TOptionWriter options(buffer, sizeof(buffer));
-    options.WriteValue(RDMA_CONNECT_OPTION_INLINE_RESPONSE_BYTES, bytes);
+    options.WriteValue(RDMA_CONNECT_OPTION_EAGER_RESPONSE_BYTES, bytes);
     return TString(buffer, options.Size());
 }
 
@@ -1457,13 +1458,14 @@ TEST(TRdmaServerTest, ShouldParseConnectOptions)
         {TString("\x01", 1), Nothing()},
         // the data is shorter than its size
         {TString("\x01\x0axyz", 5), Nothing()},
-        {MakeInlineResponseBytesOption(256), ""},
-        {MakeExternalDataOption("pipe-5") + MakeInlineResponseBytesOption(256),
+        {MakeEagerResponseBytesOption(256), ""},
+        {MakeExternalDataOption("pipe-5") + MakeEagerResponseBytesOption(256),
          "pipe-5"},
-        // the limit is shorter than two bytes
+        // the limit is shorter than four bytes
         {TString("\x02", 1), Nothing()},
-        {TString("\x02\x01", 2), Nothing()},
-        {MakeExternalDataOption("pipe-6") + TString("\x02\x01", 2), Nothing()},
+        {TString("\x02\x01\x02\x03", 4), Nothing()},
+        {MakeExternalDataOption("pipe-6") + TString("\x02\x01\x02\x03", 4),
+         Nothing()},
     };
 
     struct TResult
@@ -1541,36 +1543,64 @@ TEST(TRdmaServerTest, ShouldParseConnectOptions)
     }
 }
 
-TEST(TRdmaServerTest, ShouldSendSmallResponsesInline)
+TEST(TRdmaServerTest, ShouldSendEagerResponses)
 {
     struct TTestCase
     {
+        ui32 MaxEagerResponseBytes = 0;
         ui16 MaxInlineResponseBytes = 0;
-        // limit of the client, nothing if it does not receive inline responses
-        TMaybe<ui16> ClientInlineResponseBytes;
+        // limit of the client, nothing if it does not receive eager responses
+        TMaybe<ui32> ClientEagerResponseBytes;
         // the device creates a queue pair without inline data only
         bool Refuse = false;
         TVector<ui32> RequestedInlineData;
-        // largest response payload sent inline
-        ui32 InlineResponseBytes = 0;
+        // largest response payload sent alongside TResponseMessage
+        ui32 EagerResponseBytes = 0;
+        // largest message sent inline
+        ui32 MaxInlineData = 0;
     };
 
     const TTestCase testCases[] = {
-        {.MaxInlineResponseBytes = 512,
-         .ClientInlineResponseBytes = 256,
+        // the limit does not depend on the device
+        {.MaxEagerResponseBytes = 4_KB,
+         .ClientEagerResponseBytes = 256,
+         .RequestedInlineData = {16},
+         .EagerResponseBytes = 256},
+        {.MaxEagerResponseBytes = 4_KB,
+         .MaxInlineResponseBytes = 512,
+         .ClientEagerResponseBytes = 8_KB,
          .RequestedInlineData = {512},
-         .InlineResponseBytes = 256},
-        // 100 - sizeof(TResponseMessage) = 84
-        {.MaxInlineResponseBytes = 100,
-         .ClientInlineResponseBytes = 256,
-         .RequestedInlineData = {100},
-         .InlineResponseBytes = 84},
-        {.MaxInlineResponseBytes = 512, .RequestedInlineData = {16}},
-        {.ClientInlineResponseBytes = 256, .RequestedInlineData = {16}},
+         .EagerResponseBytes = 4_KB,
+         .MaxInlineData = 512},
+        // the queue pair is not asked for more than the largest response takes
+        {.MaxEagerResponseBytes = 4_KB,
+         .MaxInlineResponseBytes = 512,
+         .ClientEagerResponseBytes = 100,
+         .RequestedInlineData = {sizeof(TResponseMessage) + 100},
+         .EagerResponseBytes = 100,
+         .MaxInlineData = sizeof(TResponseMessage) + 100},
         {.MaxInlineResponseBytes = 512,
-         .ClientInlineResponseBytes = 256,
+         .ClientEagerResponseBytes = 256,
+         .RequestedInlineData = {16},
+         .MaxInlineData = sizeof(TResponseMessage)},
+        {.MaxEagerResponseBytes = 4_KB,
+         .MaxInlineResponseBytes = 512,
+         .RequestedInlineData = {16},
+         .MaxInlineData = sizeof(TResponseMessage)},
+        // and not for less than it used to be
+        {.MaxEagerResponseBytes = 4_KB,
+         .MaxInlineResponseBytes = 8,
+         .ClientEagerResponseBytes = 256,
+         .RequestedInlineData = {16},
+         .EagerResponseBytes = 256,
+         .MaxInlineData = 8},
+        // eager responses do not need inline data
+        {.MaxEagerResponseBytes = 4_KB,
+         .MaxInlineResponseBytes = 512,
+         .ClientEagerResponseBytes = 256,
          .Refuse = true,
-         .RequestedInlineData = {512, 16}},
+         .RequestedInlineData = {sizeof(TResponseMessage) + 256, 16},
+         .EagerResponseBytes = 256},
     };
 
     struct TCapturingHandler final
@@ -1674,6 +1704,7 @@ TEST(TRdmaServerTest, ShouldSendSmallResponsesInline)
         auto monitoring = CreateMonitoringServiceStub();
         auto serverConfig = std::make_shared<TServerConfig>();
         serverConfig->QueueSize = 2;
+        serverConfig->MaxEagerResponseBytes = testCase.MaxEagerResponseBytes;
         serverConfig->MaxInlineResponseBytes = testCase.MaxInlineResponseBytes;
 
         auto logging =
@@ -1691,9 +1722,9 @@ TEST(TRdmaServerTest, ShouldSendSmallResponsesInline)
         auto endpoint = server->StartEndpoint("::", 10020, handler);
 
         const auto connectMessage = MakeConnectMessage(
-            testCase.ClientInlineResponseBytes
-                ? MakeInlineResponseBytesOption(
-                      *testCase.ClientInlineResponseBytes)
+            testCase.ClientEagerResponseBytes
+                ? MakeEagerResponseBytesOption(
+                      *testCase.ClientEagerResponseBytes)
                 : TString());
         NVerbs::CreateConnection(
             context,
@@ -1729,7 +1760,7 @@ TEST(TRdmaServerTest, ShouldSendSmallResponsesInline)
             memset(msg, 0, sizeof(*msg));
             InitMessageHeader(msg);
             msg->ReqId = reqId;
-            msg->Out.Length = 1_KB;
+            msg->Out.Length = 8_KB;
 
             const ui64 wrId = recv->wr_id;
             context->HandleCompletionEvent = [wrId, byteLen](ibv_wc* wc)
@@ -1773,52 +1804,64 @@ TEST(TRdmaServerTest, ShouldSendSmallResponsesInline)
             return waitSend();
         };
 
-        const ui32 limit = testCase.InlineResponseBytes;
-        const unsigned int flags = limit ? IBV_SEND_INLINE : 0;
+        const ui32 limit = testCase.EagerResponseBytes;
 
-        if (limit) {
-            // the largest payload goes alongside the message
-            const auto send = respond(limit);
-            ASSERT_EQ(2, send.NumSge);
-            ASSERT_EQ(flags, send.Flags);
-            ASSERT_EQ(limit, send.ResponseBytes);
-            ASSERT_EQ(TString(limit, 'x'), send.Payload);
-            ASSERT_EQ(0u, writes.load());
-        }
-
+        size_t expectedWrites = 0;
+        auto check = [&](const TPostedSend& send)
         {
-            // a payload above the limit is written before the message is sent
-            const auto send = respond(limit + 1);
-            ASSERT_EQ(1, send.NumSge);
-            ASSERT_EQ(flags, send.Flags);
-            ASSERT_EQ(limit + 1, send.ResponseBytes);
-            ASSERT_EQ(1u, writes.load());
-        }
+            const ui32 responseBytes = send.ResponseBytes;
+            const bool eager = responseBytes && responseBytes <= limit;
+            const ui32 sendBytes =
+                sizeof(TResponseMessage) + (eager ? responseBytes : 0);
 
+            if (responseBytes > limit) {
+                // the payload is written before the message is sent
+                ++expectedWrites;
+            }
+
+            EXPECT_EQ(eager ? 2 : 1, send.NumSge) << responseBytes;
+            EXPECT_EQ(
+                sendBytes <= testCase.MaxInlineData ? IBV_SEND_INLINE : 0u,
+                send.Flags)
+                << responseBytes;
+            EXPECT_EQ(
+                eager ? TString(responseBytes, 'x') : TString(),
+                send.Payload)
+                << responseBytes;
+            EXPECT_EQ(expectedWrites, writes.load()) << responseBytes;
+        };
+
+        const ui32 inlinePayload =
+            testCase.MaxInlineData > sizeof(TResponseMessage)
+                ? testCase.MaxInlineData - sizeof(TResponseMessage)
+                : 0;
+
+        for (const ui32 responseBytes: TSet<ui32>{
+                 0,
+                 1,
+                 inlinePayload,
+                 inlinePayload + 1,
+                 limit,
+                 limit + 1})
         {
-            const auto send = respond(0);
-            ASSERT_EQ(1, send.NumSge);
-            ASSERT_EQ(flags, send.Flags);
-            ASSERT_EQ(0u, send.ResponseBytes);
-            ASSERT_EQ(1u, writes.load());
+            const auto send = respond(responseBytes);
+            ASSERT_EQ(responseBytes, send.ResponseBytes);
+            check(send);
         }
 
         {
             // a malformed request is rejected with an error in the response
             receive(++reqId, sizeof(TRequestMessage) + 1);
 
-            const auto send = waitSend();
+            auto send = waitSend();
             ASSERT_LT(0u, send.ResponseBytes);
-            ASSERT_EQ(flags, send.Flags);
-            if (limit) {
-                ASSERT_EQ(2, send.NumSge);
-                ASSERT_EQ(send.ResponseBytes, send.Payload.size());
-                ASSERT_EQ(1u, writes.load());
-            } else {
-                ASSERT_EQ(1, send.NumSge);
-                ASSERT_EQ(2u, writes.load());
-            }
             ASSERT_EQ(calls, handler->Calls.load());
+
+            if (send.NumSge == 2) {
+                ASSERT_EQ(send.ResponseBytes, send.Payload.size());
+                send.Payload = TString(send.ResponseBytes, 'x');
+            }
+            check(send);
         }
     }
 }

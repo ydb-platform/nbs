@@ -61,6 +61,15 @@ void TServerConfig::Validate(TLog& log)
                                        "chunks)");
         MaxEagerRequestBytes = maxEagerRequestBytes;
     }
+    if (MaxEagerResponseBytes > MaxBufferSize) {
+        RDMA_WARN(
+            log,
+            "MaxEagerResponseBytes=" << MaxEagerResponseBytes
+                                     << " is greater than MaxBufferSize, set "
+                                        "MaxEagerResponseBytes="
+                                     << MaxBufferSize);
+        MaxEagerResponseBytes = MaxBufferSize;
+    }
     if (QpTimeout > FiveBitsMax) {
         RDMA_WARN(
             log,
@@ -111,6 +120,7 @@ void TServerConfig::DumpHtml(IOutputStream& out) const
                 ENTRY(QpMinRnrTimer, static_cast<ui32>(QpMinRnrTimer));
                 ENTRY(QpRnrRetryCount, static_cast<ui32>(QpRnrRetryCount));
                 ENTRY(MaxEagerRequestBytes, MaxEagerRequestBytes);
+                ENTRY(MaxEagerResponseBytes, MaxEagerResponseBytes);
                 ENTRY(MaxInlineResponseBytes, MaxInlineResponseBytes);
             }
         }

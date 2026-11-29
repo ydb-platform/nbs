@@ -38,6 +38,7 @@ struct TTestContext: TAtomicRefCount<TTestContext>
     TSpinLock CompletionLock;
     TAtomic PostRecvCounter = 0;
     std::atomic<ui32> RKey = 0;
+    std::atomic<ui32> MaxInlineData = 0;
 
     std::function<void(ibv_qp* qp, ibv_send_wr* wr)> PostSend;
     std::function<void(ibv_qp* qp, ibv_recv_wr* wr)> PostRecv;

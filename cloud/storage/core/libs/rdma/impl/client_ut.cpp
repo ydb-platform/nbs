@@ -216,6 +216,19 @@ TEST(TRdmaClientTest, ShouldAlignEagerLimitAtValidate)
     serverConfig.MaxEagerRequestBytes = 8 * pageSize;
     serverConfig.Validate(log);
     EXPECT_EQ(4 * pageSize, serverConfig.MaxEagerRequestBytes);
+
+    clientConfig.MaxEagerResponseBytes = 2 * pageSize;
+    clientConfig.Validate(log);
+    EXPECT_EQ(2 * pageSize, clientConfig.MaxEagerResponseBytes);
+
+    clientConfig.MaxEagerResponseBytes = 4 * pageSize;
+    clientConfig.Validate(log);
+    EXPECT_EQ(3 * pageSize + 1, clientConfig.MaxEagerResponseBytes);
+
+    serverConfig.MaxBufferSize = 3 * pageSize + 1;
+    serverConfig.MaxEagerResponseBytes = 4 * pageSize;
+    serverConfig.Validate(log);
+    EXPECT_EQ(3 * pageSize + 1, serverConfig.MaxEagerResponseBytes);
 }
 
 TEST(TRdmaClientTest, ShouldUseConfiguredResolveTimeoutAndQpParamsOnConnect)
@@ -2514,22 +2527,69 @@ TEST(TRdmaClientTest, ShouldNotStartEndpointWithTooLargeExternalData)
     ASSERT_EQ(E_ARGUMENT, result.GetError().GetCode());
 }
 
-TEST(TRdmaClientTest, ShouldCreateQueuePairWithInlineData)
+TEST(TRdmaClientTest, ShouldSendRequestsInline)
 {
+    const ui32 pageSize = GetPlatformPageSize();
+
     struct TTestCase
     {
         ui16 MaxInlineRequestBytes = 0;
+        ui32 MaxEagerRequestBytes = 0;
         // the device creates a queue pair without inline data only
         bool Refuse = false;
+        // max_inline_data of the created queue pair if it is not the
+        // requested one
+        TMaybe<ui32> GrantedInlineData;
         TVector<ui32> RequestedInlineData;
+        // TRequestMessage alone is sent inline
+        bool InlineMessage = false;
+        // TRequestMessage with a page of eager payload is sent inline
+        bool InlineEagerRequest = false;
     };
 
-    const TTestCase testCases[] = {
+    TVector<TTestCase> testCases = {
         {.RequestedInlineData = {16}},
-        {.MaxInlineRequestBytes = 512, .RequestedInlineData = {512}},
+        // the queue pair is not asked for more than the largest request takes
+        {.MaxInlineRequestBytes = 512,
+         .RequestedInlineData = {sizeof(TRequestMessage)},
+         .InlineMessage = true},
         {.MaxInlineRequestBytes = 512,
          .Refuse = true,
-         .RequestedInlineData = {512, 16}},
+         .RequestedInlineData = {sizeof(TRequestMessage), 16}},
+        {.MaxInlineRequestBytes = 512,
+         .GrantedInlineData = sizeof(TRequestMessage) - 1,
+         .RequestedInlineData = {sizeof(TRequestMessage)}},
+        {.MaxInlineRequestBytes = sizeof(TRequestMessage) - 1,
+         .RequestedInlineData = {sizeof(TRequestMessage) - 1}},
+        // and not for less than it used to be
+        {.MaxInlineRequestBytes = 8, .RequestedInlineData = {16}},
+        {.MaxInlineRequestBytes = 512,
+         .MaxEagerRequestBytes = 2 * pageSize,
+         .RequestedInlineData = {512},
+         .InlineMessage = true},
+    };
+
+    const ui32 eagerRequestBytes = sizeof(TRequestMessage) + pageSize;
+    if (eagerRequestBytes <= Max<ui16>()) {
+        testCases.push_back({
+            .MaxInlineRequestBytes = static_cast<ui16>(eagerRequestBytes),
+            .MaxEagerRequestBytes = 2 * pageSize,
+            .RequestedInlineData = {eagerRequestBytes},
+            .InlineMessage = true,
+            .InlineEagerRequest = true,
+        });
+        testCases.push_back({
+            .MaxInlineRequestBytes = static_cast<ui16>(eagerRequestBytes - 1),
+            .MaxEagerRequestBytes = 2 * pageSize,
+            .RequestedInlineData = {eagerRequestBytes - 1},
+            .InlineMessage = true,
+        });
+    }
+
+    struct TSentRequest
+    {
+        int NumSge = 0;
+        unsigned int Flags = 0;
     };
 
     for (const auto& testCase: testCases) {
@@ -2544,6 +2604,9 @@ TEST(TRdmaClientTest, ShouldCreateQueuePairWithInlineData)
             if (testCase.Refuse && attr->cap.max_inline_data > 16) {
                 STORAGE_THROW_SERVICE_ERROR(EINVAL) << "ibv_create_qp error";
             }
+            if (testCase.GrantedInlineData) {
+                attr->cap.max_inline_data = *testCase.GrantedInlineData;
+            }
         };
 
         // CreateQP and HandleConnect are called from the same thread
@@ -2556,6 +2619,7 @@ TEST(TRdmaClientTest, ShouldCreateQueuePairWithInlineData)
 
             TAcceptMessage acceptMsg{};
             InitMessageHeader(&acceptMsg);
+            acceptMsg.MaxEagerRequestBytes = testCase.MaxEagerRequestBytes;
             NVerbs::EnqueueAcceptEvent(
                 testContext,
                 id,
@@ -2563,10 +2627,15 @@ TEST(TRdmaClientTest, ShouldCreateQueuePairWithInlineData)
                 sizeof(acceptMsg));
         };
 
+        TMutex lock;
+        TVector<TSentRequest> sentRequests;
+
         auto verbs = NVerbs::CreateTestVerbs(testContext);
         auto monitoring = CreateMonitoringServiceStub();
         auto clientConfig = std::make_shared<TClientConfig>();
+        clientConfig->MaxResponseDelay = 4s;
         clientConfig->MaxInlineRequestBytes = testCase.MaxInlineRequestBytes;
+        clientConfig->MaxEagerRequestBytes = testCase.MaxEagerRequestBytes;
 
         auto logging =
             CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
@@ -2587,35 +2656,101 @@ TEST(TRdmaClientTest, ShouldCreateQueuePairWithInlineData)
         ASSERT_EQ(testCase.RequestedInlineData, requested);
         // the limit of requests is not negotiated
         ASSERT_EQ(sizeof(TConnectMessage), messageSize);
+
+        testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
+        {
+            if (wr->opcode == IBV_WR_SEND) {
+                with_lock (lock) {
+                    sentRequests.push_back({
+                        .NumSge = wr->num_sge,
+                        .Flags = wr->send_flags,
+                    });
+                }
+            }
+            PostSend<TRequestMessage>(testContext, qp, wr);
+        };
+
+        auto execute = [&](size_t requestBytes)
+        {
+            TManualEvent ev;
+
+            auto ctx = std::make_unique<TRequestContext>();
+            ctx->Handler = [&](TStringBuf, TStringBuf, ui32, size_t)
+            {
+                ev.Signal();
+            };
+
+            auto request = endpoint->AllocateRequest(
+                std::make_shared<TClientHandler>(),
+                std::move(ctx),
+                requestBytes,
+                1024);
+            Y_ABORT_UNLESS(!HasError(request));
+
+            endpoint->SendRequest(
+                request.ExtractResult(),
+                MakeIntrusive<TCallContextBase>(0u));
+
+            while (true) {
+                auto guard = Guard(testContext->CompletionLock);
+
+                if (testContext->RecvEvents && testContext->ReqIds) {
+                    auto* re = testContext->RecvEvents.front();
+                    auto* responseMsg = reinterpret_cast<TResponseMessage*>(
+                        re->sg_list[0].addr);
+                    Zero(*responseMsg);
+                    InitMessageHeader(responseMsg);
+                    responseMsg->ReqId = testContext->ReqIds.front();
+
+                    testContext->ReqIds.pop_front();
+                    testContext->RecvEvents.pop_front();
+                    testContext->ProcessedRecvEvents.push_back(re);
+                    testContext->CompletionHandle.Set();
+                    break;
+                }
+            }
+
+            Y_ABORT_UNLESS(ev.WaitT(clientConfig->MaxResponseDelay + 1s));
+
+            auto guard = Guard(lock);
+            return sentRequests.back();
+        };
+
+        // the payload is too big for an eager request
+        auto sent = execute(testCase.MaxEagerRequestBytes + pageSize);
+        ASSERT_EQ(1, sent.NumSge);
+        ASSERT_EQ(
+            testCase.InlineMessage ? IBV_SEND_INLINE : 0u,
+            sent.Flags);
+
+        if (testCase.MaxEagerRequestBytes) {
+            sent = execute(pageSize);
+            ASSERT_EQ(2, sent.NumSge);
+            ASSERT_EQ(
+                testCase.InlineEagerRequest ? IBV_SEND_INLINE : 0u,
+                sent.Flags);
+        }
     }
 }
 
-TEST(TRdmaClientTest, ShouldAnnounceInlineResponseBytesOnEveryConnect)
+TEST(TRdmaClientTest, ShouldAnnounceEagerResponseBytesOnEveryConnect)
 {
     struct TTestCase
     {
         TString ExternalData;
-        ui16 MaxInlineResponseBytes = 0;
+        ui32 MaxEagerResponseBytes = 0;
         TString Options;
-        // payload part of a recv WR
-        ui32 RecvPayloadBytes = 0;
     };
 
     // flag and limit of the response payload (256)
     const TTestCase testCases[] = {
         {.ExternalData = "",
-         .MaxInlineResponseBytes = sizeof(TResponseMessage) + 256,
-         .Options = TString("\x02\x00\x01", 3),
-         .RecvPayloadBytes = 256},
+         .MaxEagerResponseBytes = 256,
+         .Options = TString("\x02\x00\x01\x00\x00", 5)},
         {.ExternalData = "pipe-1",
-         .MaxInlineResponseBytes = sizeof(TResponseMessage) + 256,
-         .Options = TString("\x01\x06pipe-1\x02\x00\x01", 11),
-         .RecvPayloadBytes = 256},
-        // no room for a payload
-        {.ExternalData = "",
-         .MaxInlineResponseBytes = sizeof(TResponseMessage),
-         .Options = "",
-         .RecvPayloadBytes = 0},
+         .MaxEagerResponseBytes = 256,
+         .Options = TString("\x01\x06pipe-1\x02\x00\x01\x00\x00", 13)},
+        {.ExternalData = "", .MaxEagerResponseBytes = 0, .Options = ""},
     };
 
     for (const auto& testCase: testCases) {
@@ -2644,7 +2779,7 @@ TEST(TRdmaClientTest, ShouldAnnounceInlineResponseBytesOnEveryConnect)
         auto verbs = NVerbs::CreateTestVerbs(testContext);
         auto monitoring = CreateMonitoringServiceStub();
         auto clientConfig = std::make_shared<TClientConfig>();
-        clientConfig->MaxInlineResponseBytes = testCase.MaxInlineResponseBytes;
+        clientConfig->MaxEagerResponseBytes = testCase.MaxEagerResponseBytes;
 
         auto logging =
             CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
@@ -2703,10 +2838,10 @@ TEST(TRdmaClientTest, ShouldAnnounceInlineResponseBytesOnEveryConnect)
                         sizeof(TResponseMessage),
                         recv->sg_list[0].length);
 
-                    if (testCase.RecvPayloadBytes) {
+                    if (testCase.MaxEagerResponseBytes) {
                         ASSERT_EQ(2, recv->num_sge);
                         ASSERT_EQ(
-                            testCase.RecvPayloadBytes,
+                            testCase.MaxEagerResponseBytes,
                             recv->sg_list[1].length);
                         payloads.push_back(recv->sg_list[1].addr);
                     } else {
@@ -2718,7 +2853,7 @@ TEST(TRdmaClientTest, ShouldAnnounceInlineResponseBytesOnEveryConnect)
                 Sort(payloads);
                 for (size_t j = 1; j < payloads.size(); ++j) {
                     ASSERT_LE(
-                        payloads[j - 1] + testCase.RecvPayloadBytes,
+                        payloads[j - 1] + testCase.MaxEagerResponseBytes,
                         payloads[j]);
                 }
             }
@@ -2726,7 +2861,7 @@ TEST(TRdmaClientTest, ShouldAnnounceInlineResponseBytesOnEveryConnect)
     }
 }
 
-TEST(TRdmaClientTest, ShouldReceiveInlineResponses)
+TEST(TRdmaClientTest, ShouldReceiveEagerResponses)
 {
     auto testContext = MakeIntrusive<NVerbs::TTestContext>();
     testContext->AllowConnect = true;
@@ -2736,7 +2871,7 @@ TEST(TRdmaClientTest, ShouldReceiveInlineResponses)
     auto clientConfig = std::make_shared<TClientConfig>();
     clientConfig->MaxReconnectDelay = 5s;
     clientConfig->MaxResponseDelay = 4s;
-    clientConfig->MaxInlineResponseBytes = sizeof(TResponseMessage) + 128;
+    clientConfig->MaxEagerResponseBytes = 128;
 
     auto logging =
         CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
@@ -2757,7 +2892,7 @@ TEST(TRdmaClientTest, ShouldReceiveInlineResponses)
 
     // completes a recv WR with a response, the payload comes either
     // alongside the message or not at all (as if written by RDMA_WRITE)
-    auto respond = [&](ui32 responseBytes, TStringBuf inlinePayload)
+    auto respond = [&](ui32 responseBytes, TStringBuf eagerPayload)
     {
         while (true) {
             with_lock (testContext->CompletionLock) {
@@ -2772,12 +2907,12 @@ TEST(TRdmaClientTest, ShouldReceiveInlineResponses)
 
                     memcpy(
                         reinterpret_cast<char*>(re->sg_list[1].addr),
-                        inlinePayload.data(),
-                        inlinePayload.size());
+                        eagerPayload.data(),
+                        eagerPayload.size());
 
                     const ui64 wrId = re->wr_id;
                     const ui32 byteLen =
-                        sizeof(TResponseMessage) + inlinePayload.size();
+                        sizeof(TResponseMessage) + eagerPayload.size();
                     testContext->HandleCompletionEvent =
                         [wrId, byteLen](ibv_wc* wc)
                     {
@@ -2803,7 +2938,7 @@ TEST(TRdmaClientTest, ShouldReceiveInlineResponses)
         TString Data;
     };
 
-    auto execute = [&](ui32 responseBytes, TStringBuf inlinePayload)
+    auto execute = [&](ui32 responseBytes, TStringBuf eagerPayload)
     {
         TManualEvent ev;
         TMaybe<TResponse> response;
@@ -2832,7 +2967,7 @@ TEST(TRdmaClientTest, ShouldReceiveInlineResponses)
             1024);
         Y_ABORT_UNLESS(!HasError(request));
 
-        // tells an inline payload from the buffer content
+        // tells an eager payload from the buffer content
         auto responseBuffer = request.GetResult()->ResponseBuffer;
         memset(const_cast<char*>(responseBuffer.data()), 'r', 1024);
 
@@ -2840,7 +2975,7 @@ TEST(TRdmaClientTest, ShouldReceiveInlineResponses)
             request.ExtractResult(),
             MakeIntrusive<TCallContextBase>(0u));
 
-        respond(responseBytes, inlinePayload);
+        respond(responseBytes, eagerPayload);
         ev.WaitT(clientConfig->MaxResponseDelay + 1s);
 
         return response;
@@ -2862,7 +2997,7 @@ TEST(TRdmaClientTest, ShouldReceiveInlineResponses)
     ASSERT_EQ(maxPayload.size(), response->ResponseBytes);
     ASSERT_EQ(maxPayload, response->Data);
 
-    // the response buffer is left as it is without an inline payload
+    // the response buffer is left as it is without an eager payload
     response = execute(7, {});
     ASSERT_TRUE(response.Defined());
     ASSERT_EQ(7u, response->ResponseBytes);
@@ -2882,7 +3017,7 @@ TEST(TRdmaClientTest, ShouldReceiveInlineResponses)
     ASSERT_EQ(0, GetClientCounters(monitoring)->GetCounter("Errors")->Val());
 }
 
-TEST(TRdmaClientTest, ShouldDisconnectOnMalformedInlineResponse)
+TEST(TRdmaClientTest, ShouldDisconnectOnMalformedEagerResponse)
 {
     struct TTestCase
     {
@@ -2920,7 +3055,7 @@ TEST(TRdmaClientTest, ShouldDisconnectOnMalformedInlineResponse)
         auto verbs = NVerbs::CreateTestVerbs(testContext);
         auto monitoring = CreateMonitoringServiceStub();
         auto clientConfig = std::make_shared<TClientConfig>();
-        clientConfig->MaxInlineResponseBytes = sizeof(TResponseMessage) + 128;
+        clientConfig->MaxEagerResponseBytes = 128;
 
         auto logging =
             CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});

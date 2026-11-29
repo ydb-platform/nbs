@@ -75,17 +75,22 @@ message TRdmaServer
     optional uint32 QpMinRnrTimer = 21;
 
     // The largest user payload that can be received alongside
-    // `TRequestMessage`. Sending both in one go makes a separate `RDMA_READ`
+    // "TRequestMessage". Sending both in one go makes a separate "RDMA_READ"
     // unnecessary. Rounded up to a page multiple. 0 disables.
     optional uint32 MaxEagerRequestBytes = 22;
 
     // The most bytes of a response that the device sends inline
-    // (IBV_SEND_INLINE), `TResponseMessage` included: max_inline_data of the
-    // queue pair. A payload goes inline, without a separate `RDMA_WRITE`, if
-    // the client is ready to receive it, see `TRdmaClient`. If the device is
-    // unable to create a queue pair with that much inline data, inline
-    // responses are disabled. 0 disables.
+    // (IBV_SEND_INLINE), "TResponseMessage" included: max_inline_data of the
+    // queue pair. "TResponseMessage" is sent inline if it fits, alone or with
+    // the payload of an eager response, see "MaxEagerResponseBytes". If the
+    // device is unable to create a queue pair with that much inline data,
+    // inline responses are disabled. 0 disables.
     optional uint32 MaxInlineResponseBytes = 23;
+
+    // The largest user payload that can be sent alongside "TResponseMessage".
+    // Sending both in one go makes a separate "RDMA_WRITE" unnecessary. The
+    // effective limit is min(client, server). 0 disables.
+    optional uint32 MaxEagerResponseBytes = 24;
 }
 
 message TRdmaClient
@@ -157,20 +162,22 @@ message TRdmaClient
     // RecvQueueSize * 2.
     optional uint32 MemoryWindowsPoolSize = 23;
 
-    // The largest user payload that can be sent alongside `TRequestMessage`.
-    // Sending both in one go makes a separate `RDMA_READ` unnecessary. The
+    // The largest user payload that can be sent alongside "TRequestMessage".
+    // Sending both in one go makes a separate "RDMA_READ" unnecessary. The
     // effective limit is min(client, server). 0 disables.
     optional uint32 MaxEagerRequestBytes = 24;
 
     // The most bytes of a request that the device sends inline
-    // (IBV_SEND_INLINE), `TRequestMessage` included: max_inline_data of the
-    // queue pair. A payload goes inline only as an eager request, see
-    // `MaxEagerRequestBytes`. If the device is unable to create a queue pair
-    // with that much inline data, inline requests are disabled. 0 disables.
+    // (IBV_SEND_INLINE), "TRequestMessage" included: max_inline_data of the
+    // queue pair. "TRequestMessage" is sent inline if it fits, alone or with
+    // the payload of an eager request, see "MaxEagerRequestBytes". If the
+    // device is unable to create a queue pair with that much inline data,
+    // inline requests are disabled. 0 disables.
     optional uint32 MaxInlineRequestBytes = 25;
 
-    // The most bytes of a response that is received inline, `TResponseMessage`
-    // included: what the device of the server sends inline, see `TRdmaServer`.
-    // The client prepares receive buffers for the payload part. 0 disables.
-    optional uint32 MaxInlineResponseBytes = 26;
+    // The largest user payload that can be received alongside
+    // "TResponseMessage", the client keeps a receive buffer of this size for
+    // every entry of the receive queue. The effective limit is
+    // min(client, server). 0 disables.
+    optional uint32 MaxEagerResponseBytes = 26;
 }

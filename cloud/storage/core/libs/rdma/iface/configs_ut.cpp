@@ -179,31 +179,32 @@ TYPED_TEST(TOptionalFieldsTest, ShouldSetZeroValue)
     EXPECT_EQ(0, config.QpRnrRetryCount);
 }
 
-TEST(TInlineLimitsTest, ShouldReadInlineLimitsFromProto)
+TEST(TEagerResponseTest, ShouldReadEagerAndInlineLimitsFromProto)
 {
-    NProto::TRdmaClient proto;
-    auto config = CreateClientConfig(proto);
-    EXPECT_EQ(0u, config.MaxInlineRequestBytes);
-    EXPECT_EQ(0u, config.MaxInlineResponseBytes);
+    NProto::TRdmaClient clientProto;
+    auto clientConfig = CreateClientConfig(clientProto);
+    EXPECT_EQ(0u, clientConfig.MaxEagerResponseBytes);
+    EXPECT_EQ(0u, clientConfig.MaxInlineRequestBytes);
 
-    proto.SetMaxInlineRequestBytes(512);
-    proto.SetMaxInlineResponseBytes(256);
-    config = CreateClientConfig(proto);
-    EXPECT_EQ(512u, config.MaxInlineRequestBytes);
-    EXPECT_EQ(256u, config.MaxInlineResponseBytes);
+    clientProto.SetMaxEagerResponseBytes(128_KB);
+    clientProto.SetMaxInlineRequestBytes(512);
+    clientConfig = CreateClientConfig(clientProto);
+    EXPECT_EQ(128_KB, clientConfig.MaxEagerResponseBytes);
+    EXPECT_EQ(512u, clientConfig.MaxInlineRequestBytes);
 
-    proto.SetMaxInlineRequestBytes(Max<ui16>() + 1);
-    proto.SetMaxInlineResponseBytes(Max<ui32>());
-    config = CreateClientConfig(proto);
-    EXPECT_EQ(Max<ui16>(), config.MaxInlineRequestBytes);
-    EXPECT_EQ(Max<ui16>(), config.MaxInlineResponseBytes);
+    clientProto.SetMaxInlineRequestBytes(Max<ui16>() + 1);
+    clientConfig = CreateClientConfig(clientProto);
+    EXPECT_EQ(Max<ui16>(), clientConfig.MaxInlineRequestBytes);
 
     NProto::TRdmaServer serverProto;
     auto serverConfig = CreateServerConfig(serverProto);
+    EXPECT_EQ(0u, serverConfig.MaxEagerResponseBytes);
     EXPECT_EQ(0u, serverConfig.MaxInlineResponseBytes);
 
+    serverProto.SetMaxEagerResponseBytes(128_KB);
     serverProto.SetMaxInlineResponseBytes(512);
     serverConfig = CreateServerConfig(serverProto);
+    EXPECT_EQ(128_KB, serverConfig.MaxEagerResponseBytes);
     EXPECT_EQ(512u, serverConfig.MaxInlineResponseBytes);
 
     serverProto.SetMaxInlineResponseBytes(Max<ui16>() + 1);

@@ -79,8 +79,8 @@ inline TClientConfig CreateClientConfig(const NProto::TRdmaClient& config)
     SET(ResolveTimeout, TDuration::MilliSeconds);
     SET(FlushTimeout, TDuration::MilliSeconds);
     SET(MaxEagerRequestBytes);
+    SET(MaxEagerResponseBytes);
     SET(MaxInlineRequestBytes, ConvertRdmaInlineBytes);
-    SET(MaxInlineResponseBytes, ConvertRdmaInlineBytes);
     SET(UseMemoryWindows);
     SET(MemoryWindowsPoolSize);
 
@@ -131,6 +131,7 @@ inline TServerConfig CreateServerConfig(const NProto::TRdmaServer& config)
     SET(RecvQueueSize);
     SET(StrictValidation);
     SET(MaxEagerRequestBytes);
+    SET(MaxEagerResponseBytes);
     SET(MaxInlineResponseBytes, ConvertRdmaInlineBytes);
 
     SET_OPTIONAL(QpRetryCount);

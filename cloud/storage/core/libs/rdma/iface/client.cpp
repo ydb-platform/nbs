@@ -44,6 +44,15 @@ void TClientConfig::Validate(TLog& log)
                                     << MaxBufferSize);
         MaxEagerRequestBytes = MaxBufferSize;
     }
+    if (MaxEagerResponseBytes > MaxBufferSize) {
+        RDMA_WARN(
+            log,
+            "MaxEagerResponseBytes=" << MaxEagerResponseBytes
+                                     << " is greater than MaxBufferSize, set "
+                                        "MaxEagerResponseBytes="
+                                     << MaxBufferSize);
+        MaxEagerResponseBytes = MaxBufferSize;
+    }
     if (QpTimeout > FiveBitsMax) {
         RDMA_WARN(
             log,
@@ -95,8 +104,8 @@ void TClientConfig::DumpHtml(IOutputStream& out) const
                 ENTRY(QpMinRnrTimer, static_cast<ui32>(QpMinRnrTimer));
                 ENTRY(QpRnrRetryCount, static_cast<ui32>(QpRnrRetryCount));
                 ENTRY(MaxEagerRequestBytes, MaxEagerRequestBytes);
+                ENTRY(MaxEagerResponseBytes, MaxEagerResponseBytes);
                 ENTRY(MaxInlineRequestBytes, MaxInlineRequestBytes);
-                ENTRY(MaxInlineResponseBytes, MaxInlineResponseBytes);
                 ENTRY(UseMemoryWindows, UseMemoryWindows);
                 ENTRY(MemoryWindowsPoolSize, MemoryWindowsPoolSize);
             }
