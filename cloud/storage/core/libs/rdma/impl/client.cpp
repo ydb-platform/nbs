@@ -62,6 +62,7 @@ constexpr TDuration POLL_TIMEOUT = TDuration::Seconds(1);
 constexpr TDuration MIN_CONNECT_TIMEOUT = TDuration::Seconds(1);
 constexpr TDuration MIN_RECONNECT_DELAY = TDuration::MilliSeconds(10);
 constexpr TDuration INSTANT_RECONNECT_DELAY = TDuration::MicroSeconds(1);
+constexpr size_t MAX_ABORTED_REQUEST_IDS = RDMA_MAX_REQID / 2;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -198,23 +199,47 @@ class TActiveRequests
 private:
     ui32 RequestIdGenerator = 0;
     TMap<ui32, TRequestPtr> Requests;
+    THashSet<ui32> AbortedIds;
 
 public:
     [[nodiscard]] ui32 CreateId()
     {
         for (;;) {
-            Y_DEBUG_ABORT_UNLESS(Requests.size() < RDMA_MAX_REQID - 1);
+            Y_DEBUG_ABORT_UNLESS(
+                Requests.size() + AbortedIds.size() < RDMA_MAX_REQID - 1);
 
             if (RequestIdGenerator >= RDMA_MAX_REQID) {
                 RequestIdGenerator = 0;
             }
             const ui32 reqId = ++RequestIdGenerator;
             // must be unique through all in-flight requests
-            if (Requests.find(reqId) == Requests.end()) {
+            if (Requests.find(reqId) == Requests.end() &&
+                !AbortedIds.contains(reqId))
+            {
                 Y_DEBUG_ABORT_UNLESS(reqId > 0 && reqId <= RDMA_MAX_REQID);
                 return reqId;
             }
         }
+    }
+
+    void KeepAbortedId(ui32 reqId)
+    {
+        AbortedIds.insert(reqId);
+    }
+
+    void ReleaseAbortedId(ui32 reqId)
+    {
+        AbortedIds.erase(reqId);
+    }
+
+    void ReleaseAbortedIds()
+    {
+        AbortedIds.clear();
+    }
+
+    size_t AbortedIdsCount() const
+    {
+        return AbortedIds.size();
     }
 
     [[nodiscard]] ui32 GetCurrentId() const
@@ -1344,6 +1369,7 @@ void TClientEndpoint::AbortRequests() noexcept
         RDMA_DEBUG("abort request " << req->ReqId);
         AbortRequest(std::move(req), E_RDMA_UNAVAILABLE, "endpoint is unavailable");
     }
+    ActiveRequests.ReleaseAbortedIds();
 
     // drop all invalidations
     Counters->InvalidationDequeued(InvalidationQueue.size());
@@ -1383,8 +1409,18 @@ void TClientEndpoint::AbortRequest(
             Counters->RequestAborted();
             break;
 
-        case ERequestState::Started:
         case ERequestState::SendRequest:
+            // a late response must not be taken for a response to another
+            // request with the same id
+            ActiveRequests.KeepAbortedId(req->ReqId);
+            if (ActiveRequests.AbortedIdsCount() > MAX_ABORTED_REQUEST_IDS) {
+                RDMA_ERROR("too many aborted requests wait for a response");
+                Counters->Error();
+                Disconnect();
+            }
+            [[fallthrough]];
+
+        case ERequestState::Started:
         case ERequestState::InvalidateBuffers:
             Counters->RequestAborted();
             break;
@@ -1887,6 +1923,7 @@ void TClientEndpoint::RecvResponseCompleted(
 
     // request has been aborted
     if (!req) {
+        ActiveRequests.ReleaseAbortedId(reqId);
         return;
     }
 

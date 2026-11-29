@@ -3011,4 +3011,230 @@ TEST(TRdmaClientTest, ShouldDisconnectOnMalformedInlineResponse)
     }
 }
 
+TEST(TRdmaClientTest, ShouldNotReuseIdOfAbortedRequestUntilItsResponse)
+{
+    auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+    testContext->AllowConnect = true;
+
+    std::atomic<ui32> abortedReqId = 0;
+    std::atomic<size_t> reuses = 0;
+    std::atomic<size_t> completed = 0;
+    std::atomic<size_t> failed = 0;
+
+    auto verbs = NVerbs::CreateTestVerbs(testContext);
+    auto monitoring = CreateMonitoringServiceStub();
+    auto clientConfig = std::make_shared<TClientConfig>();
+    clientConfig->QueueSize = 128;
+
+    auto logging = CreateLoggingService("console");
+
+    auto client = CreateTestClient(verbs, logging, monitoring, clientConfig);
+    client->Start();
+    Y_DEFER
+    {
+        client->Stop();
+    };
+
+    auto endpoint = client->StartEndpoint("::", 10020).ExtractValueSync();
+
+    testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
+    {
+        const auto* msg =
+            reinterpret_cast<const TRequestMessage*>(wr->sg_list[0].addr);
+        if (msg->ReqId == abortedReqId.load()) {
+            ++reuses;
+        }
+        PostSend<TRequestMessage>(testContext, qp, wr);
+    };
+
+    auto handler = std::make_shared<TClientHandler>();
+
+    auto send = [&]
+    {
+        auto ctx = std::make_unique<TRequestContext>();
+        ctx->Handler = [&](TStringBuf, TStringBuf, ui32 status, size_t)
+        {
+            if (status == RDMA_PROTO_OK) {
+                ++completed;
+            } else {
+                ++failed;
+            }
+        };
+
+        auto request =
+            endpoint->AllocateRequest(handler, std::move(ctx), 16, 16);
+        Y_ABORT_UNLESS(!HasError(request));
+
+        return endpoint->SendRequest(
+            request.ExtractResult(),
+            MakeIntrusive<TCallContextBase>(0u));
+    };
+
+    // completes a posted recv WR with a response to the given request
+    auto respond = [&](ibv_recv_wr* recv, ui32 reqId)
+    {
+        auto* responseMsg =
+            reinterpret_cast<TResponseMessage*>(recv->sg_list[0].addr);
+        Zero(*responseMsg);
+        InitMessageHeader(responseMsg);
+        responseMsg->ReqId = reqId;
+
+        testContext->ProcessedRecvEvents.push_back(recv);
+        testContext->CompletionHandle.Set();
+    };
+
+    // the request is sent and aborted, there is no response to it so far
+
+    const ui64 clientReqId = send();
+
+    ui32 reqId = 0;
+    while (!reqId) {
+        with_lock (testContext->CompletionLock) {
+            if (testContext->ReqIds) {
+                reqId = testContext->ReqIds.front();
+                testContext->ReqIds.pop_front();
+            }
+        }
+    }
+
+    endpoint->CancelRequest(clientReqId);
+    while (failed.load() != 1) {
+        SpinLockPause();
+    }
+    abortedReqId = reqId;
+
+    auto execute = [&](size_t count)
+    {
+        const size_t done = completed.load();
+
+        for (size_t sent = 0; sent < count;) {
+            const size_t batch = Min<size_t>(100, count - sent);
+            for (size_t i = 0; i < batch; ++i) {
+                send();
+            }
+            sent += batch;
+
+            while (completed.load() != done + sent) {
+                with_lock (testContext->CompletionLock) {
+                    while (testContext->RecvEvents && testContext->ReqIds) {
+                        auto* recv = testContext->RecvEvents.front();
+                        testContext->RecvEvents.pop_front();
+
+                        respond(recv, testContext->ReqIds.front());
+                        testContext->ReqIds.pop_front();
+                    }
+                }
+                SpinLockPause();
+            }
+        }
+    };
+
+    // ids make a full circle
+    execute(RDMA_MAX_REQID + 100);
+    ASSERT_EQ(0u, reuses.load());
+
+    // the late response arrives
+    while (true) {
+        auto guard = Guard(testContext->CompletionLock);
+        if (testContext->RecvEvents) {
+            auto* recv = testContext->RecvEvents.front();
+            testContext->RecvEvents.pop_front();
+
+            respond(recv, reqId);
+            break;
+        }
+    }
+
+    execute(RDMA_MAX_REQID + 100);
+    ASSERT_EQ(1u, reuses.load());
+
+    ASSERT_EQ(1u, failed.load());
+    ASSERT_EQ(0, GetClientCounters(monitoring)->GetCounter("Errors")->Val());
+}
+
+TEST(TRdmaClientTest, ShouldDisconnectOnTooManyAbortedRequests)
+{
+    auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+    testContext->AllowConnect = true;
+
+    std::atomic<size_t> failed = 0;
+
+    auto verbs = NVerbs::CreateTestVerbs(testContext);
+    auto monitoring = CreateMonitoringServiceStub();
+    auto clientConfig = std::make_shared<TClientConfig>();
+    clientConfig->QueueSize = 128;
+
+    auto logging = CreateLoggingService("console");
+
+    auto client = CreateTestClient(verbs, logging, monitoring, clientConfig);
+    client->Start();
+    Y_DEFER
+    {
+        client->Stop();
+    };
+
+    auto endpointHandler = std::make_shared<TTestEndpointHandler>();
+
+    auto result = client->StartEndpoint("::", 10020, endpointHandler);
+    ASSERT_FALSE(HasError(result));
+
+    while (endpointHandler->GetEvents().empty()) {
+        SpinLockPause();
+    }
+    ASSERT_EQ("connected", endpointHandler->GetEvents()[0]);
+
+    auto endpoint = result.ExtractResult();
+
+    testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
+    {
+        PostSend<TRequestMessage>(testContext, qp, wr);
+    };
+
+    auto handler = std::make_shared<TClientHandler>();
+
+    // requests are sent and aborted, there are no responses to them
+    size_t aborted = 0;
+    while (endpointHandler->GetEvents().size() == 1) {
+        const size_t batch = 100;
+
+        TVector<ui64> clientReqIds;
+        for (size_t i = 0; i < batch; ++i) {
+            auto ctx = std::make_unique<TRequestContext>();
+            ctx->Handler = [&](TStringBuf, TStringBuf, ui32, size_t)
+            {
+                ++failed;
+            };
+
+            auto request =
+                endpoint->AllocateRequest(handler, std::move(ctx), 16, 16);
+            ASSERT_FALSE(HasError(request.GetError()));
+
+            clientReqIds.push_back(endpoint->SendRequest(
+                request.ExtractResult(),
+                MakeIntrusive<TCallContextBase>(0u)));
+        }
+
+        while (true) {
+            auto guard = Guard(testContext->CompletionLock);
+            if (testContext->ReqIds.size() == batch) {
+                testContext->ReqIds.clear();
+                break;
+            }
+        }
+
+        for (const ui64 clientReqId: clientReqIds) {
+            endpoint->CancelRequest(clientReqId);
+        }
+
+        aborted += batch;
+        while (failed.load() != aborted) {
+            SpinLockPause();
+        }
+    }
+
+    ASSERT_EQ("disconnected", endpointHandler->GetEvents()[1]);
+    ASSERT_LT(RDMA_MAX_REQID / 2, aborted);
+    ASSERT_GE(RDMA_MAX_REQID / 2 + 100, aborted);
+}
+
 }   // namespace NCloud::NStorage::NRdma
