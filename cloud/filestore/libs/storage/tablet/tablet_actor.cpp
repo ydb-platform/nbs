@@ -1605,32 +1605,30 @@ void TIndexTabletActor::HandleShardRequestCompleted(
     if (it != batch.Shards.end()) {
         // A shard has processed the sessions which the sync has sent to it,
         // or it hasn't responded in time.
-        const auto shardId = std::move(it->second);
-        batch.Shards.erase(it);
-        // the batch doesn't overlap with the session requests in this shard
-        // anymore
-        batch.ClientIds.erase(shardId);
-
         if (HasError(ev->Get()->GetError())) {
             auto* info = FindIfPtr(
                 batch.ShardSessionsInfos,
                 [&] (const auto& x) {
-                    return x.ShardId == shardId;
+                    return x.ShardId == it->second.ShardId;
                 });
             TABLET_VERIFY(info);
             info->Error = ev->Get()->GetError();
         }
 
+        // the batch doesn't overlap with the session requests in this shard
+        // anymore
+        for (const auto& clientId: it->second.ClientIds) {
+            OnSessionSyncCompleted(clientId);
+        }
+
+        batch.Shards.erase(it);
         if (batch.Shards.empty()) {
             CompleteSyncSessionsBatch(ctx);
         }
     }
 
-    // a session request has been processed by the shards
-    auto requestIt = ShardSessionRequestActors.find(ev->Sender);
-    if (requestIt != ShardSessionRequestActors.end()) {
-        const auto clientId = std::move(requestIt->second);
-        ShardSessionRequestActors.erase(requestIt);
+    if (const auto& clientId = ev->Get()->ClientId) {
+        // a session request has been processed by all the shards
         OnSessionRequestCompleted(ctx, clientId);
     }
 }

@@ -400,6 +400,50 @@ private:
         return false;
     }
 
+    // Selects the shard which a request of the session should be sent to
+    // (empty: the request stays in the filesystem of the session) and makes
+    // sure that the session is created in this shard. Returns false if the
+    // request can't be sent right now: it's either replied to with an error
+    // or postponed, see EnsureShardSession. The caller shouldn't use the
+    // request anymore in this case.
+    template <typename TMethod>
+    bool SelectShard(
+        const NActors::TActorContext& ctx,
+        const typename TMethod::TRequest::TPtr& ev,
+        TSessionInfo& session,
+        bool disableMultiTabletForwarding,
+        ui32 shardNo,
+        TString* shardId)
+    {
+        auto* msg = ev->Get();
+        const ui64 seqNo = GetSessionSeqNo(msg->Record);
+
+        auto [id, error] = SelectShard(
+            ctx,
+            session.SessionId,
+            seqNo,
+            disableMultiTabletForwarding,
+            TMethod::Name,
+            msg->CallContext->RequestId,
+            session.FileStore,
+            shardNo);
+        if (HasError(error)) {
+            NCloud::Reply(
+                ctx,
+                *ev,
+                std::make_unique<typename TMethod::TResponse>(
+                    std::move(error)));
+            return false;
+        }
+
+        if (!EnsureShardSession<TMethod>(ctx, ev, session, seqNo, id)) {
+            return false;
+        }
+
+        *shardId = std::move(id);
+        return true;
+    }
+
     template <typename TMethod>
     static void RejectRequest(
         const NActors::TActorContext& ctx,

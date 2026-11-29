@@ -26,8 +26,12 @@ bool TStorageServiceActor::IsShardSessionCreated(
     const TString& shardId) const
 {
     const auto& features = session.FileStore.GetFeatures();
-    return shardId.empty() || !features.GetLazyShardSessionsEnabled() ||
-           session.ShardsWithSession.contains(shardId);
+    if (shardId.empty() || !features.GetLazyShardSessionsEnabled()) {
+        return true;
+    }
+
+    const auto* shardSession = session.ShardSessions.FindPtr(shardId);
+    return shardSession && shardSession->Created;
 }
 
 void TStorageServiceActor::CreateShardSession(
@@ -37,10 +41,13 @@ void TStorageServiceActor::CreateShardSession(
     const TString& shardId,
     TPostponedRequest request)
 {
-    auto [it, inserted] = session.ShardSessionRequestIds.emplace(shardId, 0);
+    // the session is either absent in the shard or is being created there
+    auto [it, inserted] = session.ShardSessions.emplace(
+        shardId,
+        TSessionInfo::TShardSession{});
+    auto& requestId = it->second.RequestId;
     if (inserted) {
-        const ui64 requestId = ++LastShardSessionRequestId;
-        it->second = requestId;
+        requestId = ++LastShardSessionRequestId;
 
         auto& shardSessionRequest = ShardSessionRequests[requestId];
         shardSessionRequest.SessionId = session.SessionId;
@@ -76,7 +83,7 @@ void TStorageServiceActor::CreateShardSession(
             requestId);
     }
 
-    ShardSessionRequests[it->second].PostponedRequests.push_back(
+    ShardSessionRequests[requestId].PostponedRequests.push_back(
         std::move(request));
 }
 
@@ -112,12 +119,15 @@ void TStorageServiceActor::HandleShardSessionCreated(
     // the request is outdated if the client has created the session anew
     auto* session = State->FindSession(request.SessionId);
     if (session) {
-        auto& requestIds = session->ShardSessionRequestIds;
-        auto requestIt = requestIds.find(request.ShardId);
-        if (requestIt != requestIds.end() && requestIt->second == ev->Cookie) {
-            requestIds.erase(requestIt);
-            if (!HasError(error)) {
-                session->ShardsWithSession.insert(request.ShardId);
+        auto& shardSessions = session->ShardSessions;
+        auto shardIt = shardSessions.find(request.ShardId);
+        if (shardIt != shardSessions.end()
+                && shardIt->second.RequestId == ev->Cookie)
+        {
+            if (HasError(error)) {
+                shardSessions.erase(shardIt);
+            } else {
+                shardIt->second.Created = true;
             }
         }
     }
@@ -180,7 +190,15 @@ void TStorageServiceActor::HandleInvalidSession(
     // restarted) gets it again before the next request of the client to this
     // shard. The other shards are not affected.
     auto* session = State->FindSession(msg->SessionId);
-    if (session && session->ShardsWithSession.erase(msg->FileSystemId)) {
+    if (!session) {
+        return;
+    }
+
+    // a request which is creating the session in the shard is not affected
+    auto it = session->ShardSessions.find(msg->FileSystemId);
+    if (it != session->ShardSessions.end() && it->second.Created) {
+        session->ShardSessions.erase(it);
+
         LOG_INFO(
             ctx,
             TFileStoreComponents::SERVICE,

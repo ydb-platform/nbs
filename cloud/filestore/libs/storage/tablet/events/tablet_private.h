@@ -1209,6 +1209,18 @@ struct TEvIndexTabletPrivate
     };
 
     //
+    // ShardRequestCompleted
+    //
+
+    struct TShardRequestCompleted
+    {
+        // The client whose session request (CreateSession, ResetSession or
+        // DestroySession) has been sent to all the shards. Empty for the
+        // other requests to the shards.
+        TString ClientId;
+    };
+
+    //
     // ConfirmBlobs - used during crash recovery to confirm blobs in blob storage
     //
 
@@ -1332,7 +1344,7 @@ struct TEvIndexTabletPrivate
         TResponseEvent<TAggregateStatsCompleted, EvAggregateStatsCompleted>;
 
     using TEvShardRequestCompleted =
-        TResponseEvent<TEmpty, EvShardRequestCompleted>;
+        TResponseEvent<TShardRequestCompleted, EvShardRequestCompleted>;
 
     using TEvLoadNodeRefsRequest =
         TRequestEvent<TLoadNodeRefsRequest, EvLoadNodeRefs>;

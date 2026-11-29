@@ -909,8 +909,7 @@ void TStorageServiceActor::HandleSessionCreated(
             // which restores its session via the same actor (e.g. after
             // E_FS_INVALID_SESSION) keeps the shards: the one which doesn't
             // have the session is found in HandleInvalidSession.
-            session->ShardsWithSession.clear();
-            session->ShardSessionRequestIds.clear();
+            session->ShardSessions.clear();
         }
     } else if (session) {
         // else it's an old notify from a dead actor

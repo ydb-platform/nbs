@@ -1631,6 +1631,53 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             TCreateHandleArgs::CREATE);
     }
 
+    SERVICE_TEST(ShouldSelectShardOfParentlessFileOnceWithLazyShardSessions)
+    {
+        config.SetLazyShardSessionsEnabled(true);
+        config.SetParentlessFilesOnly(true);
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        // the sync of the shard sessions can't complete, so the shards can
+        // get the session only from the client
+        TShardSessionRequests requests;
+        TVector<TAutoPtr<IEventHandle>> describeSessionsRequests;
+        env.GetRuntime().SetEventFilter(
+            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
+                Y_UNUSED(runtime);
+                if (event->GetTypeRewrite()
+                        == TEvIndexTablet::EvDescribeSessionsRequest)
+                {
+                    describeSessionsRequests.push_back(event);
+                    return true;
+                }
+                return requests.OnEvent(fsConfig.FsId, event);
+            });
+
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+        UNIT_ASSERT_VALUES_EQUAL(0, requests.CreateSession.size());
+
+        // The shard of a parentless file is selected by round robin. The
+        // request waits until the session is created in this shard and is
+        // sent to it then: it shouldn't select the shard once again, the next
+        // one wouldn't have the session either.
+        TSet<TString> usedShardIds;
+        for (ui32 i = 0; i < 2; ++i) {
+            const auto nodeId = service.CreateNode(
+                headers,
+                TCreateNodeArgs::File(RootNodeId, Sprintf("file%u", i)))
+                    ->Record.GetNode().GetId();
+
+            const ui32 shardNo = ExtractShardNo(nodeId);
+            UNIT_ASSERT_C(shardNo == 1 || shardNo == 2, shardNo);
+            usedShardIds.insert(fsConfig.ShardIds()[shardNo - 1]);
+
+            UNIT_ASSERT_VALUES_EQUAL(i + 1, usedShardIds.size());
+            UNIT_ASSERT_VALUES_EQUAL(usedShardIds, requests.CreateSession);
+        }
+    }
+
     SERVICE_TEST(ShouldCreateSessionInShardBeforeUsingIt)
     {
         config.SetLazyShardSessionsEnabled(true);

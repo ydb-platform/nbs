@@ -21,6 +21,8 @@ private:
     const TRequestInfoPtr RequestInfo;
     const TRequest::ProtoRecordType Request;
     const TVector<TString> ShardIds;
+    // see TEvShardRequestCompleted
+    const TString ClientId;
     // the shards are not waited for longer than this, zero - no timeout
     const TDuration Timeout;
     ui32 ProcessedShards = 0;
@@ -38,6 +40,7 @@ public:
         TRequest::ProtoRecordType request,
         TVector<TString> shardIds,
         std::unique_ptr<TResponse> response,
+        TString clientId = {},
         TDuration timeout = {});
 
     void Bootstrap(const NActors::TActorContext& ctx);
@@ -103,12 +106,14 @@ TShardRequestActor<TRequest, TResponse>::TShardRequestActor(
         TRequest::ProtoRecordType request,
         TVector<TString> shardIds,
         std::unique_ptr<TResponse> response,
+        TString clientId,
         TDuration timeout)
     : LogTag(std::move(logTag))
     , Tablet(tablet)
     , RequestInfo(std::move(requestInfo))
     , Request(std::move(request))
     , ShardIds(std::move(shardIds))
+    , ClientId(std::move(clientId))
     , Timeout(timeout)
     , Response(std::move(response))
 {}
@@ -235,6 +240,7 @@ void TShardRequestActor<TRequest, TResponse>::ReplyAndDie(
 
     using TCompletion = TEvIndexTabletPrivate::TEvShardRequestCompleted;
     auto completion = std::make_unique<TCompletion>(error);
+    completion->ClientId = ClientId;
     NCloud::Send(ctx, Tablet, std::move(completion));
 
     TBase::Die(ctx);

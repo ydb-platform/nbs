@@ -355,12 +355,18 @@ struct TSessionInfo
     TVector<TShardStatePtr> ShardStates;
     TShardStatePtr MainTabletState;
 
-    // The shards in which the session has been created and the ids of the
-    // requests which are creating it in the other shards, see
-    // TStorageServiceActor::EnsureShardSession. A shard is removed when it
-    // responds with E_FS_INVALID_SESSION.
-    THashSet<TString> ShardsWithSession;
-    THashMap<TString, ui64> ShardSessionRequestIds;
+    // The state of the session in a shard, see
+    // TStorageServiceActor::EnsureShardSession.
+    struct TShardSession
+    {
+        // false: the session is being created in the shard by the request
+        // with this id
+        bool Created = false;
+        ui64 RequestId = 0;
+    };
+    // By shard id. A shard which doesn't have the session is absent: it's
+    // removed when it responds with E_FS_INVALID_SESSION.
+    THashMap<TString, TShardSession> ShardSessions;
 
     void GetInfo(NProto::TSessionInfo& info, ui64 seqNo)
     {

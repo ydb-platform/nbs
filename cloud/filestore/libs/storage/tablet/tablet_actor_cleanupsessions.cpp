@@ -5,8 +5,6 @@
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
-#include <util/generic/algorithm.h>
-
 namespace NCloud::NFileStore::NStorage {
 
 using namespace NActors;
@@ -642,29 +640,52 @@ void TIndexTabletActor::StartSyncSessionsIfRequested(const TActorContext& ctx)
 
 void TIndexTabletActor::OnSessionRequestStarted(const TString& clientId)
 {
-    ++SessionRequests[clientId].InProgress;
+    ++SessionSyncStates[clientId].InProgress;
 }
 
 void TIndexTabletActor::OnSessionRequestCompleted(
     const TActorContext& ctx,
     const TString& clientId)
 {
-    auto it = SessionRequests.find(clientId);
-    if (it == SessionRequests.end()) {
+    auto it = SessionSyncStates.find(clientId);
+    if (it == SessionSyncStates.end() || !it->second.InProgress) {
         Y_DEBUG_ABORT_UNLESS(0);
         return;
     }
 
-    if (--it->second.InProgress) {
+    auto& state = it->second;
+    if (--state.InProgress) {
         return;
     }
 
-    const bool skippedBySync = it->second.SkippedBySync;
-    SessionRequests.erase(it);
+    const bool skippedBySync = state.SkippedBySync;
+    state.SkippedBySync = false;
+    if (!state.BeingSynced) {
+        SessionSyncStates.erase(it);
+    }
 
     if (skippedBySync) {
         // the session of the client has been left out by the sync
         RequestSyncSessions(ctx);
+    }
+}
+
+void TIndexTabletActor::OnSessionSyncStarted(const TString& clientId)
+{
+    ++SessionSyncStates[clientId].BeingSynced;
+}
+
+void TIndexTabletActor::OnSessionSyncCompleted(const TString& clientId)
+{
+    auto it = SessionSyncStates.find(clientId);
+    if (it == SessionSyncStates.end() || !it->second.BeingSynced) {
+        Y_DEBUG_ABORT_UNLESS(0);
+        return;
+    }
+
+    auto& state = it->second;
+    if (--state.BeingSynced == 0 && state.InProgress == 0) {
+        SessionSyncStates.erase(it);
     }
 }
 
@@ -673,11 +694,8 @@ bool TIndexTabletActor::IsSessionBeingSynced(const TString& clientId) const
     // A session request of a client is sent to all the shards, so it overlaps
     // with the batch which the sync is sending if the batch has a (client,
     // shard) pair of this client and the shard hasn't responded yet.
-    return AnyOf(
-        SyncSessionsBatch.ClientIds,
-        [&] (const auto& x) {
-            return x.second.contains(clientId);
-        });
+    const auto* state = SessionSyncStates.FindPtr(clientId);
+    return state && state->BeingSynced;
 }
 
 void TIndexTabletActor::HandleSyncSessionsCompleted(

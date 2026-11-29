@@ -1324,8 +1324,6 @@ void TStorageServiceActor::HandleReadData(
         return;
     }
 
-    const auto& sessionId = GetSessionId(msg->Record);
-    const ui64 seqNo = GetSessionSeqNo(msg->Record);
     const NProto::TFileStore& filestore = session->FileStore;
 
     // In handleless IO mode, if the handle is not set, we use the nodeId to
@@ -1337,28 +1335,14 @@ void TStorageServiceActor::HandleReadData(
             ? msg->Record.GetNodeId()
             : msg->Record.GetHandle());
 
-    auto [fsId, error] = SelectShard(
-        ctx,
-        sessionId,
-        seqNo,
-        msg->Record.GetHeaders().GetDisableMultiTabletForwarding(),
-        TEvService::TReadDataMethod::Name,
-        msg->CallContext->RequestId,
-        filestore,
-        shardNo);
-
-    if (HasError(error)) {
-        auto response = std::make_unique<TEvService::TEvReadDataResponse>(
-            std::move(error));
-        return NCloud::Reply(ctx, *ev, std::move(response));
-    }
-
-    if (!EnsureShardSession<TEvService::TReadDataMethod>(
+    TString fsId;
+    if (!SelectShard<TEvService::TReadDataMethod>(
             ctx,
             ev,
             *session,
-            seqNo,
-            fsId))
+            msg->Record.GetHeaders().GetDisableMultiTabletForwarding(),
+            shardNo,
+            &fsId))
     {
         return;
     }

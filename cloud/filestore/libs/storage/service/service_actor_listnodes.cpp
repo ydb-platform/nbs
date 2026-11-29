@@ -697,8 +697,6 @@ void TStorageServiceActor::HandleListNodes(
         return;
     }
 
-    const auto& sessionId = GetSessionId(msg->Record);
-    const ui64 seqNo = GetSessionSeqNo(msg->Record);
     const NProto::TFileStore& filestore = session->FileStore;
 
     auto& headers = *msg->Record.MutableHeaders();
@@ -708,27 +706,14 @@ void TStorageServiceActor::HandleListNodes(
             ExtractShardNoSafe(filestore, msg->Record.GetNodeId()))
     {
         // parent directory is managed by a shard
-        auto [shardId, error] = SelectShard(
-            ctx,
-            sessionId,
-            seqNo,
-            false /* disableMultiTabletForwarding */,
-            TEvService::TListNodesMethod::Name,
-            msg->CallContext->RequestId,
-            filestore,
-            shardNo);
-        if (HasError(error)) {
-            auto response =
-                std::make_unique<TEvService::TEvListNodesResponse>(
-                    std::move(error));
-            return NCloud::Reply(ctx, *ev, std::move(response));
-        }
-        if (!EnsureShardSession<TEvService::TListNodesMethod>(
+        TString shardId;
+        if (!SelectShard<TEvService::TListNodesMethod>(
                 ctx,
                 ev,
                 *session,
-                seqNo,
-                shardId))
+                false /* disableMultiTabletForwarding */,
+                shardNo,
+                &shardId))
         {
             return;
         }

@@ -3,8 +3,6 @@
 
 #include <cloud/filestore/libs/diagnostics/critical_events.h>
 
-#include <util/generic/scope.h>
-
 namespace NCloud::NFileStore::NStorage {
 
 using namespace NActors;
@@ -222,21 +220,16 @@ void TIndexTabletActor::CompleteTx_DestroySession(
 
     RemoveInFlightRequest(*args.RequestInfo);
 
-    // the request is completed by the actor which sends it to the shards if
-    // it's sent there
+    // The request is completed either here, when it's replied to, or by the
+    // shards if it's sent to them.
     const TString clientId = GetClientId(args.Request);
-    bool sentToShards = false;
-    Y_DEFER {
-        if (!sentToShards) {
-            OnSessionRequestCompleted(ctx, clientId);
-        }
-    };
 
     auto response =
         std::make_unique<TEvIndexTablet::TEvDestroySessionResponse>(args.Error);
 
     if (HasError(args.Error)) {
         NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+        OnSessionRequestCompleted(ctx, clientId);
         return;
     }
 
@@ -250,6 +243,7 @@ void TIndexTabletActor::CompleteTx_DestroySession(
             LogTag.c_str());
 
         NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+        OnSessionRequestCompleted(ctx, clientId);
         return;
     }
 
@@ -265,12 +259,11 @@ void TIndexTabletActor::CompleteTx_DestroySession(
         std::move(args.RequestInfo),
         std::move(args.Request),
         TVector<TString>(shardIds.begin(), shardIds.end()),
-        std::move(response));
+        std::move(response),
+        clientId);
 
     auto actorId = NCloud::Register(ctx, std::move(actor));
     WorkerActors.insert(actorId);
-    ShardSessionRequestActors.emplace(actorId, clientId);
-    sentToShards = true;
 }
 
 }   // namespace NCloud::NFileStore::NStorage

@@ -203,17 +203,21 @@ private:
     // The sync sends the batches one by one.
     struct TSyncSessionsBatch
     {
+        // a shard of the batch which hasn't responded yet
+        struct TShard
+        {
+            TString ShardId;
+            // The (client, shard) pairs of the batch: the clients whose
+            // sessions are sent to the shard.
+            TVector<TString> ClientIds;
+        };
+
         // The sync gets the response when all the shards have responded. A
         // shard which doesn't respond in time is not waited for.
         TRequestInfoPtr RequestInfo;
         TVector<TEvIndexTabletPrivate::TShardSessionsInfo> ShardSessionsInfos;
-        // the shards which haven't responded yet: the actor which sends the
-        // sessions to a shard -> shard id
-        THashMap<NActors::TActorId, TString> Shards;
-        // The (client, shard) pairs of the batch: shard id -> the clients
-        // whose sessions are sent to the shard. The pairs of a shard are here
-        // until the shard responds.
-        THashMap<TString, THashSet<TString>> ClientIds;
+        // by the actor which sends the sessions to the shard
+        THashMap<NActors::TActorId, TShard> Shards;
     };
     TSyncSessionsBatch SyncSessionsBatch;
 
@@ -221,24 +225,24 @@ private:
     // which the main tablet sends to all the shards (CreateSession which
     // changes the parameters of an existing session, ResetSession,
     // DestroySession) if the shard sessions are created lazily. Only the
-    // (client, shard) pairs which overlap are affected:
-    // * the sync leaves out the session of a client whose request is in
-    //   progress and is launched again when the request is completed
-    // * a request is rejected only if the batch which the sync is sending to
-    //   the shards has the session of its client for a shard which hasn't
-    //   responded yet
-    struct TSessionRequests
+    // (client, shard) pairs which overlap are affected. The state of a
+    // client:
+    struct TSessionSyncState
     {
-        // CreateSession, ResetSession and DestroySession requests which
-        // haven't been completed yet, including their requests to the shards
+        // CreateSession, ResetSession and DestroySession requests of the
+        // client which haven't been completed yet, including their requests
+        // to the shards. The sync leaves out the session of the client.
         ui32 InProgress = 0;
-        // the sync has left out the session of the client
+        // The (client, shard) pairs of the batch which the sync is sending:
+        // the shards which are getting the session of the client and haven't
+        // responded yet. Such requests of the client are rejected.
+        ui32 BeingSynced = 0;
+        // The sync has left out the session of the client, so it's launched
+        // again when the requests are completed.
         bool SkippedBySync = false;
     };
-    // client id -> the requests of the client
-    THashMap<TString, TSessionRequests> SessionRequests;
-    // the actors which send these requests to the shards -> client id
-    THashMap<NActors::TActorId, TString> ShardSessionRequestActors;
+    // by client id
+    THashMap<TString, TSessionSyncState> SessionSyncStates;
 
     TDeque<NActors::IEventHandlePtr> WaitReadyRequests;
 
@@ -427,14 +431,17 @@ private:
     void OnSessionRequestCompleted(
         const NActors::TActorContext& ctx,
         const TString& clientId);
+    void OnSessionSyncStarted(const TString& clientId);
+    void OnSessionSyncCompleted(const TString& clientId);
     bool IsSessionBeingSynced(const TString& clientId) const;
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
-    NActors::TActorId CreateSessionsInShards(
+    void CreateSessionsInShards(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,
         NProtoPrivate::TCreateSessionRequest request,
         std::unique_ptr<TEvIndexTablet::TEvCreateSessionResponse> response,
-        TVector<TString> shardIds);
+        TVector<TString> shardIds,
+        TString clientId = {});
     void CreateSessionInShard(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,
