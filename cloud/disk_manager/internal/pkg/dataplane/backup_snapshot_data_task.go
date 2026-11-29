@@ -84,7 +84,7 @@ func (t *backupSnapshotDataTask) Run(
 		return err
 	}
 
-	t.state.ChunkCount = meta.ChunkCount
+	t.state.ChunkCount = snapshotChunkCount(meta)
 
 	err = t.enqueueChunks(ctx, execCtx)
 	if err != nil {
@@ -132,6 +132,18 @@ func (t *backupSnapshotDataTask) GetResponse() proto.Message {
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// Chunk indices of a snapshot are bounded by its size. Some old snapshots keep
+// the number of stored chunks as their chunk count, which is less than that
+// for a sparse snapshot, so the chunk count alone is not the bound.
+func snapshotChunkCount(meta storage.SnapshotMeta) uint32 {
+	chunkCount := meta.Size / chunkSize
+	if meta.Size%chunkSize != 0 {
+		chunkCount++
+	}
+
+	return max(uint32(chunkCount), meta.ChunkCount)
+}
 
 func validateChunkMapEntry(
 	entry storage.ChunkMapEntry,
@@ -308,7 +320,7 @@ func (t *backupSnapshotDataTask) backupChunkMap(
 	}
 
 	chunkMap := &protos.BackupChunkMap{
-		ChunkIds: make([]string, meta.ChunkCount),
+		ChunkIds: make([]string, t.state.ChunkCount),
 	}
 
 	readCtx, cancel := context.WithCancel(ctx)
@@ -320,7 +332,7 @@ func (t *backupSnapshotDataTask) backupChunkMap(
 		0, // milestoneChunkIndex
 	)
 	for entry := range entries {
-		err := validateChunkMapEntry(entry, meta.ID, meta.ChunkCount)
+		err := validateChunkMapEntry(entry, meta.ID, t.state.ChunkCount)
 		if err != nil {
 			return err
 		}
