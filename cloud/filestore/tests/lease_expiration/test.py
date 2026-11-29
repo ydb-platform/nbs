@@ -30,9 +30,14 @@ from cloud.filestore.tests.python.lib.client import FilestoreCliClient, create_e
 from cloud.filestore.tests.python.lib.daemon_config import FilestoreServerConfigGenerator, FilestoreVhostConfigGenerator
 from cloud.filestore.tests.python.lib.server import FilestoreServer, wait_for_filestore_server
 from cloud.filestore.tests.python.lib.vhost import FilestoreVhost, wait_for_filestore_vhost
-from cloud.storage.core.tests.ydb import Ydb, ydb_binary_path
+from cloud.storage.core.tests.ydb import Ydb
 
 logger = logging.getLogger(__name__)
+
+# The test needs the ydbd built from contrib/ydb, not the prebuilt one: NodeBroker
+# clamps the epoch duration to MIN_LEASE_DURATION, which is 5 minutes upstream and
+# is reduced to 30 seconds only by our patch import-ydb/patches/pr-5372.patch
+YDB_BINARY_PATH = "contrib/ydb/apps/ydbd/ydbd"
 
 RETRY_COUNT = 100
 WAIT_TIMEOUT_MS = 2000  # 2 sec
@@ -217,7 +222,12 @@ def ensure_epoch_duration_updated(ydb, epoch_duration_us):
     text = query_monitoring(
         ydb,
         f"tablets/app?TabletID={NODE_BROKER_TABLET_ID}")
-    assert f"EpochDuration: {epoch_duration_seconds}.0" in text
+    match = re.search(r"EpochDuration: (\S+)", text)
+    assert match is not None, "EpochDuration is not found on the page"
+    # NodeBroker silently clamps the epoch duration to MIN_LEASE_DURATION
+    assert match.group(1).startswith(f"{epoch_duration_seconds}."), \
+        f"NodeBroker EpochDuration is {match.group(1)}, " \
+        f"expected {epoch_duration_seconds}s"
 
 
 def setup_ydb(binary_path):
@@ -340,7 +350,7 @@ def create_filesystem_and_start_endpoint(
 
 
 def test_vhost_lease_expiration():
-    ydb = setup_ydb(ydb_binary_path())
+    ydb = setup_ydb(common.binary_path(YDB_BINARY_PATH))
 
     # Update the epoch duration (default is 1 hour), as it is obviously too long
     # for the test
