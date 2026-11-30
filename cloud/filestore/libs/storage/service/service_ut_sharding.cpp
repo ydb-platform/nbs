@@ -8600,33 +8600,46 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         return ids;
     }
 
-    void CreateFileStoreWithoutAutomaticShardCreation(
+    void CreateFileStoreWithShardCount(
         TServiceClient& service,
         const TString& fsId,
         ui64 blockCount,
-        ui32 shardCount = 0)
+        ui32 shardCount)
     {
         auto request = service.CreateCreateFileStoreRequest(fsId, blockCount);
-        request->Record.SetDisableAutomaticShardCreation(true);
         request->Record.SetShardCount(shardCount);
         service.SendCreateFileStoreRequest(std::move(request));
         auto response = service.RecvCreateFileStoreResponse();
         UNIT_ASSERT_C(
             SUCCEEDED(response->GetStatus()),
             response->GetErrorReason());
-
-        // waiting for IndexTablet start after the restart triggered by
-        // configureshards
-        WaitForTabletStart(service);
     }
 
-    SERVICE_TEST(ShouldNotCreateShardsIfAutomaticShardCreationIsDisabled)
+    // TServiceClient::ResizeFileStore treats zero as an absent shard count
+    NProto::TError ResizeFileStoreWithShardCount(
+        TServiceClient& service,
+        const TString& fsId,
+        ui64 blockCount,
+        ui32 shardCount)
+    {
+        auto request = service.CreateResizeFileStoreRequest(fsId, blockCount);
+        request->Record.SetShardCount(shardCount);
+        service.SendResizeFileStoreRequest(std::move(request));
+        return service.RecvResizeFileStoreResponse()->GetError();
+    }
+
+    ui64 GetFileStoreBlocksCount(TServiceClient& service, const TString& fsId)
+    {
+        return service.GetFileStoreInfo(fsId)
+            ->Record.GetFileStore()
+            .GetBlocksCount();
+    }
+
+    SERVICE_TEST(ShouldNotCreateShardsUponExplicitZeroShardCountInCreateRequest)
     {
         config.SetAutomaticShardCreationEnabled(true);
         config.SetShardAllocationUnit(1_GB);
         config.SetAutomaticallyCreatedShardSize(2_GB);
-        // session creation should not expect the shards either
-        config.SetEnforceCorrectFileSystemShardCountUponSessionCreation(true);
         TTestEnv env({}, config);
 
         ui32 nodeIdx = env.AddDynamicNode();
@@ -8634,29 +8647,18 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         TServiceClient service(env.GetRuntime(), nodeIdx);
 
         const TString fsId = "test";
-        CreateFileStoreWithoutAutomaticShardCreation(
-            service,
-            fsId,
-            2_GB / 4_KB);
+        CreateFileStoreWithShardCount(service, fsId, 2_GB / 4_KB, 0);
 
-        {
-            const auto topology = GetFileSystemTopology(service, fsId);
-            UNIT_ASSERT(topology.GetAutomaticShardCreationDisabled());
-            UNIT_ASSERT_VALUES_EQUAL(0, topology.ShardFileSystemIdsSize());
-        }
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            GetFileSystemTopology(service, fsId).ShardFileSystemIdsSize());
 
         DoTestShardedFileSystemConfigured(fsId, service, {fsId});
 
-        // a filesystem of the same size gets its shards without the opt-out
+        // without an explicit ShardCount a filesystem of the same size gets
+        // its shards
         const TString fsId2 = "test2";
         service.CreateFileStore(fsId2, 2_GB / 4_KB);
-        WaitForTabletStart(service);
-
-        {
-            const auto topology = GetFileSystemTopology(service, fsId2);
-            UNIT_ASSERT(!topology.GetAutomaticShardCreationDisabled());
-            UNIT_ASSERT_VALUES_EQUAL(2, topology.ShardFileSystemIdsSize());
-        }
 
         const TVector<TString> expected = {
             fsId,
@@ -8667,12 +8669,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
     }
 
-    SERVICE_TEST(ShouldNotAddShardsUponResizeIfAutomaticShardCreationIsDisabled)
+    SERVICE_TEST(ShouldNotAddShardsUponExplicitZeroShardCountInResizeRequest)
     {
         config.SetAutomaticShardCreationEnabled(true);
         config.SetShardAllocationUnit(1_GB);
         config.SetAutomaticallyCreatedShardSize(2_GB);
-        config.SetEnforceCorrectFileSystemShardCountUponSessionCreation(true);
         TTestEnv env({}, config);
 
         ui32 nodeIdx = env.AddDynamicNode();
@@ -8681,10 +8682,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         // big enough to get a shard upon creation
         const TString fsId = "test";
-        CreateFileStoreWithoutAutomaticShardCreation(
-            service,
-            fsId,
-            1_GB / 4_KB);
+        CreateFileStoreWithShardCount(service, fsId, 1_GB / 4_KB, 0);
 
         // too small to get a shard upon creation
         const TString fsId2 = "test2";
@@ -8693,110 +8691,47 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         TVector<TString> expected = {fsId, fsId2};
         UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
 
-        auto checkNoShards = [&] {
-            UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
+        for (const auto& id: {fsId, fsId2}) {
+            const auto error =
+                ResizeFileStoreWithShardCount(service, id, 3_GB / 4_KB, 0);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                error.GetCode(),
+                FormatError(error));
 
-            const auto topology = GetFileSystemTopology(service, fsId);
-            UNIT_ASSERT(topology.GetAutomaticShardCreationDisabled());
-            UNIT_ASSERT_VALUES_EQUAL(0, topology.ShardFileSystemIdsSize());
-
-            // the session creation should not expect the shards
-            auto headers = service.InitSession(fsId, "client");
-            service.DestroySession(headers);
-        };
-
-        service.ResizeFileStore(fsId, 3_GB / 4_KB);
-        checkNoShards();
-
-        // the shard count is calculated by the filesystem size upon any
-        // resize, even upon the one which doesn't change the size
-        service.ResizeFileStore(fsId, 3_GB / 4_KB);
-        checkNoShards();
-
-        service.ResizeFileStore(fsId, 5_GB / 4_KB);
-        checkNoShards();
-
-        // the same resize adds the shards to a filesystem without the opt-out
-        service.ResizeFileStore(fsId2, 3_GB / 4_KB);
-
-        expected = TVector<TString>{
-            fsId,
-            fsId2,
-            fsId2 + "_s1",
-            fsId2 + "_s2",
-            fsId2 + "_s3",
-        };
-        UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
-    }
-
-    SERVICE_TEST(
-        ShouldAddOnlyExplicitShardsUponResizeIfAutomaticShardCreationIsDisabled)
-    {
-        config.SetAutomaticShardCreationEnabled(true);
-        config.SetShardAllocationUnit(1_GB);
-        config.SetAutomaticallyCreatedShardSize(2_GB);
-        TTestEnv env({}, config);
-
-        ui32 nodeIdx = env.AddDynamicNode();
-
-        TServiceClient service(env.GetRuntime(), nodeIdx);
-
-        const TString fsId = "test";
-        CreateFileStoreWithoutAutomaticShardCreation(
-            service,
-            fsId,
-            2_GB / 4_KB);
-
-        TVector<TString> expected = {fsId};
-        UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
-
-        auto checkTopology = [&] (const TString& id, ui32 shardCount) {
-            const auto topology = GetFileSystemTopology(service, id);
-            UNIT_ASSERT(topology.GetAutomaticShardCreationDisabled());
             UNIT_ASSERT_VALUES_EQUAL(
-                shardCount,
-                topology.ShardFileSystemIdsSize());
-        };
+                3_GB / 4_KB,
+                GetFileStoreBlocksCount(service, id));
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                GetFileSystemTopology(service, id).ShardFileSystemIdsSize());
+        }
 
-        // an explicit shard count is still honoured
-        service.ResizeFileStore(fsId, 2_GB / 4_KB, false, 2);
-        WaitForTabletStart(service);
-
-        expected = TVector<TString>{fsId, fsId + "_s1", fsId + "_s2"};
         UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
-        // the opt-out should survive the shard reconfiguration
-        checkTopology(fsId, 2);
 
-        // 6 shards would be needed for this size
-        service.ResizeFileStore(fsId, 6_GB / 4_KB);
-        UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
-        checkTopology(fsId, 2);
-
-        // the opt-out can be combined with an explicit shard count upon
-        // creation as well
-        const TString fsId2 = "test2";
-        CreateFileStoreWithoutAutomaticShardCreation(
-            service,
-            fsId2,
-            4_GB / 4_KB,
-            2);
+        // the explicit zero is not persisted: the shard count is derived from
+        // the filesystem size upon a resize without an explicit ShardCount,
+        // even if the size doesn't change
+        service.ResizeFileStore(fsId, 3_GB / 4_KB);
 
         expected = TVector<TString>{
             fsId,
+            fsId2,
             fsId + "_s1",
             fsId + "_s2",
-            fsId2,
-            fsId2 + "_s1",
-            fsId2 + "_s2",
+            fsId + "_s3",
         };
-        // the listing is sorted: "test2" goes before "test_s1"
         Sort(expected);
         UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
-        checkTopology(fsId2, 2);
 
-        service.ResizeFileStore(fsId2, 6_GB / 4_KB);
+        // the shard count can't be decreased, zero is not an exception
+        const auto error =
+            ResizeFileStoreWithShardCount(service, fsId, 3_GB / 4_KB, 0);
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_ARGUMENT,
+            error.GetCode(),
+            FormatError(error));
         UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
-        checkTopology(fsId2, 2);
     }
 
     SERVICE_TEST(ShouldCreateDirectoryStructureInShards)

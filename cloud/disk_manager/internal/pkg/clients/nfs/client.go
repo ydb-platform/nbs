@@ -224,8 +224,6 @@ func (c *client) Create(
 			BlocksCount:      params.BlocksCount,
 			StorageMediaKind: mediaKind,
 			ShardCount:       params.ShardCount,
-
-			DisableAutomaticShardCreation: params.DisableAutomaticShardCreation,
 		},
 	)
 
@@ -500,7 +498,6 @@ func (c *client) GetFileSystemTopology(
 		ForceDirectoryCreationInShards:         response.ForceDirectoryCreationInShards,
 		CompressNodeRef:                        response.CompressNodeRef,
 		MainFileSystemID:                       response.MainFileSystemId,
-		AutomaticShardCreationDisabled:         response.AutomaticShardCreationDisabled,
 	}, nil
 }
 
@@ -716,7 +713,6 @@ func (c *client) ConfigureShards(
 			DirectoryCreationInShardsEnabled:       params.DirectoryCreationInShardsEnabled,
 			StrictFileSystemSizeEnforcementEnabled: params.StrictFileSystemSizeEnforcementEnabled,
 			ForceDirectoryCreationInShards:         params.ForceDirectoryCreationInShards,
-			AutomaticShardCreationDisabled:         params.AutomaticShardCreationDisabled,
 		},
 		response,
 	)

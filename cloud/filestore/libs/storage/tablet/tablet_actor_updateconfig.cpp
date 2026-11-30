@@ -301,8 +301,6 @@ void TIndexTabletActor::HandleUpdateConfig(
     newConfig.SetAutomaticShardCreationEnabled(
         oldConfig.GetAutomaticShardCreationEnabled());
     newConfig.SetShardAllocationUnit(oldConfig.GetShardAllocationUnit());
-    newConfig.SetAutomaticShardCreationDisabled(
-        oldConfig.GetAutomaticShardCreationDisabled());
     newConfig.SetDirectoryCreationInShardsEnabled(
         oldConfig.GetDirectoryCreationInShardsEnabled());
     newConfig.SetForceDirectoryCreationInShards(
@@ -507,8 +505,6 @@ void TIndexTabletActor::ExecuteTx_ConfigureShards(
         args.Request.GetForceDirectoryCreationInShards());
     config.SetStrictFileSystemSizeEnforcementEnabled(
         args.Request.GetStrictFileSystemSizeEnforcementEnabled());
-    config.SetAutomaticShardCreationDisabled(
-        args.Request.GetAutomaticShardCreationDisabled());
 
     LOG_INFO(
         ctx,
