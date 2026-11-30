@@ -66,9 +66,6 @@ func (t *deleteDiskTask) deleteDisk(
 		selfTaskID,
 		time.Now(),
 	)
-	if err == nil && sync && diskMeta != nil && len(diskMeta.ZoneID) != 0 {
-		err = t.setEstimate(ctx, execCtx, diskID, diskMeta.ZoneID)
-	}
 	if err != nil {
 		return err
 	}
@@ -79,6 +76,9 @@ func (t *deleteDiskTask) deleteDisk(
 	}
 
 	zoneID := diskMeta.ZoneID
+	if err := t.setEstimate(ctx, execCtx, diskID, zoneID); err != nil {
+		return err
+	}
 
 	taskID, err := t.scheduler.ScheduleTask(
 		headers.SetIncomingIdempotencyKey(
@@ -198,6 +198,10 @@ func (t *deleteDiskTask) setEstimate(
 	diskID string,
 	zoneID string,
 ) error {
+
+	if !t.request.Sync || len(zoneID) == 0 {
+		return nil
+	}
 
 	if t.disabledZones.IsDisabled(zoneID) {
 		logging.Warn(

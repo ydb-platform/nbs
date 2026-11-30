@@ -128,6 +128,10 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 			disabledZones: disabledZone, expectedZone: "zone-a", expectNBS: true, errorAt: "GetClient",
 		},
 		{
+			name: "skip sync estimate with empty metadata zone", diskMeta: &resources.DiskMeta{},
+			sync: true, expectNBS: true, errorAt: "GetClient",
+		},
+		{
 			name: "nbs deletion error in allowed zone", diskMeta: allowedDisk,
 			disabledZones: disabledZone, expectedZone: "zone-a", expectNBS: true, errorAt: "Delete",
 		},
@@ -166,7 +170,8 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 				return nil
 			}
 			setupExpectations := func() {
-				if tc.sync && tc.expectNBS && tc.diskMeta != nil && tc.errorAt != "DeleteDisk" {
+				if tc.sync && tc.expectNBS && tc.diskMeta != nil &&
+					len(tc.diskMeta.ZoneID) != 0 && tc.errorAt != "DeleteDisk" {
 					nbsFactory.On("GetClient", ctx, tc.diskMeta.ZoneID).Return(nbsClient, nil).Once()
 					nbsClient.On("Describe", ctx, "disk").Return(nbs.DiskParams{
 						Kind: types.DiskKind_DISK_KIND_SSD_LOCAL, BlocksCount: 100 * 256, BlockSize: 4096,
