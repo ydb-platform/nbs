@@ -820,6 +820,16 @@ void TShadowDiskActor::HandleShadowDiskAcquired(
         return;
     }
 
+    if (acquireReason == EAcquireReason::FirstAcquire &&
+        CurrentShadowDiskClientId !=
+            MakeShadowDiskClientId(SourceDiskClientId, ReadOnlyMount()))
+    {
+        // The RW client changed while acquire was in flight. Acquire for the
+        // latest client before creating the shadow partition.
+        AcquireShadowDisk(ctx, EAcquireReason::FirstAcquire);
+        return;
+    }
+
     if (HasError(msg->Error)) {
         const bool readOnly = ReadOnlyMount();
         const bool isNotFound = msg->Error.GetCode() == E_NOT_FOUND;
@@ -1309,11 +1319,9 @@ bool TShadowDiskActor::HandleRWClientIdChanged(
         return true;
     }
 
-    // Reacquire shadow disk with new clientId.
-    const bool clientChanged =
-        CurrentShadowDiskClientId !=
-        MakeShadowDiskClientId(SourceDiskClientId, ReadOnlyMount());
-    if (clientChanged || !WaitingForAcquire()) {
+    // While waiting for the first acquire, its result handler will pick up
+    // the new client ID.
+    if (!WaitingForAcquire()) {
         AcquireShadowDisk(ctx, EAcquireReason::ForcedReAcquire);
     }
 

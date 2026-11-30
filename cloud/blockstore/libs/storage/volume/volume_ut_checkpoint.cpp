@@ -3678,7 +3678,12 @@ Y_UNIT_TEST_SUITE(TVolumeCheckpointTest)
         auto runtime = PrepareTestActorRuntime(config);
         TVolumeClient volume(*runtime);
         volume.UpdateVolumeConfig(
-            0, 0, 0, 0, false, 1,
+            0,
+            0,
+            0,
+            0,
+            false,
+            1,
             NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED,
             32768);
         volume.WaitReady();
@@ -3686,7 +3691,8 @@ Y_UNIT_TEST_SUITE(TVolumeCheckpointTest)
         volume.ReconnectPipe();
         bool ready = false;
         for (ui32 i = 0; i < 80; ++i) {
-            ready = volume.GetCheckpointStatus("c1")->Record.GetCheckpointStatus() ==
+            ready = volume.GetCheckpointStatus("c1")
+                        ->Record.GetCheckpointStatus() ==
                     NProto::ECheckpointStatus::READY;
             if (ready) {
                 break;
@@ -3699,17 +3705,24 @@ Y_UNIT_TEST_SUITE(TVolumeCheckpointTest)
         ui32 describes = 0;
         ui32 acquires = 0;
         runtime->SetEventFilter(
-            [&](TTestActorRuntimeBase& actorRuntime, TAutoPtr<IEventHandle>& event)
+            [&](TTestActorRuntimeBase& actorRuntime,
+                TAutoPtr<IEventHandle>& event)
             {
                 Y_UNUSED(actorRuntime);
-                if (event->GetTypeRewrite() == TEvDiskRegistry::EvDescribeDiskResponse) {
+                if (event->GetTypeRewrite() ==
+                    TEvDiskRegistry::EvDescribeDiskResponse)
+                {
                     ++describes;
                     if (failDescribe) {
-                        auto* msg = event->Get<TEvDiskRegistry::TEvDescribeDiskResponse>();
-                        *msg->Record.MutableError() = MakeError(E_INVALID_STATE);
+                        auto* msg = event->Get<
+                            TEvDiskRegistry::TEvDescribeDiskResponse>();
+                        *msg->Record.MutableError() =
+                            MakeError(E_INVALID_STATE);
                     }
                 }
-                if (event->GetTypeRewrite() == TEvDiskRegistry::EvAcquireDiskRequest) {
+                if (event->GetTypeRewrite() ==
+                    TEvDiskRegistry::EvAcquireDiskRequest)
+                {
                     ++acquires;
                 }
                 return false;
@@ -4131,6 +4144,112 @@ Y_UNIT_TEST_SUITE(TVolumeCheckpointTest)
         // We check that attempts to write to the disk are not blocked.
         UNIT_ASSERT(tryWriteBlock(expectedBlockCount - 1, 0));
         UNIT_ASSERT(tryReadBlock(expectedBlockCount - 1));
+    }
+
+    Y_UNIT_TEST(ShouldRestartFirstShadowAcquireWhenClientChanges)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetUseShadowDisksForNonreplDiskCheckpoints(true);
+        config.SetMaxShadowDiskFillBandwidth(1);
+        auto runtime = PrepareTestActorRuntime(config);
+        TVolumeClient volume(*runtime);
+        const ui64 blockCount = 32768;
+        volume.UpdateVolumeConfig(
+            0,
+            0,
+            0,
+            0,
+            false,
+            1,
+            NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED,
+            blockCount);
+        volume.WaitReady();
+
+        const auto oldClient = CreateVolumeClientInfo(
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_LOCAL,
+            0,
+            1);
+        volume.AddClient(oldClient);
+        volume.CreateCheckpoint("c1");
+        volume.ReconnectPipe();
+
+        using EReason =
+            TEvVolumePrivate::TUpdateShadowDiskStateRequest::EReason;
+        auto progress =
+            std::make_unique<TEvVolumePrivate::TEvUpdateShadowDiskStateRequest>(
+                "c1",
+                EReason::FillProgressUpdate,
+                128,
+                TString());
+        volume.SendToPipe(std::move(progress));
+        runtime->DispatchEvents({}, TDuration::MilliSeconds(100));
+
+        TVector<TString> shadowAcquireClients;
+        std::unique_ptr<IEventHandle> firstAcquireResponse;
+        TActorId firstAcquireActor;
+        auto previousFilter = runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                    TEvDiskRegistry::EvAcquireDiskRequest)
+                {
+                    const auto& record =
+                        event->Get<TEvDiskRegistry::TEvAcquireDiskRequest>()
+                            ->Record;
+                    if (record.GetDiskId() == "vol0-c1") {
+                        shadowAcquireClients.push_back(
+                            record.GetHeaders().GetClientId());
+                        if (shadowAcquireClients.size() == 1) {
+                            firstAcquireActor = event->Sender;
+                        }
+                    }
+                }
+                if (event->Recipient == firstAcquireActor &&
+                    event->GetTypeRewrite() ==
+                        TEvDiskRegistry::EvAcquireDiskResponse)
+                {
+                    firstAcquireActor = {};
+                    firstAcquireResponse.reset(event.Release());
+                    return true;
+                }
+                return false;
+            });
+        volume.RebootTablet();
+        UNIT_ASSERT(firstAcquireResponse);
+        UNIT_ASSERT_VALUES_EQUAL(1, shadowAcquireClients.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            oldClient.GetClientId(),
+            shadowAcquireClients.front());
+
+        const auto newClient = CreateVolumeClientInfo(
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_LOCAL,
+            0,
+            2);
+        volume.AddClient(newClient);
+        const auto block = TBlockRange64::MakeOneBlock(blockCount - 1);
+        volume.SendToPipe(volume.CreateWriteBlocksRequest(
+            block,
+            newClient.GetClientId(),
+            GetBlockContent(1)));
+        const auto rejected = volume.RecvWriteBlocksResponse();
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, rejected->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "Can't write to source disk while shadow disk \"vol0-c1\" "
+            "not ready yet.",
+            rejected->GetError().GetMessage());
+        UNIT_ASSERT_VALUES_EQUAL(1, shadowAcquireClients.size());
+
+        runtime->Send(firstAcquireResponse.release());
+        runtime->DispatchEvents({}, TDuration::MilliSeconds(250));
+        UNIT_ASSERT_VALUES_EQUAL(2, shadowAcquireClients.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            newClient.GetClientId(),
+            shadowAcquireClients.back());
+        runtime->SetEventFilter(std::move(previousFilter));
+
+        volume.WriteBlocks(block, newClient.GetClientId(), GetBlockContent(1));
     }
 
     Y_UNIT_TEST(ShouldBlockWritesWhenReAcquireForShortTime)
