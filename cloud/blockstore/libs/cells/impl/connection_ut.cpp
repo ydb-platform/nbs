@@ -2653,6 +2653,30 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
         UNIT_ASSERT_VALUES_EQUAL("host-b", connection->GetHost());
         UNIT_ASSERT_VALUES_EQUAL("host-a", hostAtSetup);
     }
+
+    Y_UNIT_TEST(ShouldFinishTheMoveWhenTransportSwitchingFailsToStart)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_RDMA, true, 0, true);
+        const auto& counters = env.Pool->GetCounters();
+        auto connection = env.Connect("host-a");
+
+        env.EndpointsSetup->OnRdmaHandlerCreated = [](const TString& fqdn)
+        {
+            if (fqdn == "host-b") {
+                ythrow yexception() << "no switching";
+            }
+        };
+
+        env.GrpcClient->Service->TabletHostToReport = "host-b";
+        env.Mount(connection);
+        UNIT_ASSERT_VALUES_EQUAL("host-b", connection->GetHost());
+        // the channel of the host it left is given back
+        UNIT_ASSERT_VALUES_EQUAL(1, counters.Connections->Val());
+
+        // host-b is watched, and the finished move does not hold up the next
+        env.Pool->SetHostAlive("host-b", false);
+        UNIT_ASSERT_VALUES_EQUAL("host-a", connection->GetHost());
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NCells
