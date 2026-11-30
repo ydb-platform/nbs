@@ -8,6 +8,7 @@
 #include <cloud/filestore/libs/client/durable.h>
 #include <cloud/filestore/libs/client/probes.h>
 #include <cloud/filestore/libs/diagnostics/config.h>
+#include <cloud/filestore/libs/diagnostics/critical_events.h>
 #include <cloud/filestore/libs/diagnostics/module_stats.h>
 #include <cloud/filestore/libs/diagnostics/profile_log.h>
 #include <cloud/filestore/libs/diagnostics/request_stats.h>
@@ -17,6 +18,7 @@
 #include <cloud/filestore/libs/endpoint/service_auth.h>
 #include <cloud/filestore/libs/endpoint_vhost/config.h>
 #include <cloud/filestore/libs/endpoint_vhost/listener.h>
+#include <cloud/filestore/libs/rdma/helper/helper.h>
 #include <cloud/filestore/libs/server/config.h>
 #include <cloud/filestore/libs/server/probes.h>
 #include <cloud/filestore/libs/server/server.h>
@@ -61,6 +63,7 @@
 #include <cloud/storage/core/libs/grpc/tls_certificate_watcher.h>
 #include <cloud/storage/core/libs/io_uring/service.h>
 #include <cloud/storage/core/libs/kikimr/actorsystem.h>
+#include <cloud/storage/core/libs/rdma/iface/client.h>
 #include <cloud/storage/core/libs/user_stats/counter/user_counter.h>
 
 #include <contrib/ydb/core/blobstorage/lwtrace_probes/blobstorage_probes.h>
@@ -73,6 +76,7 @@
 #include <util/generic/overloaded.h>
 #include <util/generic/strbuf.h>
 #include <util/stream/file.h>
+#include <util/string/builder.h>
 #include <util/system/fs.h>
 #include <util/system/sysstat.h>
 
@@ -357,11 +361,36 @@ TConfigInitializerCommonPtr TBootstrapVhost::InitConfigs(int argc, char** argv)
 }
 
 void TBootstrapVhost::InitActorSystemPrerequisites()
-{}
+{
+    if (Configs->RdmaConfig.GetClientEnabled()) {
+        InitRdmaClient();
+    }
+}
+
+void TBootstrapVhost::InitRdmaClient()
+{
+    try {
+        RdmaClient = NStorage::CreateRdmaClient(
+            Logging,
+            Monitoring,
+            Configs->RdmaConfig.GetClient());
+
+        STORAGE_INFO("RDMA client initialized");
+    } catch (...) {
+        RdmaClientError = CurrentExceptionMessage();
+    }
+}
 
 void TBootstrapVhost::InitComponents()
 {
     InitConfig();
+
+    // The counters of the critical events don't exist until InitDiagnostics.
+    if (RdmaClientError) {
+        ReportTabletRdmaCritEvent(
+            TStringBuilder()
+            << "unable to initialize RDMA client: " << RdmaClientError);
+    }
 
     if (Configs->Options->Service == NDaemon::EServiceKind::Local) {
         // clean umask to allow passing permissions to local file system
@@ -681,6 +710,7 @@ void TBootstrapVhost::StartComponents()
 
     FILESTORE_LOG_START_COMPONENT(ModuleStatsUpdater);
     FILESTORE_LOG_START_COMPONENT(TcMallocStatsUpdater);
+    FILESTORE_LOG_START_COMPONENT(RdmaClient);
 
     NVhost::StartServer();
 
@@ -707,6 +737,7 @@ void TBootstrapVhost::StopComponents()
 
     NVhost::StopServer();
 
+    FILESTORE_LOG_STOP_COMPONENT(RdmaClient);
     FILESTORE_LOG_STOP_COMPONENT(TcMallocStatsUpdater);
     FILESTORE_LOG_STOP_COMPONENT(ModuleStatsUpdater);
 
