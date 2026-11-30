@@ -429,7 +429,10 @@ void TFlushBytesActor::AddBlob(const TActorContext& ctx)
             commitId = block.BytesMinCommitId;
         }
 
-        request->MixedBlobs.emplace_back(blob.BlobId, std::move(blocks));
+        request->MixedBlobs.emplace_back(
+            blob.BlobId,
+            std::move(blocks),
+            std::nullopt);
     }
 
     for (auto& srcBlob: request->SrcBlobs) {

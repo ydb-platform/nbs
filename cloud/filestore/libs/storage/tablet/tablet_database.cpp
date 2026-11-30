@@ -1270,7 +1270,8 @@ void TIndexTabletDatabase::WriteMixedBlocks(
     const TPartialBlobId& blobId,
     const TBlockList& blockList,
     ui32 garbageBlocks,
-    ui32 checkpointBlocks)
+    ui32 checkpointBlocks,
+    const std::optional<NCloud::NProto::TBlobCompressionInfo>& compressionInfo)
 {
     using TTable = TIndexTabletSchema::MixedBlocks;
 
@@ -1290,6 +1291,13 @@ void TIndexTabletDatabase::WriteMixedBlocks(
             NIceDb::TUpdate<TTable::GarbageBlocksCount>(garbageBlocks),
             NIceDb::TUpdate<TTable::CheckpointBlocksCount>(checkpointBlocks)
         );
+
+    if (compressionInfo) {
+        Table<TTable>()
+            .Key(rangeId, blobId.CommitId(), blobId.UniqueId())
+            .Update(
+                NIceDb::TUpdate<TTable::CompressionInfo>(*compressionInfo));
+    }
 }
 
 void TIndexTabletDatabase::DeleteMixedBlocks(
@@ -1334,11 +1342,17 @@ bool TIndexTabletDatabase::ReadMixedBlocks(
 
         TBlockList blockList { std::move(blocks), std::move(deletionMarkers) };
 
+        std::optional<NCloud::NProto::TBlobCompressionInfo> compressionInfo;
+        if (it.HaveValue<TTable::CompressionInfo>()) {
+            compressionInfo = it.GetValue<TTable::CompressionInfo>();
+        }
+
         blob = TMixedBlob{
             blobId,
             std::move(blockList),
             it.GetValue<TTable::GarbageBlocksCount>(),
-            it.GetValue<TTable::CheckpointBlocksCount>()};
+            it.GetValue<TTable::CheckpointBlocksCount>(),
+            std::move(compressionInfo)};
     }
 
     return true;
@@ -1374,12 +1388,18 @@ bool TIndexTabletDatabase::ReadMixedBlocks(
 
         TBlockList blockList { std::move(blocks), std::move(deletionMarkers) };
 
+        std::optional<NCloud::NProto::TBlobCompressionInfo> compressionInfo;
+        if (it.HaveValue<TTable::CompressionInfo>()) {
+            compressionInfo = it.GetValue<TTable::CompressionInfo>();
+        }
+
         blobs.emplace_back(
             TMixedBlob{
                 blobId,
                 std::move(blockList),
                 it.GetValue<TTable::GarbageBlocksCount>(),
-                it.GetValue<TTable::CheckpointBlocksCount>()});
+                it.GetValue<TTable::CheckpointBlocksCount>(),
+                std::move(compressionInfo)});
 
         if (!it.Next()) {
             return false;   // not ready

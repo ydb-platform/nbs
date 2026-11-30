@@ -6,9 +6,12 @@
 
 #include <cloud/storage/core/libs/tablet/model/commit.h>
 #include <cloud/storage/core/libs/tablet/model/partial_blob_id.h>
+#include <cloud/storage/core/protos/compression.pb.h>
 
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
+
+#include <optional>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -26,12 +29,17 @@ struct TMixedBlobMeta
 {
     TPartialBlobId BlobId;
     TVector<TBlock> Blocks;
+    std::optional<NCloud::NProto::TBlobCompressionInfo> CompressionInfo;
 
     TMixedBlobMeta() = default;
 
-    TMixedBlobMeta(const TPartialBlobId& blobId, TVector<TBlock> blocks)
+    TMixedBlobMeta(
+            const TPartialBlobId& blobId,
+            TVector<TBlock> blocks,
+            std::optional<NCloud::NProto::TBlobCompressionInfo> compressionInfo)
         : BlobId(blobId)
         , Blocks(std::move(blocks))
+        , CompressionInfo(std::move(compressionInfo))
     {}
 };
 
@@ -47,7 +55,7 @@ struct TMixedBlob: TMixedBlobMeta
             const TPartialBlobId& blobId,
             TVector<TBlock> blocks,
             TVector<TBlockDataHolder> content)
-        : TMixedBlobMeta(blobId, std::move(blocks))
+        : TMixedBlobMeta(blobId, std::move(blocks), std::nullopt)
         , Content(std::move(content))
     {
         Y_DEBUG_ABORT_UNLESS(Blocks.size() == Content.size());

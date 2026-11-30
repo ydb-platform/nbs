@@ -1330,7 +1330,9 @@ public:
     TWriteMixedBlocksResult WriteMixedBlocks(
         IIndexTabletDatabase& db,
         const TPartialBlobId& blobId,
-        /*const*/ TVector<TBlock>& blocks);
+        /*const*/ TVector<TBlock>& blocks,
+        const std::optional<NCloud::NProto::TBlobCompressionInfo>&
+            compressionInfo);
 
     void DeleteMixedBlocks(
         IIndexTabletDatabase& db,
@@ -1382,7 +1384,9 @@ private:
         IIndexTabletDatabase& db,
         ui32 rangeId,
         const TPartialBlobId& blobId,
-        /*const*/ TVector<TBlock>& blocks);
+        /*const*/ TVector<TBlock>& blocks,
+        const std::optional<NCloud::NProto::TBlobCompressionInfo>&
+            compressionInfo);
 
     TDeleteMixedBlocksResult DeleteMixedBlocks(
         IIndexTabletDatabase& db,

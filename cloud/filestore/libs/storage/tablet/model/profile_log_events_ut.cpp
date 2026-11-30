@@ -305,14 +305,18 @@ Y_UNIT_TEST_SUITE(TProfileLogEvent)
         const ui32 blockSize = 512;
         const auto oldBlobFirst = TMixedBlobMeta(
             MakePartialBlobId(1, 1),
-            {TBlock(1, 3, 0, 0), TBlock(1, 4, 0, 0), TBlock(1, 6, 0, 0)});
-        const auto emptyBlob = TMixedBlobMeta(MakePartialBlobId(1, 3), {});
+            {TBlock(1, 3, 0, 0), TBlock(1, 4, 0, 0), TBlock(1, 6, 0, 0)},
+            std::nullopt);
+        const auto emptyBlob =
+            TMixedBlobMeta(MakePartialBlobId(1, 3), {}, std::nullopt);
         const auto oldBlobSecond = TMixedBlobMeta(
             MakePartialBlobId(1, 3),
-            {TBlock(2, 4, 0, 0), TBlock(2, 5, 0, 0), TBlock(3, 0, 0, 0)});
+            {TBlock(2, 4, 0, 0), TBlock(2, 5, 0, 0), TBlock(3, 0, 0, 0)},
+            std::nullopt);
         const auto newBlob = TMixedBlobMeta(
             MakePartialBlobId(2, 1),
-            {TBlock(1, 10, 0, 0)});
+            {TBlock(1, 10, 0, 0)},
+            std::nullopt);
 
         NProto::TProfileLogRequestInfo profileLogRequest;
         AddBlobsInfo(

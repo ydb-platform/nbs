@@ -300,7 +300,9 @@ FILESTORE_FILESYSTEM_STATS(FILESTORE_DECLARE_STATS)
         const TPartialBlobId& blobId,
         const TBlockList& blockList,
         ui32 garbageBlocks,
-        ui32 checkpointBlocks) override;
+        ui32 checkpointBlocks,
+        const std::optional<NCloud::NProto::TBlobCompressionInfo>&
+            compressionInfo) override;
     void DeleteMixedBlocks(
         ui32 rangeId,
         const TPartialBlobId& blobId) override;

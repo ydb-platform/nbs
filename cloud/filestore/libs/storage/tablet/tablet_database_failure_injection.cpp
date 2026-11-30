@@ -599,14 +599,16 @@ void TIndexTabletDatabaseWithFailureInjection::WriteMixedBlocks(
     const TPartialBlobId& blobId,
     const TBlockList& blockList,
     ui32 garbageBlocks,
-    ui32 checkpointBlocks)
+    ui32 checkpointBlocks,
+    const std::optional<NCloud::NProto::TBlobCompressionInfo>& compressionInfo)
 {
     Real->WriteMixedBlocks(
         rangeId,
         blobId,
         blockList,
         garbageBlocks,
-        checkpointBlocks);
+        checkpointBlocks,
+        compressionInfo);
 }
 
 void TIndexTabletDatabaseWithFailureInjection::DeleteMixedBlocks(

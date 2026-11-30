@@ -65,7 +65,7 @@ Y_UNIT_TEST_SUITE(TMixedBlocksTest)
 
         TMixedBlocks mixedBlocks(TDefaultAllocator::Instance());
         mixedBlocks.RefRange(rangeId);
-        mixedBlocks.AddBlocks(rangeId, TPartialBlobId(), std::move(list));
+        mixedBlocks.AddBlocks(rangeId, TPartialBlobId(), std::move(list), {});
 
         {
             TMixedBlockVisitor visitor;
@@ -106,7 +106,7 @@ Y_UNIT_TEST_SUITE(TMixedBlocksTest)
 
         TMixedBlocks mixedBlocks(TDefaultAllocator::Instance());
         mixedBlocks.RefRange(rangeId);
-        mixedBlocks.AddBlocks(rangeId, TPartialBlobId(), std::move(list));
+        mixedBlocks.AddBlocks(rangeId, TPartialBlobId(), std::move(list), {});
 
         constexpr ui32 deletionOffset = 60;
         constexpr ui32 deletedBlocksCount = 20;
@@ -207,7 +207,7 @@ Y_UNIT_TEST_SUITE(TMixedBlocksTest)
 
         TMixedBlocks mixedBlocks(TDefaultAllocator::Instance());
         mixedBlocks.RefRange(rangeId);
-        mixedBlocks.AddBlocks(rangeId, TPartialBlobId(), std::move(list));
+        mixedBlocks.AddBlocks(rangeId, TPartialBlobId(), std::move(list), {});
         UNIT_ASSERT(mixedBlocks.IsLoaded(rangeId));
 
         mixedBlocks.RefRange(rangeId);
@@ -246,11 +246,11 @@ Y_UNIT_TEST_SUITE(TMixedBlocksTest)
         UNIT_ASSERT(mixedBlocks.IsLoaded(rangeId1));
 
         mixedBlocks.RefRange(rangeId2);
-        mixedBlocks.AddBlocks(rangeId2, TPartialBlobId(), list);
+        mixedBlocks.AddBlocks(rangeId2, TPartialBlobId(), list, {});
         UNIT_ASSERT(mixedBlocks.IsLoaded(rangeId1));
         UNIT_ASSERT(mixedBlocks.IsLoaded(rangeId2));
 
-        mixedBlocks.AddBlocks(rangeId1, TPartialBlobId(), list);
+        mixedBlocks.AddBlocks(rangeId1, TPartialBlobId(), list, {});
         mixedBlocks.UnRefRange(rangeId2);
         // So now the least recently used range is rangeId2. It should be added
         // to the offloaded list
@@ -305,6 +305,80 @@ Y_UNIT_TEST_SUITE(TMixedBlocksTest)
             auto blocks = visitor.Finish();
             UNIT_ASSERT_VALUES_EQUAL(0, blocks.size());
         }
+    }
+
+    Y_UNIT_TEST(ShouldKeepBlobCompressionInfo)
+    {
+        constexpr ui32 rangeId = 0;
+
+        constexpr ui64 nodeId = 1;
+        constexpr ui64 minCommitId = MakeCommitId(12, 345);
+        constexpr ui64 maxCommitId = InvalidCommitId;
+
+        constexpr ui32 blockIndex = 123456;
+        constexpr size_t blocksCount = 100;
+
+        const TPartialBlobId rawBlobId(1, 1, 0, 4096 * blocksCount, 1, 0);
+        const TPartialBlobId compressedBlobId(1, 1, 0, 1234, 2, 0);
+
+        NCloud::NProto::TBlobCompressionInfo compressionInfo;
+        compressionInfo.SetCodec(
+            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE);
+        compressionInfo.AddCompressedChunkSizes(1234);
+        auto* chunks = compressionInfo.MutableRegularChunks();
+        chunks->SetMaxUncompressedChunkSize(4096 * blocksCount);
+        chunks->SetLastUncompressedChunkSize(4096 * blocksCount);
+
+        const auto expected = compressionInfo.ShortDebugString();
+        auto toString = [] (const TMixedBlobMeta& blob) {
+            return blob.CompressionInfo
+                ? blob.CompressionInfo->ShortDebugString()
+                : TString("raw");
+        };
+
+        TBlock block(nodeId, blockIndex, minCommitId, maxCommitId);
+        auto list = TBlockList::EncodeBlocks(
+            block,
+            blocksCount,
+            TDefaultAllocator::Instance());
+
+        TMixedBlocks mixedBlocks(TDefaultAllocator::Instance());
+        mixedBlocks.Reset(1);
+        mixedBlocks.RefRange(rangeId);
+        mixedBlocks.AddBlocks(rangeId, rawBlobId, list, std::nullopt);
+        mixedBlocks.AddBlocks(rangeId, compressedBlobId, list, compressionInfo);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            "raw",
+            toString(mixedBlocks.FindBlob(rangeId, rawBlobId)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            expected,
+            toString(mixedBlocks.FindBlob(rangeId, compressedBlobId)));
+
+        ui32 compressedBlobs = 0;
+        for (const auto& blob: mixedBlocks.GetBlobsForCompaction(rangeId)) {
+            if (blob.BlobId == compressedBlobId) {
+                UNIT_ASSERT_VALUES_EQUAL(expected, toString(blob));
+                ++compressedBlobs;
+            } else {
+                UNIT_ASSERT_VALUES_EQUAL(rawBlobId, blob.BlobId);
+                UNIT_ASSERT_VALUES_EQUAL("raw", toString(blob));
+            }
+        }
+        UNIT_ASSERT_VALUES_EQUAL(1, compressedBlobs);
+
+        // the range is offloaded and then reloaded from the offloaded ranges
+        mixedBlocks.UnRefRange(rangeId);
+        mixedBlocks.RefRange(rangeId);
+        UNIT_ASSERT_VALUES_EQUAL(
+            expected,
+            toString(mixedBlocks.FindBlob(rangeId, compressedBlobId)));
+
+        UNIT_ASSERT(mixedBlocks.RemoveBlocks(rangeId, compressedBlobId));
+        auto blobs = mixedBlocks.GetBlobsForCompaction(rangeId);
+        UNIT_ASSERT_VALUES_EQUAL(1, blobs.size());
+        UNIT_ASSERT_VALUES_EQUAL(rawBlobId, blobs[0].BlobId);
+        UNIT_ASSERT_VALUES_EQUAL("raw", toString(blobs[0]));
     }
 }
 

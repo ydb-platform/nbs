@@ -7,6 +7,10 @@
 #include <cloud/filestore/libs/storage/tablet/protos/tablet.pb.h>
 #include <cloud/filestore/public/api/protos/node.pb.h>
 
+#include <cloud/storage/core/protos/compression.pb.h>
+
+#include <optional>
+
 namespace NCloud::NProto {
 
 class TTabletStorageInfo;
@@ -244,6 +248,7 @@ public:
         TBlockList BlockList;
         ui32 GarbageBlocks;
         ui32 CheckpointBlocks;
+        std::optional<NCloud::NProto::TBlobCompressionInfo> CompressionInfo;
     };
 
     virtual bool ReadMixedBlocks(
@@ -474,7 +479,9 @@ public:
         const TPartialBlobId& blobId,
         const TBlockList& blockList,
         ui32 garbageBlocks,
-        ui32 checkpointBlocks) = 0;
+        ui32 checkpointBlocks,
+        const std::optional<NCloud::NProto::TBlobCompressionInfo>&
+            compressionInfo) = 0;
     virtual void DeleteMixedBlocks(
         ui32 rangeId,
         const TPartialBlobId& blobId) = 0;
