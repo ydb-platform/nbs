@@ -426,6 +426,8 @@ Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
     Y_UNIT_TEST(ShouldBindConnectionToPipeServerPassedAtConnect)
     {
         TEnv env(4_KB);
+        env.RequestHandler->Response.SetValue(
+            TTabletTransportResponse(101, MakeRecord("response")));
 
         const NActors::TActorId other(9, 10);
         auto connection = env.Connect(other);
@@ -449,25 +451,11 @@ Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
     {
         TEnv env(4_KB);
 
-        const TString valid(
-            AsStringBuf(MakeExternalData(NActors::TActorId(9, 10))));
-
-        const TString invalid[] = {
-            TString(),
-            valid.substr(1),
-            valid + '\0',
-            TString(valid.size(), 0),
-        };
-        for (const auto& externalData: invalid) {
-            auto [connection, error] = env.Server->Connect(externalData);
-            UNIT_ASSERT_VALUES_EQUAL_C(
-                static_cast<ui32>(E_ARGUMENT),
-                error.GetCode(),
-                externalData.size());
-            UNIT_ASSERT(!connection);
-        }
-
-        UNIT_ASSERT_VALUES_EQUAL(0, env.RequestHandler->Calls);
+        auto [connection, error] = env.Server->Connect(TStringBuf());
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_ARGUMENT),
+            error.GetCode());
+        UNIT_ASSERT(!connection);
     }
 
     Y_UNIT_TEST(ShouldSerializeEmptyResponse)

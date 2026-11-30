@@ -48,7 +48,7 @@ IServerEndpointPtr TTestRdmaServer::StartEndpoint(
     Y_UNUSED(host);
     Y_UNUSED(port);
     Y_UNUSED(handler);
-    return nullptr;
+    Y_ABORT("an endpoint without an endpoint handler is not supported");
 }
 
 IServerEndpointPtr TTestRdmaServer::StartEndpoint(
@@ -91,9 +91,15 @@ ui32 TTestRdmaServer::GetPort() const
 TResultOrError<IServerHandlerPtr> TTestRdmaServer::Connect(
     TStringBuf externalData) const
 {
+    Y_ABORT_UNLESS(EndpointHandler, "the endpoint is not started");
+
     auto [connection, error] = EndpointHandler->HandleConnect(externalData);
     if (HasError(error)) {
         return error;
+    }
+
+    if (!connection.RequestHandler) {
+        return MakeError(E_INVALID_STATE, "no handler for the connection");
     }
 
     return std::move(connection.RequestHandler);

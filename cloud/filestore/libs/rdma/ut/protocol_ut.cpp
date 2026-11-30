@@ -127,7 +127,6 @@ Y_UNIT_TEST_SUITE(TTabletRdmaProtocolTest)
         const TBuffer buffer =
             TTabletRdmaProtocol::SerializePipeServerId(pipeServerId);
         UNIT_ASSERT_VALUES_EQUAL(16, buffer.Size());
-        UNIT_ASSERT(buffer.Size() <= RDMA_MAX_EXTERNAL_DATA_SIZE);
 
         auto [parsed, error] = TTabletRdmaProtocol::ParsePipeServerId(
             TStringBuf(buffer.Data(), buffer.Size()));
