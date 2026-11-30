@@ -49,32 +49,28 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 		errorAt       string
 	}{
 		{
-			name: "disabled zone", diskMeta: disabledDisk, requestZone: "zone-d",
+			name: "disabled zone", diskMeta: disabledDisk,
 			disabledZones: disabledZone, expectedZone: "zone-d",
 		},
 		{
-			name: "disabled zone with sync estimate", diskMeta: disabledDisk, requestZone: "zone-d",
+			name: "disabled zone with sync estimate", diskMeta: disabledDisk,
 			disabledZones: disabledZone, sync: true, expectedZone: "zone-d",
 		},
 		{
-			name: "disabled shard", diskMeta: shardDisk, requestZone: "zone-d-shard1",
+			name: "disabled shard", diskMeta: shardDisk,
 			disabledZones: disabledShard, expectedZone: "zone-d-shard1",
 		},
 		{
-			name: "region does not disable shard", diskMeta: shardDisk, requestZone: "zone-d-shard1",
+			name: "region does not disable shard", diskMeta: shardDisk,
 			disabledZones: disabledZone, expectedZone: "zone-d-shard1", expectNBS: true,
 		},
 		{
-			name: "shard does not disable region", diskMeta: disabledDisk, requestZone: "zone-d",
+			name: "shard does not disable region", diskMeta: disabledDisk,
 			disabledZones: disabledShard, expectedZone: "zone-d", expectNBS: true,
 		},
 		{
 			name: "disabled metadata zone overrides request", diskMeta: disabledDisk,
 			requestZone: "zone-a", disabledZones: disabledZone, expectedZone: "zone-d",
-		},
-		{
-			name: "disabled metadata zone without request zone", diskMeta: disabledDisk,
-			disabledZones: disabledZone, expectedZone: "zone-d",
 		},
 		{
 			name: "allowed metadata zone overrides disabled request", diskMeta: allowedDisk,
@@ -85,16 +81,12 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 			requestZone: "zone-b", expectedZone: "zone-d-shard1", expectNBS: true,
 		},
 		{
-			name: "missing policy", diskMeta: disabledDisk, requestZone: "zone-d",
+			name: "missing policy", diskMeta: disabledDisk,
 			expectedZone: "zone-d", expectNBS: true,
 		},
 		{
-			name: "empty policy", diskMeta: disabledDisk, requestZone: "zone-d",
+			name: "empty policy", diskMeta: disabledDisk,
 			disabledZones: common.NewDisabledZones(nil), expectedZone: "zone-d", expectNBS: true,
-		},
-		{
-			name: "allowed sync estimate", diskMeta: allowedDisk, requestZone: "zone-a",
-			disabledZones: disabledZone, sync: true, expectedZone: "zone-a", expectNBS: true,
 		},
 		{
 			name: "enabled metadata zone without request zone", diskMeta: allowedDisk,
@@ -105,11 +97,11 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 			disabledZones: disabledZone, sync: true, expectedZone: "zone-a", expectNBS: true,
 		},
 		{
-			name: "cancel in disabled zone", diskMeta: disabledDisk, requestZone: "zone-d",
+			name: "cancel in disabled zone", diskMeta: disabledDisk,
 			disabledZones: disabledZone, cancel: true, expectedZone: "zone-d",
 		},
 		{
-			name: "release overlay in disabled zone", diskMeta: overlayDisk, requestZone: "zone-d",
+			name: "release overlay in disabled zone", diskMeta: overlayDisk,
 			disabledZones: disabledZone, expectedZone: "zone-d",
 		},
 		{
@@ -142,35 +134,35 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 			name: "tombstone write error", errorAt: "DeleteDisk",
 		},
 		{
-			name: "metadata deletion error in disabled zone", diskMeta: disabledDisk, requestZone: "zone-d",
+			name: "metadata deletion error in disabled zone", diskMeta: disabledDisk,
 			disabledZones: disabledZone, errorAt: "DeleteDisk",
 		},
 		{
-			name: "incremental scheduling error", diskMeta: allowedDisk, requestZone: "zone-a",
+			name: "incremental scheduling error", diskMeta: allowedDisk,
 			expectedZone: "zone-a", errorAt: "ScheduleTask",
 		},
 		{
-			name: "incremental cleanup error", diskMeta: allowedDisk, requestZone: "zone-a",
+			name: "incremental cleanup error", diskMeta: allowedDisk,
 			expectedZone: "zone-a", errorAt: "WaitIncremental",
 		},
 		{
-			name: "overlay release scheduling error", diskMeta: overlayDisk, requestZone: "zone-d",
+			name: "overlay release scheduling error", diskMeta: overlayDisk,
 			expectedZone: "zone-d", expectNBS: true, errorAt: "ReleaseBaseDisk",
 		},
 		{
-			name: "overlay release error", diskMeta: overlayDisk, requestZone: "zone-d",
+			name: "overlay release error", diskMeta: overlayDisk,
 			expectedZone: "zone-d", expectNBS: true, errorAt: "WaitRelease",
 		},
 		{
-			name: "mark deleted error in disabled zone", diskMeta: disabledDisk, requestZone: "zone-d",
+			name: "mark deleted error in disabled zone", diskMeta: disabledDisk,
 			disabledZones: disabledZone, expectedZone: "zone-d", errorAt: "DiskDeleted",
 		},
 		{
-			name: "nbs client error in allowed zone", diskMeta: allowedDisk, requestZone: "zone-a",
+			name: "nbs client error in allowed zone", diskMeta: allowedDisk,
 			disabledZones: disabledZone, expectedZone: "zone-a", expectNBS: true, errorAt: "GetClient",
 		},
 		{
-			name: "nbs deletion error in allowed zone", diskMeta: allowedDisk, requestZone: "zone-a",
+			name: "nbs deletion error in allowed zone", diskMeta: allowedDisk,
 			disabledZones: disabledZone, expectedZone: "zone-a", expectNBS: true, errorAt: "Delete",
 		},
 	}
