@@ -12,7 +12,9 @@ namespace NCloud::DM {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Failures are returned as TError values instead of exceptional futures.
+// Failures are returned as TError values instead of exceptional futures. Calls
+// on the same mapping must not overlap, even between instances. Wait for the
+// previous operation to complete before starting another.
 struct IDeviceMapper
 {
     virtual ~IDeviceMapper() = default;
