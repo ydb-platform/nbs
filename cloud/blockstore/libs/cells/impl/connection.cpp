@@ -1215,8 +1215,12 @@ void TCellConnection::SetBindingLocked(const THostBindingPtr& binding)
         Binding->Sink->Detach();
     }
     ControlRouter->SetTarget(binding->BoundControlService);
-    // Keep the serving host and the data target together for GetMountStatus.
-    DataRouter->SetTarget(binding->DataEndpoint);
+    // Preserve counters if a preference change keeps the same serving target.
+    if (Binding->HostConfig.GetFqdn() != binding->HostConfig.GetFqdn() ||
+        DataRouter->GetTargetSnapshot().Endpoint != binding->DataEndpoint)
+    {
+        DataRouter->SetTarget(binding->DataEndpoint);
+    }
     Binding = binding;
 }
 

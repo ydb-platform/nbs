@@ -1100,6 +1100,8 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
         TTestEnv env;
         auto connection = env.Connect("host-a");
         env.MountDisk(connection, "disk", "client");
+        const auto connectionId =
+            GetCellMounts(*env.Bootstrap.Connections).at(0).ConnectionId;
         UNIT_ASSERT_VALUES_EQUAL(
             env.Switch("disk", "other", NProto::CELL_DATA_TRANSPORT_ICV2)
                 .GetCode(),
@@ -1118,10 +1120,11 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
             connection->GetService()
                 ->UnmountVolume(MakeIntrusive<TCallContext>(), request)
                 .GetValue()));
-        UNIT_ASSERT_VALUES_EQUAL(
-            env.Switch("disk", "client", NProto::CELL_DATA_TRANSPORT_ICV2)
-                .GetCode(),
-            E_NOT_FOUND);
+        const auto error = SwitchCellDataTransport(
+            *env.Bootstrap.Connections,
+            connectionId,
+            NProto::CELL_DATA_TRANSPORT_GRPC);
+        UNIT_ASSERT_VALUES_EQUAL(E_NOT_FOUND, error.GetCode());
     }
 
     Y_UNIT_TEST(ShouldUseIcV2ForDataAndGrpcForControlAfterHostMigration)
@@ -2337,6 +2340,33 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
         UNIT_ASSERT_VALUES_EQUAL(2, counters.HostsUnavailable->Val());
     }
 
+    Y_UNIT_TEST(ShouldKeepIoCountersWhenChangingPreferredTransportOnFallback)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_RDMA, true);
+        env.GrpcClient->CreateSeparateDataEndpoints = true;
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "client");
+
+        TTestEnv::Read(connection);
+        auto mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
+        UNIT_ASSERT_VALUES_EQUAL("grpc fallback", mount.DataTransport);
+        UNIT_ASSERT_VALUES_EQUAL(1, mount.Io.Read.SuccessCount);
+
+        const auto error =
+            env.Switch("disk", "client", NProto::CELL_DATA_TRANSPORT_ICV2);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
+        UNIT_ASSERT(
+            mount.SelectedTransport == NProto::CELL_DATA_TRANSPORT_ICV2);
+        UNIT_ASSERT_VALUES_EQUAL("grpc fallback", mount.DataTransport);
+        UNIT_ASSERT_VALUES_EQUAL(1, mount.Io.Read.SuccessCount);
+
+        env.EndpointsSetup->IcV2Handler->HandleConnected();
+        mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
+        UNIT_ASSERT_VALUES_EQUAL("icv2", mount.DataTransport);
+        UNIT_ASSERT_VALUES_EQUAL(0, mount.Io.Read.SuccessCount);
+    }
+
     Y_UNIT_TEST(ShouldServeDataOverGrpcWhileIcV2IsBeingSetUp)
     {
         TTestEnv env(NProto::CELL_DATA_TRANSPORT_ICV2, true);
@@ -2353,13 +2383,13 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
             env.EndpointsSetup->IcV2Services["host-a"]->RequestCount);
         auto mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
         UNIT_ASSERT_VALUES_EQUAL("grpc fallback", mount.DataTransport);
-        UNIT_ASSERT_VALUES_EQUAL(1, mount.Io.Read.Requests);
+        UNIT_ASSERT_VALUES_EQUAL(1, mount.Io.Read.SuccessCount);
 
         UNIT_ASSERT(env.EndpointsSetup->IcV2Handler);
         env.EndpointsSetup->IcV2Handler->HandleConnected();
         mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
         UNIT_ASSERT_VALUES_EQUAL("icv2", mount.DataTransport);
-        UNIT_ASSERT_VALUES_EQUAL(0, mount.Io.Read.Requests);
+        UNIT_ASSERT_VALUES_EQUAL(0, mount.Io.Read.SuccessCount);
 
         TTestEnv::Read(connection);
         UNIT_ASSERT_VALUES_EQUAL(
@@ -2367,13 +2397,13 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
             env.EndpointsSetup->IcV2Services["host-a"]->RequestCount);
         mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
         UNIT_ASSERT_VALUES_EQUAL("icv2", mount.DataTransport);
-        UNIT_ASSERT_VALUES_EQUAL(1, mount.Io.Read.Requests);
+        UNIT_ASSERT_VALUES_EQUAL(1, mount.Io.Read.SuccessCount);
 
         // and back the moment the link breaks
         env.EndpointsSetup->IcV2Handler->HandleDisconnected();
         mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
         UNIT_ASSERT_VALUES_EQUAL("grpc fallback", mount.DataTransport);
-        UNIT_ASSERT_VALUES_EQUAL(0, mount.Io.Read.Requests);
+        UNIT_ASSERT_VALUES_EQUAL(0, mount.Io.Read.SuccessCount);
         TTestEnv::Read(connection);
         UNIT_ASSERT_VALUES_EQUAL(
             1,

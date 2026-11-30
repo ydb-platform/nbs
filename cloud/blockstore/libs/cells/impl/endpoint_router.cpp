@@ -1,14 +1,12 @@
 #include "endpoint_router.h"
 
 #include <cloud/blockstore/libs/service/service_method.h>
-#include <cloud/blockstore/libs/service/request_helpers.h>
 
 #include <library/cpp/threading/hot_swap/hot_swap.h>
 
 #include <util/generic/ptr.h>
 
 #include <atomic>
-#include <type_traits>
 
 namespace NCloud::NBlockStore::NCells {
 
@@ -20,36 +18,21 @@ namespace {
 
 struct TIoCounters
 {
-    std::atomic<ui64> Requests = 0;
-    std::atomic<ui64> Errors = 0;
-    std::atomic<ui64> Bytes = 0;
+    std::atomic<ui64> SuccessCount = 0;
+    std::atomic<ui64> ErrorCount = 0;
 
     TIoOperationStats Snapshot() const
     {
         return {
-            .Requests = Requests.load(std::memory_order_relaxed),
-            .Errors = Errors.load(std::memory_order_relaxed),
-            .Bytes = Bytes.load(std::memory_order_relaxed),
+            .SuccessCount = SuccessCount.load(std::memory_order_relaxed),
+            .ErrorCount = ErrorCount.load(std::memory_order_relaxed),
         };
     }
 
-    template <typename TResponse>
-    void Record(const TFuture<TResponse>& completed, ui64 bytes)
+    void IncCounters(bool hasError)
     {
-        bool failed = true;
-        try {
-            failed = HasError(completed.GetValue());
-        } catch (...) {
-            // An exceptional completion is an I/O error as well.
-        }
-        if (failed) {
-            Errors.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        Requests.fetch_add(1, std::memory_order_relaxed);
-        if constexpr (!std::is_same_v<TResponse, NProto::TZeroBlocksResponse>) {
-            Bytes.fetch_add(bytes, std::memory_order_relaxed);
-        }
+        auto& counter = hasError ? ErrorCount : SuccessCount;
+        counter.fetch_add(1, std::memory_order_relaxed);
     }
 };
 
@@ -77,28 +60,16 @@ struct TTarget: public TAtomicRefCount<TTarget>
 };
 
 template <typename TRequest>
-ui64 RequestBytes(const TRequest& request)
+void NoteCompletedIo(TTarget& target, bool hasError)
 {
-    if constexpr (std::is_same_v<TRequest, NProto::TReadBlocksLocalRequest> ||
-                  std::is_same_v<TRequest, NProto::TWriteBlocksLocalRequest>)
+    if constexpr (TBlockStoreMethodTraits<TRequest>::IsReadRequest()) {
+        target.Read.IncCounters(hasError);
+    } else if constexpr (
+        TBlockStoreMethodTraits<TRequest>::IsExactWriteRequest())
     {
-        return CalculateBytesCount(request, request.GetBlockSize());
-    }
-    return 0;
-}
-
-template <typename TRequest, typename TCompletion>
-void NoteCompletedIo(
-    TTarget& target,
-    ui64 bytes,
-    const TCompletion& completed)
-{
-    if constexpr (std::is_same_v<TRequest, NProto::TReadBlocksLocalRequest>) {
-        target.Read.Record(completed, bytes);
-    } else if constexpr (std::is_same_v<TRequest, NProto::TWriteBlocksLocalRequest>) {
-        target.Write.Record(completed, bytes);
-    } else if constexpr (std::is_same_v<TRequest, NProto::TZeroBlocksRequest>) {
-        target.Zero.Record(completed, bytes);
+        target.Write.IncCounters(hasError);
+    } else if constexpr (TBlockStoreMethodTraits<TRequest>::IsZeroRequest()) {
+        target.Zero.IncCounters(hasError);
     }
 }
 
@@ -144,8 +115,9 @@ public:
         TCallContextPtr callContext,
         std::shared_ptr<typename TMethod::TRequest> request)
     {
+        using TResponse = TMethod::TResponse;
+
         auto target = Target.AtomicLoad();
-        const ui64 bytes = RequestBytes(*request);
 
         auto future = TMethod::Execute(
             target->Endpoint.get(),
@@ -154,16 +126,14 @@ public:
 
         // the target must outlive the request it is serving, even if it gets
         // replaced in the meantime
-        future.Subscribe(
-            [target = std::move(target), bytes](const auto& completed)
+        return future.Apply(
+            [target = std::move(target)](const TFuture<TResponse>& f)
             {
                 NoteCompletedIo<typename TMethod::TRequest>(
                     *target,
-                    bytes,
-                    completed);
+                    f.HasException() || HasError(f.GetValue()));
+                return f;
             });
-
-        return future;
     }
 };
 

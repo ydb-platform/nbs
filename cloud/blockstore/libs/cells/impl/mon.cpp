@@ -7,7 +7,6 @@
 
 #include <cloud/storage/core/libs/actors/helpers.h>
 #include <cloud/storage/core/libs/common/error.h>
-#include <cloud/storage/core/libs/common/format.h>
 
 #include <contrib/ydb/core/base/appdata.h>
 #include <contrib/ydb/core/mon/mon.h>
@@ -497,11 +496,13 @@ void RenderMounts(
            "cells</small></h3>"
         << "<p class='text-muted'>Transport selection applies to this "
            "disk/client "
-           "on this node until the connection closes. RDMA and IC V2 keep their "
-           "configured "
-           "gRPC fallback policy. The transport badge shows the selected "
-           "route; the IC V2 channel column shows its live TCP state. "
-           "Idle means no connection has been attempted yet.</p>";
+           "on this node until the connection closes. RDMA and IC V2 keep "
+           "their "
+           "configured gRPC fallback policy. The selector shows the preferred "
+           "transport. The badge shows the active data route. The IC V2 column "
+           "shows the peer connection state. Idle means no connection has "
+           "been attempted yet. I/O shows successful/failed requests on the "
+           "current route.</p>";
     if (mounts.empty()) {
         out << "<p class='text-muted'>None.</p>";
         return;
@@ -546,16 +547,24 @@ void RenderMounts(
                         TABLED() {
                             if (mount.IcV2Channel) {
                                 RenderIcV2Channel(out, *mount.IcV2Channel);
+                            } else if (
+                                mount.SelectedTransport ==
+                                NProto::CELL_DATA_TRANSPORT_ICV2)
+                            {
+                                RenderLabel(
+                                    out,
+                                    "warning",
+                                    "endpoint not created");
                             }
                         }
                         TABLED() {
                             const auto& [read, write, zero] = mount.Io;
-                            out << "R: " << read.Requests << "/" << read.Errors
-                                << " (" << FormatByteSize(read.Bytes)
-                                << ")<br>W: " << write.Requests << "/"
-                                << write.Errors << " ("
-                                << FormatByteSize(write.Bytes) << ")<br>Z: "
-                                << zero.Requests << "/" << zero.Errors;
+                            out << "R: " << read.SuccessCount << "/"
+                                << read.ErrorCount
+                                << "<br>W: " << write.SuccessCount << "/"
+                                << write.ErrorCount
+                                << "<br>Z: " << zero.SuccessCount << "/"
+                                << zero.ErrorCount;
                         }
                         TABLED () {
                             // empty when the cell is older than the field

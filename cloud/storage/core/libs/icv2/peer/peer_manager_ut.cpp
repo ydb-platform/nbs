@@ -571,7 +571,12 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
             UNIT_ASSERT_VALUES_EQUAL(
                 E_FAIL,
                 Wait(peer->GetRequestChannel()).GetError().GetCode());
-            UNIT_ASSERT(peer->GetStatus().State == EPeerState::Disconnected);
+            const auto status = peer->GetStatus();
+            UNIT_ASSERT(status.State == EPeerState::Disconnected);
+            UNIT_ASSERT_VALUES_EQUAL(1, status.ConnectionAttempts);
+            UNIT_ASSERT_VALUES_EQUAL(
+                connected ? 0 : 1,
+                status.ConnectionFailures);
         }
     }
 

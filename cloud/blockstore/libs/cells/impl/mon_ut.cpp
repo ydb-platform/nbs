@@ -83,15 +83,16 @@ Y_UNIT_TEST_SUITE(TCellsMonTest)
              .Host = "localhost",
              .DataTransport = "icv2",
              .SelectedTransport = NProto::CELL_DATA_TRANSPORT_ICV2,
-             .IcV2Channel = NCloud::NIcV2::TPeerStatus{
-                 .State = NCloud::NIcV2::EPeerState::Disconnected,
-                 .ConnectionAttempts = 2,
-                 .ConnectionFailures = 1,
-             },
+             .IcV2Channel =
+                 NCloud::NIcV2::TPeerStatus{
+                     .State = NCloud::NIcV2::EPeerState::Disconnected,
+                     .ConnectionAttempts = 2,
+                     .ConnectionFailures = 1,
+                 },
              .Io = {
-                 .Read = {.Requests = 3, .Errors = 1, .Bytes = 12288},
-                 .Write = {.Requests = 2, .Errors = 2, .Bytes = 8192},
-                 .Zero = {.Requests = 1, .Errors = 1},
+                 .Read = {.SuccessCount = 3, .ErrorCount = 1},
+                 .Write = {.SuccessCount = 2, .ErrorCount = 2},
+                 .Zero = {.SuccessCount = 1, .ErrorCount = 1},
              }});
         TStringStream out;
         RenderCellsPage(out, config, snapshot, TDiagnosticsConfig());
@@ -101,9 +102,10 @@ Y_UNIT_TEST_SUITE(TCellsMonTest)
         UNIT_ASSERT_STRING_CONTAINS(html, "disconnected</span>");
         UNIT_ASSERT_STRING_CONTAINS(html, "attempts: 2, failures: 1");
         UNIT_ASSERT_STRING_CONTAINS(html, "I/O (current transport)</th>");
-        UNIT_ASSERT_STRING_CONTAINS(html, "R: 3/1 (12.00 KiB)");
-        UNIT_ASSERT_STRING_CONTAINS(html, "W: 2/2 (8.00 KiB)");
-        UNIT_ASSERT_STRING_CONTAINS(html, "Z: 1/1");
+        UNIT_ASSERT_STRING_CONTAINS(
+            html,
+            "I/O shows successful/failed requests on the current route.");
+        UNIT_ASSERT_STRING_CONTAINS(html, "R: 3/1<br>W: 2/2<br>Z: 1/1");
         UNIT_ASSERT_STRING_CONTAINS(html, "label-success'>icv2</span>");
         UNIT_ASSERT_STRING_CONTAINS(html, "label-warning'>disconnected</span>");
     }
@@ -131,7 +133,7 @@ Y_UNIT_TEST_SUITE(TCellsMonTest)
         UNIT_ASSERT_STRING_CONTAINS(html, "Requires gRPC data fallback");
     }
 
-    Y_UNIT_TEST(ShouldOfferIcV2NextToRdma)
+    Y_UNIT_TEST(ShouldShowIcV2SelectedBeforeEndpointExists)
     {
         const TCellsConfig config(NProto::TCellsConfig{});
         TCellsSnapshot snapshot;
@@ -141,7 +143,7 @@ Y_UNIT_TEST_SUITE(TCellsMonTest)
             .ClientId = "client",
             .CellId = "remote",
             .Host = "localhost",
-            .DataTransport = "icv2",
+            .DataTransport = "grpc fallback",
             .SelectedTransport = NProto::CELL_DATA_TRANSPORT_ICV2,
             .GrpcDataFallbackEnabled = true,
         });
@@ -153,7 +155,10 @@ Y_UNIT_TEST_SUITE(TCellsMonTest)
             "value='CELL_DATA_TRANSPORT_ICV2' selected>IC V2</option>");
         UNIT_ASSERT_STRING_CONTAINS(
             html,
-            "<span class='label label-success'>icv2</span>");
+            "<span class='label label-warning'>grpc fallback</span>");
+        UNIT_ASSERT_STRING_CONTAINS(
+            html,
+            "<span class='label label-warning'>endpoint not created</span>");
     }
 }
 

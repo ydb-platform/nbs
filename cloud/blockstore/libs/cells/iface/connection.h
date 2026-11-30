@@ -16,9 +16,8 @@ namespace NCloud::NBlockStore::NCells {
 
 struct TIoOperationStats
 {
-    ui64 Requests = 0;
-    ui64 Errors = 0;
-    ui64 Bytes = 0;
+    ui64 SuccessCount = 0;
+    ui64 ErrorCount = 0;
 };
 
 struct TEndpointIoStats

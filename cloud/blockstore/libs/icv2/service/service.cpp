@@ -25,11 +25,14 @@
 
 #include <util/generic/algorithm.h>
 #include <util/generic/hash.h>
+#include <util/generic/map.h>
 #include <util/generic/scope.h>
 #include <util/generic/vector.h>
 #include <util/network/address.h>
 #include <util/system/guard.h>
 #include <util/system/mutex.h>
+
+#include <memory>
 
 namespace NCloud::NBlockStore::NIcV2 {
 
@@ -90,12 +93,16 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
 
     struct TDataBinding
     {
-        std::weak_ptr<IDataEndpoint> Endpoint;
         TFuture<void> Closed;
         std::weak_ptr<IPeer> Peer;
     };
 
-    TVector<TDataBinding> DataEndpoints;
+    // Match the ownership shared by IDataEndpointPtr and IBlockStorePtr.
+    // The weak key keeps the control block alive after the endpoint expires.
+    using TDataEndpoints =
+        TMap<std::weak_ptr<IDataEndpoint>, TDataBinding, std::owner_less<>>;
+
+    TDataEndpoints DataEndpoints;
     const TCounterPtr AcceptedConnections;
     const TCounterPtr RejectedConnections;
     const TCounterPtr ListenerErrors;
@@ -147,9 +154,9 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
                 return;
             }
             Phase = EServicePhase::Stopping;
-            for (const auto& binding: DataEndpoints) {
-                if (auto endpoint = binding.Endpoint.lock()) {
-                    endpoints.push_back(std::move(endpoint));
+            for (const auto& [endpoint, binding]: DataEndpoints) {
+                if (auto liveEndpoint = endpoint.lock()) {
+                    endpoints.push_back(std::move(liveEndpoint));
                 }
             }
             *Listening = 0;
@@ -404,12 +411,12 @@ public:
             if (State->Phase != EServicePhase::Running) {
                 return MakeError(E_REJECTED, "IC V2 service is not running");
             }
-            EraseIf(
+            EraseNodesIf(
                 State->DataEndpoints,
-                [](const TServiceState::TDataBinding& binding)
+                [](const TServiceState::TDataEndpoints::value_type& entry)
                 {
-                    return binding.Endpoint.expired() &&
-                           binding.Closed.HasValue();
+                    const auto& [endpoint, binding] = entry;
+                    return endpoint.expired() && binding.Closed.HasValue();
                 });
             if (State->DataEndpoints.size() +
                     State->PendingDataEndpointCreations >=
@@ -445,14 +452,13 @@ public:
         }
         auto endpoint = binding.GetEndpoint();
         TServiceState::TDataBinding entry{
-            .Endpoint = endpoint,
             .Closed = endpoint->WhenClosed(),
             .Peer = binding.GetPeer(),
         };
         {
             TGuard<TMutex> guard(State->Mutex);
             if (State->Phase == EServicePhase::Running) {
-                State->DataEndpoints.push_back(std::move(entry));
+                State->DataEndpoints.emplace(endpoint, std::move(entry));
                 --State->PendingDataEndpointCreations;
                 reserved = false;
                 return IBlockStorePtr(std::move(endpoint));
@@ -467,13 +473,8 @@ public:
         IPeerPtr peer;
         {
             TGuard<TMutex> guard(State->Mutex);
-            for (const auto& binding: State->DataEndpoints) {
-                if (!binding.Endpoint.owner_before(endpoint) &&
-                    !endpoint.owner_before(binding.Endpoint))
-                {
-                    peer = binding.Peer.lock();
-                    break;
-                }
+            if (const auto* binding = State->DataEndpoints.FindPtr(endpoint)) {
+                peer = binding->Peer.lock();
             }
         }
         return peer ? peer->GetStatus()
@@ -543,7 +544,7 @@ public:
         TVector<TFuture<void>> bindings;
         {
             TGuard<TMutex> guard(State->Mutex);
-            for (const auto& binding: State->DataEndpoints) {
+            for (const auto& [endpoint, binding]: State->DataEndpoints) {
                 bindings.push_back(binding.Closed);
             }
         }
