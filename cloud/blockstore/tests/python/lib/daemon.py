@@ -1,4 +1,5 @@
 import json
+import re
 import requests
 import socket
 import time
@@ -58,18 +59,25 @@ def _get_counters(mon_port):
     return _Counters(r.json())
 
 
-# Wait for a live process sensor to publish the expected value before timeout.
-# Use a default timeout of 15 seconds (publish interval) + 5 seconds (gap).
-def wait_for_counter(daemon, sensor, expected_value, timeout=20):
+# Wait for an exact count of 'sensor' critical events in a log file.
+# Return as soon as the count matches, including zero; fail on extra events.
+def wait_for_logged_critical_event_count(
+        log_file_name, sensor, expected_count, timeout=100):
     deadline = time.monotonic() + timeout
-    counter = None
-    while time.monotonic() < deadline:
-        counter = daemon.counters.find({'sensor': sensor})
-        if counter is not None and counter['value'] == expected_value:
-            return counter
-        time.sleep(0.1)
+
+    # Match the complete sensor name, including events without a message.
+    pattern = re.compile(rf"CRITICAL_EVENT:{re.escape(sensor)}(?=[:\s]|$)")
+    while True:
+        with open(log_file_name) as log:
+            count = sum(pattern.search(line) is not None for line in log)
+        if count == expected_count:
+            return count
+        if count > expected_count or time.monotonic() >= deadline:
+            break
+        time.sleep(1)
     raise AssertionError(
-        f"Counter {sensor} did not reach {expected_value}: {counter}"
+        f"Critical event {sensor} in {log_file_name}: "
+        f"expected {expected_count} records, found {count}"
     )
 
 
