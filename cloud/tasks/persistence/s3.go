@@ -807,6 +807,72 @@ func (c *S3Client) DeleteObject(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+type S3ObjectInfo struct {
+	Key          string
+	Size         uint64
+	LastModified time.Time
+}
+
+// Returns up to |limit| objects whose keys start with |prefix| and go strictly
+// after |startAfter|, in key order. |truncated| tells that there are more
+// objects after the last returned one; a page may be shorter than |limit| and
+// still be truncated.
+func (c *S3Client) ListObjects(
+	ctx context.Context,
+	bucket string,
+	prefix string,
+	startAfter string,
+	limit int,
+) (objects []S3ObjectInfo, truncated bool, err error) {
+
+	ctx = withComponentLoggingField(ctx)
+	logging.Debug(
+		ctx,
+		"listing objects in s3, bucket %v, prefix %v, start after %v",
+		bucket,
+		prefix,
+		startAfter,
+	)
+
+	ctx, cancel := context.WithTimeout(ctx, c.callTimeout)
+	defer cancel()
+
+	defer c.metrics.StatCall(ctx, "ListObjects", bucket, prefix)(&err)
+
+	input := &aws_s3.ListObjectsV2Input{
+		Bucket:  &bucket,
+		Prefix:  &prefix,
+		MaxKeys: aws.Int64(int64(limit)),
+	}
+	if len(startAfter) != 0 {
+		input.StartAfter = &startAfter
+	}
+
+	res, err := c.s3.ListObjectsV2WithContext(ctx, input)
+	if err != nil {
+		if aerr, ok := err.(awserr.Error); ok {
+			switch aerr.Code() {
+			case aws_s3.ErrCodeNoSuchBucket:
+				return nil, false, errors.NewNonRetriableError(err)
+			}
+		}
+
+		return nil, false, errors.NewRetriableError(err)
+	}
+
+	for _, object := range res.Contents {
+		objects = append(objects, S3ObjectInfo{
+			Key:          aws.StringValue(object.Key),
+			Size:         uint64(aws.Int64Value(object.Size)),
+			LastModified: aws.TimeValue(object.LastModified),
+		})
+	}
+
+	return objects, aws.BoolValue(res.IsTruncated), nil
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 type S3Object struct {
 	Data         []byte
 	Metadata     map[string]*string

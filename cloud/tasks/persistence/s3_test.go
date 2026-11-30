@@ -2,11 +2,14 @@ package persistence
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -662,4 +665,163 @@ func TestS3ShouldLimitPutObjectAttemptsIncludingRetries(t *testing.T) {
 	// The throttle pause is the configured milliseconds, not the SDK
 	// default of 500 ms and more.
 	require.Less(t, elapsed, 400*time.Millisecond)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type listS3Object struct {
+	key          string
+	size         int
+	lastModified string
+}
+
+// Answers ListObjectsV2 for one bucket; any other bucket does not exist.
+type listS3 struct {
+	mutex    sync.Mutex
+	bucket   string
+	objects  []listS3Object
+	requests int
+}
+
+func (s *listS3) requestCount() int {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return s.requests
+}
+
+func (s *listS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mutex.Lock()
+	s.requests++
+	s.mutex.Unlock()
+
+	if r.URL.Path != "/"+s.bucket {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(
+			`<Error><Code>NoSuchBucket</Code><Message>no bucket</Message></Error>`,
+		))
+		return
+	}
+
+	query := r.URL.Query()
+	prefix := query.Get("prefix")
+	startAfter := query.Get("start-after")
+	maxKeys, _ := strconv.Atoi(query.Get("max-keys"))
+
+	var matched []listS3Object
+	for _, object := range s.objects {
+		if strings.HasPrefix(object.key, prefix) && object.key > startAfter {
+			matched = append(matched, object)
+		}
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		return matched[i].key < matched[j].key
+	})
+
+	truncated := false
+	if len(matched) > maxKeys {
+		matched = matched[:maxKeys]
+		truncated = true
+	}
+
+	body := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` +
+		fmt.Sprintf("<IsTruncated>%v</IsTruncated>", truncated)
+	for _, object := range matched {
+		body += fmt.Sprintf(
+			"<Contents><Key>%v</Key><LastModified>%v</LastModified>"+
+				"<Size>%v</Size></Contents>",
+			object.key,
+			object.lastModified,
+			object.size,
+		)
+	}
+	body += "</ListBucketResult>"
+
+	w.Header().Set("Content-Type", "application/xml")
+	_, _ = w.Write([]byte(body))
+}
+
+func newListS3Client(t *testing.T, storage *listS3) *S3Client {
+	server := httptest.NewServer(storage)
+	t.Cleanup(server.Close)
+
+	s3, err := NewS3Client(
+		server.URL,
+		"region",
+		NewS3Credentials("test", "test"),
+		10*time.Second, // callTimeout
+		empty.NewRegistry(),
+		maxRetriableErrorCount,
+		nil, // availabilityMonitoring
+		nil, // tokenProvider
+		0,   // maxIdleConnsPerHost
+	)
+	require.NoError(t, err)
+	return s3
+}
+
+func TestS3ListObjectsPagesThroughPrefixInKeyOrder(t *testing.T) {
+	ctx := newContext()
+	s3 := newListS3Client(t, &listS3{
+		bucket: "bucket",
+		objects: []listS3Object{
+			{key: "b/1", size: 1, lastModified: "2026-11-01T10:00:00.000Z"},
+			{key: "a/3", size: 30, lastModified: "2026-11-03T10:00:00.000Z"},
+			{key: "a/1", size: 10, lastModified: "2026-11-01T10:00:00.000Z"},
+			{key: "a/2", size: 20, lastModified: "2026-11-02T10:00:00.000Z"},
+		},
+	})
+
+	objects, truncated, err := s3.ListObjects(ctx, "bucket", "a/", "", 2)
+	require.NoError(t, err)
+	require.True(t, truncated)
+	require.Equal(t, []S3ObjectInfo{
+		{
+			Key:          "a/1",
+			Size:         10,
+			LastModified: time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC),
+		},
+		{
+			Key:          "a/2",
+			Size:         20,
+			LastModified: time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC),
+		},
+	}, objects)
+
+	objects, truncated, err = s3.ListObjects(ctx, "bucket", "a/", "a/2", 2)
+	require.NoError(t, err)
+	require.False(t, truncated)
+	require.Equal(t, []S3ObjectInfo{
+		{
+			Key:          "a/3",
+			Size:         30,
+			LastModified: time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC),
+		},
+	}, objects)
+}
+
+func TestS3ListObjectsReturnsNothingForPrefixWithoutObjects(t *testing.T) {
+	ctx := newContext()
+	s3 := newListS3Client(t, &listS3{
+		bucket: "bucket",
+		objects: []listS3Object{
+			{key: "a/1", size: 10, lastModified: "2026-11-01T10:00:00.000Z"},
+		},
+	})
+
+	objects, truncated, err := s3.ListObjects(ctx, "bucket", "c/", "", 2)
+	require.NoError(t, err)
+	require.False(t, truncated)
+	require.Empty(t, objects)
+}
+
+func TestS3ListObjectsDoesNotRetryMissingBucket(t *testing.T) {
+	ctx := newContext()
+	storage := &listS3{bucket: "bucket"}
+	s3 := newListS3Client(t, storage)
+
+	_, _, err := s3.ListObjects(ctx, "other", "a/", "", 2)
+	require.Error(t, err)
+	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+	require.Equal(t, 1, storage.requestCount())
 }
