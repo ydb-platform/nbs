@@ -4841,8 +4841,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
     Y_UNIT_TEST(ShouldDetectConfigMismatch)
     {
         // Enable early accumulation and isolate global reporting state.
-        ResetCriticalEventsCounter();
-        Y_DEFER { ResetCriticalEventsCounter(); };
+        ResetCriticalEventsReporting();
+        Y_DEFER { ResetCriticalEventsReporting(); };
         InitProcessCriticalEventsReporting();
 
         // Configure a device outside the discovery pool size limits.
@@ -4936,8 +4936,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
     Y_UNIT_TEST_F(ShouldReportLostDevices, TFixture)
     {
         // Enable interval reporting and isolate global counter state.
-        ResetCriticalEventsCounter();
-        Y_DEFER { ResetCriticalEventsCounter(); };
+        ResetCriticalEventsReporting();
+        Y_DEFER { ResetCriticalEventsReporting(); };
         InitProcessCriticalEventsReporting();
 
         // build the config cache

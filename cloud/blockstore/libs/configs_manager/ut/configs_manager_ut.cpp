@@ -2,6 +2,7 @@
 #include <cloud/blockstore/libs/config/opaque_config_parser.h>
 #include <cloud/blockstore/libs/configs_manager/configs_manager.h>
 #include <cloud/blockstore/libs/configs_manager/events.h>
+#include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
 #include <cloud/blockstore/libs/kikimr/components.h>
 
 #include <cloud/storage/core/libs/common/error.h>
@@ -164,7 +165,8 @@ protected:
     // Initialize logging, the runtime, dispatcher, and shared controls.
     void SetUp(NUnitTest::TTestContext&) override;
 
-    // Release the global logger before the captured output is destroyed.
+    // Reset critical event reporting before the captured log stream is
+    // destroyed.
     void TearDown(NUnitTest::TTestContext&) override;
 
     // Start one manager with the default static and dynamic configurations.
@@ -223,10 +225,10 @@ void TFixture::SetUp(NUnitTest::TTestContext&)
     Controls = std::make_shared<NStorage::TStorageConfigControls>();
 }
 
-// Release the global logger before the captured output is destroyed.
+// Reset critical event reporting before the captured log stream is destroyed.
 void TFixture::TearDown(NUnitTest::TTestContext&)
 {
-    SetCriticalEventsLog(TLog());
+    ResetCriticalEventsReporting();
 }
 
 void TFixture::StartManager()

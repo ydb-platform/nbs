@@ -303,8 +303,7 @@ NCloud::IStatsHandlerPtr CreateCriticalEventsStatsHandler()
     return std::make_shared<TCriticalEventsStatsHandler>();
 }
 
-// Clear pending events and roots and restore default reporting for tests.
-void ResetCriticalEventsCounter()
+void ResetCriticalEventsReporting()
 {
     with_lock (CriticalEvents.Lock) {
         CriticalEvents.Counters.clear();
@@ -312,7 +311,9 @@ void ResetCriticalEventsCounter()
         CriticalEvents.VolumeCountersRoot.Reset();
     }
     ProcessEventsGaugesEnabled = false;
-    SetCriticalEventReporter(nullptr);
+    VolumeCriticalEventsReportingMode =
+        NProto::EVolumeCriticalEventsReportingMode::APP_ONLY;
+    NCloud::ResetCriticalEventsReporting();
 }
 
 #define BLOCKSTORE_DEFINE_CRITICAL_EVENT_ROUTINE(name)                         \

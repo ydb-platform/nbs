@@ -31,6 +31,7 @@ void InitVolumeCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters);
 NCloud::IStatsHandlerPtr CreateCriticalEventsStatsHandler();
 
 // Clear pending events and roots and restore default reporting for tests.
-void ResetCriticalEventsCounter();
+// Call without concurrent event reporting or initialization.
+void ResetCriticalEventsReporting();
 
 }   // namespace NCloud::NBlockStore

@@ -43,6 +43,10 @@ void InitCriticalEventsCounter(
     NMonitoring::TDynamicCountersPtr counters,
     bool derivative);
 
+// Clear the counter root, logger and reporter callback for tests.
+// Call without concurrent event reporting or initialization.
+void ResetCriticalEventsReporting();
+
 // Return true after counting the event, or false to use the default
 // counter increment.
 using TCriticalEventReporter = bool (*)(const TString& sensorName);

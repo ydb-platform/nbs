@@ -27,7 +27,7 @@ namespace {
 // Initialize an isolated counter for synchronous file-error reports.
 NMonitoring::TDynamicCounters::TCounterPtr InitFileErrorCounter()
 {
-    ResetCriticalEventsCounter();
+    ResetCriticalEventsReporting();
     auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
     NBlockStore::InitCriticalEventsCounter(counters);
     auto counter = counters->FindCounter(
@@ -47,14 +47,13 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
     Y_UNIT_TEST(ShouldReportFileErrorBeforeCountersInitialized)
     {
         // Enable startup reporting before a monitoring root is available.
-        ResetCriticalEventsCounter();
+        ResetCriticalEventsReporting();
         TStringStream logStream;
         TLog log(MakeHolder<TStreamLogBackend>(&logStream));
         SetCriticalEventsLog(log);
         Y_DEFER
         {
-            SetCriticalEventsLog(TLog());
-            ResetCriticalEventsCounter();
+            ResetCriticalEventsReporting();
         };
         InitProcessCriticalEventsReporting();
 

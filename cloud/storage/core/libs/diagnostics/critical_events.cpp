@@ -77,6 +77,13 @@ void InitCriticalEventsCounter(
 #undef STORAGE_INIT_IMPOSSIBLE_EVENT_COUNTER
 }
 
+void ResetCriticalEventsReporting()
+{
+    CriticalEventReporter.store(nullptr);
+    CriticalEvents.Reset();
+    Log = TLog();
+}
+
 TString GetCriticalEventFullName(const TString& name)
 {
     return "AppCriticalEvents/" + name;

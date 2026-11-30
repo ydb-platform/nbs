@@ -83,8 +83,11 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
         const TString& sensorName,
         TString (*report)(const TString&))
     {
-        ResetCriticalEventsCounter();
-        Y_DEFER { ResetCriticalEventsCounter(); };
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
         InitProcessCriticalEventsReporting();
         auto counters = MakeIntrusive<TDynamicCounters>();
         InitCriticalEventsCounter(counters);
@@ -142,13 +145,13 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
         const TString& sensorName,
         TString (*report)(const TString&))
     {
-        ResetCriticalEventsCounter();
         TStringStream log;
-        SetCriticalEventsLog(TLog(MakeHolder<TStreamLogBackend>(&log)));
-        Y_DEFER {
-            SetCriticalEventsLog(TLog());
-            ResetCriticalEventsCounter();
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
         };
+        ResetCriticalEventsReporting();
+        SetCriticalEventsLog(TLog(MakeHolder<TStreamLogBackend>(&log)));
         InitProcessCriticalEventsReporting();
         auto handler = CreateCriticalEventsStatsHandler();
 
@@ -199,7 +202,11 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
     // Check that storage callers without BlockStore opt-in keep RATE counters.
     Y_UNIT_TEST(ShouldPreserveDefaultStorageReporting)
     {
-        ResetCriticalEventsCounter();
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
         auto counters = MakeIntrusive<TDynamicCounters>();
         NCloud::InitCriticalEventsCounter(counters, /*derivative=*/true);
 
@@ -215,6 +222,64 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
             CreateCriticalEventsStatsHandler()->UpdateStats(true);
             UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
         }
+    }
+
+    // Check that reset detaches shared counters and logging, discards pending
+    // events, and restores RATE initialization and APP_ONLY volume reporting.
+    Y_UNIT_TEST(ShouldResetCriticalEventsReportingState)
+    {
+        TStringStream log;
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
+
+        // Set up process GAUGE reporting with a captured log and a volume mode
+        // different from the default.
+        SetCriticalEventsLog(TLog(MakeHolder<TStreamLogBackend>(&log)));
+        InitProcessCriticalEventsReporting();
+        InitVolumeCriticalEventsReportingMode(NProto::VOLUME_ONLY);
+        auto oldRoot = MakeIntrusive<TDynamicCounters>();
+        InitCriticalEventsCounter(oldRoot);
+        auto handler = CreateCriticalEventsStatsHandler();
+        auto oldCounter = oldRoot->FindCounter(GetCriticalEventForRdmaError());
+        UNIT_ASSERT(oldCounter);
+        ReportRdmaError("first event");
+        ReportRdmaError("second event");
+        handler->UpdateStats(true);
+        UNIT_ASSERT_VALUES_EQUAL(2, oldCounter->Val());
+        ReportRdmaError("pending event");
+        const TString logged = log.Str();
+
+        // Reset reporting and check that new reports and publication do not
+        // change the previous counter or captured log.
+        ResetCriticalEventsReporting();
+        ReportRdmaError("event after reset");
+        handler->UpdateStats(true);
+        UNIT_ASSERT_VALUES_EQUAL(2, oldCounter->Val());
+        UNIT_ASSERT_VALUES_EQUAL(logged, log.Str());
+
+        // Attach fresh roots without enabling GAUGE reporting or selecting a
+        // volume mode, then check direct RATE increments and APP_ONLY routing.
+        auto root = MakeIntrusive<TDynamicCounters>();
+        auto volumeRoot = MakeIntrusive<TDynamicCounters>();
+        InitCriticalEventsCounter(root);
+        InitVolumeCriticalEventsCounter(volumeRoot);
+        auto counter = root->FindCounter(GetCriticalEventForRdmaError());
+        UNIT_ASSERT(counter);
+        UNIT_ASSERT(counter->ForDerivative());
+        const TVolumeLabels labels{"disk", "cloud", "folder"};
+        ReportRdmaError("runtime event");
+        ReportBlockDigestMismatchInBlob(labels, "volume event");
+        handler->UpdateStats(true);
+        UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
+        auto appVolumeCounter = root->FindCounter(GetAppSensorName());
+        UNIT_ASSERT(appVolumeCounter);
+        UNIT_ASSERT_VALUES_EQUAL(1, appVolumeCounter->Val());
+        UNIT_ASSERT(!FindVolumeGroup(volumeRoot, labels));
+        UNIT_ASSERT_VALUES_EQUAL(2, oldCounter->Val());
+        UNIT_ASSERT_VALUES_EQUAL(logged, log.Str());
     }
 
     // Check interval publication for DiskAgent configuration and session
@@ -248,8 +313,11 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
                  NProto::ALL,
                  NProto::VOLUME_ONLY})
         {
-            ResetCriticalEventsCounter();
-            Y_DEFER { ResetCriticalEventsCounter(); };
+            Y_DEFER
+            {
+                ResetCriticalEventsReporting();
+            };
+            ResetCriticalEventsReporting();
             InitProcessCriticalEventsReporting();
             InitVolumeCriticalEventsReportingMode(mode);
             auto app = MakeIntrusive<TDynamicCounters>();
@@ -294,8 +362,11 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
     // Check event counts across concurrent reporting and interval publication.
     Y_UNIT_TEST(ShouldCountConcurrentAppEventsExactlyOnce)
     {
-        ResetCriticalEventsCounter();
-        Y_DEFER { ResetCriticalEventsCounter(); };
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
         InitProcessCriticalEventsReporting();
         auto counters = MakeIntrusive<TDynamicCounters>();
         InitCriticalEventsCounter(counters);
@@ -382,10 +453,9 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
     // and discards pending counts when the root changes.
     Y_UNIT_TEST(ShouldReinitializeProcessCountersOnlyOnRootChange)
     {
-        // Restore default process reporting after checking all event families.
         Y_DEFER
         {
-            ResetCriticalEventsCounter();
+            ResetCriticalEventsReporting();
         };
 
         // Check one event from each of the AppCriticalEvents,
@@ -396,7 +466,7 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
               GetCriticalEventForDiskAgentConfigMismatch()})
         {
             // Start each family with no process counters or pending events.
-            ResetCriticalEventsCounter();
+            ResetCriticalEventsReporting();
             InitProcessCriticalEventsReporting();
 
             // Exercise reinitialization.
@@ -415,14 +485,13 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
     // pending counts when the root changes.
     Y_UNIT_TEST(ShouldReinitializeVolumeCountersOnlyOnRootChange)
     {
-        // Enable only per-volume reporting for this scenario.
-        ResetCriticalEventsCounter();
-        InitVolumeCriticalEventsReportingMode(NProto::VOLUME_ONLY);
         Y_DEFER
         {
-            ResetCriticalEventsCounter();
-            InitVolumeCriticalEventsReportingMode(NProto::APP_ONLY);
+            ResetCriticalEventsReporting();
         };
+        ResetCriticalEventsReporting();
+        // Enable only per-volume reporting for this scenario.
+        InitVolumeCriticalEventsReportingMode(NProto::VOLUME_ONLY);
         const TVolumeLabels labels{"disk", "cloud", "folder"};
         const auto sensor = GetVolumeSensorName();
 
@@ -646,7 +715,11 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
         bool shouldReportApp,
         bool shouldReportVolume)
     {
-        ResetCriticalEventsCounter();
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
@@ -714,7 +787,11 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // Check App RATE increments and interval Volume GAUGE publication.
     Y_UNIT_TEST(ShouldEmitPerDiskCountersForVolumeCriticalEvents)
     {
-        ResetCriticalEventsCounter();
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
@@ -772,7 +849,11 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // The publish only runs when updateIntervalFinished is true
     Y_UNIT_TEST(ShouldPublishOnlyOnIntervalFinished)
     {
-        ResetCriticalEventsCounter();
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto volumeCriticalEventsGroup = root->GetSubgroup(
@@ -812,7 +893,11 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // Check that publication creates counters for reported Volume events.
     Y_UNIT_TEST(ShouldNotCreateUnaffectedEventsMetricsOnPublish)
     {
-        ResetCriticalEventsCounter();
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto volumeCriticalEventsGroup = root->GetSubgroup(
@@ -853,7 +938,11 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // Check that publication sets the GAUGE to zero for an empty interval.
     Y_UNIT_TEST(ShouldResetToZeroAfterFlushWithNoNewEvents)
     {
-        ResetCriticalEventsCounter();
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto volumeCriticalEventsGroup = root->GetSubgroup(
@@ -892,7 +981,11 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // Per-host counters contain summary
     Y_UNIT_TEST(ShouldKeepDistinctCountersPerDisk)
     {
-        ResetCriticalEventsCounter();
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
@@ -945,7 +1038,11 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // Unpublished and be published once the root becomes available
     Y_UNIT_TEST(ShouldAccumulateEventsBeforeCountersRootInitialized)
     {
-        ResetCriticalEventsCounter();
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
@@ -1001,7 +1098,11 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // critical event.
     Y_UNIT_TEST(ShouldGracefullyReportNullVolumeLabels)
     {
-        ResetCriticalEventsCounter();
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
@@ -1047,7 +1148,11 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // event.
     Y_UNIT_TEST(ShouldGracefullyReportEmptyDiskId)
     {
-        ResetCriticalEventsCounter();
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
@@ -1093,7 +1198,11 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // All Report...() overloads works
     Y_UNIT_TEST(ShouldProperlyImplementAllReportOverloads)
     {
-        ResetCriticalEventsCounter();
+        Y_DEFER
+        {
+            ResetCriticalEventsReporting();
+        };
+        ResetCriticalEventsReporting();
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
