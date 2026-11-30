@@ -4,6 +4,8 @@
 
 namespace NCloud::NBlockStore::NStorage {
 
+////////////////////////////////////////////////////////////////////////////////
+
 Y_UNIT_TEST_SUITE(TDynamicConfigUpdateTest)
 {
     // Verify that one consumer accepts increasing revisions from its first

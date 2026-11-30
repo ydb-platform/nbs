@@ -41,6 +41,8 @@ bool NeedToNotifyAboutDeviceRequestError(const NProto::TError& err)
 
 }   // namespace
 
+////////////////////////////////////////////////////////////////////////////////
+
 TNonreplicatedPartitionRdmaActor::TNonreplicatedPartitionRdmaActor(
         TStorageConfigPtr config,
         TDiagnosticsConfigPtr diagnosticsConfig,

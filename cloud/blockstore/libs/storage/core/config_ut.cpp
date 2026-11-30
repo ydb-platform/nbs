@@ -23,6 +23,8 @@ namespace {
 
 using TStorageProto = NProto::TStorageServiceConfig;
 
+////////////////////////////////////////////////////////////////////////////////
+
 // Check that a field has an applicable override with the expected value.
 void AssertOverrideValue(
     const TStorageConfigControls& controls,

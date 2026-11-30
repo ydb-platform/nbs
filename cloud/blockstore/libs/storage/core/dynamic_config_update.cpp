@@ -2,6 +2,8 @@
 
 namespace NCloud::NBlockStore::NStorage {
 
+////////////////////////////////////////////////////////////////////////////////
+
 // Reject duplicate, stale and foreign publications for this consumer lifetime.
 bool TDynamicConfigUpdateState::TryUpdate(NActors::TActorId owner,
                                           ui64 revision)

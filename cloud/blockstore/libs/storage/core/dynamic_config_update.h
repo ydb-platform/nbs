@@ -13,6 +13,8 @@ until the consumer is destroyed; revisions are local to that Volume lifetime.
 
 namespace NCloud::NBlockStore::NStorage {
 
+////////////////////////////////////////////////////////////////////////////////
+
 // The publication order accepted by one actor from its owning Volume.
 // Call TryUpdate before changing configuration or forwarding an update.
 class TDynamicConfigUpdateState
