@@ -325,24 +325,32 @@ public:
         const TString& path,
         const TString& mappedPath) override
     {
-        return Executor->Execute([self = shared_from_this(), path, mappedPath] {
-            return SafeExecute<NProto::TError>([&] {
-                self->DoCreate(path, mappedPath);
-                return NProto::TError();
+        return MakeFuture()
+            .Apply([=, self = shared_from_this()](const auto&) {
+                return self->Executor->Execute([=] {
+                    self->DoCreate(path, mappedPath);
+                    return NProto::TError();
+                });
+            })
+            .Apply([](const auto& result) {
+                return ExtractResponse(result);
             });
-        });
     }
 
     TFuture<NProto::TError> Remove(
         const TString& path,
         const TString& mappedPath) override
     {
-        return Executor->Execute([self = shared_from_this(), path, mappedPath] {
-            return SafeExecute<NProto::TError>([&] {
-                self->DoRemove(path, mappedPath);
-                return NProto::TError();
+        return MakeFuture()
+            .Apply([=, self = shared_from_this()](const auto&) {
+                return self->Executor->Execute([=] {
+                    self->DoRemove(path, mappedPath);
+                    return NProto::TError();
+                });
+            })
+            .Apply([](const auto& result) {
+                return ExtractResponse(result);
             });
-        });
     }
 
     TFuture<NProto::TError> Resize(
@@ -350,12 +358,15 @@ public:
         const TString& mappedPath,
         ui64 bytes) override
     {
-        return Executor->Execute(
-            [self = shared_from_this(), path, mappedPath, bytes] {
-                return SafeExecute<NProto::TError>([&] {
+        return MakeFuture()
+            .Apply([=, self = shared_from_this()](const auto&) {
+                return self->Executor->Execute([=] {
                     self->DoResize(path, mappedPath, bytes);
                     return NProto::TError();
                 });
+            })
+            .Apply([](const auto& result) {
+                return ExtractResponse(result);
             });
     }
 
