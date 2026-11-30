@@ -93,16 +93,11 @@ struct TDeviceInfo
     bool ReadOnly = false;
 };
 
-TDeviceInfo GetDeviceInfo(const TString& path, const TString& mappedPath)
+TDeviceInfo MakeDeviceIdentity(
+    const TString& path,
+    const TString& mappedPath,
+    const struct stat& st)
 {
-    TFileHandle device(path, OpenExisting | RdOnly);
-    if (!device.IsOpen()) {
-        THROW_SYSTEM_ERROR("Cannot open " << path);
-    }
-    struct stat st = {};
-    if (fstat(device, &st) < 0) {
-        THROW_SYSTEM_ERROR("Cannot stat " << path);
-    }
     if (!S_ISBLK(st.st_mode)) {
         THROW_SERVICE_ERROR(E_ARGUMENT, "Not a block device: " << path);
     }
@@ -114,6 +109,29 @@ TDeviceInfo GetDeviceInfo(const TString& path, const TString& mappedPath)
                 << "nbs-" << major(st.st_rdev) << "-" << minor(st.st_rdev);
     info.Parameters = TStringBuilder()
                       << major(st.st_rdev) << ":" << minor(st.st_rdev) << " 0";
+    return info;
+}
+
+TDeviceInfo GetDeviceIdentity(const TString& path, const TString& mappedPath)
+{
+    struct stat st = {};
+    if (stat(path.c_str(), &st) < 0) {
+        THROW_SYSTEM_ERROR("Cannot stat " << path);
+    }
+    return MakeDeviceIdentity(path, mappedPath, st);
+}
+
+TDeviceInfo GetDeviceInfo(const TString& path, const TString& mappedPath)
+{
+    TFileHandle device(path, OpenExisting | RdOnly);
+    if (!device.IsOpen()) {
+        THROW_SYSTEM_ERROR("Cannot open " << path);
+    }
+    struct stat st = {};
+    if (fstat(device, &st) < 0) {
+        THROW_SYSTEM_ERROR("Cannot stat " << path);
+    }
+    auto info = MakeDeviceIdentity(path, mappedPath, st);
 
     if (ioctl(device, BLKGETSIZE64, &info.Size) < 0) {
         THROW_SYSTEM_ERROR("Cannot get size of " << path);
@@ -382,7 +400,7 @@ private:
 
     void DoRemove(const TString& path, const TString& mappedPath)
     {
-        const auto info = GetDeviceInfo(path, mappedPath);
+        const auto info = GetDeviceIdentity(path, mappedPath);
         const auto controlPath = (TFsPath(MapperDir) / "control").GetPath();
         TFileHandle control(controlPath, OpenExisting | RdWr);
         if (!control.IsOpen()) {
