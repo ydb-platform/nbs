@@ -229,6 +229,20 @@ TEST(TRdmaClientTest, ShouldAlignEagerLimitAtValidate)
     serverConfig.MaxEagerResponseBytes = 4 * pageSize;
     serverConfig.Validate(log);
     EXPECT_EQ(3 * pageSize + 1, serverConfig.MaxEagerResponseBytes);
+
+    clientConfig = {};
+    clientConfig.MaxEagerResponseBytes = RDMA_MAX_EAGER_RESPONSE_BYTES;
+    clientConfig.Validate(log);
+    EXPECT_EQ(RDMA_MAX_EAGER_RESPONSE_BYTES, clientConfig.MaxEagerResponseBytes);
+
+    clientConfig.MaxEagerResponseBytes = RDMA_MAX_EAGER_RESPONSE_BYTES + 1;
+    clientConfig.Validate(log);
+    EXPECT_EQ(RDMA_MAX_EAGER_RESPONSE_BYTES, clientConfig.MaxEagerResponseBytes);
+
+    serverConfig = {};
+    serverConfig.MaxEagerResponseBytes = RDMA_MAX_EAGER_RESPONSE_BYTES + 1;
+    serverConfig.Validate(log);
+    EXPECT_EQ(RDMA_MAX_EAGER_RESPONSE_BYTES, serverConfig.MaxEagerResponseBytes);
 }
 
 TEST(TRdmaClientTest, ShouldUseConfiguredResolveTimeoutAndQpParamsOnConnect)
