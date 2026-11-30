@@ -82,17 +82,8 @@ func (t *deleteDiskTask) deleteDisk(
 		return errors.NewNonCancellableErrorf("zone is unknown for disk %v", diskID)
 	}
 
-	if t.disabledZones.IsDisabled(zoneID) {
-		logging.Warn(
-			ctx,
-			"Skipping NBS deletion of disk %v: zone %v is disabled",
-			diskID,
-			zoneID,
-		)
-		return t.storage.DiskDeleted(ctx, diskID, time.Now())
-	}
-
-	if sync {
+	disabledZone := t.disabledZones.IsDisabled(zoneID)
+	if sync && !disabledZone {
 		err = t.setEstimate(ctx, execCtx, diskID, zoneID)
 		if err != nil {
 			return err
@@ -122,18 +113,27 @@ func (t *deleteDiskTask) deleteDisk(
 		return err
 	}
 
-	client, err := t.nbsFactory.GetClient(ctx, zoneID)
-	if err != nil {
-		return err
-	}
-
-	if sync {
-		err = client.DeleteSync(ctx, diskID)
+	if disabledZone {
+		logging.Warn(
+			ctx,
+			"Skipping NBS deletion of disk %v: zone %v is disabled",
+			diskID,
+			zoneID,
+		)
 	} else {
-		err = client.Delete(ctx, diskID)
-	}
-	if err != nil {
-		return err
+		client, err := t.nbsFactory.GetClient(ctx, zoneID)
+		if err != nil {
+			return err
+		}
+
+		if sync {
+			err = client.DeleteSync(ctx, diskID)
+		} else {
+			err = client.Delete(ctx, diskID)
+		}
+		if err != nil {
+			return err
+		}
 	}
 
 	// Only overlay disks (created from image) should be released.

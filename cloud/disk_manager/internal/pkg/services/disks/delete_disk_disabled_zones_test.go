@@ -109,7 +109,7 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 			disabledZones: disabledZone, cancel: true, expectedZone: "zone-d",
 		},
 		{
-			name: "skip overlay release in disabled zone", diskMeta: overlayDisk, requestZone: "zone-d",
+			name: "release overlay in disabled zone", diskMeta: overlayDisk, requestZone: "zone-d",
 			disabledZones: disabledZone, expectedZone: "zone-d",
 		},
 		{
@@ -216,11 +216,6 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 				storage.On("DeleteDisk", ctx, "disk", "toplevel_task_id", mock.Anything).
 					Return(deleteResult, errorFor("DeleteDisk")).Once()
 				if tc.errorAt == "DeleteDisk" || deleteResult == nil {
-					return
-				}
-				if tc.disabledZones.IsDisabled(tc.expectedZone) {
-					storage.On("DiskDeleted", ctx, "disk", mock.Anything).
-						Return(errorFor("DiskDeleted")).Once()
 					return
 				}
 				if tc.sync && tc.expectNBS {
