@@ -566,3 +566,54 @@ TEST(PageStoreTest, ShouldDetectDirtyClear)
     ASSERT_EQ(MaxCachedPageCount, stats.CacheMisses);
     ASSERT_EQ(0U, stats.Evictions);
 }
+
+TEST(PageStoreTest, ShouldProcessOutOfOrderEvictedSlotCommit)
+{
+    TEnv env;
+    Fill(env);
+
+    const ui64 pageNo = PinnedPageCount + 1;
+    env.Write(1, pageNo, '-');
+    env.Write(2, pageNo, '+');
+
+    //
+    // Ack later write commit, write @lsn=1 still not acked.
+    //
+
+    env.Store->CommitPages(2, {pageNo});
+    env.Storage->Pages[pageNo] = '+';
+
+    //
+    // Trigger eviction.
+    //
+
+    for (ui64 pageNo = 0; pageNo < DefaultPageCount; ++pageNo) {
+        ASSERT_PAGE(env.Storage->Pages[pageNo], env.Lookup(pageNo));
+    }
+
+    auto stats = env.Store->CollectStats();
+    ASSERT_EQ(MaxCachedPageCount, stats.CachedPageCount);
+    ASSERT_EQ(PinnedPageCount, stats.PinnedPageCount);
+    ASSERT_EQ(2U, stats.CacheHits);
+    ASSERT_EQ(DefaultPageCount, stats.CacheMisses);
+    ASSERT_EQ(DefaultPageCount - MaxCachedPageCount, stats.Evictions);
+
+    //
+    // Add one more write - cache slot for pageNo is active again.
+    //
+
+    env.Write(3, pageNo, '=');
+
+    //
+    // Acking the old lsn.
+    //
+
+    env.Store->CommitPages(1, {pageNo});
+
+    //
+    // Consistency check.
+    //
+
+    ASSERT_PAGE('+', env.Lookup(pageNo));
+    ASSERT_PAGE('=', env.Update(3, pageNo));
+}

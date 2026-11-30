@@ -381,7 +381,7 @@ void TPageStore::CommitPages(ui64 lsn, const TVector<ui64>& pages)
             //
 
             if (it != pv.Dirty.end()) {
-                pv.Dirty.erase(pv.Dirty.begin(), ++it);
+                pv.Dirty.erase(it);
             }
 
             continue;
@@ -403,7 +403,7 @@ void TPageStore::CommitPages(ui64 lsn, const TVector<ui64>& pages)
         pv.Committed = std::move(*it);
         pv.Committed.Lsn = lsn;
         pv.State = EPageState::Loaded;
-        pv.Dirty.erase(pv.Dirty.begin(), ++it);
+        pv.Dirty.erase(it);
     }
 
     LastCommittedLsn = Max(LastCommittedLsn, lsn);
