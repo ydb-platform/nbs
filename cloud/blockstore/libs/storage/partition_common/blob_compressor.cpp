@@ -27,6 +27,23 @@ std::optional<TBlobCompressor::TCompressionConfig> PrepareCompressionConfig(
     std::optional<TBlobCompressor::TCompressionConfig> config)
 {
     if (config) {
+        if (config->BlockSize && config->ChunkSize <= Max<ui32>()) {
+            const ui64 blockSize = config->BlockSize;
+            config->ChunkSize =
+                (Max(config->ChunkSize, blockSize) + blockSize - 1) /
+                blockSize * blockSize;
+        }
+        TError error;
+        if (!config->BlockSize) {
+            error = MakeError(E_ARGUMENT, "Block size must be nonzero");
+        } else if (config->ChunkSize > Max<ui32>()) {
+            error =
+                MakeError(E_ARGUMENT, "Compression chunk size exceeds ui32");
+        }
+        if (HasError(error)) {
+            ReportInvalidBlobCompressionSettings(FormatError(error));
+            return std::nullopt;
+        }
         SortUnique(config->HugeBlobSlotSizes);
     }
     return config;
@@ -351,13 +368,10 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
     const NKikimr::TBlobStorageGroupType& groupType,
     NKikimr::TErasureType::ECrcMode crcMode) const
 {
-    if (!CompressionConfig) {
+    if (!CompressionConfig || HasError(BlobCodec.GetError())) {
         return MakeError(S_ALREADY);
     }
     const auto& config = *CompressionConfig;
-    if (config.ChunkSize > Max<ui32>()) {
-        return MakeError(E_ARGUMENT, "Compression chunk size exceeds ui32");
-    }
     if (groupType.GetErasure() >= NKikimr::TErasureType::ErasureSpeciesCount) {
         return MakeError(E_ARGUMENT, "Invalid target blob storage group type");
     }

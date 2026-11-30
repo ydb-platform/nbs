@@ -193,6 +193,7 @@ public:
     struct TCompressionConfig
     {
         ui32 BlockSize;
+        // Rounded up to a positive multiple of BlockSize at construction.
         ui64 ChunkSize;
         // Encoded part slot sizes in bytes; normalized once at construction.
         TVector<ui32> HugeBlobSlotSizes;
@@ -200,7 +201,8 @@ public:
         // On-disk header bytes added after erasure alignment and CRC.
         ui32 HugeBlobHeaderSize = 5;
 
-        // Minimum encoded part sizes classified as huge, before slot rounding.
+        // Effective VDisk thresholds, after append-block alignment and +1,
+        // including the on-disk header but before slot rounding.
         // Selected by isSsd in CompressBlobIfNeeded; zero treats every blob as
         // huge for that media kind. MinHugeBlobPartSizeHDD covers HDD/hybrid.
         ui32 MinHugeBlobPartSizeHDD = 0;
@@ -226,7 +228,7 @@ public:
     };
 
 private:
-    // Resolved once at construction; lookup failures disable estimation.
+    // Resolved once at construction; lookup failures disable compression.
     const TResultOrError<const NBlockCodecs::ICodec*> BlobCodec;
     const std::optional<TMetricsConfig> MetricsConfig;
     const NCloud::NProto::ECompressionCodec Codec;
@@ -236,6 +238,8 @@ public:
     // Passing std::nullopt for metricsConfig or setting its sampling rate to
     // zero disables estimation. Passing std::nullopt for compressionConfig
     // disables write compression.
+    // Invalid block or chunk sizes disable write compression and report a
+    // critical event once at construction.
     // The codec is shared by write compression and size estimation.
     TBlobCompressor(
         NCloud::NProto::ECompressionCodec codec,

@@ -1857,7 +1857,8 @@ message TStorageServiceConfig
     // Compress user merged writes and merged blobs produced by compaction.
     optional bool MergedBlobsCompressionEnabled = 571;
 
-    // Uncompressed chunk size in bytes; must be a multiple of the block size.
+    // Uncompressed chunk size in bytes; rounded up to a positive multiple of
+    // the volume block size. Compression is disabled if this exceeds uint32.
     optional uint64 MergedBlobsCompressionChunkSize = 572;
 
     // For blobs whose largest encoded part is below MinHugeBlobPartSize{SSD,HDD},
@@ -1881,9 +1882,15 @@ message TStorageServiceConfig
     // decisions. Includes erasure alignment, CRC and HugeBlobHeaderSize,
     // excludes slot rounding. The HDD value also applies to hybrid volumes.
     // Zero applies the huge-slot policy to every blob for that media kind.
-    // Defaults: 64 KiB for SSD, 512 KiB for HDD.
-    // Match the target VDisk's TVDiskConfig::MinHugeBlobInBytes; defaults are
-    // set by SetupHugeBytes in BlobStorage's vdisk/common/vdisk_config.cpp.
+    // Defaults: 64 KiB + 1 byte for SSD, 512 KiB + 1 byte for HDD.
+    // Copy the target VDisk's effective MinHugeBlobInBytes (also exposed as a
+    // monitoring counter), after TSkeleton::ApplyHugeBlobSize applies
+    // HugeSlotsMap->AlignByBlockSize(configured minimum) + 1. Alignment rounds
+    // down to the PDisk's AppendBlockSize, with a floor of the heap's minimum
+    // huge slot. The configured minimum comes from TVDiskConfig::SetupHugeBytes
+    // unless overridden at runtime by console VDiskPerformanceSettings.
+    // Keep these values synchronized with the target VDisks; NBS does not
+    // discover runtime VDisk overrides.
     optional uint32 MinHugeBlobPartSizeSSD = 575;
     optional uint32 MinHugeBlobPartSizeHDD = 576;
 

@@ -101,7 +101,7 @@ TPartitionActor::TPartitionActor(
         TabletID());
     const auto codec =
         ParseCompressionCodec(Config->GetBlobCompressionCodec());
-    // An unsupported codec disables compression estimation.
+    // An unsupported codec disables write compression and estimation.
     if (HasError(codec.GetError())) {
         ReportInvalidBlobCompressionCodec(
             FormatError(codec.GetError()),
@@ -109,12 +109,10 @@ TPartitionActor::TPartitionActor(
     }
 
     std::optional<TBlobCompressor::TCompressionConfig> compressionConfig;
-    if (IsMergedBlobsCompressionEnabled()) {
+    if (IsMergedBlobsCompressionEnabled() && !HasError(codec.GetError())) {
         compressionConfig = TBlobCompressor::TCompressionConfig{
             .BlockSize = PartitionConfig.GetBlockSize(),
-            .ChunkSize = Max<ui64>(
-                Config->GetMergedBlobsCompressionChunkSize(),
-                PartitionConfig.GetBlockSize()),
+            .ChunkSize = Config->GetMergedBlobsCompressionChunkSize(),
             .HugeBlobSlotSizes = Config->GetHugeBlobSlotSizes(),
             .HugeBlobHeaderSize = Config->GetHugeBlobHeaderSize(),
             .MinHugeBlobPartSizeHDD = Config->GetMinHugeBlobPartSizeHDD(),

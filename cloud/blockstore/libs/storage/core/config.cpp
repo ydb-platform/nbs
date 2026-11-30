@@ -827,8 +827,8 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(MergedBlobsCompressionEnabled,             bool,      false           )\
     xxx(MergedBlobsCompressionChunkSize,           ui64,      32_KB           )\
     xxx(MergedBlobsCompressionMinSavingsPercent,   ui64,      0               )\
-    xxx(MinHugeBlobPartSizeSSD,                    ui32,      64_KB           )\
-    xxx(MinHugeBlobPartSizeHDD,                    ui32,      512_KB          )\
+    xxx(MinHugeBlobPartSizeSSD,                    ui32,      64_KB + 1       )\
+    xxx(MinHugeBlobPartSizeHDD,                    ui32,      512_KB + 1      )\
     xxx(HugeBlobHeaderSize,                        ui32,      5               )\
 
 // NOTE!
