@@ -6021,6 +6021,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
 
     Y_UNIT_TEST(ShouldNotKillTabletBeforeMaxReadBlobErrorsHappen)
     {
+        const auto abortGuard = DisableImpossibleEventsAbortForCurrentTest();
+
         auto config = DefaultConfig();
         config.SetWriteBlobThreshold(1_MB);
         config.SetMaxReadBlobErrorsBeforeSuicide(5);
