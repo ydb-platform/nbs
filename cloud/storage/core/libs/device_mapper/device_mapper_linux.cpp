@@ -236,18 +236,24 @@ ui64 GetTableSize(TFileHandle& control, const TDeviceInfo& info)
     return target.length * SECTOR_SIZE;
 }
 
-// Loads and activates the table
-void LoadTable(TFileHandle& control, const TDeviceInfo& info, ui64 size)
+void ReconcileTable(TFileHandle& control, const TDeviceInfo& info, ui32 flags)
 {
-    if (!size || size % SECTOR_SIZE) {
-        THROW_SERVICE_ERROR(E_ARGUMENT, "Invalid mapping size: " << size);
+    const auto currentSize =
+        flags & DM_ACTIVE_PRESENT_FLAG ? GetTableSize(control, info) : 0;
+    if (!(flags & (DM_INACTIVE_PRESENT_FLAG | DM_SUSPEND_FLAG)) &&
+        currentSize == info.Size)
+    {
+        return;
+    }
+    if (!info.Size || info.Size % SECTOR_SIZE) {
+        THROW_SERVICE_ERROR(E_ARGUMENT, "Invalid mapping size: " << info.Size);
     }
     TRequest request({}, info.Uuid);
     if (info.ReadOnly) {
         request.Header().flags = DM_READONLY_FLAG;
     }
     auto& target = request.Target();
-    target.length = size / SECTOR_SIZE;
+    target.length = info.Size / SECTOR_SIZE;
     memcpy(target.target_type, "linear", sizeof("linear"));
     if (sizeof(dm_ioctl) + sizeof(target) + info.Parameters.size() + 1 >
         request.Data.size())
@@ -366,15 +372,7 @@ private:
 
         // Capture exceptions so rollback can report both errors.
         auto error = SafeExecute<NProto::TError>([&] {
-            // Update the table on size mismatch or if it's inactive/suspended.
-            const auto currentSize = mapping.Flags & DM_ACTIVE_PRESENT_FLAG
-                                         ? GetTableSize(control, info)
-                                         : 0;
-            if ((mapping.Flags & (DM_INACTIVE_PRESENT_FLAG | DM_SUSPEND_FLAG)) ||
-                currentSize != info.Size)
-            {
-                LoadTable(control, info, info.Size);
-            }
+            ReconcileTable(control, info, mapping.Flags);
             CreateNode(info, mapping.Device);
             return NProto::TError();
         });
@@ -424,14 +422,13 @@ private:
         if (!control.IsOpen()) {
             THROW_SYSTEM_ERROR("Cannot open " << controlPath);
         }
-        if (!GetStatus(control, info)) {
+        const auto status = GetStatus(control, info);
+        if (!status) {
             THROW_SERVICE_ERROR(
                 E_INVALID_STATE,
                 "Missing mapping: " << info.Name);
         }
-        if (GetTableSize(control, info) != bytes) {
-            LoadTable(control, info, bytes);
-        }
+        ReconcileTable(control, info, status->flags);
     }
 };
 
