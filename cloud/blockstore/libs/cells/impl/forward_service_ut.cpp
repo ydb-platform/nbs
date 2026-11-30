@@ -161,6 +161,52 @@ Y_UNIT_TEST_SUITE(TCellForwardServiceTest)
             1,
             env.Activity->Snapshot(env.Timer->Now()).size());
     }
+
+    Y_UNIT_TEST(ShouldAuthorizeFollowerLinkUpdates)
+    {
+        TEnv env;
+        ui32 authorized = 0;
+        ui32 trusted = 0;
+        env.Authorized->ExecuteActionHandler = [&](auto request)
+        {
+            UNIT_ASSERT_VALUES_EQUAL(
+                "updatelinkonfollower",
+                request->GetAction());
+            ++authorized;
+            NProto::TExecuteActionResponse response;
+            response.MutableError()->SetCode(E_UNAUTHORIZED);
+            return MakeFuture(std::move(response));
+        };
+        env.Trusted->ExecuteActionHandler = [&](auto)
+        {
+            ++trusted;
+            return MakeFuture(NProto::TExecuteActionResponse());
+        };
+
+        for (const auto source:
+             {NCloud::NProto::SOURCE_INSECURE_CONTROL_CHANNEL,
+              NCloud::NProto::SOURCE_SECURE_CONTROL_CHANNEL})
+        {
+            for (const TString cellId: {"", "cell-1"}) {
+                auto request =
+                    std::make_shared<NProto::TExecuteActionRequest>();
+                request->SetAction("updatelinkonfollower");
+                auto* headers = request->MutableHeaders();
+                headers->SetCellId(cellId);
+                headers->MutableInternal()->SetRequestSource(source);
+                const auto response = env.Service
+                                          ->ExecuteAction(
+                                              MakeIntrusive<TCallContext>(),
+                                              std::move(request))
+                                          .GetValue();
+                UNIT_ASSERT_VALUES_EQUAL(
+                    E_UNAUTHORIZED,
+                    response.GetError().GetCode());
+            }
+        }
+        UNIT_ASSERT_VALUES_EQUAL(4, authorized);
+        UNIT_ASSERT_VALUES_EQUAL(0, trusted);
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NCells
