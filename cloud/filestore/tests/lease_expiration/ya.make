@@ -33,7 +33,9 @@ DEPENDS(
     cloud/storage/core/tools/testing/qemu/bin
     cloud/storage/core/tools/testing/qemu/image-noble
 
-    cloud/storage/core/tools/testing/ydb/bin
+    # Not the prebuilt ydbd: the test relies on the reduced NodeBroker
+    # MIN_LEASE_DURATION from import-ydb/patches/pr-5372.patch
+    contrib/ydb/apps/ydbd
 )
 
 DATA(arcadia/cloud/storage/core/tools/testing/qemu/keys)
