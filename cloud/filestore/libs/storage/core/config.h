@@ -340,7 +340,6 @@ public:
     bool GetAutomaticShardCreationEnabled() const;
     ui64 GetShardAllocationUnit() const;
     ui64 GetAutomaticallyCreatedShardSize() const;
-    bool GetEnforceCorrectFileSystemShardCountUponSessionCreation() const;
 
     ui64 GetShardBalancerDesiredFreeSpaceReserve() const;
     ui64 GetShardBalancerMinFreeSpaceReserve() const;

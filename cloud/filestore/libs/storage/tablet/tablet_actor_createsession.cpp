@@ -294,27 +294,11 @@ void TIndexTabletActor::HandleCreateSession(
         CalculateMinExpectedShardCount(Config->GetMaxShardCount());
     const auto actualShardCount = GetFileSystem().ShardFileSystemIdsSize();
     if (actualShardCount < expectedShardCount) {
-        auto message = TStringBuilder() << "Shard count smaller than expected: "
-            << actualShardCount << " < " << expectedShardCount;
-        const bool shouldReject =
-            Config->GetEnforceCorrectFileSystemShardCountUponSessionCreation();
-        if (shouldReject) {
-            LOG_INFO(ctx, TFileStoreComponents::TABLET,
-                "%s CreateSession rejected: %s",
-                LogTag.c_str(),
-                message.c_str());
-
-            using TResponse = TEvIndexTablet::TEvCreateSessionResponse;
-            auto response = std::make_unique<TResponse>(
-                MakeError(E_REJECTED, std::move(message)));
-            NCloud::Reply(ctx, *requestInfo, std::move(response));
-            return;
-        }
-
         LOG_INFO(ctx, TFileStoreComponents::TABLET,
-            "%s CreateSession: %s",
+            "%s CreateSession: shard count smaller than expected: %lu < %lu",
             LogTag.c_str(),
-            message.c_str());
+            static_cast<ui64>(actualShardCount),
+            static_cast<ui64>(expectedShardCount));
     }
 
     AddInFlightRequest<TEvIndexTablet::TCreateSessionMethod>(*requestInfo);
