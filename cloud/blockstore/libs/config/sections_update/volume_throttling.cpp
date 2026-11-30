@@ -23,6 +23,8 @@ namespace NCloud::NBlockStore {
 
 namespace {
 
+////////////////////////////////////////////////////////////////////////////////
+
 class TVolumeThrottlingSectionUpdater final: public IConfigSectionUpdater
 {
 public:
@@ -158,6 +160,8 @@ void TVolumeThrottlingSectionUpdater::Merge(
 }
 
 }   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
 
 NCloud::NProto::TError PrepareStaticVolumeThrottlingConfig(
     NProto::TVolumeThrottlingServiceConfig& config,

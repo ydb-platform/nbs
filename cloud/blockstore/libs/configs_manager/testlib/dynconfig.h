@@ -18,6 +18,9 @@ live ICB controls.
 #include <contrib/ydb/library/actors/core/actorid.h>
 
 namespace NActors {
+
+////////////////////////////////////////////////////////////////////////////////
+
     class TTestActorRuntime;
 }
 
