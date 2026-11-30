@@ -57,6 +57,26 @@ Y_UNIT_TEST_SUITE(TQuotaStoreTest)
         UNIT_ASSERT_VALUES_EQUAL(1_GB, quota->GetMaxBytes());
     }
 
+    Y_UNIT_TEST(ShouldFindQuotaByName)
+    {
+        TQuotaStore store;
+
+        auto quota = MakeQuota(1, 100, 1_GB);
+        quota.SetName("quota");
+        store.UpdateQuota(quota);
+        store.UpdateQuota(MakeQuota(2, 200, 1_GB));   // unnamed
+
+        UNIT_ASSERT(!store.FindQuotaByName(""));
+        UNIT_ASSERT(!store.FindQuotaByName("other"));
+        const auto* found = store.FindQuotaByName("quota");
+        UNIT_ASSERT(found);
+        UNIT_ASSERT_VALUES_EQUAL(1u, found->GetQuotaId());
+
+        store.RemoveQuota(1);
+        UNIT_ASSERT(!store.FindQuotaByName("quota"));
+        UNIT_ASSERT(store.FindQuota(2));
+    }
+
     Y_UNIT_TEST(ShouldSupportMultipleAttachedDirectories)
     {
         TQuotaStore store;

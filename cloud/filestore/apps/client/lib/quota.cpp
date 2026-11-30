@@ -10,18 +10,18 @@ class TSetQuotaCommand final
     : public TFileStoreCommand
 {
 private:
-    ui32 QuotaId = 0;
+    TString Name;
     ui64 MaxBytes = 0;
     ui64 MaxNodes = 0;
 
 public:
     TSetQuotaCommand()
     {
-        Opts.AddLongOption("quota-id")
+        Opts.AddLongOption("name")
             .Required()
-            .RequiredArgument("NUM")
+            .RequiredArgument("STR")
             .Help("creates the quota or replaces both its limits")
-            .StoreResult(&QuotaId);
+            .StoreResult(&Name);
 
         Opts.AddLongOption("max-bytes")
             .Required()
@@ -42,7 +42,7 @@ public:
 
         auto request = std::make_shared<NProto::TSetQuotaRequest>();
         request->SetFileSystemId(FileSystemId);
-        request->SetQuotaId(QuotaId);
+        request->SetName(Name);
         request->SetMaxBytes(MaxBytes);
         request->SetMaxNodes(MaxNodes);
 
@@ -69,15 +69,15 @@ class TDeleteQuotaCommand final
     : public TFileStoreCommand
 {
 private:
-    ui32 QuotaId = 0;
+    TString Name;
 
 public:
     TDeleteQuotaCommand()
     {
-        Opts.AddLongOption("quota-id")
+        Opts.AddLongOption("name")
             .Required()
-            .RequiredArgument("NUM")
-            .StoreResult(&QuotaId);
+            .RequiredArgument("STR")
+            .StoreResult(&Name);
     }
 
     bool Execute() override
@@ -86,7 +86,7 @@ public:
 
         auto request = std::make_shared<NProto::TDeleteQuotaRequest>();
         request->SetFileSystemId(FileSystemId);
-        request->SetQuotaId(QuotaId);
+        request->SetName(Name);
 
         auto response = WaitFor(
             Client->DeleteQuota(std::move(callContext), std::move(request)));

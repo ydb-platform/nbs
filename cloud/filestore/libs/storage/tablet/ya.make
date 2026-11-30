@@ -138,6 +138,7 @@ PEERDIR(
     cloud/storage/core/libs/viewer
     cloud/storage/core/protos
 
+    library/cpp/html/pcdata
     library/cpp/protobuf/json
 
     contrib/ydb/core/base

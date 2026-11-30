@@ -23,6 +23,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(LastCollectCommitId,    __VA_ARGS__)                                   \
     xxx(LastXAttr,              __VA_ARGS__)                                   \
     xxx(HasXAttrs,              __VA_ARGS__)                                   \
+    xxx(LastQuotaId,            __VA_ARGS__)                                   \
                                                                                \
     xxx(UsedNodesCount,         __VA_ARGS__)                                   \
     xxx(UsedSessionsCount,      __VA_ARGS__)                                   \
