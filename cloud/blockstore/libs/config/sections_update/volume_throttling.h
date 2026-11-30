@@ -17,6 +17,8 @@ Service volume-throttling configuration composition and input validation.
 
 namespace NCloud::NBlockStore {
 
+////////////////////////////////////////////////////////////////////////////////
+
 // Return the shared stateless VolumeThrottling updater with process lifetime.
 const IConfigSectionUpdater& GetVolumeThrottlingSectionUpdater();
 
