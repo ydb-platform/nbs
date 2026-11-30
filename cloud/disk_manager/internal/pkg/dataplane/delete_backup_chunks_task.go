@@ -6,6 +6,7 @@ import (
 
 	"github.com/golang/protobuf/proto"
 	"github.com/golang/protobuf/ptypes/empty"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/tasks"
@@ -17,10 +18,6 @@ import (
 
 const backupChunkDeleteRequestSize = 100
 
-type backupChunkDeleter interface {
-	DeleteChunks(ctx context.Context, chunkIDs []string) ([]string, error)
-}
-
 // Deletes the follower objects of chunks deleted from chunk_blobs. A chunk is
 // queued by its last unref; chunk IDs are never reused, so deleting the object
 // later cannot hit a live chunk.
@@ -31,7 +28,7 @@ type backupChunkDeleter interface {
 // request holds one slot of inflightLimit, not the whole pass.
 type deleteBackupChunksTask struct {
 	storage       storage.Storage
-	backupS3      backupChunkDeleter
+	backupS3      *backup.S3
 	batchSize     int
 	inflightLimit int
 	registry      metrics.Registry
