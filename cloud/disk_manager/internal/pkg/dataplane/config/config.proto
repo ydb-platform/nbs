@@ -56,12 +56,11 @@ message DataplaneConfig {
     optional bool TransferFromBackupToDiskIgnoreZeroChunks = 25 [default = false];
 
     optional string DeleteBackupChunksTaskScheduleInterval = 26 [default = "10s"];
-    // Number of chunk IDs read from the backup chunk delete queue per YDB
-    // query. At most 1000: YDB returns no more rows to a query.
+    // Number of chunk IDs read from YDB and sent in one DeleteObjects
+    // request to the follower bucket. Must be between 1 and 1000.
     optional uint32 DeleteBackupChunksTaskBatchSize = 27 [default = 1000];
     // Maximum number of concurrent DeleteObjects requests to the follower
-    // bucket, 100 chunks each. A slow request holds one slot, the others
-    // keep deleting.
+    // bucket. A slow request holds one slot, the others keep deleting.
     optional uint32 DeleteBackupChunksInflightLimit = 28 [default = 50];
 
     // Maximum number of dataplane.BackupChunks tasks running at once. With

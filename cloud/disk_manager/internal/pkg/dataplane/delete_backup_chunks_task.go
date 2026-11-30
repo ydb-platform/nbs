@@ -15,15 +15,13 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-const backupChunkDeleteRequestSize = 100
-
 // Deletes the follower objects of chunks deleted from chunk_blobs. A chunk is
 // queued by its last unref; chunk IDs are never reused, so deleting the object
 // later cannot hit a live chunk.
 //
-// Reads the queue once per run in pages ordered by chunk_id. Each request
-// deletes up to backupChunkDeleteRequestSize keys and confirms its successes
-// in YDB. Failed keys stay queued for the next run; other requests continue.
+// Reads the queue once per run in pages ordered by chunk_id. Each page is
+// deleted in one S3 request and its successful keys are confirmed in YDB.
+// Failed keys stay queued for the next run; other requests continue.
 type deleteBackupChunksTask struct {
 	storage       storage.Storage
 	backupS3      *backup.S3
@@ -45,6 +43,10 @@ func (t *deleteBackupChunksTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
+	if t.batchSize < 1 || t.batchSize > 1000 {
+		return errors.NewNonRetriableErrorf("DeleteBackupChunksTaskBatchSize must be between 1 and 1000")
+	}
+
 	if t.inflightLimit < 1 {
 		return errors.NewNonRetriableErrorf("DeleteBackupChunksInflightLimit must be positive")
 	}
@@ -61,13 +63,9 @@ func (t *deleteBackupChunksTask) Run(
 			break
 		}
 
-		for i := 0; i < len(chunkIDs); i += backupChunkDeleteRequestSize {
-			end := min(i+backupChunkDeleteRequestSize, len(chunkIDs))
-			batch := chunkIDs[i:end]
-			group.Go(func() error {
-				return t.deleteChunks(ctx, batch)
-			})
-		}
+		group.Go(func() error {
+			return t.deleteChunks(ctx, chunkIDs)
+		})
 
 		after = chunkIDs[len(chunkIDs)-1]
 	}
