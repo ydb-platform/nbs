@@ -1,30 +1,21 @@
-#include "disk_agent_actor.h"
+#include "journalled_device_server.h"
 
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
-#include <cloud/blockstore/libs/service/context.h>
-#include <cloud/blockstore/libs/service/storage.h>
 #include <cloud/blockstore/libs/storage/disk_agent/fastshard/journalled_device_manager.h>
-#include <cloud/blockstore/libs/storage/disk_agent/model/device_client.h>
+#include <cloud/blockstore/libs/storage/disk_agent/model/config.h>
 #include <cloud/fastshard/libs/journal/server/builder.h>
-#include <cloud/storage/core/libs/common/format.h>
+#include <cloud/storage/core/libs/common/startable.h>
 #include <cloud/storage/core/libs/common/timer.h>
 #include <cloud/storage/core/libs/coroutine/executor.h>
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
+#include <cloud/storage/core/libs/diagnostics/logging.h>
 
-#include <contrib/ydb/library/actors/core/actor.h>
-#include <contrib/ydb/library/actors/core/events.h>
-#include <contrib/ydb/library/actors/core/hfunc.h>
-#include <contrib/ydb/library/actors/core/log.h>
-
-#include <util/generic/hash.h>
 #include <util/string/builder.h>
+#include <util/system/mutex.h>
 
 namespace NCloud::NBlockStore::NStorage {
 
-using namespace NActors;
 using namespace NJournalled;
-using namespace NKikimr;
-using namespace NThreading;
 
 namespace {
 
@@ -41,37 +32,134 @@ TNetworkAddress CreateNetworkAddress(TStringBuf s)
         FromString<ui16>(portRef)};
 }
 
-}   // namespace
+////////////////////////////////////////////////////////////////////////////////
+
+class TJournalledDeviceServerProvider final
+    : public IJournalledDeviceServerProvider
+{
+private:
+    const TDiskAgentConfigPtr AgentConfig;
+    const ILoggingServicePtr Logging;
+
+    // Serializes StartServer and Stop: the disk agent actor and the pre-stop
+    // callback of the actor system call them from different threads
+    TMutex Lock;
+    bool Stopped = false;
+
+    TLog Log;
+    TExecutorPtr Executor;
+    TVector<TExecutorPtr> ConnectionExecutors;
+    IStartablePtr Server;
+
+public:
+    TJournalledDeviceServerProvider(
+            TDiskAgentConfigPtr agentConfig,
+            ILoggingServicePtr logging)
+        : AgentConfig(std::move(agentConfig))
+        , Logging(std::move(logging))
+    {}
+
+    void Stop() override;
+
+    NProto::TError StartServer(
+        TVector<NProto::TDeviceConfig> devices,
+        THashMap<TString, NProto::TJournalConfig> journalConfigs,
+        TDeviceClientPtr deviceClient,
+        NActors::TActorSystem* actorSystem,
+        const NActors::TActorId& diskAgentActorId) override;
+
+private:
+    NProto::TError DoStartServer(
+        TVector<NProto::TDeviceConfig> devices,
+        THashMap<TString, NProto::TJournalConfig> journalConfigs,
+        TDeviceClientPtr deviceClient,
+        NActors::TActorSystem* actorSystem,
+        const NActors::TActorId& diskAgentActorId);
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProto::TError TDiskAgentActor::StartJournalledDeviceTcpServer(
-    const NActors::TActorContext& ctx,
-    const THashMap<TString, NProto::TJournalConfig>& journalledDevices)
+void TJournalledDeviceServerProvider::Stop()
 {
-    if (journalledDevices.empty()) {
+    //
+    // Wait for the start in progress and forbid the next one. A server that
+    // starts after the stop would never be stopped
+    //
+
+    auto guard = Guard(Lock);
+
+    Stopped = true;
+
+    //
+    // Stop the server first: it stops the journalled devices, and they need
+    // the executors to finish their requests
+    //
+
+    if (auto server = std::exchange(Server, nullptr)) {
+        server->Stop();
+    }
+
+    for (const auto& executor: std::exchange(ConnectionExecutors, {})) {
+        executor->Stop();
+    }
+
+    if (auto executor = std::exchange(Executor, nullptr)) {
+        executor->Stop();
+    }
+}
+
+NProto::TError TJournalledDeviceServerProvider::StartServer(
+    TVector<NProto::TDeviceConfig> devices,
+    THashMap<TString, NProto::TJournalConfig> journalConfigs,
+    TDeviceClientPtr deviceClient,
+    NActors::TActorSystem* actorSystem,
+    const NActors::TActorId& diskAgentActorId)
+{
+    if (journalConfigs.empty()) {
         return {};
     }
 
+    auto guard = Guard(Lock);
+
+    if (Stopped) {
+        // The agent is shutting down or is disabled, it is not an error
+        return MakeError(
+            S_FALSE,
+            "the journalled device server provider is stopped");
+    }
+
+    try {
+        return DoStartServer(
+            std::move(devices),
+            std::move(journalConfigs),
+            std::move(deviceClient),
+            actorSystem,
+            diskAgentActorId);
+    } catch (const TServiceError& e) {
+        return MakeError(e.GetCode(), TString(e.GetMessage()));
+    } catch (...) {
+        return MakeError(E_FAIL, CurrentExceptionMessage());
+    }
+}
+
+NProto::TError TJournalledDeviceServerProvider::DoStartServer(
+    TVector<NProto::TDeviceConfig> devices,
+    THashMap<TString, NProto::TJournalConfig> journalConfigs,
+    TDeviceClientPtr deviceClient,
+    NActors::TActorSystem* actorSystem,
+    const NActors::TActorId& diskAgentActorId)
+{
     auto address = AgentConfig->GetJournalledDeviceTcpServerListenAddress();
     if (address.empty()) {
         return MakeError(
             E_ARGUMENT,
             TStringBuilder()
                 << "the listen address is not configured, but there are "
-                << journalledDevices.size() << " journalled devices");
+                << journalConfigs.size() << " journalled devices");
     }
-
-    if (!State) {
-        return MakeError(
-            E_INVALID_STATE,
-            "the disk agent state is not initialized");
-    }
-
-    auto journalConfigs = journalledDevices;
 
     TVector<TJournalledDeviceConfig> configs;
-    for (const auto& config: State->GetDevices()) {
+    for (const auto& config: devices) {
         auto it = journalConfigs.find(config.GetDeviceUUID());
         if (it != journalConfigs.end()) {
             const auto& journalConfig = it->second;
@@ -104,65 +192,79 @@ NProto::TError TDiskAgentActor::StartJournalledDeviceTcpServer(
             "none of the journalled devices is among the disk agent devices");
     }
 
-    Executor = TExecutor::Create("JD");
+    auto deviceManager = CreateDeviceManager(
+        CreateWallClockTimer(),
+        std::move(deviceClient),
+        actorSystem,
+        diskAgentActorId);
+
+    const ui32 restoreConcurrency =
+        Max<ui32>(AgentConfig->GetJournalRestoreConcurrency(), 1);
+
+    //
+    // Create the log here and not in the constructor: the disk agent actor
+    // creates the provider before the logging service is ready
+    //
+
+    Log = Logging->CreateLog("BLOCKSTORE_DISK_AGENT");
 
     const ui32 connectionExecutors =
         AgentConfig->GetJournalConnectionExecutors();
+
+    STORAGE_INFO(
+        "Starting journalled device TCP server on "
+        << address.Quote() << ", restoring up to " << restoreConcurrency
+        << " journals at once, with " << connectionExecutors
+        << " connection executor(s)...");
+
+    //
+    // Keep the executors and the server in the fields before the start. If
+    // the start fails in the middle, Stop still stops what is running
+    //
+
+    Executor = TExecutor::Create("JD");
 
     for (ui32 i = 0; i != connectionExecutors; ++i) {
         ConnectionExecutors.push_back(
             TExecutor::Create(TStringBuilder() << "JD.Conn" << i));
     }
 
-    auto deviceManager = CreateDeviceManager(
-        CreateWallClockTimer(),
-        State->GetDeviceClient(),
-        TActivationContext::ActorSystem(),
-        ctx.SelfID);
+    Server = NJournalled::TServerBuilder(
+        Logging,
+        Executor,
+        std::move(deviceManager),
+        ConnectionExecutors,
+        NJournalled::TServerConfig{
+            .ListenAddress = CreateNetworkAddress(address),
+            .JournalEnabled = AgentConfig->GetJournalEnabled(),
+            .RestoreConcurrency = restoreConcurrency,
+        },
+        std::move(configs)).Build();
 
-    const ui32 restoreConcurrency =
-        Max<ui32>(AgentConfig->GetJournalRestoreConcurrency(), 1);
-
-    LOG_INFO_S(
-        ctx,
-        TBlockStoreComponents::DISK_AGENT,
-        "Starting journalled device TCP server on "
-            << address.Quote() << ", restoring up to " << restoreConcurrency
-            << " journals at once, with " << connectionExecutors
-            << " connection executor(s)...");
-
-    try {
-        JournalledDeviceTcpServer = NJournalled::TServerBuilder(
-            Logging,
-            Executor,
-            deviceManager,
-            ConnectionExecutors,
-            NJournalled::TServerConfig{
-                .ListenAddress = CreateNetworkAddress(address),
-                .JournalEnabled = AgentConfig->GetJournalEnabled(),
-                .RestoreConcurrency = restoreConcurrency,
-            },
-            std::move(configs)).Build();
-
-        Executor->Start();
-        for (const auto& executor: ConnectionExecutors) {
-            executor->Start();
-        }
-
-        JournalledDeviceTcpServer->Start();
-
-        LOG_INFO_S(
-            ctx,
-            TBlockStoreComponents::DISK_AGENT,
-            "Journalled device TCP server started on " << address.Quote());
-
-        return {};
-
-    } catch (const TServiceError& e) {
-        return MakeError(e.GetCode(), TString(e.GetMessage()));
-    } catch (...) {
-        return MakeError(E_FAIL, CurrentExceptionMessage());
+    Executor->Start();
+    for (const auto& executor: ConnectionExecutors) {
+        executor->Start();
     }
+
+    Server->Start();
+
+    STORAGE_INFO(
+        "Journalled device TCP server started on " << address.Quote());
+
+    return {};
+}
+
+}   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
+
+IJournalledDeviceServerProviderPtr CreateJournalledDeviceServerProvider(
+    TDiskAgentConfigPtr agentConfig,
+    ILoggingServicePtr logging)
+{
+    return std::make_shared<TJournalledDeviceServerProvider>(
+        std::move(agentConfig),
+        std::move(logging));
 }
 
 }   // namespace NCloud::NBlockStore::NStorage

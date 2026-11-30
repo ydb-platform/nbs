@@ -1,7 +1,9 @@
 #include "disk_agent.h"
 
 #include "disk_agent_actor.h"
+#include "journalled_device_server.h"
 
+#include <cloud/blockstore/libs/storage/disk_agent/model/config.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/public.h>
 #include <cloud/blockstore/libs/storage/disk_agent/testlib/test_env.h>
 #include <cloud/blockstore/libs/storage/testlib/ut_helpers.h>
@@ -107,6 +109,16 @@ struct TFixture: public NUnitTest::TBaseFixture
             FileDevices.end());
 
         return config;
+    }
+
+    auto CreateProvider() const -> IJournalledDeviceServerProviderPtr
+    {
+        return CreateJournalledDeviceServerProvider(
+            std::make_shared<TDiskAgentConfig>(
+                CreateDiskAgentConfig(),
+                "the-rack",
+                0),
+            CreateLoggingService("console"));
     }
 };
 
@@ -457,6 +469,98 @@ Y_UNIT_TEST_SUITE(TDiskAgentJournalledDeviceTcpServerTest)
         TConnectionExecutorsFixture)
     {
         CheckServesOnlyClientsThatAcquiredDevice(*this);
+    }
+
+    Y_UNIT_TEST_F(ShouldStopServerWhenActorSystemStops, TFixture)
+    {
+        {
+            auto env = TTestEnvBuilder(*Runtime)
+                .With(CreateDiskAgentConfig())
+                .Build();
+
+            TDiskAgentClient diskAgent(*Runtime);
+            diskAgent.WaitReady();
+
+            // the server accepts connections
+            {
+                TTestClient client(Port);
+            }
+
+            // the poison pill is lost: the env does not send it
+            env.Actors.clear();
+        }
+
+        Runtime.reset();
+
+        UNIT_ASSERT_EXCEPTION(TTestClient(Port), yexception);
+    }
+
+    Y_UNIT_TEST_F(ShouldNotStartServerWhenProviderIsStopped, TFixture)
+    {
+        auto provider = CreateProvider();
+
+        provider->Stop();
+
+        // the second stop does nothing
+        provider->Stop();
+
+        const auto& device = FileDevices[0];
+
+        NProto::TDeviceConfig deviceConfig;
+        deviceConfig.SetDeviceUUID(device.GetDeviceId());
+        deviceConfig.SetBlockSize(device.GetBlockSize());
+        deviceConfig.SetBlocksCount(
+            device.GetFileSize() / device.GetBlockSize());
+
+        // the stopped provider does not use the device client and the actor
+        // system
+        const auto error = provider->StartServer(
+            {deviceConfig},
+            {{device.GetDeviceId(), device.GetJournalConfig()}},
+            nullptr,   // deviceClient
+            nullptr,   // actorSystem
+            TActorId());
+
+        UNIT_ASSERT_VALUES_EQUAL_C(S_FALSE, error.GetCode(), FormatError(error));
+        UNIT_ASSERT_EXCEPTION(TTestClient(Port), yexception);
+    }
+
+    Y_UNIT_TEST_F(ShouldStopServerWhenAgentIsDisabled, TFixture)
+    {
+        auto env =
+            TTestEnvBuilder(*Runtime).With(CreateDiskAgentConfig()).Build();
+
+        TDiskAgentClient diskAgent(*Runtime);
+        diskAgent.WaitReady();
+
+        // the server accepts connections
+        {
+            TTestClient client(Port);
+        }
+
+        // no devices in the request: the whole agent is disabled
+        diskAgent.DisableConcreteAgent(TVector<TString>{});
+
+        UNIT_ASSERT_EXCEPTION(TTestClient(Port), yexception);
+    }
+
+    Y_UNIT_TEST_F(ShouldStopServerOnPoisonPill, TFixture)
+    {
+        auto env =
+            TTestEnvBuilder(*Runtime).With(CreateDiskAgentConfig()).Build();
+
+        TDiskAgentClient diskAgent(*Runtime);
+        diskAgent.WaitReady();
+
+        // the server accepts connections
+        {
+            TTestClient client(Port);
+        }
+
+        diskAgent.SendRequest(std::make_unique<TEvents::TEvPoisonPill>());
+        Runtime->DispatchEvents({}, TDuration::MilliSeconds(10));
+
+        UNIT_ASSERT_EXCEPTION(TTestClient(Port), yexception);
     }
 }
 
