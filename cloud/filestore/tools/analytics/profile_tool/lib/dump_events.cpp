@@ -1,8 +1,8 @@
-#include "public.h"
-
 #include "command.h"
+
 #include "common_filter_params.h"
 #include "dump_events.h"
+#include "public.h"
 
 #include <cloud/filestore/libs/diagnostics/events/profile_events.ev.pb.h>
 #include <cloud/filestore/libs/service/request.h>
@@ -20,31 +20,18 @@
 #include <util/string/join.h>
 #include <util/system/error.h>
 #include <util/system/fstat.h>
-#include <util/system/platform.h>
+
+#include <limits>
 
 #include <sys/stat.h>
-
-#include <algorithm>
-#include <cstdint>
-#include <filesystem>
-#include <limits>
-#if defined(_unix_)
 #include <sys/statvfs.h>
 #include <unistd.h>
-#endif
 
 namespace NCloud::NFileStore::NProfileTool {
 
 namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
-
-constexpr ui64 DumpSizeMultiplier = 20;
-
-constexpr ui64 GetDumpSpaceReserve(ui64 estimatedBytes) noexcept
-{
-    return std::min<ui64>(1ULL << 30, estimatedBytes / 10);
-}
 
 class TEventProcessor
     : public TProtobufEventProcessor
@@ -95,11 +82,7 @@ private:
 
 public:
     TDumpEventsCommand()
-#if defined(_unix_)
         : TDumpEventsCommand(STDOUT_FILENO, ReportDumpSpace)
-#else
-        : TDumpEventsCommand(-1, nullptr)
-#endif
     {}
 
     TDumpEventsCommand(int outputFd, TDiskSpaceReader readDiskSpace)
@@ -243,70 +226,60 @@ public:
 
         TEventProcessor processor(Filter);
         const int result = ProcessProfileLogs(processor);
+        // Surface buffered stdout write errors before returning.
         Cout.Flush();
         return result;
     }
 
 private:
-#if defined(_unix_)
     static constexpr const char* OutputFilesystem = "the output filesystem";
 
-    static void PrintAvailableSpace(const char* location, ui64 availableBytes)
+    static TMaybe<ui64> ReportSpaceError(const char* location)
     {
-        Cerr << "Free space on " << location << " is "
-             << FormatByteSize(availableBytes) << " (" << availableBytes
-             << " bytes)." << Endl;
+        const int error = LastSystemError();
+        Cerr << "Cannot check free space on " << location << ": "
+             << LastSystemErrorText(error) << Endl;
+        return {};
     }
 
-    static TMaybe<ui64> ReportAvailableSpace(const char* path)
+    static TMaybe<ui64> ReportAvailableSpace(
+        const char* location,
+        const struct statvfs& info)
     {
-        std::error_code error;
-        const auto space = std::filesystem::space(path, error);
-        if (error) {
-            Cerr << "Cannot check free space on " << path << ": "
-                 << error.message() << Endl;
-            return {};
-        }
-
-        // libc++ can report the unknown-size sentinel for zero free blocks.
-        const ui64 availableBytes =
-            space.available == std::numeric_limits<std::uintmax_t>::max()
-                ? 0
-                : space.available;
-        PrintAvailableSpace(path, availableBytes);
-        return availableBytes;
-    }
-
-    static TMaybe<ui64> ReportOutputFileSpace(int outputFd)
-    {
-        struct statvfs info;
-        if (::fstatvfs(outputFd, &info) != 0) {
-            const int error = LastSystemError();
-            Cerr << "Cannot check free space on " << OutputFilesystem << ": "
-                 << LastSystemErrorText(error) << Endl;
-            return {};
-        }
-
         const ui64 blockSize = info.f_frsize;
         const ui64 availableBlocks = info.f_bavail;
         constexpr ui64 MaxBytes = std::numeric_limits<ui64>::max();
         if (!blockSize || availableBlocks == MaxBytes ||
             availableBlocks > MaxBytes / blockSize)
         {
-            Cerr << "Cannot determine free space on " << OutputFilesystem
-                 << Endl;
+            Cerr << "Cannot determine free space on " << location << Endl;
             return {};
         }
 
         const ui64 availableBytes = availableBlocks * blockSize;
-        PrintAvailableSpace(OutputFilesystem, availableBytes);
+        Cerr << "Free space on " << location << " is "
+             << FormatByteSize(availableBytes) << " (" << availableBytes
+             << " bytes)." << Endl;
         return availableBytes;
+    }
+
+    static TMaybe<ui64> ReportAvailableSpace(const char* path)
+    {
+        struct statvfs info;
+        if (::statvfs(path, &info) != 0) {
+            return ReportSpaceError(path);
+        }
+        return ReportAvailableSpace(path, info);
     }
 
     static TMaybe<ui64> ReportDumpSpace(int outputFd, bool fileOutput)
     {
         if (fileOutput) {
-            return ReportOutputFileSpace(outputFd);
+            struct statvfs info;
+            if (::fstatvfs(outputFd, &info) != 0) {
+                return ReportSpaceError(OutputFilesystem);
+            }
+            return ReportAvailableSpace(OutputFilesystem, info);
         }
 
         const auto availableBytes = ReportAvailableSpace("/");
@@ -319,18 +292,16 @@ private:
         }
         return availableBytes;
     }
-#endif
 
     bool CheckDiskSpace()
     {
-#if defined(_unix_)
         struct stat info;
         if (::fstat(OutputFd, &info) != 0) {
             return true;
         }
 
         const bool fileOutput = S_ISREG(info.st_mode);
-        if (!fileOutput && !S_ISFIFO(info.st_mode)) {
+        if (!fileOutput && !S_ISFIFO(info.st_mode) && !S_ISSOCK(info.st_mode)) {
             return true;
         }
 
@@ -363,9 +334,6 @@ private:
                  << " must remain after writing." << Endl;
             return false;
         }
-#else
-        Y_UNUSED(OutputFd, ReadDiskSpace);
-#endif
         return true;
     }
 };
@@ -383,26 +351,19 @@ TMaybe<ui64> EstimateDumpSize(
 
     ui64 inputBytes = 0;
     for (const auto& file: profileLogFiles) {
-        const TFileStat stat(file.Path);
-        const bool isFile = stat.IsFile();
+        const TFileStat fileStat(file.Path);
+        const bool isFile = fileStat.IsFile();
         if (!isFile && ignoreErrors) {
             continue;
         }
-        if (!isFile || stat.Size > MaxInputBytes - inputBytes) {
+        if (!isFile || fileStat.Size > MaxInputBytes - inputBytes) {
             Cerr << "Cannot estimate dump size from profile log "
                  << file.Path << Endl;
             return {};
         }
-        inputBytes += stat.Size;
+        inputBytes += fileStat.Size;
     }
     return inputBytes * DumpSizeMultiplier;
-}
-
-bool HasSpaceForDump(ui64 availableBytes, ui64 estimatedBytes) noexcept
-{
-    const ui64 reserveBytes = GetDumpSpaceReserve(estimatedBytes);
-    return availableBytes >= reserveBytes &&
-           estimatedBytes <= availableBytes - reserveBytes;
 }
 
 TCommandPtr NewDumpEventsCommand()

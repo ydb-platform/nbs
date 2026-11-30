@@ -86,15 +86,18 @@ boundary frames could make the estimated ranges incomplete:
 
 ### DumpEvents
 
-For output to a regular file or pipe, `dumpevents` estimates the dump size as
-20 times the total compressed size of the selected logs. It uses the file
-sizes from filesystem metadata. Request filters apply during the dump.
+For regular files, pipes, and sockets, `dumpevents` estimates the dump size by
+multiplying the selected logs' compressed file sizes by `DumpSizeMultiplier`.
+The reserve is 10% of the estimated uncompressed dump size, capped at
+`MaxDumpSpaceReserve`. [Disk-space constants](lib/dump_events.h)
+
+The estimate uses filesystem metadata. Request filters apply during the dump.
 With `--ignore-errors`, the estimate includes only inputs with known file sizes.
 
 For regular-file output, the check reads free space on the output file's
-filesystem using its open descriptor. For pipes, it checks `/` and also reports
-free space in the current directory when it is on a different filesystem.
-The reserve is 10% of the estimated uncompressed dump size, capped at 1 GiB.
+filesystem using its open descriptor. For pipes and sockets, it checks `/`
+and also reports free space in the current directory when it is on a
+different filesystem.
 The command reports free space on standard error and aborts if the
 estimated dump would leave less than that reserve or if the dump size or
 available space is unknown. Terminal output skips the check. Logs with no

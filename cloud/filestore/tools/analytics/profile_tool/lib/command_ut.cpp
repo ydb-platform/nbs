@@ -11,17 +11,35 @@
 
 #include <util/folder/dirut.h>
 #include <util/folder/tempdir.h>
-#include <util/system/platform.h>
+#include <util/network/pair.h>
+#include <util/network/socket.h>
+#include <util/system/fstat.h>
+#include <util/system/pipe.h>
 #include <util/system/tempfile.h>
-
-#if defined(_unix_)
-    #include <util/system/fstat.h>
-    #include <util/system/pipe.h>
-#endif
 
 namespace NCloud::NFileStore::NProfileTool {
 
 namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+constexpr ui64 SmallDumpEstimate = 10_KB;
+constexpr ui64 SmallDumpReserve = 1_KB;
+constexpr ui64 LargeDumpEstimate = 16_GB;
+
+static_assert(!HasSpaceForDump(SmallDumpReserve - 1, SmallDumpEstimate));
+static_assert(
+    !HasSpaceForDump(SmallDumpEstimate + SmallDumpReserve - 1, SmallDumpEstimate));
+static_assert(
+    HasSpaceForDump(SmallDumpEstimate + SmallDumpReserve, SmallDumpEstimate));
+static_assert(
+    !HasSpaceForDump(
+        LargeDumpEstimate + MaxDumpSpaceReserve - 1,
+        LargeDumpEstimate));
+static_assert(
+    HasSpaceForDump(LargeDumpEstimate + MaxDumpSpaceReserve, LargeDumpEstimate));
+static_assert(HasSpaceForDump(MaxDumpSpaceReserve, 0));
+static_assert(HasSpaceForDump(0, 0));
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -144,13 +162,11 @@ void WriteProfileLog(const TString& path, ui64 timestamp = 1000)
     log.CloseLog();
 }
 
-#if defined(_unix_)
 TMaybe<ui64> FailIfDiskSpaceIsRead(int, bool)
 {
     UNIT_FAIL("Unexpected disk space query");
     return {};
 }
-#endif
 
 }   // namespace
 
@@ -232,7 +248,6 @@ Y_UNIT_TEST_SUITE(TCommandTest)
         }
     }
 
-#if defined(_unix_)
     Y_UNIT_TEST(ShouldSkipDiskSpaceQueryForEmptyProfileLog)
     {
         TPipeHandle reader;
@@ -250,11 +265,15 @@ Y_UNIT_TEST_SUITE(TCommandTest)
             0);
     }
 
-    Y_UNIT_TEST(ShouldAbortPipeAndFileDumpsWithInsufficientDiskSpace)
+    Y_UNIT_TEST(ShouldAbortDumpWithInsufficientDiskSpace)
     {
         TPipeHandle reader;
         TPipeHandle writer;
         TPipeHandle::Pipe(reader, writer);
+        SOCKET sockets[2];
+        UNIT_ASSERT(SocketPair(sockets) == 0);
+        const TSocketHolder socketReader(sockets[0]);
+        const TSocketHolder socketWriter(sockets[1]);
         TTempFileHandle output;
         TTempFileHandle input;
         WriteProfileLog(input.Name());
@@ -264,7 +283,8 @@ Y_UNIT_TEST_SUITE(TCommandTest)
             UNIT_ASSERT_VALUES_EQUAL(fileOutput, TFileStat(fd).IsFile());
             return ui64{0};
         };
-        for (const int fd: {static_cast<int>(writer), output.GetHandle()}) {
+        const int outputFds[] = {writer, socketWriter, output.GetHandle()};
+        for (const int fd: outputFds) {
             const char* args[] = {
                 "dumpevents",
                 "--profile-log",
@@ -309,28 +329,6 @@ Y_UNIT_TEST_SUITE(TCommandTest)
                 ->Run(std::size(args), args),
             0);
     }
-#endif
-
-    Y_UNIT_TEST(ShouldReserveTenPercentOfEstimatedDumpSize)
-    {
-        constexpr ui64 EstimatedBytes = 20 * 1024;
-        constexpr ui64 Reserve = 2 * 1024;
-
-        UNIT_ASSERT(!HasSpaceForDump(Reserve - 1, EstimatedBytes));
-        UNIT_ASSERT(
-            !HasSpaceForDump(Reserve + EstimatedBytes - 1, EstimatedBytes));
-        UNIT_ASSERT(HasSpaceForDump(Reserve + EstimatedBytes, EstimatedBytes));
-    }
-
-    Y_UNIT_TEST(ShouldCapDumpSpaceReserveAtOneGiB)
-    {
-        constexpr ui64 EstimatedBytes = 20ULL << 30;
-        constexpr ui64 Reserve = 1ULL << 30;
-
-        UNIT_ASSERT(
-            !HasSpaceForDump(Reserve + EstimatedBytes - 1, EstimatedBytes));
-        UNIT_ASSERT(HasSpaceForDump(Reserve + EstimatedBytes, EstimatedBytes));
-    }
 
     Y_UNIT_TEST(ShouldSkipInvalidInputWhenEstimatingDumpSize)
     {
@@ -348,7 +346,7 @@ Y_UNIT_TEST_SUITE(TCommandTest)
         UNIT_ASSERT(estimatedBytes);
         UNIT_ASSERT_VALUES_EQUAL(
             *estimatedBytes,
-            20 * static_cast<ui64>(input.GetLength()));
+            DumpSizeMultiplier * static_cast<ui64>(input.GetLength()));
     }
 
     Y_UNIT_TEST(ShouldProcessLogsWithoutCommonFilterParams)
