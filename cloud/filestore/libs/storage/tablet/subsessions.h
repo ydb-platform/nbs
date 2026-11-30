@@ -61,12 +61,6 @@ public:
     ui32 DeleteSubSession(const NActors::TActorId& owner);
     ui32 DeleteSubSession(ui64 sessionSeqNo);
 
-    // Deletes the subsession of a session which stays (the caller knows that
-    // the session has other subsessions) and forgets its seqno. As distinct
-    // from that, DeleteSubSession decides itself whether the session stays
-    // and keeps the seqno of its last subsession.
-    void ForgetSubSession(ui64 sessionSeqNo);
-
     TVector<NActors::TActorId> GetSubSessions() const;
     TVector<TSubSession> GetAllSubSessions() const;
 

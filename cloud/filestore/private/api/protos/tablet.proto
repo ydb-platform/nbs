@@ -129,12 +129,12 @@ enum EDestroySessionScope
     // whole session if the request comes from its only subsession, the
     // subsession of the request otherwise.
     DESTROY_SESSION_SCOPE_DEFAULT = 0;
-    // The whole session. The tablet may not know the subsession of the
-    // request, but if it knows a newer one, the request is outdated: only the
-    // subsession of the request is destroyed.
+    // The whole session, even if the tablet doesn't have the subsession of
+    // the request. A tablet which has a newer subsession takes the request
+    // for outdated: for one which doesn't come from the latest subsession.
     DESTROY_SESSION_SCOPE_SESSION = 1;
     // Only the subsession of the request (SessionSeqNo). The session stays
-    // even if the tablet knows no other subsessions.
+    // even if the tablet has no other subsessions.
     DESTROY_SESSION_SCOPE_SUBSESSION = 2;
 }
 

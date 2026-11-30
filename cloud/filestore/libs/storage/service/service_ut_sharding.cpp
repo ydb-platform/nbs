@@ -1525,7 +1525,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         );
         shard2.SetHeaders(headers2.ClientId, headers2.SessionId, 0);
         shard2.DestroySession();
-        shard2.InitSession("stale_client", "stale_session");
+        shard2.InitSession(
+            "stale_client",
+            "stale_session",
+            {},     // checkpointId
+            3);     // sessionSeqNo
 
         {
             const auto sessions =

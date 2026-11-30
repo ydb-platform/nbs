@@ -264,12 +264,6 @@ public:
         return result;
     }
 
-    void ForgetSubSession(ui64 sessionSeqNo)
-    {
-        SubSessions.ForgetSubSession(sessionSeqNo);
-        UpdateSeqNo();
-    }
-
     TVector<NActors::TActorId> GetSubSessions() const
     {
         return SubSessions.GetSubSessions();

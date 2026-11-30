@@ -250,8 +250,8 @@ void TIndexTabletActor::CompleteTx_ResetSession(
         // of the session, so a shard can't check itself that the request
         // comes from the latest subsession. The main tablet has checked it:
         // the shards get the request only if the session has been reset
-        // here, and they are told so. A shard checks only that it doesn't
-        // know a newer subsession.
+        // here, and they are told so. A shard checks only that it has no
+        // newer subsession.
         if (!args.SessionReset) {
             NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
             return;

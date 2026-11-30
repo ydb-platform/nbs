@@ -165,10 +165,8 @@ void TIndexTabletActor::ExecuteTx_DestroySession(
     // CompleteTx_DestroySession.
     const auto scope = args.Request.GetScope();
     if (scope == NProtoPrivate::DESTROY_SESSION_SCOPE_SUBSESSION) {
-        // The session stays even if the shard knows no other subsessions.
-        // The seqno is forgotten as well: an outdated request is told by the
-        // seqnos which the shard knows.
-        session->ForgetSubSession(args.SessionSeqNo);
+        // the session stays even if the shard has no other subsessions
+        session->DeleteSubSession(args.SessionSeqNo);
         db->WriteSession(*session);
         args.Completed = true;
         return;
@@ -273,8 +271,8 @@ void TIndexTabletActor::CompleteTx_DestroySession(
         // of the session, so a shard can't decide by its own subsessions
         // whether the request destroys the whole session. The main tablet
         // has decided it and tells the shards what it has destroyed. A shard
-        // which is told to destroy the session checks only that it doesn't
-        // know a newer subsession.
+        // which is told to destroy the session checks only that it has no
+        // newer subsession.
         args.Request.SetScope(
             args.SubSessionOnly
                 ? NProtoPrivate::DESTROY_SESSION_SCOPE_SUBSESSION

@@ -605,9 +605,10 @@ private:
     bool CheckSessionForDestroy(const TSession* session, ui64 seqNo);
     // The same check in a shard, for a request which the main tablet has
     // already made this check for (see LazyShardSessionsEnabled). The shard
-    // may have missed some changes of the session: it may not know the
-    // subsession of the request or that this subsession writes. But if it
-    // knows a newer subsession, the request is outdated and fails the check.
+    // may have missed some changes of the session: it may not have the
+    // subsession of the request or may not know that this subsession writes.
+    // But if it has a newer subsession, the request is outdated: the
+    // subsession has appeared since the main tablet made the check.
     bool CheckSessionForDestroy(
         const TSession* session,
         ui64 seqNo,

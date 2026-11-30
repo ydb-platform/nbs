@@ -263,8 +263,13 @@ bool TIndexTabletActor::CheckSessionForDestroy(
         return CheckSessionForDestroy(session, seqNo);
     }
 
-    return session->GetSessionSeqNo() <= seqNo &&
-        session->GetSessionRwSeqNo() <= seqNo;
+    for (const auto& subSession: session->SubSessions.GetAllSubSessions()) {
+        if (subSession.SeqNo > seqNo) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 bool TIndexTabletActor::ReadNodesToRemoveForSessionHandles(

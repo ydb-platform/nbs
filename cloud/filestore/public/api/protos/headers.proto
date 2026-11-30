@@ -77,10 +77,10 @@ message THeaders
         ERequestOrigin RequestOrigin = 6;
 
         // Set by the main tablet in ResetSession which it sends to its
-        // shards: the main tablet has reset the session. A shard may not know
+        // shards: the main tablet has reset the session. A shard may not have
         // the subsession of the request yet (see LazyShardSessionsEnabled),
-        // so it resets the session as well unless it knows a newer
-        // subsession: the request is outdated then.
+        // so it resets the session as well unless it has a newer subsession:
+        // the request is outdated then.
         bool SessionResetByMainTablet = 7;
     }
 
