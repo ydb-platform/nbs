@@ -10,6 +10,7 @@
 #include <cloud/storage/core/libs/common/error.h>
 
 #include <util/generic/size_literals.h>
+#include <util/generic/string.h>
 #include <util/generic/vector.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
@@ -52,6 +53,23 @@ struct TNodePageClusterSlot
 };
 
 static_assert(sizeof(TNodePageClusterSlot) <= NodePageClusterSlotSize);
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TLoggingContext
+{
+    TString FileSystemId;
+    TString Name;
+    ui64 NodeId = 0;
+    ui64 Handle = 0;
+    TVector<ui64> PageClusterIds;
+    TVector<ui64> StoragePageClusterIds;
+
+    /**
+     * @return - Description of the context for the log messages.
+     */
+    [[nodiscard]] TString Describe() const;
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -248,12 +266,14 @@ public:
     /**
      * Allocates page clusters, all or none.
      *
+     * @param lc - Logging context.
      * @param pageClusterCount - Number of the page clusters to allocate.
      * @param storagePageClusterIds - (out) Allocated storage page clusters.
      * @param writeContext - Write context.
      * @return - Error.
      */
     NProto::TError Allocate(
+        const TLoggingContext& lc,
         ui64 pageClusterCount,
         TVector<ui64>* storagePageClusterIds,
         TWriteContext& writeContext);
@@ -261,11 +281,13 @@ public:
     /**
      * Deallocates page clusters, all or none.
      *
+     * @param lc - Logging context.
      * @param storagePageClusterIds - Storage page clusters to deallocate.
      * @param writeContext - Write context.
      * @return - Error.
      */
     NProto::TError Deallocate(
+        const TLoggingContext& lc,
         const TVector<ui64>& storagePageClusterIds,
         TWriteContext& writeContext);
 

@@ -5,8 +5,61 @@
 #include <silk/util/logger.h>
 
 #include <util/digest/city.h>
+#include <util/string/builder.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
+
+////////////////////////////////////////////////////////////////////////////////
+
+TString TLoggingContext::Describe() const
+{
+    TStringBuilder s;
+    if (FileSystemId) {
+        s << "F=" << FileSystemId;
+    }
+
+    if (Name) {
+        if (s) {
+            s << " ";
+        }
+
+        s << "N=" << Name;
+    }
+
+    if (NodeId) {
+        if (s) {
+            s << " ";
+        }
+
+        s << "I=" << NodeId;
+    }
+
+    if (Handle) {
+        if (s) {
+            s << " ";
+        }
+
+        s << "H=" << Handle;
+    }
+
+    for (const ui64 pageClusterId: PageClusterIds) {
+        if (s) {
+            s << " ";
+        }
+
+        s << "P=" << pageClusterId;
+    }
+
+    for (const ui64 storagePageClusterId: StoragePageClusterIds) {
+        if (s) {
+            s << " ";
+        }
+
+        s << "S=" << storagePageClusterId;
+    }
+
+    return s;
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -249,6 +302,7 @@ ui64 TPageAllocator::Init(
 }
 
 NProto::TError TPageAllocator::Allocate(
+    const TLoggingContext& lc,
     ui64 pageClusterCount,
     TVector<ui64>* storagePageClusterIds,
     TWriteContext& writeContext)
@@ -260,6 +314,11 @@ NProto::TError TPageAllocator::Allocate(
             &(*storagePageClusterIds)[i],
             writeContext.PageGroups);
         if (HasError(error)) {
+            SILK_WARN(
+                "[%s] TPageAllocator.Allocate error=%s",
+                lc.Describe().c_str(),
+                FormatError(error).c_str());
+
             for (ui64 j = 0; j < i; ++j) {
                 auto error2 = Bitmap->Reset(
                     writeContext.Lsn,
@@ -282,7 +341,8 @@ NProto::TError TPageAllocator::Allocate(
         storagePageClusterId += FirstStoragePageClusterId;
 
         SILK_DEBUG(
-            "TPageAllocator.Allocate storagePageCluster=%lu",
+            "[%s] TPageAllocator.Allocate storagePageCluster=%lu",
+            lc.Describe().c_str(),
             storagePageClusterId);
     }
 
@@ -290,6 +350,7 @@ NProto::TError TPageAllocator::Allocate(
 }
 
 NProto::TError TPageAllocator::Deallocate(
+    const TLoggingContext& lc,
     const TVector<ui64>& storagePageClusterIds,
     TWriteContext& writeContext)
 {
@@ -300,6 +361,11 @@ NProto::TError TPageAllocator::Deallocate(
             storagePageClusterIds[i] - FirstStoragePageClusterId,
             writeContext.PageGroups);
         if (HasError(error)) {
+            SILK_WARN(
+                "[%s] TPageAllocator.Deallocate error=%s",
+                lc.Describe().c_str(),
+                FormatError(error).c_str());
+
             for (ui64 j = 0; j < i; ++j) {
                 auto error2 = Bitmap->Set(
                     writeContext.Lsn,
@@ -319,7 +385,8 @@ NProto::TError TPageAllocator::Deallocate(
 
     for (ui64 storagePageClusterId: storagePageClusterIds) {
         SILK_DEBUG(
-            "TPageAllocator.Deallocate storagePageCluster=%lu",
+            "[%s] TPageAllocator.Deallocate storagePageCluster=%lu",
+            lc.Describe().c_str(),
             storagePageClusterId);
     }
 

@@ -45,68 +45,6 @@ constexpr ui64 DefaultMaxCachedDataSize = 1_GB;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TLoggingContext
-{
-    TString FileSystemId;
-    TString Name;
-    ui64 NodeId = 0;
-    ui64 Handle = 0;
-    TVector<ui64> PageClusterIds;
-    TVector<ui64> StoragePageClusterIds;
-
-    TString Describe() const
-    {
-        TStringBuilder s;
-        if (FileSystemId) {
-            s << "F=" << FileSystemId;
-        }
-
-        if (Name) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "N=" << Name;
-        }
-
-        if (NodeId) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "I=" << NodeId;
-        }
-
-        if (Handle) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "H=" << Handle;
-        }
-
-        for (const ui64 pageClusterId: PageClusterIds) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "P=" << pageClusterId;
-        }
-
-        for (const ui64 storagePageClusterId: StoragePageClusterIds) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "S=" << storagePageClusterId;
-        }
-
-        return s;
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
 auto CreateAttrs(ui64 id, ui32 mode, ui64 size, ui64 uid, ui64 gid)
 {
     ui64 now = MicroSeconds();
@@ -749,6 +687,7 @@ public:
 
             if (!HasError(error)) {
                 error = PageAllocator.Deallocate(
+                    lc,
                     storagePageClusterIdsToDeallocate,
                     writeContext);
                 if (HasError(error)) {
@@ -983,6 +922,7 @@ public:
         }
 
         error = PageAllocator.Deallocate(
+            lc,
             storagePageClusterIds,
             writeContext);
         if (HasError(error)) {
@@ -1508,6 +1448,7 @@ public:
         TVector<ui64> newStoragePageClusterIds;
         if (pageClusterIdsToAllocate) {
             error = PageAllocator.Allocate(
+                lc,
                 pageClusterIdsToAllocate,
                 &newStoragePageClusterIds,
                 writeContext);

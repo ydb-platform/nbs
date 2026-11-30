@@ -112,7 +112,7 @@ TEST(PageAllocatorTest, AllocatesAndDeallocates)
     TVector<ui64> ids;
     auto error = fx.Write(
         [&](TWriteContext& wc)
-        { return allocator.Allocate(PageClusterCount, &ids, wc); });
+        { return allocator.Allocate({}, PageClusterCount, &ids, wc); });
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
     ASSERT_EQ(PageClusterCount, THashSet<ui64>(ids.begin(), ids.end()).size());
     for (const ui64 id: ids) {
@@ -127,12 +127,13 @@ TEST(PageAllocatorTest, AllocatesAndDeallocates)
 
     TVector<ui64> moreIds;
     error = fx.Write(
-        [&](TWriteContext& wc) { return allocator.Allocate(1, &moreIds, wc); });
+        [&](TWriteContext& wc)
+        { return allocator.Allocate({}, 1, &moreIds, wc); });
     ASSERT_TRUE(HasError(error));
     ASSERT_TRUE(moreIds.empty());
 
     error = fx.Write(
-        [&](TWriteContext& wc) { return allocator.Deallocate(ids, wc); });
+        [&](TWriteContext& wc) { return allocator.Deallocate({}, ids, wc); });
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
     ASSERT_EQ(0U, getUsedPageCount());
 }
