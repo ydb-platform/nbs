@@ -48,50 +48,57 @@ Everything else works the way it does now.
    is being migrated), `ResetSession` and `DestroySession` keep their
    semantics: the main tablet sends them to all the shards and responds after
    all the shards have responded. `ResetSession` and `DestroySession` are to
-   be handled later.
+   be handled later. For now only their retries are taken care of: such a
+   request is rejected at once while another session request of the same
+   client is in flight, so a retry doesn't add to the load.
 
 | 1000 simultaneous mounts, 25K shards | Current | Proposed |
 | --- | --- | --- |
 | `CreateSession`: requests to shards | 25M, the clients wait for all of them | one per shard which a client uses; the sync does the rest in batches |
 | `CreateSession`: duration | a fan-out to all the shards | a transaction of the main tablet |
-| `ResetSession`, `DestroySession` | 25M requests to shards each | not changed |
+| `ResetSession`, `DestroySession` | 25M requests to shards each | not changed, but a retry of a request which is still in flight is rejected at once and sends nothing to the shards |
 
 ```mermaid
 flowchart LR
-    Client["Client<br/>(a VM mount served by vhost)"]
+    Client["Client<br/>(a VM mount<br/>served by vhost)"]
     Main["Main tablet<br/>owns the sessions"]
-    Shard["Shard tablets<br/>keep the copies of the sessions"]
+    Shard["Shard tablets<br/>keep the copies<br/>of the sessions"]
 
-    Client -->|"CreateSession<br/>(may name a shard)<br/>ResetSession<br/>DestroySession"| Main
-    Client -->|"requests for the nodes<br/>of the shard"| Shard
-    Main -->|"SyncShardSessions"| Shard
-    Main -->|"per-session requests:<br/>CreateSession<br/>ResetSession<br/>DestroySession"| Shard
+    ToMain("CreateSession<br/>(may name a shard)<br/>ResetSession<br/>DestroySession")
+    Sync("SyncShardSessions")
+    PerSession("per-session requests:<br/>CreateSession<br/>ResetSession<br/>DestroySession")
+    ToShard("requests for the nodes<br/>of the shard")
+
+    Client --- ToMain --> Main
+    Main --- Sync --> Shard
+    Main --- PerSession --> Shard
+    Client --- ToShard --> Shard
+
+    classDef request fill:none,stroke:none
+    class ToMain,Sync,PerSession,ToShard request
 ```
 
 ## CreateSession
 
 ```mermaid
 sequenceDiagram
-    autonumber
     participant C as Client (vhost)
     participant M as Main tablet
     participant S as Shard K
 
     C->>M: CreateSession (no shard id)
-    M->>M: Tx_CreateSession (creates or recovers the session, records its state)
+    Note over M: The transaction:<br/>create or recover<br/>the session,<br/>record its state
     M-->>C: CreateSessionResponse
-    Note over M,S: The main tablet starts SyncShardSessions, it brings the state to the shards in the background
+    Note over M,S: SyncShardSessions brings<br/>the state to the shards<br/>in the background
 
     C->>M: CreateSession (ShardFileSystemId = shard K)
-    M->>M: Tx_CreateSession (nothing changes)
+    Note over M: The session<br/>is not changed
     M->>S: CreateSession
-    S->>S: Tx_CreateSession (creates or recovers the session)
+    Note over S: The transaction:<br/>create or recover<br/>the session
     S-->>M: CreateSessionResponse
     M-->>C: CreateSessionResponse
-    C->>S: requests for the nodes of shard K
-    S-->>C: responses
 
-    Note over C,S: If shard K responds with E_FS_INVALID_SESSION later (e.g. it has been restarted),<br/>the client repeats steps 4-9 and retries the request
+    Note over C,S: The client sends its requests for the nodes<br/>of shard K to the shard. If the shard responds<br/>with E_FS_INVALID_SESSION later (e.g. it has<br/>been restarted), the client sends CreateSession<br/>for shard K again and retries the request
 ```
 
 * **CreateSession without a shard.** The client sends it when it starts and
@@ -135,6 +142,16 @@ sequenceDiagram
 They are processed the way they are now: the transaction of the main tablet,
 then a per-session request to each shard, the response after all the shards
 have responded. They are to be handled later.
+
+Until then their retries must not multiply the load. A client which hasn't
+got a response in time sends the request again, and the main tablet would
+start one more round of requests to all the shards while the previous one is
+still in flight. So the main tablet rejects a `ResetSession` or a
+`DestroySession` at once (`E_REJECTED`, the client retries it later) if
+another session request of the same client - a `CreateSession` without a
+shard, a `ResetSession` or a `DestroySession` - is in flight, including its
+requests to the shards. The requests are matched by the client id only:
+that's sufficient for now and can be refined later.
 
 A shard may not have the session now. Such a shard has nothing to reset or
 destroy and responds with success (it already does so for `DestroySession`).
