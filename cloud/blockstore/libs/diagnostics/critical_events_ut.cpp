@@ -167,7 +167,7 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
         InitCriticalEventsCounter(counters);
         handler->UpdateStats(true);
         auto counter = counters->FindCounter(sensorName);
-        UNIT_ASSERT(counter);
+        UNIT_ASSERT_C(counter, sensorName);
         UNIT_ASSERT(!counter->ForDerivative());
         UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
         UNIT_ASSERT_VALUES_EQUAL(logged, log.Str());
@@ -217,6 +217,7 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
         {
             ReportCriticalEventWithoutLogging(sensor);
             auto counter = counters->FindCounter(sensor);
+            UNIT_ASSERT_C(counter, sensor);
             UNIT_ASSERT(counter->ForDerivative());
             UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
             CreateCriticalEventsStatsHandler()->UpdateStats(true);
@@ -333,11 +334,10 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
             CreateCriticalEventsStatsHandler()->UpdateStats(true);
 
             // Check process event counts and the selected volume destinations.
-            UNIT_ASSERT_VALUES_EQUAL(
-                1,
-                app->FindCounter(
-                       GetCriticalEventForGetConfigsFromCmsYamlParseError())
-                    ->Val());
+            auto configCounter = app->FindCounter(
+                GetCriticalEventForGetConfigsFromCmsYamlParseError());
+            UNIT_ASSERT(configCounter);
+            UNIT_ASSERT_VALUES_EQUAL(1, configCounter->Val());
             auto agent = app->FindCounter(
                 GetCriticalEventForDiskAgentConfigMismatch());
             UNIT_ASSERT(agent);
@@ -352,9 +352,9 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
             auto group = FindVolumeGroup(volume, labels);
             UNIT_ASSERT_VALUES_EQUAL(mode != NProto::APP_ONLY, !!group);
             if (group) {
-                UNIT_ASSERT_VALUES_EQUAL(
-                    1,
-                    group->FindCounter(GetVolumeSensorName())->Val());
+                auto counter = group->FindCounter(GetVolumeSensorName());
+                UNIT_ASSERT(counter);
+                UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
             }
         }
     }
@@ -373,6 +373,7 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
         auto handler = CreateCriticalEventsStatsHandler();
         const auto sensor = GetCriticalEventForGetConfigsFromCmsYamlParseError();
         auto counter = counters->FindCounter(sensor);
+        UNIT_ASSERT(counter);
 
         // Race multiple producers with the single periodic publisher.
         std::atomic<ui32> remaining{4};
@@ -405,6 +406,7 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
     // root.
     template <typename TInit, typename TReport, typename TFindCounter>
     void CheckGaugeCounterReinitialization(
+        const TString& sensor,
         const TInit& init,
         const TReport& report,
         const TFindCounter& findCounter)
@@ -418,7 +420,7 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
         report();
         handler->UpdateStats(true);
         auto counter = findCounter(root);
-        UNIT_ASSERT(counter);
+        UNIT_ASSERT_C(counter, sensor);
         UNIT_ASSERT_VALUES_EQUAL(2, counter->Val());
 
         // Reuse the root without changing published or pending counts.
@@ -444,7 +446,7 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
         report();
         handler->UpdateStats(true);
         newCounter = findCounter(newRoot);
-        UNIT_ASSERT(newCounter);
+        UNIT_ASSERT_C(newCounter, sensor);
         UNIT_ASSERT_VALUES_EQUAL(2, newCounter->Val());
         UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
     }
@@ -473,6 +475,7 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
             // Use ReportCriticalEventWithoutLogging() to check impossible
             // events in debug builds without triggering their debug abort.
             CheckGaugeCounterReinitialization(
+                sensor,
                 /*init=*/[](const TDynamicCountersPtr& root)
                 { InitCriticalEventsCounter(root); },
                 /*report=*/[&] { ReportCriticalEventWithoutLogging(sensor); },
@@ -497,6 +500,7 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
 
         // Exercise reinitialization.
         CheckGaugeCounterReinitialization(
+            sensor,
             /*init=*/InitVolumeCriticalEventsCounter,
             /*report=*/[&]
             { ReportBlockDigestMismatchInBlob(labels, "test event"); },
@@ -1017,16 +1021,17 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
 
         handler->UpdateStats(true);
 
-        UNIT_ASSERT_VALUES_EQUAL(
-            2,
-            FindVolumeGroup(volumeCriticalEventsGroup, v1)
-                ->FindCounter(GetVolumeSensorName())
-                ->Val());
-        UNIT_ASSERT_VALUES_EQUAL(
-            1,
-            FindVolumeGroup(volumeCriticalEventsGroup, v2)
-                ->FindCounter(GetVolumeSensorName())
-                ->Val());
+        auto volumeGroup1 = FindVolumeGroup(volumeCriticalEventsGroup, v1);
+        UNIT_ASSERT(volumeGroup1);
+        auto volumeCounter1 = volumeGroup1->FindCounter(GetVolumeSensorName());
+        UNIT_ASSERT(volumeCounter1);
+        UNIT_ASSERT_VALUES_EQUAL(2, volumeCounter1->Val());
+
+        auto volumeGroup2 = FindVolumeGroup(volumeCriticalEventsGroup, v2);
+        UNIT_ASSERT(volumeGroup2);
+        auto volumeCounter2 = volumeGroup2->FindCounter(GetVolumeSensorName());
+        UNIT_ASSERT(volumeCounter2);
+        UNIT_ASSERT_VALUES_EQUAL(1, volumeCounter2->Val());
 
         // Per-host counter should contain summary
         auto appCounter = criticalEventsGroup->FindCounter(GetAppSensorName());
@@ -1080,9 +1085,9 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
         UNIT_ASSERT_VALUES_EQUAL(3, volumeCounter->Val());
 
         // Per-host counter reflects the dual emission (3 synchronous Inc()'s).
-        UNIT_ASSERT_VALUES_EQUAL(
-            3,
-            criticalEventsGroup->FindCounter(GetAppSensorName())->Val());
+        auto appCounter = criticalEventsGroup->FindCounter(GetAppSensorName());
+        UNIT_ASSERT(appCounter);
+        UNIT_ASSERT_VALUES_EQUAL(3, appCounter->Val());
 
         // Accumulate another event and publish its count in the existing GAUGE.
         ReportBlockDigestMismatchInBlob(v, "some msg");
