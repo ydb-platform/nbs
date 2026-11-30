@@ -239,14 +239,9 @@ func (c *scrubBackupBucket) run() error {
 		time.Now(),
 		report,
 		func(idPrefix string, stats scrub.BackupBucketStats) {
-			fmt.Fprintf(
-				os.Stderr,
-				"prefix %q done: ok %v, missing %v, extra %v\n",
-				idPrefix,
-				stats.OK,
-				stats.Missing,
-				stats.Extra,
-			)
+			// A run takes hours: if it fails later, the finished prefixes
+			// are not lost and only the rest is run again with --id-prefix.
+			fmt.Fprintf(os.Stderr, "prefix %q done: %+v\n", idPrefix, stats)
 		},
 	)
 	closeErr := report.Close()

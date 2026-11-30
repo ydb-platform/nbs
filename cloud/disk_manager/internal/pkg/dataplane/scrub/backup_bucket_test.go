@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,11 @@ import (
 var testNow = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 
 const testMinAge = 24 * time.Hour
+
+func init() {
+	// No pause before the read of the table is resumed.
+	readResumeDelay = 0
+}
 
 func oldObject(chunkID string, size uint64) backup.ChunkObject {
 	return backup.ChunkObject{
@@ -80,6 +86,13 @@ type fakeFollowerStorage struct {
 	rows []storage.FollowerChunk
 	// The stream fails with it after the rows.
 	readErr error
+	// The first read breaks with a retriable error after this many rows; the
+	// reads after it do not break.
+	firstReadBreaksAfter int
+
+	mutex sync.Mutex
+	// afterChunkID of every read, in order.
+	readsAfter []string
 	// The table at the time of a lookup; nil means the same as rows.
 	current map[string]bool
 	// The delete queue.
@@ -95,10 +108,19 @@ func (s *fakeFollowerStorage) ReadFollowerChunks(
 	rows := make(chan storage.FollowerChunk)
 	errs := make(chan error, 1)
 
+	s.mutex.Lock()
+	s.readsAfter = append(s.readsAfter, afterChunkID)
+	breakAfter := 0
+	if len(s.readsAfter) == 1 {
+		breakAfter = s.firstReadBreaksAfter
+	}
+	s.mutex.Unlock()
+
 	go func() {
 		defer close(rows)
 		defer close(errs)
 
+		sent := 0
 		for _, row := range s.rows {
 			if !strings.HasPrefix(row.ChunkID, idPrefix) ||
 				row.ChunkID <= afterChunkID {
@@ -106,8 +128,14 @@ func (s *fakeFollowerStorage) ReadFollowerChunks(
 				continue
 			}
 
+			if breakAfter != 0 && sent == breakAfter {
+				errs <- errors.NewRetriableErrorf("stream is broken")
+				return
+			}
+
 			select {
 			case rows <- row:
+				sent++
 			case <-ctx.Done():
 				errs <- ctx.Err()
 				return
@@ -413,4 +441,32 @@ func TestChunkIDPrefixesCoverEveryPrintableFirstCharacter(t *testing.T) {
 	for character := '!'; character <= '~'; character++ {
 		require.Contains(t, prefixes, string(character))
 	}
+}
+
+func TestScrubBackupChunksResumesTheReadAfterARetriableError(t *testing.T) {
+	followerStorage := &fakeFollowerStorage{
+		rows: []storage.FollowerChunk{
+			{ChunkID: "a", Copied: true},
+			{ChunkID: "b", Copied: true},
+			{ChunkID: "c", Copied: true},
+		},
+		firstReadBreaksAfter: 1,
+	}
+
+	stats, sink, err := scrub(
+		t,
+		&fakeLister{objects: []backup.ChunkObject{
+			oldObject("a", 1),
+			oldObject("b", 2),
+			oldObject("c", 4),
+		}},
+		followerStorage,
+	)
+	require.NoError(t, err)
+
+	require.Equal(t, BackupBucketStats{OK: 3, OKBytes: 7}, stats)
+	require.Empty(t, sink.missing)
+	require.Empty(t, sink.extra)
+	// The second read goes on from the last row of the first.
+	require.Equal(t, []string{"", "a"}, followerStorage.readsAfter)
 }

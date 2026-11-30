@@ -19,7 +19,13 @@ const (
 	listPageSize = 1000
 	// Chunks looked up in the database at a time.
 	lookupBatchSize = 1000
+	// A broken read of the follower chunks table is resumed this many times in
+	// a row without a single new row before the part fails.
+	maxEmptyReadResumes = 5
 )
+
+// Pause before a broken read of the follower chunks table is resumed.
+var readResumeDelay = 5 * time.Second
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -81,19 +87,60 @@ type BackupBucketSink interface {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Reads the rows of a prefix. A part of the table is read for hours, so a
+// read broken by a retriable error goes on from the last row instead of
+// failing the part.
 type followerChunkIterator struct {
+	ctx      context.Context
+	storage  FollowerStorage
+	idPrefix string
+
 	chunks <-chan storage.FollowerChunk
 	errors <-chan error
+	// The last row returned.
+	last string
+	// Resumes in a row that brought no rows.
+	emptyResumes int
 }
 
 // An ended stream is told from a broken one by its error.
 func (it *followerChunkIterator) next() (storage.FollowerChunk, bool, error) {
-	chunk, ok := <-it.chunks
-	if ok {
-		return chunk, true, nil
-	}
+	for {
+		if it.chunks == nil {
+			it.chunks, it.errors = it.storage.ReadFollowerChunks(
+				it.ctx,
+				it.idPrefix,
+				it.last,
+			)
+		}
 
-	return storage.FollowerChunk{}, false, <-it.errors
+		chunk, ok := <-it.chunks
+		if ok {
+			it.last = chunk.ChunkID
+			it.emptyResumes = 0
+			return chunk, true, nil
+		}
+
+		err := <-it.errors
+		if err == nil {
+			return storage.FollowerChunk{}, false, nil
+		}
+
+		if !errors.Is(err, errors.NewEmptyRetriableError()) ||
+			it.emptyResumes >= maxEmptyReadResumes {
+
+			return storage.FollowerChunk{}, false, err
+		}
+
+		it.emptyResumes++
+		it.chunks = nil
+
+		select {
+		case <-time.After(readResumeDelay):
+		case <-it.ctx.Done():
+			return storage.FollowerChunk{}, false, it.ctx.Err()
+		}
+	}
 }
 
 type chunkObjectIterator struct {
@@ -243,12 +290,11 @@ func ScrubBackupChunks(
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	chunks, chunkErrors := followerStorage.ReadFollowerChunks(
-		ctx,
-		idPrefix,
-		"", // afterChunkID
-	)
-	rows := &followerChunkIterator{chunks: chunks, errors: chunkErrors}
+	rows := &followerChunkIterator{
+		ctx:      ctx,
+		storage:  followerStorage,
+		idPrefix: idPrefix,
+	}
 	objects := &chunkObjectIterator{lister: lister, idPrefix: idPrefix}
 
 	s := &backupBucketScrub{
