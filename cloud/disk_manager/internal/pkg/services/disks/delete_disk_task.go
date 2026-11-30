@@ -76,6 +76,7 @@ func (t *deleteDiskTask) deleteDisk(
 	}
 
 	if diskMeta == nil {
+		// Disk does not exist in the database.
 		return nil
 	}
 
