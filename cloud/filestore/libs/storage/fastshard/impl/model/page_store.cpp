@@ -45,7 +45,7 @@ struct TPageVersions
     TVector<TPage> Dirty;
     EPageState State = EPageState::NotLoaded;
 
-    TVector<TPage>::iterator FindAtLsn(ui64 lsn)
+    TVector<TPage>::iterator FindDirtyAtLsn(ui64 lsn)
     {
         auto* it = std::lower_bound(
             Dirty.begin(),
@@ -63,7 +63,12 @@ struct TPageVersions
 
     [[nodiscard]] ui64 LastLsn() const
     {
-        if (Dirty) {
+        //
+        // Lsn check is needed to filter out older versions in case of
+        // out-of-order commit acknowledgements.
+        //
+
+        if (Dirty && Committed.Lsn < Dirty.back().Lsn) {
             return Dirty.back().Lsn;
         }
 
@@ -72,7 +77,12 @@ struct TPageVersions
 
     [[nodiscard]] TBuffer LastContent() const
     {
-        if (Dirty) {
+        //
+        // Lsn check is needed to filter out older versions in case of
+        // out-of-order commit acknowledgements.
+        //
+
+        if (Dirty && Committed.Lsn < Dirty.back().Lsn) {
             return Dirty.back().Content;
         }
 
@@ -369,7 +379,7 @@ void TPageStore::CommitPages(ui64 lsn, const TVector<ui64>& pages)
 
         auto& pv = cacheSlot->AccessPV();
 
-        auto* it = pv.FindAtLsn(lsn);
+        auto* it = pv.FindDirtyAtLsn(lsn);
 
         if (lsn <= pv.Committed.Lsn) {
             //
@@ -434,7 +444,7 @@ void TPageStore::RollbackPages(ui64 lsn, const TVector<ui64>& pages)
         // For the same reason the page must be present among the dirty ones.
         //
 
-        auto* it = pv.FindAtLsn(lsn);
+        auto* it = pv.FindDirtyAtLsn(lsn);
         Y_ABORT_UNLESS(it != pv.Dirty.end());
 
         //
@@ -660,6 +670,7 @@ NProto::TError TPageStore::DoReadPage(
         auto& pv = cacheSlot.AccessPV();
         if (pv.State != EPageState::Loaded) {
             if (page->Empty()) {
+                pv.Committed = {};
                 pv.State = EPageState::NotLoaded;
             } else {
                 pv.Committed.Content = *page;
