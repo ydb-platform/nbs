@@ -5,6 +5,7 @@ import (
 
 	"github.com/golang/protobuf/proto"
 	"github.com/golang/protobuf/ptypes/empty"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
@@ -137,11 +138,7 @@ func (t *backupSnapshotDataTask) GetResponse() proto.Message {
 // the number of stored chunks as their chunk count, which is less than that
 // for a sparse snapshot, so the chunk count alone is not the bound.
 func snapshotChunkCount(meta storage.SnapshotMeta) uint32 {
-	chunkCount := meta.Size / chunkSize
-	if meta.Size%chunkSize != 0 {
-		chunkCount++
-	}
-
+	chunkCount := common.DivideWithRoundingUp(meta.Size, chunkSize)
 	return max(uint32(chunkCount), meta.ChunkCount)
 }
 
