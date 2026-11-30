@@ -8,6 +8,8 @@
 #include <cloud/filestore/libs/storage/core/public.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
+#include <cloud/storage/core/libs/actors/public.h>
+
 #include <contrib/ydb/library/actors/core/event_local.h>
 
 #include <util/generic/string.h>
@@ -54,14 +56,20 @@ struct TEvServicePrivate
     };
 
     //
-    // InvalidSession: a shard has responded with E_FS_INVALID_SESSION to a
-    // request of the session
+    // InvalidShardSession: a shard has responded with E_FS_INVALID_SESSION to
+    // a request. The request is not completed by the one who has got this
+    // response, see TStorageServiceActor::HandleInvalidShardSession.
     //
 
-    struct TInvalidSession
+    struct TInvalidShardSession
     {
-        TString SessionId;
-        TString ShardId;
+        // makes the response to the client
+        using TMakeResponse =
+            NActors::IEventBasePtr(const NProto::TError& error);
+
+        // the in-flight request
+        ui64 RequestCookie = 0;
+        TMakeResponse* MakeResponse = nullptr;
     };
 
     //
@@ -92,7 +100,7 @@ struct TEvServicePrivate
         EvFastShardsDeallocated,
         EvStartWriteData,
         EvReleaseWriteDataActor,
-        EvInvalidSession,
+        EvInvalidShardSession,
 
         EvEnd
     };
@@ -109,7 +117,8 @@ struct TEvServicePrivate
         TResponseEvent<TMultiShardCreateResponse, EvMultiShardCreateResponse>;
     using TEvFastShardsDeallocated =
         TResponseEvent<TEmpty, EvFastShardsDeallocated>;
-    using TEvInvalidSession = TResponseEvent<TInvalidSession, EvInvalidSession>;
+    using TEvInvalidShardSession =
+        TResponseEvent<TInvalidShardSession, EvInvalidShardSession>;
 
     // Unlike TRequestEvent following events dont allocalte TCallContext on
     // the heap

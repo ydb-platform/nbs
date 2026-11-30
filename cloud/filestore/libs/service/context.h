@@ -47,6 +47,7 @@ public:
     // response of the request is the response of this shard.
     TString ShardId;
     TString SessionId;
+    ui64 SessionSeqNo = 0;
 
     explicit TCallContext(ui64 requestId = 0);
     explicit TCallContext(TString fileSystemId, ui64 requestId = 0);

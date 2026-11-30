@@ -1196,18 +1196,19 @@ void TReadDataActor::SendResponse(
         state.MainInFlightRequest->CallContext,
         "ReadData");
 
-    CompleteRequestImpl<TEvService::TReadDataMethod>(
+    const bool completed = CompleteRequestImpl<TEvService::TReadDataMethod>(
         ctx,
         response->Record,
         state.MainInFlightRequest,
         *InFlightRequests,
         state.RequestContext.RequestCookie);
-
-    ctx.Send(
-        state.RequestContext.Sender,
-        response.release(),
-        0 /* flags */,
-        state.RequestContext.Cookie);
+    if (completed) {
+        ctx.Send(
+            state.RequestContext.Sender,
+            response.release(),
+            0 /* flags */,
+            state.RequestContext.Cookie);
+    }
 
     ReleaseToPoolOrDie(ctx);
 }

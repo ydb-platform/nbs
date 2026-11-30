@@ -93,8 +93,9 @@ message TFileStoreFeatures
 
     // The sessions are created in the shards lazily. A shard which hasn't got
     // the session of a client yet responds with E_FS_INVALID_SESSION: the
-    // client should create the session in this shard (CreateSession for the
-    // shard via the main tablet) and retry the request.
+    // storage service creates the session in this shard then (CreateSession
+    // for the shard via the main tablet) and rejects the request with
+    // E_REJECTED, so the client retries it the way it does now.
     bool LazyShardSessionsEnabled = 64;
 }
 

@@ -975,22 +975,6 @@ void TStorageServiceActor::HandleSessionCreated(
             response->Record.MutableFileStore()->CopyFrom(msg->FileStore);
         }
 
-        if (session
-                && !HasError(msg->GetError())
-                && !session->ShardsWithoutSession.empty())
-        {
-            // The client creates its session anew after E_FS_INVALID_SESSION
-            // from a shard and retries its request then. It gets the response
-            // when this shard has the session.
-            CreateShardSessions(
-                ctx,
-                *session,
-                msg->SessionSeqNo,
-                msg->RequestInfo->Cookie,
-                std::move(response));
-            return;
-        }
-
         NCloud::Reply(ctx, *inflight, std::move(response));
 
         InFlightRequests->CompleteAndErase(

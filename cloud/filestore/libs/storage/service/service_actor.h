@@ -37,8 +37,12 @@ enum class EControlNamespaceEntry;
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Returns false if the request is not completed and its response should not
+// be sent: a shard has responded with E_FS_INVALID_SESSION, and the request
+// is handed over to the service, see
+// TStorageServiceActor::HandleInvalidShardSession.
 template <typename TMethod>
-void CompleteRequestImpl(
+[[nodiscard]] bool CompleteRequestImpl(
     const NActors::TActorContext& ctx,
     typename TMethod::TResponse::ProtoRecordType& record,
     TInFlightRequest *request,
@@ -322,52 +326,52 @@ private:
     // TStorageConfig::LazyShardSessionsEnabled): a shard gets the session of
     // a client from the sync which the main tablet runs. A shard which hasn't
     // got the session yet or has lost it responds with E_FS_INVALID_SESSION.
-    // The client creates its session anew upon this error and retries the
-    // request, and the service creates the session in this shard
-    // (CreateSession for the shard via the main tablet) before it responds
-    // to the client.
+    // The service creates the session in this shard then (CreateSession for
+    // the shard via the main tablet) and rejects the request: the client
+    // retries it at once. Only the requests which the shard has responded
+    // to this way wait for the session.
     //
 
-    // CreateSession of a client whose response waits until the session is
-    // created in the shards which don't have it.
-    struct TShardSessionsRequest
+    using TMakeShardResponse =
+        TEvServicePrivate::TInvalidShardSession::TMakeResponse;
+
+    // CreateSession for a shard which is in flight
+    struct TShardSessionRequest
     {
-        TString SessionId;
-        // the in-flight CreateSession request of the client
-        ui64 CreateSessionCookie = 0;
-        std::unique_ptr<TEvService::TEvCreateSessionResponse> Response;
-        TVector<TString> ShardIds;
-        ui64 ResponsesLeft = 0;
-        NProto::TError Error;
+        // the session, its seqno and the shard
+        TString Key;
+        // the requests which wait for it: their cookies and what makes
+        // their responses
+        TVector<std::pair<ui64, TMakeShardResponse*>> Requests;
     };
 
-    // the id of a request is the cookie of its requests to the main tablet
-    THashMap<ui64, TShardSessionsRequest> ShardSessionsRequests;
-    ui64 LastShardSessionsRequestId = 0;
+    // by the cookie of CreateSession, which is the cookie of the first
+    // request
+    THashMap<ui64, TShardSessionRequest> ShardSessionRequests;
+    // the same cookies by the keys
+    THashMap<TString, ui64> ShardSessionRequestCookies;
 
-    void HandleInvalidSession(
-        const TEvServicePrivate::TEvInvalidSession::TPtr& ev,
+    void HandleInvalidShardSession(
+        const TEvServicePrivate::TEvInvalidShardSession::TPtr& ev,
         const NActors::TActorContext& ctx);
-
-    // Creates the subsession in the shards which have responded with
-    // E_FS_INVALID_SESSION to the requests of the session. The response is
-    // sent to the client after that.
-    void CreateShardSessions(
-        const NActors::TActorContext& ctx,
-        TSessionInfo& session,
-        ui64 seqNo,
-        ui64 createSessionCookie,
-        std::unique_ptr<TEvService::TEvCreateSessionResponse> response);
 
     void HandleShardSessionCreated(
         const TEvIndexTablet::TEvCreateSessionResponse::TPtr& ev,
         const NActors::TActorContext& ctx);
 
+    // Completes the request which a shard has responded to with
+    // E_FS_INVALID_SESSION.
+    void CompleteShardRequest(
+        const NActors::TActorContext& ctx,
+        ui64 requestCookie,
+        TMakeShardResponse* makeResponse,
+        const NProto::TError& error);
+
     // Selects the shard which a request of the session should be sent to
     // (empty: the request stays in the filesystem of the session). Returns
     // false if it can't be selected: the request is replied to with an error
     // then. The shard is remembered in the call context of the request: its
-    // response is checked for E_FS_INVALID_SESSION, see HandleInvalidSession.
+    // response is checked for E_FS_INVALID_SESSION, see CompleteRequestImpl.
     template <typename TMethod>
     bool SelectShard(
         const NActors::TActorContext& ctx,
@@ -399,6 +403,7 @@ private:
 
         msg->CallContext->ShardId = id;
         msg->CallContext->SessionId = session.SessionId;
+        msg->CallContext->SessionSeqNo = GetSessionSeqNo(msg->Record);
 
         *shardId = std::move(id);
         return true;

@@ -3,7 +3,6 @@
 
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
-#include <util/generic/is_in.h>
 #include <util/string/join.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -303,17 +302,6 @@ void ProcessAdapterModeFeatures(NProto::TFileStoreFeatures& f)
     f.SetExternalWriteDataPayloadEnabled(false);
 }
 
-bool HasFastShards(const NProto::TFileSystem& fileSystem)
-{
-    for (const auto& shard: fileSystem.GetShardTopology().GetShards()) {
-        if (shard.GetType() == NProtoPrivate::TShardTopology::E_FASTSHARD) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 
 using TCreateShardSessionsActorBase = TShardRequestActor<
@@ -420,9 +408,7 @@ void TIndexTabletActor::CreateSessionInShard(
 
     using TResponse = TEvIndexTablet::TEvCreateSessionResponse;
 
-    if (!IsMainTablet()
-            || !IsIn(GetFileSystem().GetShardFileSystemIds(), shardId))
-    {
+    if (!IsMainTablet() || !HasShard(shardId)) {
         auto response = std::make_unique<TResponse>(MakeError(
             E_ARGUMENT,
             TStringBuilder() << "invalid shard: " << shardId.Quote()));
@@ -763,16 +749,14 @@ void TIndexTabletActor::CompleteTx_CreateSession(
 
     if (Config->GetLazyShardSessionsEnabled() && !args.ParamsChanged) {
         // The session is created in the shards lazily: a shard gets it from
-        // the sync, or upon CreateSession for this shard, which the client
-        // sends if the shard has responded with E_FS_INVALID_SESSION.
+        // the sync, or upon CreateSession for this shard, which the storage
+        // service sends if the shard has responded with E_FS_INVALID_SESSION.
         //
         // The shards don't respond to this request, so the features which a
         // fast shard doesn't support are turned off by the topology (see
         // TCreateShardSessionsActor for a request which is sent to the
         // shards).
-        if (response->Record.HasFileStore()
-                && HasFastShards(GetFileSystem()))
-        {
+        if (response->Record.HasFileStore() && HasFastShards()) {
             auto* f = response->Record.MutableFileStore()->MutableFeatures();
             ProcessAdapterModeFeatures(*f);
         }

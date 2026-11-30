@@ -21,7 +21,6 @@
 
 #include <util/datetime/base.h>
 #include <util/generic/hash.h>
-#include <util/generic/hash_set.h>
 #include <util/generic/intrlist.h>
 #include <util/generic/string.h>
 #include <util/string/builder.h>
@@ -332,12 +331,6 @@ struct TSessionInfo
 
     TVector<TShardStatePtr> ShardStates;
     TShardStatePtr MainTabletState;
-
-    // The shards which have responded with E_FS_INVALID_SESSION to a request
-    // of the session: they haven't got the session yet or have lost it. The
-    // session is created there when the client creates it anew, see
-    // TStorageServiceActor::CreateShardSessions.
-    THashSet<TString> ShardsWithoutSession;
 
     void GetInfo(NProto::TSessionInfo& info, ui64 seqNo)
     {

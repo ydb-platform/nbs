@@ -92,8 +92,9 @@ message TCreateSessionRequest
     bool NoFileStoreInfo = 7;
 
     // Makes the main tablet create the existing session in this shard: the
-    // client sends such a request if the shard has responded with
-    // E_FS_INVALID_SESSION. The session isn't changed in the main tablet.
+    // storage service sends such a request if the shard has responded with
+    // E_FS_INVALID_SESSION to a request of the client. The session isn't
+    // changed in the main tablet.
     string ShardFileSystemId = 8;
 }
 

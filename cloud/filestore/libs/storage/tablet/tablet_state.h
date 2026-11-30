@@ -583,6 +583,12 @@ public:
 
     void InitShardBalancer(const TStorageConfig& config);
 
+    // What is known about the shards of FileSystem is kept apart from it not
+    // to look through all the shards upon each request.
+    void UpdateShardInfo();
+    bool HasFastShards() const;
+    bool HasShard(const TString& shardId) const;
+
     NProto::TError UpdateShardBalancer(const TVector<TShardStats>& stats);
 
     TString DescribeShardBalancers() const;

@@ -214,9 +214,11 @@ bool TStorageServiceActor::HandleRequests(STFUNC_SIG)
         HFunc(TEvServicePrivate::TEvSessionCreated, HandleSessionCreated);
         HFunc(TEvServicePrivate::TEvSessionDestroyed, HandleSessionDestroyed);
         HFunc(
+            TEvServicePrivate::TEvInvalidShardSession,
+            HandleInvalidShardSession);
+        HFunc(
             TEvIndexTablet::TEvCreateSessionResponse,
             HandleShardSessionCreated);
-        HFunc(TEvServicePrivate::TEvInvalidSession, HandleInvalidSession);
         HFunc(TEvServicePrivate::TEvUpdateStats, HandleUpdateStats);
         HFunc(
             TEvServicePrivate::TEvReleaseReadDataActor,

@@ -155,6 +155,8 @@ void TCreateHandleActor::CreateHandleInShard(const TActorContext& ctx)
     // TStorageServiceActor::SelectShard. The shard is known only now.
     RequestInfo->CallContext->ShardId = request->Record.GetFileSystemId();
     RequestInfo->CallContext->SessionId = GetSessionId(CreateHandleRequest);
+    RequestInfo->CallContext->SessionSeqNo =
+        GetSessionSeqNo(CreateHandleRequest);
 
     // forward request through tablet proxy
     ctx.Send(MakeIndexTabletProxyServiceId(), request.release());

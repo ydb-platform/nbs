@@ -568,21 +568,25 @@ void SyncShardSessions(TTestEnv& env, ui32 nodeIdx, ui64 mainTabletId)
 }
 
 // Collects the shards which get the sessions via per-session CreateSession
-// requests and the ones which get them in batches.
+// requests and the ones which get them in batches. Counts the events with
+// CreateSession which creates or recovers a session in the main tablet.
 struct TShardSessionRequests
 {
     TSet<TString> CreateSession;
     TSet<TString> CreateSessions;
+    ui32 MainTabletCreateSession = 0;
 
     bool OnEvent(const TString& mainFsId, TAutoPtr<IEventHandle>& event)
     {
         switch (event->GetTypeRewrite()) {
             case TEvIndexTablet::EvCreateSessionRequest: {
                 using TRequest = TEvIndexTablet::TEvCreateSessionRequest;
-                const auto& fsId =
-                    event->Get<TRequest>()->Record.GetFileSystemId();
+                const auto& record = event->Get<TRequest>()->Record;
+                const auto& fsId = record.GetFileSystemId();
                 if (fsId != mainFsId) {
                     CreateSession.insert(fsId);
+                } else if (!record.GetShardFileSystemId()) {
+                    ++MainTabletCreateSession;
                 }
                 break;
             }
@@ -1720,6 +1724,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         // the session of the second client is not sent to the shards
         auto headers2 = service.InitSession(fsConfig.FsId, "client2");
         UNIT_ASSERT_VALUES_EQUAL(0, requests.CreateSession.size());
+        requests.MainTabletCreateSession = 0;
 
         auto openFile = [&] {
             return service.SendAndRecvCreateHandle(
@@ -1730,24 +1735,23 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                 TCreateHandleArgs::RDWR);
         };
 
-        // so the shard fails its request, and that's all: the client doesn't
-        // create its session in a shard before it uses the shard
+        // The shard fails the request of the second client: it doesn't have
+        // the session. The service creates the session there, and only
+        // there, and rejects the request: the client should retry it at
+        // once.
         {
             const auto response = openFile();
             UNIT_ASSERT_VALUES_EQUAL_C(
-                E_FS_INVALID_SESSION,
+                E_REJECTED,
                 response->GetStatus(),
                 response->GetErrorReason());
+            UNIT_ASSERT(HasProtoFlag(
+                response->GetError().GetFlags(),
+                NCloud::NProto::EF_INSTANT_RETRIABLE));
         }
-        UNIT_ASSERT_VALUES_EQUAL(0, requests.CreateSession.size());
-
-        // The client creates its session anew upon such an error. When it
-        // gets the response, the session is created in the shard which has
-        // failed the request, and only there.
-        service.CreateSession(headers2);
         UNIT_ASSERT_VALUES_EQUAL(shardOfFile, requests.CreateSession);
 
-        // and the request which the client retries succeeds
+        // the request which the client retries succeeds
         ui64 handle = 0;
         {
             const auto response = openFile();
@@ -1769,13 +1773,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             data.size())->Record;
         UNIT_ASSERT_VALUES_EQUAL(data, readDataResponse.GetBuffer());
 
-        // the shard has the session, so nothing is sent to the shards when
-        // the client creates its session anew for another reason
-        requests.CreateSession.clear();
-        service.CreateSession(headers2);
-        UNIT_ASSERT_VALUES_EQUAL(0, requests.CreateSession.size());
-
-        // the sync hasn't sent anything to the shards
+        // The shard has the session, so nothing else is sent to the shards.
+        // The client hasn't created its session anew, and the sync hasn't
+        // sent anything to the shards.
+        UNIT_ASSERT_VALUES_EQUAL(shardOfFile, requests.CreateSession);
+        UNIT_ASSERT_VALUES_EQUAL(0, requests.MainTabletCreateSession);
         UNIT_ASSERT_VALUES_EQUAL(0, requests.CreateSessions.size());
     }
 
@@ -1826,9 +1828,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                 return requests.OnEvent(fsConfig.FsId, event);
             });
 
-        // The requests to the first shard which get there in different ways:
-        // the response is handled by the service, by the read actor, and the
-        // shard is used at the second step of the request.
+        // The requests to the first shard which are completed in different
+        // ways: by the service, by the read actor, and the one which uses
+        // the shard at its second step.
         using TSendRequest = std::function<NProto::TError()>;
         const TVector<std::pair<TString, TSendRequest>> shard1Requests = {
             {"WriteData", [&] {
@@ -1874,20 +1876,22 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             shard1.RebootTablet();
             env.GetRuntime().DispatchEvents({}, TDuration::MilliSeconds(100));
 
+            // The shard fails the request. The service creates the session
+            // there anew and rejects the request: the client should retry
+            // it at once.
             requests.CreateSession.clear();
             {
                 const auto error = sendRequest();
                 UNIT_ASSERT_VALUES_EQUAL_C(
-                    E_FS_INVALID_SESSION,
+                    E_REJECTED,
                     error.GetCode(),
                     name << ": " << FormatError(error));
+                UNIT_ASSERT_C(
+                    HasProtoFlag(
+                        error.GetFlags(),
+                        NCloud::NProto::EF_INSTANT_RETRIABLE),
+                    name << ": " << FormatError(error));
             }
-            UNIT_ASSERT_VALUES_EQUAL_C(0, requests.CreateSession.size(), name);
-
-            // The client creates its session anew upon such an error. When
-            // it gets the response, the first shard has the session again.
-            // The second shard hasn't lost it: nothing is done for it.
-            service.CreateSession(headers);
             UNIT_ASSERT_VALUES_EQUAL_C(
                 shard1Only,
                 requests.CreateSession,
@@ -1901,6 +1905,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                     name << ": " << FormatError(error));
             }
 
+            // the second shard hasn't lost the session: nothing is done for
+            // it
             service.WriteData(
                 headers,
                 fsConfig.FsId,
@@ -1914,8 +1920,244 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                 name);
         }
 
-        // the sync hasn't sent anything to the shards
+        // the client hasn't created its session anew, and the sync hasn't
+        // sent anything to the shards
+        UNIT_ASSERT_VALUES_EQUAL(0, requests.MainTabletCreateSession);
         UNIT_ASSERT_VALUES_EQUAL(0, requests.CreateSessions.size());
+    }
+
+    SERVICE_TEST(ShouldCreateSessionInShardOnceForSimultaneousRequests)
+    {
+        config.SetLazyShardSessionsEnabled(true);
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        // the first client makes a file in one of the shards
+        auto headers1 = service.InitSession(fsConfig.FsId, "client1");
+        SyncShardSessions(env, nodeIdx, fsInfo.MainTabletId);
+
+        const auto nodeId = service.CreateHandle(
+            headers1,
+            fsConfig.FsId,
+            RootNodeId,
+            "file1",
+            TCreateHandleArgs::CREATE)->Record.GetNodeAttr().GetId();
+
+        // The sync of the shard sessions can't complete from now on. The
+        // requests by which the service creates a session in a shard are
+        // counted: the service sends them to the tablet proxy.
+        ui32 createSessionCount = 0;
+        env.GetRuntime().SetEventFilter(
+            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
+                Y_UNUSED(runtime);
+                switch (event->GetTypeRewrite()) {
+                    case TEvIndexTablet::EvDescribeSessionsRequest: {
+                        return true;
+                    }
+
+                    case TEvIndexTablet::EvCreateSessionRequest: {
+                        using TRequest =
+                            TEvIndexTablet::TEvCreateSessionRequest;
+                        const auto& record = event->Get<TRequest>()->Record;
+                        if (record.GetShardFileSystemId()
+                                && event->Recipient
+                                    == MakeIndexTabletProxyServiceId())
+                        {
+                            ++createSessionCount;
+                        }
+                        break;
+                    }
+                }
+
+                return false;
+            });
+
+        // the shards don't have the session of the second client
+        auto headers2 = service.InitSession(fsConfig.FsId, "client2");
+
+        // the client sends several requests to the shard at once
+        const ui32 requestCount = 3;
+        for (ui32 i = 0; i < requestCount; ++i) {
+            service.SendCreateHandleRequest(
+                headers2,
+                fsConfig.FsId,
+                nodeId,
+                "",
+                TCreateHandleArgs::RDWR);
+        }
+
+        // The shard fails all of them. The service creates the session
+        // there once, and the client should retry each of the requests.
+        for (ui32 i = 0; i < requestCount; ++i) {
+            const auto response = service.RecvCreateHandleResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_REJECTED,
+                response->GetStatus(),
+                response->GetErrorReason());
+            UNIT_ASSERT(HasProtoFlag(
+                response->GetError().GetFlags(),
+                NCloud::NProto::EF_INSTANT_RETRIABLE));
+        }
+        UNIT_ASSERT_VALUES_EQUAL(1, createSessionCount);
+
+        // the retries succeed, and the session is not created anymore
+        for (ui32 i = 0; i < requestCount; ++i) {
+            service.CreateHandle(
+                headers2,
+                fsConfig.FsId,
+                nodeId,
+                "",
+                TCreateHandleArgs::RDWR);
+        }
+        UNIT_ASSERT_VALUES_EQUAL(1, createSessionCount);
+    }
+
+    SERVICE_TEST(ShouldPassErrorOfSessionCreationInShardToClient)
+    {
+        config.SetLazyShardSessionsEnabled(true);
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        // the first client makes a file in one of the shards
+        auto headers1 = service.InitSession(fsConfig.FsId, "client1");
+        SyncShardSessions(env, nodeIdx, fsInfo.MainTabletId);
+
+        const auto nodeId = service.CreateHandle(
+            headers1,
+            fsConfig.FsId,
+            RootNodeId,
+            "file1",
+            TCreateHandleArgs::CREATE)->Record.GetNodeAttr().GetId();
+
+        // The sync of the shard sessions can't complete from now on, and
+        // CreateSession for a shard fails with the given error.
+        NProto::TError error;
+        env.GetRuntime().SetEventFilter(
+            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
+                switch (event->GetTypeRewrite()) {
+                    case TEvIndexTablet::EvDescribeSessionsRequest: {
+                        return true;
+                    }
+
+                    case TEvIndexTablet::EvCreateSessionRequest: {
+                        using TRequest =
+                            TEvIndexTablet::TEvCreateSessionRequest;
+                        using TResponse =
+                            TEvIndexTablet::TEvCreateSessionResponse;
+                        const auto& record = event->Get<TRequest>()->Record;
+                        if (!record.GetShardFileSystemId()) {
+                            break;
+                        }
+
+                        runtime.Send(
+                            new IEventHandle(
+                                event->Sender,
+                                event->Recipient,
+                                new TResponse(error),
+                                0,  // flags
+                                event->Cookie),
+                            nodeIdx,
+                            true);  // viaActorSystem
+                        return true;
+                    }
+                }
+
+                return false;
+            });
+
+        // the shards don't have the session of the second client
+        auto headers2 = service.InitSession(fsConfig.FsId, "client2");
+
+        // The shard fails the request of the client, and the service can't
+        // create the session there: the client gets the error as it is.
+        // E_FS_INVALID_SESSION is the response of the main tablet which
+        // doesn't have the session either: the client should create its
+        // session anew, as it does now.
+        const auto checkError = [&] (ui32 code) {
+            error = MakeError(code, "error");
+
+            const auto response = service.SendAndRecvCreateHandle(
+                headers2,
+                fsConfig.FsId,
+                nodeId,
+                "",
+                TCreateHandleArgs::RDWR);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                code,
+                response->GetStatus(),
+                response->GetErrorReason());
+            UNIT_ASSERT(!HasProtoFlag(
+                response->GetError().GetFlags(),
+                NCloud::NProto::EF_INSTANT_RETRIABLE));
+        };
+
+        checkError(E_FS_INVALID_SESSION);
+        checkError(E_IO);
+    }
+
+    SERVICE_TEST(ShouldPassInvalidSessionOfShardToClientWithoutLazySessions)
+    {
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+
+        const auto file = service.CreateHandle(
+            headers,
+            fsConfig.FsId,
+            RootNodeId,
+            "file1",
+            TCreateHandleArgs::CREATE)->Record;
+        const auto nodeId = file.GetNodeAttr().GetId();
+        const auto handle = file.GetHandle();
+        UNIT_ASSERT_VALUES_EQUAL(1, ExtractShardNo(nodeId));
+
+        const auto data = GenerateValidateData(256_KB);
+        service.WriteData(headers, fsConfig.FsId, nodeId, handle, 0, data);
+
+        TShardSessionRequests requests;
+        env.GetRuntime().SetEventFilter(
+            [&] (auto& runtime, TAutoPtr<IEventHandle>& event) {
+                Y_UNUSED(runtime);
+                return requests.OnEvent(fsConfig.FsId, event);
+            });
+
+        // the sessions of a shard become orphans upon its restart
+        TIndexTabletClient shard1(
+            env.GetRuntime(),
+            nodeIdx,
+            fsInfo.Shard1TabletId,
+            {}, // config
+            false // updateConfig
+        );
+        shard1.RebootTablet();
+        env.GetRuntime().DispatchEvents({}, TDuration::MilliSeconds(100));
+
+        // The shard fails the request, and the service passes the error on:
+        // it doesn't create the session in the shard itself.
+        {
+            const auto response = service.SendAndRecvWriteData(
+                headers,
+                fsConfig.FsId,
+                nodeId,
+                handle,
+                0,
+                data);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_FS_INVALID_SESSION,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+        UNIT_ASSERT_VALUES_EQUAL(0, requests.CreateSession.size());
+
+        // the client creates its session anew: the request is sent to all
+        // the shards
+        service.CreateSession(headers);
+        UNIT_ASSERT_VALUES_EQUAL(2, requests.CreateSession.size());
+
+        service.WriteData(headers, fsConfig.FsId, nodeId, handle, 0, data);
     }
 
     SERVICE_TEST(ShouldResetAndDestroySessionWhichIsNotCreatedInAllShards)

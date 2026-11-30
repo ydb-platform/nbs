@@ -1050,9 +1050,10 @@ message TStorageConfig
     // Enables lazy shard sessions, see
     // doc/filestore/design/lazy_shard_sessions.md:
     // * CreateSession doesn't go to all the shards unless it changes the
-    //   parameters of an existing session. A shard gets the session upon
-    //   CreateSession for this shard, which the client sends before it uses
-    //   the shard, or from the sync of the shard sessions.
+    //   parameters of an existing session. A shard gets the session from the
+    //   sync of the shard sessions, or upon CreateSession for this shard,
+    //   which the storage service sends if the shard has responded with
+    //   E_FS_INVALID_SESSION to a request of the client.
     // * The sync of the shard sessions processes the shards in batches, one
     //   by one, and sends all the sessions which a shard needs in a single
     //   request.

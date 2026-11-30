@@ -191,6 +191,31 @@ void TIndexTabletState::InitShardBalancer(const TStorageConfig& config)
         std::move(balancerShardIds));
 }
 
+void TIndexTabletState::UpdateShardInfo()
+{
+    Impl->HasFastShards = false;
+    for (const auto& shard: FileSystem.GetShardTopology().GetShards()) {
+        if (shard.GetType() == NProtoPrivate::TShardTopology::E_FASTSHARD) {
+            Impl->HasFastShards = true;
+            break;
+        }
+    }
+
+    const auto& shardIds = FileSystem.GetShardFileSystemIds();
+    Impl->ShardIds.clear();
+    Impl->ShardIds.insert(shardIds.begin(), shardIds.end());
+}
+
+bool TIndexTabletState::HasFastShards() const
+{
+    return Impl->HasFastShards;
+}
+
+bool TIndexTabletState::HasShard(const TString& shardId) const
+{
+    return Impl->ShardIds.contains(shardId);
+}
+
 void TIndexTabletState::LoadState(
     ui32 generation,
     const TStorageConfig& config,
@@ -298,6 +323,7 @@ void TIndexTabletState::LoadState(
         CommitResponseLogEntry(entry);
     }
 
+    UpdateShardInfo();
     InitShardBalancer(config);
 }
 
@@ -343,6 +369,7 @@ void TIndexTabletState::UpdateConfig(
     Impl->RangeIdHasher = CreateHasher(fileSystem);
     Impl->ThrottlingPolicy.Reset(throttlerConfig);
 
+    UpdateShardInfo();
     InitShardBalancer(config);
 }
 

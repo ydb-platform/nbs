@@ -52,13 +52,30 @@ void CalculateResponseChecksums(
 ////////////////////////////////////////////////////////////////////////////////
 
 template<typename TMethod>
-void CompleteRequestImpl(
+bool CompleteRequestImpl(
     const TActorContext& ctx,
     typename TMethod::TResponse::ProtoRecordType& record,
     TInFlightRequest *request,
     TInFlightRequestStorage& requestStorage,
     ui64 requestCookie)
 {
+    if (record.GetError().GetCode() == E_FS_INVALID_SESSION
+            && request->CallContext->ShardId)
+    {
+        // The shard hasn't got the session yet or has lost it. The service
+        // creates the session there and completes the request then, see
+        // TStorageServiceActor::HandleInvalidShardSession.
+        auto msg = std::make_unique<TEvServicePrivate::TEvInvalidShardSession>(
+            record.GetError());
+        msg->RequestCookie = requestCookie;
+        msg->MakeResponse =
+            [] (const NProto::TError& error) -> NActors::IEventBasePtr {
+                return std::make_unique<typename TMethod::TResponse>(error);
+            };
+        NCloud::Send(ctx, MakeStorageServiceId(), std::move(msg));
+        return false;
+    }
+
     LOG_DEBUG(ctx, TFileStoreComponents::SERVICE,
         "#%lu completed %s (%s)",
         request->CallContext->RequestId,
@@ -83,23 +100,13 @@ void CompleteRequestImpl(
         TMethod::Name);
 
     const auto& error = record.GetError();
-    if (error.GetCode() == E_FS_INVALID_SESSION
-            && request->CallContext->ShardId)
-    {
-        // The shard doesn't have the session: the service creates it there
-        // when the client creates its session anew, see HandleInvalidSession.
-        auto notification =
-            std::make_unique<TEvServicePrivate::TEvInvalidSession>();
-        notification->SessionId = request->CallContext->SessionId;
-        notification->ShardId = request->CallContext->ShardId;
-        NCloud::Send(ctx, MakeStorageServiceId(), std::move(notification));
-    }
-
     requestStorage.CompleteAndErase(
         ctx.Now(),
         error,
         *request,
         requestCookie);
+
+    return true;
 }
 
 template<typename TMethod>
@@ -129,12 +136,15 @@ void TStorageServiceActor::CompleteRequest(
     const auto requestSender = request->Sender;
     const ui64 initialCookie = request->Cookie;
 
-    CompleteRequestImpl<TMethod>(
+    const bool completed = CompleteRequestImpl<TMethod>(
         ctx,
         msg->Record,
         request,
         *InFlightRequests,
         ev->Cookie);
+    if (!completed) {
+        return;
+    }
 
     STORAGE_VERIFY_C(
         ev->HasEvent(),

@@ -97,6 +97,10 @@ struct TIndexTabletState::TImpl
     IShardBalancerPtr ShardBalancer;
     IShardBalancerPtr FileShardBalancer;
 
+    // see TIndexTabletState::UpdateShardInfo
+    bool HasFastShards = false;
+    THashSet<TString> ShardIds;
+
     explicit TImpl(const TFileStoreAllocRegistry& registry)
         : FreshBytes(registry.GetAllocator(EAllocatorTag::FreshBytes))
         , MixedBlocks(registry.GetAllocator(EAllocatorTag::BlobMetaMap))

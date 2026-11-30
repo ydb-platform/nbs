@@ -424,6 +424,7 @@ void TStorageServiceActor::HandleCreateNode(
                 // the shard which the request is sent to, see SelectShard
                 msg->CallContext->ShardId = shardId;
                 msg->CallContext->SessionId = session->SessionId;
+                msg->CallContext->SessionSeqNo = seqNo;
             }
             LOG_DEBUG(
                 ctx,
