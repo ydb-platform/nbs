@@ -59,8 +59,12 @@ message DataplaneConfig {
     // Number of chunk IDs read from the backup chunk delete queue per YDB
     // query. At most 1000: YDB returns no more rows to a query.
     optional uint32 DeleteBackupChunksTaskBatchSize = 27 [default = 1000];
-    // Maximum number of concurrent DeleteObjects requests to the follower bucket.
-    optional uint32 DeleteBackupChunksInflightLimit = 28 [default = 10];
+    // Maximum number of concurrent DeleteObjects requests of 100 keys to the
+    // follower bucket. Sets the delete rate: requests divided by their mean
+    // duration, times 100. A request lasting seconds at p95 holds one slot,
+    // so 50 keeps thousands of chunks per second through such a tail. Keep
+    // S3Config.MaxIdleConnsPerHost of the follower client at or above it.
+    optional uint32 DeleteBackupChunksInflightLimit = 28 [default = 50];
 
     // Maximum number of dataplane.BackupChunks tasks running at once. With
     // TasksConfig.InflightTaskPerNodeLimits capping the type at one, this is
