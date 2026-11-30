@@ -3,7 +3,6 @@
 #include <cloud/filestore/libs/diagnostics/profile_log.h>
 #include <cloud/filestore/libs/diagnostics/request_stats.h>
 #include <cloud/filestore/libs/service/context.h>
-#include <cloud/filestore/libs/storage/core/helpers.h>
 
 #include <cloud/storage/core/libs/common/verify.h>
 
@@ -167,26 +166,6 @@ TVector<ui64> TInFlightRequestStorage::GetKeys() const
     }
 
     return keys;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-void TSessionInfo::UpdateSessionState(
-    TString state,
-    NProto::TFileStore fileStore)
-{
-    SessionState = std::move(state);
-    FileStore = std::move(fileStore);
-    if (HasAdapterShards) {
-        // the main tablet doesn't tell it if the shards get the session lazily
-        ProcessAdapterModeFeatures(*FileStore.MutableFeatures());
-    }
-}
-
-void TSessionInfo::OnAdapterShardFound()
-{
-    HasAdapterShards = true;
-    ProcessAdapterModeFeatures(*FileStore.MutableFeatures());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

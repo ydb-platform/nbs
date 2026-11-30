@@ -414,21 +414,16 @@ void TStorageServiceActor::HandleCreateNode(
             // file without a parent directory. Meaning that the file should be
             // created directly in one of the shards if the filestore is
             // sharded.
-            TString shardId;
-            if (!SelectShardByRoundRobin<TEvService::TCreateNodeMethod>(
-                    ctx,
-                    ev,
-                    *session,
-                    &shardId))
-            {
-                return;
-            }
-            if (shardId) {
+            if (const auto& shardId = session->SelectShard()) {
                 msg->Record.SetFileSystemId(shardId);
                 msg->Record.SetNodeId(RootNodeId);
 
                 msg->Record.SetName(CreateGuidAsString());
                 msg->Record.ClearShardFileSystemId();
+
+                // the shard which the request is sent to, see SelectShard
+                msg->CallContext->ShardId = shardId;
+                msg->CallContext->SessionId = session->SessionId;
             }
             LOG_DEBUG(
                 ctx,

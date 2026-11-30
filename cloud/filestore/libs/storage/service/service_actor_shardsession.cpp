@@ -7,43 +7,55 @@ namespace NCloud::NFileStore::NStorage {
 
 using namespace NActors;
 
-namespace {
-
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TCreateShardSessionMethod
+void TStorageServiceActor::HandleInvalidSession(
+    const TEvServicePrivate::TEvInvalidSession::TPtr& ev,
+    const TActorContext& ctx)
 {
-    using TRequest = TEvServicePrivate::TEvCreateShardSessionRequest;
-    using TResponse = TEvServicePrivate::TEvCreateShardSessionResponse;
-};
+    const auto* msg = ev->Get();
 
-}   // namespace
+    auto* session = State->FindSession(msg->SessionId);
+    if (!session
+            || !session->FileStore.GetFeatures().GetLazyShardSessionsEnabled())
+    {
+        return;
+    }
 
-////////////////////////////////////////////////////////////////////////////////
+    // The shard hasn't got the session yet or has lost it (e.g. the shard has
+    // been restarted). The client creates its session anew upon this error:
+    // the session is created in the shard then, see CreateShardSessions.
+    if (session->ShardsWithoutSession.insert(msg->ShardId).second) {
+        LOG_INFO(
+            ctx,
+            TFileStoreComponents::SERVICE,
+            "[s:%s] shard %s doesn't have the session",
+            msg->SessionId.c_str(),
+            msg->ShardId.c_str());
+    }
+}
 
-void TStorageServiceActor::CreateShardSession(
+void TStorageServiceActor::CreateShardSessions(
     const TActorContext& ctx,
     TSessionInfo& session,
     ui64 seqNo,
-    const TString& shardId,
-    TPostponedRequest request)
+    ui64 createSessionCookie,
+    std::unique_ptr<TEvService::TEvCreateSessionResponse> response)
 {
-    // the session is found by this seqno
-    auto* subSession = session.SubSessions.FindPtr(seqNo);
-    Y_ABORT_UNLESS(subSession);
+    const ui64 requestId = ++LastShardSessionsRequestId;
 
-    // a request which is already creating the subsession in the shard is
-    // joined
-    auto [it, inserted] = subSession->BeingCreatedInShards.emplace(shardId, 0);
-    auto& requestId = it->second;
-    if (inserted) {
-        requestId = ++LastShardSessionRequestId;
+    auto& request = ShardSessionsRequests[requestId];
+    request.SessionId = session.SessionId;
+    request.CreateSessionCookie = createSessionCookie;
+    request.Response = std::move(response);
+    // The shards stay in the session until they get it: a request which
+    // fails is repeated when the client creates its session once more.
+    request.ShardIds.assign(
+        session.ShardsWithoutSession.begin(),
+        session.ShardsWithoutSession.end());
+    request.ResponsesLeft = request.ShardIds.size();
 
-        auto& shardSessionRequest = ShardSessionRequests[requestId];
-        shardSessionRequest.SessionId = session.SessionId;
-        shardSessionRequest.SeqNo = seqNo;
-        shardSessionRequest.ShardId = shardId;
-
+    for (const auto& shardId: request.ShardIds) {
         LOG_INFO(
             ctx,
             TFileStoreComponents::SERVICE,
@@ -73,9 +85,6 @@ void TStorageServiceActor::CreateShardSession(
             std::move(createSession),
             requestId);
     }
-
-    ShardSessionRequests[requestId].PostponedRequests.push_back(
-        std::move(request));
 }
 
 void TStorageServiceActor::HandleShardSessionCreated(
@@ -84,8 +93,8 @@ void TStorageServiceActor::HandleShardSessionCreated(
 {
     const auto* msg = ev->Get();
 
-    auto it = ShardSessionRequests.find(ev->Cookie);
-    if (it == ShardSessionRequests.end()) {
+    auto it = ShardSessionsRequests.find(ev->Cookie);
+    if (it == ShardSessionsRequests.end()) {
         LOG_WARN(
             ctx,
             TFileStoreComponents::SERVICE,
@@ -94,115 +103,61 @@ void TStorageServiceActor::HandleShardSessionCreated(
         return;
     }
 
-    auto request = std::move(it->second);
-    ShardSessionRequests.erase(it);
+    auto& request = it->second;
+    if (HasError(msg->GetError()) && !HasError(request.Error)) {
+        request.Error = msg->GetError();
+    }
 
-    const auto& error = msg->GetError();
+    if (--request.ResponsesLeft) {
+        return;
+    }
 
     LOG_INFO(
         ctx,
         TFileStoreComponents::SERVICE,
-        "[s:%s] session created in shard %s (%s)",
+        "[s:%s] session created in %lu shard(s) (%s)",
         request.SessionId.c_str(),
-        request.ShardId.c_str(),
-        FormatError(error).c_str());
+        request.ShardIds.size(),
+        FormatError(request.Error).c_str());
 
-    // the request is outdated if the subsession is gone or if the client has
-    // been restarted since then
-    auto* session = State->FindSession(request.SessionId, request.SeqNo);
-    if (session) {
-        auto& subSession = session->SubSessions[request.SeqNo];
-        auto& requestIds = subSession.BeingCreatedInShards;
-        auto shardIt = requestIds.find(request.ShardId);
-        if (shardIt != requestIds.end() && shardIt->second == ev->Cookie) {
-            requestIds.erase(shardIt);
-            if (!HasError(error)) {
-                subSession.CreatedInShards.insert(request.ShardId);
-            }
-        }
-
-        if (!HasError(error) && msg->Record.GetAdapterModeEnabled()) {
-            // The shard doesn't support some features, and the client hasn't
-            // sent it anything yet: the requests are postponed until now.
-            session->OnAdapterShardFound();
+    auto response = std::move(request.Response);
+    if (HasError(request.Error)) {
+        // The client retries its CreateSession, and the session is created
+        // in the shards once more. The code of the error is not passed on:
+        // the client would take E_FS_INVALID_SESSION for the loss of the
+        // whole session.
+        response = std::make_unique<TEvService::TEvCreateSessionResponse>(
+            MakeError(
+                E_REJECTED,
+                TStringBuilder() << "failed to create session in shards: "
+                    << FormatError(request.Error)));
+    } else if (auto* session = State->FindSession(request.SessionId)) {
+        for (const auto& shardId: request.ShardIds) {
+            session->ShardsWithoutSession.erase(shardId);
         }
     }
 
-    // see SelectShardByRoundRobin
-    PostponedRequestShardId = request.ShardId;
-    for (auto& postponed: request.PostponedRequests) {
-        if (HasError(error)) {
-            postponed.Reject(ctx, *postponed.Event, error);
-        } else {
-            // the request is handled from the very beginning
-            TAutoPtr<IEventHandle> handle(postponed.Event.release());
-            Receive(handle);
-        }
-    }
-    PostponedRequestShardId.clear();
-}
+    const ui64 createSessionCookie = request.CreateSessionCookie;
+    ShardSessionsRequests.erase(it);
 
-void TStorageServiceActor::HandleCreateShardSession(
-    const TEvServicePrivate::TEvCreateShardSessionRequest::TPtr& ev,
-    const TActorContext& ctx)
-{
-    auto* msg = ev->Get();
-
-    using TResponse = TEvServicePrivate::TEvCreateShardSessionResponse;
-
-    auto* session = State->FindSession(msg->SessionId, msg->SessionSeqNo);
-    if (!session) {
-        auto response = std::make_unique<TResponse>(ErrorInvalidSession(
-            {},   // clientId
-            msg->SessionId,
-            msg->SessionSeqNo));
-        NCloud::Reply(ctx, *ev, std::move(response));
-        return;
-    }
-
-    const bool created = EnsureShardSession<TCreateShardSessionMethod>(
-        ctx,
-        ev,
-        *session,
-        msg->SessionSeqNo,
-        msg->ShardId);
-    if (!created) {
-        // the request will be handled again after the session is created
-        return;
-    }
-
-    NCloud::Reply(ctx, *ev, std::make_unique<TResponse>());
-}
-
-void TStorageServiceActor::HandleInvalidSession(
-    const TEvServicePrivate::TEvInvalidSession::TPtr& ev,
-    const TActorContext& ctx)
-{
-    const auto* msg = ev->Get();
-
-    auto* session = State->FindSession(msg->SessionId);
-    if (!session) {
-        return;
-    }
-
-    // The shard doesn't have the session anymore (e.g. the shard has been
-    // restarted), so each subsession is created there again before its next
-    // request to this shard. The other shards are not affected.
-    bool forgotten = false;
-    for (auto& [seqNo, subSession]: session->SubSessions) {
-        if (subSession.CreatedInShards.erase(msg->ShardId)) {
-            forgotten = true;
-        }
-    }
-
-    if (forgotten) {
-        LOG_INFO(
+    auto* inflight = FindInFlightRequest(createSessionCookie);
+    if (!inflight) {
+        LOG_CRIT(
             ctx,
             TFileStoreComponents::SERVICE,
-            "[s:%s] shard %s doesn't have the session",
-            msg->SessionId.c_str(),
-            msg->ShardId.c_str());
+            "failed to complete CreateSession: invalid cookie (%lu)",
+            createSessionCookie);
+        return;
     }
+
+    const auto error = response->GetError();
+    NCloud::Reply(ctx, *inflight, std::move(response));
+
+    InFlightRequests->CompleteAndErase(
+        ctx.Now(),
+        error,
+        *inflight,
+        createSessionCookie);
 }
 
 }   // namespace NCloud::NFileStore::NStorage

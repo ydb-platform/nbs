@@ -2501,7 +2501,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_UnconfirmedData)
         AssertStorageStats(client, 0, 0);
     }
 
-    Y_UNIT_TEST(ShardShouldInterruptOnlySubSessionWhichItAlreadyHas)
+    Y_UNIT_TEST(ShardShouldNotInterruptSessionWhichAlreadyHasSubSession)
     {
         constexpr ui32 block = 4_KB;
 
@@ -2553,23 +2553,24 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_UnconfirmedData)
         runtime.DispatchEvents({}, TDuration::Seconds(1));
         AssertStorageStats(oldMount, 2, 0);
 
-        // The main tablet sends the new mount once more: its client is going
-        // to use the shard, e.g. after a restart. The shard already has the
-        // mount, so the session is not recovered, and only the data of the
-        // previous incarnation of this client is dropped.
+        // The main tablet sends the new mount once more, e.g. a request of
+        // its client has failed in this shard before the shard got the mount.
+        // The shard already has the mount, so the session is not recovered
+        // and nothing is dropped.
         newMount.CreateSession("client", "session", TString(), 2);
         runtime.DispatchEvents({}, TDuration::Seconds(1));
-        AssertStorageStats(oldMount, 1, 0);
+        AssertStorageStats(oldMount, 2, 0);
 
-        newMount.SendConfirmAddDataRequest(newMountCommitId);
-        newMount.AssertConfirmAddDataResponse(E_REJECTED);
-
-        // the write of the old mount can be completed
+        // both writes can be completed
+        newMount.ConfirmAddData(newMountCommitId);
         oldMount.ConfirmAddData(oldMountCommitId);
         AssertStorageStats(oldMount, 0, 0);
         UNIT_ASSERT_VALUES_EQUAL(
             TString(block, 'a'),
             ReadData(oldMount, handle, block, 0));
+        UNIT_ASSERT_VALUES_EQUAL(
+            TString(block, 'b'),
+            ReadData(oldMount, handle, block, block));
     }
 
     Y_UNIT_TEST(ShouldRejectStaleConfirmAddDataAfterSessionRecovery)

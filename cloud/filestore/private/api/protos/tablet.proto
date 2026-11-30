@@ -92,8 +92,8 @@ message TCreateSessionRequest
     bool NoFileStoreInfo = 7;
 
     // Makes the main tablet create the existing session in this shard: the
-    // client sends such a request before it uses the shard. The session
-    // isn't changed in the main tablet.
+    // client sends such a request if the shard has responded with
+    // E_FS_INVALID_SESSION. The session isn't changed in the main tablet.
     string ShardFileSystemId = 8;
 }
 
@@ -115,8 +115,7 @@ message TCreateSessionResponse
     // for the accepted subsession owner.
     uint64 OwnerGeneration = 5;
 
-    // True if this tablet is configured to run in adapter mode. The main
-    // tablet sets it if a shard which it has sent the request to is.
+    // True if this tablet is configured to run in adapter mode.
     bool AdapterModeEnabled = 6;
 }
 

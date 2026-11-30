@@ -9,7 +9,6 @@ namespace NKikimrFileStore {
 }   // namespace NKikimrFileStore
 
 namespace NCloud::NFileStore::NProto {
-    class TFileStoreFeatures;
     class TFileStorePerformanceProfile;
     class TListNodesResponse;
 }   // namespace NCloud::NFileStore::NProto
@@ -82,9 +81,6 @@ void AddFastShard(
 // Converts shard ids list into default topology representation.
 NProtoPrivate::TShardTopology BuildOrdinaryShardTopology(
     const google::protobuf::RepeatedPtrField<TString>& shardIds);
-
-// Turns off the features which a shard in adapter mode doesn't support.
-void ProcessAdapterModeFeatures(NProto::TFileStoreFeatures& features);
 
 ////////////////////////////////////////////////////////////////////////////////
 

@@ -207,7 +207,10 @@ private:
     // to the shards. Such requests of these clients are rejected.
     THashSet<TString> SessionsBeingSynced;
     // The number of the session requests in flight by client id, see
-    // AddInFlightRequest. The sync leaves out the sessions of these clients.
+    // AddInFlightRequest. The sync leaves out the sessions of these clients,
+    // and the main tablet rejects ResetSession and DestroySession of such a
+    // client: a retry of a request which is still being sent to the shards
+    // must not send one more request to each shard.
     THashMap<TString, ui32> SessionRequestsInFlight;
 
     TDeque<NActors::IEventHandlePtr> WaitReadyRequests;
@@ -1033,11 +1036,6 @@ private:
 
     void DeleteUnconfirmedDataForSession(
         const TString& sessionId,
-        const NActors::TActorContext& ctx);
-
-    void DeleteUnconfirmedDataForSubSession(
-        const TString& sessionId,
-        ui64 sessionSeqNo,
         const NActors::TActorContext& ctx);
 
     void DeleteUnconfirmedDataForPipeServer(

@@ -1,7 +1,6 @@
 #include "tablet_actor.h"
 #include "shard_request_actor.h"
 
-#include <cloud/filestore/libs/storage/core/helpers.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <util/generic/is_in.h>
@@ -286,6 +285,35 @@ void Convert(
     fileStore.SetShardNo(fileSystem.GetShardNo());
 }
 
+void ProcessAdapterModeFeatures(NProto::TFileStoreFeatures& f)
+{
+    //
+    // Adapter mode doesn't support multiple-stage IO yet. Disabling
+    // multiple-stage IO for the whole FS for simplicity if at least one shard
+    // is configured in adapter mode.
+    //
+
+    f.SetTwoStageReadEnabled(false);
+    f.SetThreeStageWriteEnabled(false);
+
+    // Adapter mode doesn't support external read/write data payloads yet.
+    // Disabling external read/write data payloads for the whole FS for
+    // simplicity if at least one shard is configured in adapter mode.
+    f.SetExternalReadDataPayload(false);
+    f.SetExternalWriteDataPayloadEnabled(false);
+}
+
+bool HasFastShards(const NProto::TFileSystem& fileSystem)
+{
+    for (const auto& shard: fileSystem.GetShardTopology().GetShards()) {
+        if (shard.GetType() == NProtoPrivate::TShardTopology::E_FASTSHARD) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 using TCreateShardSessionsActorBase = TShardRequestActor<
@@ -301,14 +329,10 @@ protected:
     void OnResponse(const NProtoPrivate::TCreateSessionResponse& record)
         override
     {
-        if (!record.GetAdapterModeEnabled() || !Response) {
-            return;
-        }
-
-        // the sender of the request should know that a shard works in adapter
-        // mode even if it doesn't get the features
-        Response->Record.SetAdapterModeEnabled(true);
-        if (Response->Record.HasFileStore()) {
+        if (record.GetAdapterModeEnabled()
+                && Response
+                && Response->Record.HasFileStore())
+        {
             auto* f = Response->Record.MutableFileStore()->MutableFeatures();
             ProcessAdapterModeFeatures(*f);
         }
@@ -406,8 +430,8 @@ void TIndexTabletActor::CreateSessionInShard(
         return;
     }
 
-    // The session itself is not changed: the client which already has the
-    // session is going to use the shard.
+    // The session itself is not changed: the shard has responded with
+    // E_FS_INVALID_SESSION to the client which already has the session.
     const auto* session = FindSession(clientId, sessionId, seqNo);
     const auto subSession = session
         ? session->SubSessions.GetSubSessionBySeqNo(seqNo)
@@ -489,16 +513,12 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
             {
                 // A shard gets the sessions from the main tablet, and with
                 // the lazy sessions a request doesn't mean that the client
-                // has connected anew: the main tablet sends it when a client
-                // is going to use the shard. So a session which already has
-                // the subsession of the request is left as it is: recovering
-                // it would interrupt the whole session, i.e. drop the data
-                // which its other subsession (another mount of a VM which is
-                // being migrated) is writing. The client of this subsession
-                // might have been restarted though, so what's dropped is the
-                // data which its previous incarnation hasn't confirmed.
+                // has connected anew: the shard might have got the session
+                // from the sync or from another request meanwhile. So a
+                // session which already has the subsession of the request is
+                // left as it is: recovering it would interrupt the session,
+                // i.e. drop the data which its clients are writing.
                 args.SessionId = session->GetSessionId();
-                args.SubSessionInterrupted = true;
                 return;
             }
 
@@ -654,11 +674,6 @@ void TIndexTabletActor::CompleteTx_CreateSession(
 
     if (args.SessionInterrupted) {
         DeleteUnconfirmedDataForSession(args.SessionId, ctx);
-    } else if (args.SubSessionInterrupted) {
-        DeleteUnconfirmedDataForSubSession(
-            args.SessionId,
-            args.Request.GetMountSeqNumber(),
-            ctx);
     }
 
     using TResponse = TEvIndexTablet::TEvCreateSessionResponse;
@@ -747,10 +762,20 @@ void TIndexTabletActor::CompleteTx_CreateSession(
     }
 
     if (Config->GetLazyShardSessionsEnabled() && !args.ParamsChanged) {
-        // The session is created in the shards lazily: a shard gets it upon
-        // CreateSession for this shard, which the client sends before it
-        // uses the shard, or from the sync. A shard which works in adapter
-        // mode tells it in its response to that request.
+        // The session is created in the shards lazily: a shard gets it from
+        // the sync, or upon CreateSession for this shard, which the client
+        // sends if the shard has responded with E_FS_INVALID_SESSION.
+        //
+        // The shards don't respond to this request, so the features which a
+        // fast shard doesn't support are turned off by the topology (see
+        // TCreateShardSessionsActor for a request which is sent to the
+        // shards).
+        if (response->Record.HasFileStore()
+                && HasFastShards(GetFileSystem()))
+        {
+            auto* f = response->Record.MutableFileStore()->MutableFeatures();
+            ProcessAdapterModeFeatures(*f);
+        }
 
         LOG_INFO(ctx, TFileStoreComponents::TABLET,
             "%s CreateSession completed, the shards will get the session"

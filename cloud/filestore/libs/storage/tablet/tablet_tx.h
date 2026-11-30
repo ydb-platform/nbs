@@ -521,9 +521,6 @@ struct TTxIndexTablet
 
         TString SessionId;
         bool SessionInterrupted = false;
-        // only the subsession of the request is interrupted, see
-        // ExecuteTx_CreateSession
-        bool SubSessionInterrupted = false;
         ui64 OwnerGeneration = 0;
         // the request changes the parameters of an existing session, see
         // AreSessionParamsChanged
@@ -542,7 +539,6 @@ struct TTxIndexTablet
 
             SessionId.clear();
             SessionInterrupted = false;
-            SubSessionInterrupted = false;
             OwnerGeneration = 0;
             ParamsChanged = false;
         }

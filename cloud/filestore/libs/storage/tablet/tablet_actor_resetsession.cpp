@@ -80,6 +80,23 @@ void TIndexTabletActor::HandleResetSession(
         return;
     }
 
+    if (IsMainTablet()
+            && Config->GetLazyShardSessionsEnabled()
+            && SessionRequestsInFlight.contains(clientId))
+    {
+        // The request goes to all the shards. If it were started while
+        // another session request of the client is in flight - e.g. it's a
+        // retry of a request which is still being sent to the shards - each
+        // retry would add one more request per shard.
+        auto response = std::make_unique<TEvService::TEvResetSessionResponse>(
+            MakeError(
+                E_REJECTED,
+                "another session request of the client is in flight"));
+
+        NCloud::Reply(ctx, *ev, std::move(response));
+        return;
+    }
+
     auto requestInfo = CreateRequestInfo(
         ev->Sender,
         ev->Cookie,

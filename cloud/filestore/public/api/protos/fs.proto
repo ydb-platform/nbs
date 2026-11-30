@@ -91,9 +91,10 @@ message TFileStoreFeatures
     // client consumes the events only if this is set.
     bool FileSystemEventsEnabled = 63;
 
-    // The sessions are created in the shards lazily: the client should create
-    // its session in a shard (CreateSession for this shard via the main
-    // tablet) before it uses the shard.
+    // The sessions are created in the shards lazily. A shard which hasn't got
+    // the session of a client yet responds with E_FS_INVALID_SESSION: the
+    // client should create the session in this shard (CreateSession for the
+    // shard via the main tablet) and retry the request.
     bool LazyShardSessionsEnabled = 64;
 }
 

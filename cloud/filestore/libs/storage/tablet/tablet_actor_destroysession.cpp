@@ -78,6 +78,21 @@ void TIndexTabletActor::HandleDestroySession(
         return;
     }
 
+    if (IsMainTablet()
+            && Config->GetLazyShardSessionsEnabled()
+            && SessionRequestsInFlight.contains(clientId))
+    {
+        // see HandleResetSession
+        auto response =
+            std::make_unique<TEvIndexTablet::TEvDestroySessionResponse>(
+                MakeError(
+                    E_REJECTED,
+                    "another session request of the client is in flight"));
+
+        NCloud::Reply(ctx, *ev, std::move(response));
+        return;
+    }
+
     auto requestInfo = CreateRequestInfo(
         ev->Sender,
         ev->Cookie,

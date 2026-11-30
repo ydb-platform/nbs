@@ -114,7 +114,7 @@ template <typename TMethod>
 void TStorageServiceActor::ForwardXAttrRequest(
     const TActorContext& ctx,
     const typename TMethod::TRequest::TPtr& ev,
-    TSessionInfo* session)
+    const TSessionInfo* session)
 {
     auto* msg = ev->Get();
 
@@ -220,7 +220,7 @@ void TStorageServiceActor::HandleGetNodeXAttr(
     const TEvService::TEvGetNodeXAttrRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    TSessionInfo* session =
+    const TSessionInfo* session =
         GetAndValidateSession<TEvService::TGetNodeXAttrMethod>(ctx, ev);
     if (!session) {
         return;
@@ -256,7 +256,7 @@ void TStorageServiceActor::HandleListNodeXAttr(
     const TEvService::TEvListNodeXAttrRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    TSessionInfo* session =
+    const TSessionInfo* session =
         GetAndValidateSession<TEvService::TListNodeXAttrMethod>(ctx, ev);
     if (!session) {
         return;
@@ -290,7 +290,7 @@ void TStorageServiceActor::HandleSetNodeXAttr(
     const TEvService::TEvSetNodeXAttrRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    TSessionInfo* session =
+    const TSessionInfo* session =
         GetAndValidateSession<TEvService::TSetNodeXAttrMethod>(ctx, ev);
     if (!session) {
         return;

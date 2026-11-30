@@ -86,8 +86,8 @@ void CompleteRequestImpl(
     if (error.GetCode() == E_FS_INVALID_SESSION
             && request->CallContext->ShardId)
     {
-        // The shard doesn't have the session: the service will create it
-        // there again before the next request of the client to this shard.
+        // The shard doesn't have the session: the service creates it there
+        // when the client creates its session anew, see HandleInvalidSession.
         auto notification =
             std::make_unique<TEvServicePrivate::TEvInvalidSession>();
         notification->SessionId = request->CallContext->SessionId;
