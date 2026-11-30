@@ -218,6 +218,39 @@ func (s *storageYDB) readChunkMapWithEnd(
 	return entries, errors
 }
 
+func (s *storageYDB) ReadFollowerChunks(
+	ctx context.Context,
+	idPrefix string,
+	afterChunkID string,
+) (<-chan FollowerChunk, <-chan error) {
+
+	var chunks <-chan FollowerChunk
+	var errors <-chan error
+
+	err := s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			chunks, errors = s.readFollowerChunks(
+				ctx,
+				session,
+				idPrefix,
+				afterChunkID,
+			)
+			return nil
+		},
+	)
+	if err != nil {
+		closedChunks := make(chan FollowerChunk)
+		closedErrors := make(chan error, 1)
+		closedErrors <- err
+		close(closedChunks)
+		close(closedErrors)
+		return closedChunks, closedErrors
+	}
+
+	return chunks, errors
+}
+
 func (s *storageYDB) DeleteDiskFromIncremental(
 	ctx context.Context,
 	zoneID string,

@@ -41,6 +41,13 @@ type ChunkMapEntry struct {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// A row of the follower chunks table: a chunk queued for the follower bucket
+// or copied to it.
+type FollowerChunk struct {
+	ChunkID string
+	Copied  bool
+}
+
 type BackupChunkQueueEntry struct {
 	SnapshotID   string
 	ChunkID      string
@@ -255,4 +262,27 @@ type Storage interface {
 
 	// Used for monitoring only.
 	GetBackupChunkDeleteQueueLength(ctx context.Context) (uint64, error)
+
+	// Streams the rows of the follower chunks table whose chunk IDs start with
+	// idPrefix and go strictly after afterChunkID, in chunk ID order. Used to
+	// compare the table with the follower bucket.
+	ReadFollowerChunks(
+		ctx context.Context,
+		idPrefix string,
+		afterChunkID string,
+	) (<-chan FollowerChunk, <-chan error)
+
+	// Returns those of chunkIDs that are in the follower chunks table, each
+	// with its copied flag.
+	FindFollowerChunks(
+		ctx context.Context,
+		chunkIDs []string,
+	) (map[string]bool, error)
+
+	// Returns those of chunkIDs that are queued for deletion from the
+	// follower bucket.
+	FindBackupChunksToDelete(
+		ctx context.Context,
+		chunkIDs []string,
+	) (tasks_common.StringSet, error)
 }

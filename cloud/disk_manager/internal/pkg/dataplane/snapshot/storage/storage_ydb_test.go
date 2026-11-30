@@ -2853,3 +2853,142 @@ func TestGetQueuedChunksToBackupReadsShardRangeAfterCursor(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, got)
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+func (f *fixture) upsertFollowerChunks(chunks ...FollowerChunk) {
+	for _, chunk := range chunks {
+		_, err := f.db.ExecuteRW(f.ctx, fmt.Sprintf(`
+			--!syntax_v1
+			pragma TablePathPrefix = "%v";
+			declare $chunk_id as Utf8;
+			declare $copied as Bool;
+
+			upsert into %v (chunk_id, copied)
+			values ($chunk_id, $copied)
+		`,
+			f.db.AbsolutePath(f.config.GetStorageFolder()),
+			f.config.GetFollowerChunksTableName(),
+		),
+			persistence.ValueParam("$chunk_id", persistence.UTF8Value(chunk.ChunkID)),
+			persistence.ValueParam("$copied", persistence.BoolValue(chunk.Copied)),
+		)
+		require.NoError(f.t, err)
+	}
+}
+
+func (f *fixture) queueBackupChunksForDeletion(chunkIDs ...string) {
+	for _, chunkID := range chunkIDs {
+		_, err := f.db.ExecuteRW(f.ctx, fmt.Sprintf(`
+			--!syntax_v1
+			pragma TablePathPrefix = "%v";
+			declare $chunk_id as Utf8;
+
+			upsert into backup_chunk_delete_queue (chunk_id)
+			values ($chunk_id)
+		`, f.db.AbsolutePath(f.config.GetStorageFolder())),
+			persistence.ValueParam("$chunk_id", persistence.UTF8Value(chunkID)),
+		)
+		require.NoError(f.t, err)
+	}
+}
+
+func (f *fixture) readFollowerChunks(
+	idPrefix string,
+	afterChunkID string,
+) []FollowerChunk {
+
+	chunks, errs := f.storage.ReadFollowerChunks(f.ctx, idPrefix, afterChunkID)
+
+	var got []FollowerChunk
+	for chunk := range chunks {
+		got = append(got, chunk)
+	}
+	require.NoError(f.t, <-errs)
+	return got
+}
+
+func TestReadFollowerChunksReturnsThePrefixInIDOrder(t *testing.T) {
+	f := createFixture(t, true) // backupEnabled
+	defer f.teardown()
+
+	f.upsertFollowerChunks(
+		FollowerChunk{ChunkID: "b.snap.1", Copied: true},
+		FollowerChunk{ChunkID: "a.snap.9", Copied: false},
+		FollowerChunk{ChunkID: "a.snap.10", Copied: true},
+		FollowerChunk{ChunkID: "a.snap.1", Copied: true},
+	)
+
+	require.Equal(t, []FollowerChunk{
+		{ChunkID: "a.snap.1", Copied: true},
+		{ChunkID: "a.snap.10", Copied: true},
+		{ChunkID: "a.snap.9", Copied: false},
+	}, f.readFollowerChunks("a", ""))
+
+	require.Equal(t, []FollowerChunk{
+		{ChunkID: "a.snap.1", Copied: true},
+		{ChunkID: "a.snap.10", Copied: true},
+		{ChunkID: "a.snap.9", Copied: false},
+		{ChunkID: "b.snap.1", Copied: true},
+	}, f.readFollowerChunks("", ""))
+
+	require.Empty(t, f.readFollowerChunks("c", ""))
+}
+
+func TestReadFollowerChunksContinuesAfterTheGivenID(t *testing.T) {
+	f := createFixture(t, true) // backupEnabled
+	defer f.teardown()
+
+	f.upsertFollowerChunks(
+		FollowerChunk{ChunkID: "a.snap.1", Copied: true},
+		FollowerChunk{ChunkID: "a.snap.10", Copied: true},
+		FollowerChunk{ChunkID: "a.snap.9", Copied: true},
+		FollowerChunk{ChunkID: "b.snap.1", Copied: true},
+	)
+
+	require.Equal(t, []FollowerChunk{
+		{ChunkID: "a.snap.10", Copied: true},
+		{ChunkID: "a.snap.9", Copied: true},
+	}, f.readFollowerChunks("a", "a.snap.1"))
+
+	require.Empty(t, f.readFollowerChunks("a", "a.snap.9"))
+}
+
+func TestFindFollowerChunksReturnsOnlyKnownChunksWithTheirState(t *testing.T) {
+	f := createFixture(t, true) // backupEnabled
+	defer f.teardown()
+
+	f.upsertFollowerChunks(
+		FollowerChunk{ChunkID: "copied", Copied: true},
+		FollowerChunk{ChunkID: "queued", Copied: false},
+	)
+
+	found, err := f.storage.FindFollowerChunks(
+		f.ctx,
+		[]string{"copied", "queued", "unknown"},
+	)
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"copied": true, "queued": false}, found)
+
+	found, err = f.storage.FindFollowerChunks(f.ctx, nil)
+	require.NoError(t, err)
+	require.Empty(t, found)
+}
+
+func TestFindBackupChunksToDeleteReturnsOnlyQueuedChunks(t *testing.T) {
+	f := createFixture(t, true) // backupEnabled
+	defer f.teardown()
+
+	f.queueBackupChunksForDeletion("dead1", "dead2")
+
+	found, err := f.storage.FindBackupChunksToDelete(
+		f.ctx,
+		[]string{"dead1", "alive", "dead2"},
+	)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"dead1", "dead2"}, found.List())
+
+	found, err = f.storage.FindBackupChunksToDelete(f.ctx, nil)
+	require.NoError(t, err)
+	require.Zero(t, found.Size())
+}

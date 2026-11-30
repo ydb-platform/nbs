@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -2176,4 +2177,201 @@ func (s *storageYDB) GetBackupChunkDeleteQueueLength(
 	}
 
 	return count, res.Err()
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func (s *storageYDB) readFollowerChunks(
+	ctx context.Context,
+	session *persistence.Session,
+	idPrefix string,
+	afterChunkID string,
+) (<-chan FollowerChunk, <-chan error) {
+
+	chunks := make(chan FollowerChunk)
+	errors := make(chan error, 1)
+
+	// The rows of the prefix start at the prefix itself.
+	from := idPrefix
+	if afterChunkID > from {
+		from = afterChunkID
+	}
+
+	res, err := session.StreamReadTable(
+		ctx,
+		path.Join(s.tablesPath, s.followerChunksTableName),
+		persistence.ReadOrdered(),
+		persistence.ReadColumn("chunk_id"),
+		persistence.ReadColumn("copied"),
+		persistence.ReadGreaterOrEqual(persistence.TupleValue(
+			persistence.OptionalValue(persistence.UTF8Value(from)),
+		)),
+	)
+	if err != nil {
+		errors <- err
+		close(chunks)
+		close(errors)
+		return chunks, errors
+	}
+
+	go func() {
+		defer res.Close()
+		defer close(chunks)
+		defer close(errors)
+
+		defer func() {
+			if r := recover(); r != nil {
+				errors <- task_errors.NewPanicError(r)
+			}
+		}()
+
+		for res.NextResultSet(ctx) {
+			for res.NextRow() {
+				var chunk FollowerChunk
+				err = res.ScanNamed(
+					persistence.OptionalWithDefault("chunk_id", &chunk.ChunkID),
+					persistence.OptionalWithDefault("copied", &chunk.Copied),
+				)
+				if err != nil {
+					errors <- err
+					return
+				}
+
+				if chunk.ChunkID == afterChunkID {
+					continue
+				}
+
+				// Rows go in chunk ID order: the prefix has ended.
+				if !strings.HasPrefix(chunk.ChunkID, idPrefix) {
+					return
+				}
+
+				select {
+				case chunks <- chunk:
+				case <-ctx.Done():
+					errors <- ctx.Err()
+					return
+				}
+			}
+		}
+
+		err = res.Err()
+		if err != nil {
+			errors <- task_errors.NewRetriableError(err)
+		}
+	}()
+
+	return chunks, errors
+}
+
+func (s *storageYDB) FindFollowerChunks(
+	ctx context.Context,
+	chunkIDs []string,
+) (found map[string]bool, err error) {
+
+	defer s.metrics.StatOperation("FindFollowerChunks")(&err)
+
+	found = make(map[string]bool)
+	if len(chunkIDs) == 0 {
+		return found, nil
+	}
+
+	var values []persistence.Value
+	for _, chunkID := range chunkIDs {
+		values = append(values, persistence.UTF8Value(chunkID))
+	}
+
+	res, err := s.db.ExecuteRO(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $chunk_ids as List<Utf8>;
+
+		select chunk_id, copied
+		from %v
+		where chunk_id in $chunk_ids
+	`, s.tablesPath, s.followerChunksTableName),
+		persistence.ValueParam("$chunk_ids", persistence.ListValue(values...)),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Close()
+
+	for res.NextResultSet(ctx) {
+		for res.NextRow() {
+			var chunkID string
+			var copied bool
+			err = res.ScanNamed(
+				persistence.OptionalWithDefault("chunk_id", &chunkID),
+				persistence.OptionalWithDefault("copied", &copied),
+			)
+			if err != nil {
+				return nil, err
+			}
+
+			found[chunkID] = copied
+		}
+	}
+
+	err = res.Err()
+	if err != nil {
+		return nil, err
+	}
+
+	return found, nil
+}
+
+func (s *storageYDB) FindBackupChunksToDelete(
+	ctx context.Context,
+	chunkIDs []string,
+) (found tasks_common.StringSet, err error) {
+
+	defer s.metrics.StatOperation("FindBackupChunksToDelete")(&err)
+
+	found = tasks_common.NewStringSet()
+	if len(chunkIDs) == 0 {
+		return found, nil
+	}
+
+	var values []persistence.Value
+	for _, chunkID := range chunkIDs {
+		values = append(values, persistence.UTF8Value(chunkID))
+	}
+
+	res, err := s.db.ExecuteRO(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $chunk_ids as List<Utf8>;
+
+		select chunk_id
+		from backup_chunk_delete_queue
+		where chunk_id in $chunk_ids
+	`, s.tablesPath),
+		persistence.ValueParam("$chunk_ids", persistence.ListValue(values...)),
+	)
+	if err != nil {
+		return tasks_common.NewStringSet(), err
+	}
+	defer res.Close()
+
+	for res.NextResultSet(ctx) {
+		for res.NextRow() {
+			var chunkID string
+			err = res.ScanNamed(
+				persistence.OptionalWithDefault("chunk_id", &chunkID),
+			)
+			if err != nil {
+				return tasks_common.NewStringSet(), err
+			}
+
+			found.Add(chunkID)
+		}
+	}
+
+	err = res.Err()
+	if err != nil {
+		return tasks_common.NewStringSet(), err
+	}
+
+	return found, nil
 }

@@ -392,6 +392,34 @@ func (s *StorageMock) GetBackupChunkDeleteQueueLength(
 	return args.Get(0).(uint64), args.Error(1)
 }
 
+func (s *StorageMock) ReadFollowerChunks(
+	ctx context.Context,
+	idPrefix string,
+	afterChunkID string,
+) (<-chan storage.FollowerChunk, <-chan error) {
+
+	args := s.Called(ctx, idPrefix, afterChunkID)
+	return args.Get(0).(<-chan storage.FollowerChunk), args.Get(1).(<-chan error)
+}
+
+func (s *StorageMock) FindFollowerChunks(
+	ctx context.Context,
+	chunkIDs []string,
+) (map[string]bool, error) {
+
+	args := s.Called(ctx, chunkIDs)
+	return args.Get(0).(map[string]bool), args.Error(1)
+}
+
+func (s *StorageMock) FindBackupChunksToDelete(
+	ctx context.Context,
+	chunkIDs []string,
+) (tasks_common.StringSet, error) {
+
+	args := s.Called(ctx, chunkIDs)
+	return args.Get(0).(tasks_common.StringSet), args.Error(1)
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 // Ensure that StorageMock implements storage.Storage.
