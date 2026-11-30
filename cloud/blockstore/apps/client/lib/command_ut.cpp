@@ -911,7 +911,9 @@ Y_UNIT_TEST_SUITE(TCommandTest)
             setBlobId(
                 freshBlobId,
                 describe.AddFreshBlockRanges()->MutableBlobId());
-            setBlobId(blobId, describe.AddBlobPieces()->MutableBlobId());
+            auto* piece = describe.AddBlobPieces();
+            setBlobId(blobId, piece->MutableBlobId());
+            piece->MutableNotCompressedMarker();
 
             NProto::TExecuteActionResponse response;
             google::protobuf::util::MessageToJsonString(
@@ -943,6 +945,73 @@ Y_UNIT_TEST_SUITE(TCommandTest)
         UNIT_ASSERT_VALUES_EQUAL(
             blobId.ToString(),
             json["BlobPieces"][0]["BlobId"].GetString());
+        UNIT_ASSERT(json["BlobPieces"][0].Has("NotCompressedMarker"));
+    }
+
+    Y_UNIT_TEST(ShouldPrintBlobCompressionInformationInDescribeBlocksProto)
+    {
+        auto client = std::make_shared<TTestService>();
+        client->ExecuteActionHandler = [&](auto...)
+        {
+            NProto::TExecuteActionResponse response;
+            response.SetOutput(R"({
+                "blobPieces": [
+                    {"notCompressedMarker": {}},
+                    {"compressedMetadata": {
+                        "codec": "COMPRESSION_CODEC_ZSTD_3",
+                        "compressedChunkSizes": [123, 0],
+                        "regularChunks": {
+                            "maxUncompressedChunkSize": 8192,
+                            "lastUncompressedChunkSize": 4096
+                        }
+                    }}
+                ]
+            })");
+            return MakeFuture(response);
+        };
+
+        const TString inputFileName = "describe-blocks-request";
+        const TString outputFileName = "describe-blocks-response";
+        NProto::TExecuteActionRequest request;
+        request.SetAction("describeblocks");
+        request.SetInput(R"({"DiskId": "vol0", "BlocksCount": 1})");
+        {
+            TFileOutput input(inputFileName);
+            SerializeToTextFormat(request, input);
+        }
+
+        const TVector<TString> argv{
+            GetProgramName(),
+            "--proto",
+            "--input=" + inputFileName,
+            "--output=" + outputFileName};
+        UNIT_ASSERT(ExecuteRequest("describeblocks", argv, client));
+
+        NPrivateProto::TDescribeBlocksResponse describe;
+        {
+            TFileInput output(outputFileName);
+            ParseFromTextFormat(output, describe);
+        }
+        NFs::Remove(inputFileName);
+        NFs::Remove(outputFileName);
+
+        UNIT_ASSERT_VALUES_EQUAL(2, describe.BlobPiecesSize());
+        UNIT_ASSERT(describe.GetBlobPieces(0).HasNotCompressedMarker());
+        const auto& piece = describe.GetBlobPieces(1);
+        UNIT_ASSERT(piece.HasCompressedMetadata());
+        const auto& metadata = piece.GetCompressedMetadata();
+        UNIT_ASSERT(
+            metadata.GetCodec() == NCloud::NProto::COMPRESSION_CODEC_ZSTD_3);
+        UNIT_ASSERT(metadata.HasRegularChunks());
+        UNIT_ASSERT_VALUES_EQUAL(
+            8192,
+            metadata.GetRegularChunks().GetMaxUncompressedChunkSize());
+        UNIT_ASSERT_VALUES_EQUAL(2, metadata.CompressedChunkSizesSize());
+        UNIT_ASSERT_VALUES_EQUAL(123, metadata.GetCompressedChunkSizes(0));
+        UNIT_ASSERT_VALUES_EQUAL(0, metadata.GetCompressedChunkSizes(1));
+        UNIT_ASSERT_VALUES_EQUAL(
+            4096,
+            metadata.GetRegularChunks().GetLastUncompressedChunkSize());
     }
 
     Y_UNIT_TEST(ShouldAcceptFullAndRawBlobIdsInDescribeBlob)

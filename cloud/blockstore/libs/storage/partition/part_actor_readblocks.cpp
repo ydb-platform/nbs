@@ -704,6 +704,10 @@ void TReadBlocksActor::HandleDescribeBlocksCompleted(
         return;
     }
 
+    for (auto& [blobId, compressionMetadata]: msg->BlobId2CompressionMetadata) {
+        BlobId2CompressionMetadata[blobId] = std::move(compressionMetadata);
+    }
+
     Sort(requests, TCompareByBlobIdAndOffset());
     ReadBlocks(ctx, std::move(requests), true);
 }
