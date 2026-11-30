@@ -231,12 +231,22 @@ Y_UNIT_TEST_SUITE(TCommandTest)
             0);
     }
 
-    Y_UNIT_TEST(ShouldRequireOneGiBOfFreeSpaceAfterDump)
+    Y_UNIT_TEST(ShouldReserveTenPercentOfEstimatedDumpSize)
     {
-        constexpr ui64 Reserve = 1ULL << 30;
-        constexpr ui64 EstimatedBytes = 1024;
+        constexpr ui64 EstimatedBytes = 20 * 1024;
+        constexpr ui64 Reserve = 2 * 1024;
 
         UNIT_ASSERT(!HasSpaceForDump(Reserve - 1, EstimatedBytes));
+        UNIT_ASSERT(
+            !HasSpaceForDump(Reserve + EstimatedBytes - 1, EstimatedBytes));
+        UNIT_ASSERT(HasSpaceForDump(Reserve + EstimatedBytes, EstimatedBytes));
+    }
+
+    Y_UNIT_TEST(ShouldCapDumpSpaceReserveAtOneGiB)
+    {
+        constexpr ui64 EstimatedBytes = 20ULL << 30;
+        constexpr ui64 Reserve = 1ULL << 30;
+
         UNIT_ASSERT(
             !HasSpaceForDump(Reserve + EstimatedBytes - 1, EstimatedBytes));
         UNIT_ASSERT(HasSpaceForDump(Reserve + EstimatedBytes, EstimatedBytes));

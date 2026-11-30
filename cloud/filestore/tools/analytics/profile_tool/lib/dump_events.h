@@ -9,11 +9,6 @@ TMaybe<ui64> EstimateDumpSize(
     TVector<TProfileLogFile>& profileLogFiles,
     bool ignoreErrors);
 
-constexpr bool HasSpaceForDump(ui64 availableBytes, ui64 estimatedBytes) noexcept
-{
-    constexpr ui64 MinRemainingBytes = 1ULL << 30;
-    return availableBytes >= MinRemainingBytes &&
-           estimatedBytes <= availableBytes - MinRemainingBytes;
-}
+bool HasSpaceForDump(ui64 availableBytes, ui64 estimatedBytes) noexcept;
 
 }   // namespace NCloud::NFileStore::NProfileTool

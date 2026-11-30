@@ -18,15 +18,18 @@
 #include <util/generic/vector.h>
 #include <util/generic/xrange.h>
 #include <util/string/join.h>
+#include <util/system/error.h>
 #include <util/system/fstat.h>
 #include <util/system/platform.h>
 
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
 #if defined(_unix_)
+#include <sys/statvfs.h>
 #include <unistd.h>
 #endif
 
@@ -37,6 +40,11 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 constexpr ui64 DumpSizeMultiplier = 20;
+
+constexpr ui64 GetDumpSpaceReserve(ui64 estimatedBytes) noexcept
+{
+    return std::min<ui64>(1ULL << 30, estimatedBytes / 10);
+}
 
 class TEventProcessor
     : public TProtobufEventProcessor
@@ -65,18 +73,6 @@ public:
         }
     }
 };
-
-////////////////////////////////////////////////////////////////////////////////
-
-bool IsStdoutPipe() noexcept
-{
-#if defined(_unix_)
-    struct stat info;
-    return ::fstat(STDOUT_FILENO, &info) == 0 && S_ISFIFO(info.st_mode);
-#else
-    return false;
-#endif
-}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -141,7 +137,7 @@ public:
 
         Opts.AddLongOption(
                 "ignore-disk-space",
-                "Skip the size estimate and free space check for piped output")
+                "Skip the dump size estimate and free space check")
             .NoArgument()
             .SetFlag(&IgnoreDiskSpace);
     }
@@ -226,7 +222,7 @@ public:
 
     int Execute() override
     {
-        if (!IgnoreDiskSpace && IsStdoutPipe() && !CheckDiskSpace()) {
+        if (!IgnoreDiskSpace && !CheckDiskSpace()) {
             Cerr << "Dump aborted. Use --ignore-disk-space to bypass the disk "
                     "space check."
                  << Endl;
@@ -240,6 +236,16 @@ public:
     }
 
 private:
+#if defined(_unix_)
+    static constexpr const char* OutputFilesystem = "the output filesystem";
+
+    static void PrintAvailableSpace(const char* location, ui64 availableBytes)
+    {
+        Cerr << "Free space on " << location << " is "
+             << FormatByteSize(availableBytes) << " (" << availableBytes
+             << " bytes)." << Endl;
+    }
+
     static TMaybe<ui64> ReportAvailableSpace(const char* path)
     {
         std::error_code error;
@@ -255,14 +261,50 @@ private:
             space.available == std::numeric_limits<std::uintmax_t>::max()
                 ? 0
                 : space.available;
-        Cerr << "Free space on " << path << " is "
-             << FormatByteSize(availableBytes) << " (" << availableBytes
-             << " bytes)." << Endl;
+        PrintAvailableSpace(path, availableBytes);
         return availableBytes;
     }
 
+    static TMaybe<ui64> ReportOutputFileSpace()
+    {
+        struct statvfs info;
+        if (::fstatvfs(STDOUT_FILENO, &info) != 0) {
+            const int error = LastSystemError();
+            Cerr << "Cannot check free space on " << OutputFilesystem << ": "
+                 << LastSystemErrorText(error) << Endl;
+            return {};
+        }
+
+        const ui64 blockSize = info.f_frsize;
+        const ui64 availableBlocks = info.f_bavail;
+        constexpr ui64 MaxBytes = std::numeric_limits<ui64>::max();
+        if (!blockSize || availableBlocks == MaxBytes ||
+            availableBlocks > MaxBytes / blockSize)
+        {
+            Cerr << "Cannot determine free space on " << OutputFilesystem
+                 << Endl;
+            return {};
+        }
+
+        const ui64 availableBytes = availableBlocks * blockSize;
+        PrintAvailableSpace(OutputFilesystem, availableBytes);
+        return availableBytes;
+    }
+#endif
+
     bool CheckDiskSpace()
     {
+#if defined(_unix_)
+        struct stat info;
+        if (::fstat(STDOUT_FILENO, &info) != 0) {
+            return true;
+        }
+
+        const bool fileOutput = S_ISREG(info.st_mode);
+        if (!fileOutput && !S_ISFIFO(info.st_mode)) {
+            return true;
+        }
+
         const auto estimatedBytes =
             EstimateDumpSize(ProfileLogFiles, IgnoreErrors);
         if (!estimatedBytes) {
@@ -279,13 +321,16 @@ private:
              << FormatByteSize(*estimatedBytes / DumpSizeMultiplier) << ")."
              << Endl;
 
-        const auto availableBytes = ReportAvailableSpace("/");
-        struct stat rootStat;
-        struct stat cwdStat;
-        if (::stat("/", &rootStat) == 0 && ::stat(".", &cwdStat) == 0 &&
-            rootStat.st_dev != cwdStat.st_dev)
-        {
-            ReportAvailableSpace(".");
+        const auto availableBytes =
+            fileOutput ? ReportOutputFileSpace() : ReportAvailableSpace("/");
+        if (!fileOutput) {
+            struct stat rootStat;
+            struct stat cwdStat;
+            if (::stat("/", &rootStat) == 0 && ::stat(".", &cwdStat) == 0 &&
+                rootStat.st_dev != cwdStat.st_dev)
+            {
+                ReportAvailableSpace(".");
+            }
         }
 
         if (!availableBytes) {
@@ -293,11 +338,14 @@ private:
         }
 
         if (!HasSpaceForDump(*availableBytes, *estimatedBytes)) {
-            Cerr << "Insufficient free space on / for the dump. "
-                    "1 GiB must remain after writing."
-                 << Endl;
+            Cerr << "Insufficient free space on "
+                 << (fileOutput ? OutputFilesystem : "/")
+                 << " for the dump. "
+                 << FormatByteSize(GetDumpSpaceReserve(*estimatedBytes))
+                 << " must remain after writing." << Endl;
             return false;
         }
+#endif
         return true;
     }
 };
@@ -334,6 +382,13 @@ TMaybe<ui64> EstimateDumpSize(
     }
     profileLogFiles = std::move(files);
     return inputBytes * DumpSizeMultiplier;
+}
+
+bool HasSpaceForDump(ui64 availableBytes, ui64 estimatedBytes) noexcept
+{
+    const ui64 reserveBytes = GetDumpSpaceReserve(estimatedBytes);
+    return availableBytes >= reserveBytes &&
+           estimatedBytes <= availableBytes - reserveBytes;
 }
 
 TCommandPtr NewDumpEventsCommand()

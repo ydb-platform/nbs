@@ -86,22 +86,23 @@ boundary frames could make the estimated ranges incomplete:
 
 ### DumpEvents
 
-For piped output with the disk-space check enabled, `dumpevents` estimates the
-dump size as 20 times the total compressed size of the selected logs. It uses
-the file sizes from filesystem metadata. Request filters apply during the
-dump.
+For output to a regular file or pipe, `dumpevents` estimates the dump size as
+20 times the total compressed size of the selected logs. It uses the file
+sizes from filesystem metadata. Request filters apply during the dump.
 
-The check reads available space on `/` once before writing the dump and
-reports it on standard error. If the current directory is on a different
-filesystem, its free space is reported too. The command aborts if the
-estimated dump would leave less than 1 GiB free on `/` or if the dump size
-or free space on `/` is unknown. Terminal output and direct file redirection
-skip the estimate and the check. Logs with no input bytes exit successfully.
+For regular-file output, the check reads free space on the output file's
+filesystem using its open descriptor. For pipes, it checks `/` and also reports
+free space in the current directory when it is on a different filesystem.
+The reserve is 10% of the estimated uncompressed dump size, capped at 1 GiB.
+The command reports free space on standard error and aborts if the
+estimated dump would leave less than that reserve or if the dump size or
+available space is unknown. Terminal output skips the check. Logs with no
+input bytes exit successfully.
 
 | Command line parameter | Data type | Description |
 |:----------------------:|:---------:|-------------|
 | ```--request-type```   | ui32      | Request type id, used to output requests only specified requests |
-| ```--ignore-disk-space``` | Flag   | Skip the size estimate, free-space reporting, and the check on `/` |
+| ```--ignore-disk-space``` | Flag   | Skip the size estimate and free space check |
 
 #### Possible event types
 
