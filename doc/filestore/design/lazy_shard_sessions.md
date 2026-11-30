@@ -20,31 +20,34 @@ requests time out and the retries add more load.
 The main tablet remains the only owner of the sessions, the shards keep the
 copies. `CreateSession` doesn't go to all the shards anymore unless it
 changes the parameters of an existing session. The main tablet records the
-state of the session and starts the sync, and the client asks the main tablet
-to bring the session to a concrete shard before it uses this shard.
-Everything else works the way it does now.
+state of the session and starts the sync, which brings the session to the
+shards. The client doesn't prepare the shards: if a shard which it uses
+doesn't have the session, the shard says so, and only then the client asks
+the main tablet to bring the session to this concrete shard. Everything else
+works the way it does now.
 
 1. `CreateSession` which creates a new session or recovers an existing one
    (the client has been restarted) carries no shard id. The main tablet runs
    its transaction, records the state of the session - for a recovery it's at
    least the timestamp, even if nothing else has changed - and responds. Then
    it starts the sync. No shard is contacted before the response.
-2. Before the client uses a concrete shard, it sends `CreateSession` for this
-   shard through the main tablet. The main tablet syncs the session with the
-   shard synchronously: the request waits only for `CreateSession` to this
-   concrete shard, not to all the shards. After that the client can use the
-   shard.
-3. If the shard responds with `E_FS_INVALID_SESSION` later, the client does
-   the same: it sends `CreateSession` for this shard through the main tablet
-   again and retries the request.
-4. `SyncShardSessions` syncs the current state of the main tablet with the
+2. The client sends nothing to a shard before it uses the shard and doesn't
+   keep track of the shards which have its session. A shard which doesn't
+   have the session - the sync hasn't brought it there yet, or the shard has
+   lost it, e.g. after a restart - responds to a request of the client with
+   `E_FS_INVALID_SESSION`. Only then the client sends `CreateSession` for
+   this shard through the main tablet. The main tablet syncs the session with
+   the shard synchronously: the request waits only for `CreateSession` to
+   this concrete shard, not to all the shards. After that the client retries
+   its request.
+3. `SyncShardSessions` syncs the current state of the main tablet with the
    shards in batches. It's launched by `CreateSession` (1) and regularly,
    more often than now.
-5. The sync and the requests which go to all the shards don't overlap. The
+4. The sync and the requests which go to all the shards don't overlap. The
    sync is not started until a change of a session (it's created with new
    parameters, reset or destroyed) is completed, and such a request is
    rejected until the sync is complete.
-6. `CreateSession` which changes the parameters of an existing session (a VM
+5. `CreateSession` which changes the parameters of an existing session (a VM
    is being migrated), `ResetSession` and `DestroySession` keep their
    semantics: the main tablet sends them to all the shards and responds after
    all the shards have responded. `ResetSession` and `DestroySession` are to
@@ -54,7 +57,7 @@ Everything else works the way it does now.
 
 | 1000 simultaneous mounts, 25K shards | Current | Proposed |
 | --- | --- | --- |
-| `CreateSession`: requests to shards | 25M, the clients wait for all of them | one per shard which a client uses; the sync does the rest in batches |
+| `CreateSession`: requests to shards | 25M, the clients wait for all of them | none before the response: the sync brings the sessions to the shards in batches. One per shard which a client reaches before the sync does |
 | `CreateSession`: duration | a fan-out to all the shards | a transaction of the main tablet |
 | `ResetSession`, `DestroySession` | 25M requests to shards each | not changed, but a retry of a request which is still in flight is rejected at once and sends nothing to the shards |
 
@@ -91,6 +94,8 @@ sequenceDiagram
     M-->>C: CreateSessionResponse
     Note over M,S: SyncShardSessions brings<br/>the state to the shards<br/>in the background
 
+    Note over C,S: The client sends its requests for the nodes<br/>of shard K to the shard. If the shard doesn't have<br/>the session - the sync hasn't brought it yet, or<br/>the shard has lost it, e.g. after a restart - it<br/>responds with E_FS_INVALID_SESSION
+
     C->>M: CreateSession (ShardFileSystemId = shard K)
     Note over M: The session<br/>is not changed
     M->>S: CreateSession
@@ -98,7 +103,7 @@ sequenceDiagram
     S-->>M: CreateSessionResponse
     M-->>C: CreateSessionResponse
 
-    Note over C,S: The client sends its requests for the nodes<br/>of shard K to the shard. If the shard responds<br/>with E_FS_INVALID_SESSION later (e.g. it has<br/>been restarted), the client sends CreateSession<br/>for shard K again and retries the request
+    Note over C,S: The client retries the request
 ```
 
 * **CreateSession without a shard.** The client sends it when it starts and
@@ -107,23 +112,30 @@ sequenceDiagram
   the session (`RecoveryTimestampUs`) even if nothing else has changed. The
   response is sent right after the transaction. Then the main tablet starts
   the sync, which brings the state to the shards.
-* **CreateSession for a shard.** Before its first request to a shard after a
-  start or a restart, the client sends `CreateSession` with the id of the
-  shard (`ShardFileSystemId`) to the main tablet. The main tablet syncs the
-  session with this shard: it sends `CreateSession` to the shard - the
-  per-session request which it sends to all the shards now - and responds
-  after the shard has responded. The request is synchronous, but it waits for
-  this concrete shard only. It doesn't change the state of the session in the
-  main tablet, so it doesn't start the sync and is not rejected during it.
-  The shard creates the session or recovers its copy, and a tablet which
-  recovers a session drops the unconfirmed writes of the previous incarnation
-  of the client. So the client never uses a shard which doesn't know that the
-  client has been restarted.
-* **Invalid session.** A shard may fail a request with `E_FS_INVALID_SESSION`
-  later, e.g. after its restart, when its copy of the session is not active
-  anymore. The client sends `CreateSession` for this shard through the main
-  tablet again, the main tablet synchronously sends it to the shard, and the
-  client retries the request.
+* **CreateSession for a shard.** The client doesn't prepare a shard before it
+  uses it: usually the sync has brought the session there by then. If it
+  hasn't, or if the shard has lost its copy of the session (e.g. after its
+  restart the copy is not active anymore), the shard fails the request of the
+  client with `E_FS_INVALID_SESSION`. Only then the client sends
+  `CreateSession` with the id of the shard (`ShardFileSystemId`) to the main
+  tablet. The main tablet syncs the session with this shard: it sends
+  `CreateSession` to the shard - the per-session request which it sends to
+  all the shards now - and responds after the shard has responded. The
+  request is synchronous, but it waits for this concrete shard only. It
+  doesn't change the state of the session in the main tablet, so it doesn't
+  start the sync and is not rejected during it. After that the client retries
+  the request which has failed. The client keeps no state for that: it
+  doesn't track which shards have its session.
+* **Unconfirmed writes.** Now a restart of a client reaches every shard:
+  `CreateSession` is sent to all of them, and a tablet which recovers a
+  session drops the unconfirmed writes of the previous incarnation of the
+  client. With the lazy sessions a shard isn't told that a client has been
+  restarted, so such writes stay until the shard notices that the connection
+  of the previous incarnation is gone or until they time out. An old write
+  which is replayed over a newer one is a race which is to be fixed
+  separately and more reliably, e.g. by rejecting the writes which overlap
+  with unconfirmed ones (see also #8201). `CreateSession` is going to stop
+  discarding unconfirmed data at all then.
 * **New parameters.** `CreateSession` which changes the parameters of an
   existing session works the way it does now: the main tablet sends it to
   all the shards and responds after all the shards have responded. It happens
