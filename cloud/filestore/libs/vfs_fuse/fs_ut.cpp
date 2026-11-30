@@ -4,8 +4,8 @@
 #include "fs_ut_bootstrap.h"
 #include "log.h"
 #include "loop.h"
-#include "node_cache.h"
 #include "persistent_state_manager.h"
+#include "xattr_cache.h"
 
 #include <cloud/filestore/libs/client/config.h>
 #include <cloud/filestore/libs/client/session.h>

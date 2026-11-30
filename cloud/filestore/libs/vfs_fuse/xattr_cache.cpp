@@ -1,4 +1,4 @@
-#include "node_cache.h"
+#include "xattr_cache.h"
 
 namespace NCloud::NFileStore::NFuse {
 
