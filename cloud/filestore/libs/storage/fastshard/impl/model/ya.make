@@ -6,6 +6,7 @@ SRCS(
     component.cpp
     format_page.cpp
     handle_table.cpp
+    hash_table_page_index.cpp
     helpers.cpp
     name_table.cpp
     node_table.cpp
