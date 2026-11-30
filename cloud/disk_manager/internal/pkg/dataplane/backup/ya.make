@@ -15,6 +15,7 @@ GO_TEST_SRCS(
     keys_test.go
     load_test.go
     meta_test.go
+    s3_list_test.go
     s3_test.go
     source_test.go
 )

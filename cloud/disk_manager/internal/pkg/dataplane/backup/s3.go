@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
@@ -280,6 +281,50 @@ func (s *S3) DeleteChunk(ctx context.Context, chunkID string) error {
 
 func (s *S3) DeleteChunkMap(ctx context.Context, snapshotID string) error {
 	return s.DeleteObject(ctx, ChunkMapKey(snapshotID))
+}
+
+type ChunkObject struct {
+	ChunkID      string
+	Size         uint64
+	LastModified time.Time
+}
+
+// Lists up to |limit| chunks of the follower whose IDs start with |idPrefix|
+// and go strictly after |afterChunkID|, in ID order. |truncated| tells that
+// there are more chunks after the last returned one.
+func (s *S3) ListChunks(
+	ctx context.Context,
+	idPrefix string,
+	afterChunkID string,
+	limit int,
+) (chunks []ChunkObject, truncated bool, err error) {
+
+	startAfter := ""
+	if len(afterChunkID) != 0 {
+		startAfter = s.Key(ChunkKey(afterChunkID))
+	}
+
+	objects, truncated, err := s.s3.ListObjects(
+		ctx,
+		s.bucket,
+		s.Key(ChunkKey(idPrefix)),
+		startAfter,
+		limit,
+	)
+	if err != nil {
+		return nil, false, err
+	}
+
+	chunksPrefix := s.Key(ChunkKey(""))
+	for _, object := range objects {
+		chunks = append(chunks, ChunkObject{
+			ChunkID:      strings.TrimPrefix(object.Key, chunksPrefix),
+			Size:         object.Size,
+			LastModified: object.LastModified,
+		})
+	}
+
+	return chunks, truncated, nil
 }
 
 func (s *S3) Key(key string) string {
