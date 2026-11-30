@@ -102,6 +102,19 @@ type FilesystemMeta struct {
 	ExternalStorageClusterName string `json:"external_storage_cluster_name"`
 }
 
+type FilesystemQuotaMeta struct {
+	FilesystemID  string        `json:"filesystem_id"`
+	QuotaID       string        `json:"quota_id"`
+	MaxBytes      uint64        `json:"max_bytes"`
+	MaxNodes      uint64        `json:"max_nodes"`
+	CreateRequest proto.Message `json:"create_request"`
+	CreateTaskID  string        `json:"create_task_id"`
+	CreatingAt    time.Time     `json:"creating_at"`
+	CreatedAt     time.Time     `json:"created_at"`
+	CreatedBy     string        `json:"created_by"`
+	DeleteTaskID  string        `json:"delete_task_id"`
+}
+
 type FilesystemSnapshotMeta struct {
 	ID            string            `json:"id"`
 	FolderID      string            `json:"folder_id"`
@@ -398,6 +411,36 @@ type Storage interface {
 		folderID string,
 		creatingBefore time.Time,
 	) ([]string, error)
+
+	// Returns quota if action has been accepted by storage and nil otherwise.
+	CreateFilesystemQuota(
+		ctx context.Context,
+		quota FilesystemQuotaMeta,
+	) (*FilesystemQuotaMeta, error)
+
+	FilesystemQuotaCreated(ctx context.Context, quota FilesystemQuotaMeta) error
+
+	// A missing quota is marked as deleting too.
+	DeleteFilesystemQuota(
+		ctx context.Context,
+		filesystemID string,
+		quotaID string,
+		taskID string,
+		deletingAt time.Time,
+	) (*FilesystemQuotaMeta, error)
+
+	FilesystemQuotaDeleted(
+		ctx context.Context,
+		filesystemID string,
+		quotaID string,
+		deletedAt time.Time,
+	) error
+
+	ClearDeletedFilesystemQuotas(
+		ctx context.Context,
+		deletedBefore time.Time,
+		limit int,
+	) error
 
 	// Returns FilesystemSnapshot if action has been accepted by storage and nil otherwise.
 	CreateFilesystemSnapshot(
