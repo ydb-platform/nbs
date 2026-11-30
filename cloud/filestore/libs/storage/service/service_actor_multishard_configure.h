@@ -22,6 +22,7 @@ struct TMultiShardConfigureConfig
     bool DirectoryCreationInShardsEnabled = false;
     bool ForceDirectoryCreationInShards = false;
     bool StrictFileSystemSizeEnforcementEnabled = false;
+    bool AutomaticShardCreationDisabled = false;
 };
 
 // Configures the shards, then the filesystem. Replies

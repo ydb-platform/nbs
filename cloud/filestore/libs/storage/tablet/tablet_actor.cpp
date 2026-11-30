@@ -1282,6 +1282,8 @@ void TIndexTabletActor::HandleGetFileSystemTopology(
     response->Record.SetMainFileSystemId(GetMainFileSystemId());
     *response->Record.MutableShardTopology() =
         GetFileSystem().GetShardTopology();
+    response->Record.SetAutomaticShardCreationDisabled(
+        GetFileSystem().GetAutomaticShardCreationDisabled());
     LOG_INFO(
         ctx,
         TFileStoreComponents::TABLET,

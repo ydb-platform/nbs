@@ -74,6 +74,76 @@ func TestGetFileSystemTopology(t *testing.T) {
 	require.Equal(t, filesystemID, shardTopology.MainFileSystemID)
 }
 
+func TestCreateFilesystemWithDisabledAutomaticShardCreation(t *testing.T) {
+	ctx := nfs_testing.NewContext()
+	client := nfs_testing.NewClient(t, ctx)
+
+	// Automatic shard creation is enabled in the nfs recipe and the default
+	// shard allocation unit is 4 TiB, so a filesystem of 8 TiB gets 2 shards
+	// unless it opts out of automatic shard creation.
+	const blockSize = 4096
+	const blocksCount = (8 << 40) / blockSize
+
+	filesystemID := t.Name()
+	err := client.Create(ctx, filesystemID, nfs.CreateFilesystemParams{
+		FolderID:    "folder",
+		CloudID:     "cloud",
+		BlocksCount: blocksCount,
+		BlockSize:   blockSize,
+		Kind:        types.FilesystemKind_FILESYSTEM_KIND_SSD,
+
+		DisableAutomaticShardCreation: true,
+	})
+	require.NoError(t, err)
+	defer client.Delete(ctx, filesystemID, false)
+
+	topology, err := client.GetFileSystemTopology(ctx, filesystemID)
+	require.NoError(t, err)
+	require.Empty(t, topology.ShardFileSystemIDs)
+	require.True(t, topology.AutomaticShardCreationDisabled)
+
+	// ConfigureShards overwrites the flags of the filesystem, the opt-out
+	// survives it only if it is passed back.
+	err = client.ConfigureShards(ctx, filesystemID, nfs.ConfigureShardsParams{
+		ShardFileSystemIDs:                     topology.ShardFileSystemIDs,
+		DirectoryCreationInShardsEnabled:       topology.DirectoryCreationInShardsEnabled,
+		StrictFileSystemSizeEnforcementEnabled: topology.StrictFileSystemSizeEnforcementEnabled,
+		ForceDirectoryCreationInShards:         topology.ForceDirectoryCreationInShards,
+		AutomaticShardCreationDisabled:         topology.AutomaticShardCreationDisabled,
+	})
+	require.NoError(t, err)
+
+	topology, err = client.GetFileSystemTopology(ctx, filesystemID)
+	require.NoError(t, err)
+	require.Empty(t, topology.ShardFileSystemIDs)
+	require.True(t, topology.AutomaticShardCreationDisabled)
+
+	// The same filesystem without the opt-out should get its shards.
+	controlFilesystemID := t.Name() + "_control"
+	err = client.Create(ctx, controlFilesystemID, nfs.CreateFilesystemParams{
+		FolderID:    "folder",
+		CloudID:     "cloud",
+		BlocksCount: blocksCount,
+		BlockSize:   blockSize,
+		Kind:        types.FilesystemKind_FILESYSTEM_KIND_SSD,
+	})
+	require.NoError(t, err)
+	defer client.Delete(ctx, controlFilesystemID, false)
+
+	expectedShardIDs := []string{
+		controlFilesystemID + "_s1",
+		controlFilesystemID + "_s2",
+	}
+
+	controlTopology, err := client.GetFileSystemTopology(
+		ctx,
+		controlFilesystemID,
+	)
+	require.NoError(t, err)
+	require.Equal(t, expectedShardIDs, controlTopology.ShardFileSystemIDs)
+	require.False(t, controlTopology.AutomaticShardCreationDisabled)
+}
+
 func TestGetStorageStats(t *testing.T) {
 	ctx := nfs_testing.NewContext()
 	client := nfs_testing.NewClient(t, ctx)

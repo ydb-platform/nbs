@@ -30,6 +30,7 @@ private:
 
     TString StorageMediaKindArg;
     ui32 ShardCount = 0;
+    bool DisableAutomaticShardCreation = false;
 
     TString FastShardStorageKindArg;
     ui32 FastShardCount = 0;
@@ -66,6 +67,14 @@ public:
             .Help("explicitly specifies the required shard count")
             .StoreResult(&ShardCount);
 
+        Opts.AddLongOption("disable-automatic-shard-creation")
+            .NoArgument()
+            .Help(
+                "never derive the shard count from the filesystem size, "
+                "neither upon creation nor upon resize (fast shards are not "
+                "affected)")
+            .SetFlag(&DisableAutomaticShardCreation);
+
         Opts.AddLongOption("fast-shard-storage-kind")
             .RequiredArgument("STR")
             .Help("'nonrepl' or 'quorum_mirror', enables fast shards")
@@ -99,6 +108,8 @@ public:
 
         request->SetStorageMediaKind(StorageMediaKind);
         request->SetShardCount(ShardCount);
+        request->SetDisableAutomaticShardCreation(
+            DisableAutomaticShardCreation);
         request->SetFastShardCount(FastShardCount);
 
         if (FastShardStorageKindArg) {

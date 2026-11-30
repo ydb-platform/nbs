@@ -458,6 +458,7 @@ ui64 TIndexTabletState::CalculateMinExpectedShardCount(
     const ui64 currentShardCount = FileSystem.ShardFileSystemIdsSize();
     ui64 autoShardCount = 0;
     if (FileSystem.GetAutomaticShardCreationEnabled()
+            && !FileSystem.GetAutomaticShardCreationDisabled()
             && FileSystem.GetShardAllocationUnit())
     {
         autoShardCount = ComputeShardCount(

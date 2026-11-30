@@ -22,6 +22,10 @@ type CreateFileStoreOpts struct {
 	BlocksCount      uint64
 	StorageMediaKind coreprotos.EStorageMediaKind
 	ShardCount       uint32
+
+	// Never derive the shard count from the filesystem size, neither upon
+	// creation nor upon resize. Fast shards are not affected.
+	DisableAutomaticShardCreation bool
 }
 
 type AlterFileStoreOpts struct {
@@ -194,6 +198,7 @@ func (client *Client) CreateFileStore(
 		if opts.ShardCount > 0 {
 			req.ShardCount = opts.ShardCount
 		}
+		req.DisableAutomaticShardCreation = opts.DisableAutomaticShardCreation
 	}
 
 	resp, err := client.Impl.CreateFileStore(ctx, req)

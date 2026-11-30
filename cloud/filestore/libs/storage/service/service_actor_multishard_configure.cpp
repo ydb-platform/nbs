@@ -210,6 +210,8 @@ void TMultiShardConfigureActor::ConfigureMainFileStore(const TActorContext& ctx)
         Config.ForceDirectoryCreationInShards);
     record.SetStrictFileSystemSizeEnforcementEnabled(
         Config.StrictFileSystemSizeEnforcementEnabled);
+    record.SetAutomaticShardCreationDisabled(
+        Config.AutomaticShardCreationDisabled);
     for (const auto& shard: Config.Topology.GetShards()) {
         record.AddShardFileSystemIds(shard.GetShardId());
     }

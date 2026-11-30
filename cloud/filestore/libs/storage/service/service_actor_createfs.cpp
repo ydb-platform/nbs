@@ -259,9 +259,12 @@ void TCreateFileStoreActor::CreateMainFileStore(const TActorContext& ctx)
     config.SetStorageMediaKind(Request.GetStorageMediaKind());
     config.SetRangeIdHasherType(1);
 
-    if (StorageConfig->GetAutomaticShardCreationEnabled() ||
-        Request.GetShardCount() > 0)
-    {
+    // A filesystem that opted out of automatic shard creation gets shards
+    // only upon an explicit shard count.
+    const bool automaticShardCreationEnabled =
+        StorageConfig->GetAutomaticShardCreationEnabled() &&
+        !Request.GetDisableAutomaticShardCreation();
+    if (automaticShardCreationEnabled || Request.GetShardCount() > 0) {
         const ui32 fastShardCount = GetFastShardCount(*StorageConfig, Request);
         auto fileStoreConfig = SetupMultiShardFileStorePerformanceAndChannels(
             *StorageConfig,
@@ -320,6 +323,8 @@ void TCreateFileStoreActor::ConfigureShards(
         StorageConfig->GetDirectoryCreationInShardsEnabled();
     config.StrictFileSystemSizeEnforcementEnabled =
         StorageConfig->GetStrictFileSystemSizeEnforcementEnabled();
+    config.AutomaticShardCreationDisabled =
+        Request.GetDisableAutomaticShardCreation();
 
     auto actor = CreateMultiShardConfigureActor(
         StorageConfig,
@@ -350,7 +355,8 @@ void TCreateFileStoreActor::HandleCreateFileStoreResponse(
     if (ShardsConfig.ShardsToCreate.empty()) {
         // A filesystem without shards still gets the flags.
         if (StorageConfig->GetDirectoryCreationInShardsEnabled() ||
-            StorageConfig->GetStrictFileSystemSizeEnforcementEnabled())
+            StorageConfig->GetStrictFileSystemSizeEnforcementEnabled() ||
+            Request.GetDisableAutomaticShardCreation())
         {
             ConfigureShards(ctx, {});
             return;

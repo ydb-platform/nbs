@@ -226,6 +226,12 @@ message TCreateFileStoreRequest
     // Storage kind of the fast shards.
     optional NCloud.NProto.NFastShard.EFastShardStorageKind
         FastShardStorageKind = 12;
+
+    // Opts the filesystem out of automatic shard creation: the shard count is
+    // never derived from the filesystem size, neither upon creation nor upon
+    // resize. Shards are created only if the shard count is specified
+    // explicitly. Fast shards are not affected.
+    bool DisableAutomaticShardCreation = 13;
 }
 
 message TCreateFileStoreResponse

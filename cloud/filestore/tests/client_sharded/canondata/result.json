@@ -1,4 +1,7 @@
 {
+    "test.test_disable_automatic_shard_creation": {
+        "uri": "file://test.test_disable_automatic_shard_creation/results.txt"
+    },
     "test.test_enable_directory_creation_in_shards": {
         "uri": "file://test.test_enable_directory_creation_in_shards/results.txt"
     },
