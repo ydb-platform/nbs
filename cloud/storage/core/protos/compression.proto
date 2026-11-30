@@ -46,8 +46,9 @@ message TBlobCompressionInfo
 
     ECompressionCodec Codec = 1;
 
-    // Compressed sizes of the chunks in blob order. Zero means that the chunk
-    // is stored raw and occupies its uncompressed size.
+    // Compressed sizes of the chunks in blob order, each smaller than the
+    // uncompressed size of its chunk. Zero means that the chunk is stored raw
+    // and occupies its uncompressed size.
     repeated uint32 CompressedChunkSizes = 2;
 
     // Uncompressed sizes are nonzero multiples of the block size in bytes.
