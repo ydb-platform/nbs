@@ -117,6 +117,7 @@ private:
     bool DirectoryCreationInShardsEnabled = false;
     bool DirectoryCreationInShardsForced = false;
     bool StrictFileSystemSizeEnforcementEnabled = false;
+    bool AutomaticShardCreationDisabled = false;
     bool ShouldConfigureMainFileStore = false;
 
 public:
@@ -149,6 +150,7 @@ private:
     void ConfigureMainFileStore(const TActorContext& ctx);
 
     void PatchStorageConfig();
+    bool IsAutomaticShardCreationEnabled() const;
     NProto::TError CollectFastShardStats();
     NProto::TError ValidateOrdinaryShards() const;
     NProto::TError ValidateFastShards() const;
@@ -445,6 +447,13 @@ void TResizeFileStoreActor::PatchStorageConfig()
     StorageConfig->Merge(protoConfig);
 }
 
+bool TResizeFileStoreActor::IsAutomaticShardCreationEnabled() const
+{
+    // The filesystem may have opted out of automatic shard creation.
+    return StorageConfig->GetAutomaticShardCreationEnabled() &&
+           !AutomaticShardCreationDisabled;
+}
+
 NProto::TError TResizeFileStoreActor::CollectFastShardStats()
 {
     for (const auto& shard: ShardTopology.GetShards()) {
@@ -599,8 +608,7 @@ NProto::TError TResizeFileStoreActor::FillMultiShardFileStoreConfig(
     currentConfig.SetBlocksCount(TargetConfig.GetBlocksCount());
     // The filesystem is sharded if automatic shard creation is enabled or if
     // it was created with an explicitly specified shard count
-    const bool isSharded = StorageConfig->GetAutomaticShardCreationEnabled() ||
-                           shardCount > 0;
+    const bool isSharded = IsAutomaticShardCreationEnabled() || shardCount > 0;
     if (!allocateMixed0 && isSharded) {
         FileStoreConfig = SetupMultiShardFileStorePerformanceAndChannels(
             *StorageConfig,
@@ -753,6 +761,8 @@ void TResizeFileStoreActor::HandleGetFileSystemTopologyResponse(
     StrictFileSystemSizeEnforcementEnabled =
         EnableStrictFileSystemSizeEnforcement ||
         msg->Record.GetStrictFileSystemSizeEnforcementEnabled();
+    AutomaticShardCreationDisabled =
+        msg->Record.GetAutomaticShardCreationDisabled();
     MaxShardCount = msg->Record.GetMaxShardCount();
 
     // A shard has no shards of its own, its topology lists the sibling shards.
@@ -799,9 +809,10 @@ void TResizeFileStoreActor::HandleGetFileSystemTopologyResponse(
     }
 
     // Automatic shard creation chooses the shard count by the size. It does
-    // not apply to explicit counts and to a filesystem with fast shards.
+    // not apply to explicit counts, to a filesystem with fast shards and to a
+    // filesystem that opted out of it.
     ui32 shardCount = totalShardCount;
-    if (StorageConfig->GetAutomaticShardCreationEnabled() &&
+    if (IsAutomaticShardCreationEnabled() &&
         !ExplicitOrdinaryShardCount && !ExplicitFastShardCount &&
         !ExistingFastShardCount)
     {
@@ -1213,6 +1224,9 @@ void TResizeFileStoreActor::ConfigureMainFileStore(const TActorContext& ctx)
         DirectoryCreationInShardsForced);
     request->Record.SetStrictFileSystemSizeEnforcementEnabled(
         StrictFileSystemSizeEnforcementEnabled);
+    // ConfigureShards overwrites the flags, the opt-out has to be passed back.
+    request->Record.SetAutomaticShardCreationDisabled(
+        AutomaticShardCreationDisabled);
 
     for (const auto& shard: FileStoreConfig.ShardConfigs) {
         request->Record.AddShardFileSystemIds(shard.GetFileSystemId());

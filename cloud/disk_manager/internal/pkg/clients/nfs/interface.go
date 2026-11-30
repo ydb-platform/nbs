@@ -16,6 +16,10 @@ type CreateFilesystemParams struct {
 	BlocksCount uint64
 	Kind        types.FilesystemKind
 	ShardCount  uint32
+
+	// Never derive the shard count from the filesystem size, neither upon
+	// creation nor upon resize. Fast shards are not affected.
+	DisableAutomaticShardCreation bool
 }
 
 type FilesystemPerformanceProfile struct {
@@ -50,6 +54,8 @@ type FilesystemTopology struct {
 	ForceDirectoryCreationInShards         bool
 	CompressNodeRef                        bool
 	MainFileSystemID                       string
+	// See CreateFilesystemParams.DisableAutomaticShardCreation.
+	AutomaticShardCreationDisabled bool
 }
 
 type StorageStats struct {
@@ -73,6 +79,10 @@ type ConfigureShardsParams struct {
 	DirectoryCreationInShardsEnabled       bool
 	StrictFileSystemSizeEnforcementEnabled bool
 	ForceDirectoryCreationInShards         bool
+	// ConfigureShards overwrites the flags of the filesystem: pass
+	// FilesystemTopology.AutomaticShardCreationDisabled back, otherwise the
+	// filesystem loses its opt-out of automatic shard creation.
+	AutomaticShardCreationDisabled bool
 }
 
 ////////////////////////////////////////////////////////////////////////////////

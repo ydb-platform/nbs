@@ -318,6 +318,8 @@ func TestClientGetFileSystemTopologySuccess(t *testing.T) {
 				},
 				CompressNodeRef:  true,
 				MainFileSystemId: "fs-1",
+
+				AutomaticShardCreationDisabled: true,
 			},
 		),
 		nil,
@@ -348,6 +350,7 @@ func TestClientGetFileSystemTopologySuccess(t *testing.T) {
 		ForceDirectoryCreationInShards:         true,
 		CompressNodeRef:                        true,
 		MainFileSystemID:                       "fs-1",
+		AutomaticShardCreationDisabled:         true,
 	}, topology)
 
 	nfsMock.AssertExpectations(t)

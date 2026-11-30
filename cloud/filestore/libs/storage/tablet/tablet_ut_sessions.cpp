@@ -1969,6 +1969,76 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             tablet.DestroySession();
         }
     }
+
+    Y_UNIT_TEST(ShouldNotExpectShardsIfAutomaticShardCreationIsDisabled)
+    {
+        NProto::TStorageConfig storageConfig;
+        storageConfig.SetAutomaticShardCreationEnabled(true);
+        storageConfig.SetShardAllocationUnit(1_GB);
+        storageConfig.SetEnforceCorrectFileSystemShardCountUponSessionCreation(
+            true);
+
+        TTestEnv env({}, std::move(storageConfig));
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        // the filesystem is big enough to get 2 shards but has none
+        TIndexTabletClient tablet(
+            env.GetRuntime(),
+            nodeIdx,
+            tabletId,
+            {.BlockCount = 2_GB / DefaultBlockSize});
+
+        auto getTopology = [&] {
+            tablet.SendRequest(std::make_unique<
+                TEvIndexTablet::TEvGetFileSystemTopologyRequest>());
+            return tablet.RecvGetFileSystemTopologyResponse()->Record;
+        };
+
+        UNIT_ASSERT(!getTopology().GetAutomaticShardCreationDisabled());
+
+        tablet.SendCreateSessionRequest("client", "session");
+        {
+            auto response = tablet.RecvCreateSessionResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_REJECTED,
+                response->GetError().GetCode(),
+                FormatError(response->GetError()));
+        }
+
+        {
+            auto request = tablet.CreateConfigureShardsRequest(false);
+            request->Record.SetAutomaticShardCreationDisabled(true);
+            tablet.SendRequest(std::move(request));
+
+            auto response = tablet.RecvConfigureShardsResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response->GetError().GetCode(),
+                FormatError(response->GetError()));
+        }
+
+        // the tablet restarts after the shard reconfiguration
+        tablet.RebootTablet();
+
+        UNIT_ASSERT(getTopology().GetAutomaticShardCreationDisabled());
+        tablet.InitSession("client", "session");
+        tablet.DestroySession();
+
+        // the opt-out should survive the config update caused by resize
+        tablet.UpdateConfig({.BlockCount = 4_GB / DefaultBlockSize});
+
+        UNIT_ASSERT(getTopology().GetAutomaticShardCreationDisabled());
+        tablet.InitSession("client", "session");
+        tablet.DestroySession();
+
+        tablet.RebootTablet();
+
+        UNIT_ASSERT(getTopology().GetAutomaticShardCreationDisabled());
+        tablet.InitSession("client", "session");
+        tablet.DestroySession();
+    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage

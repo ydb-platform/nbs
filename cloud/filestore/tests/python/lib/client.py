@@ -57,6 +57,7 @@ class FilestoreCliClient:
         shard_count=None,
         fast_shard_count=None,
         fast_shard_storage_kind=None,
+        disable_automatic_shard_creation=False,
     ):
         cmd = [
             self.__binary_path, "create",
@@ -75,6 +76,9 @@ class FilestoreCliClient:
 
         if fast_shard_storage_kind is not None:
             cmd += ["--fast-shard-storage-kind", fast_shard_storage_kind]
+
+        if disable_automatic_shard_creation:
+            cmd += ["--disable-automatic-shard-creation"]
 
         if verbose:
             cmd += ["--verbose", "trace"]
