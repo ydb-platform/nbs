@@ -228,7 +228,8 @@ void TIndexTabletActor::ExecuteTx_DeleteCheckpoint(
                 TMixedBlobMeta blob {
                     args.MixedBlobs[i].BlobId,
                     args.MixedBlobs[i].BlockList.DecodeBlocks(),
-                    std::move(args.MixedBlobs[i].CompressionInfo),
+                    CloneCompressionInfo(
+                        args.MixedBlobs[i].CompressionInfo.get()),
                 };
 
                 TMixedBlobStats stats {

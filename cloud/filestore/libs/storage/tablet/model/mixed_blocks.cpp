@@ -42,16 +42,6 @@ struct TBlobMeta: TIntrusiveListItem<TBlobMeta>
         , Stats(stats)
         , Level(level)
     {}
-
-    std::unique_ptr<NCloud::NProto::TBlobCompressionInfo>
-    CloneCompressionInfo() const
-    {
-        if (!CompressionInfo) {
-            return nullptr;
-        }
-        return std::make_unique<NCloud::NProto::TBlobCompressionInfo>(
-            *CompressionInfo);
-    }
 };
 
 using TBlobMetaList = TIntrusiveList<TBlobMeta>;
@@ -381,7 +371,7 @@ TVector<TMixedBlobMeta> TMixedBlocks::ApplyDeletionMarkers(ui32 rangeId) const
             result.emplace_back(
                 blob.BlobId,
                 std::move(blocks),
-                blob.CloneCompressionInfo());
+                CloneCompressionInfo(blob.CompressionInfo.get()));
         }
     }
 
@@ -405,7 +395,7 @@ auto TMixedBlocks::ApplyDeletionMarkersAndGetMetas(ui32 rangeId) const
             TMixedBlobMeta{
                 blob.BlobId,
                 std::move(blocks),
-                blob.CloneCompressionInfo()},
+                CloneCompressionInfo(blob.CompressionInfo.get())},
             affected);
     }
 
@@ -427,7 +417,7 @@ TVector<TMixedBlobMeta> TMixedBlocks::GetBlobsForCompaction(ui32 rangeId) const
         result.emplace_back(
             blob.BlobId,
             std::move(blocks),
-            blob.CloneCompressionInfo());
+            CloneCompressionInfo(blob.CompressionInfo.get()));
     }
 
     return result;
@@ -446,7 +436,10 @@ TMixedBlobMeta TMixedBlocks::FindBlob(ui32 rangeId, TPartialBlobId blobId) const
     auto blocks = it->BlockList.DecodeBlocks();
     range->DeletionMarkers.Apply(MakeArrayRef(blocks));
 
-    return {it->BlobId, std::move(blocks), it->CloneCompressionInfo()};
+    return {
+        it->BlobId,
+        std::move(blocks),
+        CloneCompressionInfo(it->CompressionInfo.get())};
 }
 
 ui32 TMixedBlocks::CalculateGarbageBlockCount(ui32 rangeId) const

@@ -44,6 +44,17 @@ struct TMixedBlobMeta
     {}
 };
 
+inline std::unique_ptr<NCloud::NProto::TBlobCompressionInfo>
+CloneCompressionInfo(
+    const NCloud::NProto::TBlobCompressionInfo* compressionInfo)
+{
+    if (!compressionInfo) {
+        return nullptr;
+    }
+    return std::make_unique<NCloud::NProto::TBlobCompressionInfo>(
+        *compressionInfo);
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 struct TMixedBlob: TMixedBlobMeta

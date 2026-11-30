@@ -374,7 +374,7 @@ private:
                 db,
                 blob.BlobId,
                 blob.Blocks,
-                std::move(blob.CompressionInfo));
+                blob.CompressionInfo.get());
             if (writeBlocksResult.NewBlob) {
                 writtenRangeIds.insert(rangeId);
             }
