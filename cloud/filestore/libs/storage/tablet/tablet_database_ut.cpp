@@ -57,6 +57,76 @@ Y_UNIT_TEST_SUITE(TIndexTabletDatabaseTest)
         });
     }
 
+    Y_UNIT_TEST(ShouldStoreMixedBlocksCompressionInfo)
+    {
+        TTestExecutor executor;
+        executor.WriteTx([&] (TIndexTabletDatabase db) {
+            db.InitSchema();
+        });
+
+        constexpr ui32 rangeId = 1;
+        const TPartialBlobId rawBlobId(1, 1, 0, 4096, 1, 0);
+        const TPartialBlobId compressedBlobId(1, 2, 0, 1234, 2, 0);
+
+        NCloud::NProto::TBlobCompressionInfo compressionInfo;
+        compressionInfo.SetCodec(
+            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE);
+        compressionInfo.AddCompressedChunkSizes(1234);
+        auto* chunks = compressionInfo.MutableRegularChunks();
+        chunks->SetMaxUncompressedChunkSize(4096);
+        chunks->SetLastUncompressedChunkSize(4096);
+
+        auto* alloc = TDefaultAllocator::Instance();
+        const auto blockList = TBlockList::EncodeBlocks(
+            TBlock(1, 0, MakeCommitId(1, 1), InvalidCommitId),
+            1,
+            alloc);
+
+        executor.WriteTx([&] (TIndexTabletDatabase db) {
+            db.WriteMixedBlocks(
+                rangeId,
+                rawBlobId,
+                blockList,
+                0,
+                0,
+                nullptr /* compressionInfo */);
+            db.WriteMixedBlocks(
+                rangeId,
+                compressedBlobId,
+                blockList,
+                0,
+                0,
+                &compressionInfo);
+        });
+
+        executor.ReadTx([&] (TIndexTabletDatabase db) {
+            TVector<IIndexTabletDatabase::TMixedBlob> blobs;
+            UNIT_ASSERT(db.ReadMixedBlocks(rangeId, blobs, alloc));
+            UNIT_ASSERT_VALUES_EQUAL(2, blobs.size());
+            UNIT_ASSERT_VALUES_EQUAL(rawBlobId, blobs[0].BlobId);
+            UNIT_ASSERT(!blobs[0].CompressionInfo);
+            UNIT_ASSERT_VALUES_EQUAL(compressedBlobId, blobs[1].BlobId);
+            UNIT_ASSERT(blobs[1].CompressionInfo);
+            UNIT_ASSERT_VALUES_EQUAL(
+                compressionInfo.ShortDebugString(),
+                blobs[1].CompressionInfo->ShortDebugString());
+
+            TMaybe<IIndexTabletDatabase::TMixedBlob> blob;
+            UNIT_ASSERT(
+                db.ReadMixedBlocks(rangeId, compressedBlobId, blob, alloc));
+            UNIT_ASSERT(blob);
+            UNIT_ASSERT(blob->CompressionInfo);
+            UNIT_ASSERT_VALUES_EQUAL(
+                compressionInfo.ShortDebugString(),
+                blob->CompressionInfo->ShortDebugString());
+
+            blob.Clear();
+            UNIT_ASSERT(db.ReadMixedBlocks(rangeId, rawBlobId, blob, alloc));
+            UNIT_ASSERT(blob);
+            UNIT_ASSERT(!blob->CompressionInfo);
+        });
+    }
+
     Y_UNIT_TEST(ShouldStoreNodes)
     {
         TTestExecutor executor;

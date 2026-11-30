@@ -81,4 +81,7 @@ enum EFilestoreLimits
 
     // Maximum number of quotas per file system.
     E_FS_LIMITS_QUOTAS = 1000;
+
+    // Maximum length of a quota name.
+    E_FS_LIMITS_QUOTA_NAME = 255;
 };

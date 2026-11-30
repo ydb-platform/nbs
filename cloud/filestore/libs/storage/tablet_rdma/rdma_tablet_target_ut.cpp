@@ -191,8 +191,6 @@ struct TEnv
     {
         NProtoPrivate::TTabletRdmaRequest envelope;
         envelope.SetMethodId(TRequest::EventType);
-        envelope.MutablePipeServerId()->SetRawX1(pipeServerId.RawX1());
-        envelope.MutablePipeServerId()->SetRawX2(pipeServerId.RawX2());
 
         TString body;
         Y_ABORT_UNLESS(request->Record.SerializeToString(&body));
@@ -208,7 +206,12 @@ struct TEnv
             envelope,
             NCloud::TBlockDataRefSpan(&dataRef, 1));
 
-        auto handler = Endpoints->GetHandler();
+        const TBuffer externalData =
+            TTabletRdmaProtocol::SerializePipeServerId(pipeServerId);
+        auto [handler, error] = Endpoints->Connect(
+            TStringBuf(externalData.Data(), externalData.Size()));
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+
         handler->HandleRequest(nullptr, handler->CreateCallContext(), In, Out);
 
         WaitUntil([&] { return Responded || Failed; });
@@ -328,7 +331,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletTargetTest)
 
         UNIT_ASSERT_VALUES_EQUAL(1, critEvents->Val());
         UNIT_ASSERT_VALUES_EQUAL(1, server->Stopped);
-        UNIT_ASSERT(!env.Endpoints->GetHandler());
+        UNIT_ASSERT(!env.Endpoints->HasEndpoint());
     }
 }
 

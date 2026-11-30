@@ -26,17 +26,29 @@ const NProto::TQuota* TIndexTabletState::FindQuota(ui32 quotaId) const
     return Impl->Quotas.FindQuota(quotaId);
 }
 
+const NProto::TQuota* TIndexTabletState::FindQuotaByName(
+    const TString& name) const
+{
+    return Impl->Quotas.FindQuotaByName(name);
+}
+
 const NProto::TQuota& TIndexTabletState::SetQuota(
     IIndexTabletDatabase& db,
     ui32 quotaId,
+    const TString& name,
     ui64 maxBytes,
     ui64 maxNodes,
     TInstant now)
 {
+    if (!quotaId) {
+        quotaId = static_cast<ui32>(IncrementLastQuotaId(db));
+    }
+
     const auto* existing = Impl->Quotas.FindQuota(quotaId);
 
     NProto::TQuota quota;
     quota.SetQuotaId(quotaId);
+    quota.SetName(name);
     quota.SetMaxBytes(maxBytes);
     quota.SetMaxNodes(maxNodes);
     if (existing) {

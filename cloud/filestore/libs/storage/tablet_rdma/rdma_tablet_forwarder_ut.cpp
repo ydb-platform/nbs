@@ -102,10 +102,9 @@ struct TEnv
     {
         NProtoPrivate::TTabletRdmaRequest envelope;
         envelope.SetMethodId(methodId);
-        envelope.MutablePipeServerId()->SetRawX1(pipeServerId.RawX1());
-        envelope.MutablePipeServerId()->SetRawX2(pipeServerId.RawX2());
 
         return Handler->HandleRequest(
+            pipeServerId,
             envelope,
             body,
             MakeIntrusive<TCallContextBase>(ui64{0}));
@@ -309,19 +308,6 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
 
         UNIT_ASSERT_VALUES_EQUAL(env.Pipe.ServerId, recipient);
         UNIT_ASSERT_VALUES_EQUAL(tabletActorId, target);
-    }
-
-    Y_UNIT_TEST(ShouldRejectRequestsWithoutPipeServer)
-    {
-        TEnv env(TDuration::Zero());
-
-        auto future = env.Send(
-            env.Tablet.CreateGetNodeAttrRequest(RootNodeId),
-            TActorId());
-        UNIT_ASSERT(future.HasValue());
-        UNIT_ASSERT_VALUES_EQUAL(
-            static_cast<ui32>(E_ARGUMENT),
-            future.GetValue().Error.GetCode());
     }
 
     Y_UNIT_TEST(ShouldRejectUnsupportedMethods)

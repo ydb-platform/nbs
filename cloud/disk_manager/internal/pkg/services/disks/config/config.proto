@@ -20,7 +20,6 @@ message DisksConfig {
     optional string CreationAndDeletionAllowedOnlyForDisksWithIdPrefix = 11;
     optional bool DisableDiskRegistryBasedDisks = 12;
     repeated string DiskRegistryBasedDisksFolderIdAllowList = 13;
-    optional bool DeleteNonExistentDisks = 14;
     repeated string OverlayDiskRegistryBasedDisksFolderIdAllowList = 15;
     // When enabled, Disk Registry based disks (nrd, mirror2, mirror3, ...)
     // created from an image with a configured pool are filled from a base

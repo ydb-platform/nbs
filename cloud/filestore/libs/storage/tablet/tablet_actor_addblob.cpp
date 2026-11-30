@@ -282,8 +282,11 @@ private:
 
             const auto rangeId = Tablet.GetMixedRangeIndex(blob.Blocks);
             auto& stats = AccessCompactionRangeInfo(rangeId);
-            auto writeBlocksResult =
-                Tablet.WriteMixedBlocks(db, blob.BlobId, blob.Blocks);
+            auto writeBlocksResult = Tablet.WriteMixedBlocks(
+                db,
+                blob.BlobId,
+                blob.Blocks,
+                nullptr /* compressionInfo */);
             if (writeBlocksResult.NewBlob) {
                 stats.BlobsCount += 1;
                 stats.GarbageBlocksCount +=
@@ -323,8 +326,11 @@ private:
         for (auto& blob: args.MixedBlobs) {
             const auto rangeId = Tablet.GetMixedRangeIndex(blob.Blocks);
             auto& stats = AccessCompactionRangeInfo(rangeId);
-            auto writeBlocksResult =
-                Tablet.WriteMixedBlocks(db, blob.BlobId, blob.Blocks);
+            auto writeBlocksResult = Tablet.WriteMixedBlocks(
+                db,
+                blob.BlobId,
+                blob.Blocks,
+                nullptr /* compressionInfo */);
             if (writeBlocksResult.NewBlob) {
                 stats.BlobsCount += 1;
                 stats.GarbageBlocksCount += writeBlocksResult.GarbageBlocksCount;
@@ -364,7 +370,12 @@ private:
         THashSet<ui32> writtenRangeIds;
         for (auto& blob: args.MixedBlobs) {
             const auto rangeId = Tablet.GetMixedRangeIndex(blob.Blocks);
-            if (Tablet.WriteMixedBlocks(db, blob.BlobId, blob.Blocks).NewBlob) {
+            const auto writeBlocksResult = Tablet.WriteMixedBlocks(
+                db,
+                blob.BlobId,
+                blob.Blocks,
+                blob.CompressionInfo.get());
+            if (writeBlocksResult.NewBlob) {
                 writtenRangeIds.insert(rangeId);
             }
 

@@ -7,6 +7,7 @@
 #include <cloud/filestore/libs/storage/tablet/protos/tablet.pb.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
+#include <cloud/storage/core/protos/compression.pb.h>
 #include <cloud/storage/core/protos/tablet.pb.h>
 
 #include <contrib/ydb/core/scheme/scheme_types_defs.h>
@@ -64,6 +65,7 @@ struct TIndexTabletSchema
             : Column<25, NKikimr::NScheme::NTypeIds::Uint64> {};
 
         struct HasXAttrs            : Column<26, NKikimr::NScheme::NTypeIds::Uint64> {};
+        struct LastQuotaId          : Column<27, NKikimr::NScheme::NTypeIds::Uint64> {};
 
         using TKey = TableKey<Id>;
 
@@ -93,7 +95,8 @@ struct TIndexTabletSchema
             StorageConfig,
             DeletedFreshBytesCount,
             LargeDeletionMarkersCount,
-            HasXAttrs
+            HasXAttrs,
+            LastQuotaId
         >;
 
         using StoragePolicy = TStoragePolicy<IndexChannel>;
@@ -303,6 +306,7 @@ struct TIndexTabletSchema
         struct DeletionMarkers          : Column<5, NKikimr::NScheme::NTypeIds::String> { using Type = TStringBuf; };
         struct GarbageBlocksCount       : Column<6, NKikimr::NScheme::NTypeIds::Uint32> {};
         struct CheckpointBlocksCount    : Column<7, NKikimr::NScheme::NTypeIds::Uint32> {};
+        struct CompressionInfo          : ProtoColumn<8, NCloud::NProto::TBlobCompressionInfo> {};
 
         using TKey = TableKey<RangeId, BlobCommitId, BlobUniqueId>;
 
@@ -313,7 +317,8 @@ struct TIndexTabletSchema
             Blocks,
             DeletionMarkers,
             GarbageBlocksCount,
-            CheckpointBlocksCount
+            CheckpointBlocksCount,
+            CompressionInfo
         >;
 
         using StoragePolicy = TStoragePolicy<IndexChannel>;
