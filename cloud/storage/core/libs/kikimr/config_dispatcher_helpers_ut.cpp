@@ -24,7 +24,7 @@ auto SetupCriticalEvent()
 {
     NMonitoring::TDynamicCountersPtr counters =
         new NMonitoring::TDynamicCounters();
-    InitCriticalEventsCounter(counters);
+    InitCriticalEventsCounter(counters, /*derivative=*/true);
     return counters->GetCounter(
         "AppCriticalEvents/ConfigDispatcherItemParseError",
         true);

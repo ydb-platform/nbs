@@ -23,7 +23,7 @@ auto SetupCriticalEvents(IMonitoringServicePtr monitoring)
         ->GetSubgroup("counters", "storage");
 
     auto serverGroup = rootGroup->GetSubgroup("component", "server");
-    InitCriticalEventsCounter(serverGroup);
+    InitCriticalEventsCounter(serverGroup, /*derivative=*/true);
 
     return serverGroup;
 }

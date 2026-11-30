@@ -22,7 +22,7 @@ void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters)
     FILESTORE_IMPOSSIBLE_EVENTS(FILESTORE_INIT_CRITICAL_EVENT_COUNTER)
 #undef FILESTORE_INIT_CRITICAL_EVENT_COUNTER
 
-    NCloud::InitCriticalEventsCounter(std::move(counters));
+    NCloud::InitCriticalEventsCounter(std::move(counters), /*derivative=*/true);
 }
 
 #define FILESTORE_DEFINE_CRITICAL_EVENT_ROUTINE(name)                          \

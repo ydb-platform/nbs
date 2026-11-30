@@ -370,7 +370,7 @@ Y_UNIT_TEST_SUITE(TFileRingBufferTest)
     FILE_RING_BUFFER_TEST(ShouldRejectOverflowingMetadataCapacity)
     {
         const auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
-        InitCriticalEventsCounter(counters);
+        InitCriticalEventsCounter(counters, /*derivative=*/true);
 
         const auto f = TTempFileHandle();
         NCloud::TFileRingBuffer rb(f.GetName(), 0, Max<ui64>(), ver);
@@ -1299,7 +1299,7 @@ Y_UNIT_TEST_SUITE(TFileRingBufferTest)
     FILE_RING_BUFFER_TEST(ShouldRejectOverflowingMetadataCapacityOnReopen)
     {
         const auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
-        InitCriticalEventsCounter(counters);
+        InitCriticalEventsCounter(counters, /*derivative=*/true);
 
         const auto f = TTempFileHandle();
         const ui64 dataCapacity = 64;

@@ -91,7 +91,7 @@ struct TFixture: public NUnitTest::TBaseFixture
     void SetUp(NUnitTest::TTestContext& /*context*/) override
     {
         Counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
-        InitCriticalEventsCounter(Counters);
+        InitCriticalEventsCounter(Counters, /*derivative=*/true);
 
         Logging = CreateLoggingService(
             "console",

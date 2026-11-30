@@ -41,7 +41,7 @@ void SetCriticalEventsLog(TLog log);
 // or GAUGE (false).
 void InitCriticalEventsCounter(
     NMonitoring::TDynamicCountersPtr counters,
-    bool derivative = true);
+    bool derivative);
 
 // Return true after counting the event, or false to use the default
 // counter increment.

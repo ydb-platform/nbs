@@ -1281,7 +1281,7 @@ void TestShouldRejectDescribeOnSchemeCacheError(
 
     NMonitoring::TDynamicCountersPtr counters =
         new NMonitoring::TDynamicCounters();
-    InitCriticalEventsCounter(counters);
+    InitCriticalEventsCounter(counters, /*derivative=*/true);
     auto schemeCacheError =
         counters->GetCounter(GetCriticalEventForSchemeCacheError(), true);
 

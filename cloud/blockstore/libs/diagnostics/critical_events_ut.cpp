@@ -201,7 +201,7 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
     {
         ResetCriticalEventsCounter();
         auto counters = MakeIntrusive<TDynamicCounters>();
-        NCloud::InitCriticalEventsCounter(counters);
+        NCloud::InitCriticalEventsCounter(counters, /*derivative=*/true);
 
         // Exercise the same shared entry points used outside BlockStore.
         for (const auto& sensor: {

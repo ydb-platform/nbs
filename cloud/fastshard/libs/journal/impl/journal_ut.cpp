@@ -494,7 +494,7 @@ struct TFixture: public NUnitTest::TBaseFixture
         Executor->Start();
 
         Counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
-        InitCriticalEventsCounter(Counters);
+        InitCriticalEventsCounter(Counters, /*derivative=*/true);
 
         Device = std::make_shared<TTestDevice>();
         MetaStore = std::make_shared<TTestKeyBufferStore>();
