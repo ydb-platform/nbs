@@ -111,7 +111,8 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
 
         auto* compressionMetadata = TBlobPiece.MutableCompressedMetadata();
         compressionMetadata->SetCodec(NCloud::NProto::COMPRESSION_CODEC_ZSTD_3);
-        compressionMetadata->SetChunkSize(2 * blockSize);
+        compressionMetadata->MutableRegularChunks()
+            ->SetMaxUncompressedChunkSize(2 * blockSize);
         const auto expectedCompressionMetadata =
             compressionMetadata->SerializeAsString();
 

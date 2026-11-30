@@ -2,8 +2,8 @@ syntax = "proto3";
 
 package NCloud.NBlockStore.NPrivateProto;
 
-import "cloud/blockstore/libs/storage/protos/part.proto";
 import "cloud/blockstore/private/api/protos/blob.proto";
+import "cloud/storage/core/protos/compression.proto";
 import "cloud/storage/core/protos/drain.proto";
 
 option go_package = "github.com/ydb-platform/nbs/cloud/blockstore/private/api/protos";
@@ -50,7 +50,7 @@ message TBlobPiece
     oneof CompressionMetadata
     {
         TNotCompressedBlobPieceMarker NotCompressedMarker = 4;
-        NCloud.NBlockStore.NProto.TCompressionMetadata CompressedMetadata = 5;
+        NCloud.NProto.TBlobCompressionInfo CompressedMetadata = 5;
     }
 }
 

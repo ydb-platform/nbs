@@ -19,8 +19,9 @@ Y_UNIT_TEST_SUITE(TMergeTest)
             if (partitionId == 0) {
                 auto* info = piece->MutableCompressedMetadata();
                 info->SetCodec(NCloud::NProto::COMPRESSION_CODEC_ZSTD_3);
-                info->SetChunkSize(2 * 4096);
-                info->MutablePlainChunks()->AddCompressedChunkSize(123);
+                info->MutableRegularChunks()->SetMaxUncompressedChunkSize(
+                    2 * 4096);
+                info->AddCompressedChunkSizes(123);
             } else if (partitionId == 1) {
                 piece->MutableNotCompressedMarker();
             }

@@ -7,6 +7,7 @@ import "cloud/blockstore/libs/storage/protos/part.proto";
 import "cloud/blockstore/libs/storage/protos/volume.proto";
 import "cloud/blockstore/public/api/protos/headers.proto";
 import "cloud/blockstore/public/api/protos/volume.proto";
+import "cloud/storage/core/protos/compression.proto";
 import "cloud/storage/core/protos/error.proto";
 
 import "contrib/ydb/core/protos/base.proto";
@@ -151,7 +152,7 @@ message TBlobPiece
     oneof CompressionMetadata
     {
         TNotCompressedBlobPieceMarker NotCompressedMarker = 4;
-        TCompressionMetadata CompressedMetadata = 5;
+        NCloud.NProto.TBlobCompressionInfo CompressedMetadata = 5;
     }
 }
 

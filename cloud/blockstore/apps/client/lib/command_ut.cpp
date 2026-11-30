@@ -959,9 +959,11 @@ Y_UNIT_TEST_SUITE(TCommandTest)
                     {"notCompressedMarker": {}},
                     {"compressedMetadata": {
                         "codec": "COMPRESSION_CODEC_ZSTD_3",
-                        "chunkSize": 8192,
-                        "plainChunks": {"compressedChunkSize": [123]},
-                        "lastChunkSize": 4096
+                        "compressedChunkSizes": [123, 0],
+                        "regularChunks": {
+                            "maxUncompressedChunkSize": 8192,
+                            "lastUncompressedChunkSize": 4096
+                        }
                     }}
                 ]
             })");
@@ -1000,15 +1002,16 @@ Y_UNIT_TEST_SUITE(TCommandTest)
         const auto& metadata = piece.GetCompressedMetadata();
         UNIT_ASSERT(
             metadata.GetCodec() == NCloud::NProto::COMPRESSION_CODEC_ZSTD_3);
-        UNIT_ASSERT_VALUES_EQUAL(8192, metadata.GetChunkSize());
-        UNIT_ASSERT(metadata.HasPlainChunks());
+        UNIT_ASSERT(metadata.HasRegularChunks());
         UNIT_ASSERT_VALUES_EQUAL(
-            1,
-            metadata.GetPlainChunks().CompressedChunkSizeSize());
+            8192,
+            metadata.GetRegularChunks().GetMaxUncompressedChunkSize());
+        UNIT_ASSERT_VALUES_EQUAL(2, metadata.CompressedChunkSizesSize());
+        UNIT_ASSERT_VALUES_EQUAL(123, metadata.GetCompressedChunkSizes(0));
+        UNIT_ASSERT_VALUES_EQUAL(0, metadata.GetCompressedChunkSizes(1));
         UNIT_ASSERT_VALUES_EQUAL(
-            123,
-            metadata.GetPlainChunks().GetCompressedChunkSize(0));
-        UNIT_ASSERT_VALUES_EQUAL(4096, metadata.GetLastChunkSize());
+            4096,
+            metadata.GetRegularChunks().GetLastUncompressedChunkSize());
     }
 
     Y_UNIT_TEST(ShouldAcceptFullAndRawBlobIdsInDescribeBlob)

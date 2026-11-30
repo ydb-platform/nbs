@@ -273,7 +273,7 @@ Y_UNIT_TEST_SUITE(TNonreplReadTests)
         UNIT_ASSERT(!HasError(compressedOrError.GetError()));
         const auto compressed = compressedOrError.ExtractResult();
         NKikimr::TLogoBlobID
-            logoBlobID2(42, 1, 1, 3, compressed.Data.size(), 0);
+            logoBlobID2(42, 1, 1, 3, compressed.Content.size(), 0);
         NKikimrProto::TLogoBlobID protoLogoBlobID2;
         NKikimr::LogoBlobIDFromLogoBlobID(logoBlobID2, &protoLogoBlobID2);
 
@@ -290,8 +290,7 @@ Y_UNIT_TEST_SUITE(TNonreplReadTests)
         NProto::TBlobPiece TBlobPiece2;
         TBlobPiece2.MutableBlobId()->CopyFrom(protoLogoBlobID2);
         TBlobPiece2.SetBSGroupId(2181038123);
-        TBlobPiece2.MutableCompressedMetadata()->CopyFrom(
-            compressed.Compression);
+        TBlobPiece2.MutableCompressedMetadata()->CopyFrom(compressed.Info);
         TBlobPiece2.MutableRanges()->Add(std::move(RangeInBlob2_1));
         TBlobPiece2.MutableRanges()->Add(std::move(RangeInBlob2_2));
 
@@ -313,7 +312,7 @@ Y_UNIT_TEST_SUITE(TNonreplReadTests)
         auto fillResponse = [&] (auto readBlob) {
             UNIT_ASSERT_EQUAL(readBlob->QuerySize, 1);
             const auto expectedSize = readBlob->Queries[0].Id == logoBlobID2
-                                          ? compressed.Data.size()
+                                          ? compressed.Content.size()
                                           : blockSize * 3;
             UNIT_ASSERT_EQUAL(readBlob->Queries[0].Size, expectedSize);
 
@@ -331,7 +330,7 @@ Y_UNIT_TEST_SUITE(TNonreplReadTests)
 
                 getResult->Responses[0].Buffer.Insert(
                     getResult->Responses[0].Buffer.End(),
-                    TRope(compressed.Data));
+                    TRope(compressed.Content));
             } else if (readBlob->Queries[0].Id == logoBlobID1) {
                 UNIT_ASSERT_EQUAL(readBlob->Queries[0].Shift, blockSize);
 
