@@ -43,7 +43,6 @@ namespace NCloud::NFileStore::NStorage {
 
 #define FILESTORE_SERVICE_REQUESTS_FWD_TO_SHARD_BY_NODE_ID(xxx, ...)           \
     xxx(AccessNode,                         __VA_ARGS__)                       \
-    xxx(SetNodeAttr,                        __VA_ARGS__)                       \
     xxx(RemoveNodeXAttr,                    __VA_ARGS__)                       \
                                                                                \
     xxx(ReadLink,                           __VA_ARGS__)                       \
@@ -63,6 +62,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(ReadData,                           __VA_ARGS__)                       \
     xxx(ListNodes,                          __VA_ARGS__)                       \
     xxx(GetNodeAttr,                        __VA_ARGS__)                       \
+    xxx(SetNodeAttr,                        __VA_ARGS__)                       \
     xxx(CreateHandle,                       __VA_ARGS__)                       \
     xxx(CreateNode,                         __VA_ARGS__)                       \
     xxx(GetNodeXAttr,                       __VA_ARGS__)                       \

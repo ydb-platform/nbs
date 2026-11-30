@@ -48,6 +48,7 @@ SRCS(
     service_actor_readdata.cpp
     service_actor_renamenode.cpp
     service_actor_resizefs.cpp
+    service_actor_setnodeattr.cpp
     service_actor_statfs.cpp
     service_actor_unlinknode.cpp
     service_actor_update_stats.cpp

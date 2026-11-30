@@ -147,193 +147,6 @@ NProto::TNodeAttr CreateHandleWithUmask(
     return response->Record.GetNodeAttr();
 }
 
-void DoShouldApplyUmaskAndInheritDefaultAcl(
-    NProto::TStorageConfig config,
-    TServiceClient& service,
-    const TString& fileSystemId)
-{
-    THeaders headers;
-    auto createSessionResponse =
-        service.InitSession(headers, fileSystemId, "client");
-    const TString sessionId = headers.SessionId;
-    UNIT_ASSERT(createSessionResponse->Record.GetFileStore()
-                    .GetFeatures()
-                    .GetGuestPosixAclEnabled());
-
-    config.SetGuestPosixAclEnabled(false);
-    const auto response = ExecuteChangeStorageConfig(config, service, true);
-    UNIT_ASSERT_VALUES_EQUAL(
-        false,
-        response.GetStorageConfig().GetGuestPosixAclEnabled());
-
-    WaitForTabletStart(service);
-
-    createSessionResponse =
-        service.InitSession(headers, fileSystemId, "client", {}, true);
-    UNIT_ASSERT_VALUES_EQUAL(sessionId, headers.SessionId);
-    UNIT_ASSERT(createSessionResponse->Record.GetFileStore()
-                    .GetFeatures()
-                    .GetGuestPosixAclEnabled());
-
-    const ui32 umask = Permissions("----w--w-");
-
-    const auto testDir = CreateNodeWithUmask(
-        service,
-        headers,
-        TCreateNodeArgs::Directory(
-            RootNodeId,
-            "test-dir",
-            Permissions("rwxrwxrwx")),
-        umask);
-    UNIT_ASSERT_VALUES_EQUAL(Permissions("rwxr-xr-x"), testDir.GetMode());
-
-    const auto ordinaryFile = CreateNodeWithUmask(
-        service,
-        headers,
-        TCreateNodeArgs::File(
-            testDir.GetId(),
-            "ordinary-file",
-            Permissions("rw-rw-rw-")),
-        umask);
-    UNIT_ASSERT_VALUES_EQUAL(Permissions("rw-r--r--"), ordinaryFile.GetMode());
-
-    const auto ordinaryHandle = CreateHandleWithUmask(
-        service,
-        headers,
-        fileSystemId,
-        testDir.GetId(),
-        "ordinary-handle",
-        Permissions("rw-rw-rw-"),
-        umask);
-    UNIT_ASSERT_VALUES_EQUAL(
-        Permissions("rw-r--r--"),
-        ordinaryHandle.GetMode());
-
-    constexpr ui32 namedUid = 12345;
-    constexpr ui32 namedGid = 12346;
-    const TPosixAcl defaultAcl = {
-        MakeAclEntry(ACL_USER_OBJ, "rwx"),
-        MakeAclEntry(ACL_USER, "r-x", namedUid),
-        MakeAclEntry(ACL_GROUP_OBJ, "r--"),
-        MakeAclEntry(ACL_GROUP, "-wx", namedGid),
-        MakeAclEntry(ACL_MASK, "rwx"),
-        MakeAclEntry(ACL_OTHER, "---"),
-    };
-    SetFacl(
-        service,
-        headers,
-        fileSystemId,
-        testDir.GetId(),
-        DefaultAcl,
-        defaultAcl);
-
-    const auto childFile = CreateNodeWithUmask(
-        service,
-        headers,
-        TCreateNodeArgs::File(
-            testDir.GetId(),
-            "child-file",
-            Permissions("rw-rw-rw-")),
-        umask);
-    const auto childHandle = CreateHandleWithUmask(
-        service,
-        headers,
-        fileSystemId,
-        testDir.GetId(),
-        "child-handle",
-        Permissions("rw-rw-rw-"),
-        umask);
-    const auto childDir = CreateNodeWithUmask(
-        service,
-        headers,
-        TCreateNodeArgs::Directory(
-            testDir.GetId(),
-            "child-dir",
-            Permissions("rwxrwxrwx")),
-        umask);
-
-    const TPosixAcl fileAccessAcl = {
-        MakeAclEntry(ACL_USER_OBJ, "rw-"),
-        MakeAclEntry(ACL_USER, "r-x", namedUid),
-        MakeAclEntry(ACL_GROUP_OBJ, "r--"),
-        MakeAclEntry(ACL_GROUP, "-wx", namedGid),
-        MakeAclEntry(ACL_MASK, "rw-"),
-        MakeAclEntry(ACL_OTHER, "---"),
-    };
-    UNIT_ASSERT_VALUES_EQUAL(Permissions("rw-rw----"), childFile.GetMode());
-    AssertFacl(
-        fileAccessAcl,
-        GetFacl(
-            service,
-            headers,
-            fileSystemId,
-            childFile.GetId(),
-            AccessAcl));
-    UNIT_ASSERT_VALUES_EQUAL(Permissions("rw-rw----"), childHandle.GetMode());
-    AssertFacl(
-        fileAccessAcl,
-        GetFacl(
-            service,
-            headers,
-            fileSystemId,
-            childHandle.GetId(),
-            AccessAcl));
-    UNIT_ASSERT_VALUES_EQUAL(Permissions("rwxrwx---"), childDir.GetMode());
-    AssertFacl(
-        defaultAcl,
-        GetFacl(
-            service,
-            headers,
-            fileSystemId,
-            childDir.GetId(),
-            AccessAcl));
-    AssertFacl(
-        defaultAcl,
-        GetFacl(
-            service,
-            headers,
-            fileSystemId,
-            childDir.GetId(),
-            DefaultAcl));
-
-    const auto nestedFile = CreateNodeWithUmask(
-        service,
-        headers,
-        TCreateNodeArgs::File(
-            childDir.GetId(),
-            "nested-file",
-            Permissions("rw-rw-rw-")),
-        umask);
-    const auto nestedHandle = CreateHandleWithUmask(
-        service,
-        headers,
-        fileSystemId,
-        childDir.GetId(),
-        "nested-handle",
-        Permissions("rw-rw-rw-"),
-        umask);
-    UNIT_ASSERT_VALUES_EQUAL(Permissions("rw-rw----"), nestedFile.GetMode());
-    AssertFacl(
-        fileAccessAcl,
-        GetFacl(
-            service,
-            headers,
-            fileSystemId,
-            nestedFile.GetId(),
-            AccessAcl));
-    UNIT_ASSERT_VALUES_EQUAL(
-        Permissions("rw-rw----"),
-        nestedHandle.GetMode());
-    AssertFacl(
-        fileAccessAcl,
-        GetFacl(
-            service,
-            headers,
-            fileSystemId,
-            nestedHandle.GetId(),
-            AccessAcl));
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 
 void CheckShardsSize(
@@ -459,6 +272,54 @@ auto GetFileSystemCounters(TTestEnv& env, const TString& fsId)
     SERVICE_TEST_DECL(name)
 
 // SERVICE_TEST_DIR_CREATION_IN_SHARDS
+
+#define SERVICE_TEST_ALL_SHARDING_MODES(name, configure)                     \
+    void TestImpl##name(                                                     \
+        NProto::TStorageConfig config,                                       \
+        TServiceClient& service,                                             \
+        const TString& fileSystemId);                                        \
+                                                                             \
+    void Run##name(NProto::TStorageConfig config, bool withShards)           \
+    {                                                                        \
+        (configure)(config);                                                 \
+        const TShardedFileSystemConfig fsConfig;                             \
+        if (withShards) {                                                    \
+            const auto shardSize = fsConfig.ShardBlockCount * 4_KB;          \
+            config.SetAutomaticShardCreationEnabled(true);                   \
+            config.SetAutomaticallyCreatedShardSize(shardSize);              \
+            config.SetShardAllocationUnit(shardSize);                        \
+        }                                                                    \
+                                                                             \
+        TTestEnv env({}, config);                                            \
+        const ui32 nodeIdx = env.AddDynamicNode();                           \
+        TServiceClient service(env.GetRuntime(), nodeIdx);                   \
+                                                                             \
+        if (withShards) {                                                    \
+            CreateFileSystem(service, fsConfig);                             \
+        } else {                                                             \
+            service.CreateFileStore(fsConfig.FsId, 1'000);                   \
+        }                                                                    \
+                                                                             \
+        TestImpl##name(config, service, fsConfig.FsId);                      \
+    }                                                                        \
+                                                                             \
+    Y_UNIT_TEST(name##WithoutShards)                                         \
+    {                                                                        \
+        Run##name(MakeStorageConfig(), false);                               \
+    }                                                                        \
+    Y_UNIT_TEST(name##WithShards)                                            \
+    {                                                                        \
+        Run##name(MakeStorageConfig(), true);                                \
+    }                                                                        \
+    Y_UNIT_TEST(name##WithShardsWithDirectoryCreationInShards)               \
+    {                                                                        \
+        Run##name(MakeStorageConfigWithDirectoryCreationInShards(), true);   \
+    }                                                                        \
+                                                                             \
+    void TestImpl##name(                                                     \
+        [[maybe_unused]] NProto::TStorageConfig config,                      \
+        TServiceClient& service,                                             \
+        const TString& fileSystemId)
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -1970,19 +1831,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         }
     }
 
-    Y_UNIT_TEST(ShouldSetAndClearPosixAcls)
+    SERVICE_TEST_ALL_SHARDING_MODES(
+        ShouldSetAndClearPosixAcls,
+        [](NProto::TStorageConfig& config)
+        {
+            config.SetGuestPosixAclEnabled(true);
+        })
     {
-        auto config = MakeStorageConfig();
-        config.SetGuestPosixAclEnabled(true);
-
-        TTestEnv env({}, config);
-        const ui32 nodeIdx = env.AddDynamicNode();
-        TServiceClient service(env.GetRuntime(), nodeIdx);
-
-        const TString fsId = "test";
-        service.CreateFileStore(fsId, 1'000);
-
-        const auto headers = service.InitSession(fsId, "client");
+        const auto headers = service.InitSession(fileSystemId, "client");
 
         const auto id = service.CreateNode(
             headers,
@@ -2003,24 +1859,27 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         };
 
         const auto mode = [&] {
-            return service.GetNodeAttr(headers, fsId, id, "")
+            return service.GetNodeAttr(headers, fileSystemId, id, "")
                 ->Record.GetNode().GetMode();
         };
         constexpr ui64 initialCTime = 333333;
         const auto resetCTime = [&] {
             service.SetNodeAttr(
                 headers,
-                fsId,
+                fileSystemId,
                 TSetNodeAttrArgs(id).SetCTime(initialCTime));
         };
         const auto ctime = [&] {
-            return service.GetNodeAttr(headers, fsId, id, "")
+            return service.GetNodeAttr(headers, fileSystemId, id, "")
                 ->Record.GetNode().GetCTime();
         };
 
         const auto assertNoXattr = [&](const TString& name) {
-            auto missing =
-                service.AssertGetNodeXAttrFailed(headers, fsId, id, name);
+            auto missing = service.AssertGetNodeXAttrFailed(
+                headers,
+                fileSystemId,
+                id,
+                name);
             UNIT_ASSERT_VALUES_EQUAL(
                 ui32(NProto::E_FS_NOXATTR),
                 STATUS_FROM_CODE(missing->GetStatus()));
@@ -2029,7 +1888,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         // Clear the ACL with a header-only xattr.
         const auto clearAcl = [&](const TString& name) {
             auto response = service.SetNodeXAttr(
-                headers, fsId, id, name, SerializeAcl({}));
+                headers, fileSystemId, id, name, SerializeAcl({}));
             UNIT_ASSERT(response->Record.GetXAttrAbsent());
             assertNoXattr(name);
         };
@@ -2039,7 +1898,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         {
             auto request = service.CreateSetNodeXAttrRequest(
                 headers,
-                fsId,
+                fileSystemId,
                 id,
                 AccessAcl,
                 value);
@@ -2069,14 +1928,18 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         // A minimal default ACL is stored without changing the directory mode.
         resetCTime();
-        SetFacl(service, headers, fsId, id, DefaultAcl, minimal);
-        AssertFacl(minimal, GetFacl(service, headers, fsId, id, DefaultAcl));
+        SetFacl(service, headers, fileSystemId, id, DefaultAcl, minimal);
+        AssertFacl(
+            minimal,
+            GetFacl(service, headers, fileSystemId, id, DefaultAcl));
         UNIT_ASSERT_VALUES_EQUAL(01700, mode());
         UNIT_ASSERT_GT(ctime(), initialCTime);
 
         // An extended access ACL is stored and sets the mode's permission bits.
-        SetFacl(service, headers, fsId, id, AccessAcl, extended);
-        AssertFacl(extended, GetFacl(service, headers, fsId, id, AccessAcl));
+        SetFacl(service, headers, fileSystemId, id, AccessAcl, extended);
+        AssertFacl(
+            extended,
+            GetFacl(service, headers, fileSystemId, id, AccessAcl));
         UNIT_ASSERT_VALUES_EQUAL(01751, mode());
 
         // F_CREATE fails on an existing ACL, preserving the ACL and mode.
@@ -2085,7 +1948,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             NProto::TSetNodeXAttrRequest::F_CREATE);
         UNIT_ASSERT_VALUES_EQUAL(E_FS_EXIST, createExisting->GetStatus());
         UNIT_ASSERT(!createExisting->Record.GetXAttrAbsent());
-        AssertFacl(extended, GetFacl(service, headers, fsId, id, AccessAcl));
+        AssertFacl(
+            extended,
+            GetFacl(service, headers, fileSystemId, id, AccessAcl));
         UNIT_ASSERT_VALUES_EQUAL(01751, mode());
 
         // A malformed replacement leaves the stored ACL and mode intact.
@@ -2093,38 +1958,52 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             "bad",
             NProto::TSetNodeXAttrRequest::F_REPLACE);
         UNIT_ASSERT_VALUES_EQUAL(E_FS_INVAL, replaceMalformed->GetStatus());
-        AssertFacl(extended, GetFacl(service, headers, fsId, id, AccessAcl));
+        AssertFacl(
+            extended,
+            GetFacl(service, headers, fileSystemId, id, AccessAcl));
         UNIT_ASSERT_VALUES_EQUAL(01751, mode());
 
         // Clearing the default ACL preserves the access ACL.
         resetCTime();
         clearAcl(DefaultAcl);
-        AssertFacl(extended, GetFacl(service, headers, fsId, id, AccessAcl));
+        AssertFacl(
+            extended,
+            GetFacl(service, headers, fileSystemId, id, AccessAcl));
         UNIT_ASSERT_GT(ctime(), initialCTime);
 
         // Changing a named ACL entry preserves the mode and updates ctime.
         auto changedAcl = extended;
         changedAcl[1] = MakeAclEntry(ACL_USER, "r--", 12345);
         resetCTime();
-        SetFacl(service, headers, fsId, id, AccessAcl, changedAcl);
-        AssertFacl(changedAcl, GetFacl(service, headers, fsId, id, AccessAcl));
+        SetFacl(service, headers, fileSystemId, id, AccessAcl, changedAcl);
+        AssertFacl(
+            changedAcl,
+            GetFacl(service, headers, fileSystemId, id, AccessAcl));
         UNIT_ASSERT_VALUES_EQUAL(01751, mode());
         UNIT_ASSERT_GT(ctime(), initialCTime);
 
         // Chmod updates the access ACL's mask and other permissions.
-        service.SetNodeAttr(headers, fsId, TSetNodeAttrArgs(id).SetMode(01740));
+        service.SetNodeAttr(
+            headers,
+            fileSystemId,
+            TSetNodeAttrArgs(id).SetMode(01740));
         UNIT_ASSERT_VALUES_EQUAL(01740, mode());
         auto updatedAcl = changedAcl;
         updatedAcl[3] = MakeAclEntry(ACL_MASK, "r--");
         updatedAcl[4] = MakeAclEntry(ACL_OTHER, "---");
-        AssertFacl(updatedAcl, GetFacl(service, headers, fsId, id, AccessAcl));
+        AssertFacl(
+            updatedAcl,
+            GetFacl(service, headers, fileSystemId, id, AccessAcl));
 
         // Repeating chmod preserves the access ACL value and version.
         const auto aclAfterChmod =
-            service.GetNodeXAttr(headers, fsId, id, AccessAcl);
-        service.SetNodeAttr(headers, fsId, TSetNodeAttrArgs(id).SetMode(01740));
+            service.GetNodeXAttr(headers, fileSystemId, id, AccessAcl);
+        service.SetNodeAttr(
+            headers,
+            fileSystemId,
+            TSetNodeAttrArgs(id).SetMode(01740));
         const auto aclAfterRepeatedChmod =
-            service.GetNodeXAttr(headers, fsId, id, AccessAcl);
+            service.GetNodeXAttr(headers, fileSystemId, id, AccessAcl);
         UNIT_ASSERT_VALUES_EQUAL(
             aclAfterChmod->Record.GetVersion(),
             aclAfterRepeatedChmod->Record.GetVersion());
@@ -2135,7 +2014,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         // A minimal access ACL updates the mode and removes the stored xattr.
         auto response = service.SetNodeXAttr(
             headers,
-            fsId,
+            fileSystemId,
             id,
             AccessAcl,
             SerializeAcl(minimal));
@@ -2144,27 +2023,24 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         UNIT_ASSERT_VALUES_EQUAL(01640, mode());
 
         // A header-only access ACL removes the xattr and preserves the mode.
-        SetFacl(service, headers, fsId, id, AccessAcl, extended);
-        AssertFacl(extended, GetFacl(service, headers, fsId, id, AccessAcl));
+        SetFacl(service, headers, fileSystemId, id, AccessAcl, extended);
+        AssertFacl(
+            extended,
+            GetFacl(service, headers, fileSystemId, id, AccessAcl));
         resetCTime();
         clearAcl(AccessAcl);
         UNIT_ASSERT_VALUES_EQUAL(01751, mode());
         UNIT_ASSERT_GT(ctime(), initialCTime);
     }
 
-    Y_UNIT_TEST(ShouldStoreMalformedPosixAclXAttrWithPosixAclDisabled)
+    SERVICE_TEST_ALL_SHARDING_MODES(
+        ShouldStoreMalformedPosixAclXAttrWithPosixAclDisabled,
+        [](NProto::TStorageConfig& config)
+        {
+            config.SetGuestPosixAclEnabled(false);
+        })
     {
-        auto config = MakeStorageConfig();
-        config.SetGuestPosixAclEnabled(false);
-
-        TTestEnv env({}, config);
-        const ui32 nodeIdx = env.AddDynamicNode();
-        TServiceClient service(env.GetRuntime(), nodeIdx);
-
-        const TString fsId = "test";
-        service.CreateFileStore(fsId, 1'000);
-
-        const auto headers = service.InitSession(fsId, "client");
+        const auto headers = service.InitSession(fileSystemId, "client");
         const auto id = service
                             .CreateNode(
                                 headers,
@@ -2173,52 +2049,213 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         // With ACL processing disabled, a malformed access ACL can be stored.
         const TString malformedValue = "malformed value";
-        const auto setXAttr =
-            service.SetNodeXAttr(headers, fsId, id, AccessAcl, malformedValue);
+        const auto setXAttr = service.SetNodeXAttr(
+            headers,
+            fileSystemId,
+            id,
+            AccessAcl,
+            malformedValue);
         UNIT_ASSERT(!setXAttr->Record.GetXAttrAbsent());
 
         // Chmod changes the mode and preserves the malformed ACL bytes.
         const auto setAttr = service.SetNodeAttr(
             headers,
-            fsId,
+            fileSystemId,
             TSetNodeAttrArgs(id).SetMode(0640));
         UNIT_ASSERT_VALUES_EQUAL(0640, setAttr->Record.GetNode().GetMode());
         UNIT_ASSERT_VALUES_EQUAL(
             malformedValue,
-            service.GetNodeXAttr(headers, fsId, id, AccessAcl)
+            service.GetNodeXAttr(headers, fileSystemId, id, AccessAcl)
                 ->Record.GetValue());
     }
 
-    Y_UNIT_TEST(ShouldApplyUmaskAndInheritDefaultAclWithoutShards)
+    SERVICE_TEST_ALL_SHARDING_MODES(
+        ShouldApplyUmaskAndInheritDefaultAcl,
+        [](NProto::TStorageConfig& config)
+        {
+            config.SetGuestPosixAclEnabled(true);
+        })
     {
-        auto config = MakeStorageConfig();
-        config.SetGuestPosixAclEnabled(true);
+        THeaders headers;
+        auto createSessionResponse =
+            service.InitSession(headers, fileSystemId, "client");
+        const TString sessionId = headers.SessionId;
+        UNIT_ASSERT(createSessionResponse->Record.GetFileStore()
+                        .GetFeatures()
+                        .GetGuestPosixAclEnabled());
 
-        TTestEnv env({}, config);
-        const ui32 nodeIdx = env.AddDynamicNode();
-        TServiceClient service(env.GetRuntime(), nodeIdx);
+        config.SetGuestPosixAclEnabled(false);
+        const auto response = ExecuteChangeStorageConfig(config, service, true);
+        UNIT_ASSERT_VALUES_EQUAL(
+            false,
+            response.GetStorageConfig().GetGuestPosixAclEnabled());
 
-        const TString fileSystemId = "test";
-        service.CreateFileStore(fileSystemId, 1'000);
+        WaitForTabletStart(service);
 
-        DoShouldApplyUmaskAndInheritDefaultAcl(
-            config,
+        createSessionResponse =
+            service.InitSession(headers, fileSystemId, "client", {}, true);
+        UNIT_ASSERT_VALUES_EQUAL(sessionId, headers.SessionId);
+        UNIT_ASSERT(createSessionResponse->Record.GetFileStore()
+                        .GetFeatures()
+                        .GetGuestPosixAclEnabled());
+
+        const ui32 umask = Permissions("----w--w-");
+
+        const auto testDir = CreateNodeWithUmask(
             service,
-            fileSystemId);
-    }
+            headers,
+            TCreateNodeArgs::Directory(
+                RootNodeId,
+                "test-dir",
+                Permissions("rwxrwxrwx")),
+            umask);
+        UNIT_ASSERT_VALUES_EQUAL(Permissions("rwxr-xr-x"), testDir.GetMode());
 
-    SERVICE_TEST_DIR_CREATION_IN_SHARDS(
-        ShouldApplyUmaskAndInheritDefaultAclWithShards)
-    {
-        config.SetGuestPosixAclEnabled(true);
-
-        TShardedFileSystemConfig fsConfig;
-        CREATE_ENV_AND_SHARDED_FILESYSTEM();
-
-        DoShouldApplyUmaskAndInheritDefaultAcl(
-            config,
+        const auto ordinaryFile = CreateNodeWithUmask(
             service,
-            fsConfig.FsId);
+            headers,
+            TCreateNodeArgs::File(
+                testDir.GetId(),
+                "ordinary-file",
+                Permissions("rw-rw-rw-")),
+            umask);
+        UNIT_ASSERT_VALUES_EQUAL(Permissions("rw-r--r--"), ordinaryFile.GetMode());
+
+        const auto ordinaryHandle = CreateHandleWithUmask(
+            service,
+            headers,
+            fileSystemId,
+            testDir.GetId(),
+            "ordinary-handle",
+            Permissions("rw-rw-rw-"),
+            umask);
+        UNIT_ASSERT_VALUES_EQUAL(
+            Permissions("rw-r--r--"),
+            ordinaryHandle.GetMode());
+
+        constexpr ui32 namedUid = 12345;
+        constexpr ui32 namedGid = 12346;
+        const TPosixAcl defaultAcl = {
+            MakeAclEntry(ACL_USER_OBJ, "rwx"),
+            MakeAclEntry(ACL_USER, "r-x", namedUid),
+            MakeAclEntry(ACL_GROUP_OBJ, "r--"),
+            MakeAclEntry(ACL_GROUP, "-wx", namedGid),
+            MakeAclEntry(ACL_MASK, "rwx"),
+            MakeAclEntry(ACL_OTHER, "---"),
+        };
+        SetFacl(
+            service,
+            headers,
+            fileSystemId,
+            testDir.GetId(),
+            DefaultAcl,
+            defaultAcl);
+
+        const auto childFile = CreateNodeWithUmask(
+            service,
+            headers,
+            TCreateNodeArgs::File(
+                testDir.GetId(),
+                "child-file",
+                Permissions("rw-rw-rw-")),
+            umask);
+        const auto childHandle = CreateHandleWithUmask(
+            service,
+            headers,
+            fileSystemId,
+            testDir.GetId(),
+            "child-handle",
+            Permissions("rw-rw-rw-"),
+            umask);
+        const auto childDir = CreateNodeWithUmask(
+            service,
+            headers,
+            TCreateNodeArgs::Directory(
+                testDir.GetId(),
+                "child-dir",
+                Permissions("rwxrwxrwx")),
+            umask);
+
+        const TPosixAcl fileAccessAcl = {
+            MakeAclEntry(ACL_USER_OBJ, "rw-"),
+            MakeAclEntry(ACL_USER, "r-x", namedUid),
+            MakeAclEntry(ACL_GROUP_OBJ, "r--"),
+            MakeAclEntry(ACL_GROUP, "-wx", namedGid),
+            MakeAclEntry(ACL_MASK, "rw-"),
+            MakeAclEntry(ACL_OTHER, "---"),
+        };
+        UNIT_ASSERT_VALUES_EQUAL(Permissions("rw-rw----"), childFile.GetMode());
+        AssertFacl(
+            fileAccessAcl,
+            GetFacl(
+                service,
+                headers,
+                fileSystemId,
+                childFile.GetId(),
+                AccessAcl));
+        UNIT_ASSERT_VALUES_EQUAL(Permissions("rw-rw----"), childHandle.GetMode());
+        AssertFacl(
+            fileAccessAcl,
+            GetFacl(
+                service,
+                headers,
+                fileSystemId,
+                childHandle.GetId(),
+                AccessAcl));
+        UNIT_ASSERT_VALUES_EQUAL(Permissions("rwxrwx---"), childDir.GetMode());
+        AssertFacl(
+            defaultAcl,
+            GetFacl(
+                service,
+                headers,
+                fileSystemId,
+                childDir.GetId(),
+                AccessAcl));
+        AssertFacl(
+            defaultAcl,
+            GetFacl(
+                service,
+                headers,
+                fileSystemId,
+                childDir.GetId(),
+                DefaultAcl));
+
+        const auto nestedFile = CreateNodeWithUmask(
+            service,
+            headers,
+            TCreateNodeArgs::File(
+                childDir.GetId(),
+                "nested-file",
+                Permissions("rw-rw-rw-")),
+            umask);
+        const auto nestedHandle = CreateHandleWithUmask(
+            service,
+            headers,
+            fileSystemId,
+            childDir.GetId(),
+            "nested-handle",
+            Permissions("rw-rw-rw-"),
+            umask);
+        UNIT_ASSERT_VALUES_EQUAL(Permissions("rw-rw----"), nestedFile.GetMode());
+        AssertFacl(
+            fileAccessAcl,
+            GetFacl(
+                service,
+                headers,
+                fileSystemId,
+                nestedFile.GetId(),
+                AccessAcl));
+        UNIT_ASSERT_VALUES_EQUAL(
+            Permissions("rw-rw----"),
+            nestedHandle.GetMode());
+        AssertFacl(
+            fileAccessAcl,
+            GetFacl(
+                service,
+                headers,
+                fileSystemId,
+                nestedHandle.GetId(),
+                AccessAcl));
     }
 
     SERVICE_TEST(ShouldCreateDirectoryStructureInLeader)

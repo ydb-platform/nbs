@@ -233,10 +233,9 @@ void TIndexTabletActor::ExecuteTx_SetNodeAttr(
     }
 
     NProto::TNode attrs = CopyAttrs(args.Node->Attrs, mode);
+
     if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MODE)) {
-        attrs.SetMode(
-            args.UpdatedAccessAcl ? args.UpdatedAccessAcl->Mode
-                                  : update.GetMode());
+        attrs.SetMode(update.GetMode());
     }
     if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_UID)) {
         attrs.SetUid(update.GetUid());

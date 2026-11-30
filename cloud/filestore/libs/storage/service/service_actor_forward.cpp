@@ -9,8 +9,6 @@
 
 #include <cloud/storage/core/libs/diagnostics/trace_serializer.h>
 
-#include <type_traits>
-
 namespace NCloud::NFileStore::NStorage {
 
 using namespace NActors;
@@ -318,11 +316,6 @@ void TStorageServiceActor::ForwardRequestToShard(
 
     const NProto::TFileStore& filestore = session->FileStore;
 
-    if constexpr (std::is_same_v<TMethod, TEvService::TSetNodeAttrMethod>) {
-        msg->Record.MutableHeaders()->SetGuestPosixAclEnabled(
-            filestore.GetFeatures().GetGuestPosixAclEnabled());
-    }
-
     if (!forceBehaveAsShard) {
         msg->Record.MutableHeaders()->SetBehaveAsDirectoryTablet(
             filestore.GetFeatures().GetDirectoryCreationInShardsEnabled());
@@ -462,6 +455,14 @@ TStorageServiceActor::ForwardRequestToShard<TEvService::TGetNodeAttrMethod>(
     TSessionInfo* session);
 
 template void
+TStorageServiceActor::ForwardRequestToShard<TEvService::TSetNodeAttrMethod>(
+    const TActorContext& ctx,
+    const TEvService::TSetNodeAttrMethod::TRequest::TPtr& ev,
+    bool forceBehaveAsShard,
+    ui64 entityId,
+    TSessionInfo* session);
+
+    template void
 TStorageServiceActor::ForwardRequestToShard<TEvService::TRenameNodeMethod>(
     const TActorContext& ctx,
     const TEvService::TRenameNodeMethod::TRequest::TPtr& ev,
