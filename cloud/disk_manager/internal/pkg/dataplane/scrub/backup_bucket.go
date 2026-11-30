@@ -2,12 +2,14 @@ package scrub
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	tasks_common "github.com/ydb-platform/nbs/cloud/tasks/common"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
+	"golang.org/x/sync/errgroup"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -329,4 +331,107 @@ func ScrubBackupChunks(
 	}
 
 	return s.stats, nil
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func (s *BackupBucketStats) add(other BackupBucketStats) {
+	s.OK += other.OK
+	s.OKBytes += other.OKBytes
+	s.Missing += other.Missing
+	s.Pending += other.Pending
+	s.AwaitingDeletion += other.AwaitingDeletion
+	s.AwaitingDeletionBytes += other.AwaitingDeletionBytes
+	s.Extra += other.Extra
+	s.ExtraBytes += other.ExtraBytes
+	s.Young += other.Young
+	s.YoungBytes += other.YoungBytes
+}
+
+// Lets the parts running at the same time share one sink.
+type lockedBackupBucketSink struct {
+	mutex sync.Mutex
+	sink  BackupBucketSink
+}
+
+func (s *lockedBackupBucketSink) Missing(chunkID string) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.sink.Missing(chunkID)
+}
+
+func (s *lockedBackupBucketSink) Extra(chunk backup.ChunkObject) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.sink.Extra(chunk)
+}
+
+// Prefixes that together take every chunk ID: one per printable ASCII
+// character. Chunk IDs start with the ID of the task that wrote the chunk, so
+// in practice only the hexadecimal digits have chunks; the rest make sure
+// that nothing else is left out.
+func ChunkIDPrefixes() []string {
+	var prefixes []string
+	for character := '!'; character <= '~'; character++ {
+		prefixes = append(prefixes, string(character))
+	}
+	return prefixes
+}
+
+// Runs ScrubBackupChunks for every prefix, up to parallelism at a time, and
+// sums the results. The sink and onPartDone are never called concurrently.
+// onPartDone may be nil.
+func ScrubBackupBucket(
+	ctx context.Context,
+	lister ChunkLister,
+	followerStorage FollowerStorage,
+	idPrefixes []string,
+	parallelism int,
+	minAge time.Duration,
+	now time.Time,
+	sink BackupBucketSink,
+	onPartDone func(idPrefix string, stats BackupBucketStats),
+) (BackupBucketStats, error) {
+
+	lockedSink := &lockedBackupBucketSink{sink: sink}
+
+	var mutex sync.Mutex
+	var total BackupBucketStats
+
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(parallelism)
+
+	for _, idPrefix := range idPrefixes {
+		idPrefix := idPrefix
+		group.Go(func() error {
+			stats, err := ScrubBackupChunks(
+				groupCtx,
+				lister,
+				followerStorage,
+				idPrefix,
+				minAge,
+				now,
+				lockedSink,
+			)
+			if err != nil {
+				return err
+			}
+
+			mutex.Lock()
+			defer mutex.Unlock()
+
+			total.add(stats)
+			if onPartDone != nil {
+				onPartDone(idPrefix, stats)
+			}
+			return nil
+		})
+	}
+
+	err := group.Wait()
+	if err != nil {
+		return BackupBucketStats{}, err
+	}
+
+	return total, nil
 }

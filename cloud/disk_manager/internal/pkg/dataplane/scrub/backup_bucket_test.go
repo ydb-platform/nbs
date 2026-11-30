@@ -348,3 +348,69 @@ func TestScrubBackupChunksTakesOnlyThePrefix(t *testing.T) {
 	require.Equal(t, []string{"a2"}, sink.missing)
 	require.Empty(t, sink.extra)
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+func TestScrubBackupBucketSumsTheParts(t *testing.T) {
+	sink := &recordingSink{}
+	var done []string
+
+	stats, err := ScrubBackupBucket(
+		context.Background(),
+		&fakeLister{objects: []backup.ChunkObject{
+			oldObject("a1", 1),
+			oldObject("b1", 2),
+		}},
+		&fakeFollowerStorage{rows: []storage.FollowerChunk{
+			{ChunkID: "a1", Copied: true},
+			{ChunkID: "a2", Copied: true},
+			{ChunkID: "b1", Copied: true},
+			{ChunkID: "b2", Copied: true},
+		}},
+		[]string{"a", "b"}, // idPrefixes
+		2,                  // parallelism
+		testMinAge,
+		testNow,
+		sink,
+		func(idPrefix string, stats BackupBucketStats) {
+			require.Equal(
+				t,
+				BackupBucketStats{OK: 1, OKBytes: stats.OKBytes, Missing: 1},
+				stats,
+			)
+			done = append(done, idPrefix)
+		},
+	)
+	require.NoError(t, err)
+
+	require.Equal(t, BackupBucketStats{OK: 2, OKBytes: 3, Missing: 2}, stats)
+	require.ElementsMatch(t, []string{"a2", "b2"}, sink.missing)
+	require.ElementsMatch(t, []string{"a", "b"}, done)
+}
+
+func TestScrubBackupBucketFailsWhenAPartFails(t *testing.T) {
+	_, err := ScrubBackupBucket(
+		context.Background(),
+		&fakeLister{},
+		&fakeFollowerStorage{
+			readErr: errors.NewRetriableErrorf("stream is broken"),
+		},
+		[]string{"a", "b"}, // idPrefixes
+		2,                  // parallelism
+		testMinAge,
+		testNow,
+		&recordingSink{},
+		nil, // onPartDone
+	)
+	require.Error(t, err)
+	require.True(t, errors.Is(err, errors.NewEmptyRetriableError()))
+}
+
+func TestChunkIDPrefixesCoverEveryPrintableFirstCharacter(t *testing.T) {
+	prefixes := ChunkIDPrefixes()
+
+	require.Len(t, prefixes, 94)
+	for character := '!'; character <= '~'; character++ {
+		require.Contains(t, prefixes, string(character))
+	}
+}
