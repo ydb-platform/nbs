@@ -81,6 +81,8 @@ class TDumpEventsCommand final
 {
 private:
     const TCommonFilterParams CommonFilterParams;
+    const int OutputFd;
+    const TDiskSpaceReader ReadDiskSpace;
 
     IRequestFilterPtr Filter = CreateRequestFilterAccept();
 
@@ -93,7 +95,17 @@ private:
 
 public:
     TDumpEventsCommand()
+#if defined(_unix_)
+        : TDumpEventsCommand(STDOUT_FILENO, ReportDumpSpace)
+#else
+        : TDumpEventsCommand(-1, nullptr)
+#endif
+    {}
+
+    TDumpEventsCommand(int outputFd, TDiskSpaceReader readDiskSpace)
         : CommonFilterParams(Opts)
+        , OutputFd(outputFd)
+        , ReadDiskSpace(readDiskSpace)
     {
         const auto requestTypes = GetRequestTypes();
         TVector<TString> requestNames;
@@ -265,10 +277,10 @@ private:
         return availableBytes;
     }
 
-    static TMaybe<ui64> ReportOutputFileSpace()
+    static TMaybe<ui64> ReportOutputFileSpace(int outputFd)
     {
         struct statvfs info;
-        if (::fstatvfs(STDOUT_FILENO, &info) != 0) {
+        if (::fstatvfs(outputFd, &info) != 0) {
             const int error = LastSystemError();
             Cerr << "Cannot check free space on " << OutputFilesystem << ": "
                  << LastSystemErrorText(error) << Endl;
@@ -290,13 +302,30 @@ private:
         PrintAvailableSpace(OutputFilesystem, availableBytes);
         return availableBytes;
     }
+
+    static TMaybe<ui64> ReportDumpSpace(int outputFd, bool fileOutput)
+    {
+        if (fileOutput) {
+            return ReportOutputFileSpace(outputFd);
+        }
+
+        const auto availableBytes = ReportAvailableSpace("/");
+        struct stat rootStat;
+        struct stat cwdStat;
+        if (::stat("/", &rootStat) == 0 && ::stat(".", &cwdStat) == 0 &&
+            rootStat.st_dev != cwdStat.st_dev)
+        {
+            ReportAvailableSpace(".");
+        }
+        return availableBytes;
+    }
 #endif
 
     bool CheckDiskSpace()
     {
 #if defined(_unix_)
         struct stat info;
-        if (::fstat(STDOUT_FILENO, &info) != 0) {
+        if (::fstat(OutputFd, &info) != 0) {
             return true;
         }
 
@@ -321,18 +350,7 @@ private:
              << FormatByteSize(*estimatedBytes / DumpSizeMultiplier) << ")."
              << Endl;
 
-        const auto availableBytes =
-            fileOutput ? ReportOutputFileSpace() : ReportAvailableSpace("/");
-        if (!fileOutput) {
-            struct stat rootStat;
-            struct stat cwdStat;
-            if (::stat("/", &rootStat) == 0 && ::stat(".", &cwdStat) == 0 &&
-                rootStat.st_dev != cwdStat.st_dev)
-            {
-                ReportAvailableSpace(".");
-            }
-        }
-
+        const auto availableBytes = ReadDiskSpace(OutputFd, fileOutput);
         if (!availableBytes) {
             return false;
         }
@@ -345,6 +363,8 @@ private:
                  << " must remain after writing." << Endl;
             return false;
         }
+#else
+        Y_UNUSED(OutputFd, ReadDiskSpace);
 #endif
         return true;
     }
@@ -388,6 +408,11 @@ bool HasSpaceForDump(ui64 availableBytes, ui64 estimatedBytes) noexcept
 TCommandPtr NewDumpEventsCommand()
 {
     return std::make_shared<TDumpEventsCommand>();
+}
+
+TCommandPtr NewDumpEventsCommand(int outputFd, TDiskSpaceReader readDiskSpace)
+{
+    return std::make_shared<TDumpEventsCommand>(outputFd, readDiskSpace);
 }
 
 }   // namespace NCloud::NFileStore::NProfileTool
