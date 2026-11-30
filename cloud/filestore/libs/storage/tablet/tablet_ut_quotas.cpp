@@ -147,6 +147,34 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
             tablet.ListQuotas()->Record.QuotasSize());
     }
 
+    Y_UNIT_TEST(ShouldNotEnforceMaxQuotasLimitInShards)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.ConfigureAsShard(1, "main_fs_s1", "main_fs");
+
+        // a shard may still hold quotas already deleted on the main tablet, so
+        // it accepts any quota the main tablet propagates
+        for (ui32 quotaId = 1; quotaId <= MaxQuotas + 1; ++quotaId) {
+            auto request = tablet.CreateSetQuotaRequest("", 1_GB, 100);
+            request->Record.SetQuotaId(quotaId);
+            tablet.SendRequest(std::move(request));
+            auto response = tablet.RecvSetQuotaResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response->GetError().GetCode(),
+                response->GetError().GetMessage());
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            MaxQuotas + 1,
+            tablet.ListQuotas()->Record.QuotasSize());
+    }
+
     Y_UNIT_TEST(ShouldRejectInvalidSetQuotaRequest)
     {
         TTestEnv env;

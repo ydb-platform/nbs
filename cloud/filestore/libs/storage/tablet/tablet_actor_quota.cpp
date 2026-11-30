@@ -40,7 +40,7 @@ NProto::TError ValidateQuotaKey(bool isMainTablet, const TRequest& request)
         return ValidateQuotaName(request.GetName());
     }
 
-    if (!request.HasQuotaId() || !request.GetQuotaId()) {
+    if (!request.GetQuotaId()) {
         return MakeError(E_ARGUMENT, "quotaId must be non-zero");
     }
 
@@ -112,11 +112,11 @@ void TIndexTabletActor::ExecuteTx_SetQuota(
         }
     }
 
-    if (!quotaId || !FindQuota(quotaId)) {
-        if (GetQuotaCount() >= MaxQuotas) {
-            args.Error = MakeError(E_ARGUMENT, "too many quotas");
-            return;
-        }
+    // only the main tablet decides which quotas exist: a shard may still hold
+    // quotas deleted on the main tablet until it is synchronized
+    if (IsMainTablet() && !quotaId && GetQuotaCount() >= MaxQuotas) {
+        args.Error = MakeError(E_ARGUMENT, "too many quotas");
+        return;
     }
 
     args.Quota = SetQuota(
@@ -158,8 +158,10 @@ void TIndexTabletActor::CompleteTx_SetQuota(
     LOG_INFO(
         ctx,
         TFileStoreComponents::TABLET,
-        "%s Propagating SetQuota to shards (%s)",
+        "%s Propagating SetQuota %u (%s) to shards (%s)",
         LogTag.c_str(),
+        args.Quota.GetQuotaId(),
+        args.Quota.GetName().c_str(),
         JoinSeq(",", shardIds).c_str());
 
     NProto::TSetQuotaRequest request;
