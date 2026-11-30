@@ -67,6 +67,7 @@ public:
     {}
 
     TFuture<TTabletTransportResponse> HandleRequest(
+        const TActorId& pipeServerId,
         const NProtoPrivate::TTabletRdmaRequest& envelope,
         TStringBuf requestBody,
         TCallContextBasePtr callContext) override
@@ -74,14 +75,6 @@ public:
         Y_UNUSED(callContext);
 
         const ui32 methodId = envelope.GetMethodId();
-        const TActorId pipeServerId(
-            envelope.GetPipeServerId().GetRawX1(),
-            envelope.GetPipeServerId().GetRawX2());
-
-        if (!pipeServerId) {
-            return MakeFuture(
-                Reject(E_ARGUMENT, "RDMA request without pipe server"));
-        }
 
         if (!IsRdmaTabletMethod(methodId)) {
             return MakeFuture(Reject(

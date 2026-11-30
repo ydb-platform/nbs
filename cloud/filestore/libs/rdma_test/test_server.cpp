@@ -45,10 +45,10 @@ IServerEndpointPtr TTestRdmaServer::StartEndpoint(
     ui32 port,
     IServerHandlerPtr handler)
 {
-    Host = std::move(host);
-    Port = port;
-    Handler = std::move(handler);
-    return Endpoint;
+    Y_UNUSED(host);
+    Y_UNUSED(port);
+    Y_UNUSED(handler);
+    return nullptr;
 }
 
 IServerEndpointPtr TTestRdmaServer::StartEndpoint(
@@ -56,10 +56,10 @@ IServerEndpointPtr TTestRdmaServer::StartEndpoint(
     ui32 port,
     IServerEndpointHandlerPtr endpointHandler)
 {
-    Y_UNUSED(host);
-    Y_UNUSED(port);
-    Y_UNUSED(endpointHandler);
-    return nullptr;
+    Host = std::move(host);
+    Port = port;
+    EndpointHandler = std::move(endpointHandler);
+    return Endpoint;
 }
 
 void TTestRdmaServer::Start()
@@ -73,9 +73,9 @@ void TTestRdmaServer::DumpHtml(IOutputStream& out) const
     Y_UNUSED(out);
 }
 
-IServerHandlerPtr TTestRdmaServer::GetHandler() const
+bool TTestRdmaServer::HasEndpoint() const
 {
-    return Handler;
+    return EndpointHandler != nullptr;
 }
 
 const TString& TTestRdmaServer::GetHost() const
@@ -86,6 +86,17 @@ const TString& TTestRdmaServer::GetHost() const
 ui32 TTestRdmaServer::GetPort() const
 {
     return Port;
+}
+
+TResultOrError<IServerHandlerPtr> TTestRdmaServer::Connect(
+    TStringBuf externalData) const
+{
+    auto [connection, error] = EndpointHandler->HandleConnect(externalData);
+    if (HasError(error)) {
+        return error;
+    }
+
+    return std::move(connection.RequestHandler);
 }
 
 }   // namespace NCloud::NFileStore::NStorage
