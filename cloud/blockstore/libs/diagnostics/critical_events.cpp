@@ -9,6 +9,7 @@
 
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 
+#include <util/generic/algorithm.h>
 #include <util/generic/hash.h>
 #include <util/str_stl.h>
 #include <util/string/builder.h>
@@ -104,7 +105,7 @@ struct TCriticalEvents
     TAdaptiveLock Lock;
     TCriticalEventCounterMap Counters;
     // Events subtrees; null until the bootstrap attaches monitoring.
-    NMonitoring::TDynamicCountersPtr AppCountersRoot;
+    NMonitoring::TDynamicCountersPtr ProcessCountersRoot;
     NMonitoring::TDynamicCountersPtr VolumeCountersRoot;
 };
 
@@ -122,6 +123,33 @@ TCriticalEvents CriticalEvents;
 // false selects RATE counters.
 // Enabled by early bootstrap together with the callback for counting events.
 bool ProcessEventsGaugesEnabled = false;
+
+// Attach a process or volume GAUGE root.
+// The caller must hold CriticalEvents.Lock.
+void InitGaugeCountersRoot(
+    NMonitoring::TDynamicCountersPtr counters,
+    bool isVolumeRoot)
+{
+    auto& root = isVolumeRoot ? CriticalEvents.VolumeCountersRoot
+                              : CriticalEvents.ProcessCountersRoot;
+
+    // Repeated initialization with the same root is no-op
+    if (root.Get() == counters.Get()) {
+        return;
+    }
+
+    // Preserve startup counts on the first attachment.
+    // When replacing a root, discard pending counts for its event scope and
+    // leave published values in the old tree unchanged.
+    if (root) {
+        EraseNodesIf(
+            CriticalEvents.Counters,
+            [&](const auto& entry)
+            { return entry.first.IsVolumeEvent == isVolumeRoot; });
+    }
+
+    root = std::move(counters);
+}
 
 // Accumulate process events and leave other families on the default path.
 bool AccumulateProcessCriticalEvent(const TString& sensorName)
@@ -154,8 +182,9 @@ void PublishCriticalEventCounters()
     for (auto& [k, e]: CriticalEvents.Counters) {
         // Attach this entry to its counter once the monitoring root is available.
         if (!e.Published) {
-            auto counters = k.IsVolumeEvent ? CriticalEvents.VolumeCountersRoot
-                                            : CriticalEvents.AppCountersRoot;
+            auto counters = k.IsVolumeEvent
+                                ? CriticalEvents.VolumeCountersRoot
+                                : CriticalEvents.ProcessCountersRoot;
             if (!counters) {
                 // Root not initialized yet; keep accumulating in Unpublished
                 continue;
@@ -255,16 +284,9 @@ void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters)
 
     NCloud::InitCriticalEventsCounter(counters, !ProcessEventsGaugesEnabled);
 
-    // Attach the process GAUGE root and clear cached counter pointers so the
-    // next publication uses this root even after repeated initialization.
     if (ProcessEventsGaugesEnabled) {
         with_lock (CriticalEvents.Lock) {
-            CriticalEvents.AppCountersRoot = std::move(counters);
-            for (auto& [key, counter]: CriticalEvents.Counters) {
-                if (!key.IsVolumeEvent) {
-                    counter.Published.Reset();
-                }
-            }
+            InitGaugeCountersRoot(std::move(counters), /*isVolumeRoot=*/false);
         }
     }
 }
@@ -272,7 +294,7 @@ void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters)
 void InitVolumeCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters)
 {
     with_lock (CriticalEvents.Lock) {
-        CriticalEvents.VolumeCountersRoot = counters;
+        InitGaugeCountersRoot(std::move(counters), /*isVolumeRoot=*/true);
     }
 }
 
@@ -286,8 +308,8 @@ void ResetCriticalEventsCounter()
 {
     with_lock (CriticalEvents.Lock) {
         CriticalEvents.Counters.clear();
+        CriticalEvents.ProcessCountersRoot.Reset();
         CriticalEvents.VolumeCountersRoot.Reset();
-        CriticalEvents.AppCountersRoot.Reset();
     }
     ProcessEventsGaugesEnabled = false;
     SetCriticalEventReporter(nullptr);

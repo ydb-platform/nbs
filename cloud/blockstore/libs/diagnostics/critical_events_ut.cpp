@@ -136,7 +136,8 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
     }
 #endif
 
-    // Check that early event counts survive repeated counter initialization.
+    // Check early accumulation and immediate logging before monitoring is
+    // ready.
     void DoShouldKeepEarlyProcessEvents(
         const TString& sensorName,
         TString (*report)(const TString&))
@@ -161,7 +162,6 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
         // Attach monitoring and publish the accumulated event count.
         auto counters = MakeIntrusive<TDynamicCounters>();
         InitCriticalEventsCounter(counters);
-        InitCriticalEventsCounter(counters);
         handler->UpdateStats(true);
         auto counter = counters->FindCounter(sensorName);
         UNIT_ASSERT(counter);
@@ -169,9 +169,7 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
         UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
         UNIT_ASSERT_VALUES_EQUAL(logged, log.Str());
 
-        // Preserve the published value on init, then publish an empty interval.
-        InitCriticalEventsCounter(counters);
-        UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
+        // Publish zero for the next interval without new events.
         handler->UpdateStats(true);
         UNIT_ASSERT_VALUES_EQUAL(0, counter->Val());
     }
@@ -329,6 +327,116 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
         handler->UpdateStats(true);
         published += counter->Val();
         UNIT_ASSERT_VALUES_EQUAL(4000, published);
+    }
+
+    // Check that reinitialization changes GAUGE state only for a different
+    // root.
+    template <typename TInit, typename TReport, typename TFindCounter>
+    void CheckGaugeCounterReinitialization(
+        const TInit& init,
+        const TReport& report,
+        const TFindCounter& findCounter)
+    {
+        auto root = MakeIntrusive<TDynamicCounters>();
+        auto handler = CreateCriticalEventsStatsHandler();
+
+        // Attach the root and publish events before reinitialization.
+        init(root);
+        report();
+        report();
+        handler->UpdateStats(true);
+        auto counter = findCounter(root);
+        UNIT_ASSERT(counter);
+        UNIT_ASSERT_VALUES_EQUAL(2, counter->Val());
+
+        // Reuse the root without changing published or pending counts.
+        report();
+        init(root);
+        UNIT_ASSERT_VALUES_EQUAL(2, counter->Val());
+        handler->UpdateStats(true);
+        UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
+
+        // Replace the root while the old tree has a published value and pending
+        // reports. Keep the published value in the old tree.
+        report();
+        report();
+        auto newRoot = MakeIntrusive<TDynamicCounters>();
+        init(newRoot);
+        handler->UpdateStats(true);
+        auto newCounter = findCounter(newRoot);
+        UNIT_ASSERT_VALUES_EQUAL(0, newCounter ? newCounter->Val() : 0);
+        UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
+
+        // Publish only the reports made after replacement to the new tree.
+        report();
+        report();
+        handler->UpdateStats(true);
+        newCounter = findCounter(newRoot);
+        UNIT_ASSERT(newCounter);
+        UNIT_ASSERT_VALUES_EQUAL(2, newCounter->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, counter->Val());
+    }
+
+    // Check that each process event family preserves counts for the same root
+    // and discards pending counts when the root changes.
+    Y_UNIT_TEST(ShouldReinitializeProcessCountersOnlyOnRootChange)
+    {
+        // Restore default process reporting after checking all event families.
+        Y_DEFER
+        {
+            ResetCriticalEventsCounter();
+        };
+
+        // Check one event from each of the AppCriticalEvents,
+        // AppImpossibleEvents and DiskAgentCriticalEvents families.
+        for (const auto& sensor:
+             {GetCriticalEventForRdmaError(),
+              GetCriticalEventForBug(),
+              GetCriticalEventForDiskAgentConfigMismatch()})
+        {
+            // Start each family with no process counters or pending events.
+            ResetCriticalEventsCounter();
+            InitProcessCriticalEventsReporting();
+
+            // Exercise reinitialization.
+            // Use ReportCriticalEventWithoutLogging() to check impossible
+            // events in debug builds without triggering their debug abort.
+            CheckGaugeCounterReinitialization(
+                /*init=*/[](const TDynamicCountersPtr& root)
+                { InitCriticalEventsCounter(root); },
+                /*report=*/[&] { ReportCriticalEventWithoutLogging(sensor); },
+                /*findCounter=*/[&](const TDynamicCountersPtr& root)
+                { return root->FindCounter(sensor); });
+        }
+    }
+
+    // Check that volume counters preserve counts for the same root and discard
+    // pending counts when the root changes.
+    Y_UNIT_TEST(ShouldReinitializeVolumeCountersOnlyOnRootChange)
+    {
+        // Enable only per-volume reporting for this scenario.
+        ResetCriticalEventsCounter();
+        InitVolumeCriticalEventsReportingMode(NProto::VOLUME_ONLY);
+        Y_DEFER
+        {
+            ResetCriticalEventsCounter();
+            InitVolumeCriticalEventsReportingMode(NProto::APP_ONLY);
+        };
+        const TVolumeLabels labels{"disk", "cloud", "folder"};
+        const auto sensor = GetVolumeSensorName();
+
+        // Exercise reinitialization.
+        CheckGaugeCounterReinitialization(
+            /*init=*/InitVolumeCriticalEventsCounter,
+            /*report=*/[&]
+            { ReportBlockDigestMismatchInBlob(labels, "test event"); },
+            /*findCounter=*/
+            [&](const TDynamicCountersPtr& root)
+            {
+                const auto group = FindVolumeGroup(root, labels);
+                return group ? group->FindCounter(sensor)
+                             : TDynamicCounters::TCounterPtr{};
+            });
     }
 
     void DoShouldEagerlyInitCriticalEventsCounters(

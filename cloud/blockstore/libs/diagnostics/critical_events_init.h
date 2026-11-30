@@ -23,6 +23,8 @@ void InitProcessCriticalEventsReporting();
 void InitVolumeCriticalEventsReportingMode(
     NProto::EVolumeCriticalEventsReportingMode reportingMode);
 
+// Initialize corresponding counters root.
+// Repeated initialization with the same root is no-op.
 void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters);
 void InitVolumeCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters);
 
