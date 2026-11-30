@@ -1,6 +1,6 @@
 #include "host_endpoint.h"
 
-#include "peer_request_channel.h"
+#include "peer_request_sender.h"
 
 namespace NCloud::NBlockStore::NIcV2 {
 
@@ -37,7 +37,7 @@ TPeerStatus THostDataEndpoint::GetStatus() const
 TResultOrError<THostDataEndpoint> CreateHostDataEndpoint(
     TString host,
     ui16 port,
-    IClientEndpointHandlerPtr handler,
+    IClientConnectionHandlerPtr handler,
     IPeerManagerPtr peers,
     TDataConfig dataConfig)
 {
@@ -52,8 +52,8 @@ TResultOrError<THostDataEndpoint> CreateHostDataEndpoint(
     if (HasError(error)) {
         return error;
     }
-    auto channel = CreatePeerRequestChannel(peer);
-    auto endpoint = CreateDataEndpoint(std::move(channel), dataConfig);
+    auto sender = CreateDataRequestSender(peer);
+    auto endpoint = CreateDataEndpoint(std::move(sender), dataConfig);
     return THostDataEndpoint(std::move(peer), std::move(endpoint));
 }
 

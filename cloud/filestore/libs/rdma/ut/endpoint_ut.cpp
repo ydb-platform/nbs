@@ -99,6 +99,17 @@ struct TEarlyRequestServer final
         return endpoint;
     }
 
+    IServerEndpointPtr StartEndpoint(
+        TString host,
+        ui32 port,
+        IServerEndpointHandlerPtr endpointHandler) override
+    {
+        return Server->StartEndpoint(
+            std::move(host),
+            port,
+            std::move(endpointHandler));
+    }
+
     void Join()
     {
         Poller.join();
@@ -129,6 +140,17 @@ struct TNoEndpointServer final
         Y_UNUSED(host);
         Y_UNUSED(port);
         Y_UNUSED(handler);
+        return nullptr;
+    }
+
+    IServerEndpointPtr StartEndpoint(
+        TString host,
+        ui32 port,
+        IServerEndpointHandlerPtr endpointHandler) override
+    {
+        Y_UNUSED(host);
+        Y_UNUSED(port);
+        Y_UNUSED(endpointHandler);
         return nullptr;
     }
 

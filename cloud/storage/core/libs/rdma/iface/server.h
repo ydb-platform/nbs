@@ -4,6 +4,7 @@
 
 #include "buffer.h"
 
+#include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/public.h>
 #include <cloud/storage/core/libs/common/startable.h>
 #include <cloud/storage/core/libs/diagnostics/public.h>
@@ -64,6 +65,41 @@ struct IServerHandler
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct IServerConnectionHandler
+{
+    virtual ~IServerConnectionHandler() = default;
+
+    // Ready for I/O.
+    virtual void HandleConnected() = 0;
+    // Follows HandleConnected. Not called for the connections closed by
+    // IServer::Stop.
+    virtual void HandleDisconnected() = 0;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TServerConnection
+{
+    IServerHandlerPtr RequestHandler;
+    // may be empty
+    IServerConnectionHandlerPtr ConnectionHandler;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct IServerEndpointHandler
+{
+    virtual ~IServerEndpointHandler() = default;
+
+    // Called for every connect request with the data the client passed to
+    // IClient::StartEndpoint. The returned handlers serve the connection. An
+    // error rejects the connection.
+    virtual TResultOrError<TServerConnection> HandleConnect(
+        TStringBuf externalData) = 0;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 struct IServerEndpoint
 {
     virtual ~IServerEndpoint() = default;
@@ -83,6 +119,11 @@ struct IServer
         TString host,
         ui32 port,
         IServerHandlerPtr handler) = 0;
+
+    virtual IServerEndpointPtr StartEndpoint(
+        TString host,
+        ui32 port,
+        IServerEndpointHandlerPtr endpointHandler) = 0;
 
     virtual void DumpHtml(IOutputStream& out) const = 0;
 };

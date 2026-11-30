@@ -8,6 +8,23 @@ option go_package = "github.com/ydb-platform/nbs/cloud/filestore/config";
 
 ////////////////////////////////////////////////////////////////////////////////
 
+message TRdmaEndpoint
+{
+    optional string Host = 1;
+    optional uint32 Port = 2;
+}
+
+message TRdmaTarget
+{
+    // Address and port to listen on ("::" and 10021 by default).
+    optional TRdmaEndpoint Endpoint = 1;
+
+    // Time (in milliseconds) given to the tablet to answer a request received
+    // over RDMA, after which the request is failed with E_TIMEOUT (1 minute by
+    // default). Zero means no timeout.
+    optional uint32 TabletRequestTimeout = 2;
+}
+
 message TRdmaConfig
 {
     // Makes filestore-server listen and accept RDMA connections.
@@ -16,14 +33,13 @@ message TRdmaConfig
     // RDMA server settings.
     optional NCloud.NProto.TRdmaServer Server = 2;
 
-    // Address to listen on ("::" by default).
-    optional string ListenAddress = 3;
+    // Settings of the target that serves the tablet requests in
+    // filestore-server.
+    optional TRdmaTarget Target = 3;
 
-    // Port to listen on (10021 by default).
-    optional uint32 ListenPort = 4;
+    // Makes filestore-vhost connect to filestore-server over RDMA.
+    optional bool ClientEnabled = 4;
 
-    // Time (in milliseconds) given to the tablet to answer a request received
-    // over RDMA, after which the request is failed with E_TIMEOUT (1 minute by
-    // default). Zero means no timeout.
-    optional uint32 TabletRequestTimeout = 5;
+    // RDMA client settings.
+    optional NCloud.NProto.TRdmaClient Client = 5;
 }

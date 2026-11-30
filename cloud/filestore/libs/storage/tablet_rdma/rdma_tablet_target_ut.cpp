@@ -54,6 +54,20 @@ struct TTestServer final
         return Server->StartEndpoint(std::move(host), port, std::move(handler));
     }
 
+    IServerEndpointPtr StartEndpoint(
+        TString host,
+        ui32 port,
+        IServerEndpointHandlerPtr endpointHandler) override
+    {
+        if (!Server) {
+            return nullptr;
+        }
+        return Server->StartEndpoint(
+            std::move(host),
+            port,
+            std::move(endpointHandler));
+    }
+
     void Start() override
     {
         ++Started;
@@ -158,7 +172,17 @@ struct TEnv
                 { return ev->Get()->ClientId == clientId; });
         const auto serverId = connected->Get()->ServerId;
 
-        WaitUntil([&] { return !!Registry->FindTablet(serverId); });
+        Runtime.SendToPipe(
+            clientId,
+            sender,
+            Tablet.CreateRegisterRdmaPipeClientRequest().release(),
+            NodeIdx);
+        using TEvResponse = TEvIndexTablet::TEvRegisterRdmaPipeClientResponse;
+        auto registered = Runtime.GrabEdgeEvent<TEvResponse>(sender);
+        UNIT_ASSERT_C(
+            !HasError(registered->Get()->GetError()),
+            FormatError(registered->Get()->GetError()));
+        UNIT_ASSERT(Registry->FindTablet(serverId));
         return serverId;
     }
 
@@ -253,8 +277,9 @@ Y_UNIT_TEST_SUITE(TRdmaTabletTargetTest)
         TEnv env;
 
         NProto::TRdmaConfig config;
-        config.SetListenAddress("::1");
-        config.SetListenPort(10022);
+        auto* endpoint = config.MutableTarget()->MutableEndpoint();
+        endpoint->SetHost("::1");
+        endpoint->SetPort(10022);
 
         auto target = env.CreateTarget(
             std::make_shared<TTestServer>(env.Endpoints),

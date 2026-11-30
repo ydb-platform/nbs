@@ -127,6 +127,100 @@ Y_UNIT_TEST_SUITE(TEndpointRouterTest)
         promise.SetValue(NProto::TReadBlocksLocalResponse{});
         UNIT_ASSERT(future.HasValue());
     }
+
+    Y_UNIT_TEST(ShouldAllowExtractingFailedReadResponse)
+    {
+        auto target = std::make_shared<TCountingService>();
+        target->Pending = NewPromise<NProto::TReadBlocksLocalResponse>();
+        auto router = CreateEndpointRouter(target);
+
+        auto future = Read(router);
+        UNIT_ASSERT(!future.IsReady());
+
+        NProto::TReadBlocksLocalResponse failed;
+        *failed.MutableError() = MakeError(E_IO, "read failed");
+        target->Pending.SetValue(std::move(failed));
+
+        const auto response = future.ExtractValue();
+        UNIT_ASSERT_VALUES_EQUAL(E_IO, response.GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "read failed",
+            response.GetError().GetMessage());
+
+        const auto stats = router->GetTargetSnapshot().Io.Read;
+        UNIT_ASSERT_VALUES_EQUAL(0, stats.SuccessCount);
+        UNIT_ASSERT_VALUES_EQUAL(1, stats.ErrorCount);
+    }
+
+    Y_UNIT_TEST(ShouldCountCompletedIoForCurrentTargetAndResetOnSwitch)
+    {
+        auto first = std::make_shared<TCountingService>();
+        first->Pending = NewPromise<NProto::TReadBlocksLocalResponse>();
+        auto router = CreateEndpointRouter(first);
+
+        auto read = std::make_shared<NProto::TReadBlocksLocalRequest>();
+        auto pending = router->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(), read);
+        const auto initial = router->GetTargetSnapshot();
+        UNIT_ASSERT(initial.Endpoint == first);
+        UNIT_ASSERT_VALUES_EQUAL(0, initial.Io.Read.SuccessCount);
+
+        auto second = std::make_shared<TCountingService>();
+        second->WriteBlocksLocalHandler = [](const auto&)
+        {
+            return MakeFuture(NProto::TWriteBlocksLocalResponse{});
+        };
+        second->ZeroBlocksHandler = [](const auto&)
+        {
+            return MakeFuture(NProto::TZeroBlocksResponse{});
+        };
+        router->SetTarget(second);
+        first->Pending.SetValue(NProto::TReadBlocksLocalResponse{});
+        UNIT_ASSERT(pending.HasValue());
+        const auto switched = router->GetTargetSnapshot();
+        UNIT_ASSERT(switched.Endpoint == second);
+        UNIT_ASSERT_VALUES_EQUAL(0, switched.Io.Read.SuccessCount);
+
+        router->ReadBlocksLocal(MakeIntrusive<TCallContext>(), read);
+
+        auto write = std::make_shared<NProto::TWriteBlocksLocalRequest>();
+        router->WriteBlocksLocal(MakeIntrusive<TCallContext>(), write);
+
+        auto zero = std::make_shared<NProto::TZeroBlocksRequest>();
+        router->ZeroBlocks(MakeIntrusive<TCallContext>(), zero);
+
+        second->ReadBlocksLocalHandler = [](const auto&)
+        {
+            NProto::TReadBlocksLocalResponse response;
+            *response.MutableError() = MakeError(E_IO, "read failed");
+            return MakeFuture(std::move(response));
+        };
+        router->ReadBlocksLocal(MakeIntrusive<TCallContext>(), read);
+
+        second->WriteBlocksLocalHandler = [](const auto&)
+        {
+            NProto::TWriteBlocksLocalResponse response;
+            *response.MutableError() = MakeError(E_IO, "write failed");
+            return MakeFuture(std::move(response));
+        };
+        router->WriteBlocksLocal(MakeIntrusive<TCallContext>(), write);
+
+        second->ZeroBlocksHandler = [](const auto&)
+        {
+            NProto::TZeroBlocksResponse response;
+            *response.MutableError() = MakeError(E_IO, "zero failed");
+            return MakeFuture(std::move(response));
+        };
+        router->ZeroBlocks(MakeIntrusive<TCallContext>(), zero);
+
+        const auto stats = router->GetTargetSnapshot().Io;
+        UNIT_ASSERT_VALUES_EQUAL(1, stats.Read.SuccessCount);
+        UNIT_ASSERT_VALUES_EQUAL(1, stats.Read.ErrorCount);
+        UNIT_ASSERT_VALUES_EQUAL(1, stats.Write.SuccessCount);
+        UNIT_ASSERT_VALUES_EQUAL(1, stats.Write.ErrorCount);
+        UNIT_ASSERT_VALUES_EQUAL(1, stats.Zero.SuccessCount);
+        UNIT_ASSERT_VALUES_EQUAL(1, stats.Zero.ErrorCount);
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NCells

@@ -140,7 +140,9 @@ Y_UNIT_TEST_SUITE(TClientTest)
         const ui16 port = portManager.GetPort(9001);   // nobody listens
 
         NProto::TClientAppConfig clientAppConfig;
-        clientAppConfig.MutableClientConfig()->SetRequestTimeout(1000);
+        auto& clientConfig = *clientAppConfig.MutableClientConfig();
+        clientConfig.SetClientId(CreateGuidAsString());
+        clientConfig.SetRequestTimeout(1000);
 
         auto result = CreateEndpointFactory(
             std::make_shared<TClientAppConfig>(clientAppConfig),

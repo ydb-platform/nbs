@@ -2,7 +2,7 @@
 
 #include "peer.h"
 
-#include <cloud/storage/core/libs/common/endpoint_handler.h>
+#include <cloud/storage/core/libs/common/connection_handler.h>
 #include <cloud/storage/core/libs/icv2/handshake/handshake.h>
 #include <cloud/storage/core/libs/icv2/tcp/address_resolver.h>
 #include <cloud/storage/core/libs/icv2/tcp/connector.h>
@@ -29,7 +29,7 @@ struct TPeerDependencies
     ISchedulerPtr Scheduler;
     IAddressResolverPtr Resolver;
     ITaskQueuePtr Completions;
-    IChannelFactoryPtr ChannelFactory;
+    IRequestChannelFactoryPtr ChannelFactory;
     TDuration ConnectTimeout;
 };
 
@@ -58,7 +58,7 @@ class TPeer final
     ui64 ConnectionFailures = 0;
     std::shared_ptr<TConnectionAttempt> Attempt;
     IRequestChannelPtr Channel;
-    IClientEndpointHandlerPtr Handler;
+    IClientConnectionHandlerPtr Handler;
     TDeque<EPeerEvent> Notifications;
     bool DispatchingNotifications = false;
     THotSwap<TReadyChannel> ReadyChannel;
@@ -70,12 +70,12 @@ public:
         TPeerDependencies dependencies,
         TString host,
         ui16 port,
-        IClientEndpointHandlerPtr handler);
+        IClientConnectionHandlerPtr handler);
 
     ~TPeer() override;
 
     // IPeer implementation
-    TChannelFuture GetChannel() override;
+    TRequestChannelFuture GetRequestChannel() override;
     TPeerStatus GetStatus() override;
     void Close() override;
 
@@ -113,11 +113,11 @@ private:
         const TConnectHandshakeResult& result);
     void FinishAttempt(
         std::shared_ptr<TConnectionAttempt> attempt,
-        TChannelResult result);
+        TRequestChannelResult result);
     void OnClosed(ui64 generation);
     void DeliverAttemptResult(
         std::shared_ptr<TConnectionAttempt> attempt,
-        TChannelResult result,
+        TRequestChannelResult result,
         std::shared_ptr<TActivity> activity);
 };
 

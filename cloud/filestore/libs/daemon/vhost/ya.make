@@ -13,6 +13,7 @@ PEERDIR(
     cloud/filestore/libs/diagnostics
     cloud/filestore/libs/endpoint
     cloud/filestore/libs/endpoint_vhost
+    cloud/filestore/libs/rdma/helper
     cloud/filestore/libs/server
     cloud/filestore/libs/service
     cloud/filestore/libs/service_kikimr
@@ -31,6 +32,7 @@ PEERDIR(
     cloud/storage/core/libs/endpoints/keyring
     cloud/storage/core/libs/io_uring
     cloud/storage/core/libs/kikimr
+    cloud/storage/core/libs/rdma/iface
 
     contrib/ydb/core/blobstorage/lwtrace_probes
     contrib/ydb/core/tablet_flat

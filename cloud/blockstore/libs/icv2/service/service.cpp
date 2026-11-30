@@ -25,11 +25,14 @@
 
 #include <util/generic/algorithm.h>
 #include <util/generic/hash.h>
+#include <util/generic/map.h>
 #include <util/generic/scope.h>
 #include <util/generic/vector.h>
 #include <util/network/address.h>
 #include <util/system/guard.h>
 #include <util/system/mutex.h>
+
+#include <memory>
 
 namespace NCloud::NBlockStore::NIcV2 {
 
@@ -37,12 +40,12 @@ using namespace NThreading;
 
 using NCloud::NIcV2::CreatePeerManager;
 using NCloud::NIcV2::EPeerState;
-using NCloud::NIcV2::IChannelFactory;
 using NCloud::NIcV2::IPeer;
 using NCloud::NIcV2::IPeerManagerPtr;
 using NCloud::NIcV2::IPeerPtr;
-using NCloud::NIcV2::TChannelResult;
+using NCloud::NIcV2::IRequestChannelFactory;
 using NCloud::NIcV2::TPeerStatus;
+using NCloud::NIcV2::TRequestChannelResult;
 
 using NCloud::NIcV2::CreateRequestChannel;
 using NCloud::NIcV2::IRequestChannel;
@@ -90,12 +93,16 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
 
     struct TDataBinding
     {
-        std::weak_ptr<IDataEndpoint> Endpoint;
         TFuture<void> Closed;
         std::weak_ptr<IPeer> Peer;
     };
 
-    TVector<TDataBinding> DataEndpoints;
+    // Match the ownership shared by IDataEndpointPtr and IBlockStorePtr.
+    // The weak key keeps the control block alive after the endpoint expires.
+    using TDataEndpoints =
+        TMap<std::weak_ptr<IDataEndpoint>, TDataBinding, std::owner_less<>>;
+
+    TDataEndpoints DataEndpoints;
     const TCounterPtr AcceptedConnections;
     const TCounterPtr RejectedConnections;
     const TCounterPtr ListenerErrors;
@@ -147,9 +154,9 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
                 return;
             }
             Phase = EServicePhase::Stopping;
-            for (const auto& binding: DataEndpoints) {
-                if (auto endpoint = binding.Endpoint.lock()) {
-                    endpoints.push_back(std::move(endpoint));
+            for (const auto& [endpoint, binding]: DataEndpoints) {
+                if (auto liveEndpoint = endpoint.lock()) {
+                    endpoints.push_back(std::move(liveEndpoint));
                 }
             }
             *Listening = 0;
@@ -288,7 +295,7 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
         }
     }
 
-    TChannelResult MakeChannel(
+    TRequestChannelResult MakeChannel(
         const THandshakeReady& connection,
         bool sendPings)
     {
@@ -311,17 +318,18 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class TServiceChannelFactory final: public IChannelFactory
+class TServiceRequestChannelFactory final: public IRequestChannelFactory
 {
 private:
     const std::weak_ptr<TServiceState> State;
 
 public:
-    explicit TServiceChannelFactory(std::weak_ptr<TServiceState> state)
+    explicit TServiceRequestChannelFactory(std::weak_ptr<TServiceState> state)
         : State(std::move(state))
     {}
 
-    TChannelResult CreateChannel(const THandshakeReady& connection) override
+    TRequestChannelResult CreateRequestChannel(
+        const THandshakeReady& connection) override
     {
         if (auto state = State.lock()) {
             return state->MakeChannel(connection, true);
@@ -332,16 +340,16 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class TListenerClient final: public NCloud::NIcV2::IListenerClient
+class TListenerHandler final: public NCloud::NIcV2::IListenerHandler
 {
     const std::weak_ptr<TServiceState> State;
 
 public:
-    explicit TListenerClient(std::weak_ptr<TServiceState> state)
+    explicit TListenerHandler(std::weak_ptr<TServiceState> state)
         : State(std::move(state))
     {}
 
-    void OnConnection(TSocketPtr socket) override
+    void OnSocketAccepted(TSocketPtr socket) override
     {
         if (auto state = State.lock()) {
             state->Accept(std::move(socket));
@@ -387,7 +395,7 @@ public:
     TResultOrError<IBlockStorePtr> CreateDataEndpoint(
         const TString& cellId,
         const TString& host,
-        IClientEndpointHandlerPtr handler) override
+        IClientConnectionHandlerPtr handler) override
     {
         const auto* cell = State->Config->GetCells().FindPtr(cellId);
         if (!cell || cellId == State->Config->GetCellId() || host.empty() ||
@@ -403,12 +411,12 @@ public:
             if (State->Phase != EServicePhase::Running) {
                 return MakeError(E_REJECTED, "IC V2 service is not running");
             }
-            EraseIf(
+            EraseNodesIf(
                 State->DataEndpoints,
-                [](const TServiceState::TDataBinding& binding)
+                [](const TServiceState::TDataEndpoints::value_type& entry)
                 {
-                    return binding.Endpoint.expired() &&
-                           binding.Closed.HasValue();
+                    const auto& [endpoint, binding] = entry;
+                    return endpoint.expired() && binding.Closed.HasValue();
                 });
             if (State->DataEndpoints.size() +
                     State->PendingDataEndpointCreations >=
@@ -444,14 +452,13 @@ public:
         }
         auto endpoint = binding.GetEndpoint();
         TServiceState::TDataBinding entry{
-            .Endpoint = endpoint,
             .Closed = endpoint->WhenClosed(),
             .Peer = binding.GetPeer(),
         };
         {
             TGuard<TMutex> guard(State->Mutex);
             if (State->Phase == EServicePhase::Running) {
-                State->DataEndpoints.push_back(std::move(entry));
+                State->DataEndpoints.emplace(endpoint, std::move(entry));
                 --State->PendingDataEndpointCreations;
                 reserved = false;
                 return IBlockStorePtr(std::move(endpoint));
@@ -466,13 +473,8 @@ public:
         IPeerPtr peer;
         {
             TGuard<TMutex> guard(State->Mutex);
-            for (const auto& binding: State->DataEndpoints) {
-                if (!binding.Endpoint.owner_before(endpoint) &&
-                    !endpoint.owner_before(binding.Endpoint))
-                {
-                    peer = binding.Peer.lock();
-                    break;
-                }
+            if (const auto* binding = State->DataEndpoints.FindPtr(endpoint)) {
+                peer = binding->Peer.lock();
             }
         }
         return peer ? peer->GetStatus()
@@ -542,7 +544,7 @@ public:
         TVector<TFuture<void>> bindings;
         {
             TGuard<TMutex> guard(State->Mutex);
-            for (const auto& binding: State->DataEndpoints) {
+            for (const auto& [endpoint, binding]: State->DataEndpoints) {
                 bindings.push_back(binding.Closed);
             }
         }
@@ -655,15 +657,15 @@ TResultOrError<IServicePtr> NPrivate::CreateService(
     state->DataTarget = std::move(target);
     state->Handshake = std::move(hello);
     const std::weak_ptr<TServiceState> weak = state;
-    auto listenerClient = std::make_shared<TListenerClient>(weak);
+    auto listenerHandler = std::make_shared<TListenerHandler>(weak);
     auto [listener, listenError] =
         listenerErrorInjector
             ? NCloud::NIcV2::NPrivate::CreateListener(
                   address,
                   TestListenerBacklog,
-                  std::move(listenerClient),
+                  std::move(listenerHandler),
                   std::move(listenerErrorInjector))
-            : NCloud::NIcV2::CreateListener(address, std::move(listenerClient));
+            : NCloud::NIcV2::CreateListener(address, std::move(listenerHandler));
     if (HasError(listenError)) {
         return listenError;
     }
@@ -696,7 +698,7 @@ TResultOrError<IServicePtr> NPrivate::CreateService(
         state->Scheduler,
         std::move(resolver),
         state->Completions,
-        std::make_shared<TServiceChannelFactory>(weak));
+        std::make_shared<TServiceRequestChannelFactory>(weak));
     if (HasError(peersError)) {
         return peersError;
     }

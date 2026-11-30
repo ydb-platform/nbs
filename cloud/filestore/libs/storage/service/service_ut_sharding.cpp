@@ -2418,6 +2418,170 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             response->GetErrorReason());
     }
 
+    void CheckListNodesWithLockedNodeRefs(bool useListNodesInternal)
+    {
+        NProto::TStorageConfig config;
+        config.SetUseListNodesInternal(useListNodesInternal);
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+
+        auto leaderHeaders = headers;
+        leaderHeaders.DisableMultiTabletForwarding = true;
+
+        service.CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file1"));
+
+        // removing the node directly from the shard leaves a NodeRef which
+        // points to a node missing in the shard
+        {
+            const auto node =
+                service
+                    .GetNodeAttr(
+                        leaderHeaders,
+                        fsConfig.FsId,
+                        RootNodeId,
+                        "file1")
+                    ->Record.GetNode();
+
+            auto shardHeaders = headers;
+            shardHeaders.FileSystemId = node.GetShardFileSystemId();
+            shardHeaders.DisableMultiTabletForwarding = true;
+            service.UnlinkNode(
+                shardHeaders,
+                RootNodeId,
+                node.GetShardNodeName());
+        }
+
+        // the directory tablet's response is patched to report the NodeRefs
+        // as locked and to report that there are more nodes to list
+
+        TVector<ui32> lockedNodeRefIndices;
+        TString cookie;
+
+        auto patchLeaderResponse = [&] (auto& record) {
+            for (const ui32 i: lockedNodeRefIndices) {
+                record.AddLockedNodeRefIndices(i);
+            }
+            lockedNodeRefIndices.clear();
+
+            if (cookie) {
+                record.SetCookie(cookie);
+                cookie.clear();
+            }
+        };
+
+        auto& runtime = env.GetRuntime();
+        runtime.SetEventFilter(
+            [&](auto& runtime, TAutoPtr<IEventHandle>& event)
+            {
+                Y_UNUSED(runtime);
+
+                switch (event->GetTypeRewrite()) {
+                    case TEvService::EvListNodesResponse: {
+                        using TResponse = TEvService::TEvListNodesResponse;
+                        patchLeaderResponse(
+                            event->template Get<TResponse>()->Record);
+                        break;
+                    }
+                    case TEvIndexTablet::EvListNodesInternalResponse: {
+                        using TResponse =
+                            TEvIndexTablet::TEvListNodesInternalResponse;
+                        patchLeaderResponse(
+                            event->template Get<TResponse>()->Record);
+                        break;
+                    }
+                }
+
+                return false;
+            });
+
+        const auto counters =
+            env.GetCounters()->FindSubgroup("component", "service");
+        UNIT_ASSERT(counters);
+        const auto counter =
+            counters->GetCounter("AppCriticalEvents/NodeNotFoundInShard");
+
+        // all the listed nodes are missing in the shards and there is nothing
+        // more to list
+        {
+            lockedNodeRefIndices = {0};
+            auto listing =
+                service.ListNodes(headers, fsConfig.FsId, RootNodeId)->Record;
+            UNIT_ASSERT_VALUES_EQUAL(0, listing.NamesSize());
+            UNIT_ASSERT_VALUES_EQUAL(0, listing.NodesSize());
+            UNIT_ASSERT_VALUES_EQUAL(0, counter->GetAtomic());
+        }
+
+        // all the listed nodes are missing in the shards but there are more
+        // nodes to list - an empty response would look like the end of the
+        // directory stream, the client should retry the listing instead
+        {
+            lockedNodeRefIndices = {0};
+            cookie = "cookie";
+            auto response = service.SendAndRecvListNodes(
+                headers,
+                fsConfig.FsId,
+                RootNodeId);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_REJECTED,
+                response->GetStatus(),
+                response->GetErrorReason());
+            UNIT_ASSERT_VALUES_EQUAL(0, counter->GetAtomic());
+        }
+
+        const auto nodeId2 =
+            service
+                .CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file2"))
+                ->Record.GetNode()
+                .GetId();
+
+        // the node missing in the shard is not reported as lost, the node
+        // present in the shard is listed
+        {
+            lockedNodeRefIndices = {0, 1};
+            auto listing =
+                service.ListNodes(headers, fsConfig.FsId, RootNodeId)->Record;
+            UNIT_ASSERT_VALUES_EQUAL(1, listing.NamesSize());
+            UNIT_ASSERT_VALUES_EQUAL(1, listing.NodesSize());
+            UNIT_ASSERT_VALUES_EQUAL("file2", listing.GetNames(0));
+            UNIT_ASSERT_VALUES_EQUAL(nodeId2, listing.GetNodes(0).GetId());
+            UNIT_ASSERT_VALUES_EQUAL(0, listing.LockedNodeRefIndicesSize());
+            UNIT_ASSERT_VALUES_EQUAL(0, counter->GetAtomic());
+        }
+
+        // the directory tablet's response is returned as is if the nodes
+        // are not fetched from the shards
+        {
+            lockedNodeRefIndices = {0, 1};
+            auto listing =
+                service.ListNodes(leaderHeaders, fsConfig.FsId, RootNodeId)
+                    ->Record;
+            UNIT_ASSERT_VALUES_EQUAL(2, listing.NamesSize());
+            UNIT_ASSERT_VALUES_EQUAL("file1", listing.GetNames(0));
+            UNIT_ASSERT_VALUES_EQUAL("file2", listing.GetNames(1));
+            UNIT_ASSERT_VALUES_EQUAL(2, listing.LockedNodeRefIndicesSize());
+            UNIT_ASSERT_VALUES_EQUAL(0, listing.GetLockedNodeRefIndices(0));
+            UNIT_ASSERT_VALUES_EQUAL(1, listing.GetLockedNodeRefIndices(1));
+        }
+
+        // a node missing in the shard is still reported as lost if its
+        // NodeRef was not locked
+        {
+            auto listing =
+                service.ListNodes(headers, fsConfig.FsId, RootNodeId)->Record;
+            UNIT_ASSERT_VALUES_EQUAL(1, listing.NamesSize());
+            UNIT_ASSERT_VALUES_EQUAL("file2", listing.GetNames(0));
+            UNIT_ASSERT_VALUES_EQUAL(1, counter->GetAtomic());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldNotReportNodesAsLostIfNodeRefsWereLockedUponListing)
+    {
+        CheckListNodesWithLockedNodeRefs(false /* useListNodesInternal */);
+        CheckListNodesWithLockedNodeRefs(true /* useListNodesInternal */);
+    }
+
     SERVICE_TEST(ShouldListMultipleNodesWithGetNodeAttrBatch)
     {
         TShardedFileSystemConfig fsConfig;
@@ -6776,7 +6940,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         const ui32 lastCreatedShardIndex = 5;
         const auto shardCreationStateUpdateError =
-            MakeError(E_REJECTED, "failed to update shard creation state");
+            MakeError(E_ARGUMENT, "invalid shard creation state");
 
         bool shardCreationStateUpdateErrorInjected = false;
         auto prevFilter = env.GetRuntime().SetEventFilter(
@@ -6811,9 +6975,10 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SendResizeFileStoreRequest(fsId, newBlockCount);
         {
             auto response = service.RecvResizeFileStoreResponse();
-            UNIT_ASSERT_VALUES_EQUAL(
-                FormatError(shardCreationStateUpdateError),
-                FormatError(response->GetError()));
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_REJECTED,
+                response->GetStatus(),
+                response->GetErrorReason());
         }
 
         env.GetRuntime().SetEventFilter(prevFilter);
@@ -6845,6 +7010,90 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         DoTestShardedFileSystemConfigured(fsId, service, expected);
 
         topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(6, topology.ShardFileSystemIdsSize());
+    }
+
+    SERVICE_TEST(ShouldRejectResizeWithoutNewShardsUponUnfinishedShardCreation)
+    {
+        config.SetAutomaticShardCreationEnabled(true);
+        config.SetShardAllocationUnit(1_GB);
+        config.SetAutomaticallyCreatedShardSize(2_GB);
+        config.SetMaxShardManagementRequestsInFlight(1);
+        TTestEnv env({}, config);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        const TString fsId = "test";
+
+        // A filesystem with two shards.
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        service.CreateFileStore(fsId, 2_GB / 4_KB);
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        // A resize to six shards fails after it has created the shards.
+        const ui32 lastCreatedShardIndex = 5;
+        bool errorInjected = false;
+        auto prevFilter = env.GetRuntime().SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& ev)
+            {
+                if (ev->GetTypeRewrite() !=
+                    TEvIndexTablet::EvUnsafeChangeTabletStateResponse)
+                {
+                    return false;
+                }
+
+                using TResponse =
+                    TEvIndexTablet::TEvUnsafeChangeTabletStateResponse;
+
+                auto* msg = ev->Get<TResponse>();
+                if (errorInjected || HasError(msg->GetError()) ||
+                    !msg->Record.HasShardCreationState() ||
+                    !IsShardCreatedInShardCreationState(
+                        msg->Record.GetShardCreationState(),
+                        lastCreatedShardIndex))
+                {
+                    return false;
+                }
+
+                *msg->Record.MutableError() = MakeError(E_REJECTED, "error");
+                errorInjected = true;
+                return false;
+            });
+
+        service.SendResizeFileStoreRequest(fsId, 6_GB / 4_KB);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            service.RecvResizeFileStoreResponse()->GetStatus());
+
+        env.GetRuntime().SetEventFilter(prevFilter);
+        UNIT_ASSERT(errorInjected);
+
+        // A resize that keeps the two shards should be rejected: the created
+        // shards are not in use yet.
+        service.SendResizeFileStoreRequest(
+            fsId,
+            8_GB / 4_KB,
+            false,   // force
+            2);      // shardCount
+        {
+            auto response = service.RecvResizeFileStoreResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_INVALID_STATE,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+
+        // The retry of the failed resize should succeed.
+        service.ResizeFileStore(fsId, 6_GB / 4_KB);
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        const auto topology = GetFileSystemTopology(service, fsId);
         UNIT_ASSERT_VALUES_EQUAL(6, topology.ShardFileSystemIdsSize());
     }
 
@@ -9641,13 +9890,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         env.GetRuntime().DispatchEvents({}, TDuration::MilliSeconds(100));
         UNIT_ASSERT(unlinkNodeResponse);
 
-        service.SendListNodesRequest(headers, fsConfig.FsId, dirId);
-        auto listingResponse = service.RecvListNodesResponse();
         // all the listed node refs point to the nodes that are being unlinked
-        UNIT_ASSERT_VALUES_EQUAL_C(
-            E_REJECTED,
-            listingResponse->GetStatus(),
-            FormatError(listingResponse->GetError()));
+        // and there is nothing more to list
+        listing = service.ListNodes(headers, fsConfig.FsId, dirId)->Record;
+        UNIT_ASSERT_VALUES_EQUAL(0, listing.NodesSize());
+        UNIT_ASSERT_VALUES_EQUAL(0, listing.NamesSize());
 
         shouldIntercept = false;
         env.GetRuntime().Send(unlinkNodeResponse.release());

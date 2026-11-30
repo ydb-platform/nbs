@@ -11,6 +11,7 @@
 #include "work_queue.h"
 
 #include <cloud/storage/core/libs/common/context.h>
+#include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/thread.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
@@ -267,6 +268,7 @@ private:
     NVerbs::TConnectionPtr Connection;
     TCompletionPoller* CompletionPoller = nullptr;
     IServerHandlerPtr Handler;
+    IServerConnectionHandlerPtr ConnectionHandler;
     TServerConfigPtr Config;
     TEndpointCountersPtr Counters;
     TLog Log;
@@ -313,6 +315,9 @@ private:
     // it doesn't really need to be atomic
     ui64 ExecutingRequests{0};
 
+    // This variable only gets accessed from the CM thread
+    bool Connected = false;
+
 public:
     static TServerSession* FromEvent(rdma_cm_event* event)
     {
@@ -325,6 +330,7 @@ public:
         NVerbs::TConnectionPtr connection,
         TCompletionPoller* completionPoller,
         IServerHandlerPtr handler,
+        IServerConnectionHandlerPtr connectionHandler,
         TServerConfigPtr config,
         TEndpointCountersPtr stats,
         TLog log,
@@ -377,6 +383,7 @@ TServerSession::TServerSession(
         NVerbs::TConnectionPtr connection,
         TCompletionPoller* completionPoller,
         IServerHandlerPtr handler,
+        IServerConnectionHandlerPtr connectionHandler,
         TServerConfigPtr config,
         TEndpointCountersPtr stats,
         TLog log,
@@ -385,6 +392,7 @@ TServerSession::TServerSession(
     , Connection(std::move(connection))
     , CompletionPoller(completionPoller)
     , Handler(std::move(handler))
+    , ConnectionHandler(std::move(connectionHandler))
     , Config(std::move(config))
     , Counters(std::move(stats))
     , Log(std::move(log))
@@ -1204,6 +1212,30 @@ void TServerSession::SendResponseCompleted(TSendWr* send) noexcept
 
 ////////////////////////////////////////////////////////////////////////////////
 
+class TSingleHandlerEndpointHandler final
+    : public IServerEndpointHandler
+{
+private:
+    const IServerHandlerPtr Handler;
+
+public:
+    explicit TSingleHandlerEndpointHandler(IServerHandlerPtr handler)
+        : Handler(std::move(handler))
+    {}
+
+    TResultOrError<TServerConnection> HandleConnect(
+        TStringBuf externalData) override
+    {
+        Y_UNUSED(externalData);
+        return TServerConnection{
+            .RequestHandler = Handler,
+            .ConnectionHandler = nullptr,
+        };
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 class TServerEndpoint final
     : public IServerEndpoint
 {
@@ -1216,7 +1248,7 @@ private:
     NVerbs::TConnectionPtr Connection;
     TString Host;
     ui32 Port;
-    IServerHandlerPtr Handler;
+    IServerEndpointHandlerPtr EndpointHandler;
 
 public:
     TServerEndpoint(
@@ -1224,12 +1256,12 @@ public:
             NVerbs::TConnectionPtr connection,
             TString host,
             ui32 port,
-            IServerHandlerPtr handler)
+            IServerEndpointHandlerPtr endpointHandler)
         : Verbs(std::move(verbs))
         , Connection(std::move(connection))
         , Host(std::move(host))
         , Port(port)
-        , Handler(std::move(handler))
+        , EndpointHandler(std::move(endpointHandler))
     {
         Connection->context = this;
     }
@@ -1643,6 +1675,10 @@ public:
         TString host,
         ui32 port,
         IServerHandlerPtr handler) override;
+    IServerEndpointPtr StartEndpoint(
+        TString host,
+        ui32 port,
+        IServerEndpointHandlerPtr endpointHandler) override;
     void DumpHtml(IOutputStream& out) const override;
 
 private:
@@ -1654,8 +1690,8 @@ private:
     void HandleConnectRequest(
         TServerEndpoint* endpoint, rdma_cm_event* event) noexcept;
     void Accept(
-        TServerEndpoint* endpoint,
         rdma_cm_event* event,
+        TServerConnection connection,
         ui32 eagerBytes) noexcept;
     void HandleConnected(TServerSession* session) noexcept;
     void HandleDisconnected(TServerSession* session) noexcept;
@@ -1730,6 +1766,17 @@ IServerEndpointPtr TServer::StartEndpoint(
     ui32 port,
     IServerHandlerPtr handler)
 {
+    return StartEndpoint(
+        std::move(host),
+        port,
+        std::make_shared<TSingleHandlerEndpointHandler>(std::move(handler)));
+}
+
+IServerEndpointPtr TServer::StartEndpoint(
+    TString host,
+    ui32 port,
+    IServerEndpointHandlerPtr endpointHandler)
+{
     if (ConnectionPoller == nullptr) {
         RDMA_ERROR("unable to start endpoint: connection poller is down");
         return nullptr;
@@ -1741,7 +1788,7 @@ IServerEndpointPtr TServer::StartEndpoint(
             ConnectionPoller->CreateConnection(Config->IpTypeOfService),
             std::move(host),
             port,
-            std::move(handler));
+            std::move(endpointHandler));
 
         Listen(endpoint.get());
 
@@ -1982,23 +2029,51 @@ void TServer::HandleConnectRequest(
         }
     }
 
+    TStringBuf externalData;
+
+    TOptionReader options(
+        connectMsg + 1,
+        connectParams->private_data_len - sizeof(TConnectMessage));
+    if (!options.ReadData(RDMA_CONNECT_OPTION_EXTERNAL_DATA, &externalData)) {
+        RDMA_ERROR("Failed to parse options of the connect message");
+        Reject(event->id, RDMA_PROTO_INVALID_REQUEST);
+        return;
+    }
+
+    auto [connection, error] = SafeExecute<TResultOrError<TServerConnection>>(
+        [&] { return endpoint->EndpointHandler->HandleConnect(externalData); });
+
+    if (!HasError(error) && !connection.RequestHandler) {
+        error = MakeError(E_INVALID_STATE, "no handler for the connection");
+    }
+
+    if (HasError(error)) {
+        RDMA_ERROR(
+            "connect from "
+            << Verbs->GetPeer(event->id)
+            << " is rejected by the handler: " << FormatError(error));
+        Reject(event->id, RDMA_PROTO_REJECTED);
+        return;
+    }
+
     const ui32 eagerBytes = Min<ui32>(
         connectMsg->MaxEagerRequestBytes,
         Config->MaxEagerRequestBytes);
 
-    Accept(endpoint, event, eagerBytes);
+    Accept(event, std::move(connection), eagerBytes);
 }
 
 void TServer::Accept(
-    TServerEndpoint* endpoint,
     rdma_cm_event* event,
+    TServerConnection connection,
     ui32 eagerBytes) noexcept
 {
     auto session = std::make_shared<TServerSession>(
         Verbs,
         NVerbs::WrapPtr(event->id),
         PickPoller(),
-        endpoint->Handler,
+        std::move(connection.RequestHandler),
+        std::move(connection.ConnectionHandler),
         Config,
         Counters,
         Log,
@@ -2047,6 +2122,10 @@ void TServer::HandleConnected(TServerSession* session) noexcept
 {
     try {
         session->SetupQP();
+        if (session->ConnectionHandler) {
+            session->Connected = true;
+            session->ConnectionHandler->HandleConnected();
+        }
         session->Start();
         session->CompletionPoller->Attach(session);
         RDMA_INFO(session->Log, "connected");
@@ -2063,6 +2142,10 @@ void TServer::HandleDisconnected(TServerSession* session) noexcept
     RDMA_INFO(
         session->Log,
         "disconnect from " << Verbs->GetPeer(session->Connection.get()));
+    if (session->Connected) {
+        session->Connected = false;
+        session->ConnectionHandler->HandleDisconnected();
+    }
     session->Flush();
 }
 
