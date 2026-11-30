@@ -16,7 +16,10 @@ using TShardFactory = std::function<IFileSystemShardPtr()>;
  * Registers the benchmark scenarios for one IFileSystemShard
  * implementation:
  * - create/unlink node pairs;
- * - 4K writes and reads over a set of precreated nodes.
+ * - 4K reads and writes, pure 4K reads, pure 4K writes, pure 1M reads and
+ *   pure 1M writes over a set of precreated nodes;
+ * - GetNodeAttr (lookup by name) over a set of precreated files;
+ * - CreateHandle/DestroyHandle pairs over a set of precreated files.
  * Each scenario runs with 1, 8, 32 and 256 requests kept in flight all the
  * time. The factory is invoked once per scenario run and may bring up
  * whatever runtime the implementation needs.

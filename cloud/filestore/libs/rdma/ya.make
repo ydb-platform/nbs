@@ -1,5 +1,7 @@
 LIBRARY()
 
+INCLUDE(${ARCADIA_ROOT}/cloud/storage/deny_ydb_dependency.inc)
+
 SRCS(
     client.cpp
     endpoint.cpp
@@ -12,6 +14,8 @@ PEERDIR(
     cloud/storage/core/libs/common
     cloud/storage/core/libs/diagnostics
     cloud/storage/core/libs/rdma/iface
+
+    contrib/ydb/library/actors/core
 
     library/cpp/threading/future
 )

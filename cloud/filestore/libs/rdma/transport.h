@@ -5,6 +5,8 @@
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/public.h>
 
+#include <contrib/ydb/library/actors/core/actorid.h>
+
 #include <google/protobuf/message.h>
 
 #include <library/cpp/threading/future/future.h>
@@ -45,14 +47,16 @@ struct TTabletTransportResponse
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Bridges a decoded RDMA request into local request handling. envelope and
-// requestBody are valid only during the call; requestBody points into the
-// transport receive buffer.
+// Bridges a decoded RDMA request into local request handling. pipeServerId is
+// the one the client passed when it connected. envelope and requestBody are
+// valid only during the call; requestBody points into the transport receive
+// buffer.
 struct IRdmaTabletRequestHandler
 {
     virtual ~IRdmaTabletRequestHandler() = default;
 
     virtual NThreading::TFuture<TTabletTransportResponse> HandleRequest(
+        const NActors::TActorId& pipeServerId,
         const NProtoPrivate::TTabletRdmaRequest& envelope,
         TStringBuf requestBody,
         TCallContextBasePtr callContext) = 0;

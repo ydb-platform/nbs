@@ -694,14 +694,14 @@ public:
     auto CreateSetQuotaRequest(
         const THeaders& headers,
         const TString& fileSystemId,
-        ui32 quotaId,
+        const TString& name,
         ui64 maxBytes,
         ui64 maxNodes = 0)
     {
         auto request = std::make_unique<TEvService::TEvSetQuotaRequest>();
         headers.Fill(request->Record);
         request->Record.SetFileSystemId(fileSystemId);
-        request->Record.SetQuotaId(quotaId);
+        request->Record.SetName(name);
         request->Record.SetMaxBytes(maxBytes);
         request->Record.SetMaxNodes(maxNodes);
         return request;
@@ -710,12 +710,12 @@ public:
     auto CreateDeleteQuotaRequest(
         const THeaders& headers,
         const TString& fileSystemId,
-        ui32 quotaId)
+        const TString& name)
     {
         auto request = std::make_unique<TEvService::TEvDeleteQuotaRequest>();
         headers.Fill(request->Record);
         request->Record.SetFileSystemId(fileSystemId);
-        request->Record.SetQuotaId(quotaId);
+        request->Record.SetName(name);
         return request;
     }
 

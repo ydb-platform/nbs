@@ -605,6 +605,75 @@ func TestBackupSnapshotDataTaskFailsOnChunkIndexOutOfRange(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// Some old snapshots keep the number of stored chunks as their chunk count. A
+// sparse snapshot has chunks past that count; they are still within its size.
+func TestBackupSnapshotDataTaskBacksUpSnapshotWithStoredChunkCount(
+	t *testing.T,
+) {
+
+	ctx := test.NewContext()
+
+	storage, closeFunc := newStorage(t, ctx)
+	defer closeFunc()
+
+	follower := newTestFollower(t, ctx)
+
+	_, err := storage.CreateSnapshot(
+		ctx,
+		snapshot_storage.SnapshotMeta{ID: "snap1"},
+	)
+	require.NoError(t, err)
+
+	chunk0, err := storage.WriteChunk(
+		ctx,
+		"task",
+		"snap1",
+		dataplane_common.Chunk{Index: 0, Data: []byte("abc")},
+		true, // useS3
+	)
+	require.NoError(t, err)
+
+	chunk3, err := storage.WriteChunk(
+		ctx,
+		"task",
+		"snap1",
+		dataplane_common.Chunk{Index: 3, Data: []byte("def")},
+		true, // useS3
+	)
+	require.NoError(t, err)
+
+	err = storage.SnapshotCreated(
+		ctx,
+		"snap1",
+		4*chunkSize, // size
+		2*chunkSize, // storageSize
+		2,           // chunkCount
+		nil,         // encryption
+	)
+	require.NoError(t, err)
+
+	execCtx := newBackupExecutionContext(ctx)
+	task := newBackupSnapshotDataTask(storage, follower, "snap1")
+
+	err = task.Run(ctx, execCtx)
+	require.True(t, errors.Is(err, errors.NewInterruptExecutionError()))
+
+	queue, err := queuedBackupChunks(ctx, storage)
+	require.NoError(t, err)
+	require.Len(t, queue, 2)
+
+	err = storage.ChunksBackupCompleted(ctx, queue)
+	require.NoError(t, err)
+
+	err = task.Run(ctx, execCtx)
+	require.NoError(t, err)
+
+	// The chunk map covers the whole snapshot, as restore expects.
+	chunkMap := readBackupChunkMap(t, ctx, follower, "snap1")
+	require.Equal(t, []string{chunk0, "", "", chunk3}, chunkMap.ChunkIds)
+	requireBackupMeta(t, ctx, follower, "snap1")
+}
+
 func TestBackupSnapshotDataTaskBacksUpShallowCopyWithoutCreatorBackup(t *testing.T) {
 	ctx := test.NewContext()
 

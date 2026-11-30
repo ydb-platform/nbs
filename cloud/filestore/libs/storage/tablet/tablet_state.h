@@ -1330,7 +1330,8 @@ public:
     TWriteMixedBlocksResult WriteMixedBlocks(
         IIndexTabletDatabase& db,
         const TPartialBlobId& blobId,
-        /*const*/ TVector<TBlock>& blocks);
+        /*const*/ TVector<TBlock>& blocks,
+        const NCloud::NProto::TBlobCompressionInfo* compressionInfo);
 
     void DeleteMixedBlocks(
         IIndexTabletDatabase& db,
@@ -1382,7 +1383,8 @@ private:
         IIndexTabletDatabase& db,
         ui32 rangeId,
         const TPartialBlobId& blobId,
-        /*const*/ TVector<TBlock>& blocks);
+        /*const*/ TVector<TBlock>& blocks,
+        const NCloud::NProto::TBlobCompressionInfo* compressionInfo);
 
     TDeleteMixedBlocksResult DeleteMixedBlocks(
         IIndexTabletDatabase& db,
@@ -1508,10 +1510,13 @@ public:
     ui32 GetQuotaCount() const;
 
     const NProto::TQuota* FindQuota(ui32 quotaId) const;
+    const NProto::TQuota* FindQuotaByName(const TString& name) const;
 
+    // quotaId == 0 allocates a new id
     const NProto::TQuota& SetQuota(
         IIndexTabletDatabase& db,
         ui32 quotaId,
+        const TString& name,
         ui64 maxBytes,
         ui64 maxNodes,
         TInstant now);

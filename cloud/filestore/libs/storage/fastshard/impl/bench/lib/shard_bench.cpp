@@ -27,10 +27,12 @@ using TError = NCloud::NProto::TError;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-constexpr ui32 CyclesPerIteration = 4U;
+// Number of the requests completed per slot in one benchmark iteration.
+constexpr ui32 RequestsPerSlotPerIteration = 8U;
 constexpr ui32 PrecreatedNodeCount = 64U;
-constexpr ui32 PagesPerNode = 16U;
-constexpr ui32 RequestSize = 4_KB;
+constexpr ui32 PrecreatedFileCount = 512U;
+constexpr ui32 OpenFlags = ProtoFlag(TCreateHandleRequest::E_READ) |
+                           ProtoFlag(TCreateHandleRequest::E_WRITE);
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -241,7 +243,7 @@ void CreateUnlinkNodeBench(benchmark::State& state, const TShardFactory& factory
                 NCloud::E_FS_NOENT);
         });
 
-    const ui64 opsPerIteration = CyclesPerIteration * parallelism * 2;
+    const ui64 opsPerIteration = RequestsPerSlotPerIteration * parallelism;
     RunInflight(state, driver, opsPerIteration);
 
     state.SetItemsProcessed(state.iterations() * opsPerIteration);
@@ -251,30 +253,50 @@ void CreateUnlinkNodeBench(benchmark::State& state, const TShardFactory& factory
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-// Scenario 2: 4K writes and reads over a set of precreated nodes, every slot
-// alternates writes and reads, `parallelism` requests in flight all the time.
+// Scenario 2: reads and/or writes of requestSize bytes over a set of
+// precreated nodes, `parallelism` requests in flight all the time. Every node
+// serves requestsPerNode non-overlapping ranges, the requests go round-robin
+// over the nodes and the ranges.
 
-void WriteReadData4KBench(benchmark::State& state, const TShardFactory& factory)
+enum class EDataBenchMode
+{
+    Write,
+    Read,
+    // Every slot alternates reads and writes.
+    ReadWrite,
+};
+
+struct TDataBenchParams
+{
+    EDataBenchMode Mode = EDataBenchMode::ReadWrite;
+    ui32 RequestSize = 0;
+    ui32 RequestsPerNode = 0;
+};
+
+void DataBench(
+    benchmark::State& state,
+    const TShardFactory& factory,
+    const TDataBenchParams& params)
 {
     IFileSystemShard& shard = BuildShard(factory);
     const ui32 parallelism = static_cast<ui32>(state.range(0));
+    const ui32 requestSize = params.RequestSize;
+    const ui32 requestsPerNode = params.RequestsPerNode;
 
     //
-    // Precreate the nodes and fill every page each node is going to
+    // Precreate the nodes and fill every range each node is going to
     // serve, so the benchmark loop reads real data instead of holes.
     //
 
     TVector<ui64> handles;
     handles.reserve(PrecreatedNodeCount);
-    const ui32 createHandleFlags = ProtoFlag(TCreateHandleRequest::E_CREATE) |
-                                   ProtoFlag(TCreateHandleRequest::E_READ) |
-                                   ProtoFlag(TCreateHandleRequest::E_WRITE);
     for (ui32 i = 0; i < PrecreatedNodeCount; ++i) {
         TCreateHandleRequest request;
         request.SetNodeId(RootNodeId);
         request.SetName("node-" + ToString(i));
         request.SetMode(0644);
-        request.SetFlags(createHandleFlags);
+        request.SetFlags(
+            OpenFlags | ProtoFlag(TCreateHandleRequest::E_CREATE));
         auto response = shard.CreateHandle(std::move(request))
             .GetValueSync();
         Y_ENSURE(
@@ -287,7 +309,8 @@ void WriteReadData4KBench(benchmark::State& state, const TShardFactory& factory)
         TWriteDataRequest request;
         request.SetHandle(handle);
         request.SetOffset(0);
-        *request.MutableBuffer() = TString(PagesPerNode * RequestSize, 'y');
+        *request.MutableBuffer() =
+            TString(static_cast<size_t>(requestsPerNode) * requestSize, 'y');
         auto response = shard.WriteData(std::move(request))
             .GetValueSync();
         Y_ENSURE(
@@ -295,7 +318,7 @@ void WriteReadData4KBench(benchmark::State& state, const TShardFactory& factory)
             FormatError(response.GetError()));
     }
 
-    const TString data(RequestSize, 'x');
+    const TString data(requestSize, 'x');
     std::atomic<ui64> counter = 0;
     TInflightDriver driver(
         parallelism,
@@ -305,10 +328,13 @@ void WriteReadData4KBench(benchmark::State& state, const TShardFactory& factory)
 
             const ui64 target = counter++;
             const ui64 handle = handles[target % PrecreatedNodeCount];
-            const ui64 offset =
-                (target / PrecreatedNodeCount) % PagesPerNode * RequestSize;
+            const ui64 offset = (target / PrecreatedNodeCount) %
+                                requestsPerNode * requestSize;
 
-            if (step % 2 == 0) {
+            const bool write = params.Mode == EDataBenchMode::Write ||
+                               (params.Mode == EDataBenchMode::ReadWrite &&
+                                step % 2 == 1);
+            if (write) {
                 TWriteDataRequest request;
                 request.SetHandle(handle);
                 request.SetOffset(offset);
@@ -321,21 +347,153 @@ void WriteReadData4KBench(benchmark::State& state, const TShardFactory& factory)
             TReadDataRequest request;
             request.SetHandle(handle);
             request.SetOffset(offset);
-            request.SetLength(RequestSize);
+            request.SetLength(requestSize);
             return ToError(
                 shard.ReadData(std::move(request)),
                 0U /* alreadyAppliedCode */);
         });
 
-    const ui64 opsPerIteration = CyclesPerIteration * parallelism * 2;
+    const ui64 opsPerIteration = RequestsPerSlotPerIteration * parallelism;
     RunInflight(state, driver, opsPerIteration);
 
     state.SetItemsProcessed(state.iterations() * opsPerIteration);
     state.SetBytesProcessed(
-        state.iterations() * opsPerIteration * RequestSize);
+        state.iterations() * opsPerIteration * requestSize);
     state.counters["rejects"] = benchmark::Counter(
         driver.GetRejectCount(),
         benchmark::Counter::kIsRate);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+//
+// Creates PrecreatedFileCount empty files in the root directory, see
+// GetFileName.
+//
+
+void CreateFiles(IFileSystemShard& shard)
+{
+    for (ui32 i = 0; i < PrecreatedFileCount; ++i) {
+        TCreateNodeRequest request;
+        request.SetNodeId(RootNodeId);
+        request.SetName("file-" + ToString(i));
+        request.MutableFile()->SetMode(0644);
+        auto response = shard.CreateNode(std::move(request)).GetValueSync();
+        Y_ENSURE(
+            response.GetError().GetCode() == S_OK,
+            FormatError(response.GetError()));
+    }
+}
+
+TString GetFileName(ui64 i)
+{
+    return "file-" + ToString(i % PrecreatedFileCount);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// Scenario 3: GetNodeAttr (lookup by the parent and the name) requests going
+// round-robin over a set of precreated files, `parallelism` requests in
+// flight all the time.
+
+void GetNodeAttrBench(benchmark::State& state, const TShardFactory& factory)
+{
+    IFileSystemShard& shard = BuildShard(factory);
+    const ui32 parallelism = static_cast<ui32>(state.range(0));
+
+    CreateFiles(shard);
+
+    std::atomic<ui64> counter = 0;
+    TInflightDriver driver(
+        parallelism,
+        [&](ui32 slot, ui64 step)
+        {
+            Y_UNUSED(slot, step);
+
+            TGetNodeAttrRequest request;
+            request.SetNodeId(RootNodeId);
+            request.SetName(GetFileName(counter++));
+            return ToError(
+                shard.GetNodeAttr(std::move(request)),
+                0U /* alreadyAppliedCode */);
+        });
+
+    const ui64 opsPerIteration = RequestsPerSlotPerIteration * parallelism;
+    RunInflight(state, driver, opsPerIteration);
+
+    state.SetItemsProcessed(state.iterations() * opsPerIteration);
+    state.counters["rejects"] = benchmark::Counter(
+        driver.GetRejectCount(),
+        benchmark::Counter::kIsRate);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// Scenario 4: every slot opens its own precreated file (CreateHandle without
+// E_CREATE) and closes it (DestroyHandle), over and over, `parallelism`
+// requests in flight all the time.
+
+void CreateDestroyHandleBench(
+    benchmark::State& state,
+    const TShardFactory& factory)
+{
+    IFileSystemShard& shard = BuildShard(factory);
+    const ui32 parallelism = static_cast<ui32>(state.range(0));
+    Y_ENSURE(parallelism <= PrecreatedFileCount);
+
+    CreateFiles(shard);
+
+    TVector<ui64> handles(parallelism);
+    TInflightDriver driver(
+        parallelism,
+        [&](ui32 slot, ui64 step)
+        {
+            if (step % 2 == 0) {
+                TCreateHandleRequest request;
+                request.SetNodeId(RootNodeId);
+                request.SetName(GetFileName(slot));
+                request.SetFlags(OpenFlags);
+                return shard.CreateHandle(std::move(request))
+                    .Apply(
+                        [&handles, slot](const auto& f)
+                        {
+                            const auto& response = f.GetValue();
+                            handles[slot] = response.GetHandle();
+                            return response.GetError();
+                        });
+            }
+
+            TDestroyHandleRequest request;
+            request.SetHandle(handles[slot]);
+            return ToError(
+                shard.DestroyHandle(std::move(request)),
+                0U /* alreadyAppliedCode */);
+        });
+
+    const ui64 opsPerIteration = RequestsPerSlotPerIteration * parallelism;
+    RunInflight(state, driver, opsPerIteration);
+
+    state.SetItemsProcessed(state.iterations() * opsPerIteration);
+    state.counters["rejects"] = benchmark::Counter(
+        driver.GetRejectCount(),
+        benchmark::Counter::kIsRate);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+void RegisterBenchmark(
+    const TString& name,
+    std::function<void(benchmark::State&)> body,
+    ui32 cpuCount)
+{
+    benchmark::RegisterBenchmark(
+        name.c_str(),
+        [body = std::move(body), cpuCount](benchmark::State& state) {
+            body(state);
+            state.counters["cpus"] = cpuCount;
+        })
+        ->Arg(1)->Arg(8)->Arg(32)->Arg(256)
+        ->Unit(benchmark::kMicrosecond)
+        ->MeasureProcessCPUTime()
+        ->UseRealTime();
 }
 
 }   // namespace
@@ -353,27 +511,54 @@ void RegisterShardBenchmarks(
     // CPU time - as the CPU time of the whole process.
     //
 
-    benchmark::RegisterBenchmark(
-        (name + "CreateUnlinkNode").c_str(),
-        [factory, cpuCount](benchmark::State& state) {
-            CreateUnlinkNodeBench(state, factory);
-            state.counters["cpus"] = cpuCount;
-        })
-        ->Arg(1)->Arg(8)->Arg(32)->Arg(256)
-        ->Unit(benchmark::kMicrosecond)
-        ->MeasureProcessCPUTime()
-        ->UseRealTime();
+    RegisterBenchmark(
+        name + "CreateUnlinkNode",
+        [factory](benchmark::State& state)
+        { CreateUnlinkNodeBench(state, factory); },
+        cpuCount);
 
-    benchmark::RegisterBenchmark(
-        (name + "WriteReadData4K").c_str(),
-        [factory, cpuCount](benchmark::State& state) {
-            WriteReadData4KBench(state, factory);
-            state.counters["cpus"] = cpuCount;
-        })
-        ->Arg(1)->Arg(8)->Arg(32)->Arg(256)
-        ->Unit(benchmark::kMicrosecond)
-        ->MeasureProcessCPUTime()
-        ->UseRealTime();
+    const std::pair<const char*, TDataBenchParams> dataBenchmarks[] = {
+        {"ReadWriteData4K",
+         {.Mode = EDataBenchMode::ReadWrite,
+          .RequestSize = 4_KB,
+          .RequestsPerNode = 16}},
+        {"ReadData4K",
+         {.Mode = EDataBenchMode::Read,
+          .RequestSize = 4_KB,
+          .RequestsPerNode = 16}},
+        {"WriteData4K",
+         {.Mode = EDataBenchMode::Write,
+          .RequestSize = 4_KB,
+          .RequestsPerNode = 16}},
+        {"ReadData1M",
+         {.Mode = EDataBenchMode::Read,
+          .RequestSize = 1_MB,
+          .RequestsPerNode = 4}},
+        {"WriteData1M",
+         {.Mode = EDataBenchMode::Write,
+          .RequestSize = 1_MB,
+          .RequestsPerNode = 4}},
+    };
+
+    for (const auto& [suffix, params]: dataBenchmarks) {
+        RegisterBenchmark(
+            name + suffix,
+            [factory, params](benchmark::State& state)
+            { DataBench(state, factory, params); },
+            cpuCount);
+    }
+
+    RegisterBenchmark(
+        name + "GetNodeAttr",
+        [factory](benchmark::State& state)
+        { GetNodeAttrBench(state, factory); },
+        cpuCount);
+
+    RegisterBenchmark(
+        name + "CreateDestroyHandle",
+        [factory](benchmark::State& state)
+        { CreateDestroyHandleBench(state, factory); },
+        cpuCount);
 }
 
 }   // namespace NCloud::NFileStore::NStorage::NFastShard

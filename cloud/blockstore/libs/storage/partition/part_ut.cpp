@@ -35,6 +35,7 @@
 #include <cloud/storage/core/libs/api/hive_proxy.h>
 #include <cloud/storage/core/libs/common/helpers.h>
 #include <cloud/storage/core/libs/common/sglist_test.h>
+#include <cloud/storage/core/libs/diagnostics/critical_events.h>
 #include <cloud/storage/core/libs/tablet/blob_id.h>
 
 #include <contrib/ydb/core/base/blobstorage.h>
@@ -1166,13 +1167,15 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             TPartitionClient partition(*runtime);
             partition.WaitReady();
 
-            NProto::TCompressionMetadata compressionMetadata;
+            NProto::TBlobCompressionInfo compressionMetadata;
             compressionMetadata.SetCodec(
                 NCloud::NProto::COMPRESSION_CODEC_ZSTD_3);
-            compressionMetadata.SetChunkSize(2 * DefaultBlockSize);
-            compressionMetadata.SetLastChunkSize(2 * DefaultBlockSize);
-            compressionMetadata.MutablePlainChunks()->AddCompressedChunkSize(
-                123);
+            // The writer stores plain data: two raw chunks of two blocks.
+            compressionMetadata.AddCompressedChunkSizes(0);
+            compressionMetadata.AddCompressedChunkSizes(0);
+            auto* chunks = compressionMetadata.MutableRegularChunks();
+            chunks->SetMaxUncompressedChunkSize(2 * DefaultBlockSize);
+            chunks->SetLastUncompressedChunkSize(2 * DefaultBlockSize);
             ui32 readsWithCompressionMetadata = 0;
             bool patchSeen = false;
             runtime->SetObserverFunc(
@@ -6020,6 +6023,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
 
     Y_UNIT_TEST(ShouldNotKillTabletBeforeMaxReadBlobErrorsHappen)
     {
+        const auto abortGuard = DisableImpossibleEventsAbortForCurrentTest();
+
         auto config = DefaultConfig();
         config.SetWriteBlobThreshold(1_MB);
         config.SetMaxReadBlobErrorsBeforeSuicide(5);
@@ -6171,6 +6176,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
 
     Y_UNIT_TEST(ShouldNotKillTabletBeforeMaxWriteBlobErrorsHappen)
     {
+        const auto abortGuard = DisableImpossibleEventsAbortForCurrentTest();
+
         auto config = DefaultConfig();
         config.SetWriteBlobThreshold(1_MB);
         config.SetMaxWriteBlobErrorsBeforeSuicide(5);

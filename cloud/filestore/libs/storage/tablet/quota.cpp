@@ -26,10 +26,16 @@ inline void ClampedAdd(ui64& value, i64 delta)
 void TQuotaStore::UpdateQuota(const NProto::TQuota& quota)
 {
     QuotaById[quota.GetQuotaId()] = quota;
+    if (!quota.GetName().empty()) {
+        QuotaIdByName[quota.GetName()] = quota.GetQuotaId();
+    }
 }
 
 void TQuotaStore::RemoveQuota(ui32 quotaId)
 {
+    if (const auto* quota = QuotaById.FindPtr(quotaId)) {
+        QuotaIdByName.erase(quota->GetName());
+    }
     QuotaById.erase(quotaId);
     UsageByQuotaId.erase(quotaId);
 }
@@ -37,6 +43,12 @@ void TQuotaStore::RemoveQuota(ui32 quotaId)
 const NProto::TQuota* TQuotaStore::FindQuota(ui32 quotaId) const
 {
     return QuotaById.FindPtr(quotaId);
+}
+
+const NProto::TQuota* TQuotaStore::FindQuotaByName(const TString& name) const
+{
+    const auto* quotaId = QuotaIdByName.FindPtr(name);
+    return quotaId ? FindQuota(*quotaId) : nullptr;
 }
 
 TVector<NProto::TQuota> TQuotaStore::GetQuotas() const

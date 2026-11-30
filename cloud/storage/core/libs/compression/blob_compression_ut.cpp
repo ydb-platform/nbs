@@ -574,14 +574,12 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
             S_OK,
             ValidationCode(info, otherChunks + 8_KB));
 
-        // a compressed chunk of the same size as its data is not raw
+        // a compressed chunk is smaller than its data
         info.SetCompressedChunkSizes(1, 8_KB);
-        const auto sameSize =
-            TBlobChunkLayout::Create(info, otherChunks + 8_KB, BlockSize);
-        UNIT_ASSERT_VALUES_EQUAL(S_OK, sameSize.GetError().GetCode());
-        UNIT_ASSERT(!sameSize.GetResult().IsRawChunk(1));
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            ValidationCode(info, otherChunks + 8_KB));
 
-        // a chunk is stored larger than its data
         info.SetCompressedChunkSizes(1, 8_KB + 1);
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
@@ -740,6 +738,168 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
             E_ARGUMENT,
             DecompressChunk(failed.GetResult(), 0, chunk(0), chunkOut)
                 .GetCode());
+    }
+
+    Y_UNIT_TEST(ShouldExtractContiguousDataFromRope)
+    {
+        const auto data = CompressibleData(8_KB);
+        TRope rope;
+        for (size_t offset = 0; offset < data.size(); offset += 1_KB) {
+            rope.Insert(rope.End(), TRope(data.substr(offset, 1_KB)));
+        }
+
+        TRope::TConstIterator iter = rope.Begin();
+        TBuffer buffer;
+
+        // inside one segment: a view of the rope data
+        auto piece = ExtractContiguous(iter, 1000, buffer);
+        UNIT_ASSERT_VALUES_EQUAL(data.substr(0, 1000), piece);
+        UNIT_ASSERT(buffer.Empty());
+
+        // up to the end of the segment
+        piece = ExtractContiguous(iter, 24, buffer);
+        UNIT_ASSERT_VALUES_EQUAL(data.substr(1000, 24), piece);
+        UNIT_ASSERT(buffer.Empty());
+
+        // across segments: a copy
+        piece = ExtractContiguous(iter, 3_KB + 1, buffer);
+        UNIT_ASSERT_VALUES_EQUAL(data.substr(1_KB, 3_KB + 1), piece);
+        UNIT_ASSERT(piece.data() == buffer.Data());
+
+        piece = ExtractContiguous(iter, 4_KB - 1, buffer);
+        UNIT_ASSERT_VALUES_EQUAL(data.substr(4_KB + 1), piece);
+        UNIT_ASSERT(iter == rope.End());
+    }
+
+    Y_UNIT_TEST(ShouldFindChunks)
+    {
+        // regular chunks of 16_KB with a last chunk of 8_KB, explicit chunks
+        // of 12_KB, 16_KB and 12_KB
+        const auto data = CompressibleData(40_KB);
+        const TVector<TVector<ui32>> chunkSizes = {
+            {16_KB, 16_KB, 8_KB},
+            {12_KB, 16_KB, 12_KB}};
+        for (const auto& sizes: chunkSizes) {
+            const auto blob = CompressOrFail(Lz4, 16_KB, 12, data, sizes);
+            const auto layout = LayoutOrFail(blob);
+            UNIT_ASSERT_VALUES_EQUAL(40_KB, layout.GetUncompressedSize());
+
+            ui64 offset = 0;
+            for (ui32 chunk = 0; chunk < sizes.size(); ++chunk) {
+                UNIT_ASSERT_VALUES_EQUAL(offset, layout.GetChunkOffset(chunk));
+                UNIT_ASSERT_VALUES_EQUAL(
+                    sizes[chunk],
+                    layout.GetChunkLength(chunk));
+
+                const ui64 last = offset + sizes[chunk] - 1;
+                UNIT_ASSERT_VALUES_EQUAL(chunk, layout.GetChunkIndex(offset));
+                UNIT_ASSERT_VALUES_EQUAL(chunk, layout.GetChunkIndex(last));
+                for (const auto hint: TVector<std::optional<ui32>>{
+                         std::nullopt, 0, 1, 2})
+                {
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        chunk,
+                        FindChunk(layout, hint, offset));
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        chunk,
+                        FindChunk(layout, hint, last));
+                }
+                offset += sizes[chunk];
+            }
+            UNIT_ASSERT_VALUES_EQUAL(40_KB, layout.GetSpanLength(0, 2));
+            UNIT_ASSERT_VALUES_EQUAL(
+                sizes[1] + sizes[2],
+                layout.GetSpanLength(1, 2));
+        }
+    }
+
+    Y_UNIT_TEST(ShouldReadStoredChunksFromRope)
+    {
+        const auto data = CompressibleData(32_KB) + RandomData(16_KB)
+            + CompressibleData(8_KB);
+        const auto blob = CompressOrFail(
+            Lz4,
+            16_KB,
+            12,
+            data,
+            SplitIntoChunks(TVector<ui32>{32_KB, 16_KB, 8_KB}, 16_KB));
+        const auto layout = LayoutOrFail(blob);
+        UNIT_ASSERT_VALUES_EQUAL(4, layout.GetChunkCount());
+        UNIT_ASSERT(layout.IsRawChunk(2));
+
+        // chunks 1..3, in one segment and in segments of 1000 bytes
+        const auto stored = TStringBuf(blob.Content).SubStr(
+            layout.GetStoredChunkOffset(1),
+            layout.GetStoredSpanLength(1, 3));
+        for (const size_t segmentSize: TVector<size_t>{stored.size(), 1000}) {
+            TRope rope;
+            for (size_t offset = 0; offset < stored.size();
+                 offset += segmentSize)
+            {
+                rope.Insert(
+                    rope.End(),
+                    TRope(TString(stored.SubStr(offset, segmentSize))));
+            }
+
+            TStoredChunkReader reader(layout, rope);
+            UNIT_ASSERT_VALUES_EQUAL(stored.size(), reader.GetRemainingBytes());
+            for (ui32 chunk = 1; chunk < 4; ++chunk) {
+                const auto chunkData = reader.ReadChunk(chunk);
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    S_OK,
+                    chunkData.GetError().GetCode(),
+                    chunkData.GetError().GetMessage());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    data.substr(
+                        layout.GetChunkOffset(chunk),
+                        layout.GetChunkLength(chunk)),
+                    chunkData.GetResult());
+            }
+            UNIT_ASSERT_VALUES_EQUAL(0, reader.GetRemainingBytes());
+
+            // the rope has no more data
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_ARGUMENT,
+                reader.ReadChunk(0).GetError().GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_ARGUMENT,
+                reader.ReadChunk(4).GetError().GetCode());
+        }
+
+        // the bytes of the raw chunk are not a frame of chunk 0
+        TRope rope(TString(
+            TStringBuf(blob.Content).SubStr(layout.GetStoredChunkOffset(2))));
+        TStoredChunkReader reader(layout, rope);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            reader.ReadChunk(0).GetError().GetCode());
+    }
+
+    Y_UNIT_TEST(ShouldEstimateCompressedSize)
+    {
+        const auto* codec = GetCompressionCodec(Lz4).GetResult();
+
+        const auto compressible = CompressibleData(64_KB);
+        const ui64 whole = EstimateCompressedSize(*codec, compressible, 64_KB);
+        const ui64 chunked = EstimateCompressedSize(*codec, compressible, 4_KB);
+        UNIT_ASSERT(whole < 32_KB);
+        UNIT_ASSERT(whole < chunked);
+        UNIT_ASSERT(chunked < 64_KB);
+        UNIT_ASSERT_VALUES_EQUAL(
+            CompressOrFail(
+                Lz4,
+                4_KB,
+                1,
+                compressible,
+                SplitIntoChunks(TVector<ui32>{64_KB}, 4_KB)).Content.size(),
+            chunked);
+
+        // the estimate is at most the size of the data
+        const auto random = RandomData(64_KB);
+        UNIT_ASSERT_VALUES_EQUAL(
+            64_KB,
+            EstimateCompressedSize(*codec, random, 16_KB));
+        UNIT_ASSERT_VALUES_EQUAL(0, EstimateCompressedSize(*codec, {}, 16_KB));
     }
 }
 
