@@ -135,7 +135,11 @@ class DiskAgent(Daemon):
         return False
 
 
-def start_nbs(config: NbsConfigurator, name='nbs-server', ydb_ssl_port=None):
+def start_nbs(
+        config: NbsConfigurator,
+        name='nbs-server',
+        ydb_ssl_port=None,
+        extra_params=()):
     exe_path = yatest_common.binary_path("cloud/blockstore/apps/server/nbsd")
 
     cwd = get_unique_path_for_current_test(
@@ -152,7 +156,7 @@ def start_nbs(config: NbsConfigurator, name='nbs-server', ydb_ssl_port=None):
 
     config.install(config_path, ydb_ssl_port=ydb_ssl_port)
 
-    commands = [exe_path] + config.params
+    commands = [exe_path] + config.params + list(extra_params)
 
     nbs = Nbs(
         mon_port=config.mon_port,
