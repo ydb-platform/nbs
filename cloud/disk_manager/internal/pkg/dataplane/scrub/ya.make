@@ -5,6 +5,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    backup_bucket_storage_test.go
     backup_bucket_test.go
 )
 
