@@ -16,6 +16,7 @@
 
 #include <library/cpp/testing/unittest/registar.h>
 
+#include <util/generic/buffer.h>
 #include <util/generic/size_literals.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -115,6 +116,7 @@ struct TTestResponseHandler final
 struct TTestRequestHandler final
     : public IRdmaTabletRequestHandler
 {
+    NActors::TActorId PipeServerId;
     NProtoPrivate::TTabletRdmaRequest Envelope;
     TString Body;
 
@@ -122,12 +124,14 @@ struct TTestRequestHandler final
         NewPromise<TTabletTransportResponse>();
 
     TFuture<TTabletTransportResponse> HandleRequest(
+        const NActors::TActorId& pipeServerId,
         const NProtoPrivate::TTabletRdmaRequest& envelope,
         TStringBuf requestBody,
         TCallContextBasePtr callContext) override
     {
         Y_UNUSED(callContext);
 
+        PipeServerId = pipeServerId;
         Envelope = envelope;
         Body = TString(requestBody);
         return Response.GetFuture();
@@ -145,8 +149,6 @@ NProtoPrivate::TTabletRdmaRequest MakeEnvelope(ui32 methodId)
 {
     NProtoPrivate::TTabletRdmaRequest envelope;
     envelope.SetMethodId(methodId);
-    envelope.MutablePipeServerId()->SetRawX1(7);
-    envelope.MutablePipeServerId()->SetRawX2(8);
     return envelope;
 }
 
@@ -219,8 +221,6 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
             static_cast<const NProtoPrivate::TTabletRdmaRequest*>(
                 parsed.Proto.get());
         UNIT_ASSERT_VALUES_EQUAL(100, envelope->GetMethodId());
-        UNIT_ASSERT_VALUES_EQUAL(7, envelope->GetPipeServerId().GetRawX1());
-        UNIT_ASSERT_VALUES_EQUAL(8, envelope->GetPipeServerId().GetRawX2());
 
         NProto::TError record;
         UNIT_ASSERT(
@@ -253,6 +253,10 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
     Y_UNIT_TEST(ShouldExchangeRequestsWithServerEndpoint)
     {
         TTestClientEndpoint endpoint;
+
+        const NActors::TActorId pipeServerId(7, 8);
+        const TBuffer externalData =
+            TTabletRdmaProtocol::SerializePipeServerId(pipeServerId);
 
         ui32 status = RDMA_PROTO_OK;
         size_t responseBytes = 0;
@@ -289,7 +293,10 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
 
             request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
 
-            auto handler = server->GetHandler();
+            auto [handler, connectError] = server->Connect(
+                TStringBuf(externalData.Data(), externalData.Size()));
+            UNIT_ASSERT_C(!HasError(connectError), FormatError(connectError));
+
             handler->HandleRequest(
                 request.get(),
                 handler->CreateCallContext(),
@@ -297,14 +304,11 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
                 request->ResponseBuffer);
 
             UNIT_ASSERT_VALUES_EQUAL(
+                pipeServerId,
+                requestHandler->PipeServerId);
+            UNIT_ASSERT_VALUES_EQUAL(
                 100,
                 requestHandler->Envelope.GetMethodId());
-            UNIT_ASSERT_VALUES_EQUAL(
-                7,
-                requestHandler->Envelope.GetPipeServerId().GetRawX1());
-            UNIT_ASSERT_VALUES_EQUAL(
-                8,
-                requestHandler->Envelope.GetPipeServerId().GetRawX2());
 
             NProto::TError requestRecord;
             UNIT_ASSERT(requestRecord.ParseFromString(requestHandler->Body));
