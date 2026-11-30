@@ -123,10 +123,6 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 			disabledZones: disabledZone, deleteIfNonExistent: true, skipIncremental: true,
 		},
 		{
-			name: "metadata read error in disabled zone", diskMeta: disabledDisk,
-			disabledZones: disabledZone, sync: true, errorAt: "GetDiskMeta",
-		},
-		{
 			name: "metadata deletion error in disabled zone", diskMeta: disabledDisk,
 			disabledZones: disabledZone, errorAt: "DeleteDisk",
 		},
@@ -171,10 +167,7 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 			poolService := pools_mocks.NewServiceMock()
 			nbsFactory := nbs_mocks.NewFactoryMock()
 			nbsClient := nbs_mocks.NewClientMock()
-			execCtx := tasks_mocks.NewExecutionContextMock()
-			if tc.errorAt != "GetDiskMeta" {
-				execCtx = newExecutionContextMock()
-			}
+			execCtx := newExecutionContextMock()
 			task := &deleteDiskTask{
 				performanceConfig: &performance_config.PerformanceConfig{
 					SSDLocalDiskDeletingBandwidthMiBs: proto.Uint64(100),
@@ -196,18 +189,12 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 				return nil
 			}
 			setupExpectations := func() {
-				if tc.sync {
-					storage.On("GetDiskMeta", ctx, "disk").Return(tc.diskMeta, errorFor("GetDiskMeta")).Once()
-					if tc.errorAt == "GetDiskMeta" {
-						return
-					}
-					if tc.expectNBS && tc.diskMeta != nil {
-						nbsFactory.On("GetClient", ctx, tc.diskMeta.ZoneID).Return(nbsClient, nil).Once()
-						nbsClient.On("Describe", ctx, "disk").Return(nbs.DiskParams{
-							Kind: types.DiskKind_DISK_KIND_SSD_LOCAL, BlocksCount: 100 * 256, BlockSize: 4096,
-						}, nil).Once()
-						execCtx.On("SetEstimatedInflightDuration", time.Second).Once()
-					}
+				if tc.sync && tc.expectNBS && tc.diskMeta != nil && tc.errorAt != "DeleteDisk" {
+					nbsFactory.On("GetClient", ctx, tc.diskMeta.ZoneID).Return(nbsClient, nil).Once()
+					nbsClient.On("Describe", ctx, "disk").Return(nbs.DiskParams{
+						Kind: types.DiskKind_DISK_KIND_SSD_LOCAL, BlocksCount: 100 * 256, BlockSize: 4096,
+					}, nil).Once()
+					execCtx.On("SetEstimatedInflightDuration", time.Second).Once()
 				}
 				storage.On("DeleteDisk", ctx, "disk", "toplevel_task_id", mock.Anything).
 					Return(tc.diskMeta, errorFor("DeleteDisk")).Once()

@@ -34,7 +34,6 @@ type DiskMeta struct {
 	CreatedAt         time.Time `json:"created_at"`
 	CreatedBy         string    `json:"created_by"`
 	DeleteTaskID      string    `json:"delete_task_id"`
-	Deleted           bool      `json:"-"`
 
 	ScannedAt            time.Time `json:"scanned_at"`
 	ScanFoundBrokenBlobs bool      `json:"scan_found_broken_blobs"`

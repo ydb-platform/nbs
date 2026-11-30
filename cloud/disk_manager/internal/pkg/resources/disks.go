@@ -101,7 +101,6 @@ func (s *diskState) toDiskMeta() *DiskMeta {
 		CreatedAt:    s.createdAt,
 		CreatedBy:    s.createdBy,
 		DeleteTaskID: s.deleteTaskID,
-		Deleted:      s.status == diskStatusDeleted,
 
 		ScannedAt:            s.scannedAt,
 		ScanFoundBrokenBlobs: s.scanFoundBrokenBlobs,
