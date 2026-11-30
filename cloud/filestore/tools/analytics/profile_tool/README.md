@@ -89,6 +89,7 @@ boundary frames could make the estimated ranges incomplete:
 For output to a regular file or pipe, `dumpevents` estimates the dump size as
 20 times the total compressed size of the selected logs. It uses the file
 sizes from filesystem metadata. Request filters apply during the dump.
+With `--ignore-errors`, the estimate includes only inputs with known file sizes.
 
 For regular-file output, the check reads free space on the output file's
 filesystem using its open descriptor. For pipes, it checks `/` and also reports

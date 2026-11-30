@@ -4,9 +4,9 @@
 
 namespace NCloud::NFileStore::NProfileTool {
 
-// Drop paths with unavailable file sizes when ignoreErrors is set.
+// Exclude paths with unavailable sizes from the estimate when ignoreErrors is set.
 TMaybe<ui64> EstimateDumpSize(
-    TVector<TProfileLogFile>& profileLogFiles,
+    const TVector<TProfileLogFile>& profileLogFiles,
     bool ignoreErrors);
 
 bool HasSpaceForDump(ui64 availableBytes, ui64 estimatedBytes) noexcept;

@@ -258,20 +258,17 @@ Y_UNIT_TEST_SUITE(TCommandTest)
         WriteProfileLog(input.Name());
         TTempDir directory;
 
-        TVector<TProfileLogFile> files = {
+        const TVector<TProfileLogFile> files = {
             {directory.Name(), {}, {}},
             {input.Name(), {}, {}}};
 
         UNIT_ASSERT(!EstimateDumpSize(files, false));
-        UNIT_ASSERT_VALUES_EQUAL(files.size(), 2);
 
         const auto estimatedBytes = EstimateDumpSize(files, true);
         UNIT_ASSERT(estimatedBytes);
         UNIT_ASSERT_VALUES_EQUAL(
             *estimatedBytes,
             20 * static_cast<ui64>(input.GetLength()));
-        UNIT_ASSERT_VALUES_EQUAL(files.size(), 1);
-        UNIT_ASSERT_VALUES_EQUAL(files.front().Path, input.Name());
     }
 
     Y_UNIT_TEST(ShouldProcessLogsWithoutCommonFilterParams)

@@ -355,21 +355,17 @@ private:
 ////////////////////////////////////////////////////////////////////////////////
 
 TMaybe<ui64> EstimateDumpSize(
-    TVector<TProfileLogFile>& profileLogFiles,
+    const TVector<TProfileLogFile>& profileLogFiles,
     bool ignoreErrors)
 {
     constexpr ui64 MaxInputBytes =
         std::numeric_limits<ui64>::max() / DumpSizeMultiplier;
 
     ui64 inputBytes = 0;
-    TVector<TProfileLogFile> files;
-    files.reserve(profileLogFiles.size());
     for (const auto& file: profileLogFiles) {
         const TFileStat stat(file.Path);
         const bool isFile = stat.IsFile();
         if (!isFile && ignoreErrors) {
-            Cerr << "Skipping profile log " << file.Path
-                 << " because its file size is unavailable." << Endl;
             continue;
         }
         if (!isFile || stat.Size > MaxInputBytes - inputBytes) {
@@ -378,9 +374,7 @@ TMaybe<ui64> EstimateDumpSize(
             return {};
         }
         inputBytes += stat.Size;
-        files.push_back(file);
     }
-    profileLogFiles = std::move(files);
     return inputBytes * DumpSizeMultiplier;
 }
 
