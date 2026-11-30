@@ -61,6 +61,8 @@ constexpr TVolumeLoadProfile LoadZero{};
 
 }   // namespace NCloud::NBlockStore::NStorage
 
+////////////////////////////////////////////////////////////////////////////////
+
 template <>
 inline void Out<NCloud::NBlockStore::NPrivateProto::EBalancerOpStatus>(
     IOutputStream& out,
