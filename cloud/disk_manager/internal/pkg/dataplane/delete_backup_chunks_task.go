@@ -21,10 +21,9 @@ const backupChunkDeleteRequestSize = 100
 // queued by its last unref; chunk IDs are never reused, so deleting the object
 // later cannot hit a live chunk.
 //
-// The queue is read in pages of batchSize by chunk_id and sent in requests of
-// backupChunkDeleteRequestSize keys, each confirmed in YDB on its own. Reading
-// the next page does not wait for the requests of the previous one: a slow
-// request holds one slot of inflightLimit, not the whole pass.
+// Reads the queue once per run in pages ordered by chunk_id. Each request
+// deletes up to backupChunkDeleteRequestSize keys and confirms its successes
+// in YDB. Failed keys stay queued for the next run; other requests continue.
 type deleteBackupChunksTask struct {
 	storage       storage.Storage
 	backupS3      *backup.S3
@@ -50,16 +49,37 @@ func (t *deleteBackupChunksTask) Run(
 		return errors.NewNonRetriableErrorf("DeleteBackupChunksInflightLimit must be positive")
 	}
 
+	var group errgroup.Group
+	group.SetLimit(t.inflightLimit)
+
+	after := ""
+	var readErr error
 	for {
-		sent, err := t.deleteQueuedChunks(ctx)
-		if err != nil {
-			return err
+		var chunkIDs []string
+		chunkIDs, readErr = t.storage.GetBackupChunksToDelete(ctx, after, t.batchSize)
+		if readErr != nil || len(chunkIDs) == 0 {
+			break
 		}
 
-		if !sent {
-			return errors.NewInterruptExecutionError()
+		for i := 0; i < len(chunkIDs); i += backupChunkDeleteRequestSize {
+			end := min(i+backupChunkDeleteRequestSize, len(chunkIDs))
+			batch := chunkIDs[i:end]
+			group.Go(func() error {
+				return t.deleteChunks(ctx, batch)
+			})
 		}
+
+		after = chunkIDs[len(chunkIDs)-1]
 	}
+
+	groupErr := group.Wait()
+	if readErr != nil {
+		return readErr
+	}
+	if groupErr != nil {
+		return groupErr
+	}
+	return errors.NewInterruptExecutionError()
 }
 
 func (t *deleteBackupChunksTask) Cancel(
@@ -82,46 +102,6 @@ func (t *deleteBackupChunksTask) GetResponse() proto.Message {
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-
-// One pass over the queue. Returns whether any chunk was sent for deletion.
-// The keys of a failed request stay in the queue: the pass stops reading,
-// waits for the requests already sent and returns the error for a retry.
-func (t *deleteBackupChunksTask) deleteQueuedChunks(
-	ctx context.Context,
-) (bool, error) {
-
-	// Stop reading on a delete error, but let the sent requests finish.
-	group, readCtx := errgroup.WithContext(ctx)
-	group.SetLimit(t.inflightLimit)
-
-	sent := false
-	after := ""
-	var err error
-	for {
-		var chunkIDs []string
-		chunkIDs, err = t.storage.GetBackupChunksToDelete(readCtx, after, t.batchSize)
-		if err != nil || len(chunkIDs) == 0 {
-			break
-		}
-
-		for i := 0; i < len(chunkIDs); i += backupChunkDeleteRequestSize {
-			end := min(i+backupChunkDeleteRequestSize, len(chunkIDs))
-			batch := chunkIDs[i:end]
-			// Blocks while inflightLimit requests are running.
-			group.Go(func() error {
-				return t.deleteChunks(ctx, batch)
-			})
-		}
-
-		sent = true
-		after = chunkIDs[len(chunkIDs)-1]
-	}
-
-	if groupErr := group.Wait(); groupErr != nil {
-		return sent, groupErr
-	}
-	return sent, err
-}
 
 // Deleting a missing object succeeds, so a repeated request is safe.
 func (t *deleteBackupChunksTask) deleteChunks(
