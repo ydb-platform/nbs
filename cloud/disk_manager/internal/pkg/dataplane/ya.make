@@ -54,6 +54,7 @@ RECURSE(
     filesystem
     nbs
     protos
+    scrub
     snapshot
     test
     url
