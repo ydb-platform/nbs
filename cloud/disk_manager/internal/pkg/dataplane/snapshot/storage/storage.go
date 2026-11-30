@@ -29,6 +29,10 @@ type SnapshotMeta struct {
 	ChunkCount  uint32
 	Encryption  *types.EncryptionDesc
 	Ready       bool
+	// Keeps the snapshot out of the incremental chain of its disk: it gets no
+	// base snapshot and never becomes the base for the next snapshot of the
+	// disk.
+	IncrementalityDisabled bool
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -67,10 +71,8 @@ type Storage interface {
 		snapshotMeta SnapshotMeta,
 	) (*SnapshotMeta, error)
 
-	// If updateIncremental is set, the snapshot replaces its base snapshot as
-	// the base for the next snapshot of its disk. Otherwise the incremental
-	// table is left as is: the snapshot keeps its disk and checkpoint, but
-	// does not take part in the incremental chain of the disk.
+	// The snapshot replaces its base snapshot as the base for the next snapshot
+	// of its disk, unless it was created with IncrementalityDisabled.
 	SnapshotCreated(
 		ctx context.Context,
 		snapshotID string,
@@ -78,7 +80,6 @@ type Storage interface {
 		storageSize uint64,
 		chunkCount uint32,
 		encryption *types.EncryptionDesc,
-		updateIncremental bool,
 	) error
 
 	DeletingSnapshot(

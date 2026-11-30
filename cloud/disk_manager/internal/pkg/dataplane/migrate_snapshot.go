@@ -60,10 +60,8 @@ func (t *migrateSnapshotTask) Run(
 
 	// The migrated snapshot keeps its disk and checkpoint, so that deleting it
 	// deletes the checkpoint. Incrementality is not preserved: the snapshot is
-	// an independent full one. Migrated snapshots are not written to the
-	// incremental table (see SnapshotCreated below), so CreateSnapshot finds
-	// no base here and the snapshot never becomes a base for the next snapshot
-	// of the disk.
+	// an independent full one, so it gets no base here and never becomes a
+	// base for the next snapshot of the disk.
 	_, err = t.dstStorage.CreateSnapshot(
 		ctx,
 		storage.SnapshotMeta{
@@ -72,6 +70,8 @@ func (t *migrateSnapshotTask) Run(
 			Disk:         srcMeta.Disk,
 			CheckpointID: srcMeta.CheckpointID,
 			CreateTaskID: execCtx.GetTaskID(),
+
+			IncrementalityDisabled: true,
 		},
 	)
 	if err != nil {
@@ -162,7 +162,6 @@ func (t *migrateSnapshotTask) Run(
 		storageSize,
 		t.state.ChunkCount,
 		srcMeta.Encryption,
-		false, // updateIncremental
 	)
 }
 

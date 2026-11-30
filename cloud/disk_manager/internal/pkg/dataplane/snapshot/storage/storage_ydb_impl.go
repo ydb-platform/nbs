@@ -165,12 +165,16 @@ func (s *storageYDB) createSnapshot(
 		createTaskID: snapshotMeta.CreateTaskID,
 		creatingAt:   time.Now(),
 		status:       snapshotStatusCreating,
+
+		incrementalityDisabled: snapshotMeta.IncrementalityDisabled,
 	}
 	if snapshotMeta.Disk != nil {
 		state.zoneID = snapshotMeta.Disk.ZoneId
 		state.diskID = snapshotMeta.Disk.DiskId
 		state.checkpointID = snapshotMeta.CheckpointID
+	}
 
+	if snapshotMeta.Disk != nil && !state.incrementalityDisabled {
 		baseSnapshotID, baseCheckpointID, err := s.getIncrementalTx(
 			ctx,
 			tx,
@@ -313,7 +317,6 @@ func (s *storageYDB) snapshotCreated(
 	storageSize uint64,
 	chunkCount uint32,
 	encryption *types.EncryptionDesc,
-	updateIncremental bool,
 ) (err error) {
 
 	defer s.metrics.StatOperation("snapshotCreated")(&err)
@@ -403,7 +406,7 @@ func (s *storageYDB) snapshotCreated(
 		return err
 	}
 
-	if updateIncremental {
+	if !state.incrementalityDisabled {
 		err = s.updateIncrementalTableAndSnapshotState(ctx, tx, state)
 		if err != nil {
 			return err

@@ -550,11 +550,11 @@ func TestCreateSnapshot(t *testing.T) {
 			)
 			require.NoError(t, err)
 
-			err = f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil, true)
+			err = f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil)
 			require.NoError(t, err)
 
 			// Check idempotency.
-			err = f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil, true)
+			err = f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil)
 			require.NoError(t, err)
 
 			// Check idempotency.
@@ -609,7 +609,7 @@ func TestSnapshotsCreateIncrementalSnapshot(t *testing.T) {
 			require.Empty(t, created.BaseSnapshotID)
 			require.Empty(t, created.BaseCheckpointID)
 
-			err = f.storage.SnapshotCreated(f.ctx, snapshot1.ID, 0, 0, 0, nil, true)
+			err = f.storage.SnapshotCreated(f.ctx, snapshot1.ID, 0, 0, 0, nil)
 			require.NoError(t, err)
 			checkIncremental(t, f, &disk, "snapshot1", "checkpoint1")
 
@@ -630,7 +630,7 @@ func TestSnapshotsCreateIncrementalSnapshot(t *testing.T) {
 			require.Equal(t, snapshot1.CheckpointID, created.BaseCheckpointID)
 			checkBaseSnapshot(t, f.ctx, f.storage, snapshot3.ID, snapshot1.ID)
 
-			err = f.storage.SnapshotCreated(f.ctx, snapshot3.ID, 0, 0, 0, nil, true)
+			err = f.storage.SnapshotCreated(f.ctx, snapshot3.ID, 0, 0, 0, nil)
 			require.NoError(t, err)
 			checkIncremental(t, f, &disk, "snapshot3", "checkpoint3")
 
@@ -651,7 +651,7 @@ func TestSnapshotsCreateIncrementalSnapshot(t *testing.T) {
 			require.Equal(t, snapshot3.CheckpointID, created.BaseCheckpointID)
 			checkBaseSnapshot(t, f.ctx, f.storage, snapshot4.ID, snapshot3.ID)
 
-			err = f.storage.SnapshotCreated(f.ctx, snapshot4.ID, 0, 0, 0, nil, true)
+			err = f.storage.SnapshotCreated(f.ctx, snapshot4.ID, 0, 0, 0, nil)
 			require.NoError(t, err)
 			checkIncremental(t, f, &disk, "snapshot4", "checkpoint4")
 
@@ -677,7 +677,7 @@ func TestSnapshotWithoutDiskIsNotWrittenToIncremental(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	err = f.storage.SnapshotCreated(f.ctx, "snapshot_without_disk", 0, 0, 0, nil, true)
+	err = f.storage.SnapshotCreated(f.ctx, "snapshot_without_disk", 0, 0, 0, nil)
 	require.NoError(t, err)
 	require.Empty(t, readIncremental(f))
 
@@ -692,7 +692,7 @@ func TestSnapshotWithoutDiskIsNotWrittenToIncremental(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	err = f.storage.SnapshotCreated(f.ctx, "snapshot_with_disk", 0, 0, 0, nil, true)
+	err = f.storage.SnapshotCreated(f.ctx, "snapshot_with_disk", 0, 0, 0, nil)
 	require.NoError(t, err)
 	require.Equal(
 		t,
@@ -708,7 +708,7 @@ func TestSnapshotWithoutDiskIsNotWrittenToIncremental(t *testing.T) {
 	)
 }
 
-func TestSnapshotCreatedWithoutUpdatingIncremental(t *testing.T) {
+func TestSnapshotWithIncrementalityDisabled(t *testing.T) {
 	f := createFixture(t)
 	defer f.teardown()
 
@@ -725,18 +725,21 @@ func TestSnapshotCreatedWithoutUpdatingIncremental(t *testing.T) {
 		Disk:         &disk,
 		CheckpointID: "checkpoint1",
 		CreateTaskID: "create1",
+
+		IncrementalityDisabled: true,
 	})
 	require.NoError(t, err)
 	require.Empty(t, created.BaseSnapshotID)
 	require.Empty(t, created.BaseCheckpointID)
 
-	err = f.storage.SnapshotCreated(f.ctx, "copied1", 0, 0, 0, nil, false)
+	err = f.storage.SnapshotCreated(f.ctx, "copied1", 0, 0, 0, nil)
 	require.NoError(t, err)
 	require.Empty(t, readIncremental(f))
 
 	meta, err := f.storage.GetSnapshotMeta(f.ctx, "copied1")
 	require.NoError(t, err)
 	require.True(t, meta.Ready)
+	require.True(t, meta.IncrementalityDisabled)
 	require.Equal(t, disk.ZoneId, meta.Disk.ZoneId)
 	require.Equal(t, disk.DiskId, meta.Disk.DiskId)
 	require.Equal(t, "checkpoint1", meta.CheckpointID)
@@ -752,7 +755,7 @@ func TestSnapshotCreatedWithoutUpdatingIncremental(t *testing.T) {
 	require.Empty(t, created.BaseSnapshotID)
 	require.Empty(t, created.BaseCheckpointID)
 
-	err = f.storage.SnapshotCreated(f.ctx, "snapshot2", 0, 0, 0, nil, true)
+	err = f.storage.SnapshotCreated(f.ctx, "snapshot2", 0, 0, 0, nil)
 	require.NoError(t, err)
 
 	base := []incrementalEntry{
@@ -765,18 +768,21 @@ func TestSnapshotCreatedWithoutUpdatingIncremental(t *testing.T) {
 	}
 	require.Equal(t, base, readIncremental(f))
 
-	// Even if it has got a base, it neither replaces the base nor removes it.
+	// It gets no base, and neither replaces the base of the disk nor removes
+	// it.
 	created, err = f.storage.CreateSnapshot(f.ctx, SnapshotMeta{
 		ID:           "copied3",
 		Disk:         &disk,
 		CheckpointID: "checkpoint3",
 		CreateTaskID: "create3",
+
+		IncrementalityDisabled: true,
 	})
 	require.NoError(t, err)
-	require.Equal(t, "snapshot2", created.BaseSnapshotID)
-	require.Equal(t, "checkpoint2", created.BaseCheckpointID)
+	require.Empty(t, created.BaseSnapshotID)
+	require.Empty(t, created.BaseCheckpointID)
 
-	err = f.storage.SnapshotCreated(f.ctx, "copied3", 0, 0, 0, nil, false)
+	err = f.storage.SnapshotCreated(f.ctx, "copied3", 0, 0, 0, nil)
 	require.NoError(t, err)
 	require.Equal(t, base, readIncremental(f))
 }
@@ -801,7 +807,7 @@ func TestSnapshotsLocks(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, created)
 
-			err = f.storage.SnapshotCreated(f.ctx, snapshot1.ID, 0, 0, 0, nil, true)
+			err = f.storage.SnapshotCreated(f.ctx, snapshot1.ID, 0, 0, 0, nil)
 			require.NoError(t, err)
 
 			snapshot2 := SnapshotMeta{
@@ -823,7 +829,7 @@ func TestSnapshotsLocks(t *testing.T) {
 			require.True(t, locked)
 			checkLockTaskID(t, f.ctx, f.storage, snapshot1.ID, created.CreateTaskID)
 
-			err = f.storage.SnapshotCreated(f.ctx, snapshot2.ID, 0, 0, 0, nil, true)
+			err = f.storage.SnapshotCreated(f.ctx, snapshot2.ID, 0, 0, 0, nil)
 			require.NoError(t, err)
 
 			err = f.storage.UnlockSnapshot(f.ctx, snapshot1.ID, created.CreateTaskID)
@@ -852,7 +858,7 @@ func TestSnapshotsLocks(t *testing.T) {
 			require.False(t, locked)
 			checkLockTaskID(t, f.ctx, f.storage, snapshot2.ID, "")
 
-			err = f.storage.SnapshotCreated(f.ctx, snapshot3.ID, 0, 0, 0, nil, true)
+			err = f.storage.SnapshotCreated(f.ctx, snapshot3.ID, 0, 0, 0, nil)
 			require.NoError(t, err)
 
 			err = f.storage.UnlockSnapshot(f.ctx, snapshot2.ID, created.CreateTaskID)
@@ -898,7 +904,7 @@ func TestSnapshotBackupHoldIsIdempotentAndOwnedByOneCopy(t *testing.T) {
 
 	_, err := f.storage.CreateSnapshot(f.ctx, SnapshotMeta{ID: "snapshot", CreateTaskID: "create"})
 	require.NoError(t, err)
-	require.NoError(t, f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil, true))
+	require.NoError(t, f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil))
 
 	// The backup hold is independent of the lock of incremental snapshots.
 	locked, err := f.storage.LockSnapshot(f.ctx, "snapshot", "incremental")
@@ -942,7 +948,7 @@ func TestSnapshotBackupHoldPreservesInheritedChunks(t *testing.T) {
 			require.NoError(t, err)
 			err = f.storage.ShallowCopySnapshot(f.ctx, "source", "copy", 0, nil)
 			require.NoError(t, err)
-			err = f.storage.SnapshotCreated(f.ctx, "copy", 3, 3, 1, nil, true)
+			err = f.storage.SnapshotCreated(f.ctx, "copy", 3, 3, 1, nil)
 			require.NoError(t, err)
 			requireHeldForBackup(t, f, "copy", "backup")
 
@@ -980,7 +986,7 @@ func TestSnapshotBackupHoldRejectsUnavailableSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	requireNotHeldForBackup(t, f, "snapshot", "backup")
 
-	err = f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil, true)
+	err = f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil)
 	require.NoError(t, err)
 	_, err = f.storage.HoldSnapshotForBackup(f.ctx, "snapshot", "")
 	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
@@ -1000,7 +1006,7 @@ func TestSnapshotBackupHoldRacesWithDeletion(t *testing.T) {
 			CreateTaskID: "create",
 		})
 		require.NoError(t, err)
-		err = f.storage.SnapshotCreated(f.ctx, snapshotID, 0, 0, 0, nil, true)
+		err = f.storage.SnapshotCreated(f.ctx, snapshotID, 0, 0, 0, nil)
 		require.NoError(t, err)
 
 		start := make(chan struct{})
@@ -1060,7 +1066,7 @@ func TestDeletingSnapshot(t *testing.T) {
 			_, err = f.storage.DeletingSnapshot(f.ctx, "snapshot", "task")
 			require.NoError(t, err)
 
-			err = f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil, true)
+			err = f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil)
 			require.Error(t, err)
 			require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
 
@@ -1090,7 +1096,7 @@ func TestDeletingSnapshot(t *testing.T) {
 			require.Error(t, err)
 			require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
 
-			err = f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil, true)
+			err = f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil)
 			require.Error(t, err)
 			require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
 		})
@@ -1106,7 +1112,7 @@ func TestDeleteNonexistentSnapshot(t *testing.T) {
 			_, err := f.storage.DeletingSnapshot(f.ctx, "snapshot", "task")
 			require.NoError(t, err)
 
-			err = f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil, true)
+			err = f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil)
 			require.Error(t, err)
 			require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
 
@@ -1761,7 +1767,7 @@ func TestCheckSnapshotReady(t *testing.T) {
 			diskSize := uint64(2 * 1024 * 1024)
 			chunkCount := uint32(2)
 
-			err = f.storage.SnapshotCreated(f.ctx, "snapshot", diskSize, diskSize, chunkCount, nil, true)
+			err = f.storage.SnapshotCreated(f.ctx, "snapshot", diskSize, diskSize, chunkCount, nil)
 			require.NoError(t, err)
 
 			resource, err := f.storage.CheckSnapshotReady(f.ctx, "snapshot")
@@ -2513,7 +2519,6 @@ func createSnapshotWithChunk(
 		4096, // storageSize
 		1,    // chunkCount
 		nil,  // encryption
-		true, // updateIncremental
 	)
 	require.NoError(f.t, err)
 

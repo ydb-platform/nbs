@@ -35,18 +35,9 @@ func (s *StorageMock) SnapshotCreated(
 	storageSize uint64,
 	chunkCount uint32,
 	encryption *types.EncryptionDesc,
-	updateIncremental bool,
 ) error {
 
-	args := s.Called(
-		ctx,
-		snapshotID,
-		size,
-		storageSize,
-		chunkCount,
-		encryption,
-		updateIncremental,
-	)
+	args := s.Called(ctx, snapshotID, size, storageSize, chunkCount, encryption)
 	return args.Error(0)
 }
 
