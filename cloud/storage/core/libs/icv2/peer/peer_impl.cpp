@@ -184,16 +184,15 @@ TRequestChannelFuture TPeer::GetRequestChannel()
 TPeerStatus TPeer::GetStatus()
 {
     TGuard<TAdaptiveLock> guard(Lock);
-    if (HasError(CloseError)) {
-        return {.State = EPeerState::Disconnected};
-    }
-    EPeerState state = EPeerState::Idle;
-    if (Attempt) {
-        state = EPeerState::Connecting;
-    } else if (GetReadyChannel()) {
-        state = EPeerState::Connected;
-    } else if (Generation) {
-        state = EPeerState::Disconnected;
+    EPeerState state = EPeerState::Disconnected;
+    if (!HasError(CloseError)) {
+        if (Attempt) {
+            state = EPeerState::Connecting;
+        } else if (GetReadyChannel()) {
+            state = EPeerState::Connected;
+        } else if (!Generation) {
+            state = EPeerState::Idle;
+        }
     }
     return {
         .State = state,

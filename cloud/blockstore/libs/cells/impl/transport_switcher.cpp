@@ -61,10 +61,10 @@ public:
 
     NCloud::IClientConnectionHandlerPtr GetEndpointHandler() override;
 
-    bool IsPreferredActive() override
+    IBlockStorePtr GetPreferredEndpoint() override
     {
         with_lock (Lock) {
-            return PreferredActive;
+            return Preferred;
         }
     }
 
