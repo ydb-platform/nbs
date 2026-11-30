@@ -137,10 +137,6 @@ def query_monitoring(ydb, path):
 
 @retry(stop_max_attempt_number=RETRY_COUNT, wait_fixed=WAIT_TIMEOUT_MS)
 def update_node_broker_param(ydb, key, value):
-    # The legacy LocalMKQL message bus call was removed from YDB, and there is
-    # no monitoring page that can write to a tablet local DB (the viewer query
-    # page runs KQL via KQP and can't reach tablet local tables). So use the
-    # ExecuteTabletMiniKQL call of the TabletService, which is its replacement
     program = f"""
         (
         (let key '('('Key (Uint32 '{key}))))
@@ -192,8 +188,7 @@ def request_node_broker_restart(ydb):
 
 
 def restart_node_broker_tablet(ydb):
-    # The legacy TabletKillRequest message bus call was removed from YDB, so
-    # restart the tablet via the monitoring page. The page doesn't wait for
+    # Restart the tablet via the monitoring page. The page doesn't wait for
     # the tablet to restart, so wait for the tablet generation to grow
     prev_generation = wait_for_node_broker_generation(ydb, 0)
     request_node_broker_restart(ydb)
