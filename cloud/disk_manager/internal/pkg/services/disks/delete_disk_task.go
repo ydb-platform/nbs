@@ -75,15 +75,8 @@ func (t *deleteDiskTask) deleteDisk(
 	}
 
 	zoneID := diskMeta.ZoneID
-	if len(zoneID) == 0 {
-		zoneID = t.request.Disk.ZoneId
-	}
-	if len(zoneID) == 0 {
-		return errors.NewNonCancellableErrorf("zone is unknown for disk %v", diskID)
-	}
-
 	disabledZone := t.disabledZones.IsDisabled(zoneID)
-	if sync && !disabledZone {
+	if sync && len(zoneID) != 0 && !disabledZone {
 		err = t.setEstimate(ctx, execCtx, diskID, zoneID)
 		if err != nil {
 			return err

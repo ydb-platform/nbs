@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	nbs_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs/mocks"
+	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	storage_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources/mocks"
@@ -85,21 +86,41 @@ func TestDeleteDiskTaskRun(t *testing.T) {
 	testDeleteDiskTaskRun(t, false)
 }
 
-func TestDeleteDiskTaskRunWithoutAnyZone(t *testing.T) {
+func TestDeleteDiskTaskRunWithEmptyMetadataZone(t *testing.T) {
 	ctx := context.Background()
 	storage := storage_mocks.NewStorageMock()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	nbsFactory := nbs_mocks.NewFactoryMock()
+	execCtx := newExecutionContextMock()
+
 	storage.On("DeleteDisk", ctx, "disk", "toplevel_task_id", mock.Anything).
 		Return(&resources.DiskMeta{}, nil).Once()
+	scheduler.On(
+		"ScheduleTask",
+		headers.SetIncomingIdempotencyKey(ctx, "toplevel_task_id_delete_disk_from_incremental"),
+		"dataplane.DeleteDiskFromIncremental",
+		"",
+		&dataplane_protos.DeleteDiskFromIncrementalRequest{Disk: &types.Disk{DiskId: "disk"}},
+	).Return("incremental", nil).Once()
+	waitForCleanup := scheduler.On("WaitTask", ctx, execCtx, "incremental").Return(nil, nil).Once()
+
+	lookupError := errors.NewNonRetriableErrorf("unknown zone %q", "")
+	nbsFactory.On("GetClient", ctx, "").Return(nil, lookupError).Once().NotBefore(waitForCleanup)
+
 	task := &deleteDiskTask{
-		storage: storage,
-		request: &protos.DeleteDiskRequest{Disk: &types.Disk{DiskId: "disk"}},
+		storage:    storage,
+		scheduler:  scheduler,
+		nbsFactory: nbsFactory,
+		request: &protos.DeleteDiskRequest{
+			Disk: &types.Disk{DiskId: "disk", ZoneId: "request-zone"},
+			Sync: true,
+		},
 	}
 
-	err := task.Run(ctx, newExecutionContextMock())
-	require.ErrorIs(t, err, errors.NewEmptyNonCancellableError())
-	require.ErrorContains(t, err, "zone is unknown")
+	err := task.Run(ctx, execCtx)
+	require.ErrorIs(t, err, lookupError)
 	require.False(t, errors.CanRetry(err))
-	storage.AssertExpectations(t)
+	mock.AssertExpectationsForObjects(t, storage, scheduler, nbsFactory, execCtx)
 }
 
 func TestDeleteDiskSyncTaskRun(t *testing.T) {

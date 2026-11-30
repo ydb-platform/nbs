@@ -112,14 +112,6 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 			requestZone: "zone-d", disabledZones: disabledZone, sync: true,
 		},
 		{
-			name: "empty metadata zone uses request", diskMeta: &resources.DiskMeta{},
-			requestZone: "zone-a", expectedZone: "zone-a", expectNBS: true,
-		},
-		{
-			name: "empty metadata zone uses disabled request zone", diskMeta: &resources.DiskMeta{},
-			requestZone: "zone-d", disabledZones: disabledZone, expectedZone: "zone-d",
-		},
-		{
 			name: "deleted disk with empty zone", diskMeta: &resources.DiskMeta{}, deleted: true,
 		},
 		{
