@@ -259,6 +259,8 @@ TBlockstoreConfigImpl::GetLocalNVMeConfig() const
 
 }   // namespace
 
+////////////////////////////////////////////////////////////////////////////////
+
 NConfig::TConfigPreparationDiagnostics RemoveStaticOnlyBlockstoreFields(
     NProto::TBlockstoreConfig& config)
 {

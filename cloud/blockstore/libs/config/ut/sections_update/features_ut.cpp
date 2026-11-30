@@ -11,6 +11,8 @@ namespace NCloud::NBlockStore {
 
 namespace {
 
+////////////////////////////////////////////////////////////////////////////////
+
 // Add a named feature with a value and one allowed cloud for merge checks.
 NCloud::NProto::TFeatureConfig* AddFeature(
     NProto::TBlockstoreConfig& config,
@@ -26,6 +28,8 @@ NCloud::NProto::TFeatureConfig* AddFeature(
 }
 
 }   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
 
 Y_UNIT_TEST_SUITE(TFeaturesConfigSectionTest)
 {

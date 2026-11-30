@@ -19,6 +19,8 @@ namespace NCloud::NConfig {
 
 namespace {
 
+////////////////////////////////////////////////////////////////////////////////
+
 // Add unknown data without changing any known field or its presence.
 void AddUnknownField(google::protobuf::Message& message, ui64 value)
 {
@@ -28,6 +30,8 @@ void AddUnknownField(google::protobuf::Message& message, ui64 value)
 }
 
 }   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
 
 Y_UNIT_TEST_SUITE(TRuntimeConfigTest)
 {
