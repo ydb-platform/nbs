@@ -6,6 +6,8 @@
 
 namespace NCloud::NBlockStore::NStorage {
 
+////////////////////////////////////////////////////////////////////////////////
+
 Y_UNIT_TEST_SUITE(TVolumeThrottlingHelpersTest)
 {
     // Verify that coefficient diagnostics identify the rule and omit selector
