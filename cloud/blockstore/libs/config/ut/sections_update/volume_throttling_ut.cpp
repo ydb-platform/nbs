@@ -10,6 +10,8 @@
 
 namespace NCloud::NBlockStore {
 
+////////////////////////////////////////////////////////////////////////////////
+
 Y_UNIT_TEST_SUITE(TVolumeThrottlingConfigSectionTest)
 {
     // Verify that VolumeThrottling dynamic rules replace static rules with the
