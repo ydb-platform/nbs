@@ -57,6 +57,10 @@ TOptionsCommon::TOptionsCommon()
         .DefaultValue("")
         .StoreResult(&CellsConfig);
 
+    Opts.AddLongOption("ic-v2-port", "IC V2 listener port (0 selects a free port)")
+        .RequiredArgument("NUM")
+        .StoreResult(&IcV2Port);
+
     Opts.AddLongOption("temporary-server", "run temporary server for blue-green deployment")
         .NoArgument()
         .StoreTrue(&TemporaryServer);

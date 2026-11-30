@@ -446,6 +446,43 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
             fields.size());
     }
 
+    Y_UNIT_TEST(ShouldOverrideOnlyLocalIcV2PortFromCommandLine)
+    {
+        TTempDir dir;
+        const auto cellsPath = dir.Path() / "cells.txt";
+        TOFStream(cellsPath.GetPath())
+            .Write(
+                "CellsEnabled: true\n"
+                "Cells { CellId: \"remote\" IcV2Port: 9780 }\n"
+                "IcV2 { Enabled: true Port: 9780 }");
+
+        for (const bool overridePort: {false, true}) {
+            char program[] = "blockstore-server";
+            char service[] = "--service=local";
+            char temporaryServer[] = "--temporary-server";
+            char icV2Port[] = "--ic-v2-port=9781";
+            char* argv[] = {
+                program,
+                service,
+                temporaryServer,
+                overridePort ? icV2Port : nullptr,
+                nullptr};
+            auto options = CreateOptions();
+            options->Parse(overridePort ? 4 : 3, argv);
+            options->CellsConfig = cellsPath.GetPath();
+            auto ci = TConfigInitializerYdb(std::move(options));
+            ci.InitCellsConfig();
+
+            const auto config = ci.GetCurrentBlockstoreConfig();
+            const auto& cells = config.GetCells();
+            UNIT_ASSERT(cells.GetIcV2().HasPort());
+            UNIT_ASSERT_VALUES_EQUAL(
+                overridePort ? 9781 : 9780,
+                cells.GetIcV2().GetPort());
+            UNIT_ASSERT_VALUES_EQUAL(9780, cells.GetCells(0).GetIcV2Port());
+        }
+    }
+
     // Verify that storage initialization creates shared controls before the
     // remaining sections are initialized.
     Y_UNIT_TEST(ShouldInitializeSharedControlsDuringStorageInitialization)

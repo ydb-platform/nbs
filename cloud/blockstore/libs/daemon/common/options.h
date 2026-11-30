@@ -8,6 +8,8 @@
 
 #include <util/generic/string.h>
 
+#include <optional>
+
 namespace NCloud::NBlockStore::NServer {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -17,6 +19,7 @@ struct TOptionsCommon
 {
 public:
     ui32 DataServerPort = 0;
+    std::optional<ui16> IcV2Port;
     TString UnixSocketPath;
 
     bool TemporaryServer = false;

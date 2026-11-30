@@ -124,6 +124,10 @@ void TConfigInitializerCommon::InitCellsConfig()
         ParseProtoTextFromFileRobust(Options->CellsConfig, cellsConfig);
     }
 
+    if (Options->IcV2Port && cellsConfig.GetIcV2().GetEnabled()) {
+        cellsConfig.MutableIcV2()->SetPort(*Options->IcV2Port);
+    }
+
     CellsConfig =
         std::make_shared<NCells::TCellsConfig>(std::move(cellsConfig));
 }
