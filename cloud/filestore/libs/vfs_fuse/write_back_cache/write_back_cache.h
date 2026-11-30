@@ -145,7 +145,7 @@ public:
      */
     [[nodiscard]] NThreading::TFuture<void> Shutdown();
 
-    // A reliable way to check that WriteBackCache has been drained
+    // Checks without locking whether drain completion was recorded.
     bool IsDrained() const;
 
     /* After drain, reads go directly to the session. Before drain completes,
@@ -159,10 +159,7 @@ public:
         std::shared_ptr<NProto::TReadDataRequest> request,
         bool isDirect);
 
-    /* Calls enqueueToFSyncQueue at most once, synchronously and before
-     * dispatch. The callback is used only during this call.
-     *
-     * Buffered writes complete once the data is stored in the cache.
+    /* Buffered writes complete once the data is stored in the cache.
      * If drain starts before the cache accepts a buffered write, the write
      * falls back to the direct path.
      *
@@ -170,6 +167,9 @@ public:
      * barrier waits for earlier cached writes and blocks flushes until the
      * direct write ends. If the cache is already drained at the initial
      * check, the write enters the fsync queue and goes straight to the session.
+     *
+     * Calls enqueueToFSyncQueue at most once, synchronously and before
+     * dispatch. The callback is used only during this call.
      */
     NThreading::TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,

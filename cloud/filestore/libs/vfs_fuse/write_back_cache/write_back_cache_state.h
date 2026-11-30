@@ -130,8 +130,7 @@ public:
     // Reads state from the persistent storage and schedules node flush
     NProto::TError Init();
 
-    // Irreversibly stops accepting WriteData requests and triggers data flush.
-    // WriteData requests will fail with E_REJECTED error.
+    // Stops accepting buffered writes and starts flushing cached data.
     void Drain();
 
     // Shutdown() is a variation of Drain() that allows dropping cached data on
@@ -141,14 +140,14 @@ public:
     // Lock-free check for drain/shutdown requests
     bool IsDrainRequested() const;
 
-    // Lock-free check for drain completion
+    // Checks without locking whether drain was completed
     bool IsDrained() const;
 
     // Queues a write and returns a future that completes when the persistent
     // cache stores the write.
     //
-    // During drain, returns std::nullopt without reporting a critical event.
-    // The request remains available for direct execution.
+    // Once drain starts, returns std::nullopt without reporting a critical
+    // event. The request remains available for direct execution.
     std::optional<NThreading::TFuture<NProto::TWriteDataResponse>>
     TryAddWriteDataRequest(std::shared_ptr<NProto::TWriteDataRequest>& request);
 
