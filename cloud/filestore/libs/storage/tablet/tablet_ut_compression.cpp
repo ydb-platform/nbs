@@ -42,7 +42,8 @@ void SetCompressionInfoOnCompaction(TTestEnv& env, TPartialBlobId& blobId)
                 Y_ABORT_UNLESS(msg->MixedBlobs.size() == 1);
                 blobId = msg->MixedBlobs[0].BlobId;
                 msg->MixedBlobs[0].CompressionInfo =
-                    MakeCompressionInfo(blobId.BlobSize());
+                    std::make_unique<NCloud::NProto::TBlobCompressionInfo>(
+                        MakeCompressionInfo(blobId.BlobSize()));
             }
         }
 

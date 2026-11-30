@@ -242,7 +242,7 @@ void TCompactionActor::AddBlob(const TActorContext& ctx)
         request->MixedBlobs.emplace_back(
             blob.BlobId,
             std::move(blocks),
-            std::nullopt);
+            nullptr /* compressionInfo */);
     }
 
     NCloud::Send(ctx, Tablet, std::move(request));

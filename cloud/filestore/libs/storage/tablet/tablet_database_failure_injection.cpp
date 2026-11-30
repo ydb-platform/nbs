@@ -600,7 +600,7 @@ void TIndexTabletDatabaseWithFailureInjection::WriteMixedBlocks(
     const TBlockList& blockList,
     ui32 garbageBlocks,
     ui32 checkpointBlocks,
-    const std::optional<NCloud::NProto::TBlobCompressionInfo>& compressionInfo)
+    const NCloud::NProto::TBlobCompressionInfo* compressionInfo)
 {
     Real->WriteMixedBlocks(
         rangeId,

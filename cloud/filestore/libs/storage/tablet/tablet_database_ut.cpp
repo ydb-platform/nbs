@@ -89,14 +89,14 @@ Y_UNIT_TEST_SUITE(TIndexTabletDatabaseTest)
                 blockList,
                 0,
                 0,
-                std::nullopt);
+                nullptr /* compressionInfo */);
             db.WriteMixedBlocks(
                 rangeId,
                 compressedBlobId,
                 blockList,
                 0,
                 0,
-                compressionInfo);
+                &compressionInfo);
         });
 
         executor.ReadTx([&] (TIndexTabletDatabase db) {

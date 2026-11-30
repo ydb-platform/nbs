@@ -1271,7 +1271,7 @@ void TIndexTabletDatabase::WriteMixedBlocks(
     const TBlockList& blockList,
     ui32 garbageBlocks,
     ui32 checkpointBlocks,
-    const std::optional<NCloud::NProto::TBlobCompressionInfo>& compressionInfo)
+    const NCloud::NProto::TBlobCompressionInfo* compressionInfo)
 {
     using TTable = TIndexTabletSchema::MixedBlocks;
 
@@ -1342,9 +1342,11 @@ bool TIndexTabletDatabase::ReadMixedBlocks(
 
         TBlockList blockList { std::move(blocks), std::move(deletionMarkers) };
 
-        std::optional<NCloud::NProto::TBlobCompressionInfo> compressionInfo;
+        std::unique_ptr<NCloud::NProto::TBlobCompressionInfo> compressionInfo;
         if (it.HaveValue<TTable::CompressionInfo>()) {
-            compressionInfo = it.GetValue<TTable::CompressionInfo>();
+            compressionInfo =
+                std::make_unique<NCloud::NProto::TBlobCompressionInfo>(
+                    it.GetValue<TTable::CompressionInfo>());
         }
 
         blob = TMixedBlob{
@@ -1388,9 +1390,11 @@ bool TIndexTabletDatabase::ReadMixedBlocks(
 
         TBlockList blockList { std::move(blocks), std::move(deletionMarkers) };
 
-        std::optional<NCloud::NProto::TBlobCompressionInfo> compressionInfo;
+        std::unique_ptr<NCloud::NProto::TBlobCompressionInfo> compressionInfo;
         if (it.HaveValue<TTable::CompressionInfo>()) {
-            compressionInfo = it.GetValue<TTable::CompressionInfo>();
+            compressionInfo =
+                std::make_unique<NCloud::NProto::TBlobCompressionInfo>(
+                    it.GetValue<TTable::CompressionInfo>());
         }
 
         blobs.emplace_back(

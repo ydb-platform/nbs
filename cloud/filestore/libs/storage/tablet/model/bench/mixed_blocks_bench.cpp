@@ -68,7 +68,7 @@ std::unique_ptr<TMixedBlocks> MakeMixedBlocks(TVector<TBlock> blocks)
         RangeId,
         TPartialBlobId(),
         std::move(blockList),
-        std::nullopt);
+        nullptr /* compressionInfo */);
     return mixedBlocks;
 }
 

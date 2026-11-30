@@ -44,7 +44,7 @@ public:
         ui32 rangeId,
         const TPartialBlobId& blobId,
         TBlockList blockList,
-        std::optional<NCloud::NProto::TBlobCompressionInfo> compressionInfo,
+        std::unique_ptr<NCloud::NProto::TBlobCompressionInfo> compressionInfo,
         const TMixedBlobStats& stats = {});
 
     bool RemoveBlocks(

@@ -432,7 +432,7 @@ void TFlushBytesActor::AddBlob(const TActorContext& ctx)
         request->MixedBlobs.emplace_back(
             blob.BlobId,
             std::move(blocks),
-            std::nullopt);
+            nullptr /* compressionInfo */);
     }
 
     for (auto& srcBlob: request->SrcBlobs) {

@@ -9,7 +9,7 @@
 
 #include <cloud/storage/core/protos/compression.pb.h>
 
-#include <optional>
+#include <memory>
 
 namespace NCloud::NProto {
 
@@ -248,7 +248,7 @@ public:
         TBlockList BlockList;
         ui32 GarbageBlocks;
         ui32 CheckpointBlocks;
-        std::optional<NCloud::NProto::TBlobCompressionInfo> CompressionInfo;
+        std::unique_ptr<NCloud::NProto::TBlobCompressionInfo> CompressionInfo;
     };
 
     virtual bool ReadMixedBlocks(
@@ -480,8 +480,7 @@ public:
         const TBlockList& blockList,
         ui32 garbageBlocks,
         ui32 checkpointBlocks,
-        const std::optional<NCloud::NProto::TBlobCompressionInfo>&
-            compressionInfo) = 0;
+        const NCloud::NProto::TBlobCompressionInfo* compressionInfo) = 0;
     virtual void DeleteMixedBlocks(
         ui32 rangeId,
         const TPartialBlobId& blobId) = 0;

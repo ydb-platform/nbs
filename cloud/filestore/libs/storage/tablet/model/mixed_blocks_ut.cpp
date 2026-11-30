@@ -65,7 +65,11 @@ Y_UNIT_TEST_SUITE(TMixedBlocksTest)
 
         TMixedBlocks mixedBlocks(TDefaultAllocator::Instance());
         mixedBlocks.RefRange(rangeId);
-        mixedBlocks.AddBlocks(rangeId, TPartialBlobId(), std::move(list), {});
+        mixedBlocks.AddBlocks(
+            rangeId,
+            TPartialBlobId(),
+            std::move(list),
+            nullptr /* compressionInfo */);
 
         {
             TMixedBlockVisitor visitor;
@@ -106,7 +110,11 @@ Y_UNIT_TEST_SUITE(TMixedBlocksTest)
 
         TMixedBlocks mixedBlocks(TDefaultAllocator::Instance());
         mixedBlocks.RefRange(rangeId);
-        mixedBlocks.AddBlocks(rangeId, TPartialBlobId(), std::move(list), {});
+        mixedBlocks.AddBlocks(
+            rangeId,
+            TPartialBlobId(),
+            std::move(list),
+            nullptr /* compressionInfo */);
 
         constexpr ui32 deletionOffset = 60;
         constexpr ui32 deletedBlocksCount = 20;
@@ -207,7 +215,11 @@ Y_UNIT_TEST_SUITE(TMixedBlocksTest)
 
         TMixedBlocks mixedBlocks(TDefaultAllocator::Instance());
         mixedBlocks.RefRange(rangeId);
-        mixedBlocks.AddBlocks(rangeId, TPartialBlobId(), std::move(list), {});
+        mixedBlocks.AddBlocks(
+            rangeId,
+            TPartialBlobId(),
+            std::move(list),
+            nullptr /* compressionInfo */);
         UNIT_ASSERT(mixedBlocks.IsLoaded(rangeId));
 
         mixedBlocks.RefRange(rangeId);
@@ -246,11 +258,19 @@ Y_UNIT_TEST_SUITE(TMixedBlocksTest)
         UNIT_ASSERT(mixedBlocks.IsLoaded(rangeId1));
 
         mixedBlocks.RefRange(rangeId2);
-        mixedBlocks.AddBlocks(rangeId2, TPartialBlobId(), list, {});
+        mixedBlocks.AddBlocks(
+            rangeId2,
+            TPartialBlobId(),
+            list,
+            nullptr /* compressionInfo */);
         UNIT_ASSERT(mixedBlocks.IsLoaded(rangeId1));
         UNIT_ASSERT(mixedBlocks.IsLoaded(rangeId2));
 
-        mixedBlocks.AddBlocks(rangeId1, TPartialBlobId(), list, {});
+        mixedBlocks.AddBlocks(
+            rangeId1,
+            TPartialBlobId(),
+            list,
+            nullptr /* compressionInfo */);
         mixedBlocks.UnRefRange(rangeId2);
         // So now the least recently used range is rangeId2. It should be added
         // to the offloaded list
@@ -345,8 +365,17 @@ Y_UNIT_TEST_SUITE(TMixedBlocksTest)
         TMixedBlocks mixedBlocks(TDefaultAllocator::Instance());
         mixedBlocks.Reset(1);
         mixedBlocks.RefRange(rangeId);
-        mixedBlocks.AddBlocks(rangeId, rawBlobId, list, std::nullopt);
-        mixedBlocks.AddBlocks(rangeId, compressedBlobId, list, compressionInfo);
+        mixedBlocks.AddBlocks(
+            rangeId,
+            rawBlobId,
+            list,
+            nullptr /* compressionInfo */);
+        mixedBlocks.AddBlocks(
+            rangeId,
+            compressedBlobId,
+            list,
+            std::make_unique<NCloud::NProto::TBlobCompressionInfo>(
+                compressionInfo));
 
         UNIT_ASSERT_VALUES_EQUAL(
             "raw",

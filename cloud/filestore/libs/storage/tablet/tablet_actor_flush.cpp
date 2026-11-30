@@ -151,7 +151,7 @@ void TFlushActor::AddBlob(const TActorContext& ctx)
         request->MixedBlobs.emplace_back(
             blob.BlobId,
             std::move(blob.Blocks),
-            std::nullopt);
+            nullptr /* compressionInfo */);
     }
 
     NCloud::Send(ctx, Tablet, std::move(request));

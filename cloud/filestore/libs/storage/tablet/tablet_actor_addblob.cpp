@@ -286,7 +286,7 @@ private:
                 db,
                 blob.BlobId,
                 blob.Blocks,
-                std::nullopt);
+                nullptr /* compressionInfo */);
             if (writeBlocksResult.NewBlob) {
                 stats.BlobsCount += 1;
                 stats.GarbageBlocksCount +=
@@ -330,7 +330,7 @@ private:
                 db,
                 blob.BlobId,
                 blob.Blocks,
-                std::nullopt);
+                nullptr /* compressionInfo */);
             if (writeBlocksResult.NewBlob) {
                 stats.BlobsCount += 1;
                 stats.GarbageBlocksCount += writeBlocksResult.GarbageBlocksCount;
@@ -374,7 +374,7 @@ private:
                 db,
                 blob.BlobId,
                 blob.Blocks,
-                blob.CompressionInfo);
+                std::move(blob.CompressionInfo));
             if (writeBlocksResult.NewBlob) {
                 writtenRangeIds.insert(rangeId);
             }

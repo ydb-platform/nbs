@@ -11,7 +11,7 @@
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 
-#include <optional>
+#include <memory>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -29,14 +29,15 @@ struct TMixedBlobMeta
 {
     TPartialBlobId BlobId;
     TVector<TBlock> Blocks;
-    std::optional<NCloud::NProto::TBlobCompressionInfo> CompressionInfo;
+    std::unique_ptr<NCloud::NProto::TBlobCompressionInfo> CompressionInfo;
 
     TMixedBlobMeta() = default;
 
     TMixedBlobMeta(
             const TPartialBlobId& blobId,
             TVector<TBlock> blocks,
-            std::optional<NCloud::NProto::TBlobCompressionInfo> compressionInfo)
+            std::unique_ptr<NCloud::NProto::TBlobCompressionInfo>
+                compressionInfo)
         : BlobId(blobId)
         , Blocks(std::move(blocks))
         , CompressionInfo(std::move(compressionInfo))
@@ -55,7 +56,10 @@ struct TMixedBlob: TMixedBlobMeta
             const TPartialBlobId& blobId,
             TVector<TBlock> blocks,
             TVector<TBlockDataHolder> content)
-        : TMixedBlobMeta(blobId, std::move(blocks), std::nullopt)
+        : TMixedBlobMeta(
+            blobId,
+            std::move(blocks),
+            nullptr /* compressionInfo */)
         , Content(std::move(content))
     {
         Y_DEBUG_ABORT_UNLESS(Blocks.size() == Content.size());
