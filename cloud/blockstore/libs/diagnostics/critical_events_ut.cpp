@@ -217,7 +217,8 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
         }
     }
 
-    // Check interval publication for DiskAgent configuration and session errors.
+    // Check interval publication for DiskAgent configuration and session
+    // errors.
     Y_UNIT_TEST(ShouldPublishDiskAgentCriticalEventsPerInterval)
     {
         DoShouldPublishProcessEventsPerInterval(
