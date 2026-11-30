@@ -95,14 +95,14 @@ void CheckUpdateDefaults(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-Y_UNIT_TEST_SUITE(TConfigTest)
+Y_UNIT_TEST_SUITE(TStorageConfigTest)
 {
-    // Verify that every RW parameter in the schema allows runtime updates.
-    // Check that RO parameters have no AllowRuntimeUpdate=true marker.
-    Y_UNIT_TEST(ShouldVerifyParameterMarkers)
+    // Verify that every TStorageConfig RW parameter has AllowRuntimeUpdate=true
+    // and every RO parameter has no AllowRuntimeUpdate=true proto marker.
+    Y_UNIT_TEST(ShouldAllowRuntimeUpdateForRwParameters)
     {
         const auto error = TStorageConfig::VerifyParameterMarkers();
-        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT_C(!HasError(error), error.GetMessage());
     }
 
     // Check changed and unchanged ui32 defaults, including an explicit zero.

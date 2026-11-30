@@ -99,8 +99,8 @@ private:
     const TStorageConfigControls::TImpl* ControlsImpl() const;
 
 public:
-    // Verify in tests that every RW parameter has AllowRuntimeUpdate=true.
-    // RO parameters must not have an AllowRuntimeUpdate=true marker.
+    // Verify that every RW parameter has AllowRuntimeUpdate=true
+    // and every RO parameter has no AllowRuntimeUpdate=true proto marker.
     // Return the first inconsistency, or success if all markers match.
     [[nodiscard]] static NCloud::NProto::TError VerifyParameterMarkers();
 

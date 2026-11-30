@@ -822,6 +822,14 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(VolumeBalancerSufferCountThreshold,         ui32,       10            )\
     xxx(VolumeBalancerWarningSampleCount,           ui32,       20            )\
 
+// NOTE!
+// Mark the protobuf field for each RW parameter in
+// cloud/blockstore/config/storage.proto with
+// [(NMarkers.AllowRuntimeUpdate) = true].
+// This is required for dynamic configuration.
+// The corresponding unit test fails if the RW parameter's marker is missing
+// or false.
+
 // BLOCKSTORE_STORAGE_CONFIG_RW
 // clang-format on
 
@@ -1340,14 +1348,11 @@ struct TStorageConfig::TImpl
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Verify in tests that every RW parameter allows runtime updates.
-// Require RO parameters to have no AllowRuntimeUpdate=true marker.
 NCloud::NProto::TError TStorageConfig::VerifyParameterMarkers()
 {
     const auto* descriptor = NProto::TStorageServiceConfig::descriptor();
-    const auto check = [descriptor](
-                           const char* name,
-                           bool runtimeUpdate) -> NCloud::NProto::TError
+    const auto check =
+        [descriptor](const char* name, bool isRwParam) -> NCloud::NProto::TError
     {
         const auto* field = descriptor->FindFieldByName(name);
         if (!field) {
@@ -1361,28 +1366,29 @@ NCloud::NProto::TError TStorageConfig::VerifyParameterMarkers()
         const auto& options = field->options();
         const bool allowed =
             options.GetExtension(NCloud::NMarkers::AllowRuntimeUpdate);
-        if (allowed != runtimeUpdate) {
+        if (allowed != isRwParam) {
             return MakeError(
                 E_INVALID_STATE,
                 TStringBuilder()
-                    << (runtimeUpdate ? "RW" : "RO") << " storage parameter '"
-                    << field->full_name() << "' "
-                    << (runtimeUpdate ? "requires " : "must not have ")
-                    << "NMarkers.AllowRuntimeUpdate=true");
+                    << (isRwParam ? "Read-Write (RW)" : "Read-Only (RO)")
+                    << " storage parameter '" << name << "' "
+                    << (isRwParam ? "must have " : "must not have ")
+                    << "[(NMarkers.AllowRuntimeUpdate) = true] proto marker "
+                    << "in '" << descriptor->full_name() << "' protobuf type");
         }
 
         return {};
     };
 
 #define CHECK_RW(name, type, value)                                            \
-    if (auto error = check(#name, true); HasError(error)) {                    \
+    if (auto error = check(#name, /*isRwParam=*/true); HasError(error)) {      \
         return error;                                                          \
     }
     BLOCKSTORE_STORAGE_CONFIG_RW(CHECK_RW)
 #undef CHECK_RW
 
 #define CHECK_RO(name, type, value)                                            \
-    if (auto error = check(#name, false); HasError(error)) {                   \
+    if (auto error = check(#name, /*isRwParam=*/false); HasError(error)) {     \
         return error;                                                          \
     }
     BLOCKSTORE_STORAGE_CONFIG_RO(CHECK_RO)
