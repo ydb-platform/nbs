@@ -11,6 +11,8 @@ feature policy after the aggregate has been merged using protobuf rules.
 
 namespace NCloud::NBlockStore {
 
+////////////////////////////////////////////////////////////////////////////////
+
 // Return the shared stateless Features updater with process lifetime.
 const IConfigSectionUpdater& GetFeaturesSectionUpdater();
 

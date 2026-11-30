@@ -18,6 +18,8 @@ diagnostics, logging and publication.
 
 namespace NCloud::NBlockStore {
 
+////////////////////////////////////////////////////////////////////////////////
+
 // Stateless thread-safe updater for one configuration section.
 // Implementations own no configuration or call state.
 //

@@ -22,6 +22,8 @@ using namespace NKikimr::NConsole;
 
 namespace {
 
+////////////////////////////////////////////////////////////////////////////////
+
 constexpr ui32 PrivateDatabaseConfigKind =
     NKikimrConsole::TConfigItem::PrivateDatabaseConfigItem;
 
@@ -35,8 +37,6 @@ NProto::TBlockstoreConfig MakeConfig(ui32 writeBlobThreshold)
     config.MutableStorageService()->SetWriteBlobThreshold(writeBlobThreshold);
     return config;
 }
-
-////////////////////////////////////////////////////////////////////////////////
 
 // Initialize logging, the runtime, dispatcher, and shared controls.
 void TConfigsManagerFixture::SetUp(NUnitTest::TTestContext&)

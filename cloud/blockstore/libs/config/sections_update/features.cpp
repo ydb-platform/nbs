@@ -23,6 +23,8 @@ namespace NCloud::NBlockStore {
 
 namespace {
 
+////////////////////////////////////////////////////////////////////////////////
+
 class TFeaturesSectionUpdater final: public IConfigSectionUpdater
 {
 public:
@@ -123,6 +125,8 @@ void TFeaturesSectionUpdater::Merge(
 }
 
 }   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
 
 const IConfigSectionUpdater& GetFeaturesSectionUpdater()
 {

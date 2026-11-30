@@ -27,8 +27,11 @@ namespace NCloud::NBlockStore {
 
 namespace {
 
+////////////////////////////////////////////////////////////////////////////////
+
 // Section registration shared by preparation and merge passes.
-// The section module owns the stateless updater for the lifetime of the process.
+// The section module owns the stateless updater for the lifetime of the
+// process.
 struct TConfigSectionUpdaterEntry
 {
     // Diagnostic section path backed by a string literal.
@@ -80,6 +83,8 @@ void RestoreRejectedSection(
 }
 
 }   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
 
 bool TConfigSectionsUpdateReport::HasRejectedSections() const
 {

@@ -6,6 +6,8 @@
 
 namespace NCloud::NBlockStore {
 
+////////////////////////////////////////////////////////////////////////////////
+
 Y_UNIT_TEST_SUITE(TConfigSectionsUpdateTest)
 {
     // Verify that rejection detection distinguishes warnings from errors in

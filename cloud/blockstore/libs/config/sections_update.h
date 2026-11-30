@@ -25,6 +25,8 @@ Blockstore configuration section updates: preparation and source merging.
 
 namespace NCloud::NBlockStore {
 
+////////////////////////////////////////////////////////////////////////////////
+
 // Diagnostics for one section with skipped entries or a rejected update.
 // Each record owns its issue strings and error and is returned to the caller.
 struct TConfigSectionUpdateIssues
