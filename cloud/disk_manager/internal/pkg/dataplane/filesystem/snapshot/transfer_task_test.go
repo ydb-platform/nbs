@@ -143,7 +143,7 @@ func (f *fixture) prepareMultishardFilesystem(
 		BlocksCount: 1024,
 		BlockSize:   4096,
 		Kind:        types.FilesystemKind_FILESYSTEM_KIND_SSD,
-		ShardCount:  shardCount,
+		ShardCount:  &shardCount,
 	})
 	require.NoError(t, err)
 

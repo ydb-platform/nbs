@@ -66,7 +66,7 @@ NProto::TError ValidateFastShards(
     if (!request.GetShardCount()) {
         return MakeError(
             E_ARGUMENT,
-            "fast shards need an explicit shard count");
+            "fast shards need an explicit non-zero shard count");
     }
 
     const auto storageKind = request.GetFastShardStorageKind();
@@ -266,12 +266,13 @@ void TCreateFileStoreActor::CreateMainFileStore(const TActorContext& ctx)
     config.SetStorageMediaKind(Request.GetStorageMediaKind());
     config.SetRangeIdHasherType(1);
 
-    // A filesystem that opted out of automatic shard creation gets shards
-    // only upon an explicit shard count.
-    const bool automaticShardCreationEnabled =
-        StorageConfig->GetAutomaticShardCreationEnabled() &&
-        !Request.GetDisableAutomaticShardCreation();
-    if (automaticShardCreationEnabled || Request.GetShardCount() > 0) {
+    // An explicit shard count, zero included, takes precedence over automatic
+    // shard creation.
+    const bool isSharded =
+        Request.HasShardCount()
+            ? Request.GetShardCount() > 0
+            : StorageConfig->GetAutomaticShardCreationEnabled();
+    if (isSharded) {
         FileStoreConfig = SetupMultiShardFileStorePerformanceAndChannels(
             *StorageConfig,
             config,
@@ -404,8 +405,6 @@ void TCreateFileStoreActor::ConfigureMainFileStore(const TActorContext& ctx)
         StorageConfig->GetDirectoryCreationInShardsEnabled());
     request->Record.SetStrictFileSystemSizeEnforcementEnabled(
         StorageConfig->GetStrictFileSystemSizeEnforcementEnabled());
-    request->Record.SetAutomaticShardCreationDisabled(
-        Request.GetDisableAutomaticShardCreation());
 
     request->Record.MutableShardFileSystemIds()->Reserve(FileStoreConfig.ShardConfigs.size());
     for (const auto& shard: FileStoreConfig.ShardConfigs) {
@@ -469,13 +468,11 @@ void TCreateFileStoreActor::HandleCreateFileStoreResponse(
         return;
     }
     if (StorageConfig->GetDirectoryCreationInShardsEnabled() ||
-        StorageConfig->GetStrictFileSystemSizeEnforcementEnabled() ||
-        Request.GetDisableAutomaticShardCreation())
+        StorageConfig->GetStrictFileSystemSizeEnforcementEnabled())
     {
         // If no shards are to be created, but directory sharding or allocation
-        // of shards of filesystem size is enabled, or the filesystem opts out
-        // of automatic shard creation, we need to configure the main filestore
-        // in order to set the flags in the main filestore
+        // of shards of filesystem size is enabled, we need to configure the
+        // main filestore in order to set the flags in the main filestore
         ConfigureMainFileStore(ctx);
         return;
     }

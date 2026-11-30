@@ -20,11 +20,10 @@ type CreateFileStoreOpts struct {
 	BlockSize        uint32
 	BlocksCount      uint64
 	StorageMediaKind coreprotos.EStorageMediaKind
-	ShardCount       uint32
-
-	// Never derive the shard count from the filesystem size, neither upon
-	// creation nor upon resize. Fast shards are not affected.
-	DisableAutomaticShardCreation bool
+	// Explicit shard count. If nil, the shard count is derived from the
+	// filesystem size, provided that automatic shard creation is enabled.
+	// Zero is a valid explicit value: the filesystem is created without shards.
+	ShardCount *uint32
 }
 
 type AlterFileStoreOpts struct {
@@ -194,10 +193,7 @@ func (client *Client) CreateFileStore(
 		req.BlockSize = opts.BlockSize
 		req.BlocksCount = opts.BlocksCount
 		req.StorageMediaKind = opts.StorageMediaKind
-		if opts.ShardCount > 0 {
-			req.ShardCount = opts.ShardCount
-		}
-		req.DisableAutomaticShardCreation = opts.DisableAutomaticShardCreation
+		req.ShardCount = opts.ShardCount
 	}
 
 	resp, err := client.Impl.CreateFileStore(ctx, req)
@@ -261,7 +257,11 @@ func (client *Client) EnableDirectoryCreationInShards(
 		BlocksCount:                     blocksCount,
 		ConfigVersion:                   configVersion,
 		EnableDirectoryCreationInShards: true,
-		ShardCount:                      shardCount,
+	}
+
+	// Zero means that the shard count is not specified.
+	if shardCount > 0 {
+		req.ShardCount = &shardCount
 	}
 
 	_, err := client.Impl.ResizeFileStore(ctx, req)

@@ -29,8 +29,7 @@ private:
         NCloud::NProto::STORAGE_MEDIA_HDD;
 
     TString StorageMediaKindArg;
-    ui32 ShardCount = 0;
-    bool DisableAutomaticShardCreation = false;
+    TMaybe<ui32> ShardCount;
 
     TString FastShardStorageKindArg;
     ui32 FastShardCount = 0;
@@ -64,16 +63,10 @@ public:
 
         Opts.AddLongOption("shard-count")
             .RequiredArgument("NUM")
-            .Help("explicitly specifies the required shard count")
-            .StoreResult(&ShardCount);
-
-        Opts.AddLongOption("disable-automatic-shard-creation")
-            .NoArgument()
             .Help(
-                "never derive the shard count from the filesystem size, "
-                "neither upon creation nor upon resize (fast shards are not "
-                "affected)")
-            .SetFlag(&DisableAutomaticShardCreation);
+                "explicitly specifies the required shard count, 0 means no "
+                "shards")
+            .StoreResult(&ShardCount);
 
         Opts.AddLongOption("fast-shard-storage-kind")
             .RequiredArgument("STR")
@@ -107,9 +100,9 @@ public:
         }
 
         request->SetStorageMediaKind(StorageMediaKind);
-        request->SetShardCount(ShardCount);
-        request->SetDisableAutomaticShardCreation(
-            DisableAutomaticShardCreation);
+        if (ShardCount) {
+            request->SetShardCount(*ShardCount);
+        }
         request->SetFastShardCount(FastShardCount);
 
         if (FastShardStorageKindArg) {

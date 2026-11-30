@@ -10,7 +10,7 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func TestCreateFileStoreShouldPassDisableAutomaticShardCreation(t *testing.T) {
+func TestCreateFileStoreShouldPassExplicitShardCount(t *testing.T) {
 	var requests []*protos.TCreateFileStoreRequest
 
 	client := &Client{
@@ -25,30 +25,31 @@ func TestCreateFileStoreShouldPassDisableAutomaticShardCreation(t *testing.T) {
 		},
 	}
 
-	_, err := client.CreateFileStore(
-		context.TODO(),
-		"fs",
-		&CreateFileStoreOpts{
-			BlockSize:   4096,
-			BlocksCount: 1024,
+	zero := uint32(0)
+	two := uint32(2)
+	for _, shardCount := range []*uint32{nil, &zero, &two} {
+		_, err := client.CreateFileStore(
+			context.TODO(),
+			"fs",
+			&CreateFileStoreOpts{
+				BlockSize:   4096,
+				BlocksCount: 1024,
+				ShardCount:  shardCount,
+			},
+		)
+		assert.NoError(t, err)
+	}
 
-			DisableAutomaticShardCreation: true,
-		},
-	)
-	assert.NoError(t, err)
+	if assert.Len(t, requests, 3) {
+		// an absent shard count is not the same as an explicit zero
+		assert.Nil(t, requests[0].ShardCount)
 
-	_, err = client.CreateFileStore(
-		context.TODO(),
-		"fs",
-		&CreateFileStoreOpts{
-			BlockSize:   4096,
-			BlocksCount: 1024,
-		},
-	)
-	assert.NoError(t, err)
+		if assert.NotNil(t, requests[1].ShardCount) {
+			assert.Equal(t, uint32(0), *requests[1].ShardCount)
+		}
 
-	if assert.Len(t, requests, 2) {
-		assert.True(t, requests[0].DisableAutomaticShardCreation)
-		assert.False(t, requests[1].DisableAutomaticShardCreation)
+		if assert.NotNil(t, requests[2].ShardCount) {
+			assert.Equal(t, uint32(2), *requests[2].ShardCount)
+		}
 	}
 }

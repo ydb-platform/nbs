@@ -849,10 +849,6 @@ message TConfigureShardsRequest
     reserved 7;
 
     TShardTopology ShardTopology = 8;
-
-    // Opts the filesystem out of automatic shard creation, see
-    // TCreateFileStoreRequest::DisableAutomaticShardCreation.
-    bool AutomaticShardCreationDisabled = 9;
 }
 
 message TShardTopology
@@ -1296,8 +1292,6 @@ message TGetFileSystemTopologyResponse
     string MainFileSystemId = 10;
 
     TShardTopology ShardTopology = 11;
-
-    bool AutomaticShardCreationDisabled = 12;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

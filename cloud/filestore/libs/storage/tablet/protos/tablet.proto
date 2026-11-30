@@ -80,12 +80,6 @@ message TFileSystem
     // successful resize: clearing it could erase recovery bits from another
     // in-flight resize. Bits below current topology size are committed history.
     NProtoPrivate.TFileSystemShardCreationState ShardCreationState = 28;
-
-    // Per-filesystem opt-out of automatic shard creation. Unlike
-    // AutomaticShardCreationEnabled, which only records the storage config
-    // value seen upon creation, this one is requested explicitly and is
-    // honoured upon resize as well.
-    bool AutomaticShardCreationDisabled = 29;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
