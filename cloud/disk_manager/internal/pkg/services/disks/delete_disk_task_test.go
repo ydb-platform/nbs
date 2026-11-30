@@ -95,6 +95,31 @@ func TestDeleteDiskSyncTaskRun(t *testing.T) {
 	testDeleteDiskTaskRun(t, true)
 }
 
+func TestDeleteDiskSyncTaskRunForAlreadyDeletedDisk(t *testing.T) {
+	ctx := context.Background()
+	storage := storage_mocks.NewStorageMock()
+	nbsFactory := nbs_mocks.NewFactoryMock()
+	execCtx := newExecutionContextMock()
+
+	storage.On("GetDiskMeta", ctx, "disk").
+		Return(&resources.DiskMeta{ZoneID: "zone", Deleted: true}, nil).Once()
+	storage.On("DeleteDisk", ctx, "disk", "toplevel_task_id", mock.Anything).
+		Return((*resources.DiskMeta)(nil), nil).Once()
+
+	task := &deleteDiskTask{
+		storage:    storage,
+		nbsFactory: nbsFactory,
+		request: &protos.DeleteDiskRequest{
+			Disk: &types.Disk{DiskId: "disk", ZoneId: "zone"},
+			Sync: true,
+		},
+	}
+
+	require.NoError(t, task.Run(ctx, execCtx))
+	nbsFactory.AssertNotCalled(t, "GetClient", mock.Anything, mock.Anything)
+	mock.AssertExpectationsForObjects(t, storage, execCtx)
+}
+
 func TestDeleteDiskTaskRunWithDiskCreatedFromImage(t *testing.T) {
 	ctx := context.Background()
 	storage := storage_mocks.NewStorageMock()
