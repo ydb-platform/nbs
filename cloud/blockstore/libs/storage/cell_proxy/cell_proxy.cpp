@@ -1,7 +1,6 @@
 #include "cell_proxy.h"
 
 #include <cloud/blockstore/libs/cells/iface/cell_manager.h>
-#include <cloud/blockstore/libs/client/config.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/core/request_info.h>
@@ -152,7 +151,6 @@ class TCellRequestActor final
 {
 private:
     const NCells::ICellManagerPtr CellManager;
-    const NClient::TClientAppConfigPtr ClientConfig;
     const TRequestInfoPtr RequestInfo;
     using TBase = TActorBootstrapped<TCellRequestActor<TMethod>>;
     using TThis = TCellRequestActor<TMethod>;
@@ -170,11 +168,9 @@ private:
 public:
     TCellRequestActor(
         NCells::ICellManagerPtr cellManager,
-        NClient::TClientAppConfigPtr clientConfig,
         TRequestInfoPtr requestInfo,
         typename TMethod::TRequest request)
         : CellManager(std::move(cellManager))
-        , ClientConfig(std::move(clientConfig))
         , RequestInfo(std::move(requestInfo))
         , Request(std::move(request))
     {}
@@ -189,7 +185,7 @@ public:
             [&]
             {
                 CellManager
-                    ->CreateConnection(Request.CellId, {}, ClientConfig, {})
+                    ->CreateConnection(Request.CellId, {}, {})
                     .Subscribe(
                         [actorSystem = ctx.ActorSystem(),
                          self = SelfId()](const auto& future)
@@ -341,7 +337,6 @@ class TCellProxyActor final: public TActorBootstrapped<TCellProxyActor>
 {
 private:
     NCells::ICellManagerPtr CellManager;
-    NClient::TClientAppConfigPtr ClientConfig;
 
 public:
     void Bootstrap(const TActorContext& ctx)
@@ -360,13 +355,10 @@ private:
         if (CellManager) {
             error =
                 MakeError(E_INVALID_STATE, "CellProxy is already initialized");
-        } else if (!msg->CellManager || !msg->ClientConfig) {
-            error = MakeError(
-                E_ARGUMENT,
-                "Cell manager and client config are required");
+        } else if (!msg->CellManager) {
+            error = MakeError(E_ARGUMENT, "Cell manager is required");
         } else {
             CellManager = std::move(msg->CellManager);
-            ClientConfig = std::move(msg->ClientConfig);
             LOG_INFO(
                 ctx,
                 TBlockStoreComponents::CELLS,
@@ -423,7 +415,6 @@ private:
         NCloud::Register<TCellRequestActor<TDescribeVolumeMethod>>(
             ctx,
             CellManager,
-            ClientConfig,
             CreateRequestInfo(ev->Sender, ev->Cookie, msg->CallContext),
             TEvCellProxy::TDescribeVolumeRequest(
                 std::move(msg->CellId),
@@ -468,7 +459,6 @@ private:
         NCloud::Register<TCellRequestActor<TExecuteActionMethod>>(
             ctx,
             CellManager,
-            ClientConfig,
             CreateRequestInfo(ev->Sender, ev->Cookie, msg->CallContext),
             TEvCellProxy::TExecuteActionRequest(
                 std::move(msg->CellId),

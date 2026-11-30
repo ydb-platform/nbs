@@ -135,15 +135,14 @@ NThreading::TFuture<NProto::TError> TCellManager::SwitchDataTransport(
              transport,
              promise]() mutable
             {
-                NProto::TError error;
-                try {
-                    error = SwitchCellDataTransport(
-                        *connections,
-                        connectionId,
-                        transport);
-                } catch (...) {
-                    error = MakeError(E_FAIL, CurrentExceptionMessage());
-                }
+                auto error = SafeExecute<NProto::TError>(
+                    [&]
+                    {
+                        return SwitchCellDataTransport(
+                            *connections,
+                            connectionId,
+                            transport);
+                    });
                 if (HasError(error)) {
                     auto Log = logging->CreateLog("BLOCKSTORE_CELLS");
                     STORAGE_WARN(
@@ -192,11 +191,8 @@ NThreading::TFuture<TVector<TCellDescribeResult>> TCellManager::SearchVolume(
 TCellConnectionFuture TCellManager::CreateConnection(
     const TString& cellId,
     const TString& fqdn,
-    const NClient::TClientAppConfigPtr& clientConfig,
     ICellConnectionObserverPtr observer)
 {
-    Y_UNUSED(clientConfig);
-
     auto* pool = Pools.FindPtr(cellId);
     if (!pool) {
         return MakeFuture(TResultOrError<ICellConnectionPtr>(MakeError(

@@ -1,7 +1,6 @@
 #include "cell_proxy.h"
 
 #include <cloud/blockstore/libs/cells/iface/cell_manager.h>
-#include <cloud/blockstore/libs/client/config.h>
 #include <cloud/blockstore/libs/service/service_test.h>
 #include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 
@@ -51,7 +50,6 @@ struct TCellManager final: NCells::ICellManager
 {
     std::function<NCells::TCellConnectionFuture()> Handler;
     TString LastCellId;
-    NClient::TClientAppConfigPtr LastClientConfig;
     ui32 Requests = 0;
 
     TCellManager()
@@ -61,13 +59,11 @@ struct TCellManager final: NCells::ICellManager
     NCells::TCellConnectionFuture CreateConnection(
         const TString& cellId,
         const TString& fqdn,
-        const NClient::TClientAppConfigPtr& config,
         NCells::ICellConnectionObserverPtr observer) override
     {
         UNIT_ASSERT(fqdn.empty());
         UNIT_ASSERT(!observer);
         LastCellId = cellId;
-        LastClientConfig = config;
         ++Requests;
         return Handler();
     }
@@ -154,8 +150,6 @@ struct TEnv: TTestActorRuntimeBase
 {
     std::shared_ptr<TService> Service = std::make_shared<TService>();
     std::shared_ptr<TCellManager> Manager = std::make_shared<TCellManager>();
-    NClient::TClientAppConfigPtr ClientConfig =
-        std::make_shared<NClient::TClientAppConfig>();
     TActorId Sender;
 
     TEnv()
@@ -196,7 +190,7 @@ struct TEnv: TTestActorRuntimeBase
         Send(new IEventHandle(
             MakeCellProxyServiceId(),
             Sender,
-            new TEvCellProxy::TEvInitializeRequest(Manager, ClientConfig)));
+            new TEvCellProxy::TEvInitializeRequest(Manager)));
         const auto response =
             GrabEdgeEventRethrow<TEvCellProxy::TEvInitializeResponse>(Sender);
         UNIT_ASSERT_VALUES_EQUAL(S_OK, response->Get()->GetStatus());
@@ -487,7 +481,7 @@ Y_UNIT_TEST_SUITE(TCellProxyTest)
         env.Send(new IEventHandle(
             MakeCellProxyServiceId(),
             env.Sender,
-            new TEvCellProxy::TEvInitializeRequest(nullptr, env.ClientConfig)));
+            new TEvCellProxy::TEvInitializeRequest(nullptr)));
         auto response =
             env.GrabEdgeEventRethrow<TEvCellProxy::TEvInitializeResponse>(
                 env.Sender);
@@ -498,9 +492,7 @@ Y_UNIT_TEST_SUITE(TCellProxyTest)
         env.Send(new IEventHandle(
             MakeCellProxyServiceId(),
             env.Sender,
-            new TEvCellProxy::TEvInitializeRequest(
-                replacementManager,
-                env.ClientConfig)));
+            new TEvCellProxy::TEvInitializeRequest(replacementManager)));
         response =
             env.GrabEdgeEventRethrow<TEvCellProxy::TEvInitializeResponse>(
                 env.Sender);
@@ -550,7 +542,6 @@ Y_UNIT_TEST_SUITE(TCellProxyTest)
         UNIT_ASSERT_VALUES_EQUAL(123, response->Get()->Volume.GetBlocksCount());
         UNIT_ASSERT_VALUES_EQUAL(17, response->Get()->Volume.GetTokenVersion());
         UNIT_ASSERT_VALUES_EQUAL("cell-b", env.Manager->LastCellId);
-        UNIT_ASSERT(env.Manager->LastClientConfig == env.ClientConfig);
     }
 
     Y_UNIT_TEST(ShouldPreserveConnectionErrorsWithoutFallback)

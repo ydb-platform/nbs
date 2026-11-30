@@ -447,6 +447,25 @@ public:
     }
 };
 
+TFuture<NProto::TDescribeVolumeResponse> DescribeTarget(
+    const TCellDescribeTarget& target,
+    const NProto::TDescribeVolumeRequest& request)
+{
+    auto future =
+        SafeExecute<TResultOrError<TFuture<NProto::TDescribeVolumeResponse>>>(
+            [&]
+            {
+                return target.Service->DescribeVolume(
+                    MakeIntrusive<TCallContext>(),
+                    PrepareCellDescribeRequest(request, target.CellId));
+            });
+    if (HasError(future)) {
+        return MakeFuture<NProto::TDescribeVolumeResponse>(
+            TErrorResponse(future.GetError()));
+    }
+    return future.GetResult();
+}
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -616,36 +635,16 @@ TFuture<TVector<TCellDescribeResult>> SearchVolumeAcrossCells(
     auto weak = handler->weak_from_this();
     for (const auto& target: plan.Targets) {
         // a describe can throw on launch (bad endpoint) or hand back a future
-        // that carries an exception; either way turn it into one Failed answer
-        // for this target so the search still completes and keeps its deadline
-        try {
-            auto describeFuture = target.Service->DescribeVolume(
-                MakeIntrusive<TCallContext>(),
-                PrepareCellDescribeRequest(request, target.CellId));
-
-            describeFuture.Subscribe(
-                [weak, resultIndex = target.ResultIndex, fqdn = target.Fqdn]
-                (const auto& f)
-                {
-                    auto self = weak.lock();
-                    if (!self) {
-                        return;
-                    }
-                    NProto::TDescribeVolumeResponse response;
-                    try {
-                        response = f.GetValue();
-                    } catch (...) {
-                        *response.MutableError() =
-                            MakeError(E_FAIL, CurrentExceptionMessage());
-                    }
-                    self->OnResponse(resultIndex, fqdn, response);
-                });
-        } catch (...) {
-            NProto::TDescribeVolumeResponse response;
-            *response.MutableError() =
-                MakeError(E_FAIL, CurrentExceptionMessage());
-            handler->OnResponse(target.ResultIndex, target.Fqdn, response);
-        }
+        // that carries an exception; either way it is one Failed answer for
+        // this target, so the search still completes and keeps its deadline
+        DescribeTarget(target, request).Subscribe(
+            [weak, resultIndex = target.ResultIndex, fqdn = target.Fqdn]
+            (const auto& f)
+            {
+                if (auto self = weak.lock()) {
+                    self->OnResponse(resultIndex, fqdn, ExtractResponse(f));
+                }
+            });
     }
 
     scheduler->Schedule(

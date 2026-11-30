@@ -1,6 +1,5 @@
 #include "service_ut.h"
 
-#include <cloud/blockstore/libs/client/config.h>
 #include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
@@ -39,8 +38,7 @@ void InitializeCellProxy(
     service.SendRequest(
         MakeCellProxyServiceId(),
         std::make_unique<TEvCellProxy::TEvInitializeRequest>(
-            CreateCellManagerMock(runtime, {{cellId, nodeIdx}}),
-            std::make_shared<NClient::TClientAppConfig>()));
+            CreateCellManagerMock(runtime, {{cellId, nodeIdx}})));
     const auto response =
         service.RecvResponse<TEvCellProxy::TEvInitializeResponse>();
     UNIT_ASSERT_VALUES_EQUAL_C(

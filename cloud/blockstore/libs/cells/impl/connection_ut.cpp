@@ -2616,6 +2616,43 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
             0,
             env.Pool->GetCounters().Connections->Val());
     }
+
+    Y_UNIT_TEST(ShouldConnectWhenTransportSwitchingFailsToStart)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_RDMA, true);
+        env.EndpointsSetup->OnRdmaHandlerCreated = [](const TString&)
+        {
+            ythrow yexception() << "no switching";
+        };
+
+        auto connection = env.Connect("host-a");
+
+        const auto requests = env.GrpcClient->Service->RequestCount;
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            requests + 1,
+            env.GrpcClient->Service->RequestCount);
+    }
+
+    Y_UNIT_TEST(ShouldBuildTheSwitcherBeforeMovingToTheHost)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_RDMA, true, 0, true);
+        auto connection = env.Connect("host-a");
+
+        TString hostAtSetup;
+        env.EndpointsSetup->OnRdmaHandlerCreated = [&](const TString& fqdn)
+        {
+            if (fqdn == "host-b") {
+                hostAtSetup = connection->GetHost();
+            }
+        };
+
+        env.GrpcClient->Service->TabletHostToReport = "host-b";
+        env.Mount(connection);
+
+        UNIT_ASSERT_VALUES_EQUAL("host-b", connection->GetHost());
+        UNIT_ASSERT_VALUES_EQUAL("host-a", hostAtSetup);
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NCells

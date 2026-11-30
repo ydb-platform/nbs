@@ -164,8 +164,8 @@ public:
 
     [[nodiscard]] const TCellCounters& GetCounters() const;
 
-    ICellHostEndpointBootstrap::TGrpcEndpointBootstrapFuture
-        AcquireControlChannel(const TString& fqdn);
+    TResultOrError<NThreading::TFuture<IBlockStorePtr>> AcquireControlChannel(
+        const TString& fqdn);
     void ReleaseControlChannel(const TString& fqdn);
 
 private:
@@ -173,8 +173,8 @@ private:
         const THashSet<TString>& except,
         bool preferVerified) const;
 
-    ICellHostEndpointBootstrap::TGrpcEndpointBootstrapFuture
-        EnsureChannel(const TString& fqdn);
+    TResultOrError<NThreading::TFuture<IBlockStorePtr>> EnsureChannel(
+        const TString& fqdn);
 
     void EnsureMinLiveChannels();
     void DropUnneededDiscoveredHosts();
@@ -187,6 +187,7 @@ private:
 
     void SchedulePingSweep();
     void PingSweep();
+    NProto::TError SendPings();
 
     bool ApplyLiveness(
         const TString& fqdn,
