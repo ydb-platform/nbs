@@ -335,14 +335,12 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             UNIT_ASSERT_VALUES_EQUAL(1, readsWithCompressionMetadata);
 
             const auto described = partition.DescribeBlocks(range);
-            UNIT_ASSERT_VALUES_EQUAL(
-                1,
-                described->Record.BlobId2CompressionMetadataSize());
+            UNIT_ASSERT_VALUES_EQUAL(1, described->Record.BlobPiecesSize());
+            const auto& blobPiece = described->Record.GetBlobPieces(0);
+            UNIT_ASSERT(blobPiece.HasCompressedMetadata());
             UNIT_ASSERT_VALUES_EQUAL(
                 compressionMetadata.SerializeAsString(),
-                described->Record.GetBlobId2CompressionMetadata(0)
-                    .GetCompressionMetadata()
-                    .SerializeAsString());
+                blobPiece.GetCompressedMetadata().SerializeAsString());
 
             readsWithCompressionMetadata = 0;
             partition.ScanDisk(10);

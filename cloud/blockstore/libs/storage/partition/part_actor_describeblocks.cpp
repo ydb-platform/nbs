@@ -413,29 +413,9 @@ void TPartitionActor::FillDescribeBlocksResponse(
 
     TVector<TBlobMark> blobMarks;
     blobMarks.reserve(args.Marks.size());
-    THashSet<TPartialBlobId, TPartialBlobIdHash> blobIds;
     for (const auto& mark: args.Marks) {
         Y_ABORT_UNLESS(std::holds_alternative<TBlobMark>(mark));
         blobMarks.push_back(std::get<TBlobMark>(mark));
-        blobIds.insert(blobMarks.back().BlobId);
-    }
-
-    for (const auto& [partialBlobId, compressionMetadata]:
-         args.BlobId2CompressionMetadata)
-    {
-        // We need export compression metadata only for visible blobs
-        if (!blobIds.contains(partialBlobId)) {
-            continue;
-        }
-        auto* blobIdToCompressionMetadata =
-            response->Record.AddBlobId2CompressionMetadata();
-        LogoBlobIDFromLogoBlobID(
-            MakeBlobId(TabletID(), partialBlobId),
-            blobIdToCompressionMetadata->MutableBlobId());
-        if (compressionMetadata) {
-            *blobIdToCompressionMetadata->MutableCompressionMetadata() =
-                *compressionMetadata;
-        }
     }
 
     auto iter = blobMarks.begin();
@@ -449,6 +429,23 @@ void TPartitionActor::FillDescribeBlocksResponse(
 
         blobPiece->SetBSGroupId(
             Info()->GroupFor(blobId.Channel(), blobId.Generation()));
+
+        auto* compressionMetadata =
+            args.BlobId2CompressionMetadata.FindPtr(blobId);
+        if (compressionMetadata && compressionMetadata->has_value()) {
+            *blobPiece->MutableCompressedMetadata() =
+                std::move(**compressionMetadata);
+        } else if (compressionMetadata) {
+            blobPiece->MutableNotCompressedMarker();
+        } else {
+            // The consumer validates the response and rejects missing
+            // compression information.
+            STORAGE_VERIFY_DEBUG_C(
+                false,
+                TWellKnownEntityTypes::TABLET,
+                TabletID(),
+                "No compression metadata found for blob " << blobId);
+        }
 
         do {
             ui16 blobOffset = iter->BlobOffset;

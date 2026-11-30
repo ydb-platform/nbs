@@ -109,21 +109,17 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
         TBlobPiece.SetBSGroupId(42);
         TBlobPiece.MutableRanges()->Add(std::move(RangeInBlob));
 
+        auto* compressionMetadata = TBlobPiece.MutableCompressedMetadata();
+        compressionMetadata->SetCodec(NCloud::NProto::COMPRESSION_CODEC_ZSTD_3);
+        compressionMetadata->SetChunkSize(2 * blockSize);
+        const auto expectedCompressionMetadata =
+            compressionMetadata->SerializeAsString();
+
         auto describeResponse = new TEvVolume::TEvDescribeBlocksResponse;
         describeResponse->Record.MutableFreshBlockRanges()->Add(
             std::move(freshData));
         describeResponse->Record.MutableBlobPieces()->Add(
             std::move(TBlobPiece));
-
-        auto* compressionEntry =
-            describeResponse->Record.AddBlobId2CompressionMetadata();
-        compressionEntry->MutableBlobId()->CopyFrom(protoLogoBlobID);
-        auto* compressionMetadata =
-            compressionEntry->MutableCompressionMetadata();
-        compressionMetadata->SetCodec(NCloud::NProto::COMPRESSION_CODEC_ZSTD_3);
-        compressionMetadata->SetChunkSize(2 * blockSize);
-        const auto expectedCompressionMetadata =
-            compressionMetadata->SerializeAsString();
 
         ActorSystem.Send(new NActors::IEventHandle(
             readActor,
@@ -137,12 +133,13 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             fullResponse->BlobId2CompressionMetadata.size());
-        const auto& entry = fullResponse->BlobId2CompressionMetadata.front();
-        UNIT_ASSERT_VALUES_EQUAL(logoBlobID, entry.BlobId);
-        UNIT_ASSERT(entry.CompressionMetadata);
+        const auto* metadata =
+            fullResponse->BlobId2CompressionMetadata.FindPtr(logoBlobID);
+        UNIT_ASSERT(metadata);
+        UNIT_ASSERT(metadata->has_value());
         UNIT_ASSERT_VALUES_EQUAL(
             expectedCompressionMetadata,
-            entry.CompressionMetadata->SerializeAsString());
+            (*metadata)->SerializeAsString());
 
         auto newBlockMarks = std::move(fullResponse->BlockMarks);
         UNIT_ASSERT_EQUAL(newBlockMarks.size(), 5);
@@ -179,6 +176,71 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
         }
         UNIT_ASSERT(std::holds_alternative<TFreshMark>(
             newBlockMarks[4]));
+    }
+
+    Y_UNIT_TEST_F(
+        ShouldDistinguishUncompressedBlobsFromMissingCompressionInformation,
+        TSetupEnvironment)
+    {
+        const ui32 blockSize = 512;
+        const NKikimr::TLogoBlobID blobId(42, 1, 1, 3, blockSize, 0);
+
+        for (const bool hasMarker: {true, false}) {
+            const auto readActor =
+                ActorSystem.Register(new TDescribeBaseDiskBlocksActor(
+                    MakeIntrusive<TRequestInfo>(
+                        EdgeActor,
+                        0ull,
+                        MakeIntrusive<TCallContext>()),
+                    "BaseDiskId",
+                    "BaseDiskCheckpointId",
+                    TBlockRange64::WithLength(0, 1),
+                    TBlockRange64::WithLength(0, 1),
+                    TBlockMarks{TEmptyMark{}},
+                    blockSize));
+
+            ActorSystem.GrabEdgeEvent<TEvVolume::TEvDescribeBlocksRequest>();
+
+            auto response =
+                std::make_unique<TEvVolume::TEvDescribeBlocksResponse>();
+            auto* piece = response->Record.AddBlobPieces();
+            NKikimr::LogoBlobIDFromLogoBlobID(blobId, piece->MutableBlobId());
+            piece->SetBSGroupId(42);
+            piece->AddRanges()->SetBlocksCount(1);
+            if (hasMarker) {
+                piece->MutableNotCompressedMarker();
+            }
+
+            ActorSystem.Send(new NActors::IEventHandle(
+                readActor,
+                EdgeActor,
+                response.release()));
+
+            const auto completed = ActorSystem.GrabEdgeEvent<
+                TEvPartitionCommonPrivate::TEvDescribeBlocksCompleted>();
+            if (hasMarker) {
+                UNIT_ASSERT(!HasError(completed->GetError()));
+                UNIT_ASSERT_VALUES_EQUAL(
+                    1,
+                    completed->BlobId2CompressionMetadata.size());
+                const auto* metadata =
+                    completed->BlobId2CompressionMetadata.FindPtr(blobId);
+                UNIT_ASSERT(metadata);
+                UNIT_ASSERT(!metadata->has_value());
+                UNIT_ASSERT(std::holds_alternative<TBlobMarkOnBaseDisk>(
+                    completed->BlockMarks[0]));
+            } else {
+                UNIT_ASSERT_VALUES_EQUAL(
+                    E_FAIL,
+                    completed->GetError().GetCode());
+                UNIT_ASSERT_STRING_CONTAINS(
+                    completed->GetError().GetMessage(),
+                    "Missing compression information");
+                UNIT_ASSERT(completed->BlobId2CompressionMetadata.empty());
+                UNIT_ASSERT(std::holds_alternative<TEmptyMark>(
+                    completed->BlockMarks[0]));
+            }
+        }
     }
 
     Y_UNIT_TEST_F(ShouldReadFromOverlayDiskFile, TSetupEnvironment)

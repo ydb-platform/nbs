@@ -159,14 +159,6 @@ void TDescribeBaseDiskBlocksActor::ProcessDescribeBlocksResponse(
     const ui64 startIndex = BlocksRange.Start;
     auto& record = response.Record;
 
-    for (const auto& entry: record.GetBlobId2CompressionMetadata()) {
-        BlobId2CompressionMetadata.push_back(
-            {LogoBlobIDFromLogoBlobID(entry.GetBlobId()),
-             entry.HasCompressionMetadata()
-                 ? std::make_optional(entry.GetCompressionMetadata())
-                 : std::nullopt});
-    }
-
     for (auto&& range : std::move(*record.MutableFreshBlockRanges())) {
         auto sharedRange = std::make_shared<NProto::TFreshBlockRange>(std::move(range));
         for (size_t index = 0; index < sharedRange->GetBlocksCount(); ++index) {
@@ -188,6 +180,12 @@ void TDescribeBaseDiskBlocksActor::ProcessDescribeBlocksResponse(
     for (const auto& piece: record.GetBlobPieces()) {
         const auto& blobId = LogoBlobIDFromLogoBlobID(piece.GetBlobId());
         const ui32 group = piece.GetBSGroupId();
+
+        BlobId2CompressionMetadata.emplace(
+            blobId,
+            piece.HasCompressedMetadata()
+                ? std::make_optional(piece.GetCompressedMetadata())
+                : std::nullopt);
 
         for (const auto& range: piece.GetRanges()) {
             for (size_t i = 0; i < range.GetBlocksCount(); ++i) {

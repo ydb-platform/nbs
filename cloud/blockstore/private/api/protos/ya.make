@@ -14,6 +14,7 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/blockstore/libs/storage/protos
     cloud/blockstore/public/api/protos
     cloud/storage/core/protos
 )

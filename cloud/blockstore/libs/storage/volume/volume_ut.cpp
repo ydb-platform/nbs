@@ -5009,6 +5009,9 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         UNIT_ASSERT(SUCCEEDED(response1->GetStatus()));
         UNIT_ASSERT_VALUES_EQUAL(0, message1.FreshBlockRangesSize());
         UNIT_ASSERT_VALUES_EQUAL(8, message1.BlobPiecesSize());
+        for (const auto& piece: message1.GetBlobPieces()) {
+            UNIT_ASSERT(piece.HasNotCompressedMarker());
+        }
 
         // Sort blob pieces because partitions may answer in any order.
         SortBy(
@@ -9824,6 +9827,7 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
             NProto::TBlobPiece TBlobPiece1;
             TBlobPiece1.MutableBlobId()->CopyFrom(protoLogoBlobID1);
             TBlobPiece1.SetBSGroupId(2181038123);
+            TBlobPiece1.MutableNotCompressedMarker();
             TBlobPiece1.MutableRanges()->Add(std::move(RangeInBlob1));
 
             auto result =

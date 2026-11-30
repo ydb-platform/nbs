@@ -528,10 +528,7 @@ void TTestVolumeProxyActor::HandleDescribeBlocksRequest(
                 blobId,
                 blobPiece.MutableBlobId());
 
-            // An entry without CompressionMetadata denotes an uncompressed
-            // blob.
-            *response->Record.AddBlobId2CompressionMetadata()->MutableBlobId() =
-                blobPiece.GetBlobId();
+            blobPiece.MutableNotCompressedMarker();
 
             auto* range = blobPiece.AddRanges();
             range->SetBlobOffset(blob.Offset);
@@ -4119,6 +4116,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             UNIT_ASSERT_VALUES_EQUAL(1, message.BlobPiecesSize());
 
             const auto& blobPiece = message.GetBlobPieces(0);
+            UNIT_ASSERT(blobPiece.HasNotCompressedMarker());
             UNIT_ASSERT_VALUES_EQUAL(2, blobPiece.RangesSize());
             const auto& r1 = blobPiece.GetRanges(0);
             const auto& r2 = blobPiece.GetRanges(1);

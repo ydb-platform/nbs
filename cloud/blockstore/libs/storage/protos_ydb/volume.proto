@@ -142,6 +142,17 @@ message TBlobPiece
     // Ranges of consecutive blocks contained in this blob.
     // Required field.
     repeated TRangeInBlob Ranges = 3;
+
+    message TNotCompressedBlobPieceMarker
+    {
+    }
+
+    // Required compression information. An unset oneof is invalid.
+    oneof CompressionMetadata
+    {
+        TNotCompressedBlobPieceMarker NotCompressedMarker = 4;
+        TCompressionMetadata CompressedMetadata = 5;
+    }
 }
 
 message TDescribeBlocksResponse
@@ -153,14 +164,6 @@ message TDescribeBlocksResponse
 
     repeated TFreshBlockRange FreshBlockRanges = 2;
     repeated TBlobPiece BlobPieces = 3;
-
-    message TBlobIdToCompressionMetadata
-    {
-        NKikimrProto.TLogoBlobID BlobId = 1;
-        optional TCompressionMetadata CompressionMetadata = 2;
-    }
-
-    repeated TBlobIdToCompressionMetadata BlobId2CompressionMetadata = 6;
 
     // Optional response headers.
     TResponseHeaders Headers = 1000;

@@ -254,6 +254,7 @@ Y_UNIT_TEST_SUITE(TNonreplReadTests)
         NProto::TBlobPiece TBlobPiece1;
         TBlobPiece1.MutableBlobId()->CopyFrom(protoLogoBlobID1);
         TBlobPiece1.SetBSGroupId(2181038123);
+        TBlobPiece1.MutableNotCompressedMarker();
         TBlobPiece1.MutableRanges()->Add(std::move(RangeInBlob1));
 
         const TVector<TString> blobBlocks{
@@ -289,6 +290,8 @@ Y_UNIT_TEST_SUITE(TNonreplReadTests)
         NProto::TBlobPiece TBlobPiece2;
         TBlobPiece2.MutableBlobId()->CopyFrom(protoLogoBlobID2);
         TBlobPiece2.SetBSGroupId(2181038123);
+        TBlobPiece2.MutableCompressedMetadata()->CopyFrom(
+            compressed.Compression);
         TBlobPiece2.MutableRanges()->Add(std::move(RangeInBlob2_1));
         TBlobPiece2.MutableRanges()->Add(std::move(RangeInBlob2_2));
 
@@ -301,14 +304,6 @@ Y_UNIT_TEST_SUITE(TNonreplReadTests)
             std::move(TBlobPiece1));
         describeResponse->Record.MutableBlobPieces()->Add(
             std::move(TBlobPiece2));
-        auto* plainEntry =
-            describeResponse->Record.AddBlobId2CompressionMetadata();
-        plainEntry->MutableBlobId()->CopyFrom(protoLogoBlobID1);
-        auto* compressionEntry =
-            describeResponse->Record.AddBlobId2CompressionMetadata();
-        compressionEntry->MutableBlobId()->CopyFrom(protoLogoBlobID2);
-        compressionEntry->MutableCompressionMetadata()->CopyFrom(
-            compressed.Compression);
 
         ActorSystem.Send(new NActors::IEventHandle(
             handle->Sender,
@@ -510,6 +505,7 @@ Y_UNIT_TEST_SUITE(TNonreplReadTests)
         NProto::TBlobPiece TBlobPiece1;
         TBlobPiece1.MutableBlobId()->CopyFrom(protoLogoBlobID1);
         TBlobPiece1.SetBSGroupId(2181038123);
+        TBlobPiece1.MutableNotCompressedMarker();
         TBlobPiece1.MutableRanges()->Add(std::move(RangeInBlob1));
 
         auto describeResponse = new TEvVolume::TEvDescribeBlocksResponse;

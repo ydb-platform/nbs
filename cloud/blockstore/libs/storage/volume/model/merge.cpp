@@ -69,6 +69,14 @@ void MergeDescribeBlocksResponse(
         dstBlobPiece.MutableBlobId()->CopyFrom(blobPiece.GetBlobId());
         dstBlobPiece.SetBSGroupId(blobPiece.GetBSGroupId());
 
+        if (blobPiece.HasNotCompressedMarker()) {
+            dstBlobPiece.MutableNotCompressedMarker()->CopyFrom(
+                blobPiece.GetNotCompressedMarker());
+        } else if (blobPiece.HasCompressedMetadata()) {
+            dstBlobPiece.MutableCompressedMetadata()->CopyFrom(
+                blobPiece.GetCompressedMetadata());
+        }
+
         for (const auto& srcRange: blobPiece.GetRanges()) {
             SplitBlobPieceRangeFromRelativeToGlobalIndices(
                 srcRange,
@@ -78,20 +86,6 @@ void MergeDescribeBlocksResponse(
                 &dstBlobPiece);
         }
         dst.MutableBlobPieces()->Add(std::move(dstBlobPiece));
-    }
-
-    auto& srcBlobId2CompressionMetadata =
-        *src.MutableBlobId2CompressionMetadata();
-    for (auto& blobIdToCompressionMetadata: srcBlobId2CompressionMetadata) {
-        auto* newBlobIdToCompressionMetadata =
-            dst.MutableBlobId2CompressionMetadata()->Add();
-        *newBlobIdToCompressionMetadata->MutableBlobId() =
-            std::move(*blobIdToCompressionMetadata.MutableBlobId());
-        if (blobIdToCompressionMetadata.HasCompressionMetadata()) {
-            *newBlobIdToCompressionMetadata->MutableCompressionMetadata() =
-                std::move(
-                    *blobIdToCompressionMetadata.MutableCompressionMetadata());
-        }
     }
 }
 

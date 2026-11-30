@@ -9,6 +9,7 @@
 #include <cloud/blockstore/libs/storage/core/metrics.h>
 #include <cloud/blockstore/libs/storage/core/public.h>
 #include <cloud/blockstore/libs/storage/core/tablet.h>
+#include <cloud/blockstore/libs/storage/partition_common/blob_compressor.h>
 #include <cloud/blockstore/libs/storage/partition_common/model/blob_markers.h>
 #include <cloud/blockstore/libs/storage/partition_common/model/fresh_blob.h>
 #include <cloud/blockstore/libs/storage/partition_common/model/group_downtimes.h>
@@ -183,23 +184,14 @@ struct TEvPartitionCommonPrivate
     // DescribeBlocksCompleted
     //
 
-    struct TBlobId2CompressionMetadata
-    {
-        NKikimr::TLogoBlobID BlobId;
-        std::optional<NProto::TCompressionMetadata> CompressionMetadata;
-    };
-
-    using TBlobId2CompressionMetadataList =
-        TVector<TBlobId2CompressionMetadata>;
-
     struct TDescribeBlocksCompleted
     {
         NBlobMarkers::TBlockMarks BlockMarks;
-        TBlobId2CompressionMetadataList BlobId2CompressionMetadata;
+        TBlobId2CompressionMetadataMap BlobId2CompressionMetadata;
 
         TDescribeBlocksCompleted(
             NBlobMarkers::TBlockMarks blockMarks,
-            TBlobId2CompressionMetadataList blobId2CompressionMetadata = {})
+            TBlobId2CompressionMetadataMap blobId2CompressionMetadata = {})
             : BlockMarks(std::move(blockMarks))
             , BlobId2CompressionMetadata(std::move(blobId2CompressionMetadata))
         {}
