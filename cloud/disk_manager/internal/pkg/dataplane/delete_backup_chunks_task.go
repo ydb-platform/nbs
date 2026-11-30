@@ -2,7 +2,6 @@ package dataplane
 
 import (
 	"context"
-	"sync/atomic"
 
 	"github.com/golang/protobuf/proto"
 	"github.com/golang/protobuf/ptypes/empty"
@@ -91,16 +90,16 @@ func (t *deleteBackupChunksTask) deleteQueuedChunks(
 	ctx context.Context,
 ) (bool, error) {
 
-	var group errgroup.Group
+	// Stop reading on a delete error, but let the sent requests finish.
+	group, readCtx := errgroup.WithContext(ctx)
 	group.SetLimit(t.inflightLimit)
-	var failed atomic.Bool
 
 	sent := false
 	after := ""
 	var err error
-	for !failed.Load() {
+	for {
 		var chunkIDs []string
-		chunkIDs, err = t.storage.GetBackupChunksToDelete(ctx, after, t.batchSize)
+		chunkIDs, err = t.storage.GetBackupChunksToDelete(readCtx, after, t.batchSize)
 		if err != nil || len(chunkIDs) == 0 {
 			break
 		}
@@ -110,11 +109,7 @@ func (t *deleteBackupChunksTask) deleteQueuedChunks(
 			batch := chunkIDs[i:end]
 			// Blocks while inflightLimit requests are running.
 			group.Go(func() error {
-				err := t.deleteChunks(ctx, batch)
-				if err != nil {
-					failed.Store(true)
-				}
-				return err
+				return t.deleteChunks(ctx, batch)
 			})
 		}
 
@@ -122,11 +117,10 @@ func (t *deleteBackupChunksTask) deleteQueuedChunks(
 		after = chunkIDs[len(chunkIDs)-1]
 	}
 
-	groupErr := group.Wait()
-	if err != nil {
-		return sent, err
+	if groupErr := group.Wait(); groupErr != nil {
+		return sent, groupErr
 	}
-	return sent, groupErr
+	return sent, err
 }
 
 // Deleting a missing object succeeds, so a repeated request is safe.
