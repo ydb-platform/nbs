@@ -193,7 +193,6 @@ void TBootstrapCommon::Init()
     STORAGE_INFO("Metrics initialized");
 
     if (Configs->Options->Service == EServiceKind::Kikimr) {
-        InitActorSystemPrerequisites();
         InitActorSystem();
     }
 
@@ -271,6 +270,13 @@ void TBootstrapCommon::InitActorSystem()
     Y_ABORT_UNLESS(Configs->KikimrConfig);
     Y_ABORT_UNLESS(Configs->StorageConfig);
 
+    auto logging = std::make_shared<TLoggingProxy>();
+    auto monitoring = std::make_shared<TMonitoringProxy>();
+    Logging = logging;
+    Monitoring = monitoring;
+
+    InitActorSystemPrerequisites();
+
     NCloud::NStorage::TRegisterDynamicNodeOptions registerOpts;
     registerOpts.Domain = Configs->Options->Domain;
     registerOpts.SchemeShardDir = Configs->StorageConfig->GetSchemeShardDir();
@@ -295,9 +301,6 @@ void TBootstrapCommon::InitActorSystem()
     if (cmsConfig) {
         Configs->ApplyCMSConfigs(std::move(cmsConfig->AppConfig));
     }
-
-    auto logging = std::make_shared<TLoggingProxy>();
-    auto monitoring = std::make_shared<TMonitoringProxy>();
 
     TraceSerializer = CreateTraceSerializer(
         logging,
@@ -333,6 +336,7 @@ void TBootstrapCommon::InitActorSystem()
     args.ModuleFactories = ModuleFactories;
     args.FastShardServer = FastShardServer;
     args.RdmaTabletRegistry = RdmaTabletRegistry;
+    args.RdmaClient = RdmaClient;
     args.FileSystemEventHandler = MultiFileSystemEventHandler;
     args.FastShardFactory = NStorage::NFastShard::CreateFileSystemShardFactory(
         Configs->StorageConfig->GetFastShardRuntimeEnabled());
@@ -346,10 +350,7 @@ void TBootstrapCommon::InitActorSystem()
     STORAGE_INFO("ActorSystem initialized");
 
     logging->Init(ActorSystem);
-    Logging = logging;
-
     monitoring->Init(ActorSystem);
-    Monitoring = monitoring;
 }
 
 void TBootstrapCommon::InitLogs()
