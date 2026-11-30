@@ -3343,7 +3343,7 @@ TEST(TRdmaClientTest, ShouldDisconnectOnTooManyAbortedRequests)
 
     // requests are sent and aborted, there are no responses to them
     size_t aborted = 0;
-    while (endpointHandler->GetEvents().size() == 1) {
+    while (aborted <= RDMA_MAX_REQID / 2) {
         const size_t batch = 100;
 
         TVector<ui64> clientReqIds;
@@ -3381,9 +3381,13 @@ TEST(TRdmaClientTest, ShouldDisconnectOnTooManyAbortedRequests)
         }
     }
 
+    while (endpointHandler->GetEvents().size() == 1) {
+        SpinLockPause();
+    }
+
     ASSERT_EQ("disconnected", endpointHandler->GetEvents()[1]);
-    ASSERT_LT(RDMA_MAX_REQID / 2, aborted);
-    ASSERT_GE(RDMA_MAX_REQID / 2 + 100, aborted);
+    // it is reported once, not for every request aborted after that
+    ASSERT_EQ(1, GetClientCounters(monitoring)->GetCounter("Errors")->Val());
 }
 
 }   // namespace NCloud::NStorage::NRdma

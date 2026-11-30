@@ -1415,7 +1415,9 @@ void TClientEndpoint::AbortRequest(
             // a late response must not be taken for a response to another
             // request with the same id
             ActiveRequests.KeepAbortedId(req->ReqId);
-            if (ActiveRequests.AbortedIdsCount() > MAX_ABORTED_REQUEST_IDS) {
+            if (ActiveRequests.AbortedIdsCount() ==
+                MAX_ABORTED_REQUEST_IDS + 1)
+            {
                 RDMA_ERROR("too many aborted requests wait for a response");
                 Counters->Error();
                 Disconnect();
