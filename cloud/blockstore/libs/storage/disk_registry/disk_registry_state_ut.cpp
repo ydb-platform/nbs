@@ -6034,6 +6034,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         proto.SetNonReplicatedInfraTimeout(TDuration::Days(1).MilliSeconds());
         proto.SetNonReplicatedInfraUnavailableAgentTimeout(
             TDuration::Hours(1).MilliSeconds());
+        proto.SetDiskRegistryBreakDevicesOnRemoveUnavailableHost(true);
         auto storageConfig = CreateStorageConfig(proto);
 
         auto statePtr = TDiskRegistryStateBuilder()
@@ -6188,8 +6189,17 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
 
             UNIT_ASSERT_VALUES_EQUAL(S_OK, error.GetCode());
             UNIT_ASSERT_VALUES_EQUAL(TDuration(), timeout);
-            UNIT_ASSERT_VALUES_EQUAL(0, affectedDisks.size());
-            UNIT_ASSERT_VALUES_EQUAL(4, state.GetDiskStateUpdates().size());
+            Sort(affectedDisks);
+            ASSERT_VECTORS_EQUAL(
+                (TVector<TString>{"disk-1", "disk-3"}),
+                affectedDisks);
+            UNIT_ASSERT_VALUES_EQUAL(6, state.GetDiskStateUpdates().size());
+            UNIT_ASSERT_EQUAL(
+                NProto::DISK_STATE_ERROR,
+                state.GetDiskState("disk-1"));
+            UNIT_ASSERT_EQUAL(
+                NProto::DISK_STATE_ERROR,
+                state.GetDiskState("disk-3"));
         });
 
         // mark agent as unavailable
@@ -6211,7 +6221,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
             }
 
             UNIT_ASSERT_VALUES_EQUAL(0, affectedDisks.size());
-            UNIT_ASSERT_VALUES_EQUAL(4, state.GetDiskStateUpdates().size());
+            UNIT_ASSERT_VALUES_EQUAL(6, state.GetDiskStateUpdates().size());
         });
 
         // mark agent as online
@@ -6232,16 +6242,31 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
                 UNIT_ASSERT_VALUES_EQUAL(TInstant(), *res);
             }
 
+            UNIT_ASSERT(affectedDisks.empty());
+            UNIT_ASSERT_VALUES_EQUAL(6, state.GetDiskStateUpdates().size());
+
+            // Returning the agent online does not repair devices broken by CMS.
+            for (const auto& device: agent1.GetDevices()) {
+                TString affectedDisk;
+                UNIT_ASSERT_SUCCESS(state.UpdateDeviceState(
+                    db,
+                    device.GetDeviceUUID(),
+                    NProto::DEVICE_STATE_ONLINE,
+                    ts + TDuration::Seconds(31),
+                    "device repaired",
+                    affectedDisk));
+                affectedDisks.push_back(std::move(affectedDisk));
+            }
+
             Sort(affectedDisks);
             UNIT_ASSERT_VALUES_EQUAL(2, affectedDisks.size());
             UNIT_ASSERT_VALUES_EQUAL("disk-1", affectedDisks[0]);
             UNIT_ASSERT_VALUES_EQUAL("disk-3", affectedDisks[1]);
 
-            UNIT_ASSERT_VALUES_EQUAL(6, state.GetDiskStateUpdates().size());
-            TVector updates {
-                state.GetDiskStateUpdates()[4],
-                state.GetDiskStateUpdates()[5]
-            };
+            UNIT_ASSERT_VALUES_EQUAL(8, state.GetDiskStateUpdates().size());
+            TVector updates{
+                state.GetDiskStateUpdates()[6],
+                state.GetDiskStateUpdates()[7]};
             Sort(updates, TByDiskId());
 
             UNIT_ASSERT_DISK_STATE("disk-1", DISK_STATE_ONLINE, updates[0]);
@@ -6274,11 +6299,10 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
             UNIT_ASSERT_VALUES_EQUAL("disk-1", affectedDisks[0]);
             UNIT_ASSERT_VALUES_EQUAL("disk-3", affectedDisks[1]);
 
-            UNIT_ASSERT_VALUES_EQUAL(8, state.GetDiskStateUpdates().size());
-            TVector updates {
-                state.GetDiskStateUpdates()[6],
-                state.GetDiskStateUpdates()[7]
-            };
+            UNIT_ASSERT_VALUES_EQUAL(10, state.GetDiskStateUpdates().size());
+            TVector updates{
+                state.GetDiskStateUpdates()[8],
+                state.GetDiskStateUpdates()[9]};
             Sort(updates, TByDiskId());
 
             UNIT_ASSERT_DISK_STATE("disk-1", DISK_STATE_WARNING, updates[0]);
