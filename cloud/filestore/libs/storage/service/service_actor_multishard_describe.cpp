@@ -17,6 +17,7 @@
 #include <contrib/ydb/library/actors/core/hfunc.h>
 #include <contrib/ydb/library/actors/core/log.h>
 
+#include <util/generic/vector.h>
 #include <util/generic/ylimits.h>
 #include <util/string/builder.h>
 
@@ -333,7 +334,8 @@ NProto::TError TMultiShardDescribeActor::CheckResponse(
 
     return MakeError(
         error.GetCode(),
-        TStringBuilder() << ShardIds[cookie] << ": " << error.GetMessage());
+        TStringBuilder() << ShardIds[cookie] << ": " << error.GetMessage(),
+        error.GetFlags());
 }
 
 void TMultiShardDescribeActor::HandlePoisonPill(

@@ -16,6 +16,8 @@
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
+#include <util/generic/utility.h>
+#include <util/generic/vector.h>
 #include <util/string/builder.h>
 
 #include <memory>
@@ -401,8 +403,8 @@ TResultOrError<TNewShards> TResizeFileStoreActor::CalculateNewShards(
                     << ", requested=" << ExplicitOrdinaryShardCount);
         }
 
-        newShards.OrdinaryCount =
-            ExplicitOrdinaryShardCount - existing.OrdinaryCount;
+        newShards.OrdinaryCount = ExplicitOrdinaryShardCount
+            - existing.OrdinaryCount;
     }
 
     if (ExplicitFastShardCount && !existing.FastCount) {
@@ -417,8 +419,8 @@ TResultOrError<TNewShards> TResizeFileStoreActor::CalculateNewShards(
         const ui32 blockSize =
             described.Config.MainFileSystemConfig.GetBlockSize();
         const ui64 blocksCount = Request.GetBlocksCount();
-        const ui64 missingBlocksCount =
-            blocksCount - Min(blocksCount, existing.FastCapacity / blockSize);
+        const ui64 missingBlocksCount = blocksCount
+            - Min(blocksCount, existing.FastCapacity / blockSize);
         const ui64 requiredFastCount = CalculateFastShardCount(
             *StorageConfig,
             missingBlocksCount,
@@ -450,8 +452,9 @@ TResultOrError<TNewShards> TResizeFileStoreActor::CalculateNewShards(
 
     // Only the shards that the request adds are checked against the limit.
     const ui64 existingShardCount = existing.Topology.ShardsSize();
-    const ui64 totalShardCount =
-        existingShardCount + newShards.OrdinaryCount + newShards.FastCount;
+    const ui64 totalShardCount = existingShardCount
+        + newShards.OrdinaryCount
+        + newShards.FastCount;
     const ui32 maxShardCount = described.Topology.GetMaxShardCount();
     if (totalShardCount > existingShardCount &&
         totalShardCount > maxShardCount)
@@ -526,6 +529,17 @@ auto TResizeFileStoreActor::BuildFileStoreConfig(
                     << "Shard FileSystemId mismatch at pos " << i << ": "
                     << shardId << " != " << targetShardId);
         }
+    }
+
+    // The new fast shards are the last of the new shards.
+    const ui64 newShardCount = fileStoreConfig.ShardConfigs.size()
+        - existingShardCount;
+    if (newShardCount < newShards.FastCount) {
+        return MakeError(
+            E_INVALID_STATE,
+            TStringBuilder()
+                << "Cannot add " << newShards.FastCount
+                << " fast shards: " << newShardCount << " new shards");
     }
 
     return fileStoreConfig;

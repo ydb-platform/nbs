@@ -202,7 +202,8 @@ NProto::TError TMultiShardAlterActor::CheckResponse(
     const auto& shardId = Config.ShardConfigs[cookie].GetFileSystemId();
     return MakeError(
         error.GetCode(),
-        TStringBuilder() << shardId << ": " << error.GetMessage());
+        TStringBuilder() << shardId << ": " << error.GetMessage(),
+        error.GetFlags());
 }
 
 void TMultiShardAlterActor::HandlePoisonPill(

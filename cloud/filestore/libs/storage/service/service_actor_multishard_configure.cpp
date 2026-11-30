@@ -269,7 +269,8 @@ NProto::TError TMultiShardConfigureActor::CheckResponse(
 
     return MakeError(
         error.GetCode(),
-        TStringBuilder() << GetShardId(cookie) << ": " << error.GetMessage());
+        TStringBuilder() << GetShardId(cookie) << ": " << error.GetMessage(),
+        error.GetFlags());
 }
 
 void TMultiShardConfigureActor::HandlePoisonPill(

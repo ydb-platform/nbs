@@ -26,6 +26,7 @@
 #include <util/string/builder.h>
 
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace NCloud::NFileStore::NStorage {
@@ -558,7 +559,8 @@ NProto::TError TMultiShardCreateActor::CheckResponse(
 
     return MakeError(
         error.GetCode(),
-        TStringBuilder() << GetShardId(cookie) << ": " << error.GetMessage());
+        TStringBuilder() << GetShardId(cookie) << ": " << error.GetMessage(),
+        error.GetFlags());
 }
 
 void TMultiShardCreateActor::HandlePoisonPill(

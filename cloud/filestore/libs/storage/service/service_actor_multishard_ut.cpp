@@ -5,6 +5,7 @@
 #include "service_private.h"
 #include "service_ut_helpers.h"
 
+#include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/storage/api/ss_proxy.h>
 #include <cloud/filestore/libs/storage/api/tablet.h>
 #include <cloud/filestore/libs/storage/core/helpers.h>
@@ -13,14 +14,21 @@
 #include <cloud/filestore/libs/storage/testlib/service_client.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
 
+#include <cloud/storage/core/libs/actors/helpers.h>
 #include <cloud/storage/core/libs/common/compressed_bitmap.h>
 #include <cloud/storage/core/libs/common/compressed_bitmap_serialization.h>
 #include <cloud/storage/core/libs/common/error.h>
 
+#include <contrib/ydb/library/actors/core/actor.h>
+#include <contrib/ydb/library/actors/core/hfunc.h>
+
 #include <library/cpp/testing/unittest/registar.h>
 
+#include <util/generic/ptr.h>
+#include <util/generic/scope.h>
 #include <util/generic/size_literals.h>
 
+#include <memory>
 #include <utility>
 
 namespace NCloud::NFileStore::NStorage {
@@ -31,12 +39,78 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Gives a device per replica or fails with the error.
+class TTestDiskRegistry final: public TActor<TTestDiskRegistry>
+{
+public:
+    NProto::TError Error;
+    // The last allocation request.
+    TString DiskId;
+    ui64 TabletId = 0;
+
+public:
+    TTestDiskRegistry()
+        : TActor(&TThis::StateWork)
+    {}
+
+private:
+    STFUNC(StateWork)
+    {
+        switch (ev->GetTypeRewrite()) {
+            HFunc(
+                TEvDiskRegistryProxy::TEvAllocateDevicesRequest,
+                HandleAllocateDevices);
+        }
+    }
+
+    void HandleAllocateDevices(
+        const TEvDiskRegistryProxy::TEvAllocateDevicesRequest::TPtr& ev,
+        const TActorContext& ctx)
+    {
+        using TResponse = TEvDiskRegistryProxy::TEvAllocateDevicesResponse;
+
+        const auto* msg = ev->Get();
+        DiskId = msg->FileSystemId;
+        TabletId = msg->TabletId;
+
+        if (HasError(Error)) {
+            NCloud::Reply(ctx, *ev, std::make_unique<TResponse>(Error));
+            return;
+        }
+
+        TEvDiskRegistryProxy::TDeviceLayout layout;
+        for (ui32 i = 0; i <= msg->ReplicaCount; ++i) {
+            auto& device = layout.Replicas.emplace_back().emplace_back();
+            device.SetHost("host");
+            device.SetDeviceId(ToString(i));
+        }
+
+        auto response = std::make_unique<TResponse>(std::move(layout));
+        NCloud::Reply(ctx, *ev, std::move(response));
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 struct TFixture: public NUnitTest::TBaseFixture
 {
     TTestEnv Env;
     const ui32 NodeIdx = Env.AddDynamicNode();
     TServiceClient Service{Env.GetRuntime(), NodeIdx};
     const TActorId Owner = Env.GetRuntime().AllocateEdgeActor(NodeIdx);
+    // The runtime owns the actor.
+    TTestDiskRegistry* const DiskRegistry = RegisterDiskRegistry();
+
+    TTestDiskRegistry* RegisterDiskRegistry()
+    {
+        auto* diskRegistry = new TTestDiskRegistry();
+        auto& runtime = Env.GetRuntime();
+        runtime.RegisterService(
+            MakeFileStoreDiskRegistryProxyId(),
+            runtime.Register(diskRegistry, NodeIdx),
+            NodeIdx);
+        return diskRegistry;
+    }
 
     template <typename TResponse>
     auto Run(IActorPtr actor)
@@ -276,10 +350,11 @@ Y_UNIT_TEST_SUITE(TMultiShardTest)
         using TCreateRequest = TEvSSProxy::TEvCreateFileStoreRequest;
 
         bool marked = false;
+        TActorId worker;
         TAutoPtr<IEventHandle> delayed;
         TVector<TString> created;
         auto& runtime = Env.GetRuntime();
-        runtime.SetEventFilter(
+        const auto prevFilter = runtime.SetEventFilter(
             [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
             {
                 if (event->GetTypeRewrite() == TCreateRequest::EventType) {
@@ -293,7 +368,7 @@ Y_UNIT_TEST_SUITE(TMultiShardTest)
                 }
 
                 if (event->GetTypeRewrite() == TSaveResponse::EventType) {
-                    if (!marked) {
+                    if (!marked && event->Recipient == worker) {
                         marked = true;
                         auto* state = event->Get<TSaveResponse>()
                             ->Record.MutableShardCreationState();
@@ -316,7 +391,10 @@ Y_UNIT_TEST_SUITE(TMultiShardTest)
             Env.GetStorageConfig(),
             Owner,
             std::move(config));
-        runtime.Register(actor.release(), NodeIdx);
+        worker = runtime.Register(actor.release(), NodeIdx);
+        Y_DEFER {
+            runtime.SetEventFilter(prevFilter);
+        };
 
         TDispatchOptions options;
         options.CustomFinalCondition = [&]
@@ -358,36 +436,6 @@ Y_UNIT_TEST_SUITE(TMultiShardTest)
 
     Y_UNIT_TEST_F(ShouldAllocateDevicesForFastShard, TFixture)
     {
-        // The disk registry gives a device per replica.
-        using TRequest = TEvDiskRegistryProxy::TEvAllocateDevicesRequest;
-        using TResponse = TEvDiskRegistryProxy::TEvAllocateDevicesResponse;
-        TString diskId;
-        ui64 tabletId = 0;
-        const auto observer = Env.GetRuntime().AddObserver<TRequest>(
-            [&](TRequest::TPtr& event)
-            {
-                const auto* msg = event->Get();
-                diskId = msg->FileSystemId;
-                tabletId = msg->TabletId;
-
-                TEvDiskRegistryProxy::TDeviceLayout layout;
-                for (ui32 i = 0; i <= msg->ReplicaCount; ++i) {
-                    auto& device = layout.Replicas.emplace_back().emplace_back();
-                    device.SetHost("host");
-                    device.SetDeviceId(ToString(i));
-                }
-
-                Env.GetRuntime().Send(
-                    new IEventHandle(
-                        event->Sender,
-                        event->Recipient,
-                        new TResponse(std::move(layout)),
-                        0,   // flags
-                        event->Cookie),
-                    NodeIdx);
-                event.Reset();
-            });
-
         const auto response = CreateShards(MakeFastShardCreateConfig());
         UNIT_ASSERT_C(
             !HasError(response->GetError()),
@@ -400,9 +448,9 @@ Y_UNIT_TEST_SUITE(TMultiShardTest)
         UNIT_ASSERT(!topology.GetShards(0).HasFastShardConfig());
 
         const auto& shard = topology.GetShards(1);
-        UNIT_ASSERT_VALUES_EQUAL("test_s2", diskId);
-        UNIT_ASSERT(tabletId);
-        UNIT_ASSERT_VALUES_EQUAL(tabletId, shard.GetTabletId());
+        UNIT_ASSERT_VALUES_EQUAL("test_s2", DiskRegistry->DiskId);
+        UNIT_ASSERT(DiskRegistry->TabletId);
+        UNIT_ASSERT_VALUES_EQUAL(DiskRegistry->TabletId, shard.GetTabletId());
 
         const auto& persistentConfig =
             shard.GetFastShardConfig().GetPersistentConfig();
@@ -414,22 +462,7 @@ Y_UNIT_TEST_SUITE(TMultiShardTest)
 
     Y_UNIT_TEST_F(ShouldFailToCreateFastShardWithoutDevices, TFixture)
     {
-        // The disk registry has no devices.
-        using TRequest = TEvDiskRegistryProxy::TEvAllocateDevicesRequest;
-        using TResponse = TEvDiskRegistryProxy::TEvAllocateDevicesResponse;
-        const auto observer = Env.GetRuntime().AddObserver<TRequest>(
-            [&](TRequest::TPtr& event)
-            {
-                Env.GetRuntime().Send(
-                    new IEventHandle(
-                        event->Sender,
-                        event->Recipient,
-                        new TResponse(MakeError(E_BS_OUT_OF_SPACE)),
-                        0,   // flags
-                        event->Cookie),
-                    NodeIdx);
-                event.Reset();
-            });
+        DiskRegistry->Error = MakeError(E_BS_OUT_OF_SPACE);
 
         const auto response = CreateShards(MakeFastShardCreateConfig());
         UNIT_ASSERT_VALUES_EQUAL_C(
