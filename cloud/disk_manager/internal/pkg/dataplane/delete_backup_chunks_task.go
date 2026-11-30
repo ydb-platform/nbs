@@ -114,9 +114,8 @@ func (t *deleteBackupChunksTask) deleteChunks(
 	}
 
 	// Acknowledge the confirmed keys even if another key failed.
-	ackErr := t.storage.BackupChunksDeleted(ctx, deleted)
-	if ackErr != nil {
-		return ackErr
+	if err := t.storage.BackupChunksDeleted(ctx, deleted); err != nil {
+		return err
 	}
 	t.registry.Counter("backup/dequeuedChunks").Add(int64(len(deleted)))
 	return err
