@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	nbs_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs/mocks"
-	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	storage_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources/mocks"
@@ -17,7 +16,6 @@ import (
 	pools_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/mocks"
 	pools_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
-	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
 )
@@ -49,6 +47,13 @@ func testDeleteDiskTaskRun(t *testing.T, sync bool) {
 		ZoneID:       "zone",
 		Kind:         "ssd",
 		DeleteTaskID: "toplevel_task_id",
+	}
+	if sync {
+		storage.On(
+			"GetDiskMeta",
+			ctx,
+			"disk",
+		).Return(diskMeta, nil).Once()
 	}
 	storage.On(
 		"DeleteDisk",
@@ -84,43 +89,6 @@ func testDeleteDiskTaskRun(t *testing.T, sync bool) {
 
 func TestDeleteDiskTaskRun(t *testing.T) {
 	testDeleteDiskTaskRun(t, false)
-}
-
-func TestDeleteDiskTaskRunWithEmptyMetadataZone(t *testing.T) {
-	ctx := context.Background()
-	storage := storage_mocks.NewStorageMock()
-	scheduler := tasks_mocks.NewSchedulerMock()
-	nbsFactory := nbs_mocks.NewFactoryMock()
-	execCtx := newExecutionContextMock()
-
-	storage.On("DeleteDisk", ctx, "disk", "toplevel_task_id", mock.Anything).
-		Return(&resources.DiskMeta{}, nil).Once()
-	scheduler.On(
-		"ScheduleTask",
-		headers.SetIncomingIdempotencyKey(ctx, "toplevel_task_id_delete_disk_from_incremental"),
-		"dataplane.DeleteDiskFromIncremental",
-		"",
-		&dataplane_protos.DeleteDiskFromIncrementalRequest{Disk: &types.Disk{DiskId: "disk"}},
-	).Return("incremental", nil).Once()
-	waitForCleanup := scheduler.On("WaitTask", ctx, execCtx, "incremental").Return(nil, nil).Once()
-
-	lookupError := errors.NewNonRetriableErrorf("unknown zone %q", "")
-	nbsFactory.On("GetClient", ctx, "").Return(nil, lookupError).Once().NotBefore(waitForCleanup)
-
-	task := &deleteDiskTask{
-		storage:    storage,
-		scheduler:  scheduler,
-		nbsFactory: nbsFactory,
-		request: &protos.DeleteDiskRequest{
-			Disk: &types.Disk{DiskId: "disk", ZoneId: "request-zone"},
-			Sync: true,
-		},
-	}
-
-	err := task.Run(ctx, execCtx)
-	require.ErrorIs(t, err, lookupError)
-	require.False(t, errors.CanRetry(err))
-	mock.AssertExpectationsForObjects(t, storage, scheduler, nbsFactory, execCtx)
 }
 
 func TestDeleteDiskSyncTaskRun(t *testing.T) {
@@ -249,6 +217,25 @@ func TestDeleteDiskTaskCancel(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestDeleteDiskTaskNonExistentDisk(t *testing.T) {
+	ctx := context.Background()
+	storage := storage_mocks.NewStorageMock()
+	execCtx := newExecutionContextMock()
+
+	storage.On("DeleteDisk", ctx, "disk", "toplevel_task_id", mock.Anything).
+		Return((*resources.DiskMeta)(nil), nil).Once()
+
+	task := &deleteDiskTask{
+		storage: storage,
+		request: &protos.DeleteDiskRequest{
+			Disk: &types.Disk{DiskId: "disk", ZoneId: "zone"},
+		},
+	}
+
+	require.NoError(t, task.Run(ctx, execCtx))
+	mock.AssertExpectationsForObjects(t, storage, execCtx)
+}
+
 func testDeleteDiskTaskEstimatedInflightDurationForLocalDisks(
 	t *testing.T,
 	sync bool,
@@ -289,6 +276,11 @@ func testDeleteDiskTaskEstimatedInflightDurationForLocalDisks(
 	}
 
 	if sync {
+		storage.On(
+			"GetDiskMeta",
+			ctx,
+			"disk",
+		).Return(diskMeta, nil).Once()
 		nbsClient.On("Describe", ctx, "disk").Return(nbs.DiskParams{
 			Kind:        diskKind,
 			BlocksCount: 100 * 256, // 100 MiB
