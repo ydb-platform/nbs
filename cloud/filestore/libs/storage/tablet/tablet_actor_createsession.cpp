@@ -1,8 +1,10 @@
 #include "tablet_actor.h"
 #include "shard_request_actor.h"
 
+#include <cloud/filestore/libs/storage/core/helpers.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
+#include <util/generic/is_in.h>
 #include <util/string/join.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -147,6 +149,7 @@ void FillFeatures(
     features->SetEnableRdmaForWrites(config.GetEnableRdmaForWrites());
     features->SetWriteDataZeroBlockStatsEnabled(
         config.GetWriteDataZeroBlockStatsEnabled());
+    features->SetLazyShardSessionsEnabled(config.GetLazyShardSessionsEnabled());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -199,6 +202,70 @@ TActorId DoRecoverSession(
     return oldOwner;
 }
 
+// Checks whether the session already has the subsession of the request the
+// way the request wants it to be.
+bool HasSubSession(
+    const TSession& session,
+    const NProtoPrivate::TCreateSessionRequest& request)
+{
+    const auto subSession =
+        session.SubSessions.GetSubSessionBySeqNo(request.GetMountSeqNumber());
+    return session.GetClientId() == GetClientId(request)
+        && subSession
+        && subSession->ReadOnly == request.GetReadOnly();
+}
+
+// Checks whether CreateSession changes the parameters of an existing session:
+// what the client sets by this request and what the shards should have the
+// same. The shards should get such a change before the client gets the
+// response, so the request is sent to all of them. A request which changes
+// nothing is not sent: the shards get the session lazily.
+//
+// NB: all the fields of a session - of NProto::TSession, TSession and
+// TSubSession - are taken into account here. If you add a field, add it here
+// as well: either CreateSession can't change it, or the shards don't need it,
+// or it should be compared with the request.
+bool AreSessionParamsChanged(
+    const TSession& session,
+    const NProtoPrivate::TCreateSessionRequest& request)
+{
+    // SessionId, ClientId: the session is found by them.
+    //
+    // CheckpointId, OriginFqdn: set when the session is created, CreateSession
+    // doesn't change them in an existing session.
+    //
+    // SessionState: set by ResetSession.
+    //
+    // RecoveryTimestampUs, InactivityDeadline, the owner of a subsession and
+    // its generation: any CreateSession changes them, but they describe the
+    // connection of the client to this tablet. A shard has its own ones.
+    //
+    // The handles, the locks and the like are not set by CreateSession.
+    //
+    // What is left is the subsession of the request, i.e. its seqno and its
+    // mode. MaxSeqNo and MaxRwSeqNo are derived from the subsessions.
+
+    const ui64 seqNo = request.GetMountSeqNumber();
+    const bool readOnly = request.GetReadOnly();
+
+    // MaxSeqNo: the subsession is new, e.g. a VM is being migrated.
+    if (seqNo > session.GetMaxSeqNo()) {
+        return true;
+    }
+
+    // MaxRwSeqNo: the subsession starts to write.
+    if (!readOnly && seqNo > session.GetMaxRwSeqNo()) {
+        return true;
+    }
+
+    // TSubSession::ReadOnly: the mode of the subsession changes in any other
+    // way. If the session doesn't have the subsession though its seqno is not
+    // new, the client is connecting again, e.g. after the restart of the
+    // tablet. It's not a change.
+    const auto subSession = session.SubSessions.GetSubSessionBySeqNo(seqNo);
+    return subSession && subSession->ReadOnly != readOnly;
+}
+
 void Convert(
     const NProto::TFileSystem& fileSystem,
     const ui64 nodesCount,
@@ -219,24 +286,6 @@ void Convert(
     fileStore.SetShardNo(fileSystem.GetShardNo());
 }
 
-void ProcessAdapterModeFeatures(NProto::TFileStoreFeatures& f)
-{
-    //
-    // Adapter mode doesn't support multiple-stage IO yet. Disabling
-    // multiple-stage IO for the whole FS for simplicity if at least one shard
-    // is configured in adapter mode.
-    //
-
-    f.SetTwoStageReadEnabled(false);
-    f.SetThreeStageWriteEnabled(false);
-
-    // Adapter mode doesn't support external read/write data payloads yet.
-    // Disabling external read/write data payloads for the whole FS for
-    // simplicity if at least one shard is configured in adapter mode.
-    f.SetExternalReadDataPayload(false);
-    f.SetExternalWriteDataPayloadEnabled(false);
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 
 using TCreateShardSessionsActorBase = TShardRequestActor<
@@ -252,10 +301,14 @@ protected:
     void OnResponse(const NProtoPrivate::TCreateSessionResponse& record)
         override
     {
-        if (record.GetAdapterModeEnabled()
-                && Response
-                && Response->Record.HasFileStore())
-        {
+        if (!record.GetAdapterModeEnabled() || !Response) {
+            return;
+        }
+
+        // the sender of the request should know that a shard works in adapter
+        // mode even if it doesn't get the features
+        Response->Record.SetAdapterModeEnabled(true);
+        if (Response->Record.HasFileStore()) {
             auto* f = Response->Record.MutableFileStore()->MutableFeatures();
             ProcessAdapterModeFeatures(*f);
         }
@@ -317,12 +370,64 @@ void TIndexTabletActor::HandleCreateSession(
             message.c_str());
     }
 
+    if (msg->Record.GetShardFileSystemId()) {
+        CreateSessionInShard(ctx, std::move(requestInfo), msg->Record);
+        return;
+    }
+
+    requestInfo->SessionClientId = GetClientId(msg->Record);
     AddInFlightRequest<TEvIndexTablet::TCreateSessionMethod>(*requestInfo);
 
     ExecuteTx<TCreateSession>(
         ctx,
         std::move(requestInfo),
         std::move(msg->Record));
+}
+
+void TIndexTabletActor::CreateSessionInShard(
+    const TActorContext& ctx,
+    TRequestInfoPtr requestInfo,
+    const NProtoPrivate::TCreateSessionRequest& request)
+{
+    const auto& clientId = GetClientId(request);
+    const auto& sessionId = GetSessionId(request);
+    const auto seqNo = request.GetMountSeqNumber();
+    const auto& shardId = request.GetShardFileSystemId();
+
+    using TResponse = TEvIndexTablet::TEvCreateSessionResponse;
+
+    if (!IsMainTablet()
+            || !IsIn(GetFileSystem().GetShardFileSystemIds(), shardId))
+    {
+        auto response = std::make_unique<TResponse>(MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "invalid shard: " << shardId.Quote()));
+        NCloud::Reply(ctx, *requestInfo, std::move(response));
+        return;
+    }
+
+    // The session itself is not changed: the client which already has the
+    // session is going to use the shard.
+    const auto* session = FindSession(clientId, sessionId, seqNo);
+    const auto subSession = session
+        ? session->SubSessions.GetSubSessionBySeqNo(seqNo)
+        : std::nullopt;
+    if (!subSession) {
+        auto response = std::make_unique<TResponse>(
+            ErrorInvalidSession(clientId, sessionId, seqNo));
+        NCloud::Reply(ctx, *requestInfo, std::move(response));
+        return;
+    }
+
+    auto response = std::make_unique<TResponse>();
+    response->Record.SetSessionId(sessionId);
+
+    CreateSessionsInShards(
+        ctx,
+        std::move(requestInfo),
+        BuildCreateSessionRequest(*session, seqNo, subSession->ReadOnly),
+        std::move(response),
+        {shardId});
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -355,10 +460,52 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
 
     auto db = CreateIndexTabletDatabase(tx.DB);
 
+    const bool hasShards = IsMainTablet()
+        && !GetFileSystem().GetShardFileSystemIds().empty();
+
+    // A request which changes the parameters of an existing session is sent
+    // to all the shards. It can't be processed while the sync is sending this
+    // session to the shards.
+    const auto canRecover = [&] (const TSession& session) {
+        args.ParamsChanged =
+            hasShards && AreSessionParamsChanged(session, args.Request);
+        if (args.ParamsChanged && IsSessionBeingSynced(clientId)) {
+            args.Error = MakeError(
+                E_REJECTED,
+                "the session is being synced with the shards");
+            return false;
+        }
+
+        return true;
+    };
+
     // check if client reconnecting with known session id
     auto* session = FindSession(sessionId);
     if (session) {
         if (session->GetClientId() == clientId) {
+            if (!IsMainTablet()
+                    && Config->GetLazyShardSessionsEnabled()
+                    && HasSubSession(*session, args.Request))
+            {
+                // A shard gets the sessions from the main tablet, and with
+                // the lazy sessions a request doesn't mean that the client
+                // has connected anew: the main tablet sends it when a client
+                // is going to use the shard. So a session which already has
+                // the subsession of the request is left as it is: recovering
+                // it would interrupt the whole session, i.e. drop the data
+                // which its other subsession (another mount of a VM which is
+                // being migrated) is writing. The client of this subsession
+                // might have been restarted though, so what's dropped is the
+                // data which its previous incarnation hasn't confirmed.
+                args.SessionId = session->GetSessionId();
+                args.SubSessionInterrupted = true;
+                return;
+            }
+
+            if (!canRecover(*session)) {
+                return;
+            }
+
             args.SessionId = session->GetSessionId();
             auto toKill = DoRecoverSession(
                 *db,
@@ -412,6 +559,10 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
     if (args.Request.GetRestoreClientSession()) {
         auto* session = FindSessionByClientId(clientId);
         if (session) {
+            if (!canRecover(*session)) {
+                return;
+            }
+
             LOG_INFO(ctx, TFileStoreComponents::TABLET,
                 "%s CreateSession c:%s, s:%s recovered by client",
                 LogTag.c_str(),
@@ -503,6 +654,11 @@ void TIndexTabletActor::CompleteTx_CreateSession(
 
     if (args.SessionInterrupted) {
         DeleteUnconfirmedDataForSession(args.SessionId, ctx);
+    } else if (args.SubSessionInterrupted) {
+        DeleteUnconfirmedDataForSubSession(
+            args.SessionId,
+            args.Request.GetMountSeqNumber(),
+            ctx);
     }
 
     using TResponse = TEvIndexTablet::TEvCreateSessionResponse;
@@ -590,10 +746,31 @@ void TIndexTabletActor::CompleteTx_CreateSession(
         return;
     }
 
+    if (Config->GetLazyShardSessionsEnabled() && !args.ParamsChanged) {
+        // The session is created in the shards lazily: a shard gets it upon
+        // CreateSession for this shard, which the client sends before it
+        // uses the shard, or from the sync. A shard which works in adapter
+        // mode tells it in its response to that request.
+
+        LOG_INFO(ctx, TFileStoreComponents::TABLET,
+            "%s CreateSession completed, the shards will get the session"
+            " lazily (%s)",
+            LogTag.c_str(),
+            FormatError(args.Error).c_str());
+
+        NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+
+        RequestSyncSessions(ctx);
+        return;
+    }
+
     LOG_INFO(ctx, TFileStoreComponents::TABLET,
         "%s CreateSession completed - local (%s)",
         LogTag.c_str(),
         FormatError(args.Error).c_str());
+
+    // the request is in flight until the shards respond
+    AddSessionRequestInFlight(*args.RequestInfo);
 
     CreateSessionsInShards(
         ctx,
@@ -602,6 +779,108 @@ void TIndexTabletActor::CompleteTx_CreateSession(
         std::move(response),
         std::move(shardIds));
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+void TIndexTabletActor::HandleCreateSessions(
+    const TEvIndexTablet::TEvCreateSessionsRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    auto* msg = ev->Get();
+
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "%s CreateSessions: %d sessions",
+        LogTag.c_str(),
+        msg->Record.SessionsSize());
+
+    auto requestInfo = CreateRequestInfo(
+        ev->Sender,
+        ev->Cookie,
+        msg->CallContext);
+    requestInfo->StartedTs = ctx.Now();
+
+    AddInFlightRequest<TEvIndexTablet::TCreateSessionsMethod>(*requestInfo);
+
+    ExecuteTx<TCreateSessions>(
+        ctx,
+        std::move(requestInfo),
+        std::move(msg->Record));
+}
+
+bool TIndexTabletActor::PrepareTx_CreateSessions(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxIndexTablet::TCreateSessions& args)
+{
+    Y_UNUSED(ctx);
+    Y_UNUSED(tx);
+    Y_UNUSED(args);
+
+    return true;
+}
+
+void TIndexTabletActor::ExecuteTx_CreateSessions(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxIndexTablet::TCreateSessions& args)
+{
+    for (auto& session: args.Sessions) {
+        // The sessions are sent by the sync of the main tablet. It's not the
+        // client which connects anew, and it doesn't know what has happened
+        // here since it asked: the client might have already created the
+        // session in this tablet on its own. A session which is the way the
+        // sync wants it to be is left as is: recovering it would interrupt
+        // it, i.e. drop the data which its client is writing.
+        const auto* existing = FindSession(GetSessionId(session.Request));
+        if (existing && HasSubSession(*existing, session.Request)) {
+            continue;
+        }
+
+        ExecuteTx_CreateSession(ctx, tx, session);
+    }
+}
+
+void TIndexTabletActor::CompleteTx_CreateSessions(
+    const TActorContext& ctx,
+    TTxIndexTablet::TCreateSessions& args)
+{
+    RemoveInFlightRequest(*args.RequestInfo);
+
+    NProto::TError error;
+    for (const auto& session: args.Sessions) {
+        if (session.SessionInterrupted) {
+            DeleteUnconfirmedDataForSession(session.SessionId, ctx);
+        }
+
+        // A session which can't be created doesn't prevent the creation of
+        // the other ones, but the sender should know that it hasn't created
+        // all of them.
+        if (HasError(session.Error)) {
+            LOG_WARN(ctx, TFileStoreComponents::TABLET,
+                "%s CreateSessions: failed to create session c:%s, s:%s (%s)",
+                LogTag.c_str(),
+                GetClientId(session.Request).c_str(),
+                GetSessionId(session.Request).c_str(),
+                FormatError(session.Error).c_str());
+
+            if (!HasError(error)) {
+                error = session.Error;
+            }
+        }
+    }
+
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "%s CreateSessions completed: %lu sessions (%s)",
+        LogTag.c_str(),
+        args.Sessions.size(),
+        FormatError(error).c_str());
+
+    auto response =
+        std::make_unique<TEvIndexTablet::TEvCreateSessionsResponse>(error);
+    NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+}
+
+////////////////////////////////////////////////////////////////////////////////
 
 void TIndexTabletActor::HandleSyncShardSessions(
     const TEvIndexTabletPrivate::TEvSyncShardSessionsRequest::TPtr& ev,

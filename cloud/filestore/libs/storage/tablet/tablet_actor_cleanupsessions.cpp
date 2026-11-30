@@ -371,9 +371,14 @@ STFUNC(TCleanupSessionsActor::StateWork)
 void TIndexTabletActor::ScheduleSyncSessions(const TActorContext& ctx)
 {
     if (!SyncSessionsScheduled) {
+        auto period = Config->GetIdleSessionTimeout() / 3;
+        if (Config->GetLazyShardSessionsEnabled()) {
+            // the shards get the sessions mostly from the sync
+            period = Min(period, Config->GetShardSessionsSyncPeriod());
+        }
+
         ctx.Schedule(
-            // TODO: make a separate config setting
-            Config->GetIdleSessionTimeout() / 3,
+            period,
             new TEvIndexTabletPrivate::TEvSyncSessionsRequest());
         SyncSessionsScheduled = true;
     }
@@ -414,6 +419,11 @@ void TIndexTabletActor::HandleSyncSessions(
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
+    if (Config->GetLazyShardSessionsEnabled()) {
+        StartBatchedSyncSessions(ctx, std::move(requestInfo));
+        return;
+    }
+
     auto actor = std::make_unique<TSyncShardSessionsActor>(
         LogTag,
         ctx.SelfID,
@@ -453,7 +463,14 @@ void TIndexTabletActor::HandleSyncSessionsCompleted(
         msg->ShardSessionsInfos.size());
 
     WorkerActors.erase(ev->Sender);
+    SyncSessionsInProgress = false;
+    SyncSessionsIncomplete =
+        Config->GetLazyShardSessionsEnabled() && HasError(msg->GetError());
+
     ScheduleSyncSessions(ctx);
+    if (SyncSessionsRequested) {
+        RequestSyncSessions(ctx);
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////

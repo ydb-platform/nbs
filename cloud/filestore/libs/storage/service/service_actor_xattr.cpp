@@ -114,7 +114,7 @@ template <typename TMethod>
 void TStorageServiceActor::ForwardXAttrRequest(
     const TActorContext& ctx,
     const typename TMethod::TRequest::TPtr& ev,
-    const TSessionInfo* session)
+    TSessionInfo* session)
 {
     auto* msg = ev->Get();
 
@@ -132,20 +132,16 @@ void TStorageServiceActor::ForwardXAttrRequest(
     const ui32 shardNo =
         ExtractShardNoSafe(filestore, ev->Get()->Record.GetNodeId());
 
-    auto [fsId, error] = SelectShard(
-        ctx,
-        session->SessionId,
-        seqNo,
-        msg->Record.GetHeaders().GetDisableMultiTabletForwarding(),
-        TMethod::Name,
-        msg->CallContext->RequestId,
-        filestore,
-        shardNo);
-
-    if (HasError(error)) {
-        auto response =
-            std::make_unique<typename TMethod::TResponse>(std::move(error));
-        return NCloud::Reply(ctx, *ev, std::move(response));
+    TString fsId;
+    if (!SelectShard<TMethod>(
+            ctx,
+            ev,
+            *session,
+            msg->Record.GetHeaders().GetDisableMultiTabletForwarding(),
+            shardNo,
+            &fsId))
+    {
+        return;
     }
 
     if (fsId) {
@@ -224,7 +220,7 @@ void TStorageServiceActor::HandleGetNodeXAttr(
     const TEvService::TEvGetNodeXAttrRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    const TSessionInfo* session =
+    TSessionInfo* session =
         GetAndValidateSession<TEvService::TGetNodeXAttrMethod>(ctx, ev);
     if (!session) {
         return;
@@ -260,7 +256,7 @@ void TStorageServiceActor::HandleListNodeXAttr(
     const TEvService::TEvListNodeXAttrRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    const TSessionInfo* session =
+    TSessionInfo* session =
         GetAndValidateSession<TEvService::TListNodeXAttrMethod>(ctx, ev);
     if (!session) {
         return;
@@ -294,7 +290,7 @@ void TStorageServiceActor::HandleSetNodeXAttr(
     const TEvService::TEvSetNodeXAttrRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    const TSessionInfo* session =
+    TSessionInfo* session =
         GetAndValidateSession<TEvService::TSetNodeXAttrMethod>(ctx, ev);
     if (!session) {
         return;

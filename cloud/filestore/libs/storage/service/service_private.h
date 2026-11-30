@@ -54,6 +54,28 @@ struct TEvServicePrivate
     };
 
     //
+    // CreateShardSession: makes sure that the session is created in the shard
+    //
+
+    struct TCreateShardSessionRequest
+    {
+        TString SessionId;
+        ui64 SessionSeqNo = 0;
+        TString ShardId;
+    };
+
+    //
+    // InvalidSession: a shard has responded with E_FS_INVALID_SESSION to a
+    // request of the session
+    //
+
+    struct TInvalidSession
+    {
+        TString SessionId;
+        TString ShardId;
+    };
+
+    //
     // Fast shard device allocation
     //
 
@@ -81,6 +103,9 @@ struct TEvServicePrivate
         EvFastShardsDeallocated,
         EvStartWriteData,
         EvReleaseWriteDataActor,
+        EvCreateShardSessionRequest,
+        EvCreateShardSessionResponse,
+        EvInvalidSession,
 
         EvEnd
     };
@@ -97,6 +122,11 @@ struct TEvServicePrivate
         TResponseEvent<TMultiShardCreateResponse, EvMultiShardCreateResponse>;
     using TEvFastShardsDeallocated =
         TResponseEvent<TEmpty, EvFastShardsDeallocated>;
+    using TEvCreateShardSessionRequest =
+        TRequestEvent<TCreateShardSessionRequest, EvCreateShardSessionRequest>;
+    using TEvCreateShardSessionResponse =
+        TResponseEvent<TEmpty, EvCreateShardSessionResponse>;
+    using TEvInvalidSession = TResponseEvent<TInvalidSession, EvInvalidSession>;
 
     // Unlike TRequestEvent following events dont allocalte TCallContext on
     // the heap

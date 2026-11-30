@@ -462,6 +462,24 @@ void TIndexTabletActor::DeleteUnconfirmedDataForSession(
         { return trackedData.SessionId == sessionId; });
 }
 
+void TIndexTabletActor::DeleteUnconfirmedDataForSubSession(
+    const TString& sessionId,
+    ui64 sessionSeqNo,
+    const TActorContext& ctx)
+{
+    DeleteUnconfirmedData(
+        ctx,
+        "subsession",
+        TStringBuilder() << sessionId.Quote() << ":" << sessionSeqNo,
+        [&sessionId, sessionSeqNo](
+            ui64,
+            const TTrackedUnconfirmedData& trackedData)
+        {
+            return trackedData.SessionId == sessionId &&
+                   trackedData.SessionSeqNo == sessionSeqNo;
+        });
+}
+
 void TIndexTabletActor::DeleteUnconfirmedDataForPipeServer(
     const TActorId& pipeServerId,
     const TActorContext& ctx)

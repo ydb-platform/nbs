@@ -46,6 +46,11 @@ struct TRequestInfo
     // handlers that need it, zero otherwise.
     ui64 FileSystemEventSourceId = 0;
 
+    // The client of a session request: CreateSession, ResetSession or
+    // DestroySession. Set only by the handlers of these requests, empty
+    // otherwise.
+    TString SessionClientId;
+
     TRequestInfo() = default;
 
     TRequestInfo(

@@ -254,6 +254,24 @@ bool TIndexTabletActor::CheckSessionForDestroy(const TSession* session, ui64 seq
         session->GetSessionRwSeqNo() == seqNo;
 }
 
+bool TIndexTabletActor::CheckSessionForDestroy(
+    const TSession* session,
+    ui64 seqNo,
+    bool checkedByMainTablet)
+{
+    if (!checkedByMainTablet) {
+        return CheckSessionForDestroy(session, seqNo);
+    }
+
+    for (const auto& subSession: session->SubSessions.GetAllSubSessions()) {
+        if (subSession.SeqNo > seqNo) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 bool TIndexTabletActor::ReadNodesToRemoveForSessionHandles(
     IIndexTabletDatabase& db,
     const TSession& session,
@@ -414,12 +432,35 @@ void TIndexTabletActor::AddInFlightRequest(
 
     TABLET_VERIFY(requestInfo.Empty());
     ActiveRequests.PushBack(&requestInfo);
+
+    if (requestInfo.SessionClientId) {
+        ++SessionRequestsInFlight[requestInfo.SessionClientId];
+    }
+}
+
+void TIndexTabletActor::AddSessionRequestInFlight(TRequestInfo& requestInfo)
+{
+    // the actor which sends the request to the shards replies to the client,
+    // so there is nothing to cancel
+    AddInFlightRequest(
+        requestInfo,
+        [] (const TActorContext& ctx, TRequestInfo& requestInfo) {
+            Y_UNUSED(ctx, requestInfo);
+        });
 }
 
 void TIndexTabletActor::RemoveInFlightRequest(TRequestInfo& requestInfo)
 {
     TABLET_VERIFY(!requestInfo.Empty());
     requestInfo.Unlink();
+
+    if (requestInfo.SessionClientId) {
+        auto it = SessionRequestsInFlight.find(requestInfo.SessionClientId);
+        TABLET_VERIFY(it != SessionRequestsInFlight.end());
+        if (--it->second == 0) {
+            SessionRequestsInFlight.erase(it);
+        }
+    }
 
     TABLET_VERIFY(requestInfo.RefCount() > 1);
     requestInfo.UnRef();
@@ -1299,6 +1340,10 @@ void TIndexTabletActor::HandleDescribeSessions(
         *response->Record.AddSessions() = std::move(si);
     }
 
+    // in adapter mode the sessions are created one by one
+    response->Record.SetCreateSessionsSupported(
+        !GetFileSystem().GetIsFastShard());
+
     NCloud::Reply(ctx, *ev, std::move(response));
 }
 
@@ -1598,6 +1643,13 @@ void TIndexTabletActor::HandleShardRequestCompleted(
     const TActorContext& ctx)
 {
     Y_UNUSED(ctx);
+
+    // see AddSessionRequestInFlight
+    const auto& requestInfo = ev->Get()->RequestInfo;
+    if (requestInfo && requestInfo->SessionClientId) {
+        RemoveInFlightRequest(*requestInfo);
+    }
+
     WorkerActors.erase(ev->Sender);
 }
 
@@ -1638,6 +1690,7 @@ bool TIndexTabletActor::HandleRequestsByFrozenTablet(STFUNC_SIG)
 
         FILESTORE_HANDLE_REQUEST(WaitReady, TEvIndexTablet)
         FILESTORE_HANDLE_REQUEST(CreateSession, TEvIndexTablet)
+        FILESTORE_HANDLE_REQUEST(CreateSessions, TEvIndexTablet)
 
 
         default:
@@ -2384,6 +2437,10 @@ void TIndexTabletActor::RunRegularTasks(const TActorContext& ctx)
 {
     DeleteOldResponseLogEntries(ctx);
     DestroyDeferredNodes(ctx);
+    if (SyncSessionsIncomplete) {
+        // it doesn't wait for the next regular sync of the shard sessions
+        RequestSyncSessions(ctx);
+    }
 
     ctx.Schedule(Config->GetTabletRegularTasksSchedulePeriod(),
         new TEvIndexTabletPrivate::TEvRunRegularTasks());

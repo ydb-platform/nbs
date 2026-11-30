@@ -21,6 +21,7 @@
 
 #include <util/datetime/base.h>
 #include <util/generic/hash.h>
+#include <util/generic/hash_set.h>
 #include <util/generic/intrlist.h>
 #include <util/generic/string.h>
 #include <util/string/builder.h>
@@ -310,6 +311,16 @@ struct TSessionInfo
         TInstant LastPing;
         ui64 OwnerGeneration = 0;
         NActors::TActorId SessionActor;
+
+        // The subsession is created in a shard before it uses the shard, see
+        // TStorageServiceActor::EnsureShardSession.
+        //
+        // The shards which have the subsession. A shard is removed when it
+        // responds with E_FS_INVALID_SESSION.
+        THashSet<TString> CreatedInShards;
+        // The shards which are getting it right now, with the ids of the
+        // requests which create it there.
+        THashMap<TString, ui64> BeingCreatedInShards;
     };
 
     TString ClientId;
@@ -332,6 +343,11 @@ struct TSessionInfo
     TVector<TShardStatePtr> ShardStates;
     TShardStatePtr MainTabletState;
 
+    // A shard has told that it works in adapter mode when the session was
+    // created in it. The features which such a shard doesn't support are
+    // turned off in FileStore.
+    bool HasAdapterShards = false;
+
     void GetInfo(NProto::TSessionInfo& info, ui64 seqNo)
     {
         info.SetSessionId(SessionId);
@@ -343,11 +359,8 @@ struct TSessionInfo
         }
     }
 
-    void UpdateSessionState(TString state, NProto::TFileStore fileStore)
-    {
-        SessionState = std::move(state);
-        FileStore = std::move(fileStore);
-    }
+    void UpdateSessionState(TString state, NProto::TFileStore fileStore);
+    void OnAdapterShardFound();
 
     const TSubSessionInfo* FindSubSession(ui64 seqNo) const
     {
@@ -384,6 +397,13 @@ struct TSessionInfo
         ui64 ownerGeneration)
     {
         auto& subSession = SubSessions[seqNo];
+        if (subSession.SessionActor != sessionActor) {
+            // A new session actor: the client has been started or restarted.
+            // Nothing is left of its previous incarnation, including the
+            // shards which have the subsession: it's created in a shard
+            // again before the client uses the shard.
+            subSession = {};
+        }
         subSession.ReadOnly = readOnly;
         subSession.LastPing = TInstant::Now();
         subSession.SessionActor = sessionActor;
@@ -400,6 +420,12 @@ struct TSessionInfo
     bool HasSubSession(ui64 seqNo) const
     {
         return SubSessions.count(seqNo) > 0;
+    }
+
+    bool IsSubSessionCreatedInShard(ui64 seqNo, const TString& shardId) const
+    {
+        const auto* subSession = FindSubSession(seqNo);
+        return subSession && subSession->CreatedInShards.contains(shardId);
     }
 
     ui32 GetSubSessionCount() const

@@ -67,12 +67,24 @@ void TIndexTabletActor::HandleDestroySession(
         return;
     }
 
+    if (IsSessionBeingSynced(clientId)) {
+        auto response =
+            std::make_unique<TEvIndexTablet::TEvDestroySessionResponse>(
+                MakeError(
+                    E_REJECTED,
+                    "the session is being synced with the shards"));
+
+        NCloud::Reply(ctx, *ev, std::move(response));
+        return;
+    }
+
     auto requestInfo = CreateRequestInfo(
         ev->Sender,
         ev->Cookie,
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
+    requestInfo->SessionClientId = clientId;
     AddInFlightRequest<TEvIndexTablet::TDestroySessionMethod>(*requestInfo);
 
     ExecuteTx<TDestroySession>(
@@ -99,7 +111,16 @@ bool TIndexTabletActor::PrepareTx_DestroySession(
         return true;
     }
 
-    if (!CheckSessionForDestroy(session, args.SessionSeqNo)) {
+    const auto scope = args.Request.GetScope();
+    if (scope == NProtoPrivate::DESTROY_SESSION_SCOPE_SUBSESSION) {
+        return true;
+    }
+
+    if (!CheckSessionForDestroy(
+            session,
+            args.SessionSeqNo,
+            scope == NProtoPrivate::DESTROY_SESSION_SCOPE_SESSION))
+    {
         return true;
     }
 
@@ -140,7 +161,22 @@ void TIndexTabletActor::ExecuteTx_DestroySession(
         return;
     }
 
-    if (!CheckSessionForDestroy(session, args.SessionSeqNo)) {
+    // The main tablet tells its shards what to destroy, see
+    // CompleteTx_DestroySession.
+    const auto scope = args.Request.GetScope();
+    if (scope == NProtoPrivate::DESTROY_SESSION_SCOPE_SUBSESSION) {
+        // the session stays even if the shard has no other subsessions
+        session->DeleteSubSession(args.SessionSeqNo);
+        db->WriteSession(*session);
+        args.Completed = true;
+        return;
+    }
+
+    if (!CheckSessionForDestroy(
+            session,
+            args.SessionSeqNo,
+            scope == NProtoPrivate::DESTROY_SESSION_SCOPE_SESSION))
+    {
         if (args.IsContinuation) {
             args.Error = MakeError(
                 E_REJECTED,
@@ -156,6 +192,7 @@ void TIndexTabletActor::ExecuteTx_DestroySession(
         if (session->DeleteSubSession(args.SessionSeqNo)) {
             db->WriteSession(*session);
             args.Completed = true;
+            args.SubSessionOnly = true;
             return;
         }
     }
@@ -229,11 +266,27 @@ void TIndexTabletActor::CompleteTx_DestroySession(
         return;
     }
 
+    if (Config->GetLazyShardSessionsEnabled()) {
+        // The shards get the sessions lazily and may have missed some changes
+        // of the session, so a shard can't decide by its own subsessions
+        // whether the request destroys the whole session. The main tablet
+        // has decided it and tells the shards what it has destroyed. A shard
+        // which is told to destroy the session checks only that it has no
+        // newer subsession.
+        args.Request.SetScope(
+            args.SubSessionOnly
+                ? NProtoPrivate::DESTROY_SESSION_SCOPE_SUBSESSION
+                : NProtoPrivate::DESTROY_SESSION_SCOPE_SESSION);
+    }
+
     LOG_INFO(ctx, TFileStoreComponents::TABLET,
         "%s DestroySession completed - local"
         ", destroying shard sessions (%s)",
         LogTag.c_str(),
         JoinSeq(",", GetFileSystem().GetShardFileSystemIds()).c_str());
+
+    // the request is in flight until the shards respond
+    AddSessionRequestInFlight(*args.RequestInfo);
 
     auto actor = std::make_unique<TDestroyShardSessionsActor>(
         LogTag,

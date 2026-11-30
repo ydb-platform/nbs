@@ -506,6 +506,7 @@ void TIndexTabletActor::HandleGenerateBlobIds(
             TTrackedUnconfirmedData{
                 .Data = std::move(unconfirmedData),
                 .SessionId = GetSessionId(msg->Record),
+                .SessionSeqNo = GetSessionSeqNo(msg->Record),
                 .PipeServerId = ev->Recipient}));
 
         NProto::TProfileLogRequestInfo profileLogRequest;

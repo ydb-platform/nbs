@@ -18,6 +18,15 @@ using TResetShardSessionsActor = TShardRequestActor<
     TEvService::TEvResetSessionRequest,
     TEvService::TEvResetSessionResponse>;
 
+////////////////////////////////////////////////////////////////////////////////
+
+// The main tablet has checked the seqno of the request and has reset the
+// session, see CompleteTx_ResetSession.
+bool IsSessionResetByMainTablet(const NProto::TResetSessionRequest& request)
+{
+    return request.GetHeaders().GetInternal().GetSessionResetByMainTablet();
+}
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -40,6 +49,16 @@ void TIndexTabletActor::HandleResetSession(
         seqNo);
 
     auto* session = FindSession(sessionId);
+    if (!session && !IsMainTablet()) {
+        // The main tablet sends ResetSession to all the shards, but a shard
+        // may not have the session: the shards get the sessions lazily. Such
+        // a shard has nothing to reset. DestroySession works the same way.
+        auto response = std::make_unique<TEvService::TEvResetSessionResponse>();
+
+        NCloud::Reply(ctx, *ev, std::move(response));
+        return;
+    }
+
     if (!session || session->GetClientId() != clientId) {
         auto response = std::make_unique<TEvService::TEvResetSessionResponse>(
             ErrorInvalidSession(
@@ -51,12 +70,23 @@ void TIndexTabletActor::HandleResetSession(
         return;
     }
 
+    if (IsSessionBeingSynced(clientId)) {
+        auto response = std::make_unique<TEvService::TEvResetSessionResponse>(
+            MakeError(
+                E_REJECTED,
+                "the session is being synced with the shards"));
+
+        NCloud::Reply(ctx, *ev, std::move(response));
+        return;
+    }
+
     auto requestInfo = CreateRequestInfo(
         ev->Sender,
         ev->Cookie,
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
+    requestInfo->SessionClientId = clientId;
     AddInFlightRequest<TEvService::TResetSessionMethod>(*requestInfo);
 
     ExecuteTx<TResetSession>(
@@ -83,7 +113,11 @@ bool TIndexTabletActor::PrepareTx_ResetSession(
         return true;
     }
 
-    if (!CheckSessionForDestroy(session, args.SessionSeqNo)) {
+    if (!CheckSessionForDestroy(
+            session,
+            args.SessionSeqNo,
+            IsSessionResetByMainTablet(args.Request)))
+    {
         return true;
     }
 
@@ -125,7 +159,11 @@ void TIndexTabletActor::ExecuteTx_ResetSession(
         return;
     }
 
-    if (!CheckSessionForDestroy(session, args.SessionSeqNo)) {
+    if (!CheckSessionForDestroy(
+            session,
+            args.SessionSeqNo,
+            IsSessionResetByMainTablet(args.Request)))
+    {
         if (args.IsContinuation) {
             args.Error = MakeError(
                 E_REJECTED,
@@ -160,6 +198,7 @@ void TIndexTabletActor::ExecuteTx_ResetSession(
     if (session->Handles.Empty()) {
         ResetSession(*db, session, args.Request.GetSessionState());
         args.Completed = true;
+        args.SessionReset = true;
     }
 }
 
@@ -206,11 +245,30 @@ void TIndexTabletActor::CompleteTx_ResetSession(
         return;
     }
 
+    if (Config->GetLazyShardSessionsEnabled()) {
+        // The shards get the sessions lazily and may have missed some changes
+        // of the session, so a shard can't check itself that the request
+        // comes from the latest subsession. The main tablet has checked it:
+        // the shards get the request only if the session has been reset
+        // here, and they are told so. A shard checks only that it has no
+        // newer subsession.
+        if (!args.SessionReset) {
+            NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+            return;
+        }
+
+        auto* headers = args.Request.MutableHeaders();
+        headers->MutableInternal()->SetSessionResetByMainTablet(true);
+    }
+
     LOG_INFO(ctx, TFileStoreComponents::TABLET,
         "%s ResetSession completed - local"
         ", resetting shard sessions (%s)",
         LogTag.c_str(),
         JoinSeq(",", GetFileSystem().GetShardFileSystemIds()).c_str());
+
+    // the request is in flight until the shards respond
+    AddSessionRequestInFlight(*args.RequestInfo);
 
     auto actor = std::make_unique<TResetShardSessionsActor>(
         LogTag,

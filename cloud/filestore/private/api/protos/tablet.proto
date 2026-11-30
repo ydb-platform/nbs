@@ -90,6 +90,11 @@ message TCreateSessionRequest
 
     // Don't return FileStore in the response.
     bool NoFileStoreInfo = 7;
+
+    // Makes the main tablet create the existing session in this shard: the
+    // client sends such a request before it uses the shard. The session
+    // isn't changed in the main tablet.
+    string ShardFileSystemId = 8;
 }
 
 message TCreateSessionResponse
@@ -110,12 +115,28 @@ message TCreateSessionResponse
     // for the accepted subsession owner.
     uint64 OwnerGeneration = 5;
 
-    // True if this tablet is configured to run in adapter mode.
+    // True if this tablet is configured to run in adapter mode. The main
+    // tablet sets it if a shard which it has sent the request to is.
     bool AdapterModeEnabled = 6;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 // DestroySession request/response.
+
+enum EDestroySessionScope
+{
+    // The tablet decides by MaxSeqNo and MaxRwSeqNo of the session: the
+    // whole session if the request comes from its only subsession, the
+    // subsession of the request otherwise.
+    DESTROY_SESSION_SCOPE_DEFAULT = 0;
+    // The whole session, even if the tablet doesn't have the subsession of
+    // the request. A tablet which has a newer subsession takes the request
+    // for outdated: for one which doesn't come from the latest subsession.
+    DESTROY_SESSION_SCOPE_SESSION = 1;
+    // Only the subsession of the request (SessionSeqNo). The session stays
+    // even if the tablet has no other subsessions.
+    DESTROY_SESSION_SCOPE_SUBSESSION = 2;
+}
 
 message TDestroySessionRequest
 {
@@ -124,9 +145,37 @@ message TDestroySessionRequest
 
     // FileSystem identifier.
     string FileSystemId = 2;
+
+    // What to destroy. The main tablet sets it in the requests which it sends
+    // to its shards: it tells them what it has destroyed itself. A shard may
+    // have missed some changes of the session (see LazyShardSessionsEnabled),
+    // so it can't decide it by its own subsessions.
+    EDestroySessionScope Scope = 3;
 }
 
 message TDestroySessionResponse
+{
+    // Optional error, set only if error happened.
+    NCloud.NProto.TError Error = 1;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// CreateSessions request/response.
+
+message TCreateSessionsRequest
+{
+    // Optional request headers.
+    NProto.THeaders Headers = 1;
+
+    // FileSystem identifier.
+    string FileSystemId = 2;
+
+    // The sessions to create or to recover. Each of them is processed the way
+    // a separate CreateSession request is.
+    repeated TCreateSessionRequest Sessions = 3;
+}
+
+message TCreateSessionsResponse
 {
     // Optional error, set only if error happened.
     NCloud.NProto.TError Error = 1;
@@ -559,6 +608,11 @@ message TDescribeSessionsResponse
 
     // All tablet sessions.
     repeated TTabletSessionInfo Sessions = 2;
+
+    // The tablet can get all the sessions which it needs in a single request
+    // (CreateSessions). A tablet which works in adapter mode can't, and
+    // neither can a tablet which doesn't know this request yet.
+    bool CreateSessionsSupported = 3;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

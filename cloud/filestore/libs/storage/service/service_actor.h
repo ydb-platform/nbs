@@ -11,6 +11,7 @@
 #include <cloud/filestore/libs/service/error.h>
 #include <cloud/filestore/libs/service/request.h>
 #include <cloud/filestore/libs/storage/api/service.h>
+#include <cloud/filestore/libs/storage/api/tablet.h>
 #include <cloud/filestore/libs/storage/core/config.h>
 #include <cloud/filestore/libs/storage/core/request_info.h>
 #include <cloud/filestore/libs/storage/model/utils.h>
@@ -175,7 +176,7 @@ private:
     void ForwardXAttrRequest(
         const NActors::TActorContext& ctx,
         const typename TMethod::TRequest::TPtr& ev,
-        const TSessionInfo*);
+        TSessionInfo* session);
 
     template <typename TMethod>
     void ReplyToXAttrRequest(
@@ -315,6 +316,185 @@ private:
         const ui64 requestId,
         const NProto::TFileStore& filestore,
         const ui32 shardNo) const;
+
+    //
+    // The sessions are created in the shards lazily (see
+    // TStorageConfig::LazyShardSessionsEnabled): before a subsession of a
+    // client uses a shard, it's created there via the main tablet
+    // (CreateSession for this shard). It's done again for all the shards
+    // after a restart of the client (see TSessionInfo::AddSubSession) and
+    // for a shard which has responded with E_FS_INVALID_SESSION.
+    //
+
+    // A request which waits until the session is created in a shard.
+    struct TPostponedRequest
+    {
+        using TReject = void (*)(
+            const NActors::TActorContext& ctx,
+            const NActors::IEventHandle& ev,
+            const NProto::TError& error);
+
+        NActors::IEventHandlePtr Event;
+        // replies to the request with an error
+        TReject Reject = nullptr;
+    };
+
+    // CreateSession for a shard which is being processed by the main tablet.
+    struct TShardSessionRequest
+    {
+        TString SessionId;
+        ui64 SeqNo = 0;
+        TString ShardId;
+        TVector<TPostponedRequest> PostponedRequests;
+    };
+
+    // the id of a request is sent as its cookie
+    THashMap<ui64, TShardSessionRequest> ShardSessionRequests;
+    ui64 LastShardSessionRequestId = 0;
+
+    // The shard which the postponed request that is being handled anew has
+    // waited for, see HandleShardSessionCreated. Empty for the other requests.
+    TString PostponedRequestShardId;
+
+    void CreateShardSession(
+        const NActors::TActorContext& ctx,
+        TSessionInfo& session,
+        ui64 seqNo,
+        const TString& shardId,
+        TPostponedRequest request);
+
+    void HandleShardSessionCreated(
+        const TEvIndexTablet::TEvCreateSessionResponse::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    void HandleCreateShardSession(
+        const TEvServicePrivate::TEvCreateShardSessionRequest::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    void HandleInvalidSession(
+        const TEvServicePrivate::TEvInvalidSession::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    // Returns true if the request can be sent to the shard: the call context
+    // of the request gets the shard then, see HandleInvalidSession. Otherwise
+    // the request is postponed until the session is created in the shard: it
+    // will be handled once again then. The caller shouldn't use the request
+    // anymore in this case.
+    template <typename TMethod>
+    bool EnsureShardSession(
+        const NActors::TActorContext& ctx,
+        const typename TMethod::TRequest::TPtr& ev,
+        TSessionInfo& session,
+        ui64 seqNo,
+        const TString& shardId)
+    {
+        // the request is sent right away if it doesn't go to a shard, if
+        // the sessions are not created in the shards lazily, or if the shard
+        // already has this subsession
+        const auto& features = session.FileStore.GetFeatures();
+        if (shardId.empty()
+                || !features.GetLazyShardSessionsEnabled()
+                || session.IsSubSessionCreatedInShard(seqNo, shardId))
+        {
+            auto& callContext = *ev->Get()->CallContext;
+            callContext.ShardId = shardId;
+            callContext.SessionId = session.SessionId;
+            return true;
+        }
+
+        CreateShardSession(
+            ctx,
+            session,
+            seqNo,
+            shardId,
+            TPostponedRequest{
+                NActors::IEventHandlePtr(ev.Release()),
+                &RejectRequest<TMethod>});
+        return false;
+    }
+
+    // Selects the shard which a request of the session should be sent to
+    // (empty: the request stays in the filesystem of the session) and makes
+    // sure that the session is created in this shard. Returns false if the
+    // request can't be sent right now: it's either replied to with an error
+    // or postponed, see EnsureShardSession. The caller shouldn't use the
+    // request anymore in this case.
+    template <typename TMethod>
+    bool SelectShard(
+        const NActors::TActorContext& ctx,
+        const typename TMethod::TRequest::TPtr& ev,
+        TSessionInfo& session,
+        bool disableMultiTabletForwarding,
+        ui32 shardNo,
+        TString* shardId)
+    {
+        auto* msg = ev->Get();
+        const ui64 seqNo = GetSessionSeqNo(msg->Record);
+
+        auto [id, error] = SelectShard(
+            ctx,
+            session.SessionId,
+            seqNo,
+            disableMultiTabletForwarding,
+            TMethod::Name,
+            msg->CallContext->RequestId,
+            session.FileStore,
+            shardNo);
+        if (HasError(error)) {
+            NCloud::Reply(
+                ctx,
+                *ev,
+                std::make_unique<typename TMethod::TResponse>(
+                    std::move(error)));
+            return false;
+        }
+
+        if (!EnsureShardSession<TMethod>(ctx, ev, session, seqNo, id)) {
+            return false;
+        }
+
+        *shardId = std::move(id);
+        return true;
+    }
+
+    // Selects a shard of the session by round robin (empty: there are no
+    // shards) and makes sure that the session is created in this shard.
+    // Returns false if the request is postponed, see EnsureShardSession. The
+    // caller shouldn't use the request anymore in this case.
+    template <typename TMethod>
+    bool SelectShardByRoundRobin(
+        const NActors::TActorContext& ctx,
+        const typename TMethod::TRequest::TPtr& ev,
+        TSessionInfo& session,
+        TString* shardId)
+    {
+        // A postponed request is handled anew, and the round robin has moved
+        // on by then. The request takes the shard which it has waited for:
+        // the next one might not have the session either.
+        TString id = PostponedRequestShardId
+            ? PostponedRequestShardId
+            : session.SelectShard();
+
+        const ui64 seqNo = GetSessionSeqNo(ev->Get()->Record);
+        if (!EnsureShardSession<TMethod>(ctx, ev, session, seqNo, id)) {
+            return false;
+        }
+
+        *shardId = std::move(id);
+        return true;
+    }
+
+    template <typename TMethod>
+    static void RejectRequest(
+        const NActors::TActorContext& ctx,
+        const NActors::IEventHandle& ev,
+        const NProto::TError& error)
+    {
+        NCloud::Reply(
+            ctx,
+            ev,
+            std::make_unique<typename TMethod::TResponse>(error));
+    }
 
 private:
     // actions

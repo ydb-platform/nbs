@@ -189,6 +189,27 @@ private:
     bool CleanupSessionsScheduled = false;
     bool EnqueueBlobIndexOpIfNeededScheduled = false;
 
+    // The batched sync of the shard sessions is running, see
+    // tablet_actor_syncshardsessions.cpp.
+    bool SyncSessionsInProgress = false;
+    // one more should be started when it's completed
+    bool SyncSessionsRequested = false;
+    // The last one wasn't complete: a shard has failed or hasn't responded in
+    // time, or a session has been left out. One more is started along with
+    // the regular tasks of the tablet, see RunRegularTasks.
+    bool SyncSessionsIncomplete = false;
+
+    // The sync doesn't overlap with the session requests which the main
+    // tablet sends to all the shards: CreateSession which changes the
+    // parameters of an existing session, ResetSession and DestroySession.
+    //
+    // The clients whose sessions are in the batch which the sync is sending
+    // to the shards. Such requests of these clients are rejected.
+    THashSet<TString> SessionsBeingSynced;
+    // The number of the session requests in flight by client id, see
+    // AddInFlightRequest. The sync leaves out the sessions of these clients.
+    THashMap<TString, ui32> SessionRequestsInFlight;
+
     TDeque<NActors::IEventHandlePtr> WaitReadyRequests;
 
     TSet<NActors::TActorId> WorkerActors;
@@ -365,6 +386,12 @@ private:
     void RunRegularTasks(const NActors::TActorContext& ctx);
 
     void ScheduleSyncSessions(const NActors::TActorContext& ctx);
+    // see tablet_actor_syncshardsessions.cpp
+    void StartBatchedSyncSessions(
+        const NActors::TActorContext& ctx,
+        TRequestInfoPtr requestInfo);
+    void RequestSyncSessions(const NActors::TActorContext& ctx);
+    bool IsSessionBeingSynced(const TString& clientId) const;
     void ScheduleCleanupSessions(const NActors::TActorContext& ctx);
     void CreateSessionsInShards(
         const NActors::TActorContext& ctx,
@@ -372,6 +399,10 @@ private:
         NProtoPrivate::TCreateSessionRequest request,
         std::unique_ptr<TEvIndexTablet::TEvCreateSessionResponse> response,
         TVector<TString> shardIds);
+    void CreateSessionInShard(
+        const NActors::TActorContext& ctx,
+        TRequestInfoPtr requestInfo,
+        const NProtoPrivate::TCreateSessionRequest& request);
     void RestartCheckpointDestruction(const NActors::TActorContext& ctx);
 
     void EnqueueFlushIfNeeded(const NActors::TActorContext& ctx);
@@ -421,6 +452,10 @@ private:
 
         AddInFlightRequest(requestInfo, cancelRoutine);
     }
+
+    // A session request which is sent to all the shards is in flight until
+    // they respond, see HandleShardRequestCompleted.
+    void AddSessionRequestInFlight(TRequestInfo& requestInfo);
 
     // Depending on whether the transaction is RO or RW, we will either attempt
     // to execute it using the in-memory index state, or it will be executed in
@@ -568,6 +603,16 @@ private:
         TTxIndexTablet::TAddBlob& args);
 
     bool CheckSessionForDestroy(const TSession* session, ui64 seqNo);
+    // The same check in a shard, for a request which the main tablet has
+    // already made this check for (see LazyShardSessionsEnabled). The shard
+    // may have missed some changes of the session: it may not have the
+    // subsession of the request or may not know that this subsession writes.
+    // But if it has a newer subsession, the request is outdated: the
+    // subsession has appeared since the main tablet made the check.
+    bool CheckSessionForDestroy(
+        const TSession* session,
+        ui64 seqNo,
+        bool checkedByMainTablet);
 
     bool ReadNodesToRemoveForSessionHandles(
         IIndexTabletDatabase& db,
@@ -988,6 +1033,11 @@ private:
 
     void DeleteUnconfirmedDataForSession(
         const TString& sessionId,
+        const NActors::TActorContext& ctx);
+
+    void DeleteUnconfirmedDataForSubSession(
+        const TString& sessionId,
+        ui64 sessionSeqNo,
         const NActors::TActorContext& ctx);
 
     void DeleteUnconfirmedDataForPipeServer(

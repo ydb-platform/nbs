@@ -1046,4 +1046,34 @@ message TStorageConfig
 
     // Device space kept for the journal, the storage group and shard metadata.
     optional uint64 FastShardReservedSize = 570;
+
+    // Enables lazy shard sessions, see
+    // doc/filestore/design/lazy_shard_sessions.md:
+    // * CreateSession doesn't go to all the shards unless it changes the
+    //   parameters of an existing session. A shard gets the session upon
+    //   CreateSession for this shard, which the client sends before it uses
+    //   the shard, or from the sync of the shard sessions.
+    // * The sync of the shard sessions processes the shards in batches, one
+    //   by one, and sends all the sessions which a shard needs in a single
+    //   request.
+    // * The sync and a session request which the main tablet sends to all the
+    //   shards don't process the session of the same client simultaneously.
+    optional bool LazyShardSessionsEnabled = 571;
+
+    // The max number of shards in a batch of the sync of the shard sessions
+    // if LazyShardSessionsEnabled is set, 0 - all the shards.
+    optional uint32 MaxShardSessionsSyncInflight = 572;
+
+    // The period of the sync of the shard sessions if LazyShardSessionsEnabled
+    // is set (in milliseconds): the shards get the sessions mostly from the
+    // sync then, so it should run more often than once in
+    // IdleSessionTimeout / 3. The latter is used if it's less.
+    optional uint32 ShardSessionsSyncPeriod = 573;
+
+    // The sync of the shard sessions doesn't wait for the shards of a batch
+    // longer than this if LazyShardSessionsEnabled is set (in milliseconds):
+    // it goes on with the shards which have responded. Such a sync is not
+    // complete and is repeated along with the regular tasks of the tablet
+    // (TabletRegularTasksSchedulePeriod). 0 - no timeout.
+    optional uint32 ShardSessionsSyncTimeout = 574;
 }

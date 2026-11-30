@@ -322,20 +322,16 @@ void TStorageServiceActor::ForwardRequestToShard(
     }
 
     const ui32 shardNo = ExtractShardNoSafe(filestore, entityId);
-    auto [fsId, error] = SelectShard(
-        ctx,
-        sessionId,
-        seqNo,
-        msg->Record.GetHeaders().GetDisableMultiTabletForwarding(),
-        TMethod::Name,
-        msg->CallContext->RequestId,
-        filestore,
-        shardNo);
-
-    if (HasError(error)) {
-        auto response =
-            std::make_unique<typename TMethod::TResponse>(std::move(error));
-        return NCloud::Reply(ctx, *ev, std::move(response));
+    TString fsId;
+    if (!SelectShard<TMethod>(
+            ctx,
+            ev,
+            *session,
+            msg->Record.GetHeaders().GetDisableMultiTabletForwarding(),
+            shardNo,
+            &fsId))
+    {
+        return;
     }
 
     if (fsId) {

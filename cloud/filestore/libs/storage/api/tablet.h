@@ -31,6 +31,7 @@ namespace NCloud::NFileStore::NStorage {
 #define FILESTORE_TABLET_REQUESTS(xxx, ...)                                    \
     xxx(WaitReady,                  __VA_ARGS__)                               \
     xxx(CreateSession,              __VA_ARGS__)                               \
+    xxx(CreateSessions,             __VA_ARGS__)                               \
     xxx(DestroySession,             __VA_ARGS__)                               \
     xxx(GetStorageStats,            __VA_ARGS__)                               \
     xxx(GetDiagnosticStats,         __VA_ARGS__)                               \
@@ -262,6 +263,9 @@ struct TEvIndexTablet
 
         EvRegisterRdmaPipeClientRequest = EvBegin + 99,
         EvRegisterRdmaPipeClientResponse,
+
+        EvCreateSessionsRequest = EvBegin + 101,
+        EvCreateSessionsResponse,
 
         EvEnd
     };

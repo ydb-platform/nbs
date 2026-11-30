@@ -13,6 +13,8 @@ namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// NB: if you add a field, take it into account in AreSessionParamsChanged
+// (tablet_actor_createsession.cpp).
 struct TSubSession
 {
     ui64 SeqNo;

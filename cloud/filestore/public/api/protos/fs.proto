@@ -90,6 +90,11 @@ message TFileStoreFeatures
     // cache the data along with nonzero TTLs (false in dry run mode). The
     // client consumes the events only if this is set.
     bool FileSystemEventsEnabled = 63;
+
+    // The sessions are created in the shards lazily: the client should create
+    // its session in a shard (CreateSession for this shard via the main
+    // tablet) before it uses the shard.
+    bool LazyShardSessionsEnabled = 64;
 }
 
 message TFileStore

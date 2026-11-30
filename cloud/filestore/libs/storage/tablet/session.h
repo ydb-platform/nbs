@@ -189,6 +189,8 @@ struct TMonSessionInfo
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// NB: if you add a field here, to NProto::TSession or to TSubSession, take it
+// into account in AreSessionParamsChanged (tablet_actor_createsession.cpp).
 struct TSession
     : public TIntrusiveListItem<TSession>
     , public NProto::TSession

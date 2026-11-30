@@ -394,19 +394,16 @@ void TStorageServiceActor::HandleCreateNode(
             ExtractShardNoSafe(filestore, msg->Record.GetNodeId()))
     {
         // parent directory is managed by a shard
-        auto [shardId, error] = SelectShard(
-            ctx,
-            sessionId,
-            seqNo,
-            headers.GetDisableMultiTabletForwarding(),
-            TEvService::TCreateNodeMethod::Name,
-            msg->CallContext->RequestId,
-            filestore,
-            shardNo);
-        if (HasError(error)) {
-            auto response = std::make_unique<TEvService::TEvCreateNodeResponse>(
-                std::move(error));
-            return NCloud::Reply(ctx, *ev, std::move(response));
+        TString shardId;
+        if (!SelectShard<TEvService::TCreateNodeMethod>(
+                ctx,
+                ev,
+                *session,
+                headers.GetDisableMultiTabletForwarding(),
+                shardNo,
+                &shardId))
+        {
+            return;
         }
         msg->Record.SetFileSystemId(shardId);
     }
@@ -417,7 +414,16 @@ void TStorageServiceActor::HandleCreateNode(
             // file without a parent directory. Meaning that the file should be
             // created directly in one of the shards if the filestore is
             // sharded.
-            if (const auto& shardId = session->SelectShard()) {
+            TString shardId;
+            if (!SelectShardByRoundRobin<TEvService::TCreateNodeMethod>(
+                    ctx,
+                    ev,
+                    *session,
+                    &shardId))
+            {
+                return;
+            }
+            if (shardId) {
                 msg->Record.SetFileSystemId(shardId);
                 msg->Record.SetNodeId(RootNodeId);
 

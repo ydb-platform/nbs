@@ -31,6 +31,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(Compaction,                             __VA_ARGS__)                   \
     xxx(CollectGarbage,                         __VA_ARGS__)                   \
     xxx(SyncSessions,                           __VA_ARGS__)                   \
+    xxx(SyncShardSessionsBatch,                 __VA_ARGS__)                   \
     xxx(CleanupSessions,                        __VA_ARGS__)                   \
     xxx(DeleteCheckpoint,                       __VA_ARGS__)                   \
     xxx(DumpCompactionRange,                    __VA_ARGS__)                   \
@@ -238,6 +239,38 @@ struct TEvIndexTabletPrivate
     struct TSyncShardSessionsResponse
     {
         TShardSessionsInfo Info;
+    };
+
+    //
+    // SyncShardSessionsBatch: the sync of the shard sessions which processes
+    // the shards in batches, see TBatchedSyncShardSessionsActor. The request
+    // has the shards of a batch with the sessions which they have, the
+    // response has the sessions which each of these shards needs. The sync
+    // sends them to the shards and reports the completion of the batch.
+    //
+
+    struct TSyncShardSessionsBatchRequest
+    {
+        struct TShard
+        {
+            TString ShardId;
+            NProtoPrivate::TDescribeSessionsResponse Sessions;
+        };
+
+        TVector<TShard> Shards;
+    };
+
+    struct TSyncShardSessionsBatchResponse
+    {
+        // for each shard of the request, in the same order
+        TVector<NProtoPrivate::TCreateSessionsRequest> Sessions;
+        // The sessions of the clients whose session requests are in flight
+        // are left out: the sync is not complete.
+        bool SessionsLeftOut = false;
+    };
+
+    struct TSyncShardSessionsBatchCompleted
+    {
     };
 
     //
@@ -1180,6 +1213,16 @@ struct TEvIndexTabletPrivate
     };
 
     //
+    // A request which is sent to the shards by TShardRequestActor
+    //
+
+    struct TShardRequestCompleted
+    {
+        // the request of the client which the actor has replied to, if any
+        TRequestInfoPtr RequestInfo;
+    };
+
+    //
     // GetShardStats
     //
 
@@ -1314,7 +1357,7 @@ struct TEvIndexTabletPrivate
         TResponseEvent<TAggregateStatsCompleted, EvAggregateStatsCompleted>;
 
     using TEvShardRequestCompleted =
-        TResponseEvent<TEmpty, EvShardRequestCompleted>;
+        TResponseEvent<TShardRequestCompleted, EvShardRequestCompleted>;
 
     using TEvLoadNodeRefsRequest =
         TRequestEvent<TLoadNodeRefsRequest, EvLoadNodeRefs>;

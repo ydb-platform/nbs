@@ -201,6 +201,7 @@ void TShardRequestActor<TRequest, TResponse>::ReplyAndDie(
 
     using TCompletion = TEvIndexTabletPrivate::TEvShardRequestCompleted;
     auto completion = std::make_unique<TCompletion>(error);
+    completion->RequestInfo = RequestInfo;
     NCloud::Send(ctx, Tablet, std::move(completion));
 
     TBase::Die(ctx);
