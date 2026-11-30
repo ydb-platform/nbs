@@ -15,6 +15,7 @@ SRCS(
     pools.go
     private.go
     run.go
+    scrub.go
     snapshots.go
     export_task.go
     tasks.go
@@ -23,6 +24,7 @@ SRCS(
 GO_TEST_SRCS(
     export_task_test.go
     images_export_test.go
+    scrub_test.go
     snapshots_export_s3_test.go
     snapshots_export_source_test.go
 )
