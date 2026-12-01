@@ -281,8 +281,8 @@ func (client *discoveryClient) shoot(
 //
 // To get instances, call discoverViaChosenBalancer: it keeps using the chosen
 // balancer and calls findClosestBalancer to choose a new one only when none is
-// chosen yet or the chosen one has faiP1+r4632=1B5B32347E\P0+r2531\P0+r2638\P1+r6B62=7F\P0+r6B49\P1+r6B44=1B5B337E\P1+r6B68=1B4F48\P1+r4037=1B4F46\P1+r6B50=1B5B357E\P1+r6B4E=1B5B367E\led. Don't use findClosestBalancer on its
-// own: it doesn't remember its choice, so every request would ping every
+// chosen yet or the chosen one has failed. Don't use findClosestBalancer on
+// its own: it doesn't remember its choice, so every request would ping every
 // balancer.
 //
 // Both are safe for concurrent use: the main and the hedged shot call them at
