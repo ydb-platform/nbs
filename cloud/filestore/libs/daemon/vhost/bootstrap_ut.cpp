@@ -20,10 +20,13 @@
 
 #include <util/folder/tempdir.h>
 #include <util/generic/cast.h>
+#include <util/generic/scope.h>
 #include <util/generic/string.h>
+#include <util/generic/yexception.h>
 #include <util/stream/file.h>
 #include <util/stream/str.h>
 #include <util/string/printf.h>
+#include <util/system/datetime.h>
 #include <util/system/tempfile.h>
 
 #include <memory>
@@ -341,11 +344,12 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
         UNIT_ASSERT_STRING_CONTAINS(response.Str(), "\nInitializing 1\n");
     }
 
-    Y_UNIT_TEST(ShouldNotWaitForRequestsWhenNodeLeaseIsExpired)
+    void WithStartedBootstrap(bool enableMonitoring, auto check)
     {
         TPortManager PortManager;
         const auto staticNodeIcPort = PortManager.GetPort();
         const auto dynamicNodeIcPort = PortManager.GetPort();
+        const ui16 monPort = enableMonitoring ? PortManager.GetPort() : 0;
 
         TestYdbDiscoveryServer ydbDiscoveryServer(staticNodeIcPort, dynamicNodeIcPort);
         ydbDiscoveryServer.Start();
@@ -401,6 +405,8 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
             "--node-broker-port", IntToString<10>(ydbDiscoveryServer.GetPort()),
 
             "--use-secure-registration",
+            "--mon-address", "127.0.0.1",
+            "--mon-port", ToString(monPort),
         };
 
         TVector<char*> argv;
@@ -413,8 +419,18 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
         bootstrap.ParseOptions(argv.size(), argv.data());
 
         bootstrap.Init();
+        Y_DEFER
+        {
+            // Clear simulated lease expiration so Stop() joins the actors.
+            bootstrap.GetShouldContinue().ShouldStop(0);
+            bootstrap.Stop();
+        };
         bootstrap.Start();
+        check(bootstrap, monPort);
+    }
 
+    void CheckNodeLeaseExpiration(TBootstrapVhost& bootstrap, ui16)
+    {
         // Emulate NodeBroker lease expiration - it is simpler than creating real
         // conditions for it
         //
@@ -426,16 +442,39 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
         UNIT_ASSERT_EXCEPTION(
             bootstrap.Stop(),
             TAppShouldExitWithoutShutdownException);
+    }
 
-        // This looks hacky, but we need TBootstrap::Stop to finish without
-        // exceptions. Otherwise, Actor System threads will not be joined and
-        // the test will crash
-        //
-        // In the production binary, the behavior is different: when TApp
-        // receives TAppShouldExitWithoutShutdownException, it calls _exit and
-        // terminates the process immediately
-        bootstrap.GetShouldContinue().ShouldStop(0);
-        bootstrap.Stop();
+    Y_UNIT_TEST(ShouldNotWaitForRequestsWhenNodeLeaseIsExpired)
+    {
+        WithStartedBootstrap(false, CheckNodeLeaseExpiration);
+    }
+
+    Y_UNIT_TEST(ShouldHandOverMonitoringToKikimr)
+    {
+        WithStartedBootstrap(true, [](TBootstrapVhost&, ui16 monPort) {
+            const auto timeout = TDuration::Seconds(1);
+            TSimpleHttpClient client("127.0.0.1", monPort, timeout, timeout);
+            const auto deadline = TMonotonic::Now() + TDuration::Seconds(5);
+
+            // /ping identifies Kikimr, whose listener binds asynchronously.
+            for (;;) {
+                try {
+                    client.DoGet("/ping", nullptr);
+                    break;
+                } catch (const yexception&) {
+                    if (TMonotonic::Now() >= deadline) {
+                        throw;
+                    }
+                    Sleep(TDuration::MilliSeconds(10));
+                }
+            }
+
+            TStringStream counters;
+            client.DoGet(
+                "/counters/counters=filestore/component=bootstrap/prometheus",
+                &counters);
+            UNIT_ASSERT_STRING_CONTAINS(counters.Str(), "\nInitializing 0\n");
+        });
     }
 
     // This test asserts that |NodeLeaseExpirationExitCode| has the expected
