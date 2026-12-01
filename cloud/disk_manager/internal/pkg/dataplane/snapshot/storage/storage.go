@@ -32,7 +32,7 @@ type SnapshotMeta struct {
 	// Keeps the snapshot out of the incremental chain of its disk: it gets no
 	// base snapshot and never becomes the base for the next snapshot of the
 	// disk.
-	IncrementalityDisabled bool
+	ExcludedFromIncrementalChain bool
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -72,7 +72,7 @@ type Storage interface {
 	) (*SnapshotMeta, error)
 
 	// The snapshot replaces its base snapshot as the base for the next snapshot
-	// of its disk, unless it was created with IncrementalityDisabled.
+	// of its disk, unless it is excluded from the incremental chain.
 	SnapshotCreated(
 		ctx context.Context,
 		snapshotID string,

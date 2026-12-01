@@ -71,7 +71,7 @@ func (t *migrateSnapshotTask) Run(
 			CheckpointID: srcMeta.CheckpointID,
 			CreateTaskID: execCtx.GetTaskID(),
 
-			IncrementalityDisabled: true,
+			ExcludedFromIncrementalChain: true,
 		},
 	)
 	if err != nil {

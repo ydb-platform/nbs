@@ -63,8 +63,8 @@ type snapshotState struct {
 	encryptionMode    uint32
 	encryptionKeyHash []byte
 	status            snapshotStatus
-	// See SnapshotMeta.IncrementalityDisabled.
-	incrementalityDisabled bool
+	// See SnapshotMeta.ExcludedFromIncrementalChain.
+	excludedFromIncrementalChain bool
 }
 
 func (s *snapshotState) toSnapshotMeta() *SnapshotMeta {
@@ -94,8 +94,8 @@ func (s *snapshotState) toSnapshotMeta() *SnapshotMeta {
 				KeyHash: s.encryptionKeyHash,
 			},
 		},
-		Ready:                  s.status == snapshotStatusReady,
-		IncrementalityDisabled: s.incrementalityDisabled,
+		Ready:                        s.status == snapshotStatusReady,
+		ExcludedFromIncrementalChain: s.excludedFromIncrementalChain,
 	}
 }
 
@@ -123,8 +123,8 @@ func (s *snapshotState) structValue() persistence.Value {
 		persistence.StructFieldValue("encryption_keyhash", persistence.StringValue(s.encryptionKeyHash)),
 		persistence.StructFieldValue("status", persistence.Int64Value(int64(s.status))),
 		persistence.StructFieldValue(
-			"incrementality_disabled",
-			persistence.BoolValue(s.incrementalityDisabled),
+			"excluded_from_incremental_chain",
+			persistence.BoolValue(s.excludedFromIncrementalChain),
 		),
 	)
 }
@@ -151,8 +151,8 @@ func scanSnapshotState(res persistence.Result) (state snapshotState, err error) 
 		persistence.OptionalWithDefault("encryption_keyhash", &state.encryptionKeyHash),
 		persistence.OptionalWithDefault("status", &state.status),
 		persistence.OptionalWithDefault(
-			"incrementality_disabled",
-			&state.incrementalityDisabled,
+			"excluded_from_incremental_chain",
+			&state.excludedFromIncrementalChain,
 		),
 	)
 	if err != nil {
@@ -202,7 +202,7 @@ func snapshotStateStructTypeString() string {
 		encryption_mode: Uint32,
 		encryption_keyhash: String,
 		status: Int64,
-		incrementality_disabled: Bool>`
+		excluded_from_incremental_chain: Bool>`
 }
 
 ////////////////////////////////////////////////////////////////////////////////

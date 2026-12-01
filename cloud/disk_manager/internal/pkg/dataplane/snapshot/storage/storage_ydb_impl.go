@@ -166,7 +166,7 @@ func (s *storageYDB) createSnapshot(
 		creatingAt:   time.Now(),
 		status:       snapshotStatusCreating,
 
-		incrementalityDisabled: snapshotMeta.IncrementalityDisabled,
+		excludedFromIncrementalChain: snapshotMeta.ExcludedFromIncrementalChain,
 	}
 	if snapshotMeta.Disk != nil {
 		state.zoneID = snapshotMeta.Disk.ZoneId
@@ -174,7 +174,7 @@ func (s *storageYDB) createSnapshot(
 		state.checkpointID = snapshotMeta.CheckpointID
 	}
 
-	if snapshotMeta.Disk != nil && !state.incrementalityDisabled {
+	if snapshotMeta.Disk != nil && !state.excludedFromIncrementalChain {
 		baseSnapshotID, baseCheckpointID, err := s.getIncrementalTx(
 			ctx,
 			tx,
@@ -406,7 +406,7 @@ func (s *storageYDB) snapshotCreated(
 		return err
 	}
 
-	if !state.incrementalityDisabled {
+	if !state.excludedFromIncrementalChain {
 		err = s.updateIncrementalTableAndSnapshotState(ctx, tx, state)
 		if err != nil {
 			return err

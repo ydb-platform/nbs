@@ -708,7 +708,7 @@ func TestSnapshotWithoutDiskIsNotWrittenToIncremental(t *testing.T) {
 	)
 }
 
-func TestSnapshotWithIncrementalityDisabled(t *testing.T) {
+func TestSnapshotExcludedFromIncrementalChain(t *testing.T) {
 	f := createFixture(t)
 	defer f.teardown()
 
@@ -726,7 +726,7 @@ func TestSnapshotWithIncrementalityDisabled(t *testing.T) {
 		CheckpointID: "checkpoint1",
 		CreateTaskID: "create1",
 
-		IncrementalityDisabled: true,
+		ExcludedFromIncrementalChain: true,
 	})
 	require.NoError(t, err)
 	require.Empty(t, created.BaseSnapshotID)
@@ -739,7 +739,7 @@ func TestSnapshotWithIncrementalityDisabled(t *testing.T) {
 	meta, err := f.storage.GetSnapshotMeta(f.ctx, "copied1")
 	require.NoError(t, err)
 	require.True(t, meta.Ready)
-	require.True(t, meta.IncrementalityDisabled)
+	require.True(t, meta.ExcludedFromIncrementalChain)
 	require.Equal(t, disk.ZoneId, meta.Disk.ZoneId)
 	require.Equal(t, disk.DiskId, meta.Disk.DiskId)
 	require.Equal(t, "checkpoint1", meta.CheckpointID)
@@ -776,7 +776,7 @@ func TestSnapshotWithIncrementalityDisabled(t *testing.T) {
 		CheckpointID: "checkpoint3",
 		CreateTaskID: "create3",
 
-		IncrementalityDisabled: true,
+		ExcludedFromIncrementalChain: true,
 	})
 	require.NoError(t, err)
 	require.Empty(t, created.BaseSnapshotID)
