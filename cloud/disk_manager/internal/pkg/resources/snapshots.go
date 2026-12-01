@@ -699,13 +699,7 @@ func (s *storageYDB) deleteSnapshot(
 			return nil, err
 		}
 
-		if len(state.diskID) == 0 {
-			return nil, errors.NewNonRetriableErrorf(
-				"snapshot %v has no disk id",
-				snapshotID,
-			)
-		}
-
+		// A snapshot whose record has no disk ID is queued with an empty one.
 		_, err = tx.Execute(ctx, fmt.Sprintf(`
 			--!syntax_v1
 			pragma TablePathPrefix = "%v";
