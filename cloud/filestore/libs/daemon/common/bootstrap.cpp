@@ -399,8 +399,7 @@ void TBootstrapCommon::StartStartupMonitoring(
     const NMonitoring::TDynamicCountersPtr& counters)
 {
     const auto& config = Configs->KikimrConfig->GetMonitoringConfig();
-    // Filestore loads monitoring settings locally, and CMS does not override
-    // them. Leave endpoints configured for HTTPS to Kikimr monitoring.
+    // CMS leaves local monitoring settings intact. Kikimr handles HTTPS.
     if (!config.GetMonitoringPort() || config.GetMonitoringCertificate() ||
         config.GetMonitoringCertificateFile())
     {
@@ -409,25 +408,21 @@ void TBootstrapCommon::StartStartupMonitoring(
 
     TString error;
     try {
-        // Serve the shared counter tree as it is populated, with the same
-        // unauthenticated access as Kikimr's legacy /counters route. Kikimr
-        // handles actor-page authorization, CORS, and request rate limiting
-        // after the handover.
         auto options = TMonService2::HttpServerOptions(
             config.GetMonitoringPort(),
             config.GetMonitoringAddress(),
             config.GetMonitoringThreads());
-
         // Disable keep-alive and set a timeout per socket I/O operation.
         // Shutdown still waits for active requests to finish.
         options.EnableKeepAlive(false).SetClientTimeout(TDuration::Seconds(2));
 
+        // Serve the shared tree without auth, like Kikimr's legacy /counters.
+        // Actor-page auth, CORS, and rate limiting begin at handover.
         auto page = MakeIntrusive<TDynamicCountersPage>(
             "counters",
             "Counters",
             counters);
         page->SetUnknownGroupPolicy(EUnknownGroupPolicy::Ignore);
-
         auto monitor = std::make_unique<TStartupMonitoring>(options);
         monitor->Register(std::move(page));
         if (monitor->Start()) {

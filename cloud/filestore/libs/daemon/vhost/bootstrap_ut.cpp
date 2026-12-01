@@ -227,13 +227,9 @@ public:
             // Complete the scrape while the registration RPC is still pending.
             try {
                 const auto timeout = TDuration::Seconds(2);
-                TSimpleHttpClient client(
-                    "127.0.0.1",
-                    MonitoringPort,
-                    timeout,
-                    timeout);
                 TStringStream counters;
-                client.DoGet(BootstrapCountersPath, &counters);
+                TSimpleHttpClient("127.0.0.1", MonitoringPort, timeout, timeout)
+                    .DoGet(BootstrapCountersPath, &counters);
                 Y_ENSURE(
                     counters.Str().Contains("\nInitializing 1\n"),
                     "Expected Initializing=1 during registration");
@@ -329,7 +325,7 @@ public:
 
 Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
 {
-    void WithStartedBootstrap(bool enableMonitoring, auto check)
+    void WithInitializedBootstrap(bool enableMonitoring, auto check)
     {
         TPortManager PortManager;
         const auto staticNodeIcPort = PortManager.GetPort();
@@ -412,19 +408,13 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
         bootstrap.ParseOptions(args.size(), argv.data());
 
         bootstrap.Init();
-        Y_DEFER {
-            // On lease expiration, the first Stop() throws and production calls
-            // _exit(). The test clears the lease-expiration state with
-            // ShouldStop(0) so a second Stop() can join the actor threads.
-            bootstrap.GetShouldContinue().ShouldStop(0);
-            bootstrap.Stop();
-        };
-        bootstrap.Start();
         check(bootstrap, monPort);
     }
 
     void CheckNodeLeaseExpiration(TBootstrapVhost& bootstrap, ui16)
     {
+        bootstrap.Start();
+
         // Emulate NodeBroker lease expiration - it is simpler than creating real
         // conditions for it
         //
@@ -436,16 +426,28 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
         UNIT_ASSERT_EXCEPTION(
             bootstrap.Stop(),
             TAppShouldExitWithoutShutdownException);
+
+        // This looks hacky, but we need TBootstrap::Stop to finish without
+        // exceptions. Otherwise, Actor System threads will not be joined and
+        // the test will crash
+        //
+        // In the production binary, the behavior is different: when TApp
+        // receives TAppShouldExitWithoutShutdownException, it calls _exit and
+        // terminates the process immediately
+        bootstrap.GetShouldContinue().ShouldStop(0);
+        bootstrap.Stop();
     }
 
     Y_UNIT_TEST(ShouldNotWaitForRequestsWhenNodeLeaseIsExpired)
     {
-        WithStartedBootstrap(false, CheckNodeLeaseExpiration);
+        WithInitializedBootstrap(false, CheckNodeLeaseExpiration);
     }
 
     Y_UNIT_TEST(ShouldExposeCountersDuringRegistrationAndHandOverToKikimr)
     {
-        WithStartedBootstrap(true, [](TBootstrapVhost&, ui16 monPort) {
+        WithInitializedBootstrap(true, [](TBootstrapVhost& bootstrap, ui16 monPort) {
+            Y_DEFER { bootstrap.Stop(); };
+            bootstrap.Start();
             const auto timeout = TDuration::Seconds(5);
             TSimpleHttpClient client("127.0.0.1", monPort, timeout, timeout);
             const auto deadline = TInstant::Now() + TDuration::Seconds(30);
