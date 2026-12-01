@@ -26,5 +26,5 @@ message TConfigureVolumeBalancerRequest
 
 message TConfigureVolumeBalancerResponse
 {
-    EBalancerOpStatus OpStatus = 1;
+    EBalancerOpStatus PrevOpStatus = 1;
 }

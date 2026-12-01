@@ -390,7 +390,7 @@ void TVolumeBalancerActor::HandleConfigureVolumeBalancerRequest(
     const TActorContext& ctx)
 {
     auto response = std::make_unique<TEvVolumeBalancer::TEvConfigureVolumeBalancerResponse>();
-    response->Record.SetOpStatus(State->GetStatus());
+    response->Record.SetPrevOpStatus(State->GetStatus());
 
     NCloud::Send(ctx, ev->Sender, std::move(response));
     SetStatus(ev->Get()->Record.GetOpStatus());

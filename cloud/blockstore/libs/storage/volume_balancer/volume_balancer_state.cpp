@@ -54,6 +54,12 @@ TVolumeBalancerState::TVolumeInfo::TVolumeInfo(TDuration pullInterval)
     , LastSuccessfulPull(TInstant::Now())
 {}
 
+bool TVolumeBalancerState::TVolumeInfo::IsPreemptedByBalancer() const
+{
+    return !IsLocal &&
+           PreemptionSource == NProto::EPreemptionSource::SOURCE_BALANCER;
+}
+
 TVolumeBalancerState::TVolumeBalancerState(
     TStorageConfigPtr storageConfig,
     TDiagnosticsConfigPtr diagnosticsConfig,
@@ -66,7 +72,7 @@ TVolumeBalancerState::TVolumeBalancerState(
 
 void TVolumeBalancerState::UpdateVolumeStats(
     TVector<NProto::TVolumeBalancerDiskStats> stats,
-    TPerfGuaranteesMap perfMap,
+    const TPerfGuaranteesMap& perfMap,
     ui64 cpuLack,
     TInstant now)
 {
@@ -77,74 +83,15 @@ void TVolumeBalancerState::UpdateVolumeStats(
     }
 
     for (auto& v: stats) {
-        auto it = Volumes.emplace(v.GetDiskId(), TVolumeInfo(StorageConfig->GetInitialPullDelay())).first;
-
-        auto& info = it->second;
-
-        info.PreemptionSource = v.GetPreemptionSource();
-        info.CloudId = std::move(*v.MutableCloudId());
-        info.FolderId = std::move(*v.MutableFolderId());
-        info.Host = std::move(*v.MutableHost());
-        info.MediaKind = v.GetStorageMediaKind();
-
-        info.IsLocal = v.GetIsLocal();
-        if (info.IsLocal) {
-            if (info.NextPullAttempt != TInstant{}) {
-                info.NextPullAttempt = {};
-                info.LastSuccessfulPull = now;   // Rough but ok
-            }
-            if (info.LastSuccessfulPull + PullDelayResetTimespan <= now) {
-                info.BackoffDelayProvider.Reset();
-            }
-        } else if (!info.NextPullAttempt) {
-            info.NextPullAttempt =
-                now + info.BackoffDelayProvider.GetDelayAndIncrease();
-        }
-
-        const bool isPreemptedByBalancer =
-            !info.IsLocal &&
-            info.PreemptionSource == NProto::EPreemptionSource::SOURCE_BALANCER;
-
-        if (auto perfIt = perfMap.find(it->first); perfIt != perfMap.end()) {
-            info.SufferCount = perfIt->second;
-
-            if (isPreemptedByBalancer) {
-                info.SufferStatistics.Add(info.SufferCount);
-            }
-        }
-
-        // Reset suffer statistics for local or manually preempted tablets
-        if (!isPreemptedByBalancer) {
-            info.SufferStatistics.Reset();
-        }
-        info.SufferStatistics.SetNumSamples(
-            StorageConfig->GetVolumeBalancerWarningSampleCount());
-
-        if (info.IsLocal) {
-            info.Cost = CalculateCostPerIO(v);
-        } else {
-            info.Cost = std::nullopt;
-        }
-
         knownDisks.erase(v.GetDiskId());
+        UpdateVolumeInfo(std::move(v), perfMap, now);
     }
 
     for (const auto& d: knownDisks) {
         Volumes.erase(d);
     }
 
-    if (Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
-        StorageConfig->GetVolumeBalancerAutoWarningEnabled() &&
-        HasSufferingPreemptedVolume())
-    {
-        Status = NPrivateProto::EBalancerOpStatus::WARNING;
-
-        // Reset suffer statistics, otherwise the next UpdateVolumeStats after
-        // SetStatus(ENABLE) switches straight back to WARNING
-        for (auto& v: Volumes) {
-            v.second.SufferStatistics.Reset();
-        }
-    }
+    SwitchToWarningIfNeeded();
 
     // Push the volume, if balancer is in ENABLE state and if the CPU is in
     // emergency state. Otherwise, pull the volume
@@ -185,6 +132,73 @@ TString TVolumeBalancerState::GetVolumeToPull() const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+void TVolumeBalancerState::UpdateVolumeInfo(
+    NProto::TVolumeBalancerDiskStats stat,
+    const TPerfGuaranteesMap& perfMap,
+    TInstant now)
+{
+    TVolumeInfo volumeInfo(StorageConfig->GetInitialPullDelay());
+    auto it = Volumes.emplace(stat.GetDiskId(), std::move(volumeInfo)).first;
+
+    auto& info = it->second;
+    info.PreemptionSource = stat.GetPreemptionSource();
+    info.CloudId = std::move(*stat.MutableCloudId());
+    info.FolderId = std::move(*stat.MutableFolderId());
+    info.Host = std::move(*stat.MutableHost());
+    info.MediaKind = stat.GetStorageMediaKind();
+
+    info.IsLocal = stat.GetIsLocal();
+    if (info.IsLocal) {
+        if (info.NextPullAttempt != TInstant{}) {
+            info.NextPullAttempt = {};
+            info.LastSuccessfulPull = now;   // Rough but ok
+        }
+        if (info.LastSuccessfulPull + PullDelayResetTimespan <= now) {
+            info.BackoffDelayProvider.Reset();
+        }
+    } else if (!info.NextPullAttempt) {
+        info.NextPullAttempt =
+            now + info.BackoffDelayProvider.GetDelayAndIncrease();
+    }
+
+    if (auto perfIt = perfMap.find(it->first); perfIt != perfMap.end()) {
+        info.SufferCount = perfIt->second;
+
+        if (info.IsPreemptedByBalancer()) {
+            info.SufferStatistics.Add(info.SufferCount);
+        }
+    }
+
+    // Reset suffer statistics for local or manually preempted tablets
+    if (!info.IsPreemptedByBalancer()) {
+        info.SufferStatistics.Reset();
+    }
+    info.SufferStatistics.SetNumSamples(
+        StorageConfig->GetVolumeBalancerWarningSampleCount());
+
+    if (info.IsLocal) {
+        info.Cost = CalculateCostPerIO(stat);
+    } else {
+        info.Cost = std::nullopt;
+    }
+}
+
+void TVolumeBalancerState::SwitchToWarningIfNeeded()
+{
+    if (Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
+        StorageConfig->GetVolumeBalancerAutoWarningEnabled() &&
+        HasSufferingPreemptedVolume())
+    {
+        Status = NPrivateProto::EBalancerOpStatus::WARNING;
+
+        // Reset suffer statistics, otherwise the next UpdateVolumeStats after
+        // SetStatus(ENABLE) switches back to WARNING immediately
+        for (auto& v: Volumes) {
+            v.second.SufferStatistics.Reset();
+        }
+    }
+}
 
 void TVolumeBalancerState::RenderLocalVolumes(TStringStream& out) const
 {
@@ -350,11 +364,7 @@ bool TVolumeBalancerState::HasSufferingPreemptedVolume() const
         [threshold](const auto& v)
         {
             const auto& info = v.second;
-            const bool preemptedByBalancer =
-                !info.IsLocal && info.PreemptionSource ==
-                                     NProto::EPreemptionSource::SOURCE_BALANCER;
-
-            return threshold != 0 && preemptedByBalancer &&
+            return threshold != 0 && info.IsPreemptedByBalancer() &&
                    info.SufferStatistics.GetMeanValue() >= threshold;
         });
 }
@@ -447,10 +457,8 @@ bool TVolumeBalancerState::IsVolumePreemptibleToPull(
         Status == NPrivateProto::EBalancerOpStatus::WARNING;
 
     return isPullEnabled && IsPreemptionEnabled(diskId, volume) &&
-           !volume.IsLocal &&
-           volume.PreemptionSource ==
-               NProto::EPreemptionSource::SOURCE_BALANCER &&
-           volume.NextPullAttempt <= now && !VolumesInProgress.contains(diskId);
+           volume.IsPreemptedByBalancer() && volume.NextPullAttempt <= now &&
+           !VolumesInProgress.contains(diskId);
 }
 
 std::optional<TDuration> TVolumeBalancerState::CalculateCostPerIO(

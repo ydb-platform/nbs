@@ -719,7 +719,7 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
 
         UNIT_ASSERT_VALUES_EQUAL(
             EBalancerStatus::ENABLE,
-            response->Record.GetOpStatus());
+            response->Record.GetPrevOpStatus());
 
         RunState(
             testEnv,
@@ -1126,7 +1126,7 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
         const auto response = setStatus(EBalancerStatus::ENABLE);
         UNIT_ASSERT_VALUES_EQUAL(
             EBalancerStatus::WARNING,
-            response->Record.GetOpStatus());
+            response->Record.GetPrevOpStatus());
         UNIT_ASSERT_VALUES_EQUAL(0, warningCounter->Val());
 
         pollPreemptedVolume(/*cpuWait=*/0, {});

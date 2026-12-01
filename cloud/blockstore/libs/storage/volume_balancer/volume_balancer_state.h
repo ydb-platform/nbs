@@ -25,8 +25,10 @@ namespace NCloud::NBlockStore::NStorage {
 
 class TVolumeBalancerState
 {
+private:
     class TSufferStatistics
     {
+    private:
         TQueue<ui32> Values;
         ui32 NumSamples = 0;
         ui32 Sum = 0;
@@ -65,6 +67,8 @@ class TVolumeBalancerState
         TSufferStatistics SufferStatistics;
 
         TVolumeInfo(TDuration pullInterval);
+
+        bool IsPreemptedByBalancer() const;
     };
 
 public:
@@ -102,7 +106,7 @@ public:
 
     void UpdateVolumeStats(
         TVector<NProto::TVolumeBalancerDiskStats> stats,
-        TPerfGuaranteesMap perfMap,
+        const TPerfGuaranteesMap& perfMap,
         ui64 cpuLack,
         TInstant now);
 
@@ -131,6 +135,13 @@ public:
     }
 
 private:
+    void UpdateVolumeInfo(
+        NProto::TVolumeBalancerDiskStats stat,
+        const TPerfGuaranteesMap& perfMap,
+        TInstant now);
+
+    void SwitchToWarningIfNeeded();
+
     void RenderLocalVolumes(TStringStream& out) const;
     void RenderPreemptedVolumes(TStringStream& out, TInstant now) const;
     void RenderConfig(TStringStream& out) const;
