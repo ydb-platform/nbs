@@ -22,10 +22,19 @@ constexpr TDuration MaxPullDelay = TDuration::Hours(24);
 
 ////////////////////////////////////////////////////////////////////////////////
 
+TVolumeBalancerState::TSufferStatistics::TSufferStatistics(ui32 numSamples)
+    : NumSamples(numSamples)
+{}
+
 void TVolumeBalancerState::TSufferStatistics::Add(ui32 sufferCount)
 {
     Values.push(sufferCount);
     Sum += sufferCount;
+
+    if (Values.size() > NumSamples) {
+        Sum -= Values.front();
+        Values.pop();
+    }
 }
 
 void TVolumeBalancerState::TSufferStatistics::Reset()
@@ -34,24 +43,18 @@ void TVolumeBalancerState::TSufferStatistics::Reset()
     Values.clear();
 }
 
-void TVolumeBalancerState::TSufferStatistics::SetNumSamples(ui32 numSamples)
-{
-    NumSamples = numSamples;
-    while (Values.size() > NumSamples) {
-        Sum -= Values.front();
-        Values.pop();
-    }
-}
-
 ui32 TVolumeBalancerState::TSufferStatistics::GetMeanValue() const
 {
     return (Values.empty() || Values.size() != NumSamples) ? 0
                                                            : Sum / NumSamples;
 }
 
-TVolumeBalancerState::TVolumeInfo::TVolumeInfo(TDuration pullInterval)
+TVolumeBalancerState::TVolumeInfo::TVolumeInfo(
+    TDuration pullInterval,
+    ui32 sufferStatsNumSamples)
     : BackoffDelayProvider(pullInterval, MaxPullDelay)
     , LastSuccessfulPull(TInstant::Now())
+    , SufferStatistics(sufferStatsNumSamples)
 {}
 
 bool TVolumeBalancerState::TVolumeInfo::IsPreemptedByBalancer() const
@@ -138,7 +141,10 @@ void TVolumeBalancerState::UpdateVolumeInfo(
     const TPerfGuaranteesMap& perfMap,
     TInstant now)
 {
-    TVolumeInfo volumeInfo(StorageConfig->GetInitialPullDelay());
+    TVolumeInfo volumeInfo(
+        StorageConfig->GetInitialPullDelay(),
+        StorageConfig->GetVolumeBalancerWarningSampleCount());
+
     auto it = Volumes.emplace(stat.GetDiskId(), std::move(volumeInfo)).first;
 
     auto& info = it->second;
@@ -174,8 +180,6 @@ void TVolumeBalancerState::UpdateVolumeInfo(
     if (!info.IsPreemptedByBalancer()) {
         info.SufferStatistics.Reset();
     }
-    info.SufferStatistics.SetNumSamples(
-        StorageConfig->GetVolumeBalancerWarningSampleCount());
 
     if (info.IsLocal) {
         info.Cost = CalculateCostPerIO(stat);

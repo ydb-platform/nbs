@@ -34,10 +34,10 @@ private:
         ui32 Sum = 0;
 
     public:
+        explicit TSufferStatistics(ui32 numSamples);
+
         void Add(ui32 sufferCount);
         void Reset();
-
-        void SetNumSamples(ui32 numSamples);
 
         // Returns 0 if samples count is less than NumSamples
         [[nodiscard]] ui32 GetMeanValue() const;
@@ -66,7 +66,7 @@ private:
 
         TSufferStatistics SufferStatistics;
 
-        TVolumeInfo(TDuration pullInterval);
+        TVolumeInfo(TDuration pullInterval, ui32 sufferStatsNumSamples);
 
         bool IsPreemptedByBalancer() const;
     };
