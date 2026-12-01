@@ -30,6 +30,11 @@ struct TActorSystemArgs
     NActors::TScopeId ScopeId;
     NKikimrConfig::TAppConfigPtr AppConfig;
 
+    // Bootstrap creates this counter tree before node registration and exposes
+    // it through the startup listener. Normal monitoring reuses the tree to
+    // preserve counter values across the handover.
+    NMonitoring::TDynamicCountersPtr Counters;
+
     TStorageConfigPtr StorageConfig;
     IAsyncLoggerPtr AsyncLogger;
     IProfileLogPtr ProfileLog;

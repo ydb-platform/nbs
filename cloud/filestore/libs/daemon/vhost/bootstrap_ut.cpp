@@ -3,6 +3,7 @@
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
 #include <cloud/filestore/libs/vfs_fuse/loop.h>
 
+#include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/daemon/app.h>
 
 #include <contrib/ydb/core/driver_lib/run/factories.h>
@@ -13,6 +14,7 @@
 #include <contrib/libs/grpc/include/grpc/grpc.h>
 #include <contrib/libs/grpc/include/grpcpp/security/server_credentials.h>
 
+#include <library/cpp/http/simple/http_client.h>
 #include <library/cpp/testing/common/network.h>
 #include <library/cpp/testing/unittest/tests_data.h>
 
@@ -20,7 +22,9 @@
 #include <util/generic/cast.h>
 #include <util/generic/string.h>
 #include <util/stream/file.h>
+#include <util/stream/str.h>
 #include <util/string/printf.h>
+#include <util/system/tempfile.h>
 
 #include <memory>
 #include <string>
@@ -299,6 +303,44 @@ public:
 
 Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
 {
+    Y_UNIT_TEST(ShouldExposeCountersBeforeNodeRegistration)
+    {
+        TPortManager portManager;
+        const auto monPort = portManager.GetPort();
+        TTempFileHandle emptyConfig;
+
+        TBootstrapVhost bootstrap({}, {});
+        TVector<TString> args = {
+            "./program",
+            "--service", "kikimr",
+            "--sys-file", emptyConfig.Name(),
+            "--domains-file", emptyConfig.Name(),
+            "--domain", "local",
+            "--ic-port", ToString(portManager.GetPort()),
+            "--mon-address", "127.0.0.1",
+            "--mon-port", ToString(monPort),
+        };
+        TVector<char*> argv;
+        for (auto& arg: args) {
+            argv.push_back(arg.begin());
+        }
+        bootstrap.ParseOptions(argv.size(), argv.data());
+
+        // Omit broker configuration to stop Init before registration succeeds.
+        UNIT_ASSERT_EXCEPTION_CONTAINS(
+            bootstrap.Init(),
+            TServiceError,
+            "neither NodeBrokerAddress nor NodeBrokerPort specified");
+
+        const auto timeout = TDuration::Seconds(2);
+        TSimpleHttpClient client("127.0.0.1", monPort, timeout, timeout);
+        TStringStream response;
+        client.DoGet(
+            "/counters/counters=filestore/component=bootstrap/prometheus",
+            &response);
+        UNIT_ASSERT_STRING_CONTAINS(response.Str(), "\nInitializing 1\n");
+    }
+
     Y_UNIT_TEST(ShouldNotWaitForRequestsWhenNodeLeaseIsExpired)
     {
         TPortManager PortManager;

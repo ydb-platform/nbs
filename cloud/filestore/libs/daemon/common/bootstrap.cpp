@@ -37,8 +37,11 @@
 
 #include <library/cpp/lwtrace/mon/mon_lwtrace.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
+#include <library/cpp/monlib/dynamic_counters/page.h>
+#include <library/cpp/monlib/service/monservice.h>
 #include <library/cpp/protobuf/util/pb_io.h>
 
+#include <util/generic/yexception.h>
 #include <util/stream/file.h>
 #include <util/system/fs.h>
 
@@ -62,6 +65,21 @@ const TString TraceLoggerId = "st_trace_logger";
 const TString SlowRequestsFilterId = "st_slow_requests_filter";
 
 } // namespace
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Use TMonService2, the same base as vhost-local monitoring
+struct TBootstrapCommon::TStartupMonitoring final: TMonService2
+{
+    using TMonService2::TMonService2;
+
+    ~TStartupMonitoring() override
+    {
+        // Stop the workers here because the HTTP server's base destructor runs
+        // after the pages are gone
+        Stop();
+    }
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -89,7 +107,11 @@ void TBootstrapCommon::Start()
     FILESTORE_LOG_START_COMPONENT(Metrics);
     FILESTORE_LOG_START_COMPONENT(TraceProcessor);
     FILESTORE_LOG_START_COMPONENT(TraceSerializer);
+
+    // Release the port immediately before starting Kikimr's asynchronous bind.
+    StartupMonitoring.reset();
     FILESTORE_LOG_START_COMPONENT(ActorSystem);
+
     FILESTORE_LOG_START_COMPONENT(BackgroundThreadPool);
     FILESTORE_LOG_START_COMPONENT(ProfileLog);
     FILESTORE_LOG_START_COMPONENT(RequestStatsUpdater);
@@ -110,10 +132,17 @@ void TBootstrapCommon::Start()
         LockProcessMemory(Log);
         STORAGE_INFO("Process memory locked");
     }
+
+    if (Initializing) {
+        *Initializing = 0;
+    }
 }
 
 void TBootstrapCommon::Stop()
 {
+    // Init() can fail after opening the startup listener and before handover.
+    StartupMonitoring.reset();
+
     Drain();
 
     // Before the scheduler: an on-demand certificate update needs it and would
@@ -270,6 +299,13 @@ void TBootstrapCommon::InitActorSystem()
     Y_ABORT_UNLESS(Configs->KikimrConfig);
     Y_ABORT_UNLESS(Configs->StorageConfig);
 
+    auto counters = MakeIntrusive<TDynamicCounters>();
+    Initializing = FILESTORE_COUNTERS_ROOT(counters)
+                       ->GetSubgroup("component", "bootstrap")
+                       ->GetCounter("Initializing", false);
+    *Initializing = 1;
+    StartStartupMonitoring(counters);
+
     auto logging = std::make_shared<TLoggingProxy>();
     auto monitoring = std::make_shared<TMonitoringProxy>();
     Logging = logging;
@@ -325,6 +361,7 @@ void TBootstrapCommon::InitActorSystem()
     args.NodeId = nodeId;
     args.ScopeId = scopeId;
     args.AppConfig = Configs->KikimrConfig;
+    args.Counters = std::move(counters);
     args.StorageConfig = Configs->StorageConfig;
     args.StorageConfig->SetFeaturesConfig(*Configs->FeaturesConfig);
     args.ProfileLog = ProfileLog;
@@ -351,6 +388,48 @@ void TBootstrapCommon::InitActorSystem()
 
     logging->Init(ActorSystem);
     monitoring->Init(ActorSystem);
+}
+
+void TBootstrapCommon::StartStartupMonitoring(
+    const NMonitoring::TDynamicCountersPtr& counters)
+{
+    const auto& config = Configs->KikimrConfig->GetMonitoringConfig();
+    // Normal monitoring opens HTTPS endpoints using their final configuration.
+    if (!config.GetMonitoringPort() || config.GetMonitoringCertificate() ||
+        config.GetMonitoringCertificateFile())
+    {
+        return;
+    }
+
+    TString error;
+    try {
+        auto options = TMonService2::HttpServerOptions(
+            config.GetMonitoringPort(),
+            config.GetMonitoringAddress(),
+            config.GetMonitoringThreads() ? config.GetMonitoringThreads() : 1);
+        // Avoid idle keep-alive connections and limit how long stalled socket
+        // I/O can delay the drain before Kikimr rebinds the port.
+        options.EnableKeepAlive(false).SetClientTimeout(TDuration::Seconds(2));
+        auto monitor = std::make_unique<TStartupMonitoring>(options);
+        auto page = MakeIntrusive<TDynamicCountersPage>(
+            "counters",
+            "Counters",
+            counters);
+        page->SetUnknownGroupPolicy(EUnknownGroupPolicy::Ignore);
+        monitor->Register(std::move(page));
+        if (monitor->Start()) {
+            StartupMonitoring = std::move(monitor);
+            return;
+        }
+        error = monitor->GetError();
+    } catch (...) {
+        error = CurrentExceptionMessage();
+    }
+
+    STORAGE_WARN(
+        "Cannot start initialization monitoring on "
+        << config.GetMonitoringAddress() << ":" << config.GetMonitoringPort()
+        << ": " << error);
 }
 
 void TBootstrapCommon::InitLogs()
