@@ -1,12 +1,9 @@
-#include "bad_xattr_cache.h"
-
 #include <cloud/filestore/libs/vfs_fuse/directory_entry_version_cache.h>
 #include <cloud/filestore/libs/vfs_fuse/node_attrs_cache.h>
 #include <cloud/filestore/libs/vfs_fuse/node_ref_cache.h>
 #include <cloud/filestore/libs/vfs_fuse/xattr_cache.h>
 
 #include <cloud/storage/core/libs/common/timer.h>
-#include <cloud/storage/core/libs/common/timer_test.h>
 
 #include <library/cpp/testing/benchmark/bench.h>
 
@@ -208,23 +205,14 @@ struct TNodeRefCacheBench: TCacheBenchState<TNodeRefCache>
     }
 };
 
-//
-// Both xattr caches use a test timer advanced by 1us upon every Add: the
-// deadlines grow strictly, so TBadXAttrCache, which evicts the entry with the
-// earliest deadline, evicts the least recently added one, like TXAttrCache.
-//
-
-template <typename TCache>
-struct TXAttrCacheBenchBase: TCacheBenchState<TCache>
+struct TXAttrCacheBench: TCacheBenchState<TXAttrCache>
 {
-    const std::shared_ptr<NCloud::TTestTimer> Timer;
-
-    template <typename... TArgs>
-    explicit TXAttrCacheBenchBase(
-            std::shared_ptr<NCloud::TTestTimer> timer,
-            TArgs&&... args)
-        : TCacheBenchState<TCache>(timer, std::forward<TArgs>(args)...)
-        , Timer(std::move(timer))
+    TXAttrCacheBench()
+        : TCacheBenchState(
+              NCloud::CreateWallClockTimer(),
+              MaxEntryCount,
+              CacheShardCount,
+              TDuration::Days(1) /* timeout */)
     {
         Add(MaxEntryCount);
     }
@@ -232,9 +220,8 @@ struct TXAttrCacheBenchBase: TCacheBenchState<TCache>
     void Add(ui64 count)
     {
         for (ui64 i = 0; i < count; ++i) {
-            Timer->AdvanceTime(TDuration::MicroSeconds(1));
-            const ui64 key = this->NextKey++;
-            this->Cache.Add(
+            const ui64 key = NextKey++;
+            Cache.Add(
                 key /* ino */,
                 XAttrName,
                 XAttrValue,
@@ -249,32 +236,10 @@ struct TXAttrCacheBenchBase: TCacheBenchState<TCache>
     {
         TReallyFastRng32 rng(777);
         for (ui64 i = 0; i < count; ++i) {
-            const auto xattr =
-                this->Cache.Get(this->GetCachedKey(rng), XAttrName);
+            const auto xattr = Cache.Get(GetCachedKey(rng), XAttrName);
             Y_ABORT_UNLESS(xattr);
         }
     }
-};
-
-struct TXAttrCacheBench: TXAttrCacheBenchBase<TXAttrCache>
-{
-    TXAttrCacheBench()
-        : TXAttrCacheBenchBase(
-              std::make_shared<NCloud::TTestTimer>(),
-              MaxEntryCount,
-              CacheShardCount,
-              TDuration::Days(1) /* timeout */)
-    {}
-};
-
-struct TBadXAttrCacheBench: TXAttrCacheBenchBase<TBadXAttrCache>
-{
-    TBadXAttrCacheBench()
-        : TXAttrCacheBenchBase(
-              std::make_shared<NCloud::TTestTimer>(),
-              MaxEntryCount,
-              TDuration::Days(1) /* timeout */)
-    {}
 };
 
 }   // namespace
@@ -359,14 +324,4 @@ Y_CPU_BENCHMARK(XAttrCacheAdd, iface)
 Y_CPU_BENCHMARK(XAttrCacheGet, iface)
 {
     Singleton<TXAttrCacheBench>()->Get(iface.Iterations());
-}
-
-Y_CPU_BENCHMARK(BadXAttrCacheAdd, iface)
-{
-    Singleton<TBadXAttrCacheBench>()->Add(iface.Iterations());
-}
-
-Y_CPU_BENCHMARK(BadXAttrCacheGet, iface)
-{
-    Singleton<TBadXAttrCacheBench>()->Get(iface.Iterations());
 }
