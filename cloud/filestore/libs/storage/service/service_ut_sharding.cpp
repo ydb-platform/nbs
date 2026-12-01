@@ -8,6 +8,7 @@
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
 #include <cloud/filestore/libs/storage/core/model.h>
 #include <cloud/filestore/libs/storage/model/utils.h>
+#include <cloud/filestore/libs/storage/tablet_proxy/tablet_proxy_private.h>
 #include <cloud/filestore/libs/storage/testlib/service_client.h>
 #include <cloud/filestore/libs/storage/testlib/tablet_client.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
@@ -750,9 +751,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             [&] (auto& runtime, TAutoPtr<IEventHandle>& e) {
                 Y_UNUSED(runtime);
                 switch (e->GetTypeRewrite()) {
-                    case TEvIndexTabletProxy::EvEnableRdma: {
+                    case TEvIndexTabletProxyPrivate::EvEnableRdma: {
                         const auto* msg =
-                            e->Get<TEvIndexTabletProxy::TEvEnableRdma>();
+                            e->Get<TEvIndexTabletProxyPrivate::TEvEnableRdma>();
                         fileSystemIds.push_back(msg->FileSystemId);
                         break;
                     }

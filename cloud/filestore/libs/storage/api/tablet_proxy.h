@@ -25,7 +25,6 @@ struct TEvIndexTabletProxy
         EvBegin = TFileStoreEvents::TABLET_PROXY_START,
 
         EvFileSystemEvent = EvBegin + 1,
-        EvEnableRdma,
 
         EvEnd
     };
@@ -44,23 +43,6 @@ struct TEvIndexTabletProxy
               NProto::TFileSystemEvent,
               EvFileSystemEvent>
     {
-    };
-
-    //
-    // EnableRdma is sent to IndexTabletProxy when the
-    // filesystem reports that it serves requests over RDMA. The proxy
-    // registers its pipes to that tablet for RDMA and connects to the RDMA
-    // endpoint of the tablet's node.
-    //
-
-    struct TEvEnableRdma
-        : public NActors::TEventLocal<TEvEnableRdma, EvEnableRdma>
-    {
-        const TString FileSystemId;
-
-        explicit TEvEnableRdma(TString fileSystemId)
-            : FileSystemId(std::move(fileSystemId))
-        {}
     };
 };
 

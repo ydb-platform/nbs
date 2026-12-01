@@ -1,4 +1,5 @@
 #include "tablet_proxy.h"
+#include "tablet_proxy_private.h"
 
 #include <cloud/filestore/libs/rdma/protocol.h>
 #include <cloud/filestore/libs/storage/tablet_rdma/rdma_tablet_registry.h>
@@ -149,6 +150,9 @@ struct TRdmaEnv
     ui32 Responses = 0;
     bool EndpointReturned = true;   // false: a tablet that doesn't know it
 
+    bool ResponsesHeld = false;
+    TVector<TAutoPtr<IEventHandle>> HeldResponses;
+
     TTestActorRuntime::TEventObserverHolder RequestObserver;
     TTestActorRuntime::TEventObserverHolder ResponseObserver;
 
@@ -169,6 +173,11 @@ struct TRdmaEnv
 
         ResponseObserver = Runtime.AddObserver<TRegisterResponse>(
             [&] (TRegisterResponse::TPtr& ev) {
+                if (ResponsesHeld) {
+                    HeldResponses.emplace_back(ev.Release());
+                    return;
+                }
+
                 ++Responses;
 
                 if (!EndpointReturned) {
@@ -197,7 +206,7 @@ struct TRdmaEnv
     {
         TabletProxy.SendRequest(
             MakeIndexTabletProxyServiceId(),
-            std::make_unique<TEvIndexTabletProxy::TEvEnableRdma>(
+            std::make_unique<TEvIndexTabletProxyPrivate::TEvEnableRdma>(
                 FileSystemId));
     }
 
@@ -499,6 +508,32 @@ Y_UNIT_TEST_SUITE(TIndexTabletProxyTest)
             endpoint2->GetPipeServerId());
         env.CheckEndpoint(*endpoint2);
         UNIT_ASSERT_VALUES_EQUAL(2, env.Requests);
+    }
+
+    Y_UNIT_TEST(ShouldIgnoreRdmaRegistrationOfBrokenPipe)
+    {
+        TRdmaEnv env;
+        env.ResponsesHeld = true;
+
+        env.EnableRdma();
+        env.TabletProxy.WaitReady(env.FileSystemId);
+        env.WaitFor([&] { return env.HeldResponses.size() == 1; });
+
+        RebootTablet(
+            env.Runtime,
+            env.GetTabletId(),
+            env.TabletProxy.GetSender(),
+            env.NodeIdx);
+
+        env.ResponsesHeld = false;
+        env.TabletProxy.WaitReady(env.FileSystemId);
+        env.WaitForEndpoints(1);
+
+        env.Runtime.Send(env.HeldResponses[0].Release(), env.NodeIdx);
+        env.Runtime.DispatchEvents({}, TDuration::MilliSeconds(100));
+
+        UNIT_ASSERT_VALUES_EQUAL(1, env.Client->Endpoints.size());
+        env.CheckEndpoint(*env.Client->Endpoints[0]);
     }
 }
 

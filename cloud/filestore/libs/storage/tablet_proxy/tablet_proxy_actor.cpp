@@ -342,7 +342,7 @@ void TIndexTabletProxyActor::RegisterRdmaPipeClient(
     const TActorContext& ctx,
     TConnection& conn)
 {
-    if (!conn.PipeServerId || !RdmaFileSystems.contains(conn.FileSystemId)) {
+    if (!conn.PipeServerId || !RdmaFileSystemIds.contains(conn.FileSystemId)) {
         return;
     }
 
@@ -356,7 +356,7 @@ void TIndexTabletProxyActor::RegisterRdmaPipeClient(
     request->Record.SetFileSystemId(conn.FileSystemId);
 
     conn.RdmaRegistrationId = ++RequestId;
-    RdmaRegistrations[conn.RdmaRegistrationId] = conn.Id;
+    RdmaRegistrationCookie2ConnId[conn.RdmaRegistrationId] = conn.Id;
 
     auto event = std::make_unique<IEventHandle>(
         SelfId(),
@@ -374,7 +374,7 @@ void TIndexTabletProxyActor::ResetRdma(TConnection& conn)
 {
     conn.PipeServerId = {};
 
-    RdmaRegistrations.erase(conn.RdmaRegistrationId);
+    RdmaRegistrationCookie2ConnId.erase(conn.RdmaRegistrationId);
     conn.RdmaRegistrationId = 0;
 
     if (conn.RdmaEndpoint) {
@@ -503,7 +503,7 @@ void TIndexTabletProxyActor::HandleFileSystemEvent(
 }
 
 void TIndexTabletProxyActor::HandleEnableRdma(
-    const TEvIndexTabletProxy::TEvEnableRdma::TPtr& ev,
+    const TEvIndexTabletProxyPrivate::TEvEnableRdma::TPtr& ev,
     const TActorContext& ctx)
 {
     if (!RdmaClient) {
@@ -515,7 +515,7 @@ void TIndexTabletProxyActor::HandleEnableRdma(
         fileSystemId = *realId;
     }
 
-    if (!RdmaFileSystems.insert(fileSystemId).second) {
+    if (!RdmaFileSystemIds.insert(fileSystemId).second) {
         return;
     }
 
@@ -530,13 +530,16 @@ void TIndexTabletProxyActor::HandleRegisterRdmaPipeClientResponse(
 {
     const auto* msg = ev->Get();
 
-    auto it = RdmaRegistrations.find(ev->Cookie);
-    Y_ABORT_UNLESS(it != RdmaRegistrations.end());
+    auto it = RdmaRegistrationCookie2ConnId.find(ev->Cookie);
+    if (it == RdmaRegistrationCookie2ConnId.end()) {
+        // registrations are dropped upon pipe reset
+        return;
+    }
 
     TConnection* conn = ConnectionById[it->second];
     Y_ABORT_UNLESS(conn);
 
-    RdmaRegistrations.erase(it);
+    RdmaRegistrationCookie2ConnId.erase(it);
     conn->RdmaRegistrationId = 0;
 
     if (HasError(msg->GetError())) {
@@ -753,21 +756,6 @@ bool TIndexTabletProxyActor::HandleRequests(STFUNC_SIG)
 #undef FILESTORE_HANDLE_METHOD
 }
 
-bool TIndexTabletProxyActor::HandleRdmaRegistration(STFUNC_SIG)
-{
-    using TResponse = TEvIndexTablet::TEvRegisterRdmaPipeClientResponse;
-
-    if (ev->GetTypeRewrite() != TResponse::EventType ||
-        !RdmaRegistrations.contains(ev->Cookie))
-    {
-        return false;
-    }
-
-    auto* x = reinterpret_cast<TResponse::TPtr*>(&ev);
-    HandleRegisterRdmaPipeClientResponse(*x, ActorContext());
-    return true;
-}
-
 bool TIndexTabletProxyActor::LogLateMessage(STFUNC_SIG)
 {
     auto ctx(ActorContext());
@@ -811,10 +799,13 @@ STFUNC(TIndexTabletProxyActor::StateWork)
 
         HFunc(TEvSSProxy::TEvDescribeFileStoreResponse, HandleDescribeFileStoreResponse);
         HFunc(TEvIndexTabletProxy::TEvFileSystemEvent, HandleFileSystemEvent);
-        HFunc(TEvIndexTabletProxy::TEvEnableRdma, HandleEnableRdma);
+        HFunc(TEvIndexTabletProxyPrivate::TEvEnableRdma, HandleEnableRdma);
+        HFunc(
+            TEvIndexTablet::TEvRegisterRdmaPipeClientResponse,
+            HandleRegisterRdmaPipeClientResponse);
 
         default:
-            if (!HandleRdmaRegistration(ev) && !HandleRequests(ev)) {
+            if (!HandleRequests(ev)) {
                 HandleUnexpectedEvent(
                     ev,
                     TFileStoreComponents::TABLET_PROXY,

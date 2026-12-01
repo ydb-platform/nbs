@@ -1,6 +1,7 @@
 #pragma once
 
 #include "public.h"
+#include "tablet_proxy_private.h"
 
 #include <cloud/filestore/libs/service/public.h>
 #include <cloud/filestore/libs/storage/api/ss_proxy.h>
@@ -57,8 +58,8 @@ class TIndexTabletProxyActor final
 
         NActors::TActorId PipeServerId;
         // Cookie of the pending "RegisterRdmaPipeClient" request. Kept here
-        // to drop the request from "RdmaRegistrations" without a scan when
-        // the pipe breaks or reconnects.
+        // to drop the request from "RdmaRegistrationCookie2ConnId" without a
+        // scan when the pipe breaks or reconnects.
         ui64 RdmaRegistrationId = 0;
         NCloud::NStorage::NRdma::IClientEndpointPtr RdmaEndpoint;
 
@@ -104,8 +105,8 @@ private:
 
     std::unique_ptr<NKikimr::NTabletPipe::IClientCache> ClientCache;
 
-    THashSet<TString> RdmaFileSystems;
-    THashMap<ui64, ui64> RdmaRegistrations;
+    THashSet<TString> RdmaFileSystemIds;
+    THashMap<ui64, ui64> RdmaRegistrationCookie2ConnId;
 
 public:
     TIndexTabletProxyActor(
@@ -182,7 +183,7 @@ private:
         const NActors::TActorContext& ctx);
 
     void HandleEnableRdma(
-        const TEvIndexTabletProxy::TEvEnableRdma::TPtr& ev,
+        const TEvIndexTabletProxyPrivate::TEvEnableRdma::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void HandleRegisterRdmaPipeClientResponse(
@@ -204,7 +205,6 @@ private:
         TAutoPtr<NActors::IEventHandle>& ev);
 
     bool HandleRequests(STFUNC_SIG);
-    bool HandleRdmaRegistration(STFUNC_SIG);
     bool LogLateMessage(STFUNC_SIG);
 
     STFUNC(StateWork);
