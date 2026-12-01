@@ -176,7 +176,7 @@ struct TTestFastShardFactory final: NFastShard::IFileSystemShardFactory
 {
     TMap<TString, NProtoPrivate::TPersistentFastShardConfig> Configs;
 
-    NFastShard::IFileSystemShardPtr CreateShard(
+    TResultOrError<NFastShard::IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
         const NProtoPrivate::TFastShardConfig& config,
         ui32 shardNo,
@@ -187,7 +187,7 @@ struct TTestFastShardFactory final: NFastShard::IFileSystemShardFactory
         Configs[fileSystemId] = config.GetPersistentConfig();
         auto shard = std::make_shared<TTestFastShard>();
         shard->InitResult.SetValue({});
-        return shard;
+        return NFastShard::IFileSystemShardPtr(std::move(shard));
     }
 };
 

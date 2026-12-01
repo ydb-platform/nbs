@@ -85,6 +85,50 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
             ->Record.GetAdapterModeEnabled());
     }
 
+    TABLET_TEST_4K_ONLY(ShouldBecomeBrokenIfFastShardIsNotCreated)
+    {
+        auto shards = std::make_shared<TTestFastShards>();
+        shards->CreateError = MakeError(E_ARGUMENT, "no devices");
+        testEnvConfig.FastShardFactory = shards;
+        TTestEnv env(testEnvConfig);
+        auto& runtime = env.GetRuntime();
+
+        NMonitoring::TDynamicCountersPtr counters =
+            new NMonitoring::TDynamicCounters();
+        InitCriticalEventsCounter(counters);
+        auto initFailedCounter = counters->GetCounter(
+            "AppCriticalEvents/FastShardInitFailed",
+            true);
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        const ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(runtime, nodeIdx, tabletId, tabletConfig);
+        tablet.ConfigureAsShard(
+            1 /* shardNo */,
+            "main_fs",
+            "main_fs_s1",
+            true /* directoryCreationInShardsEnabled */,
+            TVector<TString>() /* shardIds */,
+            MemConfig(),
+            true /* isFastShard */);
+        tablet.ReconnectPipe();
+
+        // The tablet should stay up in the broken state and reject requests.
+        tablet.SendRequest(tablet.CreateWaitReadyRequest());
+        auto waitReady =
+            tablet.RecvResponse<TEvIndexTablet::TEvWaitReadyResponse>();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_REJECTED,
+            waitReady->GetStatus(),
+            waitReady->GetErrorReason());
+        UNIT_ASSERT_STRING_CONTAINS(
+            waitReady->GetErrorReason(),
+            "broken tablet");
+        UNIT_ASSERT_VALUES_EQUAL(1, initFailedCounter->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, shards->Created.size());
+    }
+
     TABLET_TEST_4K_ONLY(ShouldBecomeBrokenIfFastShardInitFails)
     {
         auto shards = std::make_shared<TTestFastShards>();
