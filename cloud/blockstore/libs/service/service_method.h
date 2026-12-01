@@ -19,11 +19,20 @@ struct TBlockStoreMethodTraits
                std::is_same_v<TRequest, NProto::TReadBlocksLocalRequest>;
     }
 
-    static constexpr bool IsWriteRequest()
+    static constexpr bool IsExactWriteRequest()
     {
         return std::is_same_v<TRequest, NProto::TWriteBlocksRequest> ||
-               std::is_same_v<TRequest, NProto::TWriteBlocksLocalRequest> ||
-               std::is_same_v<TRequest, NProto::TZeroBlocksRequest>;
+               std::is_same_v<TRequest, NProto::TWriteBlocksLocalRequest>;
+    }
+
+    static constexpr bool IsZeroRequest()
+    {
+        return std::is_same_v<TRequest, NProto::TZeroBlocksRequest>;
+    }
+
+    static constexpr bool IsWriteRequest()
+    {
+        return IsExactWriteRequest() || IsZeroRequest();
     }
 
     static constexpr bool IsReadWriteRequest()

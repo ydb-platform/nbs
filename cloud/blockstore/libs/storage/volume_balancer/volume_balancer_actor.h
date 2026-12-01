@@ -29,10 +29,9 @@ class TVolumeBalancerActor final
 {
 
 private:
-    const TStorageConfigConstPtr StorageConfig;
+    const TStorageConfigPtr StorageConfig;
     const IVolumeStatsPtr VolumeStats;
     const NCloud::NStorage::IStatsFetcherPtr StatsFetcher;
-    const IVolumeBalancerSwitchPtr VolumeBalancerSwitch;
     const NActors::TActorId ServiceActorId;
 
     NMonitoring::TDynamicCounters::TCounterPtr PushCount;
@@ -50,7 +49,8 @@ private:
 
 public:
     TVolumeBalancerActor(
-        TStorageConfigConstPtr storageConfig,
+        TStorageConfigPtr storageConfig,
+        TDiagnosticsConfigPtr diagnosticsConfig,
         IVolumeStatsPtr volumeStats,
         NCloud::NStorage::IStatsFetcherPtr statsFetcher,
         IVolumeBalancerSwitchPtr volumeBalancerSwitch,
@@ -63,8 +63,6 @@ public:
 private:
     void RegisterPages(const NActors::TActorContext& ctx);
     void RegisterCounters(const NActors::TActorContext& ctx);
-
-    bool IsBalancerEnabled() const;
 
     void PullVolumeFromHive(
         const NActors::TActorContext& ctx,

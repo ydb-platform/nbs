@@ -1,6 +1,7 @@
 #include "part_actor.h"
 
 #include <cloud/blockstore/libs/storage/core/probes.h>
+#include <cloud/blockstore/libs/storage/partition_common/blob_compressor.h>
 
 #include <cloud/storage/core/libs/tablet/gc_logic.h>
 
@@ -219,62 +220,6 @@ public:
     }
 
 private:
-    void IncrementBlobCounters(
-        const TPartialBlobId& blobId,
-        EChannelDataKind indexKind,
-        ui64 blocksCount)
-    {
-        // Deletion markers contribute to blob totals, but not block totals.
-        if (IsDeletionMarker(blobId)) {
-            blocksCount = 0;
-        }
-
-        if (State.ShouldUseBlobChannelDataKindForCounters()) {
-            switch (indexKind) {
-                case EChannelDataKind::Mixed:
-                    State.IncrementMixedIndexBlobsCount(1);
-                    State.IncrementMixedIndexBlocksCount(blocksCount);
-                    break;
-                case EChannelDataKind::Merged:
-                    State.IncrementMergedIndexBlobsCount(1);
-                    State.IncrementMergedIndexBlocksCount(blocksCount);
-                    break;
-                default:
-                    Y_ABORT(
-                        "Unexpected index kind: %u",
-                        static_cast<ui32>(indexKind));
-            }
-        }
-
-        // Deletion markers do not have a data channel.
-        if (IsDeletionMarker(blobId) &&
-            State.ShouldUseBlobChannelDataKindForCounters())
-        {
-            return;
-        }
-
-        // If channel-based counters are enabled, use the channel data kind
-        // otherwise use the index kind
-        const auto countersKind =
-            State.ShouldUseBlobChannelDataKindForCounters()
-                ? State.GetChannelDataKind(blobId.Channel())
-                : indexKind;
-        switch (countersKind) {
-            case EChannelDataKind::Mixed:
-                State.IncrementMixedBlobsCount(1);
-                State.IncrementMixedBlocksCount(blocksCount);
-                break;
-            case EChannelDataKind::Merged:
-                State.IncrementMergedBlobsCount(1);
-                State.IncrementMergedBlocksCount(blocksCount);
-                break;
-            default:
-                Y_ABORT(
-                    "Unexpected blob channel data kind: %u",
-                    static_cast<ui32>(countersKind));
-        }
-    }
-
     void ProcessNewBlob(
         const TActorContext& ctx,
         TPartitionDatabase& db,
@@ -336,10 +281,11 @@ private:
             blob.CompactionRangeCount);
 
         // update counters
-        IncrementBlobCounters(
+        State.UpdateBlobCounters(
             blob.BlobId,
             EChannelDataKind::Mixed,
-            blob.Blocks.size());
+            blob.Blocks.size(),
+            true);
     }
 
     void ProcessNewBlob(
@@ -362,6 +308,7 @@ private:
 
         const size_t skipped = blob.SkipMask.Count();
         Y_ABORT_UNLESS(skipped < blob.BlockRange.Size());
+        const ui32 blockCount = blob.BlockRange.Size() - skipped;
 
         // write blob meta
         NProto::TBlobMeta blobMeta;
@@ -370,6 +317,21 @@ private:
         mergedBlocks.SetStart(blob.BlockRange.Start);
         mergedBlocks.SetEnd(blob.BlockRange.End);
         mergedBlocks.SetSkipped(skipped);
+        if (blob.CompressionMetadata) {
+            const auto error = ValidateCompressionMetadata(
+                State.GetBlockSize(),
+                *blob.CompressionMetadata,
+                blob.BlobId.BlobSize(),
+                blockCount);
+            STORAGE_VERIFY_C(
+                !HasError(error),
+                TWellKnownEntityTypes::TABLET,
+                TabletId,
+                "Invalid compression metadata for merged blob "
+                    << blob.BlobId << ": " << FormatError(error));
+            mergedBlocks.MutableCompressionMetadata()->CopyFrom(
+                *blob.CompressionMetadata);
+        }
 
         for (ui32 checksum: blob.Checksums) {
             blobMeta.AddBlockChecksums(checksum);
@@ -385,9 +347,8 @@ private:
         // write blocks mask
         TBlockMask blockMask;
 
-        for (ui16 blobOffset = blob.BlockRange.Size() - skipped;
-            blobOffset < MaxBlocksInBlob;
-            ++blobOffset)
+        for (ui16 blobOffset = blockCount; blobOffset < MaxBlocksInBlob;
+             ++blobOffset)
         {
             blockMask.Set(blobOffset);
         }
@@ -396,13 +357,18 @@ private:
         db.WriteBlockMask(blob.BlobId, blockMask);
 
         // write blocks
-        db.WriteMergedBlocks(blob.BlobId, blob.BlockRange, blob.SkipMask);
+        db.WriteMergedBlocks(
+            blob.BlobId,
+            blob.BlockRange,
+            blob.SkipMask,
+            blob.CompressionMetadata);
 
         // update counters
-        IncrementBlobCounters(
+        State.UpdateBlobCounters(
             blob.BlobId,
             EChannelDataKind::Merged,
-            blob.BlockRange.Size() - skipped);
+            blockCount,
+            true);
 
         State.ConfirmedBlobsAdded(db, Args.CommitId);
     }
@@ -503,10 +469,11 @@ private:
         }
 
         // update counters
-        IncrementBlobCounters(
+        State.UpdateBlobCounters(
             blob.BlobId,
             EChannelDataKind::Mixed,
-            blob.Blocks.size());
+            blob.Blocks.size(),
+            true);
     }
 
     void ProcessOverwrittenBlocks(const TAddFreshBlob& blob)
@@ -681,7 +648,8 @@ private:
                 usedBlockCount,
                 newlyZeroedBlocks,
                 rangeStat.MixedBlockCount,
-                Args.Mode == ADD_COMPACTION_RESULT);
+                Args.Mode == ADD_COMPACTION_RESULT,
+                Args.Mode == ADD_COMPACTION_RESULT);   // resetReadCounters
 
             // Persist what the map has stored, so that map-level policies
             // (e.g. disabled mixed block count tracking) apply to the
@@ -1000,6 +968,19 @@ void TPartitionActor::ExecuteAddBlobs(
     // need this barrier to prevent dirty reads from concurrent Cleanup
     State->GetCleanupQueue().AcquireBarrier(args.DeletionCommitId);
 
+    const auto hasExpectedCommitId = [&](const auto& blob)
+    {
+        return blob.BlobId.CommitId() == args.CommitId;
+    };
+    Y_DEBUG_ABORT_UNLESS(AllOf(args.MixedBlobs, hasExpectedCommitId));
+    Y_DEBUG_ABORT_UNLESS(AllOf(args.MergedBlobs, hasExpectedCommitId));
+    Y_DEBUG_ABORT_UNLESS(AllOf(args.FreshBlobs, hasExpectedCommitId));
+
+    TMaybe<TPartitionBlobAndBlockCounts> countersBefore;
+    if (State->ShouldTrackMetadataRebuildCounters(args.CommitId)) {
+        countersBefore = State->GetBlobAndBlockCounts();
+    }
+
     TAddBlobsExecutor executor(
         *State,
         args,
@@ -1011,6 +992,9 @@ void TPartitionActor::ExecuteAddBlobs(
             ->GetWaitForFreshWritesBeforeFlushEnabled(),   // useFlushCommitIdAsTrimFreshLogToCommitId
         LogTitle.GetChild(GetCycleCount()));
     executor.Execute(ctx, db);
+    if (countersBefore) {
+        State->TrackMetadataRebuildCounters(*countersBefore);
+    }
 }
 
 void TPartitionActor::CompleteAddBlobs(

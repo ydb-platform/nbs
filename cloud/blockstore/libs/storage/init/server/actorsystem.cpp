@@ -1,7 +1,10 @@
 #include "actorsystem.h"
 
-#include <cloud/blockstore/libs/config/blockstore_config_provider_private.h>
+#include <cloud/blockstore/libs/config/helpers.h>
+#include <cloud/blockstore/libs/config/opaque_config_parser.h>
+#include <cloud/blockstore/libs/configs_manager/configs_manager.h>
 #include <cloud/blockstore/libs/kikimr/components.h>
+#include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/api/disk_agent.h>
 #include <cloud/blockstore/libs/storage/api/disk_registry.h>
 #include <cloud/blockstore/libs/storage/api/disk_registry_proxy.h>
@@ -12,6 +15,7 @@
 #include <cloud/blockstore/libs/storage/api/undelivered.h>
 #include <cloud/blockstore/libs/storage/api/volume_balancer.h>
 #include <cloud/blockstore/libs/storage/api/volume_proxy.h>
+#include <cloud/blockstore/libs/storage/cell_proxy/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/disk_agent/disk_agent.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/config.h>
@@ -138,11 +142,31 @@ public:
         const auto config = Args.StartupBlockstoreConfig;
         const auto storageConfig = config->GetStorageConfig();
 
-        storageConfig->Register(*appData->Icb);
+        storageConfig->GetControls()->Register(*appData->Icb);
 
-        // TODO: the result shall be used by further dynamic YAML configuration
-        // implementation
-        (void)InitializeBlockstoreConfigProvider(Args.StartupBlockstoreConfig);
+        //
+        // ConfigsManager
+        //
+
+        const NServer::TServerAppConfig staticServerConfig(
+            Args.StaticBlockstoreConfigProto.GetServer());
+        if (IsPrivateDatabaseConfigEnabled(
+                staticServerConfig.GetDynamicYamlConfigurationEnabled(),
+                Args.TemporaryServer))
+        {
+            setup->LocalServices.emplace_back(
+                MakeConfigsManagerServiceId(),
+                TActorSetupCmd(
+                    CreateConfigsManager({
+                        .ConfigHolder = Args.ConfigHolder,
+                        .StaticConfig = Args.StaticBlockstoreConfigProto,
+                        .InitialDynamicConfig = Args.CmsBlockstoreConfig,
+                        .StorageConfigControls =
+                            storageConfig->GetControls(),
+                    }),
+                    TMailboxType::Revolving,
+                    appData->UserPoolId));
+        }
 
         //
         // SSProxy
@@ -154,6 +178,18 @@ public:
             MakeSSProxyServiceId(),
             TActorSetupCmd(
                 ssProxy.release(),
+                TMailboxType::Revolving,
+                appData->UserPoolId));
+
+        //
+        // CellProxy is initialized once the cell manager has started.
+        //
+
+        auto cellProxy = CreateCellProxy();
+        setup->LocalServices.emplace_back(
+            MakeCellProxyServiceId(),
+            TActorSetupCmd(
+                cellProxy.release(),
                 TMailboxType::Revolving,
                 appData->UserPoolId));
 
@@ -361,6 +397,7 @@ public:
 
         auto volumeBalancerService = CreateVolumeBalancerActor(
             storageConfig,
+            config->GetDiagnosticsConfig(),
             Args.VolumeStats,
             Args.StatsFetcher,
             Args.VolumeBalancerSwitch,
@@ -415,8 +452,8 @@ class TCustomLocalServiceInitializer final
 private:
     const NKikimrConfig::TAppConfig& AppConfig;
     const ILoggingServicePtr Logging;
-    const TStorageConfigConstPtr StorageConfig;
-    const TDiagnosticsConfigConstPtr DiagnosticsConfig;
+    const TStorageConfigPtr StorageConfig;
+    const TDiagnosticsConfigPtr DiagnosticsConfig;
     const IProfileLogPtr ProfileLog;
     const IBlockDigestGeneratorFactoryPtr BlockDigestGeneratorFactory;
     const IBlockDigestGeneratorPtr BlockDigestGenerator;
@@ -433,8 +470,8 @@ public:
     TCustomLocalServiceInitializer(
             const NKikimrConfig::TAppConfig& appConfig,
             ILoggingServicePtr logging,
-            TStorageConfigConstPtr storageConfig,
-            TDiagnosticsConfigConstPtr diagnosticsConfig,
+            TStorageConfigPtr storageConfig,
+            TDiagnosticsConfigPtr diagnosticsConfig,
             IProfileLogPtr profileLog,
             IBlockDigestGeneratorFactoryPtr blockDigestGeneratorFactory,
             IBlockDigestGeneratorPtr blockDigestGenerator,
@@ -591,16 +628,17 @@ public:
 IActorSystemPtr CreateActorSystem(const TServerActorSystemArgs& sArgs)
 {
     Y_ABORT_UNLESS(sArgs.StartupBlockstoreConfig);
+    Y_ABORT_UNLESS(sArgs.ConfigHolder);
+
+    const TStorageConfig staticStorageConfig(
+        sArgs.StaticBlockstoreConfigProto.GetStorageService(),
+        nullptr);
 
     const auto startupStorageConfig =
         sArgs.StartupBlockstoreConfig->GetStorageConfig();
 
     const NServer::TServerAppConfig staticServerConfig(
         sArgs.StaticBlockstoreConfigProto.GetServer());
-    Y_ABORT_UNLESS(
-        !staticServerConfig.GetDynamicYamlConfigurationEnabled() ||
-        startupStorageConfig->GetStorageConfigControls());
-
     const bool enableConfigsDispatcher = ShouldEnableConfigsDispatcher(
         staticServerConfig,
         *startupStorageConfig);
@@ -608,10 +646,27 @@ IActorSystemPtr CreateActorSystem(const TServerActorSystemArgs& sArgs)
     auto prepareKikimrRunConfig = [&] (TKikimrRunConfig& runConfig) {
         if (enableConfigsDispatcher) {
             SetupConfigDispatcher(
-                startupStorageConfig->GetConfigDispatcherSettings(),
-                startupStorageConfig->GetSchemeShardDir(),
-                startupStorageConfig->GetNodeType(),
+                staticStorageConfig.GetConfigDispatcherSettings(),
+                staticStorageConfig.GetSchemeShardDir(),
+                staticStorageConfig.GetNodeType(),
                 &runConfig.ConfigsDispatcherInitInfo);
+            if (IsPrivateDatabaseConfigEnabled(
+                    staticServerConfig.GetDynamicYamlConfigurationEnabled(),
+                    sArgs.TemporaryServer))
+            {
+                constexpr ui32 kind =
+                    NKikimrConsole::TConfigItem::PrivateDatabaseConfigItem;
+
+                // Preserve an explicit DenyList ban on
+                // PrivateDatabaseConfigItem. In that case:
+                // - only the PrivateDatabaseConfig loaded at startup is then
+                // applied
+                // - ConfigsDispatcher does not deliver its runtime updates
+                AllowConfigItem(kind, &runConfig.ConfigsDispatcherInitInfo);
+                runConfig.ConfigsDispatcherInitInfo.OpaqueConfigParsers.emplace(
+                    kind,
+                    CreateBlockstoreOpaqueConfigParser());
+            }
             runConfig.ConfigsDispatcherInitInfo.InitialConfig = runConfig.AppConfig;
         }
     };

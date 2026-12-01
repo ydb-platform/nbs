@@ -66,8 +66,11 @@ public:
 public:
     TFuture<NCloud::NStorage::NRdma::IClientEndpointPtr> StartEndpoint(
         TString host,
-        ui32 port) noexcept override
+        ui32 port,
+        TBuffer externalData) noexcept override
     {
+        Y_UNUSED(externalData);
+
         StartedEndpoints.emplace_back(host, port);
 
         return MakeFuture<NCloud::NStorage::NRdma::IClientEndpointPtr>(
@@ -77,10 +80,11 @@ public:
     TResultOrError<NCloud::NStorage::NRdma::IClientEndpointPtr> StartEndpoint(
         TString host,
         ui32 port,
-        NCloud::NStorage::NRdma::IClientEndpointHandlerPtr handler) noexcept
-        override
+        NCloud::IClientConnectionHandlerPtr handler,
+        TBuffer externalData) noexcept override
     {
         Y_UNUSED(handler);
+        Y_UNUSED(externalData);
 
         StartedEndpoints.emplace_back(host, port);
 

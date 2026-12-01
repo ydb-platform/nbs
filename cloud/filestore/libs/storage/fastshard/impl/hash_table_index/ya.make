@@ -12,7 +12,7 @@ IF (OPENSOURCE AND NOT FORCE_FASTSHARD_IPC_STUB)
         cloud/filestore/libs/storage/fastshard/impl/hash_table_index/resources
         cloud/filestore/libs/storage/fastshard/impl/model
 
-        cloud/fastshard/ipc
+        cloud/fastshard/libs/ipc
 
         cloud/storage/core/libs/common
 
@@ -30,12 +30,11 @@ ENDIF()
 PEERDIR(
     cloud/filestore/libs/service
     cloud/filestore/libs/storage/fastshard/iface
-    cloud/filestore/libs/storage/fastshard/storage_group
     cloud/filestore/libs/storage/model
 
     cloud/filestore/private/api/protos
 
-    cloud/fastshard/sn/client
+    cloud/fastshard/libs/storage_group
 )
 
 END()

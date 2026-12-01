@@ -230,6 +230,11 @@ void TAggregateStatsActor::HandleGetStorageStatsResponse(
 // FILESTORE_TABLET_MERGE_COUNTER
 
     FILESTORE_TABLET_STATS(FILESTORE_TABLET_MERGE_COUNTER)
+    FILESTORE_TABLET_MERGE_COUNTER(FreshBytesItemCount)
+    FILESTORE_TABLET_MERGE_COUNTER(UnconfirmedDataCount)
+    FILESTORE_TABLET_MERGE_COUNTER(ConfirmedDataCount)
+    FILESTORE_TABLET_MERGE_COUNTER(UsedCompactionRanges)
+    FILESTORE_TABLET_MERGE_COUNTER(AllocatedCompactionRanges)
 
 #undef FILESTORE_TABLET_MERGE_COUNTER
 
@@ -354,14 +359,15 @@ void TIndexTabletActor::UpdateMetrics(
     const TBlobMetaMapStats& blobMetaMapStats,
     const TIndexTabletState::TBackpressureThresholds& backpressureThresholds,
     const TIndexTabletState::TBackpressureValues& backpressureValues,
-    const THandlesStats& handlesStats)
+    const THandlesStats& handlesStats,
+    const TFileSystemEventSubscriptions::TStats& subscriptionsStats)
 {
     const ui32 blockSize = fileSystem.GetBlockSize();
 
     Store(Metrics->TotalBytesCount, fileSystem.GetBlocksCount() * blockSize);
     Store(Metrics->UsedBytesCount, stats.GetUsedBlocksCount() * blockSize);
 
-    Store(Metrics->TotalNodesCount, fileSystem.GetNodesCount());
+    Store(Metrics->TotalNodesCount, GetNodesCount());
     Store(Metrics->UsedNodesCount, stats.GetUsedNodesCount());
 
     Store(Metrics->UsedSessionsCount, stats.GetUsedSessionsCount());
@@ -554,6 +560,22 @@ void TIndexTabletActor::UpdateMetrics(
         Metrics->DeferredNodeDestructionCount,
         miscNodeStats.DeferredNodeDestructionCount);
 
+    Store(
+        Metrics->FileSystemEventsSubscriberRegistryNodeCount,
+        subscriptionsStats.NodeCount);
+    Store(
+        Metrics->FileSystemEventsSubscriberRegistryNodeRefCount,
+        subscriptionsStats.NodeRefCount);
+    Store(
+        Metrics->FileSystemEventsSubscriberRegistryClientCount,
+        subscriptionsStats.ClientCount);
+    Store(
+        Metrics->FileSystemEventsSubscriberRegistryExtraPageCount,
+        subscriptionsStats.ExtraPageCount);
+    Store(
+        Metrics->FileSystemEventsSubscriberRegistryNodeXAttrCount,
+        subscriptionsStats.NodeXAttrCount);
+
     Metrics->BusyIdleCalc.OnUpdateStats();
     Metrics->UpdatePerformanceMetrics(now, diagConfig, fileSystem);
 
@@ -564,6 +586,8 @@ void TIndexTabletActor::UpdateMetrics(
     FILESTORE_TABLET_METRICS_REQUESTS(FILESTORE_TABLET_UPDATE_REQUEST_METRICS)
 
 #undef FILESTORE_TABLET_UPDATE_REQUEST_METRICS
+
+    Metrics->ListNodesExtra.UpdatePrev();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -617,7 +641,8 @@ void TIndexTabletActor::RegisterStatCounters(TInstant now)
         GetBlobMetaMapStats(),
         BuildBackpressureThresholds(),
         GetBackpressureValues(),
-        GetHandlesStats());
+        GetHandlesStats(),
+        FileSystemEventSubscriptions.GetStats());
 
     // TabletStartTimestamp should be set only once
     i64 expected = 0;
@@ -703,7 +728,8 @@ void TIndexTabletActor::HandleUpdateCounters(
         GetBlobMetaMapStats(),
         BuildBackpressureThresholds(),
         GetBackpressureValues(),
-        GetHandlesStats());
+        GetHandlesStats(),
+        FileSystemEventSubscriptions.GetStats());
     CalculateActorCPUUsage(ctx);
     SendMetricsToExecutor(ctx);
 
@@ -801,6 +827,7 @@ void TIndexTabletActor::FillSelfStorageStats(
     stats->SetSuffer(Metrics->Suffer.load(std::memory_order_relaxed));
 
     stats->SetTotalBlocksCount(GetFileSystem().GetBlocksCount());
+    stats->SetTotalNodesCount(GetNodesCount());
 
     stats->SetFreshBytesItemCount(GetFreshBytesItemCount());
 
@@ -904,8 +931,13 @@ void TIndexTabletActor::HandleGetStorageStats(
         // TAggregateStatsActor
         #define FILESTORE_TABLET_CLEAR_COUNTER(name, ...)                      \
             stats->Clear##name();                                              \
-        // FILESTORE_TABLET_MERGE_COUNTER
+        // FILESTORE_TABLET_CLEAR_COUNTER
         FILESTORE_TABLET_STATS(FILESTORE_TABLET_CLEAR_COUNTER)
+        FILESTORE_TABLET_CLEAR_COUNTER(FreshBytesItemCount)
+        FILESTORE_TABLET_CLEAR_COUNTER(UnconfirmedDataCount)
+        FILESTORE_TABLET_CLEAR_COUNTER(ConfirmedDataCount)
+        FILESTORE_TABLET_CLEAR_COUNTER(UsedCompactionRanges)
+        FILESTORE_TABLET_CLEAR_COUNTER(AllocatedCompactionRanges)
         #undef FILESTORE_TABLET_CLEAR_COUNTER
     }
 
@@ -930,30 +962,37 @@ void TIndexTabletActor::HandleGetDiagnosticStats(
     auto response =
         std::make_unique<TEvIndexTablet::TEvGetDiagnosticStatsResponse>();
 
-    for (const auto& accessStats:
-         GetNodeAccessStats(ctx.Now(), ev->Get()->Record.GetLimit()))
-    {
+    const ui32 limit = ev->Get()->Record.GetLimit();
+    for (const auto& accessStats: GetNodeAccessStats(ctx.Now(), limit)) {
         auto* out = response->Record.AddNodeStats();
         out->SetShardId(GetFileSystemId());
         out->SetNodeId(accessStats.NodeId);
+        out->SetNodeType(accessStats.NodeType);
         out->SetRequestCount(accessStats.RequestCount);
         out->SetAccessScore(accessStats.AccessScore);
         out->SetLastAccessedTimestampUs(
             accessStats.LastAccessed.MicroSeconds());
     }
 
-    for (const auto& latencyStats:
-         GetLatencyStats(ctx.Now(), ev->Get()->Record.GetLimit()))
-    {
+    for (const auto& latencyStats: GetLatencyStats(ctx.Now(), limit)) {
         auto* out = response->Record.AddLatencyStats();
         out->SetShardId(GetFileSystemId());
         out->SetNodeId(latencyStats.NodeId);
+        out->SetNodeType(latencyStats.NodeType);
         out->SetRequestType(GetFileStoreRequestName(latencyStats.RequestType));
         out->SetRequestCount(latencyStats.RequestCount);
         out->SetTotalLatencyUs(latencyStats.TotalLatencyUs);
         out->SetAverageLatencyDecayedUs(latencyStats.AverageLatencyDecayedUs);
         out->SetLastAccessedTimestampUs(
             latencyStats.LastAccessed.MicroSeconds());
+    }
+
+    for (const auto& requestTypeStats: GetRequestTypeLatencyStats()) {
+        auto* out = response->Record.AddRequestTypeStats();
+        out->SetRequestType(
+            GetFileStoreRequestName(requestTypeStats.RequestType));
+        out->SetRequestCount(requestTypeStats.RequestCount);
+        out->SetTotalLatencyUs(requestTypeStats.TotalLatencyUs);
     }
 
     NCloud::Reply(ctx, *ev, std::move(response));

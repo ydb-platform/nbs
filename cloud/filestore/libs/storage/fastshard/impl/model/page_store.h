@@ -1,13 +1,31 @@
 #pragma once
 
-#include <cloud/filestore/libs/service/error.h>
-#include <cloud/filestore/libs/storage/fastshard/storage_group/storage_group.h>
+#include <cloud/fastshard/libs/storage_group/storage_group.h>
+
+#include <cloud/storage/core/libs/common/error.h>
 
 #include <util/generic/buffer.h>
 
 #include <memory>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
+
+using NCloud::NFastShard::IStorageGroup;
+using NCloud::NFastShard::IStorageGroupPtr;
+using NCloud::NFastShard::TLsnLink;
+using NCloud::NFastShard::TPageGroup;
+using NCloud::NFastShard::TPageGroupRef;
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TPageStoreStats
+{
+    ui64 PinnedPageCount = 0;
+    ui64 CachedPageCount = 0;
+    ui64 CacheHits = 0;
+    ui64 CacheMisses = 0;
+    ui64 Evictions = 0;
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -23,22 +41,27 @@ public:
     // Exchanges w last successful write lsn
     virtual ui64 LinkRecord(ui64 lsn) = 0;
 
-    virtual ui64 GetPageSize() const = 0;
-    virtual void CommitPages(const TVector<ui64>& pages) = 0;
-    virtual void RollbackPages(const TVector<ui64>& pages) = 0;
+    [[nodiscard]] virtual ui64 GetPageSize() const = 0;
+    virtual void CommitPages(ui64 lsn, const TVector<ui64>& pages) = 0;
+    virtual void RollbackPages(ui64 lsn, const TVector<ui64>& pages) = 0;
     [[nodiscard]] virtual NProto::TError WritePage(
         ui64 lsn,
         ui64 pageNo,
         TBuffer page,
         TVector<TPageGroup>& logRecord) = 0;
     [[nodiscard]] virtual NProto::TError
-    ReadPage(ui64 lsn, ui64 pageNo, TBuffer* page) const = 0;
+    ReadPageForLookup(ui64 pageNo, TBuffer* page) const = 0;
+    [[nodiscard]] virtual NProto::TError
+    ReadPageForUpdate(ui64 lsn, ui64 pageNo, TBuffer* page) const = 0;
 
     /**
      * Drops all cached pages. Only committed pages may be cached at the
-     * moment of the call.
+     * moment of the call, otherwise an error is returned and all page store
+     * contents are dropped.
      */
-    virtual void Clear() = 0;
+    virtual NProto::TError Clear() = 0;
+
+    [[nodiscard]] virtual TPageStoreStats CollectStats() const = 0;
 };
 
 using IPageStorePtr = std::shared_ptr<IPageStore>;
@@ -52,6 +75,7 @@ struct TWriteContext
     ui64 Lsn = 0;
     ui64 PrevLsn = 0;
     bool PagesCollected = false;
+    bool RolledBack = false;
 
     TLsnLink GetLink() const
     {
@@ -90,12 +114,7 @@ public:
 
     ~TWriteContextGuard()
     {
-        if (!Context.PagesCollected) {
-            auto pages = CollectPages(Context);
-            Store.RollbackPages(pages);
-        }
-
-        // TODO(#5895) - notify storage that this Lsn was skipped
+        Rollback();
     }
 
     // Must be called after shard mutex is taken. Otherwise concurrent shard ops
@@ -105,17 +124,39 @@ public:
         Context.Lsn = Store.AllocateLsn();
     }
 
-    // Must be called before releasing Init mutex in case of successful operation
-    // to chains it for write
+    // Must be called before releasing Init mutex in case of successful
+    // operation to chains it for write
     void Link()
     {
         Context.PrevLsn = Store.LinkRecord(Context.Lsn);
+    }
+
+    // Should be called explicitly for any pre-commit rollback. This should be
+    // done while still holding all the required locks because otherwise a
+    // concurrently running operation may read the pages that are never going
+    // to be committed.
+    void Rollback()
+    {
+        if (!Context.PagesCollected && !Context.RolledBack) {
+            auto pages = CollectPages(Context);
+            Store.RollbackPages(Context.Lsn, pages);
+            Context.RolledBack = true;
+        }
     }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
 
-IPageStorePtr CreatePageStore(IStorageGroupPtr storage, ui64 pageSize);
-IPageStorePtr CreateMemPageStore(ui64 pageSize);
+struct TPageStoreConfig
+{
+    ui64 PageSize;
+    ui64 PinnedPageCount;
+    ui64 MaxCachedPageCount;
+};
+
+IPageStorePtr CreatePageStore(
+    IStorageGroupPtr storage,
+    const TPageStoreConfig& config);
+IPageStorePtr CreateMemPageStore(const TPageStoreConfig& config);
 
 }   // namespace NCloud::NFileStore::NStorage::NFastShard

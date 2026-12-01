@@ -6,11 +6,10 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-ui64 TFormatPage::Init(ui64 pageNo, IPageStorePtr pageStore)
+void TFormatPage::Init(ui64 pageNo, IPageStorePtr pageStore)
 {
     Slot.PageNo = pageNo;
     PageStore = std::move(pageStore);
-    return 1;
 }
 
 NProto::TError TFormatPage::RegisterStart(
@@ -20,7 +19,8 @@ NProto::TError TFormatPage::RegisterStart(
     TWriteContext& writeContext)
 {
     TBuffer page;
-    auto error = PageStore->ReadPage(writeContext.Lsn, Slot.PageNo, &page);
+    auto error =
+        PageStore->ReadPageForUpdate(writeContext.Lsn, Slot.PageNo, &page);
     if (HasError(error)) {
         return error;
     }

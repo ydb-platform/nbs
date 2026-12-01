@@ -22,6 +22,17 @@ namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
 
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+constexpr TDuration OutdatedLeaderDestructionBackoffDelay =
+    TDuration::Seconds(30);
+constexpr TDuration OutdatedLeaderDestructionMaxBackoffDelay =
+    TDuration::Seconds(180);
+
+}   // namespace
+
 ////////////////////////////////////////////////////////////////////////////////
 
 bool THistoryLogKey::operator == (const THistoryLogKey& rhs) const
@@ -112,8 +123,8 @@ void TCachedVolumeMountHistory::CleanupHistoryIfNeeded(TInstant oldest)
 ////////////////////////////////////////////////////////////////////////////////
 
 TVolumeState::TVolumeState(
-        TStorageConfigConstPtr storageConfig,
-        TDiagnosticsConfigConstPtr diagnosticsConfig,
+        TStorageConfigPtr storageConfig,
+        TDiagnosticsConfigPtr diagnosticsConfig,
         NProto::TVolumeMeta meta,
         TVector<TVolumeMetaHistoryItem> metaHistory,
         TVector<TRuntimeVolumeParamsValue> volumeParams,
@@ -280,6 +291,15 @@ auto TVolumeState::GetLaggingAgentsMigrationInfo() const
 
 void TVolumeState::ResetMeta(NProto::TVolumeMeta meta)
 {
+    // Invalidate the throttling rule.
+    if (Meta.GetVolumeConfig().GetCloudId() !=
+            meta.GetVolumeConfig().GetCloudId() ||
+        Meta.GetVolumeConfig().GetFolderId() !=
+            meta.GetVolumeConfig().GetFolderId())
+    {
+        ThrottlingRuleOutdated = true;
+    }
+
     Meta = std::move(meta);
     Config = &Meta.GetConfig();
 
@@ -309,6 +329,7 @@ void TVolumeState::ResetThrottlingPolicy(
     ui32 throttlingRuleVersion)
 {
     ThrottlingPolicy.Reset(throttlingRule, throttlingRuleVersion);
+    ThrottlingRuleOutdated = false;
 }
 
 bool TVolumeState::ShouldTrackUsedBlocks() const
@@ -1087,16 +1108,25 @@ void TVolumeState::DeleteCreateFollowerRequestInfo(
         { return requestInfo.Link.Match(link); });
 }
 
-void TVolumeState::StartCreateLeaderRequest()
+void TVolumeState::StartCreateLeaderRequest(const TLeaderFollowerLink& link)
 {
-    Y_DEBUG_ABORT_UNLESS(!CreateLeaderRequestInProgress);
-    CreateLeaderRequestInProgress = true;
+    Y_DEBUG_ABORT_UNLESS(!LeaderLinkBeingCreated);
+    LeaderLinkBeingCreated = link;
 }
 
 void TVolumeState::FinishCreateLeaderRequest()
 {
-    Y_DEBUG_ABORT_UNLESS(CreateLeaderRequestInProgress);
-    CreateLeaderRequestInProgress = false;
+    Y_DEBUG_ABORT_UNLESS(LeaderLinkBeingCreated);
+    LeaderLinkBeingCreated.reset();
+}
+
+std::optional<TLeaderFollowerLink> TVolumeState::FindCreatingLeaderLink(
+    const TLeaderFollowerLink& link) const
+{
+    if (LeaderLinkBeingCreated && LeaderLinkBeingCreated->Match(link)) {
+        return LeaderLinkBeingCreated;
+    }
+    return std::nullopt;
 }
 
 std::optional<TFollowerDiskInfo> TVolumeState::FindFollower(
@@ -1144,6 +1174,14 @@ void TVolumeState::RemoveFollower(const TLeaderFollowerLink& link)
 const TFollowerDisks& TVolumeState::GetAllFollowers() const
 {
     return FollowerDisks;
+}
+
+bool TVolumeState::IsCopyingToFollower() const
+{
+    return AnyOf(FollowerDisks, [](const TFollowerDiskInfo& follower)
+    {
+        return follower.IsCopyInProgress();
+    });
 }
 
 std::optional<TLeaderDiskInfo> TVolumeState::FindLeader(
@@ -1208,6 +1246,87 @@ TString TVolumeState::GetPrincipalDiskId() const
 ELeadershipStatus TVolumeState::GetLeadershipStatus() const
 {
     return LeadershipStatus;
+}
+
+const TOutdatedLeaderDestruction&
+TVolumeState::StartOutdatedLeaderDestructionAttempt()
+{
+    if (!OutdatedLeaderDestruction) {
+        OutdatedLeaderDestruction.emplace(
+            TOutdatedLeaderDestruction{
+                .TryCount = 0,
+                .DelayProvider = TBackoffDelayProvider(
+                    OutdatedLeaderDestructionBackoffDelay,
+                    OutdatedLeaderDestructionMaxBackoffDelay)});
+    }
+
+    ++OutdatedLeaderDestruction->TryCount;
+    return *OutdatedLeaderDestruction;
+}
+
+void TVolumeState::IncreaseOutdatedLeaderDestructionDelay()
+{
+    Y_DEBUG_ABORT_UNLESS(OutdatedLeaderDestruction);
+
+    OutdatedLeaderDestruction->DelayProvider.IncreaseDelay();
+}
+
+bool TVolumeState::IsSourceDiskIdTagRemovalInProgress() const
+{
+    return SourceDiskIdTagRemovalInProgress;
+}
+
+void TVolumeState::StartSourceDiskIdTagRemoval()
+{
+    Y_DEBUG_ABORT_UNLESS(!SourceDiskIdTagRemovalInProgress);
+
+    SourceDiskIdTagRemovalInProgress = true;
+}
+
+void TVolumeState::FinishSourceDiskIdTagRemoval()
+{
+    SourceDiskIdTagRemovalInProgress = false;
+}
+
+bool TVolumeState::IsLeaderLinkBeingRemoved(
+    const TLeaderFollowerLink& link) const
+{
+    return LeaderLinkBeingRemoved == link.LinkUUID;
+}
+
+void TVolumeState::StartRemovingLeaderLink(const TLeaderFollowerLink& link)
+{
+    Y_DEBUG_ABORT_UNLESS(
+        !LeaderLinkBeingRemoved || IsLeaderLinkBeingRemoved(link));
+
+    LeaderLinkBeingRemoved = link.LinkUUID;
+}
+
+void TVolumeState::FinishRemovingLeaderLink(const TLeaderFollowerLink& link)
+{
+    if (IsLeaderLinkBeingRemoved(link)) {
+        LeaderLinkBeingRemoved.reset();
+    }
+}
+
+bool TVolumeState::TryAddPendingLeadershipTransferRequest(
+    TRequestInfoPtr requestInfo,
+    const TLeaderFollowerLink& link)
+{
+    if (PendingLeadershipTransfer) {
+        return false;
+    }
+
+    PendingLeadershipTransfer.emplace(TPendingLeadershipTransfer{
+        .Link = link,
+        .Request = std::move(requestInfo)});
+    return true;
+}
+
+std::optional<TVolumeState::TPendingLeadershipTransfer>
+TVolumeState::TakePendingLeadershipTransfer()
+{
+    return std::exchange(PendingLeadershipTransfer, std::nullopt);
 }
 
 void TVolumeState::UpdateLeadershipStatus()
@@ -1297,7 +1416,9 @@ bool TVolumeState::IsCreateCheckpointOperationRestricted() const
 {
     const bool createFollowerRequestInProgress =
         !CreateFollowerRequests.empty();
-    if (CreateLeaderRequestInProgress || createFollowerRequestInProgress) {
+    if (LeaderLinkBeingCreated || LeaderLinkBeingRemoved ||
+        createFollowerRequestInProgress)
+    {
         return true;
     }
 
@@ -1402,7 +1523,7 @@ TPartitionStatInfo& TVolumeState::CreatePartitionStatInfo(
         diskId,
         tabletId,
         CountersPolicy(),
-        DiagnosticsConfig->GetHistogramCounterOptions()));
+        *DiagnosticsConfig));
     return PartitionStatInfos.back();
 }
 

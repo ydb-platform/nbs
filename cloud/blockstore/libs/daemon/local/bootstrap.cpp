@@ -22,8 +22,8 @@ TConfigInitializerCommonPtr TBootstrapLocal::InitConfigs(int argc, char** argv)
 {
     auto options = std::make_shared<TOptionsLocal>();
     options->Parse(argc, argv);
-    Configs = std::make_shared<TConfigInitializerLocal>(std::move(options));
-    return Configs;
+    ConfigInitializer = std::make_shared<TConfigInitializerLocal>(std::move(options));
+    return ConfigInitializer;
 }
 
 void TBootstrapLocal::InitSpdk()
@@ -69,6 +69,11 @@ ITraceSerializerPtr TBootstrapLocal::GetTraceSerializer()
 void TBootstrapLocal::SetupCellManager()
 {
     CellManager = NCells::CreateCellManagerStub(Service);
+}
+
+void TBootstrapLocal::SetupCellProxy()
+{
+    // no actor system here
 }
 
 void TBootstrapLocal::SetupCellMonitoringActor()

@@ -18,6 +18,7 @@ import (
 	protos "github.com/ydb-platform/nbs/cloud/filestore/public/api/protos"
 	nfs_client "github.com/ydb-platform/nbs/cloud/filestore/public/sdk/go/client"
 	nfs_client_mocks "github.com/ydb-platform/nbs/cloud/filestore/public/sdk/go/client/mocks"
+	"github.com/ydb-platform/nbs/cloud/storage/core/go/protoutil"
 	coreprotos "github.com/ydb-platform/nbs/cloud/storage/core/protos"
 	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 	metrics_mocks "github.com/ydb-platform/nbs/cloud/tasks/metrics/mocks"
@@ -300,9 +301,23 @@ func TestClientGetFileSystemTopologySuccess(t *testing.T) {
 				StrictFileSystemSizeEnforcementEnabled: true,
 				MaxShardCount:                          10,
 				ForceDirectoryCreationInShards:         true,
-				FileShardFileSystemIds:                 []string{"fs-1_file_s1"},
-				CompressNodeRef:                        true,
-				MainFileSystemId:                       "fs-1",
+				ShardTopology: &private_protos.TShardTopology{
+					Shards: []*private_protos.TShardTopology_TShardInfo{
+						{
+							Type:     private_protos.TShardTopology_E_FASTSHARD,
+							RoleMask: protoutil.ProtoFlag(private_protos.TShardTopology_E_FILE),
+							ShardId:  "fs-1_s1",
+							TabletId: 1,
+						},
+						{
+							Type:     private_protos.TShardTopology_E_ORDINARY,
+							RoleMask: protoutil.ProtoFlag(private_protos.TShardTopology_E_DIRECTORY),
+							ShardId:  "fs-1_s2",
+						},
+					},
+				},
+				CompressNodeRef:  true,
+				MainFileSystemId: "fs-1",
 			},
 		),
 		nil,
@@ -312,13 +327,25 @@ func TestClientGetFileSystemTopologySuccess(t *testing.T) {
 	topology, err := c.GetFileSystemTopology(ctx, "fs-1")
 	require.NoError(t, err)
 	require.Equal(t, nfs.FilesystemTopology{
-		ShardFileSystemIDs:                     []string{"fs-1_s1", "fs-1_s2"},
+		ShardFileSystemIDs: []string{"fs-1_s1", "fs-1_s2"},
+		ShardTopology: []nfs.ShardInfo{
+			{
+				Type:     uint32(private_protos.TShardTopology_E_FASTSHARD),
+				RoleMask: protoutil.ProtoFlag(private_protos.TShardTopology_E_FILE),
+				ShardID:  "fs-1_s1",
+				TabletID: 1,
+			},
+			{
+				Type:     uint32(private_protos.TShardTopology_E_ORDINARY),
+				RoleMask: protoutil.ProtoFlag(private_protos.TShardTopology_E_DIRECTORY),
+				ShardID:  "fs-1_s2",
+			},
+		},
 		ShardNo:                                1,
 		DirectoryCreationInShardsEnabled:       true,
 		StrictFileSystemSizeEnforcementEnabled: true,
 		MaxShardCount:                          10,
 		ForceDirectoryCreationInShards:         true,
-		FileShardFileSystemIDs:                 []string{"fs-1_file_s1"},
 		CompressNodeRef:                        true,
 		MainFileSystemID:                       "fs-1",
 	}, topology)
@@ -2169,4 +2196,178 @@ func TestSessionGetNodeAttrNonRetriableError(t *testing.T) {
 
 	nfsMock.AssertExpectations(t)
 	metricsMock.AssertExpectations(t)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func TestClientSetQuotaSuccess(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "SetQuota", true)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On(
+		"SetQuota",
+		mock.Anything,
+		"fs-1",
+		"quota",
+		uint64(1024),
+		uint64(10),
+	).Return(&protos.TQuota{
+		QuotaId:  1,
+		Name:     "quota",
+		MaxBytes: 1024,
+		MaxNodes: 10,
+	}, nil)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	err := c.SetQuota(ctx, "fs-1", "quota", 1024, 10)
+	require.NoError(t, err)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestClientSetQuotaError(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "SetQuota", false)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On(
+		"SetQuota",
+		mock.Anything,
+		"fs-1",
+		"quota",
+		uint64(1024),
+		uint64(10),
+	).Return(nil, testError)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	err := c.SetQuota(ctx, "fs-1", "quota", 1024, 10)
+	require.Error(t, err)
+	require.ErrorIs(t, err, testError)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestClientDeleteQuotaSuccess(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "DeleteQuota", true)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On("DeleteQuota", mock.Anything, "fs-1", "quota").Return(nil)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	err := c.DeleteQuota(ctx, "fs-1", "quota")
+	require.NoError(t, err)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestClientDeleteQuotaError(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "DeleteQuota", false)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On("DeleteQuota", mock.Anything, "fs-1", "quota").
+		Return(testError)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	err := c.DeleteQuota(ctx, "fs-1", "quota")
+	require.Error(t, err)
+	require.ErrorIs(t, err, testError)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestClientDeleteQuotaFilesystemNotFound(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "DeleteQuota", true)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On("DeleteQuota", mock.Anything, "fs-1", "quota").
+		Return(&nfs_client.ClientError{
+			Code:    nfs_client.E_NOT_FOUND,
+			Message: "filesystem not found",
+		})
+
+	c := newTestClient(nfsMock, registryMock)
+
+	err := c.DeleteQuota(ctx, "fs-1", "quota")
+	require.NoError(t, err)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestClientListQuotasSuccess(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "ListQuotas", true)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On("ListQuotas", mock.Anything, "fs-1").Return(
+		[]*protos.TQuota{
+			{QuotaId: 1, Name: "quota1", MaxBytes: 1024, MaxNodes: 10},
+			{QuotaId: 2, Name: "quota2", MaxBytes: 2048, MaxNodes: 20},
+		},
+		[]*protos.TQuotaUsage{
+			{QuotaId: 1, UsedBytes: 512, UsedNodes: 5},
+		},
+		nil,
+	)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	quotas, err := c.ListQuotas(ctx, "fs-1")
+	require.NoError(t, err)
+	require.Equal(t, []nfs.Quota{
+		{
+			QuotaID:   1,
+			Name:      "quota1",
+			MaxBytes:  1024,
+			MaxNodes:  10,
+			UsedBytes: 512,
+			UsedNodes: 5,
+		},
+		{
+			QuotaID:  2,
+			Name:     "quota2",
+			MaxBytes: 2048,
+			MaxNodes: 20,
+		},
+	}, quotas)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestClientListQuotasError(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "ListQuotas", false)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On("ListQuotas", mock.Anything, "fs-1").
+		Return(nil, nil, testError)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	_, err := c.ListQuotas(ctx, "fs-1")
+	require.Error(t, err)
+	require.ErrorIs(t, err, testError)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
 }

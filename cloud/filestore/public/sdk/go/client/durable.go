@@ -342,6 +342,70 @@ func (client *durableClient) UnlinkNode(
 	return resp.(*protos.TUnlinkNodeResponse), err
 }
 
+func (client *durableClient) SetNodeAttr(
+	ctx context.Context,
+	req *protos.TSetNodeAttrRequest,
+) (*protos.TSetNodeAttrResponse, error) {
+
+	resp, err := client.executeRequest(
+		ctx,
+		req,
+		func(ctx context.Context) (response, error) {
+			return client.impl.SetNodeAttr(ctx, req)
+		},
+	)
+
+	return resp.(*protos.TSetNodeAttrResponse), err
+}
+
+func (client *durableClient) SetQuota(
+	ctx context.Context,
+	req *protos.TSetQuotaRequest,
+) (*protos.TSetQuotaResponse, error) {
+
+	resp, err := client.executeRequest(
+		ctx,
+		req,
+		func(ctx context.Context) (response, error) {
+			return client.impl.SetQuota(ctx, req)
+		},
+	)
+
+	return resp.(*protos.TSetQuotaResponse), err
+}
+
+func (client *durableClient) DeleteQuota(
+	ctx context.Context,
+	req *protos.TDeleteQuotaRequest,
+) (*protos.TDeleteQuotaResponse, error) {
+
+	resp, err := client.executeRequest(
+		ctx,
+		req,
+		func(ctx context.Context) (response, error) {
+			return client.impl.DeleteQuota(ctx, req)
+		},
+	)
+
+	return resp.(*protos.TDeleteQuotaResponse), err
+}
+
+func (client *durableClient) ListQuotas(
+	ctx context.Context,
+	req *protos.TListQuotasRequest,
+) (*protos.TListQuotasResponse, error) {
+
+	resp, err := client.executeRequest(
+		ctx,
+		req,
+		func(ctx context.Context) (response, error) {
+			return client.impl.ListQuotas(ctx, req)
+		},
+	)
+
+	return resp.(*protos.TListQuotasResponse), err
+}
+
 func (client *durableClient) ExecuteAction(
 	ctx context.Context,
 	req *protos.TExecuteActionRequest,

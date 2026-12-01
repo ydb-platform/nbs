@@ -2,7 +2,6 @@ import base64
 import json
 import logging
 import os
-import signal
 import tempfile
 import uuid
 
@@ -10,7 +9,7 @@ import yatest.common as common
 
 from cloud.filestore.tests.python.lib.common import daemon_log_files, wait_for
 
-from contrib.ydb.tests.library.harness.daemon import Daemon
+from cloud.storage.core.tools.common.python.daemon import Daemon
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +54,9 @@ class FilestoreCliClient:
         blk_count=100 * 1024 * 1024 * 1024,
         return_stdout=True,
         verbose=False,
+        shard_count=None,
+        fast_shard_count=None,
+        fast_shard_storage_kind=None,
     ):
         cmd = [
             self.__binary_path, "create",
@@ -64,6 +66,15 @@ class FilestoreCliClient:
             "--block-size", str(blk_size),
             "--blocks-count", str(blk_count),
         ] + self.__cmd_opts()
+
+        if shard_count is not None:
+            cmd += ["--shard-count", str(shard_count)]
+
+        if fast_shard_count is not None:
+            cmd += ["--fast-shard-count", str(fast_shard_count)]
+
+        if fast_shard_storage_kind is not None:
+            cmd += ["--fast-shard-storage-kind", fast_shard_storage_kind]
 
         if verbose:
             cmd += ["--verbose", "trace"]
@@ -116,22 +127,25 @@ class FilestoreCliClient:
             cmd.append("--mount-readonly")
 
         logger.info("mounting filestore: " + " ".join(cmd))
-        mount = Daemon(
-            cmd,
-            cwd=self.__cwd,
-            timeout=self.__timeout,
-            **daemon_log_files(prefix="nfs-mnt-%s" % fs, cwd=self.__cwd))
-        mount.start()
-
-        pid = mount.daemon.process.pid
-        logger.info("mount for " + fs + " pid: " + str(pid))
-
-        if not wait_for(lambda: os.path.ismount(path), self.__timeout):
-            os.kill(pid, signal.SIGTERM)
-            raise RuntimeError("failed to mount {} at {} in {}".format(
-                fs, path, self.__timeout))
-
-        return pid
+        with Daemon(
+                commands=[cmd], cwd=self.__cwd,
+                max_stderr_lines_in_error_message=100,
+                stderr_tail=True,
+                **daemon_log_files(prefix="nfs-mnt-%s" % fs, cwd=self.__cwd)) as mount:
+            mount.start()
+            pid = mount.pid
+            logger.info("mount for %s pid: %s", fs, pid)
+            ready = wait_for(
+                lambda: not mount.is_alive() or os.path.ismount(path),
+                self.__timeout)
+            if not mount.is_alive():
+                raise mount.failure(
+                    "failed to mount {} at {}: client pid {} exited while waiting for mount".format(fs, path, pid))
+            if not ready:
+                raise mount.failure(
+                    "failed to mount {} at {}: mount was not ready in {} seconds (client pid {})".format(
+                        fs, path, self.__timeout, pid))
+            return mount.detach().process.pid
 
     def resize(
         self,
@@ -316,6 +330,36 @@ class FilestoreCliClient:
 
         return common.execute(cmd, env=self.__env, check_exit_code=self.__check_exit_code).stdout
 
+    def set_quota(self, fs, name, max_bytes, max_nodes):
+        cmd = [
+            self.__binary_path, "setquota",
+            "--filesystem", fs,
+            "--name", name,
+            "--max-bytes", str(max_bytes),
+            "--max-nodes", str(max_nodes),
+            "--json",
+        ] + self.__cmd_opts()
+
+        return common.execute(cmd, env=self.__env, check_exit_code=self.__check_exit_code).stdout
+
+    def delete_quota(self, fs, name):
+        cmd = [
+            self.__binary_path, "deletequota",
+            "--filesystem", fs,
+            "--name", name,
+        ] + self.__cmd_opts()
+
+        return common.execute(cmd, env=self.__env, check_exit_code=self.__check_exit_code).stdout
+
+    def list_quotas(self, fs):
+        cmd = [
+            self.__binary_path, "listquotas",
+            "--filesystem", fs,
+            "--json",
+        ] + self.__cmd_opts()
+
+        return common.execute(cmd, env=self.__env, check_exit_code=self.__check_exit_code).stdout
+
     def set_node_xattr(self, fs, node_id, name, value, *argv):
         list_args = [str(x) for x in argv]
         cmd = [
@@ -427,7 +471,7 @@ class FilestoreCliClient:
 
         return common.execute(cmd, env=self.__env, check_exit_code=self.__check_exit_code).stdout
 
-    def execute_action(self, action, request, all_shards=False, all_shards_delay=0):
+    def execute_action(self, action, request, all_shards=False, all_shards_delay=0, vhost=False):
         request_file = tempfile.NamedTemporaryFile(mode="w", delete=False)
         json.dump(request, request_file)
         request_file.close()
@@ -435,7 +479,9 @@ class FilestoreCliClient:
             self.__binary_path, "executeaction",
             "--action", action,
             "--input-file", request_file.name,
-        ] + self.__cmd_opts()
+        ] + self.__cmd_opts(vhost=vhost)
+        if vhost:
+            cmd += ["--endpoint", "vhost"]
         if all_shards:
             cmd += ["--all-shards", "--all-shards-delay", str(all_shards_delay)]
         print(cmd)

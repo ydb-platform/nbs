@@ -32,7 +32,7 @@ private:
     const TActorId Sender;
     const ui64 Cookie;
 
-    const TStorageConfigConstPtr Config;
+    const TStorageConfigPtr Config;
 
     const NProto::TResizeVolumeRequestFlags Flags;
     const NProto::TVolumePerformanceProfile PerformanceProfile;
@@ -55,19 +55,19 @@ public:
     TAlterVolumeActor(
         const TActorId& sender,
         ui64 cookie,
-        TStorageConfigConstPtr config,
+        TStorageConfigPtr config,
         const NProto::TResizeVolumeRequest& request);
 
     TAlterVolumeActor(
         const TActorId& sender,
         ui64 cookie,
-        TStorageConfigConstPtr config,
+        TStorageConfigPtr config,
         const NProto::TAlterVolumeRequest& request);
 
     TAlterVolumeActor(
         const TActorId& sender,
         ui64 cookie,
-        TStorageConfigConstPtr config,
+        TStorageConfigPtr config,
         const NPrivateProto::TSetupChannelsRequest& request);
 
     void Bootstrap(const TActorContext& ctx);
@@ -167,7 +167,7 @@ private:
 TAlterVolumeActor::TAlterVolumeActor(
         const TActorId& sender,
         ui64 cookie,
-        TStorageConfigConstPtr config,
+        TStorageConfigPtr config,
         const NProto::TResizeVolumeRequest& request)
     : Sender(sender)
     , Cookie(cookie)
@@ -183,7 +183,7 @@ TAlterVolumeActor::TAlterVolumeActor(
 TAlterVolumeActor::TAlterVolumeActor(
         const TActorId& sender,
         ui64 cookie,
-        TStorageConfigConstPtr config,
+        TStorageConfigPtr config,
         const NProto::TAlterVolumeRequest& request)
     : Sender(sender)
     , Cookie(cookie)
@@ -203,7 +203,7 @@ TAlterVolumeActor::TAlterVolumeActor(
 TAlterVolumeActor::TAlterVolumeActor(
         const TActorId& sender,
         ui64 cookie,
-        TStorageConfigConstPtr config,
+        TStorageConfigPtr config,
         const NPrivateProto::TSetupChannelsRequest& request)
     : Sender(sender)
     , Cookie(cookie)
@@ -499,7 +499,7 @@ void TAlterVolumeActor::HandleStatVolumeResponse(
 
     if (msg->Record.GetIsVolumeOperationRestricted()) {
         Error = MakeError(
-            E_TRY_AGAIN,
+            E_BS_VOLUME_OPERATION_CONFLICT,
             TStringBuilder()
                 << GetOperationString()
                 << "Volume is not allowed while another exclusive volume "
@@ -678,7 +678,7 @@ void TServiceActor::HandleResizeVolume(
 void RegisterAlterVolumeActor(
     const TActorId& sender,
     ui64 cookie,
-    TStorageConfigConstPtr config,
+    TStorageConfigPtr config,
     const NPrivateProto::TSetupChannelsRequest& request,
     const NActors::TActorContext& ctx)
 {

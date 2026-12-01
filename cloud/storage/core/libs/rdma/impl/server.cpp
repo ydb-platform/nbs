@@ -11,6 +11,7 @@
 #include "work_queue.h"
 
 #include <cloud/storage/core/libs/common/context.h>
+#include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/thread.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
@@ -30,14 +31,17 @@
 #include <util/system/thread.h>
 
 #include <atomic>
-#include <variant>
 
 namespace NCloud::NStorage::NRdma {
 
 using namespace NMonitoring;
 
 using TSendWr = TSendWrBase<TResponseMessage>;
-using TRecvWr = TRecvWrBase<TRequestMessage>;
+struct TRecvWr
+    : TRecvWrBase<TRequestMessage>
+{
+    TPooledBuffer EagerBuffer {};
+};
 
 LWTRACE_USING(STORAGE_RDMA_PROVIDER);
 
@@ -264,10 +268,13 @@ private:
     NVerbs::TConnectionPtr Connection;
     TCompletionPoller* CompletionPoller = nullptr;
     IServerHandlerPtr Handler;
+    IServerConnectionHandlerPtr ConnectionHandler;
     TServerConfigPtr Config;
     TEndpointCountersPtr Counters;
     TLog Log;
-    const int NegotiatedProtocolVersion;
+    const ui32 NegotiatedEagerRequestBytes;
+    const ui32 NegotiatedEagerResponseBytes;
+    ui32 MaxInlineData = 0;
     size_t MaxInflightBytes;
 
     struct {
@@ -310,6 +317,9 @@ private:
     // it doesn't really need to be atomic
     ui64 ExecutingRequests{0};
 
+    // This variable only gets accessed from the CM thread
+    bool Connected = false;
+
 public:
     static TServerSession* FromEvent(rdma_cm_event* event)
     {
@@ -322,15 +332,18 @@ public:
         NVerbs::TConnectionPtr connection,
         TCompletionPoller* completionPoller,
         IServerHandlerPtr handler,
+        IServerConnectionHandlerPtr connectionHandler,
         TServerConfigPtr config,
         TEndpointCountersPtr stats,
         TLog log,
-        int protocolVersion);
+        ui32 negotiatedEagerRequestBytes,
+        ui32 negotiatedEagerResponseBytes);
 
     ~TServerSession() override;
 
     // called from CM thread
     void CreateQP();
+    ui32 CreateQueuePair(ui32 maxInlineData);
     void SetupQP();
     void Start() noexcept;
     void Stop() noexcept;
@@ -349,7 +362,8 @@ private:
     // called from CQ thread
     void HandleQueuedRequests() noexcept;
     void RecvRequest(TRecvWr* recv) noexcept;
-    void RecvRequestCompleted(TRecvWr* recv) noexcept;
+    void RecvRequestCompleted(TRecvWr* recv, ui32 byteLen) noexcept;
+    void AttachEagerBuffer(TRecvWr* recv);
     void ReadRequestData(TRequestPtr req, TSendWr* send) noexcept;
     void ReadRequestDataCompleted(TSendWr* send) noexcept;
     void ExecuteRequest(TRequestPtr req) noexcept;
@@ -373,18 +387,22 @@ TServerSession::TServerSession(
         NVerbs::TConnectionPtr connection,
         TCompletionPoller* completionPoller,
         IServerHandlerPtr handler,
+        IServerConnectionHandlerPtr connectionHandler,
         TServerConfigPtr config,
         TEndpointCountersPtr stats,
         TLog log,
-        int protocolVersion)
+        ui32 negotiatedEagerRequestBytes,
+        ui32 negotiatedEagerResponseBytes)
     : Verbs(std::move(verbs))
     , Connection(std::move(connection))
     , CompletionPoller(completionPoller)
     , Handler(std::move(handler))
+    , ConnectionHandler(std::move(connectionHandler))
     , Config(std::move(config))
     , Counters(std::move(stats))
     , Log(std::move(log))
-    , NegotiatedProtocolVersion(protocolVersion)
+    , NegotiatedEagerRequestBytes(negotiatedEagerRequestBytes)
+    , NegotiatedEagerResponseBytes(negotiatedEagerResponseBytes)
     , MaxInflightBytes(Config->MaxInflightBytes)
     , SendBuffers(Config->BufferPool)
     , RecvBuffers(Config->BufferPool)
@@ -415,25 +433,23 @@ void TServerSession::CreateQP()
         CompletionChannel.get(),
         0);   // comp_vector
 
-    ibv_qp_init_attr qp_attrs = {
-        .qp_context = nullptr,
-        .send_cq = CompletionQueue.get(),
-        .recv_cq = CompletionQueue.get(),
-        .cap = {
-            .max_send_wr = Config->SendQueueSize,
-            .max_recv_wr = Config->RecvQueueSize,
-            .max_send_sge = RDMA_MAX_SEND_SGE,
-            .max_recv_sge = RDMA_MAX_RECV_SGE,
-            .max_inline_data = 16,
-        },
-        .qp_type = IBV_QPT_RC,
-        .sq_sig_all = 1,
-    };
+    const ui32 maxInlineData = Min<ui32>(
+        Config->MaxInlineResponseBytes,
+        sizeof(TResponseMessage) + NegotiatedEagerResponseBytes);
 
-    if (Config->VerbsQP) {
-        Connection->qp = Verbs->CreateQP(Connection->pd, &qp_attrs);
+    if (maxInlineData > RDMA_DEFAULT_INLINE_DATA) {
+        try {
+            MaxInlineData = Min(CreateQueuePair(maxInlineData), maxInlineData);
+        } catch (const TServiceError& e) {
+            RDMA_WARN(
+                "unable to create QP with max_inline_data "
+                << maxInlineData << ", inline responses are disabled: "
+                << e.what());
+            CreateQueuePair(RDMA_DEFAULT_INLINE_DATA);
+        }
     } else {
-        Verbs->RdmaCreateQP(Connection.get(), &qp_attrs);
+        MaxInlineData =
+            Min(CreateQueuePair(RDMA_DEFAULT_INLINE_DATA), maxInlineData);
     }
 
     SendBuffers.Init(
@@ -485,9 +501,52 @@ void TServerSession::CreateQP()
         wr.sg_list[0].addr = requestMsg;
         wr.sg_list[0].length = sizeof(TRequestMessage);
 
+        if (NegotiatedEagerRequestBytes) {
+            // TODO(#7094): share eager buffers between sessions via SRQ
+            AttachEagerBuffer(&wr);
+        }
+
         RecvQueue.Push(&wr);
         requestMsg += sizeof(TRequestMessage);
     }
+}
+
+ui32 TServerSession::CreateQueuePair(ui32 maxInlineData)
+{
+    ibv_qp_init_attr qp_attrs = {
+        .qp_context = nullptr,
+        .send_cq = CompletionQueue.get(),
+        .recv_cq = CompletionQueue.get(),
+        .cap = {
+            .max_send_wr = Config->SendQueueSize,
+            .max_recv_wr = Config->RecvQueueSize,
+            .max_send_sge = RDMA_MAX_SEND_SGE,
+            .max_recv_sge = RDMA_MAX_RECV_SGE,
+            .max_inline_data = maxInlineData,
+        },
+        .qp_type = IBV_QPT_RC,
+        .sq_sig_all = 1,
+    };
+
+    if (Config->VerbsQP) {
+        Connection->qp = Verbs->CreateQP(Connection->pd, &qp_attrs);
+    } else {
+        Verbs->RdmaCreateQP(Connection.get(), &qp_attrs);
+    }
+
+    return qp_attrs.cap.max_inline_data;
+}
+
+void TServerSession::AttachEagerBuffer(TRecvWr* recv)
+{
+    recv->EagerBuffer = RecvBuffers.AcquireBuffer(NegotiatedEagerRequestBytes);
+
+    recv->wr.num_sge = 2;
+    recv->sg_list[1] = {
+        .addr = recv->EagerBuffer.Address,
+        .length = NegotiatedEagerRequestBytes,
+        .lkey = recv->EagerBuffer.LKey,
+    };
 }
 
 TServerSession::~TServerSession()
@@ -512,6 +571,9 @@ TServerSession::~TServerSession()
 
     if (RecvBuffers.Initialized()) {
         RecvBuffers.ReleaseBuffer(RecvBuffer);
+        for (auto& wr: RecvWrs) {
+            RecvBuffers.ReleaseBuffer(wr.EagerBuffer);
+        }
     }
 
     SendQueue.Clear();
@@ -595,7 +657,7 @@ void TServerSession::HandleQueuedRequests() noexcept
                 break;
 
             case ERequestState::ExecuteRequest:
-                if (req->ResponseBytes) {
+                if (req->ResponseBytes > NegotiatedEagerResponseBytes) {
                     WriteResponseData(std::move(req), send);
                 } else {
                     SendResponse(std::move(req), send);
@@ -746,7 +808,7 @@ void TServerSession::HandleCompletionEvent(ibv_wc* wc) noexcept
         case IBV_WC_RECV: {
             TRecvWr* recv = &RecvWrs[id.Index];
             RDMA_TRACE(recv << " completed");
-            RecvRequestCompleted(recv);
+            RecvRequestCompleted(recv, wc->byte_len);
             break;
         }
 
@@ -827,15 +889,12 @@ void TServerSession::FreeRequest(TRequestPtr req, TSendWr* send) noexcept
     SendQueue.Push(send);
 }
 
-void TServerSession::RecvRequestCompleted(TRecvWr* recv) noexcept
+void TServerSession::RecvRequestCompleted(TRecvWr* recv, ui32 byteLen) noexcept
 {
     const auto* msg = recv->Message();
-    const int version = ParseMessageHeader(msg);
 
-    if (version != NegotiatedProtocolVersion) {
-        RDMA_ERROR(
-            recv << " incompatible protocol version " << version
-                 << ", expected " << static_cast<int>(NegotiatedProtocolVersion));
+    if (!IsValidMessageHeader(msg)) {
+        RDMA_ERROR(recv << " invalid message header");
 
         Counters->RecvRequestCompleted();
         Counters->Error();
@@ -859,6 +918,24 @@ void TServerSession::RecvRequestCompleted(TRecvWr* recv) noexcept
 
     Counters->RecvRequestCompleted();
     Counters->RequestStarted();
+
+    const bool eager = byteLen > sizeof(TRequestMessage);
+
+    if (byteLen != sizeof(TRequestMessage) + (eager ? req->In.Length : 0) ||
+        (eager && req->In.Length > NegotiatedEagerRequestBytes))
+    {
+        RDMA_ERROR(
+            recv << " unexpected message length " << byteLen
+                 << ", request payload " << req->In.Length);
+
+        Counters->Error();
+        RecvRequest(recv);  // should always be posted
+        RejectRequest(
+            std::move(req),
+            RDMA_PROTO_INVALID_REQUEST,
+            "malformed request");
+        return;
+    }
 
     if (req->In.Length > Config->MaxBufferSize) {
         RDMA_ERROR(
@@ -900,6 +977,11 @@ void TServerSession::RecvRequestCompleted(TRecvWr* recv) noexcept
         RejectRequest(std::move(req), RDMA_PROTO_THROTTLED, "throttled");
         return;
     }
+
+    if (eager) {
+        req->InBuffer = recv->EagerBuffer;
+        AttachEagerBuffer(recv);
+    }
     RecvRequest(recv);  // should always be posted
 
     MaxInflightBytes -= req->In.Length + req->Out.Length;
@@ -908,7 +990,7 @@ void TServerSession::RecvRequestCompleted(TRecvWr* recv) noexcept
         req->OutBuffer = SendBuffers.AcquireBuffer(req->Out.Length);
     }
 
-    if (req->In.Length) {
+    if (req->In.Length && !eager) {
         req->InBuffer = RecvBuffers.AcquireBuffer(req->In.Length);
 
         if (auto* send = SendQueue.Pop()) {
@@ -929,6 +1011,8 @@ void TServerSession::RejectRequest(
     ui32 status,
     TStringBuf message) noexcept
 {
+    const ui32 clientOutLength = req->Out.Length;
+
     req->State = ERequestState::ExecuteRequest;
     req->Status = status;
     req->In.Length = 0;
@@ -937,12 +1021,16 @@ void TServerSession::RejectRequest(
     req->ResponseBytes = SerializeError(
         E_REJECTED,
         message,
-        static_cast<TStringBuf>(req->OutBuffer));
+        static_cast<TStringBuf>(req->OutBuffer).Head(clientOutLength));
 
     MaxInflightBytes -= req->Out.Length;
 
     if (auto* send = SendQueue.Pop()) {
-        WriteResponseData(std::move(req), send);
+        if (req->ResponseBytes > NegotiatedEagerResponseBytes) {
+            WriteResponseData(std::move(req), send);
+        } else {
+            SendResponse(std::move(req), send);
+        }
     } else {
         // no more WRs available
         Counters->RequestEnqueued();
@@ -1107,11 +1195,30 @@ void TServerSession::SendResponse(TRequestPtr req, TSendWr* send) noexcept
     auto* responseMsg = send->Message();
     Zero(*responseMsg);
 
-    InitMessageHeader(responseMsg, NegotiatedProtocolVersion);
+    InitMessageHeader(responseMsg);
 
     responseMsg->ReqId = req->ReqId;
     responseMsg->Status = req->Status;
     responseMsg->ResponseBytes = req->ResponseBytes;
+
+    ui32 sendBytes = sizeof(TResponseMessage);
+
+    if (req->ResponseBytes &&
+        req->ResponseBytes <= NegotiatedEagerResponseBytes)
+    {
+        send->wr.num_sge = 2;
+        send->sg_list[1] = {
+            .addr = req->OutBuffer.Address,
+            .length = req->ResponseBytes,
+            .lkey = req->OutBuffer.LKey,
+        };
+
+        sendBytes += req->ResponseBytes;
+    } else {
+        send->wr.num_sge = 1;
+    }
+
+    send->wr.send_flags = sendBytes <= MaxInlineData ? IBV_SEND_INLINE : 0;
 
     try {
         auto& cc = req->CallContext;
@@ -1154,6 +1261,30 @@ void TServerSession::SendResponseCompleted(TSendWr* send) noexcept
 
 ////////////////////////////////////////////////////////////////////////////////
 
+class TSingleHandlerEndpointHandler final
+    : public IServerEndpointHandler
+{
+private:
+    const IServerHandlerPtr Handler;
+
+public:
+    explicit TSingleHandlerEndpointHandler(IServerHandlerPtr handler)
+        : Handler(std::move(handler))
+    {}
+
+    TResultOrError<TServerConnection> HandleConnect(
+        TStringBuf externalData) override
+    {
+        Y_UNUSED(externalData);
+        return TServerConnection{
+            .RequestHandler = Handler,
+            .ConnectionHandler = nullptr,
+        };
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 class TServerEndpoint final
     : public IServerEndpoint
 {
@@ -1166,7 +1297,7 @@ private:
     NVerbs::TConnectionPtr Connection;
     TString Host;
     ui32 Port;
-    IServerHandlerPtr Handler;
+    IServerEndpointHandlerPtr EndpointHandler;
 
 public:
     TServerEndpoint(
@@ -1174,12 +1305,12 @@ public:
             NVerbs::TConnectionPtr connection,
             TString host,
             ui32 port,
-            IServerHandlerPtr handler)
+            IServerEndpointHandlerPtr endpointHandler)
         : Verbs(std::move(verbs))
         , Connection(std::move(connection))
         , Host(std::move(host))
         , Port(port)
-        , Handler(std::move(handler))
+        , EndpointHandler(std::move(endpointHandler))
     {
         Connection->context = this;
     }
@@ -1208,7 +1339,7 @@ public:
         req->ResponseBytes = SerializeError(
             error,
             message,
-            static_cast<TStringBuf>(req->OutBuffer));
+            static_cast<TStringBuf>(req->OutBuffer).Head(req->Out.Length));
 
         if (auto session = req->Session.lock()) {
             session->EnqueueRequest(std::move(req));
@@ -1593,6 +1724,10 @@ public:
         TString host,
         ui32 port,
         IServerHandlerPtr handler) override;
+    IServerEndpointPtr StartEndpoint(
+        TString host,
+        ui32 port,
+        IServerEndpointHandlerPtr endpointHandler) override;
     void DumpHtml(IOutputStream& out) const override;
 
 private:
@@ -1604,12 +1739,13 @@ private:
     void HandleConnectRequest(
         TServerEndpoint* endpoint, rdma_cm_event* event) noexcept;
     void Accept(
-        TServerEndpoint* endpoint,
         rdma_cm_event* event,
-        int protocolVersion) noexcept;
+        TServerConnection connection,
+        ui32 eagerBytes,
+        ui32 eagerResponseBytes) noexcept;
     void HandleConnected(TServerSession* session) noexcept;
     void HandleDisconnected(TServerSession* session) noexcept;
-    void Reject(rdma_cm_id* id, int status, int protocolVersion) noexcept;
+    void Reject(rdma_cm_id* id, int status) noexcept;
     TCompletionPoller* PickPoller() noexcept;
 };
 
@@ -1638,13 +1774,11 @@ void TServer::Start()
     auto countersGroup = ObservabilityProvider.CreateCounters();
     Counters->Register(*countersGroup);
 
-    CompletionPollers.resize(Config->PollerThreads);
-    for (size_t i = 0; i < CompletionPollers.size(); ++i) {
-        CompletionPollers[i] = std::make_unique<TCompletionPoller>(
-            Verbs,
-            Config,
-            Log);
-        CompletionPollers[i]->Start();
+    CompletionPollers.reserve(Config->PollerThreads);
+    for (size_t i = 0; i < Config->PollerThreads; ++i) {
+        auto& poller = CompletionPollers.emplace_back(
+            std::make_unique<TCompletionPoller>(Verbs, Config, Log));
+        poller->Start();
     }
 
     Config->Validate(Log);
@@ -1682,6 +1816,17 @@ IServerEndpointPtr TServer::StartEndpoint(
     ui32 port,
     IServerHandlerPtr handler)
 {
+    return StartEndpoint(
+        std::move(host),
+        port,
+        std::make_shared<TSingleHandlerEndpointHandler>(std::move(handler)));
+}
+
+IServerEndpointPtr TServer::StartEndpoint(
+    TString host,
+    ui32 port,
+    IServerEndpointHandlerPtr endpointHandler)
+{
     if (ConnectionPoller == nullptr) {
         RDMA_ERROR("unable to start endpoint: connection poller is down");
         return nullptr;
@@ -1693,7 +1838,7 @@ IServerEndpointPtr TServer::StartEndpoint(
             ConnectionPoller->CreateConnection(Config->IpTypeOfService),
             std::move(host),
             port,
-            std::move(handler));
+            std::move(endpointHandler));
 
         Listen(endpoint.get());
 
@@ -1894,17 +2039,10 @@ void TServer::HandleConnectRequest(
     RDMA_DEBUG("validate " << Verbs->GetPeer(event->id));
 
     if (connectParams->private_data == nullptr ||
-        connectParams->private_data_len < sizeof(TConnectMessage))
+        connectParams->private_data_len < sizeof(TConnectMessage) ||
+        !IsValidMessageHeader(connectParams->private_data))
     {
-        Reject(event->id, RDMA_PROTO_INVALID_REQUEST, RDMA_PROTO_VERSION);
-        return;
-    }
-
-    const int protocolVersion = ParseMessageHeader(connectParams->private_data);
-    if (protocolVersion < RDMA_PROTO_PREV_VERSION ||
-        protocolVersion > RDMA_PROTO_VERSION)
-    {
-        Reject(event->id, RDMA_PROTO_INVALID_REQUEST, RDMA_PROTO_VERSION);
+        Reject(event->id, RDMA_PROTO_INVALID_REQUEST);
         return;
     }
 
@@ -1918,7 +2056,7 @@ void TServer::HandleConnectRequest(
                 << connectMsg->SendQueueSize
                 << " is greater than server's recv queue size "
                 << Config->RecvQueueSize);
-            Reject(event->id, RDMA_PROTO_CONFIG_MISMATCH, protocolVersion);
+            Reject(event->id, RDMA_PROTO_CONFIG_MISMATCH);
             return;
         }
         if (Config->SendQueueSize > connectMsg->RecvQueueSize) {
@@ -1927,7 +2065,7 @@ void TServer::HandleConnectRequest(
                 << connectMsg->RecvQueueSize
                 << " is less than server's send queue size "
                 << Config->SendQueueSize);
-            Reject(event->id, RDMA_PROTO_CONFIG_MISMATCH, protocolVersion);
+            Reject(event->id, RDMA_PROTO_CONFIG_MISMATCH);
             return;
         }
         if (connectMsg->MaxBufferSize > Config->MaxBufferSize) {
@@ -1936,28 +2074,70 @@ void TServer::HandleConnectRequest(
                 << connectMsg->MaxBufferSize
                 << " is greater than server's max buffer size "
                 << Config->MaxBufferSize);
-            Reject(event->id, RDMA_PROTO_CONFIG_MISMATCH, protocolVersion);
+            Reject(event->id, RDMA_PROTO_CONFIG_MISMATCH);
             return;
         }
     }
 
-    Accept(endpoint, event, protocolVersion);
+    TStringBuf externalData;
+    ui32 clientEagerResponseBytes = 0;
+
+    TOptionReader options(
+        connectMsg + 1,
+        connectParams->private_data_len - sizeof(TConnectMessage));
+    if (!options.ReadData(RDMA_CONNECT_OPTION_EXTERNAL_DATA, &externalData) ||
+        !options.ReadValue(
+            RDMA_CONNECT_OPTION_EAGER_RESPONSE_BYTES,
+            &clientEagerResponseBytes))
+    {
+        RDMA_ERROR("Failed to parse options of the connect message");
+        Reject(event->id, RDMA_PROTO_INVALID_REQUEST);
+        return;
+    }
+
+    auto [connection, error] = SafeExecute<TResultOrError<TServerConnection>>(
+        [&] { return endpoint->EndpointHandler->HandleConnect(externalData); });
+
+    if (!HasError(error) && !connection.RequestHandler) {
+        error = MakeError(E_INVALID_STATE, "no handler for the connection");
+    }
+
+    if (HasError(error)) {
+        RDMA_ERROR(
+            "connect from "
+            << Verbs->GetPeer(event->id)
+            << " is rejected by the handler: " << FormatError(error));
+        Reject(event->id, RDMA_PROTO_REJECTED);
+        return;
+    }
+
+    const ui32 eagerBytes = Min<ui32>(
+        connectMsg->MaxEagerRequestBytes,
+        Config->MaxEagerRequestBytes);
+
+    const ui32 eagerResponseBytes =
+        Min(clientEagerResponseBytes, Config->MaxEagerResponseBytes);
+
+    Accept(event, std::move(connection), eagerBytes, eagerResponseBytes);
 }
 
 void TServer::Accept(
-    TServerEndpoint* endpoint,
     rdma_cm_event* event,
-    int protocolVersion) noexcept
+    TServerConnection connection,
+    ui32 eagerBytes,
+    ui32 eagerResponseBytes) noexcept
 {
     auto session = std::make_shared<TServerSession>(
         Verbs,
         NVerbs::WrapPtr(event->id),
         PickPoller(),
-        endpoint->Handler,
+        std::move(connection.RequestHandler),
+        std::move(connection.ConnectionHandler),
         Config,
         Counters,
         Log,
-        protocolVersion);
+        eagerBytes,
+        eagerResponseBytes);
 
     try {
         session->CreateQP();
@@ -1965,8 +2145,9 @@ void TServer::Accept(
         TAcceptMessage acceptMsg = {
             .KeepAliveTimeout =
                 SafeCast<ui16>(Config->KeepAliveTimeout.MilliSeconds()),
+            .MaxEagerRequestBytes = eagerBytes,
         };
-        InitMessageHeader(&acceptMsg, protocolVersion);
+        InitMessageHeader(&acceptMsg);
 
         rdma_conn_param acceptParams = {
             .private_data = &acceptMsg,
@@ -1982,7 +2163,11 @@ void TServer::Accept(
             Verbs->SetAckTimeout(event->id, Config->QpTimeout);
         }
 
-        RDMA_DEBUG("accept " << Verbs->GetPeer(event->id));
+        RDMA_INFO(
+            "accept " << Verbs->GetPeer(event->id) << " (eager " << eagerBytes
+                      << "B, eager response " << eagerResponseBytes
+                      << "B, max inline data " << session->MaxInlineData
+                      << "B)");
         Verbs->Accept(event->id, &acceptParams);
 
         // transfer session ownership to the poller
@@ -1991,7 +2176,7 @@ void TServer::Accept(
     } catch (const TServiceError& e) {
         RDMA_ERROR(e.what())
         Counters->Error();
-        Reject(event->id, RDMA_PROTO_FAIL, protocolVersion);
+        Reject(event->id, RDMA_PROTO_FAIL);
     }
 }
 
@@ -1999,6 +2184,10 @@ void TServer::HandleConnected(TServerSession* session) noexcept
 {
     try {
         session->SetupQP();
+        if (session->ConnectionHandler) {
+            session->Connected = true;
+            session->ConnectionHandler->HandleConnected();
+        }
         session->Start();
         session->CompletionPoller->Attach(session);
         RDMA_INFO(session->Log, "connected");
@@ -2015,38 +2204,27 @@ void TServer::HandleDisconnected(TServerSession* session) noexcept
     RDMA_INFO(
         session->Log,
         "disconnect from " << Verbs->GetPeer(session->Connection.get()));
+    if (session->Connected) {
+        session->Connected = false;
+        session->ConnectionHandler->HandleDisconnected();
+    }
     session->Flush();
 }
 
-void TServer::Reject(rdma_cm_id* id, int status, int protocolVersion) noexcept
+void TServer::Reject(rdma_cm_id* id, int status) noexcept
 {
     RDMA_INFO("reject " << Verbs->GetPeer(id) << " with status " << status);
 
-    std::variant<TRejectMessage, TRejectMessage2> rejectMsg;
-    void* rejectMsgPtr = nullptr;
-    size_t rejectMsgSize = 0;
-    if (protocolVersion == RDMA_PROTO_PREV_VERSION) {
-        rejectMsg = TRejectMessage{
-            .Status = SafeCast<ui16>(status),
-            .QueueSize = SafeCast<ui16>(Config->SendQueueSize),
-            .MaxBufferSize = SafeCast<ui32>(Config->MaxBufferSize),
-        };
-        rejectMsgPtr = &std::get<TRejectMessage>(rejectMsg);
-        rejectMsgSize = sizeof(TRejectMessage);
-    } else {
-        rejectMsg = TRejectMessage2{
-            .Status = SafeCast<ui16>(status),
-            .SendQueueSize = SafeCast<ui16>(Config->SendQueueSize),
-            .RecvQueueSize = SafeCast<ui16>(Config->RecvQueueSize),
-            .MaxBufferSize = SafeCast<ui32>(Config->MaxBufferSize),
-        };
-        rejectMsgPtr = &std::get<TRejectMessage2>(rejectMsg);
-        rejectMsgSize = sizeof(TRejectMessage2);
-    }
-    InitMessageHeader(rejectMsgPtr, protocolVersion);
+    TRejectMessage rejectMsg = {
+        .Status = SafeCast<ui16>(status),
+        .SendQueueSize = SafeCast<ui16>(Config->SendQueueSize),
+        .RecvQueueSize = SafeCast<ui16>(Config->RecvQueueSize),
+        .MaxBufferSize = SafeCast<ui32>(Config->MaxBufferSize),
+    };
+    InitMessageHeader(&rejectMsg);
 
     try {
-        Verbs->Reject(id, rejectMsgPtr, rejectMsgSize);
+        Verbs->Reject(id, &rejectMsg, sizeof(rejectMsg));
 
     } catch (const TServiceError& e) {
         Counters->Error();
@@ -2077,9 +2255,7 @@ inline IOutputStream& operator<<(IOutputStream& out, TRecvWr* recv)
 {
     out << "RECV " << TWorkRequestId(recv->wr.wr_id);
     if (auto msg = recv->Message()) {
-        if (auto ver = ParseMessageHeader(msg);
-            ver == RDMA_PROTO_VERSION || ver == RDMA_PROTO_PREV_VERSION)
-        {
+        if (IsValidMessageHeader(msg)) {
             out << " [request=" << msg->ReqId << "]";
         }
     }

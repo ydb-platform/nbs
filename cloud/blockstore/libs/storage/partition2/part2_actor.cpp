@@ -39,8 +39,8 @@ const TPartitionActor::TStateInfo TPartitionActor::States[STATE_MAX] = {
 TPartitionActor::TPartitionActor(
     const TActorId& owner,
     TTabletStorageInfoPtr storage,
-    TStorageConfigConstPtr config,
-    TDiagnosticsConfigConstPtr diagnosticsConfig,
+    TStorageConfigPtr config,
+    TDiagnosticsConfigPtr diagnosticsConfig,
     IProfileLogPtr profileLog,
     IBlockDigestGeneratorPtr blockDigestGenerator,
     NProto::TPartitionConfig partitionConfig,
@@ -152,7 +152,7 @@ void TPartitionActor::RegisterCounters(const TActorContext& ctx)
     if (!PartCounters) {
         PartCounters = CreatePartitionDiskCounters(
             EPublishingPolicy::Repl,
-            DiagnosticsConfig->GetHistogramCounterOptions());
+            *DiagnosticsConfig);
     }
 }
 

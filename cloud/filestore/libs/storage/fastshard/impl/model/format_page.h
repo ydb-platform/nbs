@@ -2,7 +2,7 @@
 
 #include "page_store.h"
 
-#include <cloud/filestore/libs/service/error.h>
+#include <cloud/storage/core/libs/common/error.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
@@ -31,7 +31,7 @@ private:
     IPageStorePtr PageStore;
 
 public:
-    ui64 Init(ui64 pageNo, IPageStorePtr pageStore);
+    void Init(ui64 pageNo, IPageStorePtr pageStore);
 
     NProto::TError RegisterStart(
         ui32 minVersion,

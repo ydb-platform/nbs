@@ -2,6 +2,7 @@
 
 #include "public.h"
 
+#include <cloud/blockstore/libs/diagnostics/config.h>
 #include <cloud/blockstore/libs/storage/api/service.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
 
@@ -39,6 +40,10 @@ class TVolumeBalancerState
 
         ui32 SufferCount = 0;
 
+        // Estimated time to process the reported load statistics with the
+        // configured read/write IOPS and bandwidth
+        std::optional<TDuration> Cost;
+
         TVolumeInfo(TDuration pullInterval);
     };
 
@@ -46,7 +51,8 @@ public:
     using TPerfGuaranteesMap = THashMap<TString, ui32>;
 
 private:
-    TStorageConfigConstPtr StorageConfig;
+    TStorageConfigPtr StorageConfig;
+    const TDiagnosticsConfigPtr DiagnosticsConfig;
 
     ui64 CpuLack = 0;
 
@@ -62,8 +68,13 @@ private:
 
     TDuration PullDelayResetTimespan;
 
+    IVolumeBalancerSwitchPtr VolumeBalancerSwitch;
+
 public:
-    TVolumeBalancerState(TStorageConfigConstPtr storageConfig);
+    TVolumeBalancerState(
+        TStorageConfigPtr storageConfig,
+        TDiagnosticsConfigPtr diagnosticsConfig,
+        IVolumeBalancerSwitchPtr volumeBalancerSwitch);
 
     TString GetVolumeToPush() const;
     TString GetVolumeToPull() const;
@@ -83,9 +94,7 @@ public:
 
     bool GetEnabled() const
     {
-        return StorageConfig->GetVolumePreemptionType() !=
-                   NProto::PREEMPTION_NONE &&
-               IsEnabled;
+        return IsEnabled;
     }
 
     void SetVolumeInProgress(TString volume)
@@ -112,9 +121,21 @@ private:
     void UpdateVolumeToPush();
     void UpdateVolumeToPull(TInstant now);
 
-    bool IsVolumePreemptible(
+    bool IsPreemptionEnabled(
         const TString& diskId,
         const TVolumeInfo& volume) const;
+
+    bool IsVolumePreemptibleToPush(
+        const TString& diskId,
+        const TVolumeInfo& volume) const;
+
+    bool IsVolumePreemptibleToPull(
+        const TString& diskId,
+        const TVolumeInfo& volume,
+        TInstant now) const;
+
+    std::optional<TDuration> CalculateCostPerIO(
+        const NProto::TVolumeBalancerDiskStats& stats) const;
 };
 
 }   // namespace NCloud::NBlockStore::NStorage

@@ -20,6 +20,7 @@ SRCS(
     compaction_map.cpp
     deletion_markers.cpp
     fresh_blocks.cpp
+    filesystem_event_subscriptions.cpp
     fresh_bytes.cpp
     garbage_queue.cpp
     group_by.cpp
@@ -44,7 +45,7 @@ SRCS(
     split_range.cpp
     throttler_logger.cpp
     throttling_policy.cpp
-    truncate_queue.cpp
+    xattr_acl_helpers.cpp
 )
 
 PEERDIR(
@@ -56,6 +57,7 @@ PEERDIR(
     cloud/storage/core/libs/common
     cloud/storage/core/libs/tablet/model
     cloud/storage/core/libs/throttling
+    cloud/storage/core/protos
 
     library/cpp/containers/intrusive_rb_tree
     library/cpp/containers/stack_vector

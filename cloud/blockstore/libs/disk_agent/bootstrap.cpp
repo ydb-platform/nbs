@@ -212,7 +212,7 @@ public:
 };
 
 NCloud::NStorage::NRdma::TServerConfigPtr CreateRdmaServerConfig(
-    NRdma::TRdmaConfig& config)
+    const NRdma::TRdmaConfig& config)
 {
     return NCloud::NStorage::NRdma::CreateServerConfigPtr(config.GetServer());
 }
@@ -355,7 +355,7 @@ void TBootstrap::InitProfileLog()
     }
 }
 
-void TBootstrap::InitRdmaServer(NRdma::TRdmaConfig& config)
+void TBootstrap::InitRdmaServer(const NRdma::TRdmaConfig& config)
 {
     try {
         if (config.GetServerEnabled()) {
@@ -488,7 +488,7 @@ bool TBootstrap::InitKikimrService()
         Log);
 
     if (cmsConfig) {
-        Configs->ApplyCMSConfigs(std::move(*cmsConfig));
+        Configs->ApplyCMSConfigs(std::move(cmsConfig->AppConfig));
     }
 
     STORAGE_INFO("CMS configs initialized");

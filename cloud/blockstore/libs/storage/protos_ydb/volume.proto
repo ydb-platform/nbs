@@ -7,6 +7,7 @@ import "cloud/blockstore/libs/storage/protos/part.proto";
 import "cloud/blockstore/libs/storage/protos/volume.proto";
 import "cloud/blockstore/public/api/protos/headers.proto";
 import "cloud/blockstore/public/api/protos/volume.proto";
+import "cloud/storage/core/protos/compression.proto";
 import "cloud/storage/core/protos/error.proto";
 
 import "contrib/ydb/core/protos/base.proto";
@@ -142,6 +143,17 @@ message TBlobPiece
     // Ranges of consecutive blocks contained in this blob.
     // Required field.
     repeated TRangeInBlob Ranges = 3;
+
+    message TNotCompressedBlobPieceMarker
+    {
+    }
+
+    // Required compression information. An unset oneof is invalid.
+    oneof CompressionMetadata
+    {
+        TNotCompressedBlobPieceMarker NotCompressedMarker = 4;
+        NCloud.NProto.TBlobCompressionInfo CompressedMetadata = 5;
+    }
 }
 
 message TDescribeBlocksResponse

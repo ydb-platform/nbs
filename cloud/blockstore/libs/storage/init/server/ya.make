@@ -7,10 +7,12 @@ SRCS(
 PEERDIR(
     cloud/blockstore/libs/common
     cloud/blockstore/libs/config
+    cloud/blockstore/libs/configs_manager
     cloud/blockstore/libs/diagnostics
     cloud/blockstore/libs/kikimr
     cloud/blockstore/libs/spdk/iface
     cloud/blockstore/libs/storage/api
+    cloud/blockstore/libs/storage/cell_proxy
     cloud/blockstore/libs/storage/core
     cloud/blockstore/libs/storage/disk_agent
     cloud/blockstore/libs/storage/disk_agent/model

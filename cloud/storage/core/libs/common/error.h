@@ -147,6 +147,10 @@ enum EWellKnownResultCodes: ui32
     E_BS_RESOURCE_EXHAUSTED      = MAKE_BLOCKSTORE_ERROR(4),
     E_BS_DISK_ALLOCATION_FAILED  = MAKE_BLOCKSTORE_ERROR(5),
     E_BS_MOUNT_CONFLICT          = MAKE_BLOCKSTORE_ERROR(6),
+    // A volume operation (e.g. ResizeVolume or AlterVolume) is blocked by
+    // another operation or volume state, such as checkpoint creation,
+    // existing checkpoint data, an active volume link or unfinished filling.
+    E_BS_VOLUME_OPERATION_CONFLICT = MAKE_BLOCKSTORE_ERROR(7),
 
     E_FS_IO                      = MAKE_FILESTORE_ERROR(0),
     E_FS_PERM                    = MAKE_FILESTORE_ERROR(1),
@@ -471,6 +475,25 @@ TResponse SafeExecute(T&& block)
         return TErrorResponse(MAKE_SYSTEM_ERROR(e.Status()), e.what());
     } catch (...) {
         return TErrorResponse(E_FAIL, CurrentExceptionMessage());
+    }
+}
+
+template <typename T>
+auto SafeAsyncExecute(T&& block) -> std::invoke_result_t<T>
+{
+    using TResponse = NThreading::TFutureType<std::invoke_result_t<T>>;
+
+    try {
+        return block();
+    } catch (const TServiceError& e) {
+        return NThreading::MakeFuture<TResponse>(
+            TErrorResponse(e.GetCode(), e.what()));
+    } catch (const TIoSystemError& e) {
+        return NThreading::MakeFuture<TResponse>(
+            TErrorResponse(MAKE_SYSTEM_ERROR(e.Status()), e.what()));
+    } catch (...) {
+        return NThreading::MakeFuture<TResponse>(
+            TErrorResponse(E_FAIL, CurrentExceptionMessage()));
     }
 }
 

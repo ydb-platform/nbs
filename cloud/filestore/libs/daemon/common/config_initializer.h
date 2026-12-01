@@ -2,6 +2,7 @@
 
 #include "public.h"
 
+#include <cloud/filestore/config/rdma.pb.h>
 #include <cloud/filestore/libs/diagnostics/public.h>
 #include <cloud/filestore/libs/storage/core/config.h>
 #include <cloud/filestore/libs/storage/core/public.h>
@@ -29,6 +30,8 @@ protected:
 
 private:
     TConfigHandlers ConfigHandlers;
+    // Nonempty file value overrides the named CMS storage configuration.
+    TString SystemTabletBackupPathFromFile;
 
 public:
     const TOptionsCommonPtr Options;
@@ -36,10 +39,12 @@ public:
     TDiagnosticsConfigPtr DiagnosticsConfig;
     NStorage::TStorageConfigPtr StorageConfig;
     NFeatures::TFeaturesConfigPtr FeaturesConfig;
+    NProto::TRdmaConfig RdmaConfig;
 
     void InitDiagnosticsConfig();
     void InitStorageConfig();
     void InitFeaturesConfig();
+    void InitRdmaConfig();
 
     void ApplyCustomCMSConfigs(
         const NKikimrConfig::TAppConfig& config) override;

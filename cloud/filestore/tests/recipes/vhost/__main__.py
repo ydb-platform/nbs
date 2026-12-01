@@ -25,6 +25,7 @@ from cloud.storage.core.protos.endpoints_pb2 import EEndpointStorageType
 
 from cloud.storage.core.tools.testing.access_service.lib import AccessService
 from cloud.storage.core.tools.testing.access_service_new.lib import NewAccessService
+from cloud.storage.core.tests.ydb import Ydb
 from cloud.storage.core.tests.common import (
     append_recipe_err_files,
     process_recipe_err_files,
@@ -41,6 +42,7 @@ def start(argv):
     parser.add_argument("--vhost-package-path", action="store", default=None)
     parser.add_argument("--verbose", action="store_true", default=False)
     parser.add_argument("--service", action="store", default=None)
+    parser.add_argument("--enable-external-data-channel", action="store_true", default=False)
     parser.add_argument("--restart-interval", action="store", default=None)
     parser.add_argument("--restart-flag", action="store", default=None)
     parser.add_argument("--restart-flag-on-demand", action="store_true", default=False)
@@ -117,7 +119,7 @@ def start(argv):
             local_service_config.RootPath = fs_root_path
         config.VhostServiceConfig.LocalServiceConfig.CopyFrom(local_service_config)
     elif service_type == "kikimr":
-        kikimr_port = os.getenv("KIKIMR_SERVER_PORT")
+        kikimr_port = Ydb.from_recipe().port
         domain = os.getenv("NFS_DOMAIN")
 
     config.VhostServiceConfig.ServiceEndpoints.append(service_endpoint)
@@ -172,7 +174,10 @@ def start(argv):
         access_service_type=access_service_type,
         trace_sampling_rate=args.trace_sampling_rate,
         bs_failure_probability=args.bs_failure_probability,
+        enable_external_data_channel=args.enable_external_data_channel,
     )
+    if service_type != "kikimr":
+        vhost_configurator.generate_configs()
 
     filestore_vhost = FilestoreVhost(vhost_configurator)
     filestore_vhost.start()

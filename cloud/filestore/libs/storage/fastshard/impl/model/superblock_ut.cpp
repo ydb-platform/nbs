@@ -14,6 +14,8 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 constexpr size_t PageSize = 4_KB;
+constexpr ui64 PinnedPageCount = 0;
+constexpr ui64 MaxCachedPageCount = 1024;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -29,10 +31,11 @@ TVector<ui64> CollectPages(const TVector<TPageGroup>& groups)
     return res;
 }
 
-void Flush(TVector<TPageGroup>& groups, IPageStore& pageStore)
+void Flush(TWriteContext& writeContext, IPageStore& pageStore)
 {
-    pageStore.CommitPages(CollectPages(groups));
-    groups.clear();
+    pageStore.CommitPages(
+        writeContext.Lsn,
+        CollectPages(writeContext.PageGroups));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -41,7 +44,11 @@ struct TFixture
 {
     const ui64 FirstPageNo = 10;
 
-    IPageStorePtr PageStore = CreateMemPageStore(PageSize);
+    IPageStorePtr PageStore = CreateMemPageStore({
+        .PageSize = PageSize,
+        .PinnedPageCount = PinnedPageCount,
+        .MaxCachedPageCount = MaxCachedPageCount,
+    });
     TSuperBlock SB;
 
     TFixture()
@@ -66,7 +73,7 @@ TEST(SuperBlockTest, AllocatesNodeIds)
         auto error = fx.SB.AllocateNodeId(writeContext, &nodeId);
         ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
         ASSERT_EQ(2U, nodeId);
-        Flush(writeContext.PageGroups, *fx.PageStore);
+        Flush(writeContext, *fx.PageStore);
     }
 
     {
@@ -75,7 +82,7 @@ TEST(SuperBlockTest, AllocatesNodeIds)
         auto error = fx.SB.AllocateNodeId(writeContext, &nodeId);
         ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
         ASSERT_EQ(3U, nodeId);
-        Flush(writeContext.PageGroups, *fx.PageStore);
+        Flush(writeContext, *fx.PageStore);
     }
 
     {
@@ -84,7 +91,7 @@ TEST(SuperBlockTest, AllocatesNodeIds)
         auto error = fx.SB.AllocateNodeId(writeContext, &nodeId);
         ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
         ASSERT_EQ(4U, nodeId);
-        Flush(writeContext.PageGroups, *fx.PageStore);
+        Flush(writeContext, *fx.PageStore);
     }
 
     TSuperBlock sb2;
@@ -96,7 +103,7 @@ TEST(SuperBlockTest, AllocatesNodeIds)
         auto error = fx.SB.AllocateNodeId(writeContext, &nodeId);
         ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
         ASSERT_EQ(5U, nodeId);
-        Flush(writeContext.PageGroups, *fx.PageStore);
+        Flush(writeContext, *fx.PageStore);
     }
 }
 
@@ -112,7 +119,7 @@ TEST(SuperBlockTest, AllocatesHandleIds)
         auto error = fx.SB.AllocateHandleId(writeContext, &handleId);
         ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
         ASSERT_EQ(2U, handleId);
-        Flush(writeContext.PageGroups, *fx.PageStore);
+        Flush(writeContext, *fx.PageStore);
     }
 
     {
@@ -121,7 +128,7 @@ TEST(SuperBlockTest, AllocatesHandleIds)
         auto error = fx.SB.AllocateHandleId(writeContext, &handleId);
         ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
         ASSERT_EQ(3U, handleId);
-        Flush(writeContext.PageGroups, *fx.PageStore);
+        Flush(writeContext, *fx.PageStore);
     }
 
     {
@@ -130,7 +137,7 @@ TEST(SuperBlockTest, AllocatesHandleIds)
         auto error = fx.SB.AllocateHandleId(writeContext, &handleId);
         ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
         ASSERT_EQ(4U, handleId);
-        Flush(writeContext.PageGroups, *fx.PageStore);
+        Flush(writeContext, *fx.PageStore);
     }
 
     TSuperBlock sb2;
@@ -142,7 +149,7 @@ TEST(SuperBlockTest, AllocatesHandleIds)
         auto error = fx.SB.AllocateHandleId(writeContext, &handleId);
         ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
         ASSERT_EQ(5U, handleId);
-        Flush(writeContext.PageGroups, *fx.PageStore);
+        Flush(writeContext, *fx.PageStore);
     }
 }
 
@@ -160,7 +167,7 @@ TEST(SuperBlockTest, CollectsStats)
         auto error = fx.SB.AllocateNodeId(writeContext, &nodeId);
         ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
         ASSERT_EQ(i + 2, nodeId);
-        Flush(writeContext.PageGroups, *fx.PageStore);
+        Flush(writeContext, *fx.PageStore);
     }
 
     for (ui64 i = 0; i < handleCount; ++i) {
@@ -170,7 +177,7 @@ TEST(SuperBlockTest, CollectsStats)
         auto error = fx.SB.AllocateHandleId(writeContext, &handleId);
         ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
         ASSERT_EQ(i + 2, handleId);
-        Flush(writeContext.PageGroups, *fx.PageStore);
+        Flush(writeContext, *fx.PageStore);
     }
 
     TFileSystemShardStats stats;

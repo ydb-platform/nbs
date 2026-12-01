@@ -15,6 +15,11 @@ message TInterconnectConfig {
         IC_SO_MSG_ZEROCOPY = 1;
     };
 
+    enum ERdmaCqMode {
+        CQ_POLLING = 0;
+        CQ_EVENT = 1;
+    };
+
     optional bool StartTcp = 1;
     optional uint32 MaxInflightAmountOfDataInKB = 2;
     optional bool MergePerPeerCounters = 3;
@@ -23,4 +28,8 @@ message TInterconnectConfig {
     optional ESocketSendOptimization SocketSendOptimization = 6;
     optional bool UseRdma = 7;
     optional TDuration LostConnectionDuration = 8;
+    optional string RdmaInterface = 9;
+    optional TDuration DeadPeerTimeoutDuration = 10;
+    optional ERdmaCqMode RdmaCqMode = 11;
+    optional uint32 RdmaMemPoolSizeLimitMb = 12;
 }

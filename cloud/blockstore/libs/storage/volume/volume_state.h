@@ -113,10 +113,10 @@ struct TPartitionStatInfo
             const TString& diskId,
             const ui64 tabletId,
             EPublishingPolicy countersPolicy,
-            EHistogramCounterOptions histCounterOptions)
+            const TDiagnosticsConfig& diagnosticsConfig)
         : DiskId(diskId)
         , TabletId(tabletId)
-        , CachedCounters(countersPolicy, histCounterOptions)
+        , CachedCounters(countersPolicy, diagnosticsConfig)
     {}
 };
 
@@ -209,9 +209,16 @@ struct TScrubbingInfo
 
 class TVolumeState
 {
+public:
+    struct TPendingLeadershipTransfer
+    {
+        TLeaderFollowerLink Link;
+        TRequestInfoPtr Request;
+    };
+
 private:
-    TStorageConfigConstPtr StorageConfig;
-    const TDiagnosticsConfigConstPtr DiagnosticsConfig;
+    TStorageConfigPtr StorageConfig;
+    const TDiagnosticsConfigPtr DiagnosticsConfig;
     NProto::TVolumeMeta Meta;
     TVector<TVolumeMetaHistoryItem> MetaHistory;
     const NProto::TPartitionConfig* Config;
@@ -236,6 +243,11 @@ private:
 
     TThrottlerConfig ThrottlerConfig;
     TVolumeThrottlingPolicy ThrottlingPolicy;
+
+    // Rule selection invalidated by a CloudId or FolderId change.
+    // Clear after applying an accepted configuration.
+    bool ThrottlingRuleOutdated = false;
+
     TVolumeShapingThrottler ShapingThrottler;
 
     TCachedVolumeMountHistory MountHistory;
@@ -275,7 +287,12 @@ private:
     TLeaderDisks LeaderDisks;
     TString PrincipalDiskId;   // Set when in ELeadershipStatus::Outdated
     ELeadershipStatus LeadershipStatus = ELeadershipStatus::Principal;
-    bool CreateLeaderRequestInProgress = false;
+    std::optional<TLeaderFollowerLink> LeaderLinkBeingCreated;
+
+    std::optional<TOutdatedLeaderDestruction> OutdatedLeaderDestruction;
+    bool SourceDiskIdTagRemovalInProgress = false;
+    std::optional<TString> LeaderLinkBeingRemoved;
+    std::optional<TPendingLeadershipTransfer> PendingLeadershipTransfer;
 
     struct TLaggingAgentMigrationInfo
     {
@@ -291,8 +308,8 @@ private:
 
 public:
     TVolumeState(
-        TStorageConfigConstPtr storageConfig,
-        TDiagnosticsConfigConstPtr diagnosticsConfig,
+        TStorageConfigPtr storageConfig,
+        TDiagnosticsConfigPtr diagnosticsConfig,
         NProto::TVolumeMeta meta,
         TVector<TVolumeMetaHistoryItem> metaHistory,
         TVector<TRuntimeVolumeParamsValue> volumeParams,
@@ -560,10 +577,13 @@ public:
 
     bool GetMuteIOErrors() const;
 
-    bool GetShouldStartPartitionsForGc(TInstant referenceTimestamp) const
+    // Whether the GC-only lifecycle applies: partitions are started only to
+    // finish GC after the last client is gone, and stopped once GC completes.
+    // A copy to a follower keeps the partitions started for use instead.
+    bool ShouldStartPartitionsForGc(TInstant referenceTimestamp) const
     {
-        return StartPartitionsNeeded &&
-            !HasActiveClients(referenceTimestamp);
+        return StartPartitionsNeeded && !HasActiveClients(referenceTimestamp) &&
+               !IsCopyingToFollower();
     }
 
     //
@@ -689,6 +709,11 @@ public:
     const TVolumeThrottlingPolicy& GetThrottlingPolicy() const
     {
         return ThrottlingPolicy;
+    }
+
+    bool IsThrottlingRuleOutdated() const
+    {
+        return ThrottlingRuleOutdated;
     }
 
     TVolumeShapingThrottler& AccessShapingThrottler()
@@ -860,9 +885,15 @@ public:
     void AddOrUpdateFollower(TFollowerDiskInfo follower);
     void RemoveFollower(const TLeaderFollowerLink& link);
     const TFollowerDisks& GetAllFollowers() const;
+    // From link creation until leadership is transferred to a follower.
+    // The copier needs this volume's partitions started for use meanwhile,
+    // whether or not any client is connected.
+    bool IsCopyingToFollower() const;
 
-    void StartCreateLeaderRequest();
+    void StartCreateLeaderRequest(const TLeaderFollowerLink& link);
     void FinishCreateLeaderRequest();
+    std::optional<TLeaderFollowerLink> FindCreatingLeaderLink(
+        const TLeaderFollowerLink& link) const;
 
     std::optional<TLeaderDiskInfo> FindLeader(
         const TLeaderFollowerLink& link) const;
@@ -872,6 +903,22 @@ public:
     const TLeaderDisks& GetAllLeaders() const;
     TString GetPrincipalDiskId() const;
     ELeadershipStatus GetLeadershipStatus() const;
+
+    const TOutdatedLeaderDestruction& StartOutdatedLeaderDestructionAttempt();
+    void IncreaseOutdatedLeaderDestructionDelay();
+
+    bool IsSourceDiskIdTagRemovalInProgress() const;
+    void StartSourceDiskIdTagRemoval();
+    void FinishSourceDiskIdTagRemoval();
+
+    bool IsLeaderLinkBeingRemoved(const TLeaderFollowerLink& link) const;
+    void StartRemovingLeaderLink(const TLeaderFollowerLink& link);
+    void FinishRemovingLeaderLink(const TLeaderFollowerLink& link);
+
+    [[nodiscard]] bool TryAddPendingLeadershipTransferRequest(
+        TRequestInfoPtr requestInfo,
+        const TLeaderFollowerLink& link);
+    std::optional<TPendingLeadershipTransfer> TakePendingLeadershipTransfer();
 
     //
     // Scrubbing

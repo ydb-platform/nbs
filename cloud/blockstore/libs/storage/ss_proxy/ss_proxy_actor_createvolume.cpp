@@ -39,7 +39,7 @@ class TCreateVolumeActor final
 {
 private:
     const TRequestInfoPtr RequestInfo;
-    const TStorageConfigConstPtr Config;
+    const TStorageConfigPtr Config;
     const TVolumeConfig VolumeConfig;
 
     bool FirstCreationAttempt = true;
@@ -53,7 +53,7 @@ private:
 public:
     TCreateVolumeActor(
         TRequestInfoPtr requestInfo,
-        TStorageConfigConstPtr config,
+        TStorageConfigPtr config,
         TVolumeConfig volumeConfig);
 
     void Bootstrap(const TActorContext& ctx);
@@ -103,7 +103,7 @@ private:
 
 TCreateVolumeActor::TCreateVolumeActor(
         TRequestInfoPtr requestInfo,
-        TStorageConfigConstPtr config,
+        TStorageConfigPtr config,
         TVolumeConfig volumeConfig)
     : RequestInfo(std::move(requestInfo))
     , Config(std::move(config))
@@ -150,8 +150,9 @@ void TCreateVolumeActor::DescribeVolumeBeforeCreate(const TActorContext& ctx)
         diskId.Quote().data(),
         volumePath.data());
 
-    auto request =
-        std::make_unique<TEvSSProxy::TEvDescribeSchemeRequest>(volumePath);
+    auto request = std::make_unique<TEvSSProxy::TEvDescribeSchemeRequest>(
+        volumePath,
+        true /* addPathToError */);
 
     NCloud::Send(
         ctx,
@@ -236,8 +237,9 @@ void TCreateVolumeActor::DescribeVolumeAfterCreate(const TActorContext& ctx)
         VolumeConfig.GetDiskId().Quote().data(),
         volumePath.data());
 
-    auto request =
-        std::make_unique<TEvSSProxy::TEvDescribeSchemeRequest>(volumePath);
+    auto request = std::make_unique<TEvSSProxy::TEvDescribeSchemeRequest>(
+        volumePath,
+        true /* addPathToError */);
 
     NCloud::Send(
         ctx,

@@ -782,8 +782,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         });
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1", 0));
             CleanDevices(state, db);
         });
 
@@ -876,8 +876,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         });
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1", 0));
         });
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
@@ -1091,8 +1091,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
             UNIT_ASSERT_VALUES_EQUAL("disk-1", r.AffectedDisks[0]);
             UNIT_ASSERT_VALUES_EQUAL(3, state.GetDiskStateUpdates().size());
 
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1", 0));
 
             UNIT_ASSERT_VALUES_EQUAL(0, state.GetDiskStateUpdates().size());
         });
@@ -1267,8 +1267,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         });
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1", 0));
         });
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
@@ -1322,8 +1322,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         TDiskRegistryState& state = *statePtr;
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1", 0));
         });
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
@@ -1814,7 +1814,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
             UNIT_ASSERT(state.MarkDeviceAsDirty(db, "uuid-5"));
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1", 0));
         });
 
         state.PublishCounters(Now());
@@ -1860,7 +1860,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         UNIT_ASSERT_VALUES_EQUAL(1, disksToCleanup->Val());
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1", 0));
         });
 
         state.PublishCounters(Now());
@@ -2353,8 +2353,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         UNIT_ASSERT_VALUES_EQUAL("disk-2", group->GetDisks(2).GetDiskId());
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-4"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-4"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-4", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-4", 0));
         });
 
         group = state.FindPlacementGroup("group-1");
@@ -2402,8 +2402,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         UNIT_ASSERT_VALUES_EQUAL(0, groups.size());
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1", 0));
         });
     }
 
@@ -2642,8 +2642,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
             // OK to deallocate disk from group.
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-4"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-4"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-4", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-4", 0));
         });
 
         group = state.FindPlacementGroup("group-1");
@@ -2708,8 +2708,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         UNIT_ASSERT_VALUES_EQUAL(0, groups.size());
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-3"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-3"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-3", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-3", 0));
         });
     }
 
@@ -2841,8 +2841,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         UNIT_ASSERT_VALUES_EQUAL("disk-3", group->GetDisks(2).GetDiskId());
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-3"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-3"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-3", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-3", 0));
 
             for (const auto& d: state.GetDirtyDevices()) {
                 state.MarkDeviceAsClean(Now(), db, d.GetDeviceUUID());
@@ -3054,8 +3054,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
 
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-3"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-3"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-3", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-3", 0));
 
             for (const auto& d: state.GetDirtyDevices()) {
                 state.MarkDeviceAsClean(Now(), db, d.GetDeviceUUID());
@@ -3343,8 +3343,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         UNIT_ASSERT_VALUES_EQUAL("disk-3", group->GetDisks(2).GetDiskId());
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-4"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-4"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-4", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-4", 0));
             CleanDevices(state, db);
 
             NProto::TPlacementGroupSettings settings;
@@ -5691,8 +5691,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
             TVector<TDeviceConfig> devices;
             UNIT_ASSERT_SUCCESS(AllocateDisk(db, state, "disk-1", {}, {}, 10_GB, devices));
             UNIT_ASSERT_VALUES_EQUAL(1, devices.size());
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1", 0));
         });
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
@@ -5990,7 +5990,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
                     Now(),
                     db,
                     TDiskNotificationResult{
-                        TDiskNotification{"disk-1", seqNo1},
+                        TDiskNotification{"disk-1", seqNo1, 0},
                         {},
                     });
             });
@@ -6006,7 +6006,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
                 Now(),
                 db,
                 TDiskNotificationResult{
-                    TDiskNotification{"disk-1", seqNo2},
+                    TDiskNotification{"disk-1", seqNo2, 0},
                     {},
                 });
         });
@@ -6034,6 +6034,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         proto.SetNonReplicatedInfraTimeout(TDuration::Days(1).MilliSeconds());
         proto.SetNonReplicatedInfraUnavailableAgentTimeout(
             TDuration::Hours(1).MilliSeconds());
+        proto.SetDiskRegistryBreakDevicesOnRemoveUnavailableHost(true);
         auto storageConfig = CreateStorageConfig(proto);
 
         auto statePtr = TDiskRegistryStateBuilder()
@@ -6188,8 +6189,17 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
 
             UNIT_ASSERT_VALUES_EQUAL(S_OK, error.GetCode());
             UNIT_ASSERT_VALUES_EQUAL(TDuration(), timeout);
-            UNIT_ASSERT_VALUES_EQUAL(0, affectedDisks.size());
-            UNIT_ASSERT_VALUES_EQUAL(4, state.GetDiskStateUpdates().size());
+            Sort(affectedDisks);
+            ASSERT_VECTORS_EQUAL(
+                (TVector<TString>{"disk-1", "disk-3"}),
+                affectedDisks);
+            UNIT_ASSERT_VALUES_EQUAL(6, state.GetDiskStateUpdates().size());
+            UNIT_ASSERT_EQUAL(
+                NProto::DISK_STATE_ERROR,
+                state.GetDiskState("disk-1"));
+            UNIT_ASSERT_EQUAL(
+                NProto::DISK_STATE_ERROR,
+                state.GetDiskState("disk-3"));
         });
 
         // mark agent as unavailable
@@ -6211,7 +6221,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
             }
 
             UNIT_ASSERT_VALUES_EQUAL(0, affectedDisks.size());
-            UNIT_ASSERT_VALUES_EQUAL(4, state.GetDiskStateUpdates().size());
+            UNIT_ASSERT_VALUES_EQUAL(6, state.GetDiskStateUpdates().size());
         });
 
         // mark agent as online
@@ -6232,16 +6242,31 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
                 UNIT_ASSERT_VALUES_EQUAL(TInstant(), *res);
             }
 
+            UNIT_ASSERT(affectedDisks.empty());
+            UNIT_ASSERT_VALUES_EQUAL(6, state.GetDiskStateUpdates().size());
+
+            // Returning the agent online does not repair devices broken by CMS.
+            for (const auto& device: agent1.GetDevices()) {
+                TString affectedDisk;
+                UNIT_ASSERT_SUCCESS(state.UpdateDeviceState(
+                    db,
+                    device.GetDeviceUUID(),
+                    NProto::DEVICE_STATE_ONLINE,
+                    ts + TDuration::Seconds(31),
+                    "device repaired",
+                    affectedDisk));
+                affectedDisks.push_back(std::move(affectedDisk));
+            }
+
             Sort(affectedDisks);
             UNIT_ASSERT_VALUES_EQUAL(2, affectedDisks.size());
             UNIT_ASSERT_VALUES_EQUAL("disk-1", affectedDisks[0]);
             UNIT_ASSERT_VALUES_EQUAL("disk-3", affectedDisks[1]);
 
-            UNIT_ASSERT_VALUES_EQUAL(6, state.GetDiskStateUpdates().size());
-            TVector updates {
-                state.GetDiskStateUpdates()[4],
-                state.GetDiskStateUpdates()[5]
-            };
+            UNIT_ASSERT_VALUES_EQUAL(8, state.GetDiskStateUpdates().size());
+            TVector updates{
+                state.GetDiskStateUpdates()[6],
+                state.GetDiskStateUpdates()[7]};
             Sort(updates, TByDiskId());
 
             UNIT_ASSERT_DISK_STATE("disk-1", DISK_STATE_ONLINE, updates[0]);
@@ -6274,11 +6299,10 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
             UNIT_ASSERT_VALUES_EQUAL("disk-1", affectedDisks[0]);
             UNIT_ASSERT_VALUES_EQUAL("disk-3", affectedDisks[1]);
 
-            UNIT_ASSERT_VALUES_EQUAL(8, state.GetDiskStateUpdates().size());
-            TVector updates {
-                state.GetDiskStateUpdates()[6],
-                state.GetDiskStateUpdates()[7]
-            };
+            UNIT_ASSERT_VALUES_EQUAL(10, state.GetDiskStateUpdates().size());
+            TVector updates{
+                state.GetDiskStateUpdates()[8],
+                state.GetDiskStateUpdates()[9]};
             Sort(updates, TByDiskId());
 
             UNIT_ASSERT_DISK_STATE("disk-1", DISK_STATE_WARNING, updates[0]);
@@ -6918,8 +6942,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
          */
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1", 0));
         });
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) mutable {
@@ -7796,8 +7820,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         });
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) mutable {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1", 0));
 
             UNIT_ASSERT_VALUES_EQUAL(2, state.GetDirtyDevices().size());
         });
@@ -9206,7 +9230,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
                         Now(),
                         db,
                         TDiskNotificationResult{
-                            TDiskNotification{diskId, seqNo},
+                            TDiskNotification{diskId, seqNo, 0},
                             {},
                         });
                 }
@@ -9990,16 +10014,16 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         UNIT_ASSERT(state.GetDisksToReallocate().contains("disk-2"));
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1", 0));
         });
 
         UNIT_ASSERT_VALUES_EQUAL(1, state.GetDisksToReallocate().size());
         UNIT_ASSERT(state.GetDisksToReallocate().contains("disk-2"));
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-2"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-2"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-2", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-2", 0));
         });
 
         UNIT_ASSERT_VALUES_EQUAL(0, state.GetDisksToReallocate().size());
@@ -10152,7 +10176,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
                         Now(),
                         db,
                         TDiskNotificationResult{
-                            TDiskNotification{diskId, seqNo},
+                            TDiskNotification{diskId, seqNo, 0},
                             {},
                         });
                 }
@@ -10247,7 +10271,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
                         Now(),
                         db,
                         TDiskNotificationResult{
-                            TDiskNotification{diskId, seqNo},
+                            TDiskNotification{diskId, seqNo, 0},
                             {},
                         });
                 }
@@ -10501,8 +10525,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         });
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1", 0));
 
             auto [config, seqNo] = state.GetVolumeConfigUpdate("disk-1");
             UNIT_ASSERT(!config.HasPlacementGroupId());
@@ -10830,7 +10854,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
                         Now(),
                         db,
                         TDiskNotificationResult{
-                            TDiskNotification{diskId, seqNo},
+                            TDiskNotification{diskId, seqNo, 0},
                             {},
                         });
                 }
@@ -10886,8 +10910,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         }
 
         executor.WriteTx([&] (TDiskRegistryDatabase db) mutable {
-            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1"));
-            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1"));
+            UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "disk-1", 0));
+            UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "disk-1", 0));
             CleanDevices(state, db);
         });
 
@@ -12099,7 +12123,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
                         Now(),
                         db,
                         TDiskNotificationResult{
-                            TDiskNotification{diskId, seqNo},
+                            TDiskNotification{diskId, seqNo, 0},
                             {},
                         });
                 }
@@ -12404,7 +12428,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
                     Now(),
                     db,
                     TDiskNotificationResult{
-                        TDiskNotification{"vol1", seqNo},
+                        TDiskNotification{"vol1", seqNo, 0},
                         {},
                     });
             });

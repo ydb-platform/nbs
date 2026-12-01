@@ -46,8 +46,12 @@ enum EVolumePreemptionType
     PREEMPTION_NONE = 0;
     // Move most resource consuming disk
     PREEMPTION_MOVE_MOST_HEAVY = 1;
-    // Move least resource consumig disk
+    // Move least resource consuming disk
     PREEMPTION_MOVE_LEAST_HEAVY = 2;
+    // Move most IO cost consuming disk
+    PREEMPTION_MOVE_IO_COST_MOST_HEAVY = 3;
+    // Move least IO cost consuming disk
+    PREEMPTION_MOVE_IO_COST_LEAST_HEAVY = 4;
 }
 
 message TLinkedDiskFillBandwidth
@@ -207,8 +211,9 @@ message TStorageServiceConfig
     // to blobstorage (as a merged blob).
     optional uint32 WriteBlobThreshold = 6;
 
-    // The size of data (in bytes) in the fresh blocks table that triggers flushing.
-    optional uint32 FlushThreshold = 7;
+    // The size of data (in bytes) in the fresh blocks table that triggers
+    // flushing for HDD disks.
+    optional uint32 FlushThresholdHDD = 7;
 
     // Maximum number of fresh blocks to keep.
     // optional uint32 MaxFreshBlocks = 8; // obsolete
@@ -337,8 +342,8 @@ message TStorageServiceConfig
     optional uint32 CompactionScoreLimitForBackpressure = 64;
     optional uint32 CompactionScoreThresholdForBackpressure = 65;
     optional uint32 CompactionScoreFeatureMaxValue = 66;
-    optional uint32 FreshByteCountLimitForBackpressure = 67;
-    optional uint32 FreshByteCountThresholdForBackpressure = 68;
+    optional uint32 FreshByteCountLimitForBackpressureHDD = 67;
+    optional uint32 FreshByteCountThresholdForBackpressureHDD = 68;
     optional uint32 FreshByteCountFeatureMaxValue = 69;
     optional uint64 CleanupQueueBytesLimitForBackpressure = 311;
     optional uint64 CleanupQueueBytesThresholdForBackpressure = 312;
@@ -634,8 +639,8 @@ message TStorageServiceConfig
     // Affects only nonrepl volumes.
     optional uint32 MigrationIndexCachingInterval = 189;
 
-    // Flush threshold for fresh blobs count in fresh channel.
-    optional uint32 FreshBlobCountFlushThreshold = 190;
+    // Flush threshold for fresh blobs count in fresh channel for HDD disks.
+    optional uint32 FreshBlobCountFlushThresholdHDD = 190;
 
     // Max bandwidth used by migration in MiB/s (actual bandwidth is x2 due to
     // the need to read and write).
@@ -703,8 +708,8 @@ message TStorageServiceConfig
     // Max number of volumes started locally.
     optional uint32 MaxLocalVolumes = 211;
 
-    // Flush threshold for fresh blob byte count.
-    optional uint32 FreshBlobByteCountFlushThreshold = 212;
+    // Flush threshold for fresh blob byte count for HDD disks.
+    optional uint32 FreshBlobByteCountFlushThresholdHDD = 212;
 
     // Max block count in one transaction for updating logicalUsedBlocks.
     optional uint32 LogicalUsedBlocksUpdateBlockCount = 213;
@@ -880,9 +885,9 @@ message TStorageServiceConfig
     // Value for the 'host' label.
     optional string DiskRegistryCountersHost = 283;
 
-    // Maximum allowed fresh byte count after which we start to reject writes.
-    // Zero disables this limit.
-    optional uint32 FreshByteCountHardLimit = 284;
+    // Maximum allowed fresh byte count after which we start to reject writes
+    // for HDD disks. Zero disables this limit.
+    optional uint32 FreshByteCountHardLimitHDD = 284;
 
     // Interval to postpone volume push/pull.
     optional uint32 BalancerActionDelayInterval = 285;
@@ -925,6 +930,9 @@ message TStorageServiceConfig
 
     // Blob compression experiment params. See NBS-3949.
     optional uint32 BlobCompressionRate = 298;
+
+    // Codec family: lz4, snappy or zstd.
+    // Uses the default preset for each family (zstd level 3).
     optional string BlobCompressionCodec = 299;
 
     // If set, writes will be additionally throttled by disk space score
@@ -1684,11 +1692,7 @@ message TStorageServiceConfig
     // cleanup queue before all checkpoints.
     optional bool CheckpointAwareCleanupEnabled = 526;
 
-    // If true, the legacy mixed/merged blob and block counters are classified
-    // by the data kind of the channel where a blob is stored, and index counters
-    // are maintained separately by index kind. If false, legacy counters are
-    // classified by index kind and index counters are cleared on partition load.
-    optional bool UseBlobChannelDataKindForCounters = 527;
+    reserved 527; // Former UseBlobChannelDataKindForCounters.
 
     // If true, QueryAvailableStorage includes suspended devices that are
     // resuming after secure erase.
@@ -1723,15 +1727,112 @@ message TStorageServiceConfig
     // Track concurrent writes when updating compaction range statistics.
     optional bool CompactionStatsTrackerEnabled = 537;
 
-    // Maximum percentage of mixed bytes relative to all mixed and merged bytes
-    // stored on the disk. Reaching this threshold triggers mixed-block-count
-    // compaction once the minimum stored byte count below is reached.
+    // Percentage of stored mixed and merged bytes that are mixed. In compaction
+    // map mode, count ranges meeting MixedBlocksCompactionMinUsedBytes for the
+    // media kind. MixedBlocksCompactionByteCountersEnabled selects disk-wide bytes.
+    // Reaching this percentage and the minimum stored bytes triggers compaction.
     // Zero disables the per-disk mixed-block-count compaction trigger.
     optional uint64 MixedBlocksCompactionThresholdPercentageSSD = 538;
     optional uint64 MixedBlocksCompactionThresholdPercentageHDD = 539;
 
-    // Minimum total mixed and merged bytes stored on the disk before enabling
-    // the per-disk mixed-block percentage trigger. Zero removes this minimum.
+    // Minimum total mixed and merged bytes before the per-disk percentage
+    // trigger can fire. Uses the same counters as the percentage above.
+    // Zero removes this minimum.
     optional uint64 MixedBlocksCompactionMinStoredBytesSSD = 540;
     optional uint64 MixedBlocksCompactionMinStoredBytesHDD = 541;
+
+    // When set, partitions of multipartition volumes use the configured
+    // MaxBlobsPerRange as is instead of dividing it by the partition count.
+    optional bool IgnorePartitionCountInMaxBlobsPerRange = 542;
+
+    // Directory for backups of tenant system tablets. Empty disables backups.
+    // The other backup settings come from TAppConfig.SystemTabletBackupConfig
+    // in CMS, its own path is ignored. A nonempty value in the local storage
+    // file overrides the named storage config from CMS until the file is
+    // changed and the service is restarted. In YAML mode named configs are
+    // not read at startup, so only the local file applies. Ignored for
+    // temporary servers. YDB cleans up old backups per directory, so the
+    // directory must not be shared with other processes.
+    optional string SystemTabletBackupDirPath = 543;
+
+    // Age (in milliseconds) of an untrimmed, unflushed fresh blob that triggers
+    // flushing in partition v1 for SSD volumes. Zero disables age-based flushing.
+    optional uint32 FreshBlobAgeFlushThresholdSSD = 544;
+
+    // Age (in milliseconds) of an untrimmed, unflushed fresh blob that triggers
+    // flushing in partition v1 for HDD/hybrid volumes. Zero disables age-based
+    // flushing.
+    optional uint32 FreshBlobAgeFlushThresholdHDD = 545;
+    // The size of data (in bytes) in the fresh blocks table that triggers flushing
+    // for SSD disks.
+    optional uint32 FlushThresholdSSD = 546;
+
+    // Flush threshold for fresh blobs count in fresh channel for SSD disks.
+    optional uint32 FreshBlobCountFlushThresholdSSD = 547;
+
+    // Flush threshold for fresh blob byte count for SSD disks.
+    optional uint32 FreshBlobByteCountFlushThresholdSSD = 548;
+
+    // Maximum allowed fresh byte count after which we start to reject writes
+    // for SSD disks. Zero disables this limit.
+    optional uint32 FreshByteCountHardLimitSSD = 549;
+
+    // Fresh byte count backpressure settings for SSD disks.
+    optional uint32 FreshByteCountLimitForBackpressureSSD = 550;
+    optional uint32 FreshByteCountThresholdForBackpressureSSD = 551;
+
+    // Allows changing the throttling policy through the volume monitoring page.
+    optional bool ChangeThrottlingPolicyEnabled = 552;
+
+    // Enables volume balancer preemption mechanism.
+    optional bool VolumeBalancerEnabled = 553;
+
+    // Track stored blob bytes and logical block/blob counts by channel data kind.
+    // When disabled, clear these counters and report legacy index-based counts.
+    // Enable before compression: missing counters are initialized from block counts.
+    optional bool ExtendedBlobCountersEnabled = 554;
+
+    // Partition v1 trims the fresh log without waiting for a flush once the
+    // dead fresh blobs older than every live one reach this many bytes. A blob
+    // dies when all its blocks are overwritten or flushed.
+    optional uint32 FreshDeadBlobByteCountTrimThresholdSSD = 555;
+    optional uint32 FreshDeadBlobByteCountTrimThresholdHDD = 556;
+
+    // Supported only for hybrid disks with merged (HDD) and mixed (SSD) channels.
+    // Calculate the per-disk mixed compaction percentage and minimum stored
+    // bytes from MixedBytesCount and MergedBytesCount instead of the compaction
+    // map. Without ExtendedBlobCountersEnabled, use legacy index block counts
+    // multiplied by the block size, assuming index and channel kinds match.
+    // Paths that consistently use different kinds require extended counters.
+    // Exclude blobs awaiting cleanup from these counts. Disabled by default.
+    optional bool MixedBlocksCompactionByteCountersEnabled = 557;
+
+    // Partition v1 flush threshold (in bytes) per allocation unit of partition
+    // size. A partition smaller than one allocation unit gets this value, a
+    // larger one gets it scaled proportionally (1.5 units -> 1.5x), up to
+    // MaxFlushThreshold{HDD,SSD}. Zero disables scaling, so
+    // FlushThreshold{HDD,SSD} applies.
+    optional uint32 FlushThresholdPerAllocationUnitHDD = 558;
+    optional uint32 FlushThresholdPerAllocationUnitSSD = 559;
+
+    // Upper bound (in bytes) for the scaled flush threshold. Zero disables
+    // scaling, so FlushThreshold{HDD,SSD} applies.
+    optional uint32 MaxFlushThresholdHDD = 560;
+    optional uint32 MaxFlushThresholdSSD = 561;
+
+    // Allow fresh-log trim to move a soft barrier past live fresh blobs and
+    // protect them with Keep flags. Requires a nonzero
+    // FreshDeadBlobByteCountTrimThreshold for the same media kind.
+    optional bool FreshSelectiveTrimEnabledSSD = 562;
+    optional bool FreshSelectiveTrimEnabledHDD = 563;
+
+    // Minimum used bytes in a range eligible for mixed-block compaction.
+    // Zero removes the minimum. Hybrid volumes use the HDD value.
+    optional uint64 MixedBlocksCompactionMinUsedBytesHDD = 564;
+    optional uint64 MixedBlocksCompactionMinUsedBytesSSD = 565;
+
+    // Mark allocated devices as broken when CMS allows removal of an
+    // unavailable host after NonReplicatedInfraUnavailableAgentTimeout.
+    // Disabled by default.
+    optional bool DiskRegistryBreakDevicesOnRemoveUnavailableHost = 566;
 }

@@ -66,7 +66,7 @@ ui32 GetMaxIORequestsInFlight(
 ////////////////////////////////////////////////////////////////////////////////
 
 TFreshBlocksWriterActor::TFreshBlocksWriterActor(
-        TStorageConfigConstPtr config,
+        TStorageConfigPtr config,
         NProto::TPartitionConfig partitionConfig,
         EStorageAccessMode storageAccessMode,
         ui64 partitionTabletId,
@@ -74,7 +74,7 @@ TFreshBlocksWriterActor::TFreshBlocksWriterActor(
         ui32 siblingCount,
         NActors::TActorId partitionActorId,
         NActors::TActorId volumeActorId,
-        TDiagnosticsConfigConstPtr diagnosticsConfig,
+        TDiagnosticsConfigPtr diagnosticsConfig,
         IBlockDigestGeneratorPtr blockDigestGenerator,
         IProfileLogPtr profileLog)
     : Config(std::move(config))
@@ -86,7 +86,6 @@ TFreshBlocksWriterActor::TFreshBlocksWriterActor(
     , StorageAccessMode(storageAccessMode)
     , PartitionTabletID(partitionTabletId)
     , PartitionActorId(partitionActorId)
-    , BlobCodec(NBlockCodecs::Codec(Config->GetBlobCompressionCodec()))
     , VolumeActorId(volumeActorId)
     , DiagnosticsConfig(std::move(diagnosticsConfig))
     , BlockDigestGenerator(std::move(blockDigestGenerator))
@@ -342,7 +341,7 @@ void TFreshBlocksWriterActor::HandleFreshChannelsInfo(
         PartitionConfig,
         TabletStorageInfo,
         PartitionTabletID,
-        BlobCodec,
+        nullptr,   // blobsCompressor
         VolumeActorId,
         DiagnosticsConfig,
         StorageAccessMode,

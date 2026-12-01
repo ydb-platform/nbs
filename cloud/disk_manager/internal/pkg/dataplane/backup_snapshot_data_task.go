@@ -5,6 +5,7 @@ import (
 
 	"github.com/golang/protobuf/proto"
 	"github.com/golang/protobuf/ptypes/empty"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
@@ -16,6 +17,8 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Holds a reference to the snapshot for the whole copy, so the snapshot and
+// the chunks it uses stay until the copy ends.
 type backupSnapshotDataTask struct {
 	storage   storage.Storage
 	backupS3  *backup.S3
@@ -44,22 +47,45 @@ func (t *backupSnapshotDataTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	// A DEK that cannot be opened fails the chunk copier on every
-	// chunk and leaves those queue rows unfinished, so this task
-	// interrupts forever. Reject it before anything is enqueued.
-	err := t.backupS3.CheckEncryptedDEK(t.request.EncryptedDek)
+	snapshotID := t.request.SnapshotId
+
+	if len(t.request.MetaKey) == 0 {
+		return errors.NewNonRetriableErrorf(
+			"backup of snapshot %v has no meta key",
+			snapshotID,
+		)
+	}
+
+	// Deletion waits until the copy releases the snapshot. A repeated hold by
+	// the same copy succeeds.
+	held, err := t.storage.HoldSnapshotForBackup(
+		ctx,
+		snapshotID,
+		execCtx.GetTaskID(),
+	)
 	if err != nil {
 		return err
 	}
 
-	snapshotID := t.request.SnapshotId
+	// Deletion started first: there is nothing to copy.
+	if !held {
+		return nil
+	}
+
+	// A DEK that cannot be opened fails the chunk copier on every
+	// chunk and leaves those queue rows unfinished, so this task
+	// interrupts forever. Reject it before anything is enqueued.
+	err = t.backupS3.CheckEncryptedDEK(t.request.EncryptedDek)
+	if err != nil {
+		return err
+	}
 
 	meta, err := t.storage.CheckSnapshotReady(ctx, snapshotID)
 	if err != nil {
 		return err
 	}
 
-	t.state.ChunkCount = meta.ChunkCount
+	t.state.ChunkCount = snapshotChunkCount(meta)
 
 	err = t.enqueueChunks(ctx, execCtx)
 	if err != nil {
@@ -71,7 +97,20 @@ func (t *backupSnapshotDataTask) Run(
 		return err
 	}
 
-	return t.clearCompletedBackupChunks(ctx, snapshotID)
+	// The meta goes last: a backup with meta.json in the follower is
+	// complete. Deletion waits for the hold, so it deletes the meta after it
+	// is written.
+	err = t.backupS3.PutObject(
+		ctx,
+		t.request.MetaKey,
+		t.request.EncryptedDek,
+		persistence.S3Object{Data: t.request.Meta},
+	)
+	if err != nil {
+		return err
+	}
+
+	return t.finish(ctx, execCtx)
 }
 
 func (t *backupSnapshotDataTask) Cancel(
@@ -79,10 +118,7 @@ func (t *backupSnapshotDataTask) Cancel(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	// TODO(https://github.com/ydb-platform/nbs/issues/7237):
-	// lock the snapshot while its chunks are copied and remove them from
-	// backup_chunk_queue on cancellation.
-	return nil
+	return t.finish(ctx, execCtx)
 }
 
 func (t *backupSnapshotDataTask) GetMetadata(
@@ -97,6 +133,14 @@ func (t *backupSnapshotDataTask) GetResponse() proto.Message {
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// Chunk indices of a snapshot are bounded by its size. Some old snapshots keep
+// the number of stored chunks as their chunk count, which is less than that
+// for a sparse snapshot, so the chunk count alone is not the bound.
+func snapshotChunkCount(meta storage.SnapshotMeta) uint32 {
+	chunkCount := common.DivideWithRoundingUp(meta.Size, chunkSize)
+	return max(uint32(chunkCount), meta.ChunkCount)
+}
 
 func validateChunkMapEntry(
 	entry storage.ChunkMapEntry,
@@ -134,7 +178,6 @@ func (t *backupSnapshotDataTask) enqueueBatch(
 		}
 	}
 
-	t.state.EnqueuedChunkCount += uint32(len(batch))
 	t.state.MilestoneChunkIndex = milestoneChunkIndex
 	return execCtx.SaveState(ctx)
 }
@@ -170,10 +213,9 @@ func (t *backupSnapshotDataTask) enqueueChunks(
 			return err
 		}
 
-		// Zero chunks have no data, and the chunks shallow copied from another
-		// snapshot (this snapshot only references them) are copied when that
-		// snapshot is backed up.
-		if !storage.IsChunkCreatedBySnapshot(entry.ChunkID, snapshotID) {
+		// Zero chunks have no data. Chunks already in the follower, including
+		// those of other snapshots, are skipped on enqueue.
+		if len(entry.ChunkID) == 0 {
 			continue
 		}
 
@@ -207,32 +249,43 @@ func (t *backupSnapshotDataTask) waitForChunksBackupCompleted(
 	snapshotID string,
 ) error {
 
-	completed, err := t.storage.GetBackedUpChunkCount(ctx, snapshotID)
-	if err != nil {
-		return err
-	}
-
-	if completed < uint64(t.state.EnqueuedChunkCount) {
+	err := t.storage.CheckBackupChunksCompleted(ctx, snapshotID)
+	if errors.Is(err, errors.NewInterruptExecutionError()) {
 		logging.Debug(
 			ctx,
 			"Backup of snapshot with id %v is waiting for its chunks to finish backing up",
 			snapshotID,
 		)
-		return errors.NewInterruptExecutionError()
 	}
 
-	return nil
+	return err
 }
 
-func (t *backupSnapshotDataTask) clearCompletedBackupChunks(
+// Clears the chunk entries of the snapshot and drops the reference. A copy
+// ends this way both on success and on cancellation; a cancelled copy is
+// enqueued again by its next attempt.
+func (t *backupSnapshotDataTask) finish(
 	ctx context.Context,
-	snapshotID string,
+	execCtx tasks.ExecutionContext,
 ) error {
 
+	err := t.clearChunks(ctx)
+	if err != nil {
+		return err
+	}
+
+	return t.storage.ReleaseSnapshotForBackup(
+		ctx,
+		t.request.SnapshotId,
+		execCtx.GetTaskID(),
+	)
+}
+
+func (t *backupSnapshotDataTask) clearChunks(ctx context.Context) error {
 	for {
-		cleared, err := t.storage.ClearCompletedBackupChunks(
+		cleared, err := t.storage.ClearBackupChunks(
 			ctx,
-			snapshotID,
+			t.request.SnapshotId,
 			t.batchSize,
 		)
 		if err != nil {
@@ -240,13 +293,14 @@ func (t *backupSnapshotDataTask) clearCompletedBackupChunks(
 		}
 
 		// The storage clears fewer than batchSize entries only when no
-		// completed entries are left.
+		// entries are left.
 		if cleared < t.batchSize {
 			return nil
 		}
 	}
 }
 
+// The full map is published only after every queued chunk has completed.
 func (t *backupSnapshotDataTask) backupChunkMap(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
@@ -263,7 +317,7 @@ func (t *backupSnapshotDataTask) backupChunkMap(
 	}
 
 	chunkMap := &protos.BackupChunkMap{
-		ChunkIds: make([]string, meta.ChunkCount),
+		ChunkIds: make([]string, t.state.ChunkCount),
 	}
 
 	readCtx, cancel := context.WithCancel(ctx)
@@ -275,7 +329,7 @@ func (t *backupSnapshotDataTask) backupChunkMap(
 		0, // milestoneChunkIndex
 	)
 	for entry := range entries {
-		err := validateChunkMapEntry(entry, meta.ID, meta.ChunkCount)
+		err := validateChunkMapEntry(entry, meta.ID, t.state.ChunkCount)
 		if err != nil {
 			return err
 		}
@@ -293,11 +347,19 @@ func (t *backupSnapshotDataTask) backupChunkMap(
 		return errors.NewNonRetriableError(err)
 	}
 
+	var metadata map[string]*string
+	if len(t.request.DiskId) != 0 {
+		diskID := t.request.DiskId
+		metadata = map[string]*string{
+			backup.DiskIDMetadataKey: &diskID,
+		}
+	}
+
 	err = t.backupS3.PutObject(
 		ctx,
 		backup.ChunkMapKey(meta.ID),
 		t.request.EncryptedDek,
-		persistence.S3Object{Data: data},
+		persistence.S3Object{Data: data, Metadata: metadata},
 	)
 	if err != nil {
 		return err

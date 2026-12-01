@@ -25,6 +25,14 @@ void AdjustActorSystemThreadsAccordingToAvailableCpus(
         return;
     }
 
+    const size_t availableCores = TAffinity::Current().GetCores().size();
+    if (config.GetUseAutoConfig()) {
+        // Auto config ignores Executor and derives every pool from CpuCount.
+        config.SetCpuCount(static_cast<ui32>(
+            std::ceil(availableCores * availableCpuCoresPercentage / 100.0)));
+        return;
+    }
+
     using TExecutor = NKikimrConfig::TActorSystemConfig::TExecutor;
 
     const auto findPool = [&] (const auto& poolName) -> TExecutor* {
@@ -57,7 +65,6 @@ void AdjustActorSystemThreadsAccordingToAvailableCpus(
         }
     }
 
-    const auto availableCores = TAffinity::Current().GetCores().size();
     const double scalingFactor =
         (1.0 * availableCpuCoresPercentage) / (100 * executors.size());
     const auto newThreadCount = std::ceil(availableCores * scalingFactor);
@@ -94,7 +101,13 @@ void TConfigInitializerYdbBase::ApplyCMSConfigs(
             ->Swap(cmsConfig.MutableDynamicNameserviceConfig());
     }
 
+    if (cmsConfig.HasSystemTabletBackupConfig()) {
+        CmsSystemTabletBackupConfig = cmsConfig.GetSystemTabletBackupConfig();
+    }
+
     ApplyCustomCMSConfigs(cmsConfig);
+
+    UpdateSystemTabletBackupConfig();
 }
 
 void TConfigInitializerYdbBase::InitKikimrConfig()
@@ -192,6 +205,36 @@ void TConfigInitializerYdbBase::InitKikimrConfig()
             Options->ImmediateControlsConfig,
             immediateControlsConfig);
     }
+
+    UpdateSystemTabletBackupConfig();
+}
+
+void TConfigInitializerYdbBase::ApplySystemTabletBackupPath(
+    const TString& path,
+    bool enabled)
+{
+    SystemTabletBackupPath = path;
+    SystemTabletBackupEnabled = enabled;
+    UpdateSystemTabletBackupConfig();
+}
+
+void TConfigInitializerYdbBase::UpdateSystemTabletBackupConfig()
+{
+    if (!KikimrConfig) {
+        return;
+    }
+
+    KikimrConfig->ClearSystemTabletBackupConfig();
+    if (!SystemTabletBackupEnabled || !SystemTabletBackupPath) {
+        return;
+    }
+
+    auto& config = *KikimrConfig->MutableSystemTabletBackupConfig();
+    if (CmsSystemTabletBackupConfig) {
+        config = *CmsSystemTabletBackupConfig;
+    }
+    // Filesystem is a oneof branch, so the path replaces any other backend.
+    config.MutableFilesystem()->SetPath(SystemTabletBackupPath);
 }
 
 NKikimrConfig::TLogConfig TConfigInitializerYdbBase::GetLogConfig() const

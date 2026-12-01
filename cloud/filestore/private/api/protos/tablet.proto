@@ -1,5 +1,15 @@
+//
+// This file intentionally uses `bytes` instead of `string` because client-provided
+// values may contain arbitrary bytes. Do not add `string` fields here.
+//
+// Protobuf serialization in our codebase silently accepts invalid UTF-8 in
+// string fields, but parsing the resulting message fails. A tablet can therefore
+// persist such a message to its local DB, then fail to load its state and crash
+// on every restart
+//
 syntax = "proto3";
 
+import "cloud/storage/core/protos/compressed_bitmap.proto";
 import "cloud/storage/core/protos/error.proto";
 import "cloud/storage/core/protos/media.proto";
 import "cloud/filestore/public/api/protos/fs.proto";
@@ -12,6 +22,21 @@ import "cloud/filestore/config/storage.proto";
 package NCloud.NFileStore.NProtoPrivate;
 
 option go_package = "github.com/ydb-platform/nbs/cloud/filestore/private/api/protos";
+
+////////////////////////////////////////////////////////////////////////////////
+// RDMA tablet side channel envelope.
+
+message TTabletRdmaRequest
+{
+    // Event type of the wrapped request.
+    uint32 MethodId = 1;
+}
+
+message TTabletRdmaResponse
+{
+    // Event type of the wrapped response.
+    uint32 MethodId = 1;
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 // WaitReady request/response.
@@ -126,8 +151,9 @@ message TStorageStats
     uint64 UsedLocksCount = 4;
     uint64 UsedBlocksCount = 5;
     uint64 TotalBlocksCount = 6;
-    // TODO(#2566) Should be dropped after migration.
+    // TODO(#8241) Should be dropped after migration.
     uint64 SevenBytesHandlesCount = 7;
+    uint64 TotalNodesCount = 8;
 
     // data stats
     uint64 FreshBlocksCount = 100;
@@ -250,6 +276,7 @@ message TNodeStats
     uint64 RequestCount = 3;
     double AccessScore = 4;
     uint64 LastAccessedTimestampUs = 5;
+    uint32 NodeType = 6;
 }
 
 message TNodeLatencyStats
@@ -261,6 +288,14 @@ message TNodeLatencyStats
     uint64 TotalLatencyUs = 5;
     double AverageLatencyDecayedUs = 6;
     uint64 LastAccessedTimestampUs = 7;
+    uint32 NodeType = 8;
+}
+
+message TRequestTypeLatencyStats
+{
+    string RequestType = 1;
+    uint64 RequestCount = 2;
+    uint64 TotalLatencyUs = 3;
 }
 
 message TGetDiagnosticStatsRequest
@@ -282,6 +317,8 @@ message TGetDiagnosticStatsResponse
     repeated TNodeLatencyStats LatencyStats = 2;
 
     repeated TNodeStats NodeStats = 3;
+
+    repeated TRequestTypeLatencyStats RequestTypeStats = 4;
 }
 
 
@@ -693,7 +730,7 @@ message TForcedOperationRequest
 
         // Tablet operations
         E_FLUSH = 3;
-        E_FLUSH_BYTES = 4; // Only use when no concurrent writes are possible
+        E_FLUSH_BYTES = 4;
         E_COLLECT_GARBAGE = 5;
     };
 
@@ -767,7 +804,10 @@ message TForcedOperationStatusResponse
         E_COMPLETED = 3;
         E_FAILED = 4;
     }
-    EStatus Status = 5;
+    EStatus OperationStatus = 5;
+
+    // Operation error. Unlike Error contains issue that happened in the op
+    NCloud.NProto.TError OperationError = 6;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -795,9 +835,40 @@ message TConfigureShardsRequest
     // in shards even if main tablet has already created some nodes.
     bool ForceDirectoryCreationInShards = 6;
 
-    // Shard FileSystem identifiers for regular files. If empty, then
-    // ShardFileSystemIds will be used for regular files.
-    repeated string FileShardFileSystemIds = 7;
+    reserved 7;
+
+    TShardTopology ShardTopology = 8;
+}
+
+message TShardTopology
+{
+    enum EShardType
+    {
+        E_UNSPECIFIED = 0;
+        E_ORDINARY = 1;
+        E_FASTSHARD = 2;
+    }
+
+    enum EShardRole
+    {
+        E_NONE = 0;
+        E_FILE = 1;
+        E_DIRECTORY = 2;
+    }
+
+    message TShardInfo
+    {
+        EShardType Type = 1;
+        uint32 RoleMask = 2;
+        string ShardId = 3;
+        uint64 TabletId = 4;
+
+        oneof Data {
+            TFastShardConfig FastShardConfig = 100;
+        };
+    }
+
+    repeated TShardInfo Shards = 1;
 }
 
 message TConfigureShardsResponse
@@ -836,6 +907,9 @@ message TPersistentFastShardConfig
     uint64 RetryBackoffIncrementMs = 5;
 
     uint32 PageSize = 6;
+
+    // Shard PageStore data page cache size (metadata pages are always cached).
+    uint32 MaxCachedDataPages = 7;
 }
 
 message TMemFastShardConfig
@@ -879,9 +953,7 @@ message TConfigureAsShardRequest
     // in shards even if main tablet has already created some nodes.
     bool ForceDirectoryCreationInShards = 7;
 
-    // Shard FileSystem identifiers for regular files. If empty, then
-    // ShardFileSystemIds will be used for regular files.
-    repeated string FileShardFileSystemIds = 8;
+    reserved 8;
 
     // Override shard list validation.
     bool Force = 9;
@@ -891,6 +963,8 @@ message TConfigureAsShardRequest
     // using BlobStorage.
     bool IsFastShard = 10;
     TFastShardConfig FastShardConfig = 11;
+
+    TShardTopology ShardTopology = 12;
 }
 
 message TConfigureAsShardResponse
@@ -949,6 +1023,11 @@ message TGetNodeAttrBatchResponse
 
     // Individual node responses.
     repeated NProto.TGetNodeAttrResponse Responses = 2;
+
+    // For how long (in milliseconds) the client is allowed to cache the
+    // returned Nodes. Zero means that caching is not allowed. The NodeRefs
+    // looked up by GetNodeAttrBatch are shard-internal and are never cached.
+    uint32 NodeCacheTTL = 3;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1101,6 +1180,36 @@ message TUnsafeCreateHandleResponse
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+// FileSystem Resize State.
+
+message TFileSystemShardCreationState
+{
+    // Protecting from races. When unset in Request, we do not modify during
+    // the Request the TFileSystem.ShardCreationState and just return current
+    // state.
+    optional uint32 Version = 1;
+
+    // Uses absolute shard indexes. A set bit means the corresponding shard
+    // filestore was physically created and is assumed to still exist.
+    // This state is intentionally retained after a successful resize: clearing
+    // it would be an extra concurrent write that could erase recovery bits from
+    // another in-flight resize. Once the main topology catches up, those bits
+    // are treated as committed history.
+    NCloud.NProto.TCompressedBitmapData CreatedShardBitmap = 2;
+
+    // Number of shards in the main filesystem topology when this shard
+    // creation/resize plan started.
+    uint32 TopologyShardCount = 3;
+
+    // Exclusive upper bound for the target shard range.
+    uint32 TargetShardCount = 4;
+
+    // Hash of target shard create configs in
+    // [TopologyShardCount, TargetShardCount).
+    uint64 TargetShardConfigHash = 5;
+}
+
+////////////////////////////////////////////////////////////////////////////////
 // UnsafeChangeTabletState request/response.
 
 message TUnsafeChangeTabletStateRequest
@@ -1113,12 +1222,27 @@ message TUnsafeChangeTabletStateRequest
 
     // Compress ShardId and ShardNodeName when we write them to NodeRefs table.
     optional bool CompressNodeRef = 3;
+
+    optional bool GuestPosixAclEnabled = 4;
+
+    // Track shard creation progress across retries of throttled create/resize
+    // operations, potentially involving thousands of shards.
+    TFileSystemShardCreationState ShardCreationState = 5;
+
+    // Range layout: 1 - 64 blocks per range, 2 - 128, 3 - 256. Can be changed
+    // only on a configured tablet with no nodes ever created and no sessions,
+    // and only if a range (BlockSize * blocks per range) fits MaxBlobSize.
+    // Has to be sent to each shard of a sharded filesystem.
+    optional uint32 RangeIdHasherType = 6;
 }
 
 message TUnsafeChangeTabletStateResponse
 {
     // Optional error, set only if error happened.
     NCloud.NProto.TError Error = 1;
+
+    // Returns current shard creation state.
+    TFileSystemShardCreationState ShardCreationState = 2;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1152,13 +1276,14 @@ message TGetFileSystemTopologyResponse
 
     bool ForceDirectoryCreationInShards = 7;
 
-    // Shard FileSystem identifiers for regular files.
-    repeated string FileShardFileSystemIds = 8;
+    reserved 8;
 
     bool CompressNodeRef = 9;
 
     // Main FileSystem identifier.
     string MainFileSystemId = 10;
+
+    TShardTopology ShardTopology = 11;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1192,7 +1317,7 @@ message TRenameNodeInDestinationRequest
     NProto.THeaders Headers = 1;
 
     // FileSystem identifier.
-    string FileSystemId = 2;
+    bytes FileSystemId = 2;
 
     // New parent Node
     uint64 NewParentId = 3;
@@ -1204,12 +1329,16 @@ message TRenameNodeInDestinationRequest
     uint32 Flags = 5;
 
     // Source node info.
-    string SourceNodeShardId = 6;
-    string SourceNodeShardNodeName = 7;
+    bytes SourceNodeShardId = 6;
+    bytes SourceNodeShardNodeName = 7;
 
     // Passing the whole original request might be an overkill but it actually
     // may help with debugging.
     NProto.TRenameNodeRequest OriginalRequest = 8;
+
+    // QuotaId of the old parent. The destination rejects the move if it
+    // differs from the QuotaId of the new parent.
+    uint32 SourceParentQuotaId = 9;
 }
 
 message TRenameNodeInDestinationResponse
@@ -1261,7 +1390,7 @@ message TAbortUnlinkDirectoryNodeInShardRequest
     NProto.THeaders Headers = 1;
 
     // FileSystem identifier.
-    string FileSystemId = 2;
+    bytes FileSystemId = 2;
 
     // The node.
     uint64 NodeId = 3;
@@ -1379,7 +1508,7 @@ message TUnlinkNodeInShardRequest
     NProto.THeaders Headers = 1;
 
     // FileSystem identifier.
-    string FileSystemId = 2;
+    bytes FileSystemId = 2;
 
     // Parent node.
     uint64 NodeId = 3;
@@ -1549,57 +1678,32 @@ message TListNodesInternalResponse
 
     bytes Cookie = 9;
 
+    // For how long (in milliseconds) the client is allowed to cache the
+    // returned Nodes. Zero means that caching is not allowed.
+    uint32 NodeCacheTTL = 10;
+
+    // For how long (in milliseconds) the client is allowed to cache the
+    // returned NodeRefs. Zero means that caching is not allowed.
+    uint32 NodeRefCacheTTL = 11;
+
+    // Indices (in NameSizes) of the external NodeRefs which were locked by a
+    // running write operation (e.g. CreateNode, UnlinkNode or RenameNode) at
+    // the moment of listing.
+    repeated uint32 LockedNodeRefIndices = 12;
+
     // Optional response headers.
     NProto.TResponseHeaders Headers = 1000;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-// Quota management requests/responses
+// RegisterRdmaPipeClient request/response
+//
+// Sent by a client through its tablet pipe before it uses RDMA for the
+// requests of that pipe. The tablet registers the pipe for RDMA and the sender
+// as the client of the pipe: the sender gets the FileSystemEvents of the
+// requests that come over RDMA.
 
-message TSetQuotaRequest
-{
-    // Optional request headers.
-    NProto.THeaders Headers = 1;
-
-    // FileSystem identifier.
-    string FileSystemId = 2;
-
-    // Quota identifier, chosen by the caller.
-    uint32 QuotaId = 3;
-
-    // Byte and node limits, 0 means unlimited.
-    uint64 MaxBytes = 4;
-    uint64 MaxNodes = 5;
-}
-
-message TSetQuotaResponse
-{
-    // Optional error, set only if error happened.
-    NCloud.NProto.TError Error = 1;
-
-    // Resulting quota.
-    NProto.TQuota Quota = 2;
-}
-
-message TDeleteQuotaRequest
-{
-    // Optional request headers.
-    NProto.THeaders Headers = 1;
-
-    // FileSystem identifier.
-    string FileSystemId = 2;
-
-    // Quota identifier.
-    uint32 QuotaId = 3;
-}
-
-message TDeleteQuotaResponse
-{
-    // Optional error, set only if error happened.
-    NCloud.NProto.TError Error = 1;
-}
-
-message TListQuotasRequest
+message TRegisterRdmaPipeClientRequest
 {
     // Optional request headers.
     NProto.THeaders Headers = 1;
@@ -1608,28 +1712,10 @@ message TListQuotasRequest
     string FileSystemId = 2;
 }
 
-message TQuotaUsage
-{
-    // Quota identifier.
-    uint32 QuotaId = 1;
-
-    // Bytes currently used under this quota.
-    uint64 UsedBytes = 2;
-
-    // Nodes currently used under this quota.
-    uint64 UsedNodes = 3;
-}
-
-message TListQuotasResponse
+message TRegisterRdmaPipeClientResponse
 {
     // Optional error, set only if error happened.
     NCloud.NProto.TError Error = 1;
-
-    // All quotas defined on this filesystem.
-    repeated NProto.TQuota Quotas = 2;
-
-    // Usage of each quota that has any recorded usage on this filesystem.
-    repeated TQuotaUsage Usages = 3;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

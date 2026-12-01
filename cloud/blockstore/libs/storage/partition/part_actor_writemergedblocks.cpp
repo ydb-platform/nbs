@@ -201,7 +201,8 @@ void TWriteMergedBlocksActor::WriteBlobs(const TActorContext& ctx)
             req.BlobId,
             std::move(guardedSglist),
             BlockSizeForChecksums,
-            false); // async
+            false,  // async
+            true);  // compressedSizeEstimationCandidate
 
         if (!RequestInfo->CallContext->LWOrbit.Fork(request->CallContext->LWOrbit)) {
             LWTRACK(
@@ -237,8 +238,9 @@ void TWriteMergedBlocksActor::AddBlobs(
             blobs.emplace_back(
                 req.BlobId,
                 req.WriteRange,
-                TBlockMask(), // skipMask
-                std::move(req.Checksums));
+                TBlockMask(),   // skipMask
+                std::move(req.Checksums),
+                std::nullopt);
         }
 
         request = std::make_unique<TEvPartitionPrivate::TEvAddBlobsRequest>(

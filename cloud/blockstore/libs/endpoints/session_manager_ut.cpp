@@ -83,9 +83,8 @@ struct TTestCellConnection: public ICellConnection
 
 struct TTestCellManager: public ICellManager
 {
-    using TCreateConnectionHandler = std::function<TResultOrError<ICellConnectionPtr>(
-        const TString& cellId,
-        const NClient::TClientAppConfigPtr& clientConfig)>;
+    using TCreateConnectionHandler =
+        std::function<TResultOrError<ICellConnectionPtr>(const TString&)>;
 
     TCreateConnectionHandler CreateConnectionHandler;
     ICellConnectionObserverPtr LastObserver;
@@ -99,14 +98,13 @@ struct TTestCellManager: public ICellManager
     TCellConnectionFuture CreateConnection(
         const TString& cellId,
         const TString& fqdn,
-        const NClient::TClientAppConfigPtr& clientConfig,
         ICellConnectionObserverPtr observer) override
     {
         Y_UNUSED(fqdn);
         LastObserver = std::move(observer);
 
         UNIT_ASSERT(CreateConnectionHandler);
-        return MakeFuture(CreateConnectionHandler(cellId, clientConfig));
+        return MakeFuture(CreateConnectionHandler(cellId));
     }
 
     TDescribeVolumeFuture DescribeVolume(
@@ -143,6 +141,16 @@ struct TTestCellManager: public ICellManager
         Y_UNUSED(diskId);
         Y_UNUSED(timeout);
         return NThreading::MakeFuture(TVector<NCells::TCellDescribeResult>());
+    }
+
+    NThreading::TFuture<NProto::TError> SwitchDataTransport(
+        TString connectionId,
+        NProto::ECellDataTransport transport) override
+    {
+        Y_UNUSED(connectionId);
+        Y_UNUSED(transport);
+
+        return NThreading::MakeFuture(MakeError(E_NOT_IMPLEMENTED));
     }
 
     void Start() override
@@ -804,11 +812,9 @@ Y_UNIT_TEST_SUITE(TSessionManagerTest)
 
         auto cellManager = std::make_shared<TTestCellManager>(service);
         cellManager->CreateConnectionHandler =
-            [&] (const TString& requestedCellId,
-                 const NClient::TClientAppConfigPtr& clientConfig)
+            [&] (const TString& requestedCellId)
                 -> TResultOrError<ICellConnectionPtr>
             {
-                Y_UNUSED(clientConfig);
                 UNIT_ASSERT_VALUES_EQUAL(cellId, requestedCellId);
                 return ICellConnectionPtr(std::make_shared<TTestCellConnection>(
                     cellService,
@@ -937,12 +943,10 @@ Y_UNIT_TEST_SUITE(TSessionManagerTest)
 
         auto cellManager = std::make_shared<TTestCellManager>(service);
         cellManager->CreateConnectionHandler =
-            [&] (const TString& requestedCellId,
-                 const NClient::TClientAppConfigPtr& clientConfig)
+            [&] (const TString& requestedCellId)
                 -> TResultOrError<ICellConnectionPtr>
             {
                 Y_UNUSED(requestedCellId);
-                Y_UNUSED(clientConfig);
                 UNIT_ASSERT(cellManager->LastObserver);
                 // a connection reports its host as soon as it connects - before
                 // the volume is mounted
@@ -1088,12 +1092,10 @@ Y_UNIT_TEST_SUITE(TSessionManagerTest)
 
         auto cellManager = std::make_shared<TTestCellManager>(service);
         cellManager->CreateConnectionHandler =
-            [&] (const TString& requestedCellId,
-                 const NClient::TClientAppConfigPtr& clientConfig)
+            [&] (const TString& requestedCellId)
                 -> TResultOrError<ICellConnectionPtr>
             {
                 Y_UNUSED(requestedCellId);
-                Y_UNUSED(clientConfig);
                 cellManager->LastObserver->OnServingHostChanged("host-1");
                 return ICellConnectionPtr(std::make_shared<TTestCellConnection>(
                     cellService,

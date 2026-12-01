@@ -146,6 +146,7 @@ struct TTabletMetrics: TAtomicRefCount<TTabletMetrics>
     std::atomic<i64> UsedSessionsCount{0};
     std::atomic<i64> UsedHandlesCount{0};
     std::atomic<i64> UsedDirectHandlesCount{0};
+    // TODO(#8241): drop 7th byte protection
     std::atomic<i64> SevenBytesHandlesCount{0};
     std::atomic<i64> UsedLocksCount{0};
 
@@ -281,6 +282,14 @@ struct TTabletMetrics: TAtomicRefCount<TTabletMetrics>
     // number of event sends. Counted in dry run mode as well.
     std::atomic<i64> InvalidateNodeEventSendCount{0};
     std::atomic<i64> InvalidateNodeRefEventSendCount{0};
+    std::atomic<i64> InvalidateNodeXAttrEventSendCount{0};
+
+    // FileSystemEvents stats: subscriber registry stats
+    std::atomic<i64> FileSystemEventsSubscriberRegistryNodeCount{0};
+    std::atomic<i64> FileSystemEventsSubscriberRegistryNodeRefCount{0};
+    std::atomic<i64> FileSystemEventsSubscriberRegistryClientCount{0};
+    std::atomic<i64> FileSystemEventsSubscriberRegistryExtraPageCount{0};
+    std::atomic<i64> FileSystemEventsSubscriberRegistryNodeXAttrCount{0};
 
     NMetrics::TDefaultWindowCalculator MaxUsedQuota{0};
 
@@ -307,11 +316,21 @@ struct TTabletMetrics: TAtomicRefCount<TTabletMetrics>
         std::atomic<i64> RequestedBytesPrecharge{0};
         std::atomic<i64> PrepareAttempts{0};
         std::atomic<i64> ResponseNodeRefs{0};
+
+        ui64 PrevResponseNodeRefs = 0;
+
+        void UpdatePrev()
+        {
+            PrevResponseNodeRefs =
+                ResponseNodeRefs.load(std::memory_order_relaxed);
+        }
     } ListNodesExtra;
 
     struct TExtraCreateHandleMetrics
     {
         std::atomic<i64> GuestKeepCacheSet{0};
+        // Async replies deferred until a size-changing update completes
+        std::atomic<i64> AsyncDeferredByPendingWrite{0};
     } CreateHandleExtra;
 
     struct TExtraConfirmAddDataMetrics

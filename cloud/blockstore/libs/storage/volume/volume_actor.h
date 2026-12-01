@@ -205,11 +205,11 @@ public:
 private:
     const ui64 StartTime = GetCycleCount();
     const TInstant VolumeStartTime = TInstant::Now();
-    TStorageConfigConstPtr GlobalStorageConfig;
-    TStorageConfigConstPtr Config;
+    TStorageConfigPtr GlobalStorageConfig;
+    TStorageConfigPtr Config;
     bool HasStorageConfigPatch = false;
     bool HasPerformanceProfileModifications = false;
-    const TDiagnosticsConfigConstPtr DiagnosticsConfig;
+    const TDiagnosticsConfigPtr DiagnosticsConfig;
     const IProfileLogPtr ProfileLog;
     const IBlockDigestGeneratorFactoryPtr BlockDigestGeneratorFactory;
     const ITraceSerializerPtr TraceSerializer;
@@ -223,6 +223,9 @@ private:
     TVolumeThrottlerLogger ThrottlerLogger;
 
     std::unique_ptr<TVolumeState> State;
+    TBackoffDelayProvider SourceDiskIdTagRemovalDelayProvider{
+        TDuration::Seconds(1),
+        TDuration::Seconds(15)};
     bool StateLoadFinished = false;
     TInstant ExecutorActivationTimestamp;
     TInstant StateLoadTimestamp;
@@ -415,8 +418,6 @@ private:
 
     TVector<ui64> GCCompletedPartitions;
 
-    std::optional<TOutdatedLeaderDestruction> OutdatedLeaderDestruction;
-
     struct TPartCountersData
     {
         NActors::TActorId Sender;
@@ -476,8 +477,8 @@ public:
     TVolumeActor(
         const NActors::TActorId& owner,
         NKikimr::TTabletStorageInfoPtr storage,
-        TStorageConfigConstPtr config,
-        TDiagnosticsConfigConstPtr diagnosticsConfig,
+        TStorageConfigPtr config,
+        TDiagnosticsConfigPtr diagnosticsConfig,
         IProfileLogPtr profileLog,
         IBlockDigestGeneratorFactoryPtr blockDigestGeneratorFactory,
         ITraceSerializerPtr traceSerializer,
@@ -603,6 +604,14 @@ private:
     void StartPartitionsIfNeeded(const NActors::TActorContext& ctx);
     void StartPartitionsForUse(const NActors::TActorContext& ctx);
     void StartPartitionsForGc(const NActors::TActorContext& ctx);
+    void StartPartitions(
+        const NActors::TActorContext& ctx,
+        EPartitionsStartedReason reason);
+    // How to start partitions right after the volume state is loaded.
+    EPartitionsStartedReason GetPartitionsStartedReasonOnLoad(
+        TInstant now) const;
+    // How to start partitions again after RestartPartition stops them.
+    EPartitionsStartedReason GetPartitionsStartedReasonOnRestart() const;
     void StopPartitions(
         const NActors::TActorContext& ctx,
         TPoisonCallback onPartitionStopped);
@@ -723,6 +732,12 @@ private:
     void CleanupHistory(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo);
+
+    TPartitionStatInfo* ApplyDiskRegistryBasedPartCounters(
+        const NActors::TActorContext& ctx,
+        const NActors::TActorId& sender,
+        const TString& diskId,
+        const TPartNonreplCountersData& partCountersData);
 
     void UpdateDiskRegistryBasedPartCounters(
         const NActors::TActorContext& ctx,
@@ -1366,6 +1381,23 @@ private:
     // Destroy old leader after leadership transferred to follower (happens on
     // the follower's side).
     void DestroyOutdatedLeaderIfNeeded(const NActors::TActorContext& ctx);
+    void AddPendingLeadershipTransferRequest(
+        const NActors::TActorContext& ctx,
+        TRequestInfoPtr requestInfo,
+        const TLeaderFollowerLink& link);
+    void ReplyToPendingLeadershipTransferRequest(
+        const NActors::TActorContext& ctx);
+    void RemoveSourceDiskIdTagIfNeeded(const NActors::TActorContext& ctx);
+    void SendRemoveSourceDiskIdTagRequest(
+        const NActors::TActorContext& ctx,
+        const TString& sourceDiskId);
+    void FinishSourceDiskIdTagRemoval(const NActors::TActorContext& ctx);
+    void HandleRemoveSourceDiskIdTagResponse(
+        const TEvService::TEvRemoveTagsResponse::TPtr& ev,
+        const NActors::TActorContext& ctx);
+    void HandleRetryRemoveSourceDiskIdTag(
+        const TEvVolumePrivate::TEvRetryRemoveSourceDiskIdTag::TPtr& ev,
+        const NActors::TActorContext& ctx);
     void HandleDestroyOutdatedLeaderVolumeResponse(
         const TEvService::TEvDestroyVolumeResponse::TPtr& ev,
         const NActors::TActorContext& ctx);

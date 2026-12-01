@@ -22,8 +22,15 @@ void TFileSystem::Lookup(
         return;
     }
 
+    const bool cacheHit =
+        TryReplyEntryFromCache(*callContext, req, parent, name);
+    MetadataCacheStats->CountLookup(cacheHit);
+    if (cacheHit) {
+        return;
+    }
+
     auto request = StartRequest<NProto::TGetNodeAttrRequest>(parent);
-    request->SetName(std::move(name));
+    request->SetName(name);
 
     // We don't know ino yet so we have to adjust the node size after
     // receiving GetNodeAttr response.
@@ -46,13 +53,31 @@ void TFileSystem::Lookup(
                     UnsafeExtractValue(future);
                 const auto& error = response.GetError();
                 if (!HasError(response)) {
+                    self->UpdateCachedNodeRef(parent, name, response, version);
+
+                    //
+                    // The attrs of a node with the data cached in
+                    // WriteBackCache are going to change upon flush, which
+                    // doesn't produce an invalidation if it changes only
+                    // the timestamps. Since the node state ref is held,
+                    // the nodes flushed during the request are detected
+                    // as well.
+                    //
+
+                    const ui64 nodeId = response.GetNode().GetId();
+                    const bool hasCachedData = self->WriteBackCache &&
+                        self->WriteBackCache.GetMaxWrittenOffset(nodeId);
+                    if (!hasCachedData) {
+                        self->UpdateCachedNodeAttrs(response, version);
+                    }
+
                     self->AdjustNodeSize(*response.MutableNode());
                     self->ReplyEntryWithCache(
                         *callContext,
                         error,
                         req,
                         response.GetNode(),
-                        version,
+                        self->NodeAttrsCache.IsCacheable(nodeId, version),
                         false /* newNodeCreated */);
                 } else if (error.GetCode() == E_FS_NAMETOOLONG) {
                     self->ReplyError(*callContext, error, req, ENAMETOOLONG);
@@ -79,7 +104,7 @@ void TFileSystem::Forget(
     fuse_ino_t ino,
     unsigned long nlookup)
 {
-    NodeCache.ForgetNode(ino, nlookup);
+    Y_UNUSED(ino, nlookup);
     ReplyNone(*callContext, {}, req);
 }
 
@@ -89,10 +114,7 @@ void TFileSystem::ForgetMulti(
     size_t count,
     fuse_forget_data* forgets)
 {
-    for (size_t i = 0; i < count; ++i) {
-        NodeCache.ForgetNode(forgets[i].ino, forgets[i].nlookup);
-    }
-
+    Y_UNUSED(count, forgets);
     ReplyNone(*callContext, {}, req);
 }
 
@@ -119,6 +141,8 @@ void TFileSystem::MkDir(
     const auto reqId = callContext->RequestId;
     FSyncQueue->Enqueue(reqId, TNodeId {parent});
 
+    const ui64 version = GlobalCacheVersion.load(std::memory_order_acquire);
+
     Session->CreateNode(callContext, std::move(request))
         .Subscribe([=, ptr = weak_from_this()] (const auto& future) {
             auto self = ptr.lock();
@@ -131,12 +155,16 @@ void TFileSystem::MkDir(
             self->FSyncQueue->Dequeue(reqId, error, TNodeId {parent});
 
             if (CheckResponse(self, *callContext, req, response)) {
+                const bool cacheable = self->NodeAttrsCache.IsCacheable(
+                    response.GetNode().GetId(),
+                    version);
+                self->InvalidateCachedNodeAttrs(parent);
                 self->ReplyEntryWithCache(
                     *callContext,
                     error,
                     req,
                     response.GetNode(),
-                    1 /* version */,
+                    cacheable,
                     true /* newNodeCreated */);
             }
         });
@@ -225,6 +253,8 @@ void TFileSystem::MkNode(
     const auto reqId = callContext->RequestId;
     FSyncQueue->Enqueue(reqId, TNodeId {parent});
 
+    const ui64 version = GlobalCacheVersion.load(std::memory_order_acquire);
+
     Session->CreateNode(callContext, std::move(request))
         .Subscribe([=, ptr = weak_from_this()] (const auto& future) {
             auto self = ptr.lock();
@@ -237,12 +267,16 @@ void TFileSystem::MkNode(
             self->FSyncQueue->Dequeue(reqId, error, TNodeId {parent});
 
             if (CheckResponse(self, *callContext, req, response)) {
+                const bool cacheable = self->NodeAttrsCache.IsCacheable(
+                    response.GetNode().GetId(),
+                    version);
+                self->InvalidateCachedNodeAttrs(parent);
                 self->ReplyEntryWithCache(
                     *callContext,
                     error,
                     req,
                     response.GetNode(),
-                    1 /* version */,
+                    cacheable,
                     true /* newNodeCreated */);
             }
         });
@@ -324,6 +358,15 @@ void TFileSystem::Rename(
             self->FSyncQueue->Dequeue(reqId, error, TNodeId {parent});
 
             if (CheckResponse(self, *callContext, req, response)) {
+                //
+                // Invalidates both NodeRefs, both parents' attrs and the
+                // attrs of the nodes the cached NodeRefs point to. The moved
+                // node itself doesn't need to be invalidated if its NodeRef
+                // isn't cached: the backend doesn't change its attrs upon
+                // rename. The replaced node (if any) is unlinked, its Links
+                // change produces an invalidation event.
+                //
+
                 self->InvalidateDirectoryEntryInCache(parent, name);
                 self->InvalidateDirectoryEntryInCache(newparent, newname);
                 // TODO: update tree
@@ -355,6 +398,8 @@ void TFileSystem::SymLink(
     const auto reqId = callContext->RequestId;
     FSyncQueue->Enqueue(reqId, TNodeId {parent});
 
+    const ui64 version = GlobalCacheVersion.load(std::memory_order_acquire);
+
     Session->CreateNode(callContext, std::move(request))
         .Subscribe([=, ptr = weak_from_this()] (const auto& future) {
             auto self = ptr.lock();
@@ -367,12 +412,16 @@ void TFileSystem::SymLink(
             self->FSyncQueue->Dequeue(reqId, error, TNodeId {parent});
 
             if (CheckResponse(self, *callContext, req, response)) {
+                const bool cacheable = self->NodeAttrsCache.IsCacheable(
+                    response.GetNode().GetId(),
+                    version);
+                self->InvalidateCachedNodeAttrs(parent);
                 self->ReplyEntryWithCache(
                     *callContext,
                     error,
                     req,
                     response.GetNode(),
-                    1 /* version */,
+                    cacheable,
                     true /* newNodeCreated */);
             }
         });
@@ -400,6 +449,8 @@ void TFileSystem::Link(
     const auto reqId = callContext->RequestId;
     FSyncQueue->Enqueue(reqId, TNodeId {ino});
 
+    const ui64 version = GlobalCacheVersion.load(std::memory_order_acquire);
+
     Session->CreateNode(callContext, std::move(request))
         .Subscribe([=, ptr = weak_from_this()] (const auto& future) {
             auto self = ptr.lock();
@@ -412,12 +463,15 @@ void TFileSystem::Link(
             self->FSyncQueue->Dequeue(reqId, error, TNodeId {ino});
 
             if (auto self = ptr.lock(); CheckResponse(self, *callContext, req, response)) {
+                self->InvalidateCachedNodeAttrs(newparent);
+                const bool cacheable =
+                    self->InvalidateCachedNodeAttrsUponOwnChange(ino, version);
                 self->ReplyEntryWithCache(
                     *callContext,
                     error,
                     req,
                     response.GetNode(),
-                    1 /* version */,
+                    cacheable,
                     false /* newNodeCreated */);
             }
         });

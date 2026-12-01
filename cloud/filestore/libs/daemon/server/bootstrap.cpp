@@ -7,10 +7,12 @@
 #include <cloud/filestore/libs/diagnostics/critical_events.h>
 #include <cloud/filestore/libs/diagnostics/profile_log.h>
 #include <cloud/filestore/libs/diagnostics/request_stats.h>
+#include <cloud/filestore/libs/rdma/helper/helper.h>
 #include <cloud/filestore/libs/server/config.h>
 #include <cloud/filestore/libs/server/probes.h>
 #include <cloud/filestore/libs/server/server.h>
 #include <cloud/filestore/libs/service/filestore.h>
+#include <cloud/filestore/libs/service/service_actions.h>
 #include <cloud/filestore/libs/service/service_auth.h>
 #include <cloud/filestore/libs/service_kikimr/auth_provider_kikimr.h>
 #include <cloud/filestore/libs/service_kikimr/service.h>
@@ -20,8 +22,9 @@
 #include <cloud/filestore/libs/storage/api/components.h>
 #include <cloud/filestore/libs/storage/core/config.h>
 #include <cloud/filestore/libs/storage/core/probes.h>
+#include <cloud/filestore/libs/storage/tablet_rdma/rdma_tablet_target.h>
 
-#include <cloud/fastshard/bootstrap/core.h>
+#include <cloud/fastshard/libs/bootstrap/core.h>
 
 #include <cloud/storage/core/libs/common/hostname.h>
 #include <cloud/storage/core/libs/common/task_queue.h>
@@ -30,6 +33,7 @@
 #include <cloud/storage/core/libs/diagnostics/trace_reader.h>
 #include <cloud/storage/core/libs/diagnostics/trace_serializer.h>
 #include <cloud/storage/core/libs/grpc/tls_certificate_provider.h>
+#include <cloud/storage/core/libs/grpc/tls_certificate_watcher.h>
 #include <cloud/storage/core/libs/grpc/utils.h>
 #include <cloud/storage/core/libs/kikimr/actorsystem.h>
 #include <cloud/storage/core/libs/user_stats/counter/user_counter.h>
@@ -38,6 +42,8 @@
 #include <contrib/ydb/core/tablet_flat/probes.h>
 
 #include <library/cpp/lwtrace/mon/mon_lwtrace.h>
+
+#include <util/string/builder.h>
 
 namespace NCloud::NFileStore::NDaemon {
 
@@ -90,6 +96,7 @@ void TBootstrapServer::StartComponents()
     FILESTORE_LOG_START_COMPONENT(ThreadPool);
     FILESTORE_LOG_START_COMPONENT(Service);
     FILESTORE_LOG_START_COMPONENT(Server);
+    FILESTORE_LOG_START_COMPONENT(RdmaTarget);
 }
 
 void TBootstrapServer::Drain()
@@ -97,6 +104,7 @@ void TBootstrapServer::Drain()
 
 void TBootstrapServer::StopComponents()
 {
+    FILESTORE_LOG_STOP_COMPONENT(RdmaTarget);
     FILESTORE_LOG_STOP_COMPONENT(Server);
     FILESTORE_LOG_STOP_COMPONENT(Service);
     FILESTORE_LOG_STOP_COMPONENT(ThreadPool);
@@ -138,12 +146,25 @@ void TBootstrapServer::InitActorSystemPrerequisites()
         FastShardServer =
             NStorage::NFastShard::CreateServer(port);
     }
+
+    if (Configs->RdmaConfig.GetServerEnabled()) {
+        RdmaTabletRegistry = std::make_shared<NStorage::TRdmaTabletRegistry>();
+    }
 }
 
 void TBootstrapServer::InitComponents()
 {
     InitConfigs();
     SetGrpcThreadsLimit(Configs->ServerConfig->GetGrpcThreadsLimit());
+
+    CertificateWatcher = CreateCertificateWatcher(
+        Logging,
+        GetComponentName(
+            NStorage::TFileStoreComponents::TLS_CERTIFICATE_PROVIDER),
+        Scheduler,
+        LongRunningTaskExecutor,
+        FilestoreCounters->GetSubgroup("component", "certificates"),
+        Configs->ServerConfig->GetRefreshCertsPeriod());
 
     switch (Configs->Options->Service) {
         case NDaemon::EServiceKind::Kikimr:
@@ -155,6 +176,23 @@ void TBootstrapServer::InitComponents()
         case NDaemon::EServiceKind::Null:
             InitNullService();
             break;
+    }
+
+    Service = CreateActionsService(
+        std::move(Service),
+        {{"updatecertificates",
+          CreateUpdateCertificatesAction(
+              [watcher = CertificateWatcher]
+              { return watcher->UpdateCertificates(); })}});
+
+    // Wraps the actions service, so the actions need admin rights.
+    if (Configs->Options->Service == NDaemon::EServiceKind::Kikimr) {
+        Service = CreateAuthService(
+            std::move(Service),
+            CreateKikimrAuthProvider(ActorSystem),
+            Configs->ServerConfig->GetActionsNoAuth());
+
+        STORAGE_INFO("AuthService initialized");
     }
 
     auto serverCounters =
@@ -176,15 +214,9 @@ void TBootstrapServer::InitComponents()
             "Secure port is configured without certificates");
 
         CertificateProvider = CreateCertificateProvider(
-            Logging,
-            GetComponentName(
-                NStorage::TFileStoreComponents::TLS_CERTIFICATE_PROVIDER),
-            Scheduler,
-            LongRunningTaskExecutor,
-            serverCounters,
+            CertificateWatcher,
             Configs->ServerConfig->GetRootCertsFile(),
-            std::move(certPathList),
-            Configs->ServerConfig->GetRefreshCertsPeriod());
+            std::move(certPathList));
     }
 
     Server = NServer::CreateServer(
@@ -236,12 +268,31 @@ void TBootstrapServer::InitKikimrService()
         nullptr /* sideChannel */,
         0 /* permanentActorCount */);
 
-    Service = CreateAuthService(
-        std::move(Service),
-        CreateKikimrAuthProvider(ActorSystem),
-        Configs->ServerConfig->GetActionsNoAuth());
+    if (RdmaTabletRegistry) {
+        InitRdmaTarget();
+    }
+}
 
-    STORAGE_INFO("AuthService initialized");
+void TBootstrapServer::InitRdmaTarget()
+{
+    try {
+        RdmaTarget = NStorage::CreateRdmaTabletTarget(
+            Configs->RdmaConfig,
+            Logging,
+            ActorSystem,
+            NStorage::CreateRdmaServer(
+                Logging,
+                Monitoring,
+                Configs->RdmaConfig.GetServer()),
+            RdmaTabletRegistry);
+
+        STORAGE_INFO("RDMA target initialized");
+    } catch (...) {
+        ReportTabletRdmaCritEvent(
+            TStringBuilder()
+            << "unable to initialize RDMA target: "
+            << CurrentExceptionMessage());
+    }
 }
 
 void TBootstrapServer::InitLocalService()

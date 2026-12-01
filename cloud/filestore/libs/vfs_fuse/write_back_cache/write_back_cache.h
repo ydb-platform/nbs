@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cloud/filestore/config/vfs.pb.h>
 #include <cloud/filestore/libs/diagnostics/public.h>
 #include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/vfs_fuse/public.h>
@@ -9,6 +10,8 @@
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
 #include <library/cpp/threading/future/future.h>
+
+#include <util/generic/size_literals.h>
 
 #include <memory>
 
@@ -39,8 +42,8 @@ struct TWriteBackCacheArgs
     // Path to the file used for persistent storage
     TString FilePath;
 
-    // Maximum size of persistent storage
-    ui64 CapacityBytes = 0;
+    // The target size of persistent storage
+    ui64 StateFileSize = 0;
 
     // WriteBackCache calls FlushAllData with the specified period
     TDuration AutomaticFlushPeriod = TDuration::Zero();
@@ -72,6 +75,9 @@ struct TWriteBackCacheArgs
     // unflushed WriteData requests.
     ui32 MaxQueuedFlushBatchesPerNode = 0;
 
+    // Lock acquisition method for the shared cache state
+    NProto::EWriteBackCacheLockMethod LockMethod = NProto::WBC_LOCK_ADAPTIVE;
+
     // If the flag is enabled, WriteBackCache will generate WriteData requests
     // with iovecs.
     bool ZeroCopyWriteEnabled = false;
@@ -81,6 +87,12 @@ struct TWriteBackCacheArgs
     // may observe the effects of newer writes before older ones.
     // With parallel writes off, only sequential writes will be optimized.
     bool FlushWritesInParallelEnabled = false;
+
+    // Negotiated FUSE max_write (in bytes). The cache must be able to store
+    // any WriteData request up to this size; if the state file is too small,
+    // the cache is drained on init: saved data is flushed and new requests
+    // bypass the cache.
+    ui64 MaxGuestWriteRequestSize = 1_MB;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -98,9 +110,10 @@ enum class EWriteBackCacheMode
     // WriteDataDirect instead of WriteData
     Draining,
 
-    // WriteBackCache was requested to drain and all the data is flushed
+    // WriteBackCache was requested to drain and no pending or unflushed writes
+    // remain
     // New cached WriteData requests are not accepted and will return E_REJECTED
-    // Since WriteBackCache contains no data, clients may safely stop using it
+    // New operations may bypass the cache
     Drained
 };
 
@@ -141,18 +154,26 @@ public:
      * all pending and unflushed are flushed - then it will become
      * EWriteBackCacheMode::Drained.
      *
-     * The returned future is completed successfully when WriteBackCache become
-     * drained. An error is returned if flush is failed. The returned future
-     * never completes if WriteBackCache is in failed state due to underlying
-     * storage corrption or logic failure.
+     * Does not drop cached data on flush errors except the scenario described
+     * in ReleaseHandle().
      *
-     * The call has no effect if WriteBackCache is already drained and will
-     * return a completed future immediately.
-     *
-     * Note: the call is not reversible (WriteBackCache cannot be returned to
-     * EWriteBackCacheMode::Normal mode without restart).
+     * Use IsDrained() to check completion. Storage corruption or an internal
+     * cache failure suspends draining.
      */
-    [[nodiscard]] NThreading::TFuture<NCloud::NProto::TError> Drain();
+    void Drain();
+
+    /* Irreversibly stops accepting cached writes and starts asynchronous
+     * flushing similar to Drain(). WriteDataDirect remains allowed.
+     *
+     * Unlike Drain(), cached data will be dropped on flush errors,
+     * therefore completion does not guarantee persistence. Dropped requests
+     * are reported as critical events.
+     *
+     * The future completes once the cache is healthy and no pending or
+     * unflushed writes remain, otherwise it will hang indefinitely and wait
+     * for manual resolution.
+     */
+    [[nodiscard]] NThreading::TFuture<void> Shutdown();
 
     // A reliable way to check that WriteBackCache has been drained
     bool IsDrained() const;

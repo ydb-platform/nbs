@@ -30,6 +30,7 @@
 #include <cloud/storage/core/libs/diagnostics/trace_processor_mon.h>
 #include <cloud/storage/core/libs/diagnostics/trace_processor.h>
 #include <cloud/storage/core/libs/grpc/tls_certificate_provider.h>
+#include <cloud/storage/core/libs/grpc/tls_certificate_watcher.h>
 #include <cloud/storage/core/libs/kikimr/actorsystem.h>
 #include <cloud/storage/core/libs/kikimr/node.h>
 #include <cloud/storage/core/libs/kikimr/proxy.h>
@@ -92,6 +93,7 @@ void TBootstrapCommon::Start()
     FILESTORE_LOG_START_COMPONENT(BackgroundThreadPool);
     FILESTORE_LOG_START_COMPONENT(ProfileLog);
     FILESTORE_LOG_START_COMPONENT(RequestStatsUpdater);
+    FILESTORE_LOG_START_COMPONENT(CertificateWatcher);
     FILESTORE_LOG_START_COMPONENT(CertificateProvider);
 
     StartComponents();
@@ -113,6 +115,10 @@ void TBootstrapCommon::Start()
 void TBootstrapCommon::Stop()
 {
     Drain();
+
+    // Before the scheduler: an on-demand certificate update needs it and would
+    // otherwise keep its request in flight until the server stops.
+    FILESTORE_LOG_STOP_COMPONENT(CertificateWatcher);
 
     // stopping scheduler before all other components to avoid races between
     // scheduled tasks and shutting down of component dependencies
@@ -187,7 +193,6 @@ void TBootstrapCommon::Init()
     STORAGE_INFO("Metrics initialized");
 
     if (Configs->Options->Service == EServiceKind::Kikimr) {
-        InitActorSystemPrerequisites();
         InitActorSystem();
     }
 
@@ -205,6 +210,7 @@ void TBootstrapCommon::InitCommonConfigs()
     Configs->InitStorageConfig();
     Configs->InitDiagnosticsConfig();
     Configs->InitFeaturesConfig();
+    Configs->InitRdmaConfig();
 }
 
 void TBootstrapCommon::InitDiagnostics()
@@ -264,6 +270,13 @@ void TBootstrapCommon::InitActorSystem()
     Y_ABORT_UNLESS(Configs->KikimrConfig);
     Y_ABORT_UNLESS(Configs->StorageConfig);
 
+    auto logging = std::make_shared<TLoggingProxy>();
+    auto monitoring = std::make_shared<TMonitoringProxy>();
+    Logging = logging;
+    Monitoring = monitoring;
+
+    InitActorSystemPrerequisites();
+
     NCloud::NStorage::TRegisterDynamicNodeOptions registerOpts;
     registerOpts.Domain = Configs->Options->Domain;
     registerOpts.SchemeShardDir = Configs->StorageConfig->GetSchemeShardDir();
@@ -286,11 +299,8 @@ void TBootstrapCommon::InitActorSystem()
         Log);
 
     if (cmsConfig) {
-        Configs->ApplyCMSConfigs(std::move(*cmsConfig));
+        Configs->ApplyCMSConfigs(std::move(cmsConfig->AppConfig));
     }
-
-    auto logging = std::make_shared<TLoggingProxy>();
-    auto monitoring = std::make_shared<TMonitoringProxy>();
 
     TraceSerializer = CreateTraceSerializer(
         logging,
@@ -325,6 +335,8 @@ void TBootstrapCommon::InitActorSystem()
     args.StatsFetcher = StatsFetcher;
     args.ModuleFactories = ModuleFactories;
     args.FastShardServer = FastShardServer;
+    args.RdmaTabletRegistry = RdmaTabletRegistry;
+    args.RdmaClient = RdmaClient;
     args.FileSystemEventHandler = MultiFileSystemEventHandler;
     args.FastShardFactory = NStorage::NFastShard::CreateFileSystemShardFactory(
         Configs->StorageConfig->GetFastShardRuntimeEnabled());
@@ -338,10 +350,7 @@ void TBootstrapCommon::InitActorSystem()
     STORAGE_INFO("ActorSystem initialized");
 
     logging->Init(ActorSystem);
-    Logging = logging;
-
     monitoring->Init(ActorSystem);
-    Monitoring = monitoring;
 }
 
 void TBootstrapCommon::InitLogs()

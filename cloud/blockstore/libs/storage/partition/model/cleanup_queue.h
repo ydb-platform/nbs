@@ -32,12 +32,15 @@ private:
     std::unique_ptr<TImpl> Impl;
 
     const ui64 BlockSize;
+    TVector<ui32> MixedChannels;
 
     ui64 QueueBytes = 0;
     ui64 QueueBlocks = 0;
+    ui64 QueueMixedBytes = 0;
+    ui64 QueueMixedBlocks = 0;
 
 public:
-    explicit TCleanupQueue(ui64 blockSize);
+    explicit TCleanupQueue(ui64 blockSize, TVector<ui32> mixedChannels);
     ~TCleanupQueue();
 
     //
@@ -53,11 +56,13 @@ public:
 
     size_t GetCount(ui64 toCommitId = InvalidCommitId) const;
 
-    // Count items after (fromCommitId, fromBlobId) with CommitId <= toCommitId.
+    // Count items after (fromCommitId, fromBlobId) with CommitId <= toCommitId,
+    // up to limit.
     size_t GetCount(
         ui64 fromCommitId,
         const TPartialBlobId& fromBlobId,
-        ui64 toCommitId) const;
+        ui64 toCommitId,
+        size_t limit) const;
 
     TVector<TCleanupQueueItem> GetItems(
         ui64 toCommitId = InvalidCommitId,
@@ -73,6 +78,9 @@ public:
 
     ui64 GetQueueBytes() const;
     ui64 GetQueueBlocks() const;
+    // Both bytes and blocks are classified by channel data kind.
+    ui64 GetQueueMixedBytes() const;
+    ui64 GetQueueMixedBlocks() const;
 };
 
 }   // namespace NCloud::NBlockStore::NStorage::NPartition

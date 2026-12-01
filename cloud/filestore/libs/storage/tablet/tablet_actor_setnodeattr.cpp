@@ -178,6 +178,8 @@ void TIndexTabletActor::ExecuteTx_SetNodeAttr(
     TTransactionContext& tx,
     TTxIndexTablet::TSetNodeAttr& args)
 {
+    Y_UNUSED(ctx);
+
     FILESTORE_VALIDATE_TX_ERROR(SetNodeAttr, args);
 
     auto db = CreateIndexTabletDatabaseProxy(tx.DB, args.NodeUpdates);
@@ -247,24 +249,22 @@ void TIndexTabletActor::ExecuteTx_SetNodeAttr(
         attrs,
         args.Node->Attrs);
 
-    //
-    // UpdateNode skips InvalidateNode for time-only changes. An explicit
-    // time change (e.g. utimes) still has to invalidate the cached attrs.
-    //
-
-    if (!HasNonTimeAttrChanges(attrs, args.Node->Attrs)) {
-        AddInvalidateNodeEvent(args.FileSystemEvents, args.NodeId);
+    if (attrs.GetSize() != args.Node->Attrs.GetSize()) {
+        StartNodeSizeUpdate(args.NodeId);
+        args.NodeSizeUpdateStarted = true;
     }
 
     args.Node->Attrs = std::move(attrs);
-
-    EnqueueTruncateIfNeeded(ctx);
 }
 
 void TIndexTabletActor::CompleteTx_SetNodeAttr(
     const TActorContext& ctx,
     TTxIndexTablet::TSetNodeAttr& args)
 {
+    if (args.NodeSizeUpdateStarted) {
+        EndNodeSizeUpdate(args.NodeId);
+    }
+
     InvalidateReadAheadCache(args.NodeId);
 
     RemoveInFlightRequest(*args.RequestInfo);

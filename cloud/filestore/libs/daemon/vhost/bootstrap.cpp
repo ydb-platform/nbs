@@ -8,6 +8,7 @@
 #include <cloud/filestore/libs/client/durable.h>
 #include <cloud/filestore/libs/client/probes.h>
 #include <cloud/filestore/libs/diagnostics/config.h>
+#include <cloud/filestore/libs/diagnostics/critical_events.h>
 #include <cloud/filestore/libs/diagnostics/module_stats.h>
 #include <cloud/filestore/libs/diagnostics/profile_log.h>
 #include <cloud/filestore/libs/diagnostics/request_stats.h>
@@ -17,6 +18,7 @@
 #include <cloud/filestore/libs/endpoint/service_auth.h>
 #include <cloud/filestore/libs/endpoint_vhost/config.h>
 #include <cloud/filestore/libs/endpoint_vhost/listener.h>
+#include <cloud/filestore/libs/rdma/helper/helper.h>
 #include <cloud/filestore/libs/server/config.h>
 #include <cloud/filestore/libs/server/probes.h>
 #include <cloud/filestore/libs/server/server.h>
@@ -24,6 +26,7 @@
 #include <cloud/filestore/libs/service/endpoint.h>
 #include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/service/request.h>
+#include <cloud/filestore/libs/service/service_actions.h>
 #include <cloud/filestore/libs/service/service_auth.h>
 #include <cloud/filestore/libs/service_kikimr/auth_provider_kikimr.h>
 #include <cloud/filestore/libs/service_kikimr/service.h>
@@ -38,7 +41,7 @@
 #include <cloud/filestore/libs/vfs_fuse/persistent_state_manager.h>
 #include <cloud/filestore/libs/vhost/server.h>
 
-#include <cloud/fastshard/bootstrap/core.h>
+#include <cloud/fastshard/libs/bootstrap/core.h>
 
 #include <cloud/storage/core/libs/aio/service.h>
 #include <cloud/storage/core/libs/common/file_io_service.h>
@@ -57,8 +60,10 @@
 #include <cloud/storage/core/libs/endpoints/keyring/keyring_endpoints.h>
 #include <cloud/storage/core/libs/file_backed_containers/file_map_memory_limiter.h>
 #include <cloud/storage/core/libs/grpc/tls_certificate_provider.h>
+#include <cloud/storage/core/libs/grpc/tls_certificate_watcher.h>
 #include <cloud/storage/core/libs/io_uring/service.h>
 #include <cloud/storage/core/libs/kikimr/actorsystem.h>
+#include <cloud/storage/core/libs/rdma/iface/client.h>
 #include <cloud/storage/core/libs/user_stats/counter/user_counter.h>
 
 #include <contrib/ydb/core/blobstorage/lwtrace_probes/blobstorage_probes.h>
@@ -71,6 +76,7 @@
 #include <util/generic/overloaded.h>
 #include <util/generic/strbuf.h>
 #include <util/stream/file.h>
+#include <util/string/builder.h>
 #include <util/system/fs.h>
 #include <util/system/sysstat.h>
 
@@ -89,55 +95,14 @@ const TString LocalServiceMetricsComponent = "local_service";
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TClientCertificateProviderFactory
-{
-    ILoggingServicePtr Logging;
-    TString LogComponent;
-    ISchedulerPtr Scheduler;
-    ITaskQueuePtr LongRunningTaskExecutor;
-    NMonitoring::TDynamicCountersPtr ServerGroup;
-    TDuration RefreshInterval;
-
-    TClientCertificateProviderFactory(
-            ILoggingServicePtr logging,
-            TString logComponent,
-            ISchedulerPtr scheduler,
-            ITaskQueuePtr longRunningTaskExecutor,
-            NMonitoring::TDynamicCountersPtr serverGroup,
-            TDuration refreshInterval)
-        : Logging(std::move(logging))
-        , LogComponent(std::move(logComponent))
-        , Scheduler(std::move(scheduler))
-        , LongRunningTaskExecutor(std::move(longRunningTaskExecutor))
-        , ServerGroup(std::move(serverGroup))
-        , RefreshInterval(refreshInterval)
-    {}
-
-    ICertificateProviderPtr Build(
-        const TString& endpointName,
-        TString rootCertPath,
-        TVector<TCertificateFiles> certificates) const
-    {
-        auto endpointGroup = ServerGroup->GetSubgroup("endpoint", endpointName);
-        return CreateCertificateProvider(
-            Logging,
-            LogComponent,
-            Scheduler,
-            LongRunningTaskExecutor,
-            std::move(endpointGroup),
-            std::move(rootCertPath),
-            std::move(certificates),
-            RefreshInterval);
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
 ICertificateProviderPtr CreateClientCertificateProvider(
-    const TString& endpointName,
     const NClient::TClientConfigPtr& config,
-    const TClientCertificateProviderFactory& factory)
+    const ICertificateWatcherPtr& certificateWatcher)
 {
+    if (!config->GetSecurePort()) {
+        return CreateCertificateProviderStub();
+    }
+
     TVector<NCloud::TCertificateFiles> certPathList {
         {
             .PrivateKeyPath = config->GetCertPrivateKeyFile(),
@@ -145,16 +110,12 @@ ICertificateProviderPtr CreateClientCertificateProvider(
         }
     };
 
-    if (!config->GetSecurePort()) {
-        return CreateCertificateProviderStub();
-    }
-
     Y_ENSURE(
         certPathList || config->GetRootCertsFile(),
         "Secure client port is configured without certificates");
 
-    return factory.Build(
-        endpointName,
+    return CreateCertificateProvider(
+        certificateWatcher,
         config->GetRootCertsFile(),
         std::move(certPathList));
 }
@@ -169,7 +130,7 @@ private:
     using TCertificateProvidersMap = TMap<TString, ICertificateProviderPtr>;
 
 private:
-    TClientCertificateProviderFactory CertificateProviderFactory;
+    ICertificateWatcherPtr CertificateWatcher;
     ITimerPtr Timer;
     ISchedulerPtr Scheduler;
     ILoggingServicePtr Logging;
@@ -182,14 +143,14 @@ private:
 
 public:
     TFileStoreEndpoints(
-            TClientCertificateProviderFactory certificateProviderFactory,
+            ICertificateWatcherPtr certificateWatcher,
             ITimerPtr timer,
             ISchedulerPtr scheduler,
             ILoggingServicePtr logging,
             IProfileLogPtr profileLog,
             IFileStoreServicePtr localService,
             IActorSystemPtr actorSystem)
-        : CertificateProviderFactory(std::move(certificateProviderFactory))
+        : CertificateWatcher(std::move(certificateWatcher))
         , Timer(std::move(timer))
         , Scheduler(std::move(scheduler))
         , Logging(std::move(logging))
@@ -255,9 +216,8 @@ public:
                     fileStore = LocalService;
                 } else {
                     certificateProvider = CreateClientCertificateProvider(
-                        name,
                         clientConfig,
-                        CertificateProviderFactory);
+                        CertificateWatcher);
                     fileStore = NClient::CreateFileStoreClient(
                         clientConfig,
                         Logging,
@@ -401,11 +361,36 @@ TConfigInitializerCommonPtr TBootstrapVhost::InitConfigs(int argc, char** argv)
 }
 
 void TBootstrapVhost::InitActorSystemPrerequisites()
-{}
+{
+    if (Configs->RdmaConfig.GetClientEnabled()) {
+        InitRdmaClient();
+    }
+}
+
+void TBootstrapVhost::InitRdmaClient()
+{
+    try {
+        RdmaClient = NStorage::CreateRdmaClient(
+            Logging,
+            Monitoring,
+            Configs->RdmaConfig.GetClient());
+
+        STORAGE_INFO("RDMA client initialized");
+    } catch (...) {
+        RdmaClientError = CurrentExceptionMessage();
+    }
+}
 
 void TBootstrapVhost::InitComponents()
 {
     InitConfig();
+
+    // The counters of the critical events don't exist until InitDiagnostics.
+    if (RdmaClientError) {
+        ReportTabletRdmaCritEvent(
+            TStringBuilder()
+            << "unable to initialize RDMA client: " << RdmaClientError);
+    }
 
     if (Configs->Options->Service == NDaemon::EServiceKind::Local) {
         // clean umask to allow passing permissions to local file system
@@ -455,6 +440,16 @@ void TBootstrapVhost::InitComponents()
                 Configs->VhostServiceConfig->GetEndpointStorageType());
     }
 
+    // Endpoint client providers subscribe to the watcher inside InitEndpoints.
+    CertificateWatcher = CreateCertificateWatcher(
+        Logging,
+        GetComponentName(
+            NStorage::TFileStoreComponents::TLS_CERTIFICATE_PROVIDER),
+        Scheduler,
+        LongRunningTaskExecutor,
+        FilestoreCounters->GetSubgroup("component", "certificates"),
+        Configs->ServerConfig->GetRefreshCertsPeriod());
+
     switch (Configs->Options->Service) {
         case NDaemon::EServiceKind::Local:
         case NDaemon::EServiceKind::Kikimr:
@@ -465,10 +460,19 @@ void TBootstrapVhost::InitComponents()
             break;
     }
 
+    EndpointManager = CreateActionsService(
+        std::move(EndpointManager),
+        {{"updatecertificates",
+          CreateUpdateCertificatesAction(
+              [watcher = CertificateWatcher]
+              { return watcher->UpdateCertificates(); })}});
+
+    // Wraps the actions service, so the actions need admin rights.
     if (Configs->Options->Service == EServiceKind::Kikimr) {
         EndpointManager = CreateAuthService(
             std::move(EndpointManager),
-            CreateKikimrAuthProvider(ActorSystem));
+            CreateKikimrAuthProvider(ActorSystem),
+            Configs->ServerConfig->GetActionsNoAuth());
     }
 
     auto serverCounters =
@@ -491,15 +495,9 @@ void TBootstrapVhost::InitComponents()
             "Secure port is configured without certificates");
 
         CertificateProvider = CreateCertificateProvider(
-            Logging,
-            GetComponentName(
-                NStorage::TFileStoreComponents::TLS_CERTIFICATE_PROVIDER),
-            Scheduler,
-            LongRunningTaskExecutor,
-            serverCounters,
+            CertificateWatcher,
             Configs->ServerConfig->GetRootCertsFile(),
-            std::move(certPathList),
-            Configs->ServerConfig->GetRefreshCertsPeriod());
+            std::move(certPathList));
     }
 
     Server = CreateServer(
@@ -564,17 +562,8 @@ void TBootstrapVhost::InitEndpoints()
             localServiceConfig->Utf8DebugString().Quote().c_str());
     }
 
-    TClientCertificateProviderFactory certFactory(
-        Logging,
-        GetComponentName(
-            NStorage::TFileStoreComponents::TLS_CERTIFICATE_PROVIDER),
-        Scheduler,
-        LongRunningTaskExecutor,
-        FilestoreCounters->GetSubgroup("component", VhostMetricsComponent),
-        Configs->ServerConfig->GetRefreshCertsPeriod());
-
     auto endpoints = std::make_shared<TFileStoreEndpoints>(
-        std::move(certFactory),
+        CertificateWatcher,
         Timer,
         Scheduler,
         Logging,
@@ -618,11 +607,11 @@ void TBootstrapVhost::InitEndpoints()
     const auto& vhostConfig = *Configs->VhostServiceConfig;
     auto persistentState = NFuse::CreatePersistentStateManager({
         .HandleOpsQueueBasePath = vhostConfig.GetHandleOpsQueuePath(),
-        .HandleOpsQueueStateFileSize = vhostConfig.GetHandleOpsQueueSize(),
         .HandleOpsQueueTotalSizeLimit =
             vhostConfig.GetHandleOpsQueueTotalSizeLimit(),
         .WriteBackCacheBasePath = vhostConfig.GetWriteBackCachePath(),
-        .WriteBackCacheStateFileSize = vhostConfig.GetWriteBackCacheCapacity(),
+        .WriteBackCacheMinStateFileSize =
+            vhostConfig.GetWriteBackCacheMinStateFileSize(),
         .WriteBackCacheTotalSizeLimit =
             vhostConfig.GetWriteBackCacheTotalSizeLimit(),
         .DirectoryHandlesStorageBasePath =
@@ -646,13 +635,11 @@ void TBootstrapVhost::InitEndpoints()
             MultiFileSystemEventHandler),
         THandleOpsQueueConfig{
             .PathPrefix = Configs->VhostServiceConfig->GetHandleOpsQueuePath(),
-            .MaxQueueSize =
+            .StateFileSize =
                 Configs->VhostServiceConfig->GetHandleOpsQueueSize(),
         },
         TWriteBackCacheConfig{
             .PathPrefix = Configs->VhostServiceConfig->GetWriteBackCachePath(),
-            .Capacity =
-                Configs->VhostServiceConfig->GetWriteBackCacheCapacity(),
             .AutomaticFlushPeriod =
                 Configs->VhostServiceConfig
                     ->GetWriteBackCacheAutomaticFlushPeriod(),
@@ -670,6 +657,8 @@ void TBootstrapVhost::InitEndpoints()
             .MaxQueuedFlushBatchesPerNode =
                 Configs->VhostServiceConfig
                     ->GetWriteBackCacheMaxQueuedFlushBatchesPerNode(),
+            .LockMethod =
+                Configs->VhostServiceConfig->GetWriteBackCacheLockMethod(),
         },
         TDirectoryHandleStorageConfig{
             .PathPrefix =
@@ -721,6 +710,7 @@ void TBootstrapVhost::StartComponents()
 
     FILESTORE_LOG_START_COMPONENT(ModuleStatsUpdater);
     FILESTORE_LOG_START_COMPONENT(TcMallocStatsUpdater);
+    FILESTORE_LOG_START_COMPONENT(RdmaClient);
 
     NVhost::StartServer();
 
@@ -747,6 +737,7 @@ void TBootstrapVhost::StopComponents()
 
     NVhost::StopServer();
 
+    FILESTORE_LOG_STOP_COMPONENT(RdmaClient);
     FILESTORE_LOG_STOP_COMPONENT(TcMallocStatsUpdater);
     FILESTORE_LOG_STOP_COMPONENT(ModuleStatsUpdater);
 

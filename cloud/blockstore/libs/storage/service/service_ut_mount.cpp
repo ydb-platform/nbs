@@ -10,6 +10,7 @@
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/core/disk_counters.h>
 #include <cloud/blockstore/libs/storage/core/mount_token.h>
+#include <cloud/blockstore/libs/storage/volume/volume_events_private.h>
 #include "cloud/blockstore/private/api/protos/volume.pb.h"
 
 #include <cloud/storage/core/libs/api/hive_proxy.h>
@@ -2338,6 +2339,98 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         DoTestShouldBringRemotelyMountedVolumeBack(env, nodeIdx);
     }
 
+    Y_UNIT_TEST(ShouldNotReportLocalMountForPreemptedVolume)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+        auto& runtime = env.GetRuntime();
+
+        TActorId volumeActorId;
+        std::optional<bool> isLocalMount;
+        runtime.SetEventFilter(
+            [&](auto&, TAutoPtr<IEventHandle>& event)
+            {
+                switch (event->GetTypeRewrite()) {
+                    case TEvStatsService::EvRegisterVolume: {
+                        const auto* msg =
+                            event->Get<TEvStatsService::TEvRegisterVolume>();
+                        if (msg->DiskId == DefaultDiskId) {
+                            volumeActorId = msg->ActorId;
+                        }
+                        break;
+                    }
+                    case TEvStatsService::EvVolumeSelfCounters: {
+                        const auto* msg =
+                            event
+                                ->Get<TEvStatsService::TEvVolumeSelfCounters>();
+                        if (msg->DiskId == DefaultDiskId) {
+                            isLocalMount = msg->IsLocalMount;
+                        }
+                        break;
+                    }
+                }
+                return false;
+            });
+
+        auto getIsLocalMount = [&]
+        {
+            UNIT_ASSERT(volumeActorId);
+            isLocalMount.reset();
+            runtime.Send(
+                new IEventHandle(
+                    volumeActorId,
+                    runtime.AllocateEdgeActor(nodeIdx),
+                    new TEvVolumePrivate::TEvUpdateCounters()),
+                nodeIdx);
+            runtime.DispatchEvents({}, TDuration::Seconds(1));
+            UNIT_ASSERT(isLocalMount.has_value());
+            return *isLocalMount;
+        };
+
+        TServiceClient service(runtime, nodeIdx);
+
+        auto changeBinding = [&](EChangeBindingOp op)
+        {
+            auto request =
+                std::make_unique<TEvService::TEvChangeVolumeBindingRequest>(
+                    DefaultDiskId,
+                    op,
+                    NProto::EPreemptionSource::SOURCE_INITIAL_MOUNT);
+            service.SendRequest(MakeStorageServiceId(), std::move(request));
+            auto response =
+                service
+                    .RecvResponse<TEvService::TEvChangeVolumeBindingResponse>();
+            UNIT_ASSERT_C(
+                !HasError(response->GetError()),
+                response->GetErrorReason());
+        };
+
+        service.CreateVolume();
+
+        auto sessionId = service.MountVolume()->Record.GetSessionId();
+        service.WaitForVolume(DefaultDiskId);
+        service.ReadBlocks(DefaultDiskId, 0, sessionId);
+
+        // The tablet runs on the local mounter's host.
+        UNIT_ASSERT(getIsLocalMount());
+
+        changeBinding(EChangeBindingOp::RELEASE_TO_HIVE);
+        service.WaitForVolume(DefaultDiskId);
+        service.ReadBlocks(DefaultDiskId, 0, sessionId);
+
+        // The volume is preempted: the client is still the local mounter, but
+        // the tablet is started by Hive.
+        UNIT_ASSERT(!getIsLocalMount());
+
+        changeBinding(EChangeBindingOp::ACQUIRE_FROM_HIVE);
+        service.WaitForVolume(DefaultDiskId);
+        service.ReadBlocks(DefaultDiskId, 0, sessionId);
+
+        UNIT_ASSERT(getIsLocalMount());
+
+        service.UnmountVolume(DefaultDiskId, sessionId);
+    }
+
     void DoTestShouldSucceedSettingRemoteBindingForRemotelyMountedVolume(
         TTestEnv& env,
         ui32 nodeIdx)
@@ -4520,6 +4613,281 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
         }
     }
 
+    auto ChangeBindingManually(
+        TServiceClient& service,
+        EChangeBindingOp action)
+    {
+        service.SendRequest(
+            MakeStorageServiceId(),
+            std::make_unique<TEvService::TEvChangeVolumeBindingRequest>(
+                DefaultDiskId,
+                action,
+                NProto::EPreemptionSource::SOURCE_MANUAL));
+        return service
+            .RecvResponse<TEvService::TEvChangeVolumeBindingResponse>();
+    }
+
+    Y_UNIT_TEST(ShouldAllowBindingChangeAfterReleaseOfRemoteVolume)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        service.CreateVolume();
+        service.MountVolume();
+        service.WaitForVolume(DefaultDiskId);
+
+        {
+            auto response = ChangeBindingManually(
+                service,
+                EChangeBindingOp::RELEASE_TO_HIVE);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+
+        {
+            auto response = ChangeBindingManually(
+                service,
+                EChangeBindingOp::RELEASE_TO_HIVE);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_ALREADY,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+
+        {
+            auto response = ChangeBindingManually(
+                service,
+                EChangeBindingOp::ACQUIRE_FROM_HIVE);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldNotMountOnAcquireOfLocalVolume)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient service(runtime, nodeIdx);
+        service.CreateVolume();
+        service.MountVolume();
+        service.WaitForVolume(DefaultDiskId);
+
+        ui32 internalMountResponses = 0;
+        ui32 manualPreemptionUpdates = 0;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& ev)
+            {
+                switch (ev->GetTypeRewrite()) {
+                    case TEvServicePrivate::EvInternalMountVolumeResponse:
+                        ++internalMountResponses;
+                        break;
+                    case TEvServicePrivate::EvUpdateManuallyPreemptedVolume:
+                        ++manualPreemptionUpdates;
+                        break;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(ev);
+            });
+
+        {
+            auto response = ChangeBindingManually(
+                service,
+                EChangeBindingOp::ACQUIRE_FROM_HIVE);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_ALREADY,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+
+        runtime.DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT_VALUES_EQUAL(0, internalMountResponses);
+        UNIT_ASSERT_VALUES_EQUAL(0, manualPreemptionUpdates);
+
+        {
+            auto response = ChangeBindingManually(
+                service,
+                EChangeBindingOp::RELEASE_TO_HIVE);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldAllowBindingChangeAfterRejectionForRemoteMounter)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        service.CreateVolume();
+        service.MountVolume(
+            DefaultDiskId,
+            TString(),
+            TString(),
+            NProto::IPC_GRPC,
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_REMOTE);
+
+        for (int i = 0; i < 2; ++i) {
+            auto response = ChangeBindingManually(
+                service,
+                EChangeBindingOp::RELEASE_TO_HIVE);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                response->GetStatus(),
+                response->GetErrorReason());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "No local mounter found",
+                response->GetError().GetMessage());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldAllowBindingChangeAfterQueuedRejection)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient service(runtime, nodeIdx);
+        service.CreateVolume();
+        auto sessionId = service.MountVolume()->Record.GetSessionId();
+        service.WaitForVolume(DefaultDiskId);
+
+        TAutoPtr<IEventHandle> unmountProcessed;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& ev)
+            {
+                if (ev->GetTypeRewrite() ==
+                    TEvServicePrivate::EvUnmountRequestProcessed)
+                {
+                    unmountProcessed = ev;
+                    return TTestActorRuntime::EEventAction::DROP;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(ev);
+            });
+
+        // Keep the unmount of the only local mounter in progress.
+        service.SendUnmountVolumeRequest(DefaultDiskId, sessionId);
+        runtime.DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT(unmountProcessed);
+
+        // The binding change is queued behind the unmount.
+        service.SendRequest(
+            MakeStorageServiceId(),
+            std::make_unique<TEvService::TEvChangeVolumeBindingRequest>(
+                DefaultDiskId,
+                EChangeBindingOp::RELEASE_TO_HIVE,
+                NProto::EPreemptionSource::SOURCE_MANUAL));
+        runtime.DispatchEvents({}, TDuration::Seconds(1));
+
+        runtime.Send(unmountProcessed.Release(), nodeIdx);
+
+        {
+            auto response = service.RecvUnmountVolumeResponse();
+            UNIT_ASSERT_C(
+                SUCCEEDED(response->GetStatus()),
+                response->GetErrorReason());
+        }
+
+        {
+            auto response =
+                service
+                    .RecvResponse<TEvService::TEvChangeVolumeBindingResponse>();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+
+        {
+            auto response = ChangeBindingManually(
+                service,
+                EChangeBindingOp::RELEASE_TO_HIVE);
+            UNIT_ASSERT_VALUES_UNEQUAL_C(
+                E_TRY_AGAIN,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldFailPostponedBindingChangeIfDescribeFails)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient service(runtime, nodeIdx);
+        service.CreateVolume();
+
+        // Hold the describe request of the new volume session actor.
+        TAutoPtr<IEventHandle> describeRequest;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& ev)
+            {
+                if (!describeRequest &&
+                    ev->GetTypeRewrite() == TEvSSProxy::EvDescribeVolumeRequest)
+                {
+                    describeRequest = ev;
+                    return TTestActorRuntime::EEventAction::DROP;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(ev);
+            });
+
+        service.SendMountVolumeRequest();
+        runtime.DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT(describeRequest);
+
+        // The binding change is postponed until the describe completes.
+        service.SendRequest(
+            MakeStorageServiceId(),
+            std::make_unique<TEvService::TEvChangeVolumeBindingRequest>(
+                DefaultDiskId,
+                EChangeBindingOp::RELEASE_TO_HIVE,
+                NProto::EPreemptionSource::SOURCE_MANUAL));
+        runtime.DispatchEvents({}, TDuration::Seconds(1));
+
+        const auto error = MakeError(E_FAIL, "Describe failed");
+        runtime.Send(
+            new IEventHandle(
+                describeRequest->Sender,
+                describeRequest->Recipient,
+                new TEvSSProxy::TEvDescribeVolumeResponse(error),
+                0,   // flags
+                describeRequest->Cookie),
+            nodeIdx);
+
+        {
+            auto response = service.RecvMountVolumeResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                error.GetCode(),
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+
+        {
+            auto response =
+                service
+                    .RecvResponse<TEvService::TEvChangeVolumeBindingResponse>();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                error.GetCode(),
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+
+        // The failed volume session actor is gone, so a new mount succeeds.
+        service.MountVolume();
+    }
+
     Y_UNIT_TEST(ShouldReturnSilentErrorIfVolumeRemovedBeforeMountForReplicated)
     {
         TTestEnv env;
@@ -6397,6 +6765,386 @@ Y_UNIT_TEST_SUITE(TServiceMountVolumeTest)
             response->Record.GetTabletHost());
 
         service.UnmountVolume(DefaultDiskId, response->Record.GetSessionId());
+    }
+
+    Y_UNIT_TEST(ShouldKeepVolumeLocalWhenAnotherClientForcesRemoteBinding)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient target(runtime, nodeIdx);
+        target.SetClientId("target");
+        TServiceClient source(runtime, nodeIdx);
+        source.SetClientId("source");
+
+        target.CreateVolume();
+        target.AssignVolume();
+
+        ui32 localStops = 0;
+        runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
+            if (event->GetTypeRewrite() ==
+                TEvServicePrivate::EvStartVolumeActorStopped)
+            {
+                ++localStops;
+            }
+            return TTestActorRuntime::DefaultObserverFunc(event);
+        });
+
+        target.MountVolume(
+            DefaultDiskId,
+            TString(),
+            TString(),
+            NProto::IPC_GRPC,
+            NProto::VOLUME_ACCESS_READ_ONLY,
+            NProto::VOLUME_MOUNT_LOCAL,
+            0,
+            1);
+
+        {
+            auto request = source.CreateMountVolumeRequest(
+                DefaultDiskId,
+                TString(),
+                TString(),
+                NProto::IPC_GRPC,
+                NProto::VOLUME_ACCESS_READ_WRITE,
+                NProto::VOLUME_MOUNT_REMOTE);
+            request->Record.SetForceRemoteBinding(true);
+            source.SendRequest(MakeStorageServiceId(), std::move(request));
+            auto response = source.RecvMountVolumeResponse();
+            UNIT_ASSERT_C(
+                !HasError(response->GetError()),
+                response->GetError());
+        }
+
+        target.MountVolume(
+            DefaultDiskId,
+            TString(),
+            TString(),
+            NProto::IPC_GRPC,
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_LOCAL,
+            0,
+            1);
+
+        UNIT_ASSERT_VALUES_EQUAL(0, localStops);
+    }
+
+    Y_UNIT_TEST(ShouldKeepVolumeLocalOnMountConflictOfRemoteClient)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient target(runtime, nodeIdx);
+        target.SetClientId("target");
+        TServiceClient source(runtime, nodeIdx);
+        source.SetClientId("source");
+
+        target.CreateVolume();
+        target.AssignVolume();
+
+        ui32 localStops = 0;
+        runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
+            if (event->GetTypeRewrite() ==
+                TEvServicePrivate::EvStartVolumeActorStopped)
+            {
+                ++localStops;
+            }
+            return TTestActorRuntime::DefaultObserverFunc(event);
+        });
+
+        target.MountVolume(
+            DefaultDiskId,
+            TString(),
+            TString(),
+            NProto::IPC_GRPC,
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_LOCAL,
+            0,
+            1);
+
+        source.SendMountVolumeRequest(
+            DefaultDiskId,
+            TString(),
+            TString(),
+            NProto::IPC_GRPC,
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_REMOTE);
+        auto response = source.RecvMountVolumeResponse();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_BS_MOUNT_CONFLICT,
+            response->GetStatus(),
+            response->GetErrorReason());
+
+        UNIT_ASSERT_VALUES_EQUAL(0, localStops);
+    }
+
+    void ShouldNotStartVolumeForForcedRemoteClientLeftAlone(
+        NCloud::NProto::EStorageMediaKind mediaKind)
+    {
+        TTestEnv env;
+        NProto::TStorageServiceConfig config;
+        config.SetAllocationUnitNonReplicatedSSD(1);
+        ui32 nodeIdx = SetupTestEnv(env, config);
+
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient local(runtime, nodeIdx);
+        local.SetClientId("local");
+        TServiceClient foreign(runtime, nodeIdx);
+        foreign.SetClientId("foreign");
+
+        local.CreateVolume(
+            DefaultDiskId,
+            1_GB / DefaultBlockSize,
+            DefaultBlockSize,
+            TString(),   // folderId
+            TString(),   // cloudId
+            mediaKind);
+
+        ui32 localStarts = 0;
+        runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
+            if (event->GetTypeRewrite() ==
+                TEvServicePrivate::EvStartVolumeRequest)
+            {
+                ++localStarts;
+            }
+            return TTestActorRuntime::DefaultObserverFunc(event);
+        });
+
+        auto mountForeign = [&] (NProto::EVolumeMountMode mountMode) {
+            auto request = foreign.CreateMountVolumeRequest(
+                DefaultDiskId,
+                TString(),
+                TString(),
+                NProto::IPC_GRPC,
+                NProto::VOLUME_ACCESS_READ_WRITE,
+                mountMode);
+            request->Record.SetForceRemoteBinding(true);
+            foreign.SendRequest(MakeStorageServiceId(), std::move(request));
+            auto response = foreign.RecvMountVolumeResponse();
+            UNIT_ASSERT_C(
+                !HasError(response->GetError()),
+                response->GetError());
+            return response->Record.GetSessionId();
+        };
+
+        auto response = local.MountVolume(
+            DefaultDiskId,
+            TString(),
+            TString(),
+            NProto::IPC_GRPC,
+            NProto::VOLUME_ACCESS_READ_ONLY,
+            NProto::VOLUME_MOUNT_LOCAL,
+            0,
+            1);
+        UNIT_ASSERT_VALUES_EQUAL(1, localStarts);
+
+        mountForeign(NProto::VOLUME_MOUNT_REMOTE);
+        auto sessionId = mountForeign(NProto::VOLUME_MOUNT_LOCAL);
+
+        local.UnmountVolume(DefaultDiskId, response->Record.GetSessionId());
+
+        foreign.WaitForVolume(DefaultDiskId);
+        foreign.SendReadBlocksRequest(DefaultDiskId, 0, sessionId);
+        auto readResponse = foreign.RecvReadBlocksResponse();
+        UNIT_ASSERT_VALUES_UNEQUAL_C(
+            E_BS_INVALID_SESSION,
+            readResponse->GetStatus(),
+            readResponse->GetErrorReason());
+
+        mountForeign(NProto::VOLUME_MOUNT_LOCAL);
+        UNIT_ASSERT_VALUES_EQUAL(1, localStarts);
+    }
+
+    Y_UNIT_TEST(ShouldNotStartVolumeForForcedRemoteClientLeftAlone)
+    {
+        ShouldNotStartVolumeForForcedRemoteClientLeftAlone(
+            NCloud::NProto::STORAGE_MEDIA_SSD);
+    }
+
+    Y_UNIT_TEST(ShouldNotStartNonreplicatedVolumeForForcedRemoteClientLeftAlone)
+    {
+        ShouldNotStartVolumeForForcedRemoteClientLeftAlone(
+            NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED);
+    }
+
+    void ShouldKeepVolumeLocalWhenForcedRemoteClientLeaves(bool unmount)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient local(runtime, nodeIdx);
+        local.SetClientId("local");
+        TServiceClient foreign(runtime, nodeIdx);
+        foreign.SetClientId("foreign");
+
+        local.CreateVolume();
+        local.AssignVolume();
+
+        ui32 localStops = 0;
+        runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
+            if (event->GetTypeRewrite() ==
+                TEvServicePrivate::EvStartVolumeActorStopped)
+            {
+                ++localStops;
+            }
+            return TTestActorRuntime::DefaultObserverFunc(event);
+        });
+
+        auto mountForeign = [&] (NProto::EVolumeMountMode mountMode) {
+            auto request = foreign.CreateMountVolumeRequest(
+                DefaultDiskId,
+                TString(),
+                TString(),
+                NProto::IPC_GRPC,
+                NProto::VOLUME_ACCESS_READ_WRITE,
+                mountMode);
+            request->Record.SetForceRemoteBinding(true);
+            foreign.SendRequest(MakeStorageServiceId(), std::move(request));
+            auto response = foreign.RecvMountVolumeResponse();
+            UNIT_ASSERT_C(
+                !HasError(response->GetError()),
+                response->GetError());
+            return response->Record.GetSessionId();
+        };
+
+        local.MountVolume(
+            DefaultDiskId,
+            TString(),
+            TString(),
+            NProto::IPC_GRPC,
+            NProto::VOLUME_ACCESS_READ_ONLY,
+            NProto::VOLUME_MOUNT_LOCAL,
+            0,
+            1);
+
+        mountForeign(NProto::VOLUME_MOUNT_REMOTE);
+        auto sessionId = mountForeign(NProto::VOLUME_MOUNT_LOCAL);
+
+        if (unmount) {
+            foreign.UnmountVolume(DefaultDiskId, sessionId);
+        } else {
+            mountForeign(NProto::VOLUME_MOUNT_REMOTE);
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(0, localStops);
+    }
+
+    Y_UNIT_TEST(ShouldKeepVolumeLocalWhenForcedRemoteClientRemounts)
+    {
+        ShouldKeepVolumeLocalWhenForcedRemoteClientLeaves(false);
+    }
+
+    Y_UNIT_TEST(ShouldKeepVolumeLocalWhenForcedRemoteClientUnmounts)
+    {
+        ShouldKeepVolumeLocalWhenForcedRemoteClientLeaves(true);
+    }
+
+    Y_UNIT_TEST(ShouldNotStartVolumeForForcedRemoteClientPreemptingLocalMounter)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient local(runtime, nodeIdx);
+        local.SetClientId("local");
+        TServiceClient foreign(runtime, nodeIdx);
+        foreign.SetClientId("foreign");
+
+        local.CreateVolume();
+        local.AssignVolume();
+
+        ui32 localStarts = 0;
+        runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
+            if (event->GetTypeRewrite() ==
+                TEvServicePrivate::EvStartVolumeRequest)
+            {
+                ++localStarts;
+            }
+            return TTestActorRuntime::DefaultObserverFunc(event);
+        });
+
+        auto mountForeign = [&] (
+            NProto::EVolumeMountMode mountMode,
+            ui64 mountSeqNumber)
+        {
+            auto request = foreign.CreateMountVolumeRequest(
+                DefaultDiskId,
+                TString(),
+                TString(),
+                NProto::IPC_GRPC,
+                NProto::VOLUME_ACCESS_READ_WRITE,
+                mountMode,
+                0,
+                mountSeqNumber);
+            request->Record.SetForceRemoteBinding(true);
+            foreign.SendRequest(MakeStorageServiceId(), std::move(request));
+            auto response = foreign.RecvMountVolumeResponse();
+            UNIT_ASSERT_C(
+                !HasError(response->GetError()),
+                response->GetError());
+        };
+
+        local.MountVolume(
+            DefaultDiskId,
+            TString(),
+            TString(),
+            NProto::IPC_GRPC,
+            NProto::VOLUME_ACCESS_READ_ONLY,
+            NProto::VOLUME_MOUNT_LOCAL,
+            0,
+            1);
+        UNIT_ASSERT_VALUES_EQUAL(1, localStarts);
+
+        mountForeign(NProto::VOLUME_MOUNT_REMOTE, 0);
+        mountForeign(NProto::VOLUME_MOUNT_LOCAL, 2);
+
+        UNIT_ASSERT_VALUES_EQUAL(1, localStarts);
+    }
+
+    Y_UNIT_TEST(ShouldStopVolumeWhenLocalMounterForcesRemoteBinding)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient service(runtime, nodeIdx);
+        service.CreateVolume();
+        service.AssignVolume();
+
+        ui32 localStops = 0;
+        runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
+            if (event->GetTypeRewrite() ==
+                TEvServicePrivate::EvStartVolumeActorStopped)
+            {
+                ++localStops;
+            }
+            return TTestActorRuntime::DefaultObserverFunc(event);
+        });
+
+        service.MountVolume();
+
+        auto request = service.CreateMountVolumeRequest(
+            DefaultDiskId,
+            TString(),
+            TString(),
+            NProto::IPC_GRPC,
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_REMOTE);
+        request->Record.SetForceRemoteBinding(true);
+        service.SendRequest(MakeStorageServiceId(), std::move(request));
+        auto response = service.RecvMountVolumeResponse();
+        UNIT_ASSERT_C(!HasError(response->GetError()), response->GetError());
+
+        UNIT_ASSERT_VALUES_EQUAL(1, localStops);
     }
 }
 

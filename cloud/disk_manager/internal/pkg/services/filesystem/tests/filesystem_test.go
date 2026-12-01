@@ -37,7 +37,7 @@ func newContext() context.Context {
 func newYDB(ctx context.Context) (*persistence.YDBClient, error) {
 	endpoint := fmt.Sprintf(
 		"localhost:%v",
-		os.Getenv("KIKIMR_SERVER_PORT"),
+		os.Getenv("YDB_SERVER_PORT"),
 	)
 	database := "/Root"
 	rootPath := "disk_manager"
@@ -103,6 +103,7 @@ func newResourceStorage(
 		placementGroupsFolder,
 		db,
 		false, // dropUnusedColumns
+		false, // backupEnabled
 	)
 	if err != nil {
 		return nil, err
@@ -126,6 +127,7 @@ func newResourceStorage(
 		db,
 		endedMigrationExpirationTimeout,
 		false, // backupEnabled
+		nil,   // backupFolderIDs
 	)
 }
 
@@ -232,6 +234,7 @@ func createServices(
 	err = filesystem.RegisterForExecution(
 		ctx,
 		filesystemConfig,
+		nil,
 		taskScheduler,
 		taskRegistry,
 		resourceStorage,

@@ -1,9 +1,15 @@
 #include "actor_read_blob.h"
 
 #include <cloud/blockstore/libs/diagnostics/block_digest.h>
+#include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/storage/api/public.h>
 
+#include <cloud/storage/core/libs/common/verify.h>
 #include <cloud/storage/core/libs/diagnostics/wilson_trace_compatibility.h>
+
+#include <util/generic/ptr.h>
+#include <util/string/builder.h>
+#include <util/string/join.h>
 
 namespace NCloud::NBlockStore::NStorage {
 
@@ -14,18 +20,37 @@ LWTRACE_USING(BLOCKSTORE_STORAGE_PROVIDER);
 
 ////////////////////////////////////////////////////////////////////////////////
 
+TString GetBrokenDataMarkerBlock(ui32 blockSize)
+{
+    return TString(GetBrokenDataMarker()).resize(blockSize, '\0');
+}
+
+std::optional<ui32> GetRepairBlockChecksum(
+    EStorageAccessMode storageAccessMode,
+    ui32 blockSize)
+{
+    if (storageAccessMode != EStorageAccessMode::Repair) {
+        return std::nullopt;
+    }
+
+    const auto marker = GetBrokenDataMarkerBlock(blockSize);
+    return ComputeDefaultDigest({marker.data(), marker.size()});
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 TReadBlobActor::TReadBlobActor(
-        TRequestInfoPtr requestInfo,
-        const TActorId& partitionActorId,
-        const TActorId& volumeActorId,
-        ui64 partitionTabletId,
-        ui32 blockSize,
-        bool shouldCalculateChecksums,
-        const EStorageAccessMode storageAccessMode,
-        std::unique_ptr<TRequest> request,
-        TDuration longRunningThreshold,
-        ui64 bsGroupOperationId,
-        bool passTraceIdToBlobstorage)
+    TRequestInfoPtr requestInfo,
+    const TActorId& partitionActorId,
+    const TActorId& volumeActorId,
+    ui64 partitionTabletId,
+    ui32 blockSize,
+    bool shouldCalculateChecksums,
+    const EStorageAccessMode storageAccessMode,
+    std::unique_ptr<TRequest> request,
+    TDuration longRunningThreshold,
+    ui64 bsGroupOperationId,
+    bool passTraceIdToBlobstorage)
     : TLongRunningOperationCompanion(
           partitionActorId,
           volumeActorId,
@@ -56,38 +81,105 @@ void TReadBlobActor::Bootstrap(const TActorContext& ctx)
         RequestInfo->CallContext->RequestId,
         Request->GroupId);
 
-    SendGetRequest(ctx);
     TLongRunningOperationCompanion::RequestStarted(ctx);
+
+    std::optional<ui16> lastOffset;
+    for (const auto offset: Request->BlobOffsets) {
+        if (lastOffset && *lastOffset >= offset) {
+            const TString errorMessage =
+                TStringBuilder() << "Offsets should be sorted in strict "
+                                    "ascending order: "
+                                 << JoinSeq(", ", Request->BlobOffsets)
+                                 << " for blob " << Request->BlobId;
+            ReportInvalidReadBlobOffsets(
+                errorMessage,
+                {{"tabletId", PartitionTabletId}});
+            ReplyAndDie(
+                ctx,
+                std::make_unique<TResponse>(
+                    MakeError(E_ARGUMENT, errorMessage)));
+            return;
+        }
+        lastOffset = offset;
+    }
+
+    if (Request->CompressionMetadata) {
+        auto read = ValidateReadBlobInput(
+            BlockSize,
+            *Request->CompressionMetadata,
+            Request->BlobId.BlobSize(),
+            Request->BlobOffsets);
+        if (HasError(read.GetError())) {
+            ReplyError(
+                ctx,
+                read.GetError().GetMessage(),
+                EErrorSource::ContractViolation,
+                nullptr);
+            return;
+        }
+        ValidatedCompressedRead = read.ExtractResult();
+    }
+
+    SendGetRequest(ctx);
+}
+
+TReadPlan TReadBlobActor::GetQueries() const
+{
+    using TEvGetQuery = TEvBlobStorage::TEvGet::TQuery;
+
+    if (ValidatedCompressedRead) {
+        return PlanReadBlob(
+            *ValidatedCompressedRead,
+            Request->BlobId,
+            Request->BlobOffsets);
+    }
+
+    size_t blocksCount = Request->BlobOffsets.size();
+
+    TVector<TEvGetQuery> queries;
+    queries.reserve(blocksCount);
+
+    TVector<TBlockRange32> queryBlockRanges;
+
+    for (size_t i = 0; i < blocksCount; ++i) {
+        if (i && Request->BlobOffsets[i] == Request->BlobOffsets[i - 1] + 1) {
+            // extend range
+            queries.back().Size += BlockSize;
+            queryBlockRanges.back().End = Request->BlobOffsets[i];
+        } else {
+            queries.emplace_back().Set(
+                Request->BlobId,
+                Request->BlobOffsets[i] * BlockSize,
+                BlockSize);
+            queryBlockRanges.push_back(
+                TBlockRange32::MakeOneBlock(Request->BlobOffsets[i]));
+        }
+    }
+
+    return TReadPlan{
+        .Queries = std::move(queries),
+        .QueryBlockRanges = std::move(queryBlockRanges)};
 }
 
 void TReadBlobActor::SendGetRequest(const TActorContext& ctx)
 {
-    using TEvGetQuery = TEvBlobStorage::TEvGet::TQuery;
-
-    size_t blocksCount = Request->BlobOffsets.size();
-
-    TArrayHolder<TEvGetQuery> queries(new TEvGetQuery[blocksCount]);
-    size_t queriesCount = 0;
-
-    for (size_t i = 0; i < blocksCount; ++i) {
-        if (i && Request->BlobOffsets[i] == Request->BlobOffsets[i-1] + 1) {
-            // extend range
-            queries[queriesCount-1].Size += BlockSize;
-        } else {
-            queries[queriesCount++].Set(
-                Request->BlobId,
-                Request->BlobOffsets[i] * BlockSize,
-                BlockSize);
-        }
+    auto plan = GetQueries();
+    Queries = std::move(plan.Queries);
+    QueryBlockRanges = std::move(plan.QueryBlockRanges);
+    using TQuery = TEvBlobStorage::TEvGet::TQuery;
+    TArrayHolder<TQuery> requestQueries(new TQuery[Queries.size()]);
+    for (size_t i = 0; i < Queries.size(); ++i) {
+        const auto& query = Queries[i];
+        requestQueries[i] = query;
+        BytesCount += query.Size;
     }
 
     auto request = std::make_unique<TEvBlobStorage::TEvGet>(
-        queries,
-        queriesCount,
+        requestQueries,
+        Queries.size(),
         Request->Deadline,
-        Request->Async
-            ? NKikimrBlobStorage::AsyncRead
-            : NKikimrBlobStorage::FastRead);
+        Request->Async ? NKikimrBlobStorage::AsyncRead
+                       : NKikimrBlobStorage::FastRead);
 
     NWilson::TTraceId traceId;
     if (PassTraceIdToBlobstorage) {
@@ -109,16 +201,18 @@ void TReadBlobActor::SendGetRequest(const TActorContext& ctx)
 
 void TReadBlobActor::NotifyCompleted(
     const NActors::TActorContext& ctx,
-    const NProto::TError& error)
+    const TResponse& response)
 {
     auto request =
-        std::make_unique<TEvPartitionCommonPrivate::TEvReadBlobCompleted>(error);
+        std::make_unique<TEvPartitionCommonPrivate::TEvReadBlobCompleted>(
+            response.GetError());
 
     request->BlobId = Request->BlobId;
-    request->BytesCount = Request->BlobOffsets.size() * BlockSize;
+    request->BytesCount = BytesCount;
     request->RequestTime = ResponseReceived - RequestSent;
     request->GroupId = Request->GroupId;
     request->BSGroupOperationId = BSGroupOperationId;
+    request->ErrorSource = response.ErrorSource;
 
     if (DeadlineSeen) {
         request->DeadlineSeen = true;
@@ -131,9 +225,19 @@ void TReadBlobActor::ReplyAndDie(
     const TActorContext& ctx,
     std::unique_ptr<TResponse> response)
 {
-    NotifyCompleted(
-        ctx,
-        response->GetError());
+    if (HasError(response->GetError())) {
+        if (!response->ErrorSource) {
+            response->ErrorSource = EErrorSource::Regular;
+        }
+        if (response->ErrorSource == EErrorSource::ContractViolation) {
+            ReportContractViolationReadBlobError(
+                FormatError(response->GetError()),
+                {{"tabletId", PartitionTabletId},
+                 {"blobId", Request->BlobId.ToString()}});
+        }
+    }
+
+    NotifyCompleted(ctx, *response);
 
     if (ResponseReceived) {
         LWTRACK(
@@ -150,25 +254,251 @@ void TReadBlobActor::ReplyAndDie(
 }
 
 void TReadBlobActor::ReplyError(
-    const TActorContext& ctx,
-    const TEvBlobStorage::TEvGetResult& response,
-    const TString& description)
+    const NActors::TActorContext& ctx,
+    TStringBuf errorMessage,
+    EErrorSource errorSource,
+    const NKikimr::TEvBlobStorage::TEvGetResult* response)
 {
-    LOG_ERROR(ctx, TBlockStoreComponents::PARTITION_COMMON,
-        "[%lu] TEvBlobStorage::TEvGet failed: %s\n%s",
+    auto error = MakeError(E_REJECTED, TString(errorMessage));
+    LOG_ERROR(
+        ctx,
+        TBlockStoreComponents::PARTITION_COMMON,
+        "[%lu] ReadBlob failed: %s\n%s",
         PartitionTabletId,
-        description.data(),
-        response.Print(false).data());
+        FormatError(error).data(),
+        response ? response->Print(false).data() : "");
 
-    if (response.Status == NKikimrProto::DEADLINE) {
+    if (response && response->Status == NKikimrProto::DEADLINE) {
         DeadlineSeen = true;
     }
 
-    ReplyAndDie(
-        ctx,
-        std::make_unique<TResponse>(MakeError(
-            E_REJECTED,
-            "TEvBlobStorage::TEvGet failed: " + description)));
+    auto reply = std::make_unique<TResponse>(std::move(error));
+    reply->ErrorSource = errorSource;
+    ReplyAndDie(ctx, std::move(reply));
+}
+
+bool TReadBlobActor::FillBrokenDataAndFilterItOut(
+    const NKikimr::TEvBlobStorage::TEvGetResult* msg,
+    const TSgList& sglist,
+    const NActors::TActorContext& ctx,
+    TDataThatCanBeProcessed* dataThatCanBeProcessed) const
+{
+    if (StorageAccessMode != EStorageAccessMode::Repair) {
+        return false;
+    }
+
+    auto isBroken = [](const auto& response)
+    {
+        return response.Status != NKikimrProto::OK &&
+               NCloud::IsUnrecoverable(response.Status);
+    };
+
+    bool hasBrokenBlocks = false;
+    for (size_t i = 0; i < msg->ResponseSz; ++i) {
+        if (isBroken(msg->Responses[i])) {
+            hasBrokenBlocks = true;
+            break;
+        }
+    }
+
+    if (!hasBrokenBlocks) {
+        return false;
+    }
+
+    dataThatCanBeProcessed->Responses.clear();
+    dataThatCanBeProcessed->Responses.reserve(msg->ResponseSz);
+    for (size_t i = 0; i < msg->ResponseSz; ++i) {
+        dataThatCanBeProcessed->Responses.push_back(msg->Responses[i]);
+    }
+
+    const auto markerBlock = GetBrokenDataMarkerBlock(BlockSize);
+    STORAGE_VERIFY(
+        markerBlock.size() == BlockSize,
+        TWellKnownEntityTypes::TABLET,
+        PartitionTabletId);
+
+    size_t blockIndex = 0;
+    for (size_t requestIndex = 0;
+         requestIndex < dataThatCanBeProcessed->Responses.size();
+         ++requestIndex)
+    {
+        const auto& response = dataThatCanBeProcessed->Responses[requestIndex];
+        if (isBroken(response)) {
+            LOG_WARN(
+                ctx,
+                TBlockStoreComponents::PARTITION_COMMON,
+                "[%lu] Repairing TEvBlobStorage::TEvGet %s error (%s)",
+                PartitionTabletId,
+                NKikimrProto::EReplyStatus_Name(response.Status).data(),
+                msg->Print(false).data());
+        }
+
+        const auto& range = QueryBlockRanges[requestIndex];
+        for (; blockIndex < sglist.size() &&
+               Request->BlobOffsets[blockIndex] <= range.End;
+             ++blockIndex)
+        {
+            const auto& block = sglist[blockIndex];
+            if (isBroken(response)) {
+                STORAGE_VERIFY(
+                    block.Data(),
+                    TWellKnownEntityTypes::TABLET,
+                    PartitionTabletId);
+                STORAGE_VERIFY(
+                    block.Size() == BlockSize,
+                    TWellKnownEntityTypes::TABLET,
+                    PartitionTabletId);
+                memcpy(
+                    const_cast<char*>(block.Data()),
+                    markerBlock.data(),
+                    markerBlock.size());
+            } else {
+                dataThatCanBeProcessed->Sglist.push_back(block);
+                dataThatCanBeProcessed->BlockOffsets.push_back(
+                    Request->BlobOffsets[blockIndex]);
+            }
+        }
+    }
+
+    auto toRemove =
+        std::ranges::remove_if(dataThatCanBeProcessed->Responses, isBroken);
+
+    dataThatCanBeProcessed->Responses.erase(toRemove.begin(), toRemove.end());
+
+    return true;
+}
+
+TResultOrError<TVector<ui32>> TReadBlobActor::DecompressReadResultToSglist(
+    std::span<const TEvBlobStorage::TEvGetResult::TResponse> responses,
+    std::span<const TBlockDataRef> sglist,
+    std::span<const ui16> blockOffsets)
+{
+    TRope compressedData;
+    for (const auto& response: responses) {
+        STORAGE_VERIFY(
+            response.Status == NKikimrProto::OK,
+            TWellKnownEntityTypes::TABLET,
+            PartitionTabletId);
+        // Preserve response buffers for error logging.
+        compressedData.Insert(compressedData.End(), TRope(response.Buffer));
+    }
+
+    TVector<ui32> blockChecksums;
+
+    auto error = DecompressBlob(
+        *ValidatedCompressedRead,
+        compressedData,
+        blockOffsets,
+        sglist,
+        ShouldCalculateChecksums ? &blockChecksums : nullptr);
+    if (HasError(error)) {
+        return error;
+    }
+
+    return std::move(blockChecksums);
+}
+
+TResultOrError<TVector<ui32>> TReadBlobActor::CopyReadResultToSglist(
+    std::span<TEvBlobStorage::TEvGetResult::TResponse> responses,
+    std::span<const TBlockDataRef> sglist,
+    std::span<const ui16> blockOffsets)
+{
+    size_t sglistIndex = 0;
+    TVector<ui32> blockChecksums;
+
+    for (auto& response: responses) {
+        STORAGE_VERIFY(
+            response.Status == NKikimrProto::OK,
+            TWellKnownEntityTypes::TABLET,
+            PartitionTabletId);
+
+        for (auto iter = response.Buffer.begin(); iter.Valid();) {
+            if (sglistIndex >= sglist.size()) {
+                return MakeError(E_REJECTED, "response is out of range");
+            }
+
+            STORAGE_VERIFY(
+                sglist[sglistIndex].Size() == BlockSize,
+                TWellKnownEntityTypes::TABLET,
+                PartitionTabletId);
+
+            void* to = const_cast<char*>(sglist[sglistIndex].Data());
+            if (ShouldCalculateChecksums) {
+                auto block = TString::Uninitialized(BlockSize);
+                iter.ExtractPlainDataAndAdvance(block.begin(), BlockSize);
+                blockChecksums.push_back(
+                    ComputeDefaultDigest({block.data(), BlockSize}));
+
+                memcpy(to, block.data(), BlockSize);
+            } else {
+                iter.ExtractPlainDataAndAdvance(to, BlockSize);
+            }
+            ++sglistIndex;
+        }
+    }
+
+    if (sglistIndex != blockOffsets.size()) {
+        return MakeError(E_REJECTED, "invalid response received");
+    }
+
+    return std::move(blockChecksums);
+}
+
+TVector<ui32> TReadBlobActor::FillBlockChecksumsForRecoveredBlocksIfNeeded(
+    std::span<const ui16> blockOffsets,
+    std::span<const ui16> blockOffsetsWithoutRecovered,
+    TVector<ui32> blockChecksumsWithoutRecovered)
+{
+    if (!ShouldCalculateChecksums ||
+        blockOffsets.size() == blockOffsetsWithoutRecovered.size())
+    {
+        return blockChecksumsWithoutRecovered;
+    }
+
+    TVector<ui32> blockChecksums;
+    blockChecksums.reserve(blockOffsets.size());
+
+    STORAGE_VERIFY(
+        blockOffsets.size() >= blockOffsetsWithoutRecovered.size(),
+        TWellKnownEntityTypes::TABLET,
+        PartitionTabletId);
+
+    const auto markerBlock = GetBrokenDataMarkerBlock(BlockSize);
+    const ui32 markerBlockChecksum =
+        ComputeDefaultDigest({markerBlock.data(), markerBlock.size()});
+
+    // blockOffsetsWithoutRecoveredBlocks is a subset of originalBlockOffsets,
+    // sorted in ascending order
+    size_t originalIdx = 0;
+    size_t newIdx = 0;
+    while (originalIdx < blockOffsets.size() &&
+           newIdx < blockOffsetsWithoutRecovered.size())
+    {
+        if (blockOffsets[originalIdx] == blockOffsetsWithoutRecovered[newIdx]) {
+            blockChecksums.push_back(blockChecksumsWithoutRecovered[newIdx]);
+            ++originalIdx;
+            ++newIdx;
+        } else {
+            STORAGE_VERIFY(
+                blockOffsetsWithoutRecovered[newIdx] >
+                    blockOffsets[originalIdx],
+                TWellKnownEntityTypes::TABLET,
+                PartitionTabletId);
+            blockChecksums.push_back(markerBlockChecksum);
+            ++originalIdx;
+        }
+    }
+
+    STORAGE_VERIFY(
+        newIdx == blockOffsetsWithoutRecovered.size(),
+        TWellKnownEntityTypes::TABLET,
+        PartitionTabletId);
+
+    for (; originalIdx < blockOffsets.size(); ++originalIdx) {
+        blockChecksums.push_back(markerBlockChecksum);
+    }
+
+    return blockChecksums;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -184,100 +514,116 @@ void TReadBlobActor::HandleGetResult(
     RequestInfo->CallContext->LWOrbit = std::move(msg->Orbit);
 
     if (msg->Status != NKikimrProto::OK) {
-        ReplyError(ctx, *msg, msg->ErrorReason);
+        ReplyError(ctx, msg->ErrorReason, EErrorSource::BlobStorage, msg);
         return;
     }
 
-    const auto& blobId = Request->BlobId;
-    size_t blocksCount = Request->BlobOffsets.size();
     TVector<ui32> blockChecksums;
+
+    if (Queries.size() != msg->ResponseSz) {
+        ReplyError(
+            ctx,
+            "Number of responses does not match number of requests",
+            EErrorSource::ContractViolation,
+            msg);
+        return;
+    }
+
+    for (size_t i = 0; i < msg->ResponseSz; ++i) {
+        const auto& response = msg->Responses[i];
+        const auto& query = Queries[i];
+        if (response.Status != NKikimrProto::OK) {
+            continue;
+        }
+        if (response.Buffer.GetSize() != query.Size) {
+            const TString description =
+                TStringBuilder()
+                << "Invalid blob response size at index " << i << ": expected "
+                << query.Size << " bytes, got " << response.Buffer.GetSize();
+            ReplyError(ctx, description, EErrorSource::ContractViolation, msg);
+            return;
+        }
+        if (response.Shift != query.Shift) {
+            const TString description =
+                TStringBuilder()
+                << "Invalid blob response offset at index " << i
+                << ": expected " << query.Shift << ", got " << response.Shift;
+            ReplyError(ctx, description, EErrorSource::ContractViolation, msg);
+            return;
+        }
+    }
 
     if (auto guard = Request->Sglist.Acquire()) {
         const auto& sglist = guard.Get();
-        size_t sglistIndex = 0;
 
-        for (size_t i = 0; i < msg->ResponseSz; ++i) {
-            auto& response = msg->Responses[i];
+        TDataThatCanBeProcessed dataThatCanBeProcessed;
 
+        const bool hasBrokenBlocks = FillBrokenDataAndFilterItOut(
+            msg,
+            sglist,
+            ctx,
+            &dataThatCanBeProcessed);
+
+        std::span<TEvBlobStorage::TEvGetResult::TResponse> responsesToProcess;
+        std::span<const TBlockDataRef> sglistToProcess;
+        std::span<const ui16> blockOffsetsToProcess;
+
+        if (!hasBrokenBlocks) {
+            responsesToProcess = {msg->Responses.Get(), msg->ResponseSz};
+            sglistToProcess = sglist;
+            blockOffsetsToProcess = Request->BlobOffsets;
+        } else {
+            responsesToProcess = dataThatCanBeProcessed.Responses;
+            sglistToProcess = dataThatCanBeProcessed.Sglist;
+            blockOffsetsToProcess = dataThatCanBeProcessed.BlockOffsets;
+        }
+
+        for (auto& response: responsesToProcess) {
             if (response.Status != NKikimrProto::OK) {
-                if (NCloud::IsUnrecoverable(response.Status)
-                        && StorageAccessMode == EStorageAccessMode::Repair)
-                {
-                    LOG_WARN(ctx, TBlockStoreComponents::PARTITION_COMMON,
-                        "[%lu] Repairing TEvBlobStorage::TEvGet %s error (%s)",
-                        PartitionTabletId,
-                        NKikimrProto::EReplyStatus_Name(response.Status).data(),
-                        msg->Print(false).data());
-
-                    const auto marker = GetBrokenDataMarker();
-                    auto& block = sglist[sglistIndex];
-                    Y_ABORT_UNLESS(block.Data());
-                    memcpy(
-                        const_cast<char*>(block.Data()),
-                        marker.data(),
-                        Min(block.Size(), marker.size())
-                    );
-                    ++sglistIndex;
-
-                    while (sglistIndex < sglist.size()) {
-                        const ui16 offset = Request->BlobOffsets[sglistIndex];
-                        const ui16 prevOffset = Request->BlobOffsets[sglistIndex - 1];
-                        if (offset != prevOffset + 1) {
-                            break;
-                        }
-
-                        auto& block = sglist[sglistIndex];
-                        Y_ABORT_UNLESS(block.Data());
-                        memcpy(
-                            const_cast<char*>(block.Data()),
-                            marker.data(),
-                            Min(block.Size(), marker.size())
-                        );
-
-                        ++sglistIndex;
-                    }
-
-                    continue;
-                } else {
-                    ReplyError(ctx, *msg, "read error");
-                    return;
-                }
-            }
-
-            if (response.Id != blobId ||
-                response.Buffer.empty() ||
-                response.Buffer.size() % BlockSize != 0)
-            {
-                ReplyError(ctx, *msg, "invalid response received");
+                ReplyError(
+                    ctx,
+                    "TEvBlobStorage::TEvGet failed: read error",
+                    EErrorSource::BlobStorage,
+                    msg);
                 return;
             }
-
-            for (auto iter = response.Buffer.begin(); iter.Valid(); ) {
-                if (sglistIndex >= sglist.size()) {
-                    ReplyError(ctx, *msg, "response is out of range");
-                    return;
-                }
-
-                Y_ABORT_UNLESS(sglist[sglistIndex].Size() == BlockSize);
-                void* to = const_cast<char*>(sglist[sglistIndex].Data());
-                if (ShouldCalculateChecksums) {
-                    auto block = TString::Uninitialized(BlockSize);
-                    iter.ExtractPlainDataAndAdvance(block.begin(), BlockSize);
-                    blockChecksums.push_back(
-                        ComputeDefaultDigest({block.data(), BlockSize}));
-
-                    memcpy(to, block.data(), BlockSize);
-                } else {
-                    iter.ExtractPlainDataAndAdvance(to, BlockSize);
-                }
-                ++sglistIndex;
+            if (response.Id != Request->BlobId) {
+                ReplyError(
+                    ctx,
+                    "response blob id mismatch with request blob id",
+                    EErrorSource::ContractViolation,
+                    msg);
+                return;
             }
         }
 
-        if (sglistIndex != blocksCount) {
-            ReplyError(ctx, *msg, "invalid response received");
+        TResultOrError<TVector<ui32>> checksumsOrError = [&]()
+        {
+            if (ValidatedCompressedRead) {
+                return DecompressReadResultToSglist(
+                    responsesToProcess,
+                    sglistToProcess,
+                    blockOffsetsToProcess);
+            }
+            return CopyReadResultToSglist(
+                responsesToProcess,
+                sglistToProcess,
+                blockOffsetsToProcess);
+        }();
+
+        if (HasError(checksumsOrError.GetError())) {
+            ReplyError(
+                ctx,
+                checksumsOrError.GetError().GetMessage(),
+                EErrorSource::ContractViolation,
+                msg);
             return;
         }
+
+        blockChecksums = FillBlockChecksumsForRecoveredBlocksIfNeeded(
+            Request->BlobOffsets,
+            blockOffsetsToProcess,
+            checksumsOrError.ExtractResult());
     } else {
         ReplyAndDie(
             ctx,
@@ -294,7 +640,7 @@ void TReadBlobActor::HandleGetResult(
 }
 
 void TReadBlobActor::HandleUndelivered(
-    const NActors::TEvents::TEvUndelivered::TPtr &ev,
+    const NActors::TEvents::TEvUndelivered::TPtr& ev,
     const NActors::TActorContext& ctx)
 {
     auto response = std::make_unique<TResponse>(
@@ -320,7 +666,9 @@ STFUNC(TReadBlobActor::StateWork)
     TRequestScope timer(*RequestInfo);
 
     switch (ev->GetTypeRewrite()) {
-        HFunc(TEvents::TEvWakeup, TLongRunningOperationCompanion::HandleTimeout);
+        HFunc(
+            TEvents::TEvWakeup,
+            TLongRunningOperationCompanion::HandleTimeout);
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
 
         HFunc(TEvBlobStorage::TEvGetResult, HandleGetResult);

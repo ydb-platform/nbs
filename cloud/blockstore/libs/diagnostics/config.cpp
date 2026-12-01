@@ -37,6 +37,8 @@ namespace {
     xxx(Mirror3PerfSettings,            TVolumePerfSettings,  {}                                        )\
     xxx(LocalSSDPerfSettings,           TVolumePerfSettings,  {}                                        )\
     xxx(LocalHDDPerfSettings,           TVolumePerfSettings,  {}                                        )\
+    xxx(SsdMirror3Of5GroupPerfSettings, TVolumePerfSettings,  {}                                        )\
+    xxx(BalancerYDBBasedPerfSettings,   TVolumePerfSettings,  {}                                        )\
     xxx(ExpectedIoParallelism,          ui32,                 32                                        )\
     xxx(CloudIdsWithStrictSLA,          TVector<TString>,     {}                                        )\
     xxx(LWTraceShuttleCount,            ui32,                 2000                                      )\
@@ -64,6 +66,7 @@ namespace {
     xxx(OpentelemetryTraceConfig,           ::NCloud::NProto::TOpentelemetryTraceConfig, {}             )\
                                                                                                          \
     xxx(ExecutionTimeSizeClasses,       TVector<TSizeInterval>,  {}                                     )\
+    xxx(BlobCompressionChunkSizes,      TVector<ui64>,           {}                                     )\
     xxx(PassTraceIdToBlobstorage,       bool,                    false                                  )\
     xxx(EnableDurableVolumeInfo,        bool,                    false                                  )\
     xxx(VolumeCriticalEventsReportingMode,                                                               \
@@ -131,6 +134,12 @@ TVector<TString> ConvertValue(
 }
 
 template <>
+TVector<ui64> ConvertValue(const google::protobuf::RepeatedField<ui64>& value)
+{
+    return {value.begin(), value.end()};
+}
+
+template <>
 TVector<TSizeInterval> ConvertValue(
     const google::protobuf::RepeatedPtrField<
         NProto::TDiagnosticsConfig::TInterval>& value)
@@ -148,19 +157,8 @@ void DumpImpl(const T& t, IOutputStream& os)
     os << t;
 }
 
-template <>
-void DumpImpl(const TVector<TString>& value, IOutputStream& os)
-{
-    for (size_t i = 0; i < value.size(); ++i) {
-        if (i) {
-            os << ",";
-        }
-        os << value[i];
-    }
-}
-
-template <>
-void DumpImpl(const TVector<TSizeInterval>& value, IOutputStream& os)
+template <typename T>
+void DumpImpl(const TVector<T>& value, IOutputStream& os)
 {
     for (size_t i = 0; i < value.size(); ++i) {
         if (i) {

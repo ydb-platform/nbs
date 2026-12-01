@@ -4,6 +4,7 @@
 
 #include <cloud/blockstore/libs/common/public.h>
 #include <cloud/blockstore/libs/config/blockstore_config.h>
+#include <cloud/blockstore/libs/config/blockstore_config_holder.h>
 #include <cloud/blockstore/libs/diagnostics/public.h>
 #include <cloud/blockstore/libs/discovery/public.h>
 #include <cloud/blockstore/libs/encryption/public.h>
@@ -41,15 +42,26 @@ struct TServerActorSystemArgs
     NActors::TScopeId ScopeId;
     NKikimrConfig::TAppConfigPtr AppConfig;
 
-    // Local settings with CLI overrides, captured before CMS. RDMA is present
-    // only when loaded from its own file.
+    // Local configuration with CLI overrides, captured before CMS. RDMA is
+    // initialized from its own file or legacy fields.
     NProto::TBlockstoreConfig StaticBlockstoreConfigProto;
 
-    // Startup configuration after CMS and RDMA initialization,
-    // before private_database_config from YAML applied
-    // (both proto and IBlockstoreConfig).
+    // Normalized PrivateDatabaseConfig received from CMS in YAML mode.
+    // Empty in PROTO mode, for temporary servers, or without accepted
+    // PrivateDatabaseConfig overrides.
+    NProto::TBlockstoreConfig CmsBlockstoreConfig;
+
+    // Startup base after CMS application and RDMA initialization in both YAML
+    // and PROTO modes, before applying PrivateDatabaseConfig in YAML mode.
     NProto::TBlockstoreConfig StartupBlockstoreConfigProto;
-    IBlockstoreConfigPtr StartupBlockstoreConfig;
+
+    // Effective startup snapshot in both YAML and PROTO modes.
+    // In YAML mode, includes accepted PrivateDatabaseConfig overrides.
+    IBlockstoreConfigMutablePtr StartupBlockstoreConfig;
+
+    // Configuration publication point initialized by bootstrap; non-null and
+    // shared with its read-only getter and the process-wide provider.
+    TBlockstoreConfigHolderPtr ConfigHolder;
 
     ILoggingServicePtr Logging;
     IAsyncLoggerPtr AsyncLogger;

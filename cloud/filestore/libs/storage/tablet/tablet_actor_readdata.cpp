@@ -217,7 +217,7 @@ public:
         TABLET_VERIFY(Args.ActualRange().IsAligned());
     }
 
-    void Accept(const TBlock& block, TStringBuf blockData) override
+    void Accept(const TBlock& block, const TBlockDataHolder& blockData) override
     {
         TABLET_VERIFY(!ApplyingByteLayer);
 
@@ -226,7 +226,7 @@ public:
 
         auto& prev = Args.Blocks[blockOffset];
         if (Update(prev, block, {}, 0)) {
-            Args.Buffer->SetBlock(blockOffset, blockData);
+            Args.Buffer->SetBlock(blockOffset, blockData.GetBlockData());
         }
     }
 
@@ -711,13 +711,18 @@ void TIndexTabletActor::HandleReadDataCompleted(
     WorkerActors.erase(ev->Sender);
 
     Metrics->ReadData.Update(msg->Count, msg->Size, msg->Time);
-    if (!UpdateAccessStats(msg->NodeId, ctx.Now()) ||
-        !UpdateLatencyStats(
-            msg->NodeId,
-            EFileStoreRequest::ReadData,
-            ctx.Now(),
-            msg->Time))
-    {
+    const bool accessUpdated = UpdateAccessStats(
+        msg->NodeId,
+        NProto::E_REGULAR_NODE,
+        ctx.Now());
+    const bool latencyUpdated = UpdateLatencyStats(
+        msg->NodeId,
+        NProto::E_REGULAR_NODE,
+        EFileStoreRequest::ReadData,
+        ctx.Now(),
+        msg->Time);
+
+    if (!accessUpdated || !latencyUpdated) {
         ReportDiagnosticStatsInsertFailed();
     }
     if (msg->IsOverloaded) {
@@ -813,13 +818,18 @@ void TIndexTabletActor::HandleDescribeData(
             requestInfo->CallContext,
             ctx);
 
-        if (!UpdateAccessStats(nodeId, ctx.Now()) ||
-            !UpdateLatencyStats(
-                nodeId,
-                EFileStoreRequest::DescribeData,
-                ctx.Now(),
-                ctx.Now() - requestInfo->StartedTs))
-        {
+        const bool accessUpdated = UpdateAccessStats(
+            nodeId,
+            NProto::E_REGULAR_NODE,
+            ctx.Now());
+        const bool latencyUpdated = UpdateLatencyStats(
+            nodeId,
+            NProto::E_REGULAR_NODE,
+            EFileStoreRequest::DescribeData,
+            ctx.Now(),
+            ctx.Now() - requestInfo->StartedTs);
+
+        if (!accessUpdated || !latencyUpdated) {
             ReportDiagnosticStatsInsertFailed();
         }
 
@@ -966,7 +976,7 @@ bool TIndexTabletActor::PrepareTx_ReadData(
     SplitRange(
         args.ActualRange().FirstBlock(),
         args.ActualRange().BlockCount(),
-        BlockGroupSize,
+        GetBlockGroupSize(),
         [&] (ui32 blockOffset, ui32 blocksCount) {
             ranges.insert(GetMixedRangeIndex(
                 args.NodeId,
@@ -1008,7 +1018,7 @@ bool TIndexTabletActor::PrepareTx_ReadData(
     SplitRange(
         args.ActualRange().FirstBlock(),
         args.ActualRange().BlockCount(),
-        BlockGroupSize,
+        GetBlockGroupSize(),
         [&] (ui32 blockOffset, ui32 blocksCount) {
             FindMixedBlocks(
                 visitor,
@@ -1088,13 +1098,18 @@ void TIndexTabletActor::CompleteTx_ReadData(
             args.OriginByteRange.Length,
             ctx.Now() - args.RequestInfo->StartedTs);
 
-        if (!UpdateAccessStats(args.NodeId, ctx.Now()) ||
-            !UpdateLatencyStats(
-                args.NodeId,
-                EFileStoreRequest::DescribeData,
-                ctx.Now(),
-                ctx.Now() - args.RequestInfo->StartedTs))
-        {
+        const bool accessUpdated = UpdateAccessStats(
+            args.NodeId,
+            NProto::E_REGULAR_NODE,
+            ctx.Now());
+        const bool latencyUpdated = UpdateLatencyStats(
+            args.NodeId,
+            NProto::E_REGULAR_NODE,
+            EFileStoreRequest::DescribeData,
+            ctx.Now(),
+            ctx.Now() - args.RequestInfo->StartedTs);
+
+        if (!accessUpdated || !latencyUpdated) {
             ReportDiagnosticStatsInsertFailed();
         }
 
@@ -1182,13 +1197,18 @@ void TIndexTabletActor::CompleteTx_ReadData(
             MakeError(S_OK),
             ProfileLog);
 
-        if (!UpdateAccessStats(args.NodeId, ctx.Now()) ||
-            !UpdateLatencyStats(
-                args.NodeId,
-                EFileStoreRequest::ReadData,
-                ctx.Now(),
-                ctx.Now() - args.RequestInfo->StartedTs))
-        {
+        const bool accessUpdated = UpdateAccessStats(
+            args.NodeId,
+            NProto::E_REGULAR_NODE,
+            ctx.Now());
+        const bool latencyUpdated = UpdateLatencyStats(
+            args.NodeId,
+            NProto::E_REGULAR_NODE,
+            EFileStoreRequest::ReadData,
+            ctx.Now(),
+            ctx.Now() - args.RequestInfo->StartedTs);
+
+        if (!accessUpdated || !latencyUpdated) {
             ReportDiagnosticStatsInsertFailed();
         }
 

@@ -155,6 +155,22 @@ TTabletStorageInfoPtr GetTabletStorageInfo(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+#define PARAMETRIZED_TEST(name)                                              \
+    void TestImpl##name(NProto::TStorageConfig storageConfig);               \
+    Y_UNIT_TEST(name)                                                        \
+    {                                                                        \
+        NProto::TStorageConfig storageConfig;                                \
+        storageConfig.SetPermanentReadWriteDataActorsEnabled(false);                \
+        TestImpl##name(std::move(storageConfig));                            \
+    }                                                                        \
+    Y_UNIT_TEST(name##WithPreallocatedActors)                                \
+    {                                                                        \
+        NProto::TStorageConfig storageConfig;                                \
+        storageConfig.SetPermanentReadWriteDataActorsEnabled(true);                 \
+        TestImpl##name(std::move(storageConfig));                            \
+    }                                                                        \
+    void TestImpl##name(NProto::TStorageConfig storageConfig)
+
 Y_UNIT_TEST_SUITE(TStorageServiceTest)
 {
     Y_UNIT_TEST(ShouldCreateFileStore)
@@ -1787,6 +1803,153 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
             session->Record.GetFileStore().GetFeatures().GetHasXAttrs());
     }
 
+    Y_UNIT_TEST(ShouldChangeGuestPosixAclEnabledWhenThereAreNoSessions)
+    {
+        // Create a filesystem while GuestPosixAclEnabled is enabled in the
+        // storage config. The value should be copied to the persistent
+        // filesystem state during creation.
+        NProto::TStorageConfig config;
+        config.SetGuestPosixAclEnabled(true);
+        TTestEnv env({}, config);
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+
+        const TString fsId = "test";
+        service.CreateFileStore(fsId, 1'000);
+
+        // This lambda changes the value stored in the filesystem state through
+        // the unsafe tablet-state action and verifies the expected action
+        // status.
+        auto changeGuestPosixAclEnabled = [&](bool enabled, ui32 status) {
+            NProtoPrivate::TUnsafeChangeTabletStateRequest request;
+            request.SetFileSystemId(fsId);
+            request.SetGuestPosixAclEnabled(enabled);
+
+            TString input;
+            google::protobuf::util::MessageToJsonString(request, &input);
+            const auto response = service.SendAndRecvExecuteAction(
+                "UnsafeChangeTabletState",
+                input);
+
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                status,
+                response->GetStatus(),
+                response->GetErrorReason());
+        };
+
+        // A session created immediately after the filesystem should observe
+        // the value copied from the initial storage config.
+        THeaders headers;
+        auto session = service.InitSession(headers, fsId, "client-1");
+        UNIT_ASSERT(
+            session->Record.GetFileStore()
+                .GetFeatures()
+                .GetGuestPosixAclEnabled());
+        service.DestroySession(headers);
+
+        // Updating the tablet's storage config must not change the value in
+        // the persistent filesystem state.
+        NProto::TStorageConfig newConfig;
+        newConfig.SetGuestPosixAclEnabled(false);
+        ExecuteChangeStorageConfig(std::move(newConfig), service, true);
+        WaitForTabletStart(service);
+
+        headers = {};
+        session = service.InitSession(headers, fsId, "client-2");
+        UNIT_ASSERT(
+            session->Record.GetFileStore()
+                .GetFeatures()
+                .GetGuestPosixAclEnabled());
+        service.DestroySession(headers);
+
+        // With no sessions on the tablet, the unsafe action may disable the
+        // setting.
+        changeGuestPosixAclEnabled(false, S_OK);
+
+        // A new session should observe the value written by the unsafe action.
+        headers = {};
+        session = service.InitSession(headers, fsId, "client-3");
+        UNIT_ASSERT(
+            !session->Record.GetFileStore()
+                .GetFeatures()
+                .GetGuestPosixAclEnabled());
+
+        // Changing the value while a session exists must be rejected.
+        changeGuestPosixAclEnabled(true, E_PRECONDITION_FAILED);
+
+        // Once the last session is destroyed, changing the value is allowed.
+        service.DestroySession(headers);
+        changeGuestPosixAclEnabled(true, S_OK);
+
+        // Finally, verify that subsequent sessions observe the new value.
+        headers = {};
+        session = service.InitSession(headers, fsId, "client-4");
+        UNIT_ASSERT(
+            session->Record.GetFileStore()
+                .GetFeatures()
+                .GetGuestPosixAclEnabled());
+        service.DestroySession(headers);
+    }
+
+    Y_UNIT_TEST(ShouldInitializeGuestPosixAclEnabledInCreateRequests)
+    {
+        NProto::TStorageConfig config;
+        config.SetGuestPosixAclEnabled(true);
+        TTestEnv env({}, config);
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+
+        const TString fsId = "test";
+        service.CreateFileStore(fsId, 1'000);
+        const auto headers = service.InitSession(fsId, "client");
+
+        bool createNodeRequestObserved = false;
+        bool createHandleRequestObserved = false;
+        env.GetRuntime().SetEventFilter(
+            [&](auto&, TAutoPtr<IEventHandle>& event)
+            {
+                if (event->Recipient != MakeIndexTabletProxyServiceId()) {
+                    return false;
+                }
+
+                if (event->GetTypeRewrite() ==
+                    TEvService::EvCreateNodeRequest)
+                {
+                    const auto* request =
+                        event->Get<TEvService::TEvCreateNodeRequest>();
+                    UNIT_ASSERT(request->Record.GetGuestPosixAclEnabled());
+                    createNodeRequestObserved = true;
+                } else if (event->GetTypeRewrite() ==
+                           TEvService::EvCreateHandleRequest)
+                {
+                    const auto* request =
+                        event->Get<TEvService::TEvCreateHandleRequest>();
+                    UNIT_ASSERT(request->Record.GetGuestPosixAclEnabled());
+                    createHandleRequestObserved = true;
+                }
+
+                return false;
+            });
+
+        const ui64 nodeId = service
+            .CreateNode(
+                headers,
+                TCreateNodeArgs::File(RootNodeId, "file"))
+            ->Record.GetNode().GetId();
+        service.CreateHandle(
+            headers,
+            fsId,
+            nodeId,
+            "",
+            TCreateHandleArgs::RDWR);
+
+        UNIT_ASSERT(createNodeRequestObserved);
+        UNIT_ASSERT(createHandleRequestObserved);
+        service.DestroySession(headers);
+    }
+
     Y_UNIT_TEST(ShouldSetHasXAttrs)
     {
         // This test create a filestore with LazyXAttraEnabled == true,
@@ -2314,9 +2477,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         service.CreateSession(headers);
     }
 
-    void CheckTwoStageReads(NProto::EStorageMediaKind mediaKind, bool disableForHdd)
+    void CheckTwoStageReads(
+        NProto::EStorageMediaKind mediaKind,
+        bool disableForHdd,
+        const NProto::TStorageConfig& storageConfig)
     {
-        TTestEnv env;
+        TTestEnv env({}, storageConfig);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -2427,19 +2593,28 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         }
     }
 
-    Y_UNIT_TEST(ShouldPerformTwoStageReadsHdd)
+    PARAMETRIZED_TEST(ShouldPerformTwoStageReadsHdd)
     {
-        CheckTwoStageReads(NProto::STORAGE_MEDIA_HDD, false);
+        CheckTwoStageReads(
+            NProto::STORAGE_MEDIA_HDD,
+            false /* disableForHdd */,
+            storageConfig);
     }
 
-    Y_UNIT_TEST(ShouldPerformTwoStageReadsHybrid)
+    PARAMETRIZED_TEST(ShouldPerformTwoStageReadsHybrid)
     {
-        CheckTwoStageReads(NProto::STORAGE_MEDIA_HYBRID, false);
+        CheckTwoStageReads(
+            NProto::STORAGE_MEDIA_HYBRID,
+            false /* disableForHdd */,
+            storageConfig);
     }
 
-    Y_UNIT_TEST(ShouldPerformTwoStageReadsSsd)
+    PARAMETRIZED_TEST(ShouldPerformTwoStageReadsSsd)
     {
-        CheckTwoStageReads(NProto::STORAGE_MEDIA_SSD, false);
+        CheckTwoStageReads(
+            NProto::STORAGE_MEDIA_SSD,
+            false /* disableForHdd */,
+            storageConfig);
     }
 
     void DoTestShouldUseTwoStageReadThreshold(bool setUpForTablet)
@@ -2659,9 +2834,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         }
     }
 
-    Y_UNIT_TEST(ShouldReturnDescribeDataError)
+    PARAMETRIZED_TEST(ShouldReturnDescribeDataError)
     {
-        TTestEnv env;
+        TTestEnv env({}, storageConfig);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -2736,9 +2911,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         UNIT_ASSERT_VALUES_EQUAL(1, readDataResponses);
     }
 
-    Y_UNIT_TEST(ShouldFallbackToReadDataIfEvGetFails)
+    PARAMETRIZED_TEST(ShouldFallbackToReadDataIfEvGetFails)
     {
-        TTestEnv env;
+        TTestEnv env({}, storageConfig);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -3013,9 +3188,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         }
     }
 
-    void CheckThreeStageWrites(NProto::EStorageMediaKind kind, bool disableForHdd)
+    void CheckThreeStageWrites(
+        NProto::EStorageMediaKind kind,
+        bool disableForHdd,
+        const NProto::TStorageConfig& storageConfig)
     {
-        TTestEnv env;
+        TTestEnv env({}, storageConfig);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -3175,12 +3353,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         }
     }
 
-    Y_UNIT_TEST(ShouldUpdateTimestampsUponThreeStageWrite)
+    PARAMETRIZED_TEST(ShouldUpdateTimestampsUponThreeStageWrite)
     {
-        NProto::TStorageConfig config;
-        config.SetThreeStageWriteEnabled(true);
-        config.SetThreeStageWriteThreshold(1);
-        TTestEnv env({}, config);
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetThreeStageWriteThreshold(1);
+        TTestEnv env({}, storageConfig);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -3233,24 +3410,33 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         UNIT_ASSERT_GT(attrs.GetCTime(), oldTime);
     }
 
-    Y_UNIT_TEST(ShouldPerformThreeStageWritesHdd)
+    PARAMETRIZED_TEST(ShouldPerformThreeStageWritesHdd)
     {
-        CheckThreeStageWrites(NProto::STORAGE_MEDIA_HDD, false);
+        CheckThreeStageWrites(
+            NProto::STORAGE_MEDIA_HDD,
+            false,
+            storageConfig);
     }
 
-    Y_UNIT_TEST(ShouldPerformThreeStageWritesSsd)
+    PARAMETRIZED_TEST(ShouldPerformThreeStageWritesSsd)
     {
-        CheckThreeStageWrites(NProto::STORAGE_MEDIA_SSD, false);
+        CheckThreeStageWrites(
+            NProto::STORAGE_MEDIA_SSD,
+            false,
+            storageConfig);
     }
 
-    Y_UNIT_TEST(ShouldPerformThreeStageWritesHybrid)
+    PARAMETRIZED_TEST(ShouldPerformThreeStageWritesHybrid)
     {
-        CheckThreeStageWrites(NProto::STORAGE_MEDIA_HYBRID, false);
+        CheckThreeStageWrites(
+            NProto::STORAGE_MEDIA_HYBRID,
+            false,
+            storageConfig);
     }
 
-    Y_UNIT_TEST(ShouldNotUseThreeStageWriteForSmallOrUnalignedRequests)
+    PARAMETRIZED_TEST(ShouldNotUseThreeStageWriteForSmallOrUnalignedRequests)
     {
-        TTestEnv env;
+        TTestEnv env({}, storageConfig);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -3308,13 +3494,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         validateWriteData(1, 128_KB, 1 + 128_KB);
     }
 
-    Y_UNIT_TEST(ShouldUseThreeStageWriteForLargeUnalignedRequestsIfEnabled)
+    PARAMETRIZED_TEST(ShouldUseThreeStageWriteForLargeUnalignedRequestsIfEnabled)
     {
-        NProto::TStorageConfig config;
-        config.SetThreeStageWriteEnabled(true);
-        config.SetThreeStageWriteThreshold(4_KB);
-        config.SetUnalignedThreeStageWriteEnabled(true);
-        TTestEnv env({}, config);
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetThreeStageWriteThreshold(4_KB);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(true);
+        TTestEnv env({}, storageConfig);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -3375,15 +3560,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         UNIT_ASSERT_VALUES_EQUAL(data.size() + offset, stat.GetSize());
     }
 
-    Y_UNIT_TEST(ShouldFallbackToWriteIfNoAlignedForAtLeastOneBlock)
+    PARAMETRIZED_TEST(ShouldFallbackToWriteIfNoAlignedForAtLeastOneBlock)
     {
-        NProto::TStorageConfig config;
-        config.SetThreeStageWriteEnabled(true);
-        config.SetThreeStageWriteThreshold(64_KB);
-        config.SetUnalignedThreeStageWriteEnabled(true);
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetThreeStageWriteThreshold(64_KB);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(true);
         const auto profileLog = std::make_shared<TTestProfileLog>();
 
-        TTestEnv env({}, config, {}, profileLog);
+        TTestEnv env({}, storageConfig, {}, profileLog);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -3441,9 +3625,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         runtime.ClearCounters();
     }
 
-    void CheckGenerateBlobIdsError(ui32 errorCode)
+    void CheckGenerateBlobIdsError(
+        ui32 errorCode,
+        const NProto::TStorageConfig& storageConfig)
     {
-        TTestEnv env;
+        TTestEnv env({}, storageConfig);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -3509,19 +3695,19 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         runtime.ClearCounters();
     }
 
-    Y_UNIT_TEST(ShouldReturnGenerateBlobIdsError)
+    PARAMETRIZED_TEST(ShouldReturnGenerateBlobIdsError)
     {
-        CheckGenerateBlobIdsError(E_REJECTED);
+        CheckGenerateBlobIdsError(E_REJECTED, storageConfig);
     }
 
-    Y_UNIT_TEST(ShouldReturnGenerateBlobIdsOutOfSpaceError)
+    PARAMETRIZED_TEST(ShouldReturnGenerateBlobIdsOutOfSpaceError)
     {
-        CheckGenerateBlobIdsError(E_FS_OUT_OF_SPACE);
+        CheckGenerateBlobIdsError(E_FS_OUT_OF_SPACE, storageConfig);
     }
 
-    Y_UNIT_TEST(ShouldFallbackThreeStageWriteToSimpleWrite)
+    PARAMETRIZED_TEST(ShouldFallbackThreeStageWriteToSimpleWrite)
     {
-        TTestEnv env;
+        TTestEnv env({}, storageConfig);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -3640,9 +3826,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         UNIT_ASSERT_VALUES_EQUAL(0, counters->GetCounter("InProgress")->GetAtomic());
     }
 
-    Y_UNIT_TEST(ShouldWriteDataWhenWriteBlobDisabled)
+    PARAMETRIZED_TEST(ShouldWriteDataWhenWriteBlobDisabled)
     {
-        TTestEnv env;
+        TTestEnv env({}, storageConfig);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -3712,17 +3898,16 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         }
     }
 
-    Y_UNIT_TEST(ShouldThrottleMultipleStageReadsAndWrites)
+    PARAMETRIZED_TEST(ShouldThrottleMultipleStageReadsAndWrites)
     {
         const auto maxBandwidth = 10000;
-        NProto::TStorageConfig config;
-        config.SetThrottlingEnabled(true);
-        config.SetThreeStageWriteEnabled(true);
-        config.SetTwoStageReadEnabled(true);
-        config.SetUnalignedThreeStageWriteEnabled(true);
-        config.SetMultipleStageRequestThrottlingEnabled(true);
+        storageConfig.SetThrottlingEnabled(true);
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetTwoStageReadEnabled(true);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(true);
+        storageConfig.SetMultipleStageRequestThrottlingEnabled(true);
 
-        TTestEnv env({}, config);
+        TTestEnv env({}, storageConfig);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -3810,9 +3995,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
             runtime.GetCounter(TEvIndexTablet::EvDescribeDataRequest));
     }
 
-    Y_UNIT_TEST(ShouldSendBSGroupFlagsToTabletViaAddDataRequests)
+    PARAMETRIZED_TEST(ShouldSendBSGroupFlagsToTabletViaAddDataRequests)
     {
-        TTestEnv env;
+        TTestEnv env({}, storageConfig);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -4568,8 +4753,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
 
     Y_UNIT_TEST(ShouldNotAffectSsdReadWritesIfMultistageReadWritesAreOffForHdd)
     {
-        CheckThreeStageWrites(NProto::STORAGE_MEDIA_SSD, true);
-        CheckTwoStageReads(NProto::STORAGE_MEDIA_SSD, true);
+        CheckThreeStageWrites(
+            NProto::STORAGE_MEDIA_SSD,
+            true /* disableForHdd */,
+            NProto::TStorageConfig{});
+        CheckTwoStageReads(
+            NProto::STORAGE_MEDIA_SSD,
+            true /* disableForHdd */,
+            NProto::TStorageConfig{});
     }
 
     Y_UNIT_TEST(ShouldUpdateFileSystemAndTabletCountersOnRegisterAndUnregister)
@@ -4911,59 +5102,54 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         UNIT_ASSERT_VALUES_EQUAL(writeIovecs, readIovecs);
     }
 
-    Y_UNIT_TEST(TestAlignedZeroCopyWrite)
+    PARAMETRIZED_TEST(TestAlignedZeroCopyWrite)
     {
-        NProto::TStorageConfig config;
-        config.SetThreeStageWriteEnabled(true);
-        config.SetUnalignedThreeStageWriteEnabled(true);
-        config.SetZeroCopyWriteEnabled(true);
-        config.SetUseCustomReadDataResponseParser(true);
-        TestZeroCopyWrite(config, 4_KB, std::vector<ui64>(64, 4_KB));
-        TestZeroCopyWrite(config, 4_KB, std::vector<ui64>(64, 8_KB));
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(true);
+        storageConfig.SetZeroCopyWriteEnabled(true);
+        storageConfig.SetUseCustomReadDataResponseParser(true);
+        TestZeroCopyWrite(storageConfig, 4_KB, std::vector<ui64>(64, 4_KB));
+        TestZeroCopyWrite(storageConfig, 4_KB, std::vector<ui64>(64, 8_KB));
     }
 
-    Y_UNIT_TEST(TestAlignedZeroCopyWriteFallback)
+    PARAMETRIZED_TEST(TestAlignedZeroCopyWriteFallback)
     {
-        NProto::TStorageConfig config;
-        config.SetThreeStageWriteEnabled(false);
-        config.SetUnalignedThreeStageWriteEnabled(false);
-        config.SetZeroCopyWriteEnabled(true);
-        config.SetUseCustomReadDataResponseParser(true);
-        TestZeroCopyWrite(config, 4_KB, std::vector<ui64>(64, 4_KB));
+        storageConfig.SetThreeStageWriteEnabled(false);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(false);
+        storageConfig.SetZeroCopyWriteEnabled(true);
+        storageConfig.SetUseCustomReadDataResponseParser(true);
+        TestZeroCopyWrite(storageConfig, 4_KB, std::vector<ui64>(64, 4_KB));
     }
 
-    Y_UNIT_TEST(TestUnalignedZeroCopyWrite)
+    PARAMETRIZED_TEST(TestUnalignedZeroCopyWrite)
     {
-        NProto::TStorageConfig config;
-        config.SetThreeStageWriteEnabled(true);
-        config.SetUnalignedThreeStageWriteEnabled(true);
-        config.SetZeroCopyWriteEnabled(true);
-        config.SetUseCustomReadDataResponseParser(true);
-        TestZeroCopyWrite(config, 111, std::vector<ui64>(64, 4_KB));
-        TestZeroCopyWrite(config, 0, std::vector<ui64>(64, 5000));
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(true);
+        storageConfig.SetZeroCopyWriteEnabled(true);
+        storageConfig.SetUseCustomReadDataResponseParser(true);
+        TestZeroCopyWrite(storageConfig, 111, std::vector<ui64>(64, 4_KB));
+        TestZeroCopyWrite(storageConfig, 0, std::vector<ui64>(64, 5000));
     }
 
-    Y_UNIT_TEST(TestUnalignedZeroCopyWriteFallback)
+    PARAMETRIZED_TEST(TestUnalignedZeroCopyWriteFallback)
     {
-        NProto::TStorageConfig config;
-        config.SetThreeStageWriteEnabled(true);
-        config.SetUnalignedThreeStageWriteEnabled(false);
-        config.SetZeroCopyWriteEnabled(true);
-        config.SetUseCustomReadDataResponseParser(true);
-        TestZeroCopyWrite(config, 111, std::vector<ui64>(64, 4_KB));
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(false);
+        storageConfig.SetZeroCopyWriteEnabled(true);
+        storageConfig.SetUseCustomReadDataResponseParser(true);
+        TestZeroCopyWrite(storageConfig, 111, std::vector<ui64>(64, 4_KB));
     }
 
-    Y_UNIT_TEST(TestZeroCopyWriteRandomIovecSize)
+    PARAMETRIZED_TEST(TestZeroCopyWriteRandomIovecSize)
     {
         ILoggingServicePtr Logging(
             CreateLoggingService("console", {TLOG_DEBUG}));
         TLog Log(Logging->CreateLog("NFS_TEST"));
 
-        NProto::TStorageConfig config;
-        config.SetThreeStageWriteEnabled(true);
-        config.SetUnalignedThreeStageWriteEnabled(true);
-        config.SetZeroCopyWriteEnabled(true);
-        config.SetUseCustomReadDataResponseParser(true);
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(true);
+        storageConfig.SetZeroCopyWriteEnabled(true);
+        storageConfig.SetUseCustomReadDataResponseParser(true);
         const auto seed = time(0);
         STORAGE_INFO("Seed: %lu", seed);
         srand(seed);
@@ -4976,20 +5162,19 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
             iovecSizes.push_back(iovecSize);
         }
 
-        TestZeroCopyWrite(config, 0, iovecSizes);
+        TestZeroCopyWrite(storageConfig, 0, iovecSizes);
     }
 
-    Y_UNIT_TEST(TestZeroCopyWriteFallbackRandomIovecSize)
+    PARAMETRIZED_TEST(TestZeroCopyWriteFallbackRandomIovecSize)
     {
         ILoggingServicePtr Logging(
             CreateLoggingService("console", {TLOG_DEBUG}));
         TLog Log(Logging->CreateLog("NFS_TEST"));
 
-        NProto::TStorageConfig config;
-        config.SetThreeStageWriteEnabled(false);
-        config.SetUnalignedThreeStageWriteEnabled(false);
-        config.SetZeroCopyWriteEnabled(true);
-        config.SetUseCustomReadDataResponseParser(true);
+        storageConfig.SetThreeStageWriteEnabled(false);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(false);
+        storageConfig.SetZeroCopyWriteEnabled(true);
+        storageConfig.SetUseCustomReadDataResponseParser(true);
         const auto seed = time(0);
         STORAGE_INFO("Seed: %lu", seed);
         srand(seed);
@@ -5002,53 +5187,49 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
             iovecSizes.push_back(iovecSize);
         }
 
-        TestZeroCopyWrite(config, 0, iovecSizes);
+        TestZeroCopyWrite(storageConfig, 0, iovecSizes);
     }
 
-    Y_UNIT_TEST(TestZeroCopyWriteWithPartiallyEmptyIovecs)
+    PARAMETRIZED_TEST(TestZeroCopyWriteWithPartiallyEmptyIovecs)
     {
-        NProto::TStorageConfig config;
-        config.SetThreeStageWriteEnabled(true);
-        config.SetUnalignedThreeStageWriteEnabled(true);
-        config.SetZeroCopyWriteEnabled(true);
-        config.SetUseCustomReadDataResponseParser(true);
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(true);
+        storageConfig.SetZeroCopyWriteEnabled(true);
+        storageConfig.SetUseCustomReadDataResponseParser(true);
         auto iovecSizes = std::vector<ui64>(32, 4_KB);
         iovecSizes[10] = 0;
         iovecSizes[20] = 0;
         iovecSizes[30] = 0;
-        TestZeroCopyWrite(config, 0, iovecSizes);
+        TestZeroCopyWrite(storageConfig, 0, iovecSizes);
     }
 
-    Y_UNIT_TEST(TestAlignedZeroCopyWriteFallbackWithExternalPayload)
+    PARAMETRIZED_TEST(TestAlignedZeroCopyWriteFallbackWithExternalPayload)
     {
-        NProto::TStorageConfig config;
-        config.SetThreeStageWriteEnabled(false);
-        config.SetUnalignedThreeStageWriteEnabled(false);
-        config.SetZeroCopyWriteEnabled(true);
-        config.SetExternalWriteDataPayloadEnabled(true);
-        config.SetExternalReadDataPayload(true);
-        TestZeroCopyWrite(config, 4_KB, std::vector<ui64>(64, 4_KB));
+        storageConfig.SetThreeStageWriteEnabled(false);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(false);
+        storageConfig.SetZeroCopyWriteEnabled(true);
+        storageConfig.SetExternalWriteDataPayloadEnabled(true);
+        storageConfig.SetExternalReadDataPayload(true);
+        TestZeroCopyWrite(storageConfig, 4_KB, std::vector<ui64>(64, 4_KB));
     }
 
-    Y_UNIT_TEST(TestUnalignedZeroCopyWriteFallbackWithExternalPayload)
+    PARAMETRIZED_TEST(TestUnalignedZeroCopyWriteFallbackWithExternalPayload)
     {
-        NProto::TStorageConfig config;
-        config.SetThreeStageWriteEnabled(true);
-        config.SetUnalignedThreeStageWriteEnabled(false);
-        config.SetZeroCopyWriteEnabled(true);
-        config.SetExternalWriteDataPayloadEnabled(true);
-        config.SetExternalReadDataPayload(true);
-        TestZeroCopyWrite(config, 111, std::vector<ui64>(64, 4_KB));
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(false);
+        storageConfig.SetZeroCopyWriteEnabled(true);
+        storageConfig.SetExternalWriteDataPayloadEnabled(true);
+        storageConfig.SetExternalReadDataPayload(true);
+        TestZeroCopyWrite(storageConfig, 111, std::vector<ui64>(64, 4_KB));
     }
 
-    Y_UNIT_TEST(TestZeroCopyWriteWithEmptyIovecs)
+    PARAMETRIZED_TEST(TestZeroCopyWriteWithEmptyIovecs)
     {
-        NProto::TStorageConfig config;
-        config.SetThreeStageWriteEnabled(true);
-        config.SetUnalignedThreeStageWriteEnabled(true);
-        config.SetZeroCopyWriteEnabled(true);
-        config.SetUseCustomReadDataResponseParser(true);
-        TTestEnv env({}, config);
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(true);
+        storageConfig.SetZeroCopyWriteEnabled(true);
+        storageConfig.SetUseCustomReadDataResponseParser(true);
+        TTestEnv env({}, storageConfig);
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -5075,9 +5256,184 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         service.AssertWriteDataFailed(headers, fs, nodeId, handle, 0, data);
     }
 
+    void TestWriteDataZeroStats(const NProto::TStorageConfig& config)
+    {
+        const bool enabled = config.GetWriteDataZeroBlockStatsEnabled();
+        TTestEnv env({}, config);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        const TString fs = "test";
+        service.CreateFileStore(
+            fs,
+            1000,
+            DefaultBlockSize,
+            NProto::EStorageMediaKind::STORAGE_MEDIA_SSD);
+        auto headers = service.InitSession(fs, "client");
+        ui64 nodeId =
+            service
+                .CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file"))
+                ->Record.GetNode()
+                .GetId();
+
+        ui64 handle =
+            service
+                .CreateHandle(headers, fs, nodeId, "", TCreateHandleArgs::RDWR)
+                ->Record.GetHandle();
+
+        auto serviceCounters = env.GetRuntime()
+            .GetAppData(nodeIdx)
+            .Counters->FindSubgroup("counters", "filestore")
+            ->FindSubgroup("component", "service");
+        auto checkedBytes =
+            serviceCounters->GetCounter("WriteDataZeroCheckedBytes", true);
+        auto zeroBlockBytes =
+            serviceCounters->GetCounter("WriteDataZeroBlockBytes", true);
+        auto zeroRequestBytes =
+            serviceCounters->GetCounter("WriteDataZeroRequestBytes", true);
+
+        auto checkCounters = [&](ui64 checked, ui64 zeroBlock, ui64 zeroRequest)
+        {
+            UNIT_ASSERT_VALUES_EQUAL(enabled ? checked : 0, checkedBytes->Val());
+            UNIT_ASSERT_VALUES_EQUAL(
+                enabled ? zeroBlock : 0,
+                zeroBlockBytes->Val());
+            UNIT_ASSERT_VALUES_EQUAL(
+                enabled ? zeroRequest : 0,
+                zeroRequestBytes->Val());
+        };
+
+        // only zeroes
+        service.WriteData(headers, fs, nodeId, handle, 0, TString(256_KB, 0));
+        checkCounters(256_KB, 256_KB, 256_KB);
+
+        // no zeroes
+        service.WriteData(
+            headers,
+            fs,
+            nodeId,
+            handle,
+            256_KB,
+            GenerateValidateData(256_KB));
+        checkCounters(512_KB, 256_KB, 256_KB);
+
+        // zero blocks around a data block, block bounds differ from iovec
+        // bounds
+        const TString mixed =
+            TString(64_KB, 0) + GenerateValidateData(64_KB) + TString(128_KB, 0);
+        const TVector<TString> iovecs = {
+            mixed.substr(0, 1_KB),
+            mixed.substr(1_KB, 127_KB),
+            mixed.substr(128_KB, 128_KB)};
+        service.WriteData(headers, fs, nodeId, handle, 512_KB, iovecs);
+        checkCounters(768_KB, 448_KB, 256_KB);
+
+        // unaligned zeroes: [1025_KB, 1125_KB) covers [1028_KB, 1124_KB)
+        service.WriteData(
+            headers,
+            fs,
+            nodeId,
+            handle,
+            1_MB + 1_KB,
+            TString(100_KB, 0));
+        checkCounters(868_KB, 544_KB, 356_KB);
+
+        // failed requests are not counted
+        service.AssertWriteDataFailed(
+            headers,
+            fs,
+            nodeId,
+            handle + 100500,
+            0,
+            TString(256_KB, 0));
+        checkCounters(868_KB, 544_KB, 356_KB);
+
+        auto readDataResult =
+            service.ReadData(headers, fs, nodeId, handle, 512_KB, 256_KB);
+        UNIT_ASSERT_VALUES_EQUAL(mixed, readDataResult->Record.GetBuffer());
+
+        const auto generateBlobIdsRequests = env.GetRuntime().GetCounter(
+            TEvIndexTablet::EvGenerateBlobIdsRequest);
+        if (config.GetThreeStageWriteEnabled()) {
+            UNIT_ASSERT(generateBlobIdsRequests > 0);
+        } else {
+            UNIT_ASSERT_VALUES_EQUAL(0, generateBlobIdsRequests);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldReportWriteDataZeroStats)
+    {
+        NProto::TStorageConfig config;
+        config.SetWriteDataZeroBlockStatsEnabled(true);
+        TestWriteDataZeroStats(config);
+    }
+
+    Y_UNIT_TEST(ShouldReportWriteDataZeroStatsWithThreeStageWrite)
+    {
+        NProto::TStorageConfig config;
+        config.SetWriteDataZeroBlockStatsEnabled(true);
+        config.SetThreeStageWriteEnabled(true);
+        config.SetUnalignedThreeStageWriteEnabled(true);
+        TestWriteDataZeroStats(config);
+    }
+
+    Y_UNIT_TEST(ShouldNotReportWriteDataZeroStatsByDefault)
+    {
+        TestWriteDataZeroStats({});
+    }
+
+    Y_UNIT_TEST(ShouldEnableWriteDataZeroStatsPerFileSystem)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        const TString fs = "test";
+        const TString otherFs = "other";
+        service.CreateFileStore(fs, 1000);
+        service.CreateFileStore(otherFs, 1000);
+
+        {
+            NProto::TStorageConfig newConfig;
+            newConfig.SetWriteDataZeroBlockStatsEnabled(true);
+            const auto response =
+                ExecuteChangeStorageConfig(std::move(newConfig), service);
+            UNIT_ASSERT(response.GetStorageConfig()
+                            .GetWriteDataZeroBlockStatsEnabled());
+            WaitForTabletStart(service);
+        }
+
+        auto checkedBytes = env.GetRuntime()
+            .GetAppData(nodeIdx)
+            .Counters->FindSubgroup("counters", "filestore")
+            ->FindSubgroup("component", "service")
+            ->GetCounter("WriteDataZeroCheckedBytes", true);
+
+        auto write = [&](const TString& fsId, const TString& clientId)
+        {
+            auto headers = service.InitSession(fsId, clientId);
+            ui64 nodeId = service
+                .CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file"))
+                ->Record.GetNode()
+                .GetId();
+            ui64 handle = service
+                .CreateHandle(headers, fsId, nodeId, "", TCreateHandleArgs::RDWR)
+                ->Record.GetHandle();
+            service.WriteData(headers, fsId, nodeId, handle, 0, TString(4_KB, 0));
+        };
+
+        write(otherFs, "client1");
+        UNIT_ASSERT_VALUES_EQUAL(0, checkedBytes->Val());
+
+        write(fs, "client2");
+        UNIT_ASSERT_VALUES_EQUAL(4_KB, checkedBytes->Val());
+    }
+
     void testReadDataRequestWithIovecs(
         NProto::TStorageConfig config,
-        size_t iovecSize = 4_KB)
+        size_t iovecSize)
     {
         TTestEnv env({}, std::move(config));
         ui32 nodeIdx = env.AddDynamicNode();
@@ -5118,51 +5474,46 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
             data);
     }
 
-    Y_UNIT_TEST(ShouldUseIovecsForReadDataRequest)
+    PARAMETRIZED_TEST(ShouldUseIovecsForReadDataRequest)
     {
-        testReadDataRequestWithIovecs({});
+        testReadDataRequestWithIovecs(std::move(storageConfig), 4_KB);
     }
 
-    Y_UNIT_TEST(ShouldUseIovecsForReadDataRequestWithTwoStageRead)
+    PARAMETRIZED_TEST(ShouldUseIovecsForReadDataRequestWithTwoStageRead)
     {
-        NProto::TStorageConfig config;
-        config.SetTwoStageReadEnabled(true);
-        testReadDataRequestWithIovecs(std::move(config));
+        storageConfig.SetTwoStageReadEnabled(true);
+        testReadDataRequestWithIovecs(std::move(storageConfig), 4_KB);
     }
 
-    Y_UNIT_TEST(
+    PARAMETRIZED_TEST(
         ShouldUseIovecsForReadDataRequestWithTwoStageReadAndZeroCopyRead)
     {
-        NProto::TStorageConfig config;
-        config.SetTwoStageReadEnabled(true);
-        config.SetZeroCopyReadEnabled(true);
-        testReadDataRequestWithIovecs(std::move(config));
+        storageConfig.SetTwoStageReadEnabled(true);
+        storageConfig.SetZeroCopyReadEnabled(true);
+        testReadDataRequestWithIovecs(std::move(storageConfig), 4_KB);
     }
 
-    Y_UNIT_TEST(ShouldUseIovecsForReadDataRequestWithCustomParserEnabled)
+    PARAMETRIZED_TEST(ShouldUseIovecsForReadDataRequestWithCustomParserEnabled)
     {
-        NProto::TStorageConfig config;
-        config.SetUseCustomReadDataResponseParser(true);
-        config.SetTwoStageReadEnabled(false);
-        testReadDataRequestWithIovecs(std::move(config));
+        storageConfig.SetUseCustomReadDataResponseParser(true);
+        storageConfig.SetTwoStageReadEnabled(false);
+        testReadDataRequestWithIovecs(std::move(storageConfig), 4_KB);
     }
 
-    Y_UNIT_TEST(ShouldUseExternalPayloadForReadDataRequest)
+    PARAMETRIZED_TEST(ShouldUseExternalPayloadForReadDataRequest)
     {
-        NProto::TStorageConfig config;
-        config.SetExternalReadDataPayload(true);
+        storageConfig.SetExternalReadDataPayload(true);
         for (auto iovecSize: std::vector<size_t>{124, 4_KB, 256_KB}) {
-            testReadDataRequestWithIovecs(config, iovecSize);
+            testReadDataRequestWithIovecs(storageConfig, iovecSize);
         }
     }
 
-    Y_UNIT_TEST(ShouldUseExternalPayloadWithIovecsForReadDataRequest)
+    PARAMETRIZED_TEST(ShouldUseExternalPayloadWithIovecsForReadDataRequest)
     {
-        NProto::TStorageConfig config;
-        config.SetExternalReadDataPayload(true);
-        config.SetZeroCopyReadEnabled(true);
+        storageConfig.SetExternalReadDataPayload(true);
+        storageConfig.SetZeroCopyReadEnabled(true);
         for (auto iovecSize: std::vector<size_t>{124, 4_KB, 256_KB}) {
-            testReadDataRequestWithIovecs(config, iovecSize);
+            testReadDataRequestWithIovecs(storageConfig, iovecSize);
         }
     }
 
@@ -5249,6 +5600,77 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         service.ReadData(headers, fs, nodeId, handle, 0, data.size());
 
         UNIT_ASSERT_VALUES_EQUAL(1, fakeBlobWasRead->Val());
+    }
+
+    Y_UNIT_TEST(ShouldNotZeroFillReadBufferWhenReadBlobDisabled)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        const TString fs = "test";
+        service.CreateFileStore(
+            fs,
+            1000,
+            DefaultBlockSize,
+            NProto::STORAGE_MEDIA_SSD);
+
+        {
+            NProto::TStorageConfig newConfig;
+            newConfig.SetTwoStageReadEnabled(true);
+            // Zero-copy read makes TReadDataActor work directly with our
+            // buffers, which lets us see whether it touched them
+            newConfig.SetZeroCopyReadEnabled(true);
+            newConfig.SetReadBlobDisabled(true);
+            const auto response =
+                ExecuteChangeStorageConfig(std::move(newConfig), service);
+            UNIT_ASSERT_VALUES_EQUAL(
+                true,
+                response.GetStorageConfig().GetReadBlobDisabled());
+            TDispatchOptions options;
+            env.GetRuntime().DispatchEvents(options, TDuration::Seconds(1));
+        }
+
+        auto headers = service.InitSession(fs, "client");
+
+        ui64 nodeId =
+            service
+                .CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file"))
+                ->Record.GetNode()
+                .GetId();
+        ui64 handle =
+            service
+                .CreateHandle(headers, fs, nodeId, "", TCreateHandleArgs::RDWR)
+                ->Record.GetHandle();
+
+        TDynamicCountersPtr counters = new TDynamicCounters();
+        InitCriticalEventsCounter(counters);
+        auto fakeBlobWasRead =
+            counters->GetCounter("AppCriticalEvents/FakeBlobWasRead", true);
+
+        // Large aligned write goes directly to blobs => there will be no fresh
+        // data in the DescribeData response
+        const TString data(1_MB, 'b');
+        service.WriteData(headers, fs, nodeId, handle, 0, data);
+
+        const size_t iovecSize = 4_KB;
+        TVector<TString> iovecs;
+        for (size_t i = 0; i < data.size() / iovecSize; ++i) {
+            iovecs.emplace_back(iovecSize, 'x');
+        }
+
+        auto response =
+            service
+                .ReadData(headers, fs, nodeId, handle, 0, data.size(), iovecs);
+
+        UNIT_ASSERT_VALUES_EQUAL(1, fakeBlobWasRead->Val());
+        UNIT_ASSERT_VALUES_EQUAL(data.size(), response->Record.GetLength());
+        // Neither the data nor zeroes should have been written to the buffers
+        const TString expected(data.size(), 'x');
+        UNIT_ASSERT_C(
+            expected == GetBufferFromIovecs(iovecs, data.size()),
+            "read buffers were modified");
     }
 
     Y_UNIT_TEST(ShouldReadFakeDataWhenFakeDescribeDataEnabled)
@@ -5391,11 +5813,34 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         DoShouldHitNodesCountLimit(true);
     }
 
-    Y_UNIT_TEST(TestWriteWithExternalPayload)
+    Y_UNIT_TEST(ShouldReturnEffectiveNodesCountFromStatFileStore)
     {
+        constexpr ui64 sizeToNodesRatio = 64_KB;
+        constexpr ui64 expectedNodesCount = 2ull * Max<ui32>();
+        constexpr ui64 blocksCount =
+            expectedNodesCount * sizeToNodesRatio / DefaultBlockSize;
+
         NProto::TStorageConfig config;
-        config.SetExternalWriteDataPayloadEnabled(true);
-        TTestEnv env({}, std::move(config));
+        config.SetSizeToNodesRatio(sizeToNodesRatio);
+
+        TTestEnv env({}, config);
+        const ui32 nodeIdx = env.AddDynamicNode();
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        const TString fsId = "test";
+        service.CreateFileStore(fsId, blocksCount);
+        const auto headers = service.InitSession(fsId, "client");
+
+        const auto response = service.StatFileStore(headers, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(
+            expectedNodesCount,
+            response->Record.GetFileStore().GetNodesCount());
+    }
+
+    PARAMETRIZED_TEST(TestWriteWithExternalPayload)
+    {
+        storageConfig.SetExternalWriteDataPayloadEnabled(true);
+        TTestEnv env({}, std::move(storageConfig));
 
         ui32 nodeIdx = env.AddDynamicNode();
 
@@ -5432,6 +5877,607 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
             readDataResult->Record.GetBuffer().size());
         UNIT_ASSERT_VALUES_EQUAL(data, readDataResult->Record.GetBuffer());
     }
+
+    PARAMETRIZED_TEST(ShouldDropThreeStageWriteToNodeRemovedMidWrite)
+    {
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetThreeStageWriteThreshold(1);
+        TTestEnv env({}, storageConfig);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        const TString fs = "test";
+        service.CreateFileStore(fs, 1000);
+
+        auto headers = service.InitSession(fs, "client");
+        ui64 nodeId = service
+            .CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file"))
+            ->Record.GetNode()
+            .GetId();
+        ui64 handle = service
+            .CreateHandle(headers, fs, nodeId, "", TCreateHandleArgs::RDWR)
+            ->Record.GetHandle();
+
+        // Hold the AddBlob that AddData produces: the blob is already in
+        // BlobStorage, the index is not updated yet
+        auto& runtime = env.GetRuntime();
+        TAutoPtr<IEventHandle> heldAddBlob;
+        runtime.SetEventFilter(
+            [&](auto& runtime, auto& event)
+            {
+                Y_UNUSED(runtime);
+                if (event->GetTypeRewrite() ==
+                        TEvIndexTabletPrivate::EvAddBlobRequest &&
+                    !heldAddBlob)
+                {
+                    heldAddBlob = event.Release();
+                    return true;
+                }
+                return false;
+            });
+
+        const auto data = GenerateValidateData(DefaultBlockSize * BlockGroupSize);
+        service.SendWriteDataRequest(headers, fs, nodeId, handle, 0, data);
+        runtime.DispatchEvents(
+            TDispatchOptions{
+                .CustomFinalCondition = [&]() { return !!heldAddBlob; }},
+            TDuration::Seconds(1));
+        UNIT_ASSERT(heldAddBlob);
+        UNIT_ASSERT(runtime.GetCounter(TEvIndexTablet::EvAddDataRequest));
+
+        // The file is removed while the write is in flight
+        service.UnlinkNode(headers, RootNodeId, "file");
+        service.DestroyHandle(headers, fs, nodeId, handle);
+
+        runtime.SetEventFilter(TTestActorRuntimeBase::DefaultFilterFunc);
+        runtime.Send(heldAddBlob.Release(), nodeIdx);
+
+        // The write completes, the data is dropped together with the file
+        auto response = service.RecvWriteDataResponse();
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+
+        service.SendGetNodeAttrRequest(headers, fs, RootNodeId, "file");
+        auto attrs = service.RecvGetNodeAttrResponse();
+        UNIT_ASSERT_VALUES_EQUAL(E_FS_NOENT, attrs->GetStatus());
+    }
+
+    Y_UNIT_TEST(ShouldGrowAndReuseReadActorPoolForParallelRequests)
+    {
+        NProto::TStorageConfig config;
+        config.SetPermanentReadWriteDataActorsEnabled(true);
+        config.SetTwoStageReadEnabled(true);
+        config.SetTwoStageReadThreshold(1);
+        TTestEnv env({}, config);
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
+        const TString fs = "test";
+        service.CreateFileStore(fs, 1000);
+        const auto headers = service.InitSession(fs, "client");
+        const ui64 nodeId =
+            service
+                .CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file"))
+                ->Record.GetNode()
+                .GetId();
+        const ui64 handle =
+            service
+                .CreateHandle(headers, fs, nodeId, "", TCreateHandleArgs::RDWR)
+                ->Record.GetHandle();
+
+        auto counters = runtime.GetAppData(nodeIdx)
+                            .Counters->FindSubgroup("counters", "filestore")
+                            ->FindSubgroup("component", "service");
+        UNIT_ASSERT(counters);
+        auto poolSize = counters->FindCounter("ReadDataActorPoolSize");
+        UNIT_ASSERT(poolSize);
+        UNIT_ASSERT_VALUES_EQUAL(100, poolSize->GetAtomic());
+
+        auto checkPoolSize = [&](ui32 expectedSize)
+        {
+            service.SendRequest(
+                MakeStorageServiceId(),
+                std::make_unique<TEvServicePrivate::TEvUpdateStats>());
+            // Synchronize with the service after it publishes the pool size.
+            service.GetNodeAttr(headers, fs, nodeId, "");
+            UNIT_ASSERT_VALUES_EQUAL(expectedSize, poolSize->GetAtomic());
+        };
+
+        // Hold descriptions so every read in a batch needs its own worker.
+        TVector<TAutoPtr<IEventHandle>> delayedResponses;
+        bool delayResponses = true;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (delayResponses &&
+                    event->GetTypeRewrite() ==
+                        TEvIndexTablet::EvDescribeDataResponse)
+                {
+                    delayedResponses.emplace_back(event.Release());
+                    return TTestActorRuntime::EEventAction::DROP;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        ui32 batch = 0;
+        ui32 expectedPoolSize = 100;
+        for (const ui32 requestCount: {50, 200, 200, 50}) {
+            ++batch;
+            TString data;
+            for (ui32 i = 0; i < requestCount; ++i) {
+                data += TString(DefaultBlockSize, char(batch + i));
+            }
+            service.WriteData(headers, fs, nodeId, handle, 0, data);
+
+            delayResponses = true;
+            for (ui32 i = 0; i < requestCount; ++i) {
+                service.SendRequest(
+                    MakeStorageServiceId(),
+                    service.CreateReadDataRequest(
+                        headers,
+                        fs,
+                        nodeId,
+                        handle,
+                        ui64(i) * DefaultBlockSize,
+                        DefaultBlockSize),
+                    i);
+            }
+
+            runtime.DispatchEvents(
+                TDispatchOptions{
+                    .CustomFinalCondition =
+                        [&]
+                    {
+                        return delayedResponses.size() == requestCount;
+                    }},
+                TDuration::Seconds(5));
+            UNIT_ASSERT_VALUES_EQUAL(requestCount, delayedResponses.size());
+            expectedPoolSize = Max(expectedPoolSize, requestCount);
+            checkPoolSize(expectedPoolSize);
+
+            delayResponses = false;
+            for (auto& response: delayedResponses) {
+                runtime.Send(response.Release(), nodeIdx);
+            }
+            delayedResponses.clear();
+
+            // Use the cookie to check data when replies arrive out of order.
+            for (ui32 i = 0; i < requestCount; ++i) {
+                TAutoPtr<IEventHandle> event;
+                runtime.GrabEdgeEventRethrow<TEvService::TEvReadDataResponse>(
+                    event);
+                UNIT_ASSERT(event->Cookie < requestCount);
+                const auto* response =
+                    event->Get<TEvService::TEvReadDataResponse>();
+                UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    TString(DefaultBlockSize, char(batch + event->Cookie)),
+                    response->Record.GetBuffer());
+            }
+
+            // Process worker releases before starting the next batch.
+            checkPoolSize(expectedPoolSize);
+        }
+        runtime.SetObserverFunc(TTestActorRuntime::DefaultObserverFunc);
+    }
+
+    Y_UNIT_TEST(ShouldIgnoreLateReadBlobResponses)
+    {
+        NProto::TStorageConfig config;
+        config.SetTwoStageReadEnabled(true);
+        config.SetPermanentReadWriteDataActorsEnabled(true);
+        TTestEnv env({}, config);
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
+        const TString fs = "test";
+        service.CreateFileStore(fs, 1000);
+        const auto headers = service.InitSession(fs, "client");
+        const ui64 nodeId =
+            service
+                .CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file"))
+                ->Record.GetNode()
+                .GetId();
+        const ui64 handle =
+            service
+                .CreateHandle(headers, fs, nodeId, "", TCreateHandleArgs::RDWR)
+                ->Record.GetHandle();
+
+        // Five blob pieces: one fails to trigger fallback, four are delayed.
+        const TString firstData(DefaultBlockSize * BlockGroupSize * 5, 'A');
+        service.WriteData(headers, fs, nodeId, handle, 0, firstData);
+
+        TActorId readActor;
+        ui32 startedReads = 0;
+        ui32 pendingBlobResponses = 0;
+        ui32 secondReadBlobResponses = 0;
+        ui32 fallbackRequests = 0;
+        bool failedBlob = false;
+        TVector<TAutoPtr<IEventHandle>> delayedBlobs;
+
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                const auto type = event->GetTypeRewrite();
+
+                // Track which read we are in
+                if (type == TEvServicePrivate::EvStartReadData) {
+                    if (!readActor) {
+                        readActor = event->Recipient;
+                    }
+                    UNIT_ASSERT_VALUES_EQUAL(readActor, event->Recipient);
+                    ++startedReads;
+                }
+
+                if (type == TEvService::EvReadDataRequest &&
+                    event->Sender == readActor)
+                {
+                    ++fallbackRequests;
+                }
+
+                if (event->Recipient != readActor) {
+                    return TTestActorRuntime::DefaultObserverFunc(event);
+                }
+
+                // We are handling the first read request
+                if (startedReads == 1) {
+                    if (type == TEvIndexTablet::EvDescribeDataResponse) {
+                        using TResponse =
+                            TEvIndexTablet::TEvDescribeDataResponse;
+                        // Ensure we will have 5 responses. The first will be
+                        // failed, other four delivered later at different
+                        // points
+                        pendingBlobResponses =
+                            event->Get<TResponse>()->Record.BlobPiecesSize();
+                        UNIT_ASSERT_VALUES_EQUAL(5, pendingBlobResponses);
+                    }
+
+                    if (type == TEvBlobStorage::EvGetResult) {
+                        UNIT_ASSERT(pendingBlobResponses > 0);
+                        --pendingBlobResponses;
+                        if (!failedBlob) {
+                            // The first blob result which we fail to trigger
+                            // fallback
+                            event->Get<TEvBlobStorage::TEvGetResult>()->Status =
+                                NKikimrProto::ERROR;
+                            failedBlob = true;
+                        } else {
+                            delayedBlobs.emplace_back(event.Release());
+                            return TTestActorRuntime::EEventAction::DROP;
+                        }
+                    }
+                }
+
+                if (startedReads == 2) {
+                    if (type == TEvIndexTablet::EvDescribeDataResponse) {
+                        // Deliver an old reply before processing the
+                        // description.
+                        runtime.Send(delayedBlobs[1].Release(), nodeIdx);
+                    }
+
+                    if (type == TEvBlobStorage::EvGetResult) {
+                        ++secondReadBlobResponses;
+                        if (secondReadBlobResponses == 1) {
+                            // Deliver an old reply before the first new blob.
+                            runtime.Send(delayedBlobs[2].Release(), nodeIdx);
+                        } else if (secondReadBlobResponses == 2) {
+                            // Deliver the old error between two new blob
+                            // replies.
+                            runtime.Send(delayedBlobs[3].Release(), nodeIdx);
+                        }
+                    }
+                }
+
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        // Start the first read. Its first readblob response will fail, and
+        // all other responses will be accumulated
+        auto response =
+            service.ReadData(headers, fs, nodeId, handle, 0, firstData.size());
+        UNIT_ASSERT_VALUES_EQUAL(firstData, response->Record.GetBuffer());
+
+        // Wait for all blob replies. The runtime dispatches on the test thread,
+        // so the observer-updated counter needs no locking.
+        if (pendingBlobResponses) {
+            runtime.DispatchEvents(TDispatchOptions{
+                .CustomFinalCondition = [&]()
+                {
+                    return pendingBlobResponses == 0;
+                }});
+        }
+        UNIT_ASSERT_VALUES_EQUAL(0, pendingBlobResponses);
+        UNIT_ASSERT(failedBlob);
+        UNIT_ASSERT_VALUES_EQUAL(4, delayedBlobs.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, fallbackRequests);
+
+        // Both successful and failed old replies must be ignored.
+        // Delayed error response should not trigger another fallback request
+        delayedBlobs.back()->Get<TEvBlobStorage::TEvGetResult>()->Status =
+            NKikimrProto::ERROR;
+
+        // Write second data. This also syncs release of the read actor.
+        const TString secondData(firstData.size(), 'B');
+        service.WriteData(headers, fs, nodeId, handle, 0, secondData);
+
+        // Deliver one old reply while the read actor is idle.
+        runtime.Send(delayedBlobs[0].Release(), nodeIdx);
+
+        // Deliver the remaining old replies at different points in this read.
+        response =
+            service.ReadData(headers, fs, nodeId, handle, 0, secondData.size());
+
+        UNIT_ASSERT_VALUES_EQUAL(2, startedReads);
+        UNIT_ASSERT_VALUES_EQUAL(secondData, response->Record.GetBuffer());
+        UNIT_ASSERT_VALUES_EQUAL(1, fallbackRequests);
+        runtime.SetObserverFunc(TTestActorRuntime::DefaultObserverFunc);
+    }
+
+    Y_UNIT_TEST(ShouldGrowAndReuseWriteActorPoolForParallelRequests)
+    {
+        NProto::TStorageConfig config;
+        config.SetPermanentReadWriteDataActorsEnabled(true);
+        config.SetThreeStageWriteEnabled(true);
+        config.SetThreeStageWriteThreshold(1);
+        config.SetAddingUnconfirmedDataEnabled(false);
+        TTestEnv env({}, config);
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
+        const TString fs = "test";
+        service.CreateFileStore(fs, 1000);
+        const auto headers = service.InitSession(fs, "client");
+        const ui64 nodeId =
+            service
+                .CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file"))
+                ->Record.GetNode()
+                .GetId();
+        const ui64 handle =
+            service
+                .CreateHandle(headers, fs, nodeId, "", TCreateHandleArgs::RDWR)
+                ->Record.GetHandle();
+
+        auto counters = runtime.GetAppData(nodeIdx).Counters
+                            ->FindSubgroup("counters", "filestore")
+                            ->FindSubgroup("component", "service");
+        UNIT_ASSERT(counters);
+        auto poolSize = counters->FindCounter("WriteDataActorPoolSize");
+        UNIT_ASSERT(poolSize);
+        UNIT_ASSERT_VALUES_EQUAL(100, poolSize->GetAtomic());
+
+        auto checkPoolSize = [&](ui32 expectedSize)
+        {
+            service.SendRequest(
+                MakeStorageServiceId(),
+                std::make_unique<TEvServicePrivate::TEvUpdateStats>());
+            // Synchronize with the service after it publishes the pool size.
+            service.GetNodeAttr(headers, fs, nodeId, "");
+            UNIT_ASSERT_VALUES_EQUAL(expectedSize, poolSize->GetAtomic());
+        };
+
+        // Keep every worker busy until the entire batch has started. Merely
+        // sending requests asynchronously could allow reuse within a batch.
+        TVector<TAutoPtr<IEventHandle>> delayedResponses;
+        bool delayResponses = true;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (delayResponses && event->GetTypeRewrite() ==
+                    TEvIndexTablet::EvGenerateBlobIdsResponse)
+                {
+                    delayedResponses.emplace_back(event.Release());
+                    return TTestActorRuntime::EEventAction::DROP;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        ui32 batch = 0;
+        ui32 expectedPoolSize = 100;
+        for (const ui32 requestCount: {50, 200, 200, 50}) {
+            delayResponses = true;
+            ++batch;
+            TString expectedData;
+            for (ui32 i = 0; i < requestCount; ++i) {
+                const TString data(DefaultBlockSize, char(batch + i));
+                expectedData += data;
+                service.SendWriteDataRequest(
+                    headers,
+                    fs,
+                    nodeId,
+                    handle,
+                    ui64(i) * DefaultBlockSize,
+                    data);
+            }
+
+            runtime.DispatchEvents(
+                TDispatchOptions{
+                    .CustomFinalCondition = [&] {
+                        return delayedResponses.size() == requestCount;
+                    }},
+                TDuration::Seconds(5));
+            UNIT_ASSERT_VALUES_EQUAL(requestCount, delayedResponses.size());
+            expectedPoolSize = Max(expectedPoolSize, requestCount);
+            checkPoolSize(expectedPoolSize);
+
+            // Stop intercepting replies before replaying them through the
+            // tablet proxy, allowing all writes to finish.
+            delayResponses = false;
+            for (auto& response: delayedResponses) {
+                runtime.Send(response.Release(), nodeIdx);
+            }
+            delayedResponses.clear();
+            for (ui32 i = 0; i < requestCount; ++i) {
+                UNIT_ASSERT_VALUES_EQUAL(
+                    S_OK,
+                    service.RecvWriteDataResponse()->GetStatus());
+            }
+
+            // Readback also lets the service process worker releases before
+            // the next batch checks that the grown pool is reused.
+            UNIT_ASSERT_VALUES_EQUAL(
+                expectedData,
+                service.ReadData(
+                           headers,
+                           fs,
+                           nodeId,
+                           handle,
+                           0,
+                           expectedData.size())
+                    ->Record.GetBuffer());
+            checkPoolSize(expectedPoolSize);
+        }
+        runtime.SetObserverFunc(TTestActorRuntime::DefaultObserverFunc);
+    }
+
+    Y_UNIT_TEST(ShouldIgnoreLateWriteBlobResponses)
+    {
+        NProto::TStorageConfig config;
+        config.SetThreeStageWriteEnabled(true);
+        config.SetThreeStageWriteThreshold(1);
+        config.SetAddingUnconfirmedDataEnabled(false);
+        config.SetPermanentReadWriteDataActorsEnabled(true);
+        TTestEnv env({}, config);
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
+        const TString fs = "test";
+        service.CreateFileStore(fs, 1000);
+        const auto headers = service.InitSession(fs, "client");
+        const ui64 nodeId =
+            service
+                .CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file"))
+                ->Record.GetNode()
+                .GetId();
+        const ui64 handle =
+            service
+                .CreateHandle(headers, fs, nodeId, "", TCreateHandleArgs::RDWR)
+                ->Record.GetHandle();
+
+        TActorId writeActor;
+        ui64 firstCookie = 0;
+        ui32 startedWrites = 0;
+        ui32 pendingBlobResponses = 0;
+        ui32 secondWriteBlobResponses = 0;
+        ui32 fallbackRequests = 0;
+        ui32 addDataRequests = 0;
+        bool failedBlob = false;
+        TVector<TAutoPtr<IEventHandle>> delayedBlobs;
+
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                const auto type = event->GetTypeRewrite();
+                if (type == TEvServicePrivate::EvStartWriteData) {
+                    if (!writeActor) {
+                        writeActor = event->Recipient;
+                    }
+                    UNIT_ASSERT_VALUES_EQUAL(writeActor, event->Recipient);
+                    ++startedWrites;
+                }
+                if (event->Sender == writeActor) {
+                    if (type == TEvIndexTablet::EvGenerateBlobIdsRequest) {
+                        if (startedWrites == 1) {
+                            firstCookie = event->Cookie;
+                        } else {
+                            UNIT_ASSERT(firstCookie != event->Cookie);
+                        }
+                    } else if (type == TEvService::EvWriteDataRequest) {
+                        ++fallbackRequests;
+                    } else if (type == TEvIndexTablet::EvAddDataRequest) {
+                        ++addDataRequests;
+                    }
+                }
+                if (event->Recipient != writeActor) {
+                    return TTestActorRuntime::DefaultObserverFunc(event);
+                }
+
+                if (startedWrites == 1) {
+                    if (type == TEvIndexTablet::EvGenerateBlobIdsResponse) {
+                        const auto& record = event->Get<
+                            TEvIndexTablet::TEvGenerateBlobIdsResponse>()->Record;
+                        UNIT_ASSERT(!record.GetUnconfirmedFlowEnabled());
+                        pendingBlobResponses = record.BlobsSize();
+                        UNIT_ASSERT_VALUES_EQUAL(4, pendingBlobResponses);
+                    }
+                    if (type == TEvBlobStorage::EvPutResult) {
+                        UNIT_ASSERT(pendingBlobResponses > 0);
+                        --pendingBlobResponses;
+                        auto* msg = event->Get<TEvBlobStorage::TEvPutResult>();
+                        if (!failedBlob) {
+                            // Fail one put to trigger fallback; retain the rest.
+                            msg->Status = NKikimrProto::ERROR;
+                            failedBlob = true;
+                        } else {
+                            delayedBlobs.push_back(event.Release());
+                            return TTestActorRuntime::EEventAction::DROP;
+                        }
+                    }
+                }
+
+                if (startedWrites == 2) {
+                    if (type == TEvIndexTablet::EvGenerateBlobIdsResponse) {
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            2,
+                            event->Get<TEvIndexTablet::TEvGenerateBlobIdsResponse>()
+                                ->Record.BlobsSize());
+                        // Deliver an old reply before B's blob state has
+                        // been initialized.
+                        runtime.Send(delayedBlobs[1].Release(), nodeIdx);
+                    }
+                    if (type == TEvBlobStorage::EvPutResult) {
+                        if (++secondWriteBlobResponses == 2) {
+                            // Deliver an old error between B's two put replies.
+                            runtime.Send(delayedBlobs[2].Release(), nodeIdx);
+                        }
+                    }
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        // Four blobs: the first reply fails, the other three are delayed.
+        const TString firstData(DefaultBlockSize * BlockGroupSize * 4, 'A');
+        service.WriteData(headers, fs, nodeId, handle, 0, firstData);
+        if (pendingBlobResponses) {
+            runtime.DispatchEvents(TDispatchOptions{
+                .CustomFinalCondition = [&] {
+                    return pendingBlobResponses == 0;
+                }});
+        }
+        UNIT_ASSERT_VALUES_EQUAL(0, pendingBlobResponses);
+        UNIT_ASSERT_VALUES_EQUAL(3, delayedBlobs.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, fallbackRequests);
+        UNIT_ASSERT_VALUES_EQUAL(0, addDataRequests);
+
+        // Readback also lets the service process the write actor's release.
+        UNIT_ASSERT_VALUES_EQUAL(
+            firstData,
+            service.ReadData(headers, fs, nodeId, handle, 0, firstData.size())
+                ->Record.GetBuffer());
+        // Deliver one old reply while the worker is idle.
+        runtime.Send(delayedBlobs[0].Release(), nodeIdx);
+
+        // Deliver the remaining old success/error replies during the second
+        // write.
+        delayedBlobs[2]->Get<TEvBlobStorage::TEvPutResult>()->Status =
+            NKikimrProto::ERROR;
+        const TString secondData(DefaultBlockSize * BlockGroupSize * 2, 'B');
+        service.WriteData(headers, fs, nodeId, handle, 0, secondData);
+        UNIT_ASSERT_VALUES_EQUAL(2, startedWrites);
+        UNIT_ASSERT_VALUES_EQUAL(2, secondWriteBlobResponses);
+        UNIT_ASSERT_VALUES_EQUAL(1, fallbackRequests);
+        UNIT_ASSERT_VALUES_EQUAL(1, addDataRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            secondData,
+            service.ReadData(headers, fs, nodeId, handle, 0, secondData.size())
+                ->Record.GetBuffer());
+        runtime.SetObserverFunc(TTestActorRuntime::DefaultObserverFunc);
+    }
 }
+
+#undef PARAMETRIZED_TEST
 
 }   // namespace NCloud::NFileStore::NStorage

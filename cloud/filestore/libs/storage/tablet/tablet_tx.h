@@ -150,8 +150,6 @@ namespace NCloud::NFileStore::NStorage {
     xxx(DumpCompactionRange,                __VA_ARGS__)                       \
     xxx(FlushBytes,                         __VA_ARGS__)                       \
     xxx(TrimBytes,                          __VA_ARGS__)                       \
-    xxx(TruncateCompleted,                  __VA_ARGS__)                       \
-    xxx(TruncateRange,                      __VA_ARGS__)                       \
     xxx(ZeroRange,                          __VA_ARGS__)                       \
                                                                                \
     xxx(FilterAliveNodes,                   __VA_ARGS__)                       \
@@ -370,7 +368,6 @@ struct TTxIndexTablet
         TVector<NProto::TQuota> Quotas;
         TVector<TQuotaUsage> QuotaUsages;
         TVector<NProto::TDupCacheEntry> DupCache;
-        TVector<NProto::TTruncateEntry> TruncateQueue;
         TMaybe<NProto::TStorageConfig> StorageConfig;
         TVector<NProto::TSessionHistoryEntry> SessionHistory;
         TVector<NProto::TOpLogEntry> OpLog;
@@ -399,7 +396,6 @@ struct TTxIndexTablet
             Quotas.clear();
             QuotaUsages.clear();
             DupCache.clear();
-            TruncateQueue.clear();
             StorageConfig.Clear();
             SessionHistory.clear();
             OpLog.clear();
@@ -729,7 +725,9 @@ struct TTxIndexTablet
         , TErrorAware
     {
         const TRequestInfoPtr RequestInfo;
+        // 0 in the main tablet: resolved by Name or allocated in ExecuteTx
         const ui32 QuotaId;
+        const TString Name;
         const ui64 MaxBytes;
         const ui64 MaxNodes;
 
@@ -738,10 +736,12 @@ struct TTxIndexTablet
         TSetQuota(
                 TRequestInfoPtr requestInfo,
                 ui32 quotaId,
+                TString name,
                 ui64 maxBytes,
                 ui64 maxNodes)
             : RequestInfo(std::move(requestInfo))
             , QuotaId(quotaId)
+            , Name(std::move(name))
             , MaxBytes(maxBytes)
             , MaxNodes(maxNodes)
         {}
@@ -763,18 +763,27 @@ struct TTxIndexTablet
         , TErrorAware
     {
         const TRequestInfoPtr RequestInfo;
+        // 0 in the main tablet: resolved by Name in ExecuteTx
         const ui32 QuotaId;
+        const TString Name;
+
+        // 0 if there was nothing to delete
+        ui32 DeletedQuotaId = 0;
 
         TDeleteQuota(
                 TRequestInfoPtr requestInfo,
-                ui32 quotaId)
+                ui32 quotaId,
+                TString name)
             : RequestInfo(std::move(requestInfo))
             , QuotaId(quotaId)
+            , Name(std::move(name))
         {}
 
         void Clear() override
         {
             TErrorAware::Clear();
+
+            DeletedQuotaId = 0;
         }
     };
 
@@ -827,7 +836,9 @@ struct TTxIndexTablet
         const ui64 ParentNodeId;
         const ui64 TargetNodeId;
         const TString Name;
+        const NProto::TNode OrigAttrs;
         NProto::TNode Attrs;
+        const bool BehaveAsShard;
         const TString RequestShardId;
         TString ShardId;
         TString ShardNodeName;
@@ -848,14 +859,17 @@ struct TTxIndexTablet
                 NProto::TProfileLogRequestInfo profileLogRequest,
                 ui64 parentNodeId,
                 ui64 targetNodeId,
-                NProto::TNode attrs)
+                NProto::TNode attrs,
+                bool behaveAsShard)
             : TSessionAware(request)
             , TProfileAware(std::move(profileLogRequest))
             , RequestInfo(std::move(requestInfo))
             , ParentNodeId(parentNodeId)
             , TargetNodeId(targetNodeId)
             , Name(request.GetName())
-            , Attrs(std::move(attrs))
+            , OrigAttrs(std::move(attrs))
+            , Attrs(OrigAttrs)
+            , BehaveAsShard(behaveAsShard)
             , RequestShardId(request.GetShardFileSystemId())
             , ShardId(RequestShardId)
             , Request(std::move(request))
@@ -875,6 +889,15 @@ struct TTxIndexTablet
             OpLogEntry.Clear();
 
             Response.Clear();
+
+            // The tablet that owns the parent directory recomputes ACL
+            // inheritance on retry. The receiving shard keeps the forwarded
+            // ACLs.
+            if (!BehaveAsShard) {
+                Attrs = OrigAttrs;
+                Request.ClearParentDefaultAcl();
+                Request.ClearChildAccessAcl();
+            }
 
             // deliberately not calling TProfileAware::Clear()
         }
@@ -1681,6 +1704,7 @@ struct TTxIndexTablet
 
         ui64 CommitId = InvalidCommitId;
         TMaybe<INodeIndexTabletDatabase::TNode> Node;
+        bool NodeSizeUpdateStarted = false;
 
         TSetNodeAttr(
                 TRequestInfoPtr requestInfo,
@@ -1698,6 +1722,7 @@ struct TTxIndexTablet
 
             CommitId = InvalidCommitId;
             Node.Clear();
+            NodeSizeUpdateStarted = false;
         }
     };
 
@@ -2004,7 +2029,7 @@ struct TTxIndexTablet
         const ui64 NodeId;
         const TString Name;
         const ui32 Flags;
-        const ui32 Mode;
+        ui32 Mode;
         const ui32 Uid;
         ui32 Gid;
         ui32 QuotaId = 0;
@@ -2020,6 +2045,8 @@ struct TTxIndexTablet
         const bool IsNodeRefLocked;
         TMaybe<INodeIndexTabletDatabase::TNode> TargetNode;
         TMaybe<INodeIndexTabletDatabase::TNode> ParentNode;
+        TString ParentDefaultAcl;
+        TString ChildAccessAcl;
         TVector<ui64> UpdatedNodes;
 
         NProto::TOpLogEntry OpLogEntry;
@@ -2055,12 +2082,15 @@ struct TTxIndexTablet
 
             ReadCommitId = InvalidCommitId;
             WriteCommitId = InvalidCommitId;
+            Mode = Request.GetMode();
             TargetNodeId = InvalidNodeId;
             ShardId.clear();
             ShardNodeName.clear();
             IsNewShardNode = false;
             TargetNode.Clear();
             ParentNode.Clear();
+            ParentDefaultAcl.clear();
+            ChildAccessAcl.clear();
             UpdatedNodes.clear();
             QuotaId = 0;
 
@@ -2329,7 +2359,7 @@ struct TTxIndexTablet
         const ui32 WriteBlobThreshold;
         const ui64 Handle;
         const TByteRange ByteRange;
-        /*const*/ IBlockBufferPtr Buffer;
+        /*const*/ IConstBlockBufferPtr Buffer;
         // Used when we want to write data to a specific node, not the node
         // inferred from the handle.
         const ui64 ExplicitNodeId = InvalidNodeId;
@@ -2337,13 +2367,14 @@ struct TTxIndexTablet
         ui64 CommitId = InvalidCommitId;
         ui64 NodeId = InvalidNodeId;
         TMaybe<INodeIndexTabletDatabase::TNode> Node;
+        bool NodeSizeUpdateStarted = false;
 
         TWriteData(
                 TRequestInfoPtr requestInfo,
                 const ui32 writeBlobThreshold,
                 const NProto::TWriteDataRequest& request,
                 TByteRange byteRange,
-                IBlockBufferPtr buffer,
+                IConstBlockBufferPtr buffer,
                 NProto::TProfileLogRequestInfo profileLogRequest)
             : TSessionAware(request)
             , TProfileAware(std::move(profileLogRequest))
@@ -2363,6 +2394,7 @@ struct TTxIndexTablet
             CommitId = InvalidCommitId;
             NodeId = InvalidNodeId;
             Node.Clear();
+            NodeSizeUpdateStarted = false;
 
             // deliberately not calling TProfileAware::Clear()
         }
@@ -2567,6 +2599,7 @@ struct TTxIndexTablet
         // ConfirmedData entries after successful indexing
         ui64 ConfirmedDataRefCommitId = InvalidCommitId;
         TNodeSet Nodes;
+        TVector<ui64> StartedNodeSizeUpdates;
 
         TAddBlob(
                 TRequestInfoPtr requestInfo,
@@ -2598,6 +2631,7 @@ struct TTxIndexTablet
 
             CommitId = InvalidCommitId;
             Nodes.clear();
+            StartedNodeSizeUpdates.clear();
         }
     };
 
@@ -2678,6 +2712,7 @@ struct TTxIndexTablet
         const TRequestInfoPtr RequestInfo;
         const ui32 RangeId;
         const bool FilterNodes;
+        const bool Forced;
 
         // should persist across tx restarts
         bool RangeLoaded = false;
@@ -2687,11 +2722,16 @@ struct TTxIndexTablet
         ui64 CommitId = InvalidCommitId;
         bool SkipRangeRewrite = false;
 
-        TCompaction(TRequestInfoPtr requestInfo, ui32 rangeId, bool filterNodes)
+        TCompaction(
+                TRequestInfoPtr requestInfo,
+                ui32 rangeId,
+                bool filterNodes,
+                bool forced)
             : TProfileAware(EFileStoreSystemRequest::Compaction)
             , RequestInfo(std::move(requestInfo))
             , RangeId(rangeId)
             , FilterNodes(filterNodes)
+            , Forced(forced)
         {}
 
         void Clear() override
@@ -2809,60 +2849,6 @@ struct TTxIndexTablet
         void Clear() override
         {
             TProfileAware::Clear();
-        }
-    };
-
-    //
-    // TruncateRange
-    //
-
-    struct TTruncateRange
-        : TTxIndexTabletBase
-        , TErrorAware
-        , TProfileAware
-        , TIndexStateNodeUpdates
-    {
-        const TRequestInfoPtr RequestInfo;
-        const ui64 NodeId;
-        const TByteRange Range;
-
-        TTruncateRange(
-                TRequestInfoPtr requestInfo,
-                ui64 nodeId,
-                TByteRange range)
-            : TProfileAware(EFileStoreSystemRequest::TruncateRange)
-            , RequestInfo(std::move(requestInfo))
-            , NodeId(nodeId)
-            , Range(range)
-        {}
-
-        void Clear() override
-        {
-            TErrorAware::Clear();
-            TProfileAware::Clear();
-            TIndexStateNodeUpdates::Clear();
-        }
-    };
-
-    //
-    // TruncateCompleted
-    //
-
-    struct TTruncateCompleted: TTxIndexTabletBase
-    {
-        const TRequestInfoPtr RequestInfo;
-        const ui64 NodeId;
-
-        TTruncateCompleted(
-                TRequestInfoPtr requestInfo,
-                ui64 nodeId)
-            : RequestInfo(std::move(requestInfo))
-            , NodeId(nodeId)
-        {}
-
-        void Clear() override
-        {
-            // nothing to do
         }
     };
 
@@ -3321,6 +3307,8 @@ struct TTxIndexTablet
         const TRequestInfoPtr RequestInfo;
         const NProtoPrivate::TUnsafeChangeTabletStateRequest Request;
         NProtoPrivate::TUnsafeChangeTabletStateResponse Response;
+
+        NProto::TError Error;
 
         TUnsafeChangeTabletState(
                 TRequestInfoPtr requestInfo,

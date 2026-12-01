@@ -12,9 +12,11 @@
 #include <cloud/blockstore/libs/storage/core/compaction_type.h>
 #include <cloud/blockstore/libs/storage/core/request_info.h>
 #include <cloud/blockstore/libs/storage/model/channel_data_kind.h>
+#include <cloud/blockstore/libs/storage/partition/model/blob_and_block_counts.h>
 #include <cloud/blockstore/libs/storage/partition/model/blob_to_confirm.h>
 #include <cloud/blockstore/libs/storage/partition/model/block.h>
 #include <cloud/blockstore/libs/storage/partition/model/block_mask.h>
+#include <cloud/blockstore/libs/storage/partition_common/blob_compressor.h>
 #include <cloud/blockstore/libs/storage/partition_common/events_private.h>
 #include <cloud/blockstore/libs/storage/partition_common/part_fresh_blocks_state.h>
 #include <cloud/blockstore/libs/storage/protos/part.pb.h>
@@ -34,6 +36,8 @@
 #include <util/generic/hash.h>
 #include <util/generic/maybe.h>
 #include <util/generic/vector.h>
+
+#include <optional>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
@@ -75,16 +79,19 @@ struct TAddMergedBlob
     const TBlockRange32 BlockRange;
     const TBlockMask SkipMask;
     const TVector<ui32> Checksums;
+    const std::optional<NProto::TBlobCompressionInfo> CompressionMetadata;
 
     TAddMergedBlob(
-            const TPartialBlobId& blobId,
-            const TBlockRange32& blockRange,
-            const TBlockMask& skipMask,
-            TVector<ui32> checksums)
+        const TPartialBlobId& blobId,
+        const TBlockRange32& blockRange,
+        const TBlockMask& skipMask,
+        TVector<ui32> checksums,
+        std::optional<NProto::TBlobCompressionInfo> compressionMetadata)
         : BlobId(blobId)
         , BlockRange(blockRange)
         , SkipMask(skipMask)
         , Checksums(std::move(checksums))
+        , CompressionMetadata(std::move(compressionMetadata))
     {}
 };
 
@@ -266,15 +273,8 @@ using TReadBlocksRequests = TVector<TReadBlocksRequest>;
 
 struct TBlockCountRebuildState
 {
-    ui64 MixedIndexBlocks = 0;
-    ui64 MergedIndexBlocks = 0;
-    ui64 MixedChannelBlocks = 0;
-    ui64 MergedChannelBlocks = 0;
-
-    ui64 InitialMixedIndexBlocks = 0;
-    ui64 InitialMergedIndexBlocks = 0;
-    ui64 InitialMixedChannelBlocks = 0;
-    ui64 InitialMergedChannelBlocks = 0;
+    TPartitionBlobAndBlockCounts Initial;
+    TPartitionBlobAndBlockCounts Rebuilt;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -541,16 +541,19 @@ struct TEvPartitionPrivate
         TVector<TBlobMark> BlobsInBatch;
         TPartialBlobId LastVisitedBlobId;
         bool IsScanCompleted = false;
+        TPartialBlobId2CompressionMetadataMap BlobId2CompressionMetadata;
 
         TScanDiskBatchResponse() = default;
 
         TScanDiskBatchResponse(
-                TVector<TBlobMark> blobs,
-                TPartialBlobId lastVisitedBlobId,
-                bool isScanCompleted)
+            TVector<TBlobMark> blobs,
+            TPartialBlobId lastVisitedBlobId,
+            bool isScanCompleted,
+            TPartialBlobId2CompressionMetadataMap blobId2CompressionMetadata)
             : BlobsInBatch(std::move(blobs))
             , LastVisitedBlobId(lastVisitedBlobId)
             , IsScanCompleted(isScanCompleted)
+            , BlobId2CompressionMetadata(std::move(blobId2CompressionMetadata))
         {}
     };
 

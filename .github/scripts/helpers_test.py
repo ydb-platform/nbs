@@ -6,6 +6,32 @@ import pytest
 from . import helpers as h
 
 
+def test_run_metadata_uses_environment_or_explicit_values(monkeypatch):
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.example")
+    assert (
+        h.RunMetadata.from_env().url
+        == "https://github.example/org/repo/actions/runs/123"
+    )
+    assert (
+        h.RunMetadata(run_id=456, repository="other/repo").url
+        == "https://github.com/other/repo/actions/runs/456"
+    )
+    assert h.RunMetadata().url == ""
+    monkeypatch.delenv("GITHUB_REPOSITORY")
+    assert h.RunMetadata.from_env().url == ""
+
+
+def test_report_url_uses_stored_origin_without_s3_environment(monkeypatch):
+    monkeypatch.delenv("S3_BUCKET", raising=False)
+    monkeypatch.delenv("S3_WEBSITE_SUFFIX", raising=False)
+    assert (
+        h.get_s3_report_url("reports/a b/trace.html", origin="https://reports.example")
+        == "https://reports.example/reports/a%20b/trace.html"
+    )
+
+
 def make_runner_release_payload(version="2.332.0", *, body=None, assets=None):
     if body is None:
         body = (
@@ -448,11 +474,16 @@ def test_get_latest_github_runner_release_fetches_latest():
     assert release.sha256_by_arch["arm64"] == "b" * 64
 
 
-def test_get_jobs_raw_fetches_workflow_jobs_with_pygithub(monkeypatch):
-    jobs = [SimpleNamespace(name="job-1")]
+def test_get_jobs_fetches_latest_or_one_attempt():
+    jobs = [
+        SimpleNamespace(name="old", run_attempt=1),
+        SimpleNamespace(name="current", run_attempt=2),
+    ]
+    filters = []
 
     class FakeRun:
-        def jobs(self):
+        def jobs(self, *, _filter):
+            filters.append(_filter)
             return jobs
 
     class FakeRepo:
@@ -465,22 +496,22 @@ def test_get_jobs_raw_fetches_workflow_jobs_with_pygithub(monkeypatch):
             assert repo == "owner/repo"
             return FakeRepo()
 
-    def fake_github_client(token):
-        assert token == "token"
-        return FakeGithub()
+    github = FakeGithub()
+    assert h.get_jobs(github, "owner/repo", 123) == jobs
+    assert [
+        job.name for job in h.get_jobs(github, "owner/repo", 123, run_attempt=2)
+    ] == ["current"]
+    assert filters == ["latest", "all"]
 
-    monkeypatch.setattr(h, "github_client", fake_github_client)
 
-    assert h.get_jobs_raw("token", "owner/repo", 123) == jobs
-
-
-def test_get_jobs_raw_retries_pygithub_failures(monkeypatch):
+def test_get_jobs_retries_pygithub_failures(monkeypatch):
     jobs = [SimpleNamespace(name="job-1")]
     attempts = []
     sleeps = []
 
     class FakeRun:
-        def jobs(self):
+        def jobs(self, *, _filter):
+            assert _filter == "latest"
             return jobs
 
     class FakeRepo:
@@ -496,14 +527,9 @@ def test_get_jobs_raw_retries_pygithub_failures(monkeypatch):
             assert repo == "owner/repo"
             return FakeRepo()
 
-    def fake_github_client(token):
-        assert token == "token"
-        return FakeGithub()
-
-    monkeypatch.setattr(h, "github_client", fake_github_client)
     monkeypatch.setattr(h.time, "sleep", sleeps.append)
 
-    assert h.get_jobs_raw("token", "owner/repo", 123) == jobs
+    assert h.get_jobs(FakeGithub(), "owner/repo", 123) == jobs
     assert attempts == [123, 123]
     assert sleeps == [h.GITHUB_API_RETRY_INTERVAL_SEC]
 
@@ -562,3 +588,21 @@ def test_resolve_github_runner_release_fetches_pinned_version(monkeypatch):
 
     assert h.resolve_github_runner_release(github, "v2.331.0").version == "2.331.0"
     assert calls == [(github, "v2.331.0")]
+
+
+@pytest.mark.parametrize(
+    "seconds,expected",
+    [
+        (0, "0s"),
+        (59, "59s"),
+        (60, "1m 0s"),
+        (3600, "1h 0m 0s"),
+        ("3661", "1h 1m 1s"),
+        (None, "—"),
+        ("", "—"),
+        (-1, "—"),
+        ("invalid", "—"),
+    ],
+)
+def test_duration_format(seconds, expected):
+    assert h.format_duration(seconds) == expected

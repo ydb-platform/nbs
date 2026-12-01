@@ -1,14 +1,23 @@
 #include "service_actor.h"
 
+#include "service_actor_fastshard.h"
+#include "service_actor_multishard_configure.h"
+#include "service_actor_multishard_create.h"
+#include "service_private.h"
+
 #include <cloud/filestore/libs/diagnostics/profile_log_events.h>
 #include <cloud/filestore/libs/storage/api/ss_proxy.h>
 #include <cloud/filestore/libs/storage/api/tablet.h>
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
+#include <cloud/filestore/libs/storage/core/helpers.h>
 #include <cloud/filestore/libs/storage/core/model.h>
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
 #include <util/generic/bitops.h>
+
+#include <memory>
+#include <utility>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -20,7 +29,96 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Without an explicit count a filesystem gets the fast shards its size needs.
+ui64 GetFastShardCount(
+    const TStorageConfig& config,
+    const NProto::TCreateFileStoreRequest& request)
+{
+    if (!request.HasFastShardStorageKind()) {
+        return 0;
+    }
+
+    if (request.GetFastShardCount()) {
+        return request.GetFastShardCount();
+    }
+
+    return CalculateFastShardCount(
+        config,
+        request.GetBlocksCount(),
+        request.GetBlockSize());
+}
+
+NProto::TError ValidateFastShards(
+    const TStorageConfig& config,
+    const NProto::TCreateFileStoreRequest& request)
+{
+    if (request.GetFastShardCount() && !request.HasFastShardStorageKind()) {
+        return MakeError(E_ARGUMENT, "fast shard count needs a storage kind");
+    }
+
+    if (!request.HasFastShardStorageKind()) {
+        return {};
+    }
+
+    if (!config.GetDirectoryCreationInShardsEnabled()) {
+        return MakeError(
+            E_PRECONDITION_FAILED,
+            "fast shards need directory creation in shards");
+    }
+
+    // The directories are not created in the fast shards.
+    if (!request.GetShardCount()) {
+        return MakeError(
+            E_ARGUMENT,
+            "fast shards need an explicit shard count");
+    }
+
+    const auto storageKind = request.GetFastShardStorageKind();
+    if (!NProto::EFastShardStorageKind_IsValid(storageKind)) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "invalid fast shard storage kind: "
+                << static_cast<int>(storageKind));
+    }
+
+    const ui64 requiredFastShardCount = CalculateFastShardCount(
+        config,
+        request.GetBlocksCount(),
+        request.GetBlockSize());
+    if (request.GetFastShardCount() &&
+        request.GetFastShardCount() < requiredFastShardCount)
+    {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "fast shard count " << request.GetFastShardCount()
+                << " cannot hold the filesystem, " << requiredFastShardCount
+                << " needed");
+    }
+
+    return {};
+}
+
+NProto::TError ValidateTotalShards(
+    const TStorageConfig& config,
+    const NProto::TCreateFileStoreRequest& request)
+{
+    ui64 shardCount = request.GetShardCount();
+    shardCount += GetFastShardCount(config, request);
+    if (shardCount > config.GetMaxShardCount()) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "shard count " << shardCount << " should not be bigger than "
+                << config.GetMaxShardCount());
+    }
+
+    return {};
+}
+
 NProto::TError ValidateCreateFileSystemRequest(
+    const TStorageConfig& config,
     const NProto::TCreateFileStoreRequest& request)
 {
     const auto& fileSystemId = request.GetFileSystemId();
@@ -63,7 +161,11 @@ NProto::TError ValidateCreateFileSystemRequest(
             << "invalid blocks count: " << blocksCount);
     }
 
-    return {};
+    if (auto error = ValidateFastShards(config, request); HasError(error)) {
+        return error;
+    }
+
+    return ValidateTotalShards(config, request);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -75,14 +177,10 @@ private:
     const TStorageConfigPtr StorageConfig;
     const TRequestInfoPtr RequestInfo;
     const NProto::TCreateFileStoreRequest Request;
-    const TString& LogTag;
-    TMultiShardFileStoreConfig FileStoreConfig;
 
-    bool MainFileSystemCreated = false;
-    ui32 NextShardToCreate = 0;
-    ui32 ShardsToCreate = 0;
-    ui32 NextShardToConfigure = 0;
-    ui32 ShardsToConfigure = 0;
+    TMultiShardCreateConfig ShardsConfig;
+    // The step actor in flight.
+    TActorId Worker;
 
 public:
     TCreateFileStoreActor(
@@ -97,21 +195,24 @@ private:
 
     void CreateMainFileStore(const TActorContext& ctx);
     void CreateShards(const TActorContext& ctx);
-    void CreateShard(const TActorContext& ctx, const ui32 shardIndex);
-    void ConfigureShards(const TActorContext& ctx);
-    void ConfigureShard(const TActorContext& ctx, const ui32 shardIndex);
-    void ConfigureMainFileStore(const TActorContext& ctx);
+    void ConfigureShards(
+        const TActorContext& ctx,
+        NProtoPrivate::TShardTopology topology);
 
     void HandleCreateFileStoreResponse(
         const TEvSSProxy::TEvCreateFileStoreResponse::TPtr& ev,
         const TActorContext& ctx);
 
-    void HandleConfigureShardResponse(
-        const TEvIndexTablet::TEvConfigureAsShardResponse::TPtr& ev,
+    void HandleShardCreationStateResponse(
+        const TEvIndexTablet::TEvUnsafeChangeTabletStateResponse::TPtr& ev,
         const TActorContext& ctx);
 
-    void HandleConfigureMainFileStoreResponse(
-        const TEvIndexTablet::TEvConfigureShardsResponse::TPtr& ev,
+    void HandleMultiShardCreateResponse(
+        const TEvServicePrivate::TEvMultiShardCreateResponse::TPtr& ev,
+        const TActorContext& ctx);
+
+    void HandleMultiShardConfigureResponse(
+        const TEvServicePrivate::TEvMultiShardConfigureResponse::TPtr& ev,
         const TActorContext& ctx);
 
     void HandlePoisonPill(
@@ -121,10 +222,6 @@ private:
     void ReplyAndDie(
         const TActorContext& ctx,
         const NProto::TError& error = {});
-
-    void ReplyAndDie(
-        const TActorContext& ctx,
-        std::unique_ptr<TEvService::TEvCreateFileStoreResponse> response);
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -136,13 +233,12 @@ TCreateFileStoreActor::TCreateFileStoreActor(
     : StorageConfig(std::move(storageConfig))
     , RequestInfo(std::move(requestInfo))
     , Request(std::move(request))
-    , LogTag(Request.GetFileSystemId())
 {}
 
 void TCreateFileStoreActor::Bootstrap(const TActorContext& ctx)
 {
-    CreateMainFileStore(ctx);
     Become(&TThis::StateWork);
+    CreateMainFileStore(ctx);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -162,30 +258,37 @@ void TCreateFileStoreActor::CreateMainFileStore(const TActorContext& ctx)
     if (StorageConfig->GetAutomaticShardCreationEnabled() ||
         Request.GetShardCount() > 0)
     {
-        FileStoreConfig = SetupMultiShardFileStorePerformanceAndChannels(
+        const ui32 fastShardCount = GetFastShardCount(*StorageConfig, Request);
+        auto fileStoreConfig = SetupMultiShardFileStorePerformanceAndChannels(
             *StorageConfig,
             config,
             Request.GetPerformanceProfile(),
-            Request.GetShardCount());
-        ShardsToCreate = FileStoreConfig.ShardConfigs.size();
-        ShardsToConfigure = ShardsToCreate;
-        config = FileStoreConfig.MainFileSystemConfig;
+            Request.GetShardCount() + fastShardCount);
+        config = fileStoreConfig.MainFileSystemConfig;
+
+        // The fast shards are the last ones.
+        const auto& shardConfigs = fileStoreConfig.ShardConfigs;
+        const auto fastShardsBegin = shardConfigs.end() - fastShardCount;
+        ShardsConfig.ShardsToCreate = ConvertToShardConfigs(
+            {shardConfigs.begin(), fastShardsBegin},
+            {fastShardsBegin, shardConfigs.end()},
+            Request.GetFastShardStorageKind());
 
         LOG_INFO(
             ctx,
             TFileStoreComponents::SERVICE,
-            "[%s] Will create filesystem with %u shards",
-            LogTag.c_str(),
-            FileStoreConfig.ShardConfigs.size());
+            "[%s] Will create filesystem with %lu shards",
+            Request.GetFileSystemId().c_str(),
+            ShardsConfig.ShardsToCreate.size());
     } else {
         SetupFileStorePerformanceAndChannels(
             false,  // do not allocate mixed0 channel
             *StorageConfig,
             config,
             Request.GetPerformanceProfile());
-
-        FileStoreConfig.MainFileSystemConfig = config;
     }
+
+    ShardsConfig.FileSystemId = Request.GetFileSystemId();
 
     auto request = std::make_unique<TEvSSProxy::TEvCreateFileStoreRequest>(
         std::move(config));
@@ -195,120 +298,30 @@ void TCreateFileStoreActor::CreateMainFileStore(const TActorContext& ctx)
 
 void TCreateFileStoreActor::CreateShards(const TActorContext& ctx)
 {
-    NextShardToCreate = 0;
-    const ui32 limit = StorageConfig->GetMaxShardManagementRequestsInFlight();
-    const ui32 endShardIndex = (limit == 0)
-                                   ? FileStoreConfig.ShardConfigs.size()
-                                   : std::min<ui32>(
-                                         NextShardToCreate + limit,
-                                         FileStoreConfig.ShardConfigs.size());
-    for (ui32 i = 0; i < endShardIndex; ++i) {
-        CreateShard(ctx, i);
-        NextShardToCreate = i + 1;
-    }
+    auto actor = CreateMultiShardCreateActor(
+        StorageConfig,
+        SelfId(),
+        std::move(ShardsConfig));
+    Worker = NCloud::Register(ctx, std::move(actor));
 }
 
-void TCreateFileStoreActor::CreateShard(
+void TCreateFileStoreActor::ConfigureShards(
     const TActorContext& ctx,
-    const ui32 shardIndex)
+    NProtoPrivate::TShardTopology topology)
 {
-    auto request = std::make_unique<TEvSSProxy::TEvCreateFileStoreRequest>(
-        FileStoreConfig.ShardConfigs[shardIndex]);
+    TMultiShardConfigureConfig config;
+    config.FileSystemId = Request.GetFileSystemId();
+    config.Topology = std::move(topology);
+    config.DirectoryCreationInShardsEnabled =
+        StorageConfig->GetDirectoryCreationInShardsEnabled();
+    config.StrictFileSystemSizeEnforcementEnabled =
+        StorageConfig->GetStrictFileSystemSizeEnforcementEnabled();
 
-    LOG_INFO(
-        ctx,
-        TFileStoreComponents::SERVICE,
-        "[%s] Creating shard %s",
-        LogTag.c_str(),
-        request->Config.GetFileSystemId().c_str());
-
-    NCloud::Send(
-        ctx,
-        MakeSSProxyServiceId(),
-        std::move(request),
-        shardIndex   // cookie
-    );
-}
-
-void TCreateFileStoreActor::ConfigureShards(const TActorContext& ctx)
-{
-    NextShardToConfigure = 0;
-    const ui32 limit = StorageConfig->GetMaxShardManagementRequestsInFlight();
-    const ui32 endShardIndex = (limit == 0)
-                                   ? FileStoreConfig.ShardConfigs.size()
-                                   : std::min<ui32>(
-                                         NextShardToConfigure + limit,
-                                         FileStoreConfig.ShardConfigs.size());
-    for (ui32 i = 0; i < endShardIndex; ++i) {
-        ConfigureShard(ctx, i);
-        NextShardToConfigure = i + 1;
-    }
-}
-
-void TCreateFileStoreActor::ConfigureShard(
-    const TActorContext& ctx,
-    const ui32 shardIndex)
-{
-    auto request =
-        std::make_unique<TEvIndexTablet::TEvConfigureAsShardRequest>();
-    request->Record.SetFileSystemId(
-        FileStoreConfig.ShardConfigs[shardIndex].GetFileSystemId());
-    request->Record.SetShardNo(shardIndex + 1);
-    request->Record.SetMainFileSystemId(Request.GetFileSystemId());
-    request->Record.SetDirectoryCreationInShardsEnabled(
-        StorageConfig->GetDirectoryCreationInShardsEnabled());
-    request->Record.SetStrictFileSystemSizeEnforcementEnabled(
-        StorageConfig->GetStrictFileSystemSizeEnforcementEnabled());
-
-    if (StorageConfig->GetDirectoryCreationInShardsEnabled() ||
-        StorageConfig->GetStrictFileSystemSizeEnforcementEnabled())
-    {
-        for (const auto& shard: FileStoreConfig.ShardConfigs) {
-            request->Record.AddShardFileSystemIds(shard.GetFileSystemId());
-        }
-    }
-
-    LOG_INFO(
-        ctx,
-        TFileStoreComponents::SERVICE,
-        "[%s] Configuring shard %s",
-        LogTag.c_str(),
-        request->Record.Utf8DebugString().Quote().c_str());
-
-    NCloud::Send(
-        ctx,
-        MakeIndexTabletProxyServiceId(),
-        std::move(request),
-        shardIndex   // cookie
-    );
-}
-
-void TCreateFileStoreActor::ConfigureMainFileStore(const TActorContext& ctx)
-{
-    auto request =
-        std::make_unique<TEvIndexTablet::TEvConfigureShardsRequest>();
-    request->Record.SetFileSystemId(
-        FileStoreConfig.MainFileSystemConfig.GetFileSystemId());
-    request->Record.SetDirectoryCreationInShardsEnabled(
-        StorageConfig->GetDirectoryCreationInShardsEnabled());
-    request->Record.SetStrictFileSystemSizeEnforcementEnabled(
-        StorageConfig->GetStrictFileSystemSizeEnforcementEnabled());
-
-    for (const auto& shard: FileStoreConfig.ShardConfigs) {
-        request->Record.AddShardFileSystemIds(shard.GetFileSystemId());
-    }
-
-    LOG_INFO(
-        ctx,
-        TFileStoreComponents::SERVICE,
-        "[%s] Configuring main filesystem %s",
-        LogTag.c_str(),
-        request->Record.Utf8DebugString().Quote().c_str());
-
-    NCloud::Send(
-        ctx,
-        MakeIndexTabletProxyServiceId(),
-        std::move(request));
+    auto actor = CreateMultiShardConfigureActor(
+        StorageConfig,
+        SelfId(),
+        std::move(config));
+    Worker = NCloud::Register(ctx, std::move(actor));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -320,37 +333,7 @@ void TCreateFileStoreActor::HandleCreateFileStoreResponse(
     const auto* msg = ev->Get();
 
     if (HasError(msg->GetError())) {
-        LOG_WARN(
-            ctx,
-            TFileStoreComponents::SERVICE,
-            "[%s] Filesystem creation error: %s",
-            LogTag.c_str(),
-            FormatError(msg->GetError()).Quote().c_str());
-
         ReplyAndDie(ctx, msg->GetError());
-        return;
-    }
-
-    if (MainFileSystemCreated) {
-        Y_ABORT_UNLESS(ev->Cookie < FileStoreConfig.ShardConfigs.size());
-
-        LOG_INFO(
-            ctx,
-            TFileStoreComponents::SERVICE,
-            "[%s] Created shard %s",
-            LogTag.c_str(),
-            FileStoreConfig.ShardConfigs[ev->Cookie].GetFileSystemId().c_str());
-
-        Y_DEBUG_ABORT_UNLESS(ShardsToCreate);
-        if (--ShardsToCreate == 0) {
-            ConfigureShards(ctx);
-        } else if (StorageConfig->GetMaxShardManagementRequestsInFlight()) {
-            if (NextShardToCreate < FileStoreConfig.ShardConfigs.size()) {
-                CreateShard(ctx, NextShardToCreate);
-                ++NextShardToCreate;
-            }
-        }
-
         return;
     }
 
@@ -358,68 +341,87 @@ void TCreateFileStoreActor::HandleCreateFileStoreResponse(
         ctx,
         TFileStoreComponents::SERVICE,
         "[%s] Created main filesystem",
-        LogTag.c_str());
+        Request.GetFileSystemId().c_str());
 
-    MainFileSystemCreated = true;
-    if (ShardsToCreate) {
+    if (ShardsConfig.ShardsToCreate.empty()) {
+        // A filesystem without shards still gets the flags.
+        if (StorageConfig->GetDirectoryCreationInShardsEnabled() ||
+            StorageConfig->GetStrictFileSystemSizeEnforcementEnabled())
+        {
+            ConfigureShards(ctx, {});
+            return;
+        }
+
+        // TODO: fill filestore info
+        ReplyAndDie(ctx);
+        return;
+    }
+
+    if (!StorageConfig->GetMaxShardManagementRequestsInFlight()) {
         CreateShards(ctx);
         return;
     }
-    if (StorageConfig->GetDirectoryCreationInShardsEnabled() ||
-        StorageConfig->GetStrictFileSystemSizeEnforcementEnabled())
-    {
-        // If no shards are to be created, but directory sharding or allocation
-        // of shards of filesystem size is enabled, we need to configure the
-        // main filestore in order to set the flags in the main filestore
-        ConfigureMainFileStore(ctx);
-        return;
-    }
 
-    auto response = std::make_unique<TEvService::TEvCreateFileStoreResponse>();
-    // TODO: fill filestore info
+    LOG_INFO(
+        ctx,
+        TFileStoreComponents::SERVICE,
+        "[%s] Reading shard creation state",
+        Request.GetFileSystemId().c_str());
 
-    ReplyAndDie(ctx, std::move(response));
+    auto request =
+        std::make_unique<TEvIndexTablet::TEvUnsafeChangeTabletStateRequest>();
+    request->Record.SetFileSystemId(Request.GetFileSystemId());
+    // Without a version the tablet only returns the state.
+    request->Record.MutableShardCreationState();
+    NCloud::Send(ctx, MakeIndexTabletProxyServiceId(), std::move(request));
 }
 
-void TCreateFileStoreActor::HandleConfigureShardResponse(
-    const TEvIndexTablet::TEvConfigureAsShardResponse::TPtr& ev,
+void TCreateFileStoreActor::HandleShardCreationStateResponse(
+    const TEvIndexTablet::TEvUnsafeChangeTabletStateResponse::TPtr& ev,
     const TActorContext& ctx)
 {
-    const auto* msg = ev->Get();
-    if (HasError(msg->GetError())) {
-        LOG_WARN(
+    const auto& record = ev->Get()->Record;
+    if (HasError(record.GetError())) {
+        ReplyAndDie(
             ctx,
-            TFileStoreComponents::SERVICE,
-            "[%s] Shard configuration error: %s",
-            LogTag.c_str(),
-            FormatError(msg->GetError()).Quote().c_str());
-
-        ReplyAndDie(ctx, msg->GetError());
+            MakeError(
+                E_REJECTED,
+                TStringBuilder()
+                    << "failed to read shard creation state: "
+                    << FormatError(record.GetError())));
         return;
     }
-
-    Y_ABORT_UNLESS(ev->Cookie < FileStoreConfig.ShardConfigs.size());
 
     LOG_INFO(
         ctx,
         TFileStoreComponents::SERVICE,
-        "[%s] Configured shard %s",
-        LogTag.c_str(),
-        FileStoreConfig.ShardConfigs[ev->Cookie].GetFileSystemId().c_str());
+        "[%s] Read shard creation state",
+        Request.GetFileSystemId().c_str());
 
-    Y_DEBUG_ABORT_UNLESS(ShardsToConfigure);
-    if (--ShardsToConfigure == 0) {
-        ConfigureMainFileStore(ctx);
-    } else if (StorageConfig->GetMaxShardManagementRequestsInFlight()) {
-        if (NextShardToConfigure < FileStoreConfig.ShardConfigs.size()) {
-            ConfigureShard(ctx, NextShardToConfigure);
-            ++NextShardToConfigure;
+    LOG_DEBUG(
+        ctx,
+        TFileStoreComponents::SERVICE,
+        "[%s] Shard creation state: %s",
+        Request.GetFileSystemId().c_str(),
+        TProtoMessagePrinter().ToString(record).c_str());
+
+    // A tablet of the previous version returns no state.
+    if (record.HasShardCreationState()) {
+        auto state = InitShardCreationState(
+            record.GetShardCreationState(),
+            ShardsConfig);
+        if (HasError(state)) {
+            ReplyAndDie(ctx, state.GetError());
+            return;
         }
+        ShardsConfig.State = state.ExtractResult();
     }
+
+    CreateShards(ctx);
 }
 
-void TCreateFileStoreActor::HandleConfigureMainFileStoreResponse(
-    const TEvIndexTablet::TEvConfigureShardsResponse::TPtr& ev,
+void TCreateFileStoreActor::HandleMultiShardCreateResponse(
+    const TEvServicePrivate::TEvMultiShardCreateResponse::TPtr& ev,
     const TActorContext& ctx)
 {
     const auto* msg = ev->Get();
@@ -428,16 +430,15 @@ void TCreateFileStoreActor::HandleConfigureMainFileStoreResponse(
         return;
     }
 
-    LOG_INFO(
-        ctx,
-        TFileStoreComponents::SERVICE,
-        "[%s] Configured main filesystem",
-        LogTag.c_str());
+    ConfigureShards(ctx, msg->Topology);
+}
 
-    auto response = std::make_unique<TEvService::TEvCreateFileStoreResponse>();
+void TCreateFileStoreActor::HandleMultiShardConfigureResponse(
+    const TEvServicePrivate::TEvMultiShardConfigureResponse::TPtr& ev,
+    const TActorContext& ctx)
+{
     // TODO: fill filestore info
-
-    ReplyAndDie(ctx, std::move(response));
+    ReplyAndDie(ctx, ev->Get()->GetError());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -447,6 +448,7 @@ void TCreateFileStoreActor::HandlePoisonPill(
     const TActorContext& ctx)
 {
     Y_UNUSED(ev);
+    NCloud::Send(ctx, Worker, std::make_unique<TEvents::TEvPoisonPill>());
     ReplyAndDie(ctx, MakeError(E_REJECTED, "request cancelled"));
 }
 
@@ -454,15 +456,23 @@ void TCreateFileStoreActor::ReplyAndDie(
     const TActorContext& ctx,
     const NProto::TError& error)
 {
+    if (HasError(error)) {
+        LOG_ERROR(
+            ctx,
+            TFileStoreComponents::SERVICE,
+            "[%s] Creating filesystem failed: %s",
+            Request.GetFileSystemId().c_str(),
+            FormatError(error).c_str());
+    } else {
+        LOG_INFO(
+            ctx,
+            TFileStoreComponents::SERVICE,
+            "[%s] Created filesystem",
+            Request.GetFileSystemId().c_str());
+    }
+
     auto response =
         std::make_unique<TEvService::TEvCreateFileStoreResponse>(error);
-    ReplyAndDie(ctx, std::move(response));
-}
-
-void TCreateFileStoreActor::ReplyAndDie(
-    const TActorContext& ctx,
-    std::unique_ptr<TEvService::TEvCreateFileStoreResponse> response)
-{
     NCloud::Reply(ctx, *RequestInfo, std::move(response));
     Die(ctx);
 }
@@ -476,11 +486,14 @@ STFUNC(TCreateFileStoreActor::StateWork)
             TEvSSProxy::TEvCreateFileStoreResponse,
             HandleCreateFileStoreResponse);
         HFunc(
-            TEvIndexTablet::TEvConfigureAsShardResponse,
-            HandleConfigureShardResponse);
+            TEvIndexTablet::TEvUnsafeChangeTabletStateResponse,
+            HandleShardCreationStateResponse);
         HFunc(
-            TEvIndexTablet::TEvConfigureShardsResponse,
-            HandleConfigureMainFileStoreResponse);
+            TEvServicePrivate::TEvMultiShardCreateResponse,
+            HandleMultiShardCreateResponse);
+        HFunc(
+            TEvServicePrivate::TEvMultiShardConfigureResponse,
+            HandleMultiShardConfigureResponse);
 
         default:
             HandleUnexpectedEvent(
@@ -509,10 +522,11 @@ void TStorageServiceActor::HandleCreateFileStore(
 
     InitProfileLogRequestInfo(inflight->AccessProfileLogRequest(), msg->Record);
 
-    auto error = ValidateCreateFileSystemRequest(msg->Record);
+    auto error = ValidateCreateFileSystemRequest(*StorageConfig, msg->Record);
     if (HasError(error)) {
-        auto response =
-            std::make_unique<TEvService::TEvCreateFileStoreResponse>(error);
+        auto response = std::make_unique<TEvService::TEvCreateFileStoreResponse>(
+            error);
+
         InFlightRequests->CompleteAndErase(
             ctx.Now(),
             error,

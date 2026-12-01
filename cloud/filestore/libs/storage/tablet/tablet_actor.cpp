@@ -14,6 +14,8 @@
 #include <contrib/ydb/core/base/tablet_pipe.h>
 #include <contrib/ydb/core/node_whiteboard/node_whiteboard.h>
 
+#include <util/generic/overloaded.h>
+
 namespace NCloud::NFileStore::NStorage {
 
 using namespace NActors;
@@ -76,6 +78,7 @@ TIndexTabletActor::TIndexTabletActor(
         NMetrics::IMetricsRegistryPtr metricsRegistry,
         NFastShard::IServerPtr fastShardServer,
         NFastShard::IFileSystemShardFactoryPtr fastShardFactory,
+        IRdmaTabletRegistryPtr rdmaTabletRegistry,
         ITxReschedulerPtr txRescheduler)
     : TActor(&TThis::StateBoot)
     , TTabletBase(owner, std::move(storage), std::move(txRescheduler))
@@ -93,10 +96,14 @@ TIndexTabletActor::TIndexTabletActor(
     )
     , Config(std::make_shared<TStorageConfig>(*config))
     , DiagConfig(std::move(diagConfig))
+    , FileSystemEventSubscriptions(
+          Config->GetFileSystemEventSubscriptionsSealPeriod())
     , BaseStorageConfig(Config->GetStorageConfigProto())
     , BlobCodec(NBlockCodecs::Codec(Config->GetBlobCompressionCodec()))
+    , FastShard(NFastShard::CreateFileSystemShardStub())
     , FastShardServer(std::move(fastShardServer))
     , FastShardFactory(std::move(fastShardFactory))
+    , RdmaTabletRegistry(std::move(rdmaTabletRegistry))
 {
     UpdateLogTag();
 }
@@ -363,6 +370,7 @@ bool TIndexTabletActor::OnRenderAppHtmlPage(
 void TIndexTabletActor::OnDetach(const TActorContext& ctx)
 {
     Counters = nullptr;
+    UnregisterRdmaTablet();
 
     Die(ctx);
 }
@@ -381,6 +389,7 @@ void TIndexTabletActor::OnTabletDead(
 
     WorkerActors.clear();
     UnregisterFileStore(ctx);
+    UnregisterRdmaTablet();
 
     if (FastShardServer) {
         FastShardServer->UnregisterShard(GetFileSystemId());
@@ -880,7 +889,11 @@ ui32 TIndexTabletActor::ScaleCompactionThreshold(ui32 t) const
     // of blobs per range by something that's linear w.r.t. BlockSize.
     //
     // See issue #95.
-    const ui64 factor = blockSize / DefaultBlockSize;
+    //
+    // The same applies to the range block group size: a range of a larger
+    // layout (RangeIdHasherType 2 / 3) holds proportionally more blobs.
+    const ui64 factor = (blockSize / DefaultBlockSize)
+        * (GetBlockGroupSize() / BlockGroupSize);
     return Min<ui64>(Max<ui32>(), factor * t);
 }
 
@@ -974,7 +987,7 @@ TCleanupInfo TIndexTabletActor::GetCleanupInfo() const
     const double rangeCount =
         Config->GetCalculateCleanupScoreBasedOnUsedBlocksCount()
             ? static_cast<double>(stats.GetUsedBlocksCount()) /
-                  (BlockGroupSize * NodeGroupSize)
+                  (GetBlockGroupSize() * NodeGroupSize)
             : static_cast<double>(compactionStats.UsedRangesCount);
 
     const auto avgCleanupScore = rangeCount > 0.0
@@ -1147,7 +1160,8 @@ void TIndexTabletActor::HandleSessionDisconnected(
         LogTag.c_str(),
         ev->Sender.ToString().c_str());
 
-    FileSystemEventClients.erase(ev->Sender);
+    UnregisterRdmaPipe(ev->Sender);
+    RemoveFileSystemEventClient(ev->Sender);
     OrphanSession(ev->Sender, ctx.Now());
 }
 
@@ -1166,11 +1180,12 @@ void TIndexTabletActor::HandleSessionDisconnectedInWork(
         msg.ClientId.ToString().c_str(),
         msg.ServerId.ToString().c_str());
 
+    UnregisterRdmaPipe(msg.ServerId);
     // msg.ServerId is the tablet-pipe server actor that received requests
     // from this client connection. Unconfirmed data keeps this actor id from
     // GenerateBlobIds, so clean it up when the pipe disconnects.
     DeleteUnconfirmedDataForPipeServer(msg.ServerId, ctx);
-    FileSystemEventClients.erase(msg.ServerId);
+    RemoveFileSystemEventClient(msg.ServerId);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1243,6 +1258,7 @@ void TIndexTabletActor::HandleGetFileSystemTopology(
     auto response =
         std::make_unique<TEvIndexTablet::TEvGetFileSystemTopologyResponse>();
 
+    // TODO(#8034): switch to shard topology
     *response->Record.MutableShardFileSystemIds() =
         GetFileSystem().GetShardFileSystemIds();
     response->Record.SetShardNo(GetFileSystem().GetShardNo());
@@ -1255,6 +1271,8 @@ void TIndexTabletActor::HandleGetFileSystemTopology(
     response->Record.SetMaxShardCount(Config->GetMaxShardCount());
     response->Record.SetCompressNodeRef(GetCompressNodeRef());
     response->Record.SetMainFileSystemId(GetMainFileSystemId());
+    *response->Record.MutableShardTopology() =
+        GetFileSystem().GetShardTopology();
     LOG_INFO(
         ctx,
         TFileStoreComponents::TABLET,
@@ -1503,7 +1521,7 @@ void TIndexTabletActor::HandleForcedOperationCompletedImpl(
         TOverloaded{
             [&](const TForcedRangeOperationState& state)
             {
-                LOG_DEBUG(
+                LOG_INFO(
                     ctx,
                     TFileStoreComponents::TABLET,
                     "%s ForcedRangeOperation mode=%u completed (%s)",
@@ -1513,7 +1531,7 @@ void TIndexTabletActor::HandleForcedOperationCompletedImpl(
             },
             [&](const TForcedTabletOperationState& state)
             {
-                LOG_DEBUG(
+                LOG_INFO(
                     ctx,
                     TFileStoreComponents::TABLET,
                     "%s ForcedTabletOperation mode=%u completed (%s)",
@@ -1549,19 +1567,21 @@ void TIndexTabletActor::HandleForcedOperationStatus(
                     response->Record.SetProcessedRangeCount(state.Current);
                     response->Record.SetLastProcessedRangeId(
                         state.GetCurrentRange());
-                    response->Record.SetStatus(state.Status);
-                    response->Record.MutableError()->CopyFrom(state.Error);
+                    response->Record.SetOperationStatus(state.Status);
+                    response->Record.MutableOperationError()->CopyFrom(
+                        state.Error);
                 },
                 [&](const TForcedTabletOperationState& state)
                 {
-                    response->Record.SetStatus(state.Status);
-                    response->Record.MutableError()->CopyFrom(state.Error);
+                    response->Record.SetOperationStatus(state.Status);
+                    response->Record.MutableOperationError()->CopyFrom(
+                        state.Error);
                 }},
             *state);
     } else if (IsForcedRangeOperationPending(request.GetOperationId())) {
-        response->Record.SetStatus(TStatus::E_PENDING);
+        response->Record.SetOperationStatus(TStatus::E_PENDING);
     } else {
-        response->Record.SetStatus(TStatus::E_UNKNOWN);
+        response->Record.SetOperationStatus(TStatus::E_UNKNOWN);
         response->Record.MutableError()->CopyFrom(MakeError(
             E_NOT_FOUND,
             TStringBuilder() << "forced operation with id "
@@ -2167,6 +2187,41 @@ void TIndexTabletActor::UnregisterFileStore(const NActors::TActorContext& ctx)
         GetGeneration());
 
     ctx.Send(MakeStorageServiceId(), request.release());
+}
+
+void TIndexTabletActor::HandleRegisterRdmaPipeClient(
+    const TEvIndexTablet::TEvRegisterRdmaPipeClientRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    using TResponse = TEvIndexTablet::TEvRegisterRdmaPipeClientResponse;
+
+    const auto& pipeServerId = ev->Recipient;
+
+    NProto::TError error;
+    if (pipeServerId == SelfId()) {
+        error = MakeError(E_ARGUMENT, "request is not sent through a pipe");
+    } else if (!RdmaTabletRegistry || !Config->GetTabletDirectRdmaEnabled()) {
+        error = MakeError(E_PRECONDITION_FAILED, "RDMA is not enabled");
+    } else {
+        FileSystemEventClients[pipeServerId] = ev->Sender;
+        RdmaTabletRegistry->RegisterPipe(pipeServerId, SelfId());
+    }
+
+    NCloud::Reply(ctx, *ev, std::make_unique<TResponse>(std::move(error)));
+}
+
+void TIndexTabletActor::UnregisterRdmaPipe(const TActorId& pipeServerId)
+{
+    if (RdmaTabletRegistry && Config->GetTabletDirectRdmaEnabled()) {
+        RdmaTabletRegistry->UnregisterPipe(pipeServerId);
+    }
+}
+
+void TIndexTabletActor::UnregisterRdmaTablet()
+{
+    if (RdmaTabletRegistry && Config->GetTabletDirectRdmaEnabled()) {
+        RdmaTabletRegistry->UnregisterTablet(SelfId());
+    }
 }
 
 void TIndexTabletActor::UpdateLogTag()

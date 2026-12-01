@@ -57,6 +57,7 @@ private:
     IEndpointManagerPtr EndpointManager;
     IFileStoreServicePtr LocalService;
     ITaskQueuePtr ThreadPool;
+    TString RdmaClientError;
 
     NServer::IServerPtr Server;
     NServer::IServerPtr LocalServiceServer;
@@ -79,6 +80,7 @@ private:
 private:
     void InitLWTrace();
     void InitConfig();
+    void InitRdmaClient();
     void InitEndpoints();
     void InitNullEndpoints();
     void RestoreKeyringEndpoints();

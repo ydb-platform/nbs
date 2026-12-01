@@ -7,19 +7,16 @@
 #include <cloud/filestore/libs/storage/fastshard/impl/model/component.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/format_page.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/handle_table.h>
+#include <cloud/filestore/libs/storage/fastshard/impl/model/hash_table_page_index.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/helpers.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/name_table.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/node_table.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/page_store.h>
-#include <cloud/filestore/libs/storage/fastshard/impl/model/persistent_bitmap.h>
-#include <cloud/filestore/libs/storage/fastshard/impl/model/persistent_hash_table.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/superblock.h>
-#include <cloud/filestore/libs/storage/fastshard/storage_group/storage_group.h>
-#include <cloud/filestore/libs/storage/fastshard/storage_group/storage_group_factory.h>
 #include <cloud/filestore/libs/storage/model/utils.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
-#include <cloud/fastshard/sn/client/client.h>
+#include <cloud/fastshard/libs/storage_group/storage_group.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/simple_template.h>
@@ -29,7 +26,6 @@
 #include <library/cpp/json/writer/json.h>
 #include <library/cpp/resource/resource.h>
 
-#include <util/digest/city.h>
 #include <util/generic/buffer.h>
 #include <util/random/random.h>
 #include <util/string/builder.h>
@@ -44,439 +40,8 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
 namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
-// page index layout
 
-constexpr ui32 PageIndexLayoutMinVersion = 1;
-constexpr ui32 PageIndexLayoutVersion = 1;
-
-constexpr ui64 PageClusterPageCount = 8;
-constexpr ui64 NodePageClusterSlotSize = 24;
-
-// Spare slots so the index is not full when the data area is.
-constexpr ui64 PageIndexSpareSlotShare = 16;
-constexpr ui64 MaxSpacePerStorageGroup = 100_GB;
-constexpr ui64 MaxNodePageClusterTableSlotCount =
-    MaxSpacePerStorageGroup / (PageClusterPageCount * DefaultBlockSize);
-constexpr ui64 MaxNodePageClusterTableSize =
-    MaxNodePageClusterTableSlotCount * NodePageClusterSlotSize;
-constexpr ui64 InvalidStoragePageClusterId = Max<ui64>();
-
-static_assert(MaxNodePageClusterTableSize == 75_MB);
-
-struct TNodePageClusterKey
-{
-    ui64 NodeId;
-    ui64 PageClusterId;
-
-    bool operator==(const TNodePageClusterKey& rhs) const
-    {
-        return NodeId == rhs.NodeId && PageClusterId == rhs.PageClusterId;
-    }
-};
-
-struct TNodePageClusterSlot
-{
-    TNodePageClusterKey Key;
-    ui64 StoragePageClusterId;
-};
-
-static_assert(sizeof(TNodePageClusterSlot) <= NodePageClusterSlotSize);
-
-////////////////////////////////////////////////////////////////////////////////
-
-ui64 CalcPageClusterCount(
-    const NProtoPrivate::TPersistentFastShardConfig& config,
-    ui64 pageSize)
-{
-    const ui64 dataPageCount =
-        Min(config.GetExpectedGroupCapacity() / pageSize,
-            MaxSpacePerStorageGroup / pageSize);
-    return RoundUp(dataPageCount, PageClusterPageCount) / PageClusterPageCount;
-}
-
-using TPageIndexBase =
-    TComponentBase<PageIndexLayoutMinVersion, PageIndexLayoutVersion>;
-class TPageIndex: public TPageIndexBase
-{
-private:
-    using THt = TPersistentHashTable<TNodePageClusterKey, TNodePageClusterSlot>;
-    std::unique_ptr<THt> Slots;
-
-public:
-    ui64 Init(
-        const NProtoPrivate::TPersistentFastShardConfig& config,
-        ui64 firstPageNo,
-        IPageStorePtr pageStore)
-    {
-        TDescriptionBuilder debuilder("PageIndex");
-
-        const ui64 pageSize = pageStore->GetPageSize();
-        ui64 totalPageCount = 0;
-        {
-            const ui64 pageCount = FormatPage.Init(firstPageNo, pageStore);
-
-            totalPageCount += pageCount;
-            firstPageNo += pageCount;
-        }
-
-        {
-            debuilder.RegisterOffset("Slots", firstPageNo);
-
-            const ui64 slotsPerPage = pageSize / NodePageClusterSlotSize;
-            const ui64 pageClusterCount =
-                CalcPageClusterCount(config, pageSize);
-            const ui64 slotCount = pageClusterCount
-                + pageClusterCount / PageIndexSpareSlotShare;
-            const ui64 indexPageCount =
-                RoundUp(slotCount, slotsPerPage) / slotsPerPage;
-            TNodePageClusterSlot tombstone{};
-            tombstone.Key.NodeId = Max<ui64>();
-            Slots = std::make_unique<THt>(
-                firstPageNo,
-                indexPageCount,
-                pageSize,
-                NodePageClusterSlotSize,
-                tombstone,
-                std::move(pageStore),
-                [](const TNodePageClusterSlot& s) -> TNodePageClusterKey
-                { return s.Key; },
-                [](const TNodePageClusterKey& k) -> ui64
-                {
-                    return CityHash64(
-                        reinterpret_cast<const char*>(&k),
-                        sizeof(TNodePageClusterKey));
-                });
-
-            totalPageCount += indexPageCount;
-            firstPageNo += indexPageCount;
-        }
-
-        Description = debuilder.Build();
-
-        return totalPageCount;
-    }
-
-    [[nodiscard]] ui64 GetSlotCount() const
-    {
-        return Slots->GetSlotCount();
-    }
-
-    NProto::TError Put(TNodePageClusterSlot v, TWriteContext& writeContext)
-    {
-        return Slots->Put(writeContext.Lsn, v, writeContext.PageGroups);
-    }
-
-    NProto::TError Delete(
-        const TNodePageClusterKey& k,
-        TWriteContext& writeContext,
-        TNodePageClusterSlot* slot)
-    {
-        return Slots
-            ->Delete(writeContext.Lsn, k, slot, writeContext.PageGroups);
-    }
-
-    NProto::TError Get(
-        const TNodePageClusterKey& k,
-        ui64* storagePageClusterId) const
-    {
-        ui64 slotNo = 0;
-        TNodePageClusterSlot slot{};
-        auto error = Slots->Get(0 /* lsn */, k, &slot, &slotNo);
-        if (HasError(error)) {
-            return error;
-        }
-
-        *storagePageClusterId = slot.StoragePageClusterId;
-        return {};
-    }
-
-    [[nodiscard]] NProto::TError CollectStats(
-        TFileSystemShardStats* stats) const
-    {
-        TPersistentHashTableStats slotStats;
-        auto e = Slots->CollectStats(&slotStats);
-        if (HasError(e)) {
-            return e;
-        }
-
-        const ui64 totalPages = slotStats.SlotCount * PageClusterPageCount;
-        const ui64 usedPages = slotStats.ValueCount * PageClusterPageCount;
-        if (stats->TotalPageCount) {
-            stats->TotalPageCount = Min(stats->TotalPageCount, totalPages);
-        } else {
-            stats->TotalPageCount = totalPages;
-        }
-        stats->UsedPageCount = Max(stats->UsedPageCount, usedPages);
-        return {};
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
-struct TLoggingContext
-{
-    TString FileSystemId;
-    TString Name;
-    ui64 NodeId = 0;
-    ui64 Handle = 0;
-    TVector<ui64> PageClusterIds;
-    TVector<ui64> StoragePageClusterIds;
-
-    TString Describe() const
-    {
-        TStringBuilder s;
-        if (FileSystemId) {
-            s << "F=" << FileSystemId;
-        }
-
-        if (Name) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "N=" << Name;
-        }
-
-        if (NodeId) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "I=" << NodeId;
-        }
-
-        if (Handle) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "H=" << Handle;
-        }
-
-        for (const ui64 pageClusterId: PageClusterIds) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "P=" << pageClusterId;
-        }
-
-        for (const ui64 storagePageClusterId: StoragePageClusterIds) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "S=" << storagePageClusterId;
-        }
-
-        return s;
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
-//
-// PageAllocator format heavily depends on PageIndex format so it reports the
-// same MinVersion and Version.
-//
-
-using TPageAllocatorBase =
-    TComponentBase<PageIndexLayoutMinVersion, PageIndexLayoutVersion>;
-class TPageAllocator: public TPageAllocatorBase
-{
-private:
-    std::unique_ptr<TPersistentBitmap> Bitmap;
-    ui64 PageClusterSize = 0;
-    ui64 FirstStoragePageClusterId = 0;
-    ui64 BitCount = 0;
-    ui64 MetadataSize = 0;
-
-public:
-    ui64 Init(
-        const NProtoPrivate::TPersistentFastShardConfig& config,
-        ui64 firstPageNo,
-        IPageStorePtr pageStore)
-    {
-        MetadataSize = 0;
-
-        TDescriptionBuilder debuilder("PageAllocator");
-
-        const ui64 pageSize = pageStore->GetPageSize();
-        ui64 totalPageCount = 0;
-        {
-            const ui64 pageCount = FormatPage.Init(firstPageNo, pageStore);
-
-            totalPageCount += pageCount;
-            firstPageNo += pageCount;
-            MetadataSize += pageCount * pageSize;
-        }
-
-        {
-            debuilder.RegisterOffset("Bitmap", firstPageNo);
-
-            PageClusterSize = PageClusterPageCount * pageSize;
-            const ui64 pageClusterCount =
-                CalcPageClusterCount(config, pageSize);
-            BitCount = pageClusterCount;
-            Bitmap = std::make_unique<TPersistentBitmap>(
-                firstPageNo,
-                BitCount,
-                pageSize,
-                std::move(pageStore));
-            MetadataSize += Bitmap->GetPageCount() * pageSize;
-            firstPageNo += Bitmap->GetPageCount();
-            FirstStoragePageClusterId =
-                RoundUp(firstPageNo, PageClusterPageCount)
-                / PageClusterPageCount;
-
-            const ui64 pageCount = Bitmap->GetPageCount()
-                + (FirstStoragePageClusterId * PageClusterPageCount
-                        - firstPageNo)
-                + pageClusterCount * PageClusterPageCount;
-
-            totalPageCount += pageCount;
-            firstPageNo += pageCount;
-        }
-
-        debuilder.RegisterOffset("Data", GetDataOffset());
-        Description = debuilder.Build();
-
-        return totalPageCount;
-    }
-
-    [[nodiscard]] ui64 GetBitCount() const
-    {
-        return BitCount;
-    }
-
-    [[nodiscard]] ui64 GetMetadataSize() const
-    {
-        return MetadataSize;
-    }
-
-    [[nodiscard]] ui64 GetDataOffset() const
-    {
-        return FirstStoragePageClusterId * PageClusterSize;
-    }
-
-    [[nodiscard]] ui64 GetDataSize() const
-    {
-        return BitCount * PageClusterSize;
-    }
-
-    NProto::TError Allocate(
-        const TLoggingContext& lc,
-        ui64 pageClusterCount,
-        TVector<ui64>* storagePageClusterIds,
-        TWriteContext& writeContext)
-    {
-        for (ui64 i = 0; i < pageClusterCount; ++i) {
-            storagePageClusterIds->push_back(InvalidStoragePageClusterId);
-            auto error = Bitmap->Allocate(
-                writeContext.Lsn,
-                &(*storagePageClusterIds)[i],
-                writeContext.PageGroups);
-            if (HasError(error)) {
-                SILK_WARN(
-                    "[%s] TPageAllocator.Allocate error=%s",
-                    lc.Describe().c_str(),
-                    FormatError(error).c_str());
-
-                for (ui64 j = 0; j < i; ++j) {
-                    auto error2 = Bitmap->Reset(
-                        writeContext.Lsn,
-                        (*storagePageClusterIds)[j],
-                        writeContext.PageGroups);
-                    Y_ABORT_UNLESS(
-                        !HasError(error2),
-                        "failed to rollback page allocator bitmap changes"
-                        ", pageClusterId=%lu, error=%s",
-                        (*storagePageClusterIds)[j],
-                        FormatError(error2).c_str());
-                }
-
-                storagePageClusterIds->clear();
-                return error;
-            }
-        }
-
-        for (ui64& storagePageClusterId: *storagePageClusterIds) {
-            storagePageClusterId += FirstStoragePageClusterId;
-
-            SILK_DEBUG(
-                "[%s] TPageAllocator.Allocate storagePageCluster=%lu",
-                lc.Describe().c_str(),
-                storagePageClusterId);
-        }
-
-        return {};
-    }
-
-    NProto::TError Deallocate(
-        const TLoggingContext& lc,
-        const TVector<ui64>& storagePageClusterIds,
-        TWriteContext& writeContext)
-    {
-        for (ui64 i = 0; i < storagePageClusterIds.size(); ++i) {
-            Y_ABORT_UNLESS(
-                storagePageClusterIds[i] >= FirstStoragePageClusterId);
-            auto error = Bitmap->Reset(
-                writeContext.Lsn,
-                storagePageClusterIds[i] - FirstStoragePageClusterId,
-                writeContext.PageGroups);
-            if (HasError(error)) {
-                SILK_WARN(
-                    "[%s] TPageAllocator.Deallocate error=%s",
-                    lc.Describe().c_str(),
-                    FormatError(error).c_str());
-
-                for (ui64 j = 0; j < i; ++j) {
-                    auto error2 = Bitmap->Set(
-                        writeContext.Lsn,
-                        storagePageClusterIds[j],
-                        writeContext.PageGroups);
-                    Y_ABORT_UNLESS(
-                        !HasError(error2),
-                        "failed to rollback page allocator bitmap changes"
-                        ", pageClusterId=%lu, error=%s",
-                        storagePageClusterIds[j],
-                        FormatError(error2).c_str());
-                }
-
-                return error;
-            }
-        }
-
-        for (ui64 storagePageClusterId: storagePageClusterIds) {
-            SILK_DEBUG(
-                "[%s] TPageAllocator.Deallocate storagePageCluster=%lu",
-                lc.Describe().c_str(),
-                storagePageClusterId);
-        }
-
-        return {};
-    }
-
-    [[nodiscard]] NProto::TError CollectStats(
-        TFileSystemShardStats* stats) const
-    {
-        ui64 bits = 0;
-        auto e = Bitmap->CountBits(&bits);
-        if (HasError(e)) {
-            return e;
-        }
-
-        const ui64 totalPages = BitCount * PageClusterPageCount;
-        const ui64 usedPages = bits * PageClusterPageCount;
-        if (stats->TotalPageCount) {
-            stats->TotalPageCount = Min(stats->TotalPageCount, totalPages);
-        } else {
-            stats->TotalPageCount = totalPages;
-        }
-        stats->UsedPageCount = Max(stats->UsedPageCount, usedPages);
-        return {};
-    }
-};
+constexpr ui64 DefaultMaxCachedDataSize = 1_GB;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -654,7 +219,6 @@ private:
     const TString FileSystemId;
     const ui32 ShardNo;
     const ui64 Generation;
-    const IStorageGroupFactoryPtr StorageGroupFactory;
     const NProtoPrivate::TPersistentFastShardConfig Config;
     const ui64 PageSize;
     const ui64 PageClusterSize;
@@ -667,7 +231,7 @@ private:
     TNodeTable Nodes;
     TNameTable Names;
     THandleTable Handles;
-    TPageIndex PageIndex;
+    THashTablePageIndex PageIndex;
     TPageAllocator PageAllocator;
 
     mutable silk::FiberMutex Mutex;
@@ -680,15 +244,15 @@ public:
         TString fileSystemId,
         ui32 shardNo,
         ui64 generation,
-        IStorageGroupFactoryPtr storageGroupFactory,
+        IStorageGroupPtr storageGroup,
         NProtoPrivate::TPersistentFastShardConfig config)
         : FileSystemId(std::move(fileSystemId))
         , ShardNo(shardNo)
         , Generation(generation)
-        , StorageGroupFactory(std::move(storageGroupFactory))
         , Config(std::move(config))
         , PageSize(Config.GetPageSize() ? Config.GetPageSize() : DefaultBlockSize)
         , PageClusterSize(PageClusterPageCount * PageSize)
+        , Storage(std::move(storageGroup))
     {
         // TODO(#5895): Remove fallback after proper shards configuration.
         if (!Config.GetPageSize()) {
@@ -696,17 +260,77 @@ public:
                 FileSystemId.c_str());
         }
 
-        //
-        // Using only one storage group for now.
-        //
+        const ui64 maxCachedDataPageCount = Config.GetMaxCachedDataPages()
+            ? Config.GetMaxCachedDataPages()
+            : DefaultMaxCachedDataSize / PageSize;
+        if (!Config.GetMaxCachedDataPages()) {
+            SILK_WARN("[%s] max cached data pages configuration is missing",
+                FileSystemId.c_str());
+        }
 
-        Storage = StorageGroupFactory->MakeStorageGroup(Config, Generation);
-        PageStore = CreatePageStore(Storage, PageSize);
+        const ui64 metadataPageCount =
+            CalcRequiredMetadataPageCount(Config, PageSize);
+        const ui64 cachedPageCount = metadataPageCount + maxCachedDataPageCount;
+        PageStore = CreatePageStore(Storage, {
+            .PageSize = PageSize,
+            .PinnedPageCount = metadataPageCount,
+            .MaxCachedPageCount = cachedPageCount,
+        });
+        SILK_INFO("pagestore pinned pages=%lu", metadataPageCount);
+        SILK_INFO("pagestore cached pages=%lu", cachedPageCount);
 
         InitDataStructures();
     }
 
 private:
+    static ui64 CalcRequiredMetadataPageCount(
+        const NProtoPrivate::TPersistentFastShardConfig& config,
+        ui32 pageSize)
+    {
+        ui64 totalPageCount = 0;
+
+        const ui64 superBlockPageCount = TSuperBlock::CalcRequiredPageCount();
+        SILK_INFO("superblock metadata pages=%lu", superBlockPageCount);
+        totalPageCount += superBlockPageCount;
+
+        const ui64 nodeTablePageCount = TNodeTable::CalcRequiredPageCount(
+            config.GetNodesPerGroup(),
+            pageSize);
+        SILK_INFO("node table metadata pages=%lu", nodeTablePageCount);
+        totalPageCount += nodeTablePageCount;
+
+        const ui64 nameTablePageCount = TNameTable::CalcRequiredPageCount(
+            config.GetNodesPerGroup(),
+            pageSize);
+        SILK_INFO("name table metadata pages=%lu", nameTablePageCount);
+        totalPageCount += nameTablePageCount;
+
+        const ui64 handlesPerFile = 10;
+        const ui64 handlesPerGroup = handlesPerFile * config.GetNodesPerGroup();
+        const ui64 handleTablePageCount = THandleTable::CalcRequiredPageCount(
+            config.GetNodesPerGroup(),
+            handlesPerGroup,
+            pageSize);
+        SILK_INFO("handle table metadata pages=%lu", handleTablePageCount);
+        totalPageCount += handleTablePageCount;
+
+        const ui64 pageIndexPageCount =
+            THashTablePageIndex::CalcRequiredPageCount(
+                config.GetExpectedGroupCapacity(),
+                pageSize);
+        SILK_INFO("page index metadata pages=%lu", pageIndexPageCount);
+        totalPageCount += pageIndexPageCount;
+
+        const ui64 pageAllocatorPageCount =
+            TPageAllocator::CalcRequiredPageCount(
+                config.GetExpectedGroupCapacity(),
+                pageSize);
+        SILK_INFO("page allocator metadata pages=%lu", pageAllocatorPageCount);
+        totalPageCount += pageAllocatorPageCount;
+
+        return totalPageCount;
+    }
+
     //
     // (Re)creates the in-memory wrappers over the persistent structures,
     // dropping all their cached state (free-bit stacks, slot pointers).
@@ -747,14 +371,18 @@ private:
 
         const ui64 pageIndexOffset = firstPageNo * PageSize;
         SILK_INFO("page index offset=%lu", pageIndexOffset);
-        const ui64 pageIndexPageCount =
-            PageIndex.Init(Config, firstPageNo, PageStore);
+        const ui64 pageIndexPageCount = PageIndex.Init(
+            Config.GetExpectedGroupCapacity(),
+            firstPageNo,
+            PageStore);
         firstPageNo += pageIndexPageCount;
 
         const ui64 pageAllocatorOffset = firstPageNo * PageSize;
         SILK_INFO("page allocator offset=%lu", pageAllocatorOffset);
-        const ui64 pageAllocatorPageCount =
-            PageAllocator.Init(Config, firstPageNo, PageStore);
+        const ui64 pageAllocatorPageCount = PageAllocator.Init(
+            Config.GetExpectedGroupCapacity(),
+            firstPageNo,
+            PageStore);
         firstPageNo += pageAllocatorPageCount;
 
         SILK_INFO("slack space offset=%lu", firstPageNo * PageSize);
@@ -848,6 +476,36 @@ public:
         DumpLayoutComponentsJson(out, Layout, Config);
     }
 
+    [[nodiscard]] NCloud::NProto::TError ValidateConfigUpdate(
+        const NProtoPrivate::TFastShardConfig& oldConfig,
+        const NProtoPrivate::TFastShardConfig& newConfig) const
+    {
+        const auto& oldPersistentConfig = oldConfig.GetPersistentConfig();
+        const auto& newPersistentConfig = newConfig.GetPersistentConfig();
+
+        const auto oldNodesPerGroup = oldPersistentConfig.GetNodesPerGroup();
+        const auto newNodesPerGroup = newPersistentConfig.GetNodesPerGroup();
+        if (newNodesPerGroup != oldNodesPerGroup) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "fast shard config nodes per group mismatch: old "
+                    << oldNodesPerGroup << ", new " << newNodesPerGroup);
+        }
+
+        const auto oldCapacity = oldPersistentConfig.GetExpectedGroupCapacity();
+        const auto newCapacity = newPersistentConfig.GetExpectedGroupCapacity();
+        if (newCapacity != oldCapacity) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "fast shard config expected group capacity mismatch: old "
+                    << oldCapacity << ", new " << newCapacity);
+        }
+
+        return {};
+    }
+
 public:
     NProtoPrivate::TGetNodeAttrBatchResponse GetNodeAttrBatch(
         NProtoPrivate::TGetNodeAttrBatchRequest request)
@@ -895,7 +553,7 @@ public:
         std::lock_guard g(Mutex);
 
         if (name) {
-            auto error = Names.Get(name, &nodeId);
+            auto error = Names.GetForLookup(name, &nodeId);
             if (HasError(error)) {
                 return error;
             }
@@ -904,7 +562,7 @@ public:
         lc.NodeId = nodeId;
         SILK_DEBUG("[%s] GetNodeAttr", lc.Describe().c_str());
 
-        return Nodes.GetNode(nodeId, attr);
+        return Nodes.GetNodeForLookup(nodeId, attr);
     }
 
     NProto::TGetNodeAttrResponse GetNodeAttr(
@@ -1041,18 +699,25 @@ public:
                 }
             }
 
-            if (!HasError(error)) {
-                wcg.Link();
+            if (HasError(error)) {
+                SILK_LOG(
+                    LogLevel(error),
+                    "[%s] SetNodeAttr error=%s",
+                    lc.Describe().c_str(),
+                    FormatError(error).c_str());
+                *response.MutableError() = std::move(error);
+                wcg.Rollback();
+                return response;
             }
+
+            wcg.Link();
         }
 
         auto pages = CollectPages(writeContext);
-        if (!HasError(error)) {
-            error = Storage->WriteLogRecord(
-                std::move(writeContext.Headers),
-                std::move(writeContext.PageGroups),
-                writeContext.GetLink());
-        }
+        error = Storage->WriteLogRecord(
+            std::move(writeContext.Headers),
+            std::move(writeContext.PageGroups),
+            writeContext.GetLink());
 
         if (HasError(error)) {
             SILK_LOG(
@@ -1061,9 +726,9 @@ public:
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
             *response.MutableError() = std::move(error);
-            PageStore->RollbackPages(pages);
+            PageStore->RollbackPages(writeContext.Lsn, pages);
         } else {
-            PageStore->CommitPages(pages);
+            PageStore->CommitPages(writeContext.Lsn, pages);
         }
 
         SILK_DEBUG(
@@ -1164,19 +829,18 @@ public:
                 writeContext,
                 &attr);
 
-            if (!HasError(error)) {
-                wcg.Link();
+            if (HasError(error)) {
+                SILK_LOG(
+                    LogLevel(error),
+                    "[%s] CreateNode::CreateNodeImpl error=%s",
+                    lc.Describe().c_str(),
+                    FormatError(error).c_str());
+                *response.MutableError() = std::move(error);
+                wcg.Rollback();
+                return response;
             }
-        }
 
-        if (HasError(error)) {
-            SILK_LOG(
-                LogLevel(error),
-                "[%s] CreateNode::CreateNodeImpl error=%s",
-                lc.Describe().c_str(),
-                FormatError(error).c_str());
-            *response.MutableError() = std::move(error);
-            return response;
+            wcg.Link();
         }
 
         auto pages = CollectPages(writeContext);
@@ -1191,13 +855,13 @@ public:
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
             *response.MutableError() = std::move(error);
-            PageStore->RollbackPages(pages);
+            PageStore->RollbackPages(writeContext.Lsn, pages);
             return response;
         }
 
         SILK_DEBUG("[%s] CreateNode complete", lc.Describe().c_str());
 
-        PageStore->CommitPages(pages);
+        PageStore->CommitPages(writeContext.Lsn, pages);
         *response.MutableNode() = std::move(attr);
         return response;
     }
@@ -1281,7 +945,12 @@ public:
         TNodeTableSlot slot{};
         ui64 slotNo = 0;
         NProto::TNodeAttr attr;
-        auto error = Nodes.GetNode(nodeId, writeContext, &slot, &slotNo, &attr);
+        auto error = Nodes.GetNodeForUpdate(
+            nodeId,
+            writeContext,
+            &slot,
+            &slotNo,
+            &attr);
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),
@@ -1293,11 +962,15 @@ public:
 
         ui64 handleCount = 0;
         if (slot.Links == 1) {
-            error = Handles.GetNodeHandleCount(nodeId, &handleCount);
+            error = Handles.GetNodeHandleCountForUpdate(
+                nodeId,
+                writeContext,
+                &handleCount);
             if (HasError(error)) {
                 SILK_LOG(
                     LogLevel(error),
-                    "[%s] UnrefNode::Handles.GetNodeHandleCount error=%s",
+                    "[%s] UnrefNode::Handles.GetNodeHandleCountForUpdate"
+                    " error=%s",
                     lc.Describe().c_str(),
                     FormatError(error).c_str());
                 return error;
@@ -1354,14 +1027,18 @@ public:
             std::lock_guard g(Mutex);
             wcg.Init();
 
-            auto error = Names.Get(request.GetName(), &nodeId);
+            auto error = Names.GetForUpdate(
+                request.GetName(),
+                writeContext,
+                &nodeId);
             if (HasError(error)) {
                 SILK_LOG(
                     LogLevel(error),
-                    "[%s] UnlinkNode::Names.Get error=%s",
+                    "[%s] UnlinkNode::Names.GetForUpdate error=%s",
                     lc.Describe().c_str(),
                     FormatError(error).c_str());
                 *response.MutableError() = std::move(error);
+                wcg.Rollback();
                 return response;
             }
 
@@ -1375,6 +1052,7 @@ public:
                     lc.Describe().c_str(),
                     FormatError(error).c_str());
                 *response.MutableError() = std::move(error);
+                wcg.Rollback();
                 return response;
             }
 
@@ -1386,6 +1064,7 @@ public:
                     lc.Describe().c_str(),
                     FormatError(error).c_str());
                 *response.MutableError() = std::move(error);
+                wcg.Rollback();
                 return response;
             }
 
@@ -1404,13 +1083,13 @@ public:
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
             *response.MutableError() = std::move(error);
-            PageStore->RollbackPages(pages);
+            PageStore->RollbackPages(writeContext.Lsn, pages);
             return response;
         }
 
         SILK_DEBUG("[%s] UnlinkNode complete", lc.Describe().c_str());
 
-        PageStore->CommitPages(pages);
+        PageStore->CommitPages(writeContext.Lsn, pages);
         return response;
     }
 
@@ -1435,26 +1114,34 @@ public:
         const auto createFlag = NProto::TCreateHandleRequest::E_CREATE;
         const auto exclFlag = NProto::TCreateHandleRequest::E_EXCLUSIVE;
 
+        std::unique_lock l(Mutex);
+
+        //
+        // wcg should be initialized after the lock because it's important to
+        // destroy it before the lock is released in case of pre-commit errors
+        //
+
         TWriteContext writeContext;
         TWriteContextGuard wcg(writeContext, *PageStore);
-
-        std::unique_lock l(Mutex);
         wcg.Init();
 
         ui64 nodeId = request.GetNodeId();
         NProto::TNodeAttr attr;
         if (request.GetName().empty()) {
-            auto error = Nodes.GetNode(nodeId, &attr);
+            auto error = Nodes.GetNodeForUpdate(nodeId, writeContext, &attr);
             if (HasError(error)) {
                 SILK_LOG(
                     LogLevel(error),
-                    "[%s] CreateHandle::Nodes.GetNode error=%s",
+                    "[%s] CreateHandle::Nodes.GetNodeForUpdate error=%s",
                     lc.Describe().c_str(),
                     FormatError(error).c_str());
                 *response.MutableError() = std::move(error);
             }
         } else {
-            auto error = Names.Get(request.GetName(), &nodeId);
+            auto error = Names.GetForUpdate(
+                request.GetName(),
+                writeContext,
+                &nodeId);
             if (error.GetCode() == E_FS_NOENT) {
                 if (HasFlag(flags, createFlag)) {
                     auto error = CreateNodeImpl(
@@ -1483,7 +1170,7 @@ public:
             } else if (HasError(error)) {
                 SILK_LOG(
                     LogLevel(error),
-                    "[%s] CreateHandle::Names.Get error=%s",
+                    "[%s] CreateHandle::Names.GetForUpdate error=%s",
                     lc.Describe().c_str(),
                     FormatError(error).c_str());
                 *response.MutableError() = std::move(error);
@@ -1492,11 +1179,12 @@ public:
                     ErrorAlreadyExists(request.GetName());
             } else {
                 lc.NodeId = nodeId;
-                auto error = Nodes.GetNode(nodeId, &attr);
+                auto error =
+                    Nodes.GetNodeForUpdate(nodeId, writeContext, &attr);
                 if (HasError(error)) {
                     SILK_LOG(
                         LogLevel(error),
-                        "[%s] CreateHandle::Nodes.GetNode error=%s",
+                        "[%s] CreateHandle::Nodes.GetNodeForUpdate error=%s",
                         lc.Describe().c_str(),
                         FormatError(error).c_str());
                     *response.MutableError() = std::move(error);
@@ -1554,13 +1242,13 @@ public:
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
             *response.MutableError() = std::move(error);
-            PageStore->RollbackPages(pages);
+            PageStore->RollbackPages(writeContext.Lsn, pages);
             return response;
         }
 
         SILK_DEBUG("[%s] CreateHandle complete", lc.Describe().c_str());
 
-        PageStore->CommitPages(pages);
+        PageStore->CommitPages(writeContext.Lsn, pages);
 
         response.SetHandle(handle);
         *response.MutableNodeAttr() = std::move(attr);
@@ -1601,7 +1289,7 @@ public:
                 TNodeTableSlot slot{};
                 ui64 slotNo = 0;
                 NProto::TNodeAttr attr;
-                auto error = Nodes.GetNode(
+                auto error = Nodes.GetNodeForUpdate(
                     nodeHandles.NodeId,
                     writeContext,
                     &slot,
@@ -1610,7 +1298,7 @@ public:
                 if (HasError(error)) {
                     SILK_LOG(
                         LogLevel(error),
-                        "[%s] DestroyHandle::Nodes.GetNode error=%s",
+                        "[%s] DestroyHandle::Nodes.GetNodeForUpdate error=%s",
                         lc.Describe().c_str(),
                         FormatError(error).c_str());
                     *response.MutableError() = std::move(error);
@@ -1627,18 +1315,17 @@ public:
                 }
             }
 
-            if (!HasError(response.GetError())) {
-                wcg.Link();
+            if (HasError(response.GetError())) {
+                SILK_LOG(
+                    LogLevel(response.GetError()),
+                    "[%s] DestroyHandle error=%s",
+                    lc.Describe().c_str(),
+                    FormatError(response.GetError()).c_str());
+                wcg.Rollback();
+                return response;
             }
-        }
 
-        if (HasError(response.GetError())) {
-            SILK_LOG(
-                LogLevel(response.GetError()),
-                "[%s] DestroyHandle error=%s",
-                lc.Describe().c_str(),
-                FormatError(response.GetError()).c_str());
-            return response;
+            wcg.Link();
         }
 
         auto pages = CollectPages(writeContext);
@@ -1653,13 +1340,13 @@ public:
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
             *response.MutableError() = std::move(error);
-            PageStore->RollbackPages(pages);
+            PageStore->RollbackPages(writeContext.Lsn, pages);
             return response;
         }
 
         SILK_DEBUG("[%s] DestroyHandle complete", lc.Describe().c_str());
 
-        PageStore->CommitPages(pages);
+        PageStore->CommitPages(writeContext.Lsn, pages);
 
         return response;
     }
@@ -1677,11 +1364,19 @@ public:
         std::unique_lock l(Mutex);
 
         ui64 nodeId = 0;
-        auto error = Handles.GetNodeId(request.GetHandle(), &nodeId);
+
+        TWriteContext writeContext;
+        TWriteContextGuard wcg(writeContext, *PageStore);
+        wcg.Init();
+
+        auto error = Handles.GetNodeIdForUpdate(
+            request.GetHandle(),
+            writeContext,
+            &nodeId);
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),
-                "[%s] WriteData::Handles.Get error=%s",
+                "[%s] WriteData::Handles.GetNodeIdForUpdate error=%s",
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
             *response.MutableError() = std::move(error);
@@ -1706,8 +1401,9 @@ public:
             lc.PageClusterIds.push_back(pageClusterId);
 
             ui64 storagePageClusterId = 0;
-            error = PageIndex.Get(
+            error = PageIndex.GetForUpdate(
                 {.NodeId = nodeId, .PageClusterId = pageClusterId},
+                writeContext,
                 &storagePageClusterId);
             if (error.GetCode() == E_FS_NOENT) {
                 ++pageClusterIdsToAllocate;
@@ -1717,7 +1413,7 @@ public:
             } else if (HasError(error)) {
                 SILK_LOG(
                     LogLevel(error),
-                    "[%s] WriteData::PageIndex.Get error=%s",
+                    "[%s] WriteData::PageIndex.GetForUpdate error=%s",
                     lc.Describe().c_str(),
                     FormatError(error).c_str());
                 break;
@@ -1742,10 +1438,6 @@ public:
             *response.MutableError() = std::move(error);
             return response;
         }
-
-        TWriteContext writeContext;
-        TWriteContextGuard wcg(writeContext, *PageStore);
-        wcg.Init();
 
         //
         // The allocation of all page clusters should happen as a single call.
@@ -1850,7 +1542,7 @@ public:
 
                 TBuffer page;
                 if (isUnalignedHead || isUnalignedTail) {
-                    error = PageStore->ReadPage(
+                    error = PageStore->ReadPageForUpdate(
                         writeContext.Lsn,
                         storagePageNo,
                         &page);
@@ -1964,14 +1656,14 @@ public:
                 FormatError(error).c_str());
             *response.MutableError() = std::move(error);
 
-            PageStore->RollbackPages(pages);
+            PageStore->RollbackPages(writeContext.Lsn, pages);
 
             return response;
         }
 
         SILK_DEBUG("[%s] WriteData complete", lc.Describe().c_str());
 
-        PageStore->CommitPages(pages);
+        PageStore->CommitPages(writeContext.Lsn, pages);
 
         return response;
     }
@@ -1989,11 +1681,11 @@ public:
         std::lock_guard l(Mutex);
 
         ui64 nodeId = 0;
-        auto error = Handles.GetNodeId(request.GetHandle(), &nodeId);
+        auto error = Handles.GetNodeIdForLookup(request.GetHandle(), &nodeId);
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),
-                "[%s] ReadData::Handles.Get error=%s",
+                "[%s] ReadData::Handles.GetNodeIdForLookup error=%s",
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
             *response.MutableError() = std::move(error);
@@ -2020,7 +1712,7 @@ public:
             lc.PageClusterIds.push_back(pageClusterId);
 
             ui64 storagePageClusterId = 0;
-            error = PageIndex.Get(
+            error = PageIndex.GetForLookup(
                 {.NodeId = nodeId, .PageClusterId = pageClusterId},
                 &storagePageClusterId);
             if (error.GetCode() == E_FS_NOENT) {
@@ -2044,7 +1736,7 @@ public:
             if (HasError(error)) {
                 SILK_LOG(
                     LogLevel(error),
-                    "[%s] ReadData::PageIndex.Get error=%s",
+                    "[%s] ReadData::PageIndex.GetForLookup error=%s",
                     lc.Describe().c_str(),
                     FormatError(error).c_str());
                 break;
@@ -2073,7 +1765,7 @@ public:
                 }
 
                 TBuffer page;
-                error = PageStore->ReadPage(0 /* lsn */, storagePageNo, &page);
+                error = PageStore->ReadPageForLookup(storagePageNo, &page);
 
                 SILK_DEBUG(
                     "[%s] ReadData storagePage=%lu",
@@ -2323,7 +2015,7 @@ private:
 public:
     NProto::TError Init()
     {
-        auto [lastLsn, error] = Storage->Init();
+        auto [lastLsn, error] = Storage->Init(Generation);
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),
@@ -2375,6 +2067,7 @@ public:
                         lc.Describe().c_str(),
                         c.Component->Describe().c_str(),
                         FormatError(error).c_str());
+                    wcg.Rollback();
                     return error;
                 }
             }
@@ -2393,13 +2086,13 @@ public:
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
 
-            PageStore->RollbackPages(pages);
+            PageStore->RollbackPages(writeContext.Lsn, pages);
             return error;
         }
 
         SILK_INFO("[%s] CheckFormat complete", lc.Describe().c_str());
 
-        PageStore->CommitPages(pages);
+        PageStore->CommitPages(writeContext.Lsn, pages);
         return {};
     }
 
@@ -2477,11 +2170,11 @@ public:
                     "[F=%s] Format::WriteLogRecord error=%s",
                     FileSystemId.c_str(),
                     FormatError(error).c_str());
-                PageStore->RollbackPages(pages);
+                PageStore->RollbackPages(writeContext.Lsn, pages);
                 return error;
             }
 
-            PageStore->CommitPages(pages);
+            PageStore->CommitPages(writeContext.Lsn, pages);
 
             //
             // Dropping the batch from the page cache right away - otherwise
@@ -2489,7 +2182,14 @@ public:
             // the wipe.
             //
 
-            PageStore->Clear();
+            error = PageStore->Clear();
+            if (HasError(error)) {
+                SILK_ERROR(
+                    "[F=%s] Format::PageStore.Clear error=%s",
+                    FileSystemId.c_str(),
+                    FormatError(error).c_str());
+                return error;
+            }
         }
 
         //
@@ -2526,14 +2226,14 @@ public:
         TString fileSystemId,
         ui32 shardNo,
         ui64 generation,
-        IStorageGroupFactoryPtr storageGroupFactory,
+        IStorageGroupPtr storageGroup,
         NProtoPrivate::TPersistentFastShardConfig config)
         : TFiberShard<TFiberShardImpl>(
               std::make_shared<TFiberShardImpl>(
                   std::move(fileSystemId),
                   shardNo,
                   generation,
-                  std::move(storageGroupFactory),
+                  std::move(storageGroup),
                   std::move(config)))
     {}
 };
@@ -2544,14 +2244,14 @@ IFileSystemShardPtr CreateHashTableIndexFileSystemShard(
     TString fileSystemId,
     ui32 shardNo,
     ui64 generation,
-    IStorageGroupFactoryPtr storageGroupFactory,
+    IStorageGroupPtr storageGroup,
     const NProtoPrivate::TPersistentFastShardConfig& config)
 {
     return std::make_shared<THashTableIndexFileSystemShard>(
         std::move(fileSystemId),
         shardNo,
         generation,
-        std::move(storageGroupFactory),
+        std::move(storageGroup),
         config);
 }
 

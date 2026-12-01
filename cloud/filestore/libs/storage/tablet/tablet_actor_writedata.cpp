@@ -26,6 +26,8 @@ void TIndexTabletActor::HandleWriteData(
 {
     auto* msg = ev->Get();
 
+    bool externalPayload = false;
+    TRcBuf payload;
     if (msg->GetPayloadCount() > 0 && msg->GetPayload(0).size() != 0) {
         if (!msg->Record.GetBuffer().empty()) {
             TStringStream error;
@@ -38,34 +40,43 @@ void TIndexTabletActor::HandleWriteData(
                   << ", Payload size: " << msg->GetPayload(0).size();
             ReportWriteDataRequestWithBufferAndPayload(error.Str());
         } else {
-            auto& payload = msg->GetPayload(0);
-            msg->Record.MutableBuffer()->ReserveAndResize(payload.size());
-            TRopeUtils::Memcpy(
-                msg->Record.MutableBuffer()->begin(),
-                payload.begin(),
-                payload.size());
-            msg->StripPayload();
+            // Copy payload to buffer only when it is not contiguous otherwise
+            // rope can be flattened several times when request is throttled.
+            const TRope& rope = msg->GetPayload(0);
+            if (rope.IsContiguous()) {
+                payload = rope.Begin().GetChunk();
+                externalPayload = true;
+            } else {
+                msg->Record.SetBuffer(rope.ConvertToString());
+                msg->StripPayload();
+            }
         }
     }
+
+    TString& buffer = *msg->Record.MutableBuffer();
+    const TByteRange range(
+        msg->Record.GetOffset(),
+        externalPayload ? payload.size() : buffer.size(),
+        GetBlockSize()
+    );
 
     NProto::TProfileLogRequestInfo profileLogRequest;
     InitTabletProfileLogRequestInfo(
         profileLogRequest,
         EFileStoreRequest::WriteData,
-        msg->Record,
         ctx.Now(),
         BehaveAsShard(msg->Record.GetHeaders()));
-
-    TString& buffer = *msg->Record.MutableBuffer();
-    const TByteRange range(
-        msg->Record.GetOffset(),
-        buffer.size(),
-        GetBlockSize()
-    );
+    AddRange(
+        msg->Record.GetNodeId(),
+        msg->Record.GetHandle(),
+        range.Offset,
+        range.Length,
+        profileLogRequest);
 
     if (Config->GetBlockChecksumsInProfileLogEnabled()) {
         CalculateChecksums(
-            buffer,
+            externalPayload ? TStringBuf(payload.data(), payload.size())
+                            : buffer,
             GetBlockSize(),
             false /* ignoreBufferOverflow */,
             GetFileSystemId(),
@@ -142,7 +153,9 @@ void TIndexTabletActor::HandleWriteData(
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
-    auto blockBuffer = CreateBlockBuffer(range, std::move(buffer));
+    IConstBlockBufferPtr blockBuffer =
+        externalPayload ? CreateBlockBuffer(range, std::move(payload))
+                        : CreateBlockBuffer(range, std::move(buffer));
 
     AddInFlightRequest<TEvService::TWriteDataMethod>(*requestInfo);
 
@@ -168,13 +181,18 @@ void TIndexTabletActor::HandleWriteDataCompleted(
     EnqueueBlobIndexOpIfNeeded(ctx);
 
     Metrics->WriteData.Update(msg->Count, msg->Size, msg->Time);
-    if (!UpdateAccessStats(msg->NodeId, ctx.Now()) ||
-        !UpdateLatencyStats(
-            msg->NodeId,
-            EFileStoreRequest::WriteData,
-            ctx.Now(),
-            msg->Time))
-    {
+    const bool accessUpdated = UpdateAccessStats(
+        msg->NodeId,
+        NProto::E_REGULAR_NODE,
+        ctx.Now());
+    const bool latencyUpdated = UpdateLatencyStats(
+        msg->NodeId,
+        NProto::E_REGULAR_NODE,
+        EFileStoreRequest::WriteData,
+        ctx.Now(),
+        msg->Time);
+
+    if (!accessUpdated || !latencyUpdated) {
         ReportDiagnosticStatsInsertFailed();
     }
     if (msg->IsOverloaded) {
@@ -297,7 +315,7 @@ void TIndexTabletActor::ExecuteTx_WriteData(
     SplitRange(
         args.ByteRange.FirstAlignedBlock(),
         args.ByteRange.AlignedBlockCount(),
-        BlockGroupSize,
+        GetBlockGroupSize(),
         [&] (ui32 blockOffset, ui32 blocksCount) {
             MarkMixedBlocksDeleted(
                 *db,
@@ -308,15 +326,18 @@ void TIndexTabletActor::ExecuteTx_WriteData(
         });
 
     for (ui64 b = args.ByteRange.FirstAlignedBlock();
-            b < args.ByteRange.FirstAlignedBlock() + args.ByteRange.AlignedBlockCount();
-            ++b)
+         b < args.ByteRange.FirstAlignedBlock() +
+                 args.ByteRange.AlignedBlockCount();
+         ++b)
     {
         WriteFreshBlock(
             *db,
             args.NodeId,
             args.CommitId,
             b,
-            args.Buffer->GetBlock(b - args.ByteRange.FirstAlignedBlock()));
+            TBlockDataHolder{
+                b - args.ByteRange.FirstAlignedBlock(),
+                args.Buffer});
     }
 
     if (args.ByteRange.UnalignedHeadLength()) {
@@ -361,7 +382,8 @@ void TIndexTabletActor::ExecuteTx_WriteData(
     }
 
     auto attrs = CopyAttrs(args.Node->Attrs, E_CM_MTIME);
-    if (args.ByteRange.End() > args.Node->Attrs.GetSize()) {
+    const bool sizeGrows = args.ByteRange.End() > args.Node->Attrs.GetSize();
+    if (sizeGrows) {
         attrs.SetSize(args.ByteRange.End());
     }
 
@@ -373,12 +395,21 @@ void TIndexTabletActor::ExecuteTx_WriteData(
         args.CommitId,
         attrs,
         args.Node->Attrs);
+
+    if (sizeGrows) {
+        StartNodeSizeUpdate(args.NodeId);
+        args.NodeSizeUpdateStarted = true;
+    }
 }
 
 void TIndexTabletActor::CompleteTx_WriteData(
     const TActorContext& ctx,
     TTxIndexTablet::TWriteData& args)
 {
+    if (args.NodeSizeUpdateStarted) {
+        EndNodeSizeUpdate(args.NodeId);
+    }
+
     InvalidateReadAheadCache(args.NodeId);
 
     RemoveInFlightRequest(*args.RequestInfo);
@@ -419,13 +450,18 @@ void TIndexTabletActor::CompleteTx_WriteData(
             args.ByteRange.Length,
             ctx.Now() - args.RequestInfo->StartedTs);
 
-        if (!UpdateAccessStats(args.NodeId, ctx.Now()) ||
-            !UpdateLatencyStats(
-                args.NodeId,
-                EFileStoreRequest::WriteData,
-                ctx.Now(),
-                ctx.Now() - args.RequestInfo->StartedTs))
-        {
+        const bool accessUpdated = UpdateAccessStats(
+            args.NodeId,
+            NProto::E_REGULAR_NODE,
+            ctx.Now());
+        const bool latencyUpdated = UpdateLatencyStats(
+            args.NodeId,
+            NProto::E_REGULAR_NODE,
+            EFileStoreRequest::WriteData,
+            ctx.Now(),
+            ctx.Now() - args.RequestInfo->StartedTs);
+
+        if (!accessUpdated || !latencyUpdated) {
             ReportDiagnosticStatsInsertFailed();
         }
 
@@ -437,7 +473,7 @@ void TIndexTabletActor::CompleteTx_WriteData(
     SplitRange(
         args.ByteRange.FirstAlignedBlock(),
         args.ByteRange.AlignedBlockCount(),
-        BlockGroupSize,
+        GetBlockGroupSize(),
         [&] (ui32 blockOffset, ui32 blocksCount) {
             TBlock block {
                 args.NodeId,

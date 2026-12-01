@@ -1,7 +1,5 @@
 #include "page_store.h"
 
-#include <cloud/storage/core/libs/common/error.h>
-
 #include <silk/fibers/mutex.h>
 #include <silk/util/logger.h>
 
@@ -16,55 +14,319 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TPage
+{
+    TBuffer Content;
+
+    //
+    // Lsn is used for additional correctness checks and for the Committed
+    // page it is not strictly equal to commit Lsn but is actually <= it.
+    //
+    // This happens because when we ReadForLookup we might actually read a
+    // version of the page which is newer than the last Lsn for which we
+    // already got commit confirmation.
+    //
+    // For Dirty pages we know the exact Lsn.
+    //
+
+    ui64 Lsn = 0;
+};
+
+enum class EPageState
+{
+    NotLoaded,
+    Loading,
+    Loaded,
+};
+
+struct TPageVersions
+{
+    TPage Committed;
+    TVector<TPage> Dirty;
+    EPageState State = EPageState::NotLoaded;
+
+    TVector<TPage>::iterator FindDirtyAtLsn(ui64 lsn)
+    {
+        auto* it = std::lower_bound(
+            Dirty.begin(),
+            Dirty.end(),
+            lsn,
+            [] (const TPage& page, ui64 lsn) {
+                return page.Lsn < lsn;
+            });
+        if (it == Dirty.end() || it->Lsn != lsn) {
+            return Dirty.end();
+        }
+
+        return it;
+    }
+
+    [[nodiscard]] ui64 LastLsn() const
+    {
+        //
+        // Lsn check is needed to filter out older versions in case of
+        // out-of-order commit acknowledgements.
+        //
+
+        if (Dirty && Committed.Lsn < Dirty.back().Lsn) {
+            return Dirty.back().Lsn;
+        }
+
+        return Committed.Lsn;
+    }
+
+    [[nodiscard]] TBuffer LastContent() const
+    {
+        //
+        // Lsn check is needed to filter out older versions in case of
+        // out-of-order commit acknowledgements.
+        //
+
+        if (Dirty && Committed.Lsn < Dirty.back().Lsn) {
+            return Dirty.back().Content;
+        }
+
+        return Committed.Content;
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+class TPageCache
+{
+public:
+    static constexpr ui64 InvalidPageNo = Max<ui64>();
+
+    class TSlot
+    {
+    private:
+        TPageVersions PV;
+        ui64 PageNo = InvalidPageNo;
+        bool Accessed = false;
+        bool Locked = false;
+
+        friend class TPageCache;
+
+    public:
+        TPageVersions& AccessPV()
+        {
+            return PV;
+        }
+    };
+
+private:
+    const ui64 PinnedPageCount;
+
+    using TLookupMap = THashMap<ui64, TSlot*>;
+    TLookupMap PageNo2Slot;
+    TDeque<TSlot> Slots;
+    ui64 ClockHand = 0;
+
+    ui64 Pins = 0;
+    ui64 Hits = 0;
+    ui64 Misses = 0;
+    ui64 Evictions = 0;
+
+public:
+    explicit TPageCache(ui64 pinnedPageCount, ui64 maxPages)
+        : PinnedPageCount(pinnedPageCount)
+        , Slots(maxPages)
+    {}
+
+public:
+    TSlot* Find(ui64 pageNo)
+    {
+        auto it = PageNo2Slot.find(pageNo);
+        if (it == PageNo2Slot.end()) {
+            return nullptr;
+        }
+
+        return it->second;
+    }
+
+    NProto::TError Acquire(ui64 pageNo, TSlot** slot)
+    {
+        TLookupMap::insert_ctx insertCtx{};
+        auto it = PageNo2Slot.find(pageNo, insertCtx);
+        if (it == PageNo2Slot.end()) {
+            ++Misses;
+
+            auto error = AcquireSlot(slot);
+            if (HasError(error)) {
+                return error;
+            }
+
+            (*slot)->PageNo = pageNo;
+            PageNo2Slot.insert_direct(std::make_pair(pageNo, *slot), insertCtx);
+
+            if (pageNo < PinnedPageCount) {
+                ++Pins;
+            }
+        } else {
+            ++Hits;
+
+            *slot = it->second;
+        }
+
+        (*slot)->Accessed = true;
+        return {};
+    }
+
+    static void Lock(TSlot& slot)
+    {
+        slot.Locked = true;
+    }
+
+    static void Unlock(TSlot& slot)
+    {
+        Y_ABORT_UNLESS(slot.Locked);
+        slot.Locked = false;
+    }
+
+    NProto::TError Clear()
+    {
+        //
+        // Check for invalid usage.
+        //
+
+        for (auto& [p, s]: PageNo2Slot) {
+            if (s->PV.Dirty) {
+                return MakeError(
+                    E_INVALID_STATE,
+                    TStringBuilder() << "Dirty page found upon clear: " << p);
+            }
+        }
+
+        //
+        // We're fine, clearing.
+        //
+
+        TLookupMap rep;
+
+        for (auto& [p, s]: PageNo2Slot) {
+            if (s->Locked) {
+                rep[p] = s;
+                continue;
+            }
+
+            if (s->PageNo < PinnedPageCount) {
+                --Pins;
+            }
+
+            *s = {};
+        }
+
+        PageNo2Slot.swap(rep);
+        return {};
+    }
+
+    [[nodiscard]] TPageStoreStats CollectStats() const
+    {
+        TPageStoreStats stats;
+        stats.PinnedPageCount = Pins;
+        stats.CachedPageCount = PageNo2Slot.size();
+        stats.CacheHits = Hits;
+        stats.CacheMisses = Misses;
+        stats.Evictions = Evictions;
+        return stats;
+    }
+
+private:
+    NProto::TError AcquireSlot(TSlot** slot)
+    {
+        for (ui64 i = 0; i < 2 * Slots.size(); ++i) {
+            const ui64 j = ClockHand++ % Slots.size();
+            auto& s = Slots[j];
+
+            const bool isPinnedSlot = s.PageNo < PinnedPageCount;
+
+            if (s.PageNo == InvalidPageNo) {
+                Y_ABORT_UNLESS(!s.Locked);
+                *slot = &s;
+                return {};
+            }
+
+            //
+            // Skipping:
+            // * pinned pages
+            // * the pages that are being read right now (Locked)
+            // * the pages with dirty versions
+            //
+
+            if (s.Locked || isPinnedSlot || s.PV.Dirty) {
+                continue;
+            }
+
+            if (!s.Accessed) {
+                ++Evictions;
+
+                PageNo2Slot.erase(s.PageNo);
+                s.PageNo = InvalidPageNo;
+                s.PV = {};
+                *slot = &s;
+                return {};
+            }
+
+            s.Accessed = false;
+        }
+
+        return MakeError(E_REJECTED, "could not acquire slot");
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 class TPageStore: public IPageStore
 {
 private:
     IStorageGroupPtr Storage;
 
 protected:
-    const ui64 PageSize;
+    const TPageStoreConfig Config;
 
 private:
-    struct TPage
-    {
-        TBuffer Content;
-        ui64 Lsn = 0;
-        bool Dirty = false;
-    };
-
-    // TODO(#5895): eviction strategy + size limit
-    using TPageCache = THashMap<ui64, TPage>;
     mutable TPageCache PageCache;
     mutable silk::FiberMutex Mutex;
 
+    ui64 LastCommittedLsn = 0;
     ui64 Lsn = 0;
     ui64 LastLinkedLsn = 0;
 
 public:
-    TPageStore(IStorageGroupPtr storage, ui64 pageSize)
+    TPageStore(IStorageGroupPtr storage, const TPageStoreConfig& config)
         : Storage(std::move(storage))
-        , PageSize(pageSize)
+        , Config(config)
+        , PageCache(Config.PinnedPageCount, Config.MaxCachedPageCount)
     {}
 
 public:
     ui64 GetPageSize() const override
     {
-        return PageSize;
+        return Config.PageSize;
     }
 
     ui64 AllocateLsn() override;
     ui64 LinkRecord(ui64 lsn) override;
     void InitLastLsn(ui64 lsn) override;
-    void CommitPages(const TVector<ui64>& pages) override;
-    void RollbackPages(const TVector<ui64>& pages) override;
+    void CommitPages(ui64 lsn, const TVector<ui64>& pages) override;
+    void RollbackPages(ui64 lsn, const TVector<ui64>& pages) override;
     NProto::TError WritePage(
         ui64 lsn,
         ui64 pageNo,
         TBuffer page,
         TVector<TPageGroup>& logRecord) override;
+    NProto::TError ReadPageForLookup(ui64 pageNo, TBuffer* page) const override;
     NProto::TError
-    ReadPage(ui64 lsn, ui64 pageNo, TBuffer* page) const override;
-    void Clear() override;
+    ReadPageForUpdate(ui64 lsn, ui64 pageNo, TBuffer* page) const override;
+    NProto::TError Clear() override;
+    TPageStoreStats CollectStats() const override;
+
+private:
+    NProto::TError DoReadPage(
+        TPageCache::TSlot& cacheSlot,
+        ui64 lsn,
+        ui64 pageNo,
+        TBuffer* page) const;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -97,27 +359,100 @@ void TPageStore::InitLastLsn(ui64 lsn)
         "lsn counter is already initialized: %lu, new value: %lu",
         Lsn,
         lsn);
+    LastCommittedLsn = lsn;
     Lsn = lsn;
     LastLinkedLsn = lsn;
 }
 
-void TPageStore::CommitPages(const TVector<ui64>& pages)
+void TPageStore::CommitPages(ui64 lsn, const TVector<ui64>& pages)
 {
     std::lock_guard g(Mutex);
     for (const ui64 pageNo: pages) {
-        auto* page = PageCache.FindPtr(pageNo);
-        Y_ABORT_UNLESS(page);
-        page->Dirty = false;
+        auto* cacheSlot = PageCache.Find(pageNo);
+        if (!cacheSlot) {
+            //
+            // Already evicted, do nothing.
+            //
+
+            continue;
+        }
+
+        auto& pv = cacheSlot->AccessPV();
+
+        auto* it = pv.FindDirtyAtLsn(lsn);
+
+        if (lsn <= pv.Committed.Lsn) {
+            //
+            // We might have received a commit notification for a later log
+            // record already - this version has been erased then. Or the page
+            // has been loaded after a later log record had been committed -
+            // the loaded version includes this one, so this version is
+            // obsolete and has to be erased along with the older ones.
+            //
+
+            if (it != pv.Dirty.end()) {
+                pv.Dirty.erase(it);
+            }
+
+            continue;
+        }
+
+        //
+        // This lsn must be present among the dirty ones because whenever we
+        // apply a later commit we update the Committed version as well so we
+        // should hit the previous if condition in case of log record commit
+        // reordering.
+        //
+
+        Y_ABORT_UNLESS(it != pv.Dirty.end());
+
+        //
+        // Everything up to this lsn is committed. Reflecting this in the cache.
+        //
+
+        pv.Committed = std::move(*it);
+        pv.Committed.Lsn = lsn;
+        pv.State = EPageState::Loaded;
+        pv.Dirty.erase(it);
     }
+
+    LastCommittedLsn = Max(LastCommittedLsn, lsn);
 }
 
-void TPageStore::RollbackPages(const TVector<ui64>& pages)
+void TPageStore::RollbackPages(ui64 lsn, const TVector<ui64>& pages)
 {
     std::lock_guard g(Mutex);
     for (const ui64 pageNo: pages) {
-        auto it = PageCache.find(pageNo);
-        Y_ABORT_UNLESS(it != PageCache.end());
-        PageCache.erase(it);
+        auto* cacheSlot = PageCache.Find(pageNo);
+        if (!cacheSlot) {
+            //
+            // Already evicted, do nothing.
+            //
+
+            continue;
+        }
+
+        //
+        // Commit failed. No later lsn should be marked as committed.
+        //
+
+        auto& pv = cacheSlot->AccessPV();
+
+        Y_ABORT_UNLESS(pv.Committed.Lsn < lsn);
+
+        //
+        // For the same reason the page must be present among the dirty ones.
+        //
+
+        auto* it = pv.FindDirtyAtLsn(lsn);
+        Y_ABORT_UNLESS(it != pv.Dirty.end());
+
+        //
+        // We'll probably trigger full shard reinit in such cases later but for
+        // now let's simply delete the rolled back version.
+        //
+
+        pv.Dirty.erase(it);
     }
 }
 
@@ -128,20 +463,10 @@ NProto::TError TPageStore::WritePage(
     TVector<TPageGroup>& logRecord)
 {
     std::lock_guard g(Mutex);
-    auto& p = PageCache[pageNo];
-
-    if (p.Dirty && p.Lsn != 0 && p.Lsn != lsn) {
-        //
-        // Doing it in the simplest way possible - just rejecting concurrent ops
-        // for each page. We can implement tracking different page versions for
-        // different lsns in the future if needed.
-        //
-
-        return MakeError(
-            E_REJECTED,
-            TStringBuilder()
-                << "dirty page (" << pageNo << ") with different lsn (" << p.Lsn
-                << " != " << lsn << ")");
+    TPageCache::TSlot* cacheSlot;
+    auto error = PageCache.Acquire(pageNo, &cacheSlot);
+    if (HasError(error)) {
+        return error;
     }
 
     //
@@ -180,73 +505,180 @@ NProto::TError TPageStore::WritePage(
     // Updating page cache.
     //
 
-    if (!p.Dirty) {
+    auto& pv = cacheSlot->AccessPV();
+    if (pv.State == EPageState::Loaded) {
         Y_ABORT_UNLESS(
-            p.Lsn <= lsn,
-            "p.Lsn=%lu, lsn=%lu, pageNo=%lu",
-            p.Lsn,
+            pv.Committed.Lsn < lsn,
+            "p.Committed.Lsn=%lu, lsn=%lu, pageNo=%lu",
+            pv.Committed.Lsn,
             lsn,
             pageNo);
     }
 
-    p = {.Content = std::move(page), .Lsn = lsn, .Dirty = true};
+    if (pv.Dirty) {
+        Y_ABORT_UNLESS(
+            pv.Dirty.back().Lsn <= lsn,
+            "p.Dirty.back().Lsn=%lu, lsn=%lu, pageNo=%lu",
+            pv.Dirty.back().Lsn,
+            lsn,
+            pageNo);
 
+        if (pv.Dirty.back().Lsn == lsn) {
+            pv.Dirty.back().Content = std::move(page);
+            return {};
+        }
+    }
+
+    pv.Dirty.push_back({.Content = std::move(page), .Lsn = lsn});
     return {};
 }
 
-void TPageStore::Clear()
+NProto::TError TPageStore::Clear()
 {
     std::lock_guard g(Mutex);
-    for ([[maybe_unused]] const auto& [pageNo, page]: PageCache) {
-        Y_ABORT_UNLESS(!page.Dirty, "dirty page in Clear: %lu", pageNo);
-    }
-    PageCache.clear();
+    return PageCache.Clear();
 }
 
-NProto::TError TPageStore::ReadPage(ui64 lsn, ui64 pageNo, TBuffer* page) const
+TPageStoreStats TPageStore::CollectStats() const
+{
+    std::lock_guard g(Mutex);
+    return PageCache.CollectStats();
+}
+
+NProto::TError TPageStore::ReadPageForLookup(ui64 pageNo, TBuffer* page) const
 {
     page->Clear();
 
-    TPageCache::iterator cachedPage;
+    TPageCache::TSlot* cacheSlot;
     {
         std::lock_guard g(Mutex);
 
-        TPageCache::insert_ctx insertCtx;
-        cachedPage = PageCache.find(pageNo, insertCtx);
-        if (cachedPage != PageCache.end()) {
-            //
-            // See the comment for WritePage() E_REJECTED error.
-            //
+        auto error = PageCache.Acquire(pageNo, &cacheSlot);
+        if (HasError(error)) {
+            return error;
+        }
 
-            if (cachedPage->second.Dirty && cachedPage->second.Lsn != lsn) {
-                return MakeError(
-                    E_REJECTED,
-                    TStringBuilder()
-                        << "dirty page (" << pageNo << ") with different lsn ("
-                        << cachedPage->second.Lsn << " != " << lsn << ")");
+        Y_ABORT_UNLESS(cacheSlot);
+        auto& pv = cacheSlot->AccessPV();
+
+        switch (pv.State) {
+            case EPageState::NotLoaded: {
+                pv.State = EPageState::Loading;
+                pv.Committed.Lsn = LastCommittedLsn;
+                break;
             }
 
-            *page = cachedPage->second.Content;
+            case EPageState::Loading: {
+                return MakeError(E_REJECTED, TStringBuilder() << "page "
+                    << pageNo << " is loading");
+            }
+
+            case EPageState::Loaded: {
+                *page = pv.Committed.Content;
+                return {};
+            }
+        }
+
+        TPageCache::Lock(*cacheSlot);
+    }
+
+    return DoReadPage(*cacheSlot, LastCommittedLsn, pageNo, page);
+}
+
+NProto::TError TPageStore::ReadPageForUpdate(
+    ui64 lsn,
+    ui64 pageNo,
+    TBuffer* page) const
+{
+    page->Clear();
+
+    TPageCache::TSlot* cacheSlot;
+    {
+        std::lock_guard g(Mutex);
+
+        auto error = PageCache.Acquire(pageNo, &cacheSlot);
+        if (HasError(error)) {
+            return error;
+        }
+
+        Y_ABORT_UNLESS(cacheSlot);
+        auto& pv = cacheSlot->AccessPV();
+
+        switch (pv.State) {
+            case EPageState::NotLoaded: {
+                if (pv.Dirty.empty()) {
+                    //
+                    // Nothing to return, need to load the page.
+                    //
+
+                    pv.State = EPageState::Loading;
+                    pv.Committed.Lsn = LastCommittedLsn;
+                }
+
+                break;
+            }
+
+            case EPageState::Loading: {
+                return MakeError(E_REJECTED, TStringBuilder() << "page "
+                    << pageNo << " is loading");
+            }
+
+            case EPageState::Loaded: {
+                break;
+            }
+        }
+
+        if (pv.State != EPageState::Loading) {
+            //
+            // We should not be trying to work with a page version older
+            // than the last dirty one.
+            //
+
+            Y_ABORT_UNLESS(
+                pv.LastLsn() <= lsn,
+                "cachedPage->second.LastLsn()=%lu, lsn=%lu, pageNo=%lu",
+                pv.LastLsn(),
+                lsn,
+                pageNo);
+
+            *page = pv.LastContent();
             return {};
         }
 
-        cachedPage = PageCache.insert_direct(
-            std::make_pair(
-                pageNo,
-                TPage{.Content = {}, .Lsn = lsn, .Dirty = true}),
-            insertCtx);
+        TPageCache::Lock(*cacheSlot);
     }
 
+    return DoReadPage(*cacheSlot, LastCommittedLsn, pageNo, page);
+}
+
+NProto::TError TPageStore::DoReadPage(
+    TPageCache::TSlot& cacheSlot,
+    ui64 lsn,
+    ui64 pageNo,
+    TBuffer* page) const
+{
     Y_DEFER
     {
         std::lock_guard g(Mutex);
 
-        if (page->Empty()) {
-            PageCache.erase(cachedPage);
-        } else {
-            cachedPage->second.Content = *page;
-            cachedPage->second.Dirty = false;
+        //
+        // A parallel write may have completed and replaced the Committed page
+        // version already - in this case we don't need to do anything.
+        // Otherwise we need to update the page.
+        //
+
+        auto& pv = cacheSlot.AccessPV();
+        if (pv.State != EPageState::Loaded) {
+            if (page->Empty()) {
+                pv.Committed = {};
+                pv.State = EPageState::NotLoaded;
+            } else {
+                pv.Committed.Content = *page;
+                pv.State = EPageState::Loaded;
+            }
         }
+
+        TPageCache::Unlock(cacheSlot);
     };
 
     if (!Storage) {
@@ -281,7 +713,7 @@ NProto::TError TPageStore::ReadPage(ui64 lsn, ui64 pageNo, TBuffer* page) const
                 << "unexpected page count: " << rpg.Content.size());
     }
 
-    if (rpg.Content[0].Size() < PageSize) {
+    if (rpg.Content[0].Size() < Config.PageSize) {
         return MakeError(
             E_BADMSG,
             TStringBuilder() << "lsn=" << lsn << ", pageNo=" << pageNo
@@ -297,16 +729,29 @@ NProto::TError TPageStore::ReadPage(ui64 lsn, ui64 pageNo, TBuffer* page) const
 class TMemPageStore: public TPageStore
 {
 public:
-    explicit TMemPageStore(ui64 pageSize)
-        : TPageStore(nullptr /* storage */, pageSize)
+    explicit TMemPageStore(const TPageStoreConfig& config)
+        : TPageStore(nullptr /* storage */, config)
     {}
 
-    NProto::TError ReadPage(ui64 lsn, ui64 pageNo, TBuffer* page) const override
+    NProto::TError
+        ReadPageForUpdate(ui64 lsn, ui64 pageNo, TBuffer* page) const override
     {
-        auto error = TPageStore::ReadPage(lsn, pageNo, page);
+        auto error = TPageStore::ReadPageForUpdate(lsn, pageNo, page);
         if (error.GetCode() == E_NOT_FOUND) {
             page->Clear();
-            page->Fill(0, PageSize);
+            page->Fill(0, GetPageSize());
+            return {};
+        }
+
+        return error;
+    }
+
+    NProto::TError ReadPageForLookup(ui64 pageNo, TBuffer* page) const override
+    {
+        auto error = TPageStore::ReadPageForLookup(pageNo, page);
+        if (error.GetCode() == E_NOT_FOUND) {
+            page->Clear();
+            page->Fill(0, GetPageSize());
             return {};
         }
 
@@ -318,14 +763,16 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-IPageStorePtr CreatePageStore(IStorageGroupPtr storage, ui64 pageSize)
+IPageStorePtr CreatePageStore(
+    IStorageGroupPtr storage,
+    const TPageStoreConfig& config)
 {
-    return std::make_shared<TPageStore>(std::move(storage), pageSize);
+    return std::make_shared<TPageStore>(std::move(storage), config);
 }
 
-IPageStorePtr CreateMemPageStore(ui64 pageSize)
+IPageStorePtr CreateMemPageStore(const TPageStoreConfig& config)
 {
-    return std::make_shared<TMemPageStore>(pageSize);
+    return std::make_shared<TMemPageStore>(config);
 }
 
 }   // namespace NCloud::NFileStore::NStorage::NFastShard

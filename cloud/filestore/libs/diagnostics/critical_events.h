@@ -54,7 +54,6 @@ namespace NCloud::NFileStore{
     xxx(LocalFsFailedToRefreshSnapshotsDir)                                    \
     xxx(LocalFsFailedToLoadSnapshotDir)                                        \
     xxx(IsNotDirectory)                                                        \
-    xxx(TryingToUseTwoBytesShardNoWithObsoleteHandles)                         \
     xxx(CounterIsNegative)                                                     \
     xxx(InvalidResponseLogEntry)                                               \
     xxx(InvalidateTimedOutRegionsError)                                        \
@@ -73,10 +72,13 @@ namespace NCloud::NFileStore{
     xxx(AvailabilityCountersMissingIntervals)                                  \
     xxx(PersistentStateSessionDirNotEmpty)                                     \
     xxx(ListNodesLocalNodeNotFound)                                            \
+    xxx(PersistentStateFileRequestedSizeTooSmall)                              \
     xxx(PersistentStateUnstatableEntry)                                        \
     xxx(PersistentStateUnlistableDir)                                          \
     xxx(DupCacheEntryRequestIdCollision)                                       \
     xxx(FastShardInitFailed)                                                   \
+    xxx(TabletRdmaCritEvent)                                                   \
+    xxx(ShardCreationStateResponseMissing)                                     \
 // FILESTORE_CRITICAL_EVENTS
 
 #define FILESTORE_CRITICAL_EVENTS_WITHOUT_LOGGING(xxx)                         \
@@ -117,6 +119,7 @@ namespace NCloud::NFileStore{
     xxx(DiagnosticStatsInsertFailed)                                           \
     xxx(AvailabilityCountersDoubleRegistration)                                \
     xxx(ForcedOperationUnexpectedState)                                        \
+    xxx(RdmaDuplicateRequestCookie)                                            \
 // FILESTORE_IMPOSSIBLE_EVENTS
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -15,10 +15,21 @@
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 #include <cloud/storage/core/libs/common/helpers.h>
 
+#include <cloud/storage/core/libs/common/compressed_bitmap.h>
+#include <cloud/storage/core/libs/common/compressed_bitmap_serialization.h>
+
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <contrib/ydb/core/base/hive.h>
+
+#include <contrib/libs/linux-headers/linux/posix_acl.h>
+#include <contrib/libs/linux-headers/linux/posix_acl_xattr.h>
+
+#include <google/protobuf/util/json_util.h>
+#include <google/protobuf/util/message_differencer.h>
+
+#include <util/generic/set.h>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -29,24 +40,366 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProtoPrivate::TGetFileSystemTopologyResponse GetFileSystemTopology(
-    TServiceClient& service,
-    const TString& fsId)
+using TPosixAcl = TVector<posix_acl_xattr_entry>;
+
+ui32 Permissions(const TString& value)
 {
-    NProtoPrivate::TGetFileSystemTopologyRequest request;
-    request.SetFileSystemId(fsId);
+    UNIT_ASSERT_C(
+        value.size() == 3 || value.size() == 9,
+        "Permission string must describe one ACL entry or a complete mode");
+
+    ui32 result = 0;
+    constexpr TStringBuf permissionChars = "rwx";
+    for (size_t i = 0; i < value.size(); ++i) {
+        UNIT_ASSERT_C(
+            value[i] == '-' || value[i] == permissionChars[i % 3],
+            "Invalid permission string: " << value);
+        if (value[i] != '-') {
+            result |= 1U << (value.size() - i - 1);
+        }
+    }
+    return result;
+}
+
+posix_acl_xattr_entry MakeAclEntry(
+    ui16 tag,
+    const TString& permissions,
+    ui32 id = ACL_UNDEFINED_ID)
+{
+    return {
+        .e_tag = tag,
+        .e_perm = static_cast<ui16>(Permissions(permissions)),
+        .e_id = id,
+    };
+}
+
+TString SerializeAcl(const TPosixAcl& acl)
+{
+    const posix_acl_xattr_header header = {POSIX_ACL_XATTR_VERSION};
+
+    TString value;
+    value.resize(sizeof(header) + acl.size() * sizeof(acl.front()));
+    std::memcpy(value.Detach(), &header, sizeof(header));
+    std::memcpy(
+        value.Detach() + sizeof(header),
+        acl.data(),
+        acl.size() * sizeof(acl.front()));
+    return value;
+}
+
+void SetFacl(
+    TServiceClient& service,
+    const THeaders& headers,
+    const TString& fileSystemId,
+    ui64 nodeId,
+    const TString& xattrName,
+    const TPosixAcl& acl)
+{
+    service.SetNodeXAttr(
+        headers,
+        fileSystemId,
+        nodeId,
+        xattrName,
+        SerializeAcl(acl));
+}
+
+TPosixAcl GetFacl(
+    TServiceClient& service,
+    const THeaders& headers,
+    const TString& fileSystemId,
+    ui64 nodeId,
+    const TString& xattrName)
+{
+    const auto response = service.GetNodeXAttr(
+        headers,
+        fileSystemId,
+        nodeId,
+        xattrName);
+    const TString& value = response->Record.GetValue();
+
+    UNIT_ASSERT_GE(value.size(), sizeof(posix_acl_xattr_header));
+    posix_acl_xattr_header header;
+    std::memcpy(&header, value.data(), sizeof(header));
+    UNIT_ASSERT_VALUES_EQUAL(POSIX_ACL_XATTR_VERSION, header.a_version);
+
+    const size_t entriesSize = value.size() - sizeof(header);
+    UNIT_ASSERT_VALUES_EQUAL(0, entriesSize % sizeof(posix_acl_xattr_entry));
+
+    TPosixAcl acl(entriesSize / sizeof(posix_acl_xattr_entry));
+    std::memcpy(
+        acl.data(),
+        value.data() + sizeof(header),
+        entriesSize);
+    return acl;
+}
+
+void AssertFacl(const TPosixAcl& expected, const TPosixAcl& actual)
+{
+    UNIT_ASSERT_VALUES_EQUAL(expected.size(), actual.size());
+    for (size_t i = 0; i < expected.size(); ++i) {
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            expected[i].e_tag,
+            actual[i].e_tag,
+            "ACL entry " << i << " has an unexpected tag");
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            expected[i].e_perm,
+            actual[i].e_perm,
+            "ACL entry " << i << " has unexpected permissions");
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            expected[i].e_id,
+            actual[i].e_id,
+            "ACL entry " << i << " has an unexpected id");
+    }
+}
+
+NProtoPrivate::TChangeStorageConfigResponse ExecuteChangeStorageConfig(
+    NProto::TStorageConfig config,
+    TServiceClient& service,
+    bool mergeWithConfig)
+{
+    NProtoPrivate::TChangeStorageConfigRequest request;
+    request.SetFileSystemId("test");
+    *request.MutableStorageConfig() = std::move(config);
+    request.SetMergeWithStorageConfigFromTabletDB(mergeWithConfig);
 
     TString buf;
     google::protobuf::util::MessageToJsonString(request, &buf);
-    const auto actionResponse =
-        service.ExecuteAction("getfilesystemtopology", buf);
-    NProtoPrivate::TGetFileSystemTopologyResponse response;
-    auto status = google::protobuf::util::JsonStringToMessage(
-        actionResponse->Record.GetOutput(),
-        &response);
+    const auto jsonResponse = service.ExecuteAction("changestorageconfig", buf);
 
+    NProtoPrivate::TChangeStorageConfigResponse response;
+    UNIT_ASSERT(google::protobuf::util::JsonStringToMessage(
+        jsonResponse->Record.GetOutput(),
+        &response).ok());
     return response;
 }
+
+NProto::TNodeAttr CreateNodeWithUmask(
+    TServiceClient& service,
+    const THeaders& headers,
+    const TCreateNodeArgs& args,
+    ui32 umask)
+{
+    auto request = service.CreateCreateNodeRequest(headers, args);
+    request->Record.SetUmask(umask);
+    auto response = service.SendAndRecvCreateNode(std::move(request));
+    UNIT_ASSERT_C(
+        SUCCEEDED(response->GetStatus()),
+        response->GetErrorReason());
+    return response->Record.GetNode();
+}
+
+NProto::TNodeAttr CreateHandleWithUmask(
+    TServiceClient& service,
+    const THeaders& headers,
+    const TString& fileSystemId,
+    ui64 nodeId,
+    const TString& name,
+    ui32 mode,
+    ui32 umask)
+{
+    auto request = service.CreateCreateHandleRequest(
+        headers,
+        fileSystemId,
+        nodeId,
+        name,
+        TCreateHandleArgs::CREATE);
+    request->Record.SetMode(mode);
+    request->Record.SetUmask(umask);
+    auto response = service.SendAndRecvCreateHandle(std::move(request));
+    UNIT_ASSERT_C(
+        SUCCEEDED(response->GetStatus()),
+        response->GetErrorReason());
+    return response->Record.GetNodeAttr();
+}
+
+void DoShouldApplyUmaskAndInheritDefaultAcl(
+    NProto::TStorageConfig config,
+    TServiceClient& service,
+    const TString& fileSystemId)
+{
+    THeaders headers;
+    auto createSessionResponse =
+        service.InitSession(headers, fileSystemId, "client");
+    const TString sessionId = headers.SessionId;
+    UNIT_ASSERT(createSessionResponse->Record.GetFileStore()
+                    .GetFeatures()
+                    .GetGuestPosixAclEnabled());
+
+    config.SetGuestPosixAclEnabled(false);
+    const auto response = ExecuteChangeStorageConfig(config, service, true);
+    UNIT_ASSERT_VALUES_EQUAL(
+        false,
+        response.GetStorageConfig().GetGuestPosixAclEnabled());
+
+    WaitForTabletStart(service);
+
+    createSessionResponse =
+        service.InitSession(headers, fileSystemId, "client", {}, true);
+    UNIT_ASSERT_VALUES_EQUAL(sessionId, headers.SessionId);
+    UNIT_ASSERT(createSessionResponse->Record.GetFileStore()
+                    .GetFeatures()
+                    .GetGuestPosixAclEnabled());
+
+    const ui32 umask = Permissions("----w--w-");
+
+    const auto testDir = CreateNodeWithUmask(
+        service,
+        headers,
+        TCreateNodeArgs::Directory(
+            RootNodeId,
+            "test-dir",
+            Permissions("rwxrwxrwx")),
+        umask);
+    UNIT_ASSERT_VALUES_EQUAL(Permissions("rwxr-xr-x"), testDir.GetMode());
+
+    const auto ordinaryFile = CreateNodeWithUmask(
+        service,
+        headers,
+        TCreateNodeArgs::File(
+            testDir.GetId(),
+            "ordinary-file",
+            Permissions("rw-rw-rw-")),
+        umask);
+    UNIT_ASSERT_VALUES_EQUAL(Permissions("rw-r--r--"), ordinaryFile.GetMode());
+
+    const auto ordinaryHandle = CreateHandleWithUmask(
+        service,
+        headers,
+        fileSystemId,
+        testDir.GetId(),
+        "ordinary-handle",
+        Permissions("rw-rw-rw-"),
+        umask);
+    UNIT_ASSERT_VALUES_EQUAL(
+        Permissions("rw-r--r--"),
+        ordinaryHandle.GetMode());
+
+    constexpr ui32 namedUid = 12345;
+    constexpr ui32 namedGid = 12346;
+    const TPosixAcl defaultAcl = {
+        MakeAclEntry(ACL_USER_OBJ, "rwx"),
+        MakeAclEntry(ACL_USER, "r-x", namedUid),
+        MakeAclEntry(ACL_GROUP_OBJ, "r--"),
+        MakeAclEntry(ACL_GROUP, "-wx", namedGid),
+        MakeAclEntry(ACL_MASK, "rwx"),
+        MakeAclEntry(ACL_OTHER, "---"),
+    };
+    SetFacl(
+        service,
+        headers,
+        fileSystemId,
+        testDir.GetId(),
+        "system.posix_acl_default",
+        defaultAcl);
+
+    const auto childFile = CreateNodeWithUmask(
+        service,
+        headers,
+        TCreateNodeArgs::File(
+            testDir.GetId(),
+            "child-file",
+            Permissions("rw-rw-rw-")),
+        umask);
+    const auto childHandle = CreateHandleWithUmask(
+        service,
+        headers,
+        fileSystemId,
+        testDir.GetId(),
+        "child-handle",
+        Permissions("rw-rw-rw-"),
+        umask);
+    const auto childDir = CreateNodeWithUmask(
+        service,
+        headers,
+        TCreateNodeArgs::Directory(
+            testDir.GetId(),
+            "child-dir",
+            Permissions("rwxrwxrwx")),
+        umask);
+
+    const TPosixAcl fileAccessAcl = {
+        MakeAclEntry(ACL_USER_OBJ, "rw-"),
+        MakeAclEntry(ACL_USER, "r-x", namedUid),
+        MakeAclEntry(ACL_GROUP_OBJ, "r--"),
+        MakeAclEntry(ACL_GROUP, "-wx", namedGid),
+        MakeAclEntry(ACL_MASK, "rw-"),
+        MakeAclEntry(ACL_OTHER, "---"),
+    };
+    UNIT_ASSERT_VALUES_EQUAL(Permissions("rw-rw----"), childFile.GetMode());
+    AssertFacl(
+        fileAccessAcl,
+        GetFacl(
+            service,
+            headers,
+            fileSystemId,
+            childFile.GetId(),
+            "system.posix_acl_access"));
+    UNIT_ASSERT_VALUES_EQUAL(Permissions("rw-rw----"), childHandle.GetMode());
+    AssertFacl(
+        fileAccessAcl,
+        GetFacl(
+            service,
+            headers,
+            fileSystemId,
+            childHandle.GetId(),
+            "system.posix_acl_access"));
+    UNIT_ASSERT_VALUES_EQUAL(Permissions("rwxrwx---"), childDir.GetMode());
+    AssertFacl(
+        defaultAcl,
+        GetFacl(
+            service,
+            headers,
+            fileSystemId,
+            childDir.GetId(),
+            "system.posix_acl_access"));
+    AssertFacl(
+        defaultAcl,
+        GetFacl(
+            service,
+            headers,
+            fileSystemId,
+            childDir.GetId(),
+            "system.posix_acl_default"));
+
+    const auto nestedFile = CreateNodeWithUmask(
+        service,
+        headers,
+        TCreateNodeArgs::File(
+            childDir.GetId(),
+            "nested-file",
+            Permissions("rw-rw-rw-")),
+        umask);
+    const auto nestedHandle = CreateHandleWithUmask(
+        service,
+        headers,
+        fileSystemId,
+        childDir.GetId(),
+        "nested-handle",
+        Permissions("rw-rw-rw-"),
+        umask);
+    UNIT_ASSERT_VALUES_EQUAL(Permissions("rw-rw----"), nestedFile.GetMode());
+    AssertFacl(
+        fileAccessAcl,
+        GetFacl(
+            service,
+            headers,
+            fileSystemId,
+            nestedFile.GetId(),
+            "system.posix_acl_access"));
+    UNIT_ASSERT_VALUES_EQUAL(
+        Permissions("rw-rw----"),
+        nestedHandle.GetMode());
+    AssertFacl(
+        fileAccessAcl,
+        GetFacl(
+            service,
+            headers,
+            fileSystemId,
+            nestedHandle.GetId(),
+            "system.posix_acl_access"));
+}
+
+////////////////////////////////////////////////////////////////////////////////
 
 void CheckShardsSize(
     const TShardedFileSystemConfig& fsConfig,
@@ -102,6 +455,26 @@ NProtoPrivate::TUnsafeChangeTabletStateResponse SetCompressNodeRef(
     return response;
 }
 
+bool IsShardCreatedInShardCreationState(
+    const NProtoPrivate::TFileSystemShardCreationState& state,
+    const ui32 shardIndex)
+{
+    if (shardIndex >= state.GetTargetShardCount()) {
+        return false;
+    }
+
+    const auto& proto = state.GetCreatedShardBitmap();
+    const ui64 bitCount = Max<ui64>(
+        proto.GetBitCount(),
+        shardIndex + 1,
+        ui64{1});
+
+    auto bitmap = LoadCompressedBitmap(proto, bitCount, MaxShardCount);
+    UNIT_ASSERT_C(!HasError(bitmap), FormatError(bitmap.GetError()));
+
+    return bitmap.GetResult()->Test(shardIndex);
+}
+
 auto GetFileSystemCounters(TTestEnv& env, const TString& fsId)
 {
     const auto counters = env.GetRuntime().GetAppData().Counters;
@@ -119,24 +492,6 @@ auto GetFileSystemCounters(TTestEnv& env, const TString& fsId)
     UNIT_ASSERT(subgroup);
 
     return subgroup;
-}
-
-void SetQuota(
-    TServiceClient& service,
-    const TString& fsId,
-    ui32 quotaId,
-    ui64 maxBytes,
-    ui64 maxNodes)
-{
-    NProtoPrivate::TSetQuotaRequest request;
-    request.SetFileSystemId(fsId);
-    request.SetQuotaId(quotaId);
-    request.SetMaxBytes(maxBytes);
-    request.SetMaxNodes(maxNodes);
-
-    TString buf;
-    google::protobuf::util::MessageToJsonString(request, &buf);
-    service.ExecuteAction("setquota", buf);
 }
 
 }   // namespace
@@ -526,54 +881,55 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+
         auto listQuotas = [&](const TString& fileSystemId)
         {
-            NProtoPrivate::TListQuotasRequest request;
-            request.SetFileSystemId(fileSystemId);
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-            auto jsonResponse = service.ExecuteAction("listquotas", buf);
-            NProtoPrivate::TListQuotasResponse response;
-            UNIT_ASSERT(google::protobuf::util::JsonStringToMessage(
-                jsonResponse->Record.GetOutput(), &response).ok());
-
-            return response.GetQuotas();
+            return service.ListQuotas(headers, fileSystemId)
+                ->Record.GetQuotas();
         };
 
-        {
-            NProtoPrivate::TSetQuotaRequest request;
-            request.SetFileSystemId(fsConfig.FsId);
-            request.SetQuotaId(42);
-            request.SetMaxBytes(1_GB);
-            request.SetMaxNodes(100);
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-            service.ExecuteAction("setquota", buf);
-        }
+        const ui32 quotaId =
+            service.SetQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         for (const auto& id: fsConfig.MainAndShardIds()) {
             const auto quotas = listQuotas(id);
             UNIT_ASSERT_VALUES_EQUAL_C(1, quotas.size(), id);
-            UNIT_ASSERT_VALUES_EQUAL_C(42u, quotas[0].GetQuotaId(), id);
+            UNIT_ASSERT_VALUES_EQUAL_C(quotaId, quotas[0].GetQuotaId(), id);
+            // the names are known to the main tablet only
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                id == fsConfig.FsId ? "quota" : "",
+                quotas[0].GetName(),
+                id);
             UNIT_ASSERT_VALUES_EQUAL_C(1_GB, quotas[0].GetMaxBytes(), id);
             UNIT_ASSERT_VALUES_EQUAL_C(100u, quotas[0].GetMaxNodes(), id);
         }
 
-        {
-            NProtoPrivate::TDeleteQuotaRequest request;
-            request.SetFileSystemId(fsConfig.FsId);
-            request.SetQuotaId(42);
+        // same name: the last received limits win, under the same id
+        UNIT_ASSERT_VALUES_EQUAL(
+            quotaId,
+            service.SetQuota(headers, fsConfig.FsId, "quota", 2_GB, 200)
+                ->Record.GetQuota()
+                .GetQuotaId());
 
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-            service.ExecuteAction("deletequota", buf);
+        for (const auto& id: fsConfig.MainAndShardIds()) {
+            const auto quotas = listQuotas(id);
+            UNIT_ASSERT_VALUES_EQUAL_C(1, quotas.size(), id);
+            UNIT_ASSERT_VALUES_EQUAL_C(quotaId, quotas[0].GetQuotaId(), id);
+            UNIT_ASSERT_VALUES_EQUAL_C(2_GB, quotas[0].GetMaxBytes(), id);
+            UNIT_ASSERT_VALUES_EQUAL_C(200u, quotas[0].GetMaxNodes(), id);
         }
+
+        service.DeleteQuota(headers, fsConfig.FsId, "quota");
 
         for (const auto& id: fsConfig.MainAndShardIds()) {
             UNIT_ASSERT_VALUES_EQUAL_C(0, listQuotas(id).size(), id);
         }
+
+        // a retry is a no-op
+        service.DeleteQuota(headers, fsConfig.FsId, "quota");
     }
 
     SERVICE_TEST(ShouldAggregateQuotaUsageAcrossShards)
@@ -581,19 +937,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
-        {
-            NProtoPrivate::TSetQuotaRequest request;
-            request.SetFileSystemId(fsConfig.FsId);
-            request.SetQuotaId(42);
-            request.SetMaxBytes(1_GB);
-            request.SetMaxNodes(100);
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-            service.ExecuteAction("setquota", buf);
-        }
-
         auto headers = service.InitSession(fsConfig.FsId, "client");
+
+        const ui32 quotaId =
+            service.SetQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         // attach the quota to a directory on main - files are regular nodes,
         // so main auto-routes their creation into shards (round-robin) and
@@ -609,7 +958,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SetNodeAttr(
             headers,
             fsConfig.FsId,
-            TSetNodeAttrArgs(dirId).SetQuotaId(42));
+            TSetNodeAttrArgs(dirId).SetQuotaId(quotaId));
 
         constexpr ui32 fileCount = 4;
         constexpr ui64 fileSize = 100;
@@ -629,17 +978,10 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         // a second, distinct quota that only ever lands on one shard (a
         // single file)
-        {
-            NProtoPrivate::TSetQuotaRequest request;
-            request.SetFileSystemId(fsConfig.FsId);
-            request.SetQuotaId(43);
-            request.SetMaxBytes(1_GB);
-            request.SetMaxNodes(100);
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-            service.ExecuteAction("setquota", buf);
-        }
+        const ui32 otherQuotaId =
+            service.SetQuota(headers, fsConfig.FsId, "other_quota", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         constexpr ui64 otherQuotaFileSize = 50;
         auto otherQuotaDirId =
@@ -652,7 +994,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SetNodeAttr(
             headers,
             fsConfig.FsId,
-            TSetNodeAttrArgs(otherQuotaDirId).SetQuotaId(43));
+            TSetNodeAttrArgs(otherQuotaDirId).SetQuotaId(otherQuotaId));
         auto otherQuotaFileId =
             service
                 .CreateNode(
@@ -668,8 +1010,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         for (const auto& shardId: fsConfig.ShardIds()) {
             const auto stats = GetStorageStats(service, shardId);
             const auto& usages = stats.GetStats().GetQuotaUsages();
-            UNIT_ASSERT_C(usages.contains(42), shardId);
-            const auto& usage = usages.at(42);
+            UNIT_ASSERT_C(usages.contains(quotaId), shardId);
+            const auto& usage = usages.at(quotaId);
             UNIT_ASSERT_C(usage.GetUsedNodes() > 0, shardId);
             UNIT_ASSERT_C(usage.GetUsedBytes() > 0, shardId);
         }
@@ -684,15 +1026,15 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         const auto& usages = aggregate.GetStats().GetQuotaUsages();
         UNIT_ASSERT_VALUES_EQUAL(2, usages.size());
 
-        UNIT_ASSERT(usages.contains(42));
-        const auto& usage42 = usages.at(42);
-        UNIT_ASSERT_VALUES_EQUAL(1 + fileCount, usage42.GetUsedNodes());
-        UNIT_ASSERT_VALUES_EQUAL(fileCount * fileSize, usage42.GetUsedBytes());
+        UNIT_ASSERT(usages.contains(quotaId));
+        const auto& usage = usages.at(quotaId);
+        UNIT_ASSERT_VALUES_EQUAL(1 + fileCount, usage.GetUsedNodes());
+        UNIT_ASSERT_VALUES_EQUAL(fileCount * fileSize, usage.GetUsedBytes());
 
-        UNIT_ASSERT(usages.contains(43));
-        const auto& usage43 = usages.at(43);
-        UNIT_ASSERT_VALUES_EQUAL(2, usage43.GetUsedNodes());
-        UNIT_ASSERT_VALUES_EQUAL(otherQuotaFileSize, usage43.GetUsedBytes());
+        UNIT_ASSERT(usages.contains(otherQuotaId));
+        const auto& otherUsage = usages.at(otherQuotaId);
+        UNIT_ASSERT_VALUES_EQUAL(2, otherUsage.GetUsedNodes());
+        UNIT_ASSERT_VALUES_EQUAL(otherQuotaFileSize, otherUsage.GetUsedBytes());
     }
 
     SERVICE_TEST(ShouldAggregateQuotaUsageInBackground)
@@ -700,19 +1042,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
-        {
-            NProtoPrivate::TSetQuotaRequest request;
-            request.SetFileSystemId(fsConfig.FsId);
-            request.SetQuotaId(42);
-            request.SetMaxBytes(1_GB);
-            request.SetMaxNodes(100);
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-            service.ExecuteAction("setquota", buf);
-        }
-
         auto headers = service.InitSession(fsConfig.FsId, "client");
+
+        const ui32 quotaId =
+            service.SetQuota(headers, fsConfig.FsId, "quota", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         auto dirId = service
                          .CreateNode(
@@ -723,7 +1058,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SetNodeAttr(
             headers,
             fsConfig.FsId,
-            TSetNodeAttrArgs(dirId).SetQuotaId(42));
+            TSetNodeAttrArgs(dirId).SetQuotaId(quotaId));
 
         auto fileId =
             service.CreateNode(headers, TCreateNodeArgs::File(dirId, "file"))
@@ -768,8 +1103,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             GetStorageStats(service, fsConfig.FsId, Max<ui32>() /* cacheTTL */);
         const auto& usages = response.GetStats().GetQuotaUsages();
         UNIT_ASSERT_VALUES_EQUAL(1, usages.size());
-        UNIT_ASSERT(usages.contains(42));
-        const auto& usage = usages.at(42);
+        UNIT_ASSERT(usages.contains(quotaId));
+        const auto& usage = usages.at(quotaId);
         UNIT_ASSERT_VALUES_EQUAL(2, usage.GetUsedNodes());
         UNIT_ASSERT_VALUES_EQUAL(data.size(), usage.GetUsedBytes());
     }
@@ -1700,6 +2035,38 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldApplyUmaskAndInheritDefaultAclWithoutShards)
+    {
+        auto config = MakeStorageConfig();
+        config.SetGuestPosixAclEnabled(true);
+
+        TTestEnv env({}, config);
+        const ui32 nodeIdx = env.AddDynamicNode();
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+
+        const TString fileSystemId = "test";
+        service.CreateFileStore(fileSystemId, 1'000);
+
+        DoShouldApplyUmaskAndInheritDefaultAcl(
+            config,
+            service,
+            fileSystemId);
+    }
+
+    SERVICE_TEST_DIR_CREATION_IN_SHARDS(
+        ShouldApplyUmaskAndInheritDefaultAclWithShards)
+    {
+        config.SetGuestPosixAclEnabled(true);
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        DoShouldApplyUmaskAndInheritDefaultAcl(
+            config,
+            service,
+            fsConfig.FsId);
+    }
+
     SERVICE_TEST(ShouldCreateDirectoryStructureInLeader)
     {
         TShardedFileSystemConfig fsConfig;
@@ -2086,6 +2453,170 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             E_IO,
             response->GetError().GetCode(),
             response->GetErrorReason());
+    }
+
+    void CheckListNodesWithLockedNodeRefs(bool useListNodesInternal)
+    {
+        NProto::TStorageConfig config;
+        config.SetUseListNodesInternal(useListNodesInternal);
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+
+        auto leaderHeaders = headers;
+        leaderHeaders.DisableMultiTabletForwarding = true;
+
+        service.CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file1"));
+
+        // removing the node directly from the shard leaves a NodeRef which
+        // points to a node missing in the shard
+        {
+            const auto node =
+                service
+                    .GetNodeAttr(
+                        leaderHeaders,
+                        fsConfig.FsId,
+                        RootNodeId,
+                        "file1")
+                    ->Record.GetNode();
+
+            auto shardHeaders = headers;
+            shardHeaders.FileSystemId = node.GetShardFileSystemId();
+            shardHeaders.DisableMultiTabletForwarding = true;
+            service.UnlinkNode(
+                shardHeaders,
+                RootNodeId,
+                node.GetShardNodeName());
+        }
+
+        // the directory tablet's response is patched to report the NodeRefs
+        // as locked and to report that there are more nodes to list
+
+        TVector<ui32> lockedNodeRefIndices;
+        TString cookie;
+
+        auto patchLeaderResponse = [&] (auto& record) {
+            for (const ui32 i: lockedNodeRefIndices) {
+                record.AddLockedNodeRefIndices(i);
+            }
+            lockedNodeRefIndices.clear();
+
+            if (cookie) {
+                record.SetCookie(cookie);
+                cookie.clear();
+            }
+        };
+
+        auto& runtime = env.GetRuntime();
+        runtime.SetEventFilter(
+            [&](auto& runtime, TAutoPtr<IEventHandle>& event)
+            {
+                Y_UNUSED(runtime);
+
+                switch (event->GetTypeRewrite()) {
+                    case TEvService::EvListNodesResponse: {
+                        using TResponse = TEvService::TEvListNodesResponse;
+                        patchLeaderResponse(
+                            event->template Get<TResponse>()->Record);
+                        break;
+                    }
+                    case TEvIndexTablet::EvListNodesInternalResponse: {
+                        using TResponse =
+                            TEvIndexTablet::TEvListNodesInternalResponse;
+                        patchLeaderResponse(
+                            event->template Get<TResponse>()->Record);
+                        break;
+                    }
+                }
+
+                return false;
+            });
+
+        const auto counters =
+            env.GetCounters()->FindSubgroup("component", "service");
+        UNIT_ASSERT(counters);
+        const auto counter =
+            counters->GetCounter("AppCriticalEvents/NodeNotFoundInShard");
+
+        // all the listed nodes are missing in the shards and there is nothing
+        // more to list
+        {
+            lockedNodeRefIndices = {0};
+            auto listing =
+                service.ListNodes(headers, fsConfig.FsId, RootNodeId)->Record;
+            UNIT_ASSERT_VALUES_EQUAL(0, listing.NamesSize());
+            UNIT_ASSERT_VALUES_EQUAL(0, listing.NodesSize());
+            UNIT_ASSERT_VALUES_EQUAL(0, counter->GetAtomic());
+        }
+
+        // all the listed nodes are missing in the shards but there are more
+        // nodes to list - an empty response would look like the end of the
+        // directory stream, the client should retry the listing instead
+        {
+            lockedNodeRefIndices = {0};
+            cookie = "cookie";
+            auto response = service.SendAndRecvListNodes(
+                headers,
+                fsConfig.FsId,
+                RootNodeId);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_REJECTED,
+                response->GetStatus(),
+                response->GetErrorReason());
+            UNIT_ASSERT_VALUES_EQUAL(0, counter->GetAtomic());
+        }
+
+        const auto nodeId2 =
+            service
+                .CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file2"))
+                ->Record.GetNode()
+                .GetId();
+
+        // the node missing in the shard is not reported as lost, the node
+        // present in the shard is listed
+        {
+            lockedNodeRefIndices = {0, 1};
+            auto listing =
+                service.ListNodes(headers, fsConfig.FsId, RootNodeId)->Record;
+            UNIT_ASSERT_VALUES_EQUAL(1, listing.NamesSize());
+            UNIT_ASSERT_VALUES_EQUAL(1, listing.NodesSize());
+            UNIT_ASSERT_VALUES_EQUAL("file2", listing.GetNames(0));
+            UNIT_ASSERT_VALUES_EQUAL(nodeId2, listing.GetNodes(0).GetId());
+            UNIT_ASSERT_VALUES_EQUAL(0, listing.LockedNodeRefIndicesSize());
+            UNIT_ASSERT_VALUES_EQUAL(0, counter->GetAtomic());
+        }
+
+        // the directory tablet's response is returned as is if the nodes
+        // are not fetched from the shards
+        {
+            lockedNodeRefIndices = {0, 1};
+            auto listing =
+                service.ListNodes(leaderHeaders, fsConfig.FsId, RootNodeId)
+                    ->Record;
+            UNIT_ASSERT_VALUES_EQUAL(2, listing.NamesSize());
+            UNIT_ASSERT_VALUES_EQUAL("file1", listing.GetNames(0));
+            UNIT_ASSERT_VALUES_EQUAL("file2", listing.GetNames(1));
+            UNIT_ASSERT_VALUES_EQUAL(2, listing.LockedNodeRefIndicesSize());
+            UNIT_ASSERT_VALUES_EQUAL(0, listing.GetLockedNodeRefIndices(0));
+            UNIT_ASSERT_VALUES_EQUAL(1, listing.GetLockedNodeRefIndices(1));
+        }
+
+        // a node missing in the shard is still reported as lost if its
+        // NodeRef was not locked
+        {
+            auto listing =
+                service.ListNodes(headers, fsConfig.FsId, RootNodeId)->Record;
+            UNIT_ASSERT_VALUES_EQUAL(1, listing.NamesSize());
+            UNIT_ASSERT_VALUES_EQUAL("file2", listing.GetNames(0));
+            UNIT_ASSERT_VALUES_EQUAL(1, counter->GetAtomic());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldNotReportNodesAsLostIfNodeRefsWereLockedUponListing)
+    {
+        CheckListNodesWithLockedNodeRefs(false /* useListNodesInternal */);
+        CheckListNodesWithLockedNodeRefs(true /* useListNodesInternal */);
     }
 
     SERVICE_TEST(ShouldListMultipleNodesWithGetNodeAttrBatch)
@@ -3277,8 +3808,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         auto headers = service.InitSession(fsConfig.FsId, "client");
 
-        SetQuota(service, fsConfig.FsId, 1, 1_GB, 100);
-        SetQuota(service, fsConfig.FsId, 2, 1_GB, 100);
+        const ui32 quota1Id =
+            service.SetQuota(headers, fsConfig.FsId, "quota1", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
+        const ui32 quota2Id =
+            service.SetQuota(headers, fsConfig.FsId, "quota2", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         const auto dirAId =
             service
@@ -3288,7 +3825,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SetNodeAttr(
             headers,
             fsConfig.FsId,
-            TSetNodeAttrArgs(dirAId).SetQuotaId(1));
+            TSetNodeAttrArgs(dirAId).SetQuotaId(quota1Id));
 
         const auto dirBId =
             service
@@ -3298,7 +3835,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SetNodeAttr(
             headers,
             fsConfig.FsId,
-            TSetNodeAttrArgs(dirBId).SetQuotaId(2));
+            TSetNodeAttrArgs(dirBId).SetQuotaId(quota2Id));
 
         // target inherits QuotaId 1 from dirA and lands in a shard,
         // external to both dirA and dirB
@@ -3345,7 +3882,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         service.SetNodeAttr(
             headers,
             fsConfig.FsId,
-            TSetNodeAttrArgs(dirCId).SetQuotaId(1));
+            TSetNodeAttrArgs(dirCId).SetQuotaId(quota1Id));
 
         auto linkResponse = service.CreateNode(
             headers,
@@ -3981,6 +4518,39 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             file.second,
             0,
             GenerateValidateData(fileSize, 0xBADF00D));
+    }
+
+    SERVICE_TEST(
+        ShouldNotEnableStrictFileSystemSizeEnforcementForOtherFileSystems)
+    {
+        // Resizing a filesystem with StrictFileSystemSizeEnforcement must not
+        // affect the filesystems created after it: resize used to merge this
+        // flag into the storage config shared by the whole service.
+        config.SetStrictFileSystemSizeEnforcementEnabled(false);
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        service.ResizeFileStore(
+            fsConfig.FsId,
+            fsConfig.MainFsBlockCount,
+            false /* force */,
+            0 /* shardCount */,
+            true /* enableStrictSizeMode */);
+        UNIT_ASSERT(GetFileSystemTopology(service, fsConfig.FsId)
+                        .GetStrictFileSystemSizeEnforcementEnabled());
+
+        const TString otherFsId = "other";
+        service.CreateFileStore(otherFsId, fsConfig.MainFsBlockCount);
+
+        const auto topology = GetFileSystemTopology(service, otherFsId);
+        UNIT_ASSERT_VALUES_EQUAL(2, topology.ShardFileSystemIdsSize());
+        UNIT_ASSERT(!topology.GetStrictFileSystemSizeEnforcementEnabled());
+        for (const auto& shardId: topology.GetShardFileSystemIds()) {
+            UNIT_ASSERT_C(
+                !GetFileSystemTopology(service, shardId)
+                     .GetStrictFileSystemSizeEnforcementEnabled(),
+                shardId);
+        }
     }
 
     SERVICE_TEST(
@@ -5540,8 +6110,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         env.GetRuntime().Send(toSend, nodeIdx);
         {
             auto response = service.RecvCreateFileStoreResponse();
-            UNIT_ASSERT_VALUES_EQUAL(
-                FormatError(createShardError),
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                createShardError.GetCode(),
+                response->GetError().GetCode(),
                 FormatError(response->GetError()));
         }
 
@@ -5554,8 +6125,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         env.GetRuntime().Send(toSend, nodeIdx);
         {
             auto response = service.RecvCreateFileStoreResponse();
-            UNIT_ASSERT_VALUES_EQUAL(
-                FormatError(configureShardError),
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                configureShardError.GetCode(),
+                response->GetError().GetCode(),
                 FormatError(response->GetError()));
         }
 
@@ -5590,6 +6162,137 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             fsId,
             service,
             {fsId, fsId + "_s1", fsId + "_s2"});
+    }
+
+    SERVICE_TEST(ShouldSkipCreatedShardsUponCreateRetry)
+    {
+        config.SetAutomaticShardCreationEnabled(true);
+        config.SetShardAllocationUnit(1_GB);
+        config.SetAutomaticallyCreatedShardSize(2_GB);
+        config.SetMaxShardManagementRequestsInFlight(1);
+        TTestEnv env({}, config);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        const TString fsId = "test";
+        const ui64 blockCount = 6_GB / 4_KB;
+
+        const ui64 failedShardIndex = 4;
+        const ui64 previousShardIndex = failedShardIndex - 1;
+        const TString failedShardId = TStringBuilder()
+                                      << fsId + "_s" << (failedShardIndex + 1);
+        const auto createShardError = MakeError(
+            E_REJECTED,
+            TStringBuilder() << "failed to create " << failedShardId);
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+
+        TAutoPtr<IEventHandle> failedShardCreateResponse;
+        auto prevFilter = env.GetRuntime().SetEventFilter(
+            [&](TTestActorRuntimeBase& runtime, TAutoPtr<IEventHandle>& ev)
+            {
+                switch (ev->GetTypeRewrite()) {
+                    case TEvSSProxy::EvCreateFileStoreRequest: {
+                        using TRequest = TEvSSProxy::TEvCreateFileStoreRequest;
+                        using TResponse =
+                            TEvSSProxy::TEvCreateFileStoreResponse;
+
+                        const auto* msg = ev->Get<TRequest>();
+                        if (msg->Config.GetFileSystemId() != failedShardId) {
+                            return false;
+                        }
+
+                        failedShardCreateResponse = new IEventHandle(
+                            ev->Sender,
+                            ev->Recipient,
+                            new TResponse(createShardError),
+                            0,   // flags
+                            ev->Cookie);
+
+                        return true;
+                    }
+
+                    case TEvIndexTablet::EvUnsafeChangeTabletStateResponse: {
+                        using TResponse = TEvIndexTablet::
+                            TEvUnsafeChangeTabletStateResponse;
+
+                        const auto* msg = ev->Get<TResponse>();
+                        if (failedShardCreateResponse &&
+                            msg->Record.HasShardCreationState() &&
+                            IsShardCreatedInShardCreationState(
+                                msg->Record.GetShardCreationState(),
+                                previousShardIndex))
+                        {
+                            runtime.Send(
+                                failedShardCreateResponse.Release(),
+                                nodeIdx);
+                        }
+                        break;
+                    }
+                }
+                return false;
+            });
+
+        service.SendCreateFileStoreRequest(fsId, blockCount);
+        {
+            auto response = service.RecvCreateFileStoreResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                createShardError.GetCode(),
+                response->GetError().GetCode(),
+                FormatError(response->GetError()));
+        }
+
+        env.GetRuntime().SetEventFilter(prevFilter);
+
+        TVector<TString> expected =
+            {fsId, fsId + "_s1", fsId + "_s2", fsId + "_s3", fsId + "_s4"};
+        auto listing = service.ListFileStores();
+        auto fsIds = listing->Record.GetFileStores();
+        TVector<TString> ids(fsIds.begin(), fsIds.end());
+        Sort(ids);
+        UNIT_ASSERT_VALUES_EQUAL(expected, ids);
+
+        TVector<TString> retryShardCreateRequests;
+        prevFilter = env.GetRuntime().SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& ev)
+            {
+                if (ev->GetTypeRewrite() !=
+                    TEvSSProxy::EvCreateFileStoreRequest)
+                {
+                    return false;
+                }
+
+                const auto* msg =
+                    ev->Get<TEvSSProxy::TEvCreateFileStoreRequest>();
+                const auto& fileSystemId = msg->Config.GetFileSystemId();
+                if (fileSystemId.StartsWith(fsId + ShardNumPrefix)) {
+                    retryShardCreateRequests.push_back(fileSystemId);
+                }
+
+                return false;
+            });
+
+        service.CreateFileStore(fsId, blockCount);
+
+        env.GetRuntime().SetEventFilter(prevFilter);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            TVector<TString>({fsId + "_s5", fsId + "_s6"}),
+            retryShardCreateRequests);
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        expected = {
+            fsId,
+            fsId + "_s1",
+            fsId + "_s2",
+            fsId + "_s3",
+            fsId + "_s4",
+            fsId + "_s5",
+            fsId + "_s6"};
+        DoTestShardedFileSystemConfigured(fsId, service, expected);
     }
 
     SERVICE_TEST(ShouldDeleteShardsBeThrottled)
@@ -5971,6 +6674,770 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         UNIT_ASSERT_VALUES_EQUAL(expected, ids);
     }
 
+    SERVICE_TEST(ShouldSkipCreatedShardsUponResizeRetry)
+    {
+        config.SetAutomaticShardCreationEnabled(true);
+        config.SetShardAllocationUnit(1_GB);
+        config.SetAutomaticallyCreatedShardSize(2_GB);
+        config.SetMaxShardManagementRequestsInFlight(1);
+        TTestEnv env({}, config);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        const TString fsId = "test";
+        const ui64 initBlockCount = 2_GB / 4_KB;
+        const ui64 newBlockCount = 6_GB / 4_KB;
+
+        const ui64 failedShardIndex = 4;
+        const ui64 previousShardIndex = failedShardIndex - 1;
+        const TString failedShardId = TStringBuilder()
+                                      << fsId + "_s" << (failedShardIndex + 1);
+        const auto createShardError = MakeError(
+            E_REJECTED,
+            TStringBuilder() << "failed to create " << failedShardId);
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        service.CreateFileStore(fsId, initBlockCount);
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        TVector<TString> expected = {fsId, fsId + "_s1", fsId + "_s2"};
+        auto listing = service.ListFileStores();
+        auto fsIds = listing->Record.GetFileStores();
+        TVector<TString> ids(fsIds.begin(), fsIds.end());
+        Sort(ids);
+        UNIT_ASSERT_VALUES_EQUAL(expected, ids);
+
+        auto topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(2, topology.ShardFileSystemIdsSize());
+
+        // Inject create shard failure for _s5.
+        TAutoPtr<IEventHandle> failedShardCreateResponse;
+        auto prevFilter = env.GetRuntime().SetEventFilter(
+            [&](TTestActorRuntimeBase& runtime, TAutoPtr<IEventHandle>& ev)
+            {
+                switch (ev->GetTypeRewrite()) {
+                    case TEvSSProxy::EvCreateFileStoreRequest: {
+                        using TRequest = TEvSSProxy::TEvCreateFileStoreRequest;
+                        using TResponse =
+                            TEvSSProxy::TEvCreateFileStoreResponse;
+
+                        const auto* msg = ev->Get<TRequest>();
+                        if (msg->Config.GetFileSystemId() != failedShardId) {
+                            return false;
+                        }
+
+                        failedShardCreateResponse = new IEventHandle(
+                            ev->Sender,
+                            ev->Recipient,
+                            new TResponse(createShardError),
+                            0,   // flags
+                            ev->Cookie);
+
+                        return true;
+                    }
+
+                    case TEvIndexTablet::EvUnsafeChangeTabletStateResponse: {
+                        using TResponse = TEvIndexTablet::
+                            TEvUnsafeChangeTabletStateResponse;
+
+                        const auto* msg = ev->Get<TResponse>();
+                        if (failedShardCreateResponse &&
+                            msg->Record.HasShardCreationState() &&
+                            IsShardCreatedInShardCreationState(
+                                msg->Record.GetShardCreationState(),
+                                previousShardIndex))
+                        {
+                            runtime.Send(
+                                failedShardCreateResponse.Release(),
+                                nodeIdx);
+                        }
+                        break;
+                    }
+                }
+                return false;
+            });
+
+        service.SendResizeFileStoreRequest(fsId, newBlockCount);
+        {
+            auto response = service.RecvResizeFileStoreResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                createShardError.GetCode(),
+                response->GetError().GetCode(),
+                FormatError(response->GetError()));
+        }
+
+        // Revert error injection.
+        env.GetRuntime().SetEventFilter(prevFilter);
+
+        // Shards _s3 & _s4 were created, but filesystem topology not updated.
+        expected =
+            {fsId, fsId + "_s1", fsId + "_s2", fsId + "_s3", fsId + "_s4"};
+        listing = service.ListFileStores();
+        fsIds = listing->Record.GetFileStores();
+        ids = TVector<TString>(fsIds.begin(), fsIds.end());
+        Sort(ids);
+        UNIT_ASSERT_VALUES_EQUAL(expected, ids);
+        // Topology still has 2 shards.
+        topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(2, topology.ShardFileSystemIdsSize());
+
+        // Now ResizeFileStore should resume shard creation, _s5 & _s6 to go.
+        {
+            TShardRequestCounter counters(env.GetRuntime(), fsId);
+
+            service.ResizeFileStore(fsId, newBlockCount);
+
+            UNIT_ASSERT_VALUES_EQUAL(2, counters.CreateRequests);
+            UNIT_ASSERT_VALUES_EQUAL(2, counters.CreateResponses);
+            UNIT_ASSERT_VALUES_EQUAL(1, counters.CreateMaxInFlight);
+        }
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        expected = {
+            fsId,
+            fsId + "_s1",
+            fsId + "_s2",
+            fsId + "_s3",
+            fsId + "_s4",
+            fsId + "_s5",
+            fsId + "_s6"};
+        DoTestShardedFileSystemConfigured(fsId, service, expected);
+
+        topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(6, topology.ShardFileSystemIdsSize());
+    }
+
+    SERVICE_TEST(ShouldConfigureShardsUponResizeRetryIfAllShardsWereCreated)
+    {
+        config.SetAutomaticShardCreationEnabled(true);
+        config.SetShardAllocationUnit(1_GB);
+        config.SetAutomaticallyCreatedShardSize(2_GB);
+        config.SetMaxShardManagementRequestsInFlight(1);
+        TTestEnv env({}, config);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        const TString fsId = "test";
+        const ui64 initBlockCount = 2_GB / 4_KB;
+        const ui64 newBlockCount = 6_GB / 4_KB;
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        service.CreateFileStore(fsId, initBlockCount);
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        auto topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(2, topology.ShardFileSystemIdsSize());
+
+        const auto configureShardsError =
+            MakeError(E_REJECTED, "failed to configure shards");
+
+        ui32 firstAttemptCreateRequests = 0;
+        TAutoPtr<IEventHandle> failedConfigureShardsResponse;
+        auto prevFilter = env.GetRuntime().SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& ev)
+            {
+                switch (ev->GetTypeRewrite()) {
+                    case TEvSSProxy::EvCreateFileStoreRequest: {
+                        ++firstAttemptCreateRequests;
+                        break;
+                    }
+
+                    case TEvIndexTablet::EvConfigureShardsRequest: {
+                        using TResponse =
+                            TEvIndexTablet::TEvConfigureShardsResponse;
+
+                        failedConfigureShardsResponse = new IEventHandle(
+                            ev->Sender,
+                            ev->Recipient,
+                            new TResponse(configureShardsError),
+                            0,   // flags
+                            ev->Cookie);
+
+                        return true;
+                    }
+                }
+
+                return false;
+            });
+
+        service.SendResizeFileStoreRequest(fsId, newBlockCount);
+        for (ui32 attempt = 0;
+             attempt < 100 && !failedConfigureShardsResponse;
+             ++attempt)
+        {
+            env.GetRuntime().DispatchEvents(
+                {},
+                TDuration::MilliSeconds(50));
+        }
+
+        UNIT_ASSERT(failedConfigureShardsResponse);
+        env.GetRuntime().Send(failedConfigureShardsResponse.Release(), nodeIdx);
+        {
+            auto response = service.RecvResizeFileStoreResponse();
+            UNIT_ASSERT_VALUES_EQUAL(
+                FormatError(configureShardsError),
+                FormatError(response->GetError()));
+        }
+
+        env.GetRuntime().SetEventFilter(prevFilter);
+
+        // During last resize we added 4 shards to previously existing 2 shards.
+        UNIT_ASSERT_VALUES_EQUAL(4, firstAttemptCreateRequests);
+
+        TVector<TString> expected = {
+            fsId,
+            fsId + "_s1",
+            fsId + "_s2",
+            fsId + "_s3",
+            fsId + "_s4",
+            fsId + "_s5",
+            fsId + "_s6"};
+        auto listing = service.ListFileStores();
+        auto fsIds = listing->Record.GetFileStores();
+        TVector<TString> ids(fsIds.begin(), fsIds.end());
+        Sort(ids);
+        UNIT_ASSERT_VALUES_EQUAL(expected, ids);
+
+        topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(2, topology.ShardFileSystemIdsSize());
+
+        ui32 retryCreateRequests = 0;
+        bool retryConfigureShardsRequestObserved = false;
+        prevFilter = env.GetRuntime().SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& ev)
+            {
+                switch (ev->GetTypeRewrite()) {
+                    case TEvSSProxy::EvCreateFileStoreRequest: {
+                        ++retryCreateRequests;
+                        break;
+                    }
+
+                    case TEvIndexTablet::EvConfigureShardsRequest: {
+                        retryConfigureShardsRequestObserved = true;
+                        break;
+                    }
+                }
+
+                return false;
+            });
+
+        service.SendResizeFileStoreRequest(fsId, newBlockCount);
+        for (ui32 attempt = 0;
+             attempt < 100 && !retryConfigureShardsRequestObserved;
+             ++attempt)
+        {
+            env.GetRuntime().DispatchEvents(
+                {},
+                TDuration::MilliSeconds(50));
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(0, retryCreateRequests);
+        UNIT_ASSERT(retryConfigureShardsRequestObserved);
+        {
+            auto response = service.RecvResizeFileStoreResponse();
+            UNIT_ASSERT_VALUES_EQUAL(
+                FormatError(MakeError(S_OK)),
+                FormatError(response->GetError()));
+        }
+
+        env.GetRuntime().SetEventFilter(prevFilter);
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        DoTestShardedFileSystemConfigured(fsId, service, expected);
+
+        topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(6, topology.ShardFileSystemIdsSize());
+    }
+
+    SERVICE_TEST(ShouldRejectResizeOnShardCreationStateUpdateError)
+    {
+        config.SetAutomaticShardCreationEnabled(true);
+        config.SetShardAllocationUnit(1_GB);
+        config.SetAutomaticallyCreatedShardSize(2_GB);
+        config.SetMaxShardManagementRequestsInFlight(1);
+        TTestEnv env({}, config);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        const TString fsId = "test";
+        const ui64 initBlockCount = 2_GB / 4_KB;
+        const ui64 newBlockCount = 6_GB / 4_KB;
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        service.CreateFileStore(fsId, initBlockCount);
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        auto topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(2, topology.ShardFileSystemIdsSize());
+
+        const ui32 lastCreatedShardIndex = 5;
+        const auto shardCreationStateUpdateError =
+            MakeError(E_ARGUMENT, "invalid shard creation state");
+
+        bool shardCreationStateUpdateErrorInjected = false;
+        auto prevFilter = env.GetRuntime().SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& ev)
+            {
+                if (ev->GetTypeRewrite() !=
+                    TEvIndexTablet::EvUnsafeChangeTabletStateResponse)
+                {
+                    return false;
+                }
+
+                using TResponse =
+                    TEvIndexTablet::TEvUnsafeChangeTabletStateResponse;
+
+                auto* msg = ev->Get<TResponse>();
+                if (shardCreationStateUpdateErrorInjected ||
+                    HasError(msg->GetError()) ||
+                    !msg->Record.HasShardCreationState() ||
+                    !IsShardCreatedInShardCreationState(
+                        msg->Record.GetShardCreationState(),
+                        lastCreatedShardIndex))
+                {
+                    return false;
+                }
+
+                msg->Record.MutableError()->CopyFrom(
+                    shardCreationStateUpdateError);
+                shardCreationStateUpdateErrorInjected = true;
+                return false;
+            });
+
+        service.SendResizeFileStoreRequest(fsId, newBlockCount);
+        {
+            auto response = service.RecvResizeFileStoreResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_REJECTED,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+
+        env.GetRuntime().SetEventFilter(prevFilter);
+        UNIT_ASSERT(shardCreationStateUpdateErrorInjected);
+
+        {
+            TShardRequestCounter counters(env.GetRuntime(), fsId);
+
+            service.ResizeFileStore(fsId, newBlockCount);
+
+            UNIT_ASSERT_VALUES_EQUAL(0, counters.CreateRequests);
+            UNIT_ASSERT_VALUES_EQUAL(6, counters.ConfigureRequests);
+            UNIT_ASSERT_VALUES_EQUAL(6, counters.ConfigureResponses);
+            UNIT_ASSERT_VALUES_EQUAL(1, counters.ConfigureMaxInFlight);
+        }
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        const TVector<TString> expected = {
+            fsId,
+            fsId + "_s1",
+            fsId + "_s2",
+            fsId + "_s3",
+            fsId + "_s4",
+            fsId + "_s5",
+            fsId + "_s6"};
+        DoTestShardedFileSystemConfigured(fsId, service, expected);
+
+        topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(6, topology.ShardFileSystemIdsSize());
+    }
+
+    SERVICE_TEST(ShouldRejectResizeWithoutNewShardsUponUnfinishedShardCreation)
+    {
+        config.SetAutomaticShardCreationEnabled(true);
+        config.SetShardAllocationUnit(1_GB);
+        config.SetAutomaticallyCreatedShardSize(2_GB);
+        config.SetMaxShardManagementRequestsInFlight(1);
+        TTestEnv env({}, config);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        const TString fsId = "test";
+
+        // A filesystem with two shards.
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        service.CreateFileStore(fsId, 2_GB / 4_KB);
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        // A resize to six shards fails after it has created the shards.
+        const ui32 lastCreatedShardIndex = 5;
+        bool errorInjected = false;
+        auto prevFilter = env.GetRuntime().SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& ev)
+            {
+                if (ev->GetTypeRewrite() !=
+                    TEvIndexTablet::EvUnsafeChangeTabletStateResponse)
+                {
+                    return false;
+                }
+
+                using TResponse =
+                    TEvIndexTablet::TEvUnsafeChangeTabletStateResponse;
+
+                auto* msg = ev->Get<TResponse>();
+                if (errorInjected || HasError(msg->GetError()) ||
+                    !msg->Record.HasShardCreationState() ||
+                    !IsShardCreatedInShardCreationState(
+                        msg->Record.GetShardCreationState(),
+                        lastCreatedShardIndex))
+                {
+                    return false;
+                }
+
+                *msg->Record.MutableError() = MakeError(E_REJECTED, "error");
+                errorInjected = true;
+                return false;
+            });
+
+        service.SendResizeFileStoreRequest(fsId, 6_GB / 4_KB);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            service.RecvResizeFileStoreResponse()->GetStatus());
+
+        env.GetRuntime().SetEventFilter(prevFilter);
+        UNIT_ASSERT(errorInjected);
+
+        // A resize that keeps the two shards should be rejected: the created
+        // shards are not in use yet.
+        service.SendResizeFileStoreRequest(
+            fsId,
+            8_GB / 4_KB,
+            false,   // force
+            2);      // shardCount
+        {
+            auto response = service.RecvResizeFileStoreResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_INVALID_STATE,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+
+        // The retry of the failed resize should succeed.
+        service.ResizeFileStore(fsId, 6_GB / 4_KB);
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        const auto topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(6, topology.ShardFileSystemIdsSize());
+    }
+
+    SERVICE_TEST(ShouldResendShardCreationStateAfterCasConflictUponResize)
+    {
+        config.SetAutomaticShardCreationEnabled(true);
+        config.SetShardAllocationUnit(1_GB);
+        config.SetAutomaticallyCreatedShardSize(2_GB);
+        config.SetMaxShardManagementRequestsInFlight(1);
+        TTestEnv env({}, config);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        const TString fsId = "test";
+        const ui64 initBlockCount = 2_GB / 4_KB;
+        const ui64 newBlockCount = 6_GB / 4_KB;
+        const ui32 firstNewShardIndex = 2;
+        const ui32 secondNewShardIndex = 3;
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        service.CreateFileStore(fsId, initBlockCount);
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        auto topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(2, topology.ShardFileSystemIdsSize());
+
+        bool casConflictInjected = false;
+        bool casResendObserved = false;
+        TActorId casConflictSender;
+        ui32 versionedUpdateRequests = 0;
+        ui32 expectedResendVersion = 0;
+
+        auto prevFilter = env.GetRuntime().SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& ev)
+            {
+                if (ev->GetTypeRewrite() !=
+                    TEvIndexTablet::EvUnsafeChangeTabletStateRequest)
+                {
+                    return false;
+                }
+
+                using TRequest =
+                    TEvIndexTablet::TEvUnsafeChangeTabletStateRequest;
+
+                auto* msg = ev->Get<TRequest>();
+                if (!msg->Record.HasShardCreationState()) {
+                    return false;
+                }
+
+                auto* state = msg->Record.MutableShardCreationState();
+                if (!state->HasVersion()) {
+                    return false;
+                }
+
+                ++versionedUpdateRequests;
+
+                if (!casConflictInjected &&
+                    IsShardCreatedInShardCreationState(
+                        *state,
+                        secondNewShardIndex))
+                {
+                    // Simulate a same-target concurrent writer winning the
+                    // CAS with a subset of our local bitmap. The real tablet
+                    // persists this request and bumps the version, so the
+                    // actor must merge the response and resend missing bits.
+                    const auto bitCount =
+                        state->GetCreatedShardBitmap().GetBitCount();
+                    NCloud::TCompressedBitmap bitmap(bitCount);
+                    bitmap.Set(firstNewShardIndex, firstNewShardIndex + 1);
+                    SaveCompressedBitmap(
+                        bitmap,
+                        bitCount,
+                        *state->MutableCreatedShardBitmap());
+
+                    casConflictInjected = true;
+                    casConflictSender = ev->Sender;
+                    expectedResendVersion = state->GetVersion() + 1;
+                    return false;
+                }
+
+                if (casConflictInjected && ev->Sender == casConflictSender &&
+                    state->GetVersion() == expectedResendVersion &&
+                    IsShardCreatedInShardCreationState(
+                        *state,
+                        firstNewShardIndex) &&
+                    IsShardCreatedInShardCreationState(
+                        *state,
+                        secondNewShardIndex))
+                {
+                    casResendObserved = true;
+                }
+
+                return false;
+            });
+
+        service.SendResizeFileStoreRequest(fsId, newBlockCount);
+        {
+            auto response = service.RecvResizeFileStoreResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+
+        env.GetRuntime().SetEventFilter(prevFilter);
+
+        UNIT_ASSERT_C(
+            casConflictInjected,
+            TStringBuilder()
+                << "versionedUpdateRequests=" << versionedUpdateRequests);
+        UNIT_ASSERT_C(
+            casResendObserved,
+            TStringBuilder()
+                << "versionedUpdateRequests=" << versionedUpdateRequests
+                << ", expectedResendVersion=" << expectedResendVersion);
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(6, topology.ShardFileSystemIdsSize());
+    }
+
+    SERVICE_TEST(ShouldFailResizeIfSavedShardCreationPlanDiffers)
+    {
+        config.SetAutomaticShardCreationEnabled(true);
+        config.SetShardAllocationUnit(1_GB);
+        config.SetAutomaticallyCreatedShardSize(2_GB);
+        config.SetMaxShardManagementRequestsInFlight(1);
+        TTestEnv env({}, config);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        service.CreateFileStore("test", 2_GB / 4_KB);
+        WaitForTabletStart(service);
+
+        // The tablet replies to a state save with the state of another plan.
+        using TRequest = TEvIndexTablet::TEvUnsafeChangeTabletStateRequest;
+        using TResponse = TEvIndexTablet::TEvUnsafeChangeTabletStateResponse;
+        TSet<TActorId> savers;
+        const auto requestObserver = env.GetRuntime().AddObserver<TRequest>(
+            [&](TRequest::TPtr& event)
+            {
+                const auto& record = event->Get()->Record;
+                if (record.GetShardCreationState().HasVersion()) {
+                    savers.insert(event->Sender);
+                }
+            });
+        const auto responseObserver = env.GetRuntime().AddObserver<TResponse>(
+            [&](TResponse::TPtr& event)
+            {
+                if (savers.contains(event->Recipient)) {
+                    auto* state =
+                        event->Get()->Record.MutableShardCreationState();
+                    state->SetTargetShardConfigHash(
+                        state->GetTargetShardConfigHash() + 1);
+                }
+            });
+
+        service.SendResizeFileStoreRequest("test", 6_GB / 4_KB);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_INVALID_STATE,
+            service.RecvResizeFileStoreResponse()->GetStatus());
+        UNIT_ASSERT(!savers.empty());
+
+        // The filesystem should keep its two shards.
+        const auto topology = GetFileSystemTopology(service, "test");
+        UNIT_ASSERT_VALUES_EQUAL(2, topology.ShardFileSystemIdsSize());
+    }
+
+    SERVICE_TEST(ShouldContinueThrottledResizeWithoutPersistentShardCreationState)
+    {
+        config.SetAutomaticShardCreationEnabled(true);
+        config.SetShardAllocationUnit(1_GB);
+        config.SetAutomaticallyCreatedShardSize(2_GB);
+        config.SetMaxShardManagementRequestsInFlight(1);
+        TTestEnv env({}, config);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        const TString fsId = "test";
+        const ui64 initBlockCount = 2_GB / 4_KB;
+        const ui64 newBlockCount = 6_GB / 4_KB;
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        service.CreateFileStore(fsId, initBlockCount);
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        TVector<TString> expected = {fsId, fsId + "_s1", fsId + "_s2"};
+        auto listing = service.ListFileStores();
+        auto fsIds = listing->Record.GetFileStores();
+        TVector<TString> ids(fsIds.begin(), fsIds.end());
+        Sort(ids);
+        UNIT_ASSERT_VALUES_EQUAL(expected, ids);
+
+        auto topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(2, topology.ShardFileSystemIdsSize());
+
+        ui32 shardCreationStateReadRequests = 0;
+        ui32 shardCreationStateUpdateRequests = 0;
+        ui32 oldTabletShardCreationStateResponses = 0;
+        auto prevFilter = env.GetRuntime().SetEventFilter(
+            [&](TTestActorRuntimeBase& runtime, TAutoPtr<IEventHandle>& ev)
+            {
+                switch (ev->GetTypeRewrite()) {
+                    case TEvIndexTablet::EvUnsafeChangeTabletStateRequest: {
+                        using TRequest = TEvIndexTablet::
+                            TEvUnsafeChangeTabletStateRequest;
+
+                        const auto* msg = ev->Get<TRequest>();
+                        if (!msg->Record.HasShardCreationState()) {
+                            break;
+                        }
+
+                        if (msg->Record.GetShardCreationState().HasVersion()) {
+                            ++shardCreationStateUpdateRequests;
+                        } else {
+                            ++shardCreationStateReadRequests;
+                        }
+                        break;
+                    }
+
+                    case TEvIndexTablet::EvUnsafeChangeTabletStateResponse: {
+                        using TResponse = TEvIndexTablet::
+                            TEvUnsafeChangeTabletStateResponse;
+
+                        const auto* msg = ev->Get<TResponse>();
+                        if (!msg->Record.HasShardCreationState()) {
+                            break;
+                        }
+
+                        ++oldTabletShardCreationStateResponses;
+                        // Simulate an old tablet binary that does not know the
+                        // ShardCreationState response field yet. The resize
+                        // actor must keep request throttling enabled and
+                        // continue without persistent shard creation state.
+                        runtime.Send(
+                            new IEventHandle(
+                                ev->Recipient,
+                                ev->Sender,
+                                new TResponse(),
+                                0,   // flags
+                                ev->Cookie),
+                            nodeIdx);
+
+                        return true;
+                    }
+                }
+
+                return false;
+            });
+
+        {
+            TShardRequestCounter counters(env.GetRuntime(), fsId);
+
+            service.ResizeFileStore(fsId, newBlockCount);
+
+            UNIT_ASSERT_VALUES_EQUAL(4, counters.CreateRequests);
+            UNIT_ASSERT_VALUES_EQUAL(4, counters.CreateResponses);
+            UNIT_ASSERT_VALUES_EQUAL(1, counters.CreateMaxInFlight);
+            UNIT_ASSERT_VALUES_EQUAL(6, counters.ConfigureRequests);
+            UNIT_ASSERT_VALUES_EQUAL(6, counters.ConfigureResponses);
+            UNIT_ASSERT_VALUES_EQUAL(1, counters.ConfigureMaxInFlight);
+        }
+
+        env.GetRuntime().SetEventFilter(prevFilter);
+
+        UNIT_ASSERT(shardCreationStateReadRequests);
+        UNIT_ASSERT_VALUES_EQUAL(0, shardCreationStateUpdateRequests);
+        UNIT_ASSERT_VALUES_EQUAL(1, oldTabletShardCreationStateResponses);
+
+        // waiting for IndexTablet start after the restart triggered by
+        // configureshards
+        WaitForTabletStart(service);
+
+        expected = {
+            fsId,
+            fsId + "_s1",
+            fsId + "_s2",
+            fsId + "_s3",
+            fsId + "_s4",
+            fsId + "_s5",
+            fsId + "_s6"};
+        DoTestShardedFileSystemConfigured(fsId, service, expected);
+
+        topology = GetFileSystemTopology(service, fsId);
+        UNIT_ASSERT_VALUES_EQUAL(6, topology.ShardFileSystemIdsSize());
+    }
+
     SERVICE_TEST(ShouldHandleErrorsDuringShardedFileSystemResize)
     {
         config.SetAutomaticShardCreationEnabled(true);
@@ -6129,8 +7596,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         env.GetRuntime().Send(toSend, nodeIdx);
         {
             auto response = service.RecvResizeFileStoreResponse();
-            UNIT_ASSERT_VALUES_EQUAL(
-                FormatError(createShardError),
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                createShardError.GetCode(),
+                response->GetError().GetCode(),
                 FormatError(response->GetError()));
         }
 
@@ -6143,8 +7611,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         env.GetRuntime().Send(toSend, nodeIdx);
         {
             auto response = service.RecvResizeFileStoreResponse();
-            UNIT_ASSERT_VALUES_EQUAL(
-                FormatError(configureShardError),
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                configureShardError.GetCode(),
+                response->GetError().GetCode(),
                 FormatError(response->GetError()));
         }
 
@@ -6405,63 +7874,6 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             request.SetShardNo(1);
             *request.AddShardFileSystemIds() = shard1Id;
             *request.AddShardFileSystemIds() = shard2Id;
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-            service.SendExecuteActionRequest("configureasshard", buf);
-            auto response = service.RecvExecuteActionResponse();
-            UNIT_ASSERT_VALUES_EQUAL_C(
-                S_OK,
-                response->GetStatus(),
-                response->GetErrorReason());
-        }
-
-        // file shard list should be a strict subset of the shard list
-        {
-            NProtoPrivate::TConfigureAsShardRequest request;
-            request.SetFileSystemId(shard1Id);
-            request.SetShardNo(1);
-            *request.AddShardFileSystemIds() = shard1Id;
-            *request.AddShardFileSystemIds() = shard2Id;
-            *request.AddFileShardFileSystemIds() = shard1Id;
-            *request.AddFileShardFileSystemIds() = "shard3";
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-            service.SendExecuteActionRequest("configureasshard", buf);
-            auto response = service.RecvExecuteActionResponse();
-            UNIT_ASSERT_VALUES_EQUAL_C(
-                E_ARGUMENT,
-                response->GetStatus(),
-                response->GetErrorReason());
-        }
-
-        {
-            NProtoPrivate::TConfigureAsShardRequest request;
-            request.SetFileSystemId(shard1Id);
-            request.SetShardNo(1);
-            *request.AddShardFileSystemIds() = shard1Id;
-            *request.AddShardFileSystemIds() = shard2Id;
-            *request.AddFileShardFileSystemIds() = shard1Id;
-            *request.AddFileShardFileSystemIds() = shard2Id;
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-            service.SendExecuteActionRequest("configureasshard", buf);
-            auto response = service.RecvExecuteActionResponse();
-            UNIT_ASSERT_VALUES_EQUAL_C(
-                E_ARGUMENT,
-                response->GetStatus(),
-                response->GetErrorReason());
-        }
-
-        {
-            NProtoPrivate::TConfigureAsShardRequest request;
-            request.SetFileSystemId(shard1Id);
-            request.SetShardNo(1);
-            *request.AddShardFileSystemIds() = shard1Id;
-            *request.AddShardFileSystemIds() = shard2Id;
-            *request.AddFileShardFileSystemIds() = shard1Id;
 
             TString buf;
             google::protobuf::util::MessageToJsonString(request, &buf);
@@ -7130,7 +8542,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             request.SetShardNo(1);
             request.AddShardFileSystemIds(fsConfig.Shard1Id);
             request.AddShardFileSystemIds(fsConfig.Shard2Id);
-            request.AddFileShardFileSystemIds(fsConfig.Shard1Id);
+            auto& fileShard = *request.MutableShardTopology()->AddShards();
+            fileShard.SetShardId(fsConfig.Shard1Id);
+            fileShard.SetRoleMask(
+                ProtoFlag(NProtoPrivate::TShardTopology::E_FILE));
+            auto& shard = *request.MutableShardTopology()->AddShards();
+            shard.SetShardId(fsConfig.Shard2Id);
+            shard.SetRoleMask(
+                ProtoFlag(NProtoPrivate::TShardTopology::E_DIRECTORY));
             request.SetDirectoryCreationInShardsEnabled(true);
 
             TString buf;
@@ -7155,7 +8574,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             request.SetFileSystemId(fsConfig.FsId);
             request.AddShardFileSystemIds(fsConfig.Shard1Id);
             request.AddShardFileSystemIds(fsConfig.Shard2Id);
-            request.AddFileShardFileSystemIds(fsConfig.Shard1Id);
+            auto& fileShard = *request.MutableShardTopology()->AddShards();
+            fileShard.SetShardId(fsConfig.Shard1Id);
+            fileShard.SetRoleMask(
+                ProtoFlag(NProtoPrivate::TShardTopology::E_FILE));
+            auto& shard = *request.MutableShardTopology()->AddShards();
+            shard.SetShardId(fsConfig.Shard2Id);
+            shard.SetRoleMask(
+                ProtoFlag(NProtoPrivate::TShardTopology::E_DIRECTORY));
             request.SetDirectoryCreationInShardsEnabled(true);
 
             TString buf;
@@ -7274,6 +8700,197 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         service.GetNodeAttr(headers, fsConfig.FsId, dir1_1Id, "file1");
         service.UnlinkNode(headers, dir1_1Id, "file1", false);
+
+        // The file shards own no devices in disk registry.
+        service.DestroySession(headers);
+        service.DestroyFileStore(fsConfig.FsId);
+    }
+
+    SERVICE_TEST(ShouldConfigureShardsByTopology)
+    {
+        using NProtoPrivate::TShardTopology;
+
+        // original configuration via shard ids, no topology
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        const auto configure =
+            [&](const NProtoPrivate::TConfigureShardsRequest& request)
+        {
+            TString buf;
+            google::protobuf::util::MessageToJsonString(request, &buf);
+            service.SendExecuteActionRequest("configureshards", buf);
+            return service.RecvExecuteActionResponse()->GetStatus();
+        };
+
+        // the reply should describe the shards with both roles
+        auto topology = GetFileSystemTopology(service, fsConfig.FsId)
+            .GetShardTopology();
+
+        UNIT_ASSERT_VALUES_EQUAL(2, topology.ShardsSize());
+        UNIT_ASSERT_VALUES_EQUAL(
+            ProtoFlag(TShardTopology::E_FILE) |
+            ProtoFlag(TShardTopology::E_DIRECTORY),
+            topology.GetShards(0).GetRoleMask());
+
+        // configuration via topology, no shard ids
+        topology.MutableShards(0)->SetRoleMask(
+            ProtoFlag(TShardTopology::E_FILE));
+        topology.MutableShards(0)->SetTabletId(123);
+        topology.MutableShards(1)->SetRoleMask(
+            ProtoFlag(TShardTopology::E_DIRECTORY));
+
+        NProtoPrivate::TConfigureShardsRequest request;
+        request.SetFileSystemId(fsConfig.FsId);
+        *request.MutableShardTopology() = topology;
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, configure(request));
+        WaitForTabletStart(service);
+
+        // the reply should have the configured topology and the shard ids
+        auto response = GetFileSystemTopology(service, fsConfig.FsId);
+        UNIT_ASSERT_VALUES_EQUAL(2, response.ShardFileSystemIdsSize());
+        UNIT_ASSERT(google::protobuf::util::MessageDifferencer::Equals(
+            topology,
+            response.GetShardTopology()));
+
+        // a topology with a repeated shard should be rejected
+        auto invalid = request;
+        *invalid.MutableShardTopology()->AddShards() = topology.GetShards(1);
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, configure(invalid));
+
+        // a topology with a shard without a role should be rejected
+        invalid = request;
+        invalid.MutableShardTopology()->MutableShards(1)->SetRoleMask(0);
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, configure(invalid));
+
+        // a topology without a shard for directories should be rejected
+        invalid.MutableShardTopology()->MutableShards(1)->SetRoleMask(
+            ProtoFlag(TShardTopology::E_FILE));
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, configure(invalid));
+
+        // resize via the service adds a shard
+        service.ResizeFileStore(
+            fsConfig.FsId,
+            fsConfig.MainFsBlockCount + fsConfig.ShardBlockCount);
+        WaitForTabletStart(service);
+
+        // the reply should keep the configured shards and add the new one
+        auto& shard3 = *topology.AddShards();
+        shard3.SetShardId(fsConfig.FsId + "_s3");
+        shard3.SetType(TShardTopology::E_ORDINARY);
+        shard3.SetRoleMask(
+            ProtoFlag(TShardTopology::E_FILE) |
+            ProtoFlag(TShardTopology::E_DIRECTORY));
+        UNIT_ASSERT(google::protobuf::util::MessageDifferencer::Equals(
+            topology,
+            GetFileSystemTopology(service, fsConfig.FsId).GetShardTopology()));
+
+        // a sender of the previous version adds a shard via shard ids
+        auto& shard4 = *topology.AddShards();
+        shard4.SetShardId(fsConfig.FsId + "_s4");
+        shard4.SetType(TShardTopology::E_ORDINARY);
+        shard4.SetRoleMask(
+            ProtoFlag(TShardTopology::E_FILE) |
+            ProtoFlag(TShardTopology::E_DIRECTORY));
+
+        request.ClearShardTopology();
+        for (const auto& shard: topology.GetShards()) {
+            request.AddShardFileSystemIds(shard.GetShardId());
+        }
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, configure(request));
+        WaitForTabletStart(service);
+
+        // the reply should keep the configured shards and add the new one
+        UNIT_ASSERT(google::protobuf::util::MessageDifferencer::Equals(
+            topology,
+            GetFileSystemTopology(service, fsConfig.FsId).GetShardTopology()));
+
+        // the shard list is cut by force via shard ids, no topology
+        request.ClearShardFileSystemIds();
+        request.AddShardFileSystemIds(fsConfig.Shard2Id);
+        request.SetForce(true);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, configure(request));
+        WaitForTabletStart(service);
+
+        // the reply should keep the remaining shard as it was configured
+        TShardTopology remaining;
+        *remaining.AddShards() = topology.GetShards(1);
+        UNIT_ASSERT(google::protobuf::util::MessageDifferencer::Equals(
+            remaining,
+            GetFileSystemTopology(service, fsConfig.FsId).GetShardTopology()));
+    }
+
+    SERVICE_TEST(ShouldUseShardListIfTopologyIsNotFilled)
+    {
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        // a tablet of the previous version replies with shard ids only
+        using TResponse = TEvIndexTablet::TEvGetFileSystemTopologyResponse;
+        const auto observer = env.GetRuntime().AddObserver<TResponse>(
+            [](TResponse::TPtr& event)
+            {
+                event->Get()->Record.ClearShardTopology();
+            });
+
+        // the service should destroy the shards from the list
+        service.DestroyFileStore(fsConfig.FsId);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            service.ListFileStores()->Record.FileStoresSize());
+    }
+
+    SERVICE_TEST(ShouldNotChangeFastShardsInTopology)
+    {
+        using NProtoPrivate::TShardTopology;
+
+        TShardedFileSystemConfig fsConfig;
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        const auto configure =
+            [&](const NProtoPrivate::TConfigureShardsRequest& request)
+        {
+            TString buf;
+            google::protobuf::util::MessageToJsonString(request, &buf);
+            service.SendExecuteActionRequest("configureshards", buf);
+            return service.RecvExecuteActionResponse()->GetStatus();
+        };
+
+        // the first shard is configured as a fast shard with a tablet id
+        NProtoPrivate::TConfigureShardsRequest request;
+        request.SetFileSystemId(fsConfig.FsId);
+        *request.MutableShardTopology() =
+            GetFileSystemTopology(service, fsConfig.FsId).GetShardTopology();
+        auto& fastShard = *request.MutableShardTopology()->MutableShards(0);
+        fastShard.SetType(TShardTopology::E_FASTSHARD);
+        fastShard.SetRoleMask(ProtoFlag(TShardTopology::E_FILE));
+        fastShard.SetTabletId(123);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, configure(request));
+        WaitForTabletStart(service);
+
+        // another tablet id of the fast shard should be rejected
+        auto invalid = request;
+        invalid.MutableShardTopology()->MutableShards(0)->SetTabletId(456);
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, configure(invalid));
+
+        // another type of the fast shard should be rejected
+        invalid = request;
+        invalid.MutableShardTopology()->MutableShards(0)->SetType(
+            TShardTopology::E_ORDINARY);
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, configure(invalid));
+
+        // a sender of the previous version configures via shard ids
+        auto listOnly = request;
+        listOnly.ClearShardTopology();
+        listOnly.AddShardFileSystemIds(fsConfig.Shard1Id);
+        listOnly.AddShardFileSystemIds(fsConfig.Shard2Id);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, configure(listOnly));
+        WaitForTabletStart(service);
+
+        // the reply should have the fast shard as it was configured
+        UNIT_ASSERT(google::protobuf::util::MessageDifferencer::Equals(
+            request.GetShardTopology(),
+            GetFileSystemTopology(service, fsConfig.FsId).GetShardTopology()));
     }
 
     SERVICE_TEST(ShouldResizeFileSystemWithDirectoryCreationInShardsEnabled)
@@ -8370,13 +9987,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         env.GetRuntime().DispatchEvents({}, TDuration::MilliSeconds(100));
         UNIT_ASSERT(unlinkNodeResponse);
 
-        service.SendListNodesRequest(headers, fsConfig.FsId, dirId);
-        auto listingResponse = service.RecvListNodesResponse();
         // all the listed node refs point to the nodes that are being unlinked
-        UNIT_ASSERT_VALUES_EQUAL_C(
-            E_REJECTED,
-            listingResponse->GetStatus(),
-            FormatError(listingResponse->GetError()));
+        // and there is nothing more to list
+        listing = service.ListNodes(headers, fsConfig.FsId, dirId)->Record;
+        UNIT_ASSERT_VALUES_EQUAL(0, listing.NodesSize());
+        UNIT_ASSERT_VALUES_EQUAL(0, listing.NamesSize());
 
         shouldIntercept = false;
         env.GetRuntime().Send(unlinkNodeResponse.release());
@@ -9591,82 +11206,6 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         UNIT_ASSERT_VALUES_EQUAL(1, listResponse->Record.NodesSize());
     }
 
-    // TODO(2566) get rid of this test after migration
-    SERVICE_TEST(ShouldReportSevenBytesHandlesCount)
-    {
-        config.SetStrictFileSystemSizeEnforcementEnabled(true);
-        TShardedFileSystemConfig fsConfig;
-        CREATE_ENV_AND_SHARDED_FILESYSTEM();
-
-        auto headers = service.InitSession(fsConfig.FsId, "client");
-
-        auto registry = env.GetRegistry();
-
-        // Create some number of nodes and handles
-        TVector<ui64> handles;
-        TVector<ui64> nodes;
-        const ui64 filesCount = 128;
-        for (ui64 i = 0; i < filesCount; ++i) {
-            auto createNodeResponse =
-                service.CreateNode(
-                        headers,
-                        TCreateNodeArgs::File(
-                            RootNodeId,
-                            TStringBuilder() << "file" << i))
-                    ->Record;
-            const ui64 nodeId = createNodeResponse.GetNode().GetId();
-            nodes.push_back(nodeId);
-
-            const ui64 shardNo = i % 2 + 1;
-            UNIT_ASSERT(!IsSeventhByteUsed(nodeId));
-            UNIT_ASSERT_VALUES_EQUAL(shardNo, ExtractShardNo(nodeId));
-
-            const ui64 handle = service.CreateHandle(
-                headers,
-                fsConfig.FsId,
-                nodeId,
-                "",
-                TCreateHandleArgs::RDWR)->Record.GetHandle();
-            handles.push_back(handle);
-
-            UNIT_ASSERT(!IsSeventhByteUsed(handle));
-            UNIT_ASSERT_VALUES_EQUAL(shardNo, ExtractShardNo(handle));
-        }
-
-        env.GetRuntime().AdvanceCurrentTime(TDuration::Seconds(15));
-        NActors::TDispatchOptions options;
-        // As the main tablet is restarted after ConfigureShards we need to
-        // dispatch shard count + 2 EvUpdateCounters events.
-        options.FinalEvents.emplace_back(
-            TDispatchOptions::TFinalEventCondition(
-                TEvIndexTabletPrivate::EvUpdateCounters,
-                fsConfig.ShardIds().size() + 2));
-        env.GetRuntime().DispatchEvents(options);
-
-        TTestRegistryVisitor visitor;
-        registry->Visit(TInstant::Zero(), visitor);
-
-        // We should not create new handles that use seventh byte
-        visitor.ValidateExpectedCounters({
-            {{{"sensor", "SevenBytesHandlesCount"}, {"filesystem", "test"}},
-                0},
-            {{{"sensor", "SevenBytesHandlesCount"}, {"filesystem", "test_s1"}},
-                0},
-            {{{"sensor", "SevenBytesHandlesCount"}, {"filesystem", "test_s2"}},
-                0},
-            {{{"sensor", "UsedHandlesCount"}, {"filesystem", "test"}},
-                0},
-            {{{"sensor", "UsedHandlesCount"}, {"filesystem", "test_s1"}},
-                filesCount / 2},
-            {{{"sensor", "UsedHandlesCount"}, {"filesystem", "test_s2"}},
-                filesCount / 2}
-        });
-
-        for (ui64 i = 0; i < handles.size(); i++) {
-            service.DestroyHandle(headers, fsConfig.FsId, nodes[i], handles[i]);
-        }
-    }
-
     void DoShouldReportStrictFileSystemSizeEnforcementMetrics(
         NProto::TStorageConfig& config,
         bool strictFileSystemSizeEnforcementEnabled,
@@ -10013,28 +11552,6 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
               1},
              {{{"sensor", "SevenBytesHandlesCount"}, {"filesystem", "test_s4"}},
               1}});
-
-        // Try to resize to more than MaxOneByteShardCount shards.
-        const ui64 newShardCount = MaxOneByteShardCount + 8;
-        const ui64 newFsSize =
-            shardBlockCount * (newShardCount - 1) + shardBlockCount / 2;
-        service.ResizeFileStore(fsId, newFsSize);
-
-        WaitForTabletStart(service);
-
-        // The filesystem should be resized to have 255 (MaxOneByteShardCount)
-        // shards and a critical event should be raised.
-        const auto counters =
-            env.GetCounters()->FindSubgroup("component", "service");
-        UNIT_ASSERT(counters);
-        const auto counter = counters->GetCounter(
-            "AppCriticalEvents/TryingToUseTwoBytesShardNoWithObsoleteHandles");
-
-        UNIT_ASSERT_EQUAL(1, counter->GetAtomic());
-
-        const auto response = GetStorageStats(service, fsId);
-        const auto& stats = response.GetStats();
-        UNIT_ASSERT_EQUAL(MaxOneByteShardCount, stats.GetShardStats().size());
     }
 
     SERVICE_TEST(ShouldReturnListNodesMissingFromShardsWithUnsafeFlag)

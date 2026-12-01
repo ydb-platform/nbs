@@ -1,5 +1,7 @@
 #include "client.h"
 
+#include "protocol.h"
+
 #include <library/cpp/monlib/service/pages/templates.h>
 
 namespace NCloud::NStorage::NRdma {
@@ -34,6 +36,27 @@ void TClientConfig::Validate(TLog& log)
             "QpRnrRetryCount=" << QpRnrRetryCount
                                << " is greater than 7, set QpRnrRetryCount=7");
         QpRnrRetryCount = ThreeBitsMax;
+    }
+    if (MaxEagerRequestBytes > MaxBufferSize) {
+        RDMA_WARN(
+            log,
+            "MaxEagerRequestBytes=" << MaxEagerRequestBytes
+                                    << " is greater than MaxBufferSize, set "
+                                       "MaxEagerRequestBytes="
+                                    << MaxBufferSize);
+        MaxEagerRequestBytes = MaxBufferSize;
+    }
+    const ui32 maxEagerResponseBytes =
+        Min<ui32>(MaxBufferSize, RDMA_MAX_EAGER_RESPONSE_BYTES);
+    if (MaxEagerResponseBytes > maxEagerResponseBytes) {
+        RDMA_WARN(
+            log,
+            "MaxEagerResponseBytes="
+                << MaxEagerResponseBytes << " is greater than "
+                << maxEagerResponseBytes << " (MaxBufferSize, at most "
+                << RDMA_MAX_EAGER_RESPONSE_BYTES
+                << "), set MaxEagerResponseBytes=" << maxEagerResponseBytes);
+        MaxEagerResponseBytes = maxEagerResponseBytes;
     }
     if (QpTimeout > FiveBitsMax) {
         RDMA_WARN(
@@ -85,6 +108,9 @@ void TClientConfig::DumpHtml(IOutputStream& out) const
                 ENTRY(QpRetryCount, static_cast<ui32>(QpRetryCount));
                 ENTRY(QpMinRnrTimer, static_cast<ui32>(QpMinRnrTimer));
                 ENTRY(QpRnrRetryCount, static_cast<ui32>(QpRnrRetryCount));
+                ENTRY(MaxEagerRequestBytes, MaxEagerRequestBytes);
+                ENTRY(MaxEagerResponseBytes, MaxEagerResponseBytes);
+                ENTRY(MaxInlineRequestBytes, MaxInlineRequestBytes);
                 ENTRY(UseMemoryWindows, UseMemoryWindows);
                 ENTRY(MemoryWindowsPoolSize, MemoryWindowsPoolSize);
             }

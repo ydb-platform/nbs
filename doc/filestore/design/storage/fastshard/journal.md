@@ -2,7 +2,7 @@
 
 The journal is the write-ahead log that the journalled device (see
 [storage-node.md](storage-node.md)) keeps in front of a raw storage device. The
-code lives in `cloud/fastshard/journal/impl`; the entry point is
+code lives in `cloud/fastshard/libs/journal/impl`; the entry point is
 `CreateJournalledDeviceV2`. The v1 device (`CreateJournalledDevice`) is a
 pass-through without a journal and is what the prototype still uses.
 
@@ -21,17 +21,26 @@ not merged yet answers `E_NOT_IMPLEMENTED`.
 
 ## Interface
 
-`IJournalledDevice` (`iface/journalled_device.h`) is what the stack exposes:
+`IJournalledDevice` (`iface/journalled_device.h`) is what the stack exposes.
+Its methods take and return plain types (`iface/types.h`), not the messages of
+the device protocol:
 
 | method | meaning |
 | --- | --- |
-| `WriteLogRecord` | write a record - a set of page groups tagged with an `Lsn` and the `PrevLsn` it chains from |
-| `ReadPages` | read pages, newest content wins, whether it is still in the journal or already on the device |
+| `WriteLogRecord` | write a record - a set of page ranges tagged with an `lsn` and the `prevLsn` it chains from |
+| `ReadPages` | read pages, newest content wins, whether it is still in the journal or already on the device. The result holds one buffer per requested page, in the order of the request, and `LastAckedLsn` |
 | `ReadJournalTail` | the records the journal still holds past a given lsn, in chain order - how a writer that restarts finds out what has been written |
-| `AdvanceLsnLowWatermark` | the writer no longer needs the records up to and including this lsn - they may be flushed to the data device and dropped |
+| `AdvanceWatermark` | the writer no longer needs the records up to and including this lsn - they may be flushed to the data device and dropped |
+| `WritePages` | write pages right to the data device, past the journal. The caller must not read or write the same pages at the same time |
 
-Every request must carry the `deviceUUID` the device was built with, and the
-page ranges of a single request must not intersect.
+The page ranges of a single request must not intersect.
+
+The device does not check which device a request is addressed to. The journal
+service (`cloud/fastshard/libs/journal/server`) finds the device by the
+`DeviceUUID` of the request, rejects an empty or unknown one, and converts
+the protocol messages to the arguments of the device and back
+(`server/proto_helpers.h`). The service method of `AdvanceWatermark` is
+`AdvanceLsnLowWatermark`.
 
 ## Layout
 
@@ -52,7 +61,7 @@ IKeyBufferStore              IDevicePageStore
 (key_buffer_store.cpp)       (device_page_store.cpp)
 "log meta": one entry        "log data": page allocator
 per record, keyed by         over a device, holds the
-PrevLsn                      record payloads
+Lsn                          record payloads
       |                             |
    IDevice                       IDevice
 ```
@@ -85,7 +94,8 @@ Three lsn marks describe the state of the journal:
 
 * `LastIndexedLsn` - the end of the chained run applied to the index. Every
   record up to it is acknowledged to the writer and readable from the journal.
-  Reads report it to the writer as `LastAckedLogSequenceNumber`.
+  Reads report it to the writer as `LastAckedLsn`
+  (`LastAckedLogSequenceNumber` in the protocol).
 * `LsnLowWatermark` - the writer no longer needs the records up to it. It is
   persisted in the journal metadata, and only records at or below it are
   flushed.
@@ -109,7 +119,7 @@ it occupies in the log data and on the data device.
 
 `IKeyBufferStore` (`key_buffer_store.h`) is a small persistent map of `ui64`
 key to buffer: restore everything, upsert a key, erase every key below a bound.
-The journal keeps one entry per record under its `PrevLsn` and the journal
+The journal keeps one entry per record under its `Lsn` and the journal
 metadata (format version and `LsnLowWatermark`) under a reserved key.
 
 On the device the map is laid out so that no write can corrupt what is already
@@ -144,12 +154,18 @@ pages orphaned by a crash mid-write come back as free.
 2. Insert the record into the chain. A record overlapping one already held is
    rejected; an exact duplicate (a retry) gets the held record's future
    instead of being written again.
-3. Allocate pages in the log data (`E_REJECTED` when the journal is full) and
-   write the payload.
-4. The page mappings are now known, so serialize the record and write it to
-   the log metadata under the key `PrevLsn`. The payload is written first and
-   the record second: the record is what a restore finds, so it may only point
-   at pages that are already written.
+3. Allocate pages in the log data (`E_REJECTED` when the journal is full). The
+   page mappings are now known, as is the crc32c of the payload, so serialize
+   the record with both.
+4. Write the payload to the log data and the record to the log metadata in
+   parallel, and wait for both. The record write is issued first: if the log
+   metadata rejects it right away, the payload is not written at all and its
+   pages are freed at once. The record is what a restore finds, and its
+   crc tells the restore whether the payload is there too - so a crash in
+   between the two writes leaves a torn record behind, never a record that
+   points at unwritten pages. The record of a failed payload write stays in the log
+   metadata until its lsn is written again or erased: the restore drops it by
+   its crc.
 5. Mark the record ready and walk forward from it, applying every ready record
    that continues the chain to the page index and completing each one's promise
    as it goes.
@@ -169,9 +185,16 @@ The journal pins the flushed barrier, looks the ranges up in the page index,
 and returns the mapped pages from the log data - only the pages it actually
 has, and only those written after the flushed lsn.
 
-The device pins the indexed barrier, asks the journal, reads the missing pages
-from the data device, and stitches the two responses together in the shape of
-the request. A page missing from both is an error.
+The journal answers at once with the ranges it does not hold (the missing
+ranges) and a future for the pages it does hold. Both lists follow the order of
+the request.
+
+The device pins the indexed barrier, asks the journal, and reads the missing
+ranges from the data device in parallel with the journal read. Then it merges
+the two page lists by position: it walks the requested pages in order and takes
+each page from the device if the current missing range covers it, and from the
+journal otherwise. The pages carry no page numbers, so the merge relies on the
+order of both lists. A page count that does not match the request is an error.
 
 ### Tail
 
@@ -182,7 +205,7 @@ count limit may be given.
 
 ### Watermark
 
-`AdvanceLsnLowWatermark` accepts a watermark up to `LastIndexedLsn`, persists
+`AdvanceWatermark` accepts a watermark up to `LastIndexedLsn`, persists
 it in the journal metadata, and only then moves the in-memory mark. Until the
 writer moves the watermark past a record, it stays in the journal and the data
 device is left untouched.
@@ -206,13 +229,20 @@ The device runs the cycle in the background, rescheduling it every 100 ms:
 
 `Start` restores the journal before serving anything:
 
-1. read every entry back from the log metadata and sort by key (`PrevLsn`);
+1. read every entry back from the log metadata and sort by key (`Lsn`);
 2. take `LsnLowWatermark` from the journal metadata entry;
-3. deserialize the records in chain order and initialize the chain, the index
-   and the flushed barrier from the first one;
-4. re-claim each record's pages in a freshly built page store, so the
+3. deserialize the records and walk the chain forward from its head, reading
+   the pages of each record above the watermark back to check them against its
+   crc: a torn one, or one whose pages cannot be read, ends the chain. A record
+   at or below the watermark is acked, which means both its writes are done, so
+   it is trusted without a read. Everything past the end of the chain - the
+   torn record, the records waiting behind a gap, stranded records - was never
+   acked and is dropped: the writer writes it again;
+4. initialize the chain, the index and the flushed barrier from the first
+   record;
+5. re-claim each record's pages in a freshly built page store, so the
    allocation state is derived from the records;
-5. insert each record, mark it ready and apply it to the index.
+6. insert each record, mark it ready and apply it to the index.
 
 The result is `LastIndexedLsn`, which the device uses to initialize the indexed
 barrier, and then the flush cycle starts.

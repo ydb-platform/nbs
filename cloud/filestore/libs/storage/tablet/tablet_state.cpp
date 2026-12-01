@@ -152,10 +152,11 @@ void TIndexTabletState::InitShardBalancer(const TStorageConfig& config)
                "filesystem without strict file system size enforcement.");
     }
 
+    // TODO(#8034): switch to shard topology
     const auto& shardIds = GetFileSystem().GetShardFileSystemIds();
     TVector<TString> balancerShardIds;
 
-    const auto& fileShardIds = GetFileSystem().GetFileShardFileSystemIds();
+    const auto fileShardIds = GetFileShardIds(GetFileSystem());
     if (fileShardIds.size()) {
         Impl->FileShardBalancer = CreateShardBalancer(
             config.GetShardBalancerPolicy(),
@@ -209,7 +210,6 @@ void TIndexTabletState::LoadState(
     LastStep = 1;
     LastCollectPerGenerationCounter = 0;
 
-    TruncateBlocksThreshold = config.GetMaxBlocksPerTruncateTx();
     SessionHistoryEntryCount = config.GetSessionHistoryEntryCount();
 
     ChannelMinFreeSpace = config.GetChannelMinFreeSpace() / 100.;
@@ -229,8 +229,16 @@ void TIndexTabletState::LoadState(
     FileSystemEventsEnabled = config.GetFileSystemEventsEnabled();
     FileSystemEventsDryRunModeEnabled =
         config.GetFileSystemEventsDryRunModeEnabled();
+    FileSystemListingEventsEnabled =
+        config.GetFileSystemListingEventsEnabled();
+
+    SizeToNodesRatio = config.GetSizeToNodesRatio();
 
     FileSystem.CopyFrom(fileSystem);
+    // TODO(#8034): remove after all tablets store the shard topology
+    RestoreShardTopology(
+        FileSystem.GetShardFileSystemIds(),
+        *FileSystem.MutableShardTopology());
     FileSystemStats.CopyFrom(fileSystemStats);
     TabletStorageInfo.CopyFrom(tabletStorageInfo);
     // Changing thresholds in the config may result in a massive amount of
@@ -293,9 +301,16 @@ void TIndexTabletState::LoadState(
     InitShardBalancer(config);
 }
 
-bool TIndexTabletState::UpdateAccessStats(ui64 nodeId, TInstant now)
+bool TIndexTabletState::UpdateAccessStats(
+    ui64 nodeId,
+    NProto::ENodeType nodeType,
+    TInstant now)
 {
-    return Impl->AccessTracker.UpdateAccessStats(nodeId, now);
+    if (!IsMainTablet() && nodeId == NProto::E_ROOT_NODE_ID) {
+        return true;
+    }
+
+    return Impl->AccessTracker.UpdateAccessStats(nodeId, nodeType, now);
 }
 
 TVector<TNodeAccessStats> TIndexTabletState::GetNodeAccessStats(
@@ -306,12 +321,17 @@ TVector<TNodeAccessStats> TIndexTabletState::GetNodeAccessStats(
 
 bool TIndexTabletState::UpdateLatencyStats(
     ui64 nodeId,
+    NProto::ENodeType nodeType,
     EFileStoreRequest requestType,
     TInstant now,
     TDuration latency)
 {
+    if (!IsMainTablet() && nodeId == NProto::E_ROOT_NODE_ID) {
+        return true;
+    }
+
     return Impl->LatencyTracker
-        .UpdateLatencyStats(nodeId, requestType, now, latency);
+        .UpdateLatencyStats(nodeId, nodeType, requestType, now, latency);
 }
 
 TVector<TNodeLatencyStats> TIndexTabletState::GetLatencyStats(
@@ -319,6 +339,12 @@ TVector<TNodeLatencyStats> TIndexTabletState::GetLatencyStats(
     ui32 n) const
 {
     return Impl->LatencyTracker.GetLatencyStats(now, n);
+}
+
+TVector<TRequestTypeLatencyStats>
+TIndexTabletState::GetRequestTypeLatencyStats() const
+{
+    return Impl->LatencyTracker.GetRequestTypeStats();
 }
 
 void TIndexTabletState::UpdateConfig(
@@ -338,6 +364,16 @@ void TIndexTabletState::UpdateConfig(
     InitShardBalancer(config);
 }
 
+void TIndexTabletState::SetRangeIdHasherType(
+    IIndexTabletDatabase& db,
+    ui32 type)
+{
+    FileSystem.SetRangeIdHasherType(type);
+    db.WriteFileSystem(FileSystem);
+
+    Impl->RangeIdHasher = CreateHasher(FileSystem);
+}
+
 void TIndexTabletState::SetFrozen(IIndexTabletDatabase& db, bool frozen)
 {
     FileSystem.SetFrozen(frozen);
@@ -349,6 +385,22 @@ void TIndexTabletState::SetCompressNodeRef(
     bool compressNodeRef)
 {
     FileSystem.SetCompressNodeRef(compressNodeRef);
+    db.WriteFileSystem(FileSystem);
+}
+
+void TIndexTabletState::SetGuestPosixAclEnabled(
+    IIndexTabletDatabase& db,
+    bool guestPosixAclEnabled)
+{
+    FileSystem.SetGuestPosixAclEnabled(guestPosixAclEnabled);
+    db.WriteFileSystem(FileSystem);
+}
+
+void TIndexTabletState::SetShardCreationState(
+    IIndexTabletDatabase& db,
+    const NProtoPrivate::TFileSystemShardCreationState& state)
+{
+    *FileSystem.MutableShardCreationState() = state;
     db.WriteFileSystem(FileSystem);
 }
 

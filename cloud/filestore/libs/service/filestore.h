@@ -12,6 +12,7 @@
 #include <cloud/filestore/public/api/protos/locks.pb.h>
 #include <cloud/filestore/public/api/protos/node.pb.h>
 #include <cloud/filestore/public/api/protos/ping.pb.h>
+#include <cloud/filestore/public/api/protos/quota.pb.h>
 #include <cloud/filestore/public/api/protos/server.pb.h>
 #include <cloud/filestore/public/api/protos/session.pb.h>
 
@@ -39,6 +40,7 @@ constexpr ui64 MaxNodes = static_cast<ui32>(NProto::E_FS_LIMITS_INODES);
 constexpr ui64 MaxXAttrName = NProto::E_FS_LIMITS_XATTR_NAME;
 constexpr ui64 MaxXAttrValue = NProto::E_FS_LIMITS_XATTR_VALUE;
 constexpr ui32 MaxQuotas = NProto::E_FS_LIMITS_QUOTAS;
+constexpr ui32 MaxQuotaName = NProto::E_FS_LIMITS_QUOTA_NAME;
 
 ////////////////////////////////////////////////////////////////////////////////
 

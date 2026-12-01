@@ -20,12 +20,10 @@ struct TCellManagerStub: public ICellManager
     [[nodiscard]] TCellConnectionFuture CreateConnection(
         const TString& cellId,
         const TString& fqdn,
-        const NClient::TClientAppConfigPtr& clientConfig,
         ICellConnectionObserverPtr observer) override
     {
         Y_UNUSED(cellId);
         Y_UNUSED(fqdn);
-        Y_UNUSED(clientConfig);
         Y_UNUSED(observer);
 
         return NThreading::MakeFuture(TResultOrError<ICellConnectionPtr>(
@@ -66,6 +64,16 @@ struct TCellManagerStub: public ICellManager
         Y_UNUSED(diskId);
         Y_UNUSED(timeout);
         return NThreading::MakeFuture(TVector<TCellDescribeResult>());
+    }
+
+    NThreading::TFuture<NProto::TError> SwitchDataTransport(
+        TString connectionId,
+        NProto::ECellDataTransport transport) override
+    {
+        Y_UNUSED(connectionId);
+        Y_UNUSED(transport);
+
+        return NThreading::MakeFuture(MakeError(E_NOT_IMPLEMENTED));
     }
 
     void Start() override

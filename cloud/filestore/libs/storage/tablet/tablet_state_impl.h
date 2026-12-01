@@ -22,7 +22,6 @@
 #include <cloud/filestore/libs/storage/tablet/model/shard_balancer.h>
 #include <cloud/filestore/libs/storage/tablet/model/throttler_logger.h>
 #include <cloud/filestore/libs/storage/tablet/model/throttling_policy.h>
-#include <cloud/filestore/libs/storage/tablet/model/truncate_queue.h>
 #include <cloud/filestore/libs/storage/tablet/model/verify.h>
 
 #include <cloud/storage/core/libs/common/byte_range.h>
@@ -73,10 +72,10 @@ struct TIndexTabletState::TImpl
     TLargeBlocks LargeBlocks;
     TCompactionMap CompactionMap;
     TGarbageQueue GarbageQueue;
-    TTruncateQueue TruncateQueue;
     TCacheReadBypass CacheReadBypass;
     TReadAheadCache ReadAheadCache;
     std::unique_ptr<IInMemoryIndexState> InMemoryIndexState;
+    THashMap<ui64, ui32> NodeId2InFlightSizeUpdates;
     TSet<ui64> OrphanNodeIds;
     TSet<ui64> DeferredNodeDestructionIds;
     TSet<TString> PendingNodeCreateInShardNames;
@@ -100,7 +99,6 @@ struct TIndexTabletState::TImpl
 
     explicit TImpl(const TFileStoreAllocRegistry& registry)
         : FreshBytes(registry.GetAllocator(EAllocatorTag::FreshBytes))
-        , FreshBlocks(registry.GetAllocator(EAllocatorTag::FreshBlocks))
         , MixedBlocks(registry.GetAllocator(EAllocatorTag::BlobMetaMap))
         , LargeBlocks(registry.GetAllocator(EAllocatorTag::LargeBlocks))
         , CompactionMap(registry.GetAllocator(EAllocatorTag::CompactionMap))

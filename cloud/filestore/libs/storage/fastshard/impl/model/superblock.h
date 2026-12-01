@@ -3,8 +3,9 @@
 #include "component.h"
 #include "page_store.h"
 
-#include <cloud/filestore/libs/service/error.h>
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
+
+#include <cloud/storage/core/libs/common/error.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
@@ -36,6 +37,8 @@ private:
     IPageStorePtr PageStore;
 
 public:
+    [[nodiscard]] static ui64 CalcRequiredPageCount();
+
     ui64 Init(ui64 firstPageNo, IPageStorePtr pageStore);
 
     [[nodiscard]] ui64 GetSlotCount() const

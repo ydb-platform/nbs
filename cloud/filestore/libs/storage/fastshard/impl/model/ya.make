@@ -6,6 +6,7 @@ SRCS(
     component.cpp
     format_page.cpp
     handle_table.cpp
+    hash_table_page_index.cpp
     helpers.cpp
     name_table.cpp
     node_table.cpp
@@ -16,7 +17,8 @@ SRCS(
 )
 
 PEERDIR(
-    cloud/fastshard/ipc
+    cloud/fastshard/libs/ipc
+    cloud/fastshard/libs/storage_group
 
     cloud/storage/core/libs/common
 
@@ -28,7 +30,6 @@ PEERDIR(
 PEERDIR(
     cloud/filestore/libs/service
     cloud/filestore/libs/storage/fastshard/iface
-    cloud/filestore/libs/storage/fastshard/storage_group
     cloud/filestore/libs/storage/model
 
     cloud/filestore/public/api/protos

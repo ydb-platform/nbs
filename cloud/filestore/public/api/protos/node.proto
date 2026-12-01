@@ -211,6 +211,17 @@ message TCreateNodeRequest
     // The QuotaId this new node should inherit, resolved by whichever tablet
     // owns the real parent and carried along for the cross-shard operation.
     uint32 QuotaId = 20;
+
+    bool GuestPosixAclEnabled = 21;
+
+    // POSIX ACLs inherited from the parent. These fields are resolved by the
+    // tablet that owns the parent directory and carried to the shard that
+    // creates the actual node.
+    bytes ParentDefaultAcl = 22;
+
+    // Access ACL derived from the parent directory’s default POSIX ACL
+    // and limited by the requested mode.
+    bytes ChildAccessAcl = 23;
 }
 
 message TCreateNodeResponse
@@ -379,6 +390,19 @@ message TListNodesResponse
     // Cookie will be set for partial answer due to limitations.
     bytes Cookie = 4;
 
+    // For how long (in milliseconds) the client is allowed to cache the
+    // returned Nodes. Zero means that caching is not allowed.
+    uint32 NodeCacheTTL = 5;
+
+    // For how long (in milliseconds) the client is allowed to cache the
+    // returned NodeRefs. Zero means that caching is not allowed.
+    uint32 NodeRefCacheTTL = 6;
+
+    // Indices (in Names) of the external NodeRefs which were locked by a
+    // running write operation (e.g. CreateNode, UnlinkNode or RenameNode) at
+    // the moment of listing.
+    repeated uint32 LockedNodeRefIndices = 7;
+
     // Optional response headers.
     TResponseHeaders Headers = 1000;
 }
@@ -514,6 +538,29 @@ message TGetNodeAttrResponse
     // parent-id + name pair.
     bool IsNodeRefLocked = 3;
 
+    // For how long (in milliseconds) the client is allowed to cache the
+    // returned Node. Zero means that caching is not allowed.
+    uint32 NodeCacheTTL = 4;
+
+    // For how long (in milliseconds) the client is allowed to cache the
+    // NodeRef. Set only for the requests with parent-id + name pair. Zero
+    // means that caching is not allowed.
+    uint32 NodeRefCacheTTL = 5;
+
+    // Identifier of the backend component which sends the invalidations of the
+    // cached Node (see FileSystemEvents). Upon the loss of the connection to it
+    // the client gets IFileSystemEventHandler::OnDisconnect with the same
+    // identifier: the invalidations may have been lost. Set only along with a
+    // nonzero NodeCacheTTL.
+    uint64 NodeCacheSourceId = 6;
+
+    // Identifier of the backend component which sends the invalidations of the
+    // cached NodeRef (see FileSystemEvents). Upon the loss of the connection to
+    // it the client gets IFileSystemEventHandler::OnDisconnect with the same
+    // identifier: the invalidations may have been lost. Set only along with a
+    // nonzero NodeRefCacheTTL.
+    uint64 NodeRefCacheSourceId = 7;
+
     // Optional response headers.
     TResponseHeaders Headers = 1000;
 }
@@ -546,6 +593,18 @@ message TGetNodeXAttrResponse
 
     // Version of set value.
     uint64 Version = 3;
+
+    // For how long (in milliseconds) the client is allowed to cache the
+    // attribute value or, for E_FS_NOXATTR, its absence. Zero means that
+    // caching is not allowed.
+    uint32 XAttrCacheTTL = 4;
+
+    // Identifier of the backend component which sends the invalidations of the
+    // cached attribute (see FileSystemEvents). Upon the loss of the connection
+    // to it the client gets IFileSystemEventHandler::OnDisconnect with the same
+    // identifier: the invalidations may have been lost. Set only along with a
+    // nonzero XAttrCacheTTL.
+    uint64 XAttrCacheSourceId = 5;
 
     // Optional response headers.
     TResponseHeaders Headers = 1000;
@@ -589,6 +648,17 @@ message TSetNodeXAttrResponse
 
     // Version of set value.
     uint64 Version = 2;
+
+    // For how long (in milliseconds) the client is allowed to cache the set
+    // attribute value. Zero means that caching is not allowed.
+    uint32 XAttrCacheTTL = 3;
+
+    // Identifier of the backend component which sends the invalidations of the
+    // cached attribute (see FileSystemEvents). Upon the loss of the connection
+    // to it the client gets IFileSystemEventHandler::OnDisconnect with the same
+    // identifier: the invalidations may have been lost. Set only along with a
+    // nonzero XAttrCacheTTL.
+    uint64 XAttrCacheSourceId = 4;
 
     // Optional response headers.
     TResponseHeaders Headers = 1000;

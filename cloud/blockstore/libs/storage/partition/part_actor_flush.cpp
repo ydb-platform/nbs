@@ -203,6 +203,7 @@ void TFlushActor::WriteBlobs(const TActorContext& ctx)
                 req.BlobContent.GetGuardedSgList(),
                 0,      // blockSizeForChecksums
                 true,   // async
+                false,  // compressedSizeEstimationCandidate
                 BlobStorageAsyncRequestTimeout
                     ? ctx.Now() + BlobStorageAsyncRequestTimeout
                     : TInstant::Max()   // deadline
@@ -439,25 +440,62 @@ TFlushedCommitIds BuildFlushedCommitIdsFromChannel(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void TPartitionActor::EnqueueFlushIfNeeded(const TActorContext& ctx)
+TPartitionActor::TFlushThresholds TPartitionActor::BuildFlushThresholds(
+    const TStorageConfig& config,
+    const NProto::TPartitionConfig& partitionConfig)
 {
-    if (State->GetFlushState().GetOperationState().Status != EOperationStatus::Idle) {
-        // already enqueued
-        return;
-    }
+    const auto mediaKind = partitionConfig.GetStorageMediaKind();
+    const bool isSSD = mediaKind == NProto::STORAGE_MEDIA_SSD;
 
+    return {
+        .FreshBlockByteCount = GetFlushThreshold(
+            config,
+            mediaKind,
+            partitionConfig.GetBlocksCount() * partitionConfig.GetBlockSize()),
+        .FreshBlobCount = isSSD ? config.GetFreshBlobCountFlushThresholdSSD()
+                                : config.GetFreshBlobCountFlushThresholdHDD(),
+        .FreshBlobByteCount =
+            isSSD ? config.GetFreshBlobByteCountFlushThresholdSSD()
+                  : config.GetFreshBlobByteCountFlushThresholdHDD(),
+    };
+}
+
+bool TPartitionActor::ShouldFlush(const TActorContext& ctx)
+{
     const ui32 freshBlockByteCount =
         State->GetUnflushedFreshBlocksCount() * State->GetBlockSize();
     const ui64 freshBlobCount = State->GetUnflushedFreshBlobCount();
     const ui64 freshBlobByteCount = State->GetUnflushedFreshBlobByteCount();
 
-    const bool shouldFlush =
-        !State->IsLoadStateFinished() ||
-        freshBlockByteCount >= Config->GetFlushThreshold() ||
-        freshBlobCount >= Config->GetFreshBlobCountFlushThreshold() ||
-        freshBlobByteCount >= Config->GetFreshBlobByteCountFlushThreshold();
+    if (!State->IsLoadStateFinished() ||
+        freshBlockByteCount >= FlushThresholds.FreshBlockByteCount ||
+        freshBlobCount >= FlushThresholds.FreshBlobCount ||
+        freshBlobByteCount >= FlushThresholds.FreshBlobByteCount)
+    {
+        return true;
+    }
 
-    if (!shouldFlush) {
+    const auto ageThreshold = GetFreshBlobAgeFlushThreshold();
+    if (!ageThreshold) {
+        return false;
+    }
+
+    const auto timestamp = State->GetFirstUnflushedFreshBlobTimestamp(
+        State->GetTrimFreshLogToCommitId());
+    const auto now = SharedState->GetFreshWriteTimestamp(ctx);
+    return now - timestamp >= ageThreshold;
+}
+
+void TPartitionActor::EnqueueFlushIfNeeded(const TActorContext& ctx)
+{
+    if (State->GetFlushState().GetOperationState().Status !=
+        EOperationStatus::Idle)
+    {
+        // already enqueued
+        return;
+    }
+
+    if (!ShouldFlush(ctx)) {
         return;
     }
 
@@ -533,6 +571,11 @@ void TPartitionActor::HandleFlush(
         UpdateCPUUsageStat(ctx.Now(), requestInfo->GetExecCycles());
 
         NCloud::Reply(ctx, *requestInfo, std::move(response));
+
+        if (IsSelectiveTrimEnabled()) {
+            EnqueueTrimFreshLogIfNeeded(ctx);
+        }
+
         return;
     }
 
@@ -651,6 +694,10 @@ void TPartitionActor::StartFlush(const TActorContext& ctx)
             ProcessCommitQueue(ctx);
         }
 
+        if (IsSelectiveTrimEnabled()) {
+            EnqueueTrimFreshLogIfNeeded(ctx);
+        }
+
         return;
     }
 
@@ -756,6 +803,10 @@ void TPartitionActor::CompleteFlushToDevNull(
     Y_UNUSED(args);
 
     State->AccessFlushState().SetIdle(ctx.Now());
+
+    if (IsSelectiveTrimEnabled()) {
+        EnqueueTrimFreshLogIfNeeded(ctx);
+    }
 }
 
 void TPartitionActor::HandleFlushCompleted(
@@ -781,16 +832,20 @@ void TPartitionActor::HandleFlushCompleted(
 
     if (!HasError(msg->Error)) {
         for (const auto& i: msg->FlushedCommitIdsFromChannel) {
-            State->AccessTrimFreshLogBarriers()->ReleaseBarrierN(
-                i.CommitId,
-                i.BlockCount);
+            if (State->AccessTrimFreshLogBarriers()->ReleaseBarrierN(
+                    i.CommitId,
+                    i.BlockCount))
+            {
+                State->MarkFreshBlobDead(i.CommitId);
+            }
         }
+        State->SetOrdinaryTrimRequested(true);
 
         ui64 flushedFreshBlobByteCount = 0;
 
         for (const ui64& freshBlobCommitId: msg->FlushedFreshBlobCommitIds) {
             flushedFreshBlobByteCount +=
-                State->FlushFreshBlob(freshBlobCommitId);
+                State->FlushFreshBlob(freshBlobCommitId).UnflushedBytesRemoved;
         }
 
         if (IsFreshBlocksWriterEnabled()) {

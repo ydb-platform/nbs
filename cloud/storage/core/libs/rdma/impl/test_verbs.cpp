@@ -280,11 +280,12 @@ struct TTestVerbs
             TestContext->ProcessedRecvEvents.clear();
         }
 
-        auto handleEvent = [&] (ui64 id, ibv_wc_opcode opcode) {
+        auto handleEvent = [&] (ui64 id, ibv_wc_opcode opcode, ui32 byteLen) {
             ibv_wc wc = {
                 .wr_id = id,
                 .status = IBV_WC_SUCCESS,
                 .opcode = opcode,
+                .byte_len = byteLen,
             };
             with_lock (TestContext->CompletionLock) {
                 if (TestContext->HandleCompletionEvent) {
@@ -297,25 +298,28 @@ struct TTestVerbs
         for (const auto& x: sends) {
             switch (x->opcode) {
                 case IBV_WR_RDMA_READ:
-                    handleEvent(x->wr_id, IBV_WC_RDMA_READ);
+                    handleEvent(x->wr_id, IBV_WC_RDMA_READ, 0);
                     break;
                 case IBV_WR_RDMA_WRITE:
-                    handleEvent(x->wr_id, IBV_WC_RDMA_WRITE);
+                    handleEvent(x->wr_id, IBV_WC_RDMA_WRITE, 0);
                     break;
                 case IBV_WR_BIND_MW:
-                    handleEvent(x->wr_id, IBV_WC_BIND_MW);
+                    handleEvent(x->wr_id, IBV_WC_BIND_MW, 0);
                     break;
                 case IBV_WR_LOCAL_INV:
-                    handleEvent(x->wr_id, IBV_WC_LOCAL_INV);
+                    handleEvent(x->wr_id, IBV_WC_LOCAL_INV, 0);
                     break;
                 default:
-                    handleEvent(x->wr_id, IBV_WC_SEND);
+                    handleEvent(x->wr_id, IBV_WC_SEND, 0);
             }
             delete x;
         }
 
         for (const auto& x: recvs) {
-            handleEvent(x->wr_id, IBV_WC_RECV);
+            handleEvent(
+                x->wr_id,
+                IBV_WC_RECV,
+                x->sg_list ? x->sg_list[0].length : 0);
         }
 
         return true;
@@ -323,6 +327,14 @@ struct TTestVerbs
 
     void PostSend(ibv_qp* qp, ibv_send_wr* wr) override
     {
+        if (wr->send_flags & IBV_SEND_INLINE) {
+            ui32 bytes = 0;
+            for (int i = 0; i < wr->num_sge; ++i) {
+                bytes += wr->sg_list[i].length;
+            }
+            Y_ABORT_UNLESS(bytes <= TestContext->MaxInlineData);
+        }
+
         if (TestContext->PostSend) {
             TestContext->PostSend(qp, wr);
             return;
@@ -524,13 +536,13 @@ struct TTestVerbs
             param->private_data);
 
         // emulate internal server error
-        TRejectMessage2 reject = {
+        TRejectMessage reject = {
             .Status = SafeCast<ui16>(status),
             .SendQueueSize = SafeCast<ui16>(connect->SendQueueSize),
             .RecvQueueSize = SafeCast<ui16>(connect->RecvQueueSize),
             .MaxBufferSize = connect->MaxBufferSize,
         };
-        InitMessageHeader(&reject, RDMA_PROTO_VERSION);
+        InitMessageHeader(&reject);
 
         auto param2 = *param;
         param2.private_data = &reject;
@@ -596,6 +608,7 @@ struct TTestVerbs
         if (TestContext->CreateQP) {
             TestContext->CreateQP(id, attr);
         }
+        TestContext->MaxInlineData = attr->cap.max_inline_data;
 
         id->qp = new ibv_qp();
         id->pd = new ibv_pd();
@@ -643,24 +656,34 @@ IVerbsPtr CreateTestVerbs(TTestContextPtr context)
 
 void CreateConnection(TTestContextPtr context)
 {
-    CreateConnection(context, 10, 10, 4_MB + 4_KB);
+    CreateConnection(context, 10, 10, 4_MB + 4_KB, 0);
 }
 
 void CreateConnection(
     TTestContextPtr context,
     ui16 sendQueueSize,
     ui16 recvQueueSize,
-    ui32 maxBufferSize)
+    ui32 maxBufferSize,
+    ui32 maxEagerRequestBytes)
 {
     TConnectMessage message = {};
-    InitMessageHeader(&message, RDMA_PROTO_VERSION);
+    InitMessageHeader(&message);
     message.SendQueueSize = sendQueueSize;
     message.RecvQueueSize = recvQueueSize;
     message.MaxBufferSize = maxBufferSize;
+    message.MaxEagerRequestBytes = maxEagerRequestBytes;
 
+    CreateConnection(std::move(context), &message, sizeof(message));
+}
+
+void CreateConnection(
+    TTestContextPtr context,
+    const void* privateData,
+    size_t privateDataLen)
+{
     rdma_conn_param param = {
-        .private_data = &message,
-        .private_data_len = sizeof(TConnectMessage),
+        .private_data = privateData,
+        .private_data_len = SafeCast<ui8>(privateDataLen),
     };
 
     auto id = std::make_unique<rdma_cm_id>();

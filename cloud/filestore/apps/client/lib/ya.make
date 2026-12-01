@@ -19,6 +19,7 @@ SRCS(
     find_garbage.cpp
     forced_compaction.cpp
     get_node_xattr.cpp
+    helpers.cpp
     kick_endpoint.cpp
     list_cluster_nodes.cpp
     list_endpoints.cpp
@@ -32,6 +33,7 @@ SRCS(
     mv.cpp
     performance_profile_params.cpp
     ping.cpp
+    quota.cpp
     read.cpp
     readlink.cpp
     remove_cluster_node.cpp

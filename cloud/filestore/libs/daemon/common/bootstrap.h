@@ -11,12 +11,14 @@
 #include <cloud/filestore/libs/service/public.h>
 #include <cloud/filestore/libs/storage/core/public.h>
 #include <cloud/filestore/libs/storage/fastshard/server/server.h>
+#include <cloud/filestore/libs/storage/tablet_rdma/rdma_tablet_registry.h>
 
 #include <cloud/storage/core/libs/common/public.h>
 #include <cloud/storage/core/libs/diagnostics/public.h>
 #include <cloud/storage/core/libs/grpc/public.h>
 #include <cloud/storage/core/libs/kikimr/node_registration_settings.h>
 #include <cloud/storage/core/libs/kikimr/public.h>
+#include <cloud/storage/core/libs/rdma/iface/public.h>
 
 #include <contrib/ydb/library/actors/util/should_continue.h>
 #include <library/cpp/logger/log.h>
@@ -79,8 +81,11 @@ protected:
     IProfileLogPtr ProfileLog;
     IActorSystemPtr ActorSystem;
     NStorage::NFastShard::IServerPtr FastShardServer;
+    NStorage::TRdmaTabletRegistryPtr RdmaTabletRegistry;
+    NCloud::NStorage::NRdma::IClientPtr RdmaClient;
     NCloud::NStorage::IStatsFetcherPtr StatsFetcher;
     ITaskQueuePtr LongRunningTaskExecutor;
+    ICertificateWatcherPtr CertificateWatcher;
     ICertificateProviderPtr CertificateProvider;
     IMultiFileSystemEventHandlerPtr MultiFileSystemEventHandler;
 

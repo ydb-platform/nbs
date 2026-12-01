@@ -12,8 +12,9 @@ namespace NCloud::NStorage::NRdma {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-constexpr size_t RDMA_MAX_SEND_SGE = 1;
-constexpr size_t RDMA_MAX_RECV_SGE = 1;
+constexpr size_t RDMA_MAX_SEND_SGE = 2;
+constexpr size_t RDMA_MAX_RECV_SGE = 2;
+constexpr ui32 RDMA_DEFAULT_INLINE_DATA = 16;
 
 ////////////////////////////////////////////////////////////////////////////////
 

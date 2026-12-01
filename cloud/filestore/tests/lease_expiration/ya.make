@@ -15,6 +15,8 @@ PEERDIR(
     cloud/storage/core/tools/testing/qemu/lib
 
     contrib/ydb/core/protos
+    cloud/storage/core/tests/ydb
+
     contrib/ydb/tests/library
     contrib/python/requests/py3
 
@@ -31,6 +33,8 @@ DEPENDS(
     cloud/storage/core/tools/testing/qemu/bin
     cloud/storage/core/tools/testing/qemu/image-noble
 
+    # Not the prebuilt ydbd: the test relies on the reduced NodeBroker
+    # MIN_LEASE_DURATION from import-ydb/patches/pr-5372.patch
     contrib/ydb/apps/ydbd
 )
 

@@ -328,13 +328,18 @@ void TFileSystem::Create(
                     }
                 }
 
+                self->InvalidateCachedNodeAttrs(parent);
+                const bool cacheable =
+                    self->InvalidateCachedNodeAttrsUponOwnChange(
+                        response.GetNodeAttr().GetId(),
+                        version);
                 self->ReplyCreateWithCache(
                     *callContext,
                     error,
                     req,
                     response.GetHandle(),
                     response.GetNodeAttr(),
-                    version,
+                    cacheable,
                     HasFlag(
                         flags,
                         NProto::TCreateHandleRequest::E_CREATE));
@@ -383,6 +388,10 @@ void TFileSystem::Open(
             self->CheckNodeError(*callContext, req, response.GetError()))
         {
             const auto& response = future.GetValue();
+
+            if (HasFlag(flags, NProto::TCreateHandleRequest::E_TRUNCATE)) {
+                self->InvalidateCachedNodeAttrs(ino);
+            }
 
             if (response.GetHandleCreatedAsync()) {
                 if (!asyncCreateHandle) {
@@ -812,7 +821,7 @@ void TFileSystem::DoWrite(
             // that read node attributes.
             //
 
-            self->InvalidateNodeInCache(ino);
+            self->InvalidateCachedNodeAttrs(ino);
             self->ReplyWrite(*callContext, error, req, size);
         }
     };
@@ -966,7 +975,7 @@ void TFileSystem::FAllocate(
                 // operations that read node attributes.
                 //
 
-                InvalidateNodeInCache(ino);
+                InvalidateCachedNodeAttrs(ino);
                 self->ReplyError(*callContext, error, req, 0);
             }
         });

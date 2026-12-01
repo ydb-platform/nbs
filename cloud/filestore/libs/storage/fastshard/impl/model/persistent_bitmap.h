@@ -39,7 +39,7 @@ public:
     {}
 
 public:
-    NProto::TError Get(ui64 bit, bool* result) const;
+    NProto::TError GetForLookup(ui64 bit, bool* result) const;
     NProto::TError Set(ui64 lsn, ui64 bit, TVector<TPageGroup>& pageGroups);
     NProto::TError Reset(ui64 lsn, ui64 bit, TVector<TPageGroup>& pageGroups);
     NProto::TError
@@ -51,10 +51,15 @@ public:
         return MaxBits;
     }
 
+    [[nodiscard]] static ui64 GetPageCount(ui32 pageSize, ui64 maxBits)
+    {
+        const ui64 bitsPerPage = CalcBitsPerPage(pageSize);
+        return RoundUp(maxBits, bitsPerPage) / bitsPerPage;
+    }
+
     [[nodiscard]] ui64 GetPageCount() const
     {
-        const ui64 bitsPerPage = CalcBitsPerPage(PageSize);
-        return RoundUp(MaxBits, bitsPerPage) / bitsPerPage;
+        return GetPageCount(PageSize, MaxBits);
     }
 
 private:

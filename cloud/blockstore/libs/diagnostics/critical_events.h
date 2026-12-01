@@ -47,8 +47,12 @@ using TCritEventParams =
     xxx(DiskRegistryInitialAgentRejectionThresholdExceeded)                    \
     xxx(DiskAgentInconsistentMultiWriteResponse)                               \
     xxx(WrongCellIdInDescribeVolume)                                           \
+    xxx(IcV2ListenerFailure)                                                   \
     xxx(DiskRegistryStateIntegrityBroken)                                      \
     xxx(DiskRegistryPurgeDeviceError)                                          \
+    xxx(CompressionChunkNotFound)                                              \
+    xxx(VolumeProxyInvalidState)                                               \
+    xxx(InvalidBlobCompressionCodec)                                           \
     // BLOCKSTORE_CRITICAL_EVENTS
 
 #define BLOCKSTORE_DISK_AGENT_CRITICAL_EVENTS(xxx)                             \
@@ -59,7 +63,6 @@ using TCritEventParams =
     xxx(DiskAgentSecureEraseDuringIo)                                          \
     xxx(DiskAgentSessionCacheRestoreError)                                     \
     xxx(DiskAgentSessionCacheUpdateError)                                      \
-    xxx(DiskAgentJournalledDeviceCreationError)                                \
     xxx(DiskAgentJournalledDeviceTcpServerStartError)                          \
     xxx(UnexpectedIdentifierRepetition)                                        \
     xxx(ChaosGeneratedError)                                                   \
@@ -90,6 +93,10 @@ using TCritEventParams =
     xxx(MonitoringResourceNotFound)                                            \
     xxx(DiskRegistryUnexpectedAffectedDisks)                                   \
     xxx(ReadBlockCountMismatch)                                                \
+    xxx(InvalidReadBlobOffsets)                                                \
+    xxx(ContractViolationReadBlobError)                                        \
+    xxx(ContractViolationWriteBlobError)                                       \
+    xxx(ContractViolationPatchBlobError)                                       \
     xxx(CancelRoutineIsNotSet)                                                 \
     xxx(FieldDescriptorNotFound)                                               \
     xxx(DiskRegistryInsertToPendingCleanupFailed)                              \
@@ -110,6 +117,8 @@ using TCritEventParams =
     xxx(BlockChecksumAbsent)                                                   \
     xxx(CleanupBlobMetaBlocksMismatch)                                         \
     xxx(ServiceProxyReceivedUnknownCookie)                                     \
+    xxx(CellProxyEmptyService)                                                 \
+    xxx(CellProxyEmptyConnection)                                              \
     xxx(Bug) /* General software bug event.                                    \
                 Used for non-specialized or unclassified errors. */            \
     // BLOCKSTORE_IMPOSSIBLE_EVENTS

@@ -237,25 +237,41 @@ Y_UNIT_TEST_SUITE(TProfileLogEvent)
     Y_UNIT_TEST(ShouldAddBlobsInfoForMixedBlob)
     {
         const ui32 blockSize = 4096;
-        const auto oldBlobFirst = TMixedBlob(
+        auto buffer1 = CreateBlockBuffer(
+            TByteRange{0, blockSize, blockSize},
+            TString(blockSize, 'A'));
+        auto buffer2 = CreateBlockBuffer(
+            TByteRange{0, blockSize, blockSize},
+            TString(blockSize, 'B'));
+        auto buffer3 = CreateBlockBuffer(
+            TByteRange{0, blockSize, blockSize},
+            TString(blockSize, 'C'));
+        auto oldBlobFirst = TMixedBlob(
             MakePartialBlobId(1, 1),
             {TBlock(1, 3, 0, 0), TBlock(1, 5, 0, 0), TBlock(3, 6, 0, 0)},
-            "content_1");
-        const auto oldBlobSecond = TMixedBlob(
+            {TBlockDataHolder{0, buffer1},
+             TBlockDataHolder{0, buffer2},
+             TBlockDataHolder{0, buffer3}});
+        auto oldBlobSecond = TMixedBlob(
             MakePartialBlobId(1, 3),
             {TBlock(3, 10, 0, 0), TBlock(7, 5, 0, 0), TBlock(7, 6, 0, 0)},
-            "content_2");
-        const auto emptyBlob = TMixedBlob(MakePartialBlobId(1, 3), {}, "");
-        const auto newBlob = TMixedBlob(
+            {TBlockDataHolder{0, buffer2},
+             TBlockDataHolder{0, buffer3},
+             TBlockDataHolder{0, buffer1}});
+        auto emptyBlob = TMixedBlob(MakePartialBlobId(1, 3), {}, {});
+        auto newBlob = TMixedBlob(
             MakePartialBlobId(2, 1),
             {TBlock(1, 10, 0, 0)},
-            "content_3");
+            {TBlockDataHolder{0, buffer3}});
+
+        TVector<TMixedBlob> blobs;
+        blobs.push_back(std::move(oldBlobFirst));
+        blobs.push_back(std::move(oldBlobSecond));
+        blobs.push_back(std::move(emptyBlob));
+        blobs.push_back(std::move(newBlob));
 
         NProto::TProfileLogRequestInfo profileLogRequest;
-        AddBlobsInfo(
-            blockSize,
-            TVector<TMixedBlob>{oldBlobFirst, oldBlobSecond, emptyBlob, newBlob},
-            profileLogRequest);
+        AddBlobsInfo(blockSize, blobs, profileLogRequest);
 
         UNIT_ASSERT(!profileLogRequest.HasTimestampMcs());
         UNIT_ASSERT(!profileLogRequest.HasDurationMcs());
@@ -290,26 +306,31 @@ Y_UNIT_TEST_SUITE(TProfileLogEvent)
     Y_UNIT_TEST(ShouldAddBlobsInfoForMixedBlobMeta)
     {
         const ui32 blockSize = 512;
-        const auto oldBlobFirst = TMixedBlobMeta(
+        auto oldBlobFirst = TMixedBlobMeta(
             MakePartialBlobId(1, 1),
-            {TBlock(1, 3, 0, 0), TBlock(1, 4, 0, 0), TBlock(1, 6, 0, 0)});
-        const auto emptyBlob = TMixedBlobMeta(MakePartialBlobId(1, 3), {});
-        const auto oldBlobSecond = TMixedBlobMeta(
+            {TBlock(1, 3, 0, 0), TBlock(1, 4, 0, 0), TBlock(1, 6, 0, 0)},
+            nullptr /* compressionInfo */);
+        auto emptyBlob = TMixedBlobMeta(
             MakePartialBlobId(1, 3),
-            {TBlock(2, 4, 0, 0), TBlock(2, 5, 0, 0), TBlock(3, 0, 0, 0)});
-        const auto newBlob = TMixedBlobMeta(
+            {},
+            nullptr /* compressionInfo */);
+        auto oldBlobSecond = TMixedBlobMeta(
+            MakePartialBlobId(1, 3),
+            {TBlock(2, 4, 0, 0), TBlock(2, 5, 0, 0), TBlock(3, 0, 0, 0)},
+            nullptr /* compressionInfo */);
+        auto newBlob = TMixedBlobMeta(
             MakePartialBlobId(2, 1),
-            {TBlock(1, 10, 0, 0)});
+            {TBlock(1, 10, 0, 0)},
+            nullptr /* compressionInfo */);
+
+        TVector<TMixedBlobMeta> blobs;
+        blobs.push_back(std::move(oldBlobFirst));
+        blobs.push_back(std::move(emptyBlob));
+        blobs.push_back(std::move(oldBlobSecond));
+        blobs.push_back(std::move(newBlob));
 
         NProto::TProfileLogRequestInfo profileLogRequest;
-        AddBlobsInfo(
-            blockSize,
-            TVector<TMixedBlobMeta>{
-                oldBlobFirst,
-                emptyBlob,
-                oldBlobSecond,
-                newBlob},
-            profileLogRequest);
+        AddBlobsInfo(blockSize, blobs, profileLogRequest);
 
         UNIT_ASSERT(!profileLogRequest.HasTimestampMcs());
         UNIT_ASSERT(!profileLogRequest.HasDurationMcs());

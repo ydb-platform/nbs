@@ -2329,7 +2329,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_NodesInternal)
 
     TABLET_TEST_4K_ONLY(ShouldHandleCommitIdOverflowUponCompleteUnlinkNode)
     {
-        const ui32 maxTabletStep = 5;
+        const ui32 maxTabletStep = 8;
 
         NProto::TStorageConfig storageConfig;
         storageConfig.SetMaxTabletStep(maxTabletStep);
@@ -2339,9 +2339,13 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_NodesInternal)
         const ui32 nodeIdx = env.AddDynamicNode();
 
         TTabletRebootTracker rebootTracker;
-        env.GetRuntime().SetEventFilter(rebootTracker.GetEventFilter());
 
         const ui64 tabletId = env.BootIndexTablet(nodeIdx);
+        OverrideDescribeFileStore(
+            env.GetRuntime(),
+            nodeIdx,
+            tabletId,
+            rebootTracker.GetEventFilter());
 
         TIndexTabletClient tablet(
             env.GetRuntime(),
@@ -2365,8 +2369,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_NodesInternal)
 
         ui32 failures = 0;
 
-        const TString shardId = "shard";
-        const ui64 opLogEntryId = Max<ui64>();
+        const TString shardId = tablet.GetHeaders().FileSystemId;
 
         //
         // Pre-creating N fake external node-refs to apply the unlink op to.
@@ -2374,6 +2377,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_NodesInternal)
 
         const ui32 iterations = 5;
         TVector<TString> fileNames;
+        TVector<TString> shardNodeNames;
 
         for (ui32 i = 0; i < iterations;) {
             auto fileName = TStringBuilder() << "file" << i;
@@ -2391,8 +2395,17 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_NodesInternal)
             }
 
             fileNames.push_back(fileName);
+            shardNodeNames.push_back(shardNodeName);
             ++i;
         }
+
+        // Replayed UnlinkNodeInShard requests are routed back to this tablet.
+        // Configure it as a shard so those requests do not require an active
+        // client session while the tablet is still recovering.
+        tablet.ConfigureAsShard(
+            1 /* shardNo */,
+            shardId,
+            "main_fs" /* mainFileSystemId */);
 
         for (ui32 i = 0; i < iterations; ++i) {
             auto unlinkNodeRequest = tablet.CreateUnlinkNodeRequest(
@@ -2401,6 +2414,36 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_NodesInternal)
                 false /* unlinkDirectory */);
 
             NProto::TUnlinkNodeResponse unlinkResponse;
+
+            ui64 opLogEntryId = 0;
+            for (;;) {
+                NProto::TOpLogEntry entry;
+                auto* shardRequest =
+                    entry.MutableUnlinkNodeInShardRequest();
+                shardRequest->MutableHeaders()->CopyFrom(
+                    unlinkNodeRequest->Record.GetHeaders());
+                shardRequest->SetFileSystemId(shardId);
+                shardRequest->SetNodeId(RootNodeId);
+                shardRequest->SetName(shardNodeNames[i]);
+                shardRequest->SetUnlinkDirectory(false);
+                shardRequest->MutableOriginalRequest()->CopyFrom(
+                    unlinkNodeRequest->Record);
+                shardRequest->SetShouldUnlockUponCompletion(true);
+
+                tablet.SendWriteOpLogEntryRequest(std::move(entry));
+                auto writeResponse = tablet.RecvWriteOpLogEntryResponse();
+                reconnectIfNeeded();
+                if (HasError(writeResponse->GetError())) {
+                    UNIT_ASSERT_VALUES_EQUAL_C(
+                        E_REJECTED,
+                        writeResponse->GetStatus(),
+                        FormatError(writeResponse->GetError()));
+                    continue;
+                }
+
+                opLogEntryId = writeResponse->OpLogEntryId;
+                break;
+            }
 
             tablet.SendCompleteUnlinkNodeRequest(
                 unlinkNodeRequest->Record,
@@ -2415,9 +2458,11 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_NodesInternal)
                     response->GetStatus(),
                     FormatError(response->GetError()));
                 ++failures;
-                continue;
             }
 
+            // If CompleteUnlinkNode overflows, its real op-log entry must
+            // survive the transaction and be replayed after the reboot.  The
+            // replay must eventually remove the node ref from the leader.
             tablet.SendUnsafeGetNodeRefRequest(dir, fileNames[i]);
             auto getNodeRefResponse = tablet.RecvUnsafeGetNodeRefResponse();
             UNIT_ASSERT_VALUES_EQUAL_C(
@@ -2834,7 +2879,11 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_NodesInternal)
             FormatError(response->GetError()));
     }
 
-    TABLET_TEST_4K_ONLY(ShouldReturnErrorUponFileUnlinkWithUnlinkDirectoryFlag)
+    void TestUnlinkWithMismatchedNodeType(
+        const TFileSystemConfig& tabletConfig,
+        const TTestEnvConfig& testEnvConfig,
+        bool unlinkDirectory,
+        ui32 expectedStatus)
     {
         NProto::TStorageConfig storageConfig;
         storageConfig.SetDirectoryCreationInShardsEnabled(true);
@@ -2866,20 +2915,38 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_NodesInternal)
         const TString name1 = "name1";
         const TString uuid1 = CreateGuidAsString();
 
-        CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, uuid1));
+        const auto nodeArgs = unlinkDirectory
+            ? TCreateNodeArgs::File(RootNodeId, uuid1)
+            : TCreateNodeArgs::Directory(RootNodeId, uuid1);
+        CreateNode(tablet, nodeArgs);
         CreateExternalRef(tablet, RootNodeId, name1, shardId1, uuid1);
 
-        tablet.SendUnlinkNodeRequest(
-            RootNodeId,
-            name1,
-            true /* unlinkDirectory */);
-        auto response = tablet.RecvUnlinkNodeResponse();
+        auto response =
+            tablet.SendAndRecvUnlinkNode(RootNodeId, name1, unlinkDirectory);
         UNIT_ASSERT_VALUES_EQUAL_C(
-            E_FS_NOTDIR,
+            expectedStatus,
             response->GetStatus(),
             FormatError(response->GetError()));
 
         UNIT_ASSERT_VALUES_EQUAL(0, nodeOpErrorFromShardCounter->Val());
+    }
+
+    TABLET_TEST_4K_ONLY(ShouldReturnErrorUponFileUnlinkWithUnlinkDirectoryFlag)
+    {
+        TestUnlinkWithMismatchedNodeType(
+            tabletConfig,
+            testEnvConfig,
+            true /* unlinkDirectory */,
+            E_FS_NOTDIR);
+    }
+
+    TABLET_TEST_4K_ONLY(ShouldReturnIsDirWithoutUnlinkDirectoryFlag)
+    {
+        TestUnlinkWithMismatchedNodeType(
+            tabletConfig,
+            testEnvConfig,
+            false /* unlinkDirectory */,
+            E_FS_ISDIR);
     }
 
     void DoTestShouldProperlyCompleteUnlinkNodeUponTabletRebootAfterRenameNode(

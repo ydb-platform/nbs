@@ -927,3 +927,59 @@ func TestFreezeAndUnfreezeTablet(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, regularNodeID, regularNode.NodeID)
 }
+
+func TestQuotas(t *testing.T) {
+	ctx := nfs_testing.NewContext()
+	client := nfs_testing.NewClient(t, ctx)
+
+	filesystemID := t.Name()
+
+	err := client.Create(ctx, filesystemID, nfs.CreateFilesystemParams{
+		FolderID:    "folder",
+		CloudID:     "cloud",
+		BlocksCount: 1024,
+		BlockSize:   4096,
+		Kind:        types.FilesystemKind_FILESYSTEM_KIND_SSD,
+	})
+	require.NoError(t, err)
+
+	quotas, err := client.ListQuotas(ctx, filesystemID)
+	require.NoError(t, err)
+	require.Empty(t, quotas)
+
+	err = client.SetQuota(ctx, filesystemID, "quota", 1024*1024, 10)
+	require.NoError(t, err)
+
+	quotas, err = client.ListQuotas(ctx, filesystemID)
+	require.NoError(t, err)
+	require.Len(t, quotas, 1)
+	require.NotZero(t, quotas[0].QuotaID)
+	require.Equal(t, "quota", quotas[0].Name)
+	require.Equal(t, uint64(1024*1024), quotas[0].MaxBytes)
+	require.Equal(t, uint64(10), quotas[0].MaxNodes)
+
+	quotaID := quotas[0].QuotaID
+
+	err = client.SetQuota(ctx, filesystemID, "quota", 2*1024*1024, 20)
+	require.NoError(t, err)
+
+	quotas, err = client.ListQuotas(ctx, filesystemID)
+	require.NoError(t, err)
+	require.Len(t, quotas, 1)
+	require.Equal(t, quotaID, quotas[0].QuotaID)
+	require.Equal(t, uint64(2*1024*1024), quotas[0].MaxBytes)
+	require.Equal(t, uint64(20), quotas[0].MaxNodes)
+
+	err = client.DeleteQuota(ctx, filesystemID, "quota")
+	require.NoError(t, err)
+
+	quotas, err = client.ListQuotas(ctx, filesystemID)
+	require.NoError(t, err)
+	require.Empty(t, quotas)
+
+	err = client.DeleteQuota(ctx, filesystemID, "quota")
+	require.NoError(t, err)
+
+	err = client.DeleteQuota(ctx, filesystemID+"_does_not_exist", "quota")
+	require.NoError(t, err)
+}

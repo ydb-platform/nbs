@@ -1,5 +1,8 @@
 #include "tablet.h"
+#include "tablet_counters.h"
 
+#include <cloud/filestore/libs/diagnostics/config.h>
+#include <cloud/filestore/libs/diagnostics/metrics/registry.h>
 #include <cloud/filestore/libs/storage/testlib/tablet_client.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
 
@@ -82,34 +85,34 @@ struct TEnv
     : public NUnitTest::TBaseFixture
 {
     NKikimr::NSharedCache::TSharedCacheConfig SharedCacheConfig;
-    TTestEnv Env;
+    std::unique_ptr<TTestEnv> Env;
     std::unique_ptr<TIndexTabletClient> Tablet;
 
     TTestRegistryVisitor Visitor;
 
-    TEnv()
-        : Env(
+    void SetUp(NUnitTest::TTestContext& /*context*/) override
+    {
+        Env = std::make_unique<TTestEnv>(
             TTestEnvConfig{},
             NProto::TStorageConfig{},
             &SharedCacheConfig,
             CreateProfileLogStub(),
-            MakeDiagConfig())
-    {}
+            MakeDiagConfig());
 
-    void SetUp(NUnitTest::TTestContext& /*context*/) override
-    {
-
-        const ui32 nodeIdx = Env.AddDynamicNode();
-        const ui64 tabletId = Env.BootIndexTablet(nodeIdx);
+        const ui32 nodeIdx = Env->AddDynamicNode();
+        const ui64 tabletId = Env->BootIndexTablet(nodeIdx);
 
         Tablet = std::make_unique<TIndexTabletClient>(
-            Env.GetRuntime(),
+            Env->GetRuntime(),
             nodeIdx,
             tabletId);
     }
 
     void TearDown(NUnitTest::TTestContext& /*context*/) override
-    {}
+    {
+        Tablet.reset();
+        Env.reset();
+    }
 
 };
 
@@ -121,7 +124,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
 {
     Y_UNIT_TEST_F(ShouldRegisterCounters, TEnv)
     {
-        auto registry = Env.GetRegistry();
+        auto registry = Env->GetRegistry();
 
         registry->Visit(TInstant::Zero(), Visitor);
 
@@ -170,10 +173,10 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
 
     Y_UNIT_TEST_F(ShouldCorrectlyWriteThrottlerMaxParams, TEnv)
     {
-        auto registry = Env.GetRegistry();
+        auto registry = Env->GetRegistry();
 
         Tablet->AdvanceTime(TDuration::Seconds(15));
-        Env.GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
+        Env->GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
 
         registry->Visit(TInstant::Zero(), Visitor);
         Visitor.ValidateExpectedCounters({
@@ -201,7 +204,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
         Tablet->UpdateConfig(config);
 
         Tablet->AdvanceTime(TDuration::Seconds(15));
-        Env.GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
+        Env->GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
 
         registry->Visit(TInstant::Zero(), Visitor);
         Visitor.ValidateExpectedCounters({
@@ -214,7 +217,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
         config.PerformanceProfile.MaxWriteBandwidth = 3_GB;
         config.PerformanceProfile.MaxReadBandwidth = 5_GB;
         Tablet->UpdateConfig(config);
-        Env.GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
+        Env->GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
         registry->Visit(TInstant::Zero(), Visitor);
         Visitor.ValidateExpectedCounters({
             {{{"sensor", "MaxWriteBandwidth"}}, 3_GB},
@@ -224,7 +227,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
 
     Y_UNIT_TEST_F(ShouldIncrementAndDecrementSessionCount, TEnv)
     {
-        auto registry = Env.GetRegistry();
+        auto registry = Env->GetRegistry();
 
         registry->Visit(TInstant::Zero(), Visitor);
         Visitor.ValidateExpectedCounters({
@@ -237,7 +240,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
         Tablet->InitSession("client", "session");
 
         Tablet->AdvanceTime(TDuration::Seconds(15));
-        Env.GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
+        Env->GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
 
         registry->Visit(TInstant::Zero(), Visitor);
         Visitor.ValidateExpectedCounters({
@@ -252,7 +255,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
         Tablet->ResetSession("client", "session", 0, "state");
 
         Tablet->AdvanceTime(TDuration::Seconds(15));
-        Env.GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
+        Env->GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
 
         registry->Visit(TInstant::Zero(), Visitor);
         Visitor.ValidateExpectedCounters({
@@ -268,7 +271,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
         Tablet->CleanupSessions();
 
         Tablet->AdvanceTime(TDuration::Seconds(15));
-        Env.GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
+        Env->GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
 
         registry->Visit(TInstant::Zero(), Visitor);
         Visitor.ValidateExpectedCounters({
@@ -375,7 +378,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
 
     Y_UNIT_TEST_F(ShouldCalculateReadWriteMetrics, TEnv)
     {
-        auto registry = Env.GetRegistry();
+        auto registry = Env->GetRegistry();
 
         Tablet->InitSession("client", "session");
 
@@ -491,7 +494,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
         });
 
         Tablet->AdvanceTime(TDuration::Seconds(15));
-        Env.GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
+        Env->GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
         registry->Visit(TInstant::Zero(), Visitor);
         Visitor.ValidateExpectedCounters({
             {{
@@ -507,7 +510,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
 
     Y_UNIT_TEST_F(ShouldCalculateLoadAndSuffer, TEnv)
     {
-        auto registry = Env.GetRegistry();
+        auto registry = Env->GetRegistry();
 
         Tablet->InitSession("client", "session");
 
@@ -539,7 +542,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
         Tablet->DestroyHandle(handle);
 
         Tablet->AdvanceTime(TDuration::Seconds(15));
-        Env.GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
+        Env->GetRuntime().DispatchEvents({}, TDuration::Seconds(5));
         registry->Visit(TInstant::Zero(), Visitor);
         Visitor.ValidateExpectedCounters({
             {{
@@ -579,6 +582,111 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
             ));
         }
         Visitor.ValidateExpectedCountersWithPredicate(expectedCounters);
+    }
+
+    Y_UNIT_TEST(ShouldUseNodeRefsAsListNodesWeightForLoadAndSuffer)
+    {
+        NProto::TDiagnosticsConfig diagProto;
+        auto& pp = *diagProto.MutableSSDFileSystemPerformanceProfile();
+        pp.MutableListNodes()->SetRPS(1000);
+        pp.MutableListNodes()->SetThroughput(1000);
+        TDiagnosticsConfig diagConfig(std::move(diagProto));
+
+        NProto::TFileSystem fileSystem;
+        fileSystem.SetStorageMediaKind(NProto::STORAGE_MEDIA_SSD);
+
+        TTabletMetrics metrics(NMetrics::CreateMetricsRegistryStub());
+
+        auto now = TInstant::Seconds(1);
+        metrics.ListNodes.UpdatePrev(now);
+        metrics.ListNodesExtra.UpdatePrev();
+
+        // 3 requests: 1000 name bytes, 100 node refs and 10s latency each
+        for (ui32 i = 0; i < 3; ++i) {
+            metrics.ListNodes.Update(1, 1000, TDuration::Seconds(10));
+            metrics.ListNodesExtra.ResponseNodeRefs.fetch_add(100);
+        }
+
+        now += TDuration::Seconds(15);
+        metrics.UpdatePerformanceMetrics(now, diagConfig, fileSystem);
+
+        // load = (3 / 15s) / 1000 + (300 refs / 15s) / 1000
+        UNIT_ASSERT_VALUES_EQUAL(20, metrics.CurrentLoad.load());
+        // expected latency = (1 / 1000 + 100 refs / 1000) * 32 = 3.232s < 10s
+        UNIT_ASSERT_VALUES_EQUAL(1, metrics.Suffer.load());
+
+        metrics.ListNodes.UpdatePrev(now);
+        metrics.ListNodesExtra.UpdatePrev();
+
+        now += TDuration::Seconds(15);
+        metrics.UpdatePerformanceMetrics(now, diagConfig, fileSystem);
+
+        UNIT_ASSERT_VALUES_EQUAL(0, metrics.CurrentLoad.load());
+        UNIT_ASSERT_VALUES_EQUAL(0, metrics.Suffer.load());
+    }
+
+    Y_UNIT_TEST(ShouldTrackListNodesNodeRefsForPerformanceProfile)
+    {
+        NProto::TDiagnosticsConfig diagConfig;
+        NProto::TFileSystemPerformanceProfile pp;
+        pp.MutableListNodes()->SetRPS(1'000'000);
+        pp.MutableListNodes()->SetThroughput(1);
+        *diagConfig.MutableSSDFileSystemPerformanceProfile() = pp;
+        *diagConfig.MutableHDDFileSystemPerformanceProfile() = pp;
+
+        TTestEnv env({}, {}, nullptr, CreateProfileLogStub(), diagConfig);
+        auto registry = env.GetRegistry();
+
+        const auto nodeIdx = env.AddDynamicNode();
+        const auto tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        const ui32 nodeCount = 31;
+        i64 nameBytes = 0;
+        for (ui32 i = 0; i < nodeCount; ++i) {
+            const TString name = TStringBuilder() << "file" << i;
+            nameBytes += name.size();
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, name));
+        }
+
+        tablet.ListNodes(RootNodeId);
+
+        tablet.AdvanceTime(TDuration::Seconds(15));
+        env.GetRuntime().DispatchEvents({}, TDuration::Seconds(1));
+
+        TTestRegistryVisitor visitor;
+        registry->Visit(TInstant::Zero(), visitor);
+        visitor.ValidateExpectedCounters({
+            {{
+                {"sensor", "Count"},
+                {"request", "ListNodes"},
+                {"filesystem", "test"}}, 1},
+            {{
+                {"sensor", "RequestBytes"},
+                {"request", "ListNodes"},
+                {"filesystem", "test"}}, nameBytes},
+            {{
+                {"sensor", "ResponseNodeRefs"},
+                {"request", "ListNodes"},
+                {"filesystem", "test"}}, nodeCount},
+        });
+        visitor.ValidateExpectedCountersWithPredicate({
+            {{
+                {"sensor", "CurrentLoad"},
+                {"filesystem", "test"}}, [] (i64 val) { return val > 0; }},
+        });
+
+        tablet.AdvanceTime(TDuration::Seconds(15));
+        env.GetRuntime().DispatchEvents({}, TDuration::Seconds(1));
+
+        registry->Visit(TInstant::Zero(), visitor);
+        visitor.ValidateExpectedCounters({
+            {{
+                {"sensor", "CurrentLoad"},
+                {"filesystem", "test"}}, 0},
+        });
     }
 
     Y_UNIT_TEST(ShouldCorrectlyWriteCompactionStats)
@@ -814,7 +922,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
                         {"sensor", "CompressedBytesWritten"},
                         {"filesystem", "test"}
                     },
-                    439 // expected
+                    532 // expected
                 },
                 {
                     {
@@ -1177,7 +1285,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
 
     Y_UNIT_TEST_F(ShouldReportCollectCommitId, TEnv)
     {
-        auto registry = Env.GetRegistry();
+        auto registry = Env->GetRegistry();
 
         auto advanceTime = [&]()
         {
@@ -1185,7 +1293,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
             NActors::TDispatchOptions options;
             options.FinalEvents.emplace_back(
                 TEvIndexTabletPrivate::EvUpdateCounters);
-            Env.GetRuntime().DispatchEvents(options);
+            Env->GetRuntime().DispatchEvents(options);
         };
 
         Tablet->InitSession("client", "session");

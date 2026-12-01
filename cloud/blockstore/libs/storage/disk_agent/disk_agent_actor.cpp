@@ -1,5 +1,7 @@
 #include "disk_agent_actor.h"
 
+#include "journalled_device_server.h"
+
 #include "actors/device_integrity_check_actor.h"
 #include "actors/session_cache_actor.h"
 
@@ -22,9 +24,9 @@ using namespace NKikimr;
 ////////////////////////////////////////////////////////////////////////////////
 
 TDiskAgentActor::TDiskAgentActor(
-        TStorageConfigConstPtr config,
-        TDiskAgentConfigConstPtr agentConfig,
-        NRdma::TRdmaConfigConstPtr rdmaConfig,
+        TStorageConfigPtr config,
+        TDiskAgentConfigPtr agentConfig,
+        NRdma::TRdmaConfigPtr rdmaConfig,
         NSpdk::ISpdkEnvPtr spdk,
         ICachingAllocatorPtr allocator,
         IStorageProviderPtr storageProvider,
@@ -44,14 +46,41 @@ TDiskAgentActor::TDiskAgentActor(
     , ProfileLog(std::move(profileLog))
     , BlockDigestGenerator(std::move(blockDigestGenerator))
     , LocalNVMeService(std::move(localNVMeService))
+    , PreStopSyncFlagPtr(std::make_shared<TPreStopSyncFlag>())
     , Logging(std::move(logging))
     , RdmaServer(std::move(rdmaServer))
     , NvmeManager(std::move(nvmeManager))
+    , JournalledDeviceServerProvider(
+          CreateJournalledDeviceServerProvider(AgentConfig, Logging))
     , BackgroundThreadPool(std::move(backgroundThreadPool))
 {}
 
 TDiskAgentActor::~TDiskAgentActor()
 {}
+
+void TDiskAgentActor::Registered(
+    NActors::TActorSystem* sys,
+    const NActors::TActorId& owner)
+{
+    sys->DeferPreStop(
+        [preStopSyncFlag = PreStopSyncFlagPtr]()
+        {
+            TWriteGuard guard(preStopSyncFlag->Mutex);
+            preStopSyncFlag->Stopped = true;
+        });
+
+    // The actor system does not handle the events that are still in a mailbox
+    // when it stops, so the poison pill can be lost. Stop the journalled
+    // devices here: the actor system still works, and the daemon stops the
+    // file IO service after it.
+    sys->DeferPreStop(
+        [provider = JournalledDeviceServerProvider]()
+        {
+            provider->Stop();
+        });
+
+    TActor::Registered(sys, owner);
+}
 
 void TDiskAgentActor::Bootstrap(const TActorContext& ctx)
 {
@@ -248,13 +277,7 @@ void TDiskAgentActor::HandlePoisonPill(
     }
     IOParserActors.clear();
 
-    if (JournalledDeviceTcpServer) {
-        JournalledDeviceTcpServer->Stop();
-    }
-
-    if (Executor) {
-        Executor->Stop();
-    }
+    JournalledDeviceServerProvider->Stop();
 
     Die(ctx);
 }

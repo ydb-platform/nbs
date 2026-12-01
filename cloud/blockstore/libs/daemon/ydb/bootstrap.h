@@ -3,7 +3,9 @@
 #include "public.h"
 
 #include <cloud/blockstore/libs/config/blockstore_config.h>
+#include <cloud/blockstore/libs/config/blockstore_config_getter.h>
 #include <cloud/blockstore/libs/daemon/common/bootstrap.h>
+#include <cloud/blockstore/libs/discovery/public.h>
 #include <cloud/blockstore/libs/kms/iface/public.h>
 #include <cloud/blockstore/libs/local_nvme/public.h>
 #include <cloud/blockstore/libs/logbroker/iface/public.h>
@@ -22,6 +24,7 @@
 #include <contrib/ydb/core/driver_lib/run/factories.h>
 
 namespace NCloud::NBlockStore::NProto {
+    class TEdsConfig;
     class TGrpcClientConfig;
     class TRootKmsConfig;
 }   // namespace NCloud::NBlockStore::NProto
@@ -50,6 +53,11 @@ struct TServerModuleFactories
         ILoggingServicePtr logging,
         ISchedulerPtr scheduler,
         ITimerPtr timer)> IamClientFactory;
+
+    std::function<NDiscovery::IInstanceFetcherPtr(
+        const NProto::TEdsConfig& config,
+        ILoggingServicePtr logging,
+        IMonitoringServicePtr monitoring)> EdsInstanceFetcherFactory;
 
     std::function<IComputeClientPtr(
         NProto::TGrpcClientConfig config,
@@ -101,10 +109,19 @@ private:
     std::shared_ptr<NKikimr::TModuleFactories> ModuleFactories;
     std::shared_ptr<TServerModuleFactories> ServerModuleFactories;
 
-    TConfigInitializerYdbPtr Configs;
+    TConfigInitializerYdbPtr ConfigInitializer;
 
-    // Static configuration with CMS applied
-    IBlockstoreConfigPtr StartupBlockstoreConfig;
+    // Full startup snapshot for TBootstrapYdb logic specific to YDB service mode.
+    // Created by InitKikimrService after CMS and private YAML processing;
+    // retained for the bootstrap lifetime. Unset in Local and Null service modes.
+    // Shared methods, including TBootstrapYdb overrides used in Local and Null
+    // service modes, must read BootstrapConfig.
+    IBlockstoreConfigMutablePtr StartupBlockstoreConfig;
+
+    // Current Blockstore configuration source; owns the holder shared with
+    // ConfigsManager after the startup snapshot has been constructed.
+    // Initialized only in YDB service mode; unset in Local and Null modes.
+    IBlockstoreConfigGetterPtr BlockstoreConfigGetter;
 
     IActorSystemPtr ActorSystem;
     IAsyncLoggerPtr AsyncLogger;
@@ -163,6 +180,7 @@ protected:
     void WarmupBSGroupConnections() override;
 
     void SetupCellManager() override;
+    void SetupCellProxy() override;
     void SetupCellMonitoringActor() override;
     IBlockStorePtr WrapServiceForInterCellForward(
         IBlockStorePtr authorized,

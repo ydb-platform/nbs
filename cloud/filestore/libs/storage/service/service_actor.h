@@ -2,6 +2,7 @@
 
 #include "public.h"
 
+#include "service_actor_worker_pool.h"
 #include "service_private.h"
 #include "service_state.h"
 
@@ -45,6 +46,16 @@ void CompleteRequestImpl(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TWriteDataZeroCounters
+{
+    // All processed bytes (separate counter for correct counting)
+    NMonitoring::TDynamicCounters::TCounterPtr CheckedBytes;
+    NMonitoring::TDynamicCounters::TCounterPtr ZeroBlockBytes;
+    NMonitoring::TDynamicCounters::TCounterPtr ZeroRequestBytes;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 class TStorageServiceActor final
     : public NActors::TActorBootstrapped<TStorageServiceActor>
 {
@@ -60,6 +71,9 @@ private:
     IRequestStatsRegistryPtr StatsRegistry;
     TInFlightRequestStoragePtr InFlightRequests;
     ui64 InFlightRequestCounter = 0;
+
+    TReadDataActorPool ReadDataActorPool;
+    TWriteDataActorPool WriteDataActorPool;
 
     using TCounterPtr = NMonitoring::TDynamicCounters::TCounterPtr;
 
@@ -78,6 +92,11 @@ private:
 
     TCounterPtr SsdFileSystemCount;
     TCounterPtr SsdTabletCount;
+
+    TWriteDataZeroCounters WriteDataZeroCounters;
+
+    TCounterPtr ReadDataActorPoolSize;
+    TCounterPtr WriteDataActorPoolSize;
 
     NProto::EServiceState ServiceState = NProto::SERVICE_STATE_UNKNOWN;
 
@@ -113,8 +132,21 @@ private:
         const TEvServicePrivate::TEvUpdateStats::TPtr& ev,
         const NActors::TActorContext& ctx);
 
+    void HandleReleaseReadDataActor(
+        const TEvServicePrivate::TEvReleaseReadDataActor::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    void HandleReleaseWriteDataActor(
+        const TEvServicePrivate::TEvReleaseWriteDataActor::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
     template <typename TMethod>
     void ForwardRequest(
+        const NActors::TActorContext& ctx,
+        const typename TMethod::TRequest::TPtr& ev);
+
+    template <typename TMethod>
+    void ForwardRequestWithoutSession(
         const NActors::TActorContext& ctx,
         const typename TMethod::TRequest::TPtr& ev);
 
@@ -423,18 +455,6 @@ private:
         TString input);
 
     NActors::IActorPtr CreateListNodesInternalActor(
-        TRequestInfoPtr requestInfo,
-        TString input);
-
-    NActors::IActorPtr CreateSetQuotaActionActor(
-        TRequestInfoPtr requestInfo,
-        TString input);
-
-    NActors::IActorPtr CreateDeleteQuotaActionActor(
-        TRequestInfoPtr requestInfo,
-        TString input);
-
-    NActors::IActorPtr CreateListQuotasActionActor(
         TRequestInfoPtr requestInfo,
         TString input);
 

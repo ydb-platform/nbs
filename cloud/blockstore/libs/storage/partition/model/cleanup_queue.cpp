@@ -1,5 +1,6 @@
 #include "cleanup_queue.h"
 
+#include <util/generic/algorithm.h>
 #include <util/generic/set.h>
 
 #include <utility>
@@ -62,13 +63,14 @@ struct TCleanupQueue::TImpl
             return Items.size();
         }
 
-        return GetCount(0, TPartialBlobId(0, 0), toCommitId);
+        return GetCount(0, TPartialBlobId(0, 0), toCommitId, Max<size_t>());
     }
 
     size_t GetCount(
         ui64 fromCommitId,
         const TPartialBlobId& fromBlobId,
-        ui64 toCommitId) const
+        ui64 toCommitId,
+        size_t limit) const
     {
         auto it = Items.upper_bound(TCleanupQueueItem{
             .BlobId = fromBlobId,
@@ -76,7 +78,7 @@ struct TCleanupQueue::TImpl
             .BlobMeta = {}});
 
         size_t result = 0;
-        for (; it != Items.end(); ++it) {
+        for (; it != Items.end() && result < limit; ++it) {
             if (it->CommitId > toCommitId) {
                 break;
             }
@@ -117,10 +119,13 @@ struct TCleanupQueue::TImpl
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TCleanupQueue::TCleanupQueue(ui64 blockSize)
+TCleanupQueue::TCleanupQueue(ui64 blockSize, TVector<ui32> mixedChannels)
     : Impl(new TImpl())
     , BlockSize(blockSize)
-{}
+    , MixedChannels(std::move(mixedChannels))
+{
+    Sort(MixedChannels);
+}
 
 TCleanupQueue::~TCleanupQueue()
 {}
@@ -131,6 +136,14 @@ bool TCleanupQueue::Add(const TCleanupQueueItem& item)
     if (result) {
         QueueBytes += item.BlobId.BlobSize();
         QueueBlocks += item.BlobId.BlobSize() / BlockSize;
+        const bool isMixed = BinarySearch(
+            MixedChannels.begin(),
+            MixedChannels.end(),
+            item.BlobId.Channel());
+        if (isMixed) {
+            QueueMixedBytes += item.BlobId.BlobSize();
+            QueueMixedBlocks += item.BlobId.BlobSize() / BlockSize;
+        }
     }
     return result;
 }
@@ -138,12 +151,10 @@ bool TCleanupQueue::Add(const TCleanupQueueItem& item)
 bool TCleanupQueue::Add(const TVector<TCleanupQueueItem>& items)
 {
     for (const auto& item: items) {
-        bool result = Impl->Add(item);
+        bool result = Add(item);
         if (!result) {
             return false;
         }
-        QueueBytes += item.BlobId.BlobSize();
-        QueueBlocks += item.BlobId.BlobSize() / BlockSize;
     }
     return true;
 }
@@ -154,6 +165,14 @@ bool TCleanupQueue::Remove(const TCleanupQueueItem& item)
     if (result) {
         QueueBytes -= item.BlobId.BlobSize();
         QueueBlocks -= item.BlobId.BlobSize() / BlockSize;
+        const bool isMixed = BinarySearch(
+            MixedChannels.begin(),
+            MixedChannels.end(),
+            item.BlobId.Channel());
+        if (isMixed) {
+            QueueMixedBytes -= item.BlobId.BlobSize();
+            QueueMixedBlocks -= item.BlobId.BlobSize() / BlockSize;
+        }
     }
     return result;
 }
@@ -171,9 +190,10 @@ size_t TCleanupQueue::GetCount(ui64 toCommitId) const
 size_t TCleanupQueue::GetCount(
     ui64 fromCommitId,
     const TPartialBlobId& fromBlobId,
-    ui64 toCommitId) const
+    ui64 toCommitId,
+    size_t limit) const
 {
-    return Impl->GetCount(fromCommitId, fromBlobId, toCommitId);
+    return Impl->GetCount(fromCommitId, fromBlobId, toCommitId, limit);
 }
 
 TVector<TCleanupQueueItem> TCleanupQueue::GetItems(
@@ -200,6 +220,16 @@ ui64 TCleanupQueue::GetQueueBytes() const
 ui64 TCleanupQueue::GetQueueBlocks() const
 {
     return QueueBlocks;
+}
+
+ui64 TCleanupQueue::GetQueueMixedBytes() const
+{
+    return QueueMixedBytes;
+}
+
+ui64 TCleanupQueue::GetQueueMixedBlocks() const
+{
+    return QueueMixedBlocks;
 }
 
 }   // namespace NCloud::NBlockStore::NStorage::NPartition

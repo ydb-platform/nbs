@@ -195,9 +195,8 @@ message TStorageConfig
     // Enable file system throttling.
     optional bool ThrottlingEnabled = 64;
 
-    // Max blocks count for a single truncate tx.
-    optional uint32 MaxBlocksPerTruncateTx = 65;
-    optional uint32 MaxTruncateTxInflight = 66;
+    optional uint32 MaxBlocksPerTruncateTx = 65 [deprecated = true];
+    optional uint32 MaxTruncateTxInflight = 66 [deprecated = true];
 
     // Maximum number of entries in response.
     optional uint32 MaxResponseEntries = 67;
@@ -502,12 +501,9 @@ message TStorageConfig
     // Automatically created shards will be of this size.
     optional uint64 AutomaticallyCreatedShardSize = 409;
 
-    // Forbids session creation (forces E_REJECTED) if filesystem shard count
-    // calculated based on the filesystem's size is too small.
-    // We can't enable this logic by default yet since we need to maintain
-    // backward compatibility during the update which enables automatic
-    // sharding.
-    optional bool EnforceCorrectFileSystemShardCountUponSessionCreation = 410;
+    // Deprecated.
+    optional bool EnforceCorrectFileSystemShardCountUponSessionCreation = 410
+        [deprecated = true];
 
     // Enables ShardId selection in Leader for CreateNode and CreateHandle
     // requests. ShardIds selected in Leader have priority over ShardIds
@@ -689,6 +685,8 @@ message TStorageConfig
     // parameters are supposed to be used only for testing purposes - to test
     // fuse / service / tablet layer performance without direct blobstorage
     // reads / writes. Tablet local DB still continues to use blobstorage.
+    // With ReadBlobDisabled two-stage reads don't zero-fill the read buffer
+    // either, so the returned data is arbitrary.
     optional bool ReadBlobDisabled = 474;
     optional bool WriteBlobDisabled = 475;
 
@@ -946,7 +944,11 @@ message TStorageConfig
     optional uint32 FastShardDiskRegistryLookupTimeout = 552;
 
     // If set to true, the tablet sends FileSystemEvents (InvalidateNode,
-    // InvalidateNodeRef) to its clients upon Node and NodeRef changes.
+    // InvalidateNodeRef, InvalidateNodeXAttr) to its clients upon Node,
+    // NodeRef and NodeXAttr changes and returns NodeCacheTTL and
+    // NodeRefCacheTTL values in GetNodeAttrResponses and XAttrCacheTTL in
+    // GetNodeXAttrResponses which tell the client for how long caching of the
+    // corresponding Node, NodeRef and NodeXAttr is allowed.
     optional bool FileSystemEventsEnabled = 553;
 
     // If set to true, the tablet counts the FileSystemEvents generated due to
@@ -962,4 +964,98 @@ message TStorageConfig
     // XAttr cache size limit (number of entries). Passed to filestore-vhost
     // the same way as XAttrCacheTimeout.
     optional uint32 XAttrCacheLimit = 556;
+
+    // Enable RDMA transport between filestore-vhost and YDB storage for write
+    // operations independently of read operations.
+    // Requires RDMA to be enabled in the IC config.
+    optional bool EnableRdmaForWrites = 557;
+
+    // How often (in milliseconds) the tablet seals the active generation of
+    // the FileSystemEvent subscriptions (the clients that have read Nodes and
+    // NodeRefs) and drops the sealed one. A subscription lives between one
+    // and two periods, so the period should exceed the client-side cache
+    // timeouts.
+    optional uint32 FileSystemEventSubscriptionsSealPeriod = 558;
+
+    // Directory for backups of tenant system tablets. Empty disables backups.
+    // The other backup settings come from TAppConfig.SystemTabletBackupConfig
+    // in CMS, its own path is ignored. A nonempty value in the local storage
+    // file overrides the named storage config from CMS until the file is
+    // changed and the service is restarted. YDB cleans up old backups per
+    // directory, so the directory must not be shared with other processes.
+    optional string SystemTabletBackupDirPath = 559;
+
+    // The responses of GetNodeAttr, GetNodeAttrBatch, ListNodes,
+    // ListNodesInternal (see FileSystemListingEventsEnabled) and GetNodeXAttr
+    // allow the client to cache the returned Nodes, NodeRefs and NodeXAttrs
+    // for
+    // FileSystemEventSubscriptionsSealPeriod minus this margin (in
+    // milliseconds): a subscription lives at least one seal period, the margin
+    // covers the delivery and processing delays.
+    optional uint32 FileSystemEventSubscriptionsCacheTTLMargin = 560;
+
+    // If set to true together with FileSystemEventsEnabled, GetNodeAttrBatch,
+    // ListNodes and ListNodesInternal subscribe the client to the returned
+    // Nodes (and NodeRefs for ListNodes and ListNodesInternal) and return
+    // nonzero NodeCacheTTL (and NodeRefCacheTTL). FileSystemEventsEnabled
+    // alone enables this for GetNodeAttr only.
+    optional bool FileSystemListingEventsEnabled = 561;
+
+    // Server WriteBackCache state file size in bytes per session.
+    // Zero uses the client's default size (currently 256 MiB).
+    // New files are subject to the vhost minimum size and total size limit.
+    optional uint64 ServerWriteBackCacheStateFileSize = 562;
+
+    // NodeRef and node attrs cache size limits (number of entries) of
+    // libs/vfs_fuse. Passed to the client the same way as XAttrCacheLimit.
+    // Zero means the libs/vfs_fuse default. NodeAttrsCacheLimit also limits
+    // the number of the nodes whose invalidations are remembered by
+    // libs/vfs_fuse, see TFileSystemConfig.NodeAttrsCacheLimit.
+    optional uint32 NodeRefCacheLimit = 563;
+    optional uint32 NodeAttrsCacheLimit = 564;
+
+    // Makes filestore-vhost check the WriteData payloads of the filesystem
+    // for zeroes and report WriteDataZeroCheckedBytes (payload bytes of all
+    // the checked requests, the total for the other two),
+    // WriteDataZeroBlockBytes (bytes in the blocks which are fully covered by
+    // a request and contain only zeroes) and WriteDataZeroRequestBytes (bytes
+    // of the requests which contain only zeroes). Only the successfully
+    // completed requests are counted. The counters are per filestore-vhost
+    // (component=service), i.e. summed across its filesystems with this flag.
+    // The writes which bypass the storage service (the fastshard side channel)
+    // are not counted.
+    optional bool WriteDataZeroBlockStatsEnabled = 565;
+
+    // Max FUSE read / write request size in bytes
+    // Zero uses TVFSConfig.MaxWritePages (default 256) * host page size.
+    optional uint32 MaxRequestSize = 566;
+
+    // Enables pre-allocated actors for reading / writing data in storage
+    // service
+    optional bool PermanentReadWriteDataActorsEnabled = 567;
+
+    // Disk registry device pool the fast shard devices are allocated from.
+    optional string FastShardDevicePoolName = 568;
+
+    // Disk registry pool device size a fast shard storage group copy takes.
+    // 93 GiB by default, the default disk registry allocation unit.
+    optional uint64 FastShardAllocationSize = 569;
+
+    // Device space kept for the journal, the storage group and shard metadata.
+    optional uint64 FastShardReservedSize = 570;
+
+    // Stores the blobs in compressed form (see BlobCompressionCodec and
+    // BlobCompressionChunkSize). When disabled, compression is only measured
+    // for the blobs sampled by BlobCompressionRate.
+    optional bool BlobCompressionEnabled = 571;
+
+    // Minimum saving in percent. A chunk is stored compressed only if it saves
+    // at least this share of its size, and a blob keeps the compressed format
+    // only if it saves at least this share in total. Should be at least 1,
+    // with 0 nothing is compressed.
+    optional uint32 BlobCompressionMinSavedPercent = 572;
+
+    // Blobs smaller than this size (in bytes) are stored raw without
+    // measuring.
+    optional uint32 BlobCompressionMinBlobSize = 573;
 }

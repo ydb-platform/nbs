@@ -531,6 +531,11 @@ TVector<TMonSessionInfo> TIndexTabletState::GetOrphanSessionInfos() const
     return sessionInfos;
 }
 
+bool TIndexTabletState::HasSessions() const
+{
+    return !Impl->SessionById.empty();
+}
+
 TSessionsStats TIndexTabletState::CalculateSessionsStats() const
 {
     TSessionsStats stats{

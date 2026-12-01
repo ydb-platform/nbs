@@ -239,7 +239,10 @@ void TCompactionActor::AddBlob(const TActorContext& ctx)
             blocks.emplace_back(block);
         }
 
-        request->MixedBlobs.emplace_back(blob.BlobId, std::move(blocks));
+        request->MixedBlobs.emplace_back(
+            blob.BlobId,
+            std::move(blocks),
+            nullptr /* compressionInfo */);
     }
 
     NCloud::Send(ctx, Tablet, std::move(request));
@@ -338,7 +341,8 @@ void TIndexTabletActor::EnqueueBlobIndexOpIfNeeded(const TActorContext& ctx)
                     SelfId(),
                     new TEvIndexTabletPrivate::TEvCompactionRequest(
                         compactionInfo.RangeId,
-                        false)
+                        false /* filterNodes */,
+                        false /* forced */)
                 );
                 return;
             }
@@ -595,7 +599,8 @@ void TIndexTabletActor::HandleCompaction(
         ctx,
         std::move(requestInfo),
         msg->RangeId,
-        msg->FilterNodes);
+        msg->FilterNodes,
+        msg->Forced);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -668,7 +673,7 @@ void TIndexTabletActor::ExecuteTx_Compaction(
         UpdateCompactionMap(args.RangeId, 0, stats.DeletionsCount, 0, true);
         db->WriteCompactionMap(args.RangeId, 0, stats.DeletionsCount, 0);
         args.SkipRangeRewrite = true;
-    } else if (garbageThreshold && blobSizeThreshold) {
+    } else if (!args.Forced && garbageThreshold && blobSizeThreshold) {
         ui32 storedBlocks = 0;
         ui32 garbageBlocks = 0;
         for (const auto& blob: args.CompactionBlobs) {
@@ -762,6 +767,7 @@ void TIndexTabletActor::CompleteTx_Compaction(
         for (const auto& block: blob.Blocks) {
             if (block.MinCommitId < block.MaxCommitId) {
                 if (args.FilterNodes && !args.Nodes.count(block.NodeId)) {
+                    ++blockOffset;
                     continue;
                 }
 

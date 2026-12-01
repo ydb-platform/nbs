@@ -157,6 +157,8 @@ public:
     TVolumePerfSettings GetMirror3PerfSettings() const;
     TVolumePerfSettings GetLocalSSDPerfSettings() const;
     TVolumePerfSettings GetLocalHDDPerfSettings() const;
+    TVolumePerfSettings GetSsdMirror3Of5GroupPerfSettings() const;
+    TVolumePerfSettings GetBalancerYDBBasedPerfSettings() const;
     ui32 GetExpectedIoParallelism() const;
     TVector<TString> GetCloudIdsWithStrictSLA() const;
     TMonitoringUrlData GetMonitoringUrlData() const;
@@ -190,6 +192,8 @@ public:
     GetOpentelemetryTraceConfig() const;
 
     [[nodiscard]] TVector<TSizeInterval> GetExecutionTimeSizeClasses() const;
+
+    [[nodiscard]] TVector<ui64> GetBlobCompressionChunkSizes() const;
 
     [[nodiscard]] bool GetPassTraceIdToBlobstorage() const;
 

@@ -6,6 +6,8 @@
 #include <cloud/storage/core/libs/tablet/gc_logic.h>
 #include <cloud/storage/core/libs/tablet/model/commit.h>
 
+#include <util/string/join.h>
+
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
@@ -25,6 +27,11 @@ TTrimFreshLogActor::TTrimFreshLogActor(
         ui64 trimFreshLogToCommitId,
         ui32 recordGeneration,
         ui32 perGenerationCounter,
+        bool hard,
+        TVector<TPartialBlobId> keep,
+        TVector<TPartialBlobId> doNotKeep,
+        bool selectiveTrim,
+        TVector<ui64> collectingCommitIds,
         TVector<ui32> freshChannels,
         TVolumeLabelsConstPtr volumeLabels,
         TDuration timeout)
@@ -34,6 +41,11 @@ TTrimFreshLogActor::TTrimFreshLogActor(
     , TrimFreshLogToCommitId(trimFreshLogToCommitId)
     , RecordGeneration(recordGeneration)
     , PerGenerationCounter(perGenerationCounter)
+    , Hard(hard)
+    , Keep(std::move(keep))
+    , DoNotKeep(std::move(doNotKeep))
+    , SelectiveTrim(selectiveTrim)
+    , CollectingCommitIds(std::move(collectingCommitIds))
     , FreshChannels(std::move(freshChannels))
     , VolumeLabels(std::move(volumeLabels))
     , Timeout(timeout)
@@ -58,45 +70,97 @@ void TTrimFreshLogActor::TrimFreshLog(const TActorContext& ctx)
 {
     const ui64 tabletId = TabletInfo->TabletID;
 
-    auto barriers = BuildGCBarriers(
+    const bool hasSomeFlags = !Keep.empty() || !DoNotKeep.empty();
+    STORAGE_VERIFY_C(
+        !(Hard && hasSomeFlags),
+        TWellKnownEntityTypes::TABLET,
+        tabletId,
+        "Hard barrier with flags, keep: " << Keep.size()
+                                          << ", do not keep: "
+                                          << DoNotKeep.size());
+    // Only a selective trim, which sends a soft barrier, collects blobs by id.
+    STORAGE_VERIFY_C(
+        SelectiveTrim ? !Hard : !CollectingCommitIds,
+        TWellKnownEntityTypes::TABLET,
+        tabletId,
+        "Inconsistent trim kind, selective: "
+            << SelectiveTrim << ", hard: " << Hard
+            << ", collecting: " << CollectingCommitIds.size());
+
+    auto [barrierGen, barrierStep] = ParseCommitId(TrimFreshLogToCommitId);
+    // A selective trim starts only when the ordinary trim reaches the current
+    // generation, so its barrier is in this generation too.
+    STORAGE_VERIFY_C(
+        !SelectiveTrim || barrierGen == RecordGeneration,
+        TWellKnownEntityTypes::TABLET,
+        tabletId,
+        "Selective trim barrier outside the current generation, barrier: "
+            << barrierGen << ":" << barrierStep
+            << ", generation: " << RecordGeneration);
+
+    // A selective trim flags and collects only blobs of the current generation.
+    // Generation 0 never matches the current one.
+    const ui64 lastGCCommitId =
+        SelectiveTrim ? MakeCommitId(RecordGeneration, 0) : 0;
+    auto requests = BuildGCRequests(
         *TabletInfo,
         FreshChannels,
-        TVector<TPartialBlobId>(),  // knownBlobIds
-        TrimFreshLogToCommitId);
+        Keep,
+        DoNotKeep,
+        !SelectiveTrim,   // cleanupHistory
+        lastGCCommitId,
+        TrimFreshLogToCommitId,   // collectCommitId
+        PerGenerationCounter);    // collectCounter
+
+    if (SelectiveTrim) {
+        for (ui32 channelId: FreshChannels) {
+            // Adds an empty request for the channel's current group unless its
+            // flags already did. The soft barrier also collects dead blobs
+            // without flags, so the group needs it even with no flags.
+            requests.Get(*TabletInfo, channelId, RecordGeneration);
+            Y_DEBUG_ABORT_UNLESS(requests.GetRequests(channelId).size() == 1);
+        }
+    }
 
     for (ui32 channelId: FreshChannels) {
-        for (const auto& [bsProxyId, barrier]: barriers.GetRequests(channelId)) {
-            auto [barrierGen, barrierStep] = ParseCommitId(barrier.CollectCommitId);
-
+        for (auto& [bsProxyId, flags]: requests.GetRequests(channelId)) {
             auto deadline = Timeout ? ctx.Now() + Timeout : TInstant::Max();
 
             auto request = std::make_unique<TEvBlobStorage::TEvCollectGarbage>(
-                tabletId,               // tabletId
-                RecordGeneration,       // record generation
-                PerGenerationCounter,   // per generation counter
-                channelId,              // channel
-                true,                   // yes, collect
-                barrierGen,             // barrier gen
-                barrierStep,            // barrier step
-                nullptr,                // keep
-                nullptr,                // do not keep
-                deadline,               // deadline
-                false,                  // multicollect not allowed
-                false);                 // soft barrier
+                tabletId,                    // tabletId
+                RecordGeneration,            // record generation
+                PerGenerationCounter,        // per generation counter
+                channelId,                   // channel
+                true,                        // yes, collect
+                barrierGen,                  // barrier gen
+                barrierStep,                 // barrier step
+                flags.Keep.release(),        // keep
+                flags.DoNotKeep.release(),   // do not keep
+                deadline,                    // deadline
+                true,                        // multicollect allowed
+                Hard);                       // hard barrier
 
-            LOG_DEBUG(ctx, TBlockStoreComponents::PARTITION,
+            LOG_DEBUG(
+                ctx,
+                TBlockStoreComponents::PARTITION,
                 "[%lu] %s",
                 tabletId,
                 request->Print(true).data());
 
-            SendToBSProxy(
-                ctx,
-                bsProxyId,
-                request.release());
+            SendToBSProxy(ctx, bsProxyId, request.release());
 
             ++RequestsInFlight;
         }
     }
+
+    STORAGE_VERIFY_C(
+        RequestsInFlight > 0,
+        TWellKnownEntityTypes::TABLET,
+        tabletId,
+        "No CollectGarbage requests to send, trim fresh log to: "
+            << barrierGen << ":" << barrierStep << ", fresh channels: ["
+            << JoinSeq(", ", FreshChannels) << "], keep: " << Keep.size()
+            << ", do not keep: " << DoNotKeep.size());
 }
 
 void TTrimFreshLogActor::NotifyCompleted(const TActorContext& ctx)
@@ -105,6 +169,8 @@ void TTrimFreshLogActor::NotifyCompleted(const TActorContext& ctx)
     auto ev = std::make_unique<TEvent>(Error);
 
     ev->CommitId = TrimFreshLogToCommitId;
+    ev->SelectiveTrim = SelectiveTrim;
+    ev->CollectedCommitIds = std::move(CollectingCommitIds);
     ev->ExecCycles = RequestInfo->GetExecCycles();
     ev->TotalCycles = RequestInfo->GetTotalCycles();
 

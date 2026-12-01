@@ -9,6 +9,7 @@
 #include <cloud/blockstore/libs/storage/core/metrics.h>
 #include <cloud/blockstore/libs/storage/core/public.h>
 #include <cloud/blockstore/libs/storage/core/tablet.h>
+#include <cloud/blockstore/libs/storage/partition_common/blob_compressor.h>
 #include <cloud/blockstore/libs/storage/partition_common/model/blob_markers.h>
 #include <cloud/blockstore/libs/storage/partition_common/model/fresh_blob.h>
 #include <cloud/blockstore/libs/storage/partition_common/model/group_downtimes.h>
@@ -23,6 +24,8 @@
 #include <contrib/ydb/core/base/blobstorage.h>
 #include <contrib/ydb/core/base/logoblob.h>
 
+#include <optional>
+
 namespace NCloud::NBlockStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -35,6 +38,15 @@ namespace NCloud::NBlockStore::NStorage {
     xxx(GetFreshChannelsInfo,      __VA_ARGS__)                                \
     xxx(AddFreshBlocks,            __VA_ARGS__)                                \
 // BLOCKSTORE_PARTITION_COMMON_REQUESTS_PRIVATE
+
+////////////////////////////////////////////////////////////////////////////////
+
+enum class EErrorSource
+{
+    Regular,
+    ContractViolation,
+    BlobStorage,
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -70,6 +82,19 @@ struct TEvPartitionCommonPrivate
     };
 
     //
+    // TrimFreshLogCompleted
+    //
+
+    struct TTrimFreshLogCompleted: TOperationCompleted
+    {
+        // Set explicitly, because a selective trim may collect nothing.
+        bool SelectiveTrim = false;
+        // See TSelectiveTrimPlan::CollectingCommitIds. Meaningful only if the
+        // trim succeeded.
+        TVector<ui64> CollectedCommitIds;
+    };
+
+    //
     // LoadFreshBlobsCompleted
     //
 
@@ -96,18 +121,20 @@ struct TEvPartitionCommonPrivate
         bool Async = false;
         TInstant Deadline;
         bool ShouldCalculateChecksums = false;
+        std::optional<NProto::TBlobCompressionInfo> CompressionMetadata;
 
         TReadBlobRequest() = default;
 
         TReadBlobRequest(
-                const NKikimr::TLogoBlobID& blobId,
-                NActors::TActorId proxy,
-                TVector<ui16> blobOffsets,
-                TGuardedSgList sglist,
-                ui32 groupId,
-                bool async,
-                TInstant deadline,
-                bool shouldCalculateChecksums)
+            const NKikimr::TLogoBlobID& blobId,
+            NActors::TActorId proxy,
+            TVector<ui16> blobOffsets,
+            TGuardedSgList sglist,
+            ui32 groupId,
+            bool async,
+            TInstant deadline,
+            bool shouldCalculateChecksums,
+            std::optional<NProto::TBlobCompressionInfo> compressionMetadata)
             : BlobId(blobId)
             , Proxy(proxy)
             , BlobOffsets(std::move(blobOffsets))
@@ -116,6 +143,7 @@ struct TEvPartitionCommonPrivate
             , Async(async)
             , Deadline(deadline)
             , ShouldCalculateChecksums(shouldCalculateChecksums)
+            , CompressionMetadata(std::move(compressionMetadata))
         {}
     };
 
@@ -123,6 +151,7 @@ struct TEvPartitionCommonPrivate
     {
         TVector<ui32> BlockChecksums;
         ui64 ExecCycles = 0;
+        std::optional<EErrorSource> ErrorSource = std::nullopt;
     };
 
     // TReadBlobCompleted
@@ -134,6 +163,7 @@ struct TEvPartitionCommonPrivate
         TDuration RequestTime;
         ui32 GroupId = 0;
         bool DeadlineSeen = false;
+        std::optional<EErrorSource> ErrorSource = std::nullopt;
         ui64 BSGroupOperationId = 0;
 
         TReadBlobCompleted() = default;
@@ -157,10 +187,13 @@ struct TEvPartitionCommonPrivate
     struct TDescribeBlocksCompleted
     {
         NBlobMarkers::TBlockMarks BlockMarks;
+        TBlobId2CompressionMetadataMap BlobId2CompressionMetadata;
 
         TDescribeBlocksCompleted(
-                NBlobMarkers::TBlockMarks blockMarks)
+            NBlobMarkers::TBlockMarks blockMarks,
+            TBlobId2CompressionMetadataMap blobId2CompressionMetadata = {})
             : BlockMarks(std::move(blockMarks))
+            , BlobId2CompressionMetadata(std::move(blobId2CompressionMetadata))
         {}
     };
 
@@ -263,6 +296,7 @@ struct TEvPartitionCommonPrivate
         // be calculated.
         const ui32 BlockSizeForChecksums;
         const bool Async;
+        const bool CompressedSizeEstimationCandidate;
         const TInstant Deadline;
 
         template <typename TData>
@@ -271,11 +305,13 @@ struct TEvPartitionCommonPrivate
                 TData data,
                 ui32 blockSizeForChecksums,
                 bool async,
+                bool compressedSizeEstimationCandidate,
                 TInstant deadline = TInstant::Max())
             : BlobId(blobId)
             , Data(std::move(data))
             , BlockSizeForChecksums(blockSizeForChecksums)
             , Async(async)
+            , CompressedSizeEstimationCandidate(compressedSizeEstimationCandidate)
             , Deadline(deadline)
         {}
     };
@@ -284,6 +320,7 @@ struct TEvPartitionCommonPrivate
     {
         TVector<ui32> BlockChecksums;
         ui64 ExecCycles = 0;
+        std::optional<EErrorSource> ErrorSource = std::nullopt;
     };
 
     //
@@ -297,6 +334,7 @@ struct TEvPartitionCommonPrivate
         double ApproximateFreeSpaceShare = 0;
         TDuration RequestTime;
         ui64 BSGroupOperationId = 0;
+        std::optional<EErrorSource> ErrorSource;
 
         TWriteBlobCompleted() = default;
 
@@ -351,6 +389,7 @@ struct TEvPartitionCommonPrivate
     struct TPatchBlobResponse
     {
         ui64 ExecCycles = 0;
+        std::optional<EErrorSource> ErrorSource = std::nullopt;
     };
 
     struct TPatchBlobCompleted
@@ -361,6 +400,7 @@ struct TEvPartitionCommonPrivate
         double ApproximateFreeSpaceShare = 0;
         TDuration RequestTime;
         ui64 BSGroupOperationId = 0;
+        std::optional<EErrorSource> ErrorSource = std::nullopt;
 
         TPatchBlobCompleted() = default;
 
@@ -406,6 +446,7 @@ struct TEvPartitionCommonPrivate
         ui64 CommitId;
         ui64 BlobSize;
         TPartialBlobId BlobId;
+        TInstant Timestamp;
         TVector<TBlockRange32> BlockRanges;
         TVector<IWriteBlocksHandlerPtr> WriteHandlers;
 
@@ -413,11 +454,13 @@ struct TEvPartitionCommonPrivate
                 ui64 commitId,
                 ui64 blobSize,
                 TPartialBlobId blobId,
+                TInstant timestamp,
                 TVector<TBlockRange32> blockRanges,
                 TVector<IWriteBlocksHandlerPtr> writeHandlers)
             : CommitId(commitId)
             , BlobSize(blobSize)
             , BlobId(blobId)
+            , Timestamp(timestamp)
             , BlockRanges(std::move(blockRanges))
             , WriteHandlers(std::move(writeHandlers))
         {}
@@ -490,7 +533,7 @@ struct TEvPartitionCommonPrivate
     BLOCKSTORE_PARTITION_COMMON_REQUESTS_PRIVATE(BLOCKSTORE_DECLARE_EVENTS)
 
     using TEvLoadFreshBlobsCompleted = TResponseEvent<TLoadFreshBlobsCompleted, EvLoadFreshBlobsCompleted>;
-    using TEvTrimFreshLogCompleted = TResponseEvent<TOperationCompleted, EvTrimFreshLogCompleted>;
+    using TEvTrimFreshLogCompleted = TResponseEvent<TTrimFreshLogCompleted, EvTrimFreshLogCompleted>;
     using TEvReadBlobCompleted = TResponseEvent<TReadBlobCompleted, EvReadBlobCompleted>;
     using TEvDescribeBlocksCompleted = TResponseEvent<TDescribeBlocksCompleted, EvTDescribeBlocksCompleted>;
     using TEvLongRunningOperation = TRequestEvent<TLongRunningOperation, EvLongRunningOperation>;

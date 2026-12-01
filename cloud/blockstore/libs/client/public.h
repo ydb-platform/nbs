@@ -15,8 +15,7 @@ namespace NClient {
 ////////////////////////////////////////////////////////////////////////////////
 
 class TClientAppConfig;
-using TClientAppConfigPtr = std::shared_ptr<TClientAppConfig>;
-using TClientAppConfigConstPtr = std::shared_ptr<const TClientAppConfig>;
+using TClientAppConfigPtr = std::shared_ptr<const TClientAppConfig>;
 
 struct IThrottlerProvider;
 using IThrottlerProviderPtr = std::shared_ptr<IThrottlerProvider>;
@@ -24,8 +23,8 @@ using IThrottlerProviderPtr = std::shared_ptr<IThrottlerProvider>;
 struct IClient;
 using IClientPtr = std::shared_ptr<IClient>;
 
-struct IMultiHostClient;
-using IMultiHostClientPtr = std::shared_ptr<IMultiHostClient>;
+struct IEndpointFactory;
+using IEndpointFactoryPtr = std::shared_ptr<IEndpointFactory>;
 
 struct IRetryPolicy;
 using IRetryPolicyPtr = std::shared_ptr<IRetryPolicy>;

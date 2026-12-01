@@ -23,6 +23,190 @@ using namespace NDiskRegistryStateTest;
 
 Y_UNIT_TEST_SUITE(TDiskRegistryStateCMSTest)
 {
+    void DoTestRemoveUnavailableHost(bool breakDevices)
+    {
+        TTestExecutor executor;
+        executor.WriteTx([](TDiskRegistryDatabase db) { db.InitSchema(); });
+
+        auto agent = AgentConfig(
+            1,
+            {
+                Device("dev-1", "uuid-1", "rack-1"),
+                Device("dev-2", "uuid-2", "rack-1"),
+                Device("dev-3", "uuid-3", "rack-1"),
+                Device("dev-4", "uuid-4", "rack-1"),
+                Device("dev-5", "uuid-5", "rack-1"),
+            });
+        agent.MutableDevices(4)->SetState(NProto::DEVICE_STATE_ERROR);
+        agent.MutableDevices(4)->SetStateMessage("original device failure");
+        const auto otherAgent = AgentConfig(
+            2,
+            {
+                Device("dev-6", "uuid-6", "rack-2"),
+            });
+
+        auto hddDisk = Disk("hdd-disk", {"uuid-3"});
+        hddDisk.SetStorageMediaKind(NProto::STORAGE_MEDIA_HDD_NONREPLICATED);
+
+        const auto infraTimeout = TDuration::Hours(1);
+        NProto::TStorageServiceConfig config;
+        config.SetNonReplicatedInfraUnavailableAgentTimeout(
+            infraTimeout.MilliSeconds());
+        if (breakDevices) {
+            config.SetDiskRegistryBreakDevicesOnRemoveUnavailableHost(true);
+        }
+
+        auto statePtr =
+            TDiskRegistryStateBuilder()
+                .WithStorageConfig(config)
+                .WithKnownAgents({agent, otherAgent})
+                .WithDisks({
+                    Disk("ssd-disk", {"uuid-1", "uuid-2"}),
+                    hddDisk,
+                    Disk("broken-disk", {"uuid-5"}, NProto::DISK_STATE_ERROR),
+                    Disk("other-disk", {"uuid-6"}),
+                })
+                .Build();
+        auto& state = *statePtr;
+        auto now = TInstant::Seconds(100);
+
+        executor.WriteTx(
+            [&](TDiskRegistryDatabase db)
+            {
+                TVector<TString> affectedDisks;
+                UNIT_ASSERT_SUCCESS(state.UpdateAgentState(
+                    db,
+                    agent.GetAgentId(),
+                    NProto::AGENT_STATE_UNAVAILABLE,
+                    now,
+                    "agent disconnected",
+                    affectedDisks));
+            });
+
+        const auto checkUnchangedDevices = [&]
+        {
+            const auto* currentAgent = state.FindAgent(agent.GetAgentId());
+            UNIT_ASSERT(currentAgent);
+            for (ui32 i = 0; i != 4; ++i) {
+                UNIT_ASSERT_EQUAL(
+                    NProto::DEVICE_STATE_ONLINE,
+                    currentAgent->GetDevices(i).GetState());
+            }
+            UNIT_ASSERT_VALUES_EQUAL(
+                "original device failure",
+                currentAgent->GetDevices(4).GetStateMessage());
+        };
+
+        const auto removeHost = [&](bool dryRun, ui32 expectedCode)
+        {
+            executor.WriteTx(
+                [&](TDiskRegistryDatabase db)
+                {
+                    TVector<TString> affectedDisks;
+                    TDuration timeout;
+                    const auto error = state.UpdateCmsHostState(
+                        db,
+                        agent.GetAgentId(),
+                        NProto::AGENT_STATE_WARNING,
+                        "maintenance request",
+                        now,
+                        dryRun,
+                        affectedDisks,
+                        timeout);
+                    UNIT_ASSERT_VALUES_EQUAL(expectedCode, error.GetCode());
+                    if (expectedCode == E_TRY_AGAIN) {
+                        UNIT_ASSERT(timeout);
+                    } else {
+                        UNIT_ASSERT_VALUES_EQUAL(TDuration::Zero(), timeout);
+                    }
+
+                    Sort(affectedDisks);
+                    if (breakDevices && expectedCode == S_OK && !dryRun) {
+                        ASSERT_VECTORS_EQUAL(
+                            (TVector<TString>{"hdd-disk", "ssd-disk"}),
+                            affectedDisks);
+                    } else {
+                        UNIT_ASSERT(affectedDisks.empty());
+                    }
+                });
+        };
+
+        removeHost(false, E_TRY_AGAIN);
+        checkUnchangedDevices();
+        now += infraTimeout - TDuration::MicroSeconds(1);
+        removeHost(false, E_TRY_AGAIN);
+        checkUnchangedDevices();
+        now += TDuration::MicroSeconds(1);
+        removeHost(true, S_OK);
+        checkUnchangedDevices();
+        removeHost(false, S_OK);
+
+        const auto checkDevices = [&](const NProto::TAgentConfig& current)
+        {
+            UNIT_ASSERT_EQUAL(
+                NProto::AGENT_STATE_UNAVAILABLE,
+                current.GetState());
+            UNIT_ASSERT_VALUES_EQUAL(0, current.GetCmsTs());
+            for (ui32 i = 0; i != 3; ++i) {
+                const auto& device = current.GetDevices(i);
+                UNIT_ASSERT_EQUAL(
+                    breakDevices ? NProto::DEVICE_STATE_ERROR
+                                 : NProto::DEVICE_STATE_ONLINE,
+                    device.GetState());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    breakDevices ? now.MicroSeconds()
+                                 : agent.GetDevices(i).GetStateTs(),
+                    device.GetStateTs());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    breakDevices ? "cms remove unavailable host action "
+                                   "(maintenance request)"
+                                 : "",
+                    device.GetStateMessage());
+            }
+            UNIT_ASSERT_EQUAL(
+                NProto::DEVICE_STATE_ONLINE,
+                current.GetDevices(3).GetState());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "original device failure",
+                current.GetDevices(4).GetStateMessage());
+        };
+
+        checkDevices(*state.FindAgent(agent.GetAgentId()));
+        UNIT_ASSERT_EQUAL(
+            NProto::DEVICE_STATE_ONLINE,
+            state.FindAgent(otherAgent.GetAgentId())->GetDevices(0).GetState());
+        UNIT_ASSERT_EQUAL(
+            NProto::DISK_STATE_ONLINE,
+            state.GetDiskState("other-disk"));
+        UNIT_ASSERT_EQUAL(
+            breakDevices ? NProto::DISK_STATE_ERROR
+                         : NProto::DISK_STATE_TEMPORARILY_UNAVAILABLE,
+            state.GetDiskState("ssd-disk"));
+        UNIT_ASSERT_EQUAL(
+            breakDevices ? NProto::DISK_STATE_ERROR
+                         : NProto::DISK_STATE_TEMPORARILY_UNAVAILABLE,
+            state.GetDiskState("hdd-disk"));
+
+        executor.ReadTx(
+            [&](TDiskRegistryDatabase db)
+            {
+                TVector<NProto::TAgentConfig> agents;
+                UNIT_ASSERT(db.ReadAgents(agents));
+                UNIT_ASSERT_VALUES_EQUAL(1, agents.size());
+                checkDevices(agents.front());
+            });
+    }
+
+    Y_UNIT_TEST(ShouldBreakAllocatedDevicesOnRemovingUnavailableHost)
+    {
+        DoTestRemoveUnavailableHost(true);
+    }
+
+    Y_UNIT_TEST(ShouldKeepAllocatedDevicesOnRemovingUnavailableHostByDefault)
+    {
+        DoTestRemoveUnavailableHost(false);
+    }
+
     Y_UNIT_TEST(ShouldAddNewDevice)
     {
         TTestExecutor executor;
@@ -300,7 +484,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateCMSTest)
                     Now(),
                     db,
                     TDiskNotificationResult{
-                        TDiskNotification{"vol0", notification->second},
+                        TDiskNotification{"vol0", notification->second, 0},
                         {},
                     });
             });
@@ -844,8 +1028,8 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateCMSTest)
                     "cms action (test-remove-message)",
                     agentPtr->GetStateMessage());
 
-                UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "nrd0"));
-                UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "nrd0"));
+                UNIT_ASSERT_SUCCESS(state.MarkDiskForCleanup(db, "nrd0", 0));
+                UNIT_ASSERT_SUCCESS(state.DeallocateDisk(db, "nrd0", 0));
                 UNIT_ASSERT_VALUES_EQUAL(2, state.GetDirtyDevices().size());
 
                 UNIT_ASSERT_SUCCESS(state.UpdateCmsHostState(
@@ -1341,7 +1525,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateCMSTest)
                     Now(),
                     db,
                     TDiskNotificationResult{
-                        TDiskNotification{"nrd0", notification->second},
+                        TDiskNotification{"nrd0", notification->second, 0},
                         {},
                     });
             });

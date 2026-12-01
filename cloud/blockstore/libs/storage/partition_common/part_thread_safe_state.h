@@ -10,6 +10,10 @@
 #include <cloud/blockstore/libs/storage/partition_common/model/resource_metrics_updates_queue.h>
 #include <cloud/blockstore/libs/storage/partition_common/part_counters_wrapper.h>
 
+#include <cloud/storage/core/libs/tablet/model/commit.h>
+
+#include <contrib/ydb/library/actors/core/monotonic.h>
+
 #include <util/system/spinlock.h>
 
 #include <atomic>
@@ -72,6 +76,26 @@ class TPartitionThreadSafeState
     using TTxPtr = std::unique_ptr<ITransactionBase>;
 
 public:
+    struct TFreshWriteInfo
+    {
+        ui64 CommitId = InvalidCommitId;
+        TInstant Timestamp;
+    };
+
+    struct TFreshTrimSnapshot
+    {
+        // An ordinary trim may go up to this commit: it is below every
+        // referenced fresh blob and every fresh write not added yet. A write
+        // whose blocks are all overwritten after it is added but before it
+        // completes is still in flight, so this may exceed
+        // SelectiveTrimToCommitId.
+        ui64 OrdinaryTrimToCommitId = 0;
+        // Below every in-flight fresh write, that is, one not completed yet.
+        // Every fresh write at or below it has been added to the partition
+        // state or has failed.
+        ui64 SelectiveTrimToCommitId = 0;
+    };
+
     TResourceMetricsQueue ResourceMetricsQueue;
     TThreadSafePartCounters PartCounters;
     TThreadSafePartStats PartStats;
@@ -95,6 +119,11 @@ private:
 
     ui32 Generation = 0;
     ui32 LastCommitId = 0;
+
+    // Fresh write timestamps are Unix time advanced with the monotonic clock
+    // from this anchor.
+    TInstant FreshWriteTimeAnchor;
+    NActors::TMonotonic FreshWriteMonotonicAnchor;
 
     TBarriers TrimFreshLogBarriers;
     TCommitQueue CommitQueue;
@@ -121,7 +150,9 @@ public:
     void Init(
         NActors::TActorId partitionActorId,
         ui32 generation,
-        ui32 lastCommitId);
+        ui32 lastCommitId,
+        TInstant now,
+        NActors::TMonotonic monotonic);
 
     TResourceMetricsQueuePtr GetResourceMetricsQueue()
     {
@@ -146,7 +177,13 @@ public:
     ui64 GenerateCommitId();
     ui64 GetLastCommitId() const;
 
-    ui64 StartFreshWrite(ui64 blockCount);
+    TFreshWriteInfo StartFreshWrite(
+        const NActors::TActorContext& ctx,
+        ui64 blockCount);
+
+    // Read the same clock without allocating a commit id.
+    TInstant GetFreshWriteTimestamp(const NActors::TActorContext& ctx) const;
+
     void FinishFreshWrite(
         const NActors::TActorContext& ctx,
         ui64 commitId,
@@ -166,6 +203,8 @@ public:
     }
 
     ui64 GetTrimFreshLogToCommitId() const;
+
+    TFreshTrimSnapshot GetFreshTrimSnapshot() const;
 
     auto GetCommitQueue()
     {
@@ -191,7 +230,7 @@ public:
             StateLock, CheckpointsInFlight);
     }
 
-    void WaitCommitForCompaction(
+    void WaitCommit(
         const NActors::TActorContext& ctx,
         std::unique_ptr<ITransactionBase> tx,
         ui64 commitId);

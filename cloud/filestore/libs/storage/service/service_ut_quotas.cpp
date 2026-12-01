@@ -8,6 +8,8 @@
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
+#include <cloud/storage/core/libs/common/error.h>
+
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/size_literals.h>
@@ -26,24 +28,6 @@ NProto::TStorageConfig MakeStorageConfigWithDirectoryCreationInShards()
     NProto::TStorageConfig config;
     config.SetDirectoryCreationInShardsEnabled(true);
     return config;
-}
-
-void SetQuota(
-    TServiceClient& service,
-    const TString& fsId,
-    ui32 quotaId,
-    ui64 maxBytes,
-    ui64 maxNodes)
-{
-    NProtoPrivate::TSetQuotaRequest request;
-    request.SetFileSystemId(fsId);
-    request.SetQuotaId(quotaId);
-    request.SetMaxBytes(maxBytes);
-    request.SetMaxNodes(maxNodes);
-
-    TString buf;
-    google::protobuf::util::MessageToJsonString(request, &buf);
-    service.ExecuteAction("setquota", buf);
 }
 
 void ForceRefreshAggregateQuotaUsage(TServiceClient& service, const TString& fsId)
@@ -154,9 +138,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         auto& service = *fixture.Service;
         const auto& fsId = fixture.FsId;
 
-        SetQuota(service, fsId, 42, 1_GB, 100);
-
         auto headers = service.InitSession(fsId, "client");
+
+        const ui32 quotaId =
+            service.SetQuota(headers, fsId, "quota", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         const auto dirId =
             service
@@ -166,14 +153,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         service.SetNodeAttr(
             headers,
             fsId,
-            TSetNodeAttrArgs(dirId).SetQuotaId(42));
+            TSetNodeAttrArgs(dirId).SetQuotaId(quotaId));
 
         const auto fileId =
             service.CreateNode(headers, TCreateNodeArgs::File(dirId, "file"))
                 ->Record.GetNode()
                 .GetId();
         UNIT_ASSERT_VALUES_EQUAL(
-            42u,
+            quotaId,
             service.GetNodeAttr(headers, fsId, fileId, "")
                 ->Record.GetNode()
                 .GetQuotaId());
@@ -184,7 +171,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
                 ->Record.GetNode()
                 .GetId();
         UNIT_ASSERT_VALUES_EQUAL(
-            42u,
+            quotaId,
             service.GetNodeAttr(headers, fsId, subdirId, "")
                 ->Record.GetNode()
                 .GetQuotaId());
@@ -199,7 +186,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
                 ->Record.GetNode()
                 .GetId();
         UNIT_ASSERT_VALUES_EQUAL(
-            42u,
+            quotaId,
             service.GetNodeAttr(headers, fsId, grandchildId, "")
                 ->Record.GetNode()
                 .GetQuotaId());
@@ -221,9 +208,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         auto& service = *fixture.Service;
         const auto& fsId = fixture.FsId;
 
-        SetQuota(service, fsId, 42, 1_GB, 100);
-
         auto headers = service.InitSession(fsId, "client");
+
+        const ui32 quotaId =
+            service.SetQuota(headers, fsId, "quota", 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         const auto dirId =
             service
@@ -233,7 +223,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         service.SetNodeAttr(
             headers,
             fsId,
-            TSetNodeAttrArgs(dirId).SetQuotaId(42));
+            TSetNodeAttrArgs(dirId).SetQuotaId(quotaId));
 
         auto createHandleResponse = service.CreateHandle(
             headers,
@@ -243,12 +233,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
             TCreateHandleArgs::CREATE)->Record;
 
         UNIT_ASSERT_VALUES_EQUAL(
-            42u,
+            quotaId,
             createHandleResponse.GetNodeAttr().GetQuotaId());
 
         const auto fileId = createHandleResponse.GetNodeAttr().GetId();
         UNIT_ASSERT_VALUES_EQUAL(
-            42u,
+            quotaId,
             service.GetNodeAttr(headers, fsId, fileId, "")
                 ->Record.GetNode()
                 .GetQuotaId());
@@ -259,11 +249,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         auto& service = *fixture.Service;
         const auto& fsId = fixture.FsId;
 
+        auto headers = service.InitSession(fsId, "client");
+
         // the dir's own attach point already counts as 1 node, so only 1
         // more node fits under this limit
-        SetQuota(service, fsId, 42, 1_GB, 2);
-
-        auto headers = service.InitSession(fsId, "client");
+        const ui32 quotaId =
+            service.SetQuota(headers, fsId, "quota", 1_GB, 2)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         const auto dirId =
             service
@@ -273,7 +266,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         service.SetNodeAttr(
             headers,
             fsId,
-            TSetNodeAttrArgs(dirId).SetQuotaId(42));
+            TSetNodeAttrArgs(dirId).SetQuotaId(quotaId));
 
         // exactly at the limit - allowed. This file may land on a shard,
         // while the dir's own attach point stays on main - force a refresh
@@ -293,9 +286,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         auto& service = *fixture.Service;
         const auto& fsId = fixture.FsId;
 
-        SetQuota(service, fsId, 42, 100, 100);
-
         auto headers = service.InitSession(fsId, "client");
+
+        const ui32 quotaId =
+            service.SetQuota(headers, fsId, "quota", 100, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         const auto dirId =
             service
@@ -305,7 +301,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         service.SetNodeAttr(
             headers,
             fsId,
-            TSetNodeAttrArgs(dirId).SetQuotaId(42));
+            TSetNodeAttrArgs(dirId).SetQuotaId(quotaId));
 
         const auto fileId =
             service.CreateNode(headers, TCreateNodeArgs::File(dirId, "file"))
@@ -330,10 +326,13 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         auto& service = *fixture.Service;
         const auto& fsId = fixture.FsId;
 
-        // MaxBytes == 0 means unlimited
-        SetQuota(service, fsId, 42, 0, 100);
-
         auto headers = service.InitSession(fsId, "client");
+
+        // MaxBytes == 0 means unlimited
+        const ui32 quotaId =
+            service.SetQuota(headers, fsId, "quota", 0, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
 
         const auto dirId =
             service
@@ -343,7 +342,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         service.SetNodeAttr(
             headers,
             fsId,
-            TSetNodeAttrArgs(dirId).SetQuotaId(42));
+            TSetNodeAttrArgs(dirId).SetQuotaId(quotaId));
 
         const auto fileId =
             service.CreateNode(headers, TCreateNodeArgs::File(dirId, "file"))
@@ -354,6 +353,189 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
         // filesystems are small (ShardBlockCount * 4KB ~= 4MB), so this
         // has to stay comfortably under that too
         service.SetNodeAttr(headers, fsId, TSetNodeAttrArgs(fileId).SetSize(1_MB));
+    }
+
+    SERVICE_TEST(ShouldRejectRenameAcrossQuotaDomains)
+    {
+        auto& service = *fixture.Service;
+        const auto& fsId = fixture.FsId;
+
+        auto headers = service.InitSession(fsId, "client");
+
+        const ui32 quota1 = service.SetQuota(headers, fsId, "quota1", 1_GB, 100)
+                                ->Record.GetQuota()
+                                .GetQuotaId();
+        const ui32 quota2 = service.SetQuota(headers, fsId, "quota2", 1_GB, 100)
+                                ->Record.GetQuota()
+                                .GetQuotaId();
+
+        auto createDir = [&] (const TString& name, ui32 quotaId) {
+            const auto dirId =
+                service
+                    .CreateNode(
+                        headers,
+                        TCreateNodeArgs::Directory(RootNodeId, name))
+                    ->Record.GetNode()
+                    .GetId();
+            if (quotaId) {
+                service.SetNodeAttr(
+                    headers,
+                    fsId,
+                    TSetNodeAttrArgs(dirId).SetQuotaId(quotaId));
+            }
+            return dirId;
+        };
+
+        const auto dirAId = createDir("dirA", quota1);
+        // same quota as dirA
+        const auto dirCId = createDir("dirC", quota1);
+        const auto dirBId = createDir("dirB", quota2);
+        const auto plainDirId = createDir("plain", 0);
+
+        if (ExtractShardNo(dirAId)) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                ExtractShardNo(dirAId),
+                ExtractShardNo(dirBId));
+            UNIT_ASSERT_VALUES_UNEQUAL(
+                ExtractShardNo(dirAId),
+                ExtractShardNo(dirCId));
+        }
+
+        service.CreateNode(headers, TCreateNodeArgs::File(dirAId, "file"));
+        service.CreateNode(headers, TCreateNodeArgs::Directory(dirAId, "sub"));
+        service.CreateNode(headers, TCreateNodeArgs::File(dirBId, "bfile"));
+        service.CreateNode(
+            headers,
+            TCreateNodeArgs::File(RootNodeId, "outside"));
+
+        auto assertRejected = [&] (
+            ui64 parentId,
+            const TString& name,
+            ui64 newParentId)
+        {
+            auto response = service.AssertRenameNodeFailed(
+                headers,
+                parentId,
+                name,
+                newParentId,
+                name,
+                0 /* flags */);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_FS_XDEV,
+                response->GetError().GetCode(),
+                response->GetError().GetMessage());
+
+            // the node stays where it was
+            service.GetNodeAttr(headers, fsId, parentId, name);
+            service.AssertGetNodeAttrFailed(headers, fsId, newParentId, name);
+        };
+
+        // quota 1 -> quota 2
+        assertRejected(dirAId, "file", dirBId);
+        // quota 1 -> no quota
+        assertRejected(dirAId, "file", RootNodeId);
+        assertRejected(dirAId, "file", plainDirId);
+        // no quota -> quota 1
+        assertRejected(RootNodeId, "outside", dirAId);
+        // a directory, quota 1 -> quota 2
+        assertRejected(dirAId, "sub", dirBId);
+        // an attach point can't be moved into a quota'd directory, even of
+        // the same quota - no nested quotas
+        assertRejected(RootNodeId, "dirA", dirBId);
+        assertRejected(RootNodeId, "dirA", dirCId);
+
+        {
+            auto response = service.AssertRenameNodeFailed(
+                headers,
+                dirAId,
+                "file",
+                dirBId,
+                "bfile",
+                NProto::TRenameNodeRequest::F_EXCHANGE);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_FS_XDEV,
+                response->GetError().GetCode(),
+                response->GetError().GetMessage());
+
+            service.GetNodeAttr(headers, fsId, dirAId, "file");
+            service.GetNodeAttr(headers, fsId, dirBId, "bfile");
+            service.AssertGetNodeAttrFailed(headers, fsId, dirAId, "bfile");
+            service.AssertGetNodeAttrFailed(headers, fsId, dirBId, "file");
+        }
+
+        // moves that don't cross a quota boundary still work
+        service.RenameNode(headers, dirAId, "file", dirCId, "file", 0);
+        service.RenameNode(
+            headers,
+            RootNodeId,
+            "outside",
+            plainDirId,
+            "outside",
+            0);
+
+        // the attach point belongs to quota 1 while its parent doesn't - it
+        // can still be renamed within the unquota'd space
+        service.RenameNode(headers, RootNodeId, "dirA", RootNodeId, "dirA2", 0);
+        service.RenameNode(headers, RootNodeId, "dirA2", plainDirId, "dirA2", 0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            quota1,
+            service.GetNodeAttr(headers, fsId, plainDirId, "dirA2")
+                ->Record.GetNode()
+                .GetQuotaId());
+    }
+
+    SERVICE_TEST(ShouldRejectSetQuotaWithEmptyName)
+    {
+        auto& service = *fixture.Service;
+        const auto& fsId = fixture.FsId;
+
+        auto response =
+            service.AssertSetQuotaFailed(THeaders{}, fsId, "", 1_GB, 100);
+        UNIT_ASSERT_VALUES_EQUAL(
+            (ui32)E_ARGUMENT,
+            response->GetError().GetCode());
+    }
+
+    SERVICE_TEST(ShouldDeleteQuotaByName)
+    {
+        auto& service = *fixture.Service;
+        const auto& fsId = fixture.FsId;
+
+        const auto quota =
+            service.SetQuota(THeaders{}, fsId, "quota", 1_GB, 100)
+                ->Record.GetQuota();
+
+        {
+            auto response = service.ListQuotas(THeaders{}, fsId);
+            const auto& quotas = response->Record.GetQuotas();
+            UNIT_ASSERT_VALUES_EQUAL(1, quotas.size());
+            UNIT_ASSERT_VALUES_EQUAL(
+                quota.GetQuotaId(),
+                quotas[0].GetQuotaId());
+            UNIT_ASSERT_VALUES_EQUAL("quota", quotas[0].GetName());
+            UNIT_ASSERT_VALUES_EQUAL(1_GB, quotas[0].GetMaxBytes());
+            UNIT_ASSERT_VALUES_EQUAL(100u, quotas[0].GetMaxNodes());
+        }
+
+        service.DeleteQuota(THeaders{}, fsId, "quota");
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            service.ListQuotas(THeaders{}, fsId)->Record.QuotasSize());
+    }
+
+    SERVICE_TEST(ShouldFailQuotaRequestsForNonExistentFileSystem)
+    {
+        auto& service = *fixture.Service;
+
+        auto response = service.AssertSetQuotaFailed(
+            THeaders{},
+            "nonexistent",
+            "quota",
+            1_GB,
+            100);
+        UNIT_ASSERT_VALUES_EQUAL(
+            (ui32)E_NOT_FOUND,
+            response->GetError().GetCode());
     }
 }
 

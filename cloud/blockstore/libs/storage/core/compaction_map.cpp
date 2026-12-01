@@ -179,8 +179,8 @@ struct TCompactionMap::TImpl
         CompareByMixedBlockCount};
 
     ui32 NonEmptyRangeCount = 0;
-    ui64 MixedBlocksCountPerDisk = 0;
-    ui64 StoredBlocksCountPerDisk = 0;
+    ui64 MixedBlocksInRangesEligibleForMixedBlocksCountCompaction = 0;
+    ui64 StoredBlocksInRangesEligibleForMixedBlocksCountCompaction = 0;
 
     TImpl(ui32 rangeSize, ICompactionPolicyPtr policy)
         : RangeSize(rangeSize)
@@ -356,7 +356,8 @@ struct TCompactionMap::TImpl
         ui32 usedBlockCount,
         ui32 newlyZeroedBlocks,
         ui32 mixedBlockCount,
-        bool compacted)
+        bool compacted,
+        bool resetReadCounters)
     {
         // When mixed blocks count compaction is disabled by the policy, force
         // the counter to zero so stale values can never survive in the map.
@@ -373,7 +374,8 @@ struct TCompactionMap::TImpl
                 || prev.UsedBlockCount != usedBlockCount
                 || prev.NewlyZeroedBlocks != newlyZeroedBlocks
                 || prev.MixedBlockCount != mixedBlockCount
-                || prev.Compacted != compacted)
+                || prev.Compacted != compacted
+                || resetReadCounters)
         {
             if (blobCount && !prev.BlobCount) {
                 ++NonEmptyRangeCount;
@@ -394,7 +396,7 @@ struct TCompactionMap::TImpl
                 mixedBlockCount,
                 &group->Stats[index].MixedBlockCount);
 
-            if (compacted) {
+            if (resetReadCounters || compacted) {
                 group->Stats[index].ReadRequestCount = 0;
                 group->Stats[index].ReadRequestBlobCount = 0;
                 group->Stats[index].ReadRequestBlockCount = 0;
@@ -483,10 +485,22 @@ struct TCompactionMap::TImpl
                 RecalculateGroupMaxMixedBlockCount(group);
             }
 
-            MixedBlocksCountPerDisk -= prev.MixedBlockCount;
-            MixedBlocksCountPerDisk += group->Stats[index].MixedBlockCount;
-            StoredBlocksCountPerDisk -= prev.BlockCount;
-            StoredBlocksCountPerDisk += group->Stats[index].BlockCount;
+            if (prev.MeetsUsedBlocksThreshold(
+                    UsedBlocksThresholdForMixedBlocksCompaction))
+            {
+                MixedBlocksInRangesEligibleForMixedBlocksCountCompaction -=
+                    prev.MixedBlockCount;
+                StoredBlocksInRangesEligibleForMixedBlocksCountCompaction -=
+                    prev.BlockCount;
+            }
+            if (newStat.MeetsUsedBlocksThreshold(
+                    UsedBlocksThresholdForMixedBlocksCompaction))
+            {
+                MixedBlocksInRangesEligibleForMixedBlocksCountCompaction +=
+                    newStat.MixedBlockCount;
+                StoredBlocksInRangesEligibleForMixedBlocksCountCompaction +=
+                    newStat.BlockCount;
+            }
         }
 
         return group;
@@ -578,16 +592,6 @@ struct TCompactionMap::TImpl
     {
         return NonEmptyRangeCount;
     }
-
-    ui64 GetMixedBlocksCountPerDisk() const
-    {
-        return MixedBlocksCountPerDisk;
-    }
-
-    ui64 GetStoredBlocksCountPerDisk() const
-    {
-        return StoredBlocksCountPerDisk;
-    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -627,8 +631,8 @@ void TCompactionMap::Update(
             usedBlockCount,
             c.Stat.NewlyZeroedBlocks,
             c.Stat.MixedBlockCount,
-            c.Stat.BlobCount < 2   // compacted
-        );
+            c.Stat.BlobCount < 2,   // compacted
+            true);                  // resetReadCounters
     }
 
     for (auto group = Impl->Groups.Begin(); group != Impl->Groups.End();
@@ -649,7 +653,8 @@ void TCompactionMap::Update(
     ui32 usedBlockCount,
     ui32 newlyZeroedBlocks,
     ui32 mixedBlockCount,
-    bool compacted)
+    bool compacted,
+    bool resetReadCounters)
 {
     auto* group = Impl->Update(
         blockIndex,
@@ -658,7 +663,8 @@ void TCompactionMap::Update(
         usedBlockCount,
         newlyZeroedBlocks,
         mixedBlockCount,
-        compacted);
+        compacted,
+        resetReadCounters);
 
     Impl->GroupByScore.Insert(group);
     Impl->GroupByBlobCount.Insert(group);
@@ -694,8 +700,8 @@ void TCompactionMap::Clear()
     Impl->GroupByGarbageBlockCount.Clear();
     Impl->GroupByGarbageIgnoringZeroed.Clear();
     Impl->GroupByMixedBlockCount.Clear();
-    Impl->MixedBlocksCountPerDisk = 0;
-    Impl->StoredBlocksCountPerDisk = 0;
+    Impl->MixedBlocksInRangesEligibleForMixedBlocksCountCompaction = 0;
+    Impl->StoredBlocksInRangesEligibleForMixedBlocksCountCompaction = 0;
     Impl->Groups.Clear();
 }
 
@@ -846,17 +852,15 @@ TCompactionCounter TCompactionMap::GetTopByMixedBlockCount() const
         return {0, {}};
     }
 
-    const bool hasMixedBlocksInTopRange =
-        group->Stats[group->RangeWithMaxMixedBlockCount].MixedBlockCount > 0;
-    const bool hasEnoughUsedBlocksInTopRange =
-        group->Stats[group->RangeWithMaxMixedBlockCount].UsedBlockCount >=
-        Impl->Policy->GetUsedBlocksThresholdForMixedBlocksCompaction();
-
-    if (hasMixedBlocksInTopRange && hasEnoughUsedBlocksInTopRange) {
+    const auto& stat = group->Stats[group->RangeWithMaxMixedBlockCount];
+    if (stat.MixedBlockCount &&
+        stat.MeetsUsedBlocksThreshold(
+            Impl->UsedBlocksThresholdForMixedBlocksCompaction))
+    {
         return {
             group->BlockIndex +
                 group->RangeWithMaxMixedBlockCount * Impl->RangeSize,
-            group->Stats[group->RangeWithMaxMixedBlockCount]};
+            stat};
     }
     return {0, {}};
 }
@@ -952,7 +956,7 @@ TVector<TCompactionCounter> TCompactionMap::GetTopByMixedBlockCount(
     for (const auto& group: Impl->Groups) {
         for (ui32 i = 0; i < group.Stats.size(); ++i) {
             if (group.Stats[i].BlobCount > 0 &&
-                group.Stats[i].UsedBlockCount >= usedBlocksThreshold &&
+                group.Stats[i].MeetsUsedBlocksThreshold(usedBlocksThreshold) &&
                 group.Stats[i].MixedBlockCount > 0)
             {
                 result.emplace_back(
@@ -995,14 +999,16 @@ ui32 TCompactionMap::GetNonEmptyRangeCount() const
     return Impl->GetNonEmptyRangeCount();
 }
 
-ui64 TCompactionMap::GetMixedBlocksCountPerDisk() const
+ui64 TCompactionMap::
+    GetMixedBlocksInRangesEligibleForMixedBlocksCountCompaction() const
 {
-    return Impl->GetMixedBlocksCountPerDisk();
+    return Impl->MixedBlocksInRangesEligibleForMixedBlocksCountCompaction;
 }
 
-ui64 TCompactionMap::GetStoredBlocksCountPerDisk() const
+ui64 TCompactionMap::
+    GetStoredBlocksInRangesEligibleForMixedBlocksCountCompaction() const
 {
-    return Impl->GetStoredBlocksCountPerDisk();
+    return Impl->StoredBlocksInRangesEligibleForMixedBlocksCountCompaction;
 }
 
 ui32 TCompactionMap::GetRangeStart(ui32 blockIndex) const

@@ -39,6 +39,8 @@ void FillFeatures(
     features->SetXAttrCacheTimeout(
         config.GetXAttrCacheTimeout().MilliSeconds());
     features->SetXAttrCacheLimit(config.GetXAttrCacheLimit());
+    features->SetNodeRefCacheLimit(config.GetNodeRefCacheLimit());
+    features->SetNodeAttrsCacheLimit(config.GetNodeAttrsCacheLimit());
     features->SetThreeStageWriteThreshold(config.GetThreeStageWriteThreshold());
 
     auto preferredBlockSizeMultiplier =
@@ -71,6 +73,8 @@ void FillFeatures(
 
     features->SetServerWriteBackCacheEnabled(
         config.GetServerWriteBackCacheEnabled());
+    features->SetServerWriteBackCacheStateFileSize(
+        config.GetServerWriteBackCacheStateFileSize());
     features->SetServerWriteBackCacheFlushWritesInParallelEnabled(
         config.GetServerWriteBackCacheFlushWritesInParallelEnabled());
 
@@ -100,6 +104,7 @@ void FillFeatures(
 
     features->SetMaxBackground(config.GetMaxBackground());
     features->SetMaxFuseLoopThreads(config.GetMaxFuseLoopThreads());
+    features->SetMaxRequestSize(config.GetMaxRequestSize());
 
     features->SetZeroCopyWriteEnabled(config.GetZeroCopyWriteEnabled());
 
@@ -110,9 +115,7 @@ void FillFeatures(
 
     features->SetTabletDirectRdmaEnabled(config.GetTabletDirectRdmaEnabled());
 
-    // TODO(#5670) posix acl is not yet fully supported in tablet based
-    // filestore
-    features->SetGuestPosixAclEnabled(false);
+    features->SetGuestPosixAclEnabled(fileSystem.GetGuestPosixAclEnabled());
 
     features->SetZeroCopyReadEnabled(config.GetZeroCopyReadEnabled());
 
@@ -141,6 +144,9 @@ void FillFeatures(
     features->SetExternalReadDataPayload(config.GetExternalReadDataPayload());
     features->SetExternalWriteDataPayloadEnabled(
         config.GetExternalWriteDataPayloadEnabled());
+    features->SetEnableRdmaForWrites(config.GetEnableRdmaForWrites());
+    features->SetWriteDataZeroBlockStatsEnabled(
+        config.GetWriteDataZeroBlockStatsEnabled());
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -187,7 +193,6 @@ TActorId DoRecoverSession(
         proto.SetSessionState(session->GetSessionState());
         proto.SetMaxSeqNo(session->GetSessionSeqNo());
         proto.SetMaxRwSeqNo(session->GetSessionRwSeqNo());
-
         db.WriteSession(proto);
     }
 
@@ -196,6 +201,7 @@ TActorId DoRecoverSession(
 
 void Convert(
     const NProto::TFileSystem& fileSystem,
+    const ui64 nodesCount,
     NProto::TFileStore& fileStore)
 {
     fileStore.SetFileSystemId(fileSystem.GetFileSystemId());
@@ -205,8 +211,9 @@ void Convert(
     fileStore.SetBlockSize(fileSystem.GetBlockSize());
     fileStore.SetBlocksCount(fileSystem.GetBlocksCount());
     // TODO need set ConfigVersion?
-    fileStore.SetNodesCount(fileSystem.GetNodesCount());
+    fileStore.SetNodesCount(nodesCount);
     fileStore.SetStorageMediaKind(fileSystem.GetStorageMediaKind());
+    // TODO(#8034): switch to shard topology
     fileStore.MutableShardFileSystemIds()->CopyFrom(
         fileSystem.GetShardFileSystemIds());
     fileStore.SetShardNo(fileSystem.GetShardNo());
@@ -287,27 +294,11 @@ void TIndexTabletActor::HandleCreateSession(
         CalculateMinExpectedShardCount(Config->GetMaxShardCount());
     const auto actualShardCount = GetFileSystem().ShardFileSystemIdsSize();
     if (actualShardCount < expectedShardCount) {
-        auto message = TStringBuilder() << "Shard count smaller than expected: "
-            << actualShardCount << " < " << expectedShardCount;
-        const bool shouldReject =
-            Config->GetEnforceCorrectFileSystemShardCountUponSessionCreation();
-        if (shouldReject) {
-            LOG_INFO(ctx, TFileStoreComponents::TABLET,
-                "%s CreateSession rejected: %s",
-                LogTag.c_str(),
-                message.c_str());
-
-            using TResponse = TEvIndexTablet::TEvCreateSessionResponse;
-            auto response = std::make_unique<TResponse>(
-                MakeError(E_REJECTED, std::move(message)));
-            NCloud::Reply(ctx, *requestInfo, std::move(response));
-            return;
-        }
-
         LOG_INFO(ctx, TFileStoreComponents::TABLET,
-            "%s CreateSession: %s",
+            "%s CreateSession: shard count smaller than expected: %lu < %lu",
             LogTag.c_str(),
-            message.c_str());
+            static_cast<ui64>(actualShardCount),
+            static_cast<ui64>(expectedShardCount));
     }
 
     AddInFlightRequest<TEvIndexTablet::TCreateSessionMethod>(*requestInfo);
@@ -461,7 +452,7 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
         args.SessionId.c_str(),
         seqNo);
 
-    auto sessionOptions = TSession::CreateSessionOptions(Config);
+    const auto sessionOptions = TSession::CreateSessionOptions(Config);
 
     auto* newSession = CreateSession(
         *db,
@@ -532,8 +523,21 @@ void TIndexTabletActor::CompleteTx_CreateSession(
     response->Record.SetOwnerGeneration(args.OwnerGeneration);
     if (!args.Request.GetNoFileStoreInfo()) {
         auto& fileStore = *response->Record.MutableFileStore();
-        Convert(GetFileSystem(), fileStore);
-        FillFeatures(GetFileSystem(), GetFileSystemStats(), *Config, fileStore);
+        Convert(GetFileSystem(), GetNodesCount(), fileStore);
+        FillFeatures(
+            GetFileSystem(),
+            GetFileSystemStats(),
+            *Config,
+            fileStore);
+
+        //
+        // The effective value: the tablet reads the config only upon start
+        // and doesn't send any events in dry run mode.
+        //
+
+        fileStore.MutableFeatures()->SetFileSystemEventsEnabled(
+            IsFileSystemEventsEnabled() &&
+            !IsFileSystemEventsDryRunModeEnabled());
 
         LOG_DEBUG(
             ctx,
@@ -543,7 +547,7 @@ void TIndexTabletActor::CompleteTx_CreateSession(
             fileStore.GetFeatures().ShortDebugString().c_str());
     }
 
-    if (FastShard) {
+    if (GetFileSystem().GetIsFastShard()) {
         response->Record.SetAdapterModeEnabled(true);
         if (!args.Request.GetNoFileStoreInfo()) {
             auto* f = response->Record.MutableFileStore()->MutableFeatures();

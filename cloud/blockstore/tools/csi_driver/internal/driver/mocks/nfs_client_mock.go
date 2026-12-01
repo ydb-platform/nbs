@@ -168,6 +168,46 @@ func (c *NfsClientMock) UnlinkNode(
 	return res, args.Error(1)
 }
 
+func (c *NfsClientMock) SetNodeAttr(
+	ctx context.Context,
+	req *protos.TSetNodeAttrRequest,
+) (*protos.TSetNodeAttrResponse, error) {
+
+	args := c.Called(ctx, req)
+	res, _ := args.Get(0).(*protos.TSetNodeAttrResponse)
+	return res, args.Error(1)
+}
+
+func (c *NfsClientMock) SetQuota(
+	ctx context.Context,
+	req *protos.TSetQuotaRequest,
+) (*protos.TSetQuotaResponse, error) {
+
+	args := c.Called(ctx, req)
+	res, _ := args.Get(0).(*protos.TSetQuotaResponse)
+	return res, args.Error(1)
+}
+
+func (c *NfsClientMock) DeleteQuota(
+	ctx context.Context,
+	req *protos.TDeleteQuotaRequest,
+) (*protos.TDeleteQuotaResponse, error) {
+
+	args := c.Called(ctx, req)
+	res, _ := args.Get(0).(*protos.TDeleteQuotaResponse)
+	return res, args.Error(1)
+}
+
+func (c *NfsClientMock) ListQuotas(
+	ctx context.Context,
+	req *protos.TListQuotasRequest,
+) (*protos.TListQuotasResponse, error) {
+
+	args := c.Called(ctx, req)
+	res, _ := args.Get(0).(*protos.TListQuotasResponse)
+	return res, args.Error(1)
+}
+
 func (c *NfsClientMock) ExecuteAction(
 	ctx context.Context,
 	req *protos.TExecuteActionRequest,

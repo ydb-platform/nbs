@@ -52,10 +52,13 @@ void TIndexTabletActor::HandleGetNodeAttr(
     const TEvService::TEvGetNodeAttrRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    RegisterFileSystemEventClient(ev->Recipient, ev->Sender);
-
     using TMethod = TEvService::TGetNodeAttrMethod;
     auto* msg = ev->Get();
+
+    const auto pipeServerId = RegisterFileSystemEventClient(
+        ev->Recipient,
+        ev->Sender,
+        msg->Record.GetHeaders());
 
     const bool behaveAsShard = BehaveAsShard(msg->Record.GetHeaders());
     if (behaveAsShard) {
@@ -79,6 +82,9 @@ void TIndexTabletActor::HandleGetNodeAttr(
         ev->Cookie,
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
+    requestInfo->PipeServerId = pipeServerId;
+    requestInfo->FileSystemEventSourceId =
+        msg->Record.GetHeaders().GetFileSystemEventSourceId();
 
     auto& requestMetrics = behaveAsShard
         ? Metrics->GetNodeAttrInShard : Metrics->GetNodeAttr;
@@ -183,18 +189,61 @@ void TIndexTabletActor::CompleteTx_GetNodeAttr(
 {
     RemoveInFlightRequest(*args.RequestInfo);
 
-    auto response = std::make_unique<TEvService::TEvGetNodeAttrResponse>(args.Error);
+    auto response =
+        std::make_unique<TEvService::TEvGetNodeAttrResponse>(args.Error);
     if (SUCCEEDED(args.Error.GetCode())) {
+        //
+        // The client may cache the NodeRef (lookup) and the Node attrs. The
+        // attrs of an external node are cached from the shard's response. The
+        // shard-internal NodeRefs (looked up by the service in the shards)
+        // are not visible to the client.
+        //
+
+        const auto& pipeServerId = args.RequestInfo->PipeServerId;
+        const auto cacheTTL =
+            GetFileSystemEventsCacheTTL(pipeServerId).MilliSeconds();
+        if (args.Name && !IsShardInternalNodeRef(args.NodeId)) {
+            AddFileSystemEventNodeRefSubscriber(
+                ctx,
+                pipeServerId,
+                args.NodeId,
+                args.Name);
+            response->Record.SetNodeRefCacheTTL(cacheTTL);
+            if (cacheTTL) {
+                response->Record.SetNodeRefCacheSourceId(
+                    args.RequestInfo->FileSystemEventSourceId);
+            }
+        }
+        if (!args.ShardId) {
+            AddFileSystemEventNodeSubscriber(
+                ctx,
+                pipeServerId,
+                args.TargetNodeId);
+            response->Record.SetNodeCacheTTL(cacheTTL);
+            if (cacheTTL) {
+                response->Record.SetNodeCacheSourceId(
+                    args.RequestInfo->FileSystemEventSourceId);
+            }
+        }
+
         auto* node = response->Record.MutableNode();
+        // For parentId/name lookups, attribute stats to the parent when
+        // the target is on another shard, and to the target when it is local.
+        ui64 statsNodeId = args.NodeId;
+        NProto::ENodeType statsNodeType = NProto::E_INVALID_NODE;
         if (args.ShardId) {
             node->SetShardFileSystemId(args.ShardId);
             node->SetShardNodeName(args.ShardNodeName);
+            statsNodeType = NProto::E_DIRECTORY_NODE;
         } else {
             TABLET_VERIFY(args.TargetNode);
             ConvertNodeFromAttrs(
                 *node,
                 args.TargetNodeId,
                 args.TargetNode->Attrs);
+            statsNodeId = args.TargetNodeId;
+            statsNodeType = static_cast<NProto::ENodeType>(
+                args.TargetNode->Attrs.GetType());
         }
         response->Record.SetIsNodeRefLocked(args.IsNodeRefLocked);
 
@@ -203,13 +252,18 @@ void TIndexTabletActor::CompleteTx_GetNodeAttr(
             0,
             ctx.Now() - args.RequestInfo->StartedTs);
 
-        if (!UpdateAccessStats(args.NodeId, ctx.Now()) ||
-            !UpdateLatencyStats(
-                args.NodeId,
-                EFileStoreRequest::GetNodeAttr,
-                ctx.Now(),
-                ctx.Now() - args.RequestInfo->StartedTs))
-        {
+        const bool accessUpdated = UpdateAccessStats(
+            statsNodeId,
+            statsNodeType,
+            ctx.Now());
+        const bool latencyUpdated = UpdateLatencyStats(
+            statsNodeId,
+            statsNodeType,
+            EFileStoreRequest::GetNodeAttr,
+            ctx.Now(),
+            ctx.Now() - args.RequestInfo->StartedTs);
+
+        if (!accessUpdated || !latencyUpdated) {
             ReportDiagnosticStatsInsertFailed();
         }
     }
@@ -228,10 +282,13 @@ void TIndexTabletActor::HandleGetNodeAttrBatch(
     const TEvIndexTablet::TEvGetNodeAttrBatchRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    RegisterFileSystemEventClient(ev->Recipient, ev->Sender);
-
     using TMethod = TEvIndexTablet::TGetNodeAttrBatchMethod;
     auto* msg = ev->Get();
+
+    const auto pipeServerId = RegisterFileSystemEventClient(
+        ev->Recipient,
+        ev->Sender,
+        msg->Record.GetHeaders());
 
     const bool behaveAsShard = BehaveAsShard(msg->Record.GetHeaders());
     if (behaveAsShard) {
@@ -255,6 +312,7 @@ void TIndexTabletActor::HandleGetNodeAttrBatch(
         ev->Cookie,
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
+    requestInfo->PipeServerId = pipeServerId;
 
     AddInFlightRequest<TEvIndexTablet::TGetNodeAttrBatchMethod>(*requestInfo);
 
@@ -395,7 +453,30 @@ void TIndexTabletActor::CompleteTx_GetNodeAttrBatch(
     auto response = std::make_unique<TResponse>(args.Error);
     TABLET_VERIFY(args.Response.ResponsesSize() == args.Request.NamesSize());
     if (!HasError(args.Error)) {
+        //
+        // The NodeRefs looked up by GetNodeAttrBatch are shard-internal - the
+        // client caches only the attrs of the local nodes.
+        //
+
+        const auto& pipeServerId = args.RequestInfo->PipeServerId;
+        if (IsFileSystemListingEventsEnabled()) {
+            for (const auto& nodeResponse: args.Response.GetResponses()) {
+                if (HasError(nodeResponse.GetError()) ||
+                    nodeResponse.GetNode().GetShardFileSystemId())
+                {
+                    continue;
+                }
+
+                AddFileSystemEventNodeSubscriber(
+                    ctx,
+                    pipeServerId,
+                    nodeResponse.GetNode().GetId());
+            }
+        }
+
         response->Record = std::move(args.Response);
+        response->Record.SetNodeCacheTTL(
+            GetFileSystemListingEventsCacheTTL(pipeServerId).MilliSeconds());
 
         Metrics->GetNodeAttrInShard.Update(
             args.Request.NamesSize(),

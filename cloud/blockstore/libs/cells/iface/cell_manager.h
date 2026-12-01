@@ -3,20 +3,24 @@
 #include "public.h"
 
 #include "connection.h"
-#include "inbound_activity.h"
 #include "host_endpoint.h"
+#include "inbound_activity.h"
 
+#include <cloud/blockstore/config/cells.pb.h>
 #include <cloud/blockstore/libs/client/public.h>
 #include <cloud/blockstore/libs/diagnostics/public.h>
 #include <cloud/blockstore/libs/service/public.h>
 #include <cloud/blockstore/libs/service/service.h>
 
+#include <cloud/storage/core/libs/icv2/peer/iface/status.h>
 #include <cloud/storage/core/libs/rdma/iface/client.h>
 
 #include <util/datetime/base.h>
 #include <util/generic/hash.h>
 #include <util/generic/maybe.h>
 #include <util/generic/vector.h>
+
+#include <optional>
 
 namespace NCloud::NBlockStore::NCells {
 
@@ -51,7 +55,7 @@ struct TCellDescribeResult
 struct TCellHostStatus
 {
     TString Fqdn;
-    bool Alive = false;
+    EHostLiveness Liveness = EHostLiveness::Unknown;
     bool Warm = false;
     ui32 Connections = 0;
 };
@@ -59,12 +63,19 @@ struct TCellHostStatus
 // A disk this node has mounted through a cell connection.
 struct TCellMountStatus
 {
+    TString ConnectionId;
     TString DiskId;
     TString ClientId;
     TString CellId;
     TString Host;            // the cell host the connection is on now
-    TString DataTransport;   // what carries the data now
+    TString DataTransport;   // selected route, or the active gRPC fallback
     TString TabletHost;      // where the mount found the volume tablet
+    NProto::ECellDataTransport SelectedTransport =
+        NProto::CELL_DATA_TRANSPORT_UNSET;
+    // what a manual switch onto RDMA or IC V2 requires
+    bool GrpcDataFallbackEnabled = false;
+    std::optional<NCloud::NIcV2::TPeerStatus> IcV2Channel;
+    TEndpointIoStats Io;
 };
 
 // A plain snapshot of the cell manager's live state for the mon page - no
@@ -88,7 +99,6 @@ struct ICellManager: public IStartable
     [[nodiscard]] virtual TCellConnectionFuture CreateConnection(
         const TString& cellId,
         const TString& fqdn,
-        const NClient::TClientAppConfigPtr& clientConfig,
         ICellConnectionObserverPtr observer) = 0;
 
     [[nodiscard]] virtual TDescribeVolumeFuture DescribeVolume(
@@ -102,8 +112,17 @@ struct ICellManager: public IStartable
 
     [[nodiscard]] virtual TCellsSnapshot GetSnapshot() = 0;
 
+    // Use ConnectionId from the snapshot to select its current mount.
+    // RDMA selection requires gRPC fallback. Existing I/O retains its endpoint.
+    // Selection follows host migration and expires with the connection.
+    // Preparation failure leaves the old path intact.
+    [[nodiscard]] virtual NThreading::TFuture<NProto::TError>
+    SwitchDataTransport(
+        TString connectionId,
+        NProto::ECellDataTransport transport) = 0;
+
     [[nodiscard]] virtual NThreading::TFuture<TVector<TCellDescribeResult>>
-        SearchVolume(TString diskId, TDuration timeout) = 0;
+    SearchVolume(TString diskId, TDuration timeout) = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

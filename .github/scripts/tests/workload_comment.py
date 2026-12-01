@@ -54,6 +54,7 @@ def main() -> None:
         "--workload-check-status",
         choices=(
             "running",
+            "built",
             "completed",
             "failed_build",
             "failed",
@@ -68,6 +69,7 @@ def main() -> None:
     update_parser.add_argument("--runner-name", default="")
     update_parser.add_argument("--job-url-out", default="")
     update_parser.add_argument("--build-error-log-url", default="")
+    update_parser.add_argument("--build-duration-seconds", type=int)
     update_parser.add_argument(
         "--is-dry-run",
         default=False,
@@ -82,10 +84,8 @@ def main() -> None:
     ):
         return
 
-    pr = pull_request_from_event(
-        github_client_from_env(),
-        load_github_event(),
-    )
+    github = github_client_from_env()
+    pr = pull_request_from_event(github, load_github_event())
     run_number = int(os.environ.get("GITHUB_RUN_NUMBER", "0"))
 
     if args.command == "init":
@@ -101,7 +101,7 @@ def main() -> None:
 
     job_url = ""
     if args.current_job_name:
-        job_url = find_current_job_url(args.current_job_name, args.runner_name)
+        job_url = find_current_job_url(github, args.current_job_name, args.runner_name)
         write_output(args.job_url_out, job_url)
     gs.update_pr_comment_workload_check(
         run_number=run_number,
@@ -112,6 +112,7 @@ def main() -> None:
         workload_check_status=args.workload_check_status,
         job_url=job_url,
         build_error_log_url=args.build_error_log_url,
+        build_duration_seconds=args.build_duration_seconds,
     )
 
 

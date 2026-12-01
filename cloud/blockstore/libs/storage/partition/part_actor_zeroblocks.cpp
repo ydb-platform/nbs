@@ -333,8 +333,9 @@ void TPartitionActor::HandleZeroBlocks(
         requests.emplace_back(
             blobId,
             range,
-            TBlockMask(),       // skipMask
-            TVector<ui32>());   // checksums
+            TBlockMask(),      // skipMask
+            TVector<ui32>(),   // checksums
+            std::nullopt);
     }
 
     STORAGE_VERIFY(requests, TWellKnownEntityTypes::TABLET, TabletID());
@@ -413,6 +414,7 @@ void TPartitionActor::HandleZeroBlocksCompletedImpl(
 
     SharedState->AccessDrainActorCompanion()->ProcessDrainRequests(ctx);
     ProcessCommitQueue(ctx);
+    EnqueueFlushIfNeeded(ctx);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -22,6 +22,21 @@ type storageYDB struct {
 	placementGroupsPath             string
 	endedMigrationExpirationTimeout time.Duration
 	backupEnabled                   bool
+	backupFolderIDs                 map[string]bool
+}
+
+// A folder ID in SnapshotStorageBackupConfig.FolderIds that stands for all
+// folders.
+const backupAllFolders = "*"
+
+// Reports whether new snapshots and images of the folder are backed up: they
+// are queued for backup when they become ready.
+func (s *storageYDB) backupEnabledForFolder(folderID string) bool {
+	if !s.backupEnabled {
+		return false
+	}
+
+	return s.backupFolderIDs[backupAllFolders] || s.backupFolderIDs[folderID]
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -36,7 +51,13 @@ func NewStorage(
 	db *persistence.YDBClient,
 	endedMigrationExpirationTimeout time.Duration,
 	backupEnabled bool,
+	backupFolderIDs []string,
 ) (Storage, error) {
+
+	folderIDs := make(map[string]bool, len(backupFolderIDs))
+	for _, folderID := range backupFolderIDs {
+		folderIDs[folderID] = true
+	}
 
 	return &storageYDB{
 		db:              db,
@@ -50,6 +71,7 @@ func NewStorage(
 		placementGroupsPath:             db.AbsolutePath(placementGroupsPath),
 		endedMigrationExpirationTimeout: endedMigrationExpirationTimeout,
 		backupEnabled:                   backupEnabled,
+		backupFolderIDs:                 folderIDs,
 	}, nil
 }
 
@@ -65,6 +87,7 @@ func CreateYDBTables(
 	placementGroupsFolder string,
 	db *persistence.YDBClient,
 	dropUnusedColumns bool,
+	backupEnabled bool,
 ) error {
 
 	err := createDisksYDBTables(ctx, disksFolder, db, dropUnusedColumns)
@@ -72,12 +95,24 @@ func CreateYDBTables(
 		return err
 	}
 
-	err = createImagesYDBTables(ctx, imagesFolder, db, dropUnusedColumns)
+	err = createImagesYDBTables(
+		ctx,
+		imagesFolder,
+		db,
+		dropUnusedColumns,
+		backupEnabled,
+	)
 	if err != nil {
 		return err
 	}
 
-	err = createSnapshotsYDBTables(ctx, snapshotsFolder, db, dropUnusedColumns)
+	err = createSnapshotsYDBTables(
+		ctx,
+		snapshotsFolder,
+		db,
+		dropUnusedColumns,
+		backupEnabled,
+	)
 	if err != nil {
 		return err
 	}
@@ -122,6 +157,7 @@ func DropYDBTables(
 	filesystemsFolder string,
 	placementGroupsFolder string,
 	db *persistence.YDBClient,
+	backupEnabled bool,
 ) error {
 
 	err := dropDisksYDBTables(ctx, disksFolder, db)
@@ -129,12 +165,12 @@ func DropYDBTables(
 		return err
 	}
 
-	err = dropImagesYDBTables(ctx, imagesFolder, db)
+	err = dropImagesYDBTables(ctx, imagesFolder, db, backupEnabled)
 	if err != nil {
 		return err
 	}
 
-	err = dropSnapshotsYDBTables(ctx, snapshotsFolder, db)
+	err = dropSnapshotsYDBTables(ctx, snapshotsFolder, db, backupEnabled)
 	if err != nil {
 		return err
 	}

@@ -2,8 +2,11 @@
 
 #include "public.h"
 
+#include <util/generic/strbuf.h>
 #include <util/generic/ylimits.h>
 #include <util/system/defaults.h>
+
+#include <type_traits>
 
 namespace NCloud::NStorage::NRdma {
 
@@ -11,6 +14,10 @@ namespace NCloud::NStorage::NRdma {
 
 // usage of fixed-size structures greatly simplifies message passing
 constexpr size_t RDMA_PRIVATE_SIZE = 16;
+// private data of the connect request of an rdma_cm connection
+constexpr size_t RDMA_MAX_CONNECT_PRIVATE_SIZE = 56;
+constexpr size_t RDMA_MAX_EXTERNAL_DATA_SIZE = 24;
+constexpr size_t RDMA_MAX_EAGER_RESPONSE_BYTES = 64 * 1024;
 constexpr size_t RDMA_REQUEST_SIZE = 64;
 constexpr size_t RDMA_RESPONSE_SIZE = 16;
 constexpr size_t RDMA_PROTO_HEADER_SIZE = 8;
@@ -25,19 +32,12 @@ constexpr size_t RDMA_MAX_DATA_LEN = Max<ui32>();
 ////////////////////////////////////////////////////////////////////////////////
 
 enum {
-    RDMA_PROTO_VERSION_0        = 0,
-    RDMA_PROTO_VERSION_1        = 1,
-    RDMA_PROTO_VERSION_2        = 2,
-    RDMA_PROTO_PREV_VERSION     = RDMA_PROTO_VERSION_1,
-    RDMA_PROTO_VERSION          = RDMA_PROTO_VERSION_2,
-};
-
-enum {
     RDMA_PROTO_OK               = 0,
     RDMA_PROTO_INVALID_REQUEST  = 1,
     RDMA_PROTO_CONFIG_MISMATCH  = 2,
     RDMA_PROTO_THROTTLED        = 3,
     RDMA_PROTO_FAIL             = 4,
+    RDMA_PROTO_REJECTED         = 5,
 };
 
 enum {
@@ -69,27 +69,22 @@ struct Y_PACKED TMessageHeader
     ui8 Magic[4];
 };
 
-inline void InitMessageHeader(void* msg, int version)
+inline void InitMessageHeader(void* msg)
 {
     auto* hdr = static_cast<TMessageHeader*>(msg);
     hdr->Magic[0] = 'R';
     hdr->Magic[1] = 'D';
     hdr->Magic[2] = 'M';
-    hdr->Magic[3] = '0' + version;
+    hdr->Magic[3] = '3';
 }
 
-inline int ParseMessageHeader(const void* msg)
+inline bool IsValidMessageHeader(const void* msg)
 {
     const auto* hdr = static_cast<const TMessageHeader*>(msg);
-    if (hdr->Magic[0] == 'R' &&
-        hdr->Magic[1] == 'D' &&
-        hdr->Magic[2] == 'M' &&
-        hdr->Magic[3]  > '0')
-    {
-        return hdr->Magic[3] - '0';
-    }
-
-    return RDMA_PROTO_VERSION_0;
+    return hdr->Magic[0] == 'R' &&
+           hdr->Magic[1] == 'D' &&
+           hdr->Magic[2] == 'M' &&
+           hdr->Magic[3] == '3';
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -102,6 +97,8 @@ struct Y_PACKED TConnectMessage
             ui32 SendQueueSize : 16;
             ui32 RecvQueueSize : 16;
             ui32 MaxBufferSize;
+            // largest request payload sent eagerly, 0 disables
+            ui32 MaxEagerRequestBytes;
         };
         ui8 Padding[RDMA_PRIVATE_SIZE];
     };
@@ -118,6 +115,8 @@ struct Y_PACKED TAcceptMessage
             TMessageHeader Header;
             ui32 Unused : 16;
             ui32 KeepAliveTimeout : 16;
+            // effective eager limit, min(client request, server config)
+            ui32 MaxEagerRequestBytes;
         };
         ui8 Padding[RDMA_PRIVATE_SIZE];
     };
@@ -134,7 +133,9 @@ struct Y_PACKED TRejectMessage
         {
             TMessageHeader Header;
             ui32 Status : 16;
-            ui32 QueueSize : 16;
+            ui32 Unused : 16;   // padding
+            ui32 SendQueueSize : 16;
+            ui32 RecvQueueSize : 16;
             ui32 MaxBufferSize;
         };
 
@@ -146,24 +147,99 @@ static_assert(sizeof(TRejectMessage) == RDMA_PRIVATE_SIZE);
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct Y_PACKED TRejectMessage2
-{
-    union {
-        struct
-        {
-            TMessageHeader Header;
-            ui32 Status : 16;
-            ui32 Unused : 16;   // padding
-            ui32 SendQueueSize : 16;
-            ui32 RecvQueueSize : 16;
-            ui32 MaxBufferSize;
-        };
+// Options follow the fixed part of a connection message:
+//
+// |---------------+--------+--------+-----|
+// | fixed message | option | option | ... |
+// |---------------+--------+--------+-----|
+//
+// An option is a flag (ui8) followed either by a value of a fixed size or by a
+// size (ui8) and that many bytes of data, the flag tells which:
+//
+// |------+-------|    |------+------+------|
+// | flag | value | or | flag | size | data |
+// |------+-------|    |------+------+------|
+//
+// Options are written in the ascending order of flags. A receiver reads the
+// options it knows and ignores everything starting from the first flag it does
+// not know, so a new option gets a flag greater than the existing ones. Flags
+// are not zero: private data comes padded with zeros.
 
-        ui8 Padding[RDMA_PRIVATE_SIZE];
-    };
+enum {
+    // size + data, handed to IServerEndpointHandler::HandleConnect
+    RDMA_CONNECT_OPTION_EXTERNAL_DATA = 1,
+    // ui32, largest response payload the client receives alongside
+    // TResponseMessage
+    RDMA_CONNECT_OPTION_EAGER_RESPONSE_BYTES = 2,
 };
 
-static_assert(sizeof(TRejectMessage2) == RDMA_PRIVATE_SIZE);
+// The connect private data must hold every option a client may send at once.
+// When adding an option, add its size here:
+//   TConnectMessage
+//   + EXTERNAL_DATA:        flag (ui8) + size (ui8) + data
+//   + EAGER_RESPONSE_BYTES: flag (ui8) + value (ui32)
+static_assert(
+    sizeof(TConnectMessage) +
+            (sizeof(ui8) + sizeof(ui8) + RDMA_MAX_EXTERNAL_DATA_SIZE) +
+            (sizeof(ui8) + sizeof(ui32)) <=
+    RDMA_MAX_CONNECT_PRIVATE_SIZE);
+
+class TOptionWriter
+{
+private:
+    char* const Begin;
+    char* const End;
+    char* Ptr;
+    ui8 LastFlag = 0;
+
+public:
+    TOptionWriter(void* buffer, size_t capacity);
+
+    size_t Size() const;
+
+    template <typename T>
+    void WriteValue(ui8 flag, const T& value)
+    {
+        static_assert(std::is_trivially_copyable_v<T>);
+
+        WriteValueImpl(flag, &value, sizeof(value));
+    }
+
+    void WriteData(ui8 flag, TStringBuf data);
+
+private:
+    void WriteValueImpl(ui8 flag, const void* value, size_t size);
+    void WriteFlag(ui8 flag);
+    void Write(const void* data, size_t size);
+};
+
+// An option that is not the next one is absent: the reader leaves the value
+// as it is and returns true. False means that the option is cut short.
+class TOptionReader
+{
+private:
+    const char* Ptr;
+    const char* const End;
+    ui8 LastFlag = 0;
+
+public:
+    TOptionReader(const void* options, size_t size);
+
+    template <typename T>
+    bool ReadValue(ui8 flag, T* value)
+    {
+        static_assert(std::is_trivially_copyable_v<T>);
+
+        return ReadValueImpl(flag, value, sizeof(T));
+    }
+
+    bool ReadData(ui8 flag, TStringBuf* data);
+
+private:
+    bool ReadValueImpl(ui8 flag, void* value, size_t size);
+    bool IsNext(ui8 flag);
+    size_t Left() const;
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 

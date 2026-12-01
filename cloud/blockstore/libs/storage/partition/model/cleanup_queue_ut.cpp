@@ -26,9 +26,57 @@ Y_UNIT_TEST_SUITE(TCleanupQueueTest)
 {
     static const TVector<ui32> Steps = {8, 9, 7, 6, 4, 2, 10, 5, 1, 3};
 
+    Y_UNIT_TEST(ShouldAccountMixedBytesAndBlocksByChannel)
+    {
+        TCleanupQueue queue(1024, {5, 3});
+        const TCleanupQueueItem mixed{{1, 1, 3, 2048, 0, 0}, 11, {}};
+        TCleanupQueueItem mixedOnMergedChannel{{1, 2, 4, 3072, 0, 0}, 12, {}};
+        mixedOnMergedChannel.BlobMeta.MutableMixedBlocks();
+        TCleanupQueueItem mergedOnMixedChannel{{1, 3, 5, 1024, 0, 0}, 13, {}};
+        mergedOnMixedChannel.BlobMeta.MutableMergedBlocks();
+        const TCleanupQueueItem deletion{{1, 4, 0, 0, 0, 0}, 14, {}};
+
+        UNIT_ASSERT(queue.Add(mixed));
+        UNIT_ASSERT(queue.Add(TVector<TCleanupQueueItem>{
+            mixedOnMergedChannel,
+            mergedOnMixedChannel,
+            deletion}));
+        UNIT_ASSERT_VALUES_EQUAL(6144, queue.GetQueueBytes());
+        UNIT_ASSERT_VALUES_EQUAL(6, queue.GetQueueBlocks());
+        const ui64 mixedBlocks = 3;
+        UNIT_ASSERT_VALUES_EQUAL(
+            mixedBlocks * 1024,
+            queue.GetQueueMixedBytes());
+        UNIT_ASSERT_VALUES_EQUAL(mixedBlocks, queue.GetQueueMixedBlocks());
+
+        UNIT_ASSERT(!queue.Add(mixed));
+        auto wrongCommit = mixed;
+        ++wrongCommit.CommitId;
+        UNIT_ASSERT(!queue.Remove(wrongCommit));
+        UNIT_ASSERT_VALUES_EQUAL(
+            mixedBlocks * 1024,
+            queue.GetQueueMixedBytes());
+        UNIT_ASSERT_VALUES_EQUAL(mixedBlocks, queue.GetQueueMixedBlocks());
+
+        // Callers can remove a blob without supplying its metadata or kind.
+        UNIT_ASSERT(queue.Remove({mixed.BlobId, mixed.CommitId, {}}));
+        UNIT_ASSERT(!queue.Remove(mixed));
+        UNIT_ASSERT_VALUES_EQUAL(
+            (mixedBlocks - 2) * 1024,
+            queue.GetQueueMixedBytes());
+        UNIT_ASSERT_VALUES_EQUAL(mixedBlocks - 2, queue.GetQueueMixedBlocks());
+        UNIT_ASSERT(queue.Remove(mixedOnMergedChannel));
+        UNIT_ASSERT(queue.Remove(mergedOnMixedChannel));
+        UNIT_ASSERT(queue.Remove(deletion));
+        UNIT_ASSERT_VALUES_EQUAL(0, queue.GetQueueBytes());
+        UNIT_ASSERT_VALUES_EQUAL(0, queue.GetQueueBlocks());
+        UNIT_ASSERT_VALUES_EQUAL(0, queue.GetQueueMixedBytes());
+        UNIT_ASSERT_VALUES_EQUAL(0, queue.GetQueueMixedBlocks());
+    }
+
     Y_UNIT_TEST(ShouldKeepItemsSorted)
     {
-        TCleanupQueue queue(1024);
+        TCleanupQueue queue(1024, {});
 
         ui32 deletionStep = 10;
         for (ui32 step: Steps) {
@@ -44,27 +92,33 @@ Y_UNIT_TEST_SUITE(TCleanupQueueTest)
 
         UNIT_ASSERT_VALUES_EQUAL(queue.GetCount(), 10);
         UNIT_ASSERT_VALUES_EQUAL(
-            queue
-                .GetCount(0, TPartialBlobId(Max(), Max()), MakeCommitId(1, 15)),
+            queue.GetCount(
+                0,
+                TPartialBlobId(Max(), Max()),
+                MakeCommitId(1, 15),
+                100),
             5);
 
         UNIT_ASSERT_VALUES_EQUAL(
             queue.GetCount(
                 MakeCommitId(1, 15),
                 TPartialBlobId(Max(), Max()),
-                MakeCommitId(1, 20)),
+                MakeCommitId(1, 20),
+                100),
             5);
         UNIT_ASSERT_VALUES_EQUAL(
             queue.GetCount(
                 MakeCommitId(1, 11),
                 TPartialBlobId(Max(), Max()),
-                MakeCommitId(1, 15)),
+                MakeCommitId(1, 15),
+                100),
             4);
         UNIT_ASSERT_VALUES_EQUAL(
             queue.GetCount(
                 MakeCommitId(1, 20),
                 TPartialBlobId(Max(), Max()),
-                MakeCommitId(1, 20)),
+                MakeCommitId(1, 20),
+                100),
             0);
 
         EnsureEqual(
@@ -117,7 +171,7 @@ Y_UNIT_TEST_SUITE(TCleanupQueueTest)
 
     Y_UNIT_TEST(ShouldGetItemsStartingFromBlobId)
     {
-        TCleanupQueue queue(1024);
+        TCleanupQueue queue(1024, {});
 
         const ui32 deletionStep = 10;
         for (ui32 step: Steps) {
@@ -134,10 +188,18 @@ Y_UNIT_TEST_SUITE(TCleanupQueueTest)
         const TPartialBlobId blob7(1, 7, 3, 1024, 0, 0);
         const TPartialBlobId blob10(1, 10, 3, 1024, 0, 0);
 
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetCount(commitId, blob1, commitId), 9);
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetCount(commitId, blob4, commitId), 6);
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetCount(commitId, blob7, commitId), 3);
-        UNIT_ASSERT_VALUES_EQUAL(queue.GetCount(commitId, blob10, commitId), 0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            queue.GetCount(commitId, blob1, commitId, 100),
+            9);
+        UNIT_ASSERT_VALUES_EQUAL(
+            queue.GetCount(commitId, blob4, commitId, 100),
+            6);
+        UNIT_ASSERT_VALUES_EQUAL(
+            queue.GetCount(commitId, blob7, commitId, 100),
+            3);
+        UNIT_ASSERT_VALUES_EQUAL(
+            queue.GetCount(commitId, blob10, commitId, 100),
+            0);
 
         EnsureEqual(
             queue.GetItems(commitId, blob1, commitId, 100),
@@ -149,9 +211,41 @@ Y_UNIT_TEST_SUITE(TCleanupQueueTest)
         EnsureEqual(queue.GetItems(commitId, blob10, commitId, 100), {});
     }
 
+    Y_UNIT_TEST(ShouldLimitCount)
+    {
+        TCleanupQueue queue(1024, {});
+
+        ui32 deletionStep = 10;
+        for (ui32 step: Steps) {
+            queue.Add(
+                {TPartialBlobId(1, step, 3, 1024, 0, 0),
+                 MakeCommitId(1, ++deletionStep),
+                 {}});
+        }
+
+        const TPartialBlobId blobId(Max(), Max());
+        const ui64 toCommitId = MakeCommitId(1, 20);
+
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetCount(0, blobId, toCommitId, 0), 0);
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetCount(0, blobId, toCommitId, 3), 3);
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetCount(0, blobId, toCommitId, 10), 10);
+        UNIT_ASSERT_VALUES_EQUAL(queue.GetCount(0, blobId, toCommitId, 11), 10);
+
+        // The limit only matters if there are enough items in the range.
+        UNIT_ASSERT_VALUES_EQUAL(
+            queue.GetCount(0, blobId, MakeCommitId(1, 12), 5),
+            2);
+        UNIT_ASSERT_VALUES_EQUAL(
+            queue.GetCount(MakeCommitId(1, 15), blobId, toCommitId, 3),
+            3);
+        UNIT_ASSERT_VALUES_EQUAL(
+            queue.GetCount(MakeCommitId(1, 18), blobId, toCommitId, 3),
+            2);
+    }
+
     Y_UNIT_TEST(ShouldTrimQueue)
     {
-        TCleanupQueue queue(1024);
+        TCleanupQueue queue(1024, {});
 
         ui32 deletionStep = 10;
         for (ui32 step: Steps) {
@@ -175,7 +269,7 @@ Y_UNIT_TEST_SUITE(TCleanupQueueTest)
 
     Y_UNIT_TEST(ShouldTrackBlobPresence)
     {
-        TCleanupQueue queue(1024);
+        TCleanupQueue queue(1024, {});
 
         TPartialBlobId blobId(1, 1, 3, 1024, 0, 0);
 

@@ -44,6 +44,7 @@ TFileSystem::TFileSystem(
         IFileStorePtr session,
         IRequestStatsPtr stats,
         TDirectoryHandleModuleStatsPtr directoryHandleStats,
+        TMetadataCacheModuleStatsPtr metadataCacheStats,
         ICompletionQueuePtr queue,
         THandleOpsQueuePtr handleOpsQueue,
         TDirectoryHandleStoragePtr directoryHandleStorage,
@@ -57,7 +58,9 @@ TFileSystem::TFileSystem(
     , Log(Logging->CreateLog("NFS_FUSE"))
     , RequestStats(std::move(stats))
     , CompletionQueue(std::move(queue))
-    , NodeCache(Config->GetFileSystemId(), CACHE_SHARD_COUNT)
+    , MetadataCacheStats(std::move(metadataCacheStats))
+    , NodeAttrsCache(Config->GetNodeAttrsCacheLimit(), CACHE_SHARD_COUNT)
+    , NodeRefCache(Config->GetNodeRefCacheLimit(), CACHE_SHARD_COUNT)
     , DirectoryEntryVersionCache(
           std::make_shared<TDirectoryEntryVersionCache>(
               CACHE_SHARD_COUNT,
@@ -66,11 +69,13 @@ TFileSystem::TFileSystem(
           Log,
           std::move(directoryHandleStats),
           std::move(directoryHandleStorage),
-          DirectoryEntryVersionCache))
+          DirectoryEntryVersionCache,
+          Config->GetDirectoryHandlesPersistentHandleMaxSize()))
     , XAttrCache(
-        Timer,
-        Config->GetXAttrCacheLimit(),
-        Config->GetXAttrCacheTimeout())
+          Timer,
+          Config->GetXAttrCacheLimit(),
+          CACHE_SHARD_COUNT,
+          Config->GetXAttrCacheTimeout())
     , HandleOpsQueue(std::move(handleOpsQueue))
     , WriteBackCache(std::move(writeBackCache))
 {
@@ -180,45 +185,280 @@ void TFileSystem::AdjustNodeSize(NProto::TNodeAttr& attrs)
     }
 }
 
-bool TFileSystem::UpdateNodeAttrsInCache(
+void TFileSystem::FillEntryParam(
     const NProto::TNodeAttr& attrs,
     fuse_entry_param& entry,
-    ui64 version)
+    bool cacheable)
 {
-    STORAGE_TRACE("updating node attrs: "
+    STORAGE_TRACE("filling entry: "
         << ProtoMessagePrinter.ToString(attrs)
-        << ", version: " << version);
+        << ", cacheable: " << cacheable);
+
+    if (attrs.GetType() == NProto::E_INVALID_NODE) {
+        ReportNodeCacheInvalidNode(TStringBuilder()
+            << "fs: " << Config->GetFileSystemId()
+            << ", attrs: " << attrs.ShortUtf8DebugString());
+    }
 
     entry.ino = attrs.GetId();
     entry.generation = 0; // TODO
 
-    const bool updated = NodeCache.UpdateNode(attrs, version);
-    if (updated) {
+    if (cacheable) {
         entry.attr_timeout = Config->GetAttrTimeout().SecondsFloat();
         entry.entry_timeout = GetEntryCacheTimeout(attrs).SecondsFloat();
     } else {
-        //
-        // NodeCache contains a newer node version. This means that the attrs
-        // that we're going to return might be stale. So we should disallow
-        // caching.
-        //
-
         entry.attr_timeout = 0;
         entry.entry_timeout = 0;
     }
 
     ConvertAttr(Config->GetPreferredBlockSize(), attrs, entry.attr);
-    return updated;
 }
 
-void TFileSystem::InvalidateNodeInCache(ui64 nodeId)
+TInstant TFileSystem::GetCacheDeadline(ui32 cacheTTL) const
 {
-    const ui64 newVersion = GenerateCacheVersion(GlobalCacheVersion);
+    const auto ttl = GetCacheTTL(cacheTTL);
+    if (!ttl) {
+        return TInstant::Zero();
+    }
 
-    STORAGE_TRACE("invalidating node: " << nodeId
-        << ", version: " << newVersion);
+    return Timer->Now() + ttl;
+}
 
-    NodeCache.InvalidateNode(nodeId, newVersion);
+TDuration TFileSystem::GetCacheTTL(ui32 cacheTTL) const
+{
+    //
+    // Zero TTL means that the backend doesn't allow caching. The TTLs are
+    // honoured only if the FileSystemEvents are consumed: the backend may
+    // have enabled the events after the session had started (e.g. upon a
+    // tablet restart with a new config), but without the event handler the
+    // invalidations are not received.
+    //
+
+    if (!Config->GetFileSystemEventsEnabled()) {
+        return TDuration::Zero();
+    }
+
+    return TDuration::MilliSeconds(cacheTTL);
+}
+
+void TFileSystem::UpdateCachedNodeRef(
+    ui64 parentNodeId,
+    const TString& name,
+    const NProto::TGetNodeAttrResponse& response,
+    ui64 version)
+{
+    const auto deadline = GetCacheDeadline(response.GetNodeRefCacheTTL());
+    if (!deadline || response.GetNode().GetId() == InvalidNodeId) {
+        return;
+    }
+
+    NodeRefCache.Add(
+        parentNodeId,
+        name,
+        response.GetNode().GetId(),
+        version,
+        response.GetNodeRefCacheSourceId(),
+        deadline);
+}
+
+void TFileSystem::UpdateCachedNodeAttrs(
+    const NProto::TGetNodeAttrResponse& response,
+    ui64 version)
+{
+    const auto deadline = GetCacheDeadline(response.GetNodeCacheTTL());
+    if (!deadline || response.GetNode().GetId() == InvalidNodeId) {
+        return;
+    }
+
+    NodeAttrsCache.Add(
+        response.GetNode(),
+        version,
+        response.GetNodeCacheSourceId(),
+        deadline);
+}
+
+bool TFileSystem::TryReplyEntryFromCache(
+    TCallContext& callContext,
+    fuse_req_t req,
+    ui64 parentNodeId,
+    const TString& name)
+{
+    const auto now = Timer->Now();
+    const ui64 nodeId = NodeRefCache.Get(parentNodeId, name, now);
+    if (nodeId == InvalidNodeId) {
+        return false;
+    }
+
+    auto attrs = NodeAttrsCache.Get(nodeId, now);
+    if (!attrs) {
+        return false;
+    }
+
+    STORAGE_TRACE("replying entry from cache: "
+        << ProtoMessagePrinter.ToString(*attrs));
+
+    //
+    // The cached attrs have not been invalidated since they were fetched, so
+    // the guest may cache them as well.
+    //
+
+    AdjustNodeSize(*attrs);
+    ReplyEntryWithCache(
+        callContext,
+        {} /* error */,
+        req,
+        *attrs,
+        true /* cacheable */,
+        false /* newNodeCreated */);
+
+    return true;
+}
+
+bool TFileSystem::TryReplyAttrFromCache(
+    TCallContext& callContext,
+    fuse_req_t req,
+    ui64 nodeId)
+{
+    auto attrs = NodeAttrsCache.Get(nodeId, Timer->Now());
+    if (!attrs) {
+        return false;
+    }
+
+    STORAGE_TRACE("replying attrs from cache: "
+        << ProtoMessagePrinter.ToString(*attrs));
+
+    AdjustNodeSize(*attrs);
+
+    struct stat attr = {};
+    ConvertAttr(Config->GetPreferredBlockSize(), *attrs, attr);
+    ReplyAttr(
+        callContext,
+        {} /* error */,
+        req,
+        &attr,
+        Config->GetAttrTimeout().SecondsFloat());
+
+    return true;
+}
+
+void TFileSystem::InvalidateCachedNode(ui64 nodeId)
+{
+    MetadataCacheStats->IncrementInvalidateNodeEventCount();
+    InvalidateCachedNodeAttrs(nodeId);
+}
+
+void TFileSystem::InvalidateCachedNodeAttrs(ui64 nodeId)
+{
+    const ui64 version = GenerateCacheVersion(GlobalCacheVersion);
+
+    STORAGE_TRACE("invalidating cached node: " << nodeId
+        << ", version: " << version);
+
+    NodeAttrsCache.Invalidate(nodeId, version);
+}
+
+bool TFileSystem::InvalidateCachedNodeAttrsUponOwnChange(
+    ui64 nodeId,
+    ui64 version)
+{
+    //
+    // The response to a request which has changed the node reflects this
+    // change: the guest may cache it unless the node has been changed by
+    // something else since the request started. The check precedes the own
+    // invalidation, under the same lock - otherwise the own invalidation
+    // would fail the check, and two own changes completing concurrently
+    // could both pass it.
+    //
+
+    const ui64 invalidationVersion = GenerateCacheVersion(GlobalCacheVersion);
+
+    STORAGE_TRACE("invalidating cached node upon own change: " << nodeId
+        << ", version: " << invalidationVersion);
+
+    return NodeAttrsCache.CheckAndInvalidate(
+        nodeId,
+        version,
+        invalidationVersion);
+}
+
+void TFileSystem::InvalidateCachedNodeRef(
+    ui64 parentNodeId,
+    const TString& name)
+{
+    MetadataCacheStats->IncrementInvalidateNodeRefEventCount();
+
+    const ui64 version = GenerateCacheVersion(GlobalCacheVersion);
+
+    STORAGE_TRACE("invalidating cached node ref: " << parentNodeId
+        << " " << name.Quote()
+        << ", version: " << version);
+
+    NodeRefCache.Invalidate(parentNodeId, name, version);
+}
+
+void TFileSystem::InvalidateCachedNodeXAttr(
+    ui64 nodeId,
+    const TString& name)
+{
+    MetadataCacheStats->IncrementInvalidateNodeXAttrEventCount();
+    InvalidateCachedXAttr(nodeId, name);
+}
+
+void TFileSystem::InvalidateCachedXAttr(ui64 nodeId, const TString& name)
+{
+    const ui64 version = GenerateCacheVersion(GlobalCacheVersion);
+
+    STORAGE_TRACE("invalidating cached xattr: " << nodeId
+        << " " << name.Quote()
+        << ", version: " << version);
+
+    XAttrCache.Invalidate(nodeId, name, version);
+}
+
+TMetadataCacheSizes TFileSystem::GetMetadataCacheSizes()
+{
+    return TMetadataCacheSizes{
+        .NodeAttrsCacheSize = NodeAttrsCache.GetEntryCount(),
+        .NodeRefCacheSize = NodeRefCache.GetEntryCount(),
+        .XAttrCacheSize = XAttrCache.GetEntryCount(),
+    };
+}
+
+void TFileSystem::InvalidateCachedMetadataOfSource(ui64 sourceId)
+{
+    MetadataCacheStats->IncrementInvalidateSourceCount();
+
+    const ui64 version = GenerateCacheVersion(GlobalCacheVersion);
+
+    STORAGE_DEBUG("invalidating cached metadata of source: " << sourceId
+        << ", version: " << version);
+
+    NodeAttrsCache.InvalidateSource(sourceId, version);
+    NodeRefCache.InvalidateSource(sourceId, version);
+    XAttrCache.InvalidateSource(sourceId, version);
+}
+
+void TFileSystem::InvalidateCachedEntry(
+    ui64 parentNodeId,
+    const TString& name)
+{
+    const ui64 version = GenerateCacheVersion(GlobalCacheVersion);
+
+    STORAGE_TRACE("invalidating cached entry: " << parentNodeId
+        << " " << name.Quote()
+        << ", version: " << version);
+
+    //
+    // A local change of a directory entry changes the parent's attrs (e.g.
+    // MTime) and may change the attrs of the target node (e.g. Links upon
+    // unlink).
+    //
+
+    const ui64 nodeId = NodeRefCache.Invalidate(parentNodeId, name, version);
+    if (nodeId != InvalidNodeId) {
+        NodeAttrsCache.Invalidate(nodeId, version);
+    }
+    NodeAttrsCache.Invalidate(parentNodeId, version);
 }
 
 void TFileSystem::InvalidateDirectoryEntryInCache(
@@ -232,12 +472,18 @@ void TFileSystem::InvalidateDirectoryEntryInCache(
         << ", version: " << version);
 
     DirectoryEntryVersionCache->AdvanceVersion(parent, name, version);
+
+    InvalidateCachedEntry(parent, name);
 }
 
 void TFileSystem::InvalidateXAttrCache(ui64 ino)
 {
-    TGuard g{XAttrCacheLock};
-    XAttrCache.Invalidate(ino);
+    const ui64 version = GenerateCacheVersion(GlobalCacheVersion);
+
+    STORAGE_TRACE("invalidating cached xattrs: " << ino
+        << ", version: " << version);
+
+    XAttrCache.Invalidate(ino, version);
 }
 
 void TFileSystem::UpdateXAttrCache(
@@ -245,17 +491,71 @@ void TFileSystem::UpdateXAttrCache(
     const TString& name,
     const TString& value,
     ui64 version,
-    const NProto::TError& error)
+    const NProto::TError& error,
+    ui64 cacheVersion,
+    ui64 sourceId,
+    TDuration cacheTTL)
 {
-    TGuard g{XAttrCacheLock};
     if (HasError(error)) {
         if (STATUS_FROM_CODE(error.GetCode()) == NProto::E_FS_NOXATTR) {
-            XAttrCache.AddAbsent(ino, name);
+            XAttrCache.AddAbsent(ino, name, cacheVersion, sourceId, cacheTTL);
         }
         return;
     }
 
-    XAttrCache.Add(ino, name, value, version);
+    XAttrCache.Add(
+        ino,
+        name,
+        value,
+        version,
+        cacheVersion,
+        sourceId,
+        cacheTTL);
+}
+
+void TFileSystem::UpdateXAttrCacheUponSetXAttr(
+    ui64 ino,
+    const TString& name,
+    const TString& value,
+    ui64 version,
+    const NProto::TError& error,
+    ui64 cacheVersion,
+    ui64 sourceId,
+    TDuration cacheTTL)
+{
+    TMaybe<TString> ownValue;
+    if (!HasError(error)) {
+        ownValue = value;
+    } else if (STATUS_FROM_CODE(error.GetCode()) != NProto::E_FS_NOXATTR) {
+        return;
+    }
+
+    //
+    // Like the other local changes, the change invalidates the xattr: the
+    // responses to the requests started before this point may contain an
+    // older value or absence (they may have been processed by the backend
+    // before this SetNodeXAttr), the requests started after this point see
+    // the new state. Unlike the other local changes, the set value (or the
+    // absence found out upon F_REPLACE) itself is cached.
+    //
+
+    const ui64 invalidationVersion =
+        GenerateCacheVersion(GlobalCacheVersion);
+
+    STORAGE_TRACE("own xattr set: " << ino
+        << " " << name.Quote()
+        << ", absent: " << !ownValue
+        << ", invalidation version: " << invalidationVersion);
+
+    XAttrCache.AddOwn(
+        ino,
+        name,
+        ownValue,
+        version,
+        cacheVersion,
+        invalidationVersion,
+        sourceId,
+        cacheTTL);
 }
 
 void TFileSystem::ReplyCreateWithCache(
@@ -264,12 +564,12 @@ void TFileSystem::ReplyCreateWithCache(
     fuse_req_t req,
     ui64 handle,
     const NProto::TNodeAttr& attrs,
-    ui64 version,
+    bool cacheable,
     bool newNodeCreated)
 {
     STORAGE_TRACE("inserting node: "
         << ProtoMessagePrinter.ToString(attrs)
-        << ", version: " << version);
+        << ", cacheable: " << cacheable);
 
     if (attrs.GetId() == InvalidNodeId) {
         ReplyError(callContext, MakeError(E_FS_IO), req, EIO);
@@ -283,16 +583,18 @@ void TFileSystem::ReplyCreateWithCache(
     }
 
     fuse_entry_param entry = {};
-    UpdateNodeAttrsInCache(attrs, entry, version);
+    FillEntryParam(attrs, entry, cacheable);
 
     fuse_file_info fi = {};
     fi.fh = handle;
 
     const int res = ReplyCreate(callContext, error, req, &entry, &fi);
-    if (res == -ENOENT) {
-        // syscall was interrupted
-        NodeCache.ForgetNode(entry.ino, 1);
-    }
+
+    //
+    // An interrupted syscall (-ENOENT) needs no handling.
+    //
+
+    Y_UNUSED(res);
 }
 
 void TFileSystem::ReplyEntryWithCache(
@@ -300,12 +602,12 @@ void TFileSystem::ReplyEntryWithCache(
     const NCloud::NProto::TError& error,
     fuse_req_t req,
     const NProto::TNodeAttr& attrs,
-    ui64 version,
+    bool cacheable,
     bool newNodeCreated)
 {
     STORAGE_TRACE("inserting node: "
         << ProtoMessagePrinter.ToString(attrs)
-        << ", version: " << version);
+        << ", cacheable: " << cacheable);
 
     if (attrs.GetId() == InvalidNodeId) {
         ReplyError(callContext, MakeError(E_FS_IO), req, EIO);
@@ -319,13 +621,15 @@ void TFileSystem::ReplyEntryWithCache(
     }
 
     fuse_entry_param entry = {};
-    UpdateNodeAttrsInCache(attrs, entry, version);
+    FillEntryParam(attrs, entry, cacheable);
 
     const int res = ReplyEntry(callContext, error, req, &entry);
-    if (res == -ENOENT) {
-        // syscall was interrupted
-        NodeCache.ForgetNode(entry.ino, 1);
-    }
+
+    //
+    // An interrupted syscall (-ENOENT) needs no handling.
+    //
+
+    Y_UNUSED(res);
 }
 
 void TFileSystem::ReplyXAttrInt(
@@ -353,26 +657,26 @@ void TFileSystem::ReplyAttrWithCache(
     const NCloud::NProto::TError& error,
     fuse_req_t req,
     const NProto::TNodeAttr& attrs,
-    ui64 version)
+    bool cacheable)
 {
     STORAGE_TRACE("returning node: "
         << ProtoMessagePrinter.ToString(attrs)
-        << ", version: " << version);
+        << ", cacheable: " << cacheable);
 
     if (attrs.GetId() == InvalidNodeId) {
         ReplyError(callContext, MakeError(E_FS_IO), req, EIO);
         return;
     }
 
-    fuse_entry_param entry = {};
-    const bool updated = UpdateNodeAttrsInCache(attrs, entry, version);
+    struct stat attr = {};
+    ConvertAttr(Config->GetPreferredBlockSize(), attrs, attr);
 
     ReplyAttr(
         callContext,
         error,
         req,
-        &entry.attr,
-        updated ? Config->GetAttrTimeout().SecondsFloat() : 0);
+        &attr,
+        cacheable ? Config->GetAttrTimeout().SecondsFloat() : 0);
 }
 
 void TFileSystem::CancelRequest(TCallContextPtr callContext, fuse_req_t req)

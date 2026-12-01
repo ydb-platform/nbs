@@ -67,13 +67,11 @@ namespace NCloud::NFileStore::NStorage {
     xxx(SetHasXAttrs,               __VA_ARGS__)                               \
     xxx(MarkNodeRefsExhaustive,     __VA_ARGS__)                               \
                                                                                \
-    xxx(SetQuota,                   __VA_ARGS__)                               \
-    xxx(DeleteQuota,                __VA_ARGS__)                               \
-    xxx(ListQuotas,                 __VA_ARGS__)                               \
-                                                                               \
     xxx(FastShardCommand,           __VA_ARGS__)                               \
                                                                                \
     xxx(GenerateFileSystemEvent,    __VA_ARGS__)                               \
+                                                                               \
+    xxx(RegisterRdmaPipeClient,     __VA_ARGS__)                               \
                                                                                \
     FILESTORE_UNSAFE_TABLET_REQUESTS(xxx, __VA_ARGS__)                         \
 // FILESTORE_TABLET_REQUESTS
@@ -238,14 +236,17 @@ struct TEvIndexTablet
         EvListNodesInternalRequest = EvBegin + 83,
         EvListNodesInternalResponse,
 
-        EvSetQuotaRequest = EvBegin + 85,
-        EvSetQuotaResponse,
+        // formerly EvSetQuotaRequest/Response
+        EvReserved1 = EvBegin + 85,
+        EvReserved2,
 
-        EvDeleteQuotaRequest = EvBegin + 87,
-        EvDeleteQuotaResponse,
+        // formerly EvDeleteQuotaRequest/Response
+        EvReserved3 = EvBegin + 87,
+        EvReserved4,
 
-        EvListQuotasRequest = EvBegin + 89,
-        EvListQuotasResponse,
+        // formerly EvListQuotasRequest/Response
+        EvReserved5 = EvBegin + 89,
+        EvReserved6,
 
         EvGetDiagnosticStatsRequest = EvBegin + 91,
         EvGetDiagnosticStatsResponse,
@@ -259,11 +260,8 @@ struct TEvIndexTablet
         EvGenerateFileSystemEventRequest = EvBegin + 97,
         EvGenerateFileSystemEventResponse,
 
-        // After the TABLET sub-namespace we have TABLET_WORKER sub-namespace
-        // which doesn't have any non-local events so if we run out of event
-        // ids in the TABLET sub-namespace we can extend it by moving
-        // TABLET_WORKER after SS_PROXY. TABLET_PROXY has a non-local event
-        // (FileSystemEvent) and can't be moved
+        EvRegisterRdmaPipeClientRequest = EvBegin + 99,
+        EvRegisterRdmaPipeClientResponse,
 
         EvEnd
     };

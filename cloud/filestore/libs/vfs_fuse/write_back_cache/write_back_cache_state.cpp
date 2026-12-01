@@ -2,8 +2,12 @@
 
 #include <cloud/filestore/libs/diagnostics/critical_events.h>
 
+#include <cloud/storage/core/libs/diagnostics/logging.h>
+
 #include <util/string/builder.h>
 #include <util/string/printf.h>
+
+#include <utility>
 
 namespace NCloud::NFileStore::NFuse::NWriteBackCache {
 
@@ -17,17 +21,20 @@ using ERequestType = IWriteBackCacheStateStats::ERequestType;
 
 TWriteBackCacheState::TWriteBackCacheState(
     IQueuedOperationsProcessor& processor,
+    std::unique_ptr<IWriteBackCacheLock> lock,
     IPersistentStoragePtr persistentStorage,
     ITimerPtr timer,
     IWriteBackCacheStateStatsPtr writeBackCacheStateStats,
     IWriteDataRequestManagerStatsPtr writeDataRequestManagerStats,
     INodeStateHolderStatsPtr nodeStateHolderStats,
     const TFlushBatchLimits& flushBatchLimits,
+    TLog log,
     TString logTag)
     : SequenceIdGenerator(std::make_shared<TSequenceIdGenerator>())
     , Timer(std::move(timer))
     , Stats(std::move(writeBackCacheStateStats))
     , FlushBatchLimits(flushBatchLimits)
+    , Log(std::move(log))
     , LogTag(std::move(logTag))
     , Nodes(Timer, std::move(nodeStateHolderStats))
     , RequestManager(
@@ -37,6 +44,7 @@ TWriteBackCacheState::TWriteBackCacheState(
           std::move(writeDataRequestManagerStats))
     , QueuedOperations(
           processor,
+          std::move(lock),
           [this] { ProcessSerializedRequests(); })
 {}
 
@@ -57,11 +65,20 @@ NProto::TError TWriteBackCacheState::Init()
     return error;
 }
 
-void TWriteBackCacheState::SetDrainingMode()
+void TWriteBackCacheState::Drain()
 {
     auto guard = LockStateAndPostponeQueuedOperations();
 
-    DrainingMode = true;
+    SetDrainRequestedFlag();
+}
+
+TFuture<void> TWriteBackCacheState::Shutdown()
+{
+    auto guard = LockStateAndPostponeQueuedOperations();
+
+    ShutdownRequested = true;
+    SetDrainRequestedFlag();
+    return ShutdownPromise.GetFuture();
 }
 
 bool TWriteBackCacheState::IsDrained() const
@@ -76,12 +93,12 @@ TFuture<TWriteDataResponse> TWriteBackCacheState::AddWriteDataRequest(
 {
     auto guard = LockStateAndPostponeQueuedOperations();
 
-    if (DrainingMode) {
+    if (DrainRequested) {
         // This may happen due to race condition that is valid scenario:
         // - TWriteBackCache::Drain is called in one thread;
         // - WriteData request is being processed in another thread.
         //
-        // But currently, Drain is called only at session creation
+        // But currently, draining is requested only at session creation
         // or destruction where WriteData requests are not expected.
         // Therefore, we report an error.
         ReportWriteBackCacheWritingNotAllowedInDrainingMode(
@@ -346,7 +363,7 @@ bool TWriteBackCacheState::VisitUnflushedRequestsFromFrontFlushBatch(
     return true;
 }
 
-ui64 TWriteBackCacheState::GetLiveHandle(ui64 nodeId) const
+ui64 TWriteBackCacheState::AcquireFlushHandle(ui64 nodeId)
 {
     auto guard = LockStateAndPostponeQueuedOperations();
 
@@ -354,18 +371,18 @@ ui64 TWriteBackCacheState::GetLiveHandle(ui64 nodeId) const
         return NProto::E_INVALID_HANDLE;
     }
 
-    const auto* nodeState = Nodes.GetNodeState(nodeId);
-    if (nodeState == nullptr) {
+    auto* nodeState = Nodes.GetNodeState(nodeId, /* includeDeleted = */ false);
+    if (nodeState == nullptr || nodeState->Handles.empty()) {
         return NProto::E_INVALID_HANDLE;
     }
 
-    if (nodeState->Handles.empty()) {
-        // There are no unflushed requests with live handles
-        return NProto::E_INVALID_HANDLE;
-    }
+    Y_ABORT_UNLESS(
+        nodeState->FlushHandle == NProto::E_INVALID_HANDLE,
+        "A flush already holds a handle for node %lu",
+        nodeId);
 
-    // Choose any live handle for flush
-    return nodeState->Handles.cbegin()->first;
+    nodeState->FlushHandle = nodeState->Handles.cbegin()->first;
+    return nodeState->FlushHandle;
 }
 
 void TWriteBackCacheState::FlushSucceeded(ui64 nodeId, size_t requestCount)
@@ -382,6 +399,9 @@ void TWriteBackCacheState::FlushSucceeded(ui64 nodeId, size_t requestCount)
         nodeState.FlushStatus == ENodeFlushStatus::FlushRequested,
         "Flush wasn't requested for a node %lu",
         nodeId);
+
+    const auto flushHandle =
+        std::exchange(nodeState.FlushHandle, NProto::E_INVALID_HANDLE);
 
     // We will recalculate the flush status later
     nodeState.FlushStatus = ENodeFlushStatus::NothingToFlush;
@@ -400,9 +420,11 @@ void TWriteBackCacheState::FlushSucceeded(ui64 nodeId, size_t requestCount)
         RemoveActiveRequestFromHandleState(nodeState, cachedRequest);
     }
 
+    TryRemoveUnusedHandle(nodeState, flushHandle);
     TriggerFlushCompletions(nodeState);
     UpdateFlushStatus(nodeId, nodeState);
     EvictUnpinnedFlushedEntries(nodeId, nodeState);
+    CompleteShutdownIfNeeded();
 }
 
 EFlushRetryStatus TWriteBackCacheState::FlushFailed(
@@ -426,6 +448,9 @@ EFlushRetryStatus TWriteBackCacheState::FlushFailed(
         nodeState.Cache.HasUnflushedRequests(),
         "Node %lu has no unflushed requests",
         nodeId);
+
+    const auto flushHandle =
+        std::exchange(nodeState.FlushHandle, NProto::E_INVALID_HANDLE);
 
     Stats->FlushFailed();
 
@@ -533,8 +558,15 @@ EFlushRetryStatus TWriteBackCacheState::FlushFailed(
         nodeState.HandlesWithReleaseRequests.erase(handle);
     }
 
-    if (nodeState.Handles.empty()) {
-        // No live handles remaining - drop all unflushed requests
+    TryRemoveUnusedHandle(nodeState, flushHandle);
+
+    // During shutdown, a flush error permits dropping cached data instead
+    // of retrying.
+    const bool shouldDropCachedData =
+        nodeState.Handles.empty() ||
+        (ShutdownRequested && !nodeState.Cache.HasPendingRequests());
+
+    if (shouldDropCachedData) {
         nodeState.FlushStatus = ENodeFlushStatus::NothingToFlush;
         Stats->FlushCompleted();
         DropCachedData(nodeId, nodeState, error);
@@ -650,7 +682,7 @@ EOperationalState TWriteBackCacheState::GetOperationalState() const
     if (IsFailed) {
         return EOperationalState::Failed;
     }
-    if (DrainingMode) {
+    if (DrainRequested) {
         return RequestManager.HasPendingOrUnflushedRequests()
                    ? EOperationalState::Stopping
                    : EOperationalState::Inactive;
@@ -783,6 +815,24 @@ void TWriteBackCacheState::TriggerFlushCompletions(TNodeState& nodeState)
         QueuedOperations.CompleteFlushOrReleasePromise(
             std::move(front.Promise));
         FlushAllRequestQueue.pop_front();
+    }
+}
+
+void TWriteBackCacheState::CompleteShutdownIfNeeded()
+{
+    if (ShutdownRequested && !ShutdownCompleted &&
+        GetOperationalState() == EOperationalState::Inactive)
+    {
+        QueuedOperations.CompleteShutdownPromise(ShutdownPromise);
+        ShutdownCompleted = true;
+
+        if (ShutdownDroppedRequestCount > 0) {
+            ReportWriteBackCacheDataLossError(
+                TStringBuilder()
+                << LogTag
+                << " Dropped unflushed WriteData requests during shutdown"
+                << " RequestCount=" << ShutdownDroppedRequestCount);
+        }
     }
 }
 
@@ -960,12 +1010,11 @@ void TWriteBackCacheState::ProcessReadyCachedRequest(
 
     Y_ABORT_UNLESS(pendingRequest->GetSequenceId() == request->GetSequenceId());
 
-    QueuedOperations.CompleteWriteDataPromise(
-        std::move(pendingRequest->AccessPromise()));
-
     auto& handleState = nodeState.Handles[request->GetHandle()];
     handleState.PendingRequests.Remove(pendingRequest.get());
     handleState.UnflushedRequests.PushBack(request.get());
+
+    QueuedOperations.CompleteWriteDataRequest(std::move(pendingRequest));
 
     EnqueueUnflushedRequest(nodeId, nodeState, std::move(request));
 
@@ -991,12 +1040,10 @@ void TWriteBackCacheState::RemoveActiveRequestFromHandleState(
     TPendingWriteDataRequest* request)
 {
     auto handle = request->GetRequest().GetHandle();
-    auto& handleState = nodeState.Handles[handle];
+    auto* handleState = nodeState.Handles.FindPtr(handle);
 
-    handleState.PendingRequests.Remove(request);
-    if (!handleState.HasRequests()) {
-        TriggerReleaseHandleCompletion(nodeState, handle, handleState);
-        nodeState.Handles.erase(handle);
+    if (handleState) {
+        handleState->PendingRequests.Remove(request);
     }
 }
 
@@ -1005,14 +1052,27 @@ void TWriteBackCacheState::RemoveActiveRequestFromHandleState(
     TCachedWriteDataRequest* request)
 {
     auto handle = request->GetHandle();
-    auto* handleState = nodeState.Handles.FindPtr(request->GetHandle());
+    auto* handleState = nodeState.Handles.FindPtr(handle);
 
     if (handleState) {
         handleState->UnflushedRequests.Remove(request);
-        if (!handleState->HasRequests()) {
-            TriggerReleaseHandleCompletion(nodeState, handle, *handleState);
-            nodeState.Handles.erase(handle);
-        }
+        TryRemoveUnusedHandle(nodeState, handle);
+    }
+}
+
+void TWriteBackCacheState::TryRemoveUnusedHandle(
+    TNodeState& nodeState,
+    ui64 handle)
+{
+    if (handle == nodeState.FlushHandle) {
+        // The handle is retained by the in-flight flush.
+        return;
+    }
+
+    auto* handleState = nodeState.Handles.FindPtr(handle);
+    if (handleState && !handleState->HasRequests()) {
+        TriggerReleaseHandleCompletion(nodeState, handle, *handleState);
+        nodeState.Handles.erase(handle);
     }
 }
 
@@ -1047,18 +1107,31 @@ void TWriteBackCacheState::DropCachedData(
         return;
     }
 
-    if (nodeState.Cache.HasUnflushedRequests()) {
-        // TODO(#1751): Implement logging for dropped unflushed requests
-        // similar to STORAGE_WARN macro
-    }
+    ui64 droppedRequestCount = 0;
 
     while (nodeState.Cache.HasUnflushedRequests()) {
         auto* request = nodeState.Cache.MoveFrontUnflushedRequestToFlushed();
         if (!RequestManager.SetFlushed(request)) {
             SetFailedFlag();
-            return;
+            break;
         }
         Stats->WriteDataRequestDropped();
+        ++droppedRequestCount;
+    }
+
+    if (ShutdownRequested) {
+        ShutdownDroppedRequestCount += droppedRequestCount;
+    }
+
+    if (droppedRequestCount > 0) {
+        STORAGE_WARN(
+            LogTag << " Dropped unflushed WriteData requests"
+                   << " NodeId=" << nodeId << " RequestCount="
+                   << droppedRequestCount << " Error=" << FormatError(error));
+    }
+
+    if (IsFailed) {
+        return;
     }
 
     for (auto& it: nodeState.Handles) {
@@ -1075,10 +1148,13 @@ void TWriteBackCacheState::DropCachedData(
         }
     }
 
+    // List destruction detaches the sentinels; surviving cached requests
+    // unlink themselves when destroyed.
     nodeState.Handles.clear();
     nodeState.HandlesWithReleaseRequests.clear();
 
     EvictUnpinnedFlushedEntries(nodeId, nodeState);
+    CompleteShutdownIfNeeded();
 }
 
 void TWriteBackCacheState::FailUnallocatedPendingRequest(
@@ -1086,14 +1162,15 @@ void TWriteBackCacheState::FailUnallocatedPendingRequest(
     std::unique_ptr<TPendingWriteDataRequest> request,
     const NCloud::NProto::TError& error)
 {
-    QueuedOperations.FailWriteDataPromise(
-        std::move(request->AccessPromise()),
-        error);
+    const ui64 handle = request->GetHandle();
+    RequestManager.RemoveUnallocated(request.get());
 
     RemoveActiveRequestFromHandleState(nodeState, request.get());
-    TriggerFlushCompletions(nodeState);
 
-    RequestManager.RemoveUnallocated(std::move(request));
+    QueuedOperations.FailWriteDataRequest(std::move(request), error);
+
+    TryRemoveUnusedHandle(nodeState, handle);
+    TriggerFlushCompletions(nodeState);
 }
 
 void TWriteBackCacheState::FailNodeUnallocatedPendingRequests(
@@ -1133,6 +1210,15 @@ void TWriteBackCacheState::FailAllUnallocatedPendingRequests(
             CheckAndAcquireBarriers(nodeState);
         }
     }
+}
+
+void TWriteBackCacheState::SetDrainRequestedFlag()
+{
+    DrainRequested = true;
+    if (!IsFailed) {
+        TriggerFlushAll(true);
+    }
+    CompleteShutdownIfNeeded();
 }
 
 void TWriteBackCacheState::SetFailedFlag()

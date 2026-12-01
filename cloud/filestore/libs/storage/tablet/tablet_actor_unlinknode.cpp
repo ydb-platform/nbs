@@ -178,7 +178,8 @@ void TUnlinkNodeInShardActor::HandleUnlinkNodeResponse(
 
         const ui32 code = msg->GetError().GetCode();
         if (Request.GetShouldUnlockUponCompletion() && (code == E_FS_NOTEMPTY
-            || Request.GetUnlinkDirectory() && code == E_FS_NOTDIR))
+            || Request.GetUnlinkDirectory() && code == E_FS_NOTDIR
+            || !Request.GetUnlinkDirectory() && code == E_FS_ISDIR))
         {
             //
             // These errors may happen during normal operation.
@@ -578,8 +579,6 @@ void TIndexTabletActor::ExecuteTx_UnlinkNode(
             NProto::TUnlinkNodeResponse{},
             Config->GetDupCacheEntryCount());
     }
-
-    EnqueueTruncateIfNeeded(ctx);
 }
 
 void TIndexTabletActor::CompleteTx_UnlinkNode(
@@ -732,11 +731,11 @@ void TIndexTabletActor::ExecuteTx_CompleteUnlinkNode(
 {
     auto db = CreateIndexTabletDatabaseProxy(tx.DB, args.NodeUpdates);
 
-    DeleteOpLogEntry(*db, args.OpLogEntryId);
-
     // If the original response was an error or prepare stage failed, we don't
     // need to do anything
     if (FAILED(args.Error.GetCode())) {
+        DeleteOpLogEntry(*db, args.OpLogEntryId);
+
         // It should be impossible to achieve this state
         LOG_ERROR(
             ctx,
@@ -753,6 +752,7 @@ void TIndexTabletActor::ExecuteTx_CompleteUnlinkNode(
         return;
     }
     if (FAILED(args.Response.GetError().GetCode())) {
+        DeleteOpLogEntry(*db, args.OpLogEntryId);
         return;
     }
 
@@ -760,6 +760,8 @@ void TIndexTabletActor::ExecuteTx_CompleteUnlinkNode(
     if (args.CommitId == InvalidCommitId) {
         return args.OnCommitIdOverflow();
     }
+
+    DeleteOpLogEntry(*db, args.OpLogEntryId);
 
     UnlinkExternalNode(
         *db,

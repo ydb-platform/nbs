@@ -427,7 +427,8 @@ func (c *client) executeAction(
 		return wrapError(err)
 	}
 
-	err = new(jsonpb.Unmarshaler).Unmarshal(
+	unmarshaler := jsonpb.Unmarshaler{AllowUnknownFields: true}
+	err = unmarshaler.Unmarshal(
 		bytes.NewReader(output),
 		response,
 	)
@@ -477,14 +478,24 @@ func (c *client) GetFileSystemTopology(
 		return FilesystemTopology{}, err
 	}
 
+	var shardTopology []ShardInfo
+	for _, shard := range response.GetShardTopology().GetShards() {
+		shardTopology = append(shardTopology, ShardInfo{
+			Type:     uint32(shard.GetType()),
+			RoleMask: shard.GetRoleMask(),
+			ShardID:  shard.GetShardId(),
+			TabletID: shard.GetTabletId(),
+		})
+	}
+
 	return FilesystemTopology{
 		ShardFileSystemIDs:                     response.ShardFileSystemIds,
+		ShardTopology:                          shardTopology,
 		ShardNo:                                response.ShardNo,
 		DirectoryCreationInShardsEnabled:       response.DirectoryCreationInShardsEnabled,
 		StrictFileSystemSizeEnforcementEnabled: response.StrictFileSystemSizeEnforcementEnabled,
 		MaxShardCount:                          response.MaxShardCount,
 		ForceDirectoryCreationInShards:         response.ForceDirectoryCreationInShards,
-		FileShardFileSystemIDs:                 response.FileShardFileSystemIds,
 		CompressNodeRef:                        response.CompressNodeRef,
 		MainFileSystemID:                       response.MainFileSystemId,
 	}, nil
@@ -710,4 +721,67 @@ func (c *client) ConfigureShards(
 	}
 
 	return checkActionError(response.Error)
+}
+
+func (c *client) SetQuota(
+	ctx context.Context,
+	filesystemID string,
+	name string,
+	maxBytes uint64,
+	maxNodes uint64,
+) (err error) {
+
+	defer c.metrics.StatRequest("SetQuota")(&err)
+
+	_, err = c.nfs.SetQuota(ctx, filesystemID, name, maxBytes, maxNodes)
+	return wrapError(err)
+}
+
+func (c *client) DeleteQuota(
+	ctx context.Context,
+	filesystemID string,
+	name string,
+) (err error) {
+
+	defer c.metrics.StatRequest("DeleteQuota")(&err)
+
+	err = c.nfs.DeleteQuota(ctx, filesystemID, name)
+	if isNotFoundError(err) {
+		return nil
+	}
+
+	return wrapError(err)
+}
+
+func (c *client) ListQuotas(
+	ctx context.Context,
+	filesystemID string,
+) (_ []Quota, err error) {
+
+	defer c.metrics.StatRequest("ListQuotas")(&err)
+
+	quotas, usages, err := c.nfs.ListQuotas(ctx, filesystemID)
+	if err != nil {
+		return nil, wrapError(err)
+	}
+
+	usageByQuotaID := make(map[uint32]*protos.TQuotaUsage, len(usages))
+	for _, usage := range usages {
+		usageByQuotaID[usage.GetQuotaId()] = usage
+	}
+
+	result := make([]Quota, 0, len(quotas))
+	for _, quota := range quotas {
+		usage := usageByQuotaID[quota.GetQuotaId()]
+		result = append(result, Quota{
+			QuotaID:   quota.GetQuotaId(),
+			Name:      quota.GetName(),
+			MaxBytes:  quota.GetMaxBytes(),
+			MaxNodes:  quota.GetMaxNodes(),
+			UsedBytes: usage.GetUsedBytes(),
+			UsedNodes: usage.GetUsedNodes(),
+		})
+	}
+
+	return result, nil
 }

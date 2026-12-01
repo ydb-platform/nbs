@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cloud/storage/core/libs/common/public.h>
+
 #include <memory>
 
 namespace google::protobuf {
@@ -33,9 +35,6 @@ using IClientEndpointPtr = std::shared_ptr<IClientEndpoint>;
 struct IClientRequestHandler;
 using IClientRequestHandlerPtr = std::shared_ptr<IClientRequestHandler>;
 
-struct IClientEndpointHandler;
-using IClientEndpointHandlerPtr = std::shared_ptr<IClientEndpointHandler>;
-
 struct TClientConfig;
 using TClientConfigPtr = std::shared_ptr<TClientConfig>;
 
@@ -47,6 +46,12 @@ using IServerEndpointPtr = std::shared_ptr<IServerEndpoint>;
 
 struct IServerHandler;
 using IServerHandlerPtr = std::shared_ptr<IServerHandler>;
+
+struct IServerConnectionHandler;
+using IServerConnectionHandlerPtr = std::shared_ptr<IServerConnectionHandler>;
+
+struct IServerEndpointHandler;
+using IServerEndpointHandlerPtr = std::shared_ptr<IServerEndpointHandler>;
 
 struct TServerConfig;
 using TServerConfigPtr = std::shared_ptr<TServerConfig>;

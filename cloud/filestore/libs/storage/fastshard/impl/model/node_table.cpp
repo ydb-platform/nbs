@@ -2,9 +2,8 @@
 
 #include "helpers.h"
 
+#include <cloud/filestore/libs/service/error.h>
 #include <cloud/filestore/libs/service/filestore.h>
-
-#include <util/random/random.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
@@ -44,6 +43,34 @@ TNodeTableSlot Convert(const NProto::TNodeAttr& attr)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+/* static */ ui64 TNodeTable::CalcRequiredPageCount(
+    ui64 nodesPerGroup,
+    ui32 pageSize)
+{
+    ui64 totalPageCount = 0;
+
+    //
+    // FormatPage.
+    //
+
+    totalPageCount += 1;
+
+    //
+    // Slots.
+    //
+
+    {
+        const ui64 slotsPerPage = pageSize / NodeSlotSize;
+        const ui64 pageCount =
+            Min(RoundUp(nodesPerGroup, slotsPerPage),
+                (NodeTableSize / pageSize) * slotsPerPage) /
+            slotsPerPage;
+        totalPageCount += pageCount;
+    }
+
+    return totalPageCount;
+}
+
 ui64 TNodeTable::Init(
     ui64 nodesPerGroup,
     ui64 firstPageNo,
@@ -53,12 +80,11 @@ ui64 TNodeTable::Init(
 
     PageSize = pageStore->GetPageSize();
     ui64 totalPageCount = 0;
-    {
-        const ui64 pageCount = FormatPage.Init(firstPageNo, pageStore);
 
-        totalPageCount += pageCount;
-        firstPageNo += pageCount;
-    }
+    FormatPage.Init(firstPageNo, pageStore);
+
+    totalPageCount += 1;
+    firstPageNo += 1;
 
     {
         debuilder.RegisterOffset("Slots", firstPageNo);
@@ -99,9 +125,13 @@ NProto::TError TNodeTable::ResizeNode(
 {
     TNodeTableSlot slot{};
     ui64 slotNo = 0;
-    auto error = Slots->Get(writeContext.Lsn, nodeId, &slot, &slotNo);
+    auto error = Slots->GetForUpdate(writeContext.Lsn, nodeId, &slot, &slotNo);
     if (HasError(error)) {
         return error;
+    }
+
+    if (slot.Size == newSize) {
+        return {};
     }
 
     slot.Size = Max(slot.Size, newSize);
@@ -132,7 +162,7 @@ NProto::TError TNodeTable::UpdateNode(
 {
     TNodeTableSlot slot{};
     ui64 slotNo = 0;
-    auto error = Slots->Get(writeContext.Lsn, nodeId, &slot, &slotNo);
+    auto error = Slots->GetForUpdate(writeContext.Lsn, nodeId, &slot, &slotNo);
     if (HasError(error)) {
         return error;
     }
@@ -198,32 +228,50 @@ NProto::TError TNodeTable::DeleteNode(
         ->Delete(writeContext.Lsn, nodeId, slot, writeContext.PageGroups);
 }
 
-NProto::TError TNodeTable::GetNode(
+NProto::TError TNodeTable::GetNodeForLookup(
+    ui64 nodeId,
+    NProto::TNodeAttr* attr) const
+{
+    TNodeTableSlot slot{};
+    ui64 slotNo = 0;
+    auto error = Slots->GetForLookup(nodeId, &slot, &slotNo);
+    if (HasError(error)) {
+        return error;
+    }
+
+    *attr = Convert(slot);
+    return {};
+}
+
+NProto::TError TNodeTable::GetNodeForUpdate(
+    ui64 nodeId,
+    TWriteContext& writeContext,
+    NProto::TNodeAttr* attr) const
+{
+    TNodeTableSlot slot{};
+    ui64 slotNo = 0;
+    auto error = Slots->GetForUpdate(writeContext.Lsn, nodeId, &slot, &slotNo);
+    if (HasError(error)) {
+        return error;
+    }
+
+    *attr = Convert(slot);
+    return {};
+}
+
+NProto::TError TNodeTable::GetNodeForUpdate(
     ui64 nodeId,
     TWriteContext& writeContext,
     TNodeTableSlot* slot,
     ui64* slotNo,
     NProto::TNodeAttr* attr) const
 {
-    auto error = Slots->Get(writeContext.Lsn, nodeId, slot, slotNo);
+    auto error = Slots->GetForUpdate(writeContext.Lsn, nodeId, slot, slotNo);
     if (HasError(error)) {
         return error;
     }
 
     *attr = Convert(*slot);
-    return {};
-}
-
-NProto::TError TNodeTable::GetNode(ui64 nodeId, NProto::TNodeAttr* attr) const
-{
-    TNodeTableSlot slot{};
-    ui64 slotNo = 0;
-    auto error = Slots->Get(0 /* lsn */, nodeId, &slot, &slotNo);
-    if (HasError(error)) {
-        return error;
-    }
-
-    *attr = Convert(slot);
     return {};
 }
 

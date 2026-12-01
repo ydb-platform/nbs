@@ -114,7 +114,12 @@ void TFlushActor::WriteBlob(const TActorContext& ctx)
     request->Mode = TEvIndexTabletPrivate::EWriteBlobMode::Flush;
 
     for (auto& blob: Blobs) {
-        request->Blobs.emplace_back(blob.BlobId, std::move(blob.BlobContent));
+        TString strBlob;
+        strBlob.reserve(blob.Content.size() * BlockSize);
+        for (const auto& blockData: blob.Content) {
+            strBlob.append(blockData.GetBlockData());
+        }
+        request->Blobs.emplace_back(blob.BlobId, std::move(strBlob));
         request->Blobs.back().Async = true;
     }
 
@@ -143,7 +148,10 @@ void TFlushActor::AddBlob(const TActorContext& ctx)
     request->Mode = EAddBlobMode::Flush;
 
     for (auto& blob: Blobs) {
-        request->MixedBlobs.emplace_back(blob.BlobId, std::move(blob.Blocks));
+        request->MixedBlobs.emplace_back(
+            blob.BlobId,
+            std::move(blob.Blocks),
+            nullptr /* compressionInfo */);
     }
 
     NCloud::Send(ctx, Tablet, std::move(request));
@@ -343,7 +351,7 @@ void TIndexTabletActor::HandleFlush(
     for (auto& blob: blobs) {
         const auto ok = GenerateBlobId(
             commitId,
-            blob.BlobContent.size(),
+            blob.Content.size() * GetBlockSize(),
             blobIndex++,
             &blob.BlobId);
 

@@ -7,7 +7,10 @@
 #include "directory_handle_cache.h"
 #include "fs.h"
 #include "handle_ops_queue.h"
-#include "node_cache.h"
+#include "metadata_cache_stats.h"
+#include "node_attrs_cache.h"
+#include "node_ref_cache.h"
+#include "xattr_cache.h"
 
 #include <cloud/filestore/libs/diagnostics/request_stats.h>
 #include <cloud/filestore/libs/service/context.h>
@@ -88,14 +91,15 @@ private:
 
     std::unique_ptr<NVFS::IFSyncQueue> FSyncQueue;
 
-    TNodeCache NodeCache;
+    TMetadataCacheModuleStatsPtr MetadataCacheStats;
+    TNodeAttrsCache NodeAttrsCache;
+    TNodeRefCache NodeRefCache;
 
     TDirectoryEntryVersionCachePtr DirectoryEntryVersionCache;
 
     std::unique_ptr<TDirectoryHandleCache> DirectoryHandleCache;
 
     TXAttrCache XAttrCache;
-    TMutex XAttrCacheLock;
 
     THandleOpsQueuePtr HandleOpsQueue;
     TMutex HandleOpsQueueLock;
@@ -119,6 +123,7 @@ public:
         IFileStorePtr session,
         IRequestStatsPtr stats,
         TDirectoryHandleModuleStatsPtr directoryHandleStats,
+        TMetadataCacheModuleStatsPtr metadataCacheStats,
         ICompletionQueuePtr queue,
         THandleOpsQueuePtr handleOpsQueue,
         TDirectoryHandleStoragePtr directoryHandleStorage,
@@ -350,6 +355,17 @@ public:
         fuse_file_info* fi,
         int op) override;
 
+    void InvalidateCachedNode(ui64 nodeId) override;
+    void InvalidateCachedNodeRef(
+        ui64 parentNodeId,
+        const TString& name) override;
+    void InvalidateCachedNodeXAttr(
+        ui64 nodeId,
+        const TString& name) override;
+    void InvalidateCachedMetadataOfSource(ui64 sourceId) override;
+
+    TMetadataCacheSizes GetMetadataCacheSizes();
+
 private:
     template <typename T>
     static std::shared_ptr<T> StartRequest()
@@ -443,12 +459,35 @@ private:
 
     void AdjustNodeSize(NProto::TNodeAttr& attrs);
 
-    bool UpdateNodeAttrsInCache(
+    void FillEntryParam(
         const NProto::TNodeAttr& attrs,
         fuse_entry_param& entry,
-        ui64 version);
+        bool cacheable);
 
-    void InvalidateNodeInCache(ui64 nodeId);
+    TInstant GetCacheDeadline(ui32 cacheTTL) const;
+    TDuration GetCacheTTL(ui32 cacheTTL) const;
+    void UpdateCachedNodeRef(
+        ui64 parentNodeId,
+        const TString& name,
+        const NProto::TGetNodeAttrResponse& response,
+        ui64 version);
+    void UpdateCachedNodeAttrs(
+        const NProto::TGetNodeAttrResponse& response,
+        ui64 version);
+    bool TryReplyEntryFromCache(
+        TCallContext& callContext,
+        fuse_req_t req,
+        ui64 parentNodeId,
+        const TString& name);
+    bool TryReplyAttrFromCache(
+        TCallContext& callContext,
+        fuse_req_t req,
+        ui64 nodeId);
+
+    void InvalidateCachedEntry(ui64 parentNodeId, const TString& name);
+    void InvalidateCachedNodeAttrs(ui64 nodeId);
+    bool InvalidateCachedNodeAttrsUponOwnChange(ui64 nodeId, ui64 version);
+    void InvalidateCachedXAttr(ui64 nodeId, const TString& name);
     void InvalidateDirectoryEntryInCache(
         fuse_ino_t parent,
         const TString& name);
@@ -459,7 +498,19 @@ private:
         const TString& name,
         const TString& value,
         ui64 version,
-        const NProto::TError& error);
+        const NProto::TError& error,
+        ui64 cacheVersion,
+        ui64 sourceId,
+        TDuration cacheTTL);
+    void UpdateXAttrCacheUponSetXAttr(
+        ui64 ino,
+        const TString& name,
+        const TString& value,
+        ui64 version,
+        const NProto::TError& error,
+        ui64 cacheVersion,
+        ui64 sourceId,
+        TDuration cacheTTL);
 
     void ReplyCreateWithCache(
         TCallContext& callContext,
@@ -467,14 +518,14 @@ private:
         fuse_req_t req,
         ui64 handle,
         const NProto::TNodeAttr& attrs,
-        ui64 version,
+        bool cacheable,
         bool newNodeCreated);
     void ReplyEntryWithCache(
         TCallContext& callContext,
         const NCloud::NProto::TError& error,
         fuse_req_t req,
         const NProto::TNodeAttr& attrs,
-        ui64 version,
+        bool cacheable,
         bool newNodeCreated);
     void ReplyXAttrInt(
         TCallContext& callContext,
@@ -487,7 +538,7 @@ private:
         const NCloud::NProto::TError& error,
         fuse_req_t req,
         const NProto::TNodeAttr& attrs,
-        ui64 version);
+        bool cacheable);
 
     void ProcessAsyncCreateHandleResponse(
         TCallContextPtr callContext,

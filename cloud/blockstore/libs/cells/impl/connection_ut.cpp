@@ -7,6 +7,7 @@
 #include <cloud/blockstore/libs/cells/iface/config.h>
 #include <cloud/blockstore/libs/client/client.h>
 #include <cloud/blockstore/libs/client/config.h>
+#include <cloud/blockstore/libs/icv2/testlib/data_endpoint_factory_test.h>
 #include <cloud/blockstore/libs/service/context.h>
 #include <cloud/blockstore/libs/service/service.h>
 #include <cloud/blockstore/libs/service/service_method.h>
@@ -22,6 +23,7 @@
 #include <util/generic/hash.h>
 #include <util/generic/yexception.h>
 
+#include <array>
 #include <functional>
 
 namespace NCloud::NBlockStore::NCells {
@@ -90,7 +92,7 @@ struct TTestEndpointBootstrap: public ICellHostEndpointBootstrap
 {
     // set by the env: a channel belongs to one host, and a test that cannot
     // tell them apart cannot tell a move from staying put
-    NClient::IMultiHostClientPtr GrpcClient;
+    NClient::IEndpointFactoryPtr GrpcClient;
 
     // counts calls rather than distinct hosts: a pool that kept a channel
     // warm would never call this again for the same fqdn, so a rise here
@@ -107,6 +109,35 @@ struct TTestEndpointBootstrap: public ICellHostEndpointBootstrap
     TString DeferForFqdn;
     TPromise<IBlockStorePtr> DeferredSetupPromise =
         NewPromise<IBlockStorePtr>();
+
+    // The endpoint reports its connection state through this handler.
+    NCloud::IClientConnectionHandlerPtr IcV2Handler;
+    THashMap<TString, std::shared_ptr<TTestBlockStore>> IcV2Services;
+    TString IcV2CellId;
+    TString RefuseIcV2For;
+    std::function<void(const TString&)> OnIcV2EndpointCreated;
+
+    TResultOrError<IBlockStorePtr> SetupHostIcV2Endpoint(
+        const TBootstrap& bootstrap,
+        const TCellHostConfig& config,
+        NCloud::IClientConnectionHandlerPtr handler) override
+    {
+        Y_UNUSED(bootstrap);
+
+        IcV2CellId = config.GetCellId();
+        if (RefuseIcV2For == config.GetFqdn()) {
+            return MakeError(E_REJECTED);
+        }
+        IcV2Handler = std::move(handler);
+        auto& service = IcV2Services[config.GetFqdn()];
+        if (!service) {
+            service = std::make_shared<TTestBlockStore>();
+        }
+        if (OnIcV2EndpointCreated) {
+            OnIcV2EndpointCreated(config.GetFqdn());
+        }
+        return IBlockStorePtr(service);
+    }
 
     TGrpcEndpointBootstrapFuture SetupHostGrpcEndpoint(
         const TBootstrap& bootstrap,
@@ -130,7 +161,7 @@ struct TTestEndpointBootstrap: public ICellHostEndpointBootstrap
                 false));
     }
 
-    NCloud::NStorage::NRdma::IClientEndpointHandlerPtr RdmaHandler;
+    NCloud::IClientConnectionHandlerPtr RdmaHandler;
 
     // one service per fqdn: a move can only be told apart from staying put
     // if the host it lands on answers through a different service
@@ -149,7 +180,7 @@ struct TTestEndpointBootstrap: public ICellHostEndpointBootstrap
     TRdmaEndpointBootstrapResult SetupHostRdmaEndpoint(
         const TBootstrap& bootstrap,
         const TCellHostConfig& config,
-        NCloud::NStorage::NRdma::IClientEndpointHandlerPtr handler) override
+        NCloud::IClientConnectionHandlerPtr handler) override
     {
         Y_UNUSED(bootstrap);
 
@@ -218,12 +249,15 @@ struct TRecordingControlService
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TTestGrpcClient: public NClient::IMultiHostClient
+struct TTestGrpcClient: public NClient::IEndpointFactory
 {
     std::shared_ptr<TTestBlockStore> Service =
         std::make_shared<TTestBlockStore>();
 
     TString LastControlHost;
+    bool CreateSeparateDataEndpoints = false;
+    bool ThrowOnCreateIOEndpoint = false;
+    TVector<std::shared_ptr<TTestBlockStore>> DataEndpoints;
 
     void Start() override
     {}
@@ -243,21 +277,22 @@ struct TTestGrpcClient: public NClient::IMultiHostClient
     }
 
     IBlockStorePtr
-    CreateDataEndpoint(const TString& host, ui32 port, bool isSecure) override
-    {
-        Y_UNUSED(host);
-        Y_UNUSED(port);
-        Y_UNUSED(isSecure);
-        return {};
-    }
-
-    IBlockStorePtr
     CreateIOEndpoint(const TString& host, ui32 port, bool isSecure) override
     {
         Y_UNUSED(host);
         Y_UNUSED(port);
         Y_UNUSED(isSecure);
-        return {};
+
+        if (ThrowOnCreateIOEndpoint) {
+            ythrow yexception() << "no data endpoint";
+        }
+
+        if (!CreateSeparateDataEndpoints) {
+            return {};
+        }
+        auto endpoint = std::make_shared<TTestBlockStore>();
+        DataEndpoints.push_back(endpoint);
+        return endpoint;
     }
 };
 
@@ -313,10 +348,11 @@ struct TTestEnv
         NProto::ECellDataTransport transport =
             NProto::CELL_DATA_TRANSPORT_GRPC,
         bool grpcDataFallback = false,
-        ui32 rdmaSettleTimeMs = 0,
-        bool hostMigrationEnabled = false,
-        // a second place to move to, so that a test can tell "stay where the
-        // move put you" from "move again"
+        ui32 settleTimeMs = 0,
+        // a place to move to once a host is declared dead
+        bool secondHost = false,
+        // and another, so that a test can tell "stay where the move put you"
+        // from "move again"
         bool spareHost = false)
     {
         NProto::TCellConfig proto;
@@ -324,11 +360,9 @@ struct TTestEnv
         proto.SetGrpcPort(9766);
         proto.SetTransport(transport);
         proto.SetGrpcDataFallbackEnabled(grpcDataFallback);
-        proto.SetRdmaSettleTime(rdmaSettleTimeMs);
-        proto.SetHostMigrationEnabled(hostMigrationEnabled);
+        proto.SetEndpointSettleTime(settleTimeMs);
         proto.AddHosts()->SetFqdn("host-a");
-        if (hostMigrationEnabled) {
-            // a place to move to once a host is declared dead
+        if (secondHost) {
             proto.AddHosts()->SetFqdn("host-b");
         }
         if (spareHost) {
@@ -343,6 +377,7 @@ struct TTestEnv
         Bootstrap.Logging = CreateLoggingService("console");
         Bootstrap.Timer = Timer;
         Bootstrap.Scheduler = Scheduler;
+        Bootstrap.Connections = CreateCellConnectionRegistry();
 
         Pool = std::make_shared<TCellHostPool>(CellConfig, Bootstrap);
     }
@@ -353,7 +388,6 @@ struct TTestEnv
             Pool,
             Pool->MakeHostConfig(fqdn),
             Bootstrap,
-            std::make_shared<NClient::TClientAppConfig>(),
             Observer);
 
         return future;
@@ -377,6 +411,75 @@ struct TTestEnv
             std::make_shared<NProto::TReadBlocksLocalRequest>());
     }
 
+    const std::shared_ptr<TTestBlockStore>& GetDataService(
+        NProto::ECellDataTransport transport,
+        const TString& fqdn) const
+    {
+        if (transport == NProto::CELL_DATA_TRANSPORT_GRPC) {
+            return GrpcClient->Service;
+        }
+        const auto& services = transport == NProto::CELL_DATA_TRANSPORT_ICV2
+                                   ? EndpointsSetup->IcV2Services
+                                   : RdmaServices;
+        return services.at(fqdn);
+    }
+
+    static TFuture<NProto::TMountVolumeResponse> MountDiskAsync(
+        const ICellConnectionPtr& connection,
+        TString diskId,
+        TString clientId)
+    {
+        auto request = std::make_shared<NProto::TMountVolumeRequest>();
+        request->SetDiskId(std::move(diskId));
+        request->MutableHeaders()->SetClientId(std::move(clientId));
+        return connection->GetService()->MountVolume(
+            MakeIntrusive<TCallContext>(),
+            std::move(request));
+    }
+
+    void MountDisk(
+        const ICellConnectionPtr& connection,
+        TString diskId,
+        TString clientId)
+    {
+        const auto response =
+            MountDiskAsync(connection, std::move(diskId), std::move(clientId))
+                .GetValue();
+        UNIT_ASSERT_C(!HasError(response), FormatError(response.GetError()));
+    }
+
+    void ConnectDataTransport(NProto::ECellDataTransport transport) const
+    {
+        switch (transport) {
+            case NProto::CELL_DATA_TRANSPORT_RDMA:
+                EndpointsSetup->RdmaHandler->HandleConnected();
+                break;
+            case NProto::CELL_DATA_TRANSPORT_ICV2:
+                EndpointsSetup->IcV2Handler->HandleConnected();
+                break;
+            default:
+                break;
+        }
+    }
+
+    NProto::TError Switch(
+        const TString& diskId,
+        const TString& clientId,
+        NProto::ECellDataTransport transport)
+    {
+        TString connectionId = "missing";
+        for (const auto& mount: GetCellMounts(*Bootstrap.Connections)) {
+            if (mount.DiskId == diskId && mount.ClientId == clientId) {
+                connectionId = mount.ConnectionId;
+                break;
+            }
+        }
+        return SwitchCellDataTransport(
+            *Bootstrap.Connections,
+            connectionId,
+            transport);
+    }
+
     void Mount(const ICellConnectionPtr& connection)
     {
         auto response = connection->GetService()->MountVolume(
@@ -392,6 +495,676 @@ struct TTestEnv
 
 Y_UNIT_TEST_SUITE(TCellConnectionTest)
 {
+    Y_UNIT_TEST(ShouldReuseGrpcDataEndpointWhenSwitchingTransportOnTheSameHost)
+    {
+        for (const auto initialTransport:
+             std::array{
+                 NProto::CELL_DATA_TRANSPORT_GRPC,
+                 NProto::CELL_DATA_TRANSPORT_RDMA,
+             })
+        {
+            TTestEnv env(initialTransport, true);
+            env.GrpcClient->CreateSeparateDataEndpoints = true;
+            auto connection = env.Connect("host-a");
+            env.MountDisk(connection, "disk", "client");
+            UNIT_ASSERT_VALUES_EQUAL(env.GrpcClient->DataEndpoints.size(), 1);
+            const auto endpoint = env.GrpcClient->DataEndpoints.front();
+            ui32 grpcReads = 0;
+
+            for (const auto transport:
+                 std::array{
+                     NProto::CELL_DATA_TRANSPORT_RDMA,
+                     NProto::CELL_DATA_TRANSPORT_GRPC,
+                 })
+            {
+                const auto error = env.Switch("disk", "client", transport);
+                UNIT_ASSERT_C(!HasError(error), FormatError(error));
+                UNIT_ASSERT_VALUES_EQUAL(
+                    env.GrpcClient->DataEndpoints.size(),
+                    1);
+                TTestEnv::Read(connection);
+                ++grpcReads;
+                UNIT_ASSERT_VALUES_EQUAL(endpoint->RequestCount, grpcReads);
+                if (transport == NProto::CELL_DATA_TRANSPORT_RDMA) {
+                    env.EndpointsSetup->RdmaHandler->HandleConnected();
+                    TTestEnv::Read(connection);
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        env.RdmaServices.at("host-a")->RequestCount,
+                        1);
+                }
+            }
+        }
+    }
+
+    Y_UNIT_TEST(ShouldCreateGrpcDataEndpointWhenSwitchingFromRdmaOnly)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_RDMA);
+        env.GrpcClient->CreateSeparateDataEndpoints = true;
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "client");
+        UNIT_ASSERT(env.GrpcClient->DataEndpoints.empty());
+
+        const auto error =
+            env.Switch("disk", "client", NProto::CELL_DATA_TRANSPORT_GRPC);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT_VALUES_EQUAL(env.GrpcClient->DataEndpoints.size(), 1);
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.GrpcClient->DataEndpoints.front()->RequestCount,
+            1);
+    }
+
+    Y_UNIT_TEST(ShouldRetryRdmaSelectionWhenTheSwitcherCouldNotBePrepared)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_RDMA, true);
+        env.EndpointsSetup->RefuseRdmaFor = "host-a";
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "client");
+        UNIT_ASSERT(!env.EndpointsSetup->RdmaHandler);
+        const auto mounts = GetCellMounts(*env.Bootstrap.Connections);
+        UNIT_ASSERT_VALUES_EQUAL(mounts.size(), 1);
+        UNIT_ASSERT_VALUES_EQUAL(mounts.front().DataTransport, "grpc fallback");
+        UNIT_ASSERT(
+            mounts.front().SelectedTransport ==
+            NProto::CELL_DATA_TRANSPORT_RDMA);
+
+        env.EndpointsSetup->RefuseRdmaFor.clear();
+        const auto error =
+            env.Switch("disk", "client", NProto::CELL_DATA_TRANSPORT_RDMA);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT(env.EndpointsSetup->RdmaHandler);
+        env.EndpointsSetup->RdmaHandler->HandleConnected();
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.RdmaServices.at("host-a")->RequestCount,
+            1);
+    }
+
+    Y_UNIT_TEST(ShouldReleaseOtherConnectionsBeforePreparingTransport)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true);
+        auto connection = env.Connect("host-a");
+        auto other = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "client");
+        env.MountDisk(other, "other-disk", "client");
+        std::weak_ptr<ICellConnection> weakOther = other;
+        env.EndpointsSetup->OnRdmaHandlerCreated = [&](const TString& fqdn)
+        {
+            Y_UNUSED(fqdn);
+
+            other.reset();
+            UNIT_ASSERT(weakOther.expired());
+        };
+
+        const auto error =
+            env.Switch("disk", "client", NProto::CELL_DATA_TRANSPORT_RDMA);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT(!other);
+    }
+
+    Y_UNIT_TEST(ShouldNotReuseIcV2EndpointAsGrpcFallback)
+    {
+        for (const auto transport:
+             std::array{
+                 NProto::CELL_DATA_TRANSPORT_GRPC,
+                 NProto::CELL_DATA_TRANSPORT_RDMA,
+             })
+        {
+            TTestEnv env(NProto::CELL_DATA_TRANSPORT_ICV2, true);
+            env.GrpcClient->CreateSeparateDataEndpoints = true;
+            auto connection = env.Connect("host-a");
+            env.EndpointsSetup->IcV2Handler->HandleConnected();
+            env.MountDisk(connection, "disk", "client");
+            TTestEnv::Read(connection);
+            const auto icv2Endpoint =
+                env.EndpointsSetup->IcV2Services.at("host-a");
+            const auto icv2Reads = icv2Endpoint->RequestCount;
+            UNIT_ASSERT_VALUES_EQUAL(1, env.GrpcClient->DataEndpoints.size());
+            const auto grpcEndpoint = env.GrpcClient->DataEndpoints.front();
+            UNIT_ASSERT(grpcEndpoint != icv2Endpoint);
+            const auto grpcReads = grpcEndpoint->RequestCount;
+
+            const auto error = env.Switch("disk", "client", transport);
+            UNIT_ASSERT_C(!HasError(error), FormatError(error));
+            UNIT_ASSERT_VALUES_EQUAL(1, env.GrpcClient->DataEndpoints.size());
+
+            TTestEnv::Read(connection);
+            UNIT_ASSERT_VALUES_EQUAL(grpcReads + 1, grpcEndpoint->RequestCount);
+            UNIT_ASSERT_VALUES_EQUAL(icv2Endpoint->RequestCount, icv2Reads);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldKeepIcV2EndpointWhenSelectingCurrentTransport)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_ICV2, true);
+        ui32 setups = 0;
+        env.EndpointsSetup->OnIcV2EndpointCreated = [&](const TString& fqdn)
+        {
+            Y_UNUSED(fqdn);
+
+            ++setups;
+        };
+        auto connection = env.Connect("host-a");
+        env.EndpointsSetup->IcV2Handler->HandleConnected();
+        env.MountDisk(connection, "disk", "client");
+        UNIT_ASSERT_VALUES_EQUAL(setups, 1);
+
+        const auto error =
+            env.Switch("disk", "client", NProto::CELL_DATA_TRANSPORT_ICV2);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT_VALUES_EQUAL(setups, 1);
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.EndpointsSetup->IcV2Services.at("host-a")->RequestCount,
+            1);
+    }
+
+    Y_UNIT_TEST(ShouldRejectManualRdmaWithoutFallbackBeforePreparingEndpoint)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, false, 0, true);
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "client");
+        const auto error =
+            env.Switch("disk", "client", NProto::CELL_DATA_TRANSPORT_RDMA);
+        UNIT_ASSERT_VALUES_EQUAL(error.GetCode(), E_ARGUMENT);
+        UNIT_ASSERT(!env.EndpointsSetup->RdmaHandler);
+        UNIT_ASSERT_VALUES_EQUAL(connection->GetHost(), "host-a");
+        const auto count = env.GrpcClient->Service->RequestCount;
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.GrpcClient->Service->RequestCount,
+            count + 1);
+        const auto mounts = GetCellMounts(*env.Bootstrap.Connections);
+        UNIT_ASSERT_VALUES_EQUAL(mounts.size(), 1);
+        UNIT_ASSERT(!mounts[0].GrpcDataFallbackEnabled);
+        UNIT_ASSERT_VALUES_EQUAL(mounts[0].DataTransport, "grpc");
+    }
+
+    Y_UNIT_TEST(ShouldSwitchSelectedConnectionWithDuplicateMountIdentity)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true);
+        auto oldConnection = env.Connect("host-a");
+        auto currentConnection = env.Connect("host-a");
+        env.MountDisk(oldConnection, "disk", "client");
+        env.MountDisk(currentConnection, "disk", "client");
+        const auto mounts = GetCellMounts(*env.Bootstrap.Connections);
+        UNIT_ASSERT_VALUES_EQUAL(mounts.size(), 2);
+        UNIT_ASSERT_VALUES_UNEQUAL(
+            mounts[0].ConnectionId,
+            mounts[1].ConnectionId);
+        const auto error = SwitchCellDataTransport(
+            *env.Bootstrap.Connections,
+            mounts[1].ConnectionId,
+            NProto::CELL_DATA_TRANSPORT_RDMA);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        env.EndpointsSetup->RdmaHandler->HandleConnected();
+        const auto count = env.GrpcClient->Service->RequestCount;
+        TTestEnv::Read(oldConnection);
+        TTestEnv::Read(currentConnection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.GrpcClient->Service->RequestCount,
+            count + 1);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.RdmaServices.at("host-a")->RequestCount,
+            1);
+
+        const auto unknown = SwitchCellDataTransport(
+            *env.Bootstrap.Connections,
+            "missing",
+            NProto::CELL_DATA_TRANSPORT_GRPC);
+        UNIT_ASSERT_VALUES_EQUAL(unknown.GetCode(), E_NOT_FOUND);
+    }
+
+    Y_UNIT_TEST(ShouldSwitchCurrentMountAndRejectUnmountedConnection)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true);
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "old-disk", "old-client");
+        const auto connectionId =
+            GetCellMounts(*env.Bootstrap.Connections).at(0).ConnectionId;
+        env.MountDisk(connection, "new-disk", "new-client");
+        const auto error = SwitchCellDataTransport(
+            *env.Bootstrap.Connections,
+            connectionId,
+            NProto::CELL_DATA_TRANSPORT_RDMA);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+
+        env.EndpointsSetup->RdmaHandler->HandleConnected();
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.RdmaServices.at("host-a")->RequestCount,
+            1);
+        const auto mounts = GetCellMounts(*env.Bootstrap.Connections);
+        UNIT_ASSERT_VALUES_EQUAL(mounts.size(), 1);
+        UNIT_ASSERT_VALUES_EQUAL(mounts[0].ConnectionId, connectionId);
+        UNIT_ASSERT_VALUES_EQUAL(mounts[0].DiskId, "new-disk");
+        UNIT_ASSERT_VALUES_EQUAL(mounts[0].ClientId, "new-client");
+
+        auto request = std::make_shared<NProto::TUnmountVolumeRequest>();
+        request->SetDiskId("new-disk");
+        const auto unmounted = connection->GetService()
+                                   ->UnmountVolume(
+                                       MakeIntrusive<TCallContext>(),
+                                       std::move(request))
+                                   .GetValue();
+        UNIT_ASSERT_C(!HasError(unmounted), FormatError(unmounted.GetError()));
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            SwitchCellDataTransport(
+                *env.Bootstrap.Connections,
+                connectionId,
+                NProto::CELL_DATA_TRANSPORT_GRPC)
+                .GetCode(),
+            E_NOT_FOUND);
+    }
+
+    Y_UNIT_TEST(ShouldKeepTransportIfMountChangesDuringPreparation)
+    {
+        for (const auto transport:
+             std::array{
+                 NProto::CELL_DATA_TRANSPORT_RDMA,
+                 NProto::CELL_DATA_TRANSPORT_ICV2})
+        {
+            TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true);
+            auto connection = env.Connect("host-a");
+            env.MountDisk(connection, "old-disk", "old-client");
+            const auto connectionId =
+                GetCellMounts(*env.Bootstrap.Connections).at(0).ConnectionId;
+            auto& onCreated = transport == NProto::CELL_DATA_TRANSPORT_RDMA
+                                  ? env.EndpointsSetup->OnRdmaHandlerCreated
+                                  : env.EndpointsSetup->OnIcV2EndpointCreated;
+            onCreated = [&](const TString& fqdn)
+            {
+                Y_UNUSED(fqdn);
+
+                env.MountDisk(connection, "new-disk", "new-client");
+            };
+            const auto error = SwitchCellDataTransport(
+                *env.Bootstrap.Connections,
+                connectionId,
+                transport);
+            UNIT_ASSERT_VALUES_EQUAL(error.GetCode(), E_NOT_FOUND);
+
+            const auto mounts = GetCellMounts(*env.Bootstrap.Connections);
+            UNIT_ASSERT_VALUES_EQUAL(mounts.size(), 1);
+            UNIT_ASSERT_VALUES_EQUAL(mounts[0].ConnectionId, connectionId);
+            UNIT_ASSERT_VALUES_EQUAL(mounts[0].DiskId, "new-disk");
+            UNIT_ASSERT_VALUES_EQUAL(mounts[0].DataTransport, "grpc");
+            UNIT_ASSERT(
+                mounts[0].SelectedTransport ==
+                NProto::CELL_DATA_TRANSPORT_GRPC);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldPreservePingVerdictAcrossTransportChangeAndHostRecovery)
+    {
+        for (const auto transport:
+             std::array{
+                 NProto::CELL_DATA_TRANSPORT_RDMA,
+                 NProto::CELL_DATA_TRANSPORT_ICV2})
+        {
+            TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true, 0, true);
+            auto connection = env.Connect("host-a");
+            env.MountDisk(connection, "disk", "client");
+            auto& onCreated = transport == NProto::CELL_DATA_TRANSPORT_RDMA
+                                  ? env.EndpointsSetup->OnRdmaHandlerCreated
+                                  : env.EndpointsSetup->OnIcV2EndpointCreated;
+            onCreated = [&](const TString& fqdn)
+            {
+                if (fqdn == "host-a") {
+                    env.Pool->SetHostAlive("host-a", false);
+                    env.Pool->SetHostAlive("host-a", true);
+                }
+            };
+            const auto error = env.Switch("disk", "client", transport);
+            UNIT_ASSERT_C(!HasError(error), FormatError(error));
+            UNIT_ASSERT_VALUES_EQUAL(connection->GetHost(), "host-b");
+        }
+    }
+
+    Y_UNIT_TEST(ShouldSwitchMountedDiskBetweenAllDataTransports)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true);
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "client");
+        const auto controlSetups = env.EndpointsSetup->GrpcSetupCallCount;
+        for (auto transport:
+             {NProto::CELL_DATA_TRANSPORT_ICV2,
+              NProto::CELL_DATA_TRANSPORT_RDMA,
+              NProto::CELL_DATA_TRANSPORT_GRPC})
+        {
+            const auto error = env.Switch("disk", "client", transport);
+            UNIT_ASSERT_C(!HasError(error), FormatError(error));
+            env.ConnectDataTransport(transport);
+            auto& services = transport == NProto::CELL_DATA_TRANSPORT_ICV2
+                                 ? env.EndpointsSetup->IcV2Services
+                                 : env.RdmaServices;
+            auto service = transport == NProto::CELL_DATA_TRANSPORT_GRPC
+                               ? env.GrpcClient->Service
+                               : services.at("host-a");
+            const auto count = service->RequestCount;
+            TTestEnv::Read(connection);
+            UNIT_ASSERT_VALUES_EQUAL(service->RequestCount, count + 1);
+            const auto mounts = GetCellMounts(*env.Bootstrap.Connections);
+            UNIT_ASSERT_VALUES_EQUAL(mounts.size(), 1);
+            UNIT_ASSERT(mounts[0].SelectedTransport == transport);
+            UNIT_ASSERT_VALUES_EQUAL(connection->GetHost(), "host-a");
+            UNIT_ASSERT_VALUES_EQUAL(
+                env.EndpointsSetup->GrpcSetupCallCount,
+                controlSetups);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldSwitchOnlySelectedMountAndPreserveControlPath)
+    {
+        for (const auto transport:
+             std::array{
+                 NProto::CELL_DATA_TRANSPORT_RDMA,
+                 NProto::CELL_DATA_TRANSPORT_ICV2})
+        {
+            TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true);
+            auto first = env.Connect("host-a");
+            auto second = env.Connect("host-a");
+            env.MountDisk(first, "disk", "client-1");
+            env.MountDisk(second, "disk", "client-2");
+            UNIT_ASSERT(!HasError(env.Switch("disk", "client-1", transport)));
+            env.ConnectDataTransport(transport);
+            const auto grpcCount = env.GrpcClient->Service->RequestCount;
+            TTestEnv::Read(first);
+            TTestEnv::Read(second);
+            UNIT_ASSERT_VALUES_EQUAL(
+                env.GrpcClient->Service->RequestCount,
+                grpcCount + 1);
+            UNIT_ASSERT_VALUES_EQUAL(
+                env.GetDataService(transport, "host-a")->RequestCount,
+                1);
+            env.MountDisk(first, "disk", "client-1");
+            UNIT_ASSERT_VALUES_EQUAL(
+                env.GrpcClient->Service->RequestCount,
+                grpcCount + 2);
+            UNIT_ASSERT(!HasError(env.Switch(
+                "disk",
+                "client-1",
+                NProto::CELL_DATA_TRANSPORT_GRPC)));
+            TTestEnv::Read(first);
+            UNIT_ASSERT_VALUES_EQUAL(
+                env.GrpcClient->Service->RequestCount,
+                grpcCount + 3);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldKeepOldTransportWhenReplacementCannotBePrepared)
+    {
+        for (const auto transport:
+             std::array{
+                 NProto::CELL_DATA_TRANSPORT_RDMA,
+                 NProto::CELL_DATA_TRANSPORT_ICV2})
+        {
+            TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true);
+            auto connection = env.Connect("host-a");
+            env.MountDisk(connection, "disk", "client");
+            auto& refusedHost = transport == NProto::CELL_DATA_TRANSPORT_RDMA
+                                    ? env.EndpointsSetup->RefuseRdmaFor
+                                    : env.EndpointsSetup->RefuseIcV2For;
+            refusedHost = "host-a";
+            const auto error = env.Switch("disk", "client", transport);
+            UNIT_ASSERT_VALUES_EQUAL(error.GetCode(), E_REJECTED);
+            const auto count = env.GrpcClient->Service->RequestCount;
+            TTestEnv::Read(connection);
+            UNIT_ASSERT_VALUES_EQUAL(
+                env.GrpcClient->Service->RequestCount,
+                count + 1);
+            const auto mounts = GetCellMounts(*env.Bootstrap.Connections);
+            UNIT_ASSERT_VALUES_EQUAL(mounts.size(), 1);
+            UNIT_ASSERT_VALUES_EQUAL(mounts.front().DataTransport, "grpc");
+            UNIT_ASSERT(
+                mounts.front().SelectedTransport ==
+                NProto::CELL_DATA_TRANSPORT_GRPC);
+
+            refusedHost.clear();
+            const auto retried = env.Switch("disk", "client", transport);
+            UNIT_ASSERT_C(!HasError(retried), FormatError(retried));
+            env.ConnectDataTransport(transport);
+            TTestEnv::Read(connection);
+            UNIT_ASSERT_VALUES_EQUAL(
+                env.GetDataService(transport, "host-a")->RequestCount,
+                1);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldKeepOldDataPathUntilTransportPreparationCompletes)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true);
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "client");
+        const auto grpcCount = env.GrpcClient->Service->RequestCount;
+        env.EndpointsSetup->OnRdmaHandlerCreated = [&](const TString& fqdn)
+        {
+            UNIT_ASSERT_VALUES_EQUAL(fqdn, "host-a");
+            env.EndpointsSetup->RdmaHandler->HandleConnected();
+            TTestEnv::Read(connection);
+            UNIT_ASSERT_VALUES_EQUAL(
+                env.GrpcClient->Service->RequestCount,
+                grpcCount + 1);
+            UNIT_ASSERT_VALUES_EQUAL(
+                env.RdmaServices.at("host-a")->RequestCount,
+                0);
+        };
+
+        const auto error =
+            env.Switch("disk", "client", NProto::CELL_DATA_TRANSPORT_RDMA);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.GrpcClient->Service->RequestCount,
+            grpcCount + 1);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.RdmaServices.at("host-a")->RequestCount,
+            1);
+    }
+
+    Y_UNIT_TEST(ShouldFollowMountResponseAfterTransportSwitchOnSameHost)
+    {
+        for (const auto transport:
+             std::array{
+                 NProto::CELL_DATA_TRANSPORT_RDMA,
+                 NProto::CELL_DATA_TRANSPORT_ICV2})
+        {
+            TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true, 0, true);
+            auto connection = env.Connect("host-a");
+            env.MountDisk(connection, "disk", "client");
+
+            env.GrpcClient->Service->DeferMount = true;
+            auto mounted = env.MountDiskAsync(connection, "disk", "client");
+            UNIT_ASSERT(!mounted.HasValue());
+
+            const auto error = env.Switch("disk", "client", transport);
+            UNIT_ASSERT_C(!HasError(error), FormatError(error));
+
+            NProto::TMountVolumeResponse response;
+            response.SetTabletHost("host-b");
+            env.GrpcClient->Service->MountPromise.SetValue(std::move(response));
+            UNIT_ASSERT(mounted.HasValue());
+            UNIT_ASSERT_VALUES_EQUAL(connection->GetHost(), "host-b");
+            UNIT_ASSERT_VALUES_EQUAL(env.Observer->Reported.size(), 1);
+            UNIT_ASSERT_VALUES_EQUAL(env.Observer->Reported.front(), "host-b");
+        }
+    }
+
+    Y_UNIT_TEST(ShouldIgnoreOldMountResponseAfterTransportSwitchAndMigration)
+    {
+        for (const auto transport:
+             std::array{
+                 NProto::CELL_DATA_TRANSPORT_RDMA,
+                 NProto::CELL_DATA_TRANSPORT_ICV2})
+        {
+            TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true, 0, true);
+            auto connection = env.Connect("host-a");
+            env.MountDisk(connection, "disk", "client");
+
+            env.GrpcClient->Service->DeferMount = true;
+            auto mounted = env.MountDiskAsync(connection, "disk", "client");
+            UNIT_ASSERT(!mounted.HasValue());
+
+            const auto error = env.Switch("disk", "client", transport);
+            UNIT_ASSERT_C(!HasError(error), FormatError(error));
+            env.Pool->SetHostAlive("host-a", false);
+            UNIT_ASSERT_VALUES_EQUAL(connection->GetHost(), "host-b");
+
+            NProto::TMountVolumeResponse response;
+            response.SetTabletHost("host-z");
+            env.GrpcClient->Service->MountPromise.SetValue(std::move(response));
+            UNIT_ASSERT(mounted.HasValue());
+            UNIT_ASSERT_VALUES_EQUAL(connection->GetHost(), "host-b");
+            UNIT_ASSERT(env.Observer->Reported.empty());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldPreserveManualTransportAfterHostMigration)
+    {
+        for (const auto transport:
+             std::array{
+                 NProto::CELL_DATA_TRANSPORT_RDMA,
+                 NProto::CELL_DATA_TRANSPORT_ICV2})
+        {
+            TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true, 0, true);
+            auto connection = env.Connect("host-a");
+            env.MountDisk(connection, "disk", "client");
+            UNIT_ASSERT(!HasError(env.Switch("disk", "client", transport)));
+            env.GrpcClient->Service->TabletHostToReport = "host-b";
+            env.MountDisk(connection, "disk", "client");
+            UNIT_ASSERT_VALUES_EQUAL(connection->GetHost(), "host-b");
+            env.ConnectDataTransport(transport);
+            TTestEnv::Read(connection);
+            UNIT_ASSERT_VALUES_EQUAL(
+                env.GetDataService(transport, "host-b")->RequestCount,
+                1);
+            UNIT_ASSERT(
+                GetCellMounts(*env.Bootstrap.Connections)[0]
+                    .SelectedTransport == transport);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldIgnoreOldRdmaCallbacksAfterManualSwitch)
+    {
+        for (const auto transport:
+             std::array{
+                 NProto::CELL_DATA_TRANSPORT_GRPC,
+                 NProto::CELL_DATA_TRANSPORT_ICV2})
+        {
+            TTestEnv env(NProto::CELL_DATA_TRANSPORT_RDMA, true);
+            auto connection = env.Connect("host-a");
+            env.MountDisk(connection, "disk", "client");
+            const auto handler = env.EndpointsSetup->RdmaHandler;
+            handler->HandleConnected();
+            UNIT_ASSERT_VALUES_EQUAL(
+                GetCellMounts(*env.Bootstrap.Connections)[0].DataTransport,
+                "rdma");
+            UNIT_ASSERT(!HasError(env.Switch("disk", "client", transport)));
+            if (transport == NProto::CELL_DATA_TRANSPORT_ICV2) {
+                env.EndpointsSetup->IcV2Handler->HandleConnected();
+            }
+            handler->HandleDisconnected();
+            handler->HandleConnected();
+            const auto count =
+                env.GetDataService(transport, "host-a")->RequestCount;
+            TTestEnv::Read(connection);
+            UNIT_ASSERT_VALUES_EQUAL(
+                env.GetDataService(transport, "host-a")->RequestCount,
+                count + 1);
+            UNIT_ASSERT_VALUES_EQUAL(
+                env.RdmaServices.at("host-a")->RequestCount,
+                0);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldRejectManualSwitchWhileHostMigrationIsInFlight)
+    {
+        for (const auto transport:
+             std::array{
+                 NProto::CELL_DATA_TRANSPORT_RDMA,
+                 NProto::CELL_DATA_TRANSPORT_ICV2})
+        {
+            TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true, 0, true);
+            auto connection = env.Connect("host-a");
+            env.MountDisk(connection, "disk", "client");
+            env.EndpointsSetup->DeferForFqdn = "host-b";
+            env.GrpcClient->Service->TabletHostToReport = "host-b";
+            env.MountDisk(connection, "disk", "client");
+            const auto error = env.Switch("disk", "client", transport);
+            env.EndpointsSetup->DeferredSetupPromise.SetValue(
+                env.GrpcClient->CreateEndpoint("host-b", 9766, false));
+            UNIT_ASSERT_VALUES_EQUAL(error.GetCode(), E_REJECTED);
+            UNIT_ASSERT_VALUES_EQUAL(connection->GetHost(), "host-b");
+            UNIT_ASSERT(!HasError(env.Switch("disk", "client", transport)));
+        }
+    }
+
+    Y_UNIT_TEST(ShouldRejectUnknownUnmountedOrInvalidTransportSelection)
+    {
+        TTestEnv env;
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "client");
+        const auto connectionId =
+            GetCellMounts(*env.Bootstrap.Connections).at(0).ConnectionId;
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.Switch("disk", "other", NProto::CELL_DATA_TRANSPORT_ICV2)
+                .GetCode(),
+            E_NOT_FOUND);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.Switch("other", "client", NProto::CELL_DATA_TRANSPORT_ICV2)
+                .GetCode(),
+            E_NOT_FOUND);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.Switch("disk", "client", NProto::CELL_DATA_TRANSPORT_UNSET)
+                .GetCode(),
+            E_ARGUMENT);
+        auto request = std::make_shared<NProto::TUnmountVolumeRequest>();
+        request->SetDiskId("disk");
+        UNIT_ASSERT(!HasError(
+            connection->GetService()
+                ->UnmountVolume(MakeIntrusive<TCallContext>(), request)
+                .GetValue()));
+        const auto error = SwitchCellDataTransport(
+            *env.Bootstrap.Connections,
+            connectionId,
+            NProto::CELL_DATA_TRANSPORT_GRPC);
+        UNIT_ASSERT_VALUES_EQUAL(E_NOT_FOUND, error.GetCode());
+    }
+
+    Y_UNIT_TEST(ShouldUseIcV2ForDataAndGrpcForControlAfterHostMigration)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_ICV2, false, 0, true);
+        auto connection = env.Connect("host-a");
+        UNIT_ASSERT_VALUES_EQUAL(env.EndpointsSetup->IcV2CellId, "cell-1");
+        env.Mount(connection);
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.EndpointsSetup->IcV2Services["host-a"]->RequestCount, 1);
+        UNIT_ASSERT_VALUES_EQUAL(env.GrpcClient->Service->RequestCount, 1);
+        env.GrpcClient->Service->TabletHostToReport = "host-b";
+        env.Mount(connection);
+        UNIT_ASSERT_VALUES_EQUAL(connection->GetHost(), "host-b");
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.EndpointsSetup->IcV2Services["host-b"]->RequestCount, 1);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.EndpointsSetup->IcV2Services["host-a"]->RequestCount, 1);
+    }
+
+    Y_UNIT_TEST(ShouldKeepOldIcV2BindingWhenNewEndpointCannotBeCreated)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_ICV2, false, 0, true);
+        auto connection = env.Connect("host-a");
+        env.EndpointsSetup->RefuseIcV2For = "host-b";
+        env.GrpcClient->Service->TabletHostToReport = "host-b";
+        env.Mount(connection);
+        UNIT_ASSERT_VALUES_EQUAL(connection->GetHost(), "host-a");
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.EndpointsSetup->IcV2Services["host-a"]->RequestCount, 1);
+    }
+
     Y_UNIT_TEST(ShouldReportOnlyForeignTabletHost)
     {
         TTestEnv env;
@@ -479,18 +1252,6 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
         env.EndpointsSetup->RdmaHandler->HandleUnavailable();
 
         UNIT_ASSERT_VALUES_EQUAL("host-b", connection->GetHost());
-    }
-
-    Y_UNIT_TEST(ShouldStayOnRdmaOnlyHostWhenMigrationIsDisabled)
-    {
-        TTestEnv env(NProto::CELL_DATA_TRANSPORT_RDMA, false, 0, false);
-
-        auto connection = env.Connect("host-a");
-        UNIT_ASSERT(env.EndpointsSetup->RdmaHandler);
-
-        env.EndpointsSetup->RdmaHandler->HandleUnavailable();
-
-        UNIT_ASSERT_VALUES_EQUAL("host-a", connection->GetHost());
     }
 
     Y_UNIT_TEST(ShouldMoveDataBackToGrpcWhenRdmaBreaks)
@@ -676,20 +1437,6 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
         auto connection = env.Connect("host-a");
 
         env.GrpcClient->Service->TabletHostToReport = "host-a";
-        connection->GetService()->MountVolume(
-            MakeIntrusive<TCallContext>(),
-            std::make_shared<NProto::TMountVolumeRequest>());
-
-        UNIT_ASSERT_VALUES_EQUAL("host-a", connection->GetHost());
-    }
-
-    Y_UNIT_TEST(ShouldNotFollowTheTabletHostWhenMigrationIsDisabled)
-    {
-        TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, false, 0, false);
-
-        auto connection = env.Connect("host-a");
-
-        env.GrpcClient->Service->TabletHostToReport = "host-b";
         connection->GetService()->MountVolume(
             MakeIntrusive<TCallContext>(),
             std::make_shared<NProto::TMountVolumeRequest>());
@@ -1430,6 +2177,7 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
         // only way out
         UNIT_ASSERT_VALUES_EQUAL("host-c", connection->GetHost());
     }
+
     Y_UNIT_TEST(ShouldMoveOnWhenTheTargetDiesDuringTheMove)
     {
         TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, false, 0, true, true);
@@ -1462,6 +2210,7 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
         // host-c
         UNIT_ASSERT_VALUES_EQUAL("host-c", connection->GetHost());
     }
+
     Y_UNIT_TEST(ShouldNotDropAChannelSharedWithALiveConnectionOnSetupError)
     {
         TTestEnv env(NProto::CELL_DATA_TRANSPORT_RDMA, false, 0, true);
@@ -1489,6 +2238,7 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
         // the one the first still holds is not dropped out from under it
         UNIT_ASSERT_VALUES_EQUAL(1, env.Pool->GetWatcherCount("host-z"));
     }
+
     Y_UNIT_TEST(ShouldIgnoreALivenessVerdictAboutAnOlderIncarnationOfItsHost)
     {
         TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, false, 0, true, true);
@@ -1508,6 +2258,7 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
 
         UNIT_ASSERT_VALUES_EQUAL("host-z", connection->GetHost());
     }
+
     Y_UNIT_TEST(ShouldStampCellIdOnMountAndUnmount)
     {
         TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC);
@@ -1592,6 +2343,339 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
         UNIT_ASSERT_VALUES_EQUAL("host-b", connection->GetHost());
         UNIT_ASSERT_VALUES_EQUAL(1, counters.NoMigrationTarget->Val());
         UNIT_ASSERT_VALUES_EQUAL(2, counters.HostsUnavailable->Val());
+    }
+
+    Y_UNIT_TEST(ShouldKeepIoCountersWhenChangingPreferredTransportOnFallback)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_RDMA, true);
+        env.GrpcClient->CreateSeparateDataEndpoints = true;
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "client");
+
+        TTestEnv::Read(connection);
+        auto mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
+        UNIT_ASSERT_VALUES_EQUAL("grpc fallback", mount.DataTransport);
+        UNIT_ASSERT_VALUES_EQUAL(1, mount.Io.Read.SuccessCount);
+
+        const auto error =
+            env.Switch("disk", "client", NProto::CELL_DATA_TRANSPORT_ICV2);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
+        UNIT_ASSERT(
+            mount.SelectedTransport == NProto::CELL_DATA_TRANSPORT_ICV2);
+        UNIT_ASSERT_VALUES_EQUAL("grpc fallback", mount.DataTransport);
+        UNIT_ASSERT_VALUES_EQUAL(1, mount.Io.Read.SuccessCount);
+
+        env.EndpointsSetup->IcV2Handler->HandleConnected();
+        mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
+        UNIT_ASSERT_VALUES_EQUAL("icv2", mount.DataTransport);
+        UNIT_ASSERT_VALUES_EQUAL(0, mount.Io.Read.SuccessCount);
+    }
+
+    Y_UNIT_TEST(ShouldServeDataOverGrpcWhileIcV2IsBeingSetUp)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_ICV2, true);
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "client");
+
+        const auto grpcRequests = env.GrpcClient->Service->RequestCount;
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            grpcRequests + 1,
+            env.GrpcClient->Service->RequestCount);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            env.EndpointsSetup->IcV2Services["host-a"]->RequestCount);
+        auto mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
+        UNIT_ASSERT_VALUES_EQUAL("grpc fallback", mount.DataTransport);
+        UNIT_ASSERT_VALUES_EQUAL(1, mount.Io.Read.SuccessCount);
+
+        UNIT_ASSERT(env.EndpointsSetup->IcV2Handler);
+        env.EndpointsSetup->IcV2Handler->HandleConnected();
+        mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
+        UNIT_ASSERT_VALUES_EQUAL("icv2", mount.DataTransport);
+        UNIT_ASSERT_VALUES_EQUAL(0, mount.Io.Read.SuccessCount);
+
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.EndpointsSetup->IcV2Services["host-a"]->RequestCount);
+        mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
+        UNIT_ASSERT_VALUES_EQUAL("icv2", mount.DataTransport);
+        UNIT_ASSERT_VALUES_EQUAL(1, mount.Io.Read.SuccessCount);
+
+        // and back the moment the link breaks
+        env.EndpointsSetup->IcV2Handler->HandleDisconnected();
+        mount = GetCellMounts(*env.Bootstrap.Connections).at(0);
+        UNIT_ASSERT_VALUES_EQUAL("grpc fallback", mount.DataTransport);
+        UNIT_ASSERT_VALUES_EQUAL(0, mount.Io.Read.SuccessCount);
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.EndpointsSetup->IcV2Services["host-a"]->RequestCount);
+        UNIT_ASSERT_VALUES_EQUAL(
+            grpcRequests + 2,
+            env.GrpcClient->Service->RequestCount);
+    }
+
+    Y_UNIT_TEST(ShowsIcV2PeerStatusWhileUsingGrpcFallback)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_ICV2, true);
+        auto factory = std::make_shared<NIcV2::TTestDataEndpointFactory>();
+        factory->EnqueueEndpoint(std::make_shared<TTestBlockStore>());
+        env.Bootstrap.IcV2EndpointFactory = factory;
+        env.Bootstrap.EndpointsSetup = CreateCellHostEndpointBootstrap();
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "client");
+
+        const auto mounts = GetCellMounts(*env.Bootstrap.Connections);
+        UNIT_ASSERT_VALUES_EQUAL(1, mounts.size());
+        UNIT_ASSERT_VALUES_EQUAL("grpc fallback", mounts[0].DataTransport);
+        UNIT_ASSERT(mounts[0].IcV2Channel);
+        UNIT_ASSERT(
+            mounts[0].IcV2Channel->State == NCloud::NIcV2::EPeerState::Connecting);
+    }
+
+    Y_UNIT_TEST(ShouldServeDataOverIcV2FromTheStartWithoutFallback)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_ICV2, false);
+        auto connection = env.Connect("host-a");
+
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.EndpointsSetup->IcV2Services["host-a"]->RequestCount);
+        UNIT_ASSERT(!env.EndpointsSetup->RdmaHandler);
+    }
+
+    Y_UNIT_TEST(ShouldMoveAwayWhenIcV2WillNotComeUpWithoutFallback)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_ICV2, false, 0, true);
+        auto connection = env.Connect("host-a");
+
+        UNIT_ASSERT(env.EndpointsSetup->IcV2Handler);
+        env.EndpointsSetup->IcV2Handler->HandleUnavailable();
+
+        UNIT_ASSERT_VALUES_EQUAL("host-b", connection->GetHost());
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.EndpointsSetup->IcV2Services["host-b"]->RequestCount);
+    }
+
+    Y_UNIT_TEST(ShouldSwitchAMountOntoIcV2ByHand)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, true, 0, true);
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "client");
+
+        const auto error =
+            env.Switch("disk", "client", NProto::CELL_DATA_TRANSPORT_ICV2);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+
+        auto mounts = GetCellMounts(*env.Bootstrap.Connections);
+        UNIT_ASSERT_VALUES_EQUAL("grpc fallback", mounts[0].DataTransport);
+        UNIT_ASSERT(
+            mounts[0].SelectedTransport == NProto::CELL_DATA_TRANSPORT_ICV2);
+
+        UNIT_ASSERT(env.EndpointsSetup->IcV2Handler);
+        env.EndpointsSetup->IcV2Handler->HandleConnected();
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.EndpointsSetup->IcV2Services["host-a"]->RequestCount);
+        UNIT_ASSERT(!env.EndpointsSetup->RdmaHandler);
+
+        // the choice survives a move to another host
+        env.Pool->SetHostAlive("host-a", false);
+        UNIT_ASSERT_VALUES_EQUAL("host-b", connection->GetHost());
+        mounts = GetCellMounts(*env.Bootstrap.Connections);
+        UNIT_ASSERT(
+            mounts[0].SelectedTransport == NProto::CELL_DATA_TRANSPORT_ICV2);
+    }
+
+    Y_UNIT_TEST(ShouldRejectManualIcV2WithoutFallback)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, false);
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "client");
+
+        const auto error =
+            env.Switch("disk", "client", NProto::CELL_DATA_TRANSPORT_ICV2);
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, error.GetCode());
+        UNIT_ASSERT(!env.EndpointsSetup->IcV2Handler);
+        UNIT_ASSERT_VALUES_EQUAL(
+            "grpc",
+            GetCellMounts(*env.Bootstrap.Connections)[0].DataTransport);
+    }
+
+    Y_UNIT_TEST(ShouldReadTheSettleTimeUnderItsOldName)
+    {
+        NProto::TCellConfig proto;
+        proto.AddHosts()->SetFqdn("host-a");
+
+        proto.SetRdmaSettleTime(3000);
+        const TCellConfig old(proto);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::Seconds(3),
+            old.GetEndpointSettleTime());
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::Seconds(3),
+            old.GetHosts().at("host-a").GetEndpointSettleTime());
+
+        // the new name wins once both are set
+        proto.SetEndpointSettleTime(5000);
+        const TCellConfig both(proto);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::Seconds(5),
+            both.GetEndpointSettleTime());
+    }
+
+    Y_UNIT_TEST(ShouldReleaseTheChannelWhenTheDataEndpointSetupThrows)
+    {
+        TTestEnv env;
+        env.GrpcClient->ThrowOnCreateIOEndpoint = true;
+
+        auto future = env.ConnectAsync("host-a");
+
+        UNIT_ASSERT(future.HasValue());
+        UNIT_ASSERT(HasError(future.GetValue()));
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            env.Pool->GetCounters().Connections->Val());
+    }
+
+    Y_UNIT_TEST(ShouldFailTheConnectionWhenTheChannelFutureHasAnException)
+    {
+        TTestEnv env;
+        env.EndpointsSetup->DeferForFqdn = "host-a";
+
+        auto future = env.ConnectAsync("host-a");
+        env.EndpointsSetup->DeferredSetupPromise.SetException("no channel");
+
+        UNIT_ASSERT(future.HasValue());
+        UNIT_ASSERT(HasError(future.GetValue()));
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            env.Pool->GetCounters().Connections->Val());
+    }
+
+    Y_UNIT_TEST(ShouldAbortTheMoveWhenTheChannelFutureHasAnException)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_GRPC, false, 0, true, true);
+        auto connection = env.Connect("host-a");
+
+        env.EndpointsSetup->DeferForFqdn = "host-b";
+        env.GrpcClient->Service->TabletHostToReport = "host-b";
+        env.Mount(connection);
+
+        env.EndpointsSetup->DeferredSetupPromise.SetException("no channel");
+
+        UNIT_ASSERT_VALUES_EQUAL("host-a", connection->GetHost());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Pool->GetCounters().Connections->Val());
+
+        env.GrpcClient->Service->TabletHostToReport = "host-c";
+        env.Mount(connection);
+        UNIT_ASSERT_VALUES_EQUAL("host-c", connection->GetHost());
+    }
+
+    Y_UNIT_TEST(ShouldKeepTheMountOfAnotherClientWhenAnOldClientUnmounts)
+    {
+        TTestEnv env;
+        auto connection = env.Connect("host-a");
+        env.MountDisk(connection, "disk", "old-client");
+        env.MountDisk(connection, "disk", "new-client");
+
+        auto request = std::make_shared<NProto::TUnmountVolumeRequest>();
+        request->SetDiskId("disk");
+        request->MutableHeaders()->SetClientId("old-client");
+        const auto unmounted = connection->GetService()
+                                   ->UnmountVolume(
+                                       MakeIntrusive<TCallContext>(),
+                                       std::move(request))
+                                   .GetValue();
+        UNIT_ASSERT_C(!HasError(unmounted), FormatError(unmounted.GetError()));
+
+        const auto mounts = GetCellMounts(*env.Bootstrap.Connections);
+        UNIT_ASSERT_VALUES_EQUAL(1, mounts.size());
+        UNIT_ASSERT_VALUES_EQUAL("new-client", mounts[0].ClientId);
+    }
+
+    Y_UNIT_TEST(ShouldFailTheConnectionWhenTheChannelSetupThrows)
+    {
+        TTestEnv env;
+        env.EndpointsSetup->ThrowForFqdn = "host-a";
+
+        auto future = env.ConnectAsync("host-a");
+
+        UNIT_ASSERT(future.HasValue());
+        UNIT_ASSERT(HasError(future.GetValue()));
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            env.Pool->GetCounters().Connections->Val());
+    }
+
+    Y_UNIT_TEST(ShouldConnectWhenTransportSwitchingFailsToStart)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_RDMA, true);
+        env.EndpointsSetup->OnRdmaHandlerCreated = [](const TString&)
+        {
+            ythrow yexception() << "no switching";
+        };
+
+        auto connection = env.Connect("host-a");
+
+        const auto requests = env.GrpcClient->Service->RequestCount;
+        TTestEnv::Read(connection);
+        UNIT_ASSERT_VALUES_EQUAL(
+            requests + 1,
+            env.GrpcClient->Service->RequestCount);
+    }
+
+    Y_UNIT_TEST(ShouldBuildTheSwitcherBeforeMovingToTheHost)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_RDMA, true, 0, true);
+        auto connection = env.Connect("host-a");
+
+        TString hostAtSetup;
+        env.EndpointsSetup->OnRdmaHandlerCreated = [&](const TString& fqdn)
+        {
+            if (fqdn == "host-b") {
+                hostAtSetup = connection->GetHost();
+            }
+        };
+
+        env.GrpcClient->Service->TabletHostToReport = "host-b";
+        env.Mount(connection);
+
+        UNIT_ASSERT_VALUES_EQUAL("host-b", connection->GetHost());
+        UNIT_ASSERT_VALUES_EQUAL("host-a", hostAtSetup);
+    }
+
+    Y_UNIT_TEST(ShouldFinishTheMoveWhenTransportSwitchingFailsToStart)
+    {
+        TTestEnv env(NProto::CELL_DATA_TRANSPORT_RDMA, true, 0, true);
+        const auto& counters = env.Pool->GetCounters();
+        auto connection = env.Connect("host-a");
+
+        env.EndpointsSetup->OnRdmaHandlerCreated = [](const TString& fqdn)
+        {
+            if (fqdn == "host-b") {
+                ythrow yexception() << "no switching";
+            }
+        };
+
+        env.GrpcClient->Service->TabletHostToReport = "host-b";
+        env.Mount(connection);
+        UNIT_ASSERT_VALUES_EQUAL("host-b", connection->GetHost());
+        // the channel of the host it left is given back
+        UNIT_ASSERT_VALUES_EQUAL(1, counters.Connections->Val());
+
+        // host-b is watched, and the finished move does not hold up the next
+        env.Pool->SetHostAlive("host-b", false);
+        UNIT_ASSERT_VALUES_EQUAL("host-a", connection->GetHost());
     }
 }
 

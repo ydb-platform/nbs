@@ -34,6 +34,7 @@
 #include <util/generic/deque.h>
 #include <util/generic/hash.h>
 #include <util/generic/hash_set.h>
+#include <util/system/rwlock.h>
 
 namespace NCloud::NBlockStore::NStorage {
 
@@ -58,24 +59,32 @@ class TDiskAgentActor final: public NActors::TActorBootstrapped<TDiskAgentActor>
         NActors::IEventHandlePtr Event;
     };
 
+    struct TPreStopSyncFlag
+    {
+        TRWMutex Mutex;
+        bool Stopped = false;
+    };
+
 private:
-    const TStorageConfigConstPtr Config;
-    const TDiskAgentConfigConstPtr AgentConfig;
-    const NRdma::TRdmaConfigConstPtr RdmaConfig;
+    const TStorageConfigPtr Config;
+    const TDiskAgentConfigPtr AgentConfig;
+    const NRdma::TRdmaConfigPtr RdmaConfig;
     const NSpdk::ISpdkEnvPtr Spdk;
     const ICachingAllocatorPtr Allocator;
     const IStorageProviderPtr StorageProvider;
     const IProfileLogPtr ProfileLog;
     const IBlockDigestGeneratorPtr BlockDigestGenerator;
     const ILocalNVMeServicePtr LocalNVMeService;
+    const std::shared_ptr<TPreStopSyncFlag> PreStopSyncFlagPtr;
 
     ILoggingServicePtr Logging;
     NCloud::NStorage::NRdma::IServerPtr RdmaServer;
 
     NNvme::INvmeManagerPtr NvmeManager;
 
-    TExecutorPtr Executor;
-    std::shared_ptr<IStartable> JournalledDeviceTcpServer;
+    // Shared with the pre-stop callback of the actor system, which stops the
+    // server when the poison pill is lost.
+    const IJournalledDeviceServerProviderPtr JournalledDeviceServerProvider;
 
     std::unique_ptr<TDiskAgentState> State;
     std::unique_ptr<NKikimr::TTabletCountersBase> Counters;
@@ -113,9 +122,9 @@ private:
 
 public:
     TDiskAgentActor(
-        TStorageConfigConstPtr config,
-        TDiskAgentConfigConstPtr agentConfig,
-        NRdma::TRdmaConfigConstPtr rdmaConfig,
+        TStorageConfigPtr config,
+        TDiskAgentConfigPtr agentConfig,
+        NRdma::TRdmaConfigPtr rdmaConfig,
         NSpdk::ISpdkEnvPtr spdk,
         ICachingAllocatorPtr allocator,
         IStorageProviderPtr storageProvider,
@@ -129,6 +138,9 @@ public:
 
     ~TDiskAgentActor() override;
 
+    void Registered(
+        NActors::TActorSystem* sys,
+        const NActors::TActorId& owner) override;
     void Bootstrap(const NActors::TActorContext& ctx);
 
 private:
@@ -191,10 +203,6 @@ private:
 
     NProto::TError UpdateControlPlaneRequestNumber(
         TControlPlaneRequestNumber controlPlaneRequestNumber);
-
-    NProto::TError StartJournalledDeviceTcpServer(
-        const NActors::TActorContext& ctx,
-        const THashMap<TString, NProto::TJournalConfig>& journalledDevices);
 
 private:
     STFUNC(StateInit);

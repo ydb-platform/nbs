@@ -50,14 +50,6 @@
 #include <util/generic/hash_set.h>
 #include <util/generic/intrlist.h>
 
-namespace NBlockCodecs {
-
-////////////////////////////////////////////////////////////////////////////////
-
-struct ICodec;
-
-}   // namespace NBlockCodecs
-
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -112,6 +104,13 @@ class TPartitionActor final
         {}
     };
 
+    struct TFlushThresholds
+    {
+        ui32 FreshBlockByteCount = 0;
+        ui32 FreshBlobCount = 0;
+        ui32 FreshBlobByteCount = 0;
+    };
+
     static constexpr ui64 BootWakeupEventTag = 1;
 
     friend TFreshBlocksCompanionClient;
@@ -120,18 +119,18 @@ class TPartitionActor final
 
 private:
     const ui64 StartTime = GetCycleCount();
-    const TStorageConfigConstPtr Config;
+    const TStorageConfigPtr Config;
     const NProto::TPartitionConfig PartitionConfig;
     const bool FreshBlocksWriterEnabled;
+    const TFlushThresholds FlushThresholds;
     const TVolumeLabelsConstPtr VolumeLabels;
-    const TDiagnosticsConfigConstPtr DiagnosticsConfig;
+    const TDiagnosticsConfigPtr DiagnosticsConfig;
     const IProfileLogPtr ProfileLog;
     const IBlockDigestGeneratorPtr BlockDigestGenerator;
     const EStorageAccessMode StorageAccessMode;
     const ui32 SiblingCount;
     const NActors::TActorId VolumeActorId;
     const ui64 ChannelHistorySize;
-    const NBlockCodecs::ICodec* BlobCodec;
     const ui64 VolumeTabletId;
     TLogTitle LogTitle;
 
@@ -176,6 +175,7 @@ private:
     std::unique_ptr<TFreshBlocksCompanion> FreshBlocksCompanion;
     std::unique_ptr<TFreshBlocksCompanionClient> FreshBlocksCompanionClient;
 
+    TBlobCompressorPtr BlobCompressor;
     std::unique_ptr<TIOCompanionClient> IOCompanionClient;
     std::unique_ptr<TIOCompanion> IOCompanion;
 
@@ -191,8 +191,8 @@ public:
     TPartitionActor(
         const NActors::TActorId& owner,
         NKikimr::TTabletStorageInfoPtr storage,
-        TStorageConfigConstPtr config,
-        TDiagnosticsConfigConstPtr diagnosticsConfig,
+        TStorageConfigPtr config,
+        TDiagnosticsConfigPtr diagnosticsConfig,
         IProfileLogPtr profileLog,
         IBlockDigestGeneratorPtr blockDigestGenerator,
         NProto::TPartitionConfig partitionConfig,
@@ -244,6 +244,10 @@ private:
     void ConfirmBlobs(const NActors::TActorContext& ctx);
     void BlobsConfirmed(const NActors::TActorContext& ctx);
 
+    [[nodiscard]] static TFlushThresholds BuildFlushThresholds(
+        const TStorageConfig& config,
+        const NProto::TPartitionConfig& partitionConfig);
+    bool ShouldFlush(const NActors::TActorContext& ctx);
     void EnqueueFlushIfNeeded(const NActors::TActorContext& ctx);
     void StartFlush(const NActors::TActorContext& ctx);
     void EnqueueCompactionIfNeeded(const NActors::TActorContext& ctx);
@@ -251,6 +255,14 @@ private:
     void EnqueueCollectGarbageIfNeeded(const NActors::TActorContext& ctx);
     void EnqueueProcessWriteQueueIfNeeded(const NActors::TActorContext& ctx);
     void EnqueueTrimFreshLogIfNeeded(const NActors::TActorContext& ctx);
+    [[nodiscard]] bool ShouldStartOrdinaryTrim(ui64 ordinaryTrimToCommitId);
+    [[nodiscard]] bool ShouldStartSelectiveTrim(
+        const NActors::TActorContext& ctx,
+        const TPartitionThreadSafeState::TFreshTrimSnapshot& snapshot);
+    [[nodiscard]] bool CheckDeadFreshBlobByteCount() const;
+    [[nodiscard]] ETrimFreshLogKind ChooseTrimFreshLogKind(
+        const NActors::TActorContext& ctx,
+        const TPartitionThreadSafeState::TFreshTrimSnapshot& snapshot);
     void EnqueueAddConfirmedBlobsIfNeeded(const NActors::TActorContext& ctx);
 
     void UpdateStats(const NProto::TPartitionStats& update);
@@ -473,10 +485,7 @@ private:
         NActors::TActorId tablet,
         ui64 blobsPerBatch,
         ui64 finalCommitId,
-        ui64 mixedBlocksCount,
-        ui64 mergedBlocksCount,
-        ui64 mixedChannelBlocksCount,
-        ui64 mergedChannelBlocksCount,
+        TPartitionBlobAndBlockCounts initialCounters,
         TDuration retryTimeout);
 
     TBlockBuffer CreateScanDiskBlockBuffer(ui32 blobsPerBatch);
@@ -489,6 +498,9 @@ private:
         TBlockBuffer blockBuffer);
 
     [[nodiscard]] TDuration GetBlobStorageAsyncRequestTimeout() const;
+    [[nodiscard]] TDuration GetFreshBlobAgeFlushThreshold() const;
+    [[nodiscard]] ui32 GetFreshDeadBlobByteCountTrimThreshold() const;
+    [[nodiscard]] bool IsSelectiveTrimEnabled() const;
 
     void CreateFreshBlocksCompanionClient();
 
@@ -763,6 +775,10 @@ private:
         const NActors::TActorContext& ctx,
         NProto::ERebuildMetadataType type,
         ui32 rangesPerBatch);
+
+    NProto::TError StartMetadataRebuildBlockCount(
+        const NActors::TActorContext& ctx,
+        ui32 batchSize);
 
     NProto::TError DoHandleScanDisk(
         const NActors::TActorContext& ctx,

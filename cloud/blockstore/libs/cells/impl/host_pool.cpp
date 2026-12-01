@@ -16,6 +16,7 @@
 namespace NCloud::NBlockStore::NCells {
 
 using namespace NMonitoring;
+using namespace NThreading;
 
 namespace {
 
@@ -60,30 +61,18 @@ TCellHostPool::TCellHostPool(TCellConfigPtr config, TBootstrap bootstrap)
     , Counters(MakeCellCounters(Bootstrap.Monitoring, Config->GetCellId()))
 {
     if (Bootstrap.Logging) {
-        // tests build a pool with a bare TBootstrap; a closed TLog swallows
-        // everything the STORAGE_* macros hand it
         Log = Bootstrap.Logging->CreateLog("BLOCKSTORE_CELLS");
     }
 
-    if (Config->GetHostMigrationEnabled()) {
-        // the pinger reschedules itself HostPingPeriod ahead every sweep, so
-        // a zero period would busy-loop the scheduler thread; a zero timeout
-        // would fail every ping outright. Neither is a running state to
-        // recover from - fail at start rather than limp
-        Y_ABORT_UNLESS(
-            Config->GetHostPingPeriod(),
-            "HostPingPeriod must be non-zero when host migration is enabled");
-        Y_ABORT_UNLESS(
-            Config->GetHostPingTimeout(),
-            "HostPingTimeout must be non-zero when host migration is enabled");
-    }
+    Y_ABORT_UNLESS(Config->GetHostPingPeriod(), "HostPingPeriod must be non-zero");
+    Y_ABORT_UNLESS(
+        Config->GetHostPingTimeout(),
+        "HostPingTimeout must be non-zero");
 
     for (const auto& [fqdn, hostConfig]: Config->GetHosts()) {
         Y_UNUSED(hostConfig);
 
-        auto& channel = Channels[fqdn];
-        channel.Configured = true;
-        channel.Alive = true;
+        Channels[fqdn].Configured = true;
     }
 
     *Counters.HostsConfigured = Config->GetHosts().size();
@@ -91,43 +80,69 @@ TCellHostPool::TCellHostPool(TCellConfigPtr config, TBootstrap bootstrap)
 
 TResultOrError<TCellHostConfig> TCellHostPool::PickHost() const
 {
-    return PickHostExcept({});
+    return PickHostImpl({}, false);
 }
 
 TResultOrError<TCellHostConfig> TCellHostPool::PickHostExcept(
     const THashSet<TString>& except) const
 {
-    TVector<TString> configured;
-    TVector<TString> discovered;
+    return PickHostImpl(except, true);
+}
+
+TResultOrError<TCellHostConfig> TCellHostPool::PickHostImpl(
+    const THashSet<TString>& except,
+    bool preferVerified) const
+{
+    TVector<TString> verifiedConfigured;
+    TVector<TString> verifiedDiscovered;
+    TVector<TString> unknownConfigured;
+    TVector<TString> unknownDiscovered;
 
     with_lock (Lock) {
         for (const auto& [fqdn, channel]: Channels) {
-            if (!channel.Alive || except.contains(fqdn)) {
+            if (channel.Liveness == EHostLiveness::Dead ||
+                except.contains(fqdn))
+            {
                 continue;
             }
 
-            if (channel.Configured) {
-                configured.push_back(fqdn);
-            } else {
-                discovered.push_back(fqdn);
-            }
+            const bool verified = channel.Liveness == EHostLiveness::Alive;
+            auto& tier = channel.Configured
+                ? (verified ? verifiedConfigured : unknownConfigured)
+                : (verified ? verifiedDiscovered : unknownDiscovered);
+            tier.push_back(fqdn);
         }
     }
 
-    // the configured list is the contract; a host we happened to hear about
-    // in a mount response only stands in when that contract has nothing live
-    // left in it
-    const auto& candidates = configured.empty() ? discovered : configured;
-
-    if (candidates.empty()) {
-        return MakeError(
-            E_REJECTED,
-            TStringBuilder()
-                << "No live hosts in cell " << Config->GetCellId());
+    if (!preferVerified) {
+        verifiedConfigured.insert(
+            verifiedConfigured.end(),
+            unknownConfigured.begin(),
+            unknownConfigured.end());
+        verifiedDiscovered.insert(
+            verifiedDiscovered.end(),
+            unknownDiscovered.begin(),
+            unknownDiscovered.end());
+        unknownConfigured.clear();
+        unknownDiscovered.clear();
     }
 
-    const auto& fqdn = candidates[RandomNumber<ui32>(candidates.size())];
-    return MakeHostConfig(fqdn);
+    for (const auto* candidates:
+         {&verifiedConfigured,
+          &verifiedDiscovered,
+          &unknownConfigured,
+          &unknownDiscovered})
+    {
+        if (!candidates->empty()) {
+            const auto& fqdn =
+                (*candidates)[RandomNumber<ui32>(candidates->size())];
+            return MakeHostConfig(fqdn);
+        }
+    }
+
+    return MakeError(
+        E_REJECTED,
+        TStringBuilder() << "No live hosts in cell " << Config->GetCellId());
 }
 
 TCellHostConfig TCellHostPool::MakeHostConfig(const TString& fqdn) const
@@ -164,12 +179,10 @@ bool TCellHostPool::ApplyLiveness(
 {
     TVector<ICellHostWatcherPtr> watchers;
     bool transition = false;
+    bool recovered = false;
     ui64 channelEpoch = 0;
 
     with_lock (Lock) {
-        // under the same lock as the write itself: a ping sent before the
-        // stop lands after it, and its error must not send every connection
-        // looking for a new home on the way out
         if (Stopped) {
             return false;
         }
@@ -194,8 +207,18 @@ bool TCellHostPool::ApplyLiveness(
 
         channelEpoch = channel->Epoch;
 
-        transition = channel->Alive != alive;
-        channel->Alive = alive;
+        const auto liveness =
+            alive ? EHostLiveness::Alive : EHostLiveness::Dead;
+        transition = channel->Liveness != liveness;
+        recovered = transition && channel->Liveness == EHostLiveness::Dead;
+        AccountChannel(*channel, -1);
+        channel->Liveness = liveness;
+        AccountChannel(*channel, 1);
+        if (recovered) {
+            Counters.HostsUnavailable->Dec();
+        } else if (transition && !alive) {
+            Counters.HostsUnavailable->Inc();
+        }
 
         // pruned whatever the liveness: a connection cannot unwatch itself
         // from its own destructor, so a host that never dies would keep a
@@ -204,44 +227,37 @@ bool TCellHostPool::ApplyLiveness(
             channel->Watchers,
             [&](const auto& w)
             {
+                // no strong reference may die under Lock: if it were the
+                // last one, the watcher's destructor would take Lock again
+                if (alive) {
+                    return w.expired();
+                }
                 auto watcher = w.lock();
                 if (!watcher) {
                     return true;
                 }
-                if (!alive) {
-                    watchers.push_back(std::move(watcher));
-                }
+                watchers.push_back(std::move(watcher));
                 return false;
             });
 
-        // a discovered host that nobody holds and that stopped answering
-        // occupies a slot without earning it
-        bool erased = false;
         if (!channel->Configured && !alive && channel->RefCount == 0) {
-            Channels.erase(fqdn);
-            erased = true;
+            EraseChannel(Channels.find(fqdn));
         }
 
-        if (transition && alive) {
-            // a configured host is back; a discovered one that was kept only
-            // to cover the warm minimum has no reason to linger now
-            PruneRetainedDiscoveredLocked();
-        }
-
-        // not on every ping: the sweep repeats the verdict for every host
-        if (transition || erased) {
-            UpdateHostsUnavailableLocked();
+        if (recovered) {
+            DropUnneededDiscoveredHosts();
         }
     }
 
-    // before the watchers run: notifying one starts a migration that logs
-    // its own line, and the cause must not read as the consequence
     if (transition) {
-        if (alive) {
+        if (recovered) {
             Counters.HostBecameAvailable->Inc();
             STORAGE_INFO(
                 "[" << fqdn << "] is answering again in cell "
                     << Config->GetCellId());
+        } else if (alive) {
+            STORAGE_INFO(
+                "[" << fqdn << "] is answering in cell " << Config->GetCellId());
         } else {
             Counters.HostBecameUnavailable->Inc();
             STORAGE_WARN(
@@ -250,8 +266,6 @@ bool TCellHostPool::ApplyLiveness(
         }
     }
 
-    // outside the lock: a watcher asks the pool for another host, and this
-    // lock is not recursive
     for (const auto& watcher: watchers) {
         watcher->OnHostUnavailable(fqdn, channelEpoch);
     }
@@ -263,7 +277,7 @@ bool TCellHostPool::IsHostKnownDead(const TString& fqdn) const
 {
     with_lock (Lock) {
         const auto* channel = Channels.FindPtr(fqdn);
-        return channel && !channel->Alive;
+        return channel && channel->Liveness == EHostLiveness::Dead;
     }
 }
 
@@ -293,13 +307,9 @@ TVector<TCellHostPool::THostStatus> TCellHostPool::GetHostStatuses() const
     with_lock (Lock) {
         result.reserve(Channels.size());
         for (const auto& [fqdn, channel]: Channels) {
-            // RefCount, not the watcher count: a connection holds a reference
-            // to its channel always, while it watches the host only when host
-            // migration is on. So watchers would read zero for real
-            // connections whenever migration is disabled
             result.push_back(THostStatus{
                 .Fqdn = fqdn,
-                .Alive = channel.Alive,
+                .Liveness = channel.Liveness,
                 .Warm = channel.Endpoint.Initialized(),
                 .Connections = channel.RefCount,
             });
@@ -316,8 +326,6 @@ bool TCellHostPool::WatchHost(const TString& fqdn, ICellHostWatcherPtr watcher)
     }
 
     with_lock (Lock) {
-        // only for a channel that exists: watching a host nobody talks to
-        // would leak the subscription
         auto* channel = Channels.FindPtr(fqdn);
         if (!channel) {
             return false;
@@ -325,11 +333,7 @@ bool TCellHostPool::WatchHost(const TString& fqdn, ICellHostWatcherPtr watcher)
 
         channel->Watchers.push_back(std::move(watcher));
 
-        // read under the same lock as the subscription: a death that lands
-        // after this returns reaches the new watcher, and one that already
-        // landed is reported here - so there is no gap in which a verdict
-        // goes to nobody
-        return !channel->Alive;
+        return channel->Liveness == EHostLiveness::Dead;
     }
 }
 
@@ -339,9 +343,15 @@ void TCellHostPool::UnwatchHost(
 {
     with_lock (Lock) {
         if (auto* channel = Channels.FindPtr(fqdn)) {
+            // compared by owner: w.lock() would make a strong reference to
+            // another watcher that could die under Lock
             EraseIf(
                 channel->Watchers,
-                [&](const auto& w) { return w.lock() == watcher; });
+                [&](const auto& w)
+                {
+                    return !w.owner_before(watcher) &&
+                           !watcher.owner_before(w);
+                });
         }
     }
 }
@@ -358,24 +368,39 @@ size_t TCellHostPool::GetWatcherCount(const TString& fqdn) const
     }
 }
 
-size_t TCellHostPool::CountLiveChannelsLocked(const TString& except) const
+bool TCellHostPool::IsLive(const TChannel& channel)
 {
-    size_t count = 0;
-    for (const auto& [fqdn, channel]: Channels) {
-        // an entry exists for every configured host from the moment the pool
-        // is built; what makes it a connection is having been set up
-        if (channel.Alive && channel.Endpoint.Initialized() && fqdn != except)
-        {
-            ++count;
-        }
-    }
-    return count;
+    return channel.Liveness != EHostLiveness::Dead &&
+           channel.Endpoint.Initialized();
 }
 
-void TCellHostPool::TopUpWarmChannelsLocked()
+void TCellHostPool::AccountChannel(const TChannel& channel, int delta)
+{
+    if (IsLive(channel)) {
+        LiveChannels += delta;
+    }
+}
+
+void TCellHostPool::EraseChannel(
+    THashMap<TString, TChannel>::iterator it)
+{
+    AccountChannel(it->second, -1);
+    if (it->second.Liveness == EHostLiveness::Dead) {
+        Counters.HostsUnavailable->Dec();
+    }
+    Channels.erase(it);
+}
+
+size_t TCellHostPool::CountLiveChannelsExcept(
+    const TChannel& except) const
+{
+    return LiveChannels - IsLive(except);
+}
+
+void TCellHostPool::EnsureMinLiveChannels()
 {
     const auto warm = Config->GetMinCellConnections();
-    auto live = CountLiveChannelsLocked({});
+    auto live = LiveChannels;
 
     for (const auto& [fqdn, hostConfig]: Config->GetHosts()) {
         if (live >= warm) {
@@ -385,76 +410,74 @@ void TCellHostPool::TopUpWarmChannelsLocked()
         Y_UNUSED(hostConfig);
 
         const auto* channel = Channels.FindPtr(fqdn);
-        if (channel && (!channel->Alive || channel->Endpoint.Initialized())) {
+        if (channel && (channel->Liveness == EHostLiveness::Dead ||
+                        channel->Endpoint.Initialized()))
+        {
             // known dead, or already one of the live channels counted above
             continue;
         }
 
-        try {
-            EnsureChannelLocked(fqdn);
-        } catch (...) {
-            // building the gRPC wrapper can throw (a bad address, the client
-            // shutting down). One host failing must not abort warming the
-            // rest - and, since this runs on the scheduler thread whose task
-            // is noexcept, must not escape at all
+        const auto ensured = EnsureChannel(fqdn);
+        if (HasError(ensured)) {
             Counters.ChannelWarmupErrors->Inc();
             STORAGE_WARN(
                 "[" << fqdn << "] could not warm a channel in cell "
                     << Config->GetCellId() << ": "
-                    << CurrentExceptionMessage());
+                    << FormatError(ensured.GetError()));
             continue;
         }
         ++live;
     }
 }
 
-void TCellHostPool::UpdateHostsUnavailableLocked()
+void TCellHostPool::DropUnneededDiscoveredHosts()
 {
-    *Counters.HostsUnavailable =
-        CountIf(Channels, [](const auto& c) { return !c.second.Alive; });
-}
-
-void TCellHostPool::PruneRetainedDiscoveredLocked()
-{
-    // repeated to a fixed point: dropping one retained discovered host can
-    // still leave another needed, so each drop is judged against what is
-    // left, not against the original set
-    bool dropped = true;
-    while (dropped) {
-        dropped = false;
-        for (const auto& [fqdn, channel]: Channels) {
-            if (!channel.Configured && channel.RefCount == 0 &&
-                CountLiveChannelsLocked(fqdn) >=
-                    Config->GetMinCellConnections())
-            {
-                Channels.erase(fqdn);
-                dropped = true;
-                break;
-            }
+    for (auto it = Channels.begin(); it != Channels.end();) {
+        auto current = it++;
+        const auto& channel = current->second;
+        if (!channel.Configured && channel.RefCount == 0 &&
+            CountLiveChannelsExcept(channel) >=
+                Config->GetMinCellConnections())
+        {
+            EraseChannel(current);
         }
     }
 }
 
-ICellHostEndpointBootstrap::TGrpcEndpointBootstrapFuture
-TCellHostPool::EnsureChannelLocked(const TString& fqdn)
+TResultOrError<TFuture<IBlockStorePtr>> TCellHostPool::EnsureChannel(
+    const TString& fqdn)
 {
     auto& channel = Channels[fqdn];
     if (!channel.Endpoint.Initialized()) {
-        // cheap: the setup only wraps an already pooled gRPC client
-        channel.Endpoint = Bootstrap.EndpointsSetup->SetupHostGrpcEndpoint(
-            Bootstrap,
-            MakeHostConfig(fqdn));
+        // cheap: a channel and a stub, nothing connects yet
+        auto endpoint = SafeExecute<TResultOrError<TFuture<IBlockStorePtr>>>(
+            [&]
+            {
+                return Bootstrap.EndpointsSetup->SetupHostGrpcEndpoint(
+                    Bootstrap,
+                    MakeHostConfig(fqdn));
+            });
+        if (HasError(endpoint)) {
+            return endpoint;
+        }
+
+        channel.Endpoint = endpoint.ExtractResult();
         channel.Epoch = ++LastEpoch;
+        AccountChannel(channel, 1);
     }
 
     return channel.Endpoint;
 }
 
-ICellHostEndpointBootstrap::TGrpcEndpointBootstrapFuture
-TCellHostPool::AcquireControlChannel(const TString& fqdn)
+TResultOrError<TFuture<IBlockStorePtr>> TCellHostPool::AcquireControlChannel(
+    const TString& fqdn)
 {
     with_lock (Lock) {
-        auto future = EnsureChannelLocked(fqdn);
+        auto future = EnsureChannel(fqdn);
+        if (HasError(future)) {
+            return future;
+        }
+
         Channels[fqdn].RefCount++;
         Counters.Connections->Inc();
         return future;
@@ -464,19 +487,14 @@ TCellHostPool::AcquireControlChannel(const TString& fqdn)
 void TCellHostPool::Start()
 {
     with_lock (Lock) {
-        TopUpWarmChannelsLocked();
+        EnsureMinLiveChannels();
     }
 
-    if (Config->GetHostMigrationEnabled()) {
-        SchedulePingSweep();
-    }
+    SchedulePingSweep();
 }
 
 void TCellHostPool::Stop()
 {
-    // the sweep talks to a gRPC client that is about to go down: left
-    // running, it would declare every host dead on the way out and send
-    // every connection looking for a new home
     with_lock (Lock) {
         Stopped = true;
     }
@@ -498,37 +516,35 @@ TCellHostEndpoints TCellHostPool::GetDescribeEndpoints(
                     break;
                 }
 
-                if (channel.Configured != configured || !channel.Alive) {
+                if (channel.Configured != configured ||
+                    channel.Liveness == EHostLiveness::Dead)
+                {
                     continue;
                 }
 
-                try {
-                    auto future = EnsureChannelLocked(fqdn);
-                    if (!future.HasValue() || !future.GetValue()) {
-                        // still connecting - skip it rather than block a
-                        // describe
-                        continue;
-                    }
-
-                    auto endpoint = future.GetValue();
-
-                    --count;
-                    result.emplace_back(
-                        clientConfig,
-                        fqdn,
-                        std::move(endpoint),
-                        nullptr);
-                } catch (...) {
-                    // building the endpoint can throw (a bad address or port,
-                    // the client shutting down); skip this host rather than
-                    // fail the whole describe or escape to the caller
+                const auto ensured = EnsureChannel(fqdn);
+                if (HasError(ensured)) {
                     Counters.DescribeEndpointErrors->Inc();
                     STORAGE_WARN(
                         "[" << fqdn << "] could not build a describe endpoint "
                             "in cell " << Config->GetCellId() << ": "
-                            << CurrentExceptionMessage());
+                            << FormatError(ensured.GetError()));
                     continue;
                 }
+
+                const auto& future = ensured.GetResult();
+                if (!future.HasValue() || !future.GetValue()) {
+                    // still connecting - skip it rather than block a
+                    // describe
+                    continue;
+                }
+
+                --count;
+                result.emplace_back(
+                    clientConfig,
+                    fqdn,
+                    future.GetValue(),
+                    nullptr);
             }
 
             if (!result.empty()) {
@@ -554,15 +570,12 @@ void TCellHostPool::ReleaseControlChannel(const TString& fqdn)
             Counters.Connections->Dec();
         }
 
-        // Configured hosts stay warm. A discovered one normally lives only as
-        // long as somebody is mounted through it - but if letting it go would
-        // leave the pool short of live channels, it is kept: it is then the
-        // only way back into a cell whose configured hosts are all down.
+        // remove unused discovered(heard from MountResponse) channels
         if (!channel.Configured && channel.RefCount == 0 &&
-            CountLiveChannelsLocked(fqdn) >= Config->GetMinCellConnections())
+            CountLiveChannelsExcept(channel) >=
+                Config->GetMinCellConnections())
         {
-            Channels.erase(it);
-            UpdateHostsUnavailableLocked();
+            EraseChannel(it);
         }
     }
 }
@@ -587,6 +600,19 @@ void TCellHostPool::SchedulePingSweep()
 
 void TCellHostPool::PingSweep()
 {
+    const auto error = SafeExecute<NProto::TError>([&] { return SendPings(); });
+    if (HasError(error)) {
+        Counters.PingSweepErrors->Inc();
+        STORAGE_WARN(
+            "[cell " << Config->GetCellId() << "] ping sweep failed: "
+                << FormatError(error));
+    }
+
+    SchedulePingSweep();
+}
+
+NProto::TError TCellHostPool::SendPings()
+{
     struct TTarget
     {
         TString Fqdn;
@@ -596,80 +622,59 @@ void TCellHostPool::PingSweep()
 
     TVector<TTarget> targets;
 
-    try {
-        with_lock (Lock) {
-            if (Stopped) {
-                return;
-            }
-
-            // hosts die between sweeps, so the minimum is restored here
-            // rather than only at start
-            TopUpWarmChannelsLocked();
-
-            for (auto& [fqdn, channel]: Channels) {
-            // a channel that has not finished connecting says nothing about
-            // the host yet
-                if (!channel.Endpoint.Initialized() ||
-                    !channel.Endpoint.HasValue() ||
-                    !channel.Endpoint.GetValue())
-                {
-                    continue;
-                }
-
-                if (channel.PingInFlight) {
-                    // the previous answer is still on its way; sending
-                    // another would only make the two race for the last word
-                    continue;
-                }
-
-                channel.PingInFlight = true;
-                targets.push_back(
-                    {fqdn, channel.Epoch, channel.Endpoint.GetValue()});
-            }
+    with_lock (Lock) {
+        if (Stopped) {
+            return {};
         }
 
-        for (auto& [fqdn, epoch, endpoint]: targets) {
-        // one request per host: the endpoint of the pool's client writes the
-        // request id and the timestamp into the very request it is given, so
-        // sharing one between hosts would be concurrent mutation of a single
-        // protobuf
-            auto request = std::make_shared<NProto::TPingRequest>();
-            auto& headers = *request->MutableHeaders();
-            headers.SetRequestTimeout(
-                Config->GetHostPingTimeout().MilliSeconds());
-            // a request leaving the pool's client needs a client id, or the
-            // gRPC client aborts; the cell id is always there and makes the
-            // pings easy to spot in the server log
-            headers.SetClientId(Config->GetCellId());
+        // hosts die between sweeps, so the minimum is restored here
+        // rather than only at start
+        EnsureMinLiveChannels();
 
-            endpoint->Ping(MakeIntrusive<TCallContext>(), std::move(request))
-                .Subscribe(
-                    [weakSelf = weak_from_this(), fqdn, epoch](
-                        const auto& future)
-                    {
-                        auto self = weakSelf.lock();
-                        if (!self) {
-                            return;
-                        }
-                        self->HandlePingResult(
-                            fqdn,
-                            epoch,
-                            future.GetValue().GetError());
-                    });
+        for (auto& [fqdn, channel]: Channels) {
+            if (!channel.Endpoint.Initialized() ||
+                !channel.Endpoint.HasValue() ||
+                !channel.Endpoint.GetValue())
+            {
+                continue;
+            }
+
+            if (channel.PingInFlight) {
+                // the previous answer is still on its way; sending
+                // another would only make the two race for the last word
+                continue;
+            }
+
+            channel.PingInFlight = true;
+            targets.push_back(
+                {fqdn, channel.Epoch, channel.Endpoint.GetValue()});
         }
-    } catch (...) {
-        // nothing here may escape onto the scheduler thread, whose task is
-        // noexcept; and whatever went wrong, the pinger must live to try the
-        // next sweep - so the reschedule below stays unconditional
-        Counters.PingSweepErrors->Inc();
-        STORAGE_WARN(
-            "[cell " << Config->GetCellId() << "] ping sweep failed: "
-                << CurrentExceptionMessage());
     }
 
-    // always, so a throw above cannot silently kill the pinger; a no-op once
-    // the pool is stopped
-    SchedulePingSweep();
+    for (auto& [fqdn, epoch, endpoint]: targets) {
+        auto request = std::make_shared<NProto::TPingRequest>();
+        auto& headers = *request->MutableHeaders();
+        headers.SetRequestTimeout(
+            Config->GetHostPingTimeout().MilliSeconds());
+        headers.SetClientId(Config->GetCellId());
+
+        endpoint->Ping(MakeIntrusive<TCallContext>(), std::move(request))
+            .Subscribe(
+                [weakSelf = weak_from_this(), fqdn, epoch](
+                    const auto& future)
+                {
+                    auto self = weakSelf.lock();
+                    if (!self) {
+                        return;
+                    }
+                    self->HandlePingResult(
+                        fqdn,
+                        epoch,
+                        future.GetValue().GetError());
+                });
+    }
+
+    return {};
 }
 
 void TCellHostPool::HandlePingResult(
@@ -677,20 +682,12 @@ void TCellHostPool::HandlePingResult(
     ui64 epoch,
     const NProto::TError& error)
 {
-    // a dead host keeps being reported dead every sweep; ApplyLiveness logs
-    // the transitions and stays quiet in between
     const bool transition = ApplyLiveness(fqdn, epoch, !HasError(error), error);
 
     if (transition && HasError(error)) {
-        // a warm host just died; build its replacement now rather than
-        // waiting for the next sweep to notice the pool is short. Only on the
-        // ping path, which always has an endpoint bootstrap to build with
         with_lock (Lock) {
-            // the stop may have landed between ApplyLiveness releasing the
-            // lock and our retaking it; building a channel now would revive
-            // a pool that is on its way down
             if (!Stopped) {
-                TopUpWarmChannelsLocked();
+                EnsureMinLiveChannels();
             }
         }
     }

@@ -7,7 +7,7 @@ ELSE()
 ENDIF()
 
 SRCS(
-    disk_agent_actor_journalled_device_ut.cpp
+    journalled_device_server_ut.cpp
 )
 
 PEERDIR(

@@ -6,6 +6,7 @@
 #include <cloud/filestore/libs/diagnostics/public.h>
 #include <cloud/filestore/libs/diagnostics/user_counter.h>
 #include <cloud/filestore/libs/service/public.h>
+#include <cloud/filestore/libs/storage/api/rdma.h>
 #include <cloud/filestore/libs/storage/core/public.h>
 #include <cloud/filestore/libs/storage/fastshard/iface/public.h>
 #include <cloud/filestore/libs/storage/fastshard/server/server.h>
@@ -13,6 +14,7 @@
 #include <cloud/storage/core/libs/common/public.h>
 #include <cloud/storage/core/libs/diagnostics/public.h>
 #include <cloud/storage/core/libs/kikimr/public.h>
+#include <cloud/storage/core/libs/rdma/iface/public.h>
 
 #include <contrib/ydb/library/actors/core/defs.h>
 
@@ -41,6 +43,9 @@ struct TActorSystemArgs
 
     NFastShard::IServerPtr FastShardServer;
     NFastShard::IFileSystemShardFactoryPtr FastShardFactory;
+
+    IRdmaTabletRegistryPtr RdmaTabletRegistry;
+    NCloud::NStorage::NRdma::IClientPtr RdmaClient;
 
     // Receives FileSystemEvents delivered to IndexTabletProxy.
     IFileSystemEventHandlerPtr FileSystemEventHandler;

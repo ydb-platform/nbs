@@ -4,6 +4,7 @@
 
 #include "buffer.h"
 
+#include <cloud/storage/core/libs/common/connection_handler.h>
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/public.h>
 #include <cloud/storage/core/libs/common/startable.h>
@@ -12,6 +13,7 @@
 #include <library/cpp/threading/future/future.h>
 
 #include <util/datetime/base.h>
+#include <util/generic/buffer.h>
 #include <util/generic/string.h>
 
 namespace NCloud::NStorage::NRdma {
@@ -50,6 +52,9 @@ struct TClientConfig
     ui8 QpRnrRetryCount = 7;    // inf
     bool UseMemoryWindows = false;
     ui32 MemoryWindowsPoolSize = 0;
+    ui32 MaxEagerRequestBytes = 0;
+    ui32 MaxEagerResponseBytes = 0;
+    ui32 MaxInlineRequestBytes = 0;
 
     TClientConfig();
 
@@ -77,6 +82,8 @@ struct TClientRequest
     IClientRequestHandlerPtr Handler;
     std::unique_ptr<TNullContext> Context;
 
+    // Fill before IClientEndpoint::SendRequest(); may be empty by the time
+    // HandleResponse() runs.
     TStringBuf RequestBuffer;
     TStringBuf ResponseBuffer;
 
@@ -103,18 +110,6 @@ struct IClientRequestHandler
         TClientRequestPtr req,
         ui32 status,
         size_t responseBytes) = 0;
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
-// Used to notify user about changes in the endpoint state
-struct IClientEndpointHandler
-{
-    virtual ~IClientEndpointHandler() = default;
-
-    virtual void HandleConnected() = 0;
-    virtual void HandleDisconnected() = 0;
-    virtual void HandleUnavailable() = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -154,12 +149,14 @@ struct IClient
 
     virtual NThreading::TFuture<IClientEndpointPtr> StartEndpoint(
         TString host,
-        ui32 port) = 0;
+        ui32 port,
+        TBuffer externalData = {}) = 0;
 
     virtual TResultOrError<IClientEndpointPtr> StartEndpoint(
         TString host,
         ui32 port,
-        IClientEndpointHandlerPtr handler) = 0;
+        IClientConnectionHandlerPtr handler,
+        TBuffer externalData = {}) = 0;
 
     virtual void DumpHtml(IOutputStream& out) const = 0;
 

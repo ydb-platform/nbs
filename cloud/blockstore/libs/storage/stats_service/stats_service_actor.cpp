@@ -8,6 +8,8 @@
 #include <contrib/ydb/core/base/appdata.h>
 #include <contrib/ydb/core/mon/mon.h>
 
+#include <util/generic/algorithm.h>
+
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
@@ -19,8 +21,8 @@ using namespace NCloud::NStorage::NUserStats;
 ////////////////////////////////////////////////////////////////////////////////
 
 TStatsServiceActor::TStatsServiceActor(
-        TStorageConfigConstPtr config,
-        TDiagnosticsConfigConstPtr diagnosticsConfig,
+        TStorageConfigPtr config,
+        TDiagnosticsConfigPtr diagnosticsConfig,
         NYdbStats::IYdbVolumesStatsUploaderPtr uploader,
         IStatsAggregatorPtr clientStatsAggregator)
     : Config(std::move(config))
@@ -123,8 +125,16 @@ void TStatsServiceActor::RegisterStatisticsCollectorActor(
 {
     TVector<TActorId> volumeActorIds;
     for (const auto& [_, volumeInfo]: State.GetVolumes()) {
-        volumeActorIds.push_back(volumeInfo.VolumeActorId);
+        // Copies have independent reports even though monitoring aggregates
+        // them under the same logical disk ID.
+        for (const auto& [diskId, stats]: volumeInfo.RealDiskStats) {
+            volumeActorIds.push_back(stats.VolumeActorId);
+        }
     }
+    // Shadow disks are registered with the actor id of their source volume,
+    // and that volume reports their statistics in its own response. A second
+    // request to the same volume would make it reject the first one.
+    SortUnique(volumeActorIds);
 
     NCloud::Register<TServiceStatisticsCollectorActor>(
         ctx,

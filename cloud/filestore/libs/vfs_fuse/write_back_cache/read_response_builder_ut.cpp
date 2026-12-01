@@ -37,12 +37,14 @@ public:
         : Stats(CreateWriteBackCacheStats())
         , State(
               *this,
+              CreateWriteBackCacheLock(NProto::WBC_LOCK_ADAPTIVE),
               CreateTestStorage(Stats),
               std::make_shared<TTestTimer>(),
               Stats->GetWriteBackCacheStateStats(),
               Stats->GetWriteDataRequestManagerStats(),
               Stats->GetNodeStateHolderStats(),
               TFlushBatchLimits{},
+              {},
               "[tag]")
     {
         State.Init();
@@ -117,6 +119,7 @@ private:
     {
         auto request = std::make_shared<NProto::TWriteDataRequest>();
         request->SetNodeId(1);
+        request->SetHandle(1);
         request->SetOffset(offset);
         request->SetBuffer(std::move(data));
 

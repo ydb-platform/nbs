@@ -189,6 +189,7 @@ public:
 
     ui32 GetDefaultNodesLimit() const;
     ui32 GetSizeToNodesRatio() const;
+    static ui32 GetDefaultSizeToNodesRatio();
 
     bool GetDisableLocalService() const;
 
@@ -201,9 +202,7 @@ public:
     TString GetTabletBootInfoBackupFilePath() const;
     bool GetUseBinaryFormatForTabletBootInfoBackup() const;
     bool GetHiveProxyFallbackMode() const;
-
-    ui32 GetMaxBlocksPerTruncateTx() const;
-    ui32 GetMaxTruncateTxInflight() const;
+    TString GetSystemTabletBackupDirPath() const;
 
     [[nodiscard]] i32 GetSystemTabletsPriority() const;
 
@@ -225,12 +224,15 @@ public:
     bool GetThreeStageWriteEnabled() const;
     ui32 GetThreeStageWriteThreshold() const;
     bool GetUnalignedThreeStageWriteEnabled() const;
+    bool GetWriteDataZeroBlockStatsEnabled() const;
     TDuration GetEntryTimeout() const;
     TDuration GetRegularFileEntryTimeout() const;
     TDuration GetNegativeEntryTimeout() const;
     TDuration GetAttrTimeout() const;
     TDuration GetXAttrCacheTimeout() const;
     ui32 GetXAttrCacheLimit() const;
+    ui32 GetNodeRefCacheLimit() const;
+    ui32 GetNodeAttrsCacheLimit() const;
     ui32 GetPreferredBlockSizeMultiplier() const;
 
     ui32 GetMaxOutOfOrderCompactionMapLoadRequestsInQueue() const;
@@ -304,6 +306,9 @@ public:
     ui32 GetBlobCompressionRate() const;
     TString GetBlobCompressionCodec() const;
     ui32 GetBlobCompressionChunkSize() const;
+    bool GetBlobCompressionEnabled() const;
+    ui32 GetBlobCompressionMinSavedPercent() const;
+    ui32 GetBlobCompressionMinBlobSize() const;
 
     ui32 GetNonNetworkMetricsBalancingFactor() const;
 
@@ -338,7 +343,6 @@ public:
     bool GetAutomaticShardCreationEnabled() const;
     ui64 GetShardAllocationUnit() const;
     ui64 GetAutomaticallyCreatedShardSize() const;
-    bool GetEnforceCorrectFileSystemShardCountUponSessionCreation() const;
 
     ui64 GetShardBalancerDesiredFreeSpaceReserve() const;
     ui64 GetShardBalancerMinFreeSpaceReserve() const;
@@ -360,6 +364,7 @@ public:
     bool GetExtendedAttributesDisabled() const;
 
     bool GetServerWriteBackCacheEnabled() const;
+    ui64 GetServerWriteBackCacheStateFileSize() const;
     bool GetServerWriteBackCacheFlushWritesInParallelEnabled() const;
 
     bool GetGuestKeepCacheAllowed() const;
@@ -376,11 +381,15 @@ public:
     bool GetAllowHandlelessIO() const;
     bool GetFileSystemEventsEnabled() const;
     bool GetFileSystemEventsDryRunModeEnabled() const;
+    TDuration GetFileSystemEventSubscriptionsSealPeriod() const;
+    TDuration GetFileSystemEventSubscriptionsCacheTTLMargin() const;
+    bool GetFileSystemListingEventsEnabled() const;
 
     bool GetLazyXAttrsEnabled() const;
 
     ui32 GetMaxBackground() const;
     ui32 GetMaxFuseLoopThreads() const;
+    ui32 GetMaxRequestSize() const;
 
     bool GetStrictFileSystemSizeEnforcementEnabled() const;
 
@@ -443,6 +452,9 @@ public:
     [[nodiscard]] ui64 GetFastShardDiskRegistryOwner() const;
     [[nodiscard]] ui64 GetFastShardDiskRegistryOwnerIdx() const;
     [[nodiscard]] TDuration GetFastShardDiskRegistryLookupTimeout() const;
+    [[nodiscard]] TString GetFastShardDevicePoolName() const;
+    [[nodiscard]] ui64 GetFastShardAllocationSize() const;
+    [[nodiscard]] ui64 GetFastShardReservedSize() const;
 
     [[nodiscard]] bool GetEnableNodeRefCompression() const;
 
@@ -476,6 +488,10 @@ public:
     ui32 GetMaxSlowestRequestsEntries() const;
 
     TDuration GetNodeLatencyHalfLife() const;
+
+    [[nodiscard]] bool GetEnableRdmaForWrites() const;
+
+    bool GetPermanentReadWriteDataActorsEnabled() const;
 };
 
 }   // namespace NCloud::NFileStore::NStorage

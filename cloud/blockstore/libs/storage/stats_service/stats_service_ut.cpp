@@ -9,6 +9,7 @@
 #include <cloud/blockstore/libs/storage/service/service_events_private.h>
 #include <cloud/blockstore/libs/storage/stats_service/stats_service.h>
 #include <cloud/blockstore/libs/storage/stats_service/stats_service_events_private.h>
+#include <cloud/blockstore/libs/storage/stats_service/stats_service_state.h>
 #include <cloud/blockstore/libs/storage/testlib/test_runtime.h>
 #include <cloud/blockstore/libs/ydbstats/ydbrow.h>
 #include <cloud/blockstore/libs/ydbstats/ydbstats.h>
@@ -136,12 +137,14 @@ void UnregisterVolume(TTestActorRuntime& runtime, const TString& diskId)
             0);
 }
 
-void RegisterVolume(
+TActorId RegisterVolume(
     TTestActorRuntime& runtime,
     const TString& diskId,
     NProto::EStorageMediaKind kind,
     bool isSystem,
-    ui64 volumeTabletID = 0)
+    ui64 volumeTabletID = 0,
+    TVector<NKikimr::TTabletChannelInfo> channels = {},
+    TActorId volumeActorId = {})
 {
     NProto::TVolume volume;
     volume.SetDiskId(diskId);
@@ -151,11 +154,16 @@ void RegisterVolume(
     volume.SetIsSystem(isSystem);
     volume.SetPartitionsCount(1);
 
+    if (!volumeActorId) {
+        volumeActorId = runtime.AllocateEdgeActor();
+    }
+
     auto registerMsg = std::make_unique<TEvStatsService::TEvRegisterVolume>(
         diskId,
         volumeTabletID,
         std::move(volume),
-        runtime.AllocateEdgeActor());
+        volumeActorId,
+        std::move(channels));
     runtime.Send(
         new IEventHandle(
             MakeStorageStatsServiceId(),
@@ -164,21 +172,30 @@ void RegisterVolume(
             0, // flags
             0),
             0);
+
+    return volumeActorId;
 }
 
-void RegisterVolume(
+TActorId RegisterVolume(
     TTestActorRuntime& runtime,
     const TString& diskId,
-    ui64 volumeTabletId)
+    ui64 volumeTabletId,
+    TVector<NKikimr::TTabletChannelInfo> channels = {})
 {
-    RegisterVolume(runtime, diskId, NProto::STORAGE_MEDIA_SSD, false, volumeTabletId);
+    return RegisterVolume(
+        runtime,
+        diskId,
+        NProto::STORAGE_MEDIA_SSD,
+        false,
+        volumeTabletId,
+        std::move(channels));
 }
 
-void RegisterVolume(
+TActorId RegisterVolume(
     TTestActorRuntime& runtime,
     const TString& diskId)
 {
-    RegisterVolume(runtime, diskId, 0);
+    return RegisterVolume(runtime, diskId, 0);
 }
 
 void PartitionBootExternalCompleted(
@@ -258,7 +275,7 @@ TVector<ui64> BroadcastVolumeCounters(
     for (ui32 i = 0; i < nodes.size(); ++i) {
         auto counters = CreatePartitionDiskCounters(
             EPublishingPolicy::Repl,
-            EHistogramCounterOption::ReportMultipleCounters);
+            TDiagnosticsConfig{});
         auto volume = CreateVolumeSelfCounters(
             EPublishingPolicy::Repl,
             EHistogramCounterOption::ReportMultipleCounters);
@@ -309,7 +326,7 @@ void ForceYdbStatsUpdate(
     for (ui32 i = 0; i < volumes.size(); ++i) {
         auto counters = CreatePartitionDiskCounters(
             EPublishingPolicy::Repl,
-            EHistogramCounterOption::ReportMultipleCounters);
+            TDiagnosticsConfig{});
         auto volume = CreateVolumeSelfCounters(
             EPublishingPolicy::Repl,
             EHistogramCounterOption::ReportMultipleCounters);
@@ -454,9 +471,12 @@ public:
         return std::make_unique<TEvService::TEvUploadClientMetricsRequest>();
     }
 
-    std::unique_ptr<TEvStatsService::TEvGetVolumeStatsRequest> CreateGetVolumeStatsRequest()
+    std::unique_ptr<TEvStatsService::TEvGetVolumeStatsRequest>
+    CreateGetVolumeStatsRequest(
+        TVector<NProto::TVolumeBalancerDiskStats> volumeStats = {})
     {
-        return std::make_unique<TEvStatsService::TEvGetVolumeStatsRequest>();
+        return std::make_unique<TEvStatsService::TEvGetVolumeStatsRequest>(
+            std::move(volumeStats));
     }
 
     std::unique_ptr<TEvStatsServicePrivate::TEvRegisterTrafficSourceRequest>
@@ -508,6 +528,61 @@ public:
 
 Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
 {
+    Y_UNIT_TEST(ShouldRegisterCompressionCountersForVolumesAndTotals)
+    {
+        NProto::TDiagnosticsConfig proto;
+        proto.AddBlobCompressionChunkSizes(4096);
+        proto.AddBlobCompressionChunkSizes(8192);
+        const TDiagnosticsConfig diagnostics(proto);
+        const TStorageConfig storage(
+            NProto::TStorageServiceConfig{},
+            std::make_shared<NFeatures::TFeaturesConfig>());
+        TStatsServiceState state(storage, diagnostics);
+
+        NProto::TVolume config;
+        config.SetStorageMediaKind(NProto::STORAGE_MEDIA_SSD);
+        auto* volume = state.GetOrAddVolume(DefaultDiskId, std::move(config));
+        auto source = CreatePartitionDiskCounters(
+            EPublishingPolicy::Repl,
+            diagnostics);
+        source->BlobCompression.at(4096).UncompressedBytesWritten.Increment(8192);
+        source->BlobCompression.at(4096).CompressedBytesWritten.Increment(100);
+        source->BlobCompression.at(8192).UncompressedBytesWritten.Increment(8192);
+        source->BlobCompression.at(8192).CompressedBytesWritten.Increment(80);
+
+        NMonitoring::TDynamicCountersPtr volumeCounters =
+            new NMonitoring::TDynamicCounters();
+        volume->PerfCounters.Register(volumeCounters);
+        volume->PerfCounters.DiskCounters.Add(*source);
+        volume->PerfCounters.Publish(TInstant::Now());
+        UNIT_ASSERT_VALUES_EQUAL(
+            100,
+            volumeCounters->GetSubgroup("compression_chunk_size", "4.00 KiB")
+                ->GetCounter("CompressedBytesWritten", true)->Val());
+
+        for (auto* total: {
+                 &state.GetTotalCounters(),
+                 &state.GetHddCounters(),
+                 &state.GetSsdCounters(),
+                 &state.GetHddSystemCounters(),
+                 &state.GetSsdSystemCounters()})
+        {
+            NMonitoring::TDynamicCountersPtr counters =
+                new NMonitoring::TDynamicCounters();
+            total->Register(counters);
+            total->UpdatePartCounters(*source);
+            total->Publish(TInstant::Now());
+            const auto compression =
+                counters->GetSubgroup("compression_chunk_size", "8.00 KiB");
+            UNIT_ASSERT_VALUES_EQUAL(
+                8192,
+                compression->GetCounter("UncompressedBytesWritten", true)->Val());
+            UNIT_ASSERT_VALUES_EQUAL(
+                80,
+                compression->GetCounter("CompressedBytesWritten", true)->Val());
+        }
+    }
+
     void DoShouldNotReportSolomonMetricsExceptIsLocalMountIfNotMounted(
         bool copiedDisk)
     {
@@ -590,7 +665,7 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
 
         auto diskCounters = CreatePartitionDiskCounters(
             EPublishingPolicy::Repl,
-            EHistogramCounterOption::ReportMultipleCounters);
+            TDiagnosticsConfig{});
         diskCounters->Simple.MixedBytesCount.Set(1);
         SendDiskStats(
             runtime,
@@ -687,7 +762,7 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
 
         auto counters = CreatePartitionDiskCounters(
             EPublishingPolicy::Repl,
-            EHistogramCounterOption::ReportMultipleCounters);
+            TDiagnosticsConfig{});
         auto volume = CreateVolumeSelfCounters(
             EPublishingPolicy::Repl,
             EHistogramCounterOption::ReportMultipleCounters);
@@ -757,7 +832,7 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
         // The copied disk remains registered under logical name of source disk.
         auto counters = CreatePartitionDiskCounters(
             EPublishingPolicy::Repl,
-            EHistogramCounterOption::ReportMultipleCounters);
+            TDiagnosticsConfig{});
         auto volume = CreateVolumeSelfCounters(
             EPublishingPolicy::Repl,
             EHistogramCounterOption::ReportMultipleCounters);
@@ -843,7 +918,7 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
             false, // isLocalMount
             CreatePartitionDiskCounters(
                 EPublishingPolicy::Repl,
-                EHistogramCounterOption::ReportMultipleCounters),
+                TDiagnosticsConfig{}),
             CreateVolumeSelfCounters(
                 EPublishingPolicy::Repl,
                 EHistogramCounterOption::ReportMultipleCounters),
@@ -884,7 +959,7 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
             true, // isLocalMount
             CreatePartitionDiskCounters(
                 EPublishingPolicy::Repl,
-                EHistogramCounterOption::ReportMultipleCounters),
+                TDiagnosticsConfig{}),
             CreateVolumeSelfCounters(
                 EPublishingPolicy::Repl,
                 EHistogramCounterOption::ReportMultipleCounters),
@@ -941,7 +1016,7 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
 
         auto counters1 = CreatePartitionDiskCounters(
             EPublishingPolicy::Repl,
-            EHistogramCounterOption::ReportMultipleCounters);
+            TDiagnosticsConfig{});
         counters1->Simple.CompactionScore.Set(1);
         SendDiskStats(
             runtime,
@@ -956,7 +1031,7 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
 
         auto counters2 = CreatePartitionDiskCounters(
             EPublishingPolicy::Repl,
-            EHistogramCounterOption::ReportMultipleCounters);
+            TDiagnosticsConfig{});
         counters2->Simple.CompactionScore.Set(3);
         SendDiskStats(
             runtime,
@@ -1009,7 +1084,7 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
 
         auto counters = CreatePartitionDiskCounters(
             policy,
-            EHistogramCounterOption::ReportMultipleCounters);
+            TDiagnosticsConfig{});
         counters->Simple.BytesCount.Set(100500);
         SendDiskStats(
             runtime,
@@ -1285,7 +1360,7 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
                 false, // isLocalMount
                 CreatePartitionDiskCounters(
                     EPublishingPolicy::Repl,
-                    EHistogramCounterOption::ReportMultipleCounters),
+                    TDiagnosticsConfig{}),
                 makeVolumeCounters(diskInfo.LoadTime, diskInfo.StartTime),
                 EVolumeTestOptions::VOLUME_HASCLIENTS,
                 0);
@@ -1530,7 +1605,16 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
         TTestBasicRuntime runtime;
         TTestEnv env(runtime, std::move(storageServiceConfig), std::move(ydbStats));
 
-        RegisterVolume(runtime, "vol0", 0 /* volumeTabletId */);
+        TVector<NKikimr::TTabletChannelInfo> volumeChannels(2);
+        volumeChannels[0].Channel = 0;
+        volumeChannels[0].History = {{1, 4}, {3, 5}};
+        volumeChannels[1].Channel = 1;
+        volumeChannels[1].History = {{2, 6}};
+        RegisterVolume(runtime, "vol0", 40, std::move(volumeChannels));
+        TVector<NKikimr::TTabletChannelInfo> copyChannels(1);
+        copyChannels[0].Channel = 0;
+        copyChannels[0].History = {{5, 8}};
+        RegisterVolume(runtime, "vol0-copy", 41, std::move(copyChannels));
         RegisterVolume(runtime, "vol1", 10 /* volumeTabletId */);
         RegisterVolume(runtime, "vol2", 20 /* volumeTabletId */);
         RegisterVolume(runtime, "vol3", 30 /* volumeTabletId */);
@@ -1595,7 +1679,17 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
         UNIT_ASSERT_VALUES_EQUAL(30, partitions[29].first);
         UNIT_ASSERT_VALUES_EQUAL("vol3", partitions[29].second);
 
-        UNIT_ASSERT_VALUES_EQUAL(7, groups.size());
+        UNIT_ASSERT(!partitions.contains(40));
+        UNIT_ASSERT(!partitions.contains(41));
+        UNIT_ASSERT_VALUES_EQUAL(11, groups.size());
+        UNIT_ASSERT(groups.contains(
+            std::make_tuple<ui64, ui32, ui32, ui32>(41, 0, 8, 5)));
+        UNIT_ASSERT(groups.contains(
+            std::make_tuple<ui64, ui32, ui32, ui32>(40, 0, 4, 1)));
+        UNIT_ASSERT(groups.contains(
+            std::make_tuple<ui64, ui32, ui32, ui32>(40, 0, 5, 3)));
+        UNIT_ASSERT(groups.contains(
+            std::make_tuple<ui64, ui32, ui32, ui32>(40, 1, 6, 2)));
         UNIT_ASSERT(groups.contains(
             std::make_tuple<ui64, ui32, ui32, ui32>(9, 0, 0, 0)));
         UNIT_ASSERT(groups.contains(
@@ -1610,6 +1704,53 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
             std::make_tuple<ui64, ui32, ui32, ui32>(19, 0, 3, 0)));
         UNIT_ASSERT(groups.contains(
             std::make_tuple<ui64, ui32, ui32, ui32>(19, 0, 2, 2)));
+
+        groups.clear();
+        partitions.clear();
+        TVector<NKikimr::TTabletChannelInfo> updatedVolumeChannels(1);
+        updatedVolumeChannels[0].Channel = 0;
+        updatedVolumeChannels[0].History = {{4, 7}};
+        RegisterVolume(runtime, "vol0", 40, std::move(updatedVolumeChannels));
+        ForceYdbStatsUpdate(runtime, {"vol0", "vol1", "vol2", "vol3"}, 1, 1);
+
+        UNIT_ASSERT_VALUES_EQUAL(4, partitions.size());
+        UNIT_ASSERT(!partitions.contains(40));
+        UNIT_ASSERT(!partitions.contains(41));
+        UNIT_ASSERT_VALUES_EQUAL(9, groups.size());
+        UNIT_ASSERT(groups.contains(
+            std::make_tuple<ui64, ui32, ui32, ui32>(41, 0, 8, 5)));
+        UNIT_ASSERT(groups.contains(
+            std::make_tuple<ui64, ui32, ui32, ui32>(40, 0, 7, 4)));
+        UNIT_ASSERT(!groups.contains(
+            std::make_tuple<ui64, ui32, ui32, ui32>(40, 0, 4, 1)));
+        UNIT_ASSERT(!groups.contains(
+            std::make_tuple<ui64, ui32, ui32, ui32>(40, 0, 5, 3)));
+        UNIT_ASSERT(!groups.contains(
+            std::make_tuple<ui64, ui32, ui32, ui32>(40, 1, 6, 2)));
+
+        groups.clear();
+        const auto expectedPartitions = partitions;
+        partitions.clear();
+        UnregisterVolume(runtime, "vol0-copy");
+        ForceYdbStatsUpdate(runtime, {"vol0", "vol1", "vol2", "vol3"}, 1, 1);
+
+        UNIT_ASSERT(partitions == expectedPartitions);
+        UNIT_ASSERT_VALUES_EQUAL(8, groups.size());
+        UNIT_ASSERT(groups.contains(
+            std::make_tuple<ui64, ui32, ui32, ui32>(40, 0, 7, 4)));
+        UNIT_ASSERT(!groups.contains(
+            std::make_tuple<ui64, ui32, ui32, ui32>(41, 0, 8, 5)));
+
+        auto expectedGroups = groups;
+        expectedGroups.erase(
+            std::make_tuple<ui64, ui32, ui32, ui32>(40, 0, 7, 4));
+        groups.clear();
+        partitions.clear();
+        RegisterVolume(runtime, "vol0", 40, {});
+        ForceYdbStatsUpdate(runtime, {"vol0", "vol1", "vol2", "vol3"}, 1, 1);
+
+        UNIT_ASSERT(groups == expectedGroups);
+        UNIT_ASSERT(partitions == expectedPartitions);
     }
 
     Y_UNIT_TEST(ShouldSplitRowsIntoMultipleRequests)
@@ -1745,7 +1886,7 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
 
         auto counters = CreatePartitionDiskCounters(
             publishingPolicy,
-            EHistogramCounterOption::ReportMultipleCounters);
+            TDiagnosticsConfig{});
         counters->RequestCounters.ReadBlocks.Count = 42;
         counters->RequestCounters.ReadBlocks.RequestBytes = 100500;
         SendDiskStats(
@@ -1859,7 +2000,7 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
 
         auto counters = CreatePartitionDiskCounters(
             EPublishingPolicy::DiskRegistryBased,
-            EHistogramCounterOption::ReportMultipleCounters);
+            TDiagnosticsConfig{});
         counters->RequestCounters.ReadBlocks.Count = 42;
         counters->RequestCounters.ReadBlocks.RequestBytes = 100500;
 
@@ -1878,7 +2019,7 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
 
         counters = CreatePartitionDiskCounters(
             EPublishingPolicy::DiskRegistryBased,
-            EHistogramCounterOption::ReportMultipleCounters);
+            TDiagnosticsConfig{});
         counters->RequestCounters.ReadBlocks.Count = 42;
         counters->RequestCounters.ReadBlocks.RequestBytes = 100500;
 
@@ -1969,6 +2110,63 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
                                ->GetCounter("RequestBytes");
             UNIT_ASSERT_VALUES_EQUAL(201000, actual);
         }
+    }
+
+    Y_UNIT_TEST(ShouldPullStatisticsOncePerVolumeActor)
+    {
+        NProto::TStorageServiceConfig storageServiceConfig;
+        storageServiceConfig.SetUsePullSchemeForVolumeStatistics(true);
+
+        TTestBasicRuntime runtime;
+        TTestEnv env(
+            runtime,
+            std::move(storageServiceConfig),
+            NYdbStats::CreateVolumesStatsUploaderStub());
+
+        // A volume registers its shadow disks with its own actor id.
+        const auto volumeActorId = runtime.AllocateEdgeActor();
+        const auto otherVolumeActorId = runtime.AllocateEdgeActor();
+        const TVector<std::pair<TString, TActorId>> volumes = {
+            {"vol0", volumeActorId},
+            {"vol0-cp1", volumeActorId},
+            {"vol0-cp2", volumeActorId},
+            {"vol1", otherVolumeActorId}};
+        for (const auto& [diskId, actorId]: volumes) {
+            RegisterVolume(
+                runtime,
+                diskId,
+                NProto::STORAGE_MEDIA_SSD_NONREPLICATED,
+                false,   // isSystem
+                0,       // volumeTabletID
+                {},      // channels
+                actorId);
+        }
+
+        runtime.Send(
+            new IEventHandle(
+                MakeStorageStatsServiceId(),
+                MakeStorageStatsServiceId(),
+                new TEvents::TEvWakeup()),
+            0);
+
+        // Stay well below UpdateCountersInterval so that neither the next
+        // wakeup nor the collector's timeout fires.
+        const auto timeout = TDuration::Seconds(1);
+        auto countRequests = [&](const TActorId& actorId)
+        {
+            ui32 count = 0;
+            while (runtime.GrabEdgeEvent<
+                   TEvStatsService::TEvGetServiceStatisticsRequest>(
+                actorId,
+                timeout))
+            {
+                ++count;
+            }
+            return count;
+        };
+
+        UNIT_ASSERT_VALUES_EQUAL(1, countRequests(volumeActorId));
+        UNIT_ASSERT_VALUES_EQUAL(1, countRequests(otherVolumeActorId));
     }
 
     Y_UNIT_TEST(ShouldNotCrashCrashWhenDiskCountersIsNullptrPullScheme)
@@ -2144,6 +2342,162 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
             {0},
             EVolumeTestOptions::VOLUME_HASCLIENTS);
         UNIT_ASSERT(counters[0] == 1);
+    }
+
+    Y_UNIT_TEST(ShouldAccumulateAndResetBlobLoadForEachRealDisk)
+    {
+        TTestBasicRuntime runtime;
+        TTestEnv env(runtime);
+        TStatsServiceClient client(runtime);
+        RegisterVolume(runtime, DefaultDiskId);
+        RegisterVolume(runtime, DefaultCopiedDiskId);
+
+        const auto report =
+            [&](const TString& diskId, ui64 reads, ui64 writes, ui64 patches)
+        {
+            auto counters = CreatePartitionDiskCounters(
+                EPublishingPolicy::Repl,
+                TDiagnosticsConfig{});
+            counters->RequestCounters.ReadBlob.Count = reads;
+            counters->RequestCounters.ReadBlob.RequestBytes = reads * 4096;
+            counters->RequestCounters.WriteBlob.Count = writes;
+            counters->RequestCounters.WriteBlob.RequestBytes = writes * 8192;
+            counters->RequestCounters.PatchBlob.Count = patches;
+            counters->RequestCounters.PatchBlob.RequestBytes = patches * 1024;
+            client.SendRequest(
+                MakeStorageStatsServiceId(),
+                std::make_unique<TEvStatsService::TEvVolumePartCounters>(
+                    MakeIntrusive<TCallContext>(),
+                    diskId,
+                    std::move(counters),
+                    0,
+                    0,
+                    false,
+                    NBlobMetrics::TBlobLoadMetrics{},
+                    NKikimrTabletBase::TMetrics{}));
+        };
+        const auto read = [&](std::initializer_list<TString> diskIds)
+        {
+            TVector<NProto::TVolumeBalancerDiskStats> stats;
+            for (const auto& diskId: diskIds) {
+                auto& volume = stats.emplace_back();
+                volume.SetDiskId(diskId);
+                volume.SetHost("localhost");
+                volume.SetIsLocal(true);
+            }
+            return client.GetVolumeStats(std::move(stats));
+        };
+        const auto assertStats = [](const auto& stats,
+                                    const TString& diskId,
+                                    ui64 reads,
+                                    ui64 readBytes,
+                                    ui64 writes,
+                                    ui64 writeBytes)
+        {
+            UNIT_ASSERT_VALUES_EQUAL(diskId, stats.GetDiskId());
+            UNIT_ASSERT_VALUES_EQUAL(reads, stats.GetReadBlobCount());
+            UNIT_ASSERT_VALUES_EQUAL(readBytes, stats.GetReadBlobBytes());
+            UNIT_ASSERT_VALUES_EQUAL(writes, stats.GetWriteBlobCount());
+            UNIT_ASSERT_VALUES_EQUAL(writeBytes, stats.GetWriteBlobBytes());
+        };
+
+        report(DefaultDiskId, 2, 3, 5);
+        report(DefaultCopiedDiskId, 7, 11, 13);
+        report(DefaultDiskId, 17, 19, 23);
+
+        // Accumulate both source reports and count patches as writes.
+        auto response = read({DefaultDiskId});
+        UNIT_ASSERT_VALUES_EQUAL(1, response->VolumeStats.size());
+        assertStats(
+            response->VolumeStats[0],
+            DefaultDiskId,
+            19,
+            19 * 4096,
+            50,
+            22 * 8192 + 28 * 1024);
+
+        // Reading the source resets only its counters; the copy keeps its load.
+        response = read({DefaultCopiedDiskId, DefaultDiskId});
+        UNIT_ASSERT_VALUES_EQUAL(2, response->VolumeStats.size());
+        assertStats(
+            response->VolumeStats[0],
+            DefaultCopiedDiskId,
+            7,
+            7 * 4096,
+            24,
+            11 * 8192 + 13 * 1024);
+        assertStats(response->VolumeStats[1], DefaultDiskId, 0, 0, 0, 0);
+
+        response = read({DefaultDiskId, DefaultCopiedDiskId});
+        UNIT_ASSERT_VALUES_EQUAL(2, response->VolumeStats.size());
+        assertStats(response->VolumeStats[0], DefaultDiskId, 0, 0, 0, 0);
+        assertStats(response->VolumeStats[1], DefaultCopiedDiskId, 0, 0, 0, 0);
+    }
+
+    Y_UNIT_TEST(ShouldPollOnlyRegisteredRealDisksInPullScheme)
+    {
+        TTestBasicRuntime runtime;
+        NProto::TStorageServiceConfig config;
+        config.SetUsePullSchemeForVolumeStatistics(true);
+        TTestEnv env(
+            runtime,
+            std::move(config),
+            NYdbStats::CreateVolumesStatsUploaderStub());
+        TStatsServiceClient client(runtime);
+
+        const auto diskActor = RegisterVolume(runtime, DefaultDiskId);
+        const auto copyActor = RegisterVolume(runtime, DefaultCopiedDiskId);
+
+        THashMap<TActorId, ui32> requestsByActor;
+        auto requestObserver = runtime.AddObserver<
+            TEvStatsService::TEvGetServiceStatisticsRequest>(
+            [&](auto& ev)
+            {
+                ++requestsByActor[ev->Recipient];
+                runtime.Send(
+                    new IEventHandle(
+                        ev->Sender,
+                        ev->Recipient,
+                        new TEvStatsService::TEvGetServiceStatisticsResponse(),
+                        0,
+                        ev->Cookie),
+                    0);
+                ev.Reset();
+            });
+
+        bool collected = false;
+        auto responseObserver = runtime.AddObserver<
+            TEvStatsService::TEvServiceStatisticsCombined>(
+            [&](auto& ev)
+            {
+                UNIT_ASSERT(!HasError(ev->Get()->Error));
+                collected = true;
+            });
+
+        const auto poll = [&]
+        {
+            requestsByActor.clear();
+            collected = false;
+            client.SendRequest(
+                MakeStorageStatsServiceId(),
+                std::make_unique<TEvents::TEvWakeup>());
+
+            TDispatchOptions options;
+            options.CustomFinalCondition = [&] { return collected; };
+            runtime.DispatchEvents(options, TDuration::Seconds(5));
+            UNIT_ASSERT(collected);
+        };
+
+        poll();
+        UNIT_ASSERT_VALUES_EQUAL(2, requestsByActor.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, requestsByActor.at(diskActor));
+        UNIT_ASSERT_VALUES_EQUAL(1, requestsByActor.at(copyActor));
+
+        // The last registered actor must stop being polled after unregistering.
+        UnregisterVolume(runtime, DefaultCopiedDiskId);
+        poll();
+        UNIT_ASSERT_VALUES_EQUAL(1, requestsByActor.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, requestsByActor.at(diskActor));
     }
 }
 
@@ -2405,7 +2759,7 @@ struct TServiceVolumeCountersTestEnv
     {
         auto diskCounters = CreatePartitionDiskCounters(
             EPublishingPolicy::Repl,
-            EHistogramCounterOption::ReportMultipleCounters);
+            TDiagnosticsConfig{});
 
         auto volumeCounters = CreateVolumeSelfCounters(
             EPublishingPolicy::Repl,

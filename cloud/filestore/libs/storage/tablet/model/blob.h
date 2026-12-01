@@ -6,9 +6,12 @@
 
 #include <cloud/storage/core/libs/tablet/model/commit.h>
 #include <cloud/storage/core/libs/tablet/model/partial_blob_id.h>
+#include <cloud/storage/core/protos/compression.pb.h>
 
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
+
+#include <memory>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -26,30 +29,52 @@ struct TMixedBlobMeta
 {
     TPartialBlobId BlobId;
     TVector<TBlock> Blocks;
+    std::unique_ptr<NCloud::NProto::TBlobCompressionInfo> CompressionInfo;
 
     TMixedBlobMeta() = default;
 
-    TMixedBlobMeta(const TPartialBlobId& blobId, TVector<TBlock> blocks)
+    TMixedBlobMeta(
+            const TPartialBlobId& blobId,
+            TVector<TBlock> blocks,
+            std::unique_ptr<NCloud::NProto::TBlobCompressionInfo>
+                compressionInfo)
         : BlobId(blobId)
         , Blocks(std::move(blocks))
+        , CompressionInfo(std::move(compressionInfo))
     {}
 };
+
+inline std::unique_ptr<NCloud::NProto::TBlobCompressionInfo>
+CloneCompressionInfo(
+    const NCloud::NProto::TBlobCompressionInfo* compressionInfo)
+{
+    if (!compressionInfo) {
+        return nullptr;
+    }
+    return std::make_unique<NCloud::NProto::TBlobCompressionInfo>(
+        *compressionInfo);
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
 struct TMixedBlob: TMixedBlobMeta
 {
-    TString BlobContent;
+    TVector<TBlockDataHolder> Content;
 
     TMixedBlob() = default;
 
     TMixedBlob(
             const TPartialBlobId& blobId,
             TVector<TBlock> blocks,
-            TString blobContent)
-        : TMixedBlobMeta(blobId, std::move(blocks))
-        , BlobContent(std::move(blobContent))
-    {}
+            TVector<TBlockDataHolder> content)
+        : TMixedBlobMeta(
+            blobId,
+            std::move(blocks),
+            nullptr /* compressionInfo */)
+        , Content(std::move(content))
+    {
+        Y_DEBUG_ABORT_UNLESS(Blocks.size() == Content.size());
+    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////

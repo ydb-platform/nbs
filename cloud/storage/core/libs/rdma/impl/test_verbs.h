@@ -38,6 +38,7 @@ struct TTestContext: TAtomicRefCount<TTestContext>
     TSpinLock CompletionLock;
     TAtomic PostRecvCounter = 0;
     std::atomic<ui32> RKey = 0;
+    std::atomic<ui32> MaxInlineData = 0;
 
     std::function<void(ibv_qp* qp, ibv_send_wr* wr)> PostSend;
     std::function<void(ibv_qp* qp, ibv_recv_wr* wr)> PostRecv;
@@ -65,8 +66,8 @@ struct TTestContext: TAtomicRefCount<TTestContext>
 
     // If set, overrides the default behavior of TTestVerbs::Connect. The test
     // can use it together with EnqueueAcceptEvent / EnqueueRejectEvent helpers
-    // to simulate custom server-side responses (e.g. specific reject messages
-    // or accept messages with a particular protocol version).
+    // to simulate custom server-side responses (e.g. specific reject or accept
+    // messages).
     std::function<void(rdma_cm_id* id, rdma_conn_param* param)> HandleConnect;
 
     // If set, called when server Accept() is invoked.
@@ -98,7 +99,14 @@ void CreateConnection(
     TTestContextPtr context,
     ui16 sendQueueSize,
     ui16 recvQueueSize,
-    ui32 maxBufferSize);
+    ui32 maxBufferSize,
+    ui32 maxEagerRequestBytes);
+// Enqueues an RDMA_CM_EVENT_CONNECT_REQUEST with the supplied private data
+// (typically a TConnectMessage followed by options).
+void CreateConnection(
+    TTestContextPtr context,
+    const void* privateData,
+    size_t privateDataLen);
 void Flush(TTestContextPtr context);
 void Disconnect(TTestContextPtr context);
 
@@ -112,7 +120,7 @@ void EnqueueAcceptEvent(
     size_t privateDataLen);
 
 // Enqueues an RDMA_CM_EVENT_REJECTED for the given connection with the
-// supplied private data (typically a TRejectMessage / TRejectMessage2).
+// supplied private data (typically a TRejectMessage).
 // Intended to be used from TTestContext::HandleConnect.
 void EnqueueRejectEvent(
     TTestContextPtr context,

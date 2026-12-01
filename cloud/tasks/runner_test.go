@@ -14,6 +14,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/tasks/common"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
+	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 	"github.com/ydb-platform/nbs/cloud/tasks/storage"
 	"github.com/ydb-platform/nbs/cloud/tasks/storage/mocks"
 	grpc_codes "google.golang.org/grpc/codes"
@@ -96,6 +97,48 @@ func (r *mockRunner) lockAndExecuteTask(
 
 	args := r.Called(ctx, taskInfo)
 	return args.Error(0)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type mockTaskWithRetryPolicy struct {
+	Task
+	ignoreRetryLimit bool
+}
+
+func (t *mockTaskWithRetryPolicy) IgnoreRetryLimit() bool {
+	return t.ignoreRetryLimit
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type mockTaskWithPreparedCompletion struct {
+	Task
+	runError    error
+	preparation func(context.Context, *persistence.Transaction) error
+}
+
+func (t *mockTaskWithPreparedCompletion) Run(
+	ctx context.Context,
+	execCtx ExecutionContext,
+) error {
+
+	err := execCtx.FinishWithNonCancellableErrorAndPreparation(
+		ctx, t.runError, t.preparation,
+	)
+	if err != nil {
+		return err
+	}
+
+	return t.runError
+}
+
+func (t *mockTaskWithPreparedCompletion) Cancel(
+	ctx context.Context,
+	execCtx ExecutionContext,
+) error {
+
+	return execCtx.FinishCancellationWithPreparation(ctx, t.preparation)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -802,41 +845,57 @@ func TestRunnerForRunRetriableErrorCountExceeded(t *testing.T) {
 }
 
 func TestRunnerForRunIgnoreRetryLimit(t *testing.T) {
-	ctx := newContext()
-	taskStorage := mocks.NewStorageMock()
-	task := NewTaskMock()
+	for _, count := range []uint64{0, 1, 2} {
+		t.Run(fmt.Sprintf("error_count_%d", count), func(t *testing.T) {
+			ctx := newContext()
+			taskStorage := mocks.NewStorageMock()
+			task := NewTaskMock()
 
-	execCtx := newTestExecutionContext(
-		task,
-		taskStorage,
-		storage.TaskState{
-			ID:                  taskID,
-			Status:              storage.TaskStatusRunning,
-			RetriableErrorCount: 1,
-		},
-	)
+			execCtx := newTestExecutionContext(
+				task,
+				taskStorage,
+				storage.TaskState{
+					ID:                  taskID,
+					Status:              storage.TaskStatusRunning,
+					RetriableErrorCount: count,
+					State:               []byte("before retry"),
+				},
+			)
 
-	err := errors.NewRetriableErrorWithIgnoreRetryLimit(assert.AnError)
-	task.On("Run", mock.Anything, execCtx).Run(func(args mock.Arguments) {
-	}).Return(err)
+			err := errors.NewRetriableErrorWithIgnoreRetryLimit(
+				assert.AnError,
+			)
+			task.On("Run", mock.Anything, execCtx).Return(err).Once()
 
-	state := storage.TaskState{
-		ID:                  taskID,
-		Status:              storage.TaskStatusRunning,
-		RetriableErrorCount: 2,
+			state := storage.TaskState{
+				ID:                  taskID,
+				Status:              storage.TaskStatusRunning,
+				RetriableErrorCount: count,
+				State:               []byte("after retry"),
+			}
+			task.On("Save").Return(state.State, nil).Once()
+			taskStorage.On(
+				"UpdateTask",
+				ctx,
+				mock.MatchedBy(matchesState(t, state)),
+			).Return(state, nil).Once()
+
+			runnerMetrics := &mockRunnerMetrics{}
+			runnerMetrics.On("OnExecutionError", err).Return().Once()
+
+			runner := runnerForRun{
+				metrics:                       runnerMetrics,
+				maxRetriableErrorCountDefault: 1,
+			}
+			runner.executeTask(ctx, execCtx, task)
+			mock.AssertExpectationsForObjects(
+				t,
+				task,
+				taskStorage,
+				runnerMetrics,
+			)
+		})
 	}
-	task.On("Save").Return(state.State, nil)
-	taskStorage.On("UpdateTask", ctx, mock.MatchedBy(matchesState(t, state))).Return(state, nil)
-
-	runnerMetrics := &mockRunnerMetrics{}
-	runnerMetrics.On("OnExecutionError", err).Return().Once()
-
-	runner := runnerForRun{
-		metrics:                       runnerMetrics,
-		maxRetriableErrorCountDefault: 1,
-	}
-	runner.executeTask(ctx, execCtx, task)
-	mock.AssertExpectationsForObjects(t, task, taskStorage, runnerMetrics)
 }
 
 func TestRunnerForRunGotNonRetriableError1(t *testing.T) {
@@ -1974,4 +2033,586 @@ func TestHeartbeats(t *testing.T) {
 	go startHeartbeats(ctx, 10*time.Millisecond, host, taskStorage, inflightTasksReporter)
 	wg.Wait()
 	mock.AssertExpectationsForObjects(t, taskStorage)
+}
+
+func TestRunnerForRunTaskRetryPolicy(t *testing.T) {
+	retriableErr := errors.NewRetriableError(assert.AnError)
+	unlimitedErr := errors.NewRetriableErrorWithIgnoreRetryLimit(
+		assert.AnError,
+	)
+
+	for _, test := range []struct {
+		name        string
+		ignoreLimit bool
+		err         error
+		status      storage.TaskStatus
+		count       uint64
+		exceeded    bool
+	}{
+		{
+			name:        "enabled",
+			ignoreLimit: true,
+			err:         retriableErr,
+			status:      storage.TaskStatusRunning,
+			count:       2,
+		},
+		{
+			name:     "disabled",
+			err:      retriableErr,
+			status:   storage.TaskStatusReadyToCancel,
+			count:    1,
+			exceeded: true,
+		},
+		{
+			name:   "error_flag",
+			err:    unlimitedErr,
+			status: storage.TaskStatusRunning,
+			count:  1,
+		},
+		{
+			name:        "non_retriable",
+			ignoreLimit: true,
+			err:         errors.NewNonRetriableError(retriableErr),
+			status:      storage.TaskStatusReadyToCancel,
+			count:       1,
+		},
+		{
+			name:        "non_cancellable",
+			ignoreLimit: true,
+			err: errors.NewNonCancellableError(
+				retriableErr,
+			),
+			status: storage.TaskStatusCancelled,
+			count:  1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := newContext()
+			taskStorage := mocks.NewStorageMock()
+			task := NewTaskMock()
+			policyTask := &mockTaskWithRetryPolicy{
+				Task:             task,
+				ignoreRetryLimit: test.ignoreLimit,
+			}
+
+			state := storage.TaskState{
+				ID:                  taskID,
+				Status:              storage.TaskStatusRunning,
+				RetriableErrorCount: 1,
+			}
+			execCtx := newTestExecutionContext(
+				policyTask, taskStorage, state,
+			)
+			task.On(
+				"Run", mock.Anything, execCtx,
+			).Return(test.err).Once()
+
+			state.Status = test.status
+			state.RetriableErrorCount = test.count
+			if test.status != storage.TaskStatusRunning {
+				state.ErrorCode = grpc_codes.Unknown
+				state.ErrorMessage = test.err.Error()
+			}
+
+			task.On("Save").Return(state.State, nil).Once()
+			taskStorage.On(
+				"UpdateTask",
+				ctx,
+				mock.MatchedBy(matchesState(t, state)),
+			).Return(state, nil).Once()
+
+			runnerMetrics := &mockRunnerMetrics{}
+			runnerMetrics.On(
+				"OnExecutionError", test.err,
+			).Return().Once()
+			if test.exceeded {
+				runnerMetrics.On(
+					"OnExecutionError", mock.Anything,
+				).Return().Once()
+			}
+
+			runner := runnerForRun{
+				metrics:                       runnerMetrics,
+				maxRetriableErrorCountDefault: 1,
+			}
+			runner.executeTask(ctx, execCtx, policyTask)
+			mock.AssertExpectationsForObjects(
+				t, task, taskStorage, runnerMetrics,
+			)
+		})
+	}
+}
+
+func TestRunnerFinishCancellationWithPreparation(t *testing.T) {
+	operationError := errors.NewDetailedErrorFull(
+		fmt.Errorf("operation failed"),
+		&errors.ErrorDetails{Code: 42, Message: "operation failure"},
+		true, // Silent.
+	)
+
+	for _, test := range []struct {
+		name          string
+		originalError error
+		result        error
+	}{
+		{
+			name: "cancel",
+		},
+		{
+			name:          "cancel_after_failure",
+			originalError: operationError,
+		},
+		{
+			name:          "cancel_with_terminal_error",
+			originalError: operationError,
+			result: errors.NewNonRetriableError(
+				assert.AnError,
+			),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := newContext()
+			taskStorage := mocks.NewStorageMock()
+			task := NewTaskMock()
+			state := storage.TaskState{
+				ID:           taskID,
+				GenerationID: 42,
+				Status:       storage.TaskStatusCancelling,
+				State:        []byte{1},
+			}
+
+			if test.originalError != nil {
+				state.SetError(test.originalError)
+			}
+
+			execCtx := newTestExecutionContext(
+				task, taskStorage, state,
+			)
+			state.Status = storage.TaskStatusCancelled
+			state.State = []byte{2}
+			storedState := state
+			storedState.EndedAt = time.Now()
+
+			tx := &persistence.Transaction{}
+			preparationCalls := 0
+			preparation := func(
+				ctx context.Context,
+				actualTx *persistence.Transaction,
+			) error {
+
+				require.Same(t, tx, actualTx)
+				preparationCalls++
+				return nil
+			}
+			task.On("Save").Return(state.State, nil).Once()
+			taskStorage.On(
+				"UpdateTaskWithPreparation",
+				mock.Anything,
+				mock.MatchedBy(matchesState(t, state)),
+				mock.Anything,
+			).Run(func(args mock.Arguments) {
+				prepare := args.Get(2).(func(
+					context.Context,
+					*persistence.Transaction,
+				) error)
+				err := prepare(
+					args.Get(0).(context.Context), tx,
+				)
+				require.NoError(t, err)
+			}).Return(storedState, nil).Once()
+
+			complete := execCtx.FinishCancellationWithPreparation
+			task.On(
+				"Cancel", mock.Anything, execCtx,
+			).Run(func(args mock.Arguments) {
+				ctx := args.Get(0).(context.Context)
+				err := complete(ctx, preparation)
+				require.NoError(t, err)
+
+				// Do not repeat preparation.
+				err = complete(ctx, preparation)
+				require.NoError(t, err)
+			}).Return(test.result).Once()
+
+			runnerMetrics := &mockRunnerMetrics{}
+			if test.result != nil {
+				runnerMetrics.On(
+					"OnExecutionError", test.result,
+				).Return().Once()
+			}
+
+			runner := runnerForCancel{metrics: runnerMetrics}
+			runner.executeTask(ctx, execCtx, task)
+
+			require.Equal(t, 1, preparationCalls)
+			require.Equal(t, storedState, execCtx.taskState)
+			mock.AssertExpectationsForObjects(
+				t, task, taskStorage, runnerMetrics,
+			)
+		})
+	}
+}
+
+func TestExecutionContextFinishCancellationRetry(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		saveError   error
+		updateError error
+	}{
+		{
+			name:      "serialization",
+			saveError: assert.AnError,
+		},
+		{
+			name:        "storage",
+			updateError: errors.NewRetriableError(assert.AnError),
+		},
+		{
+			name:        "generation",
+			updateError: errors.NewWrongGenerationError(),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := newContext()
+			taskStorage := mocks.NewStorageMock()
+			task := NewTaskMock()
+			initialState := storage.TaskState{
+				ID:           taskID,
+				GenerationID: 42,
+				Status:       storage.TaskStatusCancelling,
+				State:        []byte{1},
+			}
+
+			initialState.SetError(errors.NewNonRetriableError(
+				assert.AnError,
+			))
+			execCtx := newTestExecutionContext(
+				task, taskStorage, initialState,
+			)
+			state := initialState
+			state.State = []byte{2}
+			state.Status = storage.TaskStatusCancelled
+
+			preparation := func(
+				context.Context, *persistence.Transaction,
+			) error {
+
+				return nil
+			}
+			if test.saveError != nil {
+				task.On("Save").Return(
+					[]byte(nil), test.saveError,
+				).Once()
+			} else {
+				task.On("Save").Return(state.State, nil).Once()
+				taskStorage.On(
+					"UpdateTaskWithPreparation",
+					ctx,
+					mock.Anything,
+					mock.Anything,
+				).Run(
+					matchesStateCallback(t, state),
+				).Return(
+					storage.TaskState{}, test.updateError,
+				).Once()
+			}
+
+			err := execCtx.FinishCancellationWithPreparation(
+				ctx, preparation,
+			)
+			expectedError := test.updateError
+			if test.saveError != nil {
+				expectedError = test.saveError
+			}
+
+			require.ErrorIs(t, err, expectedError)
+			require.Equal(t, initialState, execCtx.taskState)
+			require.False(t, execCtx.finished)
+
+			// Resume from the last saved state with a new generation.
+			initialState.GenerationID++
+			state.GenerationID = initialState.GenerationID
+			execCtx = newTestExecutionContext(
+				task, taskStorage, initialState,
+			)
+			storedState := state
+			storedState.EndedAt = time.Now()
+
+			task.On("Save").Return(state.State, nil).Once()
+			checkState := matchesStateCallback(t, state)
+			taskStorage.On(
+				"UpdateTaskWithPreparation",
+				ctx,
+				mock.Anything,
+				mock.Anything,
+			).Run(func(args mock.Arguments) {
+				checkState(args)
+				prepare := args.Get(2).(func(
+					context.Context,
+					*persistence.Transaction,
+				) error)
+				err := prepare(ctx, &persistence.Transaction{})
+				require.NoError(t, err)
+			}).Return(storedState, nil).Once()
+
+			err = execCtx.FinishCancellationWithPreparation(
+				ctx, preparation,
+			)
+			require.NoError(t, err)
+			require.True(t, execCtx.finished)
+			require.Equal(t, storedState, execCtx.taskState)
+			mock.AssertExpectationsForObjects(t, task, taskStorage)
+		})
+	}
+}
+
+func TestRunnerFinishWithNonCancellableErrorAndPreparation(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		nonCancellable bool
+		errorMetric    string
+	}{
+		{
+			name:        "cancellable",
+			errorMetric: "OnExecutionError",
+		},
+		{
+			name:           "non_cancellable",
+			nonCancellable: true,
+			errorMetric:    "OnExecutionErrorIgnoreSilence",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := newContext()
+			taskStorage := mocks.NewStorageMock()
+			task := NewTaskMock()
+			state := storage.TaskState{
+				ID:             taskID,
+				GenerationID:   42,
+				Status:         storage.TaskStatusRunning,
+				State:          []byte{1},
+				NonCancellable: test.nonCancellable,
+			}
+
+			execCtx := newTestExecutionContext(task, taskStorage, state)
+			operationError := errors.NewDetailedErrorFull(
+				fmt.Errorf("operation failed"),
+				&errors.ErrorDetails{Code: 42, Message: "operation failure"},
+				true, // Silent.
+			)
+			taskError := errors.NewNonCancellableError(operationError)
+			state.Status = storage.TaskStatusCancelled
+			state.State = []byte{2}
+			state.SetError(taskError)
+			storedState := state
+			storedState.EndedAt = time.Now()
+
+			tx := &persistence.Transaction{}
+			preparationCalls := 0
+			preparation := func(
+				ctx context.Context,
+				actualTx *persistence.Transaction,
+			) error {
+
+				require.Same(t, tx, actualTx)
+				preparationCalls++
+				return nil
+			}
+			task.On("Save").Return(state.State, nil).Once()
+			taskStorage.On(
+				"UpdateTaskWithPreparation",
+				mock.Anything,
+				mock.MatchedBy(matchesState(t, state)),
+				mock.Anything,
+			).Run(func(args mock.Arguments) {
+				prepare := args.Get(2).(func(
+					context.Context, *persistence.Transaction,
+				) error)
+				err := prepare(args.Get(0).(context.Context), tx)
+				require.NoError(t, err)
+			}).Return(storedState, nil).Once()
+
+			task.On("Run", mock.Anything, execCtx).Run(func(args mock.Arguments) {
+				ctx := args.Get(0).(context.Context)
+				err := execCtx.FinishWithNonCancellableErrorAndPreparation(
+					ctx, taskError, preparation,
+				)
+				require.NoError(t, err)
+
+				// Do not repeat preparation.
+				err = execCtx.FinishWithNonCancellableErrorAndPreparation(
+					ctx, taskError, preparation,
+				)
+				require.NoError(t, err)
+			}).Return(taskError).Once()
+
+			runnerMetrics := &mockRunnerMetrics{}
+			runnerMetrics.On(test.errorMetric, taskError).Return().Once()
+			runner := runnerForRun{metrics: runnerMetrics}
+			runner.executeTask(ctx, execCtx, task)
+
+			require.Equal(t, 1, preparationCalls)
+			require.Equal(t, storedState, execCtx.taskState)
+			mock.AssertExpectationsForObjects(t, task, taskStorage, runnerMetrics)
+		})
+	}
+}
+
+func TestRunnerPreparedCompletionFailure(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		run    bool
+		err    error
+		status storage.TaskStatus
+	}{
+		{
+			name:   "cancel_retriable",
+			err:    errors.NewRetriableError(assert.AnError),
+			status: storage.TaskStatusCancelling,
+		},
+		{
+			name:   "cancel_non_retriable",
+			err:    errors.NewNonRetriableError(assert.AnError),
+			status: storage.TaskStatusCancelled,
+		},
+		{
+			name:   "run_retriable",
+			run:    true,
+			err:    errors.NewRetriableError(assert.AnError),
+			status: storage.TaskStatusRunning,
+		},
+		{
+			name:   "run_non_retriable",
+			run:    true,
+			err:    errors.NewNonRetriableError(assert.AnError),
+			status: storage.TaskStatusReadyToCancel,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := newContext()
+			taskStorage := mocks.NewStorageMock()
+			taskStorage.Test(t)
+			taskMock := NewTaskMock()
+			taskMock.Test(t)
+			runnerMetrics := &mockRunnerMetrics{}
+			runnerMetrics.Test(t)
+			initialState := storage.TaskState{
+				ID:           taskID,
+				GenerationID: 42,
+				Status:       storage.TaskStatusCancelling,
+				State:        []byte{1},
+			}
+
+			if test.run {
+				initialState.Status = storage.TaskStatusRunning
+			} else {
+				initialState.SetError(errors.NewNonRetriableErrorf(
+					"original task error",
+				))
+			}
+
+			preparationCalls := 0
+			task := &mockTaskWithPreparedCompletion{
+				Task: taskMock,
+				runError: errors.NewNonCancellableErrorf(
+					"run failed",
+				),
+				preparation: func(
+					context.Context, *persistence.Transaction,
+				) error {
+
+					preparationCalls++
+					return test.err
+				},
+			}
+
+			execCtx := newTestExecutionContext(
+				task, taskStorage, initialState,
+			)
+			savedState := []byte{2}
+			preparedState := initialState
+			preparedState.State = savedState
+			preparedState.Status = storage.TaskStatusCancelled
+			if test.run {
+				preparedState.SetError(task.runError)
+			}
+
+			checkPreparedState := matchesStateCallback(t, preparedState)
+			taskStorage.On(
+				"UpdateTaskWithPreparation",
+				mock.Anything,
+				mock.Anything,
+				mock.Anything,
+			).Run(func(args mock.Arguments) {
+				checkPreparedState(args)
+				prepare := args.Get(2).(func(
+					context.Context, *persistence.Transaction,
+				) error)
+				err := prepare(
+					args.Get(0).(context.Context),
+					&persistence.Transaction{},
+				)
+				require.ErrorIs(t, err, test.err)
+			}).Return(storage.TaskState{}, test.err).Once()
+
+			state := initialState
+			state.Status = test.status
+			writeState := test.run ||
+				test.status == storage.TaskStatusCancelled
+			saveCount := 1
+			if writeState {
+				saveCount++
+				state.State = savedState
+				if test.run {
+					if test.status == storage.TaskStatusRunning {
+						state.RetriableErrorCount++
+					} else {
+						state.SetError(test.err)
+					}
+				}
+			}
+
+			storedState := state
+			if test.status == storage.TaskStatusCancelled {
+				storedState.EndedAt = time.Now()
+			}
+
+			taskMock.On("Save").Return(savedState, nil).Times(saveCount)
+			if writeState {
+				taskStorage.On(
+					"UpdateTask",
+					ctx,
+					mock.Anything,
+				).Run(
+					matchesStateCallback(t, state),
+				).Return(storedState, nil).Once()
+			}
+
+			runnerMetrics.On(
+				"OnExecutionError", test.err,
+			).Return().Once()
+			if test.run {
+				runner := runnerForRun{
+					metrics:                       runnerMetrics,
+					maxRetriableErrorCountDefault: 1,
+				}
+
+				runner.executeTask(ctx, execCtx, task)
+			} else {
+				runner := runnerForCancel{metrics: runnerMetrics}
+				runner.executeTask(ctx, execCtx, task)
+			}
+
+			require.Equal(t, 1, preparationCalls)
+			require.Equal(t, storedState, execCtx.taskState)
+			require.Equal(
+				t,
+				test.status == storage.TaskStatusCancelled,
+				execCtx.finished,
+			)
+			mock.AssertExpectationsForObjects(
+				t, taskMock, taskStorage, runnerMetrics,
+			)
+		})
+	}
 }

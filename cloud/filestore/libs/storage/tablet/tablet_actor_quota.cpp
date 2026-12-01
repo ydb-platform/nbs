@@ -11,55 +11,78 @@ using namespace NActors;
 using namespace NKikimr;
 using namespace NKikimr::NTabletFlatExecutor;
 
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+NProto::TError ValidateQuotaName(const TString& name)
+{
+    if (name.empty()) {
+        return MakeError(E_ARGUMENT, "quota name must be non-empty");
+    }
+
+    if (name.size() > MaxQuotaName) {
+        return MakeError(E_ARGUMENT, "quota name is too long");
+    }
+
+    return {};
+}
+
+template <typename TRequest>
+NProto::TError ValidateQuotaKey(bool isMainTablet, const TRequest& request)
+{
+    // the main tablet assigns quota ids, the shards receive them from it
+    if (isMainTablet) {
+        if (!request.HasName()) {
+            return MakeError(E_ARGUMENT, "quota name must be set");
+        }
+
+        return ValidateQuotaName(request.GetName());
+    }
+
+    if (!request.GetQuotaId()) {
+        return MakeError(E_ARGUMENT, "quotaId must be non-zero");
+    }
+
+    return {};
+}
+
+}   // namespace
+
 ////////////////////////////////////////////////////////////////////////////////
 
 void TIndexTabletActor::HandleSetQuota(
-    const TEvIndexTablet::TEvSetQuotaRequest::TPtr& ev,
+    const TEvService::TEvSetQuotaRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    auto* msg = ev->Get();
+    auto validator = [this](const NProto::TSetQuotaRequest& request)
+    {
+        return ValidateQuotaKey(IsMainTablet(), request);
+    };
 
-    LOG_DEBUG(
-        ctx,
-        TFileStoreComponents::TABLET,
-        "%s SetQuota started (quotaId: %u, maxBytes: %lu, maxNodes: %lu)",
-        LogTag.c_str(),
-        msg->Record.GetQuotaId(),
-        msg->Record.GetMaxBytes(),
-        msg->Record.GetMaxNodes());
+    if (!AcceptRequestNoSession<TEvService::TSetQuotaMethod>(
+            ev,
+            ctx,
+            validator))
+    {
+        return;
+    }
+
+    auto* msg = ev->Get();
 
     auto requestInfo = CreateRequestInfo(
         ev->Sender,
         ev->Cookie,
-        MakeIntrusive<TCallContext>());
+        msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
-    if (!msg->Record.GetQuotaId()) {
-        auto response =
-            std::make_unique<TEvIndexTablet::TEvSetQuotaResponse>(MakeError(
-                E_ARGUMENT,
-                "quotaId must be non-zero"));
-        NCloud::Reply(ctx, *requestInfo, std::move(response));
-        return;
-    }
-
-    if (!FindQuota(msg->Record.GetQuotaId()) && GetQuotaCount() >= MaxQuotas)
-    {
-        auto response =
-            std::make_unique<TEvIndexTablet::TEvSetQuotaResponse>(MakeError(
-                E_ARGUMENT,
-                TStringBuilder()
-                    << "too many quotas, limit is " << MaxQuotas));
-        NCloud::Reply(ctx, *requestInfo, std::move(response));
-        return;
-    }
-
-    AddInFlightRequest<TEvIndexTablet::TSetQuotaMethod>(*requestInfo);
+    AddInFlightRequest<TEvService::TSetQuotaMethod>(*requestInfo);
 
     ExecuteTx<TSetQuota>(
         ctx,
         std::move(requestInfo),
         msg->Record.GetQuotaId(),
+        msg->Record.GetName(),
         msg->Record.GetMaxBytes(),
         msg->Record.GetMaxNodes());
 }
@@ -80,9 +103,26 @@ void TIndexTabletActor::ExecuteTx_SetQuota(
     TTxIndexTablet::TSetQuota& args)
 {
     auto db = CreateIndexTabletDatabase(tx.DB);
+
+    ui32 quotaId = args.QuotaId;
+    if (!quotaId) {
+        // main tablet: the name is the idempotency key
+        if (const auto* existing = FindQuotaByName(args.Name)) {
+            quotaId = existing->GetQuotaId();
+        }
+    }
+
+    // only the main tablet decides which quotas exist: a shard may still hold
+    // quotas deleted on the main tablet until it is synchronized
+    if (IsMainTablet() && !quotaId && GetQuotaCount() >= MaxQuotas) {
+        args.Error = MakeError(E_ARGUMENT, "too many quotas");
+        return;
+    }
+
     args.Quota = SetQuota(
         *db,
-        args.QuotaId,
+        quotaId,
+        args.Name,
         args.MaxBytes,
         args.MaxNodes,
         ctx.Now());
@@ -94,46 +134,44 @@ void TIndexTabletActor::CompleteTx_SetQuota(
 {
     RemoveInFlightRequest(*args.RequestInfo);
 
-    LOG_DEBUG(
-        ctx,
-        TFileStoreComponents::TABLET,
-        "%s SetQuota completed (%s)",
-        LogTag.c_str(),
-        FormatError(args.Error).c_str());
-
     auto response =
-        std::make_unique<TEvIndexTablet::TEvSetQuotaResponse>(args.Error);
+        std::make_unique<TEvService::TEvSetQuotaResponse>(args.Error);
     if (!HasError(args.Error)) {
         *response->Record.MutableQuota() = args.Quota;
     }
 
-    if (HasError(args.Error) ||
-        GetFileSystem().GetShardFileSystemIds().empty() || !IsMainTablet())
-    {
+    CompleteResponse<TEvService::TSetQuotaMethod>(
+        response->Record,
+        args.RequestInfo->CallContext,
+        ctx);
+
+    // only the main tablet propagates quota changes to the shards
+    const auto& shards = GetFileSystem().GetShardFileSystemIds();
+    auto shardIds = IsMainTablet()
+                        ? TVector<TString>(shards.begin(), shards.end())
+                        : TVector<TString>();
+    if (HasError(args.Error) || shardIds.empty()) {
         NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
         return;
-    }
-
-    TVector<TString> shardIds;
-    for (const auto& shardId: GetFileSystem().GetShardFileSystemIds()) {
-        shardIds.push_back(shardId);
     }
 
     LOG_INFO(
         ctx,
         TFileStoreComponents::TABLET,
-        "%s Propagating SetQuota to shards (%s)",
+        "%s Propagating SetQuota %u (%s) to shards (%s)",
         LogTag.c_str(),
+        args.Quota.GetQuotaId(),
+        args.Quota.GetName().c_str(),
         JoinSeq(",", shardIds).c_str());
 
-    NProtoPrivate::TSetQuotaRequest request;
-    request.SetQuotaId(args.QuotaId);
+    NProto::TSetQuotaRequest request;
+    request.SetQuotaId(args.Quota.GetQuotaId());
     request.SetMaxBytes(args.MaxBytes);
     request.SetMaxNodes(args.MaxNodes);
 
     auto actor = std::make_unique<TShardRequestActor<
-        TEvIndexTablet::TEvSetQuotaRequest,
-        TEvIndexTablet::TEvSetQuotaResponse>>(
+        TEvService::TEvSetQuotaRequest,
+        TEvService::TEvSetQuotaResponse>>(
         LogTag,
         SelfId(),
         std::move(args.RequestInfo),
@@ -148,30 +186,37 @@ void TIndexTabletActor::CompleteTx_SetQuota(
 ////////////////////////////////////////////////////////////////////////////////
 
 void TIndexTabletActor::HandleDeleteQuota(
-    const TEvIndexTablet::TEvDeleteQuotaRequest::TPtr& ev,
+    const TEvService::TEvDeleteQuotaRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    auto* msg = ev->Get();
+    auto validator = [this](const NProto::TDeleteQuotaRequest& request)
+    {
+        return ValidateQuotaKey(IsMainTablet(), request);
+    };
 
-    LOG_DEBUG(
-        ctx,
-        TFileStoreComponents::TABLET,
-        "%s DeleteQuota started (quotaId: %u)",
-        LogTag.c_str(),
-        msg->Record.GetQuotaId());
+    if (!AcceptRequestNoSession<TEvService::TDeleteQuotaMethod>(
+            ev,
+            ctx,
+            validator))
+    {
+        return;
+    }
+
+    auto* msg = ev->Get();
 
     auto requestInfo = CreateRequestInfo(
         ev->Sender,
         ev->Cookie,
-        MakeIntrusive<TCallContext>());
+        msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
-    AddInFlightRequest<TEvIndexTablet::TDeleteQuotaMethod>(*requestInfo);
+    AddInFlightRequest<TEvService::TDeleteQuotaMethod>(*requestInfo);
 
     ExecuteTx<TDeleteQuota>(
         ctx,
         std::move(requestInfo),
-        msg->Record.GetQuotaId());
+        msg->Record.GetQuotaId(),
+        msg->Record.GetName());
 }
 
 bool TIndexTabletActor::PrepareTx_DeleteQuota(
@@ -191,8 +236,19 @@ void TIndexTabletActor::ExecuteTx_DeleteQuota(
 {
     Y_UNUSED(ctx);
 
+    ui32 quotaId = args.QuotaId;
+    if (!quotaId) {
+        // main tablet: deleting a non-existent quota is a no-op
+        const auto* quota = FindQuotaByName(args.Name);
+        if (!quota) {
+            return;
+        }
+        quotaId = quota->GetQuotaId();
+    }
+
     auto db = CreateIndexTabletDatabase(tx.DB);
-    DeleteQuota(*db, args.QuotaId);
+    DeleteQuota(*db, quotaId);
+    args.DeletedQuotaId = quotaId;
 }
 
 void TIndexTabletActor::CompleteTx_DeleteQuota(
@@ -201,41 +257,41 @@ void TIndexTabletActor::CompleteTx_DeleteQuota(
 {
     RemoveInFlightRequest(*args.RequestInfo);
 
-    LOG_DEBUG(
-        ctx,
-        TFileStoreComponents::TABLET,
-        "%s DeleteQuota completed (%s)",
-        LogTag.c_str(),
-        FormatError(args.Error).c_str());
-
     auto response =
-        std::make_unique<TEvIndexTablet::TEvDeleteQuotaResponse>(args.Error);
+        std::make_unique<TEvService::TEvDeleteQuotaResponse>(args.Error);
 
-    if (HasError(args.Error) ||
-        GetFileSystem().GetShardFileSystemIds().empty() || !IsMainTablet())
-    {
+    CompleteResponse<TEvService::TDeleteQuotaMethod>(
+        response->Record,
+        args.RequestInfo->CallContext,
+        ctx);
+
+    // only the main tablet propagates quota changes to the shards
+    const auto& shards = GetFileSystem().GetShardFileSystemIds();
+    auto shardIds = IsMainTablet()
+                        ? TVector<TString>(shards.begin(), shards.end())
+                        : TVector<TString>();
+    if (HasError(args.Error) || !args.DeletedQuotaId || shardIds.empty()) {
         NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
         return;
     }
 
-    TVector<TString> shardIds;
-    for (const auto& shardId: GetFileSystem().GetShardFileSystemIds()) {
-        shardIds.push_back(shardId);
-    }
-
+    // if the propagation fails, the shards keep the quota until they are
+    // synchronized with the main tablet: a retry by name is a no-op, since
+    // the name is already gone
     LOG_INFO(
         ctx,
         TFileStoreComponents::TABLET,
-        "%s Propagating DeleteQuota to shards (%s)",
+        "%s Propagating DeleteQuota %u to shards (%s)",
         LogTag.c_str(),
+        args.DeletedQuotaId,
         JoinSeq(",", shardIds).c_str());
 
-    NProtoPrivate::TDeleteQuotaRequest request;
-    request.SetQuotaId(args.QuotaId);
+    NProto::TDeleteQuotaRequest request;
+    request.SetQuotaId(args.DeletedQuotaId);
 
     auto actor = std::make_unique<TShardRequestActor<
-        TEvIndexTablet::TEvDeleteQuotaRequest,
-        TEvIndexTablet::TEvDeleteQuotaResponse>>(
+        TEvService::TEvDeleteQuotaRequest,
+        TEvService::TEvDeleteQuotaResponse>>(
         LogTag,
         SelfId(),
         std::move(args.RequestInfo),
@@ -250,10 +306,20 @@ void TIndexTabletActor::CompleteTx_DeleteQuota(
 ////////////////////////////////////////////////////////////////////////////////
 
 void TIndexTabletActor::HandleListQuotas(
-    const TEvIndexTablet::TEvListQuotasRequest::TPtr& ev,
+    const TEvService::TEvListQuotasRequest::TPtr& ev,
     const TActorContext& ctx)
 {
-    auto response = std::make_unique<TEvIndexTablet::TEvListQuotasResponse>();
+    if (!AcceptRequestNoSession<TEvService::TListQuotasMethod>(
+            ev,
+            ctx,
+            {} /* validator */))
+    {
+        return;
+    }
+
+    auto* msg = ev->Get();
+
+    auto response = std::make_unique<TEvService::TEvListQuotasResponse>();
 
     auto quotas = GetQuotas();
     for (auto& quota: quotas) {
@@ -267,12 +333,10 @@ void TIndexTabletActor::HandleListQuotas(
         proto->SetUsedNodes(usage.UsedNodes);
     }
 
-    LOG_DEBUG(
-        ctx,
-        TFileStoreComponents::TABLET,
-        "%s ListQuotas completed (count: %lu)",
-        LogTag.c_str(),
-        quotas.size());
+    CompleteResponse<TEvService::TListQuotasMethod>(
+        response->Record,
+        msg->CallContext,
+        ctx);
 
     NCloud::Reply(ctx, *ev, std::move(response));
 }

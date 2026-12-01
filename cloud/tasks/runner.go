@@ -257,10 +257,16 @@ func (r *runnerForRun) executeTask(
 
 	retriableError := errors.NewEmptyRetriableError()
 	if errors.As(err, &retriableError) {
+		ignoreRetryLimit := retriableError.IgnoreRetryLimit
+		if policy, ok := task.(TaskWithRetryPolicy); ok {
+			ignoreRetryLimit = ignoreRetryLimit ||
+				policy.IgnoreRetryLimit()
+		}
+
 		maxRetriableErrorCountReached := execCtx.getRetriableErrorCount() >=
 			r.getMaxRetriableErrorCount(taskType)
 
-		if !retriableError.IgnoreRetryLimit && maxRetriableErrorCountReached {
+		if !ignoreRetryLimit && maxRetriableErrorCountReached {
 			logError(
 				ctx,
 				err,
@@ -279,12 +285,17 @@ func (r *runnerForRun) executeTask(
 			return
 		}
 
-		err = execCtx.incrementRetriableErrorCount(ctx)
+		if retriableError.IgnoreRetryLimit {
+			err = execCtx.SaveState(ctx)
+		} else {
+			err = execCtx.incrementRetriableErrorCount(ctx)
+		}
 		if err != nil {
 			logError(
 				ctx,
 				err,
-				"failed to increment retriable error count for %v with task id %v",
+				"failed to save state after retriable error for %v "+
+					"with task id %v",
 				taskType,
 				taskID,
 			)

@@ -66,6 +66,10 @@ struct TOptions
     ui8 QpMinRnrTimer = 0;
     bool UseMemoryWindows = false;
     ui32 MemoryWindowsPoolSize = 0;
+    ui32 MaxEagerRequestBytes = 0;
+    ui32 MaxEagerResponseBytes = 0;
+    ui32 MaxInlineRequestBytes = 0;
+    ui32 MaxInlineResponseBytes = 0;
 
     // storage options
     EStorageKind StorageKind = EStorageKind::Null;

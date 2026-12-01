@@ -12,7 +12,7 @@ class TBootstrapLocal final
     : public TBootstrapBase
 {
 private:
-    TConfigInitializerLocalPtr Configs;
+    TConfigInitializerLocalPtr ConfigInitializer;
 
 public:
     TBootstrapLocal(IDeviceHandlerFactoryPtr deviceHandlerFactory);
@@ -53,6 +53,7 @@ protected:
     void InitRdmaRequestServer() override;
 
     void SetupCellManager() override;
+    void SetupCellProxy() override;
     void SetupCellMonitoringActor() override;
     IBlockStorePtr WrapServiceForInterCellForward(
         IBlockStorePtr authorized,
