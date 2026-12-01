@@ -56,6 +56,9 @@ void TShadowDiskReadAvailability::UpdateAcquiredDevices(
     const TDevices& acquired)
 {
     UnacquiredDevices = FindUnacquiredDevices(devices, acquired);
+    if (!UnacquiredDevices->LastUnacquiredBlockIndex) {
+        UnavailableReadsSince.reset();
+    }
 }
 
 NProto::TError TShadowDiskReadAvailability::CheckRead(

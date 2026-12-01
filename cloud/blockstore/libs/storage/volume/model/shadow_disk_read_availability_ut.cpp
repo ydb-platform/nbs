@@ -47,12 +47,7 @@ Y_UNIT_TEST_SUITE(TShadowDiskReadAvailabilityTest)
             availability
                 .CheckRead(TBlockRange64::MakeOneBlock(0), now + timeout)
                 .GetCode());
-        UNIT_ASSERT_VALUES_EQUAL(
-            S_OK,
-            availability
-                .CheckRead(TBlockRange64::MakeOneBlock(100), now + timeout)
-                .GetCode());
-
+        // Full recovery resets the timer even without an intervening read.
         availability.UpdateAcquiredDevices(devices, devices);
         acquired.Clear();
         availability.UpdateAcquiredDevices(devices, acquired);
