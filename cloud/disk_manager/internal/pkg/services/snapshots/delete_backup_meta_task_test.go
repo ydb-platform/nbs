@@ -108,3 +108,57 @@ func TestDeleteBackupMetaTask(t *testing.T) {
 	_, err = s3.GetObject(ctx, backupTestBucket, backupS3.Key(metaKey))
 	require.Error(t, err)
 }
+
+// A snapshot whose record has no disk ID has no valid key for its meta: only
+// its data is deleted.
+func TestDeleteBackupMetaTaskDeletesDataOfSnapshotWithoutDisk(t *testing.T) {
+	ctx := test.NewContext()
+
+	storage := resources_mocks.NewStorageMock()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+	execCtx.On("GetTaskID").Return("delete-meta")
+
+	scheduler.On(
+		"ScheduleTask",
+		mock.Anything,
+		"dataplane.DeleteBackupSnapshotData",
+		"",
+		mock.MatchedBy(func(request *dataplane_protos.DeleteBackupSnapshotDataRequest) bool {
+			return request.SnapshotId == "snap1"
+		}),
+	).Return("dataplane1", nil)
+	scheduler.On(
+		"WaitTask",
+		mock.Anything,
+		execCtx,
+		"dataplane1",
+	).Return(&empty.Empty{}, nil)
+	storage.On(
+		"GetSnapshotBackupDeleteQueue",
+		mock.Anything,
+		10,
+	).Return([]resources.SnapshotBackupID{{SnapshotID: "snap1"}}, nil).Once()
+	storage.On(
+		"GetSnapshotBackupDeleteQueue",
+		mock.Anything,
+		10,
+	).Return([]resources.SnapshotBackupID{}, nil).Once()
+	storage.On(
+		"SnapshotBackupDeletionsCompleted",
+		mock.Anything,
+		[]string{"snap1"},
+	).Return(nil)
+
+	task := &deleteBackupMetaTask{
+		scheduler: scheduler,
+		storage:   storage,
+		// The task must not touch the bucket for such a snapshot.
+		backupS3:  nil,
+		batchSize: 10,
+	}
+
+	err := task.Run(ctx, execCtx)
+	require.True(t, errors.Is(err, errors.NewInterruptExecutionError()))
+	mock.AssertExpectationsForObjects(t, storage, scheduler, execCtx)
+}
