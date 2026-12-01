@@ -100,7 +100,7 @@ struct TParseError
     TString Message;
 };
 
-// Also keeps the expression depth bounded
+// Keeps the expression depth bounded
 constexpr size_t MaxQueryLength = 16_KB;
 
 TResultOrError<TSelect> Parse(TStringBuf input);

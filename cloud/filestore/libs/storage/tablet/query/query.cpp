@@ -9,9 +9,6 @@ namespace NCloud::NFileStore::NStorage::NQuery {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Flex uses 2 extra bytes for its end-of-buffer markers
-static_assert(MaxQueryLength <= static_cast<size_t>(Max<int>() - 2));
-
 TResultOrError<TSelect> Parse(TStringBuf input)
 {
     if (input.size() > MaxQueryLength) {
