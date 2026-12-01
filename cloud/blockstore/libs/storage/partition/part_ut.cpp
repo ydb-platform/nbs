@@ -1025,13 +1025,18 @@ void InitTestActorRuntime(
     cps->Add()->SetDataKind(static_cast<ui32>(EChannelDataKind::Log));
     cps->Add()->SetDataKind(static_cast<ui32>(EChannelDataKind::Index));
 
-    for (ui32 i = 0; i < channelCount - DataChannelOffset - 1; ++i) {
+    const ui32 freshChannelCount = partitionInfo.HasFreshChannel ? 1 : 0;
+    for (ui32 i = 0; i < channelCount - DataChannelOffset - freshChannelCount;
+         ++i)
+    {
         cps->Add()->SetDataKind(static_cast<ui32>(
             i < partitionInfo.MixedChannelCount ? EChannelDataKind::Mixed
                                                 : EChannelDataKind::Merged));
     }
 
-    cps->Add()->SetDataKind(static_cast<ui32>(EChannelDataKind::Fresh));
+    if (partitionInfo.HasFreshChannel) {
+        cps->Add()->SetDataKind(static_cast<ui32>(EChannelDataKind::Fresh));
+    }
 
     auto diagConfig = CreateTestDiagnosticsConfig(std::move(diagnosticsConfig));
 
