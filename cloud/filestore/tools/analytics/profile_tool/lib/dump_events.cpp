@@ -1,7 +1,7 @@
-#include "command.h"
-
-#include "common_filter_params.h"
 #include "dump_events.h"
+
+#include "command.h"
+#include "common_filter_params.h"
 #include "public.h"
 
 #include <cloud/filestore/libs/diagnostics/events/profile_events.ev.pb.h>
@@ -61,34 +61,22 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void PrintAvailableSpace(const char* location, ui64 availableBytes)
-{
-    Cerr << "Free space " << location << " is " << FormatByteSize(availableBytes)
-         << " (" << availableBytes << " bytes)." << Endl;
-}
+constexpr auto UnknownSpace = std::numeric_limits<std::uintmax_t>::max();
 
-TMaybe<ui64> ReportDumpSpace()
+TMaybe<ui64> GetAvailableBytes(const TString& path)
 {
-    constexpr auto Unknown = std::numeric_limits<std::uintmax_t>::max();
     std::error_code error;
-    const auto rootSpace = std::filesystem::space("/", error);
-    TMaybe<ui64> availableBytes;
+    const auto space = std::filesystem::space(path.c_str(), error);
     if (error) {
-        Cerr << "Cannot check free space on /: " << error.message() << Endl;
-    } else if (rootSpace.available == Unknown) {
-        Cerr << "Cannot determine free space on /" << Endl;
-    } else {
-        availableBytes = rootSpace.available;
-        PrintAvailableSpace("on /", *availableBytes);
+        Cerr << "Cannot check free space on " << path << ": "
+             << error.message() << Endl;
+        return Nothing();
     }
-
-    const auto cwdSpace = std::filesystem::space(".", error);
-    if (!error && cwdSpace.available != Unknown &&
-        (!availableBytes || cwdSpace.available != *availableBytes))
-    {
-        PrintAvailableSpace("in the current directory", cwdSpace.available);
+    if (space.available == UnknownSpace) {
+        Cerr << "Cannot determine free space on " << path << Endl;
+        return Nothing();
     }
-    return availableBytes;
+    return space.available;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -98,7 +86,6 @@ class TDumpEventsCommand final
 {
 private:
     const TCommonFilterParams CommonFilterParams;
-    const TDiskSpaceReader ReadDiskSpace;
 
     IRequestFilterPtr Filter = CreateRequestFilterAccept();
 
@@ -110,9 +97,8 @@ private:
     bool SkipDiskSpaceCheck = false;
 
 public:
-    explicit TDumpEventsCommand(TDiskSpaceReader readDiskSpace = ReportDumpSpace)
+    TDumpEventsCommand()
         : CommonFilterParams(Opts)
-        , ReadDiskSpace(readDiskSpace)
     {
         const auto requestTypes = GetRequestTypes();
         TVector<TString> requestNames;
@@ -243,7 +229,7 @@ public:
 
     int Execute() override
     {
-        if (!SkipDiskSpaceCheck && !CheckDiskSpace()) {
+        if (!SkipDiskSpaceCheck && !CheckDiskSpace(ProfileLogFiles, "/")) {
             Cerr << "Dump aborted. Skipping the disk space check can fill the "
                     "disk. Use --skip-disk-space-check only after verifying "
                     "there is enough free space for the dump."
@@ -252,40 +238,7 @@ public:
         }
 
         TEventProcessor processor(Filter);
-        const int result = ProcessProfileLogs(processor);
-        return result;
-    }
-
-private:
-    bool CheckDiskSpace()
-    {
-        const auto estimatedBytes = EstimateDumpSize(ProfileLogFiles);
-        if (!estimatedBytes) {
-            return false;
-        }
-        if (*estimatedBytes == 0) {
-            return true;
-        }
-
-        Cerr << "Estimated dump size is about "
-             << FormatByteSize(*estimatedBytes) << " (" << *estimatedBytes
-             << " bytes) at " << DumpSizeMultiplier
-             << " times the compressed input size ("
-             << FormatByteSize(*estimatedBytes / DumpSizeMultiplier) << ")."
-             << Endl;
-
-        const auto availableBytes = ReadDiskSpace();
-        if (!availableBytes) {
-            return false;
-        }
-
-        if (!HasSpaceForDump(*availableBytes, *estimatedBytes)) {
-            Cerr << "Insufficient free space on / for the dump. "
-                 << FormatByteSize(GetDumpSpaceReserve(*estimatedBytes))
-                 << " must remain after writing." << Endl;
-            return false;
-        }
-        return true;
+        return ProcessProfileLogs(processor);
     }
 };
 
@@ -293,7 +246,7 @@ private:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TMaybe<ui64> EstimateDumpSize(const TVector<TProfileLogFile>& profileLogFiles)
+ui64 EstimateDumpSize(const TVector<TProfileLogFile>& profileLogFiles)
 {
     constexpr ui64 MaxInputBytes =
         std::numeric_limits<ui64>::max() / DumpSizeMultiplier;
@@ -307,23 +260,61 @@ TMaybe<ui64> EstimateDumpSize(const TVector<TProfileLogFile>& profileLogFiles)
         if (inputBytes > MaxInputBytes ||
             fileStat.Size > MaxInputBytes - inputBytes)
         {
-            Cerr << "Cannot estimate dump size from profile log "
-                 << file.Path << Endl;
-            return {};
+            return std::numeric_limits<ui64>::max();
         }
         inputBytes += fileStat.Size;
     }
     return inputBytes * DumpSizeMultiplier;
 }
 
+bool CheckDiskSpace(
+    const TVector<TProfileLogFile>& profileLogFiles,
+    const TString& path)
+{
+    const ui64 estimatedBytes = EstimateDumpSize(profileLogFiles);
+    if (estimatedBytes == 0) {
+        return true;
+    }
+    if (estimatedBytes == std::numeric_limits<ui64>::max()) {
+        Cerr << "Cannot estimate dump size: selected profile logs are too large."
+             << Endl;
+        return false;
+    }
+    Cerr << "Estimated dump size: " << FormatByteSize(estimatedBytes) << " ("
+         << DumpSizeMultiplier << " times the compressed input size)" << Endl;
+
+    const auto availableBytes = GetAvailableBytes(path);
+    if (availableBytes) {
+        Cerr << "Free space on " << path << " is "
+             << FormatByteSize(*availableBytes) << " (" << *availableBytes
+             << " bytes)." << Endl;
+    }
+    if (path == "/") {
+        std::error_code error;
+        const auto cwdSpace = std::filesystem::space(".", error);
+        if (!error && cwdSpace.available != UnknownSpace &&
+            (!availableBytes || cwdSpace.available != *availableBytes))
+        {
+            Cerr << "Free space in the current directory is "
+                 << FormatByteSize(cwdSpace.available) << " ("
+                 << cwdSpace.available << " bytes)." << Endl;
+        }
+    }
+    if (!availableBytes) {
+        return false;
+    }
+    if (!HasSpaceForDump(*availableBytes, estimatedBytes)) {
+        Cerr << "Insufficient free space on " << path << " for the dump. "
+             << FormatByteSize(GetDumpSpaceReserve(estimatedBytes))
+             << " must remain after writing." << Endl;
+        return false;
+    }
+    return true;
+}
+
 TCommandPtr NewDumpEventsCommand()
 {
     return std::make_shared<TDumpEventsCommand>();
-}
-
-TCommandPtr NewDumpEventsCommand(TDiskSpaceReader readDiskSpace)
-{
-    return std::make_shared<TDumpEventsCommand>(readDiskSpace);
 }
 
 }   // namespace NCloud::NFileStore::NProfileTool

@@ -1,6 +1,5 @@
 #pragma once
 
-#include "public.h"
 #include "time_range.h"
 
 #include <util/generic/size_literals.h>
@@ -15,12 +14,14 @@ namespace NCloud::NFileStore::NProfileTool {
 inline constexpr ui64 DumpSizeMultiplier = 20;
 inline constexpr ui64 MaxDumpSpaceReserve = 1_GB;
 
-using TDiskSpaceReader = TMaybe<ui64> (*)();
+// Estimate the output from regular files, saturating at the maximum ui64.
+// Log processing handles input errors.
+ui64 EstimateDumpSize(const TVector<TProfileLogFile>& profileLogFiles);
 
-TCommandPtr NewDumpEventsCommand(TDiskSpaceReader readDiskSpace);
-
-// Estimate the output from regular files. Log processing handles input errors.
-TMaybe<ui64> EstimateDumpSize(const TVector<TProfileLogFile>& profileLogFiles);
+// Check the filesystem containing path when there are input bytes to dump.
+bool CheckDiskSpace(
+    const TVector<TProfileLogFile>& profileLogFiles,
+    const TString& path);
 
 constexpr ui64 GetDumpSpaceReserve(ui64 estimatedBytes) noexcept
 {

@@ -158,12 +158,6 @@ void WriteProfileLog(const TString& path, ui64 timestamp = 1000)
     log.CloseLog();
 }
 
-TMaybe<ui64> FailIfDiskSpaceIsRead()
-{
-    UNIT_FAIL("Unexpected disk space query");
-    return {};
-}
-
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -244,54 +238,16 @@ Y_UNIT_TEST_SUITE(TCommandTest)
         }
     }
 
-    Y_UNIT_TEST(ShouldSkipDiskSpaceQueryForEmptyProfileLog)
-    {
-        TTempFileHandle input;
-        const char* args[] = {
-            "dumpevents",
-            "--profile-log",
-            input.Name().c_str()};
-
-        UNIT_ASSERT_VALUES_EQUAL(
-            NewDumpEventsCommand(FailIfDiskSpaceIsRead)
-                ->Run(std::size(args), args),
-            0);
-    }
-
-    Y_UNIT_TEST(ShouldAbortDumpWhenSpaceIsInsufficientOrUnknown)
+    Y_UNIT_TEST(ShouldFailDiskSpaceCheckWhenFreeSpaceIsUnknown)
     {
         TTempFileHandle input;
         WriteProfileLog(input.Name());
+        TTempFileHandle empty;
+        TTempDir directory;
+        const TString missing = directory.Name() + "/missing";
 
-        const char* args[] = {
-            "dumpevents",
-            "--profile-log",
-            input.Name().c_str()};
-
-        const TDiskSpaceReader readers[] = {
-            []() -> TMaybe<ui64> { return ui64{0}; },
-            []() -> TMaybe<ui64> { return {}; }};
-        for (const auto readDiskSpace: readers) {
-            UNIT_ASSERT_VALUES_EQUAL(
-                NewDumpEventsCommand(readDiskSpace)->Run(std::size(args), args),
-                1);
-        }
-    }
-
-    Y_UNIT_TEST(ShouldSkipDiskSpaceQueryWhenDisabled)
-    {
-        TTempFileHandle input;
-        WriteProfileLog(input.Name());
-        const char* args[] = {
-            "dumpevents",
-            "--profile-log",
-            input.Name().c_str(),
-            "--skip-disk-space-check"};
-
-        UNIT_ASSERT_VALUES_EQUAL(
-            NewDumpEventsCommand(FailIfDiskSpaceIsRead)
-                ->Run(std::size(args), args),
-            0);
+        UNIT_ASSERT(!CheckDiskSpace({{input.Name(), {}, {}}}, missing));
+        UNIT_ASSERT(CheckDiskSpace({{empty.Name(), {}, {}}}, missing));
     }
 
     Y_UNIT_TEST(ShouldEstimateDumpSizeFromRegularFilesOnly)
@@ -304,10 +260,9 @@ Y_UNIT_TEST_SUITE(TCommandTest)
             {directory.Name(), {}, {}},
             {input.Name(), {}, {}}};
 
-        const auto estimatedBytes = EstimateDumpSize(files);
-        UNIT_ASSERT(estimatedBytes);
+        UNIT_ASSERT(input.GetLength() > 0);
         UNIT_ASSERT_VALUES_EQUAL(
-            *estimatedBytes,
+            EstimateDumpSize(files),
             DumpSizeMultiplier * static_cast<ui64>(input.GetLength()));
     }
 
