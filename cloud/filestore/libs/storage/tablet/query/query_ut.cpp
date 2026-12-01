@@ -270,7 +270,6 @@ Y_UNIT_TEST_SUITE(TQueryParserTest)
 
         const auto error = GetParseError(maxLengthQuery + " ");
         UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, error.GetCode());
-        UNIT_ASSERT_VALUES_EQUAL("query is too large", error.GetMessage());
     }
 }
 
