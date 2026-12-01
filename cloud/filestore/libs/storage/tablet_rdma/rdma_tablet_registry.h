@@ -36,8 +36,11 @@ using TRdmaTabletPipePtr = std::shared_ptr<TRdmaTabletPipe>;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Tablets register and unregister on their own threads, the RDMA endpoint
-// handler finds the pipe of a connection when a client connects.
+// A tablet registers a pipe server on RegisterRdmaPipeClientRequest and
+// removes it when the pipe disconnects. Dying tablet removes
+// all its pipes at once. The RDMA endpoint handler checks pipe when
+// client connects and keeps the returned entry for the connection. "Gone" tells
+// the connection that the pipe has left the registry.
 class TRdmaTabletRegistry final
     : public IRdmaTabletRegistry
 {
@@ -45,8 +48,9 @@ private:
     const NProto::TRdmaEndpoint Endpoint;
 
     mutable TAdaptiveLock Lock;
-    THashMap<NActors::TActorId, TRdmaTabletPipePtr> Pipes;
-    THashMap<NActors::TActorId, THashSet<NActors::TActorId>> TabletPipes;
+    THashMap<NActors::TActorId, TRdmaTabletPipePtr> PipeServerToTabletPipe;
+    THashMap<NActors::TActorId, THashSet<NActors::TActorId>>
+        TabletToPipeServers;
     NActors::TActorId ForwarderId;
 
 public:
