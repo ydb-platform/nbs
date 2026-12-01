@@ -355,8 +355,9 @@ struct TFixture: public NUnitTest::TBaseFixture
          .BlockSize = DefaultBlockSize,
          .LogMetaSize = 16 * DefaultBlockSize,
          .LogDataSize = 64 * DefaultBlockSize},
+        // large enough for a read that does not fit a response
         {.DeviceUUID = "uuid-2",
-         .BlocksCount = 2048,
+         .BlocksCount = 16_TB / DefaultBlockSize,
          .BlockSize = DefaultBlockSize,
          .LogMetaSize = 0,
          .LogDataSize = 0},
@@ -703,6 +704,123 @@ Y_UNIT_TEST_SUITE(TServiceTest)
                     i);
             }
         }
+    }
+
+    Y_UNIT_TEST_F(ShouldRejectReadWithWrongPageSize, TFixture)
+    {
+        StartService();
+
+        for (const ui32 pageSize: {0u, DefaultBlockSize / 2, DefaultBlockSize * 2})
+        {
+            auto request = MakeRequest<NProto::TReadPagesRequest>(
+                Configs[0].DeviceUUID,
+                ClientId);
+
+            // a wrong page size in any ref fails the whole request
+            for (const ui32 size: {DefaultBlockSize, pageSize}) {
+                auto& ref = *request.AddPageGroupRefs();
+                ref.SetFirstPageNo(size == pageSize ? 20 : 10);
+                ref.SetPageCount(1);
+                ref.SetPageSize(size);
+            }
+
+            const auto response =
+                Service->ReadPages(std::move(request)).GetValueSync();
+
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                response.GetError().GetCode(),
+                pageSize << ": " << FormatError(response.GetError()));
+        }
+
+        // the requests have not reached the device
+        UNIT_ASSERT_VALUES_EQUAL(0, Devices[0]->RequestCount.load());
+    }
+
+    Y_UNIT_TEST_F(ShouldRejectReadOfInvalidPageRanges, TFixture)
+    {
+        StartService();
+
+        const auto& config = Configs[0];
+        const ui64 blocksCount = config.BlocksCount;
+
+        using TRefs = TVector<std::pair<ui64 /*firstPageNo*/, ui64 /*count*/>>;
+
+        const TRefs testCases[]{
+            // an empty ref
+            {{10, 0}},
+            // an empty ref after a valid one
+            {{10, 1}, {20, 0}},
+            // starts past the device
+            {{blocksCount, 1}},
+            // ends past the device
+            {{blocksCount - 1, 2}},
+            // as many pages as the device has, but not from its start
+            {{blocksCount - 1, blocksCount}},
+            // the end overflows
+            {{1, Max<ui64>()}},
+        };
+
+        for (const auto& refs: testCases) {
+            auto request = MakeRequest<NProto::TReadPagesRequest>(
+                config.DeviceUUID,
+                ClientId);
+
+            for (const auto& [firstPageNo, pageCount]: refs) {
+                auto& ref = *request.AddPageGroupRefs();
+                ref.SetFirstPageNo(firstPageNo);
+                ref.SetPageCount(pageCount);
+                ref.SetPageSize(DefaultBlockSize);
+            }
+
+            const auto response =
+                Service->ReadPages(std::move(request)).GetValueSync();
+
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                response.GetError().GetCode(),
+                FormatError(response.GetError()));
+        }
+
+        // the requests have not reached the device
+        UNIT_ASSERT_VALUES_EQUAL(0, Devices[0]->RequestCount.load());
+    }
+
+    Y_UNIT_TEST_F(ShouldRejectReadThatDoesNotFitResponse, TFixture)
+    {
+        StartService();
+
+        const auto& config = Configs[1];
+
+        // a protobuf message holds less than 2 GiB
+        const ui64 maxPageCount = Max<i32>() / DefaultBlockSize;
+        UNIT_ASSERT(maxPageCount < config.BlocksCount);
+
+        // the last one does not fit an int that sizes a repeated field
+        for (const ui64 pageCount:
+             {maxPageCount + 1, static_cast<ui64>(Max<i32>()) + 1})
+        {
+            UNIT_ASSERT(pageCount <= config.BlocksCount);
+
+            auto request = MakeRequest<NProto::TReadPagesRequest>(
+                config.DeviceUUID,
+                ClientId);
+
+            auto& ref = *request.AddPageGroupRefs();
+            ref.SetPageCount(pageCount);
+            ref.SetPageSize(DefaultBlockSize);
+
+            const auto response =
+                Service->ReadPages(std::move(request)).GetValueSync();
+
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                response.GetError().GetCode(),
+                pageCount << ": " << FormatError(response.GetError()));
+        }
+
+        // the requests have not reached the device
+        UNIT_ASSERT_VALUES_EQUAL(0, Devices[1]->RequestCount.load());
     }
 
     Y_UNIT_TEST_F(ShouldRejectRequestsToDevicesThatAreNotStarted, TFixture)
