@@ -71,22 +71,22 @@ struct TTestDevice final: public IDevice
         , ZeroPagesError(std::move(zeroPagesError))
     {}
 
-    [[nodiscard]] auto ReadPages(TVector<TPageRangeRef> /*rangeRefs*/)
-        -> TFuture<TResultOrError<TVector<TBuffer>>> final
+    [[nodiscard]] TFuture<NProto::TError> ReadPages(
+        TVector<TPageRangeView> /*rangeViews*/) final
     {
         UNIT_FAIL("unexpected ReadPages");
         return {};
     }
 
-    [[nodiscard]] auto WritePages(TVector<TPageRange> /*ranges*/)
-        -> TFuture<NProto::TError> final
+    [[nodiscard]] TFuture<NProto::TError> WritePages(
+        TVector<TPageRange> /*ranges*/) final
     {
         UNIT_FAIL("unexpected WritePages");
         return {};
     }
 
-    [[nodiscard]] auto ZeroPages(TVector<TPageRangeRef> ranges)
-        -> TFuture<NProto::TError> final
+    [[nodiscard]] TFuture<NProto::TError> ZeroPages(
+        TVector<TPageRangeRef> ranges) final
     {
         ZeroPagesCalls.push_back(
             {.DeviceUUID = DeviceUUID,
@@ -121,8 +121,8 @@ struct TTestDeviceManager final: public IDeviceManager
 
     NProto::TError ZeroPagesError;
 
-    [[nodiscard]] auto AcquireDevices(NProto::TAcquireDevicesRequest request)
-        -> TFuture<NProto::TAcquireDevicesResponse> final
+    [[nodiscard]] TFuture<NProto::TAcquireDevicesResponse> AcquireDevices(
+        NProto::TAcquireDevicesRequest request) final
     {
         AcquireDevicesRequests.push_back(std::move(request));
 
@@ -131,8 +131,8 @@ struct TTestDeviceManager final: public IDeviceManager
         return MakeFuture(std::move(response));
     }
 
-    [[nodiscard]] auto ReleaseDevices(NProto::TReleaseDevicesRequest request)
-        -> TFuture<NProto::TReleaseDevicesResponse> final
+    [[nodiscard]] TFuture<NProto::TReleaseDevicesResponse> ReleaseDevices(
+        NProto::TReleaseDevicesRequest request) final
     {
         ReleaseDevicesRequests.push_back(std::move(request));
 
@@ -444,10 +444,8 @@ struct TFixture: public NUnitTest::TBaseFixture
 
     // Creates a service over |count| devices that complete their start only
     // when told to.
-    auto CreateDeferredStartService(ui32 count, ui32 restoreConcurrency)
-        -> std::pair<
-            IServerBackendPtr,
-            TVector<std::shared_ptr<TTestJournalledDevice>>>
+    std::pair<IServerBackendPtr, TVector<std::shared_ptr<TTestJournalledDevice>>>
+    CreateDeferredStartService(ui32 count, ui32 restoreConcurrency)
     {
         TVector<std::shared_ptr<TTestJournalledDevice>> devices;
         TVector<TJournalledDeviceConfig> configs;

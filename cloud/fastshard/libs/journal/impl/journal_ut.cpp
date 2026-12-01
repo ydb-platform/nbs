@@ -222,8 +222,8 @@ struct TTestDevice final: public IDevice
 
     struct TBlockedRead
     {
-        TVector<TPageRangeRef> RangeRefs;
-        TPromise<TResultOrError<TVector<TBuffer>>> Response;
+        TVector<TPageRangeView> RangeViews;
+        TPromise<NProto::TError> Response;
     };
 
     struct TBlockedWrite
@@ -240,26 +240,25 @@ struct TTestDevice final: public IDevice
     TManualEvent WriteBlocked;
     TVector<TBlockedWrite> BlockedWrites;
 
-    TFuture<TResultOrError<TVector<TBuffer>>> ReadPages(
-        TVector<TPageRangeRef> rangeRefs) override
+    TFuture<NProto::TError> ReadPages(
+        TVector<TPageRangeView> rangeViews) override
     {
         if (FailReads.load()) {
-            return MakeFuture<TResultOrError<TVector<TBuffer>>>(
-                MakeError(E_IO, "read failed"));
+            return MakeFuture(MakeError(E_IO, "read failed"));
         }
 
         with_lock (Mutex) {
             if (BlockReads) {
-                auto response =
-                    NewPromise<TResultOrError<TVector<TBuffer>>>();
+                auto response = NewPromise<NProto::TError>();
                 BlockedReads.push_back(
-                    {.RangeRefs = std::move(rangeRefs), .Response = response});
+                    {.RangeViews = std::move(rangeViews),
+                     .Response = response});
                 ReadBlocked.Signal();
                 return response.GetFuture();
             }
         }
 
-        return Impl->ReadPages(std::move(rangeRefs));
+        return Impl->ReadPages(std::move(rangeViews));
     }
 
     TFuture<NProto::TError> WritePages(TVector<TPageRange> ranges) override
@@ -309,7 +308,7 @@ struct TTestDevice final: public IDevice
 
         for (auto& read: blocked) {
             read.Response.SetValue(
-                Impl->ReadPages(std::move(read.RangeRefs)).GetValueSync());
+                Impl->ReadPages(std::move(read.RangeViews)).GetValueSync());
         }
     }
 
@@ -524,7 +523,8 @@ struct TFixture: public NUnitTest::TBaseFixture
             MetaStore,
             DataStore,
             "test-device",
-            DevicePageCount);
+            DevicePageCount,
+            DefaultPageSize);
     }
 
     // The number of times the journal has reported the given critical event
@@ -536,7 +536,7 @@ struct TFixture: public NUnitTest::TBaseFixture
     // Runs |func| on the executor thread - the journal waits on the futures
     // of its stores through the executor, so its methods belong there.
     template <typename F>
-    auto Run(F func) -> std::invoke_result_t<F>
+    std::invoke_result_t<F> Run(F func)
     {
         std::optional<std::invoke_result_t<F>> result;
         Executor->Execute([&] { result.emplace(func()); }).GetValueSync();
@@ -758,7 +758,8 @@ struct TFixture: public NUnitTest::TBaseFixture
             locations.push_back(mapping.Location);
         }
 
-        auto response = Device->Impl->ReadPages(locations).GetValueSync();
+        auto response =
+            NJournalled::ReadPages(*Device->Impl, locations, DefaultPageSize);
         UNIT_ASSERT_C(!HasError(response), FormatError(response.GetError()));
         return CalculatePagesCrc(response.GetResult());
     }

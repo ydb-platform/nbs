@@ -47,24 +47,17 @@ public:
     TFuture<TResultOrError<ui64>> ReadPages(
         TVector<TPageRangeView> rangeViews) final
     {
-        auto future = DataStore->ReadPages(MakePageRangeRefs(rangeViews));
+        return DataStore->ReadPages(std::move(rangeViews))
+            .Apply(
+                [](const auto& future) -> TResultOrError<ui64>
+                {
+                    const auto& error = future.GetValue();
+                    if (HasError(error)) {
+                        return error;
+                    }
 
-        return future.Apply(
-            [rangeViews = std::move(rangeViews)](
-                const auto& future) -> TResultOrError<ui64>
-            {
-                const auto& result = future.GetValue();
-                if (HasError(result)) {
-                    return result.GetError();
-                }
-
-                auto error = CopyPages(result.GetResult(), rangeViews);
-                if (HasError(error)) {
-                    return error;
-                }
-
-                return 0;
-            });
+                    return 0;
+                });
     }
 
     TFuture<NProto::TError> WriteLogRecord(

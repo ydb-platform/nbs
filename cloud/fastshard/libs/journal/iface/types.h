@@ -1,7 +1,5 @@
 #pragma once
 
-#include <cloud/storage/core/libs/common/error.h>
-
 #include <util/generic/array_ref.h>
 #include <util/generic/buffer.h>
 #include <util/generic/vector.h>
@@ -37,13 +35,6 @@ TVector<TPageRangeView> MakePageRangeViews(
     TVector<TBuffer>* pages);
 
 TVector<TPageRangeRef> MakePageRangeRefs(
-    const TVector<TPageRangeView>& rangeViews);
-
-// Copies |pages| into the buffers of |rangeViews|, one page per buffer, in
-// the order of the views. A page that is shorter than its buffer is padded
-// with zeroes.
-NProto::TError CopyPages(
-    const TVector<TBuffer>& pages,
     const TVector<TPageRangeView>& rangeViews);
 
 ////////////////////////////////////////////////////////////////////////////////

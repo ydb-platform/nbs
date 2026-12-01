@@ -182,10 +182,10 @@ struct TRecordingDevice final: public IDevice
     mutable TMutex Mutex;
     TVector<TVector<TPageRange>> Writes;
 
-    TFuture<TResultOrError<TVector<TBuffer>>> ReadPages(
-        TVector<TPageRangeRef> rangeRefs) override
+    TFuture<NProto::TError> ReadPages(
+        TVector<TPageRangeView> rangeViews) override
     {
-        return Impl->ReadPages(std::move(rangeRefs));
+        return Impl->ReadPages(std::move(rangeViews));
     }
 
     TFuture<NProto::TError> WritePages(TVector<TPageRange> ranges) override
@@ -288,7 +288,8 @@ struct TFixture: public NUnitTest::TBaseFixture
             MetaStore,
             PageStore,
             TString{DeviceUUID},
-            DataDevicePageCount);
+            DataDevicePageCount,
+            DataPageSize);
         Device = CreateJournalledDeviceV2(
             Logging,
             Executor,
@@ -374,7 +375,8 @@ struct TFixture: public NUnitTest::TBaseFixture
     TString ReadDataDevice(const TGroups& refs)
     {
         const auto rangeRefs = MakeRangeRefs(refs);
-        const auto result = DataDevice->ReadPages(rangeRefs).GetValueSync();
+        const auto result =
+            NJournalled::ReadPages(*DataDevice, rangeRefs, DataPageSize);
 
         UNIT_ASSERT_VALUES_EQUAL_C(
             S_OK,
