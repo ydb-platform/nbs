@@ -32,9 +32,6 @@ import (
 //     error) of the two shots wins and the other one is cancelled. A hedged
 //     shot with nothing final to report just gives up.
 //
-// Declarations below go bottom-up: everything is declared before it is used,
-// so the algorithm itself (mainShoot, hedgedShoot, tryExecuteWithHedging)
-// comes near the end. ClientIface methods live in discovery_methods.go.
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -288,12 +285,10 @@ func (client *discoveryClient) shoot(
 // its own: it doesn't remember its choice, so every request would ping every
 // balancer.
 //
-// Both are safe for concurrent use: the main and the hedged shot call them at
-// the same time. ctx bounds the whole call.
-
 // findClosestBalancer pings all balancers in parallel and returns the first
 // one to answer. Pings still in flight are cancelled on return. If all pings
-// fail, it returns the last error; if ctx is done first, ctx.Err().
+// fail, it returns the last error.
+//
 func findClosestBalancer(
 	ctx context.Context,
 	balancers []ClientIface,
