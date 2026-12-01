@@ -7,6 +7,7 @@
 #include <cloud/filestore/libs/rdma/endpoint.h>
 #include <cloud/filestore/libs/storage/api/components.h>
 
+#include <cloud/storage/core/libs/common/ip_address.h>
 #include <cloud/storage/core/libs/common/startable.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/kikimr/actorsystem.h>
@@ -103,7 +104,7 @@ NProto::TRdmaEndpoint GetRdmaTabletEndpoint(const NProto::TRdmaConfig& config)
     auto endpoint = config.GetTarget().GetEndpoint();
 
     const auto& host = endpoint.GetHost();
-    if (!host || host == DefaultListenAddress || host == "0.0.0.0") {
+    if (!host || IsWildcardIP(host)) {
         endpoint.SetHost(FQDNHostName());
     }
 
