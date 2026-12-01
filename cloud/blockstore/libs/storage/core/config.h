@@ -1032,6 +1032,9 @@ public:
     [[nodiscard]] bool GetIgnorePartitionCountInMaxBlobsPerRange() const;
 
     [[nodiscard]] bool GetVolumeBalancerEnabled() const;
+
+    [[nodiscard]] bool
+    GetDiskRegistryBreakDevicesOnRemoveUnavailableHost() const;
 };
 
 ui64 GetAllocationUnit(

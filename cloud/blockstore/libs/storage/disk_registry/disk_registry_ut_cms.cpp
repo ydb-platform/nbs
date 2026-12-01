@@ -787,9 +787,10 @@ Y_UNIT_TEST_SUITE(TDiskRegistryTest)
             })
         };
 
-        SetUpRuntime(TTestRuntimeBuilder()
-            .WithAgents(agents)
-            .Build());
+        auto config = CreateDefaultStorageConfig();
+        config.SetDiskRegistryBreakDevicesOnRemoveUnavailableHost(true);
+        SetUpRuntime(
+            TTestRuntimeBuilder().WithAgents(agents).With(config).Build());
 
         DiskRegistry->SetWritableState(true);
 
@@ -826,6 +827,25 @@ Y_UNIT_TEST_SUITE(TDiskRegistryTest)
 
             UNIT_ASSERT_VALUES_EQUAL(S_OK, error.GetCode());
             UNIT_ASSERT_VALUES_EQUAL(0, timeout);
+        }
+
+        {
+            const auto response = DiskRegistry->DescribeDisk("vol1");
+            UNIT_ASSERT_VALUES_EQUAL(2, response->Record.DevicesSize());
+            for (const auto& device: response->Record.GetDevices()) {
+                if (device.GetDeviceUUID() == "uuid-1") {
+                    UNIT_ASSERT_EQUAL(
+                        NProto::DEVICE_STATE_ERROR,
+                        device.GetState());
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        "cms remove unavailable host action",
+                        device.GetStateMessage());
+                } else {
+                    UNIT_ASSERT_EQUAL(
+                        NProto::DEVICE_STATE_ONLINE,
+                        device.GetState());
+                }
+            }
         }
 
         // Take away empty agent without timeout

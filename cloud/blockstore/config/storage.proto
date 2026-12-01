@@ -1831,7 +1831,12 @@ message TStorageServiceConfig
     optional uint64 MixedBlocksCompactionMinUsedBytesHDD = 564;
     optional uint64 MixedBlocksCompactionMinUsedBytesSSD = 565;
 
+    // Mark allocated devices as broken when CMS allows removal of an
+    // unavailable host after NonReplicatedInfraUnavailableAgentTimeout.
+    // Disabled by default.
+    optional bool DiskRegistryBreakDevicesOnRemoveUnavailableHost = 566;
+
     // Allows to boot ydb BlobDepot tablet which are needed for
     // blobstorage groups decommition for NBS disks.
-    optional bool AllowBlobDepotTablets = 566;
+    optional bool AllowBlobDepotTablets = 567;
 }

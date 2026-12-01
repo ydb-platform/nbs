@@ -204,6 +204,51 @@ func (m *ClientInterfaceMock) UnlinkNode(
 	return args.Error(0)
 }
 
+func (m *ClientInterfaceMock) SetNodeQuotaID(
+	ctx context.Context,
+	session nfs_client.Session,
+	nodeID uint64,
+	quotaID uint32,
+) error {
+
+	args := m.Called(ctx, session, nodeID, quotaID)
+	return args.Error(0)
+}
+
+func (m *ClientInterfaceMock) SetQuota(
+	ctx context.Context,
+	fileSystemID string,
+	name string,
+	maxBytes uint64,
+	maxNodes uint64,
+) (*protos.TQuota, error) {
+
+	args := m.Called(ctx, fileSystemID, name, maxBytes, maxNodes)
+	res, _ := args.Get(0).(*protos.TQuota)
+	return res, args.Error(1)
+}
+
+func (m *ClientInterfaceMock) DeleteQuota(
+	ctx context.Context,
+	fileSystemID string,
+	name string,
+) error {
+
+	args := m.Called(ctx, fileSystemID, name)
+	return args.Error(0)
+}
+
+func (m *ClientInterfaceMock) ListQuotas(
+	ctx context.Context,
+	fileSystemID string,
+) ([]*protos.TQuota, []*protos.TQuotaUsage, error) {
+
+	args := m.Called(ctx, fileSystemID)
+	quotas, _ := args.Get(0).([]*protos.TQuota)
+	usages, _ := args.Get(1).([]*protos.TQuotaUsage)
+	return quotas, usages, args.Error(2)
+}
+
 func (m *ClientInterfaceMock) ExecuteAction(
 	ctx context.Context,
 	action string,
