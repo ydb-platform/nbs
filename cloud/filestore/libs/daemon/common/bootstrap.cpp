@@ -75,7 +75,8 @@ struct TBootstrapCommon::TStartupMonitoring final: TMonService2
 
     ~TStartupMonitoring() override
     {
-        // Stop workers before the base class destroys the pages.
+        // TMtHttpServer stops its workers after TMonService2 destroys its
+        // page registry and auth provider. Stop them here while both are alive.
         try {
             Stop();
         } catch (...) {
@@ -83,15 +84,6 @@ struct TBootstrapCommon::TStartupMonitoring final: TMonService2
             Y_ABORT(
                 "Cannot stop startup monitoring: %s",
                 CurrentExceptionMessage().c_str());
-        }
-    }
-
-    void ServeRequest(IOutputStream& out, const IHttpRequest& request) override
-    {
-        if (TStringBuf(request.GetPath()) == "/ping") {
-            out << HTTPOKTEXT << "ok /ping";
-        } else {
-            TMonService2::ServeRequest(out, request);
         }
     }
 };
@@ -124,8 +116,7 @@ void TBootstrapCommon::Start()
     FILESTORE_LOG_START_COMPONENT(TraceSerializer);
 
     // Release the port immediately before starting Kikimr's asynchronous bind.
-    FILESTORE_LOG_STOP_COMPONENT(StartupMonitoring);
-    StartupMonitoring.reset();
+    StopStartupMonitoring();
     FILESTORE_LOG_START_COMPONENT(ActorSystem);
     FILESTORE_LOG_START_COMPONENT(BackgroundThreadPool);
     FILESTORE_LOG_START_COMPONENT(ProfileLog);
@@ -156,8 +147,7 @@ void TBootstrapCommon::Start()
 void TBootstrapCommon::Stop()
 {
     // Init() can fail after opening the startup listener and before handover.
-    FILESTORE_LOG_STOP_COMPONENT(StartupMonitoring);
-    StartupMonitoring.reset();
+    StopStartupMonitoring();
     Drain();
 
     // Before the scheduler: an on-demand certificate update needs it and would
@@ -419,19 +409,26 @@ void TBootstrapCommon::StartStartupMonitoring(
 
     TString error;
     try {
+        // Serve the shared counter tree as it is populated, with the same
+        // unauthenticated access as Kikimr's legacy /counters route. Kikimr
+        // handles actor-page authorization, CORS, and request rate limiting
+        // after the handover.
         auto options = TMonService2::HttpServerOptions(
             config.GetMonitoringPort(),
             config.GetMonitoringAddress(),
             config.GetMonitoringThreads());
-        // Avoid idle keep-alive connections and limit how long stalled socket
-        // I/O can delay the drain before Kikimr rebinds the port.
+
+        // Disable keep-alive and set a timeout per socket I/O operation.
+        // Shutdown still waits for active requests to finish.
         options.EnableKeepAlive(false).SetClientTimeout(TDuration::Seconds(2));
-        auto monitor = std::make_unique<TStartupMonitoring>(options);
+
         auto page = MakeIntrusive<TDynamicCountersPage>(
             "counters",
             "Counters",
             counters);
         page->SetUnknownGroupPolicy(EUnknownGroupPolicy::Ignore);
+
+        auto monitor = std::make_unique<TStartupMonitoring>(options);
         monitor->Register(std::move(page));
         if (monitor->Start()) {
             StartupMonitoring = std::move(monitor);
@@ -446,6 +443,14 @@ void TBootstrapCommon::StartStartupMonitoring(
         "Cannot start initialization monitoring on "
         << config.GetMonitoringAddress() << ":" << config.GetMonitoringPort()
         << ": " << error);
+}
+
+void TBootstrapCommon::StopStartupMonitoring()
+{
+    if (StartupMonitoring) {
+        StartupMonitoring.reset();
+        STORAGE_INFO("Stopped StartupMonitoring");
+    }
 }
 
 void TBootstrapCommon::InitLogs()

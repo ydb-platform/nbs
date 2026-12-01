@@ -62,7 +62,7 @@ private:
     TProgramShouldContinue ProgramShouldContinue;
     std::shared_ptr<IUserCounterSupplier> UserCounters;
 
-    // Serves /counters and /ping until Kikimr monitoring takes over.
+    // Serves /counters until Kikimr monitoring takes over.
     struct TStartupMonitoring;
     std::unique_ptr<TStartupMonitoring> StartupMonitoring;
 
@@ -136,6 +136,7 @@ private:
 
     void StartStartupMonitoring(
         const NMonitoring::TDynamicCountersPtr& counters);
+    void StopStartupMonitoring();
 };
 
 } // namespace NCloud::NFileStore::NDaemon

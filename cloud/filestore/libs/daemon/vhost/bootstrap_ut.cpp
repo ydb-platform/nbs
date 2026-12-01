@@ -226,13 +226,12 @@ public:
         if (MonitoringPort) {
             // Complete the scrape while the registration RPC is still pending.
             try {
-                const auto timeout = TDuration::Seconds(1);
+                const auto timeout = TDuration::Seconds(2);
                 TSimpleHttpClient client(
                     "127.0.0.1",
                     MonitoringPort,
                     timeout,
                     timeout);
-                client.DoGet("/ping", nullptr);
                 TStringStream counters;
                 client.DoGet(BootstrapCountersPath, &counters);
                 Y_ENSURE(
@@ -391,11 +390,15 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
             "--node-broker-port", IntToString<10>(ydbDiscoveryServer.GetPort()),
 
             "--use-secure-registration",
-            "--mon-address", "127.0.0.1",
-            "--mon-port", ToString(monPort),
         };
         if (monPort) {
-            args.insert(args.end(), {"--node-registration-attempts", "1"});
+            // Leave room for both the HTTP connect and read within the RPC.
+            args.insert(
+                args.end(),
+                {"--mon-address", "127.0.0.1",
+                 "--mon-port", ToString(monPort),
+                 "--node-registration-attempts", "1",
+                 "--node-registration-timeout", "10s"});
         }
 
         TVector<char*> argv;
