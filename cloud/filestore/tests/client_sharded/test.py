@@ -303,6 +303,46 @@ def test_explicit_shard_count_addition():
     return ret
 
 
+def test_explicit_zero_shard_count():
+    client, _, results_path = __init_test()
+    # a filesystem of this size gets 2 shards unless the shard count is
+    # explicitly set to zero
+    block_count = 2 * SHARD_SIZE // BLOCK_SIZE
+    out = client.create(
+        "fs0",
+        "test_cloud",
+        "test_folder",
+        BLOCK_SIZE,
+        block_count,
+        shard_count=0)
+
+    out += client.execute_action(
+        "getfilesystemtopology", {"FileSystemId": "fs0"})
+    for shard_id in ["fs0_s1", "fs0_s2"]:
+        out += __execute_action_expecting_failure(
+            client, "describesessions", {"FileSystemId": shard_id})
+
+    # an explicit zero keeps the filesystem without shards upon resize as well
+    out += client.resize("fs0", 2 * block_count, shard_count=0)
+    out += client.execute_action(
+        "getfilesystemtopology", {"FileSystemId": "fs0"})
+    for shard_id in ["fs0_s1", "fs0_s2", "fs0_s3", "fs0_s4"]:
+        out += __execute_action_expecting_failure(
+            client, "describesessions", {"FileSystemId": shard_id})
+
+    # the filesystem should be usable
+    data_file = os.path.join(common.output_path(), "data.txt")
+    with open(data_file, "w") as f:
+        f.write("some data")
+
+    client.write("fs0", "/xxx1", "--data", data_file)
+    out += __exec_ls(client, "fs0", "/")
+    out += __exec_ls(client, "fs0", "/", "--disable-multitablet-forwarding")
+
+    out += client.destroy("fs0")
+    return __canonize(results_path, out)
+
+
 def test_enable_strict():
     client, _, results_path = __init_test()
     out = client.create(

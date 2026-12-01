@@ -66,7 +66,7 @@ NProto::TError ValidateFastShards(
     if (!request.GetShardCount()) {
         return MakeError(
             E_ARGUMENT,
-            "fast shards need an explicit shard count");
+            "fast shards need an explicit non-zero shard count");
     }
 
     const auto storageKind = request.GetFastShardStorageKind();
@@ -266,9 +266,13 @@ void TCreateFileStoreActor::CreateMainFileStore(const TActorContext& ctx)
     config.SetStorageMediaKind(Request.GetStorageMediaKind());
     config.SetRangeIdHasherType(1);
 
-    if (StorageConfig->GetAutomaticShardCreationEnabled() ||
-        Request.GetShardCount() > 0)
-    {
+    // An explicit shard count, zero included, takes precedence over automatic
+    // shard creation.
+    const bool isSharded =
+        Request.HasShardCount()
+            ? Request.GetShardCount() > 0
+            : StorageConfig->GetAutomaticShardCreationEnabled();
+    if (isSharded) {
         FileStoreConfig = SetupMultiShardFileStorePerformanceAndChannels(
             *StorageConfig,
             config,

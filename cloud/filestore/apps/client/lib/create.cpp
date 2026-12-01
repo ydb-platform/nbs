@@ -29,7 +29,7 @@ private:
         NCloud::NProto::STORAGE_MEDIA_HDD;
 
     TString StorageMediaKindArg;
-    ui32 ShardCount = 0;
+    TMaybe<ui32> ShardCount;
 
     TString FastShardStorageKindArg;
     ui32 FastShardCount = 0;
@@ -63,7 +63,9 @@ public:
 
         Opts.AddLongOption("shard-count")
             .RequiredArgument("NUM")
-            .Help("explicitly specifies the required shard count")
+            .Help(
+                "explicitly specifies the required shard count, 0 means no "
+                "shards")
             .StoreResult(&ShardCount);
 
         Opts.AddLongOption("fast-shard-storage-kind")
@@ -98,7 +100,9 @@ public:
         }
 
         request->SetStorageMediaKind(StorageMediaKind);
-        request->SetShardCount(ShardCount);
+        if (ShardCount) {
+            request->SetShardCount(*ShardCount);
+        }
         request->SetFastShardCount(FastShardCount);
 
         if (FastShardStorageKindArg) {

@@ -16,7 +16,7 @@ private:
 
     ui64 BlocksCount = 0;
     bool Force = false;
-    ui32 ShardCount = 0;
+    TMaybe<ui32> ShardCount;
     ui32 FastShardCount = 0;
     bool EnableStrictFileSystemSizeEnforcement = false;
     bool EnableDirectoryCreationInShards = false;
@@ -38,7 +38,9 @@ public:
 
         Opts.AddLongOption("shard-count")
             .RequiredArgument("NUM")
-            .Help("explicitly specifies the required shard count")
+            .Help(
+                "explicitly specifies the required shard count, 0 means no "
+                "shards")
             .StoreResult(&ShardCount);
 
         Opts.AddLongOption("fast-shard-count")
@@ -70,7 +72,9 @@ public:
         request->SetFileSystemId(FileSystemId);
         request->SetBlocksCount(BlocksCount);
         request->SetForce(Force);
-        request->SetShardCount(ShardCount);
+        if (ShardCount) {
+            request->SetShardCount(*ShardCount);
+        }
         request->SetFastShardCount(FastShardCount);
         request->SetEnableStrictFileSystemSizeEnforcement(
             EnableStrictFileSystemSizeEnforcement);
