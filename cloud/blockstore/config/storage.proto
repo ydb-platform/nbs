@@ -1835,4 +1835,8 @@ message TStorageServiceConfig
     // unavailable host after NonReplicatedInfraUnavailableAgentTimeout.
     // Disabled by default.
     optional bool DiskRegistryBreakDevicesOnRemoveUnavailableHost = 566;
+
+    // Allows to boot ydb BlobDepot tablet which are needed for
+    // blobstorage groups decommition for NBS disks.
+    optional bool AllowBlobDepotTablets = 567;
 }

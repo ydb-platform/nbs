@@ -331,6 +331,7 @@ public:
                 *appData,
                 *localConfig,
                 config->GetAllowAdditionalSystemTablets(),
+                false, // FileStore nodes do not host BlobDepot
                 config->GetSystemTabletsPriority());
         }
 
