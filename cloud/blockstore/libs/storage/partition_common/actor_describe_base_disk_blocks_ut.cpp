@@ -109,6 +109,13 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
         TBlobPiece.SetBSGroupId(42);
         TBlobPiece.MutableRanges()->Add(std::move(RangeInBlob));
 
+        auto* compressionMetadata = TBlobPiece.MutableCompressedMetadata();
+        compressionMetadata->SetCodec(NCloud::NProto::COMPRESSION_CODEC_ZSTD_3);
+        compressionMetadata->MutableRegularChunks()
+            ->SetMaxUncompressedChunkSize(2 * blockSize);
+        const auto expectedCompressionMetadata =
+            compressionMetadata->SerializeAsString();
+
         auto describeResponse = new TEvVolume::TEvDescribeBlocksResponse;
         describeResponse->Record.MutableFreshBlockRanges()->Add(
             std::move(freshData));
@@ -123,6 +130,17 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
         auto fullResponse = ActorSystem.GrabEdgeEvent<
             TEvPartitionCommonPrivate::TEvDescribeBlocksCompleted>();
         UNIT_ASSERT(!HasError(fullResponse->GetError()));
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            fullResponse->BlobId2CompressionMetadata.size());
+        const auto* metadata =
+            fullResponse->BlobId2CompressionMetadata.FindPtr(logoBlobID);
+        UNIT_ASSERT(metadata);
+        UNIT_ASSERT(metadata->has_value());
+        UNIT_ASSERT_VALUES_EQUAL(
+            expectedCompressionMetadata,
+            (*metadata)->SerializeAsString());
 
         auto newBlockMarks = std::move(fullResponse->BlockMarks);
         UNIT_ASSERT_EQUAL(newBlockMarks.size(), 5);

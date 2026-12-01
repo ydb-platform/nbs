@@ -704,6 +704,10 @@ void TReadBlocksActor::HandleDescribeBlocksCompleted(
         return;
     }
 
+    for (auto& [blobId, compressionMetadata]: msg->BlobId2CompressionMetadata) {
+        BlobId2CompressionMetadata[blobId] = std::move(compressionMetadata);
+    }
+
     Sort(requests, TCompareByBlobIdAndOffset());
     ReadBlocks(ctx, std::move(requests), true);
 }
@@ -772,7 +776,7 @@ public:
         TBlockRange32 blockRange,
         const TPartialBlobId& blobId,
         const TBlockMask& skipMask,
-        const std::optional<NProto::TCompressionMetadata>& compressionMetadata)
+        const std::optional<NProto::TBlobCompressionInfo>& compressionMetadata)
         override
     {
         Y_UNUSED(blockRange, skipMask);

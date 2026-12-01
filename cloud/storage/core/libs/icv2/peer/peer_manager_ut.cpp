@@ -201,7 +201,7 @@ struct TThrowingScheduler final: IScheduler
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TTestHostHandler final: IClientEndpointHandler
+struct TTestHostHandler final: IClientConnectionHandler
 {
     std::atomic<size_t> Disconnects = 0;
     std::atomic<size_t> Connects = 0;
@@ -380,8 +380,10 @@ struct TFixture
         Peers->Stop();
     }
 
-    IPeerPtr
-    CreatePeer(TString host, ui16 port, IClientEndpointHandlerPtr handler) const
+    IPeerPtr CreatePeer(
+        TString host,
+        ui16 port,
+        IClientConnectionHandlerPtr handler) const
     {
         auto [peer, error] =
             Peers->CreatePeer(std::move(host), port, std::move(handler));
@@ -569,7 +571,12 @@ Y_UNIT_TEST_SUITE(TIcV2PeerManagerTest)
             UNIT_ASSERT_VALUES_EQUAL(
                 E_FAIL,
                 Wait(peer->GetRequestChannel()).GetError().GetCode());
-            UNIT_ASSERT(peer->GetStatus().State == EPeerState::Disconnected);
+            const auto status = peer->GetStatus();
+            UNIT_ASSERT(status.State == EPeerState::Disconnected);
+            UNIT_ASSERT_VALUES_EQUAL(1, status.ConnectionAttempts);
+            UNIT_ASSERT_VALUES_EQUAL(
+                connected ? 0 : 1,
+                status.ConnectionFailures);
         }
     }
 

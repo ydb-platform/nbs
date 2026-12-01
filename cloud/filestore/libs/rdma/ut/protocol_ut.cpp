@@ -21,8 +21,6 @@ Y_UNIT_TEST_SUITE(TTabletRdmaProtocolTest)
     {
         NProtoPrivate::TTabletRdmaRequest envelope;
         envelope.SetMethodId(123);
-        envelope.MutablePipeServerId()->SetRawX1(42);
-        envelope.MutablePipeServerId()->SetRawX2(43);
 
         const TString body = "serialized-request-body";
 
@@ -52,8 +50,6 @@ Y_UNIT_TEST_SUITE(TTabletRdmaProtocolTest)
         auto* req =
             static_cast<NProtoPrivate::TTabletRdmaRequest*>(parsed.Proto.get());
         UNIT_ASSERT_VALUES_EQUAL(123, req->GetMethodId());
-        UNIT_ASSERT_VALUES_EQUAL(42, req->GetPipeServerId().GetRawX1());
-        UNIT_ASSERT_VALUES_EQUAL(43, req->GetPipeServerId().GetRawX2());
 
         UNIT_ASSERT_VALUES_EQUAL(body, TString(parsed.Data));
     }
@@ -120,6 +116,43 @@ Y_UNIT_TEST_SUITE(TTabletRdmaProtocolTest)
         TString buffer(RDMA_PROTO_HEADER_SIZE, 0);
         auto result = TTabletRdmaProtocol::Serializer()->Parse(buffer);
         UNIT_ASSERT(HasError(result));
+    }
+
+    Y_UNIT_TEST(ShouldRoundTripPipeServerId)
+    {
+        const NActors::TActorId pipeServerId(
+            0x0102030405060708,
+            0x090a0b0c0d0e0f10);
+
+        const TBuffer buffer =
+            TTabletRdmaProtocol::SerializePipeServerId(pipeServerId);
+        UNIT_ASSERT_VALUES_EQUAL(16, buffer.Size());
+
+        auto [parsed, error] = TTabletRdmaProtocol::ParsePipeServerId(
+            TStringBuf(buffer.Data(), buffer.Size()));
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT_VALUES_EQUAL(pipeServerId, parsed);
+    }
+
+    Y_UNIT_TEST(ShouldFailToParseInvalidPipeServerId)
+    {
+        const TBuffer buffer =
+            TTabletRdmaProtocol::SerializePipeServerId(NActors::TActorId(1, 2));
+        const TString valid(buffer.Data(), buffer.Size());
+
+        const TString invalid[] = {
+            TString(),
+            valid.substr(1),
+            valid + '\0',
+            TString(valid.size(), 0),
+        };
+        for (const auto& externalData: invalid) {
+            auto result = TTabletRdmaProtocol::ParsePipeServerId(externalData);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                static_cast<ui32>(E_ARGUMENT),
+                result.GetError().GetCode(),
+                externalData.size());
+        }
     }
 }
 

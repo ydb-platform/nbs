@@ -8,6 +8,57 @@ namespace NCloud::NBlockStore::NStorage {
 
 Y_UNIT_TEST_SUITE(TMergeTest)
 {
+    Y_UNIT_TEST(ShouldMergeBlobCompressionMetadata)
+    {
+        NProto::TDescribeBlocksResponse dst;
+        for (ui32 partitionId = 0; partitionId < 3; ++partitionId) {
+            NProto::TDescribeBlocksResponse src;
+            auto* piece = src.AddBlobPieces();
+            piece->MutableBlobId()->SetRawX1(partitionId + 1);
+            piece->SetBSGroupId(42 + partitionId);
+            if (partitionId == 0) {
+                auto* info = piece->MutableCompressedMetadata();
+                info->SetCodec(NCloud::NProto::COMPRESSION_CODEC_ZSTD_3);
+                info->MutableRegularChunks()->SetMaxUncompressedChunkSize(
+                    2 * 4096);
+                info->AddCompressedChunkSizes(123);
+            } else if (partitionId == 1) {
+                piece->MutableNotCompressedMarker();
+            }
+
+            auto expected = *piece;
+            auto* range = piece->AddRanges();
+            range->SetBlobOffset(10);
+            range->SetBlockIndex(2);
+            range->SetBlocksCount(8);
+
+            // The range crosses three stripes belonging to this partition.
+            auto* first = expected.AddRanges();
+            first->SetBlobOffset(10);
+            first->SetBlockIndex(2 + 4 * partitionId);
+            first->SetBlocksCount(2);
+            auto* second = expected.AddRanges();
+            second->SetBlobOffset(12);
+            second->SetBlockIndex(12 + 4 * partitionId);
+            second->SetBlocksCount(4);
+            auto* third = expected.AddRanges();
+            third->SetBlobOffset(16);
+            third->SetBlockIndex(24 + 4 * partitionId);
+            third->SetBlocksCount(2);
+
+            MergeDescribeBlocksResponse(src, dst, 4, 4096, 3, partitionId);
+            UNIT_ASSERT_VALUES_EQUAL(partitionId + 1, dst.BlobPiecesSize());
+            UNIT_ASSERT_VALUES_EQUAL(
+                expected.SerializeAsString(),
+                dst.GetBlobPieces(partitionId).SerializeAsString());
+        }
+        UNIT_ASSERT(dst.GetBlobPieces(0).HasCompressedMetadata());
+        UNIT_ASSERT(dst.GetBlobPieces(1).HasNotCompressedMarker());
+        // Missing information must remain missing so the consumer rejects it.
+        UNIT_ASSERT(!dst.GetBlobPieces(2).HasCompressedMetadata());
+        UNIT_ASSERT(!dst.GetBlobPieces(2).HasNotCompressedMarker());
+    }
+
     Y_UNIT_TEST(ShouldCorrectlyMergeStripedBitMaskSinglePartition)
     {
         const auto originalRange = TBlockRange64::WithLength(0, 6);

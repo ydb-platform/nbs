@@ -29,14 +29,15 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// The tablet would deliver filesystem events of the client's pipe to the
-// forwarder, which serves every vhost of a node and has no way to route them.
-// TODO(#8001): route file system events via pipe
+// The sender of the request is the forwarder, which serves every vhost of a
+// node and must not become the client of the pipe: the filesystem events go
+// to the client that has registered the pipe.
 template <typename T>
-void DisableFileSystemEventSubscription(T& record)
+void DisableFileSystemEventClientRegistration(T& record)
 {
     if constexpr (requires { record.MutableHeaders(); }) {
-        record.MutableHeaders()->SetFileSystemEventSubscriptionDisabled(true);
+        record.MutableHeaders()
+            ->SetFileSystemEventClientRegistrationDisabled(true);
     }
 }
 
@@ -66,6 +67,7 @@ public:
     {}
 
     TFuture<TTabletTransportResponse> HandleRequest(
+        const TActorId& pipeServerId,
         const NProtoPrivate::TTabletRdmaRequest& envelope,
         TStringBuf requestBody,
         TCallContextBasePtr callContext) override
@@ -73,14 +75,6 @@ public:
         Y_UNUSED(callContext);
 
         const ui32 methodId = envelope.GetMethodId();
-        const TActorId pipeServerId(
-            envelope.GetPipeServerId().GetRawX1(),
-            envelope.GetPipeServerId().GetRawX2());
-
-        if (!pipeServerId) {
-            return MakeFuture(
-                Reject(E_ARGUMENT, "RDMA request without pipe server"));
-        }
 
         if (!IsRdmaTabletMethod(methodId)) {
             return MakeFuture(Reject(
@@ -115,7 +109,7 @@ public:
             promise.SetValue(Reject(E_ARGUMENT, message));                     \
             break;                                                             \
         }                                                                      \
-        DisableFileSystemEventSubscription(request->Record);                   \
+        DisableFileSystemEventClientRegistration(request->Record);             \
         Send(std::move(request), tabletActorId, pipeServerId, promise);        \
         break;                                                                 \
     }                                                                          \

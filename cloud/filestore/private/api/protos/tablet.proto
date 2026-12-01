@@ -26,21 +26,10 @@ option go_package = "github.com/ydb-platform/nbs/cloud/filestore/private/api/pro
 ////////////////////////////////////////////////////////////////////////////////
 // RDMA tablet side channel envelope.
 
-message TActorId
-{
-    fixed64 RawX1 = 1;
-    fixed64 RawX2 = 2;
-}
-
 message TTabletRdmaRequest
 {
     // Event type of the wrapped request.
     uint32 MethodId = 1;
-
-    // Pipe server of the client's tablet pipe. The request goes to the tablet
-    // of that pipe, which handles it as one received through the pipe.
-    // TODO(#7890): remove
-    TActorId PipeServerId = 2;
 }
 
 message TTabletRdmaResponse
@@ -918,6 +907,9 @@ message TPersistentFastShardConfig
     uint64 RetryBackoffIncrementMs = 5;
 
     uint32 PageSize = 6;
+
+    // Shard PageStore data page cache size (metadata pages are always cached).
+    uint32 MaxCachedDataPages = 7;
 }
 
 message TMemFastShardConfig
@@ -1694,8 +1686,36 @@ message TListNodesInternalResponse
     // returned NodeRefs. Zero means that caching is not allowed.
     uint32 NodeRefCacheTTL = 11;
 
+    // Indices (in NameSizes) of the external NodeRefs which were locked by a
+    // running write operation (e.g. CreateNode, UnlinkNode or RenameNode) at
+    // the moment of listing.
+    repeated uint32 LockedNodeRefIndices = 12;
+
     // Optional response headers.
     NProto.TResponseHeaders Headers = 1000;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// RegisterRdmaPipeClient request/response
+//
+// Sent by a client through its tablet pipe before it uses RDMA for the
+// requests of that pipe. The tablet registers the pipe for RDMA and the sender
+// as the client of the pipe: the sender gets the FileSystemEvents of the
+// requests that come over RDMA.
+
+message TRegisterRdmaPipeClientRequest
+{
+    // Optional request headers.
+    NProto.THeaders Headers = 1;
+
+    // FileSystem identifier.
+    string FileSystemId = 2;
+}
+
+message TRegisterRdmaPipeClientResponse
+{
+    // Optional error, set only if error happened.
+    NCloud.NProto.TError Error = 1;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

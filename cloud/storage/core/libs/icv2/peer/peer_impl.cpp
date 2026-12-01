@@ -89,7 +89,7 @@ struct TPeer::TActivity: TNonCopyable
 struct TPeer::TNotificationContext
 {
     std::shared_ptr<TActivity> Activity;
-    IClientEndpointHandlerPtr Handler;
+    IClientConnectionHandlerPtr Handler;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -127,7 +127,7 @@ TPeer::TPeer(
     TPeerDependencies dependencies,
     TString host,
     ui16 port,
-    IClientEndpointHandlerPtr handler)
+    IClientConnectionHandlerPtr handler)
     : Dependencies(std::move(dependencies))
     , Host(std::move(host))
     , Port(port)
@@ -184,16 +184,15 @@ TRequestChannelFuture TPeer::GetRequestChannel()
 TPeerStatus TPeer::GetStatus()
 {
     TGuard<TAdaptiveLock> guard(Lock);
-    if (HasError(CloseError)) {
-        return {.State = EPeerState::Disconnected};
-    }
-    EPeerState state = EPeerState::Idle;
-    if (Attempt) {
-        state = EPeerState::Connecting;
-    } else if (GetReadyChannel()) {
-        state = EPeerState::Connected;
-    } else if (Generation) {
-        state = EPeerState::Disconnected;
+    EPeerState state = EPeerState::Disconnected;
+    if (!HasError(CloseError)) {
+        if (Attempt) {
+            state = EPeerState::Connecting;
+        } else if (GetReadyChannel()) {
+            state = EPeerState::Connected;
+        } else if (!Generation) {
+            state = EPeerState::Idle;
+        }
     }
     return {
         .State = state,
@@ -213,7 +212,7 @@ void TPeer::Close(NProto::TError error)
     std::shared_ptr<TActivity> activity;
     IRequestChannelPtr channel;
     std::shared_ptr<TConnectionAttempt> attempt;
-    IClientEndpointHandlerPtr handler;
+    IClientConnectionHandlerPtr handler;
     {
         TGuard<TAdaptiveLock> guard(Lock);
         if (HasError(CloseError)) {

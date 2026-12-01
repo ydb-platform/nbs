@@ -61,7 +61,7 @@
             "sizeBytes": 8192,
             "slotSize": 0,
             "slotCount": 29492,
-            "description": "G=1 P=9457 MV=1 V=1 D={C=PageAllocator O[Bitmap]=9458 O[Data]=38764544}"
+            "description": "G=1 P=9457 MV=1 V=1 D={C=PageAllocator O[Bitmap]=9458 O[Data]=9464}"
         },
         {
             "name": "DataPages",
@@ -137,7 +137,7 @@
             "sizeBytes": 8192,
             "slotSize": 0,
             "slotCount": 29492,
-            "description": "G=1 P=9457 MV=1 V=1 D={C=PageAllocator O[Bitmap]=9458 O[Data]=38764544}"
+            "description": "G=1 P=9457 MV=1 V=1 D={C=PageAllocator O[Bitmap]=9458 O[Data]=9464}"
         },
         {
             "name": "DataPages",
@@ -213,7 +213,7 @@
             "sizeBytes": 8192,
             "slotSize": 0,
             "slotCount": 29492,
-            "description": "G=1 P=9457 MV=1 V=1 D={C=PageAllocator O[Bitmap]=9458 O[Data]=38764544}"
+            "description": "G=1 P=9457 MV=1 V=1 D={C=PageAllocator O[Bitmap]=9458 O[Data]=9464}"
         },
         {
             "name": "DataPages",

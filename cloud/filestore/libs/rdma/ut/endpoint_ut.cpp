@@ -14,6 +14,7 @@
 
 #include <library/cpp/testing/unittest/registar.h>
 
+#include <util/generic/buffer.h>
 #include <util/generic/yexception.h>
 #include <util/system/event.h>
 
@@ -32,6 +33,7 @@ struct TTestRequestHandler final
     : public IRdmaTabletRequestHandler
 {
     ui32 Calls = 0;
+    NActors::TActorId PipeServerId;
     NProtoPrivate::TTabletRdmaRequest Envelope;
     TString Body;
     TString Exception;
@@ -40,6 +42,7 @@ struct TTestRequestHandler final
         NewPromise<TTabletTransportResponse>();
 
     TFuture<TTabletTransportResponse> HandleRequest(
+        const NActors::TActorId& pipeServerId,
         const NProtoPrivate::TTabletRdmaRequest& envelope,
         TStringBuf requestBody,
         TCallContextBasePtr callContext) override
@@ -51,6 +54,7 @@ struct TTestRequestHandler final
             ythrow yexception() << Exception;
         }
 
+        PipeServerId = pipeServerId;
         Envelope = envelope;
         Body = TString(requestBody);
         return Response.GetFuture();
@@ -59,20 +63,38 @@ struct TTestRequestHandler final
 
 ////////////////////////////////////////////////////////////////////////////////
 
+TBuffer MakeExternalData(const NActors::TActorId& pipeServerId)
+{
+    return TTabletRdmaProtocol::SerializePipeServerId(pipeServerId);
+}
+
+TStringBuf AsStringBuf(const TBuffer& buffer)
+{
+    return {buffer.Data(), buffer.Size()};
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 // The real server listens before StartEndpoint() returns the endpoint, so a
-// poller thread may complete a request first.
+// client may connect and a poller thread may complete a request first.
 struct TEarlyRequestServer final
     : public IServer
 {
     const IServerPtr Server;
+    const TBuffer ExternalData;
     const TStringBuf In;
     const TStringBuf Out;
 
     std::thread Poller;
     TManualEvent Handled;
 
-    TEarlyRequestServer(IServerPtr server, TStringBuf in, TStringBuf out)
+    TEarlyRequestServer(
+            IServerPtr server,
+            TBuffer externalData,
+            TStringBuf in,
+            TStringBuf out)
         : Server(std::move(server))
+        , ExternalData(std::move(externalData))
         , In(in)
         , Out(out)
     {}
@@ -82,14 +104,27 @@ struct TEarlyRequestServer final
         ui32 port,
         IServerHandlerPtr handler) override
     {
-        auto endpoint = Server->StartEndpoint(std::move(host), port, handler);
+        return Server->StartEndpoint(std::move(host), port, std::move(handler));
+    }
+
+    IServerEndpointPtr StartEndpoint(
+        TString host,
+        ui32 port,
+        IServerEndpointHandlerPtr endpointHandler) override
+    {
+        auto endpoint =
+            Server->StartEndpoint(std::move(host), port, endpointHandler);
 
         Poller = std::thread(
-            [this, handler]
+            [this, endpointHandler]
             {
-                handler->HandleRequest(
+                auto [connection, error] =
+                    endpointHandler->HandleConnect(AsStringBuf(ExternalData));
+                Y_ABORT_UNLESS(!HasError(error));
+
+                connection.RequestHandler->HandleRequest(
                     nullptr,
-                    handler->CreateCallContext(),
+                    connection.RequestHandler->CreateCallContext(),
                     In,
                     Out);
                 Handled.Signal();
@@ -97,17 +132,6 @@ struct TEarlyRequestServer final
         Handled.WaitT(TDuration::MilliSeconds(100));
 
         return endpoint;
-    }
-
-    IServerEndpointPtr StartEndpoint(
-        TString host,
-        ui32 port,
-        IServerConnectionHandlerPtr connectionHandler) override
-    {
-        return Server->StartEndpoint(
-            std::move(host),
-            port,
-            std::move(connectionHandler));
     }
 
     void Join()
@@ -146,11 +170,11 @@ struct TNoEndpointServer final
     IServerEndpointPtr StartEndpoint(
         TString host,
         ui32 port,
-        IServerConnectionHandlerPtr connectionHandler) override
+        IServerEndpointHandlerPtr endpointHandler) override
     {
         Y_UNUSED(host);
         Y_UNUSED(port);
-        Y_UNUSED(connectionHandler);
+        Y_UNUSED(endpointHandler);
         return nullptr;
     }
 
@@ -170,6 +194,7 @@ struct TNoEndpointServer final
 
 struct TEnv
 {
+    const NActors::TActorId PipeServerId = NActors::TActorId(7, 8);
     const std::shared_ptr<TTestRequestHandler> RequestHandler;
 
     size_t ResponseBytes = 0;
@@ -179,6 +204,7 @@ struct TEnv
     bool Failed = false;
 
     std::shared_ptr<TTestRdmaServer> Server;
+    IServerHandlerPtr Connection;
 
     TString In;
     TString Out;
@@ -213,8 +239,11 @@ struct TEnv
         std::shared_ptr<TEarlyRequestServer> earlyServer;
         IServerPtr server = Server;
         if (In) {
-            earlyServer =
-                std::make_shared<TEarlyRequestServer>(Server, In, Out);
+            earlyServer = std::make_shared<TEarlyRequestServer>(
+                Server,
+                MakeExternalData(PipeServerId),
+                In,
+                Out);
             server = earlyServer;
         }
 
@@ -228,15 +257,30 @@ struct TEnv
         if (earlyServer) {
             earlyServer->Join();
         }
+
+        Connection = Connect(PipeServerId);
+    }
+
+    IServerHandlerPtr Connect(const NActors::TActorId& pipeServerId) const
+    {
+        auto [connection, error] =
+            Server->Connect(AsStringBuf(MakeExternalData(pipeServerId)));
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT(connection);
+        return connection;
     }
 
     void Send(TString in)
     {
+        Send(Connection, std::move(in));
+    }
+
+    void Send(const IServerHandlerPtr& connection, TString in)
+    {
         In = std::move(in);
-        auto handler = Server->GetHandler();
-        handler->HandleRequest(
+        connection->HandleRequest(
             nullptr,
-            handler->CreateCallContext(),
+            connection->CreateCallContext(),
             In,
             Out);
     }
@@ -330,17 +374,15 @@ Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
     {
         TEnv env(4_KB);
 
-        NProtoPrivate::TTabletRdmaRequest request;
-        request.SetMethodId(100);
-        request.MutablePipeServerId()->SetRawX1(7);
-        request.MutablePipeServerId()->SetRawX2(8);
-        env.Send(MakeRequest(request, "request-body"));
+        env.Send(MakeRequest(100, "request-body"));
 
         UNIT_ASSERT_VALUES_EQUAL(1, env.RequestHandler->Calls);
-        const auto& passed = env.RequestHandler->Envelope;
-        UNIT_ASSERT_VALUES_EQUAL(100, passed.GetMethodId());
-        UNIT_ASSERT_VALUES_EQUAL(7, passed.GetPipeServerId().GetRawX1());
-        UNIT_ASSERT_VALUES_EQUAL(8, passed.GetPipeServerId().GetRawX2());
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.PipeServerId,
+            env.RequestHandler->PipeServerId);
+        UNIT_ASSERT_VALUES_EQUAL(
+            100,
+            env.RequestHandler->Envelope.GetMethodId());
         UNIT_ASSERT_VALUES_EQUAL("request-body", env.RequestHandler->Body);
         UNIT_ASSERT(!env.Responded);
 
@@ -370,12 +412,50 @@ Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
         TEnv env(4_KB, requestHandler, MakeRequest(100, "request-body"));
 
         UNIT_ASSERT_VALUES_EQUAL(1, requestHandler->Calls);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.PipeServerId,
+            requestHandler->PipeServerId);
         UNIT_ASSERT_VALUES_EQUAL(100, requestHandler->Envelope.GetMethodId());
         UNIT_ASSERT(!env.Failed);
         auto parsed = env.ParseResponse();
         UNIT_ASSERT_VALUES_EQUAL(
             "early response",
             ParseRecord(parsed.Data).GetMessage());
+    }
+
+    Y_UNIT_TEST(ShouldBindConnectionToPipeServerPassedAtConnect)
+    {
+        TEnv env(4_KB);
+        env.RequestHandler->Response.SetValue(
+            TTabletTransportResponse(101, MakeRecord("response")));
+
+        const NActors::TActorId other(9, 10);
+        auto connection = env.Connect(other);
+
+        env.Send(connection, MakeRequest(100, "body"));
+        UNIT_ASSERT_VALUES_EQUAL(1, env.RequestHandler->Calls);
+        UNIT_ASSERT_VALUES_EQUAL(other, env.RequestHandler->PipeServerId);
+
+        env.Send(MakeRequest(100, "body"));
+        UNIT_ASSERT_VALUES_EQUAL(2, env.RequestHandler->Calls);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.PipeServerId,
+            env.RequestHandler->PipeServerId);
+
+        env.Send(connection, MakeRequest(100, "body"));
+        UNIT_ASSERT_VALUES_EQUAL(3, env.RequestHandler->Calls);
+        UNIT_ASSERT_VALUES_EQUAL(other, env.RequestHandler->PipeServerId);
+    }
+
+    Y_UNIT_TEST(ShouldRejectConnectWithoutPipeServer)
+    {
+        TEnv env(4_KB);
+
+        auto [connection, error] = env.Server->Connect(TStringBuf());
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_ARGUMENT),
+            error.GetCode());
+        UNIT_ASSERT(!connection);
     }
 
     Y_UNIT_TEST(ShouldSerializeEmptyResponse)

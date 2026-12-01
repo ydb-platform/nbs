@@ -3,6 +3,7 @@ syntax = "proto3";
 package NCloud.NBlockStore.NPrivateProto;
 
 import "cloud/blockstore/private/api/protos/blob.proto";
+import "cloud/storage/core/protos/compression.proto";
 import "cloud/storage/core/protos/drain.proto";
 
 option go_package = "github.com/ydb-platform/nbs/cloud/blockstore/private/api/protos";
@@ -40,6 +41,17 @@ message TBlobPiece
     TLogoBlobID BlobId = 1;
     uint32 BSGroupId = 2;
     repeated TRangeInBlob Ranges = 3;
+
+    message TNotCompressedBlobPieceMarker
+    {
+    }
+
+    // Required compression information. An unset oneof is invalid.
+    oneof CompressionMetadata
+    {
+        TNotCompressedBlobPieceMarker NotCompressedMarker = 4;
+        NCloud.NProto.TBlobCompressionInfo CompressedMetadata = 5;
+    }
 }
 
 message TDescribeBlocksResponse

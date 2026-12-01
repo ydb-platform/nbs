@@ -340,6 +340,7 @@ void RenderCell(
                     TABLEH() { out << "gRPC"; }
                     TABLEH() { out << "Secure gRPC"; }
                     TABLEH() { out << "RDMA"; }
+                    TABLEH() { out << "IC V2"; }
                 }
             }
             TABLEBODY() {
@@ -385,6 +386,9 @@ void RenderCell(
                             out << FormatPort(host.GetSecureGrpcPort());
                         }
                         TABLED() { out << FormatPort(host.GetRdmaPort()); }
+                        TABLED() {
+                            out << FormatPort(host.GetIcV2Port());
+                        }
                     }
                 }
             }
@@ -460,6 +464,29 @@ void RenderTransportControl(IOutputStream& out, const TCellMountStatus& mount)
         << "Apply</button></form>";
 }
 
+void RenderIcV2Channel(
+    IOutputStream& out,
+    const NCloud::NIcV2::TPeerStatus& channel)
+{
+    using NCloud::NIcV2::EPeerState;
+    switch (channel.State) {
+        case EPeerState::Idle:
+            RenderLabel(out, "default", "idle");
+            break;
+        case EPeerState::Connecting:
+            RenderLabel(out, "default", "connecting");
+            break;
+        case EPeerState::Connected:
+            RenderLabel(out, "success", "connected");
+            break;
+        case EPeerState::Disconnected:
+            RenderLabel(out, "warning", "disconnected");
+            break;
+    }
+    out << " <small>attempts: " << channel.ConnectionAttempts
+        << ", failures: " << channel.ConnectionFailures << "</small>";
+}
+
 void RenderMounts(
     IOutputStream& out,
     const TVector<TCellMountStatus>& mounts,
@@ -470,7 +497,12 @@ void RenderMounts(
         << "<p class='text-muted'>Transport selection applies to this "
            "disk/client "
            "on this node until the connection closes. RDMA and IC V2 keep "
-           "the configured gRPC fallback policy.</p>";
+           "their "
+           "configured gRPC fallback policy. The selector shows the preferred "
+           "transport. The badge shows the active data route. The IC V2 column "
+           "shows the peer connection state. Idle means no connection has "
+           "been attempted yet. I/O shows successful/failed requests on the "
+           "current route.</p>";
     if (mounts.empty()) {
         out << "<p class='text-muted'>None.</p>";
         return;
@@ -485,6 +517,8 @@ void RenderMounts(
                     TABLEH() { out << "Cell"; }
                     TABLEH() { out << "Host"; }
                     TABLEH() { out << "Transport"; }
+                    TABLEH() { out << "IC V2 channel"; }
+                    TABLEH() { out << "I/O (current transport)"; }
                     TABLEH() { out << "Tablet"; }
                 }
             }
@@ -509,6 +543,28 @@ void RenderMounts(
                                 TransportLabelKind(mount.DataTransport),
                                 mount.DataTransport);
                             RenderTransportControl(out, mount);
+                        }
+                        TABLED() {
+                            if (mount.IcV2Channel) {
+                                RenderIcV2Channel(out, *mount.IcV2Channel);
+                            } else if (
+                                mount.SelectedTransport ==
+                                NProto::CELL_DATA_TRANSPORT_ICV2)
+                            {
+                                RenderLabel(
+                                    out,
+                                    "warning",
+                                    "endpoint not created");
+                            }
+                        }
+                        TABLED() {
+                            const auto& [read, write, zero] = mount.Io;
+                            out << "R: " << read.SuccessCount << "/"
+                                << read.ErrorCount
+                                << "<br>W: " << write.SuccessCount << "/"
+                                << write.ErrorCount
+                                << "<br>Z: " << zero.SuccessCount << "/"
+                                << zero.ErrorCount;
                         }
                         TABLED () {
                             // empty when the cell is older than the field

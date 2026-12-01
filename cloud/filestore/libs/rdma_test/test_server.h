@@ -12,7 +12,8 @@ namespace NCloud::NFileStore::NStorage {
 ////////////////////////////////////////////////////////////////////////////////
 
 // In-process stand-in for the shared RDMA server: keeps the handler passed to
-// StartEndpoint() and reports the endpoint replies through callbacks.
+// StartEndpoint(), connects clients to it and reports the endpoint replies
+// through callbacks.
 class TTestRdmaServer final
     : public NCloud::NStorage::NRdma::IServer
 {
@@ -26,7 +27,7 @@ private:
     class TEndpoint;
 
     std::shared_ptr<TEndpoint> Endpoint;
-    NCloud::NStorage::NRdma::IServerHandlerPtr Handler;
+    NCloud::NStorage::NRdma::IServerEndpointHandlerPtr EndpointHandler;
     TString Host;
     ui32 Port = 0;
 
@@ -41,16 +42,21 @@ public:
     NCloud::NStorage::NRdma::IServerEndpointPtr StartEndpoint(
         TString host,
         ui32 port,
-        NCloud::NStorage::NRdma::IServerConnectionHandlerPtr connectionHandler)
+        NCloud::NStorage::NRdma::IServerEndpointHandlerPtr endpointHandler)
         override;
 
     void Start() override;
     void Stop() override;
     void DumpHtml(IOutputStream& out) const override;
 
-    NCloud::NStorage::NRdma::IServerHandlerPtr GetHandler() const;
+    bool HasEndpoint() const;
     const TString& GetHost() const;
     ui32 GetPort() const;
+
+    // Passes a connect request with externalData to the endpoint handler, as
+    // the real server does. Returns the request handler of the connection.
+    TResultOrError<NCloud::NStorage::NRdma::IServerHandlerPtr> Connect(
+        TStringBuf externalData) const;
 };
 
 }   // namespace NCloud::NFileStore::NStorage

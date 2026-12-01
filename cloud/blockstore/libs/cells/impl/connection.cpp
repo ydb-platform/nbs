@@ -6,6 +6,7 @@
 #include "transport_switcher.h"
 
 #include <cloud/blockstore/libs/client/client.h>
+#include <cloud/blockstore/libs/icv2/iface/data_endpoint_factory.h>
 #include <cloud/blockstore/libs/service/service.h>
 #include <cloud/blockstore/libs/service/service_method.h>
 
@@ -63,7 +64,7 @@ struct THostBinding
     IDetachableTargetPtr Sink;
 
     // only without a fallback: there is no switcher to hold it
-    NCloud::IClientEndpointHandlerPtr DataHandler;
+    NCloud::IClientConnectionHandlerPtr DataHandler;
 };
 using THostBindingPtr = std::shared_ptr<THostBinding>;
 
@@ -80,6 +81,19 @@ IBlockStorePtr CreateGrpcDataEndpoint(
         securePort != 0);
 
     return endpoint ? std::move(endpoint) : controlService;
+}
+
+TResultOrError<IBlockStorePtr> ExtractControlService(
+    const TFuture<IBlockStorePtr>& future,
+    const TString& fqdn)
+{
+    auto service = ResultOrError(future);
+    if (!HasError(service) && !service.GetResult()) {
+        return MakeError(
+            E_REJECTED,
+            TStringBuilder() << "Can't set up a control channel to " << fqdn);
+    }
+    return service;
 }
 
 // The part of a binding that does not need the connection; the rest is
@@ -123,19 +137,15 @@ TResultOrError<THostBindingPtr> BuildHostBinding(
 }
 
 TString DescribeDataTransport(
-    const THostBinding& binding,
-    const ITransportSwitcherPtr& switcher)
+    const TCellHostConfig& hostConfig,
+    bool preferredActive)
 {
-    const auto& hostConfig = binding.HostConfig;
     switch (hostConfig.GetTransport()) {
         case NProto::CELL_DATA_TRANSPORT_GRPC:
             return "grpc";
         case NProto::CELL_DATA_TRANSPORT_RDMA:
         case NProto::CELL_DATA_TRANSPORT_ICV2:
-            // until the switcher is in, the data goes the fallback way
-            if (hostConfig.GetGrpcDataFallbackEnabled() &&
-                (!switcher || !switcher->IsPreferredActive()))
-            {
+            if (hostConfig.GetGrpcDataFallbackEnabled() && !preferredActive) {
                 return "grpc fallback";
             }
             return hostConfig.GetTransport() == NProto::CELL_DATA_TRANSPORT_RDMA
@@ -150,7 +160,7 @@ TString DescribeDataTransport(
 TResultOrError<IBlockStorePtr> SetupHostDataEndpoint(
     const TBootstrap& bootstrap,
     const TCellHostConfig& hostConfig,
-    NCloud::IClientEndpointHandlerPtr handler)
+    NCloud::IClientConnectionHandlerPtr handler)
 {
     if (hostConfig.GetTransport() == NProto::CELL_DATA_TRANSPORT_ICV2) {
         return bootstrap.EndpointsSetup->SetupHostIcV2Endpoint(
@@ -181,7 +191,7 @@ TResultOrError<ITransportSwitcherPtr> PrepareBindingTransportSwitching(
     return PrepareTransportSwitching(
         binding.Sink,
         binding.DataEndpoint,
-        [bootstrap, hostConfig](NCloud::IClientEndpointHandlerPtr handler)
+        [bootstrap, hostConfig](NCloud::IClientConnectionHandlerPtr handler)
         {
             return SetupHostDataEndpoint(
                 bootstrap,
@@ -307,10 +317,15 @@ public:
         }
     }
 
-    void NoteUnmount(const TString& diskId)
+    void NoteUnmount(const TString& diskId, const TString& clientId)
     {
         with_lock (Lock) {
-            if (MountedDiskId == diskId) {
+            // an empty id is filled in below us, by the gRPC client, and is
+            // not known here - it matches any client
+            const bool sameClient = clientId.empty() ||
+                                    MountedClientId.empty() ||
+                                    MountedClientId == clientId;
+            if (MountedDiskId == diskId && sameClient) {
                 MountedDiskId.clear();
                 MountedClientId.clear();
                 MountedTabletHost.clear();
@@ -327,10 +342,16 @@ public:
     {
         THostBindingPtr binding;
         ITransportSwitcherPtr switcher;
+        IEndpointRouter::TTargetSnapshot target;
         TCellMountStatus status;
         with_lock (Lock) {
+            if (MountedDiskId.empty()) {
+                return {};
+            }
+
             binding = Binding;
             switcher = binding->Switcher;
+            target = DataRouter->GetTargetSnapshot();
             status.DiskId = MountedDiskId;
             status.ClientId = MountedClientId;
             status.TabletHost = MountedTabletHost;
@@ -339,11 +360,27 @@ public:
         // outside the lock: the switcher has a lock of its own
         status.CellId = Pool->GetCellId();
         status.Host = binding->HostConfig.GetFqdn();
-        status.DataTransport = DescribeDataTransport(*binding, switcher);
+        const auto preferred =
+            switcher ? switcher->GetPreferredEndpoint() : nullptr;
+        status.DataTransport = DescribeDataTransport(
+            binding->HostConfig,
+            preferred == target.Endpoint);
         status.SelectedTransport = binding->HostConfig.GetTransport();
         status.ConnectionId = ConnectionId;
         status.GrpcDataFallbackEnabled =
             binding->HostConfig.GetGrpcDataFallbackEnabled();
+        status.Io = target.Io;
+        if (status.SelectedTransport == NProto::CELL_DATA_TRANSPORT_ICV2 &&
+            Bootstrap.IcV2EndpointFactory)
+        {
+            const auto& endpoint = status.GrpcDataFallbackEnabled
+                                       ? preferred
+                                       : binding->DataEndpoint;
+            if (endpoint) {
+                status.IcV2Channel =
+                    Bootstrap.IcV2EndpointFactory->GetDataEndpointStatus(endpoint);
+            }
+        }
         return status;
     }
 
@@ -408,11 +445,8 @@ public:
         if (HasError(error)) {
             return error;
         }
-        if (old->Sink) {
-            old->Sink->Detach();
-        }
         // same host: the control channel and the pool subscription stay
-        InstallBinding(binding);
+        ActivateTransportSwitching(binding);
         STORAGE_INFO(
             "Cell data transport switched: cell="
             << Pool->GetCellId() << " disk=" << diskId << " client=" << clientId
@@ -438,7 +472,7 @@ public:
     // connection. Touches nothing the connection is serving through.
     NProto::TError PrepareBinding(const THostBindingPtr& binding);
 
-    // Runs only once the binding is current.
+    // Installs the first binding before the connection is exposed.
     void InstallBinding(const THostBindingPtr& binding);
 
     [[nodiscard]] ui64 ReserveGeneration()
@@ -622,6 +656,9 @@ public:
     }
 
 private:
+    void SetBindingLocked(const THostBindingPtr& binding);
+    void ActivateTransportSwitching(const THostBindingPtr& binding);
+
     TResultOrError<THostBindingPtr> PrepareTransportChange(
         const THostBinding& old,
         NProto::ECellDataTransport transport)
@@ -674,7 +711,7 @@ private:
             {
                 MoveAwayRequests.insert(binding->Generation);
             }
-            Binding = binding;
+            SetBindingLocked(binding);
             TransportOverride = binding->HostConfig.GetTransport();
             if (!UsesEndpointHandler(*TransportOverride)) {
                 for (auto& [host, hostAvoidance]: Avoid) {
@@ -761,14 +798,13 @@ private:
         channel.Subscribe(
             [self, fqdn](const auto& future) mutable
             {
-                self->OnChannelAcquired(
-                    std::move(fqdn),
-                    future.GetValue());
+                auto service = ExtractControlService(future, fqdn);
+                self->OnChannelAcquired(std::move(fqdn), service);
             });
     }
 
     // Builds the target binding while the old host is still serving requests.
-    // With gRPC fallback, InstallBinding starts the switcher after the move.
+    // With gRPC fallback, the switcher starts after the move.
     TResultOrError<THostBindingPtr> PrepareMigration(
         const TString& fqdn,
         const IBlockStorePtr& controlService)
@@ -798,16 +834,16 @@ private:
 
     void OnChannelAcquired(
         TString fqdn,
-        const IBlockStorePtr& controlService)
+        const TResultOrError<IBlockStorePtr>& service)
     {
-        if (!controlService) {
-            AbortMigration(fqdn, "no control channel", true);
+        if (HasError(service)) {
+            AbortMigration(fqdn, FormatError(service.GetError()), true);
             return;
         }
 
         TResultOrError<THostBindingPtr> prepared = MakeError(E_FAIL);
         try {
-            prepared = PrepareMigration(fqdn, controlService);
+            prepared = PrepareMigration(fqdn, service.GetResult());
         } catch (...) {
             AbortMigration(fqdn, CurrentExceptionMessage(), true);
             return;
@@ -843,18 +879,12 @@ private:
         THostBindingPtr old;
 
         with_lock (Lock) {
-            old = std::move(Binding);
-            Binding = binding;
-        }
-
-        // before InstallBinding: the old switcher is still alive and could
-        // point the data back at the host we left
-        if (old->Sink) {
-            old->Sink->Detach();
+            old = Binding;
+            SetBindingLocked(binding);
         }
 
         try {
-            InstallBinding(binding);
+            ActivateTransportSwitching(binding);
         } catch (...) {
             // the routers already point at the new host; only transport
             // switching is missing
@@ -1024,15 +1054,17 @@ public:
         request->MutableHeaders()->SetCellId(CellId);
 
         auto diskId = request->GetDiskId();
+        auto clientId = request->GetHeaders().GetClientId();
         return Impl->UnmountVolume(std::move(callContext), std::move(request))
             .Apply(
                 [connection = std::weak_ptr<TCellConnection>(Connection),
-                 diskId = std::move(diskId)](const auto& f)
+                 diskId = std::move(diskId),
+                 clientId = std::move(clientId)](const auto& f)
                 {
                     const auto& response = f.GetValue();
                     if (!HasError(response)) {
                         if (auto self = connection.lock()) {
-                            self->NoteUnmount(diskId);
+                            self->NoteUnmount(diskId, clientId);
                         }
                     }
                     return response;
@@ -1105,7 +1137,7 @@ public:
 ////////////////////////////////////////////////////////////////////////////////
 
 // The data endpoint handler used when there is no fallback.
-class TNoFallbackHandler final: public NCloud::IClientEndpointHandler
+class TNoFallbackHandler final: public NCloud::IClientConnectionHandler
 {
 private:
     const std::weak_ptr<TCellConnection> Connection;
@@ -1189,13 +1221,31 @@ NProto::TError TCellConnection::PrepareBinding(
 
 void TCellConnection::InstallBinding(const THostBindingPtr& binding)
 {
-    const auto& hostConfig = binding->HostConfig;
+    with_lock (Lock) {
+        SetBindingLocked(binding);
+    }
+    ActivateTransportSwitching(binding);
+}
 
+void TCellConnection::SetBindingLocked(const THostBindingPtr& binding)
+{
+    // The old switcher must stop retargeting the router before publication.
+    if (Binding->Sink) {
+        Binding->Sink->Detach();
+    }
     ControlRouter->SetTarget(binding->BoundControlService);
+    // Preserve counters if a preference change keeps the same serving target.
+    if (Binding->HostConfig.GetFqdn() != binding->HostConfig.GetFqdn() ||
+        DataRouter->GetTargetSnapshot().Endpoint != binding->DataEndpoint)
+    {
+        DataRouter->SetTarget(binding->DataEndpoint);
+    }
+    Binding = binding;
+}
 
-    // before Activate: the switcher may retarget the router right away
-    DataRouter->SetTarget(binding->DataEndpoint);
-
+void TCellConnection::ActivateTransportSwitching(const THostBindingPtr& binding)
+{
+    const auto& hostConfig = binding->HostConfig;
     if (!UsesEndpointHandler(hostConfig.GetTransport()) ||
         !hostConfig.GetGrpcDataFallbackEnabled())
     {
@@ -1213,13 +1263,12 @@ void TCellConnection::InstallBinding(const THostBindingPtr& binding)
             return;
         }
         switcher = prepared.ExtractResult();
+        // The router can start using the preferred endpoint during Activate.
+        with_lock (Lock) {
+            binding->Switcher = switcher;
+        }
     }
     switcher->Activate();
-
-    // the binding may already be current, and the mon page reads it
-    with_lock (Lock) {
-        binding->Switcher = std::move(switcher);
-    }
 }
 
 }   // namespace
@@ -1318,9 +1367,14 @@ TCellConnectionFuture CreateCellConnection(
     ICellConnectionObserverPtr observer)
 {
     auto fqdn = hostConfig.GetFqdn();
-    auto controlFuture = pool->AcquireControlChannel(fqdn);
+    auto controlFuture = SafeExecute<TResultOrError<TFuture<IBlockStorePtr>>>(
+        [&] { return pool->AcquireControlChannel(fqdn); });
+    if (HasError(controlFuture)) {
+        return MakeFuture(
+            TResultOrError<ICellConnectionPtr>(controlFuture.GetError()));
+    }
 
-    return controlFuture.Apply(
+    return controlFuture.GetResult().Apply(
         [pool = std::move(pool),
          hostConfig = std::move(hostConfig),
          bootstrap = std::move(bootstrap),
@@ -1328,17 +1382,22 @@ TCellConnectionFuture CreateCellConnection(
          fqdn = std::move(fqdn)](
             const auto& f) mutable -> TResultOrError<ICellConnectionPtr>
         {
-            auto controlService = f.GetValue();
-            if (!controlService) {
+            auto service = ExtractControlService(f, fqdn);
+            if (HasError(service)) {
                 pool->ReleaseControlChannel(fqdn);
-                return MakeError(
-                    E_REJECTED,
-                    TStringBuilder()
-                        << "Can't set up a control channel to " << fqdn);
+                return service.GetError();
             }
+            auto controlService = service.GetResult();
 
-            auto built =
-                BuildHostBinding(bootstrap, hostConfig, controlService, {});
+            auto built = SafeExecute<TResultOrError<THostBindingPtr>>(
+                [&]
+                {
+                    return BuildHostBinding(
+                        bootstrap,
+                        hostConfig,
+                        controlService,
+                        {});
+                });
             if (HasError(built)) {
                 pool->ReleaseControlChannel(fqdn);
                 return built.GetError();

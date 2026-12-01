@@ -8,6 +8,7 @@
 #include <cloud/storage/core/libs/throttling/tablet_throttler.h>
 #include <cloud/storage/core/libs/viewer/tablet_monitoring.h>
 
+#include <library/cpp/html/pcdata/pcdata.h>
 #include <library/cpp/monlib/service/pages/templates.h>
 #include <library/cpp/protobuf/util/is_equal.h>
 #include <library/cpp/protobuf/util/pb_io.h>
@@ -1425,6 +1426,7 @@ void TIndexTabletActor::RenderHttpInfo_QuotasTab(IOutputStream& out)
                 TABLEHEAD() {
                     TABLER() {
                         TABLEH() { out << "QuotaId"; }
+                        TABLEH() { out << "Name"; }
                         TABLEH() { out << "MaxBytes"; }
                         TABLEH() { out << "MaxNodes"; }
                         TABLEH() { out << "TabletUsedBytes"; }
@@ -1447,6 +1449,7 @@ void TIndexTabletActor::RenderHttpInfo_QuotasTab(IOutputStream& out)
 
                     TABLER() {
                         TABLED() { out << quota.GetQuotaId(); }
+                        TABLED() { out << EncodeHtmlPcdata(quota.GetName()); }
                         TABLED() { out << FormatByteSize(quota.GetMaxBytes()); }
                         TABLED() { out << quota.GetMaxNodes(); }
                         TABLED() {

@@ -64,7 +64,11 @@ std::unique_ptr<TMixedBlocks> MakeMixedBlocks(TVector<TBlock> blocks)
     auto mixedBlocks = std::make_unique<TMixedBlocks>(
         TDefaultAllocator::Instance());
     mixedBlocks->RefRange(RangeId);
-    mixedBlocks->AddBlocks(RangeId, TPartialBlobId(), std::move(blockList));
+    mixedBlocks->AddBlocks(
+        RangeId,
+        TPartialBlobId(),
+        std::move(blockList),
+        nullptr /* compressionInfo */);
     return mixedBlocks;
 }
 

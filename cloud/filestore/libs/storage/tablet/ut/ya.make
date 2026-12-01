@@ -14,6 +14,7 @@ SRCS(
     tablet_ut_cache.cpp
     tablet_ut_channels.cpp
     tablet_ut_checkpoints.cpp
+    tablet_ut_compression.cpp
     tablet_ut_data.cpp
     tablet_ut_data_allocate.cpp
     tablet_ut_data_truncate.cpp

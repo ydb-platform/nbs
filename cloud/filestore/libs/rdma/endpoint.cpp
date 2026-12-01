@@ -23,27 +23,31 @@ using namespace NCloud::NStorage::NRdma;
 
 ////////////////////////////////////////////////////////////////////////////////
 
+using TEndpointFuture = NThreading::TFuture<std::weak_ptr<IServerEndpoint>>;
+
+////////////////////////////////////////////////////////////////////////////////
+
 class TRequestHandler final
     : public IServerHandler
     , public std::enable_shared_from_this<TRequestHandler>
 {
 private:
     const IRdmaTabletRequestHandlerPtr RequestHandler;
+    const TEndpointFuture Endpoint;
+    const NActors::TActorId PipeServerId;
     TLog Log;
 
-    NThreading::TPromise<std::weak_ptr<IServerEndpoint>> Endpoint =
-        NThreading::NewPromise<std::weak_ptr<IServerEndpoint>>();
-
 public:
-    TRequestHandler(IRdmaTabletRequestHandlerPtr requestHandler, TLog log)
+    TRequestHandler(
+            IRdmaTabletRequestHandlerPtr requestHandler,
+            TEndpointFuture endpoint,
+            const NActors::TActorId& pipeServerId,
+            TLog log)
         : RequestHandler(std::move(requestHandler))
+        , Endpoint(std::move(endpoint))
+        , PipeServerId(pipeServerId)
         , Log(std::move(log))
     {}
-
-    void SetEndpoint(std::weak_ptr<IServerEndpoint> endpoint)
-    {
-        Endpoint.SetValue(std::move(endpoint));
-    }
 
     TCallContextBasePtr CreateCallContext() override
     {
@@ -83,6 +87,7 @@ public:
             {
                 RequestHandler
                     ->HandleRequest(
+                        PipeServerId,
                         *envelope,
                         parsed.Data,
                         std::move(callContext))
@@ -104,7 +109,7 @@ public:
 private:
     IServerEndpointPtr GetEndpoint() const
     {
-        return Endpoint.GetFuture().GetValueSync().lock();
+        return Endpoint.GetValueSync().lock();
     }
 
     void SendResponse(void* context, size_t responseBytes) const
@@ -183,6 +188,49 @@ private:
     }
 };
 
+////////////////////////////////////////////////////////////////////////////////
+
+class TEndpointHandler final
+    : public IServerEndpointHandler
+{
+private:
+    const IRdmaTabletRequestHandlerPtr RequestHandler;
+    const TLog Log;
+
+    NThreading::TPromise<std::weak_ptr<IServerEndpoint>> Endpoint =
+        NThreading::NewPromise<std::weak_ptr<IServerEndpoint>>();
+
+public:
+    TEndpointHandler(IRdmaTabletRequestHandlerPtr requestHandler, TLog log)
+        : RequestHandler(std::move(requestHandler))
+        , Log(std::move(log))
+    {}
+
+    void SetEndpoint(std::weak_ptr<IServerEndpoint> endpoint)
+    {
+        Endpoint.SetValue(std::move(endpoint));
+    }
+
+    TResultOrError<TServerConnection> HandleConnect(
+        TStringBuf externalData) override
+    {
+        auto [pipeServerId, error] =
+            TTabletRdmaProtocol::ParsePipeServerId(externalData);
+        if (HasError(error)) {
+            return error;
+        }
+
+        return TServerConnection{
+            .RequestHandler = std::make_shared<TRequestHandler>(
+                RequestHandler,
+                Endpoint.GetFuture(),
+                pipeServerId,
+                Log),
+            .ConnectionHandler = nullptr,
+        };
+    }
+};
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -194,7 +242,7 @@ void StartRdmaTabletEndpoint(
     TLog log,
     IRdmaTabletRequestHandlerPtr requestHandler)
 {
-    auto handler = std::make_shared<TRequestHandler>(
+    auto handler = std::make_shared<TEndpointHandler>(
         std::move(requestHandler),
         std::move(log));
 

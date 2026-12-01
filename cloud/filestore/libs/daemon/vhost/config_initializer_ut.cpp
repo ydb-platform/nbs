@@ -96,6 +96,39 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
         UNIT_ASSERT_VALUES_EQUAL(6, logConfig.GetEntry(1).GetLevel());
     }
 
+    Y_UNIT_TEST(ShouldLoadRdmaConfigFromFile)
+    {
+        {
+            auto ci = TConfigInitializerVhost(CreateOptions());
+            ci.InitRdmaConfig();
+
+            UNIT_ASSERT(!ci.RdmaConfig.GetClientEnabled());
+        }
+
+        TTempDir dir;
+        const auto configPath = dir.Path() / "nfs-rdma.txt";
+        TOFStream(configPath.GetPath()).Write(R"(
+            ClientEnabled: true
+            Client {
+                PollerThreads: 2
+                WaitMode: WAIT_MODE_ADAPTIVE_WAIT
+            }
+        )");
+
+        auto options = CreateOptions();
+        options->RdmaConfig = configPath.GetPath();
+        auto ci = TConfigInitializerVhost(std::move(options));
+        ci.InitRdmaConfig();
+
+        UNIT_ASSERT(ci.RdmaConfig.GetClientEnabled());
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            ci.RdmaConfig.GetClient().GetPollerThreads());
+        UNIT_ASSERT_EQUAL(
+            NCloud::NProto::WAIT_MODE_ADAPTIVE_WAIT,
+            ci.RdmaConfig.GetClient().GetWaitMode());
+    }
+
     Y_UNIT_TEST(ShouldLoadConfigsFromCmsAtStartup)
     {
         NKikimrConfig::TAppConfig appConfig;

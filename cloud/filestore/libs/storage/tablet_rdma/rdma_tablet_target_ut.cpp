@@ -57,7 +57,7 @@ struct TTestServer final
     IServerEndpointPtr StartEndpoint(
         TString host,
         ui32 port,
-        IServerConnectionHandlerPtr connectionHandler) override
+        IServerEndpointHandlerPtr endpointHandler) override
     {
         if (!Server) {
             return nullptr;
@@ -65,7 +65,7 @@ struct TTestServer final
         return Server->StartEndpoint(
             std::move(host),
             port,
-            std::move(connectionHandler));
+            std::move(endpointHandler));
     }
 
     void Start() override
@@ -172,7 +172,17 @@ struct TEnv
                 { return ev->Get()->ClientId == clientId; });
         const auto serverId = connected->Get()->ServerId;
 
-        WaitUntil([&] { return !!Registry->FindTablet(serverId); });
+        Runtime.SendToPipe(
+            clientId,
+            sender,
+            Tablet.CreateRegisterRdmaPipeClientRequest().release(),
+            NodeIdx);
+        using TEvResponse = TEvIndexTablet::TEvRegisterRdmaPipeClientResponse;
+        auto registered = Runtime.GrabEdgeEvent<TEvResponse>(sender);
+        UNIT_ASSERT_C(
+            !HasError(registered->Get()->GetError()),
+            FormatError(registered->Get()->GetError()));
+        UNIT_ASSERT(Registry->FindTablet(serverId));
         return serverId;
     }
 
@@ -181,8 +191,6 @@ struct TEnv
     {
         NProtoPrivate::TTabletRdmaRequest envelope;
         envelope.SetMethodId(TRequest::EventType);
-        envelope.MutablePipeServerId()->SetRawX1(pipeServerId.RawX1());
-        envelope.MutablePipeServerId()->SetRawX2(pipeServerId.RawX2());
 
         TString body;
         Y_ABORT_UNLESS(request->Record.SerializeToString(&body));
@@ -198,7 +206,12 @@ struct TEnv
             envelope,
             NCloud::TBlockDataRefSpan(&dataRef, 1));
 
-        auto handler = Endpoints->GetHandler();
+        const TBuffer externalData =
+            TTabletRdmaProtocol::SerializePipeServerId(pipeServerId);
+        auto [handler, error] = Endpoints->Connect(
+            TStringBuf(externalData.Data(), externalData.Size()));
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+
         handler->HandleRequest(nullptr, handler->CreateCallContext(), In, Out);
 
         WaitUntil([&] { return Responded || Failed; });
@@ -267,8 +280,9 @@ Y_UNIT_TEST_SUITE(TRdmaTabletTargetTest)
         TEnv env;
 
         NProto::TRdmaConfig config;
-        config.SetListenAddress("::1");
-        config.SetListenPort(10022);
+        auto* endpoint = config.MutableTarget()->MutableEndpoint();
+        endpoint->SetHost("::1");
+        endpoint->SetPort(10022);
 
         auto target = env.CreateTarget(
             std::make_shared<TTestServer>(env.Endpoints),
@@ -317,7 +331,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletTargetTest)
 
         UNIT_ASSERT_VALUES_EQUAL(1, critEvents->Val());
         UNIT_ASSERT_VALUES_EQUAL(1, server->Stopped);
-        UNIT_ASSERT(!env.Endpoints->GetHandler());
+        UNIT_ASSERT(!env.Endpoints->HasEndpoint());
     }
 }
 

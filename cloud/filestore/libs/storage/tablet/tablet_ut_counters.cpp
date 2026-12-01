@@ -922,7 +922,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Counters)
                         {"sensor", "CompressedBytesWritten"},
                         {"filesystem", "test"}
                     },
-                    439 // expected
+                    532 // expected
                 },
                 {
                     {

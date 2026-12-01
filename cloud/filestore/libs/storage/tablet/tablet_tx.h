@@ -726,7 +726,9 @@ struct TTxIndexTablet
         , TErrorAware
     {
         const TRequestInfoPtr RequestInfo;
+        // 0 in the main tablet: resolved by Name or allocated in ExecuteTx
         const ui32 QuotaId;
+        const TString Name;
         const ui64 MaxBytes;
         const ui64 MaxNodes;
 
@@ -735,10 +737,12 @@ struct TTxIndexTablet
         TSetQuota(
                 TRequestInfoPtr requestInfo,
                 ui32 quotaId,
+                TString name,
                 ui64 maxBytes,
                 ui64 maxNodes)
             : RequestInfo(std::move(requestInfo))
             , QuotaId(quotaId)
+            , Name(std::move(name))
             , MaxBytes(maxBytes)
             , MaxNodes(maxNodes)
         {}
@@ -760,18 +764,27 @@ struct TTxIndexTablet
         , TErrorAware
     {
         const TRequestInfoPtr RequestInfo;
+        // 0 in the main tablet: resolved by Name in ExecuteTx
         const ui32 QuotaId;
+        const TString Name;
+
+        // 0 if there was nothing to delete
+        ui32 DeletedQuotaId = 0;
 
         TDeleteQuota(
                 TRequestInfoPtr requestInfo,
-                ui32 quotaId)
+                ui32 quotaId,
+                TString name)
             : RequestInfo(std::move(requestInfo))
             , QuotaId(quotaId)
+            , Name(std::move(name))
         {}
 
         void Clear() override
         {
             TErrorAware::Clear();
+
+            DeletedQuotaId = 0;
         }
     };
 

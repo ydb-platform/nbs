@@ -1,8 +1,8 @@
 #include "fs_ut_bootstrap.h"
 #include "node_attrs_cache.h"
-#include "node_cache.h"
 #include "node_ref_cache.h"
 #include "ttl_cache.h"
+#include "xattr_cache.h"
 
 #include <cloud/filestore/libs/service/error.h>
 #include <cloud/filestore/libs/service/filesystem_event.h>
