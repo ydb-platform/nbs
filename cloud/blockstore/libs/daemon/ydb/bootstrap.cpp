@@ -1174,7 +1174,9 @@ void TBootstrapYdb::SetupCellManager()
     }
 
     NIcV2::IServicePtr icV2Service;
-    if (cellsConfig->GetIcV2Config().GetEnabled()) {
+    if (!ConfigInitializer->Options->TemporaryServer &&
+        cellsConfig->GetIcV2Config().GetEnabled())
+    {
         IcV2DnsThreadPool = CreateThreadPool("ICV2Dns", 1);
         auto resolver = NCloud::NIcV2::CreateAddressResolver(
             ActorSystem,
