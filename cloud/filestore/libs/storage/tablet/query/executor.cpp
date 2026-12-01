@@ -32,11 +32,6 @@ public:
         , Bound(bound)
     {}
 
-    const NProto::TError& GetError() const
-    {
-        return Error;
-    }
-
     bool Fail(TString message)
     {
         Error = MakeError(E_ARGUMENT, std::move(message));

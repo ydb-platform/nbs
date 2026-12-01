@@ -16,10 +16,12 @@ namespace NCloud::NFileStore::NStorage::NQuery {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Flex uses 2 extra bytes for its end-of-buffer markers
+static_assert(MaxQueryLength <= static_cast<size_t>(Max<int>() - 2));
+
 TResultOrError<TSelect> Parse(TStringBuf input)
 {
-    // Flex uses 2 extra bytes for its end-of-buffer markers
-    if (input.size() > static_cast<size_t>(Max<int>() - 2)) {
+    if (input.size() > MaxQueryLength) {
         return MakeError(E_ARGUMENT, "query is too large");
     }
 

@@ -258,6 +258,20 @@ Y_UNIT_TEST_SUITE(TQueryParserTest)
         UNIT_ASSERT(eofError.GetMessage().find(eofOffset.c_str()) !=
                     std::string::npos);
     }
+
+    Y_UNIT_TEST(ShouldRejectTooLongQueries)
+    {
+        const TString query = "SELECT * FROM NodeRefs";
+
+        const TString maxLengthQuery =
+            query + TString(MaxQueryLength - query.size(), ' ');
+        const auto parsed = Parse(maxLengthQuery);
+        UNIT_ASSERT_C(!HasError(parsed.GetError()), parsed.GetError());
+
+        const auto error = GetParseError(maxLengthQuery + " ");
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, error.GetCode());
+        UNIT_ASSERT_VALUES_EQUAL("query is too large", error.GetMessage());
+    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage::NQuery
