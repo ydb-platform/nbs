@@ -253,8 +253,6 @@ public:
 
         TEventProcessor processor(Filter);
         const int result = ProcessProfileLogs(processor);
-        // Flush while main can still report write errors such as ENOSPC.
-        Cout.Flush();
         return result;
     }
 
