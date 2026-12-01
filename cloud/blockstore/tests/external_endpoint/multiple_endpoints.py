@@ -15,7 +15,7 @@ from cloud.blockstore.tests.python.lib.client import NbsClient
 from cloud.blockstore.tests.python.lib.config import NbsConfigurator, \
     generate_disk_agent_txt
 from cloud.blockstore.tests.python.lib.daemon import start_ydb, start_nbs, \
-    start_disk_agent, get_fqdn
+    start_disk_agent, get_fqdn, wait_for_logged_critical_event_count
 
 import yatest.common as yatest_common
 
@@ -216,14 +216,11 @@ def test_multiple_endpoints(nbs, short_tmp_path):
 
     wait_for_vhost_servers(nbs, SOCKET_COUNT)
 
-    # Wait for the counters to be updated
-    time.sleep(15)
-
-    crit = nbs.counters.find({
-        'sensor': 'AppCriticalEvents/ExternalEndpointUnexpectedExit'
-    })
-    assert crit is not None
-    assert crit['value'] == 0  # Vhost servers should not have restarted.
+    # Check that no vhost server exited unexpectedly.
+    wait_for_logged_critical_event_count(
+        nbs.stderr_file_name,
+        'AppCriticalEvents/ExternalEndpointUnexpectedExit',
+        expected_count=0)
 
 
 def test_switch_multiple_endpoints(nbs, short_tmp_path):
@@ -295,12 +292,8 @@ def test_switch_multiple_endpoints(nbs, short_tmp_path):
 
     wait_for_vhost_servers(nbs, DISK_COUNT)
 
-    # Wait for the counters to be updated
-    time.sleep(15)
-
-    crit = nbs.counters.find({
-        'sensor': 'AppCriticalEvents/ExternalEndpointUnexpectedExit'
-    })
-    assert crit is not None
-    # Vhost servers should not have restarted unexpectedly.
-    assert crit['value'] == 0
+    # Check that no vhost server exited unexpectedly.
+    wait_for_logged_critical_event_count(
+        nbs.stderr_file_name,
+        'AppCriticalEvents/ExternalEndpointUnexpectedExit',
+        expected_count=0)
