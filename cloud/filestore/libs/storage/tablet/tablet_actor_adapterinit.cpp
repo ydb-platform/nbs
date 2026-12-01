@@ -11,11 +11,23 @@ using namespace NActors;
 
 void TIndexTabletActor::CreateFastShard(const TActorContext& ctx)
 {
-    FastShard = FastShardFactory->CreateShard(
+    auto shard = FastShardFactory->CreateShard(
         GetFileSystemId(),
         GetFileSystem().GetFastShardConfig(),
         GetFileSystem().GetShardNo(),
         Executor()->Generation());
+
+    // A shard that cannot be created breaks the tablet like a failed init.
+    if (HasError(shard)) {
+        using TCompletion = TEvIndexTabletPrivate::TEvFastShardInitCompleted;
+        NCloud::Send(
+            ctx,
+            SelfId(),
+            std::make_unique<TCompletion>(shard.GetError()));
+        return;
+    }
+
+    FastShard = shard.ExtractResult();
 
     auto* actorSystem = ctx.ActorSystem();
     const auto selfId = SelfId();

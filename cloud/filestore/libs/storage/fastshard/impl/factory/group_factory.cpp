@@ -15,12 +15,19 @@ using NCloud::NFastShard::TStorageGroupConfig;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-IStorageGroupPtr CreateStorageGroup(
+TResultOrError<IStorageGroupPtr> CreateStorageGroup(
     const TString& fileSystemId,
     const NProtoPrivate::TPersistentFastShardConfig& config)
 {
+    if (config.GetStorageGroups().empty()) {
+        return MakeError(E_ARGUMENT, "fast shard has no storage group");
+    }
+
     // Using only one storage group for now.
     const auto& sg = config.GetStorageGroups(0);
+    if (sg.GetDevices().empty()) {
+        return MakeError(E_ARGUMENT, "storage group has no devices");
+    }
 
     TVector<TStorageDevice> devices;
     for (const auto& d: sg.GetDevices()) {

@@ -119,7 +119,7 @@ struct TStorageFixture
             "fs0",
             ShardNo,
             1 /* generation */,
-            CreateStorageGroup("fs0", Config),
+            CreateStorageGroup("fs0", Config).ExtractResult(),
             Config);
     }
 
