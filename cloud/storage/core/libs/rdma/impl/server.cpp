@@ -2149,9 +2149,22 @@ void TServer::Accept(
         };
         InitMessageHeader(&acceptMsg);
 
+        char privateData[RDMA_MAX_ACCEPT_PRIVATE_SIZE];
+        memcpy(privateData, &acceptMsg, sizeof(acceptMsg));
+
+        TOptionWriter options(
+            privateData + sizeof(acceptMsg),
+            sizeof(privateData) - sizeof(acceptMsg));
+        if (eagerResponseBytes) {
+            options.WriteValue<ui32>(
+                RDMA_CONNECT_OPTION_EAGER_RESPONSE_BYTES,
+                eagerResponseBytes);
+        }
+
         rdma_conn_param acceptParams = {
-            .private_data = &acceptMsg,
-            .private_data_len = sizeof(TAcceptMessage),
+            .private_data = privateData,
+            .private_data_len =
+                SafeCast<ui8>(sizeof(acceptMsg) + options.Size()),
             .responder_resources = RDMA_MAX_RESP_RES,
             .initiator_depth = RDMA_MAX_INIT_DEPTH,
             .flow_control = 1,

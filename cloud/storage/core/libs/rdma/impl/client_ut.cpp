@@ -122,6 +122,16 @@ struct TTestEndpointHandler: public IClientConnectionHandler
     }
 };
 
+TString MakeAcceptMessage(TStringBuf options)
+{
+    TAcceptMessage message{};
+    InitMessageHeader(&message);
+
+    TString result(reinterpret_cast<const char*>(&message), sizeof(message));
+    result += options;
+    return result;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 // TODO: use custom timer
@@ -2741,24 +2751,52 @@ TEST(TRdmaClientTest, ShouldSendRequestsInline)
     }
 }
 
-TEST(TRdmaClientTest, ShouldAnnounceEagerResponseBytesOnEveryConnect)
+TEST(TRdmaClientTest, ShouldNegotiateEagerResponseBytesOnEveryConnect)
 {
     struct TTestCase
     {
         TString ExternalData;
         ui32 MaxEagerResponseBytes = 0;
         TString Options;
+        // options of the accept message
+        TString AcceptOptions;
+        // payload part of a recv WR
+        ui32 RecvPayloadBytes = 0;
     };
 
-    // flag and limit of the response payload (256)
+    // flag and limit of the response payload
+    const TString limit128("\x02\x80\x00\x00\x00", 5);
+    const TString limit256("\x02\x00\x01\x00\x00", 5);
+    const TString limit1024("\x02\x00\x04\x00\x00", 5);
+
     const TTestCase testCases[] = {
         {.ExternalData = "",
          .MaxEagerResponseBytes = 256,
-         .Options = TString("\x02\x00\x01\x00\x00", 5)},
+         .Options = limit256,
+         .AcceptOptions = limit256,
+         .RecvPayloadBytes = 256},
         {.ExternalData = "pipe-1",
          .MaxEagerResponseBytes = 256,
-         .Options = TString("\x01\x06pipe-1\x02\x00\x01\x00\x00", 13)},
-        {.ExternalData = "", .MaxEagerResponseBytes = 0, .Options = ""},
+         .Options = TString("\x01\x06pipe-1", 8) + limit256,
+         .AcceptOptions = limit128,
+         .RecvPayloadBytes = 128},
+        // the answer does not exceed the request
+        {.ExternalData = "",
+         .MaxEagerResponseBytes = 256,
+         .Options = limit256,
+         .AcceptOptions = limit1024,
+         .RecvPayloadBytes = 256},
+        // a server that does not send eager responses
+        {.ExternalData = "",
+         .MaxEagerResponseBytes = 256,
+         .Options = limit256,
+         .AcceptOptions = "",
+         .RecvPayloadBytes = 0},
+        {.ExternalData = "",
+         .MaxEagerResponseBytes = 0,
+         .Options = "",
+         .AcceptOptions = limit256,
+         .RecvPayloadBytes = 0},
     };
 
     for (const auto& testCase: testCases) {
@@ -2775,13 +2813,13 @@ TEST(TRdmaClientTest, ShouldAnnounceEagerResponseBytesOnEveryConnect)
                     param->private_data_len);
             }
 
-            TAcceptMessage acceptMsg{};
-            InitMessageHeader(&acceptMsg);
+            const auto acceptMessage =
+                MakeAcceptMessage(testCase.AcceptOptions);
             NVerbs::EnqueueAcceptEvent(
                 testContext,
                 id,
-                &acceptMsg,
-                sizeof(acceptMsg));
+                acceptMessage.data(),
+                acceptMessage.size());
         };
 
         auto verbs = NVerbs::CreateTestVerbs(testContext);
@@ -2846,10 +2884,10 @@ TEST(TRdmaClientTest, ShouldAnnounceEagerResponseBytesOnEveryConnect)
                         sizeof(TResponseMessage),
                         recv->sg_list[0].length);
 
-                    if (testCase.MaxEagerResponseBytes) {
+                    if (testCase.RecvPayloadBytes) {
                         ASSERT_EQ(2, recv->num_sge);
                         ASSERT_EQ(
-                            testCase.MaxEagerResponseBytes,
+                            testCase.RecvPayloadBytes,
                             recv->sg_list[1].length);
                         payloads.push_back(recv->sg_list[1].addr);
                     } else {
@@ -2861,7 +2899,7 @@ TEST(TRdmaClientTest, ShouldAnnounceEagerResponseBytesOnEveryConnect)
                 Sort(payloads);
                 for (size_t j = 1; j < payloads.size(); ++j) {
                     ASSERT_LE(
-                        payloads[j - 1] + testCase.MaxEagerResponseBytes,
+                        payloads[j - 1] + testCase.RecvPayloadBytes,
                         payloads[j]);
                 }
             }
@@ -3152,6 +3190,323 @@ TEST(TRdmaClientTest, ShouldDisconnectOnMalformedEagerResponse)
             1,
             GetClientCounters(monitoring)->GetCounter("Errors")->Val());
     }
+}
+
+TEST(TRdmaClientTest, ShouldNotBindResponseBufferForEagerResponses)
+{
+    struct TTestCase
+    {
+        size_t RequestBytes = 0;
+        size_t ResponseBytes = 0;
+        bool EagerRequest = false;
+        bool EagerResponse = false;
+    };
+
+    // eager requests up to 128 KiB, eager responses up to 512 B
+    const TTestCase testCases[] = {
+        {.RequestBytes = 64_KB,
+         .ResponseBytes = 200,
+         .EagerRequest = true,
+         .EagerResponse = true},
+        {.RequestBytes = 256_KB, .ResponseBytes = 200, .EagerResponse = true},
+        {.RequestBytes = 64_KB, .ResponseBytes = 4_KB, .EagerRequest = true},
+        {.RequestBytes = 256_KB, .ResponseBytes = 4_KB},
+        {.RequestBytes = 256_KB, .ResponseBytes = 512, .EagerResponse = true},
+        {.RequestBytes = 256_KB, .ResponseBytes = 513},
+    };
+
+    auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+    testContext->AllowConnect = true;
+
+    std::atomic<int> bound = 0;
+    std::atomic<int> invalidated = 0;
+    std::atomic<int> destroyed = 0;
+    int sentSges = 0;
+    TBufferDesc sentOut;
+
+    auto verbs = NVerbs::CreateTestVerbs(testContext);
+    auto monitoring = CreateMonitoringServiceStub();
+    auto clientConfig = std::make_shared<TClientConfig>();
+    clientConfig->UseMemoryWindows = true;
+    clientConfig->MaxReconnectDelay = 5s;
+    clientConfig->MaxResponseDelay = 4s;
+    clientConfig->MaxEagerRequestBytes = 128_KB;
+    clientConfig->MaxEagerResponseBytes = 512;
+
+    auto logging =
+        CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
+
+    auto client = CreateTestClient(verbs, logging, monitoring, clientConfig);
+    client->Start();
+    Y_DEFER
+    {
+        client->Stop();
+    };
+
+    testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
+    {
+        Y_UNUSED(qp);
+
+        auto guard = Guard(testContext->CompletionLock);
+
+        switch (wr->opcode) {
+            case IBV_WR_BIND_MW:
+                bound++;
+                break;
+
+            case IBV_WR_LOCAL_INV:
+                invalidated++;
+                break;
+
+            default: {
+                const auto* msg = reinterpret_cast<const TRequestMessage*>(
+                    wr->sg_list[0].addr);
+                sentSges = wr->num_sge;
+                sentOut = msg->Out;
+                testContext->ReqIds.push_back(msg->ReqId);
+            }
+        }
+
+        testContext->SendEvents.push_back(new ibv_send_wr(*wr));
+        testContext->CompletionHandle.Set();
+    };
+
+    testContext->DestroyMemoryWindow = [&](ibv_mw* mw)
+    {
+        Y_UNUSED(mw);
+        destroyed++;
+    };
+
+    auto endpoint = client->StartEndpoint("::", 10020).ExtractValueSync();
+
+    struct TResponse: IClientRequestHandler
+    {
+        ui32 Status = 0;
+        TManualEvent Received;
+
+        void HandleResponse(
+            TClientRequestPtr req,
+            ui32 status,
+            size_t responseBytes) override
+        {
+            Y_UNUSED(req);
+            Y_UNUSED(responseBytes);
+
+            Status = status;
+            Received.Signal();
+        }
+    };
+
+    auto counters = GetClientCounters(monitoring);
+
+    for (const auto& testCase: testCases) {
+        bound = 0;
+        invalidated = 0;
+        destroyed = 0;
+
+        auto response = std::make_shared<TResponse>();
+
+        auto request = endpoint->AllocateRequest(
+            response,
+            std::make_unique<TNullContext>(),
+            testCase.RequestBytes,
+            testCase.ResponseBytes);
+        ASSERT_FALSE(HasError(request.GetError()));
+
+        endpoint->SendRequest(
+            request.ExtractResult(),
+            MakeIntrusive<TCallContextBase>(0u));
+
+        while (true) {
+            auto guard = Guard(testContext->CompletionLock);
+
+            if (testContext->RecvEvents && testContext->ReqIds) {
+                auto* recv = testContext->RecvEvents.front();
+                auto* responseMsg =
+                    reinterpret_cast<TResponseMessage*>(recv->sg_list[0].addr);
+                Zero(*responseMsg);
+                InitMessageHeader(responseMsg);
+                responseMsg->ReqId = testContext->ReqIds.front();
+
+                testContext->ReqIds.pop_front();
+                testContext->RecvEvents.pop_front();
+                testContext->ProcessedRecvEvents.push_back(recv);
+                testContext->CompletionHandle.Set();
+                break;
+            }
+        }
+
+        ASSERT_TRUE(
+            response->Received.WaitT(clientConfig->MaxResponseDelay + 1s));
+        // request duration is measured against the wall clock, so it can
+        // legitimately time out if the process stalls
+        if (response->Status != RDMA_PROTO_OK) {
+            continue;
+        }
+
+        const int windows = !testCase.EagerRequest + !testCase.EagerResponse;
+        ASSERT_EQ(windows, bound.load());
+        ASSERT_EQ(windows, invalidated.load());
+        ASSERT_EQ(0, destroyed.load());
+
+        with_lock (testContext->CompletionLock) {
+            ASSERT_EQ(testCase.EagerRequest ? 2 : 1, sentSges);
+
+            if (testCase.EagerResponse) {
+                // nothing is exposed to the server
+                ASSERT_EQ(0u, sentOut.Address);
+                ASSERT_EQ(0u, sentOut.RKey);
+                ASSERT_EQ(testCase.ResponseBytes, sentOut.Length);
+            } else {
+                ASSERT_NE(0u, sentOut.Address);
+                ASSERT_LE(testCase.ResponseBytes, sentOut.Length);
+            }
+        }
+
+        const auto deadline = TInstant::Now() + TDuration::Seconds(5);
+        while (TInstant::Now() < deadline &&
+               (counters->GetCounter("ActiveBinds")->Val() != 0 ||
+                counters->GetCounter("QueuedInvalidations")->Val() != 0 ||
+                counters->GetCounter("ActiveInvalidations")->Val() != 0 ||
+                counters->GetCounter("MemoryWindows")->Val() != 0))
+        {
+            SpinLockPause();
+        }
+        ASSERT_EQ(0, counters->GetCounter("ActiveBinds")->Val());
+        ASSERT_EQ(0, counters->GetCounter("QueuedInvalidations")->Val());
+        ASSERT_EQ(0, counters->GetCounter("ActiveInvalidations")->Val());
+        ASSERT_EQ(0, counters->GetCounter("MemoryWindows")->Val());
+    }
+
+    ASSERT_EQ(0, counters->GetCounter("Errors")->Val());
+}
+
+TEST(TRdmaClientTest, ShouldNotConnectWithoutBuffersForEagerResponses)
+{
+    auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+
+    // CreateQP, HandleConnect and RegisterMemoryRegion are called from the
+    // same thread
+    bool accepted = false;
+    std::atomic<int> connectAttempts = 0;
+
+    auto verbs = NVerbs::CreateTestVerbs(testContext);
+    auto monitoring = CreateMonitoringServiceStub();
+    auto clientConfig = std::make_shared<TClientConfig>();
+    clientConfig->MaxReconnectDelay = 5s;
+    clientConfig->MaxEagerResponseBytes = 128;
+
+    auto logging =
+        CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
+
+    auto client = CreateTestClient(verbs, logging, monitoring, clientConfig);
+
+    client->Start();
+    Y_DEFER
+    {
+        client->Stop();
+    };
+
+    testContext->CreateQP = [&](rdma_cm_id* id, ibv_qp_init_attr* attr)
+    {
+        Y_UNUSED(id);
+        Y_UNUSED(attr);
+        accepted = false;
+    };
+
+    testContext->HandleConnect = [&](auto* id, auto* param)
+    {
+        Y_UNUSED(param);
+        ++connectAttempts;
+        accepted = true;
+
+        const auto acceptMessage =
+            MakeAcceptMessage(TString("\x02\x80\x00\x00\x00", 5));
+        NVerbs::EnqueueAcceptEvent(
+            testContext,
+            id,
+            acceptMessage.data(),
+            acceptMessage.size());
+    };
+
+    // the buffers for eager responses are the only ones registered after
+    // the accept message
+    testContext->RegisterMemoryRegion =
+        [&](ibv_pd* pd, void* addr, size_t length, int flags)
+    {
+        Y_UNUSED(pd);
+        Y_UNUSED(addr);
+        Y_UNUSED(length);
+        Y_UNUSED(flags);
+
+        if (accepted) {
+            STORAGE_THROW_SERVICE_ERROR(ENOMEM) << "ibv_reg_mr error";
+        }
+    };
+
+    auto handler = std::make_shared<TTestEndpointHandler>();
+
+    auto result = client->StartEndpoint("::", 10020, handler);
+    ASSERT_FALSE(HasError(result));
+
+    while (connectAttempts.load() < 2) {
+        SpinLockPause();
+    }
+
+    for (const auto& event: handler->GetEvents()) {
+        ASSERT_EQ("unavailable", event);
+    }
+    ASSERT_LE(
+        1,
+        GetClientCounters(monitoring)->GetCounter("Errors")->Val());
+}
+
+TEST(TRdmaClientTest, ShouldDisconnectOnCutOptionInAcceptMessage)
+{
+    auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+
+    std::atomic<int> connectAttempts = 0;
+
+    auto verbs = NVerbs::CreateTestVerbs(testContext);
+    auto monitoring = CreateMonitoringServiceStub();
+    auto clientConfig = std::make_shared<TClientConfig>();
+    clientConfig->MaxReconnectDelay = 5s;
+    clientConfig->MaxEagerResponseBytes = 128;
+
+    auto logging =
+        CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
+
+    auto client = CreateTestClient(verbs, logging, monitoring, clientConfig);
+
+    client->Start();
+    Y_DEFER
+    {
+        client->Stop();
+    };
+
+    testContext->HandleConnect = [&](auto* id, auto* param)
+    {
+        Y_UNUSED(param);
+        ++connectAttempts;
+
+        // a flag and three bytes of the limit
+        const auto acceptMessage =
+            MakeAcceptMessage(TString("\x02\x80\x00\x00", 4));
+        NVerbs::EnqueueAcceptEvent(
+            testContext,
+            id,
+            acceptMessage.data(),
+            acceptMessage.size());
+    };
+
+    try {
+        client->StartEndpoint("::", 10020).ExtractValueSync();
+        FAIL() << "expected exception";
+    } catch (const TServiceError& e) {
+        ASSERT_EQ(E_RDMA_UNAVAILABLE, e.GetCode()) << e.GetMessage();
+    }
+
+    ASSERT_GE(connectAttempts.load(), 1);
 }
 
 // sends and aborts a request, makes two full circles of request ids with a

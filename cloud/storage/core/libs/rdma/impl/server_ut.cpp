@@ -1667,11 +1667,13 @@ TEST(TRdmaServerTest, ShouldSendEagerResponses)
             }
         };
 
-        auto acceptMessageSize = NThreading::NewPromise<size_t>();
+        auto acceptMessage = NThreading::NewPromise<TString>();
         context->HandleAccept = [&](rdma_cm_id* id, rdma_conn_param* param)
         {
             Y_UNUSED(id);
-            acceptMessageSize.TrySetValue(param->private_data_len);
+            acceptMessage.TrySetValue(TString(
+                static_cast<const char*>(param->private_data),
+                param->private_data_len));
         };
 
         context->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
@@ -1737,10 +1739,13 @@ TEST(TRdmaServerTest, ShouldSendEagerResponses)
             SpinLockPause();
         }
 
-        // the limit is not answered
+        // the effective limit is answered
         ASSERT_EQ(
-            sizeof(TAcceptMessage),
-            acceptMessageSize.GetFuture().GetValueSync());
+            testCase.EagerResponseBytes
+                ? MakeEagerResponseBytesOption(testCase.EagerResponseBytes)
+                : TString(),
+            acceptMessage.GetFuture().GetValueSync().substr(
+                sizeof(TAcceptMessage)));
         with_lock (lock) {
             ASSERT_EQ(testCase.RequestedInlineData, requestedInlineData);
         }

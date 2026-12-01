@@ -165,6 +165,8 @@ struct TRequest
     ui32 ReqId = 0;   // 16-bit RDMA request id
     ui64 ClientReqId = 0;
 
+    ui32 MaxResponseBytes = 0;
+
     // set upon receiving response
     ui32 Status = 0;
     ui32 ResponseBytes = 0;
@@ -177,6 +179,7 @@ struct TRequest
 
     ui64 BufferPoolGeneration = 0;
     bool Eager = false;
+    bool EagerResponse = false;
 
     ERequestState State = ERequestState::Init;
 
@@ -676,6 +679,7 @@ private:
     std::atomic<ui64> ReqIdPool{0};
 
     ui32 NegotiatedEagerRequestBytes = 0;
+    ui32 NegotiatedEagerResponseBytes = 0;
     ui32 MaxInlineData = 0;
 
 public:
@@ -706,6 +710,7 @@ public:
     void CreateQP();
     ui32 CreateQueuePair(ui32 maxInlineData);
     void SetupQP();
+    void AttachEagerRecvBuffers();
     void DestroyQP() noexcept;
     void StartReceive() noexcept;
     void SetConnection(NVerbs::TConnectionPtr connection) noexcept;
@@ -859,6 +864,7 @@ void TClientEndpoint::CreateQP()
         ResetConfig = false;
         NegotiatedEagerRequestBytes = 0;
     }
+    NegotiatedEagerResponseBytes = 0;
 
     CompletionQueue = Verbs->CreateCompletionQueue(
         Connection->verbs,
@@ -915,13 +921,6 @@ void TClientEndpoint::CreateQP()
 
         RecvBuffer = RecvBuffers.AcquireBuffer(
             Config.RecvQueueSize * sizeof(TResponseMessage), true);
-
-        if (Config.MaxEagerResponseBytes) {
-            EagerRecvBuffer = RecvBuffers.AcquireBuffer(
-                static_cast<size_t>(Config.RecvQueueSize) *
-                    Config.MaxEagerResponseBytes,
-                true);
-        }
     }
 
     SendWrs.resize(Config.SendQueueSize);
@@ -953,7 +952,6 @@ void TClientEndpoint::CreateQP()
 
     ui32 j = 0;
     ui64 responseMsg = RecvBuffer.Address;
-    ui64 responsePayload = EagerRecvBuffer.Address;
     for (auto& wr: RecvWrs) {
         wr.wr.wr_id = TWorkRequestId(RecvMagic, Generation, j++).Id;
         wr.wr.sg_list = wr.sg_list;
@@ -962,16 +960,6 @@ void TClientEndpoint::CreateQP()
         wr.sg_list[0].lkey = RecvBuffer.LKey;
         wr.sg_list[0].addr = responseMsg;
         wr.sg_list[0].length = sizeof(TResponseMessage);
-
-        if (Config.MaxEagerResponseBytes) {
-            wr.wr.num_sge = 2;
-
-            wr.sg_list[1].lkey = EagerRecvBuffer.LKey;
-            wr.sg_list[1].addr = responsePayload;
-            wr.sg_list[1].length = Config.MaxEagerResponseBytes;
-
-            responsePayload += Config.MaxEagerResponseBytes;
-        }
 
         RecvQueue.Push(&wr);
         responseMsg += sizeof(TResponseMessage);
@@ -1014,6 +1002,31 @@ void TClientEndpoint::SetupQP()
     }
     if (mask != 0) {
         Verbs->ModifyQP(Connection->qp, &qpAttr, mask);
+    }
+}
+
+void TClientEndpoint::AttachEagerRecvBuffers()
+{
+    if (!NegotiatedEagerResponseBytes) {
+        return;
+    }
+
+    with_lock (AllocationLock) {
+        EagerRecvBuffer = RecvBuffers.AcquireBuffer(
+            static_cast<size_t>(Config.RecvQueueSize) *
+                NegotiatedEagerResponseBytes,
+            true);
+    }
+
+    ui64 responsePayload = EagerRecvBuffer.Address;
+    for (auto& wr: RecvWrs) {
+        wr.wr.num_sge = 2;
+
+        wr.sg_list[1].lkey = EagerRecvBuffer.LKey;
+        wr.sg_list[1].addr = responsePayload;
+        wr.sg_list[1].length = NegotiatedEagerResponseBytes;
+
+        responsePayload += NegotiatedEagerResponseBytes;
     }
 }
 
@@ -1084,6 +1097,8 @@ TResultOrError<TClientRequestPtr> TClientEndpoint::AllocateRequest(
         shared_from_this(),
         std::move(handler),
         std::move(context));
+
+    req->MaxResponseBytes = responseBytes;
 
     try {
         with_lock (AllocationLock) {
@@ -1262,10 +1277,10 @@ void TClientEndpoint::HandleInvalidations() noexcept
         Counters->InvalidationStarted();
         send->context =
             reinterpret_cast<void*>(static_cast<uintptr_t>(req->ReqId));
-        if (req->Eager) {
-            InvalidateOutBuffer(req, send);
-        } else {
+        if (req->InMemoryWindow) {
             InvalidateInBuffer(req, send);
+        } else {
+            InvalidateOutBuffer(req, send);
         }
     }
 }
@@ -1412,7 +1427,7 @@ void TClientEndpoint::AbortRequest(
             break;
 
         case ERequestState::SendRequest:
-            if (Config.MaxEagerResponseBytes &&
+            if (NegotiatedEagerResponseBytes &&
                 CheckState(EEndpointState::Connected))
             {
                 // a late eager response is not stopped by the destroyed
@@ -1666,10 +1681,20 @@ void TClientEndpoint::StartRequest(TRequestPtr request, TSendWr* send) noexcept
 
     send->wr.send_flags = sendBytes <= MaxInlineData ? IBV_SEND_INLINE : 0;
 
+    req->EagerResponse =
+        NegotiatedEagerResponseBytes &&
+        req->MaxResponseBytes <= NegotiatedEagerResponseBytes;
+
+    if (req->EagerResponse) {
+        msg->Out.Address = 0;
+        msg->Out.RKey = 0;
+        msg->Out.Length = req->MaxResponseBytes;
+    }
+
     req->State = ERequestState::Started;
     Counters->RequestStarted();
 
-    if (Config.UseMemoryWindows) {
+    if (Config.UseMemoryWindows && !(req->Eager && req->EagerResponse)) {
         BindBuffers(req, send);
     } else {
         SendRequest(req, send);
@@ -1704,8 +1729,10 @@ void TClientEndpoint::BindBuffers(TRequest* req, TSendWr* send) noexcept
             Counters->AcquireMemoryWindow();
         }
 
-        req->OutMemoryWindow = MemoryWindows.Acquire();
-        Counters->AcquireMemoryWindow();
+        if (!req->EagerResponse) {
+            req->OutMemoryWindow = MemoryWindows.Acquire();
+            Counters->AcquireMemoryWindow();
+        }
 
         Counters->BindStarted();
         if (req->Eager) {
@@ -1816,7 +1843,12 @@ void TClientEndpoint::BindCompleted(TSendWr* send) noexcept
                 req->CallContext->RequestId);
 
             send->Message()->In.RKey = req->InMemoryWindow->rkey;
-            BindOutBuffer(req, send);
+            if (req->EagerResponse) {
+                Counters->BindCompleted();
+                SendRequest(req, send);
+            } else {
+                BindOutBuffer(req, send);
+            }
             break;
 
         case ERequestState::BindOutBuffer:
@@ -1919,7 +1951,7 @@ void TClientEndpoint::RecvResponseCompleted(
         eager ? byteLen == sizeof(TResponseMessage) + responseBytes
               : byteLen == sizeof(TResponseMessage);
     const bool fitsRecvBuffer =
-        !eager || responseBytes <= Config.MaxEagerResponseBytes;
+        !eager || responseBytes <= NegotiatedEagerResponseBytes;
     const bool fitsOutBuffer =
         !eager || !req || responseBytes <= req->OutBuffer.Length;
 
@@ -1958,7 +1990,7 @@ void TClientEndpoint::RecvResponseCompleted(
         req->CallContext->LWOrbit,
         req->CallContext->RequestId);
 
-    if (Config.UseMemoryWindows) {
+    if (req->InMemoryWindow || req->OutMemoryWindow) {
         InvalidateBuffers(req);
     } else {
         CompleteRequest(req->ReqId);
@@ -2058,7 +2090,13 @@ void TClientEndpoint::InvalidateCompleted(TSendWr* send) noexcept
 
             MemoryWindows.Release(std::move(req->InMemoryWindow));
             Counters->ReleaseMemoryWindow();
-            InvalidateOutBuffer(req, send);
+            if (req->OutMemoryWindow) {
+                InvalidateOutBuffer(req, send);
+            } else {
+                SendQueue.Push(send);
+                Counters->InvalidationCompleted();
+                CompleteRequest(req->ReqId);
+            }
             break;
 
         case ERequestState::InvalidateOutBuffer:
@@ -3213,9 +3251,38 @@ void TClient::HandleConnected(
 
     const auto* acceptMsg =
         static_cast<const TAcceptMessage*>(param->private_data);
+
+    ui32 eagerResponseBytes = 0;
+
+    TOptionReader options(
+        acceptMsg + 1,
+        param->private_data_len - sizeof(TAcceptMessage));
+    if (!options.ReadValue(
+            RDMA_CONNECT_OPTION_EAGER_RESPONSE_BYTES,
+            &eagerResponseBytes))
+    {
+        RDMA_ERROR(
+            endpoint->Log,
+            "unable to parse options of the accept message");
+        endpoint->Disconnect();
+        return;
+    }
+
     endpoint->NegotiatedEagerRequestBytes = Min(
         acceptMsg->MaxEagerRequestBytes,
         endpoint->Config.MaxEagerRequestBytes);
+    endpoint->NegotiatedEagerResponseBytes =
+        Min(eagerResponseBytes, endpoint->Config.MaxEagerResponseBytes);
+
+    try {
+        endpoint->AttachEagerRecvBuffers();
+    } catch (const TServiceError& e) {
+        RDMA_ERROR(endpoint->Log, e.what());
+        Counters->Error();
+        endpoint->Disconnect();
+        return;
+    }
+
     endpoint->ChangeState(
         EEndpointState::Connecting,
         EEndpointState::Connected);
@@ -3234,7 +3301,8 @@ void TClient::HandleConnected(
     RDMA_INFO(
         endpoint->Log,
         "connected (eager "
-            << endpoint->NegotiatedEagerRequestBytes << "B, max inline data "
+            << endpoint->NegotiatedEagerRequestBytes << "B, eager response "
+            << endpoint->NegotiatedEagerResponseBytes << "B, max inline data "
             << endpoint->MaxInlineData << "B, sq/rq "
             << endpoint->Config.SendQueueSize << "/"
             << endpoint->Config.RecvQueueSize << ", max buffer "

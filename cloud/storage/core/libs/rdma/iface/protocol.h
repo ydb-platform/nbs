@@ -16,6 +16,8 @@ namespace NCloud::NStorage::NRdma {
 constexpr size_t RDMA_PRIVATE_SIZE = 16;
 // private data of the connect request of an rdma_cm connection
 constexpr size_t RDMA_MAX_CONNECT_PRIVATE_SIZE = 56;
+// private data of the accept reply of an rdma_cm connection
+constexpr size_t RDMA_MAX_ACCEPT_PRIVATE_SIZE = 32;
 constexpr size_t RDMA_MAX_EXTERNAL_DATA_SIZE = 24;
 constexpr size_t RDMA_MAX_EAGER_RESPONSE_BYTES = 64 * 1024;
 constexpr size_t RDMA_REQUEST_SIZE = 64;
@@ -169,7 +171,7 @@ enum {
     // size + data, handed to IServerEndpointHandler::HandleConnect
     RDMA_CONNECT_OPTION_EXTERNAL_DATA = 1,
     // ui32, largest response payload the client receives alongside
-    // TResponseMessage
+    // TResponseMessage, the accept message answers with the effective limit
     RDMA_CONNECT_OPTION_EAGER_RESPONSE_BYTES = 2,
 };
 
@@ -183,6 +185,14 @@ static_assert(
             (sizeof(ui8) + sizeof(ui8) + RDMA_MAX_EXTERNAL_DATA_SIZE) +
             (sizeof(ui8) + sizeof(ui32)) <=
     RDMA_MAX_CONNECT_PRIVATE_SIZE);
+
+// The accept private data must hold every option a server may send at once.
+// When adding an option, add its size here:
+//   TAcceptMessage
+//   + EAGER_RESPONSE_BYTES: flag (ui8) + value (ui32)
+static_assert(
+    sizeof(TAcceptMessage) + (sizeof(ui8) + sizeof(ui32)) <=
+    RDMA_MAX_ACCEPT_PRIVATE_SIZE);
 
 class TOptionWriter
 {
