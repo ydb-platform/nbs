@@ -56,7 +56,7 @@ ui32 TStorageServiceActor::ExtractShardNoSafe(
     // need to wait until the SevenBytesHandlesCount counter is zero, and
     // only then increase MaxShardCount. The following 'if' reconciles old
     // handles with the new code.
-    // TODO(#2566): Remove this code when there are no filesystems with
+    // TODO(#8241): Remove this code when there are no filesystems with
     // shardIds.size() <= 255 and handles that use 7th byte.
     //
 
