@@ -18,6 +18,7 @@
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/yexception.h>
+#include <util/system/hostname.h>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -291,6 +292,31 @@ Y_UNIT_TEST_SUITE(TRdmaTabletTargetTest)
 
         UNIT_ASSERT_VALUES_EQUAL("::1", env.Endpoints->GetHost());
         UNIT_ASSERT_VALUES_EQUAL(10022, env.Endpoints->GetPort());
+    }
+
+    Y_UNIT_TEST(ShouldReturnListenEndpointOrHostNameForClients)
+    {
+        NProto::TRdmaConfig config;
+
+        auto endpoint = GetRdmaTabletEndpoint(config);
+        UNIT_ASSERT_VALUES_EQUAL(FQDNHostName(), endpoint.GetHost());
+        UNIT_ASSERT_VALUES_EQUAL(10021, endpoint.GetPort());
+
+        auto* listen = config.MutableTarget()->MutableEndpoint();
+        listen->SetPort(10022);
+        for (const auto* wildcard: {"::", "0.0.0.0"}) {
+            listen->SetHost(wildcard);
+
+            endpoint = GetRdmaTabletEndpoint(config);
+            UNIT_ASSERT_VALUES_EQUAL(FQDNHostName(), endpoint.GetHost());
+            UNIT_ASSERT_VALUES_EQUAL(10022, endpoint.GetPort());
+        }
+
+        listen->SetHost("192.168.0.101");
+
+        endpoint = GetRdmaTabletEndpoint(config);
+        UNIT_ASSERT_VALUES_EQUAL("192.168.0.101", endpoint.GetHost());
+        UNIT_ASSERT_VALUES_EQUAL(10022, endpoint.GetPort());
     }
 
     Y_UNIT_TEST(ShouldReportCritEventAndStopServerWhenEndpointIsNotStarted)

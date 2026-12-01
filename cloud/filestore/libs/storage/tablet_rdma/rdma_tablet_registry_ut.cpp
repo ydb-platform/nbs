@@ -88,7 +88,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
 {
     Y_UNIT_TEST(ShouldFindTabletOfRegisteredPipe)
     {
-        TRdmaTabletRegistry registry;
+        TRdmaTabletRegistry registry({});
         registry.RegisterPipe(MakeActorId(1), MakeActorId(10));
         registry.RegisterPipe(MakeActorId(2), MakeActorId(10));
         registry.RegisterPipe(MakeActorId(3), MakeActorId(20));
@@ -109,7 +109,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
 
     Y_UNIT_TEST(ShouldUnregisterPipe)
     {
-        TRdmaTabletRegistry registry;
+        TRdmaTabletRegistry registry({});
         registry.RegisterPipe(MakeActorId(1), MakeActorId(10));
         registry.RegisterPipe(MakeActorId(2), MakeActorId(10));
 
@@ -132,7 +132,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
 
     Y_UNIT_TEST(ShouldMovePipeRegisteredForAnotherTablet)
     {
-        TRdmaTabletRegistry registry;
+        TRdmaTabletRegistry registry({});
         registry.RegisterPipe(MakeActorId(1), MakeActorId(10));
         registry.RegisterPipe(MakeActorId(1), MakeActorId(20));
 
@@ -153,7 +153,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
 
     Y_UNIT_TEST(ShouldUnregisterOnlyPipesOfTablet)
     {
-        TRdmaTabletRegistry registry;
+        TRdmaTabletRegistry registry({});
         registry.RegisterPipe(MakeActorId(1), MakeActorId(10));
         registry.RegisterPipe(MakeActorId(2), MakeActorId(10));
         // e.g. the next generation of the tablet
@@ -211,6 +211,21 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
             env.Registry->FindTablet(pipeServerId));
     }
 
+    Y_UNIT_TEST(ShouldReturnEndpointOfNodeToRegisteredClient)
+    {
+        TTabletEnv env;
+        TIndexTabletClient tablet(env.GetRuntime(), env.NodeIdx, env.TabletId);
+
+        const auto& expected = env.Registry->GetEndpoint();
+        UNIT_ASSERT(expected.GetHost());
+        UNIT_ASSERT(expected.GetPort());
+
+        const auto response = tablet.RegisterRdmaPipeClient();
+        const auto& endpoint = response->Record.GetEndpoint();
+        UNIT_ASSERT_VALUES_EQUAL(expected.GetHost(), endpoint.GetHost());
+        UNIT_ASSERT_VALUES_EQUAL(expected.GetPort(), endpoint.GetPort());
+    }
+
     Y_UNIT_TEST(ShouldRegisterPipesOnlyWhenRdmaIsEnabledForFileSystem)
     {
         TTabletEnv env{NProto::TStorageConfig()};
@@ -224,6 +239,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_PRECONDITION_FAILED),
             response->GetStatus());
+        UNIT_ASSERT(!response->Record.HasEndpoint());
         UNIT_ASSERT_VALUES_EQUAL(
             TActorId(),
             env.Registry->FindTablet(pipeServerId));

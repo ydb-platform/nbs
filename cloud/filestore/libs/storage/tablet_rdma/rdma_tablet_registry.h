@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cloud/filestore/config/rdma.pb.h>
 #include <cloud/filestore/libs/storage/api/rdma.h>
 
 #include <contrib/ydb/library/actors/core/actorid.h>
@@ -20,12 +21,16 @@ class TRdmaTabletRegistry final
     : public IRdmaTabletRegistry
 {
 private:
+    const NProto::TRdmaEndpoint Endpoint;
+
     mutable TAdaptiveLock Lock;
     THashMap<NActors::TActorId, NActors::TActorId> Pipes;
     THashMap<NActors::TActorId, THashSet<NActors::TActorId>> TabletPipes;
     NActors::TActorId ForwarderId;
 
 public:
+    explicit TRdmaTabletRegistry(NProto::TRdmaEndpoint endpoint);
+
     void AttachForwarder(const NActors::TActorId& forwarderId);
 
     // Empty if the pipe server is not registered.
@@ -41,6 +46,8 @@ public:
 
     void UnregisterTablet(
         const NActors::TActorId& tabletActorId) noexcept override;
+
+    const NProto::TRdmaEndpoint& GetEndpoint() const noexcept override;
 
 private:
     void EraseTabletPipe(

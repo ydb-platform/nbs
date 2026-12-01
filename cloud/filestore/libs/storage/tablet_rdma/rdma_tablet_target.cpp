@@ -7,6 +7,7 @@
 #include <cloud/filestore/libs/rdma/endpoint.h>
 #include <cloud/filestore/libs/storage/api/components.h>
 
+#include <cloud/storage/core/libs/common/ip_address.h>
 #include <cloud/storage/core/libs/common/startable.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/kikimr/actorsystem.h>
@@ -16,6 +17,7 @@
 #include <util/generic/string.h>
 #include <util/generic/yexception.h>
 #include <util/string/builder.h>
+#include <util/system/hostname.h>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -23,10 +25,13 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+const TString DefaultListenAddress = "::";
+constexpr ui32 DefaultListenPort = 10021;
+
 struct TRdmaTabletTargetConfig
 {
-    TString ListenAddress = "::";
-    ui32 ListenPort = 10021;
+    TString ListenAddress = DefaultListenAddress;
+    ui32 ListenPort = DefaultListenPort;
     TDuration TabletRequestTimeout = TDuration::Minutes(1);
 };
 
@@ -93,6 +98,22 @@ public:
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
+
+NProto::TRdmaEndpoint GetRdmaTabletEndpoint(const NProto::TRdmaConfig& config)
+{
+    auto endpoint = config.GetTarget().GetEndpoint();
+
+    const auto& host = endpoint.GetHost();
+    if (!host || IsWildcardIP(host)) {
+        endpoint.SetHost(FQDNHostName());
+    }
+
+    if (!endpoint.GetPort()) {
+        endpoint.SetPort(DefaultListenPort);
+    }
+
+    return endpoint;
+}
 
 IStartablePtr CreateRdmaTabletTarget(
     const NProto::TRdmaConfig& config,
