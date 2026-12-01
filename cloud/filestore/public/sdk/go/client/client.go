@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	protos "github.com/ydb-platform/nbs/cloud/filestore/public/api/protos"
+	"github.com/ydb-platform/nbs/cloud/storage/core/go/protoutil"
 	coreprotos "github.com/ydb-platform/nbs/cloud/storage/core/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 
@@ -577,6 +578,87 @@ func (client *Client) UnlinkNode(
 
 	_, err := client.Impl.UnlinkNode(ctx, req)
 	return err
+}
+
+func (client *Client) SetNodeQuotaID(
+	ctx context.Context,
+	session Session,
+	nodeID uint64,
+	quotaID uint32,
+) error {
+
+	req := &protos.TSetNodeAttrRequest{
+		FileSystemId: session.FileSystemID,
+		NodeId:       nodeID,
+		Flags: protoutil.ProtoFlag(
+			protos.TSetNodeAttrRequest_F_SET_ATTR_QUOTA_ID,
+		),
+		Update: &protos.TSetNodeAttrRequest_TUpdate{
+			QuotaId: quotaID,
+		},
+		Headers: headersForSession(session),
+	}
+
+	_, err := client.Impl.SetNodeAttr(ctx, req)
+	return err
+}
+
+// Creates the quota or replaces its limits, the quota id is assigned by the
+// filesystem.
+func (client *Client) SetQuota(
+	ctx context.Context,
+	fileSystemID string,
+	name string,
+	maxBytes uint64,
+	maxNodes uint64,
+) (*protos.TQuota, error) {
+
+	req := &protos.TSetQuotaRequest{
+		FileSystemId: fileSystemID,
+		QuotaKey:     &protos.TSetQuotaRequest_Name{Name: name},
+		MaxBytes:     maxBytes,
+		MaxNodes:     maxNodes,
+	}
+
+	resp, err := client.Impl.SetQuota(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return resp.GetQuota(), nil
+}
+
+// Deleting a non-existent quota is a no-op.
+func (client *Client) DeleteQuota(
+	ctx context.Context,
+	fileSystemID string,
+	name string,
+) error {
+
+	req := &protos.TDeleteQuotaRequest{
+		FileSystemId: fileSystemID,
+		QuotaKey:     &protos.TDeleteQuotaRequest_Name{Name: name},
+	}
+
+	_, err := client.Impl.DeleteQuota(ctx, req)
+	return err
+}
+
+func (client *Client) ListQuotas(
+	ctx context.Context,
+	fileSystemID string,
+) ([]*protos.TQuota, []*protos.TQuotaUsage, error) {
+
+	req := &protos.TListQuotasRequest{
+		FileSystemId: fileSystemID,
+	}
+
+	resp, err := client.Impl.ListQuotas(ctx, req)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return resp.GetQuotas(), resp.GetUsages(), nil
 }
 
 func (client *Client) ExecuteAction(

@@ -13,12 +13,12 @@ import (
 	client_metrics "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/metrics"
 	client_metrics_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/metrics/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	private_protos "github.com/ydb-platform/nbs/cloud/filestore/private/api/protos"
 	protos "github.com/ydb-platform/nbs/cloud/filestore/public/api/protos"
 	nfs_client "github.com/ydb-platform/nbs/cloud/filestore/public/sdk/go/client"
 	nfs_client_mocks "github.com/ydb-platform/nbs/cloud/filestore/public/sdk/go/client/mocks"
+	"github.com/ydb-platform/nbs/cloud/storage/core/go/protoutil"
 	coreprotos "github.com/ydb-platform/nbs/cloud/storage/core/protos"
 	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 	metrics_mocks "github.com/ydb-platform/nbs/cloud/tasks/metrics/mocks"
@@ -305,13 +305,13 @@ func TestClientGetFileSystemTopologySuccess(t *testing.T) {
 					Shards: []*private_protos.TShardTopology_TShardInfo{
 						{
 							Type:     private_protos.TShardTopology_E_FASTSHARD,
-							RoleMask: common.ProtoFlag(private_protos.TShardTopology_E_FILE),
+							RoleMask: protoutil.ProtoFlag(private_protos.TShardTopology_E_FILE),
 							ShardId:  "fs-1_s1",
 							TabletId: 1,
 						},
 						{
 							Type:     private_protos.TShardTopology_E_ORDINARY,
-							RoleMask: common.ProtoFlag(private_protos.TShardTopology_E_DIRECTORY),
+							RoleMask: protoutil.ProtoFlag(private_protos.TShardTopology_E_DIRECTORY),
 							ShardId:  "fs-1_s2",
 						},
 					},
@@ -331,13 +331,13 @@ func TestClientGetFileSystemTopologySuccess(t *testing.T) {
 		ShardTopology: []nfs.ShardInfo{
 			{
 				Type:     uint32(private_protos.TShardTopology_E_FASTSHARD),
-				RoleMask: common.ProtoFlag(private_protos.TShardTopology_E_FILE),
+				RoleMask: protoutil.ProtoFlag(private_protos.TShardTopology_E_FILE),
 				ShardID:  "fs-1_s1",
 				TabletID: 1,
 			},
 			{
 				Type:     uint32(private_protos.TShardTopology_E_ORDINARY),
-				RoleMask: common.ProtoFlag(private_protos.TShardTopology_E_DIRECTORY),
+				RoleMask: protoutil.ProtoFlag(private_protos.TShardTopology_E_DIRECTORY),
 				ShardID:  "fs-1_s2",
 			},
 		},

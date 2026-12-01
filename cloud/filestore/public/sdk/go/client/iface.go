@@ -98,6 +98,26 @@ type ClientIface interface {
 		req *protos.TUnlinkNodeRequest,
 	) (*protos.TUnlinkNodeResponse, error)
 
+	SetNodeAttr(
+		ctx context.Context,
+		req *protos.TSetNodeAttrRequest,
+	) (*protos.TSetNodeAttrResponse, error)
+
+	SetQuota(
+		ctx context.Context,
+		req *protos.TSetQuotaRequest,
+	) (*protos.TSetQuotaResponse, error)
+
+	DeleteQuota(
+		ctx context.Context,
+		req *protos.TDeleteQuotaRequest,
+	) (*protos.TDeleteQuotaResponse, error)
+
+	ListQuotas(
+		ctx context.Context,
+		req *protos.TListQuotasRequest,
+	) (*protos.TListQuotasResponse, error)
+
 	ExecuteAction(
 		ctx context.Context,
 		req *protos.TExecuteActionRequest,

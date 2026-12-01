@@ -121,6 +121,32 @@ type ClientInterface interface {
 		unlinkDirectory bool,
 	) error
 
+	SetNodeQuotaID(
+		ctx context.Context,
+		session Session,
+		nodeID uint64,
+		quotaID uint32,
+	) error
+
+	SetQuota(
+		ctx context.Context,
+		fileSystemID string,
+		name string,
+		maxBytes uint64,
+		maxNodes uint64,
+	) (*protos.TQuota, error)
+
+	DeleteQuota(
+		ctx context.Context,
+		fileSystemID string,
+		name string,
+	) error
+
+	ListQuotas(
+		ctx context.Context,
+		fileSystemID string,
+	) ([]*protos.TQuota, []*protos.TQuotaUsage, error)
+
 	ExecuteAction(
 		ctx context.Context,
 		action string,
