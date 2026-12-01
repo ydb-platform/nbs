@@ -15,7 +15,7 @@ func (client *discoveryClient) executeRequest(
 	op operation,
 ) (response, error) {
 
-	r := client.tryExecuteWithHedging(ctx, op)
+	r := client.shootWithHedging(ctx, op)
 	return r.resp, wrapError(r.err)
 }
 

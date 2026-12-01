@@ -288,7 +288,6 @@ func (client *discoveryClient) shoot(
 // findClosestBalancer pings all balancers in parallel and returns the first
 // one to answer. Pings still in flight are cancelled on return. If all pings
 // fail, it returns the last error.
-//
 func findClosestBalancer(
 	ctx context.Context,
 	balancers []ClientIface,
@@ -426,6 +425,12 @@ func (client *discoveryClient) mainShoot(
 	}
 }
 
+// hedgedShoot discovers instances again and sends the request to the first
+// one, once. The bool tells whether the result is final and should be
+// returned to the caller (if it comes before the main shot's): true for a
+// success, a non-retriable error or a discovery error; false if there were no
+// instances or the shot failed with a retriable error. In the latter case the
+// result must be ignored and the request is left to the main shot.
 func (client *discoveryClient) hedgedShoot(
 	ctx context.Context,
 	op operation,
@@ -444,7 +449,7 @@ func (client *discoveryClient) hedgedShoot(
 	return r, r.final()
 }
 
-func (client *discoveryClient) tryExecuteWithHedging(
+func (client *discoveryClient) shootWithHedging(
 	ctx context.Context,
 	op operation,
 ) shootResult {
@@ -468,7 +473,7 @@ func (client *discoveryClient) tryExecuteWithHedging(
 		select {
 		case <-ctx.Done():
 		case <-time.After(client.softTimeout):
-			if r, ok := client.hedgedShoot(ctx, op); ok {
+			if r, final := client.hedgedShoot(ctx, op); final {
 				results <- r
 			}
 		}
@@ -483,7 +488,7 @@ func (client *discoveryClient) discoverInstance(
 	ctx context.Context,
 ) (*Client, string, error) {
 
-	r := client.tryExecuteWithHedging(
+	r := client.shootWithHedging(
 		ctx,
 		func(ctx context.Context, impl ClientIface) (response, error) {
 			return impl.Ping(ctx, &protos.TPingRequest{})
