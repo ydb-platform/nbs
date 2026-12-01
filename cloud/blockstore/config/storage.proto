@@ -1833,5 +1833,5 @@ message TStorageServiceConfig
 
     // If true and the node runs a Hive local service, the node lets Hive
     // place BlobDepot tablets on it. Defaults to true. Read at startup only.
-    optional bool AllowBlobDepotTablets = 566 [default = true];
+    optional bool AllowBlobDepotTablets = 566;
 }
