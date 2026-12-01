@@ -14,6 +14,13 @@ namespace NCloud::NFileStore::NStorage {
 ////////////////////////////////////////////////////////////////////////////////
 
 /**
+ * Returns the endpoint that the clients connect to in order to reach the
+ * target created from the same config: the listen port, and the listen
+ * address unless it is a wildcard one - then the host name of the node.
+ */
+NProto::TRdmaEndpoint GetRdmaTabletEndpoint(const NProto::TRdmaConfig& config);
+
+/**
  * Creates the component that serves the index tablets of the node over RDMA.
  *
  * Start() registers the forwarder actor, starts the RDMA server and opens the

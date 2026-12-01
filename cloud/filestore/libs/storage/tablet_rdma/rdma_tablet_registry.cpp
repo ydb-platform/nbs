@@ -10,6 +10,15 @@ using namespace NActors;
 
 ////////////////////////////////////////////////////////////////////////////////
 
+TRdmaTabletRegistry::TRdmaTabletRegistry(NProto::TRdmaEndpoint endpoint)
+    : Endpoint(std::move(endpoint))
+{}
+
+const NProto::TRdmaEndpoint& TRdmaTabletRegistry::GetEndpoint() const noexcept
+{
+    return Endpoint;
+}
+
 void TRdmaTabletRegistry::AttachForwarder(const TActorId& forwarderId)
 {
     auto guard = Guard(Lock);

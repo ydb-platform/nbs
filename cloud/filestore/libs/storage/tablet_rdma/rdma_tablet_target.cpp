@@ -16,6 +16,7 @@
 #include <util/generic/string.h>
 #include <util/generic/yexception.h>
 #include <util/string/builder.h>
+#include <util/system/hostname.h>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -23,10 +24,13 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+const TString DefaultListenAddress = "::";
+constexpr ui32 DefaultListenPort = 10021;
+
 struct TRdmaTabletTargetConfig
 {
-    TString ListenAddress = "::";
-    ui32 ListenPort = 10021;
+    TString ListenAddress = DefaultListenAddress;
+    ui32 ListenPort = DefaultListenPort;
     TDuration TabletRequestTimeout = TDuration::Minutes(1);
 };
 
@@ -93,6 +97,22 @@ public:
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
+
+NProto::TRdmaEndpoint GetRdmaTabletEndpoint(const NProto::TRdmaConfig& config)
+{
+    auto endpoint = config.GetTarget().GetEndpoint();
+
+    const auto& host = endpoint.GetHost();
+    if (!host || host == DefaultListenAddress || host == "0.0.0.0") {
+        endpoint.SetHost(FQDNHostName());
+    }
+
+    if (!endpoint.GetPort()) {
+        endpoint.SetPort(DefaultListenPort);
+    }
+
+    return endpoint;
+}
 
 IStartablePtr CreateRdmaTabletTarget(
     const NProto::TRdmaConfig& config,

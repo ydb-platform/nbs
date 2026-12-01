@@ -2207,7 +2207,13 @@ void TIndexTabletActor::HandleRegisterRdmaPipeClient(
         RdmaTabletRegistry->RegisterPipe(pipeServerId, SelfId());
     }
 
-    NCloud::Reply(ctx, *ev, std::make_unique<TResponse>(std::move(error)));
+    auto response = std::make_unique<TResponse>(error);
+    if (!HasError(error)) {
+        *response->Record.MutableEndpoint() =
+            RdmaTabletRegistry->GetEndpoint();
+    }
+
+    NCloud::Reply(ctx, *ev, std::move(response));
 }
 
 void TIndexTabletActor::UnregisterRdmaPipe(const TActorId& pipeServerId)
