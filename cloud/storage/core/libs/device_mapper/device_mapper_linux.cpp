@@ -204,7 +204,8 @@ void RemoveNode(const TDeviceInfo& info, ui64 dev)
     if (!S_ISBLK(st.st_mode) || st.st_rdev != dev) {
         THROW_SERVICE_ERROR(
             E_INVALID_STATE,
-            "Device mapper node does not match mapping: " << info.Path);
+            "Mapping removed, but node at "
+                << info.Path << " does not match it and was left unchanged");
     }
     if (unlink(info.Path.c_str()) < 0 && errno != ENOENT) {
         THROW_SYSTEM_ERROR("Cannot remove " << info.Path);
@@ -244,9 +245,6 @@ void ReconcileTable(TFileHandle& control, const TDeviceInfo& info, ui32 flags)
         currentSize == info.Size)
     {
         return;
-    }
-    if (!info.Size || info.Size % SECTOR_SIZE) {
-        THROW_SERVICE_ERROR(E_ARGUMENT, "Invalid mapping size: " << info.Size);
     }
     TRequest request({}, info.Uuid);
     if (info.ReadOnly) {
