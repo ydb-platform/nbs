@@ -39,10 +39,10 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 const (
-	defaultRetryLimit  = 3 // a reasonable default
-	defaultHardTimeout = 8 * time.Minute
-	defaultSoftTimeout = 15 * time.Second
-	defaultRetryDelay  = 200 * time.Millisecond
+	defaultDiscoverInstancesLimit = 3 // a reasonable default
+	defaultHardTimeout            = 8 * time.Minute
+	defaultSoftTimeout            = 15 * time.Second
+	defaultRetryDelay             = 200 * time.Millisecond
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -154,14 +154,17 @@ func newDiscoveryClient(
 	}
 
 	return &discoveryClient{
-		balancers:              balancers,
-		clientFactory:          factory,
-		logger:                 log,
-		discoverInstancesLimit: orDefault(opts.Limit, defaultRetryLimit),
-		portFilter:             portFilter,
-		hardTimeout:            orDefault(opts.HardTimeout, defaultHardTimeout),
-		softTimeout:            orDefault(opts.SoftTimeout, defaultSoftTimeout),
-		retryDelay:             orDefault(opts.RetryDelay, defaultRetryDelay),
+		balancers:     balancers,
+		clientFactory: factory,
+		logger:        log,
+		portFilter:    portFilter,
+		hardTimeout:   orDefault(opts.HardTimeout, defaultHardTimeout),
+		softTimeout:   orDefault(opts.SoftTimeout, defaultSoftTimeout),
+		retryDelay:    orDefault(opts.RetryDelay, defaultRetryDelay),
+		discoverInstancesLimit: orDefault(
+			opts.Limit,
+			defaultDiscoverInstancesLimit,
+		),
 	}
 }
 
