@@ -23,6 +23,7 @@ void ConfigureTenantSystemTablets(
     const NKikimr::TAppData& appData,
     NKikimr::TLocalConfig& config,
     bool allowAdditionalSystemTablets,
+    bool allowBlobDepotTablets,
     i32 systemTabletsPriority);
 
 }   // namespace NCloud::NStorage

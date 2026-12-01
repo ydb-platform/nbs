@@ -201,6 +201,38 @@ func (c *ClientMock) ConfigureShards(
 	return args.Error(0)
 }
 
+func (c *ClientMock) SetQuota(
+	ctx context.Context,
+	filesystemID string,
+	name string,
+	maxBytes uint64,
+	maxNodes uint64,
+) error {
+
+	args := c.Called(ctx, filesystemID, name, maxBytes, maxNodes)
+	return args.Error(0)
+}
+
+func (c *ClientMock) DeleteQuota(
+	ctx context.Context,
+	filesystemID string,
+	name string,
+) error {
+
+	args := c.Called(ctx, filesystemID, name)
+	return args.Error(0)
+}
+
+func (c *ClientMock) ListQuotas(
+	ctx context.Context,
+	filesystemID string,
+) ([]nfs.Quota, error) {
+
+	args := c.Called(ctx, filesystemID)
+	res, _ := args.Get(0).([]nfs.Quota)
+	return res, args.Error(1)
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func NewClientMock() *ClientMock {

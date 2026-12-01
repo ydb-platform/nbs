@@ -6,6 +6,10 @@
 
 #include <memory>
 
+namespace NCloud::NFileStore::NProto {
+    class TRdmaEndpoint;
+}
+
 namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -25,6 +29,8 @@ struct IRdmaTabletRegistry
 
     virtual void UnregisterTablet(
         const NActors::TActorId& tabletActorId) noexcept = 0;
+
+    virtual const NProto::TRdmaEndpoint& GetEndpoint() const noexcept = 0;
 };
 
 using IRdmaTabletRegistryPtr = std::shared_ptr<IRdmaTabletRegistry>;

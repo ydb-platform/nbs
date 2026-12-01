@@ -139,7 +139,7 @@ struct IFileSystemShardFactory
 {
     virtual ~IFileSystemShardFactory() = default;
 
-    virtual IFileSystemShardPtr CreateShard(
+    virtual TResultOrError<IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
         const NProtoPrivate::TFastShardConfig& config,
         ui32 shardNo,

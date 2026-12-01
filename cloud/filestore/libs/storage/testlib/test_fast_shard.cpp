@@ -71,18 +71,22 @@ NProto::TError TTestFastShard::ValidateConfigUpdate(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NFastShard::IFileSystemShardPtr TTestFastShards::CreateShard(
+auto TTestFastShards::CreateShard(
     const TString& fileSystemId,
     const NProtoPrivate::TFastShardConfig& config,
     ui32 shardNo,
-    ui64 generation)
+    ui64 generation) -> TResultOrError<NFastShard::IFileSystemShardPtr>
 {
     Y_UNUSED(fileSystemId, shardNo);
+
+    if (HasError(CreateError)) {
+        return CreateError;
+    }
 
     Created.push_back(std::make_shared<TTestFastShard>());
     Created.back()->Generation = generation;
     Created.back()->Config = config;
-    return Created.back();
+    return NFastShard::IFileSystemShardPtr(Created.back());
 }
 
 }   // namespace NCloud::NFileStore::NStorage

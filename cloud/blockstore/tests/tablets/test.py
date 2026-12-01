@@ -64,7 +64,8 @@ def setup_kikimr(paths):
     return kikimr_cluster, configurator
 
 
-def setup_nbs(paths, kikimr_cluster, configurator, system_tablets_priority):
+def setup_nbs(paths, kikimr_cluster, configurator, system_tablets_priority,
+              allow_blob_depot_tablets=True):
     server_app_config = TServerAppConfig()
     server_app_config.ServerConfig.CopyFrom(TServerConfig())
     server_app_config.ServerConfig.ThreadsCount = thread_count()
@@ -83,6 +84,7 @@ def setup_nbs(paths, kikimr_cluster, configurator, system_tablets_priority):
     storage.SchemeShardDir = "/Root/nbs"
     storage.NodeType = 'nbs'
     storage.SystemTabletsPriority = system_tablets_priority
+    storage.AllowBlobDepotTablets = allow_blob_depot_tablets
 
     nbs = LocalNbs(
         kikimr_port,

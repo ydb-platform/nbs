@@ -4,6 +4,8 @@
 
 #include <cloud/fastshard/libs/storage_group/storage_group.h>
 
+#include <cloud/storage/core/libs/common/error.h>
+
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -11,7 +13,7 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
 /**
  * An unrecognised type falls back to FAST_SHARD_STORAGE_MIRROR.
  */
-NCloud::NFastShard::IStorageGroupPtr CreateStorageGroup(
+TResultOrError<NCloud::NFastShard::IStorageGroupPtr> CreateStorageGroup(
     const TString& fileSystemId,
     const NProtoPrivate::TPersistentFastShardConfig& config);
 

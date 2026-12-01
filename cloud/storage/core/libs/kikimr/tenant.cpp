@@ -2,6 +2,7 @@
 
 #include <contrib/ydb/core/base/appdata.h>
 #include <contrib/ydb/core/base/hive.h>
+#include <contrib/ydb/core/blob_depot/blob_depot.h>
 #include <contrib/ydb/core/mind/local.h>
 #include <contrib/ydb/core/statistics/aggregator/aggregator.h>
 #include <contrib/ydb/core/sys_view/processor/processor.h>
@@ -31,6 +32,7 @@ void ConfigureTenantSystemTablets(
     const TAppData& appData,
     TLocalConfig& localConfig,
     bool allowAdditionalSystemTablets,
+    bool allowBlobDepotTablets,
     i32 systemTabletsPriority)
 {
     localConfig.TabletClassInfo.emplace(
@@ -99,6 +101,20 @@ void ConfigureTenantSystemTablets(
                     TMailboxType::Revolving,
                     appData.UserPoolId),
                 systemTabletsPriority));
+    }
+
+    // BlobDepot keeps the stock priority of 0. SystemTabletsPriority does not
+    // apply to it.
+    if (allowBlobDepotTablets) {
+        localConfig.TabletClassInfo.emplace(
+            TTabletTypes::BlobDepot,
+            TLocalConfig::TTabletClassInfo(
+                MakeIntrusive<TTabletSetupInfo>(
+                    &NBlobDepot::CreateBlobDepot,
+                    TMailboxType::ReadAsFilled,
+                    appData.UserPoolId,
+                    TMailboxType::ReadAsFilled,
+                    appData.SystemPoolId)));
     }
 }
 

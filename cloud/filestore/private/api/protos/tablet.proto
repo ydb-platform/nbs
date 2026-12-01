@@ -17,6 +17,7 @@ import "cloud/filestore/public/api/protos/filesystem_event.proto";
 import "cloud/filestore/public/api/protos/headers.proto";
 import "cloud/filestore/public/api/protos/node.proto";
 import "cloud/filestore/public/api/protos/quota.proto";
+import "cloud/filestore/config/rdma.proto";
 import "cloud/filestore/config/storage.proto";
 
 package NCloud.NFileStore.NProtoPrivate;
@@ -1716,6 +1717,10 @@ message TRegisterRdmaPipeClientResponse
 {
     // Optional error, set only if error happened.
     NCloud.NProto.TError Error = 1;
+
+    // RDMA endpoint of the tablet's node. The client connects to it to send
+    // the requests of the pipe over RDMA.
+    NProto.TRdmaEndpoint Endpoint = 2;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
