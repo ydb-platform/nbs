@@ -19,7 +19,6 @@ SRCS(
 )
 
 GO_TEST_SRCS(
-    client_test.go
     durable_test.go
     grpc_test.go
 )

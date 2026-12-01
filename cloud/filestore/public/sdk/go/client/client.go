@@ -20,9 +20,7 @@ type CreateFileStoreOpts struct {
 	BlockSize        uint32
 	BlocksCount      uint64
 	StorageMediaKind coreprotos.EStorageMediaKind
-	// Explicit shard count. If nil, the shard count is derived from the
-	// filesystem size, provided that automatic shard creation is enabled.
-	// Zero is a valid explicit value: the filesystem is created without shards.
+
 	ShardCount *uint32
 }
 
