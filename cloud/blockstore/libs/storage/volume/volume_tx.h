@@ -506,21 +506,30 @@ struct TTxVolume
         const ui64 RequestId;
         const EShadowDiskState ShadowDiskState;
         const ui64 ProcessedBlockCount;
+        const TString ErrorMessage;
+
+        EShadowDiskState PreviousState = EShadowDiskState::None;
+        ui64 PreviousProcessedBlockCount = 0;
+        bool Updated = false;
 
         TUpdateShadowDiskState(
-                TRequestInfoPtr requestInfo,
-                ui64 requestId,
-                EShadowDiskState shadowDiskState,
-                ui64 processedBlockCount)
+            TRequestInfoPtr requestInfo,
+            ui64 requestId,
+            EShadowDiskState shadowDiskState,
+            ui64 processedBlockCount,
+            TString errorMessage)
             : RequestInfo(std::move(requestInfo))
             , RequestId(requestId)
             , ShadowDiskState(shadowDiskState)
             , ProcessedBlockCount(processedBlockCount)
+            , ErrorMessage(std::move(errorMessage))
         {}
 
         void Clear()
         {
-            // nothing to do
+            PreviousState = EShadowDiskState::None;
+            PreviousProcessedBlockCount = 0;
+            Updated = false;
         }
     };
 
