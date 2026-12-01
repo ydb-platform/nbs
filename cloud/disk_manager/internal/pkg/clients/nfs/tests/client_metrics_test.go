@@ -2197,3 +2197,177 @@ func TestSessionGetNodeAttrNonRetriableError(t *testing.T) {
 	nfsMock.AssertExpectations(t)
 	metricsMock.AssertExpectations(t)
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+func TestClientSetQuotaSuccess(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "SetQuota", true)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On(
+		"SetQuota",
+		mock.Anything,
+		"fs-1",
+		"quota",
+		uint64(1024),
+		uint64(10),
+	).Return(&protos.TQuota{
+		QuotaId:  1,
+		Name:     "quota",
+		MaxBytes: 1024,
+		MaxNodes: 10,
+	}, nil)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	err := c.SetQuota(ctx, "fs-1", "quota", 1024, 10)
+	require.NoError(t, err)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestClientSetQuotaError(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "SetQuota", false)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On(
+		"SetQuota",
+		mock.Anything,
+		"fs-1",
+		"quota",
+		uint64(1024),
+		uint64(10),
+	).Return(nil, testError)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	err := c.SetQuota(ctx, "fs-1", "quota", 1024, 10)
+	require.Error(t, err)
+	require.ErrorIs(t, err, testError)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestClientDeleteQuotaSuccess(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "DeleteQuota", true)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On("DeleteQuota", mock.Anything, "fs-1", "quota").Return(nil)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	err := c.DeleteQuota(ctx, "fs-1", "quota")
+	require.NoError(t, err)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestClientDeleteQuotaError(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "DeleteQuota", false)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On("DeleteQuota", mock.Anything, "fs-1", "quota").
+		Return(testError)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	err := c.DeleteQuota(ctx, "fs-1", "quota")
+	require.Error(t, err)
+	require.ErrorIs(t, err, testError)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestClientDeleteQuotaFilesystemNotFound(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "DeleteQuota", true)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On("DeleteQuota", mock.Anything, "fs-1", "quota").
+		Return(&nfs_client.ClientError{
+			Code:    nfs_client.E_NOT_FOUND,
+			Message: "filesystem not found",
+		})
+
+	c := newTestClient(nfsMock, registryMock)
+
+	err := c.DeleteQuota(ctx, "fs-1", "quota")
+	require.NoError(t, err)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestClientListQuotasSuccess(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "ListQuotas", true)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On("ListQuotas", mock.Anything, "fs-1").Return(
+		[]*protos.TQuota{
+			{QuotaId: 1, Name: "quota1", MaxBytes: 1024, MaxNodes: 10},
+			{QuotaId: 2, Name: "quota2", MaxBytes: 2048, MaxNodes: 20},
+		},
+		[]*protos.TQuotaUsage{
+			{QuotaId: 1, UsedBytes: 512, UsedNodes: 5},
+		},
+		nil,
+	)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	quotas, err := c.ListQuotas(ctx, "fs-1")
+	require.NoError(t, err)
+	require.Equal(t, []nfs.Quota{
+		{
+			QuotaID:   1,
+			Name:      "quota1",
+			MaxBytes:  1024,
+			MaxNodes:  10,
+			UsedBytes: 512,
+			UsedNodes: 5,
+		},
+		{
+			QuotaID:  2,
+			Name:     "quota2",
+			MaxBytes: 2048,
+			MaxNodes: 20,
+		},
+	}, quotas)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
+
+func TestClientListQuotasError(t *testing.T) {
+	ctx := context.Background()
+	registryMock := metrics_mocks.NewRegistryMock()
+	setupRequestMocks(registryMock, "ListQuotas", false)
+
+	nfsMock := nfs_client_mocks.NewClientInterfaceMock()
+	nfsMock.On("ListQuotas", mock.Anything, "fs-1").
+		Return(nil, nil, testError)
+
+	c := newTestClient(nfsMock, registryMock)
+
+	_, err := c.ListQuotas(ctx, "fs-1")
+	require.Error(t, err)
+	require.ErrorIs(t, err, testError)
+
+	nfsMock.AssertExpectations(t)
+	registryMock.AssertAllExpectations(t)
+}
