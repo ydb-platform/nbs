@@ -2913,10 +2913,12 @@ TEST(TRdmaClientTest, ShouldReceiveEagerResponses)
                     responseMsg->ReqId = testContext->ReqIds.front();
                     responseMsg->ResponseBytes = responseBytes;
 
-                    memcpy(
-                        reinterpret_cast<char*>(re->sg_list[1].addr),
-                        eagerPayload.data(),
-                        eagerPayload.size());
+                    if (eagerPayload) {
+                        memcpy(
+                            reinterpret_cast<char*>(re->sg_list[1].addr),
+                            eagerPayload.data(),
+                            eagerPayload.size());
+                    }
 
                     const ui64 wrId = re->wr_id;
                     const ui32 byteLen =
