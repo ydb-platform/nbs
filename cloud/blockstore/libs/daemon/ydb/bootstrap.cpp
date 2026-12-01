@@ -1000,7 +1000,10 @@ void TBootstrapYdb::InitKikimrService()
 
     STORAGE_INFO("Local NVMe service initialized");
 
+    const bool temporaryServer = ConfigInitializer->Options->TemporaryServer;
+
     const bool isHiveLocalServiceEnabled =
+        !temporaryServer &&
         !StartupBlockstoreConfig->GetStorageConfig()->GetDisableLocalService() &&
         !ConfigInitializer->HostPerformanceProfile.IsTightServiceMemoryPlatform;
 
@@ -1036,7 +1039,7 @@ void TBootstrapYdb::InitKikimrService()
     args.NvmeManager = NvmeManager;
     args.UserCounterProviders = {VolumeStats->GetUserCounters()};
     args.IsDiskRegistrySpareNode = [&] {
-            if (isHiveLocalServiceEnabled) {
+            if (isHiveLocalServiceEnabled || temporaryServer) {
                 return false;
             }
 
@@ -1051,7 +1054,7 @@ void TBootstrapYdb::InitKikimrService()
     args.VolumeBalancerSwitch = VolumeBalancerSwitch;
     args.EndpointEventHandler = EndpointEventHandler;
     args.RootKmsKeyProvider = RootKmsKeyProvider;
-    args.TemporaryServer = ConfigInitializer->Options->TemporaryServer;
+    args.TemporaryServer = temporaryServer;
     if (StartupBlockstoreConfig->GetCellsConfig()->GetCellsEnabled()) {
         args.CellId = StartupBlockstoreConfig->GetCellsConfig()->GetCellId();
     }
