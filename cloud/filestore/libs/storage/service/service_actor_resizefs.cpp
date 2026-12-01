@@ -73,7 +73,6 @@ private:
     const bool ForceDirectoryCreationInShards;
     const bool EnableStrictFileSystemSizeEnforcement;
 
-    // Zero is a valid explicit value, it's not the same as an absent one.
     const TMaybe<ui32> ExplicitOrdinaryShardCount;
     const ui32 ExplicitFastShardCount;
 
