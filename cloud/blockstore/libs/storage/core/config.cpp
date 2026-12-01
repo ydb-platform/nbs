@@ -812,6 +812,8 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(MixedBlocksCompactionByteCountersEnabled,   bool,       false         )\
     xxx(IgnorePartitionCountInMaxBlobsPerRange,     bool,       false         )\
     xxx(VolumeBalancerEnabled,                      bool,       false         )\
+    xxx(DiskRegistryBreakDevicesOnRemoveUnavailableHost,                       \
+                                                 bool,      false           )\
 
 // BLOCKSTORE_STORAGE_CONFIG_RW
 // clang-format on
