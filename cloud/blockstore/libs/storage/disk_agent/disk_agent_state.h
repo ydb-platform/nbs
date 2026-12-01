@@ -70,6 +70,9 @@ private:
 
     ITaskQueuePtr BackgroundThreadPool;
 
+    // Null if the agent has no journalled devices to format after an erase.
+    const IJournalledDeviceServerProviderPtr JournalledDeviceServerProvider;
+
 public:
     TDiskAgentState(
         TStorageConfigPtr storageConfig,
@@ -85,7 +88,8 @@ public:
         TRdmaTargetConfigPtr rdmaTargetConfig,
         TOldRequestCounters oldRequestCounters,
         IMultiAgentWriteHandlerPtr multiAgentWriteHandler,
-        ITaskQueuePtr backgroundThreadPool);
+        ITaskQueuePtr backgroundThreadPool,
+        IJournalledDeviceServerProviderPtr journalledDeviceServerProvider);
 
     struct TInitializeResult
     {

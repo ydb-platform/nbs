@@ -11,6 +11,8 @@
 
 #include <contrib/ydb/library/actors/core/actorid.h>
 
+#include <library/cpp/threading/future/future.h>
+
 #include <util/generic/hash.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
@@ -45,6 +47,12 @@ struct IJournalledDeviceServerProvider
         const NActors::TActorId& diskAgentActorId) = 0;
 
     virtual void Stop() = 0;
+
+    // Wipes the journal metadata and starts the journalled device with an
+    // empty journal. Does nothing for a device without a journal and when
+    // the server is not running.
+    virtual NThreading::TFuture<NProto::TError> FormatDeviceJournal(
+        const TString& uuid) = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -35,6 +35,8 @@ private:
     TServerConfig ServerConfig;
     TVector<TJournalledDeviceConfig> DeviceConfigs;
 
+    IServerBackendPtr Backend;
+
 public:
     TServerBuilder(
         ILoggingServicePtr logging,
@@ -47,6 +49,10 @@ public:
     // Devices that fail to be created are reported and skipped; throws
     // TServiceError if none of them could be created.
     IStartablePtr Build();
+
+    // The backend of the server that Build has created; null before Build.
+    // The server starts and stops the backend.
+    IServerBackendPtr GetBackend() const;
 };
 
 }   // namespace NCloud::NJournalled

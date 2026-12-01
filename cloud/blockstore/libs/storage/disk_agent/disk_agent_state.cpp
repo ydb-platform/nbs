@@ -1,5 +1,6 @@
 #include "disk_agent_state.h"
 
+#include "journalled_device_server.h"
 #include "rdma_target.h"
 #include "spdk_initializer.h"
 #include "storage_initializer.h"
@@ -378,7 +379,8 @@ TDiskAgentState::TDiskAgentState(
         TRdmaTargetConfigPtr rdmaTargetConfig,
         TOldRequestCounters oldRequestCounters,
         IMultiAgentWriteHandlerPtr multiAgentWriteHandler,
-        ITaskQueuePtr backgroundThreadPool)
+        ITaskQueuePtr backgroundThreadPool,
+        IJournalledDeviceServerProviderPtr journalledDeviceServerProvider)
     : StorageConfig(std::move(storageConfig))
     , AgentConfig(std::move(agentConfig))
     , Spdk(std::move(spdk))
@@ -394,6 +396,7 @@ TDiskAgentState::TDiskAgentState(
     , RdmaTargetConfig(std::move(rdmaTargetConfig))
     , OldRequestCounters(std::move(oldRequestCounters))
     , BackgroundThreadPool(std::move(backgroundThreadPool))
+    , JournalledDeviceServerProvider(std::move(journalledDeviceServerProvider))
 {
 }
 
@@ -1009,8 +1012,29 @@ TFuture<NProto::TError> TDiskAgentState::SecureErase(
         }
     }
 
-    return device->EraseDevice(AgentConfig->GetDeviceEraseMethod())
-        .Subscribe(std::move(onDeviceSecureEraseFinish));
+    auto future = device->EraseDevice(AgentConfig->GetDeviceEraseMethod());
+
+    if (JournalledDeviceServerProvider) {
+        //
+        // The erase destroys the journal of the journalled device: format
+        // the journal after the erase to restart the journalled device with
+        // an empty one
+        //
+
+        future = future.Apply(
+            [provider = JournalledDeviceServerProvider,
+             uuid](const TFuture<NProto::TError>& future)
+            {
+                auto error = future.GetValue();
+                if (HasError(error)) {
+                    return MakeFuture(std::move(error));
+                }
+
+                return provider->FormatDeviceJournal(uuid);
+            });
+    }
+
+    return future.Subscribe(std::move(onDeviceSecureEraseFinish));
 }
 
 TFuture<NProto::TChecksumDeviceBlocksResponse> TDiskAgentState::Checksum(

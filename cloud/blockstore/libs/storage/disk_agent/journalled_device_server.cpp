@@ -4,6 +4,7 @@
 #include <cloud/blockstore/libs/storage/disk_agent/fastshard/journalled_device_manager.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/config.h>
 #include <cloud/fastshard/libs/journal/server/builder.h>
+#include <cloud/fastshard/libs/journal/server/service.h>
 #include <cloud/storage/core/libs/common/startable.h>
 #include <cloud/storage/core/libs/common/timer.h>
 #include <cloud/storage/core/libs/coroutine/executor.h>
@@ -16,6 +17,7 @@
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NJournalled;
+using namespace NThreading;
 
 namespace {
 
@@ -51,6 +53,9 @@ private:
     TVector<TExecutorPtr> ConnectionExecutors;
     IStartablePtr Server;
 
+    // The backend of |Server|: set while the server is running.
+    NJournalled::IServerBackendPtr Backend;
+
 public:
     TJournalledDeviceServerProvider(
             TDiskAgentConfigPtr agentConfig,
@@ -60,6 +65,8 @@ public:
     {}
 
     void Stop() override;
+
+    TFuture<NProto::TError> FormatDeviceJournal(const TString& uuid) override;
 
     NProto::TError StartServer(
         TVector<NProto::TDeviceConfig> devices,
@@ -98,6 +105,8 @@ void TJournalledDeviceServerProvider::Stop()
     if (auto server = std::exchange(Server, nullptr)) {
         server->Stop();
     }
+
+    Backend.reset();
 
     for (const auto& executor: std::exchange(ConnectionExecutors, {})) {
         executor->Stop();
@@ -229,7 +238,7 @@ NProto::TError TJournalledDeviceServerProvider::DoStartServer(
             TExecutor::Create(TStringBuilder() << "JD.Conn" << i));
     }
 
-    Server = NJournalled::TServerBuilder(
+    NJournalled::TServerBuilder builder(
         Logging,
         Executor,
         std::move(deviceManager),
@@ -239,7 +248,9 @@ NProto::TError TJournalledDeviceServerProvider::DoStartServer(
             .JournalEnabled = AgentConfig->GetJournalEnabled(),
             .RestoreConcurrency = restoreConcurrency,
         },
-        std::move(configs)).Build();
+        std::move(configs));
+
+    Server = builder.Build();
 
     Executor->Start();
     for (const auto& executor: ConnectionExecutors) {
@@ -248,10 +259,23 @@ NProto::TError TJournalledDeviceServerProvider::DoStartServer(
 
     Server->Start();
 
-    STORAGE_INFO(
-        "Journalled device TCP server started on " << address.Quote());
+    Backend = builder.GetBackend();
+
+    STORAGE_INFO("Journalled device TCP server started on " << address.Quote());
 
     return {};
+}
+
+TFuture<NProto::TError> TJournalledDeviceServerProvider::FormatDeviceJournal(
+    const TString& uuid)
+{
+    auto guard = Guard(Lock);
+
+    if (!Backend) {
+        return NThreading::MakeFuture(NProto::TError());
+    }
+
+    return Backend->FormatDeviceJournal(uuid);
 }
 
 }   // namespace

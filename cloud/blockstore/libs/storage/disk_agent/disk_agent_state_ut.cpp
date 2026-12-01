@@ -231,7 +231,8 @@ auto CreateDiskAgentStateSpdk(TDiskAgentConfigPtr config)
         nullptr,   // rdmaTargetConfig
         TOldRequestCounters(),
         nullptr,   // multiAgentWriteHandler
-        nullptr    // backgroundThreadPool
+        nullptr,   // backgroundThreadPool
+        nullptr    // journalledDeviceServerProvider
     );
 }
 
@@ -435,7 +436,8 @@ struct TFiles
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            nullptr    // journalledDeviceServerProvider
         );
     }
 };
@@ -588,7 +590,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
                     : nullptr,
                 oldCounters,
                 nullptr,   // multiAgentWriteHandler
-                CreateTaskQueueStub());
+                CreateTaskQueueStub(),
+                nullptr);   // journalledDeviceServerProvider
 
             Y_DEFER
             {
@@ -687,7 +690,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            nullptr    // journalledDeviceServerProvider
         );
 
         auto future = state.Initialize();
@@ -903,7 +907,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
                     nullptr,   // rdmaTargetConfig
                     TOldRequestCounters(),
                     nullptr,   // multiAgentWriteHandler
-                    nullptr    // backgroundThreadPool
+                    nullptr,   // backgroundThreadPool
+                    nullptr    // journalledDeviceServerProvider
                 );
 
                 auto future = state.Initialize();
@@ -974,7 +979,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            nullptr    // journalledDeviceServerProvider
         );
 
         auto future = state.Initialize();
@@ -1398,7 +1404,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            nullptr    // journalledDeviceServerProvider
         );
 
         auto future = state.Initialize();
@@ -1560,7 +1567,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            nullptr    // journalledDeviceServerProvider
         );
 
         auto future = state->Initialize();
@@ -1644,7 +1652,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            nullptr    // journalledDeviceServerProvider
         );
 
         auto future = state->Initialize();
@@ -1728,7 +1737,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
                 nullptr,   // rdmaTargetConfig
                 TOldRequestCounters(),
                 nullptr,   // multiAgentWriteHandler
-                nullptr    // backgroundThreadPool
+                nullptr,   // backgroundThreadPool
+                nullptr    // journalledDeviceServerProvider
             );
         };
 
@@ -2294,7 +2304,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            nullptr    // journalledDeviceServerProvider
         );
 
         auto future = state.Initialize();

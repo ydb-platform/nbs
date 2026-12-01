@@ -28,6 +28,13 @@ struct IServerBackend : public IStartable
     SN_METHODS(SERVICE_DECLARE_METHODS)
 
 #undef SERVICE_DECLARE_METHODS
+
+    // Wipes the journal metadata of the device and starts the device with
+    // an empty journal. Unlike FormatDevice does not check the access to
+    // the device. Does nothing and returns S_FALSE for a device the service
+    // does not know.
+    [[nodiscard]] virtual auto FormatDeviceJournal(TString deviceUUID)
+        -> NThreading::TFuture<NProto::TError> = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

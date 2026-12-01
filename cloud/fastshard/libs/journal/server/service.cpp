@@ -275,6 +275,14 @@ public:
             { return self.DoFormatDevice(std::move(req)); });
     }
 
+    [[nodiscard]] TFuture<NProto::TError> FormatDeviceJournal(
+        TString deviceUUID) final
+    {
+        return Execute<NProto::TError>(
+            [uuid = std::move(deviceUUID)](auto& self)
+            { return self.DoFormatDeviceJournal(uuid); });
+    }
+
     [[nodiscard]] TFuture<NProto::TListDevicesResponse> ListDevices(
         NProto::TListDevicesRequest request) final
     {
@@ -569,6 +577,14 @@ private:
     NProto::TFormatDeviceResponse DoFormatDevice(
         NProto::TFormatDeviceRequest request);
 
+    NProto::TError DoFormatDeviceJournal(const TString& deviceUUID);
+
+    // Runs in the executor: stops the device, wipes its first |blocksCount|
+    // blocks and starts the device again.
+    NProto::TError FormatJournalledDevice(
+        TJournalledDeviceSpec& spec,
+        ui64 blocksCount);
+
     TResultOrError<IJournalledDevicePtr> GetDevice(
         const TString& deviceUUID,
         const TString& clientId,
@@ -676,12 +692,41 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
         return TErrorResponse(S_FALSE, "nothing to format");
     }
 
+    NProto::TFormatDeviceResponse response;
+    *response.MutableError() = FormatJournalledDevice(*spec, blocksCount);
+    return response;
+}
+
+NProto::TError TJournalledDeviceHandler::DoFormatDeviceJournal(
+    const TString& deviceUUID)
+{
+    auto* spec = DeviceSpecs.FindPtr(deviceUUID);
+    if (!spec) {
+        return MakeError(S_FALSE, "unknown device");
+    }
+
+    const auto& config = spec->Config;
+
+    const ui64 blocksCount = config.LogMetaSize / config.BlockSize;
+    if (!blocksCount) {
+        return MakeError(S_FALSE, "nothing to format");
+    }
+
+    return FormatJournalledDevice(*spec, blocksCount);
+}
+
+NProto::TError TJournalledDeviceHandler::FormatJournalledDevice(
+    TJournalledDeviceSpec& spec,
+    ui64 blocksCount)
+{
+    const auto& config = spec.Config;
+
     //
     // Reject a format after Stop: it would start a device nobody stops
     //
 
     if (Stopped) {
-        return TErrorResponse(E_INVALID_STATE, "the service is stopped");
+        return MakeError(E_CANCELLED, "the service is stopped");
     }
 
     //
@@ -690,8 +735,8 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
     // completes
     //
 
-    if (std::exchange(spec->Formatting, true) == true) {
-        return TErrorResponse(
+    if (std::exchange(spec.Formatting, true) == true) {
+        return MakeError(
             E_INVALID_STATE,
             TStringBuilder() << "Device " << config.DeviceUUID.Quote()
                              << " is being formatted");
@@ -706,7 +751,7 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
 
     Y_DEFER
     {
-        spec->Formatting = false;
+        spec.Formatting = false;
         --FormatsInFlight;
         FormatsDone.BroadCast();
     };
@@ -715,7 +760,7 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
     // Stop the current journalled device
     //
 
-    DoStopJournalledDevice(*spec);
+    DoStopJournalledDevice(spec);
 
     //
     // Wipe the region
@@ -730,7 +775,7 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
 
     auto zeroError = Executor->ExtractResponse(device->ZeroPages({region}));
     if (HasError(zeroError)) {
-        return TErrorResponse(zeroError);
+        return zeroError;
     }
 
     device.reset();
@@ -739,9 +784,7 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
     // Start a new journalled device over the wiped region
     //
 
-    NProto::TFormatDeviceResponse response;
-    *response.MutableError() = DoStartJournalledDevice(*spec);
-    return response;
+    return DoStartJournalledDevice(spec);
 }
 
 }   // namespace
