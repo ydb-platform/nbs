@@ -6,6 +6,7 @@
 #include <cloud/blockstore/libs/common/iovector.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
+#include <cloud/blockstore/libs/diagnostics/critical_events_ut_helpers.h>
 #include <cloud/blockstore/libs/nvme/nvme.h>
 #include <cloud/blockstore/libs/storage/disk_agent/actors/device_integrity_check_actor.h>
 #include <cloud/blockstore/libs/storage/disk_agent/actors/multi_agent_write_handler.h>
@@ -4840,10 +4841,7 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
     // its event count is published after monitoring is initialized.
     Y_UNIT_TEST(ShouldDetectConfigMismatch)
     {
-        // Enable early accumulation and isolate global reporting state.
-        ResetCriticalEventsReporting();
-        Y_DEFER { ResetCriticalEventsReporting(); };
-        InitProcessCriticalEventsReporting();
+        INIT_BLOCKSTORE_CRITICAL_EVENTS_REPORTING_FOR_TEST();
 
         // Configure a device outside the discovery pool size limits.
         TTestBasicRuntime runtime;
@@ -4935,10 +4933,7 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
     // cached devices remain available.
     Y_UNIT_TEST_F(ShouldReportLostDevices, TFixture)
     {
-        // Enable interval reporting and isolate global counter state.
-        ResetCriticalEventsReporting();
-        Y_DEFER { ResetCriticalEventsReporting(); };
-        InitProcessCriticalEventsReporting();
+        INIT_BLOCKSTORE_CRITICAL_EVENTS_REPORTING_FOR_TEST();
 
         // build the config cache
         {

@@ -4,6 +4,7 @@
 
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
+#include <cloud/blockstore/libs/diagnostics/critical_events_ut_helpers.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
@@ -47,15 +48,12 @@ Y_UNIT_TEST_SUITE(TManuallyPreemptedVolumesTest)
     Y_UNIT_TEST(ShouldReportFileErrorBeforeCountersInitialized)
     {
         // Enable startup reporting before a monitoring root is available.
-        ResetCriticalEventsReporting();
         TStringStream logStream;
         TLog log(MakeHolder<TStreamLogBackend>(&logStream));
+
+        INIT_BLOCKSTORE_CRITICAL_EVENTS_REPORTING_FOR_TEST();
+
         SetCriticalEventsLog(log);
-        Y_DEFER
-        {
-            ResetCriticalEventsReporting();
-        };
-        InitProcessCriticalEventsReporting();
 
         // Load malformed input and retain its diagnostic in the immediate
         // report.
