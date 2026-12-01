@@ -1236,13 +1236,10 @@ void TBootstrapYdb::SetupCellProxy()
         return;
     }
 
-    auto clientConfig = std::make_shared<NClient::TClientAppConfig>(
-        BootstrapConfig->CellsConfig->GetGrpcClientConfig());
     ActorSystem->Send(
         NStorage::MakeCellProxyServiceId(),
         std::make_unique<NStorage::TEvCellProxy::TEvInitializeRequest>(
-            CellManager,
-            std::move(clientConfig)));
+            CellManager));
 }
 
 void TBootstrapYdb::SetupCellMonitoringActor()

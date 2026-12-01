@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cloud/blockstore/libs/cells/iface/public.h>
-#include <cloud/blockstore/libs/client/public.h>
 #include <cloud/blockstore/libs/kikimr/components.h>
 #include <cloud/blockstore/libs/kikimr/events.h>
 #include <cloud/blockstore/public/api/protos/actions.pb.h>
@@ -17,13 +16,9 @@ struct TEvCellProxy
     struct TInitializeRequest
     {
         NCells::ICellManagerPtr CellManager;
-        NClient::TClientAppConfigPtr ClientConfig;
 
-        TInitializeRequest(
-            NCells::ICellManagerPtr cellManager,
-            NClient::TClientAppConfigPtr clientConfig)
+        explicit TInitializeRequest(NCells::ICellManagerPtr cellManager)
             : CellManager(std::move(cellManager))
-            , ClientConfig(std::move(clientConfig))
         {}
     };
 

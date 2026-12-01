@@ -216,7 +216,6 @@ struct TCellManagerMock final: NCells::ICellManager
     NCells::TCellConnectionFuture CreateConnection(
         const TString& cellId,
         const TString&,
-        const NClient::TClientAppConfigPtr&,
         NCells::ICellConnectionObserverPtr) override
     {
         const auto* node = CellNodes.FindPtr(cellId);
