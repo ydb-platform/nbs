@@ -17,7 +17,7 @@ from cloud.blockstore.tests.python.lib.client import NbsClient
 from cloud.blockstore.tests.python.lib.config import NbsConfigurator, \
     generate_disk_agent_txt
 from cloud.blockstore.tests.python.lib.daemon import start_ydb, start_nbs, \
-    start_disk_agent, get_fqdn, wait_for_logged_critical_event_count
+    start_disk_agent, get_fqdn, wait_for_critical_event_count
 
 import yatest.common as yatest_common
 
@@ -284,7 +284,8 @@ def test_external_endpoint(nbs, vol0_id, fake_vhost_server):
             assert d[2] == 0
 
         sensor = 'AppCriticalEvents/ExternalEndpointUnexpectedExit'
-        wait_for_logged_critical_event_count(nbs.stderr_file_name, sensor, 0)
+        wait_for_critical_event_count(
+            nbs.stderr_file_name, nbs.mon_port, sensor, expected_count=0)
 
         try:
             _ = requests.post(f"{vhost_server_url}/terminate", data='{"exit_code": 42}')
@@ -292,11 +293,13 @@ def test_external_endpoint(nbs, vol0_id, fake_vhost_server):
             pass
 
         # Wait for the crash report independently of metric publication.
-        wait_for_logged_critical_event_count(nbs.stderr_file_name, sensor, 1)
+        wait_for_critical_event_count(
+            nbs.stderr_file_name, nbs.mon_port, sensor, expected_count=1)
 
         wait_for_vhost_server()
 
         client.stop_endpoint(unix_socket.name)
 
     # Check that normal shutdown does not report another event.
-    wait_for_logged_critical_event_count(nbs.stderr_file_name, sensor, 1)
+    wait_for_critical_event_count(
+        nbs.stderr_file_name, nbs.mon_port, sensor, expected_count=1)

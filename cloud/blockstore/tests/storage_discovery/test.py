@@ -14,7 +14,7 @@ from cloud.blockstore.tests.python.lib.client import NbsClient
 from cloud.blockstore.tests.python.lib.config import NbsConfigurator, \
     generate_disk_agent_txt
 from cloud.blockstore.tests.python.lib.daemon import start_ydb, start_nbs, \
-    start_disk_agent, get_fqdn, wait_for_logged_critical_event_count
+    start_disk_agent, get_fqdn, wait_for_critical_event_count
 
 from contrib.ydb.tests.library.harness.kikimr_runner import get_unique_path_for_current_test, \
     ensure_path_exists
@@ -341,14 +341,20 @@ def test_config_comparison(
         data_path)
 
     sensor = 'DiskAgentCriticalEvents/DiskAgentConfigMismatch'
-    wait_for_logged_critical_event_count(
-        disk_agent.stderr_file_name, sensor, 1 if cmp == 'mismatch' else 0)
+    wait_for_critical_event_count(
+        disk_agent.stderr_file_name,
+        disk_agent.mon_port,
+        sensor,
+        expected_count=(1 if cmp == 'mismatch' else 0))
 
     if cmp == 'mismatch':
         # Wait to check that no duplicate event is reported.
         time.sleep(30)
-        wait_for_logged_critical_event_count(
-            disk_agent.stderr_file_name, sensor, 1)
+        wait_for_critical_event_count(
+            disk_agent.stderr_file_name,
+            disk_agent.mon_port,
+            sensor,
+            expected_count=1)
 
     disk_agent.kill()
 
@@ -728,11 +734,11 @@ def test_override_storage_discovery_config(
     disk_agent_with_overridden_config = start_disk_agent(custom_configurator, name='custom-da')
     disk_agent_with_overridden_config.wait_for_registration()
 
-    crit = disk_agent_with_overridden_config.counters.find(
-        {'sensor': 'DiskAgentCriticalEvents/DiskAgentConfigMismatch'})
-
-    assert crit is not None
-    assert crit['value'] == 0
+    wait_for_critical_event_count(
+        disk_agent_with_overridden_config.stderr_file_name,
+        disk_agent_with_overridden_config.mon_port,
+        'DiskAgentCriticalEvents/DiskAgentConfigMismatch',
+        expected_count=0)
 
     grpc_client = CreateClient(f"localhost:{nbs.port}")
 

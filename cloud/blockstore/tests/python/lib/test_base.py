@@ -20,7 +20,7 @@ import cloud.blockstore.public.sdk.python.protos as protos
 
 from cloud.blockstore.config.client_pb2 import TClientConfig
 from cloud.blockstore.tests.python.lib.daemon import (
-    wait_for_logged_critical_event_count,
+    wait_for_critical_event_count,
 )
 from cloud.blockstore.tests.python.lib.stats import dump_stats
 
@@ -89,8 +89,9 @@ def _check_final_block_digest_mismatch(host, mon_port, log_path):
 
     # Check the log if available.
     if log_path is not None:
-        wait_for_logged_critical_event_count(
+        wait_for_critical_event_count(
             log_path,
+            mon_port,
             "AppCriticalEvents/BlockDigestMismatchInBlob",
             expected_count=0)
         return

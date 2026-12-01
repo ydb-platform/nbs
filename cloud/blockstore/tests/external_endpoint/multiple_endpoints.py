@@ -15,7 +15,7 @@ from cloud.blockstore.tests.python.lib.client import NbsClient
 from cloud.blockstore.tests.python.lib.config import NbsConfigurator, \
     generate_disk_agent_txt
 from cloud.blockstore.tests.python.lib.daemon import start_ydb, start_nbs, \
-    start_disk_agent, get_fqdn, wait_for_logged_critical_event_count
+    start_disk_agent, get_fqdn, wait_for_critical_event_count
 
 import yatest.common as yatest_common
 
@@ -217,8 +217,9 @@ def test_multiple_endpoints(nbs, short_tmp_path):
     wait_for_vhost_servers(nbs, SOCKET_COUNT)
 
     # Check that no vhost server exited unexpectedly.
-    wait_for_logged_critical_event_count(
+    wait_for_critical_event_count(
         nbs.stderr_file_name,
+        nbs.mon_port,
         'AppCriticalEvents/ExternalEndpointUnexpectedExit',
         expected_count=0)
 
@@ -293,7 +294,8 @@ def test_switch_multiple_endpoints(nbs, short_tmp_path):
     wait_for_vhost_servers(nbs, DISK_COUNT)
 
     # Check that no vhost server exited unexpectedly.
-    wait_for_logged_critical_event_count(
+    wait_for_critical_event_count(
         nbs.stderr_file_name,
+        nbs.mon_port,
         'AppCriticalEvents/ExternalEndpointUnexpectedExit',
         expected_count=0)

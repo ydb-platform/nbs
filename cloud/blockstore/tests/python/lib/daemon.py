@@ -60,15 +60,24 @@ def _get_counters(mon_port):
 
 
 # Wait for an exact count of 'sensor' critical events in a log file.
-# Return as soon as the count matches, including zero; fail on extra events.
-def wait_for_logged_critical_event_count(
-        log_file_name, sensor, expected_count, timeout=100):
+# If 'mon_port' is not None, first check the 'sensor' presence in server counters.
+# Return as soon as the count matches, including zero; fail on extra events
+# or 'sensor' absence.
+def wait_for_critical_event_count(
+        log_file, mon_port, sensor, expected_count, timeout=100):
+
+    # Reject unknown sensor names before accepting a zero event count.
+    if mon_port is not None:
+        counters = _get_counters(mon_port)
+        assert counters.find({'sensor': sensor}) is not None, \
+            f"Critical event counter is missing: {sensor} (port {mon_port})"
+
     deadline = time.monotonic() + timeout
 
     # Match the complete sensor name, including events without a message.
     pattern = re.compile(rf"CRITICAL_EVENT:{re.escape(sensor)}(?=[:\s]|$)")
     while True:
-        with open(log_file_name) as log:
+        with open(log_file) as log:
             count = sum(pattern.search(line) is not None for line in log)
         if count == expected_count:
             return count
@@ -76,7 +85,7 @@ def wait_for_logged_critical_event_count(
             break
         time.sleep(1)
     raise AssertionError(
-        f"Critical event {sensor} in {log_file_name}: "
+        f"Critical event {sensor} in {log_file}: "
         f"expected {expected_count} records, found {count}"
     )
 
