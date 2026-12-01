@@ -844,7 +844,7 @@ func TestSnapshotsCreateIncrementalSnapshot(t *testing.T) {
 }
 
 func TestSnapshotWithoutDiskIsNotWrittenToIncremental(t *testing.T) {
-	f := createFixture(t)
+	f := createFixture(t, false /* backupEnabled */)
 	defer f.teardown()
 
 	_, err := f.storage.CreateSnapshot(f.ctx, SnapshotMeta{
@@ -885,7 +885,7 @@ func TestSnapshotWithoutDiskIsNotWrittenToIncremental(t *testing.T) {
 }
 
 func TestSnapshotExcludedFromIncrementalChain(t *testing.T) {
-	f := createFixture(t)
+	f := createFixture(t, false /* backupEnabled */)
 	defer f.teardown()
 
 	disk := types.Disk{
