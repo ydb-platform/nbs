@@ -7,13 +7,20 @@ namespace NCloud::NBlockStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TString TUnacquiredShadowDiskDevices::GetErrorMessage() const
+TString TUnacquiredDevices::GetDevicesUUIDs() const
 {
-    return TStringBuilder()
-           << "Devices [" << DeviceUUIDs << "] are unavailable";
+    TStringBuilder message;
+    message << '[';
+    TStringBuf separator;
+    for (const auto& device: Devices) {
+        message << separator << device.GetDeviceUUID();
+        separator = ", ";
+    }
+    message << ']';
+    return message;
 }
 
-TUnacquiredShadowDiskDevices FindUnacquiredShadowDiskDevices(
+TUnacquiredDevices FindUnacquiredDevices(
     const TDevices& devices,
     const TDevices& acquired)
 {
@@ -22,17 +29,17 @@ TUnacquiredShadowDiskDevices FindUnacquiredShadowDiskDevices(
         acquiredUUIDs.insert(device.GetDeviceUUID());
     }
 
-    TUnacquiredShadowDiskDevices result;
+    TUnacquiredDevices result;
     ui64 blocksEnd = 0;
     for (const auto& device: devices) {
         // Disk Registry describes devices in logical blocks.
-        blocksEnd += device.GetBlocksCount();
+        const auto blocksCount = device.GetBlocksCount();
+        blocksEnd += blocksCount;
         if (!acquiredUUIDs.contains(device.GetDeviceUUID())) {
-            result.BlocksEnd = blocksEnd;
-            if (!result.DeviceUUIDs.empty()) {
-                result.DeviceUUIDs += ", ";
+            if (blocksCount > 0) {
+                result.LastUnacquiredBlockIndex = blocksEnd - 1;
             }
-            result.DeviceUUIDs += device.GetDeviceUUID();
+            result.Devices.push_back(device);
         }
     }
     return result;
@@ -40,50 +47,46 @@ TUnacquiredShadowDiskDevices FindUnacquiredShadowDiskDevices(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void TShadowDiskReadAvailability::UpdateDevices(
+TShadowDiskReadAvailability::TShadowDiskReadAvailability(TDuration timeout)
+    : Timeout(timeout)
+{}
+
+void TShadowDiskReadAvailability::UpdateAcquiredDevices(
     const TDevices& devices,
     const TDevices& acquired)
 {
-    UnacquiredDevices = FindUnacquiredShadowDiskDevices(devices, acquired);
-    if (FirstUnavailableRead &&
-        FirstUnavailableRead->StartIndex >= UnacquiredDevices.BlocksEnd)
-    {
-        FirstUnavailableRead.reset();
-    }
+    UnacquiredDevices = FindUnacquiredDevices(devices, acquired);
 }
 
-TShadowDiskReadAvailability::EReadStatus TShadowDiskReadAvailability::CheckRead(
-    ui64 startIndex,
-    TInstant now,
-    TDuration timeout)
+NProto::TError TShadowDiskReadAvailability::CheckRead(
+    TBlockRange64 range,
+    TInstant now)
 {
-    // A sequential snapshot reader can proceed only past the last unavailable
-    // device. Earlier reads must see the failure before reaching that device.
-    if (startIndex >= UnacquiredDevices.BlocksEnd) {
-        return EReadStatus::Available;
+    if (UnacquiredDevices) {
+        const auto lastUnacquired = UnacquiredDevices->LastUnacquiredBlockIndex;
+        if (!lastUnacquired || range.Start > *lastUnacquired) {
+            UnavailableReadsSince.reset();
+            return {};
+        }
     }
-    return CheckUnavailableRead(startIndex, now, timeout);
-}
 
-TShadowDiskReadAvailability::EReadStatus
-TShadowDiskReadAvailability::CheckUnavailableRead(
-    ui64 startIndex,
-    TInstant now,
-    TDuration timeout)
-{
-    if (!FirstUnavailableRead) {
-        FirstUnavailableRead = TUnavailableRead{
-            .StartIndex = startIndex,
-            .Since = now,
-        };
+    if (!UnavailableReadsSince) {
+        UnavailableReadsSince = now;
     }
-    return now - FirstUnavailableRead->Since < timeout ? EReadStatus::Retry
-                                                       : EReadStatus::Error;
-}
-
-TString TShadowDiskReadAvailability::GetErrorMessage() const
-{
-    return UnacquiredDevices.GetErrorMessage();
+    if (now - *UnavailableReadsSince < Timeout) {
+        return MakeError(
+            E_REJECTED,
+            "Checkpoint data is unavailable, retry read");
+    }
+    if (!UnacquiredDevices) {
+        return MakeError(
+            E_IO,
+            "Shadow disk acquire did not complete before the read timeout");
+    }
+    return MakeError(
+        E_IO,
+        TStringBuilder() << "Devices " << UnacquiredDevices->GetDevicesUUIDs()
+                         << " are unavailable");
 }
 
 }   // namespace NCloud::NBlockStore::NStorage

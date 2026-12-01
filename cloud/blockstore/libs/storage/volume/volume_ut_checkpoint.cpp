@@ -3825,7 +3825,11 @@ Y_UNIT_TEST_SUITE(TVolumeCheckpointTest)
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, read()->GetStatus());
 
         runtime->AdvanceCurrentTime(timeout);
-        UNIT_ASSERT_VALUES_EQUAL(E_IO, read()->GetStatus());
+        const auto response = read();
+        UNIT_ASSERT_VALUES_EQUAL(E_IO, response->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "Shadow disk acquire did not complete before the read timeout",
+            response->GetErrorReason());
         runtime->DispatchEvents({}, TDuration::MilliSeconds(10));
         UNIT_ASSERT_EQUAL(NProto::ECheckpointStatus::ERROR, checkpointStatus());
     }
@@ -3905,9 +3909,7 @@ Y_UNIT_TEST_SUITE(TVolumeCheckpointTest)
             runtime->DispatchEvents({}, TDuration::MilliSeconds(250));
         }
 
-        UNIT_ASSERT_VALUES_EQUAL(
-            "Acquire timeout. E_REJECTED",
-            acquireTimeoutMessage);
+        UNIT_ASSERT_VALUES_EQUAL("Acquire timeout", acquireTimeoutMessage);
     }
 
     Y_UNIT_TEST(ShouldStopAcquiringAfterENotFound)

@@ -510,6 +510,7 @@ struct TTxVolume
 
         EShadowDiskState PreviousState = EShadowDiskState::None;
         ui64 PreviousProcessedBlockCount = 0;
+        bool Updated = false;
 
         TUpdateShadowDiskState(
             TRequestInfoPtr requestInfo,
@@ -524,18 +525,11 @@ struct TTxVolume
             , ErrorMessage(std::move(errorMessage))
         {}
 
-        bool CanUpdate() const
-        {
-            return PreviousState != EShadowDiskState::None &&
-                   PreviousState != EShadowDiskState::Error &&
-                   !(PreviousState == EShadowDiskState::Ready &&
-                     ShadowDiskState == EShadowDiskState::Preparing);
-        }
-
         void Clear()
         {
             PreviousState = EShadowDiskState::None;
             PreviousProcessedBlockCount = 0;
+            Updated = false;
         }
     };
 

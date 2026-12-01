@@ -188,11 +188,7 @@ private:
     bool Acquired() const;
     bool ReadOnlyMount() const;
 
-    NProto::TError CheckCheckpointRead(TInstant now, ui64 startIndex);
-    NProto::TError CheckReadWhileWaitingForAcquire(
-        TInstant now,
-        ui64 startIndex,
-        TDuration timeout);
+    NProto::TError CheckCheckpointRead(TInstant now, TBlockRange64 range);
 
     template <typename TMethod>
     void ForwardRequestToSrcPartition(
@@ -206,7 +202,7 @@ private:
 
     template <typename TMethod>
     void HandleReadBlocks(
-        const typename TMethod::TRequest::TPtr& ev,
+        const TMethod::TRequest::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     template <typename TMethod>

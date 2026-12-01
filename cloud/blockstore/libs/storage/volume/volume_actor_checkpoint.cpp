@@ -1870,7 +1870,12 @@ void TVolumeActor::ExecuteUpdateShadowDiskState(
         args.ShadowDiskState >= EShadowDiskState::None &&
         args.ShadowDiskState <= EShadowDiskState::Error);
 
-    if (!args.CanUpdate()) {
+    const bool lateProgress =
+        args.PreviousState == EShadowDiskState::Ready &&
+        args.ShadowDiskState == EShadowDiskState::Preparing;
+    if (args.PreviousState == EShadowDiskState::None ||
+        args.PreviousState == EShadowDiskState::Error || lateProgress)
+    {
         return;
     }
 
@@ -1880,14 +1885,14 @@ void TVolumeActor::ExecuteUpdateShadowDiskState(
         args.ProcessedBlockCount,
         args.ShadowDiskState,
         args.ErrorMessage);
+    args.Updated = true;
 }
 
 void TVolumeActor::CompleteUpdateShadowDiskState(
     const TActorContext& ctx,
     TTxVolume::TUpdateShadowDiskState& args)
 {
-    const bool updated = args.CanUpdate();
-    if (updated) {
+    if (args.Updated) {
         const TCheckpointRequest& request =
             State->GetCheckpointStore().GetRequestById(args.RequestId);
 
@@ -1926,9 +1931,9 @@ void TVolumeActor::CompleteUpdateShadowDiskState(
         ctx,
         *args.RequestInfo,
         std::make_unique<TEvVolumePrivate::TEvUpdateShadowDiskStateResponse>(
-            updated ? args.ShadowDiskState : previousState,
-            updated ? args.ProcessedBlockCount
-                    : args.PreviousProcessedBlockCount));
+            args.Updated ? args.ShadowDiskState : previousState,
+            args.Updated ? args.ProcessedBlockCount
+                         : args.PreviousProcessedBlockCount));
 }
 
 void TVolumeActor::HandleUpdateShadowDiskState(

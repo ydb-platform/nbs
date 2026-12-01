@@ -79,7 +79,6 @@ private:
     TDevices AcquiredShadowDiskDevices;
     bool AcquireResponseReceived = false;
     bool WaitingForDiskToBeReleased = false;
-    TString LastRegistryError;
 
     // Delay provider when retrying describe and acquire requests to disk
     // registry.
@@ -310,18 +309,6 @@ void TAcquireShadowDiskActor::HandleDiskRegistryError(
     std::unique_ptr<IEventHandle> retryEvent,
     const TString& actionName)
 {
-    const auto formattedError = FormatError(error);
-    LastRegistryError =
-        error.GetMessage().empty() ? formattedError : error.GetMessage();
-
-    LOG_INFO(
-        ctx,
-        TBlockStoreComponents::VOLUME,
-        "%s Can't %s shadow disk. Error: %s",
-        LogTitle.GetWithTime().c_str(),
-        actionName.c_str(),
-        formattedError.c_str());
-
     const TInstant timeoutElapsedAt = AcquireStartedAt + TotalTimeout;
 
     // An ErrorSession can be received in response to a disk acquiring request.
@@ -340,7 +327,7 @@ void TAcquireShadowDiskActor::HandleDiskRegistryError(
             "%s Will soon retry %s shadow disk. Error: %s with delay %s",
             LogTitle.GetWithTime().c_str(),
             actionName.c_str(),
-            formattedError.c_str(),
+            FormatError(error).c_str(),
             FormatDuration(RetryDelayProvider.GetDelay()).c_str());
 
         if (sessionError) {
@@ -358,7 +345,7 @@ void TAcquireShadowDiskActor::HandleDiskRegistryError(
             "%s Will not retry %s shadow disk. Error: %s",
             LogTitle.GetWithTime().c_str(),
             actionName.c_str(),
-            formattedError.c_str());
+            FormatError(error).c_str());
         ReplyAndDie(ctx, error);
     }
 }
@@ -480,18 +467,15 @@ void TAcquireShadowDiskActor::HandleWakeup(
 {
     Y_UNUSED(ev);
 
+    auto error = MakeError(E_TIMEOUT, "Acquire timeout");
     LOG_ERROR(
         ctx,
         TBlockStoreComponents::VOLUME,
-        "%s Acquire timeout",
-        LogTitle.GetWithTime().c_str());
+        "%s %s",
+        LogTitle.GetWithTime().c_str(),
+        FormatError(error).c_str());
 
-    TStringBuilder message;
-    message << "Acquire timeout";
-    if (!LastRegistryError.empty()) {
-        message << ". " << LastRegistryError;
-    }
-    ReplyAndDie(ctx, MakeError(E_TIMEOUT, std::move(message)));
+    ReplyAndDie(ctx, error);
 }
 
 void TAcquireShadowDiskActor::HandlePoisonPill(
@@ -511,13 +495,16 @@ void TAcquireShadowDiskActor::MaybeReady(const NActors::TActorContext& ctx)
     }
 
     if (!ReadOnlyMount) {
-        const auto unacquired = FindUnacquiredShadowDiskDevices(
-            ShadowDiskDevices,
-            AcquiredShadowDiskDevices);
-        if (!unacquired.DeviceUUIDs.empty()) {
+        const auto unacquired =
+            FindUnacquiredDevices(ShadowDiskDevices, AcquiredShadowDiskDevices);
+        if (!unacquired.Devices.empty()) {
             HandleDiskRegistryError(
                 ctx,
-                MakeError(E_REJECTED, unacquired.GetErrorMessage()),
+                MakeError(
+                    E_REJECTED,
+                    TStringBuilder()
+                        << "Devices " << unacquired.GetDevicesUUIDs()
+                        << " are unavailable"),
                 std::make_unique<IEventHandle>(
                     MakeDiskRegistryProxyServiceId(),
                     ctx.SelfID,
@@ -593,6 +580,8 @@ TShadowDiskActor::TShadowDiskActor(
     , SrcActorId(srcActorId)
     , SourceDiskClientId(std::move(sourceDiskClientId))
     , ProcessedBlockCount(checkpointInfo.ProcessedBlockCount)
+    , ReadAvailability(
+          config->GetMaxAcquireShadowDiskTotalTimeoutWhenNonBlocked())
 {
     STORAGE_CHECK_PRECONDITION(
         checkpointInfo.Data == ECheckpointData::DataPresent);
@@ -717,7 +706,7 @@ void TShadowDiskActor::OnMigrationProgress(
             CheckpointId,
             EReason::FillProgressUpdate,
             migrationIndex,
-            TString());
+            "" /* ErrorMessage */);
 
     NCloud::Send(ctx, VolumeActorId, std::move(request));
 }
@@ -733,7 +722,7 @@ void TShadowDiskActor::OnMigrationFinished(const NActors::TActorContext& ctx)
             CheckpointId,
             EReason::FillCompleted,
             ProcessedBlockCount,
-            TString());
+            "" /* ErrorMessage */);
 
     NCloud::Send(ctx, VolumeActorId, std::move(request));
 }
@@ -757,6 +746,7 @@ void TShadowDiskActor::AcquireShadowDisk(
             STORAGE_CHECK_PRECONDITION(DstActorId == TActorId());
 
             if (AcquireActorId != TActorId()) {
+                // Let the current acquire attempt finish.
                 return;
             }
         } break;
@@ -765,6 +755,7 @@ void TShadowDiskActor::AcquireShadowDisk(
             STORAGE_CHECK_PRECONDITION(DstActorId != TActorId());
 
             if (AcquireActorId != TActorId()) {
+                // Let the current acquire attempt finish.
                 return;
             }
         } break;
@@ -773,6 +764,7 @@ void TShadowDiskActor::AcquireShadowDisk(
             STORAGE_CHECK_PRECONDITION(DstActorId != TActorId());
 
             if (ForcedReAcquireInProgress) {
+                // Let the current acquire attempt finish.
                 return;
             }
             ForcedReAcquireInProgress = true;
@@ -849,7 +841,7 @@ void TShadowDiskActor::HandleShadowDiskAcquired(
         return;
     }
 
-    ReadAvailability.UpdateDevices(msg->Devices, msg->AcquiredDevices);
+    ReadAvailability.UpdateAcquiredDevices(msg->Devices, msg->AcquiredDevices);
 
     if (acquireReason == EAcquireReason::FirstAcquire) {
         CreateShadowDiskPartitionActor(ctx, msg->Devices);
@@ -942,7 +934,7 @@ void TShadowDiskActor::CreateShadowDiskPartitionActor(
                 CheckpointId,
                 EReason::FillProgressUpdate,
                 ProcessedBlockCount,
-                TString()));
+                "" /* ErrorMessage */));
     }
 
     STORAGE_CHECK_PRECONDITION(Acquired());
@@ -1018,7 +1010,7 @@ bool TShadowDiskActor::ReadOnlyMount() const
 
 NProto::TError TShadowDiskActor::CheckCheckpointRead(
     TInstant now,
-    ui64 startIndex)
+    TBlockRange64 range)
 {
     if (!ReadOnlyMount()) {
         const bool broken = State == EActorState::Error;
@@ -1030,49 +1022,16 @@ NProto::TError TShadowDiskActor::CheckCheckpointRead(
                            : " while the data is being filled in."));
     }
 
-    const auto timeout =
-        GetConfig()->GetMaxAcquireShadowDiskTotalTimeoutWhenNonBlocked();
-    if (State == EActorState::WaitAcquireForRead) {
-        return CheckReadWhileWaitingForAcquire(now, startIndex, timeout);
-    }
-
-    using EReadStatus = TShadowDiskReadAvailability::EReadStatus;
-    const auto status = ReadAvailability.CheckRead(startIndex, now, timeout);
-    if (status == EReadStatus::Retry) {
-        return MakeError(
-            E_REJECTED,
-            "Checkpoint device is unavailable, retry read");
-    }
-    if (status == EReadStatus::Error) {
-        return MakeError(E_IO, ReadAvailability.GetErrorMessage());
-    }
-    return {};
-}
-
-NProto::TError TShadowDiskActor::CheckReadWhileWaitingForAcquire(
-    TInstant now,
-    ui64 startIndex,
-    TDuration timeout)
-{
-    using EReadStatus = TShadowDiskReadAvailability::EReadStatus;
-    if (ReadAvailability.CheckUnavailableRead(startIndex, now, timeout) ==
-        EReadStatus::Retry)
-    {
-        return MakeError(
-            E_REJECTED,
-            "Checkpoint shadow disk acquire is pending, retry read");
-    }
-    return MakeError(
-        E_IO,
-        "Shadow disk acquire did not complete before the read timeout");
+    return ReadAvailability.CheckRead(range, now);
 }
 
 template <typename TMethod>
 void TShadowDiskActor::HandleReadBlocks(
-    const typename TMethod::TRequest::TPtr& ev,
+    const TMethod::TRequest::TPtr& ev,
     const NActors::TActorContext& ctx)
 {
-    auto& record = ev->Get()->Record;
+    auto* msg = ev->Get();
+    auto& record = msg->Record;
     const auto& checkpointId = record.GetCheckpointId();
 
     if (checkpointId.empty() || checkpointId != CheckpointId) {
@@ -1081,7 +1040,8 @@ void TShadowDiskActor::HandleReadBlocks(
         return;
     }
 
-    auto error = CheckCheckpointRead(ctx.Now(), record.GetStartIndex());
+    const auto range = BuildRequestBlockRange(*msg, SrcConfig->GetBlockSize());
+    auto error = CheckCheckpointRead(ctx.Now(), range);
     if (HasError(error)) {
         if (error.GetCode() == E_IO) {
             SetErrorState(ctx, error.GetMessage());
@@ -1166,6 +1126,7 @@ void TShadowDiskActor::HandleUpdateShadowDiskStateResponse(
     const NActors::TActorContext& ctx)
 {
     if (State == EActorState::Error) {
+        // Keep the local error state terminal.
         return;
     }
 
@@ -1288,7 +1249,9 @@ void TShadowDiskActor::HandleReacquireDisk(
     if (State == EActorState::CheckpointReady) {
         // The lost session may affect any device. Wait for acquire to report
         // which devices can serve reads.
-        ReadAvailability.UpdateDevices(ShadowDiskDevices, {});
+        ReadAvailability.UpdateAcquiredDevices(
+            ShadowDiskDevices,
+            {} /* no devices acquired */);
     }
     AcquireShadowDisk(ctx, EAcquireReason::ForcedReAcquire);
 }

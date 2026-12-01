@@ -1,9 +1,13 @@
 #pragma once
 
+#include <cloud/blockstore/libs/common/block_range.h>
 #include <cloud/blockstore/libs/storage/protos/disk.pb.h>
+
+#include <cloud/storage/core/libs/common/error.h>
 
 #include <util/datetime/base.h>
 #include <util/generic/string.h>
+#include <util/generic/vector.h>
 
 #include <optional>
 
@@ -13,45 +17,40 @@ namespace NCloud::NBlockStore::NStorage {
 
 using TDevices = google::protobuf::RepeatedPtrField<NProto::TDeviceConfig>;
 
-struct TUnacquiredShadowDiskDevices
+struct TUnacquiredDevices
 {
-    ui64 BlocksEnd = 0;
-    TString DeviceUUIDs;
+    std::optional<ui64> LastUnacquiredBlockIndex;
+    TVector<NProto::TDeviceConfig> Devices;
 
-    TString GetErrorMessage() const;
+    [[nodiscard]] TString GetDevicesUUIDs() const;
 };
 
-TUnacquiredShadowDiskDevices FindUnacquiredShadowDiskDevices(
+TUnacquiredDevices FindUnacquiredDevices(
     const TDevices& devices,
     const TDevices& acquired);
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Controls checkpoint reads while shadow disk devices are being acquired.
+// Only reads starting past the last unacquired block are allowed, so a
+// sequential snapshot reader sees an unavailable device before reaching it.
+// Blocked reads share a timeout starting with the first rejection. An allowed
+// read resets it. Until the first acquire result, all reads are blocked.
 class TShadowDiskReadAvailability
 {
 private:
-    struct TUnavailableRead
-    {
-        ui64 StartIndex;
-        TInstant Since;
-    };
-
-    TUnacquiredShadowDiskDevices UnacquiredDevices;
-    std::optional<TUnavailableRead> FirstUnavailableRead;
+    const TDuration Timeout;
+    std::optional<TUnacquiredDevices> UnacquiredDevices;
+    std::optional<TInstant> UnavailableReadsSince;
 
 public:
-    enum class EReadStatus
-    {
-        Available,
-        Retry,
-        Error,
-    };
+    explicit TShadowDiskReadAvailability(TDuration timeout);
 
-    void UpdateDevices(const TDevices& devices, const TDevices& acquired);
-    EReadStatus CheckRead(ui64 startIndex, TInstant now, TDuration timeout);
-    EReadStatus
-    CheckUnavailableRead(ui64 startIndex, TInstant now, TDuration timeout);
-    TString GetErrorMessage() const;
+    void UpdateAcquiredDevices(
+        const TDevices& devices,
+        const TDevices& acquired);
+
+    [[nodiscard]] NProto::TError CheckRead(TBlockRange64 range, TInstant now);
 };
 
 }   // namespace NCloud::NBlockStore::NStorage
