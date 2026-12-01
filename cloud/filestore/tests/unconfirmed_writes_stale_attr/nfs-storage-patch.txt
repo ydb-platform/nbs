@@ -1,0 +1,6 @@
+ThreeStageWriteEnabled: true
+UnalignedThreeStageWriteEnabled: true
+AddingUnconfirmedDataEnabled: true
+ThreeStageWriteThreshold: 1024
+InMemoryIndexCacheEnabled: true
+InMemoryIndexCacheNodesCapacity: 1000
