@@ -259,16 +259,18 @@ public:
 
         auto now = Timer->Now();
         for (const auto& rangeRef: rangeRefs) {
-            futures.push_back(storageAdapter->ReadBlocks(
-                now,
-                CreateCallContext(),
-                CreateReadBlocksRequest(
-                    rangeRef,
+            futures.push_back(SafeAsyncExecute([&] {
+                return storageAdapter->ReadBlocks(
+                    now,
+                    CreateCallContext(),
+                    CreateReadBlocksRequest(
+                        rangeRef,
+                        BlockSize,
+                        Region.FirstPageNo),
                     BlockSize,
-                    Region.FirstPageNo),
-                BlockSize,
-                TStringBuf()   // dataBuffer
-                ));
+                    TStringBuf()   // dataBuffer
+                );
+            }));
         }
 
         auto all = WaitAll(futures);
@@ -319,16 +321,18 @@ public:
 
         auto now = Timer->Now();
         for (const auto& range: ranges) {
-            futures.push_back(storageAdapter->WriteBlocks(
-                now,
-                CreateCallContext(),
-                CreateWriteBlocksRequest(
-                    range,
+            futures.push_back(SafeAsyncExecute([&] {
+                return storageAdapter->WriteBlocks(
+                    now,
+                    CreateCallContext(),
+                    CreateWriteBlocksRequest(
+                        range,
+                        requestBlockSize,
+                        Region.FirstPageNo),
                     requestBlockSize,
-                    Region.FirstPageNo),
-                requestBlockSize,
-                TStringBuf()   // dataBuffer
-                ));
+                    TStringBuf()   // dataBuffer
+                );
+            }));
         }
 
         auto all = WaitAll(futures);
@@ -370,11 +374,13 @@ public:
 
         auto now = Timer->Now();
         for (const auto& range: ranges) {
-            futures.push_back(storageAdapter->ZeroBlocks(
-                now,
-                CreateCallContext(),
-                CreateZeroBlocksRequest(range, Region.FirstPageNo),
-                BlockSize));
+            futures.push_back(SafeAsyncExecute([&] {
+                return storageAdapter->ZeroBlocks(
+                    now,
+                    CreateCallContext(),
+                    CreateZeroBlocksRequest(range, Region.FirstPageNo),
+                    BlockSize);
+            }));
         }
 
         auto all = WaitAll(futures);
