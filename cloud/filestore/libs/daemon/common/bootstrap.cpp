@@ -115,8 +115,11 @@ void TBootstrapCommon::Start()
     FILESTORE_LOG_START_COMPONENT(TraceProcessor);
     FILESTORE_LOG_START_COMPONENT(TraceSerializer);
 
-    // Release the port immediately before starting Kikimr's asynchronous bind.
-    StopStartupMonitoring();
+    // Close the listening sockets asynchronously so in-flight scrapes cannot
+    // delay startup. Kikimr retries if it binds before the port is released.
+    if (StartupMonitoring) {
+        StartupMonitoring->Shutdown();
+    }
     FILESTORE_LOG_START_COMPONENT(ActorSystem);
     FILESTORE_LOG_START_COMPONENT(BackgroundThreadPool);
     FILESTORE_LOG_START_COMPONENT(ProfileLog);
@@ -146,7 +149,7 @@ void TBootstrapCommon::Start()
 
 void TBootstrapCommon::Stop()
 {
-    // Init() can fail after opening the startup listener and before handover.
+    // Join the startup listener's workers, including after a failed Init().
     StopStartupMonitoring();
     Drain();
 
@@ -406,7 +409,6 @@ void TBootstrapCommon::StartStartupMonitoring(
         return;
     }
 
-    TString error;
     try {
         auto options = TMonService2::HttpServerOptions(
             config.GetMonitoringPort(),
@@ -423,21 +425,17 @@ void TBootstrapCommon::StartStartupMonitoring(
             "Counters",
             counters);
         page->SetUnknownGroupPolicy(EUnknownGroupPolicy::Ignore);
-        auto monitor = std::make_unique<TStartupMonitoring>(options);
-        monitor->Register(std::move(page));
-        if (monitor->Start()) {
-            StartupMonitoring = std::move(monitor);
-            return;
-        }
-        error = monitor->GetError();
-    } catch (...) {
-        error = CurrentExceptionMessage();
-    }
 
-    STORAGE_WARN(
-        "Cannot start initialization monitoring on "
-        << config.GetMonitoringAddress() << ":" << config.GetMonitoringPort()
-        << ": " << error);
+        auto monitor =
+            std::make_unique<TStartupMonitoring>(options, "Startup monitoring");
+        monitor->Register(std::move(page));
+        monitor->StartOrThrow();
+        StartupMonitoring = std::move(monitor);
+    } catch (...) {
+        STORAGE_WARN(
+            "Cannot start initialization monitoring: "
+            << CurrentExceptionMessage());
+    }
 }
 
 void TBootstrapCommon::StopStartupMonitoring()

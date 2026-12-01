@@ -450,7 +450,7 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
             bootstrap.Start();
             const auto timeout = TDuration::Seconds(5);
             TSimpleHttpClient client("127.0.0.1", monPort, timeout, timeout);
-            const auto deadline = TInstant::Now() + TDuration::Seconds(30);
+            const auto deadline = TInstant::Now() + TDuration::Seconds(15);
 
             // Only Kikimr serves /actors/, and its listener binds asynchronously.
             for (;;) {
@@ -563,13 +563,12 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
         };
 
         TVector<char*> argv;
-        argv.reserve(args.size() + 1);
+        argv.reserve(args.size());
         for (auto& arg: args) {
             argv.push_back(arg.begin());
         }
 
-        argv.push_back(nullptr);
-        bootstrap.ParseOptions(args.size(), argv.data());
+        bootstrap.ParseOptions(argv.size(), argv.data());
 
         // The secure endpoint's certificate provider is created inside Init
         // and needs the process-wide certificate watcher to exist by then.
