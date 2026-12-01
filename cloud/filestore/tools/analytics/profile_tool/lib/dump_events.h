@@ -9,17 +9,18 @@
 
 namespace NCloud::NFileStore::NProfileTool {
 
+////////////////////////////////////////////////////////////////////////////////
+
+// A sample log expanded about 16x when dumped. Use 20x as a rough estimate.
 inline constexpr ui64 DumpSizeMultiplier = 20;
 inline constexpr ui64 MaxDumpSpaceReserve = 1_GB;
 
-using TDiskSpaceReader = TMaybe<ui64> (*)(int outputFd, bool fileOutput);
+using TDiskSpaceReader = TMaybe<ui64> (*)();
 
-TCommandPtr NewDumpEventsCommand(int outputFd, TDiskSpaceReader readDiskSpace);
+TCommandPtr NewDumpEventsCommand(TDiskSpaceReader readDiskSpace);
 
-// Exclude paths with unavailable sizes from the estimate when ignoreErrors is set.
-TMaybe<ui64> EstimateDumpSize(
-    const TVector<TProfileLogFile>& profileLogFiles,
-    bool ignoreErrors);
+// Estimate the output from regular files. Log processing handles input errors.
+TMaybe<ui64> EstimateDumpSize(const TVector<TProfileLogFile>& profileLogFiles);
 
 constexpr ui64 GetDumpSpaceReserve(ui64 estimatedBytes) noexcept
 {

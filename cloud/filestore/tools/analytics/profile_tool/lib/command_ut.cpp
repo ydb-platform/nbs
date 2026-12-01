@@ -11,10 +11,6 @@
 
 #include <util/folder/dirut.h>
 #include <util/folder/tempdir.h>
-#include <util/network/pair.h>
-#include <util/network/socket.h>
-#include <util/system/fstat.h>
-#include <util/system/pipe.h>
 #include <util/system/tempfile.h>
 
 namespace NCloud::NFileStore::NProfileTool {
@@ -162,7 +158,7 @@ void WriteProfileLog(const TString& path, ui64 timestamp = 1000)
     log.CloseLog();
 }
 
-TMaybe<ui64> FailIfDiskSpaceIsRead(int, bool)
+TMaybe<ui64> FailIfDiskSpaceIsRead()
 {
     UNIT_FAIL("Unexpected disk space query");
     return {};
@@ -234,7 +230,7 @@ Y_UNIT_TEST_SUITE(TCommandTest)
             if (TStringBuf(name) == "findbytesaccess") {
                 args.insert(args.end(), {"--start", "0", "--count", "1"});
             } else {
-                args.push_back("--ignore-disk-space");
+                args.push_back("--skip-disk-space-check");
             }
             // Default pruning skips the old, truncated log.
             UNIT_ASSERT_VALUES_EQUAL(
@@ -250,9 +246,6 @@ Y_UNIT_TEST_SUITE(TCommandTest)
 
     Y_UNIT_TEST(ShouldSkipDiskSpaceQueryForEmptyProfileLog)
     {
-        TPipeHandle reader;
-        TPipeHandle writer;
-        TPipeHandle::Pipe(reader, writer);
         TTempFileHandle input;
         const char* args[] = {
             "dumpevents",
@@ -260,77 +253,48 @@ Y_UNIT_TEST_SUITE(TCommandTest)
             input.Name().c_str()};
 
         UNIT_ASSERT_VALUES_EQUAL(
-            NewDumpEventsCommand(writer, FailIfDiskSpaceIsRead)
+            NewDumpEventsCommand(FailIfDiskSpaceIsRead)
                 ->Run(std::size(args), args),
             0);
     }
 
-    Y_UNIT_TEST(ShouldAbortDumpWithInsufficientDiskSpace)
+    Y_UNIT_TEST(ShouldAbortDumpWhenSpaceIsInsufficientOrUnknown)
     {
-        TPipeHandle reader;
-        TPipeHandle writer;
-        TPipeHandle::Pipe(reader, writer);
-        SOCKET sockets[2];
-        UNIT_ASSERT(SocketPair(sockets) == 0);
-        const TSocketHolder socketReader(sockets[0]);
-        const TSocketHolder socketWriter(sockets[1]);
-        TTempFileHandle output;
         TTempFileHandle input;
         WriteProfileLog(input.Name());
 
-        const auto noSpace = [](int fd, bool fileOutput) -> TMaybe<ui64>
-        {
-            UNIT_ASSERT_VALUES_EQUAL(fileOutput, TFileStat(fd).IsFile());
-            return ui64{0};
-        };
-        const int outputFds[] = {writer, socketWriter, output.GetHandle()};
-        for (const int fd: outputFds) {
-            const char* args[] = {
-                "dumpevents",
-                "--profile-log",
-                input.Name().c_str()};
+        const char* args[] = {
+            "dumpevents",
+            "--profile-log",
+            input.Name().c_str()};
+
+        const TDiskSpaceReader readers[] = {
+            []() -> TMaybe<ui64> { return ui64{0}; },
+            []() -> TMaybe<ui64> { return {}; }};
+        for (const auto readDiskSpace: readers) {
             UNIT_ASSERT_VALUES_EQUAL(
-                NewDumpEventsCommand(fd, noSpace)->Run(std::size(args), args),
+                NewDumpEventsCommand(readDiskSpace)->Run(std::size(args), args),
                 1);
         }
     }
 
     Y_UNIT_TEST(ShouldSkipDiskSpaceQueryWhenDisabled)
     {
-        TPipeHandle reader;
-        TPipeHandle writer;
-        TPipeHandle::Pipe(reader, writer);
         TTempFileHandle input;
         WriteProfileLog(input.Name());
         const char* args[] = {
             "dumpevents",
             "--profile-log",
             input.Name().c_str(),
-            "--ignore-disk-space"};
+            "--skip-disk-space-check"};
 
         UNIT_ASSERT_VALUES_EQUAL(
-            NewDumpEventsCommand(writer, FailIfDiskSpaceIsRead)
+            NewDumpEventsCommand(FailIfDiskSpaceIsRead)
                 ->Run(std::size(args), args),
             0);
     }
 
-    Y_UNIT_TEST(ShouldSkipDiskSpaceQueryForDeviceOutput)
-    {
-        const TFile output("/dev/null", OpenExisting | WrOnly);
-        TTempFileHandle input;
-        WriteProfileLog(input.Name());
-        const char* args[] = {
-            "dumpevents",
-            "--profile-log",
-            input.Name().c_str()};
-
-        UNIT_ASSERT_VALUES_EQUAL(
-            NewDumpEventsCommand(output.GetHandle(), FailIfDiskSpaceIsRead)
-                ->Run(std::size(args), args),
-            0);
-    }
-
-    Y_UNIT_TEST(ShouldSkipInvalidInputWhenEstimatingDumpSize)
+    Y_UNIT_TEST(ShouldEstimateDumpSizeFromRegularFilesOnly)
     {
         TTempFileHandle input;
         WriteProfileLog(input.Name());
@@ -340,9 +304,7 @@ Y_UNIT_TEST_SUITE(TCommandTest)
             {directory.Name(), {}, {}},
             {input.Name(), {}, {}}};
 
-        UNIT_ASSERT(!EstimateDumpSize(files, false));
-
-        const auto estimatedBytes = EstimateDumpSize(files, true);
+        const auto estimatedBytes = EstimateDumpSize(files);
         UNIT_ASSERT(estimatedBytes);
         UNIT_ASSERT_VALUES_EQUAL(
             *estimatedBytes,

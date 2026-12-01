@@ -25,7 +25,8 @@ def _iter_profile_log_lines(profile_tool_bin_path,
         common.execute(
             [profile_tool_bin_path, "dumpevents",
              "--profile-log", profile_log_path,
-             "--fs-id", fs_name],
+             "--fs-id", fs_name,
+             "--skip-disk-space-check"],
             stdout=output)
 
         # Continue reading through the descriptor without keeping an artifact.
