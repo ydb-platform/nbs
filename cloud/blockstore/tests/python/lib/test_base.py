@@ -19,6 +19,9 @@ from contrib.ydb.tests.library.harness.daemon import Daemon
 import cloud.blockstore.public.sdk.python.protos as protos
 
 from cloud.blockstore.config.client_pb2 import TClientConfig
+from cloud.blockstore.tests.python.lib.daemon import (
+    wait_for_logged_critical_event_count,
+)
 from cloud.blockstore.tests.python.lib.stats import dump_stats
 
 from cloud.blockstore.public.sdk.python.client.grpc_client import GrpcClient
@@ -79,10 +82,21 @@ def is_request_error(exception):
     wait_fixed=1000,
     retry_on_exception=is_request_error,
 )
-def _check_final_block_digest_mismatch(host, mon_port):
-    # AppCriticalEvents counter updates are published at the end of each
-    # 15-second interval, not immediately
-    for attempt in range(5):
+def _check_final_block_digest_mismatch(host, mon_port, log_path):
+    # Events are logged immediately, while counters are published every
+    # 15 seconds and may miss events from processes that restart before
+    # publication.
+
+    # Check the log if available.
+    if log_path is not None:
+        wait_for_logged_critical_event_count(
+            log_path,
+            "AppCriticalEvents/BlockDigestMismatchInBlob",
+            expected_count=0)
+        return
+
+    # Use counters for servers whose logs are not available locally.
+    for attempt in range(10):
         if attempt:
             time.sleep(5)
         _check_block_digest_mismatch(host, mon_port)
@@ -328,8 +342,15 @@ def run_test(
     r.stop()
 
     if mon_port:
-        # Require a successful final check, retrying through server restarts.
-        _check_final_block_digest_mismatch(host, mon_port)
+        # Find the local log path: not all local tests pass nbs_log_path.
+        # Keep nbs_log_path unchanged, because it also enables trace extraction.
+        final_log_path = nbs_log_path
+        if final_log_path is None:
+            final_log_path = next(
+                (p.stderr_file_name for p in env_processes
+                 if getattr(p, "mon_port", None) == mon_port),
+                None)
+        _check_final_block_digest_mismatch(host, mon_port, final_log_path)
 
     return r.create_canonical_files(
         mon_port,
