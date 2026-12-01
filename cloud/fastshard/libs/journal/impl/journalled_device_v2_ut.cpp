@@ -1,6 +1,7 @@
 #include "journalled_device_v2.h"
 
 #include "journal.h"
+#include "ut_helpers.h"
 
 #include <cloud/fastshard/libs/journal/iface/device.h>
 #include <cloud/fastshard/libs/journal/iface/journalled_device.h>
@@ -19,6 +20,7 @@
 #include <util/system/event.h>
 #include <util/system/mutex.h>
 
+#include <cstring>
 #include <functional>
 
 namespace NCloud::NJournalled {
@@ -30,6 +32,9 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 constexpr TStringBuf DefaultDeviceUUID = "uuid";
+
+// Fits the longest page name of the tests, e.g. "D103"
+constexpr ui32 DefaultPageSize = 4;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -88,6 +93,16 @@ ui64 CountPages(const TJournalRecord& record)
     return pageCount;
 }
 
+// Fills the page with its name, e.g. "D10", padded with zeroes.
+void FillPage(TArrayRef<char> page, TStringBuf prefix, ui64 pageNo)
+{
+    const TString name = TStringBuilder() << prefix << pageNo;
+    UNIT_ASSERT(name.size() <= page.size());
+
+    std::memset(page.data(), 0, page.size());
+    std::memcpy(page.data(), name.data(), name.size());
+}
+
 // Serves every requested range ref with pages named after the device.
 TVector<TBuffer> ServePagesFromDevice(const TVector<TPageRangeRef>& rangeRefs)
 {
@@ -95,13 +110,22 @@ TVector<TBuffer> ServePagesFromDevice(const TVector<TPageRangeRef>& rangeRefs)
 
     for (const auto& ref: rangeRefs) {
         for (ui64 i = 0; i < ref.PageCount; ++i) {
-            const TString page = TStringBuilder() << "D" << ref.FirstPageNo + i;
-            pages.emplace_back(page.data(), page.size());
+            auto& page = pages.emplace_back();
+            page.Resize(DefaultPageSize);
+            FillPage({page.Data(), page.Size()}, "D", ref.FirstPageNo + i);
         }
     }
 
     return pages;
 }
+
+// What a read of the device gives: the lsn that it returns and the buffers
+// that it fills, one per requested page.
+struct TReadPagesResult
+{
+    ui64 LastAckedLsn = 0;
+    TVector<TBuffer> Pages;
+};
 
 // "10+2, 15+5"
 TString DescribeRefs(const TVector<TPageRangeRef>& rangeRefs)
@@ -135,15 +159,20 @@ TString DescribeRanges(const TVector<TPageRange>& ranges)
 }
 
 // "D10,D11,J12,J20"
-TString DescribePages(const TResultOrError<TReadPagesResult>& result)
+TString DescribePages(const TVector<TBuffer>& buffers)
 {
-    TVector<TStringBuf> pages;
+    TVector<TString> pages;
 
-    for (const auto& page: result.GetResult().Pages) {
-        pages.emplace_back(page.Data(), page.Size());
+    for (const auto& page: buffers) {
+        pages.push_back(TrimPage({page.Data(), page.Size()}));
     }
 
     return JoinSeq(",", pages);
+}
+
+TString DescribePages(const TResultOrError<TReadPagesResult>& result)
+{
+    return DescribePages(result.GetResult().Pages);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -195,14 +224,14 @@ struct TTestJournal final: public IJournal
         return MakeFuture<NProto::TError>();
     }
 
-    // Answers with the pages of the request that JournalRanges hold, named
-    // after the journal, and takes the other pages of the request as the
-    // missing ones.
+    // Fills the pages of the request that JournalRanges hold with their
+    // names after the journal, and takes the other pages of the request as
+    // the missing ones.
     TResultOrError<TJournalReadResult> Read(
-        TVector<TPageRangeRef> rangeRefs) const override
+        TVector<TPageRangeView> rangeViews) const override
     {
         with_lock (Mutex) {
-            ReadRequests.push_back(rangeRefs);
+            ReadRequests.push_back(MakePageRangeRefs(rangeViews));
         }
 
         if (HasError(ReadError)) {
@@ -217,36 +246,32 @@ struct TTestJournal final: public IJournal
         }
 
         TJournalReadResult result;
-        TReadPagesResult pages{.LastAckedLsn = LastAckedLsn};
 
         auto& missing = result.MissingRanges;
-        for (const auto& ref: rangeRefs) {
+        for (const auto& view: rangeViews) {
             bool extend = false;
 
-            for (ui64 i = 0; i < ref.PageCount; ++i) {
-                const ui64 pageNo = ref.FirstPageNo + i;
+            for (ui64 i = 0; i < view.Pages.size(); ++i) {
+                const ui64 pageNo = view.FirstPageNo + i;
                 if (journalled.contains(pageNo)) {
-                    const TString page = TStringBuilder() << "J" << pageNo;
-                    pages.Pages.emplace_back(page.data(), page.size());
+                    FillPage(view.Pages[i], "J", pageNo);
                     extend = false;
                     continue;
                 }
 
-                if (extend) {
-                    ++missing.back().PageCount;
-                } else {
-                    missing.push_back({.FirstPageNo = pageNo, .PageCount = 1});
+                if (!extend) {
+                    missing.push_back({.FirstPageNo = pageNo});
                     extend = true;
                 }
+                missing.back().Pages.push_back(view.Pages[i]);
             }
         }
 
         result.Future = ReadBarrier.Apply(
-            [pages = std::move(pages)](
-                const auto& future) -> TResultOrError<TReadPagesResult>
+            [lsn = LastAckedLsn](const auto& future) -> TResultOrError<ui64>
             {
                 Y_UNUSED(future);
-                return pages;
+                return lsn;
             });
 
         return result;
@@ -526,7 +551,11 @@ struct TFixture: public NUnitTest::TBaseFixture
         Device->Stop().Wait();
     }
 
-    TResultOrError<TReadPagesResult> ReadPages(const TPageRefs& refs)
+    // Starts a read into |pages|: one buffer per requested page, in the order
+    // of the request. The buffers must outlive the read.
+    TFuture<TResultOrError<ui64>> StartReadPages(
+        const TPageRefs& refs,
+        TVector<TBuffer>* pages)
     {
         TVector<TPageRangeRef> rangeRefs;
         for (const auto& [firstPageNo, pageCount]: refs) {
@@ -534,7 +563,22 @@ struct TFixture: public NUnitTest::TBaseFixture
                 {.FirstPageNo = firstPageNo, .PageCount = pageCount});
         }
 
-        return Device->ReadPages(std::move(rangeRefs)).GetValueSync();
+        return Device->ReadPages(
+            MakePageRangeViews(rangeRefs, DefaultPageSize, pages));
+    }
+
+    TResultOrError<TReadPagesResult> ReadPages(const TPageRefs& refs)
+    {
+        TVector<TBuffer> pages;
+
+        auto result = StartReadPages(refs, &pages).GetValueSync();
+        if (HasError(result)) {
+            return result.GetError();
+        }
+
+        return TReadPagesResult{
+            .LastAckedLsn = result.GetResult(),
+            .Pages = std::move(pages)};
     }
 
     NProto::TError WriteLogRecord()
@@ -812,7 +856,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
             return ServePagesFromDevice(rangeRefs);
         };
 
-        auto future = Device->ReadPages({{.FirstPageNo = 10, .PageCount = 4}});
+        TVector<TBuffer> pages;
+        auto future = StartReadPages({{10, 4}}, &pages);
 
         // the data store is read while the journal read is still running
 
@@ -834,8 +879,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
             "10+2",
             DescribeRefs(deviceRequests[0]));
 
-        UNIT_ASSERT_VALUES_EQUAL("D10,D11,J12,J13", DescribePages(response));
-        UNIT_ASSERT_VALUES_EQUAL(5, response.GetResult().LastAckedLsn);
+        UNIT_ASSERT_VALUES_EQUAL("D10,D11,J12,J13", DescribePages(pages));
+        UNIT_ASSERT_VALUES_EQUAL(5, response.GetResult());
     }
 
     Y_UNIT_TEST_F(ShouldHandleJournalReadError, TFixture)

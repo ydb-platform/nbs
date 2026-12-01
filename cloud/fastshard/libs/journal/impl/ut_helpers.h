@@ -21,6 +21,17 @@ struct TPageGroup
     TVector<TString> Pages;
 };
 
+// Drops the zeroes at the end of the page: a page that is written shorter
+// than the page size is read back padded with them.
+inline TString TrimPage(TStringBuf page)
+{
+    while (page.EndsWith('\0')) {
+        page.Chop(1);
+    }
+
+    return TString(page);
+}
+
 // Groups the pages by the range refs they were read for. Fails if the number
 // of pages is not what the refs ask for.
 inline TResultOrError<TVector<TPageGroup>> GroupPages(

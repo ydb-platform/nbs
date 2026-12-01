@@ -44,20 +44,27 @@ public:
         return MakeFuture();
     }
 
-    TFuture<TResultOrError<TReadPagesResult>> ReadPages(
-        TVector<TPageRangeRef> rangeRefs) final
+    TFuture<TResultOrError<ui64>> ReadPages(
+        TVector<TPageRangeView> rangeViews) final
     {
-        return DataStore->ReadPages(std::move(rangeRefs))
-            .Apply(
-                [](auto future) -> TResultOrError<TReadPagesResult>
-                {
-                    auto result = future.ExtractValue();
-                    if (HasError(result)) {
-                        return result.GetError();
-                    }
+        auto future = DataStore->ReadPages(MakePageRangeRefs(rangeViews));
 
-                    return TReadPagesResult{.Pages = result.ExtractResult()};
-                });
+        return future.Apply(
+            [rangeViews = std::move(rangeViews)](
+                const auto& future) -> TResultOrError<ui64>
+            {
+                const auto& result = future.GetValue();
+                if (HasError(result)) {
+                    return result.GetError();
+                }
+
+                auto error = CopyPages(result.GetResult(), rangeViews);
+                if (HasError(error)) {
+                    return error;
+                }
+
+                return 0;
+            });
     }
 
     TFuture<NProto::TError> WriteLogRecord(

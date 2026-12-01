@@ -173,14 +173,17 @@ NProto::TReadPagesResponse TJournalledStorageNode::ReadPages(
         return TErrorResponse(E_INVALID_STATE, "not started");
     }
 
-    auto rangeRefs = MakePageRangeRefs(request);
+    // the device reads the pages straight into the response
+    NProto::TReadPagesResponse response;
 
-    auto result = WaitInFiber(Device->ReadPages(rangeRefs));
+    auto result = WaitInFiber(Device->ReadPages(
+        MakePageRangeViews(request, Layout.PageSize, &response)));
     if (HasError(result)) {
         return TErrorResponse(result.GetError());
     }
 
-    return MakeReadPagesResponse(rangeRefs, result.GetResult());
+    response.SetLastAckedLogSequenceNumber(result.GetResult());
+    return response;
 }
 
 NProto::TWriteLogRecordResponse TJournalledStorageNode::WriteLogRecord(
