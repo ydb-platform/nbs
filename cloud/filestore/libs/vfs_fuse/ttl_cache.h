@@ -234,6 +234,18 @@ public:
     }
 
     /**
+     * Checks whether the data fetched from a source by a request is valid.
+     *
+     * @param sourceId - Source of the data.
+     * @param version - Cache version at which the request has started.
+     * @return - False if the source has been invalidated after version.
+     */
+    bool IsSourceValid(ui64 sourceId, ui64 version) const
+    {
+        return Invalidations.IsSourceValid(sourceId, version);
+    }
+
+    /**
      * Looks up an entry. The entry is erased if its deadline has passed or
      * its source has been invalidated.
      *
@@ -280,6 +292,31 @@ public:
         TValue value = std::move(it.Value().Value);
         Entries.Erase(it);
         return value;
+    }
+
+    /**
+     * Prevents caching the data fetched by the requests started before
+     * version. Unlike Invalidate, keeps the cached entry.
+     *
+     * @param key - Key of the data.
+     * @param version - Cache version of the invalidation.
+     */
+    void AddTombstone(const TKey& key, ui64 version)
+    {
+        Invalidations.Invalidate(key, version);
+    }
+
+    /**
+     * Erases an entry without remembering an invalidation.
+     *
+     * @param key - Key of the data.
+     */
+    void Erase(const TKey& key)
+    {
+        auto it = Entries.Find(key);
+        if (it != Entries.End()) {
+            Entries.Erase(it);
+        }
     }
 
     /**
