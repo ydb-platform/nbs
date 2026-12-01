@@ -46,15 +46,27 @@ TString ToString(const TVector<ui8>& opcodes)
 
 void InvokeAdminCmd(TFileHandle& file, nvme_admin_cmd& cmd, TStringBuf source)
 {
-    if (!ioctl(file, NVME_IOCTL_ADMIN_CMD, &cmd)) {
+    const int rc = ioctl(file, NVME_IOCTL_ADMIN_CMD, &cmd);
+    if (rc == 0) {
         return;
     }
 
-    int err = errno;
-    STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(err))
-        << "Failed to " << source
-        << " (opcode: " << static_cast<int>(cmd.opcode) << " nsid: " << cmd.nsid
-        << " cdw10: " << cmd.cdw10 << "): " << strerror(err);
+    const int err = errno;
+
+    const TString message = TStringBuilder()
+                            << "Failed to " << source
+                            << " (opcode: " << static_cast<int>(cmd.opcode)
+                            << " nsid: " << cmd.nsid << " cdw10: " << cmd.cdw10
+                            << "): ";
+
+    if (rc < 0) {
+        STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(err))
+            << message << strerror(err);
+    }
+
+    // Positive return values contain an NVMe status, not a system error.
+    STORAGE_THROW_SERVICE_ERROR(E_FAIL)
+        << message << "NVMe status=" << Hex(rc, HF_ADDX);
 }
 
 auto ListAllocatedNamespaces(TFileHandle& file, TDuration timeout)
@@ -188,13 +200,7 @@ nvme_ctrlr_data NVMeIdentifyCtrl(TFileHandle& device, TDuration timeout)
         .cdw10 = NVME_IDENTIFY_CTRLR,
         .timeout_ms = static_cast<ui32>(timeout.MilliSeconds())};
 
-    int err = ioctl(device, NVME_IOCTL_ADMIN_CMD, &cmd);
-
-    if (err) {
-        int err = errno;
-        STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(err))
-            << "NVMeIdentifyCtrl failed: " << strerror(err);
-    }
+    InvokeAdminCmd(device, cmd, "identify ctrl");
 
     return ctrl;
 }
@@ -211,13 +217,7 @@ nvme_ns_data NVMeIdentifyNs(TFileHandle& device, ui32 nsId, TDuration timeout)
         .cdw10 = NVME_IDENTIFY_NS,
         .timeout_ms = static_cast<ui32>(timeout.MilliSeconds())};
 
-    int err = ioctl(device, NVME_IOCTL_ADMIN_CMD, &cmd);
-
-    if (err) {
-        int err = errno;
-        STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(err))
-            << "NVMeIdentifyNs failed: " << strerror(err);
-    }
+    InvokeAdminCmd(device, cmd, "identify ns");
 
     return ns;
 }
@@ -235,13 +235,7 @@ void NVMeFormatImpl(
 
     memcpy(&cmd.cdw10, &format, sizeof(ui32));
 
-    int err = ioctl(device, NVME_IOCTL_ADMIN_CMD, &cmd);
-
-    if (err) {
-        int err = errno;
-        STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(err))
-            << "NVMeFormatImpl failed: " << strerror(err);
-    }
+    InvokeAdminCmd(device, cmd, "format NVM");
 }
 
 bool IsBlockOrCharDevice(TFileHandle& device)
@@ -525,11 +519,7 @@ public:
                     .timeout_ms =
                         static_cast<ui32>(AdminCmdTimeout.MilliSeconds())};
 
-                if (ioctl(device, NVME_IOCTL_ADMIN_CMD, &cmd)) {
-                    int err = errno;
-                    STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(err))
-                        << "Sanitize failed: " << strerror(err);
-                }
+                InvokeAdminCmd(device, cmd, "sanitize");
 
                 return MakeError(S_OK);
             });
@@ -555,11 +545,7 @@ public:
                     .timeout_ms =
                         static_cast<ui32>(AdminCmdTimeout.MilliSeconds())};
 
-                if (ioctl(device, NVME_IOCTL_ADMIN_CMD, &cmd)) {
-                    int err = errno;
-                    STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(err))
-                        << "Failed to get Sanitize status: " << strerror(err);
-                }
+                InvokeAdminCmd(device, cmd, "get Sanitize status");
 
                 ui16 sprog = 0;
                 ui16 sstat = 0;
@@ -703,17 +689,7 @@ public:
             .timeout_ms = static_cast<ui32>(AdminCmdTimeout.MilliSeconds()),
         };
 
-        const int rc = ioctl(device, NVME_IOCTL_ADMIN_CMD, &cmd);
-        if (rc < 0) {
-            const int err = errno;
-            STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(err))
-                << "NVME_IOCTL_ADMIN_CMD(Get Log Page)";
-        }
-
-        if (rc != 0) {
-            STORAGE_THROW_SERVICE_ERROR(E_FAIL)
-                << "Get Lockdown Log failed, NVMe status=" << Hex(rc, HF_ADDX);
-        }
+        InvokeAdminCmd(device, cmd, "get Lockdown Log");
 
         // Validate what the controller says it returned.
 
