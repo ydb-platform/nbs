@@ -19,9 +19,6 @@ namespace NCloud::NStorage {
 
 ui64 GetHiveTabletId(const NActors::TActorContext& ctx);
 
-// Registers the system tablets a tenant node may run (SchemeShard, Hive,
-// Mediator, Coordinator, optionally SysViewProcessor, StatisticsAggregator
-// and BlobDepot) in the local tablet whitelist.
 void ConfigureTenantSystemTablets(
     const NKikimr::TAppData& appData,
     NKikimr::TLocalConfig& config,

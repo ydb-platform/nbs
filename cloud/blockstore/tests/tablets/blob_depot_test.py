@@ -5,21 +5,18 @@ from functools import partial
 from urllib.request import urlopen
 
 import yatest.common as yatest_common
-from cloud.blockstore.tests.python.lib.nonreplicated_setup import \
-    setup_nonreplicated, enable_writable_state
+from cloud.blockstore.tests.python.lib.nonreplicated_setup import setup_nonreplicated, enable_writable_state
 from contrib.ydb.core.protos.tablet_pb2 import TTabletTypes
 from contrib.ydb.tests.library.clients.kikimr_http_client import DEFAULT_HIVE_ID
 from contrib.ydb.tests.library.common.delayed import wait_tablets_state_by_id
 from contrib.ydb.tests.library.common.types import TabletStates
 from contrib.ydb.tests.library.common.wait_for import wait_for
 
-from __tests__.test import CommonPaths, setup_kikimr, setup_nbs, \
-    wait_for_dr_metrics
+from __tests__.test import CommonPaths, setup_kikimr, setup_nbs, wait_for_dr_metrics
 
 
+# Get node id for a tablet.
 def tablet_node_id(mon_port, tablet_id):
-    # Msgbus TabletStateRequest leaves NodeId unset. The tablet page is
-    # rendered on the node that runs the tablet and prints that node id.
     url = "http://localhost:%s/tablets?TabletID=%s" % (mon_port, tablet_id)
     with urlopen(url, timeout=30) as response:
         page = response.read().decode("utf-8", "replace")
@@ -28,13 +25,14 @@ def tablet_node_id(mon_port, tablet_id):
     return int(match.group(1))
 
 
+# Get node id for Disk Registry tablet.
 def get_dr_node_id(kikimr_client, mon_port):
-    state = kikimr_client.tablet_state(
-        tablet_type=TTabletTypes.BlockStoreDiskRegistry)
+    state = kikimr_client.tablet_state(tablet_type=TTabletTypes.BlockStoreDiskRegistry)
     assert len(state.TabletStateInfo) == 1
     return tablet_node_id(mon_port, state.TabletStateInfo[0].TabletId)
 
 
+# Run dstool command.
 def run_dstool(kikimr_cluster, args):
     command = [
         yatest_common.binary_path("contrib/ydb/apps/dstool/ydb-dstool"),
@@ -42,45 +40,54 @@ def run_dstool(kikimr_cluster, args):
         "grpc://localhost:%d" % kikimr_cluster.nodes[1].port,
     ] + args
     result = yatest_common.execute(command, check_exit_code=False)
-    assert result.exit_code == 0, (
-        "dstool %s exited %s\nstdout:\n%s\nstderr:\n%s" % (
-            args, result.exit_code, result.std_out, result.std_err))
+    assert result.exit_code == 0, "dstool %s exited %s\nstdout:\n%s\nstderr:\n%s" % (
+        args,
+        result.exit_code,
+        result.std_out,
+        result.std_err,
+    )
     return result.std_out
 
 
+# List groups.
 def dstool_group_list(kikimr_cluster, extra_args):
-    stdout = run_dstool(
-        kikimr_cluster,
-        ["group", "list", "--format", "json"] + extra_args)
+    stdout = run_dstool(kikimr_cluster, ["group", "list", "--format", "json"] + extra_args)
     return json.loads(stdout)
 
 
+# Decommit a group.
 def dstool_group_decommit(kikimr_cluster, pool_name, database):
-    groups = dstool_group_list(
-        kikimr_cluster, ["--columns", "GroupId", "PoolName"])
+    groups = dstool_group_list(kikimr_cluster, ["--columns", "GroupId", "PoolName"])
     matches = [row for row in groups if row["PoolName"] == pool_name]
     assert matches, "no group in pool %s: %s" % (pool_name, groups)
     group_id = matches[0]["GroupId"]
     logging.info("decommit group %s of pool %s", group_id, pool_name)
 
-    run_dstool(
-        kikimr_cluster,
-        ["group", "decommit", "--group-ids", str(group_id),
-         "--database", database])
+    run_dstool(kikimr_cluster, ["group", "decommit", "--group-ids", str(group_id), "--database", database])
     return group_id
 
 
+# Get virtual group info.
 def virtual_group(kikimr_cluster, group_id):
     rows = dstool_group_list(
         kikimr_cluster,
-        ["--virtual-groups-only", "--columns", "GroupId", "BlobDepotId",
-         "VirtualGroupState", "DecommitStatus", "ErrorReason"])
+        [
+            "--virtual-groups-only",
+            "--columns",
+            "GroupId",
+            "BlobDepotId",
+            "VirtualGroupState",
+            "DecommitStatus",
+            "ErrorReason",
+        ],
+    )
     for row in rows:
         if row["GroupId"] == group_id:
             return row
     return None
 
 
+# Check that BlobDepot was created for group.
 def is_blob_depot_created(kikimr_cluster, group_id):
     row = virtual_group(kikimr_cluster, group_id)
     if row is None:
@@ -90,26 +97,26 @@ def is_blob_depot_created(kikimr_cluster, group_id):
     return bool(row.get("BlobDepotId"))
 
 
+# Get Hive state for BlobDepot.
 def hive_blob_depot_boot_state(kikimr_cluster):
-    # Hive fills this on the first boot attempt. A max count of 0 is not named
-    # in the string: the static node is "NodesWithoutDomain" and the NBS node
-    # is dropped silently, so the state stays "NodesWithoutDomain:1;".
-    url = (
-        "http://localhost:%s/tablets/app?TabletID=%s&page=MemStateTablets" % (
-            kikimr_cluster.nodes[1].mon_port, DEFAULT_HIVE_ID))
+    url = "http://localhost:%s/tablets/app?TabletID=%s&page=MemStateTablets" % (
+        kikimr_cluster.nodes[1].mon_port,
+        DEFAULT_HIVE_ID,
+    )
     with urlopen(url, timeout=30) as response:
         page = response.read().decode("utf-8", "replace")
     for row in re.findall(r"<tr>(.*?)</tr>", page, re.S):
         if "data-text='BlobDepot'" not in row:
             continue
         cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)
-        # Tablet, ID, Generation, Node, State, VolatileState, LastAlive,
-        # Restarts, BootState.
-        if len(cells) > 8:
-            return re.sub(r"<[^>]+>", "", cells[8]).strip()
+        boot_state_column = 8
+        if len(cells) > boot_state_column:
+            return re.sub(r"<[^>]+>", "", cells[boot_state_column]).strip()
     return None
 
 
+# Check that groups is in PENDING state after
+# decomission for group was initiated.
 def is_blob_depot_blocked(kikimr_cluster, group_id):
     if hive_blob_depot_boot_state(kikimr_cluster) != "NodesWithoutDomain:1;":
         return False
@@ -121,18 +128,19 @@ def is_blob_depot_blocked(kikimr_cluster, group_id):
     return True
 
 
+# Test that BlobDepot tablets can start if config allows it.
+# Group decommission should work.
 def test_blob_depot_starts_on_nbs_node():
     common_paths = CommonPaths()
 
     kikimr_cluster, configurator = setup_kikimr(common_paths)
 
-    # Disk Registry runs only on the NBS node in this harness. Its node id is
-    # the node the BlobDepot must land on.
     setup_nonreplicated(kikimr_cluster.client, [], agent_count=0)
 
+    # Allow BlobDepot tablets in config.
     nbs = setup_nbs(
-        common_paths, kikimr_cluster, configurator,
-        system_tablets_priority=0, allow_blob_depot_tablets=True)
+        common_paths, kikimr_cluster, configurator, system_tablets_priority=0, allow_blob_depot_tablets=True
+    )
 
     enable_writable_state(nbs.nbs_port, common_paths.nbs_client_path)
     wait_for_dr_metrics(nbs.mon_port)
@@ -140,21 +148,16 @@ def test_blob_depot_starts_on_nbs_node():
     nbs_node_id = get_dr_node_id(kikimr_cluster.client, nbs.mon_port)
     logging.info("DR node id %s", nbs_node_id)
 
-    # Pool 1 is kind hdd in the cluster and kind rot in /Root/nbs, so Hive
-    # resolve rejects it. Pool 2 is ssd on both sides.
-    group_id = dstool_group_decommit(
-        kikimr_cluster, "dynamic_storage_pool:2", "/Root/nbs")
+    # Decommit a group.
+    group_id = dstool_group_decommit(kikimr_cluster, "dynamic_storage_pool:2", "/Root/nbs")
+
+    # Check that BlobDepot was created.
     assert wait_for(
-        partial(is_blob_depot_created, kikimr_cluster, group_id),
-        timeout_seconds=120, step_seconds=1, multiply=1), (
-            "BlobDepot was not created for group %s" % group_id)
+        partial(is_blob_depot_created, kikimr_cluster, group_id), timeout_seconds=120, step_seconds=1, multiply=1
+    ), ("BlobDepot was not created for group %s" % group_id)
     tablet_id = virtual_group(kikimr_cluster, group_id)["BlobDepotId"]
     logging.info("BlobDepot tablet id %s", tablet_id)
-    wait_tablets_state_by_id(
-        kikimr_cluster.client,
-        TabletStates.Active,
-        tablet_ids=[tablet_id],
-        timeout_seconds=120)
+    wait_tablets_state_by_id(kikimr_cluster.client, TabletStates.Active, tablet_ids=[tablet_id], timeout_seconds=120)
 
     state = kikimr_cluster.client.tablet_state(tablet_ids=[tablet_id])
     assert len(state.TabletStateInfo) == 1
@@ -165,29 +168,32 @@ def test_blob_depot_starts_on_nbs_node():
     kikimr_cluster.stop()
 
 
+# Test that BlobDepot tablets cannot start if config does not allow it.
 def test_group_decommit_stalls_when_blob_depot_not_allowed():
     common_paths = CommonPaths()
 
     kikimr_cluster, configurator = setup_kikimr(common_paths)
 
-    # Bring Disk Registry up first, so the NBS node is registered in Hive
-    # before the decommit. The stall is then the missing BlobDepot whitelist.
     setup_nonreplicated(kikimr_cluster.client, [], agent_count=0)
 
+    # Do not allow BlobDepot tablets in config.
     nbs = setup_nbs(
-        common_paths, kikimr_cluster, configurator,
-        system_tablets_priority=0, allow_blob_depot_tablets=False)
+        common_paths, kikimr_cluster, configurator, system_tablets_priority=0, allow_blob_depot_tablets=False
+    )
 
     enable_writable_state(nbs.nbs_port, common_paths.nbs_client_path)
     wait_for_dr_metrics(nbs.mon_port)
 
-    group_id = dstool_group_decommit(
-        kikimr_cluster, "dynamic_storage_pool:2", "/Root/nbs")
+    # Decommit a group.
+    group_id = dstool_group_decommit(kikimr_cluster, "dynamic_storage_pool:2", "/Root/nbs")
+
+    # Check that Hive refused to boot BlobDepot.
     assert wait_for(
-        partial(is_blob_depot_blocked, kikimr_cluster, group_id),
-        timeout_seconds=30, step_seconds=1, multiply=1), (
-            "Hive did not refuse BlobDepot for group %s, boot state %s" % (
-                group_id, hive_blob_depot_boot_state(kikimr_cluster)))
+        partial(is_blob_depot_blocked, kikimr_cluster, group_id), timeout_seconds=30, step_seconds=1, multiply=1
+    ), "Hive did not refuse BlobDepot for group %s, boot state %s" % (
+        group_id,
+        hive_blob_depot_boot_state(kikimr_cluster),
+    )
 
     nbs.stop()
     kikimr_cluster.stop()

@@ -125,7 +125,7 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(SchemeShardDir,                TString,   "/Root"                     )\
     xxx(ListVolumesConcurrency,        ui32,      100                         )\
     xxx(DisableLocalService,           bool,      false                       )\
-    xxx(AllowBlobDepotTablets,         bool,      true                        )\
+    xxx(AllowBlobDepotTablets,         bool,      false                       )\
     xxx(ServiceVersionInfo,            TString,   ""                          )\
     xxx(FolderId,                      TString,   ""                          )\
                                                                                \
