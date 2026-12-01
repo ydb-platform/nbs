@@ -231,6 +231,7 @@ public:
     TDuration GetExternalBootRequestTimeoutIncrement() const;
     TDuration GetMaxExternalBootRequestTimeout() const;
     bool GetDisableLocalService() const;
+    [[nodiscard]] bool GetAllowBlobDepotTablets() const;
     ui32 GetPipeClientRetryCount() const;
     TDuration GetPipeClientMinRetryTime() const;
     TDuration GetPipeClientMaxRetryTime() const;

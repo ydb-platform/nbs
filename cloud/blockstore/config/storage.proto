@@ -1830,4 +1830,8 @@ message TStorageServiceConfig
     // Zero removes the minimum. Hybrid volumes use the HDD value.
     optional uint64 MixedBlocksCompactionMinUsedBytesHDD = 564;
     optional uint64 MixedBlocksCompactionMinUsedBytesSSD = 565;
+
+    // If true and the node runs a Hive local service, the node lets Hive
+    // place BlobDepot tablets on it. Defaults to true. Read at startup only.
+    optional bool AllowBlobDepotTablets = 566 [default = true];
 }

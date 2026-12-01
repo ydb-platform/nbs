@@ -33,6 +33,7 @@ PEERDIR(
     contrib/ydb/library/actors/wilson
 
     contrib/ydb/core/base
+    contrib/ydb/core/blob_depot
     contrib/ydb/core/config/init
     contrib/ydb/core/mind
     contrib/ydb/core/protos

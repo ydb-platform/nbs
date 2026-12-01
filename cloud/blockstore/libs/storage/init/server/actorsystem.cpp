@@ -581,6 +581,7 @@ public:
                 *appData,
                 *localConfig,
                 StorageConfig->GetAllowAdditionalSystemTablets(),
+                StorageConfig->GetAllowBlobDepotTablets(),
                 StorageConfig->GetSystemTabletsPriority());
 
             auto tenantPoolConfig =
