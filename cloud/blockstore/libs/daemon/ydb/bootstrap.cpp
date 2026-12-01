@@ -1003,6 +1003,7 @@ void TBootstrapYdb::InitKikimrService()
     const bool temporaryServer = ConfigInitializer->Options->TemporaryServer;
 
     const bool isHiveLocalServiceEnabled =
+        !temporaryServer &&
         !StartupBlockstoreConfig->GetStorageConfig()->GetDisableLocalService() &&
         !ConfigInitializer->HostPerformanceProfile.IsTightServiceMemoryPlatform;
 
@@ -1037,8 +1038,8 @@ void TBootstrapYdb::InitKikimrService()
     args.PreemptedVolumes = std::move(preemptedVolumes);
     args.NvmeManager = NvmeManager;
     args.UserCounterProviders = {VolumeStats->GetUserCounters()};
-    args.IsDiskRegistrySpareNode = !temporaryServer && [&] {
-            if (isHiveLocalServiceEnabled) {
+    args.IsDiskRegistrySpareNode = [&] {
+            if (isHiveLocalServiceEnabled || temporaryServer) {
                 return false;
             }
 
@@ -1060,8 +1061,7 @@ void TBootstrapYdb::InitKikimrService()
     args.BackgroundThreadPool = BackgroundThreadPool;
     args.PartitionBudgetManager = PartitionBudgetManager;
     args.LocalNVMeService = LocalNVMeService;
-    args.IsHiveLocalServiceEnabled =
-        !temporaryServer && isHiveLocalServiceEnabled;
+    args.IsHiveLocalServiceEnabled = isHiveLocalServiceEnabled;
 
     ActorSystem = NStorage::CreateActorSystem(args);
 
