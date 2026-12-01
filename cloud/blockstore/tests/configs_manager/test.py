@@ -11,6 +11,7 @@ replace operator overrides, while changes to other parameters preserve them.
 import copy
 import logging
 import re
+import socket
 import time
 
 from pathlib import Path
@@ -24,6 +25,7 @@ from yatest.common.network import PortManager
 
 from google.protobuf.text_format import MessageToString
 
+from cloud.blockstore.config.cells_pb2 import TCellsConfig
 from cloud.blockstore.config.disk_pb2 import TDiskAgentConfig
 from cloud.blockstore.tests.python.lib.config import NbsConfigurator
 from cloud.blockstore.tests.python.lib.daemon import Nbs, start_nbs, start_ydb
@@ -727,6 +729,56 @@ def test_temporary_server_skips_private_config(tmp_path, invalid_private_config)
         log = Path(nbs.stderr_file_name).read_text()
         assert "Received CMS configuration for YAML mode; PrivateDatabaseConfig: no" in log
         assert "GetConfigsFromCmsYamlParseError" not in log
+    finally:
+        if nbs:
+            nbs.kill()
+        ydb.stop()
+
+
+@pytest.mark.parametrize("temporary", [False, True], ids=["regular", "temporary"])
+def test_starts_with_occupied_icv2_port(tmp_path, temporary):
+    ydb = start_dynamic_config_ydb()
+    nbs = None
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            address, port = listener.getsockname()
+
+            config = make_nbs_config(ydb, False)
+            config.files["cells"] = TCellsConfig(
+                CellsEnabled=True,
+                IcV2=dict(Enabled=True, ListenAddress=address, Port=port),
+            )
+            config_path = tmp_path / "cfg"
+            config_path.mkdir()
+            config.install(str(config_path))
+            command = [
+                yatest_common.binary_path("cloud/blockstore/apps/server/nbsd"),
+                *config.params,
+                "--server-port", str(config.server_port),
+            ]
+            if temporary:
+                command.append("--temporary-server")
+            nbs = Nbs(
+                mon_port=config.mon_port,
+                server_port=config.server_port,
+                commands=[command],
+                cwd=str(tmp_path),
+            )
+            nbs.start()
+            yatest_common.execute([
+                yatest_common.binary_path("cloud/blockstore/apps/client/blockstore-client"),
+                "ping", "--host", "localhost", "--port", str(config.server_port),
+                "--timeout", "10",
+            ], timeout=30)
+
+            log = Path(nbs.stderr_file_name).read_text()
+            errors = [line for line in log.splitlines() if "IC V2 initialization failed" in line]
+            if temporary:
+                assert not errors
+            else:
+                assert any(f"bind to address {address} port {port}: Address already in use" in line for line in errors)
     finally:
         if nbs:
             nbs.kill()

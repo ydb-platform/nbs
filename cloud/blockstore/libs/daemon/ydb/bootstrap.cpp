@@ -1171,26 +1171,30 @@ void TBootstrapYdb::SetupCellManager()
     }
 
     NIcV2::IServicePtr icV2Service;
-    if (cellsConfig->GetIcV2Config().GetEnabled()) {
-        IcV2DnsThreadPool = CreateThreadPool("ICV2Dns", 1);
+    if (!ConfigInitializer->Options->TemporaryServer &&
+        cellsConfig->GetIcV2Config().GetEnabled())
+    {
+        auto dnsThreadPool = CreateThreadPool("ICV2Dns", 1);
         auto resolver = NCloud::NIcV2::CreateAddressResolver(
             ActorSystem,
-            IcV2DnsThreadPool);
-        IcV2AddressResolver = resolver;
+            dnsThreadPool);
         auto [service, error] = NIcV2::CreateService(
             cellsConfig,
             Service,
-            std::move(resolver),
+            resolver,
             Timer,
             Scheduler,
             Logging,
             Monitoring->GetCounters()
                 ->GetSubgroup("counters", "blockstore")
                 ->GetSubgroup("component", "icv2"));
-        Y_ENSURE(
-            !HasError(error),
-            "IC V2 initialization failed: " << FormatError(error));
-        icV2Service = std::move(service);
+        if (HasError(error)) {
+            STORAGE_ERROR("IC V2 initialization failed: " << FormatError(error));
+        } else {
+            icV2Service = std::move(service);
+            IcV2DnsThreadPool = std::move(dnsThreadPool);
+            IcV2AddressResolver = std::move(resolver);
+        }
     }
 
     const auto& grpcConfig = cellsConfig->GetGrpcClientConfig();
