@@ -15,7 +15,7 @@ func (client *discoveryClient) executeRequest(
 	op operation,
 ) (response, error) {
 
-	r := client.tryExecuteRequest(ctx, op)
+	r := client.tryExecuteWithHedging(ctx, op)
 	return r.resp, wrapError(r.err)
 }
 
@@ -56,7 +56,7 @@ func (client *discoveryClient) DiscoverInstances(
 	req *protos.TDiscoverInstancesRequest,
 ) (*protos.TDiscoverInstancesResponse, error) {
 
-	resp, err := client.discoverViaLastBalancer(ctx, req)
+	resp, err := client.discoverViaChosenBalancer(ctx, req)
 	if err != nil {
 		return nil, err
 	}

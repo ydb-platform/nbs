@@ -12,7 +12,7 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 const (
-	defaultLimit       = 3 // a reasonable default
+	defaultRetryLimit  = 3 // a reasonable default
 	defaultHardTimeout = 8 * time.Minute
 	defaultSoftTimeout = 15 * time.Second
 	defaultRetryDelay  = 200 * time.Millisecond
@@ -34,15 +34,15 @@ type DiscoveryClientOpts struct {
 type instanceAddress = protos.TDiscoveredInstance
 
 type discoveryClient struct {
-	balancers     []ClientIface
-	lastBalancer  balancerCache
-	clientFactory CreateClientFunc
-	logger        Logger
-	limit         uint32
-	portFilter    protos.EDiscoveryPortFilter
-	hardTimeout   time.Duration
-	softTimeout   time.Duration
-	retryDelay    time.Duration
+	balancers      []ClientIface
+	chosenBalancer balancerCache
+	clientFactory  CreateClientFunc
+	logger         Logger
+	limit          uint32
+	portFilter     protos.EDiscoveryPortFilter
+	hardTimeout    time.Duration
+	softTimeout    time.Duration
+	retryDelay     time.Duration
 }
 
 func newDiscoveryClient(
@@ -62,7 +62,7 @@ func newDiscoveryClient(
 		balancers:     balancers,
 		clientFactory: factory,
 		logger:        log,
-		limit:         orDefault(opts.Limit, defaultLimit),
+		limit:         orDefault(opts.Limit, defaultRetryLimit),
 		portFilter:    portFilter,
 		hardTimeout:   orDefault(opts.HardTimeout, defaultHardTimeout),
 		softTimeout:   orDefault(opts.SoftTimeout, defaultSoftTimeout),
@@ -80,7 +80,7 @@ func (client *discoveryClient) Close() error {
 	}
 	client.balancers = nil
 
-	client.lastBalancer.reset()
+	client.chosenBalancer.reset()
 
 	return res
 }
@@ -97,7 +97,7 @@ func (client *discoveryClient) discoverInstances(
 		InstanceFilter: client.portFilter,
 	}
 
-	resp, err := client.discoverViaLastBalancer(ctx, req)
+	resp, err := client.discoverViaChosenBalancer(ctx, req)
 	if err != nil {
 		client.logger.Errorf("discovery error: %v", err)
 		return nil, err
@@ -196,23 +196,23 @@ func (client *discoveryClient) closeImpl(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// balancerCache remembers the balancer that answered last.
+// balancerCache holds the chosen balancer.
 type balancerCache struct {
-	mtx      sync.Mutex
+	mutex    sync.Mutex
 	balancer ClientIface
 }
 
 func (c *balancerCache) get() ClientIface {
-	c.mtx.Lock()
-	defer c.mtx.Unlock()
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
 
 	return c.balancer
 }
 
 // remember keeps the balancer, unless another one is already remembered.
 func (c *balancerCache) remember(balancer ClientIface) {
-	c.mtx.Lock()
-	defer c.mtx.Unlock()
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
 
 	if c.balancer == nil {
 		c.balancer = balancer
@@ -221,8 +221,8 @@ func (c *balancerCache) remember(balancer ClientIface) {
 
 // forget drops the balancer, unless another one has replaced it.
 func (c *balancerCache) forget(balancer ClientIface) {
-	c.mtx.Lock()
-	defer c.mtx.Unlock()
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
 
 	if c.balancer == balancer {
 		c.balancer = nil
@@ -230,8 +230,8 @@ func (c *balancerCache) forget(balancer ClientIface) {
 }
 
 func (c *balancerCache) reset() {
-	c.mtx.Lock()
-	defer c.mtx.Unlock()
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
 
 	c.balancer = nil
 }
@@ -282,7 +282,7 @@ func (client *discoveryClient) discoverInstance(
 	ctx context.Context,
 ) (*Client, string, error) {
 
-	r := client.tryExecuteRequest(
+	r := client.tryExecuteWithHedging(
 		ctx,
 		func(ctx context.Context, impl ClientIface) (response, error) {
 			return impl.Ping(ctx, &protos.TPingRequest{})
@@ -334,10 +334,10 @@ func NewDiscoveryClient(
 	}
 
 	balancers := make([]ClientIface, len(endpoints))
-	discard := NewLog(nil, LOG_ERROR)
+	errorLog := NewLog(nil, LOG_ERROR)
 
 	for i, endpoint := range endpoints {
-		balancer, err := newClient(endpoint, discard)
+		balancer, err := newClient(endpoint, errorLog)
 		if err != nil {
 			return nil, err
 		}

@@ -15,11 +15,10 @@ import (
 //
 // Every request is executed within hardTimeout:
 //
-//  1. Discover: ask a balancer for up to `limit` instances. The balancer that
-//     answered last time is asked first; if it fails (or there is none yet),
-//     all balancers are pinged and the first one to answer is remembered and
-//     asked. Each discovery request to a balancer is limited by softTimeout.
-//     See "Choosing a balancer" below.
+//  1. Discover: ask the chosen balancer for up to `limit` instances. If it
+//     fails (or none is chosen yet), all balancers are pinged and the first
+//     one to answer is chosen and asked. Each discovery request to a balancer
+//     is limited by softTimeout. See "Choosing a balancer" below.
 //
 //  2. Main shot: try the instances in order until one succeeds or fails with
 //     a non-retriable error. If they all fail with retriable errors, wait
@@ -55,7 +54,7 @@ func (r shootResult) final() bool {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func (client *discoveryClient) tryExecuteRequest(
+func (client *discoveryClient) tryExecuteWithHedging(
 	ctx context.Context,
 	op operation,
 ) shootResult {
@@ -135,34 +134,35 @@ func (client *discoveryClient) hedgedShoot(
 
 // Choosing a balancer.
 //
-// To get instances, call discoverViaLastBalancer: it reuses the balancer that
-// answered last time and falls back to findClosestBalancer only when there is
-// none yet or it has failed. Don't use findClosestBalancer on its own: it
-// doesn't remember its pick, so every request would ping every balancer.
+// To get instances, call discoverViaChosenBalancer: it keeps using the chosen
+// balancer and calls findClosestBalancer to choose a new one only when none is
+// chosen yet or the chosen one has failed. Don't use findClosestBalancer on its
+// own: it doesn't remember its choice, so every request would ping every
+// balancer.
 //
 // Both are safe for concurrent use: the main and the hedged shot call them at
 // the same time. ctx bounds the whole call.
 
-// discoverViaLastBalancer sends req to the balancer that answered last time.
-// If that balancer fails, or none has answered yet, it picks the closest one
-// with findClosestBalancer, remembers it and sends req there. Each request to
-// a balancer is limited by softTimeout.
+// discoverViaChosenBalancer sends req to the chosen balancer. If none is chosen
+// yet, or the chosen one fails, it chooses the closest one with
+// findClosestBalancer and sends req there. Each request to a balancer is
+// limited by softTimeout.
 //
-// An error means the newly picked balancer failed too, or no balancer answered
-// the ping. The picked balancer stays remembered until it fails again.
-func (client *discoveryClient) discoverViaLastBalancer(
+// An error means no balancer answered the ping, or the newly chosen one failed
+// too. In the latter case it stays chosen until it fails on a later call.
+func (client *discoveryClient) discoverViaChosenBalancer(
 	ctx context.Context,
 	req *protos.TDiscoverInstancesRequest,
 ) (*protos.TDiscoverInstancesResponse, error) {
 
-	if balancer := client.lastBalancer.get(); balancer != nil {
+	if balancer := client.chosenBalancer.get(); balancer != nil {
 		resp, err := client.discoverVia(ctx, balancer, req)
 		if err == nil {
-			client.lastBalancer.remember(balancer)
+			client.chosenBalancer.remember(balancer)
 			return resp, nil
 		}
 
-		client.lastBalancer.forget(balancer)
+		client.chosenBalancer.forget(balancer)
 	}
 
 	balancer, err := findClosestBalancer(ctx, client.balancers)
@@ -170,7 +170,7 @@ func (client *discoveryClient) discoverViaLastBalancer(
 		return nil, err
 	}
 
-	client.lastBalancer.remember(balancer)
+	client.chosenBalancer.remember(balancer)
 
 	return client.discoverVia(ctx, balancer, req)
 }
