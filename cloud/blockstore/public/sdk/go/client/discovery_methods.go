@@ -56,7 +56,7 @@ func (client *discoveryClient) DiscoverInstances(
 	req *protos.TDiscoverInstancesRequest,
 ) (*protos.TDiscoverInstancesResponse, error) {
 
-	resp, err := client.askBalancer(ctx, req)
+	resp, err := client.discoverViaLastBalancer(ctx, req)
 	if err != nil {
 		return nil, err
 	}

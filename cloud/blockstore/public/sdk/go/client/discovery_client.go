@@ -92,10 +92,12 @@ func (client *discoveryClient) discoverInstances(
 	ctx context.Context,
 ) ([]*instanceAddress, error) {
 
-	resp, err := client.askBalancer(ctx, &protos.TDiscoverInstancesRequest{
+	req := &protos.TDiscoverInstancesRequest{
 		Limit:          client.limit,
 		InstanceFilter: client.portFilter,
-	})
+	}
+
+	resp, err := client.discoverViaLastBalancer(ctx, req)
 	if err != nil {
 		client.logger.Errorf("discovery error: %v", err)
 		return nil, err

@@ -19,6 +19,7 @@ import (
 //     answered last time is asked first; if it fails (or there is none yet),
 //     all balancers are pinged and the first one to answer is remembered and
 //     asked. Each discovery request to a balancer is limited by softTimeout.
+//     See "Choosing a balancer" below.
 //
 //  2. Main shot: try the instances in order until one succeeds or fails with
 //     a non-retriable error. If they all fail with retriable errors, wait
@@ -132,7 +133,24 @@ func (client *discoveryClient) hedgedShoot(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func (client *discoveryClient) askBalancer(
+// Choosing a balancer.
+//
+// To get instances, call discoverViaLastBalancer: it reuses the balancer that
+// answered last time and falls back to findClosestBalancer only when there is
+// none yet or it has failed. Don't use findClosestBalancer on its own: it
+// doesn't remember its pick, so every request would ping every balancer.
+//
+// Both are safe for concurrent use: the main and the hedged shot call them at
+// the same time. ctx bounds the whole call.
+
+// discoverViaLastBalancer sends req to the balancer that answered last time.
+// If that balancer fails, or none has answered yet, it picks the closest one
+// with findClosestBalancer, remembers it and sends req there. Each request to
+// a balancer is limited by softTimeout.
+//
+// An error means the newly picked balancer failed too, or no balancer answered
+// the ping. The picked balancer stays remembered until it fails again.
+func (client *discoveryClient) discoverViaLastBalancer(
 	ctx context.Context,
 	req *protos.TDiscoverInstancesRequest,
 ) (*protos.TDiscoverInstancesResponse, error) {
@@ -147,7 +165,7 @@ func (client *discoveryClient) askBalancer(
 		client.lastBalancer.forget(balancer)
 	}
 
-	balancer, err := findClosest(ctx, client.balancers)
+	balancer, err := findClosestBalancer(ctx, client.balancers)
 	if err != nil {
 		return nil, err
 	}
@@ -157,8 +175,10 @@ func (client *discoveryClient) askBalancer(
 	return client.discoverVia(ctx, balancer, req)
 }
 
-// findClosest pings all balancers and returns the first one to answer.
-func findClosest(
+// findClosestBalancer pings all balancers in parallel and returns the first
+// one to answer. Pings still in flight are cancelled on return. If all pings
+// fail, it returns the last error; if ctx is done first, ctx.Err().
+func findClosestBalancer(
 	ctx context.Context,
 	balancers []ClientIface,
 ) (ClientIface, error) {

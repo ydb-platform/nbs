@@ -1052,7 +1052,7 @@ func testFindClosest(t *testing.T, endpoints []string, expected string, timeout 
 	err_chan := make(chan error)
 
 	go func() {
-		val, err := findClosest(ctx, clients)
+		val, err := findClosestBalancer(ctx, clients)
 		val_chan <- val
 		err_chan <- err
 	}()
