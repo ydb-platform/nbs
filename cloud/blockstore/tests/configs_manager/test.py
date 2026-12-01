@@ -12,6 +12,7 @@ import copy
 import logging
 import re
 import socket
+import subprocess
 import time
 
 from pathlib import Path
@@ -736,7 +737,7 @@ def test_temporary_server_skips_private_config(tmp_path, invalid_private_config)
 
 
 @pytest.mark.parametrize("temporary", [False, True], ids=["regular", "temporary"])
-def test_starts_with_occupied_icv2_port(tmp_path, temporary):
+def test_startup_with_occupied_icv2_port(tmp_path, temporary):
     ydb = start_dynamic_config_ydb()
     nbs = None
     try:
@@ -758,8 +759,15 @@ def test_starts_with_occupied_icv2_port(tmp_path, temporary):
                 *config.params,
                 "--server-port", str(config.server_port),
             ]
-            if temporary:
-                command.append("--temporary-server")
+            if not temporary:
+                result = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=60)
+                assert result.returncode != 0
+                log = result.stderr.decode(errors="replace")
+                assert "IC V2 initialization failed" in log
+                assert f"bind to address {address} port {port}: Address already in use" in log
+                return
+
+            command.append("--temporary-server")
             nbs = Nbs(
                 mon_port=config.mon_port,
                 server_port=config.server_port,
@@ -774,11 +782,7 @@ def test_starts_with_occupied_icv2_port(tmp_path, temporary):
             ], timeout=30)
 
             log = Path(nbs.stderr_file_name).read_text()
-            errors = [line for line in log.splitlines() if "IC V2 initialization failed" in line]
-            if temporary:
-                assert not errors
-            else:
-                assert any(f"bind to address {address} port {port}: Address already in use" in line for line in errors)
+            assert "IC V2 initialization failed" not in log
     finally:
         if nbs:
             nbs.kill()
