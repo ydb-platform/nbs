@@ -223,7 +223,7 @@ TResultOrError<TBoundSelect> Bind(
     if (!tableId) {
         return MakeError(
             E_ARGUMENT,
-            TStringBuilder() << "Unknown table " << query.Table);
+            TStringBuilder() << "Unknown table '" << query.Table << "'");
     }
 
     const auto* table = schema.Tables.FindPtr(*tableId);
