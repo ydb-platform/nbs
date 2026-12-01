@@ -170,6 +170,86 @@ void RestartTablet(TPartitionClient& partition)
 
 Y_UNIT_TEST_SUITE(TPartitionTrimFreshLogTest)
 {
+    Y_UNIT_TEST(ShouldSkipTrimFreshLogWithoutFreshChannels)
+    {
+        auto config = DefaultConfig();
+        config.SetFreshChannelWriteRequestsEnabled(true);
+
+        TTestPartitionInfo partitionInfo;
+        partitionInfo.MediaKind = NCloud::NProto::STORAGE_MEDIA_SSD;
+        partitionInfo.HasFreshChannel = false;
+        auto runtime = PrepareTestActorRuntime(config, 1024, 7, partitionInfo);
+
+        ui32 trimRequests = 0;
+        ui32 trimsCompleted = 0;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                switch (event->GetTypeRewrite()) {
+                    case TEvPartitionCommonPrivate::EvTrimFreshLogRequest: {
+                        ++trimRequests;
+                        break;
+                    }
+                    case TEvPartitionCommonPrivate::EvTrimFreshLogCompleted: {
+                        ++trimsCompleted;
+                        break;
+                    }
+                }
+                return false;
+            });
+
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+
+        partition.WriteBlocks(1, 'a');
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            partition.StatPartition()->Record.GetStats().GetFreshBlocksCount());
+
+        partition.Flush();
+        runtime->DispatchEvents({}, TDuration::MilliSeconds(100));
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            partition.StatPartition()->Record.GetStats().GetFreshBlocksCount());
+        UNIT_ASSERT_VALUES_EQUAL(0, trimRequests);
+        UNIT_ASSERT_VALUES_EQUAL(0, trimsCompleted);
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent('a'),
+            GetBlockContent(partition.ReadBlocks(1)));
+
+        // The restart must also flush fresh blocks restored from the local DB
+        // without starting a fresh log trim.
+        partition.WriteBlocks(1, 'b');
+        partition.RebootTablet();
+        partition.WaitReady();
+        runtime->DispatchEvents({}, TDuration::MilliSeconds(100));
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            partition.StatPartition()->Record.GetStats().GetFreshBlocksCount());
+
+        partition.WriteBlocks(2, 'c');
+        partition.Flush();
+        runtime->DispatchEvents({}, TDuration::MilliSeconds(100));
+        UNIT_ASSERT_VALUES_EQUAL(0, trimRequests);
+        UNIT_ASSERT_VALUES_EQUAL(0, trimsCompleted);
+
+        // Explicit requests must reply without creating a trim worker.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_ALREADY,
+            partition.TrimFreshLog()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_ALREADY,
+            partition.TrimFreshLog()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(0, trimsCompleted);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent('b'),
+            GetBlockContent(partition.ReadBlocks(1)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent('c'),
+            GetBlockContent(partition.ReadBlocks(2)));
+    }
+
     Y_UNIT_TEST(ShouldAutomaticallyTrimFreshLogOnFlush)
     {
         auto config = DefaultConfig();

@@ -31,6 +31,7 @@ struct TTestPartitionInfo
     TMaybe<ui32> MaxBlocksInBlob;
     ui32 BlockSize = DefaultBlockSize;
     ui32 MixedChannelCount = 0;
+    bool HasFreshChannel = true;
 };
 
 TString GetBlockContent(char fill = 0, size_t size = DefaultBlockSize);

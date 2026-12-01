@@ -91,6 +91,10 @@ ETrimFreshLogKind TPartitionActor::ChooseTrimFreshLogKind(
     const TActorContext& ctx,
     const TPartitionThreadSafeState::TFreshTrimSnapshot& snapshot)
 {
+    if (State->GetFreshChannelCount() == 0) {
+        return ETrimFreshLogKind::None;
+    }
+
     // An ordinary trim wins when both are due. It is cheaper, its hard barrier
     // also deletes dead blobs with Keep flags, and the selective trim stays due
     // after it.
