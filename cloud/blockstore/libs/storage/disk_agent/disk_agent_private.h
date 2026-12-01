@@ -293,8 +293,6 @@ struct TEvDiskAgentPrivate
         EvInitAgentCompleted,
         EvSecureEraseCompleted,
         EvWriteOrZeroCompleted,
-        // Retired startup-report slot; preserve subsequent private event IDs.
-        EvReservedConfigMismatchReport,
         EvCancelSuspensionRequest,
 
         EvParsedReadDeviceBlocksRequest,
