@@ -16,6 +16,7 @@ inline bool IsAligned(size_t len, size_t align) noexcept
     return (len & (align - 1)) == 0;
 }
 
+// TODO(#8241): drop 7th byte protection
 constexpr ui64 MaxOneByteShardCount = Max<ui8>();
 
 namespace {

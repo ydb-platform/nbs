@@ -8,6 +8,7 @@
 #include <cloud/storage/core/libs/uds/socket_poller.h>
 
 #include <util/generic/yexception.h>
+#include <util/string/builder.h>
 
 #include <poll.h>
 
@@ -249,7 +250,10 @@ TResultOrError<IListenerPtr> NPrivate::CreateListener(
         return MakeSocketError(errno, "set IPV6_V6ONLY");
     }
     if (const int res = socket->Bind(address); res < 0) {
-        return MakeSocketError(-res, "bind");
+        const TString operation = TStringBuilder()
+                                   << "bind to address " << address.GetAddress()
+                                   << " port " << address.GetPort();
+        return MakeSocketError(-res, operation.c_str());
     }
     if (const int res = socket->Listen(backlog); res < 0) {
         return MakeSocketError(-res, "listen");

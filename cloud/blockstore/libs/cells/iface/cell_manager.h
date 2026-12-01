@@ -99,7 +99,6 @@ struct ICellManager: public IStartable
     [[nodiscard]] virtual TCellConnectionFuture CreateConnection(
         const TString& cellId,
         const TString& fqdn,
-        const NClient::TClientAppConfigPtr& clientConfig,
         ICellConnectionObserverPtr observer) = 0;
 
     [[nodiscard]] virtual TDescribeVolumeFuture DescribeVolume(

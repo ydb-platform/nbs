@@ -79,6 +79,8 @@ void TBootstrap::Init()
         config->QpTimeout = Options->QpTimeout;
         config->QpMinRnrTimer = Options->QpMinRnrTimer;
         config->MaxEagerRequestBytes = Options->MaxEagerRequestBytes;
+        config->MaxEagerResponseBytes = Options->MaxEagerResponseBytes;
+        config->MaxInlineResponseBytes = Options->MaxInlineResponseBytes;
 
         Server = NCloud::NBlockStore::NRdma::CreateRdmaServer(
             Logging,
@@ -107,6 +109,8 @@ void TBootstrap::Init()
         config->UseMemoryWindows = Options->UseMemoryWindows;
         config->MemoryWindowsPoolSize = Options->MemoryWindowsPoolSize;
         config->MaxEagerRequestBytes = Options->MaxEagerRequestBytes;
+        config->MaxEagerResponseBytes = Options->MaxEagerResponseBytes;
+        config->MaxInlineRequestBytes = Options->MaxInlineRequestBytes;
 
         Client = NCloud::NBlockStore::NRdma::CreateRdmaClient(
             Logging,

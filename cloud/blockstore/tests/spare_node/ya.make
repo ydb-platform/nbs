@@ -6,6 +6,8 @@ TEST_SRCS(test.py)
 
 PEERDIR(
     cloud/blockstore/tests/python/lib
+
+    contrib/python/requests/py3
 )
 
 DEPENDS(

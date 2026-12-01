@@ -632,7 +632,6 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
         auto future = cellManager->CreateConnection(
             "no-such-cell",
             {},
-            std::make_shared<TClientAppConfig>(),
             nullptr);
 
         UNIT_ASSERT(future.HasValue());
@@ -711,7 +710,6 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
             ->CreateConnection(
                 "xyz",
                 {},
-                std::make_shared<TClientAppConfig>(),
                 nullptr)
             .GetValue(TDuration::Seconds(5));
         UNIT_ASSERT_C(
@@ -825,7 +823,6 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
             ->CreateConnection(
                 "xyz",
                 {},
-                std::make_shared<TClientAppConfig>(),
                 nullptr)
             .GetValue(TDuration::Seconds(5));
         UNIT_ASSERT_C(

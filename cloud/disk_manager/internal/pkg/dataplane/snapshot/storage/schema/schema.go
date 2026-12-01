@@ -275,6 +275,9 @@ func snapshotStateTableDescription() persistence.CreateTableDescription {
 		persistence.WithColumn("encryption_mode", persistence.Optional(persistence.TypeUint32)),
 		persistence.WithColumn("encryption_keyhash", persistence.Optional(persistence.TypeString)),
 		persistence.WithColumn("status", persistence.Optional(persistence.TypeInt64)),
+		// NULL in the snapshots created before the column was added: they take
+		// part in the incremental chains of their disks.
+		persistence.WithColumn("excluded_from_incremental_chain", persistence.Optional(persistence.TypeBool)),
 		persistence.WithPrimaryKeyColumn("id"),
 	)
 }

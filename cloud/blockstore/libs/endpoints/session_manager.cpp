@@ -905,7 +905,6 @@ TResultOrError<IBlockStorePtr> TSessionManager::CreateStorageDataClient(
         auto future = CellManager->CreateConnection(
             cellId,
             {},   // any live configured host
-            clientConfig,
             cellHostObserver);
 
         const auto& result = Executor->WaitFor(future);

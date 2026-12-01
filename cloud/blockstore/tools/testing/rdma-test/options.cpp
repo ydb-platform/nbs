@@ -128,6 +128,21 @@ void TOptions::Parse(int argc, char** argv)
         .DefaultValue(MaxEagerRequestBytes)
         .StoreResult(&MaxEagerRequestBytes);
 
+    opts.AddLongOption("max-eager-response-bytes")
+        .RequiredArgument("NUM")
+        .DefaultValue(MaxEagerResponseBytes)
+        .StoreResult(&MaxEagerResponseBytes);
+
+    opts.AddLongOption("max-inline-request-bytes")
+        .RequiredArgument("NUM")
+        .DefaultValue(MaxInlineRequestBytes)
+        .StoreResult(&MaxInlineRequestBytes);
+
+    opts.AddLongOption("max-inline-response-bytes")
+        .RequiredArgument("NUM")
+        .DefaultValue(MaxInlineResponseBytes)
+        .StoreResult(&MaxInlineResponseBytes);
+
     // device geometry
     opts.AddLongOption("storage")
         .RequiredArgument("{" + GetEnumAllNames<EStorageKind>() + "}")

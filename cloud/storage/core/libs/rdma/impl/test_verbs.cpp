@@ -316,7 +316,10 @@ struct TTestVerbs
         }
 
         for (const auto& x: recvs) {
-            handleEvent(x->wr_id, IBV_WC_RECV, sizeof(TRequestMessage));
+            handleEvent(
+                x->wr_id,
+                IBV_WC_RECV,
+                x->sg_list ? x->sg_list[0].length : 0);
         }
 
         return true;
@@ -324,6 +327,14 @@ struct TTestVerbs
 
     void PostSend(ibv_qp* qp, ibv_send_wr* wr) override
     {
+        if (wr->send_flags & IBV_SEND_INLINE) {
+            ui32 bytes = 0;
+            for (int i = 0; i < wr->num_sge; ++i) {
+                bytes += wr->sg_list[i].length;
+            }
+            Y_ABORT_UNLESS(bytes <= TestContext->MaxInlineData);
+        }
+
         if (TestContext->PostSend) {
             TestContext->PostSend(qp, wr);
             return;
@@ -597,6 +608,7 @@ struct TTestVerbs
         if (TestContext->CreateQP) {
             TestContext->CreateQP(id, attr);
         }
+        TestContext->MaxInlineData = attr->cap.max_inline_data;
 
         id->qp = new ibv_qp();
         id->pd = new ibv_pd();

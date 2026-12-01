@@ -1000,7 +1000,10 @@ void TBootstrapYdb::InitKikimrService()
 
     STORAGE_INFO("Local NVMe service initialized");
 
+    const bool temporaryServer = ConfigInitializer->Options->TemporaryServer;
+
     const bool isHiveLocalServiceEnabled =
+        !temporaryServer &&
         !StartupBlockstoreConfig->GetStorageConfig()->GetDisableLocalService() &&
         !ConfigInitializer->HostPerformanceProfile.IsTightServiceMemoryPlatform;
 
@@ -1036,7 +1039,7 @@ void TBootstrapYdb::InitKikimrService()
     args.NvmeManager = NvmeManager;
     args.UserCounterProviders = {VolumeStats->GetUserCounters()};
     args.IsDiskRegistrySpareNode = [&] {
-            if (isHiveLocalServiceEnabled) {
+            if (isHiveLocalServiceEnabled || temporaryServer) {
                 return false;
             }
 
@@ -1051,7 +1054,7 @@ void TBootstrapYdb::InitKikimrService()
     args.VolumeBalancerSwitch = VolumeBalancerSwitch;
     args.EndpointEventHandler = EndpointEventHandler;
     args.RootKmsKeyProvider = RootKmsKeyProvider;
-    args.TemporaryServer = ConfigInitializer->Options->TemporaryServer;
+    args.TemporaryServer = temporaryServer;
     if (StartupBlockstoreConfig->GetCellsConfig()->GetCellsEnabled()) {
         args.CellId = StartupBlockstoreConfig->GetCellsConfig()->GetCellId();
     }
@@ -1171,7 +1174,9 @@ void TBootstrapYdb::SetupCellManager()
     }
 
     NIcV2::IServicePtr icV2Service;
-    if (cellsConfig->GetIcV2Config().GetEnabled()) {
+    if (!ConfigInitializer->Options->TemporaryServer &&
+        cellsConfig->GetIcV2Config().GetEnabled())
+    {
         IcV2DnsThreadPool = CreateThreadPool("ICV2Dns", 1);
         auto resolver = NCloud::NIcV2::CreateAddressResolver(
             ActorSystem,
@@ -1236,13 +1241,10 @@ void TBootstrapYdb::SetupCellProxy()
         return;
     }
 
-    auto clientConfig = std::make_shared<NClient::TClientAppConfig>(
-        BootstrapConfig->CellsConfig->GetGrpcClientConfig());
     ActorSystem->Send(
         NStorage::MakeCellProxyServiceId(),
         std::make_unique<NStorage::TEvCellProxy::TEvInitializeRequest>(
-            CellManager,
-            std::move(clientConfig)));
+            CellManager));
 }
 
 void TBootstrapYdb::SetupCellMonitoringActor()

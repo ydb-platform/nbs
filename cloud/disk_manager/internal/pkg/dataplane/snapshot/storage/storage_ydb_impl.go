@@ -165,12 +165,16 @@ func (s *storageYDB) createSnapshot(
 		createTaskID: snapshotMeta.CreateTaskID,
 		creatingAt:   time.Now(),
 		status:       snapshotStatusCreating,
+
+		excludedFromIncrementalChain: snapshotMeta.ExcludedFromIncrementalChain,
 	}
 	if snapshotMeta.Disk != nil {
 		state.zoneID = snapshotMeta.Disk.ZoneId
 		state.diskID = snapshotMeta.Disk.DiskId
 		state.checkpointID = snapshotMeta.CheckpointID
+	}
 
+	if snapshotMeta.Disk != nil && !state.excludedFromIncrementalChain {
 		baseSnapshotID, baseCheckpointID, err := s.getIncrementalTx(
 			ctx,
 			tx,
@@ -243,6 +247,12 @@ func (s *storageYDB) updateIncrementalTableAndSnapshotState(
 	tx *persistence.Transaction,
 	state snapshotState,
 ) error {
+
+	if len(state.diskID) == 0 {
+		// A snapshot that has no disk (e.g. one created from a URL) can't be a
+		// base of an incremental snapshot.
+		return nil
+	}
 
 	if len(state.baseSnapshotID) == 0 {
 		_, err := tx.Execute(ctx, fmt.Sprintf(`
@@ -396,9 +406,11 @@ func (s *storageYDB) snapshotCreated(
 		return err
 	}
 
-	err = s.updateIncrementalTableAndSnapshotState(ctx, tx, state)
-	if err != nil {
-		return err
+	if !state.excludedFromIncrementalChain {
+		err = s.updateIncrementalTableAndSnapshotState(ctx, tx, state)
+		if err != nil {
+			return err
+		}
 	}
 
 	return tx.Commit(ctx)

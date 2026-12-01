@@ -42,7 +42,6 @@ struct TCellManager: public ICellManager
     [[nodiscard]] TCellConnectionFuture CreateConnection(
         const TString& cellId,
         const TString& fqdn,
-        const NClient::TClientAppConfigPtr& clientConfig,
         ICellConnectionObserverPtr observer) override;
 
     [[nodiscard]] TDescribeVolumeFuture DescribeVolume(
