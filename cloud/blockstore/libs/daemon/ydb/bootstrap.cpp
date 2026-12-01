@@ -1003,7 +1003,6 @@ void TBootstrapYdb::InitKikimrService()
     const bool temporaryServer = ConfigInitializer->Options->TemporaryServer;
 
     const bool isHiveLocalServiceEnabled =
-        !temporaryServer &&
         !StartupBlockstoreConfig->GetStorageConfig()->GetDisableLocalService() &&
         !ConfigInitializer->HostPerformanceProfile.IsTightServiceMemoryPlatform;
 
@@ -1061,7 +1060,8 @@ void TBootstrapYdb::InitKikimrService()
     args.BackgroundThreadPool = BackgroundThreadPool;
     args.PartitionBudgetManager = PartitionBudgetManager;
     args.LocalNVMeService = LocalNVMeService;
-    args.IsHiveLocalServiceEnabled = isHiveLocalServiceEnabled;
+    args.IsHiveLocalServiceEnabled =
+        !temporaryServer && isHiveLocalServiceEnabled;
 
     ActorSystem = NStorage::CreateActorSystem(args);
 
