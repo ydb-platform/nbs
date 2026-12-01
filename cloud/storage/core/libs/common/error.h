@@ -479,6 +479,25 @@ TResponse SafeExecute(T&& block)
 }
 
 template <typename T>
+auto SafeAsyncExecute(T&& block) -> std::invoke_result_t<T>
+{
+    using TResponse = NThreading::TFutureType<std::invoke_result_t<T>>;
+
+    try {
+        return block();
+    } catch (const TServiceError& e) {
+        return NThreading::MakeFuture<TResponse>(
+            TErrorResponse(e.GetCode(), e.what()));
+    } catch (const TIoSystemError& e) {
+        return NThreading::MakeFuture<TResponse>(
+            TErrorResponse(MAKE_SYSTEM_ERROR(e.Status()), e.what()));
+    } catch (...) {
+        return NThreading::MakeFuture<TResponse>(
+            TErrorResponse(E_FAIL, CurrentExceptionMessage()));
+    }
+}
+
+template <typename T>
 T ExtractResponse(const NThreading::TFuture<T>& future)
 {
     return SafeExecute<T>([&] {

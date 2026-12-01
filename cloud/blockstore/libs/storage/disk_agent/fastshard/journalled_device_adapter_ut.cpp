@@ -476,6 +476,55 @@ Y_UNIT_TEST_SUITE(TDeviceAdapterTest)
             UNIT_ASSERT_VALUES_EQUAL(pageIndex, pages.size());
         }
     }
+
+    Y_UNIT_TEST_F(ShouldRejectReadRangeTooLargeForStorage, TFixture)
+    {
+        // the storage adapter accepts requests up to 32 MiB
+        const ui64 blockCount = 64_MB / DefaultBlockSize;
+        const ui64 tooManyBlocks = 32_MB / DefaultBlockSize + 1;
+
+        auto storageAdapter = std::make_shared<TStorageAdapter>(
+            std::make_shared<TMemoryTestStorage>(blockCount * DefaultBlockSize),
+            DefaultBlockSize,
+            false,                    // normalize
+            TDuration::Seconds(1),    // maxRequestDuration
+            TDuration::Seconds(1));   // shutdownTimeout
+
+        auto deviceClient = std::make_shared<TDeviceClient>(
+            10s,   // releaseInactiveSessionsTimeout
+            TVector<std::pair<TString, TStorageAdapterPtr>>{
+                {DeviceUUID, storageAdapter}},
+            Logging->CreateLog("BLOCKSTORE_DISK_AGENT"),
+            false   // kickOutOldClientsEnabled
+        );
+
+        auto device = CreateDeviceAdapter(
+            Timer,
+            deviceClient,
+            DeviceUUID,
+            {.FirstPageNo = 0, .PageCount = blockCount},
+            DefaultBlockSize);
+
+        // the rejected range is between two ranges that the storage reads
+        const auto result =
+            device
+                ->ReadPages(
+                    {{.FirstPageNo = 0, .PageCount = 1},
+                     {.FirstPageNo = 1, .PageCount = tooManyBlocks},
+                     {.FirstPageNo = blockCount - 1, .PageCount = 1}})
+                .GetValueSync();
+
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_ARGUMENT,
+            result.GetError().GetCode(),
+            FormatError(result.GetError()));
+
+        // the device still serves requests
+        const auto ok =
+            device->ReadPages({{.FirstPageNo = 0, .PageCount = 1}})
+                .GetValueSync();
+        UNIT_ASSERT_C(!HasError(ok), FormatError(ok.GetError()));
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NStorage
