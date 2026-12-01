@@ -503,7 +503,7 @@ void TIndexTabletProxyActor::HandleFileSystemEvent(
 }
 
 void TIndexTabletProxyActor::HandleEnableRdma(
-    const TEvIndexTabletProxyPrivate::TEvEnableRdma::TPtr& ev,
+    const TEvIndexTabletProxy::TEvEnableRdma::TPtr& ev,
     const TActorContext& ctx)
 {
     if (!RdmaClient) {
@@ -799,7 +799,7 @@ STFUNC(TIndexTabletProxyActor::StateWork)
 
         HFunc(TEvSSProxy::TEvDescribeFileStoreResponse, HandleDescribeFileStoreResponse);
         HFunc(TEvIndexTabletProxy::TEvFileSystemEvent, HandleFileSystemEvent);
-        HFunc(TEvIndexTabletProxyPrivate::TEvEnableRdma, HandleEnableRdma);
+        HFunc(TEvIndexTabletProxy::TEvEnableRdma, HandleEnableRdma);
         HFunc(
             TEvIndexTablet::TEvRegisterRdmaPipeClientResponse,
             HandleRegisterRdmaPipeClientResponse);

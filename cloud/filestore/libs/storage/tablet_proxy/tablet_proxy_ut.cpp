@@ -1,5 +1,4 @@
 #include "tablet_proxy.h"
-#include "tablet_proxy_private.h"
 
 #include <cloud/filestore/libs/rdma/protocol.h>
 #include <cloud/filestore/libs/storage/tablet_rdma/rdma_tablet_registry.h>
@@ -151,7 +150,7 @@ struct TRdmaEnv
     bool EndpointReturned = true;   // false: a tablet that doesn't know it
 
     bool ResponsesHeld = false;
-    TVector<TAutoPtr<IEventHandle>> HeldResponses;
+    TVector<IEventHandlePtr> HeldResponses;
 
     TTestActorRuntime::TEventObserverHolder RequestObserver;
     TTestActorRuntime::TEventObserverHolder ResponseObserver;
@@ -206,7 +205,7 @@ struct TRdmaEnv
     {
         TabletProxy.SendRequest(
             MakeIndexTabletProxyServiceId(),
-            std::make_unique<TEvIndexTabletProxyPrivate::TEvEnableRdma>(
+            std::make_unique<TEvIndexTabletProxy::TEvEnableRdma>(
                 FileSystemId));
     }
 
@@ -529,7 +528,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletProxyTest)
         env.TabletProxy.WaitReady(env.FileSystemId);
         env.WaitForEndpoints(1);
 
-        env.Runtime.Send(env.HeldResponses[0].Release(), env.NodeIdx);
+        env.Runtime.Send(env.HeldResponses[0].release(), env.NodeIdx);
         env.Runtime.DispatchEvents({}, TDuration::MilliSeconds(100));
 
         UNIT_ASSERT_VALUES_EQUAL(1, env.Client->Endpoints.size());

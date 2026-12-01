@@ -7,7 +7,6 @@
 #include <cloud/filestore/libs/storage/api/ss_proxy.h>
 #include <cloud/filestore/libs/storage/api/tablet.h>
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
-#include <cloud/filestore/libs/storage/tablet_proxy/tablet_proxy_private.h>
 
 #include <contrib/ydb/core/base/tablet_pipe.h>
 
@@ -600,12 +599,12 @@ void EnableRdma(const TActorContext& ctx, const NProto::TFileStore& fileStore)
 {
     ctx.Send(
         MakeIndexTabletProxyServiceId(),
-        new TEvIndexTabletProxyPrivate::TEvEnableRdma(fileStore.GetFileSystemId()));
+        new TEvIndexTabletProxy::TEvEnableRdma(fileStore.GetFileSystemId()));
 
     for (const auto& shardId: fileStore.GetShardFileSystemIds()) {
         ctx.Send(
             MakeIndexTabletProxyServiceId(),
-            new TEvIndexTabletProxyPrivate::TEvEnableRdma(shardId));
+            new TEvIndexTabletProxy::TEvEnableRdma(shardId));
     }
 }
 

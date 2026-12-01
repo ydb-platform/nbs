@@ -1,7 +1,6 @@
 #pragma once
 
 #include "public.h"
-#include "tablet_proxy_private.h"
 
 #include <cloud/filestore/libs/service/public.h>
 #include <cloud/filestore/libs/storage/api/ss_proxy.h>
@@ -183,7 +182,7 @@ private:
         const NActors::TActorContext& ctx);
 
     void HandleEnableRdma(
-        const TEvIndexTabletProxyPrivate::TEvEnableRdma::TPtr& ev,
+        const TEvIndexTabletProxy::TEvEnableRdma::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void HandleRegisterRdmaPipeClientResponse(
