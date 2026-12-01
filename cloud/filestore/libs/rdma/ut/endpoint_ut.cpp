@@ -15,6 +15,7 @@
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/buffer.h>
+#include <util/generic/hash.h>
 #include <util/generic/yexception.h>
 #include <util/system/event.h>
 
@@ -33,7 +34,6 @@ struct TTestRequestHandler final
     : public IRdmaTabletRequestHandler
 {
     ui32 Calls = 0;
-    NActors::TActorId PipeServerId;
     NProtoPrivate::TTabletRdmaRequest Envelope;
     TString Body;
     TString Exception;
@@ -42,7 +42,6 @@ struct TTestRequestHandler final
         NewPromise<TTabletTransportResponse>();
 
     TFuture<TTabletTransportResponse> HandleRequest(
-        const NActors::TActorId& pipeServerId,
         const NProtoPrivate::TTabletRdmaRequest& envelope,
         TStringBuf requestBody,
         TCallContextBasePtr callContext) override
@@ -54,10 +53,32 @@ struct TTestRequestHandler final
             ythrow yexception() << Exception;
         }
 
-        PipeServerId = pipeServerId;
         Envelope = envelope;
         Body = TString(requestBody);
         return Response.GetFuture();
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TTestEndpointHandler final
+    : public IRdmaTabletEndpointHandler
+{
+    ui32 Calls = 0;
+    THashMap<NActors::TActorId, std::shared_ptr<TTestRequestHandler>>
+        RequestHandlers;
+
+    TResultOrError<IRdmaTabletRequestHandlerPtr> HandleConnect(
+        const NActors::TActorId& pipeServerId) override
+    {
+        ++Calls;
+
+        const auto* requestHandler = RequestHandlers.FindPtr(pipeServerId);
+        if (!requestHandler) {
+            return MakeError(E_REJECTED, "unknown pipe server");
+        }
+
+        return IRdmaTabletRequestHandlerPtr(*requestHandler);
     }
 };
 
@@ -196,6 +217,8 @@ struct TEnv
 {
     const NActors::TActorId PipeServerId = NActors::TActorId(7, 8);
     const std::shared_ptr<TTestRequestHandler> RequestHandler;
+    const std::shared_ptr<TTestEndpointHandler> EndpointHandler =
+        std::make_shared<TTestEndpointHandler>();
 
     size_t ResponseBytes = 0;
     bool Responded = false;
@@ -221,6 +244,8 @@ struct TEnv
         , In(std::move(earlyRequest))
         , Out(outSize, 0)
     {
+        EndpointHandler->RequestHandlers[PipeServerId] = RequestHandler;
+
         Server = std::make_shared<TTestRdmaServer>(
             [this](void* context, size_t responseBytes)
             {
@@ -252,7 +277,7 @@ struct TEnv
             "::1",
             10021,
             CreateLoggingService("console")->CreateLog("NFS_RDMA"),
-            RequestHandler);
+            EndpointHandler);
 
         if (earlyServer) {
             earlyServer->Join();
@@ -365,7 +390,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
                 "::",
                 10021,
                 CreateLoggingService("console")->CreateLog("NFS_RDMA"),
-                std::make_shared<TTestRequestHandler>()),
+                std::make_shared<TTestEndpointHandler>()),
             TServiceError,
             "unable to start RDMA endpoint :::10021");
     }
@@ -377,9 +402,6 @@ Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
         env.Send(MakeRequest(100, "request-body"));
 
         UNIT_ASSERT_VALUES_EQUAL(1, env.RequestHandler->Calls);
-        UNIT_ASSERT_VALUES_EQUAL(
-            env.PipeServerId,
-            env.RequestHandler->PipeServerId);
         UNIT_ASSERT_VALUES_EQUAL(
             100,
             env.RequestHandler->Envelope.GetMethodId());
@@ -412,9 +434,6 @@ Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
         TEnv env(4_KB, requestHandler, MakeRequest(100, "request-body"));
 
         UNIT_ASSERT_VALUES_EQUAL(1, requestHandler->Calls);
-        UNIT_ASSERT_VALUES_EQUAL(
-            env.PipeServerId,
-            requestHandler->PipeServerId);
         UNIT_ASSERT_VALUES_EQUAL(100, requestHandler->Envelope.GetMethodId());
         UNIT_ASSERT(!env.Failed);
         auto parsed = env.ParseResponse();
@@ -423,37 +442,54 @@ Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
             ParseRecord(parsed.Data).GetMessage());
     }
 
-    Y_UNIT_TEST(ShouldBindConnectionToPipeServerPassedAtConnect)
+    Y_UNIT_TEST(ShouldPassRequestsToHandlerOfConnection)
     {
         TEnv env(4_KB);
         env.RequestHandler->Response.SetValue(
             TTabletTransportResponse(101, MakeRecord("response")));
 
         const NActors::TActorId other(9, 10);
+        auto otherRequestHandler = std::make_shared<TTestRequestHandler>();
+        otherRequestHandler->Response.SetValue(
+            TTabletTransportResponse(101, MakeRecord("response")));
+        env.EndpointHandler->RequestHandlers[other] = otherRequestHandler;
+
         auto connection = env.Connect(other);
 
         env.Send(connection, MakeRequest(100, "body"));
-        UNIT_ASSERT_VALUES_EQUAL(1, env.RequestHandler->Calls);
-        UNIT_ASSERT_VALUES_EQUAL(other, env.RequestHandler->PipeServerId);
+        UNIT_ASSERT_VALUES_EQUAL(0, env.RequestHandler->Calls);
+        UNIT_ASSERT_VALUES_EQUAL(1, otherRequestHandler->Calls);
 
         env.Send(MakeRequest(100, "body"));
-        UNIT_ASSERT_VALUES_EQUAL(2, env.RequestHandler->Calls);
-        UNIT_ASSERT_VALUES_EQUAL(
-            env.PipeServerId,
-            env.RequestHandler->PipeServerId);
+        UNIT_ASSERT_VALUES_EQUAL(1, env.RequestHandler->Calls);
+        UNIT_ASSERT_VALUES_EQUAL(1, otherRequestHandler->Calls);
 
         env.Send(connection, MakeRequest(100, "body"));
-        UNIT_ASSERT_VALUES_EQUAL(3, env.RequestHandler->Calls);
-        UNIT_ASSERT_VALUES_EQUAL(other, env.RequestHandler->PipeServerId);
+        UNIT_ASSERT_VALUES_EQUAL(1, env.RequestHandler->Calls);
+        UNIT_ASSERT_VALUES_EQUAL(2, otherRequestHandler->Calls);
     }
 
     Y_UNIT_TEST(ShouldRejectConnectWithoutPipeServer)
     {
         TEnv env(4_KB);
+        const ui32 calls = env.EndpointHandler->Calls;
 
         auto [connection, error] = env.Server->Connect(TStringBuf());
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_ARGUMENT),
+            error.GetCode());
+        UNIT_ASSERT(!connection);
+        UNIT_ASSERT_VALUES_EQUAL(calls, env.EndpointHandler->Calls);
+    }
+
+    Y_UNIT_TEST(ShouldRejectConnectRejectedByEndpointHandler)
+    {
+        TEnv env(4_KB);
+
+        auto [connection, error] = env.Server->Connect(
+            AsStringBuf(MakeExternalData(NActors::TActorId(9, 10))));
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
             error.GetCode());
         UNIT_ASSERT(!connection);
     }

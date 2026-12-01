@@ -17,18 +17,20 @@ namespace NCloud::NFileStore::NStorage {
 bool IsRdmaTabletMethod(ui32 methodId);
 
 /**
- * Creates the handler that the RDMA target calls on its poller threads. It
- * parses the typed request and sends it to the tablet of the pipe server that
- * the connection is bound to, as if it came through that pipe.
+ * Creates the handler of the RDMA target's endpoint. When a client connects,
+ * it finds the client's pipe server in the registry and returns the handler of
+ * the connection; a connect for an unknown pipe server is rejected. That
+ * handler is called on the poller threads: it parses the typed request and
+ * sends it to the tablet of the pipe server, as if it came through that pipe,
+ * until the pipe server leaves the registry.
  *
  * @param actorSystem - Actor system of the node, used to send the request to
  *  the tablet and the tracking event to the forwarder, and for logging.
  * @param forwarderId - Forwarder actor (CreateRdmaTabletForwarderActor) that
  *  receives the tablet's response and resolves the returned future.
- * @param registry - Pipe servers of the node's tablets; finds the tablet of
- *  the request's pipe server.
+ * @param registry - Pipe servers of the node's tablets.
  */
-IRdmaTabletRequestHandlerPtr CreateActorSystemRdmaRequestHandler(
+IRdmaTabletEndpointHandlerPtr CreateActorSystemRdmaEndpointHandler(
     IActorSystemPtr actorSystem,
     NActors::TActorId forwarderId,
     TRdmaTabletRegistryPtr registry);

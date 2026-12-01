@@ -9,14 +9,35 @@
 #include <util/generic/hash_set.h>
 #include <util/system/spinlock.h>
 
+#include <atomic>
 #include <memory>
 
 namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Tablets register and unregister on their own threads, the RDMA request
-// handler looks them up on the RDMA poller threads.
+struct TRdmaTabletPipe
+{
+    const NActors::TActorId PipeServerId;
+    const NActors::TActorId TabletActorId;
+    // Set when the pipe leaves the registry.
+    // Temporary while tablet disconnect is not equal to QP disconnect.
+    std::atomic<bool> Gone = false;
+
+    TRdmaTabletPipe(
+            const NActors::TActorId& pipeServerId,
+            const NActors::TActorId& tabletActorId)
+        : PipeServerId(pipeServerId)
+        , TabletActorId(tabletActorId)
+    {}
+};
+
+using TRdmaTabletPipePtr = std::shared_ptr<TRdmaTabletPipe>;
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Tablets register and unregister on their own threads, the RDMA endpoint
+// handler finds the pipe of a connection when a client connects.
 class TRdmaTabletRegistry final
     : public IRdmaTabletRegistry
 {
@@ -24,7 +45,7 @@ private:
     const NProto::TRdmaEndpoint Endpoint;
 
     mutable TAdaptiveLock Lock;
-    THashMap<NActors::TActorId, NActors::TActorId> Pipes;
+    THashMap<NActors::TActorId, TRdmaTabletPipePtr> Pipes;
     THashMap<NActors::TActorId, THashSet<NActors::TActorId>> TabletPipes;
     NActors::TActorId ForwarderId;
 
@@ -34,7 +55,7 @@ public:
     void AttachForwarder(const NActors::TActorId& forwarderId);
 
     // Empty if the pipe server is not registered.
-    NActors::TActorId FindTablet(
+    TRdmaTabletPipePtr FindPipe(
         const NActors::TActorId& pipeServerId) const noexcept;
 
     void RegisterPipe(

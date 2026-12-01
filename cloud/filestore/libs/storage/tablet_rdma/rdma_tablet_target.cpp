@@ -75,7 +75,7 @@ public:
                 Config.ListenPort,
                 Logging->CreateLog(
                     GetComponentName(TFileStoreComponents::RDMA)),
-                CreateActorSystemRdmaRequestHandler(
+                CreateActorSystemRdmaEndpointHandler(
                     ActorSystem,
                     forwarderId,
                     Registry));

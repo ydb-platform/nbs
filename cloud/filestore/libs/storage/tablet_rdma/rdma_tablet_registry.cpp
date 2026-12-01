@@ -25,14 +25,12 @@ void TRdmaTabletRegistry::AttachForwarder(const TActorId& forwarderId)
     ForwarderId = forwarderId;
 }
 
-// TODO after #7890 we don't need find for every request, but it shouldn't be a
-// big problem anyway
-TActorId TRdmaTabletRegistry::FindTablet(
+TRdmaTabletPipePtr TRdmaTabletRegistry::FindPipe(
     const TActorId& pipeServerId) const noexcept
 {
     auto guard = Guard(Lock);
-    const auto* tabletActorId = Pipes.FindPtr(pipeServerId);
-    return tabletActorId ? *tabletActorId : TActorId();
+    const auto* pipe = Pipes.FindPtr(pipeServerId);
+    return pipe ? *pipe : nullptr;
 }
 
 void TRdmaTabletRegistry::RegisterPipe(
@@ -42,11 +40,16 @@ void TRdmaTabletRegistry::RegisterPipe(
     auto guard = Guard(Lock);
     TabletPipes[tabletActorId].insert(pipeServerId);
 
-    auto [pipe, inserted] = Pipes.emplace(pipeServerId, tabletActorId);
-    if (!inserted && pipe->second != tabletActorId) {
-        EraseTabletPipe(pipe->second, pipeServerId);
-        pipe->second = tabletActorId;
+    auto& pipe = Pipes[pipeServerId];
+    if (pipe && pipe->TabletActorId == tabletActorId) {
+        return;
     }
+
+    if (pipe) {
+        pipe->Gone = true;
+        EraseTabletPipe(pipe->TabletActorId, pipeServerId);
+    }
+    pipe = std::make_shared<TRdmaTabletPipe>(pipeServerId, tabletActorId);
 }
 
 void TRdmaTabletRegistry::UnregisterPipe(const TActorId& pipeServerId) noexcept
@@ -57,7 +60,8 @@ void TRdmaTabletRegistry::UnregisterPipe(const TActorId& pipeServerId) noexcept
         return;
     }
 
-    EraseTabletPipe(pipe->second, pipeServerId);
+    pipe->second->Gone = true;
+    EraseTabletPipe(pipe->second->TabletActorId, pipeServerId);
     Pipes.erase(pipe);
 }
 
@@ -70,7 +74,9 @@ void TRdmaTabletRegistry::UnregisterTablet(
         auto tablet = TabletPipes.find(tabletActorId);
         if (tablet != TabletPipes.end()) {
             for (const auto& pipeServerId: tablet->second) {
-                Pipes.erase(pipeServerId);
+                auto pipe = Pipes.find(pipeServerId);
+                pipe->second->Gone = true;
+                Pipes.erase(pipe);
             }
             TabletPipes.erase(tablet);
         }
