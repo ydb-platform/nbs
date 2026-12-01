@@ -13,6 +13,7 @@
 
 #include <util/generic/algorithm.h>
 #include <util/generic/scope.h>
+#include <util/generic/ylimits.h>
 #include <util/string/builder.h>
 
 #include <functional>
@@ -24,6 +25,72 @@ namespace NCloud::NJournalled {
 using namespace NThreading;
 
 namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+// A protobuf message is limited to 2 GiB, and the size of a repeated field to
+// a positive int. A read response that holds more pages can not be built.
+constexpr ui64 MaxReadResponseByteCount = Max<i32>();
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Checks that every ref has the page size of the device, is not empty and lies
+// inside a device of |devicePageCount| pages, and that the pages of all the
+// refs fit a read response.
+NProto::TError ValidateReadPagesRequest(
+    const NProto::TReadPagesRequest& request,
+    ui64 devicePageCount,
+    ui32 deviceBlockSize)
+{
+    ui64 totalPageCount = 0;
+    const auto& refs = request.GetPageGroupRefs();
+
+    for (int i = 0; i != refs.size(); ++i) {
+        const auto& ref = refs[i];
+        if (ref.GetPageSize() != deviceBlockSize) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "pages " << ref.GetFirstPageNo() << "x"
+                    << ref.GetPageCount() << " are requested with page "
+                    << "size " << ref.GetPageSize() << ", device "
+                    << request.GetDeviceUUID().Quote() << " has block size "
+                    << deviceBlockSize);
+        }
+
+        const ui64 begin = ref.GetFirstPageNo();
+        const ui64 pageCount = ref.GetPageCount();
+
+        if (!pageCount) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "page group ref at page " << begin << " is empty");
+        }
+
+        if (begin >= devicePageCount || pageCount > devicePageCount - begin) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder() << "page group ref " << begin << "x"
+                                 << pageCount << " is outside the device of "
+                                 << devicePageCount << " pages");
+        }
+
+        totalPageCount += pageCount;
+    }
+
+    if (totalPageCount * deviceBlockSize > MaxReadResponseByteCount) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "the request reads " << totalPageCount << " pages of "
+                << deviceBlockSize << " bytes from device "
+                << request.GetDeviceUUID().Quote() << ", a response holds "
+                << MaxReadResponseByteCount << " bytes at most");
+    }
+
+    return {};
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -234,21 +301,38 @@ public:
     [[nodiscard]] auto ReadPages(NProto::TReadPagesRequest request)
         -> TFuture<NProto::TReadPagesResponse> final
     {
-        auto [device, error] = GetDevice(
-            request.GetDeviceUUID(),
-            request.GetHeaders().GetClientId(),
-            NProto::ACCESS_READ_ONLY);
+        const auto& deviceUUID = request.GetDeviceUUID();
+        const auto& clientId = request.GetHeaders().GetClientId();
+
+        auto [spec, error] =
+            GetDeviceSpec(deviceUUID, clientId, NProto::ACCESS_READ_ONLY);
 
         if (HasError(error)) {
             return MakeFuture<NProto::TReadPagesResponse>(
-                TErrorResponse(error));
+                TErrorResponse(std::move(error)));
+        }
+
+        auto device = spec->GetDevice();
+        if (!device) {
+            return MakeFuture<NProto::TReadPagesResponse>(TErrorResponse(
+                E_INVALID_STATE,
+                TStringBuilder()
+                    << "Device " << deviceUUID.Quote() << " is not started"));
+        }
+
+        const auto& config = spec->Config;
+        auto validationError = ValidateReadPagesRequest(
+            request,
+            config.BlocksCount,
+            config.BlockSize);
+
+        if (HasError(validationError)) {
+            return MakeFuture<NProto::TReadPagesResponse>(
+                TErrorResponse(std::move(validationError)));
         }
 
         auto rangeRefs = MakePageRangeRefs(request);
-
-        auto future = device->ReadPages(rangeRefs);
-
-        return future.Apply(
+        return device->ReadPages(rangeRefs).Apply(
             [rangeRefs = std::move(rangeRefs)](
                 const auto& future) -> NProto::TReadPagesResponse
             {
