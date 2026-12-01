@@ -326,6 +326,51 @@ class _TestCmsRemoveAgent:
         return True
 
 
+class _TestCmsRemoveUnavailableAgent:
+
+    def __init__(self, name):
+        self.name = name
+
+    def run(
+        self,
+        storage,
+        nbs,
+        disk_agent,
+        cms: CMS,
+        devices,
+        always_allocate_local_ssd,
+        attach_detach_paths,
+    ):
+        nbs.create_volume("vol0", blocks_count=DEFAULT_BLOCK_COUNT_PER_DEVICE)
+
+        disk_agent.stop()
+        nbs.wait_for_stats(AgentsInUnavailableState=1)
+
+        response = cms.remove_agent("localhost")
+        result = response.ActionResults[0]
+        assert result.Result.Code == EResult.E_TRY_AGAIN.value
+        assert result.Timeout > 0
+
+        # CMS reports the remaining timeout in whole seconds.
+        time.sleep(result.Timeout + 1)
+
+        response = cms.remove_agent("localhost")
+        assert response.ActionResults[0].Result.Code == EResult.S_OK.value
+        assert response.ActionResults[0].Timeout == 0
+
+        disk_agent.start()
+        wait_for_nbs_server(disk_agent.nbs_port)
+        nbs.wait_for_stats(AgentsInWarningState=1, AgentsInUnavailableState=0)
+
+        # The allocated device stays broken when the host returns, so removal
+        # must still be allowed without destroying the volume or calling ADD_HOST.
+        response = cms.remove_agent("localhost")
+        assert response.ActionResults[0].Result.Code == EResult.S_OK.value
+        assert response.ActionResults[0].Timeout == 0
+
+        return True
+
+
 class _TestCmsPurgeAgentNoUserDisks:
 
     def __init__(self, name):
@@ -666,6 +711,7 @@ class _TestCmsPurgeDeviceNoUserDisks:
 TESTS = [
     _TestCmsRemoveAgentNoUserDisks("removeagentnodisks"),
     _TestCmsRemoveAgent("removeagent"),
+    _TestCmsRemoveUnavailableAgent("removeunavailableagent"),
     _TestCmsPurgeAgentNoUserDisks("purgeagentnodisks"),
     _TestCmsPurgeAgent("purgeagent"),
     _TestCmsRemoveDevice("removedevice"),
@@ -833,6 +879,7 @@ def __run_test(test_case, always_allocate_local_ssd, attach_detach_paths):
     storage.AcquireNonReplicatedDevices = True
     storage.ClientRemountPeriod = 1000
     storage.NonReplicatedInfraTimeout = 30000
+    storage.NonReplicatedInfraUnavailableAgentTimeout = 5000
     storage.NonReplicatedAgentMinTimeout = 3000
     storage.NonReplicatedAgentMaxTimeout = 3000
     storage.NonReplicatedDiskRecyclingPeriod = 5000
@@ -840,6 +887,7 @@ def __run_test(test_case, always_allocate_local_ssd, attach_detach_paths):
     storage.NonReplicatedDontSuspendDevices = True
     storage.DiskRegistryAlwaysAllocatesLocalDisks = always_allocate_local_ssd
     storage.DiskRegistryCleanupConfigOnRemoveHost = not always_allocate_local_ssd
+    storage.DiskRegistryBreakDevicesOnRemoveUnavailableHost = True
     storage.AttachDetachPathsEnabled = attach_detach_paths
     storage.NodeType = 'main'
 
