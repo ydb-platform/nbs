@@ -47,6 +47,7 @@ constexpr auto ReadDeadlineSlack = TDuration::Seconds(5);
 
 using TLiveBlob = TTxPartition::TScanDiskBatch::TLiveBlob;
 using TBlockToVerify = TTxPartition::TScanDiskBatch::TBlockToVerify;
+using EBlobVerdict = NProto::EScanDiskBlobVerdict;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -459,45 +460,6 @@ NProto::TScanDiskBatchResponse MakeScanDiskBatchResponse(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-enum class EBlobVerdict
-{
-    Healthy,
-    // Healthy, and replication is still writing missing parts.
-    Replicating,
-    // Readable, but some parts are missing.
-    Degraded,
-    // Lost or with parts that don't match each other.
-    Broken,
-    // No integrity verdict.
-    Unchecked,
-    // All parts match, but some blocks don't match their checksums.
-    ChecksumMismatch,
-    // The integrity check found the blob readable, but the read fails.
-    ReadFailed,
-};
-
-TStringBuf GetVerdictName(EBlobVerdict verdict)
-{
-    switch (verdict) {
-        case EBlobVerdict::Healthy:
-            return "HEALTHY";
-        case EBlobVerdict::Replicating:
-            return "REPLICATING";
-        case EBlobVerdict::Degraded:
-            return "DEGRADED";
-        case EBlobVerdict::Broken:
-            return "BROKEN";
-        case EBlobVerdict::Unchecked:
-            return "UNCHECKED";
-        case EBlobVerdict::ChecksumMismatch:
-            return "CHECKSUM_MISMATCH";
-        case EBlobVerdict::ReadFailed:
-            return "READ_FAILED";
-    }
-
-    Y_UNREACHABLE();
-}
-
 EBlobVerdict ClassifyCheckIntegrityResult(
     const TEvBlobStorage::TEvCheckIntegrityResult& result)
 {
@@ -505,42 +467,42 @@ EBlobVerdict ClassifyCheckIntegrityResult(
 
     // Error replies may keep the default PS_OK and DS_OK.
     if (result.Status != NKikimrProto::OK) {
-        return EBlobVerdict::Unchecked;
+        return NProto::BLOB_VERDICT_UNCHECKED;
     }
 
     if (result.PlacementStatus == TResult::PS_BLOB_IS_LOST ||
         result.DataStatus == TResult::DS_ERROR)
     {
-        return EBlobVerdict::Broken;
+        return NProto::BLOB_VERDICT_BROKEN;
     }
 
     if (result.DataStatus == TResult::DS_UNKNOWN) {
-        return EBlobVerdict::Unchecked;
+        return NProto::BLOB_VERDICT_UNCHECKED;
     }
 
     switch (result.PlacementStatus) {
         case TResult::PS_OK:
-            return EBlobVerdict::Healthy;
+            return NProto::BLOB_VERDICT_HEALTHY;
         case TResult::PS_REPLICATION_IN_PROGRESS:
-            return EBlobVerdict::Replicating;
+            return NProto::BLOB_VERDICT_REPLICATING;
         case TResult::PS_BLOB_IS_RECOVERABLE:
-            return EBlobVerdict::Degraded;
+            return NProto::BLOB_VERDICT_DEGRADED;
         default:
-            return EBlobVerdict::Unchecked;
+            return NProto::BLOB_VERDICT_UNCHECKED;
     }
 }
 
 bool IsReadable(EBlobVerdict verdict)
 {
-    return verdict == EBlobVerdict::Healthy ||
-           verdict == EBlobVerdict::Replicating ||
-           verdict == EBlobVerdict::Degraded;
+    return verdict == NProto::BLOB_VERDICT_HEALTHY ||
+           verdict == NProto::BLOB_VERDICT_REPLICATING ||
+           verdict == NProto::BLOB_VERDICT_DEGRADED;
 }
 
 bool IsHealthy(EBlobVerdict verdict)
 {
-    return verdict == EBlobVerdict::Healthy ||
-           verdict == EBlobVerdict::Replicating;
+    return verdict == NProto::BLOB_VERDICT_HEALTHY ||
+           verdict == NProto::BLOB_VERDICT_REPLICATING;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -556,8 +518,8 @@ struct TBlobResult
     bool CheckSent = false;
     bool CheckReplied = false;
     // The verdict of the integrity check, kept when the read changes Verdict.
-    EBlobVerdict IntegrityVerdict = EBlobVerdict::Unchecked;
-    EBlobVerdict Verdict = EBlobVerdict::Unchecked;
+    EBlobVerdict IntegrityVerdict = NProto::BLOB_VERDICT_UNCHECKED;
+    EBlobVerdict Verdict = NProto::BLOB_VERDICT_UNCHECKED;
 
     // TEvCheckIntegrityResult fields, statuses as names.
     TString Status;
@@ -591,13 +553,13 @@ TString FormatBlobResult(const TLiveBlob& blob, const TBlobResult& result)
     TStringBuilder line;
     line << blob.BlobId.ToString() << " commit "
          << MakePartialBlobId(blob.BlobId).CommitId() << " group "
-         << blob.BSGroupId << ": " << GetVerdictName(result.Verdict)
-         << " Status# " << result.Status << " PlacementStatus# "
-         << result.PlacementStatus << " DataStatus# " << result.DataStatus
-         << " ErrorReason# " << result.ErrorReason << " DataInfo# "
-         << result.DataInfo;
+         << blob.BSGroupId << ": "
+         << NProto::EScanDiskBlobVerdict_Name(result.Verdict) << " Status# "
+         << result.Status << " PlacementStatus# " << result.PlacementStatus
+         << " DataStatus# " << result.DataStatus << " ErrorReason# "
+         << result.ErrorReason << " DataInfo# " << result.DataInfo;
 
-    if (result.Verdict == EBlobVerdict::ChecksumMismatch) {
+    if (result.Verdict == NProto::BLOB_VERDICT_CHECKSUM_MISMATCH) {
         line << " MismatchedBlocks# " << result.MismatchedBlockCount;
         TStringBuf separator = " ";
         for (const auto& mismatch: result.Mismatches) {
@@ -625,6 +587,40 @@ TString FormatBlobResult(const TLiveBlob& blob, const TBlobResult& result)
     }
 
     return line;
+}
+
+void FillBlobResultProto(
+    const TLiveBlob& blob,
+    const TBlobResult& result,
+    NProto::TScanDiskBlobResult& proto)
+{
+    LogoBlobIDFromLogoBlobID(blob.BlobId, proto.MutableBlobId());
+    proto.SetCommitId(MakePartialBlobId(blob.BlobId).CommitId());
+    proto.SetBSGroupId(blob.BSGroupId);
+    proto.SetVerdict(result.Verdict);
+    proto.SetIntegrityVerdict(result.IntegrityVerdict);
+
+    proto.SetStatus(result.Status);
+    proto.SetPlacementStatus(result.PlacementStatus);
+    proto.SetDataStatus(result.DataStatus);
+    proto.SetErrorReason(result.ErrorReason);
+    proto.SetDataInfo(result.DataInfo);
+
+    proto.SetMismatchedBlockCount(result.MismatchedBlockCount);
+    for (const auto& mismatch: result.Mismatches) {
+        auto& protoMismatch = *proto.AddMismatches();
+        if (mismatch.Block.BlockIndex != UnknownBlockIndex) {
+            protoMismatch.SetBlockIndex(mismatch.Block.BlockIndex);
+        }
+        protoMismatch.SetBlobOffset(mismatch.Block.BlobOffset);
+        protoMismatch.SetExpectedChecksum(mismatch.Block.ExpectedChecksum);
+        protoMismatch.SetActualChecksum(mismatch.ActualChecksum);
+    }
+
+    proto.SetNotRead(result.IsNotRead());
+    if (HasError(result.Error)) {
+        *proto.MutableError() = result.Error;
+    }
 }
 
 // Reads and compaction stop at the first mismatched block of a blob, so they
@@ -880,7 +876,7 @@ void TScanDiskBatchActor::VerifyChecksums(
     TBlobResult& result) const
 {
     if (actualChecksums.size() != blob.BlockCount) {
-        result.Verdict = EBlobVerdict::ReadFailed;
+        result.Verdict = NProto::BLOB_VERDICT_READ_FAILED;
         result.Error = MakeError(
             E_INVALID_STATE,
             TStringBuilder()
@@ -904,7 +900,7 @@ void TScanDiskBatchActor::VerifyChecksums(
 
     if (result.MismatchedBlockCount) {
         // All parts agree, so blobstorage can't repair the blob.
-        result.Verdict = EBlobVerdict::ChecksumMismatch;
+        result.Verdict = NProto::BLOB_VERDICT_CHECKSUM_MISMATCH;
         return;
     }
 
@@ -961,22 +957,22 @@ void TScanDiskBatchActor::AddResultsToResponse(const TActorContext& ctx)
         }
 
         switch (result.IntegrityVerdict) {
-            case EBlobVerdict::Unchecked:
+            case NProto::BLOB_VERDICT_UNCHECKED:
                 counts.SetUncheckedBlobs(counts.GetUncheckedBlobs() + 1);
                 break;
-            case EBlobVerdict::Replicating:
+            case NProto::BLOB_VERDICT_REPLICATING:
                 counts.SetReplicatingBlobs(counts.GetReplicatingBlobs() + 1);
                 break;
-            case EBlobVerdict::Degraded:
+            case NProto::BLOB_VERDICT_DEGRADED:
                 counts.SetDegradedBlobs(counts.GetDegradedBlobs() + 1);
                 break;
-            case EBlobVerdict::Broken:
+            case NProto::BLOB_VERDICT_BROKEN:
                 counts.SetBrokenBlobs(counts.GetBrokenBlobs() + 1);
                 break;
             default:
                 break;
         }
-        if (result.IntegrityVerdict != EBlobVerdict::Unchecked) {
+        if (result.IntegrityVerdict != NProto::BLOB_VERDICT_UNCHECKED) {
             counts.SetCheckedBlobs(counts.GetCheckedBlobs() + 1);
         }
         if (result.Read) {
@@ -986,14 +982,14 @@ void TScanDiskBatchActor::AddResultsToResponse(const TActorContext& ctx)
             counts.SetChecksumVerifiedBlobs(
                 counts.GetChecksumVerifiedBlobs() + 1);
         }
-        if (result.Verdict == EBlobVerdict::ChecksumMismatch) {
+        if (result.Verdict == NProto::BLOB_VERDICT_CHECKSUM_MISMATCH) {
             counts.SetChecksumMismatchBlobs(
                 counts.GetChecksumMismatchBlobs() + 1);
             // Only a blob with a result line raises the alert, so a blob the
             // disk deleted during the scan, or a failed batch, doesn't.
             ReportChecksumMismatch(VolumeLabels, blob, result);
         }
-        if (result.Verdict == EBlobVerdict::ReadFailed) {
+        if (result.Verdict == NProto::BLOB_VERDICT_READ_FAILED) {
             counts.SetReadFailedBlobs(counts.GetReadFailedBlobs() + 1);
         }
         if (result.IsNotRead()) {
@@ -1004,23 +1000,22 @@ void TScanDiskBatchActor::AddResultsToResponse(const TActorContext& ctx)
             continue;
         }
 
-        auto line = FormatBlobResult(blob, result);
-
         // One dead disk makes every blob it held degraded, and a short glitch
         // of a group leaves its blobs unchecked, so only the other results are
         // warnings.
-        const bool isWarning = result.Verdict == EBlobVerdict::Broken ||
-                               result.Verdict == EBlobVerdict::ReadFailed ||
-                               result.Verdict == EBlobVerdict::ChecksumMismatch;
+        const bool isWarning =
+            result.Verdict == NProto::BLOB_VERDICT_BROKEN ||
+            result.Verdict == NProto::BLOB_VERDICT_READ_FAILED ||
+            result.Verdict == NProto::BLOB_VERDICT_CHECKSUM_MISMATCH;
         LOG_LOG(
             ctx,
             isWarning ? NLog::PRI_WARN : NLog::PRI_INFO,
             TBlockStoreComponents::PARTITION_WORKER,
             "%s ScanDiskBatch: %s",
             LogTitle.c_str(),
-            line.c_str());
+            FormatBlobResult(blob, result).c_str());
 
-        Response.AddBlobResults(std::move(line));
+        FillBlobResultProto(blob, result, *Response.AddBlobResults());
     }
 }
 
@@ -1151,7 +1146,7 @@ void TScanDiskBatchActor::HandleReadBlobResponse(
     if (HasError(msg->GetError())) {
         // TReadBlobActor fails every read with E_REJECTED, which the client
         // would retry, so the error belongs to the blob and not the request.
-        result.Verdict = EBlobVerdict::ReadFailed;
+        result.Verdict = NProto::BLOB_VERDICT_READ_FAILED;
         result.Error = msg->GetError();
     } else {
         VerifyChecksums(blob, msg->BlockChecksums, result);

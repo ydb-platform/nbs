@@ -240,3 +240,172 @@ message TVolumeOperation
     // FQDN of the host where the tablet got message.
     string TabletHost = 6;
 }
+
+////////////////////////////////////////////////////////////////////////////////
+// ScanDiskBatch request/response.
+
+// Scans one batch of one partition. The scandisk action takes it as its input.
+// To scan the partition, send the next batch from the NextCursor and
+// ScanCommitId of the last response until IsCompleted. Send a failed batch
+// again as it is.
+message TScanDiskBatchRequest
+{
+    // Optional request headers.
+    THeaders Headers = 1;
+
+    string DiskId = 2;
+
+    // Number of blobs per batch. 0 means the default, 100.
+    uint32 BatchSize = 3;
+
+    // The volume routes the request by it.
+    uint32 PartitionIndex = 4;
+
+    // Also read the readable blobs that have no block checksums. The ones
+    // with checksums are always read and compared.
+    bool ReadAllBlobs = 5;
+
+    // Start the scan at blobs with this commit id. Can't be used with Cursor,
+    // which already says where the batch starts.
+    uint64 MinCommitId = 6;
+
+    // Scan only blobs with this commit id or an older one. 0 means no bound.
+    uint64 MaxCommitId = 7;
+
+    // Start the batch from the NextCursor of the previous one.
+    string Cursor = 8;
+
+    // Blobs checked and read in parallel. 0 means the default, 4.
+    uint32 MaxInFlight = 9;
+
+    // How long the batch waits for its checks and reads. The blobs without a
+    // result by then get a final one without it. 0 means the default, 25000.
+    uint32 BatchDeadlineMs = 10;
+
+    // Limit on DataInfo per blob. 0 means the default, 1024.
+    uint32 MaxDataInfoSize = 11;
+}
+
+// A blob is counted by its integrity verdict and by the outcome of its read.
+message TScanDiskBlobCounts
+{
+    // Rows skipped because no reader would read a block from them.
+    uint64 DeadBlobs = 1;
+
+    // Blobs with an integrity verdict: healthy, replicating, degraded or
+    // broken.
+    uint64 CheckedBlobs = 2;
+    uint64 ReplicatingBlobs = 3;
+    uint64 DegradedBlobs = 4;
+    uint64 BrokenBlobs = 5;
+    uint64 ChecksumVerifiedBlobs = 6;
+    uint64 ChecksumMismatchBlobs = 7;
+
+    // Blobs read in full: the ones with checksums, and with ReadAllBlobs the
+    // others too.
+    uint64 ReadBlobs = 8;
+
+    // Blobs dropped because the disk itself deleted them during the scan.
+    uint64 DeletedDuringScan = 9;
+
+    // Blobs left without a final verdict: no integrity verdict, a failed
+    // read, or a read not finished by the deadline. Scan their commit ids
+    // again to get one.
+    uint64 UncheckedBlobs = 10;
+    uint64 ReadFailedBlobs = 11;
+    uint64 NotReadBlobs = 12;
+}
+
+enum EScanDiskBlobVerdict
+{
+    // Never set: JSON leaves out zero values, and every verdict must show.
+    BLOB_VERDICT_UNSPECIFIED = 0;
+
+    BLOB_VERDICT_HEALTHY = 1;
+
+    // Healthy, and replication is still writing missing parts.
+    BLOB_VERDICT_REPLICATING = 2;
+
+    // Readable, but some parts are missing.
+    BLOB_VERDICT_DEGRADED = 3;
+
+    // Lost, or with parts that don't match each other.
+    BLOB_VERDICT_BROKEN = 4;
+
+    // No integrity verdict.
+    BLOB_VERDICT_UNCHECKED = 5;
+
+    // All parts match, but some blocks don't match their checksums.
+    BLOB_VERDICT_CHECKSUM_MISMATCH = 6;
+
+    // The integrity check found the blob readable, but the read failed.
+    BLOB_VERDICT_READ_FAILED = 7;
+}
+
+message TScanDiskChecksumMismatch
+{
+    // Unset when the blob meta doesn't say which block the offset holds.
+    optional uint32 BlockIndex = 1;
+
+    uint32 BlobOffset = 2;
+    uint32 ExpectedChecksum = 3;
+    uint32 ActualChecksum = 4;
+}
+
+// A blob that isn't healthy or replicating, or wasn't read.
+message TScanDiskBlobResult
+{
+    NKikimrProto.TLogoBlobID BlobId = 1;
+
+    // To get a final verdict, scan the blob again with MinCommitId and
+    // MaxCommitId set to it.
+    uint64 CommitId = 2;
+
+    uint32 BSGroupId = 3;
+
+    EScanDiskBlobVerdict Verdict = 4;
+
+    // The verdict of the integrity check, before the read could change it.
+    EScanDiskBlobVerdict IntegrityVerdict = 5;
+
+    // The reply to the integrity check, statuses by name. Empty without one.
+    string Status = 6;
+    string PlacementStatus = 7;
+    string DataStatus = 8;
+    string ErrorReason = 9;
+    string DataInfo = 10;
+
+    // Mismatches has the first 16 of them.
+    uint32 MismatchedBlockCount = 11;
+    repeated TScanDiskChecksumMismatch Mismatches = 12;
+
+    // The read didn't finish by the deadline.
+    bool NotRead = 13;
+
+    // Why the blob has no integrity verdict or wasn't read.
+    NCloud.NProto.TError Error = 14;
+}
+
+message TScanDiskBatchResponse
+{
+    // Optional error, set only if error happened.
+    NCloud.NProto.TError Error = 1;
+
+    // Where the next batch starts.
+    string NextCursor = 2;
+
+    // Pass it as MaxCommitId with NextCursor. The first batch caps
+    // MaxCommitId at the last commit of the partition, so that blobs written
+    // after it stay out of the scan.
+    uint64 ScanCommitId = 3;
+
+    // The partition has nothing left to scan.
+    bool IsCompleted = 4;
+
+    TScanDiskBlobCounts BlobCounts = 5;
+
+    repeated TScanDiskBlobResult BlobResults = 6;
+
+    // Optional response headers.
+    TResponseHeaders Headers = 1000;
+}

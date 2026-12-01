@@ -17,8 +17,6 @@
 
 #include <util/generic/algorithm.h>
 #include <util/generic/hash.h>
-#include <util/string/cast.h>
-#include <util/string/split.h>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
@@ -111,27 +109,18 @@ TScanResult ScanDiskBatch(
     return result;
 }
 
-const TString& FindBlobResult(
+const NProto::TScanDiskBlobResult& FindBlobResult(
     const NProto::TScanDiskBatchResponse& response,
     const TLogoBlobID& blobId)
 {
-    const auto prefix = blobId.ToString() + " ";
-    for (const auto& line: response.GetBlobResults()) {
-        if (line.StartsWith(prefix)) {
-            return line;
+    for (const auto& result: response.GetBlobResults()) {
+        if (LogoBlobIDFromLogoBlobID(result.GetBlobId()) == blobId) {
+            return result;
         }
     }
 
-    UNIT_FAIL("no result line for blob " << blobId);
-    return Default<TString>();
-}
-
-ui64 ParseCommitId(const TString& line)
-{
-    const auto words = StringSplitter(line).Split(' ').ToList<TString>();
-    UNIT_ASSERT_LT_C(2, words.size(), line);
-    UNIT_ASSERT_VALUES_EQUAL_C("commit", words[1], line);
-    return FromString<ui64>(words[2]);
+    UNIT_FAIL("no result for blob " << blobId);
+    return Default<NProto::TScanDiskBlobResult>();
 }
 
 void ReplyToCheckIntegrity(
@@ -686,13 +675,16 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
             0,
             response.GetBlobCounts().GetChecksumVerifiedBlobs());
 
-        const auto& line = FindBlobResult(response, blobId);
-        UNIT_ASSERT_STRING_CONTAINS(line, ": CHECKSUM_MISMATCH ");
-        UNIT_ASSERT_STRING_CONTAINS(line, " MismatchedBlocks# 1 ");
-        UNIT_ASSERT_STRING_CONTAINS(
-            line,
-            TStringBuilder() << " " << CorruptedBlockIndex << "/"
-                             << CorruptedBlobOffset << ": ");
+        const auto& result = FindBlobResult(response, blobId);
+        UNIT_ASSERT_EQUAL(
+            NProto::BLOB_VERDICT_CHECKSUM_MISMATCH,
+            result.GetVerdict());
+        UNIT_ASSERT_VALUES_EQUAL(1, result.GetMismatchedBlockCount());
+        UNIT_ASSERT_VALUES_EQUAL(1, result.MismatchesSize());
+        const auto& mismatch = result.GetMismatches(0);
+        UNIT_ASSERT(mismatch.HasBlockIndex());
+        UNIT_ASSERT_VALUES_EQUAL(CorruptedBlockIndex, mismatch.GetBlockIndex());
+        UNIT_ASSERT_VALUES_EQUAL(CorruptedBlobOffset, mismatch.GetBlobOffset());
 
         // The whole blob is read: the 6 blocks compaction kept.
         UNIT_ASSERT_VALUES_EQUAL(6 * DefaultBlockSize, requestedBytes);
@@ -743,11 +735,26 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
         UNIT_ASSERT_VALUES_EQUAL(1, response.GetBlobCounts().GetReadBlobs());
         UNIT_ASSERT_VALUES_EQUAL(1, response.BlobResultsSize());
 
-        const auto& line = FindBlobResult(response, blobIds[0]);
-        UNIT_ASSERT_STRING_CONTAINS(line, ": CHECKSUM_MISMATCH ");
-        UNIT_ASSERT_STRING_CONTAINS(line, " MismatchedBlocks# 1 0/0: ");
+        const auto& result = FindBlobResult(response, blobIds[0]);
+        UNIT_ASSERT_EQUAL(
+            NProto::BLOB_VERDICT_CHECKSUM_MISMATCH,
+            result.GetVerdict());
         // The integrity check found the parts consistent.
-        UNIT_ASSERT_STRING_CONTAINS(line, " PlacementStatus# PS_OK ");
+        UNIT_ASSERT_EQUAL(
+            NProto::BLOB_VERDICT_HEALTHY,
+            result.GetIntegrityVerdict());
+        UNIT_ASSERT_VALUES_EQUAL("PS_OK", result.GetPlacementStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlobCommitId(blobIds[0]),
+            result.GetCommitId());
+        UNIT_ASSERT_VALUES_EQUAL(1, result.GetMismatchedBlockCount());
+        UNIT_ASSERT_VALUES_EQUAL(1, result.MismatchesSize());
+        const auto& mismatch = result.GetMismatches(0);
+        UNIT_ASSERT_VALUES_EQUAL(0, mismatch.GetBlockIndex());
+        UNIT_ASSERT_VALUES_EQUAL(0, mismatch.GetBlobOffset());
+        UNIT_ASSERT_UNEQUAL(
+            mismatch.GetExpectedChecksum(),
+            mismatch.GetActualChecksum());
 
         UNIT_ASSERT_VALUES_EQUAL(1, digestMismatchCounter->Val());
     }
@@ -836,9 +843,13 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
                 1,
                 response.GetBlobCounts().GetReadFailedBlobs());
 
-            const auto& line = FindBlobResult(response, blobId);
-            UNIT_ASSERT_STRING_CONTAINS(line, ": READ_FAILED ");
-            UNIT_ASSERT_STRING_CONTAINS(line, "crafted error");
+            const auto& result = FindBlobResult(response, blobId);
+            UNIT_ASSERT_EQUAL(
+                NProto::BLOB_VERDICT_READ_FAILED,
+                result.GetVerdict());
+            UNIT_ASSERT_STRING_CONTAINS(
+                result.GetError().GetMessage(),
+                "crafted error");
         }
     }
 
@@ -880,9 +891,13 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
         UNIT_ASSERT_VALUES_EQUAL(0, response.GetBlobCounts().GetReadBlobs());
         UNIT_ASSERT_VALUES_EQUAL(BlobCount, response.BlobResultsSize());
         for (const auto& blobId: blobIds) {
-            const auto& line = FindBlobResult(response, blobId);
-            UNIT_ASSERT_STRING_CONTAINS(line, ": READ_FAILED ");
-            UNIT_ASSERT_STRING_CONTAINS(line, "crafted error");
+            const auto& result = FindBlobResult(response, blobId);
+            UNIT_ASSERT_EQUAL(
+                NProto::BLOB_VERDICT_READ_FAILED,
+                result.GetVerdict());
+            UNIT_ASSERT_STRING_CONTAINS(
+                result.GetError().GetMessage(),
+                "crafted error");
         }
 
         failReads = false;
@@ -927,10 +942,13 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
         UNIT_ASSERT_VALUES_EQUAL(0, response.GetBlobCounts().GetReadBlobs());
         UNIT_ASSERT_VALUES_EQUAL(1, response.BlobResultsSize());
 
-        const auto& line = FindBlobResult(response, blobIds[0]);
-        UNIT_ASSERT_STRING_CONTAINS(line, ": READ_FAILED ");
-        UNIT_ASSERT_STRING_CONTAINS(line, " Error# E_REJECTED ");
-        UNIT_ASSERT_STRING_CONTAINS(line, "crafted error");
+        const auto& result = FindBlobResult(response, blobIds[0]);
+        UNIT_ASSERT_EQUAL(NProto::BLOB_VERDICT_READ_FAILED, result.GetVerdict());
+        UNIT_ASSERT_EQUAL(NProto::BLOB_VERDICT_HEALTHY, result.GetIntegrityVerdict());
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, result.GetError().GetCode());
+        UNIT_ASSERT_STRING_CONTAINS(
+            result.GetError().GetMessage(),
+            "crafted error");
     }
 
     Y_UNIT_TEST(ShouldReportNotReadBlobByDeadline)
@@ -976,16 +994,22 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
         UNIT_ASSERT_VALUES_EQUAL(2, record.BlobResultsSize());
 
         {
-            const auto& line = FindBlobResult(record, blobIds[0]);
-            UNIT_ASSERT_STRING_CONTAINS(line, ": HEALTHY ");
-            UNIT_ASSERT(line.EndsWith(" NotRead"));
+            const auto& result = FindBlobResult(record, blobIds[0]);
+            UNIT_ASSERT_EQUAL(NProto::BLOB_VERDICT_HEALTHY, result.GetVerdict());
+            UNIT_ASSERT(result.GetNotRead());
+            UNIT_ASSERT(!result.HasError());
         }
 
         {
-            const auto& line = FindBlobResult(record, blobIds[1]);
-            UNIT_ASSERT_STRING_CONTAINS(line, ": UNCHECKED ");
-            UNIT_ASSERT_STRING_CONTAINS(line, " Error# E_TIMEOUT ");
-            UNIT_ASSERT_STRING_CONTAINS(line, "not sent");
+            const auto& result = FindBlobResult(record, blobIds[1]);
+            UNIT_ASSERT_EQUAL(
+                NProto::BLOB_VERDICT_UNCHECKED,
+                result.GetVerdict());
+            UNIT_ASSERT(!result.GetNotRead());
+            UNIT_ASSERT_VALUES_EQUAL(E_TIMEOUT, result.GetError().GetCode());
+            UNIT_ASSERT_STRING_CONTAINS(
+                result.GetError().GetMessage(),
+                "not sent");
         }
     }
 
@@ -1022,13 +1046,17 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
         UNIT_ASSERT_VALUES_EQUAL(1, record.GetBlobCounts().GetUncheckedBlobs());
         UNIT_ASSERT_VALUES_EQUAL(1, record.BlobResultsSize());
 
-        const auto& line = FindBlobResult(record, blobIds[0]);
-        UNIT_ASSERT_STRING_CONTAINS(line, ": UNCHECKED ");
-        UNIT_ASSERT_STRING_CONTAINS(line, " Error# E_TIMEOUT ");
-        UNIT_ASSERT_STRING_CONTAINS(line, "no CheckIntegrity reply");
+        const auto& result = FindBlobResult(record, blobIds[0]);
+        UNIT_ASSERT_EQUAL(NProto::BLOB_VERDICT_UNCHECKED, result.GetVerdict());
+        UNIT_ASSERT_VALUES_EQUAL(E_TIMEOUT, result.GetError().GetCode());
+        UNIT_ASSERT_STRING_CONTAINS(
+            result.GetError().GetMessage(),
+            "no CheckIntegrity reply");
+        // There was no reply to take the statuses from.
+        UNIT_ASSERT_VALUES_EQUAL("", result.GetStatus());
         UNIT_ASSERT_VALUES_EQUAL(
             GetBlobCommitId(blobIds[0]),
-            ParseCommitId(line));
+            result.GetCommitId());
     }
 
     Y_UNIT_TEST(ShouldReportLostBlobStillInBlobIndex)
@@ -1055,14 +1083,17 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
             response.GetBlobCounts().GetDeletedDuringScan());
         UNIT_ASSERT_VALUES_EQUAL(1, response.BlobResultsSize());
 
-        const auto& line = FindBlobResult(response, blobIds[0]);
-        UNIT_ASSERT_STRING_CONTAINS(line, ": BROKEN ");
-        UNIT_ASSERT_STRING_CONTAINS(line, " Status# OK ");
-        UNIT_ASSERT_STRING_CONTAINS(line, " PlacementStatus# PS_BLOB_IS_LOST ");
-        UNIT_ASSERT_STRING_CONTAINS(line, " DataInfo# crafted");
+        const auto& result = FindBlobResult(response, blobIds[0]);
+        UNIT_ASSERT_EQUAL(NProto::BLOB_VERDICT_BROKEN, result.GetVerdict());
+        UNIT_ASSERT_EQUAL(
+            NProto::BLOB_VERDICT_BROKEN,
+            result.GetIntegrityVerdict());
+        UNIT_ASSERT_VALUES_EQUAL("OK", result.GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL("PS_BLOB_IS_LOST", result.GetPlacementStatus());
+        UNIT_ASSERT_VALUES_EQUAL("crafted", result.GetDataInfo());
         UNIT_ASSERT_VALUES_EQUAL(
             GetBlobCommitId(blobIds[0]),
-            ParseCommitId(line));
+            result.GetCommitId());
     }
 
     Y_UNIT_TEST(ShouldDropBlobDeletedBetweenListingAndCheck)
@@ -1153,9 +1184,12 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
             response.GetBlobCounts().GetChecksumVerifiedBlobs());
         UNIT_ASSERT_VALUES_EQUAL(1, response.GetBlobCounts().GetReadBlobs());
         UNIT_ASSERT_VALUES_EQUAL(1, response.BlobResultsSize());
-        UNIT_ASSERT_STRING_CONTAINS(
-            FindBlobResult(response, blobIds[0]),
-            ": DEGRADED ");
+        const auto& result = FindBlobResult(response, blobIds[0]);
+        // The checksums match, so the read keeps the integrity verdict.
+        UNIT_ASSERT_EQUAL(NProto::BLOB_VERDICT_DEGRADED, result.GetVerdict());
+        UNIT_ASSERT_EQUAL(
+            NProto::BLOB_VERDICT_DEGRADED,
+            result.GetIntegrityVerdict());
     }
 
     Y_UNIT_TEST(ShouldReadOnlyReadableBlobs)
@@ -1228,13 +1262,15 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
                 response.GetBlobCounts().GetUncheckedBlobs());
             UNIT_ASSERT_VALUES_EQUAL(2, response.BlobResultsSize());
 
-            const auto& uncheckedLine =
+            const auto& uncheckedResult =
                 FindBlobResult(response, uncheckedBlobId);
-            UNIT_ASSERT_STRING_CONTAINS(uncheckedLine, ": UNCHECKED ");
-            UNIT_ASSERT_STRING_CONTAINS(uncheckedLine, " Status# ERROR ");
-            UNIT_ASSERT_STRING_CONTAINS(
-                FindBlobResult(response, lostBlobId),
-                ": BROKEN ");
+            UNIT_ASSERT_EQUAL(
+                NProto::BLOB_VERDICT_UNCHECKED,
+                uncheckedResult.GetVerdict());
+            UNIT_ASSERT_VALUES_EQUAL("ERROR", uncheckedResult.GetStatus());
+            UNIT_ASSERT_EQUAL(
+                NProto::BLOB_VERDICT_BROKEN,
+                FindBlobResult(response, lostBlobId).GetVerdict());
         }
     }
 
@@ -1402,7 +1438,7 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
         UNIT_ASSERT_VALUES_EQUAL(1, first.GetBlobCounts().GetUncheckedBlobs());
         UNIT_ASSERT_VALUES_EQUAL(1, first.BlobResultsSize());
 
-        const ui64 commitId = ParseCommitId(first.GetBlobResults(0));
+        const ui64 commitId = first.GetBlobResults(0).GetCommitId();
         UNIT_ASSERT_VALUES_EQUAL(GetBlobCommitId(uncheckedBlobId), commitId);
 
         auto request = MakeScanDiskBatchRequest(100);

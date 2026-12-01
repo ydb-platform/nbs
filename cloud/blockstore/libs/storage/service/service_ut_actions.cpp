@@ -226,22 +226,13 @@ TScanDiskBlobCounts SumBlobCounts(const TVector<TScanDiskResponse>& responses)
     return total;
 }
 
-// A result line starts with the blob id.
 TVector<TLogoBlobID> GetReportedBlobIds(
     const TVector<TScanDiskResponse>& responses)
 {
     TVector<TLogoBlobID> blobIds;
     for (const auto& response: responses) {
-        for (const auto& line: response.GetBlobResults()) {
-            TLogoBlobID blobId;
-            TString error;
-            UNIT_ASSERT_C(
-                TLogoBlobID::Parse(
-                    blobId,
-                    line.substr(0, line.find(' ')),
-                    error),
-                line << ": " << error);
-            blobIds.push_back(blobId);
+        for (const auto& result: response.GetBlobResults()) {
+            blobIds.push_back(LogoBlobIDFromLogoBlobID(result.GetBlobId()));
         }
     }
     Sort(blobIds);
