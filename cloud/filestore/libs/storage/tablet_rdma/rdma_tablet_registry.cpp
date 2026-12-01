@@ -37,19 +37,20 @@ void TRdmaTabletRegistry::RegisterPipe(
     const TActorId& pipeServerId,
     const TActorId& tabletActorId)
 {
+    auto newPipe =
+        std::make_shared<TRdmaTabletPipe>(pipeServerId, tabletActorId);
+
     auto guard = Guard(Lock);
     TabletPipes[tabletActorId].insert(pipeServerId);
 
-    auto& pipe = Pipes[pipeServerId];
-    if (pipe && pipe->TabletActorId == tabletActorId) {
+    auto [pipe, inserted] = Pipes.emplace(pipeServerId, newPipe);
+    if (inserted || pipe->second->TabletActorId == tabletActorId) {
         return;
     }
 
-    if (pipe) {
-        pipe->Gone = true;
-        EraseTabletPipe(pipe->TabletActorId, pipeServerId);
-    }
-    pipe = std::make_shared<TRdmaTabletPipe>(pipeServerId, tabletActorId);
+    pipe->second->Gone = true;
+    EraseTabletPipe(pipe->second->TabletActorId, pipeServerId);
+    pipe->second = std::move(newPipe);
 }
 
 void TRdmaTabletRegistry::UnregisterPipe(const TActorId& pipeServerId) noexcept
@@ -75,8 +76,10 @@ void TRdmaTabletRegistry::UnregisterTablet(
         if (tablet != TabletPipes.end()) {
             for (const auto& pipeServerId: tablet->second) {
                 auto pipe = Pipes.find(pipeServerId);
-                pipe->second->Gone = true;
-                Pipes.erase(pipe);
+                if (pipe != Pipes.end()) {
+                    pipe->second->Gone = true;
+                    Pipes.erase(pipe);
+                }
             }
             TabletPipes.erase(tablet);
         }

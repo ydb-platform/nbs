@@ -222,6 +222,10 @@ public:
             return error;
         }
 
+        if (!requestHandler) {
+            return MakeError(E_INVALID_STATE, "no handler for the connection");
+        }
+
         return TServerConnection{
             .RequestHandler = std::make_shared<TRequestHandler>(
                 std::move(requestHandler),

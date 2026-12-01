@@ -494,6 +494,21 @@ Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
         UNIT_ASSERT(!connection);
     }
 
+    Y_UNIT_TEST(ShouldRejectConnectWithoutRequestHandler)
+    {
+        TEnv env(4_KB);
+
+        const NActors::TActorId other(9, 10);
+        env.EndpointHandler->RequestHandlers[other] = nullptr;
+
+        auto [connection, error] =
+            env.Server->Connect(AsStringBuf(MakeExternalData(other)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_INVALID_STATE),
+            error.GetCode());
+        UNIT_ASSERT(!connection);
+    }
+
     Y_UNIT_TEST(ShouldSerializeEmptyResponse)
     {
         TEnv env(4_KB);
