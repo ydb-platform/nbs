@@ -1,10 +1,14 @@
 #include "tablet_proxy_actor.h"
 
 #include <cloud/filestore/libs/diagnostics/trace_serializer.h>
+#include <cloud/filestore/libs/rdma/protocol.h>
 #include <cloud/filestore/libs/service/filesystem_event.h>
 #include <cloud/filestore/libs/storage/api/service.h>
 #include <cloud/filestore/libs/storage/api/tablet.h>
 #include <cloud/filestore/libs/storage/core/probes.h>
+
+#include <cloud/storage/core/libs/common/connection_handler.h>
+#include <cloud/storage/core/libs/rdma/iface/client.h>
 
 #include <util/datetime/base.h>
 
@@ -97,6 +101,37 @@ void HandleServiceTraceInfo(
     }
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
+class TRdmaConnectionHandler final
+    : public IClientConnectionHandler
+{
+private:
+    TActorSystem* const ActorSystem;
+    const ui64 TabletId;
+
+public:
+    TRdmaConnectionHandler(TActorSystem* actorSystem, ui64 tabletId)
+        : ActorSystem(actorSystem)
+        , TabletId(tabletId)
+    {}
+
+    void HandleConnected() override
+    {
+        LOG_INFO_S(*ActorSystem, TFileStoreComponents::TABLET_PROXY,
+            "RDMA connection to tablet " << TabletId << " established");
+    }
+
+    void HandleDisconnected() override
+    {
+        LOG_WARN_S(*ActorSystem, TFileStoreComponents::TABLET_PROXY,
+            "RDMA connection to tablet " << TabletId << " lost");
+    }
+
+    void HandleUnavailable() override
+    {}
+};
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -104,11 +139,13 @@ void HandleServiceTraceInfo(
 TIndexTabletProxyActor::TIndexTabletProxyActor(
         TStorageConfigPtr config,
         ITraceSerializerPtr traceSerializer,
-        IFileSystemEventHandlerPtr fileSystemEventHandler)
+        IFileSystemEventHandlerPtr fileSystemEventHandler,
+        NCloud::NStorage::NRdma::IClientPtr rdmaClient)
     : TActor(&TThis::StateWork)
     , Config(std::move(config))
     , TraceSerializer(std::move(traceSerializer))
     , FileSystemEventHandler(std::move(fileSystemEventHandler))
+    , RdmaClient(std::move(rdmaClient))
     , ClientCache(CreateTabletPipeClientCache(*Config))
 {}
 
@@ -159,6 +196,7 @@ void TIndexTabletProxyActor::DestroyConnection(
     conn.Error = error;
 
     ProcessPendingRequests(ctx, conn);
+    ResetRdma(conn);
 
     ConnectionById.erase(conn.Id);
     ConnectionByTablet.erase(conn.TabletId);
@@ -300,6 +338,51 @@ void TIndexTabletProxyActor::NotifyFileSystemEventHandlerDisconnected(
     FileSystemEventHandler->OnDisconnect(GetFileSystemEventSourceId(tabletId));
 }
 
+void TIndexTabletProxyActor::RegisterRdmaPipeClient(
+    const TActorContext& ctx,
+    TConnection& conn)
+{
+    if (!conn.PipeServerId || !RdmaFileSystems.contains(conn.FileSystemId)) {
+        return;
+    }
+
+    LOG_DEBUG(ctx, TFileStoreComponents::TABLET_PROXY,
+        "Register pipe %s to tablet %lu for RDMA",
+        ToString(conn.PipeServerId).c_str(),
+        conn.TabletId);
+
+    auto request =
+        std::make_unique<TEvIndexTablet::TEvRegisterRdmaPipeClientRequest>();
+    request->Record.SetFileSystemId(conn.FileSystemId);
+
+    conn.RdmaRegistrationId = ++RequestId;
+    RdmaRegistrations[conn.RdmaRegistrationId] = conn.Id;
+
+    auto event = std::make_unique<IEventHandle>(
+        SelfId(),
+        SelfId(),
+        request.release(),
+        0,          // flags
+        conn.RdmaRegistrationId);
+    NCloud::PipeSend(
+        ctx,
+        ClientCache->Prepare(ctx, conn.TabletId),
+        std::move(event));
+}
+
+void TIndexTabletProxyActor::ResetRdma(TConnection& conn)
+{
+    conn.PipeServerId = {};
+
+    RdmaRegistrations.erase(conn.RdmaRegistrationId);
+    conn.RdmaRegistrationId = 0;
+
+    if (conn.RdmaEndpoint) {
+        conn.RdmaEndpoint->Stop();
+        conn.RdmaEndpoint.reset();
+    }
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 void TIndexTabletProxyActor::HandleClientConnected(
@@ -334,6 +417,9 @@ void TIndexTabletProxyActor::HandleClientConnected(
         conn->State = STARTED;
         ++conn->Generation;
     }
+
+    conn->PipeServerId = msg->ServerId;
+    RegisterRdmaPipeClient(ctx, *conn);
 }
 
 void TIndexTabletProxyActor::HandleClientDestroyed(
@@ -351,6 +437,10 @@ void TIndexTabletProxyActor::HandleClientDestroyed(
     Y_ABORT_UNLESS(conn);
 
     ClientCache->OnDisconnect(ev);
+
+    if (conn->PipeServerId == msg->ServerId) {
+        ResetRdma(*conn);
+    }
 
     auto error = MakeError(E_REJECTED, "connection broken");
     OnConnectionError(ctx, *conn, error);
@@ -410,6 +500,89 @@ void TIndexTabletProxyActor::HandleFileSystemEvent(
     if (FileSystemEventHandler) {
         FileSystemEventHandler->OnEvent(event);
     }
+}
+
+void TIndexTabletProxyActor::HandleEnableRdma(
+    const TEvIndexTabletProxy::TEvEnableRdma::TPtr& ev,
+    const TActorContext& ctx)
+{
+    if (!RdmaClient) {
+        return;
+    }
+
+    TString fileSystemId = ev->Get()->FileSystemId;
+    if (const auto* realId = Config->FindFileSystemIdByAlias(fileSystemId)) {
+        fileSystemId = *realId;
+    }
+
+    if (!RdmaFileSystems.insert(fileSystemId).second) {
+        return;
+    }
+
+    if (auto* conn = Connections.FindPtr(fileSystemId)) {
+        RegisterRdmaPipeClient(ctx, *conn);
+    }
+}
+
+void TIndexTabletProxyActor::HandleRegisterRdmaPipeClientResponse(
+    const TEvIndexTablet::TEvRegisterRdmaPipeClientResponse::TPtr& ev,
+    const TActorContext& ctx)
+{
+    const auto* msg = ev->Get();
+
+    auto it = RdmaRegistrations.find(ev->Cookie);
+    Y_ABORT_UNLESS(it != RdmaRegistrations.end());
+
+    TConnection* conn = ConnectionById[it->second];
+    Y_ABORT_UNLESS(conn);
+
+    RdmaRegistrations.erase(it);
+    conn->RdmaRegistrationId = 0;
+
+    if (HasError(msg->GetError())) {
+        LOG_INFO(ctx, TFileStoreComponents::TABLET_PROXY,
+            "Tablet %lu doesn't serve pipe %s over RDMA: %s",
+            conn->TabletId,
+            ToString(conn->PipeServerId).c_str(),
+            FormatError(msg->GetError()).c_str());
+        return;
+    }
+
+    const auto& endpoint = msg->Record.GetEndpoint();
+    if (!endpoint.GetHost() || !endpoint.GetPort()) {
+        LOG_INFO(ctx, TFileStoreComponents::TABLET_PROXY,
+            "Tablet %lu returned no RDMA endpoint for pipe %s",
+            conn->TabletId,
+            ToString(conn->PipeServerId).c_str());
+        return;
+    }
+
+    auto [rdmaEndpoint, error] = RdmaClient->StartEndpoint(
+        endpoint.GetHost(),
+        endpoint.GetPort(),
+        std::make_shared<TRdmaConnectionHandler>(
+            ctx.ActorSystem(),
+            conn->TabletId),
+        TTabletRdmaProtocol::SerializePipeServerId(conn->PipeServerId));
+
+    if (HasError(error)) {
+        LOG_WARN(ctx, TFileStoreComponents::TABLET_PROXY,
+            "Cannot start RDMA endpoint %s:%u for tablet %lu: %s",
+            endpoint.GetHost().c_str(),
+            endpoint.GetPort(),
+            conn->TabletId,
+            FormatError(error).c_str());
+        return;
+    }
+
+    LOG_INFO(ctx, TFileStoreComponents::TABLET_PROXY,
+        "Started RDMA endpoint %s:%u for tablet %lu, pipe %s",
+        endpoint.GetHost().c_str(),
+        endpoint.GetPort(),
+        conn->TabletId,
+        ToString(conn->PipeServerId).c_str());
+
+    conn->RdmaEndpoint = std::move(rdmaEndpoint);
 }
 
 template <typename TMethod>
@@ -580,6 +753,21 @@ bool TIndexTabletProxyActor::HandleRequests(STFUNC_SIG)
 #undef FILESTORE_HANDLE_METHOD
 }
 
+bool TIndexTabletProxyActor::HandleRdmaRegistration(STFUNC_SIG)
+{
+    using TResponse = TEvIndexTablet::TEvRegisterRdmaPipeClientResponse;
+
+    if (ev->GetTypeRewrite() != TResponse::EventType ||
+        !RdmaRegistrations.contains(ev->Cookie))
+    {
+        return false;
+    }
+
+    auto* x = reinterpret_cast<TResponse::TPtr*>(&ev);
+    HandleRegisterRdmaPipeClientResponse(*x, ActorContext());
+    return true;
+}
+
 bool TIndexTabletProxyActor::LogLateMessage(STFUNC_SIG)
 {
     auto ctx(ActorContext());
@@ -623,9 +811,10 @@ STFUNC(TIndexTabletProxyActor::StateWork)
 
         HFunc(TEvSSProxy::TEvDescribeFileStoreResponse, HandleDescribeFileStoreResponse);
         HFunc(TEvIndexTabletProxy::TEvFileSystemEvent, HandleFileSystemEvent);
+        HFunc(TEvIndexTabletProxy::TEvEnableRdma, HandleEnableRdma);
 
         default:
-            if (!HandleRequests(ev)) {
+            if (!HandleRdmaRegistration(ev) && !HandleRequests(ev)) {
                 HandleUnexpectedEvent(
                     ev,
                     TFileStoreComponents::TABLET_PROXY,

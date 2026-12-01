@@ -234,7 +234,8 @@ ui32 TTestEnv::AddDynamicNode()
     auto tabletProxy = CreateIndexTabletProxy(
         StorageConfig,
         TraceSerializer,
-        MultiFileSystemEventHandler);
+        MultiFileSystemEventHandler,
+        Config.RdmaClient);
     auto tabletProxyId = Runtime.Register(
         tabletProxy.release(),
         nodeIdx,

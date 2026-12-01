@@ -732,6 +732,65 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         }
     }
 
+    struct TRdmaActivity
+    {
+        TString EnabledFileSystems;
+        ui32 RegistrationRequests = 0;
+    };
+
+    TRdmaActivity CreateSessionAndCollectRdmaActivity(
+        NProto::TStorageConfig config,
+        const TShardedFileSystemConfig& fsConfig)
+    {
+        CREATE_ENV_AND_SHARDED_FILESYSTEM();
+
+        TVector<TString> fileSystemIds;
+        ui32 registrationRequests = 0;
+        env.GetRuntime().SetEventFilter(
+            [&] (auto& runtime, TAutoPtr<IEventHandle>& e) {
+                Y_UNUSED(runtime);
+                switch (e->GetTypeRewrite()) {
+                    case TEvIndexTabletProxy::EvEnableRdma: {
+                        const auto* msg =
+                            e->Get<TEvIndexTabletProxy::TEvEnableRdma>();
+                        fileSystemIds.push_back(msg->FileSystemId);
+                        break;
+                    }
+                    case TEvIndexTablet::EvRegisterRdmaPipeClientRequest: {
+                        ++registrationRequests;
+                        break;
+                    }
+                }
+                return false;
+            });
+
+        auto headers = service.InitSession(fsConfig.FsId, "client");
+
+        // opens a pipe from the tablet proxy to a shard
+        headers.FileSystemId = fsConfig.Shard1Id;
+        service.CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file"));
+
+        return {JoinSeq(",", fileSystemIds), registrationRequests};
+    }
+
+    SERVICE_TEST(ShouldEnableRdmaInTabletProxyIfTabletReportsItToSession)
+    {
+        TShardedFileSystemConfig fsConfig;
+
+        auto activity = CreateSessionAndCollectRdmaActivity(config, fsConfig);
+        UNIT_ASSERT_VALUES_EQUAL("", activity.EnabledFileSystems);
+        UNIT_ASSERT_VALUES_EQUAL(0, activity.RegistrationRequests);
+
+        config.SetTabletDirectRdmaEnabled(true);
+
+        activity = CreateSessionAndCollectRdmaActivity(config, fsConfig);
+        UNIT_ASSERT_VALUES_EQUAL(
+            JoinSeq(",", fsConfig.MainAndShardIds()),
+            activity.EnabledFileSystems);
+        // the tablet proxy has no RDMA client
+        UNIT_ASSERT_VALUES_EQUAL(0, activity.RegistrationRequests);
+    }
+
     SERVICE_TEST(
         ShouldRemoveStaleSessionFromShardDuringSyncAfterDestroyPushFails)
     {

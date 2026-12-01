@@ -4,12 +4,14 @@
 
 #include <cloud/filestore/libs/service/public.h>
 #include <cloud/filestore/libs/storage/api/ss_proxy.h>
+#include <cloud/filestore/libs/storage/api/tablet.h>
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
 #include <cloud/filestore/libs/storage/core/config.h>
 #include <cloud/filestore/libs/storage/core/request_info.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/kikimr/helpers.h>
+#include <cloud/storage/core/libs/rdma/iface/public.h>
 
 #include <contrib/ydb/core/tablet/tablet_pipe_client_cache.h>
 #include <contrib/ydb/core/protos/flat_scheme_op.pb.h>
@@ -24,6 +26,7 @@
 #include <util/generic/deque.h>
 #include <util/generic/string.h>
 #include <util/generic/hash.h>
+#include <util/generic/hash_set.h>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -51,6 +54,13 @@ class TIndexTabletProxyActor final
         ui32 Generation = 0;
         NProto::TError Error;
         TString Path;
+
+        NActors::TActorId PipeServerId;
+        // Cookie of the pending "RegisterRdmaPipeClient" request. Kept here
+        // to drop the request from "RdmaRegistrations" without a scan when
+        // the pipe breaks or reconnects.
+        ui64 RdmaRegistrationId = 0;
+        NCloud::NStorage::NRdma::IClientEndpointPtr RdmaEndpoint;
 
         TDeque<NActors::IEventHandlePtr> Requests;
 
@@ -82,6 +92,7 @@ private:
     const TStorageConfigPtr Config;
     const ITraceSerializerPtr TraceSerializer;
     const IFileSystemEventHandlerPtr FileSystemEventHandler;
+    const NCloud::NStorage::NRdma::IClientPtr RdmaClient;
 
     ui64 ConnectionId = 0;
     THashMap<TString, TConnection> Connections;
@@ -93,11 +104,15 @@ private:
 
     std::unique_ptr<NKikimr::NTabletPipe::IClientCache> ClientCache;
 
+    THashSet<TString> RdmaFileSystems;
+    THashMap<ui64, ui64> RdmaRegistrations;
+
 public:
     TIndexTabletProxyActor(
         TStorageConfigPtr config,
         ITraceSerializerPtr traceSerializer,
-        IFileSystemEventHandlerPtr fileSystemEventHandler);
+        IFileSystemEventHandlerPtr fileSystemEventHandler,
+        NCloud::NStorage::NRdma::IClientPtr rdmaClient);
 
 private:
     TConnection& CreateConnection(const TString& fileSystemId);
@@ -143,6 +158,12 @@ private:
         const NActors::TActorContext& ctx,
         ui64 tabletId);
 
+    void RegisterRdmaPipeClient(
+        const NActors::TActorContext& ctx,
+        TConnection& conn);
+
+    void ResetRdma(TConnection& conn);
+
 private:
     void HandleClientConnected(
         NKikimr::TEvTabletPipe::TEvClientConnected::TPtr& ev,
@@ -160,6 +181,14 @@ private:
         const TEvIndexTabletProxy::TEvFileSystemEvent::TPtr& ev,
         const NActors::TActorContext& ctx);
 
+    void HandleEnableRdma(
+        const TEvIndexTabletProxy::TEvEnableRdma::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    void HandleRegisterRdmaPipeClientResponse(
+        const TEvIndexTablet::TEvRegisterRdmaPipeClientResponse::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
     void HandlePoisonPill(
         const NActors::TEvents::TEvPoisonPill::TPtr& ev,
         const NActors::TActorContext& ctx);
@@ -175,6 +204,7 @@ private:
         TAutoPtr<NActors::IEventHandle>& ev);
 
     bool HandleRequests(STFUNC_SIG);
+    bool HandleRdmaRegistration(STFUNC_SIG);
     bool LogLateMessage(STFUNC_SIG);
 
     STFUNC(StateWork);

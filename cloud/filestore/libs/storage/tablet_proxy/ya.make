@@ -6,9 +6,11 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/filestore/libs/rdma
     cloud/filestore/libs/service
     cloud/filestore/libs/storage/api
     cloud/filestore/libs/storage/core
+    cloud/storage/core/libs/rdma/iface
     contrib/ydb/core/tablet
 )
 
