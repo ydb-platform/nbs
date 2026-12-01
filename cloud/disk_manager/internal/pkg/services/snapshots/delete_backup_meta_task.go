@@ -95,12 +95,6 @@ func (t *deleteBackupMetaTask) deleteSnapshotBackup(
 		return err
 	}
 
-	// The meta lies in snapshots/<disk_id>/<snapshot_id>/meta.json. A snapshot
-	// whose record has no disk ID has no valid key for it.
-	if len(snapshotBackupID.DiskID) == 0 {
-		return nil
-	}
-
 	return t.backupS3.DeleteSnapshotMeta(
 		ctx,
 		snapshotBackupID.DiskID,

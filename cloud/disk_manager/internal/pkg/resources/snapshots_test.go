@@ -950,8 +950,8 @@ func TestSnapshotsBackupQueueTracksScheduledAttempts(t *testing.T) {
 	}, queue)
 }
 
-// A snapshot whose record has no disk ID is deleted as any other: its backup
-// is queued for deletion with an empty disk ID.
+// A snapshot whose record has no disk ID is deleted as any other. It has no
+// backup, so nothing is queued for deletion.
 func TestSnapshotsDeletionOfSnapshotWithoutDisk(t *testing.T) {
 	ctx, cancel := context.WithCancel(newContext())
 	defer cancel()
@@ -988,11 +988,7 @@ func TestSnapshotsDeletionOfSnapshotWithoutDisk(t *testing.T) {
 	snapshotBackupIDsForDeletion, err :=
 		storage.GetSnapshotBackupDeleteQueue(ctx, 10)
 	require.NoError(t, err)
-	require.Equal(
-		t,
-		[]SnapshotBackupID{{SnapshotID: "snapshot"}},
-		snapshotBackupIDsForDeletion,
-	)
+	require.Empty(t, snapshotBackupIDsForDeletion)
 
 	// Only a deleting snapshot becomes deleted.
 	err = storage.SnapshotDeleted(ctx, snapshot.ID, time.Now())

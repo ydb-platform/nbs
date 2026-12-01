@@ -698,8 +698,11 @@ func (s *storageYDB) deleteSnapshot(
 		if err != nil {
 			return nil, err
 		}
+	}
 
-		// A snapshot whose record has no disk ID is queued with an empty one.
+	// A snapshot whose record has no disk ID has no backup to delete: the meta
+	// of a backup lies under the disk.
+	if s.backupEnabled && len(state.diskID) != 0 {
 		_, err = tx.Execute(ctx, fmt.Sprintf(`
 			--!syntax_v1
 			pragma TablePathPrefix = "%v";
