@@ -16,7 +16,8 @@ namespace NCloud::DM {
 // on the same mapping must not overlap, even between instances. Updates are not
 // transactional, so an error may still be returned even after partially
 // changing the mapping. The backing device's readonly state is expected to
-// remain unchanged through the mapping lifetime
+// remain unchanged through the mapping lifetime. mappedPath is assumed to be
+// managed by NBS, not udev (e.g. /dev/mapper/nbs1)
 struct IDeviceMapper
 {
     virtual ~IDeviceMapper() = default;
@@ -27,8 +28,7 @@ struct IDeviceMapper
         const TString& path,
         const TString& mappedPath) = 0;
 
-    // Requires the original backing device node, so the node cleanup can fail
-    // even if the mapping is absent or has been successfully removed.
+    // Unlinks mappedPath even if the mapping is absent.
     virtual NThreading::TFuture<NProto::TError> Remove(
         const TString& path,
         const TString& mappedPath) = 0;
@@ -42,6 +42,8 @@ struct IDeviceMapper
 
 using IDeviceMapperPtr = std::shared_ptr<IDeviceMapper>;
 
-IDeviceMapperPtr CreateDeviceMapper(TString mapperDir);
+// Full path to the control device, e.g. /dev/mapper/control. Device node paths
+// are supplied independently to Create, Remove and Resize.
+IDeviceMapperPtr CreateDeviceMapper(TString controlPath);
 
 }   // namespace NCloud::DM
