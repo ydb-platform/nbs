@@ -8,6 +8,7 @@ IF (SANITIZER_TYPE)
 ENDIF()
 
 SRCS(
+    bad_xattr_cache.cpp
     main.cpp
 )
 
