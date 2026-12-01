@@ -1,5 +1,7 @@
 #include "part_ut.h"
 
+#include <cloud/blockstore/libs/diagnostics/critical_events.h>
+#include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
 #include <cloud/blockstore/libs/kikimr/helpers.h>
 #include <cloud/blockstore/libs/storage/api/volume.h>
 #include <cloud/blockstore/libs/storage/partition/part_events_private.h>
@@ -707,6 +709,13 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
 
         const auto blobIds = WriteBlobs(partition, 1);
 
+        NMonitoring::TDynamicCountersPtr counters =
+            new NMonitoring::TDynamicCounters();
+        InitCriticalEventsCounter(counters);
+        const auto digestMismatchCounter = counters->GetCounter(
+            GetAppCriticalEventForBlockDigestMismatchInBlob(),
+            true);
+
         // The same corruption in every part: only the checksums show it.
         runtime->SetEventFilter(
             [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
@@ -739,6 +748,8 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
         UNIT_ASSERT_STRING_CONTAINS(line, " MismatchedBlocks# 1 0/0: ");
         // The integrity check found the parts consistent.
         UNIT_ASSERT_STRING_CONTAINS(line, " PlacementStatus# PS_OK ");
+
+        UNIT_ASSERT_VALUES_EQUAL(1, digestMismatchCounter->Val());
     }
 
     Y_UNIT_TEST(ShouldNotReadBlobsWithoutChecksumsInScanDiskBatch)

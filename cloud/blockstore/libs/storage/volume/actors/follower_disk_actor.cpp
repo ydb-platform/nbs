@@ -182,6 +182,7 @@ bool TFollowerDiskActor::OnMessage(
         BLOCKSTORE_FORWARD_TO_LEADER_PARTITION(
             GetRebuildMetadataStatus,
             TEvVolume);
+        BLOCKSTORE_FORWARD_TO_LEADER_PARTITION(ScanDiskBatch, TEvVolume);
         BLOCKSTORE_FORWARD_TO_LEADER_PARTITION(CheckRange, TEvVolume);
 
         // ClientId changed event.

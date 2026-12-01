@@ -1,5 +1,6 @@
 #include "part_actor.h"
 
+#include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/storage/partition/model/blob_liveness.h>
 #include <cloud/blockstore/libs/storage/partition_common/actor_read_blob.h>
 
@@ -626,6 +627,30 @@ TString FormatBlobResult(const TLiveBlob& blob, const TBlobResult& result)
     return line;
 }
 
+// Reads and compaction stop at the first mismatched block of a blob, so they
+// report one event per blob read. The scan reports the same way.
+void ReportChecksumMismatch(
+    const TVolumeLabelsConstPtr& volumeLabels,
+    const TLiveBlob& blob,
+    const TBlobResult& result)
+{
+    const auto& block = result.Mismatches.front().Block;
+    const TPrintableValue blockIndex =
+        block.BlockIndex == UnknownBlockIndex
+            ? TPrintableValue(TStringBuf("unknown"))
+            : TPrintableValue(block.BlockIndex);
+
+    ReportBlockDigestMismatchInBlob(
+        volumeLabels,
+        TStringBuilder() << "ScanDiskBatch found "
+                         << result.MismatchedBlockCount
+                         << " mismatched blocks in blob",
+        TCritEventParams{
+            {"BlockIndex", blockIndex},
+            {"blobOffset", block.BlobOffset},
+            {"blob", blob.BlobId.ToString()}});
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 // Checks the blobs of one batch, reads the readable ones with block checksums,
@@ -645,6 +670,7 @@ private:
     const TInstant Deadline;
     const ui32 MaxDataInfoSize;
     const TString LogTitle;
+    const TVolumeLabelsConstPtr VolumeLabels;
     const TVector<TLiveBlob> Blobs;
 
     NProto::TScanDiskBatchResponse Response;
@@ -671,6 +697,7 @@ public:
         TInstant deadline,
         ui32 maxDataInfoSize,
         TString logTitle,
+        TVolumeLabelsConstPtr volumeLabels,
         TVector<TLiveBlob> blobs,
         NProto::TScanDiskBatchResponse response);
 
@@ -731,6 +758,7 @@ TScanDiskBatchActor::TScanDiskBatchActor(
     TInstant deadline,
     ui32 maxDataInfoSize,
     TString logTitle,
+    TVolumeLabelsConstPtr volumeLabels,
     TVector<TLiveBlob> blobs,
     NProto::TScanDiskBatchResponse response)
     : RequestInfo(std::move(requestInfo))
@@ -741,6 +769,7 @@ TScanDiskBatchActor::TScanDiskBatchActor(
     , Deadline(deadline)
     , MaxDataInfoSize(maxDataInfoSize)
     , LogTitle(std::move(logTitle))
+    , VolumeLabels(std::move(volumeLabels))
     , Blobs(std::move(blobs))
     , Response(std::move(response))
     , Results(Blobs.size())
@@ -960,6 +989,9 @@ void TScanDiskBatchActor::AddResultsToResponse(const TActorContext& ctx)
         if (result.Verdict == EBlobVerdict::ChecksumMismatch) {
             counts.SetChecksumMismatchBlobs(
                 counts.GetChecksumMismatchBlobs() + 1);
+            // Only a blob with a result line raises the alert, so a blob the
+            // disk deleted during the scan, or a failed batch, doesn't.
+            ReportChecksumMismatch(VolumeLabels, blob, result);
         }
         if (result.Verdict == EBlobVerdict::ReadFailed) {
             counts.SetReadFailedBlobs(counts.GetReadFailedBlobs() + 1);
@@ -1399,6 +1431,7 @@ void TPartitionActor::CompleteScanDiskBatch(
             batchRequest.Deadline,
             batchRequest.MaxDataInfoSize,
             LogTitle.GetWithTime(),
+            VolumeLabels,
             std::move(args.LiveBlobs),
             std::move(response)));
 
