@@ -19,7 +19,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <functional>
 #include <memory>
 #include <utility>
 
@@ -37,82 +36,14 @@ constexpr ui32 QuorumMirrorGroupType = 1;
 
 struct TQuorumState: TGroupState
 {
-    TVector<TDeviceProxyPtr> Proxies;
     ui32 WriteQuorum = 0;
 
     std::atomic<ui32> Selector = 0;
-
-    // Highest lsn the group has acked so far. Readers use it as a basic filter
-    // for the devices.
-    silk::FiberSequencer QuorumLsn;
-
-    // Highest lsn acked by every device.
-    silk::FiberSequencer LowWatermarkLsn;
-    ui64 LowWatermarkPushed = 0;
 
     using TGroupState::TGroupState;
 };
 
 using TQuorumStatePtr = std::shared_ptr<TQuorumState>;
-
-////////////////////////////////////////////////////////////////////////////////
-
-using TProxyCall = std::function<
-    NProto::TError(TFastShardContext& ctx, ui32 index, TDeviceProxy& proxy)>;
-
-struct TProxyCallParams
-{
-    const TProxyCall* Call;
-    TDeviceProxy* Proxy;
-    ui32 Index;
-    TFastShardContext* Ctx;
-    NProto::TError* Error;
-};
-
-int ProxyCallFiberMain(TProxyCallParams* params) noexcept
-{
-    *params->Error =
-        (*params->Call)(*params->Ctx, params->Index, *params->Proxy);
-    return 0;
-}
-
-NProto::TError ForEachProxy(
-    TFastShardContext& ctx,
-    const TQuorumState& state,
-    const TProxyCall& call)
-{
-    const ui32 count = state.Proxies.size();
-    TVector<silk::FiberFuture> futures(count);
-    TVector<NProto::TError> errors(count);
-
-    for (ui32 i = 0; i < count; ++i) {
-        const int r = silk::FiberScheduler::run(
-            ProxyCallFiberMain,
-            TProxyCallParams{
-                .Call = &call,
-                .Proxy = state.Proxies[i].get(),
-                .Index = i,
-                .Ctx = &ctx,
-                .Error = &errors[i]},
-            &futures[i]);
-        if (r) {
-            errors[i] = MakeSpawnError(r);
-            futures[i].set(0);
-        }
-    }
-
-    for (auto& future: futures) {
-        future.wait();
-    }
-
-    for (const auto& error: errors) {
-        if (HasError(error)) {
-            return error;
-        }
-    }
-
-    return {};
-}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -169,32 +100,6 @@ int WriteDispatchFiberMain(TWriteDispatchParams* params) noexcept
 
     params->Op->Finish(state);
     return 0;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-NProto::TError ValidateGroupConfigAndInitIfNeeded(
-    TFastShardContext& ctx,
-    const TQuorumState& state)
-{
-    return ForEachProxy(
-        ctx,
-        state,
-        [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
-        {
-            auto error = ValidateDevice(
-                ctx,
-                state.Config,
-                QuorumMirrorGroupType,
-                proxy);
-            if (HasError(error)) {
-                SILK_ERROR(
-                    "sg device validation failed: %s",
-                    FormatError(error).c_str());
-            }
-
-            return error;
-        });
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -351,42 +256,6 @@ NProto::TError RebuildJournal(TFastShardContext& ctx, TQuorumState& state)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void PushLowWatermarkLoop(TFastShardContext& ctx, TQuorumState& state)
-{
-    const ui64 watermark = state.LowWatermarkLsn.get();
-    if (watermark <= state.LowWatermarkPushed) {
-        return;
-    }
-
-    ForEachProxy(
-        ctx,
-        state,
-        [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
-            -> NProto::TError
-        {
-            PushLowWatermark(ctx, state.Health, proxy, watermark);
-            return {};
-        });
-    state.LowWatermarkPushed = watermark;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-void RenewSessionsLoop(TFastShardContext& ctx, TQuorumState& state)
-{
-    ForEachProxy(
-        ctx,
-        state,
-        [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
-            -> NProto::TError
-        {
-            RenewSession(ctx, state.Health, proxy, state.Generation);
-            return {};
-        });
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
 class TQuorumMirroredStorageGroup final: public IStorageGroup
 {
 private:
@@ -431,20 +300,7 @@ public:
 
     void TearDown() override
     {
-        State->Stop();
-
-        TFastShardContext ctx(State->RequestId++);
-        auto error = ForEachProxy(
-            ctx,
-            *State,
-            [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
-            {
-                return proxy.Release(ctx, State->Generation);
-            });
-
-        if (HasError(error)) {
-            SILK_WARN("sg release error=%s", FormatError(error).c_str());
-        }
+        ReleaseDevices(*State);
     }
 
     NProto::TError WriteLogRecord(
@@ -525,29 +381,17 @@ public:
 private:
     TResultOrError<ui64> DoInit(TFastShardContext& ctx)
     {
-        auto error = ForEachProxy(
-            ctx,
-            *State,
-            [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
-            {
-                return proxy.Acquire(ctx, State->Generation);
-            });
-
+        auto error = AcquireDevices(ctx, *State);
         if (HasError(error)) {
             return error;
         }
 
-        // launch reacquire loop immediately
-        auto loop = RunLoop(
-            State,
-            State->Config.ReacquirePeriod,
-            RenewSessionsLoop);
-        if (HasError(loop)) {
-            return loop.GetError();
+        error = StartRenewSessionsLoop(State);
+        if (HasError(error)) {
+            return error;
         }
-        State->Loops.push_back(loop.ExtractResult());
 
-        error = ValidateGroupConfigAndInitIfNeeded(ctx, *State);
+        error = ValidateDevices(ctx, *State, QuorumMirrorGroupType);
         if (HasError(error)) {
             return error;
         }
@@ -562,14 +406,10 @@ private:
             return MakeError(E_REJECTED, "storage group is shutting down");
         }
 
-        loop = RunLoop(
-            State,
-            State->Config.LowWatermarkPeriod,
-            PushLowWatermarkLoop);
-        if (HasError(loop)) {
-            return loop.GetError();
+        error = StartLowWatermarkLoop(State);
+        if (HasError(error)) {
+            return error;
         }
-        State->Loops.push_back(loop.ExtractResult());
 
         State->Initialized = true;
         return State->QuorumLsn.get();

@@ -11,6 +11,7 @@
 #include <silk/fibers/event.h>
 #include <silk/fibers/future.h>
 #include <silk/fibers/mutex.h>
+#include <silk/fibers/sequencer.h>
 
 #include <util/datetime/base.h>
 #include <util/generic/vector.h>
@@ -24,10 +25,8 @@
 namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
+// Layout header for initialized groups. Pages 1-7 reserved for the future.
 
-/**
- * Layout header for initialized groups. Pages 1-7 reserved for the future
- */
 struct TStorageGroupHeader
 {
     static constexpr ui64 Magic = 0x4653545348415244; // FSTSHARD
@@ -45,15 +44,12 @@ static_assert(sizeof(TStorageGroupHeader) == 24);
 static_assert(std::is_trivially_copyable_v<TStorageGroupHeader>);
 
 ////////////////////////////////////////////////////////////////////////////////
+// Shift page # to and from physical offset.
 
-// The header takes the first pages of a device: the caller's page numbers
-// start past them.
 NProto::TError ShiftToDevice(NProto::TWriteLogRecordRequest& request);
 NProto::TError ShiftToDevice(NProto::TReadPagesRequest& request);
 NProto::TError ShiftToClient(TVector<TPageGroup>* pageGroups);
 
-// Checks the device's header, writing one to a blank device, and seeds the
-// proxy with the lsn the device has acked.
 NProto::TError ValidateDevice(
     TFastShardContext& ctx,
     const TStorageGroupConfig& config,
@@ -61,7 +57,25 @@ NProto::TError ValidateDevice(
     TDeviceProxy& proxy);
 
 ////////////////////////////////////////////////////////////////////////////////
+// A periodic job of the group, with sync stop in TearDown.
 
+struct TLoop
+{
+    TDuration Period;
+
+    // False stops the loop.
+    std::function<bool()> Body;
+    silk::FiberEvent Stop;
+    silk::FiberFuture Done;
+};
+
+using TLoopPtr = std::shared_ptr<TLoop>;
+
+TResultOrError<TLoopPtr> RunLoop(TDuration period, std::function<bool()> body);
+
+////////////////////////////////////////////////////////////////////////////////
+
+// TODO-6957: get rid of it, gracefully handle errors
 class TGroupHealth
 {
 public:
@@ -80,25 +94,6 @@ private:
     std::atomic<bool> BrokenFlag{false};
 };
 
-////////////////////////////////////////////////////////////////////////////////
-
-// A periodic job of the group, with sync stop in TearDown.
-struct TLoop
-{
-    TDuration Period;
-    // One round; false once the group is gone or broken.
-    std::function<bool()> Tick;
-    silk::FiberEvent Stop;
-    silk::FiberFuture Done;
-};
-
-using TLoopPtr = std::shared_ptr<TLoop>;
-
-TResultOrError<TLoopPtr> RunLoop(TDuration period, std::function<bool()> tick);
-
-////////////////////////////////////////////////////////////////////////////////
-
-// What every group keeps whatever its devices.
 struct TGroupState
 {
     TStorageGroupConfig Config;
@@ -113,6 +108,15 @@ struct TGroupState
 
     ui64 Generation = 0;
 
+    TVector<TDeviceProxyPtr> Proxies;
+
+    // Highest lsn the group has acked so far.
+    silk::FiberSequencer QuorumLsn;
+
+    // Highest lsn acked by every device.
+    silk::FiberSequencer LowWatermarkLsn;
+    ui64 LowWatermarkPushed = 0;
+
     TGroupState(TStorageGroupConfig config, ITimerPtr timer)
         : Config(std::move(config))
         , Timer(std::move(timer))
@@ -123,6 +127,10 @@ struct TGroupState
     // Cancels and drains the requests in flight, then stops the loops.
     void Stop();
 };
+
+using TGroupStatePtr = std::shared_ptr<TGroupState>;
+
+////////////////////////////////////////////////////////////////////////////////
 
 // Runs @p body every @p period as a request of the group, while the group
 // lives and is not broken.
@@ -153,9 +161,8 @@ TResultOrError<TLoopPtr> RunLoop(
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+// System loops.
 
-// One device's part of the loops: an error the proxy could not retry away
-// breaks the group, a retriable one waits for the next round.
 void PushLowWatermark(
     TFastShardContext& ctx,
     TGroupHealth& health,
@@ -167,5 +174,31 @@ void RenewSession(
     TGroupHealth& health,
     TDeviceProxy& proxy,
     ui64 generation);
+
+////////////////////////////////////////////////////////////////////////////////
+
+using TProxyCall = std::function<
+    NProto::TError(TFastShardContext& ctx, ui32 index, TDeviceProxy& proxy)>;
+
+// Calls every proxy on a fiber of its own and waits for all of them.
+// Joins all, returns first error if any.
+NProto::TError ForEachProxy(
+    TFastShardContext& ctx,
+    const TGroupState& state,
+    const TProxyCall& call);
+
+NProto::TError AcquireDevices(TFastShardContext& ctx, const TGroupState& state);
+
+NProto::TError StartRenewSessionsLoop(const TGroupStatePtr& state);
+
+// Checks the header of every device, writes one to a blank device.
+NProto::TError ValidateDevices(
+    TFastShardContext& ctx,
+    const TGroupState& state,
+    ui32 groupType);
+
+NProto::TError StartLowWatermarkLoop(const TGroupStatePtr& state);
+
+void ReleaseDevices(TGroupState& state);
 
 }   // namespace NCloud::NFastShard
