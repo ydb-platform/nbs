@@ -17,6 +17,7 @@ constexpr size_t RDMA_PRIVATE_SIZE = 16;
 // private data of the connect request of an rdma_cm connection
 constexpr size_t RDMA_MAX_CONNECT_PRIVATE_SIZE = 56;
 constexpr size_t RDMA_MAX_EXTERNAL_DATA_SIZE = 24;
+constexpr size_t RDMA_MAX_EAGER_RESPONSE_BYTES = 64 * 1024;
 constexpr size_t RDMA_REQUEST_SIZE = 64;
 constexpr size_t RDMA_RESPONSE_SIZE = 16;
 constexpr size_t RDMA_PROTO_HEADER_SIZE = 8;
@@ -167,10 +168,20 @@ static_assert(sizeof(TRejectMessage) == RDMA_PRIVATE_SIZE);
 enum {
     // size + data, handed to IServerEndpointHandler::HandleConnect
     RDMA_CONNECT_OPTION_EXTERNAL_DATA = 1,
+    // ui32, largest response payload the client receives alongside
+    // TResponseMessage
+    RDMA_CONNECT_OPTION_EAGER_RESPONSE_BYTES = 2,
 };
 
+// The connect private data must hold every option a client may send at once.
+// When adding an option, add its size here:
+//   TConnectMessage
+//   + EXTERNAL_DATA:        flag (ui8) + size (ui8) + data
+//   + EAGER_RESPONSE_BYTES: flag (ui8) + value (ui32)
 static_assert(
-    sizeof(TConnectMessage) + 2 * sizeof(ui8) + RDMA_MAX_EXTERNAL_DATA_SIZE <=
+    sizeof(TConnectMessage) +
+            (sizeof(ui8) + sizeof(ui8) + RDMA_MAX_EXTERNAL_DATA_SIZE) +
+            (sizeof(ui8) + sizeof(ui32)) <=
     RDMA_MAX_CONNECT_PRIVATE_SIZE);
 
 class TOptionWriter
