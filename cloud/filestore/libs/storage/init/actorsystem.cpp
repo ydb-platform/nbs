@@ -378,11 +378,7 @@ public:
     TActorSystem(const TActorSystemArgs& args)
         : TKikimrRunner(args.ModuleFactories)
         , Args(args)
-    {
-        if (Args.Counters) {
-            Counters = Args.Counters;
-        }
-    }
+    {}
 
     void Init();
 
@@ -411,6 +407,10 @@ public:
 
 void TActorSystem::Init()
 {
+    if (Args.Counters) {
+        Counters = Args.Counters;
+    }
+
     TKikimrRunConfig runConfig(
         *Args.AppConfig,
         Args.NodeId,

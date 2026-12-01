@@ -3,7 +3,6 @@
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
 #include <cloud/filestore/libs/vfs_fuse/loop.h>
 
-#include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/daemon/app.h>
 
 #include <contrib/ydb/core/driver_lib/run/factories.h>
@@ -18,6 +17,7 @@
 #include <library/cpp/testing/common/network.h>
 #include <library/cpp/testing/unittest/tests_data.h>
 
+#include <util/datetime/base.h>
 #include <util/folder/tempdir.h>
 #include <util/generic/cast.h>
 #include <util/generic/scope.h>
@@ -26,8 +26,6 @@
 #include <util/stream/file.h>
 #include <util/stream/str.h>
 #include <util/string/printf.h>
-#include <util/system/datetime.h>
-#include <util/system/tempfile.h>
 
 #include <memory>
 #include <string>
@@ -198,6 +196,9 @@ auto MakeSslServerCredentials()
 
 ////////////////////////////////////////////////////////////////////////////////
 
+constexpr TStringBuf BootstrapCountersPath =
+    "/counters/counters=filestore/component=bootstrap/prometheus";
+
 // Needed to mock NodeBroker to allow our dynamic node to register
 class TFakeYdbDiscoveryService final
     : public Ydb::Discovery::V1::DiscoveryService::Service
@@ -207,6 +208,8 @@ private:
     ui64 DynamicNodeIcPort;
 
 public:
+    ui16 MonitoringPort = 0;
+
     TFakeYdbDiscoveryService(ui64 staticNodeIcPort, ui64 dynamicNodeIcPort)
         : StaticNodeIcPort(staticNodeIcPort)
         , DynamicNodeIcPort(dynamicNodeIcPort)
@@ -219,6 +222,26 @@ public:
     {
         Y_UNUSED(ctx);
         Y_UNUSED(req);
+
+        if (MonitoringPort) {
+            // Complete the scrape while the registration RPC is still pending.
+            try {
+                const auto timeout = TDuration::Seconds(1);
+                TSimpleHttpClient client(
+                    "127.0.0.1",
+                    MonitoringPort,
+                    timeout,
+                    timeout);
+                client.DoGet("/ping", nullptr);
+                TStringStream counters;
+                client.DoGet(BootstrapCountersPath, &counters);
+                Y_ENSURE(
+                    counters.Str().Contains("\nInitializing 1\n"),
+                    "Expected Initializing=1 during registration");
+            } catch (const yexception& e) {
+                return {grpc::StatusCode::FAILED_PRECONDITION, e.what()};
+            }
+        }
 
         auto* operation = resp->mutable_operation();
         operation->set_ready(true);
@@ -273,8 +296,9 @@ public:
         Stop();
     }
 
-    void Start()
+    void Start(ui16 monitoringPort)
     {
+        Service.MonitoringPort = monitoringPort;
         grpc::ServerBuilder builder;
         builder.RegisterService(&Service);
 
@@ -306,44 +330,6 @@ public:
 
 Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
 {
-    Y_UNIT_TEST(ShouldExposeCountersBeforeNodeRegistration)
-    {
-        TPortManager portManager;
-        const auto monPort = portManager.GetPort();
-        TTempFileHandle emptyConfig;
-
-        TBootstrapVhost bootstrap({}, {});
-        TVector<TString> args = {
-            "./program",
-            "--service", "kikimr",
-            "--sys-file", emptyConfig.Name(),
-            "--domains-file", emptyConfig.Name(),
-            "--domain", "local",
-            "--ic-port", ToString(portManager.GetPort()),
-            "--mon-address", "127.0.0.1",
-            "--mon-port", ToString(monPort),
-        };
-        TVector<char*> argv;
-        for (auto& arg: args) {
-            argv.push_back(arg.begin());
-        }
-        bootstrap.ParseOptions(argv.size(), argv.data());
-
-        // Omit broker configuration to stop Init before registration succeeds.
-        UNIT_ASSERT_EXCEPTION_CONTAINS(
-            bootstrap.Init(),
-            TServiceError,
-            "neither NodeBrokerAddress nor NodeBrokerPort specified");
-
-        const auto timeout = TDuration::Seconds(2);
-        TSimpleHttpClient client("127.0.0.1", monPort, timeout, timeout);
-        TStringStream response;
-        client.DoGet(
-            "/counters/counters=filestore/component=bootstrap/prometheus",
-            &response);
-        UNIT_ASSERT_STRING_CONTAINS(response.Str(), "\nInitializing 1\n");
-    }
-
     void WithStartedBootstrap(bool enableMonitoring, auto check)
     {
         TPortManager PortManager;
@@ -352,7 +338,7 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
         const ui16 monPort = enableMonitoring ? PortManager.GetPort() : 0;
 
         TestYdbDiscoveryServer ydbDiscoveryServer(staticNodeIcPort, dynamicNodeIcPort);
-        ydbDiscoveryServer.Start();
+        ydbDiscoveryServer.Start(monPort);
 
         auto moduleFactories = std::make_shared<NKikimr::TModuleFactories>();
 
@@ -408,20 +394,25 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
             "--mon-address", "127.0.0.1",
             "--mon-port", ToString(monPort),
         };
+        if (monPort) {
+            args.insert(args.end(), {"--node-registration-attempts", "1"});
+        }
 
         TVector<char*> argv;
-        argv.reserve(args.size());
+        argv.reserve(args.size() + 1);
 
         for (auto& arg : args) {
             argv.push_back(arg.begin());
         }
 
-        bootstrap.ParseOptions(argv.size(), argv.data());
+        argv.push_back(nullptr);
+        bootstrap.ParseOptions(args.size(), argv.data());
 
         bootstrap.Init();
-        Y_DEFER
-        {
-            // Clear simulated lease expiration so Stop() joins the actors.
+        Y_DEFER {
+            // On lease expiration, the first Stop() throws and production calls
+            // _exit(). The test clears the lease-expiration state with
+            // ShouldStop(0) so a second Stop() can join the actor threads.
             bootstrap.GetShouldContinue().ShouldStop(0);
             bootstrap.Stop();
         };
@@ -449,20 +440,20 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
         WithStartedBootstrap(false, CheckNodeLeaseExpiration);
     }
 
-    Y_UNIT_TEST(ShouldHandOverMonitoringToKikimr)
+    Y_UNIT_TEST(ShouldExposeCountersDuringRegistrationAndHandOverToKikimr)
     {
         WithStartedBootstrap(true, [](TBootstrapVhost&, ui16 monPort) {
-            const auto timeout = TDuration::Seconds(1);
+            const auto timeout = TDuration::Seconds(5);
             TSimpleHttpClient client("127.0.0.1", monPort, timeout, timeout);
-            const auto deadline = TMonotonic::Now() + TDuration::Seconds(5);
+            const auto deadline = TInstant::Now() + TDuration::Seconds(30);
 
-            // /ping identifies Kikimr, whose listener binds asynchronously.
+            // Only Kikimr serves /actors/, and its listener binds asynchronously.
             for (;;) {
                 try {
-                    client.DoGet("/ping", nullptr);
+                    client.DoGet("/actors/", nullptr);
                     break;
                 } catch (const yexception&) {
-                    if (TMonotonic::Now() >= deadline) {
+                    if (TInstant::Now() >= deadline) {
                         throw;
                     }
                     Sleep(TDuration::MilliSeconds(10));
@@ -470,9 +461,7 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
             }
 
             TStringStream counters;
-            client.DoGet(
-                "/counters/counters=filestore/component=bootstrap/prometheus",
-                &counters);
+            client.DoGet(BootstrapCountersPath, &counters);
             UNIT_ASSERT_STRING_CONTAINS(counters.Str(), "\nInitializing 0\n");
         });
     }
@@ -569,12 +558,13 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
         };
 
         TVector<char*> argv;
-        argv.reserve(args.size());
+        argv.reserve(args.size() + 1);
         for (auto& arg: args) {
             argv.push_back(arg.begin());
         }
 
-        bootstrap.ParseOptions(argv.size(), argv.data());
+        argv.push_back(nullptr);
+        bootstrap.ParseOptions(args.size(), argv.data());
 
         // The secure endpoint's certificate provider is created inside Init
         // and needs the process-wide certificate watcher to exist by then.

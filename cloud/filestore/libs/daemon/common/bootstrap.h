@@ -62,8 +62,7 @@ private:
     TProgramShouldContinue ProgramShouldContinue;
     std::shared_ptr<IUserCounterSupplier> UserCounters;
 
-    // Temporary monitoring service that serves the /counters endpoint during
-    // bootstrap, until the main actor system starts and takes over.
+    // Serves /counters and /ping until Kikimr monitoring takes over.
     struct TStartupMonitoring;
     std::unique_ptr<TStartupMonitoring> StartupMonitoring;
 

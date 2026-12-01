@@ -75,9 +75,24 @@ struct TBootstrapCommon::TStartupMonitoring final: TMonService2
 
     ~TStartupMonitoring() override
     {
-        // Stop the workers here because the HTTP server's base destructor runs
-        // after the pages are gone
-        Stop();
+        // Stop workers before the base class destroys the pages.
+        try {
+            Stop();
+        } catch (...) {
+            // Destroying the pages is unsafe if the workers failed to stop.
+            Y_ABORT(
+                "Cannot stop startup monitoring: %s",
+                CurrentExceptionMessage().c_str());
+        }
+    }
+
+    void ServeRequest(IOutputStream& out, const IHttpRequest& request) override
+    {
+        if (TStringBuf(request.GetPath()) == "/ping") {
+            out << HTTPOKTEXT << "ok /ping";
+        } else {
+            TMonService2::ServeRequest(out, request);
+        }
     }
 };
 
@@ -109,9 +124,9 @@ void TBootstrapCommon::Start()
     FILESTORE_LOG_START_COMPONENT(TraceSerializer);
 
     // Release the port immediately before starting Kikimr's asynchronous bind.
+    FILESTORE_LOG_STOP_COMPONENT(StartupMonitoring);
     StartupMonitoring.reset();
     FILESTORE_LOG_START_COMPONENT(ActorSystem);
-
     FILESTORE_LOG_START_COMPONENT(BackgroundThreadPool);
     FILESTORE_LOG_START_COMPONENT(ProfileLog);
     FILESTORE_LOG_START_COMPONENT(RequestStatsUpdater);
@@ -141,8 +156,8 @@ void TBootstrapCommon::Start()
 void TBootstrapCommon::Stop()
 {
     // Init() can fail after opening the startup listener and before handover.
+    FILESTORE_LOG_STOP_COMPONENT(StartupMonitoring);
     StartupMonitoring.reset();
-
     Drain();
 
     // Before the scheduler: an on-demand certificate update needs it and would
@@ -394,7 +409,8 @@ void TBootstrapCommon::StartStartupMonitoring(
     const NMonitoring::TDynamicCountersPtr& counters)
 {
     const auto& config = Configs->KikimrConfig->GetMonitoringConfig();
-    // Normal monitoring opens HTTPS endpoints using their final configuration.
+    // Filestore loads monitoring settings locally, and CMS does not override
+    // them. Leave endpoints configured for HTTPS to Kikimr monitoring.
     if (!config.GetMonitoringPort() || config.GetMonitoringCertificate() ||
         config.GetMonitoringCertificateFile())
     {
@@ -406,7 +422,7 @@ void TBootstrapCommon::StartStartupMonitoring(
         auto options = TMonService2::HttpServerOptions(
             config.GetMonitoringPort(),
             config.GetMonitoringAddress(),
-            config.GetMonitoringThreads() ? config.GetMonitoringThreads() : 1);
+            config.GetMonitoringThreads());
         // Avoid idle keep-alive connections and limit how long stalled socket
         // I/O can delay the drain before Kikimr rebinds the port.
         options.EnableKeepAlive(false).SetClientTimeout(TDuration::Seconds(2));
