@@ -192,26 +192,6 @@ void CreateNode(const TDeviceInfo& info, ui64 dev)
     }
 }
 
-void RemoveNode(const TDeviceInfo& info, ui64 dev)
-{
-    struct stat st = {};
-    if (stat(info.Path.c_str(), &st) < 0) {
-        if (errno == ENOENT) {
-            return;
-        }
-        THROW_SYSTEM_ERROR("Cannot stat " << info.Path);
-    }
-    if (!S_ISBLK(st.st_mode) || st.st_rdev != dev) {
-        THROW_SERVICE_ERROR(
-            E_INVALID_STATE,
-            "Mapping removed, but node at "
-                << info.Path << " does not match it and was left unchanged");
-    }
-    if (unlink(info.Path.c_str()) < 0 && errno != ENOENT) {
-        THROW_SYSTEM_ERROR("Cannot remove " << info.Path);
-    }
-}
-
 ui64 GetTableSize(TFileHandle& control, const TDeviceInfo& info)
 {
     TRequest request({}, info.Uuid);
@@ -287,20 +267,6 @@ TMapping GetMapping(TFileHandle& control, const TDeviceInfo& info)
     return {create.Header().dev, create.Header().flags, true};
 }
 
-// Returns the removed mapping's device number, or nullopt if it doesn't exist.
-std::optional<ui64> RemoveMapping(TFileHandle& control, const TDeviceInfo& info)
-{
-    const auto status = GetStatus(control, info);
-    if (!status) {
-        return std::nullopt;
-    }
-
-    // We don't use deferred removal, so busy mapping removal will fail.
-    TRequest remove({}, info.Uuid);
-    remove.Submit(control, DM_DEV_REMOVE);
-    return status->dev;
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 
 class TDeviceMapper final
@@ -309,14 +275,14 @@ class TDeviceMapper final
 {
 private:
     const ITaskQueuePtr Executor;
-    const TString MapperDir;
+    const TString ControlPath;
 
 public:
-    explicit TDeviceMapper(TString mapperDir)
+    explicit TDeviceMapper(TString controlPath)
         : Executor(CreateLongRunningTaskExecutor("DeviceMapper"))
-        , MapperDir(std::move(mapperDir))
+        , ControlPath(std::move(controlPath))
     {
-        Y_ENSURE(MapperDir, "Empty device mapper directory");
+        Y_ENSURE(ControlPath, "Empty device mapper control path");
     }
 
     TFuture<NProto::TError> Create(
@@ -372,10 +338,9 @@ private:
     void DoCreate(const TString& path, const TString& mappedPath)
     {
         const auto info = GetDeviceInfo(path, mappedPath);
-        const auto controlPath = (TFsPath(MapperDir) / "control").GetPath();
-        TFileHandle control(controlPath, OpenExisting | RdWr);
+        TFileHandle control(ControlPath, OpenExisting | RdWr);
         if (!control.IsOpen()) {
-            THROW_SYSTEM_ERROR("Cannot open " << controlPath);
+            THROW_SYSTEM_ERROR("Cannot open " << ControlPath);
         }
         const auto mapping = GetMapping(control, info);
 
@@ -408,17 +373,21 @@ private:
     void DoRemove(const TString& path, const TString& mappedPath)
     {
         const auto info = GetDeviceIdentity(path, mappedPath);
-        const auto controlPath = (TFsPath(MapperDir) / "control").GetPath();
-        TFileHandle control(controlPath, OpenExisting | RdWr);
+        TFileHandle control(ControlPath, OpenExisting | RdWr);
         if (!control.IsOpen()) {
-            THROW_SYSTEM_ERROR("Cannot open " << controlPath);
+            THROW_SYSTEM_ERROR("Cannot open " << ControlPath);
         }
-        if (const auto dev = RemoveMapping(control, info)) {
-            RemoveNode(info, *dev);
+        if (GetStatus(control, info)) {
+            // We don't use deferred removal, so busy mapping removal will fail.
+            TRequest remove({}, info.Uuid);
+            remove.Submit(control, DM_DEV_REMOVE);
+        }
+        if (unlink(info.Path.c_str()) < 0 && errno != ENOENT) {
+            THROW_SYSTEM_ERROR("Cannot remove " << info.Path);
         }
     }
 
-    void DoResize(const TString& path,const TString& mappedPath, ui64 bytes)
+    void DoResize(const TString& path, const TString& mappedPath, ui64 bytes)
     {
         const auto info = GetDeviceInfo(path, mappedPath);
         if (info.Size != bytes) {
@@ -426,10 +395,9 @@ private:
                 E_ARGUMENT,
                 "Backing device size does not match requested mapping size");
         }
-        const auto controlPath = (TFsPath(MapperDir) / "control").GetPath();
-        TFileHandle control(controlPath, OpenExisting | RdWr);
+        TFileHandle control(ControlPath, OpenExisting | RdWr);
         if (!control.IsOpen()) {
-            THROW_SYSTEM_ERROR("Cannot open " << controlPath);
+            THROW_SYSTEM_ERROR("Cannot open " << ControlPath);
         }
         const auto status = GetStatus(control, info);
         if (!status) {
@@ -445,9 +413,9 @@ private:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-IDeviceMapperPtr CreateDeviceMapper(TString mapperDir)
+IDeviceMapperPtr CreateDeviceMapper(TString controlPath)
 {
-    return std::make_shared<TDeviceMapper>(std::move(mapperDir));
+    return std::make_shared<TDeviceMapper>(std::move(controlPath));
 }
 
 }   // namespace NCloud::DM

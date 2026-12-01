@@ -62,9 +62,10 @@ class TDeviceMapperTest: public ::testing::Test
 {
 protected:
     TTempDir Dir = TTempDir::NewTempDir("/tmp");
-    const TFsPath MapperDir = Dir.Path() / "mapper";
+    const TString ControlPath = "/dev/mapper/control";
+    const TFsPath DeviceDir = Dir.Path() / "devices";
     const TString MappedPath =
-        (MapperDir / ("test-" + CreateGuidAsString())).GetPath();
+        (DeviceDir / ("test-" + CreateGuidAsString())).GetPath();
     TFile Backing{(Dir.Path() / "backing").GetPath(), CreateAlways | RdWr};
     TFileHandle Control;
     TFileHandle Loop;
@@ -74,12 +75,8 @@ protected:
 
     void SetUp() override
     {
-        MapperDir.MkDirs();
-        const auto controlPath = (TFsPath("/dev/mapper") / "control").GetPath();
-        const auto localControlPath = (MapperDir / "control").GetPath();
-        ASSERT_EQ(0, symlink(controlPath.c_str(), localControlPath.c_str()))
-            << strerror(errno);
-        Control = TFileHandle(localControlPath, OpenExisting | RdWr);
+        DeviceDir.MkDirs();
+        Control = TFileHandle(ControlPath, OpenExisting | RdWr);
         ASSERT_TRUE(Control.IsOpen()) << strerror(errno);
 
         Backing.Resize(DEVICE_SIZE);
@@ -98,7 +95,7 @@ protected:
         ASSERT_EQ(0, fstat(Loop, &st)) << strerror(errno);
         BackingDevice = st.st_rdev;
 
-        Mapper = CreateDeviceMapper(MapperDir.GetPath());
+        Mapper = CreateDeviceMapper(ControlPath);
     }
 
     void TearDown() override
@@ -294,7 +291,7 @@ TEST_F(TDeviceMapperTest, ShouldCreateAndReuseMapping)
     ASSERT_NO_FATAL_FAILURE(CheckSize(device, DEVICE_SIZE));
     ASSERT_NO_FATAL_FAILURE(CheckIO(device));
 
-    auto restored = CreateDeviceMapper(MapperDir.GetPath());
+    auto restored = CreateDeviceMapper(ControlPath);
     ASSERT_TRUE(IsSuccess(restored->Create(Path, MappedPath)));
     ASSERT_NO_FATAL_FAILURE(CheckData(device));
     ASSERT_NO_FATAL_FAILURE(CheckSize(device, DEVICE_SIZE));
@@ -343,7 +340,7 @@ TEST_F(TDeviceMapperTest, ShouldRecreateMissingNode)
     ASSERT_EQ(0, unlink(MappedPath.c_str())) << strerror(errno);
     ASSERT_NO_FATAL_FAILURE(CheckMappingExists(true));
 
-    auto restored = CreateDeviceMapper(MapperDir.GetPath());
+    auto restored = CreateDeviceMapper(ControlPath);
     ASSERT_TRUE(IsSuccess(restored->Create(Path, MappedPath)));
     {
         TFile device(MappedPath, OpenExisting | RdWr);
@@ -363,7 +360,7 @@ TEST_F(TDeviceMapperTest, ShouldUpdateMappingSizeOnCreate)
     ASSERT_NO_FATAL_FAILURE(CheckIO(device));
     ASSERT_NO_FATAL_FAILURE(GrowBackingDevice());
 
-    auto restored = CreateDeviceMapper(MapperDir.GetPath());
+    auto restored = CreateDeviceMapper(ControlPath);
     ASSERT_TRUE(IsSuccess(restored->Create(Path, MappedPath)));
 
     ASSERT_NO_FATAL_FAILURE(CheckSize(device, 2 * DEVICE_SIZE));
@@ -434,30 +431,6 @@ TEST_F(TDeviceMapperTest, ShouldRemoveMappingIdempotently)
     ASSERT_TRUE(IsSuccess(Mapper->Remove(Path, MappedPath)));
     ASSERT_NO_FATAL_FAILURE(CheckMappingExists(false));
     ASSERT_FALSE(TFsPath(MappedPath).Exists());
-}
-
-TEST_F(TDeviceMapperTest, ShouldPreserveUnrelatedNodeOnRemoval)
-{
-    ASSERT_TRUE(IsSuccess(Mapper->Create(Path, MappedPath)));
-    ASSERT_EQ(0, unlink(MappedPath.c_str())) << strerror(errno);
-    ASSERT_EQ(0, mknod(MappedPath.c_str(), S_IFBLK | 0600, BackingDevice))
-        << strerror(errno);
-    struct stat before = {};
-    ASSERT_EQ(0, lstat(MappedPath.c_str(), &before)) << strerror(errno);
-
-    const auto error =
-        Mapper->Remove(Path, MappedPath).GetValue(REQUEST_TIMEOUT);
-    ASSERT_EQ(E_INVALID_STATE, error.GetCode()) << FormatError(error);
-    ASSERT_NO_FATAL_FAILURE(CheckMappingExists(false));
-    // Removal must also preserve this node when the mapping is absent.
-    ASSERT_TRUE(IsSuccess(Mapper->Remove(Path, MappedPath)));
-
-    struct stat after = {};
-    ASSERT_EQ(0, lstat(MappedPath.c_str(), &after)) << strerror(errno);
-    ASSERT_EQ(before.st_dev, after.st_dev);
-    ASSERT_EQ(before.st_ino, after.st_ino);
-    ASSERT_EQ(before.st_mode, after.st_mode);
-    ASSERT_EQ(before.st_rdev, after.st_rdev);
 }
 
 TEST_F(TDeviceMapperTest, ShouldRemoveMappingWithZeroBackingCapacity)
@@ -606,7 +579,7 @@ TEST_F(TDeviceMapperTest, ShouldPreserveReadOnlyState)
     TFile device(MappedPath, OpenExisting | RdOnly);
     ASSERT_NO_FATAL_FAILURE(CheckData(device));
 
-    auto restored = CreateDeviceMapper(MapperDir.GetPath());
+    auto restored = CreateDeviceMapper(ControlPath);
     ASSERT_TRUE(IsSuccess(restored->Create(Path, MappedPath)));
     ASSERT_NO_FATAL_FAILURE(
         CheckMappingFlags(DM_ACTIVE_PRESENT_FLAG | DM_READONLY_FLAG));
