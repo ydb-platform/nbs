@@ -67,9 +67,10 @@ public:
             CreateRdmaTabletForwarderActor(Config.TabletRequestTimeout));
         Registry->AttachForwarder(forwarderId);
 
+        NProto::TError error;
         try {
             Server->Start();
-            StartRdmaTabletEndpoint(
+            error = StartRdmaTabletEndpoint(
                 *Server,
                 Config.ListenAddress,
                 Config.ListenPort,
@@ -80,10 +81,13 @@ public:
                     forwarderId,
                     Registry));
         } catch (...) {
+            error = MakeError(E_FAIL, CurrentExceptionMessage());
+        }
+
+        if (HasError(error)) {
             ReportTabletRdmaCritEvent(
                 TStringBuilder()
-                << "unable to start RDMA target: "
-                << CurrentExceptionMessage());
+                << "unable to start RDMA target: " << FormatError(error));
 
             Server->Stop();
         }

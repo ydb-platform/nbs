@@ -2,6 +2,7 @@
 
 #include "public.h"
 
+#include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/rdma/iface/public.h>
 
 #include <library/cpp/logger/log.h>
@@ -17,8 +18,8 @@ namespace NCloud::NFileStore::NStorage {
 // connects: endpointHandler returns the handler of the connection, a connect
 // without a pipe server is rejected. For every request the endpoint decodes
 // the envelope, passes the request to the handler of the connection and
-// encodes its response. Throws if the endpoint cannot be started.
-void StartRdmaTabletEndpoint(
+// encodes its response. Returns an error if the endpoint cannot be started.
+NProto::TError StartRdmaTabletEndpoint(
     NCloud::NStorage::NRdma::IServer& server,
     const TString& host,
     ui32 port,

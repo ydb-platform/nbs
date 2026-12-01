@@ -303,12 +303,13 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
             auto endpointHandler =
                 std::make_shared<TTestEndpointHandler>(requestHandler);
 
-            StartRdmaTabletEndpoint(
+            auto startError = StartRdmaTabletEndpoint(
                 *server,
                 "::1",
                 10021,
                 CreateLoggingService("console")->CreateLog("NFS_RDMA"),
                 endpointHandler);
+            UNIT_ASSERT_C(!HasError(startError), FormatError(startError));
 
             request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
 

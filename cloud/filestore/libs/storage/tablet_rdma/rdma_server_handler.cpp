@@ -145,8 +145,11 @@ private:
         TPromise<TTabletTransportResponse> promise)
     {
         // The forwarder tracks the requests of all the connections by cookie.
+        // "LastRequestId" is expected to overflow: a full circle of 2^32
+        // requests takes more than an hour, and no request stays in flight
+        // that long.
         const ui64 cookie =
-            (static_cast<ui64>(ConnectionId) << 32) | ++LastRequestId;
+            MakeRdmaRequestCookie(ConnectionId, ++LastRequestId);
 
         // The forwarder must know the cookie before the tablet can answer.
         ActorSystem->Send(std::make_unique<IEventHandle>(

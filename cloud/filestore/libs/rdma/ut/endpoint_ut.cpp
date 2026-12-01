@@ -272,12 +272,13 @@ struct TEnv
             server = earlyServer;
         }
 
-        StartRdmaTabletEndpoint(
+        auto error = StartRdmaTabletEndpoint(
             *server,
             "::1",
             10021,
             CreateLoggingService("console")->CreateLog("NFS_RDMA"),
             EndpointHandler);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
 
         if (earlyServer) {
             earlyServer->Join();
@@ -380,19 +381,20 @@ NProto::TError ParseRecord(TStringBuf data)
 
 Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
 {
-    Y_UNIT_TEST(ShouldThrowWhenEndpointIsNotStarted)
+    Y_UNIT_TEST(ShouldReturnErrorWhenEndpointIsNotStarted)
     {
         TNoEndpointServer server;
 
-        UNIT_ASSERT_EXCEPTION_CONTAINS(
-            StartRdmaTabletEndpoint(
-                server,
-                "::",
-                10021,
-                CreateLoggingService("console")->CreateLog("NFS_RDMA"),
-                std::make_shared<TTestEndpointHandler>()),
-            TServiceError,
-            "unable to start RDMA endpoint :::10021");
+        auto error = StartRdmaTabletEndpoint(
+            server,
+            "::",
+            10021,
+            CreateLoggingService("console")->CreateLog("NFS_RDMA"),
+            std::make_shared<TTestEndpointHandler>());
+        UNIT_ASSERT_VALUES_EQUAL(static_cast<ui32>(E_FAIL), error.GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "unable to start RDMA endpoint :::10021",
+            error.GetMessage());
     }
 
     Y_UNIT_TEST(ShouldPassDecodedRequestAndSerializeTypedResponse)

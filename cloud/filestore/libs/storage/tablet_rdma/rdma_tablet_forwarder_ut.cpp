@@ -1,3 +1,4 @@
+#include "rdma_private.h"
 #include "rdma_server_handler.h"
 #include "rdma_tablet_forwarder.h"
 #include "rdma_tablet_registry.h"
@@ -624,6 +625,14 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
         UNIT_ASSERT_VALUES_EQUAL(
             0,
             GetStorageStats(env.Tablet).GetUnconfirmedDataCount());
+    }
+
+    Y_UNIT_TEST(ShouldMakeRequestCookieOfConnectionAndRequestIds)
+    {
+        const ui64 cookie = MakeRdmaRequestCookie(0x01020304, 0xfffffffe);
+        UNIT_ASSERT_VALUES_EQUAL(0x01020304fffffffeull, cookie);
+        UNIT_ASSERT_VALUES_EQUAL(0x01020304, GetRdmaConnectionId(cookie));
+        UNIT_ASSERT_VALUES_EQUAL(0xfffffffe, GetRdmaRequestId(cookie));
     }
 
     Y_UNIT_TEST(ShouldNotMixUpRequestsOfDifferentConnections)

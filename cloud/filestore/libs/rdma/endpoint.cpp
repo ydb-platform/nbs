@@ -15,6 +15,8 @@
 
 #include <google/protobuf/message.h>
 
+#include <util/string/builder.h>
+
 namespace NCloud::NFileStore::NStorage {
 
 namespace {
@@ -240,7 +242,7 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void StartRdmaTabletEndpoint(
+NProto::TError StartRdmaTabletEndpoint(
     IServer& server,
     const TString& host,
     ui32 port,
@@ -251,21 +253,17 @@ void StartRdmaTabletEndpoint(
         std::move(endpointHandler),
         std::move(log));
 
-    IServerEndpointPtr endpoint;
-    try {
-        endpoint = server.StartEndpoint(host, port, handler);
-    } catch (...) {
-        handler->SetEndpoint({});
-        throw;
-    }
+    auto endpoint = server.StartEndpoint(host, port, handler);
+    handler->SetEndpoint(endpoint);
 
     if (!endpoint) {
-        handler->SetEndpoint({});
-        STORAGE_THROW_SERVICE_ERROR(E_FAIL)
-            << "unable to start RDMA endpoint " << host << ":" << port;
+        return MakeError(
+            E_FAIL,
+            TStringBuilder()
+                << "unable to start RDMA endpoint " << host << ":" << port);
     }
 
-    handler->SetEndpoint(std::move(endpoint));
+    return NProto::TError();
 }
 
 }   // namespace NCloud::NFileStore::NStorage
