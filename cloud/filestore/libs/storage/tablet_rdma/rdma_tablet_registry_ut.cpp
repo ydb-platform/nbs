@@ -187,7 +187,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
 
     Y_UNIT_TEST(ShouldMarkPipeThatLeftRegistry)
     {
-        TRdmaTabletRegistry registry;
+        TRdmaTabletRegistry registry({});
         registry.RegisterPipe(MakeActorId(1), MakeActorId(10));
         registry.RegisterPipe(MakeActorId(2), MakeActorId(10));
         registry.RegisterPipe(MakeActorId(3), MakeActorId(20));
