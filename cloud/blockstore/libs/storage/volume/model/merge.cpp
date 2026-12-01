@@ -69,6 +69,14 @@ void MergeDescribeBlocksResponse(
         dstBlobPiece.MutableBlobId()->CopyFrom(blobPiece.GetBlobId());
         dstBlobPiece.SetBSGroupId(blobPiece.GetBSGroupId());
 
+        if (blobPiece.HasNotCompressedMarker()) {
+            dstBlobPiece.MutableNotCompressedMarker()->CopyFrom(
+                blobPiece.GetNotCompressedMarker());
+        } else if (blobPiece.HasCompressedMetadata()) {
+            dstBlobPiece.MutableCompressedMetadata()->CopyFrom(
+                blobPiece.GetCompressedMetadata());
+        }
+
         for (const auto& srcRange: blobPiece.GetRanges()) {
             SplitBlobPieceRangeFromRelativeToGlobalIndices(
                 srcRange,

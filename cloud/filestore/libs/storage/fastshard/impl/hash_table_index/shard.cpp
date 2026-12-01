@@ -7,12 +7,11 @@
 #include <cloud/filestore/libs/storage/fastshard/impl/model/component.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/format_page.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/handle_table.h>
+#include <cloud/filestore/libs/storage/fastshard/impl/model/hash_table_page_index.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/helpers.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/name_table.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/node_table.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/page_store.h>
-#include <cloud/filestore/libs/storage/fastshard/impl/model/persistent_bitmap.h>
-#include <cloud/filestore/libs/storage/fastshard/impl/model/persistent_hash_table.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/superblock.h>
 #include <cloud/filestore/libs/storage/model/utils.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
@@ -27,7 +26,6 @@
 #include <library/cpp/json/writer/json.h>
 #include <library/cpp/resource/resource.h>
 
-#include <util/digest/city.h>
 #include <util/generic/buffer.h>
 #include <util/random/random.h>
 #include <util/string/builder.h>
@@ -44,512 +42,6 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 constexpr ui64 DefaultMaxCachedDataSize = 1_GB;
-
-////////////////////////////////////////////////////////////////////////////////
-// page index layout
-
-constexpr ui32 PageIndexLayoutMinVersion = 1;
-constexpr ui32 PageIndexLayoutVersion = 1;
-
-constexpr ui64 PageClusterPageCount = 8;
-constexpr ui64 NodePageClusterSlotSize = 24;
-
-// Spare slots so the index is not full when the data area is.
-constexpr ui64 PageIndexSpareSlotShare = 16;
-constexpr ui64 MaxSpacePerStorageGroup = 100_GB;
-constexpr ui64 MaxNodePageClusterTableSlotCount =
-    MaxSpacePerStorageGroup / (PageClusterPageCount * DefaultBlockSize);
-constexpr ui64 MaxNodePageClusterTableSize =
-    MaxNodePageClusterTableSlotCount * NodePageClusterSlotSize;
-constexpr ui64 InvalidStoragePageClusterId = Max<ui64>();
-
-static_assert(MaxNodePageClusterTableSize == 75_MB);
-
-struct TNodePageClusterKey
-{
-    ui64 NodeId;
-    ui64 PageClusterId;
-
-    bool operator==(const TNodePageClusterKey& rhs) const
-    {
-        return NodeId == rhs.NodeId && PageClusterId == rhs.PageClusterId;
-    }
-};
-
-struct TNodePageClusterSlot
-{
-    TNodePageClusterKey Key;
-    ui64 StoragePageClusterId;
-};
-
-static_assert(sizeof(TNodePageClusterSlot) <= NodePageClusterSlotSize);
-
-////////////////////////////////////////////////////////////////////////////////
-
-ui64 CalcPageClusterCount(
-    const NProtoPrivate::TPersistentFastShardConfig& config,
-    ui64 pageSize)
-{
-    const ui64 dataPageCount =
-        Min(config.GetExpectedGroupCapacity() / pageSize,
-            MaxSpacePerStorageGroup / pageSize);
-    return RoundUp(dataPageCount, PageClusterPageCount) / PageClusterPageCount;
-}
-
-using TPageIndexBase =
-    TComponentBase<PageIndexLayoutMinVersion, PageIndexLayoutVersion>;
-class TPageIndex: public TPageIndexBase
-{
-private:
-    using THt = TPersistentHashTable<TNodePageClusterKey, TNodePageClusterSlot>;
-    std::unique_ptr<THt> Slots;
-
-public:
-    static ui64 CalcRequiredPageCount(
-        const NProtoPrivate::TPersistentFastShardConfig& config,
-        ui32 pageSize)
-    {
-        ui64 totalPageCount = 0;
-
-        //
-        // FormatPage.
-        //
-
-        totalPageCount += 1;
-
-        //
-        // Slots.
-        //
-
-        {
-            const ui64 slotsPerPage = pageSize / NodePageClusterSlotSize;
-            const ui64 pageClusterCount =
-                CalcPageClusterCount(config, pageSize);
-            const ui64 slotCount = pageClusterCount
-                + pageClusterCount / PageIndexSpareSlotShare;
-            const ui64 indexPageCount =
-                RoundUp(slotCount, slotsPerPage) / slotsPerPage;
-            totalPageCount += indexPageCount;
-        }
-
-        return totalPageCount;
-    }
-
-    ui64 Init(
-        const NProtoPrivate::TPersistentFastShardConfig& config,
-        ui64 firstPageNo,
-        IPageStorePtr pageStore)
-    {
-        TDescriptionBuilder debuilder("PageIndex");
-
-        const ui64 pageSize = pageStore->GetPageSize();
-        ui64 totalPageCount = 0;
-
-        FormatPage.Init(firstPageNo, pageStore);
-
-        totalPageCount += 1;
-        firstPageNo += 1;
-
-        {
-            debuilder.RegisterOffset("Slots", firstPageNo);
-
-            const ui64 slotsPerPage = pageSize / NodePageClusterSlotSize;
-            const ui64 pageClusterCount =
-                CalcPageClusterCount(config, pageSize);
-            const ui64 slotCount = pageClusterCount
-                + pageClusterCount / PageIndexSpareSlotShare;
-            const ui64 indexPageCount =
-                RoundUp(slotCount, slotsPerPage) / slotsPerPage;
-            TNodePageClusterSlot tombstone{};
-            tombstone.Key.NodeId = Max<ui64>();
-            Slots = std::make_unique<THt>(
-                firstPageNo,
-                indexPageCount,
-                pageSize,
-                NodePageClusterSlotSize,
-                tombstone,
-                std::move(pageStore),
-                [](const TNodePageClusterSlot& s) -> TNodePageClusterKey
-                { return s.Key; },
-                [](const TNodePageClusterKey& k) -> ui64
-                {
-                    return CityHash64(
-                        reinterpret_cast<const char*>(&k),
-                        sizeof(TNodePageClusterKey));
-                });
-
-            totalPageCount += indexPageCount;
-            firstPageNo += indexPageCount;
-        }
-
-        Description = debuilder.Build();
-
-        return totalPageCount;
-    }
-
-    [[nodiscard]] ui64 GetSlotCount() const
-    {
-        return Slots->GetSlotCount();
-    }
-
-    NProto::TError Put(TNodePageClusterSlot v, TWriteContext& writeContext)
-    {
-        return Slots->Put(writeContext.Lsn, v, writeContext.PageGroups);
-    }
-
-    NProto::TError Delete(
-        const TNodePageClusterKey& k,
-        TWriteContext& writeContext,
-        TNodePageClusterSlot* slot)
-    {
-        return Slots
-            ->Delete(writeContext.Lsn, k, slot, writeContext.PageGroups);
-    }
-
-    NProto::TError GetForLookup(
-        const TNodePageClusterKey& k,
-        ui64* storagePageClusterId) const
-    {
-        ui64 slotNo = 0;
-        TNodePageClusterSlot slot{};
-        auto error = Slots->GetForLookup(k, &slot, &slotNo);
-        if (HasError(error)) {
-            return error;
-        }
-
-        *storagePageClusterId = slot.StoragePageClusterId;
-        return {};
-    }
-
-    NProto::TError GetForUpdate(
-        const TNodePageClusterKey& k,
-        TWriteContext& writeContext,
-        ui64* storagePageClusterId) const
-    {
-        ui64 slotNo = 0;
-        TNodePageClusterSlot slot{};
-        auto error = Slots->GetForUpdate(writeContext.Lsn, k, &slot, &slotNo);
-        if (HasError(error)) {
-            return error;
-        }
-
-        *storagePageClusterId = slot.StoragePageClusterId;
-        return {};
-    }
-
-    [[nodiscard]] NProto::TError CollectStats(
-        TFileSystemShardStats* stats) const
-    {
-        TPersistentHashTableStats slotStats;
-        auto e = Slots->CollectStats(&slotStats);
-        if (HasError(e)) {
-            return e;
-        }
-
-        const ui64 totalPages = slotStats.SlotCount * PageClusterPageCount;
-        const ui64 usedPages = slotStats.ValueCount * PageClusterPageCount;
-        if (stats->TotalPageCount) {
-            stats->TotalPageCount = Min(stats->TotalPageCount, totalPages);
-        } else {
-            stats->TotalPageCount = totalPages;
-        }
-        stats->UsedPageCount = Max(stats->UsedPageCount, usedPages);
-        return {};
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
-struct TLoggingContext
-{
-    TString FileSystemId;
-    TString Name;
-    ui64 NodeId = 0;
-    ui64 Handle = 0;
-    TVector<ui64> PageClusterIds;
-    TVector<ui64> StoragePageClusterIds;
-
-    TString Describe() const
-    {
-        TStringBuilder s;
-        if (FileSystemId) {
-            s << "F=" << FileSystemId;
-        }
-
-        if (Name) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "N=" << Name;
-        }
-
-        if (NodeId) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "I=" << NodeId;
-        }
-
-        if (Handle) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "H=" << Handle;
-        }
-
-        for (const ui64 pageClusterId: PageClusterIds) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "P=" << pageClusterId;
-        }
-
-        for (const ui64 storagePageClusterId: StoragePageClusterIds) {
-            if (s) {
-                s << " ";
-            }
-
-            s << "S=" << storagePageClusterId;
-        }
-
-        return s;
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
-//
-// PageAllocator format heavily depends on PageIndex format so it reports the
-// same MinVersion and Version.
-//
-
-using TPageAllocatorBase =
-    TComponentBase<PageIndexLayoutMinVersion, PageIndexLayoutVersion>;
-class TPageAllocator: public TPageAllocatorBase
-{
-private:
-    std::unique_ptr<TPersistentBitmap> Bitmap;
-    ui64 PageClusterSize = 0;
-    ui64 FirstStoragePageClusterId = 0;
-    ui64 BitCount = 0;
-    ui64 MetadataSize = 0;
-
-public:
-    static ui64 CalcRequiredPageCount(
-        const NProtoPrivate::TPersistentFastShardConfig& config,
-        ui32 pageSize)
-    {
-        ui64 totalPageCount = 0;
-
-        //
-        // FormatPage.
-        //
-
-        totalPageCount += 1;
-
-        //
-        // Bitmap. Data area not taken into account - unlike in Init().
-        //
-
-        {
-            const ui64 pageClusterCount =
-                CalcPageClusterCount(config, pageSize);
-            const ui64 pageCount =
-                TPersistentBitmap::GetPageCount(pageSize, pageClusterCount);
-            totalPageCount += pageCount;
-        }
-
-        return totalPageCount;
-    }
-
-    ui64 Init(
-        const NProtoPrivate::TPersistentFastShardConfig& config,
-        ui64 firstPageNo,
-        IPageStorePtr pageStore)
-    {
-        MetadataSize = 0;
-
-        TDescriptionBuilder debuilder("PageAllocator");
-
-        const ui64 pageSize = pageStore->GetPageSize();
-        ui64 totalPageCount = 0;
-
-        FormatPage.Init(firstPageNo, pageStore);
-
-        totalPageCount += 1;
-        firstPageNo += 1;
-        MetadataSize += pageSize;
-
-        {
-            debuilder.RegisterOffset("Bitmap", firstPageNo);
-
-            PageClusterSize = PageClusterPageCount * pageSize;
-            const ui64 pageClusterCount =
-                CalcPageClusterCount(config, pageSize);
-            BitCount = pageClusterCount;
-            Bitmap = std::make_unique<TPersistentBitmap>(
-                firstPageNo,
-                BitCount,
-                pageSize,
-                std::move(pageStore));
-            MetadataSize += Bitmap->GetPageCount() * pageSize;
-            const ui64 bitmapEndPageNo = firstPageNo + Bitmap->GetPageCount();
-            FirstStoragePageClusterId =
-                RoundUp(bitmapEndPageNo, PageClusterPageCount)
-                / PageClusterPageCount;
-
-            const ui64 pageCount = Bitmap->GetPageCount()
-                + (FirstStoragePageClusterId * PageClusterPageCount
-                        - bitmapEndPageNo)
-                + pageClusterCount * PageClusterPageCount;
-
-            totalPageCount += pageCount;
-            firstPageNo += pageCount;
-        }
-
-        debuilder.RegisterOffset("Data", GetDataOffset() / pageSize);
-        Description = debuilder.Build();
-
-        return totalPageCount;
-    }
-
-    [[nodiscard]] ui64 GetBitCount() const
-    {
-        return BitCount;
-    }
-
-    [[nodiscard]] ui64 GetMetadataSize() const
-    {
-        return MetadataSize;
-    }
-
-    [[nodiscard]] ui64 GetDataOffset() const
-    {
-        return FirstStoragePageClusterId * PageClusterSize;
-    }
-
-    [[nodiscard]] ui64 GetDataSize() const
-    {
-        return BitCount * PageClusterSize;
-    }
-
-    NProto::TError Allocate(
-        const TLoggingContext& lc,
-        ui64 pageClusterCount,
-        TVector<ui64>* storagePageClusterIds,
-        TWriteContext& writeContext)
-    {
-        for (ui64 i = 0; i < pageClusterCount; ++i) {
-            storagePageClusterIds->push_back(InvalidStoragePageClusterId);
-            auto error = Bitmap->Allocate(
-                writeContext.Lsn,
-                &(*storagePageClusterIds)[i],
-                writeContext.PageGroups);
-            if (HasError(error)) {
-                SILK_WARN(
-                    "[%s] TPageAllocator.Allocate error=%s",
-                    lc.Describe().c_str(),
-                    FormatError(error).c_str());
-
-                for (ui64 j = 0; j < i; ++j) {
-                    auto error2 = Bitmap->Reset(
-                        writeContext.Lsn,
-                        (*storagePageClusterIds)[j],
-                        writeContext.PageGroups);
-                    Y_ABORT_UNLESS(
-                        !HasError(error2),
-                        "failed to rollback page allocator bitmap changes"
-                        ", pageClusterId=%lu, error=%s",
-                        (*storagePageClusterIds)[j],
-                        FormatError(error2).c_str());
-                }
-
-                storagePageClusterIds->clear();
-                return error;
-            }
-        }
-
-        for (ui64& storagePageClusterId: *storagePageClusterIds) {
-            storagePageClusterId += FirstStoragePageClusterId;
-
-            SILK_DEBUG(
-                "[%s] TPageAllocator.Allocate storagePageCluster=%lu",
-                lc.Describe().c_str(),
-                storagePageClusterId);
-        }
-
-        return {};
-    }
-
-    NProto::TError Deallocate(
-        const TLoggingContext& lc,
-        const TVector<ui64>& storagePageClusterIds,
-        TWriteContext& writeContext)
-    {
-        for (ui64 i = 0; i < storagePageClusterIds.size(); ++i) {
-            Y_ABORT_UNLESS(
-                storagePageClusterIds[i] >= FirstStoragePageClusterId);
-            auto error = Bitmap->Reset(
-                writeContext.Lsn,
-                storagePageClusterIds[i] - FirstStoragePageClusterId,
-                writeContext.PageGroups);
-            if (HasError(error)) {
-                SILK_WARN(
-                    "[%s] TPageAllocator.Deallocate error=%s",
-                    lc.Describe().c_str(),
-                    FormatError(error).c_str());
-
-                for (ui64 j = 0; j < i; ++j) {
-                    auto error2 = Bitmap->Set(
-                        writeContext.Lsn,
-                        storagePageClusterIds[j],
-                        writeContext.PageGroups);
-                    Y_ABORT_UNLESS(
-                        !HasError(error2),
-                        "failed to rollback page allocator bitmap changes"
-                        ", pageClusterId=%lu, error=%s",
-                        storagePageClusterIds[j],
-                        FormatError(error2).c_str());
-                }
-
-                return error;
-            }
-        }
-
-        for (ui64 storagePageClusterId: storagePageClusterIds) {
-            SILK_DEBUG(
-                "[%s] TPageAllocator.Deallocate storagePageCluster=%lu",
-                lc.Describe().c_str(),
-                storagePageClusterId);
-        }
-
-        return {};
-    }
-
-    [[nodiscard]] NProto::TError CollectStats(
-        TFileSystemShardStats* stats) const
-    {
-        ui64 bits = 0;
-        auto e = Bitmap->CountBits(&bits);
-        if (HasError(e)) {
-            return e;
-        }
-
-        const ui64 totalPages = BitCount * PageClusterPageCount;
-        const ui64 usedPages = bits * PageClusterPageCount;
-        if (stats->TotalPageCount) {
-            stats->TotalPageCount = Min(stats->TotalPageCount, totalPages);
-        } else {
-            stats->TotalPageCount = totalPages;
-        }
-        stats->UsedPageCount = Max(stats->UsedPageCount, usedPages);
-        return {};
-    }
-};
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -739,7 +231,7 @@ private:
     TNodeTable Nodes;
     TNameTable Names;
     THandleTable Handles;
-    TPageIndex PageIndex;
+    THashTablePageIndex PageIndex;
     TPageAllocator PageAllocator;
 
     mutable silk::FiberMutex Mutex;
@@ -822,15 +314,17 @@ private:
         SILK_INFO("handle table metadata pages=%lu", handleTablePageCount);
         totalPageCount += handleTablePageCount;
 
-        const ui64 pageIndexPageCount = TPageIndex::CalcRequiredPageCount(
-            config,
-            pageSize);
+        const ui64 pageIndexPageCount =
+            THashTablePageIndex::CalcRequiredPageCount(
+                config.GetExpectedGroupCapacity(),
+                pageSize);
         SILK_INFO("page index metadata pages=%lu", pageIndexPageCount);
         totalPageCount += pageIndexPageCount;
 
-        const ui64 pageAllocatorPageCount = TPageAllocator::CalcRequiredPageCount(
-            config,
-            pageSize);
+        const ui64 pageAllocatorPageCount =
+            TPageAllocator::CalcRequiredPageCount(
+                config.GetExpectedGroupCapacity(),
+                pageSize);
         SILK_INFO("page allocator metadata pages=%lu", pageAllocatorPageCount);
         totalPageCount += pageAllocatorPageCount;
 
@@ -877,14 +371,18 @@ private:
 
         const ui64 pageIndexOffset = firstPageNo * PageSize;
         SILK_INFO("page index offset=%lu", pageIndexOffset);
-        const ui64 pageIndexPageCount =
-            PageIndex.Init(Config, firstPageNo, PageStore);
+        const ui64 pageIndexPageCount = PageIndex.Init(
+            Config.GetExpectedGroupCapacity(),
+            firstPageNo,
+            PageStore);
         firstPageNo += pageIndexPageCount;
 
         const ui64 pageAllocatorOffset = firstPageNo * PageSize;
         SILK_INFO("page allocator offset=%lu", pageAllocatorOffset);
-        const ui64 pageAllocatorPageCount =
-            PageAllocator.Init(Config, firstPageNo, PageStore);
+        const ui64 pageAllocatorPageCount = PageAllocator.Init(
+            Config.GetExpectedGroupCapacity(),
+            firstPageNo,
+            PageStore);
         firstPageNo += pageAllocatorPageCount;
 
         SILK_INFO("slack space offset=%lu", firstPageNo * PageSize);

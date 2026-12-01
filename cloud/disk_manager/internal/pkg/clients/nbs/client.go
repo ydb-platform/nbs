@@ -17,6 +17,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/codes"
+	"github.com/ydb-platform/nbs/cloud/storage/core/go/protoutil"
 	core_protos "github.com/ydb-platform/nbs/cloud/storage/core/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -768,12 +769,12 @@ func (c *client) getMountFlags(
 
 		for _, throttledMediaKind := range c.enableThrottlingForMediaKinds {
 			if throttledMediaKind == volume.StorageMediaKind {
-				return common.ProtoFlag(protos.EMountFlag_MF_NONE), nil
+				return protoutil.ProtoFlag(protos.EMountFlag_MF_NONE), nil
 			}
 		}
 	}
 
-	return common.ProtoFlag(protos.EMountFlag_MF_THROTTLING_DISABLED), nil
+	return protoutil.ProtoFlag(protos.EMountFlag_MF_THROTTLING_DISABLED), nil
 }
 
 ////////////////////////////////////////////////////////////////////////////////

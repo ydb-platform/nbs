@@ -45,7 +45,10 @@ public:
         const std::optional<NProto::TBlobCompressionInfo>& compressionMetadata)
         override
     {
-        Y_UNUSED(blockRange, blobId, skipMask, compressionMetadata);
+        Y_UNUSED(blockRange, skipMask);
+
+        Args.BlobId2CompressionMetadata[blobId] = compressionMetadata;
+
         return true;
     }
 
@@ -77,6 +80,10 @@ public:
         ui8 compactionRangeCount) override
     {
         Y_UNUSED(compactionRangeCount);
+
+        // Mixed blobs are not compressed.
+        Args.BlobId2CompressionMetadata[blobId] = std::nullopt;
+
         Args.MarkWithBlob(blockIndex, commitId, blobId, blobOffset);
         return true;
     }
@@ -422,6 +429,23 @@ void TPartitionActor::FillDescribeBlocksResponse(
 
         blobPiece->SetBSGroupId(
             Info()->GroupFor(blobId.Channel(), blobId.Generation()));
+
+        auto* compressionMetadata =
+            args.BlobId2CompressionMetadata.FindPtr(blobId);
+        if (compressionMetadata && compressionMetadata->has_value()) {
+            *blobPiece->MutableCompressedMetadata() =
+                std::move(**compressionMetadata);
+        } else if (compressionMetadata) {
+            blobPiece->MutableNotCompressedMarker();
+        } else {
+            // The consumer validates the response and rejects missing
+            // compression information.
+            STORAGE_VERIFY_DEBUG_C(
+                false,
+                TWellKnownEntityTypes::TABLET,
+                TabletID(),
+                "No compression metadata found for blob " << blobId);
+        }
 
         do {
             ui16 blobOffset = iter->BlobOffset;
