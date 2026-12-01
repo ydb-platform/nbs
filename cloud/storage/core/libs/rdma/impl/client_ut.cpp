@@ -2547,7 +2547,7 @@ TEST(TRdmaClientTest, ShouldSendRequestsInline)
 
     struct TTestCase
     {
-        ui16 MaxInlineRequestBytes = 0;
+        ui32 MaxInlineRequestBytes = 0;
         ui32 MaxEagerRequestBytes = 0;
         // the device creates a queue pair without inline data only
         bool Refuse = false;
@@ -2561,7 +2561,9 @@ TEST(TRdmaClientTest, ShouldSendRequestsInline)
         bool InlineEagerRequest = false;
     };
 
-    TVector<TTestCase> testCases = {
+    const ui32 eagerRequestBytes = sizeof(TRequestMessage) + pageSize;
+
+    const TTestCase testCases[] = {
         {.RequestedInlineData = {16}},
         // the queue pair is not asked for more than the largest request takes
         {.MaxInlineRequestBytes = 512,
@@ -2581,24 +2583,16 @@ TEST(TRdmaClientTest, ShouldSendRequestsInline)
          .MaxEagerRequestBytes = 2 * pageSize,
          .RequestedInlineData = {512},
          .InlineMessage = true},
+        {.MaxInlineRequestBytes = eagerRequestBytes,
+         .MaxEagerRequestBytes = 2 * pageSize,
+         .RequestedInlineData = {eagerRequestBytes},
+         .InlineMessage = true,
+         .InlineEagerRequest = true},
+        {.MaxInlineRequestBytes = eagerRequestBytes - 1,
+         .MaxEagerRequestBytes = 2 * pageSize,
+         .RequestedInlineData = {eagerRequestBytes - 1},
+         .InlineMessage = true},
     };
-
-    const ui32 eagerRequestBytes = sizeof(TRequestMessage) + pageSize;
-    if (eagerRequestBytes <= Max<ui16>()) {
-        testCases.push_back({
-            .MaxInlineRequestBytes = static_cast<ui16>(eagerRequestBytes),
-            .MaxEagerRequestBytes = 2 * pageSize,
-            .RequestedInlineData = {eagerRequestBytes},
-            .InlineMessage = true,
-            .InlineEagerRequest = true,
-        });
-        testCases.push_back({
-            .MaxInlineRequestBytes = static_cast<ui16>(eagerRequestBytes - 1),
-            .MaxEagerRequestBytes = 2 * pageSize,
-            .RequestedInlineData = {eagerRequestBytes - 1},
-            .InlineMessage = true,
-        });
-    }
 
     struct TSentRequest
     {
@@ -3160,7 +3154,13 @@ TEST(TRdmaClientTest, ShouldDisconnectOnMalformedEagerResponse)
     }
 }
 
-TEST(TRdmaClientTest, ShouldNotReuseIdOfAbortedRequestUntilItsResponse)
+// sends and aborts a request, makes two full circles of request ids with a
+// late response to the aborted request in between and counts how many times
+// its id is used again
+void CountReusesOfAbortedRequestId(
+    ui32 maxEagerResponseBytes,
+    size_t reusesBeforeResponse,
+    size_t reusesAfterResponse)
 {
     auto testContext = MakeIntrusive<NVerbs::TTestContext>();
     testContext->AllowConnect = true;
@@ -3174,6 +3174,7 @@ TEST(TRdmaClientTest, ShouldNotReuseIdOfAbortedRequestUntilItsResponse)
     auto monitoring = CreateMonitoringServiceStub();
     auto clientConfig = std::make_shared<TClientConfig>();
     clientConfig->QueueSize = 128;
+    clientConfig->MaxEagerResponseBytes = maxEagerResponseBytes;
 
     auto logging = CreateLoggingService("console");
 
@@ -3278,9 +3279,8 @@ TEST(TRdmaClientTest, ShouldNotReuseIdOfAbortedRequestUntilItsResponse)
         }
     };
 
-    // ids make a full circle
     execute(RDMA_MAX_REQID + 100);
-    ASSERT_EQ(0u, reuses.load());
+    ASSERT_EQ(reusesBeforeResponse, reuses.load());
 
     // the late response arrives
     while (true) {
@@ -3295,13 +3295,31 @@ TEST(TRdmaClientTest, ShouldNotReuseIdOfAbortedRequestUntilItsResponse)
     }
 
     execute(RDMA_MAX_REQID + 100);
-    ASSERT_EQ(1u, reuses.load());
+    ASSERT_EQ(reusesAfterResponse, reuses.load());
 
     ASSERT_EQ(1u, failed.load());
     ASSERT_EQ(0, GetClientCounters(monitoring)->GetCounter("Errors")->Val());
 }
 
-TEST(TRdmaClientTest, ShouldDisconnectOnTooManyAbortedRequests)
+TEST(TRdmaClientTest, ShouldNotReuseIdOfAbortedRequestUntilItsResponse)
+{
+    CountReusesOfAbortedRequestId(
+        128,   // maxEagerResponseBytes
+        0,     // reusesBeforeResponse
+        1);    // reusesAfterResponse
+}
+
+TEST(TRdmaClientTest, ShouldReuseIdOfAbortedRequestWithoutEagerResponses)
+{
+    CountReusesOfAbortedRequestId(
+        0,    // maxEagerResponseBytes
+        1,    // reusesBeforeResponse
+        2);   // reusesAfterResponse
+}
+
+// sends and aborts more requests than the number of ids that can wait for a
+// response
+void AbortTooManyRequests(ui32 maxEagerResponseBytes, bool disconnected)
 {
     auto testContext = MakeIntrusive<NVerbs::TTestContext>();
     testContext->AllowConnect = true;
@@ -3312,6 +3330,7 @@ TEST(TRdmaClientTest, ShouldDisconnectOnTooManyAbortedRequests)
     auto monitoring = CreateMonitoringServiceStub();
     auto clientConfig = std::make_shared<TClientConfig>();
     clientConfig->QueueSize = 128;
+    clientConfig->MaxEagerResponseBytes = maxEagerResponseBytes;
 
     auto logging = CreateLoggingService("console");
 
@@ -3381,13 +3400,102 @@ TEST(TRdmaClientTest, ShouldDisconnectOnTooManyAbortedRequests)
         }
     }
 
+    auto errors = GetClientCounters(monitoring)->GetCounter("Errors");
+
+    if (!disconnected) {
+        // the limit is checked before a request is aborted
+        ASSERT_EQ(0, errors->Val());
+        ASSERT_EQ(1u, endpointHandler->GetEvents().size());
+        return;
+    }
+
     while (endpointHandler->GetEvents().size() == 1) {
         SpinLockPause();
     }
 
     ASSERT_EQ("disconnected", endpointHandler->GetEvents()[1]);
     // it is reported once, not for every request aborted after that
-    ASSERT_EQ(1, GetClientCounters(monitoring)->GetCounter("Errors")->Val());
+    ASSERT_EQ(1, errors->Val());
+}
+
+TEST(TRdmaClientTest, ShouldDisconnectOnTooManyAbortedRequests)
+{
+    AbortTooManyRequests(
+        128,     // maxEagerResponseBytes
+        true);   // disconnected
+}
+
+TEST(TRdmaClientTest, ShouldNotLimitAbortedRequestsWithoutEagerResponses)
+{
+    AbortTooManyRequests(
+        0,        // maxEagerResponseBytes
+        false);   // disconnected
+}
+
+TEST(TRdmaClientTest, ShouldNotKeepIdsOfRequestsAbortedOnDisconnect)
+{
+    auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+    testContext->AllowConnect = true;
+
+    std::atomic<size_t> failed = 0;
+
+    auto verbs = NVerbs::CreateTestVerbs(testContext);
+    auto monitoring = CreateMonitoringServiceStub();
+    auto clientConfig = std::make_shared<TClientConfig>();
+    clientConfig->QueueSize = 128;
+    clientConfig->MaxEagerResponseBytes = 128;
+
+    auto logging = CreateLoggingService("console");
+
+    auto client = CreateTestClient(verbs, logging, monitoring, clientConfig);
+    client->Start();
+    Y_DEFER
+    {
+        client->Stop();
+    };
+
+    auto endpoint = client->StartEndpoint("::", 10020).ExtractValueSync();
+
+    testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
+    {
+        PostSend<TRequestMessage>(testContext, qp, wr);
+    };
+
+    auto handler = std::make_shared<TClientHandler>();
+
+    // more requests than the number of ids that can wait for a response
+    const size_t requests = RDMA_MAX_REQID / 2 + 100;
+
+    for (size_t i = 0; i < requests; ++i) {
+        auto ctx = std::make_unique<TRequestContext>();
+        ctx->Handler = [&](TStringBuf, TStringBuf, ui32, size_t)
+        {
+            ++failed;
+        };
+
+        auto request = endpoint->AllocateRequest(handler, std::move(ctx), 0, 0);
+        ASSERT_FALSE(HasError(request.GetError()));
+
+        endpoint->SendRequest(
+            request.ExtractResult(),
+            MakeIntrusive<TCallContextBase>(0u));
+    }
+
+    while (true) {
+        auto guard = Guard(testContext->CompletionLock);
+        if (testContext->ReqIds.size() == requests) {
+            break;
+        }
+    }
+
+    // there are no responses, the requests are aborted with the connection
+    Disconnect(testContext);
+
+    while (failed.load() != requests) {
+        SpinLockPause();
+    }
+
+    ASSERT_EQ(0, GetClientCounters(monitoring)->GetCounter("Errors")->Val());
 }
 
 }   // namespace NCloud::NStorage::NRdma

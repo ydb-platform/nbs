@@ -54,7 +54,7 @@ struct TClientConfig
     ui32 MemoryWindowsPoolSize = 0;
     ui32 MaxEagerRequestBytes = 0;
     ui32 MaxEagerResponseBytes = 0;
-    ui16 MaxInlineRequestBytes = 0;
+    ui32 MaxInlineRequestBytes = 0;
 
     TClientConfig();
 

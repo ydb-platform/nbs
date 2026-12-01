@@ -41,7 +41,7 @@ struct TServerConfig
     ui8 QpRnrRetryCount = 7;    // inf
     ui32 MaxEagerRequestBytes = 0;
     ui32 MaxEagerResponseBytes = 0;
-    ui16 MaxInlineResponseBytes = 0;
+    ui32 MaxInlineResponseBytes = 0;
 
     TServerConfig();
 

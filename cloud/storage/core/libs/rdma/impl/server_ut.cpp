@@ -1548,7 +1548,7 @@ TEST(TRdmaServerTest, ShouldSendEagerResponses)
     struct TTestCase
     {
         ui32 MaxEagerResponseBytes = 0;
-        ui16 MaxInlineResponseBytes = 0;
+        ui32 MaxInlineResponseBytes = 0;
         // limit of the client, nothing if it does not receive eager responses
         TMaybe<ui32> ClientEagerResponseBytes;
         // the device creates a queue pair without inline data only

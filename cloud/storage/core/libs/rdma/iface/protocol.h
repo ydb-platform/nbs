@@ -173,9 +173,15 @@ enum {
     RDMA_CONNECT_OPTION_EAGER_RESPONSE_BYTES = 2,
 };
 
+// The connect private data must hold every option a client may send at once.
+// When adding an option, add its size here:
+//   TConnectMessage
+//   + EXTERNAL_DATA:        flag (ui8) + size (ui8) + data
+//   + EAGER_RESPONSE_BYTES: flag (ui8) + value (ui32)
 static_assert(
-    sizeof(TConnectMessage) + 2 * sizeof(ui8) + RDMA_MAX_EXTERNAL_DATA_SIZE +
-            sizeof(ui8) + sizeof(ui32) <=
+    sizeof(TConnectMessage) +
+            (sizeof(ui8) + sizeof(ui8) + RDMA_MAX_EXTERNAL_DATA_SIZE) +
+            (sizeof(ui8) + sizeof(ui32)) <=
     RDMA_MAX_CONNECT_PRIVATE_SIZE);
 
 class TOptionWriter

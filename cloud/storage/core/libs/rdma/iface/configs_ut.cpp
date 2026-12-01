@@ -192,10 +192,6 @@ TEST(TEagerResponseTest, ShouldReadEagerAndInlineLimitsFromProto)
     EXPECT_EQ(128_KB, clientConfig.MaxEagerResponseBytes);
     EXPECT_EQ(512u, clientConfig.MaxInlineRequestBytes);
 
-    clientProto.SetMaxInlineRequestBytes(Max<ui16>() + 1);
-    clientConfig = CreateClientConfig(clientProto);
-    EXPECT_EQ(Max<ui16>(), clientConfig.MaxInlineRequestBytes);
-
     NProto::TRdmaServer serverProto;
     auto serverConfig = CreateServerConfig(serverProto);
     EXPECT_EQ(0u, serverConfig.MaxEagerResponseBytes);
@@ -206,10 +202,6 @@ TEST(TEagerResponseTest, ShouldReadEagerAndInlineLimitsFromProto)
     serverConfig = CreateServerConfig(serverProto);
     EXPECT_EQ(128_KB, serverConfig.MaxEagerResponseBytes);
     EXPECT_EQ(512u, serverConfig.MaxInlineResponseBytes);
-
-    serverProto.SetMaxInlineResponseBytes(Max<ui16>() + 1);
-    serverConfig = CreateServerConfig(serverProto);
-    EXPECT_EQ(Max<ui16>(), serverConfig.MaxInlineResponseBytes);
 }
 
 }   // namespace NCloud::NStorage::NRdma

@@ -1412,15 +1412,21 @@ void TClientEndpoint::AbortRequest(
             break;
 
         case ERequestState::SendRequest:
-            // a late response must not be taken for a response to another
-            // request with the same id
-            ActiveRequests.KeepAbortedId(req->ReqId);
-            if (ActiveRequests.AbortedIdsCount() ==
-                MAX_ABORTED_REQUEST_IDS + 1)
+            if (Config.MaxEagerResponseBytes &&
+                CheckState(EEndpointState::Connected))
             {
-                RDMA_ERROR("too many aborted requests wait for a response");
-                Counters->Error();
-                Disconnect();
+                // a late eager response is not stopped by the destroyed
+                // memory window and must not be taken for a response to
+                // another request with the same id
+                ActiveRequests.KeepAbortedId(req->ReqId);
+                if (ActiveRequests.AbortedIdsCount() ==
+                    MAX_ABORTED_REQUEST_IDS + 1)
+                {
+                    RDMA_ERROR(
+                        "too many aborted requests wait for a response");
+                    Counters->Error();
+                    Disconnect();
+                }
             }
             [[fallthrough]];
 
@@ -1905,12 +1911,19 @@ void TClientEndpoint::RecvResponseCompleted(
 
     auto* req = ActiveRequests.Get(reqId);
 
+    // An eager response is TResponseMessage followed by exactly ResponseBytes
+    // of payload. Otherwise only TResponseMessage is received, and the
+    // payload, if any, has already been written by RDMA_WRITE.
     const bool eager = byteLen > sizeof(TResponseMessage);
+    const bool validLength =
+        eager ? byteLen == sizeof(TResponseMessage) + responseBytes
+              : byteLen == sizeof(TResponseMessage);
+    const bool fitsRecvBuffer =
+        !eager || responseBytes <= Config.MaxEagerResponseBytes;
+    const bool fitsOutBuffer =
+        !eager || !req || responseBytes <= req->OutBuffer.Length;
 
-    if (byteLen != sizeof(TResponseMessage) + (eager ? responseBytes : 0) ||
-        (eager && responseBytes > Config.MaxEagerResponseBytes) ||
-        (eager && req && responseBytes > req->OutBuffer.Length))
-    {
+    if (!validLength || !fitsRecvBuffer || !fitsOutBuffer) {
         RDMA_ERROR(
             recv << " unexpected message length " << byteLen
                  << ", response payload " << responseBytes);
