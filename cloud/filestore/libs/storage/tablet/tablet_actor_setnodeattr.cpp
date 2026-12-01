@@ -135,7 +135,7 @@ bool TIndexTabletActor::PrepareTx_SetNodeAttr(
         if (currentQuotaId == newQuotaId) {
             // no-op: this exact quota is already attached, nothing to
             // validate or change
-        } else if (currentQuotaId != 0) {
+        } else if (GetEffectiveQuotaId(currentQuotaId) != 0) {
             // already attached to a *different* quota - no nested/
             // multi-domain quotas
             args.Error = ErrorInvalidArgument(

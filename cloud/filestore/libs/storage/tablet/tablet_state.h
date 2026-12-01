@@ -1517,6 +1517,9 @@ public:
     const NProto::TQuota* FindQuota(ui32 quotaId) const;
     const NProto::TQuota* FindQuotaByName(const TString& name) const;
 
+    // if the quota is already deleted, it should be considered as zero
+    ui32 GetEffectiveQuotaId(ui32 quotaId) const;
+
     // quotaId == 0 allocates a new id
     const NProto::TQuota& SetQuota(
         IIndexTabletDatabase& db,

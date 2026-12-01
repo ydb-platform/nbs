@@ -484,6 +484,103 @@ Y_UNIT_TEST_SUITE(TStorageServiceQuotasTest)
                 .GetQuotaId());
     }
 
+    SERVICE_TEST(ShouldTreatDeletedQuotaAsNoQuota)
+    {
+        auto& service = *fixture.Service;
+        const auto& fsId = fixture.FsId;
+
+        auto headers = service.InitSession(fsId, "client");
+
+        auto setQuota = [&] (const TString& name) {
+            return service.SetQuota(headers, fsId, name, 1_GB, 100)
+                ->Record.GetQuota()
+                .GetQuotaId();
+        };
+
+        auto createNode = [&] (const TCreateNodeArgs& args) {
+            return service.CreateNode(headers, args)->Record.GetNode().GetId();
+        };
+
+        auto createDir = [&] (const TString& name, ui32 quotaId) {
+            const auto dirId =
+                createNode(TCreateNodeArgs::Directory(RootNodeId, name));
+            service.SetNodeAttr(
+                headers,
+                fsId,
+                TSetNodeAttrArgs(dirId).SetQuotaId(quotaId));
+            return dirId;
+        };
+
+        const ui32 quota1 = setQuota("quota1");
+        const ui32 quota2 = setQuota("quota2");
+
+        const auto dirAId = createDir("dirA", quota1);
+        const auto dirBId = createDir("dirB", quota2);
+        const auto emptyDirId = createDir("empty", quota1);
+
+        // with directories in shards, the rejections below go through
+        // RenameNodeInDestination
+        if (ExtractShardNo(dirAId)) {
+            UNIT_ASSERT_VALUES_UNEQUAL(
+                ExtractShardNo(dirAId),
+                ExtractShardNo(dirBId));
+        }
+
+        createNode(TCreateNodeArgs::File(dirAId, "file1"));
+        createNode(TCreateNodeArgs::File(dirAId, "file2"));
+        const auto targetId =
+            createNode(TCreateNodeArgs::File(dirAId, "target"));
+        createNode(TCreateNodeArgs::File(RootNodeId, "outside"));
+
+        service.DeleteQuota(headers, fsId, "quota1");
+
+        // deleted quota <-> no quota
+        service.RenameNode(headers, dirAId, "file1", RootNodeId, "file1", 0);
+        service.RenameNode(
+            headers,
+            RootNodeId,
+            "outside",
+            dirAId,
+            "outside",
+            0);
+        createNode(TCreateNodeArgs::Link(RootNodeId, "link", targetId));
+
+        // deleted quota -> live quota
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_FS_XDEV,
+            service
+                .AssertRenameNodeFailed(
+                    headers,
+                    dirAId,
+                    "file2",
+                    dirBId,
+                    "file2",
+                    0 /* flags */)
+                ->GetError()
+                .GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_FS_XDEV,
+            service
+                .AssertCreateNodeFailed(
+                    headers,
+                    TCreateNodeArgs::Link(dirBId, "link", targetId))
+                ->GetError()
+                .GetCode());
+
+        // an empty directory of a deleted quota can be attached to a new one
+        const ui32 quota3 = setQuota("quota3");
+        service.SetNodeAttr(
+            headers,
+            fsId,
+            TSetNodeAttrArgs(emptyDirId).SetQuotaId(quota3));
+        createNode(TCreateNodeArgs::File(emptyDirId, "file"));
+        UNIT_ASSERT_VALUES_EQUAL(
+            quota3,
+            service.GetNodeAttr(headers, fsId, emptyDirId, "file")
+                ->Record.GetNode()
+                .GetQuotaId());
+    }
+
     SERVICE_TEST(ShouldRejectSetQuotaWithEmptyName)
     {
         auto& service = *fixture.Service;

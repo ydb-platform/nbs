@@ -531,8 +531,8 @@ bool TIndexTabletActor::PrepareTx_RenameNodeInDestination(
 
     // same check as in RenameNode - the old parent lives in the source
     // tablet, so its QuotaId comes with the request
-    if (args.Request.GetSourceParentQuotaId()
-            != args.NewParentNode->Attrs.GetQuotaId())
+    if (GetEffectiveQuotaId(args.Request.GetSourceParentQuotaId())
+            != GetEffectiveQuotaId(args.NewParentNode->Attrs.GetQuotaId()))
     {
         args.Error = ErrorCrossQuotaDomainRenameNotSupported(
             args.Request.GetOriginalRequest().GetNodeId(),
