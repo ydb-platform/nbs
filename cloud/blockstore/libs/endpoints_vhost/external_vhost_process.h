@@ -20,37 +20,15 @@ struct TChild
     TFileHandle StdErr;
 
 public:
-    explicit TChild(pid_t pid)
-        : Pid{pid}
-    {}
-
-    TChild(pid_t pid, TFileHandle stdOut, TFileHandle stdErr)
-        : Pid{pid}
-        , StdOut{std::move(stdOut)}
-        , StdErr{std::move(stdErr)}
-    {}
+    explicit TChild(pid_t pid);
+    TChild(pid_t pid, TFileHandle stdOut, TFileHandle stdErr);
 
     TChild(const TChild&) = delete;
     TChild& operator=(const TChild&) = delete;
 
-    TChild(TChild&& rhs) noexcept
-    {
-        Swap(rhs);
-    }
-
-    TChild& operator=(TChild&& rhs) noexcept
-    {
-        Swap(rhs);
-
-        return *this;
-    }
-
-    void Swap(TChild& rhs) noexcept
-    {
-        std::swap(Pid, rhs.Pid);
-        StdOut.Swap(rhs.StdOut);
-        StdErr.Swap(rhs.StdErr);
-    }
+    TChild(TChild&& rhs) noexcept;
+    TChild& operator=(TChild&& rhs) noexcept;
+    void Swap(TChild& rhs) noexcept;
 
     int SendSignal(int sig) const noexcept;
     void Terminate() const noexcept;

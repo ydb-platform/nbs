@@ -434,16 +434,17 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
 {
     Y_UNIT_TEST_F(ShouldPassVolumeLatencyConfigSeparatelyFromArguments, TFixture)
     {
-        NProto::TDiagnosticsConfig proto;
-        proto.SetEnableLatencySli(true);
-        auto* row = proto.AddLatencySliThresholds();
+        NProto::TLatencySliConfig proto;
+        proto.SetEnabled(true);
+        auto* row = proto.AddThresholds();
         row->SetMediaKind(Volume.GetStorageMediaKind());
         row->SetOperation(NProto::TLatencySliThreshold::READ);
         row->SetStartBytes(1);
         row->SetEndBytes(8193);
         row->SetThresholdUs(1000);
         auto stats = CreateServerStats(
-            nullptr, std::make_shared<TDiagnosticsConfig>(proto),
+            nullptr, std::make_shared<TDiagnosticsConfig>(),
+            std::make_shared<TLatencySliConfig>(std::move(proto)),
             CreateMonitoringServiceStub(), nullptr, CreateRequestStatsStub(),
             CreateVolumeStatsStub());
         auto listener = CreateEndpointListener(false, {}, stats);
@@ -713,20 +714,15 @@ trap stats USR1
         // An older child must not receive --latency-sli in argv. The real
         // exec path must replace only this environment variable and preserve
         // unrelated arguments, inherited variables and the parent PID option.
-        NProto::TLatencySliConfig proto;
-        proto.SetEnabled(true);
         // Exceed Linux's per-string exec limit with a valid threshold table.
         const auto execStringLimit = static_cast<size_t>(sysconf(_SC_PAGESIZE)) * 32;
+        std::array<TVector<TLatencySliThreshold>, 2> rows;
         for (size_t i = 0; i < execStringLimit; ++i) {
-            auto* row = proto.AddThresholds();
-            row->SetOperation(NProto::TLatencySliThreshold::READ);
-            row->SetStartBytes(i);
-            row->SetEndBytes(i + 1);
-            row->SetThresholdUs(1000);
+            rows[0].push_back({i, i + 1, 1000});
         }
-        const TLatencySliConfig oversized(std::move(proto));
-        UNIT_ASSERT(oversized.IsTableValid(false));
-        const auto serialized = SerializeLatencySliConfig(oversized);
+        const TLatencySliTable oversized(true, std::move(rows));
+        UNIT_ASSERT(oversized.IsValid(false));
+        const auto serialized = SerializeLatencySliTable(oversized);
         UNIT_ASSERT(serialized.size() > execStringLimit);
         const TVector<TString> configs{"1;0:1:8193:1000", "", serialized};
         for (const auto& config: configs) {
@@ -772,6 +768,7 @@ trap stats USR1
             auto* create = std::get_if<TCreateExternalEndpoint>(&History[0]);
             UNIT_ASSERT_C(create, "actual entry: " << History[0].index());
 
+            UNIT_ASSERT_VALUES_EQUAL("", create->LatencySli);
             UNIT_ASSERT_VALUES_EQUAL(Volume.GetDiskId(), create->DiskId);
 
             /*

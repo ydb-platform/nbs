@@ -196,6 +196,34 @@ struct TPipe
 
 namespace NPrivate {
 
+TChild::TChild(pid_t pid)
+    : Pid{pid}
+{}
+
+TChild::TChild(pid_t pid, TFileHandle stdOut, TFileHandle stdErr)
+    : Pid{pid}
+    , StdOut{std::move(stdOut)}
+    , StdErr{std::move(stdErr)}
+{}
+
+TChild::TChild(TChild&& rhs) noexcept
+{
+    Swap(rhs);
+}
+
+TChild& TChild::operator=(TChild&& rhs) noexcept
+{
+    Swap(rhs);
+    return *this;
+}
+
+void TChild::Swap(TChild& rhs) noexcept
+{
+    std::swap(Pid, rhs.Pid);
+    StdOut.Swap(rhs.StdOut);
+    StdErr.Swap(rhs.StdErr);
+}
+
 int TChild::SendSignal(int sig) const noexcept
 {
     return ::kill(Pid, sig);
@@ -1106,8 +1134,8 @@ private:
             ToString(VhostServerTimeoutAfterParentExit.Seconds()).c_str()
         };
 
-        const auto latencySli = ServerStats->GetLatencySliConfig(
-            volume.GetStorageMediaKind());
+        const auto latencySli =
+            ServerStats->GetLatencySliTable(volume.GetStorageMediaKind());
 
         if (epType == EEndpointType::Rdma) {
             args.emplace_back("--client-id");
@@ -1177,22 +1205,23 @@ private:
             request.GetClientCGroups().begin(),
             request.GetClientCGroups().end());
 
-        auto ep = EndpointFactory
-                      ? EndpointFactory(clientId, request.GetDiskId(),
-                                        std::move(args), std::move(cgroups),
-                                        SerializeLatencySliConfig(latencySli))
-                      : std::make_shared<TEndpoint>(
-                            clientId,
-                            Logging,
-                            Executor,
-                            TEndpointStats{
-                                .ClientId = clientId,
-                                .DiskId = request.GetDiskId(),
-                                .ServerStats = ServerStats,
-                                .SocketPath = latencySli.GetEnabled() ? socketPath
-                                                                      : TString{}},
-                            ServerConfig->GetVhostServerPath(), std::move(args),
-                            std::move(cgroups), SerializeLatencySliConfig(latencySli));
+        auto ep =
+            EndpointFactory
+                ? EndpointFactory(clientId, request.GetDiskId(),
+                                  std::move(args), std::move(cgroups),
+                                  SerializeLatencySliTable(latencySli))
+                : std::make_shared<TEndpoint>(
+                      clientId,
+                      Logging,
+                      Executor,
+                      TEndpointStats{
+                          .ClientId = clientId,
+                          .DiskId = request.GetDiskId(),
+                          .ServerStats = ServerStats,
+                          .SocketPath =
+                              latencySli.GetEnabled() ? socketPath : TString{}},
+                      ServerConfig->GetVhostServerPath(), std::move(args),
+                      std::move(cgroups), SerializeLatencySliTable(latencySli));
 
         ep->PrepareToStart();
         ShutdownOldEndpoint(request.GetDiskId());

@@ -1,5 +1,6 @@
 #include "external_endpoint_stats.cpp"
 
+#include <cloud/blockstore/libs/common/latency_sli_fingerprint.h>
 #include <cloud/blockstore/libs/diagnostics/config.h>
 #include <cloud/blockstore/libs/diagnostics/dumpable.h>
 #include <cloud/blockstore/libs/diagnostics/profile_log.h>
@@ -114,33 +115,31 @@ struct TFixture
             ->GetSubgroup("counters", "blockstore")
             ->GetSubgroup("component", "server");
 
-        NProto::TDiagnosticsConfig proto;
-        proto.SetEnableLatencySli(latencySli);
-        auto* row = proto.AddLatencySliThresholds();
+        NProto::TLatencySliConfig proto;
+        proto.SetEnabled(latencySli);
+        auto* row = proto.AddThresholds();
         row->SetMediaKind(NProto::STORAGE_MEDIA_SSD_LOCAL);
         row->SetOperation(NProto::TLatencySliThreshold::READ);
         row->SetStartBytes(1);
         row->SetEndBytes(8193);
         row->SetThresholdUs(1000);
-        auto config = std::make_shared<TDiagnosticsConfig>(proto);
-        auto volumeStats = CreateVolumeStats(
-            Monitoring,
-            config,
-            {},
-            EVolumeStatsType::EServerStats,
-            CreateWallClockTimer());
+        auto config = std::make_shared<TDiagnosticsConfig>();
+        auto latencyConfig =
+            std::make_shared<TLatencySliConfig>(std::move(proto));
+        auto volumeStats = CreateVolumeStats(Monitoring, config, latencyConfig,
+                                             {}, EVolumeStatsType::EServerStats,
+                                             CreateWallClockTimer());
 
         ServerStats = CreateServerStats(
             std::make_shared<TTestDumpable>(),
             config,
+            latencyConfig,
             Monitoring,
             CreateProfileLogStub(),
             CreateServerRequestStats(
-                serverGroup,
-                Timer,
+                serverGroup, Timer,
                 EHistogramCounterOption::ReportMultipleCounters,
-                {}),
-            std::move(volumeStats));
+                {}), std::move(volumeStats));
 
         NProto::TVolume volume;
         volume.SetDiskId(DiskId);
@@ -183,8 +182,8 @@ auto LatencySnapshot(ui64 good, ui64 bad = 0)
              {"version", ui64(3)},
              {"fresh", ui64(1)},
              {"config_id",
-              GetLatencySliConfigFingerprint(
-                  TryParseLatencySliConfig("1;0:1:8193:1000").value())}}},
+              GetLatencySliTableFingerprint(
+                  TryParseLatencySliTable("1;0:1:8193:1000").value())}}},
         {"read", NJson::TJsonMap{{"latency_good", good}, {"latency_bad", bad},
                                  {"latency_unknown", ui64(0)}}},
         {"write",

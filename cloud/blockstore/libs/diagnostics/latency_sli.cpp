@@ -1,5 +1,7 @@
 #include "latency_sli.h"
 
+#include <cloud/blockstore/libs/common/latency_sli_fingerprint.h>
+
 #include <utility>
 
 namespace NCloud::NBlockStore {
@@ -7,6 +9,7 @@ namespace NCloud::NBlockStore {
 TLatencySliCounters::TLatencySliCounters(TLatencySliTable table,
                                          NMonitoring::TDynamicCountersPtr group)
     : Table(std::move(table))
+    , ConfigFingerprint(GetLatencySliTableFingerprint(Table))
     , Group(std::move(group))
 {
     for (bool write: {false, true}) {
@@ -17,6 +20,17 @@ TLatencySliCounters::TLatencySliCounters(TLatencySliTable table,
                               counters->GetCounter("LatencyTotalOps", true),
                               counters->GetCounter("LatencyUnknownOps", true)};
     }
+}
+
+NMonitoring::TDynamicCountersPtr TLatencySliCounters::GetExternalEndpointGroup(
+    const TString& socketPath) const
+{
+    return Group->GetSubgroup("endpoint", socketPath);
+}
+
+const TString& TLatencySliCounters::GetConfigFingerprint() const
+{
+    return ConfigFingerprint;
 }
 
 void TLatencySliCounters::Add(bool write, ui64 good, ui64 bad, ui64 unknown)
