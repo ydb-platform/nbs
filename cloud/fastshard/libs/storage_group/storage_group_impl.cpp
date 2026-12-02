@@ -4,32 +4,18 @@
 
 #include <cloud/fastshard/libs/fiber/event.h>
 
+#include <cloud/storage/core/libs/common/zeroes.h>
+
 #include <silk/fibers/fiber.h>
+#include <silk/fibers/future.h>
 #include <silk/util/logger.h>
 
 #include <util/digest/city.h>
 #include <util/stream/format.h>
 #include <util/string/builder.h>
 
-#include <algorithm>
 #include <cstring>
 #include <mutex>
-
-////////////////////////////////////////////////////////////////////////////////
-
-using NCloud::NFastShard::TStorageGroupHeader;
-
-template <>
-void Out<TStorageGroupHeader>(
-    IOutputStream& out,
-    const TStorageGroupHeader& header)
-{
-    out << "{Magic: " << Hex(header.MagicNumber)
-        << ", Version: " << static_cast<ui32>(header.Version)
-        << ", GroupType: " << static_cast<ui32>(header.GroupType)
-        << ", PageSize: " << header.PageSize
-        << ", DeviceUUIDHash: " << Hex(header.DeviceUUIDHash) << "}";
-}
 
 namespace NCloud::NFastShard {
 
@@ -39,29 +25,9 @@ namespace {
 
 constexpr ui64 ReservedPages = TStorageGroupHeader::StorageGroupReservedPages;
 
-// TODO(#6957): unify with blockstore
-bool IsAllZeroes(const char* src, size_t size)
-{
-    if (size < sizeof(ui64)) {
-        return std::all_of(src, src + size, [](char c) { return c == 0; });
-    }
-
-    const bool aligned = reinterpret_cast<uintptr_t>(src) % sizeof(ui64) == 0;
-    const size_t step = aligned ? sizeof(ui64) : 1;
-    return std::all_of(src, src + step, [](char c) { return c == 0; })
-        && memcmp(src, src + step, size - step) == 0;
-}
-
 ui64 HashDeviceUUID(TStringBuf deviceUUID)
 {
     return CityHash64(deviceUUID.data(), deviceUUID.size());
-}
-
-TString MakeHeaderPage(const TStorageGroupHeader& header, ui32 pageSize)
-{
-    TString page(pageSize, '\0');
-    std::memcpy(page.begin(), &header, sizeof(header));
-    return page;
 }
 
 NProto::TError CheckPageRange(ui64 firstPageNo, ui64 pageCount)
@@ -97,14 +63,64 @@ NProto::TError InitializeDevice(
 
     auto* pg = request.AddPageGroups();
     pg->SetFirstPageNo(0);
-    *pg->AddContent() = MakeHeaderPage(header, config.PageSize);
+
+    auto& content = *pg->AddContent();
+    content.resize(config.PageSize, '\0');
+    std::memcpy(content.begin(), &header, sizeof(header));
 
     SILK_INFO("sg init: writing header to %s", proxy.DeviceUUID.c_str());
 
     return proxy.Write(ctx, request);
 }
 
-////////////////////////////////////////////////////////////////////////////////
+struct TProxyCallParams
+{
+    const TProxyCall* Call;
+    TDeviceProxy* Proxy;
+    ui32 Index;
+    TFastShardContext* Ctx;
+    NProto::TError* Error;
+};
+
+int ProxyCallFiberMain(TProxyCallParams* params) noexcept
+{
+    *params->Error =
+        (*params->Call)(*params->Ctx, params->Index, *params->Proxy);
+    return 0;
+}
+
+void RenewSessionsLoop(TFastShardContext& ctx, TGroupState& state)
+{
+    ForEachProxy(
+        ctx,
+        state,
+        [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
+            -> NProto::TError
+        {
+            RenewSession(ctx, state.Health, proxy, state.Generation);
+            return {};
+        });
+}
+
+void PushLowWatermarkLoop(TFastShardContext& ctx, TGroupState& state)
+{
+    const ui64 watermark = state.LowWatermarkLsn.get();
+    if (watermark <= state.LowWatermarkPushed) {
+        return;
+    }
+
+    ForEachProxy(
+        ctx,
+        state,
+        [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
+            -> NProto::TError
+        {
+            PushLowWatermark(ctx, state.Health, proxy, watermark);
+            return {};
+        });
+
+    state.LowWatermarkPushed = watermark;
+}
 
 int LoopFiberMain(TLoopPtr* params) noexcept
 {
@@ -114,7 +130,7 @@ int LoopFiberMain(TLoopPtr* params) noexcept
             break;
         }
 
-        if (!loop.Tick()) {
+        if (!loop.Body()) {
             break;
         }
     }
@@ -243,7 +259,8 @@ void TGroupHealth::Fail(const NProto::TError& error)
         Error = MakeError(
             E_INVALID_STATE,
             TStringBuilder()
-                << "storage group broken: " << FormatError(error));
+                << "storage group broken: "
+                << FormatError(error));
 
         SILK_ERROR("%s", FormatError(Error).c_str());
     }
@@ -256,8 +273,6 @@ NProto::TError TGroupHealth::GetError() const
     std::lock_guard g(Mutex);
     return Error;
 }
-
-////////////////////////////////////////////////////////////////////////////////
 
 NProto::TError TGroupState::CheckReady() const
 {
@@ -276,7 +291,6 @@ void TGroupState::Stop()
 {
     InflightTracker.Stop();
 
-    // Nothing starts a loop once Init is drained.
     for (const auto& loop: Loops) {
         loop->Stop.set();
     }
@@ -288,22 +302,23 @@ void TGroupState::Stop()
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TResultOrError<TLoopPtr> RunLoop(TDuration period, std::function<bool()> tick)
+TResultOrError<TLoopPtr> RunLoop(TDuration period, std::function<bool()> body)
 {
     auto loop = std::make_shared<TLoop>();
     loop->Period = period;
-    loop->Tick = std::move(tick);
+    loop->Body = std::move(body);
 
-    const int r =
-        silk::FiberScheduler::run(LoopFiberMain, TLoopPtr(loop), &loop->Done);
+    const int r = silk::FiberScheduler::run(
+        LoopFiberMain,
+        TLoopPtr(loop),
+        &loop->Done);
+
     if (r) {
         return MakeSpawnError(r);
     }
 
     return loop;
 }
-
-////////////////////////////////////////////////////////////////////////////////
 
 void PushLowWatermark(
     TFastShardContext& ctx,
@@ -344,4 +359,138 @@ void RenewSession(
     SILK_WARN("sg session not renewed: %s", FormatError(error).c_str());
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
+NProto::TError ForEachProxy(
+    TFastShardContext& ctx,
+    const TGroupState& state,
+    const TProxyCall& call)
+{
+    const ui32 count = state.Proxies.size();
+    TVector<silk::FiberFuture> futures(count);
+    TVector<NProto::TError> errors(count);
+
+    for (ui32 i = 0; i < count; ++i) {
+        const int r = silk::FiberScheduler::run(
+            ProxyCallFiberMain,
+            TProxyCallParams{
+                .Call = &call,
+                .Proxy = state.Proxies[i].get(),
+                .Index = i,
+                .Ctx = &ctx,
+                .Error = &errors[i]},
+            &futures[i]);
+        if (r) {
+            errors[i] = MakeSpawnError(r);
+            futures[i].set(0);
+        }
+    }
+
+    for (auto& future: futures) {
+        future.wait();
+    }
+
+    for (const auto& error: errors) {
+        if (HasError(error)) {
+            return error;
+        }
+    }
+
+    return {};
+}
+
+NProto::TError AcquireDevices(TFastShardContext& ctx, const TGroupState& state)
+{
+    return ForEachProxy(
+        ctx,
+        state,
+        [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
+        {
+            return proxy.Acquire(ctx, state.Generation);
+        });
+}
+
+NProto::TError StartRenewSessionsLoop(const TGroupStatePtr& state)
+{
+    auto loop = RunLoop(
+        state,
+        state->Config.ReacquirePeriod,
+        RenewSessionsLoop);
+
+    if (HasError(loop)) {
+        return loop.GetError();
+    }
+
+    state->Loops.push_back(loop.ExtractResult());
+    return {};
+}
+
+NProto::TError ValidateDevices(
+    TFastShardContext& ctx,
+    const TGroupState& state,
+    ui32 groupType)
+{
+    return ForEachProxy(
+        ctx,
+        state,
+        [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
+        {
+            auto error = ValidateDevice(ctx, state.Config, groupType, proxy);
+            if (HasError(error)) {
+                SILK_ERROR(
+                    "sg device validation failed: %s",
+                    FormatError(error).c_str());
+            }
+
+            return error;
+        });
+}
+
+NProto::TError StartLowWatermarkLoop(const TGroupStatePtr& state)
+{
+    auto loop = RunLoop(
+        state,
+        state->Config.LowWatermarkPeriod,
+        PushLowWatermarkLoop);
+
+    if (HasError(loop)) {
+        return loop.GetError();
+    }
+
+    state->Loops.push_back(loop.ExtractResult());
+    return {};
+}
+
+void ReleaseDevices(TGroupState& state)
+{
+    state.Stop();
+
+    TFastShardContext ctx(state.RequestId++);
+    auto error = ForEachProxy(
+        ctx,
+        state,
+        [&](TFastShardContext& ctx, ui32, TDeviceProxy& proxy)
+        {
+            return proxy.Release(ctx, state.Generation);
+        });
+
+    if (HasError(error)) {
+        SILK_WARN("sg release error=%s", FormatError(error).c_str());
+    }
+}
+
 }   // namespace NCloud::NFastShard
+
+////////////////////////////////////////////////////////////////////////////////
+
+template <>
+void Out<NCloud::NFastShard::TStorageGroupHeader>(
+    IOutputStream& out,
+    const NCloud::NFastShard::TStorageGroupHeader& header)
+{
+    out << "{Magic: " << Hex(header.MagicNumber)
+        << ", Version: " << static_cast<ui32>(header.Version)
+        << ", GroupType: " << static_cast<ui32>(header.GroupType)
+        << ", PageSize: " << header.PageSize
+        << ", DeviceUUIDHash: " << Hex(header.DeviceUUIDHash) << "}";
+}
