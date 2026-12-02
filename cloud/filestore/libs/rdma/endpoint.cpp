@@ -134,6 +134,7 @@ private:
 
         if (HasError(result)) {
             const auto& error = result.GetError();
+            STORAGE_DEBUG("RDMA request failed: " << FormatError(error));
             SendError(context, error.GetCode(), error.GetMessage());
             return;
         }

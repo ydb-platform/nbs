@@ -502,16 +502,27 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
             static_cast<ui32>(E_REJECTED),
             response.Error.GetCode());
 
+        const TString tablet =
+            env.Registry->FindPipe(env.Pipe.ServerId)->TabletActorId.ToString();
+
         response = env.Wait(queued);
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_REJECTED),
             response.Error.GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "rdma forwarder unavailable: request 2 of connection 1, tablet " +
+                tablet,
+            response.Error.GetMessage());
 
         auto late = env.Wait(
             env.Send(env.Tablet.CreateGetNodeAttrRequest(RootNodeId)));
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_REJECTED),
             late.Error.GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "rdma forwarder unavailable: request 3 of connection 1, tablet " +
+                tablet,
+            late.Error.GetMessage());
     }
 
     Y_UNIT_TEST(ShouldRejectResponsesWithPayload)

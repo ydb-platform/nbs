@@ -76,12 +76,15 @@ struct TEvRdmaTabletPrivate
         : public NActors::TEventLocal<TEvTrackRequest, EvTrackRequest>
     {
         const NActors::TActorId TabletActorId;
+        const ui64 Cookie;
         NThreading::TPromise<TTabletTransportResponse> Promise;
 
         TEvTrackRequest(
                 const NActors::TActorId& tabletActorId,
+                ui64 cookie,
                 NThreading::TPromise<TTabletTransportResponse> promise)
             : TabletActorId(tabletActorId)
+            , Cookie(cookie)
             , Promise(std::move(promise))
         {}
 
@@ -89,8 +92,13 @@ struct TEvRdmaTabletPrivate
         {
             // the forwarder stopped with its tablet before it took the promise
             if (Promise.Initialized() && !Promise.HasValue()) {
-                Promise.SetValue(TTabletTransportResponse(
-                    MakeError(E_REJECTED, "rdma forwarder unavailable")));
+                Promise.SetValue(TTabletTransportResponse(MakeError(
+                    E_REJECTED,
+                    TStringBuilder()
+                        << "rdma forwarder unavailable: request "
+                        << GetRdmaRequestId(Cookie) << " of connection "
+                        << GetRdmaConnectionId(Cookie) << ", tablet "
+                        << TabletActorId.ToString())));
             }
         }
     };
