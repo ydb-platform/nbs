@@ -14,7 +14,9 @@
 #include <util/generic/vector.h>
 #include <util/system/yassert.h>
 
+#include <concepts>
 #include <optional>
+#include <ranges>
 
 namespace NCloud {
 
@@ -143,18 +145,20 @@ private:
     ui32 FindExplicitChunk(ui64 offset) const;
 };
 
-// Returns the chunk which holds the uncompressed offset. previousChunk is the
-// chunk of the previous offset: it is checked first.
+// Returns the chunk which holds the uncompressed offset. previousChunkHint is
+// the chunk of the previous offset. Callers go through offsets in ascending
+// order and several offsets in a row often fall into one chunk, so a lot of
+// calls hit it and skip the search.
 inline ui32 FindChunk(
     const TBlobChunkLayout& layout,
-    std::optional<ui32> previousChunk,
+    std::optional<ui32> previousChunkHint,
     ui64 offset)
 {
-    if (previousChunk) {
-        const ui64 begin = layout.GetChunkOffset(*previousChunk);
-        const ui64 end = begin + layout.GetChunkLength(*previousChunk);
+    if (previousChunkHint) {
+        const ui64 begin = layout.GetChunkOffset(*previousChunkHint);
+        const ui64 end = begin + layout.GetChunkLength(*previousChunkHint);
         if (begin <= offset && offset < end) {
-            return *previousChunk;
+            return *previousChunkHint;
         }
     }
     return layout.GetChunkIndex(offset);
@@ -207,6 +211,169 @@ public:
     // in the rope. The data is valid until the next call.
     TResultOrError<TStringBuf> ReadChunk(ui32 chunk);
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Bytes of the uncompressed blob.
+struct TBlobRange
+{
+    ui64 Offset = 0;
+    ui64 Length = 0;
+};
+
+/**
+ * Checks one range of a sequence which go in ascending order.
+ *
+ * @param layout - Chunk layout of the blob.
+ * @param range - Range of the uncompressed blob to check.
+ * @param prevEnd - End offset of the previous range, zero for the first one.
+ *
+ * @return - E_ARGUMENT if the range is empty, starts before prevEnd or does
+ *  not lie inside the uncompressed blob.
+ */
+NProto::TError ValidateBlobRange(
+    const TBlobChunkLayout& layout,
+    const TBlobRange& range,
+    ui64 prevEnd);
+
+// Adjacent chunks in the closed interval [FirstChunk, LastChunk].
+struct TChunkSpan
+{
+    ui32 FirstChunk = 0;
+    ui32 LastChunk = 0;
+};
+
+// A container of blob ranges or a view that computes them on demand.
+template <typename T>
+concept TBlobRanges = std::ranges::input_range<T>
+    && std::convertible_to<std::ranges::range_reference_t<T>, TBlobRange>;
+
+// Receives the bytes of a range one chunk at a time.
+template <typename T>
+concept TChunkPieceVisitor = requires(
+    T visitor,
+    size_t rangeIndex,
+    ui64 offsetInRange,
+    TStringBuf piece)
+{
+    { visitor(rangeIndex, offsetInRange, piece) } -> std::same_as<void>;
+};
+
+/**
+ * Finds the chunks which hold the given ranges of the uncompressed blob and
+ * joins adjacent chunks into spans. A span is a contiguous part of the stored
+ * blob.
+ *
+ * @param layout - Chunk layout of the blob.
+ * @param ranges - Nonempty blob ranges in ascending order without overlap.
+ *
+ * @return - Spans in ascending order, a chunk belongs to at most one span.
+ *  E_ARGUMENT for an invalid range.
+ */
+template <TBlobRanges TRanges>
+TResultOrError<TVector<TChunkSpan>> FindChunkSpans(
+    const TBlobChunkLayout& layout,
+    TRanges&& ranges)
+{
+    TVector<TChunkSpan> spans;
+
+    ui64 prevEnd = 0;
+    std::optional<ui32> chunk;
+    for (const TBlobRange range: ranges) {
+        auto error = ValidateBlobRange(layout, range, prevEnd);
+        if (HasError(error)) {
+            return error;
+        }
+        prevEnd = range.Offset + range.Length;
+
+        const ui32 firstChunk = FindChunk(layout, chunk, range.Offset);
+        const ui32 lastChunk = FindChunk(layout, firstChunk, prevEnd - 1);
+        chunk = lastChunk;
+
+        if (spans && firstChunk <= spans.back().LastChunk + 1) {
+            spans.back().LastChunk = lastChunk;
+        } else {
+            spans.push_back({firstChunk, lastChunk});
+        }
+    }
+
+    return spans;
+}
+
+/**
+ * Reads the given ranges of the uncompressed blob from the stored bytes of
+ * its chunks. Every chunk is decompressed once.
+ *
+ * @param layout - Chunk layout of the blob.
+ * @param data - Stored bytes of the spans which FindChunkSpans returns for
+ *  these ranges, one span after another.
+ * @param ranges - Nonempty blob ranges in ascending order without overlap.
+ * @param visitor - Called as visitor(rangeIndex, offsetInRange, piece).
+ *  Each piece starts at offsetInRange within the range at rangeIndex.
+ *  A range which crosses a chunk boundary comes in several pieces, in
+ *  ascending order. Each piece is valid until the visitor returns.
+ *
+ * @return - E_ARGUMENT for an invalid range, for data which is shorter or
+ *  longer than the chunks of the ranges, and for a chunk which does not
+ *  decompress. The visitor may already have been called for some ranges.
+ */
+template <TBlobRanges TRanges, TChunkPieceVisitor TVisitor>
+NProto::TError ReadRangesFromChunks(
+    const TBlobChunkLayout& layout,
+    const TRope& data,
+    TRanges&& ranges,
+    TVisitor&& visitor)
+{
+    TStoredChunkReader reader(layout, data);
+
+    size_t rangeIndex = 0;
+    ui64 prevEnd = 0;
+    std::optional<ui32> chunk;
+    ui64 chunkOffset = 0;
+    TStringBuf chunkData;
+    for (const TBlobRange range: ranges) {
+        auto error = ValidateBlobRange(layout, range, prevEnd);
+        if (HasError(error)) {
+            return error;
+        }
+        prevEnd = range.Offset + range.Length;
+
+        // Goes through the range chunk by chunk. A chunk is read and
+        // decompressed when the range enters it and stays decompressed, so a
+        // range which starts in the same chunk does not read it again. Each
+        // step gives the visitor the part of the range which lies in the current
+        // chunk.
+        ui64 offset = range.Offset;
+        while (offset < prevEnd) {
+            // the current chunk is the hint: the offset is usually still in it
+            const ui32 nextChunk = FindChunk(layout, chunk, offset);
+            if (nextChunk != chunk) {
+                const auto result = reader.ReadChunk(nextChunk);
+                if (HasError(result)) {
+                    return result.GetError();
+                }
+                chunk = nextChunk;
+                chunkOffset = layout.GetChunkOffset(nextChunk);
+                chunkData = result.GetResult();
+            }
+
+            const auto piece =
+                chunkData.SubStr(offset - chunkOffset, prevEnd - offset);
+            visitor(rangeIndex, offset - range.Offset, piece);
+            offset += piece.size();
+        }
+
+        ++rangeIndex;
+    }
+
+    if (reader.GetRemainingBytes()) {
+        return MakeError(
+            E_ARGUMENT,
+            "stored bytes are left after the chunks of the ranges");
+    }
+
+    return {};
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
