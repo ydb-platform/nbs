@@ -160,7 +160,8 @@ void TEndpointStats::UpdateLatency(const NJson::TJsonValue& stats)
             value["latency_unknown"].GetUInteger()};
         auto& previous = LatencyPrevious[write];
         const bool present = value["latency_good"].IsUInteger() &&
-            value["latency_bad"].IsUInteger() && value["latency_unknown"].IsUInteger();
+            value["latency_bad"].IsUInteger() &&
+            value["latency_unknown"].IsUInteger();
         // Versions 2 and 3 both publish cumulative counts. Only v3 uses
         // the throttle-excluding model and the same eligibility for failures.
         const bool cumulative = version == 2 || version == 3;
