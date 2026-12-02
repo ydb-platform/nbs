@@ -771,6 +771,16 @@ const NProto::TDeviceConfig* TDeviceList::FindDevice(const TDeviceId& id) const
     return &it->second;
 }
 
+std::span<const NProto::TDeviceConfig> TDeviceList::GetFreeDevices(
+    TNodeId nodeId) const
+{
+    if (const auto* node = NodeDevices.FindPtr(nodeId)) {
+        return node->FreeDevices;
+    }
+
+    return {};
+}
+
 TVector<NProto::TDeviceConfig> TDeviceList::GetBrokenDevices() const
 {
     TVector<NProto::TDeviceConfig> devices;
