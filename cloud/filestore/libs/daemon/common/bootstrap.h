@@ -67,7 +67,7 @@ private:
     std::unique_ptr<TStartupMonitoring> StartupMonitoring;
 
     // Set to 1 during bootstrap and reset to 0 after Start() completes its work
-    NMonitoring::TDynamicCounters::TCounterPtr Initializing;
+    NMonitoring::TDynamicCounters::TCounterPtr StartupInProgress;
 
 protected:
     TLog Log;

@@ -142,8 +142,11 @@ void TBootstrapCommon::Start()
         STORAGE_INFO("Process memory locked");
     }
 
-    if (Initializing) {
-        *Initializing = 0;
+    // StartupInProgress is a dynamic counter used as a gauge for service
+    // startup. It reports 1 from before node registration until Start()
+    // completes successfully, then reports 0.
+    if (StartupInProgress) {
+        *StartupInProgress = 0;
     }
 }
 
@@ -307,12 +310,24 @@ void TBootstrapCommon::InitActorSystem()
     Y_ABORT_UNLESS(Configs->KikimrConfig);
     Y_ABORT_UNLESS(Configs->StorageConfig);
 
-    auto counters = MakeIntrusive<TDynamicCounters>();
-    Initializing = FILESTORE_COUNTERS_ROOT(counters)
-                       ->GetSubgroup("component", "bootstrap")
-                       ->GetCounter("Initializing", false);
-    *Initializing = 1;
-    StartStartupMonitoring(counters);
+    // Kikimr monitoring starts with the actor system, after node registration
+    // and any configuration fetch. If either operation stalls, the metrics
+    // endpoint would remain unavailable and scrapes could fail.
+    //
+    // We start a temporary HTTP listener before registration. It serves the
+    // shared counter tree at /counters so scrapers can read startup counters
+    // while bootstrap waits for the node broker.
+    //
+    // When the actor system starts, we signal the temporary listener to close
+    // its listening sockets without waiting for active scrapes to finish.
+    // Kikimr takes over the same port and reuses the counter tree so metric
+    // values survive the handover.
+    auto rootCounters = MakeIntrusive<TDynamicCounters>();
+    StartupInProgress = FILESTORE_COUNTERS_ROOT(rootCounters)
+                            ->GetSubgroup("component", "bootstrap")
+                            ->GetCounter("StartupInProgress", false);
+    *StartupInProgress = 1;
+    StartStartupMonitoring(rootCounters);
 
     auto logging = std::make_shared<TLoggingProxy>();
     auto monitoring = std::make_shared<TMonitoringProxy>();
@@ -369,7 +384,8 @@ void TBootstrapCommon::InitActorSystem()
     args.NodeId = nodeId;
     args.ScopeId = scopeId;
     args.AppConfig = Configs->KikimrConfig;
-    args.Counters = std::move(counters);
+    // Reuse counters created by startup monitoring
+    args.RootCounters = std::move(rootCounters);
     args.StorageConfig = Configs->StorageConfig;
     args.StorageConfig->SetFeaturesConfig(*Configs->FeaturesConfig);
     args.ProfileLog = ProfileLog;
@@ -398,11 +414,15 @@ void TBootstrapCommon::InitActorSystem()
     monitoring->Init(ActorSystem);
 }
 
+// A temporary monitoring serving only /counters before Kikimr monitoring starts
 void TBootstrapCommon::StartStartupMonitoring(
     const NMonitoring::TDynamicCountersPtr& counters)
 {
     const auto& config = Configs->KikimrConfig->GetMonitoringConfig();
-    // CMS leaves local monitoring settings intact. Kikimr handles HTTPS.
+
+    // Metrics are currently scraped over plain HTTP, so the temporary listener
+    // only supports HTTP. Skip it when monitoring is disabled or configured
+    // for HTTPS so the port never serves plaintext in place of TLS.
     if (!config.GetMonitoringPort() || config.GetMonitoringCertificate() ||
         config.GetMonitoringCertificateFile())
     {
@@ -414,8 +434,13 @@ void TBootstrapCommon::StartStartupMonitoring(
             config.GetMonitoringPort(),
             config.GetMonitoringAddress(),
             config.GetMonitoringThreads());
-        // Disable keep-alive and set a timeout per socket I/O operation.
-        // Shutdown still waits for active requests to finish.
+
+        // At handover, Shutdown() signals the listener to stop accepting new
+        // connections and returns without waiting for active scrapes. Later,
+        // Stop() waits for those scrapes to finish. Disable keep-alive so
+        // connections close after each scrape, and time out stalled reads or
+        // writes after two seconds. A scrape that keeps making progress can
+        // still run longer and delay Stop().
         options.EnableKeepAlive(false).SetClientTimeout(TDuration::Seconds(2));
 
         // Serve the shared tree without auth, like Kikimr's legacy /counters.

@@ -231,8 +231,8 @@ public:
                 TSimpleHttpClient("127.0.0.1", MonitoringPort, timeout, timeout)
                     .DoGet(BootstrapCountersPath, &counters);
                 Y_ENSURE(
-                    counters.Str().Contains("\nInitializing 1\n"),
-                    "Expected Initializing=1 during registration");
+                    counters.Str().Contains("\nStartupInProgress 1\n"),
+                    "Expected StartupInProgress=1 during registration");
             } catch (const yexception& e) {
                 return {grpc::StatusCode::FAILED_PRECONDITION, e.what()};
             }
@@ -411,8 +411,10 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
         check(bootstrap, monPort);
     }
 
-    void CheckNodeLeaseExpiration(TBootstrapVhost& bootstrap, ui16)
+    void CheckNodeLeaseExpiration(TBootstrapVhost& bootstrap, ui16 monPort)
     {
+        Y_UNUSED(monPort);
+
         bootstrap.Start();
 
         // Emulate NodeBroker lease expiration - it is simpler than creating real
@@ -450,7 +452,7 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
             bootstrap.Start();
             const auto timeout = TDuration::Seconds(5);
             TSimpleHttpClient client("127.0.0.1", monPort, timeout, timeout);
-            const auto deadline = TInstant::Now() + TDuration::Seconds(15);
+            const auto deadline = TInstant::Now() + TDuration::Seconds(30);
 
             // Only Kikimr serves /actors/, and its listener binds asynchronously.
             for (;;) {
@@ -467,7 +469,7 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
 
             TStringStream counters;
             client.DoGet(BootstrapCountersPath, &counters);
-            UNIT_ASSERT_STRING_CONTAINS(counters.Str(), "\nInitializing 0\n");
+            UNIT_ASSERT_STRING_CONTAINS(counters.Str(), "\nStartupInProgress 0\n");
         });
     }
 

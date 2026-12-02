@@ -30,9 +30,9 @@ struct TActorSystemArgs
     NActors::TScopeId ScopeId;
     NKikimrConfig::TAppConfigPtr AppConfig;
 
-    // Reuse the counter tree created before registration so normal monitoring
-    // preserves the values served by the startup listener.
-    NMonitoring::TDynamicCountersPtr Counters;
+    // Bootstrap creates these counters for startup monitoring before node
+    // registration. Kikimr monitoring reuses them after handover.
+    NMonitoring::TDynamicCountersPtr RootCounters;
 
     TStorageConfigPtr StorageConfig;
     IAsyncLoggerPtr AsyncLogger;
