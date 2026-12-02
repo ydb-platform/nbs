@@ -2,7 +2,7 @@
 
 #include "helpers.h"
 
-#include <cloud/filestore/libs/service/error.h>
+#include <cloud/storage/core/libs/filesystem/error.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
@@ -172,7 +172,7 @@ NProto::TError THandleTable::Delete(
         writeContext.PageGroups);
 
     if (error.GetCode() == E_FS_NOENT) {
-        return ErrorInvalidHandle(handle);
+        return NFileSystem::ErrorInvalidHandle(handle);
     }
 
     if (HasError(error)) {
@@ -215,7 +215,7 @@ NProto::TError THandleTable::GetNodeIdForLookup(ui64 handle, ui64* nodeId) const
     THandleSlot slot{};
     auto error = Handles->GetForLookup(handle, &slot, &slotNo);
     if (error.GetCode() == E_FS_NOENT) {
-        return ErrorInvalidHandle(handle);
+        return NFileSystem::ErrorInvalidHandle(handle);
     }
 
     if (HasError(error)) {
@@ -236,7 +236,7 @@ NProto::TError THandleTable::GetNodeIdForUpdate(
     auto error =
         Handles->GetForUpdate(writeContext.Lsn, handle, &slot, &slotNo);
     if (error.GetCode() == E_FS_NOENT) {
-        return ErrorInvalidHandle(handle);
+        return NFileSystem::ErrorInvalidHandle(handle);
     }
 
     if (HasError(error)) {

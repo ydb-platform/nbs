@@ -1,7 +1,9 @@
 #include "shard_bench.h"
 
-#include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
+
+#include <cloud/storage/core/libs/common/helpers.h>
+#include <cloud/storage/core/libs/filesystem/ids.h>
 
 #include <library/cpp/threading/future/future.h>
 
@@ -227,7 +229,7 @@ void CreateUnlinkNodeBench(benchmark::State& state, const TShardFactory& factory
             const TString name = "tmp-" + ToString(slot);
             if (step % 2 == 0) {
                 TCreateNodeRequest request;
-                request.SetNodeId(RootNodeId);
+                request.SetNodeId(NFileSystem::RootNodeId);
                 request.SetName(name);
                 request.MutableFile()->SetMode(0644);
                 return ToError(
@@ -236,7 +238,7 @@ void CreateUnlinkNodeBench(benchmark::State& state, const TShardFactory& factory
             }
 
             TUnlinkNodeRequest request;
-            request.SetNodeId(RootNodeId);
+            request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName(name);
             return ToError(
                 shard.UnlinkNode(std::move(request)),
@@ -292,7 +294,7 @@ void DataBench(
     handles.reserve(PrecreatedNodeCount);
     for (ui32 i = 0; i < PrecreatedNodeCount; ++i) {
         TCreateHandleRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName("node-" + ToString(i));
         request.SetMode(0644);
         request.SetFlags(
@@ -375,7 +377,7 @@ void CreateFiles(IFileSystemShard& shard)
 {
     for (ui32 i = 0; i < PrecreatedFileCount; ++i) {
         TCreateNodeRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName("file-" + ToString(i));
         request.MutableFile()->SetMode(0644);
         auto response = shard.CreateNode(std::move(request)).GetValueSync();
@@ -410,7 +412,7 @@ void GetNodeAttrBench(benchmark::State& state, const TShardFactory& factory)
             Y_UNUSED(slot, step);
 
             TGetNodeAttrRequest request;
-            request.SetNodeId(RootNodeId);
+            request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName(GetFileName(counter++));
             return ToError(
                 shard.GetNodeAttr(std::move(request)),
@@ -448,7 +450,7 @@ void CreateDestroyHandleBench(
         {
             if (step % 2 == 0) {
                 TCreateHandleRequest request;
-                request.SetNodeId(RootNodeId);
+                request.SetNodeId(NFileSystem::RootNodeId);
                 request.SetName(GetFileName(slot));
                 request.SetFlags(OpenFlags);
                 return shard.CreateHandle(std::move(request))

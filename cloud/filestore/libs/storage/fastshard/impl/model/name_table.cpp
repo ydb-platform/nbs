@@ -2,7 +2,7 @@
 
 #include "helpers.h"
 
-#include <cloud/filestore/libs/service/error.h>
+#include <cloud/storage/core/libs/filesystem/error.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
@@ -89,7 +89,7 @@ NProto::TError TNameTable::Put(
     TWriteContext& writeContext)
 {
     if (name.size() >= NameCapacity) {
-        return ErrorNameTooLong(name);
+        return NFileSystem::ErrorNameTooLong(name);
     }
 
     TNameTableSlot slot{};

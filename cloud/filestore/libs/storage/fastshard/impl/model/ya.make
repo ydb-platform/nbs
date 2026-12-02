@@ -28,11 +28,11 @@ PEERDIR(
 )
 
 PEERDIR(
-    cloud/filestore/libs/service
     cloud/filestore/libs/storage/fastshard/iface
-    cloud/filestore/libs/storage/model
 
     cloud/filestore/public/api/protos
+
+    cloud/storage/core/libs/filesystem
 )
 
 END()

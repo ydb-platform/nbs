@@ -19,6 +19,7 @@
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/scoped_handle.h>
 #include <cloud/storage/core/libs/common/startable.h>
+#include <cloud/storage/core/libs/filesystem/ids.h>
 
 #include <library/cpp/threading/future/future.h>
 
@@ -28,9 +29,13 @@ namespace NCloud::NFileStore {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+using NFileSystem::RootNodeId;
+
+////////////////////////////////////////////////////////////////////////////////
+
 constexpr ui64 InvalidNodeId = NProto::E_INVALID_NODE_ID;
 constexpr ui64 InvalidHandle = NProto::E_INVALID_HANDLE;
-constexpr ui64 RootNodeId = NProto::E_ROOT_NODE_ID;
+static_assert(RootNodeId == NProto::E_ROOT_NODE_ID);
 
 constexpr ui32 MaxLink = NProto::E_FS_LIMITS_LINK;
 constexpr ui32 MaxName = NProto::E_FS_LIMITS_NAME;

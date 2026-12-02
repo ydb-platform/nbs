@@ -14,6 +14,7 @@ SRCS(
 
 PEERDIR(
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/filesystem
 
     contrib/libs/protobuf
     contrib/ydb/library/actors/util

@@ -1,10 +1,11 @@
 #include "memshard.h"
 
-#include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/common/helpers.h>
+#include <cloud/storage/core/libs/filesystem/ids.h>
 
 #include <library/cpp/testing/unittest/registar.h>
 
@@ -50,7 +51,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
 
         {
             NProto::TGetNodeAttrRequest request;
-            request.SetNodeId(RootNodeId);
+            request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName("f0");
             auto response = s->GetNodeAttr(request).GetValue();
             UNIT_ASSERT_VALUES_EQUAL_C(
@@ -91,7 +92,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
 
         {
             NProto::TGetNodeAttrRequest request;
-            request.SetNodeId(RootNodeId);
+            request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName("f1");
             auto response = s->GetNodeAttr(request).GetValue();
             UNIT_ASSERT_VALUES_EQUAL_C(
@@ -116,7 +117,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
             //
 
             NProto::TGetNodeAttrRequest request;
-            request.SetNodeId(RootNodeId);
+            request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName("f0");
             auto response = s->GetNodeAttr(request).GetValue();
             UNIT_ASSERT_VALUES_EQUAL_C(
@@ -151,7 +152,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
             //
 
             NProtoPrivate::TGetNodeAttrBatchRequest request;
-            request.SetNodeId(RootNodeId);
+            request.SetNodeId(NFileSystem::RootNodeId);
             request.AddNames("f1");
             auto response = s->GetNodeAttrBatch(request).GetValue();
             UNIT_ASSERT_VALUES_EQUAL_C(
@@ -186,7 +187,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
             //
 
             NProto::TCreateHandleRequest request;
-            request.SetNodeId(RootNodeId);
+            request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName("f2");
             auto response = s->CreateHandle(request).GetValue();
             UNIT_ASSERT_VALUES_EQUAL_C(
@@ -229,7 +230,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
             constexpr ui64 Uid = 1111;
             constexpr ui64 Gid = 2222;
             NProto::TCreateNodeRequest request;
-            request.SetNodeId(RootNodeId);
+            request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName("f3");
             request.MutableFile()->SetMode(Mode);
             request.SetUid(Uid);
@@ -268,7 +269,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
             //
 
             NProto::TUnlinkNodeRequest request;
-            request.SetNodeId(RootNodeId);
+            request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName("f4");
             auto response = s->UnlinkNode(request).GetValue();
             UNIT_ASSERT_VALUES_EQUAL_C(

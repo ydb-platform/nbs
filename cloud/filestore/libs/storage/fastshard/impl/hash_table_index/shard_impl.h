@@ -1,7 +1,5 @@
 #pragma once
 
-#include <cloud/filestore/libs/service/error.h>
-#include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/component.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/handle_table.h>
@@ -11,12 +9,14 @@
 #include <cloud/filestore/libs/storage/fastshard/impl/model/node_table.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/page_store.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/superblock.h>
-#include <cloud/filestore/libs/storage/model/utils.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/fastshard/libs/storage_group/storage_group.h>
 
 #include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/common/helpers.h>
+#include <cloud/storage/core/libs/filesystem/error.h>
+#include <cloud/storage/core/libs/filesystem/ids.h>
 
 #include <silk/fibers/mutex.h>
 #include <silk/util/logger.h>

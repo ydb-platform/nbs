@@ -2,8 +2,9 @@
 
 #include "helpers.h"
 
-#include <cloud/filestore/libs/service/error.h>
-#include <cloud/filestore/libs/service/filestore.h>
+#include <cloud/storage/core/libs/common/helpers.h>
+#include <cloud/storage/core/libs/filesystem/error.h>
+#include <cloud/storage/core/libs/filesystem/ids.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
@@ -167,25 +168,25 @@ NProto::TError TNodeTable::UpdateNode(
         return error;
     }
 
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MODE)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MODE)) {
         slot.Mode = update.GetMode();
     }
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_UID)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_UID)) {
         slot.Uid = update.GetUid();
     }
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_GID)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_GID)) {
         slot.Gid = update.GetGid();
     }
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_ATIME)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_ATIME)) {
         slot.ATime = update.GetATime();
     }
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MTIME)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MTIME)) {
         slot.MTime = update.GetMTime();
     }
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_CTIME)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_CTIME)) {
         slot.CTime = update.GetCTime();
     }
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_SIZE)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_SIZE)) {
         if (slot.Size > update.GetSize()) {
             for (ui64 offset = RoundUp(update.GetSize(), PageSize);
                     offset < slot.Size; offset += PageSize)

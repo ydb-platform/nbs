@@ -1,4 +1,3 @@
-#include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/factory/group_factory.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/hash_table_index/shard.h>
@@ -10,6 +9,8 @@
 #include <cloud/fastshard/libs/sn/testlib/silk_env.h>
 
 #include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/common/helpers.h>
+#include <cloud/storage/core/libs/filesystem/ids.h>
 
 #include <silk/fibers/fiber.h>
 #include <silk/fibers/future.h>
@@ -165,7 +166,7 @@ TEST(HashTableIndexShardTest, CreatesFiles)
     ui64 nodeId = 0;
     {
         TCreateNodeRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetUid(uid);
         request.SetGid(gid);
@@ -195,7 +196,7 @@ TEST(HashTableIndexShardTest, CreatesFiles)
 
     {
         TUnlinkNodeRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         auto f = shard->UnlinkNode(request);
         auto response = f.GetValueSync();
@@ -232,7 +233,7 @@ TEST(HashTableIndexShardTest, ValidatesRequests)
 
     {
         TCreateNodeRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName("a-very-very-very-very-long-name-for-this-impl");
         request.SetUid(uid);
         request.SetGid(gid);
@@ -246,7 +247,7 @@ TEST(HashTableIndexShardTest, ValidatesRequests)
     ui64 nodeId = 0;
     {
         TCreateNodeRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName("a-normal-name");
         request.SetUid(uid);
         request.SetGid(gid);
@@ -260,7 +261,7 @@ TEST(HashTableIndexShardTest, ValidatesRequests)
 
     {
         TGetNodeAttrRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName("a-normal-name");
         auto f = shard->GetNodeAttr(request);
         auto response = f.GetValueSync();
@@ -277,7 +278,7 @@ TEST(HashTableIndexShardTest, ValidatesRequests)
 
     {
         TGetNodeAttrRequest request;
-        request.SetNodeId(RootNodeId + 1);
+        request.SetNodeId(NFileSystem::RootNodeId + 1);
         request.SetName("a-normal-name");
         auto f = shard->GetNodeAttr(request);
         auto response = f.GetValueSync();
@@ -312,7 +313,7 @@ TEST(HashTableIndexShardTest, CreatesHandles)
     ui64 handle1 = 0;
     {
         TCreateHandleRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(mode);
         request.SetUid(uid);
@@ -353,7 +354,7 @@ TEST(HashTableIndexShardTest, CreatesHandles)
     ui64 handle2 = 0;
     {
         TCreateHandleRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(mode);
         request.SetUid(uid);
@@ -404,7 +405,7 @@ TEST(HashTableIndexShardTest, CreatesHandles)
 
     {
         TUnlinkNodeRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         auto f = shard->UnlinkNode(request);
         auto response = f.GetValueSync();
@@ -517,7 +518,7 @@ TEST(HashTableIndexShardTest, Formats)
     ui64 handle = 0;
     {
         TCreateHandleRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(0644);
         request.SetFlags(createHandleFlags);
@@ -570,7 +571,7 @@ TEST(HashTableIndexShardTest, Formats)
 
     {
         TGetNodeAttrRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         auto response = shard->GetNodeAttr(request).GetValueSync();
         EXPECT_EQ(NCloud::E_FS_NOENT, response.GetError().GetCode())
@@ -593,7 +594,7 @@ TEST(HashTableIndexShardTest, Formats)
 
     {
         TCreateHandleRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(0644);
         request.SetFlags(createHandleFlags);
@@ -662,7 +663,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
     ui64 nodeId = 0;
     {
         TCreateNodeRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.MutableFile()->SetMode(mode);
         auto f = shard->CreateNode(request);
@@ -775,7 +776,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsLongUnalignedRangesWithHoles)
     ui64 handle = 0;
     {
         TCreateHandleRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetFlags(createHandleFlags);
         request.SetMode(mode);
@@ -1006,7 +1007,7 @@ TEST(HashTableIndexShardTest, UnalignedAppend)
     ui64 handle = 0;
     {
         TCreateHandleRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetFlags(createHandleFlags);
         request.SetMode(mode);
@@ -1110,7 +1111,7 @@ TEST(HashTableIndexShardTest, DeallocatesPagesUponUnlink)
     ui64 handle = 0;
     {
         TCreateHandleRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetFlags(createHandleFlags);
         request.SetMode(mode);
@@ -1207,7 +1208,7 @@ TEST(HashTableIndexShardTest, DeallocatesPagesUponUnlink)
 
     {
         TUnlinkNodeRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         auto f = shard->UnlinkNode(request);
         auto response = f.GetValueSync();
@@ -1252,7 +1253,7 @@ TEST(HashTableIndexShardTest, DeallocatesPagesUponTruncate)
     ui64 handle = 0;
     {
         TCreateHandleRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetFlags(createHandleFlags);
         request.SetMode(mode);

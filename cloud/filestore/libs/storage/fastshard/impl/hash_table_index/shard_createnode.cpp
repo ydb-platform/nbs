@@ -50,7 +50,7 @@ NProto::TError THashTableIndexShardImpl::CreateNodeImpl(
         return error;
     }
 
-    nodeId = ShardedId(nodeId, ShardNo);
+    nodeId = NFileSystem::ShardedId(nodeId, ShardNo);
     *attr = CreateAttrs(nodeId, mode, 0 /* size */, uid, gid);
 
     error = Nodes.PutNode(*attr, writeContext);
@@ -89,8 +89,9 @@ THashTableIndexShardImpl::CreateNode(NProto::TCreateNodeRequest request)
         return response;
     }
 
-    if (request.GetNodeId() != RootNodeId) {
-        *response.MutableError() = ErrorInvalidParent(request.GetNodeId());
+    if (request.GetNodeId() != NFileSystem::RootNodeId) {
+        *response.MutableError() =
+            NFileSystem::ErrorInvalidParent(request.GetNodeId());
         return response;
     }
 
