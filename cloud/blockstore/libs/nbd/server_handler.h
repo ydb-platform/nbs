@@ -74,8 +74,7 @@ struct IServerContext : TThrRefBase, ITaskQueue
 
     // Contexts reserving resources release an accepted, incomplete payload
     // here.
-    virtual void AbandonRequest(size_t)
-    {}
+    virtual void AbandonRequest(size_t requestBytes) = 0;
 
     virtual const NProto::TReadBlocksLocalResponse& WaitFor(
         const NThreading::TFuture<NProto::TReadBlocksLocalResponse>& future) = 0;

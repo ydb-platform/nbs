@@ -71,7 +71,10 @@ private:
 
     size_t InFlightBytes = 0;
 
-    // Receive, Send, and each acquired backend request hold a drain reference.
+    // Number of unfinished Receive and Send coroutines plus requests that may
+    // still enqueue a response, including requests waiting in Limiter::Acquire.
+    // Receive and Send are included in the initial count.
+    // Zero completes DrainResult.
     std::atomic<size_t> DrainRefs = 2;
 
     std::atomic_flag ShuttingDown = false;
@@ -321,15 +324,13 @@ private:
         const auto previous =
             DrainRefs.fetch_sub(1, std::memory_order_acq_rel);
         Y_ABORT_UNLESS(previous != 0);
-        if (previous <= 2) {
-            if (previous == 2) {
-                // While Send is running it owns the last reference. All
-                // responses and the end-of-receive marker are already queued.
-                ResponseQueue.Enqueue(nullptr);
-            } else {
-                // Executor cancellation may stop Send before the producers.
-                DrainResult.TrySetValue();
-            }
+        if (previous == 2) {
+            // While Send is running it owns the last reference. All
+            // responses and the end-of-receive marker are already queued.
+            ResponseQueue.Enqueue(nullptr);
+        } else if (previous == 1) {
+            // Executor cancellation may stop Send before the producers.
+            DrainResult.TrySetValue();
         }
     }
 };
