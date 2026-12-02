@@ -53,7 +53,7 @@ func (s *storageYDB) GetSnapshotCount(ctx context.Context) (count uint64, err er
 	`, s.tablesPath),
 		persistence.ValueParam(
 			"$status",
-			persistence.Int64Value(int64(snapshotStatusReady)),
+			persistence.Int64Value(int64(SnapshotStatusReady)),
 		),
 	)
 	if err != nil {
@@ -87,7 +87,7 @@ func (s *storageYDB) GetTotalSnapshotSize(ctx context.Context) (size uint64, err
 	`, s.tablesPath),
 		persistence.ValueParam(
 			"$status",
-			persistence.Int64Value(int64(snapshotStatusReady)),
+			persistence.Int64Value(int64(SnapshotStatusReady)),
 		),
 	)
 	if err != nil {
@@ -121,7 +121,7 @@ func (s *storageYDB) GetTotalSnapshotStorageSize(ctx context.Context) (storageSi
 	`, s.tablesPath),
 		persistence.ValueParam(
 			"$status",
-			persistence.Int64Value(int64(snapshotStatusReady)),
+			persistence.Int64Value(int64(SnapshotStatusReady)),
 		),
 	)
 	if err != nil {

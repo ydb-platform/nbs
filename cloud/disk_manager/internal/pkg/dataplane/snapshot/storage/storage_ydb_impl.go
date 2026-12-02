@@ -148,7 +148,7 @@ func (s *storageYDB) createSnapshot(
 
 		state := states[0]
 
-		if state.status >= snapshotStatusDeleting {
+		if state.status >= SnapshotStatusDeleting {
 			return nil, task_errors.NewSilentNonRetriableErrorf(
 				"can't create already deleting snapshot with id %v",
 				snapshotMeta.ID,
@@ -164,7 +164,7 @@ func (s *storageYDB) createSnapshot(
 		id:           snapshotMeta.ID,
 		createTaskID: snapshotMeta.CreateTaskID,
 		creatingAt:   time.Now(),
-		status:       snapshotStatusCreating,
+		status:       SnapshotStatusCreating,
 
 		excludedFromIncrementalChain: snapshotMeta.ExcludedFromIncrementalChain,
 	}
@@ -362,12 +362,12 @@ func (s *storageYDB) snapshotCreated(
 
 	state := states[0]
 
-	if state.status == snapshotStatusReady {
+	if state.status == SnapshotStatusReady {
 		// Should be idempotent.
 		return tx.Commit(ctx)
 	}
 
-	if state.status != snapshotStatusCreating {
+	if state.status != SnapshotStatusCreating {
 		return task_errors.NewSilentNonRetriableErrorf(
 			"snapshot with id %v and status %v can't be created",
 			snapshotID,
@@ -375,7 +375,7 @@ func (s *storageYDB) snapshotCreated(
 		)
 	}
 
-	state.status = snapshotStatusReady
+	state.status = SnapshotStatusReady
 	state.createdAt = time.Now()
 	state.size = size
 	state.storageSize = storageSize
@@ -466,7 +466,7 @@ func (s *storageYDB) deletingSnapshot(
 		state = states[0]
 		logging.Info(ctx, "Deleting snapshot %+v", *state.toSnapshotMeta())
 
-		if state.status >= snapshotStatusDeleting {
+		if state.status >= SnapshotStatusDeleting {
 			// Snapshot already marked as deleting.
 
 			err = tx.Commit(ctx)
@@ -495,7 +495,7 @@ func (s *storageYDB) deletingSnapshot(
 	}
 
 	state.id = snapshotID
-	state.status = snapshotStatusDeleting
+	state.status = SnapshotStatusDeleting
 	state.deletingAt = deletingAt
 
 	_, err = tx.Execute(ctx, fmt.Sprintf(`
@@ -683,7 +683,7 @@ func (s *storageYDB) ClearDeletingSnapshots(
 		`, s.tablesPath),
 			persistence.ValueParam("$deleting_at", persistence.TimestampValue(key.DeletingAt.AsTime())),
 			persistence.ValueParam("$snapshot_id", persistence.UTF8Value(key.SnapshotId)),
-			persistence.ValueParam("$status", persistence.Int64Value(int64(snapshotStatusDeleting))),
+			persistence.ValueParam("$status", persistence.Int64Value(int64(SnapshotStatusDeleting))),
 		)
 		if err != nil {
 			return err
@@ -1063,7 +1063,7 @@ func (s *storageYDB) CheckSnapshotReady(
 		)
 	}
 
-	if state.status != snapshotStatusReady {
+	if state.status != SnapshotStatusReady {
 		return SnapshotMeta{}, task_errors.NewSilentNonRetriableErrorf(
 			"snapshot with id %v is not ready",
 			snapshotID,
@@ -1090,7 +1090,7 @@ func (s *storageYDB) CheckSnapshotAlive(
 		)
 	}
 
-	if state.status >= snapshotStatusDeleting {
+	if state.status >= SnapshotStatusDeleting {
 		return task_errors.NewSilentNonRetriableErrorf(
 			"snapshot with id %v status %v is not alive",
 			snapshotID,
@@ -1289,7 +1289,7 @@ func (s *storageYDB) lockSnapshot(
 	}
 
 	state := states[0]
-	if state.status >= snapshotStatusDeleting {
+	if state.status >= SnapshotStatusDeleting {
 		return false, tx.Commit(ctx)
 	}
 
@@ -1374,7 +1374,7 @@ func (s *storageYDB) unlockSnapshot(
 	}
 
 	state := states[0]
-	if state.status >= snapshotStatusDeleting {
+	if state.status >= SnapshotStatusDeleting {
 		// Should be idempotent.
 		return tx.Commit(ctx)
 	}
@@ -1464,7 +1464,7 @@ func (s *storageYDB) listSnapshots(
 	`, s.tablesPath),
 		persistence.ValueParam(
 			"$snapshotStatusReady",
-			persistence.Int64Value(int64(snapshotStatusReady)),
+			persistence.Int64Value(int64(SnapshotStatusReady)),
 		),
 	)
 	if err != nil {
@@ -1529,7 +1529,7 @@ func (s *storageYDB) holdSnapshotForBackup(
 		return false, err
 	}
 
-	if len(states) == 0 || states[0].status != snapshotStatusReady {
+	if len(states) == 0 || states[0].status != SnapshotStatusReady {
 		return false, tx.Commit(ctx)
 	}
 
