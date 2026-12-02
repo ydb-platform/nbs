@@ -157,8 +157,9 @@ public:
         std::shared_ptr<NProto::TReadDataRequest> request,
         bool isDirect);
 
-    /* Calls enqueueToFSyncQueue at most once, synchronously and before
-     * dispatch. The callback is used only during this call.
+    /* If the write bypasses the cache, calls onBypassCache exactly once
+     * before requesting a barrier or calling the session. The callback runs
+     * synchronously during this call. Buffered writes skip the callback.
      *
      * Buffered writes complete once the data is stored in the cache.
      * If drain starts before the cache accepts a buffered write, it can
@@ -172,7 +173,7 @@ public:
     NThreading::TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TWriteDataRequest> request,
-        TFunctionRef<void()> enqueueToFSyncQueue,
+        TFunctionRef<void()> onBypassCache,
         bool isDirect);
 
     /* The method returns a future that is fulfilled when all WriteData requests

@@ -2217,22 +2217,9 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
     Y_UNIT_TEST(ShouldRouteBufferedIOWhileDraining)
     {
         int enqueuedCount = 0;
-        const auto enqueueToFSyncQueue = [&] { ++enqueuedCount; };
+        const auto onBypassCache = [&] { ++enqueuedCount; };
 
         TBootstrap b;
-        TTempFileHandle file;
-        const auto layout =
-            TFileRingBufferLayout::FromCapacity(DefaultCacheCapacityBytes, 0);
-        UNIT_ASSERT(layout);
-        TWriteBackCache cache(
-            {.Session = b.Session,
-             .Scheduler = b.Scheduler,
-             .Timer = b.Timer,
-             .Stats = CreateWriteBackCacheStats(),
-             .Log = b.Log,
-             .FileSystemId = "FileSystemId",
-             .FilePath = file.GetName(),
-             .StateFileSize = layout->StateFileSize});
 
         auto flushResponse = NewPromise<NProto::TWriteDataResponse>();
         int directWrites = 0;
@@ -2245,6 +2232,24 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             return MakeFuture(NProto::TWriteDataResponse{});
         };
 
+        int sessionReads = 0;
+        b.Session->ReadDataHandler = [&](auto, auto)
+        {
+            ++sessionReads;
+            NProto::TReadDataResponse response;
+            response.SetBuffer("xyz");
+            return MakeFuture(std::move(response));
+        };
+
+        auto read = [&](bool isDirect)
+        {
+            auto request = std::make_shared<NProto::TReadDataRequest>();
+            request->SetNodeId(1);
+            request->SetHandle(101);
+            request->SetLength(3);
+            return b.Cache.ReadData(b.CallContext, std::move(request), isDirect);
+        };
+
         auto write = [&](ui64 offset)
         {
             auto request = std::make_shared<NProto::TWriteDataRequest>();
@@ -2252,41 +2257,43 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             request->SetHandle(101);
             request->SetOffset(offset);
             request->SetBuffer("abc");
-            return cache.WriteData(
+            return b.Cache.WriteData(
                 b.CallContext,
                 std::move(request),
-                enqueueToFSyncQueue,
-                false /* isDirect */);
+                false /* isDirect */,
+                onBypassCache);
         };
 
         UNIT_ASSERT(!HasError(write(0).GetValue()));
         UNIT_ASSERT_VALUES_EQUAL(0, enqueuedCount);
 
-        cache.Drain();
-        UNIT_ASSERT(!cache.IsDrained());
-        auto request = std::make_shared<NProto::TReadDataRequest>();
-        request->SetNodeId(1);
-        request->SetHandle(101);
-        request->SetLength(3);
-        const auto response = cache
-                                  .ReadData(
-                                      b.CallContext,
-                                      std::move(request),
-                                      false /* isDirect */)
-                                  .GetValue();
-        UNIT_ASSERT_VALUES_EQUAL("abc", response.GetBuffer());
+        b.Cache.Drain();
+        UNIT_ASSERT(!b.Cache.IsDrained());
+        UNIT_ASSERT_VALUES_EQUAL("abc", read(false).GetValue().GetBuffer());
+
+        auto directRead = read(true);
+        UNIT_ASSERT(!directRead.IsReady());
+        UNIT_ASSERT_VALUES_EQUAL(0, sessionReads);
 
         auto direct = write(3);
         UNIT_ASSERT_VALUES_EQUAL(1, enqueuedCount);
         UNIT_ASSERT(!direct.IsReady());
         flushResponse.SetValue({});
         UNIT_ASSERT(!HasError(direct.GetValue()));
-        UNIT_ASSERT(cache.IsDrained());
+        UNIT_ASSERT(b.Cache.IsDrained());
+        UNIT_ASSERT_VALUES_EQUAL("xyz", directRead.GetValue().GetBuffer());
+        UNIT_ASSERT_VALUES_EQUAL(1, sessionReads);
+
+        auto& missCount = *b.Metrics.ReadData.CacheMissCount;
+        const auto misses = missCount.Get();
+        UNIT_ASSERT_VALUES_EQUAL("xyz", read(false).GetValue().GetBuffer());
+        UNIT_ASSERT_VALUES_EQUAL(2, sessionReads);
+        UNIT_ASSERT_VALUES_EQUAL(misses, missCount.Get());
 
         UNIT_ASSERT(!HasError(write(6).GetValue()));
         UNIT_ASSERT_VALUES_EQUAL(2, directWrites);
-        cache.Shutdown().GetValue();
-        cache.Shutdown().GetValue();
+        b.Cache.Shutdown().GetValue();
+        b.Cache.Shutdown().GetValue();
     }
 
     Y_UNIT_TEST(ShouldCompleteShutdownAfterFlushAllFailure)
