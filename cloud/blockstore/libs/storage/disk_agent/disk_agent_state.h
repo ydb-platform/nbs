@@ -70,7 +70,6 @@ private:
 
     ITaskQueuePtr BackgroundThreadPool;
 
-    // Null if the agent has no journalled devices to format after an erase.
     const IJournalledDeviceServerProviderPtr JournalledDeviceServerProvider;
 
 public:

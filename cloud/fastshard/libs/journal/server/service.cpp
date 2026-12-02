@@ -275,6 +275,13 @@ public:
             { return self.DoFormatDevice(std::move(req)); });
     }
 
+    [[nodiscard]] TFuture<NProto::TError> StopDevice(TString deviceUUID) final
+    {
+        return Execute<NProto::TError>(
+            [uuid = std::move(deviceUUID)](auto& self)
+            { return self.DoStopDevice(uuid); });
+    }
+
     [[nodiscard]] TFuture<NProto::TError> FormatDeviceJournal(
         TString deviceUUID) final
     {
@@ -577,6 +584,8 @@ private:
     NProto::TFormatDeviceResponse DoFormatDevice(
         NProto::TFormatDeviceRequest request);
 
+    NProto::TError DoStopDevice(const TString& deviceUUID);
+
     NProto::TError DoFormatDeviceJournal(const TString& deviceUUID);
 
     // Runs in the executor: stops the device, wipes its first |blocksCount|
@@ -695,6 +704,44 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
     NProto::TFormatDeviceResponse response;
     *response.MutableError() = FormatJournalledDevice(*spec, blocksCount);
     return response;
+}
+
+NProto::TError TJournalledDeviceHandler::DoStopDevice(
+    const TString& deviceUUID)
+{
+    auto* spec = DeviceSpecs.FindPtr(deviceUUID);
+    if (!spec) {
+        return MakeError(S_FALSE, "unknown device");
+    }
+
+    //
+    // Mark the device as busy while it stops: a format that comes in the
+    // meantime would start the device again
+    //
+
+    if (std::exchange(spec->Formatting, true) == true) {
+        return MakeError(
+            E_REJECTED,
+            TStringBuilder() << "Device " << deviceUUID.Quote()
+                             << " is being formatted");
+    }
+
+    //
+    // Count the stop as a format, so that a stop of the service waits for it
+    //
+
+    ++FormatsInFlight;
+
+    Y_DEFER
+    {
+        spec->Formatting = false;
+        --FormatsInFlight;
+        FormatsDone.BroadCast();
+    };
+
+    DoStopJournalledDevice(*spec);
+
+    return {};
 }
 
 NProto::TError TJournalledDeviceHandler::DoFormatDeviceJournal(

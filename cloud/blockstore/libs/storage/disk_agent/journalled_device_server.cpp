@@ -3,8 +3,10 @@
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/storage/disk_agent/fastshard/journalled_device_manager.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/config.h>
+
 #include <cloud/fastshard/libs/journal/server/builder.h>
 #include <cloud/fastshard/libs/journal/server/service.h>
+
 #include <cloud/storage/core/libs/common/startable.h>
 #include <cloud/storage/core/libs/common/timer.h>
 #include <cloud/storage/core/libs/coroutine/executor.h>
@@ -65,6 +67,8 @@ public:
     {}
 
     void Stop() override;
+
+    TFuture<NProto::TError> StopJournalledDevice(const TString& uuid) override;
 
     TFuture<NProto::TError> FormatDeviceJournal(const TString& uuid) override;
 
@@ -266,6 +270,18 @@ NProto::TError TJournalledDeviceServerProvider::DoStartServer(
     return {};
 }
 
+TFuture<NProto::TError> TJournalledDeviceServerProvider::StopJournalledDevice(
+    const TString& uuid)
+{
+    auto guard = Guard(Lock);
+
+    if (!Backend) {
+        return NThreading::MakeFuture(NProto::TError());
+    }
+
+    return Backend->StopDevice(uuid);
+}
+
 TFuture<NProto::TError> TJournalledDeviceServerProvider::FormatDeviceJournal(
     const TString& uuid)
 {
@@ -278,6 +294,45 @@ TFuture<NProto::TError> TJournalledDeviceServerProvider::FormatDeviceJournal(
     return Backend->FormatDeviceJournal(uuid);
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
+struct TJournalledDeviceServerProviderStub final
+    : public IJournalledDeviceServerProvider
+{
+    NProto::TError StartServer(
+        TVector<NProto::TDeviceConfig> devices,
+        THashMap<TString, NProto::TJournalConfig> journalConfigs,
+        TDeviceClientPtr deviceClient,
+        NActors::TActorSystem* actorSystem,
+        const NActors::TActorId& diskAgentActorId) override
+    {
+        Y_UNUSED(devices);
+        Y_UNUSED(journalConfigs);
+        Y_UNUSED(deviceClient);
+        Y_UNUSED(actorSystem);
+        Y_UNUSED(diskAgentActorId);
+
+        return {};
+    }
+
+    void Stop() override
+    {}
+
+    TFuture<NProto::TError> StopJournalledDevice(const TString& uuid) override
+    {
+        Y_UNUSED(uuid);
+
+        return MakeFuture(NProto::TError());
+    }
+
+    TFuture<NProto::TError> FormatDeviceJournal(const TString& uuid) override
+    {
+        Y_UNUSED(uuid);
+
+        return MakeFuture(NProto::TError());
+    }
+};
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -289,6 +344,11 @@ IJournalledDeviceServerProviderPtr CreateJournalledDeviceServerProvider(
     return std::make_shared<TJournalledDeviceServerProvider>(
         std::move(agentConfig),
         std::move(logging));
+}
+
+IJournalledDeviceServerProviderPtr CreateJournalledDeviceServerProviderStub()
+{
+    return std::make_shared<TJournalledDeviceServerProviderStub>();
 }
 
 }   // namespace NCloud::NBlockStore::NStorage

@@ -84,6 +84,12 @@ struct TTestBackend: public IServerBackend
     void Stop() override
     {}
 
+    [[nodiscard]] TFuture<NProto::TError> StopDevice(
+        TString /*deviceUUID*/) final
+    {
+        return MakeFuture(NProto::TError());
+    }
+
     [[nodiscard]] TFuture<NProto::TError> FormatDeviceJournal(
         TString /*deviceUUID*/) final
     {

@@ -1012,16 +1012,27 @@ TFuture<NProto::TError> TDiskAgentState::SecureErase(
         }
     }
 
-    auto future = device->EraseDevice(AgentConfig->GetDeviceEraseMethod());
+    const auto method = AgentConfig->GetDeviceEraseMethod();
 
-    if (JournalledDeviceServerProvider) {
-        //
-        // The erase destroys the journal of the journalled device: format
-        // the journal after the erase to restart the journalled device with
-        // an empty one
-        //
+    //
+    // Stop the journalled device before the erase. The erase destroys
+    // the journal, so format the journal after the erase: that starts
+    // the journalled device with an empty one. After a failed erase
+    // the journalled device stays stopped
+    //
 
-        future = future.Apply(
+    return JournalledDeviceServerProvider->StopJournalledDevice(uuid)
+        .Apply(
+            [device, method](const TFuture<NProto::TError>& future)
+            {
+                auto error = future.GetValue();
+                if (HasError(error)) {
+                    return MakeFuture(std::move(error));
+                }
+
+                return device->EraseDevice(method);
+            })
+        .Apply(
             [provider = JournalledDeviceServerProvider,
              uuid](const TFuture<NProto::TError>& future)
             {
@@ -1031,10 +1042,8 @@ TFuture<NProto::TError> TDiskAgentState::SecureErase(
                 }
 
                 return provider->FormatDeviceJournal(uuid);
-            });
-    }
-
-    return future.Subscribe(std::move(onDeviceSecureEraseFinish));
+            })
+        .Subscribe(std::move(onDeviceSecureEraseFinish));
 }
 
 TFuture<NProto::TChecksumDeviceBlocksResponse> TDiskAgentState::Checksum(

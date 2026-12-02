@@ -1,5 +1,7 @@
 #include "disk_agent_state.h"
 
+#include "journalled_device_server.h"
+
 #include <cloud/blockstore/config/disk.pb.h>
 #include <cloud/blockstore/libs/common/block_checksum.h>
 #include <cloud/blockstore/libs/common/caching_allocator.h>
@@ -232,7 +234,7 @@ auto CreateDiskAgentStateSpdk(TDiskAgentConfigPtr config)
         TOldRequestCounters(),
         nullptr,   // multiAgentWriteHandler
         nullptr,   // backgroundThreadPool
-        nullptr    // journalledDeviceServerProvider
+        CreateJournalledDeviceServerProviderStub()
     );
 }
 
@@ -437,7 +439,7 @@ struct TFiles
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
             nullptr,   // backgroundThreadPool
-            nullptr    // journalledDeviceServerProvider
+            CreateJournalledDeviceServerProviderStub()
         );
     }
 };
@@ -591,7 +593,7 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
                 oldCounters,
                 nullptr,   // multiAgentWriteHandler
                 CreateTaskQueueStub(),
-                nullptr);   // journalledDeviceServerProvider
+                CreateJournalledDeviceServerProviderStub());
 
             Y_DEFER
             {
@@ -691,7 +693,7 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
             nullptr,   // backgroundThreadPool
-            nullptr    // journalledDeviceServerProvider
+            CreateJournalledDeviceServerProviderStub()
         );
 
         auto future = state.Initialize();
@@ -908,7 +910,7 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
                     TOldRequestCounters(),
                     nullptr,   // multiAgentWriteHandler
                     nullptr,   // backgroundThreadPool
-                    nullptr    // journalledDeviceServerProvider
+                    CreateJournalledDeviceServerProviderStub()
                 );
 
                 auto future = state.Initialize();
@@ -980,7 +982,7 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
             nullptr,   // backgroundThreadPool
-            nullptr    // journalledDeviceServerProvider
+            CreateJournalledDeviceServerProviderStub()
         );
 
         auto future = state.Initialize();
@@ -1405,7 +1407,7 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
             nullptr,   // backgroundThreadPool
-            nullptr    // journalledDeviceServerProvider
+            CreateJournalledDeviceServerProviderStub()
         );
 
         auto future = state.Initialize();
@@ -1568,7 +1570,7 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
             nullptr,   // backgroundThreadPool
-            nullptr    // journalledDeviceServerProvider
+            CreateJournalledDeviceServerProviderStub()
         );
 
         auto future = state->Initialize();
@@ -1653,7 +1655,7 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
             nullptr,   // backgroundThreadPool
-            nullptr    // journalledDeviceServerProvider
+            CreateJournalledDeviceServerProviderStub()
         );
 
         auto future = state->Initialize();
@@ -1738,7 +1740,7 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
                 TOldRequestCounters(),
                 nullptr,   // multiAgentWriteHandler
                 nullptr,   // backgroundThreadPool
-                nullptr    // journalledDeviceServerProvider
+                CreateJournalledDeviceServerProviderStub()
             );
         };
 
@@ -2305,7 +2307,7 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
             nullptr,   // backgroundThreadPool
-            nullptr    // journalledDeviceServerProvider
+            CreateJournalledDeviceServerProviderStub()
         );
 
         auto future = state.Initialize();
