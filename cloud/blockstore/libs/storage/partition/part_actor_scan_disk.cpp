@@ -16,7 +16,6 @@
 #include <util/generic/hash_set.h>
 #include <util/generic/xrange.h>
 #include <util/string/builder.h>
-#include <util/string/split.h>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
@@ -64,24 +63,6 @@ TString StringifyScanDiskBatchTx(const TTxPartition::TScanDiskBatch& args)
            << args.LastVisitedBlobId.UniqueId() << ']'
            << " LiveBlobsSize: " << args.LiveBlobs.size()
            << " DeadBlobCount: " << args.DeadBlobCount;
-}
-
-TString FormatScanDiskCursor(const TPartialBlobId& blobId)
-{
-    return TStringBuilder() << blobId.CommitId() << ':' << blobId.UniqueId();
-}
-
-bool TryParseScanDiskCursor(TStringBuf cursor, TPartialBlobId& blobId)
-{
-    ui64 commitId = 0;
-    ui64 uniqueId = 0;
-    if (!StringSplitter(cursor).Split(':').TryCollectInto(&commitId, &uniqueId))
-    {
-        return false;
-    }
-
-    blobId = MakePartialBlobId(commitId, uniqueId);
-    return true;
 }
 
 bool HasBlockChecksums(const NProto::TBlobMeta& blobMeta)
@@ -437,6 +418,7 @@ bool SelectLiveBlobs(
 }
 
 NProto::TScanDiskBatchResponse MakeScanDiskBatchResponse(
+    ui64 tabletId,
     const TTxPartition::TScanDiskBatch& args)
 {
     const auto& batchRequest = args.BatchRequest;
@@ -447,7 +429,12 @@ NProto::TScanDiskBatchResponse MakeScanDiskBatchResponse(
         args.ReachedFinalBlobId ? args.FinalBlobId : args.LastVisitedBlobId;
     const auto nextBlobId =
         Max(args.StartBlobId, NextBlobId(lastListedBlobId, MaxUniqueId));
-    response.SetNextCursor(FormatScanDiskCursor(nextBlobId));
+
+    auto& nextCursor = *response.MutableNextCursor();
+    nextCursor.SetTabletId(tabletId);
+    nextCursor.SetScanCommitId(batchRequest.ScanCommitId);
+    nextCursor.SetCommitId(nextBlobId.CommitId());
+    nextCursor.SetUniqueId(nextBlobId.UniqueId());
     response.SetIsCompleted(
         args.ReachedFinalBlobId &&
         !batchRequest.ListingBoundedByPendingCommits);
@@ -1261,26 +1248,38 @@ void TPartitionActor::HandleScanDiskBatch(
         return;
     }
 
-    // The cursor already says where the batch starts.
-    if (record.GetMinCommitId() && record.GetCursor()) {
-        replyError(
-            MakeError(E_ARGUMENT, "MinCommitId can't be used with Cursor"));
-        return;
-    }
-
     auto startBlobId = MakePartialBlobId(record.GetMinCommitId(), 0);
-    if (record.GetCursor() &&
-        !TryParseScanDiskCursor(record.GetCursor(), startBlobId))
-    {
-        replyError(MakeError(
-            E_ARGUMENT,
-            TStringBuilder()
-                << "invalid cursor: " << record.GetCursor().Quote()));
-        return;
+    ui64 maxCommitId =
+        record.GetMaxCommitId() ? record.GetMaxCommitId() : Max<ui64>();
+
+    if (record.HasCursor()) {
+        // The cursor carries the bounds the first batch of the scan set.
+        if (record.GetMinCommitId() || record.GetMaxCommitId()) {
+            replyError(MakeError(
+                E_ARGUMENT,
+                "MinCommitId and MaxCommitId can't be used with Cursor"));
+            return;
+        }
+
+        const auto& cursor = record.GetCursor();
+
+        // Commit ids mean nothing on another tablet, such as a partition of a
+        // disk deleted and created again with the same id.
+        if (cursor.GetTabletId() != TabletID()) {
+            replyError(MakeError(
+                E_PRECONDITION_FAILED,
+                TStringBuilder()
+                    << "the cursor belongs to partition tablet "
+                    << cursor.GetTabletId() << ", not to " << TabletID()
+                    << ": start the scan of the partition over"));
+            return;
+        }
+
+        startBlobId =
+            MakePartialBlobId(cursor.GetCommitId(), cursor.GetUniqueId());
+        maxCommitId = cursor.GetScanCommitId();
     }
 
-    const ui64 maxCommitId =
-        record.GetMaxCommitId() ? record.GetMaxCommitId() : Max<ui64>();
     const ui64 scanCommitId = Min(maxCommitId, State->GetLastCommitId());
 
     // Writes, flushes and compactions in flight add their blobs to the index
@@ -1396,7 +1395,7 @@ void TPartitionActor::CompleteScanDiskBatch(
 
     UpdateCPUUsageStat(ctx.Now(), args.RequestInfo->GetExecCycles());
 
-    auto response = MakeScanDiskBatchResponse(args);
+    auto response = MakeScanDiskBatchResponse(TabletID(), args);
 
     if (args.LiveBlobs.empty()) {
         LWTRACK(

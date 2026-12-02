@@ -120,10 +120,7 @@ def save_response(responses_file, response):
 
 
 def make_next_batch_fields(response):
-    return {
-        "Cursor": response.get("NextCursor", ""),
-        "MaxCommitId": response["ScanCommitId"],
-    }
+    return {"Cursor": response["NextCursor"]}
 
 
 class TPartitionScan:

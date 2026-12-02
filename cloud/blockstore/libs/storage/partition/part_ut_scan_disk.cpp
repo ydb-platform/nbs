@@ -18,6 +18,8 @@
 #include <util/generic/algorithm.h>
 #include <util/generic/hash.h>
 
+#include <optional>
+
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
 using namespace NActors;
@@ -31,11 +33,13 @@ using TCheckIntegrityResult = TEvBlobStorage::TEvCheckIntegrityResult;
 
 NProto::TScanDiskBatchRequest MakeScanDiskBatchRequest(
     ui32 count,
-    TString cursor = {})
+    std::optional<NProto::TScanDiskCursor> cursor = {})
 {
     NProto::TScanDiskBatchRequest request;
     request.SetBatchSize(count);
-    request.SetCursor(std::move(cursor));
+    if (cursor) {
+        *request.MutableCursor() = std::move(*cursor);
+    }
     return request;
 }
 
@@ -209,7 +213,7 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
             partition.ScanDiskBatch(MakeScanDiskBatchRequest(100))->Record;
 
         UNIT_ASSERT(response.GetIsCompleted());
-        UNIT_ASSERT(response.GetNextCursor());
+        UNIT_ASSERT(response.HasNextCursor());
         UNIT_ASSERT_LT(0, response.GetScanCommitId());
         UNIT_ASSERT_VALUES_EQUAL(1, response.GetBlobCounts().GetDeadBlobs());
         UNIT_ASSERT_VALUES_EQUAL(2, response.GetBlobCounts().GetCheckedBlobs());
@@ -319,7 +323,7 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
         }
 
         TVector<TLogoBlobID> blobIds;
-        TString cursor;
+        std::optional<NProto::TScanDiskCursor> cursor;
         ui32 batchCount = 0;
         while (true) {
             UNIT_ASSERT_LT(batchCount, 10);
@@ -406,16 +410,43 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
                 expectedReason);
         };
 
-        check(MakeScanDiskBatchRequest(1, "not a cursor"), "invalid cursor");
-
         auto minAboveMax = MakeScanDiskBatchRequest(1);
         minAboveMax.SetMinCommitId(10);
         minAboveMax.SetMaxCommitId(9);
         check(minAboveMax, "MinCommitId is above MaxCommitId");
 
-        auto minWithCursor = MakeScanDiskBatchRequest(1, "cursor");
+        auto minWithCursor =
+            MakeScanDiskBatchRequest(1, NProto::TScanDiskCursor());
         minWithCursor.SetMinCommitId(10);
-        check(minWithCursor, "MinCommitId can't be used with Cursor");
+        check(minWithCursor, "can't be used with Cursor");
+
+        auto maxWithCursor =
+            MakeScanDiskBatchRequest(1, NProto::TScanDiskCursor());
+        maxWithCursor.SetMaxCommitId(10);
+        check(maxWithCursor, "can't be used with Cursor");
+    }
+
+    Y_UNIT_TEST(ShouldRejectScanDiskBatchCursorOfAnotherTablet)
+    {
+        auto runtime = PrepareTestActorRuntime(DefaultConfig(), 1024);
+
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+
+        const auto first =
+            partition.ScanDiskBatch(MakeScanDiskBatchRequest(1))->Record;
+
+        auto cursor = first.GetNextCursor();
+        UNIT_ASSERT_VALUES_EQUAL(TestTabletId, cursor.GetTabletId());
+        cursor.SetTabletId(TestTabletId + 1);
+
+        partition.SendScanDiskBatchRequest(
+            MakeScanDiskBatchRequest(1, std::move(cursor)));
+        const auto response = partition.RecvScanDiskBatchResponse();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_PRECONDITION_FAILED,
+            response->GetStatus(),
+            response->GetErrorReason());
     }
 
     Y_UNIT_TEST(ShouldBoundScanDiskBatchByCommitIds)
@@ -488,10 +519,13 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
         const auto secondBlobId = DescribeSingleBlob(partition, secondRange);
         UNIT_ASSERT_GT(GetBlobCommitId(secondBlobId), first.GetScanCommitId());
 
+        // The cursor keeps the scan at the commit of the first batch.
         {
-            auto request = MakeScanDiskBatchRequest(100, first.GetNextCursor());
-            request.SetMaxCommitId(first.GetScanCommitId());
-            const auto response = partition.ScanDiskBatch(request)->Record;
+            const auto response =
+                partition
+                    .ScanDiskBatch(
+                        MakeScanDiskBatchRequest(100, first.GetNextCursor()))
+                    ->Record;
             UNIT_ASSERT_VALUES_EQUAL(
                 0,
                 response.GetBlobCounts().GetCheckedBlobs());
@@ -501,7 +535,7 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
                 response.GetScanCommitId());
         }
 
-        // An omitted ScanCommitId reads as 0, which means no bound.
+        // A new scan has no bound.
         {
             const auto response =
                 partition.ScanDiskBatch(MakeScanDiskBatchRequest(100))->Record;
@@ -569,9 +603,10 @@ Y_UNIT_TEST_SUITE(TPartitionScanDiskTest)
             S_OK,
             partition.RecvWriteBlocksResponse()->GetStatus());
 
-        auto request = MakeScanDiskBatchRequest(100, first.GetNextCursor());
-        request.SetMaxCommitId(first.GetScanCommitId());
-        const auto second = ScanDiskBatch(*runtime, partition, request);
+        const auto second = ScanDiskBatch(
+            *runtime,
+            partition,
+            MakeScanDiskBatchRequest(100, first.GetNextCursor()));
         UNIT_ASSERT_VALUES_EQUAL(
             TVector<TLogoBlobID>{DescribeSingleBlob(partition, secondRange)},
             second.CheckedBlobIds);

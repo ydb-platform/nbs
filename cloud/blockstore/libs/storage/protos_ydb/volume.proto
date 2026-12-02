@@ -244,10 +244,24 @@ message TVolumeOperation
 ////////////////////////////////////////////////////////////////////////////////
 // ScanDiskBatch request/response.
 
+// Where the scan of a partition goes on. Pass it back as it is: to choose
+// where a scan starts, use MinCommitId and MaxCommitId.
+message TScanDiskCursor
+{
+    // The partition tablet that made the cursor.
+    uint64 TabletId = 1;
+
+    // The bound the first batch of the scan set, see ScanCommitId.
+    uint64 ScanCommitId = 2;
+
+    // The id of the blob the next batch starts at, which may not exist.
+    uint64 CommitId = 3;
+    uint64 UniqueId = 4;
+}
+
 // Scans one batch of one partition. The scandisk action takes it as its input.
-// To scan the partition, send the next batch from the NextCursor and
-// ScanCommitId of the last response until IsCompleted. Send a failed batch
-// again as it is.
+// To scan the partition, send the next batch from the NextCursor of the last
+// response until IsCompleted. Send a failed batch again as it is.
 message TScanDiskBatchRequest
 {
     // Optional request headers.
@@ -265,15 +279,18 @@ message TScanDiskBatchRequest
     // with checksums are always read and compared.
     bool ReadAllBlobs = 5;
 
-    // Start the scan at blobs with this commit id. Can't be used with Cursor,
-    // which already says where the batch starts.
+    // Start the scan at blobs with this commit id. Like MaxCommitId, only for
+    // the first batch: the cursor carries both to the next ones.
     uint64 MinCommitId = 6;
 
     // Scan only blobs with this commit id or an older one. 0 means no bound.
     uint64 MaxCommitId = 7;
 
-    // Start the batch from the NextCursor of the previous one.
-    string Cursor = 8;
+    // Start the batch from the NextCursor of the previous one. A cursor works
+    // only on the partition tablet that made it. On any other, such as a
+    // partition of a disk deleted and created again, the batch fails with
+    // E_PRECONDITION_FAILED: start the scan of the partition over.
+    TScanDiskCursor Cursor = 8;
 
     // Blobs checked and read in parallel. 0 means the default, 4.
     uint32 MaxInFlight = 9;
@@ -392,11 +409,11 @@ message TScanDiskBatchResponse
     NCloud.NProto.TError Error = 1;
 
     // Where the next batch starts.
-    string NextCursor = 2;
+    TScanDiskCursor NextCursor = 2;
 
-    // Pass it as MaxCommitId with NextCursor. The first batch caps
-    // MaxCommitId at the last commit of the partition, so that blobs written
-    // after it stay out of the scan.
+    // The scan covers blobs with this commit id or an older one. The first
+    // batch caps MaxCommitId at the last commit of the partition, so that
+    // blobs written after it stay out of the scan. NextCursor carries it.
     uint64 ScanCommitId = 3;
 
     // The partition has nothing left to scan.

@@ -193,8 +193,8 @@ TScanDiskRequest MakeNextBatchRequest(
     const TScanDiskResponse& response)
 {
     request.ClearMinCommitId();
-    request.SetCursor(response.GetNextCursor());
-    request.SetMaxCommitId(response.GetScanCommitId());
+    request.ClearMaxCommitId();
+    *request.MutableCursor() = response.GetNextCursor();
     return request;
 }
 
@@ -1380,9 +1380,15 @@ Y_UNIT_TEST_SUITE(TServiceActionsTest)
             [](auto& request)
             {
                 request.SetMinCommitId(10);
-                request.SetCursor("cursor");
+                request.MutableCursor()->SetTabletId(1);
             });
-        checkRequest([](auto& request) { request.SetCursor("cursor"); });
+        checkRequest(
+            [](auto& request)
+            {
+                request.SetMaxCommitId(10);
+                request.MutableCursor()->SetTabletId(1);
+            });
+        check(R"({"DiskId": "vol0", "Cursor": "cursor"})");
         checkRequest([](auto& request) { request.SetPartitionIndex(2); });
         checkRequest(
             [&](auto& request)
@@ -1390,6 +1396,44 @@ Y_UNIT_TEST_SUITE(TServiceActionsTest)
                 request.SetDiskId(singlePartitionDiskId);
                 request.SetPartitionIndex(1);
             });
+    }
+
+    Y_UNIT_TEST(ShouldRejectScanDiskCursorOfAnotherPartition)
+    {
+        TScanDiskTestEnv env(true, 2);   // checksums, partitionCount
+
+        const auto first = env.ScanBatch(MakeScanDiskRequest());
+
+        auto request = MakeNextBatchRequest(MakeScanDiskRequest(), first);
+        request.SetPartitionIndex(1);
+        const auto response = env.SendScanDisk(ToJson(request));
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_PRECONDITION_FAILED,
+            response->GetStatus(),
+            response->GetErrorReason());
+    }
+
+    Y_UNIT_TEST(ShouldRejectScanDiskCursorOfDiskCreatedAgain)
+    {
+        TScanDiskTestEnv env;
+        const TString diskId = "vol1";
+        const ui64 blockCount =
+            ScanDiskBlobsPerPartition * ScanDiskBlobBlockCount;
+        env.Service->CreateVolume(diskId, blockCount);
+
+        auto request = MakeScanDiskRequest();
+        request.SetDiskId(diskId);
+        const auto first = env.ScanBatch(request);
+
+        env.Service->DestroyVolume(diskId);
+        env.Service->CreateVolume(diskId, blockCount);
+
+        const auto response =
+            env.SendScanDisk(ToJson(MakeNextBatchRequest(request, first)));
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_PRECONDITION_FAILED,
+            response->GetStatus(),
+            response->GetErrorReason());
     }
 
     Y_UNIT_TEST(ShouldReturnBatchErrorWithoutRetrying)
