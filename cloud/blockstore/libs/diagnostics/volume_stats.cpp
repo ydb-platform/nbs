@@ -643,6 +643,7 @@ private:
     const IMonitoringServicePtr Monitoring;
     const TDuration InactiveClientsTimeout;
     const TDiagnosticsConfigPtr DiagnosticsConfig;
+    const TLatencySliConfigPtr LatencySliConfig;
     const EVolumeStatsType Type;
     const ITimerPtr Timer;
     const THashSet<TString> CloudIdsWithStrictSLA;
@@ -680,20 +681,22 @@ private:
     TDynamicCounters::TCounterPtr TotalDownDisksCounter;
 
 public:
-    TVolumeStats(
-            IMonitoringServicePtr monitoring,
-            TDuration inactiveClientsTimeout,
-            TDiagnosticsConfigPtr diagnosticsConfig,
-            EVolumeStatsType type,
-            ITimerPtr timer)
+    TVolumeStats(IMonitoringServicePtr monitoring,
+                 TDuration inactiveClientsTimeout,
+                 TDiagnosticsConfigPtr diagnosticsConfig,
+                 TLatencySliConfigPtr latencySliConfig, EVolumeStatsType type,
+                 ITimerPtr timer)
         : Monitoring(std::move(monitoring))
         , InactiveClientsTimeout(inactiveClientsTimeout)
         , DiagnosticsConfig(std::move(diagnosticsConfig))
+        , LatencySliConfig(std::move(latencySliConfig))
         , Type(type)
         , Timer(std::move(timer))
-        , CloudIdsWithStrictSLA([] (const TVector<TString>& v) {
-            return THashSet<TString>(v.begin(), v.end());
-        }(DiagnosticsConfig->GetCloudIdsWithStrictSLA()))
+        , CloudIdsWithStrictSLA(
+              [](const TVector<TString>& v)
+              {
+                  return THashSet<TString>(v.begin(), v.end());
+              }(DiagnosticsConfig->GetCloudIdsWithStrictSLA()))
         , UserCounters(CreateUserCounterSupplier())
     {}
 
@@ -1341,14 +1344,12 @@ private:
             MediaKindToComputeType(volumeConfig.GetStorageMediaKind());
         auto sliCountersGroup = sliFolder->GetSubgroup("type", type);
 
-        auto latencySliConfig = DiagnosticsConfig->GetLatencySliConfig(
-            volumeConfig.GetStorageMediaKind());
-        if (latencySliConfig.GetEnabled() &&
-            Type == EVolumeStatsType::EServerStats)
-        {
+        const auto& table =
+            LatencySliConfig->GetTable(volumeConfig.GetStorageMediaKind());
+        if (table.GetEnabled() && Type == EVolumeStatsType::EServerStats) {
             info->LatencyCountersFolder = std::move(sliFolder);
-            info->LatencySli = std::make_unique<TLatencySliCounters>(
-                std::move(latencySliConfig), sliCountersGroup);
+            info->LatencySli =
+                std::make_unique<TLatencySliCounters>(table, sliCountersGroup);
         }
 
         info->ObservedSecondsCounter =
@@ -1594,12 +1595,21 @@ IVolumeStatsPtr CreateVolumeStats(
     EVolumeStatsType type,
     ITimerPtr timer)
 {
-    Y_DEBUG_ABORT_UNLESS(diagnosticsConfig);
+    return CreateVolumeStats(std::move(monitoring),
+                             std::move(diagnosticsConfig),
+                             std::make_shared<const TLatencySliConfig>(),
+                             inactiveClientsTimeout, type, std::move(timer));
+}
+
+IVolumeStatsPtr CreateVolumeStats(
+    IMonitoringServicePtr monitoring, TDiagnosticsConfigPtr diagnosticsConfig,
+    TLatencySliConfigPtr latencySliConfig, TDuration inactiveClientsTimeout,
+    EVolumeStatsType type, ITimerPtr timer)
+{
+    Y_DEBUG_ABORT_UNLESS(diagnosticsConfig && latencySliConfig);
     return std::make_shared<TVolumeStats>(
-        std::move(monitoring),
-        inactiveClientsTimeout,
-        std::move(diagnosticsConfig),
-        type,
+        std::move(monitoring), inactiveClientsTimeout,
+        std::move(diagnosticsConfig), std::move(latencySliConfig), type,
         std::move(timer));
 }
 
@@ -1609,13 +1619,9 @@ IVolumeStatsPtr CreateVolumeStats(
     EVolumeStatsType type,
     ITimerPtr timer)
 {
-    NProto::TDiagnosticsConfig diagnosticsConfig;
-    return std::make_shared<TVolumeStats>(
-        std::move(monitoring),
-        inactiveClientsTimeout,
-        std::make_shared<TDiagnosticsConfig>(diagnosticsConfig),
-        type,
-        std::move(timer));
+    return CreateVolumeStats(std::move(monitoring),
+                             std::make_shared<TDiagnosticsConfig>(),
+                             inactiveClientsTimeout, type, std::move(timer));
 }
 
 

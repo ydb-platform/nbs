@@ -11,7 +11,7 @@ namespace NCloud::NBlockStore {
 class TLatencySliCounters
 {
 private:
-    const TLatencySliConfig Config;
+    const TLatencySliTable Table;
     const NMonitoring::TDynamicCountersPtr Group;
     struct TCounters
     {
@@ -24,54 +24,11 @@ private:
     std::array<TCounters, 2> ByOperation;
 
 public:
-    TLatencySliCounters(TLatencySliConfig config,
-                        NMonitoring::TDynamicCountersPtr group)
-        : Config(std::move(config))
-        , Group(std::move(group))
-    {
-        for (bool write: {false, true}) {
-            const auto counters = Group->GetSubgroup(
-                "request", write ? "WriteBlocks" : "ReadBlocks");
-            ByOperation[write] = {
-                counters->GetCounter("LatencyGoodOps", true),
-                counters->GetCounter("LatencyBadOps", true),
-                counters->GetCounter("LatencyTotalOps", true),
-                counters->GetCounter("LatencyUnknownOps", true)};
-        }
-    }
+    TLatencySliCounters(TLatencySliTable table,
+                        NMonitoring::TDynamicCountersPtr group);
 
-    void Add(bool write, ui64 good, ui64 bad, ui64 unknown)
-    {
-        const auto& counters = ByOperation[write];
-        // Add deltas to preserve existing values if the group is reused. Publish
-        // Total first so the numerator cannot advance ahead of its denominator.
-        // Dynamic counters do not provide an atomic multi-counter snapshot.
-        if (good || bad) {
-            counters.Total->Add(good + bad);
-        }
-        if (good) {
-            counters.Good->Add(good);
-        }
-        if (bad) {
-            counters.Bad->Add(bad);
-        }
-        if (unknown) {
-            counters.Unknown->Add(unknown);
-        }
-    }
-
-    void Complete(
-        bool write,
-        ui64 bytes,
-        ui64 elapsedUs,
-        bool failed)
-    {
-        const auto result = ClassifyLatencySli(
-            Config, write, bytes, elapsedUs, failed);
-        Add(write, result == ELatencySliResult::Good,
-            result == ELatencySliResult::Bad,
-            result == ELatencySliResult::Unknown);
-    }
+    void Add(bool write, ui64 good, ui64 bad, ui64 unknown);
+    void Complete(bool write, ui64 bytes, ui64 elapsedUs, bool failed);
 };
 
 }   // namespace NCloud::NBlockStore

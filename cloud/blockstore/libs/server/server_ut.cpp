@@ -67,28 +67,29 @@ Y_UNIT_TEST_SUITE(TServerTest)
         const ui16 port = portManager.GetPort();
         const ui16 securePort = portManager.GetPort();
         TTestFactory factory;
-        NProto::TDiagnosticsConfig proto;
-        proto.SetEnableLatencySli(true);
+        NProto::TLatencySliConfig proto;
+        proto.SetEnabled(true);
         using TThreshold = NProto::TLatencySliThreshold;
         for (const auto operation: {TThreshold::READ, TThreshold::WRITE}) {
-            auto* row = proto.AddLatencySliThresholds();
+            auto* row = proto.AddThresholds();
             row->SetMediaKind(NProto::STORAGE_MEDIA_SSD_NONREPLICATED);
             row->SetOperation(operation);
             row->SetStartBytes(1);
             row->SetEndBytes(8193);
             row->SetThresholdUs(10000000);
         }
-        auto diagnostics = std::make_shared<TDiagnosticsConfig>(proto);
+        auto latencySli = std::make_shared<TLatencySliConfig>(std::move(proto));
+        auto diagnostics = std::make_shared<TDiagnosticsConfig>();
         NProto::TServerAppConfig serverProto;
         serverProto.MutableServerConfig()->SetPort(port);
         serverProto.MutableServerConfig()->SetDataPort(0);
         serverProto.MutableServerConfig()->SetSecurePort(securePort);
         auto config = std::make_shared<TServerAppConfig>(serverProto);
         auto stats = CreateServerStats(
-            config, diagnostics, factory.Monitoring, factory.ProfileLog,
-            factory.RequestStats,
-            CreateVolumeStats(factory.Monitoring, diagnostics, {},
-                EVolumeStatsType::EServerStats, factory.Timer));
+            config, diagnostics, latencySli, factory.Monitoring,
+            factory.ProfileLog, factory.RequestStats,
+            CreateVolumeStats(factory.Monitoring, diagnostics, latencySli, {},
+                              EVolumeStatsType::EServerStats, factory.Timer));
         NProto::TVolume volume;
         volume.SetDiskId("disk");
         volume.SetBlockSize(4096);

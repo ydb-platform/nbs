@@ -45,11 +45,8 @@ struct IServerStats
         const TString& cloudId,
         const TString& folderId) = 0;
 
-    virtual TLatencySliConfig GetLatencySliConfig(ui32 mediaKind) const
-    {
-        Y_UNUSED(mediaKind);
-        return {};
-    }
+    virtual TLatencySliTable GetLatencySliTable(
+        NProto::EStorageMediaKind mediaKind) const = 0;
 
     virtual ui32 GetBlockSize(const TString& diskId) const = 0;
 
@@ -127,6 +124,12 @@ struct IServerStats
 };
 
 ////////////////////////////////////////////////////////////////////////////////
+
+IServerStatsPtr CreateServerStats(
+    IDumpablePtr config, TDiagnosticsConfigPtr diagnosticsConfig,
+    TLatencySliConfigPtr latencySliConfig, IMonitoringServicePtr monitoring,
+    IProfileLogPtr profileLog, IRequestStatsPtr requestStats,
+    IVolumeStatsPtr volumeStats);
 
 IServerStatsPtr CreateServerStats(
     IDumpablePtr config,

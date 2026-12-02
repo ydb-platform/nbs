@@ -17,6 +17,7 @@
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
 #include <cloud/storage/core/libs/diagnostics/postpone_time_predictor.h>
 
+#include <library/cpp/html/pcdata/pcdata.h>
 #include <library/cpp/monlib/service/pages/html_mon_page.h>
 #include <library/cpp/monlib/service/pages/index_mon_page.h>
 #include <library/cpp/monlib/service/pages/templates.h>
@@ -51,6 +52,7 @@ class TServerStats final
 private:
     const IDumpablePtr Config;
     const TDiagnosticsConfigPtr DiagnosticsConfig;
+    const TLatencySliConfigPtr LatencySliConfig;
     const IProfileLogPtr ProfileLog;
     const IRequestStatsPtr RequestStats;
     const IVolumeStatsPtr VolumeStats;
@@ -61,15 +63,11 @@ private:
     TDynamicCounters::TCounterPtr EndpointCounters[NProto::EClientIpcType_ARRAYSIZE];
 
 public:
-    TServerStats(
-        IDumpablePtr config,
-        TDiagnosticsConfigPtr diagnosticsConfig,
-        IMonitoringServicePtr monitoring,
-        IProfileLogPtr profileLog,
-        IRequestStatsPtr requestStats,
-        IVolumeStatsPtr volumeStats,
-        const TString& componentName,
-        TString instanceId);
+    TServerStats(IDumpablePtr config, TDiagnosticsConfigPtr diagnosticsConfig,
+                 TLatencySliConfigPtr latencySliConfig,
+                 IMonitoringServicePtr monitoring, IProfileLogPtr profileLog,
+                 IRequestStatsPtr requestStats, IVolumeStatsPtr volumeStats,
+                 const TString& componentName, TString instanceId);
 
     TExecutorCounters::TExecutorScope StartExecutor() override;
 
@@ -89,10 +87,10 @@ public:
         const TString& cloudId,
         const TString& folderId) override;
 
-    TLatencySliConfig GetLatencySliConfig(ui32 mediaKind) const override
+    TLatencySliTable GetLatencySliTable(
+        NProto::EStorageMediaKind mediaKind) const override
     {
-        return DiagnosticsConfig ? DiagnosticsConfig->GetLatencySliConfig(mediaKind)
-                                 : TLatencySliConfig{};
+        return LatencySliConfig->GetTable(mediaKind);
     }
 
     ui32 GetBlockSize(const TString& diskId) const override;
@@ -197,16 +195,14 @@ public:
 ////////////////////////////////////////////////////////////////////////////////
 
 TServerStats::TServerStats(
-        IDumpablePtr config,
-        TDiagnosticsConfigPtr diagnosticsConfig,
-        IMonitoringServicePtr monitoring,
-        IProfileLogPtr profileLog,
-        IRequestStatsPtr requestStats,
-        IVolumeStatsPtr volumeStats,
-        const TString& componentName,
-        TString requestInstanceId)
+    IDumpablePtr config, TDiagnosticsConfigPtr diagnosticsConfig,
+    TLatencySliConfigPtr latencySliConfig, IMonitoringServicePtr monitoring,
+    IProfileLogPtr profileLog, IRequestStatsPtr requestStats,
+    IVolumeStatsPtr volumeStats, const TString& componentName,
+    TString requestInstanceId)
     : Config(std::move(config))
     , DiagnosticsConfig(std::move(diagnosticsConfig))
+    , LatencySliConfig(std::move(latencySliConfig))
     , ProfileLog(std::move(profileLog))
     , RequestStats(std::move(requestStats))
     , VolumeStats(std::move(volumeStats))
@@ -675,6 +671,13 @@ void TServerStats::OutputHtml(IOutputStream& out, const IMonHttpRequest& request
 
         if (DiagnosticsConfig) {
             DiagnosticsConfig->DumpHtml(out);
+            TAG (TH3) {
+                out << "LatencySli";
+            }
+            PRE () {
+                out << EncodeHtmlPcdata(
+                    LatencySliConfig->GetConfigProto().Utf8DebugString());
+            }
         }
 
         TAG(TH3) { out << "Counters"; }
@@ -766,6 +769,12 @@ public:
     {
         Y_UNUSED(ipcType);
         return CounterStub;
+    }
+
+    TLatencySliTable GetLatencySliTable(
+        NProto::EStorageMediaKind /*mediaKind*/) const override
+    {
+        return {};
     }
 
     bool MountVolume(
@@ -961,13 +970,22 @@ IServerStatsPtr CreateServerStats(
     IRequestStatsPtr requestStats,
     IVolumeStatsPtr volumeStats)
 {
+    return CreateServerStats(std::move(config), std::move(diagnosticsConfig),
+                             std::make_shared<const TLatencySliConfig>(),
+                             std::move(monitoring), std::move(profileLog),
+                             std::move(requestStats), std::move(volumeStats));
+}
+
+IServerStatsPtr CreateServerStats(
+    IDumpablePtr config, TDiagnosticsConfigPtr diagnosticsConfig,
+    TLatencySliConfigPtr latencySliConfig, IMonitoringServicePtr monitoring,
+    IProfileLogPtr profileLog, IRequestStatsPtr requestStats,
+    IVolumeStatsPtr volumeStats)
+{
     auto serverStats = std::make_shared<TServerStats>(
-        std::move(config),
-        std::move(diagnosticsConfig),
-        std::move(monitoring),
-        std::move(profileLog),
-        std::move(requestStats),
-        std::move(volumeStats),
+        std::move(config), std::move(diagnosticsConfig),
+        std::move(latencySliConfig), std::move(monitoring),
+        std::move(profileLog), std::move(requestStats), std::move(volumeStats),
         "server",
         TString{});
 
@@ -984,14 +1002,9 @@ IServerStatsPtr CreateClientStats(
     TString instanceId)
 {
     return std::make_shared<TServerStats>(
-        std::move(config),
-        nullptr,
-        std::move(monitoring),
-        nullptr,
-        std::move(requestStats),
-        std::move(volumeStats),
-        "client",
-        std::move(instanceId));
+        std::move(config), nullptr, std::make_shared<const TLatencySliConfig>(),
+        std::move(monitoring), nullptr, std::move(requestStats),
+        std::move(volumeStats), "client", std::move(instanceId));
 }
 
 IServerStatsPtr CreateServerStatsStub()
