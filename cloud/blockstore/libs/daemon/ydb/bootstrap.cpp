@@ -634,6 +634,7 @@ void TBootstrapYdb::InitKikimrService()
 
     STORAGE_INFO("Configs initialized");
 
+    registerOpts.InitializationCounters = MakeIntrusive<TDynamicCounters>();
     auto registrant =
         CreateNodeRegistrant(ConfigInitializer->KikimrConfig, registerOpts, Log);
 
@@ -1062,6 +1063,12 @@ void TBootstrapYdb::InitKikimrService()
     args.IsHiveLocalServiceEnabled = isHiveLocalServiceEnabled;
 
     ActorSystem = NStorage::CreateActorSystem(args);
+    ActorSystem->GetCounters()
+        ->GetSubgroup("counters", "blockstore")
+        ->RegisterSubgroup(
+            "component",
+            "bootstrap",
+            registerOpts.InitializationCounters);
 
     if (args.IsDiskRegistrySpareNode) {
         STORAGE_INFO("The host configured as a spare node for Disk Registry");

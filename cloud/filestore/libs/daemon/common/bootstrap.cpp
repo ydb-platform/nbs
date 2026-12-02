@@ -144,6 +144,7 @@ void TBootstrapCommon::Start()
 
     if (Initializing) {
         *Initializing = 0;
+        *InitializationTimeSeconds = 0;
     }
 }
 
@@ -308,9 +309,11 @@ void TBootstrapCommon::InitActorSystem()
     Y_ABORT_UNLESS(Configs->StorageConfig);
 
     auto counters = MakeIntrusive<TDynamicCounters>();
-    Initializing = FILESTORE_COUNTERS_ROOT(counters)
-                       ->GetSubgroup("component", "bootstrap")
-                       ->GetCounter("Initializing", false);
+    auto bootstrapCounters = FILESTORE_COUNTERS_ROOT(counters)
+                                 ->GetSubgroup("component", "bootstrap");
+    Initializing = bootstrapCounters->GetCounter("Initializing", false);
+    InitializationTimeSeconds =
+        bootstrapCounters->GetCounter("InitializationTimeSeconds", false);
     *Initializing = 1;
     StartStartupMonitoring(counters);
 
@@ -332,6 +335,7 @@ void TBootstrapCommon::InitActorSystem()
     registerOpts.UseNodeBrokerSsl = Configs->Options->UseNodeBrokerSsl
         || Configs->StorageConfig->GetNodeRegistrationUseSsl();
     registerOpts.Settings = Configs->GetNodeRegistrationSettings();
+    registerOpts.InitializationCounters = bootstrapCounters;
 
     auto registrant =
         CreateNodeRegistrant(Configs->KikimrConfig, registerOpts, Log);
@@ -420,10 +424,17 @@ void TBootstrapCommon::StartStartupMonitoring(
 
         // Serve the shared tree without auth, like Kikimr's legacy /counters.
         // Actor-page auth, CORS, and rate limiting begin at handover.
+        auto timer = CreateCpuCycleTimer();
+        const auto startedAt = timer->Now();
         auto page = MakeIntrusive<TDynamicCountersPage>(
             "counters",
             "Counters",
-            counters);
+            counters,
+            [timer = std::move(timer),
+             startedAt,
+             elapsed = InitializationTimeSeconds] {
+                *elapsed = (timer->Now() - startedAt).Seconds();
+            });
         page->SetUnknownGroupPolicy(EUnknownGroupPolicy::Ignore);
 
         auto monitor =

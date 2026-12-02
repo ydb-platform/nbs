@@ -230,9 +230,14 @@ public:
                 TStringStream counters;
                 TSimpleHttpClient("127.0.0.1", MonitoringPort, timeout, timeout)
                     .DoGet(BootstrapCountersPath, &counters);
+                const auto& body = counters.Str();
                 Y_ENSURE(
-                    counters.Str().Contains("\nInitializing 1\n"),
-                    "Expected Initializing=1 during registration");
+                    body.Contains("\nInitializing 1\n") &&
+                        body.Contains("\nNodeRegistrationFailures 0\n") &&
+                        body.Contains("\nConfigFetchFailures 0\n") &&
+                        body.Contains("\nInitializationTimeSeconds "),
+                    "Unexpected bootstrap metrics during registration: "
+                        << body);
             } catch (const yexception& e) {
                 return {grpc::StatusCode::FAILED_PRECONDITION, e.what()};
             }
@@ -468,6 +473,9 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
             TStringStream counters;
             client.DoGet(BootstrapCountersPath, &counters);
             UNIT_ASSERT_STRING_CONTAINS(counters.Str(), "\nInitializing 0\n");
+            UNIT_ASSERT_STRING_CONTAINS(
+                counters.Str(),
+                "\nInitializationTimeSeconds 0\n");
         });
     }
 
