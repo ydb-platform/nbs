@@ -524,6 +524,9 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         UNIT_ASSERT(b.Add(1, 101, 0, "abc").GetValue());
 
         auto shutdown = b.State->Shutdown();
+
+        // Eviction fails before drain completion check is evaluated.
+        // The cache remains in a draining state.
         b.State->FlushSucceeded(1, 1);
 
         UNIT_ASSERT(!shutdown.IsReady());
@@ -543,8 +546,11 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         b.State->FlushSucceeded(1, 1);
         UNIT_ASSERT(b.State->IsDrained());
 
+        // Eviction fails after drain completes. The cache stays drained.
         b.State->UnpinCachedData(1, pin);
 
+        b.UpdateStats();
+        UNIT_ASSERT_VALUES_EQUAL(1, b.Metrics.OperationalState.Failed->Get());
         UNIT_ASSERT(b.State->IsDrained());
         auto shutdown = b.State->Shutdown();
         UNIT_ASSERT(shutdown.HasValue());

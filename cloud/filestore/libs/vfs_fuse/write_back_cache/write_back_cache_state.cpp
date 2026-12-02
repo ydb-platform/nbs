@@ -650,6 +650,11 @@ void TWriteBackCacheState::UpdateStats() const
 
     auto guard = LockStateAndPostponeQueuedOperations();
 
+    Y_DEBUG_ABORT_UNLESS(
+        IsDrained() || IsFailed || !IsDrainRequested() ||
+            RequestManager.HasPendingOrUnflushedRequests(),
+        "Drain completion was not recorded after the last write");
+
     const IWriteBackCacheStateStats::TMaxInProgressDurations durations = {
         .ActiveBarrier =
             ActiveBarriers.Empty()
@@ -829,7 +834,7 @@ void TWriteBackCacheState::CompleteDrainIfNeeded()
     }
 
     QueuedOperations.CompleteDrainedPromise(DrainedPromise);
-    Drained = true;
+    Drained.store(true, std::memory_order_relaxed);
     STORAGE_INFO(LogTag << " Complete WriteBackCache draining");
 
     if (ShutdownDroppedRequestCount > 0) {
@@ -1219,7 +1224,7 @@ void TWriteBackCacheState::FailAllUnallocatedPendingRequests(
 void TWriteBackCacheState::RequestDrain()
 {
     if (!IsDrainRequested()) {
-        DrainRequested = true;
+        DrainRequested.store(true, std::memory_order_relaxed);
         STORAGE_INFO(LogTag << " Request WriteBackCache draining");
 
         if (!IsFailed) {

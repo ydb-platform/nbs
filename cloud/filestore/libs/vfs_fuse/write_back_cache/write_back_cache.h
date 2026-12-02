@@ -166,11 +166,11 @@ public:
      * The future completes once the cache is healthy and no pending or
      * unflushed writes remain, otherwise it will hang indefinitely and wait
      * for manual resolution. Once the cache drains, a later eviction failure
-     * leaves it drained and Shutdown() returns a ready future.
+     * leaves it drained and the shutdown future still completes.
      */
     [[nodiscard]] NThreading::TFuture<void> Shutdown();
 
-    // A reliable way to check that WriteBackCache has been drained
+    // A lock-free check whether WriteBackCache has been drained
     bool IsDrained() const;
 
     NThreading::TFuture<NProto::TReadDataResponse> ReadData(
