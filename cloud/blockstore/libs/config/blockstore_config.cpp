@@ -25,11 +25,10 @@ namespace {
 class TBlockstoreConfigImpl final: public IBlockstoreConfig
 {
 public:
-    TBlockstoreConfigImpl(
-        const NProto::TBlockstoreConfig& config,
-        NFeatures::TFeaturesConfigPtr featuresConfig,
-        NStorage::TStorageConfigPtr storageConfig,
-        NStorage::TDiskAgentConfigPtr diskAgentConfig);
+    TBlockstoreConfigImpl(const NProto::TBlockstoreConfig& config,
+                          NFeatures::TFeaturesConfigPtr featuresConfig,
+                          NStorage::TStorageConfigPtr storageConfig,
+                          NStorage::TDiskAgentConfigPtr diskAgentConfig);
 
     const NServer::TServerAppConfigPtr& GetServerConfig() const override;
 
@@ -39,6 +38,8 @@ public:
     const NStorage::TStorageConfigPtr& GetStorageConfig() const override;
 
     const TDiagnosticsConfigPtr& GetDiagnosticsConfig() const override;
+
+    const TLatencySliConfigPtr& GetLatencySliConfig() const override;
 
     const NDiscovery::TDiscoveryConfigPtr&
     GetDiscoveryServiceConfig() const override;
@@ -81,6 +82,7 @@ private:
     const NFeatures::TFeaturesConfigPtr FeaturesConfig;
     const NStorage::TStorageConfigPtr StorageConfig;
     const TDiagnosticsConfigPtr DiagnosticsConfig;
+    const TLatencySliConfigPtr LatencySliConfig;
     const NDiscovery::TDiscoveryConfigPtr DiscoveryServiceConfig;
     const NClient::TClientAppConfigPtr EndpointConfig;
     const NStorage::TDiskAgentConfigPtr DiskAgentConfig;
@@ -109,17 +111,18 @@ TBlockstoreConfigImpl::TBlockstoreConfigImpl(
     , StorageConfig(std::move(storageConfig))
     , DiagnosticsConfig(
           std::make_shared<TDiagnosticsConfig>(config.GetDiagnostics()))
-    , DiscoveryServiceConfig(
-          std::make_shared<NDiscovery::TDiscoveryConfig>(
-              config.GetDiscoveryService()))
+    , LatencySliConfig(
+          std::make_shared<TLatencySliConfig>(config.GetLatencySli()))
+    , DiscoveryServiceConfig(std::make_shared<NDiscovery::TDiscoveryConfig>(
+          config.GetDiscoveryService()))
     , EndpointConfig(
           std::make_shared<NClient::TClientAppConfig>(config.GetEndpoint()))
     , DiskAgentConfig(std::move(diskAgentConfig))
     , DiskRegistryProxyConfig(
           std::make_shared<NStorage::TDiskRegistryProxyConfig>(
               config.GetDiskRegistryProxy()))
-    , SpdkEnvConfig(
-          std::make_shared<NSpdk::TSpdkEnvConfig>(config.GetSpdkEnv()))
+    ,
+    SpdkEnvConfig(std::make_shared<NSpdk::TSpdkEnvConfig>(config.GetSpdkEnv()))
     , RdmaConfig(std::make_shared<NRdma::TRdmaConfig>(config.GetRdma()))
     , YdbStatsConfig(
           std::make_shared<NYdbStats::TYdbStatsConfig>(config.GetYdbStats()))
@@ -130,11 +133,10 @@ TBlockstoreConfigImpl::TBlockstoreConfigImpl(
           std::make_shared<NIamClient::TIamClientConfig>(config.GetIamClient()))
     , KmsClientConfig(
           std::make_shared<NProto::TGrpcClientConfig>(config.GetKmsClient()))
-    , ComputeClientConfig(
-          std::make_shared<NProto::TGrpcClientConfig>(
-              config.GetComputeClient()))
-    , RootKmsConfig(
-          std::make_shared<NProto::TRootKmsConfig>(config.GetRootKms()))
+    , ComputeClientConfig(std::make_shared<NProto::TGrpcClientConfig>(
+          config.GetComputeClient()))
+    ,
+    RootKmsConfig(std::make_shared<NProto::TRootKmsConfig>(config.GetRootKms()))
     , CellsConfig(std::make_shared<NCells::TCellsConfig>(config.GetCells()))
     , LocalNVMeConfig(std::make_shared<TLocalNVMeConfig>(config.GetLocalNVMe()))
 {
@@ -165,6 +167,11 @@ const TDiagnosticsConfigPtr&
 TBlockstoreConfigImpl::GetDiagnosticsConfig() const
 {
     return DiagnosticsConfig;
+}
+
+const TLatencySliConfigPtr& TBlockstoreConfigImpl::GetLatencySliConfig() const
+{
+    return LatencySliConfig;
 }
 
 const NDiscovery::TDiscoveryConfigPtr&
@@ -332,7 +339,8 @@ TBlockstoreConfigExtraParameters GetBlockstoreConfigExtraParameters(
     return {
         .DiskAgent = {
             .Rack = diskAgentConfig->GetRack(),
-            .NetworkMbitThroughput = diskAgentConfig->GetNetworkMbitThroughput(),
+            .NetworkMbitThroughput =
+                diskAgentConfig->GetNetworkMbitThroughput(),
         },
     };
 }
@@ -358,9 +366,7 @@ IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
         extraParameters.DiskAgent.NetworkMbitThroughput);
 
     return MakeIntrusive<TBlockstoreConfigImpl>(
-        config,
-        std::move(featuresConfig),
-        std::move(storageConfig),
+        config, std::move(featuresConfig), std::move(storageConfig),
         std::move(diskAgentConfig));
 }
 
@@ -380,9 +386,7 @@ IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
         std::make_shared<NStorage::TDiskAgentConfig>(diskAgentConfig);
 
     return MakeIntrusive<TBlockstoreConfigImpl>(
-        config,
-        std::move(featuresConfig),
-        std::move(storageConfigCopy),
+        config, std::move(featuresConfig), std::move(storageConfigCopy),
         std::move(diskAgentConfigCopy));
 }
 

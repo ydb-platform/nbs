@@ -11,6 +11,9 @@ namespace NCloud::NBlockStore {
 
 void RemoveStaticOnlyBlockstoreFields(NProto::TBlockstoreConfig& config)
 {
+    // Latency SLI is static-only until dynamic merge rules are defined.
+    config.ClearLatencySli();
+
     if (config.HasServer() && config.GetServer().HasServerConfig()) {
         auto* serverConfig = config.MutableServer()->MutableServerConfig();
         serverConfig->ClearDynamicYamlConfigurationEnabled();

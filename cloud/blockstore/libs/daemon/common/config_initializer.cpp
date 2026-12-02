@@ -1,4 +1,5 @@
 #include "config_initializer.h"
+
 #include "options.h"
 
 #include <cloud/blockstore/libs/cells/iface/config.h>
@@ -68,6 +69,23 @@ void TConfigInitializerCommon::InitDiagnosticsConfig()
     }
 
     DiagnosticsConfig = std::make_shared<TDiagnosticsConfig>(diagnosticsConfig);
+}
+
+void TConfigInitializerCommon::InitLatencySliConfig()
+{
+    NProto::TLatencySliConfig proto;
+    if (Options->LatencySliConfigFile) {
+        ParseProtoTextFromFileRobust(Options->LatencySliConfigFile, proto);
+    }
+
+    LatencySliConfig = std::make_shared<TLatencySliConfig>(std::move(proto));
+    for (const auto& warning: LatencySliConfig->GetWarnings()) {
+        if (Log.IsNotNullLog()) {
+            STORAGE_WARN("%s", warning.c_str());
+        } else {
+            Cerr << warning << Endl;
+        }
+    }
 }
 
 void TConfigInitializerCommon::InitDiskAgentConfig()

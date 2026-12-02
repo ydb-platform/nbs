@@ -10,6 +10,7 @@ import "cloud/blockstore/config/diagnostics.proto";
 import "cloud/blockstore/config/discovery.proto";
 import "cloud/blockstore/config/disk.proto";
 import "cloud/blockstore/config/grpc_client.proto";
+import "cloud/blockstore/config/latency_sli.proto";
 import "cloud/blockstore/config/local_nvme.proto";
 import "cloud/blockstore/config/logbroker.proto";
 import "cloud/blockstore/config/notify.proto";
@@ -45,4 +46,6 @@ message TBlockstoreConfig
     optional TRootKmsConfig RootKms = 17;
     optional TCellsConfig Cells = 18;
     optional TLocalNVMeConfig LocalNVMe = 19;
+    // Static-only: removed from dynamic configs.
+    optional TLatencySliConfig LatencySli = 21;
 }
