@@ -804,12 +804,10 @@ void TBootstrapYdb::InitKikimrService()
         .CellsConfig = StartupBlockstoreConfig->GetCellsConfig(),
         .SpdkEnvConfig = StartupBlockstoreConfig->GetSpdkEnvConfig(),
         .DiscoveryConfig = StartupBlockstoreConfig->GetDiscoveryServiceConfig(),
-        .UseNonreplicatedRdmaActor =
-            StartupBlockstoreConfig->GetStorageConfig()
-                ->GetUseNonreplicatedRdmaActor(),
-        .InactiveClientsTimeout =
-            StartupBlockstoreConfig->GetStorageConfig()
-                ->GetInactiveClientsTimeout(),
+        .UseNonreplicatedRdmaActor = StartupBlockstoreConfig->GetStorageConfig()
+                                         ->GetUseNonreplicatedRdmaActor(),
+        .InactiveClientsTimeout = StartupBlockstoreConfig->GetStorageConfig()
+                                      ->GetInactiveClientsTimeout(),
     });
 
     if (ConfigInitializer->GetDynamicYamlConfigurationStaticallyEnabled()) {
@@ -850,10 +848,10 @@ void TBootstrapYdb::InitKikimrService()
     VolumeStats = CreateVolumeStats(
         monitoring,
         StartupBlockstoreConfig->GetDiagnosticsConfig(),
-        StartupBlockstoreConfig->GetStorageConfig()->GetInactiveClientsTimeout(),
-        EVolumeStatsType::EServerStats,
-        Timer,
-        StartupBlockstoreConfig->GetLatencySliConfig());
+        StartupBlockstoreConfig->GetLatencySliConfig(),
+        StartupBlockstoreConfig->GetStorageConfig()
+            ->GetInactiveClientsTimeout(), EVolumeStatsType::EServerStats,
+        Timer);
 
     ClientPercentiles = CreateClientPercentileCalculator(logging);
 

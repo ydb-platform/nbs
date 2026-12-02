@@ -1883,30 +1883,29 @@ Y_UNIT_TEST_SUITE(TServerTest)
         TTestFactory factory;
         NProto::TLatencySliConfig proto;
         proto.SetEnabled(true);
+        using TThreshold = NProto::TLatencySli;
         auto* media = proto.AddMedia();
         media->SetMediaKind(NProto::STORAGE_MEDIA_SSD_NONREPLICATED);
-        for (bool write: {false, true}) {
+        for (const auto operation: {TThreshold::READ, TThreshold::WRITE}) {
             auto* thresholds = media->AddThresholds();
-            thresholds->SetOperation(write ? NProto::TLatencySli::WRITE
-                                           : NProto::TLatencySli::READ);
+            thresholds->SetOperation(operation);
             auto* row = thresholds->AddRanges();
             row->SetStartBytes(1);
             row->SetEndBytes(8193);
             row->SetThresholdUs(10000000);
         }
+        auto latencySli = std::make_shared<TLatencySliConfig>(std::move(proto));
         auto diagnostics = std::make_shared<TDiagnosticsConfig>();
-        auto sliConfig = std::make_shared<TLatencySliConfig>(std::move(proto));
         NProto::TServerAppConfig serverProto;
         serverProto.MutableServerConfig()->SetPort(port);
         serverProto.MutableServerConfig()->SetDataPort(0);
         serverProto.MutableServerConfig()->SetSecurePort(securePort);
         auto config = std::make_shared<TServerAppConfig>(serverProto);
         auto stats = CreateServerStats(
-            config, diagnostics, factory.Monitoring, factory.ProfileLog,
-            factory.RequestStats,
-            CreateVolumeStats(factory.Monitoring, diagnostics, {},
-                EVolumeStatsType::EServerStats, factory.Timer, sliConfig),
-            sliConfig);
+            config, diagnostics, latencySli, factory.Monitoring,
+            factory.ProfileLog, factory.RequestStats,
+            CreateVolumeStats(factory.Monitoring, diagnostics, latencySli, {},
+                              EVolumeStatsType::EServerStats, factory.Timer));
         NProto::TVolume volume;
         volume.SetDiskId("disk");
         volume.SetBlockSize(4096);
@@ -1944,7 +1943,9 @@ Y_UNIT_TEST_SUITE(TServerTest)
             const auto index = completionIndex.fetch_add(1);
             if (index < completed.size()) {
                 completed[index].TrySetValue(
-                    {context.RequestId, metric.ForwardedRequest, metric.CellRequest,
+                    {context.RequestId,
+                     metric.ForwardedRequest,
+                     metric.CellRequest,
                      context.IsLatencyTimingEnabled()});
             }
         };
@@ -1966,7 +1967,8 @@ Y_UNIT_TEST_SUITE(TServerTest)
             }
             return MakeFuture(std::move(response));
         };
-        const auto certs = TFsPath(ArcadiaSourceRoot()) / "cloud/blockstore/tests/certs";
+        const auto certs =
+            TFsPath(ArcadiaSourceRoot()) / "cloud/blockstore/tests/certs";
         auto server = CreateServer(
             config,
             factory.Logging,
@@ -1998,7 +2000,8 @@ Y_UNIT_TEST_SUITE(TServerTest)
         auto endpoint = client->CreateIOEndpoint("localhost", port, false);
         endpoint->Start();
         Y_DEFER { endpoint->Stop(); };
-        auto secureEndpoint = client->CreateIOEndpoint("localhost", securePort, true);
+        auto secureEndpoint =
+            client->CreateIOEndpoint("localhost", securePort, true);
         secureEndpoint->Start();
         Y_DEFER { secureEndpoint->Stop(); };
         auto ordinaryEndpoint =

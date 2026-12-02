@@ -11,6 +11,7 @@ SRCS(
     incomplete_request_processor.cpp
     incomplete_requests.cpp
     hostname.cpp
+    latency_sli.cpp
     probes.cpp
     profile_log.cpp
     quota_metrics.cpp
@@ -44,6 +45,7 @@ PEERDIR(
     library/cpp/digest/crc32c
     library/cpp/eventlog
     library/cpp/histogram/hdr
+    library/cpp/html/pcdata
     library/cpp/logger
     library/cpp/lwtrace
     library/cpp/lwtrace/mon

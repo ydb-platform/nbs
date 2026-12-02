@@ -710,7 +710,9 @@ private:
         Y_ABORT_UNLESS(authContext);
 
         const auto source = GetRequestSource(*authContext, RequestSourceKinds);
-        if constexpr (IsReadWriteRequest(TMethod::Request) && !IsDataService<TService>()) {
+        if constexpr (IsReadWriteRequest(TMethod::Request) &&
+                      !IsDataService<TService>())
+        {
             const auto& headers = Request->GetHeaders();
             MetricRequest.ForwardedRequest =
                 !headers.GetCellId().empty() &&

@@ -38,10 +38,7 @@ struct IVolumeInfo
 {
     virtual ~IVolumeInfo() = default;
 
-    virtual TLatencySliCounters* GetLatencySli() const
-    {
-        return nullptr;
-    }
+    virtual TLatencySliCounters* GetLatencySli() const = 0;
 
     virtual const NProto::TVolume& GetInfo() const = 0;
     virtual TDuration GetPossiblePostponeDuration() const = 0;
@@ -172,12 +169,16 @@ struct IVolumeStats
 ////////////////////////////////////////////////////////////////////////////////
 
 IVolumeStatsPtr CreateVolumeStats(
+    IMonitoringServicePtr monitoring, TDiagnosticsConfigPtr diagnosticsConfig,
+    TLatencySliConfigPtr latencySliConfig, TDuration inactiveClientsTimeout,
+    EVolumeStatsType type, ITimerPtr timer);
+
+IVolumeStatsPtr CreateVolumeStats(
     IMonitoringServicePtr monitoring,
     TDiagnosticsConfigPtr diagnosticsConfig,
     TDuration inactiveClientsTimeout,
     EVolumeStatsType type,
-    ITimerPtr timer,
-    TLatencySliConfigPtr latencySliConfig = {});
+    ITimerPtr timer);
 
 IVolumeStatsPtr CreateVolumeStats(
     IMonitoringServicePtr monitoring,

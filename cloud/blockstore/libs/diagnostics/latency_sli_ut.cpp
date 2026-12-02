@@ -169,39 +169,44 @@ struct TFixture
         NProto::TLatencySliConfig proto;
         if (enabled) {
             proto.SetEnabled(*enabled);
-        }
-        auto* media = proto.AddMedia();
-        media->SetMediaKind(mediaKind);
-        for (bool write: {false, true}) {
-            auto* thresholds = media->AddThresholds();
-            thresholds->SetOperation(write ? NProto::TLatencySli::WRITE
-                                           : NProto::TLatencySli::READ);
-            auto* row = thresholds->AddRanges();
-            row->SetStartBytes(1);
-            row->SetEndBytes(8193);
-            row->SetThresholdUs(write ? 2000 : 1000);
+            using TThreshold = NProto::TLatencySli;
+            auto* media = proto.AddMedia();
+            media->SetMediaKind(mediaKind);
+            for (const auto operation: {TThreshold::READ, TThreshold::WRITE}) {
+                auto* thresholds = media->AddThresholds();
+                thresholds->SetOperation(operation);
+                auto* row = thresholds->AddRanges();
+                row->SetStartBytes(1);
+                row->SetEndBytes(8193);
+                row->SetThresholdUs(
+                    operation == TThreshold::WRITE ? 2000 : 1000);
+            }
         }
         auto config = std::make_shared<TDiagnosticsConfig>();
-        auto sliConfig = std::make_shared<TLatencySliConfig>(std::move(proto));
-        Volumes = CreateVolumeStats(Monitoring, config, TDuration::Minutes(15),
-            EVolumeStatsType::EServerStats, Timer, sliConfig);
+        auto latencySliConfig =
+            std::make_shared<TLatencySliConfig>(std::move(proto));
+        Volumes = CreateVolumeStats(Monitoring, config, latencySliConfig,
+                                    TDuration::Minutes(15),
+                                    EVolumeStatsType::EServerStats, Timer);
         RequestStats =
             std::make_shared<TControlledRequestStats>(CreateServerRequestStats(
                 Monitoring->GetCounters(),
                 Timer,
                 EHistogramCounterOption::ReportMultipleCounters,
                 {}));
-        Server = CreateServerStats(
-            std::make_shared<TDumpable>(),
-            config, Monitoring, nullptr, RequestStats, Volumes, sliConfig);
+        Server = CreateServerStats(std::make_shared<TDumpable>(), config,
+                                   latencySliConfig, Monitoring, nullptr,
+                                   RequestStats, Volumes);
         NProto::TVolume volume;
         volume.SetDiskId("disk");
         volume.SetBlockSize(4096);
         volume.SetStorageMediaKind(mediaKind);
         volume.SetIsSystem(isSystem);
         Server->MountVolume(volume, "client", "instance");
-        auto group = Monitoring->GetCounters()->GetSubgroup("counters", "blockstore")
-            ->GetSubgroup("component", "sli_volume")->GetSubgroup("host", "cluster")
+        auto group = Monitoring->GetCounters()
+            ->GetSubgroup("counters", "blockstore")
+            ->GetSubgroup("component", "sli_volume")
+            ->GetSubgroup("host", "cluster")
             ->GetSubgroup("volume", "disk")->GetSubgroup("instance", "instance")
             ->GetSubgroup("cloud", "")->GetSubgroup("folder", "")
             ->GetSubgroup("type", MediaKindToComputeType(mediaKind));
@@ -232,7 +237,8 @@ struct TFixture
         auto ctx = CreateCallContext();
         TLog log;
         Server->RequestStarted(log, metric, *ctx);
-        const auto start = GetCycleCount() - DurationToCyclesSafe(TDuration::Seconds(10));
+        const auto start =
+            GetCycleCount() - DurationToCyclesSafe(TDuration::Seconds(10));
         ctx->SetRequestStartedCycles(start);
         ctx->SetResponseSentCycles(start + DurationToCyclesSafe(
             TDuration::MicroSeconds(elapsedUs)));
@@ -271,7 +277,10 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
             ->GetSubgroup("cloud", "")->GetSubgroup("folder", "")
             ->GetSubgroup("type", "ssd_nonrepl");
         for (const auto* name:
-             {"LatencyGoodOps", "LatencyBadOps", "LatencyTotalOps", "LatencyUnknownOps"})
+             {"LatencyGoodOps",
+              "LatencyBadOps",
+              "LatencyTotalOps",
+              "LatencyUnknownOps"})
         {
             UNIT_ASSERT(f.Reads()->FindCounter(name));
             UNIT_ASSERT(f.Writes()->FindCounter(name));
@@ -338,7 +347,8 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
             if (!NCloud::NProto::EStorageMediaKind_IsValid(value)) {
                 continue;
             }
-            const auto mediaKind = static_cast<NProto::EStorageMediaKind>(value);
+            const auto mediaKind =
+                static_cast<NProto::EStorageMediaKind>(value);
             for (bool isSystem: {false, true}) {
                 TFixture f(true, mediaKind, isSystem);
                 f.Complete(500);
@@ -460,7 +470,9 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
             ->GetSubgroup("cloud", "")->GetSubgroup("folder", "")
             ->GetSubgroup("type", "ssd_nonrepl")
             ->GetSubgroup("request", "ReadBlocks");
-        UNIT_ASSERT_VALUES_EQUAL(24576, legacy->GetCounter("RequestBytes", true)->Val());
+        UNIT_ASSERT_VALUES_EQUAL(
+            24576,
+            legacy->GetCounter("RequestBytes", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(2, legacy->GetCounter("Count", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             1, f.Reads()->GetCounter("LatencyGoodOps", true)->Val());
@@ -552,7 +564,9 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
     Y_UNIT_TEST(ShouldNotLoseConcurrentCompletions)
     {
         auto group = MakeIntrusive<NMonitoring::TDynamicCounters>();
-        TLatencySliCounters counters(std::make_shared<TLatencySliTable>(), group);
+        TLatencySliCounters counters(
+            std::make_shared<TLatencySliTable>(),
+            group);
         constexpr ui64 iterations = 10000;
         std::thread good(
             [&]
@@ -591,7 +605,9 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
 
     Y_UNIT_TEST(ShouldBeDisabledByDefaultAndLeaveClientStatsUsable)
     {
-        for (const auto enabled: {std::optional<bool>{}, std::optional<bool>{false}}) {
+        for (const auto enabled:
+             {std::optional<bool>{}, std::optional<bool>{false}})
+        {
             TFixture f(enabled);
             f.Complete(500);
             f.Server->UpdateStats(true);
@@ -604,7 +620,8 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
             CreateRequestStatsStub(),
             CreateVolumeStatsStub(),
             "client");
-        const auto table = client->GetLatencySliTable(NCloud::NProto::STORAGE_MEDIA_DEFAULT);
+        const auto table =
+            client->GetLatencySliTable(NCloud::NProto::STORAGE_MEDIA_DEFAULT);
         UNIT_ASSERT(table);
         UNIT_ASSERT(!table->GetEnabled());
     }

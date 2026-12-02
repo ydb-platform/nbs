@@ -46,11 +46,7 @@ struct IServerStats
         const TString& folderId) = 0;
 
     virtual TLatencySliTablePtr GetLatencySliTable(
-        NCloud::NProto::EStorageMediaKind mediaKind) const
-    {
-        static const TLatencySliConfig disabled;
-        return disabled.GetTable(mediaKind);
-    }
+        NCloud::NProto::EStorageMediaKind mediaKind) const = 0;
 
     virtual ui32 GetBlockSize(const TString& diskId) const = 0;
 
@@ -130,13 +126,18 @@ struct IServerStats
 ////////////////////////////////////////////////////////////////////////////////
 
 IServerStatsPtr CreateServerStats(
+    IDumpablePtr config, TDiagnosticsConfigPtr diagnosticsConfig,
+    TLatencySliConfigPtr latencySliConfig, IMonitoringServicePtr monitoring,
+    IProfileLogPtr profileLog, IRequestStatsPtr requestStats,
+    IVolumeStatsPtr volumeStats);
+
+IServerStatsPtr CreateServerStats(
     IDumpablePtr config,
     TDiagnosticsConfigPtr diagnosticsConfig,
     IMonitoringServicePtr monitoring,
     IProfileLogPtr profileLog,
     IRequestStatsPtr requestStats,
-    IVolumeStatsPtr volumeStats,
-    TLatencySliConfigPtr latencySliConfig = {});
+    IVolumeStatsPtr volumeStats);
 
 IServerStatsPtr CreateClientStats(
     IDumpablePtr config,
