@@ -64,7 +64,9 @@ Y_UNIT_TEST_SUITE(TServerStatsTest)
         read.FinalCount = 2;
         read.LatencyGood = 2;
         const auto snapshot = server->GetStats({});
-        UNIT_ASSERT_VALUES_EQUAL(2, snapshot.SimpleStats.Requests[0].LatencyGood);
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            snapshot.SimpleStats.Requests[0].LatencyGood);
 
         // The last backend completion must reach the final parent report.
         read.FinalErrors = 1;
@@ -77,7 +79,9 @@ Y_UNIT_TEST_SUITE(TServerStatsTest)
         UNIT_ASSERT_VALUES_EQUAL(1, final.SimpleStats.Requests[0].FinalErrors);
         UNIT_ASSERT_VALUES_EQUAL(2, final.SimpleStats.Requests[0].LatencyGood);
         UNIT_ASSERT_VALUES_EQUAL(1, final.SimpleStats.Requests[0].LatencyBad);
-        UNIT_ASSERT_VALUES_EQUAL(0, final.SimpleStats.Requests[0].LatencyUnknown);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            final.SimpleStats.Requests[0].LatencyUnknown);
     }
 
     Y_UNIT_TEST(ShouldKeepPreviousStatsUntilNextCompletionSnapshot)

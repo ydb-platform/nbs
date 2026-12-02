@@ -33,7 +33,7 @@ void CheckRdmaLatency(bool enabled)
         .ByteCount = 64_KB,
     });
     if (enabled) {
-        options.LatencySli = TLatencySliTable::TryDeserialize(
+        options.LatencySli = TLatencySliTable::Deserialize(
             "1;0:4096:4097:1000;1:4096:4097:1000");
         UNIT_ASSERT(options.LatencySli);
     }
@@ -84,7 +84,8 @@ void CheckRdmaLatency(bool enabled)
                 : client.WriteAsync(0, {header}, {data, status});
 
             UNIT_ASSERT(received.GetFuture().Wait(TDuration::Seconds(5)));
-            const auto pending = server->GetStats({}).SimpleStats.Requests[write];
+            const auto pending =
+                server->GetStats({}).SimpleStats.Requests[write];
             UNIT_ASSERT_VALUES_EQUAL(count, pending.FinalCount);
             UNIT_ASSERT_VALUES_EQUAL(errors, pending.FinalErrors);
 

@@ -314,13 +314,9 @@ int main(int argc, char** argv)
                 auto completeStats = server->GetStats(prevStats);
                 auto now = Now();
                 try {
-                    DumpStats(
-                        completeStats,
-                        prevStats,
-                        now - ts,
-                        Cout,
-                        GetCyclesPerMillisecond(),
-                        options.LatencySli.get());
+                    DumpStats(completeStats, prevStats, now - ts, Cout,
+                              GetCyclesPerMillisecond(),
+                              options.LatencySli.get(), false);
                 } catch (const TSystemError& e) {
                     STORAGE_INFO("DumpStats error: " << e.AsStrBuf());
                 }

@@ -33,7 +33,7 @@ void CheckOneOf(
 void TOptions::Parse(int argc, char** argv)
 {
     LatencySli.reset();
-    auto latencySli = TLatencySliTable::TryDeserialize(
+    auto latencySli = TLatencySliTable::Deserialize(
         GetEnv("NBS_LATENCY_SLI_CONFIG"));
     if (!latencySli) {
         // Logging is initialized after options parsing. A shadow metric must

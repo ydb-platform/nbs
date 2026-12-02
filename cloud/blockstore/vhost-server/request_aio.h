@@ -134,28 +134,19 @@ struct TAioCompoundRequest
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void PrepareIO(
-    TLog& log,
-    IEncryptor* encryptor,
-    const TVector<TAioDevice>& devices,
-    vhd_io* io,
-    TVector<iocb*>& batch,
-    TCpuCycles now,
-    TSimpleStats& queueStats,
-    const TLatencySliTable* latencySli = nullptr);
+void PrepareIO(TLog& log, IEncryptor* encryptor,
+               const TVector<TAioDevice>& devices, vhd_io* io,
+               TVector<iocb*>& batch, TCpuCycles now, TSimpleStats& queueStats,
+               const TLatencySliTable* latencySli);
 
 using TCompleteBioFn = void (*)(vhd_io* io, vhd_bdev_io_result status);
 
 // Accounts the completion of a cross-device subrequest. The last one to
 // complete finishes the parent request via completeBio.
 void CompleteCompoundRequestImpl(
-    TLog& log,
-    IEncryptor* encryptor,
-    TAioSubRequestHolder sub,
-    vhd_bdev_io_result status,
-    TAtomicStats& stats,
-    TCompleteBioFn completeBio,
-    const TLatencySliTable* latencySli = nullptr);
+    TLog& log, IEncryptor* encryptor, TAioSubRequestHolder sub,
+    vhd_bdev_io_result status, TAtomicStats& stats, TCompleteBioFn completeBio,
+    const TLatencySliTable* latencySli);
 
 // Copies the data, and if an encryptor is specified, encrypt it. Returns true
 // if successful.

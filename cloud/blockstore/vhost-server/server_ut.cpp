@@ -485,7 +485,7 @@ TEST(TBackendLatencySliTest, ShouldAccountOriginalRequestsAtBackendBoundary)
         options.NoChmod = true;
         options.ReadOnly = scenario == ReadOnly;
         // Match the original request, excluding the compound 8/64/8 KiB parts.
-        options.LatencySli = TLatencySliTable::TryDeserialize(
+        options.LatencySli = TLatencySliTable::Deserialize(
             "1;0:4096:4097:1000000000000;0:81920:81921:1000000000000;"
             "1:4096:4097:1000000000000;1:81920:81921:1000000000000");
         ASSERT_TRUE(options.LatencySli);
