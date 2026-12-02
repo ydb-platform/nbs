@@ -331,7 +331,9 @@ Y_UNIT_TEST_SUITE(TSplitRequestServiceTest)
         TParallelRequestLatency overlapping;
         overlapping.AddPart(ms(0), ms(15), ms(10));
         overlapping.AddPart(ms(0), ms(15), ms(10));
-        UNIT_ASSERT_VALUES_EQUAL(ms(10), overlapping.GetThrottleDelay().value());
+        UNIT_ASSERT_VALUES_EQUAL(
+            ms(10),
+            overlapping.GetThrottleDelay().value());
 
         TParallelRequestLatency timing;
         timing.AddPart(ms(0), ms(90), ms(80));
@@ -1043,7 +1045,8 @@ Y_UNIT_TEST_SUITE(TSplitRequestServiceTest)
         auto request = std::make_shared<NProto::TWriteBlocksRequest>();
         env.SetupRequest(
             request, TBlockRange64::WithLength(StripeSize - 1, 2), "aabb");
-        auto future = env.SplitRequestService->WriteBlocks(ctx, std::move(request));
+        auto future =
+            env.SplitRequestService->WriteBlocks(ctx, std::move(request));
         UNIT_ASSERT_VALUES_EQUAL(2, storage->WriteBlocksPromises.size());
 
         // Give both pending parts the same real queue interval. Their finish
@@ -1052,7 +1055,8 @@ Y_UNIT_TEST_SUITE(TSplitRequestServiceTest)
         Sleep(queueDelay);
         for (auto& [_, part]: storage->WriteBlocksPromises) {
             NProto::TWriteBlocksResponse response;
-            response.MutableHeaders()->SetSplitPostponedUs(queueDelay.MicroSeconds());
+            response.MutableHeaders()->SetSplitPostponedUs(
+                queueDelay.MicroSeconds());
             part.Promise.SetValue(std::move(response));
         }
 

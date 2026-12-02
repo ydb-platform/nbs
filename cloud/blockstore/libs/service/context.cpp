@@ -13,6 +13,28 @@ TCallContext::TCallContext(ui64 requestId)
     : TCallContextBase(requestId)
 {}
 
+void TCallContext::EnableLatencyTiming()
+{
+    LatencyTimingRequested.store(true, std::memory_order_relaxed);
+}
+
+bool TCallContext::IsLatencyTimingEnabled() const
+{
+    return LatencyTimingRequested.load(std::memory_order_relaxed) &&
+           LatencyThrottleUs.load(std::memory_order_relaxed) >= 0;
+}
+
+std::optional<TDuration> TCallContext::GetLatencyThrottleDelay() const
+{
+    if (LatencyTimingRequested.load(std::memory_order_relaxed)) {
+        const i64 us = LatencyThrottleUs.load(std::memory_order_relaxed);
+        if (us >= 0) {
+            return TDuration::MicroSeconds(us);
+        }
+    }
+    return std::nullopt;
+}
+
 void TCallContext::AddLatencyThrottleDelay(TDuration delay)
 {
     if (!delay || !LatencyTimingRequested.load(std::memory_order_relaxed)) {
@@ -69,6 +91,11 @@ bool TCallContext::GetHasUncountableRejects() const
 void TCallContext::SetHasUncountableRejects()
 {
     HasUncountableRejects.store(true, std::memory_order_release);
+}
+
+TCallContextPtr CreateCallContext(ui64 requestId)
+{
+    return MakeIntrusive<TCallContext>(requestId);
 }
 
 TCallContextPtr ToBlockStoreCallContext(TCallContextBasePtr callContext)

@@ -4,6 +4,15 @@ namespace NCloud::NBlockStore {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+TRequestInfo::TRequestInfo(EBlockStoreRequest request, ui64 requestId,
+                           TString diskId, TString clientId, TString instanceId)
+    : Request(request)
+    , RequestId(requestId)
+    , DiskId(std::move(diskId))
+    , ClientId(std::move(clientId))
+    , InstanceId(std::move(instanceId))
+{}
+
 IOutputStream& operator<<(IOutputStream& out, const TRequestInfo& info)
 {
     if (info.DiskId) {
@@ -25,6 +34,28 @@ IOutputStream& operator<<(IOutputStream& out, const TRequestInfo& info)
     }
 
     return out;
+}
+
+void ConsumeRemoteThrottlerInfo(TCallContext& callContext,
+                                NProto::TResponseHeaders& headers,
+                                bool parallelSplitPart)
+{
+    auto& throttler = *headers.MutableThrottler();
+    const ui64 delay = throttler.GetDelay();
+    if (parallelSplitPart) {
+        if (delay) {
+            headers.SetSplitPostponedUs(headers.GetSplitPostponedUs() + delay);
+        }
+    } else {
+        callContext.AddTime(EProcessingStage::Postponed,
+                            TDuration::MicroSeconds(delay));
+    }
+    throttler.SetDelay(0);
+    callContext.SetPossiblePostponeDuration(TDuration::Zero());
+
+    callContext.AddTime(EProcessingStage::Shaping,
+                        TDuration::MicroSeconds(throttler.GetShapingDelay()));
+    throttler.SetShapingDelay(0);
 }
 
 ui64 CreateRequestId()
