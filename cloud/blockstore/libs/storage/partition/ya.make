@@ -78,6 +78,7 @@ PEERDIR(
 
     contrib/ydb/core/base
     contrib/ydb/core/blobstorage
+    contrib/ydb/core/blobstorage/vdisk/hulldb/base
     contrib/ydb/core/node_whiteboard
     contrib/ydb/core/scheme
     contrib/ydb/core/tablet

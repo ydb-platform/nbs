@@ -16,6 +16,7 @@
 #include <cloud/storage/core/libs/common/verify.h>
 
 #include <contrib/ydb/core/base/tablet_pipe.h>
+#include <contrib/ydb/core/blobstorage/vdisk/hulldb/base/blobstorage_blob.h>
 #include <contrib/ydb/core/mind/local.h>
 #include <contrib/ydb/core/node_whiteboard/node_whiteboard.h>
 #include <contrib/ydb/core/tablet/tablet_counters_aggregator.h>
@@ -114,7 +115,7 @@ TPartitionActor::TPartitionActor(
             PartitionConfig.GetBlockSize(),
             Config->GetMergedBlobsCompressionChunkSize(),
             Config->GetHugeBlobSlotSizes(),
-            Config->GetHugeBlobHeaderSize(),
+            static_cast<ui32>(NKikimr::TDiskBlob::HeaderSize),
             Config->GetMinHugeBlobPartSizeHDD(),
             Config->GetMinHugeBlobPartSizeSSD(),
             Config->GetMergedBlobsCompressionMinSavingsPercent());

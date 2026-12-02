@@ -1061,7 +1061,6 @@ public:
     [[nodiscard]] TVector<ui32> GetHugeBlobSlotSizes() const;
     [[nodiscard]] ui32 GetMinHugeBlobPartSizeSSD() const;
     [[nodiscard]] ui32 GetMinHugeBlobPartSizeHDD() const;
-    [[nodiscard]] ui32 GetHugeBlobHeaderSize() const;
 };
 
 ui64 GetAllocationUnit(

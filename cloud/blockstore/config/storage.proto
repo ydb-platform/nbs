@@ -1861,44 +1861,20 @@ message TStorageServiceConfig
     // the volume block size. Compression is disabled if this exceeds uint32.
     optional uint64 MergedBlobsCompressionChunkSize = 572;
 
-    // For blobs whose largest encoded part is below MinHugeBlobPartSize{SSD,HDD},
-    // keep compressed payloads only when savings strictly exceed this percent.
+    // Non-huge blobs must save strictly more than this percent of payload bytes.
     // Values >= 100 keep the original.
     optional uint64 MergedBlobsCompressionMinSavingsPercent = 573;
 
-    // Huge slot sizes in bytes. For compression decisions, use the smallest
-    // configured slot fitting the largest encoded part for the target group,
-    // including erasure alignment, CRC and HugeBlobHeaderSize. For huge blobs,
-    // keep compression only when this slot becomes smaller and the blob remains
-    // huge. Order and duplicates do not matter. Empty lists or encoded parts
-    // exceeding every slot keep the original huge blob payload.
-    // Copy the target VDisk's "Slot Size" column from the monitoring page:
-    // "Huge Blob Keeper" -> "Heap Usage". To calculate these sizes, follow
-    // NHuge::TAllChains::BuildChains in BlobStorage's
-    // vdisk/huge/blobstorage_hullhugeheap.cpp.
+    // Huge slot sizes in bytes; compression must fit into a smaller slot.
+    // An empty list keeps the original huge blob payload.
+    // Copy "Slot Size" from VDisk monitoring: Huge Blob Keeper -> Heap Usage.
+    // See NHuge::TAllChains::BuildChains in blobstorage_hullhugeheap.cpp.
     repeated uint32 HugeBlobSlotSizes = 574;
 
-    // Minimum encoded part size in bytes classified as huge for compression
-    // decisions. Includes erasure alignment, CRC and HugeBlobHeaderSize,
-    // excludes slot rounding. The HDD value also applies to hybrid volumes.
-    // Zero applies the huge-slot policy to every blob for that media kind.
-    // Defaults: 64 KiB + 1 byte for SSD, 512 KiB + 1 byte for HDD.
-    // Copy the target VDisk's effective MinHugeBlobInBytes (also exposed as a
-    // monitoring counter), after TSkeleton::ApplyHugeBlobSize applies
-    // HugeSlotsMap->AlignByBlockSize(configured minimum) + 1. Alignment rounds
-    // down to the PDisk's AppendBlockSize, with a floor of the heap's minimum
-    // huge slot. The configured minimum comes from TVDiskConfig::SetupHugeBytes
-    // unless overridden at runtime by console VDiskPerformanceSettings.
-    // Keep these values synchronized with the target VDisks; NBS does not
-    // discover runtime VDisk overrides.
+    // Match the VDisk's effective MinHugeBlobInBytes, including CRC and header.
+    // Read the target VDisk's MinHugeBlobInBytes monitoring counter.
+    // See TSkeleton::ApplyHugeBlobSize in blobstorage_skeleton.cpp.
+    // HDD also applies to hybrid volumes; zero treats every blob as huge.
     optional uint32 MinHugeBlobPartSizeSSD = 575;
     optional uint32 MinHugeBlobPartSizeHDD = 576;
-
-    // On-disk header bytes added to each encoded part after erasure alignment
-    // and CRC, before huge-blob classification and slot lookup. Default: 5.
-    // Match NKikimr::TDiskBlob::HeaderSize in BlobStorage's
-    // vdisk/hulldb/base/blobstorage_blob.h: sizeof(ui32) for FullDataSize plus
-    // sizeof(ui8) for the LocalParts mask = 5 bytes. Use 0 if the target
-    // VDisk's TVDiskConfig::AddHeader is disabled (enabled by default).
-    optional uint32 HugeBlobHeaderSize = 577;
 }
