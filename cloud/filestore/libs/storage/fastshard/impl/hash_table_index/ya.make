@@ -5,6 +5,21 @@ INCLUDE(${ARCADIA_ROOT}/cloud/storage/deny_ydb_dependency.inc)
 IF (OPENSOURCE AND NOT FORCE_FASTSHARD_IPC_STUB)
     SRCS(
         shard.cpp
+        shard_accessnode.cpp
+        shard_allocatedata.cpp
+        shard_createhandle.cpp
+        shard_createnode.cpp
+        shard_destroyhandle.cpp
+        shard_getnodeattr.cpp
+        shard_impl.cpp
+        shard_init.cpp
+        shard_locks.cpp
+        shard_readdata.cpp
+        shard_sessions.cpp
+        shard_setnodeattr.cpp
+        shard_unlinknode.cpp
+        shard_writedata.cpp
+        shard_xattr.cpp
     )
 
     PEERDIR(
