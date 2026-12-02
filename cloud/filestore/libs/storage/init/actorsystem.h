@@ -30,6 +30,10 @@ struct TActorSystemArgs
     NActors::TScopeId ScopeId;
     NKikimrConfig::TAppConfigPtr AppConfig;
 
+    // Reuse the counter tree created before registration so normal monitoring
+    // preserves the values served by the startup listener.
+    NMonitoring::TDynamicCountersPtr Counters;
+
     TStorageConfigPtr StorageConfig;
     IAsyncLoggerPtr AsyncLogger;
     IProfileLogPtr ProfileLog;

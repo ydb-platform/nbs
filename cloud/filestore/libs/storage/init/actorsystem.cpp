@@ -409,6 +409,10 @@ public:
 
 void TActorSystem::Init()
 {
+    if (Args.Counters) {
+        Counters = Args.Counters;
+    }
+
     TKikimrRunConfig runConfig(
         *Args.AppConfig,
         Args.NodeId,

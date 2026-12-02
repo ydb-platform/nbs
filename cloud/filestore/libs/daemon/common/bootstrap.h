@@ -25,6 +25,7 @@
 #include <library/cpp/lwtrace/probes.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 
+#include <memory>
 
 namespace NCloud::NFileStore::NDaemon {
 
@@ -60,6 +61,13 @@ private:
     ILoggingServicePtr BootstrapLogging;
     TProgramShouldContinue ProgramShouldContinue;
     std::shared_ptr<IUserCounterSupplier> UserCounters;
+
+    // Serves /counters until Kikimr monitoring takes over.
+    struct TStartupMonitoring;
+    std::unique_ptr<TStartupMonitoring> StartupMonitoring;
+
+    // Set to 1 during bootstrap and reset to 0 after Start() completes its work
+    NMonitoring::TDynamicCounters::TCounterPtr Initializing;
 
 protected:
     TLog Log;
@@ -125,6 +133,10 @@ private:
     void InitActorSystem();
     void InitDiagnostics();
     void InitLogs();
+
+    void StartStartupMonitoring(
+        const NMonitoring::TDynamicCountersPtr& counters);
+    void StopStartupMonitoring();
 };
 
 } // namespace NCloud::NFileStore::NDaemon
