@@ -224,7 +224,7 @@ public:
                 std::move(callContext),
                 std::move(request));
         }
-        if (isDirect || State.IsDrainRequested()) {
+        if (isDirect) {
             onBypassCache();
             return WriteDataDirect(std::move(callContext), std::move(request));
         }

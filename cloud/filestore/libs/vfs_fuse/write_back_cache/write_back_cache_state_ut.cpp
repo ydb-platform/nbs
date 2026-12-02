@@ -532,6 +532,29 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         }
     };
 
+    Y_UNIT_TEST(ShouldPreserveWriteWhenDrainDeclinesAdmission)
+    {
+        TBootstrap b;
+        UNIT_ASSERT(b.Add(1, 101, 0, "abc").GetValue());
+
+        b.State->Drain();
+        UNIT_ASSERT(!b.State->IsDrained());
+
+        auto request = std::make_shared<NProto::TWriteDataRequest>();
+        request->SetNodeId(1);
+        request->SetHandle(101);
+        request->SetOffset(3);
+        request->SetBuffer("def");
+        const auto* original = request.get();
+
+        UNIT_ASSERT(!b.State->TryAddWriteDataRequest(request));
+        UNIT_ASSERT_VALUES_EQUAL(original, request.get());
+        UNIT_ASSERT_VALUES_EQUAL("def", request->GetBuffer());
+
+        b.State->FlushSucceeded(1, 1);
+        UNIT_ASSERT(b.State->IsDrained());
+    }
+
     Y_UNIT_TEST(ShouldKeepShutdownPendingAfterEvictionFailure)
     {
         TBootstrap b;
