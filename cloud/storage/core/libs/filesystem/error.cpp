@@ -271,7 +271,7 @@ NProto::TError ErrorAttributeNameTooLong(const TString& name)
     return MakeError(
         E_FS_RANGE,
         TStringBuilder()
-            << "attribute name " << MessageSafeStr(name) << "too big");
+            << "attribute name " << MessageSafeStr(name) << " too big");
 }
 
 NProto::TError ErrorAttributeValueTooBig(const TString& name)
