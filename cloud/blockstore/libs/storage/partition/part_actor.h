@@ -338,7 +338,8 @@ private:
         IReadBlocksHandlerPtr readHandler,
         bool replyLocal,
         bool shouldReportBlobIdsOnFailure,
-        NKikimrBlobStorage::EGetHandleClass blobReadHandleClass);
+        NKikimrBlobStorage::EGetHandleClass blobReadHandleClass,
+        bool isBackgroundRequest);
 
     void DescribeBlocks(
         const NActors::TActorContext& ctx,

@@ -212,6 +212,7 @@ void TReadBlobActor::NotifyCompleted(
     request->GroupId = Request->GroupId;
     request->BSGroupOperationId = BSGroupOperationId;
     request->ErrorSource = response.ErrorSource;
+    request->IsBackgroundRequest = Request->IsBackgroundRequest;
 
     if (DeadlineSeen) {
         request->DeadlineSeen = true;
