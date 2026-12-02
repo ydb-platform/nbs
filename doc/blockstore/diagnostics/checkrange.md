@@ -9,8 +9,9 @@ This is a part of the blockstore-client application and is launched in the stand
   - check data reading from each replica;
   - compare and display checksums of data between replicas.
 -  ydb-based disks:
-  - check data reading (YDB will have its own implicit integrity check);
-  - TODO: a separate command for SSD disk verification is planned in YDB — https://github.com/ydb-platform/ydb/issues/8189.
+  - check the integrity of every blob that holds the range (YDB BlobStorage `TEvCheckIntegrity`);
+  - check data reading, including the block checksums stored in blobs;
+  - partition2 disks only check data reading.
 
 ## Features
 The utility supports the following options:
@@ -118,11 +119,30 @@ The utility supports the following options:
   * TMultiPartitionRequestActor waits for every partition and puts their checksums back in volume order;
   * if any partition fails, the reply has no checksums. It has the highest error code and the failed ranges of every failed partition.
 
-* TPartitionActor::HandleCheckRange:
+* TPartitionActor::HandleCheckRange (part_actor_checkrange.cpp):
   * checks that the requested number of blocks is less than the maximum allowed size;
-  * registers the actor TCheckRangeActor (base class for other CheckRangeActors).
+  * registers the actor TPartitionCheckRangeActor, a subclass of TCheckRangeActor. partition2 registers TCheckRangeActor itself and runs only the read stage.
 
-  * TCheckRangeActor: Bootstrap + SendReadBlocksRequest:
+  * describe stage: sends TEvDescribeBlocksRequest with IndexOnly and IgnoreBaseDisk to the partition to get the blobs that hold the range. A describe error is returned as is.
+  * integrity stage: sends TEvCheckIntegrity for each blob to its group proxy, one request at a time, with the AsyncRead handle class and a BlobStorageAsyncRequestTimeoutSSD/HDD deadline.
+    * a blob is healthy when the status is OK, PlacementStatus is PS_OK or PS_REPLICATION_IN_PROGRESS, and DataStatus is DS_OK;
+    * the DataInfo of failed blobs is logged at error level.
+  * if some blobs failed, the range is described again and only the failed blobs it still references are reported. Garbage collection may delete a blob after its blocks were overwritten, and such a blob looks lost.
+    * nothing left: E_REJECTED "range changed during check"; the client retry checks the range again;
+    * otherwise the reply comes without reading, in the same format as read failures: `blob integrity check failed, Fail in ranges:\n [<blob>, ...]`. A `<blob>` is `<blobId> <placement> <data> OK` when the check ran, and `<blobId> <status>[: <reason>]` when it didn't: the placement and data statuses mean nothing then.
+
+    | Integrity check result | CheckRange response |
+    |---|---|
+    | all blobs healthy | read stage |
+    | a referenced blob is PS_BLOB_IS_LOST or DS_ERROR | E_IO |
+    | other failures: PS_UNKNOWN, PS_BLOB_IS_RECOVERABLE, DS_UNKNOWN, request errors | E_REJECTED |
+    | no failed blob is referenced anymore | E_REJECTED "range changed during check" |
+
+  * not integrity-checked:
+    * the base disk of an overlay disk: only the overlay's own blobs are checked, base disk data is only read. Check the base disk separately;
+    * fresh blocks: they are only read.
+
+  * read stage, TCheckRangeActor::SendReadBlocksRequest:
     * sends the read request to the Partition (TEvReadBlocksLocalRequest) for a specified blocks.
       * TPartitionActor::HandleReadBlocksLocal -> HandleReadBlocksRequest:
         * reading blocks request is created;
@@ -135,8 +155,14 @@ The utility supports the following options:
             * TReadBlocksActor::HandleReadBlobResponse:
               * check checksums in VerifyChecksums for each response;
               * wait for all responses;
-              * generate the response through CreateReadBlocksResponse;
+              * generate the response through CreateReadBlocksResponse, or an error with the ids of all failed blobs if any blob read failed;
     * errors are checked and the received checksums are calculated and set in response processing (TCheckRangeActor::HandleReadBlocksResponse)
+  * the read request has the IsBackgroundRequest header. In partition v1 this header:
+    * enables the verification of block checksums stored in blobs even when CheckBlockChecksumsInBlobsUponRead is off; a mismatch fails the check with E_REJECTED "block digest mismatch";
+    * makes blob reads use the AsyncRead handle class;
+    * keeps blob read errors out of the MaxReadBlobErrorsBeforeSuicide count, so check range doesn't restart the tablet.
+
+    Other background reads of partition v1, such as linked-disk migration reads from a YDB-based leader, behave the same way.
 
 ## Unit tests
 ### Volume
@@ -157,7 +183,7 @@ It contains common logic for all types of partitioning. The disk type is receive
 All tests are implemented as «common» in volume.
 
 ### ydb-based disk
-All tests are implemented as «common» in volume.
+Many tests are implemented as «common» in volume. Partition v1 tests are in partition/part_ut_checkrange.cpp.
 
 ### Mirror disk
 Many tests are implemented as «common» in volume.
