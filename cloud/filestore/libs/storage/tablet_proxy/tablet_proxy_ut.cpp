@@ -246,7 +246,7 @@ struct TRdmaEnv
         const auto registry =
             Env.GetRdmaTabletRegistry(pipeServerId.NodeId());
 
-        UNIT_ASSERT(registry->FindTablet(pipeServerId));
+        UNIT_ASSERT(registry->FindPipe(pipeServerId));
         UNIT_ASSERT_VALUES_EQUAL(
             registry->GetEndpoint().GetHost(),
             endpoint.Host);
