@@ -174,6 +174,7 @@ void TIOCompanion::HandleReadBlobCompleted(
         }
 
         if (msg->ErrorSource == EErrorSource::BlobStorage &&
+            !msg->IsBackgroundRequest &&
             ++ReadBlobErrorCount >= Config->GetMaxReadBlobErrorsBeforeSuicide())
         {
             ReportTabletBSFailure(

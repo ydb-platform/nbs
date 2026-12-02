@@ -281,6 +281,7 @@ private:
     const bool ReplyLocal;
     const bool ChecksumsEnabled;
     const bool ReportBlobIdsOnFailure;
+    const bool IsBackgroundRequest;
 
     const ui64 CommitId;
     TBlobId2CompressionMetadataMap BlobId2CompressionMetadata;
@@ -313,6 +314,7 @@ public:
         bool replyLocal,
         bool checksumsEnabled,
         bool reportBlobIdsOnFailure,
+        bool isBackgroundRequest,
         ui64 commitId,
         TReadBlocksRequests ownRequests,
         TVector<IProfileLog::TBlockInfo> blockInfos,
@@ -381,6 +383,7 @@ TReadBlocksActor::TReadBlocksActor(
     bool replyLocal,
     bool checksumsEnabled,
     bool reportBlobIdsOnFailure,
+    bool isBackgroundRequest,
     ui64 commitId,
     TReadBlocksRequests ownRequests,
     TVector<IProfileLog::TBlockInfo> blockInfos,
@@ -398,6 +401,7 @@ TReadBlocksActor::TReadBlocksActor(
     , ReplyLocal(replyLocal)
     , ChecksumsEnabled(checksumsEnabled)
     , ReportBlobIdsOnFailure(reportBlobIdsOnFailure)
+    , IsBackgroundRequest(isBackgroundRequest)
     , CommitId(commitId)
     , BlobId2CompressionMetadata(std::move(blobId2CompressionMetadata))
     , OwnRequests(std::move(ownRequests))
@@ -480,12 +484,13 @@ void TReadBlocksActor::ReadBlocks(
                 batch.BlobOffsets,
                 ReadHandler->GetGuardedSgList(batch.Requests, baseDisk),
                 batch.GroupId,
-                false,             // async
-                TInstant::Max(),   // deadline
+                IsBackgroundRequest,   // async
+                TInstant::Max(),       // deadline
                 ChecksumsEnabled,
                 ExtractCompressionMetadata(
                     BlobId2CompressionMetadata,
                     batch.BlobId));
+        request->IsBackgroundRequest = IsBackgroundRequest;
 
         if (!RequestInfo->CallContext->LWOrbit.Fork(request->CallContext->LWOrbit)) {
             LWTRACK(
@@ -1030,7 +1035,8 @@ void TPartitionActor::HandleReadBlocksRequest(
         ConvertRangeSafe(readRange),
         std::move(readHandler),
         replyLocal,
-        shouldReportBlobIdsOnFailure);
+        shouldReportBlobIdsOnFailure,
+        msg->Record.GetHeaders().GetIsBackgroundRequest());
 }
 
 TMaybe<ui64> TPartitionActor::VerifyReadBlocksCheckpoint(
@@ -1076,7 +1082,8 @@ void TPartitionActor::ReadBlocks(
     const TBlockRange32& readRange,
     IReadBlocksHandlerPtr readHandler,
     bool replyLocal,
-    bool shouldReportBlobIdsOnFailure)
+    bool shouldReportBlobIdsOnFailure,
+    bool isBackgroundRequest)
 {
     State->GetCleanupQueue().AcquireBarrier(commitId);
 
@@ -1098,7 +1105,8 @@ void TPartitionActor::ReadBlocks(
             readRange,
             std::move(readHandler),
             replyLocal,
-            shouldReportBlobIdsOnFailure));
+            shouldReportBlobIdsOnFailure,
+            isBackgroundRequest));
 }
 
 void TPartitionActor::HandleReadBlocksCompleted(
@@ -1178,8 +1186,9 @@ bool TPartitionActor::PrepareReadBlocks(
     const ui32 checksumBoundary =
         Config->GetDiskPrefixLengthWithBlockChecksumsInBlobs()
         / State->GetBlockSize();
-    args.ChecksumsEnabled = args.ReadRange.Start < checksumBoundary
-        && Config->GetCheckBlockChecksumsInBlobsUponRead();
+    args.ChecksumsEnabled = args.IsBackgroundRequest ||
+                            (args.ReadRange.Start < checksumBoundary &&
+                             Config->GetCheckBlockChecksumsInBlobsUponRead());
 
     if (args.ChecksumsEnabled) {
         for (auto& mark: args.BlockMarks) {
@@ -1331,6 +1340,7 @@ void TPartitionActor::CompleteReadBlocks(
             args.ReplyLocal,
             args.ChecksumsEnabled,
             args.ShouldReportBlobIdsOnFailure,
+            args.IsBackgroundRequest,
             args.CommitId,
             std::move(requests),
             std::move(args.BlockInfos),

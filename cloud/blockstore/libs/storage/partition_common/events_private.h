@@ -122,6 +122,7 @@ struct TEvPartitionCommonPrivate
         TInstant Deadline;
         bool ShouldCalculateChecksums = false;
         std::optional<NProto::TBlobCompressionInfo> CompressionMetadata;
+        bool IsBackgroundRequest = false;
 
         TReadBlobRequest() = default;
 
@@ -165,6 +166,7 @@ struct TEvPartitionCommonPrivate
         bool DeadlineSeen = false;
         std::optional<EErrorSource> ErrorSource = std::nullopt;
         ui64 BSGroupOperationId = 0;
+        bool IsBackgroundRequest = false;
 
         TReadBlobCompleted() = default;
 
