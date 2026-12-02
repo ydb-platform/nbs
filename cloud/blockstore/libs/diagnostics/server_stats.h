@@ -2,6 +2,8 @@
 
 #include "public.h"
 
+#include <cloud/blockstore/libs/common/latency_sli.h>
+
 #include <cloud/blockstore/libs/diagnostics/incomplete_requests.h>
 #include <cloud/blockstore/libs/diagnostics/metric_request.h>
 #include <cloud/blockstore/libs/service/context.h>
@@ -42,6 +44,9 @@ struct IServerStats
         const TString& diskId,
         const TString& cloudId,
         const TString& folderId) = 0;
+
+    virtual TLatencySliTable GetLatencySliTable(
+        NProto::EStorageMediaKind mediaKind) const = 0;
 
     virtual ui32 GetBlockSize(const TString& diskId) const = 0;
 
@@ -119,6 +124,12 @@ struct IServerStats
 };
 
 ////////////////////////////////////////////////////////////////////////////////
+
+IServerStatsPtr CreateServerStats(
+    IDumpablePtr config, TDiagnosticsConfigPtr diagnosticsConfig,
+    TLatencySliConfigPtr latencySliConfig, IMonitoringServicePtr monitoring,
+    IProfileLogPtr profileLog, IRequestStatsPtr requestStats,
+    IVolumeStatsPtr volumeStats);
 
 IServerStatsPtr CreateServerStats(
     IDumpablePtr config,
