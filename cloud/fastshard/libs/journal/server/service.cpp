@@ -589,7 +589,7 @@ private:
     NProto::TError DoFormatDeviceJournal(const TString& deviceUUID);
 
     // Runs in the executor: stops the device, wipes its first |blocksCount|
-    // blocks and starts the device again.
+    // blocks, if any, and starts the device again.
     NProto::TError FormatJournalledDevice(
         TJournalledDeviceSpec& spec,
         ui64 blocksCount);
@@ -753,13 +753,10 @@ NProto::TError TJournalledDeviceHandler::DoFormatDeviceJournal(
     }
 
     const auto& config = spec->Config;
-
-    const ui64 blocksCount = config.LogMetaSize / config.BlockSize;
-    if (!blocksCount) {
-        return MakeError(S_FALSE, "nothing to format");
-    }
-
-    return FormatJournalledDevice(*spec, blocksCount);
+    
+    return FormatJournalledDevice(
+        *spec,
+        config.LogMetaSize / config.BlockSize);
 }
 
 NProto::TError TJournalledDeviceHandler::FormatJournalledDevice(
@@ -813,19 +810,20 @@ NProto::TError TJournalledDeviceHandler::FormatJournalledDevice(
     // Wipe the region
     //
 
-    TPageRangeRef region{.FirstPageNo = 0, .PageCount = blocksCount};
+    if (blocksCount) {
+        TPageRangeRef region{.FirstPageNo = 0, .PageCount = blocksCount};
 
-    auto device = DeviceManager->CreateDevice(
-        config.DeviceUUID,
-        region,
-        config.BlockSize);
+        auto device = DeviceManager->CreateDevice(
+            config.DeviceUUID,
+            region,
+            config.BlockSize);
 
-    auto zeroError = Executor->ExtractResponse(device->ZeroPages({region}));
-    if (HasError(zeroError)) {
-        return zeroError;
+        auto zeroError =
+            Executor->ExtractResponse(device->ZeroPages({region}));
+        if (HasError(zeroError)) {
+            return zeroError;
+        }
     }
-
-    device.reset();
 
     //
     // Start a new journalled device over the wiped region

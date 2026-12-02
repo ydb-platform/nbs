@@ -1439,6 +1439,40 @@ Y_UNIT_TEST_SUITE(TServiceTest)
         }
     }
 
+    Y_UNIT_TEST_F(ShouldStartStoppedDeviceWithoutJournal, TFixture)
+    {
+        StartService();
+
+        // The device has no journal
+
+        const auto& config = Configs[1];
+        const auto& device = Devices[1];
+
+        {
+            const auto error = StopDevice(config.DeviceUUID);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(1, device->StopCount.load());
+
+        {
+            const auto error = FormatDeviceJournal(config.DeviceUUID);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        //
+        // Check that the device was started again and nothing was wiped
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(0, DeviceManager->ZeroPagesCalls.size());
+        UNIT_ASSERT_VALUES_EQUAL(2, device->GetStartCount());
+
+        for (const auto& error: SendJournalledDeviceRequests(config.DeviceUUID))
+        {
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+    }
+
     Y_UNIT_TEST_F(ShouldNotStopUnknownDevice, TFixture)
     {
         StartService();

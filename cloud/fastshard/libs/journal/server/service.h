@@ -37,9 +37,9 @@ struct IServerBackend : public IStartable
         -> NThreading::TFuture<NProto::TError> = 0;
 
     // Wipes the journal metadata of the device and starts the device with
-    // an empty journal. Unlike FormatDevice does not check the access to
-    // the device. Does nothing and returns S_FALSE for a device the service
-    // does not know.
+    // an empty journal. A device without a journal is only restarted. Unlike
+    // FormatDevice does not check the access to the device. Does nothing and
+    // returns S_FALSE for a device the service does not know.
     [[nodiscard]] virtual auto FormatDeviceJournal(TString deviceUUID)
         -> NThreading::TFuture<NProto::TError> = 0;
 };
