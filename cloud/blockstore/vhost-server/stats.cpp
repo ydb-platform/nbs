@@ -77,12 +77,9 @@ void WriteSizes(NJsonWriter::TBuf& buf, const auto& hist, const auto& prevHist)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void DumpStats(
-    const TCompleteStats& completeStats,
-    TSimpleStats& old,
-    TDuration elapsed,
-    IOutputStream& stream,
-    ui64 cyclesPerMs, const TLatencySliTable* latencySli, bool final)
+void DumpStats(const TCompleteStats& completeStats, TSimpleStats& old,
+               TDuration elapsed, IOutputStream& stream, ui64 cyclesPerMs,
+               const TLatencySliTable* latencySli, bool final)
 {
     const auto & stats = completeStats.SimpleStats;
 

@@ -121,30 +121,7 @@ struct TStats
 
     void RecordLatency(bool write, ui64 bytes, ui64 elapsedCycles, bool failed,
                        const TLatencySliTable* latencySli,
-                       bool measurable = true) noexcept
-    {
-        auto& stats = Requests[write];
-        ++(failed ? stats.FinalErrors : stats.FinalCount);
-        if (!latencySli || !latencySli->GetEnabled()) {
-            return;
-        }
-        if (!measurable) {
-            ++stats.LatencyUnknown;
-            return;
-        }
-        // Measure the original backend request, including its parts and
-        // decryption, using the same interval as the legacy timing histogram.
-        const auto result = latencySli->Classify(
-            write ? NProto::TLatencySliThreshold::WRITE
-                  : NProto::TLatencySliThreshold::READ,
-            bytes,
-            failed ? 0 : CyclesToDurationSafe(elapsedCycles).MicroSeconds(),
-            failed);
-        auto& counter = result == ELatencySliResult::Good ? stats.LatencyGood
-                      : result == ELatencySliResult::Bad ? stats.LatencyBad
-                                                        : stats.LatencyUnknown;
-        ++counter;
-    }
+                       bool measurable) noexcept;
 
     TStats() = default;
 
@@ -203,6 +180,34 @@ struct TStats
     }
 };
 
+template <typename T>
+void TStats<T>::RecordLatency(bool write, ui64 bytes, ui64 elapsedCycles,
+                              bool failed, const TLatencySliTable* latencySli,
+                              bool measurable) noexcept
+{
+    auto& stats = Requests[write];
+    ++(failed ? stats.FinalErrors : stats.FinalCount);
+    if (!latencySli || !latencySli->GetEnabled()) {
+        return;
+    }
+    if (!measurable) {
+        ++stats.LatencyUnknown;
+        return;
+    }
+    // Measure the original backend request, including its parts and
+    // decryption, using the same interval as the legacy timing histogram.
+    const auto result = latencySli->Classify(
+        write ? NProto::TLatencySli::WRITE
+              : NProto::TLatencySli::READ,
+        bytes,
+        failed ? 0 : CyclesToDurationSafe(elapsedCycles).MicroSeconds(),
+        failed);
+    auto& counter = result == ELatencySliResult::Good  ? stats.LatencyGood
+                    : result == ELatencySliResult::Bad ? stats.LatencyBad
+                                                       : stats.LatencyUnknown;
+    ++counter;
+}
+
 using TAtomicStats = TStats<std::atomic<ui64>>;
 using TSimpleStats = TStats<ui64>;
 
@@ -215,12 +220,8 @@ struct TCompleteStats {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void DumpStats(
-    const TCompleteStats& completeStats,
-    TSimpleStats& old,
-    TDuration elapsed,
-    IOutputStream& stream,
-    ui64 cyclesPerMs,
-    const TLatencySliTable* latencySli = nullptr, bool final = false);
+void DumpStats(const TCompleteStats& completeStats, TSimpleStats& old,
+               TDuration elapsed, IOutputStream& stream, ui64 cyclesPerMs,
+               const TLatencySliTable* latencySli, bool final);
 
 }   // namespace NCloud::NBlockStore::NVHostServer
