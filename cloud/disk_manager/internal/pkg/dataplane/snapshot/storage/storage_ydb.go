@@ -310,16 +310,17 @@ func (s *storageYDB) GetIncremental(
 
 func (s *storageYDB) ListSnapshots(
 	ctx context.Context,
-) (ids tasks_common.StringSet, err error) {
+	statuses []SnapshotStatus,
+) (snapshots map[SnapshotStatus]tasks_common.StringSet, err error) {
 
 	err = s.db.Execute(
 		ctx,
 		func(ctx context.Context, session *persistence.Session) error {
-			ids, err = s.listSnapshots(ctx, session)
+			snapshots, err = s.listSnapshots(ctx, session, statuses)
 			return err
 		},
 	)
-	return ids, err
+	return snapshots, err
 }
 
 ////////////////////////////////////////////////////////////////////////////////

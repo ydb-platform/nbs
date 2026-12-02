@@ -110,17 +110,26 @@ func (m *migrateSnapshotDatabaseTask) Run(
 		// are created by disabling snapshot creation tasks.
 		// Disabling snapshot creation is error-prone, thus we should perform
 		// it manually by disabling respective tasks in config.
-		srcSnapshots, err := m.srcStorage.ListSnapshots(ctx)
+		srcSnapshots, err := m.srcStorage.ListSnapshots(
+			ctx,
+			[]storage.SnapshotStatus{storage.SnapshotStatusReady},
+		)
 		if err != nil {
 			return err
 		}
 
-		dstSnapshots, err := m.dstStorage.ListSnapshots(ctx)
+		dstSnapshots, err := m.dstStorage.ListSnapshots(
+			ctx,
+			[]storage.SnapshotStatus{storage.SnapshotStatusReady},
+		)
 		if err != nil {
 			return err
 		}
 
-		snapshotsToMigrate := srcSnapshots.Subtract(dstSnapshots)
+		srcReadySnapshots := srcSnapshots[storage.SnapshotStatusReady]
+		dstReadySnapshots := dstSnapshots[storage.SnapshotStatusReady]
+
+		snapshotsToMigrate := srcReadySnapshots.Subtract(dstReadySnapshots)
 		snapshotsToProcessCount := snapshotsToMigrate.Size()
 		subregistry.Gauge(
 			"snapshots/migratingCount",

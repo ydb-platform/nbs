@@ -26,6 +26,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/test"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	tasks_common "github.com/ydb-platform/nbs/cloud/tasks/common"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"github.com/ydb-platform/nbs/cloud/tasks/metrics/mocks"
@@ -3020,4 +3021,62 @@ func TestGetQueuedChunksToBackupReadsShardRangeAfterCursor(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Empty(t, got)
+}
+
+func TestListSnapshots(t *testing.T) {
+	f := createFixture(t, false /* backupEnabled */)
+	defer f.teardown()
+
+	for _, snapshotID := range []string{"creating", "ready", "deleting"} {
+		_, err := f.storage.CreateSnapshot(f.ctx, SnapshotMeta{ID: snapshotID})
+		require.NoError(t, err)
+	}
+
+	err := f.storage.SnapshotCreated(f.ctx, "ready", 0, 0, 0, nil)
+	require.NoError(t, err)
+	_, err = f.storage.DeletingSnapshot(f.ctx, "deleting", "task")
+	require.NoError(t, err)
+
+	creatingAndReady := []SnapshotStatus{
+		SnapshotStatusCreating,
+		SnapshotStatusReady,
+	}
+
+	snapshots, err := f.storage.ListSnapshots(f.ctx, creatingAndReady)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		map[SnapshotStatus]tasks_common.StringSet{
+			SnapshotStatusCreating: tasks_common.NewStringSet("creating"),
+			SnapshotStatusReady:    tasks_common.NewStringSet("ready"),
+		},
+		snapshots,
+	)
+
+	snapshots, err = f.storage.ListSnapshots(
+		f.ctx,
+		[]SnapshotStatus{SnapshotStatusCreating},
+	)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		map[SnapshotStatus]tasks_common.StringSet{
+			SnapshotStatusCreating: tasks_common.NewStringSet("creating"),
+		},
+		snapshots,
+	)
+
+	err = f.storage.SnapshotCreated(f.ctx, "creating", 0, 0, 0, nil)
+	require.NoError(t, err)
+
+	snapshots, err = f.storage.ListSnapshots(f.ctx, creatingAndReady)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		map[SnapshotStatus]tasks_common.StringSet{
+			SnapshotStatusCreating: tasks_common.NewStringSet(),
+			SnapshotStatusReady:    tasks_common.NewStringSet("creating", "ready"),
+		},
+		snapshots,
+	)
 }
