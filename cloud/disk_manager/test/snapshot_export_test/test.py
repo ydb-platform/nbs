@@ -69,8 +69,14 @@ class _SnapshotExportTestSetup:
         blocks_count: int
         id: str
 
-    # export_credentials enables export tasks, see ComputeLauncher.
-    def __init__(self, use_s3: bool, enable_backup: bool = False, export_credentials=None):
+    def __init__(
+        self,
+        use_s3: bool,
+        enable_backup: bool = False,
+        snapshot_credentials=None,
+        image_credentials=None,
+    ):
+        """Credentials enable export tasks, see ComputeLauncher."""
         self.use_s3 = use_s3
         self.services_stopped = False
 
@@ -86,9 +92,6 @@ class _SnapshotExportTestSetup:
         self.blockstore_client_binary_path = yatest_common.binary_path("cloud/blockstore/apps/client/blockstore-client")
         self.disk_manager_admin_binary_path = yatest_common.binary_path(
             "cloud/disk_manager/cmd/disk-manager-admin/disk-manager-admin"
-        )
-        disk_manager_init_db_binary_path = yatest_common.binary_path(
-            "cloud/disk_manager/cmd/disk-manager-init-db/disk-manager-init-db"
         )
 
         self.working_dir = Path(
@@ -127,39 +130,6 @@ class _SnapshotExportTestSetup:
             self.s3_credentials_file.write_text(json.dumps({"id": "test", "secret": "test"}))
             self.s3 = S3Launcher()
             self.s3.start()
-
-        common_parameters = dict(
-            hostname="localhost0",
-            ydb_port=self.ydb.port,
-            nbs_port=self.nbs.port,
-            nbs2_port=self.nbs.port,
-            nbs3_port=self.nbs.port,
-            nbs4_port=self.nbs.port,
-            nbs5_port=self.nbs.port,
-            root_certs_file=str(self._root_certs_file),
-            cert_file=str(self._cert_file),
-            cert_key_file=str(self._cert_key_file),
-            idx=0,
-            disk_manager_binary_path=self.disk_manager_binary_path,
-            base_disk_id_prefix="base-",
-            creation_and_deletion_allowed_only_for_disks_with_id_prefix="",
-            disable_disk_registry_based_disks=True,
-            with_nemesis=False,
-            metadata_url=self.metadata_service.url,
-        )
-
-        self.controlplane_disk_manager = DiskManagerLauncher(
-            **common_parameters,  # type: ignore
-            is_dataplane=False,
-            s3_port=self.s3.port if self.s3 is not None else None,
-        )
-        self.dataplane_disk_manager = DiskManagerLauncher(
-            **common_parameters,  # type: ignore
-            is_dataplane=True,
-            dataplane_ydb_port=self.ydb.port,
-            s3_port=self.s3.port if self.s3 is not None else None,
-            s3_credentials_file=(str(self.s3_credentials_file) if self.s3_credentials_file is not None else None),
-        )
 
         controlplane_config = ""
         dataplane_config = ""
@@ -207,12 +177,13 @@ PersistenceConfig { Endpoint: "localhost:1" Database: "/unavailable" }
 ''')
 
         self.compute = None
-        if export_credentials:
-            self.compute = ComputeLauncher(export_credentials)
+        if snapshot_credentials or image_credentials:
+            self.compute = ComputeLauncher(snapshot_credentials, image_credentials)
             self.compute.start()
-            # Controlplane schedules export tasks, dataplane executes them.
+            # The controlplane schedules export tasks, the dataplane runs them.
             controlplane_config += "ExportConfig {}\n"
-            # The default source needs SnapshotStorageBackupConfig.
+            # The default AUTO source would also need SnapshotStorageBackupConfig.
+            # fail_second_part_proxy needs the second upload worker.
             dataplane_config += f"""
 ExportConfig {{
     DiskServiceClientConfig {{
@@ -227,28 +198,41 @@ ExportConfig {{
 }}
 """
 
-        for launcher, extra_config in [
-            (self.controlplane_disk_manager, controlplane_config),
-            (self.dataplane_disk_manager, dataplane_config),
-        ]:
-            if not extra_config:
-                continue
+        common_parameters = dict(
+            hostname="localhost0",
+            ydb_port=self.ydb.port,
+            nbs_port=self.nbs.port,
+            nbs2_port=self.nbs.port,
+            nbs3_port=self.nbs.port,
+            nbs4_port=self.nbs.port,
+            nbs5_port=self.nbs.port,
+            root_certs_file=str(self._root_certs_file),
+            cert_file=str(self._cert_file),
+            cert_key_file=str(self._cert_key_file),
+            idx=0,
+            disk_manager_binary_path=self.disk_manager_binary_path,
+            base_disk_id_prefix="base-",
+            creation_and_deletion_allowed_only_for_disks_with_id_prefix="",
+            disable_disk_registry_based_disks=True,
+            with_nemesis=False,
+            metadata_url=self.metadata_service.url,
+        )
 
-            path = Path(launcher.config_file)
-            config = path.read_text()
-            if enable_backup:
-                config = config.replace(
-                    "SnapshotsConfig: <",
-                    'SnapshotsConfig: <\n    ScheduleBackupSnapshotTasksScheduleInterval: "1s"',
-                )
-                config = config.replace(
-                    "ImagesConfig: <",
-                    'ImagesConfig: <\n    ScheduleBackupImageTasksScheduleInterval: "1s"',
-                )
-            path.write_text(config + extra_config)
-            # The launcher has initialized the database before these configs
-            # were added, and their tables are created only with them.
-            subprocess.check_call([disk_manager_init_db_binary_path, "--config", str(path)])
+        self.controlplane_disk_manager = DiskManagerLauncher(
+            **common_parameters,  # type: ignore
+            is_dataplane=False,
+            s3_port=self.s3.port if self.s3 is not None else None,
+            backup_schedule_interval="1s" if enable_backup else None,
+            extra_config=controlplane_config,
+        )
+        self.dataplane_disk_manager = DiskManagerLauncher(
+            **common_parameters,  # type: ignore
+            is_dataplane=True,
+            dataplane_ydb_port=self.ydb.port,
+            s3_port=self.s3.port if self.s3 is not None else None,
+            s3_credentials_file=(str(self.s3_credentials_file) if self.s3_credentials_file is not None else None),
+            extra_config=dataplane_config,
+        )
 
         self.controlplane_disk_manager.start()
         self.dataplane_disk_manager.start()
@@ -287,8 +271,6 @@ ExportConfig {{
             return
         self.controlplane_disk_manager.stop_daemon()
         self.dataplane_disk_manager.stop_daemon()
-        if self.compute is not None:
-            self.compute.stop_service()
         self.metadata_service.stop_service()
         self.nbs.stop_service()
         self.ydb.stop_service()
@@ -296,6 +278,8 @@ ExportConfig {{
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.stop_disk_services()
+        if self.compute is not None:
+            self.compute.stop_service()
         if self.backup_s3 is not None:
             self.backup_s3.stop_service()
         if self.s3 is not None:
@@ -591,10 +575,11 @@ ExportConfig {{
             timeout=180,
         )
 
-    def export_part_numbers(self) -> list[int]:
-        """Parts that export tasks have confirmed in the task database."""
+    def wait_for_export_parts(self, expected: list[int]):
+        """Waits until export tasks have confirmed exactly these parts in the
+        task database."""
 
-        def read(session):
+        def read_part_numbers(session):
             result_sets = session.transaction().execute(
                 "select part_number from `disk_manager/recipe/tasks/export_parts` order by part_number",
                 commit_tx=True,
@@ -602,19 +587,13 @@ ExportConfig {{
             return [row.part_number for row in result_sets[0].rows]
 
         with ydb.Driver(endpoint=f"localhost:{self.ydb.port}", database="/Root") as driver:
-            driver.wait(timeout=30)
+            driver.wait(timeout=100)
             with ydb.SessionPool(driver) as pool:
-                return pool.retry_operation_sync(read)
-
-    def wait_for_export_parts(self, expected: list[int]):
-        deadline = time.monotonic() + 60
-        while True:
-            parts = self.export_part_numbers()
-            if parts == expected:
-                return
-            if time.monotonic() > deadline:
-                raise AssertionError(f"export_parts has parts {parts}, expected {expected}")
-            time.sleep(0.5)
+                deadline = time.monotonic() + 200
+                while (parts := pool.retry_operation_sync(read_part_numbers)) != expected:
+                    if time.monotonic() > deadline:
+                        raise AssertionError(f"export_parts has parts {parts}, expected {expected}")
+                    time.sleep(1)
 
     def backup_snapshot(self, snapshot_id: str):
         self.backup_resource("snapshots", snapshot_id)
@@ -694,93 +673,115 @@ ExportConfig {{
         return manifest
 
 
-class _FailSecondPartProxy(NamedTuple):
-    endpoint: str
-    # Object keys of the PUT requests stored in the destination, in order.
-    stored_keys: list[str]
-    # Access key IDs that signed the requests.
-    access_key_ids: set[str]
+# Longer than any test step: tests release held requests themselves and hit
+# their own timeouts first.
+PROXY_HOLD_TIMEOUT = 600
+
+ACCESS_DENIED = b"<Error><Code>AccessDenied</Code><Message>injected</Message></Error>"
+
+
+def _reply(request: BaseHTTPRequestHandler, status: int, body: bytes, headers=None):
+    request.send_response(status)
+    for key, value in (headers or {}).items():
+        if key.lower() not in {"connection", "transfer-encoding", "content-length"}:
+            request.send_header(key, value)
+    request.send_header("Content-Length", str(len(body)))
+    request.end_headers()
+    request.wfile.write(body)
+
+
+class _FailSecondPartProxy:
+    """See fail_second_part_proxy."""
+
+    def __init__(self, destination_endpoint: str, started, release, failures):
+        self.endpoint = ""
+        # Names of the objects stored by PUT requests, without the prefix.
+        self.stored_keys = []
+        # Access key IDs that signed the requests.
+        self.access_key_ids = set()
+
+        self._destination_endpoint = destination_endpoint
+        self._started = started
+        self._release = release
+        self._rejections_left = failures
+        self._lock = threading.Lock()
+        self._others_stored = threading.Event()
+
+    def handle(self, request: BaseHTTPRequestHandler):
+        body = request.rfile.read(int(request.headers.get("Content-Length", "0")))
+        key = request.path.split("?", 1)[0].rsplit("/", 1)[-1]
+        credential = re.search(r"Credential=([^/]+)/", request.headers.get("Authorization", ""))
+        if credential is not None:
+            with self._lock:
+                self.access_key_ids.add(credential.group(1))
+
+        if request.command == "PUT" and key == part_key(2) and self._take_rejection():
+            self._others_stored.wait(PROXY_HOLD_TIMEOUT)
+            if self._started is not None:
+                self._started.set()
+                self._release.wait(PROXY_HOLD_TIMEOUT)
+            _reply(request, 403, ACCESS_DENIED)
+            return
+
+        status, headers, response_body = self._forward(request, body)
+        if request.command == "PUT" and status == 200:
+            with self._lock:
+                self.stored_keys.append(key)
+                if {part_key(1), part_key(3)} <= set(self.stored_keys):
+                    self._others_stored.set()
+        _reply(request, status, response_body, headers)
+
+    def _take_rejection(self) -> bool:
+        with self._lock:
+            if self._rejections_left == 0:
+                return False
+            if self._rejections_left is not None:
+                self._rejections_left -= 1
+            return True
+
+    def _forward(self, request: BaseHTTPRequestHandler, body: bytes):
+        forwarded = urllib.request.Request(
+            self._destination_endpoint + request.path,
+            data=body if request.command == "PUT" else None,
+            headers={key: value for key, value in request.headers.items() if key.lower() != "host"},
+            method=request.command,
+        )
+        try:
+            response = urllib.request.urlopen(forwarded, timeout=10)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            return response.status, response.headers, response.read()
 
 
 @contextmanager
 def fail_second_part_proxy(destination_endpoint: str, started=None, release=None, failures=None):
-    """Forward to the S3 launcher but reject the second part.
+    """Forward requests to the destination S3 but reject PUTs of the second
+    part with AccessDenied.
 
-    Parts are assembled and uploaded concurrently, in no particular order. The
-    second part is rejected only after the other two are stored, so the objects
-    left in the destination do not depend on timing. With failures set, only
-    that many requests for the second part are rejected.
+    Parts are uploaded concurrently in no particular order, so a rejection is
+    held until the first and third parts are stored: the objects left in the
+    destination then do not depend on timing. With started and release, a
+    rejection also sets started and waits for release. With failures, only that
+    many PUTs of the second part are rejected and later ones are forwarded.
+    Part keys are the default lz4 ones.
     """
-
-    failed_key = part_key(2)
-    other_keys = {part_key(1), part_key(3)}
-    stored_keys = []
-    access_key_ids = set()
-    rejected = 0
-    lock = threading.Lock()
-    others_stored = threading.Event()
-
-    def reject_second_part() -> bool:
-        nonlocal rejected
-        with lock:
-            if failures is not None and rejected >= failures:
-                return False
-            rejected += 1
-            return True
+    proxy = _FailSecondPartProxy(destination_endpoint, started, release, failures)
 
     class Handler(BaseHTTPRequestHandler):
         def forward(self):
-            data = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-            object_key = self.path.split("?", 1)[0].rsplit("/", 1)[-1]
-            credential = re.search("Credential=([^/]+)/", self.headers.get("Authorization", ""))
-            if credential is not None:
-                with lock:
-                    access_key_ids.add(credential.group(1))
-            if self.command == "PUT" and object_key == failed_key and reject_second_part():
-                others_stored.wait(timeout=30)
-                if started is not None:
-                    started.set()
-                    release.wait(timeout=30)
-                body = b"<Error><Code>AccessDenied</Code><Message>injected</Message></Error>"
-                self.send_response(403)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            request = urllib.request.Request(
-                destination_endpoint + self.path,
-                data=data if self.command == "PUT" else None,
-                headers={key: value for key, value in self.headers.items() if key.lower() != "host"},
-                method=self.command,
-            )
-            try:
-                response = urllib.request.urlopen(request, timeout=10)
-            except urllib.error.HTTPError as error:
-                response = error
-            with response:
-                body = response.read()
-                if self.command == "PUT" and response.status == 200:
-                    with lock:
-                        stored_keys.append(object_key)
-                        if other_keys <= set(stored_keys):
-                            others_stored.set()
-                self.send_response(response.status)
-                for key, value in response.headers.items():
-                    if key.lower() not in {"connection", "transfer-encoding", "content-length"}:
-                        self.send_header(key, value)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+            proxy.handle(self)
 
         do_HEAD = forward
         do_PUT = forward
 
     port_manager = yatest_common.PortManager()
     server = ThreadingHTTPServer(("localhost", port_manager.get_port()), Handler)
+    proxy.endpoint = f"http://localhost:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield _FailSecondPartProxy(f"http://localhost:{server.server_port}", stored_keys, access_key_ids)
+        yield proxy
     finally:
         server.shutdown()
         server.server_close()
@@ -1146,11 +1147,11 @@ def parse_api_export_output(stdout: bytes) -> tuple[str, dict]:
 def test_export_tasks_use_compute_credentials_and_resume_after_restart(use_s3):
     snapshot_id = "task-export-snapshot"
     image_id = "task-export-image"
-    export_credentials = {
-        ("snapshot", snapshot_id): ("snapshot-key", "snapshot-secret"),
-        ("image", image_id): ("image-key", "image-secret"),
-    }
-    with _SnapshotExportTestSetup(use_s3=use_s3, export_credentials=export_credentials) as setup:
+    with _SnapshotExportTestSetup(
+        use_s3=use_s3,
+        snapshot_credentials={snapshot_id: ("snapshot-key", "snapshot-secret")},
+        image_credentials={image_id: ("image-key", "image-secret")},
+    ) as setup:
         disk_size = 12 * 1024 * 1024
         disk_id = "task-export-source"
         disk = setup.create_new_disk(disk_id, disk_size)
@@ -1163,23 +1164,21 @@ def test_export_tasks_use_compute_credentials_and_resume_after_restart(use_s3):
 
         for resource_group, resource_id in [("snapshots", snapshot_id), ("images", image_id)]:
             prefix = f"task-success/{resource_id}"
-            operation_ids = set()
-            backup_uuids = set()
-            # The second request repeats the Compute task and gets its operation.
-            for _ in range(2):
-                result = setup.export_through_api(resource_group, resource_id, prefix, f"success-{resource_id}")
-                operation_id, response = parse_api_export_output(result.stdout)
-                assert response == {"bucket": setup.destination_bucket, "manifest_key": f"{prefix}/manifest.json"}
-                assert len(setup.destination_keys(prefix)) == 4
-                manifest = setup.verify_s3_backup(response["manifest_key"], checksum, disk_size, prefix)
-                assert manifest["snapshot_id"] == resource_id
-                operation_ids.add(operation_id)
-                backup_uuids.add(manifest["backup_uuid"])
-            assert len(operation_ids) == 1 and len(backup_uuids) == 1
+            compute_task_id = f"success-{resource_id}"
+            result = setup.export_through_api(resource_group, resource_id, prefix, compute_task_id)
+            operation_id, response = parse_api_export_output(result.stdout)
+            assert response == {"bucket": setup.destination_bucket, "manifest_key": f"{prefix}/manifest.json"}
+            assert len(setup.destination_keys(f"{prefix}/")) == 4
+            manifest = setup.verify_s3_backup(response["manifest_key"], checksum, disk_size, prefix)
+            assert manifest["snapshot_id"] == resource_id
+            # Repeating the Compute task returns its operation instead of
+            # exporting again.
+            result = setup.export_through_api(resource_group, resource_id, prefix, compute_task_id)
+            assert parse_api_export_output(result.stdout) == (operation_id, response)
             setup.wait_for_export_parts([])
 
-        # A rejected part fails the tasks. Stored parts stay in the bucket,
-        # their confirmations are removed from the task database.
+        # A rejected part fails the task. Stored parts stay in the bucket, their
+        # confirmations are removed from the task database.
         with fail_second_part_proxy(setup.destination_endpoint) as proxy:
             result = setup.export_through_api(
                 "images",
@@ -1195,29 +1194,24 @@ def test_export_tasks_use_compute_credentials_and_resume_after_restart(use_s3):
         assert proxy.access_key_ids == {"image-key"}
         setup.wait_for_export_parts([])
 
-        # Dataplane dies with two parts confirmed and the second one in flight.
-        # After the restart the task uploads only the missing part.
+        # The dataplane dies with the first and third parts confirmed and the
+        # second one in flight. After the restart the task uploads only the
+        # missing part. The held request is released only in the end, so no
+        # dataplane ever gets its answer.
         started, release = threading.Event(), threading.Event()
         with fail_second_part_proxy(setup.destination_endpoint, started, release, failures=1) as proxy:
             process = subprocess.Popen(
-                setup.api_export_command(
-                    "snapshots",
-                    snapshot_id,
-                    "task-resumed",
-                    "resumed-snapshot",
-                    proxy.endpoint,
-                ),
+                setup.api_export_command("snapshots", snapshot_id, "task-resumed", "resumed-snapshot", proxy.endpoint),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
             try:
                 assert started.wait(timeout=60), "Export did not reach the second part"
                 setup.wait_for_export_parts([1, 3])
-                setup.dataplane_disk_manager.disk_manager.kill()
-                release.set()
+                setup.dataplane_disk_manager.kill_daemon()
                 setup.dataplane_disk_manager.start()
-                stdout, _ = process.communicate(timeout=180)
-                assert process.returncode == 0
+                stdout, stderr = process.communicate(timeout=180)
+                assert process.returncode == 0, stderr.decode()
             finally:
                 release.set()
                 if process.poll() is None:

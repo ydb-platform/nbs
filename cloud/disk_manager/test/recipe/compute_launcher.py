@@ -1,3 +1,4 @@
+import json
 import os
 
 from cloud.storage.core.tools.common.python.daemon import Daemon
@@ -7,15 +8,20 @@ import contrib.ydb.tests.library.common.yatest_common as yatest_common
 
 SERVICE_NAME = "compute"
 
-EXPORT_CREDENTIALS_TEMPLATE = """
+
+def _export_credentials_config(resource_field, credentials):
+    return "".join(
+        f"""
 ExportCredentials {{
-    {resource_field}: "{resource_id}"
+    {resource_field}: {json.dumps(resource_id)}
     Credentials {{
-        access_key_id: "{access_key_id}"
-        secret_access_key: "{secret_access_key}"
+        access_key_id: {json.dumps(access_key_id)}
+        secret_access_key: {json.dumps(secret_access_key)}
     }}
 }}
 """
+        for resource_id, (access_key_id, secret_access_key) in credentials.items()
+    )
 
 
 class ComputeServer(Daemon):
@@ -35,9 +41,11 @@ class ComputeServer(Daemon):
 
 class ComputeLauncher:
 
-    # export_credentials maps ("snapshot" | "image", resource id) to
-    # (access key id, secret access key) returned by GetExportCredentials.
-    def __init__(self, export_credentials=None):
+    def __init__(self, snapshot_credentials=None, image_credentials=None):
+        """snapshot_credentials and image_credentials map a resource ID to the
+        (access_key_id, secret_access_key) pair that GetExportCredentials
+        returns for it.
+        """
         self.__port_manager = yatest_common.PortManager()
         self.__port = self.__port_manager.get_port()
 
@@ -48,17 +56,12 @@ class ComputeLauncher:
         ensure_path_exists(working_dir)
 
         config_file = None
-        if export_credentials:
-            config_file = os.path.join(working_dir, 'compute_config.txt')
+        if snapshot_credentials or image_credentials:
+            config_file = os.path.join(working_dir, "compute_config.txt")
             with open(config_file, "w") as f:
-                f.write('ListenAddress: "localhost:{}"\n'.format(self.__port))
-                for (kind, resource_id), (key_id, secret) in export_credentials.items():
-                    f.write(EXPORT_CREDENTIALS_TEMPLATE.format(
-                        resource_field="SnapshotId" if kind == "snapshot" else "ImageId",
-                        resource_id=resource_id,
-                        access_key_id=key_id,
-                        secret_access_key=secret,
-                    ))
+                f.write(f'ListenAddress: "localhost:{self.__port}"\n')
+                f.write(_export_credentials_config("SnapshotId", snapshot_credentials or {}))
+                f.write(_export_credentials_config("ImageId", image_credentials or {}))
 
         self.__daemon = ComputeServer(self.__port, working_dir, config_file)
 
