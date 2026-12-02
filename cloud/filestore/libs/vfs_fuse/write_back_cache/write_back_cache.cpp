@@ -215,17 +215,17 @@ public:
     TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TWriteDataRequest> request,
-        TFunctionRef<void()> enqueueToFSyncQueue,
+        TFunctionRef<void()> onBypassCache,
         bool isDirect)
     {
         if (State.IsDrained()) {
-            enqueueToFSyncQueue();
+            onBypassCache();
             return Session->WriteData(
                 std::move(callContext),
                 std::move(request));
         }
         if (isDirect || State.IsDrainRequested()) {
-            enqueueToFSyncQueue();
+            onBypassCache();
             return WriteDataDirect(std::move(callContext), std::move(request));
         }
 
@@ -669,6 +669,9 @@ private:
             });
     }
 
+    // The barrier gets its sequence ID when the cache registers it. A flush
+    // batch can include newer cached writes while the barrier is pending.
+    //
     // TRequestExecutorCallable: () -> TFuture<TResponse>, may capture [this]
     // TResponseProcessorCallable: (const TResponse&), may capture [this]
     template <class TResponse>
@@ -781,13 +784,13 @@ TFuture<NProto::TReadDataResponse> TWriteBackCache::ReadData(
 TFuture<NProto::TWriteDataResponse> TWriteBackCache::WriteData(
     TCallContextPtr callContext,
     std::shared_ptr<NProto::TWriteDataRequest> request,
-    TFunctionRef<void()> enqueueToFSyncQueue,
+    TFunctionRef<void()> onBypassCache,
     bool isDirect)
 {
     return Impl->WriteData(
         std::move(callContext),
         std::move(request),
-        enqueueToFSyncQueue,
+        onBypassCache,
         isDirect);
 }
 

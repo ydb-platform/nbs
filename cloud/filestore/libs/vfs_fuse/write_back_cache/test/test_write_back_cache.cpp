@@ -141,9 +141,8 @@ private:
             return callable();
         }
 
-        return CompleteAsync(AsyncOrExecute(
-            std::forward<TCallable>(callable),
-            ThreadPool));
+        return CompleteAsync(
+            AsyncOrExecute(std::forward<TCallable>(callable), ThreadPool));
     }
 
 public:
@@ -202,18 +201,20 @@ public:
     TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TWriteDataRequest> request,
-        bool isDirect)
+        bool isDirect,
+        std::function<void()> onBypassCache)
     {
         return Execute(
             [this,
              callContext = std::move(callContext),
              request = std::move(request),
-             isDirect]() mutable
+             isDirect,
+             onBypassCache = std::move(onBypassCache)]() mutable
             {
                 return Cache.WriteData(
                     std::move(callContext),
                     std::move(request),
-                    [] {},
+                    onBypassCache,
                     isDirect);
             });
     }
@@ -319,12 +320,14 @@ TFuture<NProto::TReadDataResponse> TTestWriteBackCache::ReadData(
 TFuture<NProto::TWriteDataResponse> TTestWriteBackCache::WriteData(
     TCallContextPtr callContext,
     std::shared_ptr<NProto::TWriteDataRequest> request,
-    bool isDirect)
+    bool isDirect,
+    std::function<void()> onBypassCache)
 {
     return Impl->WriteData(
         std::move(callContext),
         std::move(request),
-        isDirect);
+        isDirect,
+        std::move(onBypassCache));
 }
 
 TFuture<NProto::TError> TTestWriteBackCache::FlushNodeData(ui64 nodeId)
