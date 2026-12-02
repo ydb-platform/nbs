@@ -2,6 +2,8 @@
 
 #include "public.h"
 
+#include <cloud/blockstore/config/diagnostics.pb.h>
+
 #include <cloud/blockstore/libs/cells/iface/public.h>
 #include <cloud/blockstore/libs/client/public.h>
 #include <cloud/blockstore/libs/client/throttling.h>
