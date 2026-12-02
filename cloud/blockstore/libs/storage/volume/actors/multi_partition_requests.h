@@ -297,21 +297,49 @@ private:
         ui32 requestNo,
         NProto::TCheckRangeResponse& dst)
     {
-        Y_UNUSED(requestNo);
-        auto getExtendedInfo = [](const auto& response)
+        if (HasError(src)) {
+            MergeCheckRangeError(src.GetError(), *dst.MutableError());
+            dst.ClearDiskChecksums();
+            return;
+        }
+
+        if (HasError(dst)) {
+            return;
+        }
+
+        auto& checksums = *dst.MutableDiskChecksums()->MutableData();
+        checksums.Resize(OriginalRange.Size(), 0);
+
+        const auto& partitionRequest = PartitionRequests[requestNo];
+        const auto& srcChecksums = src.GetDiskChecksums().GetData();
+        for (int i = 0; i < srcChecksums.size(); ++i) {
+            const auto index = RelativeToGlobalIndex(
+                BlocksPerStripe,
+                partitionRequest.BlockRange.Start + i,
+                PartitionsCount,
+                partitionRequest.PartitionId);
+
+            checksums[index - OriginalRange.Start] = srcChecksums[i];
+        }
+    }
+
+    static void MergeCheckRangeError(
+        const NProto::TError& src,
+        NProto::TError& dst)
+    {
+        // A partition lists its failed ranges after the first line of the
+        // message. Keep them from every failed partition.
+        auto getFailedRanges = [](const NProto::TError& error)
         {
-            return TString(
-                TStringBuf{response.GetError().GetMessage()}.SplitOff('\n'));
+            return TString(TStringBuf{error.GetMessage()}.SplitOff('\n'));
         };
 
-        MergeCommonFields(src, dst);
-
-        if (src.GetError().GetCode() > dst.GetError().GetCode()) {
-            auto extendedInfo = getExtendedInfo(dst);
-            dst.MutableError()->CopyFrom(src.GetError());
-            dst.MutableError()->MutableMessage()->append(extendedInfo);
+        if (src.GetCode() > dst.GetCode()) {
+            const auto dstFailedRanges = getFailedRanges(dst);
+            dst = src;
+            dst.MutableMessage()->append(dstFailedRanges);
         } else {
-            dst.MutableError()->MutableMessage()->append(getExtendedInfo(src));
+            dst.MutableMessage()->append(getFailedRanges(src));
         }
     }
 
@@ -421,7 +449,13 @@ void TMultiPartitionRequestActor<TMethod>::HandlePartitionResponse(
 
     const ui32 requestNo = ev->Cookie;
 
-    if (FAILED(msg->GetStatus())) {
+    // CheckRange reports the failed ranges of every partition.
+    constexpr bool waitsForAllPartitions =
+        std::is_same_v<TMethod, TEvVolume::TCheckRangeMethod>;
+    const bool repliesWithThisFailure =
+        FAILED(msg->GetStatus()) && !waitsForAllPartitions;
+
+    if (repliesWithThisFailure) {
         Record.MutableError()->CopyFrom(msg->GetError());
         if constexpr (
             std::is_same_v<TMethod, TEvService::TReadBlocksLocalMethod>)
@@ -436,7 +470,7 @@ void TMultiPartitionRequestActor<TMethod>::HandlePartitionResponse(
 
     JoinTraces(requestNo);
 
-    if (++Responses == PartitionRequests.size() || FAILED(msg->GetStatus())) {
+    if (++Responses == PartitionRequests.size() || repliesWithThisFailure) {
         if constexpr (IsReadMethod<TMethod>) {
             NProto::TChecksum checksum = CombineChecksums(Checksums);
             if (checksum.GetByteCount() > 0) {

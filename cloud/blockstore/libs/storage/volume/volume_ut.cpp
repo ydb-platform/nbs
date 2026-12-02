@@ -4057,6 +4057,66 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         }
     }
 
+    // Stripe N of 4 blocks belongs to partition N % 2.
+    static NProto::TVolumeClientInfo CreateMultipartitionCheckRangeVolume(
+        TVolumeClient& volume)
+    {
+        volume.UpdateVolumeConfig(
+            0,                                   // maxBandwidth
+            0,                                   // maxIops
+            0,                                   // burstPercentage
+            0,                                   // maxPostponedWeight
+            false,                               // throttlingEnabled
+            1,                                   // version
+            NCloud::NProto::STORAGE_MEDIA_HDD,   // mediaKind
+            1024,                                // block count per partition
+            "vol0",                              // diskId
+            "cloud",                             // cloudId
+            "folder",                            // folderId
+            2,                                   // partitions count
+            4                                    // blocksPerStripe
+        );
+        volume.WaitReady();
+
+        auto clientInfo = CreateVolumeClientInfo(
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_LOCAL,
+            0);
+        volume.AddClient(clientInfo);
+
+        return clientInfo;
+    }
+
+    static void DoTestShouldCheckRangeOfMultipartitionVolume(
+        ui32 startIndex,
+        ui32 blocksCount)
+    {
+        auto runtime = PrepareTestActorRuntime();
+        TVolumeClient volume(*runtime);
+        const auto clientInfo = CreateMultipartitionCheckRangeVolume(volume);
+
+        TVector<ui32> blockChecksums;
+        for (ui32 i = 0; i < 16; ++i) {
+            const auto content = GetBlockContent(static_cast<char>('a' + i));
+            volume.WriteBlocks(
+                TBlockRange64::MakeOneBlock(i),
+                clientInfo.GetClientId(),
+                content);
+            blockChecksums.push_back(
+                TBlockChecksum{}.Extend(content.data(), content.size()));
+        }
+
+        const auto response =
+            volume.CheckRange("vol0", startIndex, blocksCount);
+
+        const auto& checksums = response->Record.GetDiskChecksums().GetData();
+        ASSERT_VECTORS_EQUAL(
+            TVector<ui32>(
+                blockChecksums.begin() + startIndex,
+                blockChecksums.begin() + startIndex + blocksCount),
+            TVector<ui32>(checksums.begin(), checksums.end()));
+    }
+
     ///////
 
     void DoTestShouldThrottleSomeOps(
@@ -11411,6 +11471,62 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
     {
         DoTestShouldCheckRangeWithBrokenBlocks(
             NCloud::NProto::STORAGE_MEDIA_HYBRID);
+    }
+
+    //--- multipartition volumes
+    Y_UNIT_TEST(ShouldCheckRangeAcrossStripesOfMultipartitionVolume)
+    {
+        // Blocks 2-3 and 8-10 are in partition 0, blocks 4-7 in partition 1.
+        DoTestShouldCheckRangeOfMultipartitionVolume(2, 9);
+    }
+
+    Y_UNIT_TEST(ShouldCheckRangeInsideOneStripeOfMultipartitionVolume)
+    {
+        DoTestShouldCheckRangeOfMultipartitionVolume(5, 2);
+    }
+
+    Y_UNIT_TEST(ShouldReplyToCheckRangeWithFailuresOfAllPartitions)
+    {
+        auto runtime = PrepareTestActorRuntime();
+        TVolumeClient volume(*runtime);
+        CreateMultipartitionCheckRangeVolume(volume);
+
+        ui32 failedResponses = 0;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() != TEvVolume::EvCheckRangeResponse)
+                {
+                    return false;
+                }
+
+                // The disk is empty, so only partition responses succeed.
+                // The merged failure passes on unchanged.
+                auto& record =
+                    event->Get<TEvVolume::TEvCheckRangeResponse>()->Record;
+                if (HasError(record)) {
+                    return false;
+                }
+
+                ++failedResponses;
+                record.ClearDiskChecksums();
+                *record.MutableError() = MakeError(
+                    failedResponses == 1 ? E_REJECTED : E_IO,
+                    TStringBuilder() << "failure " << failedResponses
+                                     << ", Fail in ranges:\n [range "
+                                     << failedResponses << "]");
+                return false;
+            });
+
+        volume.SendCheckRangeRequest("vol0", 2, 9);
+        const auto response = volume.RecvCheckRangeResponse();
+
+        UNIT_ASSERT_VALUES_EQUAL(2, failedResponses);
+        UNIT_ASSERT_VALUES_EQUAL(E_IO, response->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "failure 2, Fail in ranges:\n [range 2] [range 1]",
+            response->GetError().GetMessage());
+        UNIT_ASSERT(!response->Record.HasDiskChecksums());
     }
     ////////////////////////////////////////////////////////////////////////////
 

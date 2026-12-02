@@ -113,6 +113,11 @@ The utility supports the following options:
       * prepare the response with 1 general checksum or a set of checksums if there were discrepancies.
 
 #### ydb-based disks
+* multi-partition disks, in the volume (multi_partition_requests.cpp):
+  * the range is split by stripes, and each partition checks only its own blocks. A range inside one stripe goes straight to its partition;
+  * TMultiPartitionRequestActor waits for every partition and puts their checksums back in volume order;
+  * if any partition fails, the reply has no checksums. It has the highest error code and the failed ranges of every failed partition.
+
 * TPartitionActor::HandleCheckRange:
   * checks that the requested number of blocks is less than the maximum allowed size;
   * registers the actor TCheckRangeActor (base class for other CheckRangeActors).
