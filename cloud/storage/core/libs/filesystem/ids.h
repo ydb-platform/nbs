@@ -17,7 +17,7 @@ constexpr ui64 RootNodeId = 1;
 // TODO(#8241): drop 7th byte protection
 constexpr ui64 MaxOneByteShardCount = Max<ui8>();
 
-namespace NImpl {
+namespace NPrivate {
 
 constexpr ui64 SeventhByteMask = static_cast<ui64>(Max<ui8>()) << (6U * 8U);
 
@@ -32,30 +32,30 @@ constexpr ui32 SwapTwoLeastSignificantBytes(ui32 shardNo)
     return shardNo | (leastSignificantByte << CHAR_BIT);
 }
 
-}   // namespace NImpl
+}   // namespace NPrivate
 
 constexpr ui64 ShardedId(ui64 id, ui32 shardNo)
 {
     // Historically, shardNo occupied only the 8th byte.
     // To place the second byte of shardNo into the 7th byte of the
     // resulting id, we need to swap the 7th and 8th bytes.
-    shardNo = NImpl::SwapTwoLeastSignificantBytes(shardNo);
-    Y_DEBUG_ABORT_UNLESS(shardNo < (1UL << (64 - NImpl::IdBitsCount)));
-    return (static_cast<ui64>(shardNo) << NImpl::IdBitsCount) |
-           (NImpl::IdMask & id);
+    shardNo = NPrivate::SwapTwoLeastSignificantBytes(shardNo);
+    Y_DEBUG_ABORT_UNLESS(shardNo < (1UL << (64 - NPrivate::IdBitsCount)));
+    return (static_cast<ui64>(shardNo) << NPrivate::IdBitsCount) |
+           (NPrivate::IdMask & id);
 }
 
 constexpr ui32 ExtractShardNo(ui64 id)
 {
-    ui32 shardNo = static_cast<ui32>(id >> NImpl::IdBitsCount);
-    shardNo = NImpl::SwapTwoLeastSignificantBytes(shardNo);
+    ui32 shardNo = static_cast<ui32>(id >> NPrivate::IdBitsCount);
+    shardNo = NPrivate::SwapTwoLeastSignificantBytes(shardNo);
 
     return shardNo;
 }
 
 inline bool IsSeventhByteUsed(ui64 id)
 {
-    return (id & NImpl::SeventhByteMask) != 0;
+    return (id & NPrivate::SeventhByteMask) != 0;
 }
 
 }   // namespace NCloud::NFileSystem
