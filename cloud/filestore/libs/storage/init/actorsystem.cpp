@@ -112,7 +112,8 @@ public:
         auto tabletProxy = CreateIndexTabletProxy(
             Args.StorageConfig,
             Args.TraceSerializer,
-            Args.FileSystemEventHandler);
+            Args.FileSystemEventHandler,
+            Args.RdmaClient);
 
         setup->LocalServices.emplace_back(
             MakeIndexTabletProxyServiceId(),

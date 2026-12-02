@@ -11,6 +11,8 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/filestore/libs/rdma
+    cloud/filestore/libs/storage/tablet_rdma
     cloud/filestore/libs/storage/testlib
 )
 

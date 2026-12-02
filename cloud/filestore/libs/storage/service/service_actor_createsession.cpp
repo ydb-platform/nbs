@@ -6,6 +6,7 @@
 #include <cloud/filestore/libs/diagnostics/profile_log_events.h>
 #include <cloud/filestore/libs/storage/api/ss_proxy.h>
 #include <cloud/filestore/libs/storage/api/tablet.h>
+#include <cloud/filestore/libs/storage/api/tablet_proxy.h>
 
 #include <contrib/ydb/core/base/tablet_pipe.h>
 
@@ -592,6 +593,21 @@ STFUNC(TCreateSessionActor::StateShutdown)
     }
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
+void EnableRdma(const TActorContext& ctx, const NProto::TFileStore& fileStore)
+{
+    ctx.Send(
+        MakeIndexTabletProxyServiceId(),
+        new TEvIndexTabletProxy::TEvEnableRdma(fileStore.GetFileSystemId()));
+
+    for (const auto& shardId: fileStore.GetShardFileSystemIds()) {
+        ctx.Send(
+            MakeIndexTabletProxyServiceId(),
+            new TEvIndexTabletProxy::TEvEnableRdma(shardId));
+    }
+}
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -900,6 +916,10 @@ void TStorageServiceActor::HandleSessionCreated(
                 msg->ReadOnly,
                 actorId,
                 ownerGeneration);
+        }
+
+        if (msg->FileStore.GetFeatures().GetTabletDirectRdmaEnabled()) {
+            EnableRdma(ctx, msg->FileStore);
         }
     } else if (session) {
         // else it's an old notify from a dead actor
