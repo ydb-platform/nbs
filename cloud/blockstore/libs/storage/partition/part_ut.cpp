@@ -8087,6 +8087,151 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             response->Record.FailInfo.FailedRanges.size());
     }
 
+    struct TReadActorEventLog
+    {
+        std::optional<NKikimr::TLogoBlobID> FailedBlobId;
+        TActorId ReadActorId;
+        // One letter per event delivered to the read actor: 'F' for a failed
+        // blob read, 'R' for a successful one, 'D' for a completed base disk
+        // describe.
+        TString Events;
+    };
+
+    // Answers the first ReadBlob request with an error right away, so the
+    // failed read finishes before everything else the read actor waits for.
+    void FailFirstBlobRead(
+        TTestActorRuntime& runtime,
+        TReadActorEventLog& log)
+    {
+        runtime.SetEventFilter(
+            [&log](
+                TTestActorRuntimeBase& runtime,
+                TAutoPtr<IEventHandle>& event)
+            {
+                using TReadBlobRequest =
+                    TEvPartitionCommonPrivate::TEvReadBlobRequest;
+                using TReadBlobResponse =
+                    TEvPartitionCommonPrivate::TEvReadBlobResponse;
+
+                switch (event->GetTypeRewrite()) {
+                    case TEvPartitionCommonPrivate::EvReadBlobRequest: {
+                        if (log.FailedBlobId) {
+                            break;
+                        }
+                        log.FailedBlobId =
+                            event->Get<TReadBlobRequest>()->BlobId;
+                        log.ReadActorId = event->Sender;
+
+                        // Without the actor system, the response would be
+                        // handled inside the read actor's current send.
+                        runtime.Send(
+                            new IEventHandle(
+                                event->Sender,
+                                event->Recipient,
+                                new TReadBlobResponse(MakeError(
+                                    E_IO,
+                                    "Simulated blob read failure")),
+                                0,   // flags
+                                event->Cookie),
+                            0,       // senderNodeIndex
+                            true);   // viaActorSystem
+                        return true;
+                    }
+                    case TEvPartitionCommonPrivate::EvReadBlobResponse: {
+                        const auto* msg = event->Get<TReadBlobResponse>();
+                        log.Events += HasError(msg->GetError()) ? 'F' : 'R';
+                        break;
+                    }
+                    case TEvPartitionCommonPrivate::TEvDescribeBlocksCompleted::
+                        EventType: {
+                        if (event->Recipient == log.ReadActorId) {
+                            log.Events += 'D';
+                        }
+                        break;
+                    }
+                }
+                return false;
+            });
+    }
+
+    std::unique_ptr<TEvService::TEvReadBlocksLocalResponse>
+    ReadReportingFailedBlobs(
+        TPartitionClient& partition,
+        const TBlockRange32& range)
+    {
+        TVector<TString> blocks;
+        auto request = partition.CreateReadBlocksLocalRequest(
+            range,
+            ResizeBlocks(
+                blocks,
+                range.Size(),
+                TString::TUninitialized(DefaultBlockSize)));
+        request->Record.ShouldReportFailedRangesOnFailure = true;
+
+        partition.SendToPipe(std::move(request));
+        return partition.RecvReadBlocksLocalResponse();
+    }
+
+    Y_UNIT_TEST(ShouldReportFailedBlobIfOnlyFirstBlobReadFails)
+    {
+        constexpr ui32 blobCount = 4;
+        constexpr ui32 blobBlockCount = 512;
+
+        auto config = DefaultConfig();
+        config.SetWriteBlobThreshold(100_KB);
+        auto runtime = PrepareTestActorRuntime(config, MaxPartitionBlocksCount);
+
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+        for (ui32 i = 0; i < blobCount; ++i) {
+            partition.WriteBlocks(
+                TBlockRange32::WithLength(i * blobBlockCount, blobBlockCount),
+                1);
+        }
+
+        TReadActorEventLog log;
+        FailFirstBlobRead(*runtime, log);
+
+        const auto response = ReadReportingFailedBlobs(
+            partition,
+            TBlockRange32::WithLength(0, blobCount * blobBlockCount));
+
+        UNIT_ASSERT_VALUES_EQUAL("FRRR", log.Events);
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_IO,
+            response->GetStatus(),
+            response->GetErrorReason());
+        const auto& failedRanges = response->Record.FailInfo.FailedRanges;
+        UNIT_ASSERT_VALUES_EQUAL(1, failedRanges.size());
+        UNIT_ASSERT_VALUES_EQUAL(log.FailedBlobId->ToString(), failedRanges[0]);
+    }
+
+    Y_UNIT_TEST(ShouldReportFailedOverlayBlobIfBaseDiskHasNoBlobsInRange)
+    {
+        auto partitionWithRuntime =
+            SetupOverlayPartition(TestTabletId, TestTabletId2);
+        auto& runtime = *partitionWithRuntime.Runtime;
+        auto& partition = *partitionWithRuntime.Partition;
+
+        partition.WriteBlocks(TBlockRange32::WithLength(0, 512), 1);
+
+        TReadActorEventLog log;
+        FailFirstBlobRead(runtime, log);
+
+        const auto response = ReadReportingFailedBlobs(
+            partition,
+            TBlockRange32::WithLength(0, 1024));
+
+        UNIT_ASSERT_VALUES_EQUAL("FD", log.Events);
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_IO,
+            response->GetStatus(),
+            response->GetErrorReason());
+        const auto& failedRanges = response->Record.FailInfo.FailedRanges;
+        UNIT_ASSERT_VALUES_EQUAL(1, failedRanges.size());
+        UNIT_ASSERT_VALUES_EQUAL(log.FailedBlobId->ToString(), failedRanges[0]);
+    }
+
     Y_UNIT_TEST(ShouldRejectWriteIfCompactionMapIsNotLoaded)
     {
         auto config = DefaultConfig();

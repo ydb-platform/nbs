@@ -297,6 +297,7 @@ private:
     bool WaitBaseDiskRequests = false;
 
     TVector<TString> FailedBlobs;
+    NProto::TError Error;
 
 public:
     TReadBlocksActor(
@@ -341,6 +342,8 @@ private:
         const TActorContext& ctx,
         IEventBasePtr response,
         const NProto::TError& error);
+
+    void ReplyWithDataOrFailedBlobsAndDie(const TActorContext& ctx);
 
     bool VerifyChecksums(
         const TActorContext& ctx,
@@ -531,6 +534,7 @@ bool TReadBlocksActor::HandleError(
     }
 
     if (ReportBlobIdsOnFailure && ReplyLocal) {
+        Error = error;
         FailedBlobs.emplace_back(batch.BlobId.ToString());
 
         // check range should try to read all the data and report broken blobs
@@ -574,6 +578,30 @@ void TReadBlocksActor::ReplyAndDie(
 
     NCloud::Reply(ctx, *RequestInfo, std::move(response));
     Die(ctx);
+}
+
+void TReadBlocksActor::ReplyWithDataOrFailedBlobsAndDie(
+    const TActorContext& ctx)
+{
+    // A failed blob read waits for the remaining reads, so the last read to
+    // finish may succeed while an earlier one failed.
+    if (FailedBlobs) {
+        auto response = CreateReadBlocksResponse(
+            ReplyLocal,
+            Error,
+            std::move(FailedBlobs));
+        ReplyAndDie(ctx, std::move(response), Error);
+        return;
+    }
+
+    auto response = CreateReadBlocksResponse(
+        ReadRange,
+        *BlockDigestGenerator,
+        BlockSize,
+        ReplyLocal,
+        BlockInfos,
+        *ReadHandler);
+    ReplyAndDie(ctx, std::move(response), {});
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -644,15 +672,7 @@ void TReadBlocksActor::HandleReadBlobResponse(
         RequestInfo->CallContext->LWOrbit.Join(context->LWOrbit);
     }
 
-    auto response = CreateReadBlocksResponse(
-        ReadRange,
-        *BlockDigestGenerator,
-        BlockSize,
-        ReplyLocal,
-        BlockInfos,
-        *ReadHandler
-    );
-    ReplyAndDie(ctx, std::move(response), {});
+    ReplyWithDataOrFailedBlobsAndDie(ctx);
 }
 
 void TReadBlocksActor::HandleDescribeBlocksCompleted(
@@ -691,15 +711,7 @@ void TReadBlocksActor::HandleDescribeBlocksCompleted(
 
     if (requests.empty()) {
         if (RequestsCompleted == RequestsScheduled) {
-            auto response = CreateReadBlocksResponse(
-                ReadRange,
-                *BlockDigestGenerator,
-                BlockSize,
-                ReplyLocal,
-                BlockInfos,
-                *ReadHandler
-            );
-            ReplyAndDie(ctx, std::move(response), {});
+            ReplyWithDataOrFailedBlobsAndDie(ctx);
         }
         return;
     }
