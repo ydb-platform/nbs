@@ -684,14 +684,16 @@ Y_UNIT_TEST_SUITE(TVolumeActorShapingThrottlingTest)
                     TEvService::EvWriteBlocksRequest) {
                     if (firstWriteRequest) {
                         firstWriteRequest = false;
-                        auto* msg = event->Get<TEvService::TEvWriteBlocksRequest>();
+                        auto* msg =
+                            event->Get<TEvService::TEvWriteBlocksRequest>();
                         msg->CallContext->AddTime(
                             EProcessingStage::Postponed,
                             TDuration::MilliSeconds(20));
                         auto& headers = *msg->Record.MutableHeaders();
                         headers.SetLatencyTimingRequested(true);
                         headers.MutableInternal()->SetParallelSplitPart(true);
-                        headers.MutableInternal()->SetVolumeThrottleDelayUs(123);
+                        headers.MutableInternal()->SetVolumeThrottleDelayUs(
+                            123);
                         return false;
                     }
 

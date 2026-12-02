@@ -310,7 +310,9 @@ private:
 
             const auto postponedDelay = ParallelPostponed.GetThrottleDelay();
             if (postponedDelay && *postponedDelay) {
-                ParentContext->AddTime(EProcessingStage::Postponed, *postponedDelay);
+                ParentContext->AddTime(
+                    EProcessingStage::Postponed,
+                    *postponedDelay);
             }
             if (CollectLatency) {
                 const auto delay = ParallelLatency.GetThrottleDelay();

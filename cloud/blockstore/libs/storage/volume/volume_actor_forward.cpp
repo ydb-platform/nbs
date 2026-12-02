@@ -36,7 +36,9 @@ TVolumeThrottleTiming GetVolumeThrottleTiming(const TRequest& request)
 {
     const auto& headers = request.Record.GetHeaders();
     const auto& internal = headers.GetInternal();
-    if (!headers.GetLatencyTimingRequested() && !internal.GetParallelSplitPart()) {
+    if (!headers.GetLatencyTimingRequested() &&
+        !internal.GetParallelSplitPart())
+    {
         return {};
     }
 

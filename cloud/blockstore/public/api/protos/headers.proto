@@ -75,7 +75,8 @@ message THeaders
         // Keep each split part's volume timing in its own response.
         bool ReturnVolumeLatencyTiming = 7;
 
-        // Local to the volume actor while this event is queued by its throttler.
+        // Local to the volume actor while this event is queued by its
+        // throttler.
         fixed64 VolumeThrottleStartCycles = 8;
         uint64 VolumeThrottleDelayUs = 9;
 
