@@ -1035,6 +1035,10 @@ public:
 
     [[nodiscard]] bool
     GetDiskRegistryBreakDevicesOnRemoveUnavailableHost() const;
+
+    [[nodiscard]] bool GetVolumeBalancerAutoWarningEnabled() const;
+    [[nodiscard]] ui32 GetVolumeBalancerSufferCountThreshold() const;
+    [[nodiscard]] ui32 GetVolumeBalancerWarningSampleCount() const;
 };
 
 ui64 GetAllocationUnit(
