@@ -108,6 +108,10 @@ public:
         return true;
     }
 
+    void AbandonRequest(size_t) override
+    {
+    }
+
     void Enqueue(ITaskPtr task) override
     {
         task->Execute();
