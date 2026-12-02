@@ -8,13 +8,10 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
-#include <silk/fibers/fiber.h>
-#include <silk/fibers/future.h>
 #include <silk/util/logger.h>
 
 #include <util/datetime/base.h>
 #include <util/generic/vector.h>
-#include <util/stream/output.h>
 #include <util/string/builder.h>
 #include <util/system/datetime.h>
 
@@ -115,106 +112,5 @@ void ExtractPageGroups(
     TVector<TPageGroup>* pageGroups);
 
 TString DebugMessage(const NProto::TWriteLogRecordRequest& request);
-
-////////////////////////////////////////////////////////////////////////////////
-
-struct TAcquireDevicesParams
-{
-    TStorageDevice Device;
-    NProto::TAcquireDevicesRequest* Request;
-    NProto::TAcquireDevicesResponse* Response;
-    const TStorageGroupRetryPolicy* RetryPolicy;
-    ITimer* Timer;
-    TFastShardContext* Context;
-};
-
-int AcquireDevicesFiberMain(TAcquireDevicesParams* params) noexcept;
-
-struct TReleaseDevicesParams
-{
-    TStorageDevice Device;
-    NProto::TReleaseDevicesRequest* Request;
-    NProto::TReleaseDevicesResponse* Response;
-    const TStorageGroupRetryPolicy* RetryPolicy;
-    ITimer* Timer;
-    TFastShardContext* Context;
-};
-
-int ReleaseDevicesFiberMain(TReleaseDevicesParams* params) noexcept;
-
-////////////////////////////////////////////////////////////////////////////////
-
-/**
- * Sends @p request to every device and waits for all of them - an n/n fan-out
- * with no early return. Returns the first error observed, or an empty error if
- * every device acked. The per-device responses go to @p responses if given.
- *
- * Everything the spawned fibers touch lives on this frame, which is safe
- * precisely because the call joins all of them before returning. A fan-out that
- * returns early cannot be written this way.
- */
-template <typename TResponse, typename TRequest, typename TParams>
-NProto::TError MirrorRequest(
-    TFastShardContext& ctx,
-    const TStorageGroupConfig& config,
-    const TVector<TStorageDevice>& devices,
-    ITimer& timer,
-    int (*fiberMain)(TParams*) noexcept,
-    TRequest request,
-    TVector<TResponse>* responses = nullptr)
-{
-    FillHeaders(config, request.MutableHeaders());
-
-    const ui32 count = devices.size();
-    TVector<silk::FiberFuture> futures(count);
-    TVector<TResponse> ownResponses;
-    if (!responses) {
-        responses = &ownResponses;
-    }
-    responses->assign(count, {});
-
-    for (ui32 i = 0; i < count; ++i) {
-        const int r = silk::FiberScheduler::run(
-            fiberMain,
-            TParams{
-                .Device = devices[i],
-                .Request = &request,
-                .Response = &(*responses)[i],
-                .RetryPolicy = &config.RetryPolicy,
-                .Timer = &timer,
-                .Context = &ctx},
-            &futures[i]);
-        if (r) {
-            *(*responses)[i].MutableError() = MakeSpawnError(r);
-            futures[i].set(0);
-        }
-    }
-
-    NProto::TError error;
-    for (ui32 i = 0; i < count; ++i) {
-        const int r = futures[i].wait();
-        if (r) {
-            SILK_ERROR(
-                "future error: %s",
-                SystemErrorText(r).c_str());
-            if (!HasError(error)) {
-                error = MakeError(MAKE_SYSTEM_ERROR(r));
-            }
-            continue;
-        }
-
-        auto& response = (*responses)[i];
-        if (HasError(response.GetError())) {
-            SILK_ERROR(
-                "node error: %s",
-                FormatError(response.GetError()).c_str());
-            if (!HasError(error)) {
-                error = response.GetError();
-            }
-        }
-    }
-
-    return error;
-}
 
 }   // namespace NCloud::NFastShard

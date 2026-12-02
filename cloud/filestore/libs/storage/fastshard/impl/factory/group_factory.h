@@ -11,7 +11,7 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
 ////////////////////////////////////////////////////////////////////////////////
 
 /**
- * An unrecognised type falls back to FAST_SHARD_STORAGE_MIRROR.
+ * An unrecognised type falls back to FAST_SHARD_STORAGE_NONREPL.
  */
 TResultOrError<NCloud::NFastShard::IStorageGroupPtr> CreateStorageGroup(
     const TString& fileSystemId,

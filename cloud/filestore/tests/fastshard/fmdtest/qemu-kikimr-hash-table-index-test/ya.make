@@ -1,4 +1,4 @@
 RECURSE_FOR_TESTS(
-    mirror
+    nonrepl
     quorum
 )

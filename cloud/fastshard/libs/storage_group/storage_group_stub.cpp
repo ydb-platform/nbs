@@ -1,4 +1,5 @@
 #include "storage_group.h"
+#include "storage_group_nonrepl.h"
 #include "storage_group_quorum.h"
 
 #include <cloud/storage/core/libs/common/error.h>
@@ -46,12 +47,12 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-IStorageGroupPtr CreateNaiveMirroredStorageGroup(
+IStorageGroupPtr CreateNonReplicatedStorageGroup(
     TStorageGroupConfig config,
-    TVector<TStorageDevice> devices,
+    TStorageDevice device,
     ITimerPtr timer)
 {
-    Y_UNUSED(config, devices, timer);
+    Y_UNUSED(config, device, timer);
 
     return std::make_shared<TStorageGroupStub>();
 }

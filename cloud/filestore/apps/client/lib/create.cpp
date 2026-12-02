@@ -68,7 +68,7 @@ public:
 
         Opts.AddLongOption("fast-shard-storage-kind")
             .RequiredArgument("STR")
-            .Help("'mirror' or 'quorum_mirror', enables fast shards")
+            .Help("'nonrepl' or 'quorum_mirror', enables fast shards")
             .StoreResult(&FastShardStorageKindArg);
 
         Opts.AddLongOption("fast-shard-count")

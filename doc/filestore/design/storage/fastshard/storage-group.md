@@ -42,13 +42,12 @@ The LSN low watermark - the boundary below which journal records may be
 applied to their final locations - is moved by the shard and forwarded by
 the group to every device (see [storage-node.md](storage-node.md)).
 
-## Prototype
+## Implementations
 
-`CreateNaiveMirroredStorageGroup` is a happy-path implementation:
-
-* writes are mirrored to all devices, n/n - no write quorum;
-* reads go to one device selected round-robin, 1/n;
-* no locking, no recovery, no LSN enforcement, no retries.
+* `CreateNonReplicatedStorageGroup` - a single device, no copies.
+* `CreateQuorumMirroredStorageGroup` - writes are mirrored to all devices and
+  acked by a majority, reads go to any device at the acked LSN, the journal
+  tail is replayed onto the devices behind on init.
 
 ## Diagram
 

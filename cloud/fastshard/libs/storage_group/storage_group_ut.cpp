@@ -1,5 +1,6 @@
 #include <cloud/fastshard/libs/storage_group/storage_group.h>
 #include <cloud/fastshard/libs/storage_group/storage_group_impl.h>
+#include <cloud/fastshard/libs/storage_group/storage_group_nonrepl.h>
 #include <cloud/fastshard/libs/storage_group/storage_group_quorum.h>
 
 #include <cloud/fastshard/libs/common/error.h>
@@ -277,19 +278,6 @@ struct TGroupFixture
     }
 };
 
-struct TNaiveFixture: TGroupFixture
-{
-    TNaiveFixture(TStorageGroupConfig config = MakeConfig())
-        : TGroupFixture(std::move(config), DeviceCount)
-    {
-        Group = CreateNaiveMirroredStorageGroup(
-            Config,
-            StorageDevices(),
-            CreateFiberTimer());
-    }
-};
-
-// init = false leaves Init to the test, so it can set the devices up first.
 struct TQuorumFixture: TGroupFixture
 {
     TQuorumFixture(
@@ -314,6 +302,27 @@ struct TQuorumFixture: TGroupFixture
     TQuorumFixture(ui32 deviceCount)
         : TQuorumFixture(true, MakeConfig(), deviceCount)
     {}
+};
+
+struct TNonReplicatedFixture: TGroupFixture
+{
+    TNonReplicatedFixture(
+            bool init = true,
+            TStorageGroupConfig config = MakeConfig())
+        : TGroupFixture(std::move(config), 1 /* deviceCount */)
+    {
+        Group = CreateNonReplicatedStorageGroup(
+            Config,
+            StorageDevices()[0],
+            CreateFiberTimer());
+        if (init) {
+            auto error = Group->Init(Generation).GetError();
+            Y_ABORT_UNLESS(
+                !HasError(error),
+                "failed to initialize: %s",
+                FormatError(error).c_str());
+        }
+    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -493,6 +502,16 @@ const TVector<TString>& HeaderPages()
     return pages;
 }
 
+// The header page a non-replicated group writes to dev-a.
+const TString& NonReplicatedHeaderPage()
+{
+    static const TString page = [] {
+        TNonReplicatedFixture fx;
+        return PageWritten(fx[0], 0);
+    }();
+    return page;
+}
+
 // Forgets the read log and reads once per device. With every replica eligible
 // the rotation lands each read on a different one, so a read count of one
 // everywhere is what "all of them serve" looks like.
@@ -516,226 +535,248 @@ NProto::TError ReadFromEachReplica(TGroupFixture& fx)
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
-// MirrorGroup
+// NonReplicatedGroup
 
-FIBER_TEST(NaiveGroupTest, ShouldInitializeDevices)
+FIBER_TEST(NonReplicatedGroupTest, ShouldInit)
 {
-    TNaiveFixture fx;
+    TNonReplicatedFixture fx(false /* init */);
     const auto init = fx.Group->Init(Generation);
     ASSERT_EQ(S_OK, init.GetError().GetCode())
         << init.GetError().GetMessage();
+    ASSERT_EQ(1U, init.GetResult());
 
-    for (ui32 i = 0; i < DeviceCount; ++i) {
-        ASSERT_EQ(1U, fx[i].Acquires.Requests.size());
-        ASSERT_EQ(1U, fx[i].Acquires.Requests[0].DeviceUUIDsSize());
-        ASSERT_EQ(
-            fx.DeviceUUIDs[i],
-            fx[i].Acquires.Requests[0].GetDeviceUUIDs(0));
-    }
+    ASSERT_EQ(1U, fx[0].Acquires.Requests.size());
+    const auto& acquire = fx[0].Acquires.Requests[0];
+    ASSERT_EQ(1U, acquire.DeviceUUIDsSize());
+    ASSERT_EQ(fx.DeviceUUIDs[0], acquire.GetDeviceUUIDs(0));
+    ASSERT_EQ(42U, acquire.GetGeneration());
+    ASSERT_EQ("test-client", acquire.GetHeaders().GetClientId());
+    ASSERT_EQ("test-client", acquire.GetFastshardId());
+
+    // A blank device gets the header page as record 1.
+    ASSERT_EQ(1U, fx[0].Writes.Count());
+    const auto& headerWrite = fx[0].Writes.Requests[0];
+    ASSERT_EQ(1U, headerWrite.GetLogSequenceNumber());
+    ASSERT_EQ(0U, headerWrite.GetPageGroups(0).GetFirstPageNo());
+    ASSERT_EQ(DefaultBlockSize, PageWritten(fx[0], 0).size());
 
     fx.Group->TearDown();
+    ASSERT_EQ(1U, fx[0].ReleaseCalls.size());
+    ASSERT_EQ(fx.DeviceUUIDs[0], fx[0].ReleaseCalls[0].GetDeviceUUIDs(0));
+}
 
-    for (ui32 i = 0; i < DeviceCount; ++i) {
-        ASSERT_EQ(1U, fx[i].ReleaseCalls.size());
-        ASSERT_EQ(1U, fx[i].ReleaseCalls[0].DeviceUUIDsSize());
-        ASSERT_EQ(fx.DeviceUUIDs[i], fx[i].ReleaseCalls[0].GetDeviceUUIDs(0));
+FIBER_TEST(NonReplicatedGroupTest, ShouldInitFromTheHeader)
+{
+    // The device is where the group left it.
+    {
+        TNonReplicatedFixture fx(false /* init */);
+        fx[0].Reads.Response = PageResponse(0, NonReplicatedHeaderPage());
+        fx[0].Reads.Response.SetLastAckedLogSequenceNumber(7);
+
+        const auto init = fx.Group->Init(Generation);
+        ASSERT_EQ(S_OK, init.GetError().GetCode())
+            << init.GetError().GetMessage();
+        ASSERT_EQ(7U, init.GetResult());
+        ASSERT_EQ(0U, fx[0].Writes.Count());
+    }
+
+    // A quorum group's device is not one.
+    {
+        TNonReplicatedFixture fx(false /* init */);
+        fx[0].Reads.Response = PageResponse(0, HeaderPages()[0]);
+
+        auto error = fx.Group->Init(Generation).GetError();
+        ASSERT_EQ(E_INVALID_STATE, error.GetCode()) << error.GetMessage();
+        ASSERT_EQ(0U, fx[0].Writes.Count());
+    }
+
+    // Nor the other way around.
+    {
+        TQuorumFixture fx(false /* init */);
+        fx[0].Reads.Response = PageResponse(0, NonReplicatedHeaderPage());
+
+        auto error = fx.Group->Init(Generation).GetError();
+        ASSERT_EQ(E_INVALID_STATE, error.GetCode()) << error.GetMessage();
+        ASSERT_EQ(0U, fx[0].Writes.Count());
     }
 }
 
-FIBER_TEST(NaiveGroupTest, ShouldSendFastShardIdAndGeneration)
+FIBER_TEST(NonReplicatedGroupTest, ShouldWriteAndRead)
 {
-    TNaiveFixture fx;
-    const auto init = fx.Group->Init(Generation);
-    ASSERT_EQ(S_OK, init.GetError().GetCode())
-        << init.GetError().GetMessage();
+    constexpr ui64 reserved = TStorageGroupHeader::StorageGroupReservedPages;
 
-    fx.Group->TearDown();
+    TNonReplicatedFixture fx;
+    fx.ForgetRequests();
 
-    for (ui32 i = 0; i < DeviceCount; ++i) {
-        const auto acquire = fx[i].Acquires.Last();
-        ASSERT_EQ("test-client", acquire.GetFastshardId());
-        ASSERT_EQ(Generation, acquire.GetGeneration());
-
-        ASSERT_EQ(1U, fx[i].ReleaseCalls.size());
-        ASSERT_EQ("test-client", fx[i].ReleaseCalls[0].GetFastshardId());
-        ASSERT_EQ(Generation, fx[i].ReleaseCalls[0].GetGeneration());
-    }
-}
-
-FIBER_TEST(NaiveGroupTest, ShouldMirrorWrites)
-{
-    TNaiveFixture fx;
-    const auto init = fx.Group->Init(Generation);
-    ASSERT_EQ(S_OK, init.GetError().GetCode())
-        << init.GetError().GetMessage();
-
-    auto error = WritePages(*fx.Group, 1, PageNo, {"page1", "page2"});
+    auto error = WritePages(*fx.Group, Lsn, PageNo, {"page1", "page2"});
     ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
 
-    for (ui32 i = 0; i < DeviceCount; ++i) {
-        ASSERT_EQ(1U, fx[i].Writes.Count());
-        const auto& write = fx[i].Writes.Requests[0];
-        ASSERT_EQ(1U, write.GetLogSequenceNumber());
-        // The naive group keeps nothing of its own on the device, so the
-        // caller's page numbers are the device's page numbers.
-        ASSERT_EQ(PageNo, write.GetPageGroups(0).GetFirstPageNo());
-        ASSERT_EQ("page1", write.GetPageGroups(0).GetContent(0));
-        ASSERT_EQ("page2", write.GetPageGroups(0).GetContent(1));
-        ASSERT_EQ(fx.DeviceUUIDs[i], write.GetDeviceUUID());
-        ASSERT_EQ("test-client", write.GetHeaders().GetClientId());
-    }
+    ASSERT_EQ(1U, fx[0].Writes.Count());
+    const auto& write = fx[0].Writes.Requests[0];
+    ASSERT_EQ(Lsn, write.GetLogSequenceNumber());
+    ASSERT_EQ(Lsn - 1, write.GetPrevLogSequenceNumber());
+    ASSERT_EQ(PageNo + reserved, write.GetPageGroups(0).GetFirstPageNo());
+    ASSERT_EQ("page1", write.GetPageGroups(0).GetContent(0));
+    ASSERT_EQ("page2", write.GetPageGroups(0).GetContent(1));
+    ASSERT_EQ(fx.DeviceUUIDs[0], write.GetDeviceUUID());
+    ASSERT_EQ("test-client", write.GetHeaders().GetClientId());
+
+    fx[0].Reads.Response = PageResponse(PageNo + reserved, "payload");
+    ASSERT_EQ("payload", ReadOnePage(*fx.Group));
+    ASSERT_EQ(1U, fx[0].Reads.Count());
+    ASSERT_EQ(
+        PageNo + reserved,
+        fx[0].Reads.Last().GetPageGroupRefs(0).GetFirstPageNo());
+
+    error = WritePages(*fx.Group, Max<ui64>(), Max<ui64>(), {"page1"});
+    ASSERT_EQ(E_ARGUMENT, error.GetCode()) << error.GetMessage();
+    error = Write(*fx.Group, 0);
+    ASSERT_EQ(E_ARGUMENT, error.GetCode()) << error.GetMessage();
+    ASSERT_EQ(1U, fx[0].Writes.Count());
 }
 
-FIBER_TEST(NaiveGroupTest, ShouldInitFromTheHighestAckedLsn)
+FIBER_TEST(NonReplicatedGroupTest, ShouldRetryErrors)
 {
-    TNaiveFixture fx;
+    TNonReplicatedFixture fx;
+    fx.ForgetRequests();
 
-    // The devices come back from a crash at different positions.
-    const ui64 acked[] = {3, 7, 5};
-    for (ui32 i = 0; i < DeviceCount; ++i) {
-        fx[i].ReadJournalTailResp.SetLsnLowWatermark(acked[i]);
-    }
-
-    const auto init = fx.Group->Init(Generation);
-    ASSERT_EQ(S_OK, init.GetError().GetCode())
-        << init.GetError().GetMessage();
-    ASSERT_EQ(7U, init.GetResult());
-
-    // The caller continues from the furthest one, and the link it builds is
-    // what reaches the devices.
-    auto error = Write(*fx.Group, 8);
-    ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
-    for (ui32 i = 0; i < DeviceCount; ++i) {
-        const auto& write = fx[i].Writes.Requests.back();
-        ASSERT_EQ(8U, write.GetLogSequenceNumber());
-        ASSERT_EQ(7U, write.GetPrevLogSequenceNumber());
-    }
-}
-
-FIBER_TEST(NaiveGroupTest, ShouldRoundRobinReads)
-{
-    TNaiveFixture fx;
-    const auto init = fx.Group->Init(Generation);
-    ASSERT_EQ(S_OK, init.GetError().GetCode())
-        << init.GetError().GetMessage();
-
-    // Devices that disagree, so every answer names the one that gave it.
-    for (ui32 i = 0; i < DeviceCount; ++i) {
-        fx[i].Reads.Response =
-            PageResponse(PageNo, TStringBuilder() << "dev" << i);
-    }
-
-    for (ui32 round = 0; round < 2; ++round) {
-        for (ui32 i = 0; i < DeviceCount; ++i) {
-            ASSERT_EQ(
-                TString(TStringBuilder() << "dev" << i),
-                ReadOnePage(*fx.Group))
-                << "round " << round;
-        }
-    }
-
-    for (ui32 i = 0; i < DeviceCount; ++i) {
-        ASSERT_EQ(2U, fx[i].Reads.Requests.size());
-    }
-}
-
-FIBER_TEST(NaiveGroupTest, ShouldRetryErrors)
-{
-    TNaiveFixture fx;
-    const auto init = fx.Group->Init(Generation);
-    ASSERT_EQ(S_OK, init.GetError().GetCode())
-        << init.GetError().GetMessage();
-
-    auto& flaky = fx[1];
-    flaky.Writes.ResponseQueue.emplace_back();
-    *flaky.Writes.ResponseQueue.back().MutableError() =
+    fx[0].Writes.ResponseQueue.emplace_back();
+    *fx[0].Writes.ResponseQueue.back().MutableError() =
         MakeError(E_REJECTED, "busy");
-
-    flaky.Writes.ResponseQueue.emplace_back();
-    *flaky.Writes.ResponseQueue.back().MutableError() =
+    fx[0].Writes.ResponseQueue.emplace_back();
+    *fx[0].Writes.ResponseQueue.back().MutableError() =
         MakeError(E_TIMEOUT, "slow");
 
-    auto error = Write(*fx.Group, 1);
+    auto error = Write(*fx.Group);
     ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
+    ASSERT_EQ(3U, fx[0].Writes.Count());
 
-    ASSERT_EQ((TVector<ui32>{1, 3, 1}), WriteCounts(fx));
-
-    fx[1].Reads.Response = PageResponse(PageNo, "payload");
+    fx[0].Reads.Response = PageResponse(
+        PageNo + TStorageGroupHeader::StorageGroupReservedPages,
+        "payload");
     fx[0].Reads.ResponseQueue.emplace_back();
     *fx[0].Reads.ResponseQueue.back().MutableError() =
         MakeError(E_REJECTED, "busy");
 
     ASSERT_EQ("payload", ReadOnePage(*fx.Group));
-    ASSERT_EQ((TVector<ui32>{1, 1, 0}), ReadCounts(fx));
+    ASSERT_EQ(2U, fx[0].Reads.Count());
 }
 
-FIBER_TEST(NaiveGroupTest, ShouldNotRetryErrors)
+FIBER_TEST(NonReplicatedGroupTest, ShouldBreakOnWriteFailure)
 {
+    TNonReplicatedFixture fx;
+    fx.ForgetRequests();
+
+    // A refused read is the read's own failure.
+    fx[0].Reads.Reply(MakeError(E_ARGUMENT, "bad range"));
+    TVector<TPageGroup> pageGroups;
+    auto error = Read(*fx.Group, &pageGroups);
+    ASSERT_EQ(E_ARGUMENT, error.GetCode()) << error.GetMessage();
+    fx[0].Reads.Reply({});
+
+    // A refused write is the group's.
+    fx[0].Writes.Reply(MakeError(E_ARGUMENT, "read only"));
+    error = Write(*fx.Group);
+    ASSERT_EQ(E_INVALID_STATE, error.GetCode()) << error.GetMessage();
+
+    error = Write(*fx.Group, Lsn + 1);
+    ASSERT_EQ(E_INVALID_STATE, error.GetCode()) << error.GetMessage();
+    error = Read(*fx.Group, &pageGroups);
+    ASSERT_EQ(E_INVALID_STATE, error.GetCode()) << error.GetMessage();
+    ASSERT_EQ(1U, fx[0].Writes.Count());
+    ASSERT_EQ(1U, fx[0].Reads.Count());
+}
+
+FIBER_TEST(NonReplicatedGroupTest, ShouldPushLowWatermark)
+{
+    // The watermark follows the device's acks, one push per move.
     {
-        TNaiveFixture fx;
-        const auto init = fx.Group->Init(Generation);
-        ASSERT_EQ(S_OK, init.GetError().GetCode())
-            << init.GetError().GetMessage();
+        auto config = MakeConfig();
+        config.LowWatermarkPeriod = TDuration::MilliSeconds(1);
+        TNonReplicatedFixture fx(true, config);
 
-        *fx[1].Writes.Response.MutableError() =
-            MakeError(E_ARGUMENT, "bad record");
-        auto error = Write(*fx.Group, 1);
-        ASSERT_EQ(E_ARGUMENT, error.GetCode()) << error.GetMessage();
-        ASSERT_EQ(TVector<ui32>(DeviceCount, 1), WriteCounts(fx));
+        ASSERT_TRUE(WaitFor([&] { return fx[0].Watermarks.Count() == 1; }));
+        ASSERT_EQ(1U, fx[0].Watermarks.Last().GetLsnLowWatermark());
 
-        *fx[0].Reads.Response.MutableError() =
-            MakeError(E_ARGUMENT, "bad range");
-        TVector<TPageGroup> pageGroups;
-        error = Read(*fx.Group, &pageGroups);
-        ASSERT_EQ(E_ARGUMENT, error.GetCode()) << error.GetMessage();
-        ASSERT_TRUE(pageGroups.empty());
+        auto error = Write(*fx.Group);
+        ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
+        ASSERT_TRUE(WaitFor([&] { return fx[0].Watermarks.Count() == 2; }));
+        ASSERT_EQ(Lsn, fx[0].Watermarks.Last().GetLsnLowWatermark());
 
-        // One attempt, and no failover either: a device that rejects the
-        // request outright means the request is wrong, not the device.
-        ASSERT_EQ((TVector<ui32>{1, 0, 0}), ReadCounts(fx));
+        error = Write(*fx.Group, Lsn + 5);
+        ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
+        ASSERT_TRUE(WaitFor([&] { return fx[0].Watermarks.Count() == 3; }));
+        ASSERT_EQ(Lsn + 5, fx[0].Watermarks.Last().GetLsnLowWatermark());
     }
 
-    // The retries stop at the deadline.
-    // A 250ms budget over 100ms increments: a dead device fails at 0, 100 and
-    // 300ms, so the third error is past the budget and ends the attempts.
+    // A watermark non-retriable error stops the group.
+    {
+        auto config = MakeConfig();
+        config.LowWatermarkPeriod = TDuration::MicroSeconds(1);
+        TNonReplicatedFixture fx(false /* init */, config);
+        fx[0].Watermarks.Reply(MakeError(E_ARGUMENT, "unknown device"));
+        auto error = fx.Group->Init(Generation).GetError();
+        ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
+
+        TVector<TPageGroup> pageGroups;
+        ASSERT_TRUE(
+            WaitFor([&] { return HasError(Read(*fx.Group, &pageGroups)); }));
+        error = Write(*fx.Group);
+        ASSERT_EQ(E_INVALID_STATE, error.GetCode()) << error.GetMessage();
+    }
+}
+
+FIBER_TEST(NonReplicatedGroupTest, ShouldRenewSessions)
+{
     auto config = MakeConfig();
-    config.RetryPolicy.BackoffIncrement = TDuration::MilliSeconds(100);
-    config.RetryPolicy.TotalTimeout = TDuration::MilliSeconds(250);
-    constexpr ui32 attempts = 3;
+    config.ReacquirePeriod = TDuration::MicroSeconds(1);
+    config.RetryPolicy.TotalTimeout = TDuration::Zero();   // one request
+    TNonReplicatedFixture fx(true, config);
 
-    {
-        TNaiveFixture fx(config);
-        const auto init = fx.Group->Init(Generation);
-        ASSERT_EQ(S_OK, init.GetError().GetCode())
-            << init.GetError().GetMessage();
-        *fx[1].Writes.Response.MutableError() =
-            MakeError(E_REJECTED, "busy");
+    ASSERT_TRUE(WaitFor([&] { return fx[0].Acquires.Count() >= 2; }));
+    const auto renewal = fx[0].Acquires.Last();
+    ASSERT_EQ(fx.DeviceUUIDs[0], renewal.GetDeviceUUIDs(0));
+    ASSERT_EQ(42U, renewal.GetGeneration());
 
-        auto error = Write(*fx.Group, 1);
-        ASSERT_EQ(E_REJECTED, error.GetCode()) << error.GetMessage();
+    // A retriable refusal waits for the next round.
+    fx[0].Acquires.Reply(MakeError(E_REJECTED, "busy"));
+    const ui32 refused = fx[0].Acquires.Count();
+    ASSERT_TRUE(WaitFor([&] { return fx[0].Acquires.Count() > refused + 1; }));
+    auto error = Write(*fx.Group);
+    ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
 
-        ASSERT_EQ((TVector<ui32>{1, attempts, 1}), WriteCounts(fx));
-    }
+    // The device belongs to someone else now.
+    fx[0].Acquires.Reply(MakeError(E_BS_MOUNT_CONFLICT, "another writer"));
+    TVector<TPageGroup> pageGroups;
+    ASSERT_TRUE(
+        WaitFor([&] { return HasError(Read(*fx.Group, &pageGroups)); }));
+    error = Write(*fx.Group, Lsn + 1);
+    ASSERT_EQ(E_INVALID_STATE, error.GetCode()) << error.GetMessage();
+}
 
-    {
-        TNaiveFixture fx(config);
-        const auto init = fx.Group->Init(Generation);
-        ASSERT_EQ(S_OK, init.GetError().GetCode())
-            << init.GetError().GetMessage();
-        for (ui32 i = 0; i < DeviceCount; ++i) {
-            *fx[i].Reads.Response.MutableError() =
-                MakeError(E_UNAVAILABLE, "down");
-        }
+FIBER_TEST(NonReplicatedGroupTest, ShouldCancelWritesOnTearDown)
+{
+    // A write stuck in an hour-long backoff.
+    auto config = MakeConfig();
+    config.RetryPolicy.BackoffIncrement = TDuration::Hours(1);
+    config.RetryPolicy.TotalTimeout = TDuration::Hours(2);
+    TNonReplicatedFixture fx(true, config);
+    fx.ForgetRequests();
+    fx[0].Writes.Reply(MakeError(E_REJECTED, "busy"));
 
-        TVector<TPageGroup> pageGroups;
-        auto error = Read(*fx.Group, &pageGroups);
-        ASSERT_EQ(E_UNAVAILABLE, error.GetCode()) << error.GetMessage();
-        ASSERT_TRUE(pageGroups.empty());
+    silk::FiberFuture write;
+    StartWrite(fx, Lsn, &write);
+    const bool asked = WaitFor([&] { return fx[0].Writes.Count() == 1; });
 
-        // The rotation keeps moving while retrying, so each device gets
-        // one.
-        ASSERT_EQ(TVector<ui32>(DeviceCount, 1), ReadCounts(fx));
-    }
+    // TearDown cancels it: no retry, and no hour.
+    const TInstant start = TInstant::Now();
+    fx.Group->TearDown();
+    const int r = write.wait();
+
+    ASSERT_TRUE(asked);
+    ASSERT_LT(TInstant::Now() - start, TDuration::Seconds(5));
+    ASSERT_EQ(1, r);
+    ASSERT_EQ(1U, fx[0].Writes.Count());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

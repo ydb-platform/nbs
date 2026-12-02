@@ -220,10 +220,10 @@ auto MakeAllocateDevicesRequest(
     NProto::EFastShardStorageKind storageKind)
     -> std::unique_ptr<TEvDiskRegistryProxy::TEvAllocateDevicesRequest>
 {
-    // A mirror writes two copies, a quorum needs three. The replica count
-    // leaves out the main copy.
-    auto mediaKind = NProto::STORAGE_MEDIA_SSD_MIRROR2;
-    ui32 replicaCount = 1;
+    // One device for a non-replicated group, three for a quorum. The replica
+    // count leaves out the main copy.
+    auto mediaKind = NProto::STORAGE_MEDIA_SSD_NONREPLICATED;
+    ui32 replicaCount = 0;
     if (storageKind == NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR) {
         mediaKind = NProto::STORAGE_MEDIA_SSD_MIRROR3;
         replicaCount = 2;

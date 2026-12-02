@@ -197,9 +197,8 @@ message TFileStoreStats
 
 enum EFastShardStorageKind
 {
-    // Mirrors every write into all devices and waits for all of them.
-    // Reads are served by a single device, round-robin.
-    FAST_SHARD_STORAGE_MIRROR = 0;
+    // Non-replicated, a single device.
+    FAST_SHARD_STORAGE_NONREPL = 0;
 
     // Mirrors every write into all devices but acks after n/m write acks.
     // Reads are served by any device that has caught up to the last

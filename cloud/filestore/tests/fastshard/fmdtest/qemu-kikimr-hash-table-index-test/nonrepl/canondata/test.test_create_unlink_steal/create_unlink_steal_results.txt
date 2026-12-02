@@ -73,13 +73,8 @@
     ],
     "storageGroups": [
         {
-            "type": "FAST_SHARD_STORAGE_MIRROR",
+            "type": "FAST_SHARD_STORAGE_NONREPL",
             "devices": [
-                {
-                    "host": true,
-                    "port": true,
-                    "deviceId": true
-                },
                 {
                     "host": true,
                     "port": true,
@@ -149,13 +144,8 @@
     ],
     "storageGroups": [
         {
-            "type": "FAST_SHARD_STORAGE_MIRROR",
+            "type": "FAST_SHARD_STORAGE_NONREPL",
             "devices": [
-                {
-                    "host": true,
-                    "port": true,
-                    "deviceId": true
-                },
                 {
                     "host": true,
                     "port": true,
@@ -225,13 +215,8 @@
     ],
     "storageGroups": [
         {
-            "type": "FAST_SHARD_STORAGE_MIRROR",
+            "type": "FAST_SHARD_STORAGE_NONREPL",
             "devices": [
-                {
-                    "host": true,
-                    "port": true,
-                    "deviceId": true
-                },
                 {
                     "host": true,
                     "port": true,
