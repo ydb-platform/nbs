@@ -2208,8 +2208,17 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
             UNIT_ASSERT_VALUES_EQUAL(4_KB, readBytes->Val());
         }
 
-        // no metrics for the unknown device
-        UNIT_ASSERT(!counters->FindSubgroup("device", "agent-1001:dev-2"));
+        {
+            auto device = counters->FindSubgroup("device", "agent-1001:dev-2");
+            UNIT_ASSERT(device);
+
+            auto unknownDevices = device->FindCounter("UnknownDevices");
+            UNIT_ASSERT(unknownDevices);
+            UNIT_ASSERT_VALUES_EQUAL(1, unknownDevices->Val());
+
+            UNIT_ASSERT(!device->FindCounter("ReadCount"));
+            UNIT_ASSERT(!device->FindCounter("ReadBytes"));
+        }
 
         {
             auto device = counters->FindSubgroup("device", "agent-1001:dev-3");
