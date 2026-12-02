@@ -42,6 +42,8 @@ public:
 
     const TDiagnosticsConfigPtr& GetDiagnosticsConfig() const override;
 
+    const TLatencySliConfigPtr& GetLatencySliConfig() const override;
+
     const NDiscovery::TDiscoveryConfigPtr&
     GetDiscoveryServiceConfig() const override;
 
@@ -86,6 +88,7 @@ private:
     const NFeatures::TFeaturesConfigPtr FeaturesConfig;
     const NStorage::TStorageConfigPtr StorageConfig;
     const TDiagnosticsConfigPtr DiagnosticsConfig;
+    const TLatencySliConfigPtr LatencySliConfig;
     const NDiscovery::TDiscoveryConfigPtr DiscoveryServiceConfig;
     const NClient::TClientAppConfigPtr EndpointConfig;
     const NStorage::TDiskAgentConfigPtr DiskAgentConfig;
@@ -115,6 +118,8 @@ TBlockstoreConfigImpl::TBlockstoreConfigImpl(
     , StorageConfig(std::move(storageConfig))
     , DiagnosticsConfig(
           std::make_shared<TDiagnosticsConfig>(config.GetDiagnostics()))
+    , LatencySliConfig(
+          std::make_shared<TLatencySliConfig>(config.GetLatencySli()))
     , DiscoveryServiceConfig(
           std::make_shared<NDiscovery::TDiscoveryConfig>(
               config.GetDiscoveryService()))
@@ -174,6 +179,11 @@ const TDiagnosticsConfigPtr&
 TBlockstoreConfigImpl::GetDiagnosticsConfig() const
 {
     return DiagnosticsConfig;
+}
+
+const TLatencySliConfigPtr& TBlockstoreConfigImpl::GetLatencySliConfig() const
+{
+    return LatencySliConfig;
 }
 
 const NDiscovery::TDiscoveryConfigPtr&
@@ -278,6 +288,14 @@ NConfig::TConfigPreparationDiagnostics RemoveStaticOnlyBlockstoreFields(
     NProto::TBlockstoreConfig& config)
 {
     NConfig::TConfigPreparationDiagnostics diagnostics;
+    // Latency SLI is static-only until dynamic merge rules are defined.
+    if (config.HasLatencySli()) {
+        diagnostics.IgnoredPaths.emplace(
+            "LatencySli",
+            NConfig::EConfigIgnoreReason::StaticOnly);
+        config.ClearLatencySli();
+    }
+
     if (config.HasServer() && config.GetServer().HasServerConfig()) {
         auto* serverConfig = config.MutableServer()->MutableServerConfig();
         if (serverConfig->HasDynamicYamlConfigurationEnabled()) {

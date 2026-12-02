@@ -13,6 +13,7 @@ factories are declared in blockstore_config_management.h.
 #include <cloud/blockstore/config/volume_throttling.pb.h>
 #include <cloud/blockstore/libs/cells/iface/config.h>
 #include <cloud/blockstore/libs/client/config.h>
+#include <cloud/blockstore/libs/common/latency_sli.h>
 #include <cloud/blockstore/libs/diagnostics/config.h>
 #include <cloud/blockstore/libs/discovery/config.h>
 #include <cloud/blockstore/libs/local_nvme/config.h>
@@ -82,6 +83,8 @@ public:
     GetStorageConfig() const = 0;
     [[nodiscard]] virtual const TDiagnosticsConfigPtr&
     GetDiagnosticsConfig() const = 0;
+    [[nodiscard]] virtual const TLatencySliConfigPtr&
+    GetLatencySliConfig() const = 0;
     [[nodiscard]] virtual const NDiscovery::TDiscoveryConfigPtr&
     GetDiscoveryServiceConfig() const = 0;
     [[nodiscard]] virtual const NClient::TClientAppConfigPtr&
