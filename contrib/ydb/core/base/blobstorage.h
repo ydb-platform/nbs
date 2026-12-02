@@ -1392,6 +1392,7 @@ struct TEvBlobStorage {
         TInstant Deadline;
         NKikimrBlobStorage::EGetHandleClass GetHandleClass;
         bool SingleLine;    // Print DataInfo in single line
+        bool OmitDataInfoUnlessError;
 
         ui32 RestartCounter = 0;
         std::shared_ptr<TExecutionRelay> ExecutionRelay;
@@ -1400,11 +1401,13 @@ struct TEvBlobStorage {
                 const TLogoBlobID& id,
                 TInstant deadline,
                 NKikimrBlobStorage::EGetHandleClass getHandleClass,
-                bool singleLine = false)
+                bool singleLine = false,
+                bool omitDataInfoUnlessError = false)
             : Id(id)
             , Deadline(deadline)
             , GetHandleClass(getHandleClass)
             , SingleLine(singleLine)
+            , OmitDataInfoUnlessError(omitDataInfoUnlessError)
         {}
 
         TString Print(bool /*isFull*/) const {
