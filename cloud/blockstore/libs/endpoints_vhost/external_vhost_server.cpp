@@ -196,6 +196,34 @@ struct TPipe
 
 namespace NPrivate {
 
+TChild::TChild(pid_t pid)
+    : Pid{pid}
+{}
+
+TChild::TChild(pid_t pid, TFileHandle stdOut, TFileHandle stdErr)
+    : Pid{pid}
+    , StdOut{std::move(stdOut)}
+    , StdErr{std::move(stdErr)}
+{}
+
+TChild::TChild(TChild&& rhs) noexcept
+{
+    Swap(rhs);
+}
+
+TChild& TChild::operator=(TChild&& rhs) noexcept
+{
+    Swap(rhs);
+    return *this;
+}
+
+void TChild::Swap(TChild& rhs) noexcept
+{
+    std::swap(Pid, rhs.Pid);
+    StdOut.Swap(rhs.StdOut);
+    StdErr.Swap(rhs.StdErr);
+}
+
 int TChild::SendSignal(int sig) const noexcept
 {
     return ::kill(Pid, sig);
@@ -311,8 +339,8 @@ TChild SpawnChild(
             // Both the per-string and aggregate exec limits can be exceeded.
             // This optional metric must not prevent the endpoint from starting.
             constexpr char warning[] =
-                "{\"priority\":4,\"message\":\"Latency SLI config exceeds exec limits; "
-                "starting with SLI disabled\"}\n";
+                "{\"priority\":4,\"message\":\"Latency SLI config "
+                "exceeds exec limits; starting with SLI disabled\"}\n";
             (void)::write(STDERR_FILENO, warning, sizeof(warning) - 1);
             qenv[latencySliIndex] = disabledLatencySli;
             ::execvpe(binaryPath.c_str(), qargs.data(), qenv.data());
@@ -376,7 +404,8 @@ public:
             e->CreateOwned([self](TCont* c) { self->ReadStdErr(c); }, "err");
         };
         if (!executor.TryEnqueue(
-                std::make_unique<TSimpleTask<decltype(start)>>(std::move(start))))
+                std::make_unique<TSimpleTask<decltype(start)>>(
+                    std::move(start))))
         {
             FinishStats();
             if (mode == EEndpointStartMode::Restart) {

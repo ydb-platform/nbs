@@ -205,7 +205,8 @@ void TExecutor::Enqueue(ITaskPtr task)
 
 bool TExecutor::TryEnqueue(ITaskPtr task)
 {
-    return Thread->Dispatcher && Thread->Dispatcher->TryEnqueue(std::move(task));
+    return Thread->Dispatcher &&
+           Thread->Dispatcher->TryEnqueue(std::move(task));
 }
 
 TContExecutor* TExecutor::GetContExecutor()
