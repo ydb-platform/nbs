@@ -162,7 +162,7 @@ private:
         const NActors::TActorContext& ctx,
         TConnection& conn);
 
-    void ResetRdma(TConnection& conn);
+    void ResetRdma(const NActors::TActorContext& ctx, TConnection& conn);
 
 private:
     void HandleClientConnected(

@@ -11,6 +11,7 @@
 #include <cloud/filestore/libs/service/error.h>
 #include <cloud/filestore/libs/service/request.h>
 #include <cloud/filestore/libs/storage/api/service.h>
+#include <cloud/filestore/libs/storage/api/tablet_proxy.h>
 #include <cloud/filestore/libs/storage/core/config.h>
 #include <cloud/filestore/libs/storage/core/request_info.h>
 #include <cloud/filestore/libs/storage/model/utils.h>
@@ -74,6 +75,9 @@ private:
 
     TReadDataActorPool ReadDataActorPool;
     TWriteDataActorPool WriteDataActorPool;
+
+    THashMap<TString, NCloud::NStorage::NRdma::IClientEndpointPtr>
+        RdmaEndpoints;
 
     using TCounterPtr = NMonitoring::TDynamicCounters::TCounterPtr;
 
@@ -270,6 +274,10 @@ private:
         const NActors::TActorContext& ctx);
     void HandleUnregisterLocalFileStore(
         const TEvService::TEvUnregisterLocalFileStoreRequest::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    void HandleUpdateRdmaConnection(
+        const TEvIndexTabletProxy::TEvUpdateRdmaConnection::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void HandleSessionCreated(

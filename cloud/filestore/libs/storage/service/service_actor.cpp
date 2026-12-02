@@ -210,6 +210,7 @@ bool TStorageServiceActor::HandleRequests(STFUNC_SIG)
 
         HFunc(TEvService::TEvRegisterLocalFileStoreRequest, HandleRegisterLocalFileStore);
         HFunc(TEvService::TEvUnregisterLocalFileStoreRequest, HandleUnregisterLocalFileStore);
+        HFunc(TEvIndexTabletProxy::TEvUpdateRdmaConnection, HandleUpdateRdmaConnection);
 
         HFunc(TEvServicePrivate::TEvSessionCreated, HandleSessionCreated);
         HFunc(TEvServicePrivate::TEvSessionDestroyed, HandleSessionDestroyed);
@@ -266,6 +267,18 @@ void TStorageServiceActor::HandleUnregisterLocalFileStore(
         State->UnregisterLocalFileStore(
             msg->FileStoreId,
             msg->Generation);
+    }
+}
+
+void TStorageServiceActor::HandleUpdateRdmaConnection(
+    const TEvIndexTabletProxy::TEvUpdateRdmaConnection::TPtr& ev,
+    const TActorContext&)
+{
+    const auto* msg = ev->Get();
+    if (msg->Endpoint) {
+        RdmaEndpoints[msg->FileSystemId] = msg->Endpoint;
+    } else {
+        RdmaEndpoints.erase(msg->FileSystemId);
     }
 }
 
