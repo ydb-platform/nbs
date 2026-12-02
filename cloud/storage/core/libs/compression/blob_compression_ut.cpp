@@ -899,15 +899,8 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
         const auto layout = LayoutOrFail(blob);
         UNIT_ASSERT_VALUES_EQUAL(6, layout.GetChunkCount());
 
-        const auto find = [&] (const TVector<TBlobRange>& ranges) {
-            return FindChunkSpans(
-                layout,
-                ranges.size(),
-                [&] (size_t i) { return ranges[i]; });
-        };
-
         const auto dump = [&] (const TVector<TBlobRange>& ranges) {
-            const auto spans = find(ranges);
+            const auto spans = FindChunkSpans(layout, ranges);
             UNIT_ASSERT_C(
                 !HasError(spans.GetError()),
                 FormatError(spans.GetError()));
@@ -920,7 +913,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
         };
 
         const auto code = [&] (const TVector<TBlobRange>& ranges) {
-            return find(ranges).GetError().GetCode();
+            return FindChunkSpans(layout, ranges).GetError().GetCode();
         };
 
         UNIT_ASSERT_VALUES_EQUAL("", dump({}));
@@ -975,10 +968,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
         UNIT_ASSERT(layout.IsRawChunk(2));
 
         const auto storedBytes = [&] (const TVector<TBlobRange>& ranges) {
-            const auto spans = FindChunkSpans(
-                layout,
-                ranges.size(),
-                [&] (size_t i) { return ranges[i]; });
+            const auto spans = FindChunkSpans(layout, ranges);
             UNIT_ASSERT_C(
                 !HasError(spans.GetError()),
                 FormatError(spans.GetError()));
@@ -1006,15 +996,14 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
             return ReadRangesFromChunks(
                 layout,
                 rope,
-                ranges.size(),
-                [&] (size_t i) { return ranges[i]; },
-                [&] (size_t i, ui64 offset, TStringBuf piece) {
+                ranges,
+                [&] (size_t rangeIndex, ui64 offsetInRange, TStringBuf piece) {
                     ui64 expectedOffset = 0;
-                    for (const auto& prev: (*pieces)[i]) {
+                    for (const auto& prev: (*pieces)[rangeIndex]) {
                         expectedOffset += prev.size();
                     }
-                    UNIT_ASSERT_VALUES_EQUAL(expectedOffset, offset);
-                    (*pieces)[i].emplace_back(piece);
+                    UNIT_ASSERT_VALUES_EQUAL(expectedOffset, offsetInRange);
+                    (*pieces)[rangeIndex].emplace_back(piece);
                 });
         };
 

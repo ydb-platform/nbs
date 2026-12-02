@@ -132,7 +132,7 @@ TResultOrError<TBlobChunkLayout> TBlobChunkLayout::Create(
     ui32 blockSize)
 {
     const auto codec = GetCompressionCodec(info.GetCodec());
-    if (HasError(codec.GetError())) {
+    if (HasError(codec)) {
         return codec.GetError();
     }
 
@@ -149,13 +149,11 @@ TResultOrError<TBlobChunkLayout> TBlobChunkLayout::Create(
     layout.ChunkCount = chunkCount;
     layout.StoredOffsets.yresize(chunkCount + 1);
 
-    const ui32* compressed = compressedSizes.data();
-    ui64* storedOffsets = layout.StoredOffsets.data();
     ui64 storedOffset = 0;
 
     const auto invalidChunk = [&] (size_t i, ui32 chunkSize) {
         return MakeError(E_ARGUMENT, TStringBuilder()
-            << "chunk " << i << " has invalid sizes: " << compressed[i]
+            << "chunk " << i << " has invalid sizes: " << compressedSizes[i]
             << " compressed, " << chunkSize << " uncompressed");
     };
 
@@ -174,11 +172,12 @@ TResultOrError<TBlobChunkLayout> TBlobChunkLayout::Create(
 
         for (size_t i = 0; i < chunkCount; ++i) {
             const ui32 chunkSize = i + 1 == chunkCount ? lastSize : maxSize;
-            if (compressed[i] >= chunkSize) {
+            const ui32 compressedSize = compressedSizes[i];
+            if (compressedSize >= chunkSize) {
                 return invalidChunk(i, chunkSize);
             }
-            storedOffsets[i] = storedOffset;
-            storedOffset += compressed[i] ? compressed[i] : chunkSize;
+            layout.StoredOffsets[i] = storedOffset;
+            storedOffset += compressedSize ? compressedSize : chunkSize;
         }
 
         layout.RegularChunkSize = maxSize;
@@ -197,15 +196,16 @@ TResultOrError<TBlobChunkLayout> TBlobChunkLayout::Create(
         ui64 offset = 0;
         for (size_t i = 0; i < chunkCount; ++i) {
             const ui32 chunkSize = sizes[i];
+            const ui32 compressedSize = compressedSizes[i];
             if (!chunkSize || chunkSize % blockSize != 0
-                    || compressed[i] >= chunkSize)
+                    || compressedSize >= chunkSize)
             {
                 return invalidChunk(i, chunkSize);
             }
             layout.Offsets[i] = offset;
             offset += chunkSize;
-            storedOffsets[i] = storedOffset;
-            storedOffset += compressed[i] ? compressed[i] : chunkSize;
+            layout.StoredOffsets[i] = storedOffset;
+            storedOffset += compressedSize ? compressedSize : chunkSize;
         }
 
         layout.Offsets[chunkCount] = offset;
@@ -214,7 +214,7 @@ TResultOrError<TBlobChunkLayout> TBlobChunkLayout::Create(
         return MakeError(E_ARGUMENT, "missing uncompressed chunk layout");
     }
 
-    storedOffsets[chunkCount] = storedOffset;
+    layout.StoredOffsets[chunkCount] = storedOffset;
 
     if (storedOffset != blobSize) {
         return MakeError(E_ARGUMENT, TStringBuilder()
