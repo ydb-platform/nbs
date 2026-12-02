@@ -34,10 +34,6 @@ constexpr TDuration UpdateLeakyBucketCountersInterval = TDuration::Seconds(1);
 class TDiagnosticsConfig;
 using TDiagnosticsConfigPtr = std::shared_ptr<const TDiagnosticsConfig>;
 
-class TLatencySliThresholdsConfig;
-using TLatencySliThresholdsConfigPtr =
-    std::shared_ptr<const TLatencySliThresholdsConfig>;
-
 struct IVolumeInfo;
 using IVolumeInfoPtr = std::shared_ptr<IVolumeInfo>;
 

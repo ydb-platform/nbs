@@ -1,8 +1,8 @@
-#include <cloud/blockstore/config/latency_sli.pb.h>
 #include <cloud/blockstore/libs/config/blockstore_config.h>
 #include <cloud/blockstore/libs/config/blockstore_config_holder.h>
 #include <cloud/blockstore/libs/config/blockstore_config_provider.h>
 #include <cloud/blockstore/libs/config/blockstore_config_provider_private.h>
+#include <cloud/blockstore/libs/config/helpers.h>
 #include <cloud/blockstore/libs/config/opaque_config_parser.h>
 
 #include <contrib/ydb/core/control/immediate_control_board_impl.h>
@@ -52,77 +52,66 @@ NCloud::NProto::TFeatureConfig* AddFeature(
 // publication, and explicit ICB override coverage.
 Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
 {
-    Y_UNIT_TEST(ShouldKeepFileThresholdsAcrossYamlMergesAndRuntimeUpdates)
+    Y_UNIT_TEST(ShouldExposeStaticLatencySliSection)
     {
         NProto::TBlockstoreConfig base;
-        base.MutableDiagnostics()->SetEnableLatencySli(true);
-        auto* baseRow = base.MutableDiagnostics()->AddLatencySliThresholds();
-        baseRow->SetMediaKind(NProto::STORAGE_MEDIA_SSD_NONREPLICATED);
-        baseRow->SetOperation(NProto::TLatencySliThreshold::READ);
-        baseRow->SetStartBytes(1);
-        baseRow->SetEndBytes(8193);
-        baseRow->SetThresholdUs(1000);
-        auto controls = std::make_shared<NStorage::TStorageConfigControls>();
-        const auto withoutFile = MakeBlockstoreConfig(base, {}, controls);
-        UNIT_ASSERT(!withoutFile->GetLatencySliThresholdsConfig()->IsFromFile());
-        const auto& embedded =
-            withoutFile->GetDiagnosticsConfig()->GetLatencySliThresholds();
-        UNIT_ASSERT_VALUES_EQUAL(1, embedded.size());
+        auto* section = base.MutableLatencySli();
+        section->SetEnabled(true);
+        auto* row = section->AddThresholds();
+        row->SetMediaKind(NCloud::NProto::STORAGE_MEDIA_SSD_LOCAL);
+        row->SetOperation(NProto::TLatencySliThreshold::READ);
+        row->SetEndBytes(8193);
+        row->SetThresholdUs(1000);
 
-        for (bool empty: {false, true}) {
-            NProto::TLatencySliThresholdsConfig proto;
-            if (!empty) {
-                auto* row = proto.AddThresholds();
-                *row = *baseRow;
-                row->SetThresholdUs(2000);
-            }
-            const auto file =
-                std::make_shared<TLatencySliThresholdsConfig>(std::move(proto));
-            for (bool overlaps: {false, true}) {
-                NProto::TBlockstoreConfig dynamic;
-                auto* row =
-                    dynamic.MutableDiagnostics()->AddLatencySliThresholds();
-                *row = *baseRow;
-                row->SetStartBytes(overlaps ? 1 : 8193);
-                row->SetEndBytes(overlaps ? 8193 : 16385);
-                TBlockstoreConfigExtraParameters extra;
-                extra.LatencySliThresholdsConfig = file;
-                auto config =
-                    MakeBlockstoreConfig(base, dynamic, controls, extra);
-                for (int update = 0; update < 2; ++update) {
-                    UNIT_ASSERT(
-                        config->GetLatencySliThresholdsConfig()->IsFromFile());
-                    const auto& effective = config->GetDiagnosticsConfig();
-                    UNIT_ASSERT(effective->GetEnableLatencySli());
-                    const auto& rows = effective->GetLatencySliThresholds();
-                    UNIT_ASSERT_VALUES_EQUAL(empty ? 0 : 1, rows.size());
-                    if (!empty) {
-                        UNIT_ASSERT_VALUES_EQUAL(
-                            2000, rows[0].GetThresholdUs());
-                        UNIT_ASSERT_VALUES_EQUAL(1, rows[0].GetStartBytes());
-                    }
-                    config = MakeBlockstoreConfig(
-                        base,
-                        dynamic,
-                        controls, GetBlockstoreConfigExtraParameters(*config));
-                }
-            }
-        }
+        const auto config = MakeBlockstoreConfig(
+            base,
+            {}, std::make_shared<NStorage::TStorageConfigControls>());
+        const auto& latencySli = config->GetLatencySliConfig();
+        UNIT_ASSERT(latencySli->GetEnabled());
+        const auto& table = latencySli->GetTable(row->GetMediaKind());
+        const auto& thresholds = table.GetThresholds(false);
+        UNIT_ASSERT_VALUES_EQUAL(1, thresholds.size());
+        UNIT_ASSERT_VALUES_EQUAL(1000, thresholds.front().ThresholdUs);
     }
 
-    // Check that the aggregate proto contains 19 top-level configuration
+    Y_UNIT_TEST(ShouldIgnoreDynamicLatencySliSection)
+    {
+        NProto::TBlockstoreConfig base;
+        base.MutableLatencySli()->SetEnabled(true);
+
+        NProto::TBlockstoreConfig dynamic;
+        auto* section = dynamic.MutableLatencySli();
+        section->SetEnabled(false);
+        auto* row = section->AddThresholds();
+        row->SetMediaKind(NCloud::NProto::STORAGE_MEDIA_SSD_LOCAL);
+        row->SetOperation(NProto::TLatencySliThreshold::READ);
+        row->SetEndBytes(4097);
+        row->SetThresholdUs(50);
+
+        NormalizeDynamicBlockstoreConfig(base, dynamic);
+        const auto config = MakeBlockstoreConfig(
+            base, dynamic,
+            std::make_shared<NStorage::TStorageConfigControls>());
+        const auto& latencySli = config->GetLatencySliConfig();
+        UNIT_ASSERT(latencySli->GetEnabled());
+        UNIT_ASSERT_VALUES_EQUAL(0,
+                                 latencySli->GetConfigProto().ThresholdsSize());
+    }
+
+    // Check that the aggregate proto contains 20 top-level configuration
     // sections, including the representative sections below.
     Y_UNIT_TEST(ShouldExposeCompleteAggregateSchema)
     {
         const auto* descriptor = NProto::TBlockstoreConfig::descriptor();
 
-        UNIT_ASSERT_VALUES_EQUAL(19, descriptor->field_count());
+        UNIT_ASSERT_VALUES_EQUAL(20, descriptor->field_count());
 
         // Selective check
         UNIT_ASSERT(descriptor->FindFieldByName("Server"));
         UNIT_ASSERT(descriptor->FindFieldByName("StorageService"));
         UNIT_ASSERT(descriptor->FindFieldByName("Features"));
         UNIT_ASSERT(descriptor->FindFieldByName("LocalNVMe"));
+        UNIT_ASSERT(descriptor->FindFieldByName("LatencySli"));
     }
 
     // Check presence for every singular scalar reachable from the aggregate,

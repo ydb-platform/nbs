@@ -2,11 +2,10 @@
 
 #include "public.h"
 
-#include <cloud/blockstore/config/diagnostics.pb.h>
-
 #include <cloud/blockstore/libs/cells/iface/public.h>
 #include <cloud/blockstore/libs/client/public.h>
 #include <cloud/blockstore/libs/client/throttling.h>
+#include <cloud/blockstore/libs/common/latency_sli.h>
 #include <cloud/blockstore/libs/diagnostics/public.h>
 #include <cloud/blockstore/libs/discovery/config.h>
 #include <cloud/blockstore/libs/discovery/public.h>
@@ -37,6 +36,7 @@ struct TConfigInitializerCommon
     NStorage::TDiskAgentConfigPtr DiskAgentConfig;
     NStorage::TDiskRegistryProxyConfigPtr DiskRegistryProxyConfig;
     TDiagnosticsConfigPtr DiagnosticsConfig;
+    TLatencySliConfigPtr LatencySliConfig;
     NSpdk::TSpdkEnvConfigPtr SpdkEnvConfig;
     NClient::THostPerformanceProfile HostPerformanceProfile;
     NRdma::TRdmaConfigPtr RdmaConfig;
@@ -50,6 +50,7 @@ struct TConfigInitializerCommon
 
     void InitServerConfig();
     void InitDiagnosticsConfig();
+    void InitLatencySliConfig();
     void InitDiscoveryConfig();   // requires ServerConfig
     void InitDiskAgentConfig();
     void InitDiskRegistryProxyConfig();
@@ -66,19 +67,13 @@ struct TConfigInitializerCommon
     // initialization.
     bool GetDynamicYamlConfigurationStaticallyEnabled() const;
 
-    TLatencySliThresholdsConfigPtr GetLatencySliThresholdsConfig() const;
-
 protected:
     std::optional<NJson::TJsonValue> ReadJsonFile(const TString& filename);
 
-    void SetupDiagnosticsConfig(NProto::TDiagnosticsConfig& diagnosticsConfig);
     void SetupDiscoveryPorts(NProto::TDiscoveryServiceConfig& discoveryConfig) const;
     void SetupServerPorts(NProto::TServerConfig& config) const;
 
 private:
-    // Keep the same file snapshot when CMS replaces diagnostics settings.
-    TLatencySliThresholdsConfigPtr LatencySliThresholdsConfig;
-
     // YAML mode from the local ServerConfig, captured by InitServerConfig.
     // Holds the default before initialization; CMS does not change this value.
     bool DynamicYamlConfigurationStaticallyEnabled;

@@ -40,6 +40,19 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigHelpersTest)
         UNIT_ASSERT(!config.HasDiskAgent());
     }
 
+    Y_UNIT_TEST(ShouldRemoveLatencySliAndPreserveSiblingSections)
+    {
+        NProto::TBlockstoreConfig config;
+        config.MutableLatencySli()->SetEnabled(true);
+        config.MutableServer()->MutableServerConfig()->SetPort(1234);
+
+        RemoveStaticOnlyBlockstoreFields(config);
+
+        UNIT_ASSERT(!config.HasLatencySli());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1234, config.GetServer().GetServerConfig().GetPort());
+    }
+
     // Check that filtering preserves explicit defaults and sibling sections
     // while removing an emptied ServerConfig.
     Y_UNIT_TEST(ShouldPreserveDefaultsAndSiblingSections)

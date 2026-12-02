@@ -437,6 +437,7 @@ void TBootstrapYdb::InitConfigs()
     ConfigInitializer->InitStorageConfig();
     ConfigInitializer->InitDiskRegistryProxyConfig();
     ConfigInitializer->InitDiagnosticsConfig();
+    ConfigInitializer->InitLatencySliConfig();
     ConfigInitializer->InitStatsUploadConfig();
     ConfigInitializer->InitDiscoveryConfig();
     ConfigInitializer->InitSpdkEnvConfig();
@@ -693,8 +694,6 @@ void TBootstrapYdb::InitKikimrService()
             cmsBlockstoreConfig);
 
         TBlockstoreConfigExtraParameters extraParameters;
-        extraParameters.LatencySliThresholdsConfig =
-            ConfigInitializer->GetLatencySliThresholdsConfig();
         extraParameters.DiskAgent.Rack = ConfigInitializer->DiskAgentConfig->GetRack();
         extraParameters.DiskAgent.NetworkMbitThroughput =
             ConfigInitializer->DiskAgentConfig->GetNetworkMbitThroughput();

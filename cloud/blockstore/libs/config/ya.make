@@ -15,6 +15,7 @@ PEERDIR(
     cloud/blockstore/config
     cloud/blockstore/libs/cells/iface
     cloud/blockstore/libs/client
+    cloud/blockstore/libs/common
     cloud/blockstore/libs/diagnostics
     cloud/blockstore/libs/discovery
     cloud/blockstore/libs/local_nvme

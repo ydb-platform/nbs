@@ -2,6 +2,7 @@
 
 #include <cloud/blockstore/config/latency_sli.pb.h>
 
+#include <util/generic/hash.h>
 #include <util/generic/strbuf.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
@@ -28,69 +29,61 @@ struct TLatencySliThreshold
 };
 
 // Immutable after configuration. No allocation or clock reads on completion.
-class TLatencySliConfig
+class TLatencySliTable
 {
 private:
-    NProto::TLatencySliConfig Proto;
+    bool Enabled = false;
     std::array<TVector<TLatencySliThreshold>, 2> Thresholds;
-    std::array<bool, 2> ValidTables = {true, true};
+    std::array<bool, 2> Valid = {true, true};
 
 public:
-    TLatencySliConfig() = default;
-    explicit TLatencySliConfig(NProto::TLatencySliConfig proto);
+    TLatencySliTable();
+    TLatencySliTable(bool enabled,
+                     std::array<TVector<TLatencySliThreshold>, 2> thresholds);
 
-    // Returns the original input, including rows excluded from GetThresholds().
-    const NProto::TLatencySliConfig& GetProto() const
-    {
-        return Proto;
-    }
-
-    bool GetEnabled() const
-    {
-        return Proto.GetEnabled();
-    }
-
-    const TVector<TLatencySliThreshold>& GetThresholds(bool write) const
-    {
-        return Thresholds[write];
-    }
+    bool GetEnabled() const;
+    const TVector<TLatencySliThreshold>& GetThresholds(bool write) const;
 
     // Invalid or overlapping intervals clear only that operation's table.
-    bool IsTableValid(bool write) const
-    {
-        return ValidTables[write];
-    }
+    bool IsValid(bool write) const;
+
+    ELatencySliResult Classify(bool write, ui64 bytes, ui64 elapsedUs,
+                               bool failed) const;
 };
 
-using TLatencySliConfigPtr = std::shared_ptr<const TLatencySliConfig>;
+using TLatencySliTablePtr = std::shared_ptr<const TLatencySliTable>;
 
 // Text sent to vhost-server in NBS_LATENCY_SLI_CONFIG. An empty string
 // disables collection. An enabled config starts with the format version
 // ("1" alone means no thresholds), followed by zero or more rows.
 // For example, "1;0:4096:8192:100" sets a 100 us limit for reads
 // (0 = read, 1 = write) of sizes in [4096, 8192) bytes.
-TString SerializeLatencySliConfig(const TLatencySliConfig& config);
+TString SerializeLatencySliTable(const TLatencySliTable& table);
 
 // An empty string yields a disabled config. An unsupported version,
 // malformed row or invalid table yields std::nullopt.
-std::optional<TLatencySliConfig> TryParseLatencySliConfig(TStringBuf value);
+std::optional<TLatencySliTable> TryParseLatencySliTable(TStringBuf value);
 
-inline ELatencySliResult ClassifyLatencySli(
-    const TLatencySliConfig& config,
-    bool write,
-    ui64 bytes,
-    ui64 elapsedUs,
-    bool failed)
+class TLatencySliConfig
 {
-    // One operation on one media kind typically has only a few size ranges.
-    for (const auto& row: config.GetThresholds(write)) {
-        if (bytes >= row.StartBytes && bytes < row.EndBytes) {
-            return !failed && elapsedUs <= row.ThresholdUs
-                       ? ELatencySliResult::Good
-                       : ELatencySliResult::Bad;
-        }
-    }
-    return ELatencySliResult::Unknown;
-}
+private:
+    NProto::TLatencySliConfig Config;
+    THashMap<ui32, TLatencySliTable> Tables;
+    TLatencySliTable EmptyTable;
+    TVector<TString> Warnings;
+
+public:
+    TLatencySliConfig();
+    explicit TLatencySliConfig(NProto::TLatencySliConfig config);
+
+    // Returns the original input, including rows excluded from the tables.
+    [[nodiscard]] const NProto::TLatencySliConfig& GetConfigProto() const;
+    bool GetEnabled() const;
+    const TLatencySliTable& GetTable(
+        NCloud::NProto::EStorageMediaKind mediaKind) const;
+    const TVector<TString>& GetWarnings() const;
+};
+
+using TLatencySliConfigPtr = std::shared_ptr<const TLatencySliConfig>;
 
 }   // namespace NCloud::NBlockStore

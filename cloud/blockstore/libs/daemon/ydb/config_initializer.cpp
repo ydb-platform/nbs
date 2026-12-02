@@ -80,6 +80,10 @@ TConfigInitializerYdb::BuildCurrentBlockstoreConfig() const
         config.MutableDiagnostics()->CopyFrom(
             DiagnosticsConfig->GetConfigProto());
     }
+    if (LatencySliConfig) {
+        config.MutableLatencySli()->CopyFrom(
+            LatencySliConfig->GetConfigProto());
+    }
     if (StatsConfig) {
         config.MutableYdbStats()->CopyFrom(StatsConfig->GetConfigProto());
     }
@@ -404,7 +408,10 @@ void TConfigInitializerYdb::ApplyDiagnosticsConfig(const TString& text)
     NProto::TDiagnosticsConfig diagnosticsConfig;
     ParseProtoTextFromStringRobust(text, diagnosticsConfig);
 
-    SetupDiagnosticsConfig(diagnosticsConfig);
+    if (Options->MonitoringPort) {
+        diagnosticsConfig.SetNbsMonPort(Options->MonitoringPort);
+    }
+
     DiagnosticsConfig = std::make_shared<TDiagnosticsConfig>(diagnosticsConfig);
 }
 

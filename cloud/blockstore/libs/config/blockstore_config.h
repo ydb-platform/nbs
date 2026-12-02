@@ -11,8 +11,8 @@ configuration for a logical operation.
 #include <cloud/blockstore/config/blockstore.pb.h>
 #include <cloud/blockstore/libs/cells/iface/config.h>
 #include <cloud/blockstore/libs/client/config.h>
+#include <cloud/blockstore/libs/common/latency_sli.h>
 #include <cloud/blockstore/libs/diagnostics/config.h>
-#include <cloud/blockstore/libs/diagnostics/latency_sli_thresholds_config.h>
 #include <cloud/blockstore/libs/discovery/config.h>
 #include <cloud/blockstore/libs/local_nvme/config.h>
 #include <cloud/blockstore/libs/logbroker/iface/config.h>
@@ -61,10 +61,6 @@ struct TBlockstoreConfigExtraParameters
         // the throughput is not specified.
         ui32 NetworkMbitThroughput = 0;
     } DiskAgent;
-
-    // A present startup file replaces all YAML thresholds, even when empty.
-    TLatencySliThresholdsConfigPtr LatencySliThresholdsConfig =
-        std::make_shared<TLatencySliThresholdsConfig>();
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -100,8 +96,8 @@ public:
     GetStorageConfig() const = 0;
     [[nodiscard]] virtual const TDiagnosticsConfigPtr&
     GetDiagnosticsConfig() const = 0;
-    [[nodiscard]] virtual const TLatencySliThresholdsConfigPtr&
-    GetLatencySliThresholdsConfig() const = 0;
+    [[nodiscard]] virtual const TLatencySliConfigPtr&
+    GetLatencySliConfig() const = 0;
     [[nodiscard]] virtual const NDiscovery::TDiscoveryConfigPtr&
     GetDiscoveryServiceConfig() const = 0;
     [[nodiscard]] virtual const NClient::TClientAppConfigPtr&

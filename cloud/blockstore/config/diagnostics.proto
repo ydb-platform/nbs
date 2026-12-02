@@ -6,7 +6,6 @@ option go_package = "github.com/ydb-platform/nbs/cloud/blockstore/config";
 
 import "cloud/storage/core/config/opentelemetry_client.proto";
 import "cloud/storage/core/protos/diagnostics.proto";
-import "cloud/storage/core/protos/media.proto";
 import "cloud/storage/core/protos/trace.proto";
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -119,24 +118,6 @@ message TMonitoringUrlData
     optional string MonitoringUrlTemplate = 10;
 
 };
-
-////////////////////////////////////////////////////////////////////////////////
-
-message TLatencySliThreshold
-{
-    enum EOperation
-    {
-        READ = 0;
-        WRITE = 1;
-    }
-
-    optional NCloud.NProto.EStorageMediaKind MediaKind = 1;
-    optional EOperation Operation = 2;
-    // Original request size, in bytes, in [StartBytes, EndBytes).
-    optional uint64 StartBytes = 3;
-    optional uint64 EndBytes = 4;
-    optional uint64 ThresholdUs = 5;
-}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -329,10 +310,4 @@ message TDiagnosticsConfig
     // Performance measurements coefficients used for YDB-based media types
     // load calculation in volume balancer.
     optional TVolumePerfSettings BalancerYDBBasedPerfSettings = 63;
-
-    // Enable latency SLI shadow metrics. No effect on request execution or throttling.
-    optional bool EnableLatencySli = 65;
-
-    // Thresholds for latency SLI metrics. Used with EnableLatencySli=true.
-    repeated TLatencySliThreshold LatencySliThresholds = 64;
 }

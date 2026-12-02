@@ -5,6 +5,6 @@
 namespace NCloud::NBlockStore {
 
 // Bounded identity of the canonical threshold table for child stats messages.
-TString GetLatencySliConfigFingerprint(const TLatencySliConfig& config);
+TString GetLatencySliTableFingerprint(const TLatencySliTable& table);
 
 }   // namespace NCloud::NBlockStore

@@ -28,7 +28,7 @@ public:
     TString EndpointConfig;
     TString RdmaConfig;
     TString CellsConfig;
-    TString LatencySliThresholdsFile;
+    TString LatencySliConfigFile;
 
     enum class EServiceKind {
         Null   /* "null"   */ ,

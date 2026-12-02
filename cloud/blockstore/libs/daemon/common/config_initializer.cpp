@@ -1,11 +1,11 @@
 #include "config_initializer.h"
+
 #include "options.h"
 
 #include <cloud/blockstore/libs/cells/iface/config.h>
 #include <cloud/blockstore/libs/client/client.h>
 #include <cloud/blockstore/libs/client/config.h>
 #include <cloud/blockstore/libs/diagnostics/config.h>
-#include <cloud/blockstore/libs/diagnostics/latency_sli_thresholds_config.h>
 #include <cloud/blockstore/libs/discovery/config.h>
 #include <cloud/blockstore/libs/rdma/config.h>
 #include <cloud/blockstore/libs/server/config.h>
@@ -25,11 +25,8 @@
 #include <util/datetime/base.h>
 #include <util/stream/file.h>
 #include <util/stream/str.h>
-#include <util/string/builder.h>
 #include <util/string/cast.h>
 #include <util/system/hostname.h>
-
-#include <map>
 
 namespace NCloud::NBlockStore::NServer {
 
@@ -39,7 +36,6 @@ using namespace NCloud::NBlockStore::NDiscovery;
 
 TConfigInitializerCommon::TConfigInitializerCommon(TOptionsCommonPtr options)
     : Options(std::move(options))
-    , LatencySliThresholdsConfig(std::make_shared<TLatencySliThresholdsConfig>())
     , DynamicYamlConfigurationStaticallyEnabled(
           TServerAppConfig{}.GetDynamicYamlConfigurationEnabled())
 {}
@@ -68,63 +64,26 @@ void TConfigInitializerCommon::InitDiagnosticsConfig()
             diagnosticsConfig);
     }
 
-    SetupDiagnosticsConfig(diagnosticsConfig);
-    DiagnosticsConfig = std::make_shared<TDiagnosticsConfig>(diagnosticsConfig);
-}
-
-void TConfigInitializerCommon::SetupDiagnosticsConfig(
-    NProto::TDiagnosticsConfig& diagnosticsConfig)
-{
     if (Options->MonitoringPort) {
         diagnosticsConfig.SetNbsMonPort(Options->MonitoringPort);
     }
 
-    if (Options->LatencySliThresholdsFile) {
-        if (!LatencySliThresholdsConfig->IsFromFile()) {
-            NProto::TLatencySliThresholdsConfig thresholds;
-            ParseProtoTextFromFileRobust(
-                Options->LatencySliThresholdsFile,
-                thresholds);
-            LatencySliThresholdsConfig =
-                std::make_shared<TLatencySliThresholdsConfig>(
-                    std::move(thresholds));
-        }
-        diagnosticsConfig.MutableLatencySliThresholds()->CopyFrom(
-            LatencySliThresholdsConfig->GetProto().GetThresholds());
+    DiagnosticsConfig = std::make_shared<TDiagnosticsConfig>(diagnosticsConfig);
+}
+
+void TConfigInitializerCommon::InitLatencySliConfig()
+{
+    NProto::TLatencySliConfig proto;
+    if (Options->LatencySliConfigFile) {
+        ParseProtoTextFromFileRobust(Options->LatencySliConfigFile, proto);
     }
 
-    // Diagnose both configuration sources once when settings are applied,
-    // without adding logging to the request path.
-    auto warn = [&](const TString& message) {
+    LatencySliConfig = std::make_shared<TLatencySliConfig>(std::move(proto));
+    for (const auto& warning: LatencySliConfig->GetWarnings()) {
         if (Log.IsNotNullLog()) {
-            STORAGE_WARN("%s", message.c_str());
+            STORAGE_WARN("%s", warning.c_str());
         } else {
-            Cerr << message << Endl;
-        }
-    };
-    std::map<ui32, NProto::TLatencySliConfig> tables;
-    for (const auto& row: diagnosticsConfig.GetLatencySliThresholds()) {
-        if (!row.HasMediaKind()) {
-            warn("Ignoring latency SLI threshold without MediaKind");
-            continue;
-        }
-        if (!row.HasOperation()) {
-            warn("Ignoring latency SLI threshold without Operation");
-            continue;
-        }
-        *tables[row.GetMediaKind()].AddThresholds() = row;
-    }
-    for (auto& [mediaKind, proto]: tables) {
-        const TLatencySliConfig config(std::move(proto));
-        for (const bool write: {false, true}) {
-            if (!config.IsTableValid(write)) {
-                warn(
-                    TStringBuilder()
-                    << "Invalid or overlapping latency SLI thresholds for "
-                       "MediaKind="
-                    << mediaKind << ", Operation=" << (write ? "WRITE" : "READ")
-                    << "; requests in this table will be Unknown");
-            }
+            Cerr << warning << Endl;
         }
     }
 }
@@ -296,12 +255,6 @@ void TConfigInitializerCommon::InitSpdkEnvConfig()
 bool TConfigInitializerCommon::GetDynamicYamlConfigurationStaticallyEnabled() const
 {
     return DynamicYamlConfigurationStaticallyEnabled;
-}
-
-TLatencySliThresholdsConfigPtr
-TConfigInitializerCommon::GetLatencySliThresholdsConfig() const
-{
-    return LatencySliThresholdsConfig;
 }
 
 void TConfigInitializerCommon::SetupDiscoveryPorts(
