@@ -540,20 +540,25 @@ def test_run_preserves_scheduled_removals(
 
 
 @pytest.mark.parametrize(
-    "limit, offline, busy, other_states, previous_polls, expected_create, expected_broken",
+    "limit, offline, busy, other_states, previous_polls, expected_create, expected_broken, scheduler_name",
     [
-        (2, 1, 1, [], BROKEN_VM_OFFLINE_ITERATIONS - 2, 0, 0),
-        (2, 1, 1, [], BROKEN_VM_OFFLINE_ITERATIONS - 1, 0, 1),
-        (2, 2, 1, [], FLEET_OFFLINE_ITERATIONS - 2, 0, 0),
-        (2, 2, 0, [], FLEET_OFFLINE_ITERATIONS - 2, 0, 0),
-        (2, 2, 0, [], FLEET_OFFLINE_ITERATIONS - 1, 2, 1),
-        (2, 2, 0, ["CREATING"], FLEET_OFFLINE_ITERATIONS - 1, 1, 1),
-        (2, 2, 0, ["STARTING", "DELETING"], FLEET_OFFLINE_ITERATIONS - 1, 0, 1),
-        (2, 3, 0, ["CREATING", "DELETING"], FLEET_OFFLINE_ITERATIONS - 1, 0, 1),
-        (2, 0, 0, ["STOPPED"] * 4, 0, 0, 0),
-        (20, 19, 0, [], BROKEN_VM_OFFLINE_ITERATIONS - 1, 0, 0),
-        (20, 19, 0, [], FLEET_OFFLINE_ITERATIONS - 2, 0, 0),
-        (20, 19, 0, [], FLEET_OFFLINE_ITERATIONS - 1, 20, 5),
+        (2, 1, 1, [], BROKEN_VM_OFFLINE_ITERATIONS - 2, 0, 0, None),
+        (2, 1, 1, [], BROKEN_VM_OFFLINE_ITERATIONS - 1, 0, 1, None),
+        (2, 2, 1, [], FLEET_OFFLINE_ITERATIONS - 2, 0, 0, None),
+        (2, 2, 0, [], FLEET_OFFLINE_ITERATIONS - 2, 0, 0, None),
+        (2, 2, 0, [], FLEET_OFFLINE_ITERATIONS - 1, 2, 1, None),
+        (2, 2, 0, ["CREATING"], FLEET_OFFLINE_ITERATIONS - 1, 1, 1, None),
+        (2, 2, 0, ["STARTING", "DELETING"], FLEET_OFFLINE_ITERATIONS - 1, 0, 1, None),
+        (2, 3, 0, ["CREATING", "DELETING"], FLEET_OFFLINE_ITERATIONS - 1, 0, 1, None),
+        (2, 0, 0, ["STOPPED"] * 4, 0, 2, 0, None),
+        (2, 0, 0, ["ERROR"] * 4, 0, 2, 0, None),
+        (20, 19, 0, [], BROKEN_VM_OFFLINE_ITERATIONS - 1, 0, 0, None),
+        (20, 19, 0, [], FLEET_OFFLINE_ITERATIONS - 2, 0, 0, None),
+        (20, 19, 0, [], FLEET_OFFLINE_ITERATIONS - 1, 20, 5, None),
+        (20, 19, 1, [], BROKEN_VM_OFFLINE_ITERATIONS - 1, 0, 0, "vm-19"),
+        (20, 19, 1, [], FLEET_OFFLINE_ITERATIONS - 1, 0, 5, "vm-19"),
+        (20, 18, 2, [], BROKEN_VM_OFFLINE_ITERATIONS - 1, 0, 5, "vm-18"),
+        (20, 19, 1, [], BROKEN_VM_OFFLINE_ITERATIONS - 1, 0, 5, "vm-heavy"),
     ],
 )
 def test_run_waits_for_offline_vms_and_caps_total_vm_count(
@@ -566,6 +571,7 @@ def test_run_waits_for_offline_vms_and_caps_total_vm_count(
     previous_polls,
     expected_create,
     expected_broken,
+    scheduler_name,
 ):
     args = Namespace(
         github_repo_owner="ydb-platform",
@@ -621,11 +627,16 @@ def test_run_waits_for_offline_vms_and_caps_total_vm_count(
     )
     output = tmp_path / "github-output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    if scheduler_name:
+        monkeypatch.setenv("RUNNER_ENVIRONMENT", "self-hosted")
+        monkeypatch.setenv("RUNNER_NAME", scheduler_name)
     counts = {f"vm-{i}": previous_polls for i in range(offline)}
 
     result = asyncio.run(nebius_populate_vms.run(github, Mock(), args, counts))
 
     outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert outputs["RUNNING_VMS_COUNT"] == str(offline + busy)
+    assert int(outputs["DATE"]) > 0
     assert len(json.loads(outputs["VMS_TO_CREATE"])) == expected_create
     assert json.loads(outputs["VMS_TO_REMOVE"]) == []
     assert len(json.loads(outputs["BROKEN_VMS_TO_REMOVE"])) == expected_broken

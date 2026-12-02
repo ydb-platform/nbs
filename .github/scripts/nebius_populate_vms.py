@@ -30,7 +30,15 @@ FLEET_OFFLINE_ITERATIONS = 15
 BROKEN_VM_REMOVAL_BATCH_FRACTION = 0.25
 
 
-async def filter_instances(pool_instances, runners, args, now_ts, operation_service):
+async def filter_instances(
+    pool_instances,
+    runners,
+    args,
+    now_ts,
+    operation_service,
+    *,
+    scheduler_runner_name=None,
+):
     vms_to_remove = []
     broken_to_remove_candidates = []
     matched_vm_ids = []
@@ -48,6 +56,13 @@ async def filter_instances(pool_instances, runners, args, now_ts, operation_serv
             state,
         )
         if state != "RUNNING":
+            continue
+        if vm_id == scheduler_runner_name:
+            logger.info(
+                "Instance %s is running the scheduler, counting it as busy", vm_id
+            )
+            matched_vm_ids.append(vm_id)
+            busy_vm_ids.append(vm_id)
             continue
 
         # trying to calculate crashes by watching operation list for event "Recover instance"
@@ -293,12 +308,29 @@ def decide_scaling(
     return to_create, excess_idle, projected
 
 
-def output_empty_plan(running_vm_count: int, now_ts: int) -> None:
+def output_plan(
+    running_vm_count: int,
+    now_ts: int,
+    *,
+    vms_to_create: list[str],
+    vms_to_remove: list[str],
+    broken_vms_to_remove: list[str],
+) -> None:
     github_output(logger, "RUNNING_VMS_COUNT", str(running_vm_count))
-    github_output(logger, "VMS_TO_REMOVE", "[]")
-    github_output(logger, "VMS_TO_CREATE", "[]")
-    github_output(logger, "BROKEN_VMS_TO_REMOVE", "[]")
+    github_output(logger, "VMS_TO_REMOVE", json.dumps(vms_to_remove))
+    github_output(logger, "VMS_TO_CREATE", json.dumps(vms_to_create))
+    github_output(logger, "BROKEN_VMS_TO_REMOVE", json.dumps(broken_vms_to_remove))
     github_output(logger, "DATE", str(now_ts))
+
+
+def output_empty_plan(running_vm_count: int, now_ts: int) -> None:
+    output_plan(
+        running_vm_count,
+        now_ts,
+        vms_to_create=[],
+        vms_to_remove=[],
+        broken_vms_to_remove=[],
+    )
 
 
 # return True if we have something to create or remove
@@ -342,8 +374,12 @@ async def run(
         instance.status.state.name == "RUNNING" for instance in pool_instances
     )
     runners = list(repo.get_self_hosted_runners())
-    scheduler_runner_name = os.environ.get("RUNNER_NAME")
-    if os.environ.get("RUNNER_ENVIRONMENT") == "self-hosted" and any(
+    scheduler_runner_name = (
+        os.environ.get("RUNNER_NAME")
+        if os.environ.get("RUNNER_ENVIRONMENT") == "self-hosted"
+        else None
+    )
+    if scheduler_runner_name and any(
         runner.name == scheduler_runner_name and runner.status == "offline"
         for runner in runners
     ):
@@ -361,9 +397,17 @@ async def run(
         busy_vm_ids,
         vms_to_remove,
         broken_to_remove_candidates,
-    ) = await filter_instances(pool_instances, runners, args, now_ts, operation_client)
+    ) = await filter_instances(
+        pool_instances,
+        runners,
+        args,
+        now_ts,
+        operation_client,
+        scheduler_runner_name=scheduler_runner_name,
+    )
 
-    fleet_offline_threshold = min(running_vm_count, args.maximum_amount_of_vms_to_have)
+    peer_vm_count = running_vm_count - (scheduler_runner_name in busy_vm_ids)
+    fleet_offline_threshold = min(peer_vm_count, args.maximum_amount_of_vms_to_have)
     required_offline_iterations = (
         FLEET_OFFLINE_ITERATIONS
         if broken_to_remove_candidates
@@ -459,14 +503,19 @@ async def run(
     )
 
     # Removals run concurrently with creation and may fail or skip deletion.
+    # Stopped and failed VMs are left for manual recovery.
     total_vm_limit = args.maximum_amount_of_vms_to_have * 2
-    available_vm_slots = max(0, total_vm_limit - len(pool_instances))
+    occupied_vm_slots = sum(
+        instance.status.state.name not in {"STOPPED", "ERROR"}
+        for instance in pool_instances
+    )
+    available_vm_slots = max(0, total_vm_limit - occupied_vm_slots)
     if to_create > available_vm_slots:
         logger.info(
-            "Limiting VM creation from %d to %d with %d pool VMs present and a total limit of %d",
+            "Limiting VM creation from %d to %d with %d of %d pool VM slots occupied",
             to_create,
             available_vm_slots,
-            len(pool_instances),
+            occupied_vm_slots,
             total_vm_limit,
         )
         projected_vm_count -= to_create - available_vm_slots
@@ -497,9 +546,13 @@ async def run(
         else []
     )
 
-    github_output(logger, "VMS_TO_REMOVE", json.dumps(to_remove))
-    github_output(logger, "VMS_TO_CREATE", json.dumps(vms_to_create))
-    github_output(logger, "BROKEN_VMS_TO_REMOVE", json.dumps(broken_to_remove))
+    output_plan(
+        running_vm_count,
+        now_ts,
+        vms_to_create=vms_to_create,
+        vms_to_remove=to_remove,
+        broken_vms_to_remove=broken_to_remove,
+    )
     result = False
     if to_create > 0 or len(to_remove) > 0 or len(broken_to_remove) > 0:
         result = True
@@ -595,7 +648,7 @@ async def main():
         "--maximum-amount-of-vms-to-have",
         type=int,
         required=True,
-        help="Maximum healthy pool size. The total VM limit is twice this value.",
+        help="Maximum healthy pool size. The creation cap is twice this value and excludes STOPPED and ERROR VMs.",
     )
     parser.add_argument(
         "--extra-vms-if-needed",
