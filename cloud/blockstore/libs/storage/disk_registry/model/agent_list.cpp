@@ -519,6 +519,22 @@ void TAgentList::PublishCounters(TInstant now)
     RejectAgentTimeoutCounter.Publish(now);
 }
 
+void TAgentList::SetDeviceStateCounters(
+    const TString& agentId,
+    const TCountersByPhysicalDeviceName& countersByPhysicalDeviceName,
+    TPathAttachCounts paths,
+    i64 allocatedOnDetachedCount)
+{
+    const auto* index = AgentIdToIdx.FindPtr(agentId);
+    Y_DEBUG_ABORT_UNLESS(ComponentGroup && index);
+
+    AgentCounters.at(*index).SetDeviceStateCounters(
+        agentId,
+        countersByPhysicalDeviceName,
+        paths,
+        allocatedOnDetachedCount);
+}
+
 void TAgentList::UpdateCounters(
     const TString& agentId,
     const NProto::TAgentStats& stats,

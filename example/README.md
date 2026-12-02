@@ -30,6 +30,12 @@ Setup recreates both cells' YDB disks; run it only when initializing a fresh sta
 
 `prepare_cells.py` generates the NBS cells configurations for both cells and
 the second cell's YDB/NBS configurations from the shared source files.
+Each remote agent uses one sparse 4 GiB backing file containing four logical
+devices of 1 GiB at offsets 0, 1 GiB, 2 GiB, and 3 GiB. The file appears as one
+`device=…` block in Disk Registry monitoring. The local agent uses three
+separate 1 GiB files. Set `NBS_EXAMPLE_SPLIT_DEVICE=0` during setup to use
+separate 1 GiB files for the remote agents as well.
+
 To regenerate these configurations without initializing disks or certificates:
 
 ```bash
@@ -96,12 +102,8 @@ creating nonreplicated or mirrored disks. Secure erase starts after a 30-second
 cooldown; device readiness is visible in Disk Registry monitoring.
 The agent monitoring ports are 9100–9104.
 
-The example preserves the source stand's experimental storage settings,
-including RDMA and disk-agent chaos injection. For deterministic debugging,
-disable `ChaosConfig` in `setup_cell.sh` before setup. On a host without RDMA,
-set `UseRdma` and `UseNonreplicatedRdmaActor` to `false` in
-`nbs/nbs-storage.txt` and `nbs/nbs-storage2.txt`, and disable the RDMA endpoints
-in `nbs/nbs-rdma.txt`.
+The example enables disk-agent chaos injection. For deterministic debugging,
+disable `ChaosConfig` in `setup_cell.sh` before setup.
 
 ## Create and attach disk
 Run the following command in a new tab to create new disk:
