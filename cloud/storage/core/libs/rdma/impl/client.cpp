@@ -1688,7 +1688,8 @@ void TClientEndpoint::StartRequest(TRequestPtr request, TSendWr* send) noexcept
     if (req->EagerResponse) {
         msg->Out.Address = 0;
         msg->Out.RKey = 0;
-        msg->Out.Length = req->MaxResponseBytes;
+        msg->Out.Length =
+            Min(req->OutBuffer.Length, NegotiatedEagerResponseBytes);
     }
 
     req->State = ERequestState::Started;

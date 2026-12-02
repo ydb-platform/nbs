@@ -2765,6 +2765,7 @@ TEST(TRdmaClientTest, ShouldNegotiateEagerResponseBytesOnEveryConnect)
     };
 
     // flag and limit of the response payload
+    const TString limit0("\x02\x00\x00\x00\x00", 5);
     const TString limit128("\x02\x80\x00\x00\x00", 5);
     const TString limit256("\x02\x00\x01\x00\x00", 5);
     const TString limit1024("\x02\x00\x04\x00\x00", 5);
@@ -2786,11 +2787,17 @@ TEST(TRdmaClientTest, ShouldNegotiateEagerResponseBytesOnEveryConnect)
          .Options = limit256,
          .AcceptOptions = limit1024,
          .RecvPayloadBytes = 256},
-        // a server that does not send eager responses
+        // a server that knows nothing about eager responses
         {.ExternalData = "",
          .MaxEagerResponseBytes = 256,
          .Options = limit256,
          .AcceptOptions = "",
+         .RecvPayloadBytes = 0},
+        // a server that does not send them
+        {.ExternalData = "",
+         .MaxEagerResponseBytes = 256,
+         .Options = limit256,
+         .AcceptOptions = limit0,
          .RecvPayloadBytes = 0},
         {.ExternalData = "",
          .MaxEagerResponseBytes = 0,
@@ -3353,10 +3360,11 @@ TEST(TRdmaClientTest, ShouldNotBindResponseBufferForEagerResponses)
             ASSERT_EQ(testCase.EagerRequest ? 2 : 1, sentSges);
 
             if (testCase.EagerResponse) {
-                // nothing is exposed to the server
+                // nothing is exposed to the server, and the response may
+                // take the whole buffer as long as it stays an eager one
                 ASSERT_EQ(0u, sentOut.Address);
                 ASSERT_EQ(0u, sentOut.RKey);
-                ASSERT_EQ(testCase.ResponseBytes, sentOut.Length);
+                ASSERT_EQ(clientConfig->MaxEagerResponseBytes, sentOut.Length);
             } else {
                 ASSERT_NE(0u, sentOut.Address);
                 ASSERT_LE(testCase.ResponseBytes, sentOut.Length);

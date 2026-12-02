@@ -367,6 +367,7 @@ private:
     void ReadRequestData(TRequestPtr req, TSendWr* send) noexcept;
     void ReadRequestDataCompleted(TSendWr* send) noexcept;
     void ExecuteRequest(TRequestPtr req) noexcept;
+    void StartResponse(TRequestPtr req, TSendWr* send) noexcept;
     void WriteResponseData(TRequestPtr req, TSendWr* send) noexcept;
     void WriteResponseDataCompleted(TSendWr* send) noexcept;
     void SendResponse(TRequestPtr req, TSendWr* send) noexcept;
@@ -657,11 +658,7 @@ void TServerSession::HandleQueuedRequests() noexcept
                 break;
 
             case ERequestState::ExecuteRequest:
-                if (req->ResponseBytes > NegotiatedEagerResponseBytes) {
-                    WriteResponseData(std::move(req), send);
-                } else {
-                    SendResponse(std::move(req), send);
-                }
+                StartResponse(std::move(req), send);
                 break;
 
             default:
@@ -1026,16 +1023,41 @@ void TServerSession::RejectRequest(
     MaxInflightBytes -= req->Out.Length;
 
     if (auto* send = SendQueue.Pop()) {
-        if (req->ResponseBytes > NegotiatedEagerResponseBytes) {
-            WriteResponseData(std::move(req), send);
-        } else {
-            SendResponse(std::move(req), send);
-        }
+        StartResponse(std::move(req), send);
     } else {
         // no more WRs available
         Counters->RequestEnqueued();
         QueuedRequests.Enqueue(std::move(req));
     }
+}
+
+void TServerSession::StartResponse(TRequestPtr req, TSendWr* send) noexcept
+{
+    if (req->ResponseBytes <= NegotiatedEagerResponseBytes) {
+        SendResponse(std::move(req), send);
+        return;
+    }
+
+    if (NegotiatedEagerResponseBytes && !req->Out.RKey) {
+        RDMA_ERROR(
+            "request " << req->ReqId << " has no buffer for "
+                       << req->ResponseBytes
+                       << " bytes of response, the limit of an eager one is "
+                       << NegotiatedEagerResponseBytes);
+        Counters->Error();
+
+        req->Status = RDMA_PROTO_FAIL;
+        req->ResponseBytes = SerializeError(
+            E_ARGUMENT,
+            "response is too big",
+            static_cast<TStringBuf>(req->OutBuffer)
+                .Head(Min(req->Out.Length, NegotiatedEagerResponseBytes)));
+
+        SendResponse(std::move(req), send);
+        return;
+    }
+
+    WriteResponseData(std::move(req), send);
 }
 
 void TServerSession::ReadRequestData(TRequestPtr req, TSendWr* send) noexcept
@@ -1742,7 +1764,7 @@ private:
         rdma_cm_event* event,
         TServerConnection connection,
         ui32 eagerBytes,
-        ui32 eagerResponseBytes) noexcept;
+        ui32 clientEagerResponseBytes) noexcept;
     void HandleConnected(TServerSession* session) noexcept;
     void HandleDisconnected(TServerSession* session) noexcept;
     void Reject(rdma_cm_id* id, int status) noexcept;
@@ -2115,18 +2137,18 @@ void TServer::HandleConnectRequest(
         connectMsg->MaxEagerRequestBytes,
         Config->MaxEagerRequestBytes);
 
-    const ui32 eagerResponseBytes =
-        Min(clientEagerResponseBytes, Config->MaxEagerResponseBytes);
-
-    Accept(event, std::move(connection), eagerBytes, eagerResponseBytes);
+    Accept(event, std::move(connection), eagerBytes, clientEagerResponseBytes);
 }
 
 void TServer::Accept(
     rdma_cm_event* event,
     TServerConnection connection,
     ui32 eagerBytes,
-    ui32 eagerResponseBytes) noexcept
+    ui32 clientEagerResponseBytes) noexcept
 {
+    const ui32 eagerResponseBytes =
+        Min(clientEagerResponseBytes, Config->MaxEagerResponseBytes);
+
     auto session = std::make_shared<TServerSession>(
         Verbs,
         NVerbs::WrapPtr(event->id),
@@ -2155,7 +2177,7 @@ void TServer::Accept(
         TOptionWriter options(
             privateData + sizeof(acceptMsg),
             sizeof(privateData) - sizeof(acceptMsg));
-        if (eagerResponseBytes) {
+        if (clientEagerResponseBytes) {
             options.WriteValue<ui32>(
                 RDMA_CONNECT_OPTION_EAGER_RESPONSE_BYTES,
                 eagerResponseBytes);
