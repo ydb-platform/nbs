@@ -15,6 +15,7 @@
 #include <util/system/yassert.h>
 
 #include <optional>
+#include <type_traits>
 
 namespace NCloud {
 
@@ -235,6 +236,7 @@ struct TChunkSpan
 // and joins adjacent chunks into spans. getRange returns TBlobRange. The
 // ranges are not empty, go in ascending order and do not overlap.
 template <typename TGetRange>
+    requires std::is_invocable_r_v<TBlobRange, TGetRange&, size_t>
 TResultOrError<TVector<TChunkSpan>> FindChunkSpans(
     const TBlobChunkLayout& layout,
     size_t count,
@@ -273,6 +275,8 @@ TResultOrError<TVector<TChunkSpan>> FindChunkSpans(
 // start at offset from the beginning of the range. A range which crosses a
 // chunk boundary comes in several pieces. piece is valid until onData returns.
 template <typename TGetRange, typename TOnData>
+    requires std::is_invocable_r_v<TBlobRange, TGetRange&, size_t>
+        && std::is_invocable_v<TOnData&, size_t, ui64, TStringBuf>
 NProto::TError ReadRangesFromChunks(
     const TBlobChunkLayout& layout,
     const TRope& data,
