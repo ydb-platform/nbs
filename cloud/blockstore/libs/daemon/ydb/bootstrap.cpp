@@ -486,6 +486,7 @@ void TBootstrapYdb::InitConfigs()
     ConfigInitializer->InitStorageConfig();
     ConfigInitializer->InitDiskRegistryProxyConfig();
     ConfigInitializer->InitDiagnosticsConfig();
+    ConfigInitializer->InitLatencySliConfig();
     ConfigInitializer->InitStatsUploadConfig();
     ConfigInitializer->InitDiscoveryConfig();
     ConfigInitializer->InitSpdkEnvConfig();

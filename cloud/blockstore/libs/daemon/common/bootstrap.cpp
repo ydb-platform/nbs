@@ -881,6 +881,7 @@ void TBootstrapBase::InitDbgConfigs()
     ConfigInitializer->InitRdmaConfig();
     ConfigInitializer->InitDiskRegistryProxyConfig();
     ConfigInitializer->InitDiagnosticsConfig();
+    ConfigInitializer->InitLatencySliConfig();
     ConfigInitializer->InitDiscoveryConfig();
     ConfigInitializer->InitSpdkEnvConfig();
     ConfigInitializer->InitCellsConfig();
