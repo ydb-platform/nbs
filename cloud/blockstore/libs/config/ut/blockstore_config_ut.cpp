@@ -408,19 +408,63 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
             NConfig::EConfigIgnoreReason::RuntimeUpdateForbidden);
     }
 
-    // Check that the aggregate proto contains 20 top-level configuration
+    Y_UNIT_TEST(ShouldExposeStaticLatencySliSection)
+    {
+        NProto::TBlockstoreConfig base;
+        auto* section = base.MutableLatencySli();
+        section->SetEnabled(true);
+        auto* row = section->AddThresholds();
+        row->SetMediaKind(NCloud::NProto::STORAGE_MEDIA_SSD_LOCAL);
+        row->SetOperation(NProto::TLatencySliThreshold::READ);
+        row->SetEndBytes(8193);
+        row->SetThresholdUs(1000);
+
+        const auto config = MakeStartupBlockstoreConfig(
+            base, {}, std::make_shared<NStorage::TStorageConfigControls>(), {}).Config;
+        const auto& latencySli = config->GetLatencySliConfig();
+        UNIT_ASSERT(latencySli->GetEnabled());
+        const auto& table = latencySli->GetTable(row->GetMediaKind());
+        const auto& thresholds = table.GetThresholds(false);
+        UNIT_ASSERT_VALUES_EQUAL(1, thresholds.size());
+        UNIT_ASSERT_VALUES_EQUAL(1000, thresholds.front().ThresholdUs);
+    }
+
+    Y_UNIT_TEST(ShouldIgnoreDynamicLatencySliSection)
+    {
+        NProto::TBlockstoreConfig base;
+        base.MutableLatencySli()->SetEnabled(true);
+
+        NProto::TBlockstoreConfig dynamic;
+        auto* section = dynamic.MutableLatencySli();
+        section->SetEnabled(false);
+        auto* row = section->AddThresholds();
+        row->SetMediaKind(NCloud::NProto::STORAGE_MEDIA_SSD_LOCAL);
+        row->SetOperation(NProto::TLatencySliThreshold::READ);
+        row->SetEndBytes(4097);
+        row->SetThresholdUs(50);
+
+        const auto config = MakeStartupBlockstoreConfig(
+            base, dynamic, std::make_shared<NStorage::TStorageConfigControls>(), {}).Config;
+        const auto& latencySli = config->GetLatencySliConfig();
+        UNIT_ASSERT(latencySli->GetEnabled());
+        UNIT_ASSERT_VALUES_EQUAL(0,
+                                 latencySli->GetConfigProto().ThresholdsSize());
+    }
+
+    // Check that the aggregate proto contains 21 top-level configuration
     // sections, including the representative sections below.
     Y_UNIT_TEST(ShouldExposeCompleteAggregateSchema)
     {
         const auto* descriptor = NProto::TBlockstoreConfig::descriptor();
 
-        UNIT_ASSERT_VALUES_EQUAL(20, descriptor->field_count());
+        UNIT_ASSERT_VALUES_EQUAL(21, descriptor->field_count());
 
         // Selective check
         UNIT_ASSERT(descriptor->FindFieldByName("Server"));
         UNIT_ASSERT(descriptor->FindFieldByName("StorageService"));
         UNIT_ASSERT(descriptor->FindFieldByName("Features"));
         UNIT_ASSERT(descriptor->FindFieldByName("LocalNVMe"));
+        UNIT_ASSERT(descriptor->FindFieldByName("LatencySli"));
     }
 
     // Check presence for every singular scalar reachable from the aggregate,
@@ -1118,7 +1162,9 @@ root_kms: {address: kms}
         dynamicConfig.MutableStorageService()->SetSchemeShardDir("");
         dynamicConfig.MutableDiskAgent()->SetDedicatedDiskAgent(false);
         dynamicConfig.MutableDiskAgent()->SetEnabled(false);
+        dynamicConfig.MutableLatencySli();
         const THashSet<TString> expectedPaths = {
+            "LatencySli",
             "Server.ServerConfig.DynamicYamlConfigurationEnabled",
             "StorageService.ConfigDispatcherSettings",
             "StorageService.SchemeShardDir",
@@ -1222,6 +1268,19 @@ root_kms: {address: kms}
                          .GetServerConfig()
                          .HasDynamicYamlConfigurationEnabled());
         UNIT_ASSERT(!config.HasDiskAgent());
+    }
+
+    Y_UNIT_TEST(ShouldRemoveLatencySliAndPreserveSiblingSections)
+    {
+        NProto::TBlockstoreConfig config;
+        config.MutableLatencySli()->SetEnabled(true);
+        config.MutableServer()->MutableServerConfig()->SetPort(1234);
+
+        RemoveStaticOnlyBlockstoreFields(config);
+
+        UNIT_ASSERT(!config.HasLatencySli());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1234, config.GetServer().GetServerConfig().GetPort());
     }
 
     // Check that filtering preserves explicit defaults and sibling sections

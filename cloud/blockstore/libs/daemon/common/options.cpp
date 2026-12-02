@@ -57,6 +57,13 @@ TOptionsCommon::TOptionsCommon()
         .DefaultValue("")
         .StoreResult(&CellsConfig);
 
+    Opts.AddLongOption(
+            "latency-sli-file",
+            "text protobuf TLatencySliConfig (Enabled and Thresholds), "
+            "read once at startup")
+        .RequiredArgument("FILE")
+        .StoreResult(&LatencySliConfigFile);
+
     Opts.AddLongOption("temporary-server", "run temporary server for blue-green deployment")
         .NoArgument()
         .StoreTrue(&TemporaryServer);
