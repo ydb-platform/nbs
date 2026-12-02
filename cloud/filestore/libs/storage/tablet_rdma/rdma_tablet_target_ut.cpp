@@ -319,6 +319,24 @@ Y_UNIT_TEST_SUITE(TRdmaTabletTargetTest)
         UNIT_ASSERT_VALUES_EQUAL(10022, endpoint.GetPort());
     }
 
+    Y_UNIT_TEST(ShouldReturnTabletRequestTimeout)
+    {
+        NProto::TRdmaConfig config;
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::Minutes(1),
+            GetRdmaTabletRequestTimeout(config));
+
+        config.MutableTarget()->SetTabletRequestTimeout(30000);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::Seconds(30),
+            GetRdmaTabletRequestTimeout(config));
+
+        config.MutableTarget()->SetTabletRequestTimeout(0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::Zero(),
+            GetRdmaTabletRequestTimeout(config));
+    }
+
     Y_UNIT_TEST(ShouldReportCritEventAndStopServerWhenEndpointIsNotStarted)
     {
         TEnv env;

@@ -370,7 +370,7 @@ bool TIndexTabletActor::OnRenderAppHtmlPage(
 void TIndexTabletActor::OnDetach(const TActorContext& ctx)
 {
     Counters = nullptr;
-    UnregisterRdmaTablet();
+    UnregisterRdmaTablet(ctx);
 
     Die(ctx);
 }
@@ -389,7 +389,7 @@ void TIndexTabletActor::OnTabletDead(
 
     WorkerActors.clear();
     UnregisterFileStore(ctx);
-    UnregisterRdmaTablet();
+    UnregisterRdmaTablet(ctx);
 
     if (FastShardServer) {
         FastShardServer->UnregisterShard(GetFileSystemId());
@@ -2204,7 +2204,14 @@ void TIndexTabletActor::HandleRegisterRdmaPipeClient(
         error = MakeError(E_PRECONDITION_FAILED, "RDMA is not enabled");
     } else {
         FileSystemEventClients[pipeServerId] = ev->Sender;
-        RdmaTabletRegistry->RegisterPipe(pipeServerId, SelfId());
+        if (!RdmaForwarderId) {
+            RdmaForwarderId =
+                NCloud::Register(ctx, RdmaTabletRegistry->CreateForwarder());
+        }
+        RdmaTabletRegistry->RegisterPipe(
+            pipeServerId,
+            SelfId(),
+            RdmaForwarderId);
     }
 
     auto response = std::make_unique<TResponse>(error);
@@ -2223,10 +2230,18 @@ void TIndexTabletActor::UnregisterRdmaPipe(const TActorId& pipeServerId)
     }
 }
 
-void TIndexTabletActor::UnregisterRdmaTablet()
+void TIndexTabletActor::UnregisterRdmaTablet(const TActorContext& ctx)
 {
     if (RdmaTabletRegistry && Config->GetTabletDirectRdmaEnabled()) {
         RdmaTabletRegistry->UnregisterTablet(SelfId());
+    }
+
+    if (RdmaForwarderId) {
+        NCloud::Send(
+            ctx,
+            RdmaForwarderId,
+            std::make_unique<TEvents::TEvPoisonPill>());
+        RdmaForwarderId = {};
     }
 }
 

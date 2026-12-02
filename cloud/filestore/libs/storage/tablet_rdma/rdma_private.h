@@ -62,7 +62,6 @@ struct TEvRdmaTabletPrivate
         EvBegin = TFileStoreEventsPrivate::RDMA_START,
 
         EvTrackRequest = EvBegin + 1,
-        EvTabletGone,
 
         EvEnd
     };
@@ -88,27 +87,12 @@ struct TEvRdmaTabletPrivate
 
         ~TEvTrackRequest()
         {
-            // the event was dropped before the forwarder took the promise
+            // the forwarder stopped with its tablet before it took the promise
             if (Promise.Initialized() && !Promise.HasValue()) {
-                ReportTabletRdmaCritEvent(
-                    TStringBuilder()
-                    << "RDMA request was dropped before the forwarder took it"
-                    << ": tablet " << TabletActorId.ToString());
                 Promise.SetValue(TTabletTransportResponse(
                     MakeError(E_REJECTED, "rdma forwarder unavailable")));
             }
         }
-    };
-
-    // The tablet actor left the RDMA tablet registry.
-    struct TEvTabletGone
-        : public NActors::TEventLocal<TEvTabletGone, EvTabletGone>
-    {
-        const NActors::TActorId TabletActorId;
-
-        explicit TEvTabletGone(const NActors::TActorId& tabletActorId)
-            : TabletActorId(tabletActorId)
-        {}
     };
 };
 

@@ -55,6 +55,13 @@ NProto::TStorageConfig WithRdmaEnabled(NProto::TStorageConfig config)
     return config;
 }
 
+TTestEnvConfig WithRequestTimeout(TDuration requestTimeout)
+{
+    TTestEnvConfig config;
+    config.RdmaTabletRequestTimeout = requestTimeout;
+    return config;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 struct TEnv
@@ -75,22 +82,17 @@ struct TEnv
     {}
 
     TEnv(TDuration requestTimeout, NProto::TStorageConfig storageConfig)
-        : Env({}, WithRdmaEnabled(std::move(storageConfig)))
+        : Env(
+              WithRequestTimeout(requestTimeout),
+              WithRdmaEnabled(std::move(storageConfig)))
         , Runtime(Env.GetRuntime())
         , NodeIdx(Env.AddDynamicNode())
         , TabletId(Env.BootIndexTablet(NodeIdx))
         , Tablet(Runtime, NodeIdx, TabletId)
         , Registry(Env.GetRdmaTabletRegistry(Runtime.GetNodeId(NodeIdx)))
     {
-        ForwarderId = Runtime.Register(
-            CreateRdmaTabletForwarderActor(requestTimeout).release(),
-            NodeIdx);
-        Runtime.EnableScheduleForActor(ForwarderId);
-        Registry->AttachForwarder(ForwarderId);
-
         Handler = CreateActorSystemRdmaEndpointHandler(
             MakeIntrusive<TTestActorSystem>(Runtime, NodeIdx),
-            ForwarderId,
             Registry);
 
         Tablet.InitSession("client", "session");
@@ -184,6 +186,10 @@ struct TEnv
             !HasError(registered->Get()->GetError()),
             FormatError(registered->Get()->GetError()));
         pipe.Connection = Connect(pipe.ServerId);
+
+        ForwarderId = Registry->FindPipe(pipe.ServerId)->ForwarderId;
+        UNIT_ASSERT(ForwarderId);
+        Runtime.EnableScheduleForActor(ForwarderId);
         return pipe;
     }
 
@@ -406,7 +412,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
         env.Runtime.DispatchEvents({}, TDuration::MilliSeconds(10));
 
         const auto pipeServerId = env.Runtime.AllocateEdgeActor(env.NodeIdx);
-        env.Registry->RegisterPipe(pipeServerId, deadActorId);
+        env.Registry->RegisterPipe(pipeServerId, deadActorId, env.ForwarderId);
 
         auto response = env.Wait(env.Send(
             env.Tablet.CreateGetNodeAttrRequest(RootNodeId),
@@ -488,7 +494,15 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
                 new TEvents::TEvPoisonPill()),
             env.NodeIdx);
 
+        // sent before the forwarder handles the poison pill
+        auto queued = env.Send(env.Tablet.CreateGetNodeAttrRequest(RootNodeId));
+
         auto response = env.Wait(inFlight);
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
+            response.Error.GetCode());
+
+        response = env.Wait(queued);
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_REJECTED),
             response.Error.GetCode());
@@ -577,7 +591,10 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
 
         // a request that has passed the check of its pipe before the
         // disconnect reaches the tablet after it
-        env.Registry->RegisterPipe(env.Pipe.ServerId, tabletActorId);
+        env.Registry->RegisterPipe(
+            env.Pipe.ServerId,
+            tabletActorId,
+            env.ForwarderId);
 
         auto attr = env.Wait(env.Send(
             env.Tablet.CreateGetNodeAttrRequest(RootNodeId, "file"),

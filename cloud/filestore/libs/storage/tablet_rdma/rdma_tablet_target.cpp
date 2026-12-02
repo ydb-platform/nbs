@@ -1,7 +1,6 @@
 #include "rdma_tablet_target.h"
 
 #include "rdma_server_handler.h"
-#include "rdma_tablet_forwarder.h"
 
 #include <cloud/filestore/libs/diagnostics/critical_events.h>
 #include <cloud/filestore/libs/rdma/endpoint.h>
@@ -28,11 +27,12 @@ namespace {
 const TString DefaultListenAddress = "::";
 constexpr ui32 DefaultListenPort = 10021;
 
+constexpr TDuration DefaultTabletRequestTimeout = TDuration::Minutes(1);
+
 struct TRdmaTabletTargetConfig
 {
     TString ListenAddress = DefaultListenAddress;
     ui32 ListenPort = DefaultListenPort;
-    TDuration TabletRequestTimeout = TDuration::Minutes(1);
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -63,10 +63,6 @@ public:
 
     void Start() override
     {
-        const auto forwarderId = ActorSystem->Register(
-            CreateRdmaTabletForwarderActor(Config.TabletRequestTimeout));
-        Registry->AttachForwarder(forwarderId);
-
         NProto::TError error;
         try {
             Server->Start();
@@ -76,10 +72,7 @@ public:
                 Config.ListenPort,
                 Logging->CreateLog(
                     GetComponentName(TFileStoreComponents::RDMA)),
-                CreateActorSystemRdmaEndpointHandler(
-                    ActorSystem,
-                    forwarderId,
-                    Registry));
+                CreateActorSystemRdmaEndpointHandler(ActorSystem, Registry));
         } catch (...) {
             error = MakeError(E_FAIL, CurrentExceptionMessage());
         }
@@ -119,6 +112,16 @@ NProto::TRdmaEndpoint GetRdmaTabletEndpoint(const NProto::TRdmaConfig& config)
     return endpoint;
 }
 
+TDuration GetRdmaTabletRequestTimeout(const NProto::TRdmaConfig& config)
+{
+    const auto& target = config.GetTarget();
+    if (!target.HasTabletRequestTimeout()) {
+        return DefaultTabletRequestTimeout;
+    }
+
+    return TDuration::MilliSeconds(target.GetTabletRequestTimeout());
+}
+
 IStartablePtr CreateRdmaTabletTarget(
     const NProto::TRdmaConfig& config,
     ILoggingServicePtr logging,
@@ -135,10 +138,6 @@ IStartablePtr CreateRdmaTabletTarget(
     }
     if (endpoint.GetPort()) {
         targetConfig.ListenPort = endpoint.GetPort();
-    }
-    if (target.HasTabletRequestTimeout()) {
-        targetConfig.TabletRequestTimeout =
-            TDuration::MilliSeconds(target.GetTabletRequestTimeout());
     }
 
     return std::make_shared<TRdmaTabletTarget>(

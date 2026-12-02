@@ -92,6 +92,9 @@ struct TTestEnvConfig
         NFastShard::CreateFileSystemShardFactory(true /* runtimeEnabled */);
 
     NCloud::NStorage::NRdma::IClientPtr RdmaClient;
+
+    // Zero means no timeout.
+    TDuration RdmaTabletRequestTimeout;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

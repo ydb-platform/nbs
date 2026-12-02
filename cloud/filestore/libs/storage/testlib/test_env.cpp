@@ -492,7 +492,9 @@ TRdmaTabletRegistryPtr TTestEnv::GetRdmaTabletRegistry(ui32 nodeId)
         NProto::TRdmaEndpoint endpoint;
         endpoint.SetHost(TStringBuilder() << "rdma-node-" << nodeId);
         endpoint.SetPort(10021);
-        registry = std::make_shared<TRdmaTabletRegistry>(std::move(endpoint));
+        registry = std::make_shared<TRdmaTabletRegistry>(
+            std::move(endpoint),
+            Config.RdmaTabletRequestTimeout);
     }
     return registry;
 }

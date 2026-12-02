@@ -1,4 +1,3 @@
-#include "rdma_private.h"
 #include "rdma_tablet_registry.h"
 
 #include <cloud/filestore/libs/storage/testlib/tablet_client.h>
@@ -96,10 +95,10 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
 {
     Y_UNIT_TEST(ShouldFindTabletOfRegisteredPipe)
     {
-        TRdmaTabletRegistry registry({});
-        registry.RegisterPipe(MakeActorId(1), MakeActorId(10));
-        registry.RegisterPipe(MakeActorId(2), MakeActorId(10));
-        registry.RegisterPipe(MakeActorId(3), MakeActorId(20));
+        TRdmaTabletRegistry registry({}, TDuration::Zero());
+        registry.RegisterPipe(MakeActorId(1), MakeActorId(10), MakeActorId(11));
+        registry.RegisterPipe(MakeActorId(2), MakeActorId(10), MakeActorId(11));
+        registry.RegisterPipe(MakeActorId(3), MakeActorId(20), MakeActorId(21));
 
         UNIT_ASSERT_VALUES_EQUAL(
             MakeActorId(10),
@@ -117,9 +116,9 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
 
     Y_UNIT_TEST(ShouldUnregisterPipe)
     {
-        TRdmaTabletRegistry registry({});
-        registry.RegisterPipe(MakeActorId(1), MakeActorId(10));
-        registry.RegisterPipe(MakeActorId(2), MakeActorId(10));
+        TRdmaTabletRegistry registry({}, TDuration::Zero());
+        registry.RegisterPipe(MakeActorId(1), MakeActorId(10), MakeActorId(11));
+        registry.RegisterPipe(MakeActorId(2), MakeActorId(10), MakeActorId(11));
 
         registry.UnregisterPipe(MakeActorId(1));
         registry.UnregisterPipe(MakeActorId(3));
@@ -140,9 +139,9 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
 
     Y_UNIT_TEST(ShouldMovePipeRegisteredForAnotherTablet)
     {
-        TRdmaTabletRegistry registry({});
-        registry.RegisterPipe(MakeActorId(1), MakeActorId(10));
-        registry.RegisterPipe(MakeActorId(1), MakeActorId(20));
+        TRdmaTabletRegistry registry({}, TDuration::Zero());
+        registry.RegisterPipe(MakeActorId(1), MakeActorId(10), MakeActorId(11));
+        registry.RegisterPipe(MakeActorId(1), MakeActorId(20), MakeActorId(21));
 
         UNIT_ASSERT_VALUES_EQUAL(
             MakeActorId(20),
@@ -161,11 +160,11 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
 
     Y_UNIT_TEST(ShouldUnregisterOnlyPipesOfTablet)
     {
-        TRdmaTabletRegistry registry({});
-        registry.RegisterPipe(MakeActorId(1), MakeActorId(10));
-        registry.RegisterPipe(MakeActorId(2), MakeActorId(10));
+        TRdmaTabletRegistry registry({}, TDuration::Zero());
+        registry.RegisterPipe(MakeActorId(1), MakeActorId(10), MakeActorId(11));
+        registry.RegisterPipe(MakeActorId(2), MakeActorId(10), MakeActorId(11));
         // e.g. the next generation of the tablet
-        registry.RegisterPipe(MakeActorId(3), MakeActorId(20));
+        registry.RegisterPipe(MakeActorId(3), MakeActorId(20), MakeActorId(21));
 
         registry.UnregisterTablet(MakeActorId(10));
 
@@ -179,7 +178,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
             MakeActorId(20),
             FindTablet(registry, MakeActorId(3)));
 
-        registry.RegisterPipe(MakeActorId(1), MakeActorId(10));
+        registry.RegisterPipe(MakeActorId(1), MakeActorId(10), MakeActorId(11));
         UNIT_ASSERT_VALUES_EQUAL(
             MakeActorId(10),
             FindTablet(registry, MakeActorId(1)));
@@ -187,19 +186,20 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
 
     Y_UNIT_TEST(ShouldMarkPipeThatLeftRegistry)
     {
-        TRdmaTabletRegistry registry({});
-        registry.RegisterPipe(MakeActorId(1), MakeActorId(10));
-        registry.RegisterPipe(MakeActorId(2), MakeActorId(10));
-        registry.RegisterPipe(MakeActorId(3), MakeActorId(20));
+        TRdmaTabletRegistry registry({}, TDuration::Zero());
+        registry.RegisterPipe(MakeActorId(1), MakeActorId(10), MakeActorId(11));
+        registry.RegisterPipe(MakeActorId(2), MakeActorId(10), MakeActorId(11));
+        registry.RegisterPipe(MakeActorId(3), MakeActorId(20), MakeActorId(21));
 
         auto pipe1 = registry.FindPipe(MakeActorId(1));
         auto pipe2 = registry.FindPipe(MakeActorId(2));
         auto pipe3 = registry.FindPipe(MakeActorId(3));
         UNIT_ASSERT_VALUES_EQUAL(MakeActorId(1), pipe1->PipeServerId);
         UNIT_ASSERT_VALUES_EQUAL(MakeActorId(10), pipe1->TabletActorId);
+        UNIT_ASSERT_VALUES_EQUAL(MakeActorId(11), pipe1->ForwarderId);
         UNIT_ASSERT(!pipe1->Gone);
 
-        registry.RegisterPipe(MakeActorId(1), MakeActorId(10));
+        registry.RegisterPipe(MakeActorId(1), MakeActorId(10), MakeActorId(11));
         UNIT_ASSERT_EQUAL(pipe1, registry.FindPipe(MakeActorId(1)));
         UNIT_ASSERT(!pipe1->Gone);
 
@@ -211,7 +211,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
         UNIT_ASSERT(pipe2->Gone);
         UNIT_ASSERT(!pipe3->Gone);
 
-        registry.RegisterPipe(MakeActorId(3), MakeActorId(30));
+        registry.RegisterPipe(MakeActorId(3), MakeActorId(30), MakeActorId(31));
         UNIT_ASSERT(pipe3->Gone);
         UNIT_ASSERT(!registry.FindPipe(MakeActorId(3))->Gone);
     }
@@ -365,43 +365,36 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
             FindTablet(*env.Registry, nextPipeServerId));
     }
 
-    Y_UNIT_TEST(ShouldNotifyForwarderWhenTabletDies)
+    Y_UNIT_TEST(ShouldRegisterPipesWithForwarderOfTablet)
     {
-        using TEvTabletGone = TEvRdmaTabletPrivate::TEvTabletGone;
-
         TTabletEnv env;
-        auto& runtime = env.GetRuntime();
-        const auto forwarderId = runtime.AllocateEdgeActor(env.NodeIdx);
-        env.Registry->AttachForwarder(forwarderId);
+        TIndexTabletClient tablet(env.GetRuntime(), env.NodeIdx, env.TabletId);
+        tablet.RegisterRdmaPipeClient();
 
-        TIndexTabletClient tablet(runtime, env.NodeIdx, env.TabletId);
-        const auto tabletActorId = env.GetPipeServer().second;
+        const auto pipeServerId = env.GetPipeServer().first;
+        const auto forwarderId =
+            env.Registry->FindPipe(pipeServerId)->ForwarderId;
+        UNIT_ASSERT(forwarderId);
 
-        tablet.RebootTablet();
+        TIndexTabletClient other(env.GetRuntime(), env.NodeIdx, env.TabletId);
+        other.RegisterRdmaPipeClient();
 
-        auto gone = runtime.GrabEdgeEvent<TEvTabletGone>(
-            forwarderId,
-            TDuration::Seconds(10));
-        UNIT_ASSERT(gone);
-        UNIT_ASSERT_VALUES_EQUAL(tabletActorId, gone->Get()->TabletActorId);
-    }
+        UNIT_ASSERT_VALUES_EQUAL(2, env.PipeServers.size());
+        for (const auto& [serverId, tabletActorId]: env.PipeServers) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                forwarderId,
+                env.Registry->FindPipe(serverId)->ForwarderId);
+        }
 
-    Y_UNIT_TEST(ShouldNotNotifyForwarderWhenRdmaIsDisabledForFileSystem)
-    {
-        using TEvTabletGone = TEvRdmaTabletPrivate::TEvTabletGone;
-
-        TTabletEnv env{NProto::TStorageConfig()};
-        auto& runtime = env.GetRuntime();
-        const auto forwarderId = runtime.AllocateEdgeActor(env.NodeIdx);
-        env.Registry->AttachForwarder(forwarderId);
-
-        TIndexTabletClient tablet(runtime, env.NodeIdx, env.TabletId);
+        env.PipeServers.clear();
         tablet.RebootTablet();
         tablet.WaitReady();
+        tablet.RegisterRdmaPipeClient();
 
-        UNIT_ASSERT(!runtime.GrabEdgeEvent<TEvTabletGone>(
-            forwarderId,
-            TDuration::Seconds(1)));
+        const auto nextForwarderId =
+            env.Registry->FindPipe(env.GetPipeServer().first)->ForwarderId;
+        UNIT_ASSERT(nextForwarderId);
+        UNIT_ASSERT_VALUES_UNEQUAL(forwarderId, nextForwarderId);
     }
 }
 

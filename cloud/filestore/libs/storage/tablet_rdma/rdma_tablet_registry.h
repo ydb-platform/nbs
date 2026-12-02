@@ -5,6 +5,7 @@
 
 #include <contrib/ydb/library/actors/core/actorid.h>
 
+#include <util/datetime/base.h>
 #include <util/generic/hash.h>
 #include <util/generic/hash_set.h>
 #include <util/system/spinlock.h>
@@ -20,15 +21,18 @@ struct TRdmaTabletPipe
 {
     const NActors::TActorId PipeServerId;
     const NActors::TActorId TabletActorId;
+    const NActors::TActorId ForwarderId;
     // Set when the pipe leaves the registry.
     // Temporary while tablet disconnect is not equal to QP disconnect.
     std::atomic<bool> Gone = false;
 
     TRdmaTabletPipe(
             const NActors::TActorId& pipeServerId,
-            const NActors::TActorId& tabletActorId)
+            const NActors::TActorId& tabletActorId,
+            const NActors::TActorId& forwarderId)
         : PipeServerId(pipeServerId)
         , TabletActorId(tabletActorId)
+        , ForwarderId(forwarderId)
     {}
 };
 
@@ -46,25 +50,28 @@ class TRdmaTabletRegistry final
 {
 private:
     const NProto::TRdmaEndpoint Endpoint;
+    const TDuration TabletRequestTimeout;
 
     mutable TAdaptiveLock Lock;
     THashMap<NActors::TActorId, TRdmaTabletPipePtr> PipeServerToTabletPipe;
     THashMap<NActors::TActorId, THashSet<NActors::TActorId>>
         TabletToPipeServers;
-    NActors::TActorId ForwarderId;
 
 public:
-    explicit TRdmaTabletRegistry(NProto::TRdmaEndpoint endpoint);
-
-    void AttachForwarder(const NActors::TActorId& forwarderId);
+    TRdmaTabletRegistry(
+        NProto::TRdmaEndpoint endpoint,
+        TDuration tabletRequestTimeout);
 
     // Empty if the pipe server is not registered.
     TRdmaTabletPipePtr FindPipe(
         const NActors::TActorId& pipeServerId) const noexcept;
 
+    NActors::IActorPtr CreateForwarder() const override;
+
     void RegisterPipe(
         const NActors::TActorId& pipeServerId,
-        const NActors::TActorId& tabletActorId) override;
+        const NActors::TActorId& tabletActorId,
+        const NActors::TActorId& forwarderId) override;
 
     void UnregisterPipe(
         const NActors::TActorId& pipeServerId) noexcept override;
