@@ -33,6 +33,8 @@ resumes reading the raw value; it does not clamp the value returned by a getter.
 
 #include "config.h"
 
+#include <cloud/storage/core/config/markers.pb.h>
+#include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/proto_helpers.h>
 #include <cloud/storage/core/libs/features/features_config.h>
 #include <cloud/storage/core/protos/certificate.pb.h>
@@ -42,6 +44,7 @@ resumes reading the raw value; it does not clamp the value returned by a getter.
 #include <library/cpp/monlib/service/pages/templates.h>
 
 #include <util/generic/size_literals.h>
+#include <util/string/builder.h>
 #include <util/system/mutex.h>
 
 #include <google/protobuf/text_format.h>
@@ -205,6 +208,7 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(ConfigDispatcherSettings,                                              \
         NCloud::NProto::TConfigDispatcherSettings,                             \
         {}                                                                    )\
+    xxx(ConfigsDispatcherServiceEnabled,           bool,      false           )\
     xxx(YdbViewerServiceEnabled,              bool,                  false    )\
     xxx(LinkedDiskFillBandwidth,                                               \
         TVector<NProto::TLinkedDiskFillBandwidth>,                             \
@@ -656,7 +660,6 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
                                                                                \
     xxx(DiskPrefixLengthWithBlockChecksumsInBlobs, ui64,      0               )\
     xxx(CheckBlockChecksumsInBlobsUponRead,        bool,      false           )\
-    xxx(ConfigsDispatcherServiceEnabled,           bool,      false           )\
     xxx(CachedAcquireRequestLifetime,              TDuration, Seconds(40)     )\
                                                                                \
     xxx(UnconfirmedBlobCountHardLimit,             ui32,      1000            )\
@@ -818,6 +821,14 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(VolumeBalancerAutoWarningEnabled,           bool,       false         )\
     xxx(VolumeBalancerSufferCountThreshold,         ui32,       10            )\
     xxx(VolumeBalancerWarningSampleCount,           ui32,       20            )\
+
+// NOTE!
+// Mark the protobuf field for each RW parameter in
+// cloud/blockstore/config/storage.proto with
+// [(NMarkers.AllowRuntimeUpdate) = true].
+// This is required for dynamic configuration.
+// The corresponding unit test fails if the RW parameter's marker is missing
+// or false.
 
 // BLOCKSTORE_STORAGE_CONFIG_RW
 // clang-format on
@@ -1337,6 +1348,55 @@ struct TStorageConfig::TImpl
 
 ////////////////////////////////////////////////////////////////////////////////
 
+NCloud::NProto::TError TStorageConfig::VerifyParameterMarkers()
+{
+    const auto* descriptor = NProto::TStorageServiceConfig::descriptor();
+    const auto check =
+        [descriptor](const char* name, bool isRwParam) -> NCloud::NProto::TError
+    {
+        const auto* field = descriptor->FindFieldByName(name);
+        if (!field) {
+            return MakeError(
+                E_INVALID_STATE,
+                TStringBuilder() << "Storage parameter '" << name
+                                 << "' has no field in protobuf type '"
+                                 << descriptor->full_name() << "'");
+        }
+
+        const auto& options = field->options();
+        const bool allowed =
+            options.GetExtension(NCloud::NMarkers::AllowRuntimeUpdate);
+        if (allowed != isRwParam) {
+            return MakeError(
+                E_INVALID_STATE,
+                TStringBuilder()
+                    << (isRwParam ? "Read-Write (RW)" : "Read-Only (RO)")
+                    << " storage parameter '" << name << "' "
+                    << (isRwParam ? "must have " : "must not have ")
+                    << "[(NMarkers.AllowRuntimeUpdate) = true] proto marker "
+                    << "in '" << descriptor->full_name() << "' protobuf type");
+        }
+
+        return {};
+    };
+
+#define CHECK_RW(name, type, value)                                            \
+    if (auto error = check(#name, /*isRwParam=*/true); HasError(error)) {      \
+        return error;                                                          \
+    }
+    BLOCKSTORE_STORAGE_CONFIG_RW(CHECK_RW)
+#undef CHECK_RW
+
+#define CHECK_RO(name, type, value)                                            \
+    if (auto error = check(#name, /*isRwParam=*/false); HasError(error)) {     \
+        return error;                                                          \
+    }
+    BLOCKSTORE_STORAGE_CONFIG_RO(CHECK_RO)
+#undef CHECK_RO
+
+    return {};
+}
+
 TStorageConfig::TStorageConfig(
     NProto::TStorageServiceConfig storageServiceConfig,
     NFeatures::TFeaturesConfigPtr featuresConfig)
@@ -1638,6 +1698,11 @@ TStorageConfig::TValueByName TStorageConfig::GetValueByName(
     );
 
     return {value};
+}
+
+const NProto::TStorageServiceConfig& TStorageConfig::GetConfigProto() const
+{
+    return Impl->StorageServiceConfig;
 }
 
 NProto::TStorageServiceConfig

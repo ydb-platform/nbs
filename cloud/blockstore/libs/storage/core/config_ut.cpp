@@ -1,5 +1,7 @@
 #include "config.h"
 
+#include <cloud/storage/core/libs/common/error.h>
+
 #include <contrib/ydb/core/control/immediate_control_board_impl.h>
 
 #include <library/cpp/testing/unittest/registar.h>
@@ -93,8 +95,16 @@ void CheckUpdateDefaults(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-Y_UNIT_TEST_SUITE(TConfigTest)
+Y_UNIT_TEST_SUITE(TStorageConfigTest)
 {
+    // Verify that every TStorageConfig RW parameter has AllowRuntimeUpdate=true
+    // and every RO parameter has no AllowRuntimeUpdate=true proto marker.
+    Y_UNIT_TEST(ShouldAllowRuntimeUpdateForRwParameters)
+    {
+        const auto error = TStorageConfig::VerifyParameterMarkers();
+        UNIT_ASSERT_C(!HasError(error), error.GetMessage());
+    }
+
     // Check changed and unchanged ui32 defaults, including an explicit zero.
     Y_UNIT_TEST(ShouldUpdateDefaultsForUint32)
     {
