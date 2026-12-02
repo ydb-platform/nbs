@@ -2108,14 +2108,14 @@ func (s *storageYDB) baseDiskCreationFailed(
 	return tx.Commit(ctx)
 }
 
-func (s *storageYDB) getPoolConfig(
+func (s *storageYDB) getPoolConfigTx(
 	ctx context.Context,
-	session *persistence.Session,
+	tx *persistence.Transaction,
 	imageID string,
 	zoneID string,
 ) (*poolConfig, error) {
 
-	res, err := session.ExecuteRO(ctx, fmt.Sprintf(`
+	res, err := tx.Execute(ctx, fmt.Sprintf(`
 		--!syntax_v1
 		pragma TablePathPrefix = "%v";
 		declare $image_id as Utf8;
@@ -2240,7 +2240,7 @@ func (s *storageYDB) getPoolConfigsWithNonZeroCapacity(
 func (s *storageYDB) getBaseDisksScheduling(
 	ctx context.Context,
 	session *persistence.Session,
-) (baseDisks []BaseDisk, err error) {
+) (baseDisks []baseDisk, err error) {
 
 	defer s.metrics.StatCall("getBaseDisksScheduling")(&err)
 
@@ -2272,16 +2272,7 @@ func (s *storageYDB) getBaseDisksScheduling(
 		}
 	}
 
-	found, err := s.findBaseDisks(ctx, session, ids)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, baseDisk := range found {
-		baseDisks = append(baseDisks, baseDisk.toBaseDisk())
-	}
-
-	return baseDisks, nil
+	return s.findBaseDisks(ctx, session, ids)
 }
 
 func (s *storageYDB) takeBaseDisksToScheduleForPool(
@@ -2510,29 +2501,59 @@ func (s *storageYDB) takeBaseDisksToSchedule(
 
 	logging.Info(ctx, "Got %v base disks to schedule", len(scheduling))
 
+	type poolKey struct {
+		imageID string
+		zoneID  string
+	}
+
+	poolsWithCapacity := make(map[poolKey]bool, len(configs))
+	for _, config := range configs {
+		key := poolKey{config.imageID, config.zoneID}
+		poolsWithCapacity[key] = true
+	}
+
+	poolsWithScheduling := make(map[poolKey]bool)
+	configuredPools := make(map[poolKey]bool)
 	for _, disk := range scheduling {
-		if disk.SrcDisk != nil {
-			baseDisks = append(baseDisks, disk)
+		key := poolKey{disk.imageID, disk.zoneID}
+		poolsWithScheduling[key] = true
+
+		if disk.srcDiskID != "" || poolsWithCapacity[key] {
+			baseDisks = append(baseDisks, disk.toBaseDisk())
+			continue
+		}
+
+		// An overlay still needs its reserved base at zero capacity.
+		// Creating it from the image still requires a pool config.
+		if disk.activeSlots == 0 {
+			continue
+		}
+
+		configured, checked := configuredPools[key]
+		if !checked {
+			configured, err = s.isPoolConfigured(
+				ctx,
+				session,
+				disk.imageID,
+				disk.zoneID,
+			)
+			if err != nil {
+				return nil, err
+			}
+
+			configuredPools[key] = configured
+		}
+
+		if configured {
+			baseDisks = append(baseDisks, disk.toBaseDisk())
 		}
 	}
 
 	var toSchedule []poolConfig
-
 	for _, config := range configs {
-		alreadyScheduling := false
-
-		for _, disk := range scheduling {
-			if disk.ImageID == config.imageID && disk.ZoneID == config.zoneID {
-				alreadyScheduling = true
-				// Disks with SrcDisk were already added by the global path above.
-				if disk.SrcDisk == nil {
-					baseDisks = append(baseDisks, disk)
-				}
-			}
-		}
-
-		if alreadyScheduling {
-			// We have something to schedule, so skip this pool.
+		key := poolKey{config.imageID, config.zoneID}
+		if poolsWithScheduling[key] {
+			// Schedule existing work before generating more bases.
 			continue
 		}
 
@@ -3516,7 +3537,7 @@ func (s *storageYDB) retireBaseDisk(
 		imageSize = useImageSize
 	}
 
-	config, err := s.getPoolConfig(ctx, session, imageID, zoneID)
+	config, err := s.getPoolConfigTx(ctx, tx, imageID, zoneID)
 	if err != nil {
 		return nil, err
 	}
@@ -3590,6 +3611,15 @@ func (s *storageYDB) retireBaseDisk(
 		}
 
 		if baseDiskIndex >= len(baseDiskTransitions) {
+			if srcDisk == nil && config == nil {
+				return nil, errors.NewNonRetriableErrorf(
+					"cannot retire base disk %q: no pool config for image=%q zone=%q",
+					baseDiskID,
+					imageID,
+					zoneID,
+				)
+			}
+
 			// Base disk can be used as a source for other base disks only
 			// after its own creation is finished. In particular, this forbids
 			// chains of holds (see inflightDependents): base disk that holds

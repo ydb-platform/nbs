@@ -216,9 +216,8 @@ func TestStorageYDBIdleCleanupRaceWithAcquire(t *testing.T) {
 			raiseCapacity:  true,
 		},
 		{
-			name:           "legacy_image_source_requires_capacity_restore",
+			name:           "zero_capacity_without_source",
 			acquireOverlay: true,
-			raiseCapacity:  true,
 		},
 		{
 			name:         "zero_capacity_without_concurrent_acquire",
@@ -234,6 +233,8 @@ func TestStorageYDBIdleCleanupRaceWithAcquire(t *testing.T) {
 			defer db.Close(ctx)
 
 			maxActiveSlots := uint32(640)
+			useDiskSource := testCase.useSource ||
+				testCase.useOwnSource
 			config := makeDefaultConfig()
 			config.MaxActiveSlots = &maxActiveSlots
 			config.MaxBaseDiskUnits = &maxActiveSlots
@@ -350,11 +351,12 @@ func TestStorageYDBIdleCleanupRaceWithAcquire(t *testing.T) {
 			require.NotEmpty(t, info.TargetBaseDiskID)
 			require.NotEqual(t, info.BaseDiskID, info.TargetBaseDiskID)
 
-			if !testCase.useSource && !testCase.useOwnSource && testCase.capacity == 0 {
-				// Legacy nil-source targets wait for pool capacity to be restored.
-				toSchedule, err := storage.TakeBaseDisksToSchedule(ctx)
+			if !testCase.deletePool && testCase.capacity == 0 {
+				// Retirement preserves the configured capacity.
+				poolInfos, err := storage.GetReadyPoolInfos(ctx)
 				require.NoError(t, err)
-				require.Empty(t, toSchedule)
+				require.Len(t, poolInfos, 1)
+				require.Zero(t, poolInfos[0].Capacity)
 			}
 
 			if testCase.raiseCapacity {
@@ -398,7 +400,7 @@ func TestStorageYDBIdleCleanupRaceWithAcquire(t *testing.T) {
 			var scheduledIDs []string
 			for _, disk := range toSchedule {
 				scheduledIDs = append(scheduledIDs, disk.ID)
-				if testCase.useSource || testCase.useOwnSource {
+				if useDiskSource {
 					require.NotNil(t, disk.SrcDisk)
 					require.Equal(t, idleDisks[0].ID, disk.SrcDisk.DiskId)
 					require.Equal(t, "zone", disk.SrcDisk.ZoneId)
@@ -4279,4 +4281,184 @@ func TestStorageYDBShouldSpreadNewBaseDisksOverSrcBaseDisks(t *testing.T) {
 
 	err = storage.CheckConsistency(ctx)
 	require.NoError(t, err)
+}
+
+func TestStorageYDBRetireNeedsReplacementInDeletedPool(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	// Keep both bases alive after pool deletion. The fuller base needs
+	// two replacements for its slots, but only one ready slot is free.
+	config := makeDefaultConfig()
+	maxActiveSlots := uint32(2)
+	config.MaxActiveSlots = &maxActiveSlots
+	storage := newStorageWithConfig(
+		t,
+		ctx,
+		db,
+		config,
+		metrics.NewEmptyRegistry(),
+	).(*storageYDB)
+	createPoolWithReadyBaseDisks(t, ctx, storage, config, 2)
+
+	overlaysByBase := make(map[string][]*types.Disk)
+	for i := 0; i < 3; i++ {
+		overlay := &types.Disk{
+			ZoneId: "zone",
+			DiskId: fmt.Sprintf("overlay%d", i),
+		}
+		disk, err := storage.AcquireBaseDiskSlot(
+			ctx,
+			"image",
+			Slot{OverlayDisk: overlay},
+		)
+		require.NoError(t, err)
+		slots := overlaysByBase[disk.ID]
+		overlaysByBase[disk.ID] = append(slots, overlay)
+	}
+	require.Len(t, overlaysByBase, 2)
+
+	var sourceID, targetID string
+	for id, overlays := range overlaysByBase {
+		if len(overlays) == 2 {
+			sourceID = id
+		} else {
+			targetID = id
+		}
+	}
+	require.NotEmpty(t, sourceID)
+	require.NotEmpty(t, targetID)
+	require.NoError(t, storage.DeletePool(ctx, "image", "zone"))
+
+	// Reject the entire plan when the ready slot covers only one overlay.
+	infos, err := storage.RetireBaseDisk(ctx, sourceID, nil, 0)
+	require.ErrorIs(t, err, errors.NewEmptyNonRetriableError())
+	require.ErrorContains(t, err, "pool config")
+	require.Empty(t, infos)
+
+	var source baseDisk
+	var scheduling []baseDisk
+	err = db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			tx, err := session.BeginRWTransaction(ctx)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+
+			source, err = storage.getBaseDisk(ctx, tx, sourceID)
+			if err != nil {
+				return err
+			}
+			err = tx.Commit(ctx)
+			if err != nil {
+				return err
+			}
+			scheduling, err = storage.getBaseDisksScheduling(
+				ctx,
+				session,
+			)
+			return err
+		},
+	)
+	require.NoError(t, err)
+	require.False(t, source.retiring)
+	require.Empty(t, scheduling)
+
+	// A new retire can use the ready slot once only one overlay remains.
+	overlays := overlaysByBase[sourceID]
+	_, err = storage.ReleaseBaseDiskSlot(ctx, overlays[0])
+	require.NoError(t, err)
+	infos, err = storage.RetireBaseDisk(ctx, sourceID, nil, 0)
+	require.NoError(t, err)
+	require.Len(t, infos, 1)
+	require.Equal(t, targetID, infos[0].TargetBaseDiskID)
+	require.Equal(t, overlays[1].DiskId, infos[0].OverlayDisk.DiskId)
+	require.NoError(t, storage.OverlayDiskRebasing(ctx, infos[0]))
+	require.NoError(t, storage.OverlayDiskRebased(ctx, infos[0]))
+
+	retired, err := storage.IsBaseDiskRetired(ctx, sourceID)
+	require.NoError(t, err)
+	require.True(t, retired)
+	require.NoError(t, storage.CheckConsistency(ctx))
+}
+
+func TestStorageYDBSchedulesReservedReplacementAtZeroCapacity(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	// Leave an ordinary pool disk in scheduling without slot reservations.
+	config := makeDefaultConfig()
+	storage := newStorageWithConfig(
+		t,
+		ctx,
+		db,
+		config,
+		metrics.NewEmptyRegistry(),
+	)
+	bases := createPoolWithReadyBaseDisks(t, ctx, storage, config, 1)
+	err = storage.ConfigurePool(
+		ctx,
+		"image",
+		"zone",
+		config.GetMaxActiveSlots()+1,
+		0,
+	)
+	require.NoError(t, err)
+	prefill, err := storage.TakeBaseDisksToSchedule(ctx)
+	require.NoError(t, err)
+	require.Len(t, prefill, 1)
+	require.Nil(t, prefill[0].SrcDisk)
+
+	// Retirement reserves a slot on a separate replacement from the image.
+	overlay := &types.Disk{ZoneId: "zone", DiskId: "overlay"}
+	source, err := storage.AcquireBaseDiskSlot(
+		ctx,
+		"image",
+		Slot{OverlayDisk: overlay},
+	)
+	require.NoError(t, err)
+	require.Equal(t, bases[0].ID, source.ID)
+	infos, err := storage.RetireBaseDisk(ctx, source.ID, nil, 0)
+	require.NoError(t, err)
+	require.Len(t, infos, 1)
+	replacementID := infos[0].TargetBaseDiskID
+	require.NotEqual(t, prefill[0].ID, replacementID)
+
+	scheduled, err := storage.TakeBaseDisksToSchedule(ctx)
+	require.NoError(t, err)
+	require.Len(t, scheduled, 2)
+	require.ElementsMatch(
+		t,
+		[]string{prefill[0].ID, replacementID},
+		[]string{scheduled[0].ID, scheduled[1].ID},
+	)
+
+	// A ConfigurePool request can arrive after the retirement plan commits.
+	require.NoError(t, storage.ConfigurePool(ctx, "image", "zone", 0, 0))
+	scheduled, err = storage.TakeBaseDisksToSchedule(ctx)
+	require.NoError(t, err)
+	require.Len(t, scheduled, 1)
+	require.Equal(t, replacementID, scheduled[0].ID)
+	require.Nil(t, scheduled[0].SrcDisk)
+
+	poolInfos, err := storage.GetReadyPoolInfos(ctx)
+	require.NoError(t, err)
+	require.Len(t, poolInfos, 1)
+	require.Zero(t, poolInfos[0].Capacity)
+
+	// Image-based creation still requires a configured pool.
+	require.NoError(t, storage.DeletePool(ctx, "image", "zone"))
+	scheduled, err = storage.TakeBaseDisksToSchedule(ctx)
+	require.NoError(t, err)
+	require.Empty(t, scheduled)
 }
