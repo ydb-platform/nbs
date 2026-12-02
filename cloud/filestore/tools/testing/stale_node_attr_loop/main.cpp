@@ -1,7 +1,11 @@
 // This is an adopted reproduction scenario for a stale cache read
 // when unconfirmed writes were enabled. On each iteration it makes
 // two writes and then verifies that SEEK_END points to an expected
-// position. In the failure scenario SEEK_END returned a stale offset.
+// position. In the failure scenario SEEK_END returned a stale offset:
+//  - Write response is sent before AddBlob transaction completes.
+//  - In-memory cache is updated just CompleteTx_AddBlob call.
+// If an attribute read is issued between these two points, it may
+// get stale data from cache.
 
 #include <util/datetime/base.h>
 #include <util/stream/output.h>
