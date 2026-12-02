@@ -229,6 +229,10 @@ TBlockRange64 BuildRequestBlockRange(
     const ui32 blockSize);
 
 TBlockRange64 BuildRequestBlockRange(
+    const TEvVolume::TEvCheckRangeRequest& request,
+    const ui32 blockSize);
+
+TBlockRange64 BuildRequestBlockRange(
     const TEvDiskAgent::TEvWriteDeviceBlocksRequest& request);
 
 TBlockRange64 BuildRequestBlockRange(
