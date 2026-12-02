@@ -669,8 +669,10 @@ Y_UNIT_TEST_SUITE(TServerHandlerTest)
         serverStats->RequestStartedHandler = [&](TLog&, TMetricRequest& request,
                                                 TCallContext&, const TString&) {
             const ui64 bytes = !expectedUnaligned ? DefaultBlockSize
-                : request.RequestType == EBlockStoreRequest::ReadBlocks ? 11 * 512
-                : request.RequestType == EBlockStoreRequest::WriteBlocks ? 13 * 512
+                : request.RequestType == EBlockStoreRequest::ReadBlocks
+                    ? 11 * 512
+                : request.RequestType == EBlockStoreRequest::WriteBlocks
+                    ? 13 * 512
                 : 8 * 512;
             UNIT_ASSERT_VALUES_EQUAL(bytes, request.OriginalRequestBytes);
             ++startedRequests;

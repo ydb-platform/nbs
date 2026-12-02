@@ -1307,7 +1307,9 @@ Y_UNIT_TEST_SUITE(TServerTest)
                 const auto& response = future.GetValue(TDuration::Seconds(5));
                 UNIT_ASSERT(response == TVhostRequest::SUCCESS);
                 UNIT_ASSERT_VALUES_EQUAL(++expectedRequestCounter, requestCounter);
-                UNIT_ASSERT_VALUES_EQUAL(expectedRequestCounter, startedRequests);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    expectedRequestCounter,
+                    startedRequests);
             }
 
             {
@@ -1319,7 +1321,9 @@ Y_UNIT_TEST_SUITE(TServerTest)
                 const auto& response = future.GetValue(TDuration::Seconds(5));
                 UNIT_ASSERT(response == TVhostRequest::SUCCESS);
                 UNIT_ASSERT_VALUES_EQUAL(++expectedRequestCounter, requestCounter);
-                UNIT_ASSERT_VALUES_EQUAL(expectedRequestCounter, startedRequests);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    expectedRequestCounter,
+                    startedRequests);
             }
         };
 

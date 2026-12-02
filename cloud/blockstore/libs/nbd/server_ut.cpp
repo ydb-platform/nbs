@@ -989,7 +989,9 @@ Y_UNIT_TEST_SUITE(TServerTest)
 
             request->SetBlockSize(DefaultBlockSize);
             request->Sglist = TGuardedSgList(ResizeBlocks(
-                blocks, blocksCount, TString::TUninitialized(DefaultBlockSize)));
+                blocks,
+                blocksCount,
+                TString::TUninitialized(DefaultBlockSize)));
 
             firstFuture = bootstrap->GetClientEndpoint()->ReadBlocksLocal(
                 MakeIntrusive<TCallContext>(),
@@ -1000,7 +1002,8 @@ Y_UNIT_TEST_SUITE(TServerTest)
         }
 
         auto stopFuture = bootstrap->StopEndpointAsync();
-        // The endpoint has closed the connection while the backend read is pending.
+        // The endpoint has closed the connection while the backend read is
+        // pending.
         UNIT_ASSERT(firstFuture.Wait(TDuration::Seconds(5)));
         UNIT_ASSERT(!stopFuture.HasValue());
 
