@@ -208,6 +208,10 @@ func (t *migrateDiskTask) GetResponse() proto.Message {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+func (t *migrateDiskTask) getDiskOperationRequest() diskOperationRequest {
+	return t.request
+}
+
 func (t *migrateDiskTask) getSourceDiskIdTagStr() string {
 	return "source-disk-id=" +
 		t.request.Disk.ZoneId + "_" + t.request.Disk.DiskId
@@ -401,6 +405,14 @@ func (t *migrateDiskTask) deleteDstDisk(
 	return nil
 }
 
+func (t *migrateDiskTask) getLockTaskID(migrationTaskID string) string {
+	if t.request.GetPreventConcurrentDiskModifications() {
+		return migrationTaskID
+	}
+
+	return ""
+}
+
 func (t *migrateDiskTask) incrementFillGeneration(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
@@ -411,6 +423,7 @@ func (t *migrateDiskTask) incrementFillGeneration(
 	fillGeneration, err := t.resourceStorage.IncrementFillGeneration(
 		ctx,
 		t.request.Disk.DiskId,
+		t.getLockTaskID(execCtx.GetTaskID()),
 	)
 	if err != nil {
 		return 0, err
@@ -547,10 +560,11 @@ func (t *migrateDiskTask) finishMigration(
 		return err
 	}
 
+	migrationTaskID := execCtx.GetTaskID()
 	taskID, err := t.scheduler.ScheduleTask(
 		headers.SetIncomingIdempotencyKey(
 			ctx,
-			execCtx.GetTaskID()+"_delete_disk_from_incremental",
+			migrationTaskID+"_delete_disk_from_incremental",
 		),
 		"dataplane.DeleteDiskFromIncremental",
 		"",
@@ -576,6 +590,7 @@ func (t *migrateDiskTask) finishMigration(
 				t.request.Disk.DiskId,
 				t.request.Disk.ZoneId,
 				t.request.DstZoneId,
+				t.getLockTaskID(migrationTaskID),
 			)
 		},
 	)
