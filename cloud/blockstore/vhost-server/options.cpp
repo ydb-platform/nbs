@@ -33,14 +33,14 @@ void CheckOneOf(
 void TOptions::Parse(int argc, char** argv)
 {
     LatencySli.reset();
-    auto latencySli = TryParseLatencySliConfig(GetEnv("NBS_LATENCY_SLI_CONFIG"));
+    auto latencySli = TryParseLatencySliTable(GetEnv("NBS_LATENCY_SLI_CONFIG"));
     if (!latencySli) {
         // Logging is initialized after options parsing. A shadow metric must
         // not prevent the endpoint from starting with otherwise valid options.
         Cerr << "Invalid NBS_LATENCY_SLI_CONFIG; latency SLI disabled" << Endl;
     } else if (latencySli->GetEnabled()) {
-        LatencySli = std::make_shared<const TLatencySliConfig>(
-            std::move(*latencySli));
+        LatencySli =
+            std::make_shared<const TLatencySliTable>(std::move(*latencySli));
     }
 
     TOpts opts;

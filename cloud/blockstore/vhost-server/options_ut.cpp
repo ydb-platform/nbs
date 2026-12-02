@@ -33,9 +33,8 @@ Y_UNIT_TEST_SUITE(TOptionsTest)
             options.Parse(argv.size(), argv.data());
             return options;
         };
-        UNIT_ASSERT_VALUES_EQUAL(
-            "1;0:1:8193:1000",
-            SerializeLatencySliConfig(*parse().LatencySli));
+        UNIT_ASSERT_VALUES_EQUAL("1;0:1:8193:1000",
+                                 SerializeLatencySliTable(*parse().LatencySli));
         SetEnv("NBS_LATENCY_SLI_CONFIG", "");
         UNIT_ASSERT(!parse().LatencySli);
         UnsetEnv("NBS_LATENCY_SLI_CONFIG");

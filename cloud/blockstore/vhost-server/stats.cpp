@@ -79,12 +79,9 @@ void WriteSizes(NJsonWriter::TBuf& buf, const auto& hist, const auto& prevHist)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void DumpStats(
-    const TCompleteStats& completeStats,
-    TSimpleStats& old,
-    TDuration elapsed,
-    IOutputStream& stream,
-    ui64 cyclesPerMs, const TLatencySliConfig* latencySli, bool final)
+void DumpStats(const TCompleteStats& completeStats, TSimpleStats& old,
+               TDuration elapsed, IOutputStream& stream, ui64 cyclesPerMs,
+               const TLatencySliTable* latencySli, bool final)
 {
     const auto & stats = completeStats.SimpleStats;
 
@@ -131,7 +128,7 @@ void DumpStats(
         write("version", 3);
         write("fresh", completeStats.Fresh);
         buf.WriteKey("config_id");
-        buf.WriteString(GetLatencySliConfigFingerprint(*latencySli));
+        buf.WriteString(GetLatencySliTableFingerprint(*latencySli));
         buf.EndObject();
     }
 

@@ -133,7 +133,7 @@ private:
     NProto::TVolume Volume;
     TString ClientId;
     TAtomicStats CompletionStatsData;
-    TLatencySliConfigPtr LatencySli;
+    TLatencySliTablePtr LatencySli;
     bool ReadOnly = false;
     ui32 BlockSize = 0;
     ui32 SectorsToBlockShift = 0;

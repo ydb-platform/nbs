@@ -25,8 +25,8 @@ Y_UNIT_TEST_SUITE(TStatsTest)
     Y_UNIT_TEST(ShouldSnapshotConcurrentCompletions)
     {
         using namespace NCloud::NBlockStore;
-        const auto config = TryParseLatencySliConfig(
-            "1;0:1:8193:1000;1:1:8193:1000").value();
+        const auto config =
+            TryParseLatencySliTable("1;0:1:8193:1000;1:1:8193:1000").value();
         TAtomicStats producer;
         constexpr ui64 workerCount = 4;
         constexpr ui64 iterations = 3000;
@@ -51,7 +51,8 @@ Y_UNIT_TEST_SUITE(TStatsTest)
                         producer.Times[write].Increment(elapsed);
                         producer.Sizes[write].Increment(bytes);
                     }
-                    producer.RecordLatency(write, bytes, elapsed, failed, &config);
+                    producer.RecordLatency(write, bytes, elapsed, failed,
+                                           &config, true);
                 }
                 --running;
             });
@@ -105,26 +106,26 @@ Y_UNIT_TEST_SUITE(TStatsTest)
     {
         using namespace NCloud;
         using namespace NCloud::NBlockStore;
-        auto config = TryParseLatencySliConfig("1;0:1:8193:1000").value();
+        auto config = TryParseLatencySliTable("1;0:1:8193:1000").value();
         TAtomicStats producer;
         producer.RecordLatency(
             false, 4096, DurationToCyclesSafe(TDuration::MicroSeconds(500)),
-            false, &config);
+            false, &config, true);
         producer.RecordLatency(
             false, 4096, DurationToCyclesSafe(TDuration::MicroSeconds(1500)),
-            false, &config);
+            false, &config, true);
         producer.RecordLatency(
             false, 4096, DurationToCyclesSafe(TDuration::MicroSeconds(500)),
-            true, &config);
-        producer.RecordLatency(
-            true, 4096, DurationToCyclesSafe(TDuration::MicroSeconds(0)),
-            false, &config);
+            true, &config, true);
+        producer.RecordLatency(true, 4096,
+                               DurationToCyclesSafe(TDuration::MicroSeconds(0)),
+                               false, &config, true);
         TSimpleStats previous;
         TCompleteStats complete;
         complete.SimpleStats += producer;
         TStringStream stream;
         DumpStats(complete, previous, TDuration::Seconds(1), stream,
-            GetCyclesPerMillisecond(), &config);
+                  GetCyclesPerMillisecond(), &config, false);
         NJson::TJsonValue first;
         NJson::ReadJsonTree(stream.Str(), &first, true);
         UNIT_ASSERT_VALUES_EQUAL(1, first["read"]["latency_good"].GetUInteger());
@@ -135,11 +136,11 @@ Y_UNIT_TEST_SUITE(TStatsTest)
         UNIT_ASSERT_VALUES_EQUAL(3,
                                  first["latency_sli"]["version"].GetUInteger());
         UNIT_ASSERT_VALUES_EQUAL(
-            GetLatencySliConfigFingerprint(config),
+            "city128-v1:10251683818829023257:8940669223961903873",
             first["latency_sli"]["config_id"].GetString());
         TStringStream next;
         DumpStats(complete, previous, TDuration::Seconds(1), next,
-            GetCyclesPerMillisecond(), &config);
+                  GetCyclesPerMillisecond(), &config, false);
         NJson::TJsonValue second;
         NJson::ReadJsonTree(next.Str(), &second, true);
         UNIT_ASSERT_VALUES_EQUAL(1, second["read"]["latency_good"].GetUInteger());
@@ -148,25 +149,20 @@ Y_UNIT_TEST_SUITE(TStatsTest)
         UNIT_ASSERT_VALUES_EQUAL(1,
                                  second["latency_sli"]["fresh"].GetUInteger());
         UNIT_ASSERT_VALUES_EQUAL(
-            GetLatencySliConfigFingerprint(config),
+            GetLatencySliTableFingerprint(config),
             second["latency_sli"]["config_id"].GetString());
     }
 
     Y_UNIT_TEST(ShouldBoundSnapshotSizeForLargeThresholdTables)
     {
         using namespace NCloud::NBlockStore;
-        NProto::TLatencySliConfig proto;
-        proto.SetEnabled(true);
+        std::array<TVector<TLatencySliThreshold>, 2> rows;
         for (ui64 i = 0; i < 4096; ++i) {
-            auto* row = proto.AddThresholds();
-            row->SetOperation(NProto::TLatencySliThreshold::READ);
-            row->SetStartBytes(i);
-            row->SetEndBytes(i + 1);
-            row->SetThresholdUs(1000);
+            rows[0].push_back({i, i + 1, 1000});
         }
-        const TLatencySliConfig config(std::move(proto));
-        UNIT_ASSERT(config.IsTableValid(false));
-        UNIT_ASSERT(SerializeLatencySliConfig(config).size() > 65536);
+        const TLatencySliTable config(true, std::move(rows));
+        UNIT_ASSERT(config.IsValid(false));
+        UNIT_ASSERT(SerializeLatencySliTable(config).size() > 65536);
         TSimpleStats previous;
         TCompleteStats current;
         TStringStream output;
@@ -180,9 +176,8 @@ Y_UNIT_TEST_SUITE(TStatsTest)
         NJson::TJsonValue value;
         UNIT_ASSERT(NJson::ReadJsonTree(output.Str(), &value));
         UNIT_ASSERT_VALUES_EQUAL(1, value["final"].GetUInteger());
-        UNIT_ASSERT_VALUES_EQUAL(
-            GetLatencySliConfigFingerprint(config),
-            value["latency_sli"]["config_id"].GetString());
+        UNIT_ASSERT_VALUES_EQUAL(GetLatencySliTableFingerprint(config),
+                                 value["latency_sli"]["config_id"].GetString());
     }
 
     Y_UNIT_TEST(ShouldDumpStats)
@@ -204,7 +199,8 @@ Y_UNIT_TEST_SUITE(TStatsTest)
                 curStats.SimpleStats += s;
             }
 
-            DumpStats(curStats, prevStats, dt, ss, GetCyclesPerMillisecond());
+            DumpStats(curStats, prevStats, dt, ss, GetCyclesPerMillisecond(),
+                      nullptr, false);
 
             NJson::TJsonValue stats;
             NJson::ReadJsonTree(ss.Str(), &stats, true);

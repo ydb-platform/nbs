@@ -33,8 +33,8 @@ void CheckRdmaLatency(bool enabled)
         .ByteCount = 64_KB,
     });
     if (enabled) {
-        options.LatencySli = std::make_shared<const TLatencySliConfig>(
-            TryParseLatencySliConfig("1;0:4096:4097:1000;1:4096:4097:1000")
+        options.LatencySli = std::make_shared<const TLatencySliTable>(
+            TryParseLatencySliTable("1;0:4096:4097:1000;1:4096:4097:1000")
                 .value());
     }
 

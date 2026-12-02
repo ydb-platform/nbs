@@ -28,13 +28,10 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void CompleteRequestImpl(
-    TLog& log,
-    IEncryptor* encryptor,
-    TAioRequestHolder req,
-    vhd_bdev_io_result status,
-    TAtomicStats& stats,
-    const TLatencySliConfig* latencySli)
+void CompleteRequestImpl(TLog& log, IEncryptor* encryptor,
+                         TAioRequestHolder req, vhd_bdev_io_result status,
+                         TAtomicStats& stats,
+                         const TLatencySliTable* latencySli)
 {
     auto* bio = vhd_get_bdev_io(req->Io);
     const ui64 bytes = bio->total_sectors * VHD_SECTOR_SIZE;
@@ -69,9 +66,8 @@ void CompleteRequestImpl(
         stats.Sizes[bio->type].Increment(bytes);
     }
 
-    stats.RecordLatency(
-        bio->type == VHD_BDEV_WRITE, bytes, now - req->SubmitTs,
-        status != VHD_BDEV_SUCCESS, latencySli);
+    stats.RecordLatency(bio->type == VHD_BDEV_WRITE, bytes, now - req->SubmitTs,
+                        status != VHD_BDEV_SUCCESS, latencySli, true);
     vhd_complete_bio(req->Io, status);
 }
 
@@ -88,7 +84,7 @@ private:
 
     io_context_t Io = {};
     ui32 BlockSize = 0;
-    TLatencySliConfigPtr LatencySli;
+    TLatencySliTablePtr LatencySli;
 
     ui32 BatchSize = 0;
     TVector<TVector<iocb*>> Batches;

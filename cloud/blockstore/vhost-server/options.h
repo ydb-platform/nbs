@@ -23,7 +23,7 @@ struct TDeviceChunk
 
 struct TOptions
 {
-    TLatencySliConfigPtr LatencySli;
+    TLatencySliTablePtr LatencySli;
     TString SocketPath;
     TString DiskId;
     TString Serial;
