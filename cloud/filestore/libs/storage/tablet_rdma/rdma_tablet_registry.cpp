@@ -25,40 +25,46 @@ void TRdmaTabletRegistry::AttachForwarder(const TActorId& forwarderId)
     ForwarderId = forwarderId;
 }
 
-// TODO after #7890 we don't need find for every request, but it shouldn't be a
-// big problem anyway
-TActorId TRdmaTabletRegistry::FindTablet(
+TRdmaTabletPipePtr TRdmaTabletRegistry::FindPipe(
     const TActorId& pipeServerId) const noexcept
 {
     auto guard = Guard(Lock);
-    const auto* tabletActorId = Pipes.FindPtr(pipeServerId);
-    return tabletActorId ? *tabletActorId : TActorId();
+    const auto* pipe = PipeServerToTabletPipe.FindPtr(pipeServerId);
+    return pipe ? *pipe : nullptr;
 }
 
 void TRdmaTabletRegistry::RegisterPipe(
     const TActorId& pipeServerId,
     const TActorId& tabletActorId)
 {
-    auto guard = Guard(Lock);
-    TabletPipes[tabletActorId].insert(pipeServerId);
+    auto newPipe =
+        std::make_shared<TRdmaTabletPipe>(pipeServerId, tabletActorId);
 
-    auto [pipe, inserted] = Pipes.emplace(pipeServerId, tabletActorId);
-    if (!inserted && pipe->second != tabletActorId) {
-        EraseTabletPipe(pipe->second, pipeServerId);
-        pipe->second = tabletActorId;
+    auto guard = Guard(Lock);
+    TabletToPipeServers[tabletActorId].insert(pipeServerId);
+
+    auto [pipe, inserted] =
+        PipeServerToTabletPipe.emplace(pipeServerId, newPipe);
+    if (inserted || pipe->second->TabletActorId == tabletActorId) {
+        return;
     }
+
+    pipe->second->Gone = true;
+    EraseTabletPipe(pipe->second->TabletActorId, pipeServerId);
+    pipe->second = std::move(newPipe);
 }
 
 void TRdmaTabletRegistry::UnregisterPipe(const TActorId& pipeServerId) noexcept
 {
     auto guard = Guard(Lock);
-    auto pipe = Pipes.find(pipeServerId);
-    if (pipe == Pipes.end()) {
+    auto pipe = PipeServerToTabletPipe.find(pipeServerId);
+    if (pipe == PipeServerToTabletPipe.end()) {
         return;
     }
 
-    EraseTabletPipe(pipe->second, pipeServerId);
-    Pipes.erase(pipe);
+    pipe->second->Gone = true;
+    EraseTabletPipe(pipe->second->TabletActorId, pipeServerId);
+    PipeServerToTabletPipe.erase(pipe);
 }
 
 void TRdmaTabletRegistry::UnregisterTablet(
@@ -67,12 +73,16 @@ void TRdmaTabletRegistry::UnregisterTablet(
     TActorId forwarderId;
     {
         auto guard = Guard(Lock);
-        auto tablet = TabletPipes.find(tabletActorId);
-        if (tablet != TabletPipes.end()) {
+        auto tablet = TabletToPipeServers.find(tabletActorId);
+        if (tablet != TabletToPipeServers.end()) {
             for (const auto& pipeServerId: tablet->second) {
-                Pipes.erase(pipeServerId);
+                auto pipe = PipeServerToTabletPipe.find(pipeServerId);
+                if (pipe != PipeServerToTabletPipe.end()) {
+                    pipe->second->Gone = true;
+                    PipeServerToTabletPipe.erase(pipe);
+                }
             }
-            TabletPipes.erase(tablet);
+            TabletToPipeServers.erase(tablet);
         }
         forwarderId = ForwarderId;
     }
@@ -89,14 +99,14 @@ void TRdmaTabletRegistry::EraseTabletPipe(
     const TActorId& tabletActorId,
     const TActorId& pipeServerId) noexcept
 {
-    auto tablet = TabletPipes.find(tabletActorId);
-    if (tablet == TabletPipes.end()) {
+    auto tablet = TabletToPipeServers.find(tabletActorId);
+    if (tablet == TabletToPipeServers.end()) {
         return;
     }
 
     tablet->second.erase(pipeServerId);
     if (tablet->second.empty()) {
-        TabletPipes.erase(tablet);
+        TabletToPipeServers.erase(tablet);
     }
 }
 

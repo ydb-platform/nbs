@@ -15,6 +15,8 @@
 
 #include <google/protobuf/message.h>
 
+#include <util/string/builder.h>
+
 namespace NCloud::NFileStore::NStorage {
 
 namespace {
@@ -34,18 +36,15 @@ class TRequestHandler final
 private:
     const IRdmaTabletRequestHandlerPtr RequestHandler;
     const TEndpointFuture Endpoint;
-    const NActors::TActorId PipeServerId;
     TLog Log;
 
 public:
     TRequestHandler(
             IRdmaTabletRequestHandlerPtr requestHandler,
             TEndpointFuture endpoint,
-            const NActors::TActorId& pipeServerId,
             TLog log)
         : RequestHandler(std::move(requestHandler))
         , Endpoint(std::move(endpoint))
-        , PipeServerId(pipeServerId)
         , Log(std::move(log))
     {}
 
@@ -87,7 +86,6 @@ public:
             {
                 RequestHandler
                     ->HandleRequest(
-                        PipeServerId,
                         *envelope,
                         parsed.Data,
                         std::move(callContext))
@@ -194,15 +192,15 @@ class TEndpointHandler final
     : public IServerEndpointHandler
 {
 private:
-    const IRdmaTabletRequestHandlerPtr RequestHandler;
+    const IRdmaTabletEndpointHandlerPtr EndpointHandler;
     const TLog Log;
 
     NThreading::TPromise<std::weak_ptr<IServerEndpoint>> Endpoint =
         NThreading::NewPromise<std::weak_ptr<IServerEndpoint>>();
 
 public:
-    TEndpointHandler(IRdmaTabletRequestHandlerPtr requestHandler, TLog log)
-        : RequestHandler(std::move(requestHandler))
+    TEndpointHandler(IRdmaTabletEndpointHandlerPtr endpointHandler, TLog log)
+        : EndpointHandler(std::move(endpointHandler))
         , Log(std::move(log))
     {}
 
@@ -214,17 +212,26 @@ public:
     TResultOrError<TServerConnection> HandleConnect(
         TStringBuf externalData) override
     {
-        auto [pipeServerId, error] =
+        auto [pipeServerId, parseError] =
             TTabletRdmaProtocol::ParsePipeServerId(externalData);
+        if (HasError(parseError)) {
+            return parseError;
+        }
+
+        auto [requestHandler, error] =
+            EndpointHandler->HandleConnect(pipeServerId);
         if (HasError(error)) {
             return error;
         }
 
+        if (!requestHandler) {
+            return MakeError(E_INVALID_STATE, "no handler for the connection");
+        }
+
         return TServerConnection{
             .RequestHandler = std::make_shared<TRequestHandler>(
-                RequestHandler,
+                std::move(requestHandler),
                 Endpoint.GetFuture(),
-                pipeServerId,
                 Log),
             .ConnectionHandler = nullptr,
         };
@@ -235,32 +242,28 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void StartRdmaTabletEndpoint(
+NProto::TError StartRdmaTabletEndpoint(
     IServer& server,
     const TString& host,
     ui32 port,
     TLog log,
-    IRdmaTabletRequestHandlerPtr requestHandler)
+    IRdmaTabletEndpointHandlerPtr endpointHandler)
 {
     auto handler = std::make_shared<TEndpointHandler>(
-        std::move(requestHandler),
+        std::move(endpointHandler),
         std::move(log));
 
-    IServerEndpointPtr endpoint;
-    try {
-        endpoint = server.StartEndpoint(host, port, handler);
-    } catch (...) {
-        handler->SetEndpoint({});
-        throw;
-    }
+    auto endpoint = server.StartEndpoint(host, port, handler);
+    handler->SetEndpoint(endpoint);
 
     if (!endpoint) {
-        handler->SetEndpoint({});
-        STORAGE_THROW_SERVICE_ERROR(E_FAIL)
-            << "unable to start RDMA endpoint " << host << ":" << port;
+        return MakeError(
+            E_FAIL,
+            TStringBuilder()
+                << "unable to start RDMA endpoint " << host << ":" << port);
     }
 
-    handler->SetEndpoint(std::move(endpoint));
+    return NProto::TError();
 }
 
 }   // namespace NCloud::NFileStore::NStorage

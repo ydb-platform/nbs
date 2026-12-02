@@ -183,7 +183,7 @@ struct TEnv
         UNIT_ASSERT_C(
             !HasError(registered->Get()->GetError()),
             FormatError(registered->Get()->GetError()));
-        UNIT_ASSERT(Registry->FindTablet(serverId));
+        UNIT_ASSERT(Registry->FindPipe(serverId));
         return serverId;
     }
 

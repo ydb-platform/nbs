@@ -1,3 +1,4 @@
+#include "rdma_private.h"
 #include "rdma_server_handler.h"
 #include "rdma_tablet_forwarder.h"
 #include "rdma_tablet_registry.h"
@@ -43,6 +44,7 @@ struct TPipe
     TActorId Sender;
     TActorId ClientId;
     TActorId ServerId;
+    IRdmaTabletRequestHandlerPtr Connection;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -65,7 +67,7 @@ struct TEnv
 
     const TRdmaTabletRegistryPtr Registry;
     TActorId ForwarderId;
-    IRdmaTabletRequestHandlerPtr Handler;
+    IRdmaTabletEndpointHandlerPtr Handler;
     TPipe Pipe;
 
     explicit TEnv(TDuration requestTimeout)
@@ -86,7 +88,7 @@ struct TEnv
         Runtime.EnableScheduleForActor(ForwarderId);
         Registry->AttachForwarder(ForwarderId);
 
-        Handler = CreateActorSystemRdmaRequestHandler(
+        Handler = CreateActorSystemRdmaEndpointHandler(
             MakeIntrusive<TTestActorSystem>(Runtime, NodeIdx),
             ForwarderId,
             Registry);
@@ -95,16 +97,23 @@ struct TEnv
         Pipe = ConnectPipe();
     }
 
+    IRdmaTabletRequestHandlerPtr Connect(const TActorId& pipeServerId)
+    {
+        auto [connection, error] = Handler->HandleConnect(pipeServerId);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT(connection);
+        return connection;
+    }
+
     TFuture<TTabletTransportResponse> Send(
-        const TActorId& pipeServerId,
+        const IRdmaTabletRequestHandlerPtr& connection,
         ui32 methodId,
         TStringBuf body)
     {
         NProtoPrivate::TTabletRdmaRequest envelope;
         envelope.SetMethodId(methodId);
 
-        return Handler->HandleRequest(
-            pipeServerId,
+        return connection->HandleRequest(
             envelope,
             body,
             MakeIntrusive<TCallContextBase>(ui64{0}));
@@ -113,17 +122,17 @@ struct TEnv
     template <typename TRequest>
     TFuture<TTabletTransportResponse> Send(
         std::unique_ptr<TRequest> request,
-        const TActorId& pipeServerId)
+        const IRdmaTabletRequestHandlerPtr& connection)
     {
         TString body;
         Y_ABORT_UNLESS(request->Record.SerializeToString(&body));
-        return Send(pipeServerId, TRequest::EventType, body);
+        return Send(connection, TRequest::EventType, body);
     }
 
     template <typename TRequest>
     TFuture<TTabletTransportResponse> Send(std::unique_ptr<TRequest> request)
     {
-        return Send(std::move(request), Pipe.ServerId);
+        return Send(std::move(request), Pipe.Connection);
     }
 
     TTabletTransportResponse Wait(TFuture<TTabletTransportResponse> future)
@@ -174,7 +183,7 @@ struct TEnv
         UNIT_ASSERT_C(
             !HasError(registered->Get()->GetError()),
             FormatError(registered->Get()->GetError()));
-        UNIT_ASSERT(Registry->FindTablet(pipe.ServerId));
+        pipe.Connection = Connect(pipe.ServerId);
         return pipe;
     }
 
@@ -290,7 +299,8 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
 
         TEnv env(TDuration::Zero());
 
-        const auto tabletActorId = env.Registry->FindTablet(env.Pipe.ServerId);
+        const auto tabletActorId =
+            env.Registry->FindPipe(env.Pipe.ServerId)->TabletActorId;
         UNIT_ASSERT(tabletActorId);
 
         TActorId recipient;
@@ -329,7 +339,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
         for (const ui32 methodId: unsupported) {
             UNIT_ASSERT_C(!IsRdmaTabletMethod(methodId), methodId);
 
-            auto future = env.Send(env.Pipe.ServerId, methodId, "");
+            auto future = env.Send(env.Pipe.Connection, methodId, "");
             UNIT_ASSERT_C(future.HasValue(), methodId);
             UNIT_ASSERT_VALUES_EQUAL_C(
                 static_cast<ui32>(E_NOT_IMPLEMENTED),
@@ -343,7 +353,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
         TEnv env(TDuration::Zero());
 
         auto future = env.Send(
-            env.Pipe.ServerId,
+            env.Pipe.Connection,
             TEvService::EvCreateNodeRequest,
             TString(11, '\xff'));
         UNIT_ASSERT(future.HasValue());
@@ -352,29 +362,39 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
             future.GetValue().Error.GetCode());
     }
 
-    Y_UNIT_TEST(ShouldRejectRequestsForUnknownPipes)
+    Y_UNIT_TEST(ShouldRejectConnectsForUnknownPipes)
     {
         TEnv env(TDuration::Zero());
 
-        auto unknown = env.Send(
-            env.Tablet.CreateGetNodeAttrRequest(RootNodeId),
+        auto unknown = env.Handler->HandleConnect(
             env.Runtime.AllocateEdgeActor(env.NodeIdx));
-        UNIT_ASSERT(unknown.HasValue());
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_REJECTED),
-            unknown.GetValue().Error.GetCode());
+            unknown.GetError().GetCode());
 
         env.Runtime.ClosePipe(env.Pipe.ClientId, env.Pipe.Sender, env.NodeIdx);
         env.WaitUntil(
-            [&] { return !env.Registry->FindTablet(env.Pipe.ServerId); });
+            [&] { return !env.Registry->FindPipe(env.Pipe.ServerId); });
 
-        auto disconnected = env.Send(
-            env.Tablet.CreateGetNodeAttrRequest(RootNodeId),
-            env.Pipe.ServerId);
-        UNIT_ASSERT(disconnected.HasValue());
+        auto disconnected = env.Handler->HandleConnect(env.Pipe.ServerId);
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_REJECTED),
-            disconnected.GetValue().Error.GetCode());
+            disconnected.GetError().GetCode());
+    }
+
+    Y_UNIT_TEST(ShouldRejectRequestsOfDisconnectedPipes)
+    {
+        TEnv env(TDuration::Zero());
+
+        env.Runtime.ClosePipe(env.Pipe.ClientId, env.Pipe.Sender, env.NodeIdx);
+        env.WaitUntil(
+            [&] { return !env.Registry->FindPipe(env.Pipe.ServerId); });
+
+        auto future = env.Send(env.Tablet.CreateGetNodeAttrRequest(RootNodeId));
+        UNIT_ASSERT(future.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
+            future.GetValue().Error.GetCode());
     }
 
     Y_UNIT_TEST(ShouldRejectRequestsUndeliveredToTablet)
@@ -390,7 +410,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
 
         auto response = env.Wait(env.Send(
             env.Tablet.CreateGetNodeAttrRequest(RootNodeId),
-            pipeServerId));
+            env.Connect(pipeServerId)));
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_REJECTED),
             response.Error.GetCode());
@@ -415,6 +435,12 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_REJECTED),
             response.Error.GetCode());
+
+        auto stale = env.Send(env.Tablet.CreateGetNodeAttrRequest(RootNodeId));
+        UNIT_ASSERT(stale.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
+            stale.GetValue().Error.GetCode());
 
         env.Runtime.SetObserverFunc(&TTestActorRuntime::DefaultObserverFunc);
         env.Tablet.WaitReady();
@@ -543,17 +569,19 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
         const ui64 nodeId =
             CreateNode(env.Tablet, TCreateNodeArgs::File(RootNodeId, "file"));
 
-        const auto tabletActorId = env.Registry->FindTablet(env.Pipe.ServerId);
+        const auto tabletActorId =
+            env.Registry->FindPipe(env.Pipe.ServerId)->TabletActorId;
         env.Runtime.ClosePipe(env.Pipe.ClientId, env.Pipe.Sender, env.NodeIdx);
         env.WaitUntil(
-            [&] { return !env.Registry->FindTablet(env.Pipe.ServerId); });
+            [&] { return !env.Registry->FindPipe(env.Pipe.ServerId); });
 
-        // a request that has passed the registry lookup before the disconnect
-        // reaches the tablet after it
+        // a request that has passed the check of its pipe before the
+        // disconnect reaches the tablet after it
         env.Registry->RegisterPipe(env.Pipe.ServerId, tabletActorId);
 
         auto attr = env.Wait(env.Send(
-            env.Tablet.CreateGetNodeAttrRequest(RootNodeId, "file")));
+            env.Tablet.CreateGetNodeAttrRequest(RootNodeId, "file"),
+            env.Connect(env.Pipe.ServerId)));
         const auto& record = env.Record<NProto::TGetNodeAttrResponse>(attr);
         UNIT_ASSERT_VALUES_EQUAL(nodeId, record.GetNode().GetId());
         UNIT_ASSERT_VALUES_EQUAL(0, record.GetNodeCacheTTL());
@@ -597,6 +625,43 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
         UNIT_ASSERT_VALUES_EQUAL(
             0,
             GetStorageStats(env.Tablet).GetUnconfirmedDataCount());
+    }
+
+    Y_UNIT_TEST(ShouldMakeRequestCookieOfConnectionAndRequestIds)
+    {
+        const ui64 cookie = MakeRdmaRequestCookie(0x01020304, 0xfffffffe);
+        UNIT_ASSERT_VALUES_EQUAL(0x01020304fffffffeull, cookie);
+        UNIT_ASSERT_VALUES_EQUAL(0x01020304, GetRdmaConnectionId(cookie));
+        UNIT_ASSERT_VALUES_EQUAL(0xfffffffe, GetRdmaRequestId(cookie));
+    }
+
+    Y_UNIT_TEST(ShouldNotMixUpRequestsOfDifferentConnections)
+    {
+        TEnv env(TDuration::Zero());
+
+        const ui64 nodeId1 =
+            CreateNode(env.Tablet, TCreateNodeArgs::File(RootNodeId, "file1"));
+        const ui64 nodeId2 =
+            CreateNode(env.Tablet, TCreateNodeArgs::File(RootNodeId, "file2"));
+
+        const auto other = env.ConnectPipe();
+
+        auto attr1 = env.Send(
+            env.Tablet.CreateGetNodeAttrRequest(RootNodeId, "file1"));
+        auto attr2 = env.Send(
+            env.Tablet.CreateGetNodeAttrRequest(RootNodeId, "file2"),
+            other.Connection);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            nodeId1,
+            env.Record<NProto::TGetNodeAttrResponse>(env.Wait(attr1))
+                .GetNode()
+                .GetId());
+        UNIT_ASSERT_VALUES_EQUAL(
+            nodeId2,
+            env.Record<NProto::TGetNodeAttrResponse>(env.Wait(attr2))
+                .GetNode()
+                .GetId());
     }
 
     Y_UNIT_TEST(ShouldDeduplicateRequestsRetriedOverPipe)

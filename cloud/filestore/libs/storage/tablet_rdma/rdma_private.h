@@ -36,6 +36,25 @@ namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The cookie of a request sent to a tablet: the id of the RDMA connection and
+// the id of the request within the connection.
+inline ui64 MakeRdmaRequestCookie(ui32 connectionId, ui32 requestId)
+{
+    return (static_cast<ui64>(connectionId) << 32) | requestId;
+}
+
+inline ui32 GetRdmaConnectionId(ui64 cookie)
+{
+    return static_cast<ui32>(cookie >> 32);
+}
+
+inline ui32 GetRdmaRequestId(ui64 cookie)
+{
+    return static_cast<ui32>(cookie);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 struct TEvRdmaTabletPrivate
 {
     enum EEvents

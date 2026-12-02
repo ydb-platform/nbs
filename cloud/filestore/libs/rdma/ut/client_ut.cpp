@@ -116,7 +116,6 @@ struct TTestResponseHandler final
 struct TTestRequestHandler final
     : public IRdmaTabletRequestHandler
 {
-    NActors::TActorId PipeServerId;
     NProtoPrivate::TTabletRdmaRequest Envelope;
     TString Body;
 
@@ -124,17 +123,35 @@ struct TTestRequestHandler final
         NewPromise<TTabletTransportResponse>();
 
     TFuture<TTabletTransportResponse> HandleRequest(
-        const NActors::TActorId& pipeServerId,
         const NProtoPrivate::TTabletRdmaRequest& envelope,
         TStringBuf requestBody,
         TCallContextBasePtr callContext) override
     {
         Y_UNUSED(callContext);
 
-        PipeServerId = pipeServerId;
         Envelope = envelope;
         Body = TString(requestBody);
         return Response.GetFuture();
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TTestEndpointHandler final
+    : public IRdmaTabletEndpointHandler
+{
+    const IRdmaTabletRequestHandlerPtr RequestHandler;
+    NActors::TActorId PipeServerId;
+
+    explicit TTestEndpointHandler(IRdmaTabletRequestHandlerPtr requestHandler)
+        : RequestHandler(std::move(requestHandler))
+    {}
+
+    TResultOrError<IRdmaTabletRequestHandlerPtr> HandleConnect(
+        const NActors::TActorId& pipeServerId) override
+    {
+        PipeServerId = pipeServerId;
+        return RequestHandler;
     }
 };
 
@@ -283,13 +300,16 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         {
             auto requestHandler = std::make_shared<TTestRequestHandler>();
             requestHandler->Response.SetValue(std::move(serverResponse));
+            auto endpointHandler =
+                std::make_shared<TTestEndpointHandler>(requestHandler);
 
-            StartRdmaTabletEndpoint(
+            auto startError = StartRdmaTabletEndpoint(
                 *server,
                 "::1",
                 10021,
                 CreateLoggingService("console")->CreateLog("NFS_RDMA"),
-                requestHandler);
+                endpointHandler);
+            UNIT_ASSERT_C(!HasError(startError), FormatError(startError));
 
             request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
 
@@ -305,7 +325,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
 
             UNIT_ASSERT_VALUES_EQUAL(
                 pipeServerId,
-                requestHandler->PipeServerId);
+                endpointHandler->PipeServerId);
             UNIT_ASSERT_VALUES_EQUAL(
                 100,
                 requestHandler->Envelope.GetMethodId());
