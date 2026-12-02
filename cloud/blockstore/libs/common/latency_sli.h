@@ -39,6 +39,7 @@ public:
     TLatencySliConfig() = default;
     explicit TLatencySliConfig(NProto::TLatencySliConfig proto);
 
+    // Returns the original input, including rows excluded from GetThresholds().
     const NProto::TLatencySliConfig& GetProto() const
     {
         return Proto;
