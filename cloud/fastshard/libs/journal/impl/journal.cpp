@@ -28,14 +28,14 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-ui64 PageCountOf(const TPageRangeRef& ref)
-{
-    return ref.PageCount;
-}
-
 ui64 PageCountOf(const TPageRange& range)
 {
     return range.Pages.size();
+}
+
+ui64 PageCountOf(const TPageRangeView& view)
+{
+    return view.Pages.size();
 }
 
 ui64 PageCountOf(const TPageMapping& mapping)
@@ -43,14 +43,14 @@ ui64 PageCountOf(const TPageMapping& mapping)
     return mapping.Location.PageCount;
 }
 
-ui64 FirstPageNoOf(const TPageRangeRef& ref)
-{
-    return ref.FirstPageNo;
-}
-
 ui64 FirstPageNoOf(const TPageRange& range)
 {
     return range.FirstPageNo;
+}
+
+ui64 FirstPageNoOf(const TPageRangeView& view)
+{
+    return view.FirstPageNo;
 }
 
 ui64 FirstPageNoOf(const TPageMapping& mapping)
@@ -138,6 +138,58 @@ ui64 GetPageCount(const TVector<TPageMapping>& mappings)
     }
 
     return pageCount;
+}
+
+// Splits the buffers of the requested pages into two lists:
+// - journalViews: pages that are in the journal. Each view has the page
+//   number in the data store.
+// - missingViews: pages that are not in the journal. Each view keeps the
+//   requested page number.
+// The lookup must list its mappings and missing ranges in the request order.
+void SplitPageRangeViews(
+    const TVector<TPageRangeView>& rangeViews,
+    const TLogPageIndex::TLookupResult& lookup,
+    TVector<TPageRangeView>* journalViews,
+    TVector<TPageRangeView>* missingViews)
+{
+    journalViews->reserve(lookup.Mappings.size());
+    missingViews->reserve(lookup.MissingRanges.size());
+
+    auto mapping = lookup.Mappings.begin();
+    auto missing = lookup.MissingRanges.begin();
+
+    for (const auto& view: rangeViews) {
+        const ui64 from = view.FirstPageNo;
+        const ui64 to = from + view.Pages.size();
+
+        auto slice = [&](ui64 pageNo, ui64 pageCount)
+        {
+            const auto first = view.Pages.begin() + (pageNo - from);
+            return TVector<TArrayRef<char>>(first, first + pageCount);
+        };
+
+        for (; mapping != lookup.Mappings.end() && from <= mapping->PageNo &&
+               mapping->PageNo < to;
+             ++mapping)
+        {
+            journalViews->push_back(
+                {.FirstPageNo = mapping->Location.FirstPageNo,
+                 .Pages = slice(mapping->PageNo, mapping->Location.PageCount)});
+        }
+
+        for (; missing != lookup.MissingRanges.end() &&
+               from <= missing->FirstPageNo && missing->FirstPageNo < to;
+             ++missing)
+        {
+            missingViews->push_back(
+                {.FirstPageNo = missing->FirstPageNo,
+                 .Pages = slice(missing->FirstPageNo, missing->PageCount)});
+        }
+    }
+
+    Y_ABORT_UNLESS(
+        mapping == lookup.Mappings.end() &&
+        missing == lookup.MissingRanges.end());
 }
 
 // Fills the page ranges of a record with the buffers read for its mappings -
@@ -346,7 +398,7 @@ public:
         ui64 prevLsn) override;
 
     [[nodiscard]] TResultOrError<TJournalReadResult> Read(
-        TVector<TPageRangeRef> rangeRefs) const override;
+        TVector<TPageRangeView> rangeViews) const override;
 
     [[nodiscard]] TResultOrError<TJournalTail> ReadTail(
         ui64 afterLsn,
@@ -385,9 +437,10 @@ private:
 
     void IndexChainedRecords();
 
-    static TResultOrError<TReadPagesResult> OnRead(
-        const TLogPageIndex::TLookupResult& lookup,
-        TResultOrError<TVector<TBuffer>> buffersOrError);
+    static TResultOrError<ui64> OnRead(
+        const TVector<TPageRangeView>& journalViews,
+        ui64 lastIndexedLsn,
+        const TResultOrError<TVector<TBuffer>>& buffersOrError);
 
     NProto::TError ReadPageRanges(
         const TVector<TPageMapping>& mappings,
@@ -861,9 +914,11 @@ void TJournal::IndexChainedRecords()
 }
 
 TResultOrError<TJournalReadResult> TJournal::Read(
-    TVector<TPageRangeRef> rangeRefs) const
+    TVector<TPageRangeView> rangeViews) const
 {
-    auto err = ValidatePageRanges(rangeRefs, DevicePageCount);
+    using TResult = TResultOrError<ui64>;
+
+    auto err = ValidatePageRanges(rangeViews, DevicePageCount);
     if (HasError(err)) {
         return err;
     }
@@ -883,19 +938,30 @@ TResultOrError<TJournalReadResult> TJournal::Read(
     // flushed records - the reader takes their pages from the device
     //
 
-    auto lookup = LogPageIndex.Lookup(rangeRefs, lsnBarrierGuard->GetLsn());
+    auto lookup = LogPageIndex.Lookup(
+        MakePageRangeRefs(rangeViews),
+        lsnBarrierGuard->GetLsn());
+
+    //
+    // Hand the buffers of the missing pages back to the caller and keep the
+    // ones of the journalled pages
+    //
 
     TJournalReadResult result;
-    result.MissingRanges = std::move(lookup.MissingRanges);
+    TVector<TPageRangeView> journalViews;
+    SplitPageRangeViews(
+        rangeViews,
+        lookup,
+        &journalViews,
+        &result.MissingRanges);
 
     //
     // Answer at once when no requested page is in the journal - there is
     // nothing to read from the data store
     //
 
-    if (lookup.Mappings.empty()) {
-        result.Future = MakeFuture<TResultOrError<TReadPagesResult>>(
-            TReadPagesResult{.LastAckedLsn = lookup.LastIndexedLsn});
+    if (journalViews.empty()) {
+        result.Future = MakeFuture<TResult>(lookup.LastIndexedLsn);
         return result;
     }
 
@@ -908,44 +974,35 @@ TResultOrError<TJournalReadResult> TJournal::Read(
 
     result.Future = future.Apply(
         [lsnBarrierGuard = std::move(lsnBarrierGuard),
-         lookup = std::move(lookup)](auto future)
+         journalViews = std::move(journalViews),
+         lastIndexedLsn = lookup.LastIndexedLsn](const auto& future)
         {
             // Release the flushed lsn when the read is done and not when the
             // callback object is destroyed, which can be much later
             auto guard = std::move(*lsnBarrierGuard);
 
-            return OnRead(lookup, future.ExtractValue());
+            return OnRead(journalViews, lastIndexedLsn, future.GetValue());
         });
 
     return result;
 }
 
-TResultOrError<TReadPagesResult> TJournal::OnRead(
-    const TLogPageIndex::TLookupResult& lookup,
-    TResultOrError<TVector<TBuffer>> buffersOrError)
+TResultOrError<ui64> TJournal::OnRead(
+    const TVector<TPageRangeView>& journalViews,
+    ui64 lastIndexedLsn,
+    const TResultOrError<TVector<TBuffer>>& buffersOrError)
 {
     if (HasError(buffersOrError)) {
         return buffersOrError.GetError();
     }
 
-    //
-    // Return the journalled pages as they are: they are in the order of the
-    // mappings, and that is the order of the request
-    //
-
-    auto pages = buffersOrError.ExtractResult();
-
-    const ui64 pageCount = GetPageCount(lookup.Mappings);
-    if (pages.size() != pageCount) {
-        return MakeError(
-            E_INVALID_STATE,
-            TStringBuilder() << "the journal read " << pages.size()
-                             << " pages, expected " << pageCount);
+    // The pages are in the order of the mappings, as the views are
+    auto error = CopyPages(buffersOrError.GetResult(), journalViews);
+    if (HasError(error)) {
+        return error;
     }
 
-    return TReadPagesResult{
-        .LastAckedLsn = lookup.LastIndexedLsn,
-        .Pages = std::move(pages)};
+    return lastIndexedLsn;
 }
 
 TResultOrError<TJournalTail> TJournal::ReadTail(

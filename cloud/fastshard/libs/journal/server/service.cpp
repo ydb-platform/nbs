@@ -331,9 +331,18 @@ public:
                 TErrorResponse(std::move(validationError)));
         }
 
-        auto rangeRefs = MakePageRangeRefs(request);
-        return device->ReadPages(rangeRefs).Apply(
-            [rangeRefs = std::move(rangeRefs)](
+        //
+        // Let the device read the pages straight into the response. The
+        // callback below owns the response, so its pages outlive the read
+        //
+
+        auto response = std::make_shared<NProto::TReadPagesResponse>();
+
+        auto future = device->ReadPages(
+            MakePageRangeViews(request, config.BlockSize, response.get()));
+
+        return future.Apply(
+            [response = std::move(response)](
                 const auto& future) -> NProto::TReadPagesResponse
             {
                 const auto& result = future.GetValue();
@@ -341,7 +350,8 @@ public:
                     return TErrorResponse(result.GetError());
                 }
 
-                return MakeReadPagesResponse(rangeRefs, result.GetResult());
+                response->SetLastAckedLogSequenceNumber(result.GetResult());
+                return std::move(*response);
             });
     }
 
