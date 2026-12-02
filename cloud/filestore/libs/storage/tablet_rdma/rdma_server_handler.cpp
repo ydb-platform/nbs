@@ -150,7 +150,7 @@ private:
             MakeRdmaRequestCookie(ConnectionId, ++LastRequestId);
 
         // The forwarder must know the cookie before the tablet can answer.
-        ActorSystem->Send(std::make_unique<IEventHandle>(
+        const bool tracked = ActorSystem->Send(std::make_unique<IEventHandle>(
             Pipe->ForwarderId,
             TActorId(),
             new TEvRdmaTabletPrivate::TEvTrackRequest(
@@ -159,6 +159,15 @@ private:
                 std::move(promise)),
             0,   // flags
             cookie));
+
+        if (!tracked) {
+            // the dropped event has rejected the request
+            STORAGE_WARN(
+                "RDMA request " << GetRdmaRequestId(cookie) << " of connection "
+                << ConnectionId << " is rejected: the forwarder of tablet "
+                << Pipe->TabletActorId << " has stopped");
+            return;
+        }
 
         // Addressed to the client's pipe server and rewritten to the tablet,
         // the request reaches the tablet as one received through that pipe.

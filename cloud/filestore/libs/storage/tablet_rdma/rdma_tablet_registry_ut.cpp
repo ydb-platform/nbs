@@ -137,27 +137,6 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
             FindTablet(registry, MakeActorId(2)));
     }
 
-    Y_UNIT_TEST(ShouldMovePipeRegisteredForAnotherTablet)
-    {
-        TRdmaTabletRegistry registry({}, TDuration::Zero());
-        registry.RegisterPipe(MakeActorId(1), MakeActorId(10), MakeActorId(11));
-        registry.RegisterPipe(MakeActorId(1), MakeActorId(20), MakeActorId(21));
-
-        UNIT_ASSERT_VALUES_EQUAL(
-            MakeActorId(20),
-            FindTablet(registry, MakeActorId(1)));
-
-        registry.UnregisterTablet(MakeActorId(10));
-        UNIT_ASSERT_VALUES_EQUAL(
-            MakeActorId(20),
-            FindTablet(registry, MakeActorId(1)));
-
-        registry.UnregisterTablet(MakeActorId(20));
-        UNIT_ASSERT_VALUES_EQUAL(
-            TActorId(),
-            FindTablet(registry, MakeActorId(1)));
-    }
-
     Y_UNIT_TEST(ShouldUnregisterOnlyPipesOfTablet)
     {
         TRdmaTabletRegistry registry({}, TDuration::Zero());
@@ -199,10 +178,6 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
         UNIT_ASSERT_VALUES_EQUAL(MakeActorId(11), pipe1->ForwarderId);
         UNIT_ASSERT(!pipe1->Gone);
 
-        registry.RegisterPipe(MakeActorId(1), MakeActorId(10), MakeActorId(11));
-        UNIT_ASSERT_EQUAL(pipe1, registry.FindPipe(MakeActorId(1)));
-        UNIT_ASSERT(!pipe1->Gone);
-
         registry.UnregisterPipe(MakeActorId(1));
         UNIT_ASSERT(pipe1->Gone);
         UNIT_ASSERT(!pipe2->Gone);
@@ -210,10 +185,6 @@ Y_UNIT_TEST_SUITE(TRdmaTabletRegistryTest)
         registry.UnregisterTablet(MakeActorId(10));
         UNIT_ASSERT(pipe2->Gone);
         UNIT_ASSERT(!pipe3->Gone);
-
-        registry.RegisterPipe(MakeActorId(3), MakeActorId(30), MakeActorId(31));
-        UNIT_ASSERT(pipe3->Gone);
-        UNIT_ASSERT(!registry.FindPipe(MakeActorId(3))->Gone);
     }
 
     Y_UNIT_TEST(ShouldRegisterPipeUntilClientDisconnects)

@@ -44,17 +44,12 @@ void TRdmaTabletRegistry::RegisterPipe(
         forwarderId);
 
     auto guard = Guard(Lock);
-    TabletToPipeServers[tabletActorId].insert(pipeServerId);
-
-    auto [pipe, inserted] =
-        PipeServerToTabletPipe.emplace(pipeServerId, newPipe);
-    if (inserted || pipe->second->TabletActorId == tabletActorId) {
-        return;
+    const bool inserted =
+        PipeServerToTabletPipe.emplace(pipeServerId, std::move(newPipe)).second;
+    Y_DEBUG_ABORT_UNLESS(inserted);
+    if (inserted) {
+        TabletToPipeServers[tabletActorId].insert(pipeServerId);
     }
-
-    pipe->second->Gone = true;
-    EraseTabletPipe(pipe->second->TabletActorId, pipeServerId);
-    pipe->second = std::move(newPipe);
 }
 
 void TRdmaTabletRegistry::UnregisterPipe(const TActorId& pipeServerId) noexcept
