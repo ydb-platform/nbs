@@ -5,6 +5,7 @@
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/protos/compression.pb.h>
 
+#include <contrib/ydb/core/base/blobstorage_grouptype.h>
 #include <contrib/ydb/library/actors/util/rope.h>
 
 #include <util/generic/array_ref.h>
@@ -26,6 +27,55 @@ bool IsWorthStoringCompressed(
     ui64 compressedSize,
     ui64 size,
     ui32 minSavedPercent);
+
+struct TBlobCompressionConfig
+{
+    ui32 BlockSize;
+    // Rounded up to a positive multiple of BlockSize during compressor
+    // initialization.
+    ui64 ChunkSize;
+    // Encoded part slot sizes in bytes; must be sorted for compression
+    // decisions. Normalized once during compressor initialization.
+    TVector<ui32> HugeBlobSlotSizes;
+
+    // On-disk header bytes added after erasure alignment and CRC.
+    ui32 HugeBlobHeaderSize;
+
+    // Effective VDisk thresholds, after append-block alignment and +1,
+    // including the on-disk header but before slot rounding.
+    // Zero treats every blob as huge for that media kind.
+    // MinHugeBlobPartSizeHDD covers HDD/hybrid.
+    ui32 MinHugeBlobPartSizeHDD;
+    ui32 MinHugeBlobPartSizeSSD;
+
+    // For non-huge blobs, require savings strictly above this percentage.
+    ui64 MinSavingsPercent;
+
+    TBlobCompressionConfig(
+        ui32 blockSize,
+        ui64 chunkSize,
+        TVector<ui32> hugeBlobSlotSizes,
+        ui32 hugeBlobHeaderSize,
+        ui32 minHugeBlobPartSizeHDD,
+        ui32 minHugeBlobPartSizeSSD,
+        ui64 minSavingsPercent);
+
+    ui32 GetMinHugeBlobPartSize(bool isSsd) const
+    {
+        return isSsd ? MinHugeBlobPartSizeSSD : MinHugeBlobPartSizeHDD;
+    }
+};
+
+// Compares payload savings or encoded part sizes, including the on-disk header.
+// isSsd selects the SSD threshold; false selects the HDD/hybrid threshold.
+// groupType and crcMode must be valid; payloads larger than ui32 are rejected.
+bool ShouldKeepCompressedBlob(
+    ui64 originalSize,
+    ui64 compressedSize,
+    bool isSsd,
+    const NKikimr::TBlobStorageGroupType& groupType,
+    NKikimr::TErasureType::ECrcMode crcMode,
+    const TBlobCompressionConfig& config);
 
 TVector<ui32> SplitIntoChunks(TConstArrayRef<ui32> runSizes, ui32 chunkSize);
 

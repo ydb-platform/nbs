@@ -49,32 +49,6 @@ std::optional<TBlobCompressor::TCompressionConfig> PrepareCompressionConfig(
     return config;
 }
 
-bool ShouldKeepByMinSavings(
-    ui64 originalSize,
-    ui64 compressedSize,
-    ui64 minSavingsPercent)
-{
-    return minSavingsPercent < 100 &&
-           compressedSize * 100 < originalSize * (100 - minSavingsPercent);
-}
-
-bool ShouldKeepByHugeSlots(
-    ui64 originalPartSize,
-    ui64 compressedPartSize,
-    ui32 hugeBlobThreshold,
-    const TVector<ui32>& slots)
-{
-    if (compressedPartSize < hugeBlobThreshold) {
-        return false;
-    }
-    const auto originalSlot =
-        LowerBound(slots.begin(), slots.end(), originalPartSize);
-    const auto compressedSlot =
-        LowerBound(slots.begin(), slots.end(), compressedPartSize);
-    return originalSlot != slots.end() && compressedSlot != slots.end() &&
-           *compressedSlot < *originalSlot;
-}
-
 TError ValidateDecompressionBuffers(
     ui32 blockSize,
     const TRope& compressedData,
@@ -384,15 +358,6 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
     if (originalSize > Max<ui32>()) {
         return MakeError(E_ARGUMENT, "Uncompressed blob size exceeds ui32");
     }
-    const ui64 originalPartSize =
-        groupType.MaxPartSize(crcMode, static_cast<ui32>(originalSize)) +
-        config.HugeBlobHeaderSize;
-    const ui32 hugeBlobThreshold =
-        isSsd ? config.MinHugeBlobPartSizeSSD : config.MinHugeBlobPartSizeHDD;
-    const bool isHuge = originalPartSize >= hugeBlobThreshold;
-    if (isHuge && config.HugeBlobSlotSizes.empty()) {
-        return MakeError(S_ALREADY);
-    }
     auto compressed = NStorage::CompressBlob(
         config.BlockSize,
         static_cast<ui32>(config.ChunkSize),
@@ -403,23 +368,14 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
     }
 
     const ui64 compressedSize = compressed.GetResult().Content.size();
-    bool keepCompressed = false;
-    if (isHuge) {
-        const ui64 compressedPartSize =
-            groupType.MaxPartSize(crcMode, static_cast<ui32>(compressedSize)) +
-            config.HugeBlobHeaderSize;
-        keepCompressed = ShouldKeepByHugeSlots(
-            originalPartSize,
-            compressedPartSize,
-            hugeBlobThreshold,
-            config.HugeBlobSlotSizes);
-    } else {
-        keepCompressed = ShouldKeepByMinSavings(
+    if (!ShouldKeepCompressedBlob(
             originalSize,
             compressedSize,
-            config.MinSavingsPercent);
-    }
-    if (!keepCompressed) {
+            isSsd,
+            groupType,
+            crcMode,
+            config))
+    {
         return MakeError(S_ALREADY);
     }
     return compressed;

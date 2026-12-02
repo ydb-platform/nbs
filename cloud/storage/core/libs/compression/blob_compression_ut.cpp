@@ -142,6 +142,207 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
         UNIT_ASSERT(!IsWorthStoringCompressed(0, 100, Max<ui32>()));
     }
 
+    Y_UNIT_TEST(ShouldApplyMinSavingsPolicyToSmallBlobs)
+    {
+        struct TCase
+        {
+            ui64 OriginalSize;
+            ui64 CompressedSize;
+            ui64 MinSavingsPercent;
+            bool Keep;
+        };
+
+        const TCase cases[] = {
+            {100, 89, 10, true},
+            {100, 90, 10, false},
+            {100, 91, 10, false},
+            {99, 89, 10, true},
+            {99, 90, 10, false},
+            {100, 99, 0, true},
+            {100, 100, 0, false},
+            {100, 101, 0, false},
+            {100, 0, 100, false},
+            {100, 0, Max<ui64>(), false},
+            {0, 0, 0, false}};
+        for (const auto& test: cases) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                test.Keep,
+                ShouldKeepCompressedBlob(
+                    test.OriginalSize,
+                    test.CompressedSize,
+                    true /* isSsd */,
+                    {},
+                    NKikimr::TErasureType::CrcModeNone,
+                    {0 /* blockSize */,
+                     0 /* chunkSize */,
+                     {} /* hugeBlobSlotSizes */,
+                     0 /* hugeBlobHeaderSize */,
+                     0 /* minHugeBlobPartSizeHDD */,
+                     128 /* minHugeBlobPartSizeSSD */,
+                     test.MinSavingsPercent}));
+        }
+    }
+
+    Y_UNIT_TEST(ShouldKeepHugeBlobsOnlyInSmallerSlots)
+    {
+        const TVector<ui32> slots = {64, 128, 128, 256, Max<ui32>()};
+
+        struct TCase
+        {
+            ui64 OriginalPartSize;
+            ui64 CompressedPartSize;
+            bool Keep;
+        };
+
+        const TCase cases[] = {
+            {128, 64, true},
+            {129, 128, true},
+            {127, 64, true},
+            {128, 65, false},
+            {128, 128, false},
+            {64, 65, false},
+            {128, 63, false},
+            {256, 128, true},
+            {Max<ui32>(), 256, true},
+            {ui64(Max<ui32>()) + 1, 256, false},
+            {Max<ui64>(), 256, false},
+            {Max<ui32>(), Max<ui64>(), false}};
+        for (const auto& test: cases) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                test.Keep,
+                ShouldKeepCompressedBlob(
+                    test.OriginalPartSize,
+                    test.CompressedPartSize,
+                    true /* isSsd */,
+                    {},
+                    NKikimr::TErasureType::CrcModeNone,
+                    {0 /* blockSize */,
+                     0 /* chunkSize */,
+                     slots,
+                     0 /* hugeBlobHeaderSize */,
+                     0 /* minHugeBlobPartSizeHDD */,
+                     64 /* minHugeBlobPartSizeSSD */,
+                     Max<ui64>()}));
+        }
+    }
+
+    Y_UNIT_TEST(ShouldRejectHugeBlobsWithoutFittingSlots)
+    {
+        UNIT_ASSERT(!ShouldKeepCompressedBlob(
+            128,
+            64,
+            true /* isSsd */,
+            {},
+            NKikimr::TErasureType::CrcModeNone,
+            {0 /* blockSize */,
+             0 /* chunkSize */,
+             {} /* hugeBlobSlotSizes */,
+             0 /* hugeBlobHeaderSize */,
+             0 /* minHugeBlobPartSizeHDD */,
+             0 /* minHugeBlobPartSizeSSD */,
+             0 /* minSavingsPercent */}));
+        const TVector<ui32> slots = {64};
+        UNIT_ASSERT(!ShouldKeepCompressedBlob(
+            128,
+            64,
+            true /* isSsd */,
+            {},
+            NKikimr::TErasureType::CrcModeNone,
+            {0 /* blockSize */,
+             0 /* chunkSize */,
+             slots,
+             0 /* hugeBlobHeaderSize */,
+             0 /* minHugeBlobPartSizeHDD */,
+             0 /* minHugeBlobPartSizeSSD */,
+             0 /* minSavingsPercent */}));
+        UNIT_ASSERT(!ShouldKeepCompressedBlob(
+            64,
+            128,
+            true /* isSsd */,
+            {},
+            NKikimr::TErasureType::CrcModeNone,
+            {0 /* blockSize */,
+             0 /* chunkSize */,
+             slots,
+             0 /* hugeBlobHeaderSize */,
+             0 /* minHugeBlobPartSizeHDD */,
+             0 /* minHugeBlobPartSizeSSD */,
+             0 /* minSavingsPercent */}));
+    }
+
+    Y_UNIT_TEST(ShouldSelectPolicyAtHugeBlobThreshold)
+    {
+        const TVector<ui32> slots = {64, 128};
+
+        struct TCase
+        {
+            ui32 Threshold;
+            bool Keep;
+        };
+
+        const TCase cases[] = {
+            {0, true},
+            {64, true},
+            {129, true},
+            {65, false},
+            {127, false},
+            {128, false}};
+        for (const auto& test: cases) {
+            // The other medium's threshold gives the opposite decision.
+            const ui32 otherThreshold = test.Keep ? 128 : 64;
+            for (const bool isSsd: {false, true}) {
+                const TBlobCompressionConfig config{
+                    0 /* blockSize */,
+                    0 /* chunkSize */,
+                    slots,
+                    0 /* hugeBlobHeaderSize */,
+                    isSsd ? otherThreshold : test.Threshold,
+                    isSsd ? test.Threshold : otherThreshold,
+                    0 /* minSavingsPercent */};
+                UNIT_ASSERT_VALUES_EQUAL(
+                    test.Keep,
+                    ShouldKeepCompressedBlob(
+                        128,
+                        64,
+                        isSsd,
+                        {},
+                        NKikimr::TErasureType::CrcModeNone,
+                        config));
+            }
+        }
+    }
+
+    Y_UNIT_TEST(ShouldCompareLargePayloadSavings)
+    {
+        const ui64 originalSize = Max<ui32>() - 2;
+        UNIT_ASSERT(ShouldKeepCompressedBlob(
+            originalSize,
+            originalSize / 2,
+            true /* isSsd */,
+            {},
+            NKikimr::TErasureType::CrcModeNone,
+            {0 /* blockSize */,
+             0 /* chunkSize */,
+             {} /* hugeBlobSlotSizes */,
+             0 /* hugeBlobHeaderSize */,
+             0 /* minHugeBlobPartSizeHDD */,
+             Max<ui32>(),
+             50 /* minSavingsPercent */}));
+        UNIT_ASSERT(!ShouldKeepCompressedBlob(
+            originalSize,
+            originalSize / 2 + 1,
+            true /* isSsd */,
+            {},
+            NKikimr::TErasureType::CrcModeNone,
+            {0 /* blockSize */,
+             0 /* chunkSize */,
+             {} /* hugeBlobSlotSizes */,
+             0 /* hugeBlobHeaderSize */,
+             0 /* minHugeBlobPartSizeHDD */,
+             Max<ui32>(),
+             50 /* minSavingsPercent */}));
+    }
+
     Y_UNIT_TEST(ShouldSplitIntoChunks)
     {
         UNIT_ASSERT_VALUES_EQUAL(

@@ -190,27 +190,7 @@ struct TReadPlan
 class TBlobCompressor
 {
 public:
-    struct TCompressionConfig
-    {
-        ui32 BlockSize;
-        // Rounded up to a positive multiple of BlockSize at construction.
-        ui64 ChunkSize;
-        // Encoded part slot sizes in bytes; normalized once at construction.
-        TVector<ui32> HugeBlobSlotSizes;
-
-        // On-disk header bytes added after erasure alignment and CRC.
-        ui32 HugeBlobHeaderSize = 5;
-
-        // Effective VDisk thresholds, after append-block alignment and +1,
-        // including the on-disk header but before slot rounding.
-        // Selected by isSsd in CompressBlobIfNeeded; zero treats every blob as
-        // huge for that media kind. MinHugeBlobPartSizeHDD covers HDD/hybrid.
-        ui32 MinHugeBlobPartSizeHDD = 0;
-        ui32 MinHugeBlobPartSizeSSD = 0;
-
-        // For non-huge blobs, require savings strictly above this percentage.
-        ui64 MinSavingsPercent = 0;
-    };
+    using TCompressionConfig = TBlobCompressionConfig;
 
     struct TMetricsConfig
     {

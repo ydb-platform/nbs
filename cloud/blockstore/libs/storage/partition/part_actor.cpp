@@ -110,15 +110,14 @@ TPartitionActor::TPartitionActor(
 
     std::optional<TBlobCompressor::TCompressionConfig> compressionConfig;
     if (IsMergedBlobsCompressionEnabled() && !HasError(codec.GetError())) {
-        compressionConfig = TBlobCompressor::TCompressionConfig{
-            .BlockSize = PartitionConfig.GetBlockSize(),
-            .ChunkSize = Config->GetMergedBlobsCompressionChunkSize(),
-            .HugeBlobSlotSizes = Config->GetHugeBlobSlotSizes(),
-            .HugeBlobHeaderSize = Config->GetHugeBlobHeaderSize(),
-            .MinHugeBlobPartSizeHDD = Config->GetMinHugeBlobPartSizeHDD(),
-            .MinHugeBlobPartSizeSSD = Config->GetMinHugeBlobPartSizeSSD(),
-            .MinSavingsPercent =
-                Config->GetMergedBlobsCompressionMinSavingsPercent()};
+        compressionConfig.emplace(
+            PartitionConfig.GetBlockSize(),
+            Config->GetMergedBlobsCompressionChunkSize(),
+            Config->GetHugeBlobSlotSizes(),
+            Config->GetHugeBlobHeaderSize(),
+            Config->GetMinHugeBlobPartSizeHDD(),
+            Config->GetMinHugeBlobPartSizeSSD(),
+            Config->GetMergedBlobsCompressionMinSavingsPercent());
     }
 
     BlobCompressor = std::make_shared<TBlobCompressor>(
