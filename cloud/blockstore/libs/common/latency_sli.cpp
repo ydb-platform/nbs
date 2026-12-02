@@ -9,6 +9,8 @@
 
 namespace NCloud::NBlockStore {
 
+constexpr char LatencySliConfigFormatVersion[] = "1";
+
 bool TLatencySliConfig::Validate()
 {
     bool valid = true;
@@ -37,7 +39,7 @@ TString TLatencySliConfig::Serialize() const
         return {};
     }
     TStringBuilder out;
-    out << "1";
+    out << LatencySliConfigFormatVersion;
     for (size_t write = 0; write < Thresholds.size(); ++write) {
         for (const auto& row: Thresholds[write]) {
             out << ";" << write << ":" << row.StartBytes << ":"
@@ -62,7 +64,7 @@ std::optional<TLatencySliConfig> TLatencySliConfig::TryParse(const TString& valu
     }
     TVector<TString> rows;
     StringSplitter(value).Split(';').Collect(&rows);
-    if (rows.empty() || rows[0] != "1") {
+    if (rows.empty() || rows[0] != LatencySliConfigFormatVersion) {
         return std::nullopt;
     }
     result.Enabled = true;
