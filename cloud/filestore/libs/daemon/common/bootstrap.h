@@ -25,6 +25,9 @@
 #include <library/cpp/lwtrace/probes.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 
+#include <util/generic/maybe.h>
+#include <util/generic/vector.h>
+
 #include <memory>
 
 namespace NCloud::NFileStore::NDaemon {
@@ -61,6 +64,8 @@ private:
     ILoggingServicePtr BootstrapLogging;
     TProgramShouldContinue ProgramShouldContinue;
     std::shared_ptr<IUserCounterSupplier> UserCounters;
+    TMaybe<TVector<ui32>> FastShardCpus;
+    bool FastShardRuntimeStarted = false;
 
     // Serves /counters until Kikimr monitoring takes over.
     struct TStartupMonitoring;
@@ -122,6 +127,13 @@ protected:
     virtual void Drain() = 0;
     virtual void StopComponents() = 0;
 
+    // Tells if the daemon is going to start the fastshard runtime. The answer
+    // should be final after the CMS configs are applied.
+    virtual bool IsFastShardRuntimeEnabled() const = 0;
+
+    void StartFastShardRuntime();
+    void StopFastShardRuntime();
+
     void RegisterServer(NServer::IServerPtr server);
 
     void InitLWTrace(
@@ -137,6 +149,11 @@ private:
     void StartStartupMonitoring(
         const NMonitoring::TDynamicCountersPtr& counters);
     void StopStartupMonitoring();
+
+    // CPUs taken for the fastshard runtime. Empty if the fastshard runtime
+    // should use all the CPUs of the daemon.
+    const TVector<ui32>& GetFastShardCpus();
+    TVector<ui32> SelectFastShardCpus();
 };
 
 } // namespace NCloud::NFileStore::NDaemon

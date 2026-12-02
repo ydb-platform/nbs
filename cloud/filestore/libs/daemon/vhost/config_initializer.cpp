@@ -45,11 +45,12 @@ void TConfigInitializerVhost::ApplyVHostAppConfig(const TString& text)
     AppConfig.Clear();
     ParseProtoTextFromStringRobust(text, AppConfig);
 
-    ServerConfig = std::make_shared<NServer::TServerConfig>(
-        AppConfig.GetServerConfig());
+    //
+    // Apply the app config file again: it wins over the CMS config, and the
+    // bootstrap needs the final values now
+    //
 
-    VhostServiceConfig = std::make_shared<TVhostServiceConfig>(
-        AppConfig.GetVhostServiceConfig());
+    InitAppConfig();
 }
 
 }   // namespace NCloud::NFileStore::NDaemon

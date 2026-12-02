@@ -9,6 +9,8 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/fastshard/libs/bootstrap
+
     cloud/filestore/config
     cloud/filestore/libs/diagnostics
     cloud/filestore/libs/diagnostics/metrics
