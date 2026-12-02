@@ -210,6 +210,122 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Bytes of the uncompressed blob.
+struct TBlobRange
+{
+    ui64 Offset = 0;
+    ui64 Length = 0;
+};
+
+// The range is not empty, lies inside the uncompressed blob and starts at
+// prevEnd or later.
+NProto::TError ValidateBlobRange(
+    const TBlobChunkLayout& layout,
+    const TBlobRange& range,
+    ui64 prevEnd);
+
+// Adjacent chunks, from FirstChunk to LastChunk.
+struct TChunkSpan
+{
+    ui32 FirstChunk = 0;
+    ui32 LastChunk = 0;
+};
+
+// Finds the chunks which hold the ranges getRange(0), ..., getRange(count - 1)
+// and joins adjacent chunks into spans. getRange returns TBlobRange. The
+// ranges are not empty, go in ascending order and do not overlap.
+template <typename TGetRange>
+TResultOrError<TVector<TChunkSpan>> FindChunkSpans(
+    const TBlobChunkLayout& layout,
+    size_t count,
+    TGetRange&& getRange)
+{
+    TVector<TChunkSpan> spans;
+
+    ui64 prevEnd = 0;
+    std::optional<ui32> chunk;
+    for (size_t i = 0; i < count; ++i) {
+        const TBlobRange range = getRange(i);
+
+        auto error = ValidateBlobRange(layout, range, prevEnd);
+        if (HasError(error)) {
+            return error;
+        }
+        prevEnd = range.Offset + range.Length;
+
+        const ui32 firstChunk = FindChunk(layout, chunk, range.Offset);
+        const ui32 lastChunk = FindChunk(layout, firstChunk, prevEnd - 1);
+        chunk = lastChunk;
+
+        if (spans && firstChunk <= spans.back().LastChunk + 1) {
+            spans.back().LastChunk = lastChunk;
+        } else {
+            spans.push_back({firstChunk, lastChunk});
+        }
+    }
+
+    return spans;
+}
+
+// Reads the ranges getRange(0), ..., getRange(count - 1). data holds the
+// stored bytes of the spans which FindChunkSpans returns for these ranges, one
+// span after another. onData(i, offset, piece) gets the bytes of range i which
+// start at offset from the beginning of the range. A range which crosses a
+// chunk boundary comes in several pieces. piece is valid until onData returns.
+template <typename TGetRange, typename TOnData>
+NProto::TError ReadRangesFromChunks(
+    const TBlobChunkLayout& layout,
+    const TRope& data,
+    size_t count,
+    TGetRange&& getRange,
+    TOnData&& onData)
+{
+    TStoredChunkReader reader(layout, data);
+
+    ui64 prevEnd = 0;
+    std::optional<ui32> chunk;
+    ui64 chunkOffset = 0;
+    TStringBuf chunkData;
+    for (size_t i = 0; i < count; ++i) {
+        const TBlobRange range = getRange(i);
+
+        auto error = ValidateBlobRange(layout, range, prevEnd);
+        if (HasError(error)) {
+            return error;
+        }
+        prevEnd = range.Offset + range.Length;
+
+        ui64 offset = range.Offset;
+        while (offset < prevEnd) {
+            const ui32 nextChunk = FindChunk(layout, chunk, offset);
+            if (nextChunk != chunk) {
+                const auto result = reader.ReadChunk(nextChunk);
+                if (HasError(result.GetError())) {
+                    return result.GetError();
+                }
+                chunk = nextChunk;
+                chunkOffset = layout.GetChunkOffset(nextChunk);
+                chunkData = result.GetResult();
+            }
+
+            const auto piece =
+                chunkData.SubStr(offset - chunkOffset, prevEnd - offset);
+            onData(i, offset - range.Offset, piece);
+            offset += piece.size();
+        }
+    }
+
+    if (reader.GetRemainingBytes()) {
+        return MakeError(
+            E_ARGUMENT,
+            "stored bytes are left after the chunks of the ranges");
+    }
+
+    return {};
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 ui64 EstimateCompressedSize(
     const NBlockCodecs::ICodec& codec,
     TStringBuf data,

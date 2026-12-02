@@ -379,6 +379,25 @@ TResultOrError<TStringBuf> TStoredChunkReader::ReadChunk(ui32 chunk)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+NProto::TError ValidateBlobRange(
+    const TBlobChunkLayout& layout,
+    const TBlobRange& range,
+    ui64 prevEnd)
+{
+    const ui64 size = layout.GetUncompressedSize();
+    if (!range.Length || range.Offset < prevEnd || range.Offset >= size
+            || range.Length > size - range.Offset)
+    {
+        return MakeError(E_ARGUMENT, TStringBuilder()
+            << "invalid range: offset " << range.Offset << ", length "
+            << range.Length << ", the previous range ends at " << prevEnd
+            << ", " << size << " uncompressed bytes");
+    }
+    return {};
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 ui64 EstimateCompressedSize(
     const NBlockCodecs::ICodec& codec,
     TStringBuf data,

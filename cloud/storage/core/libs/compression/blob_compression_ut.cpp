@@ -94,6 +94,17 @@ ui32 ValidationCode(const NProto::TBlobCompressionInfo& info, ui64 blobSize)
         .GetCode();
 }
 
+TRope MakeRope(TStringBuf data, size_t segmentSize)
+{
+    TRope rope;
+    for (size_t offset = 0; offset < data.size(); offset += segmentSize) {
+        rope.Insert(
+            rope.End(),
+            TRope(TString(data.SubStr(offset, segmentSize))));
+    }
+    return rope;
+}
+
 ui32 CompressionCode(
     ui32 blockSize,
     ui32 chunkSize,
@@ -873,6 +884,221 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
             reader.ReadChunk(0).GetError().GetCode());
+    }
+
+    Y_UNIT_TEST(ShouldFindChunkSpans)
+    {
+        // five chunks of 16_KB and a chunk of 8_KB
+        const auto data = CompressibleData(88_KB);
+        const auto blob = CompressOrFail(
+            Lz4,
+            16_KB,
+            12,
+            data,
+            SplitIntoChunks(TVector<ui32>{88_KB}, 16_KB));
+        const auto layout = LayoutOrFail(blob);
+        UNIT_ASSERT_VALUES_EQUAL(6, layout.GetChunkCount());
+
+        const auto find = [&] (const TVector<TBlobRange>& ranges) {
+            return FindChunkSpans(
+                layout,
+                ranges.size(),
+                [&] (size_t i) { return ranges[i]; });
+        };
+
+        const auto dump = [&] (const TVector<TBlobRange>& ranges) {
+            const auto spans = find(ranges);
+            UNIT_ASSERT_C(
+                !HasError(spans.GetError()),
+                FormatError(spans.GetError()));
+
+            TStringBuilder out;
+            for (const auto& span: spans.GetResult()) {
+                out << span.FirstChunk << "-" << span.LastChunk << " ";
+            }
+            return TString(out);
+        };
+
+        const auto code = [&] (const TVector<TBlobRange>& ranges) {
+            return find(ranges).GetError().GetCode();
+        };
+
+        UNIT_ASSERT_VALUES_EQUAL("", dump({}));
+        UNIT_ASSERT_VALUES_EQUAL("0-0 ", dump({{0, 4_KB}}));
+        UNIT_ASSERT_VALUES_EQUAL("5-5 ", dump({{84_KB, 4_KB}}));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "0-0 ",
+            dump({{0, 4_KB}, {4_KB, 4_KB}, {12_KB, 4_KB}}));
+        // a range which covers several chunks
+        UNIT_ASSERT_VALUES_EQUAL("0-2 ", dump({{12_KB, 24_KB}}));
+        UNIT_ASSERT_VALUES_EQUAL("0-5 ", dump({{0, 88_KB}}));
+        UNIT_ASSERT_VALUES_EQUAL("1-1 ", dump({{16_KB, 16_KB}}));
+        // adjacent chunks are joined
+        UNIT_ASSERT_VALUES_EQUAL("0-1 ", dump({{12_KB, 4_KB}, {16_KB, 4_KB}}));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "0-3 ",
+            dump({{100, 200}, {12_KB, 24_KB}, {60_KB, 1}}));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "0-0 2-3 5-5 ",
+            dump({{4_KB, 4_KB}, {32_KB, 28_KB}, {84_KB, 4_KB}}));
+
+        // outside of the blob
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, code({{88_KB, 1}}));
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, code({{84_KB, 4_KB + 1}}));
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, code({{0, Max<ui64>()}}));
+        // empty
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, code({{4_KB, 0}}));
+        // not in ascending order
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            code({{16_KB, 4_KB}, {0, 4_KB}}));
+        // overlapping
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            code({{0, 8_KB}, {4_KB, 8_KB}}));
+    }
+
+    Y_UNIT_TEST(ShouldReadRangesFromChunks)
+    {
+        // chunks 0, 1, 3 and 4 are compressed, chunk 2 is raw, chunk 5 has
+        // 8_KB
+        const auto data = CompressibleData(32_KB) + RandomData(16_KB)
+            + CompressibleData(40_KB);
+        const auto blob = CompressOrFail(
+            Lz4,
+            16_KB,
+            12,
+            data,
+            SplitIntoChunks(TVector<ui32>{32_KB, 16_KB, 40_KB}, 16_KB));
+        const auto layout = LayoutOrFail(blob);
+        UNIT_ASSERT_VALUES_EQUAL(6, layout.GetChunkCount());
+        UNIT_ASSERT(layout.IsRawChunk(2));
+
+        const auto storedBytes = [&] (const TVector<TBlobRange>& ranges) {
+            const auto spans = FindChunkSpans(
+                layout,
+                ranges.size(),
+                [&] (size_t i) { return ranges[i]; });
+            UNIT_ASSERT_C(
+                !HasError(spans.GetError()),
+                FormatError(spans.GetError()));
+
+            TString stored;
+            for (const auto& span: spans.GetResult()) {
+                stored += TStringBuf(blob.Content).SubStr(
+                    layout.GetStoredChunkOffset(span.FirstChunk),
+                    layout.GetStoredSpanLength(
+                        span.FirstChunk,
+                        span.LastChunk));
+            }
+            return stored;
+        };
+
+        // the pieces of every range, in the order they come
+        using TPieces = TVector<TVector<TString>>;
+
+        const auto read = [&] (
+            const TVector<TBlobRange>& ranges,
+            const TRope& rope,
+            TPieces* pieces)
+        {
+            pieces->assign(ranges.size(), {});
+            return ReadRangesFromChunks(
+                layout,
+                rope,
+                ranges.size(),
+                [&] (size_t i) { return ranges[i]; },
+                [&] (size_t i, ui64 offset, TStringBuf piece) {
+                    ui64 expectedOffset = 0;
+                    for (const auto& prev: (*pieces)[i]) {
+                        expectedOffset += prev.size();
+                    }
+                    UNIT_ASSERT_VALUES_EQUAL(expectedOffset, offset);
+                    (*pieces)[i].emplace_back(piece);
+                });
+        };
+
+        // chunks 0-2 and chunk 5; the third range crosses two chunk boundaries
+        const TVector<TBlobRange> ranges = {
+            {4_KB, 4_KB},
+            {12_KB, 100},
+            {14_KB, 22_KB},
+            {44_KB, 4_KB},
+            {84_KB + 1, 4_KB - 1}};
+        const auto stored = storedBytes(ranges);
+        UNIT_ASSERT_VALUES_EQUAL(
+            layout.GetStoredSpanLength(0, 2) + layout.GetStoredChunkLength(5),
+            stored.size());
+
+        // in one segment and in segments of 1000 bytes
+        for (const size_t segmentSize: TVector<size_t>{stored.size(), 1000}) {
+            TPieces pieces;
+            const auto error =
+                read(ranges, MakeRope(stored, segmentSize), &pieces);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                error.GetCode(),
+                error.GetMessage());
+
+            for (size_t i = 0; i < ranges.size(); ++i) {
+                TString actual;
+                for (const auto& piece: pieces[i]) {
+                    actual += piece;
+                }
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    data.substr(ranges[i].Offset, ranges[i].Length),
+                    actual,
+                    "range " << i);
+            }
+
+            UNIT_ASSERT_VALUES_EQUAL(1, pieces[0].size());
+            UNIT_ASSERT_VALUES_EQUAL(1, pieces[1].size());
+            UNIT_ASSERT_VALUES_EQUAL(3, pieces[2].size());
+            UNIT_ASSERT_VALUES_EQUAL(2_KB, pieces[2][0].size());
+            UNIT_ASSERT_VALUES_EQUAL(16_KB, pieces[2][1].size());
+            UNIT_ASSERT_VALUES_EQUAL(4_KB, pieces[2][2].size());
+        }
+
+        TPieces pieces;
+
+        // nothing to read
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, read({}, TRope(), &pieces).GetCode());
+
+        // the last chunk is not complete
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            read(
+                ranges,
+                MakeRope(stored.substr(0, stored.size() - 1), 1000),
+                &pieces).GetCode());
+
+        // there is data after the last chunk
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            read(ranges, MakeRope(stored + "x", 1000), &pieces).GetCode());
+
+        // outside of the blob
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            read({{84_KB, 8_KB}}, MakeRope(stored, 1000), &pieces).GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(0, pieces[0].size());
+
+        // not in ascending order
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            read(
+                {{12_KB, 4_KB}, {4_KB, 4_KB}},
+                MakeRope(storedBytes({{4_KB, 4_KB}}), 1000),
+                &pieces).GetCode());
+
+        // the bytes of the raw chunk are not a frame of chunk 0
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            read(
+                {{0, 4_KB}},
+                MakeRope(storedBytes({{32_KB, 4_KB}}), 1000),
+                &pieces).GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(0, pieces[0].size());
     }
 
     Y_UNIT_TEST(ShouldEstimateCompressedSize)
