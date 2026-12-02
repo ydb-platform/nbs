@@ -24,6 +24,7 @@ SRCS(
     compressed_bitmap_serialization_ut.cpp
     concurrent_queue_ut.cpp
     context_ut.cpp
+    cpu_topology_ut.cpp
     disjoint_interval_map_ut.cpp
     error_ut.cpp
     file_io_service_ut.cpp

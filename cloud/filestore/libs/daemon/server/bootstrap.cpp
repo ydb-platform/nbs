@@ -78,10 +78,8 @@ TBootstrapServer::~TBootstrapServer()
 
 void TBootstrapServer::StartComponents()
 {
-    if (FastShardServer
-            || Configs->StorageConfig->GetFastShardRuntimeEnabled())
-    {
-        NCloud::NFastShard::Init();
+    if (IsFastShardRuntimeEnabled()) {
+        StartFastShardRuntime();
         if (Configs->StorageConfig->GetFastShardExtendedVerificationEnabled())
         {
             // TODO(#5895): properly integrate fastshard with log settings.
@@ -109,11 +107,13 @@ void TBootstrapServer::StopComponents()
     FILESTORE_LOG_STOP_COMPONENT(Service);
     FILESTORE_LOG_STOP_COMPONENT(ThreadPool);
     FILESTORE_LOG_STOP_COMPONENT(FastShardServer);
-    if (FastShardServer
-            || Configs->StorageConfig->GetFastShardRuntimeEnabled())
-    {
-        NCloud::NFastShard::Destroy();
-    }
+    StopFastShardRuntime();
+}
+
+bool TBootstrapServer::IsFastShardRuntimeEnabled() const
+{
+    return FastShardServer
+        || Configs->StorageConfig->GetFastShardRuntimeEnabled();
 }
 
 TConfigInitializerCommonPtr TBootstrapServer::InitConfigs(int argc, char** argv)

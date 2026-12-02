@@ -40,6 +40,7 @@ protected:
     void StartComponents() override;
     void Drain() override;
     void StopComponents() override;
+    bool IsFastShardRuntimeEnabled() const override;
 
 private:
     void InitLWTrace();

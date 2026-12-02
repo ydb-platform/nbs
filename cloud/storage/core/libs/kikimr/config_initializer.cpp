@@ -9,6 +9,9 @@
 #include <contrib/ydb/core/protos/blobstorage.pb.h>
 #include <contrib/ydb/core/protos/feature_flags.pb.h>
 #include <contrib/ydb/core/protos/shared_cache.pb.h>
+#include <contrib/ydb/library/actors/util/cpumask.h>
+
+#include <util/string/cast.h>
 
 namespace NCloud::NStorage {
 
@@ -18,14 +21,14 @@ namespace {
 
 void AdjustActorSystemThreadsAccordingToAvailableCpus(
     NKikimrConfig::TActorSystemConfig& config,
-    ui32 availableCpuCoresPercentage)
+    ui32 availableCpuCoresPercentage,
+    size_t availableCores)
 {
     if (availableCpuCoresPercentage == 0) {
         // do nothing
         return;
     }
 
-    const size_t availableCores = TAffinity::Current().GetCores().size();
     if (config.GetUseAutoConfig()) {
         // Auto config ignores Executor and derives every pool from CpuCount.
         config.SetCpuCount(static_cast<ui32>(
@@ -122,7 +125,8 @@ void TConfigInitializerYdbBase::InitKikimrConfig()
     }
     AdjustActorSystemThreadsAccordingToAvailableCpus(
         sysConfig,
-        Options->ActorSystemAvailableCpuCoresPercentage);
+        Options->ActorSystemAvailableCpuCoresPercentage,
+        TAffinity::Current().GetCores().size());
 
     auto& interconnectConfig = *KikimrConfig->MutableInterconnectConfig();
     if (Options->InterconnectConfig) {
@@ -304,6 +308,108 @@ void TConfigInitializerYdbBase::ApplyActorSystemConfig(const TString& text)
     ParseProtoTextFromStringRobust(
         text,
         *KikimrConfig->MutableActorSystemConfig());
+}
+
+bool TConfigInitializerYdbBase::ExcludeCpusFromActorSystem(
+    const TVector<ui32>& cpus,
+    ui32 minCpusLeft)
+{
+    if (cpus.empty()) {
+        return true;
+    }
+
+    const auto daemonAffinity = TAffinity::Current();
+
+    TCpuMask allCpuMask;
+    TCpuMask excludedCpuMask;
+    for (ui32 cpu: daemonAffinity.GetCores()) {
+        allCpuMask = allCpuMask | TCpuMask(cpu);
+    }
+    for (ui32 cpu: cpus) {
+        excludedCpuMask = excludedCpuMask | TCpuMask(cpu);
+    }
+
+    //
+    // Refuse if too few CPUs would stay for the actor system
+    //
+
+    const ui32 cpusLeft = (allCpuMask - excludedCpuMask).CpuCount();
+    if (cpusLeft < minCpusLeft) {
+        return false;
+    }
+
+    auto& config = *KikimrConfig->MutableActorSystemConfig();
+
+    //
+    // Refuse the auto config: it makes its executors later. YDB uses it in
+    // these three cases
+    //
+
+    // TODO: support the auto config and the executors with Placement
+    if (config.GetUseAutoConfig() || config.HasNodeType() ||
+        config.HasCpuCount())
+    {
+        return false;
+    }
+
+    //
+    // Refuse Placement: an executor cannot have both Placement and Affinity
+    //
+
+    for (const auto& executor: config.GetExecutor()) {
+        if (executor.HasPlacement()) {
+            return false;
+        }
+    }
+
+    //
+    // Refuse if an executor would have no CPUs left: the actor system does
+    // not pin such an executor at all. Count the CPUs as YDB does
+    //
+
+    for (const auto& executor: config.GetExecutor()) {
+        const auto& affinity = executor.GetAffinity();
+
+        TCpuMask mask = allCpuMask;
+        if (affinity.GetCpuList()) {
+            mask = TCpuMask(affinity.GetCpuList());
+        } else if (affinity.XSize()) {
+            mask = TCpuMask(affinity.GetX().data(), affinity.XSize());
+        }
+        if (affinity.GetExcludeCpuList()) {
+            mask = mask - TCpuMask(affinity.GetExcludeCpuList());
+        }
+
+        if ((mask - excludedCpuMask).IsEmpty()) {
+            return false;
+        }
+    }
+
+    const auto exclude = [&] (NKikimrConfig::TAffinity& affinity) {
+        TString cpuList = affinity.GetExcludeCpuList();
+        for (ui32 cpu: cpus) {
+            if (cpuList) {
+                cpuList += ',';
+            }
+            cpuList += ToString(cpu);
+        }
+        affinity.SetExcludeCpuList(std::move(cpuList));
+    };
+
+    for (auto& executor: *config.MutableExecutor()) {
+        exclude(*executor.MutableAffinity());
+    }
+
+    //
+    // Count the threads again without the excluded CPUs
+    //
+
+    AdjustActorSystemThreadsAccordingToAvailableCpus(
+        config,
+        Options->ActorSystemAvailableCpuCoresPercentage,
+        cpusLeft);
+
+    return true;
 }
 
 void TConfigInitializerYdbBase::ApplyInterconnectConfig(const TString& text)
