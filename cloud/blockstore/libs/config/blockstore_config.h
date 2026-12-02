@@ -12,6 +12,7 @@ configuration for a logical operation.
 #include <cloud/blockstore/libs/cells/iface/config.h>
 #include <cloud/blockstore/libs/client/config.h>
 #include <cloud/blockstore/libs/diagnostics/config.h>
+#include <cloud/blockstore/libs/diagnostics/latency_sli_thresholds_config.h>
 #include <cloud/blockstore/libs/discovery/config.h>
 #include <cloud/blockstore/libs/local_nvme/config.h>
 #include <cloud/blockstore/libs/logbroker/iface/config.h>
@@ -33,10 +34,6 @@ configuration for a logical operation.
 #include <memory>
 
 namespace NCloud::NBlockStore {
-
-namespace NProto {
-class TLatencySliThresholdsConfig;
-}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -66,8 +63,8 @@ struct TBlockstoreConfigExtraParameters
     } DiskAgent;
 
     // A present startup file replaces all YAML thresholds, even when empty.
-    std::shared_ptr<const NProto::TLatencySliThresholdsConfig>
-        LatencySliOverride;
+    TLatencySliThresholdsConfigPtr LatencySliThresholdsConfig =
+        std::make_shared<TLatencySliThresholdsConfig>();
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -103,9 +100,8 @@ public:
     GetStorageConfig() const = 0;
     [[nodiscard]] virtual const TDiagnosticsConfigPtr&
     GetDiagnosticsConfig() const = 0;
-    [[nodiscard]] virtual const std::shared_ptr<
-        const NProto::TLatencySliThresholdsConfig>&
-    GetLatencySliOverride() const noexcept = 0;
+    [[nodiscard]] virtual const TLatencySliThresholdsConfigPtr&
+    GetLatencySliThresholdsConfig() const = 0;
     [[nodiscard]] virtual const NDiscovery::TDiscoveryConfigPtr&
     GetDiscoveryServiceConfig() const = 0;
     [[nodiscard]] virtual const NClient::TClientAppConfigPtr&

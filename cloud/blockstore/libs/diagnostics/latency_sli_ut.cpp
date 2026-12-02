@@ -10,29 +10,48 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
 {
     Y_UNIT_TEST(ShouldUseManualSizeBoundariesAndInclusiveThreshold)
     {
-        auto config = TLatencySliConfig::TryParse("1;0:1:4097:100;0:4097:8193:200;1:1:8193:300").value();
-        UNIT_ASSERT(config.Classify(false, 4096, 100, false) == ELatencySliResult::Good);
-        UNIT_ASSERT(config.Classify(false, 4096, 101, false) == ELatencySliResult::Bad);
-        UNIT_ASSERT(config.Classify(false, 4097, 200, false) == ELatencySliResult::Good);
-        UNIT_ASSERT(config.Classify(false, 8193, 1, false) == ELatencySliResult::Unknown);
-        UNIT_ASSERT(config.Classify(true, 4096, 250, false) == ELatencySliResult::Good);
-        UNIT_ASSERT_VALUES_EQUAL(config.Serialize(), TLatencySliConfig::TryParse(config.Serialize()).value().Serialize());
+        const auto config = TryParseLatencySliConfig(
+            "1;0:4097:8193:200;0:1:4097:100;1:1:8193:300").value();
+        UNIT_ASSERT(
+            ClassifyLatencySli(config, false, 4096, 100, false) ==
+            ELatencySliResult::Good);
+        UNIT_ASSERT(
+            ClassifyLatencySli(config, false, 4096, 101, false) ==
+            ELatencySliResult::Bad);
+        UNIT_ASSERT(
+            ClassifyLatencySli(config, false, 4097, 200, false) ==
+            ELatencySliResult::Good);
+        UNIT_ASSERT(
+            ClassifyLatencySli(config, false, 8193, 1, false) ==
+            ELatencySliResult::Unknown);
+        UNIT_ASSERT(
+            ClassifyLatencySli(config, true, 4096, 250, false) ==
+            ELatencySliResult::Good);
+        const auto serialized = SerializeLatencySliConfig(config);
+        UNIT_ASSERT_VALUES_EQUAL(
+            "1;0:1:4097:100;0:4097:8193:200;1:1:8193:300",
+            serialized);
+        const auto parsed = TryParseLatencySliConfig(serialized);
+        UNIT_ASSERT(parsed);
+        UNIT_ASSERT_VALUES_EQUAL(serialized, SerializeLatencySliConfig(*parsed));
     }
 
     Y_UNIT_TEST(ShouldRejectInvalidOrOverlappingTables)
     {
         for (const TString value: {"1;0:5:5:100", "1;0:1:9:0", "1;0:1:9:100;0:8:10:200"}) {
-            UNIT_ASSERT_C(!TLatencySliConfig::TryParse(value), value);
+            UNIT_ASSERT_C(!TryParseLatencySliConfig(value), value);
         }
         NProto::TDiagnosticsConfig proto;
         proto.SetEnableLatencySli(true);
         auto* row = proto.AddLatencySliThresholds();
         row->SetMediaKind(::NCloud::NProto::STORAGE_MEDIA_SSD);
+        row->SetOperation(NProto::TLatencySliThreshold::READ);
         row->SetStartBytes(1);
         row->SetEndBytes(8193);
         row->SetThresholdUs(100);
         TDiagnosticsConfig config(proto);
-        UNIT_ASSERT(config.GetLatencySliConfig(::NCloud::NProto::STORAGE_MEDIA_HDD).Thresholds[0].empty());
+        const auto hdd = config.GetLatencySliConfig(::NCloud::NProto::STORAGE_MEDIA_HDD);
+        UNIT_ASSERT(hdd.GetThresholds(false).empty());
     }
 
     Y_UNIT_TEST(ShouldRejectMalformedChildConfigWithoutThrowing)
@@ -44,26 +63,30 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
                  "1;0:-1:9:100", "1;0:1:9:-1", "1;0:1:9:abc",
                  "1;0:1:9:18446744073709551616"})
         {
-            UNIT_ASSERT_C(!TLatencySliConfig::TryParse(value), value);
+            UNIT_ASSERT_C(!TryParseLatencySliConfig(value), value);
         }
-        const auto disabled = TLatencySliConfig::TryParse("");
+        const auto disabled = TryParseLatencySliConfig("");
         UNIT_ASSERT(disabled);
-        UNIT_ASSERT(!disabled->Enabled);
-        const auto empty = TLatencySliConfig::TryParse("1");
+        UNIT_ASSERT(!disabled->GetEnabled());
+        const auto empty = TryParseLatencySliConfig("1");
         UNIT_ASSERT(empty);
-        UNIT_ASSERT(empty->Enabled);
-        UNIT_ASSERT_VALUES_EQUAL("1", empty->Serialize());
+        UNIT_ASSERT(empty->GetEnabled());
+        UNIT_ASSERT_VALUES_EQUAL("1", SerializeLatencySliConfig(*empty));
     }
 
     Y_UNIT_TEST(ShouldLeaveRequestsWithoutThresholdsUnjudged)
     {
-        auto config = TLatencySliConfig::TryParse("1;0:1:8193:100").value();
+        auto config = TryParseLatencySliConfig("1;0:1:8193:100").value();
         for (bool failed: {false, true}) {
             const auto expected = ELatencySliResult::Unknown;
-            UNIT_ASSERT(config.Classify(true, 4096, 100, failed) == expected);
+            UNIT_ASSERT(ClassifyLatencySli(config, true, 4096, 100, failed) == expected);
         }
-        UNIT_ASSERT(config.Classify(false, 4096, 1000, false) == ELatencySliResult::Bad);
-        UNIT_ASSERT(config.Classify(false, 4096, 1, true) == ELatencySliResult::Bad);
+        UNIT_ASSERT(
+            ClassifyLatencySli(config, false, 4096, 1000, false) ==
+            ELatencySliResult::Bad);
+        UNIT_ASSERT(
+            ClassifyLatencySli(config, false, 4096, 1, true) ==
+            ELatencySliResult::Bad);
     }
 }
 

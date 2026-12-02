@@ -48,14 +48,14 @@ Y_UNIT_TEST_SUITE(TDiagnosticsConfigTest)
 EnableLatencySli: true
 LatencySliThresholds {
     MediaKind: STORAGE_MEDIA_SSD_LOCAL
-    Write: false
+    Operation: READ
     StartBytes: 1
     EndBytes: 8193
     ThresholdUs: 1000
 }
 LatencySliThresholds {
     MediaKind: STORAGE_MEDIA_HDD
-    Write: true
+    Operation: WRITE
     StartBytes: 8193
     EndBytes: 1048577
     ThresholdUs: 25000

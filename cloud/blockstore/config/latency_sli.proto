@@ -10,7 +10,13 @@ import "cloud/blockstore/config/diagnostics.proto";
 
 message TLatencySliThresholdsConfig
 {
-    // Loaded once from --latency-sli-thresholds-file. Replaces embedded
-    // thresholds; EnableLatencySli remains in the diagnostics configuration.
-    repeated TDiagnosticsConfig.TLatencySliThreshold Thresholds = 1;
+    // Thresholds for latency SLI metrics.
+    repeated TLatencySliThreshold Thresholds = 1;
+}
+
+// Configuration of one media kind, shared with the external vhost server.
+message TLatencySliConfig
+{
+    optional bool Enabled = 1;
+    repeated TLatencySliThreshold Thresholds = 2;
 }

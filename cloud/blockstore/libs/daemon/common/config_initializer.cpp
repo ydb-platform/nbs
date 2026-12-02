@@ -5,6 +5,7 @@
 #include <cloud/blockstore/libs/client/client.h>
 #include <cloud/blockstore/libs/client/config.h>
 #include <cloud/blockstore/libs/diagnostics/config.h>
+#include <cloud/blockstore/libs/diagnostics/latency_sli_thresholds_config.h>
 #include <cloud/blockstore/libs/discovery/config.h>
 #include <cloud/blockstore/libs/rdma/config.h>
 #include <cloud/blockstore/libs/server/config.h>
@@ -38,6 +39,7 @@ using namespace NCloud::NBlockStore::NDiscovery;
 
 TConfigInitializerCommon::TConfigInitializerCommon(TOptionsCommonPtr options)
     : Options(std::move(options))
+    , LatencySliThresholdsConfig(std::make_shared<TLatencySliThresholdsConfig>())
     , DynamicYamlConfigurationStaticallyEnabled(
           TServerAppConfig{}.GetDynamicYamlConfigurationEnabled())
 {}
@@ -78,17 +80,17 @@ void TConfigInitializerCommon::SetupDiagnosticsConfig(
     }
 
     if (Options->LatencySliThresholdsFile) {
-        if (!LatencySliThresholds) {
+        if (!LatencySliThresholdsConfig->IsFromFile()) {
             NProto::TLatencySliThresholdsConfig thresholds;
             ParseProtoTextFromFileRobust(
                 Options->LatencySliThresholdsFile,
                 thresholds);
-            LatencySliThresholds =
-                std::make_shared<const NProto::TLatencySliThresholdsConfig>(
+            LatencySliThresholdsConfig =
+                std::make_shared<TLatencySliThresholdsConfig>(
                     std::move(thresholds));
         }
         diagnosticsConfig.MutableLatencySliThresholds()->CopyFrom(
-            LatencySliThresholds->GetThresholds());
+            LatencySliThresholdsConfig->GetProto().GetThresholds());
     }
 
     // Diagnose both configuration sources once when settings are applied,
@@ -100,28 +102,28 @@ void TConfigInitializerCommon::SetupDiagnosticsConfig(
             Cerr << message << Endl;
         }
     };
-    std::map<ui32, TLatencySliConfig> tables;
+    std::map<ui32, NProto::TLatencySliConfig> tables;
     for (const auto& row: diagnosticsConfig.GetLatencySliThresholds()) {
         if (!row.HasMediaKind()) {
             warn("Ignoring latency SLI threshold without MediaKind");
             continue;
         }
-        tables[row.GetMediaKind()].Thresholds[row.GetWrite()].push_back({
-            row.GetStartBytes(), row.GetEndBytes(), row.GetThresholdUs()});
+        if (!row.HasOperation()) {
+            warn("Ignoring latency SLI threshold without Operation");
+            continue;
+        }
+        *tables[row.GetMediaKind()].AddThresholds() = row;
     }
-    for (auto& [mediaKind, config]: tables) {
-        const std::array<bool, 2> populated = {
-            !config.Thresholds[0].empty(), !config.Thresholds[1].empty()};
-        if (!config.Validate()) {
-            for (size_t write = 0; write < config.Thresholds.size(); ++write) {
-                if (populated[write] && config.Thresholds[write].empty()) {
-                    warn(
-                        TStringBuilder()
-                        << "Invalid or overlapping latency SLI thresholds for "
-                           "MediaKind="
-                        << mediaKind << ", Write=" << write
-                        << "; requests in this table will be Unknown");
-                }
+    for (auto& [mediaKind, proto]: tables) {
+        const TLatencySliConfig config(std::move(proto));
+        for (const bool write: {false, true}) {
+            if (!config.IsTableValid(write)) {
+                warn(
+                    TStringBuilder()
+                    << "Invalid or overlapping latency SLI thresholds for "
+                       "MediaKind="
+                    << mediaKind << ", Operation=" << (write ? "WRITE" : "READ")
+                    << "; requests in this table will be Unknown");
             }
         }
     }
@@ -294,6 +296,12 @@ void TConfigInitializerCommon::InitSpdkEnvConfig()
 bool TConfigInitializerCommon::GetDynamicYamlConfigurationStaticallyEnabled() const
 {
     return DynamicYamlConfigurationStaticallyEnabled;
+}
+
+TLatencySliThresholdsConfigPtr
+TConfigInitializerCommon::GetLatencySliThresholdsConfig() const
+{
+    return LatencySliThresholdsConfig;
 }
 
 void TConfigInitializerCommon::SetupDiscoveryPorts(

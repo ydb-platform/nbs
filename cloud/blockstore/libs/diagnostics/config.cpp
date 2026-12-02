@@ -155,8 +155,7 @@ TVector<TSizeInterval> ConvertValue(
 
 template <>
 TLatencySliThresholds ConvertValue(
-    const google::protobuf::RepeatedPtrField<
-        NProto::TDiagnosticsConfig::TLatencySliThreshold>& value)
+    const google::protobuf::RepeatedPtrField<NProto::TLatencySliThreshold>& value)
 {
     return {value.begin(), value.end()};
 }
@@ -305,16 +304,14 @@ TDuration GetDowntimeThreshold(
 
 TLatencySliConfig TDiagnosticsConfig::GetLatencySliConfig(ui32 mediaKind) const
 {
-    TLatencySliConfig result;
-    result.Enabled = DiagnosticsConfig.GetEnableLatencySli();
+    NProto::TLatencySliConfig proto;
+    proto.SetEnabled(DiagnosticsConfig.GetEnableLatencySli());
     for (const auto& row: DiagnosticsConfig.GetLatencySliThresholds()) {
         if (row.HasMediaKind() && ui32(row.GetMediaKind()) == mediaKind) {
-            result.Thresholds[row.GetWrite()].push_back({
-                row.GetStartBytes(), row.GetEndBytes(), row.GetThresholdUs()});
+            *proto.AddThresholds() = row;
         }
     }
-    result.Validate();
-    return result;
+    return TLatencySliConfig(std::move(proto));
 }
 
 }   // namespace NCloud::NBlockStore

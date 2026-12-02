@@ -15,8 +15,7 @@
 
 namespace NCloud::NBlockStore {
 
-using TLatencySliThresholds =
-    TVector<NProto::TDiagnosticsConfig::TLatencySliThreshold>;
+using TLatencySliThresholds = TVector<NProto::TLatencySliThreshold>;
 
 ////////////////////////////////////////////////////////////////////////////////
 

@@ -58,16 +58,26 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
         base.MutableDiagnostics()->SetEnableLatencySli(true);
         auto* baseRow = base.MutableDiagnostics()->AddLatencySliThresholds();
         baseRow->SetMediaKind(NProto::STORAGE_MEDIA_SSD_NONREPLICATED);
+        baseRow->SetOperation(NProto::TLatencySliThreshold::READ);
         baseRow->SetStartBytes(1);
         baseRow->SetEndBytes(8193);
         baseRow->SetThresholdUs(1000);
         auto controls = std::make_shared<NStorage::TStorageConfigControls>();
+        const auto withoutFile = MakeBlockstoreConfig(base, {}, controls);
+        UNIT_ASSERT(!withoutFile->GetLatencySliThresholdsConfig()->IsFromFile());
+        const auto& embedded =
+            withoutFile->GetDiagnosticsConfig()->GetLatencySliThresholds();
+        UNIT_ASSERT_VALUES_EQUAL(1, embedded.size());
+
         for (bool empty: {false, true}) {
-            auto file = std::make_shared<NProto::TLatencySliThresholdsConfig>();
+            NProto::TLatencySliThresholdsConfig proto;
             if (!empty) {
-                *file->AddThresholds() = *baseRow;
-                file->MutableThresholds(0)->SetThresholdUs(2000);
+                auto* row = proto.AddThresholds();
+                *row = *baseRow;
+                row->SetThresholdUs(2000);
             }
+            const auto file =
+                std::make_shared<TLatencySliThresholdsConfig>(std::move(proto));
             for (bool overlaps: {false, true}) {
                 NProto::TBlockstoreConfig dynamic;
                 auto* row =
@@ -76,10 +86,12 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
                 row->SetStartBytes(overlaps ? 1 : 8193);
                 row->SetEndBytes(overlaps ? 8193 : 16385);
                 TBlockstoreConfigExtraParameters extra;
-                extra.LatencySliOverride = file;
+                extra.LatencySliThresholdsConfig = file;
                 auto config =
                     MakeBlockstoreConfig(base, dynamic, controls, extra);
                 for (int update = 0; update < 2; ++update) {
+                    UNIT_ASSERT(
+                        config->GetLatencySliThresholdsConfig()->IsFromFile());
                     const auto& effective = config->GetDiagnosticsConfig();
                     UNIT_ASSERT(effective->GetEnableLatencySli());
                     const auto& rows = effective->GetLatencySliThresholds();

@@ -8,8 +8,6 @@ the features wrapper created from the merged protobuf configuration.
 
 #include "blockstore_config.h"
 
-#include <cloud/blockstore/config/latency_sli.pb.h>
-
 #include <util/generic/hash.h>
 #include <util/generic/hash_set.h>
 #include <util/generic/vector.h>
@@ -32,8 +30,7 @@ public:
         NFeatures::TFeaturesConfigPtr featuresConfig,
         NStorage::TStorageConfigPtr storageConfig,
         NStorage::TDiskAgentConfigPtr diskAgentConfig,
-        std::shared_ptr<const NProto::TLatencySliThresholdsConfig>
-            latencySliOverride = {});
+        TLatencySliThresholdsConfigPtr latencySliThresholdsConfig);
 
     const NServer::TServerAppConfigPtr& GetServerConfig() const override;
 
@@ -44,11 +41,8 @@ public:
 
     const TDiagnosticsConfigPtr& GetDiagnosticsConfig() const override;
 
-    const std::shared_ptr<const NProto::TLatencySliThresholdsConfig>&
-    GetLatencySliOverride() const noexcept override
-    {
-        return LatencySliOverride;
-    }
+    const TLatencySliThresholdsConfigPtr&
+    GetLatencySliThresholdsConfig() const override;
 
     const NDiscovery::TDiscoveryConfigPtr&
     GetDiscoveryServiceConfig() const override;
@@ -106,8 +100,7 @@ private:
     const TRootKmsConfigPtr RootKmsConfig;
     const NCells::TCellsConfigPtr CellsConfig;
     const TLocalNVMeConfigPtr LocalNVMeConfig;
-    const std::shared_ptr<const NProto::TLatencySliThresholdsConfig>
-        LatencySliOverride;
+    const TLatencySliThresholdsConfigPtr LatencySliThresholdsConfig;
 };
 
 TBlockstoreConfigImpl::TBlockstoreConfigImpl(
@@ -115,8 +108,7 @@ TBlockstoreConfigImpl::TBlockstoreConfigImpl(
     NFeatures::TFeaturesConfigPtr featuresConfig,
     NStorage::TStorageConfigPtr storageConfig,
     NStorage::TDiskAgentConfigPtr diskAgentConfig,
-    std::shared_ptr<const NProto::TLatencySliThresholdsConfig>
-        latencySliOverride)
+    TLatencySliThresholdsConfigPtr latencySliThresholdsConfig)
     : ServerConfig(
           std::make_shared<NServer::TServerAppConfig>(config.GetServer()))
     , FeaturesConfig(std::move(featuresConfig))
@@ -151,7 +143,7 @@ TBlockstoreConfigImpl::TBlockstoreConfigImpl(
           std::make_shared<NProto::TRootKmsConfig>(config.GetRootKms()))
     , CellsConfig(std::make_shared<NCells::TCellsConfig>(config.GetCells()))
     , LocalNVMeConfig(std::make_shared<TLocalNVMeConfig>(config.GetLocalNVMe()))
-    , LatencySliOverride(std::move(latencySliOverride))
+    , LatencySliThresholdsConfig(std::move(latencySliThresholdsConfig))
 {
     Y_ABORT_UNLESS(FeaturesConfig);
     Y_ABORT_UNLESS(StorageConfig);
@@ -180,6 +172,12 @@ const TDiagnosticsConfigPtr&
 TBlockstoreConfigImpl::GetDiagnosticsConfig() const
 {
     return DiagnosticsConfig;
+}
+
+const TLatencySliThresholdsConfigPtr&
+TBlockstoreConfigImpl::GetLatencySliThresholdsConfig() const
+{
+    return LatencySliThresholdsConfig;
 }
 
 const NDiscovery::TDiscoveryConfigPtr&
@@ -349,7 +347,8 @@ TBlockstoreConfigExtraParameters GetBlockstoreConfigExtraParameters(
             .Rack = diskAgentConfig->GetRack(),
             .NetworkMbitThroughput = diskAgentConfig->GetNetworkMbitThroughput(),
         },
-        .LatencySliOverride = currentConfig.GetLatencySliOverride(),
+        .LatencySliThresholdsConfig =
+            currentConfig.GetLatencySliThresholdsConfig(),
     };
 }
 
@@ -360,11 +359,13 @@ IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
     TBlockstoreConfigExtraParameters extraParameters)
 {
     Y_ABORT_UNLESS(controls);
+    Y_ABORT_UNLESS(extraParameters.LatencySliThresholdsConfig);
 
     auto config = MergeBlockstoreConfig(staticConfig, dynamicConfig);
-    if (extraParameters.LatencySliOverride) {
+    const auto& thresholds = extraParameters.LatencySliThresholdsConfig;
+    if (thresholds->IsFromFile()) {
         config.MutableDiagnostics()->MutableLatencySliThresholds()->CopyFrom(
-            extraParameters.LatencySliOverride->GetThresholds());
+            thresholds->GetProto().GetThresholds());
     }
     auto featuresConfig =
         std::make_shared<NFeatures::TFeaturesConfig>(config.GetFeatures());
@@ -382,7 +383,7 @@ IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
         std::move(featuresConfig),
         std::move(storageConfig),
         std::move(diskAgentConfig),
-        std::move(extraParameters.LatencySliOverride));
+        std::move(extraParameters.LatencySliThresholdsConfig));
 }
 
 IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
@@ -404,7 +405,8 @@ IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
         config,
         std::move(featuresConfig),
         std::move(storageConfigCopy),
-        std::move(diskAgentConfigCopy));
+        std::move(diskAgentConfigCopy),
+        std::make_shared<TLatencySliThresholdsConfig>());
 }
 
 }   // namespace NCloud::NBlockStore

@@ -6,15 +6,30 @@
 #include <util/string/split.h>
 
 #include <algorithm>
+#include <utility>
 
 namespace NCloud::NBlockStore {
 
 constexpr char LatencySliConfigFormatVersion[] = "1";
 
-bool TLatencySliConfig::Validate()
+TLatencySliConfig::TLatencySliConfig(NProto::TLatencySliConfig proto)
+    : Proto(std::move(proto))
 {
-    bool valid = true;
-    for (auto& rows: Thresholds) {
+    for (const auto& row: Proto.GetThresholds()) {
+        if (!row.HasOperation()) {
+            continue;
+        }
+        const size_t operation = static_cast<size_t>(row.GetOperation());
+        if (operation < Thresholds.size()) {
+            Thresholds[operation].push_back({
+                row.GetStartBytes(),
+                row.GetEndBytes(),
+                row.GetThresholdUs()});
+        }
+    }
+
+    for (bool write: {false, true}) {
+        auto& rows = Thresholds[write];
         std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
             return a.StartBytes < b.StartBytes;
         });
@@ -24,26 +39,25 @@ bool TLatencySliConfig::Validate()
                 !row.ThresholdUs)
             {
                 rows.clear();
-                valid = false;
+                ValidTables[write] = false;
                 break;
             }
             end = row.EndBytes;
         }
     }
-    return valid;
 }
 
-TString TLatencySliConfig::Serialize() const
+TString SerializeLatencySliConfig(const TLatencySliConfig& config)
 {
-    if (!Enabled) {
+    if (!config.GetEnabled()) {
         return {};
     }
     TStringBuilder out;
     out << LatencySliConfigFormatVersion;
-    for (size_t write = 0; write < Thresholds.size(); ++write) {
-        for (const auto& row: Thresholds[write]) {
-            out << ";" << write << ":" << row.StartBytes << ":"
-                << row.EndBytes << ":" << row.ThresholdUs;
+    for (bool write: {false, true}) {
+        for (const auto& row: config.GetThresholds(write)) {
+            out << ";" << static_cast<ui32>(write) << ":" << row.StartBytes
+                << ":" << row.EndBytes << ":" << row.ThresholdUs;
         }
     }
     return out;
@@ -51,39 +65,46 @@ TString TLatencySliConfig::Serialize() const
 
 TString GetLatencySliConfigFingerprint(const TLatencySliConfig& config)
 {
-    const auto hash = CityHash128(config.Serialize());
+    const auto hash = CityHash128(SerializeLatencySliConfig(config));
     return TStringBuilder()
            << "city128-v1:" << hash.first << ':' << hash.second;
 }
 
-std::optional<TLatencySliConfig> TLatencySliConfig::TryParse(const TString& value)
+std::optional<TLatencySliConfig> TryParseLatencySliConfig(TStringBuf value)
 {
-    TLatencySliConfig result;
     if (!value) {
-        return result;
+        return TLatencySliConfig{};
     }
-    TVector<TString> rows;
+    TVector<TStringBuf> rows;
     StringSplitter(value).Split(';').Collect(&rows);
     if (rows.empty() || rows[0] != LatencySliConfigFormatVersion) {
         return std::nullopt;
     }
-    result.Enabled = true;
+    NProto::TLatencySliConfig proto;
+    proto.SetEnabled(true);
     for (size_t i = 1; i < rows.size(); ++i) {
-        TVector<TString> fields;
+        TVector<TStringBuf> fields;
         StringSplitter(rows[i]).Split(':').Collect(&fields);
         ui32 write = 0;
         TLatencySliThreshold row;
         if (fields.size() != 4 || !TryFromString(fields[0], write) ||
-            write >= result.Thresholds.size() ||
+            write > 1 ||
             !TryFromString(fields[1], row.StartBytes) ||
             !TryFromString(fields[2], row.EndBytes) ||
             !TryFromString(fields[3], row.ThresholdUs))
         {
             return std::nullopt;
         }
-        result.Thresholds[write].push_back(row);
+        auto* threshold = proto.AddThresholds();
+        threshold->SetOperation(
+            write ? NProto::TLatencySliThreshold::WRITE
+                  : NProto::TLatencySliThreshold::READ);
+        threshold->SetStartBytes(row.StartBytes);
+        threshold->SetEndBytes(row.EndBytes);
+        threshold->SetThresholdUs(row.ThresholdUs);
     }
-    if (!result.Validate()) {
+    TLatencySliConfig result(std::move(proto));
+    if (!result.IsTableValid(false) || !result.IsTableValid(true)) {
         return std::nullopt;
     }
     return result;
