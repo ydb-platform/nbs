@@ -25,14 +25,13 @@ bool IsRdmaTabletMethod(ui32 methodId);
  * until the pipe server leaves the registry.
  *
  * @param actorSystem - Actor system of the node, used to send the request to
- *  the tablet and the tracking event to the forwarder, and for logging.
- * @param forwarderId - Forwarder actor (CreateRdmaTabletForwarderActor) that
- *  receives the tablet's response and resolves the returned future.
- * @param registry - Pipe servers of the node's tablets.
+ *  the tablet and the tracking event to the tablet's forwarder, and for
+ *  logging.
+ * @param registry - Pipe servers of the node's tablets, each with the
+ *  forwarder of its tablet
  */
 IRdmaTabletEndpointHandlerPtr CreateActorSystemRdmaEndpointHandler(
     IActorSystemPtr actorSystem,
-    NActors::TActorId forwarderId,
     TRdmaTabletRegistryPtr registry);
 
 }   // namespace NCloud::NFileStore::NStorage

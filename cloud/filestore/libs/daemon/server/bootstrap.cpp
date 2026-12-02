@@ -149,7 +149,8 @@ void TBootstrapServer::InitActorSystemPrerequisites()
 
     if (Configs->RdmaConfig.GetServerEnabled()) {
         RdmaTabletRegistry = std::make_shared<NStorage::TRdmaTabletRegistry>(
-            NStorage::GetRdmaTabletEndpoint(Configs->RdmaConfig));
+            NStorage::GetRdmaTabletEndpoint(Configs->RdmaConfig),
+            NStorage::GetRdmaTabletRequestTimeout(Configs->RdmaConfig));
     }
 }
 

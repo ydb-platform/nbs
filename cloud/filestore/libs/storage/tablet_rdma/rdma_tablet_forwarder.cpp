@@ -144,30 +144,6 @@ private:
         InFlight.erase(it);
     }
 
-    void HandleTabletGone(
-        const TEvRdmaTabletPrivate::TEvTabletGone::TPtr& ev,
-        const TActorContext& ctx)
-    {
-        const auto& tabletActorId = ev->Get()->TabletActorId;
-
-        LOG_INFO(ctx, TFileStoreComponents::RDMA,
-            "Tablet %s left the RDMA tablet registry",
-            ToString(tabletActorId).c_str());
-
-        for (auto it = InFlight.begin(); it != InFlight.end();) {
-            if (it->second.TabletActorId == tabletActorId) {
-                Fail(
-                    ctx,
-                    it->first,
-                    it->second,
-                    MakeError(E_REJECTED, "tablet is shutting down"));
-                InFlight.erase(it++);
-            } else {
-                ++it;
-            }
-        }
-    }
-
     void ScheduleSweep(const TActorContext& ctx)
     {
         if (!RequestTimeout || SweepScheduled || InFlight.empty()) {
@@ -282,7 +258,6 @@ private:
             HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
 
             HFunc(TEvRdmaTabletPrivate::TEvTrackRequest, HandleTrackRequest);
-            HFunc(TEvRdmaTabletPrivate::TEvTabletGone, HandleTabletGone);
             HFunc(TEvents::TEvUndelivered, HandleUndelivered);
             HFunc(TEvents::TEvWakeup, HandleWakeup);
 

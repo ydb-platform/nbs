@@ -250,6 +250,7 @@ private:
     NFastShard::IFileSystemShardFactoryPtr FastShardFactory;
 
     IRdmaTabletRegistryPtr RdmaTabletRegistry;
+    NActors::TActorId RdmaForwarderId;
 
 public:
     TIndexTabletActor(
@@ -1048,7 +1049,7 @@ private:
     void UnregisterFileStore(const NActors::TActorContext& ctx);
 
     void UnregisterRdmaPipe(const NActors::TActorId& pipeServerId);
-    void UnregisterRdmaTablet();
+    void UnregisterRdmaTablet(const NActors::TActorContext& ctx);
 
     void UpdateLogTag();
 

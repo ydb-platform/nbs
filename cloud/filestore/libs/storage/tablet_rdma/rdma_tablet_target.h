@@ -9,6 +9,8 @@
 #include <cloud/storage/core/libs/diagnostics/public.h>
 #include <cloud/storage/core/libs/rdma/iface/public.h>
 
+#include <util/datetime/base.h>
+
 namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -21,18 +23,23 @@ namespace NCloud::NFileStore::NStorage {
 NProto::TRdmaEndpoint GetRdmaTabletEndpoint(const NProto::TRdmaConfig& config);
 
 /**
+ * Returns the time given to a tablet to answer a request received over RDMA
+ * (1 minute by default, zero means no timeout).
+ */
+TDuration GetRdmaTabletRequestTimeout(const NProto::TRdmaConfig& config);
+
+/**
  * Creates the component that serves the index tablets of the node over RDMA.
  *
- * Start() registers the forwarder actor, starts the RDMA server and opens the
- * endpoint for the tablet requests. If the endpoint cannot be opened, it
+ * Start() starts the RDMA server and opens the endpoint for the tablet
+ * requests. If the endpoint cannot be opened, it
  * reports a critical event and stops the RDMA server; the node keeps serving
  * over the pipe. Stop() stops the RDMA server.
  *
- * @param config - RDMA config file; the listen address, the listen port and
- *  the tablet request timeout are taken from it.
+ * @param config - RDMA config file; the listen address and the listen port
+ *  are taken from it.
  * @param logging - Log of the request handling.
- * @param actorSystem - Actor system of the node; must be started before
- *  Start().
+ * @param actorSystem - Actor system of the node.
  * @param server - RDMA server to listen with (see CreateRdmaServer); the
  *  component starts and stops it.
  * @param registry - Pipe servers of the node's tablets; the same registry is

@@ -62,7 +62,6 @@ struct TEvRdmaTabletPrivate
         EvBegin = TFileStoreEventsPrivate::RDMA_START,
 
         EvTrackRequest = EvBegin + 1,
-        EvTabletGone,
 
         EvEnd
     };
@@ -77,38 +76,31 @@ struct TEvRdmaTabletPrivate
         : public NActors::TEventLocal<TEvTrackRequest, EvTrackRequest>
     {
         const NActors::TActorId TabletActorId;
+        const ui64 Cookie;
         NThreading::TPromise<TTabletTransportResponse> Promise;
 
         TEvTrackRequest(
                 const NActors::TActorId& tabletActorId,
+                ui64 cookie,
                 NThreading::TPromise<TTabletTransportResponse> promise)
             : TabletActorId(tabletActorId)
+            , Cookie(cookie)
             , Promise(std::move(promise))
         {}
 
         ~TEvTrackRequest()
         {
-            // the event was dropped before the forwarder took the promise
+            // the forwarder stopped with its tablet before it took the promise
             if (Promise.Initialized() && !Promise.HasValue()) {
-                ReportTabletRdmaCritEvent(
+                Promise.SetValue(TTabletTransportResponse(MakeError(
+                    E_REJECTED,
                     TStringBuilder()
-                    << "RDMA request was dropped before the forwarder took it"
-                    << ": tablet " << TabletActorId.ToString());
-                Promise.SetValue(TTabletTransportResponse(
-                    MakeError(E_REJECTED, "rdma forwarder unavailable")));
+                        << "rdma forwarder unavailable: request "
+                        << GetRdmaRequestId(Cookie) << " of connection "
+                        << GetRdmaConnectionId(Cookie) << ", tablet "
+                        << TabletActorId.ToString())));
             }
         }
-    };
-
-    // The tablet actor left the RDMA tablet registry.
-    struct TEvTabletGone
-        : public NActors::TEventLocal<TEvTabletGone, EvTabletGone>
-    {
-        const NActors::TActorId TabletActorId;
-
-        explicit TEvTabletGone(const NActors::TActorId& tabletActorId)
-            : TabletActorId(tabletActorId)
-        {}
     };
 };
 

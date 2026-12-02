@@ -10,9 +10,9 @@ namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Per-node actor that receives the tablets' responses to RDMA-injected
-// requests and resolves their promises. requestTimeout of zero disables the
-// timeout. Later we want to scale it by the number of tablets
+// Actor that receives a tablet's responses to RDMA-injected requests and
+// resolves their promises. A tablet has one and stops it with a poison pill
+// when it dies. requestTimeout of zero disables the timeout.
 std::unique_ptr<NActors::IActor> CreateRdmaTabletForwarderActor(
     TDuration requestTimeout);
 
