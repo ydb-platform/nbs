@@ -27,28 +27,12 @@ private:
 public:
     TCallContext(ui64 requestId = 0);
 
-    void EnableLatencyTiming()
-    {
-        // Re-enabling cannot reset accumulated waits or incomplete timing.
-        LatencyTimingRequested.store(true, std::memory_order_relaxed);
-    }
+    // Re-enabling cannot reset accumulated waits or incomplete timing.
+    void EnableLatencyTiming();
 
-    bool IsLatencyTimingEnabled() const
-    {
-        return LatencyTimingRequested.load(std::memory_order_relaxed) &&
-               LatencyThrottleUs.load(std::memory_order_relaxed) >= 0;
-    }
+    bool IsLatencyTimingEnabled() const;
 
-    std::optional<TDuration> GetLatencyThrottleDelay() const
-    {
-        if (LatencyTimingRequested.load(std::memory_order_relaxed)) {
-            const i64 us = LatencyThrottleUs.load(std::memory_order_relaxed);
-            if (us >= 0) {
-                return TDuration::MicroSeconds(us);
-            }
-        }
-        return std::nullopt;
-    }
+    std::optional<TDuration> GetLatencyThrottleDelay() const;
 
     void AddLatencyThrottleDelay(TDuration delay);
     void MarkLatencyTimingIncomplete();
@@ -63,10 +47,7 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-inline TCallContextPtr CreateCallContext(ui64 requestId = 0)
-{
-    return MakeIntrusive<TCallContext>(requestId);
-}
+TCallContextPtr CreateCallContext(ui64 requestId = 0);
 
 ////////////////////////////////////////////////////////////////////////////////
 
