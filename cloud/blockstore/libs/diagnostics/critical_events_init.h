@@ -15,8 +15,8 @@ namespace NCloud::NBlockStore {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Enable GAUGE reporting for AppCriticalEvents, AppImpossibleEvents and
-// DiskAgentCriticalEvents.
+// Enable GAUGE reporting for AppCriticalEvents, AppImpossibleEvents,
+// DiskAgentCriticalEvents and PreconditionFailed.
 // Call before startup work to retain event counts until monitoring is ready.
 // Call without concurrent event reporting, publication or initialization.
 void InitProcessCriticalEventsReporting();

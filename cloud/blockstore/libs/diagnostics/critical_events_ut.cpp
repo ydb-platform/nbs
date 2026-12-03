@@ -298,6 +298,17 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
         CheckEarlyProcessEvents(
             GetCriticalEventForRdmaError(),
             ReportRdmaError);
+
+        // Report the precondition event without aborting debug builds.
+        CheckEarlyProcessEvents(
+            "PreconditionFailed",
+            [](const TString& message)
+            {
+                return ReportCriticalEvent(
+                    "PreconditionFailed",
+                    message,
+                    /*verifyDebug=*/false);
+            });
     }
 
     // Check separate counts for each sensor and zero for sensors with no
@@ -313,6 +324,7 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
             {GetCriticalEventForRdmaError(), 2},
             {GetCriticalEventForGetConfigsFromCmsYamlParseError(), 1},
             {GetCriticalEventForBug(), 3},
+            {"PreconditionFailed", 5},
             {GetCriticalEventForDiskAgentConfigMismatch(), 4},
             {GetCriticalEventForDiskAgentSessionCacheRestoreError(), 0}};
 
@@ -517,7 +529,8 @@ Y_UNIT_TEST_SUITE(TProcessCriticalEventsTest)
              {GetCriticalEventForRdmaError(),
               GetCriticalEventForGetConfigsFromCmsYamlParseError(),
               GetCriticalEventForBug(),
-              GetCriticalEventForDiskAgentConfigMismatch()})
+              GetCriticalEventForDiskAgentConfigMismatch(),
+              TString("PreconditionFailed")})
         {
             auto counter = root->FindCounter(sensor);
             UNIT_ASSERT_C(counter, sensor);
@@ -1168,7 +1181,8 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
                   GetCriticalEventForGetConfigsFromCmsYamlParseError(),
                   GetCriticalEventForBug(),
                   GetImpossibleEventForUnexpectedEvent(),
-                  GetCriticalEventForDiskAgentConfigMismatch()})
+                  GetCriticalEventForDiskAgentConfigMismatch(),
+                  TString("PreconditionFailed")})
             {
                 auto counter = root->FindCounter(sensor);
                 UNIT_ASSERT_C(counter, sensor);

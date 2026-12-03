@@ -25,7 +25,7 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 // AppCriticalEvents, AppImpossibleEvents, DiskAgentCriticalEvents and
-// VolumeCriticalEvents
+// VolumeCriticalEvents, plus PreconditionFailed
 ////////////////////////////////////////////////////////////////////////////////
 
 /*
@@ -56,7 +56,7 @@ struct TCriticalEventCounter
 // Sensor identity with an explicit process or volume scope.
 struct TCriticalEventKey
 {
-    // Full sensor name, including its event family.
+    // Full sensor name, including its event family if any.
     TString Event;
     // Counter scope: true for volume events, false for process events.
     bool IsVolumeEvent;
@@ -118,9 +118,10 @@ NProto::EVolumeCriticalEventsReportingMode VolumeCriticalEventsReportingMode =
 // monitoring root is attached and the stats handler publishes them.
 TCriticalEvents CriticalEvents;
 
-// Counter mode for AppCriticalEvents, AppImpossibleEvents and
-// DiskAgentCriticalEvents: true selects GAUGE counters with early accumulation;
-// false selects RATE counters.
+// Counter mode for AppCriticalEvents, AppImpossibleEvents,
+// DiskAgentCriticalEvents and PreconditionFailed:
+//  - true selects GAUGE counters with early accumulation
+//  - false selects RATE counters
 // Enabled by early bootstrap together with the callback for counting events.
 bool ProcessEventsGaugesEnabled = false;
 
@@ -154,10 +155,11 @@ void InitGaugeCountersRoot(
 // Accumulate process events and leave other families on the default path.
 bool AccumulateProcessCriticalEvent(const TString& sensorName)
 {
-    // Use default counter increments for unrelated sensor families.
+    // Use default counter increments for other events.
     if (!sensorName.StartsWith("AppCriticalEvents/") &&
         !sensorName.StartsWith("AppImpossibleEvents/") &&
-        !sensorName.StartsWith("DiskAgentCriticalEvents/"))
+        !sensorName.StartsWith("DiskAgentCriticalEvents/") &&
+        sensorName != "PreconditionFailed")
     {
         return false;
     }
@@ -267,6 +269,8 @@ void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters)
     BLOCKSTORE_DISK_AGENT_CRITICAL_EVENTS(
         BLOCKSTORE_INIT_CRITICAL_EVENT_COUNTER)
 #undef BLOCKSTORE_INIT_CRITICAL_EVENT_COUNTER
+
+    initCounter("PreconditionFailed");
 
 // Keeps existing AppCriticalEvents/ * for new VolumeCriticalEvents/ * metrics
 // alive

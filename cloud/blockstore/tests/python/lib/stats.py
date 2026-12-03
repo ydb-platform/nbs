@@ -53,7 +53,8 @@ def dump_stats(url, stat_filter, out, debug_out, critical_events_log_path):
             canonical_value = (value != 0)
             name = label_map.get('sensor', '')
             # Keep events from intervals whose values were replaced by zero.
-            if name.startswith(PROCESS_CRITICAL_EVENT_PREFIXES):
+            if name == 'PreconditionFailed' or name.startswith(
+                    PROCESS_CRITICAL_EVENT_PREFIXES):
                 if critical_events_log_path is None:
                     raise ValueError(
                         f'critical_events_log_path is required for {name}')
