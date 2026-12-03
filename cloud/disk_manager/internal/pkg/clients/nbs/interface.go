@@ -59,6 +59,9 @@ type DiskModel struct {
 }
 
 type DiskParams struct {
+	// Physical volume ID returned by NBS.
+	DiskID string
+
 	BlockSize      uint32
 	BlocksCount    uint64
 	Kind           types.DiskKind
@@ -384,6 +387,15 @@ type Client interface {
 		ctx context.Context,
 		agentIDs []string,
 	) ([]AvailableStorageInfo, error)
+
+	// Starts copying between the physical leader and follower volumes.
+	CreateVolumeLink(ctx context.Context, link VolumeLink) error
+
+	// Returns the state of the link on the leader.
+	GetVolumeLinkStatus(
+		ctx context.Context,
+		link VolumeLink,
+	) (VolumeLinkStatus, error)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -398,6 +410,17 @@ type MultiZoneClient interface {
 		dstPlacementPartitionIndex uint32,
 		fillGeneration uint64,
 		baseDiskID string,
+		tagsStr string,
+	) error
+
+	// Creates the follower with the source volume's physical parameters.
+	// The caller supplies tags and handles target ownership and reuse.
+	// The required saveState callback confirms the task generation before
+	// CreateVolume is called.
+	CreateVolumeLinkTarget(
+		ctx context.Context,
+		saveState func() error,
+		link VolumeLink,
 		tagsStr string,
 	) error
 }
