@@ -2,7 +2,6 @@ package nbs
 
 import (
 	"context"
-	"fmt"
 	"math/bits"
 	"strings"
 	"time"
@@ -361,35 +360,6 @@ func fromPlacementStrategy(
 			"unknown placement strategy %v",
 			placementStrategy,
 		)
-	}
-}
-
-func fromLogoBlobID(logoBlobID *private_protos.TLogoBlobID) string {
-	return fmt.Sprintf(
-		"RawX1:%v_RawX2:%v_RawX3:%v",
-		logoBlobID.RawX1,
-		logoBlobID.RawX2,
-		logoBlobID.RawX3,
-	)
-}
-
-func fromScanDiskProgress(
-	scanDiskProgress *private_protos.TScanDiskProgress,
-) ScanDiskStatus {
-
-	if scanDiskProgress == nil {
-		return ScanDiskStatus{}
-	}
-
-	var brokenBlobs []string
-	for _, blobID := range scanDiskProgress.BrokenBlobs {
-		brokenBlobs = append(brokenBlobs, fromLogoBlobID(blobID))
-	}
-	return ScanDiskStatus{
-		Processed:   scanDiskProgress.Processed,
-		Total:       scanDiskProgress.Total,
-		IsCompleted: scanDiskProgress.IsCompleted,
-		BrokenBlobs: brokenBlobs,
 	}
 }
 
@@ -1885,51 +1855,6 @@ func (c *client) Unfreeze(
 			response,
 		)
 	})
-}
-
-func (c *client) ScanDisk(
-	ctx context.Context,
-	diskID string,
-	batchSize uint32,
-) (err error) {
-
-	defer c.metrics.StatRequest("ScanDisk")(&err)
-
-	response := &private_protos.TScanDiskResponse{}
-
-	return c.executeAction(
-		ctx,
-		"ScanDisk",
-		&private_protos.TScanDiskRequest{
-			DiskId:    diskID,
-			BatchSize: batchSize,
-		},
-		response,
-	)
-}
-
-func (c *client) GetScanDiskStatus(
-	ctx context.Context,
-	diskID string,
-) (progress ScanDiskStatus, err error) {
-
-	defer c.metrics.StatRequest("GetScanDiskStatus")(&err)
-
-	response := &private_protos.TGetScanDiskStatusResponse{}
-
-	err = c.executeAction(
-		ctx,
-		"GetScanDiskStatus",
-		&private_protos.TGetScanDiskStatusRequest{
-			DiskId: diskID,
-		},
-		response,
-	)
-	if err != nil {
-		return ScanDiskStatus{}, err
-	}
-
-	return fromScanDiskProgress(response.Progress), nil
 }
 
 func (c *client) FinishFillDisk(

@@ -14,6 +14,7 @@ SRCS(
     part_ut_compression.cpp
     part_ut_fresh_blocks.cpp
     part_ut_rebuild_metadata.cpp
+    part_ut_scan_disk.cpp
     part_ut_trim_fresh_log.cpp
 )
 

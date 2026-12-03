@@ -7,8 +7,8 @@
 #include <cloud/blockstore/libs/storage/api/volume_proxy.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/core/volume_model.h>
-#include <cloud/blockstore/libs/storage/model/volume_label.h>
 #include <cloud/blockstore/libs/storage/disk_registry/disk_registry_private.h>
+#include <cloud/blockstore/libs/storage/model/volume_label.h>
 #include <cloud/blockstore/libs/storage/protos_ydb/disk.pb.h>
 #include <cloud/blockstore/libs/storage/testlib/ut_helpers.h>
 #include <cloud/blockstore/libs/storage/volume/model/helpers.h>
@@ -17,11 +17,19 @@
 #include <cloud/blockstore/private/api/protos/volume.pb.h>
 
 #include <cloud/storage/core/libs/common/media.h>
+#include <cloud/storage/core/libs/tablet/model/commit.h>
 
+#include <contrib/ydb/core/base/blobstorage.h>
+#include <contrib/ydb/core/base/tablet.h>
+
+#include <library/cpp/json/json_reader.h>
 #include <library/cpp/json/json_writer.h>
 #include <library/cpp/testing/unittest/registar.h>
 
+#include <util/generic/algorithm.h>
 #include <util/generic/size_literals.h>
+
+#include <google/protobuf/util/json_util.h>
 
 using TVolumeParamMap = ::google::protobuf::Map<
     TString,
@@ -45,6 +53,283 @@ namespace NCloud::NBlockStore::NStorage {
 
 using namespace NKikimr;
 using namespace std::string_literals;
+
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+using TCheckIntegrityResult = TEvBlobStorage::TEvCheckIntegrityResult;
+
+constexpr ui32 ScanDiskBlobBlockCount = 1024;
+constexpr ui32 ScanDiskBlobsPerPartition = 4;
+
+NProto::TStorageServiceConfig MakeScanDiskConfig(
+    bool checksums,
+    ui32 partitionCount)
+{
+    NProto::TStorageServiceConfig config;
+    if (checksums) {
+        config.SetDiskPrefixLengthWithBlockChecksumsInBlobs(1_GB);
+    }
+    config.SetCleanupThreshold(1);
+
+    if (partitionCount > 1) {
+        // A stripe per blob, so that every blob lands in one partition.
+        const ui64 bytesPerPartition = ScanDiskBlobsPerPartition *
+                                       ScanDiskBlobBlockCount *
+                                       DefaultBlockSize;
+        config.SetMultipartitionVolumesEnabled(true);
+        config.SetBytesPerPartition(bytesPerPartition);
+        config.SetBytesPerPartitionSSD(bytesPerPartition);
+        config.SetBytesPerStripe(ScanDiskBlobBlockCount * DefaultBlockSize);
+        config.SetMaxPartitionsPerVolume(partitionCount);
+    }
+
+    return config;
+}
+
+TBlockRange64 MakeScanDiskBlobRange(ui32 blobIndex)
+{
+    return TBlockRange64::WithLength(
+        blobIndex * ScanDiskBlobBlockCount,
+        ScanDiskBlobBlockCount);
+}
+
+TString ToJson(const google::protobuf::Message& message)
+{
+    TString json;
+    google::protobuf::util::MessageToJsonString(message, &json);
+    return json;
+}
+
+ui32 GetNodeIndex(TTestActorRuntimeBase& runtime, const TActorId& actorId)
+{
+    ui32 nodeIndex = 0;
+    while (runtime.GetNodeId(nodeIndex) != actorId.NodeId()) {
+        ++nodeIndex;
+    }
+    return nodeIndex;
+}
+
+void ReplyToCheckIntegrity(
+    TTestActorRuntimeBase& runtime,
+    IEventHandle& request,
+    TCheckIntegrityResult::EPlacementStatus placementStatus,
+    NKikimrProto::EReplyStatus status = NKikimrProto::OK)
+{
+    auto result = std::make_unique<TCheckIntegrityResult>(status);
+    result->Id = request.Get<TEvBlobStorage::TEvCheckIntegrity>()->Id;
+    result->PlacementStatus = placementStatus;
+    result->DataStatus = TCheckIntegrityResult::DS_OK;
+    result->DataInfo = "crafted";
+
+    runtime.Send(
+        new IEventHandle(
+            request.Sender,
+            request.Recipient,
+            result.release(),
+            0,   // flags
+            request.Cookie),
+        GetNodeIndex(runtime, request.Sender));
+}
+
+// Every check finds its blob lost, so that every live blob is reported.
+bool ReplyThatBlobIsLost(
+    TTestActorRuntimeBase& runtime,
+    TAutoPtr<IEventHandle>& event)
+{
+    if (event->GetTypeRewrite() != TEvBlobStorage::EvCheckIntegrity) {
+        return false;
+    }
+
+    ReplyToCheckIntegrity(
+        runtime,
+        *event,
+        TCheckIntegrityResult::PS_BLOB_IS_LOST);
+    return true;
+}
+
+// Fails the batches the way a restarting partition does.
+auto MakeRejectBatchFilter(ui32& rejectedRequests)
+{
+    return [&rejectedRequests](
+               TTestActorRuntimeBase& runtime,
+               TAutoPtr<IEventHandle>& event)
+    {
+        if (event->GetTypeRewrite() != TEvVolume::EvScanDiskBatchRequest) {
+            return false;
+        }
+
+        ++rejectedRequests;
+        runtime.Send(
+            new IEventHandle(
+                event->Sender,
+                event->Recipient,
+                new TEvVolume::TEvScanDiskBatchResponse(
+                    MakeError(E_REJECTED, "crafted error")),
+                0,   // flags
+                event->Cookie),
+            GetNodeIndex(runtime, event->Sender));
+        return true;
+    };
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+using TScanDiskRequest = NProto::TScanDiskBatchRequest;
+using TScanDiskResponse = NProto::TScanDiskBatchResponse;
+using TScanDiskBlobCounts = NProto::TScanDiskBlobCounts;
+
+TScanDiskRequest MakeScanDiskRequest()
+{
+    TScanDiskRequest request;
+    request.SetDiskId(DefaultDiskId);
+    request.SetBatchSize(1);
+    return request;
+}
+
+TScanDiskRequest MakeNextBatchRequest(
+    TScanDiskRequest request,
+    const TScanDiskResponse& response)
+{
+    request.ClearMinCommitId();
+    request.ClearMaxCommitId();
+    *request.MutableCursor() = response.GetNextCursor();
+    return request;
+}
+
+template <typename T>
+T ParseJson(const TString& json)
+{
+    T message;
+    UNIT_ASSERT_C(
+        google::protobuf::util::JsonStringToMessage(json, &message).ok(),
+        json);
+    return message;
+}
+
+TScanDiskBlobCounts SumBlobCounts(const TVector<TScanDiskResponse>& responses)
+{
+    TScanDiskBlobCounts total;
+    const auto* descriptor = total.GetDescriptor();
+    const auto* reflection = total.GetReflection();
+    for (const auto& response: responses) {
+        for (int i = 0; i < descriptor->field_count(); ++i) {
+            const auto* field = descriptor->field(i);
+            reflection->SetUInt64(
+                &total,
+                field,
+                reflection->GetUInt64(total, field) +
+                    reflection->GetUInt64(response.GetBlobCounts(), field));
+        }
+    }
+    return total;
+}
+
+TVector<TLogoBlobID> GetReportedBlobIds(
+    const TVector<TScanDiskResponse>& responses)
+{
+    TVector<TLogoBlobID> blobIds;
+    for (const auto& response: responses) {
+        for (const auto& result: response.GetBlobResults()) {
+            blobIds.push_back(LogoBlobIDFromLogoBlobID(result.GetBlobId()));
+        }
+    }
+    Sort(blobIds);
+    return blobIds;
+}
+
+ui64 GetCommitId(const TLogoBlobID& blobId)
+{
+    return MakeCommitId(blobId.Generation(), blobId.Step());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TScanDiskTestEnv
+{
+    TTestEnv Env;
+    ui32 NodeIdx = 0;
+    std::unique_ptr<TServiceClient> Service;
+    TString SessionId;
+
+    explicit TScanDiskTestEnv(bool checksums = true, ui32 partitionCount = 1)
+        : TScanDiskTestEnv(
+              MakeScanDiskConfig(checksums, partitionCount),
+              partitionCount)
+    {}
+
+    TScanDiskTestEnv(NProto::TStorageServiceConfig config, ui32 partitionCount)
+    {
+        NodeIdx = SetupTestEnv(Env, std::move(config));
+        Service = std::make_unique<TServiceClient>(Env.GetRuntime(), NodeIdx);
+        Service->CreateVolume(
+            DefaultDiskId,
+            partitionCount * ScanDiskBlobsPerPartition *
+                ScanDiskBlobBlockCount);
+        SessionId = Service->MountVolume()->Record.GetSessionId();
+    }
+
+    TTestActorRuntime& GetRuntime()
+    {
+        return Env.GetRuntime();
+    }
+
+    void WriteBlob(ui32 blobIndex, char fill)
+    {
+        Service->WriteBlocks(
+            DefaultDiskId,
+            MakeScanDiskBlobRange(blobIndex),
+            SessionId,
+            fill);
+    }
+
+    std::unique_ptr<TEvService::TEvExecuteActionResponse> SendScanDisk(
+        const TString& input)
+    {
+        Service->SendExecuteActionRequest("scandisk", input);
+        return Service->RecvExecuteActionResponse();
+    }
+
+    TScanDiskResponse ScanBatch(const TScanDiskRequest& request)
+    {
+        const auto response = SendScanDisk(ToJson(request));
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            S_OK,
+            response->GetStatus(),
+            response->GetErrorReason());
+        return ParseJson<TScanDiskResponse>(response->Record.GetOutput());
+    }
+
+    // Sends each batch from the response to the one before, as a caller does.
+    TVector<TScanDiskResponse> ScanPartitionToEnd(TScanDiskRequest request)
+    {
+        TVector<TScanDiskResponse> responses;
+        for (;;) {
+            UNIT_ASSERT_LT(responses.size(), 1000);
+            responses.push_back(ScanBatch(request));
+            if (responses.back().GetIsCompleted()) {
+                return responses;
+            }
+            request =
+                MakeNextBatchRequest(std::move(request), responses.back());
+        }
+    }
+
+    ui64 GetPartitionTabletId()
+    {
+        const auto response = Service->ExecuteAction(
+            "describevolume",
+            TStringBuilder() << R"({"DiskId": ")" << DefaultDiskId << R"("})");
+
+        NJson::TJsonValue description;
+        UNIT_ASSERT(
+            NJson::ReadJsonTree(response->Record.GetOutput(), &description));
+        return description["Partitions"][0]["TabletId"].GetUIntegerRobust();
+    }
+};
+
+}   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -934,58 +1219,351 @@ Y_UNIT_TEST_SUITE(TServiceActionsTest)
 
     Y_UNIT_TEST(ShouldScanDiskForPartitionVersion1)
     {
-        TTestEnv env;
-        NProto::TStorageServiceConfig config;
-        const ui32 nodeIdx = SetupTestEnv(env, std::move(config));
+        TScanDiskTestEnv env;
+        env.WriteBlob(0, 1);
+        env.WriteBlob(0, 2);
+        env.WriteBlob(1, 3);
 
-        TServiceClient service(env.GetRuntime(), nodeIdx);
-        service.CreateVolume("vol0");
+        const auto responses = env.ScanPartitionToEnd(MakeScanDiskRequest());
 
-        const auto sessionId = service.MountVolume("vol0")->Record.GetSessionId();
-
-        service.WriteBlocks(
-            "vol0",
-            TBlockRange64::WithLength(0, 1024),
-            sessionId,
-            char(1));
-
-        {
-            NPrivateProto::TScanDiskRequest request;
-            request.SetDiskId("vol0");
-            request.SetBatchSize(100);
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-
-            const auto response = service.ExecuteAction("scandisk", buf);
-            NPrivateProto::TScanDiskResponse scanDiskResponse;
-            UNIT_ASSERT(google::protobuf::util::JsonStringToMessage(
-                response->Record.GetOutput(),
-                &scanDiskResponse
-            ).ok());
+        UNIT_ASSERT_LT(1, responses.size());
+        UNIT_ASSERT_LT(0, responses[0].GetScanCommitId());
+        for (const auto& response: responses) {
+            UNIT_ASSERT_VALUES_EQUAL(0, response.BlobResultsSize());
+            UNIT_ASSERT_VALUES_EQUAL(
+                responses[0].GetScanCommitId(),
+                response.GetScanCommitId());
         }
 
+        const auto counts = SumBlobCounts(responses);
+        UNIT_ASSERT_VALUES_EQUAL(2, counts.GetCheckedBlobs());
+        UNIT_ASSERT_VALUES_EQUAL(1, counts.GetDeadBlobs());
+        UNIT_ASSERT_VALUES_EQUAL(0, counts.GetBrokenBlobs());
+        UNIT_ASSERT_VALUES_EQUAL(0, counts.GetUncheckedBlobs());
+        UNIT_ASSERT_VALUES_EQUAL(2, counts.GetReadBlobs());
+        UNIT_ASSERT_VALUES_EQUAL(2, counts.GetChecksumVerifiedBlobs());
+    }
+
+    Y_UNIT_TEST(ShouldScanEachPartitionOfDisk)
+    {
+        TScanDiskTestEnv env(true, 2);   // checksums, partitionCount
+        for (ui32 blobIndex = 0; blobIndex < 2 * ScanDiskBlobsPerPartition;
+             ++blobIndex)
         {
-            NPrivateProto::TGetScanDiskStatusRequest request;
-            request.SetDiskId("vol0");
-
-            TString buf;
-            google::protobuf::util::MessageToJsonString(request, &buf);
-
-            const auto response = service.ExecuteAction("getscandiskstatus", buf);
-            NPrivateProto::TGetScanDiskStatusResponse scanDiskResponse;
-            UNIT_ASSERT(google::protobuf::util::JsonStringToMessage(
-                response->Record.GetOutput(),
-                &scanDiskResponse
-            ).ok());
-
-            UNIT_ASSERT_VALUES_EQUAL(
-                1,
-                scanDiskResponse.GetProgress().GetTotal());
-            UNIT_ASSERT_VALUES_EQUAL(
-                0,
-                scanDiskResponse.GetProgress().GetBrokenBlobs().size());
+            env.WriteBlob(blobIndex, 1);
         }
+        env.GetRuntime().SetEventFilter(ReplyThatBlobIsLost);
+
+        TVector<ui64> tabletIds;
+        for (ui32 partitionIndex = 0; partitionIndex < 2; ++partitionIndex) {
+            auto request = MakeScanDiskRequest();
+            request.SetPartitionIndex(partitionIndex);
+            const auto blobIds =
+                GetReportedBlobIds(env.ScanPartitionToEnd(request));
+
+            UNIT_ASSERT_VALUES_EQUAL(ScanDiskBlobsPerPartition, blobIds.size());
+            for (const auto& blobId: blobIds) {
+                UNIT_ASSERT_VALUES_EQUAL(
+                    blobIds[0].TabletID(),
+                    blobId.TabletID());
+            }
+            tabletIds.push_back(blobIds[0].TabletID());
+        }
+        UNIT_ASSERT_VALUES_UNEQUAL(tabletIds[0], tabletIds[1]);
+    }
+
+    Y_UNIT_TEST(ShouldGiveSameTotalsWhenResumedFromResponse)
+    {
+        TScanDiskTestEnv env;
+        for (ui32 blobIndex = 0; blobIndex < ScanDiskBlobsPerPartition;
+             ++blobIndex)
+        {
+            env.WriteBlob(blobIndex, 1);
+        }
+        env.WriteBlob(0, 2);
+
+        const auto full = env.ScanPartitionToEnd(MakeScanDiskRequest());
+        UNIT_ASSERT_LT(2, full.size());
+
+        const auto& resumeResponse = full[1];
+        const auto rest = env.ScanPartitionToEnd(
+            MakeNextBatchRequest(MakeScanDiskRequest(), resumeResponse));
+
+        TVector<TScanDiskResponse> responses(full.begin(), full.begin() + 2);
+        responses.insert(responses.end(), rest.begin(), rest.end());
+
+        const auto counts = SumBlobCounts(responses);
+        UNIT_ASSERT_VALUES_EQUAL(ToJson(SumBlobCounts(full)), ToJson(counts));
+        UNIT_ASSERT_VALUES_EQUAL(
+            ScanDiskBlobsPerPartition,
+            counts.GetCheckedBlobs());
+        UNIT_ASSERT_VALUES_EQUAL(1, counts.GetDeadBlobs());
+        for (const auto& response: rest) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                resumeResponse.GetScanCommitId(),
+                response.GetScanCommitId());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldReportEveryBlobOnceWithAdjacentCommitIdRanges)
+    {
+        TScanDiskTestEnv env;
+        for (ui32 blobIndex = 0; blobIndex < ScanDiskBlobsPerPartition;
+             ++blobIndex)
+        {
+            env.WriteBlob(blobIndex, 1);
+        }
+        env.GetRuntime().SetEventFilter(ReplyThatBlobIsLost);
+
+        const auto allBlobIds =
+            GetReportedBlobIds(env.ScanPartitionToEnd(MakeScanDiskRequest()));
+        UNIT_ASSERT_VALUES_EQUAL(ScanDiskBlobsPerPartition, allBlobIds.size());
+
+        const ui64 lastCommitIdOfFirstRange = GetCommitId(allBlobIds[1]);
+
+        auto firstRange = MakeScanDiskRequest();
+        firstRange.SetMaxCommitId(lastCommitIdOfFirstRange);
+        auto blobIds = GetReportedBlobIds(env.ScanPartitionToEnd(firstRange));
+        UNIT_ASSERT_VALUES_EQUAL(2, blobIds.size());
+
+        auto secondRange = MakeScanDiskRequest();
+        secondRange.SetMinCommitId(lastCommitIdOfFirstRange + 1);
+        const auto secondBlobIds =
+            GetReportedBlobIds(env.ScanPartitionToEnd(secondRange));
+        UNIT_ASSERT_VALUES_EQUAL(2, secondBlobIds.size());
+
+        blobIds.insert(
+            blobIds.end(),
+            secondBlobIds.begin(),
+            secondBlobIds.end());
+        Sort(blobIds);
+        UNIT_ASSERT_VALUES_EQUAL(allBlobIds, blobIds);
+    }
+
+    Y_UNIT_TEST(ShouldRejectInvalidScanDiskInput)
+    {
+        TScanDiskTestEnv env(true, 2);   // checksums, partitionCount
+        const TString singlePartitionDiskId = "vol1";
+        env.Service->CreateVolume(
+            singlePartitionDiskId,
+            ScanDiskBlobsPerPartition * ScanDiskBlobBlockCount);
+
+        auto check = [&](const TString& input)
+        {
+            const auto response = env.SendScanDisk(input);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                response->GetStatus(),
+                input + ": " + response->GetErrorReason());
+        };
+
+        auto checkRequest = [&](std::function<void(TScanDiskRequest&)> change)
+        {
+            auto request = MakeScanDiskRequest();
+            change(request);
+            check(ToJson(request));
+        };
+
+        check("not json");
+        check(R"({"DiskId": "vol0", "UnknownField": 1})");
+        // The caller retries, so the scan takes no retry settings.
+        check(R"({"DiskId": "vol0", "MaxRetries": 1})");
+        checkRequest([](auto& request) { request.ClearDiskId(); });
+
+        checkRequest(
+            [](auto& request)
+            {
+                request.SetMinCommitId(10);
+                request.SetMaxCommitId(9);
+            });
+        checkRequest(
+            [](auto& request)
+            {
+                request.SetMinCommitId(10);
+                request.MutableCursor()->SetTabletId(1);
+            });
+        checkRequest(
+            [](auto& request)
+            {
+                request.SetMaxCommitId(10);
+                request.MutableCursor()->SetTabletId(1);
+            });
+        check(R"({"DiskId": "vol0", "Cursor": "cursor"})");
+        checkRequest([](auto& request) { request.SetPartitionIndex(2); });
+        checkRequest(
+            [&](auto& request)
+            {
+                request.SetDiskId(singlePartitionDiskId);
+                request.SetPartitionIndex(1);
+            });
+    }
+
+    Y_UNIT_TEST(ShouldRejectScanDiskCursorOfAnotherPartition)
+    {
+        TScanDiskTestEnv env(true, 2);   // checksums, partitionCount
+
+        const auto first = env.ScanBatch(MakeScanDiskRequest());
+
+        auto request = MakeNextBatchRequest(MakeScanDiskRequest(), first);
+        request.SetPartitionIndex(1);
+        const auto response = env.SendScanDisk(ToJson(request));
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_PRECONDITION_FAILED,
+            response->GetStatus(),
+            response->GetErrorReason());
+    }
+
+    Y_UNIT_TEST(ShouldRejectScanDiskCursorOfDiskCreatedAgain)
+    {
+        TScanDiskTestEnv env;
+        const TString diskId = "vol1";
+        const ui64 blockCount =
+            ScanDiskBlobsPerPartition * ScanDiskBlobBlockCount;
+        env.Service->CreateVolume(diskId, blockCount);
+
+        auto request = MakeScanDiskRequest();
+        request.SetDiskId(diskId);
+        const auto first = env.ScanBatch(request);
+
+        env.Service->DestroyVolume(diskId);
+        env.Service->CreateVolume(diskId, blockCount);
+
+        const auto response =
+            env.SendScanDisk(ToJson(MakeNextBatchRequest(request, first)));
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_PRECONDITION_FAILED,
+            response->GetStatus(),
+            response->GetErrorReason());
+    }
+
+    Y_UNIT_TEST(ShouldReturnBatchErrorWithoutRetrying)
+    {
+        TScanDiskTestEnv env;
+        env.WriteBlob(0, 1);
+
+        ui32 rejectedRequests = 0;
+        env.GetRuntime().SetEventFilter(
+            MakeRejectBatchFilter(rejectedRequests));
+
+        const auto response = env.SendScanDisk(ToJson(MakeScanDiskRequest()));
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_REJECTED,
+            response->GetStatus(),
+            response->GetErrorReason());
+        UNIT_ASSERT_VALUES_EQUAL(1, rejectedRequests);
+    }
+
+    Y_UNIT_TEST(ShouldRescanBatchFailedByPartitionReboot)
+    {
+        TScanDiskTestEnv env;
+        auto& runtime = env.GetRuntime();
+        for (ui32 blobIndex = 0; blobIndex < ScanDiskBlobsPerPartition;
+             ++blobIndex)
+        {
+            env.WriteBlob(blobIndex, 1);
+        }
+        const ui64 partitionTabletId = env.GetPartitionTabletId();
+
+        // Holds the check of the second batch, and finds every other blob
+        // lost, so that every blob is reported.
+        ui32 checks = 0;
+        TAutoPtr<IEventHandle> heldCheck;
+        runtime.SetEventFilter(
+            [&](TTestActorRuntimeBase& runtime, TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                        TEvBlobStorage::EvCheckIntegrity &&
+                    ++checks == 2)
+                {
+                    heldCheck = event.Release();
+                    return true;
+                }
+                return ReplyThatBlobIsLost(runtime, event);
+            });
+
+        const auto first = env.ScanBatch(MakeScanDiskRequest());
+        UNIT_ASSERT(!first.GetIsCompleted());
+
+        const auto secondRequest =
+            MakeNextBatchRequest(MakeScanDiskRequest(), first);
+        env.Service->SendExecuteActionRequest(
+            "scandisk",
+            ToJson(secondRequest));
+        {
+            TDispatchOptions options;
+            options.CustomFinalCondition = [&]
+            {
+                return heldCheck != nullptr;
+            };
+            runtime.DispatchEvents(options);
+        }
+        UNIT_ASSERT(heldCheck);
+
+        RebootTablet(
+            runtime,
+            partitionTabletId,
+            env.Service->GetSender(),
+            env.NodeIdx);
+
+        const auto failed = env.Service->RecvExecuteActionResponse();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_REJECTED,
+            failed->GetStatus(),
+            failed->GetErrorReason());
+
+        auto responses = env.ScanPartitionToEnd(secondRequest);
+        responses.insert(responses.begin(), first);
+
+        const auto counts = SumBlobCounts(responses);
+        UNIT_ASSERT_VALUES_EQUAL(
+            ScanDiskBlobsPerPartition,
+            counts.GetCheckedBlobs());
+        UNIT_ASSERT_VALUES_EQUAL(
+            ScanDiskBlobsPerPartition,
+            counts.GetBrokenBlobs());
+
+        auto blobIds = GetReportedBlobIds(responses);
+        UNIT_ASSERT_VALUES_EQUAL(ScanDiskBlobsPerPartition, blobIds.size());
+        SortUnique(blobIds);
+        UNIT_ASSERT_VALUES_EQUAL(ScanDiskBlobsPerPartition, blobIds.size());
+    }
+
+    Y_UNIT_TEST(ShouldPassScanDiskInputWithOwnHeaders)
+    {
+        TScanDiskTestEnv env;
+        env.WriteBlob(0, 1);
+
+        TVector<TScanDiskRequest> batchRequests;
+        env.GetRuntime().SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                    TEvVolume::EvScanDiskBatchRequest) {
+                    using TEv = TEvVolume::TEvScanDiskBatchRequest;
+                    batchRequests.push_back(event->Get<TEv>()->Record);
+                }
+                return false;
+            });
+
+        auto input = MakeScanDiskRequest();
+        input.SetReadAllBlobs(true);
+        input.SetMaxInFlight(2);
+        input.SetBatchDeadlineMs(60000);
+        input.SetMaxDataInfoSize(100);
+        input.MutableHeaders()->SetClientId("caller");
+        env.ScanBatch(input);
+
+        // Every hop keeps the headers the service sets.
+        UNIT_ASSERT_LT(0, batchRequests.size());
+        for (const auto& request: batchRequests) {
+            UNIT_ASSERT(request.GetHeaders().GetExactDiskIdMatch());
+        }
+
+        auto sent = batchRequests.front();
+        UNIT_ASSERT_VALUES_EQUAL("", sent.GetHeaders().GetClientId());
+        sent.ClearHeaders();
+        input.ClearHeaders();
+        UNIT_ASSERT_VALUES_EQUAL(ToJson(input), ToJson(sent));
     }
 
     Y_UNIT_TEST(ShouldForceMigrate)

@@ -488,15 +488,6 @@ private:
         TPartitionBlobAndBlockCounts initialCounters,
         TDuration retryTimeout);
 
-    TBlockBuffer CreateScanDiskBlockBuffer(ui32 blobsPerBatch);
-
-    NActors::IActorPtr CreateScanDiskActor(
-        NActors::TActorId tablet,
-        ui64 blobsPerBatch,
-        ui64 finalCommitId,
-        TDuration retryTimeout,
-        TBlockBuffer blockBuffer);
-
     [[nodiscard]] TDuration GetBlobStorageAsyncRequestTimeout() const;
     [[nodiscard]] TDuration GetFreshBlobAgeFlushThreshold() const;
     [[nodiscard]] ui32 GetFreshDeadBlobByteCountTrimThreshold() const;
@@ -590,11 +581,6 @@ private:
         TRequestInfoPtr requestInfo);
 
     void HandleHttpInfo_RebuildMetadata(
-        const NActors::TActorContext& ctx,
-        const TCgiParameters& params,
-        TRequestInfoPtr requestInfo);
-
-    void HandleHttpInfo_ScanDisk(
         const NActors::TActorContext& ctx,
         const TCgiParameters& params,
         TRequestInfoPtr requestInfo);
@@ -739,8 +725,8 @@ private:
         const TEvPartitionPrivate::TEvMetadataRebuildCompleted::TPtr& ev,
         const NActors::TActorContext& ctx);
 
-    void HandleScanDiskCompleted(
-        const TEvPartitionPrivate::TEvScanDiskCompleted::TPtr& ev,
+    void HandleScanDiskBatchCompleted(
+        const TEvPartitionPrivate::TEvScanDiskBatchCompleted::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void HandleCollectGarbageCompleted(
@@ -779,10 +765,6 @@ private:
     NProto::TError StartMetadataRebuildBlockCount(
         const NActors::TActorContext& ctx,
         ui32 batchSize);
-
-    NProto::TError DoHandleScanDisk(
-        const NActors::TActorContext& ctx,
-        ui32 blobsPerBatch);
 
     void MapBaseDiskIdToTabletId(const NActors::TActorContext& ctx);
     void ClearBaseDiskIdToTabletIdMapping(const NActors::TActorContext& ctx);

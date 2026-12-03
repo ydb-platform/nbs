@@ -318,11 +318,6 @@ void DumpMetadataRebuildInfo(IOutputStream& out, ui64 current, ui64 total)
     DumpProgress(out, current, total);
 }
 
-void DumpScanDiskInfo(IOutputStream& out, ui64 current, ui64 total)
-{
-    DumpProgress(out, current, total);
-}
-
 TString FormatBlobCount(ui64 count)
 {
     return TStringBuilder() << count << (count == 1 ? " blob" : " blobs");
@@ -694,7 +689,6 @@ void TPartitionActor::HandleHttpInfo(
         {"compact", &TPartitionActor::HandleHttpInfo_ForceCompaction},
         {"compactAll", &TPartitionActor::HandleHttpInfo_ForceCompaction},
         {"rebuildMetadata", &TPartitionActor::HandleHttpInfo_RebuildMetadata},
-        {"scanDisk", &TPartitionActor::HandleHttpInfo_ScanDisk},
         {"resetTransactionLatencyStats",
          &TPartitionActor::HandleHttpInfo_ResetTransactionLatencyStats},
         {"resetBSGroupLatencyStats",
@@ -943,25 +937,6 @@ void TPartitionActor::HandleHttpInfo_Default(
                         out << "<div class='collapse form-group' id='metadata-rebuild'>";
                         for (const i32 rangesPerBatch : {1, 10, 100}) {
                             BuildRebuildMetadataButton(out, TabletID(), rangesPerBatch);
-                        }
-                        out << "</div>";
-                    }
-
-                    TAG(TH3) {
-                        BuildMenuButton(out, "scan-disk");
-                        out << "Scan disk";
-                    }
-
-                    if (State->IsScanDiskStarted()) {
-                        const auto progress = State->GetScanDiskProgress();
-                        DumpScanDiskInfo(
-                            out,
-                            progress.ProcessedBlobs,
-                            progress.TotalBlobs);
-                    } else {
-                        out << "<div class='collapse form-group' id='scan-disk'>";
-                        for (const i32 blobsPerBatch : {1, 10, 100}) {
-                            BuildScanDiskButton(out, TabletID(), blobsPerBatch);
                         }
                         out << "</div>";
                     }

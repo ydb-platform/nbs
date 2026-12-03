@@ -419,6 +419,14 @@ TVolumeClient::CreateCheckRangeRequest(
     return request;
 }
 
+std::unique_ptr<TEvVolume::TEvScanDiskBatchRequest>
+TVolumeClient::CreateScanDiskBatchRequest(NProto::TScanDiskBatchRequest record)
+{
+    auto request = std::make_unique<TEvVolume::TEvScanDiskBatchRequest>();
+    request->Record = std::move(record);
+    return request;
+}
+
 std::unique_ptr<TEvService::TEvReadBlocksLocalRequest>
 TVolumeClient::CreateReadBlocksLocalRequest(
     const TBlockRange64& readRange,

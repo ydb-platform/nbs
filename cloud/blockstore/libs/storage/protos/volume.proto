@@ -595,32 +595,6 @@ message TGetRebuildMetadataStatusResponse
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-// ScanDisk request/response.
-
-message TScanDiskRequest
-{
-    // Optional request headers.
-    THeaders Headers = 1;
-
-    // Label of volume.
-    string DiskId = 2;
-
-    // Number of blobs per batch.
-    uint32 BatchSize = 3;
-}
-
-message TScanDiskResponse
-{
-    reserved 2;
-
-    // Optional error, set only if error happened.
-    NCloud.NProto.TError Error = 1;
-
-    // Optional response headers.
-    TResponseHeaders Headers = 1000;
-}
-
-////////////////////////////////////////////////////////////////////////////////
 // GetVolumeInfo request/response.
 
 message TGetVolumeInfoRequest

@@ -16,7 +16,6 @@
 #include <cloud/blockstore/libs/storage/partition/model/blob_to_confirm.h>
 #include <cloud/blockstore/libs/storage/partition/model/block.h>
 #include <cloud/blockstore/libs/storage/partition/model/block_mask.h>
-#include <cloud/blockstore/libs/storage/partition_common/blob_compressor.h>
 #include <cloud/blockstore/libs/storage/partition_common/events_private.h>
 #include <cloud/blockstore/libs/storage/partition_common/part_fresh_blocks_state.h>
 #include <cloud/blockstore/libs/storage/protos/part.pb.h>
@@ -230,7 +229,6 @@ using TFlushedCommitIds = TVector<TFlushedCommitId>;
     xxx(CompactionReadBlobInfo,    __VA_ARGS__)                                \
     xxx(MetadataRebuildUsedBlocks, __VA_ARGS__)                                \
     xxx(MetadataRebuildBlockCount, __VA_ARGS__)                                \
-    xxx(ScanDiskBatch,             __VA_ARGS__)                                \
     xxx(Cleanup,                   __VA_ARGS__)                                \
     xxx(CollectGarbage,            __VA_ARGS__)                                \
     xxx(AddGarbage,                __VA_ARGS__)                                \
@@ -238,6 +236,7 @@ using TFlushedCommitIds = TVector<TFlushedCommitId>;
     xxx(AddConfirmedBlobs,         __VA_ARGS__)                                \
     xxx(AddUnconfirmedBlobs,       __VA_ARGS__)                                \
     xxx(DeleteUnconfirmedBlobs,    __VA_ARGS__)                                \
+    xxx(ScanDiskConfirmBlobs,      __VA_ARGS__)                                \
 // BLOCKSTORE_PARTITION_REQUESTS_PRIVATE
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -505,59 +504,6 @@ struct TEvPartitionPrivate
     };
 
     //
-    // ScanDiskBatch
-    //
-
-    struct TScanDiskBatchRequest
-    {
-        const TPartialBlobId BlobId;
-        const ui32 Count = 0;
-        const TPartialBlobId FinalBlobId;
-
-        TScanDiskBatchRequest(
-                TPartialBlobId blobId,
-                ui32 count,
-                TPartialBlobId finalBlobId)
-            : BlobId(blobId)
-            , Count(count)
-            , FinalBlobId(finalBlobId)
-        {}
-    };
-
-    struct TScanDiskBatchResponse
-    {
-        struct TBlobMark {
-            NKikimr::TLogoBlobID BlobId;
-            ui32 BSGroupId;
-
-            TBlobMark(
-                    const NKikimr::TLogoBlobID& blobId,
-                    ui32 bSGroupId)
-                : BlobId(blobId)
-                , BSGroupId(bSGroupId)
-            {}
-        };
-
-        TVector<TBlobMark> BlobsInBatch;
-        TPartialBlobId LastVisitedBlobId;
-        bool IsScanCompleted = false;
-        TPartialBlobId2CompressionMetadataMap BlobId2CompressionMetadata;
-
-        TScanDiskBatchResponse() = default;
-
-        TScanDiskBatchResponse(
-            TVector<TBlobMark> blobs,
-            TPartialBlobId lastVisitedBlobId,
-            bool isScanCompleted,
-            TPartialBlobId2CompressionMetadataMap blobId2CompressionMetadata)
-            : BlobsInBatch(std::move(blobs))
-            , LastVisitedBlobId(lastVisitedBlobId)
-            , IsScanCompleted(isScanCompleted)
-            , BlobId2CompressionMetadata(std::move(blobId2CompressionMetadata))
-        {}
-    };
-
-    //
     // Cleanup
     //
 
@@ -681,6 +627,34 @@ struct TEvPartitionPrivate
     struct TDeleteUnconfirmedBlobsResponse
     {
         ui64 ExecCycles = 0;
+    };
+
+    //
+    // ScanDiskConfirmBlobs
+    //
+
+    struct TScanDiskConfirmBlobsRequest
+    {
+        TVector<TPartialBlobId> BlobIds;
+
+        TScanDiskConfirmBlobsRequest() = default;
+
+        explicit TScanDiskConfirmBlobsRequest(TVector<TPartialBlobId> blobIds)
+            : BlobIds(std::move(blobIds))
+        {}
+    };
+
+    struct TScanDiskConfirmBlobsResponse
+    {
+        // The requested blobs still in the blob index.
+        TVector<TPartialBlobId> ConfirmedBlobIds;
+
+        TScanDiskConfirmBlobsResponse() = default;
+
+        explicit TScanDiskConfirmBlobsResponse(
+                TVector<TPartialBlobId> confirmedBlobIds)
+            : ConfirmedBlobIds(std::move(confirmedBlobIds))
+        {}
     };
 
     //
@@ -810,20 +784,6 @@ struct TEvPartitionPrivate
     };
 
     //
-    // ScanDiskCompleted
-    //
-
-    struct TScanDiskCompleted
-        : TOperationCompleted
-    {
-        TVector<NKikimr::TLogoBlobID> BrokenBlobs;
-
-        TScanDiskCompleted(TVector<NKikimr::TLogoBlobID> brokenBlobs)
-            : BrokenBlobs(std::move(brokenBlobs))
-        {}
-    };
-
-    //
     // LoadStateCompleted
     //
 
@@ -924,7 +884,6 @@ struct TEvPartitionPrivate
         EvCollectGarbageCompleted,
         EvForcedCompactionCompleted,
         EvMetadataRebuildCompleted,
-        EvScanDiskCompleted,
         EvLoadStateCompleted,
         EvGetChangedBlocksCompleted,
         EvAddConfirmedBlobsCompleted,
@@ -933,6 +892,7 @@ struct TEvPartitionPrivate
         EvLoadMixedBlocksFilterChunkRequest,
         EvUpdateResourceMetrics,
         EvResumeFlush,
+        EvScanDiskBatchCompleted,
 
         EvEnd
     };
@@ -957,7 +917,6 @@ struct TEvPartitionPrivate
     using TEvCollectGarbageCompleted = TResponseEvent<TOperationCompleted, EvCollectGarbageCompleted>;
     using TEvForcedCompactionCompleted = TResponseEvent<TForcedCompactionCompleted, EvForcedCompactionCompleted>;
     using TEvMetadataRebuildCompleted = TResponseEvent<TOperationCompleted, EvMetadataRebuildCompleted>;
-    using TEvScanDiskCompleted = TResponseEvent<TScanDiskCompleted, EvScanDiskCompleted>;
     using TEvLoadStateCompleted = TResponseEvent<TLoadStateCompleted, EvLoadStateCompleted>;
     using TEvGetChangedBlocksCompleted = TResponseEvent<TOperationCompleted, EvGetChangedBlocksCompleted>;
     using TEvAddConfirmedBlobsCompleted = TResponseEvent<TOperationCompleted, EvAddConfirmedBlobsCompleted>;
@@ -966,6 +925,9 @@ struct TEvPartitionPrivate
         TResponseEvent<TUpdateResourceMetrics, EvUpdateResourceMetrics>;
 
     using TEvResumeFlush = TResponseEvent<TResumeFlush, EvResumeFlush>;
+
+    using TEvScanDiskBatchCompleted =
+        TResponseEvent<TOperationCompleted, EvScanDiskBatchCompleted>;
 };
 
 }   // namespace NCloud::NBlockStore::NStorage::NPartition

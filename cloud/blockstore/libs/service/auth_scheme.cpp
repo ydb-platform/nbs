@@ -200,7 +200,6 @@ TPermissionList GetRequestPermissions(
         perms("getcompactionstatus", {EPermission::Get}),
         perms("getpartitioninfo", {EPermission::Get}),
         perms("getrebuildmetadatastatus", {EPermission::Get}),
-        perms("getscandiskstatus", {EPermission::Get}),
         perms("gettabletstate", {EPermission::Get}),
         perms("scandisk", {EPermission::Get}),
         perms("getdiskregistrytabletinfo", {EPermission::Get}),

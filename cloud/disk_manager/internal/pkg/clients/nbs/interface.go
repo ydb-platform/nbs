@@ -90,13 +90,6 @@ type DiskStats struct {
 	StorageSize uint64
 }
 
-type ScanDiskStatus struct {
-	Processed   uint64
-	Total       uint64
-	IsCompleted bool
-	BrokenBlobs []string
-}
-
 type CheckpointType uint32
 
 const (
@@ -355,18 +348,6 @@ type Client interface {
 		saveState func() error,
 		diskID string,
 	) error
-
-	// Scan disk in batches per batchSize blobs each.
-	ScanDisk(
-		ctx context.Context,
-		diskID string,
-		batchSize uint32,
-	) error
-
-	GetScanDiskStatus(
-		ctx context.Context,
-		diskID string,
-	) (ScanDiskStatus, error)
 
 	// Sets IsFillFinished flag in VolumeConfig.
 	FinishFillDisk(

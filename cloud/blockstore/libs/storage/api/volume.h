@@ -32,8 +32,7 @@ namespace NCloud::NBlockStore::NStorage {
     xxx(UpdateUsedBlocks,                                          __VA_ARGS__)\
     xxx(RebuildMetadata,                                           __VA_ARGS__)\
     xxx(GetRebuildMetadataStatus,                                  __VA_ARGS__)\
-    xxx(ScanDisk,                                                  __VA_ARGS__)\
-    xxx(GetScanDiskStatus,                                         __VA_ARGS__)\
+    xxx(ScanDiskBatch,                                             __VA_ARGS__)\
     xxx(GetVolumeInfo,                                             __VA_ARGS__)\
     xxx(UpdateVolumeParams,                                        __VA_ARGS__)\
     xxx(ChangeStorageConfig,                                       __VA_ARGS__)\
@@ -72,8 +71,7 @@ namespace NCloud::NBlockStore::NStorage {
     xxx(DeleteCheckpointData,     __VA_ARGS__)                                 \
     xxx(RebuildMetadata,          __VA_ARGS__)                                 \
     xxx(GetRebuildMetadataStatus, __VA_ARGS__)                                 \
-    xxx(ScanDisk,                 __VA_ARGS__)                                 \
-    xxx(GetScanDiskStatus,        __VA_ARGS__)                                 \
+    xxx(ScanDiskBatch,            __VA_ARGS__)                                 \
     xxx(CheckRange,               __VA_ARGS__)                                 \
 // BLOCKSTORE_VOLUME_HANDLED_RESPONSES
 
@@ -345,12 +343,6 @@ struct TEvVolume
         EvUpdateResyncState = EvBegin + 39,
         EvResyncStateUpdated = EvBegin + 40,
 
-        EvScanDiskRequest = EvBegin + 41,
-        EvScanDiskResponse = EvBegin + 42,
-
-        EvGetScanDiskStatusRequest = EvBegin + 43,
-        EvGetScanDiskStatusResponse = EvBegin + 44,
-
         EvResyncFinished = EvBegin + 45,
 
         EvGetVolumeInfoRequest = EvBegin + 46,
@@ -399,6 +391,9 @@ struct TEvVolume
 
         EvDescribeBlobRequest = EvBegin + 74,
         EvDescribeBlobResponse = EvBegin + 75,
+
+        EvScanDiskBatchRequest = EvBegin + 76,
+        EvScanDiskBatchResponse = EvBegin + 77,
 
         EvEnd
     };

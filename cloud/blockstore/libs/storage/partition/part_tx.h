@@ -33,6 +33,8 @@
 #include <util/generic/variant.h>
 #include <util/generic/vector.h>
 
+#include <optional>
+
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -63,6 +65,7 @@ namespace NCloud::NBlockStore::NStorage::NPartition {
     xxx(MetadataRebuildUsedBlocks,  __VA_ARGS__)                               \
     xxx(MetadataRebuildBlockCount,  __VA_ARGS__)                               \
     xxx(ScanDiskBatch,              __VA_ARGS__)                               \
+    xxx(ScanDiskConfirmBlobs,       __VA_ARGS__)                               \
     xxx(AddUnconfirmedBlobs,        __VA_ARGS__)                               \
     xxx(ConfirmBlobs,               __VA_ARGS__)                               \
     xxx(DeleteUnconfirmedBlobs,     __VA_ARGS__)                               \
@@ -633,37 +636,106 @@ struct TTxPartition
 
     struct TScanDiskBatch
     {
+        struct TVisitedBlob
+        {
+            TPartialBlobId BlobId;
+            NProto::TBlobMeta BlobMeta;
+        };
+
+        struct TBlockToVerify
+        {
+            ui16 BlobOffset = 0;
+            // Max<ui32>() when the blob meta doesn't say.
+            ui32 BlockIndex = 0;
+            ui32 ExpectedChecksum = 0;
+        };
+
+        struct TLiveBlob
+        {
+            NKikimr::TLogoBlobID BlobId;
+            ui32 BSGroupId = 0;
+
+            // Read when the check finds the blob readable. The fields below
+            // are filled only for such blobs.
+            bool ShouldRead = false;
+            ui32 BlockCount = 0;
+            // Only the blocks with checksums.
+            TVector<TBlockToVerify> BlocksToVerify;
+            std::optional<NProto::TBlobCompressionInfo> CompressionMetadata;
+        };
+
+        // Parameters of TEvVolume::TEvScanDiskBatchRequest.
+        struct TBatchRequest
+        {
+            ui64 ScanCommitId = 0;
+            bool ListingBoundedByPendingCommits = false;
+            bool ReadAllBlobs = false;
+            ui32 MaxInFlight = 0;
+            TInstant Deadline;
+            ui32 MaxDataInfoSize = 0;
+        };
+
         const TRequestInfoPtr RequestInfo;
         const TPartialBlobId StartBlobId;
         const ui32 BlobCountToVisit = 0;
         const TPartialBlobId FinalBlobId;
+        const TBatchRequest BatchRequest;
 
-        using TBlobMark =
-            TEvPartitionPrivate::TScanDiskBatchResponse::TBlobMark;
-
-        TVector<TBlobMark> BlobsToReadInCurrentBatch;
+        TVector<TLiveBlob> LiveBlobs;
         ui32 VisitCount = 0;
         TPartialBlobId LastVisitedBlobId;
+        bool ReachedFinalBlobId = false;
 
-        TPartialBlobId2CompressionMetadataMap BlobId2CompressionMetadata;
+        TVector<TVisitedBlob> VisitedBlobs;
+        TVector<ui32> VisitedBlobBlocks;
+        ui64 DeadBlobCount = 0;
 
         TScanDiskBatch(
-                TRequestInfoPtr requestInfo,
-                TPartialBlobId startBlobId,
-                ui32 blobCountToRead,
-                TPartialBlobId finalBlobId)
+            TRequestInfoPtr requestInfo,
+            TPartialBlobId startBlobId,
+            ui32 blobCountToRead,
+            TPartialBlobId finalBlobId,
+            TBatchRequest batchRequest)
             : RequestInfo(std::move(requestInfo))
             , StartBlobId(startBlobId)
             , BlobCountToVisit(blobCountToRead)
             , FinalBlobId(finalBlobId)
+            , BatchRequest(std::move(batchRequest))
         {}
 
         void Clear()
         {
-            BlobsToReadInCurrentBatch.clear();
+            LiveBlobs.clear();
             VisitCount = 0;
             LastVisitedBlobId = TPartialBlobId();
-            BlobId2CompressionMetadata.clear();
+            ReachedFinalBlobId = false;
+            VisitedBlobs.clear();
+            VisitedBlobBlocks.clear();
+            DeadBlobCount = 0;
+        }
+    };
+
+    //
+    // ScanDiskConfirmBlobs
+    //
+
+    struct TScanDiskConfirmBlobs
+    {
+        const TRequestInfoPtr RequestInfo;
+        const TVector<TPartialBlobId> BlobIds;
+
+        TVector<TPartialBlobId> ConfirmedBlobIds;
+
+        TScanDiskConfirmBlobs(
+                TRequestInfoPtr requestInfo,
+                TVector<TPartialBlobId> blobIds)
+            : RequestInfo(std::move(requestInfo))
+            , BlobIds(std::move(blobIds))
+        {}
+
+        void Clear()
+        {
+            ConfirmedBlobIds.clear();
         }
     };
 

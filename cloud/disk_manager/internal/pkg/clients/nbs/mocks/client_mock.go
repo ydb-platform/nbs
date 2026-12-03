@@ -388,25 +388,6 @@ func (c *ClientMock) Unfreeze(
 	return args.Error(0)
 }
 
-func (c *ClientMock) ScanDisk(
-	ctx context.Context,
-	diskID string,
-	batchSize uint32,
-) error {
-
-	args := c.Called(ctx, diskID, batchSize)
-	return args.Error(0)
-}
-
-func (c *ClientMock) GetScanDiskStatus(
-	ctx context.Context,
-	diskID string,
-) (nbs.ScanDiskStatus, error) {
-
-	args := c.Called(ctx, diskID)
-	return args.Get(0).(nbs.ScanDiskStatus), args.Error(1)
-}
-
 func (c *ClientMock) FinishFillDisk(
 	ctx context.Context,
 	saveState func() error,

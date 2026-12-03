@@ -331,18 +331,6 @@ TPartitionClient::CreateMetadataRebuildBlockCountRequest(
         TBlockCountRebuildState());
 }
 
-std::unique_ptr<TEvPartitionPrivate::TEvScanDiskBatchRequest>
-TPartitionClient::CreateScanDiskBatchRequest(
-    TPartialBlobId blobId,
-    ui32 count,
-    TPartialBlobId lastBlobId)
-{
-    return std::make_unique<TEvPartitionPrivate::TEvScanDiskBatchRequest>(
-        blobId,
-        count,
-        lastBlobId);
-}
-
 std::unique_ptr<TEvPartitionPrivate::TEvCleanupRequest>
 TPartitionClient::CreateCleanupRequest()
 {
@@ -532,18 +520,13 @@ TPartitionClient::CreateGetRebuildMetadataStatusRequest()
     return request;
 }
 
-std::unique_ptr<TEvVolume::TEvScanDiskRequest>
-TPartitionClient::CreateScanDiskRequest(ui32 blobsPerBatch)
+std::unique_ptr<TEvVolume::TEvScanDiskBatchRequest>
+TPartitionClient::CreateScanDiskBatchRequest(
+    NProto::TScanDiskBatchRequest record)
 {
-    auto request = std::make_unique<TEvVolume::TEvScanDiskRequest>();
-    request->Record.SetBatchSize(blobsPerBatch);
+    auto request = std::make_unique<TEvVolume::TEvScanDiskBatchRequest>();
+    request->Record = std::move(record);
     return request;
-}
-
-std::unique_ptr<TEvVolume::TEvGetScanDiskStatusRequest>
-TPartitionClient::CreateGetScanDiskStatusRequest()
-{
-    return std::make_unique<TEvVolume::TEvGetScanDiskStatusRequest>();
 }
 
 std::unique_ptr<TEvVolume::TEvCheckRangeRequest>
