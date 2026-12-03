@@ -141,8 +141,9 @@ private:
             return callable();
         }
 
-        return CompleteAsync(
-            AsyncOrExecute(std::forward<TCallable>(callable), ThreadPool));
+        return CompleteAsync(AsyncOrExecute(
+            std::forward<TCallable>(callable),
+            ThreadPool));
     }
 
 public:

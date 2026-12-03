@@ -38,12 +38,12 @@ public:
     NThreading::TFuture<NProto::TReadDataResponse> ReadData(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TReadDataRequest> request,
-        bool isDirect);
+        bool isDirect = false);
 
     NThreading::TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TWriteDataRequest> request,
-        bool isDirect,
+        bool isDirect = false,
         std::function<void()> onBypassCache = [] {});
 
     NThreading::TFuture<NProto::TError> FlushNodeData(ui64 nodeId);
