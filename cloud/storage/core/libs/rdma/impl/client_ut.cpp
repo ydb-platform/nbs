@@ -18,6 +18,7 @@
 #include <util/generic/maybe.h>
 #include <util/generic/scope.h>
 #include <util/stream/printf.h>
+#include <util/system/align.h>
 #include <util/system/mutex.h>
 #include <util/system/spinlock.h>
 
@@ -1218,7 +1219,7 @@ TEST(TRdmaClientTest, ShouldDisconnectOnInvalidHeaderInAcceptMessage)
     ASSERT_GE(connectAttempts.load(), 1);
 }
 
-TEST(TRdmaClientTest, ShouldSendEagerRequestsUpToNegotiatedLimit)
+void SendEagerRequestsUpToNegotiatedLimit(bool alignedDataEnabled)
 {
     auto testContext = MakeIntrusive<NVerbs::TTestContext>();
     testContext->AllowConnect = true;
@@ -1229,6 +1230,7 @@ TEST(TRdmaClientTest, ShouldSendEagerRequestsUpToNegotiatedLimit)
     clientConfig->MaxReconnectDelay = 5s;
     clientConfig->MaxResponseDelay = 4s;
     clientConfig->MaxEagerRequestBytes = 128_KB;
+    clientConfig->AlignedDataEnabled = alignedDataEnabled;
 
     auto logging =
         CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
@@ -1317,6 +1319,13 @@ TEST(TRdmaClientTest, ShouldSendEagerRequestsUpToNegotiatedLimit)
             1024);
         ASSERT_FALSE(HasError(request.GetError()));
 
+        // data at the end of the buffer takes the whole buffer
+        const size_t requestBytes =
+            alignedDataEnabled
+                ? AlignUp<size_t>(testCase.RequestBytes, GetPlatformPageSize())
+                : testCase.RequestBytes;
+        ASSERT_EQ(requestBytes, request.GetResult()->RequestBuffer.size());
+
         endpoint->SendRequest(
             request.ExtractResult(),
             MakeIntrusive<TCallContextBase>(0u));
@@ -1330,19 +1339,29 @@ TEST(TRdmaClientTest, ShouldSendEagerRequestsUpToNegotiatedLimit)
             ASSERT_EQ(2, sent.NumSge);
             ASSERT_EQ(sizeof(TRequestMessage), sent.HeaderLen);
             ASSERT_EQ(0u, sent.InAddress);
-            ASSERT_EQ(sent.InLength, sent.PayloadSgeLen);
-            ASSERT_GE(sent.InLength, testCase.RequestBytes);
-            ASSERT_LE(sent.InLength, clientConfig->MaxEagerRequestBytes);
+            ASSERT_EQ(requestBytes, sent.InLength);
+            ASSERT_EQ(requestBytes, sent.PayloadSgeLen);
             // the request buffer went back to the pool with the SEND
             ASSERT_TRUE(requestBuffer.empty());
         } else {
             ASSERT_EQ(1, sent.NumSge);
             ASSERT_NE(0u, sent.InAddress);
-            ASSERT_GE(requestBuffer.size(), testCase.RequestBytes);
+            ASSERT_GE(sent.InLength, testCase.RequestBytes);
+            ASSERT_EQ(requestBytes, requestBuffer.size());
         }
     }
 
     ASSERT_EQ(std::size(cases), sentRequests.size());
+}
+
+TEST(TRdmaClientTest, ShouldSendEagerRequestsUpToNegotiatedLimit)
+{
+    SendEagerRequestsUpToNegotiatedLimit(false);
+}
+
+TEST(TRdmaClientTest, ShouldSendWholeBufferOfEagerRequestWithAlignedData)
+{
+    SendEagerRequestsUpToNegotiatedLimit(true);
 }
 
 TEST(TRdmaClientTest, ShouldNotSendEagerRequestsAboveServerLimit)
@@ -2568,11 +2587,12 @@ TEST(TRdmaClientTest, ShouldSendRequestsInline)
         TVector<ui32> RequestedInlineData;
         // TRequestMessage alone is sent inline
         bool InlineMessage = false;
-        // TRequestMessage with a page of eager payload is sent inline
+        // TRequestMessage with the payload of an eager request is sent inline
         bool InlineEagerRequest = false;
     };
 
-    const ui32 eagerRequestBytes = sizeof(TRequestMessage) + pageSize;
+    const ui32 payloadBytes = 200;
+    const ui32 eagerRequestBytes = sizeof(TRequestMessage) + payloadBytes;
 
     const TTestCase testCases[] = {
         {.RequestedInlineData = {16}},
@@ -2593,7 +2613,8 @@ TEST(TRdmaClientTest, ShouldSendRequestsInline)
         {.MaxInlineRequestBytes = 512,
          .MaxEagerRequestBytes = 2 * pageSize,
          .RequestedInlineData = {512},
-         .InlineMessage = true},
+         .InlineMessage = true,
+         .InlineEagerRequest = true},
         {.MaxInlineRequestBytes = eagerRequestBytes,
          .MaxEagerRequestBytes = 2 * pageSize,
          .RequestedInlineData = {eagerRequestBytes},
@@ -2743,7 +2764,7 @@ TEST(TRdmaClientTest, ShouldSendRequestsInline)
             sent.Flags);
 
         if (testCase.MaxEagerRequestBytes) {
-            sent = execute(pageSize);
+            sent = execute(payloadBytes);
             ASSERT_EQ(2, sent.NumSge);
             ASSERT_EQ(
                 testCase.InlineEagerRequest ? IBV_SEND_INLINE : 0u,

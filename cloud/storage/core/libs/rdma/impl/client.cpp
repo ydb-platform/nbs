@@ -165,6 +165,7 @@ struct TRequest
     ui32 ReqId = 0;   // 16-bit RDMA request id
     ui64 ClientReqId = 0;
 
+    ui32 RequestBytes = 0;
     ui32 MaxResponseBytes = 0;
 
     // set upon receiving response
@@ -1125,9 +1126,12 @@ TResultOrError<TClientRequestPtr> TClientEndpoint::AllocateRequest(
                 << CurrentExceptionMessage());
     }
 
+    req->RequestBytes =
+        Config.AlignedDataEnabled ? req->InBuffer.Length : requestBytes;
+
     req->RequestBuffer = TStringBuf {
         reinterpret_cast<char*>(req->InBuffer.Address),
-        req->InBuffer.Length,
+        req->RequestBytes,
     };
     req->ResponseBuffer = TStringBuf {
         reinterpret_cast<char*>(req->OutBuffer.Address),
@@ -1660,21 +1664,22 @@ void TClientEndpoint::StartRequest(TRequestPtr request, TSendWr* send) noexcept
     msg->In = req->InBuffer;
     msg->Out = req->OutBuffer;
 
-    req->Eager = req->InBuffer.Length > 0 &&
-                 req->InBuffer.Length <= NegotiatedEagerRequestBytes;
+    req->Eager = req->RequestBytes > 0 &&
+                 req->RequestBytes <= NegotiatedEagerRequestBytes;
 
     ui32 sendBytes = sizeof(TRequestMessage);
 
     if (req->Eager) {
         msg->In.Address = 0;
+        msg->In.Length = req->RequestBytes;
         msg->In.RKey = 0;
 
         send->wr.num_sge = 2;
         send->sg_list[1].addr = req->InBuffer.Address;
-        send->sg_list[1].length = req->InBuffer.Length;
+        send->sg_list[1].length = req->RequestBytes;
         send->sg_list[1].lkey = req->InBuffer.LKey;
 
-        sendBytes += req->InBuffer.Length;
+        sendBytes += req->RequestBytes;
     } else {
         send->wr.num_sge = 1;
     }
