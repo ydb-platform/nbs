@@ -1,5 +1,6 @@
 RECURSE(
     bin
+    filestore-bin
     lib
 )
 
