@@ -118,13 +118,19 @@ struct TReadBlob
 
     TPartialBlobId BlobId;
     TVector<TBlock> Blocks;
+    std::unique_ptr<NCloud::NProto::TBlobCompressionInfo> CompressionInfo;
 
     TInstant Deadline = TInstant::Max();
     bool Async = false;
 
-    TReadBlob(const TPartialBlobId& blobId, TVector<TBlock> blocks)
+    TReadBlob(
+            const TPartialBlobId& blobId,
+            TVector<TBlock> blocks,
+            std::unique_ptr<NCloud::NProto::TBlobCompressionInfo>
+                compressionInfo)
         : BlobId(blobId)
         , Blocks(std::move(blocks))
+        , CompressionInfo(std::move(compressionInfo))
     {}
 };
 

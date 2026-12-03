@@ -84,6 +84,11 @@ public:
 
     TMixedBlobMeta FindBlob(ui32 rangeId, TPartialBlobId blobId) const;
 
+    // Null for a raw blob. Valid until the blob or the range is removed.
+    const NCloud::NProto::TBlobCompressionInfo* FindBlobCompressionInfo(
+        ui32 rangeId,
+        const TPartialBlobId& blobId) const;
+
     ui32 CalculateGarbageBlockCount(ui32 rangeId) const;
 
     [[nodiscard]] TBlobMetaMapStats GetBlobMetaMapStats() const;

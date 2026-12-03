@@ -132,6 +132,7 @@ PEERDIR(
 
     cloud/storage/core/libs/api
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/compression
     cloud/storage/core/libs/diagnostics
     cloud/storage/core/libs/tablet
     cloud/storage/core/libs/tablet/model
