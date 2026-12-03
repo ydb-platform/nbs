@@ -116,8 +116,6 @@ bool RunLoop(const char* filename, ui32 seconds)
 
 int main(int argc, char** argv)
 {
-    const char* filename = argv[1];
-
     ui32 seconds = 60;
     if (argc < 2 || argc > 3 ||
         (argc == 3 && !TryFromString<ui32>(argv[2], seconds)) || !seconds)
@@ -126,5 +124,6 @@ int main(int argc, char** argv)
         return 2;
     }
 
+    const char* filename = argv[1];
     return !RunLoop(filename, seconds);
 }
