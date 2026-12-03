@@ -696,11 +696,11 @@ EOperationalState TWriteBackCacheState::GetOperationalState() const
     if (IsFailed) {
         return EOperationalState::Failed;
     }
-    if (IsDrained()) {
-        return EOperationalState::Inactive;
+    if (IsDrainRequested()) {
+        return IsDrained() ? EOperationalState::Inactive
+                           : EOperationalState::Stopping;
     }
-    return IsDrainRequested() ? EOperationalState::Stopping
-                              : EOperationalState::Active;
+    return EOperationalState::Active;
 }
 
 TGuard<TQueuedOperations>
@@ -833,21 +833,20 @@ void TWriteBackCacheState::TriggerFlushCompletions(TNodeState& nodeState)
 
 void TWriteBackCacheState::CompleteDrainIfNeeded()
 {
-    if (IsDrained() || IsFailed || !IsDrainRequested() ||
-        RequestManager.HasPendingOrUnflushedRequests())
+    if (!IsDrained() && !IsFailed && IsDrainRequested() &&
+        !RequestManager.HasPendingOrUnflushedRequests())
     {
-        return;
-    }
+        QueuedOperations.CompleteDrainedPromise(DrainedPromise);
+        Drained.store(true, std::memory_order_relaxed);
+        STORAGE_INFO(LogTag << " Complete WriteBackCache draining");
 
-    QueuedOperations.CompleteDrainedPromise(DrainedPromise);
-    Drained.store(true, std::memory_order_relaxed);
-    STORAGE_INFO(LogTag << " Complete WriteBackCache draining");
-
-    if (ShutdownDroppedRequestCount > 0) {
-        ReportWriteBackCacheDataLossError(
-            TStringBuilder()
-            << LogTag << " Dropped unflushed WriteData requests during shutdown"
-            << ", RequestCount=" << ShutdownDroppedRequestCount);
+        if (ShutdownDroppedRequestCount > 0) {
+            ReportWriteBackCacheDataLossError(
+                TStringBuilder()
+                << LogTag
+                << " Dropped unflushed WriteData requests during shutdown"
+                << " RequestCount=" << ShutdownDroppedRequestCount);
+        }
     }
 }
 
@@ -1232,10 +1231,9 @@ void TWriteBackCacheState::RequestDrain()
     if (!IsDrainRequested()) {
         DrainRequested.store(true, std::memory_order_relaxed);
         STORAGE_INFO(LogTag << " Request WriteBackCache draining");
-
-        if (!IsFailed) {
-            TriggerFlushAll(true);
-        }
+    }
+    if (!IsFailed) {
+        TriggerFlushAll(true);
     }
     CompleteDrainIfNeeded();
 }
