@@ -100,6 +100,10 @@ type S3ExportState struct {
 	UploadedPartCount   uint32     `json:"uploaded_part_count,omitempty"`
 	UploadedBytes       uint64     `json:"uploaded_bytes,omitempty"`
 	StoredBytes         uint64     `json:"stored_bytes,omitempty"`
+	// Creation time of the source snapshot. A deleted snapshot can be created
+	// again with the same ID, and its parts must not be mixed with the parts
+	// of the old one. Nil in a state saved before the field was added.
+	SourceCreatingAt *time.Time `json:"source_creating_at,omitempty"`
 }
 
 type s3ExportFile struct {
@@ -471,6 +475,16 @@ func ExportToS3WithCheckpoint(
 	if err != nil {
 		return S3Manifest{}, err
 	}
+
+	if state.SourceCreatingAt == nil {
+		creatingAt := meta.CreatingAt
+		state.SourceCreatingAt = &creatingAt
+	} else if !state.SourceCreatingAt.Equal(meta.CreatingAt) {
+		return state.Manifest, task_errors.NewNonRetriableErrorf(
+			"source snapshot was created again since export checkpoint",
+		)
+	}
+
 	if options.BlockSize == 0 ||
 		(meta.Encryption.GetMode() == types.EncryptionMode_NO_ENCRYPTION &&
 			options.DecryptionInfo == nil) {

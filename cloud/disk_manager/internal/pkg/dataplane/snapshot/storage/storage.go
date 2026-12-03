@@ -33,6 +33,9 @@ type SnapshotMeta struct {
 	// base snapshot and never becomes the base for the next snapshot of the
 	// disk.
 	ExcludedFromIncrementalChain bool
+	// Set once, when the snapshot row is created. Tells a snapshot apart from
+	// an earlier deleted snapshot with the same ID.
+	CreatingAt time.Time
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 )
@@ -327,4 +328,202 @@ func TestS3ExportFailsWhenSnapshotIsDeletedDuringExport(t *testing.T) {
 	require.Len(t, destination.uploads, 1)
 	require.Len(t, checkpoint.parts, 1)
 	require.NotContains(t, destination.objects, "parent/manifest.json")
+}
+
+func TestS3ExportRejectsSnapshotCreatedAgainWithSameID(t *testing.T) {
+	firstCreatingAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	newSource := func(creatingAt time.Time) *s3TestSource {
+		return &s3TestSource{
+			meta: storage.SnapshotMeta{
+				ID:         "snapshot",
+				CreatingAt: creatingAt,
+				Ready:      true,
+				Size:       4 * chunkSize,
+				ChunkCount: 4,
+			},
+		}
+	}
+
+	options := s3TestOptions()
+	options.CheckpointPartCount = 1
+	options.CheckpointInterval = time.Hour
+
+	// The export of the first snapshot stops after its first part is
+	// confirmed.
+	checkpoint := &durablePartCheckpoint{
+		parts:     make(map[uint32]S3ManifestPart),
+		interrupt: true,
+	}
+	destination := newS3TestDestination()
+	_, err := ExportToS3WithCheckpoint(
+		newContext(),
+		newSource(firstCreatingAt),
+		"snapshot",
+		destination,
+		options,
+		&S3ExportState{},
+		checkpoint,
+	)
+	require.Error(t, err)
+	require.Len(t, checkpoint.parts, 1)
+
+	// The creation time survives the serialized task state.
+	var resumed S3ExportState
+	require.NoError(t, json.Unmarshal(checkpoint.state, &resumed))
+	require.NotNil(t, resumed.SourceCreatingAt)
+	require.True(t, firstCreatingAt.Equal(*resumed.SourceCreatingAt))
+
+	// The snapshot is deleted and created again with the same ID and the same
+	// geometry before the export resumes.
+	checkpoint.interrupt = false
+	uploads := len(destination.uploads)
+	_, err = ExportToS3WithCheckpoint(
+		newContext(),
+		newSource(firstCreatingAt.Add(time.Hour)),
+		"snapshot",
+		destination,
+		options,
+		&resumed,
+		checkpoint,
+	)
+	require.ErrorContains(t, err, "created again")
+	require.False(t, task_errors.CanRetry(err))
+	require.Len(t, destination.uploads, uploads)
+	require.Len(t, checkpoint.parts, 1)
+	require.NotContains(t, destination.objects, "parent/manifest.json")
+}
+
+// The snapshot is created again with the same ID after the export reads its
+// first part.
+type recreatedS3Source struct {
+	*s3TestSource
+	checks atomic.Int32
+}
+
+func (s *recreatedS3Source) CheckSnapshotReady(
+	ctx context.Context,
+	snapshotID string,
+) (storage.SnapshotMeta, error) {
+
+	meta := s.meta
+	if s.checks.Add(1) > 2 {
+		meta.CreatingAt = meta.CreatingAt.Add(time.Hour)
+	}
+
+	return meta, nil
+}
+
+func TestS3ExportFailsWhenSnapshotIsCreatedAgainDuringExport(t *testing.T) {
+	source := &recreatedS3Source{
+		s3TestSource: &s3TestSource{
+			meta: storage.SnapshotMeta{
+				ID:         "snapshot",
+				CreatingAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+				Ready:      true,
+				Size:       4 * chunkSize,
+				ChunkCount: 4,
+			},
+		},
+	}
+	checkpoint := &durablePartCheckpoint{
+		parts: make(map[uint32]S3ManifestPart),
+	}
+
+	options := s3TestOptions()
+	options.UploadWorkerCount = 1
+	options.CheckpointPartCount = 1
+	options.CheckpointInterval = time.Hour
+
+	destination := newS3TestDestination()
+	_, err := ExportToS3WithCheckpoint(
+		newContext(),
+		source,
+		"snapshot",
+		destination,
+		options,
+		&S3ExportState{},
+		checkpoint,
+	)
+	require.ErrorContains(t, err, "created again")
+	require.False(t, task_errors.CanRetry(err))
+	require.NotContains(t, destination.objects, "parent/manifest.json")
+	require.LessOrEqual(t, len(checkpoint.parts), 1)
+}
+
+// Fails the snapshot check with checkErr once a chunk read has failed.
+type failedReadS3Source struct {
+	*s3TestSource
+	checkErr error
+	failed   atomic.Bool
+}
+
+func (s *failedReadS3Source) CheckSnapshotReady(
+	ctx context.Context,
+	snapshotID string,
+) (storage.SnapshotMeta, error) {
+
+	if s.failed.Load() && s.checkErr != nil {
+		return storage.SnapshotMeta{}, s.checkErr
+	}
+
+	return s.s3TestSource.CheckSnapshotReady(ctx, snapshotID)
+}
+
+func TestS3ExportReportsDeletionWhenChunkReadFails(t *testing.T) {
+	readErr := task_errors.NewNonRetriableErrorf("chunk not found")
+	notReady := task_errors.NewSilentNonRetriableErrorf("snapshot is not ready")
+	unavailable := task_errors.NewRetriableErrorf("storage is unavailable")
+
+	testCases := []struct {
+		name     string
+		checkErr error
+		expected error
+	}{
+		{name: "snapshot is deleted", checkErr: notReady, expected: notReady},
+		{name: "snapshot is ready", expected: readErr},
+		{name: "check fails", checkErr: unavailable, expected: readErr},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The chunk map is read before the snapshot data is deleted, and
+			// the chunk itself after that.
+			source := &failedReadS3Source{
+				s3TestSource: &s3TestSource{
+					meta: storage.SnapshotMeta{
+						ID:         "snapshot",
+						Ready:      true,
+						Size:       2 * chunkSize,
+						ChunkCount: 2,
+					},
+					entries: []storage.ChunkMapEntry{
+						{ChunkIndex: 0, ChunkID: "chunk"},
+					},
+				},
+				checkErr: tc.checkErr,
+			}
+			source.readHook = func(context.Context, *common.Chunk) error {
+				source.failed.Store(true)
+				return readErr
+			}
+
+			checkpoint := &durablePartCheckpoint{
+				parts: make(map[uint32]S3ManifestPart),
+			}
+			destination := newS3TestDestination()
+
+			_, err := ExportToS3WithCheckpoint(
+				newContext(),
+				source,
+				"snapshot",
+				destination,
+				s3TestOptions(),
+				&S3ExportState{},
+				checkpoint,
+			)
+			require.ErrorIs(t, err, tc.expected)
+			require.Empty(t, checkpoint.parts)
+			require.NotContains(t, destination.objects, "parent/manifest.json")
+		})
+	}
 }

@@ -13,6 +13,7 @@ import (
 
 	common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
+	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
@@ -150,13 +151,17 @@ func readS3Part(
 		options.MaxRetries,
 	)
 	if err == nil {
-		// The snapshot can be deleted during the export. Its data is deleted
-		// only after it stops being ready, so a part read before this check
-		// passes is intact.
 		err = retryS3Call(ctx, options.MaxRetries, func() error {
-			_, err := source.CheckSnapshotReady(ctx, manifest.SnapshotID)
-			return err
+			return checkS3ExportSource(ctx, source, manifest.SnapshotID, meta)
 		})
+	} else if ctx.Err() == nil {
+		// Deletion of the snapshot data can fail a read before a check
+		// notices that the snapshot is deleted. Report the deletion then, so
+		// the cause does not depend on which of them comes first.
+		checkErr := checkS3ExportSource(ctx, source, manifest.SnapshotID, meta)
+		if task_errors.Is(checkErr, task_errors.NewEmptyNonRetriableError()) {
+			err = checkErr
+		}
 	}
 
 	progress.metrics.recordStage(ctx, s3StageAssemble, started, err)
@@ -175,6 +180,30 @@ func readS3Part(
 		started: started,
 		ready:   time.Now(),
 	}, nil
+}
+
+// The snapshot can be deleted during the export, and then created again with
+// the same ID. Its data is deleted only after it stops being ready, so a part
+// read before this check passes is intact.
+func checkS3ExportSource(
+	ctx context.Context,
+	source Source,
+	snapshotID string,
+	meta storage.SnapshotMeta,
+) error {
+
+	checked, err := source.CheckSnapshotReady(ctx, snapshotID)
+	if err != nil {
+		return err
+	}
+
+	if !checked.CreatingAt.Equal(meta.CreatingAt) {
+		return task_errors.NewNonRetriableErrorf(
+			"source snapshot was created again during export",
+		)
+	}
+
+	return nil
 }
 
 // Workers decode and verify full chunks directly in disjoint part slices.
