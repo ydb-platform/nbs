@@ -195,11 +195,16 @@ checkpoint was lost can repeat that part. A new Export operation starts a new
 export; it does not reuse the checkpoint of an older operation.
 
 The task pins the part size and compression for its lifetime. Source changes
-between attempts fail rather than combining versions. Primary storage holds a
-snapshot reference until completion/cancellation. Backups must remain available
-for the whole operation; hashes detect changes, but cannot restore deleted data.
-Cancellation releases the primary reference and leaves partial destination objects
-without publishing a completion manifest.
+between attempts fail rather than combining versions. The source is not locked:
+deleting the snapshot and creating the next incremental snapshot of its disk do
+not wait for the export. For primary storage the exporter checks that the
+snapshot is still ready after it reads each part. Snapshot data is deleted only
+after the snapshot stops being ready, so a deletion ends the export instead of
+exporting incomplete data. The operation then fails with the public message
+`The snapshot is being deleted or does not exist.` (`The image ...` for an
+image). Backups must remain available for the whole operation; hashes detect
+changes, but cannot restore deleted data. Cancellation leaves partial
+destination objects without publishing a completion manifest.
 
 Target authentication errors end the task. Other transient target errors,
 including PUT deadlines, have at most `MaxRetries` retries after the initial
@@ -265,7 +270,7 @@ Primary snapshot storage metrics use the `snapshot_storage` prefix.
 - `export/reusedParts` and `export/reusedBytes`: parts reused from a checkpoint
   in each attempt. They do not increase new read/upload byte counters.
 - `export/completed`: transfers whose manifest was published and completed
-  state saved. A subsequent lock-release retry does not count another transfer.
+  state saved. A subsequent cleanup retry does not count another transfer.
 - `export/operationRetries`: whole source/destination calls retried by the
   exporter. SDK retries remain in the existing S3 metrics with `call` labels;
   resumed task attempts are separate from these operation retries.

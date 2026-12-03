@@ -443,23 +443,12 @@ func (t *exportSnapshotTask) selectSource(
 			)
 		}
 
-		locked, err := t.storage.LockSnapshot(
-			ctx,
-			t.request.SnapshotId,
-			execCtx.GetTaskID(),
-		)
-		if err != nil {
-			t.logSourceCallError(ctx, "LockSnapshot", err)
-			return nil, err
-		}
+		source := newSnapshotExportSource(t.storage, sourceRetries)
 
-		if !locked {
-			return nil, errors.NewNonRetriableErrorf(
-				"source snapshot is being deleted or is absent",
-			)
-		}
-
-		meta, err := t.storage.CheckSnapshotReady(ctx, t.request.SnapshotId)
+		// The snapshot is not locked, so its deletion and the next incremental
+		// snapshot of its disk do not wait for the export. The exporter checks
+		// that the snapshot is still ready after it reads each part.
+		meta, err := source.CheckSnapshotReady(ctx, t.request.SnapshotId)
 		if err != nil {
 			t.logSourceCallError(ctx, "CheckSnapshotReady", err)
 			return nil, err
@@ -469,8 +458,7 @@ func (t *exportSnapshotTask) selectSource(
 			return nil, err
 		}
 
-		return newSnapshotExportSource(t.storage, sourceRetries),
-			t.saveState(ctx, execCtx)
+		return source, t.saveState(ctx, execCtx)
 	}
 
 	if t.state.Source != "backup" || t.backupReader == nil {
@@ -592,8 +580,8 @@ func (t *exportSnapshotTask) release(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	// Unlock only this task's reference, including a lock acquired before an
-	// unsuccessful state save. Another task's reference cannot be removed.
+	// Exports no longer lock the snapshot. A task that started before that
+	// change may still hold its lock; another task's lock is left intact.
 	if t.storage != nil {
 		err := t.storage.UnlockSnapshot(
 			ctx,
