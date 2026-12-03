@@ -1866,7 +1866,7 @@ message TStorageServiceConfig
     optional uint64 MergedBlobsCompressionMinSavingsPercent = 573 [(NMarkers.AllowRuntimeUpdate) = true];
 
     // Huge slot sizes in bytes; compression must fit into a smaller slot.
-    // An empty list keeps the original huge blob payload.
+    // An empty list uses the default VDisk huge slot sizes.
     // Copy "Slot Size" from VDisk monitoring: Huge Blob Keeper -> Heap Usage.
     // See NHuge::TAllChains::BuildChains in blobstorage_hullhugeheap.cpp.
     repeated uint32 HugeBlobSlotSizes = 574;

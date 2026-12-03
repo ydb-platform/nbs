@@ -15,7 +15,7 @@ TIOCompanion::TIOCompanion(
     const NProto::TPartitionConfig& partitionConfig,
     NKikimr::TTabletStorageInfoPtr tabletStorageInfo,
     ui64 tabletID,
-    TBlobCompressorPtr blobCompressor,
+    TBlobCompressionMetricsPtr blobCompressionMetrics,
     const NActors::TActorId& volumeActorId,
     TDiagnosticsConfigPtr diagnosticsConfig,
     EStorageAccessMode storageAccessMode,
@@ -31,7 +31,7 @@ TIOCompanion::TIOCompanion(
     , PartitionConfig(partitionConfig)
     , TabletStorageInfo(std::move(tabletStorageInfo))
     , TabletID(tabletID)
-    , BlobCompressor(std::move(blobCompressor))
+    , BlobCompressionMetrics(std::move(blobCompressionMetrics))
     , VolumeActorId(volumeActorId)
     , DiagnosticsConfig(std::move(diagnosticsConfig))
     , StorageAccessMode(storageAccessMode)

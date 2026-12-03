@@ -31,6 +31,7 @@ SRCS(
     history_ut.cpp
     lru_cache_ut.cpp
     media_ut.cpp
+    numeric_ut.cpp
     ring_buffer_ut.cpp
     scheduler_ut.cpp
     scoped_handle_ut.cpp

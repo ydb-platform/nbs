@@ -321,7 +321,7 @@ void TPartitionActor::CompleteLoadState(
         PartitionConfig,
         Info(),
         TabletID(),
-        BlobCompressor,
+        BlobCompressionMetrics,
         VolumeActorId,
         DiagnosticsConfig,
         StorageAccessMode,

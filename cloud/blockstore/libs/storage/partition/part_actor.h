@@ -27,6 +27,7 @@
 #include <cloud/blockstore/libs/storage/core/transaction_time_tracker.h>
 #include <cloud/blockstore/libs/storage/model/log_title.h>
 #include <cloud/blockstore/libs/storage/partition/model/compaction_map_load_state.h>
+#include <cloud/blockstore/libs/storage/partition_common/blob_compressor.h>
 #include <cloud/blockstore/libs/storage/partition_common/drain_actor_companion.h>
 #include <cloud/blockstore/libs/storage/partition_common/events_private.h>
 #include <cloud/blockstore/libs/storage/partition_common/fresh_blocks_companion.h>
@@ -176,6 +177,7 @@ private:
     std::unique_ptr<TFreshBlocksCompanionClient> FreshBlocksCompanionClient;
 
     TBlobCompressorPtr BlobCompressor;
+    TBlobCompressionMetricsPtr BlobCompressionMetrics;
     std::unique_ptr<TIOCompanionClient> IOCompanionClient;
     std::unique_ptr<TIOCompanion> IOCompanion;
 

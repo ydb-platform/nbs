@@ -107,29 +107,45 @@ TPartitionActor::TPartitionActor(
         ReportInvalidBlobCompressionCodec(
             FormatError(codec.GetError()),
             {{"disk", PartitionConfig.GetDiskId()}});
+        return;
     }
 
-    std::optional<TBlobCompressor::TCompressionConfig> compressionConfig;
-    if (IsMergedBlobsCompressionEnabled() && !HasError(codec.GetError())) {
-        compressionConfig.emplace(
-            PartitionConfig.GetBlockSize(),
-            Config->GetMergedBlobsCompressionChunkSize(),
-            Config->GetHugeBlobSlotSizes(),
-            static_cast<ui32>(NKikimr::TDiskBlob::HeaderSize),
-            Config->GetMinHugeBlobPartSizeHDD(),
-            Config->GetMinHugeBlobPartSizeSSD(),
-            Config->GetMergedBlobsCompressionMinSavingsPercent());
+    if (IsMergedBlobsCompressionEnabled()) {
+        auto compressor = TBlobCompressor::Create(
+            codec.GetResult(),
+            TBlobCompressor::TCompressionConfig{
+                PartitionConfig.GetBlockSize(),
+                Config->GetMergedBlobsCompressionChunkSize(),
+                Config->GetHugeBlobSlotSizes(),
+                static_cast<ui32>(NKikimr::TDiskBlob::HeaderSize),
+                Config->GetMinHugeBlobPartSizeHDD(),
+                Config->GetMinHugeBlobPartSizeSSD(),
+                Config->GetMergedBlobsCompressionMinSavingsPercent()});
+        if (HasError(compressor.GetError())) {
+            ReportInvalidBlobCompressionSettings(
+                FormatError(compressor.GetError()),
+                {{"disk", PartitionConfig.GetDiskId()}});
+        } else {
+            BlobCompressor = compressor.ExtractResult();
+        }
     }
 
-    BlobCompressor = std::make_shared<TBlobCompressor>(
-        HasError(codec.GetError()) ? NCloud::NProto::COMPRESSION_CODEC_NONE
-                                   : codec.GetResult(),
-        TBlobCompressor::TMetricsConfig{
-            .CompressionRate = Config->GetBlobCompressionRate(),
-            .BlockSize = PartitionConfig.GetBlockSize(),
-            .ChunkSizes = DiagnosticsConfig->GetBlobCompressionChunkSizes(),
-            .PartCounters = SharedState->GetPartCounters()},
-        std::move(compressionConfig));
+    if (Config->GetBlobCompressionRate()) {
+        auto metrics = TBlobCompressionMetrics::Create(
+            codec.GetResult(),
+            TBlobCompressionMetrics::TConfig{
+                .CompressionRate = Config->GetBlobCompressionRate(),
+                .BlockSize = PartitionConfig.GetBlockSize(),
+                .ChunkSizes = DiagnosticsConfig->GetBlobCompressionChunkSizes(),
+                .PartCounters = SharedState->GetPartCounters()});
+        if (HasError(metrics.GetError())) {
+            ReportInvalidBlobCompressionSettings(
+                FormatError(metrics.GetError()),
+                {{"disk", PartitionConfig.GetDiskId()}});
+        } else {
+            BlobCompressionMetrics = metrics.ExtractResult();
+        }
+    }
 }
 
 TPartitionActor::~TPartitionActor()

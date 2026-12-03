@@ -1,5 +1,7 @@
 #include "blob_compression.h"
 
+#include <cloud/storage/core/libs/common/numeric.h>
+
 #include <util/generic/algorithm.h>
 #include <util/generic/yexception.h>
 #include <util/string/builder.h>
@@ -57,11 +59,8 @@ bool ShouldKeepCompressedBlob(
         if (config.MinSavingsPercent >= 100 || compressedSize >= originalSize) {
             return false;
         }
-        // Compute floor(originalSize * minSavingsPercent / 100) without
-        // overflow.
         const ui64 minSavings =
-            originalSize / 100 * config.MinSavingsPercent +
-            originalSize % 100 * config.MinSavingsPercent / 100;
+            PercentOf(originalSize, config.MinSavingsPercent);
         return originalSize - compressedSize > minSavings;
     }
 

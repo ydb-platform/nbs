@@ -242,7 +242,16 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
         NProto::ERequestSplitterPolicy::RSP_ENABLE                            )\
 /* Safety-critical section end.                                              */\
                                                                                \
-    xxx(HugeBlobSlotSizes,              TVector<ui32>, {}                     )\
+    xxx(HugeBlobSlotSizes, TVector<ui32>,                                     \
+        (TVector<ui32>{                                                       \
+            8128, 12192, 16256, 20320, 24384, 28448, 32512, 40640, 48768,     \
+            56896, 65024, 73152, 85344, 97536, 113792, 130048, 150368,        \
+            170688, 195072, 223520, 251968, 284480, 321056, 361696, 410464,   \
+            463296, 524256, 589280, 662432, 743712, 833120, 934720, 1048512,  \
+            1178560, 1324864, 1487424, 1670304, 1877568, 2109216, 2369312,    \
+            2661920, 2991104, 3364992, 3783584, 4255008, 4783328, 5380736,    \
+            6051296, 6807200, 7656576, 8611616, 9684512, 10891520             \
+        })                                                                    )\
 
 // BLOCKSTORE_STORAGE_CONFIG_RO
 // clang-format on

@@ -50,7 +50,7 @@ private:
 
     const bool PassTraceIdToBlobstorage = false;
 
-    const TBlobCompressorPtr BlobCompressor;
+    const TBlobCompressionMetricsPtr BlobCompressionMetrics;
 
     TInstant RequestSent;
     TInstant ResponseReceived;
@@ -71,7 +71,7 @@ public:
         TChildLogTitle logTitle,
         ui64 bsGroupOperationId,
         bool shouldSendTraceIdToBlobstorage,
-        TBlobCompressorPtr blobsCompressor);
+        TBlobCompressionMetricsPtr blobCompressionMetrics);
 
     void Bootstrap(const TActorContext& ctx);
 
@@ -116,7 +116,7 @@ TWriteBlobActor::TWriteBlobActor(
     TChildLogTitle logTitle,
     ui64 bsGroupOperationId,
     bool shouldSendTraceIdToBlobstorage,
-    TBlobCompressorPtr blobsCompressor)
+    TBlobCompressionMetricsPtr blobCompressionMetrics)
     : TLongRunningOperationCompanion(
           tabletActorId,
           volumeActorId,
@@ -132,7 +132,7 @@ TWriteBlobActor::TWriteBlobActor(
     , LogTitle(std::move(logTitle))
     , BSGroupOperationId(bsGroupOperationId)
     , PassTraceIdToBlobstorage(shouldSendTraceIdToBlobstorage)
-    , BlobCompressor(std::move(blobsCompressor))
+    , BlobCompressionMetrics(std::move(blobCompressionMetrics))
 {}
 
 void TWriteBlobActor::Bootstrap(const TActorContext& ctx)
@@ -177,8 +177,8 @@ void TWriteBlobActor::SendPutRequest(const TActorContext& ctx)
         TWellKnownEntityTypes::TABLET,
         TabletId);
 
-    if (BlobCompressor && Request->CompressedSizeEstimationCandidate) {
-        BlobCompressor->CalculateCompressionMetrics(
+    if (BlobCompressionMetrics && Request->CompressedSizeEstimationCandidate) {
+        BlobCompressionMetrics->CalculateCompressionMetrics(
             Request->BlobId,
             blobContent);
     }
@@ -408,7 +408,7 @@ void TIOCompanion::HandleWriteBlob(
             LogTitle.GetChild(GetCycleCount()),
             bsGroupOperationId,
             DiagnosticsConfig->GetPassTraceIdToBlobstorage(),
-            BlobCompressor),
+            BlobCompressionMetrics),
         bsGroupOperationId,
         groupId,
         TBSGroupOperationTimeTracker::EOperationType::Write,

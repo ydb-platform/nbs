@@ -52,8 +52,17 @@ std::optional<NProto::TBlobCompressionInfo> ExtractCompressionMetadata(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Checks the codec and chunk layout against the compressed blob size in bytes
-// and the exact number of blocks in the original payload.
+/**
+ * Checks the codec and chunk layout against the compressed blob size in bytes
+ * and the exact number of blocks in the original payload.
+ *
+ * @param blockSize - Size of one uncompressed block in bytes.
+ * @param compression - Metadata describing the compressed blob.
+ * @param blobSize - Total compressed blob size in bytes.
+ * @param expectedBlockCount - Exact number of blocks in the original payload.
+ *
+ * @return - Success if the metadata matches the payload, or an error.
+ */
 [[nodiscard]] NProto::TError ValidateCompressionMetadata(
     ui32 blockSize,
     const NProto::TBlobCompressionInfo& compression,
@@ -66,7 +75,17 @@ struct TValidatedBlobRead
     TBlobChunkLayout Layout;
 };
 
-// Validates the codec, chunk layout and bounds of strictly increasing offsets.
+/**
+ * Validates the codec, chunk layout and bounds of strictly increasing offsets.
+ *
+ * @param blockSize - Block size used for compression.
+ * @param compression - Metadata describing the compressed blob.
+ * @param blobSize - Total compressed blob size in bytes.
+ * @param blockOffsets - Requested block positions, sorted in strictly
+ *  increasing order.
+ *
+ * @return - A validated read layout or an error.
+ */
 [[nodiscard]] TResultOrError<TValidatedBlobRead> ValidateReadBlobInput(
     ui32 blockSize,
     const NProto::TBlobCompressionInfo& compression,
@@ -75,11 +94,13 @@ struct TValidatedBlobRead
 
 struct TReadPlan
 {
-    // Queries after deduplication and coalescing.
+    /** Queries after deduplication and coalescing. */
     TVector<NKikimr::TEvBlobStorage::TEvGet::TQuery> Queries;
 
-    // Closed ranges of requested block offsets depending on each query.
-    // Ranges are sorted and disjoint; unrequested offsets may lie within them.
+    /**
+     * Closed ranges of requested block offsets depending on each query.
+     * Ranges are sorted and disjoint; unrequested offsets may lie within them.
+     */
     TVector<TBlockRange32> QueryBlockRanges;
 };
 
@@ -169,14 +190,36 @@ struct TReadPlan
     const NProto::TBlobCompressionInfo& compression,
     std::span<const ui16> blockOffsets);
 
-// These overloads reuse the result of ValidateReadBlobInput for the same blob.
-// The offsets may be a sorted subset of the validated offsets. An offset
-// outside the blob is not planned and is rejected by DecompressBlob.
+/**
+ * Plans reads using the result of ValidateReadBlobInput for the same blob.
+ *
+ * @param read - Validated read layout for the blob.
+ * @param blobId - ID of the compressed blob to read.
+ * @param blockOffsets - Sorted subset of the validated block offsets.
+ *  Offsets outside the blob are not planned.
+ *
+ * @return - A read plan covering the requested blocks within the blob.
+ */
 [[nodiscard]] TReadPlan PlanReadBlob(
     const TValidatedBlobRead& read,
     const NKikimr::TLogoBlobID& blobId,
     std::span<const ui16> blockOffsets);
 
+/**
+ * Restores requested blocks using the result of ValidateReadBlobInput for
+ * the same blob.
+ *
+ * @param read - Validated read layout for the blob.
+ * @param compressedData - Data from the planned ranges, concatenated in query
+ *  order.
+ * @param blockOffsets - Sorted subset of the validated block offsets.
+ *  Offsets outside the blob are rejected.
+ * @param outputBuffers - One writable buffer of exactly read.BlockSize bytes
+ *  per requested block.
+ * @param blockChecksums - Optional output; appends one checksum per block.
+ *
+ * @return - Success or an error if the inputs or compressed data are invalid.
+ */
 [[nodiscard]] NProto::TError DecompressBlob(
     const TValidatedBlobRead& read,
     const TRope& compressedData,
@@ -186,64 +229,106 @@ struct TReadPlan
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Compresses write payloads and estimates compression for sampled blobs.
+/** Compresses write payloads according to the configured storage policy. */
 class TBlobCompressor
 {
 public:
     using TCompressionConfig = TBlobCompressionConfig;
 
-    struct TMetricsConfig
-    {
-        // Sample every Nth blob; zero disables estimation.
-        ui32 CompressionRate = 0;
-
-        // Logical block size in bytes for counting zero-filled blocks.
-        ui32 BlockSize = 0;
-
-        // Uncompressed chunk sizes to estimate; zero means the whole blob.
-        TVector<ui64> ChunkSizes;
-
-        // Required when estimation is enabled.
-        TThreadSafePartCountersPtr PartCounters;
-    };
-
 private:
-    // Resolved once at construction; lookup failures disable compression.
-    const TResultOrError<const NBlockCodecs::ICodec*> BlobCodec;
-    const std::optional<TMetricsConfig> MetricsConfig;
     const NCloud::NProto::ECompressionCodec Codec;
-    const std::optional<TCompressionConfig> CompressionConfig;
+    const TCompressionConfig CompressionConfig;
 
-public:
-    // Passing std::nullopt for metricsConfig or setting its sampling rate to
-    // zero disables estimation. Passing std::nullopt for compressionConfig
-    // disables write compression.
-    // Invalid block or chunk sizes disable write compression and report a
-    // critical event once at construction.
-    // The codec is shared by write compression and size estimation.
     TBlobCompressor(
         NCloud::NProto::ECompressionCodec codec,
-        std::optional<TMetricsConfig> metricsConfig,
-        std::optional<TCompressionConfig> compressionConfig);
+        TCompressionConfig compressionConfig);
 
-    // Classify blobs by the original largest encoded part size, accounting for
-    // the target group's erasure alignment, the blob's CRC and the on-disk
-    // header. Non-huge blobs must save strictly more than MinSavingsPercent of
-    // the payload bytes.
-    // Huge blobs must remain huge and fit into a strictly smaller huge slot.
-    // isSsd selects MinHugeBlobPartSizeSSD; false selects
-    // MinHugeBlobPartSizeHDD. groupType must be the target channel's
-    // TTabletChannelInfo::Type. Returns S_ALREADY with no payload when
-    // compression is disabled or the applicable policy rejects compression. A
-    // missing fitting slot rejects compression for huge blobs. Metadata size is
-    // not included. Check for S_ALREADY before extracting the result: it is a
-    // success status.
+public:
+    /**
+     * Validates the codec and settings and normalizes chunk and slot sizes.
+     *
+     * @param codec - Compression codec used for write payloads.
+     * @param compressionConfig - Compression settings and storage policy.
+     *
+     * @return - A compressor or an error. Creation failures do not report
+     *  critical events.
+     */
+    [[nodiscard]] static TResultOrError<std::shared_ptr<TBlobCompressor>>
+    Create(
+        NCloud::NProto::ECompressionCodec codec,
+        TCompressionConfig compressionConfig);
+
+    /**
+     * Classifies blobs by the original largest encoded part size, accounting
+     * for the target group's erasure alignment, the blob's CRC and the on-disk
+     * header. Non-huge blobs must save strictly more than MinSavingsPercent of
+     * the payload bytes. Huge blobs must remain huge and fit into a strictly
+     * smaller huge slot. A missing fitting slot rejects compression for huge
+     * blobs. Metadata size is not included.
+     *
+     * @param blobPayload - Uncompressed blocks in blob order, with one buffer
+     *  per block.
+     * @param isSsd - Selects MinHugeBlobPartSizeSSD when true and
+     *  MinHugeBlobPartSizeHDD when false.
+     * @param groupType - Target channel's TTabletChannelInfo::Type.
+     * @param crcMode - CRC mode used for the encoded blob parts.
+     *
+     * @return - A compressed blob or an error. Returns S_ALREADY with no
+     *  payload when the applicable policy rejects compression. Check for
+     *  S_ALREADY before extracting the result: it is a success status.
+     */
     [[nodiscard]] TResultOrError<TCompressedBlob> CompressBlobIfNeeded(
         std::span<const TBlockDataRef> blobPayload,
         bool isSsd,
         const NKikimr::TBlobStorageGroupType& groupType,
-        NKikimr::TErasureType::ECrcMode crcMode =
-            NKikimr::TErasureType::CrcModeNone) const;
+        NKikimr::TErasureType::ECrcMode crcMode) const;
+};
+
+using TBlobCompressorPtr = std::shared_ptr<TBlobCompressor>;
+
+////////////////////////////////////////////////////////////////////////////////
+
+/** Estimates compression for sampled blobs and updates partition counters. */
+class TBlobCompressionMetrics
+{
+public:
+    struct TConfig
+    {
+        /** Sample every Nth blob; zero disables estimation. */
+        ui32 CompressionRate;
+
+        /** Logical block size in bytes for counting zero-filled blocks. */
+        ui32 BlockSize;
+
+        /** Uncompressed chunk sizes to estimate; zero means the whole blob. */
+        TVector<ui64> ChunkSizes;
+
+        /** Required when estimation is enabled. */
+        TThreadSafePartCountersPtr PartCounters;
+    };
+
+private:
+    const NBlockCodecs::ICodec* const BlobCodec;
+    const TConfig MetricsConfig;
+
+    TBlobCompressionMetrics(
+        const NBlockCodecs::ICodec* blobCodec,
+        TConfig metricsConfig);
+
+public:
+    /**
+     * Validates the codec, block size and counters and deduplicates chunk
+     * sizes.
+     *
+     * @param codec - Compression codec used for size estimation.
+     * @param metricsConfig - Sampling settings, chunk sizes and counters.
+     *
+     * @return - A metrics collector or an error. Creation failures do not
+     *  report critical events.
+     */
+    [[nodiscard]] static TResultOrError<
+        std::shared_ptr<TBlobCompressionMetrics>>
+    Create(NCloud::NProto::ECompressionCodec codec, TConfig metricsConfig);
 
     /**
      * Calculates compression metrics for the given blob.
@@ -256,6 +341,6 @@ public:
         TStringBuf blobContent) const;
 };
 
-using TBlobCompressorPtr = std::shared_ptr<TBlobCompressor>;
+using TBlobCompressionMetricsPtr = std::shared_ptr<TBlobCompressionMetrics>;
 
 }   // namespace NCloud::NBlockStore::NStorage
