@@ -1634,6 +1634,7 @@ TEST(TRdmaServerTest, ShouldSendEagerResponses)
     {
         int NumSge = 0;
         unsigned int Flags = 0;
+        ui32 Status = 0;
         ui32 ResponseBytes = 0;
         TString Payload;
     };
@@ -1667,11 +1668,13 @@ TEST(TRdmaServerTest, ShouldSendEagerResponses)
             }
         };
 
-        auto acceptMessageSize = NThreading::NewPromise<size_t>();
+        auto acceptMessage = NThreading::NewPromise<TString>();
         context->HandleAccept = [&](rdma_cm_id* id, rdma_conn_param* param)
         {
             Y_UNUSED(id);
-            acceptMessageSize.TrySetValue(param->private_data_len);
+            acceptMessage.TrySetValue(TString(
+                static_cast<const char*>(param->private_data),
+                param->private_data_len));
         };
 
         context->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
@@ -1686,6 +1689,7 @@ TEST(TRdmaServerTest, ShouldSendEagerResponses)
                 TPostedSend send = {
                     .NumSge = wr->num_sge,
                     .Flags = wr->send_flags,
+                    .Status = msg->Status,
                     .ResponseBytes = msg->ResponseBytes,
                 };
                 if (wr->num_sge == 2) {
@@ -1737,17 +1741,20 @@ TEST(TRdmaServerTest, ShouldSendEagerResponses)
             SpinLockPause();
         }
 
-        // the limit is not answered
+        // the effective limit is answered to a client that asks for it
         ASSERT_EQ(
-            sizeof(TAcceptMessage),
-            acceptMessageSize.GetFuture().GetValueSync());
+            testCase.ClientEagerResponseBytes
+                ? MakeEagerResponseBytesOption(testCase.EagerResponseBytes)
+                : TString(),
+            acceptMessage.GetFuture().GetValueSync().substr(
+                sizeof(TAcceptMessage)));
         with_lock (lock) {
             ASSERT_EQ(testCase.RequestedInlineData, requestedInlineData);
         }
 
         // takes the last posted recv WR, fills in the request header and
         // completes it with the given byte count
-        auto receive = [&](ui16 reqId, ui32 byteLen)
+        auto receive = [&](ui16 reqId, ui32 byteLen, TBufferDesc out)
         {
             auto guard = Guard(context->CompletionLock);
             Y_ABORT_UNLESS(context->RecvEvents);
@@ -1760,7 +1767,7 @@ TEST(TRdmaServerTest, ShouldSendEagerResponses)
             memset(msg, 0, sizeof(*msg));
             InitMessageHeader(msg);
             msg->ReqId = reqId;
-            msg->Out.Length = 8_KB;
+            msg->Out = out;
 
             const ui64 wrId = recv->wr_id;
             context->HandleCompletionEvent = [wrId, byteLen](ibv_wc* wc)
@@ -1790,9 +1797,9 @@ TEST(TRdmaServerTest, ShouldSendEagerResponses)
 
         int calls = 0;
         ui16 reqId = 0;
-        auto respond = [&](ui32 responseBytes)
+        auto respond = [&](ui32 responseBytes, TBufferDesc out)
         {
-            receive(++reqId, sizeof(TRequestMessage));
+            receive(++reqId, sizeof(TRequestMessage), out);
 
             ++calls;
             while (handler->Calls.load() != calls) {
@@ -1805,6 +1812,7 @@ TEST(TRdmaServerTest, ShouldSendEagerResponses)
         };
 
         const ui32 limit = testCase.EagerResponseBytes;
+        const TBufferDesc outBuffer = {.Address = 1, .Length = 8_KB, .RKey = 1};
 
         size_t expectedWrites = 0;
         auto check = [&](const TPostedSend& send)
@@ -1844,14 +1852,14 @@ TEST(TRdmaServerTest, ShouldSendEagerResponses)
                  limit,
                  limit + 1})
         {
-            const auto send = respond(responseBytes);
+            const auto send = respond(responseBytes, outBuffer);
             ASSERT_EQ(responseBytes, send.ResponseBytes);
             check(send);
         }
 
         {
             // a malformed request is rejected with an error in the response
-            receive(++reqId, sizeof(TRequestMessage) + 1);
+            receive(++reqId, sizeof(TRequestMessage) + 1, outBuffer);
 
             auto send = waitSend();
             ASSERT_LT(0u, send.ResponseBytes);
@@ -1862,6 +1870,34 @@ TEST(TRdmaServerTest, ShouldSendEagerResponses)
                 send.Payload = TString(send.ResponseBytes, 'x');
             }
             check(send);
+        }
+
+        if (limit) {
+            // a response up to the limit needs no buffer of the client
+            auto send = respond(limit, TBufferDesc{.Length = limit});
+            ASSERT_EQ(limit, send.ResponseBytes);
+            check(send);
+
+            // there is nowhere to write a response above the limit to
+            auto errors = GetServerCounters(monitoring)->GetCounter("Errors");
+            const auto errorCount = errors->Val();
+
+            receive(
+                ++reqId,
+                sizeof(TRequestMessage),
+                TBufferDesc{.Length = limit + 1});
+
+            send = waitSend();
+            ASSERT_EQ(
+                static_cast<ui32>(RDMA_PROTO_INVALID_REQUEST),
+                send.Status);
+            ASSERT_EQ(calls, handler->Calls.load());
+            ASSERT_LT(0u, send.ResponseBytes);
+            ASSERT_GE(limit, send.ResponseBytes);
+            ASSERT_EQ(2, send.NumSge);
+            ASSERT_EQ(send.ResponseBytes, send.Payload.size());
+            ASSERT_EQ(expectedWrites, writes.load());
+            ASSERT_EQ(errorCount + 1, errors->Val());
         }
     }
 }
