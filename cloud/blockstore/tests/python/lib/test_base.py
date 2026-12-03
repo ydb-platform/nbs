@@ -219,7 +219,8 @@ class LoadTest(Daemon):
             host="localhost",
             stat_filter=None,
             nbs_log_path=None,
-            track_filter=None):
+            track_filter=None,
+            critical_events_log_path=None):
 
         if self.daemon.exit_code != 0:
             return None
@@ -231,7 +232,9 @@ class LoadTest(Daemon):
         if stat_filter is not None:
             stats_path = os.path.join(common.output_path(), "stats_%s.txt" % self.__test_name)
             with open(stats_path, "w") as f, open(full_stats_path, "w") as ff:
-                dump_stats(counters_url(host, mon_port), stat_filter, f, ff)
+                dump_stats(
+                    counters_url(host, mon_port), stat_filter, f, ff,
+                    critical_events_log_path)
             canonical_files.append(common.canonical_file(stats_path, local=True))
 
         with open(self.__results_path, "r") as f:
@@ -342,10 +345,10 @@ def run_test(
 
     r.stop()
 
+    final_log_path = nbs_log_path
     if mon_port:
         # Find the local log path: not all local tests pass nbs_log_path.
         # Keep nbs_log_path unchanged, because it also enables trace extraction.
-        final_log_path = nbs_log_path
         if final_log_path is None:
             final_log_path = next(
                 (p.stderr_file_name for p in env_processes
@@ -358,7 +361,8 @@ def run_test(
         host,
         stat_filter,
         nbs_log_path,
-        track_filter)
+        track_filter,
+        critical_events_log_path=final_log_path)
 
 
 def is_grpc_error(exception):
