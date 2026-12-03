@@ -6,7 +6,6 @@ import (
 
 	"github.com/golang/protobuf/proto"
 	"github.com/golang/protobuf/ptypes/empty"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/tasks"
@@ -19,7 +18,6 @@ import (
 type deleteBackupMetaTask struct {
 	scheduler tasks.Scheduler
 	storage   resources.Storage
-	backupS3  *backup.S3
 	batchSize int
 }
 
@@ -90,16 +88,9 @@ func (t *deleteBackupMetaTask) deleteSnapshotBackup(
 		return err
 	}
 
+	// The task deletes the meta and then the chunk map.
 	_, err = t.scheduler.WaitTask(ctx, execCtx, taskID)
-	if err != nil {
-		return err
-	}
-
-	return t.backupS3.DeleteSnapshotMeta(
-		ctx,
-		snapshotBackupID.DiskID,
-		snapshotBackupID.SnapshotID,
-	)
+	return err
 }
 
 func (t *deleteBackupMetaTask) Cancel(
