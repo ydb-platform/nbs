@@ -653,7 +653,13 @@ void TWriteBackCacheState::UpdateStats() const
     Y_DEBUG_ABORT_UNLESS(
         IsDrained() || IsFailed || !IsDrainRequested() ||
             RequestManager.HasPendingOrUnflushedRequests(),
-        "Drain completion was not recorded after the last write");
+        "Drain completion was not checked after the last write "
+        "(Drained=%d, IsFailed=%d, DrainRequested=%d, "
+        "HasPendingOrUnflushedRequests=%d)",
+        IsDrained(),
+        IsFailed,
+        IsDrainRequested(),
+        RequestManager.HasPendingOrUnflushedRequests());
 
     const IWriteBackCacheStateStats::TMaxInProgressDurations durations = {
         .ActiveBarrier =
