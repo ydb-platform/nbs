@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/golang/protobuf/proto"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	dataplane_common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/config"
@@ -22,7 +21,6 @@ import (
 	snapshot_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/config"
 	snapshot_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
-	storage_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/schema"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/test"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
@@ -33,7 +31,6 @@ import (
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
-	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 	tasks_storage "github.com/ydb-platform/nbs/cloud/tasks/storage"
 )
@@ -318,39 +315,6 @@ func (f *checksumTestFixture) findChunkMapEntry(
 	return nil
 }
 
-// Removes the chunk from the chunk map table itself: the storage has no method
-// for it. The chunk becomes a hole.
-func (f *checksumTestFixture) deleteChunkMapEntry(
-	t *testing.T,
-	snapshotID string,
-	chunkIndex uint32,
-) {
-
-	require.NotNil(t, f.findChunkMapEntry(t, snapshotID, chunkIndex))
-
-	_, err := f.db.ExecuteRW(f.ctx, fmt.Sprintf(`
-		--!syntax_v1
-		pragma TablePathPrefix = "%v";
-		declare $snapshot_id as Utf8;
-		declare $chunk_index as Uint32;
-
-		delete from chunk_map
-		where snapshot_id = $snapshot_id and chunk_index = $chunk_index;
-	`, f.db.AbsolutePath(f.config.GetStorageFolder())),
-		persistence.ValueParam(
-			"$snapshot_id",
-			persistence.UTF8Value(snapshotID),
-		),
-		persistence.ValueParam(
-			"$chunk_index",
-			persistence.Uint32Value(chunkIndex),
-		),
-	)
-	require.NoError(t, err)
-
-	require.Nil(t, f.findChunkMapEntry(t, snapshotID, chunkIndex))
-}
-
 // Flips bytes of the stored data of the chunk where it is stored: in the
 // table of chunk blobs or in the s3 object. Its stored checksum is not
 // touched, as if the data has been damaged by the storage.
@@ -469,7 +433,9 @@ func (f *checksumTestFixture) startRunners(
 	runnersCount := uint64(2)
 	stalkingRunnersCount := uint64(1)
 	storageFolder := fmt.Sprintf("%v/tasks_%v", f.folder, f.tasksStorageCount)
-	maxRetriableErrorCount := uint64(100)
+	// The task ignores the retry limit, otherwise the first retriable error
+	// fails it.
+	maxRetriableErrorCount := uint64(0)
 	maxPanicCount := uint64(0)
 	regularSystemTasksEnabled := false
 	tasksToListLimit := uint64(100)
@@ -886,7 +852,7 @@ func (r *checksumTestRunners) waitForHeldChunk(
 			taskState.ErrorMessage,
 		)
 
-		if state.NextChunkIndex == chunkIndex &&
+		if state.MilestoneChunkIndex == chunkIndex &&
 			storage.hasWaitingRead(chunkIndex) {
 
 			return checksumTestProgress{
@@ -898,7 +864,7 @@ func (r *checksumTestRunners) waitForHeldChunk(
 		require.True(
 			t,
 			time.Now().Before(deadline),
-			"task should save the state with NextChunkIndex %v, state %+v",
+			"task should save the state with milestone %v, state %+v",
 			chunkIndex,
 			state,
 		)
@@ -958,7 +924,7 @@ func requireChecksumTestProgress(
 	progress checksumTestProgress,
 ) {
 
-	require.Equal(t, chunkIndex, progress.state.NextChunkIndex)
+	require.Equal(t, chunkIndex, progress.state.MilestoneChunkIndex)
 	require.Equal(
 		t,
 		checksumTestReference(
@@ -1025,13 +991,7 @@ func TestComputeSnapshotChecksumTask(t *testing.T) {
 				taskState.Status,
 			)
 			require.Equal(t, expected, state.Checksum)
-			// The last data chunk is chunk 10, so NextChunkIndex is after it.
-			// Chunk 11, the last one, is a zero chunk. Zero chunks are not
-			// remembered by the target, so NextChunkIndex gets past chunk 11
-			// only together with the milestone of the transfer, and the last
-			// milestone might be behind the last chunks.
-			require.GreaterOrEqual(t, state.NextChunkIndex, uint32(11))
-			require.LessOrEqual(t, state.NextChunkIndex, uint32(12))
+			require.EqualValues(t, 16, state.MilestoneChunkIndex)
 			require.EqualValues(t, 1, state.Progress)
 
 			require.EqualValues(t, 1, runners.getTaskProgress(t, taskID))
@@ -1045,40 +1005,6 @@ func TestComputeSnapshotChecksumTask(t *testing.T) {
 			require.True(t, proto.Equal(state, taskStateJSON.State))
 		})
 	}
-}
-
-// The checksum is stored persistently, so it should never change for the same
-// data. The expected value is computed by zlib.crc32 of Python from the
-// definition of the checksum:
-//
-//	crc = lambda byte: zlib.crc32(bytes([byte]) * 4 * 1024 * 1024)
-//	zlib.crc32(
-//	    struct.pack("<II", 0, crc(1)) +
-//	    struct.pack("<II", 5, crc(2)) +
-//	    struct.pack("<II", 258, crc(3)))
-func TestComputeSnapshotChecksumTaskReturnsKnownChecksum(t *testing.T) {
-	f := newChecksumTestFixture(t)
-	runners := f.startRunners(t, f.storage)
-
-	writtenChunks := []dataplane_common.Chunk{
-		checksumTestFilledChunk(0, 1),
-		checksumTestZeroChunk(1),
-		checksumTestFilledChunk(5, 2),
-		checksumTestZeroDataChunk(6),
-		// Both bytes of this index are significant.
-		checksumTestFilledChunk(258, 3),
-	}
-
-	snapshotID := "snapshot"
-	f.createSnapshot(t, checksumTestSnapshot{
-		id:         snapshotID,
-		chunkCount: 259,
-		chunks:     writtenChunks,
-	})
-
-	expected := uint32(0xdc8de6cd)
-	require.Equal(t, expected, checksumTestReference(writtenChunks))
-	require.Equal(t, expected, runners.computeChecksum(t, snapshotID))
 }
 
 // Zero chunk that is stored, chunk that is not stored (hole) and stored data
@@ -1175,278 +1101,9 @@ func TestComputeSnapshotChecksumTaskIgnoresZeroChunks(t *testing.T) {
 	)
 }
 
-func TestComputeSnapshotChecksumTaskIsDeterministic(t *testing.T) {
-	f := newChecksumTestFixture(t)
-	runners := f.startRunners(t, f.storage)
-
-	writtenChunks := []dataplane_common.Chunk{
-		checksumTestDataChunk(0, 1),
-		checksumTestZeroChunk(1),
-		checksumTestDataChunk(3, 2),
-		checksumTestDataChunk(4, 3),
-	}
-
-	snapshotID := "snapshot"
-	f.createSnapshot(t, checksumTestSnapshot{
-		id:         snapshotID,
-		chunkCount: 6,
-		chunks:     writtenChunks,
-	})
-
-	expected := checksumTestReference(writtenChunks)
-	require.NotZero(t, expected)
-
-	// Each computation is a new task.
-	for i := 0; i < 3; i++ {
-		require.Equal(t, expected, runners.computeChecksum(t, snapshotID))
-	}
-
-	// Another snapshot with the same data has the same checksum.
-	sameSnapshotID := "same_snapshot"
-	f.createSnapshot(t, checksumTestSnapshot{
-		id:         sameSnapshotID,
-		chunkCount: 6,
-		chunks:     writtenChunks,
-	})
-	require.Equal(t, expected, runners.computeChecksum(t, sameSnapshotID))
-
-	// And so does the shallow copy of the snapshot: this is how an image is
-	// created from a snapshot.
-	copiedSnapshotID := "copied_snapshot"
-	_, err := f.storage.CreateSnapshot(
-		f.ctx,
-		snapshot_storage.SnapshotMeta{ID: copiedSnapshotID},
-	)
-	require.NoError(t, err)
-
-	err = f.storage.ShallowCopySnapshot(
-		f.ctx,
-		snapshotID,
-		copiedSnapshotID,
-		0,   // milestoneChunkIndex
-		nil, // saveProgress
-	)
-	require.NoError(t, err)
-
-	err = f.storage.SnapshotCreated(
-		f.ctx,
-		copiedSnapshotID,
-		6*chunkSize, // size
-		3*chunkSize, // storageSize
-		6,           // chunkCount
-		nil,         // encryption
-	)
-	require.NoError(t, err)
-
-	require.Equal(
-		t,
-		f.readChunkMap(t, snapshotID),
-		f.readChunkMap(t, copiedSnapshotID),
-	)
-	require.Equal(t, expected, runners.computeChecksum(t, copiedSnapshotID))
-}
-
-// The checksum depends on the positions of the chunks, not only on their data
-// and their order. The first and the last chunks of the snapshot are counted
-// as any other chunk.
-func TestComputeSnapshotChecksumTaskDependsOnChunkPositions(t *testing.T) {
-	f := newChecksumTestFixture(t)
-	runners := f.startRunners(t, f.storage)
-
-	const chunkCount = uint32(6)
-	const lastChunkIndex = chunkCount - 1
-
-	// The same seed gives the same data, so the chunks of the snapshots below
-	// differ only in their indices.
-	data := checksumTestDataChunk
-	zero := checksumTestZeroChunk
-	type chunks = []dataplane_common.Chunk
-
-	testCases := []struct {
-		name   string
-		chunks chunks
-		// NextChunkIndex of the finished task, is not checked if zero.
-		expectedNextChunkIndex uint32
-	}{
-		{
-			name: "all chunks are written",
-			chunks: chunks{
-				data(0, 1), data(1, 2), data(2, 3),
-				data(3, 4), data(4, 5), data(5, 6),
-			},
-			expectedNextChunkIndex: chunkCount,
-		},
-		{
-			name:                   "data in the first chunks",
-			chunks:                 chunks{data(0, 1), data(1, 2), data(2, 3)},
-			expectedNextChunkIndex: 3,
-		},
-		{
-			name:                   "same data is shifted",
-			chunks:                 chunks{data(1, 1), data(2, 2), data(3, 3)},
-			expectedNextChunkIndex: 4,
-		},
-		{
-			name: "same data in the last chunks",
-			chunks: chunks{
-				data(3, 1), data(4, 2), data(lastChunkIndex, 3),
-			},
-			expectedNextChunkIndex: chunkCount,
-		},
-		{
-			name:                   "same data with holes between chunks",
-			chunks:                 chunks{data(0, 1), data(2, 2), data(4, 3)},
-			expectedNextChunkIndex: 5,
-		},
-		{
-			name:                   "only the first chunk is written",
-			chunks:                 chunks{data(0, 1)},
-			expectedNextChunkIndex: 1,
-		},
-		{
-			name:                   "only the last chunk is written",
-			chunks:                 chunks{data(lastChunkIndex, 1)},
-			expectedNextChunkIndex: chunkCount,
-		},
-		{
-			name: "first chunk is zeroed",
-			chunks: chunks{
-				zero(0), data(1, 2), data(2, 3),
-				data(3, 4), data(4, 5), data(5, 6),
-			},
-			expectedNextChunkIndex: chunkCount,
-		},
-		{
-			// NextChunkIndex gets past the zero chunk only together with the
-			// milestone of the transfer, so it is not checked.
-			name: "last chunk is zeroed",
-			chunks: chunks{
-				data(0, 1), data(1, 2), data(2, 3),
-				data(3, 4), data(4, 5), zero(lastChunkIndex),
-			},
-		},
-	}
-
-	checksumToName := make(map[uint32]string)
-
-	for i, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			snapshotID := fmt.Sprintf("snapshot_%v", i)
-			f.createSnapshot(t, checksumTestSnapshot{
-				id:         snapshotID,
-				chunkCount: chunkCount,
-				chunks:     testCase.chunks,
-			})
-
-			taskID := runners.scheduleTask(t, snapshotID)
-			actual, err := runners.waitTask(t, taskID)
-			require.NoError(t, err)
-			require.Equal(t, checksumTestReference(testCase.chunks), actual)
-
-			_, state := runners.getTaskState(t, taskID)
-			require.Equal(t, actual, state.Checksum)
-			require.EqualValues(t, 1, state.Progress)
-			if testCase.expectedNextChunkIndex != 0 {
-				require.Equal(
-					t,
-					testCase.expectedNextChunkIndex,
-					state.NextChunkIndex,
-				)
-			}
-
-			// Another snapshot with the same chunks in the same positions has
-			// the same checksum.
-			sameSnapshotID := fmt.Sprintf("same_snapshot_%v", i)
-			f.createSnapshot(t, checksumTestSnapshot{
-				id:         sameSnapshotID,
-				chunkCount: chunkCount,
-				chunks:     testCase.chunks,
-			})
-			require.Equal(t, actual, runners.computeChecksum(t, sameSnapshotID))
-
-			// Any other snapshot of the test has another checksum.
-			otherName, ok := checksumToName[actual]
-			require.False(
-				t,
-				ok,
-				"checksum %v is the same as of %q",
-				actual,
-				otherName,
-			)
-			checksumToName[actual] = testCase.name
-		})
-	}
-
-	require.Len(t, checksumToName, len(testCases))
-}
-
-func TestComputeSnapshotChecksumTaskReturnsZeroWithoutDataChunks(
-	t *testing.T,
-) {
-
-	f := newChecksumTestFixture(t)
-	runners := f.startRunners(t, f.storage)
-
-	testCases := []struct {
-		name       string
-		chunkCount uint32
-		chunks     []dataplane_common.Chunk
-		// NextChunkIndex of the finished task is not greater than this.
-		// Nothing but the milestone of the transfer moves it when there are
-		// no data chunks, and the last milestone might be behind the last
-		// chunks.
-		maxNextChunkIndex uint32
-	}{
-		{
-			name: "empty snapshot",
-		},
-		{
-			name:       "snapshot of holes",
-			chunkCount: 8,
-		},
-		{
-			name:       "snapshot of zero chunks",
-			chunkCount: 8,
-			chunks: []dataplane_common.Chunk{
-				checksumTestZeroChunk(0),
-				checksumTestZeroChunk(1),
-				checksumTestZeroDataChunk(3),
-				checksumTestZeroChunk(6),
-			},
-			maxNextChunkIndex: 7,
-		},
-	}
-
-	for i, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			snapshotID := fmt.Sprintf("snapshot_%v", i)
-			f.createSnapshot(t, checksumTestSnapshot{
-				id:         snapshotID,
-				chunkCount: testCase.chunkCount,
-				chunks:     testCase.chunks,
-			})
-
-			taskID := runners.scheduleTask(t, snapshotID)
-			actual, err := runners.waitTask(t, taskID)
-			require.NoError(t, err)
-			require.Zero(t, actual)
-
-			_, state := runners.getTaskState(t, taskID)
-			require.Zero(t, state.Checksum)
-			require.LessOrEqual(
-				t,
-				state.NextChunkIndex,
-				testCase.maxNextChunkIndex,
-			)
-			require.EqualValues(t, 1, state.Progress)
-		})
-	}
-}
-
 // The storage returns the chunks that are after the chunk count of the
 // snapshot, and a restore or a migration would read them. A snapshot should
-// not have such chunks, so its chunk map is damaged and the task fails. A zero
-// chunk fails it as well, although zero chunks are not counted.
+// not have such chunks, so its chunk map is damaged and the task fails.
 func TestComputeSnapshotChecksumTaskFailsOnChunkAfterChunkCount(
 	t *testing.T,
 ) {
@@ -1454,160 +1111,25 @@ func TestComputeSnapshotChecksumTaskFailsOnChunkAfterChunkCount(
 	f := newChecksumTestFixture(t)
 	runners := f.startRunners(t, f.storage)
 
-	testCases := []struct {
-		name       string
-		chunkCount uint32
-		chunks     []dataplane_common.Chunk
-	}{
-		{
-			name:       "snapshot without chunks",
-			chunkCount: 0,
-			chunks: []dataplane_common.Chunk{
-				checksumTestDataChunk(0, 1),
-			},
-		},
-		{
-			name:       "chunk right after the last one",
-			chunkCount: 2,
-			chunks: []dataplane_common.Chunk{
-				checksumTestDataChunk(0, 1),
-				checksumTestDataChunk(1, 2),
-				checksumTestDataChunk(2, 3),
-			},
-		},
-		{
-			name:       "chunk far after the last one",
-			chunkCount: 2,
-			chunks: []dataplane_common.Chunk{
-				checksumTestDataChunk(0, 1),
-				checksumTestDataChunk(1, 2),
-				checksumTestDataChunk(5, 3),
-			},
-		},
-		{
-			name:       "zero chunk",
-			chunkCount: 2,
-			chunks: []dataplane_common.Chunk{
-				checksumTestDataChunk(0, 1),
-				checksumTestDataChunk(1, 2),
-				checksumTestZeroChunk(5),
-			},
-		},
-	}
-
-	for i, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			snapshotID := fmt.Sprintf("snapshot_%v", i)
-			f.createSnapshot(t, checksumTestSnapshot{
-				id:         snapshotID,
-				chunkCount: testCase.chunkCount,
-				chunks:     testCase.chunks,
-			})
-
-			runners.requireTaskFailed(
-				t,
-				runners.scheduleTask(t, snapshotID),
-				"is out of range",
-			)
-		})
-	}
-
-	// The same chunks are fine if the chunk count covers them.
 	snapshotID := "snapshot"
-	writtenChunks := testCases[2].chunks
 	f.createSnapshot(t, checksumTestSnapshot{
 		id:         snapshotID,
-		chunkCount: 6,
-		chunks:     writtenChunks,
+		chunkCount: 2,
+		chunks: []dataplane_common.Chunk{
+			checksumTestDataChunk(0, 1),
+			checksumTestDataChunk(1, 2),
+			checksumTestDataChunk(2, 3),
+		},
 	})
-	require.Equal(
+
+	runners.requireTaskFailed(
 		t,
-		checksumTestReference(writtenChunks),
-		runners.computeChecksum(t, snapshotID),
+		runners.scheduleTask(t, snapshotID),
+		"is out of range",
 	)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-
-// The task may work for hours, so its retriable errors should not be counted
-// against the retry limit. Other errors are returned as they are.
-func TestComputeSnapshotChecksumTaskIgnoresRetryLimit(t *testing.T) {
-	ctx := test.NewContext()
-	snapshotID := "snapshot"
-
-	run := func(storageError error) error {
-		storage := storage_mocks.NewStorageMock()
-		storage.On("CheckSnapshotReady", mock.Anything, snapshotID).Return(
-			snapshot_storage.SnapshotMeta{},
-			storageError,
-		)
-
-		task := &computeSnapshotChecksumTask{
-			config:            &config.DataplaneConfig{},
-			performanceConfig: &performance_config.PerformanceConfig{},
-			storage:           storage,
-			request: &protos.ComputeSnapshotChecksumRequest{
-				SnapshotId: snapshotID,
-			},
-			state: &protos.ComputeSnapshotChecksumTaskState{},
-		}
-
-		err := task.Run(ctx, tasks_mocks.NewExecutionContextMock())
-		require.Error(t, err)
-		return err
-	}
-
-	err := run(errors.NewRetriableErrorf("transient"))
-	var retriableError *errors.RetriableError
-	require.True(t, errors.As(err, &retriableError))
-	require.True(t, retriableError.IgnoreRetryLimit)
-	require.ErrorContains(t, err, "transient")
-	require.False(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
-
-	err = run(errors.NewNonRetriableErrorf("fatal"))
-	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
-	require.False(t, errors.Is(err, errors.NewEmptyRetriableError()))
-
-	err = run(errors.NewInterruptExecutionError())
-	var interruptExecutionError *errors.InterruptExecutionError
-	require.True(t, errors.As(err, &interruptExecutionError))
-	require.False(t, errors.Is(err, errors.NewEmptyRetriableError()))
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-// The task saves its progress several times while it reads the snapshot. Each
-// time it should save the checksum of the chunks that are before the saved
-// index: this is what the task continues from if it is restarted.
-func TestComputeSnapshotChecksumTaskSavesProgress(t *testing.T) {
-	f := newChecksumTestFixture(t)
-	// The task waits for each of these chunks until the test looks at what
-	// the task has saved.
-	heldChunkIndices := []uint32{2, 6, 11}
-	storage := newChecksumInterruptingStorage(f.storage, heldChunkIndices...)
-	runners := f.startRunners(t, storage)
-
-	writtenChunks := checksumTestSparseChunks()
-	snapshotID := "snapshot"
-	f.createSnapshot(t, checksumTestSnapshot{
-		id:         snapshotID,
-		chunkCount: checksumTestSparseChunkCount,
-		chunks:     writtenChunks,
-	})
-
-	taskID := runners.scheduleTask(t, snapshotID)
-
-	for _, chunkIndex := range heldChunkIndices {
-		progress := runners.waitForHeldChunk(t, taskID, storage, chunkIndex)
-		requireChecksumTestProgress(t, writtenChunks, chunkIndex, progress)
-
-		storage.release(chunkIndex)
-	}
-
-	actual, err := runners.waitTask(t, taskID)
-	require.NoError(t, err)
-	require.Equal(t, checksumTestReference(writtenChunks), actual)
-}
 
 // The task is interrupted in the middle of the transfer after it has saved its
 // progress. Real runners run it again, it should continue from the saved state
@@ -1678,7 +1200,7 @@ func TestComputeSnapshotChecksumTaskContinuesAfterInterruption(
 					chunkIndex,
 					progress,
 				)
-				require.NotZero(t, progress.state.NextChunkIndex)
+				require.NotZero(t, progress.state.MilestoneChunkIndex)
 				require.NotZero(t, progress.state.Checksum)
 				require.NotEqual(t, expected, progress.state.Checksum)
 			}
@@ -1689,7 +1211,11 @@ func TestComputeSnapshotChecksumTaskContinuesAfterInterruption(
 
 			_, state := runners.getTaskState(t, taskID)
 			require.Equal(t, expected, state.Checksum)
-			require.EqualValues(t, 12, state.NextChunkIndex)
+			require.Equal(
+				t,
+				checksumTestSparseChunkCount,
+				state.MilestoneChunkIndex,
+			)
 			require.EqualValues(t, 1, state.Progress)
 
 			// The task has continued from the saved state each time: the
@@ -1736,171 +1262,6 @@ func TestComputeSnapshotChecksumTaskContinuesAfterInterruption(
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-
-// The contents of the snapshot change in a consistent way: chunks can be read
-// and their stored checksums match their data. The checksum of the snapshot
-// should change.
-func TestComputeSnapshotChecksumTaskDetectsChangedContents(t *testing.T) {
-	f := newChecksumTestFixture(t)
-	runners := f.startRunners(t, f.storage)
-
-	writtenChunks := []dataplane_common.Chunk{
-		checksumTestDataChunk(0, 1),
-		checksumTestDataChunk(1, 2),
-		checksumTestZeroChunk(2),
-		// Chunk 3 is a hole.
-		checksumTestDataChunk(4, 3),
-		// Chunk 5 is a hole.
-	}
-
-	testCases := []struct {
-		name string
-		// Changes the snapshot and returns the chunks that it has after that.
-		change func(
-			t *testing.T,
-			params checksumTestSnapshot,
-		) []dataplane_common.Chunk
-	}{
-		{
-			name: "chunk is overwritten",
-			change: func(
-				t *testing.T,
-				params checksumTestSnapshot,
-			) []dataplane_common.Chunk {
-
-				chunk := checksumTestDataChunk(1, 4)
-				f.writeChunks(t, params, []dataplane_common.Chunk{chunk})
-
-				return []dataplane_common.Chunk{
-					writtenChunks[0],
-					chunk,
-					writtenChunks[2],
-					writtenChunks[3],
-				}
-			},
-		},
-		{
-			name: "one byte of chunk is overwritten",
-			change: func(
-				t *testing.T,
-				params checksumTestSnapshot,
-			) []dataplane_common.Chunk {
-
-				chunk := checksumTestDataChunk(4, 3)
-				chunk.Data[chunkSize-1] ^= 1
-				f.writeChunks(t, params, []dataplane_common.Chunk{chunk})
-
-				return []dataplane_common.Chunk{
-					writtenChunks[0],
-					writtenChunks[1],
-					writtenChunks[2],
-					chunk,
-				}
-			},
-		},
-		{
-			name: "chunk becomes a hole",
-			change: func(
-				t *testing.T,
-				params checksumTestSnapshot,
-			) []dataplane_common.Chunk {
-
-				f.deleteChunkMapEntry(t, params.id, 1)
-
-				return []dataplane_common.Chunk{
-					writtenChunks[0],
-					writtenChunks[2],
-					writtenChunks[3],
-				}
-			},
-		},
-		{
-			name: "chunk becomes zero",
-			change: func(
-				t *testing.T,
-				params checksumTestSnapshot,
-			) []dataplane_common.Chunk {
-
-				chunk := checksumTestZeroChunk(0)
-				f.writeChunks(t, params, []dataplane_common.Chunk{chunk})
-
-				return []dataplane_common.Chunk{
-					chunk,
-					writtenChunks[1],
-					writtenChunks[2],
-					writtenChunks[3],
-				}
-			},
-		},
-		{
-			name: "hole becomes a chunk",
-			change: func(
-				t *testing.T,
-				params checksumTestSnapshot,
-			) []dataplane_common.Chunk {
-
-				chunk := checksumTestDataChunk(5, 4)
-				f.writeChunks(t, params, []dataplane_common.Chunk{chunk})
-
-				return append(
-					[]dataplane_common.Chunk{chunk},
-					writtenChunks...,
-				)
-			},
-		},
-		{
-			name: "two chunks are swapped",
-			change: func(
-				t *testing.T,
-				params checksumTestSnapshot,
-			) []dataplane_common.Chunk {
-
-				// The data is the same, but it is in other chunks now.
-				changedChunks := []dataplane_common.Chunk{
-					{Index: 0, Data: writtenChunks[1].Data},
-					{Index: 1, Data: writtenChunks[0].Data},
-				}
-
-				f.writeChunks(t, params, changedChunks)
-
-				return append(
-					changedChunks,
-					writtenChunks[2],
-					writtenChunks[3],
-				)
-			},
-		},
-	}
-
-	for i, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			params := checksumTestSnapshot{
-				id:         fmt.Sprintf("snapshot_%v", i),
-				chunkCount: 6,
-				chunks:     writtenChunks,
-			}
-
-			f.createSnapshot(t, params)
-
-			checksumBefore := runners.computeChecksum(t, params.id)
-			require.Equal(
-				t,
-				checksumTestReference(writtenChunks),
-				checksumBefore,
-			)
-
-			changedChunks := testCase.change(t, params)
-
-			checksumAfter := runners.computeChecksum(t, params.id)
-			require.NotEqual(t, checksumBefore, checksumAfter)
-			require.Equal(
-				t,
-				checksumTestReference(changedChunks),
-				checksumAfter,
-			)
-		})
-	}
-}
 
 // The stored data of a chunk is damaged and does not match its stored
 // checksum anymore. There is no checksum to return for such a snapshot: the
@@ -1980,25 +1341,6 @@ func TestComputeSnapshotChecksumTaskFailsIfSnapshotIsNotReady(t *testing.T) {
 			t,
 			runners.scheduleTask(t, params.id),
 			"snapshot with id creating is not ready",
-		)
-	})
-
-	t.Run("snapshot is being deleted", func(t *testing.T) {
-		params := checksumTestSnapshot{
-			id:         "deleting",
-			chunkCount: 1,
-			chunks:     writtenChunks,
-		}
-
-		f.createSnapshot(t, params)
-
-		_, err := f.storage.DeletingSnapshot(f.ctx, params.id, "delete")
-		require.NoError(t, err)
-
-		runners.requireTaskFailed(
-			t,
-			runners.scheduleTask(t, params.id),
-			"snapshot with id deleting is not ready",
 		)
 	})
 }

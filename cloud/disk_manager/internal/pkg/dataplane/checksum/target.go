@@ -1,11 +1,11 @@
 package checksum
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"hash/crc32"
 	"slices"
-	"sort"
 	"sync"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/common"
@@ -16,7 +16,7 @@ import (
 
 // Checksum is CRC32 (IEEE) of the concatenation of 8-byte records
 // (little-endian chunk index, little-endian chunk checksum) of all non-zero
-// chunks with index less than NextChunkIndex, ordered by index.
+// chunks with index less than MilestoneChunkIndex, ordered by index.
 // Zero chunks are not counted: the same contents might be stored with zero
 // chunks, with data chunks full of zeroes or without these chunks at all
 // (e.g. zero chunks are not copied when a snapshot is migrated), and the
@@ -24,8 +24,8 @@ import (
 // Zero value is the state of the transfer that has not started yet.
 // Checksums are stored persistently, so this format should not be changed.
 type State struct {
-	NextChunkIndex uint32
-	Checksum       uint32
+	MilestoneChunkIndex uint32
+	Checksum            uint32
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -39,10 +39,10 @@ type targetEntry struct {
 //
 // Chunks are written in arbitrary order, so the written chunk is remembered
 // (only its index and checksum) until the milestone of the transfer gets past
-// it, then it is folded into the state, see GetState.
+// it, then it is folded into the checksum, see AdvanceTo.
 // The state has constant size and it is enough to continue after a restart:
 // the target should be created from the saved state and the transfer should be
-// resumed from its NextChunkIndex.
+// resumed from its MilestoneChunkIndex.
 // Methods can be called concurrently.
 type Target struct {
 	// Chunks of the snapshot have indices less than this, other chunks are not
@@ -51,8 +51,8 @@ type Target struct {
 
 	mutex sync.Mutex
 	state State
-	// Written non-zero chunks that are not folded into the state yet, ordered
-	// by index. All indices are greater than or equal to state.NextChunkIndex.
+	// Written non-zero chunks that are not folded into the checksum yet. All
+	// indices are greater than or equal to state.MilestoneChunkIndex.
 	entries []targetEntry
 }
 
@@ -61,8 +61,8 @@ var _ common.Target = (*Target)(nil)
 func (t *Target) Write(ctx context.Context, chunk common.Chunk) error {
 	// A snapshot has such a chunk only if its chunk map is damaged. Zero
 	// chunks are checked as well.
-	// The check also guarantees that NextChunkIndex is able to get past any
-	// accepted chunk.
+	// The check also guarantees that AdvanceTo(chunkCount) folds all the
+	// accepted chunks.
 	if chunk.Index >= t.chunkCount {
 		return errors.NewNonRetriableErrorf(
 			"chunk index %v is out of range %v",
@@ -87,75 +87,37 @@ func (t *Target) Write(ctx context.Context, chunk common.Chunk) error {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 
-	if entry.index < t.state.NextChunkIndex {
+	if entry.index < t.state.MilestoneChunkIndex {
 		// Already taken into account.
 		return nil
 	}
 
-	i := sort.Search(len(t.entries), func(i int) bool {
-		return t.entries[i].index >= entry.index
-	})
-	if i < len(t.entries) && t.entries[i].index == entry.index {
-		if t.entries[i] != entry {
-			return errors.NewNonRetriableErrorf(
-				"chunk %v is written twice with different contents",
-				entry.index,
-			)
-		}
-
-		return nil
-	}
-
-	t.entries = slices.Insert(t.entries, i, entry)
+	t.entries = append(t.entries, entry)
 	return nil
 }
 
 func (t *Target) Close(ctx context.Context) {
 }
 
-// Returns state to restore from.
+// Folds the written chunks with indices less than |milestoneChunkIndex| into
+// the checksum in the order of their indices and returns the checksum.
 //
-// The checksum depends on the order of chunks, so a chunk can be folded into
-// it only when nothing is going to be written before this chunk. That is what
-// |milestone|, the milestone of the transfer, guarantees: all chunks that the
-// source has before it are written already. So all written chunks that are
-// before the milestone are folded in the order of their indices, and
-// NextChunkIndex moves to the milestone: the indices that are skipped belong
-// to the chunks that are zero or that the source does not have.
-// The state never goes back: milestone that is behind NextChunkIndex changes
-// nothing.
-func (t *Target) GetState(milestone uint32) State {
+// The checksum depends on the order of chunks, so a chunk can be folded only
+// when nothing is going to be written before it. That is what the milestone
+// of the transfer guarantees. When the transfer is finished, the rest is
+// folded with the chunk count of the snapshot.
+// The milestone should not go back.
+func (t *Target) AdvanceTo(milestoneChunkIndex uint32) uint32 {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 
-	t.foldBefore(milestone)
-	return t.state
-}
+	slices.SortFunc(t.entries, func(a, b targetEntry) int {
+		return cmp.Compare(a.index, b.index)
+	})
 
-// Should be called when the transfer is finished successfully: all chunks are
-// written, so there is nothing to wait for and the rest of them is folded.
-// The milestone is not enough for that, it might be behind the last chunks.
-// NextChunkIndex gets past the last folded chunk.
-func (t *Target) Finish() State {
-	t.mutex.Lock()
-	defer t.mutex.Unlock()
-
-	if len(t.entries) != 0 {
-		t.foldBefore(t.entries[len(t.entries)-1].index + 1)
-	}
-
-	return t.state
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-// Folds written chunks with indices less than |chunkIndex| into the checksum
-// in the order of their indices. NextChunkIndex becomes not less than
-// |chunkIndex|.
-func (t *Target) foldBefore(chunkIndex uint32) {
 	foldedCount := 0
 	for _, entry := range t.entries {
-		if entry.index >= chunkIndex {
+		if entry.index >= milestoneChunkIndex {
 			break
 		}
 
@@ -174,7 +136,11 @@ func (t *Target) foldBefore(chunkIndex uint32) {
 	// Folded entries are removed by moving the rest to the beginning, so the
 	// memory of the slice is reused.
 	t.entries = slices.Delete(t.entries, 0, foldedCount)
-	t.state.NextChunkIndex = max(t.state.NextChunkIndex, chunkIndex)
+	t.state.MilestoneChunkIndex = max(
+		t.state.MilestoneChunkIndex,
+		milestoneChunkIndex,
+	)
+	return t.state.Checksum
 }
 
 ////////////////////////////////////////////////////////////////////////////////
