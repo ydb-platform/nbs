@@ -188,7 +188,7 @@ struct TRdmaEnv
                 }
             });
 
-        using TUpdate = TEvIndexTabletProxy::TEvUpdateRdmaConnection;
+        using TUpdate = TEvService::TEvUpdateRdmaConnection;
         ConnectionObserver = Runtime.AddObserver<TUpdate>(
             [&] (TUpdate::TPtr& ev) {
                 UNIT_ASSERT_VALUES_EQUAL(FileSystemId, ev->Get()->FileSystemId);

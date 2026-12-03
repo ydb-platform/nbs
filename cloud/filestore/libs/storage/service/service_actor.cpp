@@ -210,7 +210,7 @@ bool TStorageServiceActor::HandleRequests(STFUNC_SIG)
 
         HFunc(TEvService::TEvRegisterLocalFileStoreRequest, HandleRegisterLocalFileStore);
         HFunc(TEvService::TEvUnregisterLocalFileStoreRequest, HandleUnregisterLocalFileStore);
-        HFunc(TEvIndexTabletProxy::TEvUpdateRdmaConnection, HandleUpdateRdmaConnection);
+        HFunc(TEvService::TEvUpdateRdmaConnection, HandleUpdateRdmaConnection);
 
         HFunc(TEvServicePrivate::TEvSessionCreated, HandleSessionCreated);
         HFunc(TEvServicePrivate::TEvSessionDestroyed, HandleSessionDestroyed);
@@ -271,7 +271,7 @@ void TStorageServiceActor::HandleUnregisterLocalFileStore(
 }
 
 void TStorageServiceActor::HandleUpdateRdmaConnection(
-    const TEvIndexTabletProxy::TEvUpdateRdmaConnection::TPtr& ev,
+    const TEvService::TEvUpdateRdmaConnection::TPtr& ev,
     const TActorContext&)
 {
     const auto* msg = ev->Get();

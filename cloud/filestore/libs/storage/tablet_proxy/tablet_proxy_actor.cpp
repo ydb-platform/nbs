@@ -383,10 +383,10 @@ void TIndexTabletProxyActor::ResetRdma(
         conn.RdmaEndpoint->Stop();
         conn.RdmaEndpoint.reset();
 
-        NCloud::Send<TEvIndexTabletProxy::TEvUpdateRdmaConnection>(
+        NCloud::Send<TEvService::TEvUpdateRdmaConnection>(
             ctx,
             MakeStorageServiceId(),
-            0,   // cookie
+            0 /* cookie */,
             conn.FileSystemId,
             nullptr);
     }
@@ -596,10 +596,10 @@ void TIndexTabletProxyActor::HandleRegisterRdmaPipeClientResponse(
 
     conn->RdmaEndpoint = std::move(rdmaEndpoint);
 
-    NCloud::Send<TEvIndexTabletProxy::TEvUpdateRdmaConnection>(
+    NCloud::Send<TEvService::TEvUpdateRdmaConnection>(
         ctx,
         MakeStorageServiceId(),
-        0,   // cookie
+        0 /* cookie */,
         conn->FileSystemId,
         conn->RdmaEndpoint);
 }
