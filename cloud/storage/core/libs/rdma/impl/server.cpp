@@ -962,6 +962,22 @@ void TServerSession::RecvRequestCompleted(TRecvWr* recv, ui32 byteLen) noexcept
         return;
     }
 
+    if (NegotiatedEagerResponseBytes && !req->Out.RKey &&
+        req->Out.Length > NegotiatedEagerResponseBytes)
+    {
+        RDMA_ERROR(
+            recv << " eager response exceeds negotiated size "
+                 << req->Out.Length << " > " << NegotiatedEagerResponseBytes);
+
+        Counters->Error();
+        RecvRequest(recv);
+        RejectRequest(
+            std::move(req),
+            RDMA_PROTO_INVALID_REQUEST,
+            "eager response is too big");
+        return;
+    }
+
     if (MaxInflightBytes < req->In.Length + req->Out.Length) {
         RDMA_INFO(
             LogThrottler.Inflight,
@@ -1034,25 +1050,6 @@ void TServerSession::RejectRequest(
 void TServerSession::StartResponse(TRequestPtr req, TSendWr* send) noexcept
 {
     if (req->ResponseBytes <= NegotiatedEagerResponseBytes) {
-        SendResponse(std::move(req), send);
-        return;
-    }
-
-    if (NegotiatedEagerResponseBytes && !req->Out.RKey) {
-        RDMA_ERROR(
-            "request " << req->ReqId << " has no buffer for "
-                       << req->ResponseBytes
-                       << " bytes of response, the limit of an eager one is "
-                       << NegotiatedEagerResponseBytes);
-        Counters->Error();
-
-        req->Status = RDMA_PROTO_FAIL;
-        req->ResponseBytes = SerializeError(
-            E_ARGUMENT,
-            "response is too big",
-            static_cast<TStringBuf>(req->OutBuffer)
-                .Head(Min(req->Out.Length, NegotiatedEagerResponseBytes)));
-
         SendResponse(std::move(req), send);
         return;
     }
