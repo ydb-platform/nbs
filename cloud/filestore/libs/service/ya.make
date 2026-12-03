@@ -23,6 +23,7 @@ PEERDIR(
     cloud/filestore/public/api/protos
 
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/filesystem
     cloud/storage/core/protos
 
     library/cpp/digest/md5

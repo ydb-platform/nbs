@@ -12,8 +12,11 @@ NProto::TCreateHandleResponse THashTableIndexShardImpl::CreateHandle(
         return response;
     }
 
-    if (request.GetNodeId() != RootNodeId && !request.GetName().empty()) {
-        *response.MutableError() = ErrorInvalidParent(request.GetNodeId());
+    if (request.GetNodeId() != NFileSystem::RootNodeId &&
+        !request.GetName().empty())
+    {
+        *response.MutableError() =
+            NFileSystem::ErrorInvalidParent(request.GetNodeId());
         return response;
     }
 
@@ -54,7 +57,7 @@ NProto::TCreateHandleResponse THashTableIndexShardImpl::CreateHandle(
             writeContext,
             &nodeId);
         if (error.GetCode() == E_FS_NOENT) {
-            if (HasFlag(flags, createFlag)) {
+            if (HasProtoFlag(flags, createFlag)) {
                 auto error = CreateNodeImpl(
                     lc,
                     request.GetName(),
@@ -74,7 +77,7 @@ NProto::TCreateHandleResponse THashTableIndexShardImpl::CreateHandle(
 
                 nodeId = attr.GetId();
             } else {
-                *response.MutableError() = ErrorInvalidTarget(
+                *response.MutableError() = NFileSystem::ErrorInvalidTarget(
                     request.GetNodeId(),
                     request.GetName());
             }
@@ -85,9 +88,11 @@ NProto::TCreateHandleResponse THashTableIndexShardImpl::CreateHandle(
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
             *response.MutableError() = std::move(error);
-        } else if (HasFlag(flags, createFlag) && HasFlag(flags, exclFlag)) {
+        } else if (
+            HasProtoFlag(flags, createFlag) && HasProtoFlag(flags, exclFlag))
+        {
             *response.MutableError() =
-                ErrorAlreadyExists(request.GetName());
+                NFileSystem::ErrorAlreadyExists(request.GetName());
         } else {
             lc.NodeId = nodeId;
             auto error =
@@ -124,7 +129,7 @@ NProto::TCreateHandleResponse THashTableIndexShardImpl::CreateHandle(
         return response;
     }
 
-    handle = ShardedId(handle, ShardNo);
+    handle = NFileSystem::ShardedId(handle, ShardNo);
     lc.Handle = handle;
 
     error = Handles.Put({.Handle = handle, .NodeId = nodeId}, writeContext);

@@ -11,13 +11,13 @@ PEERDIR(
     cloud/fastshard/libs/sn/testlib
     cloud/fastshard/libs/storage_group
 
-    cloud/filestore/libs/service
     cloud/filestore/libs/storage/fastshard/iface
     cloud/filestore/libs/storage/fastshard/impl/factory
     cloud/filestore/libs/storage/fastshard/impl/hash_table_index
     cloud/filestore/private/api/protos
 
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/filesystem
 
     library/cpp/threading/future
 

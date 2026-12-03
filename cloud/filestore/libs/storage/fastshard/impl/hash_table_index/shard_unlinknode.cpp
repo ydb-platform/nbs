@@ -150,8 +150,9 @@ THashTableIndexShardImpl::UnlinkNode(NProto::TUnlinkNodeRequest request)
         return response;
     }
 
-    if (request.GetNodeId() != RootNodeId) {
-        *response.MutableError() = ErrorInvalidParent(request.GetNodeId());
+    if (request.GetNodeId() != NFileSystem::RootNodeId) {
+        *response.MutableError() =
+            NFileSystem::ErrorInvalidParent(request.GetNodeId());
         return response;
     }
 

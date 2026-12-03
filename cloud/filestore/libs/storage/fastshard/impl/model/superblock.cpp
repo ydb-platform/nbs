@@ -1,6 +1,6 @@
 #include "superblock.h"
 
-#include <cloud/filestore/libs/storage/model/utils.h>
+#include <cloud/storage/core/libs/filesystem/ids.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
@@ -71,13 +71,17 @@ NProto::TError TSuperBlock::AccessSlot(
         slot->LastHandleId = 1;
     }
 
-    if (slot->LastNodeId >= ShardedId(Max<ui64>(), 0 /* shardNo */)) {
+    if (slot->LastNodeId >=
+        NFileSystem::ShardedId(Max<ui64>(), 0 /* shardNo */))
+    {
         return MakeError(
             E_INVALID_STATE,
             TStringBuilder() << "NodeId overflow: " << slot->LastNodeId);
     }
 
-    if (slot->LastHandleId >= ShardedId(Max<ui64>(), 0 /* shardNo */)) {
+    if (slot->LastHandleId >=
+        NFileSystem::ShardedId(Max<ui64>(), 0 /* shardNo */))
+    {
         return MakeError(
             E_INVALID_STATE,
             TStringBuilder() << "HandleId overflow: " << slot->LastHandleId);

@@ -12,6 +12,7 @@ RECURSE(
     endpoints
     features
     file_backed_containers
+    filesystem
     grpc
     hive_proxy
     http

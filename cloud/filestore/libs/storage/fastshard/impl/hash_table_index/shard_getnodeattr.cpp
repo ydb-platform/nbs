@@ -13,8 +13,9 @@ THashTableIndexShardImpl::GetNodeAttrBatch(
         return response;
     }
 
-    if (request.GetNodeId() != RootNodeId) {
-        *response.MutableError() = ErrorInvalidParent(request.GetNodeId());
+    if (request.GetNodeId() != NFileSystem::RootNodeId) {
+        *response.MutableError() =
+            NFileSystem::ErrorInvalidParent(request.GetNodeId());
         return response;
     }
 
@@ -71,8 +72,11 @@ NProto::TGetNodeAttrResponse THashTableIndexShardImpl::GetNodeAttr(
         return response;
     }
 
-    if (request.GetNodeId() != RootNodeId && !request.GetName().empty()) {
-        *response.MutableError() = ErrorInvalidParent(request.GetNodeId());
+    if (request.GetNodeId() != NFileSystem::RootNodeId &&
+        !request.GetName().empty())
+    {
+        *response.MutableError() =
+            NFileSystem::ErrorInvalidParent(request.GetNodeId());
         return response;
     }
 

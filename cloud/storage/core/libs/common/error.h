@@ -174,9 +174,12 @@ enum EWellKnownResultCodes: ui32
     E_FS_REMOTE                  = MAKE_FILESTORE_ERROR(19),
     E_FS_BADHANDLE               = MAKE_FILESTORE_ERROR(20),
     E_FS_NOTSUPP                 = MAKE_FILESTORE_ERROR(21),
+    E_FS_NOXATTR                 = MAKE_FILESTORE_ERROR(22),
+    E_FS_XATTR2BIG               = MAKE_FILESTORE_ERROR(23),
 
     E_FS_WOULDBLOCK              = MAKE_FILESTORE_ERROR(30),
     E_FS_NOLCK                   = MAKE_FILESTORE_ERROR(31),
+    E_FS_RANGE                   = MAKE_FILESTORE_ERROR(32),
 
     E_FS_INVALID_SESSION         = MAKE_FILESTORE_ERROR(100),
     E_FS_OUT_OF_SPACE            = MAKE_FILESTORE_ERROR(101),

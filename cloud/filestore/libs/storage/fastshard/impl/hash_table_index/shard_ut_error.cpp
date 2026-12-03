@@ -1,9 +1,10 @@
-#include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/hash_table_index/shard.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/common/helpers.h>
+#include <cloud/storage/core/libs/filesystem/ids.h>
 
 #include <silk/util/logger.h>
 
@@ -176,7 +177,7 @@ TEST(HashTableIndexShardErrorTest, CreatesHandles)
 
     {
         TCreateHandleRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(mode);
         request.SetUid(uid);
@@ -192,7 +193,7 @@ TEST(HashTableIndexShardErrorTest, CreatesHandles)
     ui64 handle1 = 0;
     {
         TCreateHandleRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(mode);
         request.SetUid(uid);
@@ -231,7 +232,7 @@ TEST(HashTableIndexShardErrorTest, CreatesHandles)
     ui64 handle2 = 0;
     {
         TCreateHandleRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(mode);
         request.SetUid(uid);
@@ -299,7 +300,7 @@ TEST(HashTableIndexShardErrorTest, NumbersRecordsAboveTheStorageGroupLsn)
     }
 
     TCreateHandleRequest request;
-    request.SetNodeId(RootNodeId);
+    request.SetNodeId(NFileSystem::RootNodeId);
     request.SetName("file1");
     request.SetMode(0644);
     request.SetFlags(ProtoFlag(TCreateHandleRequest::E_CREATE));
@@ -333,7 +334,7 @@ TEST(HashTableIndexShardErrorTest, LinksPastTheLsnOfAnOperationThatWroteNothing)
     auto create = [&](const TString& name)
     {
         TCreateHandleRequest request;
-        request.SetNodeId(RootNodeId);
+        request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(name);
         request.SetMode(0644);
         request.SetFlags(
@@ -453,7 +454,7 @@ TEST(HashTableIndexShardErrorTest, EntersErrorStateUponBrokenFormatPage)
 
         {
             TCreateHandleRequest request;
-            request.SetNodeId(RootNodeId);
+            request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName(file1);
             request.SetMode(mode);
             request.SetUid(uid);
@@ -478,7 +479,7 @@ TEST(HashTableIndexShardErrorTest, EntersErrorStateUponBrokenFormatPage)
 
         {
             TCreateHandleRequest request;
-            request.SetNodeId(RootNodeId);
+            request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName(file1);
             request.SetMode(mode);
             request.SetUid(uid);
