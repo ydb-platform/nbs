@@ -1453,10 +1453,10 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         UNIT_ASSERT(flushFuture.HasValue());
         UNIT_ASSERT(HasError(flushFuture.GetValue()));
 
-        b.Cache.Drain();
         UNIT_ASSERT_VALUES_EQUAL(
             "hello",
             b.ReadFromCache(1, 12, 5).GetValue().GetBuffer());
+        b.Cache.Drain();
 
         // WriteData request from Flush succeeds after WriteAttemptsThreshold
         // attempts.
@@ -2223,12 +2223,14 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
 
         auto flushResponse = NewPromise<NProto::TWriteDataResponse>();
         int directWrites = 0;
+        int enqueuedAtDispatch = 0;
         b.Session->WriteDataHandler = [&](auto, const auto& request)
         {
             if (request->GetOffset() == 0) {
                 return flushResponse.GetFuture();
             }
-            UNIT_ASSERT_VALUES_EQUAL(++directWrites, enqueuedCount);
+            ++directWrites;
+            enqueuedAtDispatch = enqueuedCount;
             return MakeFuture(NProto::TWriteDataResponse{});
         };
 
@@ -2269,7 +2271,8 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
 
         b.Cache.Drain();
         UNIT_ASSERT(!b.Cache.IsDrained());
-        UNIT_ASSERT_VALUES_EQUAL("abc", read(false).GetValue().GetBuffer());
+        auto ordinaryRead = read(false);
+        UNIT_ASSERT(!ordinaryRead.IsReady());
 
         auto directRead = read(true);
         UNIT_ASSERT(!directRead.IsReady());
@@ -2278,20 +2281,29 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         auto direct = write(3);
         UNIT_ASSERT_VALUES_EQUAL(1, enqueuedCount);
         UNIT_ASSERT(!direct.IsReady());
+        UNIT_ASSERT_VALUES_EQUAL(0, directWrites);
         flushResponse.SetValue({});
         UNIT_ASSERT(!HasError(direct.GetValue()));
+        UNIT_ASSERT_VALUES_EQUAL(1, directWrites);
+        UNIT_ASSERT_VALUES_EQUAL(1, enqueuedAtDispatch);
         UNIT_ASSERT(b.Cache.IsDrained());
+        UNIT_ASSERT_VALUES_EQUAL("xyz", ordinaryRead.GetValue().GetBuffer());
         UNIT_ASSERT_VALUES_EQUAL("xyz", directRead.GetValue().GetBuffer());
-        UNIT_ASSERT_VALUES_EQUAL(1, sessionReads);
-
-        auto& missCount = *b.Metrics.ReadData.CacheMissCount;
-        const auto misses = missCount.Get();
-        UNIT_ASSERT_VALUES_EQUAL("xyz", read(false).GetValue().GetBuffer());
         UNIT_ASSERT_VALUES_EQUAL(2, sessionReads);
-        UNIT_ASSERT_VALUES_EQUAL(misses, missCount.Get());
+
+        const auto missCount = b.Metrics.ReadData.CacheMissCount;
+        const auto misses = missCount->Get();
+        const auto releasedCount = b.Metrics.Barriers.ReleasedCount;
+        const auto releasedBarriers = releasedCount->Get();
+        UNIT_ASSERT_VALUES_EQUAL("xyz", read(false).GetValue().GetBuffer());
+        UNIT_ASSERT_VALUES_EQUAL(3, sessionReads);
+        UNIT_ASSERT_VALUES_EQUAL(misses, missCount->Get());
+        UNIT_ASSERT_VALUES_EQUAL(releasedBarriers, releasedCount->Get());
 
         UNIT_ASSERT(!HasError(write(6).GetValue()));
         UNIT_ASSERT_VALUES_EQUAL(2, directWrites);
+        UNIT_ASSERT_VALUES_EQUAL(2, enqueuedAtDispatch);
+        UNIT_ASSERT_VALUES_EQUAL(releasedBarriers, releasedCount->Get());
         b.Cache.Shutdown().GetValue();
         b.Cache.Shutdown().GetValue();
     }

@@ -806,8 +806,8 @@ void TFileSystem::DoWrite(
         writeFuture = WriteBackCache.WriteData(
             callContext,
             std::move(request),
-            enqueueToFSyncQueue,
-            IsDirectIo(fi));
+            IsDirectIo(fi),
+            enqueueToFSyncQueue);
     } else {
         enqueueToFSyncQueue();
         writeFuture = Session->WriteData(callContext, std::move(request));

@@ -146,10 +146,15 @@ public:
     // A lock-free check whether WriteBackCache has been drained
     bool IsDrained() const;
 
-    /* After drain, reads go directly to the session. Before drain completes,
-     * a direct read runs under a barrier. A buffered read uses cached writes
-     * and reads from storage if the cache does not cover the full range.
-     * It pins the cached data it needs until the read ends.
+    /* If the cache has drained, sends the read straight to the session.
+     * If drain is still in progress or isDirect is set, uses a barrier. The
+     * barrier waits for earlier cached writes on the node to be flushed and
+     * evicted, then blocks flushes on that node until the read finishes.
+     *
+     * Otherwise, reads from the cache if it covers the full range. For a
+     * partial hit or a miss, reads from the session and overlays any cached
+     * bytes on the response. Pins the cached data until the read ends.
+     *
      * A cache failure before drain completes can leave the read pending.
      */
     NThreading::TFuture<NProto::TReadDataResponse> ReadData(
@@ -160,6 +165,8 @@ public:
     /* If the write bypasses the cache, calls onBypassCache exactly once
      * before requesting a barrier or calling the session. The callback runs
      * synchronously during this call. Buffered writes skip the callback.
+     * The caller must keep the cache alive until WriteData() returns, including
+     * when the callback runs.
      *
      * Buffered writes complete once the data is stored in the cache.
      * If drain starts before the cache accepts a buffered write, it can
@@ -173,8 +180,8 @@ public:
     NThreading::TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TWriteDataRequest> request,
-        TFunctionRef<void()> onBypassCache,
-        bool isDirect);
+        bool isDirect,
+        TFunctionRef<void()> onBypassCache);
 
     /* The method returns a future that is fulfilled when all WriteData requests
      * associated with the node and started before the call are flushed - this
