@@ -19,6 +19,7 @@ SRCS(
     service_ut_parentless.cpp
     service_ut_sharding.cpp
     service_ut_quotas.cpp
+    service_ut_rdma.cpp
     service_ut_writedata_unconfirmed.cpp
     service_actor_actions_ut.cpp
     service_actor_multishard_ut.cpp
