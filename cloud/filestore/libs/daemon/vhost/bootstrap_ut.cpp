@@ -258,6 +258,8 @@ public:
 
         auto* selfNode = result.add_nodes();
         selfNode->set_node_id(1001);
+        // Kikimr reads the lease expiry from its node record.
+        selfNode->set_expire(TInstant::Max().GetValue());
         selfNode->set_address("localhost");
         selfNode->set_host("localhost");
         selfNode->set_port(DynamicNodeIcPort);
