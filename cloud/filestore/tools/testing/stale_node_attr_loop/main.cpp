@@ -1,4 +1,4 @@
-// This is an adopted reproduction scenario for a stale cache read
+// This is an adapted reproduction scenario for a stale cache read
 // when unconfirmed writes were enabled. On each iteration it makes
 // two writes and then verifies that SEEK_END points to an expected
 // position. In the failure scenario SEEK_END returned a stale offset:
