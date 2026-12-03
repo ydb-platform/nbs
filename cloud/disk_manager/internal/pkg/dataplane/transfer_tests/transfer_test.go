@@ -129,7 +129,8 @@ func newDiskSourceFull(
 		duplicateChunkIndices,
 		ignoreBaseDisk,
 		dontReadFromCheckpoint,
-		0, // maxSizeBytes, whole disk
+		0,     // maxSizeBytes, whole disk
+		false, // useLowPriorityBlobStorageReads
 	)
 	require.NoError(t, err)
 

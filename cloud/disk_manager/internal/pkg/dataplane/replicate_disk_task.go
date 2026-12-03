@@ -325,8 +325,9 @@ func (t *replicateDiskTask) replicate(
 		chunkSize,
 		false, // duplicateChunkIndices
 		t.request.IgnoreBaseDisk,
-		true, // dontReadFromCheckpoint
-		0,    // maxSizeBytes, whole disk
+		true,  // dontReadFromCheckpoint
+		0,     // maxSizeBytes, whole disk
+		false, // useLowPriorityBlobStorageReads
 	)
 	if err != nil {
 		return err

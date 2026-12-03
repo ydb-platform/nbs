@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"github.com/ydb-platform/nbs/cloud/blockstore/public/api/protos"
 	"golang.org/x/net/context"
 )
@@ -77,4 +78,22 @@ func TestPingWithSecureChannelAndCustomCertificate(t *testing.T) {
 	if err != nil {
 		t.Error(err)
 	}
+}
+
+func TestSetupHeadersSetsLowPriorityBlobStorageIOFromContext(t *testing.T) {
+	client := &grpcClient{}
+	req := &protos.TReadBlocksRequest{Headers: &protos.THeaders{}}
+
+	client.setupHeaders(WithLowPriorityBlobStorageIO(context.TODO()), req)
+
+	require.True(t, req.Headers.UseLowPriorityBlobStorageIO)
+}
+
+func TestSetupHeadersLeavesLowPriorityBlobStorageIOUnsetByDefault(t *testing.T) {
+	client := &grpcClient{}
+	req := &protos.TReadBlocksRequest{Headers: &protos.THeaders{}}
+
+	client.setupHeaders(context.TODO(), req)
+
+	require.False(t, req.Headers.UseLowPriorityBlobStorageIO)
 }

@@ -10132,6 +10132,275 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         UNIT_ASSERT_VALUES_EQUAL(3, counters->Counters.UsedBlockCount);
         UNIT_ASSERT(!counters->Counters.Compacted);
     }
+
+    void AssertHandleClasses(
+        NKikimrBlobStorage::EGetHandleClass expected,
+        const TVector<NKikimrBlobStorage::EGetHandleClass>& actual)
+    {
+        UNIT_ASSERT(!actual.empty());
+        for (const auto handleClass: actual) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                NKikimrBlobStorage::EGetHandleClass_Name(expected),
+                NKikimrBlobStorage::EGetHandleClass_Name(handleClass));
+        }
+    }
+
+    NKikimrBlobStorage::EGetHandleClass GetExpectedBlobReadHandleClass(
+        bool useLowPriorityBlobStorageIO)
+    {
+        return useLowPriorityBlobStorageIO ? NKikimrBlobStorage::LowRead
+                                           : NKikimrBlobStorage::FastRead;
+    }
+
+    Y_UNIT_TEST(ShouldReadBlobsWithLowReadHandleClassWhenRequested)
+    {
+        auto runtime = PrepareTestActorRuntime();
+
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+
+        const auto range = TBlockRange32::WithLength(0, 8);
+        partition.WriteBlocks(range, char(1));
+        partition.Flush();
+
+        THashSet<TLogoBlobID> readBlobIds;
+        TVector<NKikimrBlobStorage::EGetHandleClass> readBlobHandleClasses;
+        TVector<NKikimrBlobStorage::EGetHandleClass> vGetHandleClasses;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase& runtime, TAutoPtr<IEventHandle>& ev)
+            {
+                Y_UNUSED(runtime);
+
+                switch (ev->GetTypeRewrite()) {
+                    case TEvPartitionCommonPrivate::EvReadBlobRequest: {
+                        const auto* msg = ev->Get<
+                            TEvPartitionCommonPrivate::TEvReadBlobRequest>();
+                        readBlobIds.insert(msg->BlobId);
+                        readBlobHandleClasses.push_back(msg->HandleClass);
+                        break;
+                    }
+                    case TEvBlobStorage::EvVGet: {
+                        const auto* msg = ev->Get<TEvBlobStorage::TEvVGet>();
+                        for (const auto& query: msg->Record.GetExtremeQueries())
+                        {
+                            const auto blobId =
+                                LogoBlobIDFromLogoBlobID(query.GetId())
+                                    .FullID();
+                            if (readBlobIds.contains(blobId)) {
+                                vGetHandleClasses.push_back(
+                                    msg->Record.GetHandleClass());
+                            }
+                        }
+                        break;
+                    }
+                }
+                return false;
+            });
+
+        const auto checkAndResetHandleClasses =
+            [&](NKikimrBlobStorage::EGetHandleClass expected)
+        {
+            AssertHandleClasses(expected, readBlobHandleClasses);
+            AssertHandleClasses(expected, vGetHandleClasses);
+            readBlobIds.clear();
+            readBlobHandleClasses.clear();
+            vGetHandleClasses.clear();
+        };
+
+        for (const bool useLowPriorityBlobStorageIO: {false, true}) {
+            const auto expectedHandleClass =
+                GetExpectedBlobReadHandleClass(useLowPriorityBlobStorageIO);
+
+            {
+                auto request = partition.CreateReadBlocksRequest(range);
+                request->Record.MutableHeaders()
+                    ->SetUseLowPriorityBlobStorageIO(
+                        useLowPriorityBlobStorageIO);
+                partition.SendToPipe(std::move(request));
+
+                const auto response = partition.RecvReadBlocksResponse();
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    S_OK,
+                    response->GetStatus(),
+                    response->GetErrorReason());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    GetBlocksContent(char(1), range.Size()),
+                    GetBlocksContent(response));
+                checkAndResetHandleClasses(expectedHandleClass);
+            }
+
+            {
+                TVector<TString> blocks;
+                auto sglist = ResizeBlocks(
+                    blocks,
+                    range.Size(),
+                    TString::TUninitialized(DefaultBlockSize));
+                auto request =
+                    partition.CreateReadBlocksLocalRequest(range, sglist);
+                request->Record.MutableHeaders()
+                    ->SetUseLowPriorityBlobStorageIO(
+                        useLowPriorityBlobStorageIO);
+                partition.SendToPipe(std::move(request));
+
+                const auto response = partition.RecvReadBlocksLocalResponse();
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    S_OK,
+                    response->GetStatus(),
+                    response->GetErrorReason());
+                for (const auto& block: blocks) {
+                    UNIT_ASSERT_VALUES_EQUAL(GetBlockContent(char(1)), block);
+                }
+                checkAndResetHandleClasses(expectedHandleClass);
+            }
+        }
+    }
+
+    Y_UNIT_TEST(
+        ShouldReadOwnAndBaseDiskBlobsWithLowReadHandleClassWhenRequested)
+    {
+        const TPartitionContent baseContent = {
+            TBlob(1, 1, 4),   // blocks 0..3
+            TBlob(2, 1, 4),   // blocks 4..7
+        };
+
+        auto partitionWithRuntime =
+            SetupOverlayPartition(TestTabletId, TestTabletId2, baseContent);
+        auto& partition = *partitionWithRuntime.Partition;
+
+        // The test volume proxy describes whole base blobs regardless of the
+        // requested range, so the own blocks must not cut a base blob off.
+        const auto ownRange = TBlockRange32::MakeClosedInterval(3, 4);
+        partition.WriteBlocks(ownRange, char(9));
+        partition.Flush();
+
+        TVector<NKikimrBlobStorage::EGetHandleClass> ownBlobHandleClasses;
+        TVector<NKikimrBlobStorage::EGetHandleClass> baseDiskBlobHandleClasses;
+        partitionWithRuntime.Runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase& runtime, TAutoPtr<IEventHandle>& ev)
+            {
+                bool handled = false;
+
+                const auto replyToBaseDiskGet =
+                    [&](const TEvBlobStorage::TEvGet::TPtr& getEv)
+                {
+                    handled = EventHandler(TestTabletId2, getEv, runtime);
+                };
+
+                switch (ev->GetTypeRewrite()) {
+                    hFunc(TEvBlobStorage::TEvGet, replyToBaseDiskGet);
+                    case TEvPartitionCommonPrivate::EvReadBlobRequest: {
+                        const auto* msg = ev->Get<
+                            TEvPartitionCommonPrivate::TEvReadBlobRequest>();
+                        auto& handleClasses =
+                            msg->BlobId.TabletID() == TestTabletId2
+                                ? baseDiskBlobHandleClasses
+                                : ownBlobHandleClasses;
+                        handleClasses.push_back(msg->HandleClass);
+                        break;
+                    }
+                }
+                return handled;
+            });
+
+        const auto readRange = TBlockRange32::WithLength(0, 8);
+        const auto baseDiskContent = GetBlocksContent(baseContent);
+        const auto expectedContent =
+            baseDiskContent.substr(0, ownRange.Start * DefaultBlockSize) +
+            GetBlocksContent(char(9), ownRange.Size()) +
+            baseDiskContent.substr((ownRange.End + 1) * DefaultBlockSize);
+
+        for (const bool useLowPriorityBlobStorageIO: {false, true}) {
+            const auto expectedHandleClass =
+                GetExpectedBlobReadHandleClass(useLowPriorityBlobStorageIO);
+
+            auto request = partition.CreateReadBlocksRequest(readRange);
+            request->Record.MutableHeaders()->SetUseLowPriorityBlobStorageIO(
+                useLowPriorityBlobStorageIO);
+            partition.SendToPipe(std::move(request));
+
+            const auto response = partition.RecvReadBlocksResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response->GetStatus(),
+                response->GetErrorReason());
+            UNIT_ASSERT_VALUES_EQUAL(
+                expectedContent,
+                GetBlocksContent(response));
+
+            AssertHandleClasses(expectedHandleClass, ownBlobHandleClasses);
+            AssertHandleClasses(expectedHandleClass, baseDiskBlobHandleClasses);
+            ownBlobHandleClasses.clear();
+            baseDiskBlobHandleClasses.clear();
+        }
+    }
+
+    void ReadWithLowPriorityBlobStorageIOAndCheckChecksumCalculation(
+        bool checkBlockChecksumsInBlobsUponRead)
+    {
+        const auto range = TBlockRange32::WithLength(0, 8);
+
+        auto config = DefaultConfig();
+        config.SetDiskPrefixLengthWithBlockChecksumsInBlobs(
+            range.Size() * DefaultBlockSize);
+        config.SetCheckBlockChecksumsInBlobsUponRead(
+            checkBlockChecksumsInBlobsUponRead);
+        auto runtime = PrepareTestActorRuntime(config);
+
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+
+        partition.WriteBlocks(range, char(1));
+        partition.Flush();
+
+        TVector<NKikimrBlobStorage::EGetHandleClass> handleClasses;
+        TVector<bool> shouldCalculateChecksums;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase& runtime, TAutoPtr<IEventHandle>& ev)
+            {
+                Y_UNUSED(runtime);
+
+                if (ev->GetTypeRewrite() ==
+                    TEvPartitionCommonPrivate::EvReadBlobRequest)
+                {
+                    const auto* msg = ev->Get<
+                        TEvPartitionCommonPrivate::TEvReadBlobRequest>();
+                    handleClasses.push_back(msg->HandleClass);
+                    shouldCalculateChecksums.push_back(
+                        msg->ShouldCalculateChecksums);
+                }
+                return false;
+            });
+
+        auto request = partition.CreateReadBlocksRequest(range);
+        request->Record.MutableHeaders()->SetUseLowPriorityBlobStorageIO(true);
+        partition.SendToPipe(std::move(request));
+
+        const auto response = partition.RecvReadBlocksResponse();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            S_OK,
+            response->GetStatus(),
+            response->GetErrorReason());
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlocksContent(char(1), range.Size()),
+            GetBlocksContent(response));
+
+        AssertHandleClasses(NKikimrBlobStorage::LowRead, handleClasses);
+        for (const bool shouldCalculate: shouldCalculateChecksums) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                checkBlockChecksumsInBlobsUponRead,
+                shouldCalculate);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldNotCalculateBlobChecksumsForLowPriorityReadsWhenChecksOff)
+    {
+        ReadWithLowPriorityBlobStorageIOAndCheckChecksumCalculation(false);
+    }
+
+    Y_UNIT_TEST(ShouldCalculateBlobChecksumsForLowPriorityReadsWhenChecksOn)
+    {
+        ReadWithLowPriorityBlobStorageIOAndCheckChecksumCalculation(true);
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NStorage::NPartition

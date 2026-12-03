@@ -118,7 +118,8 @@ struct TEvPartitionCommonPrivate
         TVector<ui16> BlobOffsets;
         TGuardedSgList Sglist;
         ui32 GroupId = 0;
-        bool Async = false;
+        NKikimrBlobStorage::EGetHandleClass HandleClass =
+            NKikimrBlobStorage::FastRead;
         TInstant Deadline;
         bool ShouldCalculateChecksums = false;
         std::optional<NProto::TBlobCompressionInfo> CompressionMetadata;
@@ -131,7 +132,7 @@ struct TEvPartitionCommonPrivate
             TVector<ui16> blobOffsets,
             TGuardedSgList sglist,
             ui32 groupId,
-            bool async,
+            NKikimrBlobStorage::EGetHandleClass handleClass,
             TInstant deadline,
             bool shouldCalculateChecksums,
             std::optional<NProto::TBlobCompressionInfo> compressionMetadata)
@@ -140,7 +141,7 @@ struct TEvPartitionCommonPrivate
             , BlobOffsets(std::move(blobOffsets))
             , Sglist(std::move(sglist))
             , GroupId(groupId)
-            , Async(async)
+            , HandleClass(handleClass)
             , Deadline(deadline)
             , ShouldCalculateChecksums(shouldCalculateChecksums)
             , CompressionMetadata(std::move(compressionMetadata))

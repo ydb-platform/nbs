@@ -335,7 +335,8 @@ private:
         const TBlockRange32& readRange,
         IReadBlocksHandlerPtr readHandler,
         bool replyLocal,
-        bool shouldReportBlobIdsOnFailure);
+        bool shouldReportBlobIdsOnFailure,
+        NKikimrBlobStorage::EGetHandleClass blobReadHandleClass);
 
     void DescribeBlocks(
         const NActors::TActorContext& ctx,

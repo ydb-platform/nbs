@@ -298,7 +298,7 @@ void TCompactionActor::ReadBlocks(const TActorContext& ctx)
                     std::move(req.DataBlobOffsets),
                     req.BlobContent.GetGuardedSgList(),
                     req.GroupId,
-                    true,               // async
+                    NKikimrBlobStorage::AsyncRead,
                     readBlobDeadline,   // deadline
                     false,              // shouldCalculateChecksums
                     std::nullopt);

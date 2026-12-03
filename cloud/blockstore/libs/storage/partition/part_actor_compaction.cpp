@@ -636,7 +636,7 @@ void TCompactionActor::ReadBlocks(const TActorContext& ctx)
                 std::move(batch.BlobOffsets),
                 std::move(subSgList),
                 batch.GroupId,
-                true,               // async
+                NKikimrBlobStorage::AsyncRead,
                 readBlobDeadline,   // deadline
                 shouldCalculateChecksums,
                 std::move(compressionMetadata));

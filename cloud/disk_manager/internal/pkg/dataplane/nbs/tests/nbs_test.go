@@ -185,6 +185,7 @@ func TestChunkIndices(t *testing.T) {
 			false, // ignoreBaseDisk
 			false, // dontReadFromCheckpoint
 			0,     // maxSizeBytes, whole disk
+			false, // useLowPriorityBlobStorageReads
 		)
 		require.NoError(t, err)
 		defer source.Close(ctx)
@@ -319,6 +320,7 @@ func TestMaxSizeBytes(t *testing.T) {
 				false, // ignoreBaseDisk
 				false, // dontReadFromCheckpoint
 				tc.maxSizeBytes,
+				false, // useLowPriorityBlobStorageReads
 			)
 			require.NoError(t, err)
 			defer source.Close(ctx)
@@ -436,6 +438,7 @@ func TestReadWrite(t *testing.T) {
 		false, // ignoreBaseDisk
 		false, // dontReadFromCheckpoint
 		0,     // maxSizeBytes, whole disk
+		false, // useLowPriorityBlobStorageReads
 	)
 	require.NoError(t, err)
 	defer source.Close(ctx)
@@ -525,7 +528,8 @@ func TestDontReadFromCheckpoint(t *testing.T) {
 				false, // duplicateChunkIndices
 				false, // ignoreBaseDisk
 				dontReadFromCheckpoint,
-				0, // maxSizeBytes, whole disk
+				0,     // maxSizeBytes, whole disk
+				false, // useLowPriorityBlobStorageReads
 			)
 			require.NoError(t, err)
 			defer source.Close(ctx)

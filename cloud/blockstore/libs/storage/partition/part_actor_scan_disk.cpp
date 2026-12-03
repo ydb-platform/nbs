@@ -210,7 +210,7 @@ void TScanDiskActor::SendReadBlobRequest(
             std::move(blobOffsets),
             std::move(subSgList),
             blobMark.BSGroupId,
-            false,             // async
+            NKikimrBlobStorage::FastRead,
             TInstant::Max(),   // deadline
             false,             // shouldCalculateChecksums
             ExtractCompressionMetadata(
