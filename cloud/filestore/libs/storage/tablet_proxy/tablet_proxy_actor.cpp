@@ -196,7 +196,7 @@ void TIndexTabletProxyActor::DestroyConnection(
     conn.Error = error;
 
     ProcessPendingRequests(ctx, conn);
-    ResetRdma(conn);
+    ResetRdma(ctx, conn);
 
     ConnectionById.erase(conn.Id);
     ConnectionByTablet.erase(conn.TabletId);
@@ -370,7 +370,9 @@ void TIndexTabletProxyActor::RegisterRdmaPipeClient(
         std::move(event));
 }
 
-void TIndexTabletProxyActor::ResetRdma(TConnection& conn)
+void TIndexTabletProxyActor::ResetRdma(
+    const TActorContext& ctx,
+    TConnection& conn)
 {
     conn.PipeServerId = {};
 
@@ -380,6 +382,13 @@ void TIndexTabletProxyActor::ResetRdma(TConnection& conn)
     if (conn.RdmaEndpoint) {
         conn.RdmaEndpoint->Stop();
         conn.RdmaEndpoint.reset();
+
+        NCloud::Send<TEvService::TEvUpdateRdmaConnection>(
+            ctx,
+            MakeStorageServiceId(),
+            0 /* cookie */,
+            conn.FileSystemId,
+            nullptr /* endpoint */);
     }
 }
 
@@ -439,7 +448,7 @@ void TIndexTabletProxyActor::HandleClientDestroyed(
     ClientCache->OnDisconnect(ev);
 
     if (conn->PipeServerId == msg->ServerId) {
-        ResetRdma(*conn);
+        ResetRdma(ctx, *conn);
     }
 
     auto error = MakeError(E_REJECTED, "connection broken");
@@ -586,6 +595,13 @@ void TIndexTabletProxyActor::HandleRegisterRdmaPipeClientResponse(
         ToString(conn->PipeServerId).c_str());
 
     conn->RdmaEndpoint = std::move(rdmaEndpoint);
+
+    NCloud::Send<TEvService::TEvUpdateRdmaConnection>(
+        ctx,
+        MakeStorageServiceId(),
+        0 /* cookie */,
+        conn->FileSystemId,
+        conn->RdmaEndpoint);
 }
 
 template <typename TMethod>

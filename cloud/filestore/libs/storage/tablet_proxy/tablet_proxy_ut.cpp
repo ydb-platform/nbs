@@ -152,8 +152,12 @@ struct TRdmaEnv
     bool ResponsesHeld = false;
     TVector<IEventHandlePtr> HeldResponses;
 
+    // what the storage service gets from the proxy
+    TVector<NCloud::NStorage::NRdma::IClientEndpointPtr> Connections;
+
     TTestActorRuntime::TEventObserverHolder RequestObserver;
     TTestActorRuntime::TEventObserverHolder ResponseObserver;
+    TTestActorRuntime::TEventObserverHolder ConnectionObserver;
 
     explicit TRdmaEnv(bool rdmaEnabledInTablet = true, bool withClient = true)
         : Env(MakeEnvConfig(withClient), MakeStorageConfig(rdmaEnabledInTablet))
@@ -182,6 +186,13 @@ struct TRdmaEnv
                 if (!EndpointReturned) {
                     ev->Get()->Record.ClearEndpoint();
                 }
+            });
+
+        using TUpdate = TEvService::TEvUpdateRdmaConnection;
+        ConnectionObserver = Runtime.AddObserver<TUpdate>(
+            [&] (TUpdate::TPtr& ev) {
+                UNIT_ASSERT_VALUES_EQUAL(FileSystemId, ev->Get()->FileSystemId);
+                Connections.push_back(ev->Get()->Endpoint);
             });
     }
 
@@ -507,6 +518,31 @@ Y_UNIT_TEST_SUITE(TIndexTabletProxyTest)
             endpoint2->GetPipeServerId());
         env.CheckEndpoint(*endpoint2);
         UNIT_ASSERT_VALUES_EQUAL(2, env.Requests);
+    }
+
+    Y_UNIT_TEST(ShouldPassRdmaConnectionToStorageService)
+    {
+        TRdmaEnv env;
+
+        env.EnableRdma();
+        env.TabletProxy.WaitReady(env.FileSystemId);
+        env.WaitFor([&] { return env.Connections.size() == 1; });
+
+        UNIT_ASSERT(env.Client->Endpoints[0] == env.Connections[0]);
+
+        RebootTablet(
+            env.Runtime,
+            env.GetTabletId(),
+            env.TabletProxy.GetSender(),
+            env.NodeIdx);
+        env.WaitFor([&] { return env.Connections.size() == 2; });
+
+        UNIT_ASSERT(!env.Connections[1]);
+
+        env.TabletProxy.WaitReady(env.FileSystemId);
+        env.WaitFor([&] { return env.Connections.size() == 3; });
+
+        UNIT_ASSERT(env.Client->Endpoints[1] == env.Connections[2]);
     }
 
     Y_UNIT_TEST(ShouldIgnoreRdmaRegistrationOfBrokenPipe)

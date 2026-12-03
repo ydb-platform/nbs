@@ -75,6 +75,9 @@ private:
     TReadDataActorPool ReadDataActorPool;
     TWriteDataActorPool WriteDataActorPool;
 
+    THashMap<TString, NCloud::NStorage::NRdma::IClientEndpointPtr>
+        RdmaEndpoints;
+
     using TCounterPtr = NMonitoring::TDynamicCounters::TCounterPtr;
 
     TCounterPtr CpuWaitCounter;
@@ -270,6 +273,10 @@ private:
         const NActors::TActorContext& ctx);
     void HandleUnregisterLocalFileStore(
         const TEvService::TEvUnregisterLocalFileStoreRequest::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    void HandleUpdateRdmaConnection(
+        const TEvService::TEvUpdateRdmaConnection::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void HandleSessionCreated(

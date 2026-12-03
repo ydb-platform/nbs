@@ -8,6 +8,8 @@
 #include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
+#include <cloud/storage/core/libs/rdma/iface/public.h>
+
 #include <contrib/ydb/library/actors/core/actorid.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -142,6 +144,25 @@ struct TEvService
                 ui64 generation)
             : FileStoreId(std::move(fileStoreId))
             , Generation(generation)
+        {}
+    };
+
+    //
+    // UpdateRdmaConnection is sent by IndexTabletProxy when it starts the RDMA
+    // endpoint for its pipe to the tablet of the filesystem, and, with no
+    // endpoint, when it stops that endpoint.
+    //
+
+    struct TUpdateRdmaConnection
+    {
+        const TString FileSystemId;
+        const NCloud::NStorage::NRdma::IClientEndpointPtr Endpoint;
+
+        TUpdateRdmaConnection(
+                TString fileSystemId,
+                NCloud::NStorage::NRdma::IClientEndpointPtr endpoint)
+            : FileSystemId(std::move(fileSystemId))
+            , Endpoint(std::move(endpoint))
         {}
     };
 
@@ -312,6 +333,8 @@ struct TEvService
         EvListQuotasRequest = EvBegin + 103,
         EvListQuotasResponse,
 
+        EvUpdateRdmaConnection = EvBegin + 105,
+
         EvEnd
     };
 
@@ -327,6 +350,10 @@ struct TEvService
     using TEvUnregisterLocalFileStoreRequest = TRequestEvent<
         TUnregisterLocalFileStore,
         EvUnregisterLocalFileStore>;
+
+    using TEvUpdateRdmaConnection = TRequestEvent<
+        TUpdateRdmaConnection,
+        EvUpdateRdmaConnection>;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
