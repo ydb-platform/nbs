@@ -322,12 +322,12 @@ void TBootstrapCommon::InitActorSystem()
     // its listening sockets without waiting for active scrapes to finish.
     // Kikimr takes over the same port and reuses the counter tree so metric
     // values survive the handover.
-    auto rootCounters = MakeIntrusive<TDynamicCounters>();
-    StartupInProgress = FILESTORE_COUNTERS_ROOT(rootCounters)
+    auto startupCounters = MakeIntrusive<TDynamicCounters>();
+    StartupInProgress = FILESTORE_COUNTERS_ROOT(startupCounters)
                             ->GetSubgroup("component", "bootstrap")
                             ->GetCounter("StartupInProgress", false);
     *StartupInProgress = 1;
-    StartStartupMonitoring(rootCounters);
+    StartStartupMonitoring(startupCounters);
 
     auto logging = std::make_shared<TLoggingProxy>();
     auto monitoring = std::make_shared<TMonitoringProxy>();
@@ -385,7 +385,7 @@ void TBootstrapCommon::InitActorSystem()
     args.ScopeId = scopeId;
     args.AppConfig = Configs->KikimrConfig;
     // Reuse counters created by startup monitoring
-    args.RootCounters = std::move(rootCounters);
+    args.StartupCounters = std::move(startupCounters);
     args.StorageConfig = Configs->StorageConfig;
     args.StorageConfig->SetFeaturesConfig(*Configs->FeaturesConfig);
     args.ProfileLog = ProfileLog;

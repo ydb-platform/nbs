@@ -32,7 +32,7 @@ struct TActorSystemArgs
 
     // Bootstrap creates these counters for startup monitoring before node
     // registration. Kikimr monitoring reuses them after handover.
-    NMonitoring::TDynamicCountersPtr RootCounters;
+    NMonitoring::TDynamicCountersPtr StartupCounters;
 
     TStorageConfigPtr StorageConfig;
     IAsyncLoggerPtr AsyncLogger;
