@@ -55,6 +55,34 @@ func (f *FactoryMock) GetMultiZoneClient(
 	return res, args.Error(1)
 }
 
+func (f *FactoryMock) CreateVolumeLinkTarget(
+	ctx context.Context,
+	saveState func() error,
+	link nbs.VolumeLink,
+	taskID string,
+) error {
+
+	return f.Called(ctx, saveState, link, taskID).Error(0)
+}
+
+func (f *FactoryMock) DeleteVolumeLinkTarget(
+	ctx context.Context,
+	link nbs.VolumeLink,
+	taskID string,
+) error {
+
+	return f.Called(ctx, link, taskID).Error(0)
+}
+
+func (f *FactoryMock) FinalizeVolumeLinkTarget(
+	ctx context.Context,
+	link nbs.VolumeLink,
+	taskID string,
+) error {
+
+	return f.Called(ctx, link, taskID).Error(0)
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func NewFactoryMock() *FactoryMock {

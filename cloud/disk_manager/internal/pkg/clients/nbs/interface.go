@@ -384,6 +384,21 @@ type Client interface {
 		ctx context.Context,
 		agentIDs []string,
 	) ([]AvailableStorageInfo, error)
+
+	// Returns the physical source volume ID for a logical disk ID.
+	ResolveVolumeLinkSource(
+		ctx context.Context,
+		logicalDiskID string,
+	) (string, error)
+
+	// Starts copying between the physical leader and follower volumes.
+	CreateVolumeLink(ctx context.Context, link VolumeLink) error
+
+	// Returns the state of the link on the leader.
+	GetVolumeLinkStatus(
+		ctx context.Context,
+		link VolumeLink,
+	) (VolumeLinkStatus, error)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -418,6 +433,30 @@ type Factory interface {
 		srcZoneID string,
 		dstZoneID string,
 	) (MultiZoneClient, error)
+
+	// Creates or reuses the physical follower owned by taskID.
+	// The required saveState callback confirms the task generation before
+	// CreateVolume is called.
+	CreateVolumeLinkTarget(
+		ctx context.Context,
+		saveState func() error,
+		link VolumeLink,
+		taskID string,
+	) error
+
+	// Deletes the follower owned by taskID before link creation starts.
+	DeleteVolumeLinkTarget(
+		ctx context.Context,
+		link VolumeLink,
+		taskID string,
+	) error
+
+	// Removes the follower's temporary transfer tags after completion.
+	FinalizeVolumeLinkTarget(
+		ctx context.Context,
+		link VolumeLink,
+		taskID string,
+	) error
 }
 
 ////////////////////////////////////////////////////////////////////////////////
