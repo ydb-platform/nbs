@@ -71,6 +71,7 @@ public:
 
     bool HasPendingRequests() const;
     bool HasPendingOrUnflushedRequests() const;
+    bool HasPendingOrCachedRequests() const;
 
     // Returns Max<ui64>() when there are no pending and unflushed requests
     ui64 GetMinPendingOrUnflushedSequenceId() const;
