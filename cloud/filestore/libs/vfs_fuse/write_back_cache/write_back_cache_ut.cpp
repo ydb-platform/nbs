@@ -359,7 +359,7 @@ struct TBootstrap
         request->SetOffset(offset);
         request->SetLength(length);
 
-        return Cache.ReadData(CallContext, move(request), false /* isDirect */);
+        return Cache.ReadData(CallContext, move(request));
     }
 
     TFuture<NProto::TReadDataResponse> ReadFromCache(
@@ -457,10 +457,7 @@ struct TBootstrap
         }
 
         UnflushedData.Write(nodeId, offset, buffer);
-        auto future = Cache.WriteData(
-            CallContext,
-            std::move(request),
-            false /* isDirect */);
+        auto future = Cache.WriteData(CallContext, std::move(request));
 
         return future.Apply([&, nodeId, offset, buffer](const auto& completed) {
             auto response = completed.GetValue();
@@ -1347,8 +1344,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
 
                     auto future = b.Cache.ReadData(
                         b.CallContext,
-                        move(request),
-                        false /* isDirect */);
+                        move(request));
                     auto response = future.GetValueSync();
                 }
             });
@@ -1842,8 +1838,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         iovec3->SetBase(base + 8);
         iovec3->SetLength(2);  // "ij"
 
-        b.Cache.WriteData(b.CallContext, request, false /* isDirect */)
-            .GetValueSync();
+        b.Cache.WriteData(b.CallContext, request).GetValueSync();
         b.Cache.FlushNodeData(1).GetValueSync();
 
         UNIT_ASSERT_VALUES_EQUAL(1, writeAttempts.load());
@@ -1877,8 +1872,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             iovec2->SetLength(2);  // "cd"
 
             auto response =
-                b.Cache.ReadData(b.CallContext, request, false /* isDirect */)
-                    .GetValueSync();
+                b.Cache.ReadData(b.CallContext, request).GetValueSync();
 
             UNIT_ASSERT(response.GetBuffer().empty());
             UNIT_ASSERT_VALUES_EQUAL(4, response.GetLength());
@@ -1901,8 +1895,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             iovec2->SetLength(3);  // "d\0\0"
 
             auto response =
-                b.Cache.ReadData(b.CallContext, request, false /* isDirect */)
-                    .GetValueSync();
+                b.Cache.ReadData(b.CallContext, request).GetValueSync();
 
             UNIT_ASSERT(response.GetBuffer().empty());
             UNIT_ASSERT_VALUES_EQUAL(4, response.GetLength());
@@ -1939,8 +1932,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         iovec->SetLength(source->size());
 
         // Once WriteData resolves, the data must already be copied.
-        b.Cache.WriteData(b.CallContext, request, false /* isDirect */)
-            .GetValueSync();
+        b.Cache.WriteData(b.CallContext, request).GetValueSync();
 
         // Overwrite and free the source before flushing.
         for (auto& c: *source) {
@@ -2090,8 +2082,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         auto readFromCache = [&](ui64 offset, ui64 length)
         {
             auto request = makeReadRequest(offset, length);
-            auto future =
-                b.Cache.ReadData(b.CallContext, request, false /* isDirect */);
+            auto future = b.Cache.ReadData(b.CallContext, request);
             const auto& response = future.GetValueSync();
             return response.GetBuffer().substr(response.GetBufferOffset());
         };
@@ -2318,12 +2309,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         UNIT_ASSERT(flushStarted);
         UNIT_ASSERT(!b.Cache.IsDrained());
 
-        auto readRequest = std::make_shared<NProto::TReadDataRequest>();
-        readRequest->SetNodeId(1);
-        readRequest->SetHandle(101);
-        readRequest->SetLength(4);
-        auto read =
-            b.Cache.ReadData(b.CallContext, std::move(readRequest), false);
+        auto read = b.ReadFromCache(1, 101, 0, 4);
         UNIT_ASSERT(!read.IsReady());
 
         UNIT_ASSERT(readStarted);
@@ -2336,11 +2322,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         writeRequest->SetNodeId(1);
         writeRequest->SetHandle(101);
         writeRequest->SetBuffer("BBBB");
-        auto write = b.Cache.WriteData(
-            b.CallContext,
-            std::move(writeRequest),
-            false,
-            [] {});
+        auto write = b.Cache.WriteData(b.CallContext, std::move(writeRequest));
         const bool writeCompletedBeforeRead = write.IsReady();
 
         NProto::TReadDataResponse response;
@@ -3360,12 +3342,9 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             request->SetOffset(offset);
             request->SetLength(length);
 
-            const auto response = Cache
-                                      .ReadData(
-                                          CallContext,
-                                          std::move(request),
-                                          false /* isDirect */)
-                                      .GetValue(WaitTimeout);
+            const auto response =
+                Cache.ReadData(CallContext, std::move(request))
+                    .GetValue(WaitTimeout);
 
             // UNIT_ASSERT aborts on worker threads. Use a catchable exception
             // so Run() can report the failure on the main test thread.
