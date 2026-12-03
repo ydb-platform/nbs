@@ -8,6 +8,7 @@
 // get stale data from cache.
 
 #include <util/datetime/base.h>
+#include <util/generic/size_literals.h>
 #include <util/random/random.h>
 #include <util/stream/output.h>
 #include <util/string/cast.h>
@@ -26,8 +27,8 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-constexpr size_t MIN_CHUNK = 10 * 1024;
-constexpr size_t MAX_CHUNK = 100 * 1024;
+constexpr size_t MinChunk = 10_KB;
+constexpr size_t MaxChunk = 100_KB;
 
 std::vector<char> GenerateRandomData(size_t size)
 {
@@ -41,7 +42,7 @@ std::vector<char> GenerateRandomData(size_t size)
 // Generate random chunk size
 size_t RandomChunkSize()
 {
-    return MIN_CHUNK + RandomNumber(MAX_CHUNK - MIN_CHUNK + 1);
+    return MinChunk + RandomNumber(MaxChunk - MinChunk + 1);
 }
 
 // Write all bytes (handle partial writes)
