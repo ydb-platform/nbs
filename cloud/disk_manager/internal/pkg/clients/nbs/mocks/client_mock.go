@@ -440,6 +440,24 @@ func (c *ClientMock) QueryAvailableStorage(
 	return args.Get(0).([]nbs.AvailableStorageInfo), args.Error(1)
 }
 
+func (c *ClientMock) CreateVolumeLink(
+	ctx context.Context,
+	link nbs.VolumeLink,
+) error {
+
+	return c.Called(ctx, link).Error(0)
+}
+
+func (c *ClientMock) GetVolumeLinkInfo(
+	ctx context.Context,
+	link nbs.VolumeLink,
+) (nbs.VolumeLinkInfo, error) {
+
+	args := c.Called(ctx, link)
+	info, _ := args.Get(0).(nbs.VolumeLinkInfo)
+	return info, args.Error(1)
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func NewClientMock() *ClientMock {
