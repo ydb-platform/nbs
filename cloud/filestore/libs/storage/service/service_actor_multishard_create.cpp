@@ -14,6 +14,8 @@
 #include <cloud/filestore/libs/storage/core/model.h>
 #include <cloud/filestore/libs/storage/disk_registry_proxy/api/service.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/actors/helpers.h>
 #include <cloud/storage/core/libs/common/compressed_bitmap_serialization.h>
 #include <cloud/storage/core/libs/common/error.h>
@@ -652,7 +654,8 @@ STFUNC(TMultiShardCreateActor::StateWork)
 TVector<TMultiShardCreateConfig::TShardConfig> ConvertToShardConfigs(
     TVector<NKikimrFileStore::TConfig> ordinaryShards,
     TVector<NKikimrFileStore::TConfig> fastShards,
-    std::optional<NCloud::NProto::EFastShardStorageKind> fastShardStorageKind)
+    std::optional<NCloud::NProto::NFastShard::EFastShardStorageKind>
+        fastShardStorageKind)
 {
     using TShardTopology = NProtoPrivate::TShardTopology;
 

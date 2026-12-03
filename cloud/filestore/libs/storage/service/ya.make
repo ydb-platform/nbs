@@ -63,6 +63,8 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/fastshard/public/api/protos
+
     cloud/filestore/libs/diagnostics
     cloud/filestore/libs/storage/api
     cloud/filestore/libs/storage/core

@@ -131,8 +131,9 @@ struct IFileSystemShard
      * @param newConfig - proposed updated fastshard config.
      */
     [[nodiscard]] virtual NProto::TError ValidateConfigUpdate(
-        const NCloud::NProto::TFastShardConfig& oldConfig,
-        const NCloud::NProto::TFastShardConfig& newConfig) const = 0;
+        const NCloud::NProto::NFastShard::TFastShardConfig& oldConfig,
+        const NCloud::NProto::NFastShard::TFastShardConfig& newConfig)
+        const = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -143,7 +144,7 @@ struct IFileSystemShardFactory
 
     virtual TResultOrError<IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
-        const NCloud::NProto::TFastShardConfig& config,
+        const NCloud::NProto::NFastShard::TFastShardConfig& config,
         ui32 shardNo,
         ui64 generation) = 0;
 };

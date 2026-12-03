@@ -9,6 +9,8 @@
 #include <cloud/filestore/libs/storage/testlib/test_fast_shard.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/actors/helpers.h>
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/protos/media.pb.h>
@@ -174,11 +176,12 @@ private:
 // The shards start at once. The config of a shard is the one of its last start.
 struct TTestFastShardFactory final: NFastShard::IFileSystemShardFactory
 {
-    TMap<TString, NCloud::NProto::TPersistentFastShardConfig> Configs;
+    TMap<TString, NCloud::NProto::NFastShard::TPersistentFastShardConfig>
+        Configs;
 
     TResultOrError<NFastShard::IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
-        const NCloud::NProto::TFastShardConfig& config,
+        const NCloud::NProto::NFastShard::TFastShardConfig& config,
         ui32 shardNo,
         ui64 generation) override
     {
@@ -245,7 +248,7 @@ auto CreateFileStore(
     ui64 blocksCount,
     ui32 shardCount,
     ui32 fastShardCount,
-    NCloud::NProto::EFastShardStorageKind kind)
+    NCloud::NProto::NFastShard::EFastShardStorageKind kind)
 {
     auto request = env.Service.CreateCreateFileStoreRequest(id, blocksCount);
     request->Record.SetShardCount(shardCount);
@@ -318,7 +321,7 @@ TString GetFastShardIds(TFastShardTestEnv& env, const TString& id)
 }
 
 // Waits for the start of the fast shard.
-NCloud::NProto::TPersistentFastShardConfig GetFastShardConfig(
+NCloud::NProto::NFastShard::TPersistentFastShardConfig GetFastShardConfig(
     TFastShardTestEnv& env,
     const TString& id)
 {
@@ -340,7 +343,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
         TFastShardTestEnv env(config);
 
         const auto invalidKind =
-            static_cast<NCloud::NProto::EFastShardStorageKind>(2);
+            static_cast<NCloud::NProto::NFastShard::EFastShardStorageKind>(2);
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
             CreateFileStore(env, "test", BlocksCount, 2, 2, invalidKind));
@@ -364,7 +367,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 0,
                 2,
-                NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR));
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR));
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
             CreateFileStore(
@@ -373,7 +376,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 253,
                 2,
-                NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR));
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR));
         UNIT_ASSERT_VALUES_EQUAL("", GetFileStoreIds(env));
 
         UNIT_ASSERT_VALUES_EQUAL(
@@ -384,7 +387,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 2,
                 2,
-                NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR));
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR));
         env.Service.CreateFileStore("plain", BlocksCount);
 
         // The shards cannot be dropped.
@@ -421,7 +424,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount / 2,
                 2,
                 2,
-                NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR));
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR));
 
         // A rejected request changes nothing.
         UNIT_ASSERT_VALUES_EQUAL(
@@ -446,7 +449,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 2,
                 2,
-                NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR));
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR));
 
         const ui64 shardBlocksCount = env.Service.GetFileStoreInfo("test_s1")
             ->Record.GetFileStore()
@@ -479,7 +482,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
         {
             TString Id;
             ui64 Size;
-            NCloud::NProto::EFastShardStorageKind Kind;
+            NCloud::NProto::NFastShard::EFastShardStorageKind Kind;
             NProto::EStorageMediaKind MediaKind;
             ui32 ReplicaCount;
         };
@@ -489,14 +492,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
             {
                 "nonrepl",
                 512_MB,
-                NCloud::NProto::FAST_SHARD_STORAGE_NONREPL,
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL,
                 NProto::STORAGE_MEDIA_SSD_NONREPLICATED,
                 0,
             },
             {
                 "quorum",
                 1_GB,
-                NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR,
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR,
                 NProto::STORAGE_MEDIA_SSD_MIRROR3,
                 2,
             },
@@ -573,7 +576,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 1,
                 2,
-                NCloud::NProto::FAST_SHARD_STORAGE_NONREPL));
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
     }
 
     Y_UNIT_TEST(ShouldAddFastShardsForFileStoreSize)
@@ -589,7 +592,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 3 * BlocksCount,
                 1,
                 2,
-                NCloud::NProto::FAST_SHARD_STORAGE_NONREPL));
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
         // Without a fast shard count it gets them.
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
@@ -599,7 +602,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 3 * BlocksCount,
                 1,
                 0,
-                NCloud::NProto::FAST_SHARD_STORAGE_NONREPL));
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
         UNIT_ASSERT_VALUES_EQUAL(
             "test,test_s1,test_s2,test_s3,test_s4",
             GetFileStoreIds(env));
@@ -664,7 +667,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 2,
                 2,
-                NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR));
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR));
         const auto config = GetFastShardConfig(env, "test_s3");
 
         // A new fast shard gets the storage kind and the block size of the
@@ -677,7 +680,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
             GetFastShardIds(env, "test"));
         UNIT_ASSERT_VALUES_EQUAL("test_s3,test_s4,test_s6", GetDiskIds(env));
         UNIT_ASSERT_EQUAL(
-            NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR,
+            NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR,
             GetFastShardConfig(env, "test_s6").GetStorageGroups(0).GetType());
         UNIT_ASSERT_VALUES_EQUAL(
             4_KB,
@@ -762,7 +765,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                     BlocksCount,
                     1,
                     2,
-                    NCloud::NProto::FAST_SHARD_STORAGE_NONREPL));
+                    NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
         }
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
@@ -772,7 +775,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 1,
                 2,
-                NCloud::NProto::FAST_SHARD_STORAGE_NONREPL));
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
         UNIT_ASSERT_VALUES_EQUAL(
             "test_s2,test_s3",
             GetFastShardIds(env, "test"));
@@ -791,7 +794,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 1,
                 2,
-                NCloud::NProto::FAST_SHARD_STORAGE_NONREPL));
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
 
         // The filesystem does not use the new shards until the retry.
         {
@@ -829,7 +832,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 1,
                 2,
-                NCloud::NProto::FAST_SHARD_STORAGE_NONREPL));
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
 
         // A fast shard that is destroyed by its own id takes only its devices.
         // It is gone before its own destroy, which finds no shard.
@@ -852,7 +855,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 BlocksCount,
                 1,
                 2,
-                NCloud::NProto::FAST_SHARD_STORAGE_NONREPL));
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
 
         // The devices are deallocated only after their shard is destroyed.
         {

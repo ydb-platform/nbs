@@ -22,9 +22,9 @@ message TFastShardCommandRequest
 
     oneof Command
     {
-        NCloud.NProto.TDumpLayoutJsonCommand DumpLayoutJson = 3;
-        NCloud.NProto.TCollectStatsCommand CollectStats = 4;
-        NCloud.NProto.TFormatCommand Format = 5;
+        NCloud.NProto.NFastShard.TDumpLayoutJsonCommand DumpLayoutJson = 3;
+        NCloud.NProto.NFastShard.TCollectStatsCommand CollectStats = 4;
+        NCloud.NProto.NFastShard.TFormatCommand Format = 5;
     }
 }
 
@@ -37,7 +37,7 @@ message TFastShardCommandResponse
     string LayoutJson = 2;
 
     // Set for the CollectStats command.
-    NCloud.NProto.TFastShardStats Stats = 3;
+    NCloud.NProto.NFastShard.TFastShardStats Stats = 3;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

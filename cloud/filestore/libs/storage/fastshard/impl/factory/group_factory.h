@@ -14,6 +14,6 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
  */
 TResultOrError<NCloud::NFastShard::IStorageGroupPtr> CreateStorageGroup(
     const TString& fileSystemId,
-    const NCloud::NProto::TPersistentFastShardConfig& config);
+    const NCloud::NProto::NFastShard::TPersistentFastShardConfig& config);
 
 }   // namespace NCloud::NFileStore::NStorage::NFastShard

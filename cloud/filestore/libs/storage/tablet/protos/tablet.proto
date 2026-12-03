@@ -68,7 +68,7 @@ message TFileSystem
     reserved 22;
 
     bool IsFastShard = 23;
-    NCloud.NProto.TFastShardConfig FastShardConfig = 24;
+    NCloud.NProto.NFastShard.TFastShardConfig FastShardConfig = 24;
 
     // Compress ShardId and ShardNodeName when we write them to NodeRefs table.
     optional bool CompressNodeRef = 25;

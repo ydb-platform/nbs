@@ -5,6 +5,7 @@
 #include "persistent_hash_table.h"
 
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
+#include <cloud/filestore/public/api/protos/node.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 

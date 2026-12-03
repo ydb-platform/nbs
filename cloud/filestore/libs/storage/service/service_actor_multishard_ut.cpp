@@ -14,6 +14,8 @@
 #include <cloud/filestore/libs/storage/testlib/service_client.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/actors/helpers.h>
 #include <cloud/storage/core/libs/common/compressed_bitmap.h>
 #include <cloud/storage/core/libs/common/compressed_bitmap_serialization.h>
@@ -194,7 +196,7 @@ struct TFixture: public NUnitTest::TBaseFixture
         shard.Type = NProtoPrivate::TShardTopology::E_FASTSHARD;
         shard.RoleMask = ProtoFlag(NProtoPrivate::TShardTopology::E_FILE);
         shard.FastShardStorageKind =
-            NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR;
+            NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR;
         return config;
     }
 

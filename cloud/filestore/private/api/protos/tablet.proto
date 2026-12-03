@@ -866,7 +866,7 @@ message TShardTopology
         uint64 TabletId = 4;
 
         oneof Data {
-            NCloud.NProto.TFastShardConfig FastShardConfig = 100;
+            NCloud.NProto.NFastShard.TFastShardConfig FastShardConfig = 100;
         };
     }
 
@@ -915,7 +915,7 @@ message TConfigureAsShardRequest
     // FastShardConfig to determine where and how to store the files instead of
     // using BlobStorage.
     bool IsFastShard = 10;
-    NCloud.NProto.TFastShardConfig FastShardConfig = 11;
+    NCloud.NProto.NFastShard.TFastShardConfig FastShardConfig = 11;
 
     TShardTopology ShardTopology = 12;
 }

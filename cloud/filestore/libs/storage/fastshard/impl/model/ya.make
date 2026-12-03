@@ -30,6 +30,8 @@ PEERDIR(
 PEERDIR(
     cloud/filestore/libs/storage/fastshard/iface
 
+    cloud/filestore/public/api/protos
+
     cloud/storage/core/libs/filesystem
 )
 

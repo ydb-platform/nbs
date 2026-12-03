@@ -1,5 +1,7 @@
 #include "shard_impl.h"
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/common/simple_template.h>
 
 #include <library/cpp/json/writer/json.h>
@@ -20,7 +22,7 @@ constexpr ui64 DefaultMaxCachedDataSize = 1_GB;
 void DumpLayoutComponentsJson(
     IOutputStream& out,
     const TVector<TComponentLayout>& components,
-    const NCloud::NProto::TPersistentFastShardConfig& config)
+    const NCloud::NProto::NFastShard::TPersistentFastShardConfig& config)
 {
     NJsonWriter::TBuf writer(NJsonWriter::HEM_DONT_ESCAPE_HTML, &out);
 
@@ -53,7 +55,7 @@ void DumpLayoutComponentsJson(
         writer.BeginObject();
         writer.WriteKey("type");
         writer.WriteString(
-            NCloud::NProto::EFastShardStorageKind_Name(
+            NCloud::NProto::NFastShard::EFastShardStorageKind_Name(
                 group.GetType()));
         writer.WriteKey("devices");
         writer.BeginList();
@@ -77,7 +79,7 @@ void DumpLayoutComponentsJson(
 void DumpLayoutComponentsHtml(
     IOutputStream& out,
     const TVector<TComponentLayout>& components,
-    const NCloud::NProto::TPersistentFastShardConfig& config)
+    const NCloud::NProto::NFastShard::TPersistentFastShardConfig& config)
 {
     TVector<TTemplateVars> componentRows;
     componentRows.reserve(components.size());
@@ -108,7 +110,7 @@ void DumpLayoutComponentsHtml(
             deviceRows.push_back({
                 {"GROUP_NO", ToString(groupNo)},
                 {"GROUP_TYPE",
-                 NCloud::NProto::EFastShardStorageKind_Name(
+                 NCloud::NProto::NFastShard::EFastShardStorageKind_Name(
                      group.GetType())},
                 {"HOST", device.GetHost()},
                 {"PORT", ToString(device.GetPort())},
@@ -153,7 +155,7 @@ THashTableIndexShardImpl::THashTableIndexShardImpl(
         ui32 shardNo,
         ui64 generation,
         IStorageGroupPtr storageGroup,
-        NCloud::NProto::TPersistentFastShardConfig config)
+        NCloud::NProto::NFastShard::TPersistentFastShardConfig config)
     : FileSystemId(std::move(fileSystemId))
     , ShardNo(shardNo)
     , Generation(generation)
@@ -191,7 +193,7 @@ THashTableIndexShardImpl::THashTableIndexShardImpl(
 }
 
 /* static */ ui64 THashTableIndexShardImpl::CalcRequiredMetadataPageCount(
-    const NCloud::NProto::TPersistentFastShardConfig& config,
+    const NCloud::NProto::NFastShard::TPersistentFastShardConfig& config,
     ui32 pageSize)
 {
     ui64 totalPageCount = 0;
@@ -383,8 +385,8 @@ void THashTableIndexShardImpl::DumpLayoutJson(IOutputStream& out) const
 }
 
 NCloud::NProto::TError THashTableIndexShardImpl::ValidateConfigUpdate(
-    const NCloud::NProto::TFastShardConfig& oldConfig,
-    const NCloud::NProto::TFastShardConfig& newConfig) const
+    const NCloud::NProto::NFastShard::TFastShardConfig& oldConfig,
+    const NCloud::NProto::NFastShard::TFastShardConfig& newConfig) const
 {
     const auto& oldPersistentConfig = oldConfig.GetPersistentConfig();
     const auto& newPersistentConfig = newConfig.GetPersistentConfig();

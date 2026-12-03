@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package NCloud.NProto;
+package NCloud.NProto.NFastShard;
 
 option go_package = "github.com/ydb-platform/nbs/cloud/fastshard/public/api/protos";
 
@@ -23,7 +23,7 @@ enum EFastShardStorageKind
 //
 // Experimental. This API is subject to change in the future.
 
-message TStorageDevice
+message TStorageDeviceConfig
 {
     string Host = 1;
     uint32 Port = 2;
@@ -32,7 +32,7 @@ message TStorageDevice
 
 message TStorageGroup
 {
-    repeated TStorageDevice Devices = 1;
+    repeated TStorageDeviceConfig Devices = 1;
     EFastShardStorageKind Type = 2;
 }
 

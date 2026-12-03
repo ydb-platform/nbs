@@ -78,7 +78,7 @@ struct TNullStorageGroup: IStorageGroup
 
 struct TStorageFixture
 {
-    NCloud::NProto::TPersistentFastShardConfig Config;
+    NCloud::NProto::NFastShard::TPersistentFastShardConfig Config;
     std::shared_ptr<TNullStorageGroup> Group =
         std::make_shared<TNullStorageGroup>();
 
@@ -94,7 +94,8 @@ struct TStorageFixture
         //
 
         auto* group = Config.AddStorageGroups();
-        group->SetType(NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR);
+        group->SetType(
+            NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR);
         for (ui32 i = 1; i <= 3; ++i) {
             auto* device = group->AddDevices();
             device->SetHost("host-" + ToString(i));
@@ -282,7 +283,7 @@ TEST(HashTableIndexShardLayoutTest, RejectsLayoutChange)
         fx.Group,
         fx.Config);
 
-    NCloud::NProto::TFastShardConfig config;
+    NCloud::NProto::NFastShard::TFastShardConfig config;
     *config.MutablePersistentConfig() = fx.Config;
     EXPECT_EQ(S_OK, shard->ValidateConfigUpdate(config, config).GetCode());
 
@@ -297,14 +298,14 @@ TEST(HashTableIndexShardLayoutTest, RejectsLayoutChange)
 
 TEST(StorageGroupFactoryTest, ChecksDeviceCount)
 {
-    NCloud::NProto::TPersistentFastShardConfig config;
+    NCloud::NProto::NFastShard::TPersistentFastShardConfig config;
     EXPECT_EQ(
         E_ARGUMENT,
         CreateStorageGroup("fs0", config).GetError().GetCode());
 
     // A non-replicated group takes exactly one device.
     auto* group = config.AddStorageGroups();
-    group->SetType(NCloud::NProto::FAST_SHARD_STORAGE_NONREPL);
+    group->SetType(NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL);
     for (const ui32 code: {E_ARGUMENT, S_OK, E_ARGUMENT}) {
         const auto result = CreateStorageGroup("fs0", config);
         EXPECT_EQ(code, result.GetError().GetCode())
@@ -317,6 +318,7 @@ TEST(StorageGroupFactoryTest, ChecksDeviceCount)
     }
 
     // A quorum group takes any number of them.
-    group->SetType(NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR);
+    group->SetType(
+        NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR);
     EXPECT_EQ(S_OK, CreateStorageGroup("fs0", config).GetError().GetCode());
 }

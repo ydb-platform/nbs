@@ -30,7 +30,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
     {
         constexpr ui32 ShardNo = 77;
 
-        NCloud::NProto::TMemFastShardConfig config;
+        NCloud::NProto::NFastShard::TMemFastShardConfig config;
         auto s = CreateMemFileSystemShard(ShardNo, config);
 
         TStringStream html;
@@ -46,7 +46,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
     {
         constexpr ui32 ShardNo = 77;
 
-        NCloud::NProto::TMemFastShardConfig config;
+        NCloud::NProto::NFastShard::TMemFastShardConfig config;
         config.SetCreateNodeUponAccess(true);
         auto s = CreateMemFileSystemShard(ShardNo, config);
 
@@ -107,7 +107,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
     {
         constexpr ui32 ShardNo = 77;
 
-        NCloud::NProto::TMemFastShardConfig config;
+        NCloud::NProto::NFastShard::TMemFastShardConfig config;
         config.SetCreateNodeUponAccess(true);
         auto s = CreateMemFileSystemShard(ShardNo, config);
 

@@ -73,7 +73,7 @@ class TMemFileSystemShard: public IFileSystemShard
 {
 private:
     const ui32 ShardNo;
-    const NCloud::NProto::TMemFastShardConfig Config;
+    const NCloud::NProto::NFastShard::TMemFastShardConfig Config;
 
     TDirectoryNode Root;
     THashMap<ui64, NProto::TNodeAttr> Attrs;
@@ -87,7 +87,7 @@ private:
 public:
     TMemFileSystemShard(
         ui32 shardNo,
-        const NCloud::NProto::TMemFastShardConfig& config)
+        const NCloud::NProto::NFastShard::TMemFastShardConfig& config)
         : ShardNo(shardNo)
         , Config(config)
     {}
@@ -696,8 +696,9 @@ public:
     }
 
     [[nodiscard]] NCloud::NProto::TError ValidateConfigUpdate(
-        const NCloud::NProto::TFastShardConfig& oldConfig,
-        const NCloud::NProto::TFastShardConfig& newConfig) const override
+        const NCloud::NProto::NFastShard::TFastShardConfig& oldConfig,
+        const NCloud::NProto::NFastShard::TFastShardConfig& newConfig)
+        const override
     {
         Y_UNUSED(oldConfig);
         Y_UNUSED(newConfig);
@@ -710,7 +711,7 @@ public:
 
 IFileSystemShardPtr CreateMemFileSystemShard(
     ui32 shardNo,
-    const NCloud::NProto::TMemFastShardConfig& config)
+    const NCloud::NProto::NFastShard::TMemFastShardConfig& config)
 {
     return std::make_shared<TMemFileSystemShard>(shardNo, config);
 }

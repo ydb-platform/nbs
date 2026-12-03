@@ -115,7 +115,7 @@ static_assert(sizeof(THostParam) <= silk::FIBER_PARAMETERS_SIZE);
 
 int LoopbackConnectFiber(THostParam* p) noexcept
 {
-    NCloud::NProto::TMemFastShardConfig cfg;
+    NCloud::NProto::NFastShard::TMemFastShardConfig cfg;
     cfg.SetCreateNodeUponAccess(true);
     auto shard = CreateMemFileSystemShard(1, cfg);
 
@@ -150,7 +150,7 @@ TEST(ServerTest, CreateNodeAndGetAttr)
     int result = FiberScheduler::run(
         +[](int*) noexcept -> int
         {
-            NCloud::NProto::TMemFastShardConfig cfg;
+            NCloud::NProto::NFastShard::TMemFastShardConfig cfg;
             cfg.SetCreateNodeUponAccess(true);
             auto shard = CreateMemFileSystemShard(1, cfg);
 
@@ -196,7 +196,7 @@ TEST(ServerTest, ClientReportsErrorWhenConnectionBreaks)
     int result = FiberScheduler::run(
         +[](int*) noexcept -> int
         {
-            NCloud::NProto::TMemFastShardConfig cfg;
+            NCloud::NProto::NFastShard::TMemFastShardConfig cfg;
             cfg.SetCreateNodeUponAccess(true);
             auto shard = CreateMemFileSystemShard(1, cfg);
 
@@ -249,7 +249,7 @@ TEST(ServerTest, UnknownShardReturnsEmptyResponse)
     int result = FiberScheduler::run(
         +[](int*) noexcept -> int
         {
-            NCloud::NProto::TMemFastShardConfig cfg;
+            NCloud::NProto::NFastShard::TMemFastShardConfig cfg;
             auto shard = CreateMemFileSystemShard(1, cfg);
 
             TServerFixture fixture;
@@ -299,7 +299,7 @@ TEST(ServerTest, ListensOnIpv6Loopback)
 
 TEST(ServerTest, AsyncClientCreateNodeAndGetAttr)
 {
-    NCloud::NProto::TMemFastShardConfig cfg;
+    NCloud::NProto::NFastShard::TMemFastShardConfig cfg;
     cfg.SetCreateNodeUponAccess(true);
     auto shard = CreateMemFileSystemShard(1, cfg);
 
@@ -337,7 +337,7 @@ TEST(ServerTest, AsyncClientCreateNodeAndGetAttr)
 
 TEST(ServerTest, AsyncClientUnknownShardReturnsError)
 {
-    NCloud::NProto::TMemFastShardConfig cfg;
+    NCloud::NProto::NFastShard::TMemFastShardConfig cfg;
     auto shard = CreateMemFileSystemShard(1, cfg);
 
     TServerFixture fixture;

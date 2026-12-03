@@ -1,5 +1,7 @@
 #include "mediakind.h"
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <util/string/builder.h>
 
 namespace NCloud::NFileStore {
@@ -26,27 +28,28 @@ TResultOrError<NCloud::NProto::EStorageMediaKind> ParseFileStoreMediaKind(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TString FastShardStorageKindToString(NCloud::NProto::EFastShardStorageKind kind)
+TString FastShardStorageKindToString(
+    NCloud::NProto::NFastShard::EFastShardStorageKind kind)
 {
     switch (kind) {
-        case NCloud::NProto::FAST_SHARD_STORAGE_NONREPL:
+        case NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL:
             return "nonrepl";
-        case NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR:
+        case NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR:
             return "quorum_mirror";
         default:
             return "unknown";
     }
 }
 
-TResultOrError<NCloud::NProto::EFastShardStorageKind> ParseFastShardStorageKind(
-    TStringBuf s)
+TResultOrError<NCloud::NProto::NFastShard::EFastShardStorageKind>
+ParseFastShardStorageKind(TStringBuf s)
 {
     if (s == "nonrepl") {
-        return NCloud::NProto::FAST_SHARD_STORAGE_NONREPL;
+        return NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL;
     }
 
     if (s == "quorum_mirror") {
-        return NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR;
+        return NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR;
     }
 
     return MakeError(

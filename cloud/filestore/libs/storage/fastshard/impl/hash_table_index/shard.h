@@ -4,14 +4,13 @@
 
 #include <cloud/fastshard/libs/storage_group/storage_group.h>
 
-namespace NCloud::NProto {
+namespace NCloud::NProto::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
 class TPersistentFastShardConfig;
-class TStorageGroup;
 
-}   // namespace NCloud::NProto
+}   // namespace NCloud::NProto::NFastShard
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
@@ -22,6 +21,6 @@ IFileSystemShardPtr CreateHashTableIndexFileSystemShard(
     ui32 shardNo,
     ui64 generation,
     NCloud::NFastShard::IStorageGroupPtr storageGroup,
-    const NCloud::NProto::TPersistentFastShardConfig& config);
+    const NCloud::NProto::NFastShard::TPersistentFastShardConfig& config);
 
 }   // namespace NCloud::NFileStore::NStorage::NFastShard

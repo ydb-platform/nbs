@@ -114,6 +114,8 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/fastshard/public/api/protos
+
     cloud/filestore/libs/diagnostics
     cloud/filestore/libs/diagnostics/metrics
     cloud/filestore/libs/service

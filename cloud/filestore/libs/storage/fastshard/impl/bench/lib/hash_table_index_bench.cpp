@@ -124,7 +124,7 @@ IFileSystemShardPtr MakeHashTableIndexShard(const TMaybe<cpu_set_t>& cpuMask)
 {
     EnsureSilk(cpuMask);
 
-    NCloud::NProto::TPersistentFastShardConfig config;
+    NCloud::NProto::NFastShard::TPersistentFastShardConfig config;
     config.SetNodesPerGroup(NodesPerGroup);
     config.SetExpectedGroupCapacity(GroupCapacity);
     config.SetMaxCachedDataPages(MaxCachedDataPages);

@@ -1,5 +1,7 @@
 #include <cloud/filestore/libs/service/mediakind.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <utility>
@@ -36,7 +38,7 @@ Y_UNIT_TEST_SUITE(TMediaKindTest)
 
     Y_UNIT_TEST(ShouldParseFastShardStorageKind)
     {
-        using namespace NCloud::NProto;
+        using namespace NCloud::NProto::NFastShard;
 
         auto kind = ParseFastShardStorageKind("nonrepl");
         UNIT_ASSERT_C(!HasError(kind), FormatError(kind.GetError()));

@@ -12,6 +12,8 @@
 #include <cloud/filestore/libs/storage/core/helpers.h>
 #include <cloud/filestore/libs/storage/core/model.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
 #include <util/generic/bitops.h>
@@ -74,7 +76,9 @@ NProto::TError ValidateFastShards(
     }
 
     const auto storageKind = request.GetFastShardStorageKind();
-    if (!NCloud::NProto::EFastShardStorageKind_IsValid(storageKind)) {
+    if (!NCloud::NProto::NFastShard::EFastShardStorageKind_IsValid(
+            storageKind))
+    {
         return MakeError(
             E_ARGUMENT,
             TStringBuilder()

@@ -131,7 +131,7 @@ struct TTestStorageGroup: IStorageGroup
 
 struct TStorageFixture
 {
-    NCloud::NProto::TPersistentFastShardConfig Config;
+    NCloud::NProto::NFastShard::TPersistentFastShardConfig Config;
     std::shared_ptr<TTestStorageGroup> Group =
         std::make_shared<TTestStorageGroup>();
 

@@ -224,7 +224,7 @@ message TCreateFileStoreRequest
     uint32 FastShardCount = 11;
 
     // Storage kind of the fast shards.
-    optional NCloud.NProto.EFastShardStorageKind
+    optional NCloud.NProto.NFastShard.EFastShardStorageKind
         FastShardStorageKind = 12;
 }
 

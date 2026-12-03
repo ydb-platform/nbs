@@ -18,6 +18,8 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/fastshard/public/api/protos
+
     cloud/filestore/config
     cloud/filestore/private/api/protos
     cloud/filestore/public/api/protos

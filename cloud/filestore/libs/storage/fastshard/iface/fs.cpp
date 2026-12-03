@@ -1,5 +1,7 @@
 #include "fs.h"
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/common/error.h>
 
 #include <util/stream/output.h>
@@ -66,8 +68,8 @@ struct TFileSystemShardStub: IFileSystemShard
     }
 
     [[nodiscard]] NCloud::NProto::TError ValidateConfigUpdate(
-        const NCloud::NProto::TFastShardConfig&,
-        const NCloud::NProto::TFastShardConfig&) const override
+        const NCloud::NProto::NFastShard::TFastShardConfig&,
+        const NCloud::NProto::NFastShard::TFastShardConfig&) const override
     {
         return {};
     }
