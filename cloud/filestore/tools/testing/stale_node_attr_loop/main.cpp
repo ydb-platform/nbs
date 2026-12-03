@@ -8,6 +8,7 @@
 // get stale data from cache.
 
 #include <util/datetime/base.h>
+#include <util/random/random.h>
 #include <util/stream/output.h>
 #include <util/string/cast.h>
 
@@ -30,12 +31,9 @@ constexpr size_t MAX_CHUNK = 100 * 1024;
 
 std::vector<char> GenerateRandomData(size_t size)
 {
-    static std::mt19937 rng(std::random_device{}());
-    static std::uniform_int_distribution<int> dist(0, 255);
-
     std::vector<char> buffer(size);
     for (size_t i = 0; i < size; ++i) {
-        buffer[i] = static_cast<char>(dist(rng));
+        buffer[i] = static_cast<char>(RandomNumber<ui32>(256));
     }
     return buffer;
 }
@@ -43,9 +41,7 @@ std::vector<char> GenerateRandomData(size_t size)
 // Generate random chunk size
 size_t RandomChunkSize()
 {
-    static std::mt19937 rng(std::random_device{}());
-    static std::uniform_int_distribution<size_t> dist(MIN_CHUNK, MAX_CHUNK);
-    return dist(rng);
+    return MIN_CHUNK + RandomNumber(MAX_CHUNK - MIN_CHUNK + 1);
 }
 
 // Write all bytes (handle partial writes)
