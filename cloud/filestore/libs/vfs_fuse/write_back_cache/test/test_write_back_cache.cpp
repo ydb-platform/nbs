@@ -214,8 +214,8 @@ public:
                 return Cache.WriteData(
                     std::move(callContext),
                     std::move(request),
-                    onBypassCache,
-                    isDirect);
+                    isDirect,
+                    onBypassCache);
             });
     }
 

@@ -206,7 +206,7 @@ public:
                 std::move(callContext),
                 std::move(request));
         }
-        if (isDirect) {
+        if (isDirect || State.IsDrainRequested()) {
             return ReadDataDirect(std::move(callContext), std::move(request));
         }
         return ReadDataBuffered(std::move(callContext), std::move(request));
@@ -215,8 +215,8 @@ public:
     TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TWriteDataRequest> request,
-        TFunctionRef<void()> onBypassCache,
-        bool isDirect)
+        bool isDirect,
+        TFunctionRef<void()> onBypassCache)
     {
         if (State.IsDrained()) {
             onBypassCache();
@@ -368,8 +368,9 @@ public:
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TReadDataRequest> request)
     {
+        const ui64 nodeId = request->GetNodeId();
         return ExecuteRequestUnderBarrier<NProto::TReadDataResponse>(
-            request->GetNodeId(),
+            nodeId,
             [this,
              callContext = std::move(callContext),
              request = std::move(request)]() mutable
@@ -384,8 +385,9 @@ public:
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TWriteDataRequest> request)
     {
+        const ui64 nodeId = request->GetNodeId();
         return ExecuteRequestUnderBarrier<NProto::TWriteDataResponse>(
-            request->GetNodeId(),
+            nodeId,
             [this,
              callContext = std::move(callContext),
              request = std::move(request)]() mutable
@@ -784,14 +786,14 @@ TFuture<NProto::TReadDataResponse> TWriteBackCache::ReadData(
 TFuture<NProto::TWriteDataResponse> TWriteBackCache::WriteData(
     TCallContextPtr callContext,
     std::shared_ptr<NProto::TWriteDataRequest> request,
-    TFunctionRef<void()> onBypassCache,
-    bool isDirect)
+    bool isDirect,
+    TFunctionRef<void()> onBypassCache)
 {
     return Impl->WriteData(
         std::move(callContext),
         std::move(request),
-        onBypassCache,
-        isDirect);
+        isDirect,
+        onBypassCache);
 }
 
 TFuture<NProto::TError> TWriteBackCache::FlushNodeData(ui64 nodeId)
