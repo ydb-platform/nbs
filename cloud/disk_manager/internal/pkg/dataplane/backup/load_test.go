@@ -384,16 +384,20 @@ func TestLoadBackupRejectsMetaOfOtherSnapshot(t *testing.T) {
 	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
 }
 
-func TestLoadBackupMissingDiskIDInCompletionMetadata(t *testing.T) {
+// A snapshot that has no disk keeps its meta under a prefix instead of a disk.
+func TestLoadBackupOfSnapshotWithoutDisk(t *testing.T) {
 	r := newFakeObjectReader()
-	key := SnapshotMetaKey("disk", "snapshot")
-	putLoadTestJSON(t, r, key, SnapshotMeta{ID: "snapshot", Size: ChunkSize})
-	putLoadTestMap(t, r, key, []string{""})
-	_, err := Load(newTestContext(), r, LoadOptions{
-		Kind: protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
-		ID:   "snapshot",
+	key := SnapshotMetaKey("no-disk", "snapshot")
+	putLoadTestJSON(t, r, key, SnapshotMeta{
+		ID: "snapshot", FolderID: "folder", Size: ChunkSize,
 	})
-	require.ErrorContains(t, err, "disk_id not found in backup metadata")
-	require.ErrorContains(t, err, key)
-	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+	putLoadTestMap(t, r, key, []string{""})
+	loaded, err := Load(newTestContext(), r, LoadOptions{
+		Kind: protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
+		ID:   "snapshot", ExpectedFolderID: "folder",
+	})
+	require.NoError(t, err)
+	require.Empty(t, loaded.Meta.DiskID)
+	require.Equal(t, "snapshot", loaded.Meta.ID)
+	require.Equal(t, []string{ChunkMapKey("snapshot"), key}, r.requestedKeys)
 }
