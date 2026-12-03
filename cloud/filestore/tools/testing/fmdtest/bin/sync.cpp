@@ -19,7 +19,7 @@ namespace {
 
 constexpr ui32 MaxFrameSize = 256_MB;
 
-const auto retryDelay = TDuration::MilliSeconds(200);
+const auto RetryDelay = TDuration::MilliSeconds(200);
 
 NProto::TError MakeSystemError(const TString& what, int error)
 {
