@@ -159,7 +159,7 @@ func readS3Part(
 		// notices that the snapshot is deleted. Report the deletion then, so
 		// the cause does not depend on which of them comes first.
 		checkErr := checkS3ExportSource(ctx, source, manifest.SnapshotID, meta)
-		if task_errors.Is(checkErr, task_errors.NewEmptyNonRetriableError()) {
+		if isS3ExportSourceGone(checkErr) {
 			err = checkErr
 		}
 	}
@@ -198,12 +198,22 @@ func checkS3ExportSource(
 	}
 
 	if !checked.CreatingAt.Equal(meta.CreatingAt) {
-		return task_errors.NewNonRetriableErrorf(
-			"source snapshot was created again during export",
-		)
+		return task_errors.NewNonRetriableError(errS3ExportSourceRecreated)
 	}
 
 	return nil
+}
+
+var errS3ExportSourceRecreated = task_errors.New(
+	"source snapshot was created again during export",
+)
+
+// Reports whether a source check failed because the snapshot is deleted or
+// was created again, not because the check itself failed.
+func isS3ExportSourceGone(err error) bool {
+	var notReady *storage.SnapshotNotReadyError
+	return task_errors.As(err, &notReady) ||
+		task_errors.Is(err, errS3ExportSourceRecreated)
 }
 
 // Workers decode and verify full chunks directly in disjoint part slices.

@@ -25,6 +25,9 @@ type durablePartCheckpoint struct {
 	batchSizes  []int
 	rejectParts bool
 	partSaved   chan struct{}
+	// Fails to save the completed state, as a worker that stops after it
+	// publishes the manifest.
+	failCompleted bool
 }
 
 func (c *durablePartCheckpoint) ReadParts(
@@ -60,6 +63,9 @@ func (c *durablePartCheckpoint) Save(
 	defer c.mu.Unlock()
 	if len(parts) != 0 && c.rejectParts {
 		return task_errors.NewRetriableErrorf("checkpoint unavailable")
+	}
+	if state.Completed && c.failCompleted {
+		return task_errors.NewRetriableErrorf("worker stopped")
 	}
 	for _, part := range parts {
 		c.parts[part.Number] = part
@@ -471,8 +477,14 @@ func (s *failedReadS3Source) CheckSnapshotReady(
 
 func TestS3ExportReportsDeletionWhenChunkReadFails(t *testing.T) {
 	readErr := task_errors.NewNonRetriableErrorf("chunk not found")
-	notReady := task_errors.NewSilentNonRetriableErrorf("snapshot is not ready")
+	notReady := task_errors.NewSilentNonRetriableError(
+		&storage.SnapshotNotReadyError{
+			SnapshotID: "snapshot",
+			Reason:     "not ready",
+		},
+	)
 	unavailable := task_errors.NewRetriableErrorf("storage is unavailable")
+	unparsed := task_errors.NewNonRetriableErrorf("failed to parse row")
 
 	testCases := []struct {
 		name     string
@@ -482,6 +494,7 @@ func TestS3ExportReportsDeletionWhenChunkReadFails(t *testing.T) {
 		{name: "snapshot is deleted", checkErr: notReady, expected: notReady},
 		{name: "snapshot is ready", expected: readErr},
 		{name: "check fails", checkErr: unavailable, expected: readErr},
+		{name: "row is not parsed", checkErr: unparsed, expected: readErr},
 	}
 
 	for _, tc := range testCases {

@@ -284,8 +284,9 @@ func (s snapshotExportSource) CheckSnapshotReady(
 ) (storage.SnapshotMeta, error) {
 
 	meta, err := s.Source.CheckSnapshotReady(ctx, snapshotID)
-	if errors.Is(err, errors.NewEmptyNonRetriableError()) {
-		// The storage reports an absent or not ready snapshot this way.
+
+	var notReady *storage.SnapshotNotReadyError
+	if errors.As(err, &notReady) {
 		err = &snapshotExportSourceNotReadyError{err: err}
 	}
 

@@ -1,6 +1,9 @@
 package dataplane
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -9,6 +12,7 @@ import (
 
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/exporter"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	storage_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/mocks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
@@ -74,13 +78,22 @@ func TestExportDistinguishesSnapshotThatIsNotReady(t *testing.T) {
 		notReady bool
 	}{
 		{
-			name:     "not ready",
-			err:      errors.NewSilentNonRetriableErrorf("not ready"),
+			name: "not ready",
+			err: errors.NewSilentNonRetriableError(
+				&storage.SnapshotNotReadyError{
+					SnapshotID: "snapshot",
+					Reason:     "not ready",
+				},
+			),
 			notReady: true,
 		},
 		{
 			name: "storage is unavailable",
 			err:  errors.NewRetriableErrorf("storage is unavailable"),
+		},
+		{
+			name: "row is not parsed",
+			err:  errors.NewNonRetriableErrorf("failed to parse row"),
 		},
 	}
 
@@ -114,6 +127,82 @@ func TestExportDistinguishesSnapshotThatIsNotReady(t *testing.T) {
 			var notReady *snapshotExportSourceNotReadyError
 			require.Equal(t, tc.notReady, errors.As(err, &notReady))
 			mock.AssertExpectationsForObjects(t, storageMock, execCtx)
+		})
+	}
+}
+
+// Holds the objects of the destination bucket. Calls that change the bucket
+// panic.
+type publishedExportDestination struct {
+	exporter.S3Destination
+	objects map[string][]byte
+}
+
+func (d *publishedExportDestination) ObjectExists(
+	ctx context.Context,
+	bucket string,
+	key string,
+) (bool, error) {
+
+	_, exists := d.objects[key]
+	return exists, nil
+}
+
+func (d *publishedExportDestination) GetObjectWithLimit(
+	ctx context.Context,
+	bucket string,
+	key string,
+	limit int64,
+) ([]byte, error) {
+
+	return d.objects[key], nil
+}
+
+func TestExportFinishesPublishedExport(t *testing.T) {
+	for _, published := range []bool{true, false} {
+		t.Run(fmt.Sprint(published), func(t *testing.T) {
+			ctx := newContext()
+
+			// Every part is confirmed. No source is attached to the task.
+			task := exportCheckpointTaskForTest()
+			execCtx := &exportCheckpointExecutionContext{task: task, id: "task"}
+			parts := task.resume.Manifest.Parts
+			require.NoError(t, task.parts.UpsertParts(ctx, "task", parts))
+			task.resume.Manifest.Parts = nil
+			task.resume.Manifest.BackupUUID = "backup"
+			task.resume.Manifest.PartCount = uint32(len(parts))
+			task.resume.Initialized = true
+			task.resume.Bucket = "bucket"
+			task.resume.Prefix = "prefix/"
+			task.resume.UploadedPartCount = uint32(len(parts))
+
+			destination := &publishedExportDestination{
+				objects: make(map[string][]byte),
+			}
+			if published {
+				manifest, err := json.Marshal(
+					exporter.S3Manifest{BackupUUID: "backup"},
+				)
+				require.NoError(t, err)
+				destination.objects["prefix/manifest.json"] = manifest
+			}
+
+			finished, err := task.finishPublishedExport(
+				ctx,
+				execCtx,
+				destination,
+			)
+			require.NoError(t, err)
+			require.Equal(t, published, finished)
+			require.Equal(t, published, task.resume.Completed)
+
+			stored, err := task.parts.ReadParts(ctx, "task", 0, 2000)
+			require.NoError(t, err)
+			if published {
+				require.Empty(t, stored)
+			} else {
+				require.Len(t, stored, len(parts))
+			}
 		})
 	}
 }
