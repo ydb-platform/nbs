@@ -2289,6 +2289,71 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         b.Cache.Shutdown().GetValue();
     }
 
+    Y_UNIT_TEST(ShouldReturnConsistentPartialReadAcrossDrain)
+    {
+        TBootstrap b;
+        auto flushResponse = NewPromise<NProto::TWriteDataResponse>();
+        auto readResponse = NewPromise<NProto::TReadDataResponse>();
+        TString backendData = "0000";
+        bool flushStarted = false;
+        b.Session->WriteDataHandler = [&](auto, const auto& request)
+        {
+            if (request->GetBuffer() == "AA") {
+                flushStarted = true;
+                return flushResponse.GetFuture();
+            }
+
+            backendData = request->GetBuffer();
+            return MakeFuture(NProto::TWriteDataResponse{});
+        };
+
+        bool readStarted = false;
+        b.Session->ReadDataHandler = [&](auto, const auto&)
+        {
+            readStarted = true;
+            return readResponse.GetFuture();
+        };
+
+        b.WriteToCacheSync(1, 101, 0, "AA");
+        b.Cache.Drain();
+        UNIT_ASSERT(flushStarted);
+        UNIT_ASSERT(!b.Cache.IsDrained());
+
+        auto readRequest = std::make_shared<NProto::TReadDataRequest>();
+        readRequest->SetNodeId(1);
+        readRequest->SetHandle(101);
+        readRequest->SetLength(4);
+        auto read =
+            b.Cache.ReadData(b.CallContext, std::move(readRequest), false);
+        UNIT_ASSERT(!read.IsReady());
+
+        backendData = "AA00";
+        flushResponse.SetValue({});
+        UNIT_ASSERT(b.Cache.IsDrained());
+        UNIT_ASSERT(readStarted);
+        UNIT_ASSERT(!read.IsReady());
+
+        auto writeRequest = std::make_shared<NProto::TWriteDataRequest>();
+        writeRequest->SetNodeId(1);
+        writeRequest->SetHandle(101);
+        writeRequest->SetBuffer("BBBB");
+        auto write = b.Cache.WriteData(
+            b.CallContext,
+            std::move(writeRequest),
+            false,
+            [] {});
+        UNIT_ASSERT(write.IsReady());
+        UNIT_ASSERT(!HasError(write.GetValue()));
+        UNIT_ASSERT_VALUES_EQUAL("BBBB", backendData);
+
+        NProto::TReadDataResponse response;
+        response.SetBuffer(backendData);
+        readResponse.SetValue(std::move(response));
+        UNIT_ASSERT(read.IsReady());
+        UNIT_ASSERT(!HasError(read.GetValue()));
+        UNIT_ASSERT_VALUES_EQUAL("BBBB", read.GetValue().GetBuffer());
+    }
+
     Y_UNIT_TEST(ShouldCompleteShutdownAfterFlushAllFailure)
     {
         TBootstrap b;
