@@ -182,6 +182,90 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
             result.GetResult().Info.SerializeAsString());
     }
 
+    Y_UNIT_TEST(ShouldUseConfiguredHugeBlobThreshold)
+    {
+        using TErasure = NKikimr::TErasureType;
+        const NKikimr::TBlobStorageGroupType groupTypes[] = {
+            NKikimr::TBlobStorageGroupType(),
+            NKikimr::TBlobStorageGroupType(TErasure::Erasure4Plus2Block)};
+        for (const auto& groupType: groupTypes) {
+            for (const auto crcMode:
+                 {TErasure::CrcModeNone, TErasure::CrcModeWholePart})
+            {
+                TVector<ui32> slots;
+                for (ui32 size = BlockSize; size <= 8 * ChunkSize;
+                     size += BlockSize)
+                {
+                    slots.push_back(
+                        groupType.MaxPartSize(crcMode, size) + BlobHeaderSize);
+                }
+                const ui32 ssdThreshold =
+                    groupType.MaxPartSize(crcMode, 2 * ChunkSize) +
+                    BlobHeaderSize;
+                const ui32 hddThreshold =
+                    groupType.MaxPartSize(crcMode, 4 * ChunkSize) +
+                    BlobHeaderSize;
+                const auto compressor = GetResultOrFail(TBlobCompressor::Create(
+                    NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
+                    TBlobCompressor::TCompressionConfig{
+                        BlockSize,
+                        ChunkSize,
+                        slots,
+                        BlobHeaderSize,
+                        hddThreshold,
+                        ssdThreshold,
+                        0}));   // minSavingsPercent
+
+                for (const bool isSsd: {false, true}) {
+                    const ui32 thresholdChunks = isSsd ? 2 : 4;
+                    const ui32 threshold = isSsd ? ssdThreshold : hddThreshold;
+                    for (ui32 chunkCount = 1; chunkCount <= 8; ++chunkCount) {
+                        const TString payload(chunkCount * ChunkSize, 'a');
+                        auto result = compressor->CompressBlobIfNeeded(
+                            MakeSgList(payload),
+                            isSsd,
+                            groupType,
+                            crcMode);
+                        const ui32 compressedChunks =
+                            chunkCount < thresholdChunks
+                                ? chunkCount
+                                : chunkCount - thresholdChunks;
+                        if (!compressedChunks) {
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                S_ALREADY,
+                                result.GetError().GetCode());
+                            continue;
+                        }
+                        const auto blob = GetResultOrFail(std::move(result));
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            groupType.MaxPartSize(crcMode, payload.size()) +
+                                    BlobHeaderSize >=
+                                threshold,
+                            groupType.MaxPartSize(
+                                crcMode,
+                                blob.Content.size()) +
+                                    BlobHeaderSize >=
+                                threshold);
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            chunkCount,
+                            blob.Info.CompressedChunkSizesSize());
+                        for (ui32 i = 0; i < chunkCount; ++i) {
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                i < compressedChunks,
+                                blob.Info.GetCompressedChunkSizes(i) != 0);
+                        }
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            payload,
+                            DecompressWholeBlob(
+                                blob.Info,
+                                blob.Content,
+                                payload.size()));
+                    }
+                }
+            }
+        }
+    }
+
     Y_UNIT_TEST(ShouldApplyCompressionPolicyForMediaKind)
     {
         using TErasure = NKikimr::TErasureType;
