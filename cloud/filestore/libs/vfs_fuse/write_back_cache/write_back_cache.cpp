@@ -206,7 +206,7 @@ public:
                 std::move(callContext),
                 std::move(request));
         }
-        if (isDirect || State.IsDrainRequested()) {
+        if (isDirect) {
             return ReadDataDirect(std::move(callContext), std::move(request));
         }
         return ReadDataBuffered(std::move(callContext), std::move(request));
