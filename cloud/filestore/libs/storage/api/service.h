@@ -148,6 +148,25 @@ struct TEvService
     };
 
     //
+    // UpdateRdmaConnection is sent by IndexTabletProxy when it starts the RDMA
+    // endpoint for its pipe to the tablet of the filesystem, and, with no
+    // endpoint, when it stops that endpoint.
+    //
+
+    struct TUpdateRdmaConnection
+    {
+        const TString FileSystemId;
+        const NCloud::NStorage::NRdma::IClientEndpointPtr Endpoint;
+
+        TUpdateRdmaConnection(
+                TString fileSystemId,
+                NCloud::NStorage::NRdma::IClientEndpointPtr endpoint)
+            : FileSystemId(std::move(fileSystemId))
+            , Endpoint(std::move(endpoint))
+        {}
+    };
+
+    //
     // Events declaration
     //
 
@@ -332,27 +351,9 @@ struct TEvService
         TUnregisterLocalFileStore,
         EvUnregisterLocalFileStore>;
 
-    //
-    // UpdateRdmaConnection is sent by IndexTabletProxy when it starts the RDMA
-    // endpoint for its pipe to the tablet of the filesystem, and, with no
-    // endpoint, when it stops that endpoint.
-    //
-
-    struct TEvUpdateRdmaConnection
-        : public NActors::TEventLocal<
-              TEvUpdateRdmaConnection,
-              EvUpdateRdmaConnection>
-    {
-        const TString FileSystemId;
-        const NCloud::NStorage::NRdma::IClientEndpointPtr Endpoint;
-
-        TEvUpdateRdmaConnection(
-                TString fileSystemId,
-                NCloud::NStorage::NRdma::IClientEndpointPtr endpoint)
-            : FileSystemId(std::move(fileSystemId))
-            , Endpoint(std::move(endpoint))
-        {}
-    };
+    using TEvUpdateRdmaConnection = TRequestEvent<
+        TUpdateRdmaConnection,
+        EvUpdateRdmaConnection>;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
