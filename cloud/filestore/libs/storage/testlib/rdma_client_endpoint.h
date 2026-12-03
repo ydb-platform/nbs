@@ -1,0 +1,167 @@
+#pragma once
+
+#include <cloud/filestore/libs/rdma/protocol.h>
+#include <cloud/filestore/private/api/protos/tablet.pb.h>
+
+#include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/rdma/iface/client.h>
+#include <cloud/storage/core/libs/rdma/iface/protobuf.h>
+#include <cloud/storage/core/libs/rdma/iface/protocol.h>
+
+#include <library/cpp/testing/unittest/registar.h>
+
+#include <util/generic/hash.h>
+#include <util/generic/string.h>
+
+namespace NCloud::NFileStore::NStorage {
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TTestRdmaClientRequest final
+    : public NCloud::NStorage::NRdma::TClientRequest
+{
+    TString In;
+    TString Out;
+
+    TTestRdmaClientRequest(
+            NCloud::NStorage::NRdma::IClientRequestHandlerPtr handler,
+            std::unique_ptr<NCloud::NStorage::NRdma::TNullContext> context,
+            size_t requestBytes,
+            size_t responseBytes)
+        : TClientRequest(std::move(handler), std::move(context))
+        , In(requestBytes, 0)
+        , Out(responseBytes, 0)
+    {
+        RequestBuffer = In;
+        ResponseBuffer = Out;
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+// RDMA endpoint of a client that is not connected to any server: it answers
+// the tablet requests itself.
+struct TTestRdmaClientEndpoint
+    : public NCloud::NStorage::NRdma::IClientEndpoint
+{
+    struct TResponse
+    {
+        ui32 MethodId = 0;
+        TString Record;
+    };
+
+    // refuses to take a request
+    bool Unavailable = false;
+    // fails the requests it has taken
+    bool Failing = false;
+    // answers as an RDMA server that throttles the requests
+    bool Throttling = false;
+
+    // the answers by the event type of the request
+    THashMap<ui32, TResponse> Responses;
+
+    // by the event type of the request
+    THashMap<ui32, ui32> RequestCounts;
+    THashMap<ui32, TString> RequestBodies;
+
+    template <typename TMethod, typename TRecord>
+    void SetResponse(const TRecord& record)
+    {
+        Responses[TMethod::TRequest::EventType] = {
+            .MethodId = TMethod::TResponse::EventType,
+            .Record = record.SerializeAsString()};
+    }
+
+    TResultOrError<NCloud::NStorage::NRdma::TClientRequestPtr> AllocateRequest(
+        NCloud::NStorage::NRdma::IClientRequestHandlerPtr handler,
+        std::unique_ptr<NCloud::NStorage::NRdma::TNullContext> context,
+        size_t requestBytes,
+        size_t responseBytes) override
+    {
+        if (Unavailable) {
+            return MakeError(E_RDMA_UNAVAILABLE, "not connected");
+        }
+
+        return NCloud::NStorage::NRdma::TClientRequestPtr(
+            std::make_unique<TTestRdmaClientRequest>(
+                std::move(handler),
+                std::move(context),
+                requestBytes,
+                responseBytes));
+    }
+
+    ui64 SendRequest(
+        NCloud::NStorage::NRdma::TClientRequestPtr req,
+        TCallContextBasePtr callContext) override
+    {
+        using namespace NCloud::NStorage::NRdma;
+
+        Y_UNUSED(callContext);
+
+        auto [parsed, error] =
+            TTabletRdmaProtocol::Serializer()->Parse(req->RequestBuffer);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(TTabletRdmaProtocol::TabletRequest),
+            parsed.MsgId);
+
+        const ui32 methodId =
+            static_cast<const NProtoPrivate::TTabletRdmaRequest&>(
+                *parsed.Proto).GetMethodId();
+        ++RequestCounts[methodId];
+        RequestBodies[methodId] = TString(parsed.Data);
+
+        auto handler = req->Handler;
+
+        if (Failing || Throttling) {
+            const auto responseBytes = SerializeError(
+                E_REJECTED,
+                "request failed",
+                req->ResponseBuffer);
+            handler->HandleResponse(
+                std::move(req),
+                Throttling ? RDMA_PROTO_THROTTLED : RDMA_PROTO_FAIL,
+                responseBytes);
+            return 0;
+        }
+
+        const auto* response = Responses.FindPtr(methodId);
+        UNIT_ASSERT_C(response, "no response for the request " << methodId);
+
+        NProtoPrivate::TTabletRdmaResponse envelope;
+        envelope.SetMethodId(response->MethodId);
+
+        const size_t dataOffset =
+            TProtoMessageSerializer::SerializeWithDataLength(
+                req->ResponseBuffer,
+                TTabletRdmaProtocol::TabletResponse,
+                0 /* flags */,
+                envelope,
+                response->Record.size());
+        memcpy(
+            const_cast<char*>(req->ResponseBuffer.data()) + dataOffset,
+            response->Record.data(),
+            response->Record.size());
+
+        handler->HandleResponse(
+            std::move(req),
+            RDMA_PROTO_OK,
+            dataOffset + response->Record.size());
+        return 0;
+    }
+
+    void CancelRequest(ui64 clientRequestId) override
+    {
+        Y_UNUSED(clientRequestId);
+    }
+
+    NThreading::TFuture<void> Stop() override
+    {
+        return NThreading::MakeFuture();
+    }
+
+    void TryForceReconnect() override
+    {}
+};
+
+}   // namespace NCloud::NFileStore::NStorage
