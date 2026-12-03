@@ -2628,11 +2628,6 @@ func TestBackupChunkDeleteQueue(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, []string{queued}, got)
 
-			// The page after the queued chunk is empty.
-			rest, err := f.storage.GetBackupChunksToDelete(f.ctx, queued, 10)
-			require.NoError(t, err)
-			require.Empty(t, rest)
-
 			length, err := f.storage.GetBackupChunkDeleteQueueLength(f.ctx)
 			require.NoError(t, err)
 			require.EqualValues(t, 1, length)
@@ -2650,6 +2645,56 @@ func TestBackupChunkDeleteQueue(t *testing.T) {
 			got, err = f.storage.GetBackupChunksToDelete(f.ctx, "", 10)
 			require.NoError(t, err)
 			require.Empty(t, got)
+		})
+	}
+}
+
+// Pages read after the last chunk of the previous page cover the queue in
+// order, without gaps or repeats.
+func TestBackupChunkDeleteQueuePages(t *testing.T) {
+	for _, testCase := range testCasesWithBackupsEnabled() {
+		t.Run(testCase.name, func(t *testing.T) {
+			f := createFixture(t, testCase.backupEnabled)
+			defer f.teardown()
+
+			useS3 := testCase.useS3
+
+			var queued []string
+			for i := 0; i < 5; i++ {
+				snapshotID := fmt.Sprintf("snap%v", i)
+				chunkID := createSnapshotWithChunk(f, snapshotID, useS3)
+				err := f.storage.EnqueueBackupChunks(
+					f.ctx,
+					snapshotID,
+					[]BackupChunkQueueEntry{{
+						SnapshotID:   snapshotID,
+						ChunkID:      chunkID,
+						StoredInS3:   useS3,
+						EncryptedDEK: []byte("dek"),
+					}},
+				)
+				require.NoError(t, err)
+				deleteSnapshot(f, snapshotID)
+				queued = append(queued, chunkID)
+			}
+			sort.Strings(queued)
+
+			var got []string
+			var pageSizes []int
+			after := ""
+			for {
+				page, err := f.storage.GetBackupChunksToDelete(f.ctx, after, 2)
+				require.NoError(t, err)
+				if len(page) == 0 {
+					break
+				}
+				got = append(got, page...)
+				pageSizes = append(pageSizes, len(page))
+				after = page[len(page)-1]
+			}
+
+			require.Equal(t, []int{2, 2, 1}, pageSizes)
+			require.Equal(t, queued, got)
 		})
 	}
 }

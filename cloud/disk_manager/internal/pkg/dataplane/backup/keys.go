@@ -20,10 +20,8 @@ func ImageMetaKey(imageID string) string {
 	return fmt.Sprintf("images/%v/meta.json", imageID)
 }
 
-const chunkKeyPrefix = "chunks/"
-
 func ChunkKey(chunkID string) string {
-	return chunkKeyPrefix + chunkID
+	return fmt.Sprintf("chunks/%v", chunkID)
 }
 
 func ChunkMapKey(snapshotID string) string {

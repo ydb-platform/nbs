@@ -671,12 +671,46 @@ func TestConfirmedDeleteKeys(t *testing.T) {
 		Deleted: []*aws_s3.DeletedObject{
 			{Key: aws.String("chunks/b")},
 			{Key: aws.String("chunks/a")},
+			{Key: aws.String("chunks/d")},
 		},
 		Errors: []*aws_s3.Error{
 			{Key: aws.String("chunks/c"), Code: aws.String("AccessDenied")},
+			// Listed as both deleted and failed: not confirmed.
+			{Key: aws.String("chunks/d"), Code: aws.String("InternalError")},
 		},
 	}
-	deleted, err := confirmedDeleteKeys(result, "chunks/", []string{"a", "b", "c"})
+	deleted, err := confirmedDeleteKeys(
+		result,
+		[]string{"chunks/a", "chunks/b", "chunks/c", "chunks/d"},
+	)
+	require.ErrorContains(t, err, "2 of 4 keys")
 	require.ErrorContains(t, err, "AccessDenied")
-	require.ElementsMatch(t, []string{"a", "b"}, deleted)
+	require.True(t, errors.Is(err, errors.NewEmptyRetriableError()))
+	require.Equal(t, []string{"chunks/a", "chunks/b"}, deleted)
+}
+
+func TestConfirmedDeleteKeysWithoutConfirmation(t *testing.T) {
+	result := &aws_s3.DeleteObjectsOutput{
+		Deleted: []*aws_s3.DeletedObject{{Key: aws.String("chunks/a")}},
+	}
+	deleted, err := confirmedDeleteKeys(
+		result,
+		[]string{"chunks/a", "chunks/b"},
+	)
+	require.ErrorContains(t, err, "1 of 2 keys")
+	require.True(t, errors.Is(err, errors.NewEmptyRetriableError()))
+	require.Equal(t, []string{"chunks/a"}, deleted)
+}
+
+func TestDeleteObjectsChecksKeyCount(t *testing.T) {
+	ctx := context.Background()
+	client := &S3Client{}
+
+	deleted, err := client.DeleteObjects(ctx, "bucket", nil)
+	require.NoError(t, err)
+	require.Empty(t, deleted)
+
+	keys := make([]string, S3MaxDeleteObjectsKeys+1)
+	_, err = client.DeleteObjects(ctx, "bucket", keys)
+	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
 }
