@@ -13,13 +13,18 @@
 #include <contrib/libs/grpc/include/grpc/grpc.h>
 #include <contrib/libs/grpc/include/grpcpp/security/server_credentials.h>
 
+#include <library/cpp/http/simple/http_client.h>
 #include <library/cpp/testing/common/network.h>
 #include <library/cpp/testing/unittest/tests_data.h>
 
+#include <util/datetime/base.h>
 #include <util/folder/tempdir.h>
 #include <util/generic/cast.h>
+#include <util/generic/scope.h>
 #include <util/generic/string.h>
+#include <util/generic/yexception.h>
 #include <util/stream/file.h>
+#include <util/stream/str.h>
 #include <util/string/printf.h>
 
 #include <memory>
@@ -191,6 +196,9 @@ auto MakeSslServerCredentials()
 
 ////////////////////////////////////////////////////////////////////////////////
 
+constexpr TStringBuf BootstrapCountersPath =
+    "/counters/counters=filestore/component=bootstrap/prometheus";
+
 // Needed to mock NodeBroker to allow our dynamic node to register
 class TFakeYdbDiscoveryService final
     : public Ydb::Discovery::V1::DiscoveryService::Service
@@ -200,6 +208,8 @@ private:
     ui64 DynamicNodeIcPort;
 
 public:
+    ui16 MonitoringPort = 0;
+
     TFakeYdbDiscoveryService(ui64 staticNodeIcPort, ui64 dynamicNodeIcPort)
         : StaticNodeIcPort(staticNodeIcPort)
         , DynamicNodeIcPort(dynamicNodeIcPort)
@@ -212,6 +222,21 @@ public:
     {
         Y_UNUSED(ctx);
         Y_UNUSED(req);
+
+        if (MonitoringPort) {
+            // Complete the scrape while the registration RPC is still pending.
+            try {
+                const auto timeout = TDuration::Seconds(2);
+                TStringStream counters;
+                TSimpleHttpClient("127.0.0.1", MonitoringPort, timeout, timeout)
+                    .DoGet(BootstrapCountersPath, &counters);
+                Y_ENSURE(
+                    counters.Str().Contains("\nStartupInProgress 1\n"),
+                    "Expected StartupInProgress=1 during registration");
+            } catch (const yexception& e) {
+                return {grpc::StatusCode::FAILED_PRECONDITION, e.what()};
+            }
+        }
 
         auto* operation = resp->mutable_operation();
         operation->set_ready(true);
@@ -233,6 +258,8 @@ public:
 
         auto* selfNode = result.add_nodes();
         selfNode->set_node_id(1001);
+        // Kikimr reads the lease expiry from its node record.
+        selfNode->set_expire(TInstant::Max().GetValue());
         selfNode->set_address("localhost");
         selfNode->set_host("localhost");
         selfNode->set_port(DynamicNodeIcPort);
@@ -266,8 +293,9 @@ public:
         Stop();
     }
 
-    void Start()
+    void Start(ui16 monitoringPort)
     {
+        Service.MonitoringPort = monitoringPort;
         grpc::ServerBuilder builder;
         builder.RegisterService(&Service);
 
@@ -299,14 +327,15 @@ public:
 
 Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
 {
-    Y_UNIT_TEST(ShouldNotWaitForRequestsWhenNodeLeaseIsExpired)
+    void WithInitializedBootstrap(bool enableMonitoring, auto check)
     {
         TPortManager PortManager;
         const auto staticNodeIcPort = PortManager.GetPort();
         const auto dynamicNodeIcPort = PortManager.GetPort();
+        const ui16 monPort = enableMonitoring ? PortManager.GetPort() : 0;
 
         TestYdbDiscoveryServer ydbDiscoveryServer(staticNodeIcPort, dynamicNodeIcPort);
-        ydbDiscoveryServer.Start();
+        ydbDiscoveryServer.Start(monPort);
 
         auto moduleFactories = std::make_shared<NKikimr::TModuleFactories>();
 
@@ -360,17 +389,34 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
 
             "--use-secure-registration",
         };
+        if (monPort) {
+            // Leave room for both the HTTP connect and read within the RPC.
+            args.insert(
+                args.end(),
+                {"--mon-address", "127.0.0.1",
+                 "--mon-port", ToString(monPort),
+                 "--node-registration-attempts", "1",
+                 "--node-registration-timeout", "10s"});
+        }
 
         TVector<char*> argv;
-        argv.reserve(args.size());
+        argv.reserve(args.size() + 1);
 
         for (auto& arg : args) {
             argv.push_back(arg.begin());
         }
 
-        bootstrap.ParseOptions(argv.size(), argv.data());
+        argv.push_back(nullptr);
+        bootstrap.ParseOptions(args.size(), argv.data());
 
         bootstrap.Init();
+        check(bootstrap, monPort);
+    }
+
+    void CheckNodeLeaseExpiration(TBootstrapVhost& bootstrap, ui16 monPort)
+    {
+        Y_UNUSED(monPort);
+
         bootstrap.Start();
 
         // Emulate NodeBroker lease expiration - it is simpler than creating real
@@ -394,6 +440,39 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
         // terminates the process immediately
         bootstrap.GetShouldContinue().ShouldStop(0);
         bootstrap.Stop();
+    }
+
+    Y_UNIT_TEST(ShouldNotWaitForRequestsWhenNodeLeaseIsExpired)
+    {
+        WithInitializedBootstrap(false, CheckNodeLeaseExpiration);
+    }
+
+    Y_UNIT_TEST(ShouldExposeCountersDuringRegistrationAndHandOverToKikimr)
+    {
+        WithInitializedBootstrap(true, [](TBootstrapVhost& bootstrap, ui16 monPort) {
+            Y_DEFER { bootstrap.Stop(); };
+            bootstrap.Start();
+            const auto timeout = TDuration::Seconds(5);
+            TSimpleHttpClient client("127.0.0.1", monPort, timeout, timeout);
+            const auto deadline = TInstant::Now() + TDuration::Seconds(30);
+
+            // Only Kikimr serves /actors/, and its listener binds asynchronously.
+            for (;;) {
+                try {
+                    client.DoGet("/actors/", nullptr);
+                    break;
+                } catch (const yexception&) {
+                    if (TInstant::Now() >= deadline) {
+                        throw;
+                    }
+                    Sleep(TDuration::MilliSeconds(10));
+                }
+            }
+
+            TStringStream counters;
+            client.DoGet(BootstrapCountersPath, &counters);
+            UNIT_ASSERT_STRING_CONTAINS(counters.Str(), "\nStartupInProgress 0\n");
+        });
     }
 
     // This test asserts that |NodeLeaseExpirationExitCode| has the expected

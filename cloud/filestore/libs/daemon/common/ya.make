@@ -30,6 +30,8 @@ PEERDIR(
     cloud/storage/core/libs/version
 
     library/cpp/lwtrace
+    library/cpp/monlib/dynamic_counters
+    library/cpp/monlib/service
 )
 
 END()

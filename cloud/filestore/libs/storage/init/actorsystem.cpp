@@ -409,6 +409,12 @@ public:
 
 void TActorSystem::Init()
 {
+    // Reuse the startup monitoring's counter tree so Kikimr monitoring keeps
+    // the counters available after handover
+    if (Args.StartupCounters) {
+        Counters = Args.StartupCounters;
+    }
+
     TKikimrRunConfig runConfig(
         *Args.AppConfig,
         Args.NodeId,
