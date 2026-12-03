@@ -324,7 +324,6 @@ void TWriteBackCacheState::UnpinCachedData(ui64 nodeId, TNodeCachedDataPin pin)
     nodeState->CachedDataPins.erase(it);
 
     EvictUnpinnedFlushedEntries(nodeId, *nodeState);
-    CompleteDrainIfNeeded();
 }
 
 TNodeStatePin TWriteBackCacheState::PinNodeStates()
@@ -428,7 +427,6 @@ void TWriteBackCacheState::FlushSucceeded(ui64 nodeId, size_t requestCount)
     TriggerFlushCompletions(nodeState);
     UpdateFlushStatus(nodeId, nodeState);
     EvictUnpinnedFlushedEntries(nodeId, nodeState);
-    CompleteDrainIfNeeded();
 }
 
 EFlushRetryStatus TWriteBackCacheState::FlushFailed(
@@ -654,7 +652,7 @@ void TWriteBackCacheState::UpdateStats() const
     Y_DEBUG_ABORT_UNLESS(
         IsDrained() || IsFailed || !IsDrainRequested() ||
             RequestManager.HasPendingOrCachedRequests(),
-        "Drain completion was not checked after cache becomes empty "
+        "Drain completion was not checked after the cache became empty "
         "(Drained=%d, IsFailed=%d, DrainRequested=%d, "
         "HasPendingOrCachedRequests=%d)",
         IsDrained(),
@@ -904,6 +902,8 @@ void TWriteBackCacheState::EvictUnpinnedFlushedEntries(
     if (shouldProcessPendingRequests) {
         ProcessPendingRequests();
     }
+
+    CompleteDrainIfNeeded();
 }
 
 void TWriteBackCacheState::CheckAndAcquireBarriers(TNodeState& nodeState)
@@ -1169,7 +1169,6 @@ void TWriteBackCacheState::DropCachedData(
     nodeState.HandlesWithReleaseRequests.clear();
 
     EvictUnpinnedFlushedEntries(nodeId, nodeState);
-    CompleteDrainIfNeeded();
 }
 
 void TWriteBackCacheState::FailUnallocatedPendingRequest(
