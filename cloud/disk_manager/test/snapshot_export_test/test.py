@@ -913,7 +913,7 @@ def test_snapshot_export_reads_real_backup_without_disk_services(use_s3):
         assert original_source
         # The backup bucket and destination remain available, disk services do not.
         setup.stop_disk_services()
-        source_args = ("--source=backup", f"--src-disk-id={disk_id}")
+        source_args = ("--source=backup",)
         for snapshot_id, checksum in [(base_id, base_checksum), (incremental_id, incremental_checksum)]:
             prefix = f"backup-success/{snapshot_id}"
             result = setup.export_snapshot_to_s3(
@@ -954,7 +954,6 @@ def test_snapshot_export_reads_real_backup_without_disk_services(use_s3):
 
         for snapshot_id, args in [
             ("missing", source_args),
-            (incremental_id, ("--source=backup", "--src-disk-id=wrong-disk")),
         ]:
             result = setup.export_snapshot_to_s3(
                 snapshot_id,

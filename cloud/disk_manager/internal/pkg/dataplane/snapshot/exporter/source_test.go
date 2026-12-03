@@ -164,7 +164,6 @@ func exportTestBackupSource(
 			newContext(),
 			r,
 			"resource",
-			"disk",
 			registry,
 		)
 	}

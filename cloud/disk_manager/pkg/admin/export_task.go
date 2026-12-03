@@ -239,7 +239,7 @@ func validateExportModeOptions(cmd *cobra.Command, async bool) error {
 	}
 	if async {
 		incompatible = []string{
-			"source", "src-disk-id", "read-workers", "partition", "partition-count",
+			"source", "read-workers", "partition", "partition-count",
 			"s3-progress-file", "s3-credentials-file", "s3-compression", "s3-part-size",
 			"s3-request-timeout", "s3-upload-workers", "s3-max-retries",
 		}

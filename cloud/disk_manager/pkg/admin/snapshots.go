@@ -422,8 +422,8 @@ const exportSnapshotLong = `Export a ready snapshot or image from dataplane
 snapshot storage, or a snapshot from backup S3, to stdout as a raw disk image
 stream or to a user-specified S3 destination.
 
-` + exportStorageLong + `--source=backup discovers the original disk ID from
-chunk map metadata. --src-disk-id can override it for older snapshot backups.
+` + exportStorageLong + `--source=backup finds the backup by the snapshot ID
+alone: its chunk map names the key of its meta.
 It reads SnapshotStorageBackupConfig.S3Config (Endpoint, CredentialsFilePath
 or UseIamToken, Region), S3Bucket, S3KeyPrefix, and optional KekFile and KekId
 from --server-config. Set KekFile and KekId together for encrypted backup
