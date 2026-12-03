@@ -38,7 +38,8 @@ NProto::TError ValidateRequest(const NProto::TSetNodeXAttrRequest& request)
 }
 
 // Classify an enabled POSIX ACL update and validate its value.
-NProto::TError ValidatePosixAcl(const NProto::TSetNodeXAttrRequest& request,
+NProto::TError ValidatePosixAcl(
+    const NProto::TSetNodeXAttrRequest& request,
     TTxIndexTablet::TXattrAcl& acl)
 {
     if (!request.GetHeaders().GetGuestPosixAclEnabled()) {
@@ -97,6 +98,10 @@ void TIndexTabletActor::HandleSetNodeXAttr(
         auto response =
             std::make_unique<TEvService::TSetNodeXAttrMethod::TResponse>(
                 std::move(aclError));
+        CompleteResponse<TEvService::TSetNodeXAttrMethod>(
+            response->Record,
+            msg->CallContext,
+            ctx);
         NCloud::Reply(ctx, *ev, std::move(response));
         return;
     }
@@ -145,7 +150,7 @@ bool TIndexTabletActor::PrepareTx_SetNodeXAttr(
     }
 
     if (args.Acl.Scope == TTxIndexTablet::TXattrAcl::EScope::Default &&
-        !args.Acl.IsToDropAcl() &&
+        !args.Acl.ShouldDropAcl() &&
         args.Node->Attrs.GetType() != NProto::E_DIRECTORY_NODE)
     {
         args.Error = MakeError(
@@ -193,7 +198,7 @@ void TIndexTabletActor::ExecuteTx_SetNodeXAttr(
 
     // A header-only ACL clears the xattr. A minimal access ACL is represented
     // by the mode bits, so it also clears any existing access ACL xattr.
-    const bool dropAcl = args.Acl.IsToDropAcl();
+    const bool dropAcl = args.Acl.ShouldDropAcl();
     if (dropAcl && args.Attr) {
         RemoveNodeAttr(
             *db,
@@ -268,7 +273,7 @@ void TIndexTabletActor::CompleteTx_SetNodeXAttr(
     auto response = std::make_unique<TEvService::TEvSetNodeXAttrResponse>(
         std::move(args.Error));
     response->Record.SetVersion(args.Version);
-    if (!HasError(response->Record.GetError()) && args.Acl.IsToDropAcl()) {
+    if (!HasError(response->Record.GetError()) && args.Acl.ShouldDropAcl()) {
         response->Record.SetXAttrAbsent(true);
     }
 

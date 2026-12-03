@@ -25,11 +25,16 @@ struct TNodeXattrAcl {
     EXattrAclType Type = EXattrAclType::Undefined;
 };
 
+enum class EPosixAclOperation {
+    Inherit,
+    Chmod,
+    DeriveMode,
+};
+
 TResultOrError<TNodeXattrAcl> ReconcilePosixAclWithMode(
     const TString& xattrAcl,
-    const ui32& srcMode,
-    const bool overwriteAclPermsFromMode,
-    const bool dontCalculateXattrAcl);
+    const ui32 srcMode,
+    EPosixAclOperation operation);
 
 inline TResultOrError<TNodeXattrAcl> GetChildXattrAcl(
     const TString& xattrAcl,
@@ -38,8 +43,7 @@ inline TResultOrError<TNodeXattrAcl> GetChildXattrAcl(
     return ReconcilePosixAclWithMode(
         xattrAcl,
         mode,
-        false /* overwriteAclPermsFromMode */,
-        false /* dontCalculateXattrAcl */);
+        EPosixAclOperation::Inherit);
 }
 
 inline TResultOrError<TNodeXattrAcl> RewriteXattrAclPermByMode(
@@ -48,8 +52,7 @@ inline TResultOrError<TNodeXattrAcl> RewriteXattrAclPermByMode(
     return ReconcilePosixAclWithMode(
         xattrAcl,
         mode,
-        true /* overwriteAclPermsFromMode */,
-        false /* dontCalculateXattrAcl */);
+        EPosixAclOperation::Chmod);
 }
 
 inline TResultOrError<TNodeXattrAcl> GetModeByXattrAcl(const TString& xattrAcl)
@@ -57,8 +60,7 @@ inline TResultOrError<TNodeXattrAcl> GetModeByXattrAcl(const TString& xattrAcl)
     return ReconcilePosixAclWithMode(
         xattrAcl,
         S_IRWXU | S_IRWXG | S_IRWXO,
-        false /* overwriteAclPermsFromMode */,
-        true /* dontCalculateXattrAcl */);
+        EPosixAclOperation::DeriveMode);
 }
 
 constexpr TStringBuf PosixAclAccessXAttr = "system.posix_acl_access";

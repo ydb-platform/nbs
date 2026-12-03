@@ -1844,7 +1844,7 @@ struct TTxIndexTablet
         EXattrAclType Type = EXattrAclType::Undefined;
         ui32 Mode = 0;
 
-        bool IsToDropAcl() const
+        bool ShouldDropAcl() const
         {
             return (Scope == EScope::Default &&
                     Type == EXattrAclType::HeaderOnly) ||

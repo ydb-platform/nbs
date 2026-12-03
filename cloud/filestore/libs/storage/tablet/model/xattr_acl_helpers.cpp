@@ -110,14 +110,17 @@ void PosixAclToXattr(const TVector<posix_acl_xattr_entry>& acls, TString& value)
 
 }   // namespace
 
-// Validate the POSIX ACL xattr and reconcile its permissions with the file
-// mode. In overwrite mode, copy the requested mode bits into the corresponding
-// ACL entries. Otherwise, intersect the corresponding permissions.
+// Validate a POSIX ACL xattr and reconcile it with the file mode.
+// EPosixAclOperation::Inherit intersects the requested child mode with the
+// parent ACL permissions.
+// EPosixAclOperation::Chmod copies the requested mode bits into the
+// corresponding ACL entries.
+// EPosixAclOperation::DeriveMode computes the mode bits from the ACL and
+// leaves the output xattr empty.
 TResultOrError<TNodeXattrAcl> ReconcilePosixAclWithMode(
     const TString& xattrAcl,
-    const ui32& srcMode,
-    const bool overwriteAclPermsFromMode,
-    const bool dontCalculateXattrAcl)
+    const ui32 srcMode,
+    EPosixAclOperation operation)
 {
     TVector<posix_acl_xattr_entry> acls;
 
@@ -160,7 +163,7 @@ TResultOrError<TNodeXattrAcl> ReconcilePosixAclWithMode(
                 }
                 state = ACL_USER;
 
-                if (overwriteAclPermsFromMode) {
+                if (operation == EPosixAclOperation::Chmod) {
                     acl.e_perm = s_irwxo_16;
                 }
                 acl.e_perm &= static_cast<__le16>(mode >> 6) | ~s_irwxo_16;
@@ -211,7 +214,7 @@ TResultOrError<TNodeXattrAcl> ReconcilePosixAclWithMode(
                 }
                 state = 0;
 
-                if (overwriteAclPermsFromMode) {
+                if (operation == EPosixAclOperation::Chmod) {
                     acl.e_perm = s_irwxo_16;
                 }
                 acl.e_perm &= static_cast<__le16>(mode) | ~s_irwxo_16;
@@ -228,16 +231,13 @@ TResultOrError<TNodeXattrAcl> ReconcilePosixAclWithMode(
 
     if (maskObj) {
         // Extended ACL: group mode bits come from ACL_MASK.
-        if (overwriteAclPermsFromMode) {
+        if (operation == EPosixAclOperation::Chmod) {
             maskObj->e_perm = s_irwxo_16;
         }
         maskObj->e_perm &= static_cast<__le16>(mode >> 3) | ~s_irwxo_16;
         mode &= static_cast<ui32>(maskObj->e_perm << 3) | ~s_irwxg_32;
 
         result.Type = EXattrAclType::Extended;
-        if (!dontCalculateXattrAcl) {
-            PosixAclToXattr(acls, result.Acl);
-        }
     } else {
         // Minimal ACL: group mode bits come from ACL_GROUP_OBJ.
         if (!groupObj) {
@@ -247,17 +247,20 @@ TResultOrError<TNodeXattrAcl> ReconcilePosixAclWithMode(
         }
         result.Type = EXattrAclType::Minimal;
 
-        if (overwriteAclPermsFromMode && !dontCalculateXattrAcl) {
+        if (operation == EPosixAclOperation::Chmod) {
             groupObj->e_perm = s_irwxo_16;
         }
         groupObj->e_perm &= static_cast<__le16>(mode >> 3) | ~s_irwxo_16;
         mode &= static_cast<ui32>(groupObj->e_perm << 3) | ~s_irwxg_32;
+    }
 
-        // Preserve the existing access ACL when updating its permissions, even
-        // if the ACL is minimal
-        if (overwriteAclPermsFromMode && !dontCalculateXattrAcl) {
-            PosixAclToXattr(acls, result.Acl);
-        }
+    // Chmod rewrites existing ACLs, including minimal ones. Inheritance
+    // stores only extended ACLs because the mode represents minimal ones.
+    if (operation == EPosixAclOperation::Chmod ||
+        (operation == EPosixAclOperation::Inherit &&
+         result.Type == EXattrAclType::Extended))
+    {
+        PosixAclToXattr(acls, result.Acl);
     }
 
     result.Mode = (srcMode & ~(s_irwxo_32 | s_irwxu_32 | s_irwxg_32)) | mode;

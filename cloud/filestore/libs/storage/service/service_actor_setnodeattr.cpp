@@ -24,7 +24,7 @@ void TStorageServiceActor::HandleSetNodeAttr(
         ctx,
         ev,
         false /* forceBehaveAsShard */,
-        ev->Get()->Record.GetNodeId(),
+        msg->Record.GetNodeId(),
         session);
 }
 

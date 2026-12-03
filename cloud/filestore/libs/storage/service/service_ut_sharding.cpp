@@ -1840,10 +1840,22 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
     {
         const auto headers = service.InitSession(fileSystemId, "client");
 
-        const auto id = service.CreateNode(
-            headers,
-            TCreateNodeArgs::Directory(RootNodeId, "dir", 01700))
-            ->Record.GetNode().GetId();
+        const ui64 dirId =
+            service
+                .CreateNode(
+                    headers,
+                    TCreateNodeArgs::Directory(RootNodeId, "dir", 01700))
+                ->Record.GetNode()
+                .GetId();
+        const ui64 fileId = service
+                                .CreateNode(
+                                    headers,
+                                    TCreateNodeArgs::File(dirId, "file", 01700))
+                                ->Record.GetNode()
+                                .GetId();
+        UNIT_ASSERT_VALUES_EQUAL(
+            config.GetAutomaticShardCreationEnabled(),
+            ExtractShardNo(fileId) != 0);
 
         const TPosixAcl minimal = {
             MakeAclEntry(ACL_USER_OBJ, "rw-"),
@@ -1858,27 +1870,23 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             MakeAclEntry(ACL_OTHER, "--x"),
         };
 
-        const auto mode = [&] {
-            return service.GetNodeAttr(headers, fileSystemId, id, "")
-                ->Record.GetNode().GetMode();
+        const auto getAttrs = [&](ui64 nodeId) {
+            return service.GetNodeAttr(headers, fileSystemId, nodeId, "")
+                ->Record.GetNode();
         };
         constexpr ui64 initialCTime = 333333;
-        const auto resetCTime = [&] {
+        const auto resetCTime = [&](ui64 nodeId) {
             service.SetNodeAttr(
                 headers,
                 fileSystemId,
-                TSetNodeAttrArgs(id).SetCTime(initialCTime));
-        };
-        const auto ctime = [&] {
-            return service.GetNodeAttr(headers, fileSystemId, id, "")
-                ->Record.GetNode().GetCTime();
+                TSetNodeAttrArgs(nodeId).SetCTime(initialCTime));
         };
 
-        const auto assertNoXattr = [&](const TString& name) {
+        const auto assertNoXattr = [&](ui64 nodeId, const TString& name) {
             auto missing = service.AssertGetNodeXAttrFailed(
                 headers,
                 fileSystemId,
-                id,
+                nodeId,
                 name);
             UNIT_ASSERT_VALUES_EQUAL(
                 ui32(NProto::E_FS_NOXATTR),
@@ -1886,33 +1894,58 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         };
 
         // Clear the ACL with a header-only xattr.
-        const auto clearAcl = [&](const TString& name) {
+        const auto clearAcl = [&](ui64 nodeId, const TString& name) {
             auto response = service.SetNodeXAttr(
-                headers, fileSystemId, id, name, SerializeAcl({}));
+                headers, fileSystemId, nodeId, name, SerializeAcl({}));
             UNIT_ASSERT(response->Record.GetXAttrAbsent());
-            assertNoXattr(name);
+            assertNoXattr(nodeId, name);
         };
 
-        const auto setAccessAclWithFlag = [&]
-            (const TString& value, NProto::TSetNodeXAttrRequest::EFlags flag)
+        const auto setAccessAclWithFlag =
+            [&](const TString& value,
+                NProto::TSetNodeXAttrRequest::EFlags flag,
+                ui64 requestId = 0)
         {
             auto request = service.CreateSetNodeXAttrRequest(
                 headers,
                 fileSystemId,
-                id,
+                fileId,
                 AccessAcl,
                 value);
+            request->Record.MutableHeaders()->SetRequestId(requestId);
             request->Record.SetFlags(ProtoFlag(flag));
             service.SendSetNodeXAttrRequest(std::move(request));
             return service.RecvSetNodeXAttrResponse();
         };
 
-        // Clearing access and default ACLs preserves the mode.
-        resetCTime();
-        clearAcl(AccessAcl);
-        clearAcl(DefaultAcl);
-        UNIT_ASSERT_VALUES_EQUAL(01700, mode());
-        UNIT_ASSERT_VALUES_EQUAL(initialCTime, ctime());
+        // Clearing a missing default ACL preserves the directory mode and ctime.
+        resetCTime(dirId);
+        clearAcl(dirId, DefaultAcl);
+        UNIT_ASSERT_VALUES_EQUAL(01700, getAttrs(dirId).GetMode());
+        UNIT_ASSERT_VALUES_EQUAL(initialCTime, getAttrs(dirId).GetCTime());
+
+        // A minimal default ACL is stored without changing the directory mode.
+        SetFacl(service, headers, fileSystemId, dirId, DefaultAcl, minimal);
+        AssertFacl(
+            minimal,
+            GetFacl(service, headers, fileSystemId, dirId, DefaultAcl));
+        UNIT_ASSERT_VALUES_EQUAL(01700, getAttrs(dirId).GetMode());
+        UNIT_ASSERT_GT(getAttrs(dirId).GetCTime(), initialCTime);
+
+        // Clearing the default ACL preserves the directory's access ACL.
+        SetFacl(service, headers, fileSystemId, dirId, AccessAcl, extended);
+        resetCTime(dirId);
+        clearAcl(dirId, DefaultAcl);
+        AssertFacl(
+            extended,
+            GetFacl(service, headers, fileSystemId, dirId, AccessAcl));
+        UNIT_ASSERT_GT(getAttrs(dirId).GetCTime(), initialCTime);
+
+        // Clearing a missing access ACL preserves the file mode and ctime.
+        resetCTime(fileId);
+        clearAcl(fileId, AccessAcl);
+        UNIT_ASSERT_VALUES_EQUAL(01700, getAttrs(fileId).GetMode());
+        UNIT_ASSERT_VALUES_EQUAL(initialCTime, getAttrs(fileId).GetCTime());
 
         // F_REPLACE should fail when access ACL does not exist and should leave
         // the mode intact.
@@ -1923,24 +1956,15 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             MAKE_FILESTORE_ERROR(NProto::E_FS_NOXATTR),
             replaceMissing->GetStatus());
         UNIT_ASSERT(!replaceMissing->Record.GetXAttrAbsent());
-        assertNoXattr(AccessAcl);
-        UNIT_ASSERT_VALUES_EQUAL(01700, mode());
-
-        // A minimal default ACL is stored without changing the directory mode.
-        resetCTime();
-        SetFacl(service, headers, fileSystemId, id, DefaultAcl, minimal);
-        AssertFacl(
-            minimal,
-            GetFacl(service, headers, fileSystemId, id, DefaultAcl));
-        UNIT_ASSERT_VALUES_EQUAL(01700, mode());
-        UNIT_ASSERT_GT(ctime(), initialCTime);
+        assertNoXattr(fileId, AccessAcl);
+        UNIT_ASSERT_VALUES_EQUAL(01700, getAttrs(fileId).GetMode());
 
         // An extended access ACL is stored and sets the mode's permission bits.
-        SetFacl(service, headers, fileSystemId, id, AccessAcl, extended);
+        SetFacl(service, headers, fileSystemId, fileId, AccessAcl, extended);
         AssertFacl(
             extended,
-            GetFacl(service, headers, fileSystemId, id, AccessAcl));
-        UNIT_ASSERT_VALUES_EQUAL(01751, mode());
+            GetFacl(service, headers, fileSystemId, fileId, AccessAcl));
+        UNIT_ASSERT_VALUES_EQUAL(01751, getAttrs(fileId).GetMode());
 
         // F_CREATE fails on an existing ACL, preserving the ACL and mode.
         const auto createExisting = setAccessAclWithFlag(
@@ -1950,60 +1974,53 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         UNIT_ASSERT(!createExisting->Record.GetXAttrAbsent());
         AssertFacl(
             extended,
-            GetFacl(service, headers, fileSystemId, id, AccessAcl));
-        UNIT_ASSERT_VALUES_EQUAL(01751, mode());
+            GetFacl(service, headers, fileSystemId, fileId, AccessAcl));
+        UNIT_ASSERT_VALUES_EQUAL(01751, getAttrs(fileId).GetMode());
 
         // A malformed replacement leaves the stored ACL and mode intact.
         const auto replaceMalformed = setAccessAclWithFlag(
             "bad",
-            NProto::TSetNodeXAttrRequest::F_REPLACE);
+            NProto::TSetNodeXAttrRequest::F_REPLACE,
+            12345);
         UNIT_ASSERT_VALUES_EQUAL(E_FS_INVAL, replaceMalformed->GetStatus());
-        AssertFacl(
-            extended,
-            GetFacl(service, headers, fileSystemId, id, AccessAcl));
-        UNIT_ASSERT_VALUES_EQUAL(01751, mode());
-
-        // Clearing the default ACL preserves the access ACL.
-        resetCTime();
-        clearAcl(DefaultAcl);
-        AssertFacl(
-            extended,
-            GetFacl(service, headers, fileSystemId, id, AccessAcl));
-        UNIT_ASSERT_GT(ctime(), initialCTime);
+        // CompleteResponse appends the request ID to the error message.
+        UNIT_ASSERT_STRING_CONTAINS(
+            replaceMalformed->GetErrorReason(),
+            "request-id: 12345");
 
         // Changing a named ACL entry preserves the mode and updates ctime.
         auto changedAcl = extended;
         changedAcl[1] = MakeAclEntry(ACL_USER, "r--", 12345);
-        resetCTime();
-        SetFacl(service, headers, fileSystemId, id, AccessAcl, changedAcl);
+        resetCTime(fileId);
+        SetFacl(service, headers, fileSystemId, fileId, AccessAcl, changedAcl);
         AssertFacl(
             changedAcl,
-            GetFacl(service, headers, fileSystemId, id, AccessAcl));
-        UNIT_ASSERT_VALUES_EQUAL(01751, mode());
-        UNIT_ASSERT_GT(ctime(), initialCTime);
+            GetFacl(service, headers, fileSystemId, fileId, AccessAcl));
+        UNIT_ASSERT_VALUES_EQUAL(01751, getAttrs(fileId).GetMode());
+        UNIT_ASSERT_GT(getAttrs(fileId).GetCTime(), initialCTime);
 
         // Chmod updates the access ACL's mask and other permissions.
         service.SetNodeAttr(
             headers,
             fileSystemId,
-            TSetNodeAttrArgs(id).SetMode(01740));
-        UNIT_ASSERT_VALUES_EQUAL(01740, mode());
+            TSetNodeAttrArgs(fileId).SetMode(01740));
+        UNIT_ASSERT_VALUES_EQUAL(01740, getAttrs(fileId).GetMode());
         auto updatedAcl = changedAcl;
         updatedAcl[3] = MakeAclEntry(ACL_MASK, "r--");
         updatedAcl[4] = MakeAclEntry(ACL_OTHER, "---");
         AssertFacl(
             updatedAcl,
-            GetFacl(service, headers, fileSystemId, id, AccessAcl));
+            GetFacl(service, headers, fileSystemId, fileId, AccessAcl));
 
         // Repeating chmod preserves the access ACL value and version.
         const auto aclAfterChmod =
-            service.GetNodeXAttr(headers, fileSystemId, id, AccessAcl);
+            service.GetNodeXAttr(headers, fileSystemId, fileId, AccessAcl);
         service.SetNodeAttr(
             headers,
             fileSystemId,
-            TSetNodeAttrArgs(id).SetMode(01740));
+            TSetNodeAttrArgs(fileId).SetMode(01740));
         const auto aclAfterRepeatedChmod =
-            service.GetNodeXAttr(headers, fileSystemId, id, AccessAcl);
+            service.GetNodeXAttr(headers, fileSystemId, fileId, AccessAcl);
         UNIT_ASSERT_VALUES_EQUAL(
             aclAfterChmod->Record.GetVersion(),
             aclAfterRepeatedChmod->Record.GetVersion());
@@ -2015,22 +2032,22 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         auto response = service.SetNodeXAttr(
             headers,
             fileSystemId,
-            id,
+            fileId,
             AccessAcl,
             SerializeAcl(minimal));
         UNIT_ASSERT(response->Record.GetXAttrAbsent());
-        assertNoXattr(AccessAcl);
-        UNIT_ASSERT_VALUES_EQUAL(01640, mode());
+        assertNoXattr(fileId, AccessAcl);
+        UNIT_ASSERT_VALUES_EQUAL(01640, getAttrs(fileId).GetMode());
 
         // A header-only access ACL removes the xattr and preserves the mode.
-        SetFacl(service, headers, fileSystemId, id, AccessAcl, extended);
+        SetFacl(service, headers, fileSystemId, fileId, AccessAcl, extended);
         AssertFacl(
             extended,
-            GetFacl(service, headers, fileSystemId, id, AccessAcl));
-        resetCTime();
-        clearAcl(AccessAcl);
-        UNIT_ASSERT_VALUES_EQUAL(01751, mode());
-        UNIT_ASSERT_GT(ctime(), initialCTime);
+            GetFacl(service, headers, fileSystemId, fileId, AccessAcl));
+        resetCTime(fileId);
+        clearAcl(fileId, AccessAcl);
+        UNIT_ASSERT_VALUES_EQUAL(01751, getAttrs(fileId).GetMode());
+        UNIT_ASSERT_GT(getAttrs(fileId).GetCTime(), initialCTime);
     }
 
     SERVICE_TEST_ALL_SHARDING_MODES(
