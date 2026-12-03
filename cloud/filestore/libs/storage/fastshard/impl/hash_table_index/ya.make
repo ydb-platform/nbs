@@ -48,6 +48,7 @@ PEERDIR(
     cloud/filestore/private/api/protos
 
     cloud/fastshard/libs/storage_group
+    cloud/fastshard/public/api/protos
 
     cloud/storage/core/libs/filesystem
 )

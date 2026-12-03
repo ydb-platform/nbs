@@ -120,7 +120,7 @@ private:
         ui64 cookie,
         const TRecord& record);
 
-    NProtoPrivate::TStorageDevice ToStorageDevice(
+    NCloud::NProto::TStorageDevice ToStorageDevice(
         NBlockStore::NProto::TDeviceConfig&& device) const;
 
     FILESTORE_DISK_REGISTRY_PROXY_REQUESTS(
@@ -438,12 +438,12 @@ void TDiskRegistryProxyActor::ReplyNoFields(
     }
 }
 
-NProtoPrivate::TStorageDevice TDiskRegistryProxyActor::ToStorageDevice(
+NCloud::NProto::TStorageDevice TDiskRegistryProxyActor::ToStorageDevice(
     NBlockStore::NProto::TDeviceConfig&& device) const
 {
     auto& endpoint = *device.MutableJournalledEndpoint();
 
-    NProtoPrivate::TStorageDevice storageDevice;
+    NCloud::NProto::TStorageDevice storageDevice;
     storageDevice.SetHost(std::move(*endpoint.MutableHost()));
     storageDevice.SetPort(endpoint.GetPort());
     storageDevice.SetDeviceId(std::move(*device.MutableDeviceUUID()));

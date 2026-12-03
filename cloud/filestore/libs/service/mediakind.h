@@ -17,9 +17,10 @@ namespace NCloud::NFileStore {
 TResultOrError<NCloud::NProto::EStorageMediaKind> ParseFileStoreMediaKind(
     TStringBuf s);
 
-TString FastShardStorageKindToString(NProto::EFastShardStorageKind kind);
+TString FastShardStorageKindToString(
+    NCloud::NProto::EFastShardStorageKind kind);
 
-TResultOrError<NProto::EFastShardStorageKind> ParseFastShardStorageKind(
+TResultOrError<NCloud::NProto::EFastShardStorageKind> ParseFastShardStorageKind(
     TStringBuf s);
 
 }   // namespace NCloud::NFileStore

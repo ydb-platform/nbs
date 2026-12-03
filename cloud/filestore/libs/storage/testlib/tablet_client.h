@@ -415,7 +415,7 @@ public:
         const TString& mainFsId,
         bool directoryCreationInShardsEnabled = false,
         TVector<TString> shardIds = {},
-        NProtoPrivate::TFastShardConfig fastShardConfig = {},
+        NCloud::NProto::TFastShardConfig fastShardConfig = {},
         bool isFastShard = false)
     {
         auto request =

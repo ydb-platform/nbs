@@ -9,7 +9,7 @@ IFileSystemShardPtr CreateHashTableIndexFileSystemShard(
     ui32 shardNo,
     ui64 generation,
     NCloud::NFastShard::IStorageGroupPtr storageGroup,
-    const NProtoPrivate::TPersistentFastShardConfig& config)
+    const NCloud::NProto::TPersistentFastShardConfig& config)
 {
     Y_UNUSED(fileSystemId, shardNo, generation, storageGroup, config);
 

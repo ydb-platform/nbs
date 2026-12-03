@@ -10,11 +10,11 @@ PEERDIR(
     cloud/fastshard/libs/bootstrap
     cloud/fastshard/libs/sn/testlib
     cloud/fastshard/libs/storage_group
+    cloud/fastshard/public/api/protos
 
     cloud/filestore/libs/storage/fastshard/iface
     cloud/filestore/libs/storage/fastshard/impl/factory
     cloud/filestore/libs/storage/fastshard/impl/hash_table_index
-    cloud/filestore/private/api/protos
 
     cloud/storage/core/libs/common
     cloud/storage/core/libs/filesystem

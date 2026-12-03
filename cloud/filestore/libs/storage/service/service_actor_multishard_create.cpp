@@ -652,7 +652,7 @@ STFUNC(TMultiShardCreateActor::StateWork)
 TVector<TMultiShardCreateConfig::TShardConfig> ConvertToShardConfigs(
     TVector<NKikimrFileStore::TConfig> ordinaryShards,
     TVector<NKikimrFileStore::TConfig> fastShards,
-    std::optional<NProto::EFastShardStorageKind> fastShardStorageKind)
+    std::optional<NCloud::NProto::EFastShardStorageKind> fastShardStorageKind)
 {
     using TShardTopology = NProtoPrivate::TShardTopology;
 

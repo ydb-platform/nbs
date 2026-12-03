@@ -1,5 +1,6 @@
 syntax = "proto3";
 
+import "cloud/fastshard/public/api/protos/shard.proto";
 import "cloud/filestore/public/api/protos/headers.proto";
 import "cloud/storage/core/protos/error.proto";
 import "cloud/storage/core/protos/media.proto";
@@ -193,20 +194,6 @@ message TFileStoreStats
 };
 
 ////////////////////////////////////////////////////////////////////////////////
-// Fast shard storage kind.
-
-enum EFastShardStorageKind
-{
-    // Non-replicated, a single device.
-    FAST_SHARD_STORAGE_NONREPL = 0;
-
-    // Mirrors every write into all devices but acks after n/m write acks.
-    // Reads are served by any device that has caught up to the last
-    // quorum-acked record.
-    FAST_SHARD_STORAGE_QUORUM_MIRROR = 1;
-}
-
-////////////////////////////////////////////////////////////////////////////////
 // CreateFileStore request/response
 
 message TCreateFileStoreRequest
@@ -237,7 +224,8 @@ message TCreateFileStoreRequest
     uint32 FastShardCount = 11;
 
     // Storage kind of the fast shards.
-    optional EFastShardStorageKind FastShardStorageKind = 12;
+    optional NCloud.NProto.EFastShardStorageKind
+        FastShardStorageKind = 12;
 }
 
 message TCreateFileStoreResponse

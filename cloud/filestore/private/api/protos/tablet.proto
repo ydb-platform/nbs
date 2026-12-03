@@ -9,6 +9,7 @@
 //
 syntax = "proto3";
 
+import "cloud/fastshard/public/api/protos/shard.proto";
 import "cloud/storage/core/protos/compressed_bitmap.proto";
 import "cloud/storage/core/protos/error.proto";
 import "cloud/storage/core/protos/media.proto";
@@ -865,7 +866,7 @@ message TShardTopology
         uint64 TabletId = 4;
 
         oneof Data {
-            TFastShardConfig FastShardConfig = 100;
+            NCloud.NProto.TFastShardConfig FastShardConfig = 100;
         };
     }
 
@@ -876,55 +877,6 @@ message TConfigureShardsResponse
 {
     // Optional error, set only if error happened.
     NCloud.NProto.TError Error = 1;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-// FastShard config.
-//
-// Experimental. This API is subject to change in the future.
-
-message TStorageDevice
-{
-    string Host = 1;
-    uint32 Port = 2;
-    string DeviceId = 3;
-}
-
-message TStorageGroup
-{
-    repeated TStorageDevice Devices = 1;
-    NProto.EFastShardStorageKind Type = 2;
-}
-
-message TPersistentFastShardConfig
-{
-    repeated TStorageGroup StorageGroups = 1;
-    uint64 NodesPerGroup = 2;
-    uint64 ExpectedGroupCapacity = 3;
-
-    // Retry policy for storage node requests. Zero values mean defaults:
-    // 5min total timeout, 500ms backoff increment.
-    uint64 RetryTotalTimeoutMs = 4;
-    uint64 RetryBackoffIncrementMs = 5;
-
-    uint32 PageSize = 6;
-
-    // Shard PageStore data page cache size (metadata pages are always cached).
-    uint32 MaxCachedDataPages = 7;
-}
-
-message TMemFastShardConfig
-{
-    bool CreateNodeUponAccess = 1;
-}
-
-message TFastShardConfig
-{
-    oneof Config
-    {
-        TPersistentFastShardConfig PersistentConfig = 1;
-        TMemFastShardConfig MemConfig = 2;
-    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -963,7 +915,7 @@ message TConfigureAsShardRequest
     // FastShardConfig to determine where and how to store the files instead of
     // using BlobStorage.
     bool IsFastShard = 10;
-    TFastShardConfig FastShardConfig = 11;
+    NCloud.NProto.TFastShardConfig FastShardConfig = 11;
 
     TShardTopology ShardTopology = 12;
 }

@@ -74,7 +74,7 @@ NProto::TError ValidateFastShards(
     }
 
     const auto storageKind = request.GetFastShardStorageKind();
-    if (!NProto::EFastShardStorageKind_IsValid(storageKind)) {
+    if (!NCloud::NProto::EFastShardStorageKind_IsValid(storageKind)) {
         return MakeError(
             E_ARGUMENT,
             TStringBuilder()

@@ -40,14 +40,14 @@ auto MakeAllocateDevicesRequest(
     ui64 tabletId,
     const TString& cloudId,
     const TString& folderId,
-    NProto::EFastShardStorageKind storageKind)
+    NCloud::NProto::EFastShardStorageKind storageKind)
     -> std::unique_ptr<TEvDiskRegistryProxy::TEvAllocateDevicesRequest>;
 
-TResultOrError<NProtoPrivate::TFastShardConfig> MakeFastShardConfig(
+TResultOrError<NCloud::NProto::TFastShardConfig> MakeFastShardConfig(
     const TStorageConfig& config,
     const TString& shardId,
     const TEvDiskRegistryProxy::TDeviceLayout& layout,
-    NProto::EFastShardStorageKind storageKind,
+    NCloud::NProto::EFastShardStorageKind storageKind,
     ui32 blockSize);
 
 // Destroys the fast shards and then deallocates their devices. A shard without

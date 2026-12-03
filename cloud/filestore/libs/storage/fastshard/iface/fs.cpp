@@ -66,8 +66,8 @@ struct TFileSystemShardStub: IFileSystemShard
     }
 
     [[nodiscard]] NCloud::NProto::TError ValidateConfigUpdate(
-        const NProtoPrivate::TFastShardConfig&,
-        const NProtoPrivate::TFastShardConfig&) const override
+        const NCloud::NProto::TFastShardConfig&,
+        const NCloud::NProto::TFastShardConfig&) const override
     {
         return {};
     }

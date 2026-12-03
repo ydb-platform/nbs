@@ -2,13 +2,13 @@
 
 #include <cloud/filestore/libs/storage/fastshard/iface/public.h>
 
-namespace NCloud::NFileStore::NProtoPrivate {
+namespace NCloud::NProto {
 
 ////////////////////////////////////////////////////////////////////////////////
 
 class TMemFastShardConfig;
 
-}   // namespace NCloud::NFileStore::NProtoPrivate
+}   // namespace NCloud::NProto
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
@@ -16,6 +16,6 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
 
 IFileSystemShardPtr CreateMemFileSystemShard(
     ui32 shardNo,
-    const NProtoPrivate::TMemFastShardConfig& config);
+    const NCloud::NProto::TMemFastShardConfig& config);
 
 }   // namespace NCloud::NFileStore::NStorage::NFastShard

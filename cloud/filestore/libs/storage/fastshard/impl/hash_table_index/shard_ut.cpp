@@ -1,12 +1,12 @@
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/factory/group_factory.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/hash_table_index/shard.h>
-#include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/fastshard/libs/sn/impl/storage_node.h>
 #include <cloud/fastshard/libs/sn/server/server.h>
 #include <cloud/fastshard/libs/sn/testlib/fake_storage_node.h>
 #include <cloud/fastshard/libs/sn/testlib/silk_env.h>
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/helpers.h>
@@ -98,7 +98,7 @@ struct TStorageFixture
 {
     static constexpr ui32 NodeCount = 1;
     TVector<TStorageNodeFixture> Nodes;
-    NProtoPrivate::TPersistentFastShardConfig Config;
+    NCloud::NProto::TPersistentFastShardConfig Config;
     IFileSystemShardPtr Shard;
 
     TStorageFixture()

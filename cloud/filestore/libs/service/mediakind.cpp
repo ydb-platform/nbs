@@ -26,27 +26,27 @@ TResultOrError<NCloud::NProto::EStorageMediaKind> ParseFileStoreMediaKind(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TString FastShardStorageKindToString(NProto::EFastShardStorageKind kind)
+TString FastShardStorageKindToString(NCloud::NProto::EFastShardStorageKind kind)
 {
     switch (kind) {
-        case NProto::FAST_SHARD_STORAGE_NONREPL:
+        case NCloud::NProto::FAST_SHARD_STORAGE_NONREPL:
             return "nonrepl";
-        case NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR:
+        case NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR:
             return "quorum_mirror";
         default:
             return "unknown";
     }
 }
 
-TResultOrError<NProto::EFastShardStorageKind> ParseFastShardStorageKind(
+TResultOrError<NCloud::NProto::EFastShardStorageKind> ParseFastShardStorageKind(
     TStringBuf s)
 {
     if (s == "nonrepl") {
-        return NProto::FAST_SHARD_STORAGE_NONREPL;
+        return NCloud::NProto::FAST_SHARD_STORAGE_NONREPL;
     }
 
     if (s == "quorum_mirror") {
-        return NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR;
+        return NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR;
     }
 
     return MakeError(

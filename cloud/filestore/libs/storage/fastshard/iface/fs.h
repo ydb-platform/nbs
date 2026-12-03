@@ -8,6 +8,8 @@
 #include <cloud/filestore/public/api/protos/node.pb.h>
 #include <cloud/filestore/public/api/protos/session.pb.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/common/error.h>
 
 #include <library/cpp/threading/future/future.h>
@@ -129,8 +131,8 @@ struct IFileSystemShard
      * @param newConfig - proposed updated fastshard config.
      */
     [[nodiscard]] virtual NProto::TError ValidateConfigUpdate(
-        const NProtoPrivate::TFastShardConfig& oldConfig,
-        const NProtoPrivate::TFastShardConfig& newConfig) const = 0;
+        const NCloud::NProto::TFastShardConfig& oldConfig,
+        const NCloud::NProto::TFastShardConfig& newConfig) const = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -141,7 +143,7 @@ struct IFileSystemShardFactory
 
     virtual TResultOrError<IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
-        const NProtoPrivate::TFastShardConfig& config,
+        const NCloud::NProto::TFastShardConfig& config,
         ui32 shardNo,
         ui64 generation) = 0;
 };

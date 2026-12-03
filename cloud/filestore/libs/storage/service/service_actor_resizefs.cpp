@@ -49,7 +49,7 @@ struct TExistingShards
     ui32 OrdinaryCount = 0;
     ui32 FastCount = 0;
     ui64 FastCapacity = 0;
-    std::optional<NProto::EFastShardStorageKind> FastStorageKind;
+    std::optional<NCloud::NProto::EFastShardStorageKind> FastStorageKind;
 };
 
 // The shards that the request adds.

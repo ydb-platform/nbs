@@ -36,13 +36,13 @@ struct TEvDiskRegistryProxy
     struct TDeviceMigration
     {
         TString SourceUUID;
-        NProtoPrivate::TStorageDevice Target;
+        NCloud::NProto::TStorageDevice Target;
     };
 
     struct TDeviceLayout
     {
         // The main replica first.
-        TVector<TVector<NProtoPrivate::TStorageDevice>> Replicas;
+        TVector<TVector<NCloud::NProto::TStorageDevice>> Replicas;
         TVector<TDeviceMigration> Migrations;
         TVector<TString> ReplacementDeviceUUIDs;
         // Filled by AllocateDevices only.

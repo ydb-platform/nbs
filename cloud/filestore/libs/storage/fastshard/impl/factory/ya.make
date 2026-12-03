@@ -10,10 +10,9 @@ PEERDIR(
     cloud/filestore/libs/storage/fastshard/impl/hash_table_index
     cloud/filestore/libs/storage/fastshard/impl/mem
 
-    cloud/filestore/private/api/protos
-
     cloud/fastshard/libs/sn/client
     cloud/fastshard/libs/storage_group
+    cloud/fastshard/public/api/protos
 )
 
 END()

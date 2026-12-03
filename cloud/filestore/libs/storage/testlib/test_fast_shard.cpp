@@ -63,8 +63,8 @@ void TTestFastShard::DumpLayoutJson(IOutputStream& out) const
 }
 
 NProto::TError TTestFastShard::ValidateConfigUpdate(
-    const NProtoPrivate::TFastShardConfig&,
-    const NProtoPrivate::TFastShardConfig&) const
+    const NCloud::NProto::TFastShardConfig&,
+    const NCloud::NProto::TFastShardConfig&) const
 {
     return ValidateConfigUpdateResult;
 }
@@ -73,7 +73,7 @@ NProto::TError TTestFastShard::ValidateConfigUpdate(
 
 auto TTestFastShards::CreateShard(
     const TString& fileSystemId,
-    const NProtoPrivate::TFastShardConfig& config,
+    const NCloud::NProto::TFastShardConfig& config,
     ui32 shardNo,
     ui64 generation) -> TResultOrError<NFastShard::IFileSystemShardPtr>
 {

@@ -26,7 +26,8 @@ struct TMultiShardCreateConfig
         NKikimrFileStore::TConfig Config;
         NProtoPrivate::TShardTopology::EShardType Type = {};
         ui32 RoleMask = 0;
-        std::optional<NProto::EFastShardStorageKind> FastShardStorageKind;
+        std::optional<NCloud::NProto::EFastShardStorageKind>
+            FastShardStorageKind;
     };
 
     TString FileSystemId;
@@ -39,7 +40,7 @@ struct TMultiShardCreateConfig
 TVector<TMultiShardCreateConfig::TShardConfig> ConvertToShardConfigs(
     TVector<NKikimrFileStore::TConfig> ordinaryShards,
     TVector<NKikimrFileStore::TConfig> fastShards,
-    std::optional<NProto::EFastShardStorageKind> fastShardStorageKind);
+    std::optional<NCloud::NProto::EFastShardStorageKind> fastShardStorageKind);
 
 auto InitShardCreationState(
     const NProtoPrivate::TFileSystemShardCreationState& saved,

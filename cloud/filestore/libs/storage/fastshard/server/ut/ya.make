@@ -10,8 +10,6 @@ PEERDIR(
     cloud/filestore/libs/storage/fastshard/server
     cloud/filestore/libs/storage/fastshard/server/protos
 
-    cloud/filestore/private/api/protos
-
     cloud/fastshard/libs/sn/testlib
 
     library/cpp/testing/common

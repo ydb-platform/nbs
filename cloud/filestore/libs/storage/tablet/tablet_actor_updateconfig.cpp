@@ -166,7 +166,7 @@ NProto::TError ValidateAndPrepareFastShardConfig(
     const NProto::TFileSystem& config,
     NProtoPrivate::TConfigureAsShardRequest& request)
 {
-    using TFSC = NProtoPrivate::TFastShardConfig;
+    using TFSC = NCloud::NProto::TFastShardConfig;
 
     const TFSC& oldConfig = config.GetFastShardConfig();
 

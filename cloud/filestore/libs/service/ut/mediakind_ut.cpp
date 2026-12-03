@@ -36,7 +36,7 @@ Y_UNIT_TEST_SUITE(TMediaKindTest)
 
     Y_UNIT_TEST(ShouldParseFastShardStorageKind)
     {
-        using namespace NProto;
+        using namespace NCloud::NProto;
 
         auto kind = ParseFastShardStorageKind("nonrepl");
         UNIT_ASSERT_C(!HasError(kind), FormatError(kind.GetError()));

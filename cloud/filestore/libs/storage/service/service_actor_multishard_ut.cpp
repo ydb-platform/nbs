@@ -193,7 +193,8 @@ struct TFixture: public NUnitTest::TBaseFixture
         auto& shard = config.ShardsToCreate[1];
         shard.Type = NProtoPrivate::TShardTopology::E_FASTSHARD;
         shard.RoleMask = ProtoFlag(NProtoPrivate::TShardTopology::E_FILE);
-        shard.FastShardStorageKind = NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR;
+        shard.FastShardStorageKind =
+            NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR;
         return config;
     }
 

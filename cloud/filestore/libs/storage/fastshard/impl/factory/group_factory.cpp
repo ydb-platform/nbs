@@ -20,7 +20,7 @@ using NCloud::NFastShard::TStorageGroupConfig;
 
 TResultOrError<IStorageGroupPtr> CreateStorageGroup(
     const TString& fileSystemId,
-    const NProtoPrivate::TPersistentFastShardConfig& config)
+    const NCloud::NProto::TPersistentFastShardConfig& config)
 {
     if (config.GetStorageGroups().empty()) {
         return MakeError(E_ARGUMENT, "fast shard has no storage group");
@@ -55,7 +55,7 @@ TResultOrError<IStorageGroupPtr> CreateStorageGroup(
         groupConfig.PageSize = config.GetPageSize();
     }
 
-    if (sg.GetType() == NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR) {
+    if (sg.GetType() == NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR) {
         return CreateQuorumMirroredStorageGroup(
             std::move(groupConfig),
             std::move(devices),

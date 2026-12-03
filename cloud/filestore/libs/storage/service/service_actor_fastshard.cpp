@@ -217,14 +217,14 @@ auto MakeAllocateDevicesRequest(
     ui64 tabletId,
     const TString& cloudId,
     const TString& folderId,
-    NProto::EFastShardStorageKind storageKind)
+    NCloud::NProto::EFastShardStorageKind storageKind)
     -> std::unique_ptr<TEvDiskRegistryProxy::TEvAllocateDevicesRequest>
 {
     // One device for a non-replicated group, three for a quorum. The replica
     // count leaves out the main copy.
     auto mediaKind = NProto::STORAGE_MEDIA_SSD_NONREPLICATED;
     ui32 replicaCount = 0;
-    if (storageKind == NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR) {
+    if (storageKind == NCloud::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR) {
         mediaKind = NProto::STORAGE_MEDIA_SSD_MIRROR3;
         replicaCount = 2;
     }
@@ -240,14 +240,14 @@ auto MakeAllocateDevicesRequest(
         config.GetFastShardDevicePoolName());
 }
 
-TResultOrError<NProtoPrivate::TFastShardConfig> MakeFastShardConfig(
+TResultOrError<NCloud::NProto::TFastShardConfig> MakeFastShardConfig(
     const TStorageConfig& config,
     const TString& shardId,
     const TEvDiskRegistryProxy::TDeviceLayout& layout,
-    NProto::EFastShardStorageKind storageKind,
+    NCloud::NProto::EFastShardStorageKind storageKind,
     ui32 blockSize)
 {
-    NProtoPrivate::TFastShardConfig result;
+    NCloud::NProto::TFastShardConfig result;
     auto& persistent = *result.MutablePersistentConfig();
     const ui64 capacity = GetFastShardCapacity(config);
     persistent.SetExpectedGroupCapacity(capacity);

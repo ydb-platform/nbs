@@ -374,8 +374,8 @@ public:
     }
 
     [[nodiscard]] NCloud::NProto::TError ValidateConfigUpdate(
-        const NProtoPrivate::TFastShardConfig& oldConfig,
-        const NProtoPrivate::TFastShardConfig& newConfig) const override
+        const NCloud::NProto::TFastShardConfig& oldConfig,
+        const NCloud::NProto::TFastShardConfig& newConfig) const override
     {
         return Impl->ValidateConfigUpdate(oldConfig, newConfig);
     }

@@ -24,7 +24,7 @@ public:
 
     TResultOrError<IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
-        const NProtoPrivate::TFastShardConfig& config,
+        const NCloud::NProto::TFastShardConfig& config,
         ui32 shardNo,
         ui64 generation) override
     {
