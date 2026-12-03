@@ -148,9 +148,9 @@ public:
     bool IsDrained() const;
 
     /* If the cache has drained, sends the read straight to the session.
-     * If drain is still in progress or isDirect is set, uses a barrier. The
-     * barrier waits for earlier cached writes on the node to be flushed and
-     * evicted, then blocks flushes on that node until the read finishes.
+     * Before drain completes, uses a barrier if isDirect is set. The barrier
+     * waits for earlier cached writes on the node to be flushed and evicted,
+     * then blocks flushes on that node until the read finishes.
      *
      * Otherwise, reads from the cache if it covers the full range. For a
      * partial hit or a miss, reads from the session and overlays any cached

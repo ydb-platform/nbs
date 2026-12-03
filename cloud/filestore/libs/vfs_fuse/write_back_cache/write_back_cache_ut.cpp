@@ -1435,10 +1435,10 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         UNIT_ASSERT(flushFuture.HasValue());
         UNIT_ASSERT(HasError(flushFuture.GetValue()));
 
+        b.Cache.Drain();
         UNIT_ASSERT_VALUES_EQUAL(
             "hello",
             b.ReadFromCache(1, 12, 5).GetValue().GetBuffer());
-        b.Cache.Drain();
 
         // WriteData request from Flush succeeds after WriteAttemptsThreshold
         // attempts.
@@ -2253,8 +2253,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
 
         b.Cache.Drain();
         UNIT_ASSERT(!b.Cache.IsDrained());
-        auto ordinaryRead = read(false);
-        UNIT_ASSERT(!ordinaryRead.IsReady());
+        UNIT_ASSERT_VALUES_EQUAL("abc", read(false).GetValue().GetBuffer());
 
         auto directRead = read(true);
         UNIT_ASSERT(!directRead.IsReady());
@@ -2269,16 +2268,15 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         UNIT_ASSERT_VALUES_EQUAL(1, directWrites);
         UNIT_ASSERT_VALUES_EQUAL(1, enqueuedAtDispatch);
         UNIT_ASSERT(b.Cache.IsDrained());
-        UNIT_ASSERT_VALUES_EQUAL("xyz", ordinaryRead.GetValue().GetBuffer());
         UNIT_ASSERT_VALUES_EQUAL("xyz", directRead.GetValue().GetBuffer());
-        UNIT_ASSERT_VALUES_EQUAL(2, sessionReads);
+        UNIT_ASSERT_VALUES_EQUAL(1, sessionReads);
 
         const auto missCount = b.Metrics.ReadData.CacheMissCount;
         const auto misses = missCount->Get();
         const auto releasedCount = b.Metrics.Barriers.ReleasedCount;
         const auto releasedBarriers = releasedCount->Get();
         UNIT_ASSERT_VALUES_EQUAL("xyz", read(false).GetValue().GetBuffer());
-        UNIT_ASSERT_VALUES_EQUAL(3, sessionReads);
+        UNIT_ASSERT_VALUES_EQUAL(2, sessionReads);
         UNIT_ASSERT_VALUES_EQUAL(misses, missCount->Get());
         UNIT_ASSERT_VALUES_EQUAL(releasedBarriers, releasedCount->Get());
 
@@ -2328,10 +2326,10 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             b.Cache.ReadData(b.CallContext, std::move(readRequest), false);
         UNIT_ASSERT(!read.IsReady());
 
+        UNIT_ASSERT(readStarted);
         backendData = "AA00";
         flushResponse.SetValue({});
-        UNIT_ASSERT(b.Cache.IsDrained());
-        UNIT_ASSERT(readStarted);
+        const bool drainedWithPinnedData = b.Cache.IsDrained();
         UNIT_ASSERT(!read.IsReady());
 
         auto writeRequest = std::make_shared<NProto::TWriteDataRequest>();
@@ -2343,16 +2341,20 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             std::move(writeRequest),
             false,
             [] {});
-        UNIT_ASSERT(write.IsReady());
-        UNIT_ASSERT(!HasError(write.GetValue()));
-        UNIT_ASSERT_VALUES_EQUAL("BBBB", backendData);
+        const bool writeCompletedBeforeRead = write.IsReady();
 
         NProto::TReadDataResponse response;
         response.SetBuffer(backendData);
         readResponse.SetValue(std::move(response));
         UNIT_ASSERT(read.IsReady());
         UNIT_ASSERT(!HasError(read.GetValue()));
-        UNIT_ASSERT_VALUES_EQUAL("BBBB", read.GetValue().GetBuffer());
+        UNIT_ASSERT_VALUES_EQUAL("AA00", read.GetValue().GetBuffer());
+        UNIT_ASSERT(!drainedWithPinnedData);
+        UNIT_ASSERT(!writeCompletedBeforeRead);
+        UNIT_ASSERT(b.Cache.IsDrained());
+        UNIT_ASSERT(write.IsReady());
+        UNIT_ASSERT(!HasError(write.GetValue()));
+        UNIT_ASSERT_VALUES_EQUAL("BBBB", backendData);
     }
 
     Y_UNIT_TEST(ShouldCompleteShutdownAfterFlushAllFailure)
