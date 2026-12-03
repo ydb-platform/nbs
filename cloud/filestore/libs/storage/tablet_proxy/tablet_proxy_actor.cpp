@@ -388,7 +388,7 @@ void TIndexTabletProxyActor::ResetRdma(
             MakeStorageServiceId(),
             0 /* cookie */,
             conn.FileSystemId,
-            nullptr);
+            nullptr /* endpoint */);
     }
 }
 
