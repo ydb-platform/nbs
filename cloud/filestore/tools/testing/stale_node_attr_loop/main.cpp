@@ -91,12 +91,15 @@ bool RunTest(const char* filename)
         return false;
     }
 
-    Cout << "Total written: " << totalWritten << " bytes\n";
-    Cout << "File size (via lseek): " << endPos << " bytes\n";
-
     close(fd);
 
-    return totalWritten == static_cast<size_t>(endPos);
+    if (totalWritten != static_cast<size_t>(endPos)) {
+        Cout << "Total written: " << totalWritten << " bytes\n";
+        Cout << "File size (via lseek): " << endPos << " bytes\n";
+        return false;
+    }
+
+    return true;
 }
 
 bool RunLoop(const char* filename, ui32 seconds)
@@ -107,6 +110,7 @@ bool RunLoop(const char* filename, ui32 seconds)
             return false;
         }
     }
+    Cout << "Success!\n";
     return true;
 }
 
