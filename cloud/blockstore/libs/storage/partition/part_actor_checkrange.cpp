@@ -7,6 +7,7 @@
 
 #include <contrib/ydb/core/base/blobstorage.h>
 
+#include <util/generic/hash.h>
 #include <util/generic/hash_set.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
@@ -37,7 +38,7 @@ struct TFailedBlob
 {
     TLogoBlobID BlobId;
     bool IsLost = false;
-    TString Description;
+    NProto::TCheckRangeFailedBlob Report;
 };
 
 bool IsHealthy(const TCheckIntegrityResult& result)
@@ -58,24 +59,38 @@ bool IsLost(const TCheckIntegrityResult& result)
             result.DataStatus == TCheckIntegrityResult::DS_ERROR);
 }
 
-TString DescribeFailedBlob(
-    const TLogoBlobID& blobId,
+NProto::TCheckRangeFailedBlob MakeIntegrityCheckFailure(
+    const TBlobToCheck& blob,
     const TCheckIntegrityResult& result)
 {
-    TStringBuilder description;
-    description << blobId << " ";
+    NProto::TCheckRangeFailedBlob failedBlob;
+    failedBlob.SetBlobId(blob.BlobId.ToString());
+    failedBlob.SetBSGroupId(blob.GroupId);
+    failedBlob.SetStage(NProto::CHECK_RANGE_STAGE_INTEGRITY_CHECK);
+    failedBlob.SetStatus(NKikimrProto::EReplyStatus_Name(result.Status));
     // A proxy that rejects the check keeps the PS_OK and DS_OK defaults.
     if (result.Status == NKikimrProto::OK) {
-        description << TCheckIntegrityResult::PlacementStatusToString(
-                           result.PlacementStatus)
-                    << " "
-                    << TCheckIntegrityResult::DataStatusToString(
-                           result.DataStatus)
-                    << " ";
+        failedBlob.SetPlacementStatus(
+            TCheckIntegrityResult::PlacementStatusToString(
+                result.PlacementStatus));
+        failedBlob.SetDataStatus(
+            TCheckIntegrityResult::DataStatusToString(result.DataStatus));
     }
-    description << NKikimrProto::EReplyStatus_Name(result.Status);
-    if (result.ErrorReason) {
-        description << ": " << result.ErrorReason;
+    failedBlob.SetErrorReason(result.ErrorReason);
+    return failedBlob;
+}
+
+TString DescribeFailedBlob(const NProto::TCheckRangeFailedBlob& failedBlob)
+{
+    TStringBuilder description;
+    description << failedBlob.GetBlobId() << " ";
+    if (failedBlob.GetPlacementStatus()) {
+        description << failedBlob.GetPlacementStatus() << " "
+                    << failedBlob.GetDataStatus() << " ";
+    }
+    description << failedBlob.GetStatus();
+    if (failedBlob.GetErrorReason()) {
+        description << ": " << failedBlob.GetErrorReason();
     }
     return description;
 }
@@ -88,6 +103,7 @@ private:
     const TDuration BlobStorageAsyncRequestTimeout;
 
     TVector<TBlobToCheck> BlobsToCheck;
+    ui32 BlockCountToCheck = 0;
     size_t CheckedBlobCount = 0;
     TVector<TFailedBlob> FailedBlobs;
 
@@ -103,10 +119,15 @@ public:
 protected:
     bool OnMessage(TAutoPtr<IEventHandle>& ev) override;
     void SendReadBlocksRequest(const TActorContext& ctx) override;
+    void OnReadBlocksResponse(
+        const NProto::TReadBlocksLocalResponse& readResponse,
+        NProto::TCheckRangeResponse& response) override;
 
 private:
     void SendDescribeBlocksRequest(const TActorContext& ctx);
     void CheckNextBlobIntegrity(const TActorContext& ctx);
+    void SetIntegrityCheckedCounters(
+        NProto::TCheckRangeResponse& response) const;
     void ReplyWithStillReferencedFailedBlobs(
         const TActorContext& ctx,
         const NProto::TDescribeBlocksResponse& describeResponse);
@@ -197,6 +218,9 @@ void TPartitionCheckRangeActor::HandleDescribeBlocksResponse(
         BlobsToCheck.push_back(
             {.BlobId = LogoBlobIDFromLogoBlobID(blobPiece.GetBlobId()),
              .GroupId = blobPiece.GetBSGroupId()});
+        for (const auto& range: blobPiece.GetRanges()) {
+            BlockCountToCheck += range.GetBlocksCount();
+        }
     }
 
     CheckNextBlobIntegrity(ctx);
@@ -237,7 +261,7 @@ void TPartitionCheckRangeActor::HandleCheckIntegrityResult(
 {
     const auto* msg = ev->Get();
     Y_DEBUG_ABORT_UNLESS(CheckedBlobCount < BlobsToCheck.size());
-    const auto& blobId = BlobsToCheck[CheckedBlobCount].BlobId;
+    const auto& blob = BlobsToCheck[CheckedBlobCount];
     ++CheckedBlobCount;
 
     if (!IsHealthy(*msg)) {
@@ -248,9 +272,9 @@ void TPartitionCheckRangeActor::HandleCheckIntegrityResult(
                 << " blob integrity check failed: " << msg->Print(false));
 
         FailedBlobs.push_back(
-            {.BlobId = blobId,
+            {.BlobId = blob.BlobId,
              .IsLost = IsLost(*msg),
-             .Description = DescribeFailedBlob(blobId, *msg)});
+             .Report = MakeIntegrityCheckFailure(blob, *msg)});
     }
 
     CheckNextBlobIntegrity(ctx);
@@ -266,29 +290,70 @@ void TPartitionCheckRangeActor::ReplyWithStillReferencedFailedBlobs(
             LogoBlobIDFromLogoBlobID(blobPiece.GetBlobId()));
     }
 
+    auto response = std::make_unique<TEvVolume::TEvCheckRangeResponse>();
+    SetIntegrityCheckedCounters(response->Record);
+
     TVector<TString> failedBlobDescriptions;
     bool anyBlobLost = false;
     for (const auto& failedBlob: FailedBlobs) {
         if (referencedBlobIds.contains(failedBlob.BlobId)) {
-            failedBlobDescriptions.push_back(failedBlob.Description);
+            failedBlobDescriptions.push_back(
+                DescribeFailedBlob(failedBlob.Report));
             anyBlobLost |= failedBlob.IsLost;
+            *response->Record.AddFailedBlobs() = failedBlob.Report;
         }
     }
 
     if (!failedBlobDescriptions) {
-        ReplyAndDie(ctx, MakeError(E_REJECTED, "range changed during check"));
+        *response->Record.MutableError() =
+            MakeError(E_REJECTED, "range changed during check");
+        ReplyAndDie(ctx, std::move(response));
         return;
     }
 
     // The format matches the read failure message, which the multi-partition
     // response merge splits at the newline.
-    ReplyAndDie(
-        ctx,
-        MakeError(
-            anyBlobLost ? E_IO : E_REJECTED,
-            TStringBuilder()
-                << "blob integrity check failed, Fail in ranges:\n ["
-                << JoinSeq(", ", failedBlobDescriptions) << "]"));
+    *response->Record.MutableError() = MakeError(
+        anyBlobLost ? E_IO : E_REJECTED,
+        TStringBuilder() << "blob integrity check failed, Fail in ranges:\n ["
+                         << JoinSeq(", ", failedBlobDescriptions) << "]");
+    ReplyAndDie(ctx, std::move(response));
+}
+
+void TPartitionCheckRangeActor::OnReadBlocksResponse(
+    const NProto::TReadBlocksLocalResponse& readResponse,
+    NProto::TCheckRangeResponse& response)
+{
+    SetIntegrityCheckedCounters(response);
+
+    const auto& failedBlobIds = readResponse.FailInfo.FailedRanges;
+    if (failedBlobIds.empty()) {
+        return;
+    }
+
+    // Base disk blobs aren't in the describe, so they get no group id.
+    THashMap<TString, ui32> groupIdByBlobId;
+    for (const auto& blob: BlobsToCheck) {
+        groupIdByBlobId.emplace(blob.BlobId.ToString(), blob.GroupId);
+    }
+
+    for (const auto& blobId: failedBlobIds) {
+        auto& failedBlob = *response.AddFailedBlobs();
+        failedBlob.SetBlobId(blobId);
+        if (const auto* groupId = groupIdByBlobId.FindPtr(blobId)) {
+            failedBlob.SetBSGroupId(*groupId);
+        }
+        failedBlob.SetStage(NProto::CHECK_RANGE_STAGE_READ);
+        // The read response keeps only the last failed blob's error.
+        failedBlob.SetErrorReason(readResponse.GetError().GetMessage());
+    }
+}
+
+void TPartitionCheckRangeActor::SetIntegrityCheckedCounters(
+    NProto::TCheckRangeResponse& response) const
+{
+    response.SetIntegrityCheckedBlobCount(BlobsToCheck.size());
+    response.SetIntegrityCheckedBlockCount(BlockCountToCheck);
 }
 
 }   // namespace

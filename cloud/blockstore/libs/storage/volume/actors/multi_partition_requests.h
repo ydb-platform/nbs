@@ -297,6 +297,16 @@ private:
         ui32 requestNo,
         NProto::TCheckRangeResponse& dst)
     {
+        for (auto& failedBlob: *src.MutableFailedBlobs()) {
+            *dst.AddFailedBlobs() = std::move(failedBlob);
+        }
+        dst.SetIntegrityCheckedBlobCount(
+            dst.GetIntegrityCheckedBlobCount() +
+            src.GetIntegrityCheckedBlobCount());
+        dst.SetIntegrityCheckedBlockCount(
+            dst.GetIntegrityCheckedBlockCount() +
+            src.GetIntegrityCheckedBlockCount());
+
         if (HasError(src)) {
             MergeCheckRangeError(src.GetError(), *dst.MutableError());
             dst.ClearDiskChecksums();

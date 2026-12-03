@@ -864,6 +864,97 @@ Y_UNIT_TEST_SUITE(TCommandTest)
             checkRangeCounter * blocksPerRequest);
     }
 
+    Y_UNIT_TEST(ShouldWriteFailedBlobsAndIntegrityCheckedCountsOfCheckRange)
+    {
+        const TString failedRangeOutput = R"({
+            "FailedBlobs": [{
+                "BlobId": "[72075186224037888:2:1:1:0:1048576:0]",
+                "BSGroupId": 2181038080,
+                "Stage": "CHECK_RANGE_STAGE_INTEGRITY_CHECK",
+                "Status": "OK",
+                "PlacementStatus": "PS_BLOB_IS_LOST",
+                "DataStatus": "DS_OK"
+            }],
+            "IntegrityCheckedBlobCount": 4,
+            "IntegrityCheckedBlockCount": 1024})";
+
+        auto client = std::make_shared<TTestService>();
+        client->StatVolumeHandler = [&](auto...)
+        {
+            NProto::TStatVolumeResponse response;
+            response.MutableVolume()->SetBlocksCount(3072);
+            return MakeFuture(response);
+        };
+
+        ui32 checkRangeCounter = 0;
+        client->ExecuteActionHandler = [&](auto...)
+        {
+            NProto::TExecuteActionResponse response;
+            if (checkRangeCounter++ == 1) {
+                *response.MutableError() = MakeError(E_IO, "blob is lost");
+                response.SetOutput(failedRangeOutput);
+            } else {
+                response.SetOutput(R"({
+                    "DiskChecksums": {"Data": [1, 2]},
+                    "IntegrityCheckedBlobCount": 2,
+                    "IntegrityCheckedBlockCount": 512})");
+            }
+            return MakeFuture(response);
+        };
+
+        const TString outputFileName = "check-range-response";
+        const TVector<TString> argv{
+            GetProgramName(),
+            "--disk-id=" + DefaultDiskId,
+            "--output=" + outputFileName};
+        UNIT_ASSERT(ExecuteRequest("checkrange", argv, client));
+
+        NJson::TJsonValue json;
+        UNIT_ASSERT(
+            NJson::ReadJsonTree(TFileInput(outputFileName).ReadAll(), &json));
+        NFs::Remove(outputFileName);
+
+        const auto& ranges = json["Ranges"];
+        UNIT_ASSERT_VALUES_EQUAL(3, ranges.GetArray().size());
+        UNIT_ASSERT(!ranges[0].Has("FailedBlobs"));
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            ranges[0]["IntegrityCheckedBlobCount"].GetUInteger());
+        UNIT_ASSERT_VALUES_EQUAL(
+            512,
+            ranges[0]["IntegrityCheckedBlockCount"].GetUInteger());
+
+        NJson::TJsonValue failedRangeResponse;
+        UNIT_ASSERT(
+            NJson::ReadJsonTree(failedRangeOutput, &failedRangeResponse));
+        UNIT_ASSERT_VALUES_EQUAL(
+            failedRangeResponse["FailedBlobs"],
+            ranges[1]["FailedBlobs"]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            4,
+            ranges[1]["IntegrityCheckedBlobCount"].GetUInteger());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1024,
+            ranges[1]["IntegrityCheckedBlockCount"].GetUInteger());
+
+        const auto& summary = json["Summary"];
+        UNIT_ASSERT_VALUES_EQUAL(1, summary["ErrorsNum"].GetUInteger());
+        UNIT_ASSERT_VALUES_EQUAL(
+            8,
+            summary["IntegrityCheckedBlobCount"].GetUInteger());
+        UNIT_ASSERT_VALUES_EQUAL(
+            2048,
+            summary["IntegrityCheckedBlockCount"].GetUInteger());
+
+        NJson::TJsonValue expectedProblemRanges;
+        UNIT_ASSERT(NJson::ReadJsonTree(
+            R"([{"Start": 1024, "End": 2047}])",
+            &expectedProblemRanges));
+        UNIT_ASSERT_VALUES_EQUAL(
+            expectedProblemRanges,
+            summary["ProblemRanges"]);
+    }
+
     Y_UNIT_TEST(BackupVolumeShouldNotCrashIfVolumeWasNotMounted)
     {
         auto client = std::make_shared<TTestService>();

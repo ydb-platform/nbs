@@ -11528,6 +11528,58 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
             response->GetError().GetMessage());
         UNIT_ASSERT(!response->Record.HasDiskChecksums());
     }
+
+    Y_UNIT_TEST(ShouldReplyToCheckRangeWithFailedBlobsOfAllPartitions)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetWriteBlobThreshold(4_KB);
+        auto runtime = PrepareTestActorRuntime(config);
+        TVolumeClient volume(*runtime);
+        const auto clientInfo = CreateMultipartitionCheckRangeVolume(volume);
+
+        volume.WriteBlocks(
+            TBlockRange64::WithLength(0, 16),
+            clientInfo.GetClientId(),
+            'a');
+
+        using TCheckIntegrityResult = TEvBlobStorage::TEvCheckIntegrityResult;
+        TVector<TString> lostBlobIds;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                    TEvBlobStorage::EvCheckIntegrityResult)
+                {
+                    auto* msg = event->Get<TCheckIntegrityResult>();
+                    msg->PlacementStatus =
+                        TCheckIntegrityResult::PS_BLOB_IS_LOST;
+                    lostBlobIds.push_back(msg->Id.ToString());
+                }
+                return false;
+            });
+
+        // Blocks 2-3 and 8-10 are in partition 0, blocks 4-7 in partition 1.
+        // Each partition holds its blocks in one blob.
+        volume.SendCheckRangeRequest("vol0", 2, 9);
+        const auto response = volume.RecvCheckRangeResponse();
+
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_IO,
+            response->GetStatus(),
+            response->GetErrorReason());
+        UNIT_ASSERT_VALUES_EQUAL(2, lostBlobIds.size());
+
+        const auto& record = response->Record;
+        TVector<TString> failedBlobIds;
+        for (const auto& failedBlob: record.GetFailedBlobs()) {
+            failedBlobIds.push_back(failedBlob.GetBlobId());
+        }
+        Sort(lostBlobIds);
+        Sort(failedBlobIds);
+        ASSERT_VECTORS_EQUAL(lostBlobIds, failedBlobIds);
+        UNIT_ASSERT_VALUES_EQUAL(2, record.GetIntegrityCheckedBlobCount());
+        UNIT_ASSERT_VALUES_EQUAL(9, record.GetIntegrityCheckedBlockCount());
+    }
     ////////////////////////////////////////////////////////////////////////////
 
     void DoShouldReceiveDeviceOperationStartedAndFinished(bool useRdma)
