@@ -260,6 +260,7 @@ ImagesConfig: <
     ]
     RetryBrokenDRBasedDiskCheckpoint: {retry_broken_disk_registry_based_disk_checkpoint}
     UseS3Percentage: {image_use_s3_percentage}
+    {image_backup_schedule}
 >
 SnapshotsConfig: <
     DeletedSnapshotExpirationTimeout: "1s"
@@ -267,6 +268,7 @@ SnapshotsConfig: <
     UseS3Percentage: {use_s3_percentage}
     UseProxyOverlayDisk: true
     RetryBrokenDRBasedDiskCheckpoint: {retry_broken_disk_registry_based_disk_checkpoint}
+    {snapshot_backup_schedule}
 >
 LoggingConfig: <
     LoggingStderr: <>
@@ -608,6 +610,10 @@ class DiskManagerLauncher:
         # creating an already deleted resourse (see #5539).
         deleted_disk_expiration_timeout="100s",
         released_slot_expiration_timeout="100s",
+        # Controlplane only, the proto default is used when None.
+        backup_schedule_interval=None,
+        # Appended to the server config before the database is initialized.
+        extra_config="",
     ):
         self.__idx = idx
 
@@ -679,7 +685,7 @@ class DiskManagerLauncher:
                         nfs3_port=nfs3_port,
                         root_certs_file=root_certs_file,
                     ),
-                ))
+                ) + extra_config)
         else:
             with open(self.client_config_file, "w") as f:
                 f.write(
@@ -727,7 +733,13 @@ class DiskManagerLauncher:
                     image_use_s3_percentage=image_use_s3_percentage,
                     deleted_disk_expiration_timeout=deleted_disk_expiration_timeout,
                     released_slot_expiration_timeout=released_slot_expiration_timeout,
-                )
+                    image_backup_schedule="" if backup_schedule_interval is None else (
+                        f'ScheduleBackupImageTasksScheduleInterval: "{backup_schedule_interval}"'
+                    ),
+                    snapshot_backup_schedule="" if backup_schedule_interval is None else (
+                        f'ScheduleBackupSnapshotTasksScheduleInterval: "{backup_schedule_interval}"'
+                    ),
+                ) + extra_config
                 f.write(self.__server_config)
 
         init_database_command = [
@@ -773,6 +785,9 @@ class DiskManagerLauncher:
 
     def stop_daemon(self):
         self.__daemon.stop()
+
+    def kill_daemon(self):
+        self.__daemon.kill()
 
     @staticmethod
     def stop():

@@ -35,6 +35,7 @@ func initSnapshotExport(
 	ctx context.Context,
 	config *server_config.ServerConfig,
 	exportRegistry metrics.Registry,
+	ydbClientRegistry metrics.Registry,
 	creds auth.Credentials,
 	registry *tasks.Registry,
 	backupS3 *backup.S3,
@@ -158,11 +159,13 @@ func initSnapshotExport(
 			)
 		}
 
-		sourceRegistry := exportRegistry.WithPrefix("snapshot_storage")
+		// YDB client metrics must not share a prefix with snapshot storage
+		// metrics: both have "errors" with different labels, and Prometheus
+		// panics on that.
 		snapshotDB, err := persistence.NewYDBClient(
 			ctx,
 			snapshotConfig.GetPersistenceConfig(),
-			sourceRegistry,
+			ydbClientRegistry,
 			persistence.WithCredentials(creds),
 		)
 		if err != nil {
@@ -190,7 +193,7 @@ func initSnapshotExport(
 
 		storage, err = snapshot_storage.NewStorage(
 			snapshotConfig,
-			sourceRegistry,
+			exportRegistry.WithPrefix("snapshot_storage"),
 			snapshotDB,
 			s3,
 			config.GetSnapshotStorageBackupConfig() != nil, // backupEnabled
