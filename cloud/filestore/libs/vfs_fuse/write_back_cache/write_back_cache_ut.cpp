@@ -22,6 +22,7 @@
 
 #include <fcntl.h>
 
+#include <util/datetime/base.h>
 #include <util/generic/hash.h>
 #include <util/generic/string.h>
 #include <util/generic/yexception.h>
@@ -3421,12 +3422,16 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             iovec->SetBase(reinterpret_cast<ui64>(buffer.data()));
             iovec->SetLength(buffer.size());
 
-            const auto response = Cache
-                                      .WriteData(
-                                          CallContext,
-                                          std::move(request),
-                                          false /* isDirect */)
-                                      .GetValue(WaitTimeout);
+            auto response = Cache.WriteData(CallContext, request, false)
+                                .GetValue(WaitTimeout);
+
+            if (response.GetError().GetCode() == E_REJECTED) {
+                // Drain can start between routing and buffered admission.
+                // To be removed: https://github.com/ydb-platform/nbs/pull/8297
+                response =
+                    Cache.WriteData(CallContext, std::move(request), false)
+                        .GetValue(WaitTimeout);
+            }
 
             Y_ENSURE(
                 !HasError(response),
@@ -3515,6 +3520,10 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             }
 
             start.arrive_and_wait();
+
+            // Ensure that Drain doesn't lead to data corruption
+            Sleep(TestDuration * 3 / 4);
+            Cache.Drain();
 
             for (auto& thread: threads) {
                 thread.join();
