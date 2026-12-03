@@ -265,19 +265,23 @@ void TFileSystem::SetXAttr(
             const auto& error = response.GetError();
             self->FSyncQueue->Dequeue(reqId, error, TNodeId {ino});
 
-            self->UpdateXAttrCacheUponSetXAttr(
-                ino,
-                name,
-                response.GetXAttrAbsent() ? Nothing() : MakeMaybe(value),
-                response.GetVersion(),
-                error,
-                cacheVersion,
-                response.GetXAttrCacheSourceId(),
-                self->GetCacheTTL(response.GetXAttrCacheTTL()));
+            const bool isPosixAcl = IsPosixAclXAttr(name);
+            if (isPosixAcl && !HasError(error)) {
+                // Setting a POSIX ACL can remove the stored xattr.
+                self->InvalidateCachedXAttr(ino, name);
+                self->InvalidateCachedNodeAttrs(ino);
+            } else {
+                self->UpdateXAttrCacheUponSetXAttr(
+                    ino,
+                    name,
+                    value,
+                    response.GetVersion(),
+                    error,
+                    cacheVersion,
+                    response.GetXAttrCacheSourceId(),
+                    self->GetCacheTTL(response.GetXAttrCacheTTL()));
+            }
             if (self->CheckNodeError(*callContext, req, error)) {
-                if (IsPosixAclXAttr(name)) {
-                    self->InvalidateCachedNodeAttrs(ino);
-                }
                 self->ReplyError(*callContext, error, req, 0);
             }
         });

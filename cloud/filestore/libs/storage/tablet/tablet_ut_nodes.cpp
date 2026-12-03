@@ -1079,7 +1079,6 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Nodes)
         tablet.SetNodeXAttr(fileId, DefaultAcl, acl);
         const auto clear = setDefaultAcl(fileId, headerOnly);
         UNIT_ASSERT_VALUES_EQUAL(S_OK, clear->GetStatus());
-        UNIT_ASSERT(clear->Record.GetXAttrAbsent());
         UNIT_ASSERT_VALUES_EQUAL(
             MAKE_FILESTORE_ERROR(NProto::E_FS_NOXATTR),
             tablet.AssertGetNodeXAttrFailed(fileId, DefaultAcl)->GetStatus());

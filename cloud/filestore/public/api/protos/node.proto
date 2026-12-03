@@ -660,11 +660,6 @@ message TSetNodeXAttrResponse
     // nonzero XAttrCacheTTL.
     uint64 XAttrCacheSourceId = 4;
 
-    // True if the set succeeded and the xattr is absent afterward. A
-    // header-only POSIX ACL clears the xattr, and a minimal access ACL
-    // is represented by the file's mode bits.
-    bool XAttrAbsent = 5;
-
     // Optional response headers.
     TResponseHeaders Headers = 1000;
 }

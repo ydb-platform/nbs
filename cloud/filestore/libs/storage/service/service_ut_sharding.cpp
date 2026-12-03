@@ -1894,10 +1894,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         };
 
         // Clear the ACL with a header-only xattr.
-        const auto clearAcl = [&](ui64 nodeId, const TString& name) {
-            auto response = service.SetNodeXAttr(
-                headers, fileSystemId, nodeId, name, SerializeAcl({}));
-            UNIT_ASSERT(response->Record.GetXAttrAbsent());
+        const auto clearAcl = [&](ui64 nodeId, const TString& name)
+        {
+            service.SetNodeXAttr(
+                headers,
+                fileSystemId,
+                nodeId,
+                name,
+                SerializeAcl({}));
             assertNoXattr(nodeId, name);
         };
 
@@ -1955,7 +1959,6 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         UNIT_ASSERT_VALUES_EQUAL(
             MAKE_FILESTORE_ERROR(NProto::E_FS_NOXATTR),
             replaceMissing->GetStatus());
-        UNIT_ASSERT(!replaceMissing->Record.GetXAttrAbsent());
         assertNoXattr(fileId, AccessAcl);
         UNIT_ASSERT_VALUES_EQUAL(01700, getAttrs(fileId).GetMode());
 
@@ -1971,7 +1974,6 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             SerializeAcl(minimal),
             NProto::TSetNodeXAttrRequest::F_CREATE);
         UNIT_ASSERT_VALUES_EQUAL(E_FS_EXIST, createExisting->GetStatus());
-        UNIT_ASSERT(!createExisting->Record.GetXAttrAbsent());
         AssertFacl(
             extended,
             GetFacl(service, headers, fileSystemId, fileId, AccessAcl));
@@ -2029,13 +2031,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             aclAfterRepeatedChmod->Record.GetValue());
 
         // A minimal access ACL updates the mode and removes the stored xattr.
-        auto response = service.SetNodeXAttr(
+        service.SetNodeXAttr(
             headers,
             fileSystemId,
             fileId,
             AccessAcl,
             SerializeAcl(minimal));
-        UNIT_ASSERT(response->Record.GetXAttrAbsent());
         assertNoXattr(fileId, AccessAcl);
         UNIT_ASSERT_VALUES_EQUAL(01640, getAttrs(fileId).GetMode());
 
@@ -2066,13 +2067,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         // With ACL processing disabled, a malformed access ACL can be stored.
         const TString malformedValue = "malformed value";
-        const auto setXAttr = service.SetNodeXAttr(
+        service.SetNodeXAttr(
             headers,
             fileSystemId,
             id,
             AccessAcl,
             malformedValue);
-        UNIT_ASSERT(!setXAttr->Record.GetXAttrAbsent());
 
         // Chmod changes the mode and preserves the malformed ACL bytes.
         const auto setAttr = service.SetNodeAttr(

@@ -525,7 +525,7 @@ void TFileSystem::UpdateXAttrCache(
 void TFileSystem::UpdateXAttrCacheUponSetXAttr(
     ui64 ino,
     const TString& name,
-    const TMaybe<TString>& value,
+    const TString& value,
     ui64 version,
     const NProto::TError& error,
     ui64 cacheVersion,

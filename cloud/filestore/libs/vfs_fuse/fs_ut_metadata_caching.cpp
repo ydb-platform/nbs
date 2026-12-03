@@ -182,10 +182,10 @@ struct TMetadataCachingEnv
         UNIT_ASSERT_NO_EXCEPTION(setXAttr.GetValue(WaitTimeout));
     }
 
-    void AssertXAttrAbsent()
+    void AssertXAttrAbsent(const TString& name = "user.a")
     {
         auto getXAttr = Bootstrap.Fuse->SendRequest<TGetXAttrValueRequest>(
-            "user.a",
+            name,
             FileNodeId);
         UNIT_ASSERT_EXCEPTION_SATISFIES(
             getXAttr.GetValue(WaitTimeout),
@@ -671,20 +671,34 @@ Y_UNIT_TEST_SUITE(TFileSystemMetadataCachingTest)
             env.GetCounter("InvalidateNodeXAttrEventCount"));
     }
 
-    Y_UNIT_TEST(ShouldCacheAbsenceWhenSetXAttrClearsTheAttribute)
+    Y_UNIT_TEST(ShouldInvalidateCachedXAttrWhenSetPosixAclClearsIt)
     {
-        TMetadataCachingEnv env;
-        env.SetXAttr("previous");
-        env.Bootstrap.Service->SetHandlerSetNodeXAttr(
-            [] (auto, auto) {
-                NProto::TSetNodeXAttrResponse response;
-                response.SetXAttrAbsent(true);
-                return MakeFuture(response);
-            });
+        for (const TString name:
+             {"system.posix_acl_access", "system.posix_acl_default"})
+        {
+            TMetadataCachingEnv env;
+            env.SetXAttr("unrelated");
 
-        env.SetXAttr("header");
-        env.AssertXAttrAbsent();
-        UNIT_ASSERT_VALUES_EQUAL(0, env.GetCounter("GetXAttrCacheMissCount"));
+            const auto getAcl = [&] {
+                return env.Bootstrap.Fuse
+                    ->SendRequest<TGetXAttrValueRequest>(name, FileNodeId)
+                    .GetValue(WaitTimeout);
+            };
+            UNIT_ASSERT_VALUES_EQUAL("1", getAcl());
+            UNIT_ASSERT_VALUES_EQUAL("1", getAcl());
+
+            env.XAttrExists = false;
+            auto setAcl = env.Bootstrap.Fuse->SendRequest<TSetXAttrValueRequest>(
+                name,
+                "header",
+                FileNodeId);
+            UNIT_ASSERT_NO_EXCEPTION(setAcl.GetValue(WaitTimeout));
+
+            env.AssertXAttrAbsent(name);
+            env.AssertXAttrAbsent(name);
+            UNIT_ASSERT_VALUES_EQUAL("unrelated", env.GetXAttr());
+            UNIT_ASSERT_VALUES_EQUAL(2, env.GetCounter("GetXAttrCacheMissCount"));
+        }
     }
 
     Y_UNIT_TEST(ShouldCacheXAttrsForXAttrCacheTTLOrXAttrCacheTimeout)
