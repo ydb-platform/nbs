@@ -1460,10 +1460,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             TString(1_MB, 'a'));
     }
 
-    void DoShouldCheckAttrForNodeCreatedInShardViaLeader(
-        NProto::TStorageConfig & config,
-        std::function<TSetNodeAttrArgs()> newArgsConstructor,
-        bool shouldTriggerCriticalEvent)
+    SERVICE_TEST(ShouldCheckAttrForNodeCreatedInShardViaLeader)
     {
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
@@ -1510,13 +1507,16 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         headers1.FileSystemId = fsConfig.Shard1Id;
         headers1.DisableMultiTabletForwarding = true;
 
-        const auto nodeId = service.CreateNode(
-            headers1,
-            TCreateNodeArgs::File(RootNodeId, name))->Record.GetNode().GetId();
+        // A node of another type takes the name in the shard before the
+        // request from the leader gets there
+        const auto nodeId =
+            service
+                .CreateNode(
+                    headers1,
+                    TCreateNodeArgs::SymLink(RootNodeId, name, "target"))
+                ->Record.GetNode()
+                .GetId();
         UNIT_ASSERT_VALUES_EQUAL(1, ExtractShardNo(nodeId));
-        TSetNodeAttrArgs newArgs = newArgsConstructor();
-        newArgs.Node = nodeId;
-        service.SetNodeAttr(headers1, fsConfig.Shard1Id, newArgs);
 
         const auto counters =
             env.GetCounters()->FindSubgroup("component", "service");
@@ -1536,52 +1536,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
 
         UNIT_ASSERT_VALUES_EQUAL(nodeId, response->Record.GetNode().GetId());
 
-        UNIT_ASSERT_VALUES_EQUAL(
-            shouldTriggerCriticalEvent,
-            counter->GetAtomic());
-    }
-
-    SERVICE_TEST(ShouldCheckAttrForNodeCreatedInShardViaLeader)
-    {
-        // If the size is changed with mtime update, this is an acceptable
-        // situation and should not trigger the critical event
-        DoShouldCheckAttrForNodeCreatedInShardViaLeader(
-            config,
-            []()
-            {
-                return TSetNodeAttrArgs(InvalidNodeId)
-                    .SetSize(1_MB)
-                    .SetMTime(
-                        (TInstant::Now() + TDuration::Hours(1)).MicroSeconds());
-            },
-            false);
-
-        // Even if the MTime is within a reasonable range, it should not
-        // trigger the critical event
-        DoShouldCheckAttrForNodeCreatedInShardViaLeader(
-            config,
-            []()
-            {
-                return TSetNodeAttrArgs(InvalidNodeId)
-                    .SetSize(1_MB)
-                    .SetMTime((TInstant::Now() - TDuration::Seconds(10))
-                                  .MicroSeconds());
-            },
-            false);
-
-        // If the MTime is too long ago, it should trigger the critical
-        // event, since it is likely that the creation has overwritten
-        // the node created earlier in the shard
-        DoShouldCheckAttrForNodeCreatedInShardViaLeader(
-            config,
-            []()
-            {
-                return TSetNodeAttrArgs(InvalidNodeId)
-                    .SetSize(1_MB)
-                    .SetMTime((TInstant::Now() - TDuration::Minutes(10))
-                                  .MicroSeconds());
-            },
-            true);
+        // Such a node could not have been created by this request
+        UNIT_ASSERT_VALUES_EQUAL(1, counter->GetAtomic());
     }
 
     SERVICE_TEST(ShouldCreateNodeInShardByCreateHandleViaLeader)
