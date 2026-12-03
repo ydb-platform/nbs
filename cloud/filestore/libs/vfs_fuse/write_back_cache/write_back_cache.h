@@ -144,7 +144,7 @@ public:
      */
     [[nodiscard]] NThreading::TFuture<void> Shutdown();
 
-    // Checks without locking whether drain completion was recorded.
+    // A lock-free check whether WriteBackCache has been drained
     bool IsDrained() const;
 
     /* If the cache has drained, sends the read straight to the session.

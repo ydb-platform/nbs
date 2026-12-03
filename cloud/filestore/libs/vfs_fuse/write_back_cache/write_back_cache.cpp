@@ -378,6 +378,23 @@ public:
             });
     }
 
+    TFuture<NProto::TWriteDataResponse> WriteDataDirect(
+        TCallContextPtr callContext,
+        std::shared_ptr<NProto::TWriteDataRequest> request)
+    {
+        const ui64 nodeId = request->GetNodeId();
+        return ExecuteRequestUnderBarrier<NProto::TWriteDataResponse>(
+            nodeId,
+            [this,
+             callContext = std::move(callContext),
+             request = std::move(request)]() mutable
+            {
+                return Session->WriteData(
+                    std::move(callContext),
+                    std::move(request));
+            });
+    }
+
     TFuture<NProto::TSetNodeAttrResponse> SetNodeAttr(
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TSetNodeAttrRequest> request)
@@ -495,22 +512,6 @@ public:
     }
 
 private:
-    TFuture<NProto::TWriteDataResponse> WriteDataDirect(
-        TCallContextPtr callContext,
-        std::shared_ptr<NProto::TWriteDataRequest> request)
-    {
-        const ui64 nodeId = request->GetNodeId();
-        return ExecuteRequestUnderBarrier<NProto::TWriteDataResponse>(
-            nodeId,
-            [this,
-             callContext = std::move(callContext),
-             request = std::move(request)]() mutable {
-                return Session->WriteData(
-                    std::move(callContext),
-                    std::move(request));
-            });
-    }
-
     // Implementation of IQueuedOperationsProcessor
     void ScheduleFlushNode(ui64 nodeId) override
     {

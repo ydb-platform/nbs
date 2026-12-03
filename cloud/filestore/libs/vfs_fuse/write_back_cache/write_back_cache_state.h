@@ -140,7 +140,7 @@ public:
     // Lock-free check for drain/shutdown requests
     bool IsDrainRequested() const;
 
-    // Checks without locking whether drain was completed
+    // Lock-free check for drain completion
     bool IsDrained() const;
 
     // Queues a write and returns a future that completes when the persistent
