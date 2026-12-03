@@ -3,7 +3,6 @@ package dataplane
 import (
 	"context"
 	"fmt"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -27,23 +26,9 @@ func newDeleteBackupChunksTask(
 		backupS3:      follower.backupS3,
 		batchSize:     10,
 		inflightLimit: 2,
+		batchesPerRun: 10,
 		registry:      metrics.NewEmptyRegistry(),
 	}
-}
-
-type deleteQueueReadCountingStorage struct {
-	snapshot_storage.Storage
-	reads atomic.Int64
-}
-
-func (s *deleteQueueReadCountingStorage) GetBackupChunksToDelete(
-	ctx context.Context,
-	afterChunkID string,
-	limit int,
-) ([]string, error) {
-
-	s.reads.Add(1)
-	return s.Storage.GetBackupChunksToDelete(ctx, afterChunkID, limit)
 }
 
 func runDeleteBackupChunksTask(
@@ -134,8 +119,9 @@ func TestDeleteBackupChunksTask(t *testing.T) {
 	require.Error(t, err)
 }
 
-// 25 chunks with batch size 10: three pages, two requests at a time.
-func TestDeleteBackupChunksTaskDeletesSeveralPages(t *testing.T) {
+// 25 chunks with batch size 10 and two batches per run: the first run deletes
+// 20 chunks, the second one deletes the rest.
+func TestDeleteBackupChunksTaskDeletesSeveralBatches(t *testing.T) {
 	ctx := test.NewContext()
 
 	storage, closeFunc := newStorage(t, ctx)
@@ -162,56 +148,27 @@ func TestDeleteBackupChunksTaskDeletesSeveralPages(t *testing.T) {
 		finishSnapshotDeletion(t, ctx, storage, fmt.Sprintf("snap%v", i))
 	}
 
+	deleteTask := newDeleteBackupChunksTask(storage, follower)
+	deleteTask.batchesPerRun = 2
+
+	err = deleteTask.Run(ctx, mocks.NewExecutionContextMock())
+	require.True(t, errors.Is(err, errors.NewInterruptExecutionError()))
+
 	length, err := storage.GetBackupChunkDeleteQueueLength(ctx)
 	require.NoError(t, err)
-	require.EqualValues(t, len(chunkIDs), length)
+	require.EqualValues(t, 5, length)
 
-	runDeleteBackupChunksTask(t, ctx, storage, follower)
+	err = deleteTask.Run(ctx, mocks.NewExecutionContextMock())
+	require.True(t, errors.Is(err, errors.NewInterruptExecutionError()))
+
+	length, err = storage.GetBackupChunkDeleteQueueLength(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 0, length)
+
 	for _, chunkID := range chunkIDs {
 		_, err = follower.getObject(ctx, backup.ChunkKey(chunkID))
 		require.Error(t, err)
 	}
-}
-
-// A request that deletes nothing stops reading new pages.
-func TestDeleteBackupChunksTaskStopsWhenRequestFails(t *testing.T) {
-	ctx := test.NewContext()
-
-	storage, closeFunc := newStorage(t, ctx)
-	defer closeFunc()
-
-	follower := newTestFollower(t, ctx)
-	for i := 0; i < 25; i++ {
-		snapshotID := fmt.Sprintf("snap%v", i)
-		chunkID := createSnapshotWithChunk(t, ctx, storage, snapshotID)
-		backUpChunk(t, ctx, storage, follower, snapshotID, chunkID)
-		finishSnapshotDeletion(t, ctx, storage, snapshotID)
-	}
-
-	missingBucket, err := backup.NewS3(
-		follower.s3,
-		"missing-bucket",
-		t.Name(),
-		"", // kekID
-		nil,
-		0, // uploadBytesPerSecond
-		metrics.NewEmptyRegistry(),
-	)
-	require.NoError(t, err)
-
-	counting := &deleteQueueReadCountingStorage{Storage: storage}
-	task := newDeleteBackupChunksTask(counting, follower)
-	task.backupS3 = missingBucket
-	task.inflightLimit = 1
-
-	err = task.Run(ctx, mocks.NewExecutionContextMock())
-	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
-	// Three pages and the empty one would take four reads.
-	require.LessOrEqual(t, counting.reads.Load(), int64(2))
-
-	length, err := storage.GetBackupChunkDeleteQueueLength(ctx)
-	require.NoError(t, err)
-	require.EqualValues(t, 25, length)
 }
 
 func TestDeleteBackupChunksTaskKeepsSharedChunk(t *testing.T) {

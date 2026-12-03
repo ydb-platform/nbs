@@ -36,6 +36,12 @@ func validateDeleteBackupChunksConfig(config *config.DataplaneConfig) error {
 		)
 	}
 
+	if config.GetDeleteBackupChunksTaskBatchesPerRun() == 0 {
+		return errors.NewNonRetriableErrorf(
+			"DeleteBackupChunksTaskBatchesPerRun should not be zero",
+		)
+	}
+
 	return nil
 }
 
@@ -419,6 +425,9 @@ func RegisterForExecution(
 					batchSize: int(config.GetDeleteBackupChunksTaskBatchSize()),
 					inflightLimit: int(
 						config.GetDeleteBackupChunksInflightLimit(),
+					),
+					batchesPerRun: int(
+						config.GetDeleteBackupChunksTaskBatchesPerRun(),
 					),
 					registry: metricsRegistry,
 				}

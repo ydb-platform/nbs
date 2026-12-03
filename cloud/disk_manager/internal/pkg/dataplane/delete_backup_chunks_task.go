@@ -2,7 +2,6 @@ package dataplane
 
 import (
 	"context"
-	"sync/atomic"
 
 	"github.com/golang/protobuf/proto"
 	"github.com/golang/protobuf/ptypes/empty"
@@ -21,15 +20,16 @@ import (
 // queued by its last unref; chunk IDs are never reused, so deleting the object
 // later cannot hit a live chunk.
 //
-// Reads the queue once per run in pages ordered by chunk_id. Each page is
-// deleted in one S3 request and its successful keys are confirmed in YDB.
-// Failed keys stay queued for the next run; other requests continue. A request
-// that deletes nothing stops reading new pages: S3 is likely unavailable.
+// Reads up to batchesPerRun batches of the queue per run, ordered by chunk_id.
+// Each batch is deleted in one S3 request and its successful keys are
+// confirmed in YDB. Failed keys stay queued for the next run; other requests
+// continue.
 type deleteBackupChunksTask struct {
 	storage       storage.Storage
 	backupS3      *backup.S3
 	batchSize     int
 	inflightLimit int
+	batchesPerRun int
 	registry      metrics.Registry
 }
 
@@ -49,10 +49,9 @@ func (t *deleteBackupChunksTask) Run(
 	var group errgroup.Group
 	group.SetLimit(t.inflightLimit)
 
-	var stop atomic.Bool
 	after := ""
 	var readErr error
-	for !stop.Load() {
+	for i := 0; i < t.batchesPerRun; i++ {
 		var chunkIDs []string
 		chunkIDs, readErr = t.storage.GetBackupChunksToDelete(ctx, after, t.batchSize)
 		if readErr != nil || len(chunkIDs) == 0 {
@@ -60,7 +59,7 @@ func (t *deleteBackupChunksTask) Run(
 		}
 
 		group.Go(func() error {
-			return t.deleteChunks(ctx, chunkIDs, &stop)
+			return t.deleteChunks(ctx, chunkIDs)
 		})
 
 		after = chunkIDs[len(chunkIDs)-1]
@@ -104,13 +103,11 @@ func (t *deleteBackupChunksTask) GetResponse() proto.Message {
 func (t *deleteBackupChunksTask) deleteChunks(
 	ctx context.Context,
 	chunkIDs []string,
-	stop *atomic.Bool,
 ) error {
 
 	deleted, deleteErr := t.backupS3.DeleteChunks(ctx, chunkIDs)
 	t.registry.Counter("backup/deletedChunks").Add(int64(len(deleted)))
 	if len(deleted) == 0 {
-		stop.Store(true)
 		return deleteErr
 	}
 

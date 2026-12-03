@@ -62,6 +62,9 @@ message DataplaneConfig {
     // Maximum number of concurrent DeleteObjects requests to the follower
     // bucket. A slow request holds one slot, the others keep deleting.
     optional uint32 DeleteBackupChunksInflightLimit = 28 [default = 10];
+    // Maximum number of batches deleted by one run of
+    // dataplane.DeleteBackupChunks. The next run deletes the rest.
+    optional uint32 DeleteBackupChunksTaskBatchesPerRun = 31 [default = 100];
 
     // Maximum number of dataplane.BackupChunks tasks running at once. With
     // TasksConfig.InflightTaskPerNodeLimits capping the type at one, this is

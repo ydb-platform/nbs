@@ -23,6 +23,7 @@ func TestValidateDeleteBackupChunksConfig(t *testing.T) {
 		{DeleteBackupChunksTaskBatchSize: proto.Uint32(0)},
 		{DeleteBackupChunksTaskBatchSize: proto.Uint32(1001)},
 		{DeleteBackupChunksInflightLimit: proto.Uint32(0)},
+		{DeleteBackupChunksTaskBatchesPerRun: proto.Uint32(0)},
 	} {
 		err = validateDeleteBackupChunksConfig(invalid)
 		require.Error(t, err)

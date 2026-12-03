@@ -2649,9 +2649,9 @@ func TestBackupChunkDeleteQueue(t *testing.T) {
 	}
 }
 
-// Pages read after the last chunk of the previous page cover the queue in
+// Batches read after the last chunk of the previous batch cover the queue in
 // order, without gaps or repeats.
-func TestBackupChunkDeleteQueuePages(t *testing.T) {
+func TestBackupChunkDeleteQueueReadsInBatches(t *testing.T) {
 	for _, testCase := range testCasesWithBackupsEnabled() {
 		t.Run(testCase.name, func(t *testing.T) {
 			f := createFixture(t, testCase.backupEnabled)
@@ -2680,20 +2680,20 @@ func TestBackupChunkDeleteQueuePages(t *testing.T) {
 			sort.Strings(queued)
 
 			var got []string
-			var pageSizes []int
+			var batchSizes []int
 			after := ""
 			for {
-				page, err := f.storage.GetBackupChunksToDelete(f.ctx, after, 2)
+				batch, err := f.storage.GetBackupChunksToDelete(f.ctx, after, 2)
 				require.NoError(t, err)
-				if len(page) == 0 {
+				if len(batch) == 0 {
 					break
 				}
-				got = append(got, page...)
-				pageSizes = append(pageSizes, len(page))
-				after = page[len(page)-1]
+				got = append(got, batch...)
+				batchSizes = append(batchSizes, len(batch))
+				after = batch[len(batch)-1]
 			}
 
-			require.Equal(t, []int{2, 2, 1}, pageSizes)
+			require.Equal(t, []int{2, 2, 1}, batchSizes)
 			require.Equal(t, queued, got)
 		})
 	}
