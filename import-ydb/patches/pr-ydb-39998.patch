@@ -1,0 +1,99 @@
+diff --git a/contrib/ydb/core/base/blobstorage.h b/contrib/ydb/core/base/blobstorage.h
+index 9108b3b4b7a..594db7d64df 100644
+--- a/contrib/ydb/core/base/blobstorage.h
++++ b/contrib/ydb/core/base/blobstorage.h
+@@ -1392,6 +1392,7 @@ struct TEvBlobStorage {
+         TInstant Deadline;
+         NKikimrBlobStorage::EGetHandleClass GetHandleClass;
+         bool SingleLine;    // Print DataInfo in single line
++        bool OmitDataInfoUnlessError;
+ 
+         ui32 RestartCounter = 0;
+         std::shared_ptr<TExecutionRelay> ExecutionRelay;
+@@ -1400,11 +1401,13 @@ struct TEvBlobStorage {
+                 const TLogoBlobID& id,
+                 TInstant deadline,
+                 NKikimrBlobStorage::EGetHandleClass getHandleClass,
+-                bool singleLine = false)
++                bool singleLine = false,
++                bool omitDataInfoUnlessError = false)
+             : Id(id)
+             , Deadline(deadline)
+             , GetHandleClass(getHandleClass)
+             , SingleLine(singleLine)
++            , OmitDataInfoUnlessError(omitDataInfoUnlessError)
+         {}
+ 
+         TString Print(bool /*isFull*/) const {
+diff --git a/contrib/ydb/core/blobstorage/dsproxy/dsproxy_check_integrity_get.cpp b/contrib/ydb/core/blobstorage/dsproxy/dsproxy_check_integrity_get.cpp
+index d33a43b3e0a..277d0b16c99 100644
+--- a/contrib/ydb/core/blobstorage/dsproxy/dsproxy_check_integrity_get.cpp
++++ b/contrib/ydb/core/blobstorage/dsproxy/dsproxy_check_integrity_get.cpp
+@@ -13,6 +13,7 @@ class TBlobStorageGroupCheckIntegrityRequest : public TBlobStorageGroupRequestAc
+     const TInstant Deadline;
+     const NKikimrBlobStorage::EGetHandleClass GetHandleClass;
+     const bool SingleLine;
++    const bool OmitDataInfoUnlessError;
+ 
+     TGroupQuorumTracker QuorumTracker;
+ 
+@@ -184,15 +185,20 @@ class TBlobStorageGroupCheckIntegrityRequest : public TBlobStorageGroupRequestAc
+             PendingResult->DataStatus = TEvCheckIntegrityResult::DS_ERROR;
+         }
+ 
+-        TStringStream str;
+-        str << "Disks:" << separator;
+-        for (ui32 diskIdx = 0; diskIdx < Info->Type.BlobSubgroupSize(); ++diskIdx) {
+-            auto vDiskIdShort = Info->GetTopology().GetVDiskInSubgroup(diskIdx, Id.Hash());
+-            str << diskIdx << ": " << Info->CreateVDiskID(vDiskIdShort) << separator;
+-        }
++        const bool omitDataInfo = OmitDataInfoUnlessError
++            && PendingResult->PlacementStatus == TEvCheckIntegrityResult::PS_OK
++            && PendingResult->DataStatus == TEvCheckIntegrityResult::DS_OK;
++        if (!omitDataInfo) {
++            TStringStream str;
++            str << "Disks:" << separator;
++            for (ui32 diskIdx = 0; diskIdx < Info->Type.BlobSubgroupSize(); ++diskIdx) {
++                auto vDiskIdShort = Info->GetTopology().GetVDiskInSubgroup(diskIdx, Id.Hash());
++                str << diskIdx << ": " << Info->CreateVDiskID(vDiskIdShort) << separator;
++            }
+ 
+-        PendingResult->DataInfo = str.Str();
+-        PendingResult->DataInfo += partsState.DataInfo;
++            PendingResult->DataInfo = str.Str();
++            PendingResult->DataInfo += partsState.DataInfo;
++        }
+ 
+         ReplyAndDie(NKikimrProto::OK);
+     }
+@@ -201,7 +207,7 @@ class TBlobStorageGroupCheckIntegrityRequest : public TBlobStorageGroupRequestAc
+         ++*Mon->NodeMon->RestartCheckIntegrity;
+ 
+         auto ev = std::make_unique<TEvBlobStorage::TEvCheckIntegrity>(
+-            Id, Deadline, GetHandleClass);
++            Id, Deadline, GetHandleClass, SingleLine, OmitDataInfoUnlessError);
+         ev->RestartCounter = counter;
+         return ev;
+     }
+@@ -221,6 +227,7 @@ public:
+         , Deadline(params.Common.Event->Deadline)
+         , GetHandleClass(params.Common.Event->GetHandleClass)
+         , SingleLine(params.Common.Event->SingleLine)
++        , OmitDataInfoUnlessError(params.Common.Event->OmitDataInfoUnlessError)
+         , QuorumTracker(Info.Get())
+     {}
+ 
+diff --git a/contrib/ydb/core/blobstorage/vdisk/scrub/scrub_actor.cpp b/contrib/ydb/core/blobstorage/vdisk/scrub/scrub_actor.cpp
+index 25b611eb31d..a2aed50251b 100644
+--- a/contrib/ydb/core/blobstorage/vdisk/scrub/scrub_actor.cpp
++++ b/contrib/ydb/core/blobstorage/vdisk/scrub/scrub_actor.cpp
+@@ -253,7 +253,8 @@ namespace NKikimr {
+ 
+     void TScrubCoroImpl::CheckIntegrity(const TLogoBlobID& blobId, bool isHuge) {
+         SendToBSProxy(SelfActorId, Info->GroupID, new TEvBlobStorage::TEvCheckIntegrity(blobId, TInstant::Max(),
+-                NKikimrBlobStorage::EGetHandleClass::LowRead, true));
++                NKikimrBlobStorage::EGetHandleClass::LowRead,
++                /*singleLine*/ true, /*omitDataInfoUnlessError*/ true));
+         auto res = WaitForPDiskEvent<TEvBlobStorage::TEvCheckIntegrityResult>();
+ 
+         TErasureType::EErasureSpecies erasure = Info->Type.GetErasure();
