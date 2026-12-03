@@ -444,10 +444,6 @@ func (t *exportSnapshotTask) selectSource(
 		}
 
 		source := newSnapshotExportSource(t.storage, sourceRetries)
-
-		// The snapshot is not locked, so its deletion and the next incremental
-		// snapshot of its disk do not wait for the export. The exporter checks
-		// that the snapshot is still ready after it reads each part.
 		meta, err := source.CheckSnapshotReady(ctx, t.request.SnapshotId)
 		if err != nil {
 			t.logSourceCallError(ctx, "CheckSnapshotReady", err)
