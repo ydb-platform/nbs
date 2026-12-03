@@ -264,7 +264,8 @@ public:
      * header. Non-huge blobs must save strictly more than MinSavingsPercent of
      * the payload bytes. Huge blobs must remain huge and fit into a strictly
      * smaller huge slot. A missing fitting slot rejects compression for huge
-     * blobs. Metadata size is not included.
+     * blobs. Metadata size is not included. Compression stops before accepting
+     * a chunk would make a huge blob non-huge; the remaining chunks stay raw.
      *
      * @param blobPayload - Uncompressed blocks in blob order, with one buffer
      *  per block.

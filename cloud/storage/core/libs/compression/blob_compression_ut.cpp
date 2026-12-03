@@ -556,6 +556,60 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
             DecompressOrFail(blob, 3, 5));
     }
 
+    Y_UNIT_TEST(ShouldStopCompressionAndStoreRemainingChunksRaw)
+    {
+        for (const TVector<ui32>& chunkSizes:
+             {TVector<ui32>{16_KB, 16_KB, 8_KB},
+              TVector<ui32>{16_KB, 8_KB, 16_KB}})
+        {
+            for (const ui32 stopChunk: {0, 1, 2}) {
+                TString data;
+                for (ui32 chunk = 0; chunk < chunkSizes.size(); ++chunk) {
+                    data += chunk == stopChunk
+                                ? RandomData(chunkSizes[chunk])
+                                : CompressibleData(chunkSizes[chunk]);
+                }
+
+                ui32 visitedChunks = 0;
+                auto visitor = [&](ui64 compressedSize, ui64 size)
+                {
+                    ++visitedChunks;
+                    return IsWorthStoringCompressed(compressedSize, size, 0)
+                               ? ECompressDecision::CompressChunk
+                               : ECompressDecision::StopBlobCompression;
+                };
+                auto result = CompressChunks(
+                    Lz4,
+                    BlockSize,
+                    16_KB,
+                    visitor,
+                    data,
+                    chunkSizes);
+                UNIT_ASSERT_C(
+                    !HasError(result.GetError()),
+                    FormatError(result.GetError()));
+                const auto blob = result.ExtractResult();
+
+                UNIT_ASSERT_VALUES_EQUAL(stopChunk + 1, visitedChunks);
+                const auto layout = LayoutOrFail(blob);
+                UNIT_ASSERT_VALUES_EQUAL(3, layout.GetChunkCount());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    chunkSizes[1] == 16_KB,
+                    blob.Info.HasRegularChunks());
+                for (ui32 chunk = 0; chunk < layout.GetChunkCount(); ++chunk) {
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        chunk >= stopChunk,
+                        layout.IsRawChunk(chunk));
+                }
+                UNIT_ASSERT_VALUES_EQUAL(
+                    data.substr(layout.GetChunkOffset(stopChunk)),
+                    blob.Content.substr(
+                        layout.GetStoredChunkOffset(stopChunk)));
+                UNIT_ASSERT_VALUES_EQUAL(data, DecompressOrFail(blob, 0, 2));
+            }
+        }
+    }
+
     Y_UNIT_TEST(ShouldNotStoreChunkCompressedIfItDoesNotShrink)
     {
         const auto data = RandomData(64_KB);
@@ -721,9 +775,9 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
             CompressionCode(2_KB, 16_KB, data, {16_KB, 6_KB, 10_KB}));
     }
 
-    Y_UNIT_TEST(ShouldReportCodecFailures)
+    Y_UNIT_TEST(ShouldValidateChunkCoverageBeforeCallingCodec)
     {
-        // lz4 accepts at most 2 GiB and fails before reading the data
+        // Reject incomplete chunk coverage before the codec sees the data.
         const auto data = CompressibleData(16_KB);
         const TStringBuf tooLarge(data.data(), 3_GB);
 
@@ -734,7 +788,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
             12,
             tooLarge,
             TVector<ui32>{16_KB});
-        UNIT_ASSERT_VALUES_EQUAL(E_FAIL, result.GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, result.GetError().GetCode());
     }
 
     Y_UNIT_TEST(ShouldValidateCompressionInfo)

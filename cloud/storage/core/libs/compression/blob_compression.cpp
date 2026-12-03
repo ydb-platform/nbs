@@ -14,6 +14,116 @@ namespace NCloud {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+namespace NDetail {
+
+NProto::TError ValidateCompressionInput(
+    ui32 blockSize,
+    ui32 chunkSize,
+    size_t dataSize,
+    TConstArrayRef<ui32> chunkSizes)
+{
+    if (!blockSize || !chunkSize || chunkSize % blockSize != 0) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "invalid chunk size " << chunkSize
+                             << " for block size " << blockSize);
+    }
+
+    if (chunkSizes.empty()) {
+        return MakeError(E_ARGUMENT, "chunk sizes are empty");
+    }
+
+    for (size_t i = 0, offset = 0; i < chunkSizes.size(); ++i) {
+        size_t size = chunkSizes[i];
+        if (!size || size % blockSize != 0 || size > chunkSize ||
+            size > dataSize - offset)
+        {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "invalid chunk size " << size << " at offset " << offset
+                    << ", data size " << dataSize);
+        }
+
+        if (i == chunkSizes.size() - 1 && size != dataSize - offset) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "last chunk size " << size
+                    << " does not match data size " << dataSize - offset);
+        }
+        offset += size;
+    }
+
+    return {};
+}
+
+void InitCompressionInfo(
+    NProto::ECompressionCodec codec,
+    ui32 chunkSize,
+    TConstArrayRef<ui32> chunkSizes,
+    NProto::TBlobCompressionInfo& info)
+{
+    info.SetCodec(codec);
+
+    const bool fullChunks = !chunkSizes.empty() &&
+                            AllOf(
+                                chunkSizes.first(chunkSizes.size() - 1),
+                                [=](ui32 size) { return size == chunkSize; });
+    if (fullChunks) {
+        auto* regular = info.MutableRegularChunks();
+        regular->SetMaxUncompressedChunkSize(chunkSize);
+        regular->SetLastUncompressedChunkSize(chunkSizes.back());
+    } else {
+        info.MutableExplicitChunks()->MutableUncompressedChunkSizes()->Assign(
+            chunkSizes.begin(),
+            chunkSizes.end());
+    }
+}
+
+void ApplyCompressionDecision(
+    ECompressDecision decision,
+    TStringBuf remainingData,
+    TConstArrayRef<ui32> remainingChunkSizes,
+    size_t storedSize,
+    size_t compressedSize,
+    TCompressedBlob& result)
+{
+    auto& content = result.Content;
+    auto& info = result.Info;
+    const size_t size = remainingChunkSizes.front();
+
+    // A non-shrinking chunk must be stored raw.
+    Y_ABORT_UNLESS(
+        compressedSize < size || decision != ECompressDecision::CompressChunk);
+
+    switch (decision) {
+        case ECompressDecision::CompressChunk:
+            content.resize(storedSize + compressedSize);
+            info.AddCompressedChunkSizes(compressedSize);
+            break;
+        case ECompressDecision::SkipChunk:
+            content.resize(storedSize + size);
+            memcpy(content.begin() + storedSize, remainingData.data(), size);
+            info.AddCompressedChunkSizes(0);
+            break;
+        case ECompressDecision::StopBlobCompression:
+            content.resize(storedSize + remainingData.size());
+            memcpy(
+                content.begin() + storedSize,
+                remainingData.data(),
+                remainingData.size());
+            for (size_t i = 0; i < remainingChunkSizes.size(); ++i) {
+                info.AddCompressedChunkSizes(0);
+            }
+            break;
+    }
+}
+
+}   // namespace NDetail
+
+////////////////////////////////////////////////////////////////////////////////
+
 bool IsWorthStoringCompressed(
     ui64 compressedSize,
     ui64 size,
@@ -107,84 +217,30 @@ TResultOrError<TCompressedBlob> CompressChunks(
     TStringBuf data,
     TConstArrayRef<ui32> chunkSizes)
 {
-    const auto codecOrError = GetCompressionCodec(codec);
-    if (HasError(codecOrError.GetError())) {
-        return codecOrError.GetError();
-    }
-    const auto* blockCodec = codecOrError.GetResult();
+    struct TMinSavedPercentVisitor
+    {
+        ui32 MinSavedPercent;
 
-    if (!blockSize || !chunkSize || chunkSize % blockSize != 0) {
-        return MakeError(E_ARGUMENT, TStringBuilder()
-            << "invalid chunk size " << chunkSize << " for block size "
-            << blockSize);
-    }
-
-    TCompressedBlob result;
-    auto& info = result.Info;
-    info.SetCodec(codec);
-
-    auto& content = result.Content;
-
-    size_t offset = 0;
-    try {
-        content.reserve(blockCodec->MaxCompressedLength(data));
-
-        for (const ui32 size: chunkSizes) {
-            if (!size || size % blockSize != 0 || size > chunkSize
-                    || size > data.size() - offset)
-            {
-                return MakeError(E_ARGUMENT, TStringBuilder()
-                    << "invalid chunk size " << size << " at offset "
-                    << offset << ", data size " << data.size());
-            }
-
-            const auto chunk = data.SubStr(offset, size);
-            const size_t storedSize = content.size();
-            const size_t maxChunkSize =
-                Max(chunk.size(), blockCodec->MaxCompressedLength(chunk));
-            content.ReserveAndResize(storedSize + maxChunkSize);
-            char* out = content.begin() + storedSize;
-
-            const size_t compressedSize = blockCodec->Compress(chunk, out);
-            if (IsWorthStoringCompressed(
-                    compressedSize,
-                    size,
-                    minSavedPercent))
-            {
-                content.resize(storedSize + compressedSize);
-                info.AddCompressedChunkSizes(compressedSize);
-            } else {
-                memcpy(out, chunk.data(), size);
-                content.resize(storedSize + size);
-                info.AddCompressedChunkSizes(0);
-            }
-            offset += size;
+        ECompressDecision operator()(ui64 compressedSize, ui64 size) const
+        {
+            return IsWorthStoringCompressed(
+                       compressedSize,
+                       size,
+                       MinSavedPercent)
+                       ? ECompressDecision::CompressChunk
+                       : ECompressDecision::SkipChunk;
         }
-    } catch (...) {
-        return MakeError(E_FAIL, TStringBuilder()
-            << "failed to compress chunk: " << CurrentExceptionMessage());
-    }
+    };
 
-    if (chunkSizes.empty() || offset != data.size()) {
-        return MakeError(E_ARGUMENT, TStringBuilder()
-            << "chunks cover " << offset << " of " << data.size()
-            << " bytes");
-    }
+    auto visitor = TMinSavedPercentVisitor{minSavedPercent};
 
-    const bool fullChunks = AllOf(
-        chunkSizes.first(chunkSizes.size() - 1),
-        [=] (ui32 size) { return size == chunkSize; });
-    if (fullChunks) {
-        auto* regular = info.MutableRegularChunks();
-        regular->SetMaxUncompressedChunkSize(chunkSize);
-        regular->SetLastUncompressedChunkSize(chunkSizes.back());
-    } else {
-        info.MutableExplicitChunks()->MutableUncompressedChunkSizes()->Assign(
-            chunkSizes.begin(),
-            chunkSizes.end());
-    }
-
-    return result;
+    return CompressChunks(
+        codec,
+        blockSize,
+        chunkSize,
+        visitor,
+        data,
+        chunkSizes);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
