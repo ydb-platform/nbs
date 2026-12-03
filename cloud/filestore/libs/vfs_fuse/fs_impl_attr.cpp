@@ -267,7 +267,8 @@ void TFileSystem::SetXAttr(
 
             const bool isPosixAcl = IsPosixAclXAttr(name);
             if (isPosixAcl && !HasError(error)) {
-                // Setting a POSIX ACL can remove the stored xattr.
+                // Setting a POSIX ACL can remove the stored xattr and change
+                // the mode.
                 self->InvalidateCachedXAttr(ino, name);
                 self->InvalidateCachedNodeAttrs(ino);
             } else {
