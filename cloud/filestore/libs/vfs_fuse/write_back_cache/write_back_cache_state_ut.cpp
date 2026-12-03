@@ -533,7 +533,27 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         UNIT_ASSERT(!b.State->IsDrained());
     }
 
-    Y_UNIT_TEST(ShouldKeepDrainCompletionAfterDeferredEvictionFailure)
+    Y_UNIT_TEST(ShouldCompleteDrainAfterEvictingPinnedData)
+    {
+        TBootstrap b;
+        UNIT_ASSERT(b.Add(1, 101, 0, "abc").GetValue());
+
+        const auto pin = b.State->PinCachedData(1);
+        b.State->Drain();
+        auto shutdown = b.State->Shutdown();
+        b.State->FlushSucceeded(1, 1);
+
+        UNIT_ASSERT(!b.State->IsDrained());
+        UNIT_ASSERT(!shutdown.IsReady());
+        b.UpdateStats();
+
+        b.State->UnpinCachedData(1, pin);
+
+        UNIT_ASSERT(b.State->IsDrained());
+        UNIT_ASSERT(shutdown.HasValue());
+    }
+
+    Y_UNIT_TEST(ShouldKeepDrainPendingAfterDeferredEvictionFailure)
     {
         TBootstrap b;
         b.Storage = std::make_shared<TFailFreeStorage>(
@@ -544,16 +564,15 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         const auto pin = b.State->PinCachedData(1);
         b.State->Drain();
         b.State->FlushSucceeded(1, 1);
-        UNIT_ASSERT(b.State->IsDrained());
+        UNIT_ASSERT(!b.State->IsDrained());
 
-        // Eviction fails after drain completes. The cache stays drained.
         b.State->UnpinCachedData(1, pin);
 
         b.UpdateStats();
         UNIT_ASSERT_VALUES_EQUAL(1, b.Metrics.OperationalState.Failed->Get());
-        UNIT_ASSERT(b.State->IsDrained());
+        UNIT_ASSERT(!b.State->IsDrained());
         auto shutdown = b.State->Shutdown();
-        UNIT_ASSERT(shutdown.HasValue());
+        UNIT_ASSERT(!shutdown.IsReady());
     }
 
     Y_UNIT_TEST(HandleReleaseFailures)

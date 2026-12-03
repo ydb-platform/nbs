@@ -324,6 +324,7 @@ void TWriteBackCacheState::UnpinCachedData(ui64 nodeId, TNodeCachedDataPin pin)
     nodeState->CachedDataPins.erase(it);
 
     EvictUnpinnedFlushedEntries(nodeId, *nodeState);
+    CompleteDrainIfNeeded();
 }
 
 TNodeStatePin TWriteBackCacheState::PinNodeStates()
@@ -652,14 +653,14 @@ void TWriteBackCacheState::UpdateStats() const
 
     Y_DEBUG_ABORT_UNLESS(
         IsDrained() || IsFailed || !IsDrainRequested() ||
-            RequestManager.HasPendingOrUnflushedRequests(),
-        "Drain completion was not checked after the last write "
+            RequestManager.HasPendingOrCachedRequests(),
+        "Drain completion was not checked after cache becomes empty "
         "(Drained=%d, IsFailed=%d, DrainRequested=%d, "
-        "HasPendingOrUnflushedRequests=%d)",
+        "HasPendingOrCachedRequests=%d)",
         IsDrained(),
         IsFailed,
         IsDrainRequested(),
-        RequestManager.HasPendingOrUnflushedRequests());
+        RequestManager.HasPendingOrCachedRequests());
 
     const IWriteBackCacheStateStats::TMaxInProgressDurations durations = {
         .ActiveBarrier =
@@ -834,7 +835,7 @@ void TWriteBackCacheState::TriggerFlushCompletions(TNodeState& nodeState)
 void TWriteBackCacheState::CompleteDrainIfNeeded()
 {
     if (!IsDrained() && !IsFailed && IsDrainRequested() &&
-        !RequestManager.HasPendingOrUnflushedRequests())
+        !RequestManager.HasPendingOrCachedRequests())
     {
         QueuedOperations.CompleteDrainedPromise(DrainedPromise);
         Drained.store(true, std::memory_order_relaxed);
