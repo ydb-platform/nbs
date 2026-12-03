@@ -3,6 +3,7 @@
 #include "public.h"
 
 #include <atomic>
+#include <functional>
 
 namespace NCloud {
 
@@ -35,25 +36,30 @@ namespace NCloud {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void SetCriticalEventsLog(TLog log);
+// Return true after counting the event, or false to use the default
+// counter increment.
+// The callback may run concurrently; protect any shared state it modifies.
+using TCriticalEventReporter = std::function<bool(const TString&)>;
 
 // Attach the counter root; create missing counters as RATE (derivative=true)
 // or GAUGE (false).
+// Call without concurrent event reporting or initialization.
 void InitCriticalEventsCounter(
     NMonitoring::TDynamicCountersPtr counters,
     bool derivative);
 
+// Set the logger for critical events.
+// Call without concurrent event reporting or initialization.
+void SetCriticalEventsLog(TLog log);
+
+// Set the callback for counting events, or pass an empty callback to increment
+// counters directly. Logging and debug checks remain in the common path.
+// Call without concurrent event reporting or initialization.
+void SetCriticalEventReporter(TCriticalEventReporter reporter);
+
 // Clear the counter root, logger and reporter callback for tests.
 // Call without concurrent event reporting or initialization.
 void ResetCriticalEventsReporting();
-
-// Return true after counting the event, or false to use the default
-// counter increment.
-using TCriticalEventReporter = bool (*)(const TString& sensorName);
-
-// Set the callback for counting events, or pass nullptr to increment
-// counters directly. Logging and debug checks remain in the common path.
-void SetCriticalEventReporter(TCriticalEventReporter reporter);
 
 // Test-only guard for tests that intentionally trigger impossible events.
 // Suppresses aborts while logging and counters remain active.

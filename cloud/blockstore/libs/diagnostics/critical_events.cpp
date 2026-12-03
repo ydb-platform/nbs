@@ -125,7 +125,7 @@ TCriticalEvents CriticalEvents;
 bool ProcessEventsGaugesEnabled = false;
 
 // Attach a process or volume GAUGE root.
-// The caller must hold CriticalEvents.Lock.
+// Call without concurrent event reporting, publication or initialization.
 void InitGaugeCountersRoot(
     NMonitoring::TDynamicCountersPtr counters,
     bool isVolumeRoot)
@@ -285,35 +285,29 @@ void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters)
     NCloud::InitCriticalEventsCounter(counters, !ProcessEventsGaugesEnabled);
 
     if (ProcessEventsGaugesEnabled) {
-        with_lock (CriticalEvents.Lock) {
-            InitGaugeCountersRoot(std::move(counters), /*isVolumeRoot=*/false);
-        }
+        InitGaugeCountersRoot(std::move(counters), /*isVolumeRoot=*/false);
     }
 }
 
 void InitVolumeCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters)
 {
-    with_lock (CriticalEvents.Lock) {
-        InitGaugeCountersRoot(std::move(counters), /*isVolumeRoot=*/true);
-    }
+    InitGaugeCountersRoot(std::move(counters), /*isVolumeRoot=*/true);
+}
+
+void ResetCriticalEventsReporting()
+{
+    CriticalEvents.Counters.clear();
+    CriticalEvents.ProcessCountersRoot.Reset();
+    CriticalEvents.VolumeCountersRoot.Reset();
+    ProcessEventsGaugesEnabled = false;
+    VolumeCriticalEventsReportingMode =
+        NProto::EVolumeCriticalEventsReportingMode::APP_ONLY;
+    NCloud::ResetCriticalEventsReporting();
 }
 
 NCloud::IStatsHandlerPtr CreateCriticalEventsStatsHandler()
 {
     return std::make_shared<TCriticalEventsStatsHandler>();
-}
-
-void ResetCriticalEventsReporting()
-{
-    with_lock (CriticalEvents.Lock) {
-        CriticalEvents.Counters.clear();
-        CriticalEvents.ProcessCountersRoot.Reset();
-        CriticalEvents.VolumeCountersRoot.Reset();
-    }
-    ProcessEventsGaugesEnabled = false;
-    VolumeCriticalEventsReportingMode =
-        NProto::EVolumeCriticalEventsReportingMode::APP_ONLY;
-    NCloud::ResetCriticalEventsReporting();
 }
 
 #define BLOCKSTORE_DEFINE_CRITICAL_EVENT_ROUTINE(name)                         \

@@ -7,8 +7,6 @@
 
 #include <util/string/builder.h>
 
-#include <atomic>
-
 namespace NCloud {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -21,33 +19,11 @@ namespace {
 
 NMonitoring::TDynamicCountersPtr CriticalEvents;
 TLog Log;
-std::atomic<TCriticalEventReporter> CriticalEventReporter{nullptr};
+TCriticalEventReporter CriticalEventReporter;
 
 }  // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
-
-std::atomic<ui32> TImpossibleEventsAbortGuard::ActiveGuardCount{0};
-
-TImpossibleEventsAbortGuard::TImpossibleEventsAbortGuard()
-{
-    ActiveGuardCount.fetch_add(1, std::memory_order_relaxed);
-}
-
-TImpossibleEventsAbortGuard::~TImpossibleEventsAbortGuard()
-{
-    ActiveGuardCount.fetch_sub(1, std::memory_order_relaxed);
-}
-
-TImpossibleEventsAbortGuard DisableImpossibleEventsAbortForCurrentTest()
-{
-    return TImpossibleEventsAbortGuard();
-}
-
-void SetCriticalEventsLog(TLog log)
-{
-    Log = std::move(log);
-}
 
 void InitCriticalEventsCounter(
     NMonitoring::TDynamicCountersPtr counters,
@@ -77,11 +53,38 @@ void InitCriticalEventsCounter(
 #undef STORAGE_INIT_IMPOSSIBLE_EVENT_COUNTER
 }
 
+void SetCriticalEventsLog(TLog log)
+{
+    Log = std::move(log);
+}
+
+void SetCriticalEventReporter(TCriticalEventReporter reporter)
+{
+    CriticalEventReporter = std::move(reporter);
+}
+
 void ResetCriticalEventsReporting()
 {
-    CriticalEventReporter.store(nullptr);
+    CriticalEventReporter = nullptr;
     CriticalEvents.Reset();
     Log = TLog();
+}
+
+std::atomic<ui32> TImpossibleEventsAbortGuard::ActiveGuardCount{0};
+
+TImpossibleEventsAbortGuard::TImpossibleEventsAbortGuard()
+{
+    ActiveGuardCount.fetch_add(1, std::memory_order_relaxed);
+}
+
+TImpossibleEventsAbortGuard::~TImpossibleEventsAbortGuard()
+{
+    ActiveGuardCount.fetch_sub(1, std::memory_order_relaxed);
+}
+
+TImpossibleEventsAbortGuard DisableImpossibleEventsAbortForCurrentTest()
+{
+    return TImpossibleEventsAbortGuard();
 }
 
 TString GetCriticalEventFullName(const TString& name)
@@ -114,22 +117,15 @@ TString ReportCriticalEvent(
     return LogCriticalEvent(sensorName, message);
 }
 
-// Set the callback used by the common reporting path to count events.
-void SetCriticalEventReporter(TCriticalEventReporter reporter)
-{
-    CriticalEventReporter.store(reporter);
-}
-
 void ReportCriticalEventWithoutLogging(const TString& sensorName)
 {
-    if (const auto reporter = CriticalEventReporter.load();
-        reporter && reporter(sensorName))
-    {
+    if (CriticalEventReporter && CriticalEventReporter(sensorName)) {
         return;
     }
 
     if (CriticalEvents) {
-        auto counter = CriticalEvents->GetCounter(sensorName, true);
+        auto counter =
+            CriticalEvents->GetCounter(sensorName, /*derivative=*/true);
         counter->Inc();
     }
 }
