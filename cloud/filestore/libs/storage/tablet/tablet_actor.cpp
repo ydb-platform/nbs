@@ -1276,6 +1276,14 @@ void TIndexTabletActor::HandleGetFileSystemTopology(
     LOG_INFO(
         ctx,
         TFileStoreComponents::TABLET,
+        "%s GetFileSystemTopology response: %zu shards, "
+        "%zu topology entries",
+        LogTag.c_str(),
+        response->Record.GetShardFileSystemIds().size(),
+        response->Record.GetShardTopology().GetShards().size());
+    LOG_DEBUG(
+        ctx,
+        TFileStoreComponents::TABLET,
         "%s GetFileSystemTopology response: %s; Filesystem: %s",
         LogTag.c_str(),
         response->Record.ShortDebugString().c_str(),

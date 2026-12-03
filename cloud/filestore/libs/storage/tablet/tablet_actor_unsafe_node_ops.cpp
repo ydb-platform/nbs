@@ -887,7 +887,7 @@ void TIndexTabletActor::HandleUnsafeChangeTabletState(
     AddInFlightRequest<TEvIndexTablet::TUnsafeChangeTabletStateMethod>(
         *requestInfo);
 
-    LOG_INFO(
+    LOG_DEBUG(
         ctx,
         TFileStoreComponents::TABLET,
         "%s UnsafeChangeTabletState: %s",
@@ -1056,7 +1056,7 @@ void TIndexTabletActor::CompleteTx_UnsafeChangeTabletState(
             GetFileSystem().GetShardCreationState();
     }
 
-    LOG_INFO(
+    LOG_DEBUG(
         ctx,
         TFileStoreComponents::TABLET,
         "%s UnsafeChangeTabletState: %s, result: %s",
