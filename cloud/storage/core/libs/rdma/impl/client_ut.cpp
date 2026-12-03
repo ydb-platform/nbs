@@ -217,18 +217,19 @@ TEST(TRdmaClientTest, ShouldAlignEagerLimitAtValidate)
     serverConfig.Validate(log);
     EXPECT_EQ(4 * pageSize, serverConfig.MaxEagerRequestBytes);
 
-    clientConfig.MaxEagerResponseBytes = 2 * pageSize;
+    clientConfig.MaxBufferSize = 12_KB + 1;
+    clientConfig.MaxEagerResponseBytes = 8_KB;
     clientConfig.Validate(log);
-    EXPECT_EQ(2 * pageSize, clientConfig.MaxEagerResponseBytes);
+    EXPECT_EQ(8_KB, clientConfig.MaxEagerResponseBytes);
 
-    clientConfig.MaxEagerResponseBytes = 4 * pageSize;
+    clientConfig.MaxEagerResponseBytes = 16_KB;
     clientConfig.Validate(log);
-    EXPECT_EQ(3 * pageSize + 1, clientConfig.MaxEagerResponseBytes);
+    EXPECT_EQ(12_KB + 1, clientConfig.MaxEagerResponseBytes);
 
-    serverConfig.MaxBufferSize = 3 * pageSize + 1;
-    serverConfig.MaxEagerResponseBytes = 4 * pageSize;
+    serverConfig.MaxBufferSize = 12_KB + 1;
+    serverConfig.MaxEagerResponseBytes = 16_KB;
     serverConfig.Validate(log);
-    EXPECT_EQ(3 * pageSize + 1, serverConfig.MaxEagerResponseBytes);
+    EXPECT_EQ(12_KB + 1, serverConfig.MaxEagerResponseBytes);
 
     clientConfig = {};
     clientConfig.MaxEagerResponseBytes = RDMA_MAX_EAGER_RESPONSE_BYTES;
