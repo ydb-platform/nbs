@@ -75,6 +75,7 @@ void TestParallelIntegrityChecks(bool injectFailures)
     WriteBlobs(partition, blobCount, blocksPerBlob);
 
     TVector<TLogoBlobID> requests;
+    TVector<ui32> groupIds;
     THashMap<TLogoBlobID, TAutoPtr<IEventHandle>> heldReplies;
     ui32 readRequests = 0;
     ui32 describeRequests = 0;
@@ -85,6 +86,8 @@ void TestParallelIntegrityChecks(bool injectFailures)
                 case TEvBlobStorage::EvCheckIntegrity: {
                     requests.push_back(
                         event->Get<TEvBlobStorage::TEvCheckIntegrity>()->Id);
+                    groupIds.push_back(
+                        GroupIDFromBlobStorageProxyID(event->Recipient));
                     break;
                 }
                 case TEvBlobStorage::EvCheckIntegrityResult: {
@@ -133,17 +136,32 @@ void TestParallelIntegrityChecks(bool injectFailures)
     }
 
     const auto response = partition.RecvCheckRangeResponse();
+    const auto& record = response->Record;
+    UNIT_ASSERT_VALUES_EQUAL(blobCount, record.GetIntegrityCheckedBlobCount());
+    UNIT_ASSERT_VALUES_EQUAL(
+        blobCount * blocksPerBlob,
+        record.GetIntegrityCheckedBlockCount());
     if (injectFailures) {
         UNIT_ASSERT_VALUES_EQUAL_C(
             E_IO,
             response->GetStatus(),
             response->GetErrorReason());
-        UNIT_ASSERT_STRING_CONTAINS(
-            response->GetErrorReason(),
-            "[" + requests[1].ToString() + " ERROR: proxy error, " +
-                requests[3].ToString() + " NODATA]");
+        UNIT_ASSERT_VALUES_EQUAL(
+            "blob integrity check failed",
+            response->GetErrorReason());
         UNIT_ASSERT_VALUES_EQUAL(0, readRequests);
         UNIT_ASSERT_VALUES_EQUAL(2, describeRequests);
+        UNIT_ASSERT_VALUES_EQUAL(2, record.FailedBlobsSize());
+        const auto& rejected = record.GetFailedBlobs(0);
+        UNIT_ASSERT_VALUES_EQUAL(requests[1].ToString(), rejected.GetBlobId());
+        UNIT_ASSERT_VALUES_EQUAL(groupIds[1], rejected.GetBSGroupId());
+        UNIT_ASSERT_VALUES_EQUAL("ERROR", rejected.GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL("proxy error", rejected.GetErrorReason());
+
+        const auto& lost = record.GetFailedBlobs(1);
+        UNIT_ASSERT_VALUES_EQUAL(requests[3].ToString(), lost.GetBlobId());
+        UNIT_ASSERT_VALUES_EQUAL(groupIds[3], lost.GetBSGroupId());
+        UNIT_ASSERT_VALUES_EQUAL("NODATA", lost.GetStatus());
     } else {
         UNIT_ASSERT_VALUES_EQUAL_C(
             S_OK,
@@ -151,7 +169,21 @@ void TestParallelIntegrityChecks(bool injectFailures)
             response->GetErrorReason());
         UNIT_ASSERT_VALUES_EQUAL(1, readRequests);
         UNIT_ASSERT_VALUES_EQUAL(1, describeRequests);
+        UNIT_ASSERT_VALUES_EQUAL(0, record.FailedBlobsSize());
     }
+}
+
+ui32 FindBSGroupId(TPartitionClient& partition, const TLogoBlobID& blobId)
+{
+    const auto response =
+        partition.DescribeBlocks(TBlockRange32::WithLength(0, RangeBlockCount));
+    for (const auto& blobPiece: response->Record.GetBlobPieces()) {
+        if (LogoBlobIDFromLogoBlobID(blobPiece.GetBlobId()) == blobId) {
+            return blobPiece.GetBSGroupId();
+        }
+    }
+    UNIT_FAIL("blob " << blobId << " is not described");
+    return 0;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -327,6 +359,14 @@ Y_UNIT_TEST_SUITE(TPartitionCheckRangeTest)
                 checksums[i],
                 "block " << i);
         }
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            BlobCount,
+            response->Record.GetIntegrityCheckedBlobCount());
+        UNIT_ASSERT_VALUES_EQUAL(
+            RangeBlockCount,
+            response->Record.GetIntegrityCheckedBlockCount());
+        UNIT_ASSERT_VALUES_EQUAL(0, response->Record.FailedBlobsSize());
     }
 
     Y_UNIT_TEST(ShouldFailWithoutReadingIfReferencedBlobIsLost)
@@ -368,11 +408,32 @@ Y_UNIT_TEST_SUITE(TPartitionCheckRangeTest)
             response->GetStatus(),
             response->GetErrorReason());
         UNIT_ASSERT(lostBlobId);
-        UNIT_ASSERT_STRING_CONTAINS(
-            response->GetErrorReason(),
-            "blob integrity check failed, Fail in ranges:\n [" +
-                lostBlobId->ToString() + " PS_BLOB_IS_LOST DS_OK OK]");
         UNIT_ASSERT_VALUES_EQUAL(0, readRequests);
+
+        const auto& record = response->Record;
+        UNIT_ASSERT_VALUES_EQUAL(
+            BlobCount,
+            record.GetIntegrityCheckedBlobCount());
+        UNIT_ASSERT_VALUES_EQUAL(
+            RangeBlockCount,
+            record.GetIntegrityCheckedBlockCount());
+        UNIT_ASSERT_VALUES_EQUAL(1, record.FailedBlobsSize());
+        const auto& failedBlob = record.GetFailedBlobs(0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            lostBlobId->ToString(),
+            failedBlob.GetBlobId());
+        UNIT_ASSERT_VALUES_EQUAL(
+            FindBSGroupId(partition, *lostBlobId),
+            failedBlob.GetBSGroupId());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "CHECK_RANGE_STAGE_INTEGRITY_CHECK",
+            NProto::ECheckRangeStage_Name(failedBlob.GetStage()));
+        UNIT_ASSERT_VALUES_EQUAL("OK", failedBlob.GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "PS_BLOB_IS_LOST",
+            failedBlob.GetPlacementStatus());
+        UNIT_ASSERT_VALUES_EQUAL("DS_OK", failedBlob.GetDataStatus());
+        UNIT_ASSERT_VALUES_EQUAL("", failedBlob.GetErrorReason());
     }
 
     Y_UNIT_TEST(ShouldFailIfReferencedBlobReturnsNoData)
@@ -409,9 +470,15 @@ Y_UNIT_TEST_SUITE(TPartitionCheckRangeTest)
             E_IO,
             response->GetStatus(),
             response->GetErrorReason());
-        UNIT_ASSERT_STRING_CONTAINS(
-            response->GetErrorReason(),
-            "[" + missingBlobId->ToString() + " NODATA: no data]");
+
+        const auto& record = response->Record;
+        UNIT_ASSERT_VALUES_EQUAL(1, record.FailedBlobsSize());
+        const auto& failedBlob = record.GetFailedBlobs(0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            missingBlobId->ToString(),
+            failedBlob.GetBlobId());
+        UNIT_ASSERT_VALUES_EQUAL("NODATA", failedBlob.GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL("no data", failedBlob.GetErrorReason());
     }
 
     Y_UNIT_TEST(ShouldRejectIfLostBlobIsNoLongerReferenced)
@@ -473,6 +540,12 @@ Y_UNIT_TEST_SUITE(TPartitionCheckRangeTest)
         UNIT_ASSERT_STRING_CONTAINS(
             response->GetErrorReason(),
             "range changed during check");
+        const auto& record = response->Record;
+        UNIT_ASSERT_VALUES_EQUAL(0, record.FailedBlobsSize());
+        UNIT_ASSERT_VALUES_EQUAL(1, record.GetIntegrityCheckedBlobCount());
+        UNIT_ASSERT_VALUES_EQUAL(
+            BlobBlockCount,
+            record.GetIntegrityCheckedBlockCount());
     }
 
     Y_UNIT_TEST(ShouldRejectIfBlobPlacementIsUnknown)
@@ -515,10 +588,17 @@ Y_UNIT_TEST_SUITE(TPartitionCheckRangeTest)
             response->GetStatus(),
             response->GetErrorReason());
         UNIT_ASSERT(unknownBlobId);
-        UNIT_ASSERT_STRING_CONTAINS(
-            response->GetErrorReason(),
-            unknownBlobId->ToString() + " PS_UNKNOWN DS_UNKNOWN OK");
         UNIT_ASSERT_VALUES_EQUAL(0, readRequests);
+
+        const auto& record = response->Record;
+        UNIT_ASSERT_VALUES_EQUAL(1, record.FailedBlobsSize());
+        const auto& failedBlob = record.GetFailedBlobs(0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            unknownBlobId->ToString(),
+            failedBlob.GetBlobId());
+        UNIT_ASSERT_VALUES_EQUAL("OK", failedBlob.GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL("PS_UNKNOWN", failedBlob.GetPlacementStatus());
+        UNIT_ASSERT_VALUES_EQUAL("DS_UNKNOWN", failedBlob.GetDataStatus());
     }
 
     Y_UNIT_TEST(ShouldReportOnlyReplyStatusIfIntegrityCheckIsNotDone)
@@ -555,10 +635,19 @@ Y_UNIT_TEST_SUITE(TPartitionCheckRangeTest)
             response->GetStatus(),
             response->GetErrorReason());
         UNIT_ASSERT(rejectedBlobId);
-        UNIT_ASSERT_STRING_CONTAINS(
-            response->GetErrorReason(),
-            "[" + rejectedBlobId->ToString() +
-                " ERROR: Simulated proxy error]");
+
+        const auto& record = response->Record;
+        UNIT_ASSERT_VALUES_EQUAL(1, record.FailedBlobsSize());
+        const auto& failedBlob = record.GetFailedBlobs(0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            rejectedBlobId->ToString(),
+            failedBlob.GetBlobId());
+        UNIT_ASSERT_VALUES_EQUAL("ERROR", failedBlob.GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "Simulated proxy error",
+            failedBlob.GetErrorReason());
+        UNIT_ASSERT_VALUES_EQUAL("", failedBlob.GetPlacementStatus());
+        UNIT_ASSERT_VALUES_EQUAL("", failedBlob.GetDataStatus());
     }
 
     Y_UNIT_TEST(ShouldCheckOnlyOwnBlobsOfOverlayDisk)
@@ -611,6 +700,89 @@ Y_UNIT_TEST_SUITE(TPartitionCheckRangeTest)
                 checksums[i],
                 "block " << i);
         }
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            response->Record.GetIntegrityCheckedBlobCount());
+        UNIT_ASSERT_VALUES_EQUAL(
+            BlobBlockCount,
+            response->Record.GetIntegrityCheckedBlockCount());
+    }
+
+    Y_UNIT_TEST(ShouldReportFailedBlobReadAfterCleanIntegrityCheck)
+    {
+        auto runtime = PrepareTestActorRuntime(CheckRangeConfig());
+
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+        partition.WriteBlocks(
+            TBlockRange32::WithLength(0, BlobBlockCount),
+            'a');
+
+        ui32 unhealthyIntegrityResults = 0;
+        std::optional<TLogoBlobID> failedBlobId;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                switch (event->GetTypeRewrite()) {
+                    case TEvBlobStorage::EvCheckIntegrityResult: {
+                        const auto* msg = event->Get<TCheckIntegrityResult>();
+                        if (msg->Status != NKikimrProto::OK ||
+                            msg->PlacementStatus !=
+                                TCheckIntegrityResult::PS_OK ||
+                            msg->DataStatus != TCheckIntegrityResult::DS_OK)
+                        {
+                            ++unhealthyIntegrityResults;
+                        }
+                        break;
+                    }
+                    case TEvBlobStorage::EvGetResult: {
+                        auto* msg = event->Get<TEvBlobStorage::TEvGetResult>();
+                        UNIT_ASSERT(msg->ResponseSz);
+                        failedBlobId = msg->Responses[0].Id;
+                        msg->Status = NKikimrProto::ERROR;
+                        msg->ErrorReason = "Simulated read error";
+                        break;
+                    }
+                }
+                return false;
+            });
+
+        partition.SendCheckRangeRequest("id", 0, BlobBlockCount);
+        const auto response = partition.RecvCheckRangeResponse();
+
+        UNIT_ASSERT_VALUES_EQUAL(0, unhealthyIntegrityResults);
+        UNIT_ASSERT(failedBlobId);
+        UNIT_ASSERT_C(
+            FAILED(response->GetStatus()),
+            response->GetErrorReason());
+
+        const auto& record = response->Record;
+        UNIT_ASSERT_VALUES_EQUAL(1, record.GetIntegrityCheckedBlobCount());
+        UNIT_ASSERT_VALUES_EQUAL(
+            BlobBlockCount,
+            record.GetIntegrityCheckedBlockCount());
+        UNIT_ASSERT_VALUES_EQUAL(1, record.FailedBlobsSize());
+        const auto& failedBlob = record.GetFailedBlobs(0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            failedBlobId->ToString(),
+            failedBlob.GetBlobId());
+        UNIT_ASSERT_VALUES_EQUAL(
+            FindBSGroupId(partition, *failedBlobId),
+            failedBlob.GetBSGroupId());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "CHECK_RANGE_STAGE_READ",
+            NProto::ECheckRangeStage_Name(failedBlob.GetStage()));
+        UNIT_ASSERT_VALUES_EQUAL("", failedBlob.GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL("", failedBlob.GetPlacementStatus());
+        UNIT_ASSERT_VALUES_EQUAL("", failedBlob.GetDataStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "Simulated read error",
+            failedBlob.GetErrorReason());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "Simulated read error, Fail in ranges:\n [" +
+                failedBlobId->ToString() + "]",
+            response->GetErrorReason());
     }
 
     Y_UNIT_TEST(ShouldNotRestartTabletOnBlobReadErrors)
@@ -670,18 +842,21 @@ Y_UNIT_TEST_SUITE(TPartitionCheckRangeTest)
 
         TPartitionClient partition(*runtime);
         partition.WaitReady();
+        WriteBlobs(partition);
 
-        const auto range = TBlockRange32::WithLength(0, BlobBlockCount);
-        partition.WriteBlocks(range, 'a');
+        const auto range = TBlockRange32::WithLength(0, RangeBlockCount);
 
+        TSet<TLogoBlobID> corruptedBlobIds;
         runtime->SetEventFilter(
-            [](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
             {
                 if (event->GetTypeRewrite() == TEvBlobStorage::EvGetResult) {
                     auto* msg = event->Get<TEvBlobStorage::TEvGetResult>();
                     for (ui32 i = 0; i < msg->ResponseSz; ++i) {
-                        auto& buffer = msg->Responses[i].Buffer;
-                        buffer = TRope(TString(buffer.size(), 'x'));
+                        auto& blobResponse = msg->Responses[i];
+                        corruptedBlobIds.insert(blobResponse.Id);
+                        blobResponse.Buffer =
+                            TRope(TString(blobResponse.Buffer.size(), 'x'));
                     }
                 }
                 return false;
@@ -701,7 +876,7 @@ Y_UNIT_TEST_SUITE(TPartitionCheckRangeTest)
                 response->GetErrorReason());
         }
 
-        partition.SendCheckRangeRequest("id", 0, BlobBlockCount);
+        partition.SendCheckRangeRequest("id", 0, RangeBlockCount);
         const auto response = partition.RecvCheckRangeResponse();
 
         UNIT_ASSERT_VALUES_EQUAL_C(
@@ -711,6 +886,32 @@ Y_UNIT_TEST_SUITE(TPartitionCheckRangeTest)
         UNIT_ASSERT_STRING_CONTAINS(
             response->GetErrorReason(),
             "block digest mismatch");
+
+        const auto& record = response->Record;
+        UNIT_ASSERT_VALUES_EQUAL(BlobCount, corruptedBlobIds.size());
+        UNIT_ASSERT_VALUES_EQUAL(BlobCount, record.FailedBlobsSize());
+
+        THashMap<TString, ui32> groupIdByFailedBlobId;
+        for (const auto& failedBlob: record.GetFailedBlobs()) {
+            groupIdByFailedBlobId.emplace(
+                failedBlob.GetBlobId(),
+                failedBlob.GetBSGroupId());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "CHECK_RANGE_STAGE_READ",
+                NProto::ECheckRangeStage_Name(failedBlob.GetStage()));
+            UNIT_ASSERT_STRING_CONTAINS(
+                failedBlob.GetErrorReason(),
+                "block digest mismatch");
+        }
+
+        for (const auto& blobId: corruptedBlobIds) {
+            const auto* groupId =
+                groupIdByFailedBlobId.FindPtr(blobId.ToString());
+            UNIT_ASSERT_C(groupId, "blob " << blobId << " is not reported");
+            UNIT_ASSERT_VALUES_EQUAL(
+                FindBSGroupId(partition, blobId),
+                *groupId);
+        }
     }
 
     Y_UNIT_TEST(ShouldNotCalculateChecksumsPastPrefixWithBlockChecksums)
