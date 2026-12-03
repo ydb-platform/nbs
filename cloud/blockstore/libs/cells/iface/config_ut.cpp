@@ -33,6 +33,9 @@ Y_UNIT_TEST_SUITE(TCellsIcV2ConfigTest)
         UNIT_ASSERT_VALUES_EQUAL(1, config.GetNetworkIoThreads());
         UNIT_ASSERT_VALUES_EQUAL(2, config.GetOutgoingCompletionThreads());
         UNIT_ASSERT_VALUES_EQUAL(1, config.GetIncomingRequestThreads());
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::MicroSeconds(100),
+            config.GetWorkerSpinTimeout());
         UNIT_ASSERT(!cells.GetCellsConfig().HasIcV2());
         UNIT_ASSERT(!config.GetIcV2Config().HasPort());
         UNIT_ASSERT(!config.GetIcV2Config().HasNetworkIoThreads());
@@ -55,6 +58,7 @@ Y_UNIT_TEST_SUITE(TCellsIcV2ConfigTest)
         icV2.SetNetworkIoThreads(0);
         icV2.SetOutgoingCompletionThreads(0);
         icV2.SetIncomingRequestThreads(0);
+        icV2.SetWorkerSpinTimeoutUs(0);
 
         const TCellsConfig cells(std::move(proto));
         const auto& config = cells.GetIcV2Config();
@@ -73,6 +77,9 @@ Y_UNIT_TEST_SUITE(TCellsIcV2ConfigTest)
         UNIT_ASSERT_VALUES_EQUAL(0, config.GetNetworkIoThreads());
         UNIT_ASSERT_VALUES_EQUAL(0, config.GetOutgoingCompletionThreads());
         UNIT_ASSERT_VALUES_EQUAL(0, config.GetIncomingRequestThreads());
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::Zero(),
+            config.GetWorkerSpinTimeout());
         UNIT_ASSERT(config.GetIcV2Config().HasPort());
     }
 

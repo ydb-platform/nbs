@@ -321,6 +321,14 @@ BLOCKSTORE_CELLS_ICV2_DEFAULT_CONFIG(BLOCKSTORE_CONFIG_GETTER)
 
 #undef BLOCKSTORE_CONFIG_GETTER
 
+TDuration TCellsIcV2Config::GetWorkerSpinTimeout() const
+{
+    constexpr auto defaultSpinTimeout = TDuration::MicroSeconds(100);
+    return Impl->Config.HasWorkerSpinTimeoutUs()
+        ? TDuration::MicroSeconds(Impl->Config.GetWorkerSpinTimeoutUs())
+        : defaultSpinTimeout;
+}
+
 void TCellsIcV2Config::Dump(IOutputStream& out) const
 {
 #define BLOCKSTORE_CONFIG_DUMP(name, ...)                                      \
@@ -330,6 +338,7 @@ void TCellsIcV2Config::Dump(IOutputStream& out) const
     // BLOCKSTORE_CONFIG_DUMP
 
     BLOCKSTORE_CELLS_ICV2_DEFAULT_CONFIG(BLOCKSTORE_CONFIG_DUMP);
+    BLOCKSTORE_CONFIG_DUMP(WorkerSpinTimeout);
 
 #undef BLOCKSTORE_CONFIG_DUMP
 }
@@ -351,6 +360,7 @@ void TCellsIcV2Config::DumpHtml(IOutputStream& out) const
         TABLE_CLASS ("table table-condensed") {
             TABLEBODY () {
                 BLOCKSTORE_CELLS_ICV2_DEFAULT_CONFIG(BLOCKSTORE_CONFIG_DUMP);
+                BLOCKSTORE_CONFIG_DUMP(WorkerSpinTimeout);
             }
         }
     }

@@ -133,10 +133,12 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
         , Log(std::move(log))
         , Completions(CreateThreadPool(
               "ICV2Result",
-              Config->GetIcV2Config().GetOutgoingCompletionThreads()))
+              Config->GetIcV2Config().GetOutgoingCompletionThreads(),
+              Config->GetIcV2Config().GetWorkerSpinTimeout()))
         , DataExecutor(CreateThreadPool(
               "ICV2Data",
-              Config->GetIcV2Config().GetIncomingRequestThreads()))
+              Config->GetIcV2Config().GetIncomingRequestThreads(),
+              Config->GetIcV2Config().GetWorkerSpinTimeout()))
         , AcceptedConnections(counters->GetCounter("AcceptedConnections", true))
         , RejectedConnections(counters->GetCounter("RejectedConnections", true))
         , ListenerErrors(counters->GetCounter("ListenerErrors", true))

@@ -126,6 +126,9 @@ message TCellsIcV2Config
     // Reports results of outgoing requests and connection attempts.
     optional uint32 OutgoingCompletionThreads = 15;
     optional uint32 IncomingRequestThreads = 16;
+    // How long request and completion workers spin before parking, in microseconds.
+    // Zero disables spinning.
+    optional uint32 WorkerSpinTimeoutUs = 17;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -167,6 +167,7 @@ public:
     [[nodiscard]] ui32 GetNetworkIoThreads() const;
     [[nodiscard]] ui32 GetOutgoingCompletionThreads() const;
     [[nodiscard]] ui32 GetIncomingRequestThreads() const;
+    [[nodiscard]] TDuration GetWorkerSpinTimeout() const;
 
     void Dump(IOutputStream& out) const override;
     void DumpHtml(IOutputStream& out) const override;

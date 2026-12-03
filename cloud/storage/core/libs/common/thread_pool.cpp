@@ -19,6 +19,8 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+constexpr auto DefaultSpinTimeout = TDuration::MicroSeconds(100);
+
 class TThreadPool final
     : public ITaskQueue
 {
@@ -55,7 +57,6 @@ class TThreadPool final
     };
 
 private:
-    static constexpr auto SPIN_TIMEOUT = TDuration::MicroSeconds(100);
     static constexpr auto SLEEP_TIMEOUT = TDuration::Seconds(1);
 
     static constexpr auto LOCK_TAG = Max<ui32>();
@@ -76,10 +77,11 @@ public:
     TThreadPool(
             const TString& threadName,
             size_t numWorkers,
-            TString memoryTagScope)
+            TString memoryTagScope,
+            TDuration spinTimeout)
         : NumWorkers(numWorkers)
         , MaxSpinning(Max<ui32>(1, numWorkers / 4))
-        , SpinCycles(DurationToCyclesSafe(SPIN_TIMEOUT))
+        , SpinCycles(DurationToCyclesSafe(spinTimeout))
         , MemoryTagScope(std::move(memoryTagScope))
         , Workers(numWorkers)
         , RunningWorkers(NumWorkers)
@@ -162,7 +164,7 @@ private:
     {
         AtomicSet(worker.State, TWorker::SPINNING);
 
-        if (AtomicIncrementWithLimit(&SpinningWorkers, MaxSpinning)) {
+        if (SpinCycles && AtomicIncrementWithLimit(&SpinningWorkers, MaxSpinning)) {
             Y_DEFER {
                 AtomicDecrement(SpinningWorkers);
             };
@@ -359,17 +361,27 @@ ITaskQueuePtr CreateThreadPool(
     return std::make_shared<TThreadPool>(
         threadName,
         numThreads,
-        std::move(memoryTagScope));
+        std::move(memoryTagScope),
+        DefaultSpinTimeout);
 }
 
 ITaskQueuePtr CreateThreadPool(
     const TString& threadName,
     size_t numThreads)
 {
+    return CreateThreadPool(threadName, numThreads, "STORAGE_" + threadName);
+}
+
+ITaskQueuePtr CreateThreadPool(
+    const TString& threadName,
+    size_t numThreads,
+    TDuration spinTimeout)
+{
     return std::make_shared<TThreadPool>(
         threadName,
         numThreads,
-        "STORAGE_" + threadName);
+        "STORAGE_" + threadName,
+        spinTimeout);
 }
 
 ITaskQueuePtr CreateLongRunningTaskExecutor(const TString& threadName)
