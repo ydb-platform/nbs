@@ -1,7 +1,6 @@
-#include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
+#include <cloud/filestore/libs/storage/fastshard/impl/factory/group_factory.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/hash_table_index/shard.h>
-#include <cloud/filestore/libs/storage/fastshard/storage_group/storage_group_factory.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
@@ -32,8 +31,10 @@ constexpr size_t NodesPerGroup = 64;
 
 struct TNullStorageGroup: IStorageGroup
 {
-    TResultOrError<ui64> Init() override
+    TResultOrError<ui64> Init(ui64 generation) override
     {
+        Y_UNUSED(generation);
+
         return {0};
     }
 
@@ -72,25 +73,13 @@ struct TNullStorageGroup: IStorageGroup
     }
 };
 
-struct TNullStorageGroupFactory: IStorageGroupFactory
-{
-    IStorageGroupPtr MakeStorageGroup(
-        const NProtoPrivate::TPersistentFastShardConfig& config,
-        ui64 generation) override
-    {
-        Y_UNUSED(config, generation);
-
-        return std::make_shared<TNullStorageGroup>();
-    }
-};
-
 ////////////////////////////////////////////////////////////////////////////////
 
 struct TStorageFixture
 {
     NProtoPrivate::TPersistentFastShardConfig Config;
-    std::shared_ptr<TNullStorageGroupFactory> Factory =
-        std::make_shared<TNullStorageGroupFactory>();
+    std::shared_ptr<TNullStorageGroup> Group =
+        std::make_shared<TNullStorageGroup>();
 
     TStorageFixture()
     {
@@ -99,12 +88,12 @@ struct TStorageFixture
         Config.SetPageSize(4_KB);
 
         //
-        // The null storage group factory ignores the devices; they are
+        // The null storage group ignores the devices; they are
         // here so that the layout dump has something to display.
         //
 
         auto* group = Config.AddStorageGroups();
-        group->SetType(NFileStore::NProto::FAST_SHARD_STORAGE_MIRROR);
+        group->SetType(NFileStore::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR);
         for (ui32 i = 1; i <= 3; ++i) {
             auto* device = group->AddDevices();
             device->SetHost("host-" + ToString(i));
@@ -126,7 +115,7 @@ TEST(HashTableIndexShardLayoutTest, DumpsLayout)
         "fs0",
         ShardNo,
         1 /* generation */,
-        fx.Factory,
+        fx.Group,
         fx.Config);
     {
         auto e = shard->Init().GetValueSync();
@@ -213,7 +202,7 @@ TEST(HashTableIndexShardLayoutTest, DumpsLayout)
     {
         const auto& groups = parsed["storageGroups"].GetArray();
         ASSERT_EQ(1u, groups.size()) << json.Str();
-        EXPECT_EQ("FAST_SHARD_STORAGE_MIRROR", groups[0]["type"].GetString());
+        EXPECT_EQ("FAST_SHARD_STORAGE_QUORUM_MIRROR", groups[0]["type"].GetString());
 
         const auto& devices = groups[0]["devices"].GetArray();
         ASSERT_EQ(3u, devices.size()) << json.Str();
@@ -261,7 +250,7 @@ TEST(HashTableIndexShardLayoutTest, DumpsLayout)
         || html.Str().Contains("fastShardStatsJson")) << html.Str();
 
     EXPECT_TRUE(html.Str().Contains("Storage Groups")) << html.Str();
-    EXPECT_TRUE(html.Str().Contains("<td>FAST_SHARD_STORAGE_MIRROR</td>")) << html.Str();
+    EXPECT_TRUE(html.Str().Contains("<td>FAST_SHARD_STORAGE_QUORUM_MIRROR</td>")) << html.Str();
     for (ui32 i = 1; i <= 3; ++i) {
         EXPECT_TRUE(
             html.Str().Contains("<td>host-" + ToString(i) + "</td>"))
@@ -289,7 +278,7 @@ TEST(HashTableIndexShardLayoutTest, RejectsLayoutChange)
         "fs0",
         ShardNo,
         1 /* generation */,
-        fx.Factory,
+        fx.Group,
         fx.Config);
 
     NProtoPrivate::TFastShardConfig config;
@@ -303,4 +292,30 @@ TEST(HashTableIndexShardLayoutTest, RejectsLayoutChange)
     auto capacity = config;
     capacity.MutablePersistentConfig()->SetExpectedGroupCapacity(128_MB);
     EXPECT_EQ(E_ARGUMENT, shard->ValidateConfigUpdate(config, capacity).GetCode());
+}
+
+TEST(StorageGroupFactoryTest, ChecksDeviceCount)
+{
+    NProtoPrivate::TPersistentFastShardConfig config;
+    EXPECT_EQ(
+        E_ARGUMENT,
+        CreateStorageGroup("fs0", config).GetError().GetCode());
+
+    // A non-replicated group takes exactly one device.
+    auto* group = config.AddStorageGroups();
+    group->SetType(NFileStore::NProto::FAST_SHARD_STORAGE_NONREPL);
+    for (const ui32 code: {E_ARGUMENT, S_OK, E_ARGUMENT}) {
+        const auto result = CreateStorageGroup("fs0", config);
+        EXPECT_EQ(code, result.GetError().GetCode())
+            << group->DevicesSize() << " devices";
+
+        auto* device = group->AddDevices();
+        device->SetHost("localhost");
+        device->SetPort(29900 + group->DevicesSize());
+        device->SetDeviceId("device");
+    }
+
+    // A quorum group takes any number of them.
+    group->SetType(NFileStore::NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR);
+    EXPECT_EQ(S_OK, CreateStorageGroup("fs0", config).GetError().GetCode());
 }

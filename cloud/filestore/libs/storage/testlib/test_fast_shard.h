@@ -99,8 +99,10 @@ inline NProtoPrivate::TFastShardConfig PersistentConfig(ui32 pageSize = 0)
 struct TTestFastShards: NFastShard::IFileSystemShardFactory
 {
     TVector<std::shared_ptr<TTestFastShard>> Created;
+    // Fails the creation if set.
+    NProto::TError CreateError;
 
-    NFastShard::IFileSystemShardPtr CreateShard(
+    TResultOrError<NFastShard::IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
         const NProtoPrivate::TFastShardConfig& config,
         ui32 shardNo,

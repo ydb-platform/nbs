@@ -1,5 +1,7 @@
 #include "journalled_device.h"
 
+#include <cstring>
+
 namespace NCloud::NJournalled {
 
 using namespace NThreading;
@@ -23,40 +25,46 @@ public:
         return MakeFuture();
     }
 
-    [[nodiscard]] auto ReadPages(NProto::TReadPagesRequest request)
-        -> TFuture<NProto::TReadPagesResponse> final
+    TFuture<TResultOrError<ui64>> ReadPages(
+        TVector<TPageRangeView> rangeViews) final
     {
-        Y_UNUSED(request);
-        return MakeFuture<NProto::TReadPagesResponse>({});
+        // the stub holds no data, every page reads as a zeroed one
+        for (const auto& view: rangeViews) {
+            for (const auto& page: view.Pages) {
+                std::memset(page.data(), 0, page.size());
+            }
+        }
+
+        return MakeFuture<TResultOrError<ui64>>(0);
     }
 
-    [[nodiscard]] auto WriteLogRecord(NProto::TWriteLogRecordRequest request)
-        -> TFuture<NProto::TWriteLogRecordResponse> final
+    TFuture<NProto::TError> WriteLogRecord(
+        TVector<TPageRange> ranges,
+        ui64 lsn,
+        ui64 prevLsn) final
     {
-        Y_UNUSED(request);
-        return MakeFuture<NProto::TWriteLogRecordResponse>({});
+        Y_UNUSED(ranges, lsn, prevLsn);
+        return MakeFuture<NProto::TError>();
     }
 
-    [[nodiscard]] auto ReadJournalTail(NProto::TReadJournalTailRequest request)
-        -> TFuture<NProto::TReadJournalTailResponse> final
+    TFuture<TResultOrError<TJournalTail>> ReadJournalTail(
+        ui64 afterLsn,
+        ui32 maxRecordCount) final
     {
-        Y_UNUSED(request);
-        return MakeFuture<NProto::TReadJournalTailResponse>({});
+        Y_UNUSED(afterLsn, maxRecordCount);
+        return MakeFuture<TResultOrError<TJournalTail>>(TJournalTail());
     }
 
-    [[nodiscard]] auto AdvanceLsnLowWatermark(
-        NProto::TAdvanceLsnLowWatermarkRequest request)
-        -> TFuture<NProto::TAdvanceLsnLowWatermarkResponse> final
+    TFuture<NProto::TError> AdvanceWatermark(ui64 lsnLowWatermark) final
     {
-        Y_UNUSED(request);
-        return MakeFuture<NProto::TAdvanceLsnLowWatermarkResponse>({});
+        Y_UNUSED(lsnLowWatermark);
+        return MakeFuture<NProto::TError>();
     }
 
-    [[nodiscard]] auto WritePages(NProto::TWritePagesRequest request)
-        -> TFuture<NProto::TWritePagesResponse> final
+    TFuture<NProto::TError> WritePages(TVector<TPageRange> ranges) final
     {
-        Y_UNUSED(request);
-        return MakeFuture<NProto::TWritePagesResponse>({});
+        Y_UNUSED(ranges);
+        return MakeFuture<NProto::TError>();
     }
 };
 

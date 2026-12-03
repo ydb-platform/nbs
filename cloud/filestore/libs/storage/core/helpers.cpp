@@ -116,6 +116,8 @@ void Convert(
     response.SetNodeCacheTTL(internalResponse.GetNodeCacheTTL());
     response.SetNodeRefCacheTTL(internalResponse.GetNodeRefCacheTTL());
     *response.MutableHeaders() = std::move(*internalResponse.MutableHeaders());
+    *response.MutableLockedNodeRefIndices() =
+        std::move(*internalResponse.MutableLockedNodeRefIndices());
 
     const ui32 nameCount = internalResponse.NameSizesSize();
     const ui32 externalRefCount = internalResponse.ExternalRefIndicesSize();
@@ -359,6 +361,9 @@ TString DescribeChangeTabletStateRequest(
     if (request.HasGuestPosixAclEnabled()) {
         out << ", GuestPosixAclEnabled: "
             << (request.GetGuestPosixAclEnabled() ? "true" : "false");
+    }
+    if (request.HasRangeIdHasherType()) {
+        out << ", RangeIdHasherType: " << request.GetRangeIdHasherType();
     }
     out << ", ShardCreationState: "
         << DescribeShardCreationState(request.GetShardCreationState()) << "}";

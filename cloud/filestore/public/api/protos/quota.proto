@@ -23,6 +23,10 @@ message TQuota
 
     repeated uint64 NodeId = 4;
     uint64 CreationTimestampUs = 5;
+
+    // Quota name, unique within the filesystem. Known to the main tablet
+    // only, the shards identify quotas by QuotaId.
+    string Name = 6;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -36,8 +40,18 @@ message TSetQuotaRequest
     // FileSystem identifier.
     string FileSystemId = 2;
 
-    // Quota identifier, chosen by the caller.
-    uint32 QuotaId = 3;
+    oneof QuotaKey
+    {
+        // Quota name, unique within the filesystem. Creates the quota if
+        // there is no quota with this name, otherwise replaces both its
+        // limits. The id is assigned by the filesystem and returned in the
+        // response.
+        string Name = 6;
+
+        // Internal: set only by the main tablet when propagating the quota
+        // to the shards.
+        uint32 QuotaId = 3;
+    }
 
     // Byte and node limits, 0 means unlimited.
     uint64 MaxBytes = 4;
@@ -67,8 +81,15 @@ message TDeleteQuotaRequest
     // FileSystem identifier.
     string FileSystemId = 2;
 
-    // Quota identifier.
-    uint32 QuotaId = 3;
+    oneof QuotaKey
+    {
+        // Quota name. Deleting a non-existent quota is a no-op.
+        string Name = 4;
+
+        // Internal: set only by the main tablet when propagating the
+        // deletion to the shards.
+        uint32 QuotaId = 3;
+    }
 }
 
 message TDeleteQuotaResponse

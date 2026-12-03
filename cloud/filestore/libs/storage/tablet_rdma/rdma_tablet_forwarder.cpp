@@ -85,8 +85,9 @@ private:
         NProto::TError error)
     {
         LOG_WARN(ctx, TFileStoreComponents::RDMA,
-            "RDMA request %lu to tablet %s failed: %s",
-            cookie,
+            "RDMA request %u of connection %u to tablet %s failed: %s",
+            GetRdmaRequestId(cookie),
+            GetRdmaConnectionId(cookie),
             ToString(inflight.TabletActorId).c_str(),
             FormatError(error).c_str());
 
@@ -100,15 +101,17 @@ private:
         auto* msg = ev->Get();
 
         LOG_TRACE(ctx, TFileStoreComponents::RDMA,
-            "Track RDMA request %lu to tablet %s",
-            ev->Cookie,
+            "Track RDMA request %u of connection %u to tablet %s",
+            GetRdmaRequestId(ev->Cookie),
+            GetRdmaConnectionId(ev->Cookie),
             ToString(msg->TabletActorId).c_str());
 
         if (InFlight.contains(ev->Cookie)) {
             ReportRdmaDuplicateRequestCookie(
                 TStringBuilder()
-                << "cookie " << ev->Cookie << ", tablet "
-                << ToString(msg->TabletActorId));
+                << "request " << GetRdmaRequestId(ev->Cookie)
+                << " of connection " << GetRdmaConnectionId(ev->Cookie)
+                << ", tablet " << ToString(msg->TabletActorId));
             msg->Promise.SetValue(TTabletTransportResponse(
                 MakeError(E_REJECTED, "duplicate RDMA request cookie")));
             return;
@@ -141,30 +144,6 @@ private:
         InFlight.erase(it);
     }
 
-    void HandleTabletGone(
-        const TEvRdmaTabletPrivate::TEvTabletGone::TPtr& ev,
-        const TActorContext& ctx)
-    {
-        const auto& tabletActorId = ev->Get()->TabletActorId;
-
-        LOG_INFO(ctx, TFileStoreComponents::RDMA,
-            "Tablet %s left the RDMA tablet registry",
-            ToString(tabletActorId).c_str());
-
-        for (auto it = InFlight.begin(); it != InFlight.end();) {
-            if (it->second.TabletActorId == tabletActorId) {
-                Fail(
-                    ctx,
-                    it->first,
-                    it->second,
-                    MakeError(E_REJECTED, "tablet is shutting down"));
-                InFlight.erase(it++);
-            } else {
-                ++it;
-            }
-        }
-    }
-
     void ScheduleSweep(const TActorContext& ctx)
     {
         if (!RequestTimeout || SweepScheduled || InFlight.empty()) {
@@ -190,8 +169,10 @@ private:
             if (it->second.Deadline <= now) {
                 ReportTabletRdmaCritEvent(
                     TStringBuilder()
-                    << "RDMA request timed out: cookie " << it->first
-                    << ", tablet " << ToString(it->second.TabletActorId));
+                    << "RDMA request timed out: request "
+                    << GetRdmaRequestId(it->first) << " of connection "
+                    << GetRdmaConnectionId(it->first) << ", tablet "
+                    << ToString(it->second.TabletActorId));
                 Fail(
                     ctx,
                     it->first,
@@ -277,7 +258,6 @@ private:
             HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
 
             HFunc(TEvRdmaTabletPrivate::TEvTrackRequest, HandleTrackRequest);
-            HFunc(TEvRdmaTabletPrivate::TEvTabletGone, HandleTabletGone);
             HFunc(TEvents::TEvUndelivered, HandleUndelivered);
             HFunc(TEvents::TEvWakeup, HandleWakeup);
 

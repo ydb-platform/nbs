@@ -122,7 +122,8 @@ MakeRenameNodeInDestinationRequest(
     NProto::TRenameNodeRequest originalRequest,
     TString sourceNodeShardId,
     TString sourceNodeShardNodeName,
-    TString newParentShardId);
+    TString newParentShardId,
+    ui32 sourceParentQuotaId);
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -249,6 +250,7 @@ private:
     NFastShard::IFileSystemShardFactoryPtr FastShardFactory;
 
     IRdmaTabletRegistryPtr RdmaTabletRegistry;
+    NActors::TActorId RdmaForwarderId;
 
 public:
     TIndexTabletActor(
@@ -380,7 +382,6 @@ private:
         const TCompactionInfo& compactionInfo,
         const TCleanupInfo& cleanupInfo);
     void EnqueueCollectGarbageIfNeeded(const NActors::TActorContext& ctx);
-    void EnqueueTruncateIfNeeded(const NActors::TActorContext& ctx);
     void EnqueueForcedOperationIfNeeded(const NActors::TActorContext& ctx);
     void LoadNextCompactionMapChunkIfNeeded(const NActors::TActorContext& ctx);
     void ScheduleEnqueueBlobIndexOpIfNeeded(const NActors::TActorContext& ctx);
@@ -835,9 +836,6 @@ private:
     // Custom event handlers.
     //
 
-    void HandleServerConnected(
-        const NKikimr::TEvTabletPipe::TEvServerConnected::TPtr& ev,
-        const NActors::TActorContext& ctx);
     void HandleSessionDisconnected(
         const NKikimr::TEvTabletPipe::TEvServerDisconnected::TPtr& ev,
         const NActors::TActorContext& ctx);
@@ -1050,9 +1048,8 @@ private:
     void RegisterFileStore(const NActors::TActorContext& ctx);
     void UnregisterFileStore(const NActors::TActorContext& ctx);
 
-    void RegisterRdmaPipe(const NActors::TActorId& pipeServerId);
     void UnregisterRdmaPipe(const NActors::TActorId& pipeServerId);
-    void UnregisterRdmaTablet();
+    void UnregisterRdmaTablet(const NActors::TActorContext& ctx);
 
     void UpdateLogTag();
 

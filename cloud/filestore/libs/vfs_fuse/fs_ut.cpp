@@ -4,8 +4,8 @@
 #include "fs_ut_bootstrap.h"
 #include "log.h"
 #include "loop.h"
-#include "node_cache.h"
 #include "persistent_state_manager.h"
+#include "xattr_cache.h"
 
 #include <cloud/filestore/libs/client/config.h>
 #include <cloud/filestore/libs/client/session.h>
@@ -58,6 +58,7 @@
 #include <array>
 #include <atomic>
 #include <fstream>
+#include <tuple>
 #include <utility>
 
 namespace NCloud::NFileStore::NFuse {
@@ -370,6 +371,9 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
                 result.MutableFileStore()->SetBlockSize(4096);
                 result.MutableFileStore()->SetFileSystemId(
                     resolvedFileSystemId);
+                result.MutableFileStore()
+                    ->MutableFeatures()
+                    ->SetFileSystemEventsEnabled(true);
                 return MakeFuture(result);
             };
 
@@ -391,7 +395,31 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         UNIT_ASSERT_VALUES_EQUAL(resolvedFileSystemId, unregistered[0]);
     }
 
-    Y_UNIT_TEST(ShouldHandleInitRequest)
+    Y_UNIT_TEST(ShouldNotRegisterFileSystemEventHandlerWithoutEvents)
+    {
+        auto multiHandler =
+            std::make_shared<TTestMultiFileSystemEventHandler>();
+
+        TBootstrap bootstrap(
+            CreateWallClockTimer(),
+            CreateScheduler(),
+            {} /* featuresConfig */,
+            1000 /* handleOpsQueueStateFileSize */,
+            1000 /* writeBackCacheAutomaticFlushPeriodMs */,
+            0 /* directoryHandlesInitialDataSize */,
+            0 /* directoryHandlesMaxDataAreaStepSize */,
+            CreateFileMapMemoryLimiterStub(),
+            nullptr /* persistentStateManager */,
+            multiHandler);
+        UNIT_ASSERT(!HasError(bootstrap.Start()));
+        Y_DEFER {
+            bootstrap.Stop();
+        };
+
+        UNIT_ASSERT_VALUES_EQUAL(0, multiHandler->GetRegistered().size());
+    }
+
+        Y_UNIT_TEST(ShouldHandleInitRequest)
     {
         TBootstrap bootstrap;
         bootstrap.Start(false);
@@ -2305,6 +2333,78 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         UNIT_ASSERT_NO_EXCEPTION(forget.GetValue(WaitTimeout));
     }
 
+    Y_UNIT_TEST(ShouldNegotiateNbsInitExtension)
+    {
+        TBootstrap bootstrap;
+
+        TMutex stateMutex;
+        TString state;
+        bootstrap.Service->ResetSessionHandler = [&] (auto, auto request) {
+            with_lock(stateMutex) {
+                state = request->GetSessionState();
+            }
+            return MakeFuture(NProto::TResetSessionResponse{});
+        };
+
+        bootstrap.Start(false /* sendInitRequest */);
+        Y_DEFER {
+            bootstrap.Stop();
+        };
+
+        // The test sees the upstream 7.39 fuse.h (vhost/request.h), so the
+        // NBS fields of cloud/contrib/virtiofsd/fuse.h go through unused[]
+        const ui32 vendorFlag = 1U << 31;   // FUSE_VENDOR_EXT >> 32
+        const ui32 nbsMagic = 0x3130424e;   // NBS_INIT_MAGIC_V1, 'NB01'
+
+        // Returns the reply and the persisted session state
+        auto sendInit = [&] (int flags, ui32 flags2, ui32 magic)
+        {
+            auto init = std::make_shared<TInitRequest>(flags);
+            auto& in = init->In->Body;
+            in.flags2 = flags2;
+            in.unused[8] = 246;     // nbs_build
+            in.unused[9] = 0x5;     // nbs_features
+            in.unused[10] = magic;  // nbs_magic
+
+            bootstrap.Fuse->SendRequest(init).GetValue(WaitTimeout);
+
+            // nbs_features_ack: no feature is enabled on the host yet
+            UNIT_ASSERT_VALUES_EQUAL(0, init->Out->Body.unused[6]);
+
+            NProto::TVfsSessionState proto;
+            with_lock(stateMutex) {
+                UNIT_ASSERT(proto.ParseFromString(state));
+            }
+            return std::make_pair(init->Out->Body, proto);
+        };
+
+        const int extFlags = TInitRequest::DefaultFlags | FUSE_INIT_EXT;
+
+        {
+            auto [out, proto] = sendInit(extFlags, vendorFlag, nbsMagic);
+            UNIT_ASSERT(out.flags & FUSE_INIT_EXT);
+            UNIT_ASSERT(out.flags2 & vendorFlag);
+            UNIT_ASSERT_VALUES_EQUAL(246, proto.GetGuestDriverBuild());
+            UNIT_ASSERT_VALUES_EQUAL(0x5, proto.GetGuestNbsFeatures());
+            UNIT_ASSERT_VALUES_EQUAL(0, proto.GetNbsFeaturesAck());
+        }
+
+        // Extension ignored: bad magic, no vendor flag, no FUSE_INIT_EXT
+        for (auto [flags, flags2, magic]: {
+                 std::make_tuple(extFlags, vendorFlag, 0x12345678U),
+                 std::make_tuple(extFlags, 0u, nbsMagic),
+                 std::make_tuple(
+                     TInitRequest::DefaultFlags,
+                     vendorFlag,
+                     nbsMagic)})
+        {
+            auto [out, proto] = sendInit(flags, flags2, magic);
+            UNIT_ASSERT(!(out.flags2 & vendorFlag));
+            UNIT_ASSERT_VALUES_EQUAL(0, proto.GetGuestDriverBuild());
+            UNIT_ASSERT_VALUES_EQUAL(0, proto.GetGuestNbsFeatures());
+        }
+    }
+
     Y_UNIT_TEST(ShouldResetSessionStateUponInitAndDestroy)
     {
         TBootstrap bootstrap;
@@ -2816,14 +2916,14 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
     Y_UNIT_TEST(ShouldApplyXAttrCacheLimitFromFeatures)
     {
         //
-        // "a", then "b", then "a" again. The time is advanced before each
-        // request so that the eviction order is deterministic.
+        // "a", then "b", then "a" again - all of the same node, i.e. in the
+        // same shard.
         //
 
         const TVector<std::pair<TString, TDuration>> getXAttrs = {
             {"a", TDuration::Zero()},
-            {"b", TDuration::Seconds(1)},
-            {"a", TDuration::Seconds(1)},
+            {"b", TDuration::Zero()},
+            {"a", TDuration::Zero()},
         };
 
         //
@@ -2834,7 +2934,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         UNIT_ASSERT_VALUES_EQUAL(2, CountXAttrRequests({}, getXAttrs));
 
         //
-        // With the limit of 1 entry "b" evicts "a".
+        // With the limit of 1 entry (1 entry per shard) "b" evicts "a".
         //
 
         NProto::TFileStoreFeatures features;
@@ -6965,6 +7065,60 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         UNIT_ASSERT(!path.Exists());
     }
 
+    Y_UNIT_TEST(ShouldShutdownCacheWhileCompletionQueueIsDraining)
+    {
+        const ui32 writeSize = NSystemInfo::GetPageSize();
+        NProto::TFileStoreFeatures features;
+        features.SetServerWriteBackCacheEnabled(true);
+        // Two payloads would fill the ring even without their entry headers.
+        features.SetServerWriteBackCacheStateFileSize(
+            GetStateFileSize(2 * writeSize));
+        features.SetMaxRequestSize(writeSize);
+        TBootstrap bootstrap(
+            CreateWallClockTimer(),
+            CreateScheduler(),
+            features,
+            /* handleOpsQueueStateFileSize= */ 1000,
+            /* writeBackCacheAutomaticFlushPeriodMs= */ 0);
+        bootstrap.Fuse = std::make_shared<TFuseVirtioClient>(
+            bootstrap.SocketPath,
+            WaitTimeout,
+            writeSize + 8_KB);
+
+        auto flushStarted = NewPromise();
+        auto flush = NewPromise<NProto::TWriteDataResponse>();
+        bootstrap.Service->WriteDataHandler = [&](auto, auto)
+        {
+            flushStarted.TrySetValue();
+            return flush.GetFuture().Apply(
+                [](const auto& future) { return future.GetValue(); });
+        };
+
+        bootstrap.Start();
+        Y_DEFER
+        {
+            bootstrap.Service->SetHandlerWriteData(
+                [](auto, auto)
+                { return MakeFuture(NProto::TWriteDataResponse{}); });
+            flush.TrySetValue({});
+            bootstrap.Stop();
+        };
+
+        // The cache holds one write. The other node's write must wait for space.
+        auto first = bootstrap.Fuse->SendRequest<TWriteRequest>(
+            123, 456, 0, CreateBuffer(writeSize, 'a'));
+        UNIT_ASSERT_VALUES_EQUAL(writeSize, first.GetValue(WaitTimeout));
+        auto pending = bootstrap.Fuse->SendRequest<TWriteRequest>(
+            124, 457, 0, CreateBuffer(writeSize, 'b'));
+        flushStarted.GetFuture().GetValue(WaitTimeout);
+        UNIT_ASSERT(!pending.IsReady());
+
+        auto stop = bootstrap.StopAsync();
+        flush.SetValue(TErrorResponse(E_IO, "Flush failed"));
+        UNIT_ASSERT(stop.Wait(WaitTimeout));
+        UNIT_ASSERT_VALUES_EQUAL(writeSize, pending.GetValue(WaitTimeout));
+    }
+
     void TestShouldHandleZeroCopyReadRequest(bool enableWriteBackCache)
     {
         NProto::TFileStoreFeatures features;
@@ -8293,7 +8447,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         UNIT_ASSERT(bootstrap.Fuse->SendRequest(writeDSync).Wait(WaitTimeout));
         UNIT_ASSERT(writeDSync->Out->Header.error);
 
-        // 4. Release - should fail because data is dropped
+        // 4. Release - should fail because cached data could not be flushed
         auto release = std::make_shared<TReleaseRequest>(
             NodeId,
             NodeId + 1,
@@ -8301,7 +8455,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         UNIT_ASSERT(bootstrap.Fuse->SendRequest(release).Wait(WaitTimeout));
         UNIT_ASSERT(release->Out->Header.error);
 
-        // 5. Release again - success because of no data in the cache
+        // 5. Release again - success because the handle is no longer tracked
         auto release2 = std::make_shared<TReleaseRequest>(
             NodeId,
             NodeId + 1,
@@ -8617,10 +8771,10 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         // We use WriteBackCache in order to prevent race and enforce strict
         // ordering between StopAsync and GetAttrRequest execution.
         //
-        // WriteBackCache::FlushAll is executed after CompletionQueue is stopped
+        // WriteBackCache::Shutdown is executed after CompletionQueue is stopped
         // (new requests will be canceled) and before FUSE loop is unmounted.
         //
-        // We catch the moment when FlushAll is called by listening to
+        // We catch the moment when Shutdown is called by listening to
         // WriteData requests.
 
         features.SetServerWriteBackCacheEnabled(true);
@@ -8631,7 +8785,9 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         TBootstrap bootstrap(
             CreateWallClockTimer(),
             CreateScheduler(),
-            features);
+            features,
+            /* handleOpsQueueStateFileSize= */ 1000,
+            /* writeBackCacheAutomaticFlushPeriodMs= */ 0);
 
         auto writeDataCalledPromise = NewPromise();
         auto responsePromise = NewPromise<NProto::TWriteDataResponse>();
@@ -8653,7 +8809,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
 
         auto stopFuture = bootstrap.StopAsync();
 
-        // StopAsync triggers FlushAll
+        // StopAsync triggers shutdown flushing
         writeDataCalledPromise.GetFuture().GetValue(WaitTimeout);
 
         auto future = bootstrap.Fuse->SendRequest<TGetAttrRequest>(NodeId + 1);
@@ -8681,8 +8837,8 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             1000000000000,
             "got maxTime " << maxTime);
 
-        // Complete FlushAll so StopAsync can finish
-        responsePromise.SetValue(NProto::TWriteDataResponse());
+        // StopAsync must finish even if the shutdown flush fails.
+        responsePromise.SetValue(TErrorResponse(E_IO, "Flush failed"));
 
         UNIT_ASSERT(stopFuture.Wait(WaitTimeout));
     }
@@ -8771,8 +8927,8 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
     {
         // Deadlock previously happened when:
         // - automatic flush was executed on a scheduler thread;
-        // - at the same time, Stop was requested and triggered FlushAllData;
-        // - FlushAllData continuation was called on the same scheduler thread;
+        // - at the same time, Stop was requested and triggered Shutdown;
+        // - Shutdown continuation was called on the same scheduler thread;
         // - Stop continuation was called on the same scheduler thread and tried
         //   to stop scheduler.
 
@@ -8799,13 +8955,14 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             writeDataCalled.SetValue();
 
             // Returns a pending future that will be completed manually on a
-            // scheduler thread after verifying FlushAll is in progress
+            // scheduler thread after verifying Shutdown is in progress
             return writeDataPromise.GetFuture();
         };
 
         bootstrap.Start();
         Y_DEFER
         {
+            writeDataPromise.TrySetValue({});
             bootstrap.Stop();
         };
 
@@ -8823,21 +8980,16 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         UNIT_ASSERT_NO_EXCEPTION(
             writeDataCalled.GetFuture().GetValue(WaitTimeout));
 
-        auto counter = bootstrap.Counters->FindSubgroup("component", "fs_ut_fs")
-                           ->FindSubgroup("host", "cluster")
-                           ->FindSubgroup("filesystem", FileSystemId)
-                           ->FindSubgroup("client", "")
-                           ->FindSubgroup("cloud", "")
-                           ->FindSubgroup("folder", "")
+        auto counter = bootstrap.GetFileSystemStatsCounters()
                            ->FindSubgroup("module", "WriteBackCache")
-                           ->GetCounter("FlushAllRequests_InProgressCount");
+                           ->FindSubgroup("state", "Stopping")
+                           ->GetCounter("OperationalState");
 
-        // Automatic flush does not create a request internally
         UNIT_ASSERT_VALUES_EQUAL(0, counter->GetAtomic());
 
         auto stopFuture = bootstrap.StopAsync();
 
-        // Wait until FlushAll is triggered in session destroy handler
+        // Wait until Shutdown starts
         UNIT_ASSERT(WaitForCondition(
             WaitTimeout,
             [&]
@@ -8852,7 +9004,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         // the deadlock won't reproduce
         bootstrap.Scheduler->Schedule(
             TInstant::Zero(),
-            [writeDataPromise]() mutable { writeDataPromise.SetValue({}); });
+            [writeDataPromise]() mutable { writeDataPromise.TrySetValue({}); });
 
         UNIT_ASSERT(stopFuture.Wait(WaitTimeout));
     }

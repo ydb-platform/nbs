@@ -178,6 +178,8 @@ void TIndexTabletActor::ExecuteTx_SetNodeAttr(
     TTransactionContext& tx,
     TTxIndexTablet::TSetNodeAttr& args)
 {
+    Y_UNUSED(ctx);
+
     FILESTORE_VALIDATE_TX_ERROR(SetNodeAttr, args);
 
     auto db = CreateIndexTabletDatabaseProxy(tx.DB, args.NodeUpdates);
@@ -247,15 +249,22 @@ void TIndexTabletActor::ExecuteTx_SetNodeAttr(
         attrs,
         args.Node->Attrs);
 
-    args.Node->Attrs = std::move(attrs);
+    if (attrs.GetSize() != args.Node->Attrs.GetSize()) {
+        StartNodeSizeUpdate(args.NodeId);
+        args.NodeSizeUpdateStarted = true;
+    }
 
-    EnqueueTruncateIfNeeded(ctx);
+    args.Node->Attrs = std::move(attrs);
 }
 
 void TIndexTabletActor::CompleteTx_SetNodeAttr(
     const TActorContext& ctx,
     TTxIndexTablet::TSetNodeAttr& args)
 {
+    if (args.NodeSizeUpdateStarted) {
+        EndNodeSizeUpdate(args.NodeId);
+    }
+
     InvalidateReadAheadCache(args.NodeId);
 
     RemoveInFlightRequest(*args.RequestInfo);

@@ -71,6 +71,8 @@ namespace NCloud::NFileStore::NStorage {
                                                                                \
     xxx(GenerateFileSystemEvent,    __VA_ARGS__)                               \
                                                                                \
+    xxx(RegisterRdmaPipeClient,     __VA_ARGS__)                               \
+                                                                               \
     FILESTORE_UNSAFE_TABLET_REQUESTS(xxx, __VA_ARGS__)                         \
 // FILESTORE_TABLET_REQUESTS
 
@@ -258,11 +260,8 @@ struct TEvIndexTablet
         EvGenerateFileSystemEventRequest = EvBegin + 97,
         EvGenerateFileSystemEventResponse,
 
-        // After the TABLET sub-namespace we have TABLET_WORKER sub-namespace
-        // which doesn't have any non-local events so if we run out of event
-        // ids in the TABLET sub-namespace we can extend it by moving
-        // TABLET_WORKER after SS_PROXY. TABLET_PROXY has a non-local event
-        // (FileSystemEvent) and can't be moved
+        EvRegisterRdmaPipeClientRequest = EvBegin + 99,
+        EvRegisterRdmaPipeClientResponse,
 
         EvEnd
     };

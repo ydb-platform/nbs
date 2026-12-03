@@ -196,6 +196,35 @@ bool TPartitionFreshBlobState::CheckDeadFreshBlobByteCount(
            ordinaryTrimByteCount == OrdinaryTrimmableFreshBlobByteCount;
 }
 
+TUntrimmedFreshBlobsBreakdown
+TPartitionFreshBlobState::GetUntrimmedFreshBlobsBreakdown(
+    ui64 ordinaryTrimToCommitId,
+    ui64 lastSentSelectiveTrimToCommitId) const
+{
+    TUntrimmedFreshBlobsBreakdown result;
+
+    auto add = [](TFreshBlobStats& stats, const TUntrimmedFreshBlob& blob)
+    {
+        ++stats.BlobCount;
+        stats.ByteCount += blob.ByteCount;
+    };
+
+    for (const auto& [commitId, blob]: UntrimmedFreshBlobsByCommitId) {
+        if (commitId <= ordinaryTrimToCommitId) {
+            add(result.OrdinaryTrimmable, blob);
+        } else if (blob.Dead) {
+            add(result.DeadAboveBoundary, blob);
+        } else {
+            add(result.Live, blob);
+            if (commitId <= lastSentSelectiveTrimToCommitId) {
+                ++result.KeptBlobCount;
+            }
+        }
+    }
+
+    return result;
+}
+
 TTrimFreshBlobsResult TPartitionFreshBlobState::TrimFreshBlobs(ui64 commitId)
 {
     auto& blobs = UntrimmedFreshBlobsByCommitId;
@@ -392,6 +421,88 @@ ui64 TPartitionFreshBlobState::EraseUnflushedFreshBlob(
     UnflushedFreshBlobsByCommitId.erase(it);
 
     return blobSize;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+TOperationState TPartitionTrimFreshLogState::GetTrimFreshLogStateOfKind(
+    ETrimFreshLogKind kind) const
+{
+    if (StartedTrimKind == kind) {
+        return TrimFreshLogState;
+    }
+    return {
+        .Status = EOperationStatus::Idle,
+        .Timestamp = GetTrimFreshLogStats(kind).LastCompletionTimestamp,
+    };
+}
+
+const TTrimFreshLogStats& TPartitionTrimFreshLogState::GetTrimFreshLogStats(
+    ETrimFreshLogKind kind) const
+{
+    Y_ABORT_UNLESS(kind != ETrimFreshLogKind::None);
+    return kind == ETrimFreshLogKind::Selective ? SelectiveTrimStats
+                                                : OrdinaryTrimStats;
+}
+
+void TPartitionTrimFreshLogState::StartTrimFreshLog(
+    ETrimFreshLogKind kind,
+    ui64 trimToCommitId,
+    TInstant now)
+{
+    Y_ABORT_UNLESS(TrimFreshLogState.Status != EOperationStatus::Started);
+    Y_ABORT_UNLESS(kind != ETrimFreshLogKind::None);
+
+    if (kind == ETrimFreshLogKind::Selective) {
+        Y_ABORT_UNLESS(trimToCommitId >= LastSentSelectiveTrimToCommitId);
+        // Set before sending: a failed or timed-out command may still apply,
+        // so every later soft barrier must be at or above its value.
+        LastSentSelectiveTrimToCommitId = trimToCommitId;
+    } else {
+        OrdinaryTrimRequested = false;
+    }
+
+    StartedTrimKind = kind;
+    StartedTrimToCommitId = trimToCommitId;
+    TrimFreshLogState.SetStatus(EOperationStatus::Started, now);
+}
+
+void TPartitionTrimFreshLogState::CompleteTrimFreshLog(
+    bool failed,
+    ui64 trimmedByteCount,
+    TInstant now)
+{
+    Y_ABORT_UNLESS(TrimFreshLogState.Status == EOperationStatus::Started);
+
+    const bool selective = StartedTrimKind == ETrimFreshLogKind::Selective;
+    auto& stats = selective ? SelectiveTrimStats : OrdinaryTrimStats;
+    if (failed) {
+        TrimFreshLogBackoffDelayProvider.IncreaseDelay();
+        ++stats.FailedCount;
+        if (selective) {
+            // Keep LastSentSelectiveTrimToCommitId. The entries stay dead and
+            // untrimmed, so the next scan is due again. It resends Keep for
+            // live blobs in (KeptToCommitId, LastSentSelectiveTrimToCommitId]
+            // and DoNotKeep for dead ones.
+            NextSelectiveScanTotalDeadByteCount = 0;
+        } else {
+            OrdinaryTrimRequested = true;
+        }
+    } else {
+        TrimFreshLogBackoffDelayProvider.Reset();
+        ++stats.SucceededCount;
+        stats.TrimmedByteCount += trimmedByteCount;
+        if (selective) {
+            KeptToCommitId = LastSentSelectiveTrimToCommitId;
+        } else {
+            LastTrimFreshLogToCommitId = StartedTrimToCommitId;
+        }
+    }
+    stats.LastCompletionTimestamp = now;
+
+    StartedTrimKind = ETrimFreshLogKind::None;
+    StartedTrimToCommitId = 0;
+    TrimFreshLogState.SetStatus(EOperationStatus::Idle, now);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

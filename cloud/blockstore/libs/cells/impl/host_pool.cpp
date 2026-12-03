@@ -16,6 +16,7 @@
 namespace NCloud::NBlockStore::NCells {
 
 using namespace NMonitoring;
+using namespace NThreading;
 
 namespace {
 
@@ -226,13 +227,16 @@ bool TCellHostPool::ApplyLiveness(
             channel->Watchers,
             [&](const auto& w)
             {
+                // no strong reference may die under Lock: if it were the
+                // last one, the watcher's destructor would take Lock again
+                if (alive) {
+                    return w.expired();
+                }
                 auto watcher = w.lock();
                 if (!watcher) {
                     return true;
                 }
-                if (!alive) {
-                    watchers.push_back(std::move(watcher));
-                }
+                watchers.push_back(std::move(watcher));
                 return false;
             });
 
@@ -339,9 +343,15 @@ void TCellHostPool::UnwatchHost(
 {
     with_lock (Lock) {
         if (auto* channel = Channels.FindPtr(fqdn)) {
+            // compared by owner: w.lock() would make a strong reference to
+            // another watcher that could die under Lock
             EraseIf(
                 channel->Watchers,
-                [&](const auto& w) { return w.lock() == watcher; });
+                [&](const auto& w)
+                {
+                    return !w.owner_before(watcher) &&
+                           !watcher.owner_before(w);
+                });
         }
     }
 }
@@ -407,14 +417,13 @@ void TCellHostPool::EnsureMinLiveChannels()
             continue;
         }
 
-        try {
-            EnsureChannel(fqdn);
-        } catch (...) {
+        const auto ensured = EnsureChannel(fqdn);
+        if (HasError(ensured)) {
             Counters.ChannelWarmupErrors->Inc();
             STORAGE_WARN(
                 "[" << fqdn << "] could not warm a channel in cell "
                     << Config->GetCellId() << ": "
-                    << CurrentExceptionMessage());
+                    << FormatError(ensured.GetError()));
             continue;
         }
         ++live;
@@ -435,15 +444,24 @@ void TCellHostPool::DropUnneededDiscoveredHosts()
     }
 }
 
-ICellHostEndpointBootstrap::TGrpcEndpointBootstrapFuture
-TCellHostPool::EnsureChannel(const TString& fqdn)
+TResultOrError<TFuture<IBlockStorePtr>> TCellHostPool::EnsureChannel(
+    const TString& fqdn)
 {
     auto& channel = Channels[fqdn];
     if (!channel.Endpoint.Initialized()) {
         // cheap: a channel and a stub, nothing connects yet
-        channel.Endpoint = Bootstrap.EndpointsSetup->SetupHostGrpcEndpoint(
-            Bootstrap,
-            MakeHostConfig(fqdn));
+        auto endpoint = SafeExecute<TResultOrError<TFuture<IBlockStorePtr>>>(
+            [&]
+            {
+                return Bootstrap.EndpointsSetup->SetupHostGrpcEndpoint(
+                    Bootstrap,
+                    MakeHostConfig(fqdn));
+            });
+        if (HasError(endpoint)) {
+            return endpoint;
+        }
+
+        channel.Endpoint = endpoint.ExtractResult();
         channel.Epoch = ++LastEpoch;
         AccountChannel(channel, 1);
     }
@@ -451,11 +469,15 @@ TCellHostPool::EnsureChannel(const TString& fqdn)
     return channel.Endpoint;
 }
 
-ICellHostEndpointBootstrap::TGrpcEndpointBootstrapFuture
-TCellHostPool::AcquireControlChannel(const TString& fqdn)
+TResultOrError<TFuture<IBlockStorePtr>> TCellHostPool::AcquireControlChannel(
+    const TString& fqdn)
 {
     with_lock (Lock) {
         auto future = EnsureChannel(fqdn);
+        if (HasError(future)) {
+            return future;
+        }
+
         Channels[fqdn].RefCount++;
         Counters.Connections->Inc();
         return future;
@@ -500,30 +522,29 @@ TCellHostEndpoints TCellHostPool::GetDescribeEndpoints(
                     continue;
                 }
 
-                try {
-                    auto future = EnsureChannel(fqdn);
-                    if (!future.HasValue() || !future.GetValue()) {
-                        // still connecting - skip it rather than block a
-                        // describe
-                        continue;
-                    }
-
-                    auto endpoint = future.GetValue();
-
-                    --count;
-                    result.emplace_back(
-                        clientConfig,
-                        fqdn,
-                        std::move(endpoint),
-                        nullptr);
-                } catch (...) {
+                const auto ensured = EnsureChannel(fqdn);
+                if (HasError(ensured)) {
                     Counters.DescribeEndpointErrors->Inc();
                     STORAGE_WARN(
                         "[" << fqdn << "] could not build a describe endpoint "
                             "in cell " << Config->GetCellId() << ": "
-                            << CurrentExceptionMessage());
+                            << FormatError(ensured.GetError()));
                     continue;
                 }
+
+                const auto& future = ensured.GetResult();
+                if (!future.HasValue() || !future.GetValue()) {
+                    // still connecting - skip it rather than block a
+                    // describe
+                    continue;
+                }
+
+                --count;
+                result.emplace_back(
+                    clientConfig,
+                    fqdn,
+                    future.GetValue(),
+                    nullptr);
             }
 
             if (!result.empty()) {
@@ -579,6 +600,19 @@ void TCellHostPool::SchedulePingSweep()
 
 void TCellHostPool::PingSweep()
 {
+    const auto error = SafeExecute<NProto::TError>([&] { return SendPings(); });
+    if (HasError(error)) {
+        Counters.PingSweepErrors->Inc();
+        STORAGE_WARN(
+            "[cell " << Config->GetCellId() << "] ping sweep failed: "
+                << FormatError(error));
+    }
+
+    SchedulePingSweep();
+}
+
+NProto::TError TCellHostPool::SendPings()
+{
     struct TTarget
     {
         TString Fqdn;
@@ -588,66 +622,59 @@ void TCellHostPool::PingSweep()
 
     TVector<TTarget> targets;
 
-    try {
-        with_lock (Lock) {
-            if (Stopped) {
-                return;
-            }
-
-            // hosts die between sweeps, so the minimum is restored here
-            // rather than only at start
-            EnsureMinLiveChannels();
-
-            for (auto& [fqdn, channel]: Channels) {
-                if (!channel.Endpoint.Initialized() ||
-                    !channel.Endpoint.HasValue() ||
-                    !channel.Endpoint.GetValue())
-                {
-                    continue;
-                }
-
-                if (channel.PingInFlight) {
-                    // the previous answer is still on its way; sending
-                    // another would only make the two race for the last word
-                    continue;
-                }
-
-                channel.PingInFlight = true;
-                targets.push_back(
-                    {fqdn, channel.Epoch, channel.Endpoint.GetValue()});
-            }
+    with_lock (Lock) {
+        if (Stopped) {
+            return {};
         }
 
-        for (auto& [fqdn, epoch, endpoint]: targets) {
-            auto request = std::make_shared<NProto::TPingRequest>();
-            auto& headers = *request->MutableHeaders();
-            headers.SetRequestTimeout(
-                Config->GetHostPingTimeout().MilliSeconds());
-            headers.SetClientId(Config->GetCellId());
+        // hosts die between sweeps, so the minimum is restored here
+        // rather than only at start
+        EnsureMinLiveChannels();
 
-            endpoint->Ping(MakeIntrusive<TCallContext>(), std::move(request))
-                .Subscribe(
-                    [weakSelf = weak_from_this(), fqdn, epoch](
-                        const auto& future)
-                    {
-                        auto self = weakSelf.lock();
-                        if (!self) {
-                            return;
-                        }
-                        self->HandlePingResult(
-                            fqdn,
-                            epoch,
-                            future.GetValue().GetError());
-                    });
+        for (auto& [fqdn, channel]: Channels) {
+            if (!channel.Endpoint.Initialized() ||
+                !channel.Endpoint.HasValue() ||
+                !channel.Endpoint.GetValue())
+            {
+                continue;
+            }
+
+            if (channel.PingInFlight) {
+                // the previous answer is still on its way; sending
+                // another would only make the two race for the last word
+                continue;
+            }
+
+            channel.PingInFlight = true;
+            targets.push_back(
+                {fqdn, channel.Epoch, channel.Endpoint.GetValue()});
         }
-    } catch (...) {
-        Counters.PingSweepErrors->Inc();
-        STORAGE_WARN(
-            "[cell " << Config->GetCellId() << "] ping sweep failed: "
-                << CurrentExceptionMessage());
     }
 
-    SchedulePingSweep();
+    for (auto& [fqdn, epoch, endpoint]: targets) {
+        auto request = std::make_shared<NProto::TPingRequest>();
+        auto& headers = *request->MutableHeaders();
+        headers.SetRequestTimeout(
+            Config->GetHostPingTimeout().MilliSeconds());
+        headers.SetClientId(Config->GetCellId());
+
+        endpoint->Ping(MakeIntrusive<TCallContext>(), std::move(request))
+            .Subscribe(
+                [weakSelf = weak_from_this(), fqdn, epoch](
+                    const auto& future)
+                {
+                    auto self = weakSelf.lock();
+                    if (!self) {
+                        return;
+                    }
+                    self->HandlePingResult(
+                        fqdn,
+                        epoch,
+                        future.GetValue().GetError());
+                });
+    }
+
+    return {};
 }
 
 void TCellHostPool::HandlePingResult(

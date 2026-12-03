@@ -14,6 +14,21 @@ namespace NCloud::NBlockStore::NCells {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TIoOperationStats
+{
+    ui64 SuccessCount = 0;
+    ui64 ErrorCount = 0;
+};
+
+struct TEndpointIoStats
+{
+    TIoOperationStats Read;
+    TIoOperationStats Write;
+    TIoOperationStats Zero;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 struct ICellConnectionObserver
 {
     virtual ~ICellConnectionObserver() = default;

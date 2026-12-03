@@ -10,6 +10,12 @@ namespace NCloud {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Enum value N stands for bit N - 1, zero stands for no bits.
+constexpr ui32 ProtoFlag(int value)
+{
+    return value ? 1 << (value - 1) : value;
+}
+
 template <typename T>
 bool HasProtoFlag(ui32 flags, const T flag)
 {

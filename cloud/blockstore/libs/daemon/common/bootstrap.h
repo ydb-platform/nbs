@@ -100,6 +100,9 @@ protected:
     IBlockDigestGeneratorPtr BlockDigestGenerator;
     IBlockStorePtr Service;
     NCells::ICellManagerPtr CellManager;
+    ITaskQueuePtr IcV2DnsThreadPool;
+    IStartablePtr IcV2AddressResolver;
+    IStartablePtr IcV2Service;
     ISocketEndpointListenerPtr GrpcEndpointListener;
     NVhost::IServerPtr VhostServer;
     NVhost::TVhostCallbacks VhostCallbacks;
@@ -180,6 +183,7 @@ protected:
     void InitLWTrace(const TString& serviceNameForExporter);
 
     virtual void SetupCellManager() = 0;
+    virtual void SetupCellProxy() = 0;
     virtual void SetupCellMonitoringActor() = 0;
     virtual IBlockStorePtr WrapServiceForInterCellForward(
         IBlockStorePtr authorized,

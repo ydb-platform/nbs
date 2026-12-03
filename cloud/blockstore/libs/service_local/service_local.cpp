@@ -34,23 +34,6 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-template <typename TResponse, typename T>
-TFuture<TResponse> SafeAsyncExecute(T&& block)
-{
-    try {
-        return block();
-    } catch (const TServiceError& e) {
-        return MakeFuture<TResponse>(
-            TErrorResponse(e.GetCode(), e.what()));
-    } catch (const TIoSystemError& e) {
-        return MakeFuture<TResponse>(
-            TErrorResponse(MAKE_SYSTEM_ERROR(e.Status()), e.what()));
-    } catch (...) {
-        return MakeFuture<TResponse>(
-            TErrorResponse(E_FAIL, CurrentExceptionMessage()));
-    }
-}
-
 template <typename TRequest>
 TString GetClientId(const TRequest& request)
 {
@@ -575,7 +558,7 @@ TFuture<NProto::TCreateVolumeResponse> TLocalService::CreateVolume(
     std::shared_ptr<NProto::TCreateVolumeRequest> request)
 {
     Y_UNUSED(ctx);
-    return SafeAsyncExecute<NProto::TCreateVolumeResponse>([=, this] {
+    return SafeAsyncExecute([=, this] {
         const auto& diskId = request->GetDiskId();
         if (!diskId) {
             STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
@@ -609,7 +592,7 @@ TFuture<NProto::TResizeVolumeResponse> TLocalService::ResizeVolume(
     std::shared_ptr<NProto::TResizeVolumeRequest> request)
 {
     Y_UNUSED(ctx);
-    return SafeAsyncExecute<NProto::TResizeVolumeResponse>([=, this] {
+    return SafeAsyncExecute([=, this] {
         const auto& diskId = request->GetDiskId();
         if (!diskId) {
             STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
@@ -633,7 +616,7 @@ TFuture<NProto::TDestroyVolumeResponse> TLocalService::DestroyVolume(
     std::shared_ptr<NProto::TDestroyVolumeRequest> request)
 {
     Y_UNUSED(ctx);
-    return SafeAsyncExecute<NProto::TDestroyVolumeResponse>([=, this] {
+    return SafeAsyncExecute([=, this] {
         const auto& diskId = request->GetDiskId();
         if (!diskId) {
             STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
@@ -652,7 +635,7 @@ TFuture<NProto::TListVolumesResponse> TLocalService::ListVolumes(
 {
     Y_UNUSED(ctx);
     Y_UNUSED(request);
-    return SafeAsyncExecute<NProto::TListVolumesResponse>([=, this] {
+    return SafeAsyncExecute([=, this] {
         auto response = VolumeManager.ListVolumes();
         return MakeFuture(std::move(response));
     });
@@ -663,7 +646,7 @@ TFuture<NProto::TDescribeVolumeResponse> TLocalService::DescribeVolume(
         std::shared_ptr<NProto::TDescribeVolumeRequest> request)
 {
     Y_UNUSED(ctx);
-    return SafeAsyncExecute<NProto::TDescribeVolumeResponse>([=, this] {
+    return SafeAsyncExecute([=, this] {
         const auto& diskId = request->GetDiskId();
         if (!diskId) {
             STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
@@ -681,7 +664,7 @@ TFuture<NProto::TMountVolumeResponse> TLocalService::MountVolume(
     std::shared_ptr<NProto::TMountVolumeRequest> request)
 {
     Y_UNUSED(ctx);
-    return SafeAsyncExecute<NProto::TMountVolumeResponse>([=, this] {
+    return SafeAsyncExecute([=, this] {
         const auto& diskId = request->GetDiskId();
         if (!diskId) {
             STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
@@ -707,7 +690,7 @@ TFuture<NProto::TUnmountVolumeResponse> TLocalService::UnmountVolume(
     std::shared_ptr<NProto::TUnmountVolumeRequest> request)
 {
     Y_UNUSED(ctx);
-    return SafeAsyncExecute<NProto::TUnmountVolumeResponse>([=] {
+    return SafeAsyncExecute([=] {
         const auto& diskId = request->GetDiskId();
         if (!diskId) {
             STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
@@ -730,7 +713,7 @@ TFuture<NProto::TReadBlocksResponse> TLocalService::ReadBlocks(
     TCallContextPtr ctx,
     std::shared_ptr<NProto::TReadBlocksRequest> request)
 {
-    return SafeAsyncExecute<NProto::TReadBlocksResponse>([=, this] () mutable {
+    return SafeAsyncExecute([=, this] () mutable {
         const auto& diskId = request->GetDiskId();
         if (!diskId) {
             STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
@@ -782,7 +765,7 @@ TFuture<NProto::TWriteBlocksResponse> TLocalService::WriteBlocks(
     TCallContextPtr ctx,
     std::shared_ptr<NProto::TWriteBlocksRequest> request)
 {
-    return SafeAsyncExecute<NProto::TWriteBlocksResponse>([=, this] () mutable {
+    return SafeAsyncExecute([=, this] () mutable {
         const auto& diskId = request->GetDiskId();
         if (!diskId) {
             STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
@@ -835,7 +818,7 @@ TFuture<NProto::TZeroBlocksResponse> TLocalService::ZeroBlocks(
     TCallContextPtr ctx,
     std::shared_ptr<NProto::TZeroBlocksRequest> request)
 {
-    return SafeAsyncExecute<NProto::TZeroBlocksResponse>([=, this] () mutable {
+    return SafeAsyncExecute([=, this] () mutable {
         const auto& diskId = request->GetDiskId();
         if (!diskId) {
             STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
@@ -885,7 +868,7 @@ TFuture<NProto::TReadBlocksLocalResponse> TLocalService::ReadBlocksLocal(
     TCallContextPtr ctx,
     std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
 {
-    return SafeAsyncExecute<NProto::TReadBlocksLocalResponse>([=, this] () mutable {
+    return SafeAsyncExecute([=, this] () mutable {
         const auto& diskId = request->GetDiskId();
         if (!diskId) {
             STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
@@ -933,7 +916,7 @@ TFuture<NProto::TWriteBlocksLocalResponse> TLocalService::WriteBlocksLocal(
     TCallContextPtr ctx,
     std::shared_ptr<NProto::TWriteBlocksLocalRequest> request)
 {
-    return SafeAsyncExecute<NProto::TWriteBlocksLocalResponse>([=, this] () mutable {
+    return SafeAsyncExecute([=, this] () mutable {
         const auto& diskId = request->GetDiskId();
         if (!diskId) {
             STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)
@@ -994,7 +977,7 @@ TFuture<NProto::TAssignVolumeResponse> TLocalService::AssignVolume(
     std::shared_ptr<NProto::TAssignVolumeRequest> request)
 {
     Y_UNUSED(ctx);
-    return SafeAsyncExecute<NProto::TAssignVolumeResponse>([=, this] {
+    return SafeAsyncExecute([=, this] {
         const auto& diskId = request->GetDiskId();
         if (!diskId) {
             STORAGE_THROW_SERVICE_ERROR(E_ARGUMENT)

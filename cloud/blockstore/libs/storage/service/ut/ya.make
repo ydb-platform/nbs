@@ -5,6 +5,7 @@ INCLUDE(${ARCADIA_ROOT}/cloud/storage/core/tests/recipes/medium.inc)
 SRCS(
     service_state_ut.cpp
     service_ut_actions.cpp
+    service_ut_cell_proxy.cpp
     service_ut_get_tablet_boot_infos.cpp
     service_ut_get_tablet_state.cpp
     service_ut_alter.cpp
@@ -27,6 +28,7 @@ SRCS(
     service_ut_update_config.cpp
     service_ut_vhost_discard.cpp
     service_ut.cpp
+    service_ut_copy_lifecycle.cpp
 )
 
 PEERDIR(

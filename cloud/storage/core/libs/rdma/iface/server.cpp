@@ -1,5 +1,7 @@
 #include "server.h"
 
+#include "protocol.h"
+
 #include <cloud/storage/core/libs/common/page_size.h>
 
 #include <library/cpp/monlib/service/pages/templates.h>
@@ -61,6 +63,18 @@ void TServerConfig::Validate(TLog& log)
                                        "chunks)");
         MaxEagerRequestBytes = maxEagerRequestBytes;
     }
+    const ui32 maxEagerResponseBytes =
+        Min<ui32>(MaxBufferSize, RDMA_MAX_EAGER_RESPONSE_BYTES);
+    if (MaxEagerResponseBytes > maxEagerResponseBytes) {
+        RDMA_WARN(
+            log,
+            "MaxEagerResponseBytes="
+                << MaxEagerResponseBytes << " is greater than "
+                << maxEagerResponseBytes << " (MaxBufferSize, at most "
+                << RDMA_MAX_EAGER_RESPONSE_BYTES
+                << "), set MaxEagerResponseBytes=" << maxEagerResponseBytes);
+        MaxEagerResponseBytes = maxEagerResponseBytes;
+    }
     if (QpTimeout > FiveBitsMax) {
         RDMA_WARN(
             log,
@@ -111,6 +125,8 @@ void TServerConfig::DumpHtml(IOutputStream& out) const
                 ENTRY(QpMinRnrTimer, static_cast<ui32>(QpMinRnrTimer));
                 ENTRY(QpRnrRetryCount, static_cast<ui32>(QpRnrRetryCount));
                 ENTRY(MaxEagerRequestBytes, MaxEagerRequestBytes);
+                ENTRY(MaxEagerResponseBytes, MaxEagerResponseBytes);
+                ENTRY(MaxInlineResponseBytes, MaxInlineResponseBytes);
             }
         }
     }

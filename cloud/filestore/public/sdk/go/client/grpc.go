@@ -453,6 +453,83 @@ func (client *grpcClient) UnlinkNode(
 	return resp.(*protos.TUnlinkNodeResponse), err
 }
 
+func (client *grpcClient) SetNodeAttr(
+	ctx context.Context,
+	req *protos.TSetNodeAttrRequest,
+) (*protos.TSetNodeAttrResponse, error) {
+
+	if req.Headers == nil {
+		return nil, &ClientError{
+			Code:    E_FS_INVALID_SESSION,
+			Message: "SetNodeAttr: headers must be not nil",
+		}
+	}
+
+	resp, err := client.executeRequest(
+		ctx,
+		req,
+		func(ctx context.Context) (response, error) {
+			return client.impl.SetNodeAttr(ctx, req)
+		},
+	)
+
+	return resp.(*protos.TSetNodeAttrResponse), err
+}
+
+func (client *grpcClient) SetQuota(
+	ctx context.Context,
+	req *protos.TSetQuotaRequest,
+) (*protos.TSetQuotaResponse, error) {
+
+	if req.Headers == nil {
+		req.Headers = &protos.THeaders{}
+	}
+	resp, err := client.executeRequest(
+		ctx,
+		req,
+		func(ctx context.Context) (response, error) {
+			return client.impl.SetQuota(ctx, req)
+		})
+
+	return resp.(*protos.TSetQuotaResponse), err
+}
+
+func (client *grpcClient) DeleteQuota(
+	ctx context.Context,
+	req *protos.TDeleteQuotaRequest,
+) (*protos.TDeleteQuotaResponse, error) {
+
+	if req.Headers == nil {
+		req.Headers = &protos.THeaders{}
+	}
+	resp, err := client.executeRequest(
+		ctx,
+		req,
+		func(ctx context.Context) (response, error) {
+			return client.impl.DeleteQuota(ctx, req)
+		})
+
+	return resp.(*protos.TDeleteQuotaResponse), err
+}
+
+func (client *grpcClient) ListQuotas(
+	ctx context.Context,
+	req *protos.TListQuotasRequest,
+) (*protos.TListQuotasResponse, error) {
+
+	if req.Headers == nil {
+		req.Headers = &protos.THeaders{}
+	}
+	resp, err := client.executeRequest(
+		ctx,
+		req,
+		func(ctx context.Context) (response, error) {
+			return client.impl.ListQuotas(ctx, req)
+		})
+
+	return resp.(*protos.TListQuotasResponse), err
+}
+
 func (client *grpcClient) ExecuteAction(
 	ctx context.Context,
 	req *protos.TExecuteActionRequest,

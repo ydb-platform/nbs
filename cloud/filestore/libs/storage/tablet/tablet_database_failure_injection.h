@@ -195,15 +195,6 @@ FILESTORE_FILESYSTEM_STATS(FILESTORE_DECLARE_STATS)
         TVector<TNodeRef>& refs) override;
 
     //
-    // TruncateQueue
-    //
-
-    void WriteTruncateQueueEntry(ui64 nodeId, TByteRange range) override;
-    void DeleteTruncateQueueEntry(ui64 id) override;
-    bool ReadTruncateQueue(
-        TVector<NProto::TTruncateEntry>& entries) override;
-
-    //
     // Sessions
     //
 
@@ -309,7 +300,8 @@ FILESTORE_FILESYSTEM_STATS(FILESTORE_DECLARE_STATS)
         const TPartialBlobId& blobId,
         const TBlockList& blockList,
         ui32 garbageBlocks,
-        ui32 checkpointBlocks) override;
+        ui32 checkpointBlocks,
+        const NCloud::NProto::TBlobCompressionInfo* compressionInfo) override;
     void DeleteMixedBlocks(
         ui32 rangeId,
         const TPartialBlobId& blobId) override;

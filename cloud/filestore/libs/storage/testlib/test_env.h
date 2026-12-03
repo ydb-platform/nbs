@@ -18,6 +18,7 @@
 
 #include <cloud/storage/core/libs/diagnostics/public.h>
 #include <cloud/storage/core/libs/kikimr/public.h>
+#include <cloud/storage/core/libs/rdma/iface/public.h>
 
 #include <contrib/ydb/core/base/tabletid.h>
 #include <contrib/ydb/core/testlib/basics/appdata.h>
@@ -89,6 +90,11 @@ struct TTestEnvConfig
 
     NFastShard::IFileSystemShardFactoryPtr FastShardFactory =
         NFastShard::CreateFileSystemShardFactory(true /* runtimeEnabled */);
+
+    NCloud::NStorage::NRdma::IClientPtr RdmaClient;
+
+    // Zero means no timeout.
+    TDuration RdmaTabletRequestTimeout;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

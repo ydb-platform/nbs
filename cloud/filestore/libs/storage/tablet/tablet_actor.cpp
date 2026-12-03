@@ -370,7 +370,7 @@ bool TIndexTabletActor::OnRenderAppHtmlPage(
 void TIndexTabletActor::OnDetach(const TActorContext& ctx)
 {
     Counters = nullptr;
-    UnregisterRdmaTablet();
+    UnregisterRdmaTablet(ctx);
 
     Die(ctx);
 }
@@ -389,7 +389,7 @@ void TIndexTabletActor::OnTabletDead(
 
     WorkerActors.clear();
     UnregisterFileStore(ctx);
-    UnregisterRdmaTablet();
+    UnregisterRdmaTablet(ctx);
 
     if (FastShardServer) {
         FastShardServer->UnregisterShard(GetFileSystemId());
@@ -889,7 +889,11 @@ ui32 TIndexTabletActor::ScaleCompactionThreshold(ui32 t) const
     // of blobs per range by something that's linear w.r.t. BlockSize.
     //
     // See issue #95.
-    const ui64 factor = blockSize / DefaultBlockSize;
+    //
+    // The same applies to the range block group size: a range of a larger
+    // layout (RangeIdHasherType 2 / 3) holds proportionally more blobs.
+    const ui64 factor = (blockSize / DefaultBlockSize)
+        * (GetBlockGroupSize() / BlockGroupSize);
     return Min<ui64>(Max<ui32>(), factor * t);
 }
 
@@ -983,7 +987,7 @@ TCleanupInfo TIndexTabletActor::GetCleanupInfo() const
     const double rangeCount =
         Config->GetCalculateCleanupScoreBasedOnUsedBlocksCount()
             ? static_cast<double>(stats.GetUsedBlocksCount()) /
-                  (BlockGroupSize * NodeGroupSize)
+                  (GetBlockGroupSize() * NodeGroupSize)
             : static_cast<double>(compactionStats.UsedRangesCount);
 
     const auto avgCleanupScore = rangeCount > 0.0
@@ -1145,15 +1149,6 @@ void TIndexTabletActor::HandleTabletMetrics(
     // TODO
     Y_UNUSED(ev);
     Y_UNUSED(ctx);
-}
-
-void TIndexTabletActor::HandleServerConnected(
-    const TEvTabletPipe::TEvServerConnected::TPtr& ev,
-    const TActorContext& ctx)
-{
-    Y_UNUSED(ctx);
-
-    RegisterRdmaPipe(ev->Get()->ServerId);
 }
 
 void TIndexTabletActor::HandleSessionDisconnected(
@@ -1855,7 +1850,7 @@ STFUNC(TIndexTabletActor::StateWork)
         HFunc(TEvents::TEvWakeup, HandleWakeup);
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
 
-        HFunc(TEvTabletPipe::TEvServerConnected, HandleServerConnected);
+        IgnoreFunc(TEvTabletPipe::TEvServerConnected);
         HFunc(
             TEvTabletPipe::TEvServerDisconnected,
             HandleSessionDisconnectedInWork);
@@ -2194,24 +2189,59 @@ void TIndexTabletActor::UnregisterFileStore(const NActors::TActorContext& ctx)
     ctx.Send(MakeStorageServiceId(), request.release());
 }
 
-void TIndexTabletActor::RegisterRdmaPipe(const TActorId& pipeServerId)
+void TIndexTabletActor::HandleRegisterRdmaPipeClient(
+    const TEvIndexTablet::TEvRegisterRdmaPipeClientRequest::TPtr& ev,
+    const TActorContext& ctx)
 {
-    if (RdmaTabletRegistry) {
-        RdmaTabletRegistry->RegisterPipe(pipeServerId, SelfId());
+    using TResponse = TEvIndexTablet::TEvRegisterRdmaPipeClientResponse;
+
+    const auto& pipeServerId = ev->Recipient;
+
+    NProto::TError error;
+    if (pipeServerId == SelfId()) {
+        error = MakeError(E_ARGUMENT, "request is not sent through a pipe");
+    } else if (!RdmaTabletRegistry || !Config->GetTabletDirectRdmaEnabled()) {
+        error = MakeError(E_PRECONDITION_FAILED, "RDMA is not enabled");
+    } else {
+        FileSystemEventClients[pipeServerId] = ev->Sender;
+        if (!RdmaForwarderId) {
+            RdmaForwarderId =
+                NCloud::Register(ctx, RdmaTabletRegistry->CreateForwarder());
+        }
+        RdmaTabletRegistry->RegisterPipe(
+            pipeServerId,
+            SelfId(),
+            RdmaForwarderId);
     }
+
+    auto response = std::make_unique<TResponse>(error);
+    if (!HasError(error)) {
+        *response->Record.MutableEndpoint() =
+            RdmaTabletRegistry->GetEndpoint();
+    }
+
+    NCloud::Reply(ctx, *ev, std::move(response));
 }
 
 void TIndexTabletActor::UnregisterRdmaPipe(const TActorId& pipeServerId)
 {
-    if (RdmaTabletRegistry) {
+    if (RdmaTabletRegistry && Config->GetTabletDirectRdmaEnabled()) {
         RdmaTabletRegistry->UnregisterPipe(pipeServerId);
     }
 }
 
-void TIndexTabletActor::UnregisterRdmaTablet()
+void TIndexTabletActor::UnregisterRdmaTablet(const TActorContext& ctx)
 {
-    if (RdmaTabletRegistry) {
+    if (RdmaTabletRegistry && Config->GetTabletDirectRdmaEnabled()) {
         RdmaTabletRegistry->UnregisterTablet(SelfId());
+    }
+
+    if (RdmaForwarderId) {
+        NCloud::Send(
+            ctx,
+            RdmaForwarderId,
+            std::make_unique<TEvents::TEvPoisonPill>());
+        RdmaForwarderId = {};
     }
 }
 

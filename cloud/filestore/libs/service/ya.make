@@ -11,6 +11,7 @@ SRCS(
     filestore_test.cpp
     filesystem_event.cpp
     mask.cpp
+    mediakind.cpp
     request.cpp
     service_actions.cpp
     service_auth.cpp
@@ -22,6 +23,7 @@ PEERDIR(
     cloud/filestore/public/api/protos
 
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/filesystem
     cloud/storage/core/protos
 
     library/cpp/digest/md5

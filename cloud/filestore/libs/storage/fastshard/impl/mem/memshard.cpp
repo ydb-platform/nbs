@@ -1,12 +1,12 @@
 #include "memshard.h"
 
-#include <cloud/filestore/libs/service/error.h>
-#include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
-#include <cloud/filestore/libs/storage/model/utils.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/common/helpers.h>
+#include <cloud/storage/core/libs/filesystem/error.h>
+#include <cloud/storage/core/libs/filesystem/ids.h>
 
 #include <util/stream/output.h>
 #include <util/string/builder.h>
@@ -77,7 +77,7 @@ private:
     THashMap<ui64, NProto::TNodeAttr> Attrs;
     THashMap<ui64, TFileNode> Files;
     THashMap<ui64, THandle> Handles;
-    ui64 LastNodeId = RootNodeId;
+    ui64 LastNodeId = NFileSystem::RootNodeId;
     ui64 LastHandleId = 0;
 
     TAdaptiveLock Lock;
@@ -97,15 +97,16 @@ public:
         auto g = Guard(Lock);
 
         NProtoPrivate::TGetNodeAttrBatchResponse response;
-        if (request.GetNodeId() != RootNodeId) {
-            *response.MutableError() = ErrorInvalidParent(request.GetNodeId());
+        if (request.GetNodeId() != NFileSystem::RootNodeId) {
+            *response.MutableError() =
+                NFileSystem::ErrorInvalidParent(request.GetNodeId());
             return MakeFuture(std::move(response));
         }
         for (const auto& name: request.GetNames()) {
             ui64 nodeId;
             if (!FindNodeId(name, &nodeId)) {
                 *response.MutableError() =
-                    ErrorInvalidTarget(request.GetNodeId(), name);
+                    NFileSystem::ErrorInvalidTarget(request.GetNodeId(), name);
                 return MakeFuture(std::move(response));
             }
 
@@ -130,15 +131,18 @@ public:
         auto g = Guard(Lock);
 
         NProto::TGetNodeAttrResponse response;
-        if (request.GetNodeId() != RootNodeId && !request.GetName().empty()) {
-            *response.MutableError() = ErrorInvalidParent(request.GetNodeId());
+        if (request.GetNodeId() != NFileSystem::RootNodeId &&
+            !request.GetName().empty())
+        {
+            *response.MutableError() =
+                NFileSystem::ErrorInvalidParent(request.GetNodeId());
             return MakeFuture(std::move(response));
         }
 
         ui64 nodeId = request.GetNodeId();
         if (request.GetName() && !FindNodeId(request.GetName(), &nodeId)) {
-            *response.MutableError() =
-                ErrorInvalidTarget(request.GetNodeId(), request.GetName());
+            *response.MutableError() = NFileSystem::ErrorInvalidTarget(
+                request.GetNodeId(), request.GetName());
             return MakeFuture(std::move(response));
         }
 
@@ -150,7 +154,7 @@ public:
                     E_INVALID_STATE,
                     TStringBuilder() << "can't find attrs for " << nodeId);
             } else {
-                e = ErrorInvalidTarget(nodeId);
+                e = NFileSystem::ErrorInvalidTarget(nodeId);
             }
             *response.MutableError() = std::move(e);
             return MakeFuture(std::move(response));
@@ -168,32 +172,36 @@ public:
         NProto::TSetNodeAttrResponse response;
         NProto::TNodeAttr* a = nullptr;
         if (!FindAttrs(request.GetNodeId(), &a)) {
-            *response.MutableError() = ErrorInvalidTarget(request.GetNodeId());
+            *response.MutableError() =
+                NFileSystem::ErrorInvalidTarget(request.GetNodeId());
             return MakeFuture(std::move(response));
         }
 
         const ui32 flags = request.GetFlags();
         const auto& update = request.GetUpdate();
 
-        if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MODE)) {
+        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MODE)) {
             a->SetMode(update.GetMode());
         }
-        if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_UID)) {
+        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_UID)) {
             a->SetUid(update.GetUid());
         }
-        if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_GID)) {
+        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_GID)) {
             a->SetGid(update.GetGid());
         }
-        if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_ATIME)) {
+        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_ATIME))
+        {
             a->SetATime(update.GetATime());
         }
-        if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MTIME)) {
+        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MTIME))
+        {
             a->SetMTime(update.GetMTime());
         }
-        if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_CTIME)) {
+        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_CTIME))
+        {
             a->SetCTime(update.GetCTime());
         }
-        if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_SIZE)) {
+        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_SIZE)) {
             a->SetSize(update.GetSize());
         }
 
@@ -218,14 +226,16 @@ public:
         }
 
         NProto::TCreateNodeResponse response;
-        if (request.GetNodeId() != RootNodeId) {
-            *response.MutableError() = ErrorInvalidParent(request.GetNodeId());
+        if (request.GetNodeId() != NFileSystem::RootNodeId) {
+            *response.MutableError() =
+                NFileSystem::ErrorInvalidParent(request.GetNodeId());
             return MakeFuture(std::move(response));
         }
 
         auto& nodeRef = Root.Name2Id[request.GetName()];
         if (nodeRef) {
-            *response.MutableError() = ErrorAlreadyExists(request.GetName());
+            *response.MutableError() =
+                NFileSystem::ErrorAlreadyExists(request.GetName());
             return MakeFuture(std::move(response));
         }
 
@@ -245,8 +255,9 @@ public:
         auto g = Guard(Lock);
 
         NProto::TUnlinkNodeResponse response;
-        if (request.GetNodeId() != RootNodeId) {
-            *response.MutableError() = ErrorInvalidParent(request.GetNodeId());
+        if (request.GetNodeId() != NFileSystem::RootNodeId) {
+            *response.MutableError() =
+                NFileSystem::ErrorInvalidParent(request.GetNodeId());
             return MakeFuture(std::move(response));
         }
 
@@ -254,7 +265,7 @@ public:
         if (it == Root.Name2Id.end()) {
             if (!Config.GetCreateNodeUponAccess()) {
                 *response.MutableError() =
-                    ErrorInvalidTarget(request.GetNodeId());
+                    NFileSystem::ErrorInvalidTarget(request.GetNodeId());
             }
             return MakeFuture(std::move(response));
         }
@@ -279,8 +290,11 @@ public:
         auto g = Guard(Lock);
 
         NProto::TCreateHandleResponse response;
-        if (request.GetNodeId() != RootNodeId && !request.GetName().empty()) {
-            *response.MutableError() = ErrorInvalidParent(request.GetNodeId());
+        if (request.GetNodeId() != NFileSystem::RootNodeId &&
+            !request.GetName().empty())
+        {
+            *response.MutableError() =
+                NFileSystem::ErrorInvalidParent(request.GetNodeId());
             return MakeFuture(std::move(response));
         }
 
@@ -292,13 +306,13 @@ public:
         if (request.GetName().empty()) {
             if (!FindAttrs(request.GetNodeId(), &a)) {
                 *response.MutableError() =
-                    ErrorInvalidTarget(request.GetNodeId());
+                    NFileSystem::ErrorInvalidTarget(request.GetNodeId());
                 return MakeFuture(std::move(response));
             }
         } else {
             auto it = Root.Name2Id.find(request.GetName());
             if (it == Root.Name2Id.end()) {
-                if (HasFlag(flags, createFlag)) {
+                if (HasProtoFlag(flags, createFlag)) {
                     a = &CreateNodeImpl(
                         request.GetMode(),
                         request.GetUid(),
@@ -310,15 +324,17 @@ public:
                 } else if (Config.GetCreateNodeUponAccess()) {
                     a = &CreateDefaultNode(request.GetName());
                 } else {
-                    *response.MutableError() = ErrorInvalidTarget(
+                    *response.MutableError() = NFileSystem::ErrorInvalidTarget(
                         request.GetNodeId(),
                         request.GetName());
                     return MakeFuture(std::move(response));
                 }
             } else {
-                if (HasFlag(flags, createFlag) && HasFlag(flags, exclFlag)) {
+                if (HasProtoFlag(flags, createFlag) &&
+                    HasProtoFlag(flags, exclFlag))
+                {
                     *response.MutableError() =
-                        ErrorAlreadyExists(request.GetName());
+                        NFileSystem::ErrorAlreadyExists(request.GetName());
                     return MakeFuture(std::move(response));
                 }
 
@@ -327,7 +343,7 @@ public:
         }
 
         a->SetLinks(a->GetLinks() + 1);
-        const ui64 handleId = ShardedId(++LastHandleId, ShardNo);
+        const ui64 handleId = NFileSystem::ShardedId(++LastHandleId, ShardNo);
         auto& h = Handles[handleId];
         h.Attr = a;
         h.FileNode = &Files[a->GetId()];
@@ -345,7 +361,8 @@ public:
         NProto::TDestroyHandleResponse response;
         auto it = Handles.find(request.GetHandle());
         if (it == Handles.end()) {
-            *response.MutableError() = ErrorInvalidHandle(request.GetHandle());
+            *response.MutableError() =
+                NFileSystem::ErrorInvalidHandle(request.GetHandle());
             return MakeFuture(std::move(response));
         }
 
@@ -371,7 +388,8 @@ public:
 
         auto hit = Handles.find(request.GetHandle());
         if (hit == Handles.end()) {
-            *response.MutableError() = ErrorInvalidHandle(request.GetHandle());
+            *response.MutableError() =
+                NFileSystem::ErrorInvalidHandle(request.GetHandle());
             return MakeFuture(std::move(response));
         }
 
@@ -383,11 +401,11 @@ public:
         const ui64 minBorder = Min(size, a.GetSize());
         const bool needExtend =
             a.GetSize() < size &&
-            !HasFlag(flags, NProto::TAllocateDataRequest::F_KEEP_SIZE);
+            !HasProtoFlag(flags, NProto::TAllocateDataRequest::F_KEEP_SIZE);
 
         const bool shouldZero =
-            (HasFlag(flags, NProto::TAllocateDataRequest::F_PUNCH_HOLE) ||
-             HasFlag(flags, NProto::TAllocateDataRequest::F_ZERO_RANGE)) &&
+            (HasProtoFlag(flags, NProto::TAllocateDataRequest::F_PUNCH_HOLE) ||
+             HasProtoFlag(flags, NProto::TAllocateDataRequest::F_ZERO_RANGE)) &&
             minBorder > request.GetOffset();
 
         const ui64 dataSize = f.Data.size();
@@ -442,7 +460,8 @@ public:
 
         auto hit = Handles.find(request.GetHandle());
         if (hit == Handles.end()) {
-            *response.MutableError() = ErrorInvalidHandle(request.GetHandle());
+            *response.MutableError() =
+                NFileSystem::ErrorInvalidHandle(request.GetHandle());
             return MakeFuture(std::move(response));
         }
 
@@ -487,7 +506,8 @@ public:
 
         auto hit = Handles.find(request.GetHandle());
         if (hit == Handles.end()) {
-            *response.MutableError() = ErrorInvalidHandle(request.GetHandle());
+            *response.MutableError() =
+                NFileSystem::ErrorInvalidHandle(request.GetHandle());
             return MakeFuture(std::move(response));
         }
 
@@ -564,7 +584,7 @@ public:
         Attrs.clear();
         Files.clear();
         Handles.clear();
-        LastNodeId = RootNodeId;
+        LastNodeId = NFileSystem::RootNodeId;
         LastHandleId = 0;
 
         return MakeFuture(NCloud::NProto::TError{});
@@ -606,7 +626,7 @@ private:
 
     NProto::TNodeAttr& CreateNodeImpl(ui32 mode, ui64 uid, ui64 gid)
     {
-        const ui64 nodeId = ShardedId(++LastNodeId, ShardNo);
+        const ui64 nodeId = NFileSystem::ShardedId(++LastNodeId, ShardNo);
         auto& a = Attrs[nodeId];
         a = CreateAttrs(nodeId, mode, 0 /* size */, uid, gid);
         Files[nodeId];

@@ -282,8 +282,11 @@ private:
 
             const auto rangeId = Tablet.GetMixedRangeIndex(blob.Blocks);
             auto& stats = AccessCompactionRangeInfo(rangeId);
-            auto writeBlocksResult =
-                Tablet.WriteMixedBlocks(db, blob.BlobId, blob.Blocks);
+            auto writeBlocksResult = Tablet.WriteMixedBlocks(
+                db,
+                blob.BlobId,
+                blob.Blocks,
+                nullptr /* compressionInfo */);
             if (writeBlocksResult.NewBlob) {
                 stats.BlobsCount += 1;
                 stats.GarbageBlocksCount +=
@@ -323,8 +326,11 @@ private:
         for (auto& blob: args.MixedBlobs) {
             const auto rangeId = Tablet.GetMixedRangeIndex(blob.Blocks);
             auto& stats = AccessCompactionRangeInfo(rangeId);
-            auto writeBlocksResult =
-                Tablet.WriteMixedBlocks(db, blob.BlobId, blob.Blocks);
+            auto writeBlocksResult = Tablet.WriteMixedBlocks(
+                db,
+                blob.BlobId,
+                blob.Blocks,
+                nullptr /* compressionInfo */);
             if (writeBlocksResult.NewBlob) {
                 stats.BlobsCount += 1;
                 stats.GarbageBlocksCount += writeBlocksResult.GarbageBlocksCount;
@@ -364,7 +370,12 @@ private:
         THashSet<ui32> writtenRangeIds;
         for (auto& blob: args.MixedBlobs) {
             const auto rangeId = Tablet.GetMixedRangeIndex(blob.Blocks);
-            if (Tablet.WriteMixedBlocks(db, blob.BlobId, blob.Blocks).NewBlob) {
+            const auto writeBlocksResult = Tablet.WriteMixedBlocks(
+                db,
+                blob.BlobId,
+                blob.Blocks,
+                blob.CompressionInfo.get());
+            if (writeBlocksResult.NewBlob) {
                 writtenRangeIds.insert(rangeId);
             }
 
@@ -441,9 +452,10 @@ private:
             }
 
             // mtime is always updated, ctime - only if the file size changes
+            const bool sizeGrows = it->Attrs.GetSize() < maxOffset;
             auto attrs = CopyAttrs(
                 it->Attrs,
-                it->Attrs.GetSize() < maxOffset ? E_CM_CMTIME : E_CM_MTIME);
+                sizeGrows ? E_CM_CMTIME : E_CM_MTIME);
             attrs.SetSize(Max<ui64>(attrs.GetSize(), maxOffset));
 
             Tablet.UpdateNode(
@@ -454,6 +466,11 @@ private:
                 args.CommitId,
                 attrs,
                 it->Attrs);
+
+            if (sizeGrows) {
+                Tablet.StartNodeSizeUpdate(id);
+                args.StartedNodeSizeUpdates.push_back(id);
+            }
         }
     }
 
@@ -560,6 +577,10 @@ void TIndexTabletActor::CompleteTx_AddBlob(
     const TActorContext& ctx,
     TTxIndexTablet::TAddBlob& args)
 {
+    for (const ui64 nodeId: args.StartedNodeSizeUpdates) {
+        EndNodeSizeUpdate(nodeId);
+    }
+
     for (auto [nodeId, _]: args.WriteRanges) {
         InvalidateReadAheadCache(nodeId);
     }

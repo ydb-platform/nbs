@@ -316,7 +316,10 @@ struct TTestVerbs
         }
 
         for (const auto& x: recvs) {
-            handleEvent(x->wr_id, IBV_WC_RECV, sizeof(TRequestMessage));
+            handleEvent(
+                x->wr_id,
+                IBV_WC_RECV,
+                x->sg_list ? x->sg_list[0].length : 0);
         }
 
         return true;
@@ -324,6 +327,14 @@ struct TTestVerbs
 
     void PostSend(ibv_qp* qp, ibv_send_wr* wr) override
     {
+        if (wr->send_flags & IBV_SEND_INLINE) {
+            ui32 bytes = 0;
+            for (int i = 0; i < wr->num_sge; ++i) {
+                bytes += wr->sg_list[i].length;
+            }
+            Y_ABORT_UNLESS(bytes <= TestContext->MaxInlineData);
+        }
+
         if (TestContext->PostSend) {
             TestContext->PostSend(qp, wr);
             return;
@@ -531,7 +542,7 @@ struct TTestVerbs
             .RecvQueueSize = SafeCast<ui16>(connect->RecvQueueSize),
             .MaxBufferSize = connect->MaxBufferSize,
         };
-        InitMessageHeader(&reject, RDMA_PROTO_VERSION);
+        InitMessageHeader(&reject);
 
         auto param2 = *param;
         param2.private_data = &reject;
@@ -597,6 +608,7 @@ struct TTestVerbs
         if (TestContext->CreateQP) {
             TestContext->CreateQP(id, attr);
         }
+        TestContext->MaxInlineData = attr->cap.max_inline_data;
 
         id->qp = new ibv_qp();
         id->pd = new ibv_pd();
@@ -655,15 +667,23 @@ void CreateConnection(
     ui32 maxEagerRequestBytes)
 {
     TConnectMessage message = {};
-    InitMessageHeader(&message, RDMA_PROTO_VERSION);
+    InitMessageHeader(&message);
     message.SendQueueSize = sendQueueSize;
     message.RecvQueueSize = recvQueueSize;
     message.MaxBufferSize = maxBufferSize;
     message.MaxEagerRequestBytes = maxEagerRequestBytes;
 
+    CreateConnection(std::move(context), &message, sizeof(message));
+}
+
+void CreateConnection(
+    TTestContextPtr context,
+    const void* privateData,
+    size_t privateDataLen)
+{
     rdma_conn_param param = {
-        .private_data = &message,
-        .private_data_len = sizeof(TConnectMessage),
+        .private_data = privateData,
+        .private_data_len = SafeCast<ui8>(privateDataLen),
     };
 
     auto id = std::make_unique<rdma_cm_id>();

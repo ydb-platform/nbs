@@ -204,9 +204,6 @@ public:
     bool GetHiveProxyFallbackMode() const;
     TString GetSystemTabletBackupDirPath() const;
 
-    ui32 GetMaxBlocksPerTruncateTx() const;
-    ui32 GetMaxTruncateTxInflight() const;
-
     [[nodiscard]] i32 GetSystemTabletsPriority() const;
 
     TDuration GetCompactionRetryTimeout() const;
@@ -309,6 +306,9 @@ public:
     ui32 GetBlobCompressionRate() const;
     TString GetBlobCompressionCodec() const;
     ui32 GetBlobCompressionChunkSize() const;
+    bool GetBlobCompressionEnabled() const;
+    ui32 GetBlobCompressionMinSavedPercent() const;
+    ui32 GetBlobCompressionMinBlobSize() const;
 
     ui32 GetNonNetworkMetricsBalancingFactor() const;
 
@@ -343,7 +343,6 @@ public:
     bool GetAutomaticShardCreationEnabled() const;
     ui64 GetShardAllocationUnit() const;
     ui64 GetAutomaticallyCreatedShardSize() const;
-    bool GetEnforceCorrectFileSystemShardCountUponSessionCreation() const;
 
     ui64 GetShardBalancerDesiredFreeSpaceReserve() const;
     ui64 GetShardBalancerMinFreeSpaceReserve() const;
@@ -453,6 +452,9 @@ public:
     [[nodiscard]] ui64 GetFastShardDiskRegistryOwner() const;
     [[nodiscard]] ui64 GetFastShardDiskRegistryOwnerIdx() const;
     [[nodiscard]] TDuration GetFastShardDiskRegistryLookupTimeout() const;
+    [[nodiscard]] TString GetFastShardDevicePoolName() const;
+    [[nodiscard]] ui64 GetFastShardAllocationSize() const;
+    [[nodiscard]] ui64 GetFastShardReservedSize() const;
 
     [[nodiscard]] bool GetEnableNodeRefCompression() const;
 

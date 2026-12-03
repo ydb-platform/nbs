@@ -11,6 +11,8 @@ PEERDIR(
     cloud/filestore/libs/storage/testlib
 
     contrib/ydb/core/testlib
+
+    library/cpp/http/simple
 )
 
 DATA(

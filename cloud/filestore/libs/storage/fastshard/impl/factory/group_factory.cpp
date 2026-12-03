@@ -1,69 +1,79 @@
 #include "group_factory.h"
 
-#include <cloud/filestore/libs/storage/fastshard/storage_group/storage_group_quorum.h>
-
 #include <cloud/fastshard/libs/sn/client/client.h>
+#include <cloud/fastshard/libs/storage_group/storage_group_nonrepl.h>
+#include <cloud/fastshard/libs/storage_group/storage_group_quorum.h>
+
+#include <util/string/builder.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
+using NCloud::NFastShard::CreateFiberTimer;
+using NCloud::NFastShard::CreateNonReplicatedStorageGroup;
+using NCloud::NFastShard::CreateQuorumMirroredStorageGroup;
 using NCloud::NFastShard::CreateStorageNodeClient;
-
-namespace {
+using NCloud::NFastShard::IStorageGroupPtr;
+using NCloud::NFastShard::TStorageDevice;
+using NCloud::NFastShard::TStorageGroupConfig;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TStorageGroupFactory: IStorageGroupFactory
+TResultOrError<IStorageGroupPtr> CreateStorageGroup(
+    const TString& fileSystemId,
+    const NProtoPrivate::TPersistentFastShardConfig& config)
 {
-    IStorageGroupPtr MakeStorageGroup(
-        const NProtoPrivate::TPersistentFastShardConfig& config,
-        ui64 generation) override
-    {
-        TVector<TStorageDevice> devices;
-        const auto& sg = config.GetStorageGroups(0);
-        for (const auto& d: sg.GetDevices()) {
-            devices.push_back({
-                .Node = CreateStorageNodeClient(d.GetHost(), d.GetPort()),
-                .DeviceUUID = d.GetDeviceId(),
-            });
-        }
+    if (config.GetStorageGroups().empty()) {
+        return MakeError(E_ARGUMENT, "fast shard has no storage group");
+    }
 
-        TStorageGroupConfig groupConfig;
-        // TODO(#5894): set client id
-        groupConfig.AcquireGeneration = generation;
-        if (config.GetRetryTotalTimeoutMs()) {
-            groupConfig.RetryPolicy.TotalTimeout =
-                TDuration::MilliSeconds(config.GetRetryTotalTimeoutMs());
-        }
-        if (config.GetRetryBackoffIncrementMs()) {
-            groupConfig.RetryPolicy.BackoffIncrement =
-                TDuration::MilliSeconds(config.GetRetryBackoffIncrementMs());
-        }
+    // Using only one storage group for now.
+    const auto& sg = config.GetStorageGroups(0);
+    if (sg.GetDevices().empty()) {
+        return MakeError(E_ARGUMENT, "storage group has no devices");
+    }
 
-        if (config.GetPageSize()) {
-            groupConfig.PageSize = config.GetPageSize();
-        }
+    TVector<TStorageDevice> devices;
+    for (const auto& d: sg.GetDevices()) {
+        devices.push_back({
+            .Node = CreateStorageNodeClient(d.GetHost(), d.GetPort()),
+            .DeviceUUID = d.GetDeviceId(),
+        });
+    }
 
-        if (sg.GetType() == NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR) {
-            return CreateQuorumMirroredStorageGroup(
-                std::move(groupConfig),
-                std::move(devices),
-                CreateFiberTimer());
-        }
+    TStorageGroupConfig groupConfig;
+    groupConfig.ClientId = fileSystemId;
+    if (config.GetRetryTotalTimeoutMs()) {
+        groupConfig.RetryPolicy.TotalTimeout =
+            TDuration::MilliSeconds(config.GetRetryTotalTimeoutMs());
+    }
+    if (config.GetRetryBackoffIncrementMs()) {
+        groupConfig.RetryPolicy.BackoffIncrement =
+            TDuration::MilliSeconds(config.GetRetryBackoffIncrementMs());
+    }
 
-        return CreateNaiveMirroredStorageGroup(
+    if (config.GetPageSize()) {
+        groupConfig.PageSize = config.GetPageSize();
+    }
+
+    if (sg.GetType() == NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR) {
+        return CreateQuorumMirroredStorageGroup(
             std::move(groupConfig),
             std::move(devices),
             CreateFiberTimer());
     }
-};
 
-}   // namespace
+    if (sg.DevicesSize() != 1) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "non-replicated storage group takes one device, "
+                << sg.DevicesSize() << " given");
+    }
 
-////////////////////////////////////////////////////////////////////////////////
-
-IStorageGroupFactoryPtr CreateStorageGroupFactory()
-{
-    return std::make_shared<TStorageGroupFactory>();
+    return CreateNonReplicatedStorageGroup(
+        std::move(groupConfig),
+        std::move(devices[0]),
+        CreateFiberTimer());
 }
 
 }   // namespace NCloud::NFileStore::NStorage::NFastShard

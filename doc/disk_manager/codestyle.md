@@ -13,6 +13,7 @@ The code style is based on https://go.dev/doc/effective_go and https://github.co
 - Comments do not need to start with the name of the object being commented on
 - Newline after `}` (exception: defer is pressed against the block above without indentation, for example: https://github.com/ydb-platform/nbs/blob/9c6622e69132261561cf582d4c6d8ad4fdccd67f/cloud/disk_manager/pkg/admin/disks.go#L99)
 - Newline before `)` in the case of multiline calls (example: https://github.com/ydb-platform/nbs/blob/9c6622e69132261561cf582d4c6d8ad4fdccd67f/cloud/disk_manager/pkg/admin/images.go#L123)
+- If call arguments or signature parameters are split across lines, put each one on its own line.
 - Comments are formatted as valid sentences: starting with a capital letter and ending with a period
 - Use ID in all identifiers (not Id) (except for protobufs)
 
@@ -23,3 +24,13 @@ The code style is based on https://go.dev/doc/effective_go and https://github.co
 - Named function result arguments are allowed wherever desired, not only where they add readability to the API
 - Writer functions to channels are not logically separated from Readers in some multithreaded code
 - Mixing receiver arguments in struct methods is allowed
+
+## Task naming
+
+- End task type names with `Task` and name their implementation files `*_task.go`.
+
+## Tests
+
+- Use the matching `*_task_test.go` filename for task-specific tests.
+- Append new test functions to the end of the relevant test suite.
+- Separate logical steps in long tests with blank lines and short comments that explain what each step sets up or verifies.

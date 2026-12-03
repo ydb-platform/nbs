@@ -97,6 +97,19 @@ message THeaders
     // to FileSystemEvents and returns zero NodeCacheTTL, NodeRefCacheTTL and
     // XAttrCacheTTL.
     bool FileSystemEventSubscriptionDisabled = 14;
+
+    // Source of the invalidations of the data the response allows to cache
+    // (see FileSystemEvents). Set by the tablet proxy, which reports the loss
+    // of the connection to the tablet with the same id. The tablet doesn't
+    // interpret it and returns it as NodeCacheSourceId, NodeRefCacheSourceId
+    // or XAttrCacheSourceId along with a nonzero TTL.
+    uint64 FileSystemEventSourceId = 15;
+
+    // The sender of the request is not the client of its pipe: the request is
+    // delivered on behalf of the pipe by a forwarder, which sets this flag.
+    // The tablet subscribes the client registered for the pipe and
+    // doesn't register the sender.
+    bool FileSystemEventClientRegistrationDisabled = 16;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

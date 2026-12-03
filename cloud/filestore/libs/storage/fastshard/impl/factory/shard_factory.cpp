@@ -22,7 +22,7 @@ public:
         : RuntimeEnabled(runtimeEnabled)
     {}
 
-    IFileSystemShardPtr CreateShard(
+    TResultOrError<IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
         const NProtoPrivate::TFastShardConfig& config,
         ui32 shardNo,
@@ -36,11 +36,18 @@ public:
             return CreateFileSystemShardStub();
         }
 
+        auto storageGroup = CreateStorageGroup(
+            fileSystemId,
+            config.GetPersistentConfig());
+        if (HasError(storageGroup)) {
+            return storageGroup.GetError();
+        }
+
         return CreateHashTableIndexFileSystemShard(
             fileSystemId,
             shardNo,
             generation,
-            CreateStorageGroupFactory(),
+            storageGroup.ExtractResult(),
             config.GetPersistentConfig());
     }
 };

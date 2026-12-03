@@ -9,8 +9,8 @@
 #include "handle_ops_queue.h"
 #include "metadata_cache_stats.h"
 #include "node_attrs_cache.h"
-#include "node_cache.h"
 #include "node_ref_cache.h"
+#include "xattr_cache.h"
 
 #include <cloud/filestore/libs/diagnostics/request_stats.h>
 #include <cloud/filestore/libs/service/context.h>
@@ -100,7 +100,6 @@ private:
     std::unique_ptr<TDirectoryHandleCache> DirectoryHandleCache;
 
     TXAttrCache XAttrCache;
-    TMutex XAttrCacheLock;
 
     THandleOpsQueuePtr HandleOpsQueue;
     TMutex HandleOpsQueueLock;
@@ -363,7 +362,7 @@ public:
     void InvalidateCachedNodeXAttr(
         ui64 nodeId,
         const TString& name) override;
-    void InvalidateAllCachedMetadata() override;
+    void InvalidateCachedMetadataOfSource(ui64 sourceId) override;
 
     TMetadataCacheSizes GetMetadataCacheSizes();
 
@@ -466,6 +465,7 @@ private:
         bool cacheable);
 
     TInstant GetCacheDeadline(ui32 cacheTTL) const;
+    TDuration GetCacheTTL(ui32 cacheTTL) const;
     void UpdateCachedNodeRef(
         ui64 parentNodeId,
         const TString& name,
@@ -500,6 +500,7 @@ private:
         ui64 version,
         const NProto::TError& error,
         ui64 cacheVersion,
+        ui64 sourceId,
         TDuration cacheTTL);
     void UpdateXAttrCacheUponSetXAttr(
         ui64 ino,
@@ -508,6 +509,7 @@ private:
         ui64 version,
         const NProto::TError& error,
         ui64 cacheVersion,
+        ui64 sourceId,
         TDuration cacheTTL);
 
     void ReplyCreateWithCache(

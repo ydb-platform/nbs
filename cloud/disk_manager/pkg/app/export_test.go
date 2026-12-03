@@ -22,6 +22,26 @@ import (
 	"github.com/ydb-platform/nbs/library/go/core/metrics/solomon"
 )
 
+// initSnapshotExportWithoutClients passes nil for metrics, credentials and
+// clients: these tests only check what is registered and which configs are
+// rejected, before any of them is used.
+func initSnapshotExportWithoutClients(
+	config *server_config.ServerConfig,
+	registry *tasks.Registry,
+) (func(), error) {
+
+	return initSnapshotExport(
+		context.Background(),
+		config,
+		nil, // exportRegistry
+		nil, // ydbClientRegistry
+		nil, // creds
+		registry,
+		nil, // backupS3
+		nil, // db
+	)
+}
+
 func TestExportMetricsShareSolomonEndpoint(t *testing.T) {
 	var mux *http.ServeMux
 	var paths []string
@@ -145,13 +165,12 @@ func TestControlplaneExportDoesNotInitializeExecutor(t *testing.T) {
 		{PartsCleanupBatchSize: proto.Uint32(0)},
 	} {
 		registry := tasks.NewRegistry()
-		cleanup, err := initSnapshotExport(
-			context.Background(),
+		cleanup, err := initSnapshotExportWithoutClients(
 			&server_config.ServerConfig{
 				GrpcConfig:   &server_config.GrpcConfig{},
 				ExportConfig: exportConfig,
 			},
-			nil, nil, registry, nil, nil,
+			registry,
 		)
 		if err != nil {
 			t.Fatal(err)
@@ -180,14 +199,9 @@ func TestControlplaneExportDoesNotInitializeExecutor(t *testing.T) {
 func TestExportDisabledDoesNotInitializeOrRegister(t *testing.T) {
 	for _, grpcConfig := range []*server_config.GrpcConfig{nil, {}} {
 		registry := tasks.NewRegistry()
-		cleanup, err := initSnapshotExport(
-			context.Background(),
+		cleanup, err := initSnapshotExportWithoutClients(
 			&server_config.ServerConfig{GrpcConfig: grpcConfig},
-			nil, // exportRegistry
-			nil, // creds
 			registry,
-			nil, // backupS3
-			nil, // db
 		)
 		if err != nil {
 			t.Fatal(err)
@@ -235,10 +249,9 @@ func TestExportExecutorRejectsInvalidCheckpointConfig(t *testing.T) {
 			"batch sizes",
 		},
 	} {
-		_, err := initSnapshotExport(
-			context.Background(),
+		_, err := initSnapshotExportWithoutClients(
 			&server_config.ServerConfig{ExportConfig: test.config},
-			nil, nil, tasks.NewRegistry(), nil, nil,
+			tasks.NewRegistry(),
 		)
 		if err == nil || !strings.Contains(err.Error(), test.message) {
 			t.Fatalf("expected checkpoint validation, got %v", err)
@@ -247,10 +260,9 @@ func TestExportExecutorRejectsInvalidCheckpointConfig(t *testing.T) {
 }
 
 func TestExportExecutorRequiresFullConfig(t *testing.T) {
-	_, err := initSnapshotExport(
-		context.Background(),
+	_, err := initSnapshotExportWithoutClients(
 		&server_config.ServerConfig{ExportConfig: &server_config.ExportConfig{}},
-		nil, nil, tasks.NewRegistry(), nil, nil,
+		tasks.NewRegistry(),
 	)
 	if err == nil {
 		t.Fatal("executor without Compute settings must not start")

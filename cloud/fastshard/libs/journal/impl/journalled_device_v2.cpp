@@ -1,6 +1,5 @@
 #include "journalled_device_v2.h"
 
-#include "device_helpers.h"
 #include "journal.h"
 #include "lsn_barrier.h"
 
@@ -12,6 +11,7 @@
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
 #include <library/cpp/coroutine/engine/impl.h>
+#include <library/cpp/threading/future/wait/wait.h>
 
 #include <util/generic/algorithm.h>
 #include <util/generic/buffer.h>
@@ -37,19 +37,20 @@ constexpr ui64 MaxFlushBatchPages = 1024;
 struct TPageContent
 {
     ui64 PageNo = 0;
-    const TString* Content = nullptr;
+    TBuffer* Content = nullptr;
 };
 
 // Merges the pages of the records into page ranges. The records are in lsn
-// order. If two records write the same page, the later record wins.
-TVector<TPageRange> MergeRecordPages(const TJournalRecords& records)
+// order. If two records write the same page, the later record wins. The pages
+// are moved out of the records.
+TVector<TPageRange> MergeRecordPages(TJournalRecords records)
 {
     //
     // Skip the merge: one record never writes the same page twice
     //
 
     if (records.size() == 1) {
-        return MakePageRanges(records[0]);
+        return std::move(records[0].Ranges);
     }
 
     //
@@ -58,19 +59,19 @@ TVector<TPageRange> MergeRecordPages(const TJournalRecords& records)
 
     size_t pageCount = 0;
     for (const auto& record: records) {
-        for (const auto& group: record.GetPageGroups()) {
-            pageCount += group.ContentSize();
+        for (const auto& range: record.Ranges) {
+            pageCount += range.Pages.size();
         }
     }
 
     TVector<TPageContent> pages;
     pages.reserve(pageCount);
 
-    for (const auto& record: records) {
-        for (const auto& group: record.GetPageGroups()) {
-            ui64 pageNo = group.GetFirstPageNo();
-            for (const auto& content: group.GetContent()) {
-                pages.push_back({.PageNo = pageNo++, .Content = &content});
+    for (auto& record: records) {
+        for (auto& range: record.Ranges) {
+            ui64 pageNo = range.FirstPageNo;
+            for (auto& page: range.Pages) {
+                pages.push_back({.PageNo = pageNo++, .Content = &page});
             }
         }
     }
@@ -96,66 +97,24 @@ TVector<TPageRange> MergeRecordPages(const TJournalRecords& records)
             ranges.push_back({.FirstPageNo = pageNo});
         }
 
-        ranges.back().Pages.emplace_back(content->data(), content->size());
+        ranges.back().Pages.push_back(std::move(*content));
     }
 
     return ranges;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-
-NProto::TReadPagesResponse MergeResponses(
-    const NProto::TReadPagesRequest& request,
-    NProto::TReadPagesResponse* journalResp,
-    NProto::TReadPagesResponse* deviceResp)
+TVector<TPageRangeRef> MakeRangeRefs(const TVector<TPageRange>& ranges)
 {
-    THashMap<ui64, TString*> pages;
+    TVector<TPageRangeRef> rangeRefs;
+    rangeRefs.reserve(ranges.size());
 
-    auto index = [&](NProto::TReadPagesResponse* source)
-    {
-        if (!source) {
-            return;
-        }
-
-        for (auto& group: *source->MutablePageGroups()) {
-            ui64 pageNo = group.GetFirstPageNo();
-            for (auto& content: *group.MutableContent()) {
-                pages.emplace(pageNo++, &content);
-            }
-        }
-    };
-
-    index(journalResp);
-    index(deviceResp);
-
-    NProto::TReadPagesResponse response;
-
-    for (const auto& ref: request.GetPageGroupRefs()) {
-        if (!ref.GetPageCount()) {
-            continue;
-        }
-
-        auto* group = response.AddPageGroups();
-        group->SetFirstPageNo(ref.GetFirstPageNo());
-
-        for (ui64 i = 0; i < ref.GetPageCount(); ++i) {
-            const ui64 pageNo = ref.GetFirstPageNo() + i;
-
-            auto it = pages.find(pageNo);
-            if (it == pages.end()) {
-                return ErrorResponse<NProto::TReadPagesResponse>(
-                    E_INVALID_STATE,
-                    TStringBuilder()
-                        << "page " << pageNo
-                        << " is missing"
-                           " in both the journal and the device responses");
-            }
-
-            *group->AddContent() = std::move(*it->second);
-        }
+    for (const auto& range: ranges) {
+        rangeRefs.push_back(
+            {.FirstPageNo = range.FirstPageNo,
+             .PageCount = range.Pages.size()});
     }
 
-    return response;
+    return rangeRefs;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -207,6 +166,50 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Counts the requests that are running. The counter starts with one extra
+// request that Stop takes away. So the counter reaches zero only after Stop,
+// when the last request is done. Thread-safe.
+class TRequestsInFlight
+{
+private:
+    std::atomic<ui64> Count = 1;
+    TPromise<void> DrainedPromise = NewPromise<void>();
+
+public:
+    // Fails when all the requests are done after Stop.
+    bool TryAcquire()
+    {
+        ui64 count = Count.load();
+        while (count != 0) {
+            if (Count.compare_exchange_weak(count, count + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void Release()
+    {
+        if (Count.fetch_sub(1) == 1) {
+            DrainedPromise.SetValue();
+        }
+    }
+
+    // Must be called once.
+    void Stop()
+    {
+        Release();
+    }
+
+    // The future is set after Stop, when the last request is done.
+    TFuture<void> GetDrainedFuture() const
+    {
+        return DrainedPromise.GetFuture();
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 class TJournalledDeviceV2 final
     : public IJournalledDevice
     , public std::enable_shared_from_this<TJournalledDeviceV2>
@@ -228,6 +231,10 @@ private:
     // in parallel.
     TPagesInFlight PagesInFlight;
 
+    // Stop waits for these requests.
+    const std::shared_ptr<TRequestsInFlight> RequestsInFlight =
+        std::make_shared<TRequestsInFlight>();
+
     std::atomic_bool ShouldStop = false;
     std::atomic_bool RestoreFailed = false;
 
@@ -245,41 +252,44 @@ public:
 
     TFuture<void> Stop() noexcept override;
 
-    TFuture<NProto::TReadPagesResponse> ReadPages(
-        NProto::TReadPagesRequest request) override;
+    TFuture<TResultOrError<ui64>> ReadPages(
+        TVector<TPageRangeView> rangeViews) override;
 
-    TFuture<NProto::TWriteLogRecordResponse> WriteLogRecord(
-        NProto::TWriteLogRecordRequest request) override;
+    TFuture<NProto::TError> WriteLogRecord(
+        TVector<TPageRange> ranges,
+        ui64 lsn,
+        ui64 prevLsn) override;
 
-    TFuture<NProto::TReadJournalTailResponse> ReadJournalTail(
-        NProto::TReadJournalTailRequest request) override;
+    TFuture<TResultOrError<TJournalTail>> ReadJournalTail(
+        ui64 afterLsn,
+        ui32 maxRecordCount) override;
 
-    auto AdvanceLsnLowWatermark(NProto::TAdvanceLsnLowWatermarkRequest request)
-        -> TFuture<NProto::TAdvanceLsnLowWatermarkResponse> override;
+    TFuture<NProto::TError> AdvanceWatermark(ui64 lsnLowWatermark) override;
 
-    TFuture<NProto::TWritePagesResponse> WritePages(
-        NProto::TWritePagesRequest request) override;
+    TFuture<NProto::TError> WritePages(TVector<TPageRange> ranges) override;
 
 private:
-    template <typename TRequest>
-    NProto::TError ValidateRequest(const TRequest& request) const;
+    NProto::TError CheckRestored() const;
 
-    template <typename T, typename F>
-    TFuture<T> Execute(F func);
+    // Runs |func| as a request that Stop waits for.
+    template <typename F>
+    std::invoke_result_t<F> RunRequest(F func);
+
+    // Runs |func| in the executor.
+    template <typename F>
+    TFuture<std::invoke_result_t<F, TJournalledDeviceV2&>> Execute(F func);
 
     NProto::TError DoStart();
 
-    static NProto::TReadPagesResponse OnReadPages(
-        NProto::TReadPagesRequest request,
-        TVector<TPageRangeRef> missing,
-        TFuture<NProto::TReadPagesResponse> journalFuture,
-        TFuture<TResultOrError<TVector<TBuffer>>> deviceFuture);
+    TFuture<TResultOrError<ui64>> DoReadPages(
+        TVector<TPageRangeView> rangeViews);
 
-    NProto::TWriteLogRecordResponse OnWriteLogRecord(
-        NProto::TWriteLogRecordResponse response,
-        ui64 lsn);
+    TFuture<NProto::TError> DoWriteLogRecord(
+        TVector<TPageRange> ranges,
+        ui64 lsn,
+        ui64 prevLsn);
 
-    NProto::TWritePagesResponse DoWritePages(NProto::TWritePagesRequest request);
+    NProto::TError DoWritePages(TVector<TPageRange> ranges);
 
     void ScheduleFlushCycle();
 
@@ -306,7 +316,7 @@ TJournalledDeviceV2::TJournalledDeviceV2(
 
 TFuture<NProto::TError> TJournalledDeviceV2::Start() noexcept
 {
-    return Execute<NProto::TError>([](auto& self) { return self.DoStart(); });
+    return Execute([](auto& self) { return self.DoStart(); });
 }
 
 NProto::TError TJournalledDeviceV2::DoStart()
@@ -329,22 +339,32 @@ NProto::TError TJournalledDeviceV2::DoStart()
 
 TFuture<void> TJournalledDeviceV2::Stop() noexcept
 {
-    ShouldStop.store(true);
+    //
+    // Wait for all the requests that are running. New requests are rejected.
+    //
 
-    if (!FlushCycleStopped.Initialized()) {
-        return MakeFuture();
+    if (!ShouldStop.exchange(true)) {
+        RequestsInFlight->Stop();
     }
 
-    return FlushCycleStopped.GetFuture();
+    auto drained = RequestsInFlight->GetDrainedFuture();
+    if (!FlushCycleStopped.Initialized()) {
+        return drained;
+    }
+
+    return WaitAll(drained, FlushCycleStopped.GetFuture());
 }
 
-TFuture<NProto::TReadPagesResponse> TJournalledDeviceV2::ReadPages(
-    NProto::TReadPagesRequest request)
+TFuture<TResultOrError<ui64>> TJournalledDeviceV2::ReadPages(
+    TVector<TPageRangeView> rangeViews)
 {
-    if (auto error = ValidateRequest(request); HasError(error)) {
-        return MakeFuture<NProto::TReadPagesResponse>(
-            TErrorResponse(std::move(error)));
-    }
+    return RunRequest([&]() { return DoReadPages(std::move(rangeViews)); });
+}
+
+TFuture<TResultOrError<ui64>> TJournalledDeviceV2::DoReadPages(
+    TVector<TPageRangeView> rangeViews)
+{
+    using TResult = TResultOrError<ui64>;
 
     //
     // Pin the indexed lsn until the read is done: the flush cycle does
@@ -362,17 +382,17 @@ TFuture<NProto::TReadPagesResponse> TJournalledDeviceV2::ReadPages(
     // the journal does not hold and a future for the pages that it does
     //
 
-    auto journalResult = Journal->Read(request);
+    auto journalResult = Journal->Read(std::move(rangeViews));
     if (HasError(journalResult)) {
-        return MakeFuture<NProto::TReadPagesResponse>(
-            TErrorResponse(journalResult.GetError()));
+        return MakeFuture<TResult>(journalResult.GetError());
     }
 
     auto [missing, journalFuture] = journalResult.ExtractResult();
 
     //
     // Start the device read for the missing ranges before waiting for
-    // the journal, so that the two reads run in parallel
+    // the journal, so that the two reads run in parallel. Each of them
+    // has its own buffers of the request, so there is nothing to merge
     //
 
     TVector<TFuture<void>> futures;
@@ -380,159 +400,126 @@ TFuture<NProto::TReadPagesResponse> TJournalledDeviceV2::ReadPages(
 
     TFuture<TResultOrError<TVector<TBuffer>>> deviceFuture;
     if (missing) {
-        deviceFuture = DataStore->ReadPages(missing);
+        deviceFuture = DataStore->ReadPages(MakePageRangeRefs(missing));
         futures.push_back(deviceFuture.IgnoreResult());
     }
 
     return WaitAll(std::move(futures))
         .Apply(
             [lsnBarrierGuard = std::move(lsnBarrierGuard),
-             request = std::move(request),
              missing = std::move(missing),
              journalFuture = std::move(journalFuture),
-             deviceFuture = std::move(deviceFuture)](const auto&)
+             deviceFuture = std::move(deviceFuture)](const auto&) -> TResult
             {
                 // Release the indexed lsn when the read is done and not when
                 // the callback object is destroyed, which can be much later
                 auto guard = std::move(*lsnBarrierGuard);
 
-                return OnReadPages(
-                    std::move(request),
-                    std::move(missing),
-                    std::move(journalFuture),
-                    std::move(deviceFuture));
+                const auto& journalResult = journalFuture.GetValue();
+                if (HasError(journalResult)) {
+                    return journalResult.GetError();
+                }
+
+                if (missing) {
+                    const auto& deviceResult = deviceFuture.GetValue();
+                    if (HasError(deviceResult)) {
+                        return deviceResult.GetError();
+                    }
+
+                    auto error = CopyPages(deviceResult.GetResult(), missing);
+                    if (HasError(error)) {
+                        return error;
+                    }
+                }
+
+                return journalResult.GetResult();
             });
 }
 
-NProto::TReadPagesResponse TJournalledDeviceV2::OnReadPages(
-    NProto::TReadPagesRequest request,
-    TVector<TPageRangeRef> missing,
-    TFuture<NProto::TReadPagesResponse> journalFuture,
-    TFuture<TResultOrError<TVector<TBuffer>>> deviceFuture)
+TFuture<NProto::TError> TJournalledDeviceV2::WriteLogRecord(
+    TVector<TPageRange> ranges,
+    ui64 lsn,
+    ui64 prevLsn)
 {
-    auto journalResp = journalFuture.ExtractValue();
-    if (HasError(journalResp)) {
-        return journalResp;
-    }
-
-    ui64 lastAckedLsn = journalResp.GetLastAckedLogSequenceNumber();
-
-    NProto::TReadPagesResponse deviceResp;
-
-    if (missing) {
-        auto result = deviceFuture.ExtractValue();
-        if (HasError(result)) {
-            return TErrorResponse(result.GetError());
-        }
-
-        deviceResp = MakeReadPagesResponse(missing, result.GetResult());
-        if (HasError(deviceResp)) {
-            return deviceResp;
-        }
-    }
-
-    auto response = MergeResponses(request, &journalResp, &deviceResp);
-    if (HasError(response)) {
-        return response;
-    }
-
-    response.SetLastAckedLogSequenceNumber(lastAckedLsn);
-    return response;
+    return RunRequest(
+        [&]() { return DoWriteLogRecord(std::move(ranges), lsn, prevLsn); });
 }
 
-TFuture<NProto::TWriteLogRecordResponse> TJournalledDeviceV2::WriteLogRecord(
-    NProto::TWriteLogRecordRequest request)
+TFuture<NProto::TError> TJournalledDeviceV2::DoWriteLogRecord(
+    TVector<TPageRange> ranges,
+    ui64 lsn,
+    ui64 prevLsn)
 {
-    if (auto error = ValidateRequest(request); HasError(error)) {
-        return MakeFuture<NProto::TWriteLogRecordResponse>(
-            TErrorResponse(std::move(error)));
-    }
-
-    ui64 lsn = request.GetLogSequenceNumber();
-    auto future = Journal->Write(std::move(request));
+    auto future = Journal->Write(std::move(ranges), lsn, prevLsn);
     return future.Apply(
-        [lsn, weakSelf = weak_from_this()](
-            auto future) -> NProto::TWriteLogRecordResponse
+        [lsn, weakSelf = weak_from_this()](const auto& future)
         {
             auto self = weakSelf.lock();
             if (!self) {
-                return TErrorResponse(
-                    E_CANCELLED,
-                    "TJournalledDevice is destroyed");
+                return MakeError(E_CANCELLED, "TJournalledDevice is destroyed");
             }
 
-            return self->OnWriteLogRecord(future.GetValue(), lsn);
+            const auto& error = future.GetValue();
+            if (!HasError(error)) {
+                self->IndexedLsnBarrier->Advance(lsn);
+            }
+
+            return error;
         });
 }
 
-NProto::TWriteLogRecordResponse TJournalledDeviceV2::OnWriteLogRecord(
-    NProto::TWriteLogRecordResponse response,
-    ui64 lsn)
+TFuture<TResultOrError<TJournalTail>> TJournalledDeviceV2::ReadJournalTail(
+    ui64 afterLsn,
+    ui32 maxRecordCount)
 {
-    if (HasError(response)) {
-        return response;
-    }
-
-    IndexedLsnBarrier->Advance(lsn);
-    return response;
+    return RunRequest(
+        [&]()
+        {
+            return Execute(
+                [afterLsn, maxRecordCount](auto& self)
+                { return self.Journal->ReadTail(afterLsn, maxRecordCount); });
+        });
 }
 
-TFuture<NProto::TReadJournalTailResponse> TJournalledDeviceV2::ReadJournalTail(
-    NProto::TReadJournalTailRequest request)
+TFuture<NProto::TError> TJournalledDeviceV2::AdvanceWatermark(
+    ui64 lsnLowWatermark)
 {
-    if (auto error = ValidateRequest(request); HasError(error)) {
-        return MakeFuture<NProto::TReadJournalTailResponse>(
-            TErrorResponse(std::move(error)));
-    }
-
-    return Execute<NProto::TReadJournalTailResponse>(
-        [request = std::move(request)](auto& self)
-        { return self.Journal->ReadTail(std::move(request)); });
+    return RunRequest(
+        [&]()
+        {
+            return Execute(
+                [lsnLowWatermark](auto& self) {
+                    return self.Journal->AdvanceLsnLowWatermark(
+                        lsnLowWatermark);
+                });
+        });
 }
 
-auto TJournalledDeviceV2::AdvanceLsnLowWatermark(
-    NProto::TAdvanceLsnLowWatermarkRequest request)
-    -> TFuture<NProto::TAdvanceLsnLowWatermarkResponse>
+TFuture<NProto::TError> TJournalledDeviceV2::WritePages(
+    TVector<TPageRange> ranges)
 {
-    if (auto error = ValidateRequest(request); HasError(error)) {
-        return MakeFuture<NProto::TAdvanceLsnLowWatermarkResponse>(
-            TErrorResponse(std::move(error)));
-    }
-
-    return Execute<NProto::TAdvanceLsnLowWatermarkResponse>(
-        [request = std::move(request)](auto& self)
-        { return self.Journal->AdvanceLsnLowWatermark(std::move(request)); });
+    return RunRequest(
+        [&]()
+        {
+            return Execute([ranges = std::move(ranges)](auto& self) mutable
+                           { return self.DoWritePages(std::move(ranges)); });
+        });
 }
 
-TFuture<NProto::TWritePagesResponse> TJournalledDeviceV2::WritePages(
-    NProto::TWritePagesRequest request)
+NProto::TError TJournalledDeviceV2::DoWritePages(TVector<TPageRange> ranges)
 {
-    if (auto error = ValidateRequest(request); HasError(error)) {
-        return MakeFuture<NProto::TWritePagesResponse>(
-            TErrorResponse(std::move(error)));
-    }
-
-    return Execute<NProto::TWritePagesResponse>(
-        [request = std::move(request)](auto& self)
-        { return self.DoWritePages(std::move(request)); });
-}
-
-NProto::TWritePagesResponse TJournalledDeviceV2::DoWritePages(
-    NProto::TWritePagesRequest request)
-{
-    auto ranges = MakePageRanges(request);
-
     auto acquired = PagesInFlight.TryAcquire(ranges);
     if (HasError(acquired)) {
-        return TErrorResponse(acquired.GetError());
+        return acquired.GetError();
     }
 
-    Y_DEFER {
+    Y_DEFER
+    {
         PagesInFlight.Release(acquired.GetResult());
     };
 
     auto future = DataStore->WritePages(std::move(ranges));
-    return TErrorResponse(Executor->ExtractResponse(std::move(future)));
+    return Executor->ExtractResponse(std::move(future));
 }
 
 void TJournalledDeviceV2::ScheduleFlushCycle()
@@ -574,7 +561,8 @@ void TJournalledDeviceV2::RunFlushCycle()
             break;
         }
 
-        const ui64 lsn = records.back().GetLogSequenceNumber();
+        const ui64 lsn = records.back().Lsn;
+        const size_t recordCount = records.size();
 
         //
         // Write the pages of the whole batch in one request, the later
@@ -583,15 +571,17 @@ void TJournalledDeviceV2::RunFlushCycle()
         // records, so every page of the batch must be there first
         //
 
-        auto ranges = MergeRecordPages(records);
+        auto ranges = MergeRecordPages(std::move(records));
+        const auto rangeRefs = MakeRangeRefs(ranges);
+
         if (!ranges.empty()) {
             auto acquired = PagesInFlight.TryAcquire(ranges);
             if (HasError(acquired)) {
                 // WritePages holds the pages, the next cycle retries
                 STORAGE_INFO(
                     "postpone the flush of "
-                    << records.size() << " records up to lsn " << lsn
-                    << ": " << FormatError(acquired.GetError()));
+                    << recordCount << " records up to lsn " << lsn << ": "
+                    << FormatError(acquired.GetError()));
                 break;
             }
 
@@ -602,18 +592,18 @@ void TJournalledDeviceV2::RunFlushCycle()
 
             if (HasError(writeError)) {
                 STORAGE_ERROR(
-                    "unable to flush "
-                    << records.size() << " records up to lsn " << lsn
-                    << ": " << FormatError(writeError));
+                    "unable to flush " << recordCount << " records up to lsn "
+                                       << lsn << ": "
+                                       << FormatError(writeError));
                 break;
             }
         }
 
-        Journal->MarkRecordAsFlushed(lsn);
+        Journal->MarkRecordsAsFlushed(lsn, rangeRefs);
         lastFlushedLsn = lsn;
 
         STORAGE_DEBUG(
-            "flushed " << records.size() << " records up to lsn " << lsn);
+            "flushed " << recordCount << " records up to lsn " << lsn);
 
         //
         // Free the journal pages of the batch right away and not when the
@@ -646,22 +636,8 @@ void TJournalledDeviceV2::CleanupFlushedRecords(ui64 lastFlushedLsn)
     }
 }
 
-template <typename TRequest>
-NProto::TError TJournalledDeviceV2::ValidateRequest(
-    const TRequest& request) const
+NProto::TError TJournalledDeviceV2::CheckRestored() const
 {
-    if (request.GetDeviceUUID().empty()) {
-        return MakeError(E_ARGUMENT, "empty device UUID");
-    }
-
-    if (request.GetDeviceUUID() != DeviceUUID) {
-        return MakeError(
-            E_ARGUMENT,
-            TStringBuilder() << "the request is addressed to device "
-                             << request.GetDeviceUUID().Quote() << ", this is "
-                             << DeviceUUID.Quote());
-    }
-
     if (RestoreFailed.load()) {
         return MakeError(
             E_IO,
@@ -672,17 +648,41 @@ NProto::TError TJournalledDeviceV2::ValidateRequest(
     return {};
 }
 
-template <typename T, typename F>
-TFuture<T> TJournalledDeviceV2::Execute(F func)
+template <typename F>
+std::invoke_result_t<F> TJournalledDeviceV2::RunRequest(F func)
 {
+    using TResponse = typename std::invoke_result_t<F>::value_type;
+
+    if (auto error = CheckRestored(); HasError(error)) {
+        return MakeFuture<TResponse>(std::move(error));
+    }
+
+    if (ShouldStop.load() || !RequestsInFlight->TryAcquire()) {
+        return MakeFuture<TResponse>(MakeError(
+            E_REJECTED,
+            TStringBuilder()
+                << "the device " << DeviceUUID.Quote() << " is stopping"));
+    }
+
+    auto future = func();
+    future.Subscribe([requests = RequestsInFlight](const auto&)
+                     { requests->Release(); });
+    return future;
+}
+
+template <typename F>
+auto TJournalledDeviceV2::Execute(F func)
+    -> TFuture<std::invoke_result_t<F, TJournalledDeviceV2&>>
+{
+    using TResponse = std::invoke_result_t<F, TJournalledDeviceV2&>;
+
     return Executor->Execute(
-        [weakSelf = weak_from_this(), func = std::move(func)]() -> T
+        [weakSelf = weak_from_this(),
+         func = std::move(func)]() mutable -> TResponse
         {
             auto self = weakSelf.lock();
             if (!self) {
-                return TErrorResponse(
-                    E_CANCELLED,
-                    "TJournalledDevice is destroyed");
+                return MakeError(E_CANCELLED, "TJournalledDevice is destroyed");
             }
 
             return func(*self);

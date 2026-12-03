@@ -11,6 +11,10 @@ namespace NCloud::NFileStore::NStorage::NQuery {
 
 TResultOrError<TSelect> Parse(TStringBuf input)
 {
+    if (input.size() > MaxQueryLength) {
+        return MakeError(E_ARGUMENT, "query is too large");
+    }
+
     const std::string inputText(input.data(), input.size());
     std::istringstream inputStream(inputText);
     TParseContext context;

@@ -239,7 +239,10 @@ void TCompactionActor::AddBlob(const TActorContext& ctx)
             blocks.emplace_back(block);
         }
 
-        request->MixedBlobs.emplace_back(blob.BlobId, std::move(blocks));
+        request->MixedBlobs.emplace_back(
+            blob.BlobId,
+            std::move(blocks),
+            nullptr /* compressionInfo */);
     }
 
     NCloud::Send(ctx, Tablet, std::move(request));
@@ -764,6 +767,7 @@ void TIndexTabletActor::CompleteTx_Compaction(
         for (const auto& block: blob.Blocks) {
             if (block.MinCommitId < block.MaxCommitId) {
                 if (args.FilterNodes && !args.Nodes.count(block.NodeId)) {
+                    ++blockOffset;
                     continue;
                 }
 

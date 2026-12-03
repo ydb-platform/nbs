@@ -205,6 +205,38 @@ func (client *testClient) UnlinkNode(
 	return &protos.TUnlinkNodeResponse{}, nil
 }
 
+func (client *testClient) SetNodeAttr(
+	ctx context.Context,
+	req *protos.TSetNodeAttrRequest,
+) (*protos.TSetNodeAttrResponse, error) {
+
+	return &protos.TSetNodeAttrResponse{}, nil
+}
+
+func (client *testClient) SetQuota(
+	ctx context.Context,
+	req *protos.TSetQuotaRequest,
+) (*protos.TSetQuotaResponse, error) {
+
+	return &protos.TSetQuotaResponse{}, nil
+}
+
+func (client *testClient) DeleteQuota(
+	ctx context.Context,
+	req *protos.TDeleteQuotaRequest,
+) (*protos.TDeleteQuotaResponse, error) {
+
+	return &protos.TDeleteQuotaResponse{}, nil
+}
+
+func (client *testClient) ListQuotas(
+	ctx context.Context,
+	req *protos.TListQuotasRequest,
+) (*protos.TListQuotasResponse, error) {
+
+	return &protos.TListQuotasResponse{}, nil
+}
+
 func (client *testClient) ExecuteAction(
 	ctx context.Context,
 	req *protos.TExecuteActionRequest,

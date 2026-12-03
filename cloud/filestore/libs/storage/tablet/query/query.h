@@ -3,6 +3,7 @@
 #include <cloud/storage/core/libs/common/error.h>
 
 #include <util/generic/maybe.h>
+#include <util/generic/size_literals.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 
@@ -98,6 +99,9 @@ struct TParseError
     size_t Offset = 0;
     TString Message;
 };
+
+// Keeps the expression depth bounded
+constexpr size_t MaxQueryLength = 16_KB;
 
 TResultOrError<TSelect> Parse(TStringBuf input);
 

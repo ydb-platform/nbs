@@ -949,3 +949,48 @@ func TestSnapshotsBackupQueueTracksScheduledAttempts(t *testing.T) {
 		{SnapshotID: "snap1", BackupID: "attempt"},
 	}, queue)
 }
+
+// A snapshot whose record has no disk ID is deleted as any other. It has no
+// backup, so nothing is queued for deletion.
+func TestSnapshotsDeletionOfSnapshotWithoutDisk(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	storage := newStorage(t, ctx, db)
+
+	snapshot := SnapshotMeta{
+		ID:       "snapshot",
+		FolderID: "folder",
+		Disk:     &types.Disk{ZoneId: "zone"},
+		CreateRequest: &wrappers.UInt64Value{
+			Value: 1,
+		},
+		CreateTaskID: "create",
+		CreatingAt:   time.Now(),
+		CreatedBy:    "user",
+	}
+
+	_, err = storage.CreateSnapshot(ctx, snapshot)
+	require.NoError(t, err)
+
+	err = storage.SnapshotCreated(ctx, snapshot.ID, "checkpoint", time.Now(), 0, 0)
+	require.NoError(t, err)
+
+	deleting, err := storage.DeleteSnapshot(ctx, snapshot.ID, "delete", time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, deleting)
+	require.Equal(t, "delete", deleting.DeleteTaskID)
+
+	snapshotBackupIDsForDeletion, err :=
+		storage.GetSnapshotBackupDeleteQueue(ctx, 10)
+	require.NoError(t, err)
+	require.Empty(t, snapshotBackupIDsForDeletion)
+
+	// Only a deleting snapshot becomes deleted.
+	err = storage.SnapshotDeleted(ctx, snapshot.ID, time.Now())
+	require.NoError(t, err)
+}

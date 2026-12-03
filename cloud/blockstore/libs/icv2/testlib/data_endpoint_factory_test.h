@@ -35,13 +35,13 @@ public:
     TResultOrError<IBlockStorePtr> CreateDataEndpoint(
         const TString& cellId,
         const TString& host,
-        IClientEndpointHandlerPtr handler) override;
-    THostChannelStatus GetDataEndpointStatus(
+        IClientConnectionHandlerPtr handler) override;
+    NCloud::NIcV2::TPeerStatus GetDataEndpointStatus(
         const IBlockStorePtr& endpoint) override;
 
     void SetStatus(
         const IBlockStorePtr& endpoint,
-        const THostChannelStatus& status);
+        const NCloud::NIcV2::TPeerStatus& status);
     // Updates status and notifies synchronously.
     void NotifyConnected(const IBlockStorePtr& endpoint);
     void NotifyUnavailable(const IBlockStorePtr& endpoint);

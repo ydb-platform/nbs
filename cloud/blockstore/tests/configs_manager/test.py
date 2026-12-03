@@ -11,6 +11,8 @@ replace operator overrides, while changes to other parameters preserve them.
 import copy
 import logging
 import re
+import socket
+import subprocess
 import time
 
 from pathlib import Path
@@ -24,6 +26,7 @@ from yatest.common.network import PortManager
 
 from google.protobuf.text_format import MessageToString
 
+from cloud.blockstore.config.cells_pb2 import TCellsConfig
 from cloud.blockstore.config.disk_pb2 import TDiskAgentConfig
 from cloud.blockstore.tests.python.lib.config import NbsConfigurator
 from cloud.blockstore.tests.python.lib.daemon import Nbs, start_nbs, start_ydb
@@ -42,7 +45,7 @@ DATABASE = "/Root/nbs"
 
 # Build main YAML from the running YDB settings for Console validation.
 def make_main_config(ydb):
-    config = copy.deepcopy(ydb.config.yaml_config)
+    config = copy.deepcopy(ydb.yaml_config)
     config["feature_flags"]["database_yaml_config_allowed"] = True
     return yaml.safe_dump({
         "metadata": {"kind": "MainConfig", "cluster": "", "version": 0},
@@ -71,8 +74,7 @@ config:
 
 
 def replace_config(ydb, config, allow_absent_database=False):
-    node = next(iter(ydb.nodes.values()))
-    client = dynconfig_client_factory(node.host, node.port)
+    client = dynconfig_client_factory("localhost", ydb.port)
     try:
         request = ydb_dynamic_config_pb2.ReplaceConfigRequest(
             config=config,
@@ -416,7 +418,7 @@ def test_dynamic_blockstore_config_lifecycle():
             "storage_service:\n  write_blob_threshold: 300",
         )
         updates = wait_config_delivery(nbs, updates)
-        applied_count = wait_config_manager_log(nbs, "Applied PrivateDatabaseConfig")
+        applied_count = wait_config_manager_log(nbs, "Accepted PrivateDatabaseConfig")
         assert get_icb_values(nbs, "WriteBlobThreshold") == (300, 300)
 
         # Keep this override when another control's configured base changes.
@@ -429,7 +431,7 @@ def test_dynamic_blockstore_config_lifecycle():
         updates = wait_config_delivery(nbs, updates)
         applied_count = wait_config_manager_log(
             nbs,
-            "Applied PrivateDatabaseConfig",
+            "Accepted PrivateDatabaseConfig",
             previous_count=applied_count,
         )
         assert get_icb_values(nbs, "WriteBlobThreshold") == (600, 300)
@@ -447,7 +449,7 @@ def test_dynamic_blockstore_config_lifecycle():
         # https://github.com/ydb-platform/nbs/issues/7166
         # parse_errors = nbs.counters.find({
         #     "component": "server",
-        #     "sensor": "AppCriticalEvents/GetConfigsFromCmsYamlParseError",
+        #     "sensor": "AppCriticalEvents/DynamicConfigError",
         # })
         # assert parse_errors is not None and parse_errors["value"] >= 1
         assert "Fix or roll back the cluster configuration before restarting nodes" in log
@@ -463,7 +465,7 @@ def test_dynamic_blockstore_config_lifecycle():
         updates = wait_config_delivery(nbs, updates)
         wait_config_manager_log(
             nbs,
-            "Applied PrivateDatabaseConfig",
+            "Accepted PrivateDatabaseConfig",
             previous_count=applied_count,
         )
         assert get_icb_values(nbs, "WriteBlobThreshold") == (400, 400)
@@ -476,8 +478,63 @@ def test_dynamic_blockstore_config_lifecycle():
         wait_config_delivery(nbs, updates)
         wait_config_manager_log(
             nbs,
-            "Reset PrivateDatabaseConfig; restored static config",
+            "Reset PrivateDatabaseConfig",
         )
+        assert get_icb_values(nbs, "WriteBlobThreshold") == (100, 100)
+    finally:
+        if nbs:
+            nbs.kill()
+        ydb.stop()
+
+
+# Verify that runtime RO changes require a node restart while RW changes and
+# source removal are applied immediately through the shared controls.
+def test_runtime_markers_and_node_restart():
+    ydb = start_dynamic_config_ydb()
+    nbs = None
+    try:
+        # Start with different static and private values for one RO/RW pair.
+        replace_config(ydb, make_main_config(ydb))
+        replace_database_config(
+            ydb, 0,
+            "storage_service: {list_volumes_concurrency: 20, write_blob_threshold: 200}",
+        )
+        config = make_nbs_config(ydb, True)
+        config.files["storage"].ListVolumesConcurrency = 10
+        config.files["storage"].WriteBlobThreshold = 100
+        nbs = start_nbs(config)
+        updates = wait_config_delivery(nbs)
+        page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
+        page.raise_for_status()
+        assert re.search(r"<td>ListVolumesConcurrency</td>\s*<td>20</td>", page.text)
+        assert get_icb_values(nbs, "WriteBlobThreshold") == (200, 200)
+
+        # Accept the RW change while the running consumer retains startup RO.
+        replace_database_config(
+            ydb, 1,
+            "storage_service: {list_volumes_concurrency: 30, write_blob_threshold: 300}",
+        )
+        updates = wait_config_delivery(nbs, updates)
+        page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
+        page.raise_for_status()
+        assert re.search(r"<td>ListVolumesConcurrency</td>\s*<td>20</td>", page.text)
+        assert get_icb_values(nbs, "WriteBlobThreshold") == (300, 300)
+
+        # Start a new process from the current cluster source and accept new RO.
+        nbs.stop()
+        nbs = start_nbs(config)
+        updates = wait_config_delivery(nbs)
+        page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
+        page.raise_for_status()
+        assert re.search(r"<td>ListVolumesConcurrency</td>\s*<td>30</td>", page.text)
+        assert get_icb_values(nbs, "WriteBlobThreshold") == (300, 300)
+
+        # Remove the source and restore RW static fallback without changing RO.
+        replace_database_config(ydb, 2, "")
+        wait_config_delivery(nbs, updates)
+        page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
+        page.raise_for_status()
+        assert re.search(r"<td>ListVolumesConcurrency</td>\s*<td>30</td>", page.text)
         assert get_icb_values(nbs, "WriteBlobThreshold") == (100, 100)
     finally:
         if nbs:
@@ -491,7 +548,9 @@ def test_static_only_fields_are_ignored_at_startup():
     nbs = None
     try:
         # Mix a mutable setting with overrides of node identity and dispatcher settings.
-        replace_config(ydb, make_main_config(ydb))
+        main_config = yaml.safe_load(make_main_config(ydb))
+        main_config["config"]["log_config"]["default_level"] = 6
+        replace_config(ydb, yaml.safe_dump(main_config))
         replace_database_config(
             ydb,
             0,
@@ -512,10 +571,18 @@ def test_static_only_fields_are_ignored_at_startup():
             Key="zone",
             Value="local",
         )
+        config.files["log"].Entry.add(
+            Component=b"BLOCKSTORE_CONFIGS_MANAGER",
+            Level=6,
+        )
 
         # Publish the startup PrivateDatabaseConfig and complete its first runtime delivery.
         nbs = start_nbs(config)
         wait_config_delivery(nbs)
+        wait_config_manager_log(
+            nbs,
+            "PrivateDatabaseConfig is unchanged; skipping publication",
+        )
 
         # Keep static node identity while applying the mutable value to a startup consumer.
         page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
@@ -684,7 +751,7 @@ def test_temporary_server_skips_private_config(tmp_path, invalid_private_config)
         # Use a local nameservice marker that must be replaced by the CMS config.
         config = make_nbs_config(ydb, True)
         config.files["storage"].WriteBlobThreshold = 100
-        config.files["naming"] = copy.deepcopy(ydb.config.names_txt)
+        config.files["naming"] = copy.deepcopy(ydb.names_txt)
         config.files["naming"].ClusterUUID = "temporary-local-nameservice"
         config_path = tmp_path / "cfg"
         config_path.mkdir()
@@ -728,6 +795,59 @@ def test_temporary_server_skips_private_config(tmp_path, invalid_private_config)
         log = Path(nbs.stderr_file_name).read_text()
         assert "Received CMS configuration for YAML mode; PrivateDatabaseConfig: no" in log
         assert "GetConfigsFromCmsYamlParseError" not in log
+    finally:
+        if nbs:
+            nbs.kill()
+        ydb.stop()
+
+
+@pytest.mark.parametrize("temporary", [False, True], ids=["regular", "temporary"])
+def test_startup_with_occupied_icv2_port(tmp_path, temporary):
+    ydb = start_dynamic_config_ydb()
+    nbs = None
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            address, port = listener.getsockname()
+
+            config = make_nbs_config(ydb, False)
+            config.files["cells"] = TCellsConfig(
+                CellsEnabled=True,
+                IcV2=dict(Enabled=True, ListenAddress=address, Port=port),
+            )
+            config_path = tmp_path / "cfg"
+            config_path.mkdir()
+            config.install(str(config_path))
+            command = [
+                yatest_common.binary_path("cloud/blockstore/apps/server/nbsd"),
+                *config.params,
+                "--server-port", str(config.server_port),
+            ]
+            if not temporary:
+                result = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=60)
+                assert result.returncode != 0
+                log = result.stderr.decode(errors="replace")
+                assert "IC V2 initialization failed" in log
+                assert f"bind to address {address} port {port}: Address already in use" in log
+                return
+
+            command.append("--temporary-server")
+            nbs = Nbs(
+                mon_port=config.mon_port,
+                server_port=config.server_port,
+                commands=[command],
+                cwd=str(tmp_path),
+            )
+            nbs.start()
+            yatest_common.execute([
+                yatest_common.binary_path("cloud/blockstore/apps/client/blockstore-client"),
+                "ping", "--host", "localhost", "--port", str(config.server_port),
+                "--timeout", "10",
+            ], timeout=30)
+
+            log = Path(nbs.stderr_file_name).read_text()
+            assert "IC V2 initialization failed" not in log
     finally:
         if nbs:
             nbs.kill()

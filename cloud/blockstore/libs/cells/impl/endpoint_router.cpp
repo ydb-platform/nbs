@@ -6,6 +6,8 @@
 
 #include <util/generic/ptr.h>
 
+#include <atomic>
+
 namespace NCloud::NBlockStore::NCells {
 
 using namespace NThreading;
@@ -14,16 +16,62 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TIoCounters
+{
+    std::atomic<ui64> SuccessCount = 0;
+    std::atomic<ui64> ErrorCount = 0;
+
+    TIoOperationStats Snapshot() const
+    {
+        return {
+            .SuccessCount = SuccessCount.load(std::memory_order_relaxed),
+            .ErrorCount = ErrorCount.load(std::memory_order_relaxed),
+        };
+    }
+
+    void IncCounters(bool hasError)
+    {
+        auto& counter = hasError ? ErrorCount : SuccessCount;
+        counter.fetch_add(1, std::memory_order_relaxed);
+    }
+};
+
 // THotSwap stores an atomically refcounted object, while an endpoint is held
 // by a shared_ptr, hence the wrapper.
 struct TTarget: public TAtomicRefCount<TTarget>
 {
     const IBlockStorePtr Endpoint;
+    TIoCounters Read;
+    TIoCounters Write;
+    TIoCounters Zero;
 
     explicit TTarget(IBlockStorePtr endpoint)
         : Endpoint(std::move(endpoint))
     {}
+
+    TEndpointIoStats GetIoStats() const
+    {
+        return {
+            .Read = Read.Snapshot(),
+            .Write = Write.Snapshot(),
+            .Zero = Zero.Snapshot(),
+        };
+    }
 };
+
+template <typename TRequest>
+void NoteCompletedIo(TTarget& target, bool hasError)
+{
+    if constexpr (TBlockStoreMethodTraits<TRequest>::IsReadRequest()) {
+        target.Read.IncCounters(hasError);
+    } else if constexpr (
+        TBlockStoreMethodTraits<TRequest>::IsExactWriteRequest())
+    {
+        target.Write.IncCounters(hasError);
+    } else if constexpr (TBlockStoreMethodTraits<TRequest>::IsZeroRequest()) {
+        target.Zero.IncCounters(hasError);
+    }
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -56,11 +104,19 @@ public:
         Target.AtomicStore(MakeIntrusive<TTarget>(std::move(target)));
     }
 
+    TTargetSnapshot GetTargetSnapshot() const override
+    {
+        const auto target = Target.AtomicLoad();
+        return {.Endpoint = target->Endpoint, .Io = target->GetIoStats()};
+    }
+
     template <typename TMethod>
     TFuture<typename TMethod::TResponse> Execute(
         TCallContextPtr callContext,
         std::shared_ptr<typename TMethod::TRequest> request)
     {
+        using TResponse = TMethod::TResponse;
+
         auto target = Target.AtomicLoad();
 
         auto future = TMethod::Execute(
@@ -70,9 +126,14 @@ public:
 
         // the target must outlive the request it is serving, even if it gets
         // replaced in the meantime
-        future.Subscribe([target = std::move(target)](const auto&) {});
-
-        return future;
+        return future.Apply(
+            [target = std::move(target)](const TFuture<TResponse>& f)
+            {
+                NoteCompletedIo<typename TMethod::TRequest>(
+                    *target,
+                    f.HasException() || HasError(f.GetValue()));
+                return f;
+            });
     }
 };
 

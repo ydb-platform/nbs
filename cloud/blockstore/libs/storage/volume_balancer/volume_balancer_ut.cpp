@@ -10,6 +10,7 @@
 #include <cloud/blockstore/libs/storage/volume_balancer/volume_balancer.h>
 #include <cloud/blockstore/libs/storage/volume_balancer/volume_balancer_ut_helpers.h>
 
+#include <cloud/storage/core/libs/common/proto_helpers.h>
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
 #include <cloud/storage/core/libs/diagnostics/stats_fetcher.h>
@@ -32,8 +33,9 @@ namespace {
 struct TVolumeState
 {
     TString DiskId;
-    bool IsLocal;
-    NProto::EPreemptionSource Source;
+    bool IsLocal = true;
+    NProto::EPreemptionSource Source = NProto::SOURCE_NONE;
+    TVolumeLoadProfile LoadProfile = LoadZero;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -42,7 +44,8 @@ NProto::TVolumeBalancerDiskStats CreateVolumeStats(
     const TString& diskId,
     const TString& cloudId,
     const TString& folderId,
-    bool isLocal)
+    const bool isLocal,
+    const TVolumeLoadProfile& counters)
 {
     NProto::TVolumeBalancerDiskStats stats;
     stats.SetDiskId(diskId);
@@ -52,6 +55,11 @@ NProto::TVolumeBalancerDiskStats CreateVolumeStats(
     stats.SetPreemptionSource(NProto::SOURCE_BALANCER);
     stats.SetStorageMediaKind(NProto::STORAGE_MEDIA_SSD);
 
+    stats.SetReadBlobCount(counters.ReadBlobIops);
+    stats.SetWriteBlobCount(counters.WriteBlobIops);
+    stats.SetReadBlobBytes(counters.ReadBlobBW);
+    stats.SetWriteBlobBytes(counters.WriteBlobBW);
+
     return stats;
 }
 
@@ -59,16 +67,13 @@ NProto::TVolumeBalancerDiskStats CreateVolumeStats(
     const TString& diskId,
     const TString& cloudId,
     const TString& folderId,
-    bool isLocal,
-    NProto::EPreemptionSource source)
+    const bool isLocal,
+    const TVolumeLoadProfile& counters,
+    const NProto::EPreemptionSource source)
 {
-    NProto::TVolumeBalancerDiskStats stats;
-    stats.SetDiskId(diskId);
-    stats.SetCloudId(cloudId);
-    stats.SetFolderId(folderId);
-    stats.SetIsLocal(isLocal);
+    auto stats =
+        CreateVolumeStats(diskId, cloudId, folderId, isLocal, counters);
     stats.SetPreemptionSource(source);
-    stats.SetStorageMediaKind(NProto::STORAGE_MEDIA_SSD);
 
     return stats;
 }
@@ -77,10 +82,9 @@ NProto::TVolumeBalancerDiskStats CreateVolumeStats(
 
 class TVolumeBalancerConfigBuilder
 {
-private:
+public:
     NProto::TStorageServiceConfig StorageConfig;
 
-public:
     TVolumeBalancerConfigBuilder& WithType(NProto::EVolumePreemptionType mode)
     {
         StorageConfig.SetVolumePreemptionType(mode);
@@ -336,39 +340,6 @@ public:
 
     void SendVolumesStatsResponse(
         TActorId receiver,
-        const TString diskId,
-        bool isLocal)
-    {
-        auto stats = CreateVolumeStats(diskId, "", "", isLocal);
-
-        TVector<NProto::TVolumeBalancerDiskStats> volumes;
-        volumes.push_back(std::move(stats));
-
-        Send(
-            receiver,
-            std::make_unique<TEvService::TEvGetVolumeStatsResponse>(
-                std::move(volumes)));
-    }
-
-    void SendVolumesStatsResponse(
-        TActorId receiver,
-        const TString diskId,
-        bool isLocal,
-        NProto::EPreemptionSource source)
-    {
-        auto stats = CreateVolumeStats(diskId, "", "", isLocal, source);
-
-        TVector<NProto::TVolumeBalancerDiskStats> volumes;
-        volumes.push_back(std::move(stats));
-
-        Send(
-            receiver,
-            std::make_unique<TEvService::TEvGetVolumeStatsResponse>(
-                std::move(volumes)));
-    }
-
-    void SendVolumesStatsResponse(
-        TActorId receiver,
         TVector<NProto::TVolumeBalancerDiskStats> volumes)
     {
         Send(
@@ -394,16 +365,6 @@ public:
             .GrabEdgeEvent<
                 TEvVolumeBalancer::TEvConfigureVolumeBalancerResponse>(
                 TDuration());
-    }
-
-    void AddVolumeToVolumesStatsResponse(
-        TVector<NProto::TVolumeBalancerDiskStats>& volumes,
-        const TString diskId,
-        bool isLocal)
-    {
-        auto stats = CreateVolumeStats(diskId, "", "", isLocal);
-
-        volumes.push_back(std::move(stats));
     }
 };
 
@@ -487,8 +448,20 @@ TString RunState(
 
         TVector<NProto::TVolumeBalancerDiskStats> stats;
         for (const auto& v: volumes) {
-            auto stat =
-                CreateVolumeStats(v.DiskId, "", "", v.IsLocal, v.Source);
+            const auto intervalSeconds = UpdateCountersInterval.Seconds();
+            const TVolumeLoadProfile delta{
+                .ReadBlobIops = v.LoadProfile.ReadBlobIops * intervalSeconds,
+                .WriteBlobIops = v.LoadProfile.WriteBlobIops * intervalSeconds,
+                .ReadBlobBW = v.LoadProfile.ReadBlobBW * intervalSeconds,
+                .WriteBlobBW = v.LoadProfile.WriteBlobBW * intervalSeconds,
+            };
+            auto stat = CreateVolumeStats(
+                v.DiskId,
+                "",
+                "",
+                v.IsLocal,
+                delta,
+                v.Source);
 
             stats.push_back(stat);
         }
@@ -535,14 +508,15 @@ auto SetupCriticalEvents(IMonitoringServicePtr monitoring)
 
 Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
 {
-    Y_UNIT_TEST(ShouldPushMostSufferingVolumeToHiveControl)
+    static void TestPushVolumeToHiveControl(
+        NProto::EVolumePreemptionType preemptionType,
+        const TString& expectedDiskId)
     {
         TVolumeBalancerTestEnv testEnv;
         TVolumeBalancerConfigBuilder config;
 
         auto volumeBindingActorID = testEnv.Register(CreateVolumeBalancerActor(
-            config.WithType(NProto::PREEMPTION_MOVE_MOST_HEAVY)
-            .WithEnabled(true),
+            config.WithType(preemptionType).WithEnabled(true),
             testEnv.VolumeStats,
             testEnv.Fetcher,
             testEnv.GetEdgeActor()));
@@ -553,44 +527,41 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0", .LoadProfile = LoadHeavy},
+                {.DiskId = "vol1", .LoadProfile = LoadLight},
             },
-            {{"vol0", 10}, {"vol1", 1}},
+            {{"vol0", 1}, {"vol1", 10}},
             1,
             EChangeBindingOp::RELEASE_TO_HIVE,
-            TDuration::Seconds(15));
+            UpdateCountersInterval);
 
-        UNIT_ASSERT_VALUES_EQUAL("vol0", diskId);
+        UNIT_ASSERT_VALUES_EQUAL(expectedDiskId, diskId);
+    }
+
+    Y_UNIT_TEST(ShouldPushMostSufferingVolumeToHiveControl)
+    {
+        TestPushVolumeToHiveControl(NProto::PREEMPTION_MOVE_MOST_HEAVY, "vol1");
+    }
+
+    Y_UNIT_TEST(ShouldPushMostLoadedVolumeToHiveControl)
+    {
+        TestPushVolumeToHiveControl(
+            NProto::PREEMPTION_MOVE_IO_COST_MOST_HEAVY,
+            "vol0");
     }
 
     Y_UNIT_TEST(ShouldPushLeastSufferingVolumeToHiveControl)
     {
-        TVolumeBalancerTestEnv testEnv;
-        TVolumeBalancerConfigBuilder config;
+        TestPushVolumeToHiveControl(
+            NProto::PREEMPTION_MOVE_LEAST_HEAVY,
+            "vol0");
+    }
 
-        auto volumeBindingActorID = testEnv.Register(CreateVolumeBalancerActor(
-            config.WithType(NProto::PREEMPTION_MOVE_LEAST_HEAVY)
-            .WithEnabled(true),
-            testEnv.VolumeStats,
-            testEnv.Fetcher,
-            testEnv.GetEdgeActor()));
-
-        testEnv.DispatchEvents();
-
-        auto diskId = RunState(
-            testEnv,
-            volumeBindingActorID,
-            {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_NONE},
-            },
-            {{"vol0", 10}, {"vol1", 1}},
-            1,
-            EChangeBindingOp::RELEASE_TO_HIVE,
-            TDuration::Seconds(15));
-
-        UNIT_ASSERT_VALUES_EQUAL("vol1", diskId);
+    Y_UNIT_TEST(ShouldPushLeastLoadedVolumeToHiveControl)
+    {
+        TestPushVolumeToHiveControl(
+            NProto::PREEMPTION_MOVE_IO_COST_LEAST_HEAVY,
+            "vol1");
     }
 
     Y_UNIT_TEST(ShouldPushVolumesToHiveControlAndReturnBack)
@@ -614,8 +585,8 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0"},
+                {.DiskId = "vol1"},
             },
             {{"vol0", 10}, {"vol1", 1}},
             1,
@@ -633,8 +604,12 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", false, NProto::EPreemptionSource::SOURCE_BALANCER},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0",
+                 .IsLocal = false,
+                 .Source = NProto::SOURCE_BALANCER},
+                {.DiskId = "vol1",
+                 .IsLocal = true,
+                 .Source = NProto::SOURCE_NONE},
             },
             {{"vol0", 10}, {"vol1", 1}},
             0.1,
@@ -665,8 +640,8 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0", .IsLocal = true},
+                {.DiskId = "vol1", .IsLocal = true},
             },
             {{"vol0", 10}, {"vol1", 1}},
             1,
@@ -679,8 +654,12 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", false, NProto::EPreemptionSource::SOURCE_MANUAL},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0",
+                 .IsLocal = false,
+                 .Source = NProto::SOURCE_MANUAL},
+                {.DiskId = "vol1",
+                 .IsLocal = true,
+                 .Source = NProto::SOURCE_NONE},
             },
             {{"vol0", 10}, {"vol1", 1}},
             0.1,
@@ -708,8 +687,8 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0"},
+                {.DiskId = "vol1"},
             },
             {{"vol0", 10}, {"vol1", 1}},
             1,
@@ -740,14 +719,14 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
 
         UNIT_ASSERT_VALUES_EQUAL(
             EBalancerStatus::ENABLE,
-            response->Record.GetOpStatus());
+            response->Record.GetPrevOpStatus());
 
         RunState(
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0"},
+                {.DiskId = "vol1"},
             },
             {{"vol0", 10}, {"vol1", 1}},
             1,
@@ -773,8 +752,8 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBalancerActorId,
             {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0"},
+                {.DiskId = "vol1"},
             },
             {{"vol0", 10}, {"vol1", 1}},
             1,
@@ -802,12 +781,7 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
         auto diskId = RunState(
             testEnv,
             volumeBindingActorID,
-            {{.DiskId = "vol0",
-              .IsLocal = true,
-              .Source = NProto::EPreemptionSource::SOURCE_NONE},
-             {.DiskId = "vol1",
-              .IsLocal = true,
-              .Source = NProto::EPreemptionSource::SOURCE_NONE}},
+            {{.DiskId = "vol0"}, {.DiskId = "vol1"}},
             {{"vol0", 10}, {"vol1", 1}},
             .9,
             EChangeBindingOp::RELEASE_TO_HIVE,
@@ -852,8 +826,8 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0"},
+                {.DiskId = "vol1"},
             },
             {{"vol0", 10}, {"vol1", 1}},
             1,
@@ -888,16 +862,16 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_MANUAL},
-                {"vol2", true, NProto::EPreemptionSource::SOURCE_MANUAL},
-                {"vol3", true, NProto::EPreemptionSource::SOURCE_BALANCER},
-                {"vol4", true, NProto::EPreemptionSource::SOURCE_BALANCER},
-                {"vol5", true, NProto::EPreemptionSource::SOURCE_BALANCER},
-                {"vol6", true, NProto::EPreemptionSource::SOURCE_INITIAL_MOUNT},
-                {"vol7", true, NProto::EPreemptionSource::SOURCE_INITIAL_MOUNT},
-                {"vol8", true, NProto::EPreemptionSource::SOURCE_INITIAL_MOUNT},
-                {"vol9", true, NProto::EPreemptionSource::SOURCE_INITIAL_MOUNT},
+                {.DiskId = "vol0", .Source = NProto::SOURCE_NONE},
+                {.DiskId = "vol1", .Source = NProto::SOURCE_MANUAL},
+                {.DiskId = "vol2", .Source = NProto::SOURCE_MANUAL},
+                {.DiskId = "vol3", .Source = NProto::SOURCE_BALANCER},
+                {.DiskId = "vol4", .Source = NProto::SOURCE_BALANCER},
+                {.DiskId = "vol5", .Source = NProto::SOURCE_BALANCER},
+                {.DiskId = "vol6", .Source = NProto::SOURCE_INITIAL_MOUNT},
+                {.DiskId = "vol7", .Source = NProto::SOURCE_INITIAL_MOUNT},
+                {.DiskId = "vol8", .Source = NProto::SOURCE_INITIAL_MOUNT},
+                {.DiskId = "vol9", .Source = NProto::SOURCE_INITIAL_MOUNT},
             },
             {{"vol0", 10}, {"vol1", 1}},
             .9,
@@ -932,12 +906,8 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {.DiskId = "vol0",
-                 .IsLocal = true,
-                 .Source = NProto::EPreemptionSource::SOURCE_NONE},
-                {.DiskId = "vol1",
-                 .IsLocal = true,
-                 .Source = NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0"},
+                {.DiskId = "vol1"},
             },
             {{"vol0", 10}, {"vol1", 1}},
             MakeError(E_INVALID_STATE),
@@ -978,9 +948,9 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol2", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0"},
+                {.DiskId = "vol1"},
+                {.DiskId = "vol2"},
             },
             {{"vol0", 10}, {"vol1", 1}, {"vol2", 2}},
             1,
@@ -993,9 +963,9 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol2", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0"},
+                {.DiskId = "vol1"},
+                {.DiskId = "vol2"},
             },
             {{"vol0", 10}, {"vol1", 1}, {"vol2", 2}},
             1,
@@ -1024,14 +994,14 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol2", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0"},
+                {.DiskId = "vol1"},
+                {.DiskId = "vol2"},
             },
             {{"vol0", 10}, {"vol1", 1}, {"vol2", 2}},
             1,
             EChangeBindingOp::RELEASE_TO_HIVE,
-            TDuration::Seconds(15));
+            UpdateCountersInterval);
 
         UNIT_ASSERT_VALUES_EQUAL("vol1", diskId);
 
@@ -1041,14 +1011,16 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", false, NProto::EPreemptionSource::SOURCE_BALANCER},
-                {"vol2", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0"},
+                {.DiskId = "vol1",
+                 .IsLocal = false,
+                 .Source = NProto::SOURCE_BALANCER},
+                {.DiskId = "vol2"},
             },
             {{"vol0", 10}, {"vol1", 1}, {"vol2", 2}},
             1,
             {},
-            TDuration::Seconds(15));
+            UpdateCountersInterval);
 
         UNIT_ASSERT(diskId2.empty());
 
@@ -1061,25 +1033,136 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             testEnv,
             volumeBindingActorID,
             {
-                {"vol0", true, NProto::EPreemptionSource::SOURCE_NONE},
-                {"vol1", false, NProto::EPreemptionSource::SOURCE_BALANCER},
-                {"vol2", true, NProto::EPreemptionSource::SOURCE_NONE},
+                {.DiskId = "vol0"},
+                {.DiskId = "vol1",
+                 .IsLocal = false,
+                 .Source = NProto::SOURCE_BALANCER},
+                {.DiskId = "vol2"},
             },
             {{"vol0", 10}, {"vol1", 1}, {"vol2", 2}},
             1,
             EChangeBindingOp::RELEASE_TO_HIVE,
-            TDuration::Seconds(15));
+            UpdateCountersInterval);
 
         UNIT_ASSERT_VALUES_EQUAL("vol2", diskId3);
+    }
+
+    Y_UNIT_TEST(ShouldTurnIntoWarningStateIfPreemptedVolumeSuffers)
+    {
+        TVolumeBalancerTestEnv testEnv;
+        TVolumeBalancerConfigBuilder config;
+        config.StorageConfig.SetVolumeBalancerAutoWarningEnabled(true);
+        config.StorageConfig.SetVolumeBalancerWarningSampleCount(2);
+
+        const auto initialPullDelay = UpdateCountersInterval * 3;
+
+        auto volumeBindingActorID = testEnv.Register(CreateVolumeBalancerActor(
+            config.WithType(NProto::PREEMPTION_MOVE_MOST_HEAVY)
+                .WithInitialPullDelay(initialPullDelay)
+                .WithEnabled(true),
+            testEnv.VolumeStats,
+            testEnv.Fetcher,
+            testEnv.GetEdgeActor()));
+        testEnv.DispatchEvents();
+
+        auto diskId1 = RunState(
+            testEnv,
+            volumeBindingActorID,
+            {
+                {.DiskId = "vol0", .IsLocal = true},
+                {.DiskId = "vol1", .IsLocal = true},
+            },
+            {{"vol0", 15}, {"vol1", 1}},
+            1,
+            EChangeBindingOp::RELEASE_TO_HIVE,
+            UpdateCountersInterval);
+
+        UNIT_ASSERT_VALUES_EQUAL("vol0", diskId1);
+
+        auto warningCounter = testEnv.GetRuntime()
+                                .GetAppData(0)
+                                .Counters->GetSubgroup("counters", "blockstore")
+                                ->GetSubgroup("component", "service")
+                                ->FindCounter("VolumeBalancerInWarning");
+        UNIT_ASSERT(warningCounter);
+        UNIT_ASSERT_VALUES_EQUAL(0, warningCounter->Val());
+
+        testEnv.SendChangeVolumeBindingResponse(
+            volumeBindingActorID,
+            "vol0",
+            {});
+        testEnv.DispatchEvents();
+
+        auto pollPreemptedVolume = [&](double cpuWait,
+                                       TMaybe<EChangeBindingOp> expected)
+        {
+            return RunState(
+                testEnv,
+                volumeBindingActorID,
+                {
+                    {.DiskId = "vol0",
+                     .IsLocal = false,
+                     .Source = NProto::SOURCE_BALANCER},
+                    {.DiskId = "vol1", .IsLocal = true},
+                },
+                {{"vol0", 15}, {"vol1", 1}},
+                cpuWait,
+                expected,
+                UpdateCountersInterval);
+        };
+
+        pollPreemptedVolume(/*cpuWait=*/0, {});
+        UNIT_ASSERT_VALUES_EQUAL(0, warningCounter->Val());
+        pollPreemptedVolume(/*cpuWait=*/1, {});
+        UNIT_ASSERT_VALUES_EQUAL(1, warningCounter->Val());
+
+        auto setStatus = [&](EBalancerStatus status)
+        {
+            testEnv.SendConfigureVolumeBalancerRequest(
+                volumeBindingActorID,
+                status);
+            return testEnv.GrabConfigureVolumeBalancerResponse();
+        };
+        const auto response = setStatus(EBalancerStatus::ENABLE);
+        UNIT_ASSERT_VALUES_EQUAL(
+            EBalancerStatus::WARNING,
+            response->Record.GetPrevOpStatus());
+        UNIT_ASSERT_VALUES_EQUAL(0, warningCounter->Val());
+
+        pollPreemptedVolume(/*cpuWait=*/0, {});
+        UNIT_ASSERT_VALUES_EQUAL(0, warningCounter->Val());
+
+        auto diskId2 = pollPreemptedVolume(
+            /*cpuWait=*/1,
+            EChangeBindingOp::ACQUIRE_FROM_HIVE);
+        UNIT_ASSERT_VALUES_EQUAL("vol0", diskId2);
+        UNIT_ASSERT_VALUES_EQUAL(1, warningCounter->Val());
+
+        testEnv.SendChangeVolumeBindingResponse(
+            volumeBindingActorID,
+            "vol0",
+            {});
+        testEnv.DispatchEvents();
+
+        auto diskId3 = RunState(
+            testEnv,
+            volumeBindingActorID,
+            {
+                {.DiskId = "vol0", .IsLocal = true},
+                {.DiskId = "vol1", .IsLocal = true},
+            },
+            {{"vol0", 15}, {"vol1", 1}},
+            1,
+            {},
+            UpdateCountersInterval + initialPullDelay);
+
+        UNIT_ASSERT(diskId3.empty());
+
+        setStatus(EBalancerStatus::DISABLE);
+        UNIT_ASSERT_VALUES_EQUAL(0, warningCounter->Val());
+        setStatus(EBalancerStatus::WARNING);
+        UNIT_ASSERT_VALUES_EQUAL(1, warningCounter->Val());
     }
 }
 
 }   // namespace NCloud::NBlockStore::NStorage
-
-template <>
-inline void Out<NCloud::NBlockStore::NPrivateProto::EBalancerOpStatus>(
-    IOutputStream& out,
-    const NCloud::NBlockStore::NPrivateProto::EBalancerOpStatus status)
-{
-    out << NCloud::NBlockStore::NPrivateProto::EBalancerOpStatus(status);
-}

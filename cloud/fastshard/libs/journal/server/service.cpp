@@ -1,8 +1,10 @@
 #include "service.h"
 
 #include "device_manager.h"
+#include "proto_helpers.h"
 
 #include <cloud/fastshard/libs/journal/iface/journalled_device.h>
+
 #include <cloud/storage/core/libs/coroutine/executor.h>
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 
@@ -11,9 +13,12 @@
 
 #include <util/generic/algorithm.h>
 #include <util/generic/scope.h>
+#include <util/generic/ylimits.h>
 #include <util/string/builder.h>
 
 #include <functional>
+#include <mutex>
+#include <utility>
 
 namespace NCloud::NJournalled {
 
@@ -23,19 +28,108 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Touched only in the executor, so no locking is needed: the requests, the
-// formats and the stop all run there.
-struct TJournalledDeviceSpec
+// A protobuf message is limited to 2 GiB, and the size of a repeated field to
+// a positive int. A read response that holds more pages can not be built.
+constexpr ui64 MaxReadResponseByteCount = Max<i32>();
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Checks that every ref has the page size of the device, is not empty and lies
+// inside a device of |devicePageCount| pages, and that the pages of all the
+// refs fit a read response.
+NProto::TError ValidateReadPagesRequest(
+    const NProto::TReadPagesRequest& request,
+    ui64 devicePageCount,
+    ui32 deviceBlockSize)
 {
-    TJournalledDeviceConfig Config;
+    ui64 totalPageCount = 0;
+    const auto& refs = request.GetPageGroupRefs();
+
+    for (int i = 0; i != refs.size(); ++i) {
+        const auto& ref = refs[i];
+        if (ref.GetPageSize() != deviceBlockSize) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "pages " << ref.GetFirstPageNo() << "x"
+                    << ref.GetPageCount() << " are requested with page "
+                    << "size " << ref.GetPageSize() << ", device "
+                    << request.GetDeviceUUID().Quote() << " has block size "
+                    << deviceBlockSize);
+        }
+
+        const ui64 begin = ref.GetFirstPageNo();
+        const ui64 pageCount = ref.GetPageCount();
+
+        if (!pageCount) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "page group ref at page " << begin << " is empty");
+        }
+
+        if (begin >= devicePageCount || pageCount > devicePageCount - begin) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder() << "page group ref " << begin << "x"
+                                 << pageCount << " is outside the device of "
+                                 << devicePageCount << " pages");
+        }
+
+        totalPageCount += pageCount;
+    }
+
+    if (totalPageCount * deviceBlockSize > MaxReadResponseByteCount) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "the request reads " << totalPageCount << " pages of "
+                << deviceBlockSize << " bytes from device "
+                << request.GetDeviceUUID().Quote() << ", a response holds "
+                << MaxReadResponseByteCount << " bytes at most");
+    }
+
+    return {};
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+class TJournalledDeviceSpec
+{
+public:
+    const TJournalledDeviceConfig Config;
 
     // Set while a format of the device is in flight: a parallel format of
     // the same device is rejected.
     bool Formatting = false;
 
+private:
+    // Protects only |Device|: the executor changes it while the threads of
+    // the connections read it. |Config| never changes, and |Formatting| is
+    // used only in the executor, so they need no lock.
+    mutable std::mutex DeviceLock;
+
     // Null while the device is not started: it failed to start or to be
     // recreated, and stays so until the next format succeeds.
     IJournalledDevicePtr Device;
+
+public:
+    explicit TJournalledDeviceSpec(TJournalledDeviceConfig config)
+        : Config(std::move(config))
+    {}
+
+    IJournalledDevicePtr GetDevice() const
+    {
+        std::lock_guard lock(DeviceLock);
+        return Device;
+    }
+
+    IJournalledDevicePtr ExchangeDevice(IJournalledDevicePtr device)
+    {
+        std::lock_guard lock(DeviceLock);
+        Device.swap(device);
+        return device;
+    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -51,8 +145,8 @@ THashMap<TString, TJournalledDeviceSpec> MakeDeviceSpecs(
     THashMap<TString, TJournalledDeviceSpec> specs;
 
     for (auto& config: configs) {
-        auto& spec = specs[config.DeviceUUID];
-        spec.Config = std::move(config);
+        auto uuid = config.DeviceUUID;
+        specs.try_emplace(std::move(uuid), std::move(config));
     }
 
     return specs;
@@ -207,17 +301,58 @@ public:
     [[nodiscard]] auto ReadPages(NProto::TReadPagesRequest request)
         -> TFuture<NProto::TReadPagesResponse> final
     {
-        auto [device, error] = GetDevice(
-            request.GetDeviceUUID(),
-            request.GetHeaders().GetClientId(),
-            NProto::ACCESS_READ_ONLY);
+        const auto& deviceUUID = request.GetDeviceUUID();
+        const auto& clientId = request.GetHeaders().GetClientId();
+
+        auto [spec, error] =
+            GetDeviceSpec(deviceUUID, clientId, NProto::ACCESS_READ_ONLY);
 
         if (HasError(error)) {
             return MakeFuture<NProto::TReadPagesResponse>(
-                TErrorResponse(error));
+                TErrorResponse(std::move(error)));
         }
 
-        return device->ReadPages(std::move(request));
+        auto device = spec->GetDevice();
+        if (!device) {
+            return MakeFuture<NProto::TReadPagesResponse>(TErrorResponse(
+                E_INVALID_STATE,
+                TStringBuilder()
+                    << "Device " << deviceUUID.Quote() << " is not started"));
+        }
+
+        const auto& config = spec->Config;
+        auto validationError = ValidateReadPagesRequest(
+            request,
+            config.BlocksCount,
+            config.BlockSize);
+
+        if (HasError(validationError)) {
+            return MakeFuture<NProto::TReadPagesResponse>(
+                TErrorResponse(std::move(validationError)));
+        }
+
+        //
+        // Let the device read the pages straight into the response. The
+        // callback below owns the response, so its pages outlive the read
+        //
+
+        auto response = std::make_shared<NProto::TReadPagesResponse>();
+
+        auto future = device->ReadPages(
+            MakePageRangeViews(request, config.BlockSize, response.get()));
+
+        return future.Apply(
+            [response = std::move(response)](
+                const auto& future) -> NProto::TReadPagesResponse
+            {
+                const auto& result = future.GetValue();
+                if (HasError(result)) {
+                    return TErrorResponse(result.GetError());
+                }
+
+                response->SetLastAckedLogSequenceNumber(result.GetResult());
+                return std::move(*response);
+            });
     }
 
     [[nodiscard]] auto WriteLogRecord(NProto::TWriteLogRecordRequest request)
@@ -233,7 +368,14 @@ public:
                 TErrorResponse(error));
         }
 
-        return device->WriteLogRecord(std::move(request));
+        auto future = device->WriteLogRecord(
+            MakePageRanges(request),
+            request.GetLogSequenceNumber(),
+            request.GetPrevLogSequenceNumber());
+
+        return future.Apply(
+            [](const auto& future) -> NProto::TWriteLogRecordResponse
+            { return TErrorResponse(future.GetValue()); });
     }
 
     [[nodiscard]] auto ReadJournalTail(NProto::TReadJournalTailRequest request)
@@ -249,7 +391,20 @@ public:
                 TErrorResponse(error));
         }
 
-        return device->ReadJournalTail(std::move(request));
+        auto future = device->ReadJournalTail(
+            request.GetAfterLogSequenceNumber(),
+            request.GetMaxRecordCount());
+
+        return future.Apply(
+            [](const auto& future) -> NProto::TReadJournalTailResponse
+            {
+                const auto& result = future.GetValue();
+                if (HasError(result)) {
+                    return TErrorResponse(result.GetError());
+                }
+
+                return MakeReadJournalTailResponse(result.GetResult());
+            });
     }
 
     [[nodiscard]] auto AdvanceLsnLowWatermark(
@@ -266,7 +421,11 @@ public:
                 TErrorResponse(error));
         }
 
-        return device->AdvanceLsnLowWatermark(std::move(request));
+        auto future = device->AdvanceWatermark(request.GetLsnLowWatermark());
+
+        return future.Apply(
+            [](const auto& future) -> NProto::TAdvanceLsnLowWatermarkResponse
+            { return TErrorResponse(future.GetValue()); });
     }
 
     [[nodiscard]] auto WritePages(NProto::TWritePagesRequest request)
@@ -282,7 +441,11 @@ public:
                 TErrorResponse(error));
         }
 
-        return device->WritePages(std::move(request));
+        auto future = device->WritePages(MakePageRanges(request));
+
+        return future.Apply(
+            [](const auto& future) -> NProto::TWritePagesResponse
+            { return TErrorResponse(future.GetValue()); });
     }
 
 private:
@@ -339,11 +502,12 @@ private:
             static_cast<ui32>(DeviceSpecs.size()),
             [](TJournalledDeviceSpec& spec) -> TFuture<void>
             {
-                if (!spec.Device) {
+                auto device = spec.GetDevice();
+                if (!device) {
                     return MakeFuture();
                 }
 
-                return spec.Device->Stop();
+                return device->Stop();
             }));
     }
 
@@ -356,7 +520,8 @@ private:
     // Runs in the executor: waits for the device to start.
     NProto::TError DoStartJournalledDevice(TJournalledDeviceSpec& spec)
     {
-        auto [device, error] = JournalledDeviceFactory->Create(spec.Config);
+        auto [device, error] =
+            JournalledDeviceFactory->Create(spec.Config);
         if (HasError(error)) {
             return error;
         }
@@ -366,7 +531,8 @@ private:
             return error;
         }
 
-        spec.Device = std::move(device);
+        auto old = spec.ExchangeDevice(std::move(device));
+        Y_ABORT_UNLESS(old == nullptr);
         return {};
     }
 
@@ -374,12 +540,12 @@ private:
     // not started has nothing to stop.
     void DoStopJournalledDevice(TJournalledDeviceSpec& spec)
     {
-        if (!spec.Device) {
+        auto device = spec.ExchangeDevice(nullptr);
+        if (!device) {
             return;
         }
 
-        Executor->WaitFor(spec.Device->Stop());
-        spec.Device = nullptr;
+        Executor->WaitFor(device->Stop());
     }
 
     NProto::TFormatDeviceResponse DoFormatDevice(
@@ -395,14 +561,15 @@ private:
             return error;
         }
 
-        if (!spec->Device) {
+        auto device = spec->GetDevice();
+        if (!device) {
             return MakeError(
                 E_INVALID_STATE,
                 TStringBuilder()
                     << "Device " << deviceUUID.Quote() << " is not started");
         }
 
-        return spec->Device;
+        return device;
     }
 
     TResultOrError<TJournalledDeviceSpec*> GetDeviceSpec(
@@ -505,7 +672,7 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
     // completes
     //
 
-    if (spec->Formatting) {
+    if (std::exchange(spec->Formatting, true) == true) {
         return TErrorResponse(
             E_INVALID_STATE,
             TStringBuilder() << "Device " << config.DeviceUUID.Quote()
@@ -517,13 +684,11 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
     // the format completes
     //
 
-    auto& formatting = spec->Formatting;
-    formatting = true;
     ++FormatsInFlight;
 
     Y_DEFER
     {
-        formatting = false;
+        spec->Formatting = false;
         --FormatsInFlight;
         FormatsDone.BroadCast();
     };

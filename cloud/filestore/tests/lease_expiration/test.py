@@ -1,7 +1,7 @@
 import logging
 import os
 import pathlib
-import pytest
+import re
 import requests
 import tempfile
 import time
@@ -15,11 +15,9 @@ import yatest.common as common
 
 from contrib.ydb.core.protos.node_broker_pb2 import TConfig as TNodeBrokerConfig
 from contrib.ydb.core.protos import msgbus_pb2 as ydb_msgbus
+from contrib.ydb.public.api.protos.draft.ydb_tablet_pb2 import ExecuteTabletMiniKQLRequest
 from contrib.ydb.public.api.protos.ydb_status_codes_pb2 import StatusIds as YdbStatusIds
-from contrib.ydb.tests.library.common.msgbus_types import MessageBusStatus as YdbMessageBusStatus
 from contrib.ydb.tests.library.common.wait_for import wait_for
-from contrib.ydb.tests.library.harness.kikimr_cluster import kikimr_cluster_factory
-from contrib.ydb.tests.library.harness.kikimr_config import KikimrConfigGenerator
 
 from cloud.storage.core.protos.endpoints_pb2 import EEndpointStorageType
 from cloud.storage.core.tools.testing.qemu.lib.common import SshToGuest, get_mount_paths, get_qemu_kvm, get_qemu_firmware
@@ -32,8 +30,14 @@ from cloud.filestore.tests.python.lib.client import FilestoreCliClient, create_e
 from cloud.filestore.tests.python.lib.daemon_config import FilestoreServerConfigGenerator, FilestoreVhostConfigGenerator
 from cloud.filestore.tests.python.lib.server import FilestoreServer, wait_for_filestore_server
 from cloud.filestore.tests.python.lib.vhost import FilestoreVhost, wait_for_filestore_vhost
+from cloud.storage.core.tests.ydb import Ydb
 
 logger = logging.getLogger(__name__)
+
+# The test needs the ydbd built from contrib/ydb, not the prebuilt one: NodeBroker
+# clamps the epoch duration to MIN_LEASE_DURATION, which is 5 minutes upstream and
+# is reduced to 30 seconds only by our patch import-ydb/patches/pr-5372.patch
+YDB_BINARY_PATH = "contrib/ydb/apps/ydbd/ydbd"
 
 RETRY_COUNT = 100
 WAIT_TIMEOUT_MS = 2000  # 2 sec
@@ -46,6 +50,10 @@ NODE_LEASE_EXPIRATION_TIMEOUT_SECONDS = 2 * EPOCH_DURATION_US / 10**6 + 100
 # NodeBroker lease expiration exit code
 NODE_LEASE_EXPIRATION_EXIT_CODE = 2
 NODE_BROKER_TABLET_ID = 72057594037936129
+# Keys of the NodeBroker local DB Params table, see EParamKey in
+# contrib/ydb/core/mind/node_broker__scheme.h
+NODE_BROKER_PARAM_KEY_CURRENT_EPOCH_END = 5
+NODE_BROKER_PARAM_KEY_NEXT_EPOCH_END = 6
 
 
 @retry(stop_max_attempt_number=RETRY_COUNT, wait_fixed=WAIT_TIMEOUT_MS)
@@ -121,66 +129,74 @@ class QemuWithWorkload:
         self.qemu.stop()
 
 
-@retry(stop_max_attempt_number=RETRY_COUNT, wait_fixed=WAIT_TIMEOUT_MS)
-def update_current_epoch_end(
-    ydb_cluster,
-    current_epoch_end_us,
-):
-    current_epoch_end_key = 5
+def query_monitoring(ydb, path):
+    r = requests.get(f"http://localhost:{ydb.mon_port}/{path}", timeout=10)
+    r.raise_for_status()
+    return r.text
 
-    req = ydb_msgbus.TLocalMKQL()
-    req.TabletID = NODE_BROKER_TABLET_ID
-    req.Program.Program.Text = \
-        f"""
+
+@retry(stop_max_attempt_number=RETRY_COUNT, wait_fixed=WAIT_TIMEOUT_MS)
+def update_node_broker_param(ydb, key, value):
+    program = f"""
         (
-        (let key '('('Key (Uint32 '{current_epoch_end_key}))))
-        (let value '('Value (Uint64 '{current_epoch_end_us})))
+        (let key '('('Key (Uint32 '{key}))))
+        (let value '('Value (Uint64 '{value})))
         (let ret (AsList (UpdateRow 'Params key '(value))))
         (return ret)
         )
         """
 
-    response = ydb_cluster.client.invoke(req, "LocalMKQL")
-    # NOTE: the MessageBusStatus is used here for a reason, since LocalMKQL
-    # is a special type of "message bus" call
-    assert YdbMessageBusStatus.MSTATUS_OK == response.Status
-
-
-@retry(stop_max_attempt_number=RETRY_COUNT, wait_fixed=WAIT_TIMEOUT_MS)
-def update_next_epoch_end(
-    ydb_cluster,
-    next_epoch_end_us,
-):
-    next_epoch_end_key = 6
-
-    req = ydb_msgbus.TLocalMKQL()
-    req.TabletID = NODE_BROKER_TABLET_ID
-    req.Program.Program.Text = \
-        f"""
-        (
-        (let key '('('Key (Uint32 '{next_epoch_end_key}))))
-        (let value '('Value (Uint64 '{next_epoch_end_us})))
-        (let ret (AsList (UpdateRow 'Params key '(value))))
-        (return ret)
+    response = ydb.client.tablet_service.ExecuteTabletMiniKQL(
+        ExecuteTabletMiniKQLRequest(
+            tablet_id=NODE_BROKER_TABLET_ID,
+            program=program,
         )
-        """
+    )
+    assert YdbStatusIds.SUCCESS == response.status, response.issues
 
-    response = ydb_cluster.client.invoke(req, "LocalMKQL")
-    # NOTE: the MessageBusStatus is used here for a reason, since LocalMKQL
-    # is a special type of "message bus" call
-    assert YdbMessageBusStatus.MSTATUS_OK == response.Status
+
+def update_current_epoch_end(ydb, current_epoch_end_us):
+    update_node_broker_param(
+        ydb,
+        NODE_BROKER_PARAM_KEY_CURRENT_EPOCH_END,
+        current_epoch_end_us,
+    )
+
+
+def update_next_epoch_end(ydb, next_epoch_end_us):
+    update_node_broker_param(
+        ydb,
+        NODE_BROKER_PARAM_KEY_NEXT_EPOCH_END,
+        next_epoch_end_us,
+    )
 
 
 @retry(stop_max_attempt_number=RETRY_COUNT, wait_fixed=WAIT_TIMEOUT_MS)
-def kill_node_broker_tablet(ydb_cluster):
-    response = ydb_cluster.client.tablet_kill(NODE_BROKER_TABLET_ID)
-    # NOTE: the MessageBusStatus is used here for a reason, since
-    # TabletKillRequest is a special type of "message bus" call
-    assert YdbMessageBusStatus.MSTATUS_OK == response.Status
+def wait_for_node_broker_generation(ydb, min_generation):
+    text = query_monitoring(ydb, f"tablets?TabletID={NODE_BROKER_TABLET_ID}")
+    match = re.search(r"Tablet generation: (\d+)", text)
+    assert match is not None, "Tablet generation is not found on the page"
+
+    generation = int(match.group(1))
+    assert generation >= min_generation
+    return generation
 
 
 @retry(stop_max_attempt_number=RETRY_COUNT, wait_fixed=WAIT_TIMEOUT_MS)
-def update_epoch_duration_via_console(ydb_cluster, epoch_duration_us):
+def request_node_broker_restart(ydb):
+    query_monitoring(ydb, f"tablets?RestartTabletID={NODE_BROKER_TABLET_ID}")
+
+
+def restart_node_broker_tablet(ydb):
+    # Restart the tablet via the monitoring page. The page doesn't wait for
+    # the tablet to restart, so wait for the tablet generation to grow
+    prev_generation = wait_for_node_broker_generation(ydb, 0)
+    request_node_broker_restart(ydb)
+    wait_for_node_broker_generation(ydb, prev_generation + 1)
+
+
+@retry(stop_max_attempt_number=RETRY_COUNT, wait_fixed=WAIT_TIMEOUT_MS)
+def update_epoch_duration_via_console(ydb, epoch_duration_us):
     node_broker_config = TNodeBrokerConfig()
     node_broker_config.EpochDuration = epoch_duration_us
 
@@ -190,45 +206,35 @@ def update_epoch_duration_via_console(ydb_cluster, epoch_duration_us):
         node_broker_config
     )
 
-    response = ydb_cluster.client.invoke(req, "ConsoleRequest")
+    response = ydb.client.invoke(req, "ConsoleRequest")
     assert YdbStatusIds.SUCCESS == response.Status.Code
 
 
 @retry(stop_max_attempt_number=RETRY_COUNT, wait_fixed=WAIT_TIMEOUT_MS)
-def ensure_epoch_duration_updated(ydb_cluster, epoch_duration_us):
-    def query_monitoring(url, text):
-        r = requests.get(url, timeout=10)
-        r.raise_for_status()
-        return r.text.find(text) != -1
-
-    ydb_mon_port = list(ydb_cluster.nodes.values())[0].mon_port
+def ensure_epoch_duration_updated(ydb, epoch_duration_us):
     epoch_duration_seconds = epoch_duration_us // 10**6
 
-    assert query_monitoring(
-        f"http://localhost:{ydb_mon_port}/tablets/app?TabletID={NODE_BROKER_TABLET_ID}",
-        f"EpochDuration: {epoch_duration_seconds}.0")
+    text = query_monitoring(
+        ydb,
+        f"tablets/app?TabletID={NODE_BROKER_TABLET_ID}")
+    match = re.search(r"EpochDuration: (\S+)", text)
+    assert match is not None, "EpochDuration is not found on the page"
+    # NodeBroker silently clamps the epoch duration to MIN_LEASE_DURATION
+    assert match.group(1).startswith(f"{epoch_duration_seconds}."), \
+        f"NodeBroker EpochDuration is {match.group(1)}, " \
+        f"expected {epoch_duration_seconds}s"
 
 
-def setup_ydb(ydb_binary_path):
+def setup_ydb(binary_path):
     os.environ["YDB_DEFAULT_LOG_LEVEL"] = "DEBUG"
 
-    configurator = KikimrConfigGenerator(
-        erasure=None,
-        use_in_memory_pdisks=False,
-        binary_paths=[ydb_binary_path],
-        dynamic_storage_pools=[
-            dict(name="dynamic_storage_pool:1", kind="rot", pdisk_user_kind=0),
-            dict(name="dynamic_storage_pool:2", kind="ssd", pdisk_user_kind=0),
-        ],
-    )
-
-    cluster = kikimr_cluster_factory(configurator=configurator)
-    cluster.start()
-    return configurator, cluster
+    return Ydb.start(
+        binary_path=binary_path,
+        use_in_memory_pdisks=False)
 
 
-def setup_filestore_server(ydb_binary_path, ydb_port, ydb_configurator):
-    ydb_domain = ydb_configurator.domains_txt.Domain[0].Name
+def setup_filestore_server(ydb):
+    ydb_domain = ydb.domains_txt.Domain[0].Name
 
     filestore_server_binary_path = common.binary_path(
         "cloud/filestore/apps/server/filestore-server"
@@ -247,18 +253,18 @@ def setup_filestore_server(ydb_binary_path, ydb_port, ydb_configurator):
         app_config=server_config,
         service_type="kikimr",
         verbose=True,
-        kikimr_port=ydb_port,
+        kikimr_port=ydb.port,
         domain=ydb_domain,
     )
     filestore_server_configurator.generate_configs(
-        ydb_configurator.domains_txt,
-        ydb_configurator.names_txt,
+        ydb.domains_txt,
+        ydb.names_txt,
     )
 
     filestore_server = FilestoreServer(
         configurator=filestore_server_configurator,
-        kikimr_binary_path=ydb_binary_path,
-        dynamic_storage_pools=ydb_configurator.dynamic_storage_pools,
+        kikimr_binary_path=ydb.binary_path,
+        dynamic_storage_pools=ydb.dynamic_storage_pools,
     )
     filestore_server.start()
     wait_for_filestore_server(
@@ -269,8 +275,8 @@ def setup_filestore_server(ydb_binary_path, ydb_port, ydb_configurator):
     return server_config, filestore_server_configurator, filestore_server
 
 
-def setup_filestore_vhost(ydb_port, ydb_configurator, server_config):
-    ydb_domain = ydb_configurator.domains_txt.Domain[0].Name
+def setup_filestore_vhost(ydb, server_config):
+    ydb_domain = ydb.domains_txt.Domain[0].Name
 
     filestore_vhost_binary_path = common.binary_path(
         "cloud/filestore/apps/vhost/filestore-vhost"
@@ -294,7 +300,7 @@ def setup_filestore_vhost(ydb_port, ydb_configurator, server_config):
         app_config=config,
         service_type="kikimr",
         verbose=True,
-        kikimr_port=ydb_port,
+        kikimr_port=ydb.port,
         domain=ydb_domain,
     )
 
@@ -338,38 +344,34 @@ def create_filesystem_and_start_endpoint(
     return vhost_socket
 
 
-@pytest.mark.skip(reason="MYAGKOV: fix after migration to ydb 25-1")
 def test_vhost_lease_expiration():
-    ydb_binary_path = common.binary_path("contrib/ydb/apps/ydbd/ydbd")
-    ydb_configurator, ydb_cluster = setup_ydb(ydb_binary_path)
-    ydb_port = list(ydb_cluster.nodes.values())[0].port
+    ydb = setup_ydb(common.binary_path(YDB_BINARY_PATH))
 
     # Update the epoch duration (default is 1 hour), as it is obviously too long
     # for the test
-    update_epoch_duration_via_console(ydb_cluster, EPOCH_DURATION_US)
-    ensure_epoch_duration_updated(ydb_cluster, EPOCH_DURATION_US)
+    update_epoch_duration_via_console(ydb, EPOCH_DURATION_US)
+    ensure_epoch_duration_updated(ydb, EPOCH_DURATION_US)
 
     # Patch the current and next epoch end times in the NodeBroker local DB to
     # shorten the current epoch, because the first epoch always lasts an hour
     # Use current time in us + 100 seconds
     current_epoch_end_us = time.time_ns() // 1000 + 100 * 10**6
-    update_current_epoch_end(ydb_cluster, current_epoch_end_us)
+    update_current_epoch_end(ydb, current_epoch_end_us)
     next_epoch_end_us = current_epoch_end_us + EPOCH_DURATION_US
-    update_next_epoch_end(ydb_cluster, next_epoch_end_us)
+    update_next_epoch_end(ydb, next_epoch_end_us)
 
     # Restart the NodeBroker because it loads the current epoch from the local
     # DB only at startup
-    kill_node_broker_tablet(ydb_cluster)
+    restart_node_broker_tablet(ydb)
     # Wait until NodeBroker is ready
-    ensure_epoch_duration_updated(ydb_cluster, EPOCH_DURATION_US)
+    ensure_epoch_duration_updated(ydb, EPOCH_DURATION_US)
 
     server_config, filestore_server_configurator, filestore_server = \
-        setup_filestore_server(ydb_binary_path, ydb_port, ydb_configurator)
+        setup_filestore_server(ydb)
 
     filestore_vhost_configurator, endpoint_storage_dir, filestore_vhost = \
         setup_filestore_vhost(
-            ydb_port,
-            ydb_configurator,
+            ydb,
             server_config,
         )
 
@@ -383,7 +385,7 @@ def test_vhost_lease_expiration():
     qemu.start()
 
     # Stop YDB to force subsequent lease expiration
-    ydb_cluster.stop()
+    ydb.stop()
 
     # Wait until the lease expires
     for service in [filestore_vhost, filestore_server]:

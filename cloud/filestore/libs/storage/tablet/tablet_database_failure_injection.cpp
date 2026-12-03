@@ -384,28 +384,6 @@ bool TIndexTabletDatabaseWithFailureInjection::ReadNodeRefVers(
     return Real->ReadNodeRefVers(nodeId, commitId, refs);
 }
 
-void TIndexTabletDatabaseWithFailureInjection::WriteTruncateQueueEntry(
-    ui64 nodeId,
-    TByteRange range)
-{
-    Real->WriteTruncateQueueEntry(nodeId, range);
-}
-
-void TIndexTabletDatabaseWithFailureInjection::DeleteTruncateQueueEntry(ui64 id)
-{
-    Real->DeleteTruncateQueueEntry(id);
-}
-
-bool TIndexTabletDatabaseWithFailureInjection::ReadTruncateQueue(
-    TVector<NProto::TTruncateEntry>& entries)
-{
-    if (Y_UNLIKELY(ShouldFailReadInTest())) {
-        return false;
-    }
-
-    return Real->ReadTruncateQueue(entries);
-}
-
 void TIndexTabletDatabaseWithFailureInjection::WriteSession(
     const NProto::TSession& session)
 {
@@ -621,14 +599,16 @@ void TIndexTabletDatabaseWithFailureInjection::WriteMixedBlocks(
     const TPartialBlobId& blobId,
     const TBlockList& blockList,
     ui32 garbageBlocks,
-    ui32 checkpointBlocks)
+    ui32 checkpointBlocks,
+    const NCloud::NProto::TBlobCompressionInfo* compressionInfo)
 {
     Real->WriteMixedBlocks(
         rangeId,
         blobId,
         blockList,
         garbageBlocks,
-        checkpointBlocks);
+        checkpointBlocks,
+        compressionInfo);
 }
 
 void TIndexTabletDatabaseWithFailureInjection::DeleteMixedBlocks(

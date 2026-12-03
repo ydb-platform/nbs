@@ -45,9 +45,20 @@ IServerEndpointPtr TTestRdmaServer::StartEndpoint(
     ui32 port,
     IServerHandlerPtr handler)
 {
+    Y_UNUSED(host);
+    Y_UNUSED(port);
+    Y_UNUSED(handler);
+    Y_ABORT("an endpoint without an endpoint handler is not supported");
+}
+
+IServerEndpointPtr TTestRdmaServer::StartEndpoint(
+    TString host,
+    ui32 port,
+    IServerEndpointHandlerPtr endpointHandler)
+{
     Host = std::move(host);
     Port = port;
-    Handler = std::move(handler);
+    EndpointHandler = std::move(endpointHandler);
     return Endpoint;
 }
 
@@ -62,9 +73,9 @@ void TTestRdmaServer::DumpHtml(IOutputStream& out) const
     Y_UNUSED(out);
 }
 
-IServerHandlerPtr TTestRdmaServer::GetHandler() const
+bool TTestRdmaServer::HasEndpoint() const
 {
-    return Handler;
+    return EndpointHandler != nullptr;
 }
 
 const TString& TTestRdmaServer::GetHost() const
@@ -75,6 +86,23 @@ const TString& TTestRdmaServer::GetHost() const
 ui32 TTestRdmaServer::GetPort() const
 {
     return Port;
+}
+
+TResultOrError<IServerHandlerPtr> TTestRdmaServer::Connect(
+    TStringBuf externalData) const
+{
+    Y_ABORT_UNLESS(EndpointHandler, "the endpoint is not started");
+
+    auto [connection, error] = EndpointHandler->HandleConnect(externalData);
+    if (HasError(error)) {
+        return error;
+    }
+
+    if (!connection.RequestHandler) {
+        return MakeError(E_INVALID_STATE, "no handler for the connection");
+    }
+
+    return std::move(connection.RequestHandler);
 }
 
 }   // namespace NCloud::NFileStore::NStorage

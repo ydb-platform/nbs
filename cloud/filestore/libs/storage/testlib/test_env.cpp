@@ -234,7 +234,8 @@ ui32 TTestEnv::AddDynamicNode()
     auto tabletProxy = CreateIndexTabletProxy(
         StorageConfig,
         TraceSerializer,
-        MultiFileSystemEventHandler);
+        MultiFileSystemEventHandler,
+        Config.RdmaClient);
     auto tabletProxyId = Runtime.Register(
         tabletProxy.release(),
         nodeIdx,
@@ -488,7 +489,12 @@ TRdmaTabletRegistryPtr TTestEnv::GetRdmaTabletRegistry(ui32 nodeId)
     auto guard = Guard(RdmaTabletRegistriesLock);
     auto& registry = RdmaTabletRegistries[nodeId];
     if (!registry) {
-        registry = std::make_shared<TRdmaTabletRegistry>();
+        NProto::TRdmaEndpoint endpoint;
+        endpoint.SetHost(TStringBuilder() << "rdma-node-" << nodeId);
+        endpoint.SetPort(10021);
+        registry = std::make_shared<TRdmaTabletRegistry>(
+            std::move(endpoint),
+            Config.RdmaTabletRequestTimeout);
     }
     return registry;
 }

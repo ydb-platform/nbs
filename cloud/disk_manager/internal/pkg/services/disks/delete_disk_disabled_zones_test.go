@@ -37,18 +37,15 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 	overlayDisk := &resources.DiskMeta{ZoneID: "zone-d", SrcImageID: "image"}
 
 	testCases := []struct {
-		name                string
-		diskMeta            *resources.DiskMeta
-		requestZone         string
-		disabledZones       *common.DisabledZones
-		sync                bool
-		cancel              bool
-		deleteIfNonExistent bool
-		expectedZone        string
-		expectNBS           bool
-		skipIncremental     bool
-		skipDiskDeleted     bool
-		errorAt             string
+		name          string
+		diskMeta      *resources.DiskMeta
+		requestZone   string
+		disabledZones *common.DisabledZones
+		sync          bool
+		cancel        bool
+		expectedZone  string
+		expectNBS     bool
+		errorAt       string
 	}{
 		{
 			name: "disabled zone", diskMeta: disabledDisk,
@@ -99,28 +96,8 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 			disabledZones: disabledZone, expectedZone: "zone-d",
 		},
 		{
-			name:        "missing metadata with disabled request zone",
-			requestZone: "zone-d", disabledZones: disabledZone,
-			deleteIfNonExistent: true, expectedZone: "zone-d",
-		},
-		{
 			name:        "missing metadata with sync and disabled request zone",
 			requestZone: "zone-d", disabledZones: disabledZone, sync: true,
-			deleteIfNonExistent: true, expectedZone: "zone-d",
-		},
-		{
-			name:        "missing metadata with allowed request zone",
-			requestZone: "zone-a", disabledZones: disabledZone,
-			deleteIfNonExistent: true, expectedZone: "zone-a", expectNBS: true,
-		},
-		{
-			name:        "missing metadata without fallback",
-			requestZone: "zone-d", disabledZones: disabledZone,
-			skipIncremental: true, skipDiskDeleted: true,
-		},
-		{
-			name:          "missing metadata and request zone",
-			disabledZones: disabledZone, deleteIfNonExistent: true, skipIncremental: true,
 		},
 		{
 			name: "metadata read error in disabled zone", diskMeta: disabledDisk,
@@ -183,7 +160,7 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 				nbsFactory: nbsFactory, disabledZones: tc.disabledZones,
 				request: &protos.DeleteDiskRequest{
 					Disk: &types.Disk{DiskId: "disk", ZoneId: tc.requestZone},
-					Sync: tc.sync, DeleteIfNonExistent: tc.deleteIfNonExistent,
+					Sync: tc.sync,
 				},
 				state: &protos.DeleteDiskTaskState{},
 			}
@@ -211,26 +188,24 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 				}
 				storage.On("DeleteDisk", ctx, "disk", "toplevel_task_id", mock.Anything).
 					Return(tc.diskMeta, errorFor("DeleteDisk")).Once()
-				if tc.errorAt == "DeleteDisk" {
+				if tc.errorAt == "DeleteDisk" || tc.diskMeta == nil {
 					return
 				}
-				if !tc.skipIncremental {
-					scheduler.On(
-						"ScheduleTask",
-						headers.SetIncomingIdempotencyKey(ctx, "toplevel_task_id_delete_disk_from_incremental"),
-						"dataplane.DeleteDiskFromIncremental", "",
-						&dataplane_protos.DeleteDiskFromIncrementalRequest{
-							Disk: &types.Disk{ZoneId: tc.expectedZone, DiskId: "disk"},
-						},
-					).Return("incremental", errorFor("ScheduleTask")).Once()
-					if tc.errorAt == "ScheduleTask" {
-						return
-					}
-					scheduler.On("WaitTask", ctx, execCtx, "incremental").
-						Return(nil, errorFor("WaitIncremental")).Once()
-					if tc.errorAt == "WaitIncremental" {
-						return
-					}
+				scheduler.On(
+					"ScheduleTask",
+					headers.SetIncomingIdempotencyKey(ctx, "toplevel_task_id_delete_disk_from_incremental"),
+					"dataplane.DeleteDiskFromIncremental", "",
+					&dataplane_protos.DeleteDiskFromIncrementalRequest{
+						Disk: &types.Disk{ZoneId: tc.expectedZone, DiskId: "disk"},
+					},
+				).Return("incremental", errorFor("ScheduleTask")).Once()
+				if tc.errorAt == "ScheduleTask" {
+					return
+				}
+				scheduler.On("WaitTask", ctx, execCtx, "incremental").
+					Return(nil, errorFor("WaitIncremental")).Once()
+				if tc.errorAt == "WaitIncremental" {
+					return
 				}
 				if tc.expectNBS {
 					nbsFactory.On("GetClient", ctx, tc.expectedZone).
@@ -247,7 +222,7 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 						return
 					}
 				}
-				if tc.diskMeta != nil && len(tc.diskMeta.SrcImageID) != 0 {
+				if len(tc.diskMeta.SrcImageID) != 0 {
 					poolService.On(
 						"ReleaseBaseDisk",
 						headers.SetIncomingIdempotencyKey(ctx, "toplevel_task_id_release_base_disk"),
@@ -264,10 +239,8 @@ func TestDeleteDiskTaskDisabledZones(t *testing.T) {
 						return
 					}
 				}
-				if !tc.skipDiskDeleted {
-					storage.On("DiskDeleted", ctx, "disk", mock.Anything).
-						Return(errorFor("DiskDeleted")).Once()
-				}
+				storage.On("DiskDeleted", ctx, "disk", mock.Anything).
+					Return(errorFor("DiskDeleted")).Once()
 			}
 			setupExpectations()
 

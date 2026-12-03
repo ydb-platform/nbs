@@ -79,8 +79,11 @@ def parse_args():
         help="ExpectedGroupCapacity in bytes for the fastshard config")
     p.add_argument(
         "--storage-group-type",
-        choices=["FAST_SHARD_STORAGE_MIRROR", "FAST_SHARD_STORAGE_QUORUM_MIRROR"],
-        default=env("STORAGE_GROUP_TYPE", "FAST_SHARD_STORAGE_MIRROR"),
+        choices=[
+            "FAST_SHARD_STORAGE_NONREPL",
+            "FAST_SHARD_STORAGE_QUORUM_MIRROR",
+        ],
+        default=env("STORAGE_GROUP_TYPE", "FAST_SHARD_STORAGE_QUORUM_MIRROR"),
         help="storage group implementation for the fastshards "
              "(default: %(default)s)")
     p.add_argument(
@@ -159,6 +162,8 @@ def build_storage_groups(args, describe_response):
     replicas = [get(describe_response, "Devices", "devices")]
     for r in get(describe_response, "Replicas", "replicas"):
         replicas.append(get(r, "Devices", "devices"))
+    if args.storage_group_type == "FAST_SHARD_STORAGE_NONREPL":
+        replicas = replicas[:1]
 
     groups = []
     for k in range(args.file_shard_count):

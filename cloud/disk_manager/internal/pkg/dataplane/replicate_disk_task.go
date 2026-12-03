@@ -59,7 +59,15 @@ func (t *replicateDiskTask) Run(
 
 	for {
 		if t.state.FinalIteration == 0 {
-			shouldFinishReplication := t.shouldFinishReplicationBetweenCells() || execCtx.HasEvent(
+			shouldFinishReplication, err := t.shouldFinishReplicationBetweenCells(
+				ctx,
+				execCtx,
+			)
+			if err != nil {
+				return err
+			}
+
+			shouldFinishReplication = shouldFinishReplication || execCtx.HasEvent(
 				ctx,
 				int64(protos.ReplicateDiskTaskEvents_FINISH_REPLICATION),
 			)
@@ -188,10 +196,38 @@ func (t *replicateDiskTask) saveProgress(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func (t *replicateDiskTask) shouldFinishReplicationBetweenCells() bool {
-	return t.request.IsReplicationBetweenCells && t.state.Iteration > 0 &&
-		t.state.SecondsRemaining <=
-			t.config.GetReplicationBetweenCellsSecondsRemainingThreshold()
+// Decides whether the source disk should be frozen before the next pass.
+// The estimate saved during the previous pass was measured against the lower
+// checkpoint of that pass, so it still includes the data which has already been
+// replicated. Refresh it from the last fully replicated checkpoint first.
+func (t *replicateDiskTask) shouldFinishReplicationBetweenCells(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) (bool, error) {
+
+	if !t.request.IsReplicationBetweenCells || t.state.Iteration == 0 {
+		return false, nil
+	}
+
+	err := t.saveProgress(ctx, execCtx)
+	if err != nil {
+		return false, err
+	}
+
+	threshold := t.config.GetReplicationBetweenCellsSecondsRemainingThreshold()
+	shouldFinish := t.state.SecondsRemaining <= threshold
+
+	t.logInfo(
+		ctx,
+		execCtx,
+		"seconds remaining %v, threshold %v, finish replication: %v (it=%d)",
+		t.state.SecondsRemaining,
+		threshold,
+		shouldFinish,
+		t.state.Iteration,
+	)
+
+	return shouldFinish, nil
 }
 
 func (t *replicateDiskTask) checkReplicationProgress(

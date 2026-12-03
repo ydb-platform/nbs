@@ -82,8 +82,9 @@ private:
 
     NNvme::INvmeManagerPtr NvmeManager;
 
-    TExecutorPtr Executor;
-    std::shared_ptr<IStartable> JournalledDeviceTcpServer;
+    // Shared with the pre-stop callback of the actor system, which stops the
+    // server when the poison pill is lost.
+    const IJournalledDeviceServerProviderPtr JournalledDeviceServerProvider;
 
     std::unique_ptr<TDiskAgentState> State;
     std::unique_ptr<NKikimr::TTabletCountersBase> Counters;
@@ -202,10 +203,6 @@ private:
 
     NProto::TError UpdateControlPlaneRequestNumber(
         TControlPlaneRequestNumber controlPlaneRequestNumber);
-
-    NProto::TError StartJournalledDeviceTcpServer(
-        const NActors::TActorContext& ctx,
-        const THashMap<TString, NProto::TJournalConfig>& journalledDevices);
 
 private:
     STFUNC(StateInit);

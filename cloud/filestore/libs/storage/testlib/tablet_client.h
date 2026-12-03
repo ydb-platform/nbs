@@ -306,21 +306,24 @@ public:
         return request;
     }
 
-    auto CreateSetQuotaRequest(ui32 quotaId, ui64 maxBytes, ui64 maxNodes = 0)
+    auto CreateSetQuotaRequest(
+        const TString& name,
+        ui64 maxBytes,
+        ui64 maxNodes = 0)
     {
         auto request =
             std::make_unique<TEvService::TEvSetQuotaRequest>();
-        request->Record.SetQuotaId(quotaId);
+        request->Record.SetName(name);
         request->Record.SetMaxBytes(maxBytes);
         request->Record.SetMaxNodes(maxNodes);
         return request;
     }
 
-    auto CreateDeleteQuotaRequest(ui32 quotaId)
+    auto CreateDeleteQuotaRequest(const TString& name)
     {
         auto request =
             std::make_unique<TEvService::TEvDeleteQuotaRequest>();
-        request->Record.SetQuotaId(quotaId);
+        request->Record.SetName(name);
         return request;
     }
 
@@ -329,12 +332,27 @@ public:
         return std::make_unique<TEvService::TEvListQuotasRequest>();
     }
 
+    auto CreateRegisterRdmaPipeClientRequest()
+    {
+        return std::make_unique<
+            TEvIndexTablet::TEvRegisterRdmaPipeClientRequest>();
+    }
+
     auto CreateGenerateFileSystemEventRequest(
         const NProto::TFileSystemEvent& event)
     {
         auto request = std::make_unique<
             TEvIndexTablet::TEvGenerateFileSystemEventRequest>();
         *request->Record.MutableEvent() = event;
+        return request;
+    }
+
+    auto CreateUnsafeChangeTabletStateRequest(
+        NProtoPrivate::TUnsafeChangeTabletStateRequest record)
+    {
+        auto request = std::make_unique<
+            TEvIndexTablet::TEvUnsafeChangeTabletStateRequest>();
+        request->Record = std::move(record);
         return request;
     }
 
@@ -618,20 +636,6 @@ public:
     auto CreateCollectGarbageRequest()
     {
         return std::make_unique<TEvIndexTabletPrivate::TEvCollectGarbageRequest>();
-    }
-
-    auto CreateTruncateRequest(ui64 node, ui64 length)
-    {
-        return std::make_unique<TEvIndexTabletPrivate::TEvTruncateRequest>(
-            node,
-            TByteRange(0, length, DefaultBlockSize));
-    }
-
-    auto CreateTruncateRangeRequest(ui64 node, ui64 offset, ui64 length)
-    {
-        return std::make_unique<TEvIndexTabletPrivate::TEvTruncateRangeRequest>(
-            node,
-            TByteRange(offset, length, DefaultBlockSize));
     }
 
     auto CreateZeroRangeRequest(ui64 node, ui64 offset, ui64 length)

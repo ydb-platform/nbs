@@ -26,7 +26,6 @@
 #include <cloud/filestore/libs/storage/tablet/model/range_locks.h>
 #include <cloud/filestore/libs/storage/tablet/model/read_ahead.h>
 #include <cloud/filestore/libs/storage/tablet/model/throttler_logger.h>
-#include <cloud/filestore/libs/storage/tablet/model/truncate_queue.h>
 #include <cloud/filestore/libs/storage/tablet/model/verify.h>
 #include <cloud/filestore/libs/storage/tablet/protos/tablet.pb.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
@@ -161,7 +160,7 @@ struct TMiscNodeStats
 struct THandlesStats
 {
     i64 UsedDirectHandlesCount{0};
-    // TODO(2566) get rid of this counter after migration
+    // TODO(#8241) get rid of this counter after migration
     i64 SevenBytesHandlesCount{0};
 };
 
@@ -236,7 +235,6 @@ private:
     NCloud::NProto::TTabletStorageInfo TabletStorageInfo;
     ui64 MinDeletionMarkersCountSinceTabletStart = 0;
 
-    /*const*/ ui32 TruncateBlocksThreshold = 0;
     /*const*/ ui32 SessionHistoryEntryCount = 0;
     /*const*/ double ChannelMinFreeSpace = 0;
     /*const*/ double ChannelFreeSpaceThreshold = 1;
@@ -339,7 +337,10 @@ public:
         StateLoaded = true;
     }
 
-    bool UpdateAccessStats(ui64 nodeId, TInstant now);
+    bool UpdateAccessStats(
+        ui64 nodeId,
+        NProto::ENodeType nodeType,
+        TInstant now);
 
     TVector<TNodeAccessStats> GetNodeAccessStats(TInstant now, ui32 n) const;
 
@@ -552,11 +553,13 @@ public:
 
     bool UpdateLatencyStats(
         ui64 nodeId,
+        NProto::ENodeType nodeType,
         EFileStoreRequest requestType,
         TInstant now,
         TDuration latency);
 
     TVector<TNodeLatencyStats> GetLatencyStats(TInstant now, ui32 n) const;
+    TVector<TRequestTypeLatencyStats> GetRequestTypeLatencyStats() const;
 
     TMiscNodeStats GetMiscNodeStats() const;
     THandlesStats GetHandlesStats() const;
@@ -1332,7 +1335,8 @@ public:
     TWriteMixedBlocksResult WriteMixedBlocks(
         IIndexTabletDatabase& db,
         const TPartialBlobId& blobId,
-        /*const*/ TVector<TBlock>& blocks);
+        /*const*/ TVector<TBlock>& blocks,
+        const NCloud::NProto::TBlobCompressionInfo* compressionInfo);
 
     void DeleteMixedBlocks(
         IIndexTabletDatabase& db,
@@ -1372,6 +1376,10 @@ public:
     ui32 GetMixedRangeIndex(ui64 nodeId, ui32 blockIndex, ui32 blocksCount) const;
     ui32 GetMixedRangeIndex(const TVector<TBlock>& blocks) const;
     const IBlockLocation2RangeIndex& GetRangeIdHasher() const;
+    // Blocks per range and per blob split, fixed by RangeIdHasherType.
+    ui32 GetBlockGroupSize() const;
+    // The caller guarantees that the tablet has no data.
+    void SetRangeIdHasherType(IIndexTabletDatabase& db, ui32 type);
 
     ui32 CalculateMixedIndexRangeGarbageBlockCount(ui32 rangeId) const;
 
@@ -1380,7 +1388,8 @@ private:
         IIndexTabletDatabase& db,
         ui32 rangeId,
         const TPartialBlobId& blobId,
-        /*const*/ TVector<TBlock>& blocks);
+        /*const*/ TVector<TBlock>& blocks,
+        const NCloud::NProto::TBlobCompressionInfo* compressionInfo);
 
     TDeleteMixedBlocksResult DeleteMixedBlocks(
         IIndexTabletDatabase& db,
@@ -1506,10 +1515,13 @@ public:
     ui32 GetQuotaCount() const;
 
     const NProto::TQuota* FindQuota(ui32 quotaId) const;
+    const NProto::TQuota* FindQuotaByName(const TString& name) const;
 
+    // quotaId == 0 allocates a new id
     const NProto::TQuota& SetQuota(
         IIndexTabletDatabase& db,
         ui32 quotaId,
+        const TString& name,
         ui64 maxBytes,
         ui64 maxNodes,
         TInstant now);
@@ -1772,16 +1784,6 @@ public:
     //
 
 public:
-    void EnqueueTruncateOp(ui64 nodeId, TByteRange range);
-    TTruncateQueue::TEntry DequeueTruncateOp();
-    bool HasPendingTruncateOps() const;
-
-    void CompleteTruncateOp(ui64 nodeId);
-    bool HasActiveTruncateOp(ui64 nodeId) const;
-
-    void AddTruncate(IIndexTabletDatabase& db, ui64 nodeId, TByteRange range);
-    void DeleteTruncate(IIndexTabletDatabase& db, ui64 nodeId);
-
     [[nodiscard]] NProto::TError Truncate(
         IIndexTabletDatabase& db,
         ui64 nodeId,
@@ -1856,6 +1858,21 @@ public:
     void MarkNodeRefsLoadComplete();
     void MarkNodeRefsExhaustive(ui64 nodeId);
     TInMemoryIndexStateStats GetInMemoryIndexStateStats() const;
+
+    // Tracks size-changing node updates (size-growing WriteData and AddBlob,
+    // size-changing SetNodeAttr) from Execute to Complete, i.e. while the new
+    // size is visible in LocalDB but not committed yet (and not yet in the
+    // in-memory index, if it is enabled). An async read-only CreateHandle
+    // replies upon completion instead if the node has such an update:
+    // otherwise the response would report a size that is not committed yet,
+    // and the guest could drop its page cache and refill it from the stale
+    // size served by the index, zero-filling the tail of a page that is not
+    // zeros.
+    // Writes within the file size are not tracked: block data is updated in
+    // Execute, so only mtime is stale.
+    void StartNodeSizeUpdate(ui64 nodeId);
+    void EndNodeSizeUpdate(ui64 nodeId);
+    bool HasPendingNodeSizeUpdate(ui64 nodeId) const;
 };
 
 }   // namespace NCloud::NFileStore::NStorage

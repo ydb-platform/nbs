@@ -4,7 +4,6 @@
 
 namespace NCloud::NFileStore::NStorage::NQuery {
 
-
 namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -57,6 +56,8 @@ NProto::TError GetParseError(TStringBuf input)
 }
 
 }   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
 
 Y_UNIT_TEST_SUITE(TQueryParserTest)
 {
@@ -256,6 +257,19 @@ Y_UNIT_TEST_SUITE(TQueryParserTest)
             << "at byte " << unexpectedEof.size();
         UNIT_ASSERT(eofError.GetMessage().find(eofOffset.c_str()) !=
                     std::string::npos);
+    }
+
+    Y_UNIT_TEST(ShouldRejectTooLongQueries)
+    {
+        const TString query = "SELECT * FROM NodeRefs";
+
+        const TString maxLengthQuery =
+            query + TString(MaxQueryLength - query.size(), ' ');
+        const auto parsed = Parse(maxLengthQuery);
+        UNIT_ASSERT_C(!HasError(parsed.GetError()), parsed.GetError());
+
+        const auto error = GetParseError(maxLengthQuery + " ");
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, error.GetCode());
     }
 }
 

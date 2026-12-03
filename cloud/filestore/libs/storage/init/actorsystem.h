@@ -14,6 +14,7 @@
 #include <cloud/storage/core/libs/common/public.h>
 #include <cloud/storage/core/libs/diagnostics/public.h>
 #include <cloud/storage/core/libs/kikimr/public.h>
+#include <cloud/storage/core/libs/rdma/iface/public.h>
 
 #include <contrib/ydb/library/actors/core/defs.h>
 
@@ -28,6 +29,10 @@ struct TActorSystemArgs
     ui32 NodeId = 0;
     NActors::TScopeId ScopeId;
     NKikimrConfig::TAppConfigPtr AppConfig;
+
+    // Bootstrap creates these counters for startup monitoring before node
+    // registration. Kikimr monitoring reuses them after handover.
+    NMonitoring::TDynamicCountersPtr StartupCounters;
 
     TStorageConfigPtr StorageConfig;
     IAsyncLoggerPtr AsyncLogger;
@@ -44,6 +49,7 @@ struct TActorSystemArgs
     NFastShard::IFileSystemShardFactoryPtr FastShardFactory;
 
     IRdmaTabletRegistryPtr RdmaTabletRegistry;
+    NCloud::NStorage::NRdma::IClientPtr RdmaClient;
 
     // Receives FileSystemEvents delivered to IndexTabletProxy.
     IFileSystemEventHandlerPtr FileSystemEventHandler;

@@ -396,6 +396,9 @@ void TReadDiskRegistryBasedOverlayActor<TMethod>::HandleDescribeBlocksCompleted(
             currentRequest->BlobId = requestRef.BlobId;
             currentRequest->Proxy = NKikimr::MakeBlobStorageProxyID(requestRef.BSGroupId);
             currentRequest->GroupId = requestRef.BSGroupId;
+            currentRequest->CompressionMetadata = ExtractCompressionMetadata(
+                msg->BlobId2CompressionMetadata,
+                requestRef.BlobId);
         }
 
         currentRequest->BlobOffsets.push_back(requestRef.BlobOffset);

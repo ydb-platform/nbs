@@ -63,14 +63,11 @@ using TAliases = NProto::TStorageConfig::TFilestoreAliases;
     xxx(FlushBytesByItemCountEnabled,       bool,   false                     )\
     xxx(MaxDeleteGarbageBlobsPerTx,         ui32,   16384                     )\
     xxx(LoadedCompactionRangesPerTx,        ui32,   10 * 1024 * 1024          )\
-    xxx(MaxBlocksPerTruncateTx,             ui32,   0 /*TODO: 32GiB/4KiB*/    )\
-    xxx(MaxTruncateTxInflight,              ui32,   10                        )\
     xxx(SystemTabletsPriority,              i32,    0                         )\
                                                                                \
     xxx(AutomaticShardCreationEnabled,                          bool,   false )\
     xxx(ShardAllocationUnit,                                    ui64,   4_TB  )\
     xxx(AutomaticallyCreatedShardSize,                          ui64,   5_TB  )\
-    xxx(EnforceCorrectFileSystemShardCountUponSessionCreation,  bool,   false )\
                                                                                \
     xxx(ShardBalancerDesiredFreeSpaceReserve,                   ui64,   1_TB  )\
     xxx(ShardBalancerMinFreeSpaceReserve,                       ui64,   1_MB  )\
@@ -238,7 +235,10 @@ using TAliases = NProto::TStorageConfig::TFilestoreAliases;
     xxx(NodeType,                        TString,               {}            )\
     xxx(BlobCompressionRate,             ui32,                  0             )\
     xxx(BlobCompressionCodec,            TString,               "lz4"         )\
-    xxx(BlobCompressionChunkSize,        ui32,                  80_KB         )\
+    xxx(BlobCompressionChunkSize,        ui32,                  16_KB         )\
+    xxx(BlobCompressionEnabled,          bool,                  false         )\
+    xxx(BlobCompressionMinSavedPercent,  ui32,                  13            )\
+    xxx(BlobCompressionMinBlobSize,      ui32,                  16_KB         )\
                                                                                \
     xxx(MaxZeroCompactionRangesToDeletePerTx,           ui32,      10000      )\
     xxx(ChannelFreeSpaceThreshold,                      ui32,      25         )\
@@ -401,6 +401,9 @@ using TAliases = NProto::TStorageConfig::TFilestoreAliases;
     xxx(FastShardDiskRegistryOwner,         ui64,       0                     )\
     xxx(FastShardDiskRegistryOwnerIdx,      ui64,       0                     )\
     xxx(FastShardDiskRegistryLookupTimeout, TDuration,  TDuration::Minutes(1) )\
+    xxx(FastShardDevicePoolName,            TString,    ""                    )\
+    xxx(FastShardAllocationSize,            ui64,       93_GB                 )\
+    xxx(FastShardReservedSize,              ui64,       3_GB                  )\
                                                                                \
     xxx(EnableNodeRefCompression,               bool,   false                 )\
                                                                                \

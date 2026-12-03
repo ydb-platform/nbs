@@ -195,9 +195,8 @@ message TStorageConfig
     // Enable file system throttling.
     optional bool ThrottlingEnabled = 64;
 
-    // Max blocks count for a single truncate tx.
-    optional uint32 MaxBlocksPerTruncateTx = 65;
-    optional uint32 MaxTruncateTxInflight = 66;
+    optional uint32 MaxBlocksPerTruncateTx = 65 [deprecated = true];
+    optional uint32 MaxTruncateTxInflight = 66 [deprecated = true];
 
     // Maximum number of entries in response.
     optional uint32 MaxResponseEntries = 67;
@@ -502,12 +501,9 @@ message TStorageConfig
     // Automatically created shards will be of this size.
     optional uint64 AutomaticallyCreatedShardSize = 409;
 
-    // Forbids session creation (forces E_REJECTED) if filesystem shard count
-    // calculated based on the filesystem's size is too small.
-    // We can't enable this logic by default yet since we need to maintain
-    // backward compatibility during the update which enables automatic
-    // sharding.
-    optional bool EnforceCorrectFileSystemShardCountUponSessionCreation = 410;
+    // Deprecated.
+    optional bool EnforceCorrectFileSystemShardCountUponSessionCreation = 410
+        [deprecated = true];
 
     // Enables ShardId selection in Leader for CreateNode and CreateHandle
     // requests. ShardIds selected in Leader have priority over ShardIds
@@ -1034,6 +1030,32 @@ message TStorageConfig
     // Zero uses TVFSConfig.MaxWritePages (default 256) * host page size.
     optional uint32 MaxRequestSize = 566;
 
-    // Enables pre-allocated actors for reading data in storage service
+    // Enables pre-allocated actors for reading / writing data in storage
+    // service
     optional bool PermanentReadWriteDataActorsEnabled = 567;
+
+    // Disk registry device pool the fast shard devices are allocated from.
+    optional string FastShardDevicePoolName = 568;
+
+    // Disk registry pool device size a fast shard storage group copy takes.
+    // 93 GiB by default, the default disk registry allocation unit.
+    optional uint64 FastShardAllocationSize = 569;
+
+    // Device space kept for the journal, the storage group and shard metadata.
+    optional uint64 FastShardReservedSize = 570;
+
+    // Stores the blobs in compressed form (see BlobCompressionCodec and
+    // BlobCompressionChunkSize). When disabled, compression is only measured
+    // for the blobs sampled by BlobCompressionRate.
+    optional bool BlobCompressionEnabled = 571;
+
+    // Minimum saving in percent. A chunk is stored compressed only if it saves
+    // at least this share of its size, and a blob keeps the compressed format
+    // only if it saves at least this share in total. Should be at least 1,
+    // with 0 nothing is compressed.
+    optional uint32 BlobCompressionMinSavedPercent = 572;
+
+    // Blobs smaller than this size (in bytes) are stored raw without
+    // measuring.
+    optional uint32 BlobCompressionMinBlobSize = 573;
 }

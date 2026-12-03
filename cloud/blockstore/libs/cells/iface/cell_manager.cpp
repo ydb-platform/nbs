@@ -20,12 +20,10 @@ struct TCellManagerStub: public ICellManager
     [[nodiscard]] TCellConnectionFuture CreateConnection(
         const TString& cellId,
         const TString& fqdn,
-        const NClient::TClientAppConfigPtr& clientConfig,
         ICellConnectionObserverPtr observer) override
     {
         Y_UNUSED(cellId);
         Y_UNUSED(fqdn);
-        Y_UNUSED(clientConfig);
         Y_UNUSED(observer);
 
         return NThreading::MakeFuture(TResultOrError<ICellConnectionPtr>(

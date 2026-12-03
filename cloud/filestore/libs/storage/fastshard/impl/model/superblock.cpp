@@ -1,22 +1,40 @@
 #include "superblock.h"
 
-#include <cloud/filestore/libs/storage/model/utils.h>
+#include <cloud/storage/core/libs/filesystem/ids.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
+
+/* static */ ui64 TSuperBlock::CalcRequiredPageCount()
+{
+    ui64 totalPageCount = 0;
+
+    //
+    // FormatPage.
+    //
+
+    totalPageCount += 1;
+
+    //
+    // Content.
+    //
+
+    totalPageCount += 1;
+
+    return totalPageCount;
+}
 
 ui64 TSuperBlock::Init(ui64 firstPageNo, IPageStorePtr pageStore)
 {
     TDescriptionBuilder debuilder("SuperBlock");
 
     ui64 totalPageCount = 0;
-    {
-        const ui64 pageCount = FormatPage.Init(firstPageNo, pageStore);
 
-        totalPageCount += pageCount;
-        firstPageNo += pageCount;
-    }
+    FormatPage.Init(firstPageNo, pageStore);
+
+    totalPageCount += 1;
+    firstPageNo += 1;
 
     {
         debuilder.RegisterOffset("Content", firstPageNo);
@@ -53,13 +71,17 @@ NProto::TError TSuperBlock::AccessSlot(
         slot->LastHandleId = 1;
     }
 
-    if (slot->LastNodeId >= ShardedId(Max<ui64>(), 0 /* shardNo */)) {
+    if (slot->LastNodeId >=
+        NFileSystem::ShardedId(Max<ui64>(), 0 /* shardNo */))
+    {
         return MakeError(
             E_INVALID_STATE,
             TStringBuilder() << "NodeId overflow: " << slot->LastNodeId);
     }
 
-    if (slot->LastHandleId >= ShardedId(Max<ui64>(), 0 /* shardNo */)) {
+    if (slot->LastHandleId >=
+        NFileSystem::ShardedId(Max<ui64>(), 0 /* shardNo */))
+    {
         return MakeError(
             E_INVALID_STATE,
             TStringBuilder() << "HandleId overflow: " << slot->LastHandleId);

@@ -698,14 +698,11 @@ func (s *storageYDB) deleteSnapshot(
 		if err != nil {
 			return nil, err
 		}
+	}
 
-		if len(state.diskID) == 0 {
-			return nil, errors.NewNonRetriableErrorf(
-				"snapshot %v has no disk id",
-				snapshotID,
-			)
-		}
-
+	// A snapshot whose record has no disk ID has no backup to delete: the meta
+	// of a backup lies under the disk.
+	if s.backupEnabled && len(state.diskID) != 0 {
 		_, err = tx.Execute(ctx, fmt.Sprintf(`
 			--!syntax_v1
 			pragma TablePathPrefix = "%v";

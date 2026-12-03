@@ -147,6 +147,7 @@ void FillVolumeConfig(
 {
     volumeConfig.SetDiskId(diskId);
     volumeConfig.SetBlockSize(blockSize);
+    volumeConfig.SetStorageMediaKind(NCloud::NProto::STORAGE_MEDIA_HDD);
     AddChannel(volumeConfig, "pool-kind-1", EChannelDataKind::System);
     AddChannel(volumeConfig, "pool-kind-1", EChannelDataKind::Log);
     AddChannel(volumeConfig, "pool-kind-1", EChannelDataKind::Index);

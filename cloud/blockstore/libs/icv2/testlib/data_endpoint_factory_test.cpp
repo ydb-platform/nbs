@@ -7,6 +7,9 @@
 
 namespace NCloud::NBlockStore::NIcV2 {
 
+using NCloud::NIcV2::EPeerState;
+using NCloud::NIcV2::TPeerStatus;
+
 ////////////////////////////////////////////////////////////////////////////////
 
 namespace {
@@ -38,11 +41,11 @@ class TTestDataEndpoint final
     ////////////////////////////////////////////////////////////////////////////////
 
     const IBlockStorePtr Service;
-    const IClientEndpointHandlerPtr Handler;
+    const IClientConnectionHandlerPtr Handler;
 
     mutable TMutex Mutex;
-    THostChannelStatus Status{
-        .State = EHostChannelState::Connecting,
+    TPeerStatus Status{
+        .State = EPeerState::Connecting,
         .ConnectionAttempts = 1,
     };
     bool Stopped = false;
@@ -50,7 +53,9 @@ class TTestDataEndpoint final
     NThreading::TPromise<void> Drained = NThreading::NewPromise();
 
 public:
-    TTestDataEndpoint(IBlockStorePtr service, IClientEndpointHandlerPtr handler)
+    TTestDataEndpoint(
+            IBlockStorePtr service,
+            IClientConnectionHandlerPtr handler)
         : Service(std::move(service))
         , Handler(std::move(handler))
     {}
@@ -65,7 +70,7 @@ public:
             TGuard<TMutex> guard(Mutex);
             if (!Stopped) {
                 Stopped = true;
-                Status.State = EHostChannelState::Disconnected;
+                Status.State = EPeerState::Disconnected;
                 publish = !Requests;
             }
         }
@@ -123,13 +128,13 @@ public:
         }
     }
 
-    THostChannelStatus GetStatus() const
+    TPeerStatus GetStatus() const
     {
         TGuard<TMutex> guard(Mutex);
         return Status;
     }
 
-    void SetStatus(const THostChannelStatus& status)
+    void SetStatus(const TPeerStatus& status)
     {
         TGuard<TMutex> guard(Mutex);
         if (!Stopped) {
@@ -141,10 +146,10 @@ public:
     {
         {
             TGuard<TMutex> guard(Mutex);
-            if (Stopped || Status.State == EHostChannelState::Connected) {
+            if (Stopped || Status.State == EPeerState::Connected) {
                 return;
             }
-            Status.State = EHostChannelState::Connected;
+            Status.State = EPeerState::Connected;
         }
         if (Handler) {
             Handler->HandleConnected();
@@ -158,7 +163,7 @@ public:
             if (Stopped) {
                 return;
             }
-            Status.State = EHostChannelState::Disconnected;
+            Status.State = EPeerState::Disconnected;
             ++Status.ConnectionFailures;
         }
         if (Handler) {
@@ -168,13 +173,13 @@ public:
 
     void NotifyDisconnected()
     {
-        IClientEndpointHandlerPtr handler;
+        IClientConnectionHandlerPtr handler;
         {
             TGuard<TMutex> guard(Mutex);
-            if (Status.State != EHostChannelState::Connected) {
+            if (Status.State != EPeerState::Connected) {
                 return;
             }
-            Status.State = EHostChannelState::Disconnected;
+            Status.State = EPeerState::Disconnected;
             handler = Handler;
         }
         if (handler) {
@@ -254,7 +259,7 @@ TVector<TDataEndpointRequest> TTestDataEndpointFactory::GetRequests() const
 TResultOrError<IBlockStorePtr> TTestDataEndpointFactory::CreateDataEndpoint(
     const TString& cellId,
     const TString& host,
-    IClientEndpointHandlerPtr handler)
+    IClientConnectionHandlerPtr handler)
 {
     IBlockStorePtr service;
     {
@@ -278,7 +283,7 @@ TResultOrError<IBlockStorePtr> TTestDataEndpointFactory::CreateDataEndpoint(
             std::move(handler)));
 }
 
-THostChannelStatus TTestDataEndpointFactory::GetDataEndpointStatus(
+TPeerStatus TTestDataEndpointFactory::GetDataEndpointStatus(
     const IBlockStorePtr& endpoint)
 {
     return GetTestEndpoint(endpoint)->GetStatus();
@@ -286,7 +291,7 @@ THostChannelStatus TTestDataEndpointFactory::GetDataEndpointStatus(
 
 void TTestDataEndpointFactory::SetStatus(
     const IBlockStorePtr& endpoint,
-    const THostChannelStatus& status)
+    const TPeerStatus& status)
 {
     GetTestEndpoint(endpoint)->SetStatus(status);
 }

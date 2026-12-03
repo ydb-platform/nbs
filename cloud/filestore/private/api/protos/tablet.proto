@@ -17,6 +17,7 @@ import "cloud/filestore/public/api/protos/filesystem_event.proto";
 import "cloud/filestore/public/api/protos/headers.proto";
 import "cloud/filestore/public/api/protos/node.proto";
 import "cloud/filestore/public/api/protos/quota.proto";
+import "cloud/filestore/config/rdma.proto";
 import "cloud/filestore/config/storage.proto";
 
 package NCloud.NFileStore.NProtoPrivate;
@@ -26,21 +27,10 @@ option go_package = "github.com/ydb-platform/nbs/cloud/filestore/private/api/pro
 ////////////////////////////////////////////////////////////////////////////////
 // RDMA tablet side channel envelope.
 
-message TActorId
-{
-    fixed64 RawX1 = 1;
-    fixed64 RawX2 = 2;
-}
-
 message TTabletRdmaRequest
 {
     // Event type of the wrapped request.
     uint32 MethodId = 1;
-
-    // Pipe server of the client's tablet pipe. The request goes to the tablet
-    // of that pipe, which handles it as one received through the pipe.
-    // TODO(#7890): remove
-    TActorId PipeServerId = 2;
 }
 
 message TTabletRdmaResponse
@@ -162,7 +152,7 @@ message TStorageStats
     uint64 UsedLocksCount = 4;
     uint64 UsedBlocksCount = 5;
     uint64 TotalBlocksCount = 6;
-    // TODO(#2566) Should be dropped after migration.
+    // TODO(#8241) Should be dropped after migration.
     uint64 SevenBytesHandlesCount = 7;
     uint64 TotalNodesCount = 8;
 
@@ -873,6 +863,10 @@ message TShardTopology
         uint32 RoleMask = 2;
         string ShardId = 3;
         uint64 TabletId = 4;
+
+        oneof Data {
+            TFastShardConfig FastShardConfig = 100;
+        };
     }
 
     repeated TShardInfo Shards = 1;
@@ -914,6 +908,9 @@ message TPersistentFastShardConfig
     uint64 RetryBackoffIncrementMs = 5;
 
     uint32 PageSize = 6;
+
+    // Shard PageStore data page cache size (metadata pages are always cached).
+    uint32 MaxCachedDataPages = 7;
 }
 
 message TMemFastShardConfig
@@ -1232,6 +1229,12 @@ message TUnsafeChangeTabletStateRequest
     // Track shard creation progress across retries of throttled create/resize
     // operations, potentially involving thousands of shards.
     TFileSystemShardCreationState ShardCreationState = 5;
+
+    // Range layout: 1 - 64 blocks per range, 2 - 128, 3 - 256. Can be changed
+    // only on a configured tablet with no nodes ever created and no sessions,
+    // and only if a range (BlockSize * blocks per range) fits MaxBlobSize.
+    // Has to be sent to each shard of a sharded filesystem.
+    optional uint32 RangeIdHasherType = 6;
 }
 
 message TUnsafeChangeTabletStateResponse
@@ -1333,6 +1336,10 @@ message TRenameNodeInDestinationRequest
     // Passing the whole original request might be an overkill but it actually
     // may help with debugging.
     NProto.TRenameNodeRequest OriginalRequest = 8;
+
+    // QuotaId of the old parent. The destination rejects the move if it
+    // differs from the QuotaId of the new parent.
+    uint32 SourceParentQuotaId = 9;
 }
 
 message TRenameNodeInDestinationResponse
@@ -1680,8 +1687,40 @@ message TListNodesInternalResponse
     // returned NodeRefs. Zero means that caching is not allowed.
     uint32 NodeRefCacheTTL = 11;
 
+    // Indices (in NameSizes) of the external NodeRefs which were locked by a
+    // running write operation (e.g. CreateNode, UnlinkNode or RenameNode) at
+    // the moment of listing.
+    repeated uint32 LockedNodeRefIndices = 12;
+
     // Optional response headers.
     NProto.TResponseHeaders Headers = 1000;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// RegisterRdmaPipeClient request/response
+//
+// Sent by a client through its tablet pipe before it uses RDMA for the
+// requests of that pipe. The tablet registers the pipe for RDMA and the sender
+// as the client of the pipe: the sender gets the FileSystemEvents of the
+// requests that come over RDMA.
+
+message TRegisterRdmaPipeClientRequest
+{
+    // Optional request headers.
+    NProto.THeaders Headers = 1;
+
+    // FileSystem identifier.
+    string FileSystemId = 2;
+}
+
+message TRegisterRdmaPipeClientResponse
+{
+    // Optional error, set only if error happened.
+    NCloud.NProto.TError Error = 1;
+
+    // RDMA endpoint of the tablet's node. The client connects to it to send
+    // the requests of the pipe over RDMA.
+    NProto.TRdmaEndpoint Endpoint = 2;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

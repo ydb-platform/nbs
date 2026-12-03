@@ -7,6 +7,10 @@
 #include <cloud/filestore/libs/storage/tablet/protos/tablet.pb.h>
 #include <cloud/filestore/public/api/protos/node.pb.h>
 
+#include <cloud/storage/core/protos/compression.pb.h>
+
+#include <memory>
+
 namespace NCloud::NProto {
 
 class TTabletStorageInfo;
@@ -23,6 +27,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(LastCollectCommitId,    __VA_ARGS__)                                   \
     xxx(LastXAttr,              __VA_ARGS__)                                   \
     xxx(HasXAttrs,              __VA_ARGS__)                                   \
+    xxx(LastQuotaId,            __VA_ARGS__)                                   \
                                                                                \
     xxx(UsedNodesCount,         __VA_ARGS__)                                   \
     xxx(UsedSessionsCount,      __VA_ARGS__)                                   \
@@ -244,6 +249,7 @@ public:
         TBlockList BlockList;
         ui32 GarbageBlocks;
         ui32 CheckpointBlocks;
+        std::unique_ptr<NCloud::NProto::TBlobCompressionInfo> CompressionInfo;
     };
 
     virtual bool ReadMixedBlocks(
@@ -356,15 +362,6 @@ public:
         const TString& shardNodeName) = 0;
     virtual void
     DeleteNodeRefVer(ui64 nodeId, ui64 commitId, const TString& name) = 0;
-
-    //
-    // TruncateQueue
-    //
-
-    virtual void WriteTruncateQueueEntry(ui64 nodeId, TByteRange range) = 0;
-    virtual void DeleteTruncateQueueEntry(ui64 id) = 0;
-    virtual bool ReadTruncateQueue(
-        TVector<NProto::TTruncateEntry>& entries) = 0;
 
     //
     // Sessions
@@ -483,7 +480,8 @@ public:
         const TPartialBlobId& blobId,
         const TBlockList& blockList,
         ui32 garbageBlocks,
-        ui32 checkpointBlocks) = 0;
+        ui32 checkpointBlocks,
+        const NCloud::NProto::TBlobCompressionInfo* compressionInfo) = 0;
     virtual void DeleteMixedBlocks(
         ui32 rangeId,
         const TPartialBlobId& blobId) = 0;

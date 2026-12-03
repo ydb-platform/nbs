@@ -632,7 +632,6 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
         auto future = cellManager->CreateConnection(
             "no-such-cell",
             {},
-            std::make_shared<TClientAppConfig>(),
             nullptr);
 
         UNIT_ASSERT(future.HasValue());
@@ -711,7 +710,6 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
             ->CreateConnection(
                 "xyz",
                 {},
-                std::make_shared<TClientAppConfig>(),
                 nullptr)
             .GetValue(TDuration::Seconds(5));
         UNIT_ASSERT_C(
@@ -797,6 +795,7 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
                 {"localhost"})
             .Build();
         cfg.MutableCells(0)->SetTransport(NProto::CELL_DATA_TRANSPORT_GRPC);
+        cfg.MutableCells(0)->SetGrpcDataFallbackEnabled(true);
 
         auto config = std::make_shared<TCellsConfig>(std::move(cfg));
 
@@ -824,7 +823,6 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
             ->CreateConnection(
                 "xyz",
                 {},
-                std::make_shared<TClientAppConfig>(),
                 nullptr)
             .GetValue(TDuration::Seconds(5));
         UNIT_ASSERT_C(
@@ -872,6 +870,16 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
         UNIT_ASSERT(
             afterSelection.Mounts[0].SelectedTransport ==
             NProto::CELL_DATA_TRANSPORT_GRPC);
+        // An unavailable transport must not disturb the mounted gRPC path.
+        const auto unavailable = cellManager
+                                     ->SwitchDataTransport(
+                                         mounts[0].ConnectionId,
+                                         NProto::CELL_DATA_TRANSPORT_ICV2)
+                                     .GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, unavailable.GetCode());
+        UNIT_ASSERT_STRING_CONTAINS(
+            unavailable.GetMessage(),
+            "IC V2 endpoint factory is not configured");
         const auto noRdma = cellManager
                                 ->SwitchDataTransport(
                                     mounts[0].ConnectionId,

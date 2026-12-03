@@ -80,7 +80,7 @@ public:
         auto addFlag = [&request](NProto::TSetNodeAttrRequest::EFlags flag)
         {
             request->SetFlags(
-                request->GetFlags() | NCloud::NFileStore::ProtoFlag(flag));
+                request->GetFlags() | NCloud::ProtoFlag(flag));
         };
 
         if (ModeAttr)

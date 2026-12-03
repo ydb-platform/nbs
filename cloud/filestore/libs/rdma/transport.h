@@ -5,6 +5,8 @@
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/public.h>
 
+#include <contrib/ydb/library/actors/core/actorid.h>
+
 #include <google/protobuf/message.h>
 
 #include <library/cpp/threading/future/future.h>
@@ -45,9 +47,9 @@ struct TTabletTransportResponse
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Bridges a decoded RDMA request into local request handling. envelope and
-// requestBody are valid only during the call; requestBody points into the
-// transport receive buffer.
+// Bridges the decoded RDMA requests of one connection into local request
+// handling. envelope and requestBody are valid only during the call;
+// requestBody points into the transport receive buffer.
 struct IRdmaTabletRequestHandler
 {
     virtual ~IRdmaTabletRequestHandler() = default;
@@ -56,6 +58,19 @@ struct IRdmaTabletRequestHandler
         const NProtoPrivate::TTabletRdmaRequest& envelope,
         TStringBuf requestBody,
         TCallContextBasePtr callContext) = 0;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct IRdmaTabletEndpointHandler
+{
+    virtual ~IRdmaTabletEndpointHandler() = default;
+
+    // Called for every connect request with the pipe server that the client
+    // passed. The returned handler serves the requests of the connection. An
+    // error rejects the connection.
+    virtual TResultOrError<IRdmaTabletRequestHandlerPtr> HandleConnect(
+        const NActors::TActorId& pipeServerId) = 0;
 };
 
 }   // namespace NCloud::NFileStore::NStorage

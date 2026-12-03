@@ -62,6 +62,7 @@ constexpr TDuration POLL_TIMEOUT = TDuration::Seconds(1);
 constexpr TDuration MIN_CONNECT_TIMEOUT = TDuration::Seconds(1);
 constexpr TDuration MIN_RECONNECT_DELAY = TDuration::MilliSeconds(10);
 constexpr TDuration INSTANT_RECONNECT_DELAY = TDuration::MicroSeconds(1);
+constexpr size_t MAX_ABORTED_REQUEST_IDS = RDMA_MAX_REQID / 2;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -198,23 +199,47 @@ class TActiveRequests
 private:
     ui32 RequestIdGenerator = 0;
     TMap<ui32, TRequestPtr> Requests;
+    THashSet<ui32> AbortedIds;
 
 public:
     [[nodiscard]] ui32 CreateId()
     {
         for (;;) {
-            Y_DEBUG_ABORT_UNLESS(Requests.size() < RDMA_MAX_REQID - 1);
+            Y_DEBUG_ABORT_UNLESS(
+                Requests.size() + AbortedIds.size() < RDMA_MAX_REQID - 1);
 
             if (RequestIdGenerator >= RDMA_MAX_REQID) {
                 RequestIdGenerator = 0;
             }
             const ui32 reqId = ++RequestIdGenerator;
             // must be unique through all in-flight requests
-            if (Requests.find(reqId) == Requests.end()) {
+            if (Requests.find(reqId) == Requests.end() &&
+                !AbortedIds.contains(reqId))
+            {
                 Y_DEBUG_ABORT_UNLESS(reqId > 0 && reqId <= RDMA_MAX_REQID);
                 return reqId;
             }
         }
+    }
+
+    void KeepAbortedId(ui32 reqId)
+    {
+        AbortedIds.insert(reqId);
+    }
+
+    void ReleaseAbortedId(ui32 reqId)
+    {
+        AbortedIds.erase(reqId);
+    }
+
+    void ReleaseAbortedIds()
+    {
+        AbortedIds.clear();
+    }
+
+    size_t AbortedIdsCount() const
+    {
+        return AbortedIds.size();
     }
 
     [[nodiscard]] ui32 GetCurrentId() const
@@ -584,6 +609,7 @@ private:
     NVerbs::TConnectionPtr Connection;
     TString Host;
     ui32 Port;
+    const TBuffer ExternalData;
     IClientRequestHandlerPtr Handler;
     TEndpointCountersPtr Counters;
     TLog Log;
@@ -606,7 +632,7 @@ private:
     TPromise<IClientEndpointPtr> StartResult;
     TPromise<void> StopResult = NewPromise<void>();
 
-    const IClientEndpointHandlerPtr EndpointHandler;
+    const IClientConnectionHandlerPtr EndpointHandler;
 
     std::atomic<ui64> FlushStartCycles = 0;
 
@@ -617,6 +643,7 @@ private:
 
     TPooledBuffer SendBuffer {};
     TPooledBuffer RecvBuffer {};
+    TPooledBuffer EagerRecvBuffer {};
 
     TVector<TSendWr> SendWrs;
     TVector<TRecvWr> RecvWrs;
@@ -648,8 +675,8 @@ private:
 
     std::atomic<ui64> ReqIdPool{0};
 
-    int NegotiatedProtocolVersion = RDMA_PROTO_VERSION;
     ui32 NegotiatedEagerRequestBytes = 0;
+    ui32 MaxInlineData = 0;
 
 public:
     static TClientEndpoint* FromEvent(rdma_cm_event* event)
@@ -663,10 +690,11 @@ public:
         NVerbs::TConnectionPtr connection,
         TString host,
         ui32 port,
+        TBuffer externalData,
         TClientConfigPtr config,
         TEndpointCountersPtr stats,
         TLog log,
-        IClientEndpointHandlerPtr handler);
+        IClientConnectionHandlerPtr handler);
     ~TClientEndpoint() override;
 
     // called from CM and CQ threads
@@ -676,6 +704,7 @@ public:
 
     // called from CM thread
     void CreateQP();
+    ui32 CreateQueuePair(ui32 maxInlineData);
     void SetupQP();
     void DestroyQP() noexcept;
     void StartReceive() noexcept;
@@ -709,8 +738,6 @@ public:
     bool WorkRequestsFlushed() const;
     bool FlushHanging() const;
 
-    void SetNegotiatedProtocolVersion(int negotiatedProtocolVersion);
-    int GetNegotiatedProtocolVersion() const;
     ui32 GetNegotiatedEagerRequestBytes() const;
 
 private:
@@ -726,7 +753,7 @@ private:
     void BindOutBuffer(TRequest* req, TSendWr* send) noexcept;
     void BindCompleted(TSendWr* send) noexcept;
     void RecvResponse(TRecvWr* recv) noexcept;
-    void RecvResponseCompleted(TRecvWr* recv) noexcept;
+    void RecvResponseCompleted(TRecvWr* recv, ui32 byteLen) noexcept;
     void InvalidateInBuffer(TRequest* req, TSendWr* send) noexcept;
     void InvalidateOutBuffer(TRequest* req, TSendWr* send) noexcept;
     void InvalidateCompleted(TSendWr* send) noexcept;
@@ -757,14 +784,16 @@ TClientEndpoint::TClientEndpoint(
         NVerbs::TConnectionPtr connection,
         TString host,
         ui32 port,
+        TBuffer externalData,
         TClientConfigPtr config,
         TEndpointCountersPtr stats,
         TLog log,
-        IClientEndpointHandlerPtr handler)
+        IClientConnectionHandlerPtr handler)
     : Verbs(std::move(verbs))
     , Connection(std::move(connection))
     , Host(std::move(host))
     , Port(port)
+    , ExternalData(std::move(externalData))
     , Counters(std::move(stats))
     , Log(log)
     , Reconnect(config->MaxReconnectDelay)
@@ -828,7 +857,6 @@ void TClientEndpoint::CreateQP()
     if (ResetConfig) {
         Config = *OriginalConfig;
         ResetConfig = false;
-        NegotiatedProtocolVersion = RDMA_PROTO_VERSION;
         NegotiatedEagerRequestBytes = 0;
     }
 
@@ -839,25 +867,25 @@ void TClientEndpoint::CreateQP()
         CompletionChannel.get(),
         0);   // comp_vector
 
-    ibv_qp_init_attr qp_attrs = {
-        .qp_context = nullptr,
-        .send_cq = CompletionQueue.get(),
-        .recv_cq = CompletionQueue.get(),
-        .cap = {
-            .max_send_wr = Config.SendQueueSize,
-            .max_recv_wr = Config.RecvQueueSize,
-            .max_send_sge = RDMA_MAX_SEND_SGE,
-            .max_recv_sge = RDMA_MAX_RECV_SGE,
-            .max_inline_data = 16,
-        },
-        .qp_type = IBV_QPT_RC,
-        .sq_sig_all = 1,
-    };
+    const ui32 maxInlineData = Min<ui32>(
+        Config.MaxInlineRequestBytes,
+        sizeof(TRequestMessage) + Config.MaxEagerRequestBytes);
 
-    if (Config.VerbsQP) {
-        Connection->qp = Verbs->CreateQP(Connection->pd, &qp_attrs);
+    MaxInlineData = 0;
+
+    if (maxInlineData > RDMA_DEFAULT_INLINE_DATA) {
+        try {
+            MaxInlineData = Min(CreateQueuePair(maxInlineData), maxInlineData);
+        } catch (const TServiceError& e) {
+            RDMA_WARN(
+                "unable to create QP with max_inline_data "
+                << maxInlineData << ", inline requests are disabled: "
+                << e.what());
+            CreateQueuePair(RDMA_DEFAULT_INLINE_DATA);
+        }
     } else {
-        Verbs->RdmaCreateQP(Connection.get(), &qp_attrs);
+        MaxInlineData =
+            Min(CreateQueuePair(RDMA_DEFAULT_INLINE_DATA), maxInlineData);
     }
 
     int sendFlags = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ;
@@ -887,6 +915,13 @@ void TClientEndpoint::CreateQP()
 
         RecvBuffer = RecvBuffers.AcquireBuffer(
             Config.RecvQueueSize * sizeof(TResponseMessage), true);
+
+        if (Config.MaxEagerResponseBytes) {
+            EagerRecvBuffer = RecvBuffers.AcquireBuffer(
+                static_cast<size_t>(Config.RecvQueueSize) *
+                    Config.MaxEagerResponseBytes,
+                true);
+        }
     }
 
     SendWrs.resize(Config.SendQueueSize);
@@ -918,6 +953,7 @@ void TClientEndpoint::CreateQP()
 
     ui32 j = 0;
     ui64 responseMsg = RecvBuffer.Address;
+    ui64 responsePayload = EagerRecvBuffer.Address;
     for (auto& wr: RecvWrs) {
         wr.wr.wr_id = TWorkRequestId(RecvMagic, Generation, j++).Id;
         wr.wr.sg_list = wr.sg_list;
@@ -927,9 +963,45 @@ void TClientEndpoint::CreateQP()
         wr.sg_list[0].addr = responseMsg;
         wr.sg_list[0].length = sizeof(TResponseMessage);
 
+        if (Config.MaxEagerResponseBytes) {
+            wr.wr.num_sge = 2;
+
+            wr.sg_list[1].lkey = EagerRecvBuffer.LKey;
+            wr.sg_list[1].addr = responsePayload;
+            wr.sg_list[1].length = Config.MaxEagerResponseBytes;
+
+            responsePayload += Config.MaxEagerResponseBytes;
+        }
+
         RecvQueue.Push(&wr);
         responseMsg += sizeof(TResponseMessage);
     }
+}
+
+ui32 TClientEndpoint::CreateQueuePair(ui32 maxInlineData)
+{
+    ibv_qp_init_attr qp_attrs = {
+        .qp_context = nullptr,
+        .send_cq = CompletionQueue.get(),
+        .recv_cq = CompletionQueue.get(),
+        .cap = {
+            .max_send_wr = Config.SendQueueSize,
+            .max_recv_wr = Config.RecvQueueSize,
+            .max_send_sge = RDMA_MAX_SEND_SGE,
+            .max_recv_sge = RDMA_MAX_RECV_SGE,
+            .max_inline_data = maxInlineData,
+        },
+        .qp_type = IBV_QPT_RC,
+        .sq_sig_all = 1,
+    };
+
+    if (Config.VerbsQP) {
+        Connection->qp = Verbs->CreateQP(Connection->pd, &qp_attrs);
+    } else {
+        Verbs->RdmaCreateQP(Connection.get(), &qp_attrs);
+    }
+
+    return qp_attrs.cap.max_inline_data;
 }
 
 void TClientEndpoint::SetupQP()
@@ -966,6 +1038,7 @@ void TClientEndpoint::DestroyQP() noexcept
 
         if (RecvBuffers.Initialized()) {
             RecvBuffers.ReleaseBuffer(RecvBuffer);
+            RecvBuffers.ReleaseBuffer(EagerRecvBuffer);
         }
     }
 
@@ -1298,6 +1371,7 @@ void TClientEndpoint::AbortRequests() noexcept
         RDMA_DEBUG("abort request " << req->ReqId);
         AbortRequest(std::move(req), E_RDMA_UNAVAILABLE, "endpoint is unavailable");
     }
+    ActiveRequests.ReleaseAbortedIds();
 
     // drop all invalidations
     Counters->InvalidationDequeued(InvalidationQueue.size());
@@ -1337,8 +1411,26 @@ void TClientEndpoint::AbortRequest(
             Counters->RequestAborted();
             break;
 
-        case ERequestState::Started:
         case ERequestState::SendRequest:
+            if (Config.MaxEagerResponseBytes &&
+                CheckState(EEndpointState::Connected))
+            {
+                // a late eager response is not stopped by the destroyed
+                // memory window and must not be taken for a response to
+                // another request with the same id
+                ActiveRequests.KeepAbortedId(req->ReqId);
+                if (ActiveRequests.AbortedIdsCount() ==
+                    MAX_ABORTED_REQUEST_IDS + 1)
+                {
+                    RDMA_ERROR(
+                        "too many aborted requests wait for a response");
+                    Counters->Error();
+                    Disconnect();
+                }
+            }
+            [[fallthrough]];
+
+        case ERequestState::Started:
         case ERequestState::InvalidateBuffers:
             Counters->RequestAborted();
             break;
@@ -1527,7 +1619,7 @@ void TClientEndpoint::HandleCompletionEvent(ibv_wc* wc) noexcept
         case IBV_WC_RECV: {
             TRecvWr* recv = &RecvWrs[id.Index];
             RDMA_TRACE(recv << " completed");
-            RecvResponseCompleted(recv);
+            RecvResponseCompleted(recv, wc->byte_len);
             break;
         }
 
@@ -1548,13 +1640,15 @@ void TClientEndpoint::StartRequest(TRequestPtr request, TSendWr* send) noexcept
 
     auto* msg = send->Message();
     Zero(*msg);
-    InitMessageHeader(msg, NegotiatedProtocolVersion);
+    InitMessageHeader(msg);
     msg->ReqId = req->ReqId;
     msg->In = req->InBuffer;
     msg->Out = req->OutBuffer;
 
     req->Eager = req->InBuffer.Length > 0 &&
                  req->InBuffer.Length <= NegotiatedEagerRequestBytes;
+
+    ui32 sendBytes = sizeof(TRequestMessage);
 
     if (req->Eager) {
         msg->In.Address = 0;
@@ -1564,9 +1658,13 @@ void TClientEndpoint::StartRequest(TRequestPtr request, TSendWr* send) noexcept
         send->sg_list[1].addr = req->InBuffer.Address;
         send->sg_list[1].length = req->InBuffer.Length;
         send->sg_list[1].lkey = req->InBuffer.LKey;
+
+        sendBytes += req->InBuffer.Length;
     } else {
         send->wr.num_sge = 1;
     }
+
+    send->wr.send_flags = sendBytes <= MaxInlineData ? IBV_SEND_INLINE : 0;
 
     req->State = ERequestState::Started;
     Counters->RequestStarted();
@@ -1792,15 +1890,14 @@ void TClientEndpoint::RecvResponse(TRecvWr* recv) noexcept
     Counters->RecvResponseStarted();
 }
 
-void TClientEndpoint::RecvResponseCompleted(TRecvWr* recv) noexcept
+void TClientEndpoint::RecvResponseCompleted(
+    TRecvWr* recv,
+    ui32 byteLen) noexcept
 {
     auto* msg = recv->Message();
 
-    int version = ParseMessageHeader(msg);
-    if (version != NegotiatedProtocolVersion) {
-        RDMA_ERROR(
-            recv << " incompatible protocol version " << version
-                 << ", expected " << NegotiatedProtocolVersion);
+    if (!IsValidMessageHeader(msg)) {
+        RDMA_ERROR(recv << " invalid message header");
         Counters->RecvResponseCompleted();
         Counters->Error();
         RecvResponse(recv);
@@ -1812,12 +1909,44 @@ void TClientEndpoint::RecvResponseCompleted(TRecvWr* recv) noexcept
     const ui32 status = msg->Status;
     const ui32 responseBytes = msg->ResponseBytes;
 
+    auto* req = ActiveRequests.Get(reqId);
+
+    // An eager response is TResponseMessage followed by exactly ResponseBytes
+    // of payload. Otherwise only TResponseMessage is received, and the
+    // payload, if any, has already been written by RDMA_WRITE.
+    const bool eager = byteLen > sizeof(TResponseMessage);
+    const bool validLength =
+        eager ? byteLen == sizeof(TResponseMessage) + responseBytes
+              : byteLen == sizeof(TResponseMessage);
+    const bool fitsRecvBuffer =
+        !eager || responseBytes <= Config.MaxEagerResponseBytes;
+    const bool fitsOutBuffer =
+        !eager || !req || responseBytes <= req->OutBuffer.Length;
+
+    if (!validLength || !fitsRecvBuffer || !fitsOutBuffer) {
+        RDMA_ERROR(
+            recv << " unexpected message length " << byteLen
+                 << ", response payload " << responseBytes);
+        Counters->RecvResponseCompleted();
+        Counters->Error();
+        RecvResponse(recv);
+        Disconnect();
+        return;
+    }
+
+    if (eager && req) {
+        memcpy(
+            reinterpret_cast<void*>(req->OutBuffer.Address),
+            reinterpret_cast<const void*>(recv->sg_list[1].addr),
+            responseBytes);
+    }
+
     Counters->RecvResponseCompleted();
     RecvResponse(recv);
 
     // request has been aborted
-    auto* req = ActiveRequests.Get(reqId);
     if (!req) {
+        ActiveRequests.ReleaseAbortedId(reqId);
         return;
     }
 
@@ -2078,17 +2207,6 @@ void TClientEndpoint::FreeRequest(TRequest* req) noexcept
 ui64 TClientEndpoint::GetNewReqId() noexcept
 {
     return ReqIdPool.fetch_add(1);
-}
-
-void TClientEndpoint::SetNegotiatedProtocolVersion(
-    int negotiatedProtocolVersion)
-{
-    NegotiatedProtocolVersion = negotiatedProtocolVersion;
-}
-
-int TClientEndpoint::GetNegotiatedProtocolVersion() const
-{
-    return NegotiatedProtocolVersion;
 }
 
 ui32 TClientEndpoint::GetNegotiatedEagerRequestBytes() const
@@ -2575,11 +2693,13 @@ public:
     void Stop() noexcept override;
     TFuture<IClientEndpointPtr> StartEndpoint(
         TString host,
-        ui32 port) noexcept override;
+        ui32 port,
+        TBuffer externalData) noexcept override;
     TResultOrError<IClientEndpointPtr> StartEndpoint(
         TString host,
         ui32 port,
-        IClientEndpointHandlerPtr handler) noexcept override;
+        IClientConnectionHandlerPtr handler,
+        TBuffer externalData) noexcept override;
     void DumpHtml(IOutputStream& out) const override;
     bool IsAlignedDataEnabled() const override;
 
@@ -2670,10 +2790,15 @@ void TClient::Stop() noexcept
 TResultOrError<IClientEndpointPtr> TClient::StartEndpoint(
     TString host,
     ui32 port,
-    IClientEndpointHandlerPtr handler) noexcept
+    IClientConnectionHandlerPtr handler,
+    TBuffer externalData) noexcept
 {
     if (ConnectionPoller == nullptr) {
         return MakeError(E_RDMA_UNAVAILABLE, "rdma client is down");
+    }
+
+    if (externalData.Size() > RDMA_MAX_EXTERNAL_DATA_SIZE) {
+        return MakeError(E_ARGUMENT, "external data is too large");
     }
 
     try {
@@ -2682,6 +2807,7 @@ TResultOrError<IClientEndpointPtr> TClient::StartEndpoint(
             ConnectionPoller->CreateConnection(Config->IpTypeOfService),
             std::move(host),
             port,
+            std::move(externalData),
             Config,
             Counters,
             Log,
@@ -2700,7 +2826,8 @@ TResultOrError<IClientEndpointPtr> TClient::StartEndpoint(
 
 TFuture<IClientEndpointPtr> TClient::StartEndpoint(
     TString host,
-    ui32 port) noexcept
+    ui32 port,
+    TBuffer externalData) noexcept
 {
     auto unavailable = [&](TString message) {
         return MakeErrorFuture<IClientEndpointPtr>(
@@ -2712,12 +2839,19 @@ TFuture<IClientEndpointPtr> TClient::StartEndpoint(
         return unavailable("rdma client is down");
     }
 
+    if (externalData.Size() > RDMA_MAX_EXTERNAL_DATA_SIZE) {
+        return MakeErrorFuture<IClientEndpointPtr>(
+            std::make_exception_ptr(TServiceError(
+                MakeError(E_ARGUMENT, "external data is too large"))));
+    }
+
     try {
         auto endpoint = std::make_shared<TClientEndpoint>(
             Verbs,
             ConnectionPoller->CreateConnection(Config->IpTypeOfService),
             std::move(host),
             port,
+            std::move(externalData),
             Config,
             Counters,
             Log,
@@ -3019,11 +3153,31 @@ void TClient::BeginConnect(TClientEndpoint* endpoint) noexcept
             .MaxBufferSize = SafeCast<ui32>(endpoint->Config.MaxBufferSize),
             .MaxEagerRequestBytes = endpoint->Config.MaxEagerRequestBytes,
         };
-        InitMessageHeader(&message, endpoint->GetNegotiatedProtocolVersion());
+        InitMessageHeader(&message);
+
+        char privateData[RDMA_MAX_CONNECT_PRIVATE_SIZE];
+        memcpy(privateData, &message, sizeof(message));
+
+        TOptionWriter options(
+            privateData + sizeof(message),
+            sizeof(privateData) - sizeof(message));
+        if (endpoint->ExternalData) {
+            options.WriteData(
+                RDMA_CONNECT_OPTION_EXTERNAL_DATA,
+                TStringBuf(
+                    endpoint->ExternalData.Data(),
+                    endpoint->ExternalData.Size()));
+        }
+        if (endpoint->Config.MaxEagerResponseBytes) {
+            options.WriteValue<ui32>(
+                RDMA_CONNECT_OPTION_EAGER_RESPONSE_BYTES,
+                endpoint->Config.MaxEagerResponseBytes);
+        }
 
         rdma_conn_param param = {
-            .private_data = &message,
-            .private_data_len = sizeof(TConnectMessage),
+            .private_data = privateData,
+            .private_data_len =
+                SafeCast<ui8>(sizeof(message) + options.Size()),
             .responder_resources = RDMA_MAX_RESP_RES,
             .initiator_depth = RDMA_MAX_INIT_DEPTH,
             .flow_control = 1,
@@ -3049,33 +3203,19 @@ void TClient::HandleConnected(
     RDMA_DEBUG(endpoint->Log, "validate accept message");
 
     if (param->private_data == nullptr ||
-        param->private_data_len < sizeof(TAcceptMessage))
+        param->private_data_len < sizeof(TAcceptMessage) ||
+        !IsValidMessageHeader(param->private_data))
     {
         RDMA_ERROR(endpoint->Log, "unable to parse accept message");
         endpoint->Disconnect();
         return;
     }
 
-    const int version = ParseMessageHeader(param->private_data);
-    if (version < RDMA_PROTO_PREV_VERSION ||
-        version > endpoint->GetNegotiatedProtocolVersion())
-    {
-        RDMA_ERROR(
-            endpoint->Log,
-            "unsupported message version: " << version);
-        endpoint->Disconnect();
-        return;
-    }
-
-    endpoint->SetNegotiatedProtocolVersion(version);
-    endpoint->NegotiatedEagerRequestBytes = 0;
-    if (version >= RDMA_PROTO_VERSION_3) {
-        const auto* acceptMsg =
-            static_cast<const TAcceptMessage*>(param->private_data);
-        endpoint->NegotiatedEagerRequestBytes = Min(
-            acceptMsg->MaxEagerRequestBytes,
-            endpoint->Config.MaxEagerRequestBytes);
-    }
+    const auto* acceptMsg =
+        static_cast<const TAcceptMessage*>(param->private_data);
+    endpoint->NegotiatedEagerRequestBytes = Min(
+        acceptMsg->MaxEagerRequestBytes,
+        endpoint->Config.MaxEagerRequestBytes);
     endpoint->ChangeState(
         EEndpointState::Connecting,
         EEndpointState::Connected);
@@ -3093,9 +3233,10 @@ void TClient::HandleConnected(
 
     RDMA_INFO(
         endpoint->Log,
-        "connected (protocol v"
-            << version << ", eager " << endpoint->NegotiatedEagerRequestBytes
-            << "B, sq/rq " << endpoint->Config.SendQueueSize << "/"
+        "connected (eager "
+            << endpoint->NegotiatedEagerRequestBytes << "B, max inline data "
+            << endpoint->MaxInlineData << "B, sq/rq "
+            << endpoint->Config.SendQueueSize << "/"
             << endpoint->Config.RecvQueueSize << ", max buffer "
             << endpoint->Config.MaxBufferSize << "B)");
 
@@ -3118,82 +3259,52 @@ void TClient::HandleRejected(
     RDMA_DEBUG(endpoint->Log, "validate reject message");
 
     if (param->private_data == nullptr ||
-        param->private_data_len < sizeof(TRejectMessage))
+        param->private_data_len < sizeof(TRejectMessage) ||
+        !IsValidMessageHeader(param->private_data))
     {
         RDMA_ERROR(endpoint->Log, "unable to parse reject message");
         endpoint->Disconnect();
         return;
     }
 
-    const int version = ParseMessageHeader(param->private_data);
     const auto* msg = static_cast<const TRejectMessage*>(param->private_data);
-    // Only two protocol versions are supported at a time. If v4 arrives before
-    // v3 is fully rolled out, the two-version requirement will be lifted.
-    switch (version) {
-        case RDMA_PROTO_PREV_VERSION: {
-            if (msg->Status == RDMA_PROTO_INVALID_REQUEST &&
-                endpoint->GetNegotiatedProtocolVersion() !=
-                    RDMA_PROTO_PREV_VERSION)
-            {
-                RDMA_WARN(
-                    endpoint->Log,
-                    "connection rejected, retry connect with previous protocol "
-                    "version");
-                endpoint->SetNegotiatedProtocolVersion(RDMA_PROTO_PREV_VERSION);
-                endpoint->TryForceReconnect();
-                return;
-            }
-            [[fallthrough]];
-        }
-        case RDMA_PROTO_VERSION: {
-            if (msg->Status == RDMA_PROTO_CONFIG_MISMATCH) {
-                bool changed = false;
-                if (endpoint->Config.SendQueueSize > msg->RecvQueueSize) {
-                    endpoint->Config.SendQueueSize =
-                        std::max(1, msg->RecvQueueSize / 2);
-                    changed = true;
+    if (msg->Status == RDMA_PROTO_CONFIG_MISMATCH) {
+        bool changed = false;
+        if (endpoint->Config.SendQueueSize > msg->RecvQueueSize) {
+            endpoint->Config.SendQueueSize =
+                std::max(1, msg->RecvQueueSize / 2);
+            changed = true;
 
-                    RDMA_WARN(
-                        endpoint->Log,
-                        "set SendQueueSize=" << endpoint->Config.SendQueueSize
-                                             << " supported by "
-                                             << endpoint->Host);
-                }
-                if (msg->SendQueueSize > endpoint->Config.RecvQueueSize) {
-                    endpoint->Config.RecvQueueSize = std::min<ui32>(
-                        std::numeric_limits<ui16>::max(),
-                        msg->SendQueueSize * 2);
-                    changed = true;
-
-                    RDMA_WARN(
-                        endpoint->Log,
-                        "set RecvQueueSize=" << endpoint->Config.RecvQueueSize
-                                             << " supported by "
-                                             << endpoint->Host);
-                }
-                if (endpoint->Config.MaxBufferSize > msg->MaxBufferSize) {
-                    endpoint->Config.MaxBufferSize = msg->MaxBufferSize;
-                    changed = true;
-
-                    RDMA_WARN(
-                        endpoint->Log,
-                        "set MaxBufferSize=" << endpoint->Config.MaxBufferSize
-                                             << " supported by "
-                                             << endpoint->Host);
-                }
-
-                if (changed) {
-                    endpoint->TryForceReconnect();
-                    return;
-                }
-            }
-            break;
-        }
-        default:
-            RDMA_ERROR(
+            RDMA_WARN(
                 endpoint->Log,
-                "unknown protocol version in reject message: " << version);
-            break;
+                "set SendQueueSize=" << endpoint->Config.SendQueueSize
+                                     << " supported by " << endpoint->Host);
+        }
+        if (msg->SendQueueSize > endpoint->Config.RecvQueueSize) {
+            endpoint->Config.RecvQueueSize = std::min<ui32>(
+                std::numeric_limits<ui16>::max(),
+                msg->SendQueueSize * 2);
+            changed = true;
+
+            RDMA_WARN(
+                endpoint->Log,
+                "set RecvQueueSize=" << endpoint->Config.RecvQueueSize
+                                     << " supported by " << endpoint->Host);
+        }
+        if (endpoint->Config.MaxBufferSize > msg->MaxBufferSize) {
+            endpoint->Config.MaxBufferSize = msg->MaxBufferSize;
+            changed = true;
+
+            RDMA_WARN(
+                endpoint->Log,
+                "set MaxBufferSize=" << endpoint->Config.MaxBufferSize
+                                     << " supported by " << endpoint->Host);
+        }
+
+        if (changed) {
+            endpoint->TryForceReconnect();
+            return;
+        }
     }
 
     endpoint->Disconnect();
@@ -3294,9 +3405,7 @@ inline IOutputStream& operator<<(IOutputStream& out, TSendWr* send)
 {
     out << "SEND " << TWorkRequestId(send->wr.wr_id);
     if (auto msg = send->Message()) {
-        if (auto ver = ParseMessageHeader(msg);
-            ver == RDMA_PROTO_VERSION || ver == RDMA_PROTO_PREV_VERSION)
-        {
+        if (IsValidMessageHeader(msg)) {
             out << " [request=" << msg->ReqId << "]";
         }
     }
@@ -3307,9 +3416,7 @@ inline IOutputStream& operator<<(IOutputStream& out, TRecvWr* recv)
 {
     out << "RECV " << TWorkRequestId(recv->wr.wr_id);
     if (auto msg = recv->Message()) {
-        if (auto ver = ParseMessageHeader(msg);
-            ver == RDMA_PROTO_VERSION || ver == RDMA_PROTO_PREV_VERSION)
-        {
+        if (IsValidMessageHeader(msg)) {
             out << " [request=" << msg->ReqId << "]";
         }
     }

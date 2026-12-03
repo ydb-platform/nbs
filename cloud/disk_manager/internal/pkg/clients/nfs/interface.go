@@ -75,6 +75,15 @@ type ConfigureShardsParams struct {
 	ForceDirectoryCreationInShards         bool
 }
 
+type Quota struct {
+	QuotaID   uint32
+	Name      string
+	MaxBytes  uint64
+	MaxNodes  uint64
+	UsedBytes uint64
+	UsedNodes uint64
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 type Session interface {
@@ -221,6 +230,18 @@ type Client interface {
 		filesystemID string,
 		params ConfigureShardsParams,
 	) error
+
+	SetQuota(
+		ctx context.Context,
+		filesystemID string,
+		name string,
+		maxBytes uint64,
+		maxNodes uint64,
+	) error
+
+	DeleteQuota(ctx context.Context, filesystemID string, name string) error
+
+	ListQuotas(ctx context.Context, filesystemID string) ([]Quota, error)
 }
 
 ////////////////////////////////////////////////////////////////////////////////

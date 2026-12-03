@@ -28,19 +28,14 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using TDevicePageGroups =
-    google::protobuf::RepeatedPtrField<NProto::TDevicePageGroup>;
-
-////////////////////////////////////////////////////////////////////////////////
-
-ui64 PageCountOf(const NProto::TDevicePageGroupRef& ref)
+ui64 PageCountOf(const TPageRange& range)
 {
-    return ref.GetPageCount();
+    return range.Pages.size();
 }
 
-ui64 PageCountOf(const NProto::TDevicePageGroup& group)
+ui64 PageCountOf(const TPageRangeView& view)
 {
-    return group.ContentSize();
+    return view.Pages.size();
 }
 
 ui64 PageCountOf(const TPageMapping& mapping)
@@ -48,14 +43,14 @@ ui64 PageCountOf(const TPageMapping& mapping)
     return mapping.Location.PageCount;
 }
 
-ui64 FirstPageNoOf(const NProto::TDevicePageGroupRef& ref)
+ui64 FirstPageNoOf(const TPageRange& range)
 {
-    return ref.GetFirstPageNo();
+    return range.FirstPageNo;
 }
 
-ui64 FirstPageNoOf(const NProto::TDevicePageGroup& group)
+ui64 FirstPageNoOf(const TPageRangeView& view)
 {
-    return group.GetFirstPageNo();
+    return view.FirstPageNo;
 }
 
 ui64 FirstPageNoOf(const TPageMapping& mapping)
@@ -145,15 +140,70 @@ ui64 GetPageCount(const TVector<TPageMapping>& mappings)
     return pageCount;
 }
 
-// Fills the page groups of a record with the buffers read for its mappings -
-// one buffer per page, in the order of the mappings.
-NProto::TError FillPageGroups(
+// Splits the buffers of the requested pages into two lists:
+// - journalViews: pages that are in the journal. Each view has the page
+//   number in the data store.
+// - missingViews: pages that are not in the journal. Each view keeps the
+//   requested page number.
+// The lookup must list its mappings and missing ranges in the request order.
+void SplitPageRangeViews(
+    const TVector<TPageRangeView>& rangeViews,
+    const TLogPageIndex::TLookupResult& lookup,
+    TVector<TPageRangeView>* journalViews,
+    TVector<TPageRangeView>* missingViews)
+{
+    journalViews->reserve(lookup.Mappings.size());
+    missingViews->reserve(lookup.MissingRanges.size());
+
+    auto mapping = lookup.Mappings.begin();
+    auto missing = lookup.MissingRanges.begin();
+
+    for (const auto& view: rangeViews) {
+        const ui64 from = view.FirstPageNo;
+        const ui64 to = from + view.Pages.size();
+
+        auto slice = [&](ui64 pageNo, ui64 pageCount)
+        {
+            const auto first = view.Pages.begin() + (pageNo - from);
+            return TVector<TArrayRef<char>>(first, first + pageCount);
+        };
+
+        for (; mapping != lookup.Mappings.end() && from <= mapping->PageNo &&
+               mapping->PageNo < to;
+             ++mapping)
+        {
+            journalViews->push_back(
+                {.FirstPageNo = mapping->Location.FirstPageNo,
+                 .Pages = slice(mapping->PageNo, mapping->Location.PageCount)});
+        }
+
+        for (; missing != lookup.MissingRanges.end() &&
+               from <= missing->FirstPageNo && missing->FirstPageNo < to;
+             ++missing)
+        {
+            missingViews->push_back(
+                {.FirstPageNo = missing->FirstPageNo,
+                 .Pages = slice(missing->FirstPageNo, missing->PageCount)});
+        }
+    }
+
+    Y_ABORT_UNLESS(
+        mapping == lookup.Mappings.end() &&
+        missing == lookup.MissingRanges.end());
+}
+
+// Fills the page ranges of a record with the buffers read for its mappings -
+// one buffer per page, in the order of the mappings. The buffers are moved
+// out.
+NProto::TError FillPageRanges(
     const TVector<TPageMapping>& mappings,
-    const TVector<TBuffer>& buffers,
+    TVector<TBuffer>& buffers,
     size_t firstBufferIndex,
     size_t* bufferCount,
-    TDevicePageGroups* pageGroups)
+    TVector<TPageRange>* ranges)
 {
+    ranges->reserve(ranges->size() + mappings.size());
+
     size_t bufferIndex = firstBufferIndex;
     for (const auto& [pageNo, location]: mappings) {
         if (bufferIndex + location.PageCount > buffers.size()) {
@@ -162,12 +212,12 @@ NProto::TError FillPageGroups(
                 TStringBuilder() << "not enough buffers for page " << pageNo);
         }
 
-        auto& pageGroup = *pageGroups->Add();
-        pageGroup.SetFirstPageNo(pageNo);
+        auto& range = ranges->emplace_back();
+        range.FirstPageNo = pageNo;
+        range.Pages.reserve(location.PageCount);
 
         for (ui64 i = 0; i < location.PageCount; ++i) {
-            const auto& buffer = buffers[bufferIndex++];
-            pageGroup.AddContent(TString(buffer.Data(), buffer.Size()));
+            range.Pages.push_back(std::move(buffers[bufferIndex++]));
         }
     }
 
@@ -175,56 +225,46 @@ NProto::TError FillPageGroups(
     return {};
 }
 
-TVector<TPageRangeRef> GetPageRanges(
-    const NProto::TWriteLogRecordRequest& request)
+TVector<TPageRangeRef> GetPageRangeRefs(const TVector<TPageRange>& ranges)
 {
-    TVector<TPageRangeRef> ranges;
-    ranges.reserve(request.PageGroupsSize());
+    TVector<TPageRangeRef> rangeRefs;
+    rangeRefs.reserve(ranges.size());
 
-    for (const auto& group: request.GetPageGroups()) {
-        ranges.push_back(
-            {.FirstPageNo = group.GetFirstPageNo(),
-             .PageCount = group.ContentSize()});
+    for (const auto& range: ranges) {
+        rangeRefs.push_back(
+            {.FirstPageNo = range.FirstPageNo,
+             .PageCount = range.Pages.size()});
     }
 
-    return ranges;
+    return rangeRefs;
 }
 
-TVector<TPageRangeRef> GetPageRanges(
-    const NProto::TReadPagesRequest& request)
+// Moves the pages out of the ranges, in the order of the ranges.
+TVector<TBuffer> ExtractPages(TVector<TPageRange> ranges)
 {
-    TVector<TPageRangeRef> ranges;
-    ranges.reserve(request.PageGroupRefsSize());
-
-    for (const auto& ref: request.GetPageGroupRefs()) {
-        ranges.push_back(
-            {.FirstPageNo = ref.GetFirstPageNo(),
-             .PageCount = ref.GetPageCount()});
+    size_t pageCount = 0;
+    for (const auto& range: ranges) {
+        pageCount += range.Pages.size();
     }
 
-    return ranges;
-}
-
-// TODO(#6956): return TVector<TArrayRef> to avoid unnecessary copying
-TVector<TBuffer> GetPages(const NProto::TWriteLogRecordRequest& request)
-{
     TVector<TBuffer> pages;
+    pages.reserve(pageCount);
 
-    for (const auto& group: request.GetPageGroups()) {
-        for (const auto& content: group.GetContent()) {
-            pages.emplace_back(content.data(), content.size());
+    for (auto& range: ranges) {
+        for (auto& page: range.Pages) {
+            pages.push_back(std::move(page));
         }
     }
 
     return pages;
 }
 
-TLogRecordPtr CreateRecord(const NProto::TWriteLogRecordRequest& request)
+TLogRecordPtr CreateRecord(ui64 lsn, ui64 prevLsn)
 {
     auto record = std::make_shared<TLogRecord>();
-    record->Lsn = request.GetLogSequenceNumber();
-    record->PrevLsn = request.GetPrevLogSequenceNumber();
-    record->Promise = NewPromise<NProto::TWriteLogRecordResponse>();
+    record->Lsn = lsn;
+    record->PrevLsn = prevLsn;
+    record->Promise = NewPromise<NProto::TError>();
 
     return record;
 }
@@ -352,24 +392,28 @@ public:
     // Restores the journal state and returns lsn of the last indexed record
     [[nodiscard]] TResultOrError<ui64> Restore() override;
 
-    [[nodiscard]] auto Write(NProto::TWriteLogRecordRequest request)
-        -> TFuture<NProto::TWriteLogRecordResponse> override;
+    [[nodiscard]] TFuture<NProto::TError> Write(
+        TVector<TPageRange> ranges,
+        ui64 lsn,
+        ui64 prevLsn) override;
 
     [[nodiscard]] TResultOrError<TJournalReadResult> Read(
-        NProto::TReadPagesRequest request) const override;
+        TVector<TPageRangeView> rangeViews) const override;
 
-    [[nodiscard]] NProto::TReadJournalTailResponse ReadTail(
-        NProto::TReadJournalTailRequest request) const override;
+    [[nodiscard]] TResultOrError<TJournalTail> ReadTail(
+        ui64 afterLsn,
+        ui32 maxRecordCount) const override;
 
-    [[nodiscard]] auto AdvanceLsnLowWatermark(
-        NProto::TAdvanceLsnLowWatermarkRequest request)
-        -> NProto::TAdvanceLsnLowWatermarkResponse override;
+    [[nodiscard]] NProto::TError AdvanceLsnLowWatermark(
+        ui64 lsnLowWatermark) override;
 
     [[nodiscard]] TResultOrError<TJournalRecords> GetRecordsToFlush(
         ui64 maxAllowedLsn,
         ui64 maxPageCount) const override;
 
-    void MarkRecordAsFlushed(ui64 lsn) override;
+    void MarkRecordsAsFlushed(
+        ui64 lastFlushedLsn,
+        const TVector<TPageRangeRef>& ranges) override;
 
     [[nodiscard]] NProto::TError CleanupFlushedRecords() override;
 
@@ -383,12 +427,9 @@ private:
 
     TResultOrError<ui32> ReadPagesCrc(const TLogRecord& record);
 
-    NProto::TError ValidateWriteRequest(
-        const NProto::TWriteLogRecordRequest& request) const;
-
     TFuture<NProto::TError> WriteLogRecord(
         TLogRecord& record,
-        const NProto::TWriteLogRecordRequest& request);
+        TVector<TPageRange> ranges);
 
     void OnWriteLogRecord(NProto::TError error, TLogRecord& record);
 
@@ -396,13 +437,14 @@ private:
 
     void IndexChainedRecords();
 
-    static NProto::TReadPagesResponse OnRead(
-        const TLogPageIndex::TLookupResult& lookup,
+    static TResultOrError<ui64> OnRead(
+        const TVector<TPageRangeView>& journalViews,
+        ui64 lastIndexedLsn,
         const TResultOrError<TVector<TBuffer>>& buffersOrError);
 
-    NProto::TError ReadPageGroups(
+    NProto::TError ReadPageRanges(
         const TVector<TPageMapping>& mappings,
-        TDevicePageGroups* pageGroups) const;
+        TVector<TPageRange>* ranges) const;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -671,16 +713,17 @@ TResultOrError<ui32> TJournal::ReadPagesCrc(const TLogRecord& record)
     return CalculatePagesCrc(response.GetResult());
 }
 
-TFuture<NProto::TWriteLogRecordResponse> TJournal::Write(
-    NProto::TWriteLogRecordRequest request)
+TFuture<NProto::TError> TJournal::Write(
+    TVector<TPageRange> ranges,
+    ui64 lsn,
+    ui64 prevLsn)
 {
-    using TResponse = NProto::TWriteLogRecordResponse;
-
-    if (auto error = ValidateWriteRequest(request); HasError(error)) {
-        return MakeFuture<TResponse>(TErrorResponse(std::move(error)));
+    auto error = ValidatePageRanges(ranges, DevicePageCount);
+    if (HasError(error)) {
+        return MakeFuture(std::move(error));
     }
 
-    auto record = CreateRecord(request);
+    auto record = CreateRecord(lsn, prevLsn);
 
     //
     // Add the record to the chain, which holds it under its prev lsn - answer
@@ -690,7 +733,7 @@ TFuture<NProto::TWriteLogRecordResponse> TJournal::Write(
 
     auto [inserted, insertError] = LogRecordChain.Insert(record);
     if (HasError(insertError)) {
-        return MakeFuture<TResponse>(TErrorResponse(std::move(insertError)));
+        return MakeFuture(std::move(insertError));
     }
 
     if (inserted != record) {
@@ -703,14 +746,14 @@ TFuture<NProto::TWriteLogRecordResponse> TJournal::Write(
     // while it was being written as well - or mark a written one as ready
     //
 
-    auto future = WriteLogRecord(*record, request);
+    auto future = WriteLogRecord(*record, std::move(ranges));
     return future.Apply(
         [record = std::move(record), weakSelf = weak_from_this()](auto future)
         {
             auto self = weakSelf.lock();
             if (!self) {
                 record->Promise.SetValue(
-                    TErrorResponse(E_CANCELLED, "TJournal is destroyed"));
+                    MakeError(E_CANCELLED, "TJournal is destroyed"));
             } else {
                 self->OnWriteLogRecord(future.ExtractValue(), *record);
             }
@@ -733,7 +776,7 @@ void TJournal::OnWriteLogRecord(NProto::TError error, TLogRecord& record)
         "Lsn: " << record.Lsn);
 
     if (HasError(error)) {
-        record.Promise.SetValue(TErrorResponse(std::move(error)));
+        record.Promise.SetValue(std::move(error));
         return;
     }
 
@@ -746,15 +789,9 @@ void TJournal::OnWriteLogRecord(NProto::TError error, TLogRecord& record)
     IndexChainedRecords();
 }
 
-NProto::TError TJournal::ValidateWriteRequest(
-    const NProto::TWriteLogRecordRequest& request) const
-{
-    return ValidatePageRanges(request.GetPageGroups(), DevicePageCount);
-}
-
 TFuture<NProto::TError> TJournal::WriteLogRecord(
     TLogRecord& record,
-    const NProto::TWriteLogRecordRequest& request)
+    TVector<TPageRange> ranges)
 {
     //
     // Allocate free journal pages for the pages of the request - they may be
@@ -762,8 +799,8 @@ TFuture<NProto::TError> TJournal::WriteLogRecord(
     // journal page
     //
 
-    auto requestPageRanges = GetPageRanges(request);
-    auto pages = GetPages(request);
+    auto requestPageRanges = GetPageRangeRefs(ranges);
+    auto pages = ExtractPages(std::move(ranges));
 
     auto locations = DataStore->Allocate(pages.size());
     if (locations.empty() && !pages.empty()) {
@@ -872,14 +909,16 @@ void TJournal::IndexChainedRecords()
         // response, and other threads must not wait for that
         //
 
-        record->Promise.SetValue(TErrorResponse(S_OK));
+        record->Promise.SetValue(NProto::TError());
     }
 }
 
 TResultOrError<TJournalReadResult> TJournal::Read(
-    NProto::TReadPagesRequest request) const
+    TVector<TPageRangeView> rangeViews) const
 {
-    auto err = ValidatePageRanges(request.GetPageGroupRefs(), DevicePageCount);
+    using TResult = TResultOrError<ui64>;
+
+    auto err = ValidatePageRanges(rangeViews, DevicePageCount);
     if (HasError(err)) {
         return err;
     }
@@ -899,21 +938,30 @@ TResultOrError<TJournalReadResult> TJournal::Read(
     // flushed records - the reader takes their pages from the device
     //
 
-    const auto ranges = GetPageRanges(request);
-    auto lookup = LogPageIndex.Lookup(ranges, lsnBarrierGuard->GetLsn());
+    auto lookup = LogPageIndex.Lookup(
+        MakePageRangeRefs(rangeViews),
+        lsnBarrierGuard->GetLsn());
+
+    //
+    // Hand the buffers of the missing pages back to the caller and keep the
+    // ones of the journalled pages
+    //
 
     TJournalReadResult result;
-    result.MissingRanges = std::move(lookup.MissingRanges);
+    TVector<TPageRangeView> journalViews;
+    SplitPageRangeViews(
+        rangeViews,
+        lookup,
+        &journalViews,
+        &result.MissingRanges);
 
     //
     // Answer at once when no requested page is in the journal - there is
     // nothing to read from the data store
     //
 
-    if (lookup.Mappings.empty()) {
-        NProto::TReadPagesResponse response;
-        response.SetLastAckedLogSequenceNumber(lookup.LastIndexedLsn);
-        result.Future = MakeFuture(std::move(response));
+    if (journalViews.empty()) {
+        result.Future = MakeFuture<TResult>(lookup.LastIndexedLsn);
         return result;
     }
 
@@ -926,59 +974,47 @@ TResultOrError<TJournalReadResult> TJournal::Read(
 
     result.Future = future.Apply(
         [lsnBarrierGuard = std::move(lsnBarrierGuard),
-         lookup = std::move(lookup)](const auto& future)
+         journalViews = std::move(journalViews),
+         lastIndexedLsn = lookup.LastIndexedLsn](const auto& future)
         {
             // Release the flushed lsn when the read is done and not when the
             // callback object is destroyed, which can be much later
             auto guard = std::move(*lsnBarrierGuard);
 
-            return OnRead(lookup, future.GetValue());
+            return OnRead(journalViews, lastIndexedLsn, future.GetValue());
         });
 
     return result;
 }
 
-NProto::TReadPagesResponse TJournal::OnRead(
-    const TLogPageIndex::TLookupResult& lookup,
+TResultOrError<ui64> TJournal::OnRead(
+    const TVector<TPageRangeView>& journalViews,
+    ui64 lastIndexedLsn,
     const TResultOrError<TVector<TBuffer>>& buffersOrError)
 {
     if (HasError(buffersOrError)) {
-        return TErrorResponse(buffersOrError.GetError());
+        return buffersOrError.GetError();
     }
 
-    //
-    // Fill the response with the content of the journalled pages and the lsn
-    // the page index was looked up at
-    //
-
-    NProto::TReadPagesResponse response;
-    response.SetLastAckedLogSequenceNumber(lookup.LastIndexedLsn);
-
-    size_t bufferCount = 0;
-    auto error = FillPageGroups(
-        lookup.Mappings,
-        buffersOrError.GetResult(),
-        0, /* firstBufferIndex */
-        &bufferCount,
-        response.MutablePageGroups());
-
+    // The pages are in the order of the mappings, as the views are
+    auto error = CopyPages(buffersOrError.GetResult(), journalViews);
     if (HasError(error)) {
-        return TErrorResponse(std::move(error));
+        return error;
     }
 
-    return response;
+    return lastIndexedLsn;
 }
 
-NProto::TReadJournalTailResponse TJournal::ReadTail(
-    NProto::TReadJournalTailRequest request) const
+TResultOrError<TJournalTail> TJournal::ReadTail(
+    ui64 afterLsn,
+    ui32 maxRecordCount) const
 {
     //
     // Pin the flushed lsn, at least at the lsn the reader asks from, so that
     // the records past it stay in the journal until the read is done
     //
 
-    auto lsnBarrierGuard =
-        FlushedLsnBarrier->AcquireAtLeast(request.GetAfterLogSequenceNumber());
+    auto lsnBarrierGuard = FlushedLsnBarrier->AcquireAtLeast(afterLsn);
 
     //
     // Walk the ready records that follow each other unbroken past the pinned
@@ -987,50 +1023,47 @@ NProto::TReadJournalTailResponse TJournal::ReadTail(
     //
 
     ui64 lsnLowWatermark = LsnLowWatermark.load(std::memory_order_acquire);
-    ui64 afterLsn = Max(lsnBarrierGuard.GetLsn(), lsnLowWatermark);
+    ui64 firstLsn = Max(lsnBarrierGuard.GetLsn(), lsnLowWatermark);
 
     auto records = LogRecordChain.GetReadyRun(
-        afterLsn,
+        firstLsn,
         Max<ui64>() /* maxLsn */,
-        request.GetMaxRecordCount());
+        maxRecordCount);
 
     //
-    // Fill the response with the records and their page contents
+    // Fill the tail with the records and their page contents
     //
 
-    NProto::TReadJournalTailResponse response;
-    response.SetLsnLowWatermark(lsnLowWatermark);
+    TJournalTail tail{.LsnLowWatermark = lsnLowWatermark};
+    tail.Records.reserve(records.size());
 
     for (const auto& record: records) {
-        auto& journalRecord = *response.AddRecords();
-        journalRecord.SetLogSequenceNumber(record->Lsn);
-        journalRecord.SetPrevLogSequenceNumber(record->PrevLsn);
+        auto& journalRecord = tail.Records.emplace_back();
+        journalRecord.Lsn = record->Lsn;
+        journalRecord.PrevLsn = record->PrevLsn;
 
-        auto error = ReadPageGroups(
-            record->PageMappings,
-            journalRecord.MutablePageGroups());
+        auto error =
+            ReadPageRanges(record->PageMappings, &journalRecord.Ranges);
 
         if (HasError(error)) {
-            return TErrorResponse(std::move(error));
+            return error;
         }
     }
 
-    return response;
+    return tail;
 }
 
-NProto::TAdvanceLsnLowWatermarkResponse TJournal::AdvanceLsnLowWatermark(
-    NProto::TAdvanceLsnLowWatermarkRequest request)
+NProto::TError TJournal::AdvanceLsnLowWatermark(ui64 lsnLowWatermark)
 {
     //
     // Reject a watermark past the last indexed lsn - the writer may only ack
     // what the journal has indexed
     //
 
-    const ui64 lsnLowWatermark = request.GetLsnLowWatermark();
     const ui64 lastIndexedLsn = LogPageIndex.GetLastIndexedLsn();
 
     if (lsnLowWatermark > lastIndexedLsn) {
-        return TErrorResponse(
+        return MakeError(
             E_ARGUMENT,
             TStringBuilder()
                 << "lsn low watermark " << lsnLowWatermark
@@ -1043,7 +1076,7 @@ NProto::TAdvanceLsnLowWatermarkResponse TJournal::AdvanceLsnLowWatermark(
     //
 
     if (AdvancingLsnLowWatermark.exchange(true, std::memory_order_acquire)) {
-        return TErrorResponse(
+        return MakeError(
             E_REJECTED,
             TStringBuilder() << "another advance to lsn low watermark "
                              << lsnLowWatermark << " is already in progress");
@@ -1054,7 +1087,7 @@ NProto::TAdvanceLsnLowWatermarkResponse TJournal::AdvanceLsnLowWatermark(
     };
 
     if (lsnLowWatermark <= LsnLowWatermark.load(std::memory_order_acquire)) {
-        return TErrorResponse(S_ALREADY);
+        return MakeError(S_ALREADY);
     }
 
     //
@@ -1069,7 +1102,7 @@ NProto::TAdvanceLsnLowWatermarkResponse TJournal::AdvanceLsnLowWatermark(
 
     auto future = MetaStore->WriteMeta(SerializeMetadata(metadata));
     if (const auto& error = Executor->WaitFor(future); HasError(error)) {
-        return TErrorResponse(error);
+        return error;
     }
 
     LsnLowWatermark.store(lsnLowWatermark, std::memory_order_release);
@@ -1130,13 +1163,12 @@ TResultOrError<TJournalRecords> TJournal::GetRecordsToFlush(
     // for all the records, not one per record
     //
 
-    auto future = DataStore->Read(locations);
-    const auto& response = Executor->WaitFor(future);
+    auto response = Executor->ExtractResponse(DataStore->Read(locations));
     if (HasError(response)) {
         return response.GetError();
     }
 
-    const auto& buffers = response.GetResult();
+    auto buffers = response.ExtractResult();
 
     TJournalRecords result;
     result.reserve(records.size());
@@ -1144,16 +1176,16 @@ TResultOrError<TJournalRecords> TJournal::GetRecordsToFlush(
     size_t bufferIndex = 0;
     for (const auto& record: records) {
         auto& journalRecord = result.emplace_back();
-        journalRecord.SetLogSequenceNumber(record->Lsn);
-        journalRecord.SetPrevLogSequenceNumber(record->PrevLsn);
+        journalRecord.Lsn = record->Lsn;
+        journalRecord.PrevLsn = record->PrevLsn;
 
         size_t bufferCount = 0;
-        auto error = FillPageGroups(
+        auto error = FillPageRanges(
             record->PageMappings,
             buffers,
             bufferIndex,
             &bufferCount,
-            journalRecord.MutablePageGroups());
+            &journalRecord.Ranges);
 
         if (HasError(error)) {
             return error;
@@ -1165,9 +1197,21 @@ TResultOrError<TJournalRecords> TJournal::GetRecordsToFlush(
     return result;
 }
 
-void TJournal::MarkRecordAsFlushed(ui64 lsn)
+void TJournal::MarkRecordsAsFlushed(
+    ui64 lastFlushedLsn,
+    const TVector<TPageRangeRef>& ranges)
 {
-    FlushedLsnBarrier->Advance(lsn);
+    FlushedLsnBarrier->Advance(lastFlushedLsn);
+
+    //
+    // Erase the flushed records from the page index right away, without
+    // waiting for the readers: a lookup skips the flushed records anyway,
+    // and the reader takes their pages from the device. The pages in the
+    // journal stay until CleanupFlushedRecords, for the readers that have
+    // looked them up already
+    //
+
+    LogPageIndex.EraseBelow(lastFlushedLsn + 1, ranges);
 }
 
 NProto::TError TJournal::CleanupFlushedRecords()
@@ -1187,7 +1231,7 @@ NProto::TError TJournal::CleanupFlushedRecords()
     }
 
     //
-    // Erase them from the chain and the page index, then release their pages
+    // Erase them from the chain, then release their pages.
     //
 
     // The chain holds the records by their lsn
@@ -1204,9 +1248,6 @@ NProto::TError TJournal::CleanupFlushedRecords()
 
     auto erased = recordsOrError.ExtractResult();
 
-    // The index holds the records by their lsn
-    LogPageIndex.EraseBelow(eraseUpToLsn + 1);
-
     //
     // Fail the writers of the stranded records: nobody else answers them.
     // The thread that indexed a chained record sets its promise
@@ -1217,7 +1258,7 @@ NProto::TError TJournal::CleanupFlushedRecords()
             << "record with lsn " << record->Lsn << " chaining from lsn "
             << record->PrevLsn << " can no longer join the chain";
 
-        record->Promise.SetValue(TErrorResponse(E_INVALID_STATE, message));
+        record->Promise.SetValue(MakeError(E_INVALID_STATE, message));
         ReportJournalStrandedRecordDetectedError(message);
     }
 
@@ -1237,23 +1278,25 @@ NProto::TError TJournal::CleanupFlushedRecords()
     return result;
 }
 
-NProto::TError TJournal::ReadPageGroups(
+NProto::TError TJournal::ReadPageRanges(
     const TVector<TPageMapping>& mappings,
-    TDevicePageGroups* pageGroups) const
+    TVector<TPageRange>* ranges) const
 {
-    auto future = DataStore->Read(GetLocations(mappings));
-    const auto& response = Executor->WaitFor(future);
+    auto response =
+        Executor->ExtractResponse(DataStore->Read(GetLocations(mappings)));
     if (HasError(response)) {
         return response.GetError();
     }
 
+    auto buffers = response.ExtractResult();
+
     size_t bufferCount = 0;
-    return FillPageGroups(
+    return FillPageRanges(
         mappings,
-        response.GetResult(),
+        buffers,
         0, /* firstBufferIndex */
         &bufferCount,
-        pageGroups);
+        ranges);
 }
 
 }   // namespace

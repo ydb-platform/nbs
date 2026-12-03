@@ -112,7 +112,8 @@ public:
         auto tabletProxy = CreateIndexTabletProxy(
             Args.StorageConfig,
             Args.TraceSerializer,
-            Args.FileSystemEventHandler);
+            Args.FileSystemEventHandler,
+            Args.RdmaClient);
 
         setup->LocalServices.emplace_back(
             MakeIndexTabletProxyServiceId(),
@@ -331,6 +332,7 @@ public:
                 *appData,
                 *localConfig,
                 config->GetAllowAdditionalSystemTablets(),
+                false, // FileStore nodes do not host BlobDepot
                 config->GetSystemTabletsPriority());
         }
 
@@ -407,6 +409,12 @@ public:
 
 void TActorSystem::Init()
 {
+    // Reuse the startup monitoring's counter tree so Kikimr monitoring keeps
+    // the counters available after handover
+    if (Args.StartupCounters) {
+        Counters = Args.StartupCounters;
+    }
+
     TKikimrRunConfig runConfig(
         *Args.AppConfig,
         Args.NodeId,

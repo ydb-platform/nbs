@@ -47,6 +47,7 @@ using TCritEventParams =
     xxx(DiskRegistryInitialAgentRejectionThresholdExceeded)                    \
     xxx(DiskAgentInconsistentMultiWriteResponse)                               \
     xxx(WrongCellIdInDescribeVolume)                                           \
+    xxx(IcV2ListenerFailure)                                                   \
     xxx(DiskRegistryStateIntegrityBroken)                                      \
     xxx(DiskRegistryPurgeDeviceError)                                          \
     xxx(CompressionChunkNotFound)                                              \
@@ -116,6 +117,8 @@ using TCritEventParams =
     xxx(BlockChecksumAbsent)                                                   \
     xxx(CleanupBlobMetaBlocksMismatch)                                         \
     xxx(ServiceProxyReceivedUnknownCookie)                                     \
+    xxx(CellProxyEmptyService)                                                 \
+    xxx(CellProxyEmptyConnection)                                              \
     xxx(Bug) /* General software bug event.                                    \
                 Used for non-specialized or unclassified errors. */            \
     // BLOCKSTORE_IMPOSSIBLE_EVENTS

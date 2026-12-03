@@ -301,6 +301,8 @@ void TPartitionActor::FillDescribeBlocksResponse(
         blobPiece->SetBSGroupId(
             Info()->GroupFor(blobId.Channel(), blobId.Generation()));
 
+        blobPiece->MutableNotCompressedMarker();
+
         do {
             auto blobOffset = iter->BlobOffset;
             auto blockIndex = iter->BlockIndex;

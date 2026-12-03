@@ -16,9 +16,9 @@ SRCS(
     compressed_bitmap.cpp
     compressed_bitmap_serialization.cpp
     concurrent_queue.cpp
+    connection_handler.cpp
     context.cpp
     disjoint_interval_map.cpp
-    endpoint_handler.cpp
     error.cpp
     file_io_service.cpp
     format.cpp
@@ -26,6 +26,7 @@ SRCS(
     helpers.cpp
     history.cpp
     hostname.cpp
+    ip_address.cpp
     lru_cache.cpp
     media.cpp
     numeric.cpp
@@ -59,6 +60,7 @@ PEERDIR(
 
     library/cpp/deprecated/atomic
     library/cpp/digest/crc32c
+    library/cpp/ipv6_address
     library/cpp/json/writer
     library/cpp/logger
     library/cpp/lwtrace
@@ -77,5 +79,6 @@ RECURSE(
 
 RECURSE_FOR_TESTS(
     bench
+    gtest
     ut
 )

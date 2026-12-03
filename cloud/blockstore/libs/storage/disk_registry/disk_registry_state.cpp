@@ -5918,6 +5918,23 @@ NProto::TError TDiskRegistryState::UpdateCmsHostState(
             stateMessage << " (" << customMessage << ")";
         }
         ChangeAgentState(*agent, newState, now, stateMessage);
+    } else if (
+        StorageConfig->GetDiskRegistryBreakDevicesOnRemoveUnavailableHost() &&
+        newState == NProto::AGENT_STATE_WARNING && !HasError(result))
+    {
+        TStringBuilder stateMessage;
+        stateMessage << "cms remove unavailable host action";
+        if (!customMessage.empty()) {
+            stateMessage << " (" << customMessage << ")";
+        }
+
+        for (auto& device: *agent->MutableDevices()) {
+            if (device.GetState() != NProto::DEVICE_STATE_ERROR &&
+                FindDisk(device.GetDeviceUUID()))
+            {
+                SetDeviceErrorState(device, now, stateMessage);
+            }
+        }
     }
 
     agent->SetCmsTs(cmsTs.MicroSeconds());

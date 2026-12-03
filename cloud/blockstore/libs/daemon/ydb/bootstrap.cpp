@@ -8,9 +8,8 @@
 #include <cloud/blockstore/libs/cells/impl/cell_manager.h>
 #include <cloud/blockstore/libs/cells/impl/mon.h>
 #include <cloud/blockstore/libs/common/caching_allocator.h>
-#include <cloud/blockstore/libs/config/blockstore_config.h>
+#include <cloud/blockstore/libs/config/blockstore_config_management.h>
 #include <cloud/blockstore/libs/config/blockstore_config_provider_private.h>
-#include <cloud/blockstore/libs/config/helpers.h>
 #include <cloud/blockstore/libs/config/opaque_config_parser.h>
 #include <cloud/blockstore/libs/diagnostics/block_digest.h>
 #include <cloud/blockstore/libs/diagnostics/config.h>
@@ -24,7 +23,7 @@
 #include <cloud/blockstore/libs/discovery/healthcheck.h>
 #include <cloud/blockstore/libs/discovery/ping.h>
 #include <cloud/blockstore/libs/endpoints/endpoint_events.h>
-#include <cloud/blockstore/libs/icv2/iface/data_endpoint_factory_stub.h>
+#include <cloud/blockstore/libs/icv2/service/service.h>
 #include <cloud/blockstore/libs/kikimr/components.h>
 #include <cloud/blockstore/libs/kms/iface/compute_client.h>
 #include <cloud/blockstore/libs/kms/iface/key_provider.h>
@@ -51,6 +50,7 @@
 #include <cloud/blockstore/libs/service_local/storage_null.h>
 #include <cloud/blockstore/libs/spdk/iface/env.h>
 #include <cloud/blockstore/libs/spdk/iface/env_stub.h>
+#include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/core/block_digest_factory.h>
 #include <cloud/blockstore/libs/storage/core/manually_preempted_volumes.h>
 #include <cloud/blockstore/libs/storage/core/partition_budget_manager.h>
@@ -75,6 +75,7 @@
 #include <cloud/storage/core/libs/iam/iface/client.h>
 #include <cloud/storage/core/libs/iam/iface/config.h>
 #include <cloud/storage/core/libs/io_uring/service.h>
+#include <cloud/storage/core/libs/icv2/actors/address_resolver.h>
 #include <cloud/storage/core/libs/kikimr/actorsystem.h>
 #include <cloud/storage/core/libs/kikimr/config_dispatcher_helpers.h>
 #include <cloud/storage/core/libs/kikimr/node.h>
@@ -150,20 +151,28 @@ public:
         Impl.reset();
     }
 
-    auto StartEndpoint(TString host, ui32 port)
+    auto StartEndpoint(TString host, ui32 port, TBuffer externalData)
         -> NThreading::TFuture<NCloud::NStorage::NRdma::IClientEndpointPtr>
         override
     {
-        return Impl->StartEndpoint(std::move(host), port);
+        return Impl->StartEndpoint(
+            std::move(host),
+            port,
+            std::move(externalData));
     }
 
     auto StartEndpoint(
         TString host,
         ui32 port,
-        NCloud::IClientEndpointHandlerPtr handler)
+        NCloud::IClientConnectionHandlerPtr handler,
+        TBuffer externalData)
         -> TResultOrError<NCloud::NStorage::NRdma::IClientEndpointPtr> override
     {
-        return Impl->StartEndpoint(std::move(host), port, std::move(handler));
+        return Impl->StartEndpoint(
+            std::move(host),
+            port,
+            std::move(handler),
+            std::move(externalData));
     }
 
     void DumpHtml(IOutputStream& out) const override
@@ -676,34 +685,33 @@ void TBootstrapYdb::InitKikimrService()
 
     STORAGE_INFO("CMS configs initialized");
 
-    auto startupBlockstoreConfigProto = ConfigInitializer->GetCurrentBlockstoreConfig();
+    NProto::TBlockstoreConfig startupBlockstoreConfigProto;
     if (ConfigInitializer->GetDynamicYamlConfigurationStaticallyEnabled()) {
-        NormalizeDynamicBlockstoreConfig(
-            staticBlockstoreConfig,
-            cmsBlockstoreConfig);
-
         TBlockstoreConfigExtraParameters extraParameters;
         extraParameters.DiskAgent.Rack = ConfigInitializer->DiskAgentConfig->GetRack();
         extraParameters.DiskAgent.NetworkMbitThroughput =
             ConfigInitializer->DiskAgentConfig->GetNetworkMbitThroughput();
 
-        StartupBlockstoreConfig = MakeBlockstoreConfig(
+        auto startupConfig = MakeStartupBlockstoreConfig(
             staticBlockstoreConfig,
             cmsBlockstoreConfig,
             ConfigInitializer->StorageConfigControls,
             std::move(extraParameters));
+        startupBlockstoreConfigProto = std::move(startupConfig.Proto);
+        StartupBlockstoreConfig = std::move(startupConfig.Config);
 
         StartupBlockstoreConfig->GetStorageConfig()->UpdateControlsDefaults();
 
         STORAGE_INFO(
-            (cmsBlockstoreConfig.ByteSizeLong()
+            (startupConfig.HasDynamicOverrides
                  ? "Applied startup PrivateDatabaseConfig"
                  : "No startup PrivateDatabaseConfig applied; "
                    "using configuration after CMS"));
     } else {
+        startupBlockstoreConfigProto =
+            ConfigInitializer->GetCurrentBlockstoreConfig();
         StartupBlockstoreConfig = MakeBlockstoreConfig(
             startupBlockstoreConfigProto,
-            /*dynamicConfig=*/{},
             *ConfigInitializer->StorageConfig,
             *ConfigInitializer->DiskAgentConfig);
     }
@@ -990,7 +998,10 @@ void TBootstrapYdb::InitKikimrService()
 
     STORAGE_INFO("Local NVMe service initialized");
 
+    const bool temporaryServer = ConfigInitializer->Options->TemporaryServer;
+
     const bool isHiveLocalServiceEnabled =
+        !temporaryServer &&
         !StartupBlockstoreConfig->GetStorageConfig()->GetDisableLocalService() &&
         !ConfigInitializer->HostPerformanceProfile.IsTightServiceMemoryPlatform;
 
@@ -1026,7 +1037,7 @@ void TBootstrapYdb::InitKikimrService()
     args.NvmeManager = NvmeManager;
     args.UserCounterProviders = {VolumeStats->GetUserCounters()};
     args.IsDiskRegistrySpareNode = [&] {
-            if (isHiveLocalServiceEnabled) {
+            if (isHiveLocalServiceEnabled || temporaryServer) {
                 return false;
             }
 
@@ -1041,7 +1052,7 @@ void TBootstrapYdb::InitKikimrService()
     args.VolumeBalancerSwitch = VolumeBalancerSwitch;
     args.EndpointEventHandler = EndpointEventHandler;
     args.RootKmsKeyProvider = RootKmsKeyProvider;
-    args.TemporaryServer = ConfigInitializer->Options->TemporaryServer;
+    args.TemporaryServer = temporaryServer;
     if (StartupBlockstoreConfig->GetCellsConfig()->GetCellsEnabled()) {
         args.CellId = StartupBlockstoreConfig->GetCellsConfig()->GetCellId();
     }
@@ -1154,43 +1165,84 @@ void TBootstrapYdb::InitRdmaRequestServer()
 
 void TBootstrapYdb::SetupCellManager()
 {
-    if (BootstrapConfig->CellsConfig->GetCellsEnabled()) {
-        const auto& grpcConfig =
-            BootstrapConfig->CellsConfig->GetGrpcClientConfig();
-        TVector<NCloud::TCertificateFiles> certList {{
-            .PrivateKeyPath = grpcConfig.GetCertPrivateKeyFile(),
-            .CertChainPath  = grpcConfig.GetCertFile(),
-        }};
+    const auto& cellsConfig = BootstrapConfig->CellsConfig;
+    if (!cellsConfig->GetCellsEnabled()) {
+        CellManager = NCells::CreateCellManagerStub(Service);
+        return;
+    }
 
-        NCloud::ICertificateProviderPtr cellCertProvider;
-        if (!grpcConfig.GetSecurePort()) {
-            cellCertProvider = CreateCertificateProviderStub();
-        } else {
-            Y_ENSURE(
-                certList || grpcConfig.GetRootCertsFile(),
-                "Secure cells port is configured without certificates");
-
-            cellCertProvider = CreateCertificateProvider(
-                CertificateWatcher,
-                grpcConfig.GetRootCertsFile(),
-                std::move(certList));
-        }
-
-        CellManager = CreateCellManager(
-            BootstrapConfig->CellsConfig,
+    NIcV2::IServicePtr icV2Service;
+    if (!ConfigInitializer->Options->TemporaryServer &&
+        cellsConfig->GetIcV2Config().GetEnabled())
+    {
+        IcV2DnsThreadPool = CreateThreadPool("ICV2Dns", 1);
+        auto resolver = NCloud::NIcV2::CreateAddressResolver(
+            ActorSystem,
+            IcV2DnsThreadPool);
+        IcV2AddressResolver = resolver;
+        auto [service, error] = NIcV2::CreateService(
+            cellsConfig,
+            Service,
+            std::move(resolver),
             Timer,
             Scheduler,
             Logging,
-            Monitoring,
-            GetTraceSerializer(),
-            ServerStats,
-            std::move(cellCertProvider),
-            RdmaClient,
-            NIcV2::CreateDataEndpointFactoryStub(),
-            Service);
-    } else {
-        CellManager = NCells::CreateCellManagerStub(Service);
+            Monitoring->GetCounters()
+                ->GetSubgroup("counters", "blockstore")
+                ->GetSubgroup("component", "icv2"));
+        Y_ENSURE(
+            !HasError(error),
+            "IC V2 initialization failed: " << FormatError(error));
+        icV2Service = std::move(service);
     }
+
+    const auto& grpcConfig = cellsConfig->GetGrpcClientConfig();
+    TVector<NCloud::TCertificateFiles> certList{{
+        .PrivateKeyPath = grpcConfig.GetCertPrivateKeyFile(),
+        .CertChainPath = grpcConfig.GetCertFile(),
+    }};
+
+    NCloud::ICertificateProviderPtr cellCertProvider;
+    if (!grpcConfig.GetSecurePort()) {
+        cellCertProvider = CreateCertificateProviderStub();
+    } else {
+        Y_ENSURE(
+            certList || grpcConfig.GetRootCertsFile(),
+            "Secure cells port is configured without certificates");
+
+        cellCertProvider = CreateCertificateProvider(
+            CertificateWatcher,
+            grpcConfig.GetRootCertsFile(),
+            std::move(certList));
+    }
+
+    CellManager = CreateCellManager(
+        cellsConfig,
+        Timer,
+        Scheduler,
+        Logging,
+        Monitoring,
+        GetTraceSerializer(),
+        ServerStats,
+        std::move(cellCertProvider),
+        RdmaClient,
+        icV2Service,
+        Service);
+    IcV2Service = std::move(icV2Service);
+}
+
+void TBootstrapYdb::SetupCellProxy()
+{
+    if (!ActorSystem) {
+        STORAGE_INFO(
+            "CellProxy initialization skipped: ActorSystem is not available");
+        return;
+    }
+
+    ActorSystem->Send(
+        NStorage::MakeCellProxyServiceId(),
+        std::make_unique<NStorage::TEvCellProxy::TEvInitializeRequest>(
+            CellManager));
 }
 
 void TBootstrapYdb::SetupCellMonitoringActor()

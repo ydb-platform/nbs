@@ -75,7 +75,8 @@ void TDescribeBaseDiskBlocksActor::ReplyAndDie(
 
     auto response = std::make_unique<TEvent>(
         std::move(error),
-        std::move(BlockMarks));
+        std::move(BlockMarks),
+        std::move(BlobId2CompressionMetadata));
 
     NCloud::Reply(ctx, *RequestInfo, std::move(response));
     Die(ctx);
@@ -179,6 +180,12 @@ void TDescribeBaseDiskBlocksActor::ProcessDescribeBlocksResponse(
     for (const auto& piece: record.GetBlobPieces()) {
         const auto& blobId = LogoBlobIDFromLogoBlobID(piece.GetBlobId());
         const ui32 group = piece.GetBSGroupId();
+
+        BlobId2CompressionMetadata.emplace(
+            blobId,
+            piece.HasCompressedMetadata()
+                ? std::make_optional(piece.GetCompressedMetadata())
+                : std::nullopt);
 
         for (const auto& range: piece.GetRanges()) {
             for (size_t i = 0; i < range.GetBlocksCount(); ++i) {

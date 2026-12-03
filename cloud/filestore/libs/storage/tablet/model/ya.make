@@ -45,7 +45,6 @@ SRCS(
     split_range.cpp
     throttler_logger.cpp
     throttling_policy.cpp
-    truncate_queue.cpp
     xattr_acl_helpers.cpp
 )
 
@@ -58,6 +57,7 @@ PEERDIR(
     cloud/storage/core/libs/common
     cloud/storage/core/libs/tablet/model
     cloud/storage/core/libs/throttling
+    cloud/storage/core/protos
 
     library/cpp/containers/intrusive_rb_tree
     library/cpp/containers/stack_vector

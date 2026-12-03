@@ -2,8 +2,8 @@
 
 #include "helpers.h"
 
-#include <cloud/filestore/libs/service/error.h>
-#include <cloud/filestore/libs/service/filestore.h>
+#include <cloud/storage/core/libs/common/helpers.h>
+#include <cloud/storage/core/libs/filesystem/error.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
@@ -43,6 +43,34 @@ TNodeTableSlot Convert(const NProto::TNodeAttr& attr)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+/* static */ ui64 TNodeTable::CalcRequiredPageCount(
+    ui64 nodesPerGroup,
+    ui32 pageSize)
+{
+    ui64 totalPageCount = 0;
+
+    //
+    // FormatPage.
+    //
+
+    totalPageCount += 1;
+
+    //
+    // Slots.
+    //
+
+    {
+        const ui64 slotsPerPage = pageSize / NodeSlotSize;
+        const ui64 pageCount =
+            Min(RoundUp(nodesPerGroup, slotsPerPage),
+                (NodeTableSize / pageSize) * slotsPerPage) /
+            slotsPerPage;
+        totalPageCount += pageCount;
+    }
+
+    return totalPageCount;
+}
+
 ui64 TNodeTable::Init(
     ui64 nodesPerGroup,
     ui64 firstPageNo,
@@ -52,12 +80,11 @@ ui64 TNodeTable::Init(
 
     PageSize = pageStore->GetPageSize();
     ui64 totalPageCount = 0;
-    {
-        const ui64 pageCount = FormatPage.Init(firstPageNo, pageStore);
 
-        totalPageCount += pageCount;
-        firstPageNo += pageCount;
-    }
+    FormatPage.Init(firstPageNo, pageStore);
+
+    totalPageCount += 1;
+    firstPageNo += 1;
 
     {
         debuilder.RegisterOffset("Slots", firstPageNo);
@@ -140,25 +167,25 @@ NProto::TError TNodeTable::UpdateNode(
         return error;
     }
 
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MODE)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MODE)) {
         slot.Mode = update.GetMode();
     }
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_UID)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_UID)) {
         slot.Uid = update.GetUid();
     }
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_GID)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_GID)) {
         slot.Gid = update.GetGid();
     }
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_ATIME)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_ATIME)) {
         slot.ATime = update.GetATime();
     }
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MTIME)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MTIME)) {
         slot.MTime = update.GetMTime();
     }
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_CTIME)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_CTIME)) {
         slot.CTime = update.GetCTime();
     }
-    if (HasFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_SIZE)) {
+    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_SIZE)) {
         if (slot.Size > update.GetSize()) {
             for (ui64 offset = RoundUp(update.GetSize(), PageSize);
                     offset < slot.Size; offset += PageSize)

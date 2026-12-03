@@ -880,51 +880,6 @@ bool TIndexTabletDatabase::ReadNodeRefVers(
     return true;
 }
 
-void TIndexTabletDatabase::WriteTruncateQueueEntry(ui64 nodeId, TByteRange range)
-{
-    using TTable = TIndexTabletSchema::TruncateQueue;
-
-    NProto::TTruncateEntry entry;
-    entry.SetNodeId(nodeId);
-    entry.SetOffset(range.Offset);
-    entry.SetLength(range.Length);
-
-    Table<TTable>()
-        .Key(nodeId)
-        .Update(NIceDb::TUpdate<TTable::Proto>(entry));
-}
-
-void TIndexTabletDatabase::DeleteTruncateQueueEntry(ui64 nodeId)
-{
-    using TTable = TIndexTabletSchema::TruncateQueue;
-
-    Table<TTable>()
-        .Key(nodeId)
-        .Delete();
-}
-
-bool TIndexTabletDatabase::ReadTruncateQueue(TVector<NProto::TTruncateEntry>& entries)
-{
-    using TTable = TIndexTabletSchema::TruncateQueue;
-
-    auto it = Table<TTable>()
-        .Select();
-
-    if (!it.IsReady()) {
-        return false;   // not ready
-    }
-
-    while (it.IsValid()) {
-        entries.emplace_back(it.GetValue<TTable::Proto>());
-
-        if (!it.Next()) {
-            return false; // not ready
-        }
-    }
-
-    return true;
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 // Sessions
 
@@ -1315,7 +1270,8 @@ void TIndexTabletDatabase::WriteMixedBlocks(
     const TPartialBlobId& blobId,
     const TBlockList& blockList,
     ui32 garbageBlocks,
-    ui32 checkpointBlocks)
+    ui32 checkpointBlocks,
+    const NCloud::NProto::TBlobCompressionInfo* compressionInfo)
 {
     using TTable = TIndexTabletSchema::MixedBlocks;
 
@@ -1335,6 +1291,13 @@ void TIndexTabletDatabase::WriteMixedBlocks(
             NIceDb::TUpdate<TTable::GarbageBlocksCount>(garbageBlocks),
             NIceDb::TUpdate<TTable::CheckpointBlocksCount>(checkpointBlocks)
         );
+
+    if (compressionInfo) {
+        Table<TTable>()
+            .Key(rangeId, blobId.CommitId(), blobId.UniqueId())
+            .Update(
+                NIceDb::TUpdate<TTable::CompressionInfo>(*compressionInfo));
+    }
 }
 
 void TIndexTabletDatabase::DeleteMixedBlocks(
@@ -1379,11 +1342,19 @@ bool TIndexTabletDatabase::ReadMixedBlocks(
 
         TBlockList blockList { std::move(blocks), std::move(deletionMarkers) };
 
+        std::unique_ptr<NCloud::NProto::TBlobCompressionInfo> compressionInfo;
+        if (it.HaveValue<TTable::CompressionInfo>()) {
+            compressionInfo =
+                std::make_unique<NCloud::NProto::TBlobCompressionInfo>(
+                    it.GetValue<TTable::CompressionInfo>());
+        }
+
         blob = TMixedBlob{
             blobId,
             std::move(blockList),
             it.GetValue<TTable::GarbageBlocksCount>(),
-            it.GetValue<TTable::CheckpointBlocksCount>()};
+            it.GetValue<TTable::CheckpointBlocksCount>(),
+            std::move(compressionInfo)};
     }
 
     return true;
@@ -1419,12 +1390,20 @@ bool TIndexTabletDatabase::ReadMixedBlocks(
 
         TBlockList blockList { std::move(blocks), std::move(deletionMarkers) };
 
+        std::unique_ptr<NCloud::NProto::TBlobCompressionInfo> compressionInfo;
+        if (it.HaveValue<TTable::CompressionInfo>()) {
+            compressionInfo =
+                std::make_unique<NCloud::NProto::TBlobCompressionInfo>(
+                    it.GetValue<TTable::CompressionInfo>());
+        }
+
         blobs.emplace_back(
             TMixedBlob{
                 blobId,
                 std::move(blockList),
                 it.GetValue<TTable::GarbageBlocksCount>(),
-                it.GetValue<TTable::CheckpointBlocksCount>()});
+                it.GetValue<TTable::CheckpointBlocksCount>(),
+                std::move(compressionInfo)});
 
         if (!it.Next()) {
             return false;   // not ready

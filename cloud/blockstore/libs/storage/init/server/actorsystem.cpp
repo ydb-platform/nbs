@@ -1,9 +1,10 @@
 #include "actorsystem.h"
 
-#include <cloud/blockstore/libs/config/helpers.h>
+#include <cloud/blockstore/libs/config/blockstore_config_management.h>
 #include <cloud/blockstore/libs/config/opaque_config_parser.h>
 #include <cloud/blockstore/libs/configs_manager/configs_manager.h>
 #include <cloud/blockstore/libs/kikimr/components.h>
+#include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/api/disk_agent.h>
 #include <cloud/blockstore/libs/storage/api/disk_registry.h>
 #include <cloud/blockstore/libs/storage/api/disk_registry_proxy.h>
@@ -14,6 +15,7 @@
 #include <cloud/blockstore/libs/storage/api/undelivered.h>
 #include <cloud/blockstore/libs/storage/api/volume_balancer.h>
 #include <cloud/blockstore/libs/storage/api/volume_proxy.h>
+#include <cloud/blockstore/libs/storage/cell_proxy/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/disk_agent/disk_agent.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/config.h>
@@ -158,6 +160,7 @@ public:
                     CreateConfigsManager({
                         .ConfigHolder = Args.ConfigHolder,
                         .StaticConfig = Args.StaticBlockstoreConfigProto,
+                        .StartupConfig = Args.StartupBlockstoreConfigProto,
                         .InitialDynamicConfig = Args.CmsBlockstoreConfig,
                         .StorageConfigControls =
                             storageConfig->GetControls(),
@@ -176,6 +179,18 @@ public:
             MakeSSProxyServiceId(),
             TActorSetupCmd(
                 ssProxy.release(),
+                TMailboxType::Revolving,
+                appData->UserPoolId));
+
+        //
+        // CellProxy is initialized once the cell manager has started.
+        //
+
+        auto cellProxy = CreateCellProxy();
+        setup->LocalServices.emplace_back(
+            MakeCellProxyServiceId(),
+            TActorSetupCmd(
+                cellProxy.release(),
                 TMailboxType::Revolving,
                 appData->UserPoolId));
 
@@ -567,6 +582,7 @@ public:
                 *appData,
                 *localConfig,
                 StorageConfig->GetAllowAdditionalSystemTablets(),
+                StorageConfig->GetAllowBlobDepotTablets(),
                 StorageConfig->GetSystemTabletsPriority());
 
             auto tenantPoolConfig =

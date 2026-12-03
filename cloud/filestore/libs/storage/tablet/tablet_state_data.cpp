@@ -77,12 +77,6 @@ NProto::TError TIndexTabletState::Truncate(
     }
 
     TByteRange range(targetSize, currentSize - targetSize, GetBlockSize());
-
-    if (TruncateBlocksThreshold && range.BlockCount() > TruncateBlocksThreshold) {
-        EnqueueTruncateOp(nodeId, range);
-        return {};
-    }
-
     return TruncateRange(db, nodeId, commitId, range);
 }
 
@@ -204,7 +198,7 @@ NProto::TError TIndexTabletState::DeleteRange(
             SplitRange(
                 range.FirstAlignedBlock(),
                 deletedBlockCount,
-                BlockGroupSize,
+                GetBlockGroupSize(),
                 [&] (ui32 blockOffset, ui32 blocksCount) {
                     MarkMixedBlocksDeleted(
                         db,
@@ -231,43 +225,6 @@ NProto::TError TIndexTabletState::DeleteRange(
         range.Length);
 
     return {};
-}
-
-void TIndexTabletState::EnqueueTruncateOp(ui64 nodeId, TByteRange range)
-{
-    Impl->TruncateQueue.EnqueueOperation(nodeId, range);
-}
-
-TTruncateQueue::TEntry TIndexTabletState::DequeueTruncateOp()
-{
-    TABLET_VERIFY(Impl->TruncateQueue.HasPendingOperations());
-    return Impl->TruncateQueue.DequeueOperation();
-}
-
-bool TIndexTabletState::HasPendingTruncateOps() const
-{
-    return Impl->TruncateQueue.HasPendingOperations();
-}
-
-void TIndexTabletState::CompleteTruncateOp(ui64 nodeId)
-{
-    Impl->TruncateQueue.CompleteOperation(nodeId);
-}
-
-void TIndexTabletState::AddTruncate(IIndexTabletDatabase& db, ui64 nodeId, TByteRange range)
-{
-    EnqueueTruncateOp(nodeId, range);
-    db.WriteTruncateQueueEntry(nodeId, range);
-}
-
-void TIndexTabletState::DeleteTruncate(IIndexTabletDatabase& db, ui64 nodeId)
-{
-    db.DeleteTruncateQueueEntry(nodeId);
-}
-
-bool TIndexTabletState::HasActiveTruncateOp(ui64 nodeId) const
-{
-    return Impl->TruncateQueue.HasActiveOperation(nodeId);
 }
 
 bool TIndexTabletState::IsWriteAllowed(
@@ -851,6 +808,7 @@ bool TIndexTabletState::LoadMixedBlocks(INodeIndexTabletDatabase& db, ui32 range
             rangeId,
             blob.BlobId,
             std::move(blob.BlockList),
+            std::move(blob.CompressionInfo),
             TMixedBlobStats {
                 blob.GarbageBlocks,
                 blob.CheckpointBlocks
@@ -908,7 +866,13 @@ void TIndexTabletState::WriteMixedBlocks(
         block,
         blocksCount,
         GetAllocator(EAllocatorTag::BlockList));
-    db.WriteMixedBlocks(rangeId, blobId, blockList, 0, 0);
+    db.WriteMixedBlocks(
+        rangeId,
+        blobId,
+        blockList,
+        0,
+        0,
+        nullptr /* compressionInfo */);
 
     IncrementMixedBlobsCount(db);
     IncrementMixedBlocksCount(db, blocksCount);
@@ -917,7 +881,8 @@ void TIndexTabletState::WriteMixedBlocks(
         bool added = Impl->MixedBlocks.AddBlocks(
             rangeId,
             blobId,
-            std::move(blockList));
+            std::move(blockList),
+            nullptr /* compressionInfo */);
         TABLET_VERIFY(added);
     }
 
@@ -929,11 +894,13 @@ void TIndexTabletState::WriteMixedBlocks(
 TWriteMixedBlocksResult TIndexTabletState::WriteMixedBlocks(
     IIndexTabletDatabase& db,
     const TPartialBlobId& blobId,
-    /*const*/ TVector<TBlock>& blocks)
+    /*const*/ TVector<TBlock>& blocks,
+    const NCloud::NProto::TBlobCompressionInfo* compressionInfo)
 {
     ui32 rangeId = GetMixedRangeIndex(blocks);
 
-    auto result = WriteMixedBlocks(db, rangeId, blobId, blocks);
+    auto result =
+        WriteMixedBlocks(db, rangeId, blobId, blocks, compressionInfo);
     if (result.NewBlob) {
         AddNewBlob(db, blobId);
     }
@@ -944,7 +911,8 @@ TWriteMixedBlocksResult TIndexTabletState::WriteMixedBlocks(
     IIndexTabletDatabase& db,
     ui32 rangeId,
     const TPartialBlobId& blobId,
-    /*const*/ TVector<TBlock>& blocks)
+    /*const*/ TVector<TBlock>& blocks,
+    const NCloud::NProto::TBlobCompressionInfo* compressionInfo)
 {
     const bool isMixedRangeLoaded = Impl->MixedBlocks.IsLoaded(rangeId);
     if (isMixedRangeLoaded) {
@@ -980,7 +948,8 @@ TWriteMixedBlocksResult TIndexTabletState::WriteMixedBlocks(
         blobId,
         blockList,
         rebaseResult.GarbageBlocksCount,
-        rebaseResult.CheckpointBlocksCount);
+        rebaseResult.CheckpointBlocksCount,
+        compressionInfo);
 
     IncrementMixedBlobsCount(db);
     IncrementMixedBlocksCount(db, blocks.size());
@@ -990,6 +959,7 @@ TWriteMixedBlocksResult TIndexTabletState::WriteMixedBlocks(
             rangeId,
             blobId,
             std::move(blockList),
+            CloneCompressionInfo(compressionInfo),
             TMixedBlobStats {
                 rebaseResult.GarbageBlocksCount,
                 rebaseResult.CheckpointBlocksCount
@@ -1066,8 +1036,8 @@ TVector<TMixedBlobMeta> TIndexTabletState::GetBlobsForCompaction(ui32 rangeId) c
 {
     auto blobs = Impl->MixedBlocks.GetBlobsForCompaction(rangeId);
     for (auto& blob: blobs) {
-        RebaseMixedBlocks(blob.Blocks);
         Impl->LargeBlocks.ApplyDeletionMarkers(blob.Blocks);
+        RebaseMixedBlocks(blob.Blocks);
     }
     return blobs;
 }
@@ -1124,7 +1094,12 @@ bool TIndexTabletState::UpdateBlockLists(
 {
     const auto rangeId = GetMixedRangeIndex(blob.Blocks);
     DeleteMixedBlocks(db, rangeId, blob.BlobId, blob.Blocks);
-    return WriteMixedBlocks(db, rangeId, blob.BlobId, blob.Blocks).NewBlob;
+    return WriteMixedBlocks(
+        db,
+        rangeId,
+        blob.BlobId,
+        blob.Blocks,
+        blob.CompressionInfo.get()).NewBlob;
 }
 
 ui32 TIndexTabletState::CleanupBlockDeletions(
@@ -1158,7 +1133,8 @@ ui32 TIndexTabletState::CleanupBlockDeletions(
             db,
             rangeId,
             blob.BlobMeta.BlobId,
-            blob.BlobMeta.Blocks);
+            blob.BlobMeta.Blocks,
+            blob.BlobMeta.CompressionInfo.get());
 
         deletedGarbageBlocksCount += deleteBlocksResult.GarbageBlocksCount;
         newGarbageBlocksCount += writeBlocksResult.GarbageBlocksCount;
@@ -1299,7 +1275,8 @@ void TIndexTabletState::RewriteMixedBlocks(
         blob.BlobId,
         blockList,
         rebaseResult.GarbageBlocksCount,
-        rebaseResult.CheckpointBlocksCount);
+        rebaseResult.CheckpointBlocksCount,
+        blob.CompressionInfo.get());
 
     if (Impl->MixedBlocks.IsLoaded(rangeId)) {
         bool removed = Impl->MixedBlocks.RemoveBlocks(rangeId, blob.BlobId);
@@ -1309,6 +1286,7 @@ void TIndexTabletState::RewriteMixedBlocks(
             rangeId,
             blob.BlobId,
             std::move(blockList),
+            CloneCompressionInfo(blob.CompressionInfo.get()),
             TMixedBlobStats {
                 rebaseResult.GarbageBlocksCount,
                 rebaseResult.CheckpointBlocksCount
@@ -1353,6 +1331,11 @@ const IBlockLocation2RangeIndex& TIndexTabletState::GetRangeIdHasher() const
     TABLET_VERIFY(Impl->RangeIdHasher);
 
     return *Impl->RangeIdHasher;
+}
+
+ui32 TIndexTabletState::GetBlockGroupSize() const
+{
+    return GetRangeIdHasher().GetBlockGroupSize();
 }
 
 ui32 TIndexTabletState::CalculateMixedIndexRangeGarbageBlockCount(
@@ -1540,7 +1523,7 @@ TIndexTabletState::NextPriorityRangeForCleanup() const
         SplitRange(
             one.BlockIndex,
             one.BlockCount,
-            BlockGroupSize,
+            GetBlockGroupSize(),
             [&] (ui32 blockOffset, ui32 blocksCount) {
                 PriorityRangesForCleanup.push_back({
                     one.NodeId,

@@ -73,6 +73,10 @@ private:
     ui64 InFlightRequestCounter = 0;
 
     TReadDataActorPool ReadDataActorPool;
+    TWriteDataActorPool WriteDataActorPool;
+
+    THashMap<TString, NCloud::NStorage::NRdma::IClientEndpointPtr>
+        RdmaEndpoints;
 
     using TCounterPtr = NMonitoring::TDynamicCounters::TCounterPtr;
 
@@ -95,6 +99,7 @@ private:
     TWriteDataZeroCounters WriteDataZeroCounters;
 
     TCounterPtr ReadDataActorPoolSize;
+    TCounterPtr WriteDataActorPoolSize;
 
     NProto::EServiceState ServiceState = NProto::SERVICE_STATE_UNKNOWN;
 
@@ -132,6 +137,10 @@ private:
 
     void HandleReleaseReadDataActor(
         const TEvServicePrivate::TEvReleaseReadDataActor::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    void HandleReleaseWriteDataActor(
+        const TEvServicePrivate::TEvReleaseWriteDataActor::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     template <typename TMethod>
@@ -264,6 +273,10 @@ private:
         const NActors::TActorContext& ctx);
     void HandleUnregisterLocalFileStore(
         const TEvService::TEvUnregisterLocalFileStoreRequest::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    void HandleUpdateRdmaConnection(
+        const TEvService::TEvUpdateRdmaConnection::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void HandleSessionCreated(
@@ -449,18 +462,6 @@ private:
         TString input);
 
     NActors::IActorPtr CreateListNodesInternalActor(
-        TRequestInfoPtr requestInfo,
-        TString input);
-
-    NActors::IActorPtr CreateSetQuotaActionActor(
-        TRequestInfoPtr requestInfo,
-        TString input);
-
-    NActors::IActorPtr CreateDeleteQuotaActionActor(
-        TRequestInfoPtr requestInfo,
-        TString input);
-
-    NActors::IActorPtr CreateListQuotasActionActor(
         TRequestInfoPtr requestInfo,
         TString input);
 

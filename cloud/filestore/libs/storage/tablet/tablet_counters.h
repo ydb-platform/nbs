@@ -146,6 +146,7 @@ struct TTabletMetrics: TAtomicRefCount<TTabletMetrics>
     std::atomic<i64> UsedSessionsCount{0};
     std::atomic<i64> UsedHandlesCount{0};
     std::atomic<i64> UsedDirectHandlesCount{0};
+    // TODO(#8241): drop 7th byte protection
     std::atomic<i64> SevenBytesHandlesCount{0};
     std::atomic<i64> UsedLocksCount{0};
 
@@ -328,6 +329,8 @@ struct TTabletMetrics: TAtomicRefCount<TTabletMetrics>
     struct TExtraCreateHandleMetrics
     {
         std::atomic<i64> GuestKeepCacheSet{0};
+        // Async replies deferred until a size-changing update completes
+        std::atomic<i64> AsyncDeferredByPendingWrite{0};
     } CreateHandleExtra;
 
     struct TExtraConfirmAddDataMetrics

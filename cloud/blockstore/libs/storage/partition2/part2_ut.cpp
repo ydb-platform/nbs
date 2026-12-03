@@ -794,8 +794,8 @@ public:
                 bSGroupId,
                 false,             // async
                 TInstant::Max(),   // deadline
-                false              // shouldCalculateChecksums
-            );
+                false,             // shouldCalculateChecksums
+                std::nullopt);
         return request;
     }
 
@@ -1091,6 +1091,7 @@ void TTestVolumeProxyActor::HandleDescribeBlocksRequest(
             LogoBlobIDFromLogoBlobID(
                 blobId,
                 piece.MutableBlobId());
+            piece.MutableNotCompressedMarker();
 
             auto& r = *piece.AddRanges();
             r.SetBlobOffset(blob.Offset);
@@ -3823,8 +3824,8 @@ Y_UNIT_TEST_SUITE(TPartition2Test)
             const auto& message = response->Record;
             // Expect that all data is contained in one blob.
             UNIT_ASSERT_VALUES_EQUAL(1, message.BlobPiecesSize());
-
             const auto& blobPiece = message.GetBlobPieces(0);
+            UNIT_ASSERT(blobPiece.HasNotCompressedMarker());
             UNIT_ASSERT_VALUES_EQUAL(2, blobPiece.RangesSize());
             const auto& r1 = blobPiece.GetRanges(0);
             const auto& r2 = blobPiece.GetRanges(1);

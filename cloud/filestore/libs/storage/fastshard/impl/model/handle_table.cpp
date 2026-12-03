@@ -2,11 +2,49 @@
 
 #include "helpers.h"
 
-#include <cloud/filestore/libs/service/error.h>
+#include <cloud/storage/core/libs/filesystem/error.h>
 
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
+
+/* static */ ui64 THandleTable::CalcRequiredPageCount(
+    ui64 nodesPerGroup,
+    ui64 handlesPerGroup,
+    ui32 pageSize)
+{
+    ui64 totalPageCount = 0;
+
+    //
+    // FormatPage.
+    //
+
+    totalPageCount += 1;
+
+    //
+    // Handles.
+    //
+
+    {
+        const ui64 slotsPerPage = pageSize / HandleSlotSize;
+        const ui64 pageCount =
+            RoundUp(handlesPerGroup, slotsPerPage) / slotsPerPage;
+        totalPageCount += pageCount;
+    }
+
+    //
+    // NodeId2HandleCount.
+    //
+
+    {
+        const ui64 slotsPerPage = pageSize / NodeHandlesSlotSize;
+        const ui64 pageCount =
+            RoundUp(nodesPerGroup, slotsPerPage) / slotsPerPage;
+        totalPageCount += pageCount;
+    }
+
+    return totalPageCount;
+}
 
 ui64 THandleTable::Init(
     ui64 nodesPerGroup,
@@ -18,12 +56,11 @@ ui64 THandleTable::Init(
 
     const ui64 pageSize = pageStore->GetPageSize();
     ui64 totalPageCount = 0;
-    {
-        const ui64 pageCount = FormatPage.Init(firstPageNo, pageStore);
 
-        totalPageCount += pageCount;
-        firstPageNo += pageCount;
-    }
+    FormatPage.Init(firstPageNo, pageStore);
+
+    totalPageCount += 1;
+    firstPageNo += 1;
 
     {
         debuilder.RegisterOffset("Handles", firstPageNo);
@@ -135,7 +172,7 @@ NProto::TError THandleTable::Delete(
         writeContext.PageGroups);
 
     if (error.GetCode() == E_FS_NOENT) {
-        return ErrorInvalidHandle(handle);
+        return NFileSystem::ErrorInvalidHandle(handle);
     }
 
     if (HasError(error)) {
@@ -178,7 +215,7 @@ NProto::TError THandleTable::GetNodeIdForLookup(ui64 handle, ui64* nodeId) const
     THandleSlot slot{};
     auto error = Handles->GetForLookup(handle, &slot, &slotNo);
     if (error.GetCode() == E_FS_NOENT) {
-        return ErrorInvalidHandle(handle);
+        return NFileSystem::ErrorInvalidHandle(handle);
     }
 
     if (HasError(error)) {
@@ -199,7 +236,7 @@ NProto::TError THandleTable::GetNodeIdForUpdate(
     auto error =
         Handles->GetForUpdate(writeContext.Lsn, handle, &slot, &slotNo);
     if (error.GetCode() == E_FS_NOENT) {
-        return ErrorInvalidHandle(handle);
+        return NFileSystem::ErrorInvalidHandle(handle);
     }
 
     if (HasError(error)) {

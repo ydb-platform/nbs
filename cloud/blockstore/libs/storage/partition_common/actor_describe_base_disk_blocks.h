@@ -38,6 +38,7 @@ private:
     const NActors::TActorId NotifyActorId;
 
     NBlobMarkers::TBlockMarks BlockMarks;
+    TBlobId2CompressionMetadataMap BlobId2CompressionMetadata;
 
 public:
     TDescribeBaseDiskBlocksActor(

@@ -54,7 +54,6 @@ namespace NCloud::NFileStore{
     xxx(LocalFsFailedToRefreshSnapshotsDir)                                    \
     xxx(LocalFsFailedToLoadSnapshotDir)                                        \
     xxx(IsNotDirectory)                                                        \
-    xxx(TryingToUseTwoBytesShardNoWithObsoleteHandles)                         \
     xxx(CounterIsNegative)                                                     \
     xxx(InvalidResponseLogEntry)                                               \
     xxx(InvalidateTimedOutRegionsError)                                        \
@@ -80,7 +79,6 @@ namespace NCloud::NFileStore{
     xxx(FastShardInitFailed)                                                   \
     xxx(TabletRdmaCritEvent)                                                   \
     xxx(ShardCreationStateResponseMissing)                                     \
-    xxx(ShardCreationBitmapMissing)                                            \
 // FILESTORE_CRITICAL_EVENTS
 
 #define FILESTORE_CRITICAL_EVENTS_WITHOUT_LOGGING(xxx)                         \

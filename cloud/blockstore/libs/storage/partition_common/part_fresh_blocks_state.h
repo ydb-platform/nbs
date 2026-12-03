@@ -166,6 +166,27 @@ struct TSelectiveTrimPlan
     TVector<ui64> CollectingCommitIds;
 };
 
+struct TFreshBlobStats
+{
+    ui64 BlobCount = 0;
+    ui64 ByteCount = 0;
+};
+
+// Untrimmed fresh blobs by the kind of trim that can reach them.
+struct TUntrimmedFreshBlobsBreakdown
+{
+    // At or below OrdinaryTrimToCommitId, so all dead.
+    TFreshBlobStats OrdinaryTrimmable;
+    // Dead blobs above OrdinaryTrimToCommitId, which an older live blob or
+    // in-flight write holds. Until it moves, only a selective trim reaches
+    // them.
+    TFreshBlobStats DeadAboveBoundary;
+    TFreshBlobStats Live;
+    // Live blobs at or below the last soft barrier sent in this tablet
+    // lifetime: they carry Keep flags.
+    ui64 KeptBlobCount = 0;
+};
+
 class TPartitionFreshBlobState
 {
 private:
@@ -263,6 +284,11 @@ public:
         const TVector<ui64>& liveCommitIds,
         ui64 addedToCommitId) const;
 
+    // Scans every untrimmed blob, for the monitoring page.
+    [[nodiscard]] TUntrimmedFreshBlobsBreakdown GetUntrimmedFreshBlobsBreakdown(
+        ui64 ordinaryTrimToCommitId,
+        ui64 lastSentSelectiveTrimToCommitId) const;
+
     [[nodiscard]] TTrimFreshBlobsResult TrimFreshBlobs(ui64 commitId);
 
     // Trims the blobs that a selective trim collected or released.
@@ -290,12 +316,41 @@ private:
     ui64 EraseUnflushedFreshBlob(TUnflushedFreshBlobsByCommitId::iterator it);
 };
 
+// Both kinds send CollectGarbage to the fresh channels. BlobStorage keeps a
+// soft and a hard barrier per channel, and neither may decrease. A hard barrier
+// deletes every blob at or below it, and a soft one spares the blobs with a
+// Keep flag. See doc/blockstore/storage/selective_fresh_log_trim.md.
+enum class ETrimFreshLogKind
+{
+    // Nothing to trim yet.
+    None,
+    // A hard barrier on the fresh channels at TrimFreshLogToCommitId, the
+    // highest commit id below every live fresh blob. Every fresh blob at or
+    // below it is dead, so the barrier deletes all of them.
+    Ordinary,
+    // A soft barrier above TrimFreshLogToCommitId, below every in-flight fresh
+    // write, with Keep flags for the live blobs below it. Deletes dead blobs
+    // that an ordinary trim cannot reach yet.
+    Selective,
+};
+
+struct TTrimFreshLogStats
+{
+    TInstant LastCompletionTimestamp;
+    ui64 SucceededCount = 0;
+    ui64 FailedCount = 0;
+    ui64 TrimmedByteCount = 0;
+};
+
 class TPartitionTrimFreshLogState
 {
 private:
     ui64 TabletID = 0;
 
     TOperationState TrimFreshLogState;
+    // None unless TrimFreshLogState is Started.
+    ETrimFreshLogKind StartedTrimKind = ETrimFreshLogKind::None;
+    ui64 StartedTrimToCommitId = 0;
     ui64 LastTrimFreshLogToCommitId = 0;
     TBackoffDelayProvider TrimFreshLogBackoffDelayProvider{
         TDuration::Zero(),
@@ -319,44 +374,60 @@ private:
     // reaches this value, unless the soft command of the scan failed.
     ui64 NextSelectiveScanTotalDeadByteCount = 0;
 
+    TTrimFreshLogStats OrdinaryTrimStats;
+    TTrimFreshLogStats SelectiveTrimStats;
+
 public:
     explicit TPartitionTrimFreshLogState(ui64 tabletID)
         : TabletID(tabletID)
     {}
-
-    [[nodiscard]] TOperationState& AccessTrimFreshLogState()
-    {
-        return TrimFreshLogState;
-    }
 
     [[nodiscard]] const TOperationState& GetTrimFreshLogState() const
     {
         return TrimFreshLogState;
     }
 
+    // Started while a trim of this kind runs. Otherwise Idle since the last
+    // trim of this kind completed.
+    [[nodiscard]] TOperationState GetTrimFreshLogStateOfKind(
+        ETrimFreshLogKind kind) const;
+
+    [[nodiscard]] ETrimFreshLogKind GetStartedTrimFreshLogKind() const
+    {
+        return StartedTrimKind;
+    }
+
+    [[nodiscard]] const TTrimFreshLogStats& GetTrimFreshLogStats(
+        ETrimFreshLogKind kind) const;
+
+    void EnqueueTrimFreshLog(TInstant now)
+    {
+        Y_ABORT_UNLESS(TrimFreshLogState.Status == EOperationStatus::Idle);
+        TrimFreshLogState.SetStatus(EOperationStatus::Enqueued, now);
+    }
+
+    // For a request that found nothing to trim.
+    void SkipTrimFreshLog(TInstant now)
+    {
+        Y_ABORT_UNLESS(TrimFreshLogState.Status != EOperationStatus::Started);
+        TrimFreshLogState.SetStatus(EOperationStatus::Idle, now);
+    }
+
+    void StartTrimFreshLog(
+        ETrimFreshLogKind kind,
+        ui64 trimToCommitId,
+        TInstant now);
+
+    void CompleteTrimFreshLog(bool failed, ui64 trimmedByteCount, TInstant now);
+
     [[nodiscard]] TDuration GetTrimFreshLogBackoffDelay() const
     {
         return TrimFreshLogBackoffDelayProvider.GetDelay();
     }
 
-    void RegisterTrimFreshLogError()
-    {
-        TrimFreshLogBackoffDelayProvider.IncreaseDelay();
-    }
-
-    void RegisterTrimFreshLogSuccess()
-    {
-        TrimFreshLogBackoffDelayProvider.Reset();
-    }
-
     [[nodiscard]] ui64 GetLastTrimFreshLogToCommitId() const
     {
         return LastTrimFreshLogToCommitId;
-    }
-
-    void SetLastTrimFreshLogToCommitId(ui64 commitId)
-    {
-        LastTrimFreshLogToCommitId = commitId;
     }
 
     [[nodiscard]] bool IsOrdinaryTrimRequested() const
@@ -384,6 +455,11 @@ public:
         return totalDeadByteCount >= NextSelectiveScanTotalDeadByteCount;
     }
 
+    [[nodiscard]] ui64 GetNextSelectiveScanTotalDeadByteCount() const
+    {
+        return NextSelectiveScanTotalDeadByteCount;
+    }
+
     // Called on every scan, so that soft commands that collect little cannot
     // follow each other while dead blobs out of reach keep the trim due.
     void DeferSelectiveScan(ui64 totalDeadByteCount, ui64 threshold)
@@ -395,31 +471,6 @@ public:
             "Total dead byte count: " << totalDeadByteCount
                                       << ", threshold: " << threshold);
         NextSelectiveScanTotalDeadByteCount = totalDeadByteCount + threshold;
-    }
-
-    void StartSelectiveTrim(ui64 trimToCommitId)
-    {
-        Y_ABORT_UNLESS(TrimFreshLogState.Status != EOperationStatus::Started);
-        Y_ABORT_UNLESS(trimToCommitId >= LastSentSelectiveTrimToCommitId);
-        // Set before sending: a failed or timed-out command may still apply,
-        // so every later soft barrier must be at or above its value.
-        LastSentSelectiveTrimToCommitId = trimToCommitId;
-    }
-
-    void CompleteSelectiveTrim()
-    {
-        Y_ABORT_UNLESS(TrimFreshLogState.Status == EOperationStatus::Started);
-        KeptToCommitId = LastSentSelectiveTrimToCommitId;
-    }
-
-    void FailSelectiveTrim()
-    {
-        Y_ABORT_UNLESS(TrimFreshLogState.Status == EOperationStatus::Started);
-        // Keep LastSentSelectiveTrimToCommitId. The entries stay dead and
-        // untrimmed, so the next scan is due again. It resends Keep for live
-        // blobs in (KeptToCommitId, LastSentSelectiveTrimToCommitId] and
-        // DoNotKeep for dead ones.
-        NextSelectiveScanTotalDeadByteCount = 0;
     }
 };
 

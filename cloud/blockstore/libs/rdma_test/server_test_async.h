@@ -24,6 +24,12 @@ public:
         ui32 port,
         NCloud::NStorage::NRdma::IServerHandlerPtr handler) override;
 
+    NCloud::NStorage::NRdma::IServerEndpointPtr StartEndpoint(
+        TString host,
+        ui32 port,
+        NCloud::NStorage::NRdma::IServerEndpointHandlerPtr endpointHandler)
+        override;
+
     void Start() override
     {}
 

@@ -11,9 +11,12 @@
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/diagnostics/logging.h>
+#include <cloud/storage/core/libs/kikimr/actorsystem.h>
 
-#include <contrib/ydb/library/actors/core/log.h>
+#include <contrib/ydb/library/actors/core/event.h>
 
+#include <util/generic/ylimits.h>
 #include <util/string/builder.h>
 
 #include <atomic>
@@ -27,14 +30,15 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// The tablet would deliver filesystem events of the client's pipe to the
-// forwarder, which serves every vhost of a node and has no way to route them.
-// TODO(#8001): route file system events via pipe
+// The sender of the request is the forwarder, which serves every vhost of a
+// node and must not become the client of the pipe: the filesystem events go
+// to the client that has registered the pipe.
 template <typename T>
-void DisableFileSystemEventSubscription(T& record)
+void DisableFileSystemEventClientRegistration(T& record)
 {
     if constexpr (requires { record.MutableHeaders(); }) {
-        record.MutableHeaders()->SetFileSystemEventSubscriptionDisabled(true);
+        record.MutableHeaders()
+            ->SetFileSystemEventClientRegistrationDisabled(true);
     }
 }
 
@@ -44,20 +48,23 @@ class TActorSystemRdmaRequestHandler final
     : public IRdmaTabletRequestHandler
 {
 private:
-    TActorSystem* const ActorSystem;
-    const TActorId ForwarderId;
-    const TRdmaTabletRegistryPtr Registry;
+    const IActorSystemPtr ActorSystem;
+    const TRdmaTabletPipePtr Pipe;
+    const ui32 ConnectionId;
+    TLog Log;
 
-    std::atomic<ui64> LastCookie = 0;
+    std::atomic<ui32> LastRequestId = 0;
 
 public:
     TActorSystemRdmaRequestHandler(
-            TActorSystem* actorSystem,
-            TActorId forwarderId,
-            TRdmaTabletRegistryPtr registry)
-        : ActorSystem(actorSystem)
-        , ForwarderId(forwarderId)
-        , Registry(std::move(registry))
+            IActorSystemPtr actorSystem,
+            TRdmaTabletPipePtr pipe,
+            ui32 connectionId,
+            TLog log)
+        : ActorSystem(std::move(actorSystem))
+        , Pipe(std::move(pipe))
+        , ConnectionId(connectionId)
+        , Log(std::move(log))
     {}
 
     TFuture<TTabletTransportResponse> HandleRequest(
@@ -68,14 +75,6 @@ public:
         Y_UNUSED(callContext);
 
         const ui32 methodId = envelope.GetMethodId();
-        const TActorId pipeServerId(
-            envelope.GetPipeServerId().GetRawX1(),
-            envelope.GetPipeServerId().GetRawX2());
-
-        if (!pipeServerId) {
-            return MakeFuture(
-                Reject(E_ARGUMENT, "RDMA request without pipe server"));
-        }
 
         if (!IsRdmaTabletMethod(methodId)) {
             return MakeFuture(Reject(
@@ -84,12 +83,11 @@ public:
                     << "method is not supported over RDMA: " << methodId));
         }
 
-        const TActorId tabletActorId = Registry->FindTablet(pipeServerId);
-        if (!tabletActorId) {
+        if (Pipe->Gone) {
             return MakeFuture(Reject(
                 E_REJECTED,
-                TStringBuilder()
-                    << "unknown pipe server: " << pipeServerId.ToString()));
+                TStringBuilder() << "pipe server is gone: "
+                                 << Pipe->PipeServerId.ToString()));
         }
 
         auto promise = NewPromise<TTabletTransportResponse>();
@@ -110,8 +108,8 @@ public:
             promise.SetValue(Reject(E_ARGUMENT, message));                     \
             break;                                                             \
         }                                                                      \
-        DisableFileSystemEventSubscription(request->Record);                   \
-        Send(std::move(request), tabletActorId, pipeServerId, promise);        \
+        DisableFileSystemEventClientRegistration(request->Record);             \
+        Send(std::move(request), promise);                                     \
         break;                                                                 \
     }                                                                          \
 // FILESTORE_RDMA_FORWARD_CASE
@@ -135,39 +133,99 @@ public:
 private:
     TTabletTransportResponse Reject(ui32 code, TString message)
     {
-        LOG_WARN_S(*ActorSystem, TFileStoreComponents::RDMA,
-            "Reject RDMA request: " << message);
+        STORAGE_WARN("Reject RDMA request: " << message);
         return TTabletTransportResponse(MakeError(code, std::move(message)));
     }
 
     void Send(
         std::unique_ptr<IEventBase> request,
-        const TActorId& tabletActorId,
-        const TActorId& pipeServerId,
         TPromise<TTabletTransportResponse> promise)
     {
-        const ui64 cookie = ++LastCookie;
+        // The forwarder of the tablet tracks the requests of all the tablet's
+        // connections by cookie.
+        // "LastRequestId" is expected to overflow: a full circle of 2^32
+        // requests takes more than an hour, and no request stays in flight
+        // that long.
+        const ui64 cookie =
+            MakeRdmaRequestCookie(ConnectionId, ++LastRequestId);
 
         // The forwarder must know the cookie before the tablet can answer.
-        ActorSystem->Send(new IEventHandle(
-            ForwarderId,
+        const bool tracked = ActorSystem->Send(std::make_unique<IEventHandle>(
+            Pipe->ForwarderId,
             TActorId(),
             new TEvRdmaTabletPrivate::TEvTrackRequest(
-                tabletActorId,
+                Pipe->TabletActorId,
+                cookie,
                 std::move(promise)),
             0,   // flags
             cookie));
 
+        if (!tracked) {
+            // the dropped event has rejected the request
+            STORAGE_WARN(
+                "RDMA request " << GetRdmaRequestId(cookie) << " of connection "
+                << ConnectionId << " is rejected: the forwarder of tablet "
+                << Pipe->TabletActorId << " has stopped");
+            return;
+        }
+
         // Addressed to the client's pipe server and rewritten to the tablet,
         // the request reaches the tablet as one received through that pipe.
         auto ev = std::make_unique<IEventHandle>(
-            pipeServerId,
-            ForwarderId,
+            Pipe->PipeServerId,
+            Pipe->ForwarderId,
             request.release(),
             IEventHandle::FlagTrackDelivery,
             cookie);
-        ev->Rewrite(ev->GetTypeRewrite(), tabletActorId);
-        ActorSystem->Send(ev.release());
+        ev->Rewrite(ev->GetTypeRewrite(), Pipe->TabletActorId);
+        ActorSystem->Send(std::move(ev));
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+class TActorSystemRdmaEndpointHandler final
+    : public IRdmaTabletEndpointHandler
+{
+private:
+    const IActorSystemPtr ActorSystem;
+    const TRdmaTabletRegistryPtr Registry;
+    const TLog Log;
+
+    std::atomic<ui64> LastConnectionId = 0;
+
+public:
+    TActorSystemRdmaEndpointHandler(
+            IActorSystemPtr actorSystem,
+            TRdmaTabletRegistryPtr registry)
+        : ActorSystem(std::move(actorSystem))
+        , Registry(std::move(registry))
+        , Log(ActorSystem->CreateLog(
+              GetComponentName(TFileStoreComponents::RDMA)))
+    {}
+
+    TResultOrError<IRdmaTabletRequestHandlerPtr> HandleConnect(
+        const TActorId& pipeServerId) override
+    {
+        auto pipe = Registry->FindPipe(pipeServerId);
+        if (!pipe) {
+            return MakeError(
+                E_REJECTED,
+                TStringBuilder()
+                    << "unknown pipe server: " << pipeServerId.ToString());
+        }
+
+        const ui64 connectionId = ++LastConnectionId;
+        Y_ABORT_UNLESS(
+            connectionId <= Max<ui32>(),
+            "RDMA connection ids are exhausted");
+
+        return IRdmaTabletRequestHandlerPtr(
+            std::make_shared<TActorSystemRdmaRequestHandler>(
+                ActorSystem,
+                std::move(pipe),
+                static_cast<ui32>(connectionId),
+                Log));
     }
 };
 
@@ -194,14 +252,12 @@ bool IsRdmaTabletMethod(ui32 methodId)
     }
 }
 
-IRdmaTabletRequestHandlerPtr CreateActorSystemRdmaRequestHandler(
-    TActorSystem* actorSystem,
-    TActorId forwarderId,
+IRdmaTabletEndpointHandlerPtr CreateActorSystemRdmaEndpointHandler(
+    IActorSystemPtr actorSystem,
     TRdmaTabletRegistryPtr registry)
 {
-    return std::make_shared<TActorSystemRdmaRequestHandler>(
-        actorSystem,
-        forwarderId,
+    return std::make_shared<TActorSystemRdmaEndpointHandler>(
+        std::move(actorSystem),
         std::move(registry));
 }
 

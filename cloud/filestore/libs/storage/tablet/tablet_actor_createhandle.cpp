@@ -1,6 +1,7 @@
 #include "tablet_actor.h"
 
 #include "helpers.h"
+#include "model/xattr_acl_helpers.h"
 
 #include <cloud/filestore/libs/diagnostics/critical_events.h>
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
@@ -294,6 +295,34 @@ bool TIndexTabletActor::PrepareTx_CreateHandle(
                 }
             }
 
+            if (!behaveAsShard &&
+                args.Request.GetGuestPosixAclEnabled())
+            {
+                TMaybe<INodeIndexTabletDatabase::TNodeAttr> parentDefaultAcl;
+                if (!ReadNodeAttr(
+                        *db,
+                        args.NodeId,
+                        args.ReadCommitId,
+                        PosixAclDefaultXAttr.data(),
+                        parentDefaultAcl))
+                {
+                    return false;
+                }
+
+                auto [permissions, error] = GetNodeCreationPermissions(
+                    parentDefaultAcl,
+                    args.Mode,
+                    args.Request.GetUmask());
+                if (HasError(error)) {
+                    args.Error = std::move(error);
+                    return true;
+                }
+
+                args.Mode = permissions.Mode;
+                args.ParentDefaultAcl = std::move(permissions.ParentDefaultAcl);
+                args.ChildAccessAcl = std::move(permissions.ChildAccessAcl);
+            }
+
             auto shardId = args.RequestShardId;
             if (!behaveAsShard
                     && !GetFileSystem().GetShardFileSystemIds().empty())
@@ -416,6 +445,16 @@ void TIndexTabletActor::ExecuteTx_CreateHandle(
                 args.WriteCommitId,
                 InvalidCommitId
             };
+
+            if (args.ChildAccessAcl) {
+                CreateNodeAttr(
+                    *db,
+                    args.FileSystemEvents,
+                    args.TargetNodeId,
+                    args.WriteCommitId,
+                    PosixAclAccessXAttr.data(),
+                    args.ChildAccessAcl);
+            }
         }
 
         // TODO: support for O_TMPFILE
@@ -503,15 +542,6 @@ void TIndexTabletActor::ExecuteTx_CreateHandle(
                 keepCache,
                 std::memory_order_relaxed);
         }
-
-        // We can remember the last time that the cache was invalidated by a
-        // user of a given session in order not to invalidate the cache the next
-        // time if the file was not modified
-        if (!args.Response.GetGuestKeepCache()) {
-            session->HandleStatsByNode.OnGuestCacheInvalidated(
-                *node,
-                args.WriteCommitId);
-        }
     } else {
         args.Response.SetShardFileSystemId(args.ShardId);
         args.Response.SetShardNodeName(args.ShardNodeName);
@@ -533,6 +563,10 @@ void TIndexTabletActor::ExecuteTx_CreateHandle(
         shardRequest->ClearShardFileSystemId();
         shardRequest->SetOriginalNodeId(args.NodeId);
         shardRequest->SetOriginalName(args.Name);
+        if (args.ParentDefaultAcl) {
+            shardRequest->SetParentDefaultAcl(args.ParentDefaultAcl);
+            shardRequest->SetChildAccessAcl(args.ChildAccessAcl);
+        }
         const bool serialized = args.ProfileLogRequest.SerializeToString(
             args.OpLogEntry.MutableProfileLogRequest());
         if (!serialized) {
@@ -563,7 +597,15 @@ void TIndexTabletActor::ExecuteTx_CreateHandle(
         isReadOnly &&
         Config->GetTabletUnsafeAsyncReadOnlyCreateHandleEnabled();
 
-    if (safeAsync) {
+    bool replyAsync = safeAsync || unsafeAsync;
+    if (replyAsync && HasPendingNodeSizeUpdate(args.TargetNodeId)) {
+        replyAsync = false;
+        Metrics->CreateHandleExtra.AsyncDeferredByPendingWrite.fetch_add(
+            1,
+            std::memory_order_relaxed);
+    }
+
+    if (replyAsync && safeAsync) {
         args.Response.SetHandleCreatedAsync(true);
     }
 
@@ -574,9 +616,7 @@ void TIndexTabletActor::ExecuteTx_CreateHandle(
         args.Response,
         Config->GetDupCacheEntryCount());
 
-    EnqueueTruncateIfNeeded(ctx);
-
-    if (safeAsync || unsafeAsync) {
+    if (replyAsync) {
         args.AsyncHandle = args.Response.GetHandle();
         StartCreateHandleCommit(args.AsyncHandle);
 
@@ -645,6 +685,21 @@ void TIndexTabletActor::CompleteCreateHandle(
         std::make_unique<TEvService::TEvCreateHandleResponse>(args.Error);
 
     if (!HasError(args.Error)) {
+        // We can remember the last time that the cache was invalidated by a
+        // user of a given session in order not to invalidate the cache the next
+        // time if the file was not modified
+        //
+        // This is done upon reply and not in Execute: the reply may be
+        // deferred until the commit (see HasPendingNodeSizeUpdate), and a
+        // subsequent open replied from Execute must not get keep-cache before
+        // the guest receives this invalidation
+        if (args.Response.GetHandle() && !args.Response.GetGuestKeepCache()) {
+            if (auto* session = FindSession(args.SessionId)) {
+                session->HandleStatsByNode.OnGuestCacheInvalidated(
+                    args.Response.GetNodeAttr(),
+                    args.WriteCommitId);
+            }
+        }
         CommitDupCacheEntry(args.SessionId, args.RequestId);
         response->Record = std::move(args.Response);
     }

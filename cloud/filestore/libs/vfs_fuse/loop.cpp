@@ -396,6 +396,9 @@ public:
             proto.GetCapable(),
             proto.GetWant(),
             proto.GetBufferSize(),
+            proto.GetGuestDriverBuild(),
+            proto.GetGuestNbsFeatures(),
+            proto.GetNbsFeaturesAck(),
         };
 
         fuse_session_setparams(Session, &params);
@@ -451,6 +454,9 @@ public:
         session.SetWant(params.want);
         session.SetBufferSize(
             fuse_negotiated_bufsize(params.bufsize, maxWrite));
+        session.SetGuestDriverBuild(params.nbs_driver_build);
+        session.SetGuestNbsFeatures(params.nbs_guest_features);
+        session.SetNbsFeaturesAck(params.nbs_features_ack);
 
         TString result;
         Y_PROTOBUF_SUPPRESS_NODISCARD session.SerializeToString(&result);
@@ -837,6 +843,19 @@ public:
         auto w = weak_from_this();
         auto s = NewPromise<void>();
 
+        // Start cache shutdown before we wait for the completion queue to stop
+        // in order to prevent a deadlock:
+        // - Pending requests cannot be cached and replied if the cache is full
+        // and flush keeps failing for other nodes;
+        // - Completion queue cannot stop until these writes are replied.
+        //
+        // Shutdown allows dropping unflushed data after a flush failure,
+        // freeing up space in the cache and allowing pending requests to be
+        // cached.
+        if (WriteBackCache) {
+            Y_UNUSED(WriteBackCache.Shutdown());
+        }
+
         auto onStop = [w = std::move(w), s] (const TFuture<void>& f) mutable {
             f.GetValue();
 
@@ -985,6 +1004,16 @@ private:
                 FileSystemEventHandlerFileSystemId,
                 FileSystemEventHandler);
             FileSystemEventHandler.reset();
+        }
+
+        //
+        // The events are consumed only if the backend sends them. Without
+        // the handler the cache TTLs are ignored (see TFileSystem) - the
+        // invalidations would not be received.
+        //
+
+        if (!FileSystemConfig->GetFileSystemEventsEnabled()) {
+            return;
         }
 
         //
@@ -1221,10 +1250,7 @@ private:
                          FileSystemConfig->GetMaxBufferSize()});
 
                 if (!FileSystemConfig->GetServerWriteBackCacheEnabled()) {
-                    auto future = WriteBackCache.Drain();
-                    // Drain will run asynchronously in background
-                    // No need to wait for it
-                    Y_UNUSED(future);
+                    WriteBackCache.Drain();
                 }
 
                 ModuleStatsRegistry->Register(
@@ -1354,6 +1380,14 @@ private:
                 std::move(handleOpsQueue),
                 std::move(directoryHandleStorage),
                 WriteBackCache);
+
+            //
+            // The handler has to be registered before FuseLoop starts:
+            // otherwise a disconnect of a source may be missed while a
+            // response from this source is in flight, and the response
+            // would be cached although its subscription has been lost.
+            //
+
             RegisterFileSystemEventHandler();
 
             RequestStats->RegisterIncompleteRequestProvider(CompletionQueue);
@@ -1475,6 +1509,8 @@ private:
         if (features.GetNodeAttrsCacheLimit()) {
             config.SetNodeAttrsCacheLimit(features.GetNodeAttrsCacheLimit());
         }
+        config.SetFileSystemEventsEnabled(
+            features.GetFileSystemEventsEnabled());
         config.SetXAttrCacheInvalidateOnCreateEnabled(
             features.GetXAttrCacheInvalidateOnCreateEnabled());
         config.SetAsyncDestroyHandleEnabled(
@@ -1582,6 +1618,16 @@ private:
                                    ? FileSystemConfig->GetMaxBackground()
                                    : Config->GetMaxBackground();
 
+#if defined(FUSE_VIRTIO)
+        if (conn->nbs_ext) {
+            STORAGE_INFO("[f:%s][c:%s] guest driver build %u, features 0x%x",
+                Config->GetFileSystemId().Quote().c_str(),
+                Config->GetClientId().Quote().c_str(),
+                conn->nbs_driver_build,
+                conn->nbs_guest_features);
+        }
+#endif
+
         // in case of newly mount we should drop any prev state
         // e.g. left from a crash or smth, paranoid mode
         ResetSessionState(FuseLoop->GetSession().Dump(conn->max_write));
@@ -1602,25 +1648,20 @@ private:
 
     void StopAsyncOnCompletionQueueStopped(TPromise<void> stopCompleted)
     {
-        // Stopping the completion queue first guarantees that no
-        // request-driven WriteBackCache call is in flight. Cache callbacks
-        // retain TImpl while accessing its state, so destruction cannot race
-        // a TQueuedOperations::Release() serialization pass.
         if (WriteBackCache && !WriteBackCache.IsDrained()) {
             STORAGE_INFO(
-                "[f:%s][c:%s] (DestroySession) WriteBackCache is not drained, "
-                "executing Drain()",
+                "[f:%s][c:%s] (DestroySession) "
+                "waiting for WriteBackCache Shutdown()",
                 Config->GetFileSystemId().Quote().c_str(),
                 Config->GetClientId().Quote().c_str());
 
-            WriteBackCache.Drain().Subscribe(
+            WriteBackCache.Shutdown().Subscribe(
                 [w = weak_from_this(),
-                 s = std::move(stopCompleted)](const auto& f) mutable
+                 s = std::move(stopCompleted)](const auto&) mutable
                 {
                     if (auto p = w.lock()) {
-                        p->StopAsyncOnWriteBackCacheDrained(
-                            std::move(s),
-                            f.GetValue());
+                        p->StopAsyncOnWriteBackCacheShutdownCompleted(
+                            std::move(s));
                     } else {
                         s.SetValue();
                     }
@@ -1630,35 +1671,14 @@ private:
         }
     }
 
-    void StopAsyncOnWriteBackCacheDrained(
-        TPromise<void> stopCompleted,
-        const NProto::TError& error)
+    void StopAsyncOnWriteBackCacheShutdownCompleted(
+        TPromise<void> stopCompleted)
     {
-        if (WriteBackCache.IsDrained()) {
-            // It is possible for WriteBackCache to become drained after
-            // unsuccessful FlushAllData call. This may happen if the data is
-            // dropped by WriteBackCache itself (for example, if ReleaseHandle
-            // was called). In this case, we do not report FlushAllData error
-            // because it should have been already reported by WriteBackCache
-            STORAGE_INFO(
-                "[f:%s][c:%s] (DestroySession) WriteBackCache is drained",
-                Config->GetFileSystemId().Quote().c_str(),
-                Config->GetClientId().Quote().c_str());
-        } else if (HasError(error)) {
-            STORAGE_WARN(
-                "[f:%s][c:%s] (DestroySession) WriteBackCache is not drained"
-                " because of Drain() error, unflushed data will be lost."
-                " Error: %s",
-                Config->GetFileSystemId().Quote().c_str(),
-                Config->GetClientId().Quote().c_str(),
-                FormatError(error).c_str());
-        } else {
-            ReportWriteBackCacheDataLossError(Sprintf(
-                "[f:%s][c:%s] (DestroySession) WriteBackCache is not drained "
-                "after successful Drain(), unflushed data will be lost",
-                Config->GetFileSystemId().Quote().c_str(),
-                Config->GetClientId().Quote().c_str()));
-        }
+        STORAGE_INFO(
+            "[f:%s][c:%s] (DestroySession) WriteBackCache "
+            "shutdown completed",
+            Config->GetFileSystemId().Quote().c_str(),
+            Config->GetClientId().Quote().c_str());
 
         StopAsyncFuseLoopUnmount(std::move(stopCompleted));
     }

@@ -16,6 +16,7 @@ PEERDIR(
     cloud/filestore/public/api/protos
     cloud/storage/core/libs/common
     cloud/storage/core/libs/kikimr
+    cloud/storage/core/libs/rdma/iface
     contrib/ydb/library/actors/core
     contrib/ydb/core/base
     contrib/ydb/core/protos
