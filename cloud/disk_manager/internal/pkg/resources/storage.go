@@ -142,11 +142,6 @@ type SnapshotBackupRequest struct {
 	BackupID   string
 }
 
-type SnapshotBackupID struct {
-	DiskID     string
-	SnapshotID string
-}
-
 type ImageBackupRequest struct {
 	ImageID  string
 	BackupID string
@@ -368,7 +363,7 @@ type Storage interface {
 	GetSnapshotBackupDeleteQueue(
 		ctx context.Context,
 		limit int,
-	) ([]SnapshotBackupID, error)
+	) ([]string, error)
 
 	SnapshotBackupDeletionsCompleted(
 		ctx context.Context,

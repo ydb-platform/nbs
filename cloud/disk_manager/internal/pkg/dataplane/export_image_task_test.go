@@ -32,7 +32,7 @@ func (r *imageExportBackupReader) GetObject(
 	return r.objects[key], nil
 }
 
-func TestImageExportReadsImageBackupWithoutDiskID(t *testing.T) {
+func TestImageExportFindsMetaByChunkMap(t *testing.T) {
 	meta, err := json.Marshal(backup.ImageMeta{
 		ID: "image", FolderID: "folder", Size: backup.ChunkSize,
 	})
@@ -79,7 +79,7 @@ func TestImageExportReadsImageBackupWithoutDiskID(t *testing.T) {
 	execCtx.AssertExpectations(t)
 }
 
-func TestSnapshotExportReadsBackupWithoutDiskID(t *testing.T) {
+func TestSnapshotExportFindsMetaByChunkMap(t *testing.T) {
 	meta, err := json.Marshal(backup.SnapshotMeta{
 		ID: "snapshot", DiskID: "disk", FolderID: "folder",
 		Size: backup.ChunkSize, BlockSize: 4096,

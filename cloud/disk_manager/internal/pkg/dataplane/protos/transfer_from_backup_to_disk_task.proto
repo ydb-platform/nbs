@@ -18,8 +18,7 @@ message TransferFromBackupToDiskRequest {
     BackupSourceKind SrcKind = 1;
     // Snapshot or image id.
     string SrcId = 2;
-    // Disk the snapshot was created from. Not used for images.
-    string SrcDiskId = 3;
+    reserved 3;
     types.Disk DstDisk = 4;
     types.EncryptionDesc DstEncryption = 5;
     // If set, the backup should belong to this folder.
