@@ -105,16 +105,17 @@ func (t *deleteBackupChunksTask) deleteChunks(
 	chunkIDs []string,
 ) error {
 
-	deleted, deleteErr := t.backupS3.DeleteChunks(ctx, chunkIDs)
+	deleted, err := t.backupS3.DeleteChunks(ctx, chunkIDs)
 	t.registry.Counter("backup/deletedChunks").Add(int64(len(deleted)))
 	if len(deleted) == 0 {
-		return deleteErr
+		return err
 	}
 
-	// Acknowledge the confirmed keys even if another key failed.
-	if err := t.storage.BackupChunksDeleted(ctx, deleted); err != nil {
+	// Failed keys stay queued for the next run.
+	err = t.storage.BackupChunksDeleted(ctx, deleted)
+	if err != nil {
 		return err
 	}
 	t.registry.Counter("backup/dequeuedChunks").Add(int64(len(deleted)))
-	return deleteErr
+	return nil
 }
