@@ -28,6 +28,10 @@ void InitVolumeCriticalEventsReportingMode(
 void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters);
 void InitVolumeCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters);
 
+// Create a handler for publishing process and volume critical events.
+// Run only one stats updater for critical events per process. Multiple
+// updaters can overwrite a published count with zero before monitoring
+// reads it.
 NCloud::IStatsHandlerPtr CreateCriticalEventsStatsHandler();
 
 // Clear pending events and roots and restore default reporting for tests.
