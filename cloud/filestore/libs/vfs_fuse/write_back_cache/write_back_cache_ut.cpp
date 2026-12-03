@@ -3420,16 +3420,9 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             iovec->SetBase(reinterpret_cast<ui64>(buffer.data()));
             iovec->SetLength(buffer.size());
 
-            auto response = Cache.WriteData(CallContext, request, false)
-                                .GetValue(WaitTimeout);
-
-            if (response.GetError().GetCode() == E_REJECTED) {
-                // Drain can start between routing and buffered admission.
-                // To be removed: https://github.com/ydb-platform/nbs/pull/8297
-                response =
-                    Cache.WriteData(CallContext, std::move(request), false)
-                        .GetValue(WaitTimeout);
-            }
+            const auto response =
+                Cache.WriteData(CallContext, std::move(request))
+                    .GetValue(WaitTimeout);
 
             Y_ENSURE(
                 !HasError(response),
