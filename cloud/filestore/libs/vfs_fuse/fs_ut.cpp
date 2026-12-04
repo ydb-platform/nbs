@@ -8663,7 +8663,13 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         TBootstrap bootstrap(
             CreateWallClockTimer(),
             CreateScheduler(),
-            features);
+            features,
+            /* handleOpsQueueStateFileSize= */ 1000,
+            /* writeBackCacheAutomaticFlushPeriodMs= */ 0);
+
+        const ui64 WritebackOffset = 2000;
+        auto writebackStarted = NewPromise();
+        auto writebackResponse = NewPromise<NProto::TWriteDataResponse>();
 
         std::atomic<int> readDataCalled = 0;
         std::atomic<int> writeDataCalled = 0;
@@ -8675,9 +8681,13 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             return MakeFuture(result);
         };
 
-        bootstrap.Service->WriteDataHandler = [&](auto, const auto&)
+        bootstrap.Service->WriteDataHandler = [&](auto, const auto& request)
         {
             writeDataCalled++;
+            if (request->GetOffset() == WritebackOffset) {
+                writebackStarted.SetValue();
+                return writebackResponse.GetFuture();
+            }
             NProto::TWriteDataResponse result;
             return MakeFuture(result);
         };
@@ -8761,11 +8771,23 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
 
         {
             // Guest page-cache writeback
-            auto rq = std::make_shared<TWriteRequest>(NodeId, HandleId, 0, "a");
+            Y_DEFER {
+                writebackResponse.TrySetValue({});
+            };
+
+            auto rq = std::make_shared<TWriteRequest>(
+                NodeId,
+                HandleId,
+                WritebackOffset,
+                "a");
             rq->In->Body.write_flags |= FUSE_WRITE_CACHE;
             auto write = bootstrap.Fuse->SendRequest(rq);
-            UNIT_ASSERT_NO_EXCEPTION(write.GetValue(WaitTimeout));
+            writebackStarted.GetFuture().GetValue(WaitTimeout);
             UNIT_ASSERT_VALUES_EQUAL(9, writeDataCalled.load());
+            UNIT_ASSERT(!write.Wait(TDuration::MilliSeconds(100)));
+
+            writebackResponse.SetValue({});
+            UNIT_ASSERT_NO_EXCEPTION(write.GetValue(WaitTimeout));
         }
     }
 
