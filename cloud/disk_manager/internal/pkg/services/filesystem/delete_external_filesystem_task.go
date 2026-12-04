@@ -9,17 +9,20 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/protos"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
+	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
 
 type deleteExternalFilesystemTask struct {
-	storage resources.Storage
-	factory nfs.Factory
-	request *protos.DeleteFilesystemRequest
-	state   *protos.DeleteFilesystemTaskState
+	storage    resources.Storage
+	factory    nfs.Factory
+	zonePolicy *zones.Policy
+	request    *protos.DeleteFilesystemRequest
+	state      *protos.DeleteFilesystemTaskState
 }
 
 func (t *deleteExternalFilesystemTask) Save() ([]byte, error) {
@@ -41,6 +44,35 @@ func (t *deleteExternalFilesystemTask) Run(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
 ) error {
+
+	// The task runs again and again, so it does not read metadata while
+	// every zone is available.
+	if t.zonePolicy.AllAvailable() {
+		// External fs deletion is currently implemented with a hanging task.
+		return errors.NewInterruptExecutionError()
+	}
+
+	filesystemID := t.request.Filesystem.FilesystemId
+	filesystemMeta, err := t.storage.GetFilesystemMeta(ctx, filesystemID)
+	if err != nil {
+		return errors.NewRetriableErrorWithIgnoreRetryLimit(err)
+	}
+
+	zoneID := t.request.Filesystem.ZoneId
+	if filesystemMeta != nil && len(filesystemMeta.ZoneID) != 0 {
+		zoneID = filesystemMeta.ZoneID
+	}
+
+	// Nobody is going to delete a filesystem of a disabled zone manually.
+	if t.zonePolicy.State(zoneID) == zones.Disabled {
+		logging.Warn(
+			ctx,
+			"Not waiting for manual deletion of external filesystem %v: zone %v is disabled",
+			filesystemID,
+			zoneID,
+		)
+		return nil
+	}
 
 	// External fs deletion is currently implemented with a hanging task.
 	return errors.NewInterruptExecutionError()

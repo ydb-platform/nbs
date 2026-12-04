@@ -7,13 +7,18 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/cells"
+	cells_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/cells/config"
 	cells_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/cells/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	nbs_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs/mocks"
+	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	storage_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/placementgroup/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
+	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
 )
 
@@ -476,4 +481,57 @@ func TestListPlacementGroupsSingleCell(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"pg-10"}, resp.GroupIds)
 	mock.AssertExpectationsForObjects(t, nbsFactory, cellSelector, nbsClient)
+}
+
+// The placement group of a disabled zone that is absent from the cells config
+// is deleted in metadata without calls to NBS.
+func TestDeletePlacementGroupInDisabledZone(t *testing.T) {
+	ctx := logging.SetLogger(
+		context.Background(),
+		logging.NewStderrLogger(logging.DebugLevel),
+	)
+	storage := storage_mocks.NewStorageMock()
+	underlyingFactory := nbs_mocks.NewFactoryMock()
+	execCtx := newExecutionContextMock()
+
+	zonePolicy := zones.NewPolicy(&server_config.DisabledZonesConfig{
+		Zones: []string{"zone-b"},
+	})
+	nbsFactory := zones.NewNBSFactory(underlyingFactory, zonePolicy)
+	cellsConfig := &cells_config.CellsConfig{
+		Cells: map[string]*cells_config.ZoneCells{
+			"zone-a": {Cells: []string{"zone-a"}},
+		},
+	}
+
+	task := &deletePlacementGroupTask{
+		storage:    storage,
+		nbsFactory: nbsFactory,
+		cellSelector: cells.NewCellSelector(
+			zonePolicy.ExtendCellsConfig(cellsConfig),
+			nil, // storage
+			nbsFactory,
+			nil, // nfsFactory
+		),
+		request: &protos.DeletePlacementGroupRequest{
+			ZoneId:  "zone-b",
+			GroupId: "pg-1",
+		},
+		state: &protos.DeletePlacementGroupTaskState{},
+	}
+
+	storage.On("GetPlacementGroupMeta", ctx, "pg-1").Return(
+		&resources.PlacementGroupMeta{ID: "pg-1", ZoneID: "zone-b"},
+		nil,
+	)
+	storage.On("DeletePlacementGroup", ctx, "pg-1", "toplevel_task_id",
+		mock.AnythingOfType("time.Time"),
+	).Return(&resources.PlacementGroupMeta{ID: "pg-1"}, nil)
+	storage.On("PlacementGroupDeleted", ctx, "pg-1",
+		mock.AnythingOfType("time.Time"),
+	).Return(nil)
+
+	err := task.Run(ctx, execCtx)
+	require.NoError(t, err)
+	mock.AssertExpectationsForObjects(t, storage, underlyingFactory)
 }
