@@ -2,12 +2,12 @@ package nbs
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"testing"
 	"time"
 
 	"github.com/golang/protobuf/proto"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	nbs_grpc "github.com/ydb-platform/nbs/cloud/blockstore/public/api/grpc"
 	"github.com/ydb-platform/nbs/cloud/blockstore/public/api/protos"
@@ -21,86 +21,99 @@ import (
 
 const testZoneID = "zone-a"
 
-type readBlocksTimeouts struct {
-	header   time.Duration
-	deadline time.Duration
-}
-
-type blockStoreServiceStub struct {
+type blockStoreServiceMock struct {
 	nbs_grpc.UnimplementedTBlockStoreServiceServer
-
-	instance           *protos.TDiscoveredInstance
-	readBlocksTimeouts chan readBlocksTimeouts
+	mock.Mock
 }
 
-func (s *blockStoreServiceStub) Ping(
+func (s *blockStoreServiceMock) Ping(
 	ctx context.Context,
 	req *protos.TPingRequest,
 ) (*protos.TPingResponse, error) {
 
-	return &protos.TPingResponse{}, nil
+	args := s.Called(ctx, req)
+	res, _ := args.Get(0).(*protos.TPingResponse)
+	return res, args.Error(1)
 }
 
-func (s *blockStoreServiceStub) DiscoverInstances(
+func (s *blockStoreServiceMock) DiscoverInstances(
 	ctx context.Context,
 	req *protos.TDiscoverInstancesRequest,
 ) (*protos.TDiscoverInstancesResponse, error) {
 
-	return &protos.TDiscoverInstancesResponse{
-		Instances: []*protos.TDiscoveredInstance{s.instance},
-	}, nil
+	args := s.Called(ctx, req)
+	res, _ := args.Get(0).(*protos.TDiscoverInstancesResponse)
+	return res, args.Error(1)
 }
 
-func (s *blockStoreServiceStub) MountVolume(
+func (s *blockStoreServiceMock) MountVolume(
 	ctx context.Context,
 	req *protos.TMountVolumeRequest,
 ) (*protos.TMountVolumeResponse, error) {
 
-	return &protos.TMountVolumeResponse{
-		Volume: &protos.TVolume{
-			DiskId:      req.DiskId,
-			BlockSize:   4096,
-			BlocksCount: 1,
-		},
-		SessionId: "session",
-	}, nil
+	args := s.Called(ctx, req)
+	res, _ := args.Get(0).(*protos.TMountVolumeResponse)
+	return res, args.Error(1)
 }
 
-func (s *blockStoreServiceStub) UnmountVolume(
+func (s *blockStoreServiceMock) UnmountVolume(
 	ctx context.Context,
 	req *protos.TUnmountVolumeRequest,
 ) (*protos.TUnmountVolumeResponse, error) {
 
-	return &protos.TUnmountVolumeResponse{}, nil
+	args := s.Called(ctx, req)
+	res, _ := args.Get(0).(*protos.TUnmountVolumeResponse)
+	return res, args.Error(1)
 }
 
-func (s *blockStoreServiceStub) ReadBlocks(
+func (s *blockStoreServiceMock) ReadBlocks(
 	ctx context.Context,
 	req *protos.TReadBlocksRequest,
 ) (*protos.TReadBlocksResponse, error) {
 
-	deadline, _ := ctx.Deadline()
-	s.readBlocksTimeouts <- readBlocksTimeouts{
-		header: time.Duration(req.GetHeaders().GetRequestTimeout()) *
-			time.Millisecond,
-		deadline: time.Until(deadline),
-	}
-
-	return &protos.TReadBlocksResponse{Blocks: &protos.TIOVector{}}, nil
+	args := s.Called(ctx, req)
+	res, _ := args.Get(0).(*protos.TReadBlocksResponse)
+	return res, args.Error(1)
 }
 
-func startBlockStoreServiceStub(t *testing.T) (*blockStoreServiceStub, string) {
+func startBlockStoreServiceMock(t *testing.T) (*blockStoreServiceMock, string) {
 	listener, err := net.Listen("tcp", "localhost:0")
 	require.NoError(t, err)
 
-	port := listener.Addr().(*net.TCPAddr).Port
-	service := &blockStoreServiceStub{
-		instance: &protos.TDiscoveredInstance{
-			Host: "localhost",
-			Port: uint32(port),
+	address := listener.Addr().(*net.TCPAddr)
+
+	service := &blockStoreServiceMock{}
+	service.On("Ping", mock.Anything, mock.Anything).Return(
+		&protos.TPingResponse{},
+		nil,
+	)
+	service.On("DiscoverInstances", mock.Anything, mock.Anything).Return(
+		&protos.TDiscoverInstancesResponse{
+			Instances: []*protos.TDiscoveredInstance{
+				{Host: address.IP.String(), Port: uint32(address.Port)},
+			},
 		},
-		readBlocksTimeouts: make(chan readBlocksTimeouts, 1),
-	}
+		nil,
+	)
+	service.On("MountVolume", mock.Anything, mock.Anything).Return(
+		&protos.TMountVolumeResponse{
+			Volume: &protos.TVolume{
+				DiskId:      "disk",
+				BlockSize:   4096,
+				BlocksCount: 1,
+			},
+			SessionId: "session",
+		},
+		nil,
+	)
+	service.On("UnmountVolume", mock.Anything, mock.Anything).Return(
+		&protos.TUnmountVolumeResponse{},
+		nil,
+	)
+	service.On("ReadBlocks", mock.Anything, mock.Anything).Return(
+		&protos.TReadBlocksResponse{Blocks: &protos.TIOVector{}},
+		nil,
+	)
 
 	server := grpc.NewServer()
 	nbs_grpc.RegisterTBlockStoreServiceServer(server, service)
@@ -109,7 +122,7 @@ func startBlockStoreServiceStub(t *testing.T) (*blockStoreServiceStub, string) {
 	}()
 	t.Cleanup(server.Stop)
 
-	return service, fmt.Sprintf("localhost:%d", port)
+	return service, address.String()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -138,7 +151,7 @@ func TestGrpcClientTimeoutAppliesToSessionReads(t *testing.T) {
 				context.Background(),
 				logging.NewStderrLogger(logging.DebugLevel),
 			)
-			service, endpoint := startBlockStoreServiceStub(t)
+			service, endpoint := startBlockStoreServiceMock(t)
 
 			factory, err := NewFactory(
 				ctx,
@@ -173,13 +186,22 @@ func TestGrpcClientTimeoutAppliesToSessionReads(t *testing.T) {
 			err = session.Read(ctx, 0, 1, "", data, &zero)
 			require.NoError(t, err)
 
-			timeouts := <-service.readBlocksTimeouts
-			require.Equal(t, testCase.expectedTimeout, timeouts.header)
-			require.LessOrEqual(t, timeouts.deadline, testCase.expectedTimeout)
-			require.Greater(
+			expectedTimeout := testCase.expectedTimeout
+			service.AssertCalled(
 				t,
-				timeouts.deadline,
-				testCase.expectedTimeout-10*time.Second,
+				"ReadBlocks",
+				mock.MatchedBy(func(ctx context.Context) bool {
+					deadline, ok := ctx.Deadline()
+					timeout := time.Until(deadline)
+					return ok &&
+						timeout <= expectedTimeout &&
+						timeout > expectedTimeout-10*time.Second
+				}),
+				mock.MatchedBy(func(req *protos.TReadBlocksRequest) bool {
+					headerTimeout := time.Millisecond *
+						time.Duration(req.GetHeaders().GetRequestTimeout())
+					return headerTimeout == expectedTimeout
+				}),
 			)
 		})
 	}
