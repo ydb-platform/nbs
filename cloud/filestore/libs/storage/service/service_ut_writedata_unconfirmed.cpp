@@ -251,13 +251,13 @@ void DoTestShardUnconfirmedDataOnServicePipeDisconnect(
                     break;
                 }
 
-                case TEvIndexTablet::EvCreateSessionRequest: {
+                case TEvIndexTablet::EvCreateSessionInternalRequest: {
                     if (event->Recipient == MakeIndexTabletProxyServiceId()) {
                         break;
                     }
 
-                    const auto* msg =
-                        event->Get<TEvIndexTablet::TEvCreateSessionRequest>();
+                    const auto* msg = event->Get<
+                        TEvIndexTablet::TEvCreateSessionInternalRequest>();
                     if (msg->Record.GetFileSystemId() == fsConfig.Shard1Id &&
                         msg->Record.GetHeaders().GetClientId() ==
                             targetClientId &&

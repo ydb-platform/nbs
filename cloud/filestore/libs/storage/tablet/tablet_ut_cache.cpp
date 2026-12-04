@@ -383,7 +383,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_NodesCache)
 
         // Upon session destruction the node should be removed from the cache as
         // well as the localDB
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
 
         tablet.InitSession("client", "session2");
 

@@ -29,7 +29,7 @@ NProto::TError ValidateRequest(const NProto::TGetNodeAttrRequest& request)
 }
 
 NProto::TError ValidateBatchRequest(
-    const NProtoPrivate::TGetNodeAttrBatchRequest& request)
+    const NProto::TGetNodeAttrBatchRequest& request)
 {
     if (request.GetNodeId() == InvalidNodeId) {
         return ErrorInvalidArgument();

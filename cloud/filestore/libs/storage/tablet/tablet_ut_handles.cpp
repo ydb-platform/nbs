@@ -2080,7 +2080,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Handles)
 
         // Same as ShouldDeferNodeDestructionUponDestroyHandle, but the other
         // session's handles are destroyed by the session cleanup.
-        tablet2.DestroySession();
+        tablet2.DestroySessionInternal();
         UNIT_ASSERT_VALUES_EQUAL(1, GetUsedNodesCount(tablet));
 
         tablet.ConfirmCreateHandle(

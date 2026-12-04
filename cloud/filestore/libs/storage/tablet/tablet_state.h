@@ -969,7 +969,7 @@ public:
         const TSessionHistoryEntry& entry, size_t maxEntryCount);
 
     using TCreateSessionRequests =
-        TVector<NProtoPrivate::TCreateSessionRequest>;
+        TVector<NProto::TCreateSessionInternalRequest>;
     TCreateSessionRequests BuildCreateSessionRequests(
         const THashSet<TString>& filter) const;
     TVector<TMonSessionInfo> GetActiveSessionInfos() const;

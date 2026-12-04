@@ -1,7 +1,8 @@
 #include "memshard.h"
 
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
-#include <cloud/filestore/private/api/protos/tablet.pb.h>
+#include <cloud/filestore/public/api/protos/node.pb.h>
+#include <cloud/filestore/public/api/protos/session.pb.h>
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
@@ -93,12 +94,12 @@ public:
     {}
 
 public:
-    TFuture<NProtoPrivate::TGetNodeAttrBatchResponse> GetNodeAttrBatch(
-        NProtoPrivate::TGetNodeAttrBatchRequest request) override
+    TFuture<NProto::TGetNodeAttrBatchResponse> GetNodeAttrBatch(
+        NProto::TGetNodeAttrBatchRequest request) override
     {
         auto g = Guard(Lock);
 
-        NProtoPrivate::TGetNodeAttrBatchResponse response;
+        NProto::TGetNodeAttrBatchResponse response;
         if (request.GetNodeId() != NFileSystem::RootNodeId) {
             *response.MutableError() =
                 NFileSystem::ErrorInvalidParent(request.GetNodeId());
@@ -552,11 +553,11 @@ public:
         return NotImplemented<NProto::TListNodeXAttrResponse>(request);
     }
 
-    TFuture<NProtoPrivate::TCreateSessionResponse> CreateSession(
-        NProtoPrivate::TCreateSessionRequest request) override
+    TFuture<NProto::TCreateSessionInternalResponse> CreateSessionInternal(
+        NProto::TCreateSessionInternalRequest request) override
     {
         Y_UNUSED(request);
-        return MakeFuture(NProtoPrivate::TCreateSessionResponse{});
+        return MakeFuture(NProto::TCreateSessionInternalResponse{});
     }
 
     TFuture<NProto::TResetSessionResponse> ResetSession(
@@ -566,11 +567,11 @@ public:
         return MakeFuture(NProto::TResetSessionResponse{});
     }
 
-    TFuture<NProtoPrivate::TDestroySessionResponse> DestroySession(
-        NProtoPrivate::TDestroySessionRequest request) override
+    TFuture<NProto::TDestroySessionInternalResponse> DestroySessionInternal(
+        NProto::TDestroySessionInternalRequest request) override
     {
         Y_UNUSED(request);
-        return MakeFuture(NProtoPrivate::TDestroySessionResponse{});
+        return MakeFuture(NProto::TDestroySessionInternalResponse{});
     }
 
     [[nodiscard]] TFuture<NCloud::NProto::TError> Init() override

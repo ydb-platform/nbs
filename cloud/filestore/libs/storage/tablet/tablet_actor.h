@@ -370,8 +370,9 @@ private:
     void CreateSessionsInShards(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,
-        NProtoPrivate::TCreateSessionRequest request,
-        std::unique_ptr<TEvIndexTablet::TEvCreateSessionResponse> response,
+        NProto::TCreateSessionInternalRequest request,
+        std::unique_ptr<TEvIndexTablet::TEvCreateSessionInternalResponse>
+            response,
         TVector<TString> shardIds);
     void RestartCheckpointDestruction(const NActors::TActorContext& ctx);
 

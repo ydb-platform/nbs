@@ -50,7 +50,7 @@ void AugmentResponse(TResponse& responseProto)
     Y_UNUSED(responseProto);
 }
 
-void AugmentResponse(NProtoPrivate::TCreateSessionResponse& responseProto)
+void AugmentResponse(NProto::TCreateSessionInternalResponse& responseProto)
 {
     responseProto.SetAdapterModeEnabled(true);
 }

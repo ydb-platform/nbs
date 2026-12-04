@@ -24,7 +24,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
 
         tablet.InitSession("client", "session");
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
     }
 
     Y_UNIT_TEST(ShouldTrackHandles)
@@ -146,7 +146,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         tablet.AcquireLock(handle2, 1, 0, 4_KB);
 
         tablet.RebootTablet();
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
         tablet.RebootTablet();
 
         tablet.InitSession("client", "session2");
@@ -265,7 +265,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         tablet.UnlinkNode(RootNodeId, "test", false);
         tablet.WriteData(handle, 0, 1_KB, '1');
 
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
 
         tablet.InitSession("client", "session");
 
@@ -285,7 +285,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
 
         TString sessionId;
         {
-            auto response = tablet.CreateSession(
+            auto response = tablet.CreateSessionInternal(
                 "client",
                 "session",  // sessionId
                 "",         // checkpointId
@@ -305,7 +305,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         tablet.WriteData(handle, 0, 4_KB, '0');
 
         {
-            auto response = tablet.CreateSession(
+            auto response = tablet.CreateSessionInternal(
                 "client",
                 "vasya",    // sessionId
                 "",         // checkpointId
@@ -317,7 +317,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         }
 
         {
-            auto response = tablet.CreateSession(
+            auto response = tablet.CreateSessionInternal(
                 "client",
                 "",         // sessionId
                 "",         // checkpointId
@@ -371,13 +371,13 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         tablet.AssertAccessNodeFailed(id2);
 
         // check that state is properly returned
-        auto create = tablet.CreateSession("client", "session");
+        auto create = tablet.CreateSessionInternal("client", "session");
         UNIT_ASSERT_VALUES_EQUAL(create->Record.GetSessionState(), "state");
 
         tablet.ResetSession("client", "session", 0, "");
 
         // check that state is properly updated
-        create = tablet.CreateSession("client", "session");
+        create = tablet.CreateSessionInternal("client", "session");
         UNIT_ASSERT_VALUES_EQUAL(create->Record.GetSessionState(), "");
     }
 
@@ -451,7 +451,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             lock->Record.GetError().GetCode());
 
         // check that state is properly returned
-        auto create = tablet.CreateSession("client", "session");
+        auto create = tablet.CreateSessionInternal("client", "session");
         UNIT_ASSERT_VALUES_EQUAL("state", create->Record.GetSessionState());
     }
 
@@ -513,7 +513,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             GetStorageStats(tablet).GetUsedHandlesCount());
 
         // interrupted reset must not update session state
-        auto create = tablet.CreateSession("client", "session");
+        auto create = tablet.CreateSessionInternal("client", "session");
         UNIT_ASSERT_VALUES_EQUAL("", create->Record.GetSessionState());
         UNIT_ASSERT_VALUES_EQUAL(
             7,
@@ -525,7 +525,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             0,
             GetStorageStats(tablet).GetUsedHandlesCount());
 
-        create = tablet.CreateSession("client", "session");
+        create = tablet.CreateSessionInternal("client", "session");
         UNIT_ASSERT_VALUES_EQUAL("state", create->Record.GetSessionState());
     }
 
@@ -581,7 +581,12 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
 
         // migration: the session is recovered with a newer seq no while
         // the reset is frozen mid-chain
-        tablet.SendCreateSessionRequest("client", "session", "", 1, false);
+        tablet.SendCreateSessionInternalRequest(
+            "client",
+            "session",
+            "" /* checkpointId */,
+            1 /* mountSeqNo */,
+            false /* readOnly */);
         env.GetRuntime().DispatchEvents({}, TDuration::MilliSeconds(100));
 
         env.GetRuntime().SetEventFilter(
@@ -591,7 +596,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         }
 
         {
-            auto response = tablet.RecvCreateSessionResponse();
+            auto response = tablet.RecvCreateSessionInternalResponse();
             UNIT_ASSERT_VALUES_EQUAL(
                 S_OK,
                 response->GetError().GetCode());
@@ -609,7 +614,12 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             GetStorageStats(tablet).GetUsedHandlesCount());
 
         // interrupted reset must not update session state
-        auto create = tablet.CreateSession("client", "session", "", 1, false);
+        auto create = tablet.CreateSessionInternal(
+            "client",
+            "session",
+            "" /* checkpointId */,
+            1 /* mountSeqNo */,
+            false /* readOnly */);
         UNIT_ASSERT_VALUES_EQUAL("", create->Record.GetSessionState());
         UNIT_ASSERT_VALUES_EQUAL(
             6,
@@ -621,7 +631,12 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             0,
             GetStorageStats(tablet).GetUsedHandlesCount());
 
-        create = tablet.CreateSession("client", "session", "", 1, false);
+        create = tablet.CreateSessionInternal(
+            "client",
+            "session",
+            "" /* checkpointId */,
+            1 /* mountSeqNo */,
+            false /* readOnly */);
         UNIT_ASSERT_VALUES_EQUAL("state", create->Record.GetSessionState());
     }
 
@@ -661,7 +676,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
                 return false;
             });
 
-        tablet.SendDestroySessionRequest();
+        tablet.SendDestroySessionInternalRequest();
 
         env.GetRuntime().DispatchEvents(
             NActors::TDispatchOptions{
@@ -687,7 +702,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         }
 
         {
-            auto response = tablet.RecvDestroySessionResponse();
+            auto response = tablet.RecvDestroySessionInternalResponse();
             UNIT_ASSERT_VALUES_EQUAL(
                 S_OK,
                 response->GetError().GetCode());
@@ -703,7 +718,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             0,
             GetStorageStats(tablet).GetUsedHandlesCount());
 
-        auto create = tablet.CreateSession("client", "session");
+        auto create = tablet.CreateSessionInternal("client", "session");
         UNIT_ASSERT_VALUES_EQUAL("", create->Record.GetSessionState());
     }
 
@@ -751,7 +766,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
                 return NKikimr::TTestActorRuntime::DefaultObserverFunc(event);
             });
 
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
 
         env.GetRuntime().SetObserverFunc(
             NKikimr::TTestActorRuntime::DefaultObserverFunc);
@@ -806,7 +821,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
                 return NKikimr::TTestActorRuntime::DefaultObserverFunc(event);
             });
 
-        tablet.SendDestroySessionRequest();
+        tablet.SendDestroySessionInternalRequest();
 
         env.GetRuntime().DispatchEvents(
             NActors::TDispatchOptions{
@@ -818,7 +833,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         tablet.RebootTablet();
 
         // interrupted destroy is rejected upon tablet shutdown
-        auto response = tablet.RecvDestroySessionResponse();
+        auto response = tablet.RecvDestroySessionInternalResponse();
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
             response->GetError().GetCode());
@@ -830,7 +845,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             7,
             GetStorageStats(tablet).GetUsedHandlesCount());
 
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
 
         auto stats = GetStorageStats(tablet);
         UNIT_ASSERT_VALUES_EQUAL(0, stats.GetUsedHandlesCount());
@@ -873,7 +888,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
                 return false;
             });
 
-        tablet.SendDestroySessionRequest();
+        tablet.SendDestroySessionInternalRequest();
 
         env.GetRuntime().DispatchEvents(
             NActors::TDispatchOptions{
@@ -889,7 +904,12 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
 
         // migration: the session is recovered with a newer seq no while
         // the destroy is frozen mid-chain
-        tablet.SendCreateSessionRequest("client", "session", "", 1, false);
+        tablet.SendCreateSessionInternalRequest(
+            "client",
+            "session",
+            "" /* checkpointId */,
+            1 /* mountSeqNo */,
+            false /* readOnly */);
         env.GetRuntime().DispatchEvents({}, TDuration::MilliSeconds(100));
 
         env.GetRuntime().SetEventFilter(
@@ -899,13 +919,13 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         }
 
         {
-            auto response = tablet.RecvCreateSessionResponse();
+            auto response = tablet.RecvCreateSessionInternalResponse();
             UNIT_ASSERT_VALUES_EQUAL(
                 S_OK,
                 response->GetError().GetCode());
         }
 
-        auto response = tablet.RecvDestroySessionResponse();
+        auto response = tablet.RecvDestroySessionInternalResponse();
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
             response->GetError().GetCode());
@@ -922,7 +942,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             GetStorageStats(tablet).GetUsedSessionsCount());
 
         tablet.WithSessionSeqNo(1);
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
 
         auto stats = GetStorageStats(tablet);
         UNIT_ASSERT_VALUES_EQUAL(0, stats.GetUsedHandlesCount());
@@ -968,7 +988,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
                 return NKikimr::TTestActorRuntime::DefaultObserverFunc(event);
             });
 
-        tablet.SendDestroySessionRequest();
+        tablet.SendDestroySessionInternalRequest();
 
         env.GetRuntime().DispatchEvents(
             NActors::TDispatchOptions{
@@ -979,13 +999,13 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
 
         // the second destroy interleaves with the first one, the loser
         // observes the session destroyed by the winner mid-chain
-        tablet.SendDestroySessionRequest();
+        tablet.SendDestroySessionInternalRequest();
 
         TVector<ui32> codes;
         codes.push_back(
-            tablet.RecvDestroySessionResponse()->GetError().GetCode());
+            tablet.RecvDestroySessionInternalResponse()->GetError().GetCode());
         codes.push_back(
-            tablet.RecvDestroySessionResponse()->GetError().GetCode());
+            tablet.RecvDestroySessionInternalResponse()->GetError().GetCode());
         Sort(codes);
         UNIT_ASSERT_VALUES_EQUAL(S_OK, codes[0]);
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, codes[1]);
@@ -1019,7 +1039,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         tablet.AcquireLock(handle2, 1, 0, 1_KB);
         tablet.AcquireLock(handle2, 1, 1_KB, 1_KB);
 
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
         tablet.InitSession("client", "session");
 
         auto handle3 = CreateHandle(tablet, id);
@@ -1126,7 +1146,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             UNIT_ASSERT(!HasError(response->GetError()));
         }
 
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
         tablet.InitSession("client", "session");
 
         tablet.SendRequest(createRequest(100500, "xxx"));
@@ -1181,7 +1201,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         tablet.AcquireLock(handle2, 1, 0, 4_KB);
 
         tablet.RebootTablet();
-        tablet.DestroySession(1);
+        tablet.DestroySessionInternal(1);
         tablet.RebootTablet();
 
         tablet.InitSession("client", "session2");
@@ -1190,7 +1210,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         UNIT_ASSERT_VALUES_EQUAL(response->GetError().GetCode(), E_FS_WOULDBLOCK);
 
         tablet.InitSession("client", "session", {}, 2);
-        tablet.DestroySession(2);
+        tablet.DestroySessionInternal(2);
 
         tablet.InitSession("client", "session2");
         handle1 = CreateHandle(tablet, id1);
@@ -1244,7 +1264,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
 
         TString sessionId;
         {
-            auto response = tablet.CreateSession(
+            auto response = tablet.CreateSessionInternal(
                 "client",
                 "session",  // sessionId
                 "",         // checkpointId
@@ -1260,7 +1280,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         tablet.RebootTablet();
 
         {
-            auto response = tablet.CreateSession(
+            auto response = tablet.CreateSessionInternal(
                 "client",
                 "vasya",    // sessionId
                 "",         // checkpointId
@@ -1275,7 +1295,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         tablet.RebootTablet();
 
         {
-            auto response = tablet.CreateSession(
+            auto response = tablet.CreateSessionInternal(
                 "client",
                 "",         // sessionId
                 "",         // checkpointId
@@ -1310,11 +1330,11 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
 
         {
             auto request =
-                tablet.CreateCreateSessionRequest(clientId, sessionId);
+                tablet.CreateCreateSessionInternalRequest(clientId, sessionId);
             request->Record.MutableHeaders()->SetOriginFqdn(originFqdn);
             tablet.SendRequest(std::move(request));
 
-            auto response = tablet.RecvCreateSessionResponse();
+            auto response = tablet.RecvCreateSessionInternalResponse();
             UNIT_ASSERT_VALUES_EQUAL_C(
                 S_OK,
                 response->GetStatus(),
@@ -1377,7 +1397,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         // ...and both handles.
         tablet.DestroyHandle(handle);
         tablet.DestroyHandle(dedupHandle);
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
     }
 
     Y_UNIT_TEST(ShouldSupportInterhostMigrationScenarioInPresentsOfResets)
@@ -1410,7 +1430,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         tclient2.ReconnectPipe();
 
         tclient2.InitSession("client1", "session", "", 2, false);
-        tclient1.DestroySession();
+        tclient1.DestroySessionInternal();
 
         TString expected;
         expected.ReserveAndResize(4_KB);
@@ -1453,7 +1473,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         tclient1.RebootTablet();
         tclient2.ReconnectPipe();
 
-        tclient2.DestroySession();
+        tclient2.DestroySessionInternal();
         tclient1.InitSession("client1", "session", "", 1, true, true);
 
         TString expected;
@@ -1479,7 +1499,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
 
         TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
 
-        auto response = tablet.CreateSession("client", "session");
+        auto response = tablet.CreateSessionInternal("client", "session");
         const auto& features = response->Record.GetFileStore().GetFeatures();
         UNIT_ASSERT_VALUES_EQUAL(features.DebugString(), expected.DebugString());
     }
@@ -1603,7 +1623,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
 
         const auto checkStateFileSize = [&](ui64 expectedStateFileSize)
         {
-            auto response = tablet.CreateSession("client", "session");
+            auto response = tablet.CreateSessionInternal("client", "session");
             UNIT_ASSERT_VALUES_EQUAL(
                 expectedStateFileSize,
                 response->Record.GetFileStore()
@@ -1667,8 +1687,8 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         bool destroySessionFailed = false;
 
         do {
-            tablet.SendDestroySessionRequest();
-            auto response = tablet.RecvDestroySessionResponse();
+            tablet.SendDestroySessionInternalRequest();
+            auto response = tablet.RecvDestroySessionInternalResponse();
             reconnectIfNeeded();
 
             if (!HasError(response->GetError())) {
@@ -1683,7 +1703,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
 
         tablet.InitSession("client", sessionId);
         tablet.AssertGetNodeAttrFailed(id);
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
 
         UNIT_ASSERT_VALUES_EQUAL(2, rebootTracker.GetGenerationCount());
         UNIT_ASSERT(destroySessionFailed);
@@ -1733,8 +1753,8 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         bool destroySessionFailed = false;
 
         do {
-            tablet.SendDestroySessionRequest();
-            auto response = tablet.RecvDestroySessionResponse();
+            tablet.SendDestroySessionInternalRequest();
+            auto response = tablet.RecvDestroySessionInternalResponse();
             reconnectIfNeeded();
 
             if (!HasError(response->GetError())) {
@@ -1811,7 +1831,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
 
         tablet.InitSession("client", sessionId);
         tablet.AssertGetNodeAttrFailed(id);
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
 
         UNIT_ASSERT_VALUES_EQUAL(2, rebootTracker.GetGenerationCount());
         UNIT_ASSERT(resetSessionFailed);
@@ -1878,7 +1898,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             0,
             GetStorageStats(tablet).GetUsedHandlesCount());
 
-        auto create = tablet.CreateSession("client", sessionId);
+        auto create = tablet.CreateSessionInternal("client", sessionId);
         UNIT_ASSERT_VALUES_EQUAL("state", create->Record.GetSessionState());
 
         UNIT_ASSERT_VALUES_EQUAL(2, rebootTracker.GetGenerationCount());
@@ -1930,7 +1950,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             auto response = tablet.ListNodes(RootNodeId)->Record;
             UNIT_ASSERT_VALUES_EQUAL(1, response.NamesSize());
             UNIT_ASSERT_VALUES_EQUAL("file1", response.GetNames(0));
-            tablet.DestroySession();
+            tablet.DestroySessionInternal();
         }
 
         {
@@ -1966,7 +1986,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             tablet.InitSession("client", "session");
             auto response = tablet.ListNodes(RootNodeId)->Record;
             UNIT_ASSERT_VALUES_EQUAL(0, response.NamesSize());
-            tablet.DestroySession();
+            tablet.DestroySessionInternal();
         }
     }
 }

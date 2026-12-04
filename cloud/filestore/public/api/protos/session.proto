@@ -127,3 +127,68 @@ message TPingSessionResponse
     // Optional error, set only if error happened.
     NCloud.NProto.TError Error = 1;
 }
+
+////////////////////////////////////////////////////////////////////////////////
+// CreateSessionInternal request/response.
+
+message TCreateSessionInternalRequest
+{
+    // Optional request headers.
+    NProto.THeaders Headers = 1;
+
+    // FileSystem identifier.
+    string FileSystemId = 2;
+
+    // Checkpoint to work with (read-only access to historic data).
+    string CheckpointId = 3;
+
+    // Restore session by client id.
+    bool RestoreClientSession = 4;
+
+    bool ReadOnly = 5;
+
+    uint64 MountSeqNumber = 6;
+
+    // Don't return FileStore in the response.
+    bool NoFileStoreInfo = 7;
+}
+
+message TCreateSessionInternalResponse
+{
+    // Optional error, set only if error happened.
+    NCloud.NProto.TError Error = 1;
+
+    // SessionId (recovered or requested).
+    string SessionId = 2;
+
+    // Previous saved state if any.
+    bytes SessionState = 3;
+
+    // Filestore description.
+    NProto.TFileStore FileStore = 4;
+
+    // Tablet generation and owner generation
+    // for the accepted subsession owner.
+    uint64 OwnerGeneration = 5;
+
+    // True if this tablet is configured to run in adapter mode.
+    bool AdapterModeEnabled = 6;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// DestroySessionInternal request/response.
+
+message TDestroySessionInternalRequest
+{
+    // Optional request headers.
+    NProto.THeaders Headers = 1;
+
+    // FileSystem identifier.
+    string FileSystemId = 2;
+}
+
+message TDestroySessionInternalResponse
+{
+    // Optional error, set only if error happened.
+    NCloud.NProto.TError Error = 1;
+}

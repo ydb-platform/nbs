@@ -26,7 +26,6 @@ struct TNotImplementedFastShard: NFastShard::IFileSystemShard
     }                                                                          \
     // FAST_SHARD_NOT_IMPLEMENTED
 
-    FAST_SHARD_PRIVATE_METHODS(FAST_SHARD_NOT_IMPLEMENTED, NProtoPrivate)
     FAST_SHARD_PUBLIC_METHODS(FAST_SHARD_NOT_IMPLEMENTED, NProto)
 
 protected:
@@ -62,12 +61,14 @@ struct TTestFastShard: TNotImplementedFastShard
     NCloud::NProto::NFastShard::TFastShardConfig Config;
     NProto::TError ValidateConfigUpdateResult;
 
-    NThreading::TFuture<NProtoPrivate::TCreateSessionResponse> CreateSession(
-        NProtoPrivate::TCreateSessionRequest request) override;
+    NThreading::TFuture<NProto::TCreateSessionInternalResponse>
+    CreateSessionInternal(
+        NProto::TCreateSessionInternalRequest request) override;
     NThreading::TFuture<NProto::TResetSessionResponse> ResetSession(
         NProto::TResetSessionRequest request) override;
-    NThreading::TFuture<NProtoPrivate::TDestroySessionResponse> DestroySession(
-        NProtoPrivate::TDestroySessionRequest request) override;
+    NThreading::TFuture<NProto::TDestroySessionInternalResponse>
+    DestroySessionInternal(
+        NProto::TDestroySessionInternalRequest request) override;
 
     NThreading::TFuture<NCloud::NProto::TError> Init() override;
     NThreading::TFuture<NCloud::NProto::TError> Format() override;
