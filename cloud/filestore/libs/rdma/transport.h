@@ -6,6 +6,7 @@
 #include <cloud/storage/core/libs/common/public.h>
 
 #include <contrib/ydb/library/actors/core/actorid.h>
+#include <contrib/ydb/library/actors/util/rope.h>
 
 #include <google/protobuf/message.h>
 
@@ -49,7 +50,8 @@ struct TTabletTransportResponse
 
 // Bridges the decoded RDMA requests of one connection into local request
 // handling. envelope and requestBody are valid only during the call;
-// requestBody points into the transport receive buffer.
+// requestBody points into the transport receive buffer. payload is the
+// payload of the request event, empty if the request has come without one.
 struct IRdmaTabletRequestHandler
 {
     virtual ~IRdmaTabletRequestHandler() = default;
@@ -57,6 +59,7 @@ struct IRdmaTabletRequestHandler
     virtual NThreading::TFuture<TTabletTransportResponse> HandleRequest(
         const NProtoPrivate::TTabletRdmaRequest& envelope,
         TStringBuf requestBody,
+        TRope payload,
         TCallContextBasePtr callContext) = 0;
 };
 

@@ -5,25 +5,25 @@
 
 #include <google/protobuf/message.h>
 
-namespace NCloud::NFileStore::NProtoPrivate {
-    class TTabletRdmaRequest;
-}
+class TRope;
 
 namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
 // Allocates a request of the RDMA client endpoint and encodes a tablet request
-// into it: the envelope and the record. maxResponseBytes is the largest
-// response record that the request can get; a larger one fails the request.
-// The caller sends the request through the endpoint, handler gets the
-// response.
+// into it: the event type of the request, the record and the payload of the
+// request event, which is copied as it is and may be empty. maxResponseBytes
+// is the largest response record that the request can get; a larger one fails
+// the request. The caller sends the request through the endpoint, handler gets
+// the response.
 TResultOrError<NCloud::NStorage::NRdma::TClientRequestPtr>
 AllocateRdmaTabletRequest(
     NCloud::NStorage::NRdma::IClientEndpoint& endpoint,
     NCloud::NStorage::NRdma::IClientRequestHandlerPtr handler,
-    const NProtoPrivate::TTabletRdmaRequest& envelope,
+    ui32 methodId,
     const google::protobuf::Message& request,
+    const TRope& payload,
     size_t maxResponseBytes);
 
 // Decodes the response to such a request, as its handler gets it, into
