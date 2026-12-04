@@ -15,6 +15,8 @@
 #include <cloud/blockstore/libs/storage/testlib/ut_helpers.h>
 
 #include <cloud/storage/core/libs/common/proto_helpers.h>
+#include <cloud/storage/core/libs/diagnostics/critical_events.h>
+#include <cloud/storage/core/libs/diagnostics/critical_events_ut_helpers.h>
 
 #include <contrib/ydb/library/actors/core/mon.h>
 
@@ -4884,6 +4886,54 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
 
         UNIT_ASSERT_VALUES_EQUAL(0, env.DiskRegistryState->Devices.size());
         UNIT_ASSERT_VALUES_EQUAL(1, mismatch->Val());
+    }
+
+    // Check that the old delayed report is disabled by initial publication delay.
+    Y_UNIT_TEST(ShouldRepeatConfigMismatchOnlyWithoutInitialPublishDelay)
+    {
+        for (const auto delay:
+             {TDuration::Zero(), TDuration::Seconds(1)})
+        {
+            NCloud::ResetCriticalEventsReporting();
+            Y_DEFER
+            {
+                NCloud::ResetCriticalEventsReporting();
+            };
+            NCloud::SetCriticalEventsInitialPublishDelay(delay);
+
+            // Supply an initialization diagnostic to exercise delayed reporting.
+            ui32 delayedReports = 0;
+            TTestBasicRuntime runtime;
+            runtime.SetObserverFunc(
+                [&](TAutoPtr<IEventHandle>& event)
+                {
+                    if (event->GetTypeRewrite() ==
+                        TEvDiskAgentPrivate::EvInitAgentCompleted)
+                    {
+                        event->Get<TEvDiskAgentPrivate::TEvInitAgentCompleted>()
+                            ->ConfigMismatchErrors.push_back("expected mismatch");
+                    }
+                    if (event->GetTypeRewrite() ==
+                        TEvDiskAgentPrivate::EvReportDelayedDiskAgentConfigMismatch)
+                    {
+                        ++delayedReports;
+                    }
+                    return TTestActorRuntime::DefaultObserverFunc(event);
+                });
+            auto env = TTestEnvBuilder(runtime)
+                           .With(DiskAgentConfig({"MemoryDevice1"}))
+                           .Build();
+            TDiskAgentClient diskAgent(runtime);
+            diskAgent.WaitReady();
+
+            // Process the scheduled window and count repeats in each mode.
+            runtime.AdvanceCurrentTime(UpdateCountersInterval * 2);
+            runtime.DispatchEvents(TDispatchOptions(), 1s);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                delay == TDuration::Zero() ? 1 : 0,
+                delayedReports,
+                delay);
+        }
     }
 
     Y_UNIT_TEST_F(ShouldIgnoreRemovedDevice, TFixture)
