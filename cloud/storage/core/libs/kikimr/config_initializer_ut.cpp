@@ -446,6 +446,175 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldExcludeCpusFromActorSystem)
+    {
+        const TString sysConfig = R"(
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "System"
+            }
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "User"
+                Affinity {
+                    CpuList: "0-7"
+                    ExcludeCpuList: "0"
+                }
+            }
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "IC"
+                Affinity {
+                    CpuList: "2-3,16-31"
+                }
+            }
+            Scheduler {
+                Resolution: 2048
+            }
+        )";
+
+        TTempDir dir;
+        auto sysConfigPath = dir.Path() / "nbs-sys.txt";
+        TOFStream(sysConfigPath.GetPath()).Write(sysConfig);
+
+        auto options = CreateOptions();
+        options->SysConfig = sysConfigPath.GetPath();
+
+        auto ci = TConfigInitializerYdb(std::move(options));
+        ci.InitKikimrConfig();
+
+        UNIT_ASSERT(ci.ExcludeCpusFromActorSystem({}, 0));
+
+        const auto& config = ci.KikimrConfig->GetActorSystemConfig();
+        UNIT_ASSERT(!config.GetExecutor(0).HasAffinity());
+
+        //
+        // Exclude CPUs that the test host does not have: the "System"
+        // executor must keep some CPUs of the host
+        //
+
+        UNIT_ASSERT(
+            !ci.ExcludeCpusFromActorSystem({1000, 1001, 1018}, 100000));
+        UNIT_ASSERT(!config.GetExecutor(0).HasAffinity());
+
+        UNIT_ASSERT(ci.ExcludeCpusFromActorSystem({1000, 1001, 1018}, 0));
+
+        UNIT_ASSERT_VALUES_EQUAL(3, config.ExecutorSize());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "1000,1001,1018",
+            config.GetExecutor(0).GetAffinity().GetExcludeCpuList());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "0,1000,1001,1018",
+            config.GetExecutor(1).GetAffinity().GetExcludeCpuList());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "1000,1001,1018",
+            config.GetExecutor(2).GetAffinity().GetExcludeCpuList());
+
+        //
+        // Check that the scheduler affinity is not changed
+        //
+
+        UNIT_ASSERT(!config.GetScheduler().HasAffinity());
+
+        //
+        // Check that the thread counts are not changed: the cores percentage
+        // is not set
+        //
+
+        for (const auto& executor: config.GetExecutor()) {
+            UNIT_ASSERT_VALUES_EQUAL(1, executor.GetThreads());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldNotExcludeCpusFromUnsupportedActorSystemConfig)
+    {
+        const TString withPlacement = R"(
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "System"
+            }
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "IC"
+                Placement: 0
+            }
+            Scheduler {
+                Resolution: 2048
+            }
+        )";
+
+        const TString withAutoConfig = R"(
+            UseAutoConfig: true
+        )";
+
+        const TString withCpuCount = R"(
+            CpuCount: 8
+        )";
+
+        const TString withNodeType = R"(
+            NodeType: COMPUTE
+        )";
+
+        const TString withNoCpusLeft = R"(
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "System"
+                Affinity {
+                    CpuList: "0-31"
+                }
+            }
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "IC"
+                Affinity {
+                    CpuList: "1-3,18"
+                    ExcludeCpuList: "1"
+                }
+            }
+            Scheduler {
+                Resolution: 2048
+            }
+        )";
+
+        const TVector<TString> sysConfigs = {
+            withPlacement,
+            withAutoConfig,
+            withCpuCount,
+            withNodeType,
+            withNoCpusLeft};
+
+        for (const auto& sysConfig: sysConfigs) {
+            TTempDir dir;
+            auto sysConfigPath = dir.Path() / "nbs-sys.txt";
+            TOFStream(sysConfigPath.GetPath()).Write(sysConfig);
+
+            auto options = CreateOptions();
+            options->SysConfig = sysConfigPath.GetPath();
+            options->ActorSystemAvailableCpuCoresPercentage = 100;
+
+            auto ci = TConfigInitializerYdb(std::move(options));
+            ci.InitKikimrConfig();
+
+            const auto& config = ci.KikimrConfig->GetActorSystemConfig();
+            const TString before = config.ShortDebugString();
+
+            UNIT_ASSERT_C(
+                !ci.ExcludeCpusFromActorSystem({2, 3, 18}, 0),
+                sysConfig);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                before,
+                config.ShortDebugString(),
+                sysConfig);
+        }
+    }
+
     Y_UNIT_TEST(ShouldApplySystemTabletBackupPathRegardlessOfInitOrder)
     {
         for (const bool initKikimrFirst: {false, true}) {
