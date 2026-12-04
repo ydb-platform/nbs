@@ -2,6 +2,7 @@ LIBRARY(filestore-libs-storage-core)
 
 SRCS(
     blob_id.cpp
+    compressed_blob_read.cpp
     config.cpp
     cpu_timer.cpp
     helpers.cpp
@@ -22,6 +23,7 @@ PEERDIR(
     cloud/filestore/public/api/protos
 
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/compression
     cloud/storage/core/libs/features
 
     contrib/ydb/library/actors/core
