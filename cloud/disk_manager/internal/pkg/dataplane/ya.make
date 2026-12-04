@@ -35,6 +35,7 @@ GO_TEST_SRCS(
     export_snapshot_errors_test.go
     export_image_task_test.go
     export_snapshot_retry_test.go
+    export_snapshot_task_test.go
     collect_snapshots_task_test.go
     create_dr_based_disk_checkpoint_task_test.go
     create_dr_based_disk_checkpoint_disabled_zones_test.go

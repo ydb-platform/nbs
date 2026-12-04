@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/common"
@@ -33,6 +34,24 @@ type SnapshotMeta struct {
 	// base snapshot and never becomes the base for the next snapshot of the
 	// disk.
 	ExcludedFromIncrementalChain bool
+	// Set once, when the snapshot row is created. Tells a snapshot apart from
+	// an earlier deleted snapshot with the same ID.
+	CreatingAt time.Time
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// CheckSnapshotReady returns it, wrapped into a silent non-retriable error,
+// when the snapshot is not found or not ready. Other failures, such as a row
+// that cannot be parsed, are not reported with it.
+type SnapshotNotReadyError struct {
+	SnapshotID string
+	// For example "not found" or "not ready".
+	Reason string
+}
+
+func (e *SnapshotNotReadyError) Error() string {
+	return fmt.Sprintf("snapshot with id %v is %v", e.SnapshotID, e.Reason)
 }
 
 ////////////////////////////////////////////////////////////////////////////////

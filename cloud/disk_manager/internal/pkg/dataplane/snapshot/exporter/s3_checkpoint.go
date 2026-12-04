@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 )
@@ -25,6 +26,10 @@ type s3Checkpoint struct {
 	CheckpointID   string     `json:"checkpoint_id"`
 	Manifest       S3Manifest `json:"manifest"`
 	path           string
+	// Tells the source apart from a deleted snapshot with the same ID: images
+	// created from a URL have no create task or checkpoint. A file saved
+	// without it does not match a source with a known creation time.
+	CreatingAt time.Time `json:"creating_at"`
 }
 
 func openS3Checkpoint(
@@ -48,6 +53,8 @@ func openS3Checkpoint(
 		CheckpointID:   meta.CheckpointID,
 		Manifest:       *manifest,
 		path:           options.ProgressFile,
+		// UTC keeps the saved text the same on hosts in other time zones.
+		CreatingAt: meta.CreatingAt.UTC(),
 	}
 	file, err := os.Open(options.ProgressFile)
 	if os.IsNotExist(err) {

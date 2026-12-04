@@ -1057,16 +1057,14 @@ func (s *storageYDB) CheckSnapshotReady(
 	}
 
 	if state == nil {
-		return SnapshotMeta{}, task_errors.NewSilentNonRetriableErrorf(
-			"snapshot with id %v is not found",
-			snapshotID,
+		return SnapshotMeta{}, task_errors.NewSilentNonRetriableError(
+			&SnapshotNotReadyError{SnapshotID: snapshotID, Reason: "not found"},
 		)
 	}
 
 	if state.status != snapshotStatusReady {
-		return SnapshotMeta{}, task_errors.NewSilentNonRetriableErrorf(
-			"snapshot with id %v is not ready",
-			snapshotID,
+		return SnapshotMeta{}, task_errors.NewSilentNonRetriableError(
+			&SnapshotNotReadyError{SnapshotID: snapshotID, Reason: "not ready"},
 		)
 	}
 

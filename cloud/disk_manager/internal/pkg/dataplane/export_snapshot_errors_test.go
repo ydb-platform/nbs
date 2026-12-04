@@ -346,3 +346,32 @@ func TestExportTaskHidesDiskServiceErrors(t *testing.T) {
 		execCtx.AssertExpectations(t)
 	}
 }
+
+func TestExportSourceNotReadyPublicError(t *testing.T) {
+	for _, kind := range []string{"snapshot", "image"} {
+		notReady := &snapshotExportSourceNotReadyError{
+			err: errors.NewSilentNonRetriableErrorf(
+				"private snapshot ID is not ready",
+			),
+		}
+
+		for _, original := range []error{
+			// A check after a part is read.
+			fmt.Errorf("reading part: %w", notReady),
+			// A check before the export starts.
+			wrapSnapshotExportStageError(notReady, snapshotExportReadStage),
+		} {
+			err := publicSnapshotExportError(newContext(), kind, original)
+			require.Equal(
+				t,
+				fmt.Sprintf("The %v is being deleted or does not exist.", kind),
+				grpc_status.Convert(err).Message(),
+			)
+			require.ErrorIs(t, err, original)
+			require.False(t, errors.CanRetry(err))
+			require.True(t, errors.IsSilent(err))
+			require.True(t, errors.IsPublic(err))
+			require.NotContains(t, err.Error(), "private")
+		}
+	}
+}

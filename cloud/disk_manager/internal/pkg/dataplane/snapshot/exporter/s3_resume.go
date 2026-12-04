@@ -2,12 +2,62 @@ package exporter
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 )
+
+// IsS3ExportPublished reports whether the destination holds the manifest of
+// this export. An export can stop after it publishes the manifest and before
+// it saves the completed state; the source is not needed to finish it then.
+func IsS3ExportPublished(
+	ctx context.Context,
+	destination S3Destination,
+	state *S3ExportState,
+	maxRetries int,
+) (bool, error) {
+
+	// The manifest is published only after every part is confirmed.
+	if !state.Initialized ||
+		state.UploadedPartCount != state.Manifest.PartCount {
+
+		return false, nil
+	}
+
+	if maxRetries != 0 {
+		destination = retryingS3Destination{
+			S3Destination: destination,
+			maxRetries:    maxRetries,
+		}
+	}
+
+	key := state.Prefix + "manifest.json"
+	exists, err := destination.ObjectExists(ctx, state.Bucket, key)
+	if err != nil || !exists {
+		return false, err
+	}
+
+	data, err := destination.GetObjectWithLimit(
+		ctx,
+		state.Bucket,
+		key,
+		MaxS3ManifestSize,
+	)
+	if err != nil {
+		return false, err
+	}
+
+	// A manifest of another export to the same prefix has another UUID.
+	var published S3Manifest
+	if json.Unmarshal(data, &published) != nil {
+		return false, nil
+	}
+
+	return published.BackupUUID == state.Manifest.BackupUUID, nil
+}
 
 func validateS3ResumeState(
 	manifest S3Manifest,

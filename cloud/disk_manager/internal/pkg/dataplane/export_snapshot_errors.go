@@ -81,10 +81,17 @@ func publicSnapshotExportError(
 
 	logging.Error(ctx, "%v export failed: %v", resourceKind, err)
 	message := fmt.Sprintf("Failed to export %v.", resourceKind)
+	var notReady *snapshotExportSourceNotReadyError
 	var target *snapshotExportTargetError
 	var source *snapshotExportSourceError
 	var stage *snapshotExportStageError
 	switch {
+	case errors.As(err, &notReady):
+		// Not an internal failure: the client can act on it.
+		message = fmt.Sprintf(
+			"The %v is being deleted or does not exist.",
+			resourceKind,
+		)
 	case errors.As(err, &target):
 		message = snapshotExportTargetMessage(target)
 	case errors.As(err, &stage):

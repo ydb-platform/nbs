@@ -96,6 +96,7 @@ func (s *snapshotState) toSnapshotMeta() *SnapshotMeta {
 		},
 		Ready:                        s.status == snapshotStatusReady,
 		ExcludedFromIncrementalChain: s.excludedFromIncrementalChain,
+		CreatingAt:                   s.creatingAt,
 	}
 }
 

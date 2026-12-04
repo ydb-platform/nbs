@@ -53,6 +53,20 @@ func (e *snapshotExportTargetError) Unwrap() error {
 	return e.err
 }
 
+// The primary storage has no ready source: it is being deleted or does not
+// exist.
+type snapshotExportSourceNotReadyError struct {
+	err error
+}
+
+func (e *snapshotExportSourceNotReadyError) Error() string {
+	return "source is not ready: " + e.err.Error()
+}
+
+func (e *snapshotExportSourceNotReadyError) Unwrap() error {
+	return e.err
+}
+
 // Read workers update this window without mutating the task's protobuf state.
 // Only the checkpoint collector and Run copy it into the durable task state.
 type snapshotExportSourceRetries struct {
@@ -262,6 +276,21 @@ func (r snapshotExportBackupReader) GetObject(
 type snapshotExportSource struct {
 	exporter.Source
 	retries *snapshotExportSourceRetries
+}
+
+func (s snapshotExportSource) CheckSnapshotReady(
+	ctx context.Context,
+	snapshotID string,
+) (storage.SnapshotMeta, error) {
+
+	meta, err := s.Source.CheckSnapshotReady(ctx, snapshotID)
+
+	var notReady *storage.SnapshotNotReadyError
+	if errors.As(err, &notReady) {
+		err = &snapshotExportSourceNotReadyError{err: err}
+	}
+
+	return meta, err
 }
 
 func (s snapshotExportSource) ReadChunk(
