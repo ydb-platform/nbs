@@ -8,6 +8,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 )
@@ -15,8 +16,9 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 type scheduleBaseDisksTask struct {
-	scheduler tasks.Scheduler
-	storage   storage.Storage
+	scheduler  tasks.Scheduler
+	storage    storage.Storage
+	zonePolicy *zones.Policy
 }
 
 func (t *scheduleBaseDisksTask) Save() ([]byte, error) {
@@ -32,9 +34,18 @@ func (t *scheduleBaseDisksTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	baseDisks, err := t.storage.TakeBaseDisksToSchedule(ctx)
+	takenBaseDisks, err := t.storage.TakeBaseDisksToSchedule(ctx)
 	if err != nil {
 		return err
+	}
+
+	// Base disks of zones that are not available can't be created. They stay
+	// in scheduling and are taken again by the next run.
+	var baseDisks []storage.BaseDisk
+	for _, baseDisk := range takenBaseDisks {
+		if t.zonePolicy.IsAvailable(baseDisk.ZoneID) {
+			baseDisks = append(baseDisks, baseDisk)
+		}
 	}
 
 	for i := 0; i < len(baseDisks); i++ {

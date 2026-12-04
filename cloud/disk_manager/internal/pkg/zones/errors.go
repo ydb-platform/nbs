@@ -39,3 +39,13 @@ func IsZoneError(err error) bool {
 	var target *zoneError
 	return errors.As(err, &target)
 }
+
+// Returns the state of the zone that caused a zone error.
+func ZoneErrorState(err error) (State, bool) {
+	var target *zoneError
+	if !errors.As(err, &target) {
+		return Available, false
+	}
+
+	return target.state, true
+}

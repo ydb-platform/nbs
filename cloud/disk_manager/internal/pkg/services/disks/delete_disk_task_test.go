@@ -404,6 +404,7 @@ func TestDeleteDiskTaskInDisabledZone(t *testing.T) {
 					zones.NewPolicy(&server_config.DisabledZonesConfig{
 						Zones: []string{"zone"},
 					}),
+					nil, // deletionQueue
 				),
 				request: &protos.DeleteDiskRequest{
 					Disk: &types.Disk{DiskId: "disk"},

@@ -23,6 +23,7 @@ func RegisterForExecution(
 	storage storage.Storage,
 	nbsFactory nbs.Factory,
 	zonePolicy *zones.Policy,
+	deletionQueue zones.DeletionQueue,
 	resourceStorage resources.Storage,
 ) error {
 
@@ -189,9 +190,10 @@ func RegisterForExecution(
 
 	err = taskRegistry.RegisterForExecution("pools.RetireBaseDisks", func() tasks.Task {
 		return &retireBaseDisksTask{
-			scheduler:  taskScheduler,
-			storage:    storage,
-			zonePolicy: zonePolicy,
+			scheduler:     taskScheduler,
+			storage:       storage,
+			zonePolicy:    zonePolicy,
+			deletionQueue: deletionQueue,
 		}
 	})
 	if err != nil {
@@ -200,8 +202,9 @@ func RegisterForExecution(
 
 	err = taskRegistry.RegisterForExecution("pools.ScheduleBaseDisks", func() tasks.Task {
 		return &scheduleBaseDisksTask{
-			scheduler: taskScheduler,
-			storage:   storage,
+			scheduler:  taskScheduler,
+			storage:    storage,
+			zonePolicy: zonePolicy,
 		}
 	})
 	if err != nil {
