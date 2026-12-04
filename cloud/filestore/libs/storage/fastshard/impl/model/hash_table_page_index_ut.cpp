@@ -137,3 +137,45 @@ TEST(PageAllocatorTest, AllocatesAndDeallocates)
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
     ASSERT_EQ(0U, getUsedPageCount());
 }
+
+TEST(PageAllocatorTest, RollsBackFailedDeallocation)
+{
+    TFixture fx;
+    TPageAllocator allocator;
+    allocator.Init(ExpectedGroupCapacity, 0 /* firstPageNo */, fx.PageStore);
+
+    const auto getUsedPageCount = [&]
+    {
+        TFileSystemShardStats stats;
+        auto error = allocator.CollectStats(&stats);
+        EXPECT_EQ(S_OK, error.GetCode()) << FormatError(error);
+        return stats.UsedPageCount;
+    };
+
+    const ui64 firstId =
+        allocator.GetDataOffset() / (PageClusterPageCount * PageSize);
+
+    TVector<ui64> ids;
+    auto error = fx.Write(
+        [&](TWriteContext& wc)
+        { return allocator.Allocate({}, PageClusterCount, &ids, wc); });
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    ASSERT_EQ(PageClusterCount * PageClusterPageCount, getUsedPageCount());
+
+    //
+    // The second id is out of the data area: the deallocation fails after the
+    // first cluster has been released and the release is rolled back.
+    //
+
+    const TVector<ui64> toDeallocate = {ids[0], firstId + PageClusterCount};
+    error = fx.Write(
+        [&](TWriteContext& wc)
+        { return allocator.Deallocate({}, toDeallocate, wc); });
+    ASSERT_TRUE(HasError(error));
+    ASSERT_EQ(PageClusterCount * PageClusterPageCount, getUsedPageCount());
+
+    error = fx.Write(
+        [&](TWriteContext& wc) { return allocator.Deallocate({}, ids, wc); });
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    ASSERT_EQ(0U, getUsedPageCount());
+}
