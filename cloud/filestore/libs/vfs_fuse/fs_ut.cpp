@@ -8756,6 +8756,17 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             UNIT_ASSERT_NO_EXCEPTION(write.GetValue(WaitTimeout));
             UNIT_ASSERT_VALUES_EQUAL(7, writeDataCalled.load());
         }
+
+        addSomeData();
+
+        {
+            // Guest page-cache writeback
+            auto rq = std::make_shared<TWriteRequest>(NodeId, HandleId, 0, "a");
+            rq->In->Body.write_flags |= FUSE_WRITE_CACHE;
+            auto write = bootstrap.Fuse->SendRequest(rq);
+            UNIT_ASSERT_NO_EXCEPTION(write.GetValue(WaitTimeout));
+            UNIT_ASSERT_VALUES_EQUAL(9, writeDataCalled.load());
+        }
     }
 
     Y_UNIT_TEST(ShouldNotReportEnormousMaxTimeWhenCancellingRequest)

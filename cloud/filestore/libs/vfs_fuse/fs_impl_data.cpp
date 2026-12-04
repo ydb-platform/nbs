@@ -1271,7 +1271,8 @@ EWriteBackCacheRequestStrategy TFileSystem::GetWriteBackCacheRequestStrategy(
 
     switch (WriteBackCache.GetMode()) {
         case EWriteBackCacheMode::Normal:
-            return fi->flags & (O_DIRECT | O_SYNC | O_DSYNC)
+            return (fi->writepage ||
+                    (fi->flags & (O_DIRECT | O_SYNC | O_DSYNC)))
                        ? EWriteBackCacheRequestStrategy::UseDirect
                        : EWriteBackCacheRequestStrategy::UseNonDirect;
 
