@@ -1,5 +1,7 @@
 #include "volume_database.h"
 
+#include "volume_schema.h"
+
 #include <cloud/blockstore/libs/service/request_helpers.h>
 #include <cloud/blockstore/libs/storage/testlib/test_executor.h>
 #include <cloud/blockstore/public/api/protos/mount.pb.h>
@@ -1355,7 +1357,8 @@ Y_UNIT_TEST_SUITE(TVolumeDatabaseTest)
                     .FollowerCellId = "su1"},
             .State = TFollowerDiskInfo::EState::Preparing,
             .MediaKind = NProto::EStorageMediaKind::STORAGE_MEDIA_SSD,
-            .MigratedBytes = 1_MB};
+            .MigratedBytes = 1_MB,
+            .CopyMode = TFollowerDiskInfo::ECopyMode::Overlay};
 
         executor.WriteTx(
             [&](TVolumeDatabase db)
@@ -1363,6 +1366,12 @@ Y_UNIT_TEST_SUITE(TVolumeDatabaseTest)
                 db.InitSchema();
                 db.WriteFollower(follower1);
                 db.WriteFollower(follower2);
+
+                // Model a link stored before the copy mode column was added.
+                using TTable = TVolumeSchema::FollowerDisks;
+                db.Table<TTable>()
+                    .Key(follower1.Link.LinkUUID)
+                    .UpdateToNull<TTable::CopyMode>();
             });
 
         executor.ReadTx(

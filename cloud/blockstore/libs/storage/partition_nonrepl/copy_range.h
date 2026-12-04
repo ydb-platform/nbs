@@ -17,6 +17,10 @@ namespace NCloud::NBlockStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Copies a contiguous range with one ReadBlocks followed by WriteBlocks or
+// ZeroBlocks. Sends TEvRangeMigrated to the caller when the range is done.
+// Used for linked-volume copying, device migration, lagging-agent recovery,
+// and shadow-disk filling. Also serves as the fallback for direct copy.
 class TCopyRangeActor final
     : public NActors::TActorBootstrapped<TCopyRangeActor>
 {

@@ -329,6 +329,11 @@ struct TVolumeSchema
         {
         };
 
+        struct CopyMode
+            : public Column<11, NKikimr::NScheme::NTypeIds::Uint32>
+        {
+        };
+
         using TKey = TableKey<Uuid>;
         using TColumns = TableColumns<
             Uuid,
@@ -340,7 +345,8 @@ struct TVolumeSchema
             LeaderDiskId,
             LeaderShardId,
             FollowerMediaKind,
-            ErrorMessage>;
+            ErrorMessage,
+            CopyMode>;
     };
 
     struct LeaderDisks: public TTableSchema<12>

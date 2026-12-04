@@ -21,6 +21,13 @@ enum EDescribeKind : ui64
     DESCRIBE_KIND_FOLLOWER = 1
 };
 
+bool SupportsOverlayCopy(NProto::EStorageMediaKind mediaKind)
+{
+    return mediaKind == NProto::STORAGE_MEDIA_SSD ||
+           mediaKind == NProto::STORAGE_MEDIA_HDD ||
+           mediaKind == NProto::STORAGE_MEDIA_HYBRID;
+}
+
 }   // namespace
 
 TCreateVolumeLinkActor::TCreateVolumeLinkActor(
@@ -84,6 +91,19 @@ void TCreateVolumeLinkActor::LinkVolumes(const TActorContext& ctx)
         return;
     }
 
+    // Copy only owned blocks between overlays with matching geometry.
+    const bool copyOverlay =
+        SupportsOverlayCopy(LeaderVolume.GetStorageMediaKind()) &&
+        SupportsOverlayCopy(FollowerVolume.GetStorageMediaKind()) &&
+        LeaderVolume.GetBaseDiskId() &&
+        LeaderVolume.GetBaseDiskCheckpointId() &&
+        FollowerVolume.GetBaseDiskId() &&
+        FollowerVolume.GetBaseDiskCheckpointId() &&
+        LeaderVolume.GetBlockSize() == FollowerVolume.GetBlockSize() &&
+        LeaderVolume.GetBlocksCount() == FollowerVolume.GetBlocksCount();
+    Follower.CopyMode = copyOverlay
+                            ? TFollowerDiskInfo::ECopyMode::Overlay
+                            : TFollowerDiskInfo::ECopyMode::Full;
     Follower.MediaKind = FollowerVolume.GetStorageMediaKind();
     Follower.State = TFollowerDiskInfo::EState::Created;
     PersistOnLeader(ctx);

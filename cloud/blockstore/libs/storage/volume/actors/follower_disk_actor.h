@@ -107,6 +107,10 @@ public:
         ui64 migrationIndex) override;
     void OnMigrationFinished(const NActors::TActorContext& ctx) override;
     void OnMigrationError(const NActors::TActorContext& ctx) override;
+    void StartRangeCopy(
+        const NActors::TActorContext& ctx,
+        TBlockRange64 range,
+        const IBlockDigestGeneratorPtr& blockDigestGenerator) override;
 
 private:
     void PersistFollowerState(
