@@ -438,6 +438,8 @@ using TAliases = NProto::TStorageConfig::TFilestoreAliases;
                                                                                \
     xxx(EnableRdmaForWrites,                        bool,      false          )\
     xxx(PermanentReadWriteDataActorsEnabled,        bool,      false          )\
+                                                                               \
+    xxx(WaitForLockedNodeRefsEnabled,               bool,      false          )\
 // FILESTORE_STORAGE_CONFIG
 
 #define FILESTORE_STORAGE_CONFIG_REF(xxx)                                      \

@@ -787,17 +787,53 @@ bool TIndexTabletState::TryLockNodeRef(TNodeRefKey key)
     return Impl->LockedNodeRefs.emplace(std::move(key)).second;
 }
 
-void TIndexTabletState::UnlockNodeRef(const TNodeRefKey& key)
+bool TIndexTabletState::UnlockNodeRef(const TNodeRefKey& key)
 {
     // Note that in some cases it is expected that the key is not present in
     // LockedNodeRefs (e.g. upon self-rename, we may lock the node ref once, but
     // then try to unlock it twice
-    Impl->LockedNodeRefs.erase(key);
+    return Impl->LockedNodeRefs.erase(key) != 0;
 }
 
 bool TIndexTabletState::IsNodeRefLocked(const TNodeRefKey& key) const
 {
     return Impl->LockedNodeRefs.contains(key);
+}
+
+void TIndexTabletState::EnqueueNodeRefWaiterInState(
+    TNodeRefKey key,
+    THolder<NActors::IEventHandle> request)
+{
+    Impl->NodeRefWaiters[std::move(key)].push_back(std::move(request));
+}
+
+THolder<NActors::IEventHandle> TIndexTabletState::PopNodeRefWaiter(
+    const TNodeRefKey& key)
+{
+    auto it = Impl->NodeRefWaiters.find(key);
+    if (it == Impl->NodeRefWaiters.end()) {
+        return {};
+    }
+
+    auto& queue = it->second;
+    auto request = std::move(queue.front());
+    queue.pop_front();
+    if (queue.empty()) {
+        Impl->NodeRefWaiters.erase(it);
+    }
+    return request;
+}
+
+TVector<THolder<NActors::IEventHandle>> TIndexTabletState::TakeNodeRefWaiters()
+{
+    TVector<THolder<NActors::IEventHandle>> requests;
+    for (auto& [key, queue]: Impl->NodeRefWaiters) {
+        for (auto& request: queue) {
+            requests.push_back(std::move(request));
+        }
+    }
+    Impl->NodeRefWaiters.clear();
+    return requests;
 }
 
 void TIndexTabletState::VisitNodeRefLocks(

@@ -140,6 +140,9 @@ void TIndexTabletActor::Suicide(const TActorContext& ctx)
 {
     NCloud::Send(ctx, Tablet(), std::make_unique<TEvents::TEvPoisonPill>());
     BecomeAux(ctx, STATE_ZOMBIE);
+    RejectNodeRefWaiters(
+        ctx,
+        MakeError(E_REJECTED, "tablet is shutting down"));
 
     // Must be done after BecomeAux(), because all requests from throttler
     // should be rejected by the tablet.
@@ -369,6 +372,9 @@ bool TIndexTabletActor::OnRenderAppHtmlPage(
 
 void TIndexTabletActor::OnDetach(const TActorContext& ctx)
 {
+    RejectNodeRefWaiters(
+        ctx,
+        MakeError(E_REJECTED, "tablet is shutting down"));
     Counters = nullptr;
     UnregisterRdmaTablet(ctx);
 
@@ -382,6 +388,9 @@ void TIndexTabletActor::OnTabletDead(
     Y_UNUSED(ev);
 
     RejectInFlightRequests(ctx);
+    RejectNodeRefWaiters(
+        ctx,
+        MakeError(E_REJECTED, "tablet is shutting down"));
 
     for (const auto& actor: WorkerActors) {
         ctx.Send(actor, new TEvents::TEvPoisonPill());
@@ -2417,6 +2426,53 @@ void TIndexTabletActor::HandleRunRegularTasks(
     Y_UNUSED(ev);
 
     RunRegularTasks(ctx);
+}
+
+
+////////////////////////////////////////////////////////////////////////////////
+
+void TIndexTabletActor::UnlockNodeRef(
+    const TActorContext& ctx,
+    const TNodeRefKey& key)
+{
+    if (TIndexTabletState::UnlockNodeRef(key)) {
+        ResendNextNodeRefWaiter(ctx, key);
+    }
+}
+
+void TIndexTabletActor::ResendNextNodeRefWaiter(
+    const TActorContext& ctx,
+    const TNodeRefKey& key)
+{
+    if (!Config->GetWaitForLockedNodeRefsEnabled()) {
+        return;
+    }
+
+    if (IsNodeRefLocked(key)) {
+        return;
+    }
+
+    if (auto request = PopNodeRefWaiter(key)) {
+        // Keep the original sender and cookie for the reply.
+        request->Rewrite(request->GetTypeRewrite(), SelfId());
+        ctx.Send(IEventHandle::TPtr(request.Release()));
+    }
+}
+
+void TIndexTabletActor::RejectNodeRefWaiters(
+    const TActorContext& ctx,
+    const NProto::TError& error)
+{
+    if (!Config->GetWaitForLockedNodeRefsEnabled()) {
+        return;
+    }
+
+    for (const auto& request: TakeNodeRefWaiters()) {
+        NCloud::Reply(
+            ctx,
+            *request,
+            std::make_unique<TEvService::TEvUnlinkNodeResponse>(error));
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////

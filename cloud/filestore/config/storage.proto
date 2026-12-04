@@ -1058,4 +1058,8 @@ message TStorageConfig
     // Blobs smaller than this size (in bytes) are stored raw without
     // measuring.
     optional uint32 BlobCompressionMinBlobSize = 573;
+
+    // Queue requests that encounter a locked node reference until
+    // the reference is unlocked.
+    optional bool WaitForLockedNodeRefsEnabled = 574;
 }
