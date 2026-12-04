@@ -4,6 +4,8 @@
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 #include <cloud/filestore/public/api/protos/fs.pb.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/actors/public.h>
 #include <cloud/storage/core/libs/common/error.h>
 
@@ -26,7 +28,8 @@ struct TMultiShardCreateConfig
         NKikimrFileStore::TConfig Config;
         NProtoPrivate::TShardTopology::EShardType Type = {};
         ui32 RoleMask = 0;
-        std::optional<NProto::EFastShardStorageKind> FastShardStorageKind;
+        std::optional<NCloud::NProto::NFastShard::EFastShardStorageKind>
+            FastShardStorageKind;
     };
 
     TString FileSystemId;
@@ -39,7 +42,8 @@ struct TMultiShardCreateConfig
 TVector<TMultiShardCreateConfig::TShardConfig> ConvertToShardConfigs(
     TVector<NKikimrFileStore::TConfig> ordinaryShards,
     TVector<NKikimrFileStore::TConfig> fastShards,
-    std::optional<NProto::EFastShardStorageKind> fastShardStorageKind);
+    std::optional<NCloud::NProto::NFastShard::EFastShardStorageKind>
+        fastShardStorageKind);
 
 auto InitShardCreationState(
     const NProtoPrivate::TFileSystemShardCreationState& saved,

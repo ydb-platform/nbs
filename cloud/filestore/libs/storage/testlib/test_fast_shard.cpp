@@ -1,5 +1,7 @@
 #include "test_fast_shard.h"
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/common/error.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -63,8 +65,8 @@ void TTestFastShard::DumpLayoutJson(IOutputStream& out) const
 }
 
 NProto::TError TTestFastShard::ValidateConfigUpdate(
-    const NProtoPrivate::TFastShardConfig&,
-    const NProtoPrivate::TFastShardConfig&) const
+    const NCloud::NProto::NFastShard::TFastShardConfig&,
+    const NCloud::NProto::NFastShard::TFastShardConfig&) const
 {
     return ValidateConfigUpdateResult;
 }
@@ -73,7 +75,7 @@ NProto::TError TTestFastShard::ValidateConfigUpdate(
 
 auto TTestFastShards::CreateShard(
     const TString& fileSystemId,
-    const NProtoPrivate::TFastShardConfig& config,
+    const NCloud::NProto::NFastShard::TFastShardConfig& config,
     ui32 shardNo,
     ui64 generation) -> TResultOrError<NFastShard::IFileSystemShardPtr>
 {

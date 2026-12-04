@@ -5,9 +5,9 @@
 
 #include <cloud/fastshard/libs/bootstrap/core.h>
 #include <cloud/fastshard/libs/sn/testlib/delay_policy.h>
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/filestore/libs/storage/fastshard/impl/hash_table_index/shard.h>
-#include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <util/generic/hash_set.h>
 #include <util/generic/maybe.h>
@@ -124,7 +124,7 @@ IFileSystemShardPtr MakeHashTableIndexShard(const TMaybe<cpu_set_t>& cpuMask)
 {
     EnsureSilk(cpuMask);
 
-    NProtoPrivate::TPersistentFastShardConfig config;
+    NCloud::NProto::NFastShard::TPersistentFastShardConfig config;
     config.SetNodesPerGroup(NodesPerGroup);
     config.SetExpectedGroupCapacity(GroupCapacity);
     config.SetMaxCachedDataPages(MaxCachedDataPages);

@@ -3,6 +3,7 @@
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
 
 #include <cloud/fastshard/libs/common/error.h>
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 
@@ -374,8 +375,9 @@ public:
     }
 
     [[nodiscard]] NCloud::NProto::TError ValidateConfigUpdate(
-        const NProtoPrivate::TFastShardConfig& oldConfig,
-        const NProtoPrivate::TFastShardConfig& newConfig) const override
+        const NCloud::NProto::NFastShard::TFastShardConfig& oldConfig,
+        const NCloud::NProto::NFastShard::TFastShardConfig& newConfig)
+        const override
     {
         return Impl->ValidateConfigUpdate(oldConfig, newConfig);
     }

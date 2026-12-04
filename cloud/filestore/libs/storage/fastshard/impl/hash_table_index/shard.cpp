@@ -4,6 +4,8 @@
 
 #include <cloud/filestore/libs/storage/fastshard/impl/fiber_bridge/fiber_shard.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -17,7 +19,7 @@ public:
         ui32 shardNo,
         ui64 generation,
         IStorageGroupPtr storageGroup,
-        NProtoPrivate::TPersistentFastShardConfig config)
+        NCloud::NProto::NFastShard::TPersistentFastShardConfig config)
         : TFiberShard<THashTableIndexShardImpl>(
               std::make_shared<THashTableIndexShardImpl>(
                   std::move(fileSystemId),
@@ -35,7 +37,7 @@ IFileSystemShardPtr CreateHashTableIndexFileSystemShard(
     ui32 shardNo,
     ui64 generation,
     IStorageGroupPtr storageGroup,
-    const NProtoPrivate::TPersistentFastShardConfig& config)
+    const NCloud::NProto::NFastShard::TPersistentFastShardConfig& config)
 {
     return std::make_shared<THashTableIndexFileSystemShard>(
         std::move(fileSystemId),

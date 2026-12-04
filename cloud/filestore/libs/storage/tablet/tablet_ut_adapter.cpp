@@ -6,6 +6,8 @@
 #include <cloud/filestore/libs/storage/testlib/test_fast_shard.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/diagnostics/public.h>
 
 #include <library/cpp/testing/unittest/registar.h>
@@ -1006,7 +1008,8 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         shards->Created[0]->InitResult.SetValue({});
         tablet.ReconnectPipe();
 
-        using TCase = std::pair<NProtoPrivate::TFastShardConfig, bool>;
+        using TCase =
+            std::pair<NCloud::NProto::NFastShard::TFastShardConfig, bool>;
         const TVector<TCase> cases = {
             {MemConfig(), true},          // persistent -> mem
             {MemConfig(), false},         // fast -> regular, mem
@@ -1054,7 +1057,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
             "main_fs_s1",
             true /* directoryCreationInShardsEnabled */,
             TVector<TString>() /* shardIds */,
-            NProtoPrivate::TFastShardConfig(),
+            NCloud::NProto::NFastShard::TFastShardConfig(),
             true /* isFastShard */);
         auto response = tablet.RecvConfigureAsShardResponse();
         UNIT_ASSERT_VALUES_EQUAL_C(
@@ -1187,7 +1190,10 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         shards->Created[0]->InitResult.SetValue({});
         tablet.ReconnectPipe();
 
-        auto forced = [&](NProtoPrivate::TFastShardConfig config, bool isFast) {
+        auto forced = [&](
+            NCloud::NProto::NFastShard::TFastShardConfig config,
+            bool isFast)
+        {
             auto request = tablet.CreateConfigureAsShardRequest(
                 1 /* shardNo */,
                 "main_fs",

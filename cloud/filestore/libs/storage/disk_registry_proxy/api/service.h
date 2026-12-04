@@ -6,6 +6,8 @@
 #include <cloud/filestore/private/api/protos/fastshard.pb.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/protos/media.pb.h>
 
 #include <contrib/ydb/library/actors/core/actorid.h>
@@ -36,13 +38,14 @@ struct TEvDiskRegistryProxy
     struct TDeviceMigration
     {
         TString SourceUUID;
-        NProtoPrivate::TStorageDevice Target;
+        NCloud::NProto::NFastShard::TStorageDeviceConfig Target;
     };
 
     struct TDeviceLayout
     {
         // The main replica first.
-        TVector<TVector<NProtoPrivate::TStorageDevice>> Replicas;
+        TVector<TVector<NCloud::NProto::NFastShard::TStorageDeviceConfig>>
+            Replicas;
         TVector<TDeviceMigration> Migrations;
         TVector<TString> ReplacementDeviceUUIDs;
         // Filled by AllocateDevices only.

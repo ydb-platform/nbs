@@ -14,6 +14,8 @@
 #include <cloud/filestore/libs/storage/model/channel_data_kind.h>
 #include <cloud/filestore/libs/storage/model/utils.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
 #include <util/generic/utility.h>
@@ -49,7 +51,8 @@ struct TExistingShards
     ui32 OrdinaryCount = 0;
     ui32 FastCount = 0;
     ui64 FastCapacity = 0;
-    std::optional<NProto::EFastShardStorageKind> FastStorageKind;
+    std::optional<NCloud::NProto::NFastShard::EFastShardStorageKind>
+        FastStorageKind;
 };
 
 // The shards that the request adds.

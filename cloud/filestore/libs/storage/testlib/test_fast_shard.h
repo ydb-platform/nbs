@@ -2,6 +2,8 @@
 
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/common/error.h>
 
 #include <library/cpp/threading/future/future.h>
@@ -57,7 +59,7 @@ struct TTestFastShard: TNotImplementedFastShard
         NThreading::NewPromise<NCloud::NProto::TError>();
     bool TornDown = false;
     ui64 Generation = 0;
-    NProtoPrivate::TFastShardConfig Config;
+    NCloud::NProto::NFastShard::TFastShardConfig Config;
     NProto::TError ValidateConfigUpdateResult;
 
     NThreading::TFuture<NProtoPrivate::TCreateSessionResponse> CreateSession(
@@ -76,20 +78,22 @@ struct TTestFastShard: TNotImplementedFastShard
     void DumpLayoutJson(IOutputStream& out) const override;
 
     NProto::TError ValidateConfigUpdate(
-        const NProtoPrivate::TFastShardConfig& oldConfig,
-        const NProtoPrivate::TFastShardConfig& newConfig) const override;
+        const NCloud::NProto::NFastShard::TFastShardConfig& oldConfig,
+        const NCloud::NProto::NFastShard::TFastShardConfig& newConfig)
+        const override;
 };
 
-inline NProtoPrivate::TFastShardConfig MemConfig()
+inline NCloud::NProto::NFastShard::TFastShardConfig MemConfig()
 {
-    NProtoPrivate::TFastShardConfig config;
+    NCloud::NProto::NFastShard::TFastShardConfig config;
     config.MutableMemConfig();
     return config;
 }
 
-inline NProtoPrivate::TFastShardConfig PersistentConfig(ui32 pageSize = 0)
+inline NCloud::NProto::NFastShard::TFastShardConfig
+PersistentConfig(ui32 pageSize = 0)
 {
-    NProtoPrivate::TFastShardConfig config;
+    NCloud::NProto::NFastShard::TFastShardConfig config;
     config.MutablePersistentConfig()->SetPageSize(pageSize);
     return config;
 }
@@ -104,7 +108,7 @@ struct TTestFastShards: NFastShard::IFileSystemShardFactory
 
     TResultOrError<NFastShard::IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
-        const NProtoPrivate::TFastShardConfig& config,
+        const NCloud::NProto::NFastShard::TFastShardConfig& config,
         ui32 shardNo,
         ui64 generation) override;
 };

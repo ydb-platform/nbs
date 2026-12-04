@@ -12,6 +12,7 @@
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/fastshard/libs/storage_group/storage_group.h>
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/helpers.h>
@@ -62,7 +63,7 @@ private:
     const TString FileSystemId;
     const ui32 ShardNo;
     const ui64 Generation;
-    const NProtoPrivate::TPersistentFastShardConfig Config;
+    const NCloud::NProto::NFastShard::TPersistentFastShardConfig Config;
     const ui64 PageSize;
     const ui64 PageClusterSize;
 
@@ -88,11 +89,11 @@ public:
         ui32 shardNo,
         ui64 generation,
         IStorageGroupPtr storageGroup,
-        NProtoPrivate::TPersistentFastShardConfig config);
+        NCloud::NProto::NFastShard::TPersistentFastShardConfig config);
 
 private:
     static ui64 CalcRequiredMetadataPageCount(
-        const NProtoPrivate::TPersistentFastShardConfig& config,
+        const NCloud::NProto::NFastShard::TPersistentFastShardConfig& config,
         ui32 pageSize);
 
     void InitDataStructures();
@@ -105,8 +106,8 @@ public:
     void DumpLayoutJson(IOutputStream& out) const;
 
     [[nodiscard]] NCloud::NProto::TError ValidateConfigUpdate(
-        const NProtoPrivate::TFastShardConfig& oldConfig,
-        const NProtoPrivate::TFastShardConfig& newConfig) const;
+        const NCloud::NProto::NFastShard::TFastShardConfig& oldConfig,
+        const NCloud::NProto::NFastShard::TFastShardConfig& newConfig) const;
 
 public:
     NProtoPrivate::TGetNodeAttrBatchResponse GetNodeAttrBatch(

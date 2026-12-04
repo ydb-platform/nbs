@@ -3,10 +3,10 @@
 #include <cloud/filestore/libs/storage/fastshard/impl/mem/memshard.h>
 #include <cloud/filestore/libs/storage/fastshard/server/protos/fastshard.pb.h>
 #include <cloud/filestore/libs/storage/fastshard/server/server.h>
-#include <cloud/filestore/private/api/protos/tablet.pb.h>
 #include <cloud/filestore/public/api/protos/node.pb.h>
 
 #include <cloud/fastshard/libs/sn/testlib/silk_env.h>
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 
@@ -115,7 +115,7 @@ static_assert(sizeof(THostParam) <= silk::FIBER_PARAMETERS_SIZE);
 
 int LoopbackConnectFiber(THostParam* p) noexcept
 {
-    NCloud::NFileStore::NProtoPrivate::TMemFastShardConfig cfg;
+    NCloud::NProto::NFastShard::TMemFastShardConfig cfg;
     cfg.SetCreateNodeUponAccess(true);
     auto shard = CreateMemFileSystemShard(1, cfg);
 
@@ -150,7 +150,7 @@ TEST(ServerTest, CreateNodeAndGetAttr)
     int result = FiberScheduler::run(
         +[](int*) noexcept -> int
         {
-            NCloud::NFileStore::NProtoPrivate::TMemFastShardConfig cfg;
+            NCloud::NProto::NFastShard::TMemFastShardConfig cfg;
             cfg.SetCreateNodeUponAccess(true);
             auto shard = CreateMemFileSystemShard(1, cfg);
 
@@ -196,7 +196,7 @@ TEST(ServerTest, ClientReportsErrorWhenConnectionBreaks)
     int result = FiberScheduler::run(
         +[](int*) noexcept -> int
         {
-            NCloud::NFileStore::NProtoPrivate::TMemFastShardConfig cfg;
+            NCloud::NProto::NFastShard::TMemFastShardConfig cfg;
             cfg.SetCreateNodeUponAccess(true);
             auto shard = CreateMemFileSystemShard(1, cfg);
 
@@ -249,7 +249,7 @@ TEST(ServerTest, UnknownShardReturnsEmptyResponse)
     int result = FiberScheduler::run(
         +[](int*) noexcept -> int
         {
-            NCloud::NFileStore::NProtoPrivate::TMemFastShardConfig cfg;
+            NCloud::NProto::NFastShard::TMemFastShardConfig cfg;
             auto shard = CreateMemFileSystemShard(1, cfg);
 
             TServerFixture fixture;
@@ -299,7 +299,7 @@ TEST(ServerTest, ListensOnIpv6Loopback)
 
 TEST(ServerTest, AsyncClientCreateNodeAndGetAttr)
 {
-    NCloud::NFileStore::NProtoPrivate::TMemFastShardConfig cfg;
+    NCloud::NProto::NFastShard::TMemFastShardConfig cfg;
     cfg.SetCreateNodeUponAccess(true);
     auto shard = CreateMemFileSystemShard(1, cfg);
 
@@ -337,7 +337,7 @@ TEST(ServerTest, AsyncClientCreateNodeAndGetAttr)
 
 TEST(ServerTest, AsyncClientUnknownShardReturnsError)
 {
-    NCloud::NFileStore::NProtoPrivate::TMemFastShardConfig cfg;
+    NCloud::NProto::NFastShard::TMemFastShardConfig cfg;
     auto shard = CreateMemFileSystemShard(1, cfg);
 
     TServerFixture fixture;

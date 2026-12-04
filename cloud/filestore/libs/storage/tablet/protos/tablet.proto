@@ -9,6 +9,7 @@
 //
 syntax = "proto3";
 
+import "cloud/fastshard/public/api/protos/shard.proto";
 import "cloud/filestore/private/api/protos/tablet.proto";
 import "cloud/filestore/public/api/protos/data.proto";
 import "cloud/filestore/public/api/protos/fs.proto";
@@ -67,7 +68,7 @@ message TFileSystem
     reserved 22;
 
     bool IsFastShard = 23;
-    NProtoPrivate.TFastShardConfig FastShardConfig = 24;
+    NCloud.NProto.NFastShard.TFastShardConfig FastShardConfig = 24;
 
     // Compress ShardId and ShardNodeName when we write them to NodeRefs table.
     optional bool CompressNodeRef = 25;

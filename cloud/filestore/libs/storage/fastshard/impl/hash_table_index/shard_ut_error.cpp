@@ -1,6 +1,7 @@
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/hash_table_index/shard.h>
-#include <cloud/filestore/private/api/protos/tablet.pb.h>
+
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/helpers.h>
@@ -130,7 +131,7 @@ struct TTestStorageGroup: IStorageGroup
 
 struct TStorageFixture
 {
-    NProtoPrivate::TPersistentFastShardConfig Config;
+    NCloud::NProto::NFastShard::TPersistentFastShardConfig Config;
     std::shared_ptr<TTestStorageGroup> Group =
         std::make_shared<TTestStorageGroup>();
 

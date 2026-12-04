@@ -4,6 +4,8 @@
 
 #include <cloud/filestore/libs/diagnostics/critical_events.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <util/string/join.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -166,7 +168,7 @@ NProto::TError ValidateAndPrepareFastShardConfig(
     const NProto::TFileSystem& config,
     NProtoPrivate::TConfigureAsShardRequest& request)
 {
-    using TFSC = NProtoPrivate::TFastShardConfig;
+    using TFSC = NCloud::NProto::NFastShard::TFastShardConfig;
 
     const TFSC& oldConfig = config.GetFastShardConfig();
 

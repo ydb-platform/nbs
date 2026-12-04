@@ -6,6 +6,8 @@
 #include <cloud/filestore/libs/storage/fastshard/impl/hash_table_index/shard.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/mem/memshard.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
 namespace {
@@ -24,7 +26,7 @@ public:
 
     TResultOrError<IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
-        const NProtoPrivate::TFastShardConfig& config,
+        const NCloud::NProto::NFastShard::TFastShardConfig& config,
         ui32 shardNo,
         ui64 generation) override
     {

@@ -22,6 +22,8 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/fastshard/public/api/protos
+
     cloud/storage/core/protos
 
     library/cpp/lwtrace/protos

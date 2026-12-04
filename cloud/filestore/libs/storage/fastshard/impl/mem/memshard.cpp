@@ -3,6 +3,8 @@
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/helpers.h>
 #include <cloud/storage/core/libs/filesystem/error.h>
@@ -71,7 +73,7 @@ class TMemFileSystemShard: public IFileSystemShard
 {
 private:
     const ui32 ShardNo;
-    const NProtoPrivate::TMemFastShardConfig Config;
+    const NCloud::NProto::NFastShard::TMemFastShardConfig Config;
 
     TDirectoryNode Root;
     THashMap<ui64, NProto::TNodeAttr> Attrs;
@@ -85,7 +87,7 @@ private:
 public:
     TMemFileSystemShard(
         ui32 shardNo,
-        const NProtoPrivate::TMemFastShardConfig& config)
+        const NCloud::NProto::NFastShard::TMemFastShardConfig& config)
         : ShardNo(shardNo)
         , Config(config)
     {}
@@ -694,8 +696,9 @@ public:
     }
 
     [[nodiscard]] NCloud::NProto::TError ValidateConfigUpdate(
-        const NProtoPrivate::TFastShardConfig& oldConfig,
-        const NProtoPrivate::TFastShardConfig& newConfig) const override
+        const NCloud::NProto::NFastShard::TFastShardConfig& oldConfig,
+        const NCloud::NProto::NFastShard::TFastShardConfig& newConfig)
+        const override
     {
         Y_UNUSED(oldConfig);
         Y_UNUSED(newConfig);
@@ -708,7 +711,7 @@ public:
 
 IFileSystemShardPtr CreateMemFileSystemShard(
     ui32 shardNo,
-    const NProtoPrivate::TMemFastShardConfig& config)
+    const NCloud::NProto::NFastShard::TMemFastShardConfig& config)
 {
     return std::make_shared<TMemFileSystemShard>(shardNo, config);
 }

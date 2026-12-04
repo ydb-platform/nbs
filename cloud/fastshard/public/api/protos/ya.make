@@ -9,6 +9,7 @@ PEERDIR(
 
 SRCS(
     device.proto
+    shard.proto
 )
 
 END()

@@ -1,5 +1,6 @@
 syntax = "proto3";
 
+import "cloud/fastshard/public/api/protos/shard.proto";
 import "cloud/storage/core/protos/error.proto";
 import "cloud/filestore/public/api/protos/headers.proto";
 
@@ -11,18 +12,6 @@ option go_package = "github.com/ydb-platform/nbs/cloud/filestore/private/api/pro
 // FastShardCommand request/response. Forwards misc admin commands to the
 // fast shard hosted by the tablet.
 
-message TDumpLayoutJsonCommand
-{
-}
-
-message TCollectStatsCommand
-{
-}
-
-message TFormatCommand
-{
-}
-
 message TFastShardCommandRequest
 {
     // Optional request headers.
@@ -33,22 +22,10 @@ message TFastShardCommandRequest
 
     oneof Command
     {
-        TDumpLayoutJsonCommand DumpLayoutJson = 3;
-        TCollectStatsCommand CollectStats = 4;
-        TFormatCommand Format = 5;
+        NCloud.NProto.NFastShard.TDumpLayoutJsonCommand DumpLayoutJson = 3;
+        NCloud.NProto.NFastShard.TCollectStatsCommand CollectStats = 4;
+        NCloud.NProto.NFastShard.TFormatCommand Format = 5;
     }
-}
-
-message TFastShardStats
-{
-    uint64 UsedNodeCount = 1;
-    uint64 TotalNodeCount = 2;
-    uint64 UsedNameCount = 3;
-    uint64 TotalNameCount = 4;
-    uint64 UsedHandleCount = 5;
-    uint64 TotalHandleCount = 6;
-    uint64 UsedPageCount = 7;
-    uint64 TotalPageCount = 8;
 }
 
 message TFastShardCommandResponse
@@ -60,7 +37,7 @@ message TFastShardCommandResponse
     string LayoutJson = 2;
 
     // Set for the CollectStats command.
-    TFastShardStats Stats = 3;
+    NCloud.NProto.NFastShard.TFastShardStats Stats = 3;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

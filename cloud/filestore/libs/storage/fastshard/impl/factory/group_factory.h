@@ -1,8 +1,7 @@
 #pragma once
 
-#include <cloud/filestore/private/api/protos/tablet.pb.h>
-
 #include <cloud/fastshard/libs/storage_group/storage_group.h>
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 
@@ -15,6 +14,6 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
  */
 TResultOrError<NCloud::NFastShard::IStorageGroupPtr> CreateStorageGroup(
     const TString& fileSystemId,
-    const NProtoPrivate::TPersistentFastShardConfig& config);
+    const NCloud::NProto::NFastShard::TPersistentFastShardConfig& config);
 
 }   // namespace NCloud::NFileStore::NStorage::NFastShard

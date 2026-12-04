@@ -10,6 +10,8 @@
 #include <cloud/filestore/libs/storage/model/channel_data_kind.h>
 #include <cloud/filestore/libs/storage/tablet/events/tablet_private.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <contrib/ydb/core/testlib/actors/test_runtime.h>
 #include <contrib/ydb/core/testlib/test_client.h>
 #include <contrib/ydb/core/filestore/core/filestore.h>
@@ -415,7 +417,7 @@ public:
         const TString& mainFsId,
         bool directoryCreationInShardsEnabled = false,
         TVector<TString> shardIds = {},
-        NProtoPrivate::TFastShardConfig fastShardConfig = {},
+        NCloud::NProto::NFastShard::TFastShardConfig fastShardConfig = {},
         bool isFastShard = false)
     {
         auto request =
