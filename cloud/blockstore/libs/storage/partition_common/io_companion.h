@@ -43,7 +43,7 @@ private:
     const NProto::TPartitionConfig& PartitionConfig;
     const NKikimr::TTabletStorageInfoPtr TabletStorageInfo;
     const ui64 TabletID;
-    const TBlobCompressorPtr BlobCompressor;
+    const TBlobCompressionMetricsPtr BlobCompressionMetrics;
     const NActors::TActorId VolumeActorId;
     const TDiagnosticsConfigPtr DiagnosticsConfig;
     const EStorageAccessMode StorageAccessMode;
@@ -74,7 +74,7 @@ public:
         const NProto::TPartitionConfig& partitionConfig,
         NKikimr::TTabletStorageInfoPtr tabletStorageInfo,
         ui64 tabletID,
-        TBlobCompressorPtr blobCompressor,
+        TBlobCompressionMetricsPtr blobCompressionMetrics,
         const NActors::TActorId& volumeActorId,
         TDiagnosticsConfigPtr diagnosticsConfig,
         EStorageAccessMode storageAccessMode,

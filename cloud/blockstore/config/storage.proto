@@ -1853,4 +1853,28 @@ message TStorageServiceConfig
     // The number of SufferCount measurements required to make a decision
     // about an automatic warning. Requires a nonzero
     optional uint32 VolumeBalancerWarningSampleCount = 570 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Compress user merged writes and merged blobs produced by compaction.
+    optional bool MergedBlobsCompressionEnabled = 571 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Uncompressed chunk size in bytes; rounded up to a positive multiple of
+    // the volume block size. Compression is disabled if this exceeds uint32.
+    optional uint64 MergedBlobsCompressionChunkSize = 572 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Non-huge blobs must save strictly more than this percent of payload bytes.
+    // Values >= 100 keep the original.
+    optional uint64 MergedBlobsCompressionMinSavingsPercent = 573 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Huge slot sizes in bytes; compression must fit into a smaller slot.
+    // An empty list uses the default VDisk huge slot sizes.
+    // Copy "Slot Size" from VDisk monitoring: Huge Blob Keeper -> Heap Usage.
+    // See NHuge::TAllChains::BuildChains in blobstorage_hullhugeheap.cpp.
+    repeated uint32 HugeBlobSlotSizes = 574;
+
+    // Match the VDisk's effective MinHugeBlobInBytes, including CRC and header.
+    // Read the target VDisk's MinHugeBlobInBytes monitoring counter.
+    // See TSkeleton::ApplyHugeBlobSize in blobstorage_skeleton.cpp.
+    // HDD also applies to hybrid volumes; zero treats every blob as huge.
+    optional uint32 MinHugeBlobPartSizeSSD = 575 [(NMarkers.AllowRuntimeUpdate) = true];
+    optional uint32 MinHugeBlobPartSizeHDD = 576 [(NMarkers.AllowRuntimeUpdate) = true];
 }

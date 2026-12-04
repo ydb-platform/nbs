@@ -53,6 +53,7 @@ using TCritEventParams =
     xxx(CompressionChunkNotFound)                                              \
     xxx(VolumeProxyInvalidState)                                               \
     xxx(InvalidBlobCompressionCodec)                                           \
+    xxx(InvalidBlobCompressionSettings)                                        \
     // BLOCKSTORE_CRITICAL_EVENTS
 
 #define BLOCKSTORE_DISK_AGENT_CRITICAL_EVENTS(xxx)                             \

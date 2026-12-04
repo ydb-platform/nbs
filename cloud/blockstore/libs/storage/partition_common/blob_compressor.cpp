@@ -51,17 +51,6 @@ TError ValidateDecompressionBuffers(
     return {};
 }
 
-////////////////////////////////////////////////////////////////////////////////
-
-std::optional<TBlobCompressor::TMetricsConfig> PrepareMetricsConfig(
-    std::optional<TBlobCompressor::TMetricsConfig> config)
-{
-    if (config) {
-        SortUnique(config->ChunkSizes);
-    }
-    return config;
-}
-
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -302,23 +291,121 @@ TError DecompressBlob(
 
 TBlobCompressor::TBlobCompressor(
     NCloud::NProto::ECompressionCodec codec,
-    std::optional<TMetricsConfig> metricsConfig)
-    : BlobCodec(GetCompressionCodec(codec))
-    , MetricsConfig(PrepareMetricsConfig(std::move(metricsConfig)))
+    TCompressionConfig compressionConfig)
+    : Codec(codec)
+    , CompressionConfig(std::move(compressionConfig))
 {}
 
-void TBlobCompressor::CalculateCompressionMetrics(
+TResultOrError<TBlobCompressorPtr> TBlobCompressor::Create(
+    NCloud::NProto::ECompressionCodec codec,
+    TCompressionConfig compressionConfig)
+{
+    const auto blobCodec = GetCompressionCodec(codec);
+    if (HasError(blobCodec.GetError())) {
+        return blobCodec.GetError();
+    }
+    if (!compressionConfig.BlockSize) {
+        return MakeError(E_ARGUMENT, "Block size must be nonzero");
+    }
+    if (compressionConfig.ChunkSize <= Max<ui32>()) {
+        const ui64 blockSize = compressionConfig.BlockSize;
+        compressionConfig.ChunkSize =
+            (Max(compressionConfig.ChunkSize, blockSize) + blockSize - 1) /
+            blockSize * blockSize;
+    }
+    if (compressionConfig.ChunkSize > Max<ui32>()) {
+        return MakeError(E_ARGUMENT, "Compression chunk size exceeds ui32");
+    }
+    SortUnique(compressionConfig.HugeBlobSlotSizes);
+    return TBlobCompressorPtr(
+        new TBlobCompressor(codec, std::move(compressionConfig)));
+}
+
+TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
+    std::span<const TBlockDataRef> blobPayload,
+    bool isSsd,
+    const NKikimr::TBlobStorageGroupType& groupType,
+    NKikimr::TErasureType::ECrcMode crcMode) const
+{
+    const auto& config = CompressionConfig;
+    if (groupType.GetErasure() >= NKikimr::TErasureType::ErasureSpeciesCount) {
+        return MakeError(E_ARGUMENT, "Invalid target blob storage group type");
+    }
+    if (crcMode != NKikimr::TErasureType::CrcModeNone &&
+        crcMode != NKikimr::TErasureType::CrcModeWholePart)
+    {
+        return MakeError(E_ARGUMENT, "Invalid blob CRC mode");
+    }
+    const ui64 originalSize =
+        blobPayload.size() * static_cast<ui64>(config.BlockSize);
+    if (originalSize > Max<ui32>()) {
+        return MakeError(E_ARGUMENT, "Uncompressed blob size exceeds ui32");
+    }
+    auto compressed = NStorage::CompressBlob(
+        config.BlockSize,
+        static_cast<ui32>(config.ChunkSize),
+        Codec,
+        blobPayload);
+    if (HasError(compressed.GetError())) {
+        return compressed.GetError();
+    }
+
+    const ui64 compressedSize = compressed.GetResult().Content.size();
+    if (!ShouldKeepCompressedBlob(
+            originalSize,
+            compressedSize,
+            isSsd,
+            groupType,
+            crcMode,
+            config))
+    {
+        return MakeError(S_ALREADY);
+    }
+    return compressed;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+TBlobCompressionMetrics::TBlobCompressionMetrics(
+    const NBlockCodecs::ICodec* blobCodec,
+    TConfig metricsConfig)
+    : BlobCodec(blobCodec)
+    , MetricsConfig(std::move(metricsConfig))
+{}
+
+TResultOrError<TBlobCompressionMetricsPtr> TBlobCompressionMetrics::Create(
+    NCloud::NProto::ECompressionCodec codec,
+    TConfig metricsConfig)
+{
+    const auto blobCodec = GetCompressionCodec(codec);
+    if (HasError(blobCodec.GetError())) {
+        return blobCodec.GetError();
+    }
+    if (!metricsConfig.BlockSize) {
+        return MakeError(E_ARGUMENT, "Block size must be nonzero");
+    }
+    if (metricsConfig.CompressionRate && !metricsConfig.PartCounters) {
+        return MakeError(
+            E_ARGUMENT,
+            "Compression metrics require partition counters");
+    }
+    SortUnique(metricsConfig.ChunkSizes);
+    return TBlobCompressionMetricsPtr(new TBlobCompressionMetrics(
+        blobCodec.GetResult(),
+        std::move(metricsConfig)));
+}
+
+void TBlobCompressionMetrics::CalculateCompressionMetrics(
     const TPartialBlobId& blobId,
     TStringBuf blobContent) const
 {
-    if (!MetricsConfig || !MetricsConfig->CompressionRate ||
-        HasError(BlobCodec.GetError()) ||
-        blobId.GetHash() % MetricsConfig->CompressionRate != 0)
+    if (!MetricsConfig.CompressionRate ||
+        blobId.GetHash() % MetricsConfig.CompressionRate != 0)
     {
         return;
     }
 
-    const ui32 blockSize = MetricsConfig->BlockSize;
+    const ui32 blockSize = MetricsConfig.BlockSize;
     Y_ABORT_UNLESS(blockSize && blobContent.size() % blockSize == 0);
     ui64 zeroBlocks = 0;
     for (size_t offset = 0; offset < blobContent.size(); offset += blockSize) {
@@ -326,11 +413,9 @@ void TBlobCompressor::CalculateCompressionMetrics(
             NCloud::IsAllZeroes(blobContent.data() + offset, blockSize);
     }
 
-    const auto size = EstimateCompressedSize(
-        *BlobCodec.GetResult(),
-        blobContent,
-        blobContent.size());
-    MetricsConfig->PartCounters->Access(
+    const auto size =
+        EstimateCompressedSize(*BlobCodec, blobContent, blobContent.size());
+    MetricsConfig.PartCounters->Access(
         [&](auto& counters)
         {
             counters->Cumulative.UncompressedBytesWritten.Increment(
@@ -339,12 +424,12 @@ void TBlobCompressor::CalculateCompressionMetrics(
             counters->Cumulative.ZeroBytesWritten.Increment(
                 zeroBlocks * blockSize);
         });
-    for (const ui64 chunkSize: MetricsConfig->ChunkSizes) {
+    for (const ui64 chunkSize: MetricsConfig.ChunkSizes) {
         const auto size = EstimateCompressedSize(
-            *BlobCodec.GetResult(),
+            *BlobCodec,
             blobContent,
             chunkSize ? chunkSize : blobContent.size());
-        MetricsConfig->PartCounters->Access(
+        MetricsConfig.PartCounters->Access(
             [&](auto& counters)
             {
                 auto* compression =

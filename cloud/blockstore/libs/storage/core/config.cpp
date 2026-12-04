@@ -241,6 +241,17 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
         NProto::ERequestSplitterPolicy,                                        \
         NProto::ERequestSplitterPolicy::RSP_ENABLE                            )\
 /* Safety-critical section end.                                              */\
+                                                                               \
+    xxx(HugeBlobSlotSizes, TVector<ui32>,                                     \
+        (TVector<ui32>{                                                       \
+            8128, 12192, 16256, 20320, 24384, 28448, 32512, 40640, 48768,     \
+            56896, 65024, 73152, 85344, 97536, 113792, 130048, 150368,        \
+            170688, 195072, 223520, 251968, 284480, 321056, 361696, 410464,   \
+            463296, 524256, 589280, 662432, 743712, 833120, 934720, 1048512,  \
+            1178560, 1324864, 1487424, 1670304, 1877568, 2109216, 2369312,    \
+            2661920, 2991104, 3364992, 3783584, 4255008, 4783328, 5380736,    \
+            6051296, 6807200, 7656576, 8611616, 9684512, 10891520             \
+        })                                                                    )\
 
 // BLOCKSTORE_STORAGE_CONFIG_RO
 // clang-format on
@@ -821,6 +832,12 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(VolumeBalancerAutoWarningEnabled,           bool,       false         )\
     xxx(VolumeBalancerSufferCountThreshold,         ui32,       10            )\
     xxx(VolumeBalancerWarningSampleCount,           ui32,       20            )\
+                                                                               \
+    xxx(MergedBlobsCompressionEnabled,             bool,      false           )\
+    xxx(MergedBlobsCompressionChunkSize,           ui64,      32_KB           )\
+    xxx(MergedBlobsCompressionMinSavingsPercent,   ui64,      0               )\
+    xxx(MinHugeBlobPartSizeSSD,                    ui32,      64_KB + 1       )\
+    xxx(MinHugeBlobPartSizeHDD,                    ui32,      512_KB + 1      )\
 
 // NOTE!
 // Mark the protobuf field for each RW parameter in
@@ -876,6 +893,7 @@ BLOCKSTORE_STORAGE_CONFIG(BLOCKSTORE_STORAGE_DECLARE_CONFIG)
     xxx(CompactionStatsTracker)                                                \
     xxx(MixedBlocksCountCompactionSSD)                                         \
     xxx(MixedBlocksCountCompactionHDD)                                         \
+    xxx(MergedBlobsCompression)
 
 // BLOCKSTORE_BINARY_FEATURES
 
@@ -923,6 +941,12 @@ TVector<TString> ConvertValue(
     const google::protobuf::RepeatedPtrField<TString>& value)
 {
     return TVector<TString>(value.begin(), value.end());
+}
+
+template <>
+TVector<ui32> ConvertValue(const google::protobuf::RepeatedField<ui32>& value)
+{
+    return TVector<ui32>(value.begin(), value.end());
 }
 
 template <>
@@ -1011,7 +1035,8 @@ void DumpImpl(const T& t, IOutputStream& os)
     os << t;
 }
 
-void DumpImpl(const TVector<TString>& value, IOutputStream& os)
+template <typename T>
+void DumpImpl(const TVector<T>& value, IOutputStream& os)
 {
     for (size_t i = 0; i < value.size(); ++i) {
         if (i) {

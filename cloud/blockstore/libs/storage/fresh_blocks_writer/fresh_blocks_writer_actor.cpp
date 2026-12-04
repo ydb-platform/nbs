@@ -341,7 +341,7 @@ void TFreshBlocksWriterActor::HandleFreshChannelsInfo(
         PartitionConfig,
         TabletStorageInfo,
         PartitionTabletID,
-        nullptr,   // blobsCompressor
+        nullptr,   // blobCompressionMetrics
         VolumeActorId,
         DiagnosticsConfig,
         StorageAccessMode,

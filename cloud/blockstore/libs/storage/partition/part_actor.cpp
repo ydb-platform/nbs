@@ -16,6 +16,7 @@
 #include <cloud/storage/core/libs/common/verify.h>
 
 #include <contrib/ydb/core/base/tablet_pipe.h>
+#include <contrib/ydb/core/blobstorage/vdisk/hulldb/base/blobstorage_blob.h>
 #include <contrib/ydb/core/mind/local.h>
 #include <contrib/ydb/core/node_whiteboard/node_whiteboard.h>
 #include <contrib/ydb/core/tablet/tablet_counters_aggregator.h>
@@ -101,21 +102,50 @@ TPartitionActor::TPartitionActor(
         TabletID());
     const auto codec =
         ParseCompressionCodec(Config->GetBlobCompressionCodec());
-    // An unsupported codec disables compression estimation.
+    // An unsupported codec disables write compression and estimation.
     if (HasError(codec.GetError())) {
         ReportInvalidBlobCompressionCodec(
             FormatError(codec.GetError()),
             {{"disk", PartitionConfig.GetDiskId()}});
+        return;
     }
 
-    BlobCompressor = std::make_shared<TBlobCompressor>(
-        HasError(codec.GetError()) ? NCloud::NProto::COMPRESSION_CODEC_NONE
-                                   : codec.GetResult(),
-        TBlobCompressor::TMetricsConfig{
-            .CompressionRate = Config->GetBlobCompressionRate(),
-            .BlockSize = PartitionConfig.GetBlockSize(),
-            .ChunkSizes = DiagnosticsConfig->GetBlobCompressionChunkSizes(),
-            .PartCounters = SharedState->GetPartCounters()});
+    if (IsMergedBlobsCompressionEnabled()) {
+        auto compressor = TBlobCompressor::Create(
+            codec.GetResult(),
+            TBlobCompressor::TCompressionConfig{
+                PartitionConfig.GetBlockSize(),
+                Config->GetMergedBlobsCompressionChunkSize(),
+                Config->GetHugeBlobSlotSizes(),
+                static_cast<ui32>(NKikimr::TDiskBlob::HeaderSize),
+                Config->GetMinHugeBlobPartSizeHDD(),
+                Config->GetMinHugeBlobPartSizeSSD(),
+                Config->GetMergedBlobsCompressionMinSavingsPercent()});
+        if (HasError(compressor.GetError())) {
+            ReportInvalidBlobCompressionSettings(
+                FormatError(compressor.GetError()),
+                {{"disk", PartitionConfig.GetDiskId()}});
+        } else {
+            BlobCompressor = compressor.ExtractResult();
+        }
+    }
+
+    if (Config->GetBlobCompressionRate()) {
+        auto metrics = TBlobCompressionMetrics::Create(
+            codec.GetResult(),
+            TBlobCompressionMetrics::TConfig{
+                .CompressionRate = Config->GetBlobCompressionRate(),
+                .BlockSize = PartitionConfig.GetBlockSize(),
+                .ChunkSizes = DiagnosticsConfig->GetBlobCompressionChunkSizes(),
+                .PartCounters = SharedState->GetPartCounters()});
+        if (HasError(metrics.GetError())) {
+            ReportInvalidBlobCompressionSettings(
+                FormatError(metrics.GetError()),
+                {{"disk", PartitionConfig.GetDiskId()}});
+        } else {
+            BlobCompressionMetrics = metrics.ExtractResult();
+        }
+    }
 }
 
 TPartitionActor::~TPartitionActor()
@@ -1148,6 +1178,15 @@ bool TPartitionActor::IsCheckpointAwareCleanupEnabled() const
 {
     return Config->GetCheckpointAwareCleanupEnabled() ||
            Config->IsCheckpointAwareCleanupFeatureEnabled(
+               PartitionConfig.GetCloudId(),
+               PartitionConfig.GetFolderId(),
+               PartitionConfig.GetDiskId());
+}
+
+bool TPartitionActor::IsMergedBlobsCompressionEnabled() const
+{
+    return Config->GetMergedBlobsCompressionEnabled() ||
+           Config->IsMergedBlobsCompressionFeatureEnabled(
                PartitionConfig.GetCloudId(),
                PartitionConfig.GetFolderId(),
                PartitionConfig.GetDiskId());

@@ -1,11 +1,14 @@
 #include "blob_compression.h"
 
+#include <cloud/storage/core/libs/common/numeric.h>
+
 #include <util/generic/algorithm.h>
 #include <util/generic/yexception.h>
 #include <util/string/builder.h>
 
 #include <cstring>
 #include <iterator>
+#include <utility>
 
 namespace NCloud {
 
@@ -18,6 +21,66 @@ bool IsWorthStoringCompressed(
 {
     return compressedSize < size && minSavedPercent <= 100
         && compressedSize * 100 <= size * (100 - minSavedPercent);
+}
+
+TBlobCompressionConfig::TBlobCompressionConfig(
+    ui32 blockSize,
+    ui64 chunkSize,
+    TVector<ui32> hugeBlobSlotSizes,
+    ui32 hugeBlobHeaderSize,
+    ui32 minHugeBlobPartSizeHDD,
+    ui32 minHugeBlobPartSizeSSD,
+    ui64 minSavingsPercent)
+    : BlockSize(blockSize)
+    , ChunkSize(chunkSize)
+    , HugeBlobSlotSizes(std::move(hugeBlobSlotSizes))
+    , HugeBlobHeaderSize(hugeBlobHeaderSize)
+    , MinHugeBlobPartSizeHDD(minHugeBlobPartSizeHDD)
+    , MinHugeBlobPartSizeSSD(minHugeBlobPartSizeSSD)
+    , MinSavingsPercent(minSavingsPercent)
+{}
+
+bool ShouldKeepCompressedBlob(
+    ui64 originalSize,
+    ui64 compressedSize,
+    bool isSsd,
+    const NKikimr::TBlobStorageGroupType& groupType,
+    NKikimr::TErasureType::ECrcMode crcMode,
+    const TBlobCompressionConfig& config)
+{
+    if (originalSize > Max<ui32>() || compressedSize > Max<ui32>()) {
+        return false;
+    }
+    const ui64 originalPartSize =
+        groupType.MaxPartSize(crcMode, static_cast<ui32>(originalSize)) +
+        config.HugeBlobHeaderSize;
+    const ui32 hugeBlobThreshold = config.GetMinHugeBlobPartSize(isSsd);
+    if (originalPartSize < hugeBlobThreshold) {
+        if (config.MinSavingsPercent >= 100 || compressedSize >= originalSize) {
+            return false;
+        }
+        const ui64 minSavings =
+            PercentOf(originalSize, config.MinSavingsPercent);
+        return originalSize - compressedSize > minSavings;
+    }
+
+    const ui64 compressedPartSize =
+        groupType.MaxPartSize(crcMode, static_cast<ui32>(compressedSize)) +
+        config.HugeBlobHeaderSize;
+    if (compressedPartSize < hugeBlobThreshold) {
+        return false;
+    }
+    const auto originalSlot = LowerBound(
+        config.HugeBlobSlotSizes.begin(),
+        config.HugeBlobSlotSizes.end(),
+        originalPartSize);
+    const auto compressedSlot = LowerBound(
+        config.HugeBlobSlotSizes.begin(),
+        config.HugeBlobSlotSizes.end(),
+        compressedPartSize);
+    return originalSlot != config.HugeBlobSlotSizes.end() &&
+           compressedSlot != config.HugeBlobSlotSizes.end() &&
+           *compressedSlot < *originalSlot;
 }
 
 TVector<ui32> SplitIntoChunks(TConstArrayRef<ui32> runSizes, ui32 chunkSize)
