@@ -673,31 +673,43 @@ Y_UNIT_TEST_SUITE(TFileSystemMetadataCachingTest)
 
     Y_UNIT_TEST(ShouldInvalidateCachedXAttrWhenSetPosixAclClearsIt)
     {
-        for (const TString name:
-             {"system.posix_acl_access", "system.posix_acl_default"})
-        {
-            TMetadataCachingEnv env;
-            env.SetXAttr("unrelated");
+        // The local backend can clear an ACL even with guest ACLs disabled.
+        for (const bool guestPosixAclEnabled: {false, true}) {
+            NProto::TFileStoreFeatures features;
+            features.SetGuestPosixAclEnabled(guestPosixAclEnabled);
+            for (const TString name:
+                 {"system.posix_acl_access", "system.posix_acl_default"})
+            {
+                TMetadataCachingEnv env(features);
+                env.SetXAttr("unrelated");
 
-            const auto getAcl = [&] {
-                return env.Bootstrap.Fuse
-                    ->SendRequest<TGetXAttrValueRequest>(name, FileNodeId)
-                    .GetValue(WaitTimeout);
-            };
-            UNIT_ASSERT_VALUES_EQUAL("1", getAcl());
-            UNIT_ASSERT_VALUES_EQUAL("1", getAcl());
+                const auto getAcl = [&] {
+                    return env.Bootstrap.Fuse
+                        ->SendRequest<TGetXAttrValueRequest>(name, FileNodeId)
+                        .GetValue(WaitTimeout);
+                };
+                // The backend would return "2" on a second read, so the
+                // second "1" confirms the ACL is cached.
+                UNIT_ASSERT_VALUES_EQUAL("1", getAcl());
+                UNIT_ASSERT_VALUES_EQUAL("1", getAcl());
 
-            env.XAttrExists = false;
-            auto setAcl = env.Bootstrap.Fuse->SendRequest<TSetXAttrValueRequest>(
-                name,
-                "header",
-                FileNodeId);
-            UNIT_ASSERT_NO_EXCEPTION(setAcl.GetValue(WaitTimeout));
+                env.XAttrExists = false;
+                auto setAcl = env.Bootstrap.Fuse
+                    ->SendRequest<TSetXAttrValueRequest>(
+                        name,
+                        "header",
+                        FileNodeId);
+                UNIT_ASSERT_NO_EXCEPTION(setAcl.GetValue(WaitTimeout));
 
-            env.AssertXAttrAbsent(name);
-            env.AssertXAttrAbsent(name);
-            UNIT_ASSERT_VALUES_EQUAL("unrelated", env.GetXAttr());
-            UNIT_ASSERT_VALUES_EQUAL(2, env.GetCounter("GetXAttrCacheMissCount"));
+                // The first read fetches and caches the ACL's absence.
+                // The second read uses the cached absence.
+                env.AssertXAttrAbsent(name);
+                env.AssertXAttrAbsent(name);
+                UNIT_ASSERT_VALUES_EQUAL("unrelated", env.GetXAttr());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    2,
+                    env.GetCounter("GetXAttrCacheMissCount"));
+            }
         }
     }
 
@@ -1289,6 +1301,8 @@ Y_UNIT_TEST_SUITE(TFileSystemMetadataCachingTest)
 
     Y_UNIT_TEST(ShouldInvalidateAccessAclUponChmod)
     {
+        // Disable filesystem events to exercise invalidation by the SetAttr
+        // completion handler.
         TMetadataCachingEnv env({}, false /* fileSystemEventsEnabled */);
         env.Bootstrap.Service->SetHandlerSetNodeAttr(
             [] (auto, auto request)
@@ -1304,6 +1318,8 @@ Y_UNIT_TEST_SUITE(TFileSystemMetadataCachingTest)
                 FileNodeId).GetValue(WaitTimeout);
         };
 
+        // The mock returns a new value on every backend read, so the ACL
+        // value shows when the cache was refreshed.
         UNIT_ASSERT_VALUES_EQUAL("1", getAcl());
         UNIT_ASSERT_VALUES_EQUAL("1", getAcl());
         env.SetXAttr("unrelated");
@@ -1327,43 +1343,53 @@ Y_UNIT_TEST_SUITE(TFileSystemMetadataCachingTest)
 
     Y_UNIT_TEST(ShouldInvalidateNodeAttrsUponSetPosixAcl)
     {
-        std::atomic<ui64> ctime = 1;
-        TMetadataCachingEnv env;
-        const auto getCTime = [&] {
-            auto request = std::make_shared<TGetAttrRequest>(RootNodeId);
-            env.Bootstrap.Fuse->SendRequest(request).GetValue(WaitTimeout);
-            return request->Out->Body.attr.ctime;
-        };
-        const auto setXAttr = [&](const TString& name) {
-            UNIT_ASSERT_VALUES_EQUAL(
-                0,
-                env.Bootstrap.Fuse
-                    ->SendRequest<TSetXAttrValueRequest>(name, "acl", RootNodeId)
-                    .GetValue(WaitTimeout));
-        };
+        // Changing either ACL can update ctime. Advance the mock ctime to
+        // tell when GetAttr refreshes the cached node attributes.
+        for (const bool guestPosixAclEnabled: {false, true}) {
+            std::atomic<ui64> ctime = 1;
+            NProto::TFileStoreFeatures features;
+            features.SetGuestPosixAclEnabled(guestPosixAclEnabled);
+            TMetadataCachingEnv env(features);
+            const auto getCTime = [&] {
+                auto request =
+                    std::make_shared<TGetAttrRequest>(RootNodeId);
+                env.Bootstrap.Fuse->SendRequest(request).GetValue(WaitTimeout);
+                return request->Out->Body.attr.ctime;
+            };
+            const auto setXAttr = [&](const TString& name) {
+                UNIT_ASSERT_VALUES_EQUAL(
+                    0,
+                    env.Bootstrap.Fuse
+                        ->SendRequest<TSetXAttrValueRequest>(
+                            name,
+                            "acl",
+                            RootNodeId)
+                        .GetValue(WaitTimeout));
+            };
 
-        env.Bootstrap.Service->SetHandlerGetNodeAttr(
-            [&] (auto, auto request)
-            {
-                auto response = env.HandleGetNodeAttr(*request);
-                response.MutableNode()->SetCTime(
-                    TDuration::Seconds(ctime.load()).MicroSeconds());
-                return MakeFuture(response);
-            });
+            env.Bootstrap.Service->SetHandlerGetNodeAttr(
+                [&] (auto, auto request)
+                {
+                    auto response = env.HandleGetNodeAttr(*request);
+                    response.MutableNode()->SetCTime(
+                        TDuration::Seconds(ctime.load()).MicroSeconds());
+                    return MakeFuture(response);
+                });
 
-        UNIT_ASSERT_VALUES_EQUAL(1, getCTime());
-        ++ctime;
-        setXAttr("user.a");
-        UNIT_ASSERT_VALUES_EQUAL(1, getCTime());
-
-        for (const TString name:
-             {"system.posix_acl_access", "system.posix_acl_default"})
-        {
+            UNIT_ASSERT_VALUES_EQUAL(1, getCTime());
             ++ctime;
-            setXAttr(name);
-            UNIT_ASSERT_VALUES_EQUAL(ctime.load(), getCTime());
+            setXAttr("user.a");
+            UNIT_ASSERT_VALUES_EQUAL(1, getCTime());
+
+            for (const TString name:
+                 {"system.posix_acl_access", "system.posix_acl_default"})
+            {
+                ++ctime;
+                setXAttr(name);
+                UNIT_ASSERT_VALUES_EQUAL(ctime.load(), getCTime());
+            }
+            UNIT_ASSERT_VALUES_EQUAL(3, env.GetCounter("GetAttrCacheMissCount"));
         }
-        UNIT_ASSERT_VALUES_EQUAL(3, env.GetCounter("GetAttrCacheMissCount"));
     }
 
     Y_UNIT_TEST(ShouldInvalidateCachesUponLocalChanges)

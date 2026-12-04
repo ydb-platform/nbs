@@ -14,10 +14,12 @@ using namespace NCloud::NFileStore::NVFS;
 
 namespace {
 
-bool IsPosixAclXAttr(TStringBuf name)
+constexpr TStringBuf AclAccess = "system.posix_acl_access";
+constexpr TStringBuf AclDefault = "system.posix_acl_default";
+
+bool IsPosixAcl(const TString& xattr)
 {
-    return name == "system.posix_acl_access" ||
-           name == "system.posix_acl_default";
+    return xattr == AclAccess || xattr == AclDefault;
 }
 
 }   // namespace
@@ -111,7 +113,7 @@ void TFileSystem::SetAttr(
 
         if (self->CheckNodeError(*callContext, req, error)) {
             if (to_set & FUSE_SET_ATTR_MODE) {
-                self->InvalidateCachedXAttr(ino, "system.posix_acl_access");
+                self->InvalidateCachedXAttr(ino, AclAccess.data());
             }
 
             const bool cacheable =
@@ -265,10 +267,10 @@ void TFileSystem::SetXAttr(
             const auto& error = response.GetError();
             self->FSyncQueue->Dequeue(reqId, error, TNodeId {ino});
 
-            const bool isPosixAcl = IsPosixAclXAttr(name);
-            if (isPosixAcl && !HasError(error)) {
-                // Setting a POSIX ACL can remove the stored xattr and change
-                // the mode.
+            if (IsPosixAcl(name) && !HasError(error)) {
+                // The local backend delegates to the host filesystem, which
+                // can drop the ACL xattr or change node attributes even when
+                // GuestPosixAclEnabled is false.
                 self->InvalidateCachedXAttr(ino, name);
                 self->InvalidateCachedNodeAttrs(ino);
             } else {
