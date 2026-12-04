@@ -140,8 +140,13 @@ struct TEvPartition
     struct TGarbageCollectorCompleted
     {
         const ui64 TabletId;
-        TGarbageCollectorCompleted(ui64 tabletId)
+        // Startup GC may finish before the volume enables tidy-up mode.
+        // Only a report with this flag confirms that tidy-up is complete.
+        const bool TidyUpCompleted;
+
+        TGarbageCollectorCompleted(ui64 tabletId, bool tidyUpCompleted = false)
             : TabletId(tabletId)
+            , TidyUpCompleted(tidyUpCompleted)
         {}
     };
 
@@ -177,6 +182,8 @@ struct TEvPartition
 
         EvReleaseRange = EvBegin + 15,
 
+        EvSetTidyUpPartitionMode = EvBegin + 16,
+
         EvEnd
     };
 
@@ -184,6 +191,18 @@ struct TEvPartition
         "EvEnd expected to be < TBlockStoreEvents::PARTITION_END");
 
     BLOCKSTORE_PARTITION_REQUESTS(BLOCKSTORE_DECLARE_EVENTS)
+
+    struct TSetTidyUpPartitionMode
+    {
+        const bool Enabled;
+
+        explicit TSetTidyUpPartitionMode(bool enabled)
+            : Enabled(enabled)
+        {}
+    };
+
+    using TEvSetTidyUpPartitionMode =
+        TRequestEvent<TSetTidyUpPartitionMode, EvSetTidyUpPartitionMode>;
 
     using TEvReleaseRange = TRequestEvent<TReleaseRange, EvReleaseRange>;
 
