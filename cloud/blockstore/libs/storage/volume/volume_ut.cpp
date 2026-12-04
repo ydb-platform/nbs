@@ -8738,6 +8738,186 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         UNIT_ASSERT_VALUES_EQUAL("transport0", devices[0].GetTransportId());
     }
 
+    Y_UNIT_TEST(ShouldLeaveTidyUpOnClientMount)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetMaxBlobsPerRangeInTidyUpMode(1);
+        config.SetFreshBlocksWriterEnabled(true);
+        auto runtime = PrepareTestActorRuntime(config);
+        TVolumeClient volume(*runtime);
+        volume.UpdateVolumeConfig(
+            0, 0, 0, 0, false, 1,
+            NCloud::NProto::STORAGE_MEDIA_HYBRID,
+            1024, "vol0", "cloud", "folder", 2, 512);
+        const auto clientInfo = CreateVolumeClientInfo(
+            NProto::VOLUME_ACCESS_READ_WRITE, NProto::VOLUME_MOUNT_LOCAL, false);
+        volume.AddClient(clientInfo);
+        volume.RemoveClient(clientInfo.GetClientId());
+        TAutoPtr<IEventHandle> completion;
+        ui32 stops = 0;
+        ui32 boots = 0;
+        ui32 modeChanges = 0;
+        THashSet<TActorId> partitionActors;
+        runtime->SetEventFilter([&](auto&, auto& event) {
+            if (event->GetTypeRewrite() == TEvBootstrapper::EvStatus) {
+                const auto* msg =
+                    event->template Get<TEvBootstrapper::TEvStatus>();
+                if (msg->Status == TEvBootstrapper::STARTED) {
+                    partitionActors.insert(msg->TabletUser);
+                }
+            }
+            if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
+                event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted) {
+                completion = event.Release();
+                return true;
+            }
+            if (event->GetTypeRewrite() == TEvPartition::EvSetTidyUpPartitionMode &&
+                !event->template Get<TEvPartition::TEvSetTidyUpPartitionMode>()->Enabled &&
+                partitionActors.contains(event->GetRecipientRewrite()))
+            {
+                ++modeChanges;
+            }
+            stops += event->GetTypeRewrite() == TEvBootstrapper::EvStop;
+            boots += event->GetTypeRewrite() == TEvPartition::EvWaitReadyResponse;
+            return false;
+        });
+        volume.RebootTablet();
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT(completion);
+        stops = boots = modeChanges = 0;
+        volume.AddClient(clientInfo);
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT_VALUES_EQUAL(2, modeChanges);
+        UNIT_ASSERT_VALUES_EQUAL(0, boots);
+        UNIT_ASSERT_VALUES_EQUAL(0, stops);
+        volume.ReadBlocks(
+            TBlockRange64::MakeOneBlock(0), clientInfo.GetClientId());
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT_VALUES_EQUAL(2, modeChanges);
+        UNIT_ASSERT_VALUES_EQUAL(0, boots);
+        UNIT_ASSERT_VALUES_EQUAL(0, stops);
+        stops = 0;
+        runtime->SetEventFilter([&](auto&, auto& event) {
+            stops += event->GetTypeRewrite() == TEvBootstrapper::EvStop;
+            return false;
+        });
+        runtime->Send(completion.Release());
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT_VALUES_EQUAL(0, stops);
+    }
+
+    Y_UNIT_TEST(ShouldDisableTidyUpWhilePartitionIsBooting)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetMaxBlobsPerRangeInTidyUpMode(1);
+        auto runtime = PrepareTestActorRuntime(config);
+        TVolumeClient volume(*runtime);
+        volume.UpdateVolumeConfig();
+        const auto clientInfo = CreateVolumeClientInfo(
+            NProto::VOLUME_ACCESS_READ_WRITE, NProto::VOLUME_MOUNT_LOCAL, false);
+        volume.AddClient(clientInfo);
+        volume.RemoveClient(clientInfo.GetClientId());
+        TAutoPtr<IEventHandle> started;
+        ui32 stops = 0;
+        ui32 disables = 0;
+        runtime->SetEventFilter([&](auto&, auto& event) {
+            if (event->GetTypeRewrite() == TEvBootstrapper::EvStatus &&
+                event->template Get<TEvBootstrapper::TEvStatus>()->Status ==
+                    TEvBootstrapper::STARTED)
+            {
+                started = event.Release();
+                return true;
+            }
+            if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
+                event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted) {
+                return true;
+            }
+            if (event->GetTypeRewrite() == TEvPartition::EvSetTidyUpPartitionMode &&
+                !event->template Get<TEvPartition::TEvSetTidyUpPartitionMode>()->Enabled)
+            {
+                ++disables;
+            }
+            stops += event->GetTypeRewrite() == TEvBootstrapper::EvStop;
+            return false;
+        });
+        volume.RebootTablet();
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT(started);
+        stops = 0;
+        volume.AddClient(clientInfo);
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT_VALUES_EQUAL(0, disables);
+        UNIT_ASSERT_VALUES_EQUAL(0, stops);
+        runtime->SetEventFilter([&](auto&, auto& event) {
+            if (event->GetTypeRewrite() == TEvPartition::EvSetTidyUpPartitionMode &&
+                !event->template Get<TEvPartition::TEvSetTidyUpPartitionMode>()->Enabled)
+            {
+                ++disables;
+            }
+            stops += event->GetTypeRewrite() == TEvBootstrapper::EvStop;
+            return false;
+        });
+        runtime->Send(started.Release());
+        volume.WaitReady();
+        volume.ReadBlocks(
+            TBlockRange64::MakeOneBlock(0), clientInfo.GetClientId());
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT_VALUES_EQUAL(1, disables);
+        UNIT_ASSERT_VALUES_EQUAL(0, stops);
+    }
+
+    Y_UNIT_TEST(ShouldWaitForCompletionFromAllPartitions)
+    {
+        for (const bool tidyUpEnabled: {false, true})
+        {
+            NProto::TStorageServiceConfig config;
+            config.SetMaxBlobsPerRangeInTidyUpMode(tidyUpEnabled ? 1 : 0);
+            auto runtime = PrepareTestActorRuntime(config);
+            TVolumeClient volume(*runtime);
+            volume.UpdateVolumeConfig(
+                0, 0, 0, 0, false, 1, NCloud::NProto::STORAGE_MEDIA_HYBRID,
+                1024, "vol0", "cloud", "folder", 2);
+            const auto clientInfo = CreateVolumeClientInfo(
+                NProto::VOLUME_ACCESS_READ_WRITE, NProto::VOLUME_MOUNT_LOCAL, false);
+            volume.AddClient(clientInfo);
+            volume.RemoveClient(clientInfo.GetClientId());
+            TVector<TAutoPtr<IEventHandle>> held;
+            ui32 stops = 0;
+            runtime->SetEventFilter([&](auto&, auto& event) {
+                if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
+                    event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted == tidyUpEnabled) {
+                    held.emplace_back(event.Release());
+                    return true;
+                }
+                stops += event->GetTypeRewrite() == TEvBootstrapper::EvStop;
+                return false;
+            });
+            volume.RebootTablet();
+            runtime->DispatchEvents({}, TDuration::Seconds(1));
+            UNIT_ASSERT_VALUES_EQUAL(2, held.size());
+            stops = 0;
+            runtime->SetEventFilter([&](auto&, auto& event) {
+                stops += event->GetTypeRewrite() == TEvBootstrapper::EvStop;
+                return false;
+            });
+            // A duplicate report from one partition must not count for another.
+            const auto* report =
+                held[0]->Get<TEvPartition::TEvGarbageCollectorCompleted>();
+            auto* duplicateReport =
+                new TEvPartition::TEvGarbageCollectorCompleted(
+                    report->TabletId, report->TidyUpCompleted);
+            auto* duplicate = new IEventHandle(
+                held[0]->Recipient, held[0]->Sender, duplicateReport);
+            runtime->Send(held[0].Release());
+            runtime->Send(duplicate);
+            runtime->DispatchEvents({}, TDuration::Seconds(1));
+            UNIT_ASSERT_VALUES_EQUAL(0, stops);
+            runtime->Send(held[1].Release());
+            runtime->DispatchEvents({}, TDuration::Seconds(1));
+            UNIT_ASSERT_VALUES_EQUAL(2, stops);
+        }
+    }
+
     Y_UNIT_TEST(ShouldStartPartitionsOnce)
     {
         auto runtime = PrepareTestActorRuntime();
