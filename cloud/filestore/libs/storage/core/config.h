@@ -378,6 +378,7 @@ public:
     [[nodiscard]] TDuration GetLoadConfigsFromCmsTotalTimeout() const;
 
     bool GetParentlessFilesOnly() const;
+    bool GetWaitForLockedNodeRefsEnabled() const;
     bool GetAllowHandlelessIO() const;
     bool GetFileSystemEventsEnabled() const;
     bool GetFileSystemEventsDryRunModeEnabled() const;

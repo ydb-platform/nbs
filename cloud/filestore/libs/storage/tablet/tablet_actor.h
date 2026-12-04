@@ -407,6 +407,31 @@ private:
         TRequestInfo& requestInfo,
         TRequestInfo::TCancelRoutine cancelRoutine);
 
+    void UnlockNodeRef(
+        const NActors::TActorContext& ctx,
+        const TNodeRefKey& key);
+    void ResendNextNodeRefWaiter(
+        const NActors::TActorContext& ctx,
+        const TNodeRefKey& key);
+    void RejectNodeRefWaiters(
+        const NActors::TActorContext& ctx,
+        const NProto::TError& error);
+
+    template <typename TEvent>
+    bool EnqueueNodeRefWaiter(
+        TNodeRefKey key,
+        const TAutoPtr<NActors::TEventHandle<TEvent>>& request)
+    {
+        if (!Config->GetWaitForLockedNodeRefsEnabled()) {
+            return false;
+        }
+
+        EnqueueNodeRefWaiterInState(
+            std::move(key),
+            THolder<NActors::IEventHandle>(request.Release()));
+        return true;
+    }
+
     template <typename TMethod>
     void AddInFlightRequest(TRequestInfo& requestInfo)
     {
