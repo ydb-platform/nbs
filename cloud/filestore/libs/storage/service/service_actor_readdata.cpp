@@ -39,7 +39,7 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// The largest expected size of a response to a read sent over RDMA
+// The largest expected size of a response header to a read sent over RDMA
 constexpr size_t MaxRdmaResponseHeaderBytes = 512;
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -81,7 +81,7 @@ struct TReadRequestContext
 
     // The tablet returns the data of ReadData as a payload, which is not
     // supported over direct tablet RDMA.
-    const bool ExternalReadDataPayload = false;
+    const bool ExternalReadDataPayload;
 
     // Empty if the tablet requests are to be sent through IndexTabletProxy.
     const NCloud::NStorage::NRdma::IClientEndpointPtr RdmaEndpoint;
@@ -1439,8 +1439,9 @@ void TStorageServiceActor::HandleReadData(
         filestore.GetFeatures().GetZeroCopyReadEnabled() &&
         !msg->Record.GetIovecs().empty();
 
-    auto rdmaEndpoint =
-        RdmaEndpoints.Value(msg->Record.GetFileSystemId(), nullptr);
+    auto rdmaEndpoint = RdmaEndpoints.Value(
+        msg->Record.GetFileSystemId(),
+        nullptr /* defaultValue */);
 
     TReadRequestContext context(
         std::move(msg->Record),

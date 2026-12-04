@@ -124,13 +124,13 @@ NCloud::NStorage::NRdma::IClientRequestHandlerPtr GetRdmaTabletRequestHandler()
 template <typename TMethod>
 bool SendRdmaTabletRequest(
     const NActors::TActorContext& ctx,
-    const NCloud::NStorage::NRdma::IClientEndpointPtr& endpoint,
+    NCloud::NStorage::NRdma::IClientEndpoint& endpoint,
     std::unique_ptr<typename TMethod::TRequest>& request,
     const NActors::TActorId& sender,
     ui64 cookie,
     size_t maxResponseBytes)
 {
-    if (!endpoint || request->GetPayloadCount()) {
+    if (request->GetPayloadCount()) {
         return false;
     }
 
@@ -138,7 +138,7 @@ bool SendRdmaTabletRequest(
     envelope.SetMethodId(TMethod::TRequest::EventType);
 
     auto [clientRequest, error] = AllocateRdmaTabletRequest(
-        *endpoint,
+        endpoint,
         GetRdmaTabletRequestHandler<TMethod>(),
         envelope,
         request->Record,
@@ -160,7 +160,7 @@ bool SendRdmaTabletRequest(
             cookie,
             std::move(request));
 
-    endpoint->SendRequest(std::move(clientRequest), std::move(callContext));
+    endpoint.SendRequest(std::move(clientRequest), std::move(callContext));
     return true;
 }
 
@@ -177,9 +177,10 @@ void SendTabletRequest(
 {
     const bool sent =
         !skipRdma &&
+        rdmaEndpoint &&
         SendRdmaTabletRequest<TMethod>(
             ctx,
-            rdmaEndpoint,
+            *rdmaEndpoint,
             request,
             ctx.SelfID,
             cookie,

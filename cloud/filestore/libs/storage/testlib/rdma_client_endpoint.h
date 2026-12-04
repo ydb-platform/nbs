@@ -57,17 +57,14 @@ struct TTestRdmaClientEndpoint
     // answers as an RDMA server that throttles the requests
     bool Throttling = false;
 
-    // the answers by the event type of the request
-    THashMap<ui32, TResponse> Responses;
-
-    // by the event type of the request
-    THashMap<ui32, ui32> RequestCounts;
-    THashMap<ui32, TString> RequestBodies;
+    THashMap<ui32, TResponse> MethodIdToResponse;
+    THashMap<ui32, ui32> MethodIdToRequestCount;
+    THashMap<ui32, TString> MethodIdToRequestBody;
 
     template <typename TMethod, typename TRecord>
     void SetResponse(const TRecord& record)
     {
-        Responses[TMethod::TRequest::EventType] = {
+        MethodIdToResponse[TMethod::TRequest::EventType] = {
             .MethodId = TMethod::TResponse::EventType,
             .Record = record.SerializeAsString()};
     }
@@ -108,8 +105,8 @@ struct TTestRdmaClientEndpoint
         const ui32 methodId =
             static_cast<const NProtoPrivate::TTabletRdmaRequest&>(
                 *parsed.Proto).GetMethodId();
-        ++RequestCounts[methodId];
-        RequestBodies[methodId] = TString(parsed.Data);
+        ++MethodIdToRequestCount[methodId];
+        MethodIdToRequestBody[methodId] = TString(parsed.Data);
 
         auto handler = req->Handler;
 
@@ -125,7 +122,7 @@ struct TTestRdmaClientEndpoint
             return 0;
         }
 
-        const auto* response = Responses.FindPtr(methodId);
+        const auto* response = MethodIdToResponse.FindPtr(methodId);
         UNIT_ASSERT_C(response, "no response for the request " << methodId);
 
         NProtoPrivate::TTabletRdmaResponse envelope;

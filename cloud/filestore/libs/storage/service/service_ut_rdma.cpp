@@ -125,14 +125,18 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         env.WriteData(0, data);
 
         UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyRequests);
-        UNIT_ASSERT_VALUES_EQUAL(1, env.Endpoint->RequestCounts.size());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            env.Endpoint->RequestCounts[TEvService::EvWriteDataRequest]);
+            env.Endpoint->MethodIdToRequestCount.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvWriteDataRequest]);
 
         NProto::TWriteDataRequest request;
         UNIT_ASSERT(request.ParseFromString(
-            env.Endpoint->RequestBodies[TEvService::EvWriteDataRequest]));
+            env.Endpoint
+                ->MethodIdToRequestBody[TEvService::EvWriteDataRequest]));
         UNIT_ASSERT_VALUES_EQUAL(env.FileSystemId, request.GetFileSystemId());
         UNIT_ASSERT_VALUES_EQUAL(env.NodeId, request.GetNodeId());
         UNIT_ASSERT_VALUES_EQUAL(env.Handle, request.GetHandle());
@@ -140,13 +144,14 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         UNIT_ASSERT_VALUES_EQUAL(data, request.GetBuffer());
 
         // the connection is gone
-        env.UpdateRdmaConnection(nullptr);
+        env.UpdateRdmaConnection(nullptr /* endpoint */);
         env.WriteData(0, data);
 
         UNIT_ASSERT_VALUES_EQUAL(1, env.ProxyRequests);
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            env.Endpoint->RequestCounts[TEvService::EvWriteDataRequest]);
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvWriteDataRequest]);
         UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
     }
 
@@ -162,7 +167,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         UNIT_ASSERT_VALUES_EQUAL(1, env.ProxyRequests);
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            env.Endpoint->RequestCounts[TEvService::EvWriteDataRequest]);
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvWriteDataRequest]);
         UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
     }
 
@@ -176,7 +182,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         env.WriteData(0, data);
 
         UNIT_ASSERT_VALUES_EQUAL(1, env.ProxyRequests);
-        UNIT_ASSERT(env.Endpoint->RequestCounts.empty());
+        UNIT_ASSERT(env.Endpoint->MethodIdToRequestCount.empty());
         UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
     }
 
@@ -194,14 +200,18 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
 
         UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyReadRequests);
-        UNIT_ASSERT_VALUES_EQUAL(1, env.Endpoint->RequestCounts.size());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            env.Endpoint->RequestCounts[TEvService::EvReadDataRequest]);
+            env.Endpoint->MethodIdToRequestCount.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvReadDataRequest]);
 
         NProto::TReadDataRequest request;
         UNIT_ASSERT(request.ParseFromString(
-            env.Endpoint->RequestBodies[TEvService::EvReadDataRequest]));
+            env.Endpoint
+                ->MethodIdToRequestBody[TEvService::EvReadDataRequest]));
         UNIT_ASSERT_VALUES_EQUAL(env.FileSystemId, request.GetFileSystemId());
         UNIT_ASSERT_VALUES_EQUAL(env.NodeId, request.GetNodeId());
         UNIT_ASSERT_VALUES_EQUAL(env.Handle, request.GetHandle());
@@ -224,7 +234,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         UNIT_ASSERT_VALUES_EQUAL(1, env.ProxyReadRequests);
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            env.Endpoint->RequestCounts[TEvService::EvReadDataRequest]);
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvReadDataRequest]);
     }
 
     Y_UNIT_TEST(ShouldNotSendReadDataOverRdmaIfTabletReturnsPayload)
@@ -242,7 +253,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
 
         UNIT_ASSERT_VALUES_EQUAL(1, env.ProxyReadRequests);
-        UNIT_ASSERT(env.Endpoint->RequestCounts.empty());
+        UNIT_ASSERT(env.Endpoint->MethodIdToRequestCount.empty());
     }
 
     Y_UNIT_TEST(ShouldSendDescribeDataOverRdma)
@@ -266,10 +277,13 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
 
         UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyReadRequests);
-        UNIT_ASSERT_VALUES_EQUAL(1, env.Endpoint->RequestCounts.size());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            env.Endpoint->RequestCounts[TEvIndexTablet::EvDescribeDataRequest]);
+            env.Endpoint->MethodIdToRequestCount.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Endpoint->MethodIdToRequestCount
+                [TEvIndexTablet::EvDescribeDataRequest]);
 
         // after a failure the request goes through the proxy, and the tablet
         // has no data
@@ -279,7 +293,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         UNIT_ASSERT_VALUES_EQUAL(1, env.ProxyReadRequests);
         UNIT_ASSERT_VALUES_EQUAL(
             2,
-            env.Endpoint->RequestCounts[TEvIndexTablet::EvDescribeDataRequest]);
+            env.Endpoint->MethodIdToRequestCount
+                [TEvIndexTablet::EvDescribeDataRequest]);
     }
 
     Y_UNIT_TEST(ShouldPassThrottlingOfRdmaServerToClient)
@@ -316,14 +331,17 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         env.WriteData(0, data);
 
         UNIT_ASSERT_VALUES_EQUAL(2, env.ProxyRequests);
-        UNIT_ASSERT_VALUES_EQUAL(2, env.Endpoint->RequestCounts.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            env.Endpoint->MethodIdToRequestCount.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Endpoint->MethodIdToRequestCount
+                [TEvIndexTablet::EvGenerateBlobIdsRequest]);
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             env.Endpoint
-                ->RequestCounts[TEvIndexTablet::EvGenerateBlobIdsRequest]);
-        UNIT_ASSERT_VALUES_EQUAL(
-            1,
-            env.Endpoint->RequestCounts[TEvIndexTablet::EvAddDataRequest]);
+                ->MethodIdToRequestCount[TEvIndexTablet::EvAddDataRequest]);
         UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
     }
 }
