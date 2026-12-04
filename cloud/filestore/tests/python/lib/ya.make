@@ -31,6 +31,7 @@ PY_SRCS(
     http_proxy.py
     kikimr.py
     loadtest.py
+    rdma.py
     server.py
     test_helpers.py
     vhost.py
