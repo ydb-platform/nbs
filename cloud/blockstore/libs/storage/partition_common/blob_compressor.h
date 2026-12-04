@@ -1,5 +1,6 @@
 #pragma once
 
+#include "model/blob_compression_metadata.h"
 #include "part_counters_wrapper.h"
 
 #include <cloud/blockstore/libs/common/block_range.h>
@@ -28,12 +29,10 @@ namespace NCloud::NBlockStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using TPartialBlobId2CompressionMetadataMap = THashMap<
-    TPartialBlobId,
-    std::optional<NProto::TBlobCompressionInfo>,
-    TPartialBlobIdHash>;
+using TPartialBlobId2CompressionMetadataMap =
+    THashMap<TPartialBlobId, TBlobCompressionMetadata, TPartialBlobIdHash>;
 using TBlobId2CompressionMetadataMap =
-    THashMap<NKikimr::TLogoBlobID, std::optional<NProto::TBlobCompressionInfo>>;
+    THashMap<NKikimr::TLogoBlobID, TBlobCompressionMetadata>;
 
 enum class ECompressionMetadataAccess
 {
@@ -41,27 +40,31 @@ enum class ECompressionMetadataAccess
     Extract,
 };
 
-// Extracting consumes the entry, including an explicit uncompressed entry.
-[[nodiscard]] TResultOrError<std::optional<NProto::TBlobCompressionInfo>>
-GetBlobCompressionMetadata(
+// Copy preserves the entry; Extract consumes it, including an uncompressed
+// marker.
+[[nodiscard]] TResultOrError<TBlobCompressionMetadata>
+ConsumeBlobCompressionMetadata(
     TBlobId2CompressionMetadataMap& metadata,
+    ui64 readerTabletId,
     const NKikimr::TLogoBlobID& blobId,
     bool verify,
     ECompressionMetadataAccess access);
 
-[[nodiscard]] TResultOrError<std::optional<NProto::TBlobCompressionInfo>>
-GetBlobCompressionMetadata(
+[[nodiscard]] TResultOrError<TBlobCompressionMetadata>
+ConsumeBlobCompressionMetadata(
     TPartialBlobId2CompressionMetadataMap& metadata,
+    ui64 readerTabletId,
     const NKikimr::TLogoBlobID& blobId,
     bool verify,
     ECompressionMetadataAccess access);
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// A metadata entry with no compression value explicitly identifies an
-// uncompressed blob. Only a missing entry is rejected when verification is on.
+// An explicit marker identifies an uncompressed blob. Only a missing entry is
+// rejected when verification is on.
 NProto::TError ValidateBlobCompressionMetadata(
     bool verify,
+    ui64 readerTabletId,
     const NKikimr::TLogoBlobID& blobId,
     bool metadataKnown);
 

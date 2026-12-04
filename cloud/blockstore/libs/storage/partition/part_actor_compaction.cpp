@@ -120,7 +120,7 @@ public:
         TRangeCompactionInfo* RangeCompactionInfo = nullptr;
         ui32 GroupId = 0;
         TVector<ui32> BlockChecksums;
-        std::optional<NProto::TBlobCompressionInfo> CompressionMetadata;
+        TBlobCompressionMetadata CompressionMetadata;
 
         TBatchRequest() = default;
 
@@ -596,8 +596,9 @@ void TCompactionActor::ReadBlocks(const TActorContext& ctx)
         const bool lastBatchForBlob =
             batchIndex + 1 == BatchRequests.size() ||
             BatchRequests[batchIndex + 1].BlobId != batch.BlobId;
-        auto [compressionMetadata, error] = GetBlobCompressionMetadata(
+        auto [compressionMetadata, error] = ConsumeBlobCompressionMetadata(
             BlobId2CompressionMetadata,
+            TabletId,
             MakeBlobId(TabletId, batch.BlobId),
             VerifyBlobCompressionMetadata,
             lastBatchForBlob ? ECompressionMetadataAccess::Extract
@@ -826,7 +827,7 @@ void TCompactionActor::AddBlobs(const TActorContext& ctx)
                 range,
                 skipMask,
                 std::move(ensuredBlockChecksums),
-                std::nullopt);
+                TNotCompressedBlobMarker{});
             mergedBlobCompactionInfos.push_back(
                 {blobsSkipped,
                  blocksSkipped,
@@ -2455,7 +2456,9 @@ void TPartitionActor::CompleteCompaction(
             {
                 const auto* info =
                     args.BlobId2CompressionMetadata.FindPtr(blob.first);
-                return info && info->has_value();
+                return info &&
+                       std::holds_alternative<NProto::TBlobCompressionInfo>(
+                           *info);
             });
         CompleteRangeCompaction(
             blobPatchingEnabled && !compressedSource,

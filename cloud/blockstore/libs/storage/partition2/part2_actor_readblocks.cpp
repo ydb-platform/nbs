@@ -544,7 +544,7 @@ void TReadBlocksActor::ReadBlocks(
                 false,             // async
                 TInstant::Max(),   // deadline
                 false,             // shouldCalculateChecksums
-                std::nullopt);
+                TNotCompressedBlobMarker{});
 
         if (!RequestInfo->CallContext->LWOrbit.Fork(request->CallContext->LWOrbit)) {
             LWTRACK(

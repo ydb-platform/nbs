@@ -55,16 +55,24 @@ TError ValidateDecompressionBuffers(
 ////////////////////////////////////////////////////////////////////////////////
 
 template <typename TMap>
-TResultOrError<std::optional<NProto::TBlobCompressionInfo>>
-GetBlobCompressionMetadata(
+TResultOrError<TBlobCompressionMetadata> ConsumeBlobCompressionMetadata(
     TMap& metadata,
     typename TMap::iterator it,
+    ui64 readerTabletId,
     const NKikimr::TLogoBlobID& blobId,
     bool verify,
     ECompressionMetadataAccess access)
 {
     if (it == metadata.end()) {
-        return ValidateBlobCompressionMetadata(verify, blobId, false);
+        auto error = ValidateBlobCompressionMetadata(
+            verify,
+            readerTabletId,
+            blobId,
+            false);
+        if (HasError(error)) {
+            return error;
+        }
+        return TBlobCompressionMetadata{TNotCompressedBlobMarker{}};
     }
 
     if (access == ECompressionMetadataAccess::Copy) {
@@ -82,6 +90,7 @@ GetBlobCompressionMetadata(
 
 NProto::TError ValidateBlobCompressionMetadata(
     bool verify,
+    ui64 readerTabletId,
     const NKikimr::TLogoBlobID& blobId,
     bool metadataKnown)
 {
@@ -92,37 +101,39 @@ NProto::TError ValidateBlobCompressionMetadata(
                 << "Compression metadata not found for blob " << blobId);
         ReportBlobCompressionMetadataAbsent(
             error.GetMessage(),
-            {{"tabletId", blobId.TabletID()}});
+            {{"tabletId", readerTabletId}, {"blobId", blobId.ToString()}});
         return error;
     }
     return {};
 }
 
-TResultOrError<std::optional<NProto::TBlobCompressionInfo>>
-GetBlobCompressionMetadata(
+TResultOrError<TBlobCompressionMetadata> ConsumeBlobCompressionMetadata(
     TBlobId2CompressionMetadataMap& metadata,
+    ui64 readerTabletId,
     const NKikimr::TLogoBlobID& blobId,
     bool verify,
     ECompressionMetadataAccess access)
 {
-    return GetBlobCompressionMetadata(
+    return ConsumeBlobCompressionMetadata(
         metadata,
         metadata.find(blobId),
+        readerTabletId,
         blobId,
         verify,
         access);
 }
 
-TResultOrError<std::optional<NProto::TBlobCompressionInfo>>
-GetBlobCompressionMetadata(
+TResultOrError<TBlobCompressionMetadata> ConsumeBlobCompressionMetadata(
     TPartialBlobId2CompressionMetadataMap& metadata,
+    ui64 readerTabletId,
     const NKikimr::TLogoBlobID& blobId,
     bool verify,
     ECompressionMetadataAccess access)
 {
-    return GetBlobCompressionMetadata(
+    return ConsumeBlobCompressionMetadata(
         metadata,
         metadata.find(MakePartialBlobId(blobId)),
+        readerTabletId,
         blobId,
         verify,
         access);

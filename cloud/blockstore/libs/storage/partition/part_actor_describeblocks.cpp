@@ -42,8 +42,7 @@ public:
         TBlockRange32 blockRange,
         const TPartialBlobId& blobId,
         const TBlockMask& skipMask,
-        const std::optional<NProto::TBlobCompressionInfo>& compressionMetadata)
-        override
+        const TBlobCompressionMetadata& compressionMetadata) override
     {
         Y_UNUSED(blockRange, skipMask);
 
@@ -82,7 +81,7 @@ public:
         Y_UNUSED(compactionRangeCount);
 
         // Mixed blobs are not compressed.
-        Args.BlobId2CompressionMetadata[blobId] = std::nullopt;
+        Args.BlobId2CompressionMetadata[blobId] = TNotCompressedBlobMarker{};
 
         Args.MarkWithBlob(blockIndex, commitId, blobId, blobOffset);
         return true;
@@ -432,11 +431,15 @@ void TPartitionActor::FillDescribeBlocksResponse(
 
         auto* compressionMetadata =
             args.BlobId2CompressionMetadata.FindPtr(blobId);
-        if (compressionMetadata && compressionMetadata->has_value()) {
-            *blobPiece->MutableCompressedMetadata() =
-                std::move(**compressionMetadata);
-        } else if (compressionMetadata) {
-            blobPiece->MutableNotCompressedMarker();
+        if (compressionMetadata) {
+            if (auto* compression = std::get_if<NProto::TBlobCompressionInfo>(
+                    compressionMetadata))
+            {
+                *blobPiece->MutableCompressedMetadata() =
+                    std::move(*compression);
+            } else {
+                blobPiece->MutableNotCompressedMarker();
+            }
         } else {
             // The consumer validates the response and rejects missing
             // compression information.

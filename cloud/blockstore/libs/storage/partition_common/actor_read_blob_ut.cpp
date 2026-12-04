@@ -745,10 +745,10 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 blobOffsets,
                 guardedSglist,
                 groupId,
-                false,             // async
-                TInstant::Max(),   // deadline
-                false,             // shouldCalculateChecksums
-                std::nullopt       // compressionMetadata
+                false,                       // async
+                TInstant::Max(),             // deadline
+                false,                       // shouldCalculateChecksums
+                TNotCompressedBlobMarker{}   // compressionMetadata
             );
 
         auto readActor = ActorSystem.Register(new TReadBlobActor(
@@ -854,7 +854,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                     false,
                     TInstant::Max(),
                     checksums,
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
                 const auto readActor = ActorSystem.Register(new TReadBlobActor(
                     MakeIntrusive<TRequestInfo>(
                         EdgeActor,
@@ -985,7 +985,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                     false,
                     TInstant::Max(),
                     false,
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
 
                 ActorSystem.Register(new TReadBlobActor(
                     MakeIntrusive<TRequestInfo>(
@@ -1054,10 +1054,10 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 blobOffsets,
                 guardedSglist,
                 groupId,
-                false,             // async
-                TInstant::Max(),   // deadline
-                false,             // shouldCalculateChecksums
-                std::nullopt       // compressionMetadata
+                false,                       // async
+                TInstant::Max(),             // deadline
+                false,                       // shouldCalculateChecksums
+                TNotCompressedBlobMarker{}   // compressionMetadata
             );
 
         auto readActor = ActorSystem.Register(new TReadBlobActor(
@@ -1136,10 +1136,10 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 blobOffsets,
                 guardedSglist,
                 groupId,
-                false,             // async
-                TInstant::Max(),   // deadline
-                false,             // shouldCalculateChecksums
-                std::nullopt       // compressionMetadata
+                false,                       // async
+                TInstant::Max(),             // deadline
+                false,                       // shouldCalculateChecksums
+                TNotCompressedBlobMarker{}   // compressionMetadata
             );
 
         auto readActor = ActorSystem.Register(new TReadBlobActor(
@@ -1221,7 +1221,7 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                         false,
                         TInstant::Max(),
                         false,
-                        std::nullopt);
+                        TNotCompressedBlobMarker{});
 
                     auto readActor = ActorSystem.Register(new TReadBlobActor(
                         MakeIntrusive<TRequestInfo>(

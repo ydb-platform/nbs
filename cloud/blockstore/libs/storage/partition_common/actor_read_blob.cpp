@@ -103,10 +103,12 @@ void TReadBlobActor::Bootstrap(const TActorContext& ctx)
         lastOffset = offset;
     }
 
-    if (Request->CompressionMetadata) {
+    if (const auto* compression = std::get_if<NProto::TBlobCompressionInfo>(
+            &Request->CompressionMetadata))
+    {
         auto read = ValidateReadBlobInput(
             BlockSize,
-            *Request->CompressionMetadata,
+            *compression,
             Request->BlobId.BlobSize(),
             Request->BlobOffsets);
         if (HasError(read.GetError())) {

@@ -301,7 +301,7 @@ void TCompactionActor::ReadBlocks(const TActorContext& ctx)
                     true,               // async
                     readBlobDeadline,   // deadline
                     false,              // shouldCalculateChecksums
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
 
             if (!RequestInfo->CallContext->LWOrbit.Fork(request->CallContext->LWOrbit)) {
                 LWTRACK(
