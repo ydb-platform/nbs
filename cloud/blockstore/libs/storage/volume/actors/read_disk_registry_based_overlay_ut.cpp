@@ -265,11 +265,21 @@ Y_UNIT_TEST_SUITE(TNonreplReadTests)
         for (const auto& block: blobBlocks) {
             blobSglist.emplace_back(block.data(), block.size());
         }
-        auto compressedOrError = CompressBlob(
-            blockSize,
-            2 * blockSize,
+        auto compressor = TBlobCompressor::Create(
             NCloud::NProto::COMPRESSION_CODEC_ZSTD_3,
-            blobSglist);
+            {blockSize,
+             2 * blockSize,
+             {} /* hugeBlobSlotSizes */,
+             0 /* hugeBlobHeaderSize */,
+             0 /* minHugeBlobPartSizeHDD */,
+             0 /* minHugeBlobPartSizeSSD */,
+             0 /* minSavingsPercent */});
+        UNIT_ASSERT(!HasError(compressor.GetError()));
+        auto compressedOrError = compressor.GetResult()->CompressBlob(
+            blobSglist,
+            false /* isSsd */,
+            NKikimr::TBlobStorageGroupType(),
+            NKikimr::TErasureType::CrcModeNone);
         UNIT_ASSERT(!HasError(compressedOrError.GetError()));
         const auto compressed = compressedOrError.ExtractResult();
         NKikimr::TLogoBlobID

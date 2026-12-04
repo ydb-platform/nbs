@@ -105,32 +105,6 @@ struct TReadPlan
 };
 
 /**
- * Compresses a blob in independently decodable chunks using the codec resolved
- * from the given compression type.
- * Chunks contain whole blocks; only the final chunk may be shorter than
- * chunkSize. A chunk which is not smaller after compression is stored raw.
- * Chunks are concatenated in blob order. Returns an error if the settings or
- * payload are invalid, or compression fails.
- *
- * @param blockSize - Nonzero size of one uncompressed block in bytes.
- * @param chunkSize - Uncompressed chunk size in bytes; must be a multiple
- *  of and at least blockSize.
- * @param compressionType - Compression type used to select the codec and
- *  recorded in the blob metadata.
- * @param blobPayload - Nonempty list of uncompressed blocks in blob order,
- *  with one buffer of exactly blockSize bytes per block. Null data represents
- *  a zero block.
- *
- * @return - Concatenated chunks and their metadata, or an error.
- *  Invalid arguments return E_ARGUMENT; codec failures return E_FAIL.
- */
-[[nodiscard]] TResultOrError<TCompressedBlob> CompressBlob(
-    ui32 blockSize,
-    ui32 chunkSize,
-    NCloud::NProto::ECompressionCodec compressionType,
-    std::span<const TBlockDataRef> blobPayload);
-
-/**
  * Restores requested blocks using the blob's codec and chunk size. Each
  * requested chunk is decoded once, even if several blocks refer to it.
  * Returns an error for invalid inputs or decoding failures.
@@ -244,6 +218,27 @@ private:
         TCompressionConfig compressionConfig);
 
 public:
+    /**
+     * Compresses independently decodable chunks using the configured codec
+     * and chunk size. Non-shrinking chunks stay raw. Compression stops before
+     * accepting a chunk would make a huge blob non-huge; remaining chunks stay
+     * raw. Returns the result before checking total savings and huge slots.
+     *
+     * @param blobPayload - Nonempty list of blocks in blob order, each exactly
+     *  BlockSize bytes. Null data represents a zero block.
+     * @param isSsd - Selects the SSD or HDD huge blob threshold.
+     * @param groupType - Target channel's TTabletChannelInfo::Type.
+     * @param crcMode - CRC mode used for the encoded blob parts.
+     *
+     * @return - Concatenated chunks and metadata, E_ARGUMENT for invalid inputs
+     *  or E_FAIL for codec failures.
+     */
+    [[nodiscard]] TResultOrError<TCompressedBlob> CompressBlob(
+        std::span<const TBlockDataRef> blobPayload,
+        bool isSsd,
+        const NKikimr::TBlobStorageGroupType& groupType,
+        NKikimr::TErasureType::ECrcMode crcMode) const;
+
     /**
      * Validates the codec and settings and normalizes chunk and slot sizes.
      *

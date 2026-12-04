@@ -81,7 +81,7 @@ void InitCompressionInfo(
     }
 }
 
-void ApplyCompressionDecision(
+NProto::TError ApplyCompressionDecision(
     ECompressDecision decision,
     TStringBuf remainingData,
     TConstArrayRef<ui32> remainingChunkSizes,
@@ -94,8 +94,14 @@ void ApplyCompressionDecision(
     const size_t size = remainingChunkSizes.front();
 
     // A non-shrinking chunk must be stored raw.
-    Y_ABORT_UNLESS(
-        compressedSize < size || decision != ECompressDecision::CompressChunk);
+    if (compressedSize >= size && decision == ECompressDecision::CompressChunk)
+    {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "compressed chunk size " << compressedSize
+                << " is not smaller than uncompressed size " << size);
+    }
 
     switch (decision) {
         case ECompressDecision::CompressChunk:
@@ -117,7 +123,11 @@ void ApplyCompressionDecision(
                 info.AddCompressedChunkSizes(0);
             }
             break;
+        default:
+            return MakeError(E_ARGUMENT, "invalid compression decision");
     }
+
+    return {};
 }
 
 }   // namespace NDetail

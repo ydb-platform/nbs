@@ -107,7 +107,7 @@ void InitCompressionInfo(
     TConstArrayRef<ui32> chunkSizes,
     NProto::TBlobCompressionInfo& info);
 
-void ApplyCompressionDecision(
+NProto::TError ApplyCompressionDecision(
     ECompressDecision decision,
     TStringBuf remainingData,
     TConstArrayRef<ui32> remainingChunkSizes,
@@ -169,13 +169,16 @@ TResultOrError<TCompressedBlob> CompressChunks(
             const size_t compressedSize =
                 blockCodec->Compress(chunk, content.begin() + storedSize);
             const auto decision = compressedChunkVisitor(compressedSize, size);
-            NDetail::ApplyCompressionDecision(
+            const auto decisionError = NDetail::ApplyCompressionDecision(
                 decision,
                 data.SubStr(offset),
                 chunkSizes.subspan(chunkIdx),
                 storedSize,
                 compressedSize,
                 result);
+            if (HasError(decisionError)) {
+                return decisionError;
+            }
             if (decision == ECompressDecision::StopBlobCompression) {
                 return result;
             }
