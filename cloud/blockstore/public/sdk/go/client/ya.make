@@ -5,6 +5,7 @@ SRCS(
     client.go
     credentials.go
     discovery.go
+    discovery_methods.go
     durable.go
     error.go
     error_codes.go

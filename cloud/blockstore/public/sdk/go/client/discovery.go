@@ -12,19 +12,48 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The balancing algorithm of the discovery client.
+//
+// Every request is executed within hardTimeout:
+//
+//  1. Discover: ask the chosen balancer for up to `discoverInstancesLimit`
+//     instances. If it fails (or none is chosen yet), all balancers are
+//     pinged and the first one to answer is chosen and asked. Each discovery
+//     request to a balancer is limited by softTimeout.
+//     See "Choosing a balancer" below.
+//
+//  2. Main shot: try the instances in order until one succeeds or fails with
+//     a non-retriable error. If they all fail with retriable errors, wait
+//     retryDelay and go back to step 1. A discovery error ends the request.
+//
+//  3. Hedged shot: if there is no answer after softTimeout, discover again and
+//     send the request to the first instance, in parallel with the main shot.
+//     The first final result (success, non-retriable error or discovery
+//     error) of the two shots wins and the other one is cancelled. A hedged
+//     shot with nothing final to report just gives up.
+//
+
+////////////////////////////////////////////////////////////////////////////////
+
 const (
-	defaultHardTimeout = 8 * time.Minute
-	defaultSoftTimeout = 15 * time.Second
-	defaultRetryDelay  = 200 * time.Millisecond
+	defaultDiscoverInstancesLimit = 3 // a reasonable default
+	defaultHardTimeout            = 8 * time.Minute
+	defaultSoftTimeout            = 15 * time.Second
+	defaultRetryDelay             = 200 * time.Millisecond
 )
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func isRetriable(err error) bool {
-	cerr := GetClientError(err)
+type CreateClientFunc func(host string, port uint32) (ClientIface, error)
 
-	return cerr.IsRetriable()
+type DiscoveryClientOpts struct {
+	Limit       uint32
+	HardTimeout time.Duration
+	SoftTimeout time.Duration
+	RetryDelay  time.Duration
 }
+
+////////////////////////////////////////////////////////////////////////////////
 
 func wrapError(err error) error {
 	switch err {
@@ -42,15 +71,55 @@ func wrapError(err error) error {
 	return err
 }
 
+func orDefault[T comparable](value T, defaultValue T) T {
+	var zero T
+	if value == zero {
+		return defaultValue
+	}
+
+	return value
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
-type CreateClientFunc func(host string, port uint32) (ClientIface, error)
+// balancerCache holds the chosen balancer.
+type balancerCache struct {
+	mutex    sync.Mutex
+	balancer ClientIface
+}
 
-type DiscoveryClientOpts struct {
-	Limit       uint32
-	HardTimeout time.Duration
-	SoftTimeout time.Duration
-	RetryDelay  time.Duration
+func (c *balancerCache) get() ClientIface {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	return c.balancer
+}
+
+// remember keeps the balancer, unless another one is already remembered.
+func (c *balancerCache) remember(balancer ClientIface) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	if c.balancer == nil {
+		c.balancer = balancer
+	}
+}
+
+// forget drops the balancer, unless another one has replaced it.
+func (c *balancerCache) forget(balancer ClientIface) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	if c.balancer == balancer {
+		c.balancer = nil
+	}
+}
+
+func (c *balancerCache) reset() {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	c.balancer = nil
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -58,17 +127,64 @@ type DiscoveryClientOpts struct {
 type instanceAddress = protos.TDiscoveredInstance
 
 type discoveryClient struct {
-	endpoints     []ClientIface
-	clientFactory CreateClientFunc
-	logger        Logger
-	limit         uint32
-	hardTimeout   time.Duration
-	softTimeout   time.Duration
-	secure        bool
-	cachedImpl    ClientIface
-	mtx           sync.Mutex
-	retryDelay    time.Duration
+	balancers              []ClientIface
+	chosenBalancer         balancerCache
+	clientFactory          CreateClientFunc
+	logger                 Logger
+	discoverInstancesLimit uint32
+	portFilter             protos.EDiscoveryPortFilter
+	hardTimeout            time.Duration
+	softTimeout            time.Duration
+	retryDelay             time.Duration
 }
+
+func newDiscoveryClient(
+	balancers []ClientIface,
+	opts *DiscoveryClientOpts,
+	factory CreateClientFunc,
+	log Logger,
+	secure bool,
+) ClientIface {
+
+	portFilter := protos.EDiscoveryPortFilter_DISCOVERY_INSECURE_PORT
+	if secure {
+		portFilter = protos.EDiscoveryPortFilter_DISCOVERY_SECURE_PORT
+	}
+
+	return &discoveryClient{
+		balancers:     balancers,
+		clientFactory: factory,
+		logger:        log,
+		portFilter:    portFilter,
+		hardTimeout:   orDefault(opts.HardTimeout, defaultHardTimeout),
+		softTimeout:   orDefault(opts.SoftTimeout, defaultSoftTimeout),
+		retryDelay:    orDefault(opts.RetryDelay, defaultRetryDelay),
+		discoverInstancesLimit: orDefault(
+			opts.Limit,
+			defaultDiscoverInstancesLimit,
+		),
+	}
+}
+
+func (client *discoveryClient) Close() error {
+	var res error
+
+	for _, balancer := range client.balancers {
+		if err := balancer.Close(); err != nil {
+			res = err
+		}
+	}
+
+	client.balancers = nil
+
+	client.chosenBalancer.reset()
+
+	return res
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type operation func(ctx context.Context, impl ClientIface) (response, error)
 
 type shootResult struct {
 	resp response
@@ -76,97 +192,18 @@ type shootResult struct {
 	err  error
 }
 
-func (client *discoveryClient) closeImpl(
-	ctx context.Context,
-	impl ClientIface,
-	addr *instanceAddress,
-) {
-
-	client.logger.Debugf(
-		"calling client.Close for %v, %s:%d",
-		impl,
-		addr.Host,
-		addr.Port,
-	)
-
-	err := impl.Close()
-	if err != nil {
-		client.logger.Debugf(
-			"error on client.Close: %v for %s:%d",
-			err,
-			addr.Host,
-			addr.Port,
-		)
-	}
-}
-
-func (client *discoveryClient) getCachedImpl() ClientIface {
-	client.mtx.Lock()
-	defer client.mtx.Unlock()
-
-	return client.cachedImpl
-}
-
-func (client *discoveryClient) onSuccess(
-	ctx context.Context,
-	impl ClientIface,
-) {
-
-	client.mtx.Lock()
-	defer client.mtx.Unlock()
-
-	if client.cachedImpl == nil {
-		client.cachedImpl = impl
-	}
-}
-
-func (client *discoveryClient) onFailure(
-	ctx context.Context,
-	impl ClientIface,
-) {
-	client.mtx.Lock()
-	defer client.mtx.Unlock()
-
-	if client.cachedImpl == impl {
-		client.cachedImpl = nil
-	}
-}
-
-func (client *discoveryClient) shoot(
-	ctx context.Context,
-	addr *instanceAddress,
-	op func(ctx context.Context, impl ClientIface) (response, error),
-) (response, error) {
-
-	impl, err := client.createImpl(ctx, addr)
-	if err != nil {
-		return nil, err
+// final reports whether the result ends the request: a success or an error
+// that retrying won't fix.
+func (r shootResult) final() bool {
+	if r.err == nil {
+		return true
 	}
 
-	client.logger.Debugf(
-		"shooting for %v, %s:%d",
-		impl,
-		addr.Host,
-		addr.Port,
-	)
-
-	resp, err := op(ctx, impl)
-	if err != nil {
-		client.logger.Debugf(
-			"%s:%d request error: %v",
-			addr.Host,
-			addr.Port,
-			err,
-		)
-	}
-
-	client.closeImpl(ctx, impl, addr)
-
-	return resp, err
+	cerr := GetClientError(r.err)
+	return !cerr.IsRetriable()
 }
 
 func (client *discoveryClient) createImpl(
-	ctx context.Context,
 	addr *instanceAddress,
 ) (ClientIface, error) {
 
@@ -190,214 +227,283 @@ func (client *discoveryClient) createImpl(
 	return impl, nil
 }
 
-func (client *discoveryClient) invokeDiscoverInstances(
-	ctx context.Context,
-	endpoint ClientIface,
-	req *protos.TDiscoverInstancesRequest,
-) (response, error) {
+func (client *discoveryClient) closeImpl(
+	impl ClientIface,
+	addr *instanceAddress,
+) {
 
-	if client.softTimeout != 0 {
-		var cancel func()
-		ctx, cancel = context.WithTimeout(ctx, client.softTimeout)
-		defer cancel()
+	client.logger.Debugf(
+		"calling client.Close for %v, %s:%d",
+		impl,
+		addr.Host,
+		addr.Port,
+	)
+
+	if err := impl.Close(); err != nil {
+		client.logger.Debugf(
+			"error on client.Close: %v for %s:%d",
+			err,
+			addr.Host,
+			addr.Port,
+		)
 	}
-
-	return endpoint.DiscoverInstances(ctx, req)
 }
 
-func (client *discoveryClient) tryCachedEndpoint(
+// shoot runs op on the instance, through a client created just for this shot.
+func (client *discoveryClient) shoot(
 	ctx context.Context,
-	req *protos.TDiscoverInstancesRequest,
-) response {
-	impl := client.getCachedImpl()
+	addr *instanceAddress,
+	op operation,
+) shootResult {
 
-	if impl == nil {
-		return nil
-	}
-
-	resp, err := client.invokeDiscoverInstances(ctx, impl, req)
+	impl, err := client.createImpl(addr)
 	if err != nil {
-		client.onFailure(ctx, impl)
-		return nil
+		return shootResult{addr: addr, err: err}
+	}
+	defer client.closeImpl(impl, addr)
+
+	client.logger.Debugf("shooting for %v, %s:%d", impl, addr.Host, addr.Port)
+
+	resp, err := op(ctx, impl)
+	if err != nil {
+		client.logger.Debugf(
+			"%s:%d request error: %v",
+			addr.Host,
+			addr.Port,
+			err,
+		)
 	}
 
-	client.onSuccess(ctx, impl)
-
-	return resp
+	return shootResult{resp, addr, err}
 }
 
-func (client *discoveryClient) discoverInstancesImpl(
+////////////////////////////////////////////////////////////////////////////////
+
+// Choosing a balancer.
+//
+// To get instances, call discoverViaChosenBalancer: it keeps using the chosen
+// balancer and calls findClosestBalancer to choose a new one only when none is
+// chosen yet or the chosen one has failed. Don't use findClosestBalancer on
+// its own: it doesn't remember its choice, so every request would ping every
+// balancer.
+//
+// findClosestBalancer pings all balancers in parallel and returns the first
+// one to answer. Pings still in flight are cancelled on return. If all pings
+// fail, it returns the last error.
+func findClosestBalancer(
 	ctx context.Context,
-	req *protos.TDiscoverInstancesRequest,
-) (response, error) {
+	balancers []ClientIface,
+) (ClientIface, error) {
 
-	resp := client.tryCachedEndpoint(ctx, req)
-
-	if resp != nil {
-		return resp, nil
+	if len(balancers) == 0 {
+		return nil, errors.New("no clients specified")
 	}
 
-	impl, err := findClosest(ctx, client.endpoints)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
+	type pong struct {
+		balancer ClientIface
+		err      error
+	}
+
+	pongs := make(chan pong, len(balancers))
+
+	for _, balancer := range balancers {
+		go func(balancer ClientIface) {
+			_, err := balancer.Ping(ctx, &protos.TPingRequest{})
+			pongs <- pong{balancer, err}
+		}(balancer)
+	}
+
+	var err error
+
+	for range balancers {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+
+		case p := <-pongs:
+			if p.err == nil {
+				return p.balancer, nil
+			}
+			err = p.err
+		}
+	}
+
+	return nil, err
+}
+
+// discoverVia asks one particular balancer, within softTimeout.
+func (client *discoveryClient) discoverVia(
+	ctx context.Context,
+	balancer ClientIface,
+	req *protos.TDiscoverInstancesRequest,
+) (*protos.TDiscoverInstancesResponse, error) {
+
+	ctx, cancel := context.WithTimeout(ctx, client.softTimeout)
+	defer cancel()
+
+	return balancer.DiscoverInstances(ctx, req)
+}
+
+// discoverViaChosenBalancer sends req to the chosen balancer. If none is chosen
+// yet, or the chosen one fails, it chooses the closest one with
+// findClosestBalancer and sends req there. Each request to a balancer is
+// limited by softTimeout.
+//
+// An error means no balancer answered the ping, or the newly chosen one failed
+// too. In the latter case it stays chosen until it fails on a later call.
+func (client *discoveryClient) discoverViaChosenBalancer(
+	ctx context.Context,
+	req *protos.TDiscoverInstancesRequest,
+) (*protos.TDiscoverInstancesResponse, error) {
+
+	if balancer := client.chosenBalancer.get(); balancer != nil {
+		resp, err := client.discoverVia(ctx, balancer, req)
+		if err == nil {
+			client.chosenBalancer.remember(balancer)
+			return resp, nil
+		}
+
+		client.chosenBalancer.forget(balancer)
+	}
+
+	balancer, err := findClosestBalancer(ctx, client.balancers)
 	if err != nil {
 		return nil, err
 	}
 
-	client.onSuccess(ctx, impl)
+	client.chosenBalancer.remember(balancer)
 
-	return client.invokeDiscoverInstances(ctx, impl, req)
+	return client.discoverVia(ctx, balancer, req)
 }
 
-func (client *discoveryClient) newDiscoverRequest() *protos.TDiscoverInstancesRequest {
-	filter := protos.EDiscoveryPortFilter_DISCOVERY_INSECURE_PORT
-
-	if client.secure {
-		filter = protos.EDiscoveryPortFilter_DISCOVERY_SECURE_PORT
-	}
-
-	return &protos.TDiscoverInstancesRequest{
-		Limit:          client.limit,
-		InstanceFilter: filter,
-	}
-}
-
+// discoverInstances asks a balancer for up to `discoverInstancesLimit`
+// instances.
 func (client *discoveryClient) discoverInstances(
 	ctx context.Context,
 ) ([]*instanceAddress, error) {
 
-	req := client.newDiscoverRequest()
+	req := &protos.TDiscoverInstancesRequest{
+		Limit:          client.discoverInstancesLimit,
+		InstanceFilter: client.portFilter,
+	}
 
-	res, err := client.discoverInstancesImpl(ctx, req)
+	resp, err := client.discoverViaChosenBalancer(ctx, req)
 	if err != nil {
 		client.logger.Errorf("discovery error: %v", err)
 		return nil, err
 	}
 
-	instances := res.(*protos.TDiscoverInstancesResponse).Instances
-	client.logger.Debugf("discovered instances: %v", instances)
-	return instances, nil
+	client.logger.Debugf("discovered instances: %v", resp.Instances)
+	return resp.Instances, nil
 }
+
+////////////////////////////////////////////////////////////////////////////////
 
 func (client *discoveryClient) mainShoot(
 	ctx context.Context,
-	op func(ctx context.Context, impl ClientIface) (response, error),
-) *shootResult {
-
-	var instances []*instanceAddress
+	op operation,
+) shootResult {
 
 	for {
-		if len(instances) == 0 {
-			var err error
-			instances, err = client.discoverInstances(ctx)
-			if err != nil {
-				return &shootResult{nil, nil, err}
-			}
+		instances, err := client.discoverInstances(ctx)
+		if err != nil {
+			return shootResult{err: err}
 		}
 
 		for _, addr := range instances {
-			resp, err := client.shoot(ctx, addr, op)
-
-			if err == nil || !isRetriable(err) {
-				return &shootResult{resp, addr, err}
+			if r := client.shoot(ctx, addr, op); r.final() {
+				return r
 			}
 		}
 
-		instances = nil
-
 		select {
 		case <-ctx.Done():
-			return &shootResult{nil, nil, ctx.Err()}
+			return shootResult{err: ctx.Err()}
 		case <-time.After(client.retryDelay):
 		}
 	}
 }
 
+// hedgedShoot discovers instances again and sends the request to the first
+// one, once. The bool tells whether the result is final and should be
+// returned to the caller (if it comes before the main shot's): true for a
+// success, a non-retriable error or a discovery error; false if there were no
+// instances or the shot failed with a retriable error. In the latter case the
+// result must be ignored and the request is left to the main shot.
 func (client *discoveryClient) hedgedShoot(
 	ctx context.Context,
-	op func(ctx context.Context, impl ClientIface) (response, error),
-) *shootResult {
+	op operation,
+) (shootResult, bool) {
 
 	instances, err := client.discoverInstances(ctx)
 	if err != nil {
-		return &shootResult{nil, nil, err}
+		return shootResult{err: err}, true
 	}
 
 	if len(instances) == 0 {
-		return nil
+		return shootResult{}, false
 	}
 
-	addr := instances[0]
-
-	resp, err := client.shoot(ctx, addr, op)
-	if err == nil || !isRetriable(err) {
-		return &shootResult{resp, addr, err}
-	}
-
-	return nil
+	r := client.shoot(ctx, instances[0], op)
+	return r, r.final()
 }
 
-func (client *discoveryClient) executeRequest(
+func (client *discoveryClient) shootWithHedging(
 	ctx context.Context,
-	op func(ctx context.Context, impl ClientIface) (response, error),
-) (response, error) {
-
-	r := client.tryExecuteRequest(ctx, op)
-	return r.resp, wrapError(r.err)
-}
-
-func (client *discoveryClient) tryExecuteRequest(
-	ctx context.Context,
-	op func(ctx context.Context, impl ClientIface) (response, error),
-) *shootResult {
-
-	channel := make(chan *shootResult, 2)
-	defer close(channel)
+	op operation,
+) shootResult {
 
 	var wg sync.WaitGroup
-	defer wg.Wait()
+	defer wg.Wait() // deferred before cancel(), so it runs after it
 
 	ctx, cancel := context.WithTimeout(ctx, client.hardTimeout)
 	defer cancel()
 
-	if client.softTimeout != 0 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	results := make(chan shootResult, 2)
+	wg.Add(2)
 
-			select {
-			case <-ctx.Done():
-			case <-time.After(client.softTimeout):
-				r := client.hedgedShoot(ctx, op)
-				if r != nil {
-					channel <- r
-				}
-			}
-		}()
-	}
-
-	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		channel <- client.mainShoot(ctx, op)
+		results <- client.mainShoot(ctx, op)
 	}()
 
-	return <-channel
+	go func() {
+		defer wg.Done()
+		select {
+		case <-ctx.Done():
+		case <-time.After(client.softTimeout):
+			if r, final := client.hedgedShoot(ctx, op); final {
+				results <- r
+			}
+		}
+	}()
+
+	return <-results
 }
 
-func (client *discoveryClient) discoverInstance(
+////////////////////////////////////////////////////////////////////////////////
+
+// connectToLiveInstance runs Ping through the balancing algorithm (discovery,
+// retries, hedging) and returns a client connected to the instance that
+// answered, and its host.
+func (client *discoveryClient) connectToLiveInstance(
 	ctx context.Context,
 ) (*Client, string, error) {
 
-	op := func(ctx context.Context, impl ClientIface) (response, error) {
-		return impl.Ping(ctx, &protos.TPingRequest{})
-	}
-
-	r := client.tryExecuteRequest(ctx, op)
+	r := client.shootWithHedging(
+		ctx,
+		func(ctx context.Context, impl ClientIface) (response, error) {
+			return impl.Ping(ctx, &protos.TPingRequest{})
+		},
+	)
 	if r.err != nil {
 		return nil, "", wrapError(r.err)
 	}
 
-	impl, err := client.createImpl(ctx, r.addr)
+	impl, err := client.createImpl(r.addr)
 	if err != nil {
 		return nil, "", err
 	}
@@ -405,659 +511,18 @@ func (client *discoveryClient) discoverInstance(
 	return &Client{safeClient{impl}}, r.addr.Host, nil
 }
 
-func (client *discoveryClient) Close() error {
-	var res error
-
-	for _, endpoint := range client.endpoints {
-		err := endpoint.Close()
-		if err != nil {
-			res = err
-		}
-	}
-	client.endpoints = nil
-
-	client.mtx.Lock()
-	defer client.mtx.Unlock()
-
-	client.cachedImpl = nil
-
-	return res
+type DiscoveryClient struct {
+	safeClient
 }
 
-func (client *discoveryClient) Ping(
+// Returns (client, host, error).
+func (client *DiscoveryClient) DiscoverInstance(
 	ctx context.Context,
-	req *protos.TPingRequest,
-) (*protos.TPingResponse, error) {
+) (*Client, string, error) {
 
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.Ping(ctx, req)
-		})
+	balancer := client.Impl.(*discoveryClient)
 
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TPingResponse), nil
-}
-
-func (client *discoveryClient) DiscoverInstances(
-	ctx context.Context,
-	req *protos.TDiscoverInstancesRequest,
-) (*protos.TDiscoverInstancesResponse, error) {
-
-	resp, err := client.discoverInstancesImpl(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TDiscoverInstancesResponse), nil
-}
-
-func (client *discoveryClient) CreateVolume(
-	ctx context.Context,
-	req *protos.TCreateVolumeRequest,
-) (*protos.TCreateVolumeResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.CreateVolume(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TCreateVolumeResponse), err
-}
-
-func (client *discoveryClient) DestroyVolume(
-	ctx context.Context,
-	req *protos.TDestroyVolumeRequest,
-) (*protos.TDestroyVolumeResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.DestroyVolume(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TDestroyVolumeResponse), err
-}
-
-func (client *discoveryClient) CreateVolumeLink(
-	ctx context.Context,
-	req *protos.TCreateVolumeLinkRequest,
-) (*protos.TCreateVolumeLinkResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.CreateVolumeLink(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TCreateVolumeLinkResponse), nil
-}
-
-func (client *discoveryClient) DestroyVolumeLink(
-	ctx context.Context,
-	req *protos.TDestroyVolumeLinkRequest,
-) (*protos.TDestroyVolumeLinkResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.DestroyVolumeLink(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TDestroyVolumeLinkResponse), nil
-}
-
-func (client *discoveryClient) ResizeVolume(
-	ctx context.Context,
-	req *protos.TResizeVolumeRequest,
-) (*protos.TResizeVolumeResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.ResizeVolume(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TResizeVolumeResponse), err
-}
-
-func (client *discoveryClient) AlterVolume(
-	ctx context.Context,
-	req *protos.TAlterVolumeRequest,
-) (*protos.TAlterVolumeResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.AlterVolume(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TAlterVolumeResponse), err
-}
-
-func (client *discoveryClient) AssignVolume(
-	ctx context.Context,
-	req *protos.TAssignVolumeRequest,
-) (*protos.TAssignVolumeResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.AssignVolume(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TAssignVolumeResponse), err
-}
-
-func (client *discoveryClient) StatVolume(
-	ctx context.Context,
-	req *protos.TStatVolumeRequest,
-) (*protos.TStatVolumeResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.StatVolume(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TStatVolumeResponse), err
-}
-
-func (client *discoveryClient) QueryAvailableStorage(
-	ctx context.Context,
-	req *protos.TQueryAvailableStorageRequest,
-) (*protos.TQueryAvailableStorageResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.QueryAvailableStorage(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TQueryAvailableStorageResponse), err
-}
-
-func (client *discoveryClient) ResumeDevice(
-	ctx context.Context,
-	req *protos.TResumeDeviceRequest,
-) (*protos.TResumeDeviceResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.ResumeDevice(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TResumeDeviceResponse), err
-}
-
-func (client *discoveryClient) CreateVolumeFromDevice(
-	ctx context.Context,
-	req *protos.TCreateVolumeFromDeviceRequest,
-) (*protos.TCreateVolumeFromDeviceResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.CreateVolumeFromDevice(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TCreateVolumeFromDeviceResponse), err
-}
-
-func (client *discoveryClient) MountVolume(
-	ctx context.Context,
-	req *protos.TMountVolumeRequest,
-) (*protos.TMountVolumeResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) UnmountVolume(
-	ctx context.Context,
-	req *protos.TUnmountVolumeRequest,
-) (*protos.TUnmountVolumeResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) ReadBlocks(
-	ctx context.Context,
-	req *protos.TReadBlocksRequest,
-) (*protos.TReadBlocksResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) WriteBlocks(
-	ctx context.Context,
-	req *protos.TWriteBlocksRequest,
-) (*protos.TWriteBlocksResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) ZeroBlocks(
-	ctx context.Context,
-	req *protos.TZeroBlocksRequest,
-) (*protos.TZeroBlocksResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) StartEndpoint(
-	ctx context.Context,
-	req *protos.TStartEndpointRequest,
-) (*protos.TStartEndpointResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) StopEndpoint(
-	ctx context.Context,
-	req *protos.TStopEndpointRequest,
-) (*protos.TStopEndpointResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) ListEndpoints(
-	ctx context.Context,
-	req *protos.TListEndpointsRequest,
-) (*protos.TListEndpointsResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) KickEndpoint(
-	ctx context.Context,
-	req *protos.TKickEndpointRequest,
-) (*protos.TKickEndpointResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) ListKeyrings(
-	ctx context.Context,
-	req *protos.TListKeyringsRequest,
-) (*protos.TListKeyringsResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) DescribeEndpoint(
-	ctx context.Context,
-	req *protos.TDescribeEndpointRequest,
-) (*protos.TDescribeEndpointResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) RefreshEndpoint(
-	ctx context.Context,
-	req *protos.TRefreshEndpointRequest,
-) (*protos.TRefreshEndpointResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) CreateCheckpoint(
-	ctx context.Context,
-	req *protos.TCreateCheckpointRequest,
-) (*protos.TCreateCheckpointResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.CreateCheckpoint(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TCreateCheckpointResponse), err
-}
-
-func (client *discoveryClient) GetCheckpointStatus(
-	ctx context.Context,
-	req *protos.TGetCheckpointStatusRequest,
-) (*protos.TGetCheckpointStatusResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.GetCheckpointStatus(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TGetCheckpointStatusResponse), err
-}
-
-func (client *discoveryClient) DeleteCheckpoint(
-	ctx context.Context,
-	req *protos.TDeleteCheckpointRequest,
-) (*protos.TDeleteCheckpointResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.DeleteCheckpoint(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TDeleteCheckpointResponse), err
-}
-
-func (client *discoveryClient) GetChangedBlocks(
-	ctx context.Context,
-	req *protos.TGetChangedBlocksRequest,
-) (*protos.TGetChangedBlocksResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.GetChangedBlocks(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TGetChangedBlocksResponse), err
-}
-
-func (client *discoveryClient) DescribeVolume(
-	ctx context.Context,
-	req *protos.TDescribeVolumeRequest,
-) (*protos.TDescribeVolumeResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.DescribeVolume(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TDescribeVolumeResponse), err
-}
-
-func (client *discoveryClient) DescribeVolumeModel(
-	ctx context.Context,
-	req *protos.TDescribeVolumeModelRequest,
-) (*protos.TDescribeVolumeModelResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.DescribeVolumeModel(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TDescribeVolumeModelResponse), err
-}
-
-func (client *discoveryClient) ListVolumes(
-	ctx context.Context,
-	req *protos.TListVolumesRequest,
-) (*protos.TListVolumesResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.ListVolumes(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TListVolumesResponse), err
-}
-
-func (client *discoveryClient) ListDiskStates(
-	ctx context.Context,
-	req *protos.TListDiskStatesRequest,
-) (*protos.TListDiskStatesResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.ListDiskStates(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TListDiskStatesResponse), err
-}
-
-func (client *discoveryClient) ExecuteAction(
-	ctx context.Context,
-	req *protos.TExecuteActionRequest,
-) (*protos.TExecuteActionResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.ExecuteAction(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TExecuteActionResponse), err
-}
-
-func (client *discoveryClient) CreatePlacementGroup(
-	ctx context.Context,
-	req *protos.TCreatePlacementGroupRequest,
-) (*protos.TCreatePlacementGroupResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.CreatePlacementGroup(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TCreatePlacementGroupResponse), err
-}
-
-func (client *discoveryClient) DestroyPlacementGroup(
-	ctx context.Context,
-	req *protos.TDestroyPlacementGroupRequest,
-) (*protos.TDestroyPlacementGroupResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.DestroyPlacementGroup(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TDestroyPlacementGroupResponse), err
-}
-
-func (client *discoveryClient) DescribePlacementGroup(
-	ctx context.Context,
-	req *protos.TDescribePlacementGroupRequest,
-) (*protos.TDescribePlacementGroupResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.DescribePlacementGroup(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TDescribePlacementGroupResponse), err
-}
-
-func (client *discoveryClient) AlterPlacementGroupMembership(
-	ctx context.Context,
-	req *protos.TAlterPlacementGroupMembershipRequest,
-) (*protos.TAlterPlacementGroupMembershipResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.AlterPlacementGroupMembership(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TAlterPlacementGroupMembershipResponse), err
-}
-
-func (client *discoveryClient) ListPlacementGroups(
-	ctx context.Context,
-	req *protos.TListPlacementGroupsRequest,
-) (*protos.TListPlacementGroupsResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.ListPlacementGroups(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TListPlacementGroupsResponse), err
-}
-
-func (client *discoveryClient) CmsAction(
-	ctx context.Context,
-	req *protos.TCmsActionRequest,
-) (*protos.TCmsActionResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.CmsAction(ctx, req)
-		})
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TCmsActionResponse), nil
-}
-
-func (client *discoveryClient) QueryAgentsInfo(
-	ctx context.Context,
-	req *protos.TQueryAgentsInfoRequest,
-) (*protos.TQueryAgentsInfoResponse, error) {
-
-	resp, err := client.executeRequest(
-		ctx,
-		func(ctx context.Context, impl ClientIface) (response, error) {
-			return impl.QueryAgentsInfo(ctx, req)
-		})
-
-	if err != nil {
-		return nil, err
-	}
-
-	return resp.(*protos.TQueryAgentsInfoResponse), err
-}
-
-func (client *discoveryClient) ListNVMeDevices(
-	ctx context.Context,
-	req *protos.TListNVMeDevicesRequest,
-) (*protos.TListNVMeDevicesResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) AcquireNVMeDevice(
-	ctx context.Context,
-	req *protos.TAcquireNVMeDeviceRequest,
-) (*protos.TAcquireNVMeDeviceResponse, error) {
-
-	panic("not implemented")
-}
-
-func (client *discoveryClient) ReleaseNVMeDevice(
-	ctx context.Context,
-	req *protos.TReleaseNVMeDeviceRequest,
-) (*protos.TReleaseNVMeDeviceResponse, error) {
-
-	panic("not implemented")
+	return balancer.connectToLiveInstance(ctx)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1081,117 +546,6 @@ func createDurableClient(
 	return durableClient, nil
 }
 
-func newDiscoveryClient(
-	endpoints []ClientIface,
-	discoveryOpts *DiscoveryClientOpts,
-	factory CreateClientFunc,
-	log Logger,
-	secure bool,
-) ClientIface {
-
-	limit := discoveryOpts.Limit
-	if limit == 0 {
-		// a reasonable default
-		limit = 3
-	}
-
-	hardTimeout := defaultHardTimeout
-
-	if discoveryOpts.HardTimeout != 0 {
-		hardTimeout = discoveryOpts.HardTimeout
-	}
-
-	softTimeout := defaultSoftTimeout
-
-	if discoveryOpts.SoftTimeout != 0 {
-		softTimeout = discoveryOpts.SoftTimeout
-	}
-
-	retryDelay := defaultRetryDelay
-
-	if discoveryOpts.RetryDelay != 0 {
-		retryDelay = discoveryOpts.RetryDelay
-	}
-
-	return &discoveryClient{
-		endpoints:     endpoints,
-		clientFactory: factory,
-		logger:        log,
-		limit:         limit,
-		hardTimeout:   hardTimeout,
-		softTimeout:   softTimeout,
-		secure:        secure,
-		retryDelay:    retryDelay,
-	}
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-type DiscoveryClient struct {
-	safeClient
-}
-
-// Returns (client, host, error).
-func (client *DiscoveryClient) DiscoverInstance(
-	ctx context.Context,
-) (*Client, string, error) {
-
-	balancer := client.Impl.(*discoveryClient)
-
-	return balancer.discoverInstance(ctx)
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-func findClosest(
-	ctx context.Context,
-	clients []ClientIface,
-) (ClientIface, error) {
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	val_chan := make(chan ClientIface, len(clients))
-	err_chan := make(chan error, len(clients))
-
-	ping := func(cli ClientIface) {
-		req := &protos.TPingRequest{}
-
-		_, err := cli.Ping(ctx, req)
-		if err != nil {
-			err_chan <- err
-			return
-		}
-
-		val_chan <- cli
-	}
-
-	running := 0
-
-	var cli ClientIface
-	err := errors.New("no clients specified")
-
-	for _, client := range clients {
-		go ping(client)
-		running++
-	}
-
-	for running > 0 {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-
-		case cli = <-val_chan:
-			return cli, nil
-
-		case err = <-err_chan:
-			running--
-		}
-	}
-
-	return nil, err
-}
-
 func NewDiscoveryClient(
 	endpoints []string,
 	grpcOpts *GrpcClientOpts,
@@ -1200,32 +554,27 @@ func NewDiscoveryClient(
 	logger Logger,
 ) (*DiscoveryClient, error) {
 
-	_factory := func(endpoint string, log Logger) (ClientIface, error) {
-		return createDurableClient(
-			endpoint,
-			grpcOpts,
-			durableOpts,
-			log,
-		)
+	newClient := func(endpoint string, log Logger) (ClientIface, error) {
+		return createDurableClient(endpoint, grpcOpts, durableOpts, log)
 	}
 
-	factory := func(host string, port uint32) (ClientIface, error) {
-		return _factory(fmt.Sprintf("%s:%d", host, port), logger)
-	}
-
-	clients := make([]ClientIface, len(endpoints))
-	discard := NewLog(nil, LOG_ERROR)
+	balancers := make([]ClientIface, len(endpoints))
+	errorLog := NewLog(nil, LOG_ERROR)
 
 	for i, endpoint := range endpoints {
-		client, err := _factory(endpoint, discard)
+		balancer, err := newClient(endpoint, errorLog)
 		if err != nil {
 			return nil, err
 		}
-		clients[i] = client
+		balancers[i] = balancer
+	}
+
+	factory := func(host string, port uint32) (ClientIface, error) {
+		return newClient(fmt.Sprintf("%s:%d", host, port), logger)
 	}
 
 	impl := newDiscoveryClient(
-		clients,
+		balancers,
 		discoveryOpts,
 		factory,
 		logger,
