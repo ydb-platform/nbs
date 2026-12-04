@@ -330,6 +330,7 @@ private:
         NKikimr::TEvTablet::TEvTabletDead::TPtr& ev,
         const NActors::TActorContext& ctx) override;
 
+    void BeforeDie(const NActors::TActorContext& ctx);
     void Suicide(const NActors::TActorContext& ctx);
     void BecomeAux(const NActors::TActorContext& ctx, EState state);
     void ReportTabletState(const NActors::TActorContext& ctx);

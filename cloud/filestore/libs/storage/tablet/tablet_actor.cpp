@@ -367,22 +367,11 @@ bool TIndexTabletActor::OnRenderAppHtmlPage(
     return true;
 }
 
-void TIndexTabletActor::OnDetach(const TActorContext& ctx)
+void TIndexTabletActor::BeforeDie(const TActorContext& ctx)
 {
     Counters = nullptr;
-    UnregisterRdmaTablet(ctx);
-
-    Die(ctx);
-}
-
-void TIndexTabletActor::OnTabletDead(
-    TEvTablet::TEvTabletDead::TPtr& ev,
-    const TActorContext& ctx)
-{
-    Y_UNUSED(ev);
 
     RejectInFlightRequests(ctx);
-
     for (const auto& actor: WorkerActors) {
         ctx.Send(actor, new TEvents::TEvPoisonPill());
     }
@@ -398,7 +387,21 @@ void TIndexTabletActor::OnTabletDead(
     if (FastShard) {
         FastShard->TearDown();
     }
+}
 
+void TIndexTabletActor::OnDetach(const TActorContext& ctx)
+{
+    BeforeDie(ctx);
+    Die(ctx);
+}
+
+void TIndexTabletActor::OnTabletDead(
+    TEvTablet::TEvTabletDead::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+
+    BeforeDie(ctx);
     Die(ctx);
 }
 
