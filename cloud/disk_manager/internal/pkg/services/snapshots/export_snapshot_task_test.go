@@ -136,7 +136,6 @@ func TestSnapshotExportRegistrationRequiresConfig(t *testing.T) {
 		err := RegisterForExecution(
 			context.Background(),
 			&service_config.SnapshotsConfig{},
-			nil, // disabledZones
 			registry,
 			scheduler,
 			nil, // storage
