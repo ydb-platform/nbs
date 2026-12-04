@@ -367,22 +367,11 @@ bool TIndexTabletActor::OnRenderAppHtmlPage(
     return true;
 }
 
-void TIndexTabletActor::OnDetach(const TActorContext& ctx)
+void TIndexTabletActor::BeforeDie(const TActorContext& ctx)
 {
     Counters = nullptr;
-    UnregisterRdmaTablet(ctx);
-
-    Die(ctx);
-}
-
-void TIndexTabletActor::OnTabletDead(
-    TEvTablet::TEvTabletDead::TPtr& ev,
-    const TActorContext& ctx)
-{
-    Y_UNUSED(ev);
 
     RejectInFlightRequests(ctx);
-
     for (const auto& actor: WorkerActors) {
         ctx.Send(actor, new TEvents::TEvPoisonPill());
     }
@@ -398,7 +387,27 @@ void TIndexTabletActor::OnTabletDead(
     if (FastShard) {
         FastShard->TearDown();
     }
+}
 
+// The executor broke and detaches the tablet. Happens due to
+// - local db read/compaction/tx errors(like too large write)
+void TIndexTabletActor::OnDetach(const TActorContext& ctx)
+{
+    BeforeDie(ctx);
+    Die(ctx);
+}
+
+// The system tablet actor declared the tablet dead. Happens due to
+// - Blobstorage write/tx commit errors
+// - Hive/Local stopping the tablet
+// - Suicide/Poison pill event
+void TIndexTabletActor::OnTabletDead(
+    TEvTablet::TEvTabletDead::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+
+    BeforeDie(ctx);
     Die(ctx);
 }
 
