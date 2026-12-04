@@ -28,7 +28,9 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 // To excercise unconfirmed writes we must at least satisfy conditions
-// for three-stage write.
+// for three-stage write. Note that these sizes are not aligned to
+// block boundary hence UnalignedThreeStageWriteEnabled option must be
+// set.
 constexpr size_t MinChunk = 10_KB;
 constexpr size_t MaxChunk = 100_KB;
 
