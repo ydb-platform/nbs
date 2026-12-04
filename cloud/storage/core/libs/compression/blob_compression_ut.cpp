@@ -600,6 +600,42 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldRejectCompressionDecisionForNonShrinkingChunks)
+    {
+        const auto* codec = GetCompressionCodec(Lz4).GetResult();
+        const TVector<ui32> chunkSizes = {16_KB};
+        const auto visitor = [](ui64, ui64)
+        {
+            return ECompressDecision::CompressChunk;
+        };
+
+        bool sameSize = false;
+        bool largerSize = false;
+        for (ui32 run = 0; run < 320; ++run) {
+            const auto data = RandomData(16_KB - run) + TString(run, 'a');
+            const auto compressedSize = codec->Encode(data).size();
+            if (compressedSize < data.size()) {
+                continue;
+            }
+            sameSize |= compressedSize == data.size();
+            largerSize |= compressedSize > data.size();
+
+            const auto result = CompressChunks(
+                Lz4,
+                BlockSize,
+                16_KB,
+                visitor,
+                data,
+                chunkSizes);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                result.GetError().GetCode(),
+                run);
+        }
+        UNIT_ASSERT(sameSize);
+        UNIT_ASSERT(largerSize);
+    }
+
     Y_UNIT_TEST(ShouldNotStoreChunkCompressedIfItDoesNotShrink)
     {
         const auto data = RandomData(64_KB);
