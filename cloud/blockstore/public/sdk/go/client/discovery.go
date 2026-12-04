@@ -76,6 +76,7 @@ func orDefault[T comparable](value T, defaultValue T) T {
 	if value == zero {
 		return defaultValue
 	}
+
 	return value
 }
 
@@ -173,6 +174,7 @@ func (client *discoveryClient) Close() error {
 			res = err
 		}
 	}
+
 	client.balancers = nil
 
 	client.chosenBalancer.reset()
@@ -484,7 +486,10 @@ func (client *discoveryClient) shootWithHedging(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func (client *discoveryClient) discoverInstance(
+// connectToLiveInstance runs Ping through the balancing algorithm (discovery,
+// retries, hedging) and returns a client connected to the instance that
+// answered, and its host.
+func (client *discoveryClient) connectToLiveInstance(
 	ctx context.Context,
 ) (*Client, string, error) {
 
@@ -517,7 +522,7 @@ func (client *DiscoveryClient) DiscoverInstance(
 
 	balancer := client.Impl.(*discoveryClient)
 
-	return balancer.discoverInstance(ctx)
+	return balancer.connectToLiveInstance(ctx)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
