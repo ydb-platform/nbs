@@ -113,6 +113,8 @@ void TFileSystem::SetAttr(
 
         if (self->CheckNodeError(*callContext, req, error)) {
             if (to_set & FUSE_SET_ATTR_MODE) {
+                // Changing the file mode can update the permissions in
+                // system.posix_acl_access, so invalidate its cache entry.
                 self->InvalidateCachedXAttr(ino, AclAccess.data());
             }
 
@@ -268,9 +270,8 @@ void TFileSystem::SetXAttr(
             self->FSyncQueue->Dequeue(reqId, error, TNodeId {ino});
 
             if (IsPosixAcl(name) && !HasError(error)) {
-                // The local backend delegates to the host filesystem, which
-                // can drop the ACL xattr or change node attributes even when
-                // GuestPosixAclEnabled is false.
+                // Setting a POSIX ACL can discard the ACL entirely. It can also
+                // change the file mode, so invalidate both cache entries.
                 self->InvalidateCachedXAttr(ino, name);
                 self->InvalidateCachedNodeAttrs(ino);
             } else {
