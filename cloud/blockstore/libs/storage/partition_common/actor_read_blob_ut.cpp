@@ -115,7 +115,8 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                 BlockSize,
                 ChunkSize,
                 codec,
-                sgListOrError.GetResult());
+                sgListOrError.GetResult(),
+                false);   // calculateChecksums
             UNIT_ASSERT_C(
                 !HasError(blobOrError.GetError()),
                 FormatError(blobOrError.GetError()));

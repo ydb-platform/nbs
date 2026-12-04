@@ -81,7 +81,8 @@ TResultOrError<TCompressedBlob> CompressBlob(
     ui32 blockSize,
     ui32 chunkSize,
     NCloud::NProto::ECompressionCodec compressionType,
-    std::span<const TBlockDataRef> blobPayload)
+    std::span<const TBlockDataRef> blobPayload,
+    bool calculateChecksums)
 {
     if (!blockSize) {
         return MakeError(E_ARGUMENT, "Block size must be nonzero");
@@ -104,13 +105,30 @@ TResultOrError<TCompressedBlob> CompressBlob(
     auto data = TString::Uninitialized(size);
     SgListCopy(blobPayload, TBlockDataRef(data.data(), data.size()));
 
-    return CompressChunks(
+    TVector<ui32> checksums;
+    if (calculateChecksums) {
+        checksums.reserve(blobPayload.size());
+        for (size_t offset = 0; offset < data.size(); offset += blockSize) {
+            checksums.push_back(
+                ComputeDefaultDigest({data.data() + offset, blockSize}));
+        }
+    }
+
+    auto compressed = CompressChunks(
         compressionType,
         blockSize,
         chunkSize,
         0,   // minSavedPercent
         data,
         SplitIntoChunks({static_cast<ui32>(size)}, chunkSize));
+    if (HasError(compressed.GetError())) {
+        return compressed.GetError();
+    }
+    auto result = compressed.ExtractResult();
+    return TCompressedBlob{
+        std::move(result.Content),
+        std::move(result.Info),
+        std::move(checksums)};
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -325,7 +343,8 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
     std::span<const TBlockDataRef> blobPayload,
     bool isSsd,
     const NKikimr::TBlobStorageGroupType& groupType,
-    NKikimr::TErasureType::ECrcMode crcMode) const
+    NKikimr::TErasureType::ECrcMode crcMode,
+    bool calculateChecksums) const
 {
     const auto& config = CompressionConfig;
     if (groupType.GetErasure() >= NKikimr::TErasureType::ErasureSpeciesCount) {
@@ -345,7 +364,8 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
         config.BlockSize,
         static_cast<ui32>(config.ChunkSize),
         Codec,
-        blobPayload);
+        blobPayload,
+        calculateChecksums);
     if (HasError(compressed.GetError())) {
         return compressed.GetError();
     }
