@@ -4,6 +4,7 @@
 #include "write_back_cache_stats.h"
 #include "write_data_request.h"
 
+#include <cloud/filestore/libs/diagnostics/critical_events.h>
 #include <cloud/filestore/libs/diagnostics/metrics/metric.h>
 #include <cloud/filestore/libs/service/error.h>
 #include <cloud/filestore/libs/vfs_fuse/counters/relaxed_counters.h>
@@ -12,6 +13,9 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/timer_test.h>
+#include <cloud/storage/core/libs/diagnostics/critical_events.h>
+
+#include <library/cpp/monlib/dynamic_counters/counters.h>
 
 #include <library/cpp/testing/unittest/registar.h>
 
@@ -320,11 +324,22 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         b.State->UnpinCachedData(1, pin1);
         UNIT_ASSERT_VALUES_EQUAL("3:c, 4:d", b.VisitCachedData(1));
 
+        auto shutdown = b.State->Shutdown();
         b.State->FlushSucceeded(1, 2);
         UNIT_ASSERT_VALUES_EQUAL("3:c, 4:d", b.VisitCachedData(1));
+        UNIT_ASSERT(!shutdown.IsReady());
+        b.UpdateStats();
+
+        const auto newerPin = b.State->PinCachedData(1);
+        b.State->UnpinCachedData(1, newerPin);
+        UNIT_ASSERT_VALUES_EQUAL(2, b.Metrics.FlushedQueue.Count->Get());
+        UNIT_ASSERT(!shutdown.IsReady());
 
         b.State->UnpinCachedData(1, pin4);
         UNIT_ASSERT_VALUES_EQUAL("", b.VisitCachedData(1));
+        UNIT_ASSERT_VALUES_EQUAL(0, b.Metrics.FlushedQueue.Count->Get());
+        UNIT_ASSERT(b.State->IsDrained());
+        UNIT_ASSERT(shutdown.HasValue());
     }
 
     Y_UNIT_TEST(Recreate)
@@ -533,7 +548,35 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         UNIT_ASSERT(!b.State->IsDrained());
     }
 
-    Y_UNIT_TEST(ShouldKeepDrainCompletionAfterDeferredEvictionFailure)
+    Y_UNIT_TEST(ShouldReportShutdownDataLossAfterEvictingPinnedData)
+    {
+        auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
+        InitCriticalEventsCounter(counters);
+        const auto dataLoss = counters->GetCounter(
+            GetCriticalEventForWriteBackCacheDataLossError(),
+            true);
+
+        TBootstrap b;
+        UNIT_ASSERT(b.Add(1, 101, 0, "abc").GetValue());
+
+        const auto pin = b.State->PinCachedData(1);
+        auto shutdown = b.State->Shutdown();
+        UNIT_ASSERT(
+            b.State->FlushFailed(1, MakeError(E_IO, "Flush failed")) ==
+            EFlushRetryStatus::ShouldNotRetry);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            b.Metrics.WriteDataRequestDroppedCount->Get());
+        UNIT_ASSERT(!shutdown.IsReady());
+        UNIT_ASSERT_VALUES_EQUAL(0, dataLoss->Val());
+
+        b.State->UnpinCachedData(1, pin);
+        UNIT_ASSERT(shutdown.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(1, dataLoss->Val());
+    }
+
+    Y_UNIT_TEST(ShouldKeepDrainPendingAfterDeferredEvictionFailure)
     {
         TBootstrap b;
         b.Storage = std::make_shared<TFailFreeStorage>(
@@ -544,16 +587,15 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         const auto pin = b.State->PinCachedData(1);
         b.State->Drain();
         b.State->FlushSucceeded(1, 1);
-        UNIT_ASSERT(b.State->IsDrained());
+        UNIT_ASSERT(!b.State->IsDrained());
 
-        // Eviction fails after drain completes. The cache stays drained.
         b.State->UnpinCachedData(1, pin);
 
         b.UpdateStats();
         UNIT_ASSERT_VALUES_EQUAL(1, b.Metrics.OperationalState.Failed->Get());
-        UNIT_ASSERT(b.State->IsDrained());
+        UNIT_ASSERT(!b.State->IsDrained());
         auto shutdown = b.State->Shutdown();
-        UNIT_ASSERT(shutdown.HasValue());
+        UNIT_ASSERT(!shutdown.IsReady());
     }
 
     Y_UNIT_TEST(HandleReleaseFailures)

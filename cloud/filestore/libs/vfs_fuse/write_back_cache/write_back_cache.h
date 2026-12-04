@@ -104,14 +104,13 @@ enum class EWriteBackCacheMode
     // New cached WriteData requests are accepted
     Normal,
 
-    // WriteBackCache was requested to drain and it contains unflushed data
+    // Drain was requested and has not completed
     // New cached WriteData requests are not accepted and will return E_REJECTED
     // Clients should continue working with WriteBackCache but use
     // WriteDataDirect instead of WriteData
     Draining,
 
-    // WriteBackCache was requested to drain and no pending or unflushed writes
-    // remain
+    // Drain is complete. There are no pending writes or cached entries.
     // New cached WriteData requests are not accepted and will return E_REJECTED
     // New operations may bypass the cache
     Drained
@@ -145,8 +144,8 @@ public:
      * (WriteDataDirect calls will still be allowed).
      *
      * WriteBackCache will remain in EWriteBackCacheMode::Draining mode until
-     * all pending and unflushed are flushed - then it will become
-     * EWriteBackCacheMode::Drained.
+     * all pending writes are processed and all cached data is flushed and
+     * evicted. Reads that pin cached data can delay drain completion.
      *
      * Does not drop cached data on flush errors except the scenario described
      * in ReleaseHandle().
@@ -163,10 +162,9 @@ public:
      * therefore completion does not guarantee persistence. Dropped requests
      * are reported as critical events.
      *
-     * The future completes once the cache is healthy and no pending or
-     * unflushed writes remain, otherwise it will hang indefinitely and wait
-     * for manual resolution. Once the cache drains, a later eviction failure
-     * leaves it drained and the shutdown future still completes.
+     * The future completes when the cache is healthy and no pending writes or
+     * cached entries remain. An eviction failure leaves it pending even after
+     * all writes are flushed.
      */
     [[nodiscard]] NThreading::TFuture<void> Shutdown();
 

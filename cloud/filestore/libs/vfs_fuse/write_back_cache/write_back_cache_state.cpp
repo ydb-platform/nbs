@@ -427,7 +427,6 @@ void TWriteBackCacheState::FlushSucceeded(ui64 nodeId, size_t requestCount)
     TriggerFlushCompletions(nodeState);
     UpdateFlushStatus(nodeId, nodeState);
     EvictUnpinnedFlushedEntries(nodeId, nodeState);
-    CompleteDrainIfNeeded();
 }
 
 EFlushRetryStatus TWriteBackCacheState::FlushFailed(
@@ -652,14 +651,14 @@ void TWriteBackCacheState::UpdateStats() const
 
     Y_DEBUG_ABORT_UNLESS(
         IsDrained() || IsFailed || !IsDrainRequested() ||
-            RequestManager.HasPendingOrUnflushedRequests(),
-        "Drain completion was not checked after the last write "
+            RequestManager.HasPendingOrCachedRequests(),
+        "Drain completion was not checked after the cache became empty "
         "(Drained=%d, IsFailed=%d, DrainRequested=%d, "
-        "HasPendingOrUnflushedRequests=%d)",
+        "HasPendingOrCachedRequests=%d)",
         IsDrained(),
         IsFailed,
         IsDrainRequested(),
-        RequestManager.HasPendingOrUnflushedRequests());
+        RequestManager.HasPendingOrCachedRequests());
 
     const IWriteBackCacheStateStats::TMaxInProgressDurations durations = {
         .ActiveBarrier =
@@ -834,7 +833,7 @@ void TWriteBackCacheState::TriggerFlushCompletions(TNodeState& nodeState)
 void TWriteBackCacheState::CompleteDrainIfNeeded()
 {
     if (!IsDrained() && !IsFailed && IsDrainRequested() &&
-        !RequestManager.HasPendingOrUnflushedRequests())
+        !RequestManager.HasPendingOrCachedRequests())
     {
         QueuedOperations.CompleteDrainedPromise(DrainedPromise);
         Drained.store(true, std::memory_order_relaxed);
@@ -903,6 +902,8 @@ void TWriteBackCacheState::EvictUnpinnedFlushedEntries(
     if (shouldProcessPendingRequests) {
         ProcessPendingRequests();
     }
+
+    CompleteDrainIfNeeded();
 }
 
 void TWriteBackCacheState::CheckAndAcquireBarriers(TNodeState& nodeState)
@@ -1168,7 +1169,6 @@ void TWriteBackCacheState::DropCachedData(
     nodeState.HandlesWithReleaseRequests.clear();
 
     EvictUnpinnedFlushedEntries(nodeId, nodeState);
-    CompleteDrainIfNeeded();
 }
 
 void TWriteBackCacheState::FailUnallocatedPendingRequest(

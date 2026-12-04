@@ -869,9 +869,12 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         write.ProceedAll();
         UNIT_ASSERT(flushFuture.HasValue());
 
+        auto shutdown = b.Cache.Shutdown();
+        UNIT_ASSERT(!shutdown.IsReady());
         read.ProceedAll();
 
         UNIT_ASSERT_VALUES_EQUAL("ef", readFuture2.GetValue().GetBuffer());
+        UNIT_ASSERT(shutdown.HasValue());
     }
 
     Y_UNIT_TEST(ShouldReadAfterWrite)
