@@ -37,6 +37,7 @@ RECURSE_FOR_TESTS(
     registration
     scheme_cache
     service
+    unconfirmed_writes_stale_attr
     update_certificates
     xfs_suite
 )
