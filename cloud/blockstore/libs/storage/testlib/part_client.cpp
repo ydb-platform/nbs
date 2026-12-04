@@ -433,7 +433,7 @@ TPartitionClient::CreateReadBlobRequest(
             blobOffsets,
             TGuardedSgList(std::move(sglist)),
             bSGroupId,
-            false,             // async
+            NKikimrBlobStorage::FastRead,
             TInstant::Max(),   // deadline
             false,             // shouldCalculateChecksums
             std::nullopt);

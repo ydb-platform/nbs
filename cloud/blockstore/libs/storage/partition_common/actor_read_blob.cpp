@@ -178,8 +178,7 @@ void TReadBlobActor::SendGetRequest(const TActorContext& ctx)
         requestQueries,
         Queries.size(),
         Request->Deadline,
-        Request->Async ? NKikimrBlobStorage::AsyncRead
-                       : NKikimrBlobStorage::FastRead);
+        Request->HandleClass);
 
     NWilson::TTraceId traceId;
     if (PassTraceIdToBlobstorage) {

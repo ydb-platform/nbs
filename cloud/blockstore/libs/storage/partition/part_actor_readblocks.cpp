@@ -281,6 +281,7 @@ private:
     const bool ReplyLocal;
     const bool ChecksumsEnabled;
     const bool ReportBlobIdsOnFailure;
+    const NKikimrBlobStorage::EGetHandleClass BlobReadHandleClass;
 
     const ui64 CommitId;
     TBlobId2CompressionMetadataMap BlobId2CompressionMetadata;
@@ -312,6 +313,7 @@ public:
         bool replyLocal,
         bool checksumsEnabled,
         bool reportBlobIdsOnFailure,
+        NKikimrBlobStorage::EGetHandleClass blobReadHandleClass,
         ui64 commitId,
         TReadBlocksRequests ownRequests,
         TVector<IProfileLog::TBlockInfo> blockInfos,
@@ -378,6 +380,7 @@ TReadBlocksActor::TReadBlocksActor(
     bool replyLocal,
     bool checksumsEnabled,
     bool reportBlobIdsOnFailure,
+    NKikimrBlobStorage::EGetHandleClass blobReadHandleClass,
     ui64 commitId,
     TReadBlocksRequests ownRequests,
     TVector<IProfileLog::TBlockInfo> blockInfos,
@@ -395,6 +398,7 @@ TReadBlocksActor::TReadBlocksActor(
     , ReplyLocal(replyLocal)
     , ChecksumsEnabled(checksumsEnabled)
     , ReportBlobIdsOnFailure(reportBlobIdsOnFailure)
+    , BlobReadHandleClass(blobReadHandleClass)
     , CommitId(commitId)
     , BlobId2CompressionMetadata(std::move(blobId2CompressionMetadata))
     , OwnRequests(std::move(ownRequests))
@@ -477,7 +481,7 @@ void TReadBlocksActor::ReadBlocks(
                 batch.BlobOffsets,
                 ReadHandler->GetGuardedSgList(batch.Requests, baseDisk),
                 batch.GroupId,
-                false,             // async
+                BlobReadHandleClass,
                 TInstant::Max(),   // deadline
                 ChecksumsEnabled,
                 ExtractCompressionMetadata(
@@ -1011,6 +1015,11 @@ void TPartitionActor::HandleReadBlocksRequest(
         State->GetBlockSize(),
         Config->GetEnableDataIntegrityValidationForYdbBasedDisks());
 
+    const auto blobReadHandleClass =
+        msg->Record.GetHeaders().GetUseLowPriorityBlobStorageIO()
+            ? NKikimrBlobStorage::LowRead
+            : NKikimrBlobStorage::FastRead;
+
     ReadBlocks(
         ctx,
         requestInfo,
@@ -1018,7 +1027,8 @@ void TPartitionActor::HandleReadBlocksRequest(
         ConvertRangeSafe(readRange),
         std::move(readHandler),
         replyLocal,
-        shouldReportBlobIdsOnFailure);
+        shouldReportBlobIdsOnFailure,
+        blobReadHandleClass);
 }
 
 TMaybe<ui64> TPartitionActor::VerifyReadBlocksCheckpoint(
@@ -1064,7 +1074,8 @@ void TPartitionActor::ReadBlocks(
     const TBlockRange32& readRange,
     IReadBlocksHandlerPtr readHandler,
     bool replyLocal,
-    bool shouldReportBlobIdsOnFailure)
+    bool shouldReportBlobIdsOnFailure,
+    NKikimrBlobStorage::EGetHandleClass blobReadHandleClass)
 {
     State->GetCleanupQueue().AcquireBarrier(commitId);
 
@@ -1086,7 +1097,8 @@ void TPartitionActor::ReadBlocks(
             readRange,
             std::move(readHandler),
             replyLocal,
-            shouldReportBlobIdsOnFailure));
+            shouldReportBlobIdsOnFailure,
+            blobReadHandleClass));
 }
 
 void TPartitionActor::HandleReadBlocksCompleted(
@@ -1319,6 +1331,7 @@ void TPartitionActor::CompleteReadBlocks(
             args.ReplyLocal,
             args.ChecksumsEnabled,
             args.ShouldReportBlobIdsOnFailure,
+            args.BlobReadHandleClass,
             args.CommitId,
             std::move(requests),
             std::move(args.BlockInfos),

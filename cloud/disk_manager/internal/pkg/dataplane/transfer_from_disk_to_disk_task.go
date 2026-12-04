@@ -70,6 +70,7 @@ func (t *transferFromDiskToDiskTask) Run(
 		false, // ignoreBaseDisk
 		false, // dontReadFromCheckpoint
 		t.request.MaxSizeBytes,
+		false, // useLowPriorityBlobStorageReads
 	)
 	if err != nil {
 		return err

@@ -541,7 +541,7 @@ void TReadBlocksActor::ReadBlocks(
                 std::move(batch.BlobOffsets),
                 ReadHandler->GetGuardedSgList(batch.Requests, baseDisk),
                 batch.GroupId,
-                false,             // async
+                NKikimrBlobStorage::FastRead,
                 TInstant::Max(),   // deadline
                 false,             // shouldCalculateChecksums
                 std::nullopt);

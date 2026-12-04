@@ -37,8 +37,9 @@ type diskSource struct {
 	chunkIndices           common.ChannelWithInflightQueue
 	duplicatedChunkIndices common.ChannelWithCancellation
 
-	ignoreBaseDisk         bool
-	dontReadFromCheckpoint bool
+	ignoreBaseDisk                 bool
+	dontReadFromCheckpoint         bool
+	useLowPriorityBlobStorageReads bool
 }
 
 func (s *diskSource) sendChunkIndex(
@@ -211,6 +212,10 @@ func (s *diskSource) Read(
 		checkpointID = ""
 	}
 
+	if s.useLowPriorityBlobStorageReads {
+		ctx = nbs.WithLowPriorityBlobStorageIO(ctx)
+	}
+
 	return s.session.Read(
 		ctx,
 		startIndex,
@@ -280,6 +285,7 @@ func NewDiskSource(
 	ignoreBaseDisk bool,
 	dontReadFromCheckpoint bool,
 	maxSizeBytes uint64,
+	useLowPriorityBlobStorageReads bool,
 ) (dataplane_common.Source, error) {
 
 	dataDiskID := diskID
@@ -362,7 +368,8 @@ func NewDiskSource(
 		maxChangedBlockCountPerIteration: maxChangedBlockCountPerIteration,
 		duplicateChunkIndices:            duplicateChunkIndices,
 
-		ignoreBaseDisk:         ignoreBaseDisk,
-		dontReadFromCheckpoint: dontReadFromCheckpoint,
+		ignoreBaseDisk:                 ignoreBaseDisk,
+		dontReadFromCheckpoint:         dontReadFromCheckpoint,
+		useLowPriorityBlobStorageReads: useLowPriorityBlobStorageReads,
 	}, nil
 }

@@ -245,6 +245,7 @@ struct TTxPartition
         const IReadBlocksHandlerPtr ReadHandler;
         const bool ReplyLocal;
         const bool ShouldReportBlobIdsOnFailure;
+        const NKikimrBlobStorage::EGetHandleClass BlobReadHandleClass;
         bool ChecksumsEnabled = false;
         bool Interrupted = false;
 
@@ -266,13 +267,15 @@ struct TTxPartition
                 const TBlockRange32& readRange,
                 IReadBlocksHandlerPtr readHandler,
                 bool replyLocal,
-                bool shouldReportBlobIdsOnFailure)
+                bool shouldReportBlobIdsOnFailure,
+                NKikimrBlobStorage::EGetHandleClass blobReadHandleClass)
             : RequestInfo(std::move(requestInfo))
             , CommitId(commitId)
             , ReadRange(readRange)
             , ReadHandler(std::move(readHandler))
             , ReplyLocal(replyLocal)
             , ShouldReportBlobIdsOnFailure(shouldReportBlobIdsOnFailure)
+            , BlobReadHandleClass(blobReadHandleClass)
             , BlockMarks(ReadRange.Size())
             , BlockMarkCommitIds(ReadRange.Size(), 0)
         {}

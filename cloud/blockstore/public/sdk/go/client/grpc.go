@@ -22,12 +22,18 @@ const (
 	TraceIdHeaderKey        = "x-nbs-trace-id"
 	RequestTimeoutHeaderKey = "x-nbs-request-timeout"
 	ClientIdHeaderKey       = "x-nbs-client-id"
+
+	LowPriorityBlobStorageIOHeaderKey = "x-nbs-low-priority-blobstorage-io"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
 
 func WithClientID(ctx context.Context, clientId string) context.Context {
 	return context.WithValue(ctx, ClientIdHeaderKey, clientId)
+}
+
+func WithLowPriorityBlobStorageIO(ctx context.Context) context.Context {
+	return context.WithValue(ctx, LowPriorityBlobStorageIOHeaderKey, true)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -95,6 +101,10 @@ func (client *grpcClient) setupHeaders(ctx context.Context, req request) {
 	}
 
 	headers.ClientId = clientId
+
+	if val, ok := ctx.Value(LowPriorityBlobStorageIOHeaderKey).(bool); ok {
+		headers.UseLowPriorityBlobStorageIO = val
+	}
 }
 
 func (client *grpcClient) executeRequest(
