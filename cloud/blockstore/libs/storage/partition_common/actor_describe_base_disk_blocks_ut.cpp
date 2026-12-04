@@ -8,8 +8,13 @@
 
 #include <contrib/ydb/library/actors/testlib/test_runtime.h>
 
+#include <library/cpp/logger/log.h>
+#include <library/cpp/logger/stream.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
+
+#include <util/generic/scope.h>
+#include <util/stream/str.h>
 
 namespace NCloud::NBlockStore::NStorage {
 
@@ -28,6 +33,8 @@ using namespace NBlobMarkers;
 
 Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
 {
+    constexpr ui64 ReaderTabletId = 123;
+
     struct TActorSystem
         : NActors::TTestActorRuntimeBase
     {
@@ -57,6 +64,13 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
     Y_UNIT_TEST_F(ShouldVerifyBlobCompressionMetadata, TSetupEnvironment)
     {
         const auto abortGuard = DisableImpossibleEventsAbortForCurrentTest();
+        TStringStream criticalEventsLog;
+        SetCriticalEventsLog(
+            TLog(MakeHolder<TStreamLogBackend>(&criticalEventsLog)));
+        Y_DEFER
+        {
+            SetCriticalEventsLog(TLog());
+        };
 
         auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
         InitCriticalEventsCounter(counters);
@@ -68,12 +82,14 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
         for (bool verify: {false, true}) {
             // Missing, marker on another piece, uncompressed, compressed.
             for (ui32 entryKind = 0; entryKind < 4; ++entryKind) {
+                criticalEventsLog.Str().clear();
                 auto actor =
                     ActorSystem.Register(new TDescribeBaseDiskBlocksActor(
                         MakeIntrusive<TRequestInfo>(
                             EdgeActor,
                             0ull,
                             MakeIntrusive<TCallContext>()),
+                        ReaderTabletId,
                         "base-disk",
                         "checkpoint",
                         TBlockRange64::MakeOneBlock(0),
@@ -120,12 +136,15 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
                     expectedEvents,
                     missingMetadata->Val());
                 if (rejected) {
+                    UNIT_ASSERT_C(
+                        criticalEventsLog.Str().Contains("tabletId:123"),
+                        criticalEventsLog.Str());
                     UNIT_ASSERT(completed->GetError().GetMessage().Contains(
                         blobId.ToString()));
                     UNIT_ASSERT(completed->BlobId2CompressionMetadata.empty());
                     UNIT_ASSERT(std::holds_alternative<TEmptyMark>(
                         completed->BlockMarks[0]));
-                } else if (entryKind >= 2) {
+                } else {
                     UNIT_ASSERT_VALUES_EQUAL(
                         1,
                         completed->BlobId2CompressionMetadata.size());
@@ -134,7 +153,8 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
                     UNIT_ASSERT(metadata);
                     UNIT_ASSERT_VALUES_EQUAL(
                         entryKind == 3,
-                        metadata->has_value());
+                        std::holds_alternative<NProto::TBlobCompressionInfo>(
+                            *metadata));
                     UNIT_ASSERT(std::holds_alternative<TBlobMarkOnBaseDisk>(
                         completed->BlockMarks[0]));
                 }
@@ -158,6 +178,7 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
                 EdgeActor,
                 0ull,
                 MakeIntrusive<TCallContext>()),
+            ReaderTabletId,
             "BaseDiskId",
             "BaseDiskCheckpointId",
             TBlockRange64::WithLength(0, 5),
@@ -230,10 +251,12 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
         const auto* metadata =
             fullResponse->BlobId2CompressionMetadata.FindPtr(logoBlobID);
         UNIT_ASSERT(metadata);
-        UNIT_ASSERT(metadata->has_value());
+        const auto* compression =
+            std::get_if<NProto::TBlobCompressionInfo>(metadata);
+        UNIT_ASSERT(compression);
         UNIT_ASSERT_VALUES_EQUAL(
             expectedCompressionMetadata,
-            (*metadata)->SerializeAsString());
+            compression->SerializeAsString());
 
         auto newBlockMarks = std::move(fullResponse->BlockMarks);
         UNIT_ASSERT_EQUAL(newBlockMarks.size(), 5);
@@ -288,6 +311,7 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
                 EdgeActor,
                 0ull,
                 MakeIntrusive<TCallContext>()),
+            ReaderTabletId,
             "BaseDiskId",
             "BaseDiskCheckpointId",
             TBlockRange64::WithLength(0, 5),
@@ -333,6 +357,7 @@ Y_UNIT_TEST_SUITE(TReadBlocksFromBaseDiskTests)
 
         auto readActor = ActorSystem.Register(new TDescribeBaseDiskBlocksActor(
             MakeIntrusive<TRequestInfo>(),
+            ReaderTabletId,
             "BaseDiskId",
             "BaseDiskCheckpointId",
             TBlockRange64::WithLength(0, 5),

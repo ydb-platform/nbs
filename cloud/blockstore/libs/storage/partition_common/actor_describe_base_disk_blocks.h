@@ -28,6 +28,7 @@ class TDescribeBaseDiskBlocksActor final
 {
 private:
     const TRequestInfoPtr RequestInfo;
+    const ui64 ReaderTabletId;
 
     const TString BaseDiskId;
     const TString BaseDiskCheckpointId;
@@ -44,6 +45,7 @@ private:
 public:
     TDescribeBaseDiskBlocksActor(
         TRequestInfoPtr requestInfo,
+        ui64 readerTabletId,
         TString baseDiskId,
         TString baseDiskCheckpointId,
         TBlockRange64 blocksRange,

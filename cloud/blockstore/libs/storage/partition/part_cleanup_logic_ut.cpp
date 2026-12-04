@@ -159,7 +159,7 @@ TMixedAndMergedBlobsSetup SetupMixedAndMergedBlobs(
                 setup.MergedBlobId,
                 TBlockRange32::MakeClosedInterval(10, 13),
                 TBlockMask{},
-                std::nullopt);
+                TNotCompressedBlobMarker{});
             db.WriteBlobMeta(setup.MergedBlobId, setup.MergedBlobMeta);
             db.WriteCleanupQueue(setup.MergedBlobId, deletionCommitId);
         });
@@ -192,8 +192,7 @@ struct TMergedBlobVisitor final
         TBlockRange32 blockRange,
         const TPartialBlobId& blobId,
         const TBlockMask& skipMask,
-        const std::optional<NProto::TBlobCompressionInfo>& compressionMetadata)
-        override
+        const TBlobCompressionMetadata& compressionMetadata) override
     {
         Y_UNUSED(compressionMetadata);
         Y_UNUSED(blockRange);
@@ -1026,7 +1025,7 @@ Y_UNIT_TEST_SUITE(TCleanupTransactionTest)
                             tc.StartIndex,
                             tc.EndIndex),
                         TBlockMask{},
-                        std::nullopt);
+                        TNotCompressedBlobMarker{});
                     db.WriteBlobMeta(
                         blobId,
                         MakeMergedBlobMeta(tc.StartIndex, tc.EndIndex));

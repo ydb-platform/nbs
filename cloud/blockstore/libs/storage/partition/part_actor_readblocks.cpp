@@ -245,7 +245,7 @@ public:
         TVector<ui64> Requests; // block indices, ui64 needed for integration
                                 // with sglist-related code
         ui32 GroupId = 0;
-        std::optional<NProto::TBlobCompressionInfo> CompressionMetadata;
+        TBlobCompressionMetadata CompressionMetadata;
 
         TBatchRequest() = default;
 
@@ -276,6 +276,7 @@ private:
     const ui32 CompactionRangeSize;
 
     const TActorId Tablet;
+    const ui64 ReaderTabletId;
 
     const IReadBlocksHandlerPtr ReadHandler;
     const TBlockRange32 ReadRange;
@@ -312,6 +313,7 @@ public:
         EStorageAccessMode storageAccessMode,
         ui32 compactionRangeSize,
         const TActorId& tablet,
+        ui64 readerTabletId,
         IReadBlocksHandlerPtr readHandler,
         const TBlockRange32& readRange,
         bool replyLocal,
@@ -383,6 +385,7 @@ TReadBlocksActor::TReadBlocksActor(
     EStorageAccessMode storageAccessMode,
     ui32 compactionRangeSize,
     const TActorId& tablet,
+    ui64 readerTabletId,
     IReadBlocksHandlerPtr readHandler,
     const TBlockRange32& readRange,
     bool replyLocal,
@@ -403,6 +406,7 @@ TReadBlocksActor::TReadBlocksActor(
     , RepairBlockChecksum(GetRepairBlockChecksum(storageAccessMode, blockSize))
     , CompactionRangeSize(compactionRangeSize)
     , Tablet(tablet)
+    , ReaderTabletId(readerTabletId)
     , ReadHandler(std::move(readHandler))
     , ReadRange(readRange)
     , ReplyLocal(replyLocal)
@@ -487,8 +491,9 @@ void TReadBlocksActor::ReadBlocks(
     {
         auto& batch = BatchRequests[batchIndex];
 
-        auto [compressionMetadata, error] = GetBlobCompressionMetadata(
+        auto [compressionMetadata, error] = ConsumeBlobCompressionMetadata(
             BlobId2CompressionMetadata,
+            ReaderTabletId,
             batch.BlobId,
             VerifyBlobCompressionMetadata,
             ECompressionMetadataAccess::Extract);
@@ -815,8 +820,7 @@ public:
         TBlockRange32 blockRange,
         const TPartialBlobId& blobId,
         const TBlockMask& skipMask,
-        const std::optional<NProto::TBlobCompressionInfo>& compressionMetadata)
-        override
+        const TBlobCompressionMetadata& compressionMetadata) override
     {
         Y_UNUSED(blockRange, skipMask);
 
@@ -903,7 +907,7 @@ public:
         MixedBlocksVisited = true;
 
         // Mixed blobs are not compressed.
-        Args.BlobId2CompressionMetadata[blobId] = std::nullopt;
+        Args.BlobId2CompressionMetadata[blobId] = TNotCompressedBlobMarker{};
 
         return Visit(blockIndex, commitId, blobId, blobOffset);
     }
@@ -1369,6 +1373,7 @@ void TPartitionActor::CompleteReadBlocks(
             StorageAccessMode,
             State->GetCompactionMap().GetRangeSize(),
             SelfId(),
+            TabletID(),
             args.ReadHandler,
             args.ReadRange,
             args.ReplyLocal,
@@ -1394,6 +1399,7 @@ void TPartitionActor::CompleteReadBlocks(
                 NCloud::Register<TDescribeBaseDiskBlocksActor>(
                     ctx,
                     requestInfo,
+                    TabletID(),
                     State->GetBaseDiskId(),
                     State->GetBaseDiskCheckpointId(),
                     ConvertRangeSafe(args.ReadRange),

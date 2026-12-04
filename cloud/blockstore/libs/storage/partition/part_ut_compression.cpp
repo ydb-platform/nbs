@@ -373,15 +373,19 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
                     {
                         auto* msg = event->Get<
                             TEvPartitionCommonPrivate::TEvReadBlobRequest>();
-                        if (msg->CompressionMetadata) {
+                        if (const auto* compression =
+                                std::get_if<NProto::TBlobCompressionInfo>(
+                                    &msg->CompressionMetadata))
+                        {
                             UNIT_ASSERT_VALUES_EQUAL(
-                                msg->CompressionMetadata->SerializeAsString(),
+                                compression->SerializeAsString(),
                                 compressionMetadata.SerializeAsString());
                             ++readsWithCompressionMetadata;
                             // This test checks metadata transport. The writer
                             // stores plain data; decompression has its own
                             // tests.
-                            msg->CompressionMetadata.reset();
+                            msg->CompressionMetadata =
+                                TNotCompressedBlobMarker{};
                         }
                     }
                     patchSeen |= event->GetTypeRewrite() ==

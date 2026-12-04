@@ -70,7 +70,8 @@ public:
                 MakeBlobId(TabletInfo.TabletID, Args.LastVisitedBlobId),
                 group);
 
-            std::optional<NProto::TBlobCompressionInfo> compressionMetadata;
+            TBlobCompressionMetadata compressionMetadata =
+                TNotCompressedBlobMarker{};
             if (blobMeta.HasMergedBlocks() &&
                 blobMeta.GetMergedBlocks().HasCompressionMetadata())
             {
@@ -93,6 +94,7 @@ class TScanDiskActor final
 {
 private:
     const TActorId Tablet;
+    const ui64 ReaderTabletId;
     const bool VerifyBlobCompressionMetadata;
     const ui32 BlobsPerBatch = 0;
     const TPartialBlobId FinalBlobId;
@@ -112,6 +114,7 @@ private:
 public:
     TScanDiskActor(
         const TActorId& tablet,
+        ui64 readerTabletId,
         bool verifyBlobCompressionMetadata,
         ui32 blobsPerBatch,
         ui64 finalCommitId,
@@ -155,12 +158,14 @@ private:
 
 TScanDiskActor::TScanDiskActor(
     const TActorId& tablet,
+    ui64 readerTabletId,
     bool verifyBlobCompressionMetadata,
     ui32 blobsPerBatch,
     ui64 finalCommitId,
     TDuration retryTimeout,
     TBlockBuffer blockBuffer)
     : Tablet(tablet)
+    , ReaderTabletId(readerTabletId)
     , VerifyBlobCompressionMetadata(verifyBlobCompressionMetadata)
     , BlobsPerBatch(blobsPerBatch)
     , FinalBlobId(MakePartialBlobId(finalCommitId, Max()))
@@ -203,8 +208,9 @@ NProto::TError TScanDiskActor::SendReadBlobRequest(
     ui32 requestIndex)
 {
     const auto& blobMark = RequestsInCurrentBatch[requestIndex];
-    auto [compressionMetadata, error] = GetBlobCompressionMetadata(
+    auto [compressionMetadata, error] = ConsumeBlobCompressionMetadata(
         BlobId2CompressionMetadataForCurrentBatch,
+        ReaderTabletId,
         blobMark.BlobId,
         VerifyBlobCompressionMetadata,
         ECompressionMetadataAccess::Extract);
@@ -635,6 +641,7 @@ IActorPtr TPartitionActor::CreateScanDiskActor(
 {
     return std::make_unique<TScanDiskActor>(
         std::move(tablet),
+        TabletID(),
         Config->GetVerifyBlobCompressionMetadata(),
         blobsPerBatch,
         finalCommitId,

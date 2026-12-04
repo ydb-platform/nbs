@@ -5,13 +5,12 @@
 #include "block_mask.h"
 
 #include <cloud/blockstore/libs/common/block_range.h>
+#include <cloud/blockstore/libs/storage/partition_common/model/blob_compression_metadata.h>
 #include <cloud/blockstore/libs/storage/partition_common/model/block.h>
 #include <cloud/blockstore/libs/storage/protos/part.pb.h>
 
 #include <cloud/storage/core/libs/common/sglist.h>
 #include <cloud/storage/core/libs/tablet/model/partial_blob_id.h>
-
-#include <optional>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
@@ -26,14 +25,13 @@ struct IBlobsVisitor
         return true;
     }
 
-    // compressionMetadata is empty for uncompressed blobs or when the visitor
-    // opts out.
+    // compressionMetadata contains the uncompressed marker for uncompressed
+    // blobs or when the visitor opts out.
     virtual bool Visit(
         TBlockRange32 blockRange,
         const TPartialBlobId& blobId,
         const TBlockMask& skipMask,
-        const std::optional<NProto::TBlobCompressionInfo>&
-            compressionMetadata) = 0;
+        const TBlobCompressionMetadata& compressionMetadata) = 0;
 };
 
 struct TIndexOnlyBlobsVisitor final: IBlobsVisitor
@@ -47,8 +45,7 @@ struct TIndexOnlyBlobsVisitor final: IBlobsVisitor
         TBlockRange32 /*blockRange*/,
         const TPartialBlobId& /*blobId*/,
         const TBlockMask& /*skipMask*/,
-        const std::optional<
-            NProto::TBlobCompressionInfo>& /*compressionMetadata*/) override
+        const TBlobCompressionMetadata& /*compressionMetadata*/) override
     {
         return true;
     }

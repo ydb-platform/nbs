@@ -122,10 +122,8 @@ struct TEvPartitionCommonPrivate
             NKikimrBlobStorage::FastRead;
         TInstant Deadline;
         bool ShouldCalculateChecksums = false;
-        std::optional<NProto::TBlobCompressionInfo> CompressionMetadata;
+        TBlobCompressionMetadata CompressionMetadata;
         bool IsBackgroundRequest = false;
-
-        TReadBlobRequest() = default;
 
         TReadBlobRequest(
             const NKikimr::TLogoBlobID& blobId,
@@ -136,7 +134,7 @@ struct TEvPartitionCommonPrivate
             NKikimrBlobStorage::EGetHandleClass handleClass,
             TInstant deadline,
             bool shouldCalculateChecksums,
-            std::optional<NProto::TBlobCompressionInfo> compressionMetadata)
+            TBlobCompressionMetadata compressionMetadata)
             : BlobId(blobId)
             , Proxy(proxy)
             , BlobOffsets(std::move(blobOffsets))
