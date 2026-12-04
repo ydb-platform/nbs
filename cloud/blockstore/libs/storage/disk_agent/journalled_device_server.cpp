@@ -56,6 +56,9 @@ private:
     IStartablePtr Server;
 
     // The backend of |Server|: set while the server is running.
+    // FormatDeviceJournal is called from the executors, which Stop waits for
+    // under |Lock|, so it reads |Backend| under its own lock
+    TMutex BackendLock;
     NJournalled::IServerBackendPtr Backend;
 
 public:
@@ -110,7 +113,9 @@ void TJournalledDeviceServerProvider::Stop()
         server->Stop();
     }
 
-    Backend.reset();
+    with_lock (BackendLock) {
+        Backend.reset();
+    }
 
     for (const auto& executor: std::exchange(ConnectionExecutors, {})) {
         executor->Stop();
@@ -263,7 +268,9 @@ NProto::TError TJournalledDeviceServerProvider::DoStartServer(
 
     Server->Start();
 
-    Backend = builder.GetBackend();
+    with_lock (BackendLock) {
+        Backend = builder.GetBackend();
+    }
 
     STORAGE_INFO("Journalled device TCP server started on " << address.Quote());
 
@@ -285,7 +292,7 @@ TFuture<NProto::TError> TJournalledDeviceServerProvider::StopJournalledDevice(
 TFuture<NProto::TError> TJournalledDeviceServerProvider::FormatDeviceJournal(
     const TString& uuid)
 {
-    auto guard = Guard(Lock);
+    auto guard = Guard(BackendLock);
 
     if (!Backend) {
         return NThreading::MakeFuture(NProto::TError());
