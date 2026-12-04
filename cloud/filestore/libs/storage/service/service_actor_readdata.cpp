@@ -42,6 +42,9 @@ namespace {
 // The largest expected size of a response header to a read sent over RDMA
 constexpr size_t MaxRdmaResponseHeaderBytes = 512;
 
+// The expected ratio of the described data to its metadata
+constexpr size_t DataToMetadataRatio = 32;
+
 ////////////////////////////////////////////////////////////////////////////////
 
 bool IsTwoStageReadEnabled(const NProto::TFileStore& fs)
@@ -421,9 +424,11 @@ void TReadDataActor::DescribeData(const TActorContext& ctx)
         *request->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
         state.MainInFlightRequest->CallContext->LWOrbit);
 
+    // "length" is a buffer for the case when the data comes in the fresh data
+    // ranges of the response. length/32 - buffer for metadata
     const ui64 length = request->Record.GetLength();
     const ui64 maxResponseBytes =
-        length + length / 32 + MaxRdmaResponseHeaderBytes;
+        length + length / DataToMetadataRatio + MaxRdmaResponseHeaderBytes;
 
     SendTabletRequest<TEvIndexTablet::TDescribeDataMethod>(
         ctx,
