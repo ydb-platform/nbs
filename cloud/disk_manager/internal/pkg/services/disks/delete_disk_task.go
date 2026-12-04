@@ -16,6 +16,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools"
 	pools_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
@@ -213,6 +214,12 @@ func (t *deleteDiskTask) setEstimate(
 	if err != nil {
 		if nbs.IsDiskNotFoundError(err) {
 			// Should be idempotent.
+			return nil
+		}
+
+		if zones.IsZoneError(err) {
+			// The disk of an unavailable zone can't be described, so the
+			// deletion goes on without an estimate.
 			return nil
 		}
 

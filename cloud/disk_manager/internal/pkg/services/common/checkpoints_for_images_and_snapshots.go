@@ -6,6 +6,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
@@ -124,6 +125,11 @@ func CancelCheckpointCreation(
 	if err != nil {
 		if nbs.IsNotFoundError(err) {
 			// Nothing to do.
+			return "", nil
+		}
+
+		if zones.IsZoneError(err) {
+			// Checkpoints are gone together with the zone.
 			return "", nil
 		}
 		return "", err

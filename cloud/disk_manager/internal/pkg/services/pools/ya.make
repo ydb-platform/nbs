@@ -30,6 +30,7 @@ GO_TEST_SRCS(
     register_test.go
     release_base_disk_task_test.go
     retire_base_disk_task_test.go
+    retire_base_disks_task_test.go
 )
 
 END()
