@@ -18,7 +18,9 @@ public:
     {                                                                          \
         Y_UNUSED(request, ctx);                                                \
         NProto::T##name##Response response;                                    \
-        *response.MutableError() = MakeError(E_NOT_IMPLEMENTED);               \
+        *response.MutableError() = MakeError(                                  \
+            E_NOT_IMPLEMENTED,                                                 \
+            "storage node stub: " #name " is not implemented");                \
         return response;                                                       \
     }                                                                          \
     // SN_STUB_METHOD

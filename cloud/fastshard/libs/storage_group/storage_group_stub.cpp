@@ -18,7 +18,9 @@ public:
     TResultOrError<ui64> Init(ui64 generation) override
     {
         Y_UNUSED(generation);
-        return MakeError(E_NOT_IMPLEMENTED);
+        return MakeError(
+            E_NOT_IMPLEMENTED,
+            "storage group stub: Init is not implemented");
     }
 
     void TearDown() override
@@ -30,7 +32,9 @@ public:
         TLsnLink link) override
     {
         Y_UNUSED(headers, pageGroups, link);
-        return MakeError(E_NOT_IMPLEMENTED);
+        return MakeError(
+            E_NOT_IMPLEMENTED,
+            "storage group stub: WriteLogRecord is not implemented");
     }
 
     NProto::TError ReadPages(
@@ -39,7 +43,9 @@ public:
         TVector<TPageGroup>* pageGroups) override
     {
         Y_UNUSED(headers, pageGroupRefs, pageGroups);
-        return MakeError(E_NOT_IMPLEMENTED);
+        return MakeError(
+            E_NOT_IMPLEMENTED,
+            "storage group stub: ReadPages is not implemented");
     }
 };
 

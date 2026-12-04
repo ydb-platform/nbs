@@ -35,7 +35,9 @@ void TJournalledStorageNode::Stop()
         NProto::T##name##Request)                                              \
     {                                                                          \
         NProto::T##name##Response response;                                    \
-        *response.MutableError() = MakeError(E_NOT_IMPLEMENTED);               \
+        *response.MutableError() = MakeError(                                  \
+            E_NOT_IMPLEMENTED,                                                 \
+            "journalled storage node stub: " #name " is not implemented");     \
         return response;                                                       \
     }                                                                          \
     // SN_STUB
