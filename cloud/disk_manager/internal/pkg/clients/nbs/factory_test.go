@@ -21,6 +21,8 @@ import (
 
 const testZoneID = "zone-a"
 
+// TODO: (jkuradobery) add a mock for client unit tests instead of
+// testing_client.go.
 type blockStoreServiceMock struct {
 	nbs_grpc.UnimplementedTBlockStoreServiceServer
 	mock.Mock
@@ -127,82 +129,81 @@ func startBlockStoreServiceMock(t *testing.T) (*blockStoreServiceMock, string) {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func TestGrpcClientTimeoutAppliesToSessionReads(t *testing.T) {
-	testCases := []struct {
-		name              string
-		grpcClientTimeout *string
-		expectedTimeout   time.Duration
-	}{
-		{
-			name:              "default",
-			grpcClientTimeout: nil,
-			expectedTimeout:   30 * time.Second,
+func testGrpcClientTimeoutAppliesToSessionReads(
+	t *testing.T,
+	grpcClientTimeout *string,
+	expectedTimeout time.Duration,
+) {
+
+	ctx := logging.SetLogger(
+		context.Background(),
+		logging.NewStderrLogger(logging.DebugLevel),
+	)
+	service, endpoint := startBlockStoreServiceMock(t)
+
+	factory, err := NewFactory(
+		ctx,
+		&nbs_config.ClientConfig{
+			Zones: map[string]*nbs_config.Zone{
+				testZoneID: {Endpoints: []string{endpoint}},
+			},
+			Insecure:          proto.Bool(true),
+			GrpcClientTimeout: grpcClientTimeout,
+			// The retry budget must not cut the attempt's deadline.
+			DurableClientTimeout: proto.String("1m"),
 		},
-		{
-			name:              "configured",
-			grpcClientTimeout: proto.String("40s"),
-			expectedTimeout:   40 * time.Second,
-		},
-	}
+		metrics.NewEmptyRegistry(),
+		metrics.NewEmptyRegistry(),
+		nil, // tlsProvider
+	)
+	require.NoError(t, err)
 
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			ctx := logging.SetLogger(
-				context.Background(),
-				logging.NewStderrLogger(logging.DebugLevel),
-			)
-			service, endpoint := startBlockStoreServiceMock(t)
+	client, err := factory.GetClient(ctx, testZoneID)
+	require.NoError(t, err)
 
-			factory, err := NewFactory(
-				ctx,
-				&nbs_config.ClientConfig{
-					Zones: map[string]*nbs_config.Zone{
-						testZoneID: {Endpoints: []string{endpoint}},
-					},
-					Insecure:          proto.Bool(true),
-					GrpcClientTimeout: testCase.grpcClientTimeout,
-					// The retry budget must not cut the attempt's deadline.
-					DurableClientTimeout: proto.String("1m"),
-				},
-				metrics.NewEmptyRegistry(),
-				metrics.NewEmptyRegistry(),
-				nil, // tlsProvider
-			)
-			require.NoError(t, err)
+	session, err := client.MountRO(
+		ctx,
+		"disk",
+		nil, // encryption
+	)
+	require.NoError(t, err)
+	defer session.Close(ctx)
 
-			client, err := factory.GetClient(ctx, testZoneID)
-			require.NoError(t, err)
+	data := make([]byte, 4096)
+	var zero bool
+	err = session.Read(ctx, 0, 1, "", data, &zero)
+	require.NoError(t, err)
 
-			session, err := client.MountRO(
-				ctx,
-				"disk",
-				nil, // encryption
-			)
-			require.NoError(t, err)
-			defer session.Close(ctx)
+	service.AssertCalled(
+		t,
+		"ReadBlocks",
+		mock.MatchedBy(func(ctx context.Context) bool {
+			deadline, ok := ctx.Deadline()
+			timeout := time.Until(deadline)
+			return ok &&
+				timeout <= expectedTimeout &&
+				timeout > expectedTimeout-10*time.Second
+		}),
+		mock.MatchedBy(func(req *protos.TReadBlocksRequest) bool {
+			headerTimeout := time.Millisecond *
+				time.Duration(req.GetHeaders().GetRequestTimeout())
+			return headerTimeout == expectedTimeout
+		}),
+	)
+}
 
-			data := make([]byte, 4096)
-			var zero bool
-			err = session.Read(ctx, 0, 1, "", data, &zero)
-			require.NoError(t, err)
+func TestDefaultGrpcClientTimeoutAppliesToSessionReads(t *testing.T) {
+	testGrpcClientTimeoutAppliesToSessionReads(
+		t,
+		nil, // grpcClientTimeout
+		30*time.Second,
+	)
+}
 
-			expectedTimeout := testCase.expectedTimeout
-			service.AssertCalled(
-				t,
-				"ReadBlocks",
-				mock.MatchedBy(func(ctx context.Context) bool {
-					deadline, ok := ctx.Deadline()
-					timeout := time.Until(deadline)
-					return ok &&
-						timeout <= expectedTimeout &&
-						timeout > expectedTimeout-10*time.Second
-				}),
-				mock.MatchedBy(func(req *protos.TReadBlocksRequest) bool {
-					headerTimeout := time.Millisecond *
-						time.Duration(req.GetHeaders().GetRequestTimeout())
-					return headerTimeout == expectedTimeout
-				}),
-			)
-		})
-	}
+func TestConfiguredGrpcClientTimeoutAppliesToSessionReads(t *testing.T) {
+	testGrpcClientTimeoutAppliesToSessionReads(
+		t,
+		proto.String("40s"),
+		40*time.Second,
+	)
 }
