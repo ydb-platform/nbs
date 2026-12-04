@@ -1508,7 +1508,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         headers1.DisableMultiTabletForwarding = true;
 
         // A node of another type takes the name in the shard before the
-        // request from the leader gets there
+        // request from the tablet holding the parent directory gets there
         const auto nodeId =
             service
                 .CreateNode(
