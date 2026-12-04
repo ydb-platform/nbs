@@ -366,7 +366,9 @@ public:
         }
     }
 
-    TResultOrError<TPageRangeView> GeneratePage(TEntry entry, ui32 pageSize)
+    TResultOrError<TConstPageRangeView> GeneratePage(
+        TEntry entry,
+        ui32 pageSize)
     {
         auto pageManager = PageManager.lock();
         if (!pageManager) {
@@ -405,11 +407,11 @@ public:
         // keeps the controller alive until the page is written
         //
 
-        TPageRangeView page;
+        TConstPageRangeView page;
         page.FirstPageNo = NewPage.PageNo;
-        page.Pages.push_back(MakeWritePageView(
+        page.Pages.emplace_back(
             NewPage.PageBuffer.Data(),
-            NewPage.PageBuffer.Size()));
+            NewPage.PageBuffer.Size());
         return page;
     }
 
@@ -632,7 +634,7 @@ TResultOrError<TFuture<NProto::TError>> TDeviceKeyBufferStore::Write(
     }
     auto pageRange = result.ExtractResult();
 
-    TVector<TPageRangeView> ranges;
+    TVector<TConstPageRangeView> ranges;
     ranges.push_back(std::move(pageRange));
 
     return Device->WritePages(std::move(ranges))
@@ -762,11 +764,10 @@ TFuture<NProto::TError> TDeviceKeyBufferStore::DoWriteSuperblock(
     auto superblockPage =
         std::make_shared<const TBuffer>(result.ExtractResult());
 
-    TVector<TPageRangeView> ranges;
+    TVector<TConstPageRangeView> ranges;
     ranges.push_back({
         .FirstPageNo = slot,
-        .Pages =
-            {MakeWritePageView(superblockPage->Data(), superblockPage->Size())},
+        .Pages = {{superblockPage->Data(), superblockPage->Size()}},
     });
 
     return Device->WritePages(std::move(ranges))

@@ -76,7 +76,7 @@ struct TBrokenDevice final: public IDevice
     }
 
     NThreading::TFuture<NProto::TError> WritePages(
-        TVector<TPageRangeView> ranges) override
+        TVector<TConstPageRangeView> ranges) override
     {
         Y_UNUSED(ranges);
 

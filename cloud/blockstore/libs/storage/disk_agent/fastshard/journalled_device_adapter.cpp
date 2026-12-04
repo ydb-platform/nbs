@@ -21,7 +21,7 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 std::shared_ptr<NProto::TWriteBlocksRequest> CreateWriteBlocksRequest(
-    const TPageRangeView& range,
+    const TConstPageRangeView& range,
     ui32 blockSize,
     ui64 firstBlockIndex)
 {
@@ -102,7 +102,7 @@ NProto::TError ValidatePagesInRegion(
 }
 
 TResultOrError<ui32> ValidateWritePagesRequest(
-    const TVector<TPageRangeView>& ranges,
+    const TVector<TConstPageRangeView>& ranges,
     const TPageRangeRef& region)
 {
     ui32 blockSize = 0;
@@ -355,7 +355,7 @@ public:
     }
 
     [[nodiscard]] TFuture<NProto::TError> WritePages(
-        TVector<TPageRangeView> ranges) final
+        TVector<TConstPageRangeView> ranges) final
     {
         ui32 requestBlockSize = 0;
         if (auto [bs, error] = ValidateWritePagesRequest(ranges, Region);

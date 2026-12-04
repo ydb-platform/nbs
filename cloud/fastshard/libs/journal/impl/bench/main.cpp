@@ -457,12 +457,12 @@ TString MakePage(ui32 pageSize, ui64 seed)
 
 // Every page of the range points to |page|. |page| must live until the
 // request is done.
-TPageRangeView MakePageRangeView(TPageRangeRef range, const TString& page)
+TConstPageRangeView MakePageRangeView(TPageRangeRef range, const TString& page)
 {
-    TPageRangeView view{.FirstPageNo = range.FirstPageNo};
+    TConstPageRangeView view{.FirstPageNo = range.FirstPageNo};
     view.Pages.assign(
         range.PageCount,
-        MakeWritePageView(page.data(), page.size()));
+        TArrayRef<const char>(page.data(), page.size()));
     return view;
 }
 
@@ -834,7 +834,7 @@ void TBench::PrefillData()
     for (ui64 pageNo = 0; pageNo < workingSetPages;
          pageNo += PrefillRequestPages)
     {
-        TVector<TPageRangeView> ranges;
+        TVector<TConstPageRangeView> ranges;
         ranges.push_back(MakePageRangeView(
             {.FirstPageNo = pageNo,
              .PageCount = Min(PrefillRequestPages, workingSetPages - pageNo)},
@@ -861,7 +861,7 @@ void TBench::PrefillJournal(const TVector<TPageRangeRef>& ranges)
     while (i < ranges.size()) {
         const ui64 lsn = LastLsn.fetch_add(1) + 1;
 
-        TVector<TPageRangeView> recordRanges;
+        TVector<TConstPageRangeView> recordRanges;
 
         ui64 pageCount = 0;
         while (i < ranges.size() && pageCount < PrefillRequestPages &&
@@ -939,7 +939,7 @@ void TBench::WriteLogRecord(
 
     auto makeRequest = [&]()
     {
-        TVector<TPageRangeView> request;
+        TVector<TConstPageRangeView> request;
         request.push_back(MakePageRangeView(slot, page));
         return request;
     };

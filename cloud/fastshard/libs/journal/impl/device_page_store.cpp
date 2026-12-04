@@ -108,7 +108,7 @@ public:
 
     TFuture<NProto::TError> Write(
         const TVector<TPageRangeRef>& pageRanges,
-        const TVector<TArrayRef<char>>& pages) override
+        const TVector<TArrayRef<const char>>& pages) override
     {
         ui64 pageCount = 0;
         for (const auto& pageRange: pageRanges) {
@@ -143,7 +143,7 @@ public:
             }
         }
 
-        TVector<TPageRangeView> deviceRanges;
+        TVector<TConstPageRangeView> deviceRanges;
         deviceRanges.reserve(pageRanges.size());
 
         auto page = pages.begin();

@@ -188,7 +188,8 @@ struct TRecordingDevice final: public IDevice
         return Impl->ReadPages(std::move(rangeViews));
     }
 
-    TFuture<NProto::TError> WritePages(TVector<TPageRangeView> ranges) override
+    TFuture<NProto::TError> WritePages(
+        TVector<TConstPageRangeView> ranges) override
     {
         with_lock (Mutex) {
             Writes.push_back(CopyPageRanges(ranges));

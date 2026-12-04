@@ -56,7 +56,7 @@ TBuffer SerializeMetadata(const TJournalMetadata& metadata);
 std::optional<TJournalMetadata> DeserializeMetadata(const TBuffer& buffer);
 
 ui32 CalculatePagesCrc(const TVector<TBuffer>& pages);
-ui32 CalculatePagesCrc(const TVector<TArrayRef<char>>& pages);
+ui32 CalculatePagesCrc(const TVector<TArrayRef<const char>>& pages);
 
 ui32 CalculateMinRecordBufferSize();
 

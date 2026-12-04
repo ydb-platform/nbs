@@ -212,7 +212,7 @@ struct TTestJournal final: public IJournal
     }
 
     TFuture<NProto::TError> Write(
-        TVector<TPageRangeView> ranges,
+        TVector<TConstPageRangeView> ranges,
         ui64 lsn,
         ui64 prevLsn) override
     {
@@ -420,7 +420,7 @@ struct TTestDevice final: public IDevice
     using TReadHandler =
         std::function<NProto::TError(const TVector<TPageRangeView>&)>;
     using TWriteHandler =
-        std::function<NProto::TError(const TVector<TPageRangeView>&)>;
+        std::function<NProto::TError(const TVector<TConstPageRangeView>&)>;
 
     TReadHandler ReadHandler = ServePagesFromDevice;
 
@@ -450,7 +450,8 @@ struct TTestDevice final: public IDevice
         return MakeFuture(ReadHandler(rangeViews));
     }
 
-    TFuture<NProto::TError> WritePages(TVector<TPageRangeView> ranges) override
+    TFuture<NProto::TError> WritePages(
+        TVector<TConstPageRangeView> ranges) override
     {
         bool isFirst = false;
         with_lock (Mutex) {
@@ -582,10 +583,10 @@ struct TFixture: public NUnitTest::TBaseFixture
     {
         const TString page = "W10";
 
-        TVector<TPageRangeView> ranges;
+        TVector<TConstPageRangeView> ranges;
         auto& range = ranges.emplace_back();
         range.FirstPageNo = 10;
-        range.Pages.push_back(MakeWritePageView(page.data(), page.size()));
+        range.Pages.emplace_back(page.data(), page.size());
 
         return Device->WriteLogRecord(std::move(ranges), 1, 0).GetValueSync();
     }

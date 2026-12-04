@@ -37,14 +37,14 @@ constexpr ui64 MaxFlushBatchPages = 1024;
 struct TPageContent
 {
     ui64 PageNo = 0;
-    TArrayRef<char> Content;
+    TArrayRef<const char> Content;
 };
 
 // Merges the pages of the records into page ranges. The records are in lsn
 // order. If two records write the same page, the later record wins. The
 // ranges point to the pages of the records, so the records must live as long
 // as the ranges.
-TVector<TPageRangeView> MergeRecordPages(const TJournalRecords& records)
+TVector<TConstPageRangeView> MergeRecordPages(const TJournalRecords& records)
 {
     //
     // Skip the merge: one record never writes the same page twice
@@ -74,14 +74,14 @@ TVector<TPageRangeView> MergeRecordPages(const TJournalRecords& records)
             for (const auto& page: range.Pages) {
                 pages.push_back(
                     {.PageNo = pageNo++,
-                     .Content = MakeWritePageView(page.Data(), page.Size())});
+                     .Content = {page.Data(), page.Size()}});
             }
         }
     }
 
     StableSortBy(pages, [](const auto& page) { return page.PageNo; });
 
-    TVector<TPageRangeView> ranges;
+    TVector<TConstPageRangeView> ranges;
 
     for (size_t i = 0; i < pages.size(); ++i) {
         const auto& [pageNo, content] = pages[i];
@@ -117,7 +117,7 @@ private:
 public:
     // Fails if any range overlaps a held one. Returns the id to pass to
     // Release.
-    TResultOrError<ui64> TryAcquire(const TVector<TPageRangeView>& ranges)
+    TResultOrError<ui64> TryAcquire(const TVector<TConstPageRangeView>& ranges)
     {
         TVector<TPageRangeRef> refs;
 
@@ -245,7 +245,7 @@ public:
         TVector<TPageRangeView> rangeViews) override;
 
     TFuture<NProto::TError> WriteLogRecord(
-        TVector<TPageRangeView> ranges,
+        TVector<TConstPageRangeView> ranges,
         ui64 lsn,
         ui64 prevLsn) override;
 
@@ -255,7 +255,8 @@ public:
 
     TFuture<NProto::TError> AdvanceWatermark(ui64 lsnLowWatermark) override;
 
-    TFuture<NProto::TError> WritePages(TVector<TPageRangeView> ranges) override;
+    TFuture<NProto::TError> WritePages(
+        TVector<TConstPageRangeView> ranges) override;
 
 private:
     NProto::TError CheckRestored() const;
@@ -274,11 +275,11 @@ private:
         TVector<TPageRangeView> rangeViews);
 
     TFuture<NProto::TError> DoWriteLogRecord(
-        TVector<TPageRangeView> ranges,
+        TVector<TConstPageRangeView> ranges,
         ui64 lsn,
         ui64 prevLsn);
 
-    NProto::TError DoWritePages(TVector<TPageRangeView> ranges);
+    NProto::TError DoWritePages(TVector<TConstPageRangeView> ranges);
 
     void ScheduleFlushCycle();
 
@@ -418,7 +419,7 @@ TFuture<TResultOrError<ui64>> TJournalledDeviceV2::DoReadPages(
 }
 
 TFuture<NProto::TError> TJournalledDeviceV2::WriteLogRecord(
-    TVector<TPageRangeView> ranges,
+    TVector<TConstPageRangeView> ranges,
     ui64 lsn,
     ui64 prevLsn)
 {
@@ -427,7 +428,7 @@ TFuture<NProto::TError> TJournalledDeviceV2::WriteLogRecord(
 }
 
 TFuture<NProto::TError> TJournalledDeviceV2::DoWriteLogRecord(
-    TVector<TPageRangeView> ranges,
+    TVector<TConstPageRangeView> ranges,
     ui64 lsn,
     ui64 prevLsn)
 {
@@ -477,7 +478,7 @@ TFuture<NProto::TError> TJournalledDeviceV2::AdvanceWatermark(
 }
 
 TFuture<NProto::TError> TJournalledDeviceV2::WritePages(
-    TVector<TPageRangeView> ranges)
+    TVector<TConstPageRangeView> ranges)
 {
     return RunRequest(
         [&]()
@@ -487,7 +488,8 @@ TFuture<NProto::TError> TJournalledDeviceV2::WritePages(
         });
 }
 
-NProto::TError TJournalledDeviceV2::DoWritePages(TVector<TPageRangeView> ranges)
+NProto::TError TJournalledDeviceV2::DoWritePages(
+    TVector<TConstPageRangeView> ranges)
 {
     auto acquired = PagesInFlight.TryAcquire(ranges);
     if (HasError(acquired)) {

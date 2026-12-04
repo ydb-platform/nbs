@@ -253,7 +253,7 @@ public:
     }
 
     NThreading::TFuture<NProto::TError> WritePages(
-        TVector<TPageRangeView> ranges) override
+        TVector<TConstPageRangeView> ranges) override
     {
         if (Broken) {
             return NThreading::MakeFuture(

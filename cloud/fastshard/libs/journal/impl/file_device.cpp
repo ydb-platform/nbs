@@ -171,7 +171,8 @@ public:
             });
     }
 
-    TFuture<NProto::TError> WritePages(TVector<TPageRangeView> ranges) override
+    TFuture<NProto::TError> WritePages(
+        TVector<TConstPageRangeView> ranges) override
     {
         for (const auto& range: ranges) {
             auto error = ValidatePages(range.FirstPageNo, range.Pages);
@@ -321,7 +322,7 @@ private:
     // the request does not have to outlive the write
     TFuture<NProto::TError> Write(
         ui64 firstPageNo,
-        const TVector<TArrayRef<char>>& pages)
+        const TVector<TArrayRef<const char>>& pages)
     {
         TAlignedBuffer buffer(
             static_cast<ui32>(pages.size() * PageSize),

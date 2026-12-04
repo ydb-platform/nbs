@@ -61,7 +61,7 @@ public:
     }
 
     TFuture<NProto::TError> WriteLogRecord(
-        TVector<TPageRangeView> ranges,
+        TVector<TConstPageRangeView> ranges,
         ui64 lsn,
         ui64 prevLsn) final
     {
@@ -108,7 +108,8 @@ public:
         return MakeFuture<NProto::TError>();
     }
 
-    TFuture<NProto::TError> WritePages(TVector<TPageRangeView> ranges) final
+    TFuture<NProto::TError> WritePages(
+        TVector<TConstPageRangeView> ranges) final
     {
         return DataStore->WritePages(std::move(ranges))
             .Apply([](const auto& future) { return ExtractResponse(future); });

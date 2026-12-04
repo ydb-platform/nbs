@@ -33,12 +33,22 @@ ui64 PageCountOf(const TPageRangeView& view)
     return view.Pages.size();
 }
 
+ui64 PageCountOf(const TConstPageRangeView& view)
+{
+    return view.Pages.size();
+}
+
 ui64 PageCountOf(const TPageMapping& mapping)
 {
     return mapping.Location.PageCount;
 }
 
 ui64 FirstPageNoOf(const TPageRangeView& view)
+{
+    return view.FirstPageNo;
+}
+
+ui64 FirstPageNoOf(const TConstPageRangeView& view)
 {
     return view.FirstPageNo;
 }
@@ -216,14 +226,15 @@ NProto::TError FillPageRanges(
 }
 
 // Returns the pages of the ranges as one list, in the order of the ranges.
-TVector<TArrayRef<char>> GetPages(const TVector<TPageRangeView>& ranges)
+TVector<TArrayRef<const char>> GetPages(
+    const TVector<TConstPageRangeView>& ranges)
 {
     size_t pageCount = 0;
     for (const auto& range: ranges) {
         pageCount += range.Pages.size();
     }
 
-    TVector<TArrayRef<char>> pages;
+    TVector<TArrayRef<const char>> pages;
     pages.reserve(pageCount);
 
     for (const auto& range: ranges) {
@@ -369,7 +380,7 @@ public:
     [[nodiscard]] TResultOrError<ui64> Restore() override;
 
     [[nodiscard]] TFuture<NProto::TError> Write(
-        TVector<TPageRangeView> ranges,
+        TVector<TConstPageRangeView> ranges,
         ui64 lsn,
         ui64 prevLsn) override;
 
@@ -403,7 +414,7 @@ private:
 
     TFuture<NProto::TError> WriteLogRecord(
         TLogRecord& record,
-        TVector<TPageRangeView> ranges);
+        TVector<TConstPageRangeView> ranges);
 
     void OnWriteLogRecord(NProto::TError error, TLogRecord& record);
 
@@ -689,7 +700,7 @@ TResultOrError<TVector<TBuffer>> TJournal::ReadLocations(
 }
 
 TFuture<NProto::TError> TJournal::Write(
-    TVector<TPageRangeView> ranges,
+    TVector<TConstPageRangeView> ranges,
     ui64 lsn,
     ui64 prevLsn)
 {
@@ -766,7 +777,7 @@ void TJournal::OnWriteLogRecord(NProto::TError error, TLogRecord& record)
 
 TFuture<NProto::TError> TJournal::WriteLogRecord(
     TLogRecord& record,
-    TVector<TPageRangeView> ranges)
+    TVector<TConstPageRangeView> ranges)
 {
     //
     // Allocate free journal pages for the pages of the request - they may be

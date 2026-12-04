@@ -70,7 +70,8 @@ public:
         return MakeFuture<NProto::TError>();
     }
 
-    TFuture<NProto::TError> WritePages(TVector<TPageRangeView> ranges) override
+    TFuture<NProto::TError> WritePages(
+        TVector<TConstPageRangeView> ranges) override
     {
         {
             std::lock_guard lock(Lock);

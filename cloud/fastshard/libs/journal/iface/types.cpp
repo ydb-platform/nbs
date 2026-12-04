@@ -2,6 +2,26 @@
 
 namespace NCloud::NJournalled {
 
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+template <typename TView>
+TVector<TPageRangeRef> MakePageRangeRefsImpl(const TVector<TView>& rangeViews)
+{
+    TVector<TPageRangeRef> rangeRefs;
+    rangeRefs.reserve(rangeViews.size());
+
+    for (const auto& view: rangeViews) {
+        rangeRefs.push_back(
+            {.FirstPageNo = view.FirstPageNo, .PageCount = view.Pages.size()});
+    }
+
+    return rangeRefs;
+}
+
+}   // namespace
+
 ////////////////////////////////////////////////////////////////////////////////
 
 TVector<TPageRangeView> MakePageRangeViews(
@@ -38,20 +58,19 @@ TVector<TPageRangeView> MakePageRangeViews(
 TVector<TPageRangeRef> MakePageRangeRefs(
     const TVector<TPageRangeView>& rangeViews)
 {
-    TVector<TPageRangeRef> rangeRefs;
-    rangeRefs.reserve(rangeViews.size());
-
-    for (const auto& view: rangeViews) {
-        rangeRefs.push_back(
-            {.FirstPageNo = view.FirstPageNo, .PageCount = view.Pages.size()});
-    }
-
-    return rangeRefs;
+    return MakePageRangeRefsImpl(rangeViews);
 }
 
-TVector<TPageRangeView> MakePageRangeViews(const TVector<TPageRange>& ranges)
+TVector<TPageRangeRef> MakePageRangeRefs(
+    const TVector<TConstPageRangeView>& rangeViews)
 {
-    TVector<TPageRangeView> views;
+    return MakePageRangeRefsImpl(rangeViews);
+}
+
+TVector<TConstPageRangeView> MakePageRangeViews(
+    const TVector<TPageRange>& ranges)
+{
+    TVector<TConstPageRangeView> views;
     views.reserve(ranges.size());
 
     for (const auto& range: ranges) {
@@ -60,7 +79,7 @@ TVector<TPageRangeView> MakePageRangeViews(const TVector<TPageRange>& ranges)
         view.Pages.reserve(range.Pages.size());
 
         for (const auto& page: range.Pages) {
-            view.Pages.push_back(MakeWritePageView(page.Data(), page.Size()));
+            view.Pages.emplace_back(page.Data(), page.Size());
         }
     }
 

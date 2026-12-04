@@ -25,10 +25,10 @@ TVector<TPageRangeView> MakePageRangeViews(
 // The views below point to the pages of the request. The request must live
 // as long as they are used.
 
-TVector<TPageRangeView> MakePageRangeViews(
+TVector<TConstPageRangeView> MakePageRangeViews(
     const NProto::TWritePagesRequest& request);
 
-TVector<TPageRangeView> MakePageRangeViews(
+TVector<TConstPageRangeView> MakePageRangeViews(
     const NProto::TWriteLogRecordRequest& request);
 
 NProto::TReadJournalTailResponse MakeReadJournalTailResponse(

@@ -28,7 +28,8 @@ public:
         return MakeFuture<NProto::TError>();
     }
 
-    TFuture<NProto::TError> WritePages(TVector<TPageRangeView> ranges) override
+    TFuture<NProto::TError> WritePages(
+        TVector<TConstPageRangeView> ranges) override
     {
         Y_UNUSED(ranges);
         return MakeFuture<NProto::TError>();
@@ -71,7 +72,7 @@ public:
     }
 
     [[nodiscard]] TFuture<NProto::TError> WritePages(
-        TVector<TPageRangeView> ranges) final
+        TVector<TConstPageRangeView> ranges) final
     {
         for (auto& range: ranges) {
             if (auto error = Translate(range.FirstPageNo, range.Pages.size());

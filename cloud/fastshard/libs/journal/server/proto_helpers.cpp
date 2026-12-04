@@ -6,10 +6,10 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TVector<TPageRangeView> MakePageRangeViewsImpl(
+TVector<TConstPageRangeView> MakePageRangeViewsImpl(
     const google::protobuf::RepeatedPtrField<NProto::TDevicePageGroup>& groups)
 {
-    TVector<TPageRangeView> ranges;
+    TVector<TConstPageRangeView> ranges;
     ranges.reserve(groups.size());
 
     for (const auto& group: groups) {
@@ -18,8 +18,7 @@ TVector<TPageRangeView> MakePageRangeViewsImpl(
         range.Pages.reserve(group.ContentSize());
 
         for (const auto& content: group.GetContent()) {
-            range.Pages.push_back(
-                MakeWritePageView(content.data(), content.size()));
+            range.Pages.emplace_back(content.data(), content.size());
         }
     }
 
@@ -77,13 +76,13 @@ TVector<TPageRangeView> MakePageRangeViews(
     return rangeViews;
 }
 
-TVector<TPageRangeView> MakePageRangeViews(
+TVector<TConstPageRangeView> MakePageRangeViews(
     const NProto::TWritePagesRequest& request)
 {
     return MakePageRangeViewsImpl(request.GetPageGroups());
 }
 
-TVector<TPageRangeView> MakePageRangeViews(
+TVector<TConstPageRangeView> MakePageRangeViews(
     const NProto::TWriteLogRecordRequest& request)
 {
     return MakePageRangeViewsImpl(request.GetPageGroups());

@@ -25,7 +25,7 @@ struct IDevice
 
     // The caller must keep the pages alive until the future is set.
     [[nodiscard]] virtual NThreading::TFuture<NProto::TError> WritePages(
-        TVector<TPageRangeView> ranges) = 0;
+        TVector<TConstPageRangeView> ranges) = 0;
 
     [[nodiscard]] virtual NThreading::TFuture<NProto::TError> ZeroPages(
         TVector<TPageRangeRef> ranges) = 0;

@@ -31,7 +31,7 @@ struct IJournalledDevice
     // The caller must keep the pages of the record alive until the future is
     // set.
     [[nodiscard]] virtual NThreading::TFuture<NProto::TError> WriteLogRecord(
-        TVector<TPageRangeView> ranges,
+        TVector<TConstPageRangeView> ranges,
         ui64 lsn,
         ui64 prevLsn) = 0;
 
@@ -47,7 +47,7 @@ struct IJournalledDevice
     // must not read or write the same pages at the same time, and must keep
     // the pages alive until the future is set.
     [[nodiscard]] virtual NThreading::TFuture<NProto::TError> WritePages(
-        TVector<TPageRangeView> ranges) = 0;
+        TVector<TConstPageRangeView> ranges) = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

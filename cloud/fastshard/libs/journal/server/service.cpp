@@ -368,19 +368,21 @@ public:
                 TErrorResponse(error));
         }
 
-        auto future = device->WriteLogRecord(
-            MakePageRangeViews(request),
-            request.GetLogSequenceNumber(),
-            request.GetPrevLogSequenceNumber());
-
         //
         // Keep the request in the callback until the write is done: the
-        // ranges point to the pages of the request. A move of the request
-        // does not move the page data
+        // ranges point to the pages of the request.
         //
 
+        auto holder = std::make_shared<const NProto::TWriteLogRecordRequest>(
+            std::move(request));
+
+        auto future = device->WriteLogRecord(
+            MakePageRangeViews(*holder),
+            holder->GetLogSequenceNumber(),
+            holder->GetPrevLogSequenceNumber());
+
         return future.Apply(
-            [request = std::move(request)](
+            [holder = std::move(holder)](
                 const auto& future) -> NProto::TWriteLogRecordResponse
             { return TErrorResponse(future.GetValue()); });
     }
@@ -448,16 +450,18 @@ public:
                 TErrorResponse(error));
         }
 
-        auto future = device->WritePages(MakePageRangeViews(request));
-
         //
         // Keep the request in the callback until the write is done: the
-        // ranges point to the pages of the request. A move of the request
-        // does not move the page data
+        // ranges point to the pages of the request
         //
 
+        auto holder = std::make_shared<const NProto::TWritePagesRequest>(
+            std::move(request));
+
+        auto future = device->WritePages(MakePageRangeViews(*holder));
+
         return future.Apply(
-            [request = std::move(request)](
+            [holder = std::move(holder)](
                 const auto& future) -> NProto::TWritePagesResponse
             { return TErrorResponse(future.GetValue()); });
     }

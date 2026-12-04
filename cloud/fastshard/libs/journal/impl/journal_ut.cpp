@@ -228,7 +228,7 @@ struct TTestDevice final: public IDevice
 
     struct TBlockedWrite
     {
-        TVector<TPageRangeView> Ranges;
+        TVector<TConstPageRangeView> Ranges;
         TPromise<NProto::TError> Error;
     };
 
@@ -261,7 +261,8 @@ struct TTestDevice final: public IDevice
         return Impl->ReadPages(std::move(rangeViews));
     }
 
-    TFuture<NProto::TError> WritePages(TVector<TPageRangeView> ranges) override
+    TFuture<NProto::TError> WritePages(
+        TVector<TConstPageRangeView> ranges) override
     {
         if (FailWrites.load()) {
             return MakeFuture(MakeError(E_IO, "write failed"));

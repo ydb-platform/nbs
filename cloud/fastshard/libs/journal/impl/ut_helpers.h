@@ -89,7 +89,8 @@ inline TResultOrError<TVector<TPageGroup>> GroupPages(
 
 // Copies the pages that the views point to. A test device uses it to keep the
 // pages of a write after the write is done.
-inline TVector<TPageRange> CopyPageRanges(const TVector<TPageRangeView>& views)
+inline TVector<TPageRange> CopyPageRanges(
+    const TVector<TConstPageRangeView>& views)
 {
     TVector<TPageRange> ranges;
     ranges.reserve(views.size());
@@ -107,13 +108,14 @@ inline TVector<TPageRange> CopyPageRanges(const TVector<TPageRangeView>& views)
 }
 
 // The views point to |pages|, so |pages| must live as long as the views.
-inline TVector<TArrayRef<char>> MakePageViews(const TVector<TBuffer>& pages)
+inline TVector<TArrayRef<const char>> MakePageViews(
+    const TVector<TBuffer>& pages)
 {
-    TVector<TArrayRef<char>> views;
+    TVector<TArrayRef<const char>> views;
     views.reserve(pages.size());
 
     for (const auto& page: pages) {
-        views.push_back(MakeWritePageView(page.Data(), page.Size()));
+        views.emplace_back(page.Data(), page.Size());
     }
 
     return views;

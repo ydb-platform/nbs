@@ -48,7 +48,7 @@ struct IDevicePageStore
     // future is set.
     [[nodiscard]] virtual NThreading::TFuture<NProto::TError> Write(
         const TVector<TPageRangeRef>& pageRanges,
-        const TVector<TArrayRef<char>>& pages) = 0;
+        const TVector<TArrayRef<const char>>& pages) = 0;
 
     // The buffers must stay valid until the returned future is set.
     [[nodiscard]] virtual NThreading::TFuture<NProto::TError> Read(

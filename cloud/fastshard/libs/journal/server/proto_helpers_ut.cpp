@@ -32,7 +32,7 @@ TPageRange MakePageRange(ui64 firstPageNo, const TVector<TString>& content)
     return range;
 }
 
-TVector<TString> GetContent(const TPageRangeView& view)
+TVector<TString> GetContent(const TConstPageRangeView& view)
 {
     TVector<TString> content;
     for (const auto& page: view.Pages) {

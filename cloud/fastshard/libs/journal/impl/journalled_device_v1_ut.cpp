@@ -32,7 +32,7 @@ struct TTestDevice final: public IDevice
     }
 
     [[nodiscard]] TFuture<NProto::TError> WritePages(
-        TVector<TPageRangeView> ranges) final
+        TVector<TConstPageRangeView> ranges) final
     {
         ++WritePagesCount;
         LastWrittenRanges = CopyPageRanges(ranges);
