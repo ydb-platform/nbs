@@ -625,6 +625,101 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Quotas)
         tablet.SetNodeAttr(TSetNodeAttrArgs(dirId).SetQuotaId(1));
         tablet.AssertSetNodeAttrFailed(TSetNodeAttrArgs(dirId).SetQuotaId(2));
     }
+
+    Y_UNIT_TEST(ShouldTreatDeletedQuotaAsNoQuotaOnRenameAndHardLink)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        // a directory attached to a new quota of the same name
+        auto createQuotaDir = [&] (const TString& name) {
+            const ui32 quotaId = tablet.SetQuota(name, 1_GB, 100)
+                                     ->Record.GetQuota()
+                                     .GetQuotaId();
+            auto dirId = CreateNode(
+                tablet,
+                TCreateNodeArgs::Directory(RootNodeId, name));
+            tablet.SetNodeAttr(TSetNodeAttrArgs(dirId).SetQuotaId(quotaId));
+            return dirId;
+        };
+
+        auto dir1Id = createQuotaDir("quota1");
+        auto dir2Id = createQuotaDir("quota2");
+        auto dir3Id = createQuotaDir("quota3");
+
+        auto fileId = CreateNode(tablet, TCreateNodeArgs::File(dir1Id, "file"));
+        CreateNode(tablet, TCreateNodeArgs::File(dir1Id, "file1"));
+        CreateNode(tablet, TCreateNodeArgs::File(dir1Id, "file2"));
+        CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "outside"));
+
+        tablet.DeleteQuota("quota1");
+        tablet.DeleteQuota("quota3");
+
+        // deleted quota <-> no quota
+        tablet.RenameNode(dir1Id, "file1", RootNodeId, "file1");
+        tablet.RenameNode(RootNodeId, "outside", dir1Id, "outside");
+        CreateNode(tablet, TCreateNodeArgs::Link(RootNodeId, "link", fileId));
+
+        // deleted quota -> another deleted quota
+        tablet.RenameNode(dir1Id, "file2", dir3Id, "file2");
+
+        // deleted quota -> live quota
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_FS_XDEV,
+            tablet.AssertRenameNodeFailed(dir1Id, "file", dir2Id, "file")
+                ->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_FS_XDEV,
+            tablet
+                .AssertCreateNodeFailed(
+                    TCreateNodeArgs::Link(dir2Id, "link", fileId))
+                ->GetStatus());
+    }
+
+    Y_UNIT_TEST(ShouldAttachEmptyDirectoryOfDeletedQuotaToAnotherQuota)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        tablet.SetQuota("quota1", 1_GB, 100);
+
+        auto emptyDirId =
+            CreateNode(tablet, TCreateNodeArgs::Directory(RootNodeId, "empty"));
+        tablet.SetNodeAttr(TSetNodeAttrArgs(emptyDirId).SetQuotaId(1));
+
+        auto dirId =
+            CreateNode(tablet, TCreateNodeArgs::Directory(RootNodeId, "dir"));
+        tablet.SetNodeAttr(TSetNodeAttrArgs(dirId).SetQuotaId(1));
+        CreateNode(tablet, TCreateNodeArgs::File(dirId, "file"));
+
+        tablet.DeleteQuota("quota1");
+        tablet.SetQuota("quota2", 1_GB, 100);
+
+        tablet.SetNodeAttr(TSetNodeAttrArgs(emptyDirId).SetQuotaId(2));
+        CreateNode(tablet, TCreateNodeArgs::File(emptyDirId, "file"));
+
+        // the directory and the new file are charged to the new quota
+        auto usages = tablet.ListQuotas()->Record.GetUsages();
+        UNIT_ASSERT_VALUES_EQUAL(1, usages.size());
+        UNIT_ASSERT_VALUES_EQUAL(2u, usages[0].GetQuotaId());
+        UNIT_ASSERT_VALUES_EQUAL(2u, usages[0].GetUsedNodes());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_FS_NOTEMPTY,
+            tablet
+                .AssertSetNodeAttrFailed(TSetNodeAttrArgs(dirId).SetQuotaId(2))
+                ->GetStatus());
+    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage

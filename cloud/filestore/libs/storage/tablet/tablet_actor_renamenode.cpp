@@ -370,8 +370,8 @@ bool TIndexTabletActor::PrepareTx_RenameNode(
     // expected to copy + unlink instead. The parents are compared, not the
     // node itself: a quota attach point belongs to its quota while its parent
     // doesn't, and it should still be possible to move it around.
-    if (args.ParentNode->Attrs.GetQuotaId()
-            != args.NewParentNode->Attrs.GetQuotaId())
+    if (GetEffectiveQuotaId(args.ParentNode->Attrs.GetQuotaId())
+            != GetEffectiveQuotaId(args.NewParentNode->Attrs.GetQuotaId()))
     {
         args.Error = ErrorCrossQuotaDomainRenameNotSupported(
             args.ParentNodeId,

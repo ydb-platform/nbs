@@ -795,8 +795,9 @@ bool TIndexTabletActor::PrepareTx_CreateNode(
 
             // hard link must stay within the target's quota domain
             if (!behaveAsShard
-                    && args.ParentNode->Attrs.GetQuotaId()
-                        != args.ChildNode->Attrs.GetQuotaId())
+                    && GetEffectiveQuotaId(args.ParentNode->Attrs.GetQuotaId())
+                        != GetEffectiveQuotaId(
+                            args.ChildNode->Attrs.GetQuotaId()))
             {
                 args.Error = ErrorCrossQuotaDomainHardLinkNotSupported(
                     args.ParentNodeId,
@@ -808,8 +809,9 @@ bool TIndexTabletActor::PrepareTx_CreateNode(
             // QuotaId comes from ShardNodeAttr since it isn't local here.
             // A rejection makes TLinkActor undo the shard's already
             // incremented link count (issue #2667)
-            if (args.ParentNode->Attrs.GetQuotaId()
-                    != args.Request.GetShardNodeAttr().GetQuotaId())
+            if (GetEffectiveQuotaId(args.ParentNode->Attrs.GetQuotaId())
+                    != GetEffectiveQuotaId(
+                        args.Request.GetShardNodeAttr().GetQuotaId()))
             {
                 args.Error = ErrorCrossQuotaDomainHardLinkNotSupported(
                     args.ParentNodeId,
