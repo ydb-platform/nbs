@@ -1886,4 +1886,7 @@ message TStorageServiceConfig
 
     // Publish device state counters per physical device and per agent.
     optional bool DiskRegistryDeviceStateCountersEnabled = 578 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Maximum blobs per range during tidy-up. Zero disables tidy-up mode.
+    optional uint32 MaxBlobsPerRangeInTidyUpMode = 579 [(NMarkers.AllowRuntimeUpdate) = true];
 }
