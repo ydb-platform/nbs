@@ -106,6 +106,7 @@ void TAgentCounters::TDeviceStateCounters::Register(
     DependentDisks = group->GetExpiringCounter("DependentDisks");
     AllocatedDevices = group->GetExpiringCounter("AllocatedDevices");
     AllocatedInWarning = group->GetExpiringCounter("AllocatedInWarning");
+    AllocatedInError = group->GetExpiringCounter("AllocatedInError");
     BrokenDevices = group->GetExpiringCounter("BrokenDevices");
     KnownDevices = group->GetExpiringCounter("KnownDevices");
     UnknownDevices = group->GetExpiringCounter("UnknownDevices");
@@ -121,6 +122,7 @@ void TAgentCounters::TDeviceStateCounters::Set(
     DependentDisks->Set(static_cast<i64>(values.DependentDiskIds.size()));
     AllocatedDevices->Set(values.AllocatedDevices);
     AllocatedInWarning->Set(values.AllocatedInWarning);
+    AllocatedInError->Set(values.AllocatedInError);
     BrokenDevices->Set(values.BrokenDevices);
     KnownDevices->Set(values.KnownDevices);
     UnknownDevices->Set(values.UnknownDevices);
@@ -180,6 +182,7 @@ void TAgentCounters::SetDeviceStateCounters(
 
         total.AllocatedDevices += deviceValues.AllocatedDevices;
         total.AllocatedInWarning += deviceValues.AllocatedInWarning;
+        total.AllocatedInError += deviceValues.AllocatedInError;
         total.BrokenDevices += deviceValues.BrokenDevices;
         total.KnownDevices += deviceValues.KnownDevices;
         total.UnknownDevices += deviceValues.UnknownDevices;

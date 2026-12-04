@@ -1971,6 +1971,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
             UNIT_ASSERT(!group->FindCounter("IsAllocated"));
             checkCounter(*group, "KnownDevices", expectedKnown);
             checkCounter(*group, "BrokenDevices", expected.BrokenDevices);
+            checkCounter(*group, "AllocatedInError", expected.AllocatedInError);
             checkCounter(*group, "UnknownDevices", expected.UnknownDevices);
         };
 
@@ -1988,6 +1989,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
             checkCounter(*group, "DependentDisks", expectedDisks);
             checkCounter(*group, "AllocatedDevices", allocated);
             checkCounter(*group, "BrokenDevices", error);
+            checkCounter(*group, "AllocatedInError", 0);
             checkCounter(*group, "KnownDevices", expectedKnown);
             checkCounter(*group, "UnknownDevices", unknown);
         };
@@ -2096,6 +2098,29 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
 
         checkCounter(*agent1Counters, "AllocatedInWarning", 3);
         checkCounter(*device2Counters, "AllocatedInWarning", 2);
+
+        executor.WriteTx(
+            [&](TDiskRegistryDatabase db)
+            {
+                TString affectedDisk;
+                UNIT_ASSERT_SUCCESS(state->UpdateDeviceState(
+                    db,
+                    "uuid-1.5",
+                    NProto::DEVICE_STATE_ERROR,
+                    Now(),
+                    "test",
+                    affectedDisk));
+            });
+        state->PublishCounters(Now());
+
+        checkCounter(*agent1Counters, "AllocatedInError", 1);
+        checkDeviceCounters(
+            agent1.GetAgentId(),
+            "dev-2",
+            {.AllocatedInError = 1, .BrokenDevices = 1},
+            2,
+            2,
+            7);
     }
 
     Y_UNIT_TEST(ShouldRejectBrokenStats)

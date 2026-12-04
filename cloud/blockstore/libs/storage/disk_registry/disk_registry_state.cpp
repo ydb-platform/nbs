@@ -4638,9 +4638,14 @@ void TDiskRegistryState::PublishCounters(TInstant now)
     ui64 unknownDevices = 0;
     TPathAttachCounts totalPaths;
     ui64 detachedDevicesInOnlineState = 0;
+    const bool attachDetachEnabled =
+        StorageConfig->GetAttachDetachPathsEnabled();
 
     for (const auto& agent: AgentList.GetAgents()) {
         const auto agentState = agent.GetState();
+        const bool agentOnline = agentState == NProto::AGENT_STATE_ONLINE;
+        const bool agentOnlineOrWarning =
+            agentOnline || agentState == NProto::AGENT_STATE_WARNING;
         switch (agentState) {
             case NProto::AGENT_STATE_ONLINE: {
                 ++agentsInOnlineState;
@@ -4667,7 +4672,7 @@ void TDiskRegistryState::PublishCounters(TInstant now)
         }
 
         TPathAttachCounts paths;
-        if (StorageConfig->GetAttachDetachPathsEnabled()) {
+        if (attachDetachEnabled) {
             paths = CountPathsByAttachState(agent);
             totalPaths.Attached += paths.Attached;
             totalPaths.Attaching += paths.Attaching;
@@ -4687,6 +4692,7 @@ void TDiskRegistryState::PublishCounters(TInstant now)
             const bool suspended = DeviceList.IsSuspendedDevice(uuid);
             const bool inWarning = agentState == NProto::AGENT_STATE_WARNING ||
                                    deviceState == NProto::DEVICE_STATE_WARNING;
+            const bool inError = deviceState == NProto::DEVICE_STATE_ERROR;
 
             auto& pool = poolName2Counters[GetPoolNameForCounters(
                 device.GetPoolName(),
@@ -4702,13 +4708,13 @@ void TDiskRegistryState::PublishCounters(TInstant now)
                 countersByPhysicalDeviceName[device.GetDeviceName()];
             ++counters.KnownDevices;
             counters.AllocatedDevices += allocated ? 1 : 0;
-            counters.BrokenDevices +=
-                deviceState == NProto::DEVICE_STATE_ERROR ? 1 : 0;
+            counters.BrokenDevices += inError ? 1 : 0;
             counters.FreeDevices += freeDeviceIds.contains(uuid) ? 1 : 0;
             counters.SuspendedDevices += suspended ? 1 : 0;
             if (allocated) {
                 counters.DependentDiskIds.insert(diskId);
                 counters.AllocatedInWarning += inWarning ? 1 : 0;
+                counters.AllocatedInError += inError ? 1 : 0;
             }
 
             if (dirty) {
@@ -4719,20 +4725,22 @@ void TDiskRegistryState::PublishCounters(TInstant now)
                 }
             }
 
+            const bool deviceOnline =
+                deviceState == NProto::DEVICE_STATE_ONLINE;
+            const bool deviceOnlineOrWarning =
+                deviceOnline || deviceState == NProto::DEVICE_STATE_WARNING;
+            if (attachDetachEnabled && agentOnlineOrWarning &&
+                deviceOnlineOrWarning &&
+                NStorage::IsDeviceDetached(agent, device))
+            {
+                detachedDevicesInOnlineState +=
+                    agentOnline && deviceOnline ? 1 : 0;
+                allocatedOnDetachedCount += allocated ? 1 : 0;
+            }
+
             switch (deviceState) {
                 case NProto::DEVICE_STATE_ONLINE: {
                     ++pool.DevicesInOnlineState;
-
-                    const bool deviceShouldBeAttached =
-                        agent.GetState() == NProto::AGENT_STATE_ONLINE;
-
-                    if (StorageConfig->GetAttachDetachPathsEnabled() &&
-                        deviceShouldBeAttached &&
-                        NStorage::IsDeviceDetached(agent, device))
-                    {
-                        ++detachedDevicesInOnlineState;
-                        allocatedOnDetachedCount += allocated ? 1 : 0;
-                    }
                     break;
                 }
                 case NProto::DEVICE_STATE_WARNING: {
