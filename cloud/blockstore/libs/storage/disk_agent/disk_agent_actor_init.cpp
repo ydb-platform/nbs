@@ -53,7 +53,8 @@ void TDiskAgentActor::InitAgent(const TActorContext& ctx)
         CreateMultiAgentWriteHandler(
             TActivationContext::ActorSystem(),
             ctx.SelfID),
-        BackgroundThreadPool);
+        BackgroundThreadPool,
+        JournalledDeviceServerProvider);
 
     auto* actorSystem = TActivationContext::ActorSystem();
     auto replyTo = ctx.SelfID;

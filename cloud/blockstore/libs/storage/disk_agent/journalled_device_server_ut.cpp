@@ -676,6 +676,112 @@ Y_UNIT_TEST_SUITE(TDiskAgentJournalledDeviceTcpServerTest)
         CheckServesOnlyClientsThatAcquiredDevice(*this);
     }
 
+    Y_UNIT_TEST_F(ShouldResetJournalOnSecureErase, TJournalFixture)
+    {
+        const TString clientId = "client-id";
+        const TString uuid = FileDevices[0].GetDeviceId();
+
+        auto env =
+            TTestEnvBuilder(*Runtime).With(CreateDiskAgentConfig()).Build();
+
+        TDiskAgentClient diskAgent(*Runtime);
+        diskAgent.WaitReady();
+
+        TTestClient client{Port};
+
+        ui64 requestId = 0;
+
+        const auto exchange =
+            [&](NCloud::NProto::TDeviceProtocolRequest request)
+        {
+            request.SetRequestId(++requestId);
+            client.Send(request);
+
+            auto response = ReceiveResponse(*Runtime, client);
+            UNIT_ASSERT_VALUES_EQUAL(requestId, response.GetRequestId());
+            return response;
+        };
+
+        const auto acquire = [&]
+        {
+            NCloud::NProto::TDeviceProtocolRequest request;
+            auto& proto = *request.MutableAcquireDevices();
+            proto.MutableHeaders()->SetClientId(clientId);
+            *proto.MutableDeviceUUIDs()->Add() = uuid;
+
+            const auto error =
+                exchange(std::move(request)).GetAcquireDevices().GetError();
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        };
+
+        const auto release = [&]
+        {
+            NCloud::NProto::TDeviceProtocolRequest request;
+            auto& proto = *request.MutableReleaseDevices();
+            proto.MutableHeaders()->SetClientId(clientId);
+            *proto.MutableDeviceUUIDs()->Add() = uuid;
+
+            const auto error =
+                exchange(std::move(request)).GetReleaseDevices().GetError();
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        };
+
+        const auto readJournalTail = [&]
+        {
+            NCloud::NProto::TDeviceProtocolRequest request;
+            auto& proto = *request.MutableReadJournalTail();
+            proto.MutableHeaders()->SetClientId(clientId);
+            proto.SetDeviceUUID(uuid);
+
+            auto response = exchange(std::move(request)).GetReadJournalTail();
+            const auto& error = response.GetError();
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+            return response;
+        };
+
+        //
+        // Write a record to the journal
+        //
+
+        acquire();
+
+        {
+            NCloud::NProto::TDeviceProtocolRequest request;
+            auto& proto = *request.MutableWriteLogRecord();
+            proto.MutableHeaders()->SetClientId(clientId);
+            proto.SetDeviceUUID(uuid);
+            proto.SetLogSequenceNumber(1);
+
+            auto& group = *proto.MutablePageGroups()->Add();
+            group.SetFirstPageNo(0x10);
+            group.MutableContent()->Add()->resize(DefaultBlockSize, 'A');
+
+            const auto error =
+                exchange(std::move(request)).GetWriteLogRecord().GetError();
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(1, readJournalTail().RecordsSize());
+
+        //
+        // Erase the device: the disk agent does not erase a device that a
+        // client has acquired
+        //
+
+        release();
+
+        diskAgent.SecureEraseDevice(uuid);
+
+        //
+        // Check that the journalled device serves requests again and its
+        // journal is empty
+        //
+
+        acquire();
+
+        UNIT_ASSERT_VALUES_EQUAL(0, readJournalTail().RecordsSize());
+    }
+
     Y_UNIT_TEST_F(ShouldStopServerWhenActorSystemStops, TFixture)
     {
         CheckStopsServerWhenActorSystemStops(*this);
