@@ -4116,6 +4116,70 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
             TVector<ui32>(checksums.begin(), checksums.end()));
     }
 
+    static void DoTestShouldCheckRangeWithUndeliveredPartitionRequest(
+        ui32 deliveredPartitionStatus,
+        ui32 expectedStatus)
+    {
+        constexpr ui32 StartIndex = 2;
+        constexpr ui32 BlocksCount = 9;
+
+        auto runtime = PrepareTestActorRuntime();
+        TVolumeClient volume(*runtime);
+        CreateMultipartitionCheckRangeVolume(volume);
+
+        TActorId requestActorId;
+        TAutoPtr<IEventHandle> undeliveredRequest;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                // Only the requests to partitions cover a part of the range.
+                const bool isPartitionRequest =
+                    event->GetTypeRewrite() == TEvVolume::EvCheckRangeRequest &&
+                    event->Get<TEvVolume::TEvCheckRangeRequest>()
+                            ->Record.GetBlocksCount() < BlocksCount;
+                if (isPartitionRequest && !requestActorId) {
+                    requestActorId = event->Sender;
+                    undeliveredRequest = std::move(event);
+                    return true;
+                }
+
+                const bool isPartitionResponse =
+                    event->GetTypeRewrite() ==
+                        TEvVolume::EvCheckRangeResponse &&
+                    event->Recipient == requestActorId;
+                if (!isPartitionResponse) {
+                    return false;
+                }
+
+                if (FAILED(deliveredPartitionStatus)) {
+                    auto& record =
+                        event->Get<TEvVolume::TEvCheckRangeResponse>()->Record;
+                    record.ClearDiskChecksums();
+                    *record.MutableError() = MakeError(
+                        deliveredPartitionStatus,
+                        "partition failure");
+                }
+
+                // Scheduling makes the undelivery arrive after this response.
+                runtime->Schedule(
+                    IEventHandle::ForwardOnNondelivery(
+                        std::move(undeliveredRequest),
+                        TEvents::TEvUndelivered::ReasonActorUnknown),
+                    TDuration::MilliSeconds(1));
+                return false;
+            });
+
+        volume.SendCheckRangeRequest("vol0", StartIndex, BlocksCount);
+        const auto response = volume.RecvCheckRangeResponse();
+
+        UNIT_ASSERT(!undeliveredRequest);
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            expectedStatus,
+            response->GetStatus(),
+            response->GetErrorReason());
+        UNIT_ASSERT(!response->Record.HasDiskChecksums());
+    }
+
     ///////
 
     void DoTestShouldThrottleSomeOps(
@@ -11522,6 +11586,16 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
             "failure 2",
             response->GetError().GetMessage());
         UNIT_ASSERT(!response->Record.HasDiskChecksums());
+    }
+
+    Y_UNIT_TEST(ShouldRejectCheckRangeWithoutChecksumsIfPartitionIsUnreachable)
+    {
+        DoTestShouldCheckRangeWithUndeliveredPartitionRequest(S_OK, E_REJECTED);
+    }
+
+    Y_UNIT_TEST(ShouldKeepHighestCheckRangeErrorIfPartitionIsUnreachable)
+    {
+        DoTestShouldCheckRangeWithUndeliveredPartitionRequest(E_IO, E_IO);
     }
 
     Y_UNIT_TEST(ShouldRejectCheckRangeWithTooManyBlocksOfMultipartitionVolume)

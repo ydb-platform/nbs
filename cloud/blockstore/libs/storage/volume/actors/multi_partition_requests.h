@@ -102,6 +102,11 @@ private:
         const typename TMethod::TRequest::TPtr& ev,
         const NActors::TActorContext& ctx);
 
+    void ProcessPartitionResponse(
+        ui32 requestNo,
+        typename TMethod::TResponse::ProtoRecordType& response,
+        const NActors::TActorContext& ctx);
+
     template <typename T>
     static void MergeCommonFields(const T& src, T& dst)
     {
@@ -425,26 +430,43 @@ void TMultiPartitionRequestActor<TMethod>::HandlePartitionResponse(
     const typename TMethod::TResponse::TPtr& ev,
     const NActors::TActorContext& ctx)
 {
-    auto* msg = ev->Get();
+    ProcessPartitionResponse(ev->Cookie, ev->Get()->Record, ctx);
+}
 
-    const ui32 requestNo = ev->Cookie;
+template <typename TMethod>
+void TMultiPartitionRequestActor<TMethod>::HandleUndelivery(
+    const typename TMethod::TRequest::TPtr& ev,
+    const NActors::TActorContext& ctx)
+{
+    typename TMethod::TResponse::ProtoRecordType response;
+    *response.MutableError() =
+        MakeError(E_REJECTED, "failed to deliver request to some partitions");
 
+    ProcessPartitionResponse(ev->Cookie, response, ctx);
+}
+
+template <typename TMethod>
+void TMultiPartitionRequestActor<TMethod>::ProcessPartitionResponse(
+    const ui32 requestNo,
+    typename TMethod::TResponse::ProtoRecordType& response,
+    const NActors::TActorContext& ctx)
+{
     // CheckRange reports the failed ranges of every partition.
     constexpr bool waitsForAllPartitions = IsCheckRangeMethod<TMethod>;
     const bool repliesWithThisFailure =
-        !waitsForAllPartitions && HasError(msg->GetError());
+        !waitsForAllPartitions && HasError(response.GetError());
 
     if (repliesWithThisFailure) {
-        Record.MutableError()->CopyFrom(msg->GetError());
+        Record.MutableError()->CopyFrom(response.GetError());
         if constexpr (
             std::is_same_v<TMethod, TEvService::TReadBlocksLocalMethod>)
         {
-            if (!msg->Record.FailInfo.FailedRanges.empty()){
-                Merge(msg->Record, requestNo, Record);
+            if (!response.FailInfo.FailedRanges.empty()) {
+                Merge(response, requestNo, Record);
             }
         }
     } else {
-        Merge(msg->Record, requestNo, Record);
+        Merge(response, requestNo, Record);
     }
 
     JoinTraces(requestNo);
@@ -479,33 +501,6 @@ void TMultiPartitionRequestActor<TMethod>::HandlePartitionResponse(
 
         TBase::Die(ctx);
     }
-}
-
-template <typename TMethod>
-void TMultiPartitionRequestActor<TMethod>::HandleUndelivery(
-    const typename TMethod::TRequest::TPtr& ev,
-    const NActors::TActorContext& ctx)
-{
-    Y_UNUSED(ev);
-
-    *Record.MutableError() = MakeError(
-        E_REJECTED,
-        "failed to deliver request to some partitions"
-    );
-
-    auto response = std::make_unique<typename TMethod::TResponse>(
-        Record
-    );
-
-    LWTRACK(
-        ResponseSent_Volume,
-        RequestInfo->CallContext->LWOrbit,
-        TMethod::Name,
-        RequestInfo->CallContext->RequestId);
-
-    NCloud::Reply(ctx, *RequestInfo, std::move(response));
-
-    TBase::Die(ctx);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
