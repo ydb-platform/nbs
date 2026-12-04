@@ -1346,7 +1346,7 @@ void SendEagerRequestsUpToNegotiatedLimit(bool alignedDataEnabled)
         } else {
             ASSERT_EQ(1, sent.NumSge);
             ASSERT_NE(0u, sent.InAddress);
-            ASSERT_GE(sent.InLength, testCase.RequestBytes);
+            ASSERT_EQ(requestBytes, sent.InLength);
             ASSERT_EQ(requestBytes, requestBuffer.size());
         }
     }

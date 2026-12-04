@@ -1662,6 +1662,7 @@ void TClientEndpoint::StartRequest(TRequestPtr request, TSendWr* send) noexcept
     InitMessageHeader(msg);
     msg->ReqId = req->ReqId;
     msg->In = req->InBuffer;
+    msg->In.Length = req->RequestBytes;
     msg->Out = req->OutBuffer;
 
     req->Eager = req->RequestBytes > 0 &&
@@ -1671,7 +1672,6 @@ void TClientEndpoint::StartRequest(TRequestPtr request, TSendWr* send) noexcept
 
     if (req->Eager) {
         msg->In.Address = 0;
-        msg->In.Length = req->RequestBytes;
         msg->In.RKey = 0;
 
         send->wr.num_sge = 2;
