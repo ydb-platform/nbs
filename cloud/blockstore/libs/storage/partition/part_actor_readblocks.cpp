@@ -476,21 +476,26 @@ void TReadBlocksActor::ReadBlocks(
     // metadata. Resolve every new batch before giving any read access to that
     // sglist.
     for (ui32 batchIndex = batchRequestsOldSize;
-            batchIndex < BatchRequests.size(); ++batchIndex)
+         batchIndex < BatchRequests.size();
+         ++batchIndex)
     {
         auto& batch = BatchRequests[batchIndex];
-
-        auto [compressionMetadata, error] = ConsumeBlobCompressionMetadata(
-            BlobId2CompressionMetadata,
+        auto it = BlobId2CompressionMetadata.find(batch.BlobId);
+        const bool metadataKnown = it != BlobId2CompressionMetadata.end();
+        auto error = ValidateBlobCompressionMetadataPresence(
+            VerifyBlobCompressionMetadata,
             ReaderTabletId,
             batch.BlobId,
-            VerifyBlobCompressionMetadata,
-            ECompressionMetadataAccess::Extract);
+            metadataKnown);
         if (HandleError(ctx, error)) {
             return;
         }
 
-        batch.CompressionMetadata = std::move(compressionMetadata);
+        batch.CompressionMetadata =
+            metadataKnown
+                ? std::move(it->second)
+                : TBlobCompressionMetadata{TNotCompressedBlobMarker{}};
+        BlobId2CompressionMetadata.erase(it);
     }
 
     for (ui32 batchIndex = batchRequestsOldSize;

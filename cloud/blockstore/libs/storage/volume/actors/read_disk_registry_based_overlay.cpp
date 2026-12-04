@@ -426,17 +426,25 @@ void TReadDiskRegistryBasedOverlayActor<TMethod>::HandleDescribeBlocksCompleted(
             currentRequest.Proxy =
                 NKikimr::MakeBlobStorageProxyID(requestRef.BSGroupId);
             currentRequest.GroupId = requestRef.BSGroupId;
-            auto [compressionMetadata, error] = ConsumeBlobCompressionMetadata(
-                msg->BlobId2CompressionMetadata,
+
+            auto it = msg->BlobId2CompressionMetadata.find(requestRef.BlobId);
+            const bool metadataKnown =
+                it != msg->BlobId2CompressionMetadata.end();
+            auto error = ValidateBlobCompressionMetadataPresence(
+                VerifyBlobCompressionMetadata,
                 VolumeTabletId,
                 requestRef.BlobId,
-                VerifyBlobCompressionMetadata,
-                ECompressionMetadataAccess::Extract);
+                metadataKnown);
             if (HasError(error)) {
                 ReplyAndDie(ctx, error);
                 return;
             }
-            currentRequest.CompressionMetadata = std::move(compressionMetadata);
+
+            currentRequest.CompressionMetadata =
+                metadataKnown
+                    ? std::move(it->second)
+                    : TBlobCompressionMetadata{TNotCompressedBlobMarker{}};
+            msg->BlobId2CompressionMetadata.erase(it);
         }
 
         currentRequest.BlobOffsets.push_back(requestRef.BlobOffset);

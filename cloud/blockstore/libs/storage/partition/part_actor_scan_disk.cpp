@@ -208,15 +208,22 @@ NProto::TError TScanDiskActor::SendReadBlobRequest(
     ui32 requestIndex)
 {
     const auto& blobMark = RequestsInCurrentBatch[requestIndex];
-    auto [compressionMetadata, error] = ConsumeBlobCompressionMetadata(
-        BlobId2CompressionMetadataForCurrentBatch,
+    auto it = BlobId2CompressionMetadataForCurrentBatch.find(MakePartialBlobId(blobMark.BlobId));
+    const bool metadataKnown =
+        it != BlobId2CompressionMetadataForCurrentBatch.end();
+    auto error = ValidateBlobCompressionMetadataPresence(
+        VerifyBlobCompressionMetadata,
         ReaderTabletId,
         blobMark.BlobId,
-        VerifyBlobCompressionMetadata,
-        ECompressionMetadataAccess::Extract);
+        metadataKnown);
     if (HasError(error)) {
         return error;
     }
+
+    auto compressionMetadata =
+        metadataKnown ? std::move(it->second)
+                      : TBlobCompressionMetadata{TNotCompressedBlobMarker{}};
+    BlobId2CompressionMetadataForCurrentBatch.erase(it);
 
     const auto& dstSglist = GuardedBuffer.Get().GetBlocks();
     TSgList subset{dstSglist[requestIndex]};

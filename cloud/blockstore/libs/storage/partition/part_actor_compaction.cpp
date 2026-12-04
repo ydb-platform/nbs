@@ -590,23 +590,22 @@ void TCompactionActor::ReadBlocks(const TActorContext& ctx)
             current.GroupId);
     }
 
-    for (ui32 batchIndex = 0; batchIndex < BatchRequests.size(); ++batchIndex) {
-        auto& batch = BatchRequests[batchIndex];
-        // Batches for the same blob are adjacent, one per compaction range.
-        const bool lastBatchForBlob =
-            batchIndex + 1 == BatchRequests.size() ||
-            BatchRequests[batchIndex + 1].BlobId != batch.BlobId;
-        auto [compressionMetadata, error] = ConsumeBlobCompressionMetadata(
-            BlobId2CompressionMetadata,
+    for (auto& batch: BatchRequests) {
+        auto it = BlobId2CompressionMetadata.find(batch.BlobId);
+        const bool metadataKnown = it != BlobId2CompressionMetadata.end();
+        auto error = ValidateBlobCompressionMetadataPresence(
+            VerifyBlobCompressionMetadata,
             TabletId,
             MakeBlobId(TabletId, batch.BlobId),
-            VerifyBlobCompressionMetadata,
-            lastBatchForBlob ? ECompressionMetadataAccess::Extract
-                             : ECompressionMetadataAccess::Copy);
+            metadataKnown);
         if (HandleError(ctx, error)) {
             return;
         }
-        batch.CompressionMetadata = std::move(compressionMetadata);
+
+        batch.CompressionMetadata =
+            metadataKnown
+                ? it->second
+                : TBlobCompressionMetadata{TNotCompressedBlobMarker{}};
     }
 
     const auto readBlobDeadline =
