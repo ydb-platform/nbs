@@ -34,35 +34,11 @@ using TPartialBlobId2CompressionMetadataMap =
 using TBlobId2CompressionMetadataMap =
     THashMap<NKikimr::TLogoBlobID, TBlobCompressionMetadata>;
 
-enum class ECompressionMetadataAccess
-{
-    Copy,
-    Extract,
-};
-
-// Copy preserves the entry; Extract consumes it, including an uncompressed
-// marker.
-[[nodiscard]] TResultOrError<TBlobCompressionMetadata>
-ConsumeBlobCompressionMetadata(
-    TBlobId2CompressionMetadataMap& metadata,
-    ui64 readerTabletId,
-    const NKikimr::TLogoBlobID& blobId,
-    bool verify,
-    ECompressionMetadataAccess access);
-
-[[nodiscard]] TResultOrError<TBlobCompressionMetadata>
-ConsumeBlobCompressionMetadata(
-    TPartialBlobId2CompressionMetadataMap& metadata,
-    ui64 readerTabletId,
-    const NKikimr::TLogoBlobID& blobId,
-    bool verify,
-    ECompressionMetadataAccess access);
-
 ////////////////////////////////////////////////////////////////////////////////
 
 // An explicit marker identifies an uncompressed blob. Only a missing entry is
 // rejected when verification is on.
-NProto::TError ValidateBlobCompressionMetadata(
+NProto::TError ValidateBlobCompressionMetadataPresence(
     bool verify,
     ui64 readerTabletId,
     const NKikimr::TLogoBlobID& blobId,

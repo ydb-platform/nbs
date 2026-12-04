@@ -52,43 +52,11 @@ TError ValidateDecompressionBuffers(
     return {};
 }
 
-////////////////////////////////////////////////////////////////////////////////
-
-template <typename TMap>
-TResultOrError<TBlobCompressionMetadata> ConsumeBlobCompressionMetadata(
-    TMap& metadata,
-    typename TMap::iterator it,
-    ui64 readerTabletId,
-    const NKikimr::TLogoBlobID& blobId,
-    bool verify,
-    ECompressionMetadataAccess access)
-{
-    if (it == metadata.end()) {
-        auto error = ValidateBlobCompressionMetadata(
-            verify,
-            readerTabletId,
-            blobId,
-            false);
-        if (HasError(error)) {
-            return error;
-        }
-        return TBlobCompressionMetadata{TNotCompressedBlobMarker{}};
-    }
-
-    if (access == ECompressionMetadataAccess::Copy) {
-        return it->second;
-    }
-
-    auto result = std::move(it->second);
-    metadata.erase(it);
-    return result;
-}
-
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProto::TError ValidateBlobCompressionMetadata(
+NProto::TError ValidateBlobCompressionMetadataPresence(
     bool verify,
     ui64 readerTabletId,
     const NKikimr::TLogoBlobID& blobId,
@@ -105,38 +73,6 @@ NProto::TError ValidateBlobCompressionMetadata(
         return error;
     }
     return {};
-}
-
-TResultOrError<TBlobCompressionMetadata> ConsumeBlobCompressionMetadata(
-    TBlobId2CompressionMetadataMap& metadata,
-    ui64 readerTabletId,
-    const NKikimr::TLogoBlobID& blobId,
-    bool verify,
-    ECompressionMetadataAccess access)
-{
-    return ConsumeBlobCompressionMetadata(
-        metadata,
-        metadata.find(blobId),
-        readerTabletId,
-        blobId,
-        verify,
-        access);
-}
-
-TResultOrError<TBlobCompressionMetadata> ConsumeBlobCompressionMetadata(
-    TPartialBlobId2CompressionMetadataMap& metadata,
-    ui64 readerTabletId,
-    const NKikimr::TLogoBlobID& blobId,
-    bool verify,
-    ECompressionMetadataAccess access)
-{
-    return ConsumeBlobCompressionMetadata(
-        metadata,
-        metadata.find(MakePartialBlobId(blobId)),
-        readerTabletId,
-        blobId,
-        verify,
-        access);
 }
 
 TError ValidateCompressionMetadata(

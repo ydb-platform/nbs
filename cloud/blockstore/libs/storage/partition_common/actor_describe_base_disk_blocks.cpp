@@ -158,7 +158,7 @@ NProto::TError TDescribeBaseDiskBlocksActor::ValidateDescribeBlocksResponse(
 
     for (const auto& piece: record.GetBlobPieces()) {
         const auto blobId = LogoBlobIDFromLogoBlobID(piece.GetBlobId());
-        auto error = ValidateBlobCompressionMetadata(
+        auto error = ValidateBlobCompressionMetadataPresence(
             VerifyBlobCompressionMetadata,
             ReaderTabletId,
             blobId,
