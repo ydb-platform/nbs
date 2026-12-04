@@ -1352,7 +1352,7 @@ TVolumeSessionActor::TMountRequestProcResult TVolumeSessionActor::ProcessMountRe
 }
 
 template <typename TProtoRequest>
-void TVolumeSessionActor::AddClientToVolume(
+TClientInfo& TVolumeSessionActor::AddClientToVolume(
     const TActorContext& ctx,
     const TProtoRequest& mountRequest,
     ui64 mountTick)
@@ -1369,6 +1369,34 @@ void TVolumeSessionActor::AddClientToVolume(
     clientInfo->MountSeqNumber = mountRequest.GetMountSeqNumber();
     clientInfo->FillSeqNumber = mountRequest.GetFillSeqNumber();
     clientInfo->FillGeneration = mountRequest.GetFillGeneration();
+    return *clientInfo;
+}
+
+void TVolumeSessionActor::RecordInboundMount(
+    TClientInfo& client,
+    const NProto::THeaders& headers,
+    TInstant now)
+{
+    const auto& activity = SharedCounters->CellInboundActivity;
+    if (!activity) {
+        return;
+    }
+
+    const auto& internal = headers.GetInternal();
+    const auto source = internal.GetRequestSource();
+    const bool interCellControl =
+        !headers.GetCellId().empty() &&
+        (source == NCloud::NProto::SOURCE_SECURE_CONTROL_CHANNEL ||
+         source == NCloud::NProto::SOURCE_INSECURE_CONTROL_CHANNEL);
+    if (interCellControl) {
+        client.InboundIo = activity->Record(
+            internal.GetPeer(),
+            VolumeInfo->DiskId,
+            client.ClientId,
+            now);
+    } else {
+        client.InboundIo.reset();
+    }
 }
 
 void TVolumeSessionActor::HandleInternalMountVolume(
@@ -1459,6 +1487,8 @@ void TVolumeSessionActor::HandleInternalMountVolume(
             // The binding change ends without a mount, so OnMountFinished
             // won't reset the flag.
             VolumeInfo->RebindingIsInflight = false;
+        } else if (clientInfo && !HasError(*error)) {
+            RecordInboundMount(*clientInfo, msg->Record.GetHeaders(), ctx.Now());
         }
 
         SendInternalMountVolumeResponse(
@@ -1598,10 +1628,10 @@ void TVolumeSessionActor::HandleMountRequestProcessed(
 
     VolumeInfo->VolumeInfo = msg->Volume;
 
-    AddClientToVolume(
-        ctx,
-        mountRequest,
-        mountStartTick);
+    auto& clientInfo = AddClientToVolume(ctx, mountRequest, mountStartTick);
+    if (msg->PreemptionSource == NProto::SOURCE_NONE) {
+        RecordInboundMount(clientInfo, mountRequest.GetHeaders(), ctx.Now());
+    }
 
     VolumeInfo->OnMountFinished(
         *SharedCounters,

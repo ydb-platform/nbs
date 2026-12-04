@@ -461,12 +461,35 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
              .Host = "host-alpha",
              .DataTransport = "grpc fallback",
              .TabletHost = "host-beta"});
+        snapshot.Mounts.push_back({
+            .DiskId = "disk-2",
+            .ClientId = "client-2",
+            .CellId = "xyz",
+            .Host = "host-alpha",
+        });
+        snapshot.InboundActivity.push_back({
+            .Peer = "peer",
+            .DiskId = "disk#&",
+            .ClientId = "client-2",
+            .LastSeen = snapshot.Taken,
+            .ReadRequests = 8,
+            .WriteRequests = 4,
+            .ZeroRequests = 2,
+        });
+        snapshot.InboundActivity.push_back({
+            .Peer = "peer-2",
+            .DiskId = "disk#&",
+            .ClientId = "client-3",
+            .LastSeen = snapshot.Taken,
+        });
 
         TStringStream out;
         RenderCellsPage(out, *config, snapshot, TDiagnosticsConfig());
         const auto html = out.Str();
 
-        UNIT_ASSERT_STRING_CONTAINS(html, "this node: abc");
+        UNIT_ASSERT_STRING_CONTAINS(
+            html,
+            "<p><span class='label label-primary'>this node: abc</span></p>");
         UNIT_ASSERT_STRING_CONTAINS(html, "name='Volume'");
         UNIT_ASSERT_STRING_CONTAINS(html, "value='search'");
 
@@ -499,25 +522,42 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
         UNIT_ASSERT_STRING_CONTAINS(
             html,
             "<div class='stat'>1</div>"
-            "<small class='text-muted'>intercell mounts</small>");
+            "<small class='text-muted'>outbound hosts</small>");
+        UNIT_ASSERT_STRING_CONTAINS(
+            html,
+            "<div class='stat'>2</div>"
+            "<small class='text-muted'>outbound disks</small>");
+        UNIT_ASSERT_STRING_CONTAINS(
+            html,
+            "<div class='stat'>2</div>"
+            "<small class='text-muted'>inbound clients</small>");
+        UNIT_ASSERT_STRING_CONTAINS(
+            html,
+            "<div class='stat'>1</div>"
+            "<small class='text-muted'>inbound disks</small>");
 
-        // a remote mount names the host it goes through, linked to the disk
-        // there, what carries its data now and where its tablet is
+        // A remote mount links to the serving host's cells page.
         UNIT_ASSERT_STRING_CONTAINS(html, "Intercell mounts");
         UNIT_ASSERT_STRING_CONTAINS(
             html,
-            "<a href='http://host-alpha:8766/blockstore/service?action=search"
-            "&amp;Volume=disk-1' target='_blank' rel='noopener'>host-alpha</a>");
+            "<a href='http://host-alpha:8766/blockstore/cells' "
+            "target='_blank' rel='noopener'>host-alpha</a>");
         UNIT_ASSERT_STRING_CONTAINS(
             html,
             "<span class='label label-warning'>grpc fallback</span>");
         UNIT_ASSERT_STRING_CONTAINS(
             html,
-            "<a href='http://host-beta:8766/blockstore/service?action=search"
-            "&amp;Volume=disk-1' target='_blank' rel='noopener'>host-beta</a> "
+            "<a href='http://host-beta:8766/blockstore/cells' "
+            "target='_blank' rel='noopener'>host-beta</a> "
             "<span class='label label-warning'>elsewhere</span>");
 
         UNIT_ASSERT_STRING_CONTAINS(html, "Inbound");
+        UNIT_ASSERT_STRING_CONTAINS(html, "I/O requests</th>");
+        UNIT_ASSERT_STRING_CONTAINS(html, "R: 8<br>W: 4<br>Z: 2");
+        UNIT_ASSERT_STRING_CONTAINS(
+            html,
+            "<a href='service?action=search&amp;Volume=disk%23%26' "
+            "target='_blank' rel='noopener'>disk#&amp;</a>");
         UNIT_ASSERT_STRING_CONTAINS(
             html,
             "<summary class='panel-heading'><strong>Cells config</strong>");
