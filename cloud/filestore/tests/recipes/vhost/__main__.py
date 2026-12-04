@@ -10,6 +10,7 @@ import google.protobuf.text_format as text_format
 
 from library.python.testing.recipe import declare_recipe, set_env
 
+from cloud.filestore.config.rdma_pb2 import TRdmaConfig
 from cloud.filestore.config.server_pb2 import TLocalServiceConfig, TServerConfig
 from cloud.filestore.config.storage_pb2 import TStorageConfig
 from cloud.filestore.config.vhost_pb2 import \
@@ -52,6 +53,7 @@ def start(argv):
     parser.add_argument("--use-unix-socket", action="store_true", default=False)
     parser.add_argument("--trace-sampling-rate", action="store", default=None, type=int)
     parser.add_argument("--bs-failure-probability", action="store", default=None, type=float)
+    parser.add_argument("--rdma-config", action="store", default=None)
 
     args = parser.parse_args(argv)
 
@@ -158,6 +160,11 @@ def start(argv):
     if os.getenv("ACCESS_SERVICE_TYPE") == "new":
         access_service_type = NewAccessService
 
+    rdma_config = None
+    if args.rdma_config:
+        with open(common.source_path(args.rdma_config)) as p:
+            rdma_config = text_format.Parse(p.read(), TRdmaConfig())
+
     config.ServerConfig.CopyFrom(server_config)
 
     vhost_configurator = FilestoreVhostConfigGenerator(
@@ -175,6 +182,7 @@ def start(argv):
         trace_sampling_rate=args.trace_sampling_rate,
         bs_failure_probability=args.bs_failure_probability,
         enable_external_data_channel=args.enable_external_data_channel,
+        rdma_config=rdma_config,
     )
     if service_type != "kikimr":
         vhost_configurator.generate_configs()

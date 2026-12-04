@@ -51,6 +51,10 @@ IF (NFS_BS_FAILURE_PROBABILITY)
     SET_APPEND(RECIPE_ARGS --bs-failure-probability $NFS_BS_FAILURE_PROBABILITY)
 ENDIF()
 
+IF (NFS_RDMA_CONFIG)
+    SET_APPEND(RECIPE_ARGS --rdma-config $NFS_RDMA_CONFIG)
+ENDIF()
+
 INCLUDE(${ARCADIA_ROOT}/cloud/storage/core/tests/recipes/ydb.inc)
 
 USE_RECIPE(
