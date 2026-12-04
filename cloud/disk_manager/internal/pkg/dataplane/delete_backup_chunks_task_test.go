@@ -2,6 +2,7 @@ package dataplane
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,6 +26,7 @@ func newDeleteBackupChunksTask(
 		backupS3:      follower.backupS3,
 		batchSize:     10,
 		inflightLimit: 2,
+		batchesPerRun: 10,
 		registry:      metrics.NewEmptyRegistry(),
 	}
 }
@@ -115,6 +117,58 @@ func TestDeleteBackupChunksTask(t *testing.T) {
 	runDeleteBackupChunksTask(t, ctx, storage, follower)
 	_, err = follower.getObject(ctx, backup.ChunkKey(chunkID))
 	require.Error(t, err)
+}
+
+// 25 chunks with batch size 10 and two batches per run: the first run deletes
+// 20 chunks, the second one deletes the rest.
+func TestDeleteBackupChunksTaskDeletesSeveralBatches(t *testing.T) {
+	ctx := test.NewContext()
+
+	storage, closeFunc := newStorage(t, ctx)
+	defer closeFunc()
+
+	follower := newTestFollower(t, ctx)
+
+	var chunkIDs []string
+	for i := 0; i < 25; i++ {
+		snapshotID := fmt.Sprintf("snap%v", i)
+		chunkID := createSnapshotWithChunk(t, ctx, storage, snapshotID)
+		enqueueBackupChunk(t, ctx, storage, follower, snapshotID, chunkID)
+		chunkIDs = append(chunkIDs, chunkID)
+	}
+
+	task := newBackupChunksTask(storage, follower)
+	err := task.Run(ctx, mocks.NewExecutionContextMock())
+	require.NoError(t, err)
+
+	for i, chunkID := range chunkIDs {
+		_, err = follower.getObject(ctx, backup.ChunkKey(chunkID))
+		require.NoError(t, err)
+
+		finishSnapshotDeletion(t, ctx, storage, fmt.Sprintf("snap%v", i))
+	}
+
+	deleteTask := newDeleteBackupChunksTask(storage, follower)
+	deleteTask.batchesPerRun = 2
+
+	err = deleteTask.Run(ctx, mocks.NewExecutionContextMock())
+	require.True(t, errors.Is(err, errors.NewInterruptExecutionError()))
+
+	length, err := storage.GetBackupChunkDeleteQueueLength(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 5, length)
+
+	err = deleteTask.Run(ctx, mocks.NewExecutionContextMock())
+	require.True(t, errors.Is(err, errors.NewInterruptExecutionError()))
+
+	length, err = storage.GetBackupChunkDeleteQueueLength(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 0, length)
+
+	for _, chunkID := range chunkIDs {
+		_, err = follower.getObject(ctx, backup.ChunkKey(chunkID))
+		require.Error(t, err)
+	}
 }
 
 func TestDeleteBackupChunksTaskKeepsSharedChunk(t *testing.T) {
