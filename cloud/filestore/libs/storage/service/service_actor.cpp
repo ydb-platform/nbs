@@ -34,7 +34,7 @@ TStorageServiceActor::TStorageServiceActor(
     , StatsRegistry{std::move(statsRegistry)}
     , InFlightRequests(MakeIntrusive<TInFlightRequestStorage>(ProfileLog))
     , ReadDataActorPool(ProfileLog, TraceSerializer, InFlightRequests)
-    , WriteDataActorPool(ProfileLog, TraceSerializer)
+    , WriteDataActorPool(ProfileLog, TraceSerializer, InFlightRequests)
 {}
 
 TStorageServiceActor::~TStorageServiceActor()
