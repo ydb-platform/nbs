@@ -137,9 +137,9 @@ func TestChecksumTarget(t *testing.T) {
 
 	testCases := []struct {
 		name string
-		// State to create the target from.
-		state State
-		ops   []testOp
+		// Checksum to create the target from.
+		checksum uint32
+		ops      []testOp
 	}{
 		{
 			name: "empty",
@@ -191,8 +191,8 @@ func TestChecksumTarget(t *testing.T) {
 			},
 		},
 		{
-			name:  "restored state",
-			state: State{MilestoneChunkIndex: 2, Checksum: s01},
+			name:     "restored state",
+			checksum: s01,
 			ops: []testOp{
 				advanceTo(2, s01, 0), write(5, c), advanceTo(6, s015, 0),
 			},
@@ -201,7 +201,7 @@ func TestChecksumTarget(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			target := NewTarget(testCase.state, math.MaxUint32)
+			target := NewTarget(testCase.checksum, math.MaxUint32)
 			defer target.Close(ctx)
 
 			for i, op := range testCase.ops {
@@ -219,7 +219,7 @@ func TestChecksumTargetRejectsChunksAfterChunkCount(t *testing.T) {
 
 	const chunkCount = 6
 
-	target := NewTarget(State{}, chunkCount)
+	target := NewTarget(0, chunkCount)
 	defer target.Close(ctx)
 
 	err := target.Write(ctx, newDataChunk(chunkCount-1, 0x01))
@@ -249,7 +249,7 @@ func TestChecksumTargetRejectsChunksAfterChunkCount(t *testing.T) {
 	)
 
 	// Nothing is accepted if the snapshot has no chunks.
-	target = NewTarget(State{}, 0)
+	target = NewTarget(0, 0)
 	err = target.Write(ctx, newDataChunk(0, 0x01))
 	require.ErrorContains(t, err, "out of range")
 	require.Zero(t, target.AdvanceTo(0))
@@ -296,7 +296,7 @@ func TestChecksumTargetChecksumFormat(t *testing.T) {
 		),
 	)
 
-	target := NewTarget(State{}, math.MaxUint32)
+	target := NewTarget(0, math.MaxUint32)
 	require.Zero(t, target.AdvanceTo(0))
 
 	err := target.Write(ctx, newChunk(0, 0x01))
@@ -318,10 +318,7 @@ func TestChecksumTargetChecksumFormat(t *testing.T) {
 
 	// The state that was saved by the previous version should be continued
 	// in the same way.
-	target = NewTarget(
-		State{MilestoneChunkIndex: 2, Checksum: 0x7a35e775},
-		math.MaxUint32,
-	)
+	target = NewTarget(0x7a35e775, math.MaxUint32)
 	err = target.Write(ctx, newChunk(5, 0x03))
 	require.NoError(t, err)
 	require.Equal(t, uint32(0xc85900ad), target.AdvanceTo(6))
@@ -330,7 +327,7 @@ func TestChecksumTargetChecksumFormat(t *testing.T) {
 	record := []byte{0x04, 0x03, 0x02, 0x01, 0xb7, 0x28, 0xa0, 0x52}
 	require.Equal(t, uint32(0x3db1aeff), crc32.ChecksumIEEE(record))
 
-	target = NewTarget(State{}, math.MaxUint32)
+	target = NewTarget(0, math.MaxUint32)
 	err = target.Write(ctx, newChunk(0x01020304, 0x01))
 	require.NoError(t, err)
 	require.Equal(t, uint32(0x3db1aeff), target.AdvanceTo(0x01020305))
@@ -345,7 +342,7 @@ func TestChecksumTargetChecksumDependsOnContents(t *testing.T) {
 		chunks ...dataplane_common.Chunk,
 	) uint32 {
 
-		target := NewTarget(State{}, math.MaxUint32)
+		target := NewTarget(0, math.MaxUint32)
 		defer target.Close(ctx)
 
 		for _, chunk := range chunks {
@@ -406,6 +403,13 @@ func TestChecksumTargetChecksumDependsOnContents(t *testing.T) {
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// What the task saves: the checksum of the chunks that are before the
+// milestone.
+type testState struct {
+	milestoneChunkIndex uint32
+	checksum            uint32
+}
 
 // Chunks of the snapshot ordered by index together with the expected results
 // of their transfer. Snapshot does not have chunks for some indices.
@@ -470,11 +474,11 @@ func (s *testSnapshot) chunksFrom(
 
 // Returns the state that takes into account all the chunks with index less
 // than |milestoneChunkIndex| and nothing else.
-func (s *testSnapshot) expectedState(milestoneChunkIndex uint32) State {
+func (s *testSnapshot) expectedState(milestoneChunkIndex uint32) testState {
 	chunkCount := len(s.chunks) - len(s.chunksFrom(milestoneChunkIndex))
-	return State{
-		MilestoneChunkIndex: milestoneChunkIndex,
-		Checksum:            s.checksums[chunkCount],
+	return testState{
+		milestoneChunkIndex: milestoneChunkIndex,
+		checksum:            s.checksums[chunkCount],
 	}
 }
 
@@ -503,34 +507,34 @@ func (s *testSnapshot) milestone(
 }
 
 // Does what the transfer resumed from |state| does: creates the target from
-// |state| and writes the chunks with index not less than its
-// MilestoneChunkIndex, keeping the order of |chunks|.
+// its checksum and writes the chunks with index not less than its milestone,
+// keeping the order of |chunks|.
 // Advances the target after each write and after the last one and checks the
 // checksum: the expected one is computed here independently of the target.
 // Returns new states in the order they were taken.
 func (s *testSnapshot) transfer(
 	t *testing.T,
-	state State,
+	state testState,
 	chunks []dataplane_common.Chunk,
 	outdatedMilestone bool,
-) []State {
+) []testState {
 
 	ctx := context.Background()
-	target := NewTarget(state, math.MaxUint32)
+	target := NewTarget(state.checksum, math.MaxUint32)
 	defer target.Close(ctx)
 
 	written := make(map[uint32]bool)
-	milestone := state.MilestoneChunkIndex
+	milestone := state.milestoneChunkIndex
 	// Milestone that the target gets.
-	targetMilestone := state.MilestoneChunkIndex
+	targetMilestone := state.milestoneChunkIndex
 
 	var writtenChunkIndices []uint32
 	var description []interface{}
 	lastState := state
-	var newStates []State
+	var newStates []testState
 
 	for _, chunk := range chunks {
-		if chunk.Index < state.MilestoneChunkIndex {
+		if chunk.Index < state.milestoneChunkIndex {
 			continue
 		}
 
@@ -549,7 +553,7 @@ func (s *testSnapshot) transfer(
 		// Milestone of the real transfer is updated asynchronously, so the
 		// target might get the one that does not know about the last write.
 		targetMilestone = milestone
-		milestone = s.milestone(state.MilestoneChunkIndex, written)
+		milestone = s.milestone(state.milestoneChunkIndex, written)
 		if !outdatedMilestone {
 			targetMilestone = milestone
 		}
@@ -564,9 +568,9 @@ func (s *testSnapshot) transfer(
 		}
 
 		// This is what the task saves.
-		newState := State{
-			MilestoneChunkIndex: targetMilestone,
-			Checksum:            target.AdvanceTo(targetMilestone),
+		newState := testState{
+			milestoneChunkIndex: targetMilestone,
+			checksum:            target.AdvanceTo(targetMilestone),
 		}
 		require.Equal(
 			t,
@@ -645,7 +649,7 @@ func TestChecksumTargetRestoreFromEachState(t *testing.T) {
 			for _, outdatedMilestone := range []bool{false, true} {
 				states := snapshot.transfer(
 					t,
-					State{},
+					testState{},
 					chunks,
 					outdatedMilestone,
 				)
@@ -672,7 +676,7 @@ func (s *testSnapshot) transferConcurrently(t *testing.T) uint32 {
 	const inflightLimit = 32
 
 	ctx := context.Background()
-	target := NewTarget(State{}, math.MaxUint32)
+	target := NewTarget(0, math.MaxUint32)
 	defer target.Close(ctx)
 
 	chunksToWrite := make(chan dataplane_common.Chunk, inflightLimit)
@@ -739,7 +743,7 @@ func (s *testSnapshot) transferConcurrently(t *testing.T) uint32 {
 			milestone := queue.Milestone().Value
 			assert.Equal(
 				t,
-				s.expectedState(milestone).Checksum,
+				s.expectedState(milestone).checksum,
 				target.AdvanceTo(milestone),
 			)
 

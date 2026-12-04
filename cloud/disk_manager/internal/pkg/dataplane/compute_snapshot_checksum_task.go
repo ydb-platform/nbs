@@ -20,7 +20,7 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 // Reads all the chunks of the snapshot and computes its checksum, see
-// checksum.State for the format. Does not change the snapshot.
+// checksum.Target for the format. Does not change the snapshot.
 type computeSnapshotChecksumTask struct {
 	config            *config.DataplaneConfig
 	performanceConfig *performance_config.PerformanceConfig
@@ -53,7 +53,29 @@ func (t *computeSnapshotChecksumTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	snapshotMeta, err := t.checkSnapshotReady(ctx)
+	err := t.run(ctx, execCtx)
+
+	// The storage reports a missing or not ready snapshot and a chunk that is
+	// missing in S3 with a silent error: such an error is not counted in the
+	// metrics of failed tasks. The checksum is requested for a snapshot that
+	// has been seen ready, so here it is a failure that should be noticed.
+	nonRetriableError := errors.NewEmptyNonRetriableError()
+	if errors.As(err, &nonRetriableError) && nonRetriableError.Silent {
+		return errors.NewNonRetriableError(nonRetriableError.Err)
+	}
+
+	return err
+}
+
+func (t *computeSnapshotChecksumTask) run(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) error {
+
+	snapshotMeta, err := t.storage.CheckSnapshotReady(
+		ctx,
+		t.request.SnapshotId,
+	)
 	if err != nil {
 		return err
 	}
@@ -75,13 +97,7 @@ func (t *computeSnapshotChecksumTask) Run(
 	// chunk count of the snapshot as well. A restore and a migration would
 	// read them too, but a snapshot should not have them: its chunk map is
 	// damaged, so the target fails on such a chunk and the task with it.
-	target := checksum.NewTarget(
-		checksum.State{
-			MilestoneChunkIndex: t.state.MilestoneChunkIndex,
-			Checksum:            t.state.Checksum,
-		},
-		chunkCount,
-	)
+	target := checksum.NewTarget(t.state.Checksum, chunkCount)
 	defer target.Close(ctx)
 
 	transferer := common.Transferer{
@@ -98,7 +114,10 @@ func (t *computeSnapshotChecksumTask) Run(
 		// Chunks before the milestone are already covered by Checksum.
 		common.Milestone{ChunkIndex: t.state.MilestoneChunkIndex},
 		func(ctx context.Context, milestone common.Milestone) error {
-			_, err := t.checkSnapshotReady(ctx)
+			_, err := t.storage.CheckSnapshotReady(
+				ctx,
+				t.request.SnapshotId,
+			)
 			if err != nil {
 				return err
 			}
@@ -145,27 +164,6 @@ func (t *computeSnapshotChecksumTask) GetResponse() proto.Message {
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-
-func (t *computeSnapshotChecksumTask) checkSnapshotReady(
-	ctx context.Context,
-) (storage.SnapshotMeta, error) {
-
-	snapshotMeta, err := t.storage.CheckSnapshotReady(
-		ctx,
-		t.request.SnapshotId,
-	)
-
-	// The storage reports a missing or not ready snapshot with a silent
-	// error: such an error is not counted in the metrics of failed tasks.
-	// The checksum is requested for a snapshot that has been seen ready, so
-	// here it is a failure that should be noticed.
-	nonRetriableError := errors.NewEmptyNonRetriableError()
-	if errors.As(err, &nonRetriableError) && nonRetriableError.Silent {
-		return snapshotMeta, errors.NewNonRetriableError(nonRetriableError.Err)
-	}
-
-	return snapshotMeta, err
-}
 
 func (t *computeSnapshotChecksumTask) setEstimate(
 	ctx context.Context,

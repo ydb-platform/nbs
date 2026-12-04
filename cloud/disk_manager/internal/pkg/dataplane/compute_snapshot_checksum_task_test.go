@@ -422,11 +422,8 @@ func (f *checksumTestFixture) startRunners(
 	pollForStallingTasksPeriodMax := "200ms"
 	taskPingPeriod := "100ms"
 	// The task that has failed with a retriable error is run again after this
-	// timeout. It is the timeout of a ping as well, and the attempt that has
-	// failed to ping is cancelled. So the tests should be given at least two
-	// cores: the transfer keeps one core busy while it waits for the last
-	// chunks, and with a single core pings time out again and again.
-	taskStallingTimeout := "1s"
+	// timeout.
+	taskStallingTimeout := "3s"
 	taskWaitingTimeout := "10s"
 	scheduleRegularTasksPeriodMin := "100ms"
 	scheduleRegularTasksPeriodMax := "200ms"
@@ -1381,5 +1378,40 @@ func TestComputeSnapshotChecksumTaskFailsIfSnapshotIsDeletedMeanwhile(
 		t,
 		taskID,
 		"snapshot with id snapshot is not ready",
+	)
+}
+
+// The stored data of a chunk is lost. The storage reports it with a silent
+// error, but the task should not fail silently.
+func TestComputeSnapshotChecksumTaskFailsOnMissingChunk(t *testing.T) {
+	f := newChecksumTestFixture(t)
+	runners := f.startRunners(t, f.storage)
+
+	snapshotID := "snapshot"
+	f.createSnapshot(t, checksumTestSnapshot{
+		id:         snapshotID,
+		chunkCount: 2,
+		chunks: []dataplane_common.Chunk{
+			checksumTestDataChunk(0, 1),
+			checksumTestDataChunk(1, 2),
+		},
+		useS3: true,
+	})
+
+	entry := f.findChunkMapEntry(t, snapshotID, 1)
+	require.NotNil(t, entry)
+	require.True(t, entry.StoredInS3)
+
+	err := f.s3.DeleteObject(
+		f.ctx,
+		f.config.GetS3Bucket(),
+		test.NewS3Key(f.config, entry.ChunkID),
+	)
+	require.NoError(t, err)
+
+	runners.requireTaskFailed(
+		t,
+		runners.scheduleTask(t, snapshotID),
+		"s3 object not found",
 	)
 }
