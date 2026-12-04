@@ -3711,6 +3711,7 @@ void AbortTooManyRequests(ui32 maxEagerResponseBytes, bool disconnected)
     auto testContext = MakeIntrusive<NVerbs::TTestContext>();
     testContext->AllowConnect = true;
 
+    std::atomic<size_t> posted = 0;
     std::atomic<size_t> failed = 0;
 
     auto verbs = NVerbs::CreateTestVerbs(testContext);
@@ -3743,6 +3744,7 @@ void AbortTooManyRequests(ui32 maxEagerResponseBytes, bool disconnected)
     testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
     {
         PostSend<TRequestMessage>(testContext, qp, wr);
+        ++posted;
     };
 
     auto handler = std::make_shared<TClientHandler>();
@@ -3769,12 +3771,8 @@ void AbortTooManyRequests(ui32 maxEagerResponseBytes, bool disconnected)
                 MakeIntrusive<TCallContextBase>(0u)));
         }
 
-        while (true) {
-            auto guard = Guard(testContext->CompletionLock);
-            if (testContext->ReqIds.size() == batch) {
-                testContext->ReqIds.clear();
-                break;
-            }
+        while (posted.load() != aborted + batch) {
+            SpinLockPause();
         }
 
         for (const ui64 clientReqId: clientReqIds) {
