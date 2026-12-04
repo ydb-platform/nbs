@@ -18,14 +18,22 @@ void TLogRecordChain::InitLastErasedLsn(ui64 lsn)
 TResultOrError<TLogRecordPtr> TLogRecordChain::Insert(TLogRecordPtr record)
 {
     if (record->PrevLsn >= record->Lsn) {
-        return MakeError(E_ARGUMENT);
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "log record with lsn " << record->Lsn
+                << " is not above its prevLsn " << record->PrevLsn);
     }
 
     {
         std::lock_guard lock(Lock);
 
         if (record->Lsn <= LastErasedLsn) {
-            return MakeError(E_INVALID_STATE);
+            return MakeError(
+                E_INVALID_STATE,
+                TStringBuilder()
+                    << "log record with lsn " << record->Lsn
+                    << " is not above the last erased lsn " << LastErasedLsn);
         }
 
         if (auto it = Records.find(record->PrevLsn); it != Records.end()) {
@@ -34,7 +42,12 @@ TResultOrError<TLogRecordPtr> TLogRecordChain::Insert(TLogRecordPtr record)
                 return held;
             }
             // another record already continues from the same lsn
-            return MakeError(E_INVALID_STATE);
+            return MakeError(
+                E_INVALID_STATE,
+                TStringBuilder()
+                    << "log record with lsn " << record->Lsn
+                    << " chains from lsn " << record->PrevLsn
+                    << ", which is already continued by lsn " << held->Lsn);
         }
 
         // TODO(#6956): check, that there is no record with the same Lsn
@@ -42,7 +55,13 @@ TResultOrError<TLogRecordPtr> TLogRecordChain::Insert(TLogRecordPtr record)
         // the boundaries of the chained run are all held, so a record
         // starting below LastChainedLsn starts inside another record
         if (record->PrevLsn < LastChainedLsn) {
-            return MakeError(E_INVALID_STATE);
+            return MakeError(
+                E_INVALID_STATE,
+                TStringBuilder()
+                    << "log record with lsn " << record->Lsn
+                    << " chains from lsn " << record->PrevLsn
+                    << ", which is below the last chained lsn "
+                    << LastChainedLsn);
         }
 
         Records.emplace(record->PrevLsn, TEntry{.Record = record});
