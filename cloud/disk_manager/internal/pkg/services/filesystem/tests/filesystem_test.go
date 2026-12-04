@@ -234,7 +234,6 @@ func createServices(
 	err = filesystem.RegisterForExecution(
 		ctx,
 		filesystemConfig,
-		nil,
 		taskScheduler,
 		taskRegistry,
 		resourceStorage,
