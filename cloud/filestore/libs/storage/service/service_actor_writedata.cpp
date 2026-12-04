@@ -1442,8 +1442,9 @@ void TStorageServiceActor::HandleWriteData(
         zeroCounters = WriteDataZeroCounters;
     }
 
-    auto rdmaEndpoint =
-        RdmaEndpoints.Value(msg->Record.GetFileSystemId(), nullptr);
+    auto rdmaEndpoint = RdmaEndpoints.Value(
+        msg->Record.GetFileSystemId(),
+        nullptr /* defaultValue */);
 
     TWriteRequestContext context(
         std::move(msg->Record),
