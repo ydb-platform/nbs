@@ -6,6 +6,7 @@
 #include <cloud/storage/core/libs/common/format.h>
 #include <cloud/storage/core/libs/common/zeroes.h>
 #include <cloud/storage/core/libs/tablet/blob_id.h>
+#include <cloud/storage/core/libs/tablet/huge_blob.h>
 
 #include <library/cpp/blockcodecs/codecs.h>
 
@@ -77,11 +78,12 @@ struct TCompressedChunkVisitor
 
     bool IsHuge(ui64 blobSize) const
     {
-        return static_cast<ui64>(GroupType.MaxPartSize(
-                   CrcMode,
-                   static_cast<ui32>(blobSize))) +
-                   HugeBlobHeaderSize >=
-               HugeThreshold;
+        return IsHugeBlob(
+            blobSize,
+            GroupType,
+            CrcMode,
+            HugeBlobHeaderSize,
+            HugeThreshold);
     }
 
     ECompressDecision operator()(ui64 compressedSize, ui64 size)
