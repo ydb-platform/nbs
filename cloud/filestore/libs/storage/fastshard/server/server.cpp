@@ -209,7 +209,6 @@ TResponse Dispatch(IFileSystemShard& shard, const TRequest& req)
     }                                                                          \
         // DISPATCH_REQUEST
 
-        FAST_SHARD_PRIVATE_METHODS(DISPATCH_REQUEST)
         FAST_SHARD_PUBLIC_METHODS(DISPATCH_REQUEST)
 
 #undef DISPATCH_REQUEST

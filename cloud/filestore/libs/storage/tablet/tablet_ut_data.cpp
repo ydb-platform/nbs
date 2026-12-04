@@ -5907,9 +5907,9 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Data)
             UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
         }
 
-        tablet.SendDestroySessionRequest(0);
+        tablet.SendDestroySessionInternalRequest(0);
         {
-            auto response = tablet.RecvDestroySessionResponse();
+            auto response = tablet.RecvDestroySessionInternalResponse();
             UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
         }
 

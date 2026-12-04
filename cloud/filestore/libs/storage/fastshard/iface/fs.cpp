@@ -30,7 +30,6 @@ struct TFileSystemShardStub: IFileSystemShard
     }                                                                          \
     // FAST_SHARD_DEFINE_METHOD
 
-    FAST_SHARD_PRIVATE_METHODS(FAST_SHARD_DEFINE_METHOD, NProtoPrivate)
     FAST_SHARD_PUBLIC_METHODS(FAST_SHARD_DEFINE_METHOD, NProto)
 
 #undef FAST_SHARD_DEFINE_METHOD

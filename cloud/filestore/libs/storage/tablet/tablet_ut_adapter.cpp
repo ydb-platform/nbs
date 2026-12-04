@@ -577,7 +577,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
                 {"filesystem", "test"}}, 0},
         });
 
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
     }
 
     TABLET_TEST_4K_ONLY(ShouldReturnFastShardEndpointOnlyForFastShards)
@@ -657,7 +657,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
             UNIT_ASSERT(response->Record.GetAdapterModeEnabled());
         }
 
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
 
         {
             auto response = tablet.SendAndRecvCreateNode(

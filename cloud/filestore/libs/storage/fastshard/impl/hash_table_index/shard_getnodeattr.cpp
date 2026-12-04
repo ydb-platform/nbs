@@ -4,11 +4,11 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProtoPrivate::TGetNodeAttrBatchResponse
+NProto::TGetNodeAttrBatchResponse
 THashTableIndexShardImpl::GetNodeAttrBatch(
-    NProtoPrivate::TGetNodeAttrBatchRequest request)
+    NProto::TGetNodeAttrBatchRequest request)
 {
-    NProtoPrivate::TGetNodeAttrBatchResponse response;
+    NProto::TGetNodeAttrBatchResponse response;
     if (!CheckReady(response)) {
         return response;
     }

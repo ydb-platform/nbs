@@ -45,7 +45,7 @@ private:
 
     void DestroySession(const TActorContext& ctx);
     void HandleDestroySessionResponse(
-        const TEvIndexTablet::TEvDestroySessionResponse::TPtr& ev,
+        const TEvIndexTablet::TEvDestroySessionInternalResponse::TPtr& ev,
         const TActorContext& ctx);
 
     void HandleWakeUp(
@@ -91,7 +91,8 @@ void TDestroySessionActor::Bootstrap(const TActorContext& ctx)
 
 void TDestroySessionActor::DestroySession(const TActorContext& ctx)
 {
-    auto request = std::make_unique<TEvIndexTablet::TEvDestroySessionRequest>();
+    auto request =
+        std::make_unique<TEvIndexTablet::TEvDestroySessionInternalRequest>();
     request->Record.SetFileSystemId(FileSystemId);
 
     auto* headers = request->Record.MutableHeaders();
@@ -103,7 +104,7 @@ void TDestroySessionActor::DestroySession(const TActorContext& ctx)
 }
 
 void TDestroySessionActor::HandleDestroySessionResponse(
-    const TEvIndexTablet::TEvDestroySessionResponse::TPtr& ev,
+    const TEvIndexTablet::TEvDestroySessionInternalResponse::TPtr& ev,
     const TActorContext& ctx)
 {
     const auto* msg = ev->Get();
@@ -178,7 +179,7 @@ STFUNC(TDestroySessionActor::StateWork)
         HFunc(TEvents::TEvWakeup, HandleWakeUp);
 
         HFunc(
-            TEvIndexTablet::TEvDestroySessionResponse,
+            TEvIndexTablet::TEvDestroySessionInternalResponse,
             HandleDestroySessionResponse);
         IgnoreFunc(TEvServicePrivate::TEvPingSession);
 

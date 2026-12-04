@@ -9,7 +9,8 @@
 #include <cloud/filestore/libs/storage/fastshard/impl/model/node_table.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/page_store.h>
 #include <cloud/filestore/libs/storage/fastshard/impl/model/superblock.h>
-#include <cloud/filestore/private/api/protos/tablet.pb.h>
+#include <cloud/filestore/public/api/protos/node.pb.h>
+#include <cloud/filestore/public/api/protos/session.pb.h>
 
 #include <cloud/fastshard/libs/storage_group/storage_group.h>
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
@@ -110,8 +111,8 @@ public:
         const NCloud::NProto::NFastShard::TFastShardConfig& newConfig) const;
 
 public:
-    NProtoPrivate::TGetNodeAttrBatchResponse GetNodeAttrBatch(
-        NProtoPrivate::TGetNodeAttrBatchRequest request);
+    NProto::TGetNodeAttrBatchResponse GetNodeAttrBatch(
+        NProto::TGetNodeAttrBatchRequest request);
 
     NProto::TError GetNodeAttr(
         TLoggingContext& lc,
@@ -183,14 +184,14 @@ public:
     NProto::TListNodeXAttrResponse ListNodeXAttr(
         NProto::TListNodeXAttrRequest request);
 
-    NProtoPrivate::TCreateSessionResponse CreateSession(
-        NProtoPrivate::TCreateSessionRequest request);
+    NProto::TCreateSessionInternalResponse CreateSessionInternal(
+        NProto::TCreateSessionInternalRequest request);
 
     NProto::TResetSessionResponse ResetSession(
         NProto::TResetSessionRequest request);
 
-    NProtoPrivate::TDestroySessionResponse DestroySession(
-        NProtoPrivate::TDestroySessionRequest request);
+    NProto::TDestroySessionInternalResponse DestroySessionInternal(
+        NProto::TDestroySessionInternalRequest request);
 
     [[nodiscard]] NProto::TError CollectStats(
         TFileSystemShardStats* stats) const;

@@ -90,7 +90,7 @@ private:
 
     void CreateSession(const TActorContext& ctx);
     void HandleCreateSessionResponse(
-        const TEvIndexTablet::TEvCreateSessionResponse::TPtr& ev,
+        const TEvIndexTablet::TEvCreateSessionInternalResponse::TPtr& ev,
         const TActorContext& ctx);
 
     void CreatePipe(const TActorContext& ctx);
@@ -352,7 +352,8 @@ void TCreateSessionActor::RejectCreateSession(
 
 void TCreateSessionActor::CreateSession(const TActorContext& ctx)
 {
-    auto request = std::make_unique<TEvIndexTablet::TEvCreateSessionRequest>();
+    auto request =
+        std::make_unique<TEvIndexTablet::TEvCreateSessionInternalRequest>();
     request->Record.SetFileSystemId(FileSystemId);
     request->Record.SetCheckpointId(CheckpointId);
     request->Record.SetRestoreClientSession(RestoreClientSession);
@@ -374,7 +375,7 @@ void TCreateSessionActor::CreateSession(const TActorContext& ctx)
 }
 
 void TCreateSessionActor::HandleCreateSessionResponse(
-    const TEvIndexTablet::TEvCreateSessionResponse::TPtr& ev,
+    const TEvIndexTablet::TEvCreateSessionInternalResponse::TPtr& ev,
     const TActorContext& ctx)
 {
     const auto* msg = ev->Get();
@@ -560,7 +561,9 @@ STFUNC(TCreateSessionActor::StateWork)
         HFunc(TEvTabletPipe::TEvClientDestroyed, HandleDisconnect);
 
         HFunc(TEvServicePrivate::TEvCreateSession, HandleCreateSession);
-        HFunc(TEvIndexTablet::TEvCreateSessionResponse, HandleCreateSessionResponse);
+        HFunc(
+            TEvIndexTablet::TEvCreateSessionInternalResponse,
+            HandleCreateSessionResponse);
         HFunc(TEvServicePrivate::TEvPingSession, HandlePingSession);
 
         default:
@@ -581,7 +584,7 @@ STFUNC(TCreateSessionActor::StateShutdown)
         IgnoreFunc(TEvents::TEvWakeup);
         IgnoreFunc(TEvTabletPipe::TEvClientConnected);
         IgnoreFunc(TEvTabletPipe::TEvClientDestroyed);
-        IgnoreFunc(TEvIndexTablet::TEvCreateSessionResponse);
+        IgnoreFunc(TEvIndexTablet::TEvCreateSessionInternalResponse);
         IgnoreFunc(TEvServicePrivate::TEvPingSession);
 
         default:

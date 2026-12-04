@@ -2519,7 +2519,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_UnconfirmedData)
 
         AssertStorageStats(tablet, 1, 0);
 
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
         runtime.DispatchEvents({}, TDuration::Seconds(1));
 
         AssertStorageStats(tablet, 0, 0);

@@ -1,7 +1,8 @@
 #include "memshard.h"
 
 #include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
-#include <cloud/filestore/private/api/protos/tablet.pb.h>
+#include <cloud/filestore/public/api/protos/node.pb.h>
+#include <cloud/filestore/public/api/protos/session.pb.h>
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
@@ -152,7 +153,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
             // Create upon access
             //
 
-            NProtoPrivate::TGetNodeAttrBatchRequest request;
+            NProto::TGetNodeAttrBatchRequest request;
             request.SetNodeId(NFileSystem::RootNodeId);
             request.AddNames("f1");
             auto response = s->GetNodeAttrBatch(request).GetValue();

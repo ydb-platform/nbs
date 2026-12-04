@@ -737,7 +737,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         TDispatchOptions options;
         options.FinalEvents = {
             TDispatchOptions::TFinalEventCondition(
-                TEvIndexTablet::EvCreateSessionRequest)
+                TEvIndexTablet::EvCreateSessionInternalRequest)
         };
         env.GetRuntime().DispatchEvents(options, TDuration::Seconds(1));
     }
@@ -760,9 +760,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
                 }
 
                 switch (event->GetTypeRewrite()) {
-                    case TEvIndexTablet::EvCreateSessionRequest: {
+                    case TEvIndexTablet::EvCreateSessionInternalRequest: {
                         fail = false;
-                        auto response = std::make_unique<TEvIndexTablet::TEvCreateSessionResponse>(
+                        using TResponse =
+                            TEvIndexTablet::TEvCreateSessionInternalResponse;
+                        auto response = std::make_unique<TResponse>(
                             MakeError(E_REJECTED, "xxx"));
 
                         runtime.Send(
@@ -805,9 +807,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
                 }
 
                 switch (event->GetTypeRewrite()) {
-                    case TEvIndexTablet::EvCreateSessionRequest: {
+                    case TEvIndexTablet::EvCreateSessionInternalRequest: {
                         fail = false;
-                        auto response = std::make_unique<TEvIndexTablet::TEvCreateSessionResponse>(
+                        using TResponse =
+                            TEvIndexTablet::TEvCreateSessionInternalResponse;
+                        auto response = std::make_unique<TResponse>(
                             MakeError(E_REJECTED, "xxx"));
 
                         runtime.Send(
@@ -880,7 +884,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
 
                     return TTestActorRuntime::EEventAction::PROCESS;
                 }
-                case TEvIndexTablet::EvCreateSessionRequest: {
+                case TEvIndexTablet::EvCreateSessionInternalRequest: {
                     session = event->Sender;
                     return TTestActorRuntime::EEventAction::PROCESS;
                 }
@@ -1490,11 +1494,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         bool fail = false;
         runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
                 switch (event->GetTypeRewrite()) {
-                    case TEvIndexTablet::EvCreateSessionRequest: {
+                    case TEvIndexTablet::EvCreateSessionInternalRequest: {
                         worker = event->Sender;
                         break;
                     }
-                    case TEvIndexTablet::EvCreateSessionResponse: {
+                    case TEvIndexTablet::EvCreateSessionInternalResponse: {
                         if (!resp && fail) {
                             resp = event;
                             return TTestActorRuntime::EEventAction::DROP;
@@ -1536,9 +1540,11 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         bool fail = false;
         runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) {
                 switch (event->GetTypeRewrite()) {
-                    case TEvIndexTablet::EvCreateSessionResponse: {
+                    case TEvIndexTablet::EvCreateSessionInternalResponse: {
                         if (fail) {
-                            auto response = std::make_unique<TEvIndexTablet::TEvCreateSessionResponse>(
+                            using TResponse = TEvIndexTablet::
+                                TEvCreateSessionInternalResponse;
+                            auto response = std::make_unique<TResponse>(
                                 MakeError(E_REJECTED, "xxx"));
                             fail = false;
                             runtime.Send(
@@ -2317,7 +2323,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
 
                         break;
                     }
-                    case TEvIndexTablet::EvCreateSessionResponse: {
+                    case TEvIndexTablet::EvCreateSessionInternalResponse: {
                         ++createSessionResponses;
 
                         if (!rescheduled) {
@@ -2397,9 +2403,10 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         runtime.SetEventFilter(
             [&] (TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event) {
             switch (event->GetTypeRewrite()) {
-                case TEvIndexTablet::EvCreateSessionResponse: {
+                case TEvIndexTablet::EvCreateSessionInternalResponse: {
                     if (!rescheduled) {
-                        auto* msg = event->Get<TEvIndexTablet::TEvCreateSessionResponse>();
+                        auto* msg = event->Get<
+                            TEvIndexTablet::TEvCreateSessionInternalResponse>();
                         *msg->Record.MutableError() = MakeError(E_TIMEOUT, "timeout");
 
                         runtime.Schedule(event, TDuration::Seconds(10), nodeIdx);
@@ -2462,9 +2469,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         auto& runtime = env.GetRuntime();
         runtime.SetObserverFunc([&] (TAutoPtr<IEventHandle>& event) mutable {
             switch (event->GetTypeRewrite()) {
-                case TEvIndexTablet::EvCreateSessionRequest: {
-                    const auto* msg =
-                        event->Get<TEvIndexTablet::TEvCreateSessionRequest>();
+                case TEvIndexTablet::EvCreateSessionInternalRequest: {
+                    const auto* msg = event->Get<
+                        TEvIndexTablet::TEvCreateSessionInternalRequest>();
                     UNIT_ASSERT_VALUES_UNEQUAL("", GetOriginFqdn(msg->Record));
                     break;
                 }
@@ -4192,7 +4199,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
                         }
                         break;
                     }
-                    case TEvIndexTablet::EvCreateSessionRequest: {
+                    case TEvIndexTablet::EvCreateSessionInternalRequest: {
                         if (blockCreateSession) {
                             return true;
                         }

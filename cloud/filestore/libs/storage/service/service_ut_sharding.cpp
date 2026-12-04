@@ -571,16 +571,16 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         TShardedFileSystemConfig fsConfig;
         CREATE_ENV_AND_SHARDED_FILESYSTEM();
 
-        TVector<NProtoPrivate::TCreateSessionResponse> responses;
+        TVector<NProto::TCreateSessionInternalResponse> responses;
 
         env.GetRuntime().SetEventFilter(
             [&] (auto& runtime, TAutoPtr<IEventHandle>& e) {
                 Y_UNUSED(runtime);
                 if (e->GetTypeRewrite() ==
-                        TEvIndexTablet::EvCreateSessionResponse)
+                        TEvIndexTablet::EvCreateSessionInternalResponse)
                 {
-                    const auto* msg =
-                        e->Get<TEvIndexTablet::TEvCreateSessionResponse>();
+                    const auto* msg = e->Get<
+                        TEvIndexTablet::TEvCreateSessionInternalResponse>();
                     responses.push_back(msg->Record);
                 }
                 return false;
@@ -817,9 +817,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
             {
                 Y_UNUSED(runtime);
                 switch (event->GetTypeRewrite()) {
-                    case TEvIndexTablet::EvDestroySessionRequest: {
+                    case TEvIndexTablet::EvDestroySessionInternalRequest: {
                         const auto* msg = event->Get<
-                            TEvIndexTablet::TEvDestroySessionRequest>();
+                            TEvIndexTablet::TEvDestroySessionInternalRequest>();
                         if (msg->Record.GetFileSystemId() ==
                             fsConfig.Shard1Id) {
                             if (!droppedDestroyPushToShard1) {

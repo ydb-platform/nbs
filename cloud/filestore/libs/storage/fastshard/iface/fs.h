@@ -2,7 +2,6 @@
 
 #include "public.h"
 
-#include <cloud/filestore/private/api/protos/tablet.pb.h>
 #include <cloud/filestore/public/api/protos/data.pb.h>
 #include <cloud/filestore/public/api/protos/locks.pb.h>
 #include <cloud/filestore/public/api/protos/node.pb.h>
@@ -20,14 +19,9 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-#define FAST_SHARD_PRIVATE_METHODS(xxx, ...)                                   \
-    xxx(GetNodeAttrBatch, __VA_ARGS__)                                         \
-    xxx(CreateSession, __VA_ARGS__)                                            \
-    xxx(DestroySession, __VA_ARGS__)                                           \
-    // FAST_SHARD_PRIVATE_METHODS
-
 #define FAST_SHARD_PUBLIC_METHODS(xxx, ...)                                    \
     xxx(GetNodeAttr, __VA_ARGS__)                                              \
+    xxx(GetNodeAttrBatch, __VA_ARGS__)                                         \
     xxx(SetNodeAttr, __VA_ARGS__)                                              \
     xxx(AccessNode, __VA_ARGS__)                                               \
     xxx(CreateNode, __VA_ARGS__)                                               \
@@ -44,7 +38,9 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
     xxx(GetNodeXAttr, __VA_ARGS__)                                             \
     xxx(SetNodeXAttr, __VA_ARGS__)                                             \
     xxx(ListNodeXAttr, __VA_ARGS__)                                            \
+    xxx(CreateSessionInternal, __VA_ARGS__)                                    \
     xxx(ResetSession, __VA_ARGS__)                                             \
+    xxx(DestroySessionInternal, __VA_ARGS__)                                   \
 // FAST_SHARD_PUBLIC_METHODS
 
 struct TFileSystemShardStats
@@ -78,7 +74,6 @@ struct IFileSystemShard
         ns::T##name##Request request) = 0;                                     \
     // FAST_SHARD_DECLARE_METHOD
 
-    FAST_SHARD_PRIVATE_METHODS(FAST_SHARD_DECLARE_METHOD, NProtoPrivate)
     FAST_SHARD_PUBLIC_METHODS(FAST_SHARD_DECLARE_METHOD, NProto)
 
 #undef FAST_SHARD_DECLARE_METHOD
