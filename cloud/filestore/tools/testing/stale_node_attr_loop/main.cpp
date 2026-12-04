@@ -12,6 +12,7 @@
 #include <util/random/random.h>
 #include <util/stream/output.h>
 #include <util/string/cast.h>
+#include <util/system/file.h>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -44,51 +45,20 @@ size_t RandomChunkSize()
     return MinChunk + RandomNumber(MaxChunk - MinChunk + 1);
 }
 
-// Write all bytes (handle partial writes)
-bool WriteAll(int fd, const std::vector<char>& data)
-{
-    size_t total = 0;
-    while (total < data.size()) {
-        ssize_t written = write(fd, data.data() + total, data.size() - total);
-        if (written < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            perror("write");
-            return false;
-        }
-        total += written;
-    }
-    return true;
-}
-
 bool RunTest(const char* filename)
 {
-    int fd = open(filename, O_CREAT | O_TRUNC | O_RDWR | O_DIRECT, 0644);
-    if (fd < 0) {
-        perror("open");
-        return false;
-    }
+    TFile file(filename, CreateAlways | RdWr | Direct);
 
     size_t totalWritten = 0;
 
     for (size_t i = 0; i < 2; i++) {
         size_t sz = RandomChunkSize();
         auto data = GenerateRandomData(sz);
-        if (!WriteAll(fd, data)) {
-            return false;
-        }
-        totalWritten += sz;
+        file.Write(data.data(), data.size());
+        totalWritten += data.size();
     }
 
-    off_t endPos = lseek(fd, 0, SEEK_END);
-    if (endPos == (off_t)-1) {
-        perror("lseek");
-        return false;
-    }
-
-    close(fd);
-
+    off_t endPos = file.Seek(0, sEnd);
     if (totalWritten != static_cast<size_t>(endPos)) {
         Cout << "Total written: " << totalWritten << " bytes\n";
         Cout << "File size (via lseek): " << endPos << " bytes\n";
@@ -121,9 +91,15 @@ int main(int argc, char** argv)
         (argc == 3 && !TryFromString<ui32>(argv[2], seconds)) || !seconds)
     {
         Cerr << "Usage: " << argv[0] << " FILE [SECONDS > 0]" << Endl;
-        return 2;
+        return EXIT_FAILURE;
     }
 
-    const char* filename = argv[1];
-    return !RunLoop(filename, seconds);
+    bool res = false;
+    try {
+        res = RunLoop(argv[1], seconds);
+    } catch (std::exception& e) {
+        Cerr << "Error: " << e.what() << "\n";
+        return EXIT_FAILURE;
+    }
+    return res ? EXIT_SUCCESS : EXIT_FAILURE;
 }
