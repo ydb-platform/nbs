@@ -369,7 +369,7 @@ NProto::TError TPageAllocator::Deallocate(
             for (ui64 j = 0; j < i; ++j) {
                 auto error2 = Bitmap->Set(
                     writeContext.Lsn,
-                    storagePageClusterIds[j],
+                    storagePageClusterIds[j] - FirstStoragePageClusterId,
                     writeContext.PageGroups);
                 Y_ABORT_UNLESS(
                     !HasError(error2),
