@@ -108,7 +108,7 @@ public:
 
     TFuture<NProto::TError> Write(
         const TVector<TPageRangeRef>& pageRanges,
-        const TVector<TBuffer>& pages) override
+        const TVector<TArrayRef<const char>>& pages) override
     {
         ui64 pageCount = 0;
         for (const auto& pageRange: pageRanges) {
@@ -127,11 +127,11 @@ public:
         }
 
         for (const auto& page: pages) {
-            if (page.Size() != PageSize) {
+            if (page.size() != PageSize) {
                 return MakeFuture(MakeError(
                     E_ARGUMENT,
                     TStringBuilder()
-                        << "a page of " << page.Size()
+                        << "a page of " << page.size()
                         << " bytes, the page size is " << PageSize));
             }
         }
@@ -143,7 +143,7 @@ public:
             }
         }
 
-        TVector<TPageRange> deviceRanges;
+        TVector<TConstPageRangeView> deviceRanges;
         deviceRanges.reserve(pageRanges.size());
 
         auto page = pages.begin();

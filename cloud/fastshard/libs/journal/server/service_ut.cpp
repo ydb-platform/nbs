@@ -79,7 +79,7 @@ struct TTestDevice final: public IDevice
     }
 
     [[nodiscard]] TFuture<NProto::TError> WritePages(
-        TVector<TPageRange> /*ranges*/) final
+        TVector<TConstPageRangeView> /*ranges*/) final
     {
         UNIT_FAIL("unexpected WritePages");
         return {};
@@ -285,7 +285,7 @@ public:
     }
 
     TFuture<NProto::TError> WriteLogRecord(
-        TVector<TPageRange> /*ranges*/,
+        TVector<TConstPageRangeView> /*ranges*/,
         ui64 /*lsn*/,
         ui64 /*prevLsn*/) final
     {
@@ -307,7 +307,8 @@ public:
         return MakeFuture<NProto::TError>();
     }
 
-    TFuture<NProto::TError> WritePages(TVector<TPageRange> /*ranges*/) final
+    TFuture<NProto::TError> WritePages(
+        TVector<TConstPageRangeView> /*ranges*/) final
     {
         ++RequestCount;
         return MakeFuture<NProto::TError>();

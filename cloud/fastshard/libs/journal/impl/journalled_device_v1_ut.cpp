@@ -1,5 +1,7 @@
 #include "journalled_device_v1.h"
 
+#include "ut_helpers.h"
+
 #include <cloud/fastshard/libs/journal/iface/device.h>
 #include <cloud/fastshard/libs/journal/iface/journalled_device.h>
 
@@ -30,10 +32,10 @@ struct TTestDevice final: public IDevice
     }
 
     [[nodiscard]] TFuture<NProto::TError> WritePages(
-        TVector<TPageRange> ranges) final
+        TVector<TConstPageRangeView> ranges) final
     {
         ++WritePagesCount;
-        LastWrittenRanges = std::move(ranges);
+        LastWrittenRanges = CopyPageRanges(ranges);
 
         return MakeFuture(WritePagesError);
     }
@@ -76,7 +78,7 @@ struct TFixture: public NUnitTest::TBaseFixture
         range.FirstPageNo = 0x10;
         range.Pages.push_back(MakePage('A'));
 
-        return Device->WriteLogRecord(std::move(ranges), lsn, prevLsn)
+        return Device->WriteLogRecord(MakePageRangeViews(ranges), lsn, prevLsn)
             .GetValueSync();
     }
 };
@@ -131,7 +133,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceTest)
         ranges[0].Pages.push_back(MakePage('A'));
         ranges[0].Pages.push_back(MakePage('B'));
 
-        const auto error = Device->WritePages(std::move(ranges)).GetValueSync();
+        const auto error =
+            Device->WritePages(MakePageRangeViews(ranges)).GetValueSync();
         UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
 
         UNIT_ASSERT_VALUES_EQUAL(1, DataStore->WritePagesCount);
@@ -160,7 +163,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceTest)
         ranges[0].FirstPageNo = 0x10;
         ranges[0].Pages.push_back(MakePage('A'));
 
-        const auto error = Device->WritePages(std::move(ranges)).GetValueSync();
+        const auto error =
+            Device->WritePages(MakePageRangeViews(ranges)).GetValueSync();
         UNIT_ASSERT_VALUES_EQUAL_C(E_IO, error.GetCode(), FormatError(error));
     }
 }

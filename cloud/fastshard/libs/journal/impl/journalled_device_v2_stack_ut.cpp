@@ -188,10 +188,11 @@ struct TRecordingDevice final: public IDevice
         return Impl->ReadPages(std::move(rangeViews));
     }
 
-    TFuture<NProto::TError> WritePages(TVector<TPageRange> ranges) override
+    TFuture<NProto::TError> WritePages(
+        TVector<TConstPageRangeView> ranges) override
     {
         with_lock (Mutex) {
-            Writes.push_back(ranges);
+            Writes.push_back(CopyPageRanges(ranges));
         }
 
         return Impl->WritePages(std::move(ranges));
@@ -316,7 +317,9 @@ struct TFixture: public NUnitTest::TBaseFixture
 
     ui32 WriteRecord(ui64 lsn, ui64 prevLsn, char tag, const TGroups& groups)
     {
-        return Device->WriteLogRecord(MakeRanges(tag, groups), lsn, prevLsn)
+        const auto ranges = MakeRanges(tag, groups);
+
+        return Device->WriteLogRecord(MakePageRangeViews(ranges), lsn, prevLsn)
             .GetValueSync()
             .GetCode();
     }
@@ -324,8 +327,10 @@ struct TFixture: public NUnitTest::TBaseFixture
     void
     WriteRecordOrFail(ui64 lsn, ui64 prevLsn, char tag, const TGroups& groups)
     {
+        const auto ranges = MakeRanges(tag, groups);
+
         const auto error =
-            Device->WriteLogRecord(MakeRanges(tag, groups), lsn, prevLsn)
+            Device->WriteLogRecord(MakePageRangeViews(ranges), lsn, prevLsn)
                 .GetValueSync();
 
         UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
@@ -389,8 +394,10 @@ struct TFixture: public NUnitTest::TBaseFixture
     // Writes the pages the device held before the journal ever saw it.
     void FillDataDevice(const TGroups& groups, char tag)
     {
+        const auto ranges = MakeRanges(tag, groups);
+
         const auto error =
-            DataDevice->WritePages(MakeRanges(tag, groups)).GetValueSync();
+            DataDevice->WritePages(MakePageRangeViews(ranges)).GetValueSync();
 
         UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
     }
@@ -745,8 +752,9 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2StackTest)
     Y_UNIT_TEST_F(ShouldAckOutOfOrderRecordOnceChainCloses, TFixture)
     {
         // the record arrives before the one it chains from
-        auto second =
-            Device->WriteLogRecord(MakeRanges('B', {{20, 1}}), 2, 1);
+        // the test keeps the pages until the write is done
+        const auto ranges = MakeRanges('B', {{20, 1}});
+        auto second = Device->WriteLogRecord(MakePageRangeViews(ranges), 2, 1);
 
         Sleep(TDuration::MilliSeconds(200));
 
