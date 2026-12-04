@@ -978,7 +978,7 @@ void TVolumeActor::ForwardRequest(
      *  It is important to validate the request before splitting it between
      *  partitions
      */
-    if constexpr (std::is_same_v<TMethod, TEvVolume::TCheckRangeMethod>) {
+    if constexpr (IsCheckRangeMethod<TMethod>) {
         if (auto error = ValidateBlocksCount(
                 msg->Record.GetBlocksCount(),
                 Config->GetBytesPerStripe(),

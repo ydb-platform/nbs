@@ -430,8 +430,7 @@ void TMultiPartitionRequestActor<TMethod>::HandlePartitionResponse(
     const ui32 requestNo = ev->Cookie;
 
     // CheckRange reports the failed ranges of every partition.
-    constexpr bool waitsForAllPartitions =
-        std::is_same_v<TMethod, TEvVolume::TCheckRangeMethod>;
+    constexpr bool waitsForAllPartitions = IsCheckRangeMethod<TMethod>;
     const bool repliesWithThisFailure =
         !waitsForAllPartitions && HasError(msg->GetError());
 
