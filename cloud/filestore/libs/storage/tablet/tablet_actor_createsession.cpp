@@ -587,6 +587,97 @@ void TIndexTabletActor::CompleteTx_CreateSession(
         std::move(shardIds));
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
+void TIndexTabletActor::HandleCreateSessions(
+    const TEvIndexTablet::TEvCreateSessionsRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    auto* msg = ev->Get();
+
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "%s CreateSessions: %d sessions",
+        LogTag.c_str(),
+        msg->Record.SessionsSize());
+
+    auto requestInfo = CreateRequestInfo(
+        ev->Sender,
+        ev->Cookie,
+        msg->CallContext);
+    requestInfo->StartedTs = ctx.Now();
+
+    AddInFlightRequest<TEvIndexTablet::TCreateSessionsMethod>(*requestInfo);
+
+    ExecuteTx<TCreateSessions>(
+        ctx,
+        std::move(requestInfo),
+        std::move(msg->Record));
+}
+
+bool TIndexTabletActor::PrepareTx_CreateSessions(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxIndexTablet::TCreateSessions& args)
+{
+    Y_UNUSED(ctx);
+    Y_UNUSED(tx);
+    Y_UNUSED(args);
+
+    return true;
+}
+
+void TIndexTabletActor::ExecuteTx_CreateSessions(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxIndexTablet::TCreateSessions& args)
+{
+    for (auto& session: args.Sessions) {
+        ExecuteTx_CreateSession(ctx, tx, session);
+    }
+}
+
+void TIndexTabletActor::CompleteTx_CreateSessions(
+    const TActorContext& ctx,
+    TTxIndexTablet::TCreateSessions& args)
+{
+    RemoveInFlightRequest(*args.RequestInfo);
+
+    // CreateSession drops the unconfirmed data of a session which it recovers
+    // (SessionInterrupted). This request doesn't: its sender is not a client
+    // which has connected anew.
+
+    NProto::TError error;
+    for (const auto& session: args.Sessions) {
+        // A session which can't be created doesn't prevent the creation of
+        // the other ones, but the sender should know that it hasn't created
+        // all of them.
+        if (HasError(session.Error)) {
+            LOG_WARN(ctx, TFileStoreComponents::TABLET,
+                "%s CreateSessions: failed to create session c:%s, s:%s (%s)",
+                LogTag.c_str(),
+                GetClientId(session.Request).c_str(),
+                GetSessionId(session.Request).c_str(),
+                FormatError(session.Error).c_str());
+
+            if (!HasError(error)) {
+                error = session.Error;
+            }
+        }
+    }
+
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "%s CreateSessions completed: %lu sessions (%s)",
+        LogTag.c_str(),
+        args.Sessions.size(),
+        FormatError(error).c_str());
+
+    auto response =
+        std::make_unique<TEvIndexTablet::TEvCreateSessionsResponse>(error);
+    NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 void TIndexTabletActor::HandleSyncShardSessions(
     const TEvIndexTabletPrivate::TEvSyncShardSessionsRequest::TPtr& ev,
     const NActors::TActorContext& ctx)
