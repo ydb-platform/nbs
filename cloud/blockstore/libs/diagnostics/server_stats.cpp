@@ -460,7 +460,8 @@ void TServerStats::RequestCompleted(
             errorKind,
             errorFlags,
             req.Unaligned,
-            responseSentCycles);
+            responseSentCycles,
+            req.LowPriorityBlobStorageIO);
 
         if (calcMaxTime == ECalcMaxTime::DISABLE) {
             maxTimeSuppressedMessage = ", Warning! MaxTime calculation suppressed";
@@ -664,7 +665,8 @@ void TServerStats::AddIncompleteRequest(
     if (metricRequest.VolumeInfo) {
         metricRequest.VolumeInfo->AddIncompleteStats(
             metricRequest.RequestType,
-            time);
+            time,
+            metricRequest.LowPriorityBlobStorageIO);
     }
 }
 

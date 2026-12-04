@@ -28,6 +28,7 @@ struct TMetricRequest
     TInstant RequestTimestamp;
     bool Unaligned = false;
     bool CellRequest = false;
+    bool LowPriorityBlobStorageIO = false;
     NProto::EVolumeAccessMode AccessMode =
         NProto::EVolumeAccessMode::VOLUME_ACCESS_READ_WRITE;
     NProto::EVolumeMountMode MountMode =

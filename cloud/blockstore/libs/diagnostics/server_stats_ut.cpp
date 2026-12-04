@@ -16,6 +16,8 @@
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
 
+#include <util/datetime/cputimer.h>
+
 namespace NCloud::NBlockStore {
 
 namespace {
@@ -448,6 +450,86 @@ Y_UNIT_TEST_SUITE(TServerStatsTest)
             ->GetCounters()
             ->GetSubgroup("request", "DescribeVolume")
             ->GetCounter("Errors")->Val());
+    }
+
+    Y_UNIT_TEST(ShouldNotTrackDownDisksForLowPriorityReads)
+    {
+        TLog log;
+
+        auto timer = std::make_shared<TTestTimer>();
+        auto monitoring = CreateMonitoringServiceStub();
+
+        auto serverGroup =
+            monitoring->GetCounters()->GetSubgroup("counters", "blockstore");
+
+        auto serverStats = CreateServerStats(
+            std::make_shared<TTestDumpable>(),
+            std::make_shared<TDiagnosticsConfig>(),
+            monitoring,
+            CreateProfileLogStub(),
+            CreateServerRequestStats(
+                serverGroup,
+                timer,
+                EHistogramCounterOption::ReportMultipleCounters,
+                {}),
+            CreateVolumeStats(
+                monitoring,
+                {},
+                EVolumeStatsType::EServerStats,
+                timer));
+
+        NProto::TVolume volume;
+        volume.SetDiskId("volume");
+        volume.SetStorageMediaKind(NProto::STORAGE_MEDIA_SSD);
+        volume.SetBlockSize(4096);
+        volume.SetCloudId("cloud");
+        volume.SetFolderId("folder");
+        serverStats->MountVolume(volume, "client", "instance");
+
+        auto downDisks = serverGroup->GetSubgroup("component", "server")
+                             ->GetCounter("DownDisks");
+
+        auto startSlowRead = [&](TMetricRequest& request)
+        {
+            serverStats->PrepareMetricRequest(
+                request,
+                "client",
+                "volume",
+                0,
+                4096,
+                false);
+
+            auto callContext = MakeIntrusive<TCallContext>();
+            serverStats->RequestStarted(log, request, *callContext, "");
+            callContext->SetRequestStartedCycles(
+                callContext->GetRequestStartedCycles() -
+                DurationToCyclesSafe(TDuration::Seconds(30)));
+            return callContext;
+        };
+
+        TMetricRequest lowPriorityRead{EBlockStoreRequest::ReadBlocks};
+        lowPriorityRead.LowPriorityBlobStorageIO = true;
+        auto callContext = startSlowRead(lowPriorityRead);
+
+        serverStats->AddIncompleteRequest(
+            *callContext,
+            lowPriorityRead,
+            TRequestTime{
+                .TotalTime = TDuration::Seconds(30),
+                .ExecutionTime = TDuration::Seconds(30)});
+        serverStats->UpdateStats(true);
+        UNIT_ASSERT_VALUES_EQUAL(0, downDisks->Val());
+
+        serverStats->RequestCompleted(log, lowPriorityRead, *callContext, {});
+        serverStats->UpdateStats(true);
+        UNIT_ASSERT_VALUES_EQUAL(0, downDisks->Val());
+
+        TMetricRequest read{EBlockStoreRequest::ReadBlocks};
+        callContext = startSlowRead(read);
+
+        serverStats->RequestCompleted(log, read, *callContext, {});
+        serverStats->UpdateStats(true);
+        UNIT_ASSERT_VALUES_EQUAL(1, downDisks->Val());
     }
 
     Y_UNIT_TEST(ShouldReportIncompleteStartEndpointByMountAndAccessMode)
