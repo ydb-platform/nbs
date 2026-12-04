@@ -19,7 +19,7 @@ namespace {
 
 constexpr ui32 MaxFrameSize = 256_MB;
 
-const auto RetryDelay = TDuration::MilliSeconds(200);
+constexpr auto RetryDelay = TDuration::MilliSeconds(200);
 
 NProto::TError MakeSystemError(const TString& what, int error)
 {
@@ -371,7 +371,7 @@ TResultOrError<std::unique_ptr<TSyncClient>> TSyncClient::Connect(
                                      << ": " << CurrentExceptionMessage());
             }
             // The hub may still be starting
-            SleepUntil(Min(deadline, now + retryDelay));
+            SleepUntil(Min(deadline, now + RetryDelay));
         }
     }
 
