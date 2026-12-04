@@ -1267,4 +1267,15 @@ void TVolumeActor::HandleSetVhostDiscardFlagResponse(
     }
 }
 
+void TVolumeActor::HandleTidyUpPartitions(
+    const TEvVolume::TEvTidyUpPartitionsRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    auto requestInfo = CreateRequestInfo(
+        ev->Sender,
+        ev->Cookie,
+        ev->Get()->CallContext);
+    ExecuteTx<TTidyUpPartitions>(ctx, std::move(requestInfo));
+}
+
 }   // namespace NCloud::NBlockStore::NStorage
