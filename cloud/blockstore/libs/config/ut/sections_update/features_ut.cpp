@@ -59,7 +59,7 @@ Y_UNIT_TEST_SUITE(TFeaturesConfigSectionTest)
             "duplicate-dynamic-C-cloud");
 
         const auto result =
-            MergeBlockstoreConfigSources(staticConfig, dynamicConfig);
+            MergeBlockstoreConfigProtos(staticConfig, dynamicConfig);
 
         UNIT_ASSERT_VALUES_EQUAL(3, result.GetFeatures().FeaturesSize());
 

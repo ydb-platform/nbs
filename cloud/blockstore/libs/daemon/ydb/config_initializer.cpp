@@ -72,7 +72,7 @@ TConfigInitializerYdb::BuildCurrentBlockstoreConfig() const
     }
     if (StorageConfig) {
         config.MutableStorageService()->CopyFrom(
-            StorageConfig->GetEffectiveStorageConfigProto());
+            *StorageConfig->GetRwStorageConfigProto());
     }
     if (DiskRegistryProxyConfig) {
         config.MutableDiskRegistryProxy()->CopyFrom(
@@ -415,7 +415,7 @@ void TConfigInitializerYdb::ApplyServerAppConfig(const TString& text)
     }
     if (StorageConfig) {
         ApplyStorageServiceConfig(
-            ProtoToText(StorageConfig->GetEffectiveStorageConfigProto()));
+            ProtoToText(*StorageConfig->GetRwStorageConfigProto()));
     }
     ApplyRootKmsConfig(ProtoToText(RootKmsConfig));
 }

@@ -1,9 +1,21 @@
 /*******************************************************************************
 
-Blockstore configuration construction and source processing. Startup and runtime
-factories build independently owned configurations; runtime updates follow the
-field markers. Callers publish completed configurations and update live ICB
-defaults separately.
+Blockstore configuration construction and source processing.
+
+  * Startup and runtime factories retain the accepted sections of each
+    publication.
+
+  * Runtime updates follow proto field markers (see
+    cloud/storage/core/libs/config/runtime_config.h).
+
+  * Callers build the runtime snapshot, then apply the update in this order.
+
+    1. Apply the accepted RW values and feature rules to the shared
+       TStorageConfig.
+    2. Update the shared ICB defaults from the snapshot's StorageServiceConfig.
+       Use compiled-in defaults for unset fields. Reset ICB overrides for RW
+       parameters whose defaults changed.
+    3. Publish the new snapshot.
 
 *******************************************************************************/
 
@@ -34,6 +46,29 @@ struct TBlockstoreConfigExtraParameters
         // the throughput is not specified.
         ui32 NetworkMbitThroughput = 0;
     } DiskAgent;
+};
+
+// Blockstore configuration build result.
+// Some fields may remain unset depending on how the configuration is built.
+struct TBlockstoreConfigBuildResult
+{
+    // Merged startup proto before ICB overrides.
+    // Empty for factories that do not merge configuration sources.
+    NProto::TBlockstoreConfig Proto;
+
+    // Newly constructed configuration; non-null.
+    IBlockstoreConfigMutablePtr Config;
+
+    // New mutable storage configuration held by Config; non-null.
+    NStorage::TStorageConfigMutablePtr StorageConfig;
+
+    // Presence of known top-level fields in the normalized startup dynamic
+    // source; false for factories that do not process dynamic sources.
+    bool HasDynamicOverrides = false;
+
+    // Static-only fields removed during startup normalization.
+    // Empty for factories that do not normalize dynamic configuration.
+    NConfig::TConfigPreparationDiagnostics NormalizationDiagnostics;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -69,7 +104,7 @@ bool IsPrivateDatabaseConfigEnabled(
 //      NormalizeDynamicBlockstoreConfig() using the same staticConfig.
 //      For preparation, use nullptr at startup or the last accepted dynamic
 //      source at runtime.
-NProto::TBlockstoreConfig MergeBlockstoreConfigSources(
+NProto::TBlockstoreConfig MergeBlockstoreConfigProtos(
     const NProto::TBlockstoreConfig& staticConfig,
     const NProto::TBlockstoreConfig& dynamicConfig);
 
@@ -85,13 +120,14 @@ TBlockstoreConfigExtraParameters GetBlockstoreConfigExtraParameters(
 //      operator overrides are left unchanged.
 // extraParameters - parameters not stored in the configuration proto.
 //
-// Returns - A new, non-null configuration.
-IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
+// Returns - The new Config and its mutable StorageConfig.
+//      Other result fields retain their default values.
+TBlockstoreConfigBuildResult MakeBlockstoreConfig(
     const NProto::TBlockstoreConfig& config,
     NStorage::TStorageConfigControlsPtr controls,
     TBlockstoreConfigExtraParameters extraParameters);
 
-// Build a configuration.
+// Build a configuration with a TStorageConfig copy.
 //
 // config - Complete proto for Features and all sections except Storage and
 //      DiskAgent; used as supplied.
@@ -101,30 +137,25 @@ IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
 // diskAgentConfig - Source of the DiskAgent configuration and its
 //      non-protobuf parameters
 //
-// Returns - A new, non-null configuration.
-IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
+// Returns - The new Config and its mutable StorageConfig.
+//      Other result fields retain their default values.
+TBlockstoreConfigBuildResult MakeBlockstoreConfig(
     const NProto::TBlockstoreConfig& config,
     const NStorage::TStorageConfig& storageConfig,
     const NStorage::TDiskAgentConfig& diskAgentConfig);
 
-// Blockstore configuration built from static and normalized dynamic sources.
-// The result owns the merged proto and independently constructed wrappers.
-struct TBlockstoreConfigBuildResult
-{
-    // Merged proto before ICB overrides; owned by this result.
-    NProto::TBlockstoreConfig Proto;
-
-    // Wrappers built from Proto, sharing the supplied ICB controls; non-null.
-    // Later changes to Proto do not change these wrappers.
-    IBlockstoreConfigMutablePtr Config;
-
-    // Presence of any known top-level field in the normalized dynamic source.
-    bool HasDynamicOverrides = false;
-
-    // Static-only fields removed from the supplied dynamic source; owned by
-    // this result and independent of the merged proto.
-    NConfig::TConfigPreparationDiagnostics NormalizationDiagnostics;
-};
+// Build a configuration with a shared TStorageConfig.
+//
+// config - Complete proto for the configuration sections, including
+//      StorageServiceConfig and FeaturesConfig.
+// sharedStorageConfig - Non-null TStorageConfig shared between configurations.
+// extraParameters - parameters not stored in the configuration proto.
+//
+// Returns - A new, non-null configuration.
+IBlockstoreConfigMutablePtr MakeBlockstoreConfig(
+    const NProto::TBlockstoreConfig& config,
+    NStorage::TStorageConfigPtr sharedStorageConfig,
+    TBlockstoreConfigExtraParameters extraParameters);
 
 // Build a startup configuration by merging static and dynamic sources.
 // Accept startup values regardless of runtime-update markers.
@@ -175,8 +206,8 @@ NConfig::TConfigPreparationDiagnostics PrepareRuntimeBlockstoreConfig(
 // dynamicConfig - Dynamic configuration prepared with
 //      PrepareDynamicConfigSectionsUpdate() using the last accepted dynamic
 //      source.
-// controls - Shared live ICB controls for Storage; non-null. Defaults and
-//      operator overrides are left unchanged.
+// sharedStorageConfig - Non-null TStorageConfig retained by the returned
+//      snapshot.
 // extraParameters - parameters not stored in the configuration proto.
 // diagnostics - Combined report from normalization and runtime filtering.
 //      Replaced when a configuration is returned; preserved if creation fails.
@@ -186,7 +217,7 @@ IBlockstoreConfigMutablePtr MakeRuntimeBlockstoreConfig(
     const NProto::TBlockstoreConfig& staticConfig,
     const NProto::TBlockstoreConfig& startupConfig,
     const NProto::TBlockstoreConfig& dynamicConfig,
-    NStorage::TStorageConfigControlsPtr controls,
+    NStorage::TStorageConfigPtr sharedStorageConfig,
     TBlockstoreConfigExtraParameters extraParameters,
     NConfig::TConfigPreparationDiagnostics& diagnostics);
 
