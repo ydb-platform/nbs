@@ -389,12 +389,18 @@ void TIndexTabletActor::BeforeDie(const TActorContext& ctx)
     }
 }
 
+// The executor broke and detaches the tablet. Happens due to
+// - local db read/compaction/tx errors(like too large write)
 void TIndexTabletActor::OnDetach(const TActorContext& ctx)
 {
     BeforeDie(ctx);
     Die(ctx);
 }
 
+// The system tablet actor declared the tablet dead. Happens due to
+// - Blobstorage write/tx commit errors
+// - Hive/Local stopping the tablet
+// - Suicide/Poison pill event
 void TIndexTabletActor::OnTabletDead(
     TEvTablet::TEvTabletDead::TPtr& ev,
     const TActorContext& ctx)
