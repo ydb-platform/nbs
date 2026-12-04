@@ -89,9 +89,10 @@ func (t *collectSnapshotsTask) Run(
 
 		for _, snapshot := range snapshotsToScheduleDeletionFor {
 			idempotencyKey := fmt.Sprintf(
-				"%v_%v",
+				"%v_%v_%v",
 				selfTaskID,
 				snapshot.SnapshotId,
+				snapshot.DeletingAt.AsTime().UnixMicro(),
 			)
 
 			taskID, err := t.scheduler.ScheduleTask(

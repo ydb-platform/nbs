@@ -18,14 +18,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/ydb-platform/ydb-go-sdk/v3"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	dataplane_common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/common"
 	snapshot_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/config"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/schema"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/test"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	tasks_common "github.com/ydb-platform/nbs/cloud/tasks/common"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"github.com/ydb-platform/nbs/cloud/tasks/metrics/mocks"
@@ -3020,4 +3023,112 @@ func TestGetQueuedChunksToBackupReadsShardRangeAfterCursor(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Empty(t, got)
+}
+
+func TestListSnapshots(t *testing.T) {
+	f := createFixture(t, false /* backupEnabled */)
+	defer f.teardown()
+
+	for _, snapshotID := range []string{"creating", "ready", "deleting"} {
+		_, err := f.storage.CreateSnapshot(f.ctx, SnapshotMeta{ID: snapshotID})
+		require.NoError(t, err)
+	}
+
+	err := f.storage.SnapshotCreated(f.ctx, "ready", 0, 0, 0, nil)
+	require.NoError(t, err)
+	_, err = f.storage.DeletingSnapshot(f.ctx, "deleting", "task")
+	require.NoError(t, err)
+
+	creatingAndReady := []SnapshotStatus{
+		SnapshotStatusCreating,
+		SnapshotStatusReady,
+	}
+
+	snapshots, err := f.storage.ListSnapshots(f.ctx, creatingAndReady)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		map[SnapshotStatus]tasks_common.StringSet{
+			SnapshotStatusCreating: tasks_common.NewStringSet("creating"),
+			SnapshotStatusReady:    tasks_common.NewStringSet("ready"),
+		},
+		snapshots,
+	)
+
+	snapshots, err = f.storage.ListSnapshots(
+		f.ctx,
+		[]SnapshotStatus{SnapshotStatusCreating},
+	)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		map[SnapshotStatus]tasks_common.StringSet{
+			SnapshotStatusCreating: tasks_common.NewStringSet("creating"),
+		},
+		snapshots,
+	)
+
+	err = f.storage.SnapshotCreated(f.ctx, "creating", 0, 0, 0, nil)
+	require.NoError(t, err)
+
+	snapshots, err = f.storage.ListSnapshots(f.ctx, creatingAndReady)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		map[SnapshotStatus]tasks_common.StringSet{
+			SnapshotStatusCreating: tasks_common.NewStringSet(),
+			SnapshotStatusReady:    tasks_common.NewStringSet("creating", "ready"),
+		},
+		snapshots,
+	)
+}
+
+func TestClearDeletingSnapshotsWithKeyOfAnotherDeletion(t *testing.T) {
+	f := createFixture(t, false /* backupEnabled */)
+	defer f.teardown()
+
+	_, err := f.storage.CreateSnapshot(f.ctx, SnapshotMeta{ID: "snapshot"})
+	require.NoError(t, err)
+
+	_, err = f.storage.DeletingSnapshot(f.ctx, "snapshot", "task")
+	require.NoError(t, err)
+
+	deletingBefore := time.Now().Add(time.Hour)
+
+	toDelete, err := f.storage.GetSnapshotsToDelete(f.ctx, deletingBefore, 100500)
+	require.NoError(t, err)
+	require.Equal(t, 1, len(toDelete))
+	require.Equal(t, "snapshot", toDelete[0].SnapshotId)
+
+	otherKey := &protos.DeletingSnapshotKey{
+		DeletingAt: timestamppb.New(
+			toDelete[0].DeletingAt.AsTime().Add(-time.Second),
+		),
+		SnapshotId: "snapshot",
+	}
+	err = f.storage.ClearDeletingSnapshots(
+		f.ctx,
+		[]*protos.DeletingSnapshotKey{otherKey},
+	)
+	require.NoError(t, err)
+
+	snapshotMeta, err := f.storage.GetSnapshotMeta(f.ctx, "snapshot")
+	require.NoError(t, err)
+	require.NotNil(t, snapshotMeta)
+
+	toDelete, err = f.storage.GetSnapshotsToDelete(f.ctx, deletingBefore, 100500)
+	require.NoError(t, err)
+	require.Equal(t, 1, len(toDelete))
+	require.Equal(t, "snapshot", toDelete[0].SnapshotId)
+
+	err = f.storage.ClearDeletingSnapshots(f.ctx, toDelete)
+	require.NoError(t, err)
+
+	snapshotMeta, err = f.storage.GetSnapshotMeta(f.ctx, "snapshot")
+	require.NoError(t, err)
+	require.Nil(t, snapshotMeta)
+
+	toDelete, err = f.storage.GetSnapshotsToDelete(f.ctx, deletingBefore, 100500)
+	require.NoError(t, err)
+	require.Empty(t, toDelete)
 }

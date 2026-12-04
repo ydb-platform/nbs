@@ -277,10 +277,12 @@ func (s *StorageMock) GetIncremental(
 
 func (s *StorageMock) ListSnapshots(
 	ctx context.Context,
-) (tasks_common.StringSet, error) {
+	statuses []storage.SnapshotStatus,
+) (map[storage.SnapshotStatus]tasks_common.StringSet, error) {
 
-	args := s.Called(ctx)
-	return args.Get(0).(tasks_common.StringSet), args.Error(1)
+	args := s.Called(ctx, statuses)
+	res, _ := args.Get(0).(map[storage.SnapshotStatus]tasks_common.StringSet)
+	return res, args.Error(1)
 }
 
 ////////////////////////////////////////////////////////////////////////////////

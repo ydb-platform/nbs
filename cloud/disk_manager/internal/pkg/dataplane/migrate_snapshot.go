@@ -48,12 +48,13 @@ func (t *migrateSnapshotTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	srcMeta, err := t.srcStorage.CheckSnapshotReady(
-		ctx,
-		t.request.SrcSnapshotId,
-	)
+	srcMeta, err := t.getReadySrcSnapshotMeta(ctx)
 	if err != nil {
 		return err
+	}
+
+	if srcMeta == nil {
+		return nil
 	}
 
 	t.state.ChunkCount = srcMeta.ChunkCount
@@ -62,7 +63,7 @@ func (t *migrateSnapshotTask) Run(
 	// deletes the checkpoint. Incrementality is not preserved: the snapshot is
 	// an independent full one, so it gets no base here and never becomes a
 	// base for the next snapshot of the disk.
-	_, err = t.dstStorage.CreateSnapshot(
+	dstMeta, err := t.dstStorage.CreateSnapshot(
 		ctx,
 		storage.SnapshotMeta{
 			BlockSize:    srcMeta.BlockSize,
@@ -75,7 +76,11 @@ func (t *migrateSnapshotTask) Run(
 		},
 	)
 	if err != nil {
-		return err
+		return t.handleMigrationError(ctx, err)
+	}
+
+	if dstMeta.Ready {
+		return nil
 	}
 
 	source := snapshot.NewSnapshotSource(
@@ -85,7 +90,7 @@ func (t *migrateSnapshotTask) Run(
 	defer source.Close(ctx)
 
 	target := snapshot.NewSnapshotTarget(
-		execCtx.GetTaskID(),
+		dstMeta.CreateTaskID,
 		t.request.SrcSnapshotId,
 		t.dstStorage,
 		true, // ignoreZeroChunks
@@ -132,7 +137,18 @@ func (t *migrateSnapshotTask) Run(
 		},
 	)
 	if err != nil {
+		return t.handleMigrationError(ctx, err)
+	}
+
+	// A snapshot leaves the ready state before its data is deleted. So if it
+	// is still ready here, all its chunks were intact while they were read.
+	srcMeta, err = t.getReadySrcSnapshotMeta(ctx)
+	if err != nil {
 		return err
+	}
+
+	if srcMeta == nil {
+		return nil
 	}
 
 	t.state.MilestoneChunkIndex = t.state.ChunkCount
@@ -155,7 +171,7 @@ func (t *migrateSnapshotTask) Run(
 	t.state.TransferredDataSize =
 		uint64(t.state.TransferredChunkCount) * chunkSize
 
-	return t.dstStorage.SnapshotCreated(
+	err = t.dstStorage.SnapshotCreated(
 		ctx,
 		t.request.SrcSnapshotId,
 		size,
@@ -163,6 +179,11 @@ func (t *migrateSnapshotTask) Run(
 		t.state.ChunkCount,
 		srcMeta.Encryption,
 	)
+	if err != nil {
+		return t.handleMigrationError(ctx, err)
+	}
+
+	return nil
 }
 
 func (t *migrateSnapshotTask) Cancel(
@@ -170,8 +191,9 @@ func (t *migrateSnapshotTask) Cancel(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	_, err := t.dstStorage.DeletingSnapshot(ctx, t.request.SrcSnapshotId, execCtx.GetTaskID())
-	return err
+	// The destination row is left for the next attempt. If the snapshot is
+	// deleted, dataplane.MigrateSnapshotDatabaseTask marks the row as deleting.
+	return nil
 }
 
 func (t *migrateSnapshotTask) GetMetadata(
@@ -191,7 +213,55 @@ func (t *migrateSnapshotTask) GetResponse() proto.Message {
 	}
 }
 
+func (t *migrateSnapshotTask) IgnoreRetryLimit() bool {
+	return true
+}
+
 ////////////////////////////////////////////////////////////////////////////////
+
+func (t *migrateSnapshotTask) getReadySrcSnapshotMeta(
+	ctx context.Context,
+) (*storage.SnapshotMeta, error) {
+
+	srcMeta, err := t.srcStorage.GetSnapshotMeta(ctx, t.request.SrcSnapshotId)
+	if err != nil {
+		return nil, err
+	}
+
+	if srcMeta == nil || !srcMeta.Ready {
+		logging.Info(
+			ctx,
+			"snapshot %v is deleted in the source",
+			t.request.SrcSnapshotId,
+		)
+		return nil, nil
+	}
+
+	return srcMeta, nil
+}
+
+func (t *migrateSnapshotTask) handleMigrationError(
+	ctx context.Context,
+	migrationErr error,
+) error {
+
+	srcMeta, err := t.getReadySrcSnapshotMeta(ctx)
+	if err != nil {
+		return err
+	}
+
+	if srcMeta == nil {
+		logging.Info(
+			ctx,
+			"migration of deleted snapshot %v ended with: %v",
+			t.request.SrcSnapshotId,
+			migrationErr,
+		)
+		return nil
+	}
+
+	return migrationErr
+}
 
 func (t *migrateSnapshotTask) saveProgress(
 	ctx context.Context,

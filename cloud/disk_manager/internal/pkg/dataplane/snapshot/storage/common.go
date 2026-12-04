@@ -12,27 +12,27 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-type snapshotStatus uint32
+type SnapshotStatus uint32
 
-func (s *snapshotStatus) UnmarshalYDB(res persistence.RawValue) error {
-	*s = snapshotStatus(res.Int64())
+func (s *SnapshotStatus) UnmarshalYDB(res persistence.RawValue) error {
+	*s = SnapshotStatus(res.Int64())
 	return nil
 }
 
 // NOTE: These values are stored in DB, do not shuffle them around.
 const (
-	snapshotStatusCreating snapshotStatus = iota
-	snapshotStatusReady    snapshotStatus = iota
-	snapshotStatusDeleting snapshotStatus = iota
+	SnapshotStatusCreating SnapshotStatus = iota
+	SnapshotStatusReady    SnapshotStatus = iota
+	SnapshotStatusDeleting SnapshotStatus = iota
 )
 
-func snapshotStatusToString(status snapshotStatus) string {
+func snapshotStatusToString(status SnapshotStatus) string {
 	switch status {
-	case snapshotStatusCreating:
+	case SnapshotStatusCreating:
 		return "creating"
-	case snapshotStatusReady:
+	case SnapshotStatusReady:
 		return "ready"
-	case snapshotStatusDeleting:
+	case SnapshotStatusDeleting:
 		return "deleting"
 	}
 
@@ -62,7 +62,7 @@ type snapshotState struct {
 	backupTaskID      string
 	encryptionMode    uint32
 	encryptionKeyHash []byte
-	status            snapshotStatus
+	status            SnapshotStatus
 	// See SnapshotMeta.ExcludedFromIncrementalChain.
 	excludedFromIncrementalChain bool
 }
@@ -94,7 +94,7 @@ func (s *snapshotState) toSnapshotMeta() *SnapshotMeta {
 				KeyHash: s.encryptionKeyHash,
 			},
 		},
-		Ready:                        s.status == snapshotStatusReady,
+		Ready:                        s.status == SnapshotStatusReady,
 		ExcludedFromIncrementalChain: s.excludedFromIncrementalChain,
 	}
 }

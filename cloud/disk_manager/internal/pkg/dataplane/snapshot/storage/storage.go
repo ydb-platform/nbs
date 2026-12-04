@@ -196,7 +196,11 @@ type Storage interface {
 		disk *types.Disk,
 	) (snapshotID string, checkpointID string, err error)
 
-	ListSnapshots(ctx context.Context) (tasks_common.StringSet, error)
+	// Returns the ids of the snapshots that have one of the given statuses.
+	ListSnapshots(
+		ctx context.Context,
+		statuses []SnapshotStatus,
+	) (map[SnapshotStatus]tasks_common.StringSet, error)
 
 	EnqueueBackupChunks(
 		ctx context.Context,

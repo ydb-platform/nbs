@@ -3,9 +3,11 @@ import dataclasses
 import hashlib
 import json
 import logging
+import re
 import subprocess
 import http.client
 import time
+import urllib.parse
 
 from pathlib import Path
 from typing import NamedTuple
@@ -25,6 +27,9 @@ from cloud.disk_manager.test.recipe.ydb_launcher import YDBLauncher
 
 
 _logger = logging.getLogger(__file__)
+
+_SNAPSHOT_STATUS_READY = 1
+_SNAPSHOT_STATUS_DELETING = 2
 
 
 def compute_checksum(file_path: str) -> str:
@@ -304,23 +309,33 @@ class _MigrationTestSetup:
         task_id = stdout.replace("Task: ", "").replace("\n", "")
         return task_id
 
+    def get_task(self, task_id: str) -> dict:
+        return json.loads(self.admin("tasks", "get", "--id", task_id))
+
     def pause_task(self, task_id: str):
         self.admin("tasks", "pause", "--id", task_id)
 
     def resume_task(self, task_id: str):
         self.admin("tasks", "resume", "--id", task_id)
 
+    def cancel_task(self, task_id: str):
+        self.admin("tasks", "cancel", "--id", task_id)
+
     def wait_for_task_to_end(self, task_id: str, timeout_sec=360) -> str:
         started_at = time.monotonic()
         while True:
             if time.monotonic() - started_at > timeout_sec:
                 raise TimeoutError(f"Timed out waiting for task '{task_id}' to end")
-            output = self.admin("tasks", "get", "--id", task_id)
-            status = json.loads(output)["status"]
+            status = self.get_task(task_id)["status"]
             if status in ("finished", "cancelled"):
                 return status
 
             time.sleep(1)
+
+    def check_task_is_not_ended(self, task_id: str):
+        task = self.get_task(task_id)
+        assert task["status"] in ("ready_to_run", "waiting_to_run", "running"), task
+        assert task["error_code"] == 0, task
 
     def start_database_migration(self):
         stdout = self.admin(
@@ -389,12 +404,15 @@ class _MigrationTestSetup:
         )
         self.secondary_dpl_disk_manager.start()
 
-    def wait_for_dpl_metric_equals(self, value, timeout_sec=360):
+    def wait_for_dpl_metric_equals(self, value, task_id=None, timeout_sec=360):
         started_at = time.monotonic()
         while True:
             if time.monotonic() - started_at > timeout_sec:
                 raise TimeoutError(f"Timed out waiting for dataplane metric to equal to {value}")
-            [metric] = self.initial_dpl_disk_manager.get_metrics().get("snapshots_migratingCount", [None])
+            metrics = self.initial_dpl_disk_manager.get_metrics().get("snapshots_migratingCount", [])
+            if task_id is not None:
+                metrics = [m for m in metrics if m.labels.get("id", "").strip('"') == task_id]
+            [metric] = metrics or [None]
             time.sleep(1)
             if metric is None:
                 continue
@@ -424,13 +442,18 @@ class _MigrationTestSetup:
         data = response.read()
         conn.close()
 
+        if response.status != http.client.OK:
+            raise RuntimeError(
+                f"YDB query '{query}' failed with HTTP status {response.status}: {data[:1000]!r}",
+            )
+
         result = json.loads(data.decode())
 
         # A failed query must not look like an empty table.
-        if "error" in result:
+        if "error" in result or "result" not in result:
             raise RuntimeError(f"YDB query '{query}' failed: {result}")
 
-        if "result" not in result or not result["result"]:
+        if not result["result"]:
             return []
 
         columns = [col["name"] for col in result["result"][0]["columns"]]
@@ -439,7 +462,7 @@ class _MigrationTestSetup:
 
         return [dict(zip(columns, row)) for row in rows]
 
-    def get_snapshot_database_entries(self, port: int, table: str = "snapshots") -> list[dict]:
+    def select_from_ydb_with_retries(self, port: int, query: str) -> list[dict]:
         max_retries = 5
         timeout_sec = 60
         started_at = time.monotonic()
@@ -447,7 +470,7 @@ class _MigrationTestSetup:
             if time.monotonic() - started_at > timeout_sec:
                 raise TimeoutError("Timed out waiting for snapshot database entries")
             try:
-                return self.select_from_ydb(port, f"SELECT * FROM `snapshot/{table}`")
+                return self.select_from_ydb(port, query)
             except Exception as e:
                 if max_retries == 0:
                     raise e
@@ -459,6 +482,86 @@ class _MigrationTestSetup:
                     exc_info=e,
                 )
                 time.sleep(0.1)
+
+    def get_snapshot_database_entries(self, port: int, table: str = "snapshots") -> list[dict]:
+        return self.select_from_ydb_with_retries(port, f"SELECT * FROM `snapshot/{table}`")
+
+    def find_snapshot_database_entry(self, port: int, snapshot_id: str) -> dict | None:
+        for entry in self.get_snapshot_database_entries(port):
+            if entry["id"] == snapshot_id:
+                return entry
+
+        return None
+
+    def get_snapshot_status(self, port: int, snapshot_id: str) -> int | None:
+        entry = self.find_snapshot_database_entry(port, snapshot_id)
+        if entry is None:
+            return None
+
+        return int(entry["status"])
+
+    def get_snapshot_chunk_ids(self, port: int, snapshot_id: str) -> list[str]:
+        rows = self.select_from_ydb_with_retries(
+            port,
+            f'SELECT chunk_id FROM `snapshot/chunk_map` WHERE snapshot_id = "{snapshot_id}"',
+        )
+        return sorted(row["chunk_id"] for row in rows)
+
+    def list_s3_chunk_ids(self, s3: S3Launcher) -> list[str]:
+        chunk_ids = []
+        marker = ""
+        while True:
+            conn = http.client.HTTPConnection("localhost", s3.port)
+            conn.request(
+                "GET",
+                f"/snapshot?prefix=snapshot/chunks/&marker={urllib.parse.quote(marker, safe='')}",
+            )
+            response = conn.getresponse()
+            data = response.read().decode()
+            conn.close()
+
+            if response.status == http.client.NOT_FOUND:
+                return chunk_ids
+            if response.status != http.client.OK:
+                raise RuntimeError(
+                    f"S3 listing failed with HTTP status {response.status}: {data[:1000]!r}",
+                )
+
+            keys = re.findall(r"<Key>([^<]*)</Key>", data)
+            chunk_ids += [key.rsplit("/", 1)[-1] for key in keys]
+            if "<IsTruncated>true</IsTruncated>" not in data:
+                return chunk_ids
+            marker = keys[-1]
+
+    def get_snapshot_blob_ids(self, port: int, snapshot_id: str) -> list[str]:
+        # A chunk id is "<task id>.<snapshot id>.<chunk index>".
+        infix = f".{snapshot_id}."
+        rows = self.select_from_ydb_with_retries(
+            port,
+            f'SELECT chunk_id FROM `snapshot/chunk_blobs` WHERE chunk_id LIKE "%{infix}%"',
+        )
+        chunk_ids = {row["chunk_id"] for row in rows}
+
+        s3 = self.src_s3 if port == self.ydb.mon_port else self.dst_s3
+        if s3 is not None:
+            chunk_ids.update(self.list_s3_chunk_ids(s3))
+
+        return sorted(chunk_id for chunk_id in chunk_ids if infix in chunk_id)
+
+    def check_snapshot_data_is_deleted(self, port: int, snapshot_id: str):
+        assert self.get_snapshot_chunk_ids(port, snapshot_id) == []
+        assert self.get_snapshot_blob_ids(port, snapshot_id) == []
+
+    def wait_for(self, condition, description: str, timeout_sec=360):
+        started_at = time.monotonic()
+        while True:
+            result = condition()
+            if result:
+                return result
+            if time.monotonic() - started_at > timeout_sec:
+                raise TimeoutError(f"Timed out waiting for {description}")
+
+            time.sleep(0.5)
 
     def wait_for_snapshot_database_entry(
         self,
@@ -472,11 +575,34 @@ class _MigrationTestSetup:
                 raise TimeoutError(
                     f"Timed out waiting for snapshot '{snapshot_id}' database entry",
                 )
-            for entry in self.get_snapshot_database_entries(port):
-                if entry["id"] == snapshot_id:
-                    return entry
+            entry = self.find_snapshot_database_entry(port, snapshot_id)
+            if entry is not None:
+                return entry
 
             time.sleep(0.1)
+
+    def wait_for_snapshot_status(self, port: int, snapshot_id: str, status: int):
+        self.wait_for(
+            lambda: self.get_snapshot_status(port, snapshot_id) == status,
+            f"snapshot '{snapshot_id}' to have status {status}",
+        )
+
+    def wait_for_snapshot_to_be_collected(self, port: int, snapshot_id: str):
+        self.wait_for(
+            lambda: self.find_snapshot_database_entry(port, snapshot_id) is None,
+            f"snapshot '{snapshot_id}' to be collected",
+        )
+
+    def pause_snapshot_migration(self, snapshot_id: str) -> str:
+        port = self.secondary_ydb.mon_port
+        task_id = self.wait_for_snapshot_database_entry(port, snapshot_id)["create_task_id"]
+        self.wait_for(
+            lambda: len(self.get_snapshot_chunk_ids(port, snapshot_id)) != 0,
+            f"chunks of snapshot '{snapshot_id}' to be copied",
+        )
+        self.pause_task(task_id)
+        assert self.get_snapshot_status(port, snapshot_id) != _SNAPSHOT_STATUS_READY
+        return task_id
 
 
 @pytest.mark.parametrize(
@@ -978,16 +1104,13 @@ def test_disk_manager_snapshot_database_migration_with_base_snapshot_deleted_dur
             raise
         setup.delete_snapshot(base_snapshot_id)
         setup.resume_task(base_migration_task_id)
-        assert setup.wait_for_task_to_end(base_migration_task_id) == "cancelled"
+        assert setup.wait_for_task_to_end(base_migration_task_id) == "finished"
 
         destination_entries = {
             entry["id"]: entry
             for entry in setup.get_snapshot_database_entries(setup.secondary_ydb.mon_port)
         }
-        # The cancelled migration leaves the base snapshot in Deleting status,
-        # nothing collects it in the destination database before the cutover.
         assert set(destination_entries) == {base_snapshot_id}
-        assert int(destination_entries[base_snapshot_id]["status"]) == 2
 
         task_id = setup.start_database_migration()
         setup.wait_for_dpl_metric_equals(0)
@@ -996,6 +1119,9 @@ def test_disk_manager_snapshot_database_migration_with_base_snapshot_deleted_dur
             entry["id"]: entry
             for entry in setup.get_snapshot_database_entries(setup.secondary_ydb.mon_port)
         }
+        # The database migration leaves the base snapshot in Deleting status,
+        # nothing collects it in the destination database before the cutover.
+        assert int(destination_entries[base_snapshot_id]["status"]) == 2
         # The snapshot is migrated without its base.
         assert int(destination_entries[snapshot_id]["status"]) == 1
         assert destination_entries[snapshot_id]["base_snapshot_id"] == ""
@@ -1005,3 +1131,294 @@ def test_disk_manager_snapshot_database_migration_with_base_snapshot_deleted_dur
         restored_disk_id = f"restored_{snapshot_id}"
         setup.create_disk_from_snapshot(snapshot_id, restored_disk_id, disk_size)
         assert setup.checksum_disk(restored_disk_id) == checksum
+
+
+def _create_disk_with_snapshot(setup, disk_id: str, snapshot_id: str, size: int) -> str:
+    disk = setup.create_new_disk(disk_id, size)
+    checksum = setup.fill_disk(disk_id, 0, disk.blocks_count)
+    setup.create_snapshot(src_disk_id=disk_id, snapshot_id=snapshot_id)
+    return checksum
+
+
+def _check_snapshots_after_switch(setup, checksums_by_snapshot_id: dict, size: int):
+    for snapshot_id, checksum in checksums_by_snapshot_id.items():
+        restored_disk_id = f"restored_{snapshot_id}"
+        setup.create_disk_from_snapshot(snapshot_id, restored_disk_id, size)
+        assert setup.checksum_disk(restored_disk_id) == checksum
+
+
+def _check_snapshot_is_collected_after_switch(setup, snapshot_id: str):
+    port = setup.secondary_ydb.mon_port
+    setup.wait_for_snapshot_to_be_collected(port, snapshot_id)
+    setup.check_snapshot_data_is_deleted(port, snapshot_id)
+
+
+def test_disk_manager_snapshot_database_migration_with_snapshot_deleted_during_its_migration():
+    with _MigrationTestSetup(
+        use_s3_as_src=False,
+        use_s3_as_dst=True,
+        migrating_snapshots_inflight_limit=5,
+    ) as setup:
+        src_port = setup.ydb.mon_port
+        dst_port = setup.secondary_ydb.mon_port
+        deleted_snapshot_size = 1024 * 1024 * 1024
+        deleted_snapshot_id = "deleted_snapshot"
+        snapshot_size = 16 * 1024 * 1024
+
+        _create_disk_with_snapshot(setup, "deleted_disk", deleted_snapshot_id, deleted_snapshot_size)
+        checksums_by_snapshot_id = {}
+        for i in range(2):
+            snapshot_id = f"snapshot_{i}"
+            checksums_by_snapshot_id[snapshot_id] = _create_disk_with_snapshot(
+                setup,
+                f"disk_{i}",
+                snapshot_id,
+                snapshot_size,
+            )
+
+        task_id = setup.start_database_migration()
+
+        snapshot_migration_task_id = setup.pause_snapshot_migration(deleted_snapshot_id)
+        setup.delete_snapshot(deleted_snapshot_id)
+        setup.wait_for_snapshot_to_be_collected(src_port, deleted_snapshot_id)
+        setup.check_snapshot_data_is_deleted(src_port, deleted_snapshot_id)
+        setup.resume_task(snapshot_migration_task_id)
+
+        assert setup.wait_for_task_to_end(snapshot_migration_task_id) == "finished"
+        setup.wait_for_dpl_metric_equals(0)
+        setup.check_task_is_not_ended(task_id)
+
+        assert setup.get_snapshot_status(dst_port, deleted_snapshot_id) == _SNAPSHOT_STATUS_DELETING
+        marked_deleting_at = time.monotonic()
+        chunk_ids = setup.get_snapshot_chunk_ids(dst_port, deleted_snapshot_id)
+        assert len(chunk_ids) != 0
+        blob_ids = setup.get_snapshot_blob_ids(dst_port, deleted_snapshot_id)
+        assert len(blob_ids) != 0
+
+        snapshot_id = "snapshot_created_during_migration"
+        checksums_by_snapshot_id[snapshot_id] = _create_disk_with_snapshot(
+            setup,
+            "disk_created_during_migration",
+            snapshot_id,
+            snapshot_size,
+        )
+        for snapshot_id in checksums_by_snapshot_id:
+            setup.wait_for_snapshot_status(dst_port, snapshot_id, _SNAPSHOT_STATUS_READY)
+        setup.wait_for_dpl_metric_equals(0)
+        setup.check_task_is_not_ended(task_id)
+
+        # In the source database a deleting snapshot is collected within a few seconds.
+        time.sleep(max(0, marked_deleting_at + 15 - time.monotonic()))
+        assert setup.get_snapshot_status(dst_port, deleted_snapshot_id) == _SNAPSHOT_STATUS_DELETING
+        assert setup.get_snapshot_chunk_ids(dst_port, deleted_snapshot_id) == chunk_ids
+        assert setup.get_snapshot_blob_ids(dst_port, deleted_snapshot_id) == blob_ids
+
+        setup.finish_database_migration(task_id)
+        setup.switch_dataplane_to_new_db()
+
+        _check_snapshot_is_collected_after_switch(setup, deleted_snapshot_id)
+        _check_snapshots_after_switch(setup, checksums_by_snapshot_id, snapshot_size)
+
+
+def test_disk_manager_snapshot_database_migration_with_migrated_snapshot_deleted():
+    with _MigrationTestSetup(
+        use_s3_as_src=False,
+        use_s3_as_dst=False,
+        migrating_snapshots_inflight_limit=5,
+    ) as setup:
+        src_port = setup.ydb.mon_port
+        dst_port = setup.secondary_ydb.mon_port
+        snapshot_size = 16 * 1024 * 1024
+        deleted_snapshot_id = "deleted_snapshot"
+
+        _create_disk_with_snapshot(setup, "deleted_disk", deleted_snapshot_id, snapshot_size)
+        checksums_by_snapshot_id = {}
+        for i in range(2):
+            snapshot_id = f"snapshot_{i}"
+            checksums_by_snapshot_id[snapshot_id] = _create_disk_with_snapshot(
+                setup,
+                f"disk_{i}",
+                snapshot_id,
+                snapshot_size,
+            )
+
+        task_id = setup.start_database_migration()
+        setup.wait_for_dpl_metric_equals(0)
+        assert setup.get_snapshot_status(dst_port, deleted_snapshot_id) == _SNAPSHOT_STATUS_READY
+        chunk_ids = setup.get_snapshot_chunk_ids(dst_port, deleted_snapshot_id)
+        assert len(chunk_ids) != 0
+        assert setup.get_snapshot_blob_ids(dst_port, deleted_snapshot_id) == chunk_ids
+
+        copy_task_id = setup.schedule_snapshot_migration(deleted_snapshot_id)
+        assert setup.wait_for_task_to_end(copy_task_id) == "finished"
+        copy_task_state = setup.get_task(copy_task_id)["state"]
+        assert copy_task_state["ChunkCount"] != 0
+        assert "TransferredChunkCount" not in copy_task_state
+
+        copy_task_id = setup.schedule_snapshot_migration("nonexistent_snapshot")
+        assert setup.wait_for_task_to_end(copy_task_id) == "finished"
+        assert setup.find_snapshot_database_entry(dst_port, "nonexistent_snapshot") is None
+
+        setup.delete_snapshot(deleted_snapshot_id)
+
+        setup.wait_for_snapshot_status(dst_port, deleted_snapshot_id, _SNAPSHOT_STATUS_DELETING)
+        marked_deleting_at = time.monotonic()
+
+        setup.wait_for_snapshot_to_be_collected(src_port, deleted_snapshot_id)
+        setup.check_snapshot_data_is_deleted(src_port, deleted_snapshot_id)
+        time.sleep(max(0, marked_deleting_at + 15 - time.monotonic()))
+        assert setup.get_snapshot_status(dst_port, deleted_snapshot_id) == _SNAPSHOT_STATUS_DELETING
+        assert setup.get_snapshot_chunk_ids(dst_port, deleted_snapshot_id) == chunk_ids
+        assert setup.get_snapshot_blob_ids(dst_port, deleted_snapshot_id) == chunk_ids
+
+        setup.wait_for_dpl_metric_equals(0)
+        setup.check_task_is_not_ended(task_id)
+
+        setup.finish_database_migration(task_id)
+        setup.switch_dataplane_to_new_db()
+
+        _check_snapshot_is_collected_after_switch(setup, deleted_snapshot_id)
+        _check_snapshots_after_switch(setup, checksums_by_snapshot_id, snapshot_size)
+
+
+def test_disk_manager_snapshot_database_migration_with_cancelled_snapshot_migration():
+    with _MigrationTestSetup(
+        use_s3_as_src=False,
+        use_s3_as_dst=True,
+        migrating_snapshots_inflight_limit=5,
+    ) as setup:
+        dst_port = setup.secondary_ydb.mon_port
+        snapshot_size = 1024 * 1024 * 1024
+        snapshot_id = "snapshot"
+
+        checksum = _create_disk_with_snapshot(setup, "disk", snapshot_id, snapshot_size)
+
+        task_id = setup.start_database_migration()
+
+        snapshot_migration_task_id = setup.pause_snapshot_migration(snapshot_id)
+        setup.cancel_task(snapshot_migration_task_id)
+        assert setup.wait_for_task_to_end(snapshot_migration_task_id) == "cancelled"
+
+        assert setup.wait_for_task_to_end(task_id) == "cancelled"
+        assert setup.get_task(task_id)["error_code"] != 0
+        assert setup.get_snapshot_status(dst_port, snapshot_id) not in (
+            _SNAPSHOT_STATUS_READY,
+            _SNAPSHOT_STATUS_DELETING,
+        )
+
+        task_id = setup.start_database_migration()
+        setup.wait_for_dpl_metric_equals(0, task_id)
+        setup.check_task_is_not_ended(task_id)
+        assert setup.get_snapshot_status(dst_port, snapshot_id) == _SNAPSHOT_STATUS_READY
+
+        chunk_ids = setup.get_snapshot_chunk_ids(dst_port, snapshot_id)
+        assert len(chunk_ids) != 0
+        for chunk_id in chunk_ids:
+            assert chunk_id.startswith(snapshot_migration_task_id)
+
+        setup.finish_database_migration(task_id)
+        setup.switch_dataplane_to_new_db()
+
+        _check_snapshots_after_switch(setup, {snapshot_id: checksum}, snapshot_size)
+
+
+def test_disk_manager_snapshot_database_migration_with_snapshot_deleted_after_cancelled_migration():
+    with _MigrationTestSetup(
+        use_s3_as_src=False,
+        use_s3_as_dst=True,
+        migrating_snapshots_inflight_limit=5,
+    ) as setup:
+        src_port = setup.ydb.mon_port
+        dst_port = setup.secondary_ydb.mon_port
+        deleted_snapshot_size = 1024 * 1024 * 1024
+        deleted_snapshot_id = "deleted_snapshot"
+        snapshot_size = 16 * 1024 * 1024
+        snapshot_id = "snapshot"
+
+        _create_disk_with_snapshot(setup, "deleted_disk", deleted_snapshot_id, deleted_snapshot_size)
+        checksum = _create_disk_with_snapshot(setup, "disk", snapshot_id, snapshot_size)
+
+        setup.schedule_snapshot_migration(deleted_snapshot_id)
+        snapshot_migration_task_id = setup.pause_snapshot_migration(deleted_snapshot_id)
+        setup.cancel_task(snapshot_migration_task_id)
+        assert setup.wait_for_task_to_end(snapshot_migration_task_id) == "cancelled"
+
+        assert setup.get_snapshot_status(dst_port, deleted_snapshot_id) not in (
+            _SNAPSHOT_STATUS_READY,
+            _SNAPSHOT_STATUS_DELETING,
+        )
+
+        setup.delete_snapshot(deleted_snapshot_id)
+        setup.wait_for_snapshot_to_be_collected(src_port, deleted_snapshot_id)
+        setup.check_snapshot_data_is_deleted(src_port, deleted_snapshot_id)
+
+        task_id = setup.start_database_migration()
+        setup.wait_for_snapshot_status(dst_port, deleted_snapshot_id, _SNAPSHOT_STATUS_DELETING)
+        setup.wait_for_snapshot_status(dst_port, snapshot_id, _SNAPSHOT_STATUS_READY)
+        setup.wait_for_dpl_metric_equals(0)
+        setup.check_task_is_not_ended(task_id)
+
+        setup.finish_database_migration(task_id)
+        setup.switch_dataplane_to_new_db()
+
+        _check_snapshot_is_collected_after_switch(setup, deleted_snapshot_id)
+        _check_snapshots_after_switch(setup, {snapshot_id: checksum}, snapshot_size)
+
+
+def test_disk_manager_snapshot_database_migration_with_source_data_deletion():
+    with _MigrationTestSetup(
+        use_s3_as_src=True,
+        use_s3_as_dst=False,
+        migrating_snapshots_inflight_limit=1,
+    ) as setup:
+        src_port = setup.ydb.mon_port
+        dst_port = setup.secondary_ydb.mon_port
+        snapshot_size = 16 * 1024 * 1024
+        snapshot_count = 8
+
+        checksums_by_snapshot_id = {}
+        for i in range(snapshot_count):
+            snapshot_id = f"snapshot_{i}"
+            checksums_by_snapshot_id[snapshot_id] = _create_disk_with_snapshot(
+                setup,
+                f"disk_{i}",
+                snapshot_id,
+                snapshot_size,
+            )
+
+        task_id = setup.start_database_migration()
+
+        deleted_snapshot_ids = [f"snapshot_{i}" for i in range(0, snapshot_count, 2)]
+        for snapshot_id in deleted_snapshot_ids:
+            setup.delete_snapshot(snapshot_id)
+            del checksums_by_snapshot_id[snapshot_id]
+
+        for snapshot_id in deleted_snapshot_ids:
+            setup.wait_for_snapshot_to_be_collected(src_port, snapshot_id)
+            setup.check_snapshot_data_is_deleted(src_port, snapshot_id)
+
+        snapshot_id = "snapshot_created_during_migration"
+        checksums_by_snapshot_id[snapshot_id] = _create_disk_with_snapshot(
+            setup,
+            "disk_created_during_migration",
+            snapshot_id,
+            snapshot_size,
+        )
+
+        for snapshot_id in checksums_by_snapshot_id:
+            setup.wait_for_snapshot_status(dst_port, snapshot_id, _SNAPSHOT_STATUS_READY)
+        setup.wait_for_dpl_metric_equals(0)
+        setup.check_task_is_not_ended(task_id)
+
+        for snapshot_id in deleted_snapshot_ids:
+            setup.wait_for(
+                lambda: setup.get_snapshot_status(dst_port, snapshot_id) in (None, _SNAPSHOT_STATUS_DELETING),
+                f"the copy of deleted snapshot '{snapshot_id}' to be marked as deleting",
+            )
+
+        setup.finish_database_migration(task_id)
+        setup.switch_dataplane_to_new_db()
+
+        for snapshot_id in deleted_snapshot_ids:
+            _check_snapshot_is_collected_after_switch(setup, snapshot_id)
+        _check_snapshots_after_switch(setup, checksums_by_snapshot_id, snapshot_size)
