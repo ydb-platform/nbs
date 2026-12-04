@@ -115,6 +115,11 @@ public:
     bool RemoveAgentFromNode(TNodeId nodeId);
 
     void PublishCounters(TInstant now);
+    void SetDeviceStateCounters(
+        const TString& agentId,
+        const TCountersByPhysicalDeviceName& countersByPhysicalDeviceName,
+        TPathAttachCounts paths,
+        i64 allocatedOnDetachedCount);
     void UpdateCounters(
         const TString& agentId,
         const NProto::TAgentStats& stats,
