@@ -27,6 +27,8 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// To excercise unconfirmed writes we must at least satisfy conditions
+// for three-stage write.
 constexpr size_t MinChunk = 10_KB;
 constexpr size_t MaxChunk = 100_KB;
 
