@@ -417,6 +417,10 @@ private:
     ui64 PartitionRestartCounter = 0;
 
     TVector<ui64> GCCompletedPartitions;
+    bool TidyUpPartitionMode = false;
+
+    bool IsTidyUpPartitionModeAllowed() const;
+    void DisableTidyUpPartitionMode(const NActors::TActorContext& ctx);
 
     struct TPartCountersData
     {

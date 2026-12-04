@@ -54,6 +54,7 @@ void TVolumeActor::ExecuteResetStartPartitionsNeeded(
             StopPartitions(ctx, {});
             State->Reset();
             PartitionsStartedReason = EPartitionsStartedReason::NOT_STARTED;
+            TidyUpPartitionMode = false;
         }
         TVolumeDatabase db(tx.DB);
         State->SetStartPartitionsNeeded(false);
@@ -82,7 +83,9 @@ void TVolumeActor::HandleGarbageCollectorCompleted(
         LogTitle.GetWithTime().c_str(),
         partitionTabletId);
 
-    if (State->ShouldStartPartitionsForGc(ctx.Now())) {
+    if (State->ShouldStartPartitionsForGc(ctx.Now()) &&
+        (!TidyUpPartitionMode || ev->Get()->TidyUpCompleted))
+    {
         auto requestInfo = CreateRequestInfo(
             ev->Sender,
             ev->Cookie,
