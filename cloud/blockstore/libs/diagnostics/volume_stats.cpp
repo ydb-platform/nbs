@@ -433,23 +433,28 @@ public:
         EDiagnosticsErrorKind errorKind,
         ui32 errorFlags,
         bool unaligned,
-        ui64 responseSent) override
+        ui64 responseSent,
+        bool lowPriorityBlobStorageIO) override
     {
         VolumeBase->BusyIdleCalc.OnRequestCompleted();
-        VolumeBase->PerfCalc.OnRequestCompleted(
-            TranslateLocalRequestType(requestType),
-            requestStarted,
-            GetCycleCount(),   // requestCompleted
-            DurationToCyclesSafe(
-                postponedTime + backoffTime + shapingTime),   // waitTime
-            requestBytes);
         VolumeBase->PostponeTimePredictor->Register(postponedTime);
-
         RecordHardwareProblems(errorKind, errorFlags);
-        VolumeBase->DowntimeCalculator.RequestCompleted(
-            TranslateLocalRequestType(requestType),
-            requestStarted,
-            postponedTime);
+
+        // Requests with low-priority BlobStorage I/O are expected to be slow,
+        // so they must not mark the volume as down or suffering.
+        if (!lowPriorityBlobStorageIO) {
+            VolumeBase->PerfCalc.OnRequestCompleted(
+                TranslateLocalRequestType(requestType),
+                requestStarted,
+                GetCycleCount(),   // requestCompleted
+                DurationToCyclesSafe(
+                    postponedTime + backoffTime + shapingTime),   // waitTime
+                requestBytes);
+            VolumeBase->DowntimeCalculator.RequestCompleted(
+                TranslateLocalRequestType(requestType),
+                requestStarted,
+                postponedTime);
+        }
 
         if (errorKind == EDiagnosticsErrorKind::ErrorWriteRejectedByCheckpoint) {
             VolumeBase->CheckpointRejects.Add(1);
@@ -474,7 +479,8 @@ public:
 
     void AddIncompleteStats(
         EBlockStoreRequest requestType,
-        TRequestTime requestTime) override
+        TRequestTime requestTime,
+        bool lowPriorityBlobStorageIO) override
     {
         RequestCounters.AddIncompleteStats(
             static_cast<TRequestCounters::TRequestType>(
@@ -482,9 +488,11 @@ public:
             requestTime.ExecutionTime,
             requestTime.TotalTime,
             ECalcMaxTime::ENABLE);
-        VolumeBase->DowntimeCalculator.AddIncompleteStats(
-            TranslateLocalRequestType(requestType),
-            requestTime.ExecutionTime);
+        if (!lowPriorityBlobStorageIO) {
+            VolumeBase->DowntimeCalculator.AddIncompleteStats(
+                TranslateLocalRequestType(requestType),
+                requestTime.ExecutionTime);
+        }
     }
 
     void AddRetryStats(
