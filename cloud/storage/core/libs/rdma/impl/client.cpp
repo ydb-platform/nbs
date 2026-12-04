@@ -1126,6 +1126,10 @@ TResultOrError<TClientRequestPtr> TClientEndpoint::AllocateRequest(
                 << CurrentExceptionMessage());
     }
 
+    // In case if AlignedDataEnabled is off, we can reduce the sending size but
+    // not sending the empty tail of the buffer. If it is enabled, the caller
+    // can set "WriteAtTheEnd" mode and empty space will be in the midle of the
+    // buffer and reduction in this case is not safe.
     req->RequestBytes =
         Config.AlignedDataEnabled ? req->InBuffer.Length : requestBytes;
 
