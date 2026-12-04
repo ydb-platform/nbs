@@ -208,7 +208,7 @@ public:
         }
 
         // Mixed blobs are not compressed.
-        BlobId2CompressionMetadata[blobId] = std::nullopt;
+        BlobId2CompressionMetadata[blobId] = TNotCompressedBlobMarker{};
 
         Args.MarkBlock(
             blockIndex,
@@ -223,8 +223,7 @@ public:
         TBlockRange32 blockRange,
         const TPartialBlobId& blobId,
         const TBlockMask& skipMask,
-        const std::optional<NProto::TBlobCompressionInfo>& compressionMetadata)
-        override
+        const TBlobCompressionMetadata& compressionMetadata) override
     {
         BlobId2CompressionMetadata[blobId] = compressionMetadata;
 

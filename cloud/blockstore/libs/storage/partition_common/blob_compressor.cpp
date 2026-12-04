@@ -5,6 +5,7 @@
 
 #include <cloud/storage/core/libs/common/format.h>
 #include <cloud/storage/core/libs/common/zeroes.h>
+#include <cloud/storage/core/libs/tablet/blob_id.h>
 
 #include <library/cpp/blockcodecs/codecs.h>
 
@@ -54,6 +55,25 @@ TError ValidateDecompressionBuffers(
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
+
+NProto::TError ValidateBlobCompressionMetadataPresence(
+    bool verify,
+    ui64 readerTabletId,
+    const NKikimr::TLogoBlobID& blobId,
+    bool metadataKnown)
+{
+    if (verify && !metadataKnown) {
+        auto error = MakeError(
+            E_REJECTED,
+            TStringBuilder()
+                << "Compression metadata not found for blob " << blobId);
+        ReportBlobCompressionMetadataAbsent(
+            error.GetMessage(),
+            {{"tabletId", readerTabletId}, {"blobId", blobId.ToString()}});
+        return error;
+    }
+    return {};
+}
 
 TError ValidateCompressionMetadata(
     ui32 blockSize,

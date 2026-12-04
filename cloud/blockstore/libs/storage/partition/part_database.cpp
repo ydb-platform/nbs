@@ -470,7 +470,7 @@ void TPartitionDatabaseImpl<TCounters>::WriteMergedBlocks(
     const TPartialBlobId& blobId,
     const TBlockRange32& blockRange,
     const TBlockMask& skipMask,
-    const std::optional<NProto::TBlobCompressionInfo>& compressionMetadata)
+    const TBlobCompressionMetadata& compressionMetadata)
 {
     using TTable = TPartitionSchema::MergedBlocksIndex;
 
@@ -486,9 +486,11 @@ void TPartitionDatabaseImpl<TCounters>::WriteMergedBlocks(
             NIceDb::TUpdate<TTable::SkipMask>(BlockMaskAsString(skipMask)));
     }
 
-    if (compressionMetadata) {
+    if (const auto* compression =
+            std::get_if<NProto::TBlobCompressionInfo>(&compressionMetadata))
+    {
         value.Update(
-            NIceDb::TUpdate<TTable::CompressionMetadata>(*compressionMetadata));
+            NIceDb::TUpdate<TTable::CompressionMetadata>(*compression));
     }
 }
 
@@ -564,7 +566,8 @@ bool TPartitionDatabaseImpl<TCounters>::FindMergedBlocks(
                 const auto skipMask = BlockMaskFromString(
                     it.template GetValueOrDefault<TTable::SkipMask>());
 
-                std::optional<NProto::TBlobCompressionInfo> compressionMetadata;
+                TBlobCompressionMetadata compressionMetadata =
+                    TNotCompressedBlobMarker{};
                 if (needsCompressionMetadata &&
                     it.template HaveValue<TTable::CompressionMetadata>())
                 {
@@ -673,8 +676,8 @@ bool TPartitionDatabaseImpl<TCounters>::FindMergedBlocks(
                     const auto skipMask = BlockMaskFromString(
                         it.template GetValueOrDefault<TTable::SkipMask>());
 
-                    std::optional<NProto::TBlobCompressionInfo>
-                        compressionMetadata;
+                    TBlobCompressionMetadata compressionMetadata =
+                        TNotCompressedBlobMarker{};
                     if (needsCompressionMetadata &&
                         it.template HaveValue<TTable::CompressionMetadata>())
                     {

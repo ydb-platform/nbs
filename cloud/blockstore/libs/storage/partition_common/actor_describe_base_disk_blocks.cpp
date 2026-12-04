@@ -1,7 +1,9 @@
 #include "actor_describe_base_disk_blocks.h"
 
-#include <cloud/blockstore/libs/storage/api/volume_proxy.h>
+#include "blob_compressor.h"
+
 #include <cloud/blockstore/libs/storage/api/volume.h>
+#include <cloud/blockstore/libs/storage/api/volume_proxy.h>
 
 namespace NCloud::NBlockStore::NStorage {
 
@@ -14,20 +16,24 @@ LWTRACE_USING(BLOCKSTORE_STORAGE_PROVIDER);
 ////////////////////////////////////////////////////////////////////////////////
 
 TDescribeBaseDiskBlocksActor::TDescribeBaseDiskBlocksActor(
-        TRequestInfoPtr requestInfo,
-        TString baseDiskId,
-        TString baseDiskCheckpointId,
-        TBlockRange64 blocksRange,
-        TBlockRange64 baseDiskBlocksRange,
-        TBlockMarks blockMarks,
-        ui32 blockSize,
-        NActors::TActorId notifyActorId)
+    TRequestInfoPtr requestInfo,
+    ui64 readerTabletId,
+    TString baseDiskId,
+    TString baseDiskCheckpointId,
+    TBlockRange64 blocksRange,
+    TBlockRange64 baseDiskBlocksRange,
+    TBlockMarks blockMarks,
+    ui32 blockSize,
+    bool verifyBlobCompressionMetadata,
+    NActors::TActorId notifyActorId)
     : RequestInfo(std::move(requestInfo))
+    , ReaderTabletId(readerTabletId)
     , BaseDiskId(std::move(baseDiskId))
     , BaseDiskCheckpointId(std::move(baseDiskCheckpointId))
     , BlocksRange(std::move(blocksRange))
     , BaseDiskBlocksRange(std::move(baseDiskBlocksRange))
     , BlockSize(blockSize)
+    , VerifyBlobCompressionMetadata(verifyBlobCompressionMetadata)
     , NotifyActorId(std::move(notifyActorId))
     , BlockMarks(std::move(blockMarks))
 {
@@ -150,6 +156,18 @@ NProto::TError TDescribeBaseDiskBlocksActor::ValidateDescribeBlocksResponse(
         }
     }
 
+    for (const auto& piece: record.GetBlobPieces()) {
+        const auto blobId = LogoBlobIDFromLogoBlobID(piece.GetBlobId());
+        auto error = ValidateBlobCompressionMetadataPresence(
+            VerifyBlobCompressionMetadata,
+            ReaderTabletId,
+            blobId,
+            piece.HasCompressedMetadata() || piece.HasNotCompressedMarker());
+        if (HasError(error)) {
+            return error;
+        }
+    }
+
     return {};
 }
 
@@ -184,8 +202,8 @@ void TDescribeBaseDiskBlocksActor::ProcessDescribeBlocksResponse(
         BlobId2CompressionMetadata.emplace(
             blobId,
             piece.HasCompressedMetadata()
-                ? std::make_optional(piece.GetCompressedMetadata())
-                : std::nullopt);
+                ? TBlobCompressionMetadata{piece.GetCompressedMetadata()}
+                : TBlobCompressionMetadata{TNotCompressedBlobMarker{}});
 
         for (const auto& range: piece.GetRanges()) {
             for (size_t i = 0; i < range.GetBlocksCount(); ++i) {

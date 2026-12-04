@@ -795,7 +795,7 @@ public:
                 false,             // async
                 TInstant::Max(),   // deadline
                 false,             // shouldCalculateChecksums
-                std::nullopt);
+                TNotCompressedBlobMarker{});
         return request;
     }
 

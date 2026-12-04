@@ -121,9 +121,7 @@ struct TEvPartitionCommonPrivate
         bool Async = false;
         TInstant Deadline;
         bool ShouldCalculateChecksums = false;
-        std::optional<NProto::TBlobCompressionInfo> CompressionMetadata;
-
-        TReadBlobRequest() = default;
+        TBlobCompressionMetadata CompressionMetadata;
 
         TReadBlobRequest(
             const NKikimr::TLogoBlobID& blobId,
@@ -134,7 +132,7 @@ struct TEvPartitionCommonPrivate
             bool async,
             TInstant deadline,
             bool shouldCalculateChecksums,
-            std::optional<NProto::TBlobCompressionInfo> compressionMetadata)
+            TBlobCompressionMetadata compressionMetadata)
             : BlobId(blobId)
             , Proxy(proxy)
             , BlobOffsets(std::move(blobOffsets))

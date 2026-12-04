@@ -240,7 +240,7 @@ void TWriteMergedBlocksActor::AddBlobs(
                 req.WriteRange,
                 TBlockMask(),   // skipMask
                 std::move(req.Checksums),
-                std::nullopt);
+                TNotCompressedBlobMarker{});
         }
 
         request = std::make_unique<TEvPartitionPrivate::TEvAddBlobsRequest>(

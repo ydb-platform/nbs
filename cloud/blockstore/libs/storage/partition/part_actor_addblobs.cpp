@@ -317,10 +317,12 @@ private:
         mergedBlocks.SetStart(blob.BlockRange.Start);
         mergedBlocks.SetEnd(blob.BlockRange.End);
         mergedBlocks.SetSkipped(skipped);
-        if (blob.CompressionMetadata) {
+        if (const auto* compression = std::get_if<NProto::TBlobCompressionInfo>(
+                &blob.CompressionMetadata))
+        {
             const auto error = ValidateCompressionMetadata(
                 State.GetBlockSize(),
-                *blob.CompressionMetadata,
+                *compression,
                 blob.BlobId.BlobSize(),
                 blockCount);
             STORAGE_VERIFY_C(
@@ -329,8 +331,7 @@ private:
                 TabletId,
                 "Invalid compression metadata for merged blob "
                     << blob.BlobId << ": " << FormatError(error));
-            mergedBlocks.MutableCompressionMetadata()->CopyFrom(
-                *blob.CompressionMetadata);
+            mergedBlocks.MutableCompressionMetadata()->CopyFrom(*compression);
         }
 
         for (ui32 checksum: blob.Checksums) {

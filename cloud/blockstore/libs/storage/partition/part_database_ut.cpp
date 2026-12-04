@@ -1,6 +1,8 @@
 #include "part_database.h"
+
 #include "part_schema.h"
 
+#include <cloud/blockstore/libs/storage/partition_common/blob_compressor.h>
 #include <cloud/blockstore/libs/storage/testlib/test_executor.h>
 #include <cloud/blockstore/libs/storage/testlib/ut_helpers.h>
 
@@ -31,11 +33,7 @@ struct TTestBlockVisitor final
 {
     TStringBuilder Result;
     THashMap<TPartialBlobId, TBlockRange32, TPartialBlobIdHash> BlobToRange;
-    THashMap<
-        TPartialBlobId,
-        std::optional<NProto::TBlobCompressionInfo>,
-        TPartialBlobIdHash>
-        BlobToCompressionMetadata;
+    TPartialBlobId2CompressionMetadataMap BlobToCompressionMetadata;
     bool InterruptOnBlob = false;
     bool ReadCompressionMetadata = true;
 
@@ -48,8 +46,7 @@ struct TTestBlockVisitor final
         TBlockRange32 blockRange,
         const TPartialBlobId& blobId,
         const TBlockMask& skipMask,
-        const std::optional<NProto::TBlobCompressionInfo>& compressionMetadata)
-        override
+        const TBlobCompressionMetadata& compressionMetadata) override
     {
         Y_UNUSED(skipMask);
         BlobToRange[blobId] = blockRange;
@@ -392,7 +389,7 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
                     executor.MakeBlobId(),
                     TBlockRange32::WithLength(0, 3),
                     TBlockMask(),
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         executor.WriteTx(
@@ -402,7 +399,7 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
                     executor.MakeBlobId(),
                     TBlockRange32::MakeClosedInterval(4, 6),
                     TBlockMask(),
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         ui64 maxCommitId = executor.WriteTx(
@@ -412,7 +409,7 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
                     executor.MakeBlobId(),
                     TBlockRange32::MakeClosedInterval(2, 4),
                     TBlockMask(),
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         executor.WriteTx(
@@ -422,7 +419,7 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
                     executor.MakeBlobId(),
                     TBlockRange32::WithLength(0, 7),
                     TBlockMask(),
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         executor.ReadTx([&] (TPartitionDatabase db) {
@@ -508,7 +505,7 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
                     executor.MakeBlobId(),
                     TBlockRange32::WithLength(0, 3),
                     TBlockMask(),
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         executor.WriteTx(
@@ -518,7 +515,7 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
                     executor.MakeBlobId(),
                     TBlockRange32::MakeClosedInterval(4, 6),
                     TBlockMask(),
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         ui64 maxCommitId = executor.WriteTx(
@@ -528,7 +525,7 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
                     executor.MakeBlobId(),
                     TBlockRange32::MakeClosedInterval(2, 4),
                     TBlockMask(),
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         executor.WriteTx(
@@ -538,7 +535,7 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
                     executor.MakeBlobId(),
                     TBlockRange32::WithLength(0, 7),
                     TBlockMask(),
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         executor.ReadTx([&] (TPartitionDatabase db) {
@@ -609,10 +606,9 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
         TTestExecutor executor;
         executor.WriteTx([&](TPartitionDatabase db) { db.InitSchema(); });
 
-        TVector<std::optional<NProto::TBlobCompressionInfo>>
-            compressionMetadataEntries = {
-                std::nullopt,
-            };
+        TVector<TBlobCompressionMetadata> compressionMetadataEntries = {
+            TNotCompressedBlobMarker{},
+        };
         for (auto codec:
              {NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
               NCloud::NProto::COMPRESSION_CODEC_ZSTD_3})
@@ -702,13 +698,15 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
                                 UNIT_ASSERT(
                                     it !=
                                     visitor.BlobToCompressionMetadata.end());
-                                const auto& actual = it->second;
-                                const auto& expected =
-                                    compressionMetadataEntries[i];
+                                const auto* actual =
+                                    std::get_if<NProto::TBlobCompressionInfo>(
+                                        &it->second);
+                                const auto* expected =
+                                    std::get_if<NProto::TBlobCompressionInfo>(
+                                        &compressionMetadataEntries[i]);
                                 UNIT_ASSERT_VALUES_EQUAL(
-                                    actual.has_value(),
-                                    readCompressionMetadata &&
-                                        expected.has_value());
+                                    actual != nullptr,
+                                    readCompressionMetadata && expected);
                                 if (actual) {
                                     UNIT_ASSERT_VALUES_EQUAL(
                                         actual->SerializeAsString(),
@@ -1052,7 +1050,11 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
             mb->SetSkipped(5);
             blob1 = executor.MakeBlobId();
             db.WriteBlobMeta(blob1, meta);
-            db.WriteMergedBlocks(blob1, range1, skipMask1, std::nullopt);
+            db.WriteMergedBlocks(
+                blob1,
+                range1,
+                skipMask1,
+                TNotCompressedBlobMarker{});
         });
 
         executor.WriteTx([&] (TPartitionDatabase db) {
@@ -1067,7 +1069,11 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
             meta.AddBlockChecksums(333);
             blob2 = executor.MakeBlobId();
             db.WriteBlobMeta(blob2, meta);
-            db.WriteMergedBlocks(blob2, range2, skipMask2, std::nullopt);
+            db.WriteMergedBlocks(
+                blob2,
+                range2,
+                skipMask2,
+                TNotCompressedBlobMarker{});
         });
 
         executor.ReadTx([&] (TPartitionDatabase db) {
@@ -1215,7 +1221,7 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
                         blobIds.back(),
                         ranges[i],
                         TBlockMask(),
-                        std::nullopt);
+                        TNotCompressedBlobMarker{});
                 });
         }
 
