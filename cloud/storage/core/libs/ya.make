@@ -8,6 +8,7 @@ RECURSE(
     config
     coroutine
     daemon
+    device_mapper
     diagnostics
     endpoints
     features
