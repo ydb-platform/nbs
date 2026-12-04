@@ -401,11 +401,6 @@ private:
             return error;
         }
 
-        // Torn down meanwhile: report the init as rejected.
-        if (ctx.Cancel.isSet()) {
-            return MakeError(E_REJECTED, "storage group is shutting down");
-        }
-
         error = StartLowWatermarkLoop(State);
         if (HasError(error)) {
             return error;

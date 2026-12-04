@@ -1,4 +1,5 @@
 #include <cloud/fastshard/libs/storage_group/storage_group.h>
+#include <cloud/fastshard/libs/storage_group/storage_group_nonrepl.h>
 #include <cloud/fastshard/libs/storage_group/storage_group_quorum.h>
 
 #include <cloud/fastshard/libs/journal/iface/journalled_device.h>
@@ -145,6 +146,15 @@ struct TJournalledDevices
         return Groups.back();
     }
 
+    IStorageGroupPtr MakeNonReplicatedGroup(ui32 index)
+    {
+        Groups.push_back(CreateNonReplicatedStorageGroup(
+            TStorageGroupConfig{},
+            {.Node = Nodes[index], .DeviceUUID = DeviceUUIDs[index]},
+            CreateFiberTimer()));
+        return Groups.back();
+    }
+
     // A device's own page, before the group's page shift.
     NProto::TError ReadPage(ui32 i, ui64 pageNo, TString& page)
     {
@@ -215,6 +225,26 @@ FIBER_TEST(JournalledGroupTest, WritesSurviveARestart)
     error = ReadPages(*group, 2, 9, pages);
     ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
     ASSERT_EQ(Pages(2, 9), pages);
+}
+
+FIBER_TEST(JournalledGroupTest, NonReplicatedInitReturnsLastLsn)
+{
+    // A blank device gets the header as record 1.
+    TJournalledDevices devices(1);
+    auto group = devices.MakeNonReplicatedGroup(0);
+    auto init = group->Init(++devices.Generation);
+    ASSERT_EQ(S_OK, init.GetError().GetCode()) << init.GetError().GetMessage();
+    ASSERT_EQ(1U, init.GetResult());
+
+    auto error = WritePages(*group, 2, 7);
+    ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
+    group->TearDown();
+
+    // The next group over the device should get the last written lsn.
+    group = devices.MakeNonReplicatedGroup(0);
+    init = group->Init(++devices.Generation);
+    ASSERT_EQ(S_OK, init.GetError().GetCode()) << init.GetError().GetMessage();
+    ASSERT_EQ(6U, init.GetResult());
 }
 
 FIBER_TEST(JournalledGroupTest, ABlankDeviceCatchesUpAndServesAlone)

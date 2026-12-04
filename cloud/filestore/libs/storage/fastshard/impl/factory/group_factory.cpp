@@ -7,6 +7,8 @@
 
 #include <util/string/builder.h>
 
+#include <utility>
+
 namespace NCloud::NFileStore::NStorage::NFastShard {
 
 using NCloud::NFastShard::CreateFiberTimer;

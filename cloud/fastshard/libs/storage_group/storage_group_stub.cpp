@@ -6,6 +6,8 @@
 
 #include <util/generic/vector.h>
 
+#include <memory>
+
 namespace NCloud::NFastShard {
 
 namespace {

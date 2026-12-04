@@ -8,6 +8,7 @@
 #include <cloud/filestore/libs/storage/core/helpers.h>
 #include <cloud/filestore/libs/storage/disk_registry_proxy/api/service.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
+#include <cloud/filestore/public/api/protos/fs.pb.h>
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
