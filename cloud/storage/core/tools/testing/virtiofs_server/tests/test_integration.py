@@ -1,4 +1,3 @@
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -26,10 +25,15 @@ def test_local_vhost_restart():
             try:
                 server.start(common.output_path(), str(iteration))
                 server.wait_for_socket()
-                assert subprocess.check_output([
-                    client, "read", "--filesystem", "shared", "--path", "/keep",
-                    "--server-port", str(server.local_port),
-                ], timeout=30) == b"shared contents"
+                result = common.execute(
+                    [
+                        client, "read", "--filesystem", "shared", "--path", "/keep",
+                        "--server-port", str(server.local_port), "--verbose", "trace",
+                    ],
+                    stderr=common.output_path(f"filestore-read-{iteration}.err"),
+                    timeout=30,
+                )
+                assert result.stdout == b"shared contents"
                 other = root / "other"
                 other.mkdir(exist_ok=True)
                 with pytest.raises(ValueError, match="another shared directory"):
