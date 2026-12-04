@@ -181,6 +181,7 @@ private:
 
     static const TStateInfo States[];
     EState CurrentState = STATE_BOOT;
+    NProto::TError BrokenStateError;
 
     NKikimr::TTabletCountersWithTxTypes* Counters = nullptr;
     bool UpdateCountersScheduled = false;

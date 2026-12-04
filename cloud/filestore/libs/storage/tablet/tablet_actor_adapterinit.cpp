@@ -62,6 +62,7 @@ void TIndexTabletActor::HandleFastShardInitCompleted(
             LogTag << " Switching tablet to BROKEN state due to the failed"
             << " FastShard init: " << FormatError(error));
 
+        BrokenStateError = error;
         BecomeAux(ctx, STATE_ADAPTER_BROKEN);
 
         // allow pipes to connect
