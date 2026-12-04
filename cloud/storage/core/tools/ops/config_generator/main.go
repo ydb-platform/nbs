@@ -74,6 +74,7 @@ func getNfsConfigMap() configurator.ConfigMap {
 		"nfs-vhost-local.txt": {Proto: &nfsProto.TVhostAppConfig{}, FileName: "vhost-local.txt"},
 		"nfs-client.txt":      {Proto: &nfsProto.TClientAppConfig{}, FileName: "client.txt"},
 		"nfs-features.txt":    {Proto: &coreProto.TFeaturesConfig{}, FileName: "features.txt"},
+		"nfs-rdma.txt":        {Proto: &nfsProto.TRdmaConfig{}, FileName: "rdma.txt"},
 
 		// for kikimr initializer configs used custom protobuf files
 		// from cloud/storage/core/tools/common/go/configurator/kikimr-proto
