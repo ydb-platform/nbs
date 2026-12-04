@@ -1130,8 +1130,8 @@ TResultOrError<TClientRequestPtr> TClientEndpoint::AllocateRequest(
     // not sending the empty tail of the buffer. If it is enabled, the caller
     // can set "WriteAtTheEnd" mode and empty space will be in the midle of the
     // buffer and reduction in this case is not safe.
-    req->RequestBytes =
-        Config.AlignedDataEnabled ? req->InBuffer.Length : requestBytes;
+    req->RequestBytes = static_cast<ui32>(
+        Config.AlignedDataEnabled ? req->InBuffer.Length : requestBytes);
 
     req->RequestBuffer = TStringBuf {
         reinterpret_cast<char*>(req->InBuffer.Address),
