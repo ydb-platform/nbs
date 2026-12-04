@@ -1269,9 +1269,13 @@ EWriteBackCacheRequestStrategy TFileSystem::GetWriteBackCacheRequestStrategy(
         return EWriteBackCacheRequestStrategy::DoNotUse;
     }
 
+    // Skip server-side caching for writes already cached by the guest
+    const bool isGuestPageWriteback = fi->writepage;
+    const bool hasDirectOrSyncFlag = fi->flags & (O_DIRECT | O_SYNC | O_DSYNC);
+
     switch (WriteBackCache.GetMode()) {
         case EWriteBackCacheMode::Normal:
-            return fi->flags & (O_DIRECT | O_SYNC | O_DSYNC)
+            return isGuestPageWriteback || hasDirectOrSyncFlag
                        ? EWriteBackCacheRequestStrategy::UseDirect
                        : EWriteBackCacheRequestStrategy::UseNonDirect;
 
