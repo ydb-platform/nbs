@@ -48,6 +48,7 @@ struct TDeviceCounterValues
 {
     i64 AllocatedDevices = 0;
     i64 AllocatedInWarning = 0;
+    i64 AllocatedInError = 0;
     i64 BrokenDevices = 0;
     i64 KnownDevices = 0;
     i64 UnknownDevices = 0;
@@ -77,6 +78,7 @@ private:
         NMonitoring::TDynamicCounters::TCounterPtr DependentDisks;
         NMonitoring::TDynamicCounters::TCounterPtr AllocatedDevices;
         NMonitoring::TDynamicCounters::TCounterPtr AllocatedInWarning;
+        NMonitoring::TDynamicCounters::TCounterPtr AllocatedInError;
         NMonitoring::TDynamicCounters::TCounterPtr BrokenDevices;
         NMonitoring::TDynamicCounters::TCounterPtr KnownDevices;
         NMonitoring::TDynamicCounters::TCounterPtr UnknownDevices;

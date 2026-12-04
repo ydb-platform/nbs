@@ -1093,6 +1093,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStatePoolsTest)
                 Device("attaching", "uuid-5"),
                 Device("attached", "uuid-6"),
             });
+        agent.MutableDevices(1)->SetState(NProto::DEVICE_STATE_WARNING);
         agent.MutableDevices(2)->SetState(NProto::DEVICE_STATE_ERROR);
 
         auto& paths = *agent.MutablePathAttachStates();
@@ -1100,30 +1101,46 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStatePoolsTest)
         paths["attaching"] = NProto::PATH_ATTACH_STATE_ATTACHING;
         paths["attached"] = NProto::PATH_ATTACH_STATE_ATTACHED;
 
-        const auto monitoring = CreateMonitoringServiceStub();
-        const auto registryCounters = monitoring->GetCounters()->GetSubgroup(
-            "component",
-            "disk_registry");
-        auto storageConfig = CreateDefaultStorageConfigProto();
-        storageConfig.SetAttachDetachPathsEnabled(true);
+        for (const auto agentState:
+             {NProto::AGENT_STATE_ONLINE,
+              NProto::AGENT_STATE_WARNING,
+              NProto::AGENT_STATE_UNAVAILABLE})
+        {
+            agent.SetState(agentState);
+            const auto monitoring = CreateMonitoringServiceStub();
+            const auto registryCounters = monitoring->GetCounters()->GetSubgroup(
+                "component",
+                "disk_registry");
+            auto storageConfig = CreateDefaultStorageConfigProto();
+            storageConfig.SetAttachDetachPathsEnabled(true);
 
-        auto state =
-            TDiskRegistryStateBuilder()
-                .With(registryCounters)
-                .WithStorageConfig(std::move(storageConfig))
-                .WithKnownAgents({agent})
-                .WithDisks({Disk(
-                    "disk",
-                    {"uuid-1", "uuid-2", "uuid-3", "uuid-5", "uuid-6"})})
-                .Build();
-        state->PublishCounters(Now());
+            auto state =
+                TDiskRegistryStateBuilder()
+                    .With(registryCounters)
+                    .WithStorageConfig(std::move(storageConfig))
+                    .WithKnownAgents({agent})
+                    .WithDisks({Disk(
+                        "disk",
+                        {"uuid-1", "uuid-2", "uuid-3", "uuid-5", "uuid-6"})})
+                    .Build();
+            state->PublishCounters(Now());
 
-        const auto group =
-            registryCounters->FindSubgroup("agent", agent.GetAgentId());
-        UNIT_ASSERT(group);
-        const auto count = group->FindCounter("AllocatedDevicesOnDetached");
-        UNIT_ASSERT(count);
-        UNIT_ASSERT_VALUES_EQUAL(3, count->Val());
+            const auto group =
+                registryCounters->FindSubgroup("agent", agent.GetAgentId());
+            UNIT_ASSERT(group);
+            const auto count = group->FindCounter("AllocatedDevicesOnDetached");
+            UNIT_ASSERT(count);
+            UNIT_ASSERT_VALUES_EQUAL(
+                agentState == NProto::AGENT_STATE_UNAVAILABLE ? 0 : 3,
+                count->Val());
+
+            const auto onlineCount =
+                registryCounters->FindCounter("DetachedDevicesInOnlineState");
+            UNIT_ASSERT(onlineCount);
+            UNIT_ASSERT_VALUES_EQUAL(
+                agentState == NProto::AGENT_STATE_ONLINE ? 3 : 0,
+                onlineCount->Val());
+        }
     }
 
     Y_UNIT_TEST(ShouldReportDetachedDevice)
