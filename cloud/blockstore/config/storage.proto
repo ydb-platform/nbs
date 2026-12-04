@@ -1853,4 +1853,7 @@ message TStorageServiceConfig
     // The number of SufferCount measurements required to make a decision
     // about an automatic warning. Requires a nonzero
     optional uint32 VolumeBalancerWarningSampleCount = 570 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Maximum blobs per range during tidy-up. Zero disables tidy-up mode.
+    optional uint32 MaxBlobsPerRangeInTidyUpMode = 571 [(NMarkers.AllowRuntimeUpdate) = true];
 }
