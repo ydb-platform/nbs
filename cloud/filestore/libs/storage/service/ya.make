@@ -89,7 +89,6 @@ PEERDIR(
 END()
 
 RECURSE_FOR_TESTS(
-    bench
     ut
     ut_sharding_heavy
 )
