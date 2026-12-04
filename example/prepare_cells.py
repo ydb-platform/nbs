@@ -4,6 +4,7 @@
 
 from pathlib import Path
 import re
+import socket
 
 
 # Only configured network ports change; tablet IDs and storage geometry stay intact.
@@ -11,26 +12,37 @@ PORTS = (29501, 9766, 9767, 9768, 9786, 9787, 9788, 10020)
 PORT_PATTERN = re.compile(r'(?im)(\b\w*port\w*["\']?\s*:\s*)(\d+)\b')
 
 
-def write_cells_config(directory, cell_id, peer_id, peer_port, icv2_port, peer_icv2_port):
+def write_cells_config(
+    directory, cell_id, peer_dir, peer_id, peer_secure_port, icv2_port, peer_icv2_port
+):
+    host = socket.getfqdn()
+    listen_address = socket.gethostbyname(host)
+    peer_cert = (peer_dir / "certs" / "server.crt").as_posix()
     for node in range(2):
         suffix = "" if node == 0 else "2"
         (directory / "nbs" / f"nbs-cells{suffix}.txt").write_text(f'''CellsEnabled: true
 CellId: "{cell_id}"
 
+GrpcClientConfig {{
+  SecurePort: {peer_secure_port}
+  RootCertsFile: "{peer_cert}"
+}}
+
 IcV2 {{
   Enabled: true
   EnableXdc: true
-  ListenAddress: "127.0.0.{node + 1}"
-  Port: {icv2_port}
+  ListenAddress: "{listen_address}"
+  Port: {icv2_port + node * 20}
 }}
 
 Cells {{
   CellId: "{peer_id}"
-  GrpcPort: {peer_port}
+  SecureGrpcPort: {peer_secure_port}
   IcV2Port: {peer_icv2_port}
-  Transport: CELL_DATA_TRANSPORT_GRPC
+  Transport: CELL_DATA_TRANSPORT_ICV2
+  GrpcDataFallbackEnabled: true
   Hosts {{
-    Fqdn: "localhost"
+    Fqdn: "{host}"
   }}
 }}
 ''')
@@ -72,8 +84,8 @@ def prepare_cells(example_dir):
             (target_dir / source.name).write_text(text)
 
     # Local service is implicit; each cell lists only the other cell as a peer.
-    write_cells_config(example_dir, "cell-1", "cell-2", 19766, 29602, 39602)
-    write_cells_config(cell_dir, "cell-2", "cell-1", 9766, 39602, 29602)
+    write_cells_config(example_dir, "cell-1", cell_dir, "cell-2", 19768, 29602, 39602)
+    write_cells_config(cell_dir, "cell-2", example_dir, "cell-1", 9768, 39602, 29602)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,8 @@ using TCellConfigPtr = std::shared_ptr<const TCellConfig>;
 class TCellsConfig;
 using TCellsConfigPtr = std::shared_ptr<const TCellsConfig>;
 
+class TCellInboundActivity;
+
 struct ICellManager;
 using ICellManagerPtr = std::shared_ptr<ICellManager>;
 

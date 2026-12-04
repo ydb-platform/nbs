@@ -13,28 +13,32 @@ void TCellInboundActivity::PruneLocked(TInstant now)
         [&](const auto& kv) { return now - kv.second.LastSeen > Ttl; });
 }
 
-void TCellInboundActivity::Record(
+std::shared_ptr<TCellInboundActivity::TIoCounters> TCellInboundActivity::Record(
     const TString& peer,
     const TString& diskId,
     const TString& clientId,
     TInstant now)
 {
-    with_lock (Lock) {
-        // amortized, at most once per TTL, so the map stays bounded even if
-        // the mon page is never opened. A row can linger up to about two TTLs
-        // (its own TTL, plus up to a TTL until the next prune runs), which is
-        // fine - the point is a bound, not a precise deadline
-        if (now - LastPruned >= Ttl) {
-            PruneLocked(now);
-            LastPruned = now;
-        }
+    auto guard = Guard(Lock);
 
-        auto& row = Rows[TKey{peer, diskId, clientId}];
-        row.Peer = peer;
-        row.DiskId = diskId;
-        row.ClientId = clientId;
-        row.LastSeen = now;
+    // Prune periodically even if the monitoring page is never opened.
+    if (now - LastPruned >= Ttl) {
+        PruneLocked(now);
+        LastPruned = now;
     }
+
+    auto [it, inserted] = Rows.try_emplace(
+        TKey{
+            .Peer = peer,
+            .DiskId = diskId,
+            .ClientId = clientId,
+        });
+    auto& row = it->second;
+    if (inserted || now - row.LastSeen > Ttl) {
+        row.Io = std::make_shared<TIoCounters>();
+    }
+    row.LastSeen = now;
+    return row.Io;
 }
 
 TVector<TCellInboundActivity::TRow> TCellInboundActivity::Snapshot(TInstant now)
@@ -46,8 +50,15 @@ TVector<TCellInboundActivity::TRow> TCellInboundActivity::Snapshot(TInstant now)
 
         rows.reserve(Rows.size());
         for (const auto& [key, row]: Rows) {
-            Y_UNUSED(key);
-            rows.push_back(row);
+            rows.push_back({
+                .Peer = key.Peer,
+                .DiskId = key.DiskId,
+                .ClientId = key.ClientId,
+                .LastSeen = row.LastSeen,
+                .ReadRequests = row.Io->Read.load(std::memory_order_relaxed),
+                .WriteRequests = row.Io->Write.load(std::memory_order_relaxed),
+                .ZeroRequests = row.Io->Zero.load(std::memory_order_relaxed),
+            });
         }
     }
 

@@ -56,9 +56,8 @@ void ApplyDescribeResponse(
 
 void ApplyDescribeTimeout(TCellDescribeResult& result);
 
-// Fires a describe at every target from PrepareMonitoringDescribe, folds the
-// answers, and bounds the wait with `scheduler` + `timeout`. Completes with one
-// result per cell (+ local). Async, non-blocking - for the mon search.
+// Describes each target and queries the tablet host for each found volume.
+// Both lookups share the timeout. Returns one result per cell (+ local).
 NThreading::TFuture<TVector<TCellDescribeResult>> SearchVolumeAcrossCells(
     NProto::TDescribeVolumeRequest request,
     const TVector<TString>& cellIds,

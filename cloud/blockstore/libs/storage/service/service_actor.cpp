@@ -235,6 +235,16 @@ void TServiceActor::HandleSelfPing(
     ScheduleSelfPing(ctx);
 }
 
+void TServiceActor::HandleInitializeCellInboundActivity(
+    const TEvServicePrivate::TEvInitializeCellInboundActivity::TPtr& ev,
+    const TActorContext& ctx)
+{
+    auto* msg = ev->Get();
+    Y_UNUSED(ctx);
+
+    SharedCounters->CellInboundActivity = std::move(msg->Activity);
+}
+
 void TServiceActor::HandlePing(
     const TEvService::TEvPingRequest::TPtr& ev,
     const TActorContext& ctx)
@@ -307,6 +317,9 @@ STFUNC(TServiceActor::StateWork)
         HFunc(TEvService::TEvVolumeConfigUpdated, HandleVolumeConfigUpdated);
 
         HFunc(TEvServicePrivate::TEvSessionActorDied, HandleSessionActorDied);
+        HFunc(
+            TEvServicePrivate::TEvInitializeCellInboundActivity,
+            HandleInitializeCellInboundActivity);
 
         HFunc(
             TEvServicePrivate::TEvUpdateManuallyPreemptedVolume,

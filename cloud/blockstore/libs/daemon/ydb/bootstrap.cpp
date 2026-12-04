@@ -51,6 +51,7 @@
 #include <cloud/blockstore/libs/spdk/iface/env.h>
 #include <cloud/blockstore/libs/spdk/iface/env_stub.h>
 #include <cloud/blockstore/libs/storage/api/cell_proxy.h>
+#include <cloud/blockstore/libs/storage/api/service.h>
 #include <cloud/blockstore/libs/storage/core/block_digest_factory.h>
 #include <cloud/blockstore/libs/storage/core/manually_preempted_volumes.h>
 #include <cloud/blockstore/libs/storage/core/partition_budget_manager.h>
@@ -58,6 +59,7 @@
 #include <cloud/blockstore/libs/storage/disk_agent/model/bootstrap.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/config.h>
 #include <cloud/blockstore/libs/storage/init/server/actorsystem.h>
+#include <cloud/blockstore/libs/storage/service/service_events_private.h>
 #include <cloud/blockstore/libs/ydbstats/ydbstats.h>
 
 #include <cloud/storage/core/libs/actors/helpers.h>
@@ -1250,6 +1252,11 @@ void TBootstrapYdb::SetupCellMonitoringActor()
     if (CellManager && ActorSystem &&
         BootstrapConfig->CellsConfig->GetCellsEnabled())
     {
+        ActorSystem->Send(
+            NStorage::MakeStorageServiceId(),
+            std::make_unique<
+                NStorage::TEvServicePrivate::TEvInitializeCellInboundActivity>(
+                CellManager->GetInboundActivity()));
         ActorSystem->Register(NCells::CreateCellsMonActor(
             CellManager,
             BootstrapConfig->DiagnosticsConfig));
@@ -1263,9 +1270,7 @@ IBlockStorePtr TBootstrapYdb::WrapServiceForInterCellForward(
     auto service = NCells::CreateCellForwardService(
         std::move(authorized),
         std::move(trusted),
-        CellManager->GetInboundActivity(),
-        Logging,
-        Timer);
+        Logging);
 
     STORAGE_INFO("CellForwardService initialized");
 
