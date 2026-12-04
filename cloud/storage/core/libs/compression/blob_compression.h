@@ -13,6 +13,7 @@
 #include <util/generic/strbuf.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
+#include <util/string/builder.h>
 #include <util/system/yassert.h>
 
 #include <concepts>
@@ -85,11 +86,119 @@ struct TCompressedBlob
     NProto::TBlobCompressionInfo Info;
 };
 
+enum class ECompressDecision
+{
+    CompressChunk,
+    SkipChunk,
+    StopBlobCompression
+};
+
+namespace NDetail {
+
+NProto::TError ValidateCompressionInput(
+    ui32 blockSize,
+    ui32 chunkSize,
+    size_t dataSize,
+    TConstArrayRef<ui32> chunkSizes);
+
+void InitCompressionInfo(
+    NProto::ECompressionCodec codec,
+    ui32 chunkSize,
+    TConstArrayRef<ui32> chunkSizes,
+    NProto::TBlobCompressionInfo& info);
+
+NProto::TError ApplyCompressionDecision(
+    ECompressDecision decision,
+    TStringBuf remainingData,
+    TConstArrayRef<ui32> remainingChunkSizes,
+    size_t storedSize,
+    size_t compressedSize,
+    TCompressedBlob& result);
+
+}   // namespace NDetail
+
+template <typename T>
+concept TCompressedChunkVisitor =
+    requires(T visitor, ui64 compressedSize, ui64 size) {
+        {
+            visitor(compressedSize, size)
+        } -> std::same_as<ECompressDecision>;
+    };
+
+template <TCompressedChunkVisitor TVisitor>
+TResultOrError<TCompressedBlob> CompressChunks(
+    NProto::ECompressionCodec codec,
+    ui32 blockSize,
+    ui32 chunkSize,
+    TVisitor&& compressedChunkVisitor,
+    TStringBuf data,
+    TConstArrayRef<ui32> chunkSizes)
+{
+    const auto codecOrError = GetCompressionCodec(codec);
+    if (HasError(codecOrError.GetError())) {
+        return codecOrError.GetError();
+    }
+    const auto* blockCodec = codecOrError.GetResult();
+
+    const auto error = NDetail::ValidateCompressionInput(
+        blockSize,
+        chunkSize,
+        data.size(),
+        chunkSizes);
+    if (HasError(error)) {
+        return error;
+    }
+
+    TCompressedBlob result;
+    NDetail::InitCompressionInfo(codec, chunkSize, chunkSizes, result.Info);
+
+    auto& content = result.Content;
+
+    size_t offset = 0;
+    try {
+        content.reserve(blockCodec->MaxCompressedLength(data));
+
+        for (size_t chunkIdx = 0; chunkIdx < chunkSizes.size(); ++chunkIdx) {
+            size_t size = chunkSizes[chunkIdx];
+            const auto chunk = data.SubStr(offset, size);
+            const size_t storedSize = content.size();
+            const size_t maxChunkSize =
+                Max(chunk.size(), blockCodec->MaxCompressedLength(chunk));
+            content.ReserveAndResize(storedSize + maxChunkSize);
+
+            const size_t compressedSize =
+                blockCodec->Compress(chunk, content.begin() + storedSize);
+            const auto decision = compressedChunkVisitor(compressedSize, size);
+            const auto decisionError = NDetail::ApplyCompressionDecision(
+                decision,
+                data.SubStr(offset),
+                chunkSizes.subspan(chunkIdx),
+                storedSize,
+                compressedSize,
+                result);
+            if (HasError(decisionError)) {
+                return decisionError;
+            }
+            if (decision == ECompressDecision::StopBlobCompression) {
+                return result;
+            }
+            offset += size;
+        }
+    } catch (...) {
+        return MakeError(
+            E_FAIL,
+            TStringBuilder()
+                << "failed to compress chunk: " << CurrentExceptionMessage());
+    }
+
+    return result;
+}
+
 // Compresses data chunk by chunk. chunkSize is a multiple of blockSize.
-// chunkSizes are the uncompressed chunk sizes: each one is a nonzero multiple
-// of blockSize and at most chunkSize, their sum is data.size().
-// A chunk which is not worth storing compressed is stored raw.
-// Invalid arguments return E_ARGUMENT, codec failures return E_FAIL.
+// chunkSizes are the uncompressed chunk sizes: each one is a nonzero
+// multiple of blockSize and at most chunkSize, their sum is data.size(). A
+// chunk which is not worth storing compressed is stored raw. Invalid
+// arguments return E_ARGUMENT, codec failures return E_FAIL.
 TResultOrError<TCompressedBlob> CompressChunks(
     NProto::ECompressionCodec codec,
     ui32 blockSize,

@@ -5,6 +5,7 @@
 
 #include <cloud/storage/core/libs/common/format.h>
 #include <cloud/storage/core/libs/common/zeroes.h>
+#include <cloud/storage/core/libs/tablet/huge_blob.h>
 
 #include <library/cpp/blockcodecs/codecs.h>
 
@@ -51,6 +52,55 @@ TError ValidateDecompressionBuffers(
     return {};
 }
 
+struct TCompressedChunkVisitor
+{
+    const ui32 HugeThreshold;
+    const ui32 HugeBlobHeaderSize;
+    const NKikimr::TBlobStorageGroupType& GroupType;
+    const NKikimr::TErasureType::ECrcMode CrcMode;
+    const bool OriginallyHuge;
+    ui64 BlobSize;
+
+    TCompressedChunkVisitor(
+        ui64 originalBlobSize,
+        bool isSsd,
+        const NKikimr::TBlobStorageGroupType& groupType,
+        NKikimr::TErasureType::ECrcMode crcMode,
+        const TBlobCompressionConfig& config)
+        : HugeThreshold(config.GetMinHugeBlobPartSize(isSsd))
+        , HugeBlobHeaderSize(config.HugeBlobHeaderSize)
+        , GroupType(groupType)
+        , CrcMode(crcMode)
+        , OriginallyHuge(IsHuge(originalBlobSize))
+        , BlobSize(originalBlobSize)
+    {}
+
+    bool IsHuge(ui64 blobSize) const
+    {
+        return IsHugeBlob(
+            blobSize,
+            GroupType,
+            CrcMode,
+            HugeBlobHeaderSize,
+            HugeThreshold);
+    }
+
+    ECompressDecision operator()(ui64 compressedSize, ui64 size)
+    {
+        if (compressedSize >= size) {
+            return ECompressDecision::SkipChunk;
+        }
+
+        const ui64 sizeAfterAcceptingCompression =
+            BlobSize - (size - compressedSize);
+        if (OriginallyHuge == IsHuge(sizeAfterAcceptingCompression)) {
+            BlobSize = sizeAfterAcceptingCompression;
+            return ECompressDecision::CompressChunk;
+        }
+        return ECompressDecision::StopBlobCompression;
+    }
+};
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -76,44 +126,6 @@ TError ValidateCompressionMetadata(
     }
     return {};
 }
-
-TResultOrError<TCompressedBlob> CompressBlob(
-    ui32 blockSize,
-    ui32 chunkSize,
-    NCloud::NProto::ECompressionCodec compressionType,
-    std::span<const TBlockDataRef> blobPayload)
-{
-    if (!blockSize) {
-        return MakeError(E_ARGUMENT, "Block size must be nonzero");
-    }
-    if (blobPayload.empty()) {
-        return MakeError(E_ARGUMENT, "Blob payload must be nonempty");
-    }
-    for (const auto& buffer: blobPayload) {
-        if (buffer.Size() != blockSize) {
-            return MakeError(
-                E_ARGUMENT,
-                "Input buffer size must match block size");
-        }
-    }
-    const ui64 size = static_cast<ui64>(blobPayload.size()) * blockSize;
-    if (size > Max<ui32>()) {
-        return MakeError(E_ARGUMENT, "Blob size exceeds ui32");
-    }
-
-    auto data = TString::Uninitialized(size);
-    SgListCopy(blobPayload, TBlockDataRef(data.data(), data.size()));
-
-    return CompressChunks(
-        compressionType,
-        blockSize,
-        chunkSize,
-        0,   // minSavedPercent
-        data,
-        SplitIntoChunks({static_cast<ui32>(size)}, chunkSize));
-}
-
-////////////////////////////////////////////////////////////////////////////////
 
 TResultOrError<TValidatedBlobRead> ValidateReadBlobInput(
     ui32 blockSize,
@@ -321,7 +333,7 @@ TResultOrError<TBlobCompressorPtr> TBlobCompressor::Create(
         new TBlobCompressor(codec, std::move(compressionConfig)));
 }
 
-TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
+TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlob(
     std::span<const TBlockDataRef> blobPayload,
     bool isSsd,
     const NKikimr::TBlobStorageGroupType& groupType,
@@ -336,28 +348,58 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
     {
         return MakeError(E_ARGUMENT, "Invalid blob CRC mode");
     }
+    if (blobPayload.empty()) {
+        return MakeError(E_ARGUMENT, "Blob payload must be nonempty");
+    }
+    for (const auto& buffer: blobPayload) {
+        if (buffer.Size() != config.BlockSize) {
+            return MakeError(
+                E_ARGUMENT,
+                "Input buffer size must match block size");
+        }
+    }
     const ui64 originalSize =
         blobPayload.size() * static_cast<ui64>(config.BlockSize);
     if (originalSize > Max<ui32>()) {
         return MakeError(E_ARGUMENT, "Uncompressed blob size exceeds ui32");
     }
-    auto compressed = NStorage::CompressBlob(
-        config.BlockSize,
-        static_cast<ui32>(config.ChunkSize),
+    auto data = TString::Uninitialized(originalSize);
+    SgListCopy(blobPayload, TBlockDataRef(data.data(), data.size()));
+
+    const auto chunkSize = static_cast<ui32>(config.ChunkSize);
+    return CompressChunks(
         Codec,
-        blobPayload);
+        config.BlockSize,
+        chunkSize,
+        TCompressedChunkVisitor(
+            originalSize,
+            isSsd,
+            groupType,
+            crcMode,
+            config),
+        data,
+        SplitIntoChunks({static_cast<ui32>(originalSize)}, chunkSize));
+}
+
+TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
+    std::span<const TBlockDataRef> blobPayload,
+    bool isSsd,
+    const NKikimr::TBlobStorageGroupType& groupType,
+    NKikimr::TErasureType::ECrcMode crcMode) const
+{
+    auto compressed = CompressBlob(blobPayload, isSsd, groupType, crcMode);
     if (HasError(compressed.GetError())) {
         return compressed.GetError();
     }
 
     const ui64 compressedSize = compressed.GetResult().Content.size();
     if (!ShouldKeepCompressedBlob(
-            originalSize,
+            blobPayload.size() * static_cast<ui64>(CompressionConfig.BlockSize),
             compressedSize,
             isSsd,
             groupType,
             crcMode,
-            config))
+            CompressionConfig))
     {
         return MakeError(S_ALREADY);
     }

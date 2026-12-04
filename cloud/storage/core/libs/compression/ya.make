@@ -7,6 +7,7 @@ SRCS(
 
 PEERDIR(
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/tablet
     cloud/storage/core/protos
 
     contrib/ydb/core/base
