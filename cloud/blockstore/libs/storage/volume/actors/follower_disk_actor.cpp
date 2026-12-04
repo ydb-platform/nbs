@@ -143,8 +143,11 @@ bool TFollowerDiskActor::OnMessage(
     const TActorContext& ctx,
     TAutoPtr<NActors::IEventHandle>& ev)
 {
-    Y_UNUSED(ctx);
     switch (ev->GetTypeRewrite()) {
+        case NPartition::TEvPartition::EvSetTidyUpPartitionMode:
+            ctx.Send(ev->Forward(LeaderPartitionActorId));
+            break;
+
         HFunc(TEvVolume::TEvRdmaUnavailable, HandleRdmaUnavailable);
         HFunc(
             TEvVolumePrivate::TEvUpdateFollowerStateResponse,
