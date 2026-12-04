@@ -22,15 +22,18 @@ public:
 
     void RegisterShard(
         const TString& fileSystemId,
-        IFileSystemShardPtr shard) override
+        IFileSystemShardPtr shard,
+        ui32 generation) override
     {
         Y_UNUSED(fileSystemId);
         Y_UNUSED(shard);
+        Y_UNUSED(generation);
     }
 
-    void UnregisterShard(const TString& fileSystemId) override
+    void UnregisterShard(const TString& fileSystemId, ui32 generation) override
     {
         Y_UNUSED(fileSystemId);
+        Y_UNUSED(generation);
     }
 };
 
