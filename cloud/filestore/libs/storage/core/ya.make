@@ -17,12 +17,14 @@ SRCS(
 
 PEERDIR(
     cloud/filestore/config
+    cloud/filestore/libs/rdma
     cloud/filestore/libs/service
     cloud/filestore/private/api/protos
     cloud/filestore/public/api/protos
 
     cloud/storage/core/libs/common
     cloud/storage/core/libs/features
+    cloud/storage/core/libs/rdma/iface
 
     contrib/ydb/library/actors/core
     library/cpp/deprecated/atomic

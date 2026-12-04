@@ -13,6 +13,7 @@
 #include <cloud/filestore/libs/storage/core/blob_id.h>
 #include <cloud/filestore/libs/storage/core/helpers.h>
 #include <cloud/filestore/libs/storage/core/probes.h>
+#include <cloud/filestore/libs/storage/core/rdma_request.h>
 
 #include <cloud/storage/core/libs/common/backoff_delay_provider.h>
 #include <cloud/storage/core/libs/common/byte_range.h>
@@ -23,6 +24,8 @@
 #include <contrib/ydb/library/actors/core/event_local.h>
 
 #include <library/cpp/iterator/enumerate.h>
+
+#include <util/generic/size_literals.h>
 
 #include <optional>
 #include <utility>
@@ -51,6 +54,9 @@ bool IsThreeStageWriteEnabled(const NProto::TFileStore& fs)
 
 constexpr ui32 ProxyCriticalRetryThreshold = 10;
 static_assert(ProxyCriticalRetryThreshold > 0);
+
+// The largest expected response to a request of a write sent over RDMA.
+constexpr size_t MaxRdmaResponseBytes = 4_KB;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -147,6 +153,9 @@ struct TWriteRequestContext
     [[maybe_unused]] const bool EnableRdmaForWrites = false;
     const std::optional<TWriteDataZeroCounters> ZeroCounters;
 
+    // Empty if the tablet requests are to be sent through IndexTabletProxy.
+    const NCloud::NStorage::NRdma::IClientEndpointPtr RdmaEndpoint;
+
     TWriteRequestContext(
         NProto::TWriteDataRequest writeRequest,
         TByteRange range,
@@ -159,7 +168,8 @@ struct TWriteRequestContext
         bool useThreeStageWrite,
         bool externalWriteDataPayloadEnabled,
         bool enableRdmaForWrites,
-        std::optional<TWriteDataZeroCounters> zeroCounters)
+        std::optional<TWriteDataZeroCounters> zeroCounters,
+        NCloud::NStorage::NRdma::IClientEndpointPtr rdmaEndpoint)
         : WriteRequest(std::move(writeRequest))
         , Range(range)
         , RequestInfo(std::move(requestInfo))
@@ -172,6 +182,7 @@ struct TWriteRequestContext
         , ExternalWriteDataPayloadEnabled(externalWriteDataPayloadEnabled)
         , EnableRdmaForWrites(enableRdmaForWrites)
         , ZeroCounters(std::move(zeroCounters))
+        , RdmaEndpoint(std::move(rdmaEndpoint))
     {}
 };
 
@@ -345,11 +356,7 @@ private:
             state.BlobRange.Length,
             state.BlobRange.Offset);
 
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0 /* flags */,
-            RequestGeneration);
+        SendToTablet<TEvIndexTablet::TGenerateBlobIdsMethod>(ctx, std::move(request));
     }
 
 private:
@@ -357,6 +364,20 @@ private:
     {
         Y_ABORT_UNLESS(RequestState);
         return *RequestState;
+    }
+
+    template <typename TMethod>
+    void SendToTablet(
+        const TActorContext& ctx,
+        std::unique_ptr<typename TMethod::TRequest> request)
+    {
+        SendTabletRequest<TMethod>(
+            ctx,
+            GetState().RequestContext.RdmaEndpoint,
+            false /* skipRdma */,
+            std::move(request),
+            RequestGeneration,
+            MaxRdmaResponseBytes);
     }
 
     void UpdateZeroCounters()
@@ -833,11 +854,7 @@ private:
             state.RequestContext.LogTag.c_str(),
             request->Record.DebugString().Quote().c_str());
 
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0 /* flags */,
-            RequestGeneration);
+        SendToTablet<TEvIndexTablet::TAddDataMethod>(ctx, std::move(request));
     }
 
     void HandleAddDataResponse(
@@ -907,11 +924,7 @@ private:
             state.RequestContext.LogTag.c_str(),
             state.GenerateBlobIdsResponse.GetCommitId());
 
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0 /* flags */,
-            RequestGeneration);
+        SendToTablet<TEvIndexTablet::TConfirmAddDataMethod>(ctx, std::move(request));
     }
 
     void CancelAddData(const TActorContext& ctx)
@@ -947,11 +960,7 @@ private:
             state.RequestContext.LogTag.c_str(),
             state.GenerateBlobIdsResponse.GetCommitId());
 
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0 /* flags */,
-            RequestGeneration);
+        SendToTablet<TEvIndexTablet::TCancelAddDataMethod>(ctx, std::move(request));
     }
 
     void HandleConfirmAddDataResponse(
@@ -1147,7 +1156,8 @@ private:
         request->Record = std::move(state.RequestContext.WriteRequest);
         PrepareWriteDataRequestPayload(
             *request,
-            state.RequestContext.ExternalWriteDataPayloadEnabled);
+            state.RequestContext.ExternalWriteDataPayloadEnabled &&
+                !state.RequestContext.RdmaEndpoint);
         if (isFallback) {
             request->Record.MutableHeaders()->SetThrottlingDisabled(true);
         }
@@ -1158,12 +1168,7 @@ private:
             *trace,
             state.RequestContext.RequestInfo->CallContext->LWOrbit);
 
-        // forward request through tablet proxy
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0 /* flags */,
-            RequestGeneration);
+        SendToTablet<TEvService::TWriteDataMethod>(ctx, std::move(request));
     }
 
     void HandleWriteDataResponse(
@@ -1437,6 +1442,10 @@ void TStorageServiceActor::HandleWriteData(
         zeroCounters = WriteDataZeroCounters;
     }
 
+    auto rdmaEndpoint = RdmaEndpoints.Value(
+        msg->Record.GetFileSystemId(),
+        nullptr /* defaultValue */);
+
     TWriteRequestContext context(
         std::move(msg->Record),
         range,
@@ -1449,7 +1458,8 @@ void TStorageServiceActor::HandleWriteData(
         threeStageWriteEnabled,
         filestore.GetFeatures().GetExternalWriteDataPayloadEnabled(),
         filestore.GetFeatures().GetEnableRdmaForWrites(),
-        std::move(zeroCounters));
+        std::move(zeroCounters),
+        std::move(rdmaEndpoint));
 
     if (StorageConfig->GetPermanentReadWriteDataActorsEnabled()) {
         auto request = std::make_unique<TEvStartWriteData>(std::move(context));
