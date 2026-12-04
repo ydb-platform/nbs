@@ -12,6 +12,18 @@ namespace NCloud::NFileStore::NFuse {
 
 using namespace NCloud::NFileStore::NVFS;
 
+namespace {
+
+constexpr TStringBuf AclAccess = "system.posix_acl_access";
+constexpr TStringBuf AclDefault = "system.posix_acl_default";
+
+bool IsPosixAcl(const TString& xattr)
+{
+    return xattr == AclAccess || xattr == AclDefault;
+}
+
+}   // namespace
+
 ////////////////////////////////////////////////////////////////////////////////
 // node attributes
 
@@ -100,6 +112,12 @@ void TFileSystem::SetAttr(
         self->FSyncQueue->Dequeue(reqId, error, TNodeId{ino});
 
         if (self->CheckNodeError(*callContext, req, error)) {
+            if (to_set & FUSE_SET_ATTR_MODE) {
+                // Changing the file mode can update the permissions in
+                // system.posix_acl_access, so invalidate its cache entry.
+                self->InvalidateCachedXAttr(ino, AclAccess.data());
+            }
+
             const bool cacheable =
                 self->InvalidateCachedNodeAttrsUponOwnChange(ino, version);
 
@@ -251,15 +269,22 @@ void TFileSystem::SetXAttr(
             const auto& error = response.GetError();
             self->FSyncQueue->Dequeue(reqId, error, TNodeId {ino});
 
-            self->UpdateXAttrCacheUponSetXAttr(
-                ino,
-                name,
-                value,
-                response.GetVersion(),
-                error,
-                cacheVersion,
-                response.GetXAttrCacheSourceId(),
-                self->GetCacheTTL(response.GetXAttrCacheTTL()));
+            if (IsPosixAcl(name) && !HasError(error)) {
+                // Setting a POSIX ACL can discard the ACL entirely. It can also
+                // change the file mode, so invalidate both cache entries.
+                self->InvalidateCachedXAttr(ino, name);
+                self->InvalidateCachedNodeAttrs(ino);
+            } else {
+                self->UpdateXAttrCacheUponSetXAttr(
+                    ino,
+                    name,
+                    value,
+                    response.GetVersion(),
+                    error,
+                    cacheVersion,
+                    response.GetXAttrCacheSourceId(),
+                    self->GetCacheTTL(response.GetXAttrCacheTTL()));
+            }
             if (self->CheckNodeError(*callContext, req, error)) {
                 self->ReplyError(*callContext, error, req, 0);
             }

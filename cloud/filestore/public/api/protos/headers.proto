@@ -110,6 +110,8 @@ message THeaders
     // The tablet subscribes the client registered for the pipe and
     // doesn't register the sender.
     bool FileSystemEventClientRegistrationDisabled = 16;
+
+    bool GuestPosixAclEnabled = 17;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

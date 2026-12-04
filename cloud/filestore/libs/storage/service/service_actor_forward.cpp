@@ -455,6 +455,14 @@ TStorageServiceActor::ForwardRequestToShard<TEvService::TGetNodeAttrMethod>(
     TSessionInfo* session);
 
 template void
+TStorageServiceActor::ForwardRequestToShard<TEvService::TSetNodeAttrMethod>(
+    const TActorContext& ctx,
+    const TEvService::TSetNodeAttrMethod::TRequest::TPtr& ev,
+    bool forceBehaveAsShard,
+    ui64 entityId,
+    TSessionInfo* session);
+
+template void
 TStorageServiceActor::ForwardRequestToShard<TEvService::TRenameNodeMethod>(
     const TActorContext& ctx,
     const TEvService::TRenameNodeMethod::TRequest::TPtr& ev,
