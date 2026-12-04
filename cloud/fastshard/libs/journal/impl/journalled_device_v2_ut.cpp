@@ -354,6 +354,9 @@ struct TTestJournal final: public IJournal
         return {};
     }
 
+    void CleanupStrandedRecords() override
+    {}
+
     // helpers
 
     void AddRecordToFlush(TJournalRecord record)

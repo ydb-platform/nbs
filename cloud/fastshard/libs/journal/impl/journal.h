@@ -79,6 +79,10 @@ struct IJournal
         const TVector<TPageRangeRef>& ranges) = 0;
 
     [[nodiscard]] virtual NProto::TError CleanupFlushedRecords() = 0;
+
+    // Fails the writers of the records that can no longer join the chain and
+    // frees their pages. Slow: it walks all records that are not chained yet.
+    virtual void CleanupStrandedRecords() = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
