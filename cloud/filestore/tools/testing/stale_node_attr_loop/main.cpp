@@ -51,7 +51,7 @@ size_t RandomChunkSize()
 
 bool RunTest(const char* filename)
 {
-    TFile file(filename, CreateAlways | RdWr | Direct);
+    TFile file(filename, CreateAlways | RdWr | DirectAligned);
 
     size_t totalWritten = 0;
 
