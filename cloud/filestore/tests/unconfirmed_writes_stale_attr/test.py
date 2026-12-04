@@ -1,6 +1,5 @@
 import logging
 import os
-import shlex
 
 import yatest.common as common
 
