@@ -2197,6 +2197,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         auto flushResponse = NewPromise<NProto::TWriteDataResponse>();
         int directWrites = 0;
         int enqueuedAtDispatch = 0;
+        std::shared_ptr<const NProto::TWriteDataRequest> fallbackRequest;
         b.Session->WriteDataHandler = [&](auto, const auto& request)
         {
             if (request->GetOffset() == 0) {
@@ -2204,6 +2205,9 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             }
             ++directWrites;
             enqueuedAtDispatch = enqueuedCount;
+            if (request->GetOffset() == 3) {
+                fallbackRequest = request;
+            }
             return MakeFuture(NProto::TWriteDataResponse{});
         };
 
@@ -2250,14 +2254,21 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         UNIT_ASSERT(!directRead.IsReady());
         UNIT_ASSERT_VALUES_EQUAL(0, sessionReads);
 
-        auto direct = write(3);
+        // Drain is in progress, so this buffered write must fall back.
+        auto fallbackWrite = write(3);
         UNIT_ASSERT_VALUES_EQUAL(1, enqueuedCount);
-        UNIT_ASSERT(!direct.IsReady());
+        UNIT_ASSERT(!fallbackWrite.IsReady());
         UNIT_ASSERT_VALUES_EQUAL(0, directWrites);
         flushResponse.SetValue({});
-        UNIT_ASSERT(!HasError(direct.GetValue()));
+        UNIT_ASSERT(!HasError(fallbackWrite.GetValue()));
         UNIT_ASSERT_VALUES_EQUAL(1, directWrites);
         UNIT_ASSERT_VALUES_EQUAL(1, enqueuedAtDispatch);
+        UNIT_ASSERT(fallbackRequest);
+        // Buffered validation fills this in before admission fails.
+        UNIT_ASSERT_VALUES_EQUAL(
+            b.CallContext->FileSystemId,
+            fallbackRequest->GetFileSystemId());
+        UNIT_ASSERT_VALUES_EQUAL("abc", fallbackRequest->GetBuffer());
         UNIT_ASSERT(b.Cache.IsDrained());
         UNIT_ASSERT_VALUES_EQUAL("xyz", directRead.GetValue().GetBuffer());
         UNIT_ASSERT_VALUES_EQUAL(1, sessionReads);
@@ -3384,16 +3395,9 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             iovec->SetBase(reinterpret_cast<ui64>(buffer.data()));
             iovec->SetLength(buffer.size());
 
-            auto response = Cache.WriteData(CallContext, request, false)
-                                .GetValue(WaitTimeout);
-
-            if (response.GetError().GetCode() == E_REJECTED) {
-                // Drain can start between routing and buffered admission.
-                // To be removed: https://github.com/ydb-platform/nbs/pull/8297
-                response =
-                    Cache.WriteData(CallContext, std::move(request), false)
-                        .GetValue(WaitTimeout);
-            }
+            const auto response =
+                Cache.WriteData(CallContext, std::move(request))
+                    .GetValue(WaitTimeout);
 
             Y_ENSURE(
                 !HasError(response),

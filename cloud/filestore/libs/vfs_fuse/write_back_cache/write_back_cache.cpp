@@ -224,12 +224,28 @@ public:
                 std::move(callContext),
                 std::move(request));
         }
-        if (isDirect || State.IsDrainRequested()) {
+        if (isDirect) {
             onBypassCache();
             return WriteDataDirect(std::move(callContext), std::move(request));
         }
 
-        return WriteDataBuffered(std::move(callContext), std::move(request));
+        if (request->GetFileSystemId().empty()) {
+            request->SetFileSystemId(callContext->FileSystemId);
+        }
+
+        auto error = TUtils::ValidateWriteDataRequest(*request, FileSystemId);
+        if (HasError(error)) {
+            Y_DEBUG_ABORT_UNLESS(false, "%s", error.GetMessage().c_str());
+            return MakeFuture<NProto::TWriteDataResponse>(
+                TErrorResponse(std::move(error)));
+        }
+
+        if (auto future = State.TryAddWriteDataRequest(request)) {
+            return std::move(*future);
+        }
+
+        onBypassCache();
+        return WriteDataDirect(std::move(callContext), std::move(request));
     }
 
     TFuture<NProto::TReadDataResponse> ReadDataBuffered(
@@ -328,25 +344,6 @@ public:
             .Subscribe(std::move(callback));
 
         return future;
-    }
-
-    TFuture<NProto::TWriteDataResponse> WriteDataBuffered(
-        TCallContextPtr callContext,
-        std::shared_ptr<NProto::TWriteDataRequest> request)
-    {
-        if (request->GetFileSystemId().empty()) {
-            request->SetFileSystemId(callContext->FileSystemId);
-        }
-
-        auto error = TUtils::ValidateWriteDataRequest(*request, FileSystemId);
-        if (HasError(error)) {
-            Y_DEBUG_ABORT_UNLESS(false, "%s", error.GetMessage().c_str());
-            NProto::TWriteDataResponse response;
-            *response.MutableError() = std::move(error);
-            return MakeFuture(std::move(response));
-        }
-
-        return State.AddWriteDataRequest(std::move(request));
     }
 
     TFuture<NProto::TError> FlushNodeData(ui64 nodeId)
