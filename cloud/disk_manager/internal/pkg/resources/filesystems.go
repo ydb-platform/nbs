@@ -753,6 +753,9 @@ func (s *storageYDB) clearDeletedFilesystems(
 				delete from filesystems
 				where id = $filesystem_id and status = $status;
 
+				delete from quotas
+				where filesystem_id = $filesystem_id;
+
 				delete from deleted
 				where deleted_at = $deleted_at and filesystem_id = $filesystem_id
 			`, s.filesystemsPath),
@@ -962,6 +965,30 @@ func createFilesystemsYDBTables(
 	}
 	logging.Info(ctx, "Created deleted table")
 
+	err = db.CreateOrAlterTable(
+		ctx,
+		folder,
+		"quotas",
+		filesystemQuotaStateTableDescription(),
+		dropUnusedColumns,
+	)
+	if err != nil {
+		return err
+	}
+	logging.Info(ctx, "Created quotas table")
+
+	err = db.CreateOrAlterTable(
+		ctx,
+		folder,
+		"deleted_quotas",
+		deletedFilesystemQuotasTableDescription(),
+		dropUnusedColumns,
+	)
+	if err != nil {
+		return err
+	}
+	logging.Info(ctx, "Created deleted_quotas table")
+
 	logging.Info(ctx, "Created tables for filesystems")
 
 	return nil
@@ -986,6 +1013,18 @@ func dropFilesystemsYDBTables(
 		return err
 	}
 	logging.Info(ctx, "Dropped deleted table")
+
+	err = db.DropTable(ctx, folder, "quotas")
+	if err != nil {
+		return err
+	}
+	logging.Info(ctx, "Dropped quotas table")
+
+	err = db.DropTable(ctx, folder, "deleted_quotas")
+	if err != nil {
+		return err
+	}
+	logging.Info(ctx, "Dropped deleted_quotas table")
 
 	logging.Info(ctx, "Dropped tables for filesystems")
 

@@ -7,6 +7,7 @@ SRCS(
     filesystem_snapshots.go
     images.go
     placement_groups.go
+    filesystem_quotas.go
     snapshots.go
     storage.go
 )
@@ -18,6 +19,7 @@ GO_TEST_SRCS(
     filesystem_snapshots_test.go
     images_test.go
     placement_groups_test.go
+    filesystem_quotas_test.go
     snapshots_test.go
 )
 

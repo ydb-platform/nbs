@@ -594,6 +594,57 @@ func (s *StorageMock) ListFilesystemSnapshots(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+func (s *StorageMock) CreateFilesystemQuota(
+	ctx context.Context,
+	quota resources.FilesystemQuotaMeta,
+) (*resources.FilesystemQuotaMeta, error) {
+
+	args := s.Called(ctx, quota)
+	return args.Get(0).(*resources.FilesystemQuotaMeta), args.Error(1)
+}
+
+func (s *StorageMock) FilesystemQuotaCreated(
+	ctx context.Context,
+	quota resources.FilesystemQuotaMeta,
+) error {
+
+	args := s.Called(ctx, quota)
+	return args.Error(0)
+}
+
+func (s *StorageMock) DeleteFilesystemQuota(
+	ctx context.Context,
+	filesystemID string,
+	quotaID string,
+	taskID string,
+	deletingAt time.Time,
+) (*resources.FilesystemQuotaMeta, error) {
+
+	args := s.Called(ctx, filesystemID, quotaID, taskID, deletingAt)
+	return args.Get(0).(*resources.FilesystemQuotaMeta), args.Error(1)
+}
+
+func (s *StorageMock) FilesystemQuotaDeleted(
+	ctx context.Context,
+	filesystemID string,
+	quotaID string,
+	deletedAt time.Time,
+) error {
+
+	args := s.Called(ctx, filesystemID, quotaID, deletedAt)
+	return args.Error(0)
+}
+
+func (s *StorageMock) ClearDeletedFilesystemQuotas(
+	ctx context.Context,
+	deletedBefore time.Time,
+	limit int,
+) error {
+
+	args := s.Called(ctx, deletedBefore, limit)
+	return args.Error(0)
+}
+
 func (s *StorageMock) CreatePlacementGroup(
 	ctx context.Context,
 	placementGroup resources.PlacementGroupMeta,
