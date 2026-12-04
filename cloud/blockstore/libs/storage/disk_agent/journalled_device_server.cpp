@@ -13,6 +13,7 @@
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
+#include <util/generic/hash_set.h>
 #include <util/string/builder.h>
 #include <util/system/mutex.h>
 
@@ -55,11 +56,15 @@ private:
     TVector<TExecutorPtr> ConnectionExecutors;
     IStartablePtr Server;
 
-    // The backend of |Server|: set while the server is running.
+    // The backend of |Server|: set from the build of the server until Stop.
     // FormatDeviceJournal is called from the executors, which Stop waits for
     // under |Lock|, so it reads |Backend| under its own lock
     TMutex BackendLock;
     NJournalled::IServerBackendPtr Backend;
+
+    // The devices of the server that has been started. Stop keeps them:
+    // a journal that is erased after the stop is left without a format
+    THashSet<TString> JournalledDevices;
 
 public:
     TJournalledDeviceServerProvider(
@@ -210,6 +215,11 @@ NProto::TError TJournalledDeviceServerProvider::DoStartServer(
             "none of the journalled devices is among the disk agent devices");
     }
 
+    THashSet<TString> journalledDevices;
+    for (const auto& config: configs) {
+        journalledDevices.insert(config.DeviceUUID);
+    }
+
     auto deviceManager = CreateDeviceManager(
         CreateWallClockTimer(),
         std::move(deviceClient),
@@ -261,16 +271,17 @@ NProto::TError TJournalledDeviceServerProvider::DoStartServer(
 
     Server = builder.Build();
 
+    with_lock (BackendLock) {
+        Backend = builder.GetBackend();
+        JournalledDevices = std::move(journalledDevices);
+    }
+
     Executor->Start();
     for (const auto& executor: ConnectionExecutors) {
         executor->Start();
     }
 
     Server->Start();
-
-    with_lock (BackendLock) {
-        Backend = builder.GetBackend();
-    }
 
     STORAGE_INFO("Journalled device TCP server started on " << address.Quote());
 
@@ -294,11 +305,19 @@ TFuture<NProto::TError> TJournalledDeviceServerProvider::FormatDeviceJournal(
 {
     auto guard = Guard(BackendLock);
 
-    if (!Backend) {
-        return NThreading::MakeFuture(NProto::TError());
+    if (Backend) {
+        return Backend->FormatDeviceJournal(uuid);
     }
 
-    return Backend->FormatDeviceJournal(uuid);
+    if (JournalledDevices.contains(uuid)) {
+        return NThreading::MakeFuture(MakeError(
+            E_REJECTED,
+            TStringBuilder()
+                << "unable to format the journal of device " << uuid.Quote()
+                << ": the journalled device server is stopped"));
+    }
+
+    return NThreading::MakeFuture(NProto::TError());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -1439,6 +1439,57 @@ Y_UNIT_TEST_SUITE(TServiceTest)
         }
     }
 
+    Y_UNIT_TEST_F(ShouldRejectFormatDeviceUntilJournalFormat, TFixture)
+    {
+        StartService();
+
+        const auto& config = Configs[0];
+        const auto& device = Devices[0];
+
+        {
+            const auto error = StopDevice(config.DeviceUUID);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        //
+        // Check that FormatDevice does not start the stopped device
+        //
+
+        for (const bool wholeDevice: {false, true}) {
+            const auto error = FormatDevice(config.DeviceUUID, wholeDevice);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_REJECTED,
+                error.GetCode(),
+                FormatError(error));
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(0, DeviceManager->ZeroPagesCalls.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, device->GetStartCount());
+
+        //
+        // Check that FormatDevice of the other device works
+        //
+
+        {
+            const auto error = FormatDevice(Configs[1].DeviceUUID, true);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        //
+        // Format the journal: FormatDevice works again
+        //
+
+        {
+            const auto error = FormatDeviceJournal(config.DeviceUUID);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        {
+            const auto error = FormatDevice(config.DeviceUUID, false);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+    }
+
     Y_UNIT_TEST_F(ShouldStartStoppedDeviceWithoutJournal, TFixture)
     {
         StartService();

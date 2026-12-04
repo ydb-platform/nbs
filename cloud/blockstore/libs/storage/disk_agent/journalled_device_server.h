@@ -57,7 +57,8 @@ struct IJournalledDeviceServerProvider
 
     // Wipes the journal metadata and starts the journalled device with an
     // empty journal. Does nothing for a device without a journal and when
-    // the server is not running.
+    // the server has not been started. Returns E_REJECTED for a journalled
+    // device once the server is stopped.
     virtual NThreading::TFuture<NProto::TError> FormatDeviceJournal(
         const TString& uuid) = 0;
 };

@@ -103,9 +103,13 @@ public:
     // the same device is rejected.
     bool Formatting = false;
 
+    // Set from StopDevice until FormatDeviceJournal: a FormatDevice in
+    // between is rejected, it would start the device again.
+    bool StoppedUntilJournalFormat = false;
+
 private:
     // Protects only |Device|: the executor changes it while the threads of
-    // the connections read it. |Config| never changes, and |Formatting| is
+    // the connections read it. |Config| never changes, and the flags are
     // used only in the executor, so they need no lock.
     mutable std::mutex DeviceLock;
 
@@ -701,6 +705,14 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
         return TErrorResponse(S_FALSE, "nothing to format");
     }
 
+    if (spec->StoppedUntilJournalFormat) {
+        return TErrorResponse(
+            E_REJECTED,
+            TStringBuilder()
+                << "Device " << config.DeviceUUID.Quote()
+                << " is stopped until its journal is formatted");
+    }
+
     NProto::TFormatDeviceResponse response;
     *response.MutableError() = FormatJournalledDevice(*spec, blocksCount);
     return response;
@@ -741,6 +753,8 @@ NProto::TError TJournalledDeviceHandler::DoStopDevice(
 
     DoStopJournalledDevice(*spec);
 
+    spec->StoppedUntilJournalFormat = true;
+
     return {};
 }
 
@@ -752,8 +766,10 @@ NProto::TError TJournalledDeviceHandler::DoFormatDeviceJournal(
         return MakeError(S_FALSE, "unknown device");
     }
 
+    spec->StoppedUntilJournalFormat = false;
+
     const auto& config = spec->Config;
-    
+
     return FormatJournalledDevice(
         *spec,
         config.LogMetaSize / config.BlockSize);

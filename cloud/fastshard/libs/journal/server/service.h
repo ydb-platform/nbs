@@ -30,7 +30,8 @@ struct IServerBackend : public IStartable
 #undef SERVICE_DECLARE_METHODS
 
     // Stops the journalled device, so that it does not write to the storage
-    // under it. The device does not serve requests until it is formatted.
+    // under it. The device does not serve requests until
+    // FormatDeviceJournal, and FormatDevice is rejected with E_REJECTED.
     // Returns E_REJECTED when the device is being formatted. Does nothing
     // and returns S_FALSE for a device the service does not know.
     [[nodiscard]] virtual auto StopDevice(TString deviceUUID)
