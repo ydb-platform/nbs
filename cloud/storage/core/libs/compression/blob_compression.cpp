@@ -1,6 +1,7 @@
 #include "blob_compression.h"
 
 #include <cloud/storage/core/libs/common/numeric.h>
+#include <cloud/storage/core/libs/tablet/huge_blob.h>
 
 #include <util/generic/algorithm.h>
 #include <util/generic/yexception.h>
@@ -171,11 +172,14 @@ bool ShouldKeepCompressedBlob(
     if (originalSize > Max<ui32>() || compressedSize > Max<ui32>()) {
         return false;
     }
-    const ui64 originalPartSize =
-        groupType.MaxPartSize(crcMode, static_cast<ui32>(originalSize)) +
-        config.HugeBlobHeaderSize;
     const ui32 hugeBlobThreshold = config.GetMinHugeBlobPartSize(isSsd);
-    if (originalPartSize < hugeBlobThreshold) {
+    if (!IsHugeBlob(
+            originalSize,
+            groupType,
+            crcMode,
+            config.HugeBlobHeaderSize,
+            hugeBlobThreshold))
+    {
         if (config.MinSavingsPercent >= 100 || compressedSize >= originalSize) {
             return false;
         }
@@ -184,12 +188,21 @@ bool ShouldKeepCompressedBlob(
         return originalSize - compressedSize > minSavings;
     }
 
+    if (!IsHugeBlob(
+            compressedSize,
+            groupType,
+            crcMode,
+            config.HugeBlobHeaderSize,
+            hugeBlobThreshold))
+    {
+        return false;
+    }
+    const ui64 originalPartSize =
+        groupType.MaxPartSize(crcMode, static_cast<ui32>(originalSize)) +
+        config.HugeBlobHeaderSize;
     const ui64 compressedPartSize =
         groupType.MaxPartSize(crcMode, static_cast<ui32>(compressedSize)) +
         config.HugeBlobHeaderSize;
-    if (compressedPartSize < hugeBlobThreshold) {
-        return false;
-    }
     const auto originalSlot = LowerBound(
         config.HugeBlobSlotSizes.begin(),
         config.HugeBlobSlotSizes.end(),
