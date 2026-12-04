@@ -10,6 +10,7 @@ import (
 	filesystem_traversal_schema "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/filesystem/traversal/storage/schema"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/schema"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
+	zones_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones/storage"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 	tasks_storage "github.com/ydb-platform/nbs/cloud/tasks/storage"
 )
@@ -27,6 +28,18 @@ func initDataplane(
 	err := tasks_storage.CreateYDBTables(
 		ctx,
 		config.GetTasksConfig(),
+		db,
+		dropUnusedColumns,
+	)
+	if err != nil {
+		return err
+	}
+
+	// Tasks on both controlplane and dataplane hosts may defer calls to
+	// temporarily unavailable zones.
+	err = zones_storage.CreateYDBTables(
+		ctx,
+		config.GetDisabledZonesConfig(),
 		db,
 		dropUnusedColumns,
 	)

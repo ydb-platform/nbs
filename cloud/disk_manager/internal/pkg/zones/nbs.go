@@ -2,11 +2,11 @@ package zones
 
 import (
 	"context"
+	"strings"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
-	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -15,12 +15,20 @@ import (
 type nbsFactory struct {
 	factory nbs.Factory
 	policy  *Policy
+	queue   DeletionQueue
 }
 
-func NewNBSFactory(factory nbs.Factory, policy *Policy) nbs.Factory {
+// The queue is used only for temporarily unavailable zones.
+func NewNBSFactory(
+	factory nbs.Factory,
+	policy *Policy,
+	queue DeletionQueue,
+) nbs.Factory {
+
 	return &nbsFactory{
 		factory: factory,
 		policy:  policy,
+		queue:   queue,
 	}
 }
 
@@ -46,7 +54,7 @@ func (f *nbsFactory) GetClient(
 
 	state := f.policy.State(zoneID)
 	if state != Available {
-		return &nbsClient{zoneID: zoneID, state: state}, nil
+		return &nbsClient{zoneID: zoneID, state: state, queue: f.queue}, nil
 	}
 
 	return f.factory.GetClient(ctx, zoneID)
@@ -82,31 +90,25 @@ func (f *nbsFactory) GetMultiZoneClient(
 ////////////////////////////////////////////////////////////////////////////////
 
 // Client of a zone that is not available. Calls that release resources
-// succeed: the resources are gone together with the zone. Every other call
-// fails with a zone error.
+// succeed: in a disabled zone the resources are gone together with it, in a
+// temporarily unavailable zone the calls are queued. Every other call fails
+// with a zone error.
 //
 // Every method is implemented explicitly, so a new method of nbs.Client
 // does not compile until its group is chosen here.
 type nbsClient struct {
 	zoneID string
 	state  State
+	queue  DeletionQueue
 }
 
 func (c *nbsClient) release(
 	ctx context.Context,
 	method string,
-	resourceID string,
+	entry DeletionEntry,
 ) error {
 
-	logging.Warn(
-		ctx,
-		"Skipping NBS %v of %v: zone %v is %v",
-		method,
-		resourceID,
-		c.zoneID,
-		c.state,
-	)
-	return nil
+	return release(ctx, c.queue, c.zoneID, c.state, "NBS "+method, entry)
 }
 
 func (c *nbsClient) fail() error {
@@ -117,11 +119,17 @@ func (c *nbsClient) fail() error {
 // Releasing calls.
 
 func (c *nbsClient) Delete(ctx context.Context, diskID string) error {
-	return c.release(ctx, "Delete", diskID)
+	return c.release(ctx, "Delete", DeletionEntry{
+		Kind: DeletionKindDisk,
+		ID:   diskID,
+	})
 }
 
 func (c *nbsClient) DeleteSync(ctx context.Context, diskID string) error {
-	return c.release(ctx, "DeleteSync", diskID)
+	return c.release(ctx, "DeleteSync", DeletionEntry{
+		Kind: DeletionKindDisk,
+		ID:   diskID,
+	})
 }
 
 func (c *nbsClient) DeleteWithFillGeneration(
@@ -130,7 +138,11 @@ func (c *nbsClient) DeleteWithFillGeneration(
 	fillGeneration uint64,
 ) error {
 
-	return c.release(ctx, "DeleteWithFillGeneration", diskID)
+	return c.release(ctx, "DeleteWithFillGeneration", DeletionEntry{
+		Kind:    DeletionKindDisk,
+		ID:      diskID,
+		Payload: DeletionPayload{FillGeneration: fillGeneration},
+	})
 }
 
 func (c *nbsClient) DeleteCheckpoint(
@@ -139,7 +151,14 @@ func (c *nbsClient) DeleteCheckpoint(
 	checkpointID string,
 ) error {
 
-	return c.release(ctx, "DeleteCheckpoint", diskID+"/"+checkpointID)
+	return c.release(ctx, "DeleteCheckpoint", DeletionEntry{
+		Kind: DeletionKindCheckpoint,
+		ID:   diskID + "/" + checkpointID,
+		Payload: DeletionPayload{
+			ResourceID:   diskID,
+			CheckpointID: checkpointID,
+		},
+	})
 }
 
 func (c *nbsClient) DeleteCheckpointData(
@@ -148,7 +167,14 @@ func (c *nbsClient) DeleteCheckpointData(
 	checkpointID string,
 ) error {
 
-	return c.release(ctx, "DeleteCheckpointData", diskID+"/"+checkpointID)
+	return c.release(ctx, "DeleteCheckpointData", DeletionEntry{
+		Kind: DeletionKindCheckpointData,
+		ID:   diskID + "/" + checkpointID,
+		Payload: DeletionPayload{
+			ResourceID:   diskID,
+			CheckpointID: checkpointID,
+		},
+	})
 }
 
 func (c *nbsClient) DeletePlacementGroup(
@@ -156,7 +182,10 @@ func (c *nbsClient) DeletePlacementGroup(
 	groupID string,
 ) error {
 
-	return c.release(ctx, "DeletePlacementGroup", groupID)
+	return c.release(ctx, "DeletePlacementGroup", DeletionEntry{
+		Kind: DeletionKindPlacementGroup,
+		ID:   groupID,
+	})
 }
 
 // Only removal of disks from a group releases resources.
@@ -173,7 +202,15 @@ func (c *nbsClient) AlterPlacementGroupMembership(
 		return c.fail()
 	}
 
-	return c.release(ctx, "AlterPlacementGroupMembership", groupID)
+	return c.release(ctx, "AlterPlacementGroupMembership", DeletionEntry{
+		Kind: DeletionKindPlacementGroupMembership,
+		ID:   groupID + "/" + strings.Join(disksToRemove, ","),
+		Payload: DeletionPayload{
+			ResourceID:              groupID,
+			PlacementPartitionIndex: placementPartitionIndex,
+			DisksToRemove:           disksToRemove,
+		},
+	})
 }
 
 func (c *nbsClient) Unfreeze(
@@ -182,7 +219,10 @@ func (c *nbsClient) Unfreeze(
 	diskID string,
 ) error {
 
-	return c.release(ctx, "Unfreeze", diskID)
+	return c.release(ctx, "Unfreeze", DeletionEntry{
+		Kind: DeletionKindDiskUnfreeze,
+		ID:   diskID,
+	})
 }
 
 ////////////////////////////////////////////////////////////////////////////////

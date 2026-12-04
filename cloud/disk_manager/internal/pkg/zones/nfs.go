@@ -6,7 +6,6 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
-	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -15,12 +14,20 @@ import (
 type nfsFactory struct {
 	factory nfs.Factory
 	policy  *Policy
+	queue   DeletionQueue
 }
 
-func NewNFSFactory(factory nfs.Factory, policy *Policy) nfs.Factory {
+// The queue is used only for temporarily unavailable zones.
+func NewNFSFactory(
+	factory nfs.Factory,
+	policy *Policy,
+	queue DeletionQueue,
+) nfs.Factory {
+
 	return &nfsFactory{
 		factory: factory,
 		policy:  policy,
+		queue:   queue,
 	}
 }
 
@@ -42,7 +49,7 @@ func (f *nfsFactory) NewClient(
 
 	state := f.policy.State(zoneID)
 	if state != Available {
-		return &nfsClient{zoneID: zoneID, state: state}, nil
+		return &nfsClient{zoneID: zoneID, state: state, queue: f.queue}, nil
 	}
 
 	return f.factory.NewClient(ctx, zoneID)
@@ -66,23 +73,16 @@ func (f *nfsFactory) NewClientFromDefaultZone(
 type nfsClient struct {
 	zoneID string
 	state  State
+	queue  DeletionQueue
 }
 
 func (c *nfsClient) release(
 	ctx context.Context,
 	method string,
-	resourceID string,
+	entry DeletionEntry,
 ) error {
 
-	logging.Warn(
-		ctx,
-		"Skipping NFS %v of %v: zone %v is %v",
-		method,
-		resourceID,
-		c.zoneID,
-		c.state,
-	)
-	return nil
+	return release(ctx, c.queue, c.zoneID, c.state, "NFS "+method, entry)
 }
 
 func (c *nfsClient) fail() error {
@@ -98,7 +98,10 @@ func (c *nfsClient) Delete(
 	force bool,
 ) error {
 
-	return c.release(ctx, "Delete", filesystemID)
+	return c.release(ctx, "Delete", DeletionEntry{
+		Kind: DeletionKindFilesystem,
+		ID:   filesystemID,
+	})
 }
 
 func (c *nfsClient) DestroyCheckpoint(
@@ -107,7 +110,14 @@ func (c *nfsClient) DestroyCheckpoint(
 	checkpointID string,
 ) error {
 
-	return c.release(ctx, "DestroyCheckpoint", filesystemID+"/"+checkpointID)
+	return c.release(ctx, "DestroyCheckpoint", DeletionEntry{
+		Kind: DeletionKindFilesystemCheckpoint,
+		ID:   filesystemID + "/" + checkpointID,
+		Payload: DeletionPayload{
+			ResourceID:   filesystemID,
+			CheckpointID: checkpointID,
+		},
+	})
 }
 
 func (c *nfsClient) UnfreezeTablet(
@@ -115,7 +125,10 @@ func (c *nfsClient) UnfreezeTablet(
 	filesystemID string,
 ) error {
 
-	return c.release(ctx, "UnfreezeTablet", filesystemID)
+	return c.release(ctx, "UnfreezeTablet", DeletionEntry{
+		Kind: DeletionKindFilesystemUnfreeze,
+		ID:   filesystemID,
+	})
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -19,11 +19,12 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 type retireBaseDisksTask struct {
-	scheduler  tasks.Scheduler
-	storage    storage.Storage
-	zonePolicy *zones.Policy
-	request    *protos.RetireBaseDisksRequest
-	state      *protos.RetireBaseDisksTaskState
+	scheduler     tasks.Scheduler
+	storage       storage.Storage
+	zonePolicy    *zones.Policy
+	deletionQueue zones.DeletionQueue
+	request       *protos.RetireBaseDisksRequest
+	state         *protos.RetireBaseDisksTaskState
 }
 
 func (t *retireBaseDisksTask) Save() ([]byte, error) {
@@ -52,8 +53,10 @@ func (t *retireBaseDisksTask) Run(
 
 	// Retiring needs new base disks in the zone. In a disabled zone the
 	// overlay disks are deleted anyway, and each base disk goes to deletion
-	// when its last slot is released.
-	if t.zonePolicy.State(zoneID) == zones.Disabled {
+	// when its last slot is released. In a temporarily unavailable zone the
+	// task is queued and scheduled again after the zone comes back.
+	switch t.zonePolicy.State(zoneID) {
+	case zones.Disabled:
 		logging.Warn(
 			ctx,
 			"Skipping retirement of base disks of image %v: zone %v is disabled",
@@ -61,6 +64,8 @@ func (t *retireBaseDisksTask) Run(
 			zoneID,
 		)
 		return nil
+	case zones.Unavailable:
+		return t.deferUntilZoneIsBack(ctx)
 	}
 
 	// TODO: can't lock deleted pool, but useBaseDiskAsSrc should work even
@@ -169,4 +174,37 @@ func (t *retireBaseDisksTask) GetMetadata(
 
 func (t *retireBaseDisksTask) GetResponse() proto.Message {
 	return &empty.Empty{}
+}
+
+func (t *retireBaseDisksTask) deferUntilZoneIsBack(ctx context.Context) error {
+	if t.deletionQueue == nil {
+		return errors.NewNonRetriableErrorf(
+			"can't defer retirement of base disks of image %v in zone %v: deletion queue is not configured",
+			t.request.ImageId,
+			t.request.ZoneId,
+		)
+	}
+
+	request, err := proto.Marshal(t.request)
+	if err != nil {
+		return errors.NewNonRetriableError(err)
+	}
+
+	err = t.deletionQueue.Put(ctx, zones.DeletionEntry{
+		ZoneID:  t.request.ZoneId,
+		Kind:    zones.DeletionKindRetireBaseDisks,
+		ID:      t.request.ImageId,
+		Payload: zones.DeletionPayload{Request: request},
+	})
+	if err != nil {
+		return err
+	}
+
+	logging.Warn(
+		ctx,
+		"Deferred retirement of base disks of image %v: zone %v is unavailable",
+		t.request.ImageId,
+		t.request.ZoneId,
+	)
+	return nil
 }

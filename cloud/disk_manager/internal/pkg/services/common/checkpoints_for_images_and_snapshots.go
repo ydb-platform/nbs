@@ -128,11 +128,36 @@ func CancelCheckpointCreation(
 			return "", nil
 		}
 
-		if zones.IsZoneError(err) {
+		state, ok := zones.ZoneErrorState(err)
+		if !ok {
+			return "", err
+		}
+
+		if state == zones.Disabled {
 			// Checkpoints are gone together with the zone.
 			return "", nil
 		}
-		return "", err
+
+		// The disk of a temporarily unavailable zone can't be described, so
+		// both kinds of checkpoints are released: the one named after the
+		// snapshot right here, the one of a disk registry based disk by the
+		// caller. Deleting a checkpoint that does not exist is harmless.
+		if !retryBrokenDRBasedDiskCheckpoint {
+			return snapshotID, nil
+		}
+
+		err = nbsClient.DeleteCheckpoint(ctx, disk.DiskId, snapshotID)
+		if err != nil {
+			return "", err
+		}
+
+		return cancelDRBasedDiskCheckpointCreation(
+			ctx,
+			scheduler,
+			disk,
+			snapshotID,
+			selfTaskID,
+		)
 	}
 
 	if !diskParams.IsDiskRegistryBasedDisk {
@@ -142,6 +167,25 @@ func CancelCheckpointCreation(
 	if !retryBrokenDRBasedDiskCheckpoint {
 		return snapshotID, nil
 	}
+
+	return cancelDRBasedDiskCheckpointCreation(
+		ctx,
+		scheduler,
+		disk,
+		snapshotID,
+		selfTaskID,
+	)
+}
+
+// Cancels the checkpoint creation task of a disk registry based disk and
+// returns the ID of its last checkpoint.
+func cancelDRBasedDiskCheckpointCreation(
+	ctx context.Context,
+	scheduler tasks.Scheduler,
+	disk *types.Disk,
+	snapshotID string,
+	selfTaskID string,
+) (string, error) {
 
 	// Calling 'schedule' just to get ID of the task.
 	checkpointTaskID, err := scheduleCreateDRBasedDiskCheckpointTask(
