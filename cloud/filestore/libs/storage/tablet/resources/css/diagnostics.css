@@ -1,7 +1,13 @@
 .diagnostics-header {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
     gap: 12px;
+    margin: 20px 0 10px;
+}
+
+.diagnostics-header h3 {
+    margin: 0;
 }
 
 .diagnostics-table-controls {
@@ -33,6 +39,14 @@
 
 .diagnostics-table {
     white-space: nowrap;
+}
+
+.diagnostics-table.table-striped tr.diagnostics-highlight > td {
+    background-color: #fff2f2;
+}
+
+.diagnostics-table.table-striped tr.diagnostics-highlight-first > td {
+    background-color: #fce4e4;
 }
 
 .diagnostics-empty {

@@ -1,6 +1,7 @@
 #include "tablet_actor.h"
 
 #include <cloud/filestore/libs/diagnostics/aggregate.h>
+#include <cloud/filestore/libs/diagnostics/latency_normalization.h>
 #include <cloud/filestore/libs/storage/api/tablet.h>
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
 
@@ -9,6 +10,7 @@
 #include <library/cpp/json/writer/json.h>
 #include <library/cpp/resource/resource.h>
 
+#include <util/generic/hash.h>
 #include <util/generic/vector.h>
 #include <util/stream/str.h>
 #include <util/string/builder.h>
@@ -67,6 +69,7 @@ struct TNodeRow
 {
     TString ShardId;
     ui64 NodeId = 0;
+    TString NodeType;
     ui64 Requests = 0;
     double AccessScore = 0;
     ui64 LastAccessedUs = 0;
@@ -78,6 +81,7 @@ struct TLatency
     ui64 TotalLatencyUs = 0;
     double TotalDecayedLatencyUs = 0;
     ui64 LastAccessedTimestampUs = 0;
+    double NormalizedAverageLatencyUs = 0;
 
     void Add(const TLatency& other)
     {
@@ -86,6 +90,7 @@ struct TLatency
         TotalDecayedLatencyUs += other.TotalDecayedLatencyUs;
         LastAccessedTimestampUs =
             Max(LastAccessedTimestampUs, other.LastAccessedTimestampUs);
+        NormalizedAverageLatencyUs += other.NormalizedAverageLatencyUs;
     }
 
     double GetAverageDecayedLatencyUs() const
@@ -93,6 +98,67 @@ struct TLatency
         return RequestCount ? TotalDecayedLatencyUs / RequestCount : 0;
     }
 };
+
+struct TLatencyRow
+{
+    TString NodeId;
+    TString ShardId;
+    TString RequestType;
+    TString NodeType;
+    TLatency Data;
+
+    enum ELabelIndex
+    {
+        NODE_ID_LABEL,
+        SHARD_ID_LABEL,
+        REQUEST_TYPE_LABEL,
+        NODE_TYPE_LABEL,
+        LABEL_COUNT,
+    };
+
+    NAggregation::TRow<TLatency> ToAggregationRow() const
+    {
+        NAggregation::TRow<TLatency> row;
+        row.Labels.resize(LABEL_COUNT);
+        row.Labels[NODE_ID_LABEL] = NodeId;
+        row.Labels[SHARD_ID_LABEL] = ShardId;
+        row.Labels[REQUEST_TYPE_LABEL] = RequestType;
+        row.Labels[NODE_TYPE_LABEL] = NodeType;
+        row.Data = Data;
+        return row;
+    }
+
+    static TLatencyRow FromAggregationResult(
+        NAggregation::TResult<TLatency> result)
+    {
+        Y_ABORT_UNLESS(result.Labels.size() == LABEL_COUNT);
+        TLatencyRow row;
+        row.NodeId = std::move(result.Labels[NODE_ID_LABEL]);
+        row.ShardId = std::move(result.Labels[SHARD_ID_LABEL]);
+        row.RequestType = std::move(result.Labels[REQUEST_TYPE_LABEL]);
+        row.NodeType = std::move(result.Labels[NODE_TYPE_LABEL]);
+        row.Data = result.GroupAggregate;
+        return row;
+    }
+};
+
+TVector<TLatencyRow> AggregateLatencyStats(const TVector<TLatencyRow>& rows)
+{
+    TVector<NAggregation::TRow<TLatency>> aggregationRows;
+    aggregationRows.reserve(rows.size());
+    for (const auto& row: rows) {
+        aggregationRows.push_back(row.ToAggregationRow());
+    }
+
+    auto aggregates = NAggregation::Aggregate(aggregationRows);
+    TVector<TLatencyRow> result;
+    result.reserve(aggregates.size());
+    for (auto& aggregate: aggregates) {
+        result.push_back(
+            TLatencyRow::FromAggregationResult(std::move(aggregate)));
+    }
+    return result;
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -108,15 +174,28 @@ private:
     ui32 SlowestRequests;
     ui32 SlowestShards;
 
-    using TLatencyResult = NAggregation::TResult<TLatency>;
+    static TString NodeTypeToString(ui32 type)
+    {
+        switch (type) {
+            case NProto::E_REGULAR_NODE:
+                return "file";
+            case NProto::E_DIRECTORY_NODE:
+                return "dir";
+            case NProto::E_INVALID_NODE:
+                return "unknown";
+            default:
+                return "other";
+        }
+    }
 
     TVector<TShardRow> Shards;
     TVector<TString> ShardIds;
     TVector<TNodeRow> Nodes;
-    TVector<NAggregation::TRow<TLatency>> Latency;
-    TVector<TLatencyResult> NodeLatency;
-    TVector<TLatencyResult> RequestLatency;
-    TVector<TLatencyResult> ShardLatency;
+    TVector<TLatencyRow> Latency;
+    THashMap<TString, TLatency> RequestTypeTotals;
+    TVector<TLatencyRow> NodeLatency;
+    TVector<TLatencyRow> RequestLatency;
+    TVector<TLatencyRow> ShardLatency;
     TVector<TString> Warnings;
 
     ui32 ShardIndex = 0;
@@ -241,6 +320,11 @@ private:
         } else {
             ProcessAccessStats(response.GetNodeStats(), Nodes);
             ProcessLatencyStats(response.GetLatencyStats(), Latency);
+            for (const auto& stats: response.GetRequestTypeStats()) {
+                auto& totals = RequestTypeTotals[stats.GetRequestType()];
+                totals.RequestCount += stats.GetRequestCount();
+                totals.TotalLatencyUs += stats.GetTotalLatencyUs();
+            }
         }
 
         SendDiagnosticRequests(ctx);
@@ -255,6 +339,7 @@ private:
             accessRows.push_back(
                 {stats.GetShardId(),
                  stats.GetNodeId(),
+                 NodeTypeToString(stats.GetNodeType()),
                  stats.GetRequestCount(),
                  stats.GetAccessScore(),
                  stats.GetLastAccessedTimestampUs()});
@@ -264,14 +349,14 @@ private:
     void ProcessLatencyStats(
         const google::protobuf::RepeatedPtrField<
             NCloud::NFileStore::NProtoPrivate::TNodeLatencyStats>& latencyStats,
-        TVector<NAggregation::TRow<TLatency>>& latencyRows)
+        TVector<TLatencyRow>& latencyRows)
     {
         for (const auto& stats: latencyStats) {
-            NAggregation::TRow<TLatency> row;
-            row.Labels = {
-                ToString(stats.GetNodeId()),
-                stats.GetShardId(),
-                stats.GetRequestType()};
+            TLatencyRow row;
+            row.NodeId = ToString(stats.GetNodeId());
+            row.ShardId = stats.GetShardId();
+            row.RequestType = stats.GetRequestType();
+            row.NodeType = NodeTypeToString(stats.GetNodeType());
             row.Data.RequestCount = stats.GetRequestCount();
             row.Data.TotalLatencyUs = stats.GetTotalLatencyUs();
             row.Data.TotalDecayedLatencyUs =
@@ -282,22 +367,63 @@ private:
         }
     }
 
+    void NormalizeNodeLatencyStats()
+    {
+        for (auto& row: Latency) {
+            row.Data.NormalizedAverageLatencyUs =
+                row.Data.GetAverageDecayedLatencyUs();
+            const auto it = RequestTypeTotals.find(row.RequestType);
+            if (!row.Data.RequestCount || it == RequestTypeTotals.end()) {
+                continue;
+            }
+
+            const auto& totals = it->second;
+            const auto otherRequestCount =
+                totals.RequestCount - row.Data.RequestCount;
+            const auto otherTotalLatencyUs =
+                totals.TotalLatencyUs - row.Data.TotalLatencyUs;
+            const double priorMeanLatencyUs = otherRequestCount
+                ? static_cast<double>(otherTotalLatencyUs) / otherRequestCount
+                : static_cast<double>(row.Data.TotalLatencyUs) /
+                      row.Data.RequestCount;
+
+            const double rawMeanLatencyUs =
+                static_cast<double>(row.Data.TotalLatencyUs) /
+                row.Data.RequestCount;
+            const double decayFactor = rawMeanLatencyUs > 0
+                ? row.Data.GetAverageDecayedLatencyUs() / rawMeanLatencyUs
+                : 1.0;
+
+            row.Data.NormalizedAverageLatencyUs =
+                NDiagnostics::NormalizeLatencyUs(
+                    row.Data.TotalLatencyUs,
+                    row.Data.RequestCount,
+                    priorMeanLatencyUs,
+                    decayFactor);
+        }
+    }
+
     void GroupLatencyCombinations(
-        const TVector<TLatencyResult>& latencyAggregates,
-        TVector<TLatencyResult>& nodeLatencyRows,
-        TVector<TLatencyResult>& requestLatencyRows,
-        TVector<TLatencyResult>& shardLatencyRows)
+        const TVector<TLatencyRow>& latencyAggregates,
+        TVector<TLatencyRow>& nodeLatencyRows,
+        TVector<TLatencyRow>& requestLatencyRows,
+        TVector<TLatencyRow>& shardLatencyRows)
     {
         for (const auto& aggregate: latencyAggregates) {
-            const bool hasNodeId = !aggregate.Labels[0].empty();
-            const bool hasShardId = !aggregate.Labels[1].empty();
-            const bool hasRequestType = !aggregate.Labels[2].empty();
+            const bool hasNodeId = !aggregate.NodeId.empty();
+            const bool hasShardId = !aggregate.ShardId.empty();
+            const bool hasRequestType = !aggregate.RequestType.empty();
+            const bool hasNodeType = !aggregate.NodeType.empty();
 
-            if (hasNodeId && hasShardId && hasRequestType) {
+            if (hasNodeId && hasShardId && hasRequestType && hasNodeType) {
                 nodeLatencyRows.push_back(aggregate);
-            } else if (!hasNodeId && hasShardId && hasRequestType) {
+            } else if (
+                !hasNodeId && hasShardId && hasRequestType && !hasNodeType)
+            {
                 requestLatencyRows.push_back(aggregate);
-            } else if (!hasNodeId && hasShardId && !hasRequestType) {
+            } else if (
+                !hasNodeId && hasShardId && !hasRequestType && !hasNodeType)
+            {
                 shardLatencyRows.push_back(aggregate);
             }
         }
@@ -318,15 +444,15 @@ private:
     }
 
     static bool CompareNodeLatencyRows(
-        const TLatencyResult& lhs,
-        const TLatencyResult& rhs)
+        const TLatencyRow& lhs,
+        const TLatencyRow& rhs)
     {
-        const auto lhsLatency = lhs.GroupAggregate.GetAverageDecayedLatencyUs();
-        const auto rhsLatency = rhs.GroupAggregate.GetAverageDecayedLatencyUs();
-        const auto lhsNodeId = FromString<ui64>(lhs.Labels[0]);
-        const auto rhsNodeId = FromString<ui64>(rhs.Labels[0]);
+        const auto lhsLatency = lhs.Data.NormalizedAverageLatencyUs;
+        const auto rhsLatency = rhs.Data.NormalizedAverageLatencyUs;
+        const auto lhsNodeId = FromString<ui64>(lhs.NodeId);
+        const auto rhsNodeId = FromString<ui64>(rhs.NodeId);
 
-        // AverageLatencyDecayed DESC, NodeId ASC
+        // NormalizedAverageLatencyUs DESC, NodeId ASC
         if (lhsLatency != rhsLatency) {
             return lhsLatency > rhsLatency;
         }
@@ -335,37 +461,34 @@ private:
     }
 
     static bool CompareTotalLatency(
-        const TLatencyResult& lhs,
-        const TLatencyResult& rhs)
+        const TLatencyRow& lhs,
+        const TLatencyRow& rhs)
     {
-        const auto lhsLatency = lhs.GroupAggregate.TotalDecayedLatencyUs;
-        const auto rhsLatency = rhs.GroupAggregate.TotalDecayedLatencyUs;
+        const auto lhsLatency = lhs.Data.TotalDecayedLatencyUs;
+        const auto rhsLatency = rhs.Data.TotalDecayedLatencyUs;
 
         // TotalLatencyDecayed DESC,  LastAccessedTimestamp DESC
-        return std::tie(
-                   rhsLatency,
-                   rhs.GroupAggregate.LastAccessedTimestampUs) <
-               std::tie(lhsLatency, lhs.GroupAggregate.LastAccessedTimestampUs);
+        return std::tie(rhsLatency, rhs.Data.LastAccessedTimestampUs) <
+               std::tie(lhsLatency, lhs.Data.LastAccessedTimestampUs);
     }
 
     template <typename T>
     static void WriteTimestamp(NJsonWriter::TBuf& writer, const T& row)
     {
         writer.WriteKey("last_accessed_us");
-        writer.WriteString(
-            ToString(row.GroupAggregate.LastAccessedTimestampUs));
+        writer.WriteString(ToString(row.Data.LastAccessedTimestampUs));
         writer.WriteKey("last_accessed");
         writer.WriteString(
-            row.GroupAggregate.LastAccessedTimestampUs
-                ? TInstant::MicroSeconds(
-                      row.GroupAggregate.LastAccessedTimestampUs)
+            row.Data.LastAccessedTimestampUs
+                ? TInstant::MicroSeconds(row.Data.LastAccessedTimestampUs)
                       .ToStringUpToSeconds()
                 : "-");
     }
 
     void Reply(const TActorContext& ctx)
     {
-        auto latencyAggregates = NAggregation::Aggregate(Latency);
+        NormalizeNodeLatencyStats();
+        auto latencyAggregates = AggregateLatencyStats(Latency);
         GroupLatencyCombinations(
             latencyAggregates,
             NodeLatency,
@@ -422,6 +545,8 @@ private:
             writer.WriteString(row.ShardId);
             writer.WriteKey("node_id");
             writer.WriteString(ToString(row.NodeId));
+            writer.WriteKey("node_type");
+            writer.WriteString(row.NodeType);
             writer.WriteKey("requests");
             writer.WriteULongLong(row.Requests);
             writer.WriteKey("access_score");
@@ -463,7 +588,7 @@ private:
     static void WriteLatencyList(
         NJsonWriter::TBuf& writer,
         TStringBuf name,
-        const TVector<TLatencyResult>& rows,
+        const TVector<TLatencyRow>& rows,
         ui32 limit)
     {
         writer.WriteKey(name);
@@ -474,23 +599,29 @@ private:
             writer.WriteKey("rank");
             writer.WriteULongLong(i + 1);
             writer.WriteKey("shard_id");
-            writer.WriteString(row.Labels[1]);
-            if (row.Labels[0]) {
+            writer.WriteString(row.ShardId);
+            if (row.NodeId) {
                 writer.WriteKey("node_id");
-                writer.WriteString(row.Labels[0]);
+                writer.WriteString(row.NodeId);
+                writer.WriteKey("node_type");
+                writer.WriteString(row.NodeType);
             }
-            if (row.Labels[2]) {
+            if (row.RequestType) {
                 writer.WriteKey("request_type");
-                writer.WriteString(row.Labels[2]);
+                writer.WriteString(row.RequestType);
             }
             writer.WriteKey("requests");
-            writer.WriteULongLong(row.GroupAggregate.RequestCount);
+            writer.WriteULongLong(row.Data.RequestCount);
             writer.WriteKey("avg_decayed_us");
-            writer.WriteDouble(row.GroupAggregate.GetAverageDecayedLatencyUs());
+            writer.WriteDouble(row.Data.GetAverageDecayedLatencyUs());
+            if (row.NodeId) {
+                writer.WriteKey("normalized_avg_us");
+                writer.WriteDouble(row.Data.NormalizedAverageLatencyUs);
+            }
             writer.WriteKey("total_decayed_us");
-            writer.WriteDouble(row.GroupAggregate.TotalDecayedLatencyUs);
+            writer.WriteDouble(row.Data.TotalDecayedLatencyUs);
             writer.WriteKey("total_us");
-            writer.WriteULongLong(row.GroupAggregate.TotalLatencyUs);
+            writer.WriteULongLong(row.Data.TotalLatencyUs);
             WriteTimestamp(writer, row);
             writer.EndObject();
         }
