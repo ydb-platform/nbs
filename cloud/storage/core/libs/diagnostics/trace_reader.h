@@ -10,6 +10,7 @@
 #include <library/cpp/lwtrace/log.h>
 
 #include <util/generic/hash.h>
+#include <util/system/mutex.h>
 
 namespace NLWTrace {
 class TManager;
@@ -67,7 +68,8 @@ class TTraceReaderWithRingBuffer final: public ITraceReader
     static constexpr size_t DefaultRingBufferSize = 1000;
 
 private:
-    TSimpleRingBuffer<TEntry> RingBuffer;
+    TMutex Mutex;
+    TSimpleRingBuffer<std::shared_ptr<const TEntry>> RingBuffer;
     const TString Tag;
 
 public:

@@ -33,6 +33,7 @@ PEERDIR(
 
     contrib/ydb/library/actors/core
     contrib/ydb/library/actors/prof
+    contrib/ydb/library/actors/wilson
 
     library/cpp/containers/ring_buffer
     library/cpp/deprecated/atomic

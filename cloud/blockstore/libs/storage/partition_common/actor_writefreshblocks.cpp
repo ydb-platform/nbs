@@ -91,7 +91,9 @@ void TWriteFreshBlocksActor::Bootstrap(const NActors::TActorContext& ctx)
                 r.RequestInfo->CallContext->RequestId);
         }
 
-        if (r.RequestInfo->CallContext->LWOrbit.HasShuttles()) {
+        // The wire trace needs one valid request id. Each participating orbit
+        // records its own link to the same physical dispatch.
+        if (!requestId && r.RequestInfo->CallContext->LWOrbit.HasShuttles()) {
             requestId = r.RequestInfo->CallContext->RequestId;
         }
     }
@@ -350,12 +352,13 @@ void TWriteFreshBlocksActor::HandleWriteBlobResponse(
         r.RequestInfo->AddExecCycles(msg->ExecCycles);
     }
 
-    if (HandleError(ctx, msg->GetError())) {
-        return;
-    }
-
+    // The BlobStorage attempt is finished even when it returned an error.
     for (const auto& r: Requests) {
         r.RequestInfo->CallContext->LWOrbit.Join(CombinedContext->LWOrbit);
+    }
+
+    if (HandleError(ctx, msg->GetError())) {
+        return;
     }
 
     // WARNING: Don't swap AddBlocks and Reply. This order ensures that the

@@ -1384,13 +1384,24 @@ void SendUndeliverableRequest(
 class TMockShuttle: public IShuttle
 {
 public:
-    TMockShuttle(ui64 traceIdx, ui64 spanId)
+    using THandoffs = TVector<std::pair<ui64, ui64>>;
+
+    TMockShuttle(ui64 traceIdx, ui64 spanId,
+                 std::shared_ptr<THandoffs> handoffs = {})
         : IShuttle(traceIdx, spanId)
+        , Handoffs(std::move(handoffs))
     {}
 
+private:
+    const std::shared_ptr<THandoffs> Handoffs;
+
 protected:
-    bool DoAddProbe(TProbe*, const TParams&, ui64) override
+    bool DoAddProbe(TProbe* probe, const TParams& params, ui64) override
     {
+        if (Handoffs && TStringBuf(probe->Event.Name) == "WilsonTraceHandoff") {
+            Handoffs->emplace_back(params.Param[0].Get<ui64>(),
+                                   params.Param[1].Get<ui64>());
+        }
         return true;
     }
 
@@ -1405,7 +1416,8 @@ protected:
 
     bool DoFork(TShuttlePtr& child) override
     {
-        auto shuttle = MakeIntrusive<TMockShuttle>(GetTraceIdx(), GetSpanId());
+        auto shuttle =
+            MakeIntrusive<TMockShuttle>(GetTraceIdx(), GetSpanId(), Handoffs);
         shuttle->SetNext(child);
         child = shuttle;
         child->SetParentSpanId(GetSpanId());
@@ -8027,6 +8039,53 @@ Y_UNIT_TEST_SUITE(TPartition2Test)
         UNIT_ASSERT_VALUES_EQUAL(
             expectedTraceId.GetTimeToLive(),
             traceId->GetTimeToLive());
+    }
+
+    Y_UNIT_TEST(ShouldExportWireParentForMergedWriteAndRead)
+    {
+        auto config = DefaultConfig();
+        config.SetWriteBlobThreshold(1);
+        config.SetWriteBlobThresholdSSD(1);
+        auto runtime = PrepareTestActorRuntime(config);
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+        auto events = std::make_shared<TMockShuttle::THandoffs>();
+        TVector<ui64> wire;
+        runtime->SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                const auto type = event->GetTypeRewrite();
+                if ((type == TEvBlobStorage::EvPut ||
+                     type == TEvBlobStorage::EvGet) &&
+                    event->TraceId)
+                {
+                    ui64 id;
+                    memcpy(&id, event->TraceId.GetSpanIdPtr(), sizeof(id));
+                    wire.push_back(id);
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+        auto send = [&](auto request, ui64 id)
+        {
+            request->CallContext->RequestId = id;
+            request->CallContext->LWOrbit.AddShuttle(
+                MakeIntrusive<TMockShuttle>(ui64{10}, ui64{10}, events));
+            partition.SendToPipe(std::move(request));
+        };
+        send(partition.CreateWriteBlocksRequest(0, 7), 701);
+        UNIT_ASSERT_VALUES_EQUAL(
+            partition.RecvWriteBlocksResponse()->GetStatus(), S_OK);
+        send(partition.CreateReadBlocksRequest(0), 702);
+        auto response = partition.RecvReadBlocksResponse();
+        UNIT_ASSERT_VALUES_EQUAL(response->GetStatus(), S_OK);
+        UNIT_ASSERT_VALUES_EQUAL(GetBlockContent(response), GetBlockContent(7));
+        UNIT_ASSERT_VALUES_EQUAL(wire.size(), 2);
+        UNIT_ASSERT_VALUES_EQUAL(events->size(), 2);
+        for (ui32 i = 0; i < 2; ++i) {
+            UNIT_ASSERT_VALUES_EQUAL((*events)[i].first, 701 + i);
+            UNIT_ASSERT_VALUES_EQUAL((*events)[i].second, wire[i]);
+        }
+        UNIT_ASSERT_VALUES_UNEQUAL(wire[0], wire[1]);
     }
 
     Y_UNIT_TEST(ShouldKeepBaseDiskPipeAliveWhenEnabled)
