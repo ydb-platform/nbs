@@ -101,41 +101,7 @@ void TNonreplicatedPartitionMigrationCommonActor::MigrateRange(
             {{"disk", DiskId}, {"range", range}});
     }
 
-    if (DirectCopyPolicy == EDirectCopyPolicy::CanUse &&
-        Config->GetUseDirectCopyRange())
-    {
-        NCloud::Register<TDirectCopyRangeActor>(
-            ctx,
-            CreateRequestInfo(
-                SelfId(),
-                0,   // cookie
-                MakeIntrusive<TCallContext>()),
-            BlockSize,
-            range,
-            MigrationSrcActorId,
-            DstActorId,
-            RWClientId,
-            BlockDigestGenerator,
-            VolumeActorId,
-            Config->GetAssignIdToWriteAndZeroRequestsEnabled(),
-            MigrationOwner->GetActorToLockAndDrainRange());
-    } else {
-        NCloud::Register<TCopyRangeActor>(
-            ctx,
-            CreateRequestInfo(
-                SelfId(),
-                0,   // cookie
-                MakeIntrusive<TCallContext>()),
-            BlockSize,
-            range,
-            MigrationSrcActorId,
-            DstActorId,
-            RWClientId,
-            BlockDigestGenerator,
-            VolumeActorId,
-            Config->GetAssignIdToWriteAndZeroRequestsEnabled(),
-            MigrationOwner->GetActorToLockAndDrainRange());
-    }
+    StartRangeCopy(ctx, range, BlockDigestGenerator);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -454,6 +420,48 @@ void TNonreplicatedPartitionMigrationCommonActor::OnMigrationNonRetriableError(
 
     MigrationOwner->OnMigrationError(ctx);
     MigrationEnabled = false;
+}
+
+void TNonreplicatedPartitionMigrationCommonActor::StartRangeCopy(
+    const NActors::TActorContext& ctx,
+    TBlockRange64 range,
+    const IBlockDigestGeneratorPtr& blockDigestGenerator)
+{
+    if (DirectCopyPolicy == EDirectCopyPolicy::CanUse &&
+        Config->GetUseDirectCopyRange())
+    {
+        NCloud::Register<TDirectCopyRangeActor>(
+            ctx,
+            CreateRequestInfo(
+                SelfId(),
+                0,   // cookie
+                MakeIntrusive<TCallContext>()),
+            BlockSize,
+            range,
+            MigrationSrcActorId,
+            DstActorId,
+            RWClientId,
+            blockDigestGenerator,
+            VolumeActorId,
+            Config->GetAssignIdToWriteAndZeroRequestsEnabled(),
+            MigrationOwner->GetActorToLockAndDrainRange());
+    } else {
+        NCloud::Register<TCopyRangeActor>(
+            ctx,
+            CreateRequestInfo(
+                SelfId(),
+                0,   // cookie
+                MakeIntrusive<TCallContext>()),
+            BlockSize,
+            range,
+            MigrationSrcActorId,
+            DstActorId,
+            RWClientId,
+            blockDigestGenerator,
+            VolumeActorId,
+            Config->GetAssignIdToWriteAndZeroRequestsEnabled(),
+            MigrationOwner->GetActorToLockAndDrainRange());
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////

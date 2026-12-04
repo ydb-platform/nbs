@@ -761,7 +761,9 @@ void TVolumeDatabase::WriteFollower(const TFollowerDiskInfo& follower)
                 follower.Link.FollowerCellId),
             NIceDb::TUpdate<TTable::FollowerMediaKind>(follower.MediaKind),
             NIceDb::TUpdate<TTable::State>(static_cast<ui32>(follower.State)),
-            NIceDb::TUpdate<TTable::ErrorMessage>(follower.ErrorMessage));
+            NIceDb::TUpdate<TTable::ErrorMessage>(follower.ErrorMessage),
+            NIceDb::TUpdate<TTable::CopyMode>(
+                static_cast<ui32>(follower.CopyMode)));
 
     if (follower.MigratedBytes) {
         Table<TTable>()
@@ -811,7 +813,12 @@ bool TVolumeDatabase::ReadFollowers(TFollowerDisks& followers)
             .MigratedBytes = it.HaveValue<TTable::MigratedBytes>()
                                  ? it.GetValue<TTable::MigratedBytes>()
                                  : std::optional<ui64>(),
-            .ErrorMessage = it.GetValue<TTable::ErrorMessage>()});
+            .ErrorMessage = it.GetValue<TTable::ErrorMessage>(),
+            .CopyMode =
+                it.HaveValue<TTable::CopyMode>()
+                    ? static_cast<TFollowerDiskInfo::ECopyMode>(
+                          it.GetValue<TTable::CopyMode>())
+                    : TFollowerDiskInfo::ECopyMode::Full});
         if (!it.Next()) {
             return false;   // not ready
         }

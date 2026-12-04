@@ -286,6 +286,11 @@ protected:
 
     TPartNonreplCountersData ExtractPartCounters();
 
+    virtual void StartRangeCopy(
+        const NActors::TActorContext& ctx,
+        TBlockRange64 range,
+        const IBlockDigestGeneratorPtr& blockDigestGenerator);
+
 private:
     bool IsMigrationFinished() const;
     bool IsIoDepthLimitReached() const;
