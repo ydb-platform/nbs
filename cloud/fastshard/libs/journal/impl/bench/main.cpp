@@ -735,7 +735,8 @@ void TBench::Start()
             std::move(logMetaStore),
             std::move(logDataStore),
             TString(DeviceUUID),
-            dataPages);
+            dataPages,
+            pageSize);
 
         Device = CreateJournalledDeviceV2(
             Logging,

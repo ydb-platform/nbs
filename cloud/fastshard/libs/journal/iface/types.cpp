@@ -1,9 +1,5 @@
 #include "types.h"
 
-#include <util/string/builder.h>
-
-#include <cstring>
-
 namespace NCloud::NJournalled {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -51,47 +47,6 @@ TVector<TPageRangeRef> MakePageRangeRefs(
     }
 
     return rangeRefs;
-}
-
-NProto::TError CopyPages(
-    const TVector<TBuffer>& pages,
-    const TVector<TPageRangeView>& rangeViews)
-{
-    ui64 pageCount = 0;
-    for (const auto& view: rangeViews) {
-        pageCount += view.Pages.size();
-    }
-
-    if (pages.size() != pageCount) {
-        return MakeError(
-            E_INVALID_STATE,
-            TStringBuilder() << "read " << pages.size() << " pages, expected "
-                             << pageCount);
-    }
-
-    ui64 pageIndex = 0;
-    for (const auto& view: rangeViews) {
-        for (const auto& buffer: view.Pages) {
-            const TBuffer& page = pages[pageIndex++];
-
-            if (page.Size() > buffer.size()) {
-                return MakeError(
-                    E_INVALID_STATE,
-                    TStringBuilder()
-                        << "read a page of " << page.Size()
-                        << " bytes into a buffer of " << buffer.size()
-                        << " bytes");
-            }
-
-            std::memcpy(buffer.data(), page.Data(), page.Size());
-            std::memset(
-                buffer.data() + page.Size(),
-                0,
-                buffer.size() - page.Size());
-        }
-    }
-
-    return {};
 }
 
 }   // namespace NCloud::NJournalled

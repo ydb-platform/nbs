@@ -21,17 +21,16 @@ struct TTestDevice final: public IDevice
     TVector<TPageRange> LastWrittenRanges;
     NProto::TError WritePagesError;
 
-    [[nodiscard]] auto ReadPages(TVector<TPageRangeRef> rangeRefs)
-        -> TFuture<TResultOrError<TVector<TBuffer>>> final
+    [[nodiscard]] TFuture<NProto::TError> ReadPages(
+        TVector<TPageRangeView> rangeViews) final
     {
-        Y_UNUSED(rangeRefs);
+        Y_UNUSED(rangeViews);
 
-        return MakeFuture<TResultOrError<TVector<TBuffer>>>(
-            TVector<TBuffer>());
+        return MakeFuture<NProto::TError>();
     }
 
-    [[nodiscard]] auto WritePages(
-        TVector<TPageRange> ranges) -> TFuture<NProto::TError> final
+    [[nodiscard]] TFuture<NProto::TError> WritePages(
+        TVector<TPageRange> ranges) final
     {
         ++WritePagesCount;
         LastWrittenRanges = std::move(ranges);
@@ -39,8 +38,8 @@ struct TTestDevice final: public IDevice
         return MakeFuture(WritePagesError);
     }
 
-    [[nodiscard]] auto ZeroPages(
-        TVector<TPageRangeRef> ranges) -> TFuture<NProto::TError> final
+    [[nodiscard]] TFuture<NProto::TError> ZeroPages(
+        TVector<TPageRangeRef> ranges) final
     {
         Y_UNUSED(ranges);
 

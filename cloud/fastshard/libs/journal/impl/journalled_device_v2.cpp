@@ -392,22 +392,21 @@ TFuture<TResultOrError<ui64>> TJournalledDeviceV2::DoReadPages(
     //
     // Start the device read for the missing ranges before waiting for
     // the journal, so that the two reads run in parallel. Each of them
-    // has its own buffers of the request, so there is nothing to merge
+    // fills its own buffers of the request, so there is nothing to merge
     //
 
     TVector<TFuture<void>> futures;
     futures.push_back(journalFuture.IgnoreResult());
 
-    TFuture<TResultOrError<TVector<TBuffer>>> deviceFuture;
+    auto deviceFuture = MakeFuture<NProto::TError>();
     if (missing) {
-        deviceFuture = DataStore->ReadPages(MakePageRangeRefs(missing));
+        deviceFuture = DataStore->ReadPages(std::move(missing));
         futures.push_back(deviceFuture.IgnoreResult());
     }
 
     return WaitAll(std::move(futures))
         .Apply(
             [lsnBarrierGuard = std::move(lsnBarrierGuard),
-             missing = std::move(missing),
              journalFuture = std::move(journalFuture),
              deviceFuture = std::move(deviceFuture)](const auto&) -> TResult
             {
@@ -420,16 +419,9 @@ TFuture<TResultOrError<ui64>> TJournalledDeviceV2::DoReadPages(
                     return journalResult.GetError();
                 }
 
-                if (missing) {
-                    const auto& deviceResult = deviceFuture.GetValue();
-                    if (HasError(deviceResult)) {
-                        return deviceResult.GetError();
-                    }
-
-                    auto error = CopyPages(deviceResult.GetResult(), missing);
-                    if (HasError(error)) {
-                        return error;
-                    }
+                const auto& error = deviceFuture.GetValue();
+                if (HasError(error)) {
+                    return error;
                 }
 
                 return journalResult.GetResult();
@@ -671,8 +663,8 @@ std::invoke_result_t<F> TJournalledDeviceV2::RunRequest(F func)
 }
 
 template <typename F>
-auto TJournalledDeviceV2::Execute(F func)
-    -> TFuture<std::invoke_result_t<F, TJournalledDeviceV2&>>
+TFuture<std::invoke_result_t<F, TJournalledDeviceV2&>>
+TJournalledDeviceV2::Execute(F func)
 {
     using TResponse = std::invoke_result_t<F, TJournalledDeviceV2&>;
 

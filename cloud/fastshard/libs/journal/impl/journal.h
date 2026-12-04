@@ -87,6 +87,7 @@ IJournalPtr CreateJournal(
     IKeyBufferStorePtr metaStore,
     IDevicePageStorePtr dataStore,
     TString deviceUUID,
-    ui64 devicePageCount);
+    ui64 devicePageCount,
+    ui32 pageSize);
 
 }   // namespace NCloud::NJournalled
