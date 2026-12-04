@@ -72,6 +72,7 @@ namespace {
     xxx(VolumeCriticalEventsReportingMode,                                                               \
                                         NProto::EVolumeCriticalEventsReportingMode,                      \
                                                                  NProto::EVolumeCriticalEventsReportingMode::APP_ONLY)\
+    xxx(CriticalEventsInitialPublishDelay, TDuration,           TDuration::Zero()                         )\
 
 // BLOCKSTORE_DIAGNOSTICS_CONFIG
 // clang-format on

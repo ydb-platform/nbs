@@ -318,6 +318,8 @@ void TBootstrap::Init()
 
     InitVolumeCriticalEventsReportingMode(
         Configs->DiagnosticsConfig->GetVolumeCriticalEventsReportingMode());
+    NCloud::SetCriticalEventsInitialPublishDelay(
+        diagnosticsConfig->GetCriticalEventsInitialPublishDelay());
     InitCriticalEventsCounter(serverGroup);
     InitVolumeCriticalEventsCounter(volumeCriticalEventsGroup);
 
@@ -330,13 +332,6 @@ void TBootstrap::Init()
 
     STORAGE_INFO("CriticalEventsStatsUpdater initialized");
 
-    for (auto& event: PostponedCriticalEvents) {
-        ReportCriticalEvent(
-            event,
-            "",     // message
-            false); // verifyDebug
-    }
-    PostponedCriticalEvents.clear();
 }
 
 void TBootstrap::InitProfileLog()
@@ -371,7 +366,7 @@ void TBootstrap::InitRdmaServer(const NRdma::TRdmaConfig& config)
             << CurrentExceptionMessage().c_str());
 
         RdmaServer = nullptr;
-        PostponedCriticalEvents.push_back("AppCriticalEvents/RdmaError");
+        ReportRdmaError(CurrentExceptionMessage());
     }
 }
 
