@@ -350,7 +350,6 @@ void TIndexTabletActor::HandleUnlinkNode(
 
     beforeLockAttempt = false;
     if (!TryLockNodeRef(key)) {
-        Cerr << "About to call Enqueue\n";
         if (!EnqueueNodeRefWaiter(key, ev)) {
             auto error = MakeError(
                 E_REJECTED,
