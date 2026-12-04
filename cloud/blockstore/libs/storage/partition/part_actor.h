@@ -118,6 +118,9 @@ class TPartitionActor final
     friend TIOCompanionClient;
 
 private:
+    bool TidyUpPartitionMode = false;
+    bool TidyUpCompleted = false;
+
     const ui64 StartTime = GetCycleCount();
     const TStorageConfigPtr Config;
     const NProto::TPartitionConfig PartitionConfig;
@@ -247,6 +250,16 @@ private:
     [[nodiscard]] static TFlushThresholds BuildFlushThresholds(
         const TStorageConfig& config,
         const NProto::TPartitionConfig& partitionConfig);
+
+    [[nodiscard]] ui32 GetCleanupThreshold() const;
+    [[nodiscard]] ui32 GetCollectGarbageThreshold() const;
+
+    bool HasPendingCompaction(const NActors::TActorContext& ctx);
+    void ProcessTidyUp(const NActors::TActorContext& ctx);
+    void HandleSetTidyUpPartitionMode(
+        const TEvPartition::TEvSetTidyUpPartitionMode::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
     bool ShouldFlush(const NActors::TActorContext& ctx);
     void EnqueueFlushIfNeeded(const NActors::TActorContext& ctx);
     void StartFlush(const NActors::TActorContext& ctx);
@@ -438,7 +451,9 @@ private:
 
     void SendBackpressureReport(const NActors::TActorContext& ctx) const;
 
-    void SendGarbageCollectorCompleted(const NActors::TActorContext& ctx) const;
+    void SendGarbageCollectorCompleted(
+        const NActors::TActorContext& ctx,
+        bool tidyUpCompleted = false) const;
 
     void RebootPartitionOnCommitIdOverflow(
         const NActors::TActorContext& ctx,
