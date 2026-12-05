@@ -257,6 +257,34 @@ func (t *exportSnapshotTask) run(
 		return wrapSnapshotExportStageError(err, snapshotExportCredentialsStage)
 	}
 
+	source, meta, err := t.selectSource(ctx, execCtx, sourceRetries)
+	if err != nil {
+		return wrapSnapshotExportStageError(err, snapshotExportReadStage)
+	}
+
+	if meta.BlockSize != 0 && t.request.BlockSize != 0 &&
+		meta.BlockSize != t.request.BlockSize {
+
+		return errors.NewNonRetriableErrorf(
+			"export block_size differs between metadata sources",
+		)
+	}
+
+	blockSize := meta.BlockSize
+	if blockSize == 0 {
+		blockSize = t.request.BlockSize
+	}
+
+	if t.request.DecryptionInfo != nil && blockSize == 0 {
+		logging.Warn(
+			ctx,
+			"%v %v has no block_size in metadata; continuing encrypted "+
+				"export without block_size in manifest; decryption will "+
+				"require the user to supply the block size manually",
+			t.resourceKind(), t.request.SnapshotId,
+		)
+	}
+
 	timeout, err := time.ParseDuration(t.config.GetS3CallTimeout())
 	if err != nil {
 		return errors.NewNonRetriableError(err)
@@ -311,42 +339,6 @@ func (t *exportSnapshotTask) run(
 		return err
 	}
 
-	target := snapshotExportTarget{S3Destination: client, uploads: uploads}
-
-	// Checked before the source: the source may already be deleted.
-	finished, err := t.finishPublishedExport(ctx, execCtx, target)
-	if err != nil || finished {
-		return err
-	}
-
-	source, meta, err := t.selectSource(ctx, execCtx, sourceRetries)
-	if err != nil {
-		return wrapSnapshotExportStageError(err, snapshotExportReadStage)
-	}
-
-	if meta.BlockSize != 0 && t.request.BlockSize != 0 &&
-		meta.BlockSize != t.request.BlockSize {
-
-		return errors.NewNonRetriableErrorf(
-			"export block_size differs between metadata sources",
-		)
-	}
-
-	blockSize := meta.BlockSize
-	if blockSize == 0 {
-		blockSize = t.request.BlockSize
-	}
-
-	if t.request.DecryptionInfo != nil && blockSize == 0 {
-		logging.Warn(
-			ctx,
-			"%v %v has no block_size in metadata; continuing encrypted "+
-				"export without block_size in manifest; decryption will "+
-				"require the user to supply the block size manually",
-			t.resourceKind(), t.request.SnapshotId,
-		)
-	}
-
 	options := exporter.S3ExportOptions{
 		Bucket:            destination.Bucket,
 		Prefix:            destination.Prefix,
@@ -391,6 +383,7 @@ func (t *exportSnapshotTask) run(
 		task: t, execCtx: execCtx,
 		sourceRetries: sourceRetries, uploads: uploads,
 	}
+	target := snapshotExportTarget{S3Destination: client, uploads: uploads}
 	options.CheckpointPartCount = int(t.config.GetCheckpointPartCount())
 	options.CheckpointInterval = checkpointInterval
 	_, err = exporter.ExportToS3WithCheckpoint(
@@ -405,47 +398,6 @@ func (t *exportSnapshotTask) run(
 		return err
 	}
 	return t.release(ctx, execCtx)
-}
-
-// A worker can stop after it publishes the manifest and before it saves the
-// completed state. The next attempt then finishes the export without the
-// source.
-func (t *exportSnapshotTask) finishPublishedExport(
-	ctx context.Context,
-	execCtx tasks.ExecutionContext,
-	destination exporter.S3Destination,
-) (bool, error) {
-
-	published, err := exporter.IsS3ExportPublished(
-		ctx,
-		destination,
-		&t.resume,
-		int(t.config.GetMaxRetries()),
-	)
-	if err != nil || !published {
-		return false, err
-	}
-
-	logging.Info(
-		ctx,
-		"%v %v export is already published, finishing it",
-		t.resourceKind(),
-		t.request.SnapshotId,
-	)
-
-	t.resume.Completed = true
-	t.state.Progress = 1
-	err = t.saveState(ctx, execCtx)
-	if err != nil {
-		return false, err
-	}
-
-	err = t.clearExportParts(ctx, execCtx)
-	if err != nil {
-		return false, err
-	}
-
-	return true, t.release(ctx, execCtx)
 }
 
 // Returns the source with its metadata, checked to be ready.

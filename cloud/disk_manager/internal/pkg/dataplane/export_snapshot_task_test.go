@@ -1,8 +1,6 @@
 package dataplane
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -12,7 +10,6 @@ import (
 
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/exporter"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	storage_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/mocks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
@@ -21,46 +18,11 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The snapshot is read only under the hold. The hold is refused when another
+// export holds the snapshot or when it is being deleted.
 func TestExportHoldsPrimarySnapshot(t *testing.T) {
-	ctx := newContext()
-	storageMock := storage_mocks.NewStorageMock()
-	execCtx := tasks_mocks.NewExecutionContextMock()
-
-	// The mocks fail the test on a call without an expectation, such as
-	// LockSnapshot.
-	execCtx.On("GetTaskID").Return("task")
-	storageMock.On("HoldSnapshotForExport", ctx, "snapshot", "task").
-		Return(nil).Once()
-	storageMock.On("CheckSnapshotReady", ctx, "snapshot").Return(
-		storage.SnapshotMeta{ID: "snapshot", Ready: true},
-		nil,
-	).Once()
-	execCtx.On("SaveState", ctx).Return(nil).Once()
-
-	task := &exportSnapshotTask{
-		config: &server_config.ExportConfig{
-			SourceStorage: server_config.ExportConfig_PRIMARY.Enum(),
-		},
-		storage: storageMock,
-		request: &protos.ExportSnapshotRequest{SnapshotId: "snapshot"},
-		state:   &protos.ExportSnapshotTaskState{},
-	}
-
-	_, meta, err := task.selectSource(
-		ctx,
-		execCtx,
-		newSnapshotExportSourceRetries(task.state, 30*time.Minute),
-	)
-	require.NoError(t, err)
-	require.Equal(t, "snapshot", meta.ID)
-	require.Equal(t, "primary", task.state.Source)
-	mock.AssertExpectationsForObjects(t, storageMock, execCtx)
-}
-
-// The snapshot is not read when the hold is refused: another export holds it,
-// or it is being deleted.
-func TestExportDoesNotReadSnapshotWithoutHold(t *testing.T) {
 	for _, holdErr := range []error{
+		nil,
 		errors.NewSilentNonRetriableError(
 			&storage.SnapshotExportInProgressError{
 				SnapshotID: "snapshot",
@@ -72,14 +34,23 @@ func TestExportDoesNotReadSnapshotWithoutHold(t *testing.T) {
 			Reason:     "not ready",
 		}),
 	} {
-		t.Run(holdErr.Error(), func(t *testing.T) {
+		t.Run(fmt.Sprint(holdErr), func(t *testing.T) {
 			ctx := newContext()
 			storageMock := storage_mocks.NewStorageMock()
 			execCtx := tasks_mocks.NewExecutionContextMock()
 
+			// The mocks fail the test on a call without an expectation, such
+			// as LockSnapshot.
 			execCtx.On("GetTaskID").Return("task")
 			storageMock.On("HoldSnapshotForExport", ctx, "snapshot", "task").
 				Return(holdErr).Once()
+			if holdErr == nil {
+				storageMock.On("CheckSnapshotReady", ctx, "snapshot").Return(
+					storage.SnapshotMeta{ID: "snapshot", Ready: true},
+					nil,
+				).Once()
+				execCtx.On("SaveState", ctx).Return(nil).Once()
+			}
 
 			task := &exportSnapshotTask{
 				config: &server_config.ExportConfig{
@@ -90,12 +61,18 @@ func TestExportDoesNotReadSnapshotWithoutHold(t *testing.T) {
 				state:   &protos.ExportSnapshotTaskState{},
 			}
 
-			_, _, err := task.selectSource(
+			_, meta, err := task.selectSource(
 				ctx,
 				execCtx,
 				newSnapshotExportSourceRetries(task.state, 30*time.Minute),
 			)
-			require.Equal(t, holdErr, err)
+			if holdErr == nil {
+				require.NoError(t, err)
+				require.Equal(t, "snapshot", meta.ID)
+				require.Equal(t, "primary", task.state.Source)
+			} else {
+				require.Equal(t, holdErr, err)
+			}
 			mock.AssertExpectationsForObjects(t, storageMock, execCtx)
 		})
 	}
@@ -119,80 +96,4 @@ func TestExportReleasesSnapshot(t *testing.T) {
 
 	require.NoError(t, task.release(ctx, execCtx))
 	mock.AssertExpectationsForObjects(t, storageMock, execCtx)
-}
-
-// Holds the objects of the destination bucket. Calls that change the bucket
-// panic.
-type publishedExportDestination struct {
-	exporter.S3Destination
-	objects map[string][]byte
-}
-
-func (d *publishedExportDestination) ObjectExists(
-	ctx context.Context,
-	bucket string,
-	key string,
-) (bool, error) {
-
-	_, exists := d.objects[key]
-	return exists, nil
-}
-
-func (d *publishedExportDestination) GetObjectWithLimit(
-	ctx context.Context,
-	bucket string,
-	key string,
-	limit int64,
-) ([]byte, error) {
-
-	return d.objects[key], nil
-}
-
-func TestExportFinishesPublishedExport(t *testing.T) {
-	for _, published := range []bool{true, false} {
-		t.Run(fmt.Sprint(published), func(t *testing.T) {
-			ctx := newContext()
-
-			// Every part is confirmed. No source is attached to the task.
-			task := exportCheckpointTaskForTest()
-			execCtx := &exportCheckpointExecutionContext{task: task, id: "task"}
-			parts := task.resume.Manifest.Parts
-			require.NoError(t, task.parts.UpsertParts(ctx, "task", parts))
-			task.resume.Manifest.Parts = nil
-			task.resume.Manifest.BackupUUID = "backup"
-			task.resume.Manifest.PartCount = uint32(len(parts))
-			task.resume.Initialized = true
-			task.resume.Bucket = "bucket"
-			task.resume.Prefix = "prefix/"
-			task.resume.UploadedPartCount = uint32(len(parts))
-
-			destination := &publishedExportDestination{
-				objects: make(map[string][]byte),
-			}
-			if published {
-				manifest, err := json.Marshal(
-					exporter.S3Manifest{BackupUUID: "backup"},
-				)
-				require.NoError(t, err)
-				destination.objects["prefix/manifest.json"] = manifest
-			}
-
-			finished, err := task.finishPublishedExport(
-				ctx,
-				execCtx,
-				destination,
-			)
-			require.NoError(t, err)
-			require.Equal(t, published, finished)
-			require.Equal(t, published, task.resume.Completed)
-
-			stored, err := task.parts.ReadParts(ctx, "task", 0, 2000)
-			require.NoError(t, err)
-			if published {
-				require.Empty(t, stored)
-			} else {
-				require.Len(t, stored, len(parts))
-			}
-		})
-	}
 }

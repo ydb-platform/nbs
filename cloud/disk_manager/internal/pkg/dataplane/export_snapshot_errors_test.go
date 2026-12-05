@@ -348,35 +348,50 @@ func TestExportTaskHidesDiskServiceErrors(t *testing.T) {
 	}
 }
 
-func TestExportSourceNotReadyPublicError(t *testing.T) {
+// The client can act on these source errors, so they get their own messages.
+func TestExportSourcePublicErrors(t *testing.T) {
 	for _, kind := range []string{"snapshot", "image"} {
-		notReady := errors.NewSilentNonRetriableError(
-			&storage.SnapshotNotReadyError{
-				SnapshotID: "private-snapshot",
-				Reason:     "not ready",
+		for _, tc := range []struct {
+			err     error
+			message string
+		}{
+			{
+				err: &storage.SnapshotNotReadyError{
+					SnapshotID: "private-snapshot",
+					Reason:     "not ready",
+				},
+				message: "The %v is being deleted or does not exist.",
 			},
-		)
-
-		for _, original := range []error{
-			// A check after a part is read.
-			fmt.Errorf("reading part: %w", notReady),
-			// A check before the export starts.
-			wrapSnapshotExportStageError(notReady, snapshotExportReadStage),
+			{
+				err: &storage.SnapshotExportInProgressError{
+					SnapshotID: "private-snapshot",
+					TaskID:     "private-task",
+				},
+				message: "Export of the %v is already in progress.",
+			},
 		} {
-			err := publicSnapshotExportError(newContext(), kind, original)
-			require.Equal(
-				t,
-				fmt.Sprintf("The %v is being deleted or does not exist.", kind),
-				grpc_status.Convert(err).Message(),
-			)
-			require.ErrorIs(t, err, original)
-			require.False(t, errors.CanRetry(err))
-			require.True(t, errors.IsSilent(err))
-			require.True(t, errors.IsPublic(err))
-			require.NotContains(t, err.Error(), "private")
+			sourceErr := errors.NewSilentNonRetriableError(tc.err)
+			for _, original := range []error{
+				// A check after a part is read.
+				fmt.Errorf("reading part: %w", sourceErr),
+				// A check before the export starts.
+				wrapSnapshotExportStageError(sourceErr, snapshotExportReadStage),
+			} {
+				err := publicSnapshotExportError(newContext(), kind, original)
+				require.Equal(
+					t,
+					fmt.Sprintf(tc.message, kind),
+					grpc_status.Convert(err).Message(),
+				)
+				require.ErrorIs(t, err, original)
+				require.False(t, errors.CanRetry(err))
+				require.True(t, errors.IsSilent(err))
+				require.True(t, errors.IsPublic(err))
+				require.NotContains(t, err.Error(), "private")
+			}
 		}
 
-		// Another non-retriable storage failure is not a deletion.
+		// Another non-retriable storage failure keeps the generic message.
 		err := publicSnapshotExportError(
 			newContext(),
 			kind,
@@ -390,31 +405,5 @@ func TestExportSourceNotReadyPublicError(t *testing.T) {
 			fmt.Sprintf("Failed to read %v data.", kind),
 			grpc_status.Convert(err).Message(),
 		)
-	}
-}
-
-func TestExportInProgressPublicError(t *testing.T) {
-	for _, kind := range []string{"snapshot", "image"} {
-		original := wrapSnapshotExportStageError(
-			errors.NewSilentNonRetriableError(
-				&storage.SnapshotExportInProgressError{
-					SnapshotID: "private-snapshot",
-					TaskID:     "private-task",
-				},
-			),
-			snapshotExportReadStage,
-		)
-
-		err := publicSnapshotExportError(newContext(), kind, original)
-		require.Equal(
-			t,
-			fmt.Sprintf("Export of the %v is already in progress.", kind),
-			grpc_status.Convert(err).Message(),
-		)
-		require.ErrorIs(t, err, original)
-		require.False(t, errors.CanRetry(err))
-		require.True(t, errors.IsSilent(err))
-		require.True(t, errors.IsPublic(err))
-		require.NotContains(t, err.Error(), "private")
 	}
 }

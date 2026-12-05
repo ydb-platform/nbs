@@ -13,7 +13,6 @@ import (
 
 	common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
-	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
@@ -158,15 +157,6 @@ func readS3Part(
 			_, err := source.CheckSnapshotReady(ctx, manifest.SnapshotID)
 			return err
 		})
-	} else if ctx.Err() == nil {
-		// Deletion of the snapshot data can fail a read before a check
-		// notices that the snapshot is deleted. Report the deletion then, so
-		// the cause does not depend on which of them comes first.
-		_, checkErr := source.CheckSnapshotReady(ctx, manifest.SnapshotID)
-		var notReady *storage.SnapshotNotReadyError
-		if task_errors.As(checkErr, &notReady) {
-			err = checkErr
-		}
 	}
 
 	progress.metrics.recordStage(ctx, s3StageAssemble, started, err)

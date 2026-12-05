@@ -12,7 +12,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 )
@@ -25,9 +24,6 @@ type durablePartCheckpoint struct {
 	batchSizes  []int
 	rejectParts bool
 	partSaved   chan struct{}
-	// Fails to save the completed state, as a worker that stops after it
-	// publishes the manifest.
-	failCompleted bool
 }
 
 func (c *durablePartCheckpoint) ReadParts(
@@ -63,9 +59,6 @@ func (c *durablePartCheckpoint) Save(
 	defer c.mu.Unlock()
 	if len(parts) != 0 && c.rejectParts {
 		return task_errors.NewRetriableErrorf("checkpoint unavailable")
-	}
-	if state.Completed && c.failCompleted {
-		return task_errors.NewRetriableErrorf("worker stopped")
 	}
 	for _, part := range parts {
 		c.parts[part.Number] = part
@@ -334,89 +327,4 @@ func TestS3ExportFailsWhenSnapshotIsDeletedDuringExport(t *testing.T) {
 	require.Len(t, destination.uploads, 1)
 	require.Len(t, checkpoint.parts, 1)
 	require.NotContains(t, destination.objects, "parent/manifest.json")
-}
-
-// Fails the snapshot check with checkErr once a chunk read has failed.
-type failedReadS3Source struct {
-	*s3TestSource
-	checkErr error
-	failed   atomic.Bool
-}
-
-func (s *failedReadS3Source) CheckSnapshotReady(
-	ctx context.Context,
-	snapshotID string,
-) (storage.SnapshotMeta, error) {
-
-	if s.failed.Load() && s.checkErr != nil {
-		return storage.SnapshotMeta{}, s.checkErr
-	}
-
-	return s.s3TestSource.CheckSnapshotReady(ctx, snapshotID)
-}
-
-func TestS3ExportReportsDeletionWhenChunkReadFails(t *testing.T) {
-	readErr := task_errors.NewNonRetriableErrorf("chunk not found")
-	notReady := task_errors.NewSilentNonRetriableError(
-		&storage.SnapshotNotReadyError{
-			SnapshotID: "snapshot",
-			Reason:     "not ready",
-		},
-	)
-	unavailable := task_errors.NewRetriableErrorf("storage is unavailable")
-	unparsed := task_errors.NewNonRetriableErrorf("failed to parse row")
-
-	testCases := []struct {
-		name     string
-		checkErr error
-		expected error
-	}{
-		{name: "snapshot is deleted", checkErr: notReady, expected: notReady},
-		{name: "snapshot is ready", expected: readErr},
-		{name: "check fails", checkErr: unavailable, expected: readErr},
-		{name: "row is not parsed", checkErr: unparsed, expected: readErr},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			// The chunk map is read before the snapshot data is deleted, and
-			// the chunk itself after that.
-			source := &failedReadS3Source{
-				s3TestSource: &s3TestSource{
-					meta: storage.SnapshotMeta{
-						ID:         "snapshot",
-						Ready:      true,
-						Size:       2 * chunkSize,
-						ChunkCount: 2,
-					},
-					entries: []storage.ChunkMapEntry{
-						{ChunkIndex: 0, ChunkID: "chunk"},
-					},
-				},
-				checkErr: tc.checkErr,
-			}
-			source.readHook = func(context.Context, *common.Chunk) error {
-				source.failed.Store(true)
-				return readErr
-			}
-
-			checkpoint := &durablePartCheckpoint{
-				parts: make(map[uint32]S3ManifestPart),
-			}
-			destination := newS3TestDestination()
-
-			_, err := ExportToS3WithCheckpoint(
-				newContext(),
-				source,
-				"snapshot",
-				destination,
-				s3TestOptions(),
-				&S3ExportState{},
-				checkpoint,
-			)
-			require.ErrorIs(t, err, tc.expected)
-			require.Empty(t, checkpoint.parts)
-			require.NotContains(t, destination.objects, "parent/manifest.json")
-		})
-	}
 }
