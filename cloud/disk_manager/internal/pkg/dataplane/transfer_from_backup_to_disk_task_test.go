@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/golang/protobuf/proto"
@@ -75,7 +76,21 @@ func (r *fakeBackupReader) GetObject(
 		)
 	}
 
-	return persistence.S3Object{Data: data}, nil
+	object := persistence.S3Object{Data: data}
+	// The chunk map names the key of the meta, as the copy writes it.
+	id, ok := strings.CutPrefix(key, backup.ChunkMapKey(""))
+	if ok {
+		metaKey := backup.SnapshotMetaKey(restoreTestSrcDiskID, id)
+		if id == restoreTestImageID {
+			metaKey = backup.ImageMetaKey(id)
+		}
+
+		object.Metadata = map[string]*string{
+			backup.MetaKeyMetadataKey: &metaKey,
+		}
+	}
+
+	return object, nil
 }
 
 func (r *fakeBackupReader) putJSON(t *testing.T, key string, value any) {
@@ -317,8 +332,12 @@ func TestTransferFromBackupToDiskFailsOnInvalidMeta(t *testing.T) {
 
 		err := task.Run(ctx, execCtx)
 		requireNonSilentNonRetriableError(t, err)
-		// Chunk map should not be read.
-		require.Equal(t, []string{metaKey}, reader.requestedKeys)
+		// The chunk map names the key of the meta, so it is read first.
+		require.Equal(
+			t,
+			[]string{backup.ChunkMapKey(restoreTestSnapshotID), metaKey},
+			reader.requestedKeys,
+		)
 	}
 
 	for _, testCase := range testCases {

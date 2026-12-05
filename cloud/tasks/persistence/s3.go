@@ -642,6 +642,48 @@ func (c *S3Client) GetObject(
 	}, nil
 }
 
+// Returns the metadata of an object without downloading its payload. A
+// missing object has none: nil is returned.
+func (c *S3Client) GetObjectMetadata(
+	ctx context.Context,
+	bucket string,
+	key string,
+) (metadata map[string]*string, err error) {
+
+	ctx = withComponentLoggingField(ctx)
+	logging.Info(
+		ctx,
+		"getting object metadata from s3, bucket %v, key %v",
+		bucket,
+		key,
+	)
+
+	ctx, cancel := context.WithTimeout(ctx, c.callTimeout)
+	defer cancel()
+
+	defer c.metrics.StatCall(ctx, "HeadObject", bucket, key)(&err)
+
+	res, err := c.s3.HeadObjectWithContext(
+		ctx,
+		&aws_s3.HeadObjectInput{
+			Bucket: &bucket,
+			Key:    &key,
+		},
+	)
+	if err != nil {
+		// A response to HEAD has no body: the status alone tells that the
+		// object is missing.
+		failure, ok := err.(awserr.RequestFailure)
+		if ok && failure.StatusCode() == http.StatusNotFound {
+			return nil, nil
+		}
+
+		return nil, errors.NewRetriableError(err)
+	}
+
+	return res.Metadata, nil
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func (c *S3Client) PutObject(

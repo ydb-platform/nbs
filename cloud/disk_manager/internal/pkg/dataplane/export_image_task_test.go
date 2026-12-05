@@ -44,7 +44,9 @@ func TestImageExportReadsImageBackupWithoutDiskID(t *testing.T) {
 	reader := &imageExportBackupReader{
 		objects: map[string]persistence.S3Object{
 			"images/image/meta.json": {Data: meta},
-			"chunk_maps/image":       {Data: chunkMap},
+			"chunk_maps/image": {Data: chunkMap, Metadata: map[string]*string{
+				backup.MetaKeyMetadataKey: proto.String("images/image/meta.json"),
+			}},
 		},
 	}
 	task := &exportSnapshotTask{
@@ -70,7 +72,7 @@ func TestImageExportReadsImageBackupWithoutDiskID(t *testing.T) {
 	require.Equal(t, "image", loaded.ID)
 	require.Equal(t, uint64(backup.ChunkSize), loaded.Size)
 	require.Equal(t, []string{
-		"images/image/meta.json", "chunk_maps/image",
+		"chunk_maps/image", "images/image/meta.json",
 	}, reader.keys)
 	require.Equal(t, "backup", task.state.Source)
 	require.Len(t, task.state.BackupMetaSHA256, 32)
@@ -88,7 +90,9 @@ func TestSnapshotExportReadsBackupWithoutDiskID(t *testing.T) {
 	reader := &imageExportBackupReader{objects: map[string]persistence.S3Object{
 		"snapshots/disk/snapshot/meta.json": {Data: meta},
 		"chunk_maps/snapshot": {Data: chunkMap, Metadata: map[string]*string{
-			backup.DiskIDMetadataKey: proto.String("disk"),
+			backup.MetaKeyMetadataKey: proto.String(
+				"snapshots/disk/snapshot/meta.json",
+			),
 		}},
 	}}
 	task := &exportSnapshotTask{

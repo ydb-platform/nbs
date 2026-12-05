@@ -93,7 +93,6 @@ func newBackupSnapshotDataTask(
 			EncryptedDek: follower.encryptedDEK,
 			MetaKey:      backupTestMetaKey(snapshotID),
 			Meta:         backupTestMeta(snapshotID),
-			DiskId:       "disk",
 		},
 		state: &protos.BackupSnapshotDataTaskState{},
 	}
@@ -253,8 +252,9 @@ func readBackupChunkMap(
 	return chunkMap
 }
 
-// The disk ID the copy put into the metadata of the chunk map, nil if none.
-func backupChunkMapDiskID(
+// The key of the meta the copy put into the metadata of the chunk map, nil if
+// none.
+func backupChunkMapMetaKey(
 	t *testing.T,
 	ctx context.Context,
 	follower testFollower,
@@ -264,7 +264,7 @@ func backupChunkMapDiskID(
 	object, err := follower.getObject(ctx, backup.ChunkMapKey(snapshotID))
 	require.NoError(t, err)
 
-	return object.Metadata[backup.DiskIDMetadataKey]
+	return object.Metadata[backup.MetaKeyMetadataKey]
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -354,9 +354,9 @@ func TestBackupSnapshotDataTask(t *testing.T) {
 
 	chunkMap := readBackupChunkMap(t, ctx, follower, "snap1")
 	require.Equal(t, []string{chunk0, ""}, chunkMap.ChunkIds)
-	diskID := backupChunkMapDiskID(t, ctx, follower, "snap1")
-	require.NotNil(t, diskID)
-	require.Equal(t, "disk", *diskID)
+	metaKey := backupChunkMapMetaKey(t, ctx, follower, "snap1")
+	require.NotNil(t, metaKey)
+	require.Equal(t, backupTestMetaKey("snap1"), *metaKey)
 	requireBackupMeta(t, ctx, follower, "snap1")
 
 	cleared, err := storage.ClearBackupChunks(ctx, "snap1", 10)
@@ -713,8 +713,7 @@ func TestBackupSnapshotDataTaskBacksUpShallowCopyWithoutCreatorBackup(t *testing
 
 	execCtx := newBackupExecutionContext(ctx)
 	task := newBackupSnapshotDataTask(storage, follower, "image1")
-	// An image has no disk.
-	task.request.DiskId = ""
+	task.request.MetaKey = backup.ImageMetaKey("image1")
 
 	err = task.Run(ctx, execCtx)
 	require.True(t, errors.Is(err, errors.NewInterruptExecutionError()))
@@ -731,7 +730,9 @@ func TestBackupSnapshotDataTaskBacksUpShallowCopyWithoutCreatorBackup(t *testing
 
 	chunkMap := readBackupChunkMap(t, ctx, follower, "image1")
 	require.Equal(t, []string{chunk0}, chunkMap.ChunkIds)
-	require.Nil(t, backupChunkMapDiskID(t, ctx, follower, "image1"))
+	metaKey := backupChunkMapMetaKey(t, ctx, follower, "image1")
+	require.NotNil(t, metaKey)
+	require.Equal(t, backup.ImageMetaKey("image1"), *metaKey)
 }
 
 func TestBackupSnapshotDataTaskSkipsDeletedSnapshot(t *testing.T) {

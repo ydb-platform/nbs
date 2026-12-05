@@ -10,12 +10,12 @@ message BackupSnapshotDataRequest {
     string SnapshotId = 1;
     bytes EncryptedDek = 2;
     // meta.json of the snapshot or image. The copy writes it last, while it
-    // holds the snapshot, so a deletion never runs before it.
+    // holds the snapshot, so a deletion never runs before it. The copy keeps
+    // its key in the metadata of the chunk map: the meta is found by the ID
+    // of the snapshot or image alone.
     string MetaKey = 3;
     bytes Meta = 4;
-    // The disk of the snapshot, empty for an image. The copy keeps it in the
-    // metadata of the chunk map: the map is found by the snapshot ID alone.
-    string DiskId = 5;
+    reserved 5;
 }
 
 message BackupSnapshotDataTaskState {

@@ -6,53 +6,19 @@ import (
 	"github.com/golang/protobuf/ptypes/empty"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/test"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	resources_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources/mocks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
-	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The task only drives dataplane.DeleteBackupSnapshotData, which deletes the
+// meta and the chunk map.
 func TestDeleteBackupMetaTask(t *testing.T) {
 	ctx := test.NewContext()
-
-	s3, err := test.NewS3Client()
-	require.NoError(t, err)
-
-	exists, err := s3.BucketExists(ctx, backupTestBucket)
-	require.NoError(t, err)
-	if !exists {
-		err = s3.CreateBucket(ctx, backupTestBucket)
-		require.NoError(t, err)
-	}
-
-	backupS3, err := backup.NewS3(
-		s3,
-		backupTestBucket,
-		t.Name(),
-		"kek1",
-		make([]byte, 32),
-		0, // uploadBytesPerSecond
-		metrics.NewEmptyRegistry(),
-	)
-	require.NoError(t, err)
-
-	encryptedDEK, err := backupS3.NewEncryptedDEK()
-	require.NoError(t, err)
-	metaKey := backup.ImageMetaKey("image1")
-
-	err = backupS3.PutObject(
-		ctx,
-		metaKey,
-		encryptedDEK,
-		persistence.S3Object{Data: []byte("{}")},
-	)
-	require.NoError(t, err)
 
 	storage := resources_mocks.NewStorageMock()
 	scheduler := tasks_mocks.NewSchedulerMock()
@@ -92,14 +58,11 @@ func TestDeleteBackupMetaTask(t *testing.T) {
 	task := &deleteBackupMetaTask{
 		scheduler: scheduler,
 		storage:   storage,
-		backupS3:  backupS3,
 		batchSize: 10,
 	}
 
-	err = task.Run(ctx, execCtx)
+	err := task.Run(ctx, execCtx)
 	require.True(t, errors.Is(err, errors.NewInterruptExecutionError()))
 	mock.AssertExpectationsForObjects(t, storage, scheduler, execCtx)
 
-	_, err = s3.GetObject(ctx, backupTestBucket, backupS3.Key(metaKey))
-	require.Error(t, err)
 }

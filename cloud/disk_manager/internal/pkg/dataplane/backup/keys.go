@@ -6,9 +6,10 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// The chunk map of a snapshot keeps the disk of the snapshot in this metadata:
-// the meta lies under the disk, the chunk map under the snapshot ID alone.
-const DiskIDMetadataKey = "Disk-Id"
+// The chunk map of a backup keeps the key of its meta in this metadata. The
+// map lies under the ID of the snapshot or image alone, so the meta is found
+// and deleted by the ID alone, wherever it lies.
+const MetaKeyMetadataKey = "Meta-Key"
 
 ////////////////////////////////////////////////////////////////////////////////
 

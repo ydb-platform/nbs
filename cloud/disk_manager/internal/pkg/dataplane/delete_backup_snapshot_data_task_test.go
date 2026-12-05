@@ -48,6 +48,29 @@ func putFollowerObject(
 	require.NoError(t, err)
 }
 
+// Puts a chunk map that names the key of the meta, as the copy does.
+func putFollowerChunkMap(
+	t *testing.T,
+	ctx context.Context,
+	follower testFollower,
+	id string,
+	metaKey string,
+) {
+
+	err := follower.backupS3.PutObject(
+		ctx,
+		backup.ChunkMapKey(id),
+		follower.encryptedDEK,
+		persistence.S3Object{
+			Data: []byte("abc"),
+			Metadata: map[string]*string{
+				backup.MetaKeyMetadataKey: &metaKey,
+			},
+		},
+	)
+	require.NoError(t, err)
+}
+
 // Deletes the snapshot and then its row, as dataplane.DeleteSnapshot and
 // dataplane.CollectSnapshots do.
 func removeSnapshot(
@@ -103,15 +126,51 @@ func TestDeleteBackupSnapshotDataTaskWaitsUntilDeletion(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// The chunk map names the key of the meta, whether of a snapshot or of an
+// image: both are deleted.
 func TestDeleteBackupSnapshotDataTask(t *testing.T) {
+	for _, metaKey := range []string{
+		backup.SnapshotMetaKey("disk", "snap1"),
+		backup.ImageMetaKey("snap1"),
+	} {
+		t.Run(metaKey, func(t *testing.T) {
+			ctx := test.NewContext()
+
+			storage, closeFunc := newStorage(t, ctx)
+			defer closeFunc()
+
+			follower := newTestFollower(t, ctx)
+			chunkID := createSnapshotWithChunk(t, ctx, storage, "snap1")
+			putFollowerObject(t, ctx, follower, backup.ChunkKey(chunkID))
+			putFollowerObject(t, ctx, follower, metaKey)
+			putFollowerChunkMap(t, ctx, follower, "snap1", metaKey)
+			removeSnapshot(t, ctx, storage, "snap1")
+
+			task := newDeleteBackupSnapshotDataTask(storage, follower, "snap1")
+			err := task.Run(ctx, newBackupExecutionContext(ctx))
+			require.NoError(t, err)
+
+			_, err = follower.getObject(ctx, metaKey)
+			require.Error(t, err)
+			_, err = follower.getObject(ctx, backup.ChunkMapKey("snap1"))
+			require.Error(t, err)
+
+			// Chunks are deleted by dataplane.DeleteBackupChunks.
+			_, err = follower.getObject(ctx, backup.ChunkKey(chunkID))
+			require.NoError(t, err)
+		})
+	}
+}
+
+// A chunk map that names no key of the meta is deleted alone.
+func TestDeleteBackupSnapshotDataTaskWithoutMetaKey(t *testing.T) {
 	ctx := test.NewContext()
 
 	storage, closeFunc := newStorage(t, ctx)
 	defer closeFunc()
 
 	follower := newTestFollower(t, ctx)
-	chunkID := createSnapshotWithChunk(t, ctx, storage, "snap1")
-	putFollowerObject(t, ctx, follower, backup.ChunkKey(chunkID))
+	createSnapshotWithChunk(t, ctx, storage, "snap1")
 	putFollowerObject(t, ctx, follower, backup.ChunkMapKey("snap1"))
 	removeSnapshot(t, ctx, storage, "snap1")
 
@@ -121,10 +180,6 @@ func TestDeleteBackupSnapshotDataTask(t *testing.T) {
 
 	_, err = follower.getObject(ctx, backup.ChunkMapKey("snap1"))
 	require.Error(t, err)
-
-	// Chunks are deleted by dataplane.DeleteBackupChunks.
-	_, err = follower.getObject(ctx, backup.ChunkKey(chunkID))
-	require.NoError(t, err)
 }
 
 func TestDeleteBackupSnapshotDataTaskWithoutChunkMap(t *testing.T) {
