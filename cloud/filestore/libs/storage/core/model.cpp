@@ -515,8 +515,13 @@ ui32 ComputeShardCount(
         return 0;
     }
 
-    const ui32 shardCount = std::ceil(fileStoreSize / shardAllocationUnit);
-    return Min(Max(shardCount, minShardCount), maxShardCount);
+    const double shardCount = std::ceil(fileStoreSize / shardAllocationUnit);
+    if (shardCount >= maxShardCount) {
+        return maxShardCount;
+    }
+
+    const ui32 count = static_cast<ui32>(shardCount);
+    return Min(Max(count, minShardCount), maxShardCount);
 }
 
 TMultiShardFileStoreConfig SetupMultiShardFileStorePerformanceAndChannels(

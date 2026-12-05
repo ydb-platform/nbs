@@ -1058,4 +1058,8 @@ message TStorageConfig
     // Blobs smaller than this size (in bytes) are stored raw without
     // measuring.
     optional uint32 BlobCompressionMinBlobSize = 573;
+
+    // The minimum fast shard count of a filesystem with fast shards,
+    // regardless of its size.
+    optional uint32 MinFastShardCount = 574;
 }
