@@ -5,10 +5,9 @@
 <g visibility="visible">
 <animate attributeName="visibility" values="visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
 <text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">1 / 10</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">Four shards are missing from the topology. The target of the creation is their range and a hash</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">of their configs. No shard of the range is marked as created.</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">Four shards are missing from the topology. The target of the creation is their range and a hash</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">of their configs. No shard of the range is marked as created.</text>
 <text x="24" y="74" class="b" text-anchor="start" fill="#222">First attempt</text>
 <text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
 <text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
@@ -49,10 +48,9 @@
 <g visibility="hidden">
 <animate attributeName="visibility" values="hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
 <text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">2 / 10</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">The create step works on as many shards as the limit allows and starts the next one</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">when one is finished.</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">The create step works on as many shards as the limit allows and starts the next one</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">when one is finished.</text>
 <text x="24" y="74" class="b" text-anchor="start" fill="#222">First attempt</text>
 <text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
 <text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
@@ -93,10 +91,9 @@
 <g visibility="hidden">
 <animate attributeName="visibility" values="hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
 <text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">3 / 10</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">s3 is created: its bit is set in the step and the state is sent to the main tablet.</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">The freed slot goes to s5.</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">s3 is created: its bit is set in the step and the state is sent to the main tablet.</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">The freed slot goes to s5.</text>
 <text x="24" y="74" class="b" text-anchor="start" fill="#222">First attempt</text>
 <text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
 <text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
@@ -133,16 +130,15 @@
 <text x="817" y="353" class="b" text-anchor="middle" fill="#222">0</text>
 <rect x="742" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
 <text x="817" y="273" class="b" text-anchor="middle" fill="#222">0</text>
-<line x1="210" y1="286" x2="210" y2="328" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="210,286 210,328" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
 <text x="200" y="310" class="s" text-anchor="end" fill="#444">save</text>
 </g>
 <g visibility="hidden">
 <animate attributeName="visibility" values="hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
 <text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">4 / 10</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">s4 is created while the save is in flight. Only one save is in flight, so its bit waits</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">in the step. The freed slot goes to s6.</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">s4 is created while the save is in flight. Only one save is in flight, so its bit waits</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">in the step. The freed slot goes to s6.</text>
 <text x="24" y="74" class="b" text-anchor="start" fill="#222">First attempt</text>
 <text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
 <text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
@@ -179,16 +175,15 @@
 <text x="817" y="353" class="b" text-anchor="middle" fill="#222">0</text>
 <rect x="742" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
 <text x="817" y="273" class="b" text-anchor="middle" fill="#222">0</text>
-<line x1="210" y1="286" x2="210" y2="328" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="210,286 210,328" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
 <text x="200" y="310" class="s" text-anchor="end" fill="#444">save</text>
 </g>
 <g visibility="hidden">
 <animate attributeName="visibility" values="hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
 <text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">5 / 10</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">The tablet answers with the saved state. The step still has a bit that is not saved,</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">so it sends the state again with the new version.</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">The tablet answers with the saved state. The step still has a bit that is not saved,</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">so it sends the state again with the new version.</text>
 <text x="24" y="74" class="b" text-anchor="start" fill="#222">First attempt</text>
 <text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
 <text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
@@ -225,16 +220,15 @@
 <text x="817" y="353" class="b" text-anchor="middle" fill="#222">0</text>
 <rect x="742" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
 <text x="817" y="273" class="b" text-anchor="middle" fill="#222">0</text>
-<line x1="210" y1="286" x2="210" y2="328" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="210,286 210,328" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
 <text x="200" y="310" class="s" text-anchor="end" fill="#444">save</text>
 </g>
 <g visibility="hidden">
 <animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
 <text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">6 / 10</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">The create of s5 fails and the resize fails with it. The save that was in flight is still applied.</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">The answer about s6 is never seen: the shard may exist, but its bit is not saved.</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">The create of s5 fails and the resize fails with it. The save that was in flight is still applied.</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">The answer about s6 is never seen: the shard may exist, but its bit is not saved.</text>
 <text x="24" y="74" class="b" text-anchor="start" fill="#222">First attempt</text>
 <text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
 <text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
@@ -277,10 +271,9 @@
 <g visibility="hidden">
 <animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
 <text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">7 / 10</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">The retry reads the saved state. It has the target of the retry, so the saved bits</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">are its own progress: s3 and s4 are skipped, s5 and s6 are created.</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">The retry reads the saved state. It has the target of the retry, so the saved bits</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">are its own progress: s3 and s4 are skipped, s5 and s6 are created.</text>
 <text x="24" y="74" class="b" text-anchor="start" fill="#222">Retry of the same request</text>
 <text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
 <text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
@@ -321,10 +314,9 @@
 <g visibility="hidden">
 <animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
 <text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">8 / 10</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">s5 is created and saved. s6 is created, possibly for the second time, and keeps its slot</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">until its devices are allocated.</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">s5 is created and saved. s6 is created, possibly for the second time, and keeps its slot</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">until its devices are allocated.</text>
 <text x="24" y="74" class="b" text-anchor="start" fill="#222">Retry of the same request</text>
 <text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
 <text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
@@ -361,16 +353,15 @@
 <text x="817" y="353" class="b" text-anchor="middle" fill="#222">0</text>
 <rect x="742" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
 <text x="817" y="273" class="b" text-anchor="middle" fill="#222">1</text>
-<line x1="210" y1="286" x2="210" y2="328" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="210,286 210,328" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
 <text x="200" y="310" class="s" text-anchor="end" fill="#444">save</text>
 </g>
 <g visibility="hidden">
 <animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
 <text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">9 / 10</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">Every shard is created and every bit is saved. Only now the create step replies</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">and the shards are configured.</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">Every shard is created and every bit is saved. Only now the create step replies</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">and the shards are configured.</text>
 <text x="24" y="74" class="b" text-anchor="start" fill="#222">Retry of the same request</text>
 <text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
 <text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
@@ -413,10 +404,9 @@
 <g visibility="hidden">
 <animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
 <text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">10 / 10</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">A resize that plans other shards has another target. The saved creation is unfinished,</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">so this resize is rejected before it changes anything.</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">A resize that plans other shards has another target. The saved creation is unfinished,</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">so this resize is rejected before it changes anything.</text>
 <text x="24" y="74" class="b" text-anchor="start" fill="#222">Instead of the retry: a resize that plans three shards</text>
 <text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 5), config hash H2</text>
 <text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
@@ -447,4 +437,6 @@
 <rect x="24" y="400" width="952" height="40" rx="6" fill="#f8d7da" stroke="#c9606a"/>
 <text x="40" y="426" class="b" text-anchor="start" fill="#222">E_INVALID_STATE: the unfinished shard creation has another target.</text>
 </g>
+<rect x="24" y="562" width="952" height="4" fill="#ddd"/>
+<rect x="24" y="562" width="0" height="4" fill="#d9480f"><animate attributeName="width" from="0" to="952" dur="50.0s" repeatCount="indefinite"/></rect>
 </svg>

@@ -3,12 +3,11 @@
 <defs><marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
 <rect width="1000" height="580" fill="#fff"/>
 <g visibility="visible">
-<animate attributeName="visibility" values="visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1111;0.2222;0.3333;0.4444;0.5556;0.6667;0.7778;0.8889" calcMode="discrete" dur="45.0s" repeatCount="indefinite"/>
-<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize: who does what</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">1 / 9</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">A filesystem of 100 GiB with an ordinary and a fast shard is resized to 200 GiB,</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">two ordinary and two fast shards.</text>
+<animate attributeName="visibility" values="visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.0769;0.1538;0.2308;0.3077;0.3846;0.4615;0.5385;0.6154;0.6923;0.7692;0.8462;0.9231" calcMode="discrete" dur="65.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize of a filesystem</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">A filesystem of 100 GiB with an ordinary and a fast shard is resized to 200 GiB,</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">two ordinary and two fast shards.</text>
 <rect x="24" y="96" width="220" height="328" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="36" y="118" class="b" text-anchor="start" fill="#222">TResizeFileStoreActor</text>
 <text x="36" y="136" class="s" text-anchor="start" fill="#444">ResizeFileStore request:</text>
@@ -25,34 +24,34 @@
 <rect x="290" y="366" width="200" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="302" y="388" class="b" text-anchor="start" fill="#222">Configure</text>
 <text x="302" y="406" class="s" text-anchor="start" fill="#444">TMultiShardConfigureActor</text>
-<rect x="560" y="66" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<rect x="560" y="66" width="240" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="572" y="88" class="b" text-anchor="start" fill="#222">SchemeShard</text>
 <text x="572" y="112" class="n" text-anchor="start" fill="#222">main fs: 100 GiB</text>
-<rect x="572" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="604" y="140" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="644" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="676" y="140" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<rect x="560" y="252" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="274" class="b" text-anchor="start" fill="#222">Main tablet</text>
-<text x="572" y="300" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
-<rect x="560" y="362" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="384" class="b" text-anchor="start" fill="#222">Shard tablets</text>
-<rect x="572" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="612" y="414" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="664" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="704" y="414" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<text x="572" y="442" class="s" text-anchor="start" fill="#444">s1, s2 use the old topology</text>
-<rect x="560" y="176" width="416" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="198" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
-<text x="710" y="198" class="n" text-anchor="start" fill="#222">devices of s2</text>
+<text x="572" y="134" class="n" text-anchor="start" fill="#222">shards: s1 s2</text>
+<rect x="816" y="66" width="160" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="828" y="88" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
+<text x="828" y="112" class="n" text-anchor="start" fill="#222">devices of</text>
+<text x="828" y="134" class="n" text-anchor="start" fill="#222">s2</text>
+<rect x="560" y="166" width="200" height="96" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="188" class="b" text-anchor="start" fill="#222">Main tablet</text>
+<text x="572" y="210" class="n" text-anchor="start" fill="#222">size: 100 GiB</text>
+<text x="572" y="230" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
+<text x="560" y="296" class="b" text-anchor="start" fill="#222">Shard tablets</text>
+<rect x="560" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="570" y="328" class="b" text-anchor="start" fill="#222">s1</text>
+<text x="648" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="570" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="666" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
+<text x="676" y="328" class="b" text-anchor="start" fill="#222">s2</text>
+<text x="754" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="676" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
 </g>
 <g visibility="hidden">
-<animate attributeName="visibility" values="hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1111;0.2222;0.3333;0.4444;0.5556;0.6667;0.7778;0.8889" calcMode="discrete" dur="45.0s" repeatCount="indefinite"/>
-<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize: who does what</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">2 / 9</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">Describe reads everything the later steps need: the configs of the filesystem and its shards,</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">the topology and the saved shard creation state. Nothing is changed.</text>
+<animate attributeName="visibility" values="hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.0769;0.1538;0.2308;0.3077;0.3846;0.4615;0.5385;0.6154;0.6923;0.7692;0.8462;0.9231" calcMode="discrete" dur="65.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize of a filesystem</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">Describe reads everything the later steps need: the configs of the filesystem and its shards,</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">the topology and the saved shard creation state. Nothing is changed.</text>
 <rect x="24" y="96" width="220" height="328" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="36" y="118" class="b" text-anchor="start" fill="#222">TResizeFileStoreActor</text>
 <text x="36" y="136" class="s" text-anchor="start" fill="#444">ResizeFileStore request:</text>
@@ -60,7 +59,7 @@
 <rect x="290" y="96" width="200" height="58" rx="6" fill="#fff3c4" stroke="#d4a017"/>
 <text x="302" y="118" class="b" text-anchor="start" fill="#222">Describe</text>
 <text x="302" y="136" class="s" text-anchor="start" fill="#444">TMultiShardDescribeActor</text>
-<line x1="244" y1="125" x2="290" y2="125" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="244,125 290,125" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
 <rect x="290" y="186" width="200" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="302" y="208" class="b" text-anchor="start" fill="#222">Alter</text>
 <text x="302" y="226" class="s" text-anchor="start" fill="#444">TMultiShardAlterActor</text>
@@ -70,36 +69,36 @@
 <rect x="290" y="366" width="200" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="302" y="388" class="b" text-anchor="start" fill="#222">Configure</text>
 <text x="302" y="406" class="s" text-anchor="start" fill="#444">TMultiShardConfigureActor</text>
-<rect x="560" y="66" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<rect x="560" y="66" width="240" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="572" y="88" class="b" text-anchor="start" fill="#222">SchemeShard</text>
 <text x="572" y="112" class="n" text-anchor="start" fill="#222">main fs: 100 GiB</text>
-<rect x="572" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="604" y="140" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="644" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="676" y="140" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<rect x="560" y="252" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="274" class="b" text-anchor="start" fill="#222">Main tablet</text>
-<text x="572" y="300" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
-<rect x="560" y="362" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="384" class="b" text-anchor="start" fill="#222">Shard tablets</text>
-<rect x="572" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="612" y="414" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="664" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="704" y="414" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<text x="572" y="442" class="s" text-anchor="start" fill="#444">s1, s2 use the old topology</text>
-<rect x="560" y="176" width="416" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="198" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
-<text x="710" y="198" class="n" text-anchor="start" fill="#222">devices of s2</text>
-<line x1="490" y1="125" x2="560" y2="112" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
-<line x1="490" y1="125" x2="560" y2="298" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<text x="572" y="134" class="n" text-anchor="start" fill="#222">shards: s1 s2</text>
+<rect x="816" y="66" width="160" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="828" y="88" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
+<text x="828" y="112" class="n" text-anchor="start" fill="#222">devices of</text>
+<text x="828" y="134" class="n" text-anchor="start" fill="#222">s2</text>
+<rect x="560" y="166" width="200" height="96" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="188" class="b" text-anchor="start" fill="#222">Main tablet</text>
+<text x="572" y="210" class="n" text-anchor="start" fill="#222">size: 100 GiB</text>
+<text x="572" y="230" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
+<text x="560" y="296" class="b" text-anchor="start" fill="#222">Shard tablets</text>
+<rect x="560" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="570" y="328" class="b" text-anchor="start" fill="#222">s1</text>
+<text x="648" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="570" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="666" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
+<text x="676" y="328" class="b" text-anchor="start" fill="#222">s2</text>
+<text x="754" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="676" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<polyline points="490,125 560,106" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="490,125 560,214" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
 </g>
 <g visibility="hidden">
-<animate attributeName="visibility" values="hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1111;0.2222;0.3333;0.4444;0.5556;0.6667;0.7778;0.8889" calcMode="discrete" dur="45.0s" repeatCount="indefinite"/>
-<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize: who does what</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">3 / 9</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">The resize actor validates the request and builds the plan: new configs, shards to create,</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">topology to configure. A rejected request has changed nothing.</text>
+<animate attributeName="visibility" values="hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.0769;0.1538;0.2308;0.3077;0.3846;0.4615;0.5385;0.6154;0.6923;0.7692;0.8462;0.9231" calcMode="discrete" dur="65.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize of a filesystem</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">The resize actor validates the request and builds the plan: new configs, shards to create,</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">topology to configure. A rejected request has changed nothing.</text>
 <rect x="24" y="96" width="220" height="328" rx="6" fill="#fff3c4" stroke="#d4a017"/>
 <text x="36" y="118" class="b" text-anchor="start" fill="#222">TResizeFileStoreActor</text>
 <text x="36" y="136" class="s" text-anchor="start" fill="#444">ResizeFileStore request:</text>
@@ -120,34 +119,34 @@
 <rect x="290" y="366" width="200" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="302" y="388" class="b" text-anchor="start" fill="#222">Configure</text>
 <text x="302" y="406" class="s" text-anchor="start" fill="#444">TMultiShardConfigureActor</text>
-<rect x="560" y="66" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<rect x="560" y="66" width="240" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="572" y="88" class="b" text-anchor="start" fill="#222">SchemeShard</text>
 <text x="572" y="112" class="n" text-anchor="start" fill="#222">main fs: 100 GiB</text>
-<rect x="572" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="604" y="140" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="644" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="676" y="140" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<rect x="560" y="252" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="274" class="b" text-anchor="start" fill="#222">Main tablet</text>
-<text x="572" y="300" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
-<rect x="560" y="362" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="384" class="b" text-anchor="start" fill="#222">Shard tablets</text>
-<rect x="572" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="612" y="414" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="664" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="704" y="414" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<text x="572" y="442" class="s" text-anchor="start" fill="#444">s1, s2 use the old topology</text>
-<rect x="560" y="176" width="416" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="198" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
-<text x="710" y="198" class="n" text-anchor="start" fill="#222">devices of s2</text>
+<text x="572" y="134" class="n" text-anchor="start" fill="#222">shards: s1 s2</text>
+<rect x="816" y="66" width="160" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="828" y="88" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
+<text x="828" y="112" class="n" text-anchor="start" fill="#222">devices of</text>
+<text x="828" y="134" class="n" text-anchor="start" fill="#222">s2</text>
+<rect x="560" y="166" width="200" height="96" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="188" class="b" text-anchor="start" fill="#222">Main tablet</text>
+<text x="572" y="210" class="n" text-anchor="start" fill="#222">size: 100 GiB</text>
+<text x="572" y="230" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
+<text x="560" y="296" class="b" text-anchor="start" fill="#222">Shard tablets</text>
+<rect x="560" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="570" y="328" class="b" text-anchor="start" fill="#222">s1</text>
+<text x="648" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="570" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="666" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
+<text x="676" y="328" class="b" text-anchor="start" fill="#222">s2</text>
+<text x="754" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="676" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
 </g>
 <g visibility="hidden">
-<animate attributeName="visibility" values="hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1111;0.2222;0.3333;0.4444;0.5556;0.6667;0.7778;0.8889" calcMode="discrete" dur="45.0s" repeatCount="indefinite"/>
-<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize: who does what</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">4 / 9</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">Alter resizes the main filesystem in SchemeShard. The shards of a strict filesystem</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">are resized too: each of them has the filesystem size.</text>
+<animate attributeName="visibility" values="hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.0769;0.1538;0.2308;0.3077;0.3846;0.4615;0.5385;0.6154;0.6923;0.7692;0.8462;0.9231" calcMode="discrete" dur="65.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize of a filesystem</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">Alter resizes the main filesystem in SchemeShard, SchemeShard passes the new config to the main</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">tablet. The shards of a strict filesystem are resized the same way.</text>
 <rect x="24" y="96" width="220" height="328" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="36" y="118" class="b" text-anchor="start" fill="#222">TResizeFileStoreActor</text>
 <text x="36" y="136" class="s" text-anchor="start" fill="#444">ResizeFileStore request:</text>
@@ -162,42 +161,43 @@
 <rect x="290" y="186" width="200" height="58" rx="6" fill="#fff3c4" stroke="#d4a017"/>
 <text x="302" y="208" class="b" text-anchor="start" fill="#222">Alter</text>
 <text x="302" y="226" class="s" text-anchor="start" fill="#444">TMultiShardAlterActor</text>
-<line x1="244" y1="215" x2="290" y2="215" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="244,215 290,215" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
 <rect x="290" y="276" width="200" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="302" y="298" class="b" text-anchor="start" fill="#222">Create</text>
 <text x="302" y="316" class="s" text-anchor="start" fill="#444">TMultiShardCreateActor</text>
 <rect x="290" y="366" width="200" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="302" y="388" class="b" text-anchor="start" fill="#222">Configure</text>
 <text x="302" y="406" class="s" text-anchor="start" fill="#444">TMultiShardConfigureActor</text>
-<rect x="560" y="66" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<rect x="560" y="66" width="240" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="572" y="88" class="b" text-anchor="start" fill="#222">SchemeShard</text>
 <text x="572" y="112" class="n" text-anchor="start" fill="#222">main fs: 200 GiB</text>
-<rect x="572" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="604" y="140" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="644" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="676" y="140" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<rect x="560" y="252" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="274" class="b" text-anchor="start" fill="#222">Main tablet</text>
-<text x="572" y="300" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
-<rect x="560" y="362" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="384" class="b" text-anchor="start" fill="#222">Shard tablets</text>
-<rect x="572" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="612" y="414" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="664" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="704" y="414" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<text x="572" y="442" class="s" text-anchor="start" fill="#444">s1, s2 use the old topology</text>
-<rect x="560" y="176" width="416" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="198" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
-<text x="710" y="198" class="n" text-anchor="start" fill="#222">devices of s2</text>
-<line x1="490" y1="215" x2="560" y2="112" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<text x="572" y="134" class="n" text-anchor="start" fill="#222">shards: s1 s2</text>
+<rect x="816" y="66" width="160" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="828" y="88" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
+<text x="828" y="112" class="n" text-anchor="start" fill="#222">devices of</text>
+<text x="828" y="134" class="n" text-anchor="start" fill="#222">s2</text>
+<rect x="560" y="166" width="200" height="96" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="188" class="b" text-anchor="start" fill="#222">Main tablet</text>
+<text x="572" y="210" class="n" text-anchor="start" fill="#222">size: 200 GiB</text>
+<text x="572" y="230" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
+<text x="560" y="296" class="b" text-anchor="start" fill="#222">Shard tablets</text>
+<rect x="560" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="570" y="328" class="b" text-anchor="start" fill="#222">s1</text>
+<text x="648" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="570" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="666" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
+<text x="676" y="328" class="b" text-anchor="start" fill="#222">s2</text>
+<text x="754" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="676" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<polyline points="490,215 560,106" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="660,146 660,166" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)" stroke-dasharray="5,4"/>
 </g>
 <g visibility="hidden">
-<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1111;0.2222;0.3333;0.4444;0.5556;0.6667;0.7778;0.8889" calcMode="discrete" dur="45.0s" repeatCount="indefinite"/>
-<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize: who does what</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">5 / 9</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">Create creates the missing shards and allocates the devices of the fast one. In throttled mode</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">each created shard is saved in the main tablet. The new shards are not used yet.</text>
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.0769;0.1538;0.2308;0.3077;0.3846;0.4615;0.5385;0.6154;0.6923;0.7692;0.8462;0.9231" calcMode="discrete" dur="65.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize of a filesystem</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">Create, the ordinary shard: the step asks SchemeShard for s3, SchemeShard starts its tablet.</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">The shards are shown one by one; they are created in parallel, up to the request limit.</text>
 <rect x="24" y="96" width="220" height="328" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="36" y="118" class="b" text-anchor="start" fill="#222">TResizeFileStoreActor</text>
 <text x="36" y="136" class="s" text-anchor="start" fill="#444">ResizeFileStore request:</text>
@@ -215,50 +215,276 @@
 <rect x="290" y="276" width="200" height="58" rx="6" fill="#fff3c4" stroke="#d4a017"/>
 <text x="302" y="298" class="b" text-anchor="start" fill="#222">Create</text>
 <text x="302" y="316" class="s" text-anchor="start" fill="#444">TMultiShardCreateActor</text>
-<line x1="244" y1="305" x2="290" y2="305" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="244,305 290,305" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
 <rect x="290" y="366" width="200" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="302" y="388" class="b" text-anchor="start" fill="#222">Configure</text>
 <text x="302" y="406" class="s" text-anchor="start" fill="#444">TMultiShardConfigureActor</text>
-<rect x="560" y="66" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<rect x="560" y="66" width="240" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="572" y="88" class="b" text-anchor="start" fill="#222">SchemeShard</text>
 <text x="572" y="112" class="n" text-anchor="start" fill="#222">main fs: 200 GiB</text>
-<rect x="572" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="604" y="140" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="644" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="676" y="140" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<rect x="716" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="748" y="140" class="s" text-anchor="middle" fill="#222">s3</text>
-<rect x="788" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="820" y="140" class="s" text-anchor="middle" fill="#222">s4 fast</text>
-<rect x="560" y="252" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="274" class="b" text-anchor="start" fill="#222">Main tablet</text>
-<text x="572" y="300" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
-<text x="572" y="324" class="n" text-anchor="start" fill="#222">created shards: s3 s4</text>
-<rect x="560" y="362" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="384" class="b" text-anchor="start" fill="#222">Shard tablets</text>
-<rect x="572" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="612" y="414" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="664" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="704" y="414" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<rect x="756" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="796" y="414" class="s" text-anchor="middle" fill="#222">s3</text>
-<rect x="848" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="888" y="414" class="s" text-anchor="middle" fill="#222">s4 fast</text>
-<text x="572" y="442" class="s" text-anchor="start" fill="#444">s1, s2 use the old topology; s3, s4 are not configured</text>
-<rect x="560" y="176" width="416" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="198" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
-<text x="710" y="198" class="n" text-anchor="start" fill="#222">devices of s2, s4</text>
-<line x1="490" y1="305" x2="560" y2="112" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
-<line x1="490" y1="305" x2="560" y2="298" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
-<line x1="490" y1="305" x2="560" y2="205" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<text x="572" y="134" class="n" text-anchor="start" fill="#222">shards: s1 s2 s3</text>
+<rect x="816" y="66" width="160" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="828" y="88" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
+<text x="828" y="112" class="n" text-anchor="start" fill="#222">devices of</text>
+<text x="828" y="134" class="n" text-anchor="start" fill="#222">s2</text>
+<rect x="560" y="166" width="200" height="96" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="188" class="b" text-anchor="start" fill="#222">Main tablet</text>
+<text x="572" y="210" class="n" text-anchor="start" fill="#222">size: 200 GiB</text>
+<text x="572" y="230" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
+<text x="560" y="296" class="b" text-anchor="start" fill="#222">Shard tablets</text>
+<rect x="560" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="570" y="328" class="b" text-anchor="start" fill="#222">s1</text>
+<text x="648" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="570" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="666" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
+<text x="676" y="328" class="b" text-anchor="start" fill="#222">s2</text>
+<text x="754" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="676" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="772" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#d4a017"/>
+<text x="782" y="328" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="860" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="782" y="356" class="s" text-anchor="start" fill="#444">not configured</text>
+<polyline points="490,305 560,106" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="788,146 821,306" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)" stroke-dasharray="5,4"/>
 </g>
 <g visibility="hidden">
-<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden" keyTimes="0.0000;0.1111;0.2222;0.3333;0.4444;0.5556;0.6667;0.7778;0.8889" calcMode="discrete" dur="45.0s" repeatCount="indefinite"/>
-<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize: who does what</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">6 / 9</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">Configure starts with the new shards: each learns its shard number and its main filesystem.</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">The fast shard is given its devices.</text>
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.0769;0.1538;0.2308;0.3077;0.3846;0.4615;0.5385;0.6154;0.6923;0.7692;0.8462;0.9231" calcMode="discrete" dur="65.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize of a filesystem</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">In throttled mode the created shard is saved in the main tablet: a retry will not create it again.</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">The filesystem does not use the new shard yet.</text>
+<rect x="24" y="96" width="220" height="328" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="36" y="118" class="b" text-anchor="start" fill="#222">TResizeFileStoreActor</text>
+<text x="36" y="136" class="s" text-anchor="start" fill="#444">ResizeFileStore request:</text>
+<text x="36" y="154" class="n" text-anchor="start" fill="#222">200 GiB, 2 shards, 2 fast</text>
+<text x="36" y="190" class="b" text-anchor="start" fill="#222">Plan</text>
+<text x="36" y="212" class="n" text-anchor="start" fill="#222">alter: main fs</text>
+<text x="36" y="232" class="n" text-anchor="start" fill="#222">create: s3, s4 fast</text>
+<text x="36" y="252" class="n" text-anchor="start" fill="#222">configure: s1 .. s4, main</text>
+<rect x="290" y="96" width="200" height="58" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="302" y="118" class="b" text-anchor="start" fill="#222">Describe</text>
+<text x="302" y="136" class="s" text-anchor="start" fill="#444">TMultiShardDescribeActor</text>
+<rect x="290" y="186" width="200" height="58" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="302" y="208" class="b" text-anchor="start" fill="#222">Alter</text>
+<text x="302" y="226" class="s" text-anchor="start" fill="#444">TMultiShardAlterActor</text>
+<rect x="290" y="276" width="200" height="58" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="302" y="298" class="b" text-anchor="start" fill="#222">Create</text>
+<text x="302" y="316" class="s" text-anchor="start" fill="#444">TMultiShardCreateActor</text>
+<polyline points="244,305 290,305" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<rect x="290" y="366" width="200" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="302" y="388" class="b" text-anchor="start" fill="#222">Configure</text>
+<text x="302" y="406" class="s" text-anchor="start" fill="#444">TMultiShardConfigureActor</text>
+<rect x="560" y="66" width="240" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="88" class="b" text-anchor="start" fill="#222">SchemeShard</text>
+<text x="572" y="112" class="n" text-anchor="start" fill="#222">main fs: 200 GiB</text>
+<text x="572" y="134" class="n" text-anchor="start" fill="#222">shards: s1 s2 s3</text>
+<rect x="816" y="66" width="160" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="828" y="88" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
+<text x="828" y="112" class="n" text-anchor="start" fill="#222">devices of</text>
+<text x="828" y="134" class="n" text-anchor="start" fill="#222">s2</text>
+<rect x="560" y="166" width="200" height="96" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="188" class="b" text-anchor="start" fill="#222">Main tablet</text>
+<text x="572" y="210" class="n" text-anchor="start" fill="#222">size: 200 GiB</text>
+<text x="572" y="230" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
+<text x="572" y="250" class="n" text-anchor="start" fill="#222">created: s3</text>
+<text x="560" y="296" class="b" text-anchor="start" fill="#222">Shard tablets</text>
+<rect x="560" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="570" y="328" class="b" text-anchor="start" fill="#222">s1</text>
+<text x="648" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="570" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="666" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
+<text x="676" y="328" class="b" text-anchor="start" fill="#222">s2</text>
+<text x="754" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="676" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="772" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="782" y="328" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="860" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="782" y="356" class="s" text-anchor="start" fill="#444">not configured</text>
+<polyline points="490,305 560,214" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+</g>
+<g visibility="hidden">
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.0769;0.1538;0.2308;0.3077;0.3846;0.4615;0.5385;0.6154;0.6923;0.7692;0.8462;0.9231" calcMode="discrete" dur="65.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize of a filesystem</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">Create, the fast shard: the step asks SchemeShard for s4, SchemeShard starts its tablet.</text>
+<rect x="24" y="96" width="220" height="328" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="36" y="118" class="b" text-anchor="start" fill="#222">TResizeFileStoreActor</text>
+<text x="36" y="136" class="s" text-anchor="start" fill="#444">ResizeFileStore request:</text>
+<text x="36" y="154" class="n" text-anchor="start" fill="#222">200 GiB, 2 shards, 2 fast</text>
+<text x="36" y="190" class="b" text-anchor="start" fill="#222">Plan</text>
+<text x="36" y="212" class="n" text-anchor="start" fill="#222">alter: main fs</text>
+<text x="36" y="232" class="n" text-anchor="start" fill="#222">create: s3, s4 fast</text>
+<text x="36" y="252" class="n" text-anchor="start" fill="#222">configure: s1 .. s4, main</text>
+<rect x="290" y="96" width="200" height="58" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="302" y="118" class="b" text-anchor="start" fill="#222">Describe</text>
+<text x="302" y="136" class="s" text-anchor="start" fill="#444">TMultiShardDescribeActor</text>
+<rect x="290" y="186" width="200" height="58" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="302" y="208" class="b" text-anchor="start" fill="#222">Alter</text>
+<text x="302" y="226" class="s" text-anchor="start" fill="#444">TMultiShardAlterActor</text>
+<rect x="290" y="276" width="200" height="58" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="302" y="298" class="b" text-anchor="start" fill="#222">Create</text>
+<text x="302" y="316" class="s" text-anchor="start" fill="#444">TMultiShardCreateActor</text>
+<polyline points="244,305 290,305" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<rect x="290" y="366" width="200" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="302" y="388" class="b" text-anchor="start" fill="#222">Configure</text>
+<text x="302" y="406" class="s" text-anchor="start" fill="#444">TMultiShardConfigureActor</text>
+<rect x="560" y="66" width="240" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="88" class="b" text-anchor="start" fill="#222">SchemeShard</text>
+<text x="572" y="112" class="n" text-anchor="start" fill="#222">main fs: 200 GiB</text>
+<text x="572" y="134" class="n" text-anchor="start" fill="#222">shards: s1 s2 s3 s4</text>
+<rect x="816" y="66" width="160" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="828" y="88" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
+<text x="828" y="112" class="n" text-anchor="start" fill="#222">devices of</text>
+<text x="828" y="134" class="n" text-anchor="start" fill="#222">s2</text>
+<rect x="560" y="166" width="200" height="96" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="188" class="b" text-anchor="start" fill="#222">Main tablet</text>
+<text x="572" y="210" class="n" text-anchor="start" fill="#222">size: 200 GiB</text>
+<text x="572" y="230" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
+<text x="572" y="250" class="n" text-anchor="start" fill="#222">created: s3</text>
+<text x="560" y="296" class="b" text-anchor="start" fill="#222">Shard tablets</text>
+<rect x="560" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="570" y="328" class="b" text-anchor="start" fill="#222">s1</text>
+<text x="648" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="570" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="666" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
+<text x="676" y="328" class="b" text-anchor="start" fill="#222">s2</text>
+<text x="754" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="676" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="772" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="782" y="328" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="860" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="782" y="356" class="s" text-anchor="start" fill="#444">not configured</text>
+<rect x="878" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#d4a017"/>
+<text x="888" y="328" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="966" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="888" y="356" class="s" text-anchor="start" fill="#444">not configured</text>
+<polyline points="490,305 560,106" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="788,146 927,306" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)" stroke-dasharray="5,4"/>
+</g>
+<g visibility="hidden">
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.0769;0.1538;0.2308;0.3077;0.3846;0.4615;0.5385;0.6154;0.6923;0.7692;0.8462;0.9231" calcMode="discrete" dur="65.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize of a filesystem</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">s4 is saved in the main tablet as soon as SchemeShard has created it, before it has devices.</text>
+<rect x="24" y="96" width="220" height="328" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="36" y="118" class="b" text-anchor="start" fill="#222">TResizeFileStoreActor</text>
+<text x="36" y="136" class="s" text-anchor="start" fill="#444">ResizeFileStore request:</text>
+<text x="36" y="154" class="n" text-anchor="start" fill="#222">200 GiB, 2 shards, 2 fast</text>
+<text x="36" y="190" class="b" text-anchor="start" fill="#222">Plan</text>
+<text x="36" y="212" class="n" text-anchor="start" fill="#222">alter: main fs</text>
+<text x="36" y="232" class="n" text-anchor="start" fill="#222">create: s3, s4 fast</text>
+<text x="36" y="252" class="n" text-anchor="start" fill="#222">configure: s1 .. s4, main</text>
+<rect x="290" y="96" width="200" height="58" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="302" y="118" class="b" text-anchor="start" fill="#222">Describe</text>
+<text x="302" y="136" class="s" text-anchor="start" fill="#444">TMultiShardDescribeActor</text>
+<rect x="290" y="186" width="200" height="58" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="302" y="208" class="b" text-anchor="start" fill="#222">Alter</text>
+<text x="302" y="226" class="s" text-anchor="start" fill="#444">TMultiShardAlterActor</text>
+<rect x="290" y="276" width="200" height="58" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="302" y="298" class="b" text-anchor="start" fill="#222">Create</text>
+<text x="302" y="316" class="s" text-anchor="start" fill="#444">TMultiShardCreateActor</text>
+<polyline points="244,305 290,305" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<rect x="290" y="366" width="200" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="302" y="388" class="b" text-anchor="start" fill="#222">Configure</text>
+<text x="302" y="406" class="s" text-anchor="start" fill="#444">TMultiShardConfigureActor</text>
+<rect x="560" y="66" width="240" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="88" class="b" text-anchor="start" fill="#222">SchemeShard</text>
+<text x="572" y="112" class="n" text-anchor="start" fill="#222">main fs: 200 GiB</text>
+<text x="572" y="134" class="n" text-anchor="start" fill="#222">shards: s1 s2 s3 s4</text>
+<rect x="816" y="66" width="160" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="828" y="88" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
+<text x="828" y="112" class="n" text-anchor="start" fill="#222">devices of</text>
+<text x="828" y="134" class="n" text-anchor="start" fill="#222">s2</text>
+<rect x="560" y="166" width="200" height="96" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="188" class="b" text-anchor="start" fill="#222">Main tablet</text>
+<text x="572" y="210" class="n" text-anchor="start" fill="#222">size: 200 GiB</text>
+<text x="572" y="230" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
+<text x="572" y="250" class="n" text-anchor="start" fill="#222">created: s3 s4</text>
+<text x="560" y="296" class="b" text-anchor="start" fill="#222">Shard tablets</text>
+<rect x="560" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="570" y="328" class="b" text-anchor="start" fill="#222">s1</text>
+<text x="648" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="570" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="666" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
+<text x="676" y="328" class="b" text-anchor="start" fill="#222">s2</text>
+<text x="754" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="676" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="772" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="782" y="328" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="860" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="782" y="356" class="s" text-anchor="start" fill="#444">not configured</text>
+<rect x="878" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
+<text x="888" y="328" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="966" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="888" y="356" class="s" text-anchor="start" fill="#444">not configured</text>
+<polyline points="490,305 560,214" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+</g>
+<g visibility="hidden">
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.0769;0.1538;0.2308;0.3077;0.3846;0.4615;0.5385;0.6154;0.6923;0.7692;0.8462;0.9231" calcMode="discrete" dur="65.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize of a filesystem</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">A fast shard takes one more round: the step asks SchemeShard for the tablet id of s4 and</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">allocates devices for that tablet in the DiskRegistry. s4 gets them when it is configured.</text>
+<rect x="24" y="96" width="220" height="328" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="36" y="118" class="b" text-anchor="start" fill="#222">TResizeFileStoreActor</text>
+<text x="36" y="136" class="s" text-anchor="start" fill="#444">ResizeFileStore request:</text>
+<text x="36" y="154" class="n" text-anchor="start" fill="#222">200 GiB, 2 shards, 2 fast</text>
+<text x="36" y="190" class="b" text-anchor="start" fill="#222">Plan</text>
+<text x="36" y="212" class="n" text-anchor="start" fill="#222">alter: main fs</text>
+<text x="36" y="232" class="n" text-anchor="start" fill="#222">create: s3, s4 fast</text>
+<text x="36" y="252" class="n" text-anchor="start" fill="#222">configure: s1 .. s4, main</text>
+<rect x="290" y="96" width="200" height="58" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="302" y="118" class="b" text-anchor="start" fill="#222">Describe</text>
+<text x="302" y="136" class="s" text-anchor="start" fill="#444">TMultiShardDescribeActor</text>
+<rect x="290" y="186" width="200" height="58" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="302" y="208" class="b" text-anchor="start" fill="#222">Alter</text>
+<text x="302" y="226" class="s" text-anchor="start" fill="#444">TMultiShardAlterActor</text>
+<rect x="290" y="276" width="200" height="58" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="302" y="298" class="b" text-anchor="start" fill="#222">Create</text>
+<text x="302" y="316" class="s" text-anchor="start" fill="#444">TMultiShardCreateActor</text>
+<polyline points="244,305 290,305" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<rect x="290" y="366" width="200" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="302" y="388" class="b" text-anchor="start" fill="#222">Configure</text>
+<text x="302" y="406" class="s" text-anchor="start" fill="#444">TMultiShardConfigureActor</text>
+<rect x="560" y="66" width="240" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="88" class="b" text-anchor="start" fill="#222">SchemeShard</text>
+<text x="572" y="112" class="n" text-anchor="start" fill="#222">main fs: 200 GiB</text>
+<text x="572" y="134" class="n" text-anchor="start" fill="#222">shards: s1 s2 s3 s4</text>
+<rect x="816" y="66" width="160" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="828" y="88" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
+<text x="828" y="112" class="n" text-anchor="start" fill="#222">devices of</text>
+<text x="828" y="134" class="n" text-anchor="start" fill="#222">s2, s4</text>
+<rect x="560" y="166" width="200" height="96" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="188" class="b" text-anchor="start" fill="#222">Main tablet</text>
+<text x="572" y="210" class="n" text-anchor="start" fill="#222">size: 200 GiB</text>
+<text x="572" y="230" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
+<text x="572" y="250" class="n" text-anchor="start" fill="#222">created: s3 s4</text>
+<text x="560" y="296" class="b" text-anchor="start" fill="#222">Shard tablets</text>
+<rect x="560" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="570" y="328" class="b" text-anchor="start" fill="#222">s1</text>
+<text x="648" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="570" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="666" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
+<text x="676" y="328" class="b" text-anchor="start" fill="#222">s2</text>
+<text x="754" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="676" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="772" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="782" y="328" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="860" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="782" y="356" class="s" text-anchor="start" fill="#444">not configured</text>
+<rect x="878" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
+<text x="888" y="328" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="966" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="888" y="356" class="s" text-anchor="start" fill="#444">not configured</text>
+<polyline points="490,305 560,106" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="490,305 510,305 510,54 896,54 896,66" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+</g>
+<g visibility="hidden">
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden" keyTimes="0.0000;0.0769;0.1538;0.2308;0.3077;0.3846;0.4615;0.5385;0.6154;0.6923;0.7692;0.8462;0.9231" calcMode="discrete" dur="65.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize of a filesystem</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">Configure starts with the new shards: each learns its shard number and its main filesystem.</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">The fast shard is given its devices.</text>
 <rect x="24" y="96" width="220" height="328" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="36" y="118" class="b" text-anchor="start" fill="#222">TResizeFileStoreActor</text>
 <text x="36" y="136" class="s" text-anchor="start" fill="#444">ResizeFileStore request:</text>
@@ -279,45 +505,46 @@
 <rect x="290" y="366" width="200" height="58" rx="6" fill="#fff3c4" stroke="#d4a017"/>
 <text x="302" y="388" class="b" text-anchor="start" fill="#222">Configure</text>
 <text x="302" y="406" class="s" text-anchor="start" fill="#444">TMultiShardConfigureActor</text>
-<line x1="244" y1="395" x2="290" y2="395" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
-<rect x="560" y="66" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<polyline points="244,395 290,395" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<rect x="560" y="66" width="240" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="572" y="88" class="b" text-anchor="start" fill="#222">SchemeShard</text>
 <text x="572" y="112" class="n" text-anchor="start" fill="#222">main fs: 200 GiB</text>
-<rect x="572" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="604" y="140" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="644" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="676" y="140" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<rect x="716" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="748" y="140" class="s" text-anchor="middle" fill="#222">s3</text>
-<rect x="788" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="820" y="140" class="s" text-anchor="middle" fill="#222">s4 fast</text>
-<rect x="560" y="252" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="274" class="b" text-anchor="start" fill="#222">Main tablet</text>
-<text x="572" y="300" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
-<text x="572" y="324" class="n" text-anchor="start" fill="#222">created shards: s3 s4</text>
-<rect x="560" y="362" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="384" class="b" text-anchor="start" fill="#222">Shard tablets</text>
-<rect x="572" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="612" y="414" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="664" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="704" y="414" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<rect x="756" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#7cae6a"/>
-<text x="796" y="414" class="s" text-anchor="middle" fill="#222">s3 ✓</text>
-<rect x="848" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#7cae6a"/>
-<text x="888" y="414" class="s" text-anchor="middle" fill="#222">s4 fast ✓</text>
-<text x="572" y="442" class="s" text-anchor="start" fill="#444">s3, s4 are configured; s1, s2 use the old topology</text>
-<rect x="560" y="176" width="416" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="198" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
-<text x="710" y="198" class="n" text-anchor="start" fill="#222">devices of s2, s4</text>
-<line x1="490" y1="395" x2="560" y2="408" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<text x="572" y="134" class="n" text-anchor="start" fill="#222">shards: s1 s2 s3 s4</text>
+<rect x="816" y="66" width="160" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="828" y="88" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
+<text x="828" y="112" class="n" text-anchor="start" fill="#222">devices of</text>
+<text x="828" y="134" class="n" text-anchor="start" fill="#222">s2, s4</text>
+<rect x="560" y="166" width="200" height="96" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="188" class="b" text-anchor="start" fill="#222">Main tablet</text>
+<text x="572" y="210" class="n" text-anchor="start" fill="#222">size: 200 GiB</text>
+<text x="572" y="230" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
+<text x="572" y="250" class="n" text-anchor="start" fill="#222">created: s3 s4</text>
+<text x="560" y="296" class="b" text-anchor="start" fill="#222">Shard tablets</text>
+<rect x="560" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="570" y="328" class="b" text-anchor="start" fill="#222">s1</text>
+<text x="648" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="570" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="666" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
+<text x="676" y="328" class="b" text-anchor="start" fill="#222">s2</text>
+<text x="754" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="676" y="356" class="s" text-anchor="start" fill="#444">old topology</text>
+<rect x="772" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#d4a017"/>
+<text x="782" y="328" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="860" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="782" y="356" class="s" text-anchor="start" fill="#444">configured</text>
+<rect x="878" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#d4a017"/>
+<text x="888" y="328" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="966" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="888" y="356" class="s" text-anchor="start" fill="#444">configured</text>
+<polyline points="490,395 821,395 821,372" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="490,395 927,395 927,372" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
 </g>
 <g visibility="hidden">
-<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden" keyTimes="0.0000;0.1111;0.2222;0.3333;0.4444;0.5556;0.6667;0.7778;0.8889" calcMode="discrete" dur="45.0s" repeatCount="indefinite"/>
-<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize: who does what</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">7 / 9</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">The existing shards get the new topology only now: a shard places nodes in the new shards</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">right away, so the new shards have to be ready.</text>
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden" keyTimes="0.0000;0.0769;0.1538;0.2308;0.3077;0.3846;0.4615;0.5385;0.6154;0.6923;0.7692;0.8462;0.9231" calcMode="discrete" dur="65.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize of a filesystem</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">The existing shards get the new topology only now: a shard places nodes in the new shards</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">right away, so the new shards have to be ready.</text>
 <rect x="24" y="96" width="220" height="328" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="36" y="118" class="b" text-anchor="start" fill="#222">TResizeFileStoreActor</text>
 <text x="36" y="136" class="s" text-anchor="start" fill="#444">ResizeFileStore request:</text>
@@ -338,45 +565,46 @@
 <rect x="290" y="366" width="200" height="58" rx="6" fill="#fff3c4" stroke="#d4a017"/>
 <text x="302" y="388" class="b" text-anchor="start" fill="#222">Configure</text>
 <text x="302" y="406" class="s" text-anchor="start" fill="#444">TMultiShardConfigureActor</text>
-<line x1="244" y1="395" x2="290" y2="395" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
-<rect x="560" y="66" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<polyline points="244,395 290,395" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<rect x="560" y="66" width="240" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="572" y="88" class="b" text-anchor="start" fill="#222">SchemeShard</text>
 <text x="572" y="112" class="n" text-anchor="start" fill="#222">main fs: 200 GiB</text>
-<rect x="572" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="604" y="140" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="644" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="676" y="140" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<rect x="716" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="748" y="140" class="s" text-anchor="middle" fill="#222">s3</text>
-<rect x="788" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="820" y="140" class="s" text-anchor="middle" fill="#222">s4 fast</text>
-<rect x="560" y="252" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="274" class="b" text-anchor="start" fill="#222">Main tablet</text>
-<text x="572" y="300" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
-<text x="572" y="324" class="n" text-anchor="start" fill="#222">created shards: s3 s4</text>
-<rect x="560" y="362" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="384" class="b" text-anchor="start" fill="#222">Shard tablets</text>
-<rect x="572" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#7cae6a"/>
-<text x="612" y="414" class="s" text-anchor="middle" fill="#222">s1 ✓</text>
-<rect x="664" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#7cae6a"/>
-<text x="704" y="414" class="s" text-anchor="middle" fill="#222">s2 fast ✓</text>
-<rect x="756" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#7cae6a"/>
-<text x="796" y="414" class="s" text-anchor="middle" fill="#222">s3 ✓</text>
-<rect x="848" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#7cae6a"/>
-<text x="888" y="414" class="s" text-anchor="middle" fill="#222">s4 fast ✓</text>
-<text x="572" y="442" class="s" text-anchor="start" fill="#444">all shards use the new topology</text>
-<rect x="560" y="176" width="416" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="198" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
-<text x="710" y="198" class="n" text-anchor="start" fill="#222">devices of s2, s4</text>
-<line x1="490" y1="395" x2="560" y2="408" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<text x="572" y="134" class="n" text-anchor="start" fill="#222">shards: s1 s2 s3 s4</text>
+<rect x="816" y="66" width="160" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="828" y="88" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
+<text x="828" y="112" class="n" text-anchor="start" fill="#222">devices of</text>
+<text x="828" y="134" class="n" text-anchor="start" fill="#222">s2, s4</text>
+<rect x="560" y="166" width="200" height="96" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="188" class="b" text-anchor="start" fill="#222">Main tablet</text>
+<text x="572" y="210" class="n" text-anchor="start" fill="#222">size: 200 GiB</text>
+<text x="572" y="230" class="n" text-anchor="start" fill="#222">topology: s1 s2</text>
+<text x="572" y="250" class="n" text-anchor="start" fill="#222">created: s3 s4</text>
+<text x="560" y="296" class="b" text-anchor="start" fill="#222">Shard tablets</text>
+<rect x="560" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#d4a017"/>
+<text x="570" y="328" class="b" text-anchor="start" fill="#222">s1</text>
+<text x="648" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="570" y="356" class="s" text-anchor="start" fill="#444">new topology</text>
+<rect x="666" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#d4a017"/>
+<text x="676" y="328" class="b" text-anchor="start" fill="#222">s2</text>
+<text x="754" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="676" y="356" class="s" text-anchor="start" fill="#444">new topology</text>
+<rect x="772" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#7cae6a"/>
+<text x="782" y="328" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="860" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="782" y="356" class="s" text-anchor="start" fill="#444">configured</text>
+<rect x="878" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#7cae6a"/>
+<text x="888" y="328" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="966" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="888" y="356" class="s" text-anchor="start" fill="#444">configured</text>
+<polyline points="490,395 609,395 609,372" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<polyline points="490,395 715,395 715,372" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
 </g>
 <g visibility="hidden">
-<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden" keyTimes="0.0000;0.1111;0.2222;0.3333;0.4444;0.5556;0.6667;0.7778;0.8889" calcMode="discrete" dur="45.0s" repeatCount="indefinite"/>
-<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize: who does what</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">8 / 9</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">The main tablet is configured last. It stores the new topology and starts to place nodes</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">in the new shards.</text>
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden" keyTimes="0.0000;0.0769;0.1538;0.2308;0.3077;0.3846;0.4615;0.5385;0.6154;0.6923;0.7692;0.8462;0.9231" calcMode="discrete" dur="65.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize of a filesystem</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">The main tablet is configured last. It stores the new topology and starts to place nodes</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">in the new shards.</text>
 <rect x="24" y="96" width="220" height="328" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="36" y="118" class="b" text-anchor="start" fill="#222">TResizeFileStoreActor</text>
 <text x="36" y="136" class="s" text-anchor="start" fill="#444">ResizeFileStore request:</text>
@@ -397,45 +625,45 @@
 <rect x="290" y="366" width="200" height="58" rx="6" fill="#fff3c4" stroke="#d4a017"/>
 <text x="302" y="388" class="b" text-anchor="start" fill="#222">Configure</text>
 <text x="302" y="406" class="s" text-anchor="start" fill="#444">TMultiShardConfigureActor</text>
-<line x1="244" y1="395" x2="290" y2="395" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
-<rect x="560" y="66" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<polyline points="244,395 290,395" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<rect x="560" y="66" width="240" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="572" y="88" class="b" text-anchor="start" fill="#222">SchemeShard</text>
 <text x="572" y="112" class="n" text-anchor="start" fill="#222">main fs: 200 GiB</text>
-<rect x="572" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="604" y="140" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="644" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="676" y="140" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<rect x="716" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="748" y="140" class="s" text-anchor="middle" fill="#222">s3</text>
-<rect x="788" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="820" y="140" class="s" text-anchor="middle" fill="#222">s4 fast</text>
-<rect x="560" y="252" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="274" class="b" text-anchor="start" fill="#222">Main tablet</text>
-<text x="572" y="300" class="n" text-anchor="start" fill="#222">topology: s1 s2 s3 s4</text>
-<text x="572" y="324" class="n" text-anchor="start" fill="#222">created shards: s3 s4</text>
-<rect x="560" y="362" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="384" class="b" text-anchor="start" fill="#222">Shard tablets</text>
-<rect x="572" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#7cae6a"/>
-<text x="612" y="414" class="s" text-anchor="middle" fill="#222">s1 ✓</text>
-<rect x="664" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#7cae6a"/>
-<text x="704" y="414" class="s" text-anchor="middle" fill="#222">s2 fast ✓</text>
-<rect x="756" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#7cae6a"/>
-<text x="796" y="414" class="s" text-anchor="middle" fill="#222">s3 ✓</text>
-<rect x="848" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#7cae6a"/>
-<text x="888" y="414" class="s" text-anchor="middle" fill="#222">s4 fast ✓</text>
-<text x="572" y="442" class="s" text-anchor="start" fill="#444">all shards use the new topology</text>
-<rect x="560" y="176" width="416" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="198" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
-<text x="710" y="198" class="n" text-anchor="start" fill="#222">devices of s2, s4</text>
-<line x1="490" y1="395" x2="560" y2="298" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<text x="572" y="134" class="n" text-anchor="start" fill="#222">shards: s1 s2 s3 s4</text>
+<rect x="816" y="66" width="160" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="828" y="88" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
+<text x="828" y="112" class="n" text-anchor="start" fill="#222">devices of</text>
+<text x="828" y="134" class="n" text-anchor="start" fill="#222">s2, s4</text>
+<rect x="560" y="166" width="200" height="96" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="188" class="b" text-anchor="start" fill="#222">Main tablet</text>
+<text x="572" y="210" class="n" text-anchor="start" fill="#222">size: 200 GiB</text>
+<text x="572" y="230" class="n" text-anchor="start" fill="#222">topology: s1 s2 s3 s4</text>
+<text x="572" y="250" class="n" text-anchor="start" fill="#222">created: s3 s4</text>
+<text x="560" y="296" class="b" text-anchor="start" fill="#222">Shard tablets</text>
+<rect x="560" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#7cae6a"/>
+<text x="570" y="328" class="b" text-anchor="start" fill="#222">s1</text>
+<text x="648" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="570" y="356" class="s" text-anchor="start" fill="#444">new topology</text>
+<rect x="666" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#7cae6a"/>
+<text x="676" y="328" class="b" text-anchor="start" fill="#222">s2</text>
+<text x="754" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="676" y="356" class="s" text-anchor="start" fill="#444">new topology</text>
+<rect x="772" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#7cae6a"/>
+<text x="782" y="328" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="860" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="782" y="356" class="s" text-anchor="start" fill="#444">configured</text>
+<rect x="878" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#7cae6a"/>
+<text x="888" y="328" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="966" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="888" y="356" class="s" text-anchor="start" fill="#444">configured</text>
+<polyline points="490,395 560,214" fill="none" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
 </g>
 <g visibility="hidden">
-<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible" keyTimes="0.0000;0.1111;0.2222;0.3333;0.4444;0.5556;0.6667;0.7778;0.8889" calcMode="discrete" dur="45.0s" repeatCount="indefinite"/>
-<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize: who does what</text>
-<text x="976" y="34" class="n" text-anchor="end" fill="#444">9 / 9</text>
-<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
-<text x="40" y="524" class="n" text-anchor="start" fill="#222">The resize actor replies. A failure before the main tablet is configured leaves its topology</text>
-<text x="40" y="544" class="n" text-anchor="start" fill="#222">unchanged; the caller retries the resize.</text>
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible" keyTimes="0.0000;0.0769;0.1538;0.2308;0.3077;0.3846;0.4615;0.5385;0.6154;0.6923;0.7692;0.8462;0.9231" calcMode="discrete" dur="65.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Resize of a filesystem</text>
+<rect x="24" y="490" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="516" class="n" text-anchor="start" fill="#222">The resize actor replies. A failure before the main tablet is configured leaves its topology</text>
+<text x="40" y="536" class="n" text-anchor="start" fill="#222">unchanged; the caller retries the resize.</text>
 <rect x="24" y="96" width="220" height="328" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="36" y="118" class="b" text-anchor="start" fill="#222">TResizeFileStoreActor</text>
 <text x="36" y="136" class="s" text-anchor="start" fill="#444">ResizeFileStore request:</text>
@@ -456,34 +684,37 @@
 <rect x="290" y="366" width="200" height="58" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
 <text x="302" y="388" class="b" text-anchor="start" fill="#222">Configure</text>
 <text x="302" y="406" class="s" text-anchor="start" fill="#444">TMultiShardConfigureActor</text>
-<rect x="560" y="66" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<rect x="560" y="66" width="240" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
 <text x="572" y="88" class="b" text-anchor="start" fill="#222">SchemeShard</text>
 <text x="572" y="112" class="n" text-anchor="start" fill="#222">main fs: 200 GiB</text>
-<rect x="572" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="604" y="140" class="s" text-anchor="middle" fill="#222">s1</text>
-<rect x="644" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="676" y="140" class="s" text-anchor="middle" fill="#222">s2 fast</text>
-<rect x="716" y="122" width="64" height="26" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="748" y="140" class="s" text-anchor="middle" fill="#222">s3</text>
-<rect x="788" y="122" width="64" height="26" rx="6" fill="#dbe9ff" stroke="#5b8fd9"/>
-<text x="820" y="140" class="s" text-anchor="middle" fill="#222">s4 fast</text>
-<rect x="560" y="252" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="274" class="b" text-anchor="start" fill="#222">Main tablet</text>
-<text x="572" y="300" class="n" text-anchor="start" fill="#222">topology: s1 s2 s3 s4</text>
-<text x="572" y="324" class="n" text-anchor="start" fill="#222">created shards: s3 s4</text>
-<rect x="560" y="362" width="416" height="92" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="384" class="b" text-anchor="start" fill="#222">Shard tablets</text>
-<rect x="572" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#7cae6a"/>
-<text x="612" y="414" class="s" text-anchor="middle" fill="#222">s1 ✓</text>
-<rect x="664" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#7cae6a"/>
-<text x="704" y="414" class="s" text-anchor="middle" fill="#222">s2 fast ✓</text>
-<rect x="756" y="396" width="80" height="26" rx="6" fill="#f4f4f4" stroke="#7cae6a"/>
-<text x="796" y="414" class="s" text-anchor="middle" fill="#222">s3 ✓</text>
-<rect x="848" y="396" width="80" height="26" rx="6" fill="#dbe9ff" stroke="#7cae6a"/>
-<text x="888" y="414" class="s" text-anchor="middle" fill="#222">s4 fast ✓</text>
-<text x="572" y="442" class="s" text-anchor="start" fill="#444">all shards use the new topology</text>
-<rect x="560" y="176" width="416" height="58" rx="6" fill="#f4f4f4" stroke="#bbb"/>
-<text x="572" y="198" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
-<text x="710" y="198" class="n" text-anchor="start" fill="#222">devices of s2, s4</text>
+<text x="572" y="134" class="n" text-anchor="start" fill="#222">shards: s1 s2 s3 s4</text>
+<rect x="816" y="66" width="160" height="80" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="828" y="88" class="b" text-anchor="start" fill="#222">DiskRegistry</text>
+<text x="828" y="112" class="n" text-anchor="start" fill="#222">devices of</text>
+<text x="828" y="134" class="n" text-anchor="start" fill="#222">s2, s4</text>
+<rect x="560" y="166" width="200" height="96" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="572" y="188" class="b" text-anchor="start" fill="#222">Main tablet</text>
+<text x="572" y="210" class="n" text-anchor="start" fill="#222">size: 200 GiB</text>
+<text x="572" y="230" class="n" text-anchor="start" fill="#222">topology: s1 s2 s3 s4</text>
+<text x="572" y="250" class="n" text-anchor="start" fill="#222">created: s3 s4</text>
+<text x="560" y="296" class="b" text-anchor="start" fill="#222">Shard tablets</text>
+<rect x="560" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#7cae6a"/>
+<text x="570" y="328" class="b" text-anchor="start" fill="#222">s1</text>
+<text x="648" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="570" y="356" class="s" text-anchor="start" fill="#444">new topology</text>
+<rect x="666" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#7cae6a"/>
+<text x="676" y="328" class="b" text-anchor="start" fill="#222">s2</text>
+<text x="754" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="676" y="356" class="s" text-anchor="start" fill="#444">new topology</text>
+<rect x="772" y="306" width="98" height="66" rx="6" fill="#f4f4f4" stroke="#7cae6a"/>
+<text x="782" y="328" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="860" y="328" class="s" text-anchor="end" fill="#444">ordinary</text>
+<text x="782" y="356" class="s" text-anchor="start" fill="#444">configured</text>
+<rect x="878" y="306" width="98" height="66" rx="6" fill="#dbe9ff" stroke="#7cae6a"/>
+<text x="888" y="328" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="966" y="328" class="s" text-anchor="end" fill="#444">fast</text>
+<text x="888" y="356" class="s" text-anchor="start" fill="#444">configured</text>
 </g>
+<rect x="24" y="562" width="952" height="4" fill="#ddd"/>
+<rect x="24" y="562" width="0" height="4" fill="#d9480f"><animate attributeName="width" from="0" to="952" dur="65.0s" repeatCount="indefinite"/></rect>
 </svg>

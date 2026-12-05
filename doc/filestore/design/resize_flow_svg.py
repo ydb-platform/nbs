@@ -46,7 +46,10 @@ class Frame:
         self.items.append(("text", x, y, s, cls, anchor, fill))
 
     def arrow(self, x1, y1, x2, y2, dash=False):
-        self.items.append(("arrow", x1, y1, x2, y2, dash))
+        self.items.append(("path", [(x1, y1), (x2, y2)], dash))
+
+    def path(self, points, dash=False):
+        self.items.append(("path", points, dash))
 
     def box(self, x, y, w, h, title, fill=GREY, stroke=BORDER, sub=None):
         self.rect(x, y, w, h, fill, stroke)
@@ -59,18 +62,17 @@ class Frame:
         self.text(x + w / 2, y + 18, label, "s", "middle")
 
 
-def frame_base(title, step, caption):
+def frame_base(title, caption):
     f = Frame()
     f.text(24, 34, title, "h")
-    f.text(WIDTH - 24, 34, step, "n", "end", "#444")
-    f.rect(24, HEIGHT - 82, WIDTH - 48, 62, "#fafafa", BORDER)
+    f.rect(24, HEIGHT - 90, WIDTH - 48, 62, "#fafafa", BORDER)
     for i, line in enumerate(caption):
-        f.text(40, HEIGHT - 56 + i * 20, line, "n")
+        f.text(40, HEIGHT - 64 + i * 20, line, "n")
     return f
 
 
 ################################################################################
-# Diagram 1: the steps of a resize.
+# Diagram 1: the steps of a resize that adds an ordinary and a fast shard.
 
 STEP_X = 290
 STEP_W = 200
@@ -83,27 +85,41 @@ STEPS = [
 ]
 
 TARGET_X = 560
-TARGET_W = 416
 SS_Y = 66
-DR_Y = 176
-TABLET_Y = 252
-SHARDS_Y = 362
+SS_W = 240
+DR_X = 816
+DR_W = 160
+TABLET_Y = 166
+TABLET_W = 200
+SHARDS_Y = 306
+SHARD_W = 98
+SHARD_STEP = 106
+
+# (name, fast)
+SHARDS = [("s1", False), ("s2", True), ("s3", False), ("s4", True)]
+EXISTING = 2
+
+
+def shard_names(begin, end):
+    return " ".join(name for name, _ in SHARDS[begin:end])
 
 
 def steps_frame(
-        step,
         caption,
         active=None,
         done=0,
         plan=False,
         size="100 GiB",
-        new_in_ss=False,
-        bitmap=None,
+        created=0,
+        saved=0,
         devices=False,
         configured=0,
-        topology="s1 s2",
-        targets=()):
-    f = frame_base("Resize: who does what", step, caption)
+        configuring=(),
+        new_topology=False,
+        targets=(),
+        starts=()):
+    f = frame_base("Resize of a filesystem", caption)
+    count = EXISTING + created
 
     # The orchestrator.
     fill, stroke = GREY, BORDER
@@ -129,86 +145,115 @@ def steps_frame(
         if active == i:
             f.arrow(244, y + STEP_H / 2, STEP_X, y + STEP_H / 2)
 
-    # SchemeShard.
-    f.box(TARGET_X, SS_Y, TARGET_W, 92, "SchemeShard")
+    # SchemeShard and DiskRegistry share the top row.
+    f.box(TARGET_X, SS_Y, SS_W, 80, "SchemeShard")
     f.text(TARGET_X + 12, SS_Y + 46, "main fs: " + size, "n")
-    f.chip(TARGET_X + 12, SS_Y + 56, "s1")
-    f.chip(TARGET_X + 84, SS_Y + 56, "s2 fast", FAST, FAST_BORDER)
-    if new_in_ss:
-        f.chip(TARGET_X + 156, SS_Y + 56, "s3")
-        f.chip(TARGET_X + 228, SS_Y + 56, "s4 fast", FAST, FAST_BORDER)
+    f.text(TARGET_X + 12, SS_Y + 68, "shards: " + shard_names(0, count),
+           "n")
+    f.box(DR_X, SS_Y, DR_W, 80, "DiskRegistry")
+    disks = "s2"
+    if devices:
+        disks = "s2, s4"
+    f.text(DR_X + 12, SS_Y + 46, "devices of", "n")
+    f.text(DR_X + 12, SS_Y + 68, disks, "n")
 
     # Main tablet.
-    f.box(TARGET_X, TABLET_Y, TARGET_W, 92, "Main tablet")
-    f.text(TARGET_X + 12, TABLET_Y + 48, "topology: " + topology, "n")
-    if bitmap:
-        f.text(TARGET_X + 12, TABLET_Y + 72, "created shards: " + bitmap,
-               "n")
+    f.box(TARGET_X, TABLET_Y, TABLET_W, 96, "Main tablet")
+    topology = shard_names(0, EXISTING)
+    if new_topology:
+        topology = shard_names(0, len(SHARDS))
+    f.text(TARGET_X + 12, TABLET_Y + 44, "size: " + size, "n")
+    f.text(TARGET_X + 12, TABLET_Y + 64, "topology: " + topology, "n")
+    if saved:
+        f.text(TARGET_X + 12, TABLET_Y + 84,
+               "created: " + shard_names(EXISTING, EXISTING + saved), "n")
 
-    # Shard tablets.
-    f.box(TARGET_X, SHARDS_Y, TARGET_W, 92, "Shard tablets")
-    shards = [("s1", False), ("s2 fast", True)]
-    if new_in_ss:
-        shards += [("s3", False), ("s4 fast", True)]
-    for i, (name, fast) in enumerate(shards):
+    # Shard tablets, one shape per shard.
+    f.text(TARGET_X, SHARDS_Y - 10, "Shard tablets", "b")
+    # The new shards are configured first.
+    order = list(range(EXISTING, len(SHARDS))) + list(range(EXISTING))
+    for i in range(count):
+        name, fast = SHARDS[i]
+        x = TARGET_X + i * SHARD_STEP
         fill, stroke = GREY, BORDER
         if fast:
             fill, stroke = FAST, FAST_BORDER
-        # The new shards are configured first.
-        order = [2, 3, 0, 1]
+        state = "old topology"
+        if i >= EXISTING:
+            state = "not configured"
         if order.index(i) < configured:
             stroke = DONE_BORDER
-            name += " \u2713"
-        f.chip(TARGET_X + 12 + i * 92, SHARDS_Y + 34, name, fill, stroke,
-               w=80)
-    note = "s1, s2 use the old topology"
-    if new_in_ss:
-        note = "s1, s2 use the old topology; s3, s4 are not configured"
-    if configured >= 2:
-        note = "s3, s4 are configured; s1, s2 use the old topology"
-    if configured >= 4:
-        note = "all shards use the new topology"
-    f.text(TARGET_X + 12, SHARDS_Y + 80, note, "s", fill="#444")
-
-    # DiskRegistry.
-    f.box(TARGET_X, DR_Y, TARGET_W, 58, "DiskRegistry")
-    disks = "devices of s2"
-    if devices:
-        disks = "devices of s2, s4"
-    f.text(TARGET_X + 150, DR_Y + 22, disks, "n")
+            state = "new topology"
+            if i >= EXISTING:
+                state = "configured"
+        if i in configuring or i in starts:
+            stroke = ACTIVE_BORDER
+        f.rect(x, SHARDS_Y, SHARD_W, 66, fill, stroke)
+        kind = "ordinary"
+        if fast:
+            kind = "fast"
+        f.text(x + 10, SHARDS_Y + 22, name, "b")
+        f.text(x + SHARD_W - 10, SHARDS_Y + 22, kind, "s", "end", "#444")
+        f.text(x + 10, SHARDS_Y + 50, state, "s", fill="#444")
 
     target_y = {
-        "ss": SS_Y + 46,
-        "tablet": TABLET_Y + 46,
-        "shards": SHARDS_Y + 46,
-        "dr": DR_Y + 29,
+        "ss": SS_Y + 40,
+        "tablet": TABLET_Y + 48,
+        "shards": SHARDS_Y + 33,
     }
     if isinstance(active, int):
         y = STEPS[active][2] + STEP_H / 2
         for target in targets:
-            f.arrow(STEP_X + STEP_W, y, TARGET_X, target_y[target])
+            if target == "shards":
+                # One arrow per configured shard, from under the row.
+                for i in configuring:
+                    x = TARGET_X + i * SHARD_STEP + SHARD_W / 2
+                    f.path([
+                        (STEP_X + STEP_W, y),
+                        (x, y),
+                        (x, SHARDS_Y + 66)])
+                continue
+            if target != "dr":
+                f.arrow(STEP_X + STEP_W, y, TARGET_X, target_y[target])
+                continue
+            # Around SchemeShard, over the top row.
+            x = STEP_X + STEP_W
+            f.path([
+                (x, y),
+                (x + 20, y),
+                (x + 20, SS_Y - 12),
+                (DR_X + DR_W / 2, SS_Y - 12),
+                (DR_X + DR_W / 2, SS_Y)])
+
+    # SchemeShard talks to the tablets itself.
+    if active == 1:
+        x = TARGET_X + TABLET_W / 2
+        f.arrow(x, SS_Y + 80, x, TABLET_Y, True)
+    for i in starts:
+        x = TARGET_X + i * SHARD_STEP + SHARD_W / 2
+        f.arrow(min(x, TARGET_X + SS_W - 12), SS_Y + 80, x, SHARDS_Y, True)
 
     return f
 
 
 def steps_frames():
-    n = 9
+    count = len(SHARDS)
+    new = count - EXISTING
+    after_create = dict(
+        plan=True, size="200 GiB", created=new, saved=new, devices=True)
     return [
         steps_frame(
-            "1 / %d" % n,
             ["A filesystem of 100 GiB with an ordinary and a fast shard is"
              " resized to 200 GiB,",
              "two ordinary and two fast shards."]),
         steps_frame(
-            "2 / %d" % n,
-            ["Describe reads everything the later steps need: the configs of"
-             " the filesystem and its shards,",
+            ["Describe reads everything the later steps need: the configs"
+             " of the filesystem and its shards,",
              "the topology and the saved shard creation state. Nothing is"
              " changed."],
             active=0,
             targets=("ss", "tablet")),
         steps_frame(
-            "3 / %d" % n,
             ["The resize actor validates the request and builds the plan:"
              " new configs, shards to create,",
              "topology to configure. A rejected request has changed"
@@ -217,85 +262,106 @@ def steps_frames():
             done=1,
             plan=True),
         steps_frame(
-            "4 / %d" % n,
-            ["Alter resizes the main filesystem in SchemeShard. The shards"
-             " of a strict filesystem",
-             "are resized too: each of them has the filesystem size."],
+            ["Alter resizes the main filesystem in SchemeShard, SchemeShard"
+             " passes the new config to the main",
+             "tablet. The shards of a strict filesystem are resized the"
+             " same way."],
             active=1,
             done=1,
             plan=True,
             size="200 GiB",
             targets=("ss",)),
         steps_frame(
-            "5 / %d" % n,
-            ["Create creates the missing shards and allocates the devices"
-             " of the fast one. In throttled mode",
-             "each created shard is saved in the main tablet. The new"
-             " shards are not used yet."],
+            ["Create, the ordinary shard: the step asks SchemeShard for s3,"
+             " SchemeShard starts its tablet.",
+             "The shards are shown one by one; they are created in"
+             " parallel, up to the request limit."],
             active=2,
             done=2,
             plan=True,
             size="200 GiB",
-            new_in_ss=True,
-            bitmap="s3 s4",
-            devices=True,
-            targets=("ss", "tablet", "dr")),
+            created=1,
+            targets=("ss",),
+            starts=(2,)),
         steps_frame(
-            "6 / %d" % n,
+            ["In throttled mode the created shard is saved in the main"
+             " tablet: a retry will not create it again.",
+             "The filesystem does not use the new shard yet."],
+            active=2,
+            done=2,
+            plan=True,
+            size="200 GiB",
+            created=1,
+            saved=1,
+            targets=("tablet",)),
+        steps_frame(
+            ["Create, the fast shard: the step asks SchemeShard for s4,"
+             " SchemeShard starts its tablet."],
+            active=2,
+            done=2,
+            plan=True,
+            size="200 GiB",
+            created=2,
+            saved=1,
+            targets=("ss",),
+            starts=(3,)),
+        steps_frame(
+            ["s4 is saved in the main tablet as soon as SchemeShard has"
+             " created it, before it has devices."],
+            active=2,
+            done=2,
+            plan=True,
+            size="200 GiB",
+            created=2,
+            saved=2,
+            targets=("tablet",)),
+        steps_frame(
+            ["A fast shard takes one more round: the step asks SchemeShard"
+             " for the tablet id of s4 and",
+             "allocates devices for that tablet in the DiskRegistry. s4"
+             " gets them when it is configured."],
+            active=2,
+            done=2,
+            targets=("ss", "dr"),
+            **after_create),
+        steps_frame(
             ["Configure starts with the new shards: each learns its shard"
              " number and its main filesystem.",
              "The fast shard is given its devices."],
             active=3,
             done=3,
-            plan=True,
-            size="200 GiB",
-            new_in_ss=True,
-            bitmap="s3 s4",
-            devices=True,
-            configured=2,
-            targets=("shards",)),
+            configured=new,
+            configuring=tuple(range(EXISTING, count)),
+            targets=("shards",),
+            **after_create),
         steps_frame(
-            "7 / %d" % n,
             ["The existing shards get the new topology only now: a shard"
              " places nodes in the new shards",
              "right away, so the new shards have to be ready."],
             active=3,
             done=3,
-            plan=True,
-            size="200 GiB",
-            new_in_ss=True,
-            bitmap="s3 s4",
-            devices=True,
-            configured=4,
-            targets=("shards",)),
+            configured=count,
+            configuring=tuple(range(EXISTING)),
+            targets=("shards",),
+            **after_create),
         steps_frame(
-            "8 / %d" % n,
             ["The main tablet is configured last. It stores the new"
              " topology and starts to place nodes",
              "in the new shards."],
             active=3,
             done=3,
-            plan=True,
-            size="200 GiB",
-            new_in_ss=True,
-            bitmap="s3 s4",
-            devices=True,
-            configured=4,
-            topology="s1 s2 s3 s4",
-            targets=("tablet",)),
+            configured=count,
+            new_topology=True,
+            targets=("tablet",),
+            **after_create),
         steps_frame(
-            "9 / %d" % n,
             ["The resize actor replies. A failure before the main tablet"
              " is configured leaves its topology",
              "unchanged; the caller retries the resize."],
             done=4,
-            plan=True,
-            size="200 GiB",
-            new_in_ss=True,
-            bitmap="s3 s4",
-            devices=True,
-            configured=4,
-            topology="s1 s2 s3 s4"),
+            configured=count,
+            new_topology=True,
+            **after_create),
     ]
 
 
@@ -333,7 +399,6 @@ STATE_TEXT = {
 
 
 def creation_frame(
-        step,
         caption,
         attempt,
         states,
@@ -346,8 +411,7 @@ def creation_frame(
         target="shards [2, 6), config hash H",
         names=SHARD_NAMES,
         started=True):
-    f = frame_base("Shard creation: request limit and saved state", step,
-                   caption)
+    f = frame_base("Shard creation: request limit and saved state", caption)
 
     f.text(24, 74, attempt, "b")
     f.text(24, 96,
@@ -402,47 +466,40 @@ def creation_frame(
 
 
 def creation_frames():
-    n = 10
     first = "First attempt"
     retry = "Retry of the same request"
     return [
         creation_frame(
-            "1 / %d" % n,
             ["Four shards are missing from the topology. The target of the"
              " creation is their range and a hash",
              "of their configs. No shard of the range is marked as"
              " created."],
             first, ["waiting"] * 4, 0, [0, 0, 0, 0], [0, 0, 0, 0], 0),
         creation_frame(
-            "2 / %d" % n,
             ["The create step works on as many shards as the limit allows"
              " and starts the next one",
              "when one is finished."],
             first, ["creating", "creating", "waiting", "waiting"], 2,
             [0, 0, 0, 0], [0, 0, 0, 0], 0),
         creation_frame(
-            "3 / %d" % n,
             ["s3 is created: its bit is set in the step and the state is"
              " sent to the main tablet.",
              "The freed slot goes to s5."],
             first, ["created", "creating", "creating", "waiting"], 2,
             [1, 0, 0, 0], [0, 0, 0, 0], 0, save_in_flight=True),
         creation_frame(
-            "4 / %d" % n,
             ["s4 is created while the save is in flight. Only one save is"
              " in flight, so its bit waits",
              "in the step. The freed slot goes to s6."],
             first, ["created", "created", "creating", "creating"], 2,
             [1, 1, 0, 0], [0, 0, 0, 0], 0, save_in_flight=True),
         creation_frame(
-            "5 / %d" % n,
             ["The tablet answers with the saved state. The step still has"
              " a bit that is not saved,",
              "so it sends the state again with the new version."],
             first, ["created", "created", "creating", "creating"], 2,
             [1, 1, 0, 0], [1, 0, 0, 0], 1, save_in_flight=True),
         creation_frame(
-            "6 / %d" % n,
             ["The create of s5 fails and the resize fails with it. The save"
              " that was in flight is still applied.",
              "The answer about s6 is never seen: the shard may exist, but"
@@ -452,7 +509,6 @@ def creation_frames():
             result=("The resize fails. The filesystem still uses its old"
                     " shards.", False)),
         creation_frame(
-            "7 / %d" % n,
             ["The retry reads the saved state. It has the target of the"
              " retry, so the saved bits",
              "are its own progress: s3 and s4 are skipped, s5 and s6 are"
@@ -460,14 +516,12 @@ def creation_frames():
             retry, ["skipped", "skipped", "creating", "creating"], 2,
             [1, 1, 0, 0], [1, 1, 0, 0], 2),
         creation_frame(
-            "8 / %d" % n,
             ["s5 is created and saved. s6 is created, possibly for the"
              " second time, and keeps its slot",
              "until its devices are allocated."],
             retry, ["skipped", "skipped", "created", "devices"], 1,
             [1, 1, 1, 1], [1, 1, 1, 0], 3, save_in_flight=True),
         creation_frame(
-            "9 / %d" % n,
             ["Every shard is created and every bit is saved. Only now the"
              " create step replies",
              "and the shards are configured."],
@@ -475,7 +529,6 @@ def creation_frames():
             [1, 1, 1, 1], [1, 1, 1, 1], 4,
             result=("The shards are created. Configure starts.", True)),
         creation_frame(
-            "10 / %d" % n,
             ["A resize that plans other shards has another target. The"
              " saved creation is unfinished,",
              "so this resize is rejected before it changes anything."],
@@ -517,13 +570,14 @@ def render_item(item):
         return (
             '<text x="%g" y="%g" class="%s" text-anchor="%s" fill="%s">%s'
             '</text>' % (x, y, cls, anchor, fill, escape(s)))
-    _, x1, y1, x2, y2, dash = item
+    _, points, dash = item
     extra = ""
     if dash:
         extra = ' stroke-dasharray="5,4"'
     return (
-        '<line x1="%g" y1="%g" x2="%g" y2="%g" stroke="%s" stroke-width="2" '
-        'marker-end="url(#arr)"%s/>' % (x1, y1, x2, y2, ARROW, extra))
+        '<polyline points="%s" fill="none" stroke="%s" stroke-width="2" '
+        'marker-end="url(#arr)"%s/>' % (
+            " ".join("%g,%g" % point for point in points), ARROW, extra))
 
 
 def render_svg(frames, label):
@@ -549,6 +603,16 @@ def render_svg(frames, label):
         out.append(visibility(i, len(frames)))
         out.extend(render_item(item) for item in frame.items)
         out.append('</g>')
+    # A running progress bar of the loop.
+    total = len(frames) * FRAME_SECONDS
+    out.append(
+        '<rect x="24" y="%d" width="%d" height="4" fill="#ddd"/>' % (
+            HEIGHT - 18, WIDTH - 48))
+    out.append(
+        '<rect x="24" y="%d" width="0" height="4" fill="#d9480f">'
+        '<animate attributeName="width" from="0" to="%d" dur="%.1fs" '
+        'repeatCount="indefinite"/></rect>' % (
+            HEIGHT - 18, WIDTH - 48, total))
     out.append('</svg>')
     return "\n".join(out) + "\n"
 
@@ -581,8 +645,9 @@ def render_png(frames, prefix):
                     print("too wide (%d): %s" % (x + width, s),
                           file=sys.stderr)
             else:
-                _, x1, y1, x2, y2, dash = item
-                draw.line((x1, y1, x2, y2), fill=ARROW, width=2)
+                _, points, dash = item
+                draw.line(points, fill=ARROW, width=2)
+                x2, y2 = points[-1]
                 draw.ellipse((x2 - 4, y2 - 4, x2 + 4, y2 + 4), fill=ARROW)
         image.save("%s_%02d.png" % (prefix, i + 1))
 

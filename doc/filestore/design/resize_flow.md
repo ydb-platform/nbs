@@ -47,7 +47,12 @@ two.
 ![resize_flow_steps](resize_flow_steps.svg)
 
 The diagram is animated. It shows a filesystem with an ordinary and a fast
-shard that gets one more shard of each type.
+shard that gets one more shard of each type. The creation of the two new
+shards is shown call by call.
+
+The step actors do not talk to the tablets about sizes and new shards
+directly: SchemeShard passes the new config to the tablet of an altered
+filesystem and starts the tablet of a created shard.
 
 Alter, Create and Configure work on many shards. How they send their calls
 depends on `MaxShardManagementRequestsInFlight`:
