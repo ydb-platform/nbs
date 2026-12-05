@@ -11,7 +11,6 @@
 #include <cloud/storage/core/libs/common/error.h>
 
 #include <silk/fibers/fiber.h>
-#include <silk/fibers/future.h>
 
 #include <library/cpp/testing/common/network.h>
 
@@ -24,7 +23,6 @@
 using namespace NCloud::NFileStore::NStorage::NFastShard;
 using namespace NCloud::NFileStore::NStorage::NFastShard::NProtoSrv;
 using namespace NCloud::NFastShard;
-using silk::FiberFuture;
 using silk::FiberScheduler;
 
 namespace {
@@ -56,13 +54,12 @@ bool Ipv6LoopbackAvailable()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-// Test fixture that runs the server in a fiber.
+// Test fixture that owns the server and its port.
 
 struct TServerFixture
 {
     NTesting::TPortHolder Port;
     IServerPtr Server;
-    FiberFuture ServerFuture;
 
     TServerFixture()
         : Port(NTesting::GetFreePort())
@@ -72,33 +69,12 @@ struct TServerFixture
     void StartServer(IFileSystemShardPtr shard)
     {
         Server->RegisterShard("test-fs", std::move(shard));
-
-        struct Params
-        {
-            IServer* Srv;
-        };
-
-        static_assert(sizeof(Params) <= silk::FIBER_PARAMETERS_SIZE);
-
-        (void)FiberScheduler::run(
-            +[](Params* p) noexcept -> int
-            {
-                p->Srv->Start();
-                return 0;
-            },
-            Params{Server.get()},
-            &ServerFuture);
-
-        // Give the server a moment to bind.
-        FiberScheduler::SleepFuture sf;
-        FiberScheduler::sleep(50'000'000, &sf);   // 50ms
-        sf.wait();
+        Server->Start();
     }
 
     void StopServer()
     {
         Server->Stop();
-        ServerFuture.wait();
     }
 };
 
