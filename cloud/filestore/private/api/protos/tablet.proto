@@ -124,6 +124,29 @@ message TDestroySessionResponse
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+// CreateShardSessions request/response.
+
+message TCreateShardSessionsRequest
+{
+    // Optional request headers.
+    NProto.THeaders Headers = 1;
+
+    // FileSystem identifier.
+    string FileSystemId = 2;
+
+    // The sessions to create or to recover. Each of them is processed the way
+    // a separate CreateSession request is.
+    repeated TCreateSessionRequest Sessions = 3;
+}
+
+message TCreateShardSessionsResponse
+{
+    // Set if at least one of the sessions has failed: it's the error of the
+    // first of them. The other sessions of the request are processed anyway.
+    NCloud.NProto.TError Error = 1;
+}
+
+////////////////////////////////////////////////////////////////////////////////
 // GetStorageStats request/response.
 
 message TCompactionRangeStats
@@ -550,6 +573,11 @@ message TDescribeSessionsResponse
 
     // All tablet sessions.
     repeated TTabletSessionInfo Sessions = 2;
+
+    // The tablet can get all the sessions which it needs in a single request
+    // (CreateShardSessions). A tablet which works in adapter mode can't, and
+    // neither can a tablet which doesn't know this request yet.
+    bool CreateShardSessionsSupported = 3;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

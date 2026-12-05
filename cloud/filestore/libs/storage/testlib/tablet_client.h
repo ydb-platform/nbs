@@ -270,6 +270,22 @@ public:
         return request;
     }
 
+    auto CreateCreateShardSessionsRequest(
+        TVector<NProtoPrivate::TCreateSessionRequest> sessions)
+    {
+        auto request =
+            std::make_unique<TEvIndexTablet::TEvCreateShardSessionsRequest>();
+        for (auto& session: sessions) {
+            *request->Record.AddSessions() = std::move(session);
+        }
+        return request;
+    }
+
+    auto CreateDescribeSessionsRequest()
+    {
+        return std::make_unique<TEvIndexTablet::TEvDescribeSessionsRequest>();
+    }
+
     auto CreateResetSessionRequest(
         const TString& clientId,
         const TString& sessionId,

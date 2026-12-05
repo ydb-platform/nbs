@@ -587,6 +587,100 @@ void TIndexTabletActor::CompleteTx_CreateSession(
         std::move(shardIds));
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
+void TIndexTabletActor::HandleCreateShardSessions(
+    const TEvIndexTablet::TEvCreateShardSessionsRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    auto* msg = ev->Get();
+
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "%s CreateShardSessions: %d sessions, sender: %s",
+        LogTag.c_str(),
+        msg->Record.SessionsSize(),
+        ToString(ev->Sender).c_str());
+
+    auto requestInfo = CreateRequestInfo(
+        ev->Sender,
+        ev->Cookie,
+        msg->CallContext);
+    requestInfo->StartedTs = ctx.Now();
+
+    AddInFlightRequest<TEvIndexTablet::TCreateShardSessionsMethod>(
+        *requestInfo);
+
+    ExecuteTx<TCreateShardSessions>(
+        ctx,
+        std::move(requestInfo),
+        std::move(msg->Record));
+}
+
+bool TIndexTabletActor::PrepareTx_CreateShardSessions(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxIndexTablet::TCreateShardSessions& args)
+{
+    Y_UNUSED(ctx);
+    Y_UNUSED(tx);
+    Y_UNUSED(args);
+
+    return true;
+}
+
+void TIndexTabletActor::ExecuteTx_CreateShardSessions(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxIndexTablet::TCreateShardSessions& args)
+{
+    for (auto& session: args.Sessions) {
+        ExecuteTx_CreateSession(ctx, tx, session);
+    }
+}
+
+void TIndexTabletActor::CompleteTx_CreateShardSessions(
+    const TActorContext& ctx,
+    TTxIndexTablet::TCreateShardSessions& args)
+{
+    RemoveInFlightRequest(*args.RequestInfo);
+
+    // CreateSession drops the unconfirmed data of a session which it recovers
+    // (SessionInterrupted). This request doesn't: its sender is not a client
+    // which has connected anew.
+
+    NProto::TError error;
+    for (const auto& session: args.Sessions) {
+        // A session which can't be created doesn't prevent the creation of
+        // the other ones, but the sender should know that it hasn't created
+        // all of them.
+        if (HasError(session.Error)) {
+            LOG_WARN(ctx, TFileStoreComponents::TABLET,
+                "%s CreateShardSessions: failed to create session c:%s, s:%s"
+                " (%s)",
+                LogTag.c_str(),
+                GetClientId(session.Request).c_str(),
+                GetSessionId(session.Request).c_str(),
+                FormatError(session.Error).c_str());
+
+            if (!HasError(error)) {
+                error = session.Error;
+            }
+        }
+    }
+
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "%s CreateShardSessions completed: %lu sessions (%s)",
+        LogTag.c_str(),
+        args.Sessions.size(),
+        FormatError(error).c_str());
+
+    auto response =
+        std::make_unique<TEvIndexTablet::TEvCreateShardSessionsResponse>(error);
+    NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 void TIndexTabletActor::HandleSyncShardSessions(
     const TEvIndexTabletPrivate::TEvSyncShardSessionsRequest::TPtr& ev,
     const NActors::TActorContext& ctx)
