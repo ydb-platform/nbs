@@ -3,7 +3,6 @@
 #include <cloud/filestore/libs/rdma/client.h>
 #include <cloud/filestore/libs/storage/api/components.h>
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
-#include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/rdma/iface/client.h>
@@ -11,6 +10,7 @@
 #include <contrib/ydb/library/actors/core/actor.h>
 #include <contrib/ydb/library/actors/core/actorsystem.h>
 #include <contrib/ydb/library/actors/core/log.h>
+#include <contrib/ydb/library/actors/util/rope.h>
 
 #include <memory>
 
@@ -38,6 +38,27 @@ struct TRdmaTabletRequestContext final
         , Request(std::move(request))
     {}
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Replaces the payload of the request with a copy that the request owns.
+template <typename TRequest>
+void OwnRequestPayload(TRequest& request)
+{
+    if (!request.GetPayloadCount()) {
+        return;
+    }
+
+    const TRope& payload = request.GetPayload(0);
+    TRcBuf data = TRcBuf::Uninitialized(payload.GetSize());
+    TRopeUtils::Memcpy(
+        data.UnsafeGetDataMut(),
+        payload.Begin(),
+        payload.GetSize());
+
+    request.StripPayload();
+    request.AddPayload(TRope(std::move(data)));
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -86,6 +107,8 @@ public:
             TMethod::Name << " request failed over RDMA, sending it"
             << " through the tablet proxy: " << FormatError(error));
 
+        OwnRequestPayload(*context.Request);
+
         context.ActorSystem->Send(new NActors::IEventHandle(
             MakeIndexTabletProxyServiceId(),
             context.Sender,
@@ -120,6 +143,10 @@ NCloud::NStorage::NRdma::IClientRequestHandlerPtr GetRdmaTabletRequestHandler()
 // IndexTabletProxy has for the tablet's filesystem. The sender gets the
 // response as it gets one from IndexTabletProxy.
 //
+// The payload of the request may reference memory that stays valid until the
+// sender gets the response. A request that does not go over RDMA gets a
+// payload of its own.
+//
 // Returns false if the request is not sent.
 template <typename TMethod>
 bool SendRdmaTabletRequest(
@@ -130,18 +157,14 @@ bool SendRdmaTabletRequest(
     ui64 cookie,
     size_t maxResponseBytes)
 {
-    if (request->GetPayloadCount()) {
-        return false;
-    }
-
-    NProtoPrivate::TTabletRdmaRequest envelope;
-    envelope.SetMethodId(TMethod::TRequest::EventType);
+    static const TRope NoPayload;
 
     auto [clientRequest, error] = AllocateRdmaTabletRequest(
         endpoint,
         GetRdmaTabletRequestHandler<TMethod>(),
-        envelope,
+        TMethod::TRequest::EventType,
         request->Record,
+        request->GetPayloadCount() ? request->GetPayload(0) : NoPayload,
         maxResponseBytes);
 
     if (HasError(error)) {
@@ -149,6 +172,7 @@ bool SendRdmaTabletRequest(
             "%s request is not sent over RDMA: %s",
             TMethod::Name,
             FormatError(error).c_str());
+        OwnRequestPayload(*request);
         return false;
     }
 

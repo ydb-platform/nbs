@@ -60,6 +60,7 @@ struct TTestRdmaClientEndpoint
     THashMap<ui32, TResponse> MethodIdToResponse;
     THashMap<ui32, ui32> MethodIdToRequestCount;
     THashMap<ui32, TString> MethodIdToRequestBody;
+    THashMap<ui32, TString> MethodIdToRequestPayload;
 
     template <typename TMethod, typename TRecord>
     void SetResponse(const TRecord& record)
@@ -102,11 +103,16 @@ struct TTestRdmaClientEndpoint
             static_cast<ui32>(TTabletRdmaProtocol::TabletRequest),
             parsed.MsgId);
 
-        const ui32 methodId =
+        const auto& requestEnvelope =
             static_cast<const NProtoPrivate::TTabletRdmaRequest&>(
-                *parsed.Proto).GetMethodId();
+                *parsed.Proto);
+        const ui32 methodId = requestEnvelope.GetMethodId();
+        const size_t bodySize =
+            parsed.Data.size() - requestEnvelope.GetPayloadSize();
         ++MethodIdToRequestCount[methodId];
-        MethodIdToRequestBody[methodId] = TString(parsed.Data);
+        MethodIdToRequestBody[methodId] = TString(parsed.Data.Head(bodySize));
+        MethodIdToRequestPayload[methodId] =
+            TString(parsed.Data.Tail(bodySize));
 
         auto handler = req->Handler;
 

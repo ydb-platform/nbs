@@ -130,6 +130,17 @@ void PrepareWriteDataRequestPayload(
     }
 }
 
+/**
+ * @brief Makes the iovecs of a WriteData request its payload without copying
+ * the data: the payload references the memory of the iovecs.
+ */
+void MoveIovecsToPayload(TEvService::TEvWriteDataRequest& request)
+{
+    auto& record = request.Record;
+    request.AddPayload(CreateRope(record.GetIovecs()));
+    record.MutableIovecs()->Clear();
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 struct TWriteRequestContext
@@ -1154,10 +1165,16 @@ private:
 
         auto request = std::make_unique<TEvService::TEvWriteDataRequest>();
         request->Record = std::move(state.RequestContext.WriteRequest);
-        PrepareWriteDataRequestPayload(
-            *request,
-            state.RequestContext.ExternalWriteDataPayloadEnabled &&
-                !state.RequestContext.RdmaEndpoint);
+        if (state.RequestContext.ExternalWriteDataPayloadEnabled &&
+            state.RequestContext.RdmaEndpoint &&
+            !request->Record.GetIovecs().empty())
+        {
+            MoveIovecsToPayload(*request);
+        } else {
+            PrepareWriteDataRequestPayload(
+                *request,
+                state.RequestContext.ExternalWriteDataPayloadEnabled);
+        }
         if (isFallback) {
             request->Record.MutableHeaders()->SetThrottlingDisabled(true);
         }
