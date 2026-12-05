@@ -1,7 +1,8 @@
 #include "tablet_actor.h"
 
 #include <cloud/filestore/libs/diagnostics/critical_events.h>
-#include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
+
+#include <cloud/fastshard/libs/filesystem/iface/fs.h>
 
 namespace NCloud::NFileStore::NStorage {
 

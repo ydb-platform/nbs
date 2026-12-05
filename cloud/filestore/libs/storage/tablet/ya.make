@@ -121,9 +121,9 @@ PEERDIR(
     cloud/filestore/libs/service
     cloud/filestore/libs/storage/api
     cloud/filestore/libs/storage/core
-    cloud/filestore/libs/storage/fastshard/iface
-    cloud/filestore/libs/storage/fastshard/impl/mem
-    cloud/filestore/libs/storage/fastshard/impl/hash_table_index
+    cloud/fastshard/libs/filesystem/iface
+    cloud/fastshard/libs/filesystem/impl/mem
+    cloud/fastshard/libs/filesystem/impl/hash_table_index
     cloud/filestore/libs/storage/model
     cloud/filestore/libs/storage/tablet/actors
     cloud/filestore/libs/storage/tablet/events

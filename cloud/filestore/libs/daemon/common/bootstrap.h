@@ -10,8 +10,9 @@
 #include <cloud/filestore/libs/server/public.h>
 #include <cloud/filestore/libs/service/public.h>
 #include <cloud/filestore/libs/storage/core/public.h>
-#include <cloud/filestore/libs/storage/fastshard/server/server.h>
 #include <cloud/filestore/libs/storage/tablet_rdma/rdma_tablet_registry.h>
+
+#include <cloud/fastshard/libs/filesystem/server/server.h>
 
 #include <cloud/storage/core/libs/common/public.h>
 #include <cloud/storage/core/libs/diagnostics/public.h>

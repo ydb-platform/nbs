@@ -18,8 +18,8 @@ PEERDIR(
     cloud/filestore/libs/diagnostics
     cloud/filestore/libs/storage/api
     cloud/filestore/libs/storage/core
-    cloud/filestore/libs/storage/fastshard/iface
-    cloud/filestore/libs/storage/fastshard/impl/factory
+    cloud/fastshard/libs/filesystem/iface
+    cloud/fastshard/libs/filesystem/impl/factory
     cloud/filestore/libs/storage/model
     cloud/filestore/libs/storage/service
     cloud/filestore/libs/storage/ss_proxy
