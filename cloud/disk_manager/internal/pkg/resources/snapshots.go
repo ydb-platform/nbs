@@ -707,18 +707,13 @@ func (s *storageYDB) deleteSnapshot(
 			--!syntax_v1
 			pragma TablePathPrefix = "%v";
 			declare $snapshot_id as Utf8;
-			declare $disk_id as Utf8;
 
-			upsert into backup_delete_queue (snapshot_id, disk_id)
-			values ($snapshot_id, $disk_id)
+			upsert into backup_delete_queue (snapshot_id)
+			values ($snapshot_id)
 		`, s.snapshotsPath),
 			persistence.ValueParam(
 				"$snapshot_id",
 				persistence.UTF8Value(snapshotID),
-			),
-			persistence.ValueParam(
-				"$disk_id",
-				persistence.UTF8Value(state.diskID),
 			),
 		)
 		if err != nil {
@@ -1160,14 +1155,14 @@ func (s *storageYDB) listSnapshotBackupIDsForDeletion(
 	ctx context.Context,
 	session *persistence.Session,
 	limit int,
-) ([]SnapshotBackupID, error) {
+) ([]string, error) {
 
 	res, err := session.ExecuteRO(ctx, fmt.Sprintf(`
 		--!syntax_v1
 		pragma TablePathPrefix = "%v";
 		declare $limit as Uint64;
 
-		select snapshot_id, disk_id
+		select snapshot_id
 		from backup_delete_queue
 		limit $limit
 	`, s.snapshotsPath),
@@ -1178,33 +1173,23 @@ func (s *storageYDB) listSnapshotBackupIDsForDeletion(
 	}
 	defer res.Close()
 
-	var snapshotBackupIDsForDeletion []SnapshotBackupID
+	var snapshotIDs []string
 
 	for res.NextResultSet(ctx) {
 		for res.NextRow() {
-			var snapshotBackupID SnapshotBackupID
+			var snapshotID string
 			err = res.ScanNamed(
-				persistence.OptionalWithDefault(
-					"snapshot_id",
-					&snapshotBackupID.SnapshotID,
-				),
-				persistence.OptionalWithDefault(
-					"disk_id",
-					&snapshotBackupID.DiskID,
-				),
+				persistence.OptionalWithDefault("snapshot_id", &snapshotID),
 			)
 			if err != nil {
 				return nil, err
 			}
 
-			snapshotBackupIDsForDeletion = append(
-				snapshotBackupIDsForDeletion,
-				snapshotBackupID,
-			)
+			snapshotIDs = append(snapshotIDs, snapshotID)
 		}
 	}
 
-	return snapshotBackupIDsForDeletion, nil
+	return snapshotIDs, nil
 }
 
 func (s *storageYDB) snapshotBackupDeletionsCompleted(
@@ -1607,24 +1592,23 @@ func (s *storageYDB) GetSnapshotBackupQueueStats(
 func (s *storageYDB) GetSnapshotBackupDeleteQueue(
 	ctx context.Context,
 	limit int,
-) ([]SnapshotBackupID, error) {
+) ([]string, error) {
 
-	var snapshotBackupIDsForDeletion []SnapshotBackupID
+	var snapshotIDs []string
 
 	err := s.db.Execute(
 		ctx,
 		func(ctx context.Context, session *persistence.Session) error {
 			var err error
-			snapshotBackupIDsForDeletion, err =
-				s.listSnapshotBackupIDsForDeletion(
-					ctx,
-					session,
-					limit,
-				)
+			snapshotIDs, err = s.listSnapshotBackupIDsForDeletion(
+				ctx,
+				session,
+				limit,
+			)
 			return err
 		},
 	)
-	return snapshotBackupIDsForDeletion, err
+	return snapshotIDs, err
 }
 
 func (s *storageYDB) SnapshotBackupDeletionsCompleted(
@@ -1800,10 +1784,6 @@ func createSnapshotsBackupTables(
 		persistence.NewCreateTableDescription(
 			persistence.WithColumn(
 				"snapshot_id",
-				persistence.Optional(persistence.TypeUTF8),
-			),
-			persistence.WithColumn(
-				"disk_id",
 				persistence.Optional(persistence.TypeUTF8),
 			),
 			persistence.WithPrimaryKeyColumn("snapshot_id"),

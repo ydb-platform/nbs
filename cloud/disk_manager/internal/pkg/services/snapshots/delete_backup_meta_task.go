@@ -35,27 +35,23 @@ func (t *deleteBackupMetaTask) Run(
 ) error {
 
 	for {
-		snapshotBackupIDsForDeletion, err :=
-			t.storage.GetSnapshotBackupDeleteQueue(
-				ctx,
-				t.batchSize,
-			)
+		snapshotIDs, err := t.storage.GetSnapshotBackupDeleteQueue(
+			ctx,
+			t.batchSize,
+		)
 		if err != nil {
 			return err
 		}
 
-		if len(snapshotBackupIDsForDeletion) == 0 {
+		if len(snapshotIDs) == 0 {
 			return errors.NewInterruptExecutionError()
 		}
 
-		var snapshotIDs []string
-		for _, snapshotBackupID := range snapshotBackupIDsForDeletion {
-			err = t.deleteSnapshotBackup(ctx, execCtx, snapshotBackupID)
+		for _, snapshotID := range snapshotIDs {
+			err = t.deleteSnapshotBackup(ctx, execCtx, snapshotID)
 			if err != nil {
 				return err
 			}
-
-			snapshotIDs = append(snapshotIDs, snapshotBackupID.SnapshotID)
 		}
 
 		err = t.storage.SnapshotBackupDeletionsCompleted(ctx, snapshotIDs)
@@ -68,20 +64,20 @@ func (t *deleteBackupMetaTask) Run(
 func (t *deleteBackupMetaTask) deleteSnapshotBackup(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
-	snapshotBackupID resources.SnapshotBackupID,
+	snapshotID string,
 ) error {
 
 	idempotencyKey := fmt.Sprintf(
 		"%v_%v_delete_backup",
 		execCtx.GetTaskID(),
-		snapshotBackupID.SnapshotID,
+		snapshotID,
 	)
 	taskID, err := t.scheduler.ScheduleTask(
 		headers.SetIncomingIdempotencyKey(ctx, idempotencyKey),
 		"dataplane.DeleteBackupSnapshotData",
 		"",
 		&dataplane_protos.DeleteBackupSnapshotDataRequest{
-			SnapshotId: snapshotBackupID.SnapshotID,
+			SnapshotId: snapshotID,
 		},
 	)
 	if err != nil {

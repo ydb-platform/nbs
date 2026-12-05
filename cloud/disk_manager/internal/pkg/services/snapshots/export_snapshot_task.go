@@ -112,7 +112,6 @@ func (t *exportSnapshotTask) Run(
 				SnapshotId:     t.request.SnapshotId,
 				ComputeTaskId:  computeTaskID,
 				FolderId:       meta.FolderID,
-				SourceDiskId:   diskID,
 				BlockSize:      blockSize,
 				Destination:    t.request.Dst,
 				DecryptionInfo: t.request.DecryptionInfo,

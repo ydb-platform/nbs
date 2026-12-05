@@ -418,10 +418,10 @@ func (s *StorageMock) SnapshotBackupCompleted(
 func (s *StorageMock) GetSnapshotBackupDeleteQueue(
 	ctx context.Context,
 	limit int,
-) ([]resources.SnapshotBackupID, error) {
+) ([]string, error) {
 
 	args := s.Called(ctx, limit)
-	return args.Get(0).([]resources.SnapshotBackupID), args.Error(1)
+	return args.Get(0).([]string), args.Error(1)
 }
 
 func (s *StorageMock) SnapshotBackupDeletionsCompleted(
