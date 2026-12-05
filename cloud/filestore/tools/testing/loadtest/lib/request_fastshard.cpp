@@ -1,10 +1,11 @@
 #include "request.h"
 
-#include <cloud/filestore/libs/storage/fastshard/client/client.h>
-#include <cloud/filestore/libs/storage/fastshard/server/protos/fastshard.pb.h>
 #include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/service/request.h>
 #include <cloud/filestore/public/api/protos/node.pb.h>
+
+#include <cloud/fastshard/libs/filesystem/client/client.h>
+#include <cloud/fastshard/libs/filesystem/server/protos/fastshard.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>

@@ -4,8 +4,9 @@
 #include <cloud/filestore/libs/diagnostics/profile_log_events.h>
 #include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/service/request.h>
-#include <cloud/filestore/libs/storage/fastshard/server/protos/fastshard.pb.h>
 #include <cloud/filestore/libs/storage/model/utils.h>
+
+#include <cloud/fastshard/libs/filesystem/server/protos/fastshard.pb.h>
 
 #include <cloud/storage/core/libs/common/timer.h>
 

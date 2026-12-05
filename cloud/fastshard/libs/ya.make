@@ -1,6 +1,7 @@
 RECURSE(
     bootstrap
     common
+    filesystem
     ipc
     journal
     sn

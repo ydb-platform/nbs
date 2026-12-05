@@ -3,7 +3,8 @@
 #include "public.h"
 
 #include <cloud/filestore/libs/service/context.h>
-#include <cloud/filestore/libs/storage/fastshard/client/async_client.h>
+
+#include <cloud/fastshard/libs/filesystem/client/async_client.h>
 
 #include <cloud/filestore/libs/diagnostics/public.h>
 
