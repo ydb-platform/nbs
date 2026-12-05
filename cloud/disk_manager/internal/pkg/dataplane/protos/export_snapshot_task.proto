@@ -11,7 +11,7 @@ message ExportSnapshotRequest {
     // Compute export task ID from the incoming x-task-id header.
     string ComputeTaskId = 2;
     string FolderId = 3;
-    string SourceDiskId = 4;
+    reserved 4;
     cloud.disk_manager.ExportDestination Destination = 5;
     cloud.disk_manager.DecryptionInfo DecryptionInfo = 6;
     uint32 BlockSize = 7;

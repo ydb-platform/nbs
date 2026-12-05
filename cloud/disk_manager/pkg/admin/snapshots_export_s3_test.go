@@ -139,7 +139,6 @@ func testExportOptionValidation(
 			append(
 				append([]string{}, required...),
 				"--source=backup",
-				"--src-disk-id=disk",
 			),
 			true,
 			true,
@@ -150,7 +149,6 @@ func testExportOptionValidation(
 			append(
 				append([]string{}, required...),
 				"--source=backup",
-				"--src-disk-id=disk",
 				"--partition=1",
 			),
 			false,
@@ -271,14 +269,7 @@ func testExportOptionValidation(
 		t.Run(
 			tc.name,
 			func(t *testing.T) {
-				args := []string{"--id=resource"}
-				for _, arg := range tc.args {
-					if kind == exportImageKind && arg == "--src-disk-id=disk" {
-						continue
-					}
-
-					args = append(args, arg)
-				}
+				args := append([]string{"--id=resource"}, tc.args...)
 
 				cmd := newExportCmd(
 					nil,
@@ -303,7 +294,6 @@ func testExportOptionValidation(
 				}
 
 				c.source, _ = cmd.Flags().GetString("source")
-				c.srcDiskID, _ = cmd.Flags().GetString("src-disk-id")
 				c.partition, _ = cmd.Flags().GetUint32("partition")
 				c.partitionCount, _ = cmd.Flags().GetUint32("partition-count")
 				c.readWorkerCount, _ = cmd.Flags().GetInt("read-workers")

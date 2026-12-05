@@ -112,9 +112,8 @@ func (r *fakeBackupReader) putChunkMap(
 
 func newRestoreFromSnapshotRequest() *protos.TransferFromBackupToDiskRequest {
 	return &protos.TransferFromBackupToDiskRequest{
-		SrcKind:   protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
-		SrcId:     restoreTestSnapshotID,
-		SrcDiskId: restoreTestSrcDiskID,
+		SrcKind: protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
+		SrcId:   restoreTestSnapshotID,
 		DstDisk: &types.Disk{
 			ZoneId: restoreTestZoneID,
 			DiskId: "dst-disk",
@@ -209,13 +208,6 @@ func TestTransferFromBackupToDiskFailsOnInvalidRequest(t *testing.T) {
 				request.SrcId = ""
 			},
 			expectedError: "backup source id is empty",
-		},
-		{
-			name: "empty source disk id",
-			invalidate: func(request *request) {
-				request.SrcDiskId = ""
-			},
-			expectedError: "source disk id is required",
 		},
 		{
 			name: "no destination disk",

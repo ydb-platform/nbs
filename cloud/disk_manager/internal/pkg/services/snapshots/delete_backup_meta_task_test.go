@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/test"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	resources_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources/mocks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
@@ -45,15 +44,12 @@ func TestDeleteBackupMetaTask(t *testing.T) {
 		"GetSnapshotBackupDeleteQueue",
 		mock.Anything,
 		10,
-	).Return([]resources.SnapshotBackupID{{
-		DiskID:     "disk1",
-		SnapshotID: "snap1",
-	}}, nil).Once()
+	).Return([]string{"snap1"}, nil).Once()
 	storage.On(
 		"GetSnapshotBackupDeleteQueue",
 		mock.Anything,
 		10,
-	).Return([]resources.SnapshotBackupID{}, nil).Once()
+	).Return([]string{}, nil).Once()
 	storage.On(
 		"SnapshotBackupDeletionsCompleted",
 		mock.Anything,

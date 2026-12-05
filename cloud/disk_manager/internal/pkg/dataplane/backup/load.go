@@ -20,10 +20,8 @@ import (
 const ChunkSize = 4 * 1024 * 1024
 
 type LoadOptions struct {
-	Kind protos.BackupSourceKind
-	ID   string
-	// If set, the snapshot must be of this disk.
-	DiskID           string
+	Kind             protos.BackupSourceKind
+	ID               string
 	ExpectedFolderID string
 }
 
@@ -130,16 +128,6 @@ func Load(
 				"%v has disk id %q",
 				key,
 				snapshot.DiskID,
-			)
-		}
-		if err == nil && options.DiskID != "" &&
-			snapshot.DiskID != options.DiskID {
-
-			return nil, errors.NewNonRetriableErrorf(
-				"%v has disk id %q, expected %q",
-				key,
-				snapshot.DiskID,
-				options.DiskID,
 			)
 		}
 

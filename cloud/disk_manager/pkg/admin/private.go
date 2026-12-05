@@ -1169,7 +1169,6 @@ type scheduleTransferFromBackupToDiskTask struct {
 	zoneID                string
 	diskID                string
 	srcSnapshotID         string
-	srcDiskID             string
 	srcImageID            string
 	expectedFolderID      string
 	dstEncryptionDesc     string
@@ -1193,14 +1192,9 @@ func (c *scheduleTransferFromBackupToDiskTask) newRequest() (
 		return nil, fmt.Errorf("zone-id, id and source id should not be empty")
 	}
 
-	if len(c.srcImageID) == 0 && len(c.srcDiskID) == 0 {
-		return nil, fmt.Errorf("src-disk-id should not be empty")
-	}
-
 	request := &dataplane_protos.TransferFromBackupToDiskRequest{
-		SrcKind:   srcKind,
-		SrcId:     srcID,
-		SrcDiskId: c.srcDiskID,
+		SrcKind: srcKind,
+		SrcId:   srcID,
 		DstDisk: &types.Disk{
 			ZoneId: c.zoneID,
 			DiskId: c.diskID,
@@ -1313,13 +1307,6 @@ func newScheduleTransferFromBackupToDiskTaskCmd(
 		"ID of snapshot to restore from",
 	)
 	cmd.Flags().StringVar(
-		&c.srcDiskID,
-		"src-disk-id",
-		"",
-		"ID of disk the snapshot was created from; required with "+
-			"src-snapshot-id",
-	)
-	cmd.Flags().StringVar(
 		&c.srcImageID,
 		"src-image-id",
 		"",
@@ -1327,7 +1314,6 @@ func newScheduleTransferFromBackupToDiskTaskCmd(
 	)
 	cmd.MarkFlagsOneRequired("src-snapshot-id", "src-image-id")
 	cmd.MarkFlagsMutuallyExclusive("src-snapshot-id", "src-image-id")
-	cmd.MarkFlagsRequiredTogether("src-snapshot-id", "src-disk-id")
 
 	cmd.Flags().StringVar(
 		&c.expectedFolderID,
