@@ -313,13 +313,27 @@ void DumpDefaultHeader(
 
 void DumpTabletNotReady(
     IOutputStream& out,
-    const TTabletStorageInfo& storage)
+    ui64 tabletId,
+    ui32 nodeId,
+    const TString& stateName,
+    const TString& fileSystemId,
+    const NProto::TError& error)
 {
     HTML(out) {
-        TAG(TH3) {
-            out << "Tablet <a href='../tablets?TabletID="
-                << storage.TabletID << "</a> not ready yet";
+        DumpDefaultHeader(out, tabletId, nodeId);
+
+        if (HasError(error)) {
+            TAG(TH3) { out << "This tablet is broken"; }
+            DIV() {
+                out << "<b>" << EncodeHtmlPcdata(FormatError(error)) << "</b>";
+            }
+        } else {
+            TAG(TH3) { out << "This tablet is not ready yet"; }
         }
+
+        DIV() { out << "State: " << stateName; }
+        DIV() { out << "Filesystem Id: " << EncodeHtmlPcdata(fileSystemId); }
+        DIV() { out << "Tablet host: " << FQDNHostName(); }
     }
 }
 
@@ -1105,7 +1119,13 @@ void TIndexTabletActor::HandleHttpInfo(
     }
 
     TStringStream out;
-    DumpTabletNotReady(out, *Info());
+    DumpTabletNotReady(
+        out,
+        TabletID(),
+        SelfId().NodeId(),
+        States[CurrentState].Name,
+        GetFileSystemId(),
+        BrokenStateError);
 
     NCloud::Reply(
         ctx,
