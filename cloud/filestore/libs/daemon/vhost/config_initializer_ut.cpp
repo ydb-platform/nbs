@@ -214,6 +214,58 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
             "xyz",
             ci.VhostServiceConfig->GetRootKeyringName());
     }
+
+    Y_UNIT_TEST(ShouldKeepAppConfigFileOverCmsConfig)
+    {
+        NKikimrConfig::TAppConfig cmsConfig;
+        auto* namedConfig = cmsConfig.AddNamedConfigs();
+        namedConfig->SetName("Cloud.Filestore.VHostAppConfig");
+        namedConfig->SetConfig(R"(
+            VhostServiceConfig {
+                RootKeyringName: "cms"
+            }
+        )");
+
+        TTempDir dir;
+        const auto configPath = dir.Path() / "nfs-vhost.txt";
+        TOFStream(configPath.GetPath()).Write(R"(
+            VhostServiceConfig {
+                SideChannelType: SCT_TCP
+            }
+        )");
+
+        auto options = CreateOptions();
+        options->AppConfig = configPath.GetPath();
+        options->ServerPort = 1234;
+
+        auto ci = TConfigInitializerVhost(std::move(options));
+        ci.InitAppConfig();
+        UNIT_ASSERT_EQUAL(
+            NProto::SCT_TCP,
+            ci.VhostServiceConfig->GetSideChannelType());
+
+        //
+        // Check that the file wins and the second read changes nothing
+        //
+
+        ci.ApplyCustomCMSConfigs(cmsConfig);
+        UNIT_ASSERT_EQUAL(
+            NProto::SCT_TCP,
+            ci.VhostServiceConfig->GetSideChannelType());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "nfs",
+            ci.VhostServiceConfig->GetRootKeyringName());
+        UNIT_ASSERT_VALUES_EQUAL(1234, ci.ServerConfig->GetPort());
+
+        ci.InitAppConfig();
+        UNIT_ASSERT_EQUAL(
+            NProto::SCT_TCP,
+            ci.VhostServiceConfig->GetSideChannelType());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "nfs",
+            ci.VhostServiceConfig->GetRootKeyringName());
+        UNIT_ASSERT_VALUES_EQUAL(1234, ci.ServerConfig->GetPort());
+    }
 }
 
 }   // namespace NCloud::NFileStore::NDaemon

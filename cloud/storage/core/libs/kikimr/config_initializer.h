@@ -7,6 +7,7 @@
 #include <contrib/ydb/core/protos/config.pb.h>
 
 #include <util/generic/maybe.h>
+#include <util/generic/vector.h>
 
 namespace NCloud::NStorage {
 
@@ -41,6 +42,15 @@ struct TConfigInitializerYdbBase
     virtual void ApplyCustomCMSConfigs(const NKikimrConfig::TAppConfig& config) = 0;
 
     void ApplyActorSystemConfig(const TString& text);
+
+    // Keeps the actor system executors away from the given CPUs. Call it
+    // after the last change of the actor system config. Returns false and
+    // changes nothing if fewer than minCpusLeft CPUs would stay, for the
+    // auto config, for Placement, and when an executor would have no CPUs
+    // left.
+    [[nodiscard]] bool ExcludeCpusFromActorSystem(
+        const TVector<ui32>& cpus,
+        ui32 minCpusLeft);
     void ApplyInterconnectConfig(const TString& text);
     void ApplyAuthConfig(const TString& text);
     void ApplyLogConfig(const TString& text);

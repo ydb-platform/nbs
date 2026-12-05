@@ -362,6 +362,13 @@ TConfigInitializerCommonPtr TBootstrapVhost::InitConfigs(int argc, char** argv)
 
 void TBootstrapVhost::InitActorSystemPrerequisites()
 {
+    //
+    // Read the app config before the actor system is created: it tells if
+    // the fastshard runtime takes CPUs away from the actor system
+    //
+
+    InitConfig();
+
     if (Configs->RdmaConfig.GetClientEnabled()) {
         InitRdmaClient();
     }
@@ -703,9 +710,8 @@ void TBootstrapVhost::InitLWTrace()
 
 void TBootstrapVhost::StartComponents()
 {
-    const auto& serviceConfig = *Configs->VhostServiceConfig;
-    if (serviceConfig.GetSideChannelType() == NProto::SCT_TCP) {
-        NCloud::NFastShard::Init();
+    if (IsFastShardRuntimeEnabled()) {
+        StartFastShardRuntime();
     }
 
     FILESTORE_LOG_START_COMPONENT(ModuleStatsUpdater);
@@ -741,12 +747,14 @@ void TBootstrapVhost::StopComponents()
     FILESTORE_LOG_STOP_COMPONENT(TcMallocStatsUpdater);
     FILESTORE_LOG_STOP_COMPONENT(ModuleStatsUpdater);
 
-    if (Configs->VhostServiceConfig) {
-        const auto& serviceConfig = *Configs->VhostServiceConfig;
-        if (serviceConfig.GetSideChannelType() == NProto::SCT_TCP) {
-            NCloud::NFastShard::Destroy();
-        }
-    }
+    StopFastShardRuntime();
+}
+
+bool TBootstrapVhost::IsFastShardRuntimeEnabled() const
+{
+    return Configs->VhostServiceConfig
+        && Configs->VhostServiceConfig->GetSideChannelType()
+            == NProto::SCT_TCP;
 }
 
 void TBootstrapVhost::Drain()
