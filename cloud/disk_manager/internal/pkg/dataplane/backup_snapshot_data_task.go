@@ -347,19 +347,19 @@ func (t *backupSnapshotDataTask) backupChunkMap(
 		return errors.NewNonRetriableError(err)
 	}
 
-	var metadata map[string]*string
-	if len(t.request.DiskId) != 0 {
-		diskID := t.request.DiskId
-		metadata = map[string]*string{
-			backup.DiskIDMetadataKey: &diskID,
-		}
-	}
-
+	// The map names the key of the meta: the backup is read and deleted by
+	// the ID alone.
+	metaKey := t.request.MetaKey
 	err = t.backupS3.PutObject(
 		ctx,
 		backup.ChunkMapKey(meta.ID),
 		t.request.EncryptedDek,
-		persistence.S3Object{Data: data, Metadata: metadata},
+		persistence.S3Object{
+			Data: data,
+			Metadata: map[string]*string{
+				backup.MetaKeyMetadataKey: &metaKey,
+			},
+		},
 	)
 	if err != nil {
 		return err

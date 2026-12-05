@@ -261,17 +261,19 @@ func (s *S3) DeleteObject(ctx context.Context, key string) error {
 	return s.s3.DeleteObject(ctx, s.bucket, s.Key(key))
 }
 
-func (s *S3) DeleteSnapshotMeta(
-	ctx context.Context,
-	diskID string,
-	snapshotID string,
-) error {
+// Returns the key of the meta that the chunk map of a snapshot or image
+// names. Empty: there is no chunk map, or it names no key.
+func (s *S3) GetMetaKey(ctx context.Context, id string) (string, error) {
+	metadata, err := s.s3.GetObjectMetadata(
+		ctx,
+		s.bucket,
+		s.Key(ChunkMapKey(id)),
+	)
+	if err != nil {
+		return "", err
+	}
 
-	return s.DeleteObject(ctx, SnapshotMetaKey(diskID, snapshotID))
-}
-
-func (s *S3) DeleteImageMeta(ctx context.Context, imageID string) error {
-	return s.DeleteObject(ctx, ImageMetaKey(imageID))
+	return chunkMapMetaKey(persistence.S3Object{Metadata: metadata}), nil
 }
 
 func (s *S3) DeleteChunk(ctx context.Context, chunkID string) error {

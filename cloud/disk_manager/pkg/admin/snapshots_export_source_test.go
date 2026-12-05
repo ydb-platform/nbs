@@ -523,7 +523,12 @@ func testExportBackupNeedsOnlyS3(
 						ctx,
 						backup.ChunkMapKey("resource"),
 						dek,
-						persistence.S3Object{Data: chunkMap},
+						persistence.S3Object{
+							Data: chunkMap,
+							Metadata: map[string]*string{
+								backup.MetaKeyMetadataKey: &metaKey,
+							},
+						},
 					),
 				)
 				require.NoError(
