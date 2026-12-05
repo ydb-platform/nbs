@@ -1,0 +1,36 @@
+# Global fallback for all paths, including new files and directories.
+*  @svartmetal @komarevtsev-d
+
+# cloud and each direct child are explicitly owned.
+/cloud/  @svartmetal @yegorskii
+/cloud/blockstore/  @qkrorlqr @komarevtsev-d
+/cloud/contrib/  @e673 @yegorskii
+/cloud/disk_manager/  @debnatkh @barkovbg
+/cloud/fastshard/  @qkrorlqr @yegorskii
+/cloud/filestore/  @svartmetal @yegorskii
+/cloud/storage/  @svartmetal @yegorskii
+/cloud/tasks/  @svartmetal @barkovbg
+/cloud/vm/  @qkrorlqr @agalibin
+
+# Overrides for the most changed components. Matching parent pairs are inherited.
+/build/  @svartmetal @drbasic
+/cloud/blockstore/libs/cells/  @sharpeye @agalibin
+/cloud/blockstore/libs/storage/disk_agent/  @qkrorlqr @yegorskii
+/cloud/blockstore/libs/storage/disk_registry/  @sharpeye @komarevtsev-d
+/cloud/disk_manager/internal/pkg/services/  @svartmetal @gy2411
+/cloud/filestore/libs/storage/fastshard/  @arigachnyy @yegorskii
+/cloud/filestore/libs/storage/service/  @debnatkh @yegorskii
+/cloud/filestore/libs/storage/tablet/  @debnatkh @yegorskii
+/cloud/filestore/tests/  @debnatkh @yegorskii
+/cloud/filestore/tools/  @debnatkh @yegorskii
+/cloud/storage/core/libs/rdma/  @budevg @komarevtsev-d
+# Shared owners for dependency imports. Unranked proto keeps the global pair.
+/contrib/  @svartmetal @drbasic
+/contrib/libs/  @qkrorlqr @drbasic
+/contrib/proto/  @svartmetal @komarevtsev-d
+/contrib/ydb/  @antonmyagkov @agalibin
+/doc/  @svartmetal @yegorskii
+/import-ydb/  @antonmyagkov @agalibin
+/library/  @svartmetal @drbasic
+/yql/  @svartmetal @drbasic
+/yt/  @svartmetal @drbasic
