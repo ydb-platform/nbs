@@ -1204,12 +1204,14 @@ func (c *client) Rebase(
 			)
 		}
 
+		// RebaseVolume uses an exact match for the volume it alters.
+		// DescribeVolume can resolve a logical ID to its copy.
 		response := &private_protos.TRebaseVolumeResponse{}
 		return c.executeAction(
 			ctx,
 			"RebaseVolume",
 			&private_protos.TRebaseVolumeRequest{
-				DiskId:           diskID,
+				DiskId:           volume.GetDiskId(),
 				TargetBaseDiskId: targetBaseDiskID,
 				ConfigVersion:    volume.ConfigVersion,
 			},
