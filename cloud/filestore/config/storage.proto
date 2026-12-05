@@ -1068,4 +1068,8 @@ message TStorageConfig
     // CPUs stay, the actor system threads can run on the selected cores too.
     // 16 by default.
     optional uint32 FastShardMinActorSystemCpuCount = 575;
+
+    // The minimum fast shard count of a filesystem with fast shards,
+    // regardless of its size.
+    optional uint32 MinFastShardCount = 576;
 }

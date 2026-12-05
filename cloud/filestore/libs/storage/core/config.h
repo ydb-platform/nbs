@@ -457,6 +457,7 @@ public:
     [[nodiscard]] TString GetFastShardDevicePoolName() const;
     [[nodiscard]] ui64 GetFastShardAllocationSize() const;
     [[nodiscard]] ui64 GetFastShardReservedSize() const;
+    [[nodiscard]] ui32 GetMinFastShardCount() const;
 
     [[nodiscard]] bool GetEnableNodeRefCompression() const;
 
