@@ -268,11 +268,11 @@ public:
         return request;
     }
 
-    auto CreateCreateSessionsRequest(
+    auto CreateCreateShardSessionsRequest(
         TVector<NProtoPrivate::TCreateSessionRequest> sessions)
     {
         auto request =
-            std::make_unique<TEvIndexTablet::TEvCreateSessionsRequest>();
+            std::make_unique<TEvIndexTablet::TEvCreateShardSessionsRequest>();
         for (auto& session: sessions) {
             *request->Record.AddSessions() = std::move(session);
         }

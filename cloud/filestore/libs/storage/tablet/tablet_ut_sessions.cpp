@@ -1970,7 +1970,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         }
     }
 
-    Y_UNIT_TEST(ShouldCreateSessionsInBatch)
+    Y_UNIT_TEST(ShouldCreateShardSessionsInBatch)
     {
         TTestEnv env;
 
@@ -1999,9 +1999,10 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             return sessions;
         };
 
-        tablet.CreateSessions(TVector<NProtoPrivate::TCreateSessionRequest>{
-            makeRequest("client1", "session1"),
-            makeRequest("client2", "session2")});
+        tablet.CreateShardSessions(
+            TVector<NProtoPrivate::TCreateSessionRequest>{
+                makeRequest("client1", "session1"),
+                makeRequest("client2", "session2")});
 
         {
             const auto sessions = describeSessions();
@@ -2033,7 +2034,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         // though session2 can't be recovered: it belongs to another client.
         // The sender should get the error.
         {
-            auto response = tablet.AssertCreateSessionsFailed(
+            auto response = tablet.AssertCreateShardSessionsFailed(
                 TVector<NProtoPrivate::TCreateSessionRequest>{
                     makeRequest("client1", "session1"),
                     makeRequest("client3", "session2"),

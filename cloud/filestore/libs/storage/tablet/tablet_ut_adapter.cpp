@@ -578,6 +578,48 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         tablet.DestroySession();
     }
 
+    TABLET_TEST_4K_ONLY(ShouldRejectCreateShardSessions)
+    {
+        TTestEnv env(testEnvConfig);
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        const ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(
+            env.GetRuntime(),
+            nodeIdx,
+            tabletId,
+            tabletConfig);
+
+        tablet.ConfigureAsShard(
+            1 /* shardNo */,
+            "main_fs",
+            "main_fs_s1",
+            true /* directoryCreationInShardsEnabled */,
+            TVector<TString>() /* shardIds */,
+            MemConfig(),
+            true /* isFastShard */);
+
+        tablet.ReconnectPipe();
+        tablet.WaitReady();
+
+        // a fast shard tells that it should get its sessions one by one
+        UNIT_ASSERT(!tablet.DescribeSessions()
+            ->Record.GetCreateShardSessionsSupported());
+
+        // and it answers the sender which sends them in a batch anyway
+        NProtoPrivate::TCreateSessionRequest session;
+        session.MutableHeaders()->SetClientId("client");
+        session.MutableHeaders()->SetSessionId("session");
+
+        auto response = tablet.AssertCreateShardSessionsFailed(
+            TVector<NProtoPrivate::TCreateSessionRequest>{session});
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_REJECTED,
+            response->GetStatus(),
+            response->GetErrorReason());
+    }
+
     TABLET_TEST_4K_ONLY(ShouldReturnFastShardEndpointOnlyForFastShards)
     {
         NProto::TStorageConfig storageConfig;

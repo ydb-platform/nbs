@@ -589,16 +589,17 @@ void TIndexTabletActor::CompleteTx_CreateSession(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void TIndexTabletActor::HandleCreateSessions(
-    const TEvIndexTablet::TEvCreateSessionsRequest::TPtr& ev,
+void TIndexTabletActor::HandleCreateShardSessions(
+    const TEvIndexTablet::TEvCreateShardSessionsRequest::TPtr& ev,
     const TActorContext& ctx)
 {
     auto* msg = ev->Get();
 
     LOG_INFO(ctx, TFileStoreComponents::TABLET,
-        "%s CreateSessions: %d sessions",
+        "%s CreateShardSessions: %d sessions, sender: %s",
         LogTag.c_str(),
-        msg->Record.SessionsSize());
+        msg->Record.SessionsSize(),
+        ToString(ev->Sender).c_str());
 
     auto requestInfo = CreateRequestInfo(
         ev->Sender,
@@ -606,18 +607,19 @@ void TIndexTabletActor::HandleCreateSessions(
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
-    AddInFlightRequest<TEvIndexTablet::TCreateSessionsMethod>(*requestInfo);
+    AddInFlightRequest<TEvIndexTablet::TCreateShardSessionsMethod>(
+        *requestInfo);
 
-    ExecuteTx<TCreateSessions>(
+    ExecuteTx<TCreateShardSessions>(
         ctx,
         std::move(requestInfo),
         std::move(msg->Record));
 }
 
-bool TIndexTabletActor::PrepareTx_CreateSessions(
+bool TIndexTabletActor::PrepareTx_CreateShardSessions(
     const TActorContext& ctx,
     TTransactionContext& tx,
-    TTxIndexTablet::TCreateSessions& args)
+    TTxIndexTablet::TCreateShardSessions& args)
 {
     Y_UNUSED(ctx);
     Y_UNUSED(tx);
@@ -626,19 +628,19 @@ bool TIndexTabletActor::PrepareTx_CreateSessions(
     return true;
 }
 
-void TIndexTabletActor::ExecuteTx_CreateSessions(
+void TIndexTabletActor::ExecuteTx_CreateShardSessions(
     const TActorContext& ctx,
     TTransactionContext& tx,
-    TTxIndexTablet::TCreateSessions& args)
+    TTxIndexTablet::TCreateShardSessions& args)
 {
     for (auto& session: args.Sessions) {
         ExecuteTx_CreateSession(ctx, tx, session);
     }
 }
 
-void TIndexTabletActor::CompleteTx_CreateSessions(
+void TIndexTabletActor::CompleteTx_CreateShardSessions(
     const TActorContext& ctx,
-    TTxIndexTablet::TCreateSessions& args)
+    TTxIndexTablet::TCreateShardSessions& args)
 {
     RemoveInFlightRequest(*args.RequestInfo);
 
@@ -653,7 +655,8 @@ void TIndexTabletActor::CompleteTx_CreateSessions(
         // all of them.
         if (HasError(session.Error)) {
             LOG_WARN(ctx, TFileStoreComponents::TABLET,
-                "%s CreateSessions: failed to create session c:%s, s:%s (%s)",
+                "%s CreateShardSessions: failed to create session c:%s, s:%s"
+                " (%s)",
                 LogTag.c_str(),
                 GetClientId(session.Request).c_str(),
                 GetSessionId(session.Request).c_str(),
@@ -666,13 +669,13 @@ void TIndexTabletActor::CompleteTx_CreateSessions(
     }
 
     LOG_INFO(ctx, TFileStoreComponents::TABLET,
-        "%s CreateSessions completed: %lu sessions (%s)",
+        "%s CreateShardSessions completed: %lu sessions (%s)",
         LogTag.c_str(),
         args.Sessions.size(),
         FormatError(error).c_str());
 
     auto response =
-        std::make_unique<TEvIndexTablet::TEvCreateSessionsResponse>(error);
+        std::make_unique<TEvIndexTablet::TEvCreateShardSessionsResponse>(error);
     NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
 }
 

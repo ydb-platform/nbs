@@ -123,9 +123,9 @@ message TDestroySessionResponse
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-// CreateSessions request/response.
+// CreateShardSessions request/response.
 
-message TCreateSessionsRequest
+message TCreateShardSessionsRequest
 {
     // Optional request headers.
     NProto.THeaders Headers = 1;
@@ -138,7 +138,7 @@ message TCreateSessionsRequest
     repeated TCreateSessionRequest Sessions = 3;
 }
 
-message TCreateSessionsResponse
+message TCreateShardSessionsResponse
 {
     // Set if at least one of the sessions has failed: it's the error of the
     // first of them. The other sessions of the request are processed anyway.
@@ -574,9 +574,9 @@ message TDescribeSessionsResponse
     repeated TTabletSessionInfo Sessions = 2;
 
     // The tablet can get all the sessions which it needs in a single request
-    // (CreateSessions). A tablet which works in adapter mode can't, and
+    // (CreateShardSessions). A tablet which works in adapter mode can't, and
     // neither can a tablet which doesn't know this request yet.
-    bool CreateSessionsSupported = 3;
+    bool CreateShardSessionsSupported = 3;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

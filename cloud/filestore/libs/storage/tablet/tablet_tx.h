@@ -98,7 +98,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(ConfigureAsShard,                   __VA_ARGS__)                       \
                                                                                \
     xxx(CreateSession,                      __VA_ARGS__)                       \
-    xxx(CreateSessions,                     __VA_ARGS__)                       \
+    xxx(CreateShardSessions,                __VA_ARGS__)                       \
     xxx(ResetSession,                       __VA_ARGS__)                       \
     xxx(DestroySession,                     __VA_ARGS__)                       \
                                                                                \
@@ -541,19 +541,19 @@ struct TTxIndexTablet
     };
 
     //
-    // CreateSessions
+    // CreateShardSessions
     //
 
-    struct TCreateSessions: TTxIndexTabletBase
+    struct TCreateShardSessions: TTxIndexTabletBase
     {
         /* const */ TRequestInfoPtr RequestInfo;
 
         // each session is processed by the code of the CreateSession tx
         TVector<TCreateSession> Sessions;
 
-        TCreateSessions(
+        TCreateShardSessions(
                 TRequestInfoPtr requestInfo,
-                NProtoPrivate::TCreateSessionsRequest request)
+                NProtoPrivate::TCreateShardSessionsRequest request)
             : RequestInfo(std::move(requestInfo))
         {
             Sessions.reserve(request.SessionsSize());

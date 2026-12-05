@@ -1300,7 +1300,7 @@ void TIndexTabletActor::HandleDescribeSessions(
     }
 
     // in adapter mode the sessions are created one by one
-    response->Record.SetCreateSessionsSupported(
+    response->Record.SetCreateShardSessionsSupported(
         !GetFileSystem().GetIsFastShard());
 
     NCloud::Reply(ctx, *ev, std::move(response));
@@ -1642,7 +1642,6 @@ bool TIndexTabletActor::HandleRequestsByFrozenTablet(STFUNC_SIG)
 
         FILESTORE_HANDLE_REQUEST(WaitReady, TEvIndexTablet)
         FILESTORE_HANDLE_REQUEST(CreateSession, TEvIndexTablet)
-        FILESTORE_HANDLE_REQUEST(CreateSessions, TEvIndexTablet)
 
 
         default:
@@ -1893,6 +1892,11 @@ bool TIndexTabletActor::HandleRequestsByAdapter(STFUNC_SIG)
         FILESTORE_TABLET_ADAPTER_REQUESTS_PRIVATE(
             FILESTORE_HANDLE_REQUEST,
             TEvIndexTabletPrivate)
+
+        // The sessions of a fast shard are created by FastShard, one by one
+        // (see CreateShardSessionsSupported in TDescribeSessionsResponse).
+        // The sender of a batch should get a response anyway.
+        FILESTORE_REJECT_REQUEST(CreateShardSessions, TEvIndexTablet)
 
         default:
             return false;
