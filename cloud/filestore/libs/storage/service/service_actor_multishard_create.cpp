@@ -220,7 +220,9 @@ void TMultiShardCreateActor::Advance(const TActorContext& ctx)
 void TMultiShardCreateActor::CreateShards(const TActorContext& ctx)
 {
     const ui32 limit = StorageConfig->GetMaxShardManagementRequestsInFlight();
-    while (Next < Config.ShardsToCreate.size() && (!limit || InFlight < limit)) {
+    while (Next < Config.ShardsToCreate.size() &&
+        (!limit || InFlight < limit))
+    {
         ++InFlight;
         CreateShard(ctx, Next++);
     }
@@ -424,7 +426,8 @@ void TMultiShardCreateActor::HandleAllocateDevicesResponse(
 
 void TMultiShardCreateActor::SaveState(const TActorContext& ctx)
 {
-    auto request = std::make_unique<TEvIndexTablet::TEvUnsafeChangeTabletStateRequest>();
+    auto request =
+        std::make_unique<TEvIndexTablet::TEvUnsafeChangeTabletStateRequest>();
     request->Record.SetFileSystemId(Config.FileSystemId);
 
     auto& state = *request->Record.MutableShardCreationState();
@@ -522,7 +525,8 @@ void TMultiShardCreateActor::HandleSaveStateResponse(
         Config.FileSystemId.c_str(),
         ProtoMessagePrinter.ToString(State).c_str());
 
-    const ui32 target = Config.ExistingShardCount + Config.ShardsToCreate.size();
+    const ui32 target = Config.ExistingShardCount
+        + Config.ShardsToCreate.size();
     const auto persisted = LoadCompressedBitmap(
         stored.GetCreatedShardBitmap(),
         target,

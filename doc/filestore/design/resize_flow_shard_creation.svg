@@ -1,0 +1,450 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="580" viewBox="0 0 1000 580" font-family="DejaVu Sans, Arial, sans-serif" role="img" aria-label="Shard creation with a request limit and saved state">
+<style>.h{font-size:20px;font-weight:bold} .b{font-size:14px;font-weight:bold} .n{font-size:13px} .s{font-size:11px}</style>
+<defs><marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<rect width="1000" height="580" fill="#fff"/>
+<g visibility="visible">
+<animate attributeName="visibility" values="visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
+<text x="976" y="34" class="n" text-anchor="end" fill="#444">1 / 10</text>
+<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="524" class="n" text-anchor="start" fill="#222">Four shards are missing from the topology. The target of the creation is their range and a hash</text>
+<text x="40" y="544" class="n" text-anchor="start" fill="#222">of their configs. No shard of the range is marked as created.</text>
+<text x="24" y="74" class="b" text-anchor="start" fill="#222">First attempt</text>
+<text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
+<text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
+<text x="24" y="178" class="n" text-anchor="start" fill="#222">in flight: 0 / 2</text>
+<rect x="250" y="150" width="150" height="56" rx="6" fill="#f4f4f4" stroke="#bbb" stroke-dasharray="5,4"/>
+<text x="262" y="172" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="262" y="192" class="s" text-anchor="start" fill="#444">waiting</text>
+<rect x="414" y="150" width="150" height="56" rx="6" fill="#f4f4f4" stroke="#bbb" stroke-dasharray="5,4"/>
+<text x="426" y="172" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="426" y="192" class="s" text-anchor="start" fill="#444">waiting</text>
+<rect x="578" y="150" width="150" height="56" rx="6" fill="#f4f4f4" stroke="#bbb" stroke-dasharray="5,4"/>
+<text x="590" y="172" class="b" text-anchor="start" fill="#222">s5</text>
+<text x="590" y="192" class="s" text-anchor="start" fill="#444">waiting</text>
+<rect x="742" y="150" width="150" height="56" rx="6" fill="#f4f4f4" stroke="#bbb" stroke-dasharray="5,4"/>
+<text x="754" y="172" class="b" text-anchor="start" fill="#222">s6 fast</text>
+<text x="754" y="192" class="s" text-anchor="start" fill="#444">waiting</text>
+<text x="24" y="236" class="b" text-anchor="start" fill="#222">Created shards</text>
+<text x="24" y="272" class="n" text-anchor="start" fill="#222">in the create step</text>
+<text x="24" y="352" class="n" text-anchor="start" fill="#222">in the main tablet</text>
+<text x="24" y="372" class="s" text-anchor="start" fill="#444">version 0</text>
+<rect x="250" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="325" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="250" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="325" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="414" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="489" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="414" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="489" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="578" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="578" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+</g>
+<g visibility="hidden">
+<animate attributeName="visibility" values="hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
+<text x="976" y="34" class="n" text-anchor="end" fill="#444">2 / 10</text>
+<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="524" class="n" text-anchor="start" fill="#222">The create step works on as many shards as the limit allows and starts the next one</text>
+<text x="40" y="544" class="n" text-anchor="start" fill="#222">when one is finished.</text>
+<text x="24" y="74" class="b" text-anchor="start" fill="#222">First attempt</text>
+<text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
+<text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
+<text x="24" y="178" class="n" text-anchor="start" fill="#222">in flight: 2 / 2</text>
+<rect x="250" y="150" width="150" height="56" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="262" y="172" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="262" y="192" class="s" text-anchor="start" fill="#444">creating</text>
+<rect x="414" y="150" width="150" height="56" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="426" y="172" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="426" y="192" class="s" text-anchor="start" fill="#444">creating</text>
+<rect x="578" y="150" width="150" height="56" rx="6" fill="#f4f4f4" stroke="#bbb" stroke-dasharray="5,4"/>
+<text x="590" y="172" class="b" text-anchor="start" fill="#222">s5</text>
+<text x="590" y="192" class="s" text-anchor="start" fill="#444">waiting</text>
+<rect x="742" y="150" width="150" height="56" rx="6" fill="#f4f4f4" stroke="#bbb" stroke-dasharray="5,4"/>
+<text x="754" y="172" class="b" text-anchor="start" fill="#222">s6 fast</text>
+<text x="754" y="192" class="s" text-anchor="start" fill="#444">waiting</text>
+<text x="24" y="236" class="b" text-anchor="start" fill="#222">Created shards</text>
+<text x="24" y="272" class="n" text-anchor="start" fill="#222">in the create step</text>
+<text x="24" y="352" class="n" text-anchor="start" fill="#222">in the main tablet</text>
+<text x="24" y="372" class="s" text-anchor="start" fill="#444">version 0</text>
+<rect x="250" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="325" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="250" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="325" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="414" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="489" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="414" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="489" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="578" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="578" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+</g>
+<g visibility="hidden">
+<animate attributeName="visibility" values="hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
+<text x="976" y="34" class="n" text-anchor="end" fill="#444">3 / 10</text>
+<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="524" class="n" text-anchor="start" fill="#222">s3 is created: its bit is set in the step and the state is sent to the main tablet.</text>
+<text x="40" y="544" class="n" text-anchor="start" fill="#222">The freed slot goes to s5.</text>
+<text x="24" y="74" class="b" text-anchor="start" fill="#222">First attempt</text>
+<text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
+<text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
+<text x="24" y="178" class="n" text-anchor="start" fill="#222">in flight: 2 / 2</text>
+<rect x="250" y="150" width="150" height="56" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="262" y="172" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="262" y="192" class="s" text-anchor="start" fill="#444">created</text>
+<rect x="414" y="150" width="150" height="56" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="426" y="172" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="426" y="192" class="s" text-anchor="start" fill="#444">creating</text>
+<rect x="578" y="150" width="150" height="56" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="590" y="172" class="b" text-anchor="start" fill="#222">s5</text>
+<text x="590" y="192" class="s" text-anchor="start" fill="#444">creating</text>
+<rect x="742" y="150" width="150" height="56" rx="6" fill="#f4f4f4" stroke="#bbb" stroke-dasharray="5,4"/>
+<text x="754" y="172" class="b" text-anchor="start" fill="#222">s6 fast</text>
+<text x="754" y="192" class="s" text-anchor="start" fill="#444">waiting</text>
+<text x="24" y="236" class="b" text-anchor="start" fill="#222">Created shards</text>
+<text x="24" y="272" class="n" text-anchor="start" fill="#222">in the create step</text>
+<text x="24" y="352" class="n" text-anchor="start" fill="#222">in the main tablet</text>
+<text x="24" y="372" class="s" text-anchor="start" fill="#444">version 0</text>
+<rect x="250" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="325" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="250" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="325" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="414" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="489" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="414" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="489" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="578" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="578" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<line x1="210" y1="286" x2="210" y2="328" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<text x="200" y="310" class="s" text-anchor="end" fill="#444">save</text>
+</g>
+<g visibility="hidden">
+<animate attributeName="visibility" values="hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
+<text x="976" y="34" class="n" text-anchor="end" fill="#444">4 / 10</text>
+<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="524" class="n" text-anchor="start" fill="#222">s4 is created while the save is in flight. Only one save is in flight, so its bit waits</text>
+<text x="40" y="544" class="n" text-anchor="start" fill="#222">in the step. The freed slot goes to s6.</text>
+<text x="24" y="74" class="b" text-anchor="start" fill="#222">First attempt</text>
+<text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
+<text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
+<text x="24" y="178" class="n" text-anchor="start" fill="#222">in flight: 2 / 2</text>
+<rect x="250" y="150" width="150" height="56" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="262" y="172" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="262" y="192" class="s" text-anchor="start" fill="#444">created</text>
+<rect x="414" y="150" width="150" height="56" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="426" y="172" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="426" y="192" class="s" text-anchor="start" fill="#444">created</text>
+<rect x="578" y="150" width="150" height="56" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="590" y="172" class="b" text-anchor="start" fill="#222">s5</text>
+<text x="590" y="192" class="s" text-anchor="start" fill="#444">creating</text>
+<rect x="742" y="150" width="150" height="56" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="754" y="172" class="b" text-anchor="start" fill="#222">s6 fast</text>
+<text x="754" y="192" class="s" text-anchor="start" fill="#444">creating</text>
+<text x="24" y="236" class="b" text-anchor="start" fill="#222">Created shards</text>
+<text x="24" y="272" class="n" text-anchor="start" fill="#222">in the create step</text>
+<text x="24" y="352" class="n" text-anchor="start" fill="#222">in the main tablet</text>
+<text x="24" y="372" class="s" text-anchor="start" fill="#444">version 0</text>
+<rect x="250" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="325" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="250" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="325" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="414" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="489" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="414" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="489" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="578" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="578" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<line x1="210" y1="286" x2="210" y2="328" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<text x="200" y="310" class="s" text-anchor="end" fill="#444">save</text>
+</g>
+<g visibility="hidden">
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
+<text x="976" y="34" class="n" text-anchor="end" fill="#444">5 / 10</text>
+<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="524" class="n" text-anchor="start" fill="#222">The tablet answers with the saved state. The step still has a bit that is not saved,</text>
+<text x="40" y="544" class="n" text-anchor="start" fill="#222">so it sends the state again with the new version.</text>
+<text x="24" y="74" class="b" text-anchor="start" fill="#222">First attempt</text>
+<text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
+<text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
+<text x="24" y="178" class="n" text-anchor="start" fill="#222">in flight: 2 / 2</text>
+<rect x="250" y="150" width="150" height="56" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="262" y="172" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="262" y="192" class="s" text-anchor="start" fill="#444">created</text>
+<rect x="414" y="150" width="150" height="56" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="426" y="172" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="426" y="192" class="s" text-anchor="start" fill="#444">created</text>
+<rect x="578" y="150" width="150" height="56" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="590" y="172" class="b" text-anchor="start" fill="#222">s5</text>
+<text x="590" y="192" class="s" text-anchor="start" fill="#444">creating</text>
+<rect x="742" y="150" width="150" height="56" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="754" y="172" class="b" text-anchor="start" fill="#222">s6 fast</text>
+<text x="754" y="192" class="s" text-anchor="start" fill="#444">creating</text>
+<text x="24" y="236" class="b" text-anchor="start" fill="#222">Created shards</text>
+<text x="24" y="272" class="n" text-anchor="start" fill="#222">in the create step</text>
+<text x="24" y="352" class="n" text-anchor="start" fill="#222">in the main tablet</text>
+<text x="24" y="372" class="s" text-anchor="start" fill="#444">version 1</text>
+<rect x="250" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="325" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="250" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="325" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="414" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="489" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="414" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="489" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="578" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="578" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<line x1="210" y1="286" x2="210" y2="328" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<text x="200" y="310" class="s" text-anchor="end" fill="#444">save</text>
+</g>
+<g visibility="hidden">
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
+<text x="976" y="34" class="n" text-anchor="end" fill="#444">6 / 10</text>
+<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="524" class="n" text-anchor="start" fill="#222">The create of s5 fails and the resize fails with it. The save that was in flight is still applied.</text>
+<text x="40" y="544" class="n" text-anchor="start" fill="#222">The answer about s6 is never seen: the shard may exist, but its bit is not saved.</text>
+<text x="24" y="74" class="b" text-anchor="start" fill="#222">First attempt</text>
+<text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
+<text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
+<text x="24" y="178" class="n" text-anchor="start" fill="#222">in flight: 0 / 2</text>
+<rect x="250" y="150" width="150" height="56" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="262" y="172" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="262" y="192" class="s" text-anchor="start" fill="#444">created</text>
+<rect x="414" y="150" width="150" height="56" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="426" y="172" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="426" y="192" class="s" text-anchor="start" fill="#444">created</text>
+<rect x="578" y="150" width="150" height="56" rx="6" fill="#f8d7da" stroke="#c9606a"/>
+<text x="590" y="172" class="b" text-anchor="start" fill="#222">s5</text>
+<text x="590" y="192" class="s" text-anchor="start" fill="#444">create failed</text>
+<rect x="742" y="150" width="150" height="56" rx="6" fill="#f4f4f4" stroke="#bbb" stroke-dasharray="5,4"/>
+<text x="754" y="172" class="b" text-anchor="start" fill="#222">s6 fast</text>
+<text x="754" y="192" class="s" text-anchor="start" fill="#444">no reply seen</text>
+<text x="24" y="236" class="b" text-anchor="start" fill="#222">Created shards</text>
+<text x="24" y="272" class="n" text-anchor="start" fill="#222">in the create step</text>
+<text x="24" y="352" class="n" text-anchor="start" fill="#222">in the main tablet</text>
+<text x="24" y="372" class="s" text-anchor="start" fill="#444">version 2</text>
+<rect x="250" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="325" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="250" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="325" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="414" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="489" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="414" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="489" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="578" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="578" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="24" y="400" width="952" height="40" rx="6" fill="#f8d7da" stroke="#c9606a"/>
+<text x="40" y="426" class="b" text-anchor="start" fill="#222">The resize fails. The filesystem still uses its old shards.</text>
+</g>
+<g visibility="hidden">
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
+<text x="976" y="34" class="n" text-anchor="end" fill="#444">7 / 10</text>
+<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="524" class="n" text-anchor="start" fill="#222">The retry reads the saved state. It has the target of the retry, so the saved bits</text>
+<text x="40" y="544" class="n" text-anchor="start" fill="#222">are its own progress: s3 and s4 are skipped, s5 and s6 are created.</text>
+<text x="24" y="74" class="b" text-anchor="start" fill="#222">Retry of the same request</text>
+<text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
+<text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
+<text x="24" y="178" class="n" text-anchor="start" fill="#222">in flight: 2 / 2</text>
+<rect x="250" y="150" width="150" height="56" rx="6" fill="#fff" stroke="#7cae6a"/>
+<text x="262" y="172" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="262" y="192" class="s" text-anchor="start" fill="#444">skipped: bit is set</text>
+<rect x="414" y="150" width="150" height="56" rx="6" fill="#fff" stroke="#7cae6a"/>
+<text x="426" y="172" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="426" y="192" class="s" text-anchor="start" fill="#444">skipped: bit is set</text>
+<rect x="578" y="150" width="150" height="56" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="590" y="172" class="b" text-anchor="start" fill="#222">s5</text>
+<text x="590" y="192" class="s" text-anchor="start" fill="#444">creating</text>
+<rect x="742" y="150" width="150" height="56" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="754" y="172" class="b" text-anchor="start" fill="#222">s6 fast</text>
+<text x="754" y="192" class="s" text-anchor="start" fill="#444">creating</text>
+<text x="24" y="236" class="b" text-anchor="start" fill="#222">Created shards</text>
+<text x="24" y="272" class="n" text-anchor="start" fill="#222">in the create step</text>
+<text x="24" y="352" class="n" text-anchor="start" fill="#222">in the main tablet</text>
+<text x="24" y="372" class="s" text-anchor="start" fill="#444">version 2</text>
+<rect x="250" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="325" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="250" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="325" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="414" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="489" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="414" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="489" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="578" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="578" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="250" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="273" class="b" text-anchor="middle" fill="#222">0</text>
+</g>
+<g visibility="hidden">
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
+<text x="976" y="34" class="n" text-anchor="end" fill="#444">8 / 10</text>
+<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="524" class="n" text-anchor="start" fill="#222">s5 is created and saved. s6 is created, possibly for the second time, and keeps its slot</text>
+<text x="40" y="544" class="n" text-anchor="start" fill="#222">until its devices are allocated.</text>
+<text x="24" y="74" class="b" text-anchor="start" fill="#222">Retry of the same request</text>
+<text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
+<text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
+<text x="24" y="178" class="n" text-anchor="start" fill="#222">in flight: 1 / 2</text>
+<rect x="250" y="150" width="150" height="56" rx="6" fill="#fff" stroke="#7cae6a"/>
+<text x="262" y="172" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="262" y="192" class="s" text-anchor="start" fill="#444">skipped: bit is set</text>
+<rect x="414" y="150" width="150" height="56" rx="6" fill="#fff" stroke="#7cae6a"/>
+<text x="426" y="172" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="426" y="192" class="s" text-anchor="start" fill="#444">skipped: bit is set</text>
+<rect x="578" y="150" width="150" height="56" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="590" y="172" class="b" text-anchor="start" fill="#222">s5</text>
+<text x="590" y="192" class="s" text-anchor="start" fill="#444">created</text>
+<rect x="742" y="150" width="150" height="56" rx="6" fill="#fff3c4" stroke="#d4a017"/>
+<text x="754" y="172" class="b" text-anchor="start" fill="#222">s6 fast</text>
+<text x="754" y="192" class="s" text-anchor="start" fill="#444">allocating devices</text>
+<text x="24" y="236" class="b" text-anchor="start" fill="#222">Created shards</text>
+<text x="24" y="272" class="n" text-anchor="start" fill="#222">in the create step</text>
+<text x="24" y="352" class="n" text-anchor="start" fill="#222">in the main tablet</text>
+<text x="24" y="372" class="s" text-anchor="start" fill="#444">version 3</text>
+<rect x="250" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="325" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="250" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="325" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="414" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="489" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="414" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="489" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="578" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="653" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="578" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="653" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="742" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="742" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="817" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<line x1="210" y1="286" x2="210" y2="328" stroke="#555" stroke-width="2" marker-end="url(#arr)"/>
+<text x="200" y="310" class="s" text-anchor="end" fill="#444">save</text>
+</g>
+<g visibility="hidden">
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible;hidden" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
+<text x="976" y="34" class="n" text-anchor="end" fill="#444">9 / 10</text>
+<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="524" class="n" text-anchor="start" fill="#222">Every shard is created and every bit is saved. Only now the create step replies</text>
+<text x="40" y="544" class="n" text-anchor="start" fill="#222">and the shards are configured.</text>
+<text x="24" y="74" class="b" text-anchor="start" fill="#222">Retry of the same request</text>
+<text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 6), config hash H</text>
+<text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
+<text x="24" y="178" class="n" text-anchor="start" fill="#222">in flight: 0 / 2</text>
+<rect x="250" y="150" width="150" height="56" rx="6" fill="#fff" stroke="#7cae6a"/>
+<text x="262" y="172" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="262" y="192" class="s" text-anchor="start" fill="#444">skipped: bit is set</text>
+<rect x="414" y="150" width="150" height="56" rx="6" fill="#fff" stroke="#7cae6a"/>
+<text x="426" y="172" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="426" y="192" class="s" text-anchor="start" fill="#444">skipped: bit is set</text>
+<rect x="578" y="150" width="150" height="56" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="590" y="172" class="b" text-anchor="start" fill="#222">s5</text>
+<text x="590" y="192" class="s" text-anchor="start" fill="#444">created</text>
+<rect x="742" y="150" width="150" height="56" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="754" y="172" class="b" text-anchor="start" fill="#222">s6 fast</text>
+<text x="754" y="192" class="s" text-anchor="start" fill="#444">created</text>
+<text x="24" y="236" class="b" text-anchor="start" fill="#222">Created shards</text>
+<text x="24" y="272" class="n" text-anchor="start" fill="#222">in the create step</text>
+<text x="24" y="352" class="n" text-anchor="start" fill="#222">in the main tablet</text>
+<text x="24" y="372" class="s" text-anchor="start" fill="#444">version 4</text>
+<rect x="250" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="325" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="250" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="325" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="414" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="489" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="414" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="489" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="578" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="653" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="578" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="653" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="742" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="817" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="742" y="250" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="817" y="273" class="b" text-anchor="middle" fill="#222">1</text>
+<rect x="24" y="400" width="952" height="40" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="40" y="426" class="b" text-anchor="start" fill="#222">The shards are created. Configure starts.</text>
+</g>
+<g visibility="hidden">
+<animate attributeName="visibility" values="hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;hidden;visible" keyTimes="0.0000;0.1000;0.2000;0.3000;0.4000;0.5000;0.6000;0.7000;0.8000;0.9000" calcMode="discrete" dur="50.0s" repeatCount="indefinite"/>
+<text x="24" y="34" class="h" text-anchor="start" fill="#222">Shard creation: request limit and saved state</text>
+<text x="976" y="34" class="n" text-anchor="end" fill="#444">10 / 10</text>
+<rect x="24" y="498" width="952" height="62" rx="6" fill="#fafafa" stroke="#bbb"/>
+<text x="40" y="524" class="n" text-anchor="start" fill="#222">A resize that plans other shards has another target. The saved creation is unfinished,</text>
+<text x="40" y="544" class="n" text-anchor="start" fill="#222">so this resize is rejected before it changes anything.</text>
+<text x="24" y="74" class="b" text-anchor="start" fill="#222">Instead of the retry: a resize that plans three shards</text>
+<text x="24" y="96" class="s" text-anchor="start" fill="#444">MaxShardManagementRequestsInFlight = 2; target: shards [2, 5), config hash H2</text>
+<text x="24" y="136" class="b" text-anchor="start" fill="#222">Shards to create</text>
+<rect x="250" y="150" width="150" height="56" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="262" y="172" class="b" text-anchor="start" fill="#222">s3</text>
+<text x="262" y="192" class="s" text-anchor="start" fill="#444">planned</text>
+<rect x="414" y="150" width="150" height="56" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="426" y="172" class="b" text-anchor="start" fill="#222">s4</text>
+<text x="426" y="192" class="s" text-anchor="start" fill="#444">planned</text>
+<rect x="578" y="150" width="150" height="56" rx="6" fill="#f4f4f4" stroke="#bbb"/>
+<text x="590" y="172" class="b" text-anchor="start" fill="#222">s5</text>
+<text x="590" y="192" class="s" text-anchor="start" fill="#444">planned</text>
+<text x="24" y="236" class="b" text-anchor="start" fill="#222">Created shards</text>
+<text x="24" y="352" class="n" text-anchor="start" fill="#222">in the main tablet</text>
+<text x="24" y="372" class="s" text-anchor="start" fill="#444">version 2</text>
+<text x="325" y="322" class="s" text-anchor="middle" fill="#444">s3</text>
+<rect x="250" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="325" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<text x="489" y="322" class="s" text-anchor="middle" fill="#444">s4</text>
+<rect x="414" y="330" width="150" height="34" rx="6" fill="#dff0d8" stroke="#7cae6a"/>
+<text x="489" y="353" class="b" text-anchor="middle" fill="#222">1</text>
+<text x="653" y="322" class="s" text-anchor="middle" fill="#444">s5</text>
+<rect x="578" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="653" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<text x="817" y="322" class="s" text-anchor="middle" fill="#444">s6 fast</text>
+<rect x="742" y="330" width="150" height="34" rx="6" fill="#fff" stroke="#bbb"/>
+<text x="817" y="353" class="b" text-anchor="middle" fill="#222">0</text>
+<rect x="24" y="400" width="952" height="40" rx="6" fill="#f8d7da" stroke="#c9606a"/>
+<text x="40" y="426" class="b" text-anchor="start" fill="#222">E_INVALID_STATE: the unfinished shard creation has another target.</text>
+</g>
+</svg>

@@ -354,16 +354,6 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 E_ARGUMENT,
                 env.Service.RecvCreateFileStoreResponse()->GetStatus());
         }
-        // The directories need a shard of their own.
-        UNIT_ASSERT_VALUES_EQUAL(
-            E_ARGUMENT,
-            CreateFileStore(
-                env,
-                "test",
-                BlocksCount,
-                0,
-                2,
-                NProto::FAST_SHARD_STORAGE_QUORUM_MIRROR));
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
             CreateFileStore(
@@ -609,7 +599,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
         // A resize to the same size adds no shards.
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
-            ResizeFileStore(env, "test", 3 * BlocksCount, 0, 0));
+            ResizeFileStore(env, "test", 3 * BlocksCount, 1, 0));
         UNIT_ASSERT_VALUES_EQUAL(
             "test,test_s1,test_s2,test_s3,test_s4",
             GetFileStoreIds(env));
@@ -617,7 +607,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
         // A bigger filesystem gets the fast shards for the added size.
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
-            ResizeFileStore(env, "test", 5 * BlocksCount, 0, 0));
+            ResizeFileStore(env, "test", 5 * BlocksCount, 1, 0));
         UNIT_ASSERT_VALUES_EQUAL(
             "test,test_s1,test_s2,test_s3,test_s4,test_s5,test_s6",
             GetFileStoreIds(env));
@@ -631,7 +621,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
         // A block over the capacity of the fast shards needs one more.
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
-            ResizeFileStore(env, "test", 5 * BlocksCount + 1, 0, 0));
+            ResizeFileStore(env, "test", 5 * BlocksCount + 1, 1, 0));
         UNIT_ASSERT_VALUES_EQUAL(
             "test_s2,test_s3,test_s4,test_s5,test_s6,test_s7",
             GetFastShardIds(env, "test"));
@@ -639,12 +629,57 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
         // An explicit fast shard count has to hold the filesystem too.
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
-            ResizeFileStore(env, "test", 7 * BlocksCount, 0, 6));
+            ResizeFileStore(env, "test", 7 * BlocksCount, 1, 6));
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
-            ResizeFileStore(env, "test", 7 * BlocksCount, 0, 7));
+            ResizeFileStore(env, "test", 7 * BlocksCount, 1, 7));
         UNIT_ASSERT_VALUES_EQUAL(
             "test_s2,test_s3,test_s4,test_s5,test_s6,test_s7,test_s8",
+            GetFastShardIds(env, "test"));
+    }
+
+    Y_UNIT_TEST(ShouldAddOrdinaryShardsForFastShards)
+    {
+        TFastShardTestEnv env(MakeFastShardConfig());
+
+        // A create without a shard count gets an ordinary shard per fast one.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            CreateFileStore(
+                env,
+                "test",
+                BlocksCount,
+                0,
+                2,
+                NProto::FAST_SHARD_STORAGE_NONREPL));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test,test_s1,test_s2,test_s3,test_s4",
+            GetFileStoreIds(env));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test_s3,test_s4",
+            GetFastShardIds(env, "test"));
+
+        // A resize without a shard count adds an ordinary shard before the
+        // new fast one.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            ResizeFileStore(env, "test", BlocksCount, 0, 3));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test,test_s1,test_s2,test_s3,test_s4,test_s5,test_s6",
+            GetFileStoreIds(env));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test_s3,test_s4,test_s6",
+            GetFastShardIds(env, "test"));
+
+        // An explicit shard count is kept.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            ResizeFileStore(env, "test", BlocksCount, 3, 4));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test,test_s1,test_s2,test_s3,test_s4,test_s5,test_s6,test_s7",
+            GetFileStoreIds(env));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test_s3,test_s4,test_s6,test_s7",
             GetFastShardIds(env, "test"));
     }
 

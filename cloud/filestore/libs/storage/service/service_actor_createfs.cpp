@@ -29,7 +29,6 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Without an explicit count a filesystem gets the fast shards its size needs.
 ui64 GetFastShardCount(
     const TStorageConfig& config,
     const NProto::TCreateFileStoreRequest& request)
@@ -48,6 +47,17 @@ ui64 GetFastShardCount(
         request.GetBlockSize());
 }
 
+ui64 GetOrdinaryShardCount(
+    const TStorageConfig& config,
+    const NProto::TCreateFileStoreRequest& request)
+{
+    if (request.GetShardCount()) {
+        return request.GetShardCount();
+    }
+
+    return GetFastShardCount(config, request);
+}
+
 NProto::TError ValidateFastShards(
     const TStorageConfig& config,
     const NProto::TCreateFileStoreRequest& request)
@@ -64,13 +74,6 @@ NProto::TError ValidateFastShards(
         return MakeError(
             E_PRECONDITION_FAILED,
             "fast shards need directory creation in shards");
-    }
-
-    // The directories are not created in the fast shards.
-    if (!request.GetShardCount()) {
-        return MakeError(
-            E_ARGUMENT,
-            "fast shards need an explicit shard count");
     }
 
     const auto storageKind = request.GetFastShardStorageKind();
@@ -104,8 +107,8 @@ NProto::TError ValidateTotalShards(
     const TStorageConfig& config,
     const NProto::TCreateFileStoreRequest& request)
 {
-    ui64 shardCount = request.GetShardCount();
-    shardCount += GetFastShardCount(config, request);
+    const ui64 shardCount = GetOrdinaryShardCount(config, request) +
+        GetFastShardCount(config, request);
     if (shardCount > config.GetMaxShardCount()) {
         return MakeError(
             E_ARGUMENT,
@@ -255,15 +258,18 @@ void TCreateFileStoreActor::CreateMainFileStore(const TActorContext& ctx)
     config.SetStorageMediaKind(Request.GetStorageMediaKind());
     config.SetRangeIdHasherType(1);
 
+    const ui32 fastShardCount = GetFastShardCount(*StorageConfig, Request);
+    const ui32 ordinaryShardCount = GetOrdinaryShardCount(
+        *StorageConfig,
+        Request);
     if (StorageConfig->GetAutomaticShardCreationEnabled() ||
-        Request.GetShardCount() > 0)
+        ordinaryShardCount > 0)
     {
-        const ui32 fastShardCount = GetFastShardCount(*StorageConfig, Request);
         auto fileStoreConfig = SetupMultiShardFileStorePerformanceAndChannels(
             *StorageConfig,
             config,
             Request.GetPerformanceProfile(),
-            Request.GetShardCount() + fastShardCount);
+            ordinaryShardCount + fastShardCount);
         config = fileStoreConfig.MainFileSystemConfig;
 
         // The fast shards are the last ones.

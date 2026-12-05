@@ -60,6 +60,31 @@ struct TNewShards
 };
 
 ////////////////////////////////////////////////////////////////////////////////
+// The steps of the resize, see doc/filestore/design/resize_flow.md.
+// This actor builds the plan and runs the steps one after another, each step
+// is done by its own actor.
+// 1. Describe (TMultiShardDescribeActor). Describe the main filestore, read
+// the saved shard creation state, get the filesystem topology and describe
+// the shards: we need their config versions in case we resize them.
+// 2. Build the plan. Using the request and the data from the previous step,
+// validate the request and calculate all parameters of the transformation:
+// the new configs, the shards to create and to configure. A rejected request
+// changes nothing.
+// 3. Alter (TMultiShardAlterActor). Alter (actually resize) the main
+// filestore, then the shards if the filesystem size enforcement is strict.
+// 4. Create shards if needed (TMultiShardCreateActor). Allocate devices for
+// the new fast shards. The created shards are saved in the main tablet: a
+// retry of the request skips them.
+// 5. Configure (TMultiShardConfigureActor) if new shards were created or the
+// request enables strict size enforcement or directory creation in shards.
+// Done in two phases: the newly created shards first, the pre-existing shards
+// next. The main filestore is configured last and uses the new shards only
+// after that.
+// If MaxShardManagementRequestsInFlight is non-zero, every step caps the
+// number of its in-flight shard requests, emitting a new request on each
+// response. If it is zero, a step sends the requests for all shards at once
+// and the created shards are not saved.
+// A shard is resized alone: steps 1-3.
 
 class TResizeFileStoreActor final
     : public TActorBootstrapped<TResizeFileStoreActor>
@@ -291,7 +316,8 @@ TResultOrError<TResizePlan> TResizeFileStoreActor::BuildPlan(
         createConfig.State = state.ExtractResult();
     }
 
-    const bool hasNewShards = shardConfigs.size() > existing.Topology.ShardsSize();
+    const bool hasNewShards = shardConfigs.size()
+        > existing.Topology.ShardsSize();
     if (hasNewShards) {
         plan.Create = std::move(createConfig);
     }
@@ -329,14 +355,20 @@ TResultOrError<TResizePlan> TResizeFileStoreActor::BuildShardPlan(
     // A fast shard keeps the size its devices were allocated for.
     const auto siblings = GetShardTopology(described.Topology);
     const ui32 shardIndex = described.Topology.GetShardNo() - 1;
-    if (shardIndex < siblings.ShardsSize() &&
-        siblings.GetShards(shardIndex).GetType() == NProtoPrivate::TShardTopology::E_FASTSHARD)
-    {
+    bool fastShard = false;
+    if (shardIndex < siblings.ShardsSize()) {
+        const auto type = siblings.GetShards(shardIndex).GetType();
+        fastShard = type == NProtoPrivate::TShardTopology::E_FASTSHARD;
+    }
+
+    if (fastShard) {
         return MakeError(E_ARGUMENT, "Cannot resize fast shard");
     }
 
     TResizePlan plan;
-    plan.Alter.MainFileSystemConfig = fileStoreConfig.GetResult().MainFileSystemConfig;
+    plan.Alter.MainFileSystemConfig = fileStoreConfig
+        .GetResult()
+        .MainFileSystemConfig;
     return plan;
 }
 
@@ -447,6 +479,11 @@ TResultOrError<TNewShards> TResizeFileStoreActor::CalculateNewShards(
                         << existing.FastCount + requiredFastCount
                         << " needed");
             }
+        }
+
+        const ui64 fastCount = existing.FastCount + newShards.FastCount;
+        if (!ExplicitOrdinaryShardCount && existing.OrdinaryCount < fastCount) {
+            newShards.OrdinaryCount = fastCount - existing.OrdinaryCount;
         }
     }
 
@@ -562,13 +599,15 @@ auto TResizeFileStoreActor::SetupFileStoreConfig(
     const auto thirdChannelDataKind = static_cast<EChannelDataKind>(
         mainConfig.GetExplicitChannelProfiles(3).GetDataKind());
 
-    const bool allocateMixed0 = thirdChannelDataKind == EChannelDataKind::Mixed0;
+    const bool allocateMixed0 = thirdChannelDataKind
+        == EChannelDataKind::Mixed0;
 
     auto targetConfig = mainConfig;
     targetConfig.SetBlocksCount(Request.GetBlocksCount());
 
     const bool sharded = !described.Topology.GetShardNo() &&
-        (StorageConfig->GetAutomaticShardCreationEnabled() || explicitShardCount > 0);
+        (StorageConfig->GetAutomaticShardCreationEnabled() ||
+            explicitShardCount > 0);
 
     TMultiShardFileStoreConfig result;
     if (!allocateMixed0 && sharded) {

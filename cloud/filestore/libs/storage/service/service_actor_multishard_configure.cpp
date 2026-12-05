@@ -126,7 +126,8 @@ void TMultiShardConfigureActor::ConfigureAsShard(
     const TActorContext& ctx,
     ui32 shardIndex)
 {
-    auto request = std::make_unique<TEvIndexTablet::TEvConfigureAsShardRequest>();
+    auto request =
+        std::make_unique<TEvIndexTablet::TEvConfigureAsShardRequest>();
     auto& record = request->Record;
     record.SetFileSystemId(GetShardId(shardIndex));
     record.SetShardNo(shardIndex + 1);
@@ -201,7 +202,8 @@ void TMultiShardConfigureActor::HandleConfigureAsShardResponse(
 
 void TMultiShardConfigureActor::ConfigureMainFileStore(const TActorContext& ctx)
 {
-    auto request = std::make_unique<TEvIndexTablet::TEvConfigureShardsRequest>();
+    auto request =
+        std::make_unique<TEvIndexTablet::TEvConfigureShardsRequest>();
     auto& record = request->Record;
     record.SetFileSystemId(Config.FileSystemId);
     record.SetDirectoryCreationInShardsEnabled(
