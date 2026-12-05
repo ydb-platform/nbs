@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -117,11 +116,10 @@ func TestS3CheckpointRejectsInvalidStateBeforeWrites(t *testing.T) {
 	require.NoError(t, err)
 	original, err := os.ReadFile(options.ProgressFile)
 	require.NoError(t, err)
-	for _, change := range []string{"json", "version", "endpoint", "source", "bucket", "prefix", "compression", "part size", "snapshot", "metadata", "number", "duplicate", "range", "hash", "creating time"} {
+	for _, change := range []string{"json", "version", "endpoint", "source", "bucket", "prefix", "compression", "part size", "snapshot", "metadata", "number", "duplicate", "range", "hash"} {
 		t.Run(change, func(t *testing.T) {
 			var saved s3Checkpoint
 			require.NoError(t, json.Unmarshal(original, &saved))
-			var creatingAt time.Time
 			switch change {
 			case "version":
 				saved.Version++
@@ -149,10 +147,6 @@ func TestS3CheckpointRejectsInvalidStateBeforeWrites(t *testing.T) {
 				saved.Manifest.Parts[0].Offset++
 			case "hash":
 				saved.Manifest.Parts[0].SHA256 = "invalid"
-			case "creating time":
-				// The source is an image created again from a URL with the
-				// same ID: it has no create task or checkpoint either.
-				creatingAt = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 			}
 			data, err := json.Marshal(saved)
 			require.NoError(t, err)
@@ -162,7 +156,6 @@ func TestS3CheckpointRejectsInvalidStateBeforeWrites(t *testing.T) {
 			require.NoError(t, os.WriteFile(options.ProgressFile, data, 0600))
 			dest.uploads, dest.deleted = nil, nil
 			source := checkpointTestSource()
-			source.meta.CreatingAt = creatingAt
 			_, err = ExportToS3(newContext(), source, "snapshot", dest, options)
 			require.Error(t, err)
 			require.Empty(t, dest.uploads)

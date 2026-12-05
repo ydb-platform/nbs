@@ -34,16 +34,14 @@ type SnapshotMeta struct {
 	// base snapshot and never becomes the base for the next snapshot of the
 	// disk.
 	ExcludedFromIncrementalChain bool
-	// Set once, when the snapshot row is created. Tells a snapshot apart from
-	// an earlier deleted snapshot with the same ID.
-	CreatingAt time.Time
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// CheckSnapshotReady returns it, wrapped into a silent non-retriable error,
-// when the snapshot is not found or not ready. Other failures, such as a row
-// that cannot be parsed, are not reported with it.
+// CheckSnapshotReady and HoldSnapshotForExport return it, wrapped into a
+// silent non-retriable error, when the snapshot is not found or not ready.
+// Other failures, such as a row that cannot be parsed, are not reported with
+// it.
 type SnapshotNotReadyError struct {
 	SnapshotID string
 	// For example "not found" or "not ready".
@@ -52,6 +50,21 @@ type SnapshotNotReadyError struct {
 
 func (e *SnapshotNotReadyError) Error() string {
 	return fmt.Sprintf("snapshot with id %v is %v", e.SnapshotID, e.Reason)
+}
+
+// HoldSnapshotForExport returns it, wrapped into a silent non-retriable error,
+// when another export holds the snapshot.
+type SnapshotExportInProgressError struct {
+	SnapshotID string
+	TaskID     string
+}
+
+func (e *SnapshotExportInProgressError) Error() string {
+	return fmt.Sprintf(
+		"snapshot with id %v is exported by task %v",
+		e.SnapshotID,
+		e.TaskID,
+	)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -200,6 +213,24 @@ type Storage interface {
 
 	// ReleaseSnapshotForBackup clears the hold if taskID owns it.
 	ReleaseSnapshotForBackup(
+		ctx context.Context,
+		snapshotID string,
+		taskID string,
+	) error
+
+	// HoldSnapshotForExport marks the snapshot as read by the export taskID.
+	// Deletion does not wait to start: it marks the snapshot as deleting, so
+	// that the export stops, and then waits until the export releases the
+	// snapshot. Repeating it is idempotent; another export fails with
+	// SnapshotExportInProgressError.
+	HoldSnapshotForExport(
+		ctx context.Context,
+		snapshotID string,
+		taskID string,
+	) error
+
+	// ReleaseSnapshotForExport clears the hold if taskID owns it.
+	ReleaseSnapshotForExport(
 		ctx context.Context,
 		snapshotID string,
 		taskID string,

@@ -21,13 +21,16 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func TestExportFromPrimaryStorageDoesNotLockSnapshot(t *testing.T) {
+func TestExportHoldsPrimarySnapshot(t *testing.T) {
 	ctx := newContext()
 	storageMock := storage_mocks.NewStorageMock()
 	execCtx := tasks_mocks.NewExecutionContextMock()
 
 	// The mocks fail the test on a call without an expectation, such as
 	// LockSnapshot.
+	execCtx.On("GetTaskID").Return("task")
+	storageMock.On("HoldSnapshotForExport", ctx, "snapshot", "task").
+		Return(nil).Once()
 	storageMock.On("CheckSnapshotReady", ctx, "snapshot").Return(
 		storage.SnapshotMeta{ID: "snapshot", Ready: true},
 		nil,
@@ -43,70 +46,40 @@ func TestExportFromPrimaryStorageDoesNotLockSnapshot(t *testing.T) {
 		state:   &protos.ExportSnapshotTaskState{},
 	}
 
-	_, err := task.selectSource(
+	_, meta, err := task.selectSource(
 		ctx,
 		execCtx,
 		newSnapshotExportSourceRetries(task.state, 30*time.Minute),
 	)
 	require.NoError(t, err)
+	require.Equal(t, "snapshot", meta.ID)
 	require.Equal(t, "primary", task.state.Source)
 	mock.AssertExpectationsForObjects(t, storageMock, execCtx)
 }
 
-func TestExportReleasesLockTakenBeforeUpdate(t *testing.T) {
-	ctx := newContext()
-	storageMock := storage_mocks.NewStorageMock()
-	execCtx := tasks_mocks.NewExecutionContextMock()
-
-	execCtx.On("GetTaskID").Return("task").Once()
-	storageMock.On("UnlockSnapshot", ctx, "snapshot", "task").Return(nil).Once()
-
-	task := &exportSnapshotTask{
-		storage: storageMock,
-		request: &protos.ExportSnapshotRequest{SnapshotId: "snapshot"},
-		state:   &protos.ExportSnapshotTaskState{},
-	}
-
-	require.NoError(t, task.release(ctx, execCtx))
-	mock.AssertExpectationsForObjects(t, storageMock, execCtx)
-}
-
-func TestExportDistinguishesSnapshotThatIsNotReady(t *testing.T) {
-	testCases := []struct {
-		name     string
-		err      error
-		notReady bool
-	}{
-		{
-			name: "not ready",
-			err: errors.NewSilentNonRetriableError(
-				&storage.SnapshotNotReadyError{
-					SnapshotID: "snapshot",
-					Reason:     "not ready",
-				},
-			),
-			notReady: true,
-		},
-		{
-			name: "storage is unavailable",
-			err:  errors.NewRetriableErrorf("storage is unavailable"),
-		},
-		{
-			name: "row is not parsed",
-			err:  errors.NewNonRetriableErrorf("failed to parse row"),
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
+// The snapshot is not read when the hold is refused: another export holds it,
+// or it is being deleted.
+func TestExportDoesNotReadSnapshotWithoutHold(t *testing.T) {
+	for _, holdErr := range []error{
+		errors.NewSilentNonRetriableError(
+			&storage.SnapshotExportInProgressError{
+				SnapshotID: "snapshot",
+				TaskID:     "other",
+			},
+		),
+		errors.NewSilentNonRetriableError(&storage.SnapshotNotReadyError{
+			SnapshotID: "snapshot",
+			Reason:     "not ready",
+		}),
+	} {
+		t.Run(holdErr.Error(), func(t *testing.T) {
 			ctx := newContext()
 			storageMock := storage_mocks.NewStorageMock()
 			execCtx := tasks_mocks.NewExecutionContextMock()
 
-			storageMock.On("CheckSnapshotReady", ctx, "snapshot").Return(
-				storage.SnapshotMeta{},
-				tc.err,
-			).Once()
+			execCtx.On("GetTaskID").Return("task")
+			storageMock.On("HoldSnapshotForExport", ctx, "snapshot", "task").
+				Return(holdErr).Once()
 
 			task := &exportSnapshotTask{
 				config: &server_config.ExportConfig{
@@ -117,18 +90,35 @@ func TestExportDistinguishesSnapshotThatIsNotReady(t *testing.T) {
 				state:   &protos.ExportSnapshotTaskState{},
 			}
 
-			_, err := task.selectSource(
+			_, _, err := task.selectSource(
 				ctx,
 				execCtx,
 				newSnapshotExportSourceRetries(task.state, 30*time.Minute),
 			)
-			require.ErrorIs(t, err, tc.err)
-
-			var notReady *snapshotExportSourceNotReadyError
-			require.Equal(t, tc.notReady, errors.As(err, &notReady))
+			require.Equal(t, holdErr, err)
 			mock.AssertExpectationsForObjects(t, storageMock, execCtx)
 		})
 	}
+}
+
+func TestExportReleasesSnapshot(t *testing.T) {
+	ctx := newContext()
+	storageMock := storage_mocks.NewStorageMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+
+	execCtx.On("GetTaskID").Return("task")
+	storageMock.On("ReleaseSnapshotForExport", ctx, "snapshot", "task").
+		Return(nil).Once()
+	storageMock.On("UnlockSnapshot", ctx, "snapshot", "task").Return(nil).Once()
+
+	task := &exportSnapshotTask{
+		storage: storageMock,
+		request: &protos.ExportSnapshotRequest{SnapshotId: "snapshot"},
+		state:   &protos.ExportSnapshotTaskState{},
+	}
+
+	require.NoError(t, task.release(ctx, execCtx))
+	mock.AssertExpectationsForObjects(t, storageMock, execCtx)
 }
 
 // Holds the objects of the destination bucket. Calls that change the bucket

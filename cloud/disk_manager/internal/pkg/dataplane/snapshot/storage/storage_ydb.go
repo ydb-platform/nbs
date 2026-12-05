@@ -347,6 +347,26 @@ func (s *storageYDB) HoldSnapshotForBackup(
 	return held, err
 }
 
+func (s *storageYDB) HoldSnapshotForExport(
+	ctx context.Context,
+	snapshotID string,
+	taskID string,
+) (err error) {
+
+	defer s.metrics.StatOperation("HoldSnapshotForExport")(&err)
+
+	if len(taskID) == 0 {
+		return task_errors.NewNonRetriableErrorf("empty export task ID")
+	}
+
+	return s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			return s.holdSnapshotForExport(ctx, session, snapshotID, taskID)
+		},
+	)
+}
+
 func (s *storageYDB) EnqueueBackupChunks(
 	ctx context.Context,
 	snapshotID string,

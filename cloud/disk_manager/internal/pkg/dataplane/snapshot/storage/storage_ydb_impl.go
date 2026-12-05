@@ -474,6 +474,10 @@ func (s *storageYDB) deletingSnapshot(
 				return nil, err
 			}
 
+			if len(state.exportTaskID) != 0 {
+				return nil, waitForSnapshotExport(ctx, state)
+			}
+
 			// Should be idempotent.
 			return state.toSnapshotMeta(), err
 		}
@@ -547,7 +551,28 @@ func (s *storageYDB) deletingSnapshot(
 		return nil, err
 	}
 
-	return state.toSnapshotMeta(), tx.Commit(ctx)
+	err = tx.Commit(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(state.exportTaskID) != 0 {
+		return nil, waitForSnapshotExport(ctx, state)
+	}
+
+	return state.toSnapshotMeta(), nil
+}
+
+// An export does not delay the deletion mark: it stops once it sees the mark
+// and then releases the snapshot.
+func waitForSnapshotExport(ctx context.Context, state snapshotState) error {
+	logging.Info(
+		ctx,
+		"Snapshot %v is deleting, waiting until export task %v stops",
+		state.id,
+		state.exportTaskID,
+	)
+	return task_errors.NewInterruptExecutionError()
 }
 
 func (s *storageYDB) GetSnapshotsToDelete(
@@ -1584,6 +1609,118 @@ func (s *storageYDB) ReleaseSnapshotForBackup(
 		update snapshots
 		set backup_task_id = ""
 		where id = $id and backup_task_id = $task_id
+	`, s.tablesPath),
+		persistence.ValueParam("$id", persistence.UTF8Value(snapshotID)),
+		persistence.ValueParam("$task_id", persistence.UTF8Value(taskID)),
+	)
+	return err
+}
+
+func (s *storageYDB) holdSnapshotForExport(
+	ctx context.Context,
+	session *persistence.Session,
+	snapshotID string,
+	taskID string,
+) error {
+
+	tx, err := session.BeginRWTransaction(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	res, err := tx.Execute(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $id as Utf8;
+
+		select * from snapshots where id = $id
+	`, s.tablesPath),
+		persistence.ValueParam("$id", persistence.UTF8Value(snapshotID)),
+	)
+	if err != nil {
+		return err
+	}
+	defer res.Close()
+
+	states, err := scanSnapshotStates(ctx, res)
+	if err != nil {
+		return err
+	}
+	if err = res.Err(); err != nil {
+		return err
+	}
+
+	if len(states) == 0 {
+		return task_errors.NewSilentNonRetriableError(
+			&SnapshotNotReadyError{SnapshotID: snapshotID, Reason: "not found"},
+		)
+	}
+
+	state := states[0]
+	if state.status != snapshotStatusReady {
+		return task_errors.NewSilentNonRetriableError(
+			&SnapshotNotReadyError{SnapshotID: snapshotID, Reason: "not ready"},
+		)
+	}
+
+	if state.exportTaskID == taskID {
+		// Should be idempotent.
+		return tx.Commit(ctx)
+	}
+
+	if len(state.exportTaskID) != 0 {
+		// A snapshot has one export at a time.
+		err = tx.Commit(ctx)
+		if err != nil {
+			return err
+		}
+
+		return task_errors.NewSilentNonRetriableError(
+			&SnapshotExportInProgressError{
+				SnapshotID: snapshotID,
+				TaskID:     state.exportTaskID,
+			},
+		)
+	}
+
+	state.exportTaskID = taskID
+
+	_, err = tx.Execute(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $states as List<%v>;
+
+		upsert into snapshots
+		select *
+		from AS_TABLE($states)
+	`, s.tablesPath, snapshotStateStructTypeString()),
+		persistence.ValueParam("$states", persistence.ListValue(state.structValue())),
+	)
+	if err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+func (s *storageYDB) ReleaseSnapshotForExport(
+	ctx context.Context,
+	snapshotID string,
+	taskID string,
+) (err error) {
+
+	defer s.metrics.StatOperation("ReleaseSnapshotForExport")(&err)
+
+	_, err = s.db.ExecuteRW(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $id as Utf8;
+		declare $task_id as Utf8;
+
+		update snapshots
+		set export_task_id = ""
+		where id = $id and export_task_id = $task_id
 	`, s.tablesPath),
 		persistence.ValueParam("$id", persistence.UTF8Value(snapshotID)),
 		persistence.ValueParam("$task_id", persistence.UTF8Value(taskID)),

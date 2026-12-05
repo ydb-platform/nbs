@@ -11,6 +11,7 @@ import (
 	grpc_codes "google.golang.org/grpc/codes"
 	grpc_status "google.golang.org/grpc/status"
 
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/codes"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -81,7 +82,10 @@ func publicSnapshotExportError(
 
 	logging.Error(ctx, "%v export failed: %v", resourceKind, err)
 	message := fmt.Sprintf("Failed to export %v.", resourceKind)
-	var notReady *snapshotExportSourceNotReadyError
+	// Only primary storage reports it: the source is being deleted or does
+	// not exist.
+	var notReady *storage.SnapshotNotReadyError
+	var inProgress *storage.SnapshotExportInProgressError
 	var target *snapshotExportTargetError
 	var source *snapshotExportSourceError
 	var stage *snapshotExportStageError
@@ -90,6 +94,11 @@ func publicSnapshotExportError(
 		// Not an internal failure: the client can act on it.
 		message = fmt.Sprintf(
 			"The %v is being deleted or does not exist.",
+			resourceKind,
+		)
+	case errors.As(err, &inProgress):
+		message = fmt.Sprintf(
+			"Export of the %v is already in progress.",
 			resourceKind,
 		)
 	case errors.As(err, &target):

@@ -17,6 +17,7 @@ import (
 
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/codes"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
@@ -349,11 +350,12 @@ func TestExportTaskHidesDiskServiceErrors(t *testing.T) {
 
 func TestExportSourceNotReadyPublicError(t *testing.T) {
 	for _, kind := range []string{"snapshot", "image"} {
-		notReady := &snapshotExportSourceNotReadyError{
-			err: errors.NewSilentNonRetriableErrorf(
-				"private snapshot ID is not ready",
-			),
-		}
+		notReady := errors.NewSilentNonRetriableError(
+			&storage.SnapshotNotReadyError{
+				SnapshotID: "private-snapshot",
+				Reason:     "not ready",
+			},
+		)
 
 		for _, original := range []error{
 			// A check after a part is read.
@@ -373,5 +375,46 @@ func TestExportSourceNotReadyPublicError(t *testing.T) {
 			require.True(t, errors.IsPublic(err))
 			require.NotContains(t, err.Error(), "private")
 		}
+
+		// Another non-retriable storage failure is not a deletion.
+		err := publicSnapshotExportError(
+			newContext(),
+			kind,
+			wrapSnapshotExportStageError(
+				errors.NewNonRetriableErrorf("failed to parse row"),
+				snapshotExportReadStage,
+			),
+		)
+		require.Equal(
+			t,
+			fmt.Sprintf("Failed to read %v data.", kind),
+			grpc_status.Convert(err).Message(),
+		)
+	}
+}
+
+func TestExportInProgressPublicError(t *testing.T) {
+	for _, kind := range []string{"snapshot", "image"} {
+		original := wrapSnapshotExportStageError(
+			errors.NewSilentNonRetriableError(
+				&storage.SnapshotExportInProgressError{
+					SnapshotID: "private-snapshot",
+					TaskID:     "private-task",
+				},
+			),
+			snapshotExportReadStage,
+		)
+
+		err := publicSnapshotExportError(newContext(), kind, original)
+		require.Equal(
+			t,
+			fmt.Sprintf("Export of the %v is already in progress.", kind),
+			grpc_status.Convert(err).Message(),
+		)
+		require.ErrorIs(t, err, original)
+		require.False(t, errors.CanRetry(err))
+		require.True(t, errors.IsSilent(err))
+		require.True(t, errors.IsPublic(err))
+		require.NotContains(t, err.Error(), "private")
 	}
 }
