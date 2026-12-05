@@ -27,6 +27,7 @@ func RegisterForExecution(
 	nbsFactory nbs.Factory,
 	cellSelector cells.CellSelector,
 	backupS3 *backup.S3,
+	snapshotsWithoutDiskKeyPrefix string,
 	backupMetricsRegistry metrics.Registry,
 	exportConfigs ...*server_config.ExportConfig,
 ) error {
@@ -110,9 +111,10 @@ func RegisterForExecution(
 
 		err = taskRegistry.RegisterForExecution("snapshots.BackupSnapshot", func() tasks.Task {
 			return &backupSnapshotTask{
-				scheduler: taskScheduler,
-				storage:   storage,
-				backupS3:  backupS3,
+				scheduler:                     taskScheduler,
+				storage:                       storage,
+				backupS3:                      backupS3,
+				snapshotsWithoutDiskKeyPrefix: snapshotsWithoutDiskKeyPrefix,
 			}
 		})
 		if err != nil {
