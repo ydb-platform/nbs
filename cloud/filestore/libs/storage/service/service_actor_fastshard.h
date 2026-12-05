@@ -31,10 +31,17 @@ namespace NCloud::NFileStore::NStorage {
 ui64 GetFastShardCapacity(const TStorageConfig& config);
 
 // The number of fast shards that hold the given blocks.
-ui64 CalculateFastShardCount(
+TResultOrError<ui32> CalculateFastShardCount(
     const TStorageConfig& config,
     ui64 blocksCount,
     ui32 blockSize);
+
+// The automatic ordinary shard count of a filesystem.
+ui32 CalculateOrdinaryShardCount(
+    const TStorageConfig& config,
+    ui64 blocksCount,
+    ui32 blockSize,
+    ui32 fastShardCount);
 
 auto MakeAllocateDevicesRequest(
     const TStorageConfig& config,
@@ -45,8 +52,7 @@ auto MakeAllocateDevicesRequest(
     NCloud::NProto::NFastShard::EFastShardStorageKind storageKind)
     -> std::unique_ptr<TEvDiskRegistryProxy::TEvAllocateDevicesRequest>;
 
-TResultOrError<NCloud::NProto::NFastShard::TFastShardConfig>
-MakeFastShardConfig(
+TResultOrError<NCloud::NProto::NFastShard::TFastShardConfig> MakeFastShardConfig(
     const TStorageConfig& config,
     const TString& shardId,
     const TEvDiskRegistryProxy::TDeviceLayout& layout,
