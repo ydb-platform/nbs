@@ -3,19 +3,24 @@
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/storage/disk_agent/fastshard/journalled_device_manager.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/config.h>
+
 #include <cloud/fastshard/libs/journal/server/builder.h>
+#include <cloud/fastshard/libs/journal/server/service.h>
+
 #include <cloud/storage/core/libs/common/startable.h>
 #include <cloud/storage/core/libs/common/timer.h>
 #include <cloud/storage/core/libs/coroutine/executor.h>
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
+#include <util/generic/hash_set.h>
 #include <util/string/builder.h>
 #include <util/system/mutex.h>
 
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NJournalled;
+using namespace NThreading;
 
 namespace {
 
@@ -51,6 +56,16 @@ private:
     TVector<TExecutorPtr> ConnectionExecutors;
     IStartablePtr Server;
 
+    // The backend of |Server|: set from the build of the server until Stop.
+    // FormatDeviceJournal is called from the executors, which Stop waits for
+    // under |Lock|, so it reads |Backend| under its own lock
+    TMutex BackendLock;
+    NJournalled::IServerBackendPtr Backend;
+
+    // The devices of the server that has been started. Stop keeps them:
+    // a journal that is erased after the stop is left without a format
+    THashSet<TString> JournalledDevices;
+
 public:
     TJournalledDeviceServerProvider(
             TDiskAgentConfigPtr agentConfig,
@@ -60,6 +75,10 @@ public:
     {}
 
     void Stop() override;
+
+    TFuture<NProto::TError> StopJournalledDevice(const TString& uuid) override;
+
+    TFuture<NProto::TError> FormatDeviceJournal(const TString& uuid) override;
 
     NProto::TError StartServer(
         TVector<NProto::TDeviceConfig> devices,
@@ -97,6 +116,10 @@ void TJournalledDeviceServerProvider::Stop()
 
     if (auto server = std::exchange(Server, nullptr)) {
         server->Stop();
+    }
+
+    with_lock (BackendLock) {
+        Backend.reset();
     }
 
     for (const auto& executor: std::exchange(ConnectionExecutors, {})) {
@@ -192,6 +215,11 @@ NProto::TError TJournalledDeviceServerProvider::DoStartServer(
             "none of the journalled devices is among the disk agent devices");
     }
 
+    THashSet<TString> journalledDevices;
+    for (const auto& config: configs) {
+        journalledDevices.insert(config.DeviceUUID);
+    }
+
     auto deviceManager = CreateDeviceManager(
         CreateWallClockTimer(),
         std::move(deviceClient),
@@ -229,7 +257,7 @@ NProto::TError TJournalledDeviceServerProvider::DoStartServer(
             TExecutor::Create(TStringBuilder() << "JD.Conn" << i));
     }
 
-    Server = NJournalled::TServerBuilder(
+    NJournalled::TServerBuilder builder(
         Logging,
         Executor,
         std::move(deviceManager),
@@ -239,7 +267,14 @@ NProto::TError TJournalledDeviceServerProvider::DoStartServer(
             .JournalEnabled = AgentConfig->GetJournalEnabled(),
             .RestoreConcurrency = restoreConcurrency,
         },
-        std::move(configs)).Build();
+        std::move(configs));
+
+    Server = builder.Build();
+
+    with_lock (BackendLock) {
+        Backend = builder.GetBackend();
+        JournalledDevices = std::move(journalledDevices);
+    }
 
     Executor->Start();
     for (const auto& executor: ConnectionExecutors) {
@@ -248,11 +283,81 @@ NProto::TError TJournalledDeviceServerProvider::DoStartServer(
 
     Server->Start();
 
-    STORAGE_INFO(
-        "Journalled device TCP server started on " << address.Quote());
+    STORAGE_INFO("Journalled device TCP server started on " << address.Quote());
 
     return {};
 }
+
+TFuture<NProto::TError> TJournalledDeviceServerProvider::StopJournalledDevice(
+    const TString& uuid)
+{
+    auto guard = Guard(Lock);
+
+    if (!Backend) {
+        return NThreading::MakeFuture(NProto::TError());
+    }
+
+    return Backend->StopDevice(uuid);
+}
+
+TFuture<NProto::TError> TJournalledDeviceServerProvider::FormatDeviceJournal(
+    const TString& uuid)
+{
+    auto guard = Guard(BackendLock);
+
+    if (Backend) {
+        return Backend->FormatDeviceJournal(uuid);
+    }
+
+    if (JournalledDevices.contains(uuid)) {
+        return NThreading::MakeFuture(MakeError(
+            E_REJECTED,
+            TStringBuilder()
+                << "unable to format the journal of device " << uuid.Quote()
+                << ": the journalled device server is stopped"));
+    }
+
+    return NThreading::MakeFuture(NProto::TError());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TJournalledDeviceServerProviderStub final
+    : public IJournalledDeviceServerProvider
+{
+    NProto::TError StartServer(
+        TVector<NProto::TDeviceConfig> devices,
+        THashMap<TString, NProto::TJournalConfig> journalConfigs,
+        TDeviceClientPtr deviceClient,
+        NActors::TActorSystem* actorSystem,
+        const NActors::TActorId& diskAgentActorId) override
+    {
+        Y_UNUSED(devices);
+        Y_UNUSED(journalConfigs);
+        Y_UNUSED(deviceClient);
+        Y_UNUSED(actorSystem);
+        Y_UNUSED(diskAgentActorId);
+
+        return {};
+    }
+
+    void Stop() override
+    {}
+
+    TFuture<NProto::TError> StopJournalledDevice(const TString& uuid) override
+    {
+        Y_UNUSED(uuid);
+
+        return MakeFuture(NProto::TError());
+    }
+
+    TFuture<NProto::TError> FormatDeviceJournal(const TString& uuid) override
+    {
+        Y_UNUSED(uuid);
+
+        return MakeFuture(NProto::TError());
+    }
+};
 
 }   // namespace
 
@@ -265,6 +370,11 @@ IJournalledDeviceServerProviderPtr CreateJournalledDeviceServerProvider(
     return std::make_shared<TJournalledDeviceServerProvider>(
         std::move(agentConfig),
         std::move(logging));
+}
+
+IJournalledDeviceServerProviderPtr CreateJournalledDeviceServerProviderStub()
+{
+    return std::make_shared<TJournalledDeviceServerProviderStub>();
 }
 
 }   // namespace NCloud::NBlockStore::NStorage
