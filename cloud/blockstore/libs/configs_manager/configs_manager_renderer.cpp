@@ -24,14 +24,17 @@ Repeated values are aligned by index and map values by key across sources.
 #include <util/string/builder.h>
 #include <util/string/cast.h>
 #include <util/string/escape.h>
+#include <util/system/yassert.h>
 
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/descriptor.pb.h>
 #include <google/protobuf/message.h>
 #include <google/protobuf/text_format.h>
 
+#include <algorithm>
 #include <array>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 namespace NCloud::NBlockStore {
@@ -118,9 +121,9 @@ struct TRenderContext
     // Ignored values and rejected changes for the accepted publication.
     const NConfig::TConfigPreparationDiagnostics& Diagnostics;
 
-    // Static-only paths from the unchanged startup source report.
+    // Preparation diagnostics from the unchanged startup dynamic source.
     const NConfig::TConfigPreparationDiagnostics&
-        StartupDynamicConfigNormalizationDiagnostics;
+        StartupDynamicConfigPreparationDiagnostics;
 
     // Accepted CMS source whose parameters contribute to section counters.
     EConfigSource CurrentDynamicSource;
@@ -295,7 +298,133 @@ void RenderCell(
 // Check whether an ignored change can take effect after restart.
 bool IsDeferredReason(EConfigIgnoreReason reason)
 {
-    return reason != EConfigIgnoreReason::StaticOnly;
+    switch (reason) {
+        case EConfigIgnoreReason::RuntimeUpdateForbidden:
+        case EConfigIgnoreReason::OneofSwitchForbidden:
+            return true;
+        case EConfigIgnoreReason::StaticOnly:
+        case EConfigIgnoreReason::UnsupportedElement:
+            return false;
+    }
+}
+
+// Return formatted notes for removal and the policy reason.
+TStringBuf GetElementNotes(const NConfig::TIgnoredElement& element)
+{
+    switch (element.Reason) {
+        case EConfigIgnoreReason::RuntimeUpdateForbidden:
+            return element.Removed ? " (removed): runtime update forbidden"
+                                   : ": runtime update forbidden";
+        case EConfigIgnoreReason::OneofSwitchForbidden:
+            return element.Removed
+                       ? " (removed): oneof selection fixed at startup"
+                       : ": oneof selection fixed at startup";
+        case EConfigIgnoreReason::StaticOnly:
+            return element.Removed ? " (removed): static-only"
+                                   : ": static-only";
+        case EConfigIgnoreReason::UnsupportedElement:
+            return element.Removed ? " (removed): unsupported content"
+                                   : ": unsupported content";
+    }
+}
+
+// Render deferred and ignored elements grouped by section and source.
+void RenderElementDiagnostics(
+    IOutputStream& out,
+    const NConfig::TConfigPreparationDiagnostics& startupDiagnostics,
+    const NConfig::TConfigPreparationDiagnostics& runtimeDiagnostics,
+    bool hasRuntimeUpdate)
+{
+    // Keep source labels distinct even when both inputs report the same entry.
+    TVector<std::pair<NConfig::TIgnoredElement, EConfigSource>> elements;
+    for (const auto source: {StartupDynamicSource, RuntimeDynamicSource}) {
+        if (source == RuntimeDynamicSource && !hasRuntimeUpdate) {
+            continue;
+        }
+        const auto& diagnostics = source == StartupDynamicSource
+                                      ? startupDiagnostics
+                                      : runtimeDiagnostics;
+        for (const auto& element: diagnostics.IgnoredElements) {
+            elements.emplace_back(element, source);
+        }
+    }
+
+    // Keep each section/source group contiguous across all its collections.
+    std::sort(
+        elements.begin(),
+        elements.end(),
+        [](const auto& lhs, const auto& rhs)
+        {
+            const auto& [left, leftSource] = lhs;
+            const auto& [right, rightSource] = rhs;
+            const bool leftIgnored = !IsDeferredReason(left.Reason);
+            const bool rightIgnored = !IsDeferredReason(right.Reason);
+            const auto leftSection =
+                TStringBuf(left.CollectionPath).Before('.');
+            const auto rightSection =
+                TStringBuf(right.CollectionPath).Before('.');
+            return std::tie(
+                       leftIgnored,
+                       leftSection,
+                       leftSource,
+                       left.CollectionPath,
+                       left.Element,
+                       left.Reason,
+                       left.Removed) <
+                   std::tie(
+                       rightIgnored,
+                       rightSection,
+                       rightSource,
+                       right.CollectionPath,
+                       right.Element,
+                       right.Reason,
+                       right.Removed);
+        });
+    elements.erase(
+        std::unique(elements.begin(), elements.end()),
+        elements.end());
+
+    // Keep reasons in each entry so both lists can combine different policies.
+    std::optional<bool> deferredGroup;
+    std::optional<std::pair<TStringBuf, EConfigSource>> sectionGroup;
+    for (const auto& [element, source]: elements) {
+        const TStringBuf path(element.CollectionPath);
+        const auto section = path.Before('.');
+        const bool deferred = IsDeferredReason(element.Reason);
+        if (deferredGroup != deferred) {
+            if (deferredGroup.has_value()) {
+                out << "</ul></li></ul></div>";
+            }
+            deferredGroup = deferred;
+            sectionGroup.reset();
+            out << "<div class='"
+                << (deferred ? "config-dynamic-deferred"
+                             : "config-dynamic-ignored")
+                << "'>"
+                << (deferred ? "Next config elements are deferred:"
+                             : "Next config elements are ignored:")
+                << "<ul>";
+        }
+        const auto group = std::make_pair(section, source);
+        if (sectionGroup != group) {
+            if (sectionGroup) {
+                out << "</ul></li>";
+            }
+            sectionGroup = group;
+            out << "<li>" << EncodeHtmlPcdata(section)
+                << (source == StartupDynamicSource ? " [startup]"
+                                                  : " [runtime]")
+                << "<ul>";
+        }
+
+        // Avoid repeating the section prefix in element labels.
+        out << "<li>" << EncodeHtmlPcdata(path.After('.')) << ": "
+            << EncodeHtmlPcdata(element.Element) << GetElementNotes(element)
+            << "</li>";
+    }
+    if (deferredGroup.has_value()) {
+        out << "</ul></li></ul></div>";
+    }
 }
 
 // Match a schema path to its displayed field, children, or collection elements.
@@ -366,7 +495,7 @@ void RenderField(
                 if (source == StartupDynamicSource) {
                     ignoredFromDynamic = IsStaticOnly(
                         path,
-                        context.StartupDynamicConfigNormalizationDiagnostics);
+                        context.StartupDynamicConfigPreparationDiagnostics);
                 } else if (source == RuntimeDynamicSource) {
                     ignoredFromDynamic =
                         IsStaticOnly(path, context.Diagnostics);
@@ -986,7 +1115,11 @@ $(function () {
             if (AnyOf(
                     Data.CurrentConfigPreparationDiagnostics.IgnoredPaths,
                     [](const auto& entry)
-                    { return IsDeferredReason(entry.second); }))
+                    { return IsDeferredReason(entry.second); }) ||
+                AnyOf(
+                    Data.CurrentConfigPreparationDiagnostics.IgnoredElements,
+                    [](const auto& element)
+                    { return IsDeferredReason(element.Reason); }))
             {
                 // Restart explanation above the section list.
                 out << "<p class='config-deferred-hint'>";
@@ -1008,13 +1141,31 @@ $(function () {
             {
                 return entry.second == EConfigIgnoreReason::StaticOnly;
             };
-            if (AnyOf(
-                    Data.CurrentConfigPreparationDiagnostics.IgnoredPaths,
-                    isStaticOnly) ||
-                AnyOf(
-                    Data.StartupDynamicConfigNormalizationDiagnostics
-                        .IgnoredPaths,
-                    isStaticOnly))
+            const auto isStaticOnlyElement = [](const auto& element)
+            {
+                return element.Reason == EConfigIgnoreReason::StaticOnly;
+            };
+
+            const bool currentConfigHasStaticOnlyPaths = AnyOf(
+                Data.CurrentConfigPreparationDiagnostics.IgnoredPaths,
+                isStaticOnly);
+
+            const bool startupDynamicConfigHasStaticOnlyPaths = AnyOf(
+                Data.StartupDynamicConfigPreparationDiagnostics.IgnoredPaths,
+                isStaticOnly);
+
+            const bool currentConfigHasStaticOnlyElements = AnyOf(
+                Data.CurrentConfigPreparationDiagnostics.IgnoredElements,
+                isStaticOnlyElement);
+
+            const bool startupDynamicConfigHasStaticOnlyElements = AnyOf(
+                Data.StartupDynamicConfigPreparationDiagnostics.IgnoredElements,
+                isStaticOnlyElement);
+
+            if (currentConfigHasStaticOnlyPaths ||
+                startupDynamicConfigHasStaticOnlyPaths ||
+                currentConfigHasStaticOnlyElements ||
+                startupDynamicConfigHasStaticOnlyElements)
             {
                 // Static-only explanation for either Dynamic source.
                 out << "<p class='config-dynamic-ignored'>"
@@ -1022,6 +1173,12 @@ $(function () {
                     << "are ignored, even after a restart. Set them in the "
                     << "static configuration.</p>";
             }
+
+            RenderElementDiagnostics(
+                out,
+                Data.StartupDynamicConfigPreparationDiagnostics,
+                Data.CurrentConfigPreparationDiagnostics,
+                hasRuntimeUpdate);
 
             // Search result message, hidden until no parameters match.
             out << "<p id='config-search-empty' role='status' "
@@ -1066,8 +1223,8 @@ $(function () {
                 const TRenderContext context{
                     .Controls = controls,
                     .Diagnostics = Data.CurrentConfigPreparationDiagnostics,
-                    .StartupDynamicConfigNormalizationDiagnostics =
-                        Data.StartupDynamicConfigNormalizationDiagnostics,
+                    .StartupDynamicConfigPreparationDiagnostics =
+                        Data.StartupDynamicConfigPreparationDiagnostics,
                     .CurrentDynamicSource = hasRuntimeUpdate
                                                 ? RuntimeDynamicSource
                                                 : StartupDynamicSource,

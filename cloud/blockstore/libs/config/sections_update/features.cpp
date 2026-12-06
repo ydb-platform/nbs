@@ -15,9 +15,11 @@
 
 #include <util/generic/hash.h>
 #include <util/generic/hash_set.h>
+#include <util/generic/strbuf.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
-#include <util/system/compiler.h>
+
+#include <google/protobuf/util/message_differencer.h>
 
 namespace NCloud::NBlockStore {
 
@@ -28,15 +30,29 @@ namespace {
 class TFeaturesSectionUpdater final: public IConfigSectionUpdater
 {
 public:
-    [[nodiscard]] NCloud::NProto::TError Prepare(
-        NProto::TBlockstoreConfig& dynamicConfigCandidate,
-        TVector<TString>& issues) const override;
-
     void Merge(
         const NProto::TBlockstoreConfig& staticConfig,
         const NProto::TBlockstoreConfig& dynamicConfig,
         NProto::TBlockstoreConfig& result) const override;
+
+    void ApplyRuntimePolicy(
+        const NProto::TBlockstoreConfig& startupConfig,
+        NProto::TBlockstoreConfig& runtimeConfig,
+        NConfig::TConfigPreparationDiagnostics& diagnostics) const override;
 };
+
+// Find the first feature with this name; return nullptr if it is absent.
+const NCloud::NProto::TFeatureConfig* FindFeature(
+    const NCloud::NProto::TFeaturesConfig& config,
+    TStringBuf name)
+{
+    for (const auto& feature: config.GetFeatures()) {
+        if (feature.GetName() == name) {
+            return &feature;
+        }
+    }
+    return nullptr;
+}
 
 // Merge feature definitions by name so an overridden feature has one runtime
 // record. Preserve the existing first-wins behavior within each source layer.
@@ -97,17 +113,6 @@ void MergeFeatures(
     }
 }
 
-// Accept the Features section unchanged because it needs no preparation.
-NCloud::NProto::TError TFeaturesSectionUpdater::Prepare(
-    NProto::TBlockstoreConfig& dynamicConfigCandidate,
-    TVector<TString>& issues) const
-{
-    Y_UNUSED(dynamicConfigCandidate);
-    issues.clear();
-
-    return {};
-}
-
 // Replace named features while preserving their static record positions.
 void TFeaturesSectionUpdater::Merge(
     const NProto::TBlockstoreConfig& staticConfig,
@@ -121,6 +126,58 @@ void TFeaturesSectionUpdater::Merge(
             staticConfig.GetFeatures(),
             dynamicConfig.GetFeatures(),
             result.MutableFeatures());
+    }
+}
+
+void TFeaturesSectionUpdater::ApplyRuntimePolicy(
+    const NProto::TBlockstoreConfig& startupConfig,
+    NProto::TBlockstoreConfig& runtimeConfig,
+    NConfig::TConfigPreparationDiagnostics& diagnostics) const
+{
+    constexpr TStringBuf startupOnlyFeatures[] = {"FreshBlocksWriter"};
+
+    for (const auto name: startupOnlyFeatures) {
+        // Compare complete definitions without unknown fields. Removing the
+        // dynamic source can reveal a different static definition, so absence
+        // must be checked after source composition.
+        const auto* startup = FindFeature(startupConfig.GetFeatures(), name);
+        const auto* requested = FindFeature(runtimeConfig.GetFeatures(), name);
+        if (!startup && !requested) {
+            continue;
+        }
+        NCloud::NProto::TFeatureConfig baseline;
+        if (startup) {
+            baseline.CopyFrom(*startup);
+            baseline.DiscardUnknownFields();
+            if (requested && google::protobuf::util::MessageDifferencer::Equals(
+                                 baseline,
+                                 *requested))
+            {
+                continue;
+            }
+        }
+        diagnostics.IgnoredElements.push_back({
+            .CollectionPath = "Features.Features[]",
+            .Element = TString(name),
+            .Reason = NConfig::EConfigIgnoreReason::RuntimeUpdateForbidden,
+            .Removed = startup && !requested,
+        });
+
+        // Restore the entire startup record or its absence without changing
+        // other features or their relative order.
+        auto* features = runtimeConfig.MutableFeatures()->MutableFeatures();
+        for (int i = features->size() - 1; i >= 0; --i) {
+            if (features->Get(i).GetName() == name) {
+                if (startup) {
+                    features->Mutable(i)->CopyFrom(baseline);
+                } else {
+                    features->DeleteSubrange(i, 1);
+                }
+            }
+        }
+        if (startup && !requested) {
+            features->Add()->CopyFrom(baseline);
+        }
     }
 }
 
