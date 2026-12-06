@@ -9,11 +9,13 @@ import google.protobuf.text_format as text_format
 
 from library.python.testing.recipe import declare_recipe, set_env
 
+from cloud.filestore.config.rdma_pb2 import TRdmaConfig
 from cloud.filestore.config.server_pb2 import TServerAppConfig, TKikimrServiceConfig
 from cloud.filestore.config.storage_pb2 import TStorageConfig
 from cloud.filestore.config.diagnostics_pb2 import TDiagnosticsConfig
 from cloud.storage.core.protos.authorization_mode_pb2 import EAuthorizationMode
 from cloud.filestore.tests.python.lib.common import shutdown, get_restart_interval
+from cloud.filestore.tests.python.lib.rdma import get_soft_roce_address
 from cloud.filestore.tests.python.lib.server import FilestoreServer, wait_for_filestore_server
 from cloud.filestore.tests.python.lib.daemon_config import FilestoreServerConfigGenerator
 from cloud.storage.core.tools.testing.access_service.lib import AccessService
@@ -44,6 +46,7 @@ def start(argv):
     parser.add_argument("--trace-sampling-rate", action="store", default=None, type=int)
     parser.add_argument("--use-fast-shard-port", action="store_true", default=False)
     parser.add_argument("--bs-failure-probability", action="store", default=None, type=float)
+    parser.add_argument("--rdma-config", action="store", default=None)
     args = parser.parse_args(argv)
 
     ydb = Ydb.from_recipe()
@@ -79,6 +82,13 @@ def start(argv):
                 p.read(),
                 TServerAppConfig())
             server_config.MergeFrom(server_config_patch)
+
+    rdma_config = None
+    if args.rdma_config:
+        with open(common.source_path(args.rdma_config)) as p:
+            rdma_config = text_format.Parse(p.read(), TRdmaConfig())
+        if not rdma_config.Target.Endpoint.Host:
+            rdma_config.Target.Endpoint.Host = get_soft_roce_address()
 
     if server_config.ServerConfig.SharedMemoryBasePath != "":
         shared_memory_base_path = expand_placeholders(
@@ -126,6 +136,7 @@ def start(argv):
         bs_failure_probability=args.bs_failure_probability,
         use_fast_shard_port=args.use_fast_shard_port,
         enable_external_data_channel=args.enable_external_data_channel,
+        rdma_config=rdma_config,
     )
     filestore_configurator.generate_configs(ydb.domains_txt, ydb.names_txt)
 
