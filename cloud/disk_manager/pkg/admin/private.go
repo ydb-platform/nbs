@@ -332,7 +332,37 @@ type retireBaseDisk struct {
 	async         bool
 }
 
-func (c *retireBaseDisk) run() error {
+func (c *retireBaseDisk) makeRequest(
+	sourceSpecified bool,
+) (*api.RetireBaseDiskRequest, error) {
+
+	req := &api.RetireBaseDiskRequest{BaseDiskId: c.baseDiskID}
+	if !sourceSpecified {
+		return req, nil
+	}
+
+	if c.srcDiskID == "" || c.srcDiskZoneID == "" {
+		return nil, fmt.Errorf(
+			"set both --src-disk-id and --src-disk-zone-id",
+		)
+	}
+
+	req.SrcDiskId = &disk_manager.DiskId{
+		ZoneId: c.srcDiskZoneID,
+		DiskId: c.srcDiskID,
+	}
+	return req, nil
+}
+
+func (c *retireBaseDisk) run(cmd *cobra.Command) error {
+	flags := cmd.Flags()
+	sourceSpecified := flags.Changed("src-disk-id") ||
+		flags.Changed("src-disk-zone-id")
+	req, err := c.makeRequest(sourceSpecified)
+	if err != nil {
+		return err
+	}
+
 	ctx := newContext(c.config)
 
 	client, err := internal_client.NewPrivateClientForCLI(ctx, c.config)
@@ -340,14 +370,6 @@ func (c *retireBaseDisk) run() error {
 		return fmt.Errorf("failed to create client: %w", err)
 	}
 	defer client.Close()
-
-	req := &api.RetireBaseDiskRequest{
-		BaseDiskId: c.baseDiskID,
-		SrcDiskId: &disk_manager.DiskId{
-			ZoneId: c.srcDiskZoneID,
-			DiskId: c.srcDiskID,
-		},
-	}
 
 	resp, err := client.RetireBaseDisk(getRequestContext(ctx), req)
 	if err != nil {
@@ -372,7 +394,7 @@ func newRetireBaseDiskCmd(config *client_config.ClientConfig) *cobra.Command {
 		Use:     "retire-base-disk",
 		Aliases: []string{"retire_base_disk"},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return c.run()
+			return c.run(cmd)
 		},
 	}
 
