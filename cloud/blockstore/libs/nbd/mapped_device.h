@@ -11,19 +11,20 @@ namespace NCloud::NBlockStore::NBD {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Mapped devices use NBD directory. E.g. /dev/nbd1 becomes
-// /dev/nbs-mapped-nbd1.
+constexpr TStringBuf DEVICE_MAPPER_PREFIX = "/dev/dm-nbd";
+
+// Create selects device type based on the path. Paths starting with
+// `mappedDevicePrefix` create mapped devices, their backing devices use
+// `nbdDevicePrefix` with the same suffix. Other paths produce raw NBD devices.
 //
-// Create selects device type based on its path. E.g. /dev/nbd1 starts an NBD
-// device and /dev/nbs-mapped-nbd1 starts a mapped device.
-//
-// CreateFree maps new devices only when mapNewDevices is true.
+// CreateFree maps new devices only when `mapNewDevices` is true.
 IDeviceFactoryPtr CreateMappedDeviceFactory(
     TLog log,
     TExecutorPtr executor,
     NDeviceMapper::IDeviceMapperPtr mapper,
     IDeviceFactoryPtr nbdFactory,
     TString nbdDevicePrefix,
+    TString mappedDevicePrefix,
     bool mapNewDevices);
 
 }   // namespace NCloud::NBlockStore::NBD

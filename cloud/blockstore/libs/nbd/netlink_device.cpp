@@ -354,7 +354,7 @@ TString TNetlinkDevice::GetPath() const
     if (DeviceIndex) {
         return TStringBuilder() << DevicePrefix << *DeviceIndex;
     }
-    return "nbd device";
+    return "";
 }
 
 TString TNetlinkDevice::GetDevice() const
@@ -362,7 +362,7 @@ TString TNetlinkDevice::GetDevice() const
     if (DeviceIndex) {
         return TStringBuilder() << "nbd" << *DeviceIndex;
     }
-    return "nbd device";
+    return "";
 }
 
 void TNetlinkDevice::ParseIndex()

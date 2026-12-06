@@ -3,7 +3,6 @@
 #include <cloud/storage/core/libs/coroutine/executor.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
-#include <util/folder/path.h>
 #include <util/generic/yexception.h>
 #include <util/string/builder.h>
 
@@ -12,15 +11,6 @@ namespace NCloud::NBlockStore::NBD {
 using namespace NThreading;
 
 namespace {
-
-////////////////////////////////////////////////////////////////////////////////
-
-TString GetMappedDevicePath(const TString& path)
-{
-    const TFsPath devicePath(path);
-    return (devicePath.Parent() / ("nbs-mapped-" + devicePath.GetName()))
-        .GetPath();
-}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -33,6 +23,8 @@ private:
     TLog Log;
     const NDeviceMapper::IDeviceMapperPtr Mapper;
     const IDevicePtr NbdDevice;
+    const TString NbdDevicePrefix;
+    const TString MappedDevicePrefix;
 
     TFuture<NProto::TError> StartResult;
 
@@ -41,11 +33,15 @@ public:
         TLog log,
         TExecutorPtr executor,
         NDeviceMapper::IDeviceMapperPtr mapper,
-        IDevicePtr nbdDevice)
+        IDevicePtr nbdDevice,
+        TString nbdDevicePrefix,
+        TString mappedDevicePrefix)
         : Executor(std::move(executor))
         , Log(std::move(log))
         , Mapper(std::move(mapper))
         , NbdDevice(std::move(nbdDevice))
+        , NbdDevicePrefix(std::move(nbdDevicePrefix))
+        , MappedDevicePrefix(std::move(mappedDevicePrefix))
     {}
 
     TFuture<NProto::TError> Start() override
@@ -74,7 +70,11 @@ public:
 
     TString GetPath() const override
     {
-        return GetMappedDevicePath(NbdDevice->GetPath());
+        const auto path = NbdDevice->GetPath();
+        Y_ENSURE(
+            path.StartsWith(NbdDevicePrefix),
+            "Unexpected NBD device path: " << path);
+        return MappedDevicePrefix + path.substr(NbdDevicePrefix.size());
     }
 
 private:
@@ -127,7 +127,7 @@ private:
             return nbdStart;
         }
         const auto path = NbdDevice->GetPath();
-        const auto mappedPath = GetMappedDevicePath(path);
+        const auto mappedPath = GetPath();
         STORAGE_INFO("Start mapped device " << mappedPath);
         auto error = WaitFor(Mapper->Create(path, mappedPath));
         if (HasError(error)) {
@@ -143,7 +143,7 @@ private:
     NProto::TError DoStop(bool deleteDevice)
     {
         const auto path = NbdDevice->GetPath();
-        const auto mappedPath = GetMappedDevicePath(path);
+        const auto mappedPath = GetPath();
         STORAGE_INFO(
             "Stop mapped device " << mappedPath
                                   << ": delete_device=" << deleteDevice);
@@ -168,7 +168,7 @@ private:
         if (HasError(error)) {
             return error;
         }
-        const auto mappedPath = GetMappedDevicePath(path);
+        const auto mappedPath = GetPath();
         STORAGE_INFO(
             "Resize mapped device " << mappedPath << " to " << bytes
                                     << " bytes");
@@ -186,7 +186,7 @@ private:
     TLog Log;
     const NDeviceMapper::IDeviceMapperPtr Mapper;
     const IDeviceFactoryPtr NbdFactory;
-    const TString NbdPrefix;
+    const TString NbdDevicePrefix;
     const TString MappedDevicePrefix;
     const bool MapNewDevices;
 
@@ -196,17 +196,22 @@ public:
         TExecutorPtr executor,
         NDeviceMapper::IDeviceMapperPtr mapper,
         IDeviceFactoryPtr nbdFactory,
-        TString nbdPrefix,
+        TString nbdDevicePrefix,
+        TString mappedDevicePrefix,
         bool mapNewDevices)
         : Executor(std::move(executor))
         , Log(std::move(log))
         , Mapper(std::move(mapper))
         , NbdFactory(std::move(nbdFactory))
-        , NbdPrefix(std::move(nbdPrefix))
-        , MappedDevicePrefix(GetMappedDevicePath(NbdPrefix))
+        , NbdDevicePrefix(std::move(nbdDevicePrefix))
+        , MappedDevicePrefix(std::move(mappedDevicePrefix))
         , MapNewDevices(mapNewDevices)
     {
-        Y_ENSURE(NbdPrefix, "Empty NBD device prefix");
+        Y_ENSURE(NbdDevicePrefix, "Empty NBD device prefix");
+        Y_ENSURE(MappedDevicePrefix, "Empty mapped device prefix");
+        Y_ENSURE(
+            NbdDevicePrefix != MappedDevicePrefix,
+            "Device prefixes must differ");
     }
 
     IDevicePtr Create(
@@ -225,14 +230,16 @@ public:
         const auto suffix = devicePath.substr(MappedDevicePrefix.size());
         auto device = NbdFactory->Create(
             address,
-            NbdPrefix + suffix,
+            NbdDevicePrefix + suffix,
             blockCount,
             blockSize);
         return std::make_shared<TMappedDevice>(
             Log,
             Executor,
             Mapper,
-            std::move(device));
+            std::move(device),
+            NbdDevicePrefix,
+            MappedDevicePrefix);
     }
 
     IDevicePtr CreateFree(
@@ -243,7 +250,7 @@ public:
     {
         auto device = NbdFactory->CreateFree(
             address,
-            std::move(devicePrefix),
+            devicePrefix,
             blockCount,
             blockSize);
         if (!MapNewDevices) {
@@ -253,7 +260,9 @@ public:
             Log,
             Executor,
             Mapper,
-            std::move(device));
+            std::move(device),
+            std::move(devicePrefix),
+            MappedDevicePrefix);
     }
 };
 
@@ -267,6 +276,7 @@ IDeviceFactoryPtr CreateMappedDeviceFactory(
     NDeviceMapper::IDeviceMapperPtr mapper,
     IDeviceFactoryPtr nbdFactory,
     TString nbdDevicePrefix,
+    TString mappedDevicePrefix,
     bool mapNewDevices)
 {
     return std::make_shared<TMappedDeviceFactory>(
@@ -275,6 +285,7 @@ IDeviceFactoryPtr CreateMappedDeviceFactory(
         std::move(mapper),
         std::move(nbdFactory),
         std::move(nbdDevicePrefix),
+        std::move(mappedDevicePrefix),
         mapNewDevices);
 }
 

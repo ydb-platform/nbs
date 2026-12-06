@@ -9,6 +9,7 @@
 #include <cloud/blockstore/libs/service/public.h>
 
 #include <cloud/storage/core/libs/common/public.h>
+#include <cloud/storage/core/libs/coroutine/public.h>
 
 #include <cloud/storage/core/libs/grpc/public.h>
 
@@ -44,6 +45,7 @@ private:
     NClient::ISessionPtr Session;
 
     ITaskQueuePtr LongRunningTaskExecutor;
+    TExecutorPtr DeviceExecutor;
 
     IServerPtr NbdServer;
     IDevicePtr NbdDevice;

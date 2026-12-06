@@ -64,6 +64,7 @@ namespace NCloud::NBlockStore {
     xxx(USER_STATS)                                                            \
     xxx(TLS_CERTIFICATE_PROVIDER)                                              \
     xxx(JOURNALLED_DEVICE)                                                     \
+    xxx(DEVICE_MAPPER)                                                         \
 // BLOCKSTORE_COMPONENTS
 
 ////////////////////////////////////////////////////////////////////////////////
