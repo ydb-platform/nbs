@@ -100,25 +100,116 @@ void TDeviceCountersWithPercentiles::Publish(TInstant now)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+void TAgentCounters::TDeviceStateCounters::Register(
+    const NMonitoring::TDynamicCountersPtr& group)
+{
+    DependentDisks = group->GetExpiringCounter("DependentDisks");
+    AllocatedDevices = group->GetExpiringCounter("AllocatedDevices");
+    AllocatedInWarning = group->GetExpiringCounter("AllocatedInWarning");
+    AllocatedInError = group->GetExpiringCounter("AllocatedInError");
+    BrokenDevices = group->GetExpiringCounter("BrokenDevices");
+    KnownDevices = group->GetExpiringCounter("KnownDevices");
+    UnknownDevices = group->GetExpiringCounter("UnknownDevices");
+    FreeDevices = group->GetExpiringCounter("FreeDevices");
+    DirtyDevices = group->GetExpiringCounter("DirtyDevices");
+    ErasingDevices = group->GetExpiringCounter("ErasingDevices");
+    SuspendedDevices = group->GetExpiringCounter("SuspendedDevices");
+}
+
+void TAgentCounters::TDeviceStateCounters::Set(
+    const TDeviceCounterValues& values)
+{
+    DependentDisks->Set(static_cast<i64>(values.DependentDiskIds.size()));
+    AllocatedDevices->Set(values.AllocatedDevices);
+    AllocatedInWarning->Set(values.AllocatedInWarning);
+    AllocatedInError->Set(values.AllocatedInError);
+    BrokenDevices->Set(values.BrokenDevices);
+    KnownDevices->Set(values.KnownDevices);
+    UnknownDevices->Set(values.UnknownDevices);
+    FreeDevices->Set(values.FreeDevices);
+    DirtyDevices->Set(values.DirtyDevices);
+    ErasingDevices->Set(values.ErasingDevices);
+    SuspendedDevices->Set(values.SuspendedDevices);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 void TAgentCounters::Register(
     const NProto::TAgentConfig& agentConfig,
     NMonitoring::TDynamicCountersPtr counters)
 {
-    auto agentCounters = counters->GetSubgroup("agent", agentConfig.GetAgentId());
+    AgentGroup = counters->GetSubgroup("agent", agentConfig.GetAgentId());
 
-    InitErrorsCount.Register(agentCounters, "Errors/Init");
-    TotalCounters.Register(agentCounters);
+    InitErrorsCount.Register(AgentGroup, "Errors/Init");
+    TotalCounters.Register(AgentGroup);
 
     for (auto& deviceConfig: agentConfig.GetDevices()) {
         const auto& deviceName = deviceConfig.GetDeviceName();
         const auto key =
             MakeDeviceCountersKey(agentConfig.GetAgentId(), deviceName);
 
-        DeviceCounters[key].Register(agentCounters->GetSubgroup("device", key));
+        DeviceCounters[key].Register(AgentGroup->GetSubgroup("device", key));
     }
 
-    MeanTimeBetweenFailures =
-        agentCounters->GetCounter("MeanTimeBetweenFailures");
+    MeanTimeBetweenFailures = AgentGroup->GetCounter("MeanTimeBetweenFailures");
+    TotalDeviceStateCounters.Register(AgentGroup);
+    AttachedCount = AgentGroup->GetExpiringCounter("Attached");
+    DetachedCount = AgentGroup->GetExpiringCounter("Detached");
+    AllocatedOnDetachedCount =
+        AgentGroup->GetExpiringCounter("AllocatedDevicesOnDetached");
+}
+
+void TAgentCounters::SetDeviceStateCounters(
+    const TString& agentId,
+    const TCountersByPhysicalDeviceName& countersByPhysicalDeviceName,
+    TPathAttachCounts paths,
+    i64 allocatedOnDetachedCount)
+{
+    AttachedCount->Set(paths.Attached);
+    DetachedCount->Set(paths.Detached + paths.Attaching);
+    AllocatedOnDetachedCount->Set(allocatedOnDetachedCount);
+
+    TDeviceCounterValues total;
+    for (const auto& [deviceName, deviceValues]: countersByPhysicalDeviceName) {
+        auto [it, inserted] = DeviceStateCounters.try_emplace(deviceName);
+        auto& [_, counters] = *it;
+        if (inserted) {
+            counters.Register(AgentGroup->GetSubgroup(
+                "device",
+                MakeDeviceCountersKey(agentId, deviceName)));
+        }
+        counters.Set(deviceValues);
+
+        total.AllocatedDevices += deviceValues.AllocatedDevices;
+        total.AllocatedInWarning += deviceValues.AllocatedInWarning;
+        total.AllocatedInError += deviceValues.AllocatedInError;
+        total.BrokenDevices += deviceValues.BrokenDevices;
+        total.KnownDevices += deviceValues.KnownDevices;
+        total.UnknownDevices += deviceValues.UnknownDevices;
+        total.FreeDevices += deviceValues.FreeDevices;
+        total.DirtyDevices += deviceValues.DirtyDevices;
+        total.ErasingDevices += deviceValues.ErasingDevices;
+        total.SuspendedDevices += deviceValues.SuspendedDevices;
+        const auto& diskIds = deviceValues.DependentDiskIds;
+        total.DependentDiskIds.insert(diskIds.begin(), diskIds.end());
+    }
+    TotalDeviceStateCounters.Set(total);
+
+    for (auto it = DeviceStateCounters.begin();
+         it != DeviceStateCounters.end();)
+    {
+        const auto& [deviceName, _] = *it;
+        if (countersByPhysicalDeviceName.contains(deviceName)) {
+            ++it;
+            continue;
+        }
+
+        const auto key = MakeDeviceCountersKey(agentId, deviceName);
+        if (!DeviceCounters.contains(key)) {
+            AgentGroup->RemoveSubgroup("device", key);
+        }
+        DeviceStateCounters.erase(it++);
+    }
 }
 
 void TAgentCounters::Update(

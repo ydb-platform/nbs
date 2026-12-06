@@ -1879,6 +1879,250 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
         DoShouldUpdateCounters(true);
     }
 
+    Y_UNIT_TEST(ShouldPublishDeviceStateCounters)
+    {
+        TTestExecutor executor;
+        executor.WriteTx([&](TDiskRegistryDatabase db) { db.InitSchema(); });
+
+        auto agent1 = AgentConfig(
+            1,
+            {
+                Device("dev-1", "uuid-1.1", "rack-1"),
+                Device("dev-2", "uuid-1.2", "rack-1"),
+                Device("dev-3", "uuid-1.3", "rack-1"),
+                Device("dev-2", "uuid-1.4", "rack-1"),
+                Device("dev-2", "uuid-1.5", "rack-1"),
+                Device("dev-2", "uuid-1.6", "rack-1"),
+                Device("dev-2", "uuid-1.7", "rack-1"),
+                Device("dev-2", "uuid-1.8", "rack-1"),
+                Device("dev-2", "uuid-1.9", "rack-1"),
+            });
+        agent1.MutableDevices(4)->SetState(NProto::DEVICE_STATE_WARNING);
+        agent1.MutableDevices(7)->SetState(NProto::DEVICE_STATE_WARNING);
+        auto agent2 = AgentConfig(
+            2,
+            {
+                Device("dev-1", "uuid-2.1", "rack-2"),
+            });
+        agent2.SetState(NProto::AGENT_STATE_UNAVAILABLE);
+        auto agent3 = AgentConfig(
+            3,
+            {
+                Device("dev-1", "uuid-3.1", "rack-3"),
+                Device("dev-2", "uuid-3.2", "rack-3"),
+            });
+        agent3.MutableDevices(1)->SetState(NProto::DEVICE_STATE_ERROR);
+        *agent3.AddUnknownDevices() = Device("dev-3", "uuid-3.3", "rack-3");
+
+        auto disks = MirrorDisk("mirror", {{"uuid-1.1"}, {"uuid-2.1"}});
+        disks.push_back(Disk("disk-1", {"uuid-1.2", "uuid-1.3", "uuid-1.4"}));
+        disks.push_back(Disk("disk-2", {"uuid-1.5"}));
+        disks.push_back(ShadowDisk("disk-2", "checkpoint", {"uuid-1.9"}));
+
+        auto monitoring = CreateMonitoringServiceStub();
+        auto diskRegistryGroup =
+            monitoring->GetCounters()
+                ->GetSubgroup("counters", "blockstore")
+                ->GetSubgroup("component", "disk_registry");
+        auto state = TDiskRegistryStateBuilder()
+                         .With(diskRegistryGroup)
+                         .WithKnownAgents({agent1, agent2, agent3})
+                         .WithDisks(std::move(disks))
+                         .WithDirtyDevices(
+                             {TDirtyDevice{"uuid-1.7", {}},
+                              TDirtyDevice{"uuid-1.8", {}}})
+                         .WithSuspendedDevices({"uuid-1.8"})
+                         .Build();
+
+        state->PublishCounters(Now());
+
+        const auto checkCounter = [](const NMonitoring::TDynamicCounters& group,
+                                     const TString& name,
+                                     i64 expected)
+        {
+            const auto counter = group.FindCounter(name);
+            UNIT_ASSERT_C(counter, name);
+            UNIT_ASSERT_VALUES_EQUAL(expected, counter->Val());
+        };
+
+        const auto checkDeviceCounters =
+            [&diskRegistryGroup, &checkCounter]   //
+            (const TString& agentId,
+             const TString& deviceName,
+             const TDeviceCounterValues& expected,
+             i64 expectedDisks = 0,
+             i64 expectedAllocated = 0,
+             i64 expectedKnown = 1)
+        {
+            const auto agentGroup =
+                diskRegistryGroup->FindSubgroup("agent", agentId);
+            UNIT_ASSERT(agentGroup);
+            const auto group =
+                agentGroup->FindSubgroup("device", agentId + ":" + deviceName);
+            UNIT_ASSERT(group);
+            const auto snapshot = group->ReadSnapshot();
+            UNIT_ASSERT(!snapshot.empty());
+            if (expected.UnknownDevices == 0) {
+                UNIT_ASSERT(group->FindCounter("ReadBytes"));
+            }
+
+            checkCounter(*group, "DependentDisks", expectedDisks);
+            checkCounter(*group, "AllocatedDevices", expectedAllocated);
+            UNIT_ASSERT(!group->FindCounter("IsAllocated"));
+            checkCounter(*group, "KnownDevices", expectedKnown);
+            checkCounter(*group, "BrokenDevices", expected.BrokenDevices);
+            checkCounter(*group, "AllocatedInError", expected.AllocatedInError);
+            checkCounter(*group, "UnknownDevices", expected.UnknownDevices);
+        };
+
+        const auto checkAgentCounters = [&diskRegistryGroup, &checkCounter]   //
+            (const TString& agentId,
+             i64 allocated,
+             i64 error,
+             i64 unknown,
+             i64 expectedDisks,
+             i64 expectedKnown)
+        {
+            const auto group =
+                diskRegistryGroup->FindSubgroup("agent", agentId);
+            UNIT_ASSERT(group);
+            checkCounter(*group, "DependentDisks", expectedDisks);
+            checkCounter(*group, "AllocatedDevices", allocated);
+            checkCounter(*group, "BrokenDevices", error);
+            checkCounter(*group, "AllocatedInError", 0);
+            checkCounter(*group, "KnownDevices", expectedKnown);
+            checkCounter(*group, "UnknownDevices", unknown);
+        };
+
+        const auto agent1Counters =
+            diskRegistryGroup->FindSubgroup("agent", agent1.GetAgentId());
+        UNIT_ASSERT(agent1Counters);
+        const auto device2Counters = agent1Counters->FindSubgroup(
+            "device",
+            agent1.GetAgentId() + ":dev-2");
+        UNIT_ASSERT(device2Counters);
+        for (const auto& group: {agent1Counters, device2Counters}) {
+            checkCounter(*group, "FreeDevices", 1);
+            checkCounter(*group, "DirtyDevices", 2);
+            checkCounter(*group, "SuspendedDevices", 1);
+            checkCounter(*group, "ErasingDevices", 1);
+            checkCounter(*group, "AllocatedInWarning", 1);
+        }
+
+        state->SetSuspendSecureErase(true);
+        state->PublishCounters(Now());
+        for (const auto& group: {agent1Counters, device2Counters}) {
+            checkCounter(*group, "DirtyDevices", 2);
+            checkCounter(*group, "ErasingDevices", 0);
+        }
+        state->SetSuspendSecureErase(false);
+
+        checkAgentCounters(agent1.GetAgentId(), 6, 0, 0, 4, 9);
+        checkAgentCounters(agent2.GetAgentId(), 1, 0, 0, 1, 1);
+        checkAgentCounters(agent3.GetAgentId(), 0, 1, 1, 0, 2);
+        checkDeviceCounters(agent1.GetAgentId(), "dev-2", {}, 3, 4, 7);
+        checkDeviceCounters(agent2.GetAgentId(), "dev-1", {}, 1, 1);
+        checkDeviceCounters(agent3.GetAgentId(), "dev-1", {});
+        checkDeviceCounters(agent3.GetAgentId(), "dev-2", {.BrokenDevices = 1});
+        checkDeviceCounters(
+            agent3.GetAgentId(),
+            "dev-3",
+            {.UnknownDevices = 1},
+            0,
+            0,
+            0);
+
+        executor.WriteTx(
+            [&](TDiskRegistryDatabase db)
+            {
+                const auto [target, error] = state->StartForceMigration(
+                    Now(),
+                    db,
+                    "disk-1",
+                    "uuid-1.2",
+                    "uuid-3.1");
+                UNIT_ASSERT_SUCCESS(error);
+                UNIT_ASSERT_VALUES_EQUAL("uuid-3.1", target.GetDeviceUUID());
+            });
+        state->PublishCounters(Now());
+
+        checkAgentCounters(agent1.GetAgentId(), 6, 0, 0, 4, 9);
+        checkAgentCounters(agent3.GetAgentId(), 1, 1, 1, 1, 2);
+        checkDeviceCounters(agent1.GetAgentId(), "dev-2", {}, 3, 4, 7);
+        checkDeviceCounters(agent1.GetAgentId(), "dev-3", {}, 1, 1);
+        checkDeviceCounters(agent3.GetAgentId(), "dev-1", {}, 1, 1);
+
+        executor.WriteTx(
+            [&](TDiskRegistryDatabase db)
+            {
+                UNIT_ASSERT_SUCCESS(FinishDeviceMigration(
+                    *state,
+                    db,
+                    "disk-1",
+                    "uuid-1.2",
+                    "uuid-3.1"));
+            });
+        state->PublishCounters(Now());
+
+        checkAgentCounters(agent1.GetAgentId(), 6, 0, 0, 4, 9);
+        checkAgentCounters(agent3.GetAgentId(), 1, 1, 1, 1, 2);
+        checkDeviceCounters(agent1.GetAgentId(), "dev-2", {}, 3, 4, 7);
+        checkDeviceCounters(agent3.GetAgentId(), "dev-1", {}, 1, 1);
+
+        executor.WriteTx(
+            [&](TDiskRegistryDatabase db)
+            {
+                UNIT_ASSERT_SUCCESS(state->MarkDiskForCleanup(db, "disk-1", 0));
+                UNIT_ASSERT_SUCCESS(state->DeallocateDisk(db, "disk-1", 0));
+            });
+        state->PublishCounters(Now());
+
+        checkAgentCounters(agent1.GetAgentId(), 3, 0, 0, 3, 9);
+        checkAgentCounters(agent3.GetAgentId(), 0, 1, 1, 0, 2);
+        checkDeviceCounters(agent1.GetAgentId(), "dev-2", {}, 2, 2, 7);
+        checkDeviceCounters(agent3.GetAgentId(), "dev-1", {});
+
+        executor.WriteTx(
+            [&](TDiskRegistryDatabase db)
+            {
+                TVector<TString> affectedDisks;
+                UNIT_ASSERT_SUCCESS(state->UpdateAgentState(
+                    db,
+                    agent1.GetAgentId(),
+                    NProto::AGENT_STATE_WARNING,
+                    Now(),
+                    "test",
+                    affectedDisks));
+            });
+        state->PublishCounters(Now());
+
+        checkCounter(*agent1Counters, "AllocatedInWarning", 3);
+        checkCounter(*device2Counters, "AllocatedInWarning", 2);
+
+        executor.WriteTx(
+            [&](TDiskRegistryDatabase db)
+            {
+                TString affectedDisk;
+                UNIT_ASSERT_SUCCESS(state->UpdateDeviceState(
+                    db,
+                    "uuid-1.5",
+                    NProto::DEVICE_STATE_ERROR,
+                    Now(),
+                    "test",
+                    affectedDisk));
+            });
+        state->PublishCounters(Now());
+
+        checkCounter(*agent1Counters, "AllocatedInError", 1);
+        checkDeviceCounters(
+            agent1.GetAgentId(),
+            "dev-2",
+            {.AllocatedInError = 1, .BrokenDevices = 1},
+            2,
+            2,
+            7);
+    }
+
     Y_UNIT_TEST(ShouldRejectBrokenStats)
     {
         TTestExecutor executor;
@@ -1989,8 +2233,17 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
             UNIT_ASSERT_VALUES_EQUAL(4_KB, readBytes->Val());
         }
 
-        // no metrics for the unknown device
-        UNIT_ASSERT(!counters->FindSubgroup("device", "agent-1001:dev-2"));
+        {
+            auto device = counters->FindSubgroup("device", "agent-1001:dev-2");
+            UNIT_ASSERT(device);
+
+            auto unknownDevices = device->FindCounter("UnknownDevices");
+            UNIT_ASSERT(unknownDevices);
+            UNIT_ASSERT_VALUES_EQUAL(1, unknownDevices->Val());
+
+            UNIT_ASSERT(!device->FindCounter("ReadCount"));
+            UNIT_ASSERT(!device->FindCounter("ReadBytes"));
+        }
 
         {
             auto device = counters->FindSubgroup("device", "agent-1001:dev-3");
