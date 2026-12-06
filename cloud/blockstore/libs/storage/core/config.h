@@ -231,6 +231,7 @@ public:
     // match.
     [[nodiscard]] static NCloud::NProto::TError VerifyParameterMarkers();
 
+public:
     // Create a config with:
     //  - RO and RW values from 'storageServiceConfig'
     //  - feature rules from 'featuresConfig'
@@ -284,14 +285,6 @@ public:
     // absent RW fields. RO values remain unchanged, even if 'config' contains
     // different RO values. Concurrent updates are serialized.
     void SetRwStorageConfig(TStorageServiceConfigPtr config);
-
-    // Apply 'patch' to the RW proto of 'config'.
-    // 'config' is returned if the proto is unchanged. Otherwise a new instance
-    // is created from the patched proto, with feature rules and ICB controls
-    // shared with 'config'.
-    [[nodiscard]] static TStorageConfigPtr Merge(
-        TStorageConfigPtr config,
-        const NProto::TStorageServiceConfig& patch);
 
     [[nodiscard]] TValueByName GetValueByName(const TString& name) const;
 
