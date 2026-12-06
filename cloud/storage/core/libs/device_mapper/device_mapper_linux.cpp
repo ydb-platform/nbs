@@ -19,7 +19,7 @@
 #include <cstring>
 #include <optional>
 
-namespace NCloud::DM {
+namespace NCloud::NDeviceMapper {
 
 using namespace NThreading;
 
@@ -38,8 +38,12 @@ constexpr size_t BUFFER_SIZE = 4096;
         const int systemError = LastSystemError();                             \
         char systemErrorText[1024] = {};                                       \
         LastSystemErrorText(                                                   \
-            systemErrorText, sizeof(systemErrorText) - 1, systemError);        \
-        THROW_SERVICE_ERROR(E_FAIL, stream << ": " << systemErrorText);        \
+            systemErrorText,                                                   \
+            sizeof(systemErrorText) - 1,                                       \
+            systemError);                                                      \
+        THROW_SERVICE_ERROR(                                                   \
+            MAKE_SYSTEM_ERROR(systemError),                                    \
+            stream << ": " << systemErrorText);                                \
     } while (false)
 
 struct TRequest
@@ -93,11 +97,16 @@ struct TDeviceInfo
     bool ReadOnly = false;
 };
 
-TDeviceInfo MakeDeviceIdentity(
-    const TString& path,
-    const TString& mappedPath,
-    const struct stat& st)
+TDeviceInfo GetDeviceInfo(const TString& path, const TString& mappedPath)
 {
+    TFileHandle device(path, OpenExisting | RdOnly);
+    if (!device.IsOpen()) {
+        THROW_SYSTEM_ERROR("Cannot open " << path);
+    }
+    struct stat st = {};
+    if (fstat(device, &st) < 0) {
+        THROW_SYSTEM_ERROR("Cannot stat " << path);
+    }
     if (!S_ISBLK(st.st_mode)) {
         THROW_SERVICE_ERROR(E_ARGUMENT, "Not a block device: " << path);
     }
@@ -109,36 +118,13 @@ TDeviceInfo MakeDeviceIdentity(
                 << "nbs-" << major(st.st_rdev) << "-" << minor(st.st_rdev);
     info.Parameters = TStringBuilder()
                       << major(st.st_rdev) << ":" << minor(st.st_rdev) << " 0";
-    return info;
-}
-
-TDeviceInfo GetDeviceIdentity(const TString& path, const TString& mappedPath)
-{
-    struct stat st = {};
-    if (stat(path.c_str(), &st) < 0) {
-        THROW_SYSTEM_ERROR("Cannot stat " << path);
-    }
-    return MakeDeviceIdentity(path, mappedPath, st);
-}
-
-TDeviceInfo GetDeviceInfo(const TString& path, const TString& mappedPath)
-{
-    TFileHandle device(path, OpenExisting | RdOnly);
-    if (!device.IsOpen()) {
-        THROW_SYSTEM_ERROR("Cannot open " << path);
-    }
-    struct stat st = {};
-    if (fstat(device, &st) < 0) {
-        THROW_SYSTEM_ERROR("Cannot stat " << path);
-    }
-    auto info = MakeDeviceIdentity(path, mappedPath, st);
 
     if (ioctl(device, BLKGETSIZE64, &info.Size) < 0) {
         THROW_SYSTEM_ERROR("Cannot get size of " << path);
     }
     if (!info.Size || info.Size % SECTOR_SIZE) {
         THROW_SERVICE_ERROR(
-            E_FAIL, "Invalid device size: " << info.Size);
+            E_INVALID_STATE, "Invalid device size: " << info.Size);
     }
     int readOnly = 0;
     if (ioctl(device, BLKROGET, &readOnly) < 0) {
@@ -289,32 +275,16 @@ public:
         const TString& path,
         const TString& mappedPath) override
     {
-        return MakeFuture()
-            .Apply([=, self = shared_from_this()](const auto&) {
-                return self->Executor->Execute([=] {
-                    self->DoCreate(path, mappedPath);
-                    return NProto::TError();
-                });
-            })
-            .Apply([](const auto& result) {
-                return ExtractResponse(result);
-            });
+        return Execute([=, self = shared_from_this()] {
+            self->DoCreate(path, mappedPath);
+        });
     }
 
-    TFuture<NProto::TError> Remove(
-        const TString& path,
-        const TString& mappedPath) override
+    TFuture<NProto::TError> Remove(const TString& mappedPath) override
     {
-        return MakeFuture()
-            .Apply([=, self = shared_from_this()](const auto&) {
-                return self->Executor->Execute([=] {
-                    self->DoRemove(path, mappedPath);
-                    return NProto::TError();
-                });
-            })
-            .Apply([](const auto& result) {
-                return ExtractResponse(result);
-            });
+        return Execute([=, self = shared_from_this()] {
+            self->DoRemove(mappedPath);
+        });
     }
 
     TFuture<NProto::TError> Resize(
@@ -322,19 +292,25 @@ public:
         const TString& mappedPath,
         ui64 bytes) override
     {
-        return MakeFuture()
-            .Apply([=, self = shared_from_this()](const auto&) {
-                return self->Executor->Execute([=] {
-                    self->DoResize(path, mappedPath, bytes);
-                    return NProto::TError();
-                });
-            })
-            .Apply([](const auto& result) {
-                return ExtractResponse(result);
-            });
+        return Execute([=, self = shared_from_this()] {
+            self->DoResize(path, mappedPath, bytes);
+        });
     }
 
 private:
+    template <typename F>
+    TFuture<NProto::TError> Execute(F func)
+    {
+        return SafeAsyncExecute([&] {
+            return Executor->Execute([func = std::move(func)] {
+                return SafeExecute<NProto::TError>([&] {
+                    func();
+                    return NProto::TError();
+                });
+            });
+        });
+    }
+
     void DoCreate(const TString& path, const TString& mappedPath)
     {
         const auto info = GetDeviceInfo(path, mappedPath);
@@ -370,20 +346,19 @@ private:
         }
     }
 
-    void DoRemove(const TString& path, const TString& mappedPath)
+    void DoRemove(const TString& mappedPath)
     {
-        const auto info = GetDeviceIdentity(path, mappedPath);
         TFileHandle control(ControlPath, OpenExisting | RdWr);
         if (!control.IsOpen()) {
             THROW_SYSTEM_ERROR("Cannot open " << ControlPath);
         }
-        if (GetStatus(control, info)) {
-            // We don't use deferred removal, so busy mapping removal will fail.
-            TRequest remove({}, info.Uuid);
-            remove.Submit(control, DM_DEV_REMOVE);
+        // We don't use deferred removal, so removing a busy mapping will fail.
+        TRequest remove(TFsPath(mappedPath).GetName());
+        if (ioctl(control, DM_DEV_REMOVE, remove.Data.data()) < 0 && errno != ENXIO) {
+            THROW_SYSTEM_ERROR("Cannot remove the mapping " << mappedPath);
         }
-        if (unlink(info.Path.c_str()) < 0 && errno != ENOENT) {
-            THROW_SYSTEM_ERROR("Cannot remove " << info.Path);
+        if (unlink(mappedPath.c_str()) < 0 && errno != ENOENT) {
+            THROW_SYSTEM_ERROR("Cannot remove " << mappedPath);
         }
     }
 
@@ -418,4 +393,4 @@ IDeviceMapperPtr CreateDeviceMapper(TString controlPath)
     return std::make_shared<TDeviceMapper>(std::move(controlPath));
 }
 
-}   // namespace NCloud::DM
+}   // namespace NCloud::NDeviceMapper

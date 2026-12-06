@@ -23,7 +23,7 @@
 #include <cstddef>
 #include <cstring>
 
-namespace NCloud::DM {
+namespace NCloud::NDeviceMapper {
 
 namespace {
 
@@ -322,14 +322,14 @@ TEST_F(TDeviceMapperTest, ShouldKeepBusyMappingAndRemoveItAfterClose)
     {
         TFile device(MappedPath, OpenExisting | RdWr);
         const auto error =
-            Mapper->Remove(Path, MappedPath).GetValue(REQUEST_TIMEOUT);
-        ASSERT_EQ(E_FAIL, error.GetCode()) << FormatError(error);
+            Mapper->Remove(MappedPath).GetValue(REQUEST_TIMEOUT);
+        ASSERT_EQ(MAKE_SYSTEM_ERROR(EBUSY), error.GetCode()) << FormatError(error);
         ASSERT_NO_FATAL_FAILURE(CheckMappingExists(true));
         ASSERT_TRUE(TFsPath(MappedPath).Exists());
         ASSERT_NO_FATAL_FAILURE(CheckIO(device));
     }
 
-    ASSERT_TRUE(IsSuccess(Mapper->Remove(Path, MappedPath)));
+    ASSERT_TRUE(IsSuccess(Mapper->Remove(MappedPath)));
     ASSERT_NO_FATAL_FAILURE(CheckMappingExists(false));
     ASSERT_FALSE(TFsPath(MappedPath).Exists());
 }
@@ -349,7 +349,7 @@ TEST_F(TDeviceMapperTest, ShouldRecreateMissingNode)
     }
 
     ASSERT_EQ(0, unlink(MappedPath.c_str())) << strerror(errno);
-    ASSERT_TRUE(IsSuccess(Mapper->Remove(Path, MappedPath)));
+    ASSERT_TRUE(IsSuccess(Mapper->Remove(MappedPath)));
     ASSERT_NO_FATAL_FAILURE(CheckMappingExists(false));
 }
 
@@ -426,23 +426,22 @@ TEST_F(TDeviceMapperTest, ShouldRejectResizeWithoutMapping)
 
 TEST_F(TDeviceMapperTest, ShouldRemoveMappingIdempotently)
 {
-    ASSERT_TRUE(IsSuccess(Mapper->Create(Path, MappedPath)));
-    ASSERT_TRUE(IsSuccess(Mapper->Remove(Path, MappedPath)));
-    ASSERT_TRUE(IsSuccess(Mapper->Remove(Path, MappedPath)));
+    ASSERT_NO_FATAL_FAILURE(CreateEmptyMapping("unrelated-uuid"));
+    ASSERT_TRUE(IsSuccess(Mapper->Remove(MappedPath)));
+    ASSERT_TRUE(IsSuccess(Mapper->Remove(MappedPath)));
     ASSERT_NO_FATAL_FAILURE(CheckMappingExists(false));
     ASSERT_FALSE(TFsPath(MappedPath).Exists());
 }
 
-TEST_F(TDeviceMapperTest, ShouldRemoveMappingWithZeroBackingCapacity)
+TEST_F(TDeviceMapperTest, ShouldRemoveMappingWithoutBackingNode)
 {
-    ASSERT_TRUE(IsSuccess(Mapper->Create(Path, MappedPath)));
-    Backing.Resize(0);
-    ASSERT_EQ(0, ioctl(Loop, LOOP_SET_CAPACITY, 0)) << strerror(errno);
-    ui64 size = DEVICE_SIZE;
-    ASSERT_EQ(0, ioctl(Loop, BLKGETSIZE64, &size)) << strerror(errno);
-    ASSERT_EQ(0u, size);
+    const auto path = (DeviceDir / "backing").GetPath();
+    ASSERT_EQ(0, mknod(path.c_str(), S_IFBLK | 0600, BackingDevice))
+        << strerror(errno);
+    ASSERT_TRUE(IsSuccess(Mapper->Create(path, MappedPath)));
+    ASSERT_EQ(0, unlink(path.c_str())) << strerror(errno);
 
-    ASSERT_TRUE(IsSuccess(Mapper->Remove(Path, MappedPath)));
+    ASSERT_TRUE(IsSuccess(Mapper->Remove(MappedPath)));
     ASSERT_NO_FATAL_FAILURE(CheckMappingExists(false));
     ASSERT_FALSE(TFsPath(MappedPath).Exists());
 }
@@ -530,13 +529,6 @@ TEST_F(TDeviceMapperTest, ShouldRejectUnrelatedMapping)
         << FormatError(resizeError);
     ASSERT_NO_FATAL_FAILURE(CheckMappingUnchanged(before));
     ASSERT_TRUE(TFsPath(MappedPath).Exists());
-
-    const auto removeError =
-        Mapper->Remove(Path, MappedPath).GetValue(REQUEST_TIMEOUT);
-    ASSERT_EQ(E_INVALID_STATE, removeError.GetCode())
-        << FormatError(removeError);
-    ASSERT_NO_FATAL_FAILURE(CheckMappingUnchanged(before));
-    ASSERT_TRUE(TFsPath(MappedPath).Exists());
 }
 
 TEST_F(TDeviceMapperTest, ShouldRejectUnexpectedActiveTable)
@@ -591,4 +583,4 @@ TEST_F(TDeviceMapperTest, ShouldPreserveReadOnlyState)
     ASSERT_NO_FATAL_FAILURE(CheckData(device));
 }
 
-}   // namespace NCloud::DM
+}   // namespace NCloud::NDeviceMapper
