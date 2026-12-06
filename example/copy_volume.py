@@ -127,6 +127,11 @@ def make_copy_info(volume, opts):
     return copy
 
 
+def read_proto_response_code(response):
+    match = re.search(r'^Error\s*\{\s*Code:\s*(\d+)', response, re.MULTILINE)
+    return int(match.group(1)) if match else 0
+
+
 def create_disk(dst, tags, apply, source_encryption):
     mode = source_encryption.get("Mode", NO_ENCRYPTION)
     if mode not in (NO_ENCRYPTION, ENCRYPTION_AES_XTS):
@@ -148,6 +153,15 @@ def create_disk(dst, tags, apply, source_encryption):
         ("TabletVersion", "tablet-version", dst["tabletVersion"]),
         ("TagsStr", "tags", tags),
     ]
+    if "baseDiskId" in dst:
+        fields.extend([
+            ("BaseDiskId", "base-disk-id", dst["baseDiskId"]),
+            (
+                "BaseDiskCheckpointId",
+                "base-disk-checkpoint-id",
+                dst["baseDiskCheckpointId"],
+            ),
+        ])
     if dst["placementGroupId"] != '':
         fields.append(("PlacementGroupId", "placement-group-id", dst["placementGroupId"]))
     if dst["placementPartitionIndex"] != '':
@@ -186,8 +200,7 @@ def create_disk(dst, tags, apply, source_encryption):
 
     response = exec(cmd, request)
     # Proto mode reports RPC errors in the response despite exiting zero.
-    error = re.search(r'^Error\s*\{\s*Code:\s*(\d+)', response, re.MULTILINE)
-    if error and int(error.group(1)) & (1 << 31):
+    if read_proto_response_code(response) & (1 << 31):
         raise RuntimeError(f'CreateVolume failed for {dst["diskId"]}: {response}')
 
     # CreateVolume may reuse an existing disk without comparing encryption.

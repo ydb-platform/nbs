@@ -158,6 +158,13 @@ ssh -L 8766:localhost:8766 <vm_ip>
   Add `--cell2` for port 18679 instead of 8679; `QEMU_SSH_PORT` overrides
   either default. The script prepares and removes a private copy of the test key.
 - `copy_volume.py` exercises volume links to copy a volume.
+- `copy_overlay_volume.py` creates a fresh overlay target on the source's base disk and checkpoint, then copies it using a volume link. Run it from `example/`.
+
+  ```bash
+  python3 copy_overlay_volume.py --disk-id overlay0 --apply
+  ```
+
+  Omit `--apply` to print the planned commands.
 - `cleanup.sh` removes generated configs, backups, and runtime symlinks. Stop all
   processes first. The persistent files in `$PERSISTENT_TMP_DIR` remain on disk.
 
