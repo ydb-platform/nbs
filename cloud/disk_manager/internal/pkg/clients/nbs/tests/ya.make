@@ -8,6 +8,7 @@ INCLUDE(${ARCADIA_ROOT}/cloud/disk_manager/test/recipe/recipe.inc)
 GO_XTEST_SRCS(
     checkpoint_consistency_test.go
     client_test.go
+    volume_link_test.go
 )
 
 SIZE(MEDIUM)
