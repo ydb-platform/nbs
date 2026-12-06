@@ -52,6 +52,15 @@ namespace NCloud::NBlockStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Response protocol of an in-flight link request; never stored in the DB.
+enum class ELinkUpdateReplyProtocol
+{
+    Volume,
+    Service,
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 struct TTxVolume
 {
     //
@@ -838,10 +847,16 @@ struct TTxVolume
     {
         const TRequestInfoPtr RequestInfo;
         const TLeaderDiskInfo Leader;
+        const ELinkUpdateReplyProtocol ReplyProtocol;
 
-        TUpdateLeader(TRequestInfoPtr requestInfo, TLeaderDiskInfo leader)
+        TUpdateLeader(
+            TRequestInfoPtr requestInfo,
+            TLeaderDiskInfo leader,
+            ELinkUpdateReplyProtocol replyProtocol =
+                ELinkUpdateReplyProtocol::Volume)
             : RequestInfo(std::move(requestInfo))
             , Leader(std::move(leader))
+            , ReplyProtocol(replyProtocol)
         {}
 
         void Clear()
@@ -858,10 +873,16 @@ struct TTxVolume
     {
         const TRequestInfoPtr RequestInfo;
         const TLeaderFollowerLink Link;
+        const ELinkUpdateReplyProtocol ReplyProtocol;
 
-        TRemoveLeader(TRequestInfoPtr requestInfo, TLeaderFollowerLink link)
+        TRemoveLeader(
+            TRequestInfoPtr requestInfo,
+            TLeaderFollowerLink link,
+            ELinkUpdateReplyProtocol replyProtocol =
+                ELinkUpdateReplyProtocol::Volume)
             : RequestInfo(std::move(requestInfo))
             , Link(std::move(link))
+            , ReplyProtocol(replyProtocol)
         {}
 
         void Clear()

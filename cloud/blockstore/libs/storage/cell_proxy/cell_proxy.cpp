@@ -37,6 +37,7 @@ struct TEvPrivate
         EvConnectionCreated = TBlockStorePrivateEvents::CELLS_PROXY_START,
         EvDescribeVolumeCompleted,
         EvExecuteActionCompleted,
+        EvUpdateLinkOnFollowerCompleted,
         EvEnd
     };
 
@@ -138,6 +139,44 @@ struct TExecuteActionMethod
         return std::make_unique<TResponseEvent>(
             response.GetError(),
             std::move(*response.MutableOutput()));
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TUpdateLinkOnFollowerMethod
+{
+    using TRequest = TEvCellProxy::TUpdateLinkOnFollowerRequest;
+    using TResponse = NProto::TUpdateLinkOnFollowerResponse;
+    using TResponseEvent = TEvCellProxy::TEvUpdateLinkOnFollowerResponse;
+    using TCompletionEvent = TEvPrivate::TEvRequestCompleted<
+        TResponse,
+        TEvPrivate::EvUpdateLinkOnFollowerCompleted>;
+
+    static constexpr TStringBuf Name = "UpdateLinkOnFollower";
+
+    static auto Execute(
+        IBlockStore& service,
+        TCallContextPtr callContext,
+        TRequest& request,
+        const NProto::THeaders& headers)
+    {
+        auto record = std::make_shared<NProto::TUpdateLinkOnFollowerRequest>(
+            std::move(request.Record));
+        auto* forwardedHeaders = record->MutableHeaders();
+        forwardedHeaders->ClearInternal();
+        forwardedHeaders->MergeFrom(headers);
+        if (!forwardedHeaders->GetRequestId()) {
+            forwardedHeaders->SetRequestId(callContext->RequestId);
+        }
+        return service.UpdateLinkOnFollower(
+            std::move(callContext),
+            std::move(record));
+    }
+
+    static auto MakeResponse(TResponse response)
+    {
+        return std::make_unique<TResponseEvent>(std::move(response));
     }
 };
 
@@ -466,12 +505,58 @@ private:
                 msg->Timeout));
     }
 
+    void HandleUpdateLinkOnFollower(
+        const TEvCellProxy::TEvUpdateLinkOnFollowerRequest::TPtr& ev,
+        const TActorContext& ctx)
+    {
+        auto* msg = ev->Get();
+        NProto::TError error;
+        if (!CellManager) {
+            error = MakeError(E_REJECTED, "CellProxy is not initialized");
+        } else if (
+            !msg->CellId || !msg->Record.GetDiskId() ||
+            msg->Timeout <= TDuration::Zero())
+        {
+            error = MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "CellId, DiskId and a positive timeout are required: "
+                    << "CellId=\"" << msg->CellId << "\", DiskId=\""
+                    << msg->Record.GetDiskId()
+                    << "\", Timeout=" << FormatDuration(msg->Timeout));
+        } else if (msg->Timeout > MaxRequestTimeout) {
+            error = MakeError(
+                E_ARGUMENT,
+                TStringBuilder() << "Timeout " << FormatDuration(msg->Timeout)
+                                 << " exceeds the uint32 millisecond limit");
+        }
+        if (HasError(error)) {
+            NCloud::Reply(
+                ctx,
+                *ev,
+                std::make_unique<TEvCellProxy::TEvUpdateLinkOnFollowerResponse>(
+                    error));
+            return;
+        }
+        NCloud::Register<TCellRequestActor<TUpdateLinkOnFollowerMethod>>(
+            ctx,
+            CellManager,
+            CreateRequestInfo(ev->Sender, ev->Cookie, msg->CallContext),
+            TEvCellProxy::TUpdateLinkOnFollowerRequest(
+                std::move(msg->CellId),
+                std::move(msg->Record),
+                msg->Timeout));
+    }
+
     STFUNC(StateWork)
     {
         switch (ev->GetTypeRewrite()) {
             HFunc(TEvCellProxy::TEvInitializeRequest, HandleInitialize);
             HFunc(TEvCellProxy::TEvDescribeVolumeRequest, HandleDescribeVolume);
             HFunc(TEvCellProxy::TEvExecuteActionRequest, HandleExecuteAction);
+            HFunc(
+                TEvCellProxy::TEvUpdateLinkOnFollowerRequest,
+                HandleUpdateLinkOnFollower);
             CFunc(TEvents::TEvPoisonPill::EventType, Die);
             default:
                 HandleUnexpectedEvent(

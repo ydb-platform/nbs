@@ -971,6 +971,7 @@ bool TVolumeActor::HandleRequests(STFUNC_SIG)
         BLOCKSTORE_VOLUME_REQUESTS_FWD_SERVICE(
             BLOCKSTORE_HANDLE_REQUEST,
             TEvService)
+        BLOCKSTORE_HANDLE_REQUEST(UpdateLinkOnFollower, TEvService)
 
         BLOCKSTORE_VOLUME_HANDLED_RESPONSES(
             BLOCKSTORE_HANDLE_RESPONSE,
@@ -996,6 +997,7 @@ bool TVolumeActor::RejectRequests(STFUNC_SIG)
         BLOCKSTORE_VOLUME_REQUESTS_FWD_SERVICE(
             BLOCKSTORE_REJECT_REQUEST,
             TEvService)
+        BLOCKSTORE_REJECT_REQUEST(UpdateLinkOnFollower, TEvService)
 
         BLOCKSTORE_VOLUME_HANDLED_RESPONSES(
             BLOCKSTORE_IGNORE_RESPONSE,

@@ -416,6 +416,9 @@ struct TEvService
         EvSetVhostDiscardFlagRequest = EvExtBegin + 1,
         EvSetVhostDiscardFlagResponse = EvExtBegin + 2,
 
+        EvUpdateLinkOnFollowerRequest = EvExtBegin + 3,
+        EvUpdateLinkOnFollowerResponse = EvExtBegin + 4,
+
         EvEnd
     };
 

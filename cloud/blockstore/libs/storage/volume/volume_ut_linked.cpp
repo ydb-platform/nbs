@@ -846,6 +846,159 @@ Y_UNIT_TEST_SUITE(TUpdateLinkOnFollowerTest)
         requestLink.LeaderDiskId = "another-leader";
         env.CheckCompletion(requestLink);
     }
+
+    Y_UNIT_TEST(ShouldKeepReplyProtocolsDuringConcurrentUnlink)
+    {
+        // Native peers keep their published IDs; the service protocol is
+        // distinct.
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(TBlockStoreEvents::VOLUME_START + 69),
+            static_cast<ui32>(
+                TEvVolume::TEvUpdateLinkOnFollowerRequest::EventType));
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(TBlockStoreEvents::VOLUME_START + 70),
+            static_cast<ui32>(
+                TEvVolume::TEvUpdateLinkOnFollowerResponse::EventType));
+        UNIT_ASSERT(
+            static_cast<ui32>(
+                TEvService::TEvUpdateLinkOnFollowerRequest::EventType) !=
+            static_cast<ui32>(
+                TEvVolume::TEvUpdateLinkOnFollowerRequest::EventType));
+        UNIT_ASSERT(
+            static_cast<ui32>(
+                TEvService::TEvUpdateLinkOnFollowerResponse::EventType) !=
+            static_cast<ui32>(
+                TEvVolume::TEvUpdateLinkOnFollowerResponse::EventType));
+
+        for (const bool serviceCreate: {false, true}) {
+            auto runtime = PrepareTestActorRuntime();
+            TVolumeClient volume(*runtime);
+            volume.UpdateVolumeConfig();
+            volume.WaitReady();
+
+            struct TReply
+            {
+                ui32 EventType;
+                ui32 Status;
+            };
+
+            bool holdCommits = true;
+            TVector<std::unique_ptr<IEventHandle>> commits;
+            THashMap<ui64, TReply> replies;
+            runtime->SetEventFilter(
+                [&](auto&, TAutoPtr<IEventHandle>& event)
+                {
+                    const auto type = event->GetTypeRewrite();
+                    if (holdCommits && type == TEvTablet::EvCommitResult &&
+                        event->Get<TEvTablet::TEvCommitResult>()->TabletID ==
+                            TestVolumeTablets[0])
+                    {
+                        commits.emplace_back(event.Release());
+                        return true;
+                    }
+                    if (event->Recipient == volume.GetSender()) {
+                        if (type == TEvVolume::EvUpdateLinkOnFollowerResponse) {
+                            replies[event->Cookie] = {
+                                type,
+                                event
+                                    ->Get<TEvVolume::
+                                              TEvUpdateLinkOnFollowerResponse>()
+                                    ->GetStatus()};
+                            return true;
+                        }
+                        if (type ==
+                            TEvService::EvUpdateLinkOnFollowerResponse) {
+                            replies[event->Cookie] = {
+                                type,
+                                event
+                                    ->Get<TEvService::
+                                              TEvUpdateLinkOnFollowerResponse>()
+                                    ->GetStatus()};
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+            auto sendUpdate =
+                [&](bool service, NProto::ELinkAction action, ui64 cookie)
+            {
+                NProto::TUpdateLinkOnFollowerRequest record;
+                record.SetDiskId("vol0");
+                record.SetLeaderDiskId("source");
+                record.SetLeaderCellId("cell-a");
+                record.SetFollowerCellId("cell-b");
+                record.SetLinkUUID("test-link");
+                record.SetAction(action);
+                if (service) {
+                    auto request = std::make_unique<
+                        TEvService::TEvUpdateLinkOnFollowerRequest>();
+                    request->Record = record;
+                    volume.SendToPipe(std::move(request), cookie);
+                } else {
+                    auto request = std::make_unique<
+                        TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+                    request->Record = record;
+                    volume.SendToPipe(std::move(request), cookie);
+                }
+            };
+            auto checkReply = [&](ui64 cookie, bool service, ui32 status)
+            {
+                TDispatchOptions options;
+                options.CustomFinalCondition = [&]
+                {
+                    return replies.contains(cookie);
+                };
+                runtime->DispatchEvents(options, TDuration::Seconds(5));
+                UNIT_ASSERT_C(replies.contains(cookie), cookie);
+                const auto& reply = replies.at(cookie);
+                const ui32 expectedType =
+                    service ? static_cast<ui32>(
+                                  TEvService::EvUpdateLinkOnFollowerResponse)
+                            : static_cast<ui32>(
+                                  TEvVolume::EvUpdateLinkOnFollowerResponse);
+                UNIT_ASSERT_VALUES_EQUAL(expectedType, reply.EventType);
+                UNIT_ASSERT_VALUES_EQUAL(status, reply.Status);
+            };
+
+            sendUpdate(serviceCreate, NProto::LINK_ACTION_CREATE, 1);
+            TDispatchOptions options;
+            options.CustomFinalCondition = [&]
+            {
+                return !commits.empty();
+            };
+            runtime->DispatchEvents(options, TDuration::Seconds(5));
+            UNIT_ASSERT(!commits.empty());
+            UNIT_ASSERT(replies.empty());
+
+            // Cancel with the other protocol while CREATE waits for commit.
+            sendUpdate(!serviceCreate, NProto::LINK_ACTION_DESTROY, 2);
+            // A native request sent afterwards ensures removal was processed.
+            sendUpdate(false, NProto::LINK_ACTION_COMPLETED, 3);
+            checkReply(3, false, E_CANCELLED);
+            UNIT_ASSERT(!replies.contains(1));
+            UNIT_ASSERT(!replies.contains(2));
+
+            holdCommits = false;
+            for (auto& commit: commits) {
+                runtime->Send(commit.release());
+            }
+            checkReply(1, serviceCreate, E_CANCELLED);
+            checkReply(2, !serviceCreate, S_OK);
+
+            // Success and immediate idempotent replies keep their own protocol
+            // too.
+            sendUpdate(serviceCreate, NProto::LINK_ACTION_CREATE, 4);
+            checkReply(4, serviceCreate, S_OK);
+            sendUpdate(!serviceCreate, NProto::LINK_ACTION_DESTROY, 5);
+            checkReply(5, !serviceCreate, S_OK);
+            sendUpdate(!serviceCreate, NProto::LINK_ACTION_DESTROY, 6);
+            checkReply(6, !serviceCreate, S_ALREADY);
+            // Service completion stays unsupported even if the event bypasses
+            // Service.
+            sendUpdate(true, NProto::LINK_ACTION_COMPLETED, 7);
+            checkReply(7, true, E_NOT_IMPLEMENTED);
+        }
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -8,6 +8,8 @@
 #include <cloud/blockstore/libs/storage/core/probes.h>
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
 
+#include <util/string/builder.h>
+
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
@@ -240,5 +242,54 @@ BLOCKSTORE_FORWARD_REQUEST(ReadBlocksLocal,     TEvService)
 BLOCKSTORE_FORWARD_REQUEST(WriteBlocksLocal,    TEvService)
 
 #undef BLOCKSTORE_FORWARD_REQUEST
+
+////////////////////////////////////////////////////////////////////////////////
+
+void TServiceActor::HandleUpdateLinkOnFollower(
+    const TEvService::TEvUpdateLinkOnFollowerRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    // Validate the external entry only. Native same-cell callers still send
+    // their requests directly to VolumeProxy.
+    auto& record = ev->Get()->Record;
+    NProto::TError error;
+    if (!record.GetDiskId() || !record.GetLinkUUID() ||
+        !record.GetLeaderDiskId() || !record.GetLeaderCellId() ||
+        !record.GetFollowerCellId())
+    {
+        error = MakeError(
+            E_ARGUMENT,
+            "DiskId, LinkUUID, LeaderDiskId, LeaderCellId and "
+            "FollowerCellId should be supplied");
+    } else if (record.GetFollowerCellId() != CellId) {
+        error = MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "FollowerCellId " << record.GetFollowerCellId().Quote()
+                << " does not match local cell " << CellId.Quote());
+    } else if (record.GetLeaderCellId() == record.GetFollowerCellId()) {
+        error = MakeError(
+            E_ARGUMENT,
+            "Leader and follower cells must be different");
+    } else if (!NProto::ELinkAction_IsValid(record.GetAction())) {
+        error = MakeError(E_ARGUMENT, "Unknown link action");
+    } else if (record.GetAction() == NProto::LINK_ACTION_COMPLETED) {
+        // Promotion still initiates local-only source cleanup.
+        error = MakeError(
+            E_NOT_IMPLEMENTED,
+            "LINK_ACTION_COMPLETED is not supported by this method yet");
+    }
+    if (HasError(error)) {
+        NCloud::Reply(
+            ctx,
+            *ev,
+            std::make_unique<TEvService::TEvUpdateLinkOnFollowerResponse>(
+                error));
+        return;
+    }
+
+    record.MutableHeaders()->SetExactDiskIdMatch(true);
+    ForwardRequest<TEvService::TUpdateLinkOnFollowerMethod>(ctx, ev);
+}
 
 }   // namespace NCloud::NBlockStore::NStorage

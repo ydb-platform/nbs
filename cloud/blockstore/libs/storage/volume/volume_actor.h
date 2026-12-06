@@ -1359,17 +1359,28 @@ private:
         const TEvVolumePrivate::TEvLinkOnFollowerDestroyed::TPtr& ev,
         const NActors::TActorContext& ctx);
 
+    // Shared mutation path for native and service link requests.
+    void ProcessLinkUpdate(
+        TRequestInfoPtr requestInfo,
+        const NProto::TUpdateLinkOnFollowerRequest& record,
+        ELinkUpdateReplyProtocol replyProtocol,
+        const NActors::TActorContext& ctx);
+
     // Create link to leader volume on follower side
     void CreateLeaderLink(
         TRequestInfoPtr requestInfo,
         TLeaderFollowerLink link,
-        const NActors::TActorContext& ctx);
+        const NActors::TActorContext& ctx,
+        ELinkUpdateReplyProtocol replyProtocol =
+            ELinkUpdateReplyProtocol::Volume);
 
     // Remove link to leader volume on follower side
     void DestroyLeaderLink(
         TRequestInfoPtr requestInfo,
         TLeaderFollowerLink link,
-        const NActors::TActorContext& ctx);
+        const NActors::TActorContext& ctx,
+        ELinkUpdateReplyProtocol replyProtocol =
+            ELinkUpdateReplyProtocol::Volume);
 
     // Update link to leader volume on follower side
     void UpdateLeaderLink(
@@ -1446,6 +1457,7 @@ private:
     BLOCKSTORE_VOLUME_REQUESTS(BLOCKSTORE_IMPLEMENT_REQUEST, TEvVolume)
     BLOCKSTORE_VOLUME_REQUESTS_PRIVATE(BLOCKSTORE_IMPLEMENT_REQUEST, TEvVolumePrivate)
     BLOCKSTORE_VOLUME_REQUESTS_FWD_SERVICE(BLOCKSTORE_IMPLEMENT_REQUEST, TEvService)
+    BLOCKSTORE_IMPLEMENT_REQUEST(UpdateLinkOnFollower, TEvService)
 
     BLOCKSTORE_VOLUME_TRANSACTIONS(BLOCKSTORE_IMPLEMENT_TRANSACTION, TTxVolume)
 };
