@@ -69,7 +69,7 @@ bool IsPrivateDatabaseConfigEnabled(
 //      NormalizeDynamicBlockstoreConfig() using the same staticConfig.
 //      For preparation, use nullptr at startup or the last accepted dynamic
 //      source at runtime.
-NProto::TBlockstoreConfig MergeBlockstoreConfigSources(
+NProto::TBlockstoreConfig MergeBlockstoreConfigProtos(
     const NProto::TBlockstoreConfig& staticConfig,
     const NProto::TBlockstoreConfig& dynamicConfig);
 

@@ -10,6 +10,40 @@ namespace NCloud::NBlockStore {
 
 Y_UNIT_TEST_SUITE(TConfigSectionsUpdateTest)
 {
+    // Restore diagnostics of the accepted source when a section rejects an
+    // input that already produced diagnostics for a different skipped rule.
+    Y_UNIT_TEST(ShouldRestoreDiagnosticsWithRejectedSection)
+    {
+        // Accept a rule followed by an unsupported input element.
+        NProto::TBlockstoreConfig previous;
+        auto* rule = previous.MutableVolumeThrottling()->AddRules();
+        rule->MutableFilter();
+        rule->MutableCoefficients()->SetMaxReadIops(0.5);
+        previous.MutableVolumeThrottling()->AddRules();
+        const auto accepted =
+            PrepareDynamicConfigSectionsUpdate(previous, nullptr, {});
+        UNIT_ASSERT_VALUES_EQUAL(1, accepted.Diagnostics.IgnoredElements.size());
+
+        // Reject a new section after collecting a different skip diagnostic.
+        NProto::TBlockstoreConfig requested;
+        requested.MutableVolumeThrottling()->AddRules();
+        rule = requested.MutableVolumeThrottling()->AddRules();
+        rule->MutableFilter();
+        rule->MutableCoefficients()->SetMaxReadIops(2);
+        const auto rejected = PrepareDynamicConfigSectionsUpdate(
+            requested, &previous, accepted.Diagnostics);
+
+        // Preserve the accepted input index instead of reporting the rejected
+        // attempt's skipped element as part of the current configuration.
+        UNIT_ASSERT(rejected.HasRejectedSections());
+        UNIT_ASSERT_VALUES_EQUAL(1, rejected.Diagnostics.IgnoredElements.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "input rule #1", rejected.Diagnostics.IgnoredElements[0].Element);
+        UNIT_ASSERT_VALUES_EQUAL(
+            previous.GetVolumeThrottling().SerializeAsString(),
+            requested.GetVolumeThrottling().SerializeAsString());
+    }
+
     // Verify that rejection detection distinguishes warnings from errors in
     // either order and that formatted rejections identify their sections.
     Y_UNIT_TEST(ShouldDistinguishRejectionsFromOtherSectionIssues)
@@ -55,7 +89,8 @@ Y_UNIT_TEST_SUITE(TConfigSectionsUpdateTest)
         auto* rule = candidate.MutableVolumeThrottling()->AddRules();
         rule->MutableFilter();
         rule->MutableCoefficients()->SetMaxReadIops(0);
-        const auto issues = PrepareDynamicConfigSectionsUpdate(candidate, nullptr);
+        const auto issues =
+            PrepareDynamicConfigSectionsUpdate(candidate, nullptr, {});
 
         // Report the skip without rejecting the retained rule.
         UNIT_ASSERT_VALUES_EQUAL(1, issues.Sections.size());
@@ -73,7 +108,8 @@ Y_UNIT_TEST_SUITE(TConfigSectionsUpdateTest)
                 .HasMaxReadIops());
 
         // Produce no diagnostic record when the prepared section is replayed.
-        const auto replay = PrepareDynamicConfigSectionsUpdate(candidate, nullptr);
+        const auto replay =
+            PrepareDynamicConfigSectionsUpdate(candidate, nullptr, {});
         UNIT_ASSERT(replay.Sections.empty());
         UNIT_ASSERT(!replay.HasRejectedSections());
     }
@@ -112,7 +148,7 @@ Y_UNIT_TEST_SUITE(TConfigSectionsUpdateTest)
             // together for the invalid section.
             auto candidate = invalid;
             const auto report =
-                PrepareDynamicConfigSectionsUpdate(candidate, accepted);
+                PrepareDynamicConfigSectionsUpdate(candidate, accepted, {});
             UNIT_ASSERT_VALUES_EQUAL(1, report.Sections.size());
             const auto& section = report.Sections[0];
             UNIT_ASSERT_VALUES_EQUAL("VolumeThrottling", section.Path);
@@ -144,7 +180,7 @@ Y_UNIT_TEST_SUITE(TConfigSectionsUpdateTest)
         // section stays absent even when a last accepted section exists.
         NProto::TBlockstoreConfig candidate;
         const auto reset =
-            PrepareDynamicConfigSectionsUpdate(candidate, &previous);
+            PrepareDynamicConfigSectionsUpdate(candidate, &previous, {});
         UNIT_ASSERT(reset.Sections.empty());
         UNIT_ASSERT(!reset.HasRejectedSections());
         UNIT_ASSERT(!candidate.HasVolumeThrottling());

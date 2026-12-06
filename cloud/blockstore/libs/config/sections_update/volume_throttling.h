@@ -32,9 +32,11 @@ NCloud::NProto::TError PrepareStaticVolumeThrottlingConfig(
 // Prepare dynamic rules, skipping empty Coefficients and retaining deletions;
 // report descriptions of detected issues and leave config unchanged on invalid
 // active rules.
+// Append skipped input indices to diagnostics.
 NCloud::NProto::TError PrepareDynamicVolumeThrottlingConfig(
     NProto::TVolumeThrottlingServiceConfig& config,
-    TVector<TString>& issues);
+    TVector<TString>& issues,
+    NConfig::TConfigPreparationDiagnostics& diagnostics);
 
 // Build merged config from static and dynamic rules.
 // Put dynamic rules with coefficients before static rules not replaced or
