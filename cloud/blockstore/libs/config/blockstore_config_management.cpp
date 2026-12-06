@@ -521,6 +521,7 @@ NConfig::TConfigPreparationDiagnostics PrepareRuntimeBlockstoreConfig(
     auto config = MergeBlockstoreConfigProtos(staticConfig, dynamicConfig);
     auto diagnostics =
         NConfig::FilterRuntimeConfig(staticConfig, startupConfig, config);
+    ApplyRuntimeConfigSectionsPolicy(startupConfig, config, diagnostics);
     runtimeConfig = std::move(config);
     return diagnostics;
 }
@@ -546,9 +547,7 @@ IBlockstoreConfigMutablePtr MakeRuntimeBlockstoreConfig(
 
     // Keep normalization's StaticOnly reason for shared paths: those dynamic
     // values remain ignored after restart.
-    for (const auto& [path, reason]: runtimeDiagnostics.IgnoredPaths) {
-        configDiagnostics.IgnoredPaths.emplace(path, reason);
-    }
+    configDiagnostics.Append(runtimeDiagnostics);
 
     // Keep the caller's previous report if preparation or adapter construction
     // throws; replace it only for a completed configuration.
