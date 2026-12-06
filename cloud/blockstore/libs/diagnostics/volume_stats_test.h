@@ -73,7 +73,8 @@ public:
         EDiagnosticsErrorKind errorKind,
         ui32 errorFlags,
         bool unaligned,
-        ui64 responseSent) override
+        ui64 responseSent,
+        bool lowPriorityBlobStorageIO) override
     {
         Y_UNUSED(requestType);
         Y_UNUSED(requestStarted);
@@ -85,15 +86,18 @@ public:
         Y_UNUSED(errorFlags);
         Y_UNUSED(unaligned);
         Y_UNUSED(responseSent);
+        Y_UNUSED(lowPriorityBlobStorageIO);
         return TDuration::Zero();
     }
 
     void AddIncompleteStats(
         EBlockStoreRequest requestType,
-        TRequestTime requestTime) override
+        TRequestTime requestTime,
+        bool lowPriorityBlobStorageIO) override
     {
         Y_UNUSED(requestType);
         Y_UNUSED(requestTime);
+        Y_UNUSED(lowPriorityBlobStorageIO);
     }
 
     void AddRetryStats(

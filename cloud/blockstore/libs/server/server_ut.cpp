@@ -1771,6 +1771,97 @@ Y_UNIT_TEST_SUITE(TServerTest)
             modes.size(),
             totalCounters->GetCounter("Errors")->Val());
     }
+
+    Y_UNIT_TEST(ShouldMarkLowPriorityReadsInMetricRequests)
+    {
+        const TVector<bool> useLowPriorityBlobStorageIO = {true, false};
+        const size_t requestCount = useLowPriorityBlobStorageIO.size();
+
+        TVector<TPromise<void>> receivedPromises;
+        TVector<TPromise<NProto::TReadBlocksResponse>> responsePromises;
+        for (size_t i = 0; i < requestCount; ++i) {
+            receivedPromises.push_back(NewPromise<void>());
+            responsePromises.push_back(
+                NewPromise<NProto::TReadBlocksResponse>());
+        }
+
+        auto service = std::make_shared<TTestService>();
+        service->ReadBlocksHandler =
+            [&](std::shared_ptr<NProto::TReadBlocksRequest> request)
+        {
+            const auto index = request->GetHeaders().GetRequestId() - 1;
+            receivedPromises.at(index).SetValue();
+            return responsePromises.at(index).GetFuture();
+        };
+
+        TPortManager portManager;
+        const ui16 port = portManager.GetPort(9001);
+        const ui16 dataPort = portManager.GetPort(9002);
+
+        TTestFactory testFactory;
+        auto server = testFactory.CreateServerBuilder()
+                          .SetPort(port)
+                          .SetDataPort(dataPort)
+                          .BuildServer(service);
+        auto client = testFactory.CreateClientBuilder()
+                          .SetPort(port)
+                          .SetDataPort(dataPort)
+                          .BuildClient();
+
+        server->Start();
+        client->Start();
+        Y_DEFER
+        {
+            client->Stop();
+            server->Stop();
+        };
+
+        auto endpoint = client->CreateEndpoint();
+        endpoint->Start();
+        Y_DEFER
+        {
+            endpoint->Stop();
+        };
+
+        TVector<TFuture<NProto::TReadBlocksResponse>> futures;
+        for (size_t i = 0; i < requestCount; ++i) {
+            auto request = std::make_shared<NProto::TReadBlocksRequest>();
+            request->MutableHeaders()->SetRequestId(i + 1);
+            request->MutableHeaders()->SetUseLowPriorityBlobStorageIO(
+                useLowPriorityBlobStorageIO[i]);
+
+            futures.push_back(endpoint->ReadBlocks(
+                MakeIntrusive<TCallContext>(),
+                std::move(request)));
+            receivedPromises[i].GetFuture().GetValue(TDuration::Seconds(5));
+        }
+
+        TVector<ui32> collected(requestCount, 0);
+        server->CollectRequests(
+            [&](TCallContext& callContext,
+                const TMetricRequest& metricRequest,
+                TRequestTime)
+            {
+                UNIT_ASSERT_EQUAL(
+                    EBlockStoreRequest::ReadBlocks,
+                    metricRequest.RequestType);
+                const auto index = callContext.RequestId - 1;
+                UNIT_ASSERT(index < requestCount);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    useLowPriorityBlobStorageIO[index],
+                    metricRequest.LowPriorityBlobStorageIO);
+                ++collected[index];
+            });
+        for (const auto count: collected) {
+            UNIT_ASSERT_VALUES_EQUAL(1, count);
+        }
+
+        for (size_t i = 0; i < requestCount; ++i) {
+            responsePromises[i].SetValue(NProto::TReadBlocksResponse());
+            const auto& response = futures[i].GetValue(TDuration::Seconds(5));
+            UNIT_ASSERT_C(!HasError(response), response.GetError());
+        }
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NServer

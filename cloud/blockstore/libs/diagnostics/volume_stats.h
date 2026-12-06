@@ -54,11 +54,13 @@ struct IVolumeInfo
         EDiagnosticsErrorKind errorKind,
         ui32 errorFlags,
         bool unaligned,
-        ui64 responseSent) = 0;
+        ui64 responseSent,
+        bool lowPriorityBlobStorageIO) = 0;
 
     virtual void AddIncompleteStats(
         EBlockStoreRequest requestType,
-        TRequestTime requestTime) = 0;
+        TRequestTime requestTime,
+        bool lowPriorityBlobStorageIO) = 0;
 
     virtual void AddRetryStats(
         EBlockStoreRequest requestType,

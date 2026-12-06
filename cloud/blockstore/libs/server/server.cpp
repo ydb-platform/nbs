@@ -668,6 +668,11 @@ private:
             MetricRequest.MountMode = Request->GetVolumeMountMode();
         }
 
+        if constexpr (std::is_same<TMethod, TReadBlocksMethod>()) {
+            MetricRequest.LowPriorityBlobStorageIO =
+                headers.GetUseLowPriorityBlobStorageIO();
+        }
+
         AppCtx.ServerStats->PrepareMetricRequest(
             MetricRequest,
             std::move(clientId),
