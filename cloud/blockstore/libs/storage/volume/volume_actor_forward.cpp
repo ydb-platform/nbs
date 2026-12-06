@@ -8,6 +8,7 @@
 #include <cloud/blockstore/libs/storage/core/probes.h>
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/public.h>
+#include <cloud/blockstore/libs/storage/partition_common/actor_checkrange.h>
 #include <cloud/blockstore/libs/storage/volume/model/merge.h>
 #include <cloud/blockstore/libs/storage/volume/model/stripe.h>
 
@@ -969,6 +970,23 @@ void TVolumeActor::ForwardRequest(
                 E_ARGUMENT,
                 TStringBuilder()
                     << "invalid block range " << DescribeRange(blockRange)));
+            return;
+        }
+    }
+
+    /*
+     *  It is important to validate the request before splitting it between
+     *  partitions
+     */
+    if constexpr (IsCheckRangeMethod<TMethod>) {
+        if (auto error = ValidateBlocksCount(
+                msg->Record.GetBlocksCount(),
+                Config->GetBytesPerStripe(),
+                State->GetBlockSize(),
+                Config->GetCheckRangeMaxRangeSize());
+            HasError(error))
+        {
+            replyError(std::move(error));
             return;
         }
     }

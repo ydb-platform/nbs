@@ -44,6 +44,10 @@ constexpr bool IsDescribeBlobMethod =
     std::is_same_v<T, TEvVolume::TDescribeBlobMethod>;
 
 template <typename TMethod>
+constexpr bool IsCheckRangeMethod =
+    std::is_same_v<TMethod, TEvVolume::TCheckRangeMethod>;
+
+template <typename TMethod>
 constexpr bool IsCheckpointMethod =
     std::is_same_v<TMethod, TEvService::TCreateCheckpointMethod> ||
     std::is_same_v<TMethod, TEvService::TDeleteCheckpointMethod> ||

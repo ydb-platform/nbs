@@ -102,6 +102,11 @@ private:
         const typename TMethod::TRequest::TPtr& ev,
         const NActors::TActorContext& ctx);
 
+    void ProcessPartitionResponse(
+        ui32 requestNo,
+        typename TMethod::TResponse::ProtoRecordType& response,
+        const NActors::TActorContext& ctx);
+
     template <typename T>
     static void MergeCommonFields(const T& src, T& dst)
     {
@@ -297,21 +302,29 @@ private:
         ui32 requestNo,
         NProto::TCheckRangeResponse& dst)
     {
-        Y_UNUSED(requestNo);
-        auto getExtendedInfo = [](const auto& response)
-        {
-            return TString(
-                TStringBuf{response.GetError().GetMessage()}.SplitOff('\n'));
-        };
+        if (HasError(src)) {
+            MergeCommonFields(src, dst);
+            dst.ClearDiskChecksums();
+            return;
+        }
 
-        MergeCommonFields(src, dst);
+        if (HasError(dst)) {
+            return;
+        }
 
-        if (src.GetError().GetCode() > dst.GetError().GetCode()) {
-            auto extendedInfo = getExtendedInfo(dst);
-            dst.MutableError()->CopyFrom(src.GetError());
-            dst.MutableError()->MutableMessage()->append(extendedInfo);
-        } else {
-            dst.MutableError()->MutableMessage()->append(getExtendedInfo(src));
+        auto& checksums = *dst.MutableDiskChecksums()->MutableData();
+        checksums.Resize(OriginalRange.Size(), 0);
+
+        const auto& partitionRequest = PartitionRequests[requestNo];
+        const auto& srcChecksums = src.GetDiskChecksums().GetData();
+        for (int i = 0; i < srcChecksums.size(); ++i) {
+            const auto index = RelativeToGlobalIndex(
+                BlocksPerStripe,
+                partitionRequest.BlockRange.Start + i,
+                PartitionsCount,
+                partitionRequest.PartitionId);
+
+            checksums[index - OriginalRange.Start] = srcChecksums[i];
         }
     }
 
@@ -417,26 +430,48 @@ void TMultiPartitionRequestActor<TMethod>::HandlePartitionResponse(
     const typename TMethod::TResponse::TPtr& ev,
     const NActors::TActorContext& ctx)
 {
-    auto* msg = ev->Get();
+    ProcessPartitionResponse(ev->Cookie, ev->Get()->Record, ctx);
+}
 
-    const ui32 requestNo = ev->Cookie;
+template <typename TMethod>
+void TMultiPartitionRequestActor<TMethod>::HandleUndelivery(
+    const typename TMethod::TRequest::TPtr& ev,
+    const NActors::TActorContext& ctx)
+{
+    typename TMethod::TResponse::ProtoRecordType response;
+    *response.MutableError() =
+        MakeError(E_REJECTED, "failed to deliver request to some partitions");
 
-    if (FAILED(msg->GetStatus())) {
-        Record.MutableError()->CopyFrom(msg->GetError());
+    ProcessPartitionResponse(ev->Cookie, response, ctx);
+}
+
+template <typename TMethod>
+void TMultiPartitionRequestActor<TMethod>::ProcessPartitionResponse(
+    const ui32 requestNo,
+    typename TMethod::TResponse::ProtoRecordType& response,
+    const NActors::TActorContext& ctx)
+{
+    // CheckRange reports the failed ranges of every partition.
+    constexpr bool waitsForAllPartitions = IsCheckRangeMethod<TMethod>;
+    const bool repliesWithThisFailure =
+        !waitsForAllPartitions && HasError(response.GetError());
+
+    if (repliesWithThisFailure) {
+        Record.MutableError()->CopyFrom(response.GetError());
         if constexpr (
             std::is_same_v<TMethod, TEvService::TReadBlocksLocalMethod>)
         {
-            if (!msg->Record.FailInfo.FailedRanges.empty()){
-                Merge(msg->Record, requestNo, Record);
+            if (!response.FailInfo.FailedRanges.empty()) {
+                Merge(response, requestNo, Record);
             }
         }
     } else {
-        Merge(msg->Record, requestNo, Record);
+        Merge(response, requestNo, Record);
     }
 
     JoinTraces(requestNo);
 
-    if (++Responses == PartitionRequests.size() || FAILED(msg->GetStatus())) {
+    if (++Responses == PartitionRequests.size() || repliesWithThisFailure) {
         if constexpr (IsReadMethod<TMethod>) {
             NProto::TChecksum checksum = CombineChecksums(Checksums);
             if (checksum.GetByteCount() > 0) {
@@ -466,33 +501,6 @@ void TMultiPartitionRequestActor<TMethod>::HandlePartitionResponse(
 
         TBase::Die(ctx);
     }
-}
-
-template <typename TMethod>
-void TMultiPartitionRequestActor<TMethod>::HandleUndelivery(
-    const typename TMethod::TRequest::TPtr& ev,
-    const NActors::TActorContext& ctx)
-{
-    Y_UNUSED(ev);
-
-    *Record.MutableError() = MakeError(
-        E_REJECTED,
-        "failed to deliver request to some partitions"
-    );
-
-    auto response = std::make_unique<typename TMethod::TResponse>(
-        Record
-    );
-
-    LWTRACK(
-        ResponseSent_Volume,
-        RequestInfo->CallContext->LWOrbit,
-        TMethod::Name,
-        RequestInfo->CallContext->RequestId);
-
-    NCloud::Reply(ctx, *RequestInfo, std::move(response));
-
-    TBase::Die(ctx);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

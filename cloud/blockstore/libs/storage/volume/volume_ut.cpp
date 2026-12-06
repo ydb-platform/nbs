@@ -4057,6 +4057,129 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         }
     }
 
+    static NProto::TVolumeClientInfo CreateMultipartitionCheckRangeVolume(
+        TVolumeClient& volume)
+    {
+        volume.UpdateVolumeConfig(
+            0,                                   // maxBandwidth
+            0,                                   // maxIops
+            0,                                   // burstPercentage
+            0,                                   // maxPostponedWeight
+            false,                               // throttlingEnabled
+            1,                                   // version
+            NCloud::NProto::STORAGE_MEDIA_HDD,   // mediaKind
+            1024,                                // block count per partition
+            "vol0",                              // diskId
+            "cloud",                             // cloudId
+            "folder",                            // folderId
+            2,                                   // partitions count
+            4                                    // blocksPerStripe
+        );
+        volume.WaitReady();
+
+        auto clientInfo = CreateVolumeClientInfo(
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_LOCAL,
+            0);
+        volume.AddClient(clientInfo);
+
+        return clientInfo;
+    }
+
+    static void DoTestShouldCheckRangeOfMultipartitionVolume(
+        ui32 startIndex,
+        ui32 blocksCount)
+    {
+        auto runtime = PrepareTestActorRuntime();
+        TVolumeClient volume(*runtime);
+        const auto clientInfo = CreateMultipartitionCheckRangeVolume(volume);
+
+        TVector<ui32> blockChecksums;
+        for (ui32 i = 0; i < 16; ++i) {
+            const auto content = GetBlockContent(static_cast<char>('a' + i));
+            volume.WriteBlocks(
+                TBlockRange64::MakeOneBlock(i),
+                clientInfo.GetClientId(),
+                content);
+            blockChecksums.push_back(
+                TBlockChecksum{}.Extend(content.data(), content.size()));
+        }
+
+        const auto response =
+            volume.CheckRange("vol0", startIndex, blocksCount);
+
+        const auto& checksums = response->Record.GetDiskChecksums().GetData();
+        ASSERT_VECTORS_EQUAL(
+            TVector<ui32>(
+                blockChecksums.begin() + startIndex,
+                blockChecksums.begin() + startIndex + blocksCount),
+            TVector<ui32>(checksums.begin(), checksums.end()));
+    }
+
+    static void DoTestShouldCheckRangeWithUndeliveredPartitionRequest(
+        ui32 deliveredPartitionStatus,
+        ui32 expectedStatus)
+    {
+        constexpr ui32 StartIndex = 2;
+        constexpr ui32 BlocksCount = 9;
+
+        auto runtime = PrepareTestActorRuntime();
+        TVolumeClient volume(*runtime);
+        CreateMultipartitionCheckRangeVolume(volume);
+
+        TActorId requestActorId;
+        TAutoPtr<IEventHandle> undeliveredRequest;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                // Only the requests to partitions cover a part of the range.
+                const bool isPartitionRequest =
+                    event->GetTypeRewrite() == TEvVolume::EvCheckRangeRequest &&
+                    event->Get<TEvVolume::TEvCheckRangeRequest>()
+                            ->Record.GetBlocksCount() < BlocksCount;
+                if (isPartitionRequest && !requestActorId) {
+                    requestActorId = event->Sender;
+                    undeliveredRequest = std::move(event);
+                    return true;
+                }
+
+                const bool isPartitionResponse =
+                    event->GetTypeRewrite() ==
+                        TEvVolume::EvCheckRangeResponse &&
+                    event->Recipient == requestActorId;
+                if (!isPartitionResponse) {
+                    return false;
+                }
+
+                if (FAILED(deliveredPartitionStatus)) {
+                    auto& record =
+                        event->Get<TEvVolume::TEvCheckRangeResponse>()->Record;
+                    record.ClearDiskChecksums();
+                    *record.MutableError() = MakeError(
+                        deliveredPartitionStatus,
+                        "partition failure");
+                }
+
+                // Scheduling makes the undelivery arrive after this response.
+                runtime->Schedule(
+                    IEventHandle::ForwardOnNondelivery(
+                        std::move(undeliveredRequest),
+                        TEvents::TEvUndelivered::ReasonActorUnknown),
+                    TDuration::MilliSeconds(1));
+                return false;
+            });
+
+        volume.SendCheckRangeRequest("vol0", StartIndex, BlocksCount);
+        const auto response = volume.RecvCheckRangeResponse();
+
+        UNIT_ASSERT(!undeliveredRequest);
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            expectedStatus,
+            response->GetStatus(),
+            response->GetErrorReason());
+        UNIT_ASSERT(!response->Record.HasDiskChecksums());
+    }
+
     ///////
 
     void DoTestShouldThrottleSomeOps(
@@ -11411,6 +11534,88 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
     {
         DoTestShouldCheckRangeWithBrokenBlocks(
             NCloud::NProto::STORAGE_MEDIA_HYBRID);
+    }
+
+    Y_UNIT_TEST(ShouldCheckRangeAcrossStripesOfMultipartitionVolume)
+    {
+        DoTestShouldCheckRangeOfMultipartitionVolume(2, 9);
+    }
+
+    Y_UNIT_TEST(ShouldCheckRangeInsideOneStripeOfMultipartitionVolume)
+    {
+        DoTestShouldCheckRangeOfMultipartitionVolume(5, 2);
+    }
+
+    Y_UNIT_TEST(ShouldReplyToCheckRangeWithHighestErrorOfAllPartitions)
+    {
+        auto runtime = PrepareTestActorRuntime();
+        TVolumeClient volume(*runtime);
+        CreateMultipartitionCheckRangeVolume(volume);
+
+        ui32 failedResponses = 0;
+        runtime->SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() != TEvVolume::EvCheckRangeResponse)
+                {
+                    return false;
+                }
+
+                // The disk is empty, so only partition responses succeed.
+                // The merged failure passes on unchanged.
+                auto& record =
+                    event->Get<TEvVolume::TEvCheckRangeResponse>()->Record;
+                if (HasError(record)) {
+                    return false;
+                }
+
+                ++failedResponses;
+                record.ClearDiskChecksums();
+                *record.MutableError() = MakeError(
+                    failedResponses == 1 ? E_REJECTED : E_IO,
+                    TStringBuilder() << "failure " << failedResponses);
+                return false;
+            });
+
+        volume.SendCheckRangeRequest("vol0", 2, 9);
+        const auto response = volume.RecvCheckRangeResponse();
+
+        UNIT_ASSERT_VALUES_EQUAL(2, failedResponses);
+        UNIT_ASSERT_VALUES_EQUAL(E_IO, response->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "failure 2",
+            response->GetError().GetMessage());
+        UNIT_ASSERT(!response->Record.HasDiskChecksums());
+    }
+
+    Y_UNIT_TEST(ShouldRejectCheckRangeWithoutChecksumsIfPartitionIsUnreachable)
+    {
+        DoTestShouldCheckRangeWithUndeliveredPartitionRequest(S_OK, E_REJECTED);
+    }
+
+    Y_UNIT_TEST(ShouldKeepHighestCheckRangeErrorIfPartitionIsUnreachable)
+    {
+        DoTestShouldCheckRangeWithUndeliveredPartitionRequest(E_IO, E_IO);
+    }
+
+    Y_UNIT_TEST(ShouldRejectCheckRangeWithTooManyBlocksOfMultipartitionVolume)
+    {
+        auto runtime = PrepareTestActorRuntime();
+        TVolumeClient volume(*runtime);
+        CreateMultipartitionCheckRangeVolume(volume);
+
+        for (const ui64 blocksCount: {Max<ui64>(), ui64{Max<ui32>()} + 3}) {
+            auto request = std::make_unique<TEvVolume::TEvCheckRangeRequest>();
+            request->Record.SetDiskId("vol0");
+            request->Record.SetBlocksCount(blocksCount);
+            volume.SendToPipe(std::move(request));
+
+            const auto response = volume.RecvCheckRangeResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
     }
     ////////////////////////////////////////////////////////////////////////////
 
