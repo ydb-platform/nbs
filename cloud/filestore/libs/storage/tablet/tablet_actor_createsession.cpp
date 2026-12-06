@@ -240,8 +240,8 @@ void ProcessAdapterModeFeatures(NProto::TFileStoreFeatures& f)
 ////////////////////////////////////////////////////////////////////////////////
 
 using TCreateShardSessionsActorBase = TShardRequestActor<
-    TEvIndexTablet::TEvCreateSessionRequest,
-    TEvIndexTablet::TEvCreateSessionResponse>;
+    TEvIndexTablet::TEvCreateSessionInternalRequest,
+    TEvIndexTablet::TEvCreateSessionInternalResponse>;
 
 class TCreateShardSessionsActor: public TCreateShardSessionsActorBase
 {
@@ -249,7 +249,7 @@ public:
     using TCreateShardSessionsActorBase::TCreateShardSessionsActorBase;
 
 protected:
-    void OnResponse(const NProtoPrivate::TCreateSessionResponse& record)
+    void OnResponse(const NProto::TCreateSessionInternalResponse& record)
         override
     {
         if (record.GetAdapterModeEnabled()
@@ -263,15 +263,15 @@ protected:
 };
 
 using TDestroyStaleShardSessionActor = TShardRequestActor<
-    TEvIndexTablet::TEvDestroySessionRequest,
-    TEvIndexTablet::TEvDestroySessionResponse>;
+    TEvIndexTablet::TEvDestroySessionInternalRequest,
+    TEvIndexTablet::TEvDestroySessionInternalResponse>;
 
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void TIndexTabletActor::HandleCreateSession(
-    const TEvIndexTablet::TEvCreateSessionRequest::TPtr& ev,
+void TIndexTabletActor::HandleCreateSessionInternal(
+    const TEvIndexTablet::TEvCreateSessionInternalRequest::TPtr& ev,
     const TActorContext& ctx)
 {
     auto* msg = ev->Get();
@@ -301,7 +301,8 @@ void TIndexTabletActor::HandleCreateSession(
             static_cast<ui64>(expectedShardCount));
     }
 
-    AddInFlightRequest<TEvIndexTablet::TCreateSessionMethod>(*requestInfo);
+    AddInFlightRequest<TEvIndexTablet::TCreateSessionInternalMethod>(
+        *requestInfo);
 
     ExecuteTx<TCreateSession>(
         ctx,
@@ -489,7 +490,7 @@ void TIndexTabletActor::CompleteTx_CreateSession(
         DeleteUnconfirmedDataForSession(args.SessionId, ctx);
     }
 
-    using TResponse = TEvIndexTablet::TEvCreateSessionResponse;
+    using TResponse = TEvIndexTablet::TEvCreateSessionInternalResponse;
 
     if (HasError(args.Error)) {
         LOG_WARN(ctx, TFileStoreComponents::TABLET,
@@ -602,7 +603,7 @@ void TIndexTabletActor::HandleSyncShardSessions(
         // session that is orphan on main: it may still come back before
         // its InactivityDeadline.
         if (!FindSession(s.GetSessionId())) {
-            NProtoPrivate::TDestroySessionRequest request;
+            NProto::TDestroySessionInternalRequest request;
             request.MutableHeaders()->SetClientId(s.GetClientId());
             request.MutableHeaders()->SetSessionId(s.GetSessionId());
 
@@ -640,8 +641,8 @@ void TIndexTabletActor::HandleSyncShardSessions(
 void TIndexTabletActor::CreateSessionsInShards(
     const NActors::TActorContext& ctx,
     TRequestInfoPtr requestInfo,
-    NProtoPrivate::TCreateSessionRequest request,
-    std::unique_ptr<TEvIndexTablet::TEvCreateSessionResponse> response,
+    NProto::TCreateSessionInternalRequest request,
+    std::unique_ptr<TEvIndexTablet::TEvCreateSessionInternalResponse> response,
     TVector<TString> shardIds)
 {
     TString logTag = TStringBuilder() << LogTag

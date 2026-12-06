@@ -183,7 +183,13 @@ public:
 
     void RecoverSession()
     {
-        CreateSession(Headers.ClientId, Headers.SessionId, TString(), 0, false, true);
+        CreateSessionInternal(
+            Headers.ClientId,
+            Headers.SessionId,
+            TString() /* checkpointId */,
+            0 /* mountSeqNo */,
+            false /* readOnly */,
+            true /* restoreClientSession */);
     }
 
     auto InitSession(
@@ -194,7 +200,7 @@ public:
         bool readOnly = false,
         bool restoreClientSession = false)
     {
-        auto response = CreateSession(
+        auto response = CreateSessionInternal(
             clientId,
             sessionId,
             checkpointId,
@@ -250,7 +256,7 @@ public:
         return std::make_unique<TEvIndexTablet::TEvGetFileSystemConfigRequest>();
     }
 
-    auto CreateCreateSessionRequest(
+    auto CreateCreateSessionInternalRequest(
         const TString& clientId,
         const TString& sessionId,
         const TString& checkpointId = {},
@@ -258,7 +264,8 @@ public:
         bool readOnly = false,
         bool restoreClientSession = false)
     {
-        auto request = std::make_unique<TEvIndexTablet::TEvCreateSessionRequest>();
+        auto request =
+            std::make_unique<TEvIndexTablet::TEvCreateSessionInternalRequest>();
         request->Record.SetCheckpointId(checkpointId);
         request->Record.SetMountSeqNumber(mountSeqNo);
         request->Record.SetReadOnly(readOnly);
@@ -358,9 +365,10 @@ public:
         return request;
     }
 
-    auto CreateDestroySessionRequest(ui64 seqNo = 0)
+    auto CreateDestroySessionInternalRequest(ui64 seqNo = 0)
     {
-        auto request = std::make_unique<TEvIndexTablet::TEvDestroySessionRequest>();
+        using TRequest = TEvIndexTablet::TEvDestroySessionInternalRequest;
+        auto request = std::make_unique<TRequest>();
         Headers.Fill(request->Record);
         if (seqNo) {
             request->Record.MutableHeaders()->SetSessionSeqNo(seqNo);

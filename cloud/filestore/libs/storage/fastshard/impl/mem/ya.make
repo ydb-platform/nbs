@@ -9,8 +9,6 @@ SRCS(
 PEERDIR(
     cloud/filestore/libs/storage/fastshard/iface
 
-    cloud/filestore/private/api/protos
-
     cloud/fastshard/public/api/protos
 
     cloud/storage/core/libs/common

@@ -132,7 +132,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_RangeLayout)
         // a node was created, even if it is deleted afterwards
         CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "a"));
         tablet.UnlinkNode(RootNodeId, "a", false /* unlinkDirectory */);
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
         response = tablet.AssertUnsafeChangeTabletStateFailed(
             MakeHasherTypeRequest(2));
         UNIT_ASSERT_VALUES_EQUAL(E_PRECONDITION_FAILED, response->GetStatus());

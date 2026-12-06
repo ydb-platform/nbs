@@ -487,7 +487,7 @@ TIndexTabletState::BuildCreateSessionRequests(
             continue;
         }
 
-        NProtoPrivate::TCreateSessionRequest request;
+        NProto::TCreateSessionInternalRequest request;
         request.MutableHeaders()->SetSessionId(s.GetSessionId());
         request.MutableHeaders()->SetClientId(s.GetClientId());
         // FileSystemId is deliberately not set

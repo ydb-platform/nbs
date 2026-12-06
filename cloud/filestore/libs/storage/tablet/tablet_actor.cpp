@@ -1646,7 +1646,7 @@ bool TIndexTabletActor::HandleRequestsByFrozenTablet(STFUNC_SIG)
         //
 
         FILESTORE_HANDLE_REQUEST(WaitReady, TEvIndexTablet)
-        FILESTORE_HANDLE_REQUEST(CreateSession, TEvIndexTablet)
+        FILESTORE_HANDLE_REQUEST(CreateSessionInternal, TEvIndexTablet)
 
 
         default:

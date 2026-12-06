@@ -59,71 +59,6 @@ message TWaitReadyResponse
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-// CreateSession request/response.
-
-message TCreateSessionRequest
-{
-    // Optional request headers.
-    NProto.THeaders Headers = 1;
-
-    // FileSystem identifier.
-    string FileSystemId = 2;
-
-    // Checkpoint to work with (read-only access to historic data).
-    string CheckpointId = 3;
-
-    // Restore session by client id.
-    bool RestoreClientSession = 4;
-
-    bool ReadOnly = 5;
-
-    uint64 MountSeqNumber = 6;
-
-    // Don't return FileStore in the response.
-    bool NoFileStoreInfo = 7;
-}
-
-message TCreateSessionResponse
-{
-    // Optional error, set only if error happened.
-    NCloud.NProto.TError Error = 1;
-
-    // SessionId (recovered or requested).
-    string SessionId = 2;
-
-    // Previous saved state if any.
-    bytes SessionState = 3;
-
-    // Filestore description.
-    NProto.TFileStore FileStore = 4;
-
-    // Tablet generation and owner generation
-    // for the accepted subsession owner.
-    uint64 OwnerGeneration = 5;
-
-    // True if this tablet is configured to run in adapter mode.
-    bool AdapterModeEnabled = 6;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-// DestroySession request/response.
-
-message TDestroySessionRequest
-{
-    // Optional request headers.
-    NProto.THeaders Headers = 1;
-
-    // FileSystem identifier.
-    string FileSystemId = 2;
-}
-
-message TDestroySessionResponse
-{
-    // Optional error, set only if error happened.
-    NCloud.NProto.TError Error = 1;
-}
-
-////////////////////////////////////////////////////////////////////////////////
 // GetStorageStats request/response.
 
 message TCompactionRangeStats
@@ -949,38 +884,6 @@ message TGetStorageConfigResponse
 
     // Result Storage config.
     NProto.TStorageConfig StorageConfig = 2;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-// GetNodeAttrBatch request/response.
-
-message TGetNodeAttrBatchRequest
-{
-    // Optional request headers.
-    NProto.THeaders Headers = 1;
-
-    // FileSystem identifier.
-    string FileSystemId = 2;
-
-    // Parent.
-    uint64 NodeId = 3;
-
-    // Nodes.
-    repeated bytes Names = 4;
-}
-
-message TGetNodeAttrBatchResponse
-{
-    // Optional error, set only if error happened.
-    NCloud.NProto.TError Error = 1;
-
-    // Individual node responses.
-    repeated NProto.TGetNodeAttrResponse Responses = 2;
-
-    // For how long (in milliseconds) the client is allowed to cache the
-    // returned Nodes. Zero means that caching is not allowed. The NodeRefs
-    // looked up by GetNodeAttrBatch are shard-internal and are never cached.
-    uint32 NodeCacheTTL = 3;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

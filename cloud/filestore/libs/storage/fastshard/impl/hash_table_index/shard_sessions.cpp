@@ -4,8 +4,9 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProtoPrivate::TCreateSessionResponse THashTableIndexShardImpl::CreateSession(
-    NProtoPrivate::TCreateSessionRequest request)
+NProto::TCreateSessionInternalResponse
+THashTableIndexShardImpl::CreateSessionInternal(
+    NProto::TCreateSessionInternalRequest request)
 {
     // TODO(#6958): implement
     Y_UNUSED(request);
@@ -20,8 +21,9 @@ NProto::TResetSessionResponse THashTableIndexShardImpl::ResetSession(
     return {};
 }
 
-NProtoPrivate::TDestroySessionResponse THashTableIndexShardImpl::DestroySession(
-    NProtoPrivate::TDestroySessionRequest request)
+NProto::TDestroySessionInternalResponse
+THashTableIndexShardImpl::DestroySessionInternal(
+    NProto::TDestroySessionInternalRequest request)
 {
     // TODO(#6958): implement
     Y_UNUSED(request);

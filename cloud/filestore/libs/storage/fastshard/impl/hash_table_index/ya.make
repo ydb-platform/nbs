@@ -45,8 +45,6 @@ ENDIF()
 PEERDIR(
     cloud/filestore/libs/storage/fastshard/iface
 
-    cloud/filestore/private/api/protos
-
     cloud/fastshard/libs/storage_group
     cloud/fastshard/public/api/protos
 

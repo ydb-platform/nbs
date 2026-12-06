@@ -10,11 +10,12 @@ namespace NCloud::NFileStore::NStorage {
 
 using namespace NThreading;
 
-TFuture<NProtoPrivate::TCreateSessionResponse> TTestFastShard::CreateSession(
-    NProtoPrivate::TCreateSessionRequest request)
+TFuture<NProto::TCreateSessionInternalResponse>
+TTestFastShard::CreateSessionInternal(
+    NProto::TCreateSessionInternalRequest request)
 {
     Y_UNUSED(request);
-    return MakeFuture(NProtoPrivate::TCreateSessionResponse{});
+    return MakeFuture(NProto::TCreateSessionInternalResponse{});
 }
 
 TFuture<NProto::TResetSessionResponse> TTestFastShard::ResetSession(
@@ -24,11 +25,12 @@ TFuture<NProto::TResetSessionResponse> TTestFastShard::ResetSession(
     return MakeFuture(NProto::TResetSessionResponse{});
 }
 
-TFuture<NProtoPrivate::TDestroySessionResponse> TTestFastShard::DestroySession(
-    NProtoPrivate::TDestroySessionRequest request)
+TFuture<NProto::TDestroySessionInternalResponse>
+TTestFastShard::DestroySessionInternal(
+    NProto::TDestroySessionInternalRequest request)
 {
     Y_UNUSED(request);
-    return MakeFuture(NProtoPrivate::TDestroySessionResponse{});
+    return MakeFuture(NProto::TDestroySessionInternalResponse{});
 }
 
 TFuture<NCloud::NProto::TError> TTestFastShard::Init()

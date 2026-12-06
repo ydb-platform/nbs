@@ -516,7 +516,7 @@ struct TTxIndexTablet
     struct TCreateSession: TTxIndexTabletBase, TErrorAware
     {
         /* const */ TRequestInfoPtr RequestInfo;
-        /* const */ NProtoPrivate::TCreateSessionRequest Request;
+        /* const */ NProto::TCreateSessionInternalRequest Request;
 
         TString SessionId;
         bool SessionInterrupted = false;
@@ -524,7 +524,7 @@ struct TTxIndexTablet
 
         TCreateSession(
                 TRequestInfoPtr requestInfo,
-                NProtoPrivate::TCreateSessionRequest request)
+                NProto::TCreateSessionInternalRequest request)
             : RequestInfo(std::move(requestInfo))
             , Request(std::move(request))
         {}
@@ -597,7 +597,7 @@ struct TTxIndexTablet
         const ui64 SessionSeqNo;
         const ui32 MaxHandlesPerTx;
         const bool IsContinuation;
-        /* const */ NProtoPrivate::TDestroySessionRequest Request;
+        /* const */ NProto::TDestroySessionInternalRequest Request;
 
         TNodeSet Nodes;
         ui64 CommitId = InvalidCommitId;
@@ -609,7 +609,7 @@ struct TTxIndexTablet
                 ui64 sessionSeqNo,
                 ui32 maxHandlesPerTx,
                 bool isContinuation,
-                NProtoPrivate::TDestroySessionRequest request)
+                NProto::TDestroySessionInternalRequest request)
             : RequestInfo(std::move(requestInfo))
             , SessionId(std::move(sessionId))
             , SessionSeqNo(sessionSeqNo)
@@ -1790,16 +1790,16 @@ struct TTxIndexTablet
         , TIndexStateNodeUpdates
     {
         const TRequestInfoPtr RequestInfo;
-        const NProtoPrivate::TGetNodeAttrBatchRequest Request;
+        const NProto::TGetNodeAttrBatchRequest Request;
 
-        NProtoPrivate::TGetNodeAttrBatchResponse Response;
+        NProto::TGetNodeAttrBatchResponse Response;
 
         ui64 CommitId = InvalidCommitId;
         TMaybe<INodeIndexTabletDatabase::TNode> ParentNode;
 
         TGetNodeAttrBatch(
                 TRequestInfoPtr requestInfo,
-                NProtoPrivate::TGetNodeAttrBatchRequest request)
+                NProto::TGetNodeAttrBatchRequest request)
             : TSessionAware(request)
             , RequestInfo(std::move(requestInfo))
             , Request(std::move(request))

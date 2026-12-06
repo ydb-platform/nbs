@@ -2,7 +2,6 @@ syntax = "proto3";
 
 package NCloud.NFileStore.NStorage.NFastShard.NProtoSrv;
 
-import "cloud/filestore/private/api/protos/tablet.proto";
 import "cloud/filestore/public/api/protos/data.proto";
 import "cloud/filestore/public/api/protos/locks.proto";
 import "cloud/filestore/public/api/protos/node.proto";
@@ -38,13 +37,12 @@ message TRequest
         NCloud.NFileStore.NProto.TGetNodeXAttrRequest GetNodeXAttr = 15;
         NCloud.NFileStore.NProto.TSetNodeXAttrRequest SetNodeXAttr = 16;
         NCloud.NFileStore.NProto.TListNodeXAttrRequest ListNodeXAttr = 17;
-        NCloud.NFileStore.NProtoPrivate.TGetNodeAttrBatchRequest
-            GetNodeAttrBatch = 18;
-        NCloud.NFileStore.NProtoPrivate.TCreateSessionRequest
-            CreateSession = 19;
+        NCloud.NFileStore.NProto.TGetNodeAttrBatchRequest GetNodeAttrBatch = 18;
+        NCloud.NFileStore.NProto.TCreateSessionInternalRequest
+            CreateSessionInternal = 19;
         NCloud.NFileStore.NProto.TResetSessionRequest ResetSession = 20;
-        NCloud.NFileStore.NProtoPrivate.TDestroySessionRequest
-            DestroySession = 21;
+        NCloud.NFileStore.NProto.TDestroySessionInternalRequest
+            DestroySessionInternal = 21;
     }
 }
 
@@ -72,12 +70,12 @@ message TResponse
         NCloud.NFileStore.NProto.TGetNodeXAttrResponse GetNodeXAttr = 15;
         NCloud.NFileStore.NProto.TSetNodeXAttrResponse SetNodeXAttr = 16;
         NCloud.NFileStore.NProto.TListNodeXAttrResponse ListNodeXAttr = 17;
-        NCloud.NFileStore.NProtoPrivate.TGetNodeAttrBatchResponse
+        NCloud.NFileStore.NProto.TGetNodeAttrBatchResponse
             GetNodeAttrBatch = 18;
-        NCloud.NFileStore.NProtoPrivate.TCreateSessionResponse
-            CreateSession = 19;
+        NCloud.NFileStore.NProto.TCreateSessionInternalResponse
+            CreateSessionInternal = 19;
         NCloud.NFileStore.NProto.TResetSessionResponse ResetSession = 20;
-        NCloud.NFileStore.NProtoPrivate.TDestroySessionResponse
-            DestroySession = 21;
+        NCloud.NFileStore.NProto.TDestroySessionInternalResponse
+            DestroySessionInternal = 21;
     }
 }
