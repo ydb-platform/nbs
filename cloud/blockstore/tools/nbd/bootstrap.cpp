@@ -15,6 +15,7 @@
 #include <cloud/blockstore/libs/diagnostics/server_stats.h>
 #include <cloud/blockstore/libs/diagnostics/volume_stats.h>
 #include <cloud/blockstore/libs/nbd/device.h>
+#include <cloud/blockstore/libs/nbd/mapped_device.h>
 #include <cloud/blockstore/libs/nbd/error_handler.h>
 #include <cloud/blockstore/libs/nbd/netlink_device.h>
 #include <cloud/blockstore/libs/nbd/server.h>
@@ -273,41 +274,39 @@ void TBootstrap::Start()
             break;
     }
 
-    if (Options->ConnectDevice) {
+    if (Options->Device) {
+        IDeviceFactoryPtr deviceFactory;
         if (Options->Netlink) {
-            if (Options->ConnectDevicePath) {
-                NbdDevice = CreateNetlinkDevice(
-                    Logging,
-                    listenAddress,
-                    Options->ConnectDevicePath,
-                    Options->RequestTimeout,
-                    Options->ConnectionTimeout,
-                    LongRunningTaskExecutor);
-            } else {
-                NbdDevice = CreateFreeNetlinkDevice(
-                    Logging,
-                    listenAddress,
-                    TString(DEVICE_PREFIX),
-                    Options->RequestTimeout,
-                    Options->ConnectionTimeout,
-                    LongRunningTaskExecutor);
-            }
-        } else if (Options->ConnectDevicePath) {
-            // The only case we want kernel to retry requests is when the socket
-            // is dead due to nbd server restart. And since we can't configure
-            // ioctl device to use a new socket, request timeout effectively
-            // becomes connection timeout
-            NbdDevice = CreateDevice(
+            deviceFactory = CreateNetlinkDeviceFactory(
                 Logging,
-                listenAddress,
-                Options->ConnectDevicePath,
-                Options->ConnectionTimeout);
+                Options->RequestTimeout,
+                Options->ConnectionTimeout,
+                LongRunningTaskExecutor);
         } else {
-            NbdDevice = CreateFreeDevice(
-                Logging,
+            // ioctl devices can't be reconfigured with a new socket, so request
+            // timeout effectively becomes connection timeout
+            deviceFactory =
+                CreateDeviceFactory(Logging, Options->ConnectionTimeout);
+        }
+        if (Options->LinearMapping) {
+            deviceFactory = CreateMappedDeviceFactory(
+                DM::CreateDeviceMapper(Options->DeviceMapperControlPath),
+                std::move(deviceFactory),
+                Options->DevicePath ? Options->DevicePath : TString(DEVICE_PREFIX),
+                true);
+        }
+
+        if (Options->DevicePath) {
+            NbdDevice = deviceFactory->Create(
                 listenAddress,
-                TString(DEVICE_PREFIX),
-                Options->ConnectionTimeout);
+                Options->LinearMapping
+                    ? GetMappedDevicePath(Options->DevicePath)
+                    : Options->DevicePath,
+                0,
+                0);
+        } else {
+            NbdDevice = deviceFactory->CreateFree(
+                listenAddress, TString(DEVICE_PREFIX), 0, 0);
         }
         auto status = NbdDevice->Start().GetValueSync();
         if (HasError(status)) {
@@ -319,7 +318,7 @@ void TBootstrap::Start()
 void TBootstrap::Stop()
 {
     if (NbdDevice) {
-        NbdDevice->Stop(true).GetValueSync();
+        CheckError(NbdDevice->Stop(true).GetValueSync());
         NbdDevice.reset();
     }
 
