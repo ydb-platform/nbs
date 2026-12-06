@@ -48,14 +48,7 @@ func testDeleteDiskTaskRun(t *testing.T, sync bool) {
 		Kind:         "ssd",
 		DeleteTaskID: "toplevel_task_id",
 	}
-	if sync {
-		storage.On(
-			"GetDiskMeta",
-			ctx,
-			"disk",
-		).Return(diskMeta, nil).Once()
-	}
-	storage.On(
+	deleteDisk := storage.On(
 		"DeleteDisk",
 		ctx,
 		"disk",
@@ -66,7 +59,7 @@ func testDeleteDiskTaskRun(t *testing.T, sync bool) {
 
 	nbsFactory.On("GetClient", ctx, "zone").Return(nbsClient, nil)
 	if sync {
-		nbsClient.On("Describe", ctx, "disk").Return(nbs.DiskParams{}, nil)
+		nbsClient.On("Describe", ctx, "disk").Return(nbs.DiskParams{}, nil).Once().NotBefore(deleteDisk)
 		nbsClient.On("DeleteSync", ctx, "disk").Return(nil)
 	} else {
 		nbsClient.On("Delete", ctx, "disk").Return(nil)
@@ -93,6 +86,29 @@ func TestDeleteDiskTaskRun(t *testing.T) {
 
 func TestDeleteDiskSyncTaskRun(t *testing.T) {
 	testDeleteDiskTaskRun(t, true)
+}
+
+func TestDeleteDiskSyncTaskRunForAlreadyDeletedDisk(t *testing.T) {
+	ctx := context.Background()
+	storage := storage_mocks.NewStorageMock()
+	nbsFactory := nbs_mocks.NewFactoryMock()
+	execCtx := newExecutionContextMock()
+
+	storage.On("DeleteDisk", ctx, "disk", "toplevel_task_id", mock.Anything).
+		Return((*resources.DiskMeta)(nil), nil).Once()
+
+	task := &deleteDiskTask{
+		storage:    storage,
+		nbsFactory: nbsFactory,
+		request: &protos.DeleteDiskRequest{
+			Disk: &types.Disk{DiskId: "disk", ZoneId: "zone"},
+			Sync: true,
+		},
+	}
+
+	require.NoError(t, task.Run(ctx, execCtx))
+	nbsFactory.AssertNotCalled(t, "GetClient", mock.Anything, mock.Anything)
+	mock.AssertExpectationsForObjects(t, storage, execCtx)
 }
 
 func TestDeleteDiskTaskRunWithDiskCreatedFromImage(t *testing.T) {
@@ -276,11 +292,6 @@ func testDeleteDiskTaskEstimatedInflightDurationForLocalDisks(
 	}
 
 	if sync {
-		storage.On(
-			"GetDiskMeta",
-			ctx,
-			"disk",
-		).Return(diskMeta, nil).Once()
 		nbsClient.On("Describe", ctx, "disk").Return(nbs.DiskParams{
 			Kind:        diskKind,
 			BlocksCount: 100 * 256, // 100 MiB

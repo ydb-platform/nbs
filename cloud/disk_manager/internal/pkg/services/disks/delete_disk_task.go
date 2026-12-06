@@ -56,11 +56,6 @@ func (t *deleteDiskTask) deleteDisk(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	err := t.setEstimate(ctx, execCtx)
-	if err != nil {
-		return err
-	}
-
 	selfTaskID := execCtx.GetTaskID()
 	diskID := t.request.Disk.DiskId
 	sync := t.request.Sync
@@ -81,6 +76,9 @@ func (t *deleteDiskTask) deleteDisk(
 	}
 
 	zoneID := diskMeta.ZoneID
+	if err := t.setEstimate(ctx, execCtx, diskID, zoneID); err != nil {
+		return err
+	}
 
 	taskID, err := t.scheduler.ScheduleTask(
 		headers.SetIncomingIdempotencyKey(
@@ -197,36 +195,25 @@ func (t *deleteDiskTask) GetResponse() proto.Message {
 func (t *deleteDiskTask) setEstimate(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
+	diskID string,
+	zoneID string,
 ) error {
 
-	// Only sync requests are blocking.
-	if !t.request.Sync {
+	if !t.request.Sync || len(zoneID) == 0 {
 		return nil
 	}
 
-	diskID := t.request.Disk.DiskId
-
-	diskMeta, err := t.storage.GetDiskMeta(ctx, diskID)
-	if err != nil {
-		return err
-	}
-
-	if diskMeta == nil || len(diskMeta.ZoneID) == 0 {
-		// Should be idempotent.
-		return nil
-	}
-
-	if t.disabledZones.IsDisabled(diskMeta.ZoneID) {
+	if t.disabledZones.IsDisabled(zoneID) {
 		logging.Warn(
 			ctx,
 			"Skipping deletion time estimate for disk %v: zone %v is disabled",
 			diskID,
-			diskMeta.ZoneID,
+			zoneID,
 		)
 		return nil
 	}
 
-	client, err := t.nbsFactory.GetClient(ctx, diskMeta.ZoneID)
+	client, err := t.nbsFactory.GetClient(ctx, zoneID)
 	if err != nil {
 		return err
 	}
