@@ -65,7 +65,7 @@ class TDeviceMapperTest: public ::testing::Test
 protected:
     const ILoggingServicePtr Logging = CreateLoggingService("console");
     TTempDir Dir = TTempDir::NewTempDir("/tmp");
-    const TString ControlPath = "/dev/mapper/control";
+    const TString ControlPath{DEVICE_MAPPER_CONTROL};
     const TFsPath DeviceDir = Dir.Path() / "devices";
     const TString MappedPath =
         (DeviceDir / ("test-" + CreateGuidAsString())).GetPath();
