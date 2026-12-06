@@ -60,6 +60,7 @@ type snapshotState struct {
 	chunkCount        uint32
 	lockTaskID        string
 	backupTaskID      string
+	exportTaskID      string
 	encryptionMode    uint32
 	encryptionKeyHash []byte
 	status            snapshotStatus
@@ -119,6 +120,7 @@ func (s *snapshotState) structValue() persistence.Value {
 		persistence.StructFieldValue("chunk_count", persistence.Uint32Value(s.chunkCount)),
 		persistence.StructFieldValue("lock_task_id", persistence.UTF8Value(s.lockTaskID)),
 		persistence.StructFieldValue("backup_task_id", persistence.UTF8Value(s.backupTaskID)),
+		persistence.StructFieldValue("export_task_id", persistence.UTF8Value(s.exportTaskID)),
 		persistence.StructFieldValue("encryption_mode", persistence.Uint32Value(s.encryptionMode)),
 		persistence.StructFieldValue("encryption_keyhash", persistence.StringValue(s.encryptionKeyHash)),
 		persistence.StructFieldValue("status", persistence.Int64Value(int64(s.status))),
@@ -147,6 +149,7 @@ func scanSnapshotState(res persistence.Result) (state snapshotState, err error) 
 		persistence.OptionalWithDefault("chunk_count", &state.chunkCount),
 		persistence.OptionalWithDefault("lock_task_id", &state.lockTaskID),
 		persistence.OptionalWithDefault("backup_task_id", &state.backupTaskID),
+		persistence.OptionalWithDefault("export_task_id", &state.exportTaskID),
 		persistence.OptionalWithDefault("encryption_mode", &state.encryptionMode),
 		persistence.OptionalWithDefault("encryption_keyhash", &state.encryptionKeyHash),
 		persistence.OptionalWithDefault("status", &state.status),
@@ -199,6 +202,7 @@ func snapshotStateStructTypeString() string {
 		chunk_count: Uint32,
 		lock_task_id: Utf8,
 		backup_task_id: Utf8,
+		export_task_id: Utf8,
 		encryption_mode: Uint32,
 		encryption_keyhash: String,
 		status: Int64,

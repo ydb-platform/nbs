@@ -1225,6 +1225,112 @@ func TestSnapshotBackupHoldRacesWithDeletion(t *testing.T) {
 	}
 }
 
+func requireNotHeldForExport(
+	t *testing.T,
+	f *fixture,
+	snapshotID string,
+	taskID string,
+	reason string,
+) {
+
+	err := f.storage.HoldSnapshotForExport(f.ctx, snapshotID, taskID)
+	var notReady *SnapshotNotReadyError
+	require.ErrorAs(t, err, &notReady)
+	require.Equal(t, reason, notReady.Reason)
+	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+}
+
+func TestSnapshotExportHoldIsIdempotentAndOwnedByOneExport(t *testing.T) {
+	f := createFixture(t, false /* backupEnabled */)
+	defer f.teardown()
+
+	requireNotHeldForExport(t, f, "missing", "export", "not found")
+	_, err := f.storage.CreateSnapshot(
+		f.ctx,
+		SnapshotMeta{ID: "snapshot", CreateTaskID: "create"},
+	)
+	require.NoError(t, err)
+	requireNotHeldForExport(t, f, "snapshot", "export", "not ready")
+	err = f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil)
+	require.NoError(t, err)
+
+	err = f.storage.HoldSnapshotForExport(f.ctx, "snapshot", "")
+	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+
+	// The export hold is independent of the lock of incremental snapshots.
+	locked, err := f.storage.LockSnapshot(f.ctx, "snapshot", "incremental")
+	require.NoError(t, err)
+	require.True(t, locked)
+	for i := 0; i != 2; i++ {
+		err = f.storage.HoldSnapshotForExport(f.ctx, "snapshot", "export")
+		require.NoError(t, err)
+	}
+	require.NoError(t, f.storage.UnlockSnapshot(f.ctx, "snapshot", "incremental"))
+
+	// Another export fails and cannot release the hold of the current one.
+	requireExportInProgress := func() {
+		err := f.storage.HoldSnapshotForExport(f.ctx, "snapshot", "next")
+		var inProgress *SnapshotExportInProgressError
+		require.ErrorAs(t, err, &inProgress)
+		require.Equal(t, "export", inProgress.TaskID)
+		require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+	}
+	requireExportInProgress()
+	err = f.storage.ReleaseSnapshotForExport(f.ctx, "snapshot", "next")
+	require.NoError(t, err)
+	requireExportInProgress()
+
+	for i := 0; i != 2; i++ {
+		err = f.storage.ReleaseSnapshotForExport(f.ctx, "snapshot", "export")
+		require.NoError(t, err)
+	}
+	require.NoError(t, f.storage.HoldSnapshotForExport(f.ctx, "snapshot", "next"))
+}
+
+// Deletion marks the snapshot at once, so that the export stops, and ends only
+// after the export releases the snapshot.
+func TestSnapshotDeletionWaitsUntilExportStops(t *testing.T) {
+	f := createFixture(t, false /* backupEnabled */)
+	defer f.teardown()
+
+	_, err := f.storage.CreateSnapshot(
+		f.ctx,
+		SnapshotMeta{ID: "snapshot", CreateTaskID: "create"},
+	)
+	require.NoError(t, err)
+	require.NoError(t, f.storage.SnapshotCreated(f.ctx, "snapshot", 0, 0, 0, nil))
+	err = f.storage.HoldSnapshotForExport(f.ctx, "snapshot", "export")
+	require.NoError(t, err)
+
+	for i := 0; i != 2; i++ {
+		_, err = f.storage.DeletingSnapshot(f.ctx, "snapshot", "delete")
+		require.True(t, errors.Is(err, errors.NewInterruptExecutionError()))
+	}
+
+	// The export sees the mark, and no export holds the snapshot again.
+	_, err = f.storage.CheckSnapshotReady(f.ctx, "snapshot")
+	var notReady *SnapshotNotReadyError
+	require.ErrorAs(t, err, &notReady)
+	requireNotHeldForExport(t, f, "snapshot", "export", "not ready")
+	requireNotHeldForExport(t, f, "snapshot", "next", "not ready")
+
+	// The data is queued for collection once.
+	toDelete, err := f.storage.GetSnapshotsToDelete(
+		f.ctx,
+		time.Now().Add(time.Minute),
+		100,
+	)
+	require.NoError(t, err)
+	require.Len(t, toDelete, 1)
+	require.Equal(t, "snapshot", toDelete[0].SnapshotId)
+
+	err = f.storage.ReleaseSnapshotForExport(f.ctx, "snapshot", "export")
+	require.NoError(t, err)
+	deleting, err := f.storage.DeletingSnapshot(f.ctx, "snapshot", "delete")
+	require.NoError(t, err)
+	require.Equal(t, "snapshot", deleting.ID)
+}
+
 func TestDeletingSnapshot(t *testing.T) {
 	for _, testCase := range testCases() {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -1978,13 +2084,23 @@ func TestCheckSnapshotReady(t *testing.T) {
 			f := createFixture(t, testCase.backupEnabled)
 			defer f.teardown()
 
-			_, err := f.storage.CreateSnapshot(
+			var notReady *SnapshotNotReadyError
+			_, err := f.storage.CheckSnapshotReady(f.ctx, "snapshot")
+			require.ErrorAs(t, err, &notReady)
+			require.Equal(t, "not found", notReady.Reason)
+			require.False(t, errors.CanRetry(err))
+
+			_, err = f.storage.CreateSnapshot(
 				f.ctx,
 				SnapshotMeta{
 					ID: "snapshot",
 				},
 			)
 			require.NoError(t, err)
+
+			_, err = f.storage.CheckSnapshotReady(f.ctx, "snapshot")
+			require.ErrorAs(t, err, &notReady)
+			require.Equal(t, "not ready", notReady.Reason)
 
 			diskSize := uint64(2 * 1024 * 1024)
 			chunkCount := uint32(2)

@@ -257,14 +257,8 @@ func (t *exportSnapshotTask) run(
 		return wrapSnapshotExportStageError(err, snapshotExportCredentialsStage)
 	}
 
-	source, err := t.selectSource(ctx, execCtx, sourceRetries)
+	source, meta, err := t.selectSource(ctx, execCtx, sourceRetries)
 	if err != nil {
-		return wrapSnapshotExportStageError(err, snapshotExportReadStage)
-	}
-
-	meta, err := source.CheckSnapshotReady(ctx, t.request.SnapshotId)
-	if err != nil {
-		t.logSourceCallError(ctx, "CheckSnapshotReady", err)
 		return wrapSnapshotExportStageError(err, snapshotExportReadStage)
 	}
 
@@ -406,11 +400,12 @@ func (t *exportSnapshotTask) run(
 	return t.release(ctx, execCtx)
 }
 
+// Returns the source with its metadata, checked to be ready.
 func (t *exportSnapshotTask) selectSource(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
 	sourceRetries *snapshotExportSourceRetries,
-) (exporter.Source, error) {
+) (exporter.Source, storage.SnapshotMeta, error) {
 
 	if t.state.Source == "" {
 		switch t.config.GetSourceStorage() {
@@ -422,7 +417,7 @@ func (t *exportSnapshotTask) selectSource(
 			meta, err := t.storage.GetSnapshotMeta(ctx, t.request.SnapshotId)
 			if err != nil {
 				t.logSourceCallError(ctx, "GetSnapshotMeta", err)
-				return nil, err
+				return nil, storage.SnapshotMeta{}, err
 			}
 
 			t.state.Source = "primary"
@@ -430,7 +425,7 @@ func (t *exportSnapshotTask) selectSource(
 				t.state.Source = "backup"
 			}
 		default:
-			return nil, errors.NewNonRetriableErrorf(
+			return nil, storage.SnapshotMeta{}, errors.NewNonRetriableErrorf(
 				"unknown snapshot export source",
 			)
 		}
@@ -438,43 +433,38 @@ func (t *exportSnapshotTask) selectSource(
 
 	if t.state.Source == "primary" {
 		if t.storage == nil {
-			return nil, errors.NewNonRetriableErrorf(
+			return nil, storage.SnapshotMeta{}, errors.NewNonRetriableErrorf(
 				"primary export storage is not configured",
 			)
 		}
 
-		locked, err := t.storage.LockSnapshot(
+		// Deletion waits until the export releases the snapshot.
+		err := t.storage.HoldSnapshotForExport(
 			ctx,
 			t.request.SnapshotId,
 			execCtx.GetTaskID(),
 		)
 		if err != nil {
-			t.logSourceCallError(ctx, "LockSnapshot", err)
-			return nil, err
+			t.logSourceCallError(ctx, "HoldSnapshotForExport", err)
+			return nil, storage.SnapshotMeta{}, err
 		}
 
-		if !locked {
-			return nil, errors.NewNonRetriableErrorf(
-				"source snapshot is being deleted or is absent",
-			)
-		}
-
-		meta, err := t.storage.CheckSnapshotReady(ctx, t.request.SnapshotId)
+		source := newSnapshotExportSource(t.storage, sourceRetries)
+		meta, err := source.CheckSnapshotReady(ctx, t.request.SnapshotId)
 		if err != nil {
 			t.logSourceCallError(ctx, "CheckSnapshotReady", err)
-			return nil, err
+			return nil, storage.SnapshotMeta{}, err
 		}
 
 		if err := t.validateEncryption(meta); err != nil {
-			return nil, err
+			return nil, storage.SnapshotMeta{}, err
 		}
 
-		return newSnapshotExportSource(t.storage, sourceRetries),
-			t.saveState(ctx, execCtx)
+		return source, meta, t.saveState(ctx, execCtx)
 	}
 
 	if t.state.Source != "backup" || t.backupReader == nil {
-		return nil, errors.NewNonRetriableErrorf(
+		return nil, storage.SnapshotMeta{}, errors.NewNonRetriableErrorf(
 			"backup export storage is not configured",
 		)
 	}
@@ -499,7 +489,7 @@ func (t *exportSnapshotTask) selectSource(
 	)
 	if err != nil {
 		t.logSourceCallError(ctx, "backup.Load", err)
-		return nil, err
+		return nil, storage.SnapshotMeta{}, err
 	}
 
 	metaHash := sha256.Sum256(loaded.MetaData)
@@ -508,7 +498,7 @@ func (t *exportSnapshotTask) selectSource(
 		(!bytes.Equal(metaHash[:], t.state.BackupMetaSHA256) ||
 			!bytes.Equal(mapHash[:], t.state.BackupChunkMapSHA256)) {
 
-		return nil, errors.NewNonRetriableErrorf(
+		return nil, storage.SnapshotMeta{}, errors.NewNonRetriableErrorf(
 			"source backup changed since export checkpoint",
 		)
 	}
@@ -523,15 +513,15 @@ func (t *exportSnapshotTask) selectSource(
 	meta, err := source.CheckSnapshotReady(ctx, t.request.SnapshotId)
 	if err != nil {
 		t.logSourceCallError(ctx, "CheckSnapshotReady", err)
-		return nil, err
+		return nil, storage.SnapshotMeta{}, err
 	}
 
 	if err := t.validateEncryption(meta); err != nil {
-		return nil, err
+		return nil, storage.SnapshotMeta{}, err
 	}
 
 	sourceRetries.checkpoint(t.state)
-	return source, t.saveState(ctx, execCtx)
+	return source, meta, t.saveState(ctx, execCtx)
 }
 
 func (t *exportSnapshotTask) saveState(
@@ -592,10 +582,18 @@ func (t *exportSnapshotTask) release(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	// Unlock only this task's reference, including a lock acquired before an
-	// unsuccessful state save. Another task's reference cannot be removed.
 	if t.storage != nil {
-		err := t.storage.UnlockSnapshot(
+		err := t.storage.ReleaseSnapshotForExport(
+			ctx,
+			t.request.SnapshotId,
+			execCtx.GetTaskID(),
+		)
+		if err != nil {
+			t.logSourceCallError(ctx, "ReleaseSnapshotForExport", err)
+			return err
+		}
+
+		err = t.storage.UnlockSnapshot(
 			ctx,
 			t.request.SnapshotId,
 			execCtx.GetTaskID(),
