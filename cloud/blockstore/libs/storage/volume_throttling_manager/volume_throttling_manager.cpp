@@ -28,15 +28,6 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Copy configuration rules into an unversioned delivery payload.
-NProto::TVolumeThrottlingConfig MakeVolumeThrottlingConfig(
-    const NProto::TVolumeThrottlingServiceConfig& config)
-{
-    NProto::TVolumeThrottlingConfig result;
-    result.MutableRules()->CopyFrom(config.GetRules());
-    return result;
-}
-
 class TVolumeThrottlingManagerActor final
     : public NActors::TActorBootstrapped<TVolumeThrottlingManagerActor>
 {
@@ -370,10 +361,14 @@ void TVolumeThrottlingManagerActor::HandleListLocalVolumeActorsResponse(
     }
     Volumes = std::move(volumes);
 
-    auto serverConfig = MakeVolumeThrottlingConfig(*ServerConfig);
-    serverConfig.SetVersion(DeliveryVersion);
-    auto cliConfig = CliConfig;
-    cliConfig.SetVersion(DeliveryVersion);
+    auto serverConfig = std::make_shared<NProto::TVolumeThrottlingConfig>();
+    serverConfig->MutableRules()->CopyFrom(ServerConfig->GetRules());
+
+    auto cliConfig =
+        std::make_shared<NProto::TVolumeThrottlingConfig>(CliConfig);
+
+    serverConfig->SetVersion(DeliveryVersion);
+    cliConfig->SetVersion(DeliveryVersion);
 
     // Deliver configuration rules to every registered local Volume actor.
     // Send nonempty CLI rules instead only when HasLocalMountSession is true.
@@ -387,10 +382,9 @@ void TVolumeThrottlingManagerActor::HandleListLocalVolumeActorsResponse(
         auto request =
             std::make_unique<TEvVolumeThrottlingManager::
                                  TEvVolumeThrottlingConfigNotification>();
-        request->Config =
-            CliConfig.RulesSize() && volume.HasLocalMountSession
-                ? cliConfig
-                : serverConfig;
+        request->Config = CliConfig.RulesSize() && volume.HasLocalMountSession
+                              ? cliConfig
+                              : serverConfig;
 
         // VolumeProxy is unnecessary here:
         // 1. We've already filtered volumes running on the current node

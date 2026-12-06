@@ -17,7 +17,7 @@ void TVolumeActor::HandleUpdateVolatileThrottlingConfig(
         TPtr& ev,
     const NActors::TActorContext& ctx)
 {
-    const auto& throttlingConfig = ev->Get()->Config;
+    const auto& throttlingConfig = *ev->Get()->Config;
     if (!StateLoadFinished) {
         // we'll get another notification soon
         return;

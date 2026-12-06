@@ -116,12 +116,15 @@ void SendThrottlingConfig(
     ui32 version,
     const TVector<NProto::TVolumeThrottlingRule>& rules)
 {
+    auto config = std::make_shared<NProto::TVolumeThrottlingConfig>();
+    config->SetVersion(version);
+    for (const auto& rule: rules) {
+        *config->AddRules() = rule;
+    }
+
     auto notification = std::make_unique<
         TEvVolumeThrottlingManager::TEvVolumeThrottlingConfigNotification>();
-    notification->Config.SetVersion(version);
-    for (const auto& rule: rules) {
-        *notification->Config.AddRules() = rule;
-    }
+    notification->Config = std::move(config);
     volume.SendToPipe(std::move(notification));
 }
 

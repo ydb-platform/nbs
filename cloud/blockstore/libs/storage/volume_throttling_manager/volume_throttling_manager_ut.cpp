@@ -139,13 +139,16 @@ NProto::TError SetManualConfig(
 }
 
 // Read the next effective configuration delivered to the local volume edge.
-NProto::TVolumeThrottlingConfig WaitForConfig(
+TEvVolumeThrottlingManager::TVolumeThrottlingConfigPtr WaitForConfig(
     TTestActorRuntime& runtime,
     TActorId recipient)
 {
-    return runtime.GrabEdgeEvent<TEvVolumeThrottlingManager::
-                                     TEvVolumeThrottlingConfigNotification>(
-        recipient)->Get()->Config;
+    return runtime
+        .GrabEdgeEvent<
+            TEvVolumeThrottlingManager::TEvVolumeThrottlingConfigNotification>(
+            recipient)
+        ->Get()
+        ->Config;
 }
 
 }   // namespace
@@ -421,9 +424,10 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingManagerTest)
             MakeVolumeThrottlingManagerServiceId(), recipient,
             new TEvents::TEvWakeup()));
         const auto received = WaitForConfig(*runtime, recipient);
-        UNIT_ASSERT_VALUES_EQUAL(1, received.GetVersion());
+        UNIT_ASSERT_VALUES_EQUAL(1, received->GetVersion());
         UNIT_ASSERT_VALUES_EQUAL(
-            0.5, received.GetRules(0).GetCoefficients().GetMaxReadBandwidth());
+            0.5,
+            received->GetRules(0).GetCoefficients().GetMaxReadBandwidth());
     }
 
     // Verify that VolumeThrottling CLI rules override configuration rules and
@@ -443,14 +447,15 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingManagerTest)
             *runtime, MakeVolumeThrottlingManagerServiceId(), provider);
         auto received = WaitForConfig(*runtime, recipient);
         UNIT_ASSERT_VALUES_EQUAL(
-            0.5, received.GetRules(0).GetCoefficients().GetMaxReadBandwidth());
+            0.5,
+            received->GetRules(0).GetCoefficients().GetMaxReadBandwidth());
 
         // Apply CLI rules, then update configuration rules.
         // Check that the common delivery version advances while the selected
         // CLI rules remain unchanged.
         UNIT_ASSERT(!HasError(SetManualConfig(*runtime, 1, 0.25)));
         received = WaitForConfig(*runtime, recipient);
-        const auto deliveryVersion = received.GetVersion();
+        const auto deliveryVersion = received->GetVersion();
         base->MutableRules(0)->MutableCoefficients()->SetMaxReadBandwidth(0.125);
         provider->Publish();
         runtime->Send(new IEventHandle(
@@ -458,9 +463,10 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingManagerTest)
             recipient,
             new TEvConfigsManager::TEvConfigChanged(provider->Get())));
         received = WaitForConfig(*runtime, recipient);
-        UNIT_ASSERT_VALUES_EQUAL(deliveryVersion + 1, received.GetVersion());
+        UNIT_ASSERT_VALUES_EQUAL(deliveryVersion + 1, received->GetVersion());
         UNIT_ASSERT_VALUES_EQUAL(
-            0.25, received.GetRules(0).GetCoefficients().GetMaxReadBandwidth());
+            0.25,
+            received->GetRules(0).GetCoefficients().GetMaxReadBandwidth());
 
         // Clear CLI rules with the maximum CLI version and check that the
         // latest configuration rules are delivered with the next delivery
@@ -468,9 +474,10 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingManagerTest)
         const auto maxManualVersion = std::numeric_limits<ui32>::max();
         UNIT_ASSERT(!HasError(SetManualConfig(*runtime, maxManualVersion)));
         received = WaitForConfig(*runtime, recipient);
-        UNIT_ASSERT_VALUES_EQUAL(deliveryVersion + 2, received.GetVersion());
+        UNIT_ASSERT_VALUES_EQUAL(deliveryVersion + 2, received->GetVersion());
         UNIT_ASSERT_VALUES_EQUAL(
-            0.125, received.GetRules(0).GetCoefficients().GetMaxReadBandwidth());
+            0.125,
+            received->GetRules(0).GetCoefficients().GetMaxReadBandwidth());
 
         // Remove configuration rules and check that a repeated CLI version
         // fails.
@@ -479,7 +486,7 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingManagerTest)
         NTestDynconfig::SendDynconfigTo(
             *runtime, MakeVolumeThrottlingManagerServiceId(), provider);
         received = WaitForConfig(*runtime, recipient);
-        UNIT_ASSERT_VALUES_EQUAL(0, received.RulesSize());
+        UNIT_ASSERT_VALUES_EQUAL(0, received->RulesSize());
         UNIT_ASSERT(HasError(SetManualConfig(*runtime, maxManualVersion, 0.5)));
     }
 
@@ -504,18 +511,18 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingManagerTest)
         {
             const auto firstConfig = WaitForConfig(*runtime, first);
             const auto secondConfig = WaitForConfig(*runtime, second);
-            UNIT_ASSERT_VALUES_EQUAL(version, firstConfig.GetVersion());
-            UNIT_ASSERT_VALUES_EQUAL(version, secondConfig.GetVersion());
-            UNIT_ASSERT_VALUES_EQUAL(1, firstConfig.RulesSize());
-            UNIT_ASSERT_VALUES_EQUAL(1, secondConfig.RulesSize());
+            UNIT_ASSERT_VALUES_EQUAL(version, firstConfig->GetVersion());
+            UNIT_ASSERT_VALUES_EQUAL(version, secondConfig->GetVersion());
+            UNIT_ASSERT_VALUES_EQUAL(1, firstConfig->RulesSize());
+            UNIT_ASSERT_VALUES_EQUAL(1, secondConfig->RulesSize());
             UNIT_ASSERT_VALUES_EQUAL(
                 firstCoefficient,
-                firstConfig.GetRules(0)
+                firstConfig->GetRules(0)
                     .GetCoefficients()
                     .GetMaxReadBandwidth());
             UNIT_ASSERT_VALUES_EQUAL(
                 secondCoefficient,
-                secondConfig.GetRules(0)
+                secondConfig->GetRules(0)
                     .GetCoefficients()
                     .GetMaxReadBandwidth());
         };
@@ -567,6 +574,81 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingManagerTest)
         // Clear CLI rules and restore configuration rules for both actors.
         UNIT_ASSERT(!HasError(SetManualConfig(*runtime, 43)));
         checkConfigs(6, 0.125, 0.125);
+    }
+
+    // Verify that actors receiving the same source share one immutable config
+    // and that a later updates leaves earlier deliveries unchanged.
+    Y_UNIT_TEST(ShouldShareImmutableConfigurationsBetweenRecipients)
+    {
+        // Use two actors with HasLocalMountSession and two without it.
+        auto runtime = PrepareTestActorRuntime();
+        const TVector<TActorId> recipients = {
+            runtime->AllocateEdgeActor(),
+            runtime->AllocateEdgeActor(),
+            runtime->AllocateEdgeActor(),
+            runtime->AllocateEdgeActor()};
+        RouteNotifications(
+            *runtime,
+            {{recipients[0], true},
+             {recipients[1], true},
+             {recipients[2], false},
+             {recipients[3], false}});
+
+        // Check that each pair receives the same configuration object.
+        const auto receiveConfigs = [&]
+        {
+            TVector<TEvVolumeThrottlingManager::TVolumeThrottlingConfigPtr>
+                configs;
+            for (const auto& recipient: recipients) {
+                configs.push_back(WaitForConfig(*runtime, recipient));
+                UNIT_ASSERT(configs.back());
+            }
+
+            UNIT_ASSERT(configs[0] == configs[1]);
+            UNIT_ASSERT(configs[2] == configs[3]);
+            return configs;
+        };
+
+        // Deliver one configuration object to all actors without CLI rules.
+        auto provider =
+            std::make_shared<NTestDynconfig::TTestBlockstoreConfigProvider>();
+        provider->Config.MutableVolumeThrottling()
+            ->AddRules()
+            ->MutableCoefficients()
+            ->SetMaxReadBandwidth(0.5);
+        provider->Publish();
+        NTestDynconfig::SendDynconfigTo(
+            *runtime,
+            MakeVolumeThrottlingManagerServiceId(),
+            provider);
+        const auto initial = receiveConfigs();
+        UNIT_ASSERT(initial[0] == initial[2]);
+
+        // Share distinct objects between CLI and configuration recipients.
+        UNIT_ASSERT(!HasError(SetManualConfig(*runtime, 42, 0.25)));
+        const auto previous = receiveConfigs();
+        UNIT_ASSERT(previous[0] != previous[2]);
+        UNIT_ASSERT_VALUES_EQUAL(2, previous[0]->GetVersion());
+        UNIT_ASSERT_VALUES_EQUAL(2, previous[2]->GetVersion());
+
+        // Retain earlier deliveries while replacing the CLI configuration.
+        UNIT_ASSERT(!HasError(SetManualConfig(*runtime, 43, 0.125)));
+        const auto current = receiveConfigs();
+        UNIT_ASSERT(current[0] != previous[0]);
+        UNIT_ASSERT(current[2] != previous[2]);
+        UNIT_ASSERT_VALUES_EQUAL(3, current[0]->GetVersion());
+        UNIT_ASSERT_VALUES_EQUAL(3, current[2]->GetVersion());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0.125,
+            current[0]->GetRules(0).GetCoefficients().GetMaxReadBandwidth());
+        UNIT_ASSERT_VALUES_EQUAL(2, previous[0]->GetVersion());
+        UNIT_ASSERT_VALUES_EQUAL(2, previous[2]->GetVersion());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0.25,
+            previous[0]->GetRules(0).GetCoefficients().GetMaxReadBandwidth());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0.5,
+            previous[2]->GetRules(0).GetCoefficients().GetMaxReadBandwidth());
     }
 
     // Verify that VolumeThrottling CLI updates share one periodic wakeup.
