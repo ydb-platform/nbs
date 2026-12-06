@@ -117,6 +117,7 @@ TString TFollowerDiskInfo::Describe() const
     builder << "{ State: " << ToString(State);
 
     builder << ", MediaKind: " << NProto::EStorageMediaKind_Name(MediaKind);
+    builder << ", CopyMode: " << ToString(CopyMode);
 
     if (MigratedBytes) {
         builder << ", MigratedBytes: " << FormatByteSize(*MigratedBytes);
@@ -139,7 +140,8 @@ bool TFollowerDiskInfo::operator==(const TFollowerDiskInfo& rhs) const
             o.State,
             o.MediaKind,
             o.MigratedBytes,
-            o.ErrorMessage);
+            o.ErrorMessage,
+            o.CopyMode);
     };
     return Link.Match(rhs.Link) && doTie(*this) == doTie(rhs);
 }

@@ -7,6 +7,7 @@
 #include <cloud/blockstore/libs/storage/core/forward_helpers.h>
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
 #include <cloud/blockstore/libs/storage/partition_nonrepl/config.h>
+#include <cloud/blockstore/libs/storage/partition_nonrepl/copy_overlay_range.h>
 #include <cloud/blockstore/libs/storage/partition_nonrepl/part_nonrepl.h>
 #include <cloud/blockstore/libs/storage/stats_service/stats_service_events_private.h>
 #include <cloud/blockstore/libs/storage/volume/actors/propagate_to_follower.h>
@@ -230,6 +231,36 @@ void TFollowerDiskActor::OnMigrationError(const NActors::TActorContext& ctx)
     newFollowerInfo.ErrorMessage = "Migration error";
 
     PersistFollowerState(ctx, newFollowerInfo);
+}
+
+void TFollowerDiskActor::StartRangeCopy(
+    const TActorContext& ctx,
+    TBlockRange64 range,
+    const IBlockDigestGeneratorPtr& blockDigestGenerator)
+{
+    if (FollowerDiskInfo.CopyMode != TFollowerDiskInfo::ECopyMode::Overlay) {
+        TNonreplicatedPartitionMigrationCommonActor::StartRangeCopy(
+            ctx,
+            range,
+            blockDigestGenerator);
+        return;
+    }
+
+    auto actor = CreateCopyOverlayRangeActor(
+        CreateRequestInfo(SelfId(), 0, MakeIntrusive<TCallContext>()),
+        TCopyOverlayRangeParams{
+            .DiskId = FollowerDiskInfo.Link.LeaderDiskId,
+            .BlockSize = LeaderBlockSize,
+            .Range = range,
+            .Source = LeaderPartitionActorId,
+            .Target = FollowerPartitionActorId,
+            .WriterClientId = ClientId,
+            .BlockDigestGenerator = blockDigestGenerator,
+            .VolumeActorId = LeaderVolumeActorId,
+            .AssignVolumeRequestId =
+                GetConfig()->GetAssignIdToWriteAndZeroRequestsEnabled(),
+            .OverlaySourceVolumeActorId = LeaderVolumeActorId});
+    NCloud::Register(ctx, std::move(actor));
 }
 
 void TFollowerDiskActor::PersistFollowerState(
