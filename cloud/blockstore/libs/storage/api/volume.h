@@ -389,6 +389,11 @@ struct TEvVolume
 
         EvScrubberCounters = EvBegin + 68,
 
+        // Legacy link protocol: keep these IDs while native coordinators or
+        // supported peer versions still use it. Remove the events only after
+        // all callers migrate to the service protocol and the supported
+        // upgrade/rollback window no longer includes legacy peers.
+        // Never reuse the retired IDs for another operation.
         EvUpdateLinkOnFollowerRequest = EvBegin + 69,
         EvUpdateLinkOnFollowerResponse = EvBegin + 70,
 

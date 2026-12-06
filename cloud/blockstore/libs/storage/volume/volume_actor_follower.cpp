@@ -25,6 +25,30 @@ std::optional<TString> GetSourceDiskId(const NProto::TVolumeMeta& meta)
     return *sourceDiskId;
 }
 
+void ReplyToLinkUpdate(
+    const TActorContext& ctx,
+    const TRequestInfo& requestInfo,
+    const NProto::TError& error,
+    ELinkUpdateReplyProtocol protocol)
+{
+    switch (protocol) {
+        case ELinkUpdateReplyProtocol::Volume:
+            NCloud::Reply(
+                ctx,
+                requestInfo,
+                std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
+                    error));
+            return;
+        case ELinkUpdateReplyProtocol::Service:
+            NCloud::Reply(
+                ctx,
+                requestInfo,
+                std::make_unique<TEvService::TEvUpdateLinkOnFollowerResponse>(
+                    error));
+            return;
+    }
+}
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -74,11 +98,11 @@ void TVolumeActor::CompleteUpdateLeader(
     // A cancelled promotion must not enable client I/O while the removal
     // transaction is still waiting for its commit.
     if (State->IsLeaderLinkBeingRemoved(args.Leader.Link)) {
-        NCloud::Reply(
+        ReplyToLinkUpdate(
             ctx,
             *args.RequestInfo,
-            std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                MakeError(E_CANCELLED, "Leader link was removed")));
+            MakeError(E_CANCELLED, "Leader link was removed"),
+            args.ReplyProtocol);
         return;
     }
 
@@ -95,10 +119,11 @@ void TVolumeActor::CompleteUpdateLeader(
         return;
     }
 
-    auto response =
-        std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-            MakeError(S_OK));
-    NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+    ReplyToLinkUpdate(
+        ctx,
+        *args.RequestInfo,
+        MakeError(S_OK),
+        args.ReplyProtocol);
 
     DestroyOutdatedLeaderIfNeeded(ctx);
 }
@@ -140,11 +165,11 @@ void TVolumeActor::CompleteRemoveLeader(
     State->RemoveLeader(args.Link);
     State->FinishRemovingLeaderLink(args.Link);
 
-    auto response =
-        std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-            MakeError(S_OK));
-
-    NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+    ReplyToLinkUpdate(
+        ctx,
+        *args.RequestInfo,
+        MakeError(S_OK),
+        args.ReplyProtocol);
 
     RestartPartition(ctx, {});
 }
@@ -154,27 +179,29 @@ void TVolumeActor::CompleteRemoveLeader(
 void TVolumeActor::CreateLeaderLink(
     TRequestInfoPtr requestInfo,
     TLeaderFollowerLink link,
-    const NActors::TActorContext& ctx)
+    const NActors::TActorContext& ctx,
+    ELinkUpdateReplyProtocol replyProtocol)
 {
     auto currentLeader = State->FindLeader(link);
     if (currentLeader) {
-        NCloud::Reply(
+        ReplyToLinkUpdate(
             ctx,
             *requestInfo,
-            std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                MakeError(S_ALREADY)));
+            MakeError(S_ALREADY),
+            replyProtocol);
         return;
     }
 
     if (State->IsVolumeOperationRestricted()) {
         // Link propagation retries E_REJECTED responses with backoff.
-        auto response =
-            std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                MakeError(
-                    E_REJECTED,
-                    "CreateVolumeLink is not allowed while another exclusive "
-                    "volume operation is in progress on the follower volume"));
-        NCloud::Reply(ctx, *requestInfo, std::move(response));
+        ReplyToLinkUpdate(
+            ctx,
+            *requestInfo,
+            MakeError(
+                E_REJECTED,
+                "CreateVolumeLink is not allowed while another exclusive "
+                "volume operation is in progress on the follower volume"),
+            replyProtocol);
         return;
     }
 
@@ -188,23 +215,25 @@ void TVolumeActor::CreateLeaderLink(
     ExecuteTx<TUpdateLeader>(
         ctx,
         std::move(requestInfo),
-        std::move(leaderInfo));
+        std::move(leaderInfo),
+        replyProtocol);
 }
 
 void TVolumeActor::DestroyLeaderLink(
     TRequestInfoPtr requestInfo,
     TLeaderFollowerLink link,
-    const NActors::TActorContext& ctx)
+    const NActors::TActorContext& ctx,
+    ELinkUpdateReplyProtocol replyProtocol)
 {
     auto currentLeader = State->FindLeader(link);
     if (!currentLeader) {
         const auto creatingLink = State->FindCreatingLeaderLink(link);
         if (!creatingLink) {
-            NCloud::Reply(
+            ReplyToLinkUpdate(
                 ctx,
                 *requestInfo,
-                std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                    MakeError(S_ALREADY)));
+                MakeError(S_ALREADY),
+                replyProtocol);
             return;
         }
 
@@ -214,19 +243,23 @@ void TVolumeActor::DestroyLeaderLink(
     } else {
         link = currentLeader->Link;
         if (currentLeader->State >= TLeaderDiskInfo::EState::Leader) {
-            NCloud::Reply(
+            ReplyToLinkUpdate(
                 ctx,
                 *requestInfo,
-                std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                    MakeError(
-                        E_INVALID_STATE,
-                        "Cannot unlink after leadership has been transferred")));
+                MakeError(
+                    E_INVALID_STATE,
+                    "Cannot unlink after leadership has been transferred"),
+                replyProtocol);
             return;
         }
     }
 
     State->StartRemovingLeaderLink(link);
-    ExecuteTx<TRemoveLeader>(ctx, std::move(requestInfo), std::move(link));
+    ExecuteTx<TRemoveLeader>(
+        ctx,
+        std::move(requestInfo),
+        std::move(link),
+        replyProtocol);
 }
 
 void TVolumeActor::UpdateLeaderLink(
@@ -514,18 +547,18 @@ void TVolumeActor::HandleDestroyOutdatedLeaderVolumeResponse(
     }
 }
 
-void TVolumeActor::HandleUpdateLinkOnFollower(
-    const TEvVolume::TEvUpdateLinkOnFollowerRequest::TPtr& ev,
+void TVolumeActor::ProcessLinkUpdate(
+    TRequestInfoPtr requestInfo,
+    const NProto::TUpdateLinkOnFollowerRequest& record,
+    ELinkUpdateReplyProtocol replyProtocol,
     const TActorContext& ctx)
 {
-    const auto* msg = ev->Get();
-
     auto link = TLeaderFollowerLink{
-        .LinkUUID = msg->Record.GetLinkUUID(),
-        .LeaderDiskId = msg->Record.GetLeaderDiskId(),
-        .LeaderCellId = msg->Record.GetLeaderCellId(),
-        .FollowerDiskId = msg->Record.GetDiskId(),
-        .FollowerCellId = msg->Record.GetFollowerCellId()};
+        .LinkUUID = record.GetLinkUUID(),
+        .LeaderDiskId = record.GetLeaderDiskId(),
+        .LeaderCellId = record.GetLeaderCellId(),
+        .FollowerDiskId = record.GetDiskId(),
+        .FollowerCellId = record.GetFollowerCellId()};
 
     LOG_INFO(
         ctx,
@@ -533,10 +566,7 @@ void TVolumeActor::HandleUpdateLinkOnFollower(
         "%s Handle update link %s on follower %s",
         LogTitle.GetWithTime().c_str(),
         link.Describe().c_str(),
-        NProto::ELinkAction_Name(msg->Record.GetAction()).c_str());
-
-    auto requestInfo =
-        CreateRequestInfo(ev->Sender, ev->Cookie, msg->CallContext);
+        NProto::ELinkAction_Name(record.GetAction()).c_str());
 
     if (link.FollowerDiskId != State->GetDiskId()) {
         TString message = TStringBuilder()
@@ -550,24 +580,44 @@ void TVolumeActor::HandleUpdateLinkOnFollower(
             link.Describe().c_str(),
             message.c_str());
 
-        NCloud::Reply(
+        ReplyToLinkUpdate(
             ctx,
             *requestInfo,
-            std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                MakeError(E_ARGUMENT, std::move(message))));
+            MakeError(E_ARGUMENT, std::move(message)),
+            replyProtocol);
         return;
     }
 
-    switch (msg->Record.GetAction()) {
+    switch (record.GetAction()) {
         case NProto::LINK_ACTION_CREATE: {
-            CreateLeaderLink(std::move(requestInfo), std::move(link), ctx);
+            CreateLeaderLink(
+                std::move(requestInfo),
+                std::move(link),
+                ctx,
+                replyProtocol);
             break;
         }
         case NProto::LINK_ACTION_DESTROY: {
-            DestroyLeaderLink(std::move(requestInfo), std::move(link), ctx);
+            DestroyLeaderLink(
+                std::move(requestInfo),
+                std::move(link),
+                ctx,
+                replyProtocol);
             break;
         }
         case NProto::LINK_ACTION_COMPLETED: {
+            if (replyProtocol == ELinkUpdateReplyProtocol::Service) {
+                // Service promotion needs remote cleanup and propagation of
+                // its reply protocol through deferred leadership replies.
+                ReplyToLinkUpdate(
+                    ctx,
+                    *requestInfo,
+                    MakeError(
+                        E_NOT_IMPLEMENTED,
+                        "Service link completion is not supported yet"),
+                    replyProtocol);
+                return;
+            }
             UpdateLeaderLink(
                 std::move(requestInfo),
                 std::move(link),
@@ -576,9 +626,40 @@ void TVolumeActor::HandleUpdateLinkOnFollower(
             break;
         }
         default: {
+            if (replyProtocol == ELinkUpdateReplyProtocol::Service) {
+                ReplyToLinkUpdate(
+                    ctx,
+                    *requestInfo,
+                    MakeError(E_ARGUMENT, "Unknown link action"),
+                    replyProtocol);
+            }
             break;
         }
     }
+}
+
+void TVolumeActor::HandleUpdateLinkOnFollower(
+    const TEvVolume::TEvUpdateLinkOnFollowerRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    const auto* msg = ev->Get();
+    ProcessLinkUpdate(
+        CreateRequestInfo(ev->Sender, ev->Cookie, msg->CallContext),
+        msg->Record,
+        ELinkUpdateReplyProtocol::Volume,
+        ctx);
+}
+
+void TVolumeActor::HandleUpdateLinkOnFollower(
+    const TEvService::TEvUpdateLinkOnFollowerRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    const auto* msg = ev->Get();
+    ProcessLinkUpdate(
+        CreateRequestInfo(ev->Sender, ev->Cookie, msg->CallContext),
+        msg->Record,
+        ELinkUpdateReplyProtocol::Service,
+        ctx);
 }
 
 }   // namespace NCloud::NBlockStore::NStorage

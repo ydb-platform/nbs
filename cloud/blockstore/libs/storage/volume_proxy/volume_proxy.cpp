@@ -1210,6 +1210,7 @@ bool TVolumeProxyActor::HandleRequests(STFUNC_SIG)
     switch (ev->GetTypeRewrite()) {
         BLOCKSTORE_VOLUME_REQUESTS(BLOCKSTORE_HANDLE_METHOD, TEvVolume)
         BLOCKSTORE_VOLUME_REQUESTS_FWD_SERVICE(BLOCKSTORE_HANDLE_METHOD, TEvService)
+        BLOCKSTORE_HANDLE_METHOD(UpdateLinkOnFollower, TEvService)
 
         default:
             return false;
@@ -1242,6 +1243,7 @@ bool TVolumeProxyActor::LogLateMessage(ui32 evType, const TActorContext& ctx)
     switch (evType) {
         BLOCKSTORE_VOLUME_REQUESTS(BLOCKSTORE_LOG_MESSAGE, TEvVolume)
         BLOCKSTORE_VOLUME_REQUESTS_FWD_SERVICE(BLOCKSTORE_LOG_MESSAGE, TEvService)
+        BLOCKSTORE_LOG_MESSAGE(UpdateLinkOnFollower, TEvService)
 
         default:
             return false;
