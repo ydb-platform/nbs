@@ -249,21 +249,28 @@ struct TEvServicePrivate
     };
 
     //
-    // List mounted volumes
+    // List local Volume actors
     //
 
-    struct TListMountedVolumesRequest
+    // Request for all registered Volume actors running on this node.
+    struct TListLocalVolumeActorsRequest
     {
     };
 
-    struct TListMountedVolumesResponse
+    // List of registered local Volume actors, with one entry per actor.
+    struct TListLocalVolumeActorsResponse
     {
-        struct TMountedVolumeInfo
+        // Local Volume actor and its client mount state.
+        struct TLocalVolumeActorInfo
         {
-            TString DiskId;
+            // Local Volume actor registered for one or more disk IDs.
             NActors::TActorId VolumeActor;
+
+            bool HasLocalMountSession = false;
         };
-        TVector<TMountedVolumeInfo> MountedVolumes;
+
+        // Registered local actors, without duplicate actor IDs.
+        TVector<TLocalVolumeActorInfo> Volumes;
     };
 
     //
@@ -350,8 +357,8 @@ struct TEvServicePrivate
         EvSyncManuallyPreemptedVolumesComplete,
         EvSelfPing,
         EvCreateEncryptionKeyResponse,
-        EvListMountedVolumesRequest,
-        EvListMountedVolumesResponse,
+        EvListLocalVolumeActorsRequest,
+        EvListLocalVolumeActorsResponse,
         EvReleaseVolumeToHiveRequest,
         EvReleaseVolumeToHiveResponse,
         EvGentlePreemptionRequestProcessed,
@@ -449,13 +456,13 @@ struct TEvServicePrivate
         TCreateEncryptionKeyResponse,
         EvCreateEncryptionKeyResponse>;
 
-    using TEvListMountedVolumesRequest = TResponseEvent<
-        TListMountedVolumesRequest,
-        EvListMountedVolumesRequest>;
+    using TEvListLocalVolumeActorsRequest = TRequestEvent<
+        TListLocalVolumeActorsRequest,
+        EvListLocalVolumeActorsRequest>;
 
-    using TEvListMountedVolumesResponse = TResponseEvent<
-        TListMountedVolumesResponse,
-        EvListMountedVolumesResponse>;
+    using TEvListLocalVolumeActorsResponse = TResponseEvent<
+        TListLocalVolumeActorsResponse,
+        EvListLocalVolumeActorsResponse>;
 
     using TEvReleaseVolumeToHiveRequest = TRequestEvent<
         TReleaseVolumeToHiveRequest,

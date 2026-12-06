@@ -32,6 +32,9 @@ const ui32 nodeCount = 2;
 const TString localVolumeActor = "actor-local";
 const TString remoteVolumeActor = "actor-remote";
 
+using TLocalVolumeInfo =
+    TEvServicePrivate::TListLocalVolumeActorsResponse::TLocalVolumeActorInfo;
+
 ////////////////////////////////////////////////////////////////////////////////
 
 class TDummyActor final: public TActor<TDummyActor>
@@ -86,24 +89,29 @@ std::unique_ptr<TTestActorRuntime> PrepareTestActorRuntime(
     return runtime;
 }
 
-// Route the manager's local-volume notifications to the selected edge actor.
-void RouteNotifications(TTestActorRuntime& runtime, TActorId recipient)
+// Respond to each list request with the supplied actors and mount flags.
+void RouteNotifications(
+    TTestActorRuntime& runtime,
+    TVector<TLocalVolumeInfo> volumes)
 {
     runtime.SetEventFilter(
-        [recipient](TTestActorRuntimeBase& runtime,
-                    TAutoPtr<IEventHandle>& event)
+        [volumes = std::move(volumes)](
+            TTestActorRuntimeBase& runtime,
+            TAutoPtr<IEventHandle>& event)
         {
             if (event->GetTypeRewrite() !=
-                TEvServicePrivate::EvListMountedVolumesRequest)
+                TEvServicePrivate::EvListLocalVolumeActorsRequest)
             {
                 return false;
             }
 
             auto response = std::make_unique<
-                TEvServicePrivate::TEvListMountedVolumesResponse>();
-            response->MountedVolumes = {{"disk", recipient}};
+                TEvServicePrivate::TEvListLocalVolumeActorsResponse>();
+            response->Volumes = volumes;
             runtime.Send(new IEventHandle(
-                event->Sender, event->Recipient, response.release()));
+                event->Sender,
+                event->Recipient,
+                response.release()));
             return true;
         });
 }
@@ -230,18 +238,18 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingManagerTest)
             [&](TTestActorRuntimeBase& runtime, TAutoPtr<IEventHandle>& event)
             {
                 switch (event->GetTypeRewrite()) {
-                    case TEvServicePrivate::EvListMountedVolumesRequest: {
+                    case TEvServicePrivate::EvListLocalVolumeActorsRequest: {
                         listRequestObserved = true;
 
                         auto response = std::make_unique<
-                            TEvServicePrivate::TEvListMountedVolumesResponse>();
-                        response->MountedVolumes = {
-                            {.DiskId = "vol0",
-                             .VolumeActor = TActorId(
+                            TEvServicePrivate::
+                                TEvListLocalVolumeActorsResponse>();
+                        response->Volumes = {
+                            {.VolumeActor = TActorId(
                                  runtime.GetNodeId(0),
-                                 localVolumeActor)},   // Local
-                            {.DiskId = "vol1",
-                             .VolumeActor = TActorId(
+                                 localVolumeActor),
+                             .HasLocalMountSession = true},   // Local
+                            {.VolumeActor = TActorId(
                                  runtime.GetNodeId(1),
                                  remoteVolumeActor)},   // Remote
                         };
@@ -290,7 +298,7 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingManagerTest)
 
         UNIT_ASSERT_C(
             listRequestObserved,
-            "No TEvServicePrivate::EvListMountedVolumesRequest observed");
+            "No TEvServicePrivate::EvListLocalVolumeActorsRequest observed");
 
         UNIT_ASSERT_VALUES_EQUAL(
             1,
@@ -400,14 +408,15 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingManagerTest)
     // for a ConfigsManager response.
     Y_UNIT_TEST(ShouldApplyStartupConfiguration)
     {
-        // Start the manager with service rules and route Volume notifications.
+        // Start the manager with configuration rules and route notifications.
         NProto::TVolumeThrottlingServiceConfig config;
         config.AddRules()->MutableCoefficients()->SetMaxReadBandwidth(0.5);
         auto runtime = PrepareTestActorRuntime(std::move(config));
         const auto recipient = runtime->AllocateEdgeActor();
-        RouteNotifications(*runtime, recipient);
+        RouteNotifications(*runtime, {{recipient, true}});
 
-        // Request another delivery and check the startup rules and delivery version.
+        // Request another delivery and check the startup rules and delivery
+        // version.
         runtime->Send(new IEventHandle(
             MakeVolumeThrottlingManagerServiceId(), recipient,
             new TEvents::TEvWakeup()));
@@ -417,14 +426,14 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingManagerTest)
             0.5, received.GetRules(0).GetCoefficients().GetMaxReadBandwidth());
     }
 
-    // Verify that VolumeThrottling CLI rules override service rules and
-    // clearing CLI rules applies the latest service update.
+    // Verify that VolumeThrottling CLI rules override configuration rules and
+    // clearing CLI rules applies the latest configuration update.
     Y_UNIT_TEST(ShouldRestoreLatestBaseAfterManualOverride)
     {
-        // Deliver the initial service configuration snapshot.
+        // Deliver the initial throttling configuration.
         auto runtime = PrepareTestActorRuntime();
         const auto recipient = runtime->AllocateEdgeActor();
-        RouteNotifications(*runtime, recipient);
+        RouteNotifications(*runtime, {{recipient, true}});
         auto provider = std::make_shared<
             NTestDynconfig::TTestBlockstoreConfigProvider>();
         auto* base = provider->Config.MutableVolumeThrottling();
@@ -436,37 +445,35 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingManagerTest)
         UNIT_ASSERT_VALUES_EQUAL(
             0.5, received.GetRules(0).GetCoefficients().GetMaxReadBandwidth());
 
-        // Apply CLI rules, then update throttling rules in the dynamic configuration.
-        // Check that the delivered rules and delivery version remain unchanged
-        // while the CLI override is active.
+        // Apply CLI rules, then update configuration rules.
+        // Check that the common delivery version advances while the selected
+        // CLI rules remain unchanged.
         UNIT_ASSERT(!HasError(SetManualConfig(*runtime, 1, 0.25)));
         received = WaitForConfig(*runtime, recipient);
         const auto deliveryVersion = received.GetVersion();
         base->MutableRules(0)->MutableCoefficients()->SetMaxReadBandwidth(0.125);
         provider->Publish();
         runtime->Send(new IEventHandle(
-            MakeVolumeThrottlingManagerServiceId(), recipient,
-            new TEvConfigsManager::TEvConfigChanged(
-                provider->Get())));
-        runtime->Send(new IEventHandle(
-            MakeVolumeThrottlingManagerServiceId(), recipient,
-            new TEvents::TEvWakeup()));
-        received = WaitForConfig(*runtime, recipient);
-        UNIT_ASSERT_VALUES_EQUAL(deliveryVersion, received.GetVersion());
-        UNIT_ASSERT_VALUES_EQUAL(
-            0.25, received.GetRules(0).GetCoefficients().GetMaxReadBandwidth());
-
-        // Clear CLI rules with the maximum CLI version. Check that the latest
-        // throttling rules from dynamic configuration are delivered with the next
-        // delivery version.
-        const auto maxManualVersion = std::numeric_limits<ui32>::max();
-        UNIT_ASSERT(!HasError(SetManualConfig(*runtime, maxManualVersion)));
+            MakeVolumeThrottlingManagerServiceId(),
+            recipient,
+            new TEvConfigsManager::TEvConfigChanged(provider->Get())));
         received = WaitForConfig(*runtime, recipient);
         UNIT_ASSERT_VALUES_EQUAL(deliveryVersion + 1, received.GetVersion());
         UNIT_ASSERT_VALUES_EQUAL(
+            0.25, received.GetRules(0).GetCoefficients().GetMaxReadBandwidth());
+
+        // Clear CLI rules with the maximum CLI version and check that the
+        // latest configuration rules are delivered with the next delivery
+        // version.
+        const auto maxManualVersion = std::numeric_limits<ui32>::max();
+        UNIT_ASSERT(!HasError(SetManualConfig(*runtime, maxManualVersion)));
+        received = WaitForConfig(*runtime, recipient);
+        UNIT_ASSERT_VALUES_EQUAL(deliveryVersion + 2, received.GetVersion());
+        UNIT_ASSERT_VALUES_EQUAL(
             0.125, received.GetRules(0).GetCoefficients().GetMaxReadBandwidth());
 
-        // Remove service rules and check that a repeated CLI version is rejected.
+        // Remove configuration rules and check that a repeated CLI version
+        // fails.
         provider->Config.ClearVolumeThrottling();
         provider->Publish();
         NTestDynconfig::SendDynconfigTo(
@@ -474,6 +481,92 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingManagerTest)
         received = WaitForConfig(*runtime, recipient);
         UNIT_ASSERT_VALUES_EQUAL(0, received.RulesSize());
         UNIT_ASSERT(HasError(SetManualConfig(*runtime, maxManualVersion, 0.5)));
+    }
+
+    // Verify that only actors marked HasLocalMountSession receive CLI rules,
+    // other actors receive configuration updates, and source changes advance
+    // the delivery version.
+    Y_UNIT_TEST(ShouldSelectConfigurationForEachLocalVolume)
+    {
+        // List two local actors; only the first has HasLocalMountSession set.
+        auto runtime = PrepareTestActorRuntime();
+        const auto first = runtime->AllocateEdgeActor();
+        const auto second = runtime->AllocateEdgeActor();
+        RouteNotifications(*runtime, {{first, true}, {second, false}});
+        auto provider =
+            std::make_shared<NTestDynconfig::TTestBlockstoreConfigProvider>();
+        auto* base = provider->Config.MutableVolumeThrottling();
+        base->AddRules()->MutableCoefficients()->SetMaxReadBandwidth(0.5);
+
+        // Check the selected rule and common delivery version for both actors.
+        const auto checkConfigs =
+            [&](ui32 version, double firstCoefficient, double secondCoefficient)
+        {
+            const auto firstConfig = WaitForConfig(*runtime, first);
+            const auto secondConfig = WaitForConfig(*runtime, second);
+            UNIT_ASSERT_VALUES_EQUAL(version, firstConfig.GetVersion());
+            UNIT_ASSERT_VALUES_EQUAL(version, secondConfig.GetVersion());
+            UNIT_ASSERT_VALUES_EQUAL(1, firstConfig.RulesSize());
+            UNIT_ASSERT_VALUES_EQUAL(1, secondConfig.RulesSize());
+            UNIT_ASSERT_VALUES_EQUAL(
+                firstCoefficient,
+                firstConfig.GetRules(0)
+                    .GetCoefficients()
+                    .GetMaxReadBandwidth());
+            UNIT_ASSERT_VALUES_EQUAL(
+                secondCoefficient,
+                secondConfig.GetRules(0)
+                    .GetCoefficients()
+                    .GetMaxReadBandwidth());
+        };
+        provider->Publish();
+        NTestDynconfig::SendDynconfigTo(
+            *runtime,
+            MakeVolumeThrottlingManagerServiceId(),
+            provider);
+        checkConfigs(1, 0.5, 0.5);
+
+        // Apply CLI to the first actor and configuration updates to the second.
+        // Keep delivery versions independent of the CLI request's version.
+        UNIT_ASSERT(!HasError(SetManualConfig(*runtime, 42, 0.25)));
+        checkConfigs(2, 0.25, 0.5);
+        base->MutableRules(0)->MutableCoefficients()->SetMaxReadBandwidth(
+            0.125);
+        provider->Publish();
+        NTestDynconfig::SendDynconfigTo(
+            *runtime,
+            MakeVolumeThrottlingManagerServiceId(),
+            provider);
+        checkConfigs(3, 0.25, 0.125);
+
+        // Clear the first actor's mount flag without changing either rule list.
+        // Deliver configuration rules with a new version for the source change.
+        RouteNotifications(*runtime, {{first, false}, {second, false}});
+        runtime->Send(new IEventHandle(
+            MakeVolumeThrottlingManagerServiceId(),
+            first,
+            new TEvents::TEvWakeup()));
+        checkConfigs(4, 0.125, 0.125);
+
+        // Reorder an unchanged list and reuse the delivery version.
+        RouteNotifications(*runtime, {{second, false}, {first, false}});
+        runtime->Send(new IEventHandle(
+            MakeVolumeThrottlingManagerServiceId(),
+            first,
+            new TEvents::TEvWakeup()));
+        checkConfigs(4, 0.125, 0.125);
+
+        // Set the second actor's mount flag and deliver the current CLI rules.
+        RouteNotifications(*runtime, {{first, false}, {second, true}});
+        runtime->Send(new IEventHandle(
+            MakeVolumeThrottlingManagerServiceId(),
+            first,
+            new TEvents::TEvWakeup()));
+        checkConfigs(5, 0.125, 0.25);
+
+        // Clear CLI rules and restore configuration rules for both actors.
+        UNIT_ASSERT(!HasError(SetManualConfig(*runtime, 43)));
+        checkConfigs(6, 0.125, 0.125);
     }
 
     // Verify that VolumeThrottling CLI updates share one periodic wakeup.

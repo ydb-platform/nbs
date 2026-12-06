@@ -15,6 +15,7 @@
 #include <contrib/ydb/library/actors/core/hfunc.h>
 #include <contrib/ydb/library/actors/core/log.h>
 
+#include <util/generic/hash.h>
 #include <util/generic/ylimits.h>
 
 #include <google/protobuf/util/message_differencer.h>
@@ -27,7 +28,7 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Copy service rules into the delivery payload without assigning a version.
+// Copy configuration rules into an unversioned delivery payload.
 NProto::TVolumeThrottlingConfig MakeVolumeThrottlingConfig(
     const NProto::TVolumeThrottlingServiceConfig& config)
 {
@@ -40,18 +41,32 @@ class TVolumeThrottlingManagerActor final
     : public NActors::TActorBootstrapped<TVolumeThrottlingManagerActor>
 {
 private:
+    using TLocalVolumeInfo =
+        TEvServicePrivate::TListLocalVolumeActorsResponse::TLocalVolumeActorInfo;
+
     const TDuration CycleTime;
-    NProto::TVolumeThrottlingConfig ThrottlingConfig;
 
-    // Last service rules accepted by this actor, retained while CLI rules apply.
-    // Always non-null and retained independently of the notification.
-    TVolumeThrottlingConfigPtr BaseConfig;
+    // Both configurations target only Volume actors running on this node.
+    // Nonempty CLI rules go to actors with mount sessions in this node's
+    // ServiceActor (HasLocalMountSession); other local actors receive
+    // ServerConfig. Without CLI rules, every local actor receives ServerConfig.
 
-    // Last accepted CLI version; independent of service updates and delivery.
-    ui32 LastManualVersion = 0;
+    // Last accepted CLI configuration and its caller-supplied version.
+    NProto::TVolumeThrottlingConfig CliConfig;
 
-    // Presence of nonempty CLI rules that mask the service rules.
-    bool ManualOverride = false;
+    // Last accepted throttling configuration. Always non-null.
+    TVolumeThrottlingConfigPtr ServerConfig;
+
+    // Common delivery version for CLI and configuration rules. Increase on:
+    // 1. An accepted CLI update, including clearing the override.
+    // 2. A change to effective configuration rules, even while CLI is active.
+    // 3. A change to HasLocalMountSession for a previously listed actor while
+    //    CLI is active, switching between CLI and configuration rules.
+    // Unchanged retries reuse this version. CLI input versions are independent.
+    ui32 DeliveryVersion = 0;
+
+    // Last accepted list of registered local actors and their mount flags.
+    TVector<TLocalVolumeInfo> Volumes;
 
     bool WakeupScheduled = false;
 
@@ -63,14 +78,16 @@ public:
     void Bootstrap(const TActorContext& ctx);
 
 private:
-    // Replace the effective configuration and increment the delivery version.
-    // Ignore the version in the supplied configuration.
-    NProto::TError SetEffectiveConfig(NProto::TVolumeThrottlingConfig config);
+    // Increment the delivery version, or return an error if ui32 is exhausted.
+    NProto::TError AdvanceDeliveryVersion();
+
+    // Check whether mount flags switch a previously listed actor between CLI
+    // and configuration rules while CLI rules are active.
+    bool HasConfigSourceChanges(const TVector<TLocalVolumeInfo>& volumes) const;
 
     NProto::TError UpdateConfig(NProto::TVolumeThrottlingConfig newConfig);
 
-    // Retain service rules from the supplied snapshot while preserving an active
-    // CLI override.
+    // Update configuration rules and trigger delivery of the selected rules.
     void ApplyBaseConfig(
         const IBlockstoreConfigPtr& blockstoreConfig,
         const TActorContext& ctx);
@@ -93,8 +110,8 @@ private:
             TPtr& ev,
         const NActors::TActorContext& ctx);
 
-    void HandleListMountedVolumesResponse(
-        TEvServicePrivate::TEvListMountedVolumesResponse::TPtr& ev,
+    void HandleListLocalVolumeActorsResponse(
+        TEvServicePrivate::TEvListLocalVolumeActorsResponse::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void HandleWakeup(
@@ -106,11 +123,10 @@ TVolumeThrottlingManagerActor::TVolumeThrottlingManagerActor(
     TDuration cycleTime,
     TVolumeThrottlingConfigPtr initialConfig)
     : CycleTime(cycleTime)
-    , BaseConfig(std::move(initialConfig))
+    , ServerConfig(std::move(initialConfig))
 {
-    if (BaseConfig->RulesSize()) {
-        ThrottlingConfig = MakeVolumeThrottlingConfig(*BaseConfig);
-        ThrottlingConfig.SetVersion(1);
+    if (ServerConfig->RulesSize()) {
+        DeliveryVersion = 1;
     }
 }
 
@@ -126,37 +142,64 @@ void TVolumeThrottlingManagerActor::Bootstrap(const TActorContext& ctx)
         ctx,
         TBlockStoreComponents::SERVICE,
         "Volume Throttling Manager started. Delivery version: %u",
-        ThrottlingConfig.GetVersion());
+        DeliveryVersion);
 
     NotifyVolumes(ctx);
 }
 
-NProto::TError TVolumeThrottlingManagerActor::SetEffectiveConfig(
-    NProto::TVolumeThrottlingConfig config)
+NProto::TError TVolumeThrottlingManagerActor::AdvanceDeliveryVersion()
 {
-    if (ThrottlingConfig.GetVersion() == Max<ui32>()) {
+    if (DeliveryVersion == Max<ui32>()) {
         return MakeError(
             E_INVALID_STATE,
             "Volume Throttling delivery version exhausted");
     }
 
-    config.SetVersion(ThrottlingConfig.GetVersion() + 1);
-    ThrottlingConfig = std::move(config);
+    ++DeliveryVersion;
 
     return {};
+}
+
+bool TVolumeThrottlingManagerActor::HasConfigSourceChanges(
+    const TVector<TLocalVolumeInfo>& volumes) const
+{
+    // Without CLI rules, all actors use configuration rules; mount changes
+    // cannot switch the source.
+    if (!CliConfig.RulesSize()) {
+        return false;
+    }
+
+    // Compare mount flags by actor ID, independently of list order.
+    THashMap<TActorId, bool> previousMountState;
+    previousMountState.reserve(Volumes.size());
+    for (const auto& volume: Volumes) {
+        previousMountState.emplace(
+            volume.VolumeActor,
+            volume.HasLocalMountSession);
+    }
+
+    // Check source changes only for actors in both lists.
+    for (const auto& volume: volumes) {
+        const auto previous = previousMountState.find(volume.VolumeActor);
+        if (previous != previousMountState.end() &&
+            previous->second != volume.HasLocalMountSession)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 NProto::TError TVolumeThrottlingManagerActor::UpdateConfig(
     NProto::TVolumeThrottlingConfig newConfig)
 {
-    if (LastManualVersion >= newConfig.GetVersion()) {
+    if (CliConfig.GetVersion() >= newConfig.GetVersion()) {
         return MakeError(
             E_FAIL,
-            TStringBuilder()
-                << "Received throttler config with version "
-                   "older then (or equal to) the known one's: ("
-                << newConfig.GetVersion() << ") <= (" << LastManualVersion
-                << ")");
+            TStringBuilder() << "Received throttler config with version "
+                                "older then (or equal to) the known one's: ("
+                             << newConfig.GetVersion() << ") <= ("
+                             << CliConfig.GetVersion() << ")");
     }
 
     auto error = ValidateThrottlingConfigRules(newConfig.GetRules());
@@ -164,22 +207,14 @@ NProto::TError TVolumeThrottlingManagerActor::UpdateConfig(
         return error;
     }
 
-    // Release the complete manual override when its replacement has no
-    // rules.
-    const auto manualVersion = newConfig.GetVersion();
-    const bool manualOverride = newConfig.RulesSize() != 0;
-
-    if (!manualOverride) {
-        newConfig = MakeVolumeThrottlingConfig(*BaseConfig);
-    }
-
-    error = SetEffectiveConfig(std::move(newConfig));
+    // Assign a new delivery version before accepting the CLI replacement.
+    // An empty CLI rule list restores configuration rules for CLI recipients.
+    error = AdvanceDeliveryVersion();
     if (HasError(error)) {
         return error;
     }
 
-    LastManualVersion = manualVersion;
-    ManualOverride = manualOverride;
+    CliConfig = std::move(newConfig);
 
     return {};
 }
@@ -191,52 +226,47 @@ void TVolumeThrottlingManagerActor::ApplyBaseConfig(
     auto config = blockstoreConfig->GetVolumeThrottlingConfig();
     if (google::protobuf::util::MessageDifferencer::Equals(
             *config,
-            *BaseConfig))
+            *ServerConfig))
     {
         return;
     }
 
-    // Publish only when the service source is currently selected.
-    if (!ManualOverride) {
-        const auto error =
-            SetEffectiveConfig(MakeVolumeThrottlingConfig(*config));
-        if (HasError(error)) {
-            LOG_ERROR(
-                ctx,
-                TBlockStoreComponents::SERVICE,
-                "%s",
-                FormatError(error).c_str());
-            return;
-        }
+    // Advance delivery even during CLI override: actors outside CLI scope
+    // must receive changes to the configuration rules.
+    const auto error = AdvanceDeliveryVersion();
+    if (HasError(error)) {
+        LOG_ERROR(
+            ctx,
+            TBlockStoreComponents::SERVICE,
+            "%s",
+            FormatError(error).c_str());
+        return;
     }
 
-    BaseConfig = std::move(config);
+    ServerConfig = std::move(config);
 
     LOG_INFO(
         ctx,
         TBlockStoreComponents::SERVICE,
-        "Updated service throttling, active source %s, CLI version %u, "
-        "delivery version %u",
-        ManualOverride ? "CLI" : "service",
-        LastManualVersion,
-        ThrottlingConfig.GetVersion());
+        "Updated service throttling, CLI override for local mounts %s, "
+        "CLI version %u, delivery version %u",
+        CliConfig.RulesSize() ? "active" : "inactive",
+        CliConfig.GetVersion(),
+        DeliveryVersion);
 
-    if (!ManualOverride) {
-        NotifyVolumes(ctx);
-    }
+    NotifyVolumes(ctx);
 }
 
 void TVolumeThrottlingManagerActor::NotifyVolumes(const TActorContext& ctx)
 {
-    if (ThrottlingConfig.GetVersion() == 0) {
+    if (DeliveryVersion == 0) {
         return;
     }
 
     NCloud::Send(
         ctx,
         MakeStorageServiceId(),
-        std::make_unique<
-            TEvServicePrivate::TEvListMountedVolumesRequest>());
+        std::make_unique<TEvServicePrivate::TEvListLocalVolumeActorsRequest>());
 
     if (!WakeupScheduled) {
         WakeupScheduled = true;
@@ -256,8 +286,8 @@ STFUNC(TVolumeThrottlingManagerActor::StateWork)
                 TEvUpdateVolumeThrottlingConfigRequest,
             HandleUpdateConfig);
         HFunc(
-            TEvServicePrivate::TEvListMountedVolumesResponse,
-            HandleListMountedVolumesResponse);
+            TEvServicePrivate::TEvListLocalVolumeActorsResponse,
+            HandleListLocalVolumeActorsResponse);
         HFunc(TEvents::TEvWakeup, HandleWakeup);
         default:
             HandleUnexpectedEvent(
@@ -286,7 +316,8 @@ void TVolumeThrottlingManagerActor::HandleConfigChanged(
     const TEvConfigsManager::TEvConfigChanged::TPtr& ev,
     const TActorContext& ctx)
 {
-    // Refresh the service base independently of the selected manual source.
+    // Accept configuration updates even while CLI rules are active, so actors
+    // without a CLI override receive the latest configuration rules.
     ApplyBaseConfig(ev->Get()->Config, ctx);
 }
 
@@ -306,11 +337,11 @@ void TVolumeThrottlingManagerActor::HandleUpdateConfig(
         LOG_INFO(
             ctx,
             TBlockStoreComponents::SERVICE,
-            "Applied throttling source %s, CLI version %u, delivery "
-            "version %u",
-            ManualOverride ? "CLI" : "service",
-            LastManualVersion,
-            ThrottlingConfig.GetVersion());
+            "Applied CLI throttling version %u, override for local mounts %s, "
+            "delivery version %u",
+            CliConfig.GetVersion(),
+            CliConfig.RulesSize() ? "active" : "inactive",
+            DeliveryVersion);
 
         NotifyVolumes(ctx);
     }
@@ -318,15 +349,36 @@ void TVolumeThrottlingManagerActor::HandleUpdateConfig(
     NCloud::Reply(ctx, *ev, std::move(response));
 }
 
-void TVolumeThrottlingManagerActor::HandleListMountedVolumesResponse(
-    TEvServicePrivate::TEvListMountedVolumesResponse::TPtr& ev,
+void TVolumeThrottlingManagerActor::HandleListLocalVolumeActorsResponse(
+    TEvServicePrivate::TEvListLocalVolumeActorsResponse::TPtr& ev,
     const NActors::TActorContext& ctx)
 {
-    auto* event = ev->Get();
+    auto& volumes = ev->Get()->Volumes;
 
-    for (const auto& [diskId, actorId]: event->MountedVolumes) {
-        Y_UNUSED(diskId);
+    // Give a source switch a new delivery version even if both rule lists are
+    // unchanged. Keep the old list if no new version can be allocated.
+    if (HasConfigSourceChanges(volumes)) {
+        const auto error = AdvanceDeliveryVersion();
+        if (HasError(error)) {
+            LOG_ERROR(
+                ctx,
+                TBlockStoreComponents::SERVICE,
+                "%s",
+                FormatError(error).c_str());
+            return;
+        }
+    }
+    Volumes = std::move(volumes);
 
+    auto serverConfig = MakeVolumeThrottlingConfig(*ServerConfig);
+    serverConfig.SetVersion(DeliveryVersion);
+    auto cliConfig = CliConfig;
+    cliConfig.SetVersion(DeliveryVersion);
+
+    // Deliver configuration rules to every registered local Volume actor.
+    // Send nonempty CLI rules instead only when HasLocalMountSession is true.
+    for (const auto& volume: Volumes) {
+        const auto& actorId = volume.VolumeActor;
         if (actorId.NodeId() != SelfId().NodeId()) {
             // Volume actor is not running on current node
             continue;
@@ -335,7 +387,10 @@ void TVolumeThrottlingManagerActor::HandleListMountedVolumesResponse(
         auto request =
             std::make_unique<TEvVolumeThrottlingManager::
                                  TEvVolumeThrottlingConfigNotification>();
-        request->Config = ThrottlingConfig;
+        request->Config =
+            CliConfig.RulesSize() && volume.HasLocalMountSession
+                ? cliConfig
+                : serverConfig;
 
         // VolumeProxy is unnecessary here:
         // 1. We've already filtered volumes running on the current node
