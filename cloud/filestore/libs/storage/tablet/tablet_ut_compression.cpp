@@ -1,12 +1,15 @@
 #include "tablet.h"
 
+#include <cloud/filestore/libs/diagnostics/critical_events.h>
 #include <cloud/filestore/libs/storage/tablet/events/tablet_private.h>
+#include <cloud/filestore/libs/storage/testlib/compaction_compressor.h>
 #include <cloud/filestore/libs/storage/testlib/tablet_client.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
 
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/size_literals.h>
+#include <util/random/fast.h>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -84,6 +87,49 @@ void CheckCompressionInfo(
         }
         UNIT_ASSERT_VALUES_EQUAL(1, compressedBlobsCount);
     }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+constexpr ui32 ChunkSize = TCompactionCompressor::ChunkSize;
+
+// Every block has its own pattern, [64_KB, 80_KB) does not compress.
+TString MakeData(size_t size)
+{
+    TString data;
+    data.ReserveAndResize(size);
+
+    char* bytes = data.begin();
+    for (size_t i = 0; i < size; ++i) {
+        bytes[i] = static_cast<char>((i / 4_KB) * 3 + i % 7);
+    }
+
+    TReallyFastRng32 rng(42);
+    for (size_t i = 64_KB; i < Min<size_t>(size, 80_KB); ++i) {
+        bytes[i] = static_cast<char>(rng.Uniform(256));
+    }
+
+    return data;
+}
+
+void CheckData(
+    TIndexTabletClient& tablet,
+    ui64 handle,
+    const TString& data,
+    ui64 offset,
+    ui64 len)
+{
+    const auto response = tablet.ReadData(handle, offset, len);
+    UNIT_ASSERT_C(
+        data.substr(offset, len) == response->Record.GetBuffer(),
+        "offset " << offset << ", len " << len);
+}
+
+TMixedBlobMeta GetSingleBlob(TIndexTabletClient& tablet, ui32 rangeId)
+{
+    auto response = tablet.DumpCompactionRange(rangeId);
+    UNIT_ASSERT_VALUES_EQUAL(1, response->Blobs.size());
+    return std::move(response->Blobs[0]);
 }
 
 }   // namespace
@@ -199,6 +245,246 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Compression)
             0,
             GetStorageStats(tablet).GetCheckpointBlobsCount());
         CheckCompressionInfo(tablet, rangeId, 1, compressedBlobId);
+    }
+
+    Y_UNIT_TEST(ShouldReadCompressedBlobs)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        const auto id =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+        auto handle = CreateHandle(tablet, id);
+        const ui32 rangeId = GetMixedRangeIndex(id, 0);
+
+        TCompactionCompressor compressor(env);
+
+        auto data = MakeData(256_KB);
+        tablet.WriteData(handle, 0, data.size(), data.data());
+        tablet.Compaction(rangeId);
+
+        {
+            const auto blob = GetSingleBlob(tablet, rangeId);
+            UNIT_ASSERT(blob.CompressionInfo);
+            UNIT_ASSERT_LT(blob.BlobId.BlobSize(), 256_KB);
+
+            const auto& sizes = blob.CompressionInfo->GetCompressedChunkSizes();
+            UNIT_ASSERT_VALUES_EQUAL(256_KB / ChunkSize, sizes.size());
+            UNIT_ASSERT_GT(sizes[0], 0);
+            // the chunk which does not compress is stored raw
+            UNIT_ASSERT_VALUES_EQUAL(0, sizes[64_KB / ChunkSize]);
+        }
+
+        CheckData(tablet, handle, data, 0, 256_KB);
+        CheckData(tablet, handle, data, 0, 4_KB);
+        CheckData(tablet, handle, data, 252_KB, 4_KB);
+        // the end of a compressed chunk and the beginning of a raw one
+        CheckData(tablet, handle, data, 60_KB, 8_KB);
+        CheckData(tablet, handle, data, 64_KB, 16_KB);
+        CheckData(tablet, handle, data, 100_KB + 123, 30_KB);
+
+        // the blocks around the fresh ones are read from the middle of chunks
+        tablet.WriteData(handle, 32_KB, 4_KB, 'x');
+        memset(data.begin() + 32_KB, 'x', 4_KB);
+        tablet.WriteData(handle, 100_KB, 4_KB, 'y');
+        memset(data.begin() + 100_KB, 'y', 4_KB);
+
+        CheckData(tablet, handle, data, 0, 256_KB);
+        CheckData(tablet, handle, data, 96_KB, 16_KB);
+
+        tablet.RebootTablet();
+        tablet.RecoverSession();
+        handle = CreateHandle(tablet, id);
+
+        CheckData(tablet, handle, data, 0, 256_KB);
+    }
+
+    Y_UNIT_TEST(ShouldCompactCompressedBlobs)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        const auto id =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+        auto handle = CreateHandle(tablet, id);
+        const ui32 rangeId = GetMixedRangeIndex(id, 0);
+
+        TCompactionCompressor compressor(env);
+
+        auto data = MakeData(256_KB);
+        tablet.WriteData(handle, 0, data.size(), data.data());
+        tablet.Compaction(rangeId);
+        UNIT_ASSERT(GetSingleBlob(tablet, rangeId).CompressionInfo);
+
+        tablet.WriteData(handle, 16_KB, 8_KB, 'z');
+        memset(data.begin() + 16_KB, 'z', 8_KB);
+        tablet.Flush();
+
+        // the live blocks of the compressed blob go to a raw one
+        compressor.Enabled = false;
+        tablet.Compaction(rangeId);
+
+        {
+            const auto blob = GetSingleBlob(tablet, rangeId);
+            UNIT_ASSERT(!blob.CompressionInfo);
+            UNIT_ASSERT_VALUES_EQUAL(256_KB, blob.BlobId.BlobSize());
+        }
+
+        CheckData(tablet, handle, data, 0, 256_KB);
+
+        compressor.Enabled = true;
+        tablet.Compaction(rangeId);
+        UNIT_ASSERT(GetSingleBlob(tablet, rangeId).CompressionInfo);
+
+        CheckData(tablet, handle, data, 0, 256_KB);
+    }
+
+    Y_UNIT_TEST(ShouldFlushBytesOverCompressedBlobs)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        const auto id =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+        auto handle = CreateHandle(tablet, id);
+        const ui32 rangeId = GetMixedRangeIndex(id, 0);
+
+        TCompactionCompressor compressor(env);
+
+        auto data = MakeData(256_KB);
+        tablet.WriteData(handle, 0, data.size(), data.data());
+        tablet.Compaction(rangeId);
+        UNIT_ASSERT(GetSingleBlob(tablet, rangeId).CompressionInfo);
+
+        // the base blocks are requested from the blob out of order
+        tablet.WriteData(handle, 200_KB + 100, 10, 'x');
+        memset(data.begin() + 200_KB + 100, 'x', 10);
+        tablet.WriteData(handle, 8_KB + 5, 20, 'y');
+        memset(data.begin() + 8_KB + 5, 'y', 20);
+        tablet.WriteData(handle, 70_KB, 30, 'w');
+        memset(data.begin() + 70_KB, 'w', 30);
+
+        tablet.FlushBytes();
+
+        {
+            const auto stats = GetStorageStats(tablet);
+            UNIT_ASSERT_VALUES_EQUAL(2, stats.GetMixedBlobsCount());
+            UNIT_ASSERT_VALUES_EQUAL(0, stats.GetFreshBytesCount());
+        }
+
+        CheckData(tablet, handle, data, 0, 256_KB);
+
+        tablet.RebootTablet();
+        tablet.RecoverSession();
+        handle = CreateHandle(tablet, id);
+
+        CheckData(tablet, handle, data, 0, 256_KB);
+    }
+
+    Y_UNIT_TEST(ShouldFailToReadCorruptedChunk)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        const auto id =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+        auto handle = CreateHandle(tablet, id);
+        const ui32 rangeId = GetMixedRangeIndex(id, 0);
+
+        NMonitoring::TDynamicCountersPtr counters =
+            new NMonitoring::TDynamicCounters();
+        InitCriticalEventsCounter(counters);
+        auto errors = counters->GetCounter(
+            "AppCriticalEvents/BlobDecompressionError",
+            true);
+
+        TCompactionCompressor compressor(env);
+        compressor.Spoil = [] (TString& content, auto&) {
+            // the header of the first chunk
+            memset(content.begin(), 0xFF, 8);
+        };
+
+        const auto data = MakeData(256_KB);
+        tablet.WriteData(handle, 0, data.size(), data.data());
+        tablet.Compaction(rangeId);
+        UNIT_ASSERT(GetSingleBlob(tablet, rangeId).CompressionInfo);
+
+        tablet.SendReadDataRequest(handle, 0, 4_KB);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_IO,
+            tablet.RecvReadDataResponse()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(1, errors->Val());
+
+        // the other chunks do not depend on the corrupted one
+        CheckData(tablet, handle, data, ChunkSize, 256_KB - ChunkSize);
+        UNIT_ASSERT_VALUES_EQUAL(1, errors->Val());
+
+        compressor.Enabled = false;
+        tablet.SendCompactionRequest(rangeId);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_IO,
+            tablet.RecvCompactionResponse()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(2, errors->Val());
+    }
+
+    Y_UNIT_TEST(ShouldFailToReadBlobWithInvalidCompressionInfo)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        const auto id =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+        auto handle = CreateHandle(tablet, id);
+        const ui32 rangeId = GetMixedRangeIndex(id, 0);
+
+        NMonitoring::TDynamicCountersPtr counters =
+            new NMonitoring::TDynamicCounters();
+        InitCriticalEventsCounter(counters);
+        auto errors = counters->GetCounter(
+            "AppCriticalEvents/BlobDecompressionError",
+            true);
+
+        TCompactionCompressor compressor(env);
+        compressor.Spoil = [] (TString&, auto& info) {
+            // the chunks do not add up to the blob size any more
+            info.MutableCompressedChunkSizes()->RemoveLast();
+        };
+
+        const auto data = MakeData(256_KB);
+        tablet.WriteData(handle, 0, data.size(), data.data());
+        tablet.Compaction(rangeId);
+        UNIT_ASSERT(GetSingleBlob(tablet, rangeId).CompressionInfo);
+
+        tablet.SendReadDataRequest(handle, 0, 4_KB);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_IO,
+            tablet.RecvReadDataResponse()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(1, errors->Val());
     }
 }
 

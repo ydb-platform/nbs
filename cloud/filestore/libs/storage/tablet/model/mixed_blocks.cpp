@@ -442,6 +442,20 @@ TMixedBlobMeta TMixedBlocks::FindBlob(ui32 rangeId, TPartialBlobId blobId) const
         CloneCompressionInfo(it->CompressionInfo.get())};
 }
 
+const NCloud::NProto::TBlobCompressionInfo*
+TMixedBlocks::FindBlobCompressionInfo(
+    ui32 rangeId,
+    const TPartialBlobId& blobId) const
+{
+    auto* range = Impl->FindRange(rangeId);
+    Y_ABORT_UNLESS(range);
+
+    auto it = range->Blobs.find(blobId);
+    Y_ABORT_UNLESS(it != range->Blobs.end());
+
+    return it->CompressionInfo.get();
+}
+
 ui32 TMixedBlocks::CalculateGarbageBlockCount(ui32 rangeId) const
 {
     auto* range = Impl->FindRange(rangeId);

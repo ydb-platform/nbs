@@ -2294,6 +2294,7 @@ struct TTxIndexTablet
         TMaybe<INodeIndexTabletDatabase::TNode> Node;
         TVector<TBlockDataRef> Blocks;
         TVector<TBlockBytes> Bytes;
+        TBlobCompressionInfoMap CompressionInfos;
 
         // NOTE: should persist state across tx restarts
         TSet<ui32> MixedBlocksRanges;
@@ -2334,6 +2335,7 @@ struct TTxIndexTablet
 
             std::fill(Blocks.begin(), Blocks.end(), TBlockDataRef());
             std::fill(Bytes.begin(), Bytes.end(), TBlockBytes());
+            CompressionInfos.clear();
 
             // deliberately not calling TProfileAware::Clear()
         }
