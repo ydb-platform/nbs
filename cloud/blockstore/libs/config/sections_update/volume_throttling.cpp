@@ -30,7 +30,8 @@ class TVolumeThrottlingSectionUpdater final: public IConfigSectionUpdater
 public:
     [[nodiscard]] NCloud::NProto::TError Prepare(
         NProto::TBlockstoreConfig& dynamicConfigCandidate,
-        TVector<TString>& issues) const override;
+        TVector<TString>& issues,
+        NConfig::TConfigPreparationDiagnostics& diagnostics) const override;
 
     void Merge(
         const NProto::TBlockstoreConfig& staticConfig,
@@ -80,7 +81,8 @@ TString GetSelectorKey(const NProto::TVolumeThrottlingRule& rule)
 NCloud::NProto::TError PrepareVolumeThrottlingConfig(
     NProto::TVolumeThrottlingServiceConfig& config,
     bool dynamic,
-    TVector<TString>& issues)
+    TVector<TString>& issues,
+    NConfig::TConfigPreparationDiagnostics& diagnostics)
 {
     // Select usable rules before validating coefficients or indexing selectors.
     issues.clear();
@@ -93,6 +95,11 @@ NCloud::NProto::TError PrepareVolumeThrottlingConfig(
             issues.push_back(
                 TStringBuilder()
                 << "Skip VolumeThrottling.Rules[" << i << "]: " << reason);
+            diagnostics.IgnoredElements.push_back({
+                .CollectionPath = "VolumeThrottling.Rules[]",
+                .Element = TStringBuilder() << "input rule #" << i,
+                .Reason = NConfig::EConfigIgnoreReason::UnsupportedElement,
+            });
             continue;
         }
         if (auto error = NStorage::ValidateThrottlingRule(rule, i);
@@ -131,7 +138,8 @@ NCloud::NProto::TError PrepareVolumeThrottlingConfig(
 
 NCloud::NProto::TError TVolumeThrottlingSectionUpdater::Prepare(
     NProto::TBlockstoreConfig& dynamicConfigCandidate,
-    TVector<TString>& issues) const
+    TVector<TString>& issues,
+    NConfig::TConfigPreparationDiagnostics& diagnostics) const
 {
     issues.clear();
     if (!dynamicConfigCandidate.HasVolumeThrottling()) {
@@ -140,7 +148,8 @@ NCloud::NProto::TError TVolumeThrottlingSectionUpdater::Prepare(
 
     return PrepareDynamicVolumeThrottlingConfig(
         *dynamicConfigCandidate.MutableVolumeThrottling(),
-        issues);
+        issues,
+        diagnostics);
 }
 
 // Apply the throttling overlay only when at least one source has the section.
@@ -167,14 +176,16 @@ NCloud::NProto::TError PrepareStaticVolumeThrottlingConfig(
     NProto::TVolumeThrottlingServiceConfig& config,
     TVector<TString>& issues)
 {
-    return PrepareVolumeThrottlingConfig(config, false, issues);
+    NConfig::TConfigPreparationDiagnostics diagnostics;
+    return PrepareVolumeThrottlingConfig(config, false, issues, diagnostics);
 }
 
 NCloud::NProto::TError PrepareDynamicVolumeThrottlingConfig(
     NProto::TVolumeThrottlingServiceConfig& config,
-    TVector<TString>& issues)
+    TVector<TString>& issues,
+    NConfig::TConfigPreparationDiagnostics& diagnostics)
 {
-    return PrepareVolumeThrottlingConfig(config, true, issues);
+    return PrepareVolumeThrottlingConfig(config, true, issues, diagnostics);
 }
 
 void MergeVolumeThrottlingConfig(

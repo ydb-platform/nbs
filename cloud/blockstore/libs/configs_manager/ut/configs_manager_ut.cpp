@@ -1511,6 +1511,64 @@ storage_service:
         UNIT_ASSERT_VALUES_EQUAL(
             0.5, config.GetRules(0).GetCoefficients().GetMaxReadBandwidth());
     }
+
+    // Update skipped-rule diagnostics without republishing identical prepared
+    // values, retaining an independent deferred feature throughout the change.
+    Y_UNIT_TEST_F(
+        ShouldUpdateElementDiagnosticsWithoutRepublishing,
+        TConfigsManagerFixture)
+    {
+        // Start with a feature whose removal requires a new process.
+        NProto::TBlockstoreConfig startup;
+        auto* feature = startup.MutableFeatures()->AddFeatures();
+        feature->SetName("FreshBlocksWriter");
+        feature->SetCloudProbability(1);
+        StartManager({}, startup);
+        const auto subscriber = Runtime.AllocateEdgeActor();
+        Subscribe(subscriber);
+        WaitForConfigChanged(subscriber);
+
+        // Apply ordinary values while deferring removal of the startup feature.
+        auto update =
+            std::make_shared<NProto::TBlockstoreConfig>(MakeConfig(300));
+        auto* rule = update->MutableVolumeThrottling()->AddRules();
+        rule->MutableFilter();
+        rule->MutableCoefficients()->SetMaxReadBandwidth(0.5);
+        SendNotification(update, 101);
+        WaitForAck(101);
+        WaitForConfigChanged(subscriber);
+        const auto accepted = ConfigHolder->Get();
+        auto html = GetMonitoringPage();
+        UNIT_ASSERT_STRING_CONTAINS(html, "FreshBlocksWriter (removed)");
+
+        // Add an unsupported rule that disappears from the prepared source.
+        auto skipped = std::make_shared<NProto::TBlockstoreConfig>(*update);
+        skipped->MutableVolumeThrottling()->AddRules();
+        SendNotification(skipped, 102);
+        WaitForAck(102);
+        AssertNoConfigChanged(subscriber);
+        UNIT_ASSERT_EQUAL(accepted.Get(), ConfigHolder->Get().Get());
+        html = GetMonitoringPage();
+        UNIT_ASSERT_STRING_CONTAINS(html, "input rule #1");
+        UNIT_ASSERT_STRING_CONTAINS(html, "FreshBlocksWriter (removed)");
+
+        // Clear only the skipped-rule facts without losing runtime-policy
+        // facts.
+        SendNotification(update, 103);
+        WaitForAck(103);
+        AssertNoConfigChanged(subscriber);
+        html = GetMonitoringPage();
+        UNIT_ASSERT(!html.Contains("input rule #1"));
+        UNIT_ASSERT_STRING_CONTAINS(html, "FreshBlocksWriter (removed)");
+
+        // Restore the startup feature in the desired source and clear Deferred.
+        *update->MutableFeatures() = startup.GetFeatures();
+        SendNotification(update, 104);
+        WaitForAck(104);
+        WaitForConfigChanged(subscriber);
+        UNIT_ASSERT(
+            !GetMonitoringPage().Contains("Next config elements are deferred"));
+    }
 }
 
 }   // namespace NCloud::NBlockStore

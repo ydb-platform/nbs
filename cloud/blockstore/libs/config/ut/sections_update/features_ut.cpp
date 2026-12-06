@@ -4,6 +4,7 @@
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <google/protobuf/unknown_field_set.h>
+#include <google/protobuf/util/message_differencer.h>
 
 #include <memory>
 
@@ -33,6 +34,111 @@ NCloud::NProto::TFeatureConfig* AddFeature(
 
 Y_UNIT_TEST_SUITE(TFeaturesConfigSectionTest)
 {
+    // Keep the startup-only record while applying another feature from the
+    // same runtime source, including explicit presence in the retained record.
+    Y_UNIT_TEST(ShouldRetainStartupOnlyFeatureDuringRuntimeUpdate)
+    {
+        // Build distinct static and accepted startup definitions.
+        NProto::TBlockstoreConfig staticConfig;
+        AddFeature(staticConfig, "FreshBlocksWriter", "static", "static-cloud");
+        NProto::TBlockstoreConfig dynamicConfig;
+        auto* feature = AddFeature(
+            dynamicConfig, "FreshBlocksWriter", "startup", "startup-cloud");
+        feature->SetCloudProbability(0);
+        feature->SetFolderProbability(0.25);
+        feature->MutableBlacklist()->AddFolderIds("excluded-folder");
+        const auto startup =
+            MergeBlockstoreConfigProtos(staticConfig, dynamicConfig);
+
+        // Replace the protected record and add an ordinary runtime feature.
+        dynamicConfig.ClearFeatures();
+        AddFeature(dynamicConfig, "FreshBlocksWriter", "runtime", "new-cloud");
+        AddFeature(dynamicConfig, "Balancer", "runtime", "new-cloud");
+        NProto::TBlockstoreConfig runtime;
+        const auto diagnostics = PrepareRuntimeBlockstoreConfig(
+            staticConfig, startup, dynamicConfig, runtime);
+
+        // Preserve the complete startup proto and report only its deferred
+        // change; the ordinary feature must still reach the runtime result.
+        UNIT_ASSERT(google::protobuf::util::MessageDifferencer::Equals(
+            startup.GetFeatures().GetFeatures(0),
+            runtime.GetFeatures().GetFeatures(0)));
+        UNIT_ASSERT_VALUES_EQUAL(2, runtime.GetFeatures().FeaturesSize());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "runtime", runtime.GetFeatures().GetFeatures(1).GetValue());
+        UNIT_ASSERT_VALUES_EQUAL(1, diagnostics.IgnoredElements.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "FreshBlocksWriter", diagnostics.IgnoredElements[0].Element);
+        UNIT_ASSERT(!diagnostics.IgnoredElements[0].Removed);
+    }
+
+    // Restore a startup-only feature on source removal and distinguish an
+    // actual removal from a static definition revealed by that removal.
+    Y_UNIT_TEST(ShouldRetainStartupFeatureOnSourceRemoval)
+    {
+        for (const bool hasStaticFeature: {false, true}) {
+            // Optionally retain a static fallback under the startup override.
+            NProto::TBlockstoreConfig staticConfig;
+            if (hasStaticFeature) {
+                AddFeature(staticConfig, "FreshBlocksWriter", "static", "cloud");
+            }
+            NProto::TBlockstoreConfig dynamicConfig;
+            AddFeature(dynamicConfig, "FreshBlocksWriter", "startup", "cloud");
+            const auto startup =
+                MergeBlockstoreConfigProtos(staticConfig, dynamicConfig);
+
+            // Remove the complete dynamic source through the runtime factory.
+            NProto::TBlockstoreConfig runtime;
+            const auto diagnostics = PrepareRuntimeBlockstoreConfig(
+                staticConfig, startup, {}, runtime);
+
+            // Keep the startup definition and classify only a missing desired
+            // record as a deferred removal.
+            UNIT_ASSERT_VALUES_EQUAL(
+                "startup", runtime.GetFeatures().GetFeatures(0).GetValue());
+            UNIT_ASSERT_VALUES_EQUAL(1, diagnostics.IgnoredElements.size());
+            UNIT_ASSERT_VALUES_EQUAL(
+                !hasStaticFeature, diagnostics.IgnoredElements[0].Removed);
+        }
+    }
+
+    // Keep startup absence and ignore unknown-only differences in a protected
+    // definition without returning unknown fields to the runtime result.
+    Y_UNIT_TEST(ShouldPreserveStartupAbsenceAndNormalizeUnknownFields)
+    {
+        // Add a protected feature that did not exist at startup.
+        NProto::TBlockstoreConfig requested;
+        AddFeature(requested, "FreshBlocksWriter", "value", "cloud");
+        NProto::TBlockstoreConfig runtime;
+        auto diagnostics =
+            PrepareRuntimeBlockstoreConfig({}, {}, requested, runtime);
+        UNIT_ASSERT_VALUES_EQUAL(0, runtime.GetFeatures().FeaturesSize());
+        UNIT_ASSERT_VALUES_EQUAL(1, diagnostics.IgnoredElements.size());
+
+        // Retain a known startup definition while stripping its unknown fields.
+        auto startup = requested;
+        auto* feature = startup.MutableFeatures()->MutableFeatures(0);
+        feature->GetReflection()->MutableUnknownFields(feature)->AddVarint(99, 1);
+        diagnostics =
+            PrepareRuntimeBlockstoreConfig({}, startup, requested, runtime);
+
+        // Unknown fields alone must not produce Deferred or survive the filter.
+        UNIT_ASSERT(diagnostics.IgnoredElements.empty());
+        const auto& retained = runtime.GetFeatures().GetFeatures(0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0, retained.GetReflection()->GetUnknownFields(retained).field_count());
+
+        // Restore a changed known value without restoring unknown startup data.
+        requested.MutableFeatures()->MutableFeatures(0)->SetValue("changed");
+        diagnostics =
+            PrepareRuntimeBlockstoreConfig({}, startup, requested, runtime);
+        UNIT_ASSERT_VALUES_EQUAL(1, diagnostics.IgnoredElements.size());
+        const auto& restored = runtime.GetFeatures().GetFeatures(0);
+        UNIT_ASSERT_VALUES_EQUAL("value", restored.GetValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0, restored.GetReflection()->GetUnknownFields(restored).field_count());
+    }
+
     // Merge Features with repeated names. Check that the first record in each
     // source is used, a dynamic record fully replaces the same-name static
     // record, and runtime lookups use only the resulting records.

@@ -162,8 +162,10 @@ public:
                         .StaticConfig = Args.StaticBlockstoreConfigProto,
                         .StartupConfig = Args.StartupBlockstoreConfigProto,
                         .InitialDynamicConfig = Args.CmsBlockstoreConfig,
-                        .StartupDynamicConfigNormalizationDiagnostics =
-                            Args.StartupDynamicConfigNormalizationDiagnostics,
+                        .InitialDynamicConfigPreparationDiagnostics =
+                            Args.CmsBlockstoreConfigPreparationDiagnostics,
+                        .InitialDynamicConfigNormalizationDiagnostics =
+                            Args.CmsBlockstoreConfigNormalizationDiagnostics,
                         .StartupRejectedSectionsReason =
                             Args.StartupRejectedSectionsReason,
                         .StorageConfig = Args.RuntimeStorageConfig,
