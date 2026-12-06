@@ -82,7 +82,9 @@ message TStartEndpointRequest
     bool Persistent = 24;
 
     oneof NbdDevice {
-        // The device file (e.g. "/dev/nbd0") which nbd-client will connect to.
+        // Device file. Can be an NBD device path or a mapped device path
+        // (e.g. "/dev/nbd0" or "/dev/nbs-mapped-nbd0"). The device type will be
+        // determined by this path
         string NbdDeviceFile = 25;
 
         // Use any free nbd device file which nbd-client will connect to.
@@ -102,7 +104,8 @@ message TStartEndpointResponse
     // Volume information.
     TVolume Volume = 2;
 
-    // The device file (e.g. "/dev/nbd0") which nbd-client connected to.
+    // Device file. Can be an NBD device path or a mapped device path
+    // (e.g. "/dev/nbd0" or "/dev/nbs-mapped-nbd0")
     string NbdDeviceFile = 3;
 }
 

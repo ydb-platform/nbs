@@ -6,6 +6,10 @@
 
 #include <util/generic/map.h>
 
+#include <linux/major.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+
 namespace NCloud::NBlockStore::NBD {
 
 using namespace NLastGetopt;
@@ -171,9 +175,13 @@ void TOptions::Parse(int argc, char** argv)
         .RequiredArgument("STR")
         .StoreResult(&ListenUnixSocketPath);
 
-    const auto& device = opts.AddLongOption("connect-device")
-        .OptionalArgument("STR")
-        .StoreResult(&ConnectDevicePath);
+    const auto& device =
+        opts.AddLongOption(
+                "connect-device",
+                "configure an NBD device (e.g. /dev/nbd1). if no path is "
+                "specified, select a free one")
+            .OptionalArgument("STR")
+            .StoreResult(&DevicePath);
 
     opts.AddLongOption("null-blocksize")
         .RequiredArgument("NUM")
@@ -219,10 +227,39 @@ void TOptions::Parse(int argc, char** argv)
         .NoArgument()
         .SetFlag(&Netlink);
 
+    opts.AddLongOption(
+            "linear-mapping",
+            "create a linear mapping over the NBD device selected by "
+            "--connect-device")
+        .NoArgument()
+        .SetFlag(&LinearMapping);
+
+    opts.AddLongOption(
+            "device-mapper-control",
+            "path to the device mapper control node")
+        .RequiredArgument("STR")
+        .StoreResult(&DeviceMapperControlPath);
+
     TOptsParseResultException res(&opts, argc, argv);
 
     if (res.Has(&verbose) && !VerboseLevel) {
         VerboseLevel = "debug";
+    }
+
+    if (LinearMapping) {
+        Y_ENSURE(
+            DeviceMapperControlPath,
+            "--device-mapper-control must not be empty");
+    }
+
+    if (DevicePath) {
+        struct stat st = {};
+        if (stat(DevicePath.c_str(), &st) != 0) {
+            ythrow TSystemError() << "Cannot stat " << DevicePath;
+        }
+        Y_ENSURE(
+            S_ISBLK(st.st_mode) && major(st.st_rdev) == NBD_MAJOR,
+            "--connect-device must refer to an NBD block device");
     }
 
     Y_ENSURE(DeviceMode == EDeviceMode::Null || DiskId);
@@ -233,7 +270,7 @@ void TOptions::Parse(int argc, char** argv)
     }
 
     if (res.Has(&device)) {
-        ConnectDevice = true;
+        Device = true;
     }
 }
 
