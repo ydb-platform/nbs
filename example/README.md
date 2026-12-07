@@ -152,14 +152,24 @@ ssh -L 8766:localhost:8766 <vm_ip>
   it requires KVM and the QEMU binary and guest image from `buildall`.
   Add `--cell2` to use the second cell, its socket suffix, and its QMP/SSH ports.
 - `7-make-disks.sh` creates a selection of disks and placement groups in cell-1.
-  Add `--cell2` to create the same set in cell-2, with `-cell2` appended to
-  disk and placement-group names. It attempts all creations even if an earlier
-  command fails (for example, because a placement group already exists).
+  The set includes the empty SSD base `base0`, its `base-cp` checkpoint, and
+  `overlay0`. Add `--cell2` to create the same set in cell-2, with `-cell2`
+  appended to disk and placement-group names.
 - `8-attach-qemu.sh` opens an SSH session to the QEMU guest; pass a command to
   execute it, for example `./8-attach-qemu.sh 'lsblk; fio --version'`.
   Add `--cell2` for port 18679 instead of 8679; `QEMU_SSH_PORT` overrides
   either default. The script prepares and removes a private copy of the test key.
-- `copy_volume.py` exercises volume links to copy a volume.
+- `copy_volume.py` copies a volume using a volume link. By default, it creates
+  a fresh overlay target on the source's base disk and checkpoint when copying
+  an overlay. Use `--full-copy` to copy all blocks into a target without a base
+  disk. Run it from `example/`.
+
+  ```bash
+  python3 copy_volume.py --disk-id overlay0 --apply
+  python3 copy_volume.py --disk-id overlay0 --full-copy --apply
+  ```
+
+  Omit `--apply` to print the planned commands.
 - `cleanup.sh` removes generated configs, backups, and runtime symlinks. Stop all
   processes first. The persistent files in `$PERSISTENT_TMP_DIR` remain on disk.
 

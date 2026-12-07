@@ -8,6 +8,9 @@ import re
 BLOCKSTORE_CLIENT = './blockstore-client.sh'
 NO_ENCRYPTION = 0
 ENCRYPTION_AES_XTS = 1
+E_NOT_FOUND = 0x80000006
+SCHEME_PATH_DOES_NOT_EXIST = 0x80040002
+OVERLAY_MEDIA_KINDS = {'ssd', 'hdd', 'hybrid'}
 
 MEDIA_KINDS = {
     1: 'ssd',
@@ -36,6 +39,10 @@ def parse_args():
     parser = optparse.OptionParser()
     parser.add_option('--disk-id')
     parser.add_option('--new-type')
+    parser.add_option(
+        '--full-copy', default=False, action='store_true',
+        help='Copy all blocks into a target without a base disk',
+    )
     parser.add_option('--apply', default=False, action='store_true')
     return parser.parse_args()
 
@@ -127,6 +134,29 @@ def make_copy_info(volume, opts):
     return copy
 
 
+def read_proto_response_code(response):
+    match = re.search(r'^Error\s*\{\s*Code:\s*(\d+)', response, re.MULTILINE)
+    return int(match.group(1)) if match else 0
+
+
+def require_fresh_target(disk_id):
+    # CreateVolume may reuse an existing disk and report success.
+    request = (
+        'Headers { ExactDiskIdMatch: true }\n'
+        f'DiskId: {json.dumps(disk_id)}\n'
+    )
+    response = exec(
+        [BLOCKSTORE_CLIENT, 'DescribeVolume', '--proto', '--verbose', 'error'],
+        request,
+    )
+    code = read_proto_response_code(response)
+    if code in (E_NOT_FOUND, SCHEME_PATH_DOES_NOT_EXIST):
+        return
+    if code == 0:
+        raise RuntimeError(f'Destination disk {disk_id} already exists')
+    raise RuntimeError(f'Could not verify destination disk {disk_id}: {response}')
+
+
 def create_disk(dst, tags, apply, source_encryption):
     mode = source_encryption.get("Mode", NO_ENCRYPTION)
     if mode not in (NO_ENCRYPTION, ENCRYPTION_AES_XTS):
@@ -148,6 +178,15 @@ def create_disk(dst, tags, apply, source_encryption):
         ("TabletVersion", "tablet-version", dst["tabletVersion"]),
         ("TagsStr", "tags", tags),
     ]
+    if "baseDiskId" in dst:
+        fields.extend([
+            ("BaseDiskId", "base-disk-id", dst["baseDiskId"]),
+            (
+                "BaseDiskCheckpointId",
+                "base-disk-checkpoint-id",
+                dst["baseDiskCheckpointId"],
+            ),
+        ])
     if dst["placementGroupId"] != '':
         fields.append(("PlacementGroupId", "placement-group-id", dst["placementGroupId"]))
     if dst["placementPartitionIndex"] != '':
@@ -186,8 +225,7 @@ def create_disk(dst, tags, apply, source_encryption):
 
     response = exec(cmd, request)
     # Proto mode reports RPC errors in the response despite exiting zero.
-    error = re.search(r'^Error\s*\{\s*Code:\s*(\d+)', response, re.MULTILINE)
-    if error and int(error.group(1)) & (1 << 31):
+    if read_proto_response_code(response) & (1 << 31):
         raise RuntimeError(f'CreateVolume failed for {dst["diskId"]}: {response}')
 
     # CreateVolume may reuse an existing disk without comparing encryption.
@@ -230,14 +268,30 @@ def get_link_status(src, dst):
 
 def main(opts):
     described_disk = describe_disk(opts)
-    # print(json.dumps(described_disk, indent=4))
+    config = described_disk["VolumeConfig"]
     src = get_disk_info(described_disk)
     dst = make_copy_info(src, opts)
+
+    base_disk_id = config.get("BaseDiskId")
+    if base_disk_id and not opts.full_copy:
+        base_checkpoint_id = config.get("BaseDiskCheckpointId")
+        if not base_checkpoint_id:
+            raise ValueError(f'Source disk {src["diskId"]} has no base checkpoint')
+        if (
+            src["storageMediaKind"] not in OVERLAY_MEDIA_KINDS
+            or dst["storageMediaKind"] not in OVERLAY_MEDIA_KINDS
+        ):
+            raise ValueError('Overlay copying requires SSD, HDD or Hybrid volumes')
+
+        dst.update(baseDiskId=base_disk_id, baseDiskCheckpointId=base_checkpoint_id)
+        if opts.apply:
+            require_fresh_target(dst["diskId"])
+
     print(src)
     print(dst)
-    source_encryption = described_disk["VolumeConfig"].get("EncryptionDesc", {})
-    copy_disk(src, dst, opts, source_encryption)
-    get_link_status(src, dst)
+    copy_disk(src, dst, opts, config.get("EncryptionDesc", {}))
+    if opts.apply:
+        get_link_status(src, dst)
 
 
 if __name__ == '__main__':
