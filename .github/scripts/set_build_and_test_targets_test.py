@@ -121,7 +121,10 @@ def test_join_rule_tasks_storage_fastshard_applies_when_all_present():
     by = {r["component"]: r for r in inc}
     joined = by["tasks_storage_fastshard"]
     assert joined["build_target"] == "cloud/tasks/,cloud/storage/,cloud/fastshard/"
-    assert joined["test_target"] == "cloud/tasks/,cloud/storage/,cloud/fastshard/"
+    assert joined["test_target"] == (
+        "cloud/tasks/,cloud/storage/,cloud/fastshard/,"
+        "cloud/filestore/tests/fastshard/"
+    )
     assert joined["vm_name_suffix"] == "-tasks-storage-fastshard"
     assert joined["test_timeout_minutes"] == 60
 
@@ -317,3 +320,37 @@ def test_timeout_medium_split_blockstore_filestore_get_component_limits():
     by = {r["component"]: r for r in inc}
     assert by["blockstore"]["test_timeout_minutes"] == 90
     assert by["filestore"]["test_timeout_minutes"] == 120
+
+
+def test_fastshard_split_includes_filestore_fastshard_tests():
+    inc = parse(
+        mk(
+            build_target="cloud/fastshard/",
+            test_target="cloud/fastshard/,cloud/filestore/tests/fastshard/",
+            build_preset="relwithdebinfo",
+            split=True,
+            test_size="small,medium",
+        )
+    )
+    assert len(inc) == 1
+    assert inc[0]["component"] == "fastshard"
+    assert inc[0]["build_target"] == "cloud/fastshard/"
+    assert inc[0]["test_target"] == (
+        "cloud/fastshard/,cloud/filestore/tests/fastshard/"
+    )
+    assert inc[0]["test_timeout_minutes"] == 60
+
+
+def test_fastshard_split_leaves_filestore_fastshard_tests_to_filestore():
+    inc = parse(
+        mk(
+            build_target="cloud/filestore/apps/,cloud/fastshard/",
+            test_target="cloud/filestore/,cloud/fastshard/",
+            build_preset="relwithdebinfo",
+            split=True,
+        )
+    )
+    by_comp = {r["component"]: r for r in inc}
+    assert set(by_comp) == {"filestore", "fastshard"}
+    assert by_comp["filestore"]["test_target"] == "cloud/filestore/"
+    assert by_comp["fastshard"]["test_target"] == "cloud/fastshard/"

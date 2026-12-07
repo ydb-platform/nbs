@@ -6,7 +6,13 @@ import json
 from dataclasses import dataclass
 from typing import Dict, List
 
-from .helpers import setup_logger, github_output, truthy, csv_join
+from .helpers import (
+    setup_logger,
+    github_output,
+    truthy,
+    csv_join,
+    component_test_targets,
+)
 from .helpers import (
     COMPONENTS,
     SAN_COMPONENTS,
@@ -83,33 +89,24 @@ def compute_targets(inp: Inputs) -> tuple[str, str, Dict[str, str], Dict[str, st
     true_count = sum(1 for c, _, _ in COMPONENTS if inp.contains.get(c, False))
     false_count = len(COMPONENTS) - true_count
 
-    build_parts: List[str] = []
-    test_parts: List[str] = []
-    build_san_parts: Dict[str, List[str]] = {k: [] for k in SAN_TYPES}
-    test_san_parts: Dict[str, List[str]] = {k: [] for k in SAN_TYPES}
-
-    def add(component: str, b: str, t: str) -> None:
-        build_parts.append(b)
-        test_parts.append(t)
-        if component in SAN_COMPONENTS:
-            for san in SAN_TYPES:
-                if inp.has_san.get(san, False):
-                    build_san_parts[san].append(b)
-                    test_san_parts[san].append(t)
-
     # Preserve old semantics: all true OR all false => all components
     if true_count == len(COMPONENTS) or false_count == len(COMPONENTS):
-        for c, b, t in COMPONENTS:
-            add(c, b, t)
+        selected = [c for c, _, _ in COMPONENTS]
     else:
-        for c, b, t in COMPONENTS:
-            if inp.contains.get(c, False):
-                add(c, b, t)
+        selected = [c for c, _, _ in COMPONENTS if inp.contains.get(c, False)]
 
-    build_target = csv_join(build_parts)
-    test_target = csv_join(test_parts)
-    build_target_san = {san: csv_join(build_san_parts[san]) for san in SAN_TYPES}
-    test_target_san = {san: csv_join(test_san_parts[san]) for san in SAN_TYPES}
+    build_roots = {c: b for c, b, _ in COMPONENTS}
+    selected_san = [c for c in selected if c in SAN_COMPONENTS]
+
+    build_target = csv_join([build_roots[c] for c in selected])
+    test_target = csv_join(component_test_targets(selected))
+
+    build_target_san: Dict[str, str] = {}
+    test_target_san: Dict[str, str] = {}
+    for san in SAN_TYPES:
+        comps = selected_san if inp.has_san.get(san, False) else []
+        build_target_san[san] = csv_join([build_roots[c] for c in comps])
+        test_target_san[san] = csv_join(component_test_targets(comps))
     return build_target, test_target, build_target_san, test_target_san
 
 

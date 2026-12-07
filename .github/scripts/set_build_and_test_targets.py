@@ -15,9 +15,11 @@ from .helpers import (
     is_san_preset,
     san_from_preset,
     test_timeout_minutes_for,
+    component_test_targets,
 )
 from .helpers import (
     COMPONENTS,
+    EXTRA_TEST_TARGETS,
     SAN_COMPONENTS,
     SAN_SUFFIX,
     TEST_TYPE_REGULAR,
@@ -148,6 +150,8 @@ def compute_matrix_include(inp: Inputs) -> str:
     build_roots, test_roots = known_component_maps()
     allowed_build = set(build_roots.values())
     allowed_test = set(test_roots.values())
+    for extras in EXTRA_TEST_TARGETS.values():
+        allowed_test.update(extras)
 
     if not inp.build_target or not inp.test_target:
         raise ValueError("BUILD_TARGET and TEST_TARGET must be non-empty")
@@ -196,6 +200,9 @@ def compute_matrix_include(inp: Inputs) -> str:
 
     comp_by_build = {v: k for k, v in build_roots.items()}
     comp_by_test = {v: k for k, v in test_roots.items()}
+    for c, extras in EXTRA_TEST_TARGETS.items():
+        for t in extras:
+            comp_by_test[t] = c
 
     # Build per-component mapping
     by_comp: Dict[str, tuple[str, str]] = {}
@@ -239,7 +246,7 @@ def compute_matrix_include(inp: Inputs) -> str:
 
     for group in groups:
         build_group = ",".join(build_roots[c] for c in group)
-        test_group = ",".join(test_roots[c] for c in group)
+        test_group = ",".join(component_test_targets(group, comps))
 
         suffix = _suffix_for_group(group)
         if is_san and san:
