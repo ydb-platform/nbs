@@ -377,6 +377,8 @@ public:
     // Returns the uncompressed data of the chunk whose stored bytes are next
     // in the rope. The data is valid until the next call.
     TResultOrError<TStringBuf> ReadChunk(ui32 chunk);
+
+    TResultOrError<TStringBuf> ReadRawBytes(ui64 readSize);
 };
 
 ////////////////////////////////////////////////////////////////////////////////

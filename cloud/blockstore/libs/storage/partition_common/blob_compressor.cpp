@@ -213,23 +213,47 @@ TReadPlan PlanReadBlob(
         }
 
         const ui32 chunk = FindChunk(layout, currentChunk, blockStart);
-        if (chunk != currentChunk) {
-            const auto size =
-                SafeIntegerCast<ui32>(layout.GetStoredChunkLength(chunk));
-            const bool adjacent = currentChunk && chunk == *currentChunk + 1;
-            if (adjacent) {
-                plan.Queries.back().Size += size;
-            } else {
-                plan.Queries.emplace_back().Set(
-                    blobId,
-                    SafeIntegerCast<ui32>(layout.GetStoredChunkOffset(chunk)),
-                    size);
-                plan.QueryBlockRanges.push_back(
-                    TBlockRange32::MakeOneBlock(blockOffset));
-            }
-            currentChunk = chunk;
+
+        if (!layout.IsRawChunk(chunk) && chunk == currentChunk) {
+            plan.QueryBlockRanges.back().End = blockOffset;
+            continue;
+        }
+
+        NKikimr::TEvBlobStorage::TEvGet::TQuery queryForThisBlockOffset;
+
+        const auto storedChunkSize =
+            SafeIntegerCast<ui32>(layout.GetStoredChunkLength(chunk));
+        const ui64 storedChunkOffset = layout.GetStoredChunkOffset(chunk);
+
+        if (layout.IsRawChunk(chunk)) {
+            const ui64 chunkOffset = layout.GetChunkOffset(chunk);
+            const ui64 blockOffsetInChunk = blockStart - chunkOffset;
+
+            queryForThisBlockOffset.Set(
+                blobId,
+                SafeIntegerCast<ui32>(storedChunkOffset + blockOffsetInChunk),
+                read.BlockSize);
+        } else {
+            queryForThisBlockOffset.Set(
+                blobId,
+                SafeIntegerCast<ui32>(storedChunkOffset),
+                storedChunkSize);
+        }
+
+        const bool adjacent =
+            plan.Queries &&
+            plan.Queries.back().Shift + plan.Queries.back().Size ==
+                queryForThisBlockOffset.Shift;
+
+        if (adjacent) {
+            plan.Queries.back().Size += queryForThisBlockOffset.Size;
+        } else {
+            plan.Queries.emplace_back(queryForThisBlockOffset);
+            plan.QueryBlockRanges.push_back(
+                TBlockRange32::MakeOneBlock(blockOffset));
         }
         plan.QueryBlockRanges.back().End = blockOffset;
+        currentChunk = chunk;
     }
 
     return plan;
@@ -290,17 +314,24 @@ TError DecompressBlob(
         }
 
         const ui32 chunk = FindChunk(layout, currentChunk, blockStart);
-        if (chunk != currentChunk) {
-            auto data = reader.ReadChunk(chunk);
-            if (HasError(data.GetError())) {
-                return MakeError(E_REJECTED, data.GetError().GetMessage());
+
+        const bool needToReadData =
+            layout.IsRawChunk(chunk) || chunk != currentChunk;
+        if (needToReadData) {
+            TResultOrError<TStringBuf> readResult =
+                layout.IsRawChunk(chunk) ? reader.ReadRawBytes(read.BlockSize)
+                                         : reader.ReadChunk(chunk);
+            if (HasError(readResult.GetError())) {
+                return MakeError(E_REJECTED, readResult.GetError().GetMessage());
             }
-            chunkData = data.GetResult();
+            chunkData = readResult.GetResult();
             currentChunk = chunk;
         }
 
-        const char* block =
-            chunkData.data() + (blockStart - layout.GetChunkOffset(chunk));
+        const ui64 offsetInChunk = blockStart - layout.GetChunkOffset(chunk);
+        const char* block = layout.IsRawChunk(chunk)
+                                ? chunkData.data()
+                                : chunkData.data() + offsetInChunk;
 
         if (blockChecksums) {
             blockChecksums->push_back(

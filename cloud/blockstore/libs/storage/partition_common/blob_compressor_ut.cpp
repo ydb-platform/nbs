@@ -1069,13 +1069,17 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
         // A stored chunk is either contiguous or spans rope segments.
         for (const size_t fragmentSize: TVector<size_t>{blobSize, 1000}) {
-            // Adjacent chunks are read by one query.
-            check(fragmentSize, {1, 2, 9, 10}, {{0, blobSize}});
+            // Skip unrequested raw blocks and coalesce adjacent stored ranges.
+            check(
+                fragmentSize,
+                {1, 2, 9, 10},
+                {{0, sizes[0] + BlockSize},
+                 {sizes[0] + sizes[1] - BlockSize, BlockSize + sizes[2]}});
             check(
                 fragmentSize,
                 {0, 10},
                 {{0, sizes[0]}, {sizes[0] + sizes[1], sizes[2]}});
-            check(fragmentSize, {5}, {{sizes[0], sizes[1]}});
+            check(fragmentSize, {5}, {{sizes[0] + 3 * BlockSize, BlockSize}});
         }
     }
 

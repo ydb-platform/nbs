@@ -295,14 +295,21 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
                     false);
 
                 UNIT_ASSERT_VALUES_EQUAL(1, ReadRequest->QuerySize);
+                ui64 expectedBytes = Blob.Content.size();
+                if (sparse) {
+                    expectedBytes = incompressible
+                                        ? BlockSize
+                                        : GetLayout().GetStoredChunkLength(1);
+                }
                 UNIT_ASSERT_VALUES_EQUAL(
-                    sparse ? GetLayout().GetStoredChunkLength(1)
-                           : Blob.Content.size(),
+                    expectedBytes,
                     ReadRequest->Queries[0].Size);
                 const auto logicalBytes = BlobOffsets.size() * BlockSize;
-                if (incompressible && sparse) {
-                    UNIT_ASSERT(ReadRequest->Queries[0].Size > logicalBytes);
-                } else if (!incompressible) {
+                if (incompressible) {
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        logicalBytes,
+                        ReadRequest->Queries[0].Size);
+                } else {
                     UNIT_ASSERT(ReadRequest->Queries[0].Size < logicalBytes);
                 }
 

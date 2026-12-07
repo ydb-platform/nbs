@@ -521,6 +521,22 @@ TResultOrError<TStringBuf> TStoredChunkReader::ReadChunk(ui32 chunk)
     return TStringBuf(Decoded.Data(), Decoded.Size());
 }
 
+TResultOrError<TStringBuf> TStoredChunkReader::ReadRawBytes(ui64 readSize)
+{
+    if (readSize > RemainingBytes) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "Trying to read " << readSize << " raw bytes, though only "
+                << RemainingBytes << " bytes left in buffer");
+    }
+
+    const auto stored = ExtractContiguous(Iter, readSize, Stored);
+    RemainingBytes -= readSize;
+
+    return stored;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 NProto::TError ValidateBlobRange(
