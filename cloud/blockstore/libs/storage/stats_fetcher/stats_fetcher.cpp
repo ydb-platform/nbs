@@ -31,6 +31,8 @@ TStatsFetcherActor::TStatsFetcherActor(
 
 void TStatsFetcherActor::Bootstrap(const TActorContext& ctx)
 {
+    // Start measuring CPU wait
+    StatsFetcher->GetCpuWait();
     LastCpuWaitTs = ctx.Monotonic();
 
     RegisterCounters(ctx);
