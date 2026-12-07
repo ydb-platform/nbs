@@ -411,17 +411,19 @@ NProto::TError ToPartitionRequests<TEvVolume::TDescribeBlocksMethod>(
     ));
 
     for (ui32 i = 0; i < requests->size(); ++i) {
-        const auto blocksCount = InitIORequest<TEvVolume::TDescribeBlocksMethod>(
-            partitions,
-            proto.GetBlocksCount(),
-            blocksPerStripe,
-            i,
-            proto,
-            (*requests)[i]
-        );
+        const auto blocksCount =
+            InitIORequest<TEvVolume::TDescribeBlocksMethod>(
+                partitions,
+                proto.GetBlocksCount(),
+                blocksPerStripe,
+                i,
+                proto,
+                (*requests)[i]);
         (*requests)[i].Event->Record.SetBlocksCount(blocksCount);
         (*requests)[i].Event->Record.SetCheckpointId(proto.GetCheckpointId());
         (*requests)[i].Event->Record.SetIndexOnly(proto.GetIndexOnly());
+        (*requests)[i].Event->Record.SetIgnoreBaseDisk(
+            proto.GetIgnoreBaseDisk());
     }
 
     return MakeError(S_OK);
