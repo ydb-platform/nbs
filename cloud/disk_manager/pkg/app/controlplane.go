@@ -146,6 +146,7 @@ func registerControlplaneTasks(
 	ctx context.Context,
 	config *server_config.ServerConfig,
 	zonePolicy *zones.Policy,
+	deletionQueue zones.DeletionQueue,
 	mon *monitoring.Monitoring,
 	creds auth.Credentials,
 	db *persistence.YDBClient,
@@ -298,6 +299,23 @@ func registerControlplaneTasks(
 		return err
 	}
 
+	logging.Info(ctx, "Registering zones tasks")
+	err = zones.RegisterForExecution(
+		ctx,
+		config.GetDisabledZonesConfig(),
+		zonePolicy,
+		deletionQueue,
+		taskRegistry,
+		taskScheduler,
+		nbsFactory,
+		nfsFactory,
+		resourceStorage,
+	)
+	if err != nil {
+		logging.Error(ctx, "Failed to register zones tasks: %v", err)
+		return err
+	}
+
 	if config.GetCellsConfig() != nil {
 		logging.Info(ctx, "Registering cells tasks")
 
@@ -322,6 +340,7 @@ func initControlplane(
 	ctx context.Context,
 	config *server_config.ServerConfig,
 	zonePolicy *zones.Policy,
+	deletionQueue zones.DeletionQueue,
 	mon *monitoring.Monitoring,
 	creds auth.Credentials,
 	newAuthorizer auth.NewAuthorizer,
@@ -359,6 +378,7 @@ func initControlplane(
 			nfsTlsProvider,
 		),
 		zonePolicy,
+		deletionQueue,
 	)
 
 	poolService := pools.NewService(taskScheduler, poolStorage)
@@ -436,6 +456,7 @@ func initControlplane(
 		ctx,
 		config,
 		zonePolicy,
+		deletionQueue,
 		mon,
 		creds,
 		db,

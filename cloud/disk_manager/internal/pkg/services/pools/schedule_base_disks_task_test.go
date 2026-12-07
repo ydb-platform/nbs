@@ -26,7 +26,8 @@ func TestScheduleBaseDisksTaskSkipsNotAvailableZones(t *testing.T) {
 		scheduler: scheduler,
 		storage:   storage,
 		zonePolicy: zones.NewPolicy(&server_config.DisabledZonesConfig{
-			Zones: []string{"zone-d"},
+			Zones:            []string{"zone-d"},
+			UnavailableZones: []string{"zone-u"},
 		}),
 	}
 
@@ -38,6 +39,7 @@ func TestScheduleBaseDisksTaskSkipsNotAvailableZones(t *testing.T) {
 	storage.On("TakeBaseDisksToSchedule", ctx).Return([]pools_storage.BaseDisk{
 		available,
 		{ID: "base-d", ImageID: "image", ZoneID: "zone-d"},
+		{ID: "base-u", ImageID: "image", ZoneID: "zone-u"},
 	}, nil).Once()
 
 	scheduler.On(

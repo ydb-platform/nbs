@@ -57,8 +57,14 @@ func (t *rebaseOverlayDiskTask) rebaseOverlayDisk(
 	client, err := t.nbsFactory.GetClient(ctx, t.request.OverlayDisk.ZoneId)
 	if err != nil {
 		state, ok := zones.ZoneErrorState(err)
-		if !ok || state != zones.Disabled {
+		if !ok {
 			return err
+		}
+
+		if state == zones.Unavailable {
+			// The overlay disk will come back together with the zone, so the
+			// task waits for that.
+			return errors.NewInterruptExecutionError()
 		}
 
 		logging.Warn(

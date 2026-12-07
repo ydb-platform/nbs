@@ -2,6 +2,7 @@ package zones
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
@@ -9,6 +10,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	nbs_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs/mocks"
 	nfs_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs/mocks"
+	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -116,7 +118,7 @@ func TestDeletionInAvailableZone(t *testing.T) {
 			ctx := newContext()
 			underlying := nbs_mocks.NewFactoryMock()
 			client := nbs_mocks.NewClientMock()
-			factory := NewNBSFactory(underlying, newPolicy("zone-b"))
+			factory := NewNBSFactory(underlying, newPolicy("zone-b"), nil)
 
 			underlying.On("GetClient", ctx, "zone-a").Return(client, nil).Once()
 			deletion.expect(ctx, client)
@@ -133,7 +135,7 @@ func TestDeletionInDisabledZone(t *testing.T) {
 		t.Run(deletion.name, func(t *testing.T) {
 			ctx := newContext()
 			underlying := nbs_mocks.NewFactoryMock()
-			factory := NewNBSFactory(underlying, newPolicy("zone-b"))
+			factory := NewNBSFactory(underlying, newPolicy("zone-b"), nil)
 
 			require.NoError(t, deletion.delete(ctx, factory, "zone-b"))
 			mock.AssertExpectationsForObjects(t, underlying)
@@ -147,7 +149,7 @@ func TestDeletionReturnsErrors(t *testing.T) {
 		t.Run(deletion.name, func(t *testing.T) {
 			ctx := newContext()
 			underlying := nbs_mocks.NewFactoryMock()
-			factory := NewNBSFactory(underlying, newPolicy("zone-b"))
+			factory := NewNBSFactory(underlying, newPolicy("zone-b"), nil)
 
 			underlying.On("GetClient", ctx, "zone-x").
 				Return(nil, assertError{}).Once()
@@ -162,7 +164,7 @@ func TestDeleteFilesystem(t *testing.T) {
 	ctx := newContext()
 	underlying := nfs_mocks.NewFactoryMock()
 	client := nfs_mocks.NewClientMock()
-	factory := NewNFSFactory(underlying, newPolicy("zone-b"))
+	factory := NewNFSFactory(underlying, newPolicy("zone-b"), nil)
 
 	underlying.On("NewClient", ctx, "zone-a").Return(client, nil).Once()
 	client.On("Delete", ctx, "filesystem", false).Return(nil).Once()
@@ -176,4 +178,168 @@ func TestDeleteFilesystem(t *testing.T) {
 	require.ErrorIs(t, err, assertError{})
 
 	mock.AssertExpectationsForObjects(t, underlying, client)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type memQueue struct {
+	mutex   sync.Mutex
+	entries []DeletionEntry
+	putErr  error
+}
+
+func (q *memQueue) Put(ctx context.Context, entry DeletionEntry) error {
+	q.mutex.Lock()
+	defer q.mutex.Unlock()
+
+	if q.putErr != nil {
+		return q.putErr
+	}
+
+	for i, e := range q.entries {
+		if e.ZoneID == entry.ZoneID && e.Kind == entry.Kind && e.ID == entry.ID {
+			q.entries[i] = entry
+			return nil
+		}
+	}
+
+	q.entries = append(q.entries, entry)
+	return nil
+}
+
+func (q *memQueue) List(
+	ctx context.Context,
+	excludedZones []string,
+	limit uint64,
+) ([]DeletionEntry, error) {
+
+	q.mutex.Lock()
+	defer q.mutex.Unlock()
+
+	excluded := make(map[string]bool)
+	for _, zoneID := range excludedZones {
+		excluded[zoneID] = true
+	}
+
+	var res []DeletionEntry
+	for _, e := range q.entries {
+		if !excluded[e.ZoneID] && uint64(len(res)) < limit {
+			res = append(res, e)
+		}
+	}
+
+	return res, nil
+}
+
+func (q *memQueue) Remove(ctx context.Context, entry DeletionEntry) error {
+	q.mutex.Lock()
+	defer q.mutex.Unlock()
+
+	for i, e := range q.entries {
+		if e.ZoneID == entry.ZoneID && e.Kind == entry.Kind && e.ID == entry.ID {
+			q.entries = append(q.entries[:i], q.entries[i+1:]...)
+			return nil
+		}
+	}
+
+	return nil
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// In a temporarily unavailable zone a deletion is queued and succeeds without
+// calls to the zone.
+func TestDeletionInUnavailableZone(t *testing.T) {
+	ctx := newContext()
+	queue := &memQueue{}
+	nbsUnderlying := nbs_mocks.NewFactoryMock()
+	nfsUnderlying := nfs_mocks.NewFactoryMock()
+	policy := newPolicyWithUnavailable([]string{"zone-u"})
+	nbsFactory := NewNBSFactory(nbsUnderlying, policy, queue)
+	nfsFactory := NewNFSFactory(nfsUnderlying, policy, queue)
+	saveState := func() error { return nil }
+
+	require.NoError(t, DeleteDisk(ctx, nbsFactory, "zone-u", "disk-1"))
+	require.NoError(t, DeleteDiskWithFillGeneration(ctx, nbsFactory, "zone-u", "disk-2", 7))
+	require.NoError(t, DeleteCheckpoint(ctx, nbsFactory, "zone-u", "disk-1", "cp"))
+	require.NoError(t, DeletePlacementGroup(ctx, nbsFactory, "zone-u", "group"))
+	require.NoError(t, RemoveDisksFromPlacementGroup(
+		ctx,
+		nbsFactory,
+		saveState,
+		"zone-u",
+		"group",
+		2, // placementPartitionIndex
+		[]string{"disk-1", "disk-2"},
+	))
+	require.NoError(t, UnfreezeDisk(ctx, nbsFactory, saveState, "zone-u", "disk-1"))
+	require.NoError(t, DeleteFilesystem(ctx, nfsFactory, "zone-u", "fs"))
+	// The same deletion is queued once.
+	require.NoError(t, DeleteDisk(ctx, nbsFactory, "zone-u", "disk-1"))
+
+	require.Equal(t, []DeletionEntry{
+		{ZoneID: "zone-u", Kind: DeletionKindDisk, ID: "disk-1"},
+		{
+			ZoneID:  "zone-u",
+			Kind:    DeletionKindDisk,
+			ID:      "disk-2",
+			Payload: DeletionPayload{FillGeneration: 7},
+		},
+		{
+			ZoneID:  "zone-u",
+			Kind:    DeletionKindCheckpoint,
+			ID:      "disk-1/cp",
+			Payload: DeletionPayload{ResourceID: "disk-1", CheckpointID: "cp"},
+		},
+		{ZoneID: "zone-u", Kind: DeletionKindPlacementGroup, ID: "group"},
+		{
+			ZoneID: "zone-u",
+			Kind:   DeletionKindPlacementGroupMembership,
+			ID:     "group/disk-1,disk-2",
+			Payload: DeletionPayload{
+				ResourceID:              "group",
+				PlacementPartitionIndex: 2,
+				DisksToRemove:           []string{"disk-1", "disk-2"},
+			},
+		},
+		{ZoneID: "zone-u", Kind: DeletionKindDiskUnfreeze, ID: "disk-1"},
+		{ZoneID: "zone-u", Kind: DeletionKindFilesystem, ID: "fs"},
+	}, queue.entries)
+	mock.AssertExpectationsForObjects(t, nbsUnderlying, nfsUnderlying)
+}
+
+// A synchronous deletion means that the disk is really deleted, so in a
+// temporarily unavailable zone it waits for the zone instead of being queued.
+func TestSyncDeletionInUnavailableZone(t *testing.T) {
+	ctx := newContext()
+	queue := &memQueue{}
+	factory := NewNBSFactory(
+		nbs_mocks.NewFactoryMock(),
+		newPolicyWithUnavailable([]string{"zone-u"}),
+		queue,
+	)
+
+	err := DeleteDiskSync(ctx, factory, "zone-u", "disk")
+	require.True(t, errors.Is(err, errors.NewInterruptExecutionError()), "%v", err)
+	require.Empty(t, queue.entries)
+}
+
+// A deletion never succeeds without being saved to the queue.
+func TestDeletionInUnavailableZoneQueueFailure(t *testing.T) {
+	ctx := newContext()
+	policy := newPolicyWithUnavailable([]string{"zone-u"})
+
+	failing := NewNBSFactory(
+		nbs_mocks.NewFactoryMock(),
+		policy,
+		&memQueue{putErr: assertError{}},
+	)
+	err := DeleteDisk(ctx, failing, "zone-u", "disk")
+	require.Error(t, err)
+	require.True(t, errors.Is(err, errors.NewEmptyRetriableError()), "%v", err)
+
+	withoutQueue := NewNBSFactory(nbs_mocks.NewFactoryMock(), policy, nil)
+	err = DeleteDisk(ctx, withoutQueue, "zone-u", "disk")
+	require.Error(t, err)
+	require.True(t, IsZoneError(err), "%v", err)
 }

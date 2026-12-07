@@ -13,13 +13,25 @@ import (
 type nfsFactory struct {
 	factory nfs.Factory
 	policy  *Policy
+	queue   DeletionQueue
 }
 
-func NewNFSFactory(factory nfs.Factory, policy *Policy) nfs.Factory {
+// Deletions in temporarily unavailable zones are put into the queue.
+func NewNFSFactory(
+	factory nfs.Factory,
+	policy *Policy,
+	queue DeletionQueue,
+) nfs.Factory {
+
 	return &nfsFactory{
 		factory: factory,
 		policy:  policy,
+		queue:   queue,
 	}
+}
+
+func (f *nfsFactory) deletionQueue() DeletionQueue {
+	return f.queue
 }
 
 func (f *nfsFactory) GetZones() []string {

@@ -13,6 +13,13 @@ func newPolicy(disabled ...string) *Policy {
 	return NewPolicy(&server_config.DisabledZonesConfig{Zones: disabled})
 }
 
+func newPolicyWithUnavailable(unavailable []string, disabled ...string) *Policy {
+	return NewPolicy(&server_config.DisabledZonesConfig{
+		Zones:            disabled,
+		UnavailableZones: unavailable,
+	})
+}
+
 func TestPolicyState(t *testing.T) {
 	testCases := []struct {
 		name     string
@@ -27,6 +34,9 @@ func TestPolicyState(t *testing.T) {
 		{name: "disabled cell", policy: newPolicy("zone-a-shard0"), zoneID: "zone-a-shard0", expected: Disabled},
 		{name: "zone does not disable its cell", policy: newPolicy("zone-a"), zoneID: "zone-a-shard0", expected: Available},
 		{name: "cell does not disable its zone", policy: newPolicy("zone-a-shard0"), zoneID: "zone-a", expected: Available},
+		{name: "unavailable zone", policy: newPolicyWithUnavailable([]string{"zone-a"}), zoneID: "zone-a", expected: Unavailable},
+		{name: "zone in both lists is disabled", policy: newPolicyWithUnavailable([]string{"zone-a"}, "zone-a"), zoneID: "zone-a", expected: Disabled},
+		{name: "unavailable and disabled zones", policy: newPolicyWithUnavailable([]string{"zone-u"}, "zone-d"), zoneID: "zone-d", expected: Disabled},
 	}
 
 	for _, testCase := range testCases {

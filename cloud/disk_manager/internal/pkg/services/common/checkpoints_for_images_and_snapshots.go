@@ -126,12 +126,40 @@ func CancelCheckpointCreation(
 	nbsClient, err := nbsFactory.GetClient(ctx, disk.ZoneId)
 	if err != nil {
 		state, ok := zones.ZoneErrorState(err)
-		if ok && state == zones.Disabled {
+		if !ok {
+			return nil, err
+		}
+
+		if state == zones.Disabled {
 			// Checkpoints are gone together with the zone.
 			return nil, nil
 		}
 
-		return nil, err
+		// The disk of a temporarily unavailable zone can't be described, so
+		// both possible checkpoints are returned: the one named after the
+		// snapshot and the one of a disk registry based disk. Deleting a
+		// checkpoint that does not exist is harmless.
+		checkpointIDs := []string{snapshotID}
+		if !retryBrokenDRBasedDiskCheckpoint {
+			return checkpointIDs, nil
+		}
+
+		checkpointID, err := cancelDRBasedDiskCheckpointCreation(
+			ctx,
+			scheduler,
+			disk,
+			snapshotID,
+			selfTaskID,
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		if len(checkpointID) != 0 && checkpointID != snapshotID {
+			checkpointIDs = append(checkpointIDs, checkpointID)
+		}
+
+		return checkpointIDs, nil
 	}
 
 	diskParams, err := nbsClient.Describe(ctx, disk.DiskId)
@@ -151,8 +179,7 @@ func CancelCheckpointCreation(
 		return []string{snapshotID}, nil
 	}
 
-	// Calling 'schedule' just to get ID of the task.
-	checkpointTaskID, err := scheduleCreateDRBasedDiskCheckpointTask(
+	checkpointID, err := cancelDRBasedDiskCheckpointCreation(
 		ctx,
 		scheduler,
 		disk,
@@ -163,32 +190,57 @@ func CancelCheckpointCreation(
 		return nil, err
 	}
 
+	if len(checkpointID) == 0 {
+		return nil, nil
+	}
+
+	return []string{checkpointID}, nil
+}
+
+// Cancels the checkpoint creation task of a disk registry based disk and
+// returns the ID of its last checkpoint.
+func cancelDRBasedDiskCheckpointCreation(
+	ctx context.Context,
+	scheduler tasks.Scheduler,
+	disk *types.Disk,
+	snapshotID string,
+	selfTaskID string,
+) (string, error) {
+
+	// Calling 'schedule' just to get ID of the task.
+	checkpointTaskID, err := scheduleCreateDRBasedDiskCheckpointTask(
+		ctx,
+		scheduler,
+		disk,
+		snapshotID,
+		selfTaskID,
+	)
+	if err != nil {
+		return "", err
+	}
+
 	_, err = scheduler.CancelTask(ctx, checkpointTaskID)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 
 	err = scheduler.WaitTaskEnded(ctx, checkpointTaskID)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 
 	metadata, err := scheduler.GetTaskMetadata(ctx, checkpointTaskID)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 
 	typedMetadata, ok := metadata.(*dataplane_protos.CreateDRBasedDiskCheckpointMetadata)
 	if !ok {
-		return nil, errors.NewNonRetriableErrorf(
+		return "", errors.NewNonRetriableErrorf(
 			"invalid dataplane.CreateDRBasedDiskCheckpoint metadata type %T",
 			metadata,
 		)
 	}
 
-	if len(typedMetadata.CheckpointId) == 0 {
-		return nil, nil
-	}
-
-	return []string{typedMetadata.CheckpointId}, nil
+	return typedMetadata.CheckpointId, nil
 }
