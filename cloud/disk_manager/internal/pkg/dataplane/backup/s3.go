@@ -292,6 +292,7 @@ func (s *S3) DeleteChunks(
 	for i, key := range deletedKeys {
 		deleted[i] = chunkIDByKey[key]
 	}
+
 	return deleted, err
 }
 

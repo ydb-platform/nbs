@@ -2677,6 +2677,7 @@ func TestBackupChunkDeleteQueueReadsInBatches(t *testing.T) {
 				deleteSnapshot(f, snapshotID)
 				queued = append(queued, chunkID)
 			}
+
 			sort.Strings(queued)
 
 			var got []string
@@ -2688,6 +2689,7 @@ func TestBackupChunkDeleteQueueReadsInBatches(t *testing.T) {
 				if len(batch) == 0 {
 					break
 				}
+
 				got = append(got, batch...)
 				batchSizes = append(batchSizes, len(batch))
 				after = batch[len(batch)-1]

@@ -119,8 +119,8 @@ func TestDeleteBackupChunksTask(t *testing.T) {
 	require.Error(t, err)
 }
 
-// 25 chunks with batch size 10 and two batches per run: the first run deletes
-// 20 chunks, the second one deletes the rest.
+// Deletes 25 chunks with batch size 10 and two batches per run: the first run
+// deletes 20 chunks, the second one deletes the rest.
 func TestDeleteBackupChunksTaskDeletesSeveralBatches(t *testing.T) {
 	ctx := test.NewContext()
 

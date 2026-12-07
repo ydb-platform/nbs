@@ -14,9 +14,11 @@ func TestValidateDeleteBackupChunksConfig(t *testing.T) {
 	err := validateDeleteBackupChunksConfig(&config.DataplaneConfig{})
 	require.NoError(t, err)
 
-	err = validateDeleteBackupChunksConfig(&config.DataplaneConfig{
-		DeleteBackupChunksTaskBatchSize: proto.Uint32(1000),
-	})
+	err = validateDeleteBackupChunksConfig(
+		&config.DataplaneConfig{
+			DeleteBackupChunksTaskBatchSize: proto.Uint32(1000),
+		},
+	)
 	require.NoError(t, err)
 
 	for _, invalid := range []*config.DataplaneConfig{

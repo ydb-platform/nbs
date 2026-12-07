@@ -53,7 +53,11 @@ func (t *deleteBackupChunksTask) Run(
 	var readErr error
 	for i := 0; i < t.batchesPerRun; i++ {
 		var chunkIDs []string
-		chunkIDs, readErr = t.storage.GetBackupChunksToDelete(ctx, after, t.batchSize)
+		chunkIDs, readErr = t.storage.GetBackupChunksToDelete(
+			ctx,
+			after,
+			t.batchSize,
+		)
 		if readErr != nil || len(chunkIDs) == 0 {
 			break
 		}
@@ -70,11 +74,14 @@ func (t *deleteBackupChunksTask) Run(
 		if groupErr != nil {
 			logging.Warn(ctx, "failed to delete backup chunks: %v", groupErr)
 		}
+
 		return readErr
 	}
+
 	if groupErr != nil {
 		return groupErr
 	}
+
 	return errors.NewInterruptExecutionError()
 }
 
@@ -116,6 +123,7 @@ func (t *deleteBackupChunksTask) deleteChunks(
 	if err != nil {
 		return err
 	}
+
 	t.registry.Counter("backup/dequeuedChunks").Add(int64(len(deleted)))
 	return nil
 }

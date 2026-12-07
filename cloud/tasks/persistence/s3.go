@@ -808,6 +808,7 @@ func (c *S3Client) DeleteObjects(
 	if len(keys) == 0 {
 		return nil, nil
 	}
+
 	if len(keys) > S3MaxDeleteObjectsKeys {
 		return nil, errors.NewNonRetriableErrorf(
 			"DeleteObjects takes at most %v keys, got %v",
@@ -835,10 +836,14 @@ func (c *S3Client) DeleteObjects(
 	for i, key := range keys {
 		objects[i] = &aws_s3.ObjectIdentifier{Key: aws.String(key)}
 	}
-	result, err := c.s3.DeleteObjectsWithContext(ctx, &aws_s3.DeleteObjectsInput{
-		Bucket: aws.String(bucket),
-		Delete: &aws_s3.Delete{Objects: objects},
-	})
+
+	result, err := c.s3.DeleteObjectsWithContext(
+		ctx,
+		&aws_s3.DeleteObjectsInput{
+			Bucket: aws.String(bucket),
+			Delete: &aws_s3.Delete{Objects: objects},
+		},
+	)
 	if err != nil {
 		return nil, wrapError(err)
 	}
@@ -855,6 +860,7 @@ func confirmedDeleteKeys(
 	for _, object := range result.Deleted {
 		confirmed[aws.StringValue(object.Key)] = true
 	}
+
 	for _, failure := range result.Errors {
 		delete(confirmed, aws.StringValue(failure.Key))
 	}
@@ -877,9 +883,15 @@ func confirmedDeleteKeys(
 			aws.StringValue(failure.Message),
 		)
 	}
+
 	if len(deleted) != len(keys) {
-		return deleted, errors.NewRetriableErrorf("S3 confirmed deletion of %d of %d keys", len(deleted), len(keys))
+		return deleted, errors.NewRetriableErrorf(
+			"S3 confirmed deletion of %d of %d keys",
+			len(deleted),
+			len(keys),
+		)
 	}
+
 	return deleted, nil
 }
 
