@@ -5,6 +5,8 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
+#include <sys/stat.h>
+
 namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -23,9 +25,43 @@ struct TNodeXattrAcl {
     EXattrAclType Type = EXattrAclType::Undefined;
 };
 
-TResultOrError<TNodeXattrAcl> GetChildXattrAcl(
+enum class EPosixAclOperation {
+    Inherit,
+    Chmod,
+    DeriveMode,
+};
+
+TResultOrError<TNodeXattrAcl> ReconcilePosixAclWithMode(
     const TString& xattrAcl,
-    const ui32 mode);
+    const ui32 srcMode,
+    EPosixAclOperation operation);
+
+inline TResultOrError<TNodeXattrAcl> GetChildXattrAcl(
+    const TString& xattrAcl,
+    const ui32 mode)
+{
+    return ReconcilePosixAclWithMode(
+        xattrAcl,
+        mode,
+        EPosixAclOperation::Inherit);
+}
+
+inline TResultOrError<TNodeXattrAcl> RewriteXattrAclPermByMode(
+    const TString& xattrAcl, const ui32 mode)
+{
+    return ReconcilePosixAclWithMode(
+        xattrAcl,
+        mode,
+        EPosixAclOperation::Chmod);
+}
+
+inline TResultOrError<TNodeXattrAcl> GetModeByXattrAcl(const TString& xattrAcl)
+{
+    return ReconcilePosixAclWithMode(
+        xattrAcl,
+        S_IRWXU | S_IRWXG | S_IRWXO,
+        EPosixAclOperation::DeriveMode);
+}
 
 constexpr TStringBuf PosixAclAccessXAttr = "system.posix_acl_access";
 constexpr TStringBuf PosixAclDefaultXAttr = "system.posix_acl_default";
