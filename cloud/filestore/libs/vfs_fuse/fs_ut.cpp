@@ -54,6 +54,7 @@
 #include <util/system/file.h>
 #include <util/system/info.h>
 #include <util/system/mutex.h>
+#include <util/thread/lfqueue.h>
 
 #include <array>
 #include <atomic>
@@ -7948,28 +7949,31 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         TAutoEvent ListNodesRequestEvent;
 
     private:
-        TMutex ResponseLock;
-        TPromise<NProto::TGetNodeAttrResponse> GetNodeAttrResponse;
-        TPromise<NProto::TListNodesResponse> ListNodesResponse;
+        TLockFreeQueue<TPromise<NProto::TGetNodeAttrResponse>>
+            GetNodeAttrResponses;
+        TLockFreeQueue<TPromise<NProto::TListNodesResponse>> ListNodesResponses;
 
         template <typename T>
-        TFuture<T> PublishResponse(TPromise<T>& pending, TAutoEvent& requestEvent)
+        static TFuture<T> PublishResponse(
+            TLockFreeQueue<TPromise<T>>& pending,
+            TAutoEvent& requestEvent)
         {
             auto promise = NewPromise<T>();
-            with_lock (ResponseLock) {
-                pending = promise;
-            }
+            auto future = promise.GetFuture();
+            pending.Enqueue(std::move(promise));
             requestEvent.Signal();
-            return promise.GetFuture();
+            return future;
         }
 
         template <typename T>
-        void CompleteResponse(TPromise<T>& pending, T response)
+        static void CompleteResponse(
+            TLockFreeQueue<TPromise<T>>& pending,
+            T response)
         {
             TPromise<T> promise;
-            with_lock (ResponseLock) {
-                promise.Swap(pending);
-            }
+            UNIT_ASSERT_C(
+                pending.Dequeue(&promise),
+                "No pending response promise");
             // Completing a promise may run callbacks inline. Keep its state
             // alive independently of any request published by those callbacks.
             promise.SetValue(std::move(response));
@@ -7990,13 +7994,15 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             Service->GetNodeAttrHandler = [&](auto, auto)
             {
                 return PublishResponse(
-                    GetNodeAttrResponse,
+                    GetNodeAttrResponses,
                     GetNodeAttrRequestEvent);
             };
 
             Service->ListNodesHandler = [&](auto, auto)
             {
-                return PublishResponse(ListNodesResponse, ListNodesRequestEvent);
+                return PublishResponse(
+                    ListNodesResponses,
+                    ListNodesRequestEvent);
             };
 
             Service->WriteDataHandler = [&](auto, const auto& rq)
@@ -8051,12 +8057,12 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
 
         void ReplyGetNodeAttr(NProto::TGetNodeAttrResponse response)
         {
-            CompleteResponse(GetNodeAttrResponse, std::move(response));
+            CompleteResponse(GetNodeAttrResponses, std::move(response));
         }
 
         void ReplyListNodes(NProto::TListNodesResponse response)
         {
-            CompleteResponse(ListNodesResponse, std::move(response));
+            CompleteResponse(ListNodesResponses, std::move(response));
         }
 
         void Write(ui64 offset, ui64 size)
