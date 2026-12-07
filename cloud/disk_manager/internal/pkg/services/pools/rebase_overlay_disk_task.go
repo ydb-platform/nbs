@@ -8,6 +8,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -49,12 +50,7 @@ func (t *rebaseOverlayDiskTask) rebaseOverlayDisk(
 		t.request,
 	)
 
-	client, err := t.nbsFactory.GetClient(ctx, t.request.OverlayDisk.ZoneId)
-	if err != nil {
-		return err
-	}
-
-	err = t.storage.OverlayDiskRebasing(ctx, storage.RebaseInfo{
+	err := t.storage.OverlayDiskRebasing(ctx, storage.RebaseInfo{
 		OverlayDisk:      t.request.OverlayDisk,
 		BaseDiskID:       t.request.BaseDiskId,
 		TargetBaseDiskID: t.request.TargetBaseDiskId,
@@ -64,9 +60,11 @@ func (t *rebaseOverlayDiskTask) rebaseOverlayDisk(
 		return err
 	}
 
-	err = client.Rebase(
+	err = zones.RebaseOverlayDisk(
 		ctx,
+		t.nbsFactory,
 		func() error { return execCtx.SaveState(ctx) },
+		t.request.OverlayDisk.ZoneId,
 		t.request.OverlayDisk.DiskId,
 		t.request.BaseDiskId,
 		t.request.TargetBaseDiskId,

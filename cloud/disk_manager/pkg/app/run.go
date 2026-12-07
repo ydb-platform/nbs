@@ -26,6 +26,8 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/util"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
+	zones_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/auth"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/snapshot"
 	"github.com/ydb-platform/nbs/cloud/tasks"
@@ -99,7 +101,7 @@ func run(
 	logger := logging.NewLogger(config.LoggingConfig)
 	ctx = logging.SetLogger(ctx, logger)
 
-	disabledZones := common.NewDisabledZones(config.GetDisabledZonesConfig().GetZones())
+	zonePolicy := zones.NewPolicy(config.GetDisabledZonesConfig())
 
 	logging.Info(ctx, "Locking process memory")
 
@@ -230,6 +232,8 @@ func run(
 		logging.Error(ctx, "Failed to create nbs factory: %v", err)
 		return err
 	}
+	deletionQueue := zones_storage.NewDeletionQueue(config.GetDisabledZonesConfig(), db)
+	nbsFactory = zones.NewNBSFactory(nbsFactory, zonePolicy, deletionQueue)
 
 	nfsConfig := config.GetNfsConfig()
 	nfsClientMetricsRegistry := mon.NewRegistry("nfs_client")
@@ -426,7 +430,6 @@ func run(
 		err = initDataplane(
 			ctx,
 			config,
-			disabledZones,
 			mon,
 			creds,
 			newSnapshotStorageQuotaReporter,
@@ -456,13 +459,17 @@ func run(
 				"nfs_client_dataplane",
 			)
 			nfsSessionMetricsRegistry := mon.NewRegistry("nfs_session_dataplane")
-			nfsFactory := nfs.NewFactoryWithCreds(
-				ctx,
-				config.GetNfsConfig(),
-				creds,
-				nfsDataplaneClientMetricsRegistry,
-				nfsSessionMetricsRegistry,
-				nfsTlsProvider,
+			nfsFactory := zones.NewNFSFactory(
+				nfs.NewFactoryWithCreds(
+					ctx,
+					config.GetNfsConfig(),
+					creds,
+					nfsDataplaneClientMetricsRegistry,
+					nfsSessionMetricsRegistry,
+					nfsTlsProvider,
+				),
+				zonePolicy,
+				deletionQueue,
 			)
 
 			filesystemDB, err := persistence.NewYDBClient(
@@ -508,7 +515,8 @@ func run(
 		serve, err = initControlplane(
 			ctx,
 			config,
-			disabledZones,
+			zonePolicy,
+			deletionQueue,
 			mon,
 			creds,
 			newAuthorizer,

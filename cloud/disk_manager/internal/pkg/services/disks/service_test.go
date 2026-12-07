@@ -845,7 +845,6 @@ func TestDiskLockModePersistsAcrossWorkerConfigs(t *testing.T) {
 					ctx,
 					workerConfig,
 					nil,
-					nil,
 					"",
 					storage,
 					nil,

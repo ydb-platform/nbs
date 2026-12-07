@@ -247,6 +247,8 @@ type Client interface {
 ////////////////////////////////////////////////////////////////////////////////
 
 type Factory interface {
+	GetZones() []string
+
 	NewClient(ctx context.Context, zoneID string) (Client, error)
 
 	// Returns client from default zone. Use it carefully.

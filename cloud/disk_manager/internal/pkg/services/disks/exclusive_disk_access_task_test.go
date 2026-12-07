@@ -579,7 +579,6 @@ func TestDiskLockCancelsUnstartedMigration(t *testing.T) {
 		ctx,
 		int64(protos.MigrateDiskTaskEvents_FINISH_MIGRATION),
 	).Return(false).Once()
-	factory.On("GetClient", ctx, "target").Return(client, nil).Once()
 
 	// Expect cancellation to finish with disk lock release.
 	storage.On(

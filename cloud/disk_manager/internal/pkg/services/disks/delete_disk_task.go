@@ -8,7 +8,6 @@ import (
 	"github.com/golang/protobuf/ptypes/empty"
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
@@ -17,10 +16,10 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools"
 	pools_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
-	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -31,7 +30,6 @@ type deleteDiskTask struct {
 	scheduler         tasks.Scheduler
 	poolService       pools.Service
 	nbsFactory        nbs.Factory
-	disabledZones     *common.DisabledZones
 	request           *protos.DeleteDiskRequest
 	state             *protos.DeleteDiskTaskState
 }
@@ -105,27 +103,13 @@ func (t *deleteDiskTask) deleteDisk(
 		return err
 	}
 
-	if t.disabledZones.IsDisabled(zoneID) {
-		logging.Warn(
-			ctx,
-			"Skipping NBS deletion of disk %v: zone %v is disabled",
-			diskID,
-			zoneID,
-		)
+	if sync {
+		err = zones.DeleteDiskSync(ctx, t.nbsFactory, zoneID, diskID)
 	} else {
-		client, err := t.nbsFactory.GetClient(ctx, zoneID)
-		if err != nil {
-			return err
-		}
-
-		if sync {
-			err = client.DeleteSync(ctx, diskID)
-		} else {
-			err = client.Delete(ctx, diskID)
-		}
-		if err != nil {
-			return err
-		}
+		err = zones.DeleteDisk(ctx, t.nbsFactory, zoneID, diskID)
+	}
+	if err != nil {
+		return err
 	}
 
 	// Only overlay disks (created from image) should be released.
@@ -216,18 +200,14 @@ func (t *deleteDiskTask) setEstimate(
 		return nil
 	}
 
-	if t.disabledZones.IsDisabled(diskMeta.ZoneID) {
-		logging.Warn(
-			ctx,
-			"Skipping deletion time estimate for disk %v: zone %v is disabled",
-			diskID,
-			diskMeta.ZoneID,
-		)
-		return nil
-	}
-
 	client, err := t.nbsFactory.GetClient(ctx, diskMeta.ZoneID)
 	if err != nil {
+		if zones.IsZoneError(err) {
+			// The disk can't be described, so the deletion goes on without an
+			// estimate.
+			return nil
+		}
+
 		return err
 	}
 

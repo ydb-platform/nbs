@@ -6,10 +6,10 @@ import (
 	"time"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 )
 
@@ -22,7 +22,7 @@ func RegisterForExecution(
 	taskScheduler tasks.Scheduler,
 	storage storage.Storage,
 	nbsFactory nbs.Factory,
-	disabledZones *common.DisabledZones,
+	zonePolicy *zones.Policy,
 	resourceStorage resources.Storage,
 ) error {
 
@@ -199,8 +199,9 @@ func RegisterForExecution(
 
 	err = taskRegistry.RegisterForExecution("pools.ScheduleBaseDisks", func() tasks.Task {
 		return &scheduleBaseDisksTask{
-			scheduler: taskScheduler,
-			storage:   storage,
+			scheduler:  taskScheduler,
+			storage:    storage,
+			zonePolicy: zonePolicy,
 		}
 	})
 	if err != nil {
@@ -224,10 +225,9 @@ func RegisterForExecution(
 
 	err = taskRegistry.RegisterForExecution("pools.DeleteBaseDisks", func() tasks.Task {
 		return &deleteBaseDisksTask{
-			storage:       storage,
-			nbsFactory:    nbsFactory,
-			disabledZones: disabledZones,
-			limit:         int(config.GetDeleteBaseDisksLimit()),
+			storage:    storage,
+			nbsFactory: nbsFactory,
+			limit:      int(config.GetDeleteBaseDisksLimit()),
 		}
 	})
 	if err != nil {
