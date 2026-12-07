@@ -32,7 +32,7 @@
 #include <atomic>
 #include <mutex>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -111,20 +111,20 @@ public:
         const NCloud::NProto::NFastShard::TFastShardConfig& newConfig) const;
 
 public:
-    NProto::TGetNodeAttrBatchResponse GetNodeAttrBatch(
-        NProto::TGetNodeAttrBatchRequest request);
+    NFileStore::NProto::TGetNodeAttrBatchResponse GetNodeAttrBatch(
+        NFileStore::NProto::TGetNodeAttrBatchRequest request);
 
     NProto::TError GetNodeAttr(
         TLoggingContext& lc,
         ui64 nodeId,
         const TString& name,
-        NProto::TNodeAttr* attr);
+        NFileStore::NProto::TNodeAttr* attr);
 
-    NProto::TGetNodeAttrResponse GetNodeAttr(
-        NProto::TGetNodeAttrRequest request);
+    NFileStore::NProto::TGetNodeAttrResponse GetNodeAttr(
+        NFileStore::NProto::TGetNodeAttrRequest request);
 
-    NProto::TSetNodeAttrResponse SetNodeAttr(
-        NProto::TSetNodeAttrRequest request);
+    NFileStore::NProto::TSetNodeAttrResponse SetNodeAttr(
+        NFileStore::NProto::TSetNodeAttrRequest request);
 
     NProto::TError CreateNodeImpl(
         TLoggingContext& lc,
@@ -133,9 +133,10 @@ public:
         ui64 uid,
         ui64 gid,
         TWriteContext& writeContext,
-        NProto::TNodeAttr* attr);
+        NFileStore::NProto::TNodeAttr* attr);
 
-    NProto::TCreateNodeResponse CreateNode(NProto::TCreateNodeRequest request);
+    NFileStore::NProto::TCreateNodeResponse CreateNode(
+        NFileStore::NProto::TCreateNodeRequest request);
 
     NProto::TError DestroyNode(
         TLoggingContext& lc,
@@ -147,51 +148,56 @@ public:
         ui64 nodeId,
         TWriteContext& writeContext);
 
-    NProto::TUnlinkNodeResponse UnlinkNode(NProto::TUnlinkNodeRequest request);
+    NFileStore::NProto::TUnlinkNodeResponse UnlinkNode(
+        NFileStore::NProto::TUnlinkNodeRequest request);
 
-    NProto::TCreateHandleResponse CreateHandle(
-        NProto::TCreateHandleRequest request);
+    NFileStore::NProto::TCreateHandleResponse CreateHandle(
+        NFileStore::NProto::TCreateHandleRequest request);
 
-    NProto::TDestroyHandleResponse DestroyHandle(
-        NProto::TDestroyHandleRequest request);
+    NFileStore::NProto::TDestroyHandleResponse DestroyHandle(
+        NFileStore::NProto::TDestroyHandleRequest request);
 
-    NProto::TWriteDataResponse WriteData(NProto::TWriteDataRequest request);
+    NFileStore::NProto::TWriteDataResponse WriteData(
+        NFileStore::NProto::TWriteDataRequest request);
 
-    NProto::TReadDataResponse ReadData(NProto::TReadDataRequest request);
+    NFileStore::NProto::TReadDataResponse ReadData(
+        NFileStore::NProto::TReadDataRequest request);
 
-    NProto::TAccessNodeResponse AccessNode(NProto::TAccessNodeRequest request);
+    NFileStore::NProto::TAccessNodeResponse AccessNode(
+        NFileStore::NProto::TAccessNodeRequest request);
 
-    NProto::TAllocateDataResponse AllocateData(
-        NProto::TAllocateDataRequest request);
+    NFileStore::NProto::TAllocateDataResponse AllocateData(
+        NFileStore::NProto::TAllocateDataRequest request);
 
-    NProto::TAcquireLockResponse AcquireLock(
-        NProto::TAcquireLockRequest request);
+    NFileStore::NProto::TAcquireLockResponse AcquireLock(
+        NFileStore::NProto::TAcquireLockRequest request);
 
-    NProto::TReleaseLockResponse ReleaseLock(
-        NProto::TReleaseLockRequest request);
+    NFileStore::NProto::TReleaseLockResponse ReleaseLock(
+        NFileStore::NProto::TReleaseLockRequest request);
 
-    NProto::TTestLockResponse TestLock(NProto::TTestLockRequest request);
+    NFileStore::NProto::TTestLockResponse TestLock(
+        NFileStore::NProto::TTestLockRequest request);
 
-    NProto::TRemoveNodeXAttrResponse RemoveNodeXAttr(
-        NProto::TRemoveNodeXAttrRequest request);
+    NFileStore::NProto::TRemoveNodeXAttrResponse RemoveNodeXAttr(
+        NFileStore::NProto::TRemoveNodeXAttrRequest request);
 
-    NProto::TGetNodeXAttrResponse GetNodeXAttr(
-        NProto::TGetNodeXAttrRequest request);
+    NFileStore::NProto::TGetNodeXAttrResponse GetNodeXAttr(
+        NFileStore::NProto::TGetNodeXAttrRequest request);
 
-    NProto::TSetNodeXAttrResponse SetNodeXAttr(
-        NProto::TSetNodeXAttrRequest request);
+    NFileStore::NProto::TSetNodeXAttrResponse SetNodeXAttr(
+        NFileStore::NProto::TSetNodeXAttrRequest request);
 
-    NProto::TListNodeXAttrResponse ListNodeXAttr(
-        NProto::TListNodeXAttrRequest request);
+    NFileStore::NProto::TListNodeXAttrResponse ListNodeXAttr(
+        NFileStore::NProto::TListNodeXAttrRequest request);
 
-    NProto::TCreateSessionInternalResponse CreateSessionInternal(
-        NProto::TCreateSessionInternalRequest request);
+    NFileStore::NProto::TCreateSessionInternalResponse CreateSessionInternal(
+        NFileStore::NProto::TCreateSessionInternalRequest request);
 
-    NProto::TResetSessionResponse ResetSession(
-        NProto::TResetSessionRequest request);
+    NFileStore::NProto::TResetSessionResponse ResetSession(
+        NFileStore::NProto::TResetSessionRequest request);
 
-    NProto::TDestroySessionInternalResponse DestroySessionInternal(
-        NProto::TDestroySessionInternalRequest request);
+    NFileStore::NProto::TDestroySessionInternalResponse DestroySessionInternal(
+        NFileStore::NProto::TDestroySessionInternalRequest request);
 
     [[nodiscard]] NProto::TError CollectStats(
         TFileSystemShardStats* stats) const;
@@ -245,4 +251,4 @@ public:
     NProto::TError Format();
 };
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

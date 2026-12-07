@@ -17,8 +17,8 @@
 
 namespace NCloud::NFileStore {
 
-using namespace NStorage::NFastShard;
-using namespace NStorage::NFastShard::NProtoSrv;
+using namespace NCloud::NFastShard;
+using namespace NCloud::NProto::NFastShard::NFileSystem;
 using namespace NThreading;
 
 namespace {

@@ -10,10 +10,10 @@
 
 #include <memory>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 using silk::FiberScheduler;
-using namespace NProtoSrv;
+using namespace NProto::NFastShard::NFileSystem;
 
 namespace {
 
@@ -142,4 +142,4 @@ NThreading::TFuture<IAsyncEndpointPtr> TAsyncClient::Connect(
     return future;
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

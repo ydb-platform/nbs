@@ -4,7 +4,7 @@
 
 #include <util/system/types.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -13,7 +13,8 @@ class IEndpoint
 public:
     virtual ~IEndpoint() = default;
 
-    virtual NProtoSrv::TResponse Send(const NProtoSrv::TRequest& req) = 0;
+    virtual NProto::NFastShard::NFileSystem::TResponse Send(
+        const NProto::NFastShard::NFileSystem::TRequest& req) = 0;
 };
 
 // Async TCP client for the fastshard server.
@@ -25,4 +26,4 @@ public:
     std::shared_ptr<IEndpoint> Connect(const TString& host, ui16 port);
 };
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

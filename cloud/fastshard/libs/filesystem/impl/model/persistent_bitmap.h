@@ -8,7 +8,7 @@
 #include <util/generic/buffer.h>
 #include <util/generic/stack.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -79,4 +79,4 @@ private:
     }
 };
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

@@ -2,7 +2,7 @@
 
 #include <cloud/storage/core/libs/filesystem/ids.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -159,4 +159,4 @@ NProto::TError TSuperBlock::CollectStats(TFileSystemShardStats* stats) const
     return {};
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

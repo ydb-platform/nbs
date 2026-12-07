@@ -15,7 +15,7 @@
 
 #include <util/stream/fwd.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -74,7 +74,7 @@ struct IFileSystemShard
         ns::T##name##Request request) = 0;                                     \
     // FAST_SHARD_DECLARE_METHOD
 
-    FAST_SHARD_PUBLIC_METHODS(FAST_SHARD_DECLARE_METHOD, NProto)
+    FAST_SHARD_PUBLIC_METHODS(FAST_SHARD_DECLARE_METHOD, NFileStore::NProto)
 
 #undef FAST_SHARD_DECLARE_METHOD
 
@@ -148,4 +148,4 @@ struct IFileSystemShardFactory
 
 IFileSystemShardPtr CreateFileSystemShardStub();
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

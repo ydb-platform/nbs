@@ -19,13 +19,13 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 using NCloud::NFastShard::RecvAll;
 using NCloud::NFastShard::SendAll;
 
 using silk::FiberScheduler;
-using namespace NProtoSrv;
+using namespace NProto::NFastShard::NFileSystem;
 
 namespace {
 
@@ -185,4 +185,4 @@ std::shared_ptr<IEndpoint> TClient::Connect(const TString& host, ui16 port)
     return nullptr;
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

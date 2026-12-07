@@ -12,7 +12,7 @@ class TPersistentFastShardConfig;
 
 }   // namespace NCloud::NProto::NFastShard
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -23,4 +23,4 @@ IFileSystemShardPtr CreateHashTableIndexFileSystemShard(
     NCloud::NFastShard::IStorageGroupPtr storageGroup,
     const NCloud::NProto::NFastShard::TPersistentFastShardConfig& config);
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

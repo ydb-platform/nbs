@@ -8,7 +8,7 @@
 
 #include <memory>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 using NCloud::NFastShard::IStorageGroup;
 using NCloud::NFastShard::IStorageGroupPtr;
@@ -159,4 +159,4 @@ IPageStorePtr CreatePageStore(
     const TPageStoreConfig& config);
 IPageStorePtr CreateMemPageStore(const TPageStoreConfig& config);
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

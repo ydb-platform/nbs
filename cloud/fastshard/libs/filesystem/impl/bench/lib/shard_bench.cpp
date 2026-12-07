@@ -19,7 +19,7 @@
 #include <functional>
 #include <mutex>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 namespace {
 
@@ -563,4 +563,4 @@ void RegisterShardBenchmarks(
         cpuCount);
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

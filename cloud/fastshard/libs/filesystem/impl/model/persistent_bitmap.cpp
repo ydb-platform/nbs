@@ -4,7 +4,7 @@
 
 #include <util/string/builder.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 namespace {
 
@@ -370,4 +370,4 @@ NProto::TError TPersistentBitmap::InitIfNeeded() const
     return {};
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

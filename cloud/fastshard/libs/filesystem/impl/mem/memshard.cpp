@@ -17,7 +17,7 @@
 
 #include <sys/stat.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 namespace {
 
@@ -27,9 +27,9 @@ auto CreateAttrs(ui64 id, ui32 mode, ui64 size, ui64 uid, ui64 gid)
 {
     ui64 now = MicroSeconds();
 
-    NProto::TNodeAttr attrs;
+    NFileStore::NProto::TNodeAttr attrs;
     attrs.SetId(id);
-    attrs.SetType(NProto::E_REGULAR_NODE);
+    attrs.SetType(NFileStore::NProto::E_REGULAR_NODE);
     attrs.SetMode(S_IFREG | mode);
     attrs.SetATime(now);
     attrs.SetMTime(now);
@@ -55,7 +55,7 @@ struct TFileNode
 
 struct THandle
 {
-    NProto::TNodeAttr* Attr = nullptr;
+    NFileStore::NProto::TNodeAttr* Attr = nullptr;
     TFileNode* FileNode = nullptr;
 };
 
@@ -77,7 +77,7 @@ private:
     const NCloud::NProto::NFastShard::TMemFastShardConfig Config;
 
     TDirectoryNode Root;
-    THashMap<ui64, NProto::TNodeAttr> Attrs;
+    THashMap<ui64, NFileStore::NProto::TNodeAttr> Attrs;
     THashMap<ui64, TFileNode> Files;
     THashMap<ui64, THandle> Handles;
     ui64 LastNodeId = NFileSystem::RootNodeId;
@@ -94,12 +94,12 @@ public:
     {}
 
 public:
-    TFuture<NProto::TGetNodeAttrBatchResponse> GetNodeAttrBatch(
-        NProto::TGetNodeAttrBatchRequest request) override
+    TFuture<NFileStore::NProto::TGetNodeAttrBatchResponse> GetNodeAttrBatch(
+        NFileStore::NProto::TGetNodeAttrBatchRequest request) override
     {
         auto g = Guard(Lock);
 
-        NProto::TGetNodeAttrBatchResponse response;
+        NFileStore::NProto::TGetNodeAttrBatchResponse response;
         if (request.GetNodeId() != NFileSystem::RootNodeId) {
             *response.MutableError() =
                 NFileSystem::ErrorInvalidParent(request.GetNodeId());
@@ -128,12 +128,12 @@ public:
         return MakeFuture(std::move(response));
     }
 
-    TFuture<NProto::TGetNodeAttrResponse> GetNodeAttr(
-        NProto::TGetNodeAttrRequest request) override
+    TFuture<NFileStore::NProto::TGetNodeAttrResponse> GetNodeAttr(
+        NFileStore::NProto::TGetNodeAttrRequest request) override
     {
         auto g = Guard(Lock);
 
-        NProto::TGetNodeAttrResponse response;
+        NFileStore::NProto::TGetNodeAttrResponse response;
         if (request.GetNodeId() != NFileSystem::RootNodeId &&
             !request.GetName().empty())
         {
@@ -149,7 +149,7 @@ public:
             return MakeFuture(std::move(response));
         }
 
-        NProto::TNodeAttr* a = nullptr;
+        NFileStore::NProto::TNodeAttr* a = nullptr;
         if (!FindAttrs(nodeId, &a)) {
             NProto::TError e;
             if (!request.GetName().empty()) {
@@ -167,13 +167,13 @@ public:
         return MakeFuture(std::move(response));
     }
 
-    TFuture<NProto::TSetNodeAttrResponse> SetNodeAttr(
-        NProto::TSetNodeAttrRequest request) override
+    TFuture<NFileStore::NProto::TSetNodeAttrResponse> SetNodeAttr(
+        NFileStore::NProto::TSetNodeAttrRequest request) override
     {
         auto g = Guard(Lock);
 
-        NProto::TSetNodeAttrResponse response;
-        NProto::TNodeAttr* a = nullptr;
+        NFileStore::NProto::TSetNodeAttrResponse response;
+        NFileStore::NProto::TNodeAttr* a = nullptr;
         if (!FindAttrs(request.GetNodeId(), &a)) {
             *response.MutableError() =
                 NFileSystem::ErrorInvalidTarget(request.GetNodeId());
@@ -183,28 +183,27 @@ public:
         const ui32 flags = request.GetFlags();
         const auto& update = request.GetUpdate();
 
-        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MODE)) {
+        using TRequest = NFileStore::NProto::TSetNodeAttrRequest;
+
+        if (HasProtoFlag(flags, TRequest::F_SET_ATTR_MODE)) {
             a->SetMode(update.GetMode());
         }
-        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_UID)) {
+        if (HasProtoFlag(flags, TRequest::F_SET_ATTR_UID)) {
             a->SetUid(update.GetUid());
         }
-        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_GID)) {
+        if (HasProtoFlag(flags, TRequest::F_SET_ATTR_GID)) {
             a->SetGid(update.GetGid());
         }
-        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_ATIME))
-        {
+        if (HasProtoFlag(flags, TRequest::F_SET_ATTR_ATIME)) {
             a->SetATime(update.GetATime());
         }
-        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MTIME))
-        {
+        if (HasProtoFlag(flags, TRequest::F_SET_ATTR_MTIME)) {
             a->SetMTime(update.GetMTime());
         }
-        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_CTIME))
-        {
+        if (HasProtoFlag(flags, TRequest::F_SET_ATTR_CTIME)) {
             a->SetCTime(update.GetCTime());
         }
-        if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_SIZE)) {
+        if (HasProtoFlag(flags, TRequest::F_SET_ATTR_SIZE)) {
             a->SetSize(update.GetSize());
         }
 
@@ -212,23 +211,24 @@ public:
         return MakeFuture(std::move(response));
     }
 
-    TFuture<NProto::TAccessNodeResponse> AccessNode(
-        NProto::TAccessNodeRequest request) override
+    TFuture<NFileStore::NProto::TAccessNodeResponse> AccessNode(
+        NFileStore::NProto::TAccessNodeRequest request) override
     {
         Y_UNUSED(request);
-        return MakeFuture<NProto::TAccessNodeResponse>();
+        return MakeFuture<NFileStore::NProto::TAccessNodeResponse>();
     }
 
-    TFuture<NProto::TCreateNodeResponse> CreateNode(
-        NProto::TCreateNodeRequest request) override
+    TFuture<NFileStore::NProto::TCreateNodeResponse> CreateNode(
+        NFileStore::NProto::TCreateNodeRequest request) override
     {
         auto g = Guard(Lock);
 
         if (!request.HasFile()) {
-            return NotImplemented<NProto::TCreateNodeResponse>(request);
+            return NotImplemented<NFileStore::NProto::TCreateNodeResponse>(
+                request);
         }
 
-        NProto::TCreateNodeResponse response;
+        NFileStore::NProto::TCreateNodeResponse response;
         if (request.GetNodeId() != NFileSystem::RootNodeId) {
             *response.MutableError() =
                 NFileSystem::ErrorInvalidParent(request.GetNodeId());
@@ -252,12 +252,12 @@ public:
         return MakeFuture(std::move(response));
     }
 
-    TFuture<NProto::TUnlinkNodeResponse> UnlinkNode(
-        NProto::TUnlinkNodeRequest request) override
+    TFuture<NFileStore::NProto::TUnlinkNodeResponse> UnlinkNode(
+        NFileStore::NProto::TUnlinkNodeRequest request) override
     {
         auto g = Guard(Lock);
 
-        NProto::TUnlinkNodeResponse response;
+        NFileStore::NProto::TUnlinkNodeResponse response;
         if (request.GetNodeId() != NFileSystem::RootNodeId) {
             *response.MutableError() =
                 NFileSystem::ErrorInvalidParent(request.GetNodeId());
@@ -287,12 +287,12 @@ public:
         return MakeFuture(std::move(response));
     }
 
-    TFuture<NProto::TCreateHandleResponse> CreateHandle(
-        NProto::TCreateHandleRequest request) override
+    TFuture<NFileStore::NProto::TCreateHandleResponse> CreateHandle(
+        NFileStore::NProto::TCreateHandleRequest request) override
     {
         auto g = Guard(Lock);
 
-        NProto::TCreateHandleResponse response;
+        NFileStore::NProto::TCreateHandleResponse response;
         if (request.GetNodeId() != NFileSystem::RootNodeId &&
             !request.GetName().empty())
         {
@@ -302,10 +302,12 @@ public:
         }
 
         const ui32 flags = request.GetFlags();
-        const auto createFlag = NProto::TCreateHandleRequest::E_CREATE;
-        const auto exclFlag = NProto::TCreateHandleRequest::E_EXCLUSIVE;
+        const auto createFlag =
+            NFileStore::NProto::TCreateHandleRequest::E_CREATE;
+        const auto exclFlag =
+            NFileStore::NProto::TCreateHandleRequest::E_EXCLUSIVE;
 
-        NProto::TNodeAttr* a = nullptr;
+        NFileStore::NProto::TNodeAttr* a = nullptr;
         if (request.GetName().empty()) {
             if (!FindAttrs(request.GetNodeId(), &a)) {
                 *response.MutableError() =
@@ -356,12 +358,12 @@ public:
         return MakeFuture(std::move(response));
     }
 
-    TFuture<NProto::TDestroyHandleResponse> DestroyHandle(
-        NProto::TDestroyHandleRequest request) override
+    TFuture<NFileStore::NProto::TDestroyHandleResponse> DestroyHandle(
+        NFileStore::NProto::TDestroyHandleRequest request) override
     {
         auto g = Guard(Lock);
 
-        NProto::TDestroyHandleResponse response;
+        NFileStore::NProto::TDestroyHandleResponse response;
         auto it = Handles.find(request.GetHandle());
         if (it == Handles.end()) {
             *response.MutableError() =
@@ -382,12 +384,12 @@ public:
         return MakeFuture(std::move(response));
     }
 
-    TFuture<NProto::TAllocateDataResponse> AllocateData(
-        NProto::TAllocateDataRequest request) override
+    TFuture<NFileStore::NProto::TAllocateDataResponse> AllocateData(
+        NFileStore::NProto::TAllocateDataRequest request) override
     {
         auto g = Guard(Lock);
 
-        NProto::TAllocateDataResponse response;
+        NFileStore::NProto::TAllocateDataResponse response;
 
         auto hit = Handles.find(request.GetHandle());
         if (hit == Handles.end()) {
@@ -402,13 +404,16 @@ public:
         const ui32 flags = request.GetFlags();
         const ui64 size = request.GetOffset() + request.GetLength();
         const ui64 minBorder = Min(size, a.GetSize());
+
+        using TRequest = NFileStore::NProto::TAllocateDataRequest;
+
         const bool needExtend =
             a.GetSize() < size &&
-            !HasProtoFlag(flags, NProto::TAllocateDataRequest::F_KEEP_SIZE);
+            !HasProtoFlag(flags, TRequest::F_KEEP_SIZE);
 
         const bool shouldZero =
-            (HasProtoFlag(flags, NProto::TAllocateDataRequest::F_PUNCH_HOLE) ||
-             HasProtoFlag(flags, NProto::TAllocateDataRequest::F_ZERO_RANGE)) &&
+            (HasProtoFlag(flags, TRequest::F_PUNCH_HOLE) ||
+             HasProtoFlag(flags, TRequest::F_ZERO_RANGE)) &&
             minBorder > request.GetOffset();
 
         const ui64 dataSize = f.Data.size();
@@ -436,30 +441,32 @@ public:
         return MakeFuture(std::move(response));
     }
 
-    TFuture<NProto::TAcquireLockResponse> AcquireLock(
-        NProto::TAcquireLockRequest request) override
+    TFuture<NFileStore::NProto::TAcquireLockResponse> AcquireLock(
+        NFileStore::NProto::TAcquireLockRequest request) override
     {
-        return NotImplemented<NProto::TAcquireLockResponse>(request);
+        return NotImplemented<NFileStore::NProto::TAcquireLockResponse>(
+            request);
     }
 
-    TFuture<NProto::TReleaseLockResponse> ReleaseLock(
-        NProto::TReleaseLockRequest request) override
+    TFuture<NFileStore::NProto::TReleaseLockResponse> ReleaseLock(
+        NFileStore::NProto::TReleaseLockRequest request) override
     {
-        return NotImplemented<NProto::TReleaseLockResponse>(request);
+        return NotImplemented<NFileStore::NProto::TReleaseLockResponse>(
+            request);
     }
 
-    TFuture<NProto::TTestLockResponse> TestLock(
-        NProto::TTestLockRequest request) override
+    TFuture<NFileStore::NProto::TTestLockResponse> TestLock(
+        NFileStore::NProto::TTestLockRequest request) override
     {
-        return NotImplemented<NProto::TTestLockResponse>(request);
+        return NotImplemented<NFileStore::NProto::TTestLockResponse>(request);
     }
 
-    TFuture<NProto::TWriteDataResponse> WriteData(
-        NProto::TWriteDataRequest request) override
+    TFuture<NFileStore::NProto::TWriteDataResponse> WriteData(
+        NFileStore::NProto::TWriteDataRequest request) override
     {
         auto g = Guard(Lock);
 
-        NProto::TWriteDataResponse response;
+        NFileStore::NProto::TWriteDataResponse response;
 
         auto hit = Handles.find(request.GetHandle());
         if (hit == Handles.end()) {
@@ -496,16 +503,17 @@ public:
         return MakeFuture(std::move(response));
     }
 
-    TFuture<NProto::TReadDataResponse> ReadData(
-        NProto::TReadDataRequest request) override
+    TFuture<NFileStore::NProto::TReadDataResponse> ReadData(
+        NFileStore::NProto::TReadDataRequest request) override
     {
         auto g = Guard(Lock);
 
         if (request.IovecsSize()) {
-            return NotImplemented<NProto::TReadDataResponse>(request);
+            return NotImplemented<NFileStore::NProto::TReadDataResponse>(
+                request);
         }
 
-        NProto::TReadDataResponse response;
+        NFileStore::NProto::TReadDataResponse response;
 
         auto hit = Handles.find(request.GetHandle());
         if (hit == Handles.end()) {
@@ -529,49 +537,56 @@ public:
         return MakeFuture(std::move(response));
     }
 
-    TFuture<NProto::TRemoveNodeXAttrResponse> RemoveNodeXAttr(
-        NProto::TRemoveNodeXAttrRequest request) override
+    TFuture<NFileStore::NProto::TRemoveNodeXAttrResponse> RemoveNodeXAttr(
+        NFileStore::NProto::TRemoveNodeXAttrRequest request) override
     {
-        return NotImplemented<NProto::TRemoveNodeXAttrResponse>(request);
+        return NotImplemented<NFileStore::NProto::TRemoveNodeXAttrResponse>(
+            request);
     }
 
-    TFuture<NProto::TGetNodeXAttrResponse> GetNodeXAttr(
-        NProto::TGetNodeXAttrRequest request) override
+    TFuture<NFileStore::NProto::TGetNodeXAttrResponse> GetNodeXAttr(
+        NFileStore::NProto::TGetNodeXAttrRequest request) override
     {
-        return NotImplemented<NProto::TGetNodeXAttrResponse>(request);
+        return NotImplemented<NFileStore::NProto::TGetNodeXAttrResponse>(
+            request);
     }
 
-    TFuture<NProto::TSetNodeXAttrResponse> SetNodeXAttr(
-        NProto::TSetNodeXAttrRequest request) override
+    TFuture<NFileStore::NProto::TSetNodeXAttrResponse> SetNodeXAttr(
+        NFileStore::NProto::TSetNodeXAttrRequest request) override
     {
-        return NotImplemented<NProto::TSetNodeXAttrResponse>(request);
+        return NotImplemented<NFileStore::NProto::TSetNodeXAttrResponse>(
+            request);
     }
 
-    TFuture<NProto::TListNodeXAttrResponse> ListNodeXAttr(
-        NProto::TListNodeXAttrRequest request) override
+    TFuture<NFileStore::NProto::TListNodeXAttrResponse> ListNodeXAttr(
+        NFileStore::NProto::TListNodeXAttrRequest request) override
     {
-        return NotImplemented<NProto::TListNodeXAttrResponse>(request);
+        return NotImplemented<NFileStore::NProto::TListNodeXAttrResponse>(
+            request);
     }
 
-    TFuture<NProto::TCreateSessionInternalResponse> CreateSessionInternal(
-        NProto::TCreateSessionInternalRequest request) override
+    TFuture<NFileStore::NProto::TCreateSessionInternalResponse>
+    CreateSessionInternal(
+        NFileStore::NProto::TCreateSessionInternalRequest request) override
     {
         Y_UNUSED(request);
-        return MakeFuture(NProto::TCreateSessionInternalResponse{});
+        return MakeFuture(NFileStore::NProto::TCreateSessionInternalResponse{});
     }
 
-    TFuture<NProto::TResetSessionResponse> ResetSession(
-        NProto::TResetSessionRequest request) override
+    TFuture<NFileStore::NProto::TResetSessionResponse> ResetSession(
+        NFileStore::NProto::TResetSessionRequest request) override
     {
         Y_UNUSED(request);
-        return MakeFuture(NProto::TResetSessionResponse{});
+        return MakeFuture(NFileStore::NProto::TResetSessionResponse{});
     }
 
-    TFuture<NProto::TDestroySessionInternalResponse> DestroySessionInternal(
-        NProto::TDestroySessionInternalRequest request) override
+    TFuture<NFileStore::NProto::TDestroySessionInternalResponse>
+    DestroySessionInternal(
+        NFileStore::NProto::TDestroySessionInternalRequest request) override
     {
         Y_UNUSED(request);
-        return MakeFuture(NProto::TDestroySessionInternalResponse{});
+        return MakeFuture(
+            NFileStore::NProto::TDestroySessionInternalResponse{});
     }
 
     [[nodiscard]] TFuture<NCloud::NProto::TError> Init() override
@@ -627,7 +642,7 @@ private:
         return MakeFuture(std::move(response));
     }
 
-    NProto::TNodeAttr& CreateNodeImpl(ui32 mode, ui64 uid, ui64 gid)
+    NFileStore::NProto::TNodeAttr& CreateNodeImpl(ui32 mode, ui64 uid, ui64 gid)
     {
         const ui64 nodeId = NFileSystem::ShardedId(++LastNodeId, ShardNo);
         auto& a = Attrs[nodeId];
@@ -636,7 +651,7 @@ private:
         return a;
     }
 
-    NProto::TNodeAttr& CreateDefaultNode(const TString& name)
+    NFileStore::NProto::TNodeAttr& CreateDefaultNode(const TString& name)
     {
         constexpr ui32 DefaultMode = 0664;
         constexpr ui64 DefaultUid = 1000;
@@ -649,7 +664,7 @@ private:
         return a;
     }
 
-    bool FindAttrs(ui64 nodeId, NProto::TNodeAttr** a)
+    bool FindAttrs(ui64 nodeId, NFileStore::NProto::TNodeAttr** a)
     {
         *a = Attrs.FindPtr(nodeId);
         if (*a) {
@@ -717,4 +732,4 @@ IFileSystemShardPtr CreateMemFileSystemShard(
     return std::make_shared<TMemFileSystemShard>(shardNo, config);
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

@@ -1,13 +1,13 @@
 #include "shard_impl.h"
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProto::TReadDataResponse
-THashTableIndexShardImpl::ReadData(NProto::TReadDataRequest request)
+NFileStore::NProto::TReadDataResponse
+THashTableIndexShardImpl::ReadData(NFileStore::NProto::TReadDataRequest request)
 {
-    NProto::TReadDataResponse response;
+    NFileStore::NProto::TReadDataResponse response;
     if (!CheckReady(response)) {
         return response;
     }
@@ -158,4 +158,4 @@ THashTableIndexShardImpl::ReadData(NProto::TReadDataRequest request)
     return response;
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

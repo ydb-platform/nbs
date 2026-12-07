@@ -2,7 +2,7 @@
 
 #include <util/generic/string.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -20,4 +20,4 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
  */
 void RegisterHashTableIndexShardBenchmarks(TString name, ui32 maxCpuCount);
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

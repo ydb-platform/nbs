@@ -144,7 +144,7 @@ void TBootstrapServer::InitActorSystemPrerequisites()
     const ui32 port = Configs->StorageConfig->GetFastShardServerPort();
     if (port) {
         FastShardServer =
-            NStorage::NFastShard::CreateServer(port);
+            NFastShard::CreateFileSystemServer(port);
     }
 
     if (Configs->RdmaConfig.GetServerEnabled()) {

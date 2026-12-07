@@ -1,6 +1,6 @@
 #include "shard_impl.h"
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -205,4 +205,4 @@ NProto::TError THashTableIndexShardImpl::Format()
     return {};
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

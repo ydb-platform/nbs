@@ -22,8 +22,8 @@
 namespace NCloud::NFileStore::NLoadTest {
 
 using namespace NThreading;
-using namespace NCloud::NFileStore::NStorage::NFastShard;
-using namespace NCloud::NFileStore::NStorage::NFastShard::NProtoSrv;
+using namespace NCloud::NFastShard;
+using namespace NCloud::NProto::NFastShard::NFileSystem;
 using silk::FiberScheduler;
 
 namespace {

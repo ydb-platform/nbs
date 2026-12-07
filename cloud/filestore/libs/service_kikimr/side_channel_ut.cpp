@@ -15,7 +15,8 @@
 namespace NCloud::NFileStore {
 
 using namespace NThreading;
-using namespace NStorage::NFastShard;
+using namespace NCloud::NFastShard;
+using namespace NCloud::NProto::NFastShard::NFileSystem;
 
 namespace {
 
@@ -27,22 +28,22 @@ constexpr TStringBuf FileSystemId = "fs";
 
 struct TTestAsyncEndpoint: public IAsyncEndpoint
 {
-    TPromise<NProtoSrv::TResponse> Response;
-    NProtoSrv::TRequest Req;
+    TPromise<TResponse> Response;
+    TRequest Req;
     bool RequestReceived = false;
     TAdaptiveLock Lock;
 
-    TFuture<NProtoSrv::TResponse> Send(NProtoSrv::TRequest req) override
+    TFuture<TResponse> Send(TRequest req) override
     {
         auto g = Guard(Lock);
         UNIT_ASSERT(!RequestReceived);
         Req = std::move(req);
         RequestReceived = true;
-        Response = NewPromise<NProtoSrv::TResponse>();
+        Response = NewPromise<TResponse>();
         return Response;
     }
 
-    bool Reply(NProtoSrv::TResponse r)
+    bool Reply(TResponse r)
     {
         auto g = Guard(Lock);
         if (!RequestReceived) {
@@ -159,7 +160,7 @@ auto WriteReq(ui64 handle, ui64 offset, TString data)
 
 auto WriteResp(NProto::TError e)
 {
-    NProtoSrv::TResponse r;
+    TResponse r;
     auto* wd = r.MutableWriteData();
     *wd->MutableError() = std::move(e);
     return r;
@@ -167,7 +168,7 @@ auto WriteResp(NProto::TError e)
 
 auto ReadResp(NProto::TError e, TString data)
 {
-    NProtoSrv::TResponse r;
+    TResponse r;
     auto* rd = r.MutableReadData();
     *rd->MutableError() = std::move(e);
     rd->SetBuffer(std::move(data));
@@ -379,7 +380,7 @@ Y_UNIT_TEST_SUITE(TSideChannelTest)
             writeResponse);
         UNIT_ASSERT(success);
 
-        NProtoSrv::TResponse brokenResp;
+        TResponse brokenResp;
         *brokenResp.MutableError() =
             MakeError(E_UNAVAILABLE, "recv length failed: 104");
         UNIT_ASSERT(e->Reply(std::move(brokenResp)));

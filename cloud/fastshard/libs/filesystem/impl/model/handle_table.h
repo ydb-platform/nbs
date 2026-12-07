@@ -8,7 +8,7 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 // handle table layout
@@ -86,4 +86,4 @@ public:
         TFileSystemShardStats* stats) const;
 };
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

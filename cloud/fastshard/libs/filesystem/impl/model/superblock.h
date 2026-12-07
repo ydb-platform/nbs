@@ -7,7 +7,7 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 // superblock layout
@@ -58,4 +58,4 @@ private:
     NProto::TError AccessSlot(ui64 lsn, TBuffer& page, TSuperBlockSlot* slot);
 };
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

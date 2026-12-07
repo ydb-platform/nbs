@@ -20,9 +20,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-using namespace NCloud::NFileStore::NStorage::NFastShard;
-using namespace NCloud::NFileStore::NStorage::NFastShard::NProtoSrv;
 using namespace NCloud::NFastShard;
+using namespace NCloud::NProto::NFastShard::NFileSystem;
 using silk::FiberScheduler;
 
 namespace {
@@ -59,11 +58,11 @@ bool Ipv6LoopbackAvailable()
 struct TServerFixture
 {
     NTesting::TPortHolder Port;
-    IServerPtr Server;
+    IFileSystemServerPtr Server;
 
     TServerFixture()
         : Port(NTesting::GetFreePort())
-        , Server(CreateServer(Port))
+        , Server(CreateFileSystemServer(Port))
     {}
 
     void StartServer(IFileSystemShardPtr shard)

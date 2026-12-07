@@ -10,7 +10,7 @@ class TMemFastShardConfig;
 
 }   // namespace NCloud::NProto::NFastShard
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -18,4 +18,4 @@ IFileSystemShardPtr CreateMemFileSystemShard(
     ui32 shardNo,
     const NCloud::NProto::NFastShard::TMemFastShardConfig& config);
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

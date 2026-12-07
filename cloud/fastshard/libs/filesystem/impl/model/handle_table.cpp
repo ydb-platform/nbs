@@ -4,7 +4,7 @@
 
 #include <cloud/storage/core/libs/filesystem/error.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -287,4 +287,4 @@ NProto::TError THandleTable::GetNodeHandleCountForUpdate(
     return {};
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

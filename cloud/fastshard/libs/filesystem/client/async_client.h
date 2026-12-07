@@ -11,7 +11,7 @@
 
 #include <memory>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -23,8 +23,8 @@ public:
     // Spawn a fiber to execute the round-trip and return its result.
     // Concurrent calls on the same endpoint are not supported; callers
     // must serialize sends.
-    virtual NThreading::TFuture<NProtoSrv::TResponse> Send(
-        NProtoSrv::TRequest req) = 0;
+    virtual NThreading::TFuture<NProto::NFastShard::NFileSystem::TResponse>
+    Send(NProto::NFastShard::NFileSystem::TRequest req) = 0;
 };
 
 using IAsyncEndpointPtr = std::shared_ptr<IAsyncEndpoint>;
@@ -58,4 +58,4 @@ private:
     std::shared_ptr<TClient> Client;
 };
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

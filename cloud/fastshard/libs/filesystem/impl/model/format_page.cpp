@@ -2,7 +2,7 @@
 
 #include <util/string/builder.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -88,4 +88,4 @@ NProto::TError TFormatPage::RegisterStart(
         << " D={" << Slot.Description << "}";
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

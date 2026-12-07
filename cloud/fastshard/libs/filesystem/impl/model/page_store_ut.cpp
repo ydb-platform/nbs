@@ -9,7 +9,7 @@
 #include <functional>
 
 using namespace NCloud;
-using namespace NCloud::NFileStore::NStorage::NFastShard;
+using namespace NCloud::NFastShard;
 
 namespace {
 

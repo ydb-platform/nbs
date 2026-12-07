@@ -4,7 +4,7 @@
 
 #include <memory>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -14,4 +14,4 @@ using IFileSystemShardPtr = std::shared_ptr<IFileSystemShard>;
 struct IFileSystemShardFactory;
 using IFileSystemShardFactoryPtr = std::shared_ptr<IFileSystemShardFactory>;
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

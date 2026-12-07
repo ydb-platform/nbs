@@ -400,7 +400,7 @@ void TBootstrapCommon::InitActorSystem()
     args.RdmaTabletRegistry = RdmaTabletRegistry;
     args.RdmaClient = RdmaClient;
     args.FileSystemEventHandler = MultiFileSystemEventHandler;
-    args.FastShardFactory = NStorage::NFastShard::CreateFileSystemShardFactory(
+    args.FastShardFactory = NFastShard::CreateFileSystemShardFactory(
         Configs->StorageConfig->GetFastShardRuntimeEnabled());
 
     if (!Configs->StorageConfig->GetFastShardRuntimeEnabled()) {

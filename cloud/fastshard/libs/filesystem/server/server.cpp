@@ -31,14 +31,14 @@
 #include <cstring>
 #include <memory>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 using NCloud::NFastShard::RecvAll;
 using NCloud::NFastShard::SendAll;
 
 using silk::FiberFuture;
 using silk::FiberScheduler;
-using namespace NProtoSrv;
+using namespace NProto::NFastShard::NFileSystem;
 
 namespace {
 
@@ -486,7 +486,7 @@ int AcceptFiberMain(TAcceptParams* params) noexcept
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class TServer: public IServer
+class TServer: public IFileSystemServer
 {
 public:
     explicit TServer(ui16 port)
@@ -659,9 +659,9 @@ private:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-IServerPtr CreateServer(ui16 port)
+IFileSystemServerPtr CreateFileSystemServer(ui16 port)
 {
     return std::make_shared<TServer>(port);
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

@@ -5,13 +5,13 @@
 #include <cloud/storage/core/libs/common/helpers.h>
 #include <cloud/storage/core/libs/filesystem/error.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProto::TNodeAttr Convert(const TNodeTableSlot& slot)
+NFileStore::NProto::TNodeAttr Convert(const TNodeTableSlot& slot)
 {
-    NProto::TNodeAttr attr;
+    NFileStore::NProto::TNodeAttr attr;
     attr.SetId(slot.Id);
     attr.SetType(slot.Type);
     attr.SetMode(slot.Mode);
@@ -25,7 +25,7 @@ NProto::TNodeAttr Convert(const TNodeTableSlot& slot)
     return attr;
 }
 
-TNodeTableSlot Convert(const NProto::TNodeAttr& attr)
+TNodeTableSlot Convert(const NFileStore::NProto::TNodeAttr& attr)
 {
     TNodeTableSlot slot{};
     slot.Id = attr.GetId();
@@ -155,8 +155,8 @@ NProto::TError TNodeTable::UpdateNode(
 NProto::TError TNodeTable::UpdateNode(
     ui64 nodeId,
     ui32 flags,
-    const NProto::TSetNodeAttrRequest::TUpdate& update,
-    NProto::TNodeAttr* attr,
+    const NFileStore::NProto::TSetNodeAttrRequest::TUpdate& update,
+    NFileStore::NProto::TNodeAttr* attr,
     TVector<ui64>* pagesToDeallocate,
     TWriteContext& writeContext)
 {
@@ -167,25 +167,27 @@ NProto::TError TNodeTable::UpdateNode(
         return error;
     }
 
-    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MODE)) {
+    using TRequest = NFileStore::NProto::TSetNodeAttrRequest;
+
+    if (HasProtoFlag(flags, TRequest::F_SET_ATTR_MODE)) {
         slot.Mode = update.GetMode();
     }
-    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_UID)) {
+    if (HasProtoFlag(flags, TRequest::F_SET_ATTR_UID)) {
         slot.Uid = update.GetUid();
     }
-    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_GID)) {
+    if (HasProtoFlag(flags, TRequest::F_SET_ATTR_GID)) {
         slot.Gid = update.GetGid();
     }
-    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_ATIME)) {
+    if (HasProtoFlag(flags, TRequest::F_SET_ATTR_ATIME)) {
         slot.ATime = update.GetATime();
     }
-    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_MTIME)) {
+    if (HasProtoFlag(flags, TRequest::F_SET_ATTR_MTIME)) {
         slot.MTime = update.GetMTime();
     }
-    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_CTIME)) {
+    if (HasProtoFlag(flags, TRequest::F_SET_ATTR_CTIME)) {
         slot.CTime = update.GetCTime();
     }
-    if (HasProtoFlag(flags, NProto::TSetNodeAttrRequest::F_SET_ATTR_SIZE)) {
+    if (HasProtoFlag(flags, TRequest::F_SET_ATTR_SIZE)) {
         if (slot.Size > update.GetSize()) {
             for (ui64 offset = RoundUp(update.GetSize(), PageSize);
                     offset < slot.Size; offset += PageSize)
@@ -212,7 +214,7 @@ NProto::TError TNodeTable::UpdateNode(
 }
 
 NProto::TError TNodeTable::PutNode(
-    const NProto::TNodeAttr& attr,
+    const NFileStore::NProto::TNodeAttr& attr,
     TWriteContext& writeContext)
 {
     auto slot = Convert(attr);
@@ -230,7 +232,7 @@ NProto::TError TNodeTable::DeleteNode(
 
 NProto::TError TNodeTable::GetNodeForLookup(
     ui64 nodeId,
-    NProto::TNodeAttr* attr) const
+    NFileStore::NProto::TNodeAttr* attr) const
 {
     TNodeTableSlot slot{};
     ui64 slotNo = 0;
@@ -246,7 +248,7 @@ NProto::TError TNodeTable::GetNodeForLookup(
 NProto::TError TNodeTable::GetNodeForUpdate(
     ui64 nodeId,
     TWriteContext& writeContext,
-    NProto::TNodeAttr* attr) const
+    NFileStore::NProto::TNodeAttr* attr) const
 {
     TNodeTableSlot slot{};
     ui64 slotNo = 0;
@@ -264,7 +266,7 @@ NProto::TError TNodeTable::GetNodeForUpdate(
     TWriteContext& writeContext,
     TNodeTableSlot* slot,
     ui64* slotNo,
-    NProto::TNodeAttr* attr) const
+    NFileStore::NProto::TNodeAttr* attr) const
 {
     auto error = Slots->GetForUpdate(writeContext.Lsn, nodeId, slot, slotNo);
     if (HasError(error)) {
@@ -289,4 +291,4 @@ NProto::TError TNodeTable::GetNodeForUpdate(
     return {};
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

@@ -3,7 +3,7 @@
 #include <cloud/fastshard/libs/sn/testlib/delay_policy.h>
 #include <cloud/fastshard/libs/storage_group/storage_group.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -20,4 +20,4 @@ NCloud::NFastShard::IStorageGroupPtr CreateNullStorageGroup(
     NCloud::NFastShard::IDelayPolicyPtr delayPolicy,
     ui32 pageSize);
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

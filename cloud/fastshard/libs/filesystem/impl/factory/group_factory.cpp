@@ -9,7 +9,7 @@
 
 #include <utility>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 using NCloud::NFastShard::CreateFiberTimer;
 using NCloud::NFastShard::CreateNonReplicatedStorageGroup;
@@ -81,4 +81,4 @@ TResultOrError<IStorageGroupPtr> CreateStorageGroup(
         CreateFiberTimer());
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

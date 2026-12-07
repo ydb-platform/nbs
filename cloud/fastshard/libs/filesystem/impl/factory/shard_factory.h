@@ -4,7 +4,7 @@
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -12,4 +12,4 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
 // or a stub answering E_NOT_IMPLEMENTED if the runtime is not enabled here.
 IFileSystemShardFactoryPtr CreateFileSystemShardFactory(bool runtimeEnabled);
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard
