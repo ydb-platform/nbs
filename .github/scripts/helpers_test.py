@@ -606,25 +606,3 @@ def test_resolve_github_runner_release_fetches_pinned_version(monkeypatch):
 )
 def test_duration_format(seconds, expected):
     assert h.format_duration(seconds) == expected
-
-
-def test_component_for_test_target_prefers_longest_root():
-    assert h.component_for_test_target("cloud/filestore/libs/") == "filestore"
-    assert (
-        h.component_for_test_target("cloud/filestore/tests/fastshard/") == "fastshard"
-    )
-    assert (
-        h.component_for_test_target("cloud/filestore/tests/fastshard/loadtest")
-        == "fastshard"
-    )
-    assert h.component_for_test_target("contrib/") is None
-
-
-def test_test_timeout_minutes_for_fastshard_with_filestore_tests():
-    assert (
-        h.test_timeout_minutes_for(
-            "small,medium",
-            "cloud/fastshard/,cloud/filestore/tests/fastshard/",
-        )
-        == 60
-    )

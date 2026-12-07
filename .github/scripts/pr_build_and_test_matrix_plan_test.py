@@ -278,21 +278,3 @@ def test_build_matrix_arm64_coexists_with_sanitizers():
         "",
         "default-linux-armv9a_grace",
     ]
-
-
-def test_compute_targets_fastshard_includes_filestore_fastshard_tests():
-    inp = mk_inputs(contains={"fastshard": True}, san={"tsan": True})
-    build_target, test_target, build_san, test_san = compute_targets(inp)
-
-    assert build_target == "cloud/fastshard/"
-    assert test_target == "cloud/fastshard/,cloud/filestore/tests/fastshard/"
-    assert build_san["tsan"] == "cloud/fastshard/"
-    assert test_san["tsan"] == "cloud/fastshard/,cloud/filestore/tests/fastshard/"
-
-
-def test_compute_targets_filestore_covers_filestore_fastshard_tests():
-    inp = mk_inputs(contains={"filestore": True, "fastshard": True})
-    build_target, test_target, _, _ = compute_targets(inp)
-
-    assert build_target == "cloud/filestore/apps/,cloud/fastshard/"
-    assert test_target == "cloud/filestore/,cloud/fastshard/"

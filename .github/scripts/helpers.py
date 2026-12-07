@@ -11,7 +11,7 @@ import inspect
 import time
 from dataclasses import dataclass
 import datetime
-from typing import Any, Callable, Dict, Iterable, List, Tuple
+from typing import Any, Callable, List, Tuple
 from urllib.parse import quote, urlparse, urlsplit
 
 from github import Auth as GithubAuth, Github
@@ -36,12 +36,6 @@ COMPONENTS: List[Tuple[str, str, str]] = [
     ("storage", "cloud/storage/", "cloud/storage/"),
     ("fastshard", "cloud/fastshard/", "cloud/fastshard/"),
 ]
-
-# Test targets that belong to a component but live outside its test root.
-# A component label runs them in addition to the component's own root.
-EXTRA_TEST_TARGETS: Dict[str, Tuple[str, ...]] = {
-    "fastshard": ("cloud/filestore/tests/fastshard/",),
-}
 
 SAN_COMPONENTS = {"blockstore", "filestore", "storage", "fastshard"}
 SAN_TYPES = ("asan", "tsan", "msan", "ubsan")
@@ -739,52 +733,15 @@ def _components_for_test_timeout(
     if component in TEST_TIMEOUT_COMPONENTS_BY_KEY:
         return TEST_TIMEOUT_COMPONENTS_BY_KEY[component]
 
+    targets = split_csv(test_target)
     components: set[str] = set()
-    for target in split_csv(test_target):
-        name = component_for_test_target(target)
-        if name:
+    for name, _, test_root in COMPONENTS:
+        if test_root in targets or any(
+            target.startswith(test_root) for target in targets
+        ):
             components.add(name)
 
     return frozenset(components)
-
-
-def component_for_test_target(target: str) -> str | None:
-    """
-    Returns the component owning the target: the one with the longest root
-    (own test root or extra test target) that the target starts with.
-    """
-    best_name = None
-    best_len = -1
-    for name, _, test_root in COMPONENTS:
-        for root in (test_root, *EXTRA_TEST_TARGETS.get(name, ())):
-            if target.startswith(root) and len(root) > best_len:
-                best_name = name
-                best_len = len(root)
-    return best_name
-
-
-def component_test_targets(
-    components: Iterable[str], covering_components: Iterable[str] = ()
-) -> List[str]:
-    """
-    Returns the test targets of the components in COMPONENTS order: own test
-    roots first, then extra test targets. An extra test target is dropped
-    if the test root of one of the components or of covering_components
-    already contains it.
-    """
-    selected = set(components)
-    covering = selected | set(covering_components)
-    roots = [t for c, _, t in COMPONENTS if c in selected]
-    covering_roots = [t for c, _, t in COMPONENTS if c in covering]
-
-    targets = list(roots)
-    for name, _, _ in COMPONENTS:
-        if name not in selected:
-            continue
-        for extra in EXTRA_TEST_TARGETS.get(name, ()):
-            if not any(extra.startswith(r) for r in covering_roots):
-                targets.append(extra)
-    return targets
 
 
 def is_san_preset(build_preset: str) -> bool:
