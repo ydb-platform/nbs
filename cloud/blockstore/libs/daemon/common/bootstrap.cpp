@@ -102,6 +102,7 @@
 #include <cloud/storage/core/libs/diagnostics/trace_processor.h>
 #include <cloud/storage/core/libs/diagnostics/trace_processor_mon.h>
 #include <cloud/storage/core/libs/diagnostics/trace_serializer.h>
+#include <cloud/storage/core/libs/diagnostics/wilson_trace_compatibility.h>
 #include <cloud/storage/core/libs/endpoints/fs/fs_endpoints.h>
 #include <cloud/storage/core/libs/endpoints/keyring/keyring_endpoints.h>
 #include <cloud/storage/core/libs/grpc/init.h>
@@ -319,8 +320,12 @@ void TBootstrapBase::Init()
                 BackgroundScheduler,
                 Logging,
                 std::move(traceProcessorConfig),
-                NLwTraceMonPage::TraceManager(diagnosticsConfig->GetUnsafeLWTrace()),
-                TraceReaders));
+                NLwTraceMonPage::TraceManager(
+                    diagnosticsConfig->GetUnsafeLWTrace()), TraceReaders),
+            diagnosticsConfig->GetOpentelemetryTraceConfig().GetServiceName()
+                ? diagnosticsConfig->GetOpentelemetryTraceConfig()
+                      .GetTraceViewerUrlTemplate()
+                : TString{});
 
         STORAGE_INFO("TraceProcessor initialized");
     }
@@ -975,6 +980,7 @@ void TBootstrapBase::InitNullService()
 void TBootstrapBase::InitLWTrace(const TString& serviceNameForExporter)
 {
     auto& probes = NLwTraceMonPage::ProbeRegistry();
+    RegisterWilsonTraceProbes(probes);
     probes.AddProbesList(LWTRACE_GET_PROBES(BLOCKSTORE_SERVER_PROVIDER));
     probes.AddProbesList(LWTRACE_GET_PROBES(LWTRACE_INTERNAL_PROVIDER));
 
