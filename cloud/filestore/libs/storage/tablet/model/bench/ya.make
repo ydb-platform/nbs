@@ -6,6 +6,7 @@ ENDIF()
 
 SRCS(
     mixed_blocks_bench.cpp
+    mixed_blocks_range_layout_bench.cpp
 )
 
 PEERDIR(
