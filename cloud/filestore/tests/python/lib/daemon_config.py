@@ -19,6 +19,7 @@ from contrib.ydb.core.protos.auth_pb2 import TAuthConfig
 import contrib.ydb.tests.library.common.yatest_common as yatest_common
 
 from cloud.filestore.config.diagnostics_pb2 import TDiagnosticsConfig
+from cloud.filestore.config.rdma_pb2 import TRdmaConfig
 from cloud.filestore.config.storage_pb2 import TStorageConfig
 
 from cloud.storage.core.protos.media_pb2 import STORAGE_MEDIA_HDD
@@ -70,6 +71,7 @@ class FilestoreDaemonConfigGenerator:
         bs_failure_probability=None,
         use_fast_shard_port=False,
         enable_external_data_channel=False,
+        rdma_config=None,
     ):
         self.__binary_path = binary_path
         self.__working_dir, self.__configs_dir = get_directories()
@@ -81,6 +83,9 @@ class FilestoreDaemonConfigGenerator:
         self.__domain = domain
         self.__app_config_file_path = self.__config_file_path(config_file)
         self.__storage_config_file_path = self.__config_file_path(storage_config_file)
+        self.__rdma_config_file_path = None
+        if rdma_config is not None:
+            self.__rdma_config_file_path = self.__config_file_path("rdma-" + config_file)
         self.__storage_config = storage_config or TStorageConfig()
         self.__diag_config = diag_config or TDiagnosticsConfig()
         self.__bs_failure_probability = bs_failure_probability
@@ -116,6 +121,9 @@ class FilestoreDaemonConfigGenerator:
             self.__storage_config.SchemeShardDir = "/Root/nfs"
 
         self.__trace_sampling_rate = trace_sampling_rate
+
+        if rdma_config is not None:
+            self.__write_rdma_config(rdma_config)
 
     @property
     def port(self):
@@ -191,6 +199,7 @@ class FilestoreDaemonConfigGenerator:
 
         filestore_services = [
             "NFS_HIVE_PROXY",
+            "NFS_RDMA",
             "NFS_SS_PROXY",
             # "NFS_TABLET_PROXY",
             "NFS_FUSE",
@@ -299,6 +308,19 @@ class FilestoreDaemonConfigGenerator:
     def __profile_file_path(self, name):
         return os.path.join(self.__working_dir, name)
 
+    def __write_rdma_config(self, rdma_config):
+        config = TRdmaConfig()
+        config.CopyFrom(rdma_config)
+
+        # the default port is the same for all the servers on the host
+        if config.ServerEnabled and not config.Target.Endpoint.Port:
+            config.Target.Endpoint.Port = self._port_manager.reserve_port()
+
+        with open(self.__rdma_config_file_path, "w") as config_file:
+            config_file.write(MessageToString(config))
+            config_file.flush()
+            logger.info("written config file: " + self.__rdma_config_file_path)
+
     def __write_configs(self):
         for name, proto in self.__proto_configs.items():
             path = self.__config_file_path(name)
@@ -394,6 +416,9 @@ class FilestoreDaemonConfigGenerator:
                     self.__config_file_path("bs.txt"),
                 ]
 
+        if self.__rdma_config_file_path:
+            command += ["--rdma-file", self.__rdma_config_file_path]
+
         if self.__restart_interval:
             launcher_path = common.binary_path(
                 "cloud/storage/core/tools/testing/unstable-process/storage-unstable-process"
@@ -462,6 +487,7 @@ class FilestoreServerConfigGenerator(FilestoreDaemonConfigGenerator):
         bs_failure_probability=None,
         use_fast_shard_port=False,
         enable_external_data_channel=False,
+        rdma_config=None,
     ):
         super().__init__(
             binary_path,
@@ -486,6 +512,7 @@ class FilestoreServerConfigGenerator(FilestoreDaemonConfigGenerator):
             bs_failure_probability=bs_failure_probability,
             use_fast_shard_port=use_fast_shard_port,
             enable_external_data_channel=enable_external_data_channel,
+            rdma_config=rdma_config,
         )
 
 
@@ -509,6 +536,7 @@ class FilestoreVhostConfigGenerator(FilestoreDaemonConfigGenerator):
         trace_sampling_rate=None,
         bs_failure_probability=None,
         enable_external_data_channel=False,
+        rdma_config=None,
     ):
         super().__init__(
             binary_path,
@@ -531,6 +559,7 @@ class FilestoreVhostConfigGenerator(FilestoreDaemonConfigGenerator):
             trace_sampling_rate=trace_sampling_rate,
             bs_failure_probability=bs_failure_probability,
             enable_external_data_channel=enable_external_data_channel,
+            rdma_config=rdma_config,
         )
 
         self.__local_service_port = self._port_manager.reserve_port()
