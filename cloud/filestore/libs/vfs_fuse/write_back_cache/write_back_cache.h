@@ -158,13 +158,12 @@ public:
     /* Irreversibly stops accepting cached writes and starts asynchronous
      * flushing similar to Drain(). WriteDataDirect remains allowed.
      *
-     * Unlike Drain(), cached data will be dropped on flush errors,
-     * therefore completion does not guarantee persistence. Dropped requests
-     * are reported as critical events.
+     * A flush error can cause cached writes to be dropped. Each batch of
+     * dropped writes is reported as a critical event when it is dropped.
      *
      * The future completes when the cache is healthy and no pending writes or
-     * cached entries remain. An eviction failure leaves it pending even after
-     * all writes are flushed.
+     * cached entries remain. Any storage error that puts the cache in a failed
+     * state leaves the future pending, even if all writes were flushed.
      */
     [[nodiscard]] NThreading::TFuture<void> Shutdown();
 

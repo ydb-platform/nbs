@@ -100,9 +100,6 @@ private:
     // flush errors even with live handles.
     bool ShutdownRequested = false;
 
-    // Counts all shutdown drops, including those without live handles.
-    ui64 ShutdownDroppedRequestCount = 0;
-
     // Published when the cache is healthy and no pending writes or cached
     // entries remain.
     std::atomic<bool> Drained = false;
@@ -251,6 +248,7 @@ private:
     void TriggerFlushCompletions(TNodeState& nodeState);
     void CompleteDrainIfNeeded();
 
+    // Eviction can complete drain when no writes or cached entries remain.
     void EvictUnpinnedFlushedEntries(ui64 nodeId, TNodeState& nodeState);
     void CheckAndAcquireBarriers(TNodeState& nodeState);
 

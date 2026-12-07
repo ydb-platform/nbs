@@ -871,6 +871,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
 
         auto shutdown = b.Cache.Shutdown();
         UNIT_ASSERT(!shutdown.IsReady());
+        UNIT_ASSERT(!b.Cache.IsDrained());
         read.ProceedAll();
 
         UNIT_ASSERT_VALUES_EQUAL("ef", readFuture2.GetValue().GetBuffer());

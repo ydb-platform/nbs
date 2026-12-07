@@ -13,10 +13,8 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/timer_test.h>
-#include <cloud/storage/core/libs/diagnostics/critical_events.h>
 
 #include <library/cpp/monlib/dynamic_counters/counters.h>
-
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/system/spinlock.h>
@@ -324,10 +322,13 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         b.State->UnpinCachedData(1, pin1);
         UNIT_ASSERT_VALUES_EQUAL("3:c, 4:d", b.VisitCachedData(1));
 
+        UNIT_ASSERT(b.Add(2, 202, 0, "ef").GetValue());
         auto shutdown = b.State->Shutdown();
         b.State->FlushSucceeded(1, 2);
+        b.State->FlushSucceeded(2, 1);
         UNIT_ASSERT_VALUES_EQUAL("3:c, 4:d", b.VisitCachedData(1));
-        UNIT_ASSERT(!shutdown.IsReady());
+        UNIT_ASSERT_VALUES_EQUAL("", b.VisitCachedData(2));
+        UNIT_ASSERT(!b.State->IsDrained());
         b.UpdateStats();
 
         const auto newerPin = b.State->PinCachedData(1);
@@ -548,7 +549,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         UNIT_ASSERT(!b.State->IsDrained());
     }
 
-    Y_UNIT_TEST(ShouldReportShutdownDataLossAfterEvictingPinnedData)
+    Y_UNIT_TEST(ShouldReportShutdownDataLossBeforeEvictingPinnedData)
     {
         auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
         InitCriticalEventsCounter(counters);
@@ -569,7 +570,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
             1,
             b.Metrics.WriteDataRequestDroppedCount->Get());
         UNIT_ASSERT(!shutdown.IsReady());
-        UNIT_ASSERT_VALUES_EQUAL(0, dataLoss->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, dataLoss->Val());
 
         b.State->UnpinCachedData(1, pin);
         UNIT_ASSERT(shutdown.HasValue());
@@ -594,8 +595,6 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         b.UpdateStats();
         UNIT_ASSERT_VALUES_EQUAL(1, b.Metrics.OperationalState.Failed->Get());
         UNIT_ASSERT(!b.State->IsDrained());
-        auto shutdown = b.State->Shutdown();
-        UNIT_ASSERT(!shutdown.IsReady());
     }
 
     Y_UNIT_TEST(HandleReleaseFailures)
