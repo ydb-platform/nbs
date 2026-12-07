@@ -60,6 +60,8 @@ TVolumeBalancerActor::TVolumeBalancerActor(
 
 void TVolumeBalancerActor::Bootstrap(const TActorContext& ctx)
 {
+    // Start measuring CPU wait
+    StatsFetcher->GetCpuWait();
     LastCpuWaitTs = ctx.Monotonic();
 
     RegisterPages(ctx);

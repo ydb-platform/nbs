@@ -2,6 +2,8 @@
 
 #include <cloud/filestore/libs/storage/core/system_counters.h>
 
+#include <cloud/storage/core/libs/diagnostics/stats_fetcher.h>
+
 #include <contrib/ydb/core/base/appdata.h>
 #include <contrib/ydb/core/mon/mon.h>
 
@@ -45,6 +47,11 @@ void TStorageServiceActor::Bootstrap(const TActorContext& ctx)
 {
     Become(&TThis::StateWork);
 
+    // Start measuring CPU wait
+    if (StatsFetcher) {
+        StatsFetcher->GetCpuWait();
+        LastCpuWaitTs = ctx.Monotonic();
+    }
     LastCpuWaitTs = ctx.Monotonic();
     ServiceState = NProto::SERVICE_STATE_RUNNING;
 
