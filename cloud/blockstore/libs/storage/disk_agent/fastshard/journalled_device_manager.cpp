@@ -65,112 +65,138 @@ public:
         ITimerPtr timer,
         TDeviceClientPtr deviceClient,
         TActorSystem* actorSystem,
-        const TActorId& diskAgentActorId)
-        : Timer(std::move(timer))
-        , DeviceClient(std::move(deviceClient))
-        , ActorSystem(actorSystem)
-        , DiskAgentActorId(diskAgentActorId)
-    {}
+        const TActorId& diskAgentActorId);
 
     [[nodiscard]] auto AcquireDevices(
         NCloud::NProto::TAcquireDevicesRequest request)
-        -> TFuture<NCloud::NProto::TAcquireDevicesResponse> final
-    {
-        const auto accessMode = GetVolumeAccessMode(request.GetAccessMode());
-        if (!accessMode) {
-            return MakeFuture<NCloud::NProto::TAcquireDevicesResponse>(
-                TErrorResponse(
-                    E_ARGUMENT,
-                    TStringBuilder()
-                        << "unknown access mode: "
-                        << static_cast<int>(request.GetAccessMode())));
-        }
-
-        auto ev = std::make_unique<TEvDiskAgent::TEvAcquireDevicesRequest>();
-
-        CopyHeaders(*ev->Record.MutableHeaders(), request.GetHeaders());
-        ev->Record.MutableDeviceUUIDs()->Assign(
-            request.GetDeviceUUIDs().begin(),
-            request.GetDeviceUUIDs().end());
-        ev->Record.SetAccessMode(*accessMode);
-        ev->Record.SetMountSeqNumber(DefaultMountSeqNumber);
-        ev->Record.SetDiskId(request.GetFastshardId());
-        ev->Record.SetVolumeGeneration(request.GetGeneration());
-
-        auto future = ActorSystem->Ask<TEvDiskAgent::TEvAcquireDevicesResponse>(
-            DiskAgentActorId,
-            THolder(ev.release()));
-
-        return future.Apply(
-            [](const auto& future)
-            {
-                NCloud::NProto::TAcquireDevicesResponse response;
-                const auto& ev = future.GetValue();
-                response.MutableError()->CopyFrom(ev->Record.GetError());
-
-                return response;
-            });
-    }
+        -> TFuture<NCloud::NProto::TAcquireDevicesResponse> final;
 
     [[nodiscard]] auto ReleaseDevices(
         NCloud::NProto::TReleaseDevicesRequest request)
-        -> TFuture<NCloud::NProto::TReleaseDevicesResponse> final
-    {
-        auto ev = std::make_unique<TEvDiskAgent::TEvReleaseDevicesRequest>();
-
-        CopyHeaders(*ev->Record.MutableHeaders(), request.GetHeaders());
-        ev->Record.MutableDeviceUUIDs()->Assign(
-            request.GetDeviceUUIDs().begin(),
-            request.GetDeviceUUIDs().end());
-        ev->Record.SetDiskId(request.GetFastshardId());
-        ev->Record.SetVolumeGeneration(request.GetGeneration());
-
-        auto future = ActorSystem->Ask<TEvDiskAgent::TEvReleaseDevicesResponse>(
-            DiskAgentActorId,
-            THolder(ev.release()));
-
-        return future.Apply(
-            [](const auto& future)
-            {
-                NCloud::NProto::TReleaseDevicesResponse response;
-                const auto& ev = future.GetValue();
-                response.MutableError()->CopyFrom(ev->Record.GetError());
-
-                return response;
-            });
-    }
+        -> TFuture<NCloud::NProto::TReleaseDevicesResponse> final;
 
     [[nodiscard]] NProto::TError AccessDevice(
         const TString& deviceUUID,
         const TString& clientId,
-        NProto::EAccessMode accessMode) final
-    {
-        const auto volumeAccessMode = GetVolumeAccessMode(accessMode);
-        if (!volumeAccessMode) {
-            return MakeError(
-                E_ARGUMENT,
-                TStringBuilder()
-                    << "unknown access mode: " << static_cast<int>(accessMode));
-        }
-
-        auto [_, error] =
-            DeviceClient->AccessDevice(deviceUUID, clientId, *volumeAccessMode);
-        return error;
-    }
+        NProto::EAccessMode accessMode) final;
 
     [[nodiscard]] IDevicePtr CreateDevice(
         const TString& deviceUUID,
         TPageRangeRef region,
-        ui32 blockSize) final
-    {
-        return CreateDeviceAdapter(
-            Timer,
-            DeviceClient,
-            deviceUUID,
-            region,
-            blockSize);
-    }
+        ui32 blockSize) final;
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+TDeviceManager::TDeviceManager(
+    ITimerPtr timer,
+    TDeviceClientPtr deviceClient,
+    TActorSystem* actorSystem,
+    const TActorId& diskAgentActorId)
+    : Timer(std::move(timer))
+    , DeviceClient(std::move(deviceClient))
+    , ActorSystem(actorSystem)
+    , DiskAgentActorId(diskAgentActorId)
+{}
+
+auto TDeviceManager::AcquireDevices(
+    NCloud::NProto::TAcquireDevicesRequest request)
+    -> TFuture<NCloud::NProto::TAcquireDevicesResponse>
+{
+    const auto accessMode = GetVolumeAccessMode(request.GetAccessMode());
+    if (!accessMode) {
+        return MakeFuture<NCloud::NProto::TAcquireDevicesResponse>(
+            TErrorResponse(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "unknown access mode: "
+                    << static_cast<int>(request.GetAccessMode())));
+    }
+
+    auto ev = std::make_unique<TEvDiskAgent::TEvAcquireDevicesRequest>();
+
+    CopyHeaders(*ev->Record.MutableHeaders(), request.GetHeaders());
+    ev->Record.MutableDeviceUUIDs()->Assign(
+        request.GetDeviceUUIDs().begin(),
+        request.GetDeviceUUIDs().end());
+    ev->Record.SetAccessMode(*accessMode);
+    ev->Record.SetMountSeqNumber(DefaultMountSeqNumber);
+    ev->Record.SetDiskId(request.GetFastshardId());
+    ev->Record.SetVolumeGeneration(request.GetGeneration());
+
+    auto future = ActorSystem->Ask<TEvDiskAgent::TEvAcquireDevicesResponse>(
+        DiskAgentActorId,
+        THolder(ev.release()));
+
+    return future.Apply(
+        [](const auto& future)
+        {
+            NCloud::NProto::TAcquireDevicesResponse response;
+            const auto& ev = future.GetValue();
+            response.MutableError()->CopyFrom(ev->Record.GetError());
+
+            return response;
+        });
+}
+
+auto TDeviceManager::ReleaseDevices(
+    NCloud::NProto::TReleaseDevicesRequest request)
+    -> TFuture<NCloud::NProto::TReleaseDevicesResponse>
+{
+    auto ev = std::make_unique<TEvDiskAgent::TEvReleaseDevicesRequest>();
+
+    CopyHeaders(*ev->Record.MutableHeaders(), request.GetHeaders());
+    ev->Record.MutableDeviceUUIDs()->Assign(
+        request.GetDeviceUUIDs().begin(),
+        request.GetDeviceUUIDs().end());
+    ev->Record.SetDiskId(request.GetFastshardId());
+    ev->Record.SetVolumeGeneration(request.GetGeneration());
+
+    auto future = ActorSystem->Ask<TEvDiskAgent::TEvReleaseDevicesResponse>(
+        DiskAgentActorId,
+        THolder(ev.release()));
+
+    return future.Apply(
+        [](const auto& future)
+        {
+            NCloud::NProto::TReleaseDevicesResponse response;
+            const auto& ev = future.GetValue();
+            response.MutableError()->CopyFrom(ev->Record.GetError());
+
+            return response;
+        });
+}
+
+NProto::TError TDeviceManager::AccessDevice(
+    const TString& deviceUUID,
+    const TString& clientId,
+    NProto::EAccessMode accessMode)
+{
+    const auto volumeAccessMode = GetVolumeAccessMode(accessMode);
+    if (!volumeAccessMode) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "unknown access mode: " << static_cast<int>(accessMode));
+    }
+
+    auto [_, error] =
+        DeviceClient->AccessDevice(deviceUUID, clientId, *volumeAccessMode);
+    return error;
+}
+
+IDevicePtr TDeviceManager::CreateDevice(
+    const TString& deviceUUID,
+    TPageRangeRef region,
+    ui32 blockSize)
+{
+    return CreateDeviceAdapter(
+        Timer,
+        DeviceClient,
+        deviceUUID,
+        region,
+        blockSize);
+}
 
 }   // namespace
 
