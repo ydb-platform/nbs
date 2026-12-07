@@ -220,10 +220,9 @@ void TServiceActor::HandleUnregisterVolume(
     if (registration != RegisteredVolumeActors.end()) {
         // Ignore unregister from an actor replaced by a newer registration
         // for the same disk ID.
-        if (registration->second != ev->Sender) {
-            return;
+        if (registration->second == ev->Sender) {
+            RegisteredVolumeActors.erase(registration);
         }
-        RegisteredVolumeActors.erase(registration);
     }
 }
 
