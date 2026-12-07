@@ -238,7 +238,6 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
     Y_UNIT_TEST(ShouldValidateWriteCompressionGroupSettings)
     {
-        using TErasure = NKikimr::TErasureType;
         const NKikimr::TBlobStorageGroupType groupType;
         const auto compressor = GetResultOrFail(TBlobCompressor::Create(
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
