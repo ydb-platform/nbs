@@ -2,6 +2,7 @@ package disks
 
 import (
 	"context"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"time"
 
 	"github.com/golang/protobuf/proto"
@@ -179,12 +180,7 @@ func (t *createOverlayDiskTask) Cancel(
 		ZoneId: diskMeta.ZoneID,
 	}
 
-	client, err := t.nbsFactory.GetClient(ctx, overlayDisk.ZoneId)
-	if err != nil {
-		return err
-	}
-
-	err = client.Delete(ctx, overlayDisk.DiskId)
+	err = zones.DeleteDisk(ctx, t.nbsFactory, overlayDisk.ZoneId, overlayDisk.DiskId)
 	if err != nil {
 		return err
 	}

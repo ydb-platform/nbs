@@ -2,6 +2,7 @@ package placementgroup
 
 import (
 	"context"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"time"
 
 	"github.com/golang/protobuf/proto"
@@ -109,10 +110,9 @@ func (t *createPlacementGroupTask) Cancel(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	client, err := selectClientByGroup(
+	zoneID, err := selectZoneByGroup(
 		ctx,
 		t.storage,
-		t.nbsFactory,
 		t.cellSelector,
 		t.request.GroupId,
 		t.request.ZoneId,
@@ -140,7 +140,12 @@ func (t *createPlacementGroupTask) Cancel(
 		)
 	}
 
-	err = client.DeletePlacementGroup(ctx, t.request.GroupId)
+	err = zones.DeletePlacementGroup(
+		ctx,
+		t.nbsFactory,
+		zoneID,
+		t.request.GroupId,
+	)
 	if err != nil {
 		return err
 	}

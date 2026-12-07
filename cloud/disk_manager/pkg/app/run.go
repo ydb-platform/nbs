@@ -26,6 +26,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/util"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/auth"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/snapshot"
 	"github.com/ydb-platform/nbs/cloud/tasks"
@@ -98,6 +99,8 @@ func run(
 
 	logger := logging.NewLogger(config.LoggingConfig)
 	ctx = logging.SetLogger(ctx, logger)
+
+	zonePolicy := zones.NewPolicy(config.GetDisabledZonesConfig())
 
 	logging.Info(ctx, "Locking process memory")
 
@@ -228,6 +231,7 @@ func run(
 		logging.Error(ctx, "Failed to create nbs factory: %v", err)
 		return err
 	}
+	nbsFactory = zones.NewNBSFactory(nbsFactory, zonePolicy)
 
 	nfsConfig := config.GetNfsConfig()
 	nfsClientMetricsRegistry := mon.NewRegistry("nfs_client")
@@ -453,13 +457,16 @@ func run(
 				"nfs_client_dataplane",
 			)
 			nfsSessionMetricsRegistry := mon.NewRegistry("nfs_session_dataplane")
-			nfsFactory := nfs.NewFactoryWithCreds(
-				ctx,
-				config.GetNfsConfig(),
-				creds,
-				nfsDataplaneClientMetricsRegistry,
-				nfsSessionMetricsRegistry,
-				nfsTlsProvider,
+			nfsFactory := zones.NewNFSFactory(
+				nfs.NewFactoryWithCreds(
+					ctx,
+					config.GetNfsConfig(),
+					creds,
+					nfsDataplaneClientMetricsRegistry,
+					nfsSessionMetricsRegistry,
+					nfsTlsProvider,
+				),
+				zonePolicy,
 			)
 
 			filesystemDB, err := persistence.NewYDBClient(
@@ -505,6 +512,7 @@ func run(
 		serve, err = initControlplane(
 			ctx,
 			config,
+			zonePolicy,
 			mon,
 			creds,
 			newAuthorizer,

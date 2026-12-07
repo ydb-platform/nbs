@@ -2,6 +2,7 @@ package placementgroup
 
 import (
 	"context"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 
 	"github.com/golang/protobuf/proto"
 	"github.com/golang/protobuf/ptypes/empty"
@@ -42,10 +43,9 @@ func (t *alterPlacementGroupMembershipTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	client, err := selectClientByGroup(
+	zoneID, err := selectZoneByGroup(
 		ctx,
 		t.storage,
-		t.nbsFactory,
 		t.cellSelector,
 		t.request.GroupId,
 		t.request.ZoneId,
@@ -54,12 +54,31 @@ func (t *alterPlacementGroupMembershipTask) Run(
 		return err
 	}
 
+	saveState := func() error {
+		// Confirm that current generation is not obsolete.
+		return execCtx.SaveState(ctx)
+	}
+
+	if len(t.request.DisksToAdd) == 0 {
+		return zones.RemoveDisksFromPlacementGroup(
+			ctx,
+			t.nbsFactory,
+			saveState,
+			zoneID,
+			t.request.GroupId,
+			t.request.PlacementPartitionIndex,
+			t.request.DisksToRemove,
+		)
+	}
+
+	client, err := t.nbsFactory.GetClient(ctx, zoneID)
+	if err != nil {
+		return err
+	}
+
 	return client.AlterPlacementGroupMembership(
 		ctx,
-		func() error {
-			// Confirm that current generation is not obsolete.
-			return execCtx.SaveState(ctx)
-		},
+		saveState,
 		t.request.GroupId,
 		t.request.PlacementPartitionIndex,
 		t.request.DisksToAdd,

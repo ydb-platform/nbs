@@ -3,6 +3,7 @@ package dataplane
 import (
 	"context"
 	"fmt"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"math"
 
 	"github.com/golang/protobuf/proto"
@@ -126,16 +127,13 @@ func (t *replicateDiskTask) Cancel(
 ) error {
 
 	if t.request.IsReplicationBetweenCells {
-		client, err := t.nbsFactory.GetClient(ctx, t.request.SrcDisk.ZoneId)
-		if err != nil {
-			return err
-		}
-
-		err = client.Unfreeze(
+		err := zones.UnfreezeDisk(
 			ctx,
+			t.nbsFactory,
 			func() error {
 				return execCtx.SaveState(ctx)
 			},
+			t.request.SrcDisk.ZoneId,
 			t.request.SrcDisk.DiskId,
 		)
 		if err != nil {

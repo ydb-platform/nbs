@@ -2,6 +2,7 @@ package dataplane
 
 import (
 	"context"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 
 	"github.com/golang/protobuf/proto"
 	nbs_client "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
@@ -553,12 +554,12 @@ func (t *createSnapshotFromDiskTask) deleteProxyOverlayDiskIfNeeded(
 		return nil
 	}
 
-	nbsClient, err := t.getNbsClient(ctx)
-	if err != nil {
-		return err
-	}
-
-	return nbsClient.Delete(ctx, t.getProxyOverlayDiskID())
+	return zones.DeleteDisk(
+		ctx,
+		t.nbsFactory,
+		t.request.SrcDisk.ZoneId,
+		t.getProxyOverlayDiskID(),
+	)
 }
 
 func (t *createSnapshotFromDiskTask) getProxyOverlayDiskID() string {

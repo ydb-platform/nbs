@@ -2,6 +2,7 @@ package cells
 
 import (
 	"context"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"time"
 
 	cells_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/cells/config"
@@ -129,6 +130,11 @@ func (t *collectClusterCapacityTask) updateCellCapacity(
 
 	client, err := t.nbsFactory.GetClient(ctx, cellID)
 	if err != nil {
+		if zones.IsZoneError(err) {
+			logging.Warn(ctx, "Skipping capacity of cell %v: %v", cellID, err)
+			return nil
+		}
+
 		return err
 	}
 

@@ -2,6 +2,7 @@ package snapshots
 
 import (
 	"context"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"time"
 
 	"github.com/golang/protobuf/proto"
@@ -208,17 +209,12 @@ func (t *createSnapshotFromDiskTask) Cancel(
 		return err
 	}
 
-	nbsClient, err := t.nbsFactory.GetClient(ctx, disk.ZoneId)
-	if err != nil {
-		return err
-	}
-
 	selfTaskID := execCtx.GetTaskID()
 
-	checkpointID, err := common.CancelCheckpointCreation(
+	checkpointIDs, err := common.CancelCheckpointCreation(
 		ctx,
 		t.scheduler,
-		nbsClient,
+		t.nbsFactory,
 		disk,
 		t.request.DstSnapshotId,
 		selfTaskID,
@@ -228,8 +224,14 @@ func (t *createSnapshotFromDiskTask) Cancel(
 		return err
 	}
 
-	if checkpointID != "" {
-		err = nbsClient.DeleteCheckpoint(ctx, disk.DiskId, checkpointID)
+	for _, checkpointID := range checkpointIDs {
+		err = zones.DeleteCheckpoint(
+			ctx,
+			t.nbsFactory,
+			disk.ZoneId,
+			disk.DiskId,
+			checkpointID,
+		)
 		if err != nil {
 			return err
 		}

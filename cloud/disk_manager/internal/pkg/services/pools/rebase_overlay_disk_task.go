@@ -2,6 +2,7 @@ package pools
 
 import (
 	"context"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 
 	"github.com/golang/protobuf/proto"
 	"github.com/golang/protobuf/ptypes/empty"
@@ -49,9 +50,24 @@ func (t *rebaseOverlayDiskTask) rebaseOverlayDisk(
 		t.request,
 	)
 
+	// The overlay disk of a disabled zone is gone together with the zone, so
+	// only its slot is moved to the target base disk.
+	zoneDisabled := false
+
 	client, err := t.nbsFactory.GetClient(ctx, t.request.OverlayDisk.ZoneId)
 	if err != nil {
-		return err
+		state, ok := zones.ZoneErrorState(err)
+		if !ok || state != zones.Disabled {
+			return err
+		}
+
+		logging.Warn(
+			ctx,
+			"Skipping NBS rebase of overlay disk %v: %v",
+			t.request.OverlayDisk.DiskId,
+			err,
+		)
+		zoneDisabled = true
 	}
 
 	err = t.storage.OverlayDiskRebasing(ctx, storage.RebaseInfo{
@@ -64,21 +80,23 @@ func (t *rebaseOverlayDiskTask) rebaseOverlayDisk(
 		return err
 	}
 
-	err = client.Rebase(
-		ctx,
-		func() error { return execCtx.SaveState(ctx) },
-		t.request.OverlayDisk.DiskId,
-		t.request.BaseDiskId,
-		t.request.TargetBaseDiskId,
-	)
-	if err != nil {
-		if nbs.IsDiskNotFoundError(err) {
-			// Disk might not be created yet.
-			// Restart task to avoid this race (issue #1577).
-			return errors.NewInterruptExecutionError()
-		}
+	if !zoneDisabled {
+		err = client.Rebase(
+			ctx,
+			func() error { return execCtx.SaveState(ctx) },
+			t.request.OverlayDisk.DiskId,
+			t.request.BaseDiskId,
+			t.request.TargetBaseDiskId,
+		)
+		if err != nil {
+			if nbs.IsDiskNotFoundError(err) {
+				// Disk might not be created yet.
+				// Restart task to avoid this race (issue #1577).
+				return errors.NewInterruptExecutionError()
+			}
 
-		return err
+			return err
+		}
 	}
 
 	return t.storage.OverlayDiskRebased(ctx, storage.RebaseInfo{

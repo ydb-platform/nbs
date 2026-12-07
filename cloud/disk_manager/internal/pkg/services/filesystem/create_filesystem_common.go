@@ -16,6 +16,25 @@ type CreateFilesystemTaskState interface {
 	GetSelectedCellId() string
 }
 
+// Returns the cell where the filesystem was created, empty string if nothing
+// was created yet: the cell is selected and saved before creation.
+func getCreatedFilesystemCell(
+	state CreateFilesystemTaskState,
+	request *protos.CreateFilesystemRequest,
+	cellSelector cells.CellSelector,
+) string {
+
+	if len(state.GetSelectedCellId()) > 0 {
+		return state.GetSelectedCellId()
+	}
+
+	if cellSelector == nil {
+		return request.Filesystem.ZoneId
+	}
+
+	return ""
+}
+
 func SelectCellForFilesystem(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,

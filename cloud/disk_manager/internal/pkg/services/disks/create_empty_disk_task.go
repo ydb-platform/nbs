@@ -2,6 +2,7 @@ package disks
 
 import (
 	"context"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"time"
 
 	"github.com/golang/protobuf/proto"
@@ -130,12 +131,7 @@ func (t *createEmptyDiskTask) Cancel(
 		return nil
 	}
 
-	client, err := t.nbsFactory.GetClient(ctx, diskMeta.ZoneID)
-	if err != nil {
-		return err
-	}
-
-	err = client.Delete(ctx, diskMeta.ID)
+	err = zones.DeleteDisk(ctx, t.nbsFactory, diskMeta.ZoneID, diskMeta.ID)
 	if err != nil {
 		return err
 	}

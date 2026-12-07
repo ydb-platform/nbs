@@ -3,6 +3,7 @@ package disks
 import (
 	"context"
 	"fmt"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"time"
 
 	"github.com/golang/protobuf/proto"
@@ -188,12 +189,7 @@ func (t *createDiskFromBaseDiskTask) Cancel(
 		return nil
 	}
 
-	client, err := t.nbsFactory.GetClient(ctx, diskMeta.ZoneID)
-	if err != nil {
-		return err
-	}
-
-	err = client.Delete(ctx, diskMeta.ID)
+	err = zones.DeleteDisk(ctx, t.nbsFactory, diskMeta.ZoneID, diskMeta.ID)
 	if err != nil {
 		return err
 	}
@@ -554,14 +550,14 @@ func (t *createDiskFromBaseDiskTask) deleteProxyOverlayDiskAndReleaseBaseDisk(
 
 	proxyOverlayDisk := t.getProxyOverlayDisk(execCtx.GetTaskID())
 
-	client, err := t.nbsFactory.GetClient(ctx, proxyOverlayDisk.ZoneId)
-	if err != nil {
-		return err
-	}
-
 	// Should be deleted before the slot is released: the base disk may be
 	// deleted right after its last slot is released.
-	err = client.Delete(ctx, proxyOverlayDisk.DiskId)
+	err := zones.DeleteDisk(
+		ctx,
+		t.nbsFactory,
+		proxyOverlayDisk.ZoneId,
+		proxyOverlayDisk.DiskId,
+	)
 	if err != nil {
 		return err
 	}

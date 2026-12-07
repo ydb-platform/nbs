@@ -2,6 +2,7 @@ package common
 
 import (
 	"context"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
@@ -110,31 +111,44 @@ func CreateCheckpoint(
 	return typedResponse.CheckpointId, nil
 }
 
+// Cancels creation of a checkpoint and returns the checkpoints that should be
+// deleted from the disk.
 func CancelCheckpointCreation(
 	ctx context.Context,
 	scheduler tasks.Scheduler,
-	nbsClient nbs.Client,
+	nbsFactory nbs.Factory,
 	disk *types.Disk,
 	snapshotID string,
 	selfTaskID string,
 	retryBrokenDRBasedDiskCheckpoint bool,
-) (string, error) {
+) ([]string, error) {
+
+	nbsClient, err := nbsFactory.GetClient(ctx, disk.ZoneId)
+	if err != nil {
+		state, ok := zones.ZoneErrorState(err)
+		if ok && state == zones.Disabled {
+			// Checkpoints are gone together with the zone.
+			return nil, nil
+		}
+
+		return nil, err
+	}
 
 	diskParams, err := nbsClient.Describe(ctx, disk.DiskId)
 	if err != nil {
 		if nbs.IsNotFoundError(err) {
 			// Nothing to do.
-			return "", nil
+			return nil, nil
 		}
-		return "", err
+		return nil, err
 	}
 
 	if !diskParams.IsDiskRegistryBasedDisk {
-		return snapshotID, nil
+		return []string{snapshotID}, nil
 	}
 
 	if !retryBrokenDRBasedDiskCheckpoint {
-		return snapshotID, nil
+		return []string{snapshotID}, nil
 	}
 
 	// Calling 'schedule' just to get ID of the task.
@@ -146,31 +160,35 @@ func CancelCheckpointCreation(
 		selfTaskID,
 	)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	_, err = scheduler.CancelTask(ctx, checkpointTaskID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	err = scheduler.WaitTaskEnded(ctx, checkpointTaskID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	metadata, err := scheduler.GetTaskMetadata(ctx, checkpointTaskID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	typedMetadata, ok := metadata.(*dataplane_protos.CreateDRBasedDiskCheckpointMetadata)
 	if !ok {
-		return "", errors.NewNonRetriableErrorf(
+		return nil, errors.NewNonRetriableErrorf(
 			"invalid dataplane.CreateDRBasedDiskCheckpoint metadata type %T",
 			metadata,
 		)
 	}
 
-	return typedMetadata.CheckpointId, nil
+	if len(typedMetadata.CheckpointId) == 0 {
+		return nil, nil
+	}
+
+	return []string{typedMetadata.CheckpointId}, nil
 }

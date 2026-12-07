@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"context"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"time"
 
 	"github.com/golang/protobuf/proto"
@@ -148,18 +149,7 @@ func (t *createFilesystemFromSnapshotTask) Cancel(
 
 	params := t.request.Params
 
-	client, err := SelectCellForFilesystem(
-		ctx,
-		execCtx,
-		t.state,
-		params,
-		t.cellSelector,
-		t.factory,
-	)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
+	cellID := getCreatedFilesystemCell(t.state, params, t.cellSelector)
 
 	selfTaskID := execCtx.GetTaskID()
 
@@ -180,9 +170,16 @@ func (t *createFilesystemFromSnapshotTask) Cancel(
 		)
 	}
 
-	err = client.Delete(ctx, params.Filesystem.FilesystemId, false)
-	if err != nil {
-		return err
+	if len(cellID) != 0 {
+		err = zones.DeleteFilesystem(
+			ctx,
+			t.factory,
+			cellID,
+			params.Filesystem.FilesystemId,
+		)
+		if err != nil {
+			return err
+		}
 	}
 
 	return t.storage.FilesystemDeleted(

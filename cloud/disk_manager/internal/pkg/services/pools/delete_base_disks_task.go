@@ -2,6 +2,7 @@ package pools
 
 import (
 	"context"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 
 	"github.com/golang/protobuf/proto"
 	"github.com/golang/protobuf/ptypes/empty"
@@ -31,12 +32,7 @@ func (t *deleteBaseDisksTask) deleteBaseDisk(
 	baseDisk storage.BaseDisk,
 ) error {
 
-	client, err := t.nbsFactory.GetClient(ctx, baseDisk.ZoneID)
-	if err != nil {
-		return err
-	}
-
-	return client.Delete(ctx, baseDisk.ID)
+	return zones.DeleteDisk(ctx, t.nbsFactory, baseDisk.ZoneID, baseDisk.ID)
 }
 
 func (t *deleteBaseDisksTask) Run(

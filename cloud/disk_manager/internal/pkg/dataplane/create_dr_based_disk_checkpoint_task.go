@@ -3,6 +3,7 @@ package dataplane
 import (
 	"context"
 	"fmt"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 
 	"github.com/golang/protobuf/proto"
 	nbs_client "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
@@ -87,12 +88,7 @@ func (t *createDRBasedDiskCheckpointTask) Cancel(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	nbsClient, err := t.nbsFactory.GetClient(ctx, t.request.Disk.ZoneId)
-	if err != nil {
-		return nil
-	}
-
-	return t.deleteCheckpoints(ctx, nbsClient)
+	return t.deleteCheckpoints(ctx)
 }
 
 func (t *createDRBasedDiskCheckpointTask) GetMetadata(
@@ -189,15 +185,17 @@ func (t *createDRBasedDiskCheckpointTask) updateCheckpoints(
 
 func (t *createDRBasedDiskCheckpointTask) deleteCheckpoints(
 	ctx context.Context,
-	nbsClient nbs_client.Client,
 ) error {
 
+	disk := t.request.Disk
 	previousCheckpointID, currentCheckpointID := t.getCheckpointIDs()
 
 	if previousCheckpointID != "" {
-		err := nbsClient.DeleteCheckpoint(
+		err := zones.DeleteCheckpoint(
 			ctx,
-			t.request.Disk.DiskId,
+			t.nbsFactory,
+			disk.ZoneId,
+			disk.DiskId,
 			previousCheckpointID,
 		)
 		if err != nil {
@@ -205,9 +203,11 @@ func (t *createDRBasedDiskCheckpointTask) deleteCheckpoints(
 		}
 	}
 
-	return nbsClient.DeleteCheckpoint(
+	return zones.DeleteCheckpoint(
 		ctx,
-		t.request.Disk.DiskId,
+		t.nbsFactory,
+		disk.ZoneId,
+		disk.DiskId,
 		currentCheckpointID,
 	)
 }
