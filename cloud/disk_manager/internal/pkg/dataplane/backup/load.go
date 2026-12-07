@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"math"
-	"strings"
 
 	"github.com/golang/protobuf/proto"
 
@@ -249,16 +248,13 @@ func missingDiskID(ctx context.Context, key string, snapshotID string) error {
 	)
 }
 
-// Returns the key of the meta that the chunk map names. The name of the
-// metadata is matched ignoring case: S3 passes metadata in HTTP headers, so
-// "Meta-Key" may come back as "meta-key".
+// Returns the key of the meta that the chunk map names.
 func chunkMapMetaKey(object persistence.S3Object) string {
-	for name, value := range object.Metadata {
-		if strings.EqualFold(name, MetaKeyMetadataKey) && value != nil {
-			return *value
-		}
+	key := object.Metadata[MetaKeyMetadataKey]
+	if key == nil {
+		return ""
 	}
-	return ""
+	return *key
 }
 
 ////////////////////////////////////////////////////////////////////////////////

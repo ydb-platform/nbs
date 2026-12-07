@@ -129,11 +129,15 @@ func TestDeleteBackupSnapshotDataTaskWaitsUntilDeletion(t *testing.T) {
 // The chunk map names the key of the meta, whether of a snapshot or of an
 // image: both are deleted.
 func TestDeleteBackupSnapshotDataTask(t *testing.T) {
-	for _, metaKey := range []string{
-		backup.SnapshotMetaKey("disk", "snap1"),
-		backup.ImageMetaKey("snap1"),
+	for _, tc := range []struct {
+		name    string
+		metaKey string
+	}{
+		{name: "snapshot", metaKey: backup.SnapshotMetaKey("disk", "snap1")},
+		{name: "image", metaKey: backup.ImageMetaKey("snap1")},
 	} {
-		t.Run(metaKey, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			metaKey := tc.metaKey
 			ctx := test.NewContext()
 
 			storage, closeFunc := newStorage(t, ctx)
@@ -172,6 +176,32 @@ func TestDeleteBackupSnapshotDataTaskWithoutMetaKey(t *testing.T) {
 	follower := newTestFollower(t, ctx)
 	createSnapshotWithChunk(t, ctx, storage, "snap1")
 	putFollowerObject(t, ctx, follower, backup.ChunkMapKey("snap1"))
+	removeSnapshot(t, ctx, storage, "snap1")
+
+	task := newDeleteBackupSnapshotDataTask(storage, follower, "snap1")
+	err := task.Run(ctx, newBackupExecutionContext(ctx))
+	require.NoError(t, err)
+
+	_, err = follower.getObject(ctx, backup.ChunkMapKey("snap1"))
+	require.Error(t, err)
+}
+
+// A retry after the meta is deleted still deletes the chunk map.
+func TestDeleteBackupSnapshotDataTaskAfterMetaIsDeleted(t *testing.T) {
+	ctx := test.NewContext()
+
+	storage, closeFunc := newStorage(t, ctx)
+	defer closeFunc()
+
+	follower := newTestFollower(t, ctx)
+	createSnapshotWithChunk(t, ctx, storage, "snap1")
+	putFollowerChunkMap(
+		t,
+		ctx,
+		follower,
+		"snap1",
+		backup.SnapshotMetaKey("disk", "snap1"),
+	)
 	removeSnapshot(t, ctx, storage, "snap1")
 
 	task := newDeleteBackupSnapshotDataTask(storage, follower, "snap1")

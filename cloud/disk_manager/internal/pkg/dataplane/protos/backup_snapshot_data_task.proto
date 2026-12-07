@@ -16,6 +16,7 @@ message BackupSnapshotDataRequest {
     string MetaKey = 3;
     bytes Meta = 4;
     reserved 5;
+    reserved "DiskId";
 }
 
 message BackupSnapshotDataTaskState {

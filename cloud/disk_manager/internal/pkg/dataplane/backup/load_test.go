@@ -301,29 +301,20 @@ func TestCheckImageMeta(t *testing.T) {
 }
 
 func TestLoadBackupFindsMetaByChunkMap(t *testing.T) {
-	for _, name := range []string{"Meta-Key", "meta-key", "META-KEY"} {
-		t.Run(name, func(t *testing.T) {
-			r := newFakeObjectReader()
-			key := SnapshotMetaKey("disk", "snapshot")
-			putLoadTestJSON(t, r, key, SnapshotMeta{
-				ID: "snapshot", DiskID: "disk", FolderID: "folder",
-				Size: ChunkSize, BlockSize: 4096,
-			})
-			putLoadTestMap(t, r, key, []string{""})
-			object := r.objects[ChunkMapKey("snapshot")]
-			object.Metadata = map[string]*string{name: proto.String(key)}
-			r.objects[ChunkMapKey("snapshot")] = object
-			loaded, err := Load(newTestContext(), r, LoadOptions{
-				Kind: protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
-				ID:   "snapshot", ExpectedFolderID: "folder",
-			})
-			require.NoError(t, err)
-			require.Equal(t, "disk", loaded.Meta.DiskID)
-			require.Equal(
-				t, []string{ChunkMapKey("snapshot"), key}, r.requestedKeys,
-			)
-		})
-	}
+	r := newFakeObjectReader()
+	key := SnapshotMetaKey("disk", "snapshot")
+	putLoadTestJSON(t, r, key, SnapshotMeta{
+		ID: "snapshot", DiskID: "disk", FolderID: "folder",
+		Size: ChunkSize, BlockSize: 4096,
+	})
+	putLoadTestMap(t, r, key, []string{""})
+	loaded, err := Load(newTestContext(), r, LoadOptions{
+		Kind: protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
+		ID:   "snapshot", ExpectedFolderID: "folder",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "disk", loaded.Meta.DiskID)
+	require.Equal(t, []string{ChunkMapKey("snapshot"), key}, r.requestedKeys)
 }
 
 // A chunk map that names no key of the meta is not read further.
@@ -390,7 +381,7 @@ func TestLoadBackupRejectsMetaOfOtherSnapshot(t *testing.T) {
 		Kind: protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
 		ID:   "snapshot",
 	})
-	require.Error(t, err)
+	require.ErrorContains(t, err, "has disk id")
 	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
 }
 
