@@ -337,6 +337,7 @@ private:
     void RegisterStatCounters(TInstant now);
     void RegisterCounters(const NActors::TActorContext& ctx);
     void ScheduleUpdateCounters(const NActors::TActorContext& ctx);
+    void RefreshCachedAggregateStats(const NActors::TActorContext& ctx);
     void UpdateMetrics(
         TInstant now,
         const TDiagnosticsConfig& diagConfig,

@@ -520,6 +520,7 @@ void TIndexTabletActor::CompleteTx_LoadState(
 
     RegisterFileStore(ctx);
     RegisterStatCounters(ctx.Now());
+    RefreshCachedAggregateStats(ctx);
     ResetThrottlingPolicy();
 
     LOG_INFO_S(ctx, TFileStoreComponents::TABLET,
