@@ -7945,11 +7945,37 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         std::atomic<ui64> NodeSize = 0;
 
         TAutoEvent GetNodeAttrRequestEvent;
-        TPromise<NProto::TGetNodeAttrResponse> GetNodeAttrResponse;
-
         TAutoEvent ListNodesRequestEvent;
+
+    private:
+        TMutex ResponseLock;
+        TPromise<NProto::TGetNodeAttrResponse> GetNodeAttrResponse;
         TPromise<NProto::TListNodesResponse> ListNodesResponse;
 
+        template <typename T>
+        TFuture<T> PublishResponse(TPromise<T>& pending, TAutoEvent& requestEvent)
+        {
+            auto promise = NewPromise<T>();
+            with_lock (ResponseLock) {
+                pending = promise;
+            }
+            requestEvent.Signal();
+            return promise.GetFuture();
+        }
+
+        template <typename T>
+        void CompleteResponse(TPromise<T>& pending, T response)
+        {
+            TPromise<T> promise;
+            with_lock (ResponseLock) {
+                promise.Swap(pending);
+            }
+            // Completing a promise may run callbacks inline. Keep its state
+            // alive independently of any request published by those callbacks.
+            promise.SetValue(std::move(response));
+        }
+
+    public:
         TPromise<void> WritePromise = NewPromise();
         TPromise<void> AllocatePromise = NewPromise();
         TPromise<void> SetNodeAttrPromise = NewPromise();
@@ -7963,18 +7989,14 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         {
             Service->GetNodeAttrHandler = [&](auto, auto)
             {
-                auto promise = NewPromise<NProto::TGetNodeAttrResponse>();
-                GetNodeAttrResponse = promise;
-                GetNodeAttrRequestEvent.Signal();
-                return promise.GetFuture();
+                return PublishResponse(
+                    GetNodeAttrResponse,
+                    GetNodeAttrRequestEvent);
             };
 
             Service->ListNodesHandler = [&](auto, auto)
             {
-                auto promise = NewPromise<NProto::TListNodesResponse>();
-                ListNodesResponse = promise;
-                ListNodesRequestEvent.Signal();
-                return promise.GetFuture();
+                return PublishResponse(ListNodesResponse, ListNodesRequestEvent);
             };
 
             Service->WriteDataHandler = [&](auto, const auto& rq)
@@ -8025,6 +8047,16 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
                     RenamePromise.SetValue();
                 });
             };
+        }
+
+        void ReplyGetNodeAttr(NProto::TGetNodeAttrResponse response)
+        {
+            CompleteResponse(GetNodeAttrResponse, std::move(response));
+        }
+
+        void ReplyListNodes(NProto::TListNodesResponse response)
+        {
+            CompleteResponse(ListNodesResponse, std::move(response));
         }
 
         void Write(ui64 offset, ui64 size)
@@ -8097,7 +8129,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         auto* node = response.MutableNode();
         node->SetId(bootstrap.NodeId);
         node->SetType(NProto::E_REGULAR_NODE);
-        bootstrap.GetNodeAttrResponse.SetValue(std::move(response));
+        bootstrap.ReplyGetNodeAttr(std::move(response));
     }
 
     Y_UNIT_TEST(ShouldNotAllowGuestAttrCachingUponRaceWithForget)
@@ -8155,7 +8187,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             auto& n = *r.MutableNode();
             n.SetId(bootstrap.NodeId);
             n.SetSize(oldSize);
-            bootstrap.GetNodeAttrResponse.SetValue(std::move(r));
+            bootstrap.ReplyGetNodeAttr(std::move(r));
             rf.GetValue(WaitTimeout);
 
             //
@@ -8179,7 +8211,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             auto& n = *r.MutableNode();
             n.SetId(bootstrap.NodeId);
             n.SetSize(oldSize);
-            bootstrap.GetNodeAttrResponse.SetValue(std::move(r));
+            bootstrap.ReplyGetNodeAttr(std::move(r));
             rf.GetValue(WaitTimeout);
 
             //
@@ -8203,7 +8235,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             auto& n = *r.MutableNode();
             n.SetId(bootstrap.NodeId);
             n.SetSize(oldSize);
-            bootstrap.GetNodeAttrResponse.SetValue(std::move(r));
+            bootstrap.ReplyGetNodeAttr(std::move(r));
             rf.GetValue(WaitTimeout);
 
             //
@@ -8248,7 +8280,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             node->SetId(bootstrap.NodeId);
             node->SetType(NProto::E_REGULAR_NODE);
             node->SetSize(oldSize);
-            bootstrap.ListNodesResponse.SetValue(std::move(r));
+            bootstrap.ReplyListNodes(std::move(r));
             rf.GetValue(WaitTimeout);
 
             //
@@ -9170,7 +9202,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         node->SetId(bootstrap.NodeId);
         node->SetType(nodeType);
         node->SetSize(bootstrap.NodeSize);
-        bootstrap.ListNodesResponse.SetValue(std::move(response));
+        bootstrap.ReplyListNodes(std::move(response));
         rf.GetValue(WaitTimeout);
 
         const auto* de = getFirstListedDirent(*rq);
