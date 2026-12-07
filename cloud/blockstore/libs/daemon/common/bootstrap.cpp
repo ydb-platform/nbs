@@ -288,7 +288,9 @@ void TBootstrapBase::Init()
         Service = CreateOverlappingRequestsGuardsService(std::move(Service));
     }
 
-    if (BootstrapConfig->RdmaConfig->GetBlockstoreServerTargetEnabled()) {
+    if (BootstrapConfig->RdmaConfig->GetBlockstoreServerTargetEnabled() &&
+        !ConfigInitializer->Options->TemporaryServer)
+    {
         InitRdmaRequestServer();
         if (RdmaRequestServer) {
             RdmaTarget = CreateBlockstoreServerRdmaTarget(
