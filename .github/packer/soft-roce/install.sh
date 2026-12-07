@@ -24,8 +24,5 @@ cp ./soft-roce.service /etc/systemd/system/soft-roce.service
 
 systemctl daemon-reload
 systemctl enable soft-roce
-# the kernel running during the image build may differ from the one
-# the image boots with, so a failure to start here is not fatal
-systemctl start soft-roce || systemctl status soft-roce || true
 
 popd > /dev/null

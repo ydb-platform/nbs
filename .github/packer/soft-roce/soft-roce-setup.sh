@@ -37,7 +37,7 @@ else
     # Without a configured network device use the one of the default route
     if [[ "$NETDEV" == "" ]]; then
         for _ in $(seq 1 "$NETDEV_WAIT_SECONDS"); do
-            NETDEV=$(ip -o route show default | awk '{print $5; exit}')
+            NETDEV=$(ip -j -4 route show default | jq -r '.[0].dev // empty')
             if [[ "$NETDEV" != "" ]]; then
                 break
             fi
