@@ -15,6 +15,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools"
 	pools_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
@@ -179,12 +180,7 @@ func (t *createOverlayDiskTask) Cancel(
 		ZoneId: diskMeta.ZoneID,
 	}
 
-	client, err := t.nbsFactory.GetClient(ctx, overlayDisk.ZoneId)
-	if err != nil {
-		return err
-	}
-
-	err = client.Delete(ctx, overlayDisk.DiskId)
+	err = zones.DeleteDisk(ctx, t.nbsFactory, overlayDisk.ZoneId, overlayDisk.DiskId)
 	if err != nil {
 		return err
 	}

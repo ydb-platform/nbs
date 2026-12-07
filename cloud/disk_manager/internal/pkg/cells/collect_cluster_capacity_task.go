@@ -8,6 +8,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/cells/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/cells/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	tasks_common "github.com/ydb-platform/nbs/cloud/tasks/common"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -129,6 +130,11 @@ func (t *collectClusterCapacityTask) updateCellCapacity(
 
 	client, err := t.nbsFactory.GetClient(ctx, cellID)
 	if err != nil {
+		if zones.IsZoneError(err) {
+			logging.Warn(ctx, "Skipping capacity of cell %v: %v", cellID, err)
+			return nil
+		}
+
 		return err
 	}
 

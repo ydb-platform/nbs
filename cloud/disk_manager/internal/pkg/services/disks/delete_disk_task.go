@@ -16,6 +16,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools"
 	pools_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
@@ -102,15 +103,10 @@ func (t *deleteDiskTask) deleteDisk(
 		return err
 	}
 
-	client, err := t.nbsFactory.GetClient(ctx, zoneID)
-	if err != nil {
-		return err
-	}
-
 	if sync {
-		err = client.DeleteSync(ctx, diskID)
+		err = zones.DeleteDiskSync(ctx, t.nbsFactory, zoneID, diskID)
 	} else {
-		err = client.Delete(ctx, diskID)
+		err = zones.DeleteDisk(ctx, t.nbsFactory, zoneID, diskID)
 	}
 	if err != nil {
 		return err
@@ -206,6 +202,12 @@ func (t *deleteDiskTask) setEstimate(
 
 	client, err := t.nbsFactory.GetClient(ctx, diskMeta.ZoneID)
 	if err != nil {
+		if zones.IsZoneError(err) {
+			// The disk can't be described, so the deletion goes on without an
+			// estimate.
+			return nil
+		}
+
 		return err
 	}
 

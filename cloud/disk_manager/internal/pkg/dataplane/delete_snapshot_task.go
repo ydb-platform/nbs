@@ -8,6 +8,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -48,13 +49,10 @@ func (t *deleteSnapshotTask) deletingSnapshot(
 	}
 
 	if len(snapshotMeta.CheckpointID) != 0 {
-		nbsClient, err := t.nbsFactory.GetClient(ctx, snapshotMeta.Disk.ZoneId)
-		if err != nil {
-			return err
-		}
-
-		err = nbsClient.DeleteCheckpoint(
+		err := zones.DeleteCheckpoint(
 			ctx,
+			t.nbsFactory,
+			snapshotMeta.Disk.ZoneId,
 			snapshotMeta.Disk.DiskId,
 			snapshotMeta.CheckpointID,
 		)

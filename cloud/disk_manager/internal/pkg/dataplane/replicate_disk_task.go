@@ -15,6 +15,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/codes"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
@@ -126,16 +127,13 @@ func (t *replicateDiskTask) Cancel(
 ) error {
 
 	if t.request.IsReplicationBetweenCells {
-		client, err := t.nbsFactory.GetClient(ctx, t.request.SrcDisk.ZoneId)
-		if err != nil {
-			return err
-		}
-
-		err = client.Unfreeze(
+		err := zones.UnfreezeDisk(
 			ctx,
+			t.nbsFactory,
 			func() error {
 				return execCtx.SaveState(ctx)
 			},
+			t.request.SrcDisk.ZoneId,
 			t.request.SrcDisk.DiskId,
 		)
 		if err != nil {

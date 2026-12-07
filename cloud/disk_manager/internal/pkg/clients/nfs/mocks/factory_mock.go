@@ -13,6 +13,13 @@ type FactoryMock struct {
 	mock.Mock
 }
 
+func (f *FactoryMock) GetZones() []string {
+	args := f.Called()
+	res, _ := args.Get(0).([]string)
+
+	return res
+}
+
 func (f *FactoryMock) NewClient(
 	ctx context.Context,
 	zoneID string,

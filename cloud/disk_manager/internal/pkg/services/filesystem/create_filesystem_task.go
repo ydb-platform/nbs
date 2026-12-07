@@ -148,19 +148,6 @@ func (t *createFilesystemTask) Cancel(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	client, err := SelectCellForFilesystem(
-		ctx,
-		execCtx,
-		t.state,
-		t.request,
-		t.cellSelector,
-		t.factory,
-	)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-
 	selfTaskID := execCtx.GetTaskID()
 
 	fs, err := t.storage.DeleteFilesystem(
@@ -196,7 +183,13 @@ func (t *createFilesystemTask) Cancel(
 			return err
 		}
 	} else {
-		err = client.Delete(ctx, t.request.Filesystem.FilesystemId, false)
+		err = deleteCreatedFilesystem(
+			ctx,
+			t.state,
+			t.request,
+			t.cellSelector,
+			t.factory,
+		)
 		if err != nil {
 			return err
 		}

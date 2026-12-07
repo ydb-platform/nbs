@@ -18,6 +18,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
@@ -384,14 +385,11 @@ func (t *migrateDiskTask) deleteDstDisk(
 
 	t.logInfo(ctx, execCtx, "delete dst disk")
 
-	dstZoneClient, err := t.nbsFactory.GetClient(ctx, t.request.DstZoneId)
-	if err != nil {
-		return err
-	}
-
 	if t.state.FillGeneration > 0 {
-		err := dstZoneClient.DeleteWithFillGeneration(
+		err := zones.DeleteDiskWithFillGeneration(
 			ctx,
+			t.nbsFactory,
+			t.request.DstZoneId,
 			t.request.Disk.DiskId,
 			t.state.FillGeneration,
 		)
@@ -544,12 +542,12 @@ func (t *migrateDiskTask) finishMigration(
 		logging.Info(ctx, "Overlay disk rebased for RebaseInfo %+v", rebaseInfo)
 	}
 
-	srcZoneClient, err := t.nbsFactory.GetClient(ctx, t.request.Disk.ZoneId)
-	if err != nil {
-		return err
-	}
-
-	err = srcZoneClient.Delete(ctx, t.request.Disk.DiskId)
+	err = zones.DeleteDisk(
+		ctx,
+		t.nbsFactory,
+		t.request.Disk.ZoneId,
+		t.request.Disk.DiskId,
+	)
 	if err != nil {
 		return err
 	}
