@@ -29,6 +29,7 @@ SRCS(
     service_ut_vhost_discard.cpp
     service_ut.cpp
     service_ut_copy_lifecycle.cpp
+    service_ut_update_link_on_follower.cpp
 )
 
 PEERDIR(
