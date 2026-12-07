@@ -150,9 +150,10 @@ func readS3Part(
 		options.MaxRetries,
 	)
 	if err == nil {
-		// The snapshot can be deleted during the export. Its data is deleted
-		// only after it stops being ready, so a part read before this check
-		// passes is intact.
+		// Deletion does not wait for the export to end: it marks the snapshot
+		// as deleting, and the export stops here once it sees the mark. The
+		// data of a marked snapshot is collected later, so a part read before
+		// this check passes is intact.
 		err = retryS3Call(ctx, options.MaxRetries, func() error {
 			_, err := source.CheckSnapshotReady(ctx, manifest.SnapshotID)
 			return err

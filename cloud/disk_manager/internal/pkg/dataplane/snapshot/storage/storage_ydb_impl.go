@@ -475,7 +475,13 @@ func (s *storageYDB) deletingSnapshot(
 			}
 
 			if len(state.exportTaskID) != 0 {
-				return nil, waitForSnapshotExport(ctx, state)
+				logging.Info(
+					ctx,
+					"Snapshot %v is deleting, waiting for export task %v",
+					snapshotID,
+					state.exportTaskID,
+				)
+				return nil, task_errors.NewInterruptExecutionError()
 			}
 
 			// Should be idempotent.
@@ -557,22 +563,18 @@ func (s *storageYDB) deletingSnapshot(
 	}
 
 	if len(state.exportTaskID) != 0 {
-		return nil, waitForSnapshotExport(ctx, state)
+		// The export stops once it sees the mark, and then releases the
+		// snapshot.
+		logging.Info(
+			ctx,
+			"Snapshot %v is deleting, waiting for export task %v",
+			snapshotID,
+			state.exportTaskID,
+		)
+		return nil, task_errors.NewInterruptExecutionError()
 	}
 
 	return state.toSnapshotMeta(), nil
-}
-
-// An export does not delay the deletion mark: it stops once it sees the mark
-// and then releases the snapshot.
-func waitForSnapshotExport(ctx context.Context, state snapshotState) error {
-	logging.Info(
-		ctx,
-		"Snapshot %v is deleting, waiting until export task %v stops",
-		state.id,
-		state.exportTaskID,
-	)
-	return task_errors.NewInterruptExecutionError()
 }
 
 func (s *storageYDB) GetSnapshotsToDelete(
