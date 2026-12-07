@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	protos "github.com/ydb-platform/nbs/cloud/filestore/public/api/protos"
@@ -54,4 +55,65 @@ func TestListEndpoints(t *testing.T) {
 
 	_, err = grpcClient.ListEndpoints(context.TODO(), &protos.TListEndpointsRequest{})
 	assert.NoError(t, err)
+}
+
+func TestRequestTimeoutOverride(t *testing.T) {
+	defaultTimeout := 20 * time.Second
+	overrideTimeout := 2 * time.Minute
+
+	tests := []struct {
+		name            string
+		withOverride    bool
+		override        time.Duration
+		expectedTimeout time.Duration
+	}{
+		{name: "default", expectedTimeout: defaultTimeout},
+		{name: "override", withOverride: true, override: overrideTimeout, expectedTimeout: overrideTimeout},
+		{name: "non-positive override", withOverride: true, override: 0, expectedTimeout: defaultTimeout},
+	}
+
+	for _, test := range tests {
+		for _, endpoint := range []bool{false, true} {
+			name := test.name + "/filestore"
+			if endpoint {
+				name = test.name + "/endpoint"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx := context.Background()
+				if test.withOverride {
+					ctx = WithRequestTimeout(ctx, test.override)
+				}
+
+				req := &protos.TPingRequest{Headers: &protos.THeaders{}}
+				checkDeadline := func(ctx context.Context) (response, error) {
+					deadline, ok := ctx.Deadline()
+					if !ok {
+						t.Fatal("request context has no deadline")
+					}
+					remaining := time.Until(deadline)
+					if remaining > test.expectedTimeout || remaining < test.expectedTimeout-5*time.Second {
+						t.Fatalf("unexpected deadline: remaining %v, want about %v", remaining, test.expectedTimeout)
+					}
+					return &protos.TPingResponse{}, nil
+				}
+
+				var err error
+				if endpoint {
+					client := &grpcEndpointClient{logger: NewStderrLog(LOG_DEBUG), timeout: defaultTimeout}
+					_, err = client.executeRequest(ctx, req, checkDeadline)
+				} else {
+					client := &grpcClient{logger: NewStderrLog(LOG_DEBUG), timeout: defaultTimeout}
+					_, err = client.executeRequest(ctx, req, checkDeadline)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				expectedHeader := uint32(durationToMsec(test.expectedTimeout))
+				if req.Headers.RequestTimeout != expectedHeader {
+					t.Fatalf("request timeout header is %d, want %d", req.Headers.RequestTimeout, expectedHeader)
+				}
+			})
+		}
+	}
 }

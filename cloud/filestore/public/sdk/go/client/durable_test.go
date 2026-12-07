@@ -81,3 +81,45 @@ func TestNoRetryUnretriableRequests(t *testing.T) {
 		t.Fatalf("Unexpected requests count: %d. Expected 1", requestsCount)
 	}
 }
+
+func TestRequestTimeoutOverrideAppliesToAllRetries(t *testing.T) {
+	defaultTimeout := time.Second
+	overrideTimeout := 2 * time.Minute
+	var deadlines []time.Time
+
+	client := &testClient{
+		PingHandler: func(ctx context.Context, req *protos.TPingRequest) (*protos.TPingResponse, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				t.Fatal("request context has no deadline")
+			}
+			deadlines = append(deadlines, deadline)
+			if len(deadlines) == 1 {
+				return nil, &ClientError{Code: E_REJECTED}
+			}
+			return &protos.TPingResponse{}, nil
+		},
+	}
+
+	zero := time.Duration(0)
+	durable := NewDurableClient(client, &DurableClientOpts{
+		Timeout:          &defaultTimeout,
+		TimeoutIncrement: &zero,
+	}, NewStderrLog(LOG_DEBUG))
+
+	ctx := WithRequestTimeout(context.Background(), overrideTimeout)
+	_, err := durable.Ping(ctx, &protos.TPingRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deadlines) != 2 {
+		t.Fatalf("got %d attempts, want 2", len(deadlines))
+	}
+	if deadlines[0] != deadlines[1] {
+		t.Fatalf("retry deadline changed: %v, %v", deadlines[0], deadlines[1])
+	}
+	remaining := time.Until(deadlines[0])
+	if remaining > overrideTimeout || remaining < overrideTimeout-5*time.Second {
+		t.Fatalf("unexpected retry deadline: remaining %v, want about %v", remaining, overrideTimeout)
+	}
+}

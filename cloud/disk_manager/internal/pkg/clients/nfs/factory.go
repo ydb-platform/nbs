@@ -60,6 +60,15 @@ func (f *factory) NewClient(
 	if err != nil {
 		return nil, err
 	}
+	var schemeShardOperationTimeout time.Duration
+	if len(f.config.GetSchemeShardOperationTimeout()) != 0 {
+		schemeShardOperationTimeout, err = time.ParseDuration(
+			f.config.GetSchemeShardOperationTimeout(),
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	endpoint, err := f.endpointPickers[zoneID].pickEndpoint(ctx)
 	if err != nil {
@@ -85,10 +94,11 @@ func (f *factory) NewClient(
 	}
 
 	return &client{
-		nfs:                    nfs,
-		metrics:                f.metrics,
-		sessionMetricsRegistry: f.sessionMetricsRegistry,
-		zoneID:                 zoneID,
+		nfs:                         nfs,
+		schemeShardOperationTimeout: schemeShardOperationTimeout,
+		metrics:                     f.metrics,
+		sessionMetricsRegistry:      f.sessionMetricsRegistry,
+		zoneID:                      zoneID,
 	}, nil
 }
 
