@@ -107,9 +107,9 @@ func (m *migrateSnapshotDatabaseTask) Run(
 	for {
 		// Infinite loop to synchronize state between src and dst storages.
 		// The task implies manual forceful finish, after all snapshots are migrated,
-		// because before the task can be finished, we need to ensure no new snapshots
-		// are created by disabling snapshot creation tasks.
-		// Disabling snapshot creation is error-prone, thus we should perform
+		// because before the task can be finished, we need to ensure no snapshots
+		// are created or deleted by disabling snapshot creation and deletion tasks.
+		// Disabling them is error-prone, thus we should perform
 		// it manually by disabling respective tasks in config.
 		dstSnapshots, err := m.dstStorage.ListSnapshots(ctx)
 		if err != nil {
