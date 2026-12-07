@@ -28,6 +28,21 @@ struct IServerBackend : public IStartable
     SN_METHODS(SERVICE_DECLARE_METHODS)
 
 #undef SERVICE_DECLARE_METHODS
+
+    // Stops the journalled device, so that it does not write to the storage
+    // under it. The device does not serve requests until
+    // FormatDeviceJournal, and FormatDevice is rejected with E_REJECTED.
+    // Returns E_REJECTED when the device is being formatted. Does nothing
+    // and returns S_FALSE for a device the service does not know.
+    [[nodiscard]] virtual auto StopDevice(TString deviceUUID)
+        -> NThreading::TFuture<NProto::TError> = 0;
+
+    // Wipes the journal metadata of the device and starts the device with
+    // an empty journal. A device without a journal is only restarted. Unlike
+    // FormatDevice does not check the access to the device. Does nothing and
+    // returns S_FALSE for a device the service does not know.
+    [[nodiscard]] virtual auto FormatDeviceJournal(TString deviceUUID)
+        -> NThreading::TFuture<NProto::TError> = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

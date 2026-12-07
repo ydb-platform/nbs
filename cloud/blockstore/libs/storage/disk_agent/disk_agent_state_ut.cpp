@@ -1,5 +1,7 @@
 #include "disk_agent_state.h"
 
+#include "journalled_device_server.h"
+
 #include <cloud/blockstore/config/disk.pb.h>
 #include <cloud/blockstore/libs/common/block_checksum.h>
 #include <cloud/blockstore/libs/common/caching_allocator.h>
@@ -231,7 +233,8 @@ auto CreateDiskAgentStateSpdk(TDiskAgentConfigPtr config)
         nullptr,   // rdmaTargetConfig
         TOldRequestCounters(),
         nullptr,   // multiAgentWriteHandler
-        nullptr    // backgroundThreadPool
+        nullptr,   // backgroundThreadPool
+        CreateJournalledDeviceServerProviderStub()
     );
 }
 
@@ -435,7 +438,8 @@ struct TFiles
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            CreateJournalledDeviceServerProviderStub()
         );
     }
 };
@@ -588,7 +592,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
                     : nullptr,
                 oldCounters,
                 nullptr,   // multiAgentWriteHandler
-                CreateTaskQueueStub());
+                CreateTaskQueueStub(),
+                CreateJournalledDeviceServerProviderStub());
 
             Y_DEFER
             {
@@ -687,7 +692,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            CreateJournalledDeviceServerProviderStub()
         );
 
         auto future = state.Initialize();
@@ -903,7 +909,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
                     nullptr,   // rdmaTargetConfig
                     TOldRequestCounters(),
                     nullptr,   // multiAgentWriteHandler
-                    nullptr    // backgroundThreadPool
+                    nullptr,   // backgroundThreadPool
+                    CreateJournalledDeviceServerProviderStub()
                 );
 
                 auto future = state.Initialize();
@@ -974,7 +981,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            CreateJournalledDeviceServerProviderStub()
         );
 
         auto future = state.Initialize();
@@ -1398,7 +1406,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            CreateJournalledDeviceServerProviderStub()
         );
 
         auto future = state.Initialize();
@@ -1560,7 +1569,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            CreateJournalledDeviceServerProviderStub()
         );
 
         auto future = state->Initialize();
@@ -1644,7 +1654,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            CreateJournalledDeviceServerProviderStub()
         );
 
         auto future = state->Initialize();
@@ -1728,7 +1739,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
                 nullptr,   // rdmaTargetConfig
                 TOldRequestCounters(),
                 nullptr,   // multiAgentWriteHandler
-                nullptr    // backgroundThreadPool
+                nullptr,   // backgroundThreadPool
+                CreateJournalledDeviceServerProviderStub()
             );
         };
 
@@ -2294,7 +2306,8 @@ Y_UNIT_TEST_SUITE(TDiskAgentStateTest)
             nullptr,   // rdmaTargetConfig
             TOldRequestCounters(),
             nullptr,   // multiAgentWriteHandler
-            nullptr    // backgroundThreadPool
+            nullptr,   // backgroundThreadPool
+            CreateJournalledDeviceServerProviderStub()
         );
 
         auto future = state.Initialize();

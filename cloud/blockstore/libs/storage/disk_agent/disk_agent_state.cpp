@@ -1,5 +1,6 @@
 #include "disk_agent_state.h"
 
+#include "journalled_device_server.h"
 #include "rdma_target.h"
 #include "spdk_initializer.h"
 #include "storage_initializer.h"
@@ -378,7 +379,8 @@ TDiskAgentState::TDiskAgentState(
         TRdmaTargetConfigPtr rdmaTargetConfig,
         TOldRequestCounters oldRequestCounters,
         IMultiAgentWriteHandlerPtr multiAgentWriteHandler,
-        ITaskQueuePtr backgroundThreadPool)
+        ITaskQueuePtr backgroundThreadPool,
+        IJournalledDeviceServerProviderPtr journalledDeviceServerProvider)
     : StorageConfig(std::move(storageConfig))
     , AgentConfig(std::move(agentConfig))
     , Spdk(std::move(spdk))
@@ -394,6 +396,7 @@ TDiskAgentState::TDiskAgentState(
     , RdmaTargetConfig(std::move(rdmaTargetConfig))
     , OldRequestCounters(std::move(oldRequestCounters))
     , BackgroundThreadPool(std::move(backgroundThreadPool))
+    , JournalledDeviceServerProvider(std::move(journalledDeviceServerProvider))
 {
 }
 
@@ -1009,7 +1012,37 @@ TFuture<NProto::TError> TDiskAgentState::SecureErase(
         }
     }
 
-    return device->EraseDevice(AgentConfig->GetDeviceEraseMethod())
+    const auto method = AgentConfig->GetDeviceEraseMethod();
+
+    //
+    // Stop the journalled device before the erase. The erase destroys
+    // the journal, so format the journal after the erase: that starts
+    // the journalled device with an empty one. After a failed erase
+    // the journalled device stays stopped
+    //
+
+    return JournalledDeviceServerProvider->StopJournalledDevice(uuid)
+        .Apply(
+            [device, method](const TFuture<NProto::TError>& future)
+            {
+                auto error = future.GetValue();
+                if (HasError(error)) {
+                    return MakeFuture(std::move(error));
+                }
+
+                return device->EraseDevice(method);
+            })
+        .Apply(
+            [provider = JournalledDeviceServerProvider,
+             uuid](const TFuture<NProto::TError>& future)
+            {
+                auto error = future.GetValue();
+                if (HasError(error)) {
+                    return MakeFuture(std::move(error));
+                }
+
+                return provider->FormatDeviceJournal(uuid);
+            })
         .Subscribe(std::move(onDeviceSecureEraseFinish));
 }
 

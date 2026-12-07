@@ -11,6 +11,8 @@
 
 #include <contrib/ydb/library/actors/core/actorid.h>
 
+#include <library/cpp/threading/future/future.h>
+
 #include <util/generic/hash.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
@@ -45,6 +47,20 @@ struct IJournalledDeviceServerProvider
         const NActors::TActorId& diskAgentActorId) = 0;
 
     virtual void Stop() = 0;
+
+    // Stops the journalled device before the disk agent erases the device
+    // under it: the journalled device must not flush its journal to the
+    // device that is being erased. Does nothing for a device without a
+    // journal and when the server is not running.
+    virtual NThreading::TFuture<NProto::TError> StopJournalledDevice(
+        const TString& uuid) = 0;
+
+    // Wipes the journal metadata and starts the journalled device with an
+    // empty journal. Does nothing for a device without a journal and when
+    // the server has not been started. Returns E_REJECTED for a journalled
+    // device once the server is stopped.
+    virtual NThreading::TFuture<NProto::TError> FormatDeviceJournal(
+        const TString& uuid) = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -52,5 +68,7 @@ struct IJournalledDeviceServerProvider
 IJournalledDeviceServerProviderPtr CreateJournalledDeviceServerProvider(
     TDiskAgentConfigPtr agentConfig,
     ILoggingServicePtr logging);
+
+IJournalledDeviceServerProviderPtr CreateJournalledDeviceServerProviderStub();
 
 }   // namespace NCloud::NBlockStore::NStorage

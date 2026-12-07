@@ -70,6 +70,8 @@ private:
 
     ITaskQueuePtr BackgroundThreadPool;
 
+    const IJournalledDeviceServerProviderPtr JournalledDeviceServerProvider;
+
 public:
     TDiskAgentState(
         TStorageConfigPtr storageConfig,
@@ -85,7 +87,8 @@ public:
         TRdmaTargetConfigPtr rdmaTargetConfig,
         TOldRequestCounters oldRequestCounters,
         IMultiAgentWriteHandlerPtr multiAgentWriteHandler,
-        ITaskQueuePtr backgroundThreadPool);
+        ITaskQueuePtr backgroundThreadPool,
+        IJournalledDeviceServerProviderPtr journalledDeviceServerProvider);
 
     struct TInitializeResult
     {

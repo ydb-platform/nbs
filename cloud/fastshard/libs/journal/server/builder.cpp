@@ -285,7 +285,7 @@ IStartablePtr TServerBuilder::Build()
             DeviceManager);
     }
 
-    auto service = CreateService(
+    Backend = CreateService(
         Executor,
         std::move(DeviceManager),
         std::move(factory),
@@ -296,8 +296,13 @@ IStartablePtr TServerBuilder::Build()
         ServerConfig.ListenAddress,
         std::move(Logging),
         std::move(Executor),
-        std::move(service),
+        Backend,
         std::move(ConnectionExecutors));
+}
+
+IServerBackendPtr TServerBuilder::GetBackend() const
+{
+    return Backend;
 }
 
 }   // namespace NCloud::NJournalled
