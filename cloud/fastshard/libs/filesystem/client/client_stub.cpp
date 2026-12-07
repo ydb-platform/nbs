@@ -8,7 +8,9 @@ using namespace NProto::NFastShard::NFileSystem;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-std::shared_ptr<IEndpoint> TClient::Connect(const TString& host, ui16 port)
+std::shared_ptr<IFileSystemEndpoint> TFileSystemClient::Connect(
+    const TString& host,
+    ui16 port)
 {
     Y_UNUSED(host, port);
     return nullptr;

@@ -15,10 +15,10 @@ namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class IAsyncEndpoint
+class IFileSystemAsyncEndpoint
 {
 public:
-    virtual ~IAsyncEndpoint() = default;
+    virtual ~IFileSystemAsyncEndpoint() = default;
 
     // Spawn a fiber to execute the round-trip and return its result.
     // Concurrent calls on the same endpoint are not supported; callers
@@ -27,35 +27,35 @@ public:
     Send(NProto::NFastShard::NFileSystem::TRequest req) = 0;
 };
 
-using IAsyncEndpointPtr = std::shared_ptr<IAsyncEndpoint>;
+using IFileSystemAsyncEndpointPtr = std::shared_ptr<IFileSystemAsyncEndpoint>;
 
-class IAsyncClient
+class IFileSystemAsyncClient
 {
 public:
-    virtual ~IAsyncClient() = default;
+    virtual ~IFileSystemAsyncClient() = default;
 
 public:
     // Returns a future that resolves to a connected endpoint on success,
     // or to nullptr if the connection could not be established.
-    virtual NThreading::TFuture<IAsyncEndpointPtr> Connect(
+    virtual NThreading::TFuture<IFileSystemAsyncEndpointPtr> Connect(
         const TString& host,
         ui16 port) = 0;
 };
 
-// TFuture-based wrapper around TClient. May be called from any thread.
-// Requires silk::FiberScheduler to be initialized.
-class TAsyncClient: public IAsyncClient
+// TFuture-based wrapper around TFileSystemClient. May be called from any
+// thread. Requires silk::FiberScheduler to be initialized.
+class TFileSystemAsyncClient: public IFileSystemAsyncClient
 {
 public:
-    TAsyncClient();
+    TFileSystemAsyncClient();
 
 public:
-    NThreading::TFuture<IAsyncEndpointPtr> Connect(
+    NThreading::TFuture<IFileSystemAsyncEndpointPtr> Connect(
         const TString& host,
         ui16 port) override;
 
 private:
-    std::shared_ptr<TClient> Client;
+    std::shared_ptr<TFileSystemClient> Client;
 };
 
 }   // namespace NCloud::NFastShard

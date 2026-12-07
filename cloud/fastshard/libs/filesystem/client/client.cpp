@@ -31,7 +31,7 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TEndpoint: IEndpoint
+struct TEndpoint: IFileSystemEndpoint
 {
     int Fd;
     bool Broken = false;
@@ -110,7 +110,9 @@ private:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-std::shared_ptr<IEndpoint> TClient::Connect(const TString& host, ui16 port)
+std::shared_ptr<IFileSystemEndpoint> TFileSystemClient::Connect(
+    const TString& host,
+    ui16 port)
 {
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;

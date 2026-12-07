@@ -26,7 +26,7 @@ constexpr TStringBuf FileSystemId = "fs";
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TTestAsyncEndpoint: public IAsyncEndpoint
+struct TTestAsyncEndpoint: public IFileSystemAsyncEndpoint
 {
     TPromise<TResponse> Response;
     TRequest Req;
@@ -85,16 +85,18 @@ struct TConnInfo
     ui16 Port = 0;
 };
 
-struct TTestAsyncClient: public IAsyncClient
+struct TTestAsyncClient: public IFileSystemAsyncClient
 {
-    TDeque<TPromise<IAsyncEndpointPtr>> Endpoints;
+    TDeque<TPromise<IFileSystemAsyncEndpointPtr>> Endpoints;
     TDeque<TConnInfo> ConnInfos;
     TAdaptiveLock Lock;
 
-    TFuture<IAsyncEndpointPtr> Connect(const TString& host, ui16 port) override
+    TFuture<IFileSystemAsyncEndpointPtr> Connect(
+        const TString& host,
+        ui16 port) override
     {
         auto g = Guard(Lock);
-        Endpoints.push_back(NewPromise<IAsyncEndpointPtr>());
+        Endpoints.push_back(NewPromise<IFileSystemAsyncEndpointPtr>());
         ConnInfos.push_back({host, port});
         return Endpoints.back();
     }

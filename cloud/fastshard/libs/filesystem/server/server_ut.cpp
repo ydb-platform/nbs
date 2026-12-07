@@ -97,7 +97,7 @@ int LoopbackConnectFiber(THostParam* p) noexcept
     TServerFixture fixture;
     fixture.StartServer(shard);
 
-    TClient client;
+    TFileSystemClient client;
     auto endpoint = client.Connect(p->Host, fixture.Port);
     EXPECT_NE(endpoint, nullptr) << "connect to " << p->Host;
 
@@ -132,7 +132,7 @@ TEST(ServerTest, CreateNodeAndGetAttr)
             TServerFixture fixture;
             fixture.StartServer(shard);
 
-            TClient client;
+            TFileSystemClient client;
             auto endpoint = client.Connect("localhost", fixture.Port);
 
             // CreateNode
@@ -178,7 +178,7 @@ TEST(ServerTest, ClientReportsErrorWhenConnectionBreaks)
             TServerFixture fixture;
             fixture.StartServer(shard);
 
-            TClient client;
+            TFileSystemClient client;
             auto endpoint = client.Connect("localhost", fixture.Port);
             EXPECT_NE(endpoint, nullptr);
 
@@ -230,7 +230,7 @@ TEST(ServerTest, UnknownShardReturnsEmptyResponse)
             TServerFixture fixture;
             fixture.StartServer(shard);
 
-            TClient client;
+            TFileSystemClient client;
             auto endpoint = client.Connect("localhost", fixture.Port);
 
             TRequest req;
@@ -281,7 +281,7 @@ TEST(ServerTest, AsyncClientCreateNodeAndGetAttr)
     TServerFixture fixture;
     fixture.StartServer(shard);
 
-    TAsyncClient client;
+    TFileSystemAsyncClient client;
     auto endpoint =
         client.Connect("localhost", fixture.Port).ExtractValue(WaitTimeout);
     EXPECT_NE(endpoint, nullptr);
@@ -318,7 +318,7 @@ TEST(ServerTest, AsyncClientUnknownShardReturnsError)
     TServerFixture fixture;
     fixture.StartServer(shard);
 
-    TAsyncClient client;
+    TFileSystemAsyncClient client;
     auto endpoint =
         client.Connect("localhost", fixture.Port).ExtractValue(WaitTimeout);
     EXPECT_NE(endpoint, nullptr);

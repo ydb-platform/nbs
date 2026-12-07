@@ -274,7 +274,7 @@ private:
                     *Logging,
                     ProfileLog,
                     Timer,
-                    std::make_shared<NFastShard::TAsyncClient>());
+                    std::make_shared<NFastShard::TFileSystemAsyncClient>());
             }
         }
 

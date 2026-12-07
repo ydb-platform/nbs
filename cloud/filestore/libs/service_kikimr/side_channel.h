@@ -42,6 +42,6 @@ ISideChannelPtr CreateTCPSideChannel(
     ILoggingService& logging,
     IProfileLogPtr profileLog,
     ITimerPtr timer,
-    std::shared_ptr<NFastShard::IAsyncClient> client);
+    std::shared_ptr<NFastShard::IFileSystemAsyncClient> client);
 
 }   // namespace NCloud::NFileStore

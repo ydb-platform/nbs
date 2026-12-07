@@ -25,7 +25,7 @@ namespace {
 
 struct TSendParams
 {
-    std::shared_ptr<IEndpoint> Endpoint;
+    std::shared_ptr<IFileSystemEndpoint> Endpoint;
     std::unique_ptr<TRequest> Request;
     NThreading::TPromise<TResponse> Promise;
 };
@@ -42,11 +42,11 @@ int SendFiberMain(TSendParams* params) noexcept
 ////////////////////////////////////////////////////////////////////////////////
 // Async endpoint.
 
-struct TAsyncEndpoint: IAsyncEndpoint
+struct TAsyncEndpoint: IFileSystemAsyncEndpoint
 {
-    std::shared_ptr<IEndpoint> Endpoint;
+    std::shared_ptr<IFileSystemEndpoint> Endpoint;
 
-    explicit TAsyncEndpoint(std::shared_ptr<IEndpoint> ep)
+    explicit TAsyncEndpoint(std::shared_ptr<IFileSystemEndpoint> ep)
         : Endpoint(std::move(ep))
     {}
 
@@ -84,10 +84,10 @@ struct TAsyncEndpoint: IAsyncEndpoint
 
 struct TConnectParams
 {
-    std::weak_ptr<TClient> Client;
+    std::weak_ptr<TFileSystemClient> Client;
     TString Host;
     ui16 Port;
-    NThreading::TPromise<IAsyncEndpointPtr> Promise;
+    NThreading::TPromise<IFileSystemAsyncEndpointPtr> Promise;
 };
 
 static_assert(sizeof(TConnectParams) <= silk::FIBER_PARAMETERS_SIZE);
@@ -115,15 +115,16 @@ int ConnectFiberMain(TConnectParams* params) noexcept
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TAsyncClient::TAsyncClient()
-    : Client(std::make_shared<TClient>())
+TFileSystemAsyncClient::TFileSystemAsyncClient()
+    : Client(std::make_shared<TFileSystemClient>())
 {}
 
-NThreading::TFuture<IAsyncEndpointPtr> TAsyncClient::Connect(
+NThreading::TFuture<IFileSystemAsyncEndpointPtr>
+TFileSystemAsyncClient::Connect(
     const TString& host,
     ui16 port)
 {
-    auto promise = NThreading::NewPromise<IAsyncEndpointPtr>();
+    auto promise = NThreading::NewPromise<IFileSystemAsyncEndpointPtr>();
     auto future = promise.GetFuture();
 
     int r = FiberScheduler::run(

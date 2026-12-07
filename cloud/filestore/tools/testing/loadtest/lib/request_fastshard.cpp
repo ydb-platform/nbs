@@ -76,8 +76,8 @@ private:
     const ui64 InitialFileSize;
     TCountLimiterPtr CountLimiter;
 
-    TClient Client;
-    TDeque<std::shared_ptr<IEndpoint>> Endpoints;
+    TFileSystemClient Client;
+    TDeque<std::shared_ptr<IFileSystemEndpoint>> Endpoints;
     TAdaptiveLock EndpointsLock;
 
     TVector<std::pair<ui64, NProto::EAction>> Actions;
@@ -188,7 +188,7 @@ private:
             return;
         }
 
-        std::shared_ptr<IEndpoint> e;
+        std::shared_ptr<IFileSystemEndpoint> e;
         with_lock (ptr->EndpointsLock) {
             Y_ABORT_UNLESS(ptr->Endpoints.size());
             e = std::move(ptr->Endpoints.back());
