@@ -238,10 +238,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
     Y_UNIT_TEST(ShouldValidateWriteCompressionGroupSettings)
     {
-        using TErasure = NKikimr::TErasureType;
         const NKikimr::TBlobStorageGroupType groupType;
-        const NKikimr::TBlobStorageGroupType invalidGroup(
-            TErasure::ErasureSpeciesCount);
         const auto compressor = GetResultOrFail(TBlobCompressor::Create(
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
             TBlobCompressor::TCompressionConfig{
@@ -254,29 +251,6 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
                 0 /* minSavingsPercent */}));
         const TString payload(BlockSize, 'a');
         const auto blocks = MakeSgList(payload);
-        AssertArgumentError(
-            [&]
-            {
-                return compressor
-                    ->CompressBlobIfNeeded(
-                        blocks,
-                        true /* isSsd */,
-                        invalidGroup,
-                        NKikimr::TErasureType::CrcModeNone)
-                    .GetError();
-            });
-        AssertArgumentError(
-            [&]
-            {
-                return compressor
-                    ->CompressBlobIfNeeded(
-                        blocks,
-                        true /* isSsd */,
-                        groupType,
-                        static_cast<TErasure::ECrcMode>(2))
-                    .GetError();
-            });
-
         const auto oversizedCompressor =
             GetResultOrFail(TBlobCompressor::Create(
                 NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,

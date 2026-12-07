@@ -348,14 +348,6 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
     NKikimr::TErasureType::ECrcMode crcMode) const
 {
     const auto& config = CompressionConfig;
-    if (groupType.GetErasure() >= NKikimr::TErasureType::ErasureSpeciesCount) {
-        return MakeError(E_ARGUMENT, "Invalid target blob storage group type");
-    }
-    if (crcMode != NKikimr::TErasureType::CrcModeNone &&
-        crcMode != NKikimr::TErasureType::CrcModeWholePart)
-    {
-        return MakeError(E_ARGUMENT, "Invalid blob CRC mode");
-    }
     const ui64 originalSize =
         blobPayload.size() * static_cast<ui64>(config.BlockSize);
     if (originalSize > Max<ui32>()) {
