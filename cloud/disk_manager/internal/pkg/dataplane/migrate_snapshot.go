@@ -191,8 +191,6 @@ func (t *migrateSnapshotTask) Cancel(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	// The destination row is left for the next attempt. If the snapshot is
-	// deleted, dataplane.MigrateSnapshotDatabaseTask marks the row as deleting.
 	return nil
 }
 
