@@ -117,7 +117,8 @@ TPartitionActor::TPartitionActor(
                 PartitionConfig.GetBlockSize(),
                 Config->GetMergedBlobsCompressionChunkSize(),
                 Config->GetHugeBlobSlotSizes(),
-                static_cast<ui32>(NKikimr::TDiskBlob::HeaderSize),
+                static_cast<ui32>(NKikimr::TDiskBlob::GetBlobHeaderSize(
+                    NKikimr::EBlobHeaderMode::OLD_HEADER)),
                 Config->GetMinHugeBlobPartSizeHDD(),
                 Config->GetMinHugeBlobPartSizeSSD(),
                 Config->GetMergedBlobsCompressionMinSavingsPercent()});

@@ -328,9 +328,6 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlobIfNeeded(
     NKikimr::TErasureType::ECrcMode crcMode) const
 {
     const auto& config = CompressionConfig;
-    if (groupType.GetErasure() >= NKikimr::TErasureType::ErasureSpeciesCount) {
-        return MakeError(E_ARGUMENT, "Invalid target blob storage group type");
-    }
     if (crcMode != NKikimr::TErasureType::CrcModeNone &&
         crcMode != NKikimr::TErasureType::CrcModeWholePart)
     {
