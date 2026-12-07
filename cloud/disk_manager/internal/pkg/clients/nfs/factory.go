@@ -2,6 +2,7 @@ package nfs
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/auth"
@@ -30,6 +31,29 @@ type TlsConfigProvider = nfs_client.TlsConfigProvider
 func (f *factory) HasZone(zoneID string) bool {
 	_, ok := f.config.GetZones()[zoneID]
 	return ok
+}
+
+func parseFilestoreControlRequestsTimeout(value string) (time.Duration, error) {
+	if value == "" {
+		return 0, nil
+	}
+
+	timeout, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf(
+			"invalid FilestoreControlRequestsTimeout %q: %w",
+			value,
+			err,
+		)
+	}
+	if timeout < 0 {
+		return 0, fmt.Errorf(
+			"FilestoreControlRequestsTimeout %q must be non-negative",
+			value,
+		)
+	}
+
+	return timeout, nil
 }
 
 func (f *factory) NewClient(
@@ -65,6 +89,12 @@ func (f *factory) NewClient(
 	if err != nil {
 		return nil, err
 	}
+	filestoreControlRequestsTimeout, err := parseFilestoreControlRequestsTimeout(
+		f.config.GetFilestoreControlRequestsTimeout(),
+	)
+	if err != nil {
+		return nil, err
+	}
 
 	endpoint, err := f.endpointPickers[zoneID].pickEndpoint(ctx)
 	if err != nil {
@@ -90,10 +120,11 @@ func (f *factory) NewClient(
 	}
 
 	return &client{
-		nfs:                    nfs,
-		metrics:                f.metrics,
-		sessionMetricsRegistry: f.sessionMetricsRegistry,
-		zoneID:                 zoneID,
+		nfs:                             nfs,
+		filestoreControlRequestsTimeout: filestoreControlRequestsTimeout,
+		metrics:                         f.metrics,
+		sessionMetricsRegistry:          f.sessionMetricsRegistry,
+		zoneID:                          zoneID,
 	}, nil
 }
 

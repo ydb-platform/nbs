@@ -30,7 +30,8 @@ func (client *durableClient) executeRequest(
 	call func(ctx context.Context) (response, error),
 ) (response, error) {
 
-	ctx, cancel := context.WithTimeout(ctx, client.timeout)
+	timeout := getRequestTimeout(ctx, client.timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	retryCount := 1
@@ -69,7 +70,7 @@ func (client *durableClient) executeRequest(
 			requestName(req),
 			requestDetails(req),
 			retryCount,
-			client.timeout,
+			timeout,
 			err,
 		)
 
@@ -438,7 +439,8 @@ func (client *durableEndpointClient) executeRequest(
 	call func(ctx context.Context) (response, error),
 ) (response, error) {
 
-	ctx, cancel := context.WithTimeout(ctx, client.timeout)
+	timeout := getRequestTimeout(ctx, client.timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	retryCount := 1
@@ -478,7 +480,7 @@ func (client *durableEndpointClient) executeRequest(
 			requestName(req),
 			requestDetails(req),
 			retryCount,
-			client.timeout,
+			timeout,
 			err,
 		)
 
