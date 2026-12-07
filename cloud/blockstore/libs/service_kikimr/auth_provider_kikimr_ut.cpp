@@ -347,6 +347,50 @@ Y_UNIT_TEST_SUITE(TKikimrAuthProviderTest)
         const auto& response = future.GetValue(TDuration::Seconds(5));
         UNIT_ASSERT_EQUAL(response.GetError().GetCode(), E_REJECTED);
     }
+
+    Y_UNIT_TEST(ShouldRequireGetForLinkStatusOnVolume)
+    {
+        auto authorizer = std::make_unique<TTestAuthorizerActor>();
+        authorizer->AuthorizeHandler = [](const auto& ev)
+        {
+            UNIT_ASSERT_EQUAL(
+                ev->Get()->Permissions,
+                CreatePermissionList({EPermission::Get}));
+            return std::make_unique<bool>(ev->Get()->Token == "with-get");
+        };
+
+        auto actorSystem = MakeIntrusive<TTestActorSystem>();
+        actorSystem->RegisterTestAuthorizer(std::move(authorizer));
+        auto backend = std::make_shared<TTestService>();
+        ui32 calls = 0;
+        backend->ExecuteActionHandler = [&](const auto&)
+        {
+            ++calls;
+            return MakeFuture<NProto::TExecuteActionResponse>();
+        };
+        auto service =
+            CreateAuthService(backend, CreateKikimrAuthProvider(actorSystem));
+        auto lookup = [&](const TString& token)
+        {
+            auto request = std::make_shared<NProto::TExecuteActionRequest>();
+            request->SetAction("getlinkstatusonvolume");
+            request->MutableHeaders()->SetCellId("cell-b");
+            auto* internal = request->MutableHeaders()->MutableInternal();
+            internal->SetRequestSource(NProto::SOURCE_SECURE_CONTROL_CHANNEL);
+            internal->SetAuthToken(token);
+
+            auto future = service->ExecuteAction(
+                MakeIntrusive<TCallContext>(),
+                std::move(request));
+            actorSystem->DispatchEvents(TDuration::Zero());
+            return future.GetValue(TDuration::Zero()).GetError().GetCode();
+        };
+
+        UNIT_ASSERT_VALUES_EQUAL(E_UNAUTHORIZED, lookup("without-get"));
+        UNIT_ASSERT_VALUES_EQUAL(0, calls);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, lookup("with-get"));
+        UNIT_ASSERT_VALUES_EQUAL(1, calls);
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NServer
