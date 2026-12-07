@@ -34,6 +34,7 @@ RECURSE_FOR_TESTS(
     loadtest
     profile_log
     range_id_hasher
+    rdma
     registration
     scheme_cache
     service
