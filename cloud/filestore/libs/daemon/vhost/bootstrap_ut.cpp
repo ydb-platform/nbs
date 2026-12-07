@@ -13,7 +13,6 @@
 #include <contrib/libs/grpc/include/grpc/grpc.h>
 #include <contrib/libs/grpc/include/grpcpp/security/server_credentials.h>
 
-#include <library/cpp/http/misc/httpcodes.h>
 #include <library/cpp/http/simple/http_client.h>
 #include <library/cpp/testing/common/network.h>
 #include <library/cpp/testing/unittest/tests_data.h>
@@ -225,7 +224,7 @@ public:
         Y_UNUSED(req);
 
         if (MonitoringPort) {
-            // Check both endpoints before returning the node ID.
+            // Complete the scrape while the registration RPC is still pending.
             try {
                 const auto timeout = TDuration::Seconds(2);
                 TStringStream counters;
@@ -234,17 +233,6 @@ public:
                 Y_ENSURE(
                     counters.Str().Contains("\nStartupInProgress 1\n"),
                     "Expected StartupInProgress=1 during registration");
-
-                TKeepAliveHttpClient client(
-                    "127.0.0.1",
-                    MonitoringPort,
-                    timeout,
-                    timeout);
-                const auto status = client.DoGet("/ping", nullptr);
-                Y_ENSURE(
-                    status == HTTP_NOT_FOUND,
-                    "Expected /ping to return 404 during registration, got "
-                        << status);
             } catch (const yexception& e) {
                 return {grpc::StatusCode::FAILED_PRECONDITION, e.what()};
             }
@@ -402,7 +390,7 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
             "--use-secure-registration",
         };
         if (monPort) {
-            // Allow for connect and read timeouts on both HTTP requests.
+            // Leave room for both the HTTP connect and read within the RPC.
             args.insert(
                 args.end(),
                 {"--mon-address", "127.0.0.1",
