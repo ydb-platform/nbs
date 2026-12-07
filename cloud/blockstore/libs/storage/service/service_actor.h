@@ -30,6 +30,7 @@
 #include <contrib/ydb/library/actors/core/log.h>
 #include <contrib/ydb/library/actors/core/mon.h>
 
+#include <util/generic/hash.h>
 #include <util/stream/output.h>
 
 namespace NCloud::NBlockStore::NStorage {
@@ -57,6 +58,11 @@ private:
     TSharedServiceCountersPtr SharedCounters;
 
     TServiceState State;
+
+    // Registered Volume actor IDs by disk ID, independent of client sessions.
+    // Primary and shadow disk IDs can refer to the same actor.
+    THashMap<TString, NActors::TActorId> RegisteredVolumeActors;
+
     std::shared_ptr<NKikimr::TTabletCountersBase> Counters;
 
     TPingMetrics ReadWriteCounters;
@@ -215,8 +221,8 @@ private:
         const TEvService::TEvRunVolumesLivenessCheckResponse::TPtr& ev,
         const NActors::TActorContext& ctx);
 
-    void HandleListMountedVolumes(
-        const TEvServicePrivate::TEvListMountedVolumesRequest::TPtr& ev,
+    void HandleListLocalVolumeActors(
+        const TEvServicePrivate::TEvListLocalVolumeActorsRequest::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void HandleSetVhostDiscardFlagRequest(

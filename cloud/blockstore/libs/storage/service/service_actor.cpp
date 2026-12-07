@@ -183,6 +183,7 @@ void TServiceActor::HandleRegisterVolume(
     auto volume = State.GetOrAddVolume(msg->DiskId);
     volume->TabletId = msg->TabletId;
     volume->VolumeInfo = msg->Config;
+    RegisteredVolumeActors[msg->DiskId] = ev->Sender;
 }
 
 void TServiceActor::HandleVolumeConfigUpdated(
@@ -209,9 +210,19 @@ void TServiceActor::HandleUnregisterVolume(
     Y_UNUSED(ctx);
 
     const auto& msg = ev->Get();
+
     auto volume = State.GetVolume(msg->DiskId);
     if (volume && !volume->VolumeSessionActor) {
         State.RemoveVolume(std::move(volume));
+    }
+
+    const auto registration = RegisteredVolumeActors.find(msg->DiskId);
+    if (registration != RegisteredVolumeActors.end()) {
+        // Ignore unregister from an actor replaced by a newer registration
+        // for the same disk ID.
+        if (registration->second == ev->Sender) {
+            RegisteredVolumeActors.erase(registration);
+        }
     }
 }
 
@@ -319,8 +330,8 @@ STFUNC(TServiceActor::StateWork)
             HandleRunVolumesLivenessCheckResponse);
 
         HFunc(
-            TEvServicePrivate::TEvListMountedVolumesRequest,
-            HandleListMountedVolumes);
+            TEvServicePrivate::TEvListLocalVolumeActorsRequest,
+            HandleListLocalVolumeActors);
 
         HFunc(
             TEvService::TEvSetVhostDiscardFlagRequest,

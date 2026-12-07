@@ -111,6 +111,10 @@ public:
     }
 
     ui32 GetVolatileThrottlingVersion() const;
+
+    // Update the accepted delivery version without resetting throttling state.
+    void SetVolatileThrottlingVersion(ui32 volatileVersion);
+
     const NProto::TVolumeThrottlingRule& GetVolatileThrottlingRule() const;
     NProto::TVolumePerformanceProfile GetCurrentPerformanceProfile() const;
 

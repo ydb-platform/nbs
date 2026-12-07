@@ -8,6 +8,8 @@
 #include <contrib/ydb/library/actors/core/actorid.h>
 #include <contrib/ydb/library/actors/core/events.h>
 
+#include <memory>
+
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
@@ -16,6 +18,9 @@ using namespace NActors;
 
 struct TEvVolumeThrottlingManager
 {
+    using TVolumeThrottlingConfigPtr =
+        std::shared_ptr<const NProto::TVolumeThrottlingConfig>;
+
     struct TUpdateVolumeThrottlingConfigRequest
     {
         NProto::TVolumeThrottlingConfig ThrottlingConfig;
@@ -28,7 +33,8 @@ struct TEvVolumeThrottlingManager
 
     struct TVolumeThrottlingConfigNotification
     {
-        NProto::TVolumeThrottlingConfig Config;
+        // non-null
+        TVolumeThrottlingConfigPtr Config;
     };
 
     enum EEvents

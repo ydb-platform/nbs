@@ -129,7 +129,7 @@ struct TVolumeThrottlingPolicy::TImpl
     const NProto::TVolumePerformanceProfile OriginalConfig;
     const NProto::TVolumePerformanceProfile Config;
     const ui32 PolicyVersion;
-    const ui32 VolatileVersion;
+    ui32 VolatileVersion;
     const TDuration MaxDelay;
     const ui32 MaxWriteCostMultiplier;
     const ui64 DefaultPostponedRequestWeight;
@@ -628,6 +628,11 @@ const NProto::TVolumePerformanceProfile& TVolumeThrottlingPolicy::GetConfig() co
 ui32 TVolumeThrottlingPolicy::GetVolatileThrottlingVersion() const
 {
     return Impl->VolatileVersion;
+}
+
+void TVolumeThrottlingPolicy::SetVolatileThrottlingVersion(ui32 volatileVersion)
+{
+    Impl->VolatileVersion = volatileVersion;
 }
 
 const NProto::TVolumeThrottlingRule& TVolumeThrottlingPolicy::GetVolatileThrottlingRule() const {
