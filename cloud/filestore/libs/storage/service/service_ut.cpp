@@ -3288,7 +3288,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
             UNIT_ASSERT_VALUES_EQUAL(2, runtime.GetCounter(TEvIndexTablet::EvAddDataRequest));
             UNIT_ASSERT_VALUES_EQUAL(1, runtime.GetCounter(TEvIndexTabletPrivate::EvAddBlobRequest));
             UNIT_ASSERT_VALUES_EQUAL(0, runtime.GetCounter(TEvIndexTabletPrivate::EvWriteBlobRequest));
-            UNIT_ASSERT_VALUES_EQUAL(1, runtime.GetCounter(TEvService::EvWriteDataResponse));
+            UNIT_ASSERT_VALUES_EQUAL(0, runtime.GetCounter(TEvService::EvWriteDataResponse));
             UNIT_ASSERT_VALUES_EQUAL(expectedPutCount, putRequestCount);
             // clang-format on
             runtime.ClearCounters();
@@ -3699,7 +3699,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         auto& runtime = env.GetRuntime();
         // clang-format off
         UNIT_ASSERT_VALUES_EQUAL(2, runtime.GetCounter(TEvIndexTablet::EvGenerateBlobIdsResponse));
-        UNIT_ASSERT_VALUES_EQUAL(1, runtime.GetCounter(TEvService::EvWriteDataResponse));
+        UNIT_ASSERT_VALUES_EQUAL(0, runtime.GetCounter(TEvService::EvWriteDataResponse));
         // clang-format on
         runtime.ClearCounters();
     }
@@ -3773,7 +3773,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         // clang-format off
         UNIT_ASSERT_VALUES_EQUAL(2, runtime.GetCounter(TEvIndexTablet::EvAddDataResponse));
         UNIT_ASSERT_VALUES_EQUAL(2, runtime.GetCounter(TEvIndexTablet::EvGenerateBlobIdsResponse));
-        UNIT_ASSERT_VALUES_EQUAL(3, runtime.GetCounter(TEvService::EvWriteDataResponse));
+        UNIT_ASSERT_VALUES_EQUAL(2, runtime.GetCounter(TEvService::EvWriteDataResponse));
         // clang-format on
 
         // TEvGet fails
@@ -3819,7 +3819,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         // clang-format off
         UNIT_ASSERT_VALUES_EQUAL(0, runtime.GetCounter(TEvIndexTablet::EvAddDataResponse));
         UNIT_ASSERT_VALUES_EQUAL(2, runtime.GetCounter(TEvIndexTablet::EvGenerateBlobIdsResponse));
-        UNIT_ASSERT_VALUES_EQUAL(3, runtime.GetCounter(TEvService::EvWriteDataResponse));
+        UNIT_ASSERT_VALUES_EQUAL(2, runtime.GetCounter(TEvService::EvWriteDataResponse));
         UNIT_ASSERT_VALUES_EQUAL(1, evPuts);
         // clang-format on
 
@@ -3905,6 +3905,119 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
                 0,
                 subgroup->GetCounter("Count")->GetAtomic());
         }
+    }
+
+    PARAMETRIZED_TEST(ShouldCalculateChecksumsForThreeStageAndFallbackWrites)
+    {
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetThreeStageWriteThreshold(1);
+        storageConfig.SetBlockChecksumsInProfileLogEnabled(true);
+
+        const auto profileLog = std::make_shared<TTestProfileLog>();
+        TTestEnv env({}, storageConfig, {}, profileLog);
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+        const TString fs = "test";
+        service.CreateFileStore(
+            fs,
+            1'000,
+            DefaultBlockSize,
+            NProto::STORAGE_MEDIA_SSD);
+
+        auto headers = service.InitSession(fs, "client");
+        const ui64 nodeId =
+            service
+                .CreateNode(headers, TCreateNodeArgs::File(RootNodeId, "file"))
+                ->Record.GetNode()
+                .GetId();
+        const ui64 handle =
+            service
+                .CreateHandle(headers, fs, nodeId, "", TCreateHandleArgs::RDWR)
+                ->Record.GetHandle();
+
+        const auto requestType =
+            static_cast<ui32>(EFileStoreRequest::WriteData);
+        const auto assertChecksummedWriteRecords = [&](size_t begin)
+        {
+            const auto& records = profileLog->Requests[requestType];
+            for (size_t i = begin; i < records.size(); ++i) {
+                const auto& request = records[i].Request;
+                UNIT_ASSERT_VALUES_EQUAL(1, request.RangesSize());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    1,
+                    request.GetRanges(0).BlockChecksumsSize());
+            }
+        };
+
+        // Three-stage path: GenerateBlobIds -> BlobStorage -> AddData.
+        const auto data = GenerateValidateData(DefaultBlockSize);
+        service.WriteData(headers, fs, nodeId, handle, 0, data);
+        auto readDataResult =
+            service.ReadData(headers, fs, nodeId, handle, 0, data.size());
+        UNIT_ASSERT_VALUES_EQUAL(data, readDataResult->Record.GetBuffer());
+
+        const auto threeStageWriteRecords =
+            profileLog->Requests[requestType].size();
+        UNIT_ASSERT_VALUES_EQUAL(1, threeStageWriteRecords);
+        assertChecksummedWriteRecords(0);
+
+        NProto::TError error;
+        error.SetCode(E_REJECTED);
+        env.GetRuntime().SetEventFilter(
+            [&](auto& runtime, auto& event)
+            {
+                Y_UNUSED(runtime);
+                if (event->GetTypeRewrite() ==
+                    TEvIndexTablet::EvAddDataResponse)
+                {
+                    auto* msg = event->template Get<
+                        TEvIndexTablet::TEvAddDataResponse>();
+                    msg->Record.MutableError()->CopyFrom(error);
+                }
+                return false;
+            });
+
+        // The AddData error switches the actor to regular WriteData.
+        service.WriteData(headers, fs, nodeId, handle, DefaultBlockSize, data);
+        readDataResult = service.ReadData(
+            headers,
+            fs,
+            nodeId,
+            handle,
+            DefaultBlockSize,
+            data.size());
+        UNIT_ASSERT_VALUES_EQUAL(data, readDataResult->Record.GetBuffer());
+
+        const auto fallbackWriteRecords =
+            profileLog->Requests[requestType].size();
+        // One record is emitted by TWriteDataActor and one by the tablet.
+        UNIT_ASSERT_VALUES_EQUAL(
+            threeStageWriteRecords + 2,
+            fallbackWriteRecords);
+        assertChecksummedWriteRecords(threeStageWriteRecords);
+
+        // UpdateStats obtains the value from TInFlightRequestStorage. Both
+        // the successful three-stage write and the fallback must have erased
+        // their main requests by this point.
+        env.GetRuntime().AdvanceCurrentTime(TDuration::Seconds(15));
+        env.GetRuntime().DispatchEvents({}, TDuration::Seconds(1));
+
+        auto inFlightRequestCounter =
+            env.GetRuntime()
+                .GetAppData(nodeIdx)
+                .Counters->FindSubgroup("counters", "filestore")
+                ->FindSubgroup("component", "service")
+                ->GetCounter("InFlightRequestCount", false);
+        UNIT_ASSERT_VALUES_EQUAL(0, inFlightRequestCounter->GetAtomic());
+
+        auto completedWithLogData =
+            env.GetRuntime()
+                .GetAppData(nodeIdx)
+                .Counters->FindSubgroup("counters", "filestore")
+                ->FindSubgroup("component", "service")
+                ->GetCounter("CompletedRequestCountWithLogData", true);
+        UNIT_ASSERT_GE(completedWithLogData->GetAtomic(), 2);
     }
 
     PARAMETRIZED_TEST(ShouldThrottleMultipleStageReadsAndWrites)
@@ -5062,7 +5175,9 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
     void TestZeroCopyWrite(
         const NProto::TStorageConfig& config,
         ui64 offset,
-        const std::vector<ui64>& iovecSizes)
+        const std::vector<ui64>& iovecSizes,
+        bool expectCopiedExternalPayload = false,
+        bool forceThreeStageFallback = false)
     {
         TTestEnv env({}, config);
 
@@ -5099,7 +5214,54 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
             writeIovecs.push_back(GenerateValidateData(iovecSizes[i], i));
             readIovecs.emplace_back(iovecSizes[i], '\0');
         }
+
+        bool copiedExternalPayloadSeen = false;
+        if (expectCopiedExternalPayload || forceThreeStageFallback) {
+            env.GetRuntime().SetEventFilter(
+                [&](auto&, auto& event)
+                {
+                    if (forceThreeStageFallback &&
+                        event->GetTypeRewrite() ==
+                            TEvIndexTablet::EvAddDataResponse)
+                    {
+                        auto* response = event->template Get<
+                            TEvIndexTablet::TEvAddDataResponse>();
+                        response->Record.MutableError()->SetCode(E_REJECTED);
+                    }
+
+                    if (expectCopiedExternalPayload &&
+                        !copiedExternalPayloadSeen &&
+                        event->GetTypeRewrite() ==
+                            TEvService::EvWriteDataRequest)
+                    {
+                        auto* request = event->template Get<
+                            TEvService::TEvWriteDataRequest>();
+                        if (request->GetPayloadCount() == 1) {
+                            auto it = request->GetPayload(0).Begin();
+                            UNIT_ASSERT(it.Valid());
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                dataSize,
+                                it.ContiguousSize());
+                            for (const auto& buffer: writeIovecs) {
+                                if (!buffer.empty()) {
+                                    UNIT_ASSERT(
+                                        buffer.data() != it.ContiguousData());
+                                }
+                            }
+                            ++it;
+                            UNIT_ASSERT(!it.Valid());
+                            copiedExternalPayloadSeen = true;
+                        }
+                    }
+
+                    return false;
+                });
+        }
+
         service.WriteData(headers, fs, nodeId, handle, offset, writeIovecs);
+        if (expectCopiedExternalPayload) {
+            UNIT_ASSERT(copiedExternalPayloadSeen);
+        }
         auto readDataResult = service.ReadData(
             headers,
             fs,
@@ -5212,24 +5374,47 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         TestZeroCopyWrite(storageConfig, 0, iovecSizes);
     }
 
-    PARAMETRIZED_TEST(TestAlignedZeroCopyWriteFallbackWithExternalPayload)
+    PARAMETRIZED_TEST(TestAlignedZeroCopyWriteCopiesExternalPayload)
     {
         storageConfig.SetThreeStageWriteEnabled(false);
         storageConfig.SetUnalignedThreeStageWriteEnabled(false);
         storageConfig.SetZeroCopyWriteEnabled(true);
         storageConfig.SetExternalWriteDataPayloadEnabled(true);
         storageConfig.SetExternalReadDataPayload(true);
-        TestZeroCopyWrite(storageConfig, 4_KB, std::vector<ui64>(64, 4_KB));
+        TestZeroCopyWrite(
+            storageConfig,
+            4_KB,
+            std::vector<ui64>(64, 4_KB),
+            true /* expectCopiedExternalPayload */);
     }
 
-    PARAMETRIZED_TEST(TestUnalignedZeroCopyWriteFallbackWithExternalPayload)
+    PARAMETRIZED_TEST(TestUnalignedZeroCopyWriteCopiesExternalPayload)
     {
         storageConfig.SetThreeStageWriteEnabled(true);
         storageConfig.SetUnalignedThreeStageWriteEnabled(false);
         storageConfig.SetZeroCopyWriteEnabled(true);
         storageConfig.SetExternalWriteDataPayloadEnabled(true);
         storageConfig.SetExternalReadDataPayload(true);
-        TestZeroCopyWrite(storageConfig, 111, std::vector<ui64>(64, 4_KB));
+        TestZeroCopyWrite(
+            storageConfig,
+            111,
+            std::vector<ui64>(64, 4_KB),
+            true /* expectCopiedExternalPayload */);
+    }
+
+    PARAMETRIZED_TEST(TestThreeStageWriteFallbackCopiesExternalPayload)
+    {
+        storageConfig.SetThreeStageWriteEnabled(true);
+        storageConfig.SetUnalignedThreeStageWriteEnabled(true);
+        storageConfig.SetZeroCopyWriteEnabled(true);
+        storageConfig.SetExternalWriteDataPayloadEnabled(true);
+        storageConfig.SetExternalReadDataPayload(true);
+        TestZeroCopyWrite(
+            storageConfig,
+            0,
+            std::vector<ui64>(64, 4_KB),
+            true /* expectCopiedExternalPayload */,
+            true /* forceThreeStageFallback */);
     }
 
     PARAMETRIZED_TEST(TestZeroCopyWriteWithEmptyIovecs)

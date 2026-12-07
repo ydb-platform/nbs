@@ -25,7 +25,8 @@ class TWriteDataActorPool final: public TWorkerActorPool
 public:
     TWriteDataActorPool(
         IProfileLogPtr profileLog,
-        ITraceSerializerPtr traceSerializer);
+        ITraceSerializerPtr traceSerializer,
+        TInFlightRequestStoragePtr inFlightRequests);
 };
 
 }   // namespace NCloud::NFileStore::NStorage
