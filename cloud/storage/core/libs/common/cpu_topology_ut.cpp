@@ -188,8 +188,9 @@ Y_UNIT_TEST_SUITE(TCpuTopologyTest)
         (root / "cpu" / "cpufreq").MkDirs();
         (root / "cpu" / "cpuidle").MkDirs();
 
-        const auto topology = ReadCpuTopology(root.GetPath());
+        const auto [topology, error] = ReadCpuTopology(root.GetPath());
 
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
         UNIT_ASSERT_VALUES_EQUAL(2, topology.size());
 
         UNIT_ASSERT_VALUES_EQUAL(2, topology[0].CpuId);
@@ -203,12 +204,35 @@ Y_UNIT_TEST_SUITE(TCpuTopologyTest)
         UNIT_ASSERT_VALUES_EQUAL(1, topology[1].NumaNodeId);
     }
 
-    Y_UNIT_TEST(ShouldReadNothingWithoutSysfs)
+    Y_UNIT_TEST(ShouldReturnErrorWithoutSysfs)
     {
         TTempDir dir;
 
-        const auto topology = ReadCpuTopology(dir.Path().GetPath());
+        const auto [topology, error] = ReadCpuTopology(dir.Path().GetPath());
 
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_NOT_FOUND,
+            error.GetCode(),
+            FormatError(error));
+        UNIT_ASSERT_VALUES_EQUAL(0, topology.size());
+    }
+
+    Y_UNIT_TEST(ShouldReturnErrorIfSysfsCannotBeRead)
+    {
+        TTempDir dir;
+        const TFsPath root = dir.Path();
+        AddCpu(root, 0, "0", "0", "node0");
+
+        //
+        // A directory in place of a file cannot be read
+        //
+
+        const TFsPath coreId = root / "cpu" / "cpu1" / "topology" / "core_id";
+        coreId.MkDirs();
+
+        const auto [topology, error] = ReadCpuTopology(root.GetPath());
+
+        UNIT_ASSERT(HasError(error));
         UNIT_ASSERT_VALUES_EQUAL(0, topology.size());
     }
 }

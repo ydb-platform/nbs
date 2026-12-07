@@ -2,6 +2,7 @@
 
 #include "public.h"
 
+#include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/daemon/config_initializer.h>
 
 #include <contrib/ydb/core/protos/config.pb.h>
@@ -43,14 +44,16 @@ struct TConfigInitializerYdbBase
 
     void ApplyActorSystemConfig(const TString& text);
 
-    // Keeps the actor system executors away from the given CPUs. Call it
-    // after the last change of the actor system config. Returns false and
-    // changes nothing if fewer than minCpusLeft CPUs would stay, for the
-    // auto config, for Placement, and when an executor would have no CPUs
-    // left.
-    [[nodiscard]] bool ExcludeCpusFromActorSystem(
-        const TVector<ui32>& cpus,
+    // Keeps the actor system executors away from excludedCpus. allowedCpus
+    // are the CPUs of the daemon. Call it after the last change of the actor
+    // system config. Returns an error and changes nothing if fewer than
+    // minCpusLeft CPUs would stay, for the auto config, for Placement, and
+    // when an executor would have no CPUs left.
+    [[nodiscard]] NProto::TError ExcludeCpusFromActorSystem(
+        const TVector<ui32>& excludedCpus,
+        const TVector<ui32>& allowedCpus,
         ui32 minCpusLeft);
+
     void ApplyInterconnectConfig(const TString& text);
     void ApplyAuthConfig(const TString& text);
     void ApplyLogConfig(const TString& text);

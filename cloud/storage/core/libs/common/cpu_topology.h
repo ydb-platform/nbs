@@ -1,5 +1,7 @@
 #pragma once
 
+#include "error.h"
+
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 #include <util/system/types.h>
@@ -23,8 +25,8 @@ TVector<ui32> GetCurrentThreadCpus();
 
 // Reads the socket, the core and the NUMA node of every CPU from sysfs.
 // Skips a CPU when one of these values is not known. The result is sorted by
-// the CPU id.
-TVector<TCpuInfo> ReadCpuTopology(
+// the CPU id. Returns an error if sysfs cannot be read.
+TResultOrError<TVector<TCpuInfo>> ReadCpuTopology(
     const TString& sysfsRoot = "/sys/devices/system");
 
 // Selects `coreCount` physical cores of one socket and one NUMA node. Takes a

@@ -7,6 +7,7 @@
 #include <util/generic/maybe.h>
 #include <util/generic/strbuf.h>
 #include <util/stream/file.h>
+#include <util/string/builder.h>
 #include <util/string/cast.h>
 #include <util/string/strip.h>
 
@@ -65,47 +66,8 @@ TMaybe<ui32> FindNumaNodeId(const TVector<TString>& cpuDirEntries)
     return Nothing();
 }
 
-}   // namespace
-
-////////////////////////////////////////////////////////////////////////////////
-
-#ifdef _linux_
-
-TVector<ui32> GetCurrentThreadCpus()
+TVector<TCpuInfo> DoReadCpuTopology(const TFsPath& cpuRoot)
 {
-    cpu_set_t mask;
-    CPU_ZERO(&mask);
-
-    if (sched_getaffinity(0, sizeof(mask), &mask) != 0) {
-        return {};
-    }
-
-    TVector<ui32> cpus;
-    for (ui32 cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
-        if (CPU_ISSET(cpu, &mask)) {
-            cpus.push_back(cpu);
-        }
-    }
-
-    return cpus;
-}
-
-#else
-
-TVector<ui32> GetCurrentThreadCpus()
-{
-    return {};
-}
-
-#endif
-
-TVector<TCpuInfo> ReadCpuTopology(const TString& sysfsRoot)
-{
-    const TFsPath cpuRoot = TFsPath(sysfsRoot) / "cpu";
-    if (!cpuRoot.IsDirectory()) {
-        return {};
-    }
-
     TVector<TString> names;
     cpuRoot.ListNames(names);
 
@@ -148,6 +110,54 @@ TVector<TCpuInfo> ReadCpuTopology(const TString& sysfsRoot)
 
     SortBy(topology, [] (const TCpuInfo& info) { return info.CpuId; });
     return topology;
+}
+
+}   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
+
+#ifdef _linux_
+
+TVector<ui32> GetCurrentThreadCpus()
+{
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+
+    if (sched_getaffinity(0, sizeof(mask), &mask) != 0) {
+        return {};
+    }
+
+    TVector<ui32> cpus;
+    for (ui32 cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (CPU_ISSET(cpu, &mask)) {
+            cpus.push_back(cpu);
+        }
+    }
+
+    return cpus;
+}
+
+#else
+
+TVector<ui32> GetCurrentThreadCpus()
+{
+    return {};
+}
+
+#endif
+
+TResultOrError<TVector<TCpuInfo>> ReadCpuTopology(const TString& sysfsRoot)
+{
+    const TFsPath cpuRoot = TFsPath(sysfsRoot) / "cpu";
+    if (!cpuRoot.IsDirectory()) {
+        return MakeError(
+            E_NOT_FOUND,
+            TStringBuilder() << "no directory " << cpuRoot.GetPath().Quote());
+    }
+
+    return SafeExecute<TResultOrError<TVector<TCpuInfo>>>([&] {
+        return DoReadCpuTopology(cpuRoot);
+    });
 }
 
 TVector<ui32> SelectCpusOnSingleNumaNode(

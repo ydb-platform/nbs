@@ -237,8 +237,24 @@ TVector<ui32> TBootstrapCommon::SelectFastShardCpus()
     //
 
     const auto allowedCpus = GetCurrentThreadCpus();
-    auto cpus =
-        SelectCpusOnSingleNumaNode(ReadCpuTopology(), allowedCpus, coreCount);
+
+    const auto [topology, error] = ReadCpuTopology();
+    if (HasError(error)) {
+        STORAGE_WARN(
+            "Cannot read the CPU topology: " << FormatError(error)
+            << ", FastShard runtime uses all " << allowedCpus.size()
+            << " CPUs");
+        return {};
+    }
+
+    if (topology.empty()) {
+        STORAGE_WARN(
+            "CPU topology is not known, FastShard runtime uses all "
+            << allowedCpus.size() << " CPUs");
+        return {};
+    }
+
+    auto cpus = SelectCpusOnSingleNumaNode(topology, allowedCpus, coreCount);
 
     if (cpus.empty()) {
         STORAGE_WARN(
@@ -445,15 +461,21 @@ void TBootstrapCommon::InitActorSystem()
         const ui32 minCpusLeft =
             Configs->StorageConfig->GetFastShardMinActorSystemCpuCount();
 
-        if (!Configs->ExcludeCpusFromActorSystem(cpus, minCpusLeft)) {
+        const auto error = Configs->ExcludeCpusFromActorSystem(
+            cpus,
+            GetCurrentThreadCpus(),
+            minCpusLeft);
+
+        if (HasError(error)) {
             //
             // Keep the fastshard runtime pinned anyway
             //
 
             STORAGE_WARN(
                 "Cannot exclude FastShard runtime CPUs ["
-                << JoinSeq(",", cpus) << "] from the actor system."
-                << " Actor system threads can run on these CPUs");
+                << JoinSeq(",", cpus) << "] from the actor system: "
+                << FormatError(error)
+                << ". Actor system threads can run on these CPUs");
         }
     }
 
