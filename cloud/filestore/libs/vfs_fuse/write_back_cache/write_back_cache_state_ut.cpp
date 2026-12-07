@@ -561,7 +561,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         UNIT_ASSERT(!b.State->IsDrained());
     }
 
-    Y_UNIT_TEST(ShouldReportShutdownDataLossBeforeEvictingPinnedData)
+    Y_UNIT_TEST(ShouldReportShutdownDataLossAfterEvictingPinnedData)
     {
         auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
         InitCriticalEventsCounter(counters);
@@ -582,7 +582,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
             1,
             b.Metrics.WriteDataRequestDroppedCount->Get());
         UNIT_ASSERT(!shutdown.IsReady());
-        UNIT_ASSERT_VALUES_EQUAL(1, dataLoss->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, dataLoss->Val());
 
         b.State->UnpinCachedData(1, pin);
         UNIT_ASSERT(shutdown.HasValue());

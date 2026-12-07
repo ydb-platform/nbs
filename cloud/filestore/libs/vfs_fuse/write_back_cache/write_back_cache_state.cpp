@@ -651,14 +651,13 @@ void TWriteBackCacheState::UpdateStats() const
 
     Y_DEBUG_ABORT_UNLESS(
         IsDrained() || IsFailed || !IsDrainRequested() ||
-            RequestManager.HasPendingOrCachedRequests(),
+            RequestManager.HasRequests(),
         "Drain completion was not checked after the cache became empty "
-        "(Drained=%d, IsFailed=%d, DrainRequested=%d, "
-        "HasPendingOrCachedRequests=%d)",
+        "(Drained=%d, IsFailed=%d, DrainRequested=%d, HasRequests=%d)",
         IsDrained(),
         IsFailed,
         IsDrainRequested(),
-        RequestManager.HasPendingOrCachedRequests());
+        RequestManager.HasRequests());
 
     const IWriteBackCacheStateStats::TMaxInProgressDurations durations = {
         .ActiveBarrier =
@@ -833,11 +832,19 @@ void TWriteBackCacheState::TriggerFlushCompletions(TNodeState& nodeState)
 void TWriteBackCacheState::CompleteDrainIfNeeded()
 {
     if (!IsDrained() && !IsFailed && IsDrainRequested() &&
-        !RequestManager.HasPendingOrCachedRequests())
+        !RequestManager.HasRequests())
     {
         QueuedOperations.CompleteDrainedPromise(DrainedPromise);
         Drained.store(true, std::memory_order_relaxed);
         STORAGE_INFO(LogTag << " Complete WriteBackCache draining");
+
+        if (ShutdownDroppedRequestCount > 0) {
+            ReportWriteBackCacheDataLossError(
+                TStringBuilder()
+                << LogTag
+                << " Dropped unflushed WriteData requests during shutdown"
+                << " RequestCount=" << ShutdownDroppedRequestCount);
+        }
     }
 }
 
@@ -1126,17 +1133,15 @@ void TWriteBackCacheState::DropCachedData(
         ++droppedRequestCount;
     }
 
+    if (ShutdownRequested) {
+        ShutdownDroppedRequestCount += droppedRequestCount;
+    }
+
     if (droppedRequestCount > 0) {
-        const auto message =
-            TStringBuilder()
-            << LogTag << " Dropped unflushed WriteData requests"
-            << " NodeId=" << nodeId << " RequestCount=" << droppedRequestCount
-            << " Error=" << FormatError(error);
-        if (ShutdownRequested) {
-            ReportWriteBackCacheDataLossError(message);
-        } else {
-            STORAGE_WARN(message);
-        }
+        STORAGE_WARN(
+            LogTag << " Dropped unflushed WriteData requests"
+                   << " NodeId=" << nodeId << " RequestCount="
+                   << droppedRequestCount << " Error=" << FormatError(error));
     }
 
     if (IsFailed) {

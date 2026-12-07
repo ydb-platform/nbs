@@ -130,7 +130,7 @@ bool TWriteDataRequestManager::HasPendingOrUnflushedRequests() const
     return !UnflushedRequests.Empty() || HasPendingRequests();
 }
 
-bool TWriteDataRequestManager::HasPendingOrCachedRequests() const
+bool TWriteDataRequestManager::HasRequests() const
 {
     return HasPendingOrUnflushedRequests() || !FlushedRequests.Empty();
 }
