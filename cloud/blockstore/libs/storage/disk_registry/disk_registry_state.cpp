@@ -8,6 +8,7 @@
 #include <cloud/blockstore/libs/storage/core/disk_validation.h>
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
 #include <cloud/blockstore/libs/storage/disk_common/monitoring_utils.h>
+
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/format.h>
 #include <cloud/storage/core/libs/common/helpers.h>
@@ -23,6 +24,7 @@
 #include <util/string/join.h>
 
 #include <algorithm>
+#include <span>
 #include <tuple>
 
 namespace NCloud::NBlockStore::NStorage {
@@ -252,6 +254,38 @@ void SetDeviceErrorState(
     device.SetState(NProto::DEVICE_STATE_ERROR);
     device.SetStateTs(timestamp.MicroSeconds());
     device.SetStateMessage(std::move(message));
+}
+
+TPathAttachCounts CountPathsByAttachState(const NProto::TAgentConfig& agent)
+{
+    TPathAttachCounts counts;
+    for (const auto& [_, state]: agent.GetPathAttachStates()) {
+        switch (state) {
+            case NProto::PATH_ATTACH_STATE_ATTACHED:
+                ++counts.Attached;
+                break;
+            case NProto::PATH_ATTACH_STATE_ATTACHING:
+                ++counts.Attaching;
+                break;
+            case NProto::PATH_ATTACH_STATE_DETACHED:
+                ++counts.Detached;
+                break;
+            default:
+                break;
+        }
+    }
+    return counts;
+}
+
+THashSet<TStringBuf> CollectFreeDeviceIds(
+    std::span<const NProto::TDeviceConfig> freeDevices)
+{
+    THashSet<TStringBuf> ids;
+    ids.reserve(freeDevices.size());
+    for (const auto& device: freeDevices) {
+        ids.insert(device.GetDeviceUUID());
+    }
+    return ids;
 }
 
 auto CollectDirtyDeviceUUIDs(const TVector<TDirtyDevice>& dirtyDevices)
@@ -4588,8 +4622,6 @@ void TDiskRegistryState::PublishCounters(TInstant now)
     const auto startAt = TMonotonic::Now();
     STORAGE_LOG(TLOG_DEBUG, "DiskRegistry started PublishCounters");
 
-    AgentList.PublishCounters(now);
-
     THashMap<TString, TDevicePoolCounters> poolName2Counters;
 
     ui32 allocatedDisks = 0;
@@ -4604,13 +4636,18 @@ void TDiskRegistryState::PublishCounters(TInstant now)
     ui32 fullPlacementGroups = 0;
     ui32 allocatedDisksInGroups = 0;
     ui64 unknownDevices = 0;
-    ui64 pathsInAttachedState = 0;
-    ui64 pathsInAttachingState = 0;
-    ui64 pathsInDetachedState = 0;
+    TPathAttachCounts totalPaths;
     ui64 detachedDevicesInOnlineState = 0;
+    const bool attachDetachEnabled =
+        StorageConfig->GetAttachDetachPathsEnabled();
+    const bool deviceStateCountersEnabled =
+        StorageConfig->GetDiskRegistryDeviceStateCountersEnabled();
 
     for (const auto& agent: AgentList.GetAgents()) {
         const auto agentState = agent.GetState();
+        const bool agentOnline = agentState == NProto::AGENT_STATE_ONLINE;
+        const bool agentOnlineOrWarning =
+            agentOnline || agentState == NProto::AGENT_STATE_WARNING;
         switch (agentState) {
             case NProto::AGENT_STATE_ONLINE: {
                 ++agentsInOnlineState;
@@ -4627,32 +4664,37 @@ void TDiskRegistryState::PublishCounters(TInstant now)
             default: {}
         }
 
-        unknownDevices += agent.UnknownDevicesSize();
+        TCountersByPhysicalDeviceName countersByPhysicalDeviceName;
+        i64 allocatedOnDetachedCount = 0;
 
-        if (StorageConfig->GetAttachDetachPathsEnabled()) {
-            for (const auto& [path, state]: agent.GetPathAttachStates()) {
-                switch (state) {
-                    case NProto::PATH_ATTACH_STATE_ATTACHED:
-                        ++pathsInAttachedState;
-                        break;
-                    case NProto::PATH_ATTACH_STATE_ATTACHING:
-                        ++pathsInAttachingState;
-                        break;
-                    case NProto::PATH_ATTACH_STATE_DETACHED:
-                        ++pathsInDetachedState;
-                        break;
-                    default:
-                        break;
-                }
-            }
+        unknownDevices += agent.UnknownDevicesSize();
+        for (const auto& device: agent.GetUnknownDevices()) {
+            ++countersByPhysicalDeviceName[device.GetDeviceName()]
+                  .UnknownDevices;
         }
+
+        TPathAttachCounts paths;
+        if (attachDetachEnabled) {
+            paths = CountPathsByAttachState(agent);
+            totalPaths.Attached += paths.Attached;
+            totalPaths.Attaching += paths.Attaching;
+            totalPaths.Detached += paths.Detached;
+        }
+
+        const auto freeDeviceIds =
+            CollectFreeDeviceIds(DeviceList.GetFreeDevices(agent.GetNodeId()));
 
         for (const auto& device: agent.GetDevices()) {
             const auto deviceState = device.GetState();
             const auto deviceBytes = device.GetBlockSize() * device.GetBlocksCount();
-            const bool allocated = !DeviceList.FindDiskId(device.GetDeviceUUID()).empty();
-            const bool dirty = DeviceList.IsDirtyDevice(device.GetDeviceUUID());
-            const bool suspended = DeviceList.IsSuspendedDevice(device.GetDeviceUUID());
+            const auto& uuid = device.GetDeviceUUID();
+            const auto diskId = DeviceList.FindDiskId(uuid);
+            const bool allocated = !diskId.empty();
+            const bool dirty = DeviceList.IsDirtyDevice(uuid);
+            const bool suspended = DeviceList.IsSuspendedDevice(uuid);
+            const bool inWarning = agentState == NProto::AGENT_STATE_WARNING ||
+                                   deviceState == NProto::DEVICE_STATE_WARNING;
+            const bool inError = deviceState == NProto::DEVICE_STATE_ERROR;
 
             auto& pool = poolName2Counters[GetPoolNameForCounters(
                 device.GetPoolName(),
@@ -4664,23 +4706,43 @@ void TDiskRegistryState::PublishCounters(TInstant now)
                 ++pool.AllocatedDevices;
             }
 
+            auto& counters =
+                countersByPhysicalDeviceName[device.GetDeviceName()];
+            ++counters.KnownDevices;
+            counters.AllocatedDevices += allocated ? 1 : 0;
+            counters.BrokenDevices += inError ? 1 : 0;
+            counters.FreeDevices += freeDeviceIds.contains(uuid) ? 1 : 0;
+            counters.SuspendedDevices += suspended ? 1 : 0;
+            if (allocated) {
+                counters.DependentDiskIds.insert(diskId);
+                counters.AllocatedInWarning += inWarning ? 1 : 0;
+                counters.AllocatedInError += inError ? 1 : 0;
+            }
+
             if (dirty) {
                 ++pool.DirtyDevices;
+                ++counters.DirtyDevices;
+                if (!GetSuspendSecureErase() && CanSecureErase(device)) {
+                    ++counters.ErasingDevices;
+                }
+            }
+
+            const bool deviceOnline =
+                deviceState == NProto::DEVICE_STATE_ONLINE;
+            const bool deviceOnlineOrWarning =
+                deviceOnline || deviceState == NProto::DEVICE_STATE_WARNING;
+            if (attachDetachEnabled && agentOnlineOrWarning &&
+                deviceOnlineOrWarning &&
+                NStorage::IsDeviceDetached(agent, device))
+            {
+                detachedDevicesInOnlineState +=
+                    agentOnline && deviceOnline ? 1 : 0;
+                allocatedOnDetachedCount += allocated ? 1 : 0;
             }
 
             switch (deviceState) {
                 case NProto::DEVICE_STATE_ONLINE: {
                     ++pool.DevicesInOnlineState;
-
-                    const bool deviceShouldBeAttached =
-                        agent.GetState() == NProto::AGENT_STATE_ONLINE;
-
-                    if (StorageConfig->GetAttachDetachPathsEnabled() &&
-                        deviceShouldBeAttached &&
-                        NStorage::IsDeviceDetached(agent, device))
-                    {
-                        ++detachedDevicesInOnlineState;
-                    }
                     break;
                 }
                 case NProto::DEVICE_STATE_WARNING: {
@@ -4716,16 +4778,24 @@ void TDiskRegistryState::PublishCounters(TInstant now)
                 continue;
             }
 
-            if (agentState == NProto::AGENT_STATE_WARNING ||
-                deviceState == NProto::DEVICE_STATE_WARNING)
-            {
+            if (inWarning) {
                 pool.DecommissionedBytes += deviceBytes;
                 continue;
             }
 
             pool.FreeBytes += deviceBytes;
         }
+
+        if (deviceStateCountersEnabled) {
+            AgentList.SetDeviceStateCounters(
+                agent.GetAgentId(),
+                countersByPhysicalDeviceName,
+                paths,
+                allocatedOnDetachedCount);
+        }
     }
+
+    AgentList.PublishCounters(now);
 
     placementGroups = PlacementGroups.size();
 
@@ -4899,9 +4969,9 @@ void TDiskRegistryState::PublishCounters(TInstant now)
     SelfCounters.AgentsInUnavailableState->Set(agentsInUnavailableState);
     SelfCounters.DisksInOnlineState->Set(disksInOnlineState);
 
-    SelfCounters.PathsInAttachedState->Set(pathsInAttachedState);
-    SelfCounters.PathsInAttachingState->Set(pathsInAttachingState);
-    SelfCounters.PathsInDetachedState->Set(pathsInDetachedState);
+    SelfCounters.PathsInAttachedState->Set(totalPaths.Attached);
+    SelfCounters.PathsInAttachingState->Set(totalPaths.Attaching);
+    SelfCounters.PathsInDetachedState->Set(totalPaths.Detached);
     SelfCounters.DetachedDevicesInOnlineState->Set(
         detachedDevicesInOnlineState);
 

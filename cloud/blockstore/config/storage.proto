@@ -1883,4 +1883,7 @@ message TStorageServiceConfig
     // is unknown. Explicit uncompressed entries are valid. Disabled by default
     // to allow reading descriptions from servers that do not export metadata.
     optional bool VerifyBlobCompressionMetadata = 577 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Publish device state counters per physical device and per agent.
+    optional bool DiskRegistryDeviceStateCountersEnabled = 578 [(NMarkers.AllowRuntimeUpdate) = true];
 }

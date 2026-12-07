@@ -962,6 +962,8 @@ public:
 
     [[nodiscard]] bool GetAttachDetachPathsEnabled() const;
 
+    [[nodiscard]] bool GetDiskRegistryDeviceStateCountersEnabled() const;
+
     [[nodiscard]] NProto::ENonreplAllocationPolicy GetNonreplAllocationPolicy() const;
 
     [[nodiscard]] bool GetSendLocalTabletMetricsToHiveEnabled() const;
