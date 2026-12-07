@@ -322,21 +322,33 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         b.State->UnpinCachedData(1, pin1);
         UNIT_ASSERT_VALUES_EQUAL("3:c, 4:d", b.VisitCachedData(1));
 
+        b.State->FlushSucceeded(1, 2);
+        UNIT_ASSERT_VALUES_EQUAL("3:c, 4:d", b.VisitCachedData(1));
+
+        b.State->UnpinCachedData(1, pin4);
+        UNIT_ASSERT_VALUES_EQUAL("", b.VisitCachedData(1));
+    }
+
+    Y_UNIT_TEST(ShouldWaitForOldestPinBeforeCompletingShutdown)
+    {
+        TBootstrap b;
+        UNIT_ASSERT(b.Add(1, 101, 0, "abc").GetValue());
+        const auto olderPin = b.State->PinCachedData(1);
         UNIT_ASSERT(b.Add(2, 202, 0, "ef").GetValue());
         auto shutdown = b.State->Shutdown();
-        b.State->FlushSucceeded(1, 2);
+        b.State->FlushSucceeded(1, 1);
         b.State->FlushSucceeded(2, 1);
-        UNIT_ASSERT_VALUES_EQUAL("3:c, 4:d", b.VisitCachedData(1));
+        UNIT_ASSERT_VALUES_EQUAL("0:abc", b.VisitCachedData(1));
         UNIT_ASSERT_VALUES_EQUAL("", b.VisitCachedData(2));
         UNIT_ASSERT(!b.State->IsDrained());
         b.UpdateStats();
 
         const auto newerPin = b.State->PinCachedData(1);
         b.State->UnpinCachedData(1, newerPin);
-        UNIT_ASSERT_VALUES_EQUAL(2, b.Metrics.FlushedQueue.Count->Get());
+        UNIT_ASSERT_VALUES_EQUAL(1, b.Metrics.FlushedQueue.Count->Get());
         UNIT_ASSERT(!shutdown.IsReady());
 
-        b.State->UnpinCachedData(1, pin4);
+        b.State->UnpinCachedData(1, olderPin);
         UNIT_ASSERT_VALUES_EQUAL("", b.VisitCachedData(1));
         UNIT_ASSERT_VALUES_EQUAL(0, b.Metrics.FlushedQueue.Count->Get());
         UNIT_ASSERT(b.State->IsDrained());
