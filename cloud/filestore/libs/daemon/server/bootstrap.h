@@ -5,7 +5,8 @@
 #include <cloud/filestore/libs/daemon/common/bootstrap.h>
 #include <cloud/filestore/libs/server/public.h>
 #include <cloud/filestore/libs/service/public.h>
-#include <cloud/filestore/libs/storage/fastshard/server/server.h>
+
+#include <cloud/fastshard/libs/filesystem/server/server.h>
 
 #include <cloud/storage/core/libs/common/public.h>
 

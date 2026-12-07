@@ -59,7 +59,6 @@ jobs:
                     'cloud/blockstore/libs/storage/disk_agent/fastshard/',
                     'cloud/blockstore/tools/csi_driver/',
                     'cloud/blockstore/tests/csi_driver/',
-                    'cloud/filestore/libs/storage/fastshard/',
                     'cloud/filestore/tests/fastshard/',
                     'cloud/fastshard/',
                     'doc/filestore/design/storage/fastshard/',

@@ -2,13 +2,13 @@
 
 #include <cloud/filestore/libs/storage/api/ss_proxy.h>
 #include <cloud/filestore/libs/storage/disk_registry_proxy/api/service.h>
-#include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
 #include <cloud/filestore/libs/storage/testlib/service_client.h>
 #include <cloud/filestore/libs/storage/testlib/tablet_client.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
 #include <cloud/filestore/libs/storage/testlib/test_fast_shard.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
+#include <cloud/fastshard/libs/filesystem/iface/fs.h>
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/storage/core/libs/actors/helpers.h>

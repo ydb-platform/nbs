@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
+#include <cloud/fastshard/libs/filesystem/iface/fs.h>
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 

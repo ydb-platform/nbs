@@ -13,7 +13,6 @@
 #include <cloud/filestore/libs/server/server.h>
 #include <cloud/filestore/libs/service/filesystem_event.h>
 #include <cloud/filestore/libs/storage/core/config.h>
-#include <cloud/filestore/libs/storage/fastshard/impl/factory/shard_factory.h>
 #include <cloud/filestore/libs/storage/init/actorsystem.h>
 #include <cloud/storage/core/libs/aio/service.h>
 #include <cloud/storage/core/libs/common/file_io_service.h>
@@ -34,6 +33,8 @@
 #include <cloud/storage/core/libs/kikimr/actorsystem.h>
 #include <cloud/storage/core/libs/kikimr/node.h>
 #include <cloud/storage/core/libs/kikimr/proxy.h>
+
+#include <cloud/fastshard/libs/filesystem/impl/factory/shard_factory.h>
 
 #include <library/cpp/lwtrace/mon/mon_lwtrace.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>

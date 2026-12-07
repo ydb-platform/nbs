@@ -7,8 +7,9 @@
 #include <cloud/filestore/libs/storage/api/rdma.h>
 #include <cloud/filestore/libs/storage/core/public.h>
 #include <cloud/filestore/libs/storage/core/tablet_tx_rescheduler.h>
-#include <cloud/filestore/libs/storage/fastshard/iface/public.h>
-#include <cloud/filestore/libs/storage/fastshard/server/server.h>
+
+#include <cloud/fastshard/libs/filesystem/iface/public.h>
+#include <cloud/fastshard/libs/filesystem/server/server.h>
 
 #include <cloud/storage/core/libs/kikimr/public.h>
 

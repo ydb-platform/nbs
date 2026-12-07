@@ -18,7 +18,7 @@ PEERDIR(
     cloud/filestore/libs/service_local
     cloud/filestore/libs/service_null
     cloud/filestore/libs/storage/core
-    cloud/filestore/libs/storage/fastshard/server
+    cloud/fastshard/libs/filesystem/server
     cloud/filestore/libs/storage/tablet_rdma
 
     cloud/fastshard/libs/bootstrap

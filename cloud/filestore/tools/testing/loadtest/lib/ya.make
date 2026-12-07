@@ -32,7 +32,7 @@ SRCS(
 PEERDIR(
     cloud/filestore/config
     cloud/filestore/libs/client
-    cloud/filestore/libs/storage/fastshard/client
+    cloud/fastshard/libs/filesystem/client
     cloud/filestore/libs/diagnostics/events
     cloud/filestore/libs/service
     cloud/filestore/libs/service_local
