@@ -1885,5 +1885,5 @@ message TStorageServiceConfig
     optional bool VerifyBlobCompressionMetadata = 577 [(NMarkers.AllowRuntimeUpdate) = true];
 
     // Publish device state counters per physical device and per agent.
-    optional bool DiskRegistryDeviceStateCountersEnabled = 578;
+    optional bool DiskRegistryDeviceStateCountersEnabled = 578 [(NMarkers.AllowRuntimeUpdate) = true];
 }
