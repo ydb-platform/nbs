@@ -6,9 +6,7 @@
 #include <cloud/blockstore/libs/storage/api/volume_proxy.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
-#include <cloud/blockstore/libs/storage/testlib/cell_manager_mock.h>
 #include <cloud/blockstore/libs/storage/testlib/test_runtime.h>
-#include <cloud/blockstore/libs/ydbstats/ydbstats.h>
 
 #include <contrib/ydb/core/testlib/tablet_helpers.h>
 
@@ -19,38 +17,6 @@ using namespace NActors;
 namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
-
-ui32 CreateCellNode(TTestEnv& env, const TString& cellId)
-{
-    env.CreateSubDomain(cellId);
-    NProto::TStorageServiceConfig config;
-    config.SetSchemeShardDir("/local/" + cellId);
-    return env.CreateBlockStoreNode(
-        cellId,
-        CreateTestStorageConfig(std::move(config)),
-        CreateTestDiagnosticsConfig(),
-        NYdbStats::CreateVolumesStatsUploaderStub(),
-        CreateManuallyPreemptedVolumes(),
-        cellId);
-}
-
-void InitializeCellProxy(
-    TServiceClient& service,
-    TTestActorRuntime& runtime,
-    const TString& cellId,
-    ui32 nodeIdx)
-{
-    service.SendRequest(
-        MakeCellProxyServiceId(),
-        std::make_unique<TEvCellProxy::TEvInitializeRequest>(
-            CreateCellManagerMock(runtime, {{cellId, nodeIdx}})));
-    const auto response =
-        service.RecvResponse<TEvCellProxy::TEvInitializeResponse>();
-    UNIT_ASSERT_VALUES_EQUAL_C(
-        S_OK,
-        response->GetStatus(),
-        FormatError(response->GetError()));
-}
 
 NProto::TUpdateLinkOnFollowerRequest MakeCrossCellLinkRequest(
     NProto::ELinkAction action = NProto::LINK_ACTION_CREATE)
@@ -82,7 +48,7 @@ Y_UNIT_TEST_SUITE(TServiceCellProxyTest)
         // Resolve the same disk id in two cells to detect local fallback.
         serviceA.CreateVolume("volume", 1024);
         serviceB.CreateVolume("volume", 2048);
-        InitializeCellProxy(serviceA, runtime, "cell-b", nodeB);
+        InitializeCellProxy(serviceA, runtime, {{"cell-b", nodeB}});
 
         serviceA.SendRequest(
             MakeCellProxyServiceId(),
@@ -121,7 +87,7 @@ Y_UNIT_TEST_SUITE(TServiceCellProxyTest)
         const auto nodeB = CreateCellNode(env, "cell-b");
         auto& runtime = env.GetRuntime();
         TServiceClient serviceA(runtime, nodeA);
-        InitializeCellProxy(serviceA, runtime, "cell-b", nodeB);
+        InitializeCellProxy(serviceA, runtime, {{"cell-b", nodeB}});
 
         NProto::TExecuteActionRequest request;
         request.SetAction("getstorageconfig");
@@ -155,7 +121,7 @@ Y_UNIT_TEST_SUITE(TServiceCellProxyTest)
         auto& runtime = env.GetRuntime();
         TServiceClient service(runtime, node);
         service.CreateVolume("volume");
-        InitializeCellProxy(service, runtime, "cell-a", node);
+        InitializeCellProxy(service, runtime, {{"cell-a", node}});
 
         service.SendRequest(
             MakeCellProxyServiceId(),
@@ -199,7 +165,7 @@ Y_UNIT_TEST_SUITE(TServiceCellProxyTest)
             serviceB.RecvCreateVolumeResponse()->GetStatus());
         // No mount or client session is created on the follower.
         serviceB.WaitForVolume("volume");
-        InitializeCellProxy(serviceA, runtime, "cell-b", nodeB);
+        InitializeCellProxy(serviceA, runtime, {{"cell-b", nodeB}});
 
         ui64 followerTabletId = 0;
         runtime.SetEventFilter(
