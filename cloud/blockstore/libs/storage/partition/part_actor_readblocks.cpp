@@ -282,6 +282,7 @@ private:
     const bool ChecksumsEnabled;
     const bool ReportBlobIdsOnFailure;
     const NKikimrBlobStorage::EGetHandleClass BlobReadHandleClass;
+    const bool IsBackgroundRequest;
 
     const ui64 CommitId;
     TBlobId2CompressionMetadataMap BlobId2CompressionMetadata;
@@ -298,6 +299,7 @@ private:
     bool WaitBaseDiskRequests = false;
 
     TVector<TString> FailedBlobs;
+    NProto::TError Error;
 
 public:
     TReadBlocksActor(
@@ -314,6 +316,7 @@ public:
         bool checksumsEnabled,
         bool reportBlobIdsOnFailure,
         NKikimrBlobStorage::EGetHandleClass blobReadHandleClass,
+        bool isBackgroundRequest,
         ui64 commitId,
         TReadBlocksRequests ownRequests,
         TVector<IProfileLog::TBlockInfo> blockInfos,
@@ -343,6 +346,8 @@ private:
         const TActorContext& ctx,
         IEventBasePtr response,
         const NProto::TError& error);
+
+    void ReplyWithDataOrFailedBlobsAndDie(const TActorContext& ctx);
 
     bool VerifyChecksums(
         const TActorContext& ctx,
@@ -381,6 +386,7 @@ TReadBlocksActor::TReadBlocksActor(
     bool checksumsEnabled,
     bool reportBlobIdsOnFailure,
     NKikimrBlobStorage::EGetHandleClass blobReadHandleClass,
+    bool isBackgroundRequest,
     ui64 commitId,
     TReadBlocksRequests ownRequests,
     TVector<IProfileLog::TBlockInfo> blockInfos,
@@ -399,6 +405,7 @@ TReadBlocksActor::TReadBlocksActor(
     , ChecksumsEnabled(checksumsEnabled)
     , ReportBlobIdsOnFailure(reportBlobIdsOnFailure)
     , BlobReadHandleClass(blobReadHandleClass)
+    , IsBackgroundRequest(isBackgroundRequest)
     , CommitId(commitId)
     , BlobId2CompressionMetadata(std::move(blobId2CompressionMetadata))
     , OwnRequests(std::move(ownRequests))
@@ -487,6 +494,7 @@ void TReadBlocksActor::ReadBlocks(
                 ExtractCompressionMetadata(
                     BlobId2CompressionMetadata,
                     batch.BlobId));
+        request->IsBackgroundRequest = IsBackgroundRequest;
 
         if (!RequestInfo->CallContext->LWOrbit.Fork(request->CallContext->LWOrbit)) {
             LWTRACK(
@@ -534,13 +542,11 @@ bool TReadBlocksActor::HandleError(
         return false;
     }
 
-    if (ReportBlobIdsOnFailure && ReplyLocal) {
-        FailedBlobs.emplace_back(batch.BlobId.ToString());
-
+    if (ReportBlobIdsOnFailure) {
         // check range should try to read all the data and report broken blobs
-        if (RequestsCompleted < RequestsScheduled || WaitBaseDiskRequests) {
-            return false;
-        }
+        Error = error;
+        FailedBlobs.emplace_back(batch.BlobId.ToString());
+        return false;
     }
 
     auto response =
@@ -578,6 +584,28 @@ void TReadBlocksActor::ReplyAndDie(
 
     NCloud::Reply(ctx, *RequestInfo, std::move(response));
     Die(ctx);
+}
+
+void TReadBlocksActor::ReplyWithDataOrFailedBlobsAndDie(
+    const TActorContext& ctx)
+{
+    if (FailedBlobs) {
+        auto response = CreateReadBlocksResponse(
+            ReplyLocal,
+            Error,
+            std::move(FailedBlobs));
+        ReplyAndDie(ctx, std::move(response), Error);
+        return;
+    }
+
+    auto response = CreateReadBlocksResponse(
+        ReadRange,
+        *BlockDigestGenerator,
+        BlockSize,
+        ReplyLocal,
+        BlockInfos,
+        *ReadHandler);
+    ReplyAndDie(ctx, std::move(response), {});
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -648,15 +676,7 @@ void TReadBlocksActor::HandleReadBlobResponse(
         RequestInfo->CallContext->LWOrbit.Join(context->LWOrbit);
     }
 
-    auto response = CreateReadBlocksResponse(
-        ReadRange,
-        *BlockDigestGenerator,
-        BlockSize,
-        ReplyLocal,
-        BlockInfos,
-        *ReadHandler
-    );
-    ReplyAndDie(ctx, std::move(response), {});
+    ReplyWithDataOrFailedBlobsAndDie(ctx);
 }
 
 void TReadBlocksActor::HandleDescribeBlocksCompleted(
@@ -695,15 +715,7 @@ void TReadBlocksActor::HandleDescribeBlocksCompleted(
 
     if (requests.empty()) {
         if (RequestsCompleted == RequestsScheduled) {
-            auto response = CreateReadBlocksResponse(
-                ReadRange,
-                *BlockDigestGenerator,
-                BlockSize,
-                ReplyLocal,
-                BlockInfos,
-                *ReadHandler
-            );
-            ReplyAndDie(ctx, std::move(response), {});
+            ReplyWithDataOrFailedBlobsAndDie(ctx);
         }
         return;
     }
@@ -1015,10 +1027,14 @@ void TPartitionActor::HandleReadBlocksRequest(
         State->GetBlockSize(),
         Config->GetEnableDataIntegrityValidationForYdbBasedDisks());
 
-    const auto blobReadHandleClass =
-        msg->Record.GetHeaders().GetUseLowPriorityBlobStorageIO()
-            ? NKikimrBlobStorage::LowRead
-            : NKikimrBlobStorage::FastRead;
+    const auto& headers = msg->Record.GetHeaders();
+    NKikimrBlobStorage::EGetHandleClass blobReadHandleClass =
+        NKikimrBlobStorage::FastRead;
+    if (headers.GetUseLowPriorityBlobStorageIO()) {
+        blobReadHandleClass = NKikimrBlobStorage::LowRead;
+    } else if (headers.GetIsBackgroundRequest()) {
+        blobReadHandleClass = NKikimrBlobStorage::AsyncRead;
+    }
 
     ReadBlocks(
         ctx,
@@ -1028,7 +1044,8 @@ void TPartitionActor::HandleReadBlocksRequest(
         std::move(readHandler),
         replyLocal,
         shouldReportBlobIdsOnFailure,
-        blobReadHandleClass);
+        blobReadHandleClass,
+        headers.GetIsBackgroundRequest());
 }
 
 TMaybe<ui64> TPartitionActor::VerifyReadBlocksCheckpoint(
@@ -1075,7 +1092,8 @@ void TPartitionActor::ReadBlocks(
     IReadBlocksHandlerPtr readHandler,
     bool replyLocal,
     bool shouldReportBlobIdsOnFailure,
-    NKikimrBlobStorage::EGetHandleClass blobReadHandleClass)
+    NKikimrBlobStorage::EGetHandleClass blobReadHandleClass,
+    bool isBackgroundRequest)
 {
     State->GetCleanupQueue().AcquireBarrier(commitId);
 
@@ -1098,7 +1116,8 @@ void TPartitionActor::ReadBlocks(
             std::move(readHandler),
             replyLocal,
             shouldReportBlobIdsOnFailure,
-            blobReadHandleClass));
+            blobReadHandleClass,
+            isBackgroundRequest));
 }
 
 void TPartitionActor::HandleReadBlocksCompleted(
@@ -1176,10 +1195,11 @@ bool TPartitionActor::PrepareReadBlocks(
         commitId);
 
     const ui32 checksumBoundary =
-        Config->GetDiskPrefixLengthWithBlockChecksumsInBlobs()
-        / State->GetBlockSize();
-    args.ChecksumsEnabled = args.ReadRange.Start < checksumBoundary
-        && Config->GetCheckBlockChecksumsInBlobsUponRead();
+        Config->GetDiskPrefixLengthWithBlockChecksumsInBlobs() /
+        State->GetBlockSize();
+    args.ChecksumsEnabled = args.ReadRange.Start < checksumBoundary &&
+                            (args.IsBackgroundRequest ||
+                             Config->GetCheckBlockChecksumsInBlobsUponRead());
 
     if (args.ChecksumsEnabled) {
         for (auto& mark: args.BlockMarks) {
@@ -1332,6 +1352,7 @@ void TPartitionActor::CompleteReadBlocks(
             args.ChecksumsEnabled,
             args.ShouldReportBlobIdsOnFailure,
             args.BlobReadHandleClass,
+            args.IsBackgroundRequest,
             args.CommitId,
             std::move(requests),
             std::move(args.BlockInfos),
