@@ -14,16 +14,16 @@
 
 # Component overrides. The last matching rule determines all owners.
 /build/  @svartmetal @drbasic
-/cloud/blockstore/libs/cells/  @sharpeye @agalibin
+/cloud/blockstore/libs/cells/  @sharpeye @agalibin @yegorskii
 /cloud/blockstore/libs/nvme/  @sharpeye @komarevtsev-d
-/cloud/blockstore/libs/rdma/helper.cpp  @budevg @tpashkin @komarevtsev-d @yegorskii
+/cloud/blockstore/libs/rdma/  @budevg @tpashkin @komarevtsev-d @yegorskii
 /cloud/blockstore/libs/storage/disk_agent/  @qkrorlqr @vladstepanyuk @komarevtsev-d
 /cloud/blockstore/libs/storage/disk_registry/  @sharpeye @komarevtsev-d @vladstepanyuk
 /cloud/blockstore/libs/storage/partition/  @svartmetal @qkrorlqr @vladstepanyuk @komarevtsev-d
 /cloud/blockstore/libs/storage/partition_common/  @svartmetal @qkrorlqr @vladstepanyuk @komarevtsev-d
 /cloud/blockstore/libs/storage/partition_nonrepl/  @sharpeye @vladstepanyuk @komarevtsev-d
 /cloud/blockstore/libs/storage/volume/  @qkrorlqr @svartmetal @drbasic @komarevtsev-d
-/cloud/filestore/libs/storage/fastshard/  @arigachnyy
+/cloud/filestore/libs/storage/fastshard/  @arigachnyy @qkrorlqr
 /cloud/filestore/libs/storage/service/  @debnatkh @yegorskii
 /cloud/filestore/libs/storage/tablet/  @debnatkh @yegorskii
 /cloud/filestore/tests/  @debnatkh @yegorskii
