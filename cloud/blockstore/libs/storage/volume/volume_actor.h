@@ -710,6 +710,12 @@ private:
 
     void SetupIOErrorDetails(const NActors::TActorContext& ctx);
 
+    // Check the effective profile and node permissions for this volume.
+    bool GetEffectiveThrottlingEnabled() const;
+
+    // Check effective throttling permissions with ZeroBlocks media exclusions.
+    bool GetEffectiveThrottlingEnabledZeroBlocks() const;
+
     void ResetThrottlingPolicy();
 
     void CancelRequests(const NActors::TActorContext& ctx);

@@ -281,16 +281,27 @@ bool GetThrottlingEnabled(
     const TStorageConfig& config,
     const NProto::TPartitionConfig& partitionConfig)
 {
-    if (!partitionConfig.GetPerformanceProfile().GetThrottlingEnabled()) {
+    return GetThrottlingEnabled(
+        config,
+        partitionConfig.GetStorageMediaKind(),
+        partitionConfig.GetPerformanceProfile());
+}
+
+bool GetThrottlingEnabled(
+    const TStorageConfig& storageConfig,
+    NProto::EStorageMediaKind mediaKind,
+    const NProto::TVolumePerformanceProfile& performanceProfile)
+{
+    if (!performanceProfile.GetThrottlingEnabled()) {
         return false;
     }
 
-    switch (partitionConfig.GetStorageMediaKind()) {
+    switch (mediaKind) {
         case NCloud::NProto::EStorageMediaKind::STORAGE_MEDIA_SSD:
-            return config.GetThrottlingEnabledSSD();
+            return storageConfig.GetThrottlingEnabledSSD();
 
         default:
-            return config.GetThrottlingEnabled();
+            return storageConfig.GetThrottlingEnabled();
     }
 }
 
@@ -298,12 +309,24 @@ bool GetThrottlingEnabledZeroBlocks(
     const TStorageConfig& config,
     const NProto::TPartitionConfig& partitionConfig)
 {
-    bool throttlingEnabled = GetThrottlingEnabled(config, partitionConfig);
+    return GetThrottlingEnabledZeroBlocks(
+        config,
+        partitionConfig.GetStorageMediaKind(),
+        partitionConfig.GetPerformanceProfile());
+}
 
-    if (throttlingEnabled &&
-        !NCloud::IsDiskRegistryMediaKind(
-            partitionConfig.GetStorageMediaKind()) &&
-        config.GetDisableZeroBlocksThrottlingForYDBBasedDisks())
+bool GetThrottlingEnabledZeroBlocks(
+    const TStorageConfig& storageConfig,
+    NProto::EStorageMediaKind mediaKind,
+    const NProto::TVolumePerformanceProfile& performanceProfile)
+{
+    bool throttlingEnabled = GetThrottlingEnabled(
+        storageConfig,
+        mediaKind,
+        performanceProfile);
+
+    if (throttlingEnabled && !NCloud::IsDiskRegistryMediaKind(mediaKind) &&
+        storageConfig.GetDisableZeroBlocksThrottlingForYDBBasedDisks())
     {
         throttlingEnabled = false;
     }

@@ -136,6 +136,51 @@ Y_UNIT_TEST_SUITE(TProtoHelpersTest)
             volume.GetMigrations(3).GetTargetDevice().GetDeviceUUID());
     }
 
+    // Verify that the selected profile controls throttling while preserving
+    // node permissions and ZeroBlocks exclusions for the volume's media.
+    Y_UNIT_TEST(ShouldUseSelectedProfileForThrottling)
+    {
+        // Enable both node gates and exclude ZeroBlocks on YDB-based disks.
+        NProto::TStorageServiceConfig storageServiceConfig;
+        storageServiceConfig.SetThrottlingEnabled(true);
+        storageServiceConfig.SetThrottlingEnabledSSD(true);
+        storageServiceConfig.SetDisableZeroBlocksThrottlingForYDBBasedDisks(
+            true);
+        TStorageConfig config(storageServiceConfig, nullptr);
+        NProto::TVolumePerformanceProfile performanceProfile;
+        performanceProfile.SetThrottlingEnabled(true);
+        auto mediaKind = ::NCloud::NProto::EStorageMediaKind::STORAGE_MEDIA_SSD;
+
+        // Apply the selected profile and the YDB-based ZeroBlocks exclusion.
+        UNIT_ASSERT(GetThrottlingEnabled(
+            config,
+            mediaKind,
+            performanceProfile));
+        UNIT_ASSERT(!GetThrottlingEnabledZeroBlocks(
+            config,
+            mediaKind,
+            performanceProfile));
+
+        // Keep ZeroBlocks eligible on DiskRegistry media with the same profile.
+        mediaKind =
+            ::NCloud::NProto::EStorageMediaKind::STORAGE_MEDIA_SSD_MIRROR3;
+        UNIT_ASSERT(GetThrottlingEnabledZeroBlocks(
+            config,
+            mediaKind,
+            performanceProfile));
+
+        // Let the profile disable throttling even when the node permits it.
+        performanceProfile.SetThrottlingEnabled(false);
+        UNIT_ASSERT(!GetThrottlingEnabled(
+            config,
+            mediaKind,
+            performanceProfile));
+        UNIT_ASSERT(!GetThrottlingEnabledZeroBlocks(
+            config,
+            mediaKind,
+            performanceProfile));
+    }
+
     Y_UNIT_TEST(TestThrottling)
     {
         {
