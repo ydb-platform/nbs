@@ -87,7 +87,7 @@ def start(argv):
     if args.rdma_config:
         with open(common.source_path(args.rdma_config)) as p:
             rdma_config = text_format.Parse(p.read(), TRdmaConfig())
-        if not rdma_config.Target.Endpoint.Host:
+        if rdma_config.ServerEnabled and not rdma_config.Target.Endpoint.Host:
             rdma_config.Target.Endpoint.Host = get_soft_roce_address()
 
     if server_config.ServerConfig.SharedMemoryBasePath != "":

@@ -3,6 +3,7 @@ import os
 from google.protobuf import text_format
 
 from cloud.filestore.config.diagnostics_pb2 import TDiagnosticsConfig
+from cloud.filestore.config.rdma_pb2 import TRdmaConfig
 from cloud.filestore.config.server_pb2 import TServerAppConfig
 from cloud.filestore.tests.python.lib.daemon_config import (
     FilestoreServerConfigGenerator,
@@ -97,3 +98,47 @@ def test_blob_storage_config_is_not_generated_by_default():
     assert not os.path.exists(bs_config_path)
     command = configurator.generate_command()
     assert "--bs-file" not in command
+
+
+def test_rdma_config_is_written_by_constructor():
+    for generator_type in (
+        FilestoreServerConfigGenerator,
+        FilestoreVhostConfigGenerator,
+    ):
+        configurator = generator_type(
+            binary_path="filestore",
+            app_config=TServerAppConfig(),
+            service_type="kikimr",
+            verbose=False,
+            kikimr_port=1,
+            domain="Root",
+            rdma_config=TRdmaConfig(ServerEnabled=True, ClientEnabled=True),
+        )
+
+        command = configurator.generate_command()
+        rdma_config_path = command[command.index("--rdma-file") + 1]
+        with open(rdma_config_path) as config_file:
+            generated_config = text_format.Parse(
+                config_file.read(),
+                TRdmaConfig(),
+            )
+
+        assert generated_config.ServerEnabled
+        assert generated_config.ClientEnabled
+
+
+def test_rdma_config_is_not_generated_by_default():
+    configurator = FilestoreServerConfigGenerator(
+        binary_path="filestore",
+        app_config=TServerAppConfig(),
+        service_type="kikimr",
+        verbose=False,
+        kikimr_port=1,
+        domain="Root",
+    )
+    configurator.generate_configs(
+        config_pb2.TDomainsConfig(),
+        config_pb2.TStaticNameserviceConfig(),
+    )
+
+    assert "--rdma-file" not in configurator.generate_command()
