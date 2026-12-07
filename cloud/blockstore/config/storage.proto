@@ -1878,4 +1878,9 @@ message TStorageServiceConfig
     // HDD also applies to hybrid volumes; zero treats every blob as huge.
     optional uint32 MinHugeBlobPartSizeSSD = 575 [(NMarkers.AllowRuntimeUpdate) = true];
     optional uint32 MinHugeBlobPartSizeHDD = 576 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Reject blob reads and report an impossible event if compression metadata
+    // is unknown. Explicit uncompressed entries are valid. Disabled by default
+    // to allow reading descriptions from servers that do not export metadata.
+    optional bool VerifyBlobCompressionMetadata = 577 [(NMarkers.AllowRuntimeUpdate) = true];
 }

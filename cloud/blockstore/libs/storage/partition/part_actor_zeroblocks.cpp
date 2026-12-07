@@ -335,7 +335,7 @@ void TPartitionActor::HandleZeroBlocks(
             range,
             TBlockMask(),      // skipMask
             TVector<ui32>(),   // checksums
-            std::nullopt);
+            TNotCompressedBlobMarker{});
     }
 
     STORAGE_VERIFY(requests, TWellKnownEntityTypes::TABLET, TabletID());

@@ -28,12 +28,14 @@ class TDescribeBaseDiskBlocksActor final
 {
 private:
     const TRequestInfoPtr RequestInfo;
+    const ui64 ReaderTabletId;
 
     const TString BaseDiskId;
     const TString BaseDiskCheckpointId;
     const TBlockRange64 BlocksRange;
     const TBlockRange64 BaseDiskBlocksRange;
     const ui32 BlockSize;
+    const bool VerifyBlobCompressionMetadata;
 
     const NActors::TActorId NotifyActorId;
 
@@ -43,12 +45,14 @@ private:
 public:
     TDescribeBaseDiskBlocksActor(
         TRequestInfoPtr requestInfo,
+        ui64 readerTabletId,
         TString baseDiskId,
         TString baseDiskCheckpointId,
         TBlockRange64 blocksRange,
         TBlockRange64 baseDiskBlocksRange,
         NBlobMarkers::TBlockMarks blockMarks,
         ui32 blockSize,
+        bool verifyBlobCompressionMetadata,
         NActors::TActorId notifyActorId = {});
 
     void Bootstrap(const NActors::TActorContext& ctx);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "model/blob_compression_metadata.h"
 #include "part_counters_wrapper.h"
 
 #include <cloud/blockstore/libs/common/block_range.h>
@@ -28,29 +29,20 @@ namespace NCloud::NBlockStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using TPartialBlobId2CompressionMetadataMap = THashMap<
-    TPartialBlobId,
-    std::optional<NProto::TBlobCompressionInfo>,
-    TPartialBlobIdHash>;
+using TPartialBlobId2CompressionMetadataMap =
+    THashMap<TPartialBlobId, TBlobCompressionMetadata, TPartialBlobIdHash>;
 using TBlobId2CompressionMetadataMap =
-    THashMap<NKikimr::TLogoBlobID, std::optional<NProto::TBlobCompressionInfo>>;
-
-template <typename TMap>
-std::optional<NProto::TBlobCompressionInfo> ExtractCompressionMetadata(
-    TMap& metadata,
-    const typename TMap::key_type& blobId)
-{
-    auto it = metadata.find(blobId);
-    if (it == metadata.end()) {
-        return std::nullopt;
-    }
-
-    auto result = std::move(it->second);
-    metadata.erase(it);
-    return result;
-}
+    THashMap<NKikimr::TLogoBlobID, TBlobCompressionMetadata>;
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// An explicit marker identifies an uncompressed blob. Only a missing entry is
+// rejected when verification is on.
+NProto::TError ValidateBlobCompressionMetadataPresence(
+    bool verify,
+    ui64 readerTabletId,
+    const NKikimr::TLogoBlobID& blobId,
+    bool metadataKnown);
 
 /**
  * Checks the codec and chunk layout against the compressed blob size in bytes

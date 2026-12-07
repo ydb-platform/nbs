@@ -436,7 +436,7 @@ TPartitionClient::CreateReadBlobRequest(
             NKikimrBlobStorage::FastRead,
             TInstant::Max(),   // deadline
             false,             // shouldCalculateChecksums
-            std::nullopt);
+            TNotCompressedBlobMarker{});
     return request;
 }
 
