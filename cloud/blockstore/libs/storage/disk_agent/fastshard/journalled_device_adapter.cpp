@@ -283,181 +283,196 @@ private:
 
 public:
     TDeviceAdapter(
-            ITimerPtr timer,
-            TDeviceClientPtr deviceClient,
-            TString deviceUUID,
-            TPageRangeRef region,
-            ui32 blockSize)
-        : Timer(std::move(timer))
-        , DeviceClient(std::move(deviceClient))
-        , DeviceUUID(std::move(deviceUUID))
-        , Region(region)
-        , BlockSize(blockSize)
-    {}
+        ITimerPtr timer,
+        TDeviceClientPtr deviceClient,
+        TString deviceUUID,
+        TPageRangeRef region,
+        ui32 blockSize);
 
     // NJournalled::IDevice
 
     [[nodiscard]] TFuture<NProto::TError> ReadPages(
-        TVector<TPageRangeView> rangeViews) final
-    {
-        if (auto error =
-                ValidateReadPagesRequest(rangeViews, Region, BlockSize);
-            HasError(error))
-        {
-            return MakeFuture(std::move(error));
-        }
-
-        auto [storageAdapter, error] = DeviceClient->AccessDevice(DeviceUUID);
-        if (HasError(error)) {
-            return MakeFuture(std::move(error));
-        }
-
-        TVector<TFuture<NProto::TReadBlocksResponse>> futures;
-        futures.reserve(rangeViews.size());
-
-        // The storage adapter reads into buffers that it owns: a read that
-        // hits the IO timeout completes with an error while the storage is
-        // still writing, so the storage must not write into a buffer owned by
-        // the caller of the adapter
-        auto now = Timer->Now();
-        for (const auto& view: rangeViews) {
-            futures.push_back(SafeAsyncExecute([&] {
-                return storageAdapter->ReadBlocks(
-                    now,
-                    CreateCallContext(),
-                    CreateReadBlocksRequest(
-                        {.FirstPageNo = view.FirstPageNo,
-                         .PageCount = view.Pages.size()},
-                        BlockSize,
-                        Region.FirstPageNo),
-                    BlockSize,
-                    TStringBuf()   // dataBuffer
-                );
-            }));
-        }
-
-        auto all = WaitAll(futures);
-
-        return all.Apply(
-            [futures = std::move(futures),
-             rangeViews = std::move(rangeViews),
-             blockSize = BlockSize](const TFuture<void>& future) mutable
-            {
-                if (future.HasException()) {
-                    return ResultOrError(future).GetError();
-                }
-
-                return OnReadPages(
-                    std::move(futures),
-                    std::move(rangeViews),
-                    blockSize);
-            });
-    }
+        TVector<TPageRangeView> rangeViews) final;
 
     [[nodiscard]] TFuture<NProto::TError> WritePages(
-        TVector<TConstPageRangeView> ranges) final
-    {
-        ui32 requestBlockSize = 0;
-        if (auto [bs, error] = ValidateWritePagesRequest(ranges, Region);
-            HasError(error))
-        {
-            return MakeFuture(std::move(error));
-        } else {
-            requestBlockSize = bs;
-        }
-
-        auto [storageAdapter, error] = DeviceClient->AccessDevice(DeviceUUID);
-        if (HasError(error)) {
-            return MakeFuture(std::move(error));
-        }
-
-        TVector<TFuture<NProto::TWriteBlocksResponse>> futures;
-        futures.reserve(ranges.size());
-
-        auto now = Timer->Now();
-        for (const auto& range: ranges) {
-            futures.push_back(SafeAsyncExecute([&] {
-                return storageAdapter->WriteBlocks(
-                    now,
-                    CreateCallContext(),
-                    CreateWriteBlocksRequest(
-                        range,
-                        requestBlockSize,
-                        Region.FirstPageNo),
-                    requestBlockSize,
-                    TStringBuf()   // dataBuffer
-                );
-            }));
-        }
-
-        auto all = WaitAll(futures);
-
-        return all.Apply([futures](const TFuture<void>& future) mutable
-            -> NProto::TError
-            {
-                if (future.HasException()) {
-                    return ResultOrError(future).GetError();
-                }
-
-                for (const auto& future: futures) {
-                    const auto& sub = future.GetValue();
-                    if (HasError(sub)) {
-                        return sub.GetError();
-                    }
-                }
-
-                return {};
-            });
-    }
+        TVector<TConstPageRangeView> ranges) final;
 
     [[nodiscard]] TFuture<NProto::TError> ZeroPages(
-        TVector<TPageRangeRef> ranges) final
-    {
-        if (auto error = ValidateZeroPagesRequest(ranges, Region);
-            HasError(error))
-        {
-            return MakeFuture(std::move(error));
-        }
-
-        auto [storageAdapter, error] = DeviceClient->AccessDevice(DeviceUUID);
-        if (HasError(error)) {
-            return MakeFuture(std::move(error));
-        }
-
-        TVector<TFuture<NProto::TZeroBlocksResponse>> futures;
-        futures.reserve(ranges.size());
-
-        auto now = Timer->Now();
-        for (const auto& range: ranges) {
-            futures.push_back(SafeAsyncExecute([&] {
-                return storageAdapter->ZeroBlocks(
-                    now,
-                    CreateCallContext(),
-                    CreateZeroBlocksRequest(range, Region.FirstPageNo),
-                    BlockSize);
-            }));
-        }
-
-        auto all = WaitAll(futures);
-
-        return all.Apply([futures](const TFuture<void>& future) mutable
-            -> NProto::TError
-            {
-                if (future.HasException()) {
-                    return ResultOrError(future).GetError();
-                }
-
-                for (const auto& future: futures) {
-                    const auto& sub = future.GetValue();
-                    if (HasError(sub)) {
-                        return sub.GetError();
-                    }
-                }
-
-                return {};
-            });
-    }
+        TVector<TPageRangeRef> ranges) final;
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+TDeviceAdapter::TDeviceAdapter(
+    ITimerPtr timer,
+    TDeviceClientPtr deviceClient,
+    TString deviceUUID,
+    TPageRangeRef region,
+    ui32 blockSize)
+    : Timer(std::move(timer))
+    , DeviceClient(std::move(deviceClient))
+    , DeviceUUID(std::move(deviceUUID))
+    , Region(region)
+    , BlockSize(blockSize)
+{}
+
+TFuture<NProto::TError> TDeviceAdapter::ReadPages(
+    TVector<TPageRangeView> rangeViews)
+{
+    if (auto error = ValidateReadPagesRequest(rangeViews, Region, BlockSize);
+        HasError(error))
+    {
+        return MakeFuture(std::move(error));
+    }
+
+    auto [storageAdapter, error] = DeviceClient->AccessDevice(DeviceUUID);
+    if (HasError(error)) {
+        return MakeFuture(std::move(error));
+    }
+
+    TVector<TFuture<NProto::TReadBlocksResponse>> futures;
+    futures.reserve(rangeViews.size());
+
+    // The storage adapter reads into buffers that it owns: a read that
+    // hits the IO timeout completes with an error while the storage is
+    // still writing, so the storage must not write into a buffer owned by
+    // the caller of the adapter
+    auto now = Timer->Now();
+    for (const auto& view: rangeViews) {
+        futures.push_back(SafeAsyncExecute([&] {
+            return storageAdapter->ReadBlocks(
+                now,
+                CreateCallContext(),
+                CreateReadBlocksRequest(
+                    {.FirstPageNo = view.FirstPageNo,
+                     .PageCount = view.Pages.size()},
+                    BlockSize,
+                    Region.FirstPageNo),
+                BlockSize,
+                TStringBuf()   // dataBuffer
+            );
+        }));
+    }
+
+    auto all = WaitAll(futures);
+
+    return all.Apply(
+        [futures = std::move(futures),
+         rangeViews = std::move(rangeViews),
+         blockSize = BlockSize](const TFuture<void>& future) mutable
+        {
+            if (future.HasException()) {
+                return ResultOrError(future).GetError();
+            }
+
+            return OnReadPages(
+                std::move(futures),
+                std::move(rangeViews),
+                blockSize);
+        });
+}
+
+TFuture<NProto::TError> TDeviceAdapter::WritePages(
+    TVector<TConstPageRangeView> ranges)
+{
+    ui32 requestBlockSize = 0;
+    if (auto [bs, error] = ValidateWritePagesRequest(ranges, Region);
+        HasError(error))
+    {
+        return MakeFuture(std::move(error));
+    } else {
+        requestBlockSize = bs;
+    }
+
+    auto [storageAdapter, error] = DeviceClient->AccessDevice(DeviceUUID);
+    if (HasError(error)) {
+        return MakeFuture(std::move(error));
+    }
+
+    TVector<TFuture<NProto::TWriteBlocksResponse>> futures;
+    futures.reserve(ranges.size());
+
+    auto now = Timer->Now();
+    for (const auto& range: ranges) {
+        futures.push_back(SafeAsyncExecute([&] {
+            return storageAdapter->WriteBlocks(
+                now,
+                CreateCallContext(),
+                CreateWriteBlocksRequest(
+                    range,
+                    requestBlockSize,
+                    Region.FirstPageNo),
+                requestBlockSize,
+                TStringBuf()   // dataBuffer
+            );
+        }));
+    }
+
+    auto all = WaitAll(futures);
+
+    return all.Apply([futures](const TFuture<void>& future) mutable
+        -> NProto::TError
+        {
+            if (future.HasException()) {
+                return ResultOrError(future).GetError();
+            }
+
+            for (const auto& future: futures) {
+                const auto& sub = future.GetValue();
+                if (HasError(sub)) {
+                    return sub.GetError();
+                }
+            }
+
+            return {};
+        });
+}
+
+TFuture<NProto::TError> TDeviceAdapter::ZeroPages(TVector<TPageRangeRef> ranges)
+{
+    if (auto error = ValidateZeroPagesRequest(ranges, Region); HasError(error))
+    {
+        return MakeFuture(std::move(error));
+    }
+
+    auto [storageAdapter, error] = DeviceClient->AccessDevice(DeviceUUID);
+    if (HasError(error)) {
+        return MakeFuture(std::move(error));
+    }
+
+    TVector<TFuture<NProto::TZeroBlocksResponse>> futures;
+    futures.reserve(ranges.size());
+
+    auto now = Timer->Now();
+    for (const auto& range: ranges) {
+        futures.push_back(SafeAsyncExecute([&] {
+            return storageAdapter->ZeroBlocks(
+                now,
+                CreateCallContext(),
+                CreateZeroBlocksRequest(range, Region.FirstPageNo),
+                BlockSize);
+        }));
+    }
+
+    auto all = WaitAll(futures);
+
+    return all.Apply([futures](const TFuture<void>& future) mutable
+        -> NProto::TError
+        {
+            if (future.HasException()) {
+                return ResultOrError(future).GetError();
+            }
+
+            for (const auto& future: futures) {
+                const auto& sub = future.GetValue();
+                if (HasError(sub)) {
+                    return sub.GetError();
+                }
+            }
+
+            return {};
+        });
+}
 
 }   // namespace
 

@@ -54,344 +54,388 @@ public:
         IDevicePtr device,
         ui64 pageCount,
         ui32 pageSize,
-        EDevicePageStoreMode mode)
-        : Device(std::move(device))
-        , PageCount(pageCount)
-        , PageSize(pageSize)
-        , Mode(mode)
-    {
-        if (PageCount) {
-            FreeRanges.Add(0, PageCount, {});
-        }
-    }
+        EDevicePageStoreMode mode);
 
-    TVector<TPageRangeRef> Allocate(ui64 pageCount) override
-    {
-        std::lock_guard lock(Lock);
+    TVector<TPageRangeRef> Allocate(ui64 pageCount) override;
 
-        return AllocateImpl(pageCount);
-    }
+    NProto::TError AllocateAt(
+        const TVector<TPageRangeRef>& pageRanges) override;
 
-    NProto::TError AllocateAt(const TVector<TPageRangeRef>& pageRanges) override
-    {
-        std::lock_guard lock(Lock);
-
-        auto error = ValidatePages(pageRanges, EPageState::Free);
-        if (HasError(error)) {
-            return error;
-        }
-
-        for (const auto& pageRange: pageRanges) {
-            AllocateAtImpl(pageRange);
-        }
-
-        return MakeError(S_OK);
-    }
-
-    NProto::TError Free(const TVector<TPageRangeRef>& pageRanges) override
-    {
-        std::lock_guard lock(Lock);
-
-        if (Mode == EDevicePageStoreMode::Checked) {
-            auto error = ValidatePages(pageRanges, EPageState::Allocated);
-            if (HasError(error)) {
-                return error;
-            }
-        }
-
-        for (const auto& pageRange: pageRanges) {
-            FreeImpl(pageRange);
-        }
-
-        return MakeError(S_OK);
-    }
+    NProto::TError Free(const TVector<TPageRangeRef>& pageRanges) override;
 
     TFuture<NProto::TError> Write(
         const TVector<TPageRangeRef>& pageRanges,
-        const TVector<TArrayRef<const char>>& pages) override
-    {
-        ui64 pageCount = 0;
-        for (const auto& pageRange: pageRanges) {
-            pageCount += pageRange.PageCount;
-        }
+        const TVector<TArrayRef<const char>>& pages) override;
 
-        if (pageCount != pages.size()) {
+    TFuture<NProto::TError> Read(TVector<TPageRangeView> rangeViews) override;
+
+private:
+    TVector<TPageRangeRef> AllocateImpl(ui64 pageCount);
+
+    void FreeImpl(const TPageRangeRef& pageRange);
+
+    void AllocateAtImpl(const TPageRangeRef& pageRange);
+
+    std::optional<ui64> FindAllocatedPage(const TPageRangeRef& pageRange) const;
+
+    std::optional<ui64> FindFreePage(const TPageRangeRef& pageRange) const;
+
+    static bool HasIntersections(const TVector<TPageRangeRef>& ranges);
+
+    // Does not look at the allocation state, so needs no lock.
+    NProto::TError ValidateRanges(const TVector<TPageRangeRef>& ranges) const;
+
+    // Must be called under the lock.
+    NProto::TError ValidatePages(
+        const TVector<TPageRangeRef>& ranges,
+        EPageState expected) const;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+TDevicePageStore::TDevicePageStore(
+    IDevicePtr device,
+    ui64 pageCount,
+    ui32 pageSize,
+    EDevicePageStoreMode mode)
+    : Device(std::move(device))
+    , PageCount(pageCount)
+    , PageSize(pageSize)
+    , Mode(mode)
+{
+    if (PageCount) {
+        FreeRanges.Add(0, PageCount, {});
+    }
+}
+
+TVector<TPageRangeRef> TDevicePageStore::Allocate(ui64 pageCount)
+{
+    std::lock_guard lock(Lock);
+
+    return AllocateImpl(pageCount);
+}
+
+NProto::TError TDevicePageStore::AllocateAt(
+    const TVector<TPageRangeRef>& pageRanges)
+{
+    std::lock_guard lock(Lock);
+
+    auto error = ValidatePages(pageRanges, EPageState::Free);
+    if (HasError(error)) {
+        return error;
+    }
+
+    for (const auto& pageRange: pageRanges) {
+        AllocateAtImpl(pageRange);
+    }
+
+    return MakeError(S_OK);
+}
+
+NProto::TError TDevicePageStore::Free(const TVector<TPageRangeRef>& pageRanges)
+{
+    std::lock_guard lock(Lock);
+
+    if (Mode == EDevicePageStoreMode::Checked) {
+        auto error = ValidatePages(pageRanges, EPageState::Allocated);
+        if (HasError(error)) {
+            return error;
+        }
+    }
+
+    for (const auto& pageRange: pageRanges) {
+        FreeImpl(pageRange);
+    }
+
+    return MakeError(S_OK);
+}
+
+TFuture<NProto::TError> TDevicePageStore::Write(
+    const TVector<TPageRangeRef>& pageRanges,
+    const TVector<TArrayRef<const char>>& pages)
+{
+    ui64 pageCount = 0;
+    for (const auto& pageRange: pageRanges) {
+        pageCount += pageRange.PageCount;
+    }
+
+    if (pageCount != pages.size()) {
+        return MakeFuture(MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "the page ranges hold " << pageCount
+                             << " pages, " << pages.size() << " given"));
+    }
+
+    if (!pageCount) {
+        return MakeFuture(MakeError(S_OK));
+    }
+
+    for (const auto& page: pages) {
+        if (page.size() != PageSize) {
             return MakeFuture(MakeError(
                 E_ARGUMENT,
-                TStringBuilder() << "the page ranges hold " << pageCount
-                                 << " pages, " << pages.size() << " given"));
+                TStringBuilder()
+                    << "a page of " << page.size()
+                    << " bytes, the page size is " << PageSize));
         }
+    }
 
-        if (!pageCount) {
-            return MakeFuture(MakeError(S_OK));
+    if (Mode == EDevicePageStoreMode::Checked) {
+        auto error = ValidateRanges(pageRanges);
+        if (HasError(error)) {
+            return MakeFuture(error);
         }
+    }
 
-        for (const auto& page: pages) {
+    TVector<TConstPageRangeView> deviceRanges;
+    deviceRanges.reserve(pageRanges.size());
+
+    auto page = pages.begin();
+    for (const auto& pageRange: pageRanges) {
+        auto& deviceRange = deviceRanges.emplace_back();
+        deviceRange.FirstPageNo = pageRange.FirstPageNo;
+        deviceRange.Pages.assign(page, page + pageRange.PageCount);
+        page += pageRange.PageCount;
+    }
+
+    return Device->WritePages(std::move(deviceRanges));
+}
+
+TFuture<NProto::TError> TDevicePageStore::Read(
+    TVector<TPageRangeView> rangeViews)
+{
+    ui64 pageCount = 0;
+
+    for (const auto& view: rangeViews) {
+        for (const auto& page: view.Pages) {
             if (page.size() != PageSize) {
                 return MakeFuture(MakeError(
                     E_ARGUMENT,
                     TStringBuilder()
-                        << "a page of " << page.size()
+                        << "a page buffer of " << page.size()
                         << " bytes, the page size is " << PageSize));
             }
         }
 
-        if (Mode == EDevicePageStoreMode::Checked) {
-            auto error = ValidateRanges(pageRanges);
-            if (HasError(error)) {
-                return MakeFuture(error);
-            }
-        }
-
-        TVector<TConstPageRangeView> deviceRanges;
-        deviceRanges.reserve(pageRanges.size());
-
-        auto page = pages.begin();
-        for (const auto& pageRange: pageRanges) {
-            auto& deviceRange = deviceRanges.emplace_back();
-            deviceRange.FirstPageNo = pageRange.FirstPageNo;
-            deviceRange.Pages.assign(page, page + pageRange.PageCount);
-            page += pageRange.PageCount;
-        }
-
-        return Device->WritePages(std::move(deviceRanges));
+        pageCount += view.Pages.size();
     }
 
-    TFuture<NProto::TError> Read(TVector<TPageRangeView> rangeViews) override
-    {
-        ui64 pageCount = 0;
-
-        for (const auto& view: rangeViews) {
-            for (const auto& page: view.Pages) {
-                if (page.size() != PageSize) {
-                    return MakeFuture(MakeError(
-                        E_ARGUMENT,
-                        TStringBuilder()
-                            << "a page buffer of " << page.size()
-                            << " bytes, the page size is " << PageSize));
-                }
-            }
-
-            pageCount += view.Pages.size();
+    if (Mode == EDevicePageStoreMode::Checked) {
+        auto error = ValidateRanges(MakePageRangeRefs(rangeViews));
+        if (HasError(error)) {
+            return MakeFuture(error);
         }
-
-        if (Mode == EDevicePageStoreMode::Checked) {
-            auto error = ValidateRanges(MakePageRangeRefs(rangeViews));
-            if (HasError(error)) {
-                return MakeFuture(error);
-            }
-        }
-
-        if (!pageCount) {
-            return MakeFuture(MakeError(S_OK));
-        }
-
-        return Device->ReadPages(std::move(rangeViews));
     }
 
-private:
-    TVector<TPageRangeRef> AllocateImpl(ui64 pageCount)
-    {
-        if (!pageCount || pageCount > FreeRanges.GetIntervalSum()) {
-            return {};
+    if (!pageCount) {
+        return MakeFuture(MakeError(S_OK));
+    }
+
+    return Device->ReadPages(std::move(rangeViews));
+}
+
+TVector<TPageRangeRef> TDevicePageStore::AllocateImpl(ui64 pageCount)
+{
+    if (!pageCount || pageCount > FreeRanges.GetIntervalSum()) {
+        return {};
+    }
+
+    TVector<TPageRangeRef> ranges;
+    ui64 left = pageCount;
+
+    while (left) {
+        auto it = FreeRanges.begin();
+        const ui64 rangeBegin = it->second.Begin;
+        const ui64 rangeEnd = it->second.End;
+        const ui64 taken = Min(left, rangeEnd - rangeBegin);
+
+        ranges.push_back({.FirstPageNo = rangeBegin, .PageCount = taken});
+
+        FreeRanges.Remove(it);
+        if (rangeBegin + taken < rangeEnd) {
+            FreeRanges.Add(rangeBegin + taken, rangeEnd, {});
         }
 
-        TVector<TPageRangeRef> ranges;
-        ui64 left = pageCount;
+        left -= taken;
+    }
 
-        while (left) {
-            auto it = FreeRanges.begin();
+    return ranges;
+}
+
+void TDevicePageStore::FreeImpl(const TPageRangeRef& pageRange)
+{
+    if (!pageRange.PageCount) {
+        return;
+    }
+
+    ui64 begin = pageRange.FirstPageNo;
+    ui64 end = pageRange.FirstPageNo + pageRange.PageCount;
+
+    FreeRanges.VisitOverlapping(
+        begin ? begin - 1 : begin,
+        end < Max<ui64>() ? end + 1 : end,
+        [&](auto it)
+        {
+            begin = Min(begin, it->second.Begin);
+            end = Max(end, it->second.End);
+            FreeRanges.Remove(it);
+        });
+
+    FreeRanges.Add(begin, end, {});
+}
+
+void TDevicePageStore::AllocateAtImpl(const TPageRangeRef& pageRange)
+{
+    if (!pageRange.PageCount) {
+        return;
+    }
+
+    const ui64 begin = pageRange.FirstPageNo;
+    const ui64 end = pageRange.FirstPageNo + pageRange.PageCount;
+
+    FreeRanges.VisitOverlapping(
+        begin,
+        end,
+        [&](auto it)
+        {
             const ui64 rangeBegin = it->second.Begin;
             const ui64 rangeEnd = it->second.End;
-            const ui64 taken = Min(left, rangeEnd - rangeBegin);
-
-            ranges.push_back({.FirstPageNo = rangeBegin, .PageCount = taken});
 
             FreeRanges.Remove(it);
-            if (rangeBegin + taken < rangeEnd) {
-                FreeRanges.Add(rangeBegin + taken, rangeEnd, {});
+
+            if (rangeBegin < begin) {
+                FreeRanges.Add(rangeBegin, begin, {});
             }
+            if (end < rangeEnd) {
+                FreeRanges.Add(end, rangeEnd, {});
+            }
+        });
+}
 
-            left -= taken;
-        }
+std::optional<ui64> TDevicePageStore::FindAllocatedPage(
+    const TPageRangeRef& pageRange) const
+{
+    const ui64 endPageNo = pageRange.FirstPageNo + pageRange.PageCount;
 
-        return ranges;
+    ui64 pageNo = pageRange.FirstPageNo;
+
+    FreeRanges.VisitOverlapping(
+        pageRange.FirstPageNo,
+        endPageNo,
+        [&](auto it)
+        {
+            if (it->second.Begin <= pageNo) {
+                pageNo = Max(pageNo, it->second.End);
+            }
+        });
+
+    if (pageNo < endPageNo) {
+        return pageNo;
     }
 
-    void FreeImpl(const TPageRangeRef& pageRange)
-    {
+    return std::nullopt;
+}
+
+std::optional<ui64> TDevicePageStore::FindFreePage(
+    const TPageRangeRef& pageRange) const
+{
+    std::optional<ui64> pageNo;
+    FreeRanges.VisitOverlapping(
+        pageRange.FirstPageNo,
+        pageRange.FirstPageNo + pageRange.PageCount,
+        [&](auto it)
+        {
+            if (!pageNo) {
+                pageNo = Max(it->second.Begin, pageRange.FirstPageNo);
+            }
+        });
+
+    return pageNo;
+}
+
+bool TDevicePageStore::HasIntersections(const TVector<TPageRangeRef>& ranges)
+{
+    TPageRanges seen;
+
+    for (const auto& pageRange: ranges) {
         if (!pageRange.PageCount) {
-            return;
-        }
-
-        ui64 begin = pageRange.FirstPageNo;
-        ui64 end = pageRange.FirstPageNo + pageRange.PageCount;
-
-        FreeRanges.VisitOverlapping(
-            begin ? begin - 1 : begin,
-            end < Max<ui64>() ? end + 1 : end,
-            [&](auto it)
-            {
-                begin = Min(begin, it->second.Begin);
-                end = Max(end, it->second.End);
-                FreeRanges.Remove(it);
-            });
-
-        FreeRanges.Add(begin, end, {});
-    }
-
-    void AllocateAtImpl(const TPageRangeRef& pageRange)
-    {
-        if (!pageRange.PageCount) {
-            return;
+            continue;
         }
 
         const ui64 begin = pageRange.FirstPageNo;
         const ui64 end = pageRange.FirstPageNo + pageRange.PageCount;
 
-        FreeRanges.VisitOverlapping(
-            begin,
-            end,
-            [&](auto it)
-            {
-                const ui64 rangeBegin = it->second.Begin;
-                const ui64 rangeEnd = it->second.End;
+        bool intersects = false;
+        seen.VisitOverlapping(begin, end, [&](auto) { intersects = true; });
 
-                FreeRanges.Remove(it);
-
-                if (rangeBegin < begin) {
-                    FreeRanges.Add(rangeBegin, begin, {});
-                }
-                if (end < rangeEnd) {
-                    FreeRanges.Add(end, rangeEnd, {});
-                }
-            });
-    }
-
-    std::optional<ui64> FindAllocatedPage(const TPageRangeRef& pageRange) const
-    {
-        const ui64 endPageNo = pageRange.FirstPageNo + pageRange.PageCount;
-
-        ui64 pageNo = pageRange.FirstPageNo;
-
-        FreeRanges.VisitOverlapping(
-            pageRange.FirstPageNo,
-            endPageNo,
-            [&](auto it)
-            {
-                if (it->second.Begin <= pageNo) {
-                    pageNo = Max(pageNo, it->second.End);
-                }
-            });
-
-        if (pageNo < endPageNo) {
-            return pageNo;
+        if (intersects) {
+            return true;
         }
 
-        return std::nullopt;
+        seen.Add(begin, end, {});
     }
 
-    std::optional<ui64> FindFreePage(const TPageRangeRef& pageRange) const
-    {
-        std::optional<ui64> pageNo;
-        FreeRanges.VisitOverlapping(
-            pageRange.FirstPageNo,
-            pageRange.FirstPageNo + pageRange.PageCount,
-            [&](auto it)
-            {
-                if (!pageNo) {
-                    pageNo = Max(it->second.Begin, pageRange.FirstPageNo);
-                }
-            });
+    return false;
+}
 
-        return pageNo;
+NProto::TError TDevicePageStore::ValidateRanges(
+    const TVector<TPageRangeRef>& ranges) const
+{
+    if (HasIntersections(ranges)) {
+        return MakeError(
+            E_ARGUMENT,
+            "the page ranges of a single request intersect");
     }
 
-    static bool HasIntersections(const TVector<TPageRangeRef>& ranges)
-    {
-        TPageRanges seen;
-
-        for (const auto& pageRange: ranges) {
-            if (!pageRange.PageCount) {
-                continue;
-            }
-
-            const ui64 begin = pageRange.FirstPageNo;
-            const ui64 end = pageRange.FirstPageNo + pageRange.PageCount;
-
-            bool intersects = false;
-            seen.VisitOverlapping(begin, end, [&](auto) { intersects = true; });
-
-            if (intersects) {
-                return true;
-            }
-
-            seen.Add(begin, end, {});
+    for (const auto& pageRange: ranges) {
+        if (!pageRange.PageCount) {
+            continue;
         }
 
-        return false;
-    }
-
-    // Does not look at the allocation state, so needs no lock.
-    NProto::TError ValidateRanges(const TVector<TPageRangeRef>& ranges) const
-    {
-        if (HasIntersections(ranges)) {
+        if (pageRange.FirstPageNo >= PageCount ||
+            pageRange.PageCount > PageCount - pageRange.FirstPageNo)
+        {
             return MakeError(
                 E_ARGUMENT,
-                "the page ranges of a single request intersect");
+                TStringBuilder()
+                    << "page range " << pageRange.FirstPageNo << "x"
+                    << pageRange.PageCount
+                    << " is beyond the device: " << PageCount << " pages");
         }
-
-        for (const auto& pageRange: ranges) {
-            if (!pageRange.PageCount) {
-                continue;
-            }
-
-            if (pageRange.FirstPageNo >= PageCount ||
-                pageRange.PageCount > PageCount - pageRange.FirstPageNo)
-            {
-                return MakeError(
-                    E_ARGUMENT,
-                    TStringBuilder()
-                        << "page range " << pageRange.FirstPageNo << "x"
-                        << pageRange.PageCount
-                        << " is beyond the device: " << PageCount << " pages");
-            }
-        }
-
-        return MakeError(S_OK);
     }
 
-    // Must be called under the lock.
-    NProto::TError ValidatePages(
-        const TVector<TPageRangeRef>& ranges,
-        EPageState expected) const
-    {
-        auto error = ValidateRanges(ranges);
-        if (HasError(error)) {
-            return error;
-        }
+    return MakeError(S_OK);
+}
 
-        const bool free = expected == EPageState::Free;
-
-        for (const auto& pageRange: ranges) {
-            if (!pageRange.PageCount) {
-                continue;
-            }
-
-            const auto pageNo =
-                free ? FindAllocatedPage(pageRange) : FindFreePage(pageRange);
-            if (pageNo) {
-                return MakeError(
-                    E_INVALID_STATE,
-                    TStringBuilder()
-                        << "page " << *pageNo
-                        << (free ? " is already allocated" : " is not busy"));
-            }
-        }
-
-        return MakeError(S_OK);
+NProto::TError TDevicePageStore::ValidatePages(
+    const TVector<TPageRangeRef>& ranges,
+    EPageState expected) const
+{
+    auto error = ValidateRanges(ranges);
+    if (HasError(error)) {
+        return error;
     }
-};
+
+    const bool free = expected == EPageState::Free;
+
+    for (const auto& pageRange: ranges) {
+        if (!pageRange.PageCount) {
+            continue;
+        }
+
+        const auto pageNo =
+            free ? FindAllocatedPage(pageRange) : FindFreePage(pageRange);
+        if (pageNo) {
+            return MakeError(
+                E_INVALID_STATE,
+                TStringBuilder()
+                    << "page " << *pageNo
+                    << (free ? " is already allocated" : " is not busy"));
+        }
+    }
+
+    return MakeError(S_OK);
+}
 
 }   // namespace
 
