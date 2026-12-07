@@ -456,10 +456,10 @@ Y_UNIT_TEST_SUITE(TBootstrapVhostTest)
             TSimpleHttpClient client("127.0.0.1", monPort, timeout, timeout);
             const auto deadline = TInstant::Now() + TDuration::Seconds(30);
 
-            // Only Kikimr serves /actors/, and its listener binds asynchronously.
+            // Only Kikimr serves /ping, and its listener binds asynchronously.
             for (;;) {
                 try {
-                    client.DoGet("/actors/", nullptr);
+                    client.DoGet("/ping", nullptr);
                     break;
                 } catch (const yexception&) {
                     if (TInstant::Now() >= deadline) {
