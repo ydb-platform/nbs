@@ -4640,6 +4640,8 @@ void TDiskRegistryState::PublishCounters(TInstant now)
     ui64 detachedDevicesInOnlineState = 0;
     const bool attachDetachEnabled =
         StorageConfig->GetAttachDetachPathsEnabled();
+    const bool deviceStateCountersEnabled =
+        StorageConfig->GetDiskRegistryDeviceStateCountersEnabled();
 
     for (const auto& agent: AgentList.GetAgents()) {
         const auto agentState = agent.GetState();
@@ -4784,11 +4786,13 @@ void TDiskRegistryState::PublishCounters(TInstant now)
             pool.FreeBytes += deviceBytes;
         }
 
-        AgentList.SetDeviceStateCounters(
-            agent.GetAgentId(),
-            countersByPhysicalDeviceName,
-            paths,
-            allocatedOnDetachedCount);
+        if (deviceStateCountersEnabled) {
+            AgentList.SetDeviceStateCounters(
+                agent.GetAgentId(),
+                countersByPhysicalDeviceName,
+                paths,
+                allocatedOnDetachedCount);
+        }
     }
 
     AgentList.PublishCounters(now);

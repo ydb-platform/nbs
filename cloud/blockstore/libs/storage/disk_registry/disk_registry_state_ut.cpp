@@ -1924,8 +1924,11 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
             monitoring->GetCounters()
                 ->GetSubgroup("counters", "blockstore")
                 ->GetSubgroup("component", "disk_registry");
+        auto storageConfig = CreateDefaultStorageConfigProto();
+        storageConfig.SetDiskRegistryDeviceStateCountersEnabled(true);
         auto state = TDiskRegistryStateBuilder()
                          .With(diskRegistryGroup)
+                         .WithStorageConfig(std::move(storageConfig))
                          .WithKnownAgents({agent1, agent2, agent3})
                          .WithDisks(std::move(disks))
                          .WithDirtyDevices(
@@ -2143,8 +2146,11 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStateTest)
             ->GetSubgroup("counters", "blockstore")
             ->GetSubgroup("component", "disk_registry");
 
+        auto storageConfig = CreateDefaultStorageConfigProto();
+        storageConfig.SetDiskRegistryDeviceStateCountersEnabled(true);
         auto statePtr = TDiskRegistryStateBuilder()
             .With(diskRegistryGroup)
+            .WithStorageConfig(std::move(storageConfig))
             .WithConfig({ config1, config2 })
             .Build();
         TDiskRegistryState& state = *statePtr;

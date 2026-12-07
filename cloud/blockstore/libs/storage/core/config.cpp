@@ -774,6 +774,7 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(HiveLocalServiceNetworkResourceLimit, ui64,        0                  )\
     xxx(DynamicNodeRegistrationTimeout,       TDuration,   Seconds(5)         )\
     xxx(AttachDetachPathsEnabled,             bool,        false              )\
+    xxx(DiskRegistryDeviceStateCountersEnabled, bool,      false              )\
                                                                                \
     xxx(NonreplAllocationPolicy,                                               \
         NProto::ENonreplAllocationPolicy,                                      \

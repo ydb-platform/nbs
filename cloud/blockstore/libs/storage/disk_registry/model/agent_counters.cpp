@@ -152,11 +152,6 @@ void TAgentCounters::Register(
     }
 
     MeanTimeBetweenFailures = AgentGroup->GetCounter("MeanTimeBetweenFailures");
-    TotalDeviceStateCounters.Register(AgentGroup);
-    AttachedCount = AgentGroup->GetExpiringCounter("Attached");
-    DetachedCount = AgentGroup->GetExpiringCounter("Detached");
-    AllocatedOnDetachedCount =
-        AgentGroup->GetExpiringCounter("AllocatedDevicesOnDetached");
 }
 
 void TAgentCounters::SetDeviceStateCounters(
@@ -165,6 +160,14 @@ void TAgentCounters::SetDeviceStateCounters(
     TPathAttachCounts paths,
     i64 allocatedOnDetachedCount)
 {
+    if (!AttachedCount) {
+        TotalDeviceStateCounters.Register(AgentGroup);
+        AttachedCount = AgentGroup->GetExpiringCounter("Attached");
+        DetachedCount = AgentGroup->GetExpiringCounter("Detached");
+        AllocatedOnDetachedCount =
+            AgentGroup->GetExpiringCounter("AllocatedDevicesOnDetached");
+    }
+
     AttachedCount->Set(paths.Attached);
     DetachedCount->Set(paths.Detached + paths.Attaching);
     AllocatedOnDetachedCount->Set(allocatedOnDetachedCount);

@@ -1039,9 +1039,14 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStatePoolsTest)
             UNIT_ASSERT_VALUES_EQUAL(expectedDetached, detached->Val());
         };
 
-        auto makeState = [&] (bool attachDetachEnabled) {
+        const auto makeState = [&]   //
+            (bool attachDetachEnabled, bool publishDeviceStateCounters)
+        {
             auto storageConfig = CreateDefaultStorageConfigProto();
             storageConfig.SetAttachDetachPathsEnabled(attachDetachEnabled);
+            if (publishDeviceStateCounters) {
+                storageConfig.SetDiskRegistryDeviceStateCountersEnabled(true);
+            }
 
             return TDiskRegistryStateBuilder()
                 .With(registryCounters)
@@ -1051,7 +1056,33 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStatePoolsTest)
         };
 
         {
-            auto statePtr = makeState(false);
+            auto statePtr = makeState(true, false);
+            statePtr->PublishCounters(Now());
+
+            const auto group =
+                registryCounters->FindSubgroup("agent", agent.GetAgentId());
+            UNIT_ASSERT(group);
+            UNIT_ASSERT(group->FindCounter("ReadBytes"));
+            UNIT_ASSERT(!group->FindCounter("KnownDevices"));
+            UNIT_ASSERT(!group->FindCounter("Attached"));
+            UNIT_ASSERT(!group->FindCounter("Detached"));
+            UNIT_ASSERT(!group->FindCounter("AllocatedDevicesOnDetached"));
+
+            const auto device = group->FindSubgroup(
+                "device",
+                agent.GetAgentId() + ":dev-1");
+            UNIT_ASSERT(device);
+            UNIT_ASSERT(device->FindCounter("ReadBytes"));
+            UNIT_ASSERT(!device->FindCounter("KnownDevices"));
+
+            const auto attached =
+                registryCounters->FindCounter("PathsInAttachedState");
+            UNIT_ASSERT(attached);
+            UNIT_ASSERT_VALUES_EQUAL(1, attached->Val());
+        }
+
+        {
+            auto statePtr = makeState(false, true);
             statePtr->PublishCounters(Now());
             checkPathCounters(0, 0);
             auto [infos, error] = statePtr->QueryAvailableStorage(
@@ -1066,7 +1097,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStatePoolsTest)
         }
 
         {
-            auto statePtr = makeState(true);
+            auto statePtr = makeState(true, true);
             statePtr->PublishCounters(Now());
             checkPathCounters(1, 2);
             auto [infos, error] = statePtr->QueryAvailableStorage(
@@ -1113,6 +1144,7 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStatePoolsTest)
                 "disk_registry");
             auto storageConfig = CreateDefaultStorageConfigProto();
             storageConfig.SetAttachDetachPathsEnabled(true);
+            storageConfig.SetDiskRegistryDeviceStateCountersEnabled(true);
 
             auto state =
                 TDiskRegistryStateBuilder()
