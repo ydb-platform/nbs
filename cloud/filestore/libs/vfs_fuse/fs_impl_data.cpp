@@ -1127,6 +1127,8 @@ void TFileSystem::FSync(
 
     TFuture<NProto::TError> fsyncQueueFuture;
 
+    // fi == nullptr selects filesystem-wide scope for the fsync queue and
+    // write-back cache
     if (fi) {
         if (datasync) {
             fsyncQueueFuture = FSyncQueue->WaitForDataRequests(
