@@ -365,9 +365,12 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlob(
     }
     for (const auto& buffer: blobPayload) {
         if (buffer.Size() != config.BlockSize) {
-            return MakeError(
-                E_ARGUMENT,
-                "Input buffer size must match block size");
+            auto message = Sprintf(
+                "Input buffer size must match block size, buffer size: %lu, "
+                "block size: %u",
+                buffer.Size(),
+                config.BlockSize);
+            return MakeError(E_ARGUMENT, std::move(message));
         }
     }
     const ui64 originalSize =

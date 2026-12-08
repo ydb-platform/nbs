@@ -6,6 +6,8 @@
 #include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
 
+#include <cloud/storage/core/libs/tablet/huge_blob.h>
+
 #include <library/cpp/blockcodecs/codecs.h>
 #include <library/cpp/testing/unittest/registar.h>
 
@@ -207,6 +209,84 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
             result.GetResult().Info.SerializeAsString());
     }
 
+    void TestConfiguredHugeBlobThreshold(
+        const NKikimr::TBlobStorageGroupType& groupType,
+        NKikimr::TErasureType::ECrcMode crcMode,
+        bool isSsd,
+        ui32 chunkCount)
+    {
+        TVector<ui32> slots;
+        for (ui32 size = BlockSize; size <= 8 * ChunkSize; size += BlockSize) {
+            slots.push_back(
+                groupType.MaxPartSize(crcMode, size) + BlobHeaderSize);
+        }
+        const ui32 ssdThreshold =
+            groupType.MaxPartSize(crcMode, 2 * ChunkSize) + BlobHeaderSize;
+        const ui32 hddThreshold =
+            groupType.MaxPartSize(crcMode, 4 * ChunkSize) + BlobHeaderSize;
+        const auto compressor = GetResultOrFail(TBlobCompressor::Create(
+            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
+            TBlobCompressor::TCompressionConfig{
+                BlockSize,
+                ChunkSize,
+                slots,
+                BlobHeaderSize,
+                hddThreshold,
+                ssdThreshold,
+                0 /* minSavingsPercent */}));
+
+        const ui32 thresholdChunks = isSsd ? 2 : 4;
+        const ui32 threshold = isSsd ? ssdThreshold : hddThreshold;
+        const TString payload(chunkCount * ChunkSize, 'a');
+        auto result = compressor->CompressBlobIfNeeded(
+            MakeSgList(payload),
+            isSsd,
+            groupType,
+            crcMode);
+
+        // Keep the tail of the blob uncompressed if compressing another chunk
+        // would make it fall below the huge blob threshold. All chunks in this
+        // test are highly compressible, so we leave `thresholdChunks` chunks
+        // uncompressed at the tail. If the blob is not huge, this logic does
+        // not apply, and we compress all chunks.
+        const ui32 compressedChunks = chunkCount < thresholdChunks
+                                          ? chunkCount
+                                          : chunkCount - thresholdChunks;
+        if (!compressedChunks) {
+            UNIT_ASSERT_VALUES_EQUAL(S_ALREADY, result.GetError().GetCode());
+            return;
+        }
+        const auto blob = GetResultOrFail(std::move(result));
+
+        // Check that a huge blob remains huge after compression.
+        auto isHuge = [&](ui64 size)
+        {
+            return IsHugeBlob(
+                size,
+                groupType,
+                crcMode,
+                BlobHeaderSize,
+                threshold);
+        };
+        const bool wasHugeBlob = isHuge(payload.size());
+        const bool isHugeAfterCompression = isHuge(blob.Content.size());
+        UNIT_ASSERT_VALUES_EQUAL(wasHugeBlob, isHugeAfterCompression);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            chunkCount,
+            blob.Info.CompressedChunkSizesSize());
+        for (ui32 i = 0; i < chunkCount; ++i) {
+            // Only the first `compressedChunks` chunks should be stored in
+            // compressed form.
+            UNIT_ASSERT_VALUES_EQUAL(
+                i < compressedChunks,
+                blob.Info.GetCompressedChunkSizes(i) != 0);
+        }
+        UNIT_ASSERT_VALUES_EQUAL(
+            payload,
+            DecompressWholeBlob(blob.Info, blob.Content, payload.size()));
+    }
+
     Y_UNIT_TEST(ShouldUseConfiguredHugeBlobThreshold)
     {
         using TErasure = NKikimr::TErasureType;
@@ -217,74 +297,13 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
             for (const auto crcMode:
                  {TErasure::CrcModeNone, TErasure::CrcModeWholePart})
             {
-                TVector<ui32> slots;
-                for (ui32 size = BlockSize; size <= 8 * ChunkSize;
-                     size += BlockSize)
-                {
-                    slots.push_back(
-                        groupType.MaxPartSize(crcMode, size) + BlobHeaderSize);
-                }
-                const ui32 ssdThreshold =
-                    groupType.MaxPartSize(crcMode, 2 * ChunkSize) +
-                    BlobHeaderSize;
-                const ui32 hddThreshold =
-                    groupType.MaxPartSize(crcMode, 4 * ChunkSize) +
-                    BlobHeaderSize;
-                const auto compressor = GetResultOrFail(TBlobCompressor::Create(
-                    NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-                    TBlobCompressor::TCompressionConfig{
-                        BlockSize,
-                        ChunkSize,
-                        slots,
-                        BlobHeaderSize,
-                        hddThreshold,
-                        ssdThreshold,
-                        0}));   // minSavingsPercent
-
                 for (const bool isSsd: {false, true}) {
-                    const ui32 thresholdChunks = isSsd ? 2 : 4;
-                    const ui32 threshold = isSsd ? ssdThreshold : hddThreshold;
                     for (ui32 chunkCount = 1; chunkCount <= 8; ++chunkCount) {
-                        const TString payload(chunkCount * ChunkSize, 'a');
-                        auto result = compressor->CompressBlobIfNeeded(
-                            MakeSgList(payload),
-                            isSsd,
+                        TestConfiguredHugeBlobThreshold(
                             groupType,
-                            crcMode);
-                        const ui32 compressedChunks =
-                            chunkCount < thresholdChunks
-                                ? chunkCount
-                                : chunkCount - thresholdChunks;
-                        if (!compressedChunks) {
-                            UNIT_ASSERT_VALUES_EQUAL(
-                                S_ALREADY,
-                                result.GetError().GetCode());
-                            continue;
-                        }
-                        const auto blob = GetResultOrFail(std::move(result));
-                        UNIT_ASSERT_VALUES_EQUAL(
-                            groupType.MaxPartSize(crcMode, payload.size()) +
-                                    BlobHeaderSize >=
-                                threshold,
-                            groupType.MaxPartSize(
-                                crcMode,
-                                blob.Content.size()) +
-                                    BlobHeaderSize >=
-                                threshold);
-                        UNIT_ASSERT_VALUES_EQUAL(
-                            chunkCount,
-                            blob.Info.CompressedChunkSizesSize());
-                        for (ui32 i = 0; i < chunkCount; ++i) {
-                            UNIT_ASSERT_VALUES_EQUAL(
-                                i < compressedChunks,
-                                blob.Info.GetCompressedChunkSizes(i) != 0);
-                        }
-                        UNIT_ASSERT_VALUES_EQUAL(
-                            payload,
-                            DecompressWholeBlob(
-                                blob.Info,
-                                blob.Content,
-                                payload.size()));
+                            crcMode,
+                            isSsd,
+                            chunkCount);
                     }
                 }
             }

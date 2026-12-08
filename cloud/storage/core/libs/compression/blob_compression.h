@@ -95,6 +95,8 @@ enum class ECompressDecision
 
 namespace NDetail {
 
+////////////////////////////////////////////////////////////////////////////////
+
 NProto::TError ValidateCompressionInput(
     ui32 blockSize,
     ui32 chunkSize,
@@ -132,7 +134,7 @@ TResultOrError<TCompressedBlob> CompressChunks(
     ui32 chunkSize,
     TVisitor&& compressedChunkVisitor,
     TStringBuf data,
-    TConstArrayRef<ui32> chunkSizes)
+    TConstArrayRef<ui32> uncompressedChunkSizes)
 {
     const auto codecOrError = GetCompressionCodec(codec);
     if (HasError(codecOrError.GetError())) {
@@ -144,13 +146,17 @@ TResultOrError<TCompressedBlob> CompressChunks(
         blockSize,
         chunkSize,
         data.size(),
-        chunkSizes);
+        uncompressedChunkSizes);
     if (HasError(error)) {
         return error;
     }
 
     TCompressedBlob result;
-    NDetail::InitCompressionInfo(codec, chunkSize, chunkSizes, result.Info);
+    NDetail::InitCompressionInfo(
+        codec,
+        chunkSize,
+        uncompressedChunkSizes,
+        result.Info);
 
     auto& content = result.Content;
 
@@ -158,8 +164,10 @@ TResultOrError<TCompressedBlob> CompressChunks(
     try {
         content.reserve(blockCodec->MaxCompressedLength(data));
 
-        for (size_t chunkIdx = 0; chunkIdx < chunkSizes.size(); ++chunkIdx) {
-            size_t size = chunkSizes[chunkIdx];
+        for (size_t chunkIdx = 0; chunkIdx < uncompressedChunkSizes.size();
+             ++chunkIdx)
+        {
+            size_t size = uncompressedChunkSizes[chunkIdx];
             const auto chunk = data.SubStr(offset, size);
             const size_t storedSize = content.size();
             const size_t maxChunkSize =
@@ -172,7 +180,7 @@ TResultOrError<TCompressedBlob> CompressChunks(
             const auto decisionError = NDetail::ApplyCompressionDecision(
                 decision,
                 data.SubStr(offset),
-                chunkSizes.subspan(chunkIdx),
+                uncompressedChunkSizes.subspan(chunkIdx),
                 storedSize,
                 compressedSize,
                 result);

@@ -13,9 +13,10 @@
 
 namespace NCloud {
 
-////////////////////////////////////////////////////////////////////////////////
 
 namespace NDetail {
+
+////////////////////////////////////////////////////////////////////////////////
 
 NProto::TError ValidateCompressionInput(
     ui32 blockSize,
@@ -34,8 +35,8 @@ NProto::TError ValidateCompressionInput(
         return MakeError(E_ARGUMENT, "chunk sizes are empty");
     }
 
-    for (size_t i = 0, offset = 0; i < chunkSizes.size(); ++i) {
-        size_t size = chunkSizes[i];
+    size_t offset = 0;
+    for (ui32 size: chunkSizes) {
         if (!size || size % blockSize != 0 || size > chunkSize ||
             size > dataSize - offset)
         {
@@ -46,14 +47,15 @@ NProto::TError ValidateCompressionInput(
                     << ", data size " << dataSize);
         }
 
-        if (i == chunkSizes.size() - 1 && size != dataSize - offset) {
-            return MakeError(
-                E_ARGUMENT,
-                TStringBuilder()
-                    << "last chunk size " << size
-                    << " does not match data size " << dataSize - offset);
-        }
         offset += size;
+    }
+
+    if (offset != dataSize) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "chunk sizes doesn't match data size, size of all chunks: "
+                << offset << " size of data " << dataSize);
     }
 
     return {};
