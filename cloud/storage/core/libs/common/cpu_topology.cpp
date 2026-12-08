@@ -23,6 +23,14 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TNodeKey
+{
+    ui32 NumaNodeId = 0;
+    ui32 PackageId = 0;
+
+    auto operator<=>(const TNodeKey&) const = default;
+};
+
 struct TCore
 {
     TVector<ui32> Cpus;
@@ -141,7 +149,7 @@ TVector<ui32> GetCurrentThreadCpus()
 
 TVector<ui32> GetCurrentThreadCpus()
 {
-    return {};
+    Y_ABORT("Not supported");
 }
 
 #endif
@@ -171,14 +179,7 @@ TVector<ui32> SelectCpusOnSingleNumaNode(
 
     const THashSet<ui32> allowed(allowedCpus.begin(), allowedCpus.end());
 
-    //
-    // Group the CPUs by the NUMA node and the socket first and by the core
-    // second. The maps are ordered, so the first node and the lowest core ids
-    // come first
-    //
-
-    using TNodeKey = std::pair<ui32, ui32>;
-    TMap<TNodeKey, TMap<ui32, TCore>> nodes;
+    TMap<TNodeKey, TMap<ui32 /* coreId */, TCore>> nodes;
 
     for (const auto& info: topology) {
         auto& core = nodes[{info.NumaNodeId, info.PackageId}][info.CoreId];

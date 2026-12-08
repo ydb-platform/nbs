@@ -1066,5 +1066,6 @@ message TStorageConfig
 
     // Minimum number of CPUs that should stay for the actor system. If fewer
     // CPUs stay, the actor system threads can run on the selected cores too.
+    // 16 by default.
     optional uint32 FastShardMinActorSystemCpuCount = 575;
 }

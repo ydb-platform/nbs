@@ -402,12 +402,13 @@ NProto::TError TConfigInitializerYdbBase::ExcludeCpusFromActorSystem(
     }
 
     const auto exclude = [&] (NKikimrConfig::TAffinity& affinity) {
-        TString cpuList = affinity.GetExcludeCpuList();
+        TStringBuilder cpuList;
+        cpuList << affinity.GetExcludeCpuList();
         for (ui32 cpu: excludedCpus) {
             if (cpuList) {
-                cpuList += ',';
+                cpuList << ',';
             }
-            cpuList += ToString(cpu);
+            cpuList << cpu;
         }
         affinity.SetExcludeCpuList(std::move(cpuList));
     };
