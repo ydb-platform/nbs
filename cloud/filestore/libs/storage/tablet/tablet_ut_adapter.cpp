@@ -1272,6 +1272,8 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         });
 
         tablet.RebootTablet();
+        tablet.WaitReady();
+
         tablet.AdvanceTime(TDuration::Hours(1));
         tablet.CleanupSessions();
 
@@ -1287,7 +1289,8 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
             {{{"sensor", "SessionCleanupAttempts"}, {"filesystem", "test"}}, 2},
         });
 
-        tablet.DescribeSessions();
+        auto sessions = tablet.DescribeSessions()->Record.GetSessions();
+        UNIT_ASSERT_VALUES_EQUAL(0, sessions.size());
     }
 }
 
