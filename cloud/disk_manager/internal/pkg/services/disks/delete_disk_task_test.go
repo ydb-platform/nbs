@@ -19,6 +19,8 @@ import (
 	pools_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
+	zones_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones/mocks"
+	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
 )
@@ -404,6 +406,7 @@ func TestDeleteDiskTaskInDisabledZone(t *testing.T) {
 					zones.NewPolicy(&server_config.DisabledZonesConfig{
 						Zones: []string{"zone"},
 					}),
+					nil, // deletionQueue
 				),
 				request: &protos.DeleteDiskRequest{
 					Disk: &types.Disk{DiskId: "disk"},
@@ -445,6 +448,96 @@ func TestDeleteDiskTaskInDisabledZone(t *testing.T) {
 				scheduler,
 				poolService,
 				underlyingFactory,
+				execCtx,
+			)
+		})
+	}
+}
+
+// The disk of a temporarily unavailable zone is deleted in metadata right
+// away, and its deletion in NBS is queued until the zone comes back. A
+// synchronous deletion waits for the zone instead.
+func TestDeleteDiskTaskInUnavailableZone(t *testing.T) {
+	for _, sync := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sync=%v", sync), func(t *testing.T) {
+			ctx := newContext()
+			storage := storage_mocks.NewStorageMock()
+			scheduler := tasks_mocks.NewSchedulerMock()
+			poolService := pools_mocks.NewServiceMock()
+			underlyingFactory := nbs_mocks.NewFactoryMock()
+			queue := zones_mocks.NewDeletionQueueMock()
+			execCtx := newExecutionContextMock()
+
+			task := &deleteDiskTask{
+				storage:     storage,
+				scheduler:   scheduler,
+				poolService: poolService,
+				nbsFactory: zones.NewNBSFactory(
+					underlyingFactory,
+					zones.NewPolicy(&server_config.DisabledZonesConfig{
+						UnavailableZones: []string{"zone"},
+					}),
+					queue,
+				),
+				request: &protos.DeleteDiskRequest{
+					Disk: &types.Disk{DiskId: "disk"},
+					Sync: sync,
+				},
+				state: &protos.DeleteDiskTaskState{},
+			}
+
+			diskMeta := &resources.DiskMeta{
+				ZoneID:       "zone",
+				Kind:         "ssd",
+				DeleteTaskID: "toplevel_task_id",
+			}
+			if sync {
+				storage.On("GetDiskMeta", ctx, "disk").Return(diskMeta, nil).Once()
+			}
+			storage.On(
+				"DeleteDisk",
+				ctx,
+				"disk",
+				"toplevel_task_id",
+				mock.Anything,
+			).Return(diskMeta, nil).Once()
+			scheduler.On(
+				"ScheduleTask",
+				headers.SetIncomingIdempotencyKey(ctx, "toplevel_task_id_delete_disk_from_incremental"),
+				"dataplane.DeleteDiskFromIncremental",
+				"",
+				mock.Anything,
+			).Return("deleteTask", nil)
+			scheduler.On("WaitTask", ctx, execCtx, "deleteTask").Return(nil, nil)
+
+			if !sync {
+				queue.On("Put", ctx, zones.DeletionEntry{
+					ZoneID: "zone",
+					Kind:   zones.DeletionKindDisk,
+					ID:     "disk",
+				}).Return(nil).Once()
+				storage.On("DiskDeleted", ctx, "disk", mock.Anything).
+					Return(nil).Once()
+			}
+
+			err := task.Run(ctx, execCtx)
+			if sync {
+				require.True(
+					t,
+					errors.Is(err, errors.NewInterruptExecutionError()),
+					"%v",
+					err,
+				)
+			} else {
+				require.NoError(t, err)
+			}
+			mock.AssertExpectationsForObjects(
+				t,
+				storage,
+				scheduler,
+				poolService,
+				underlyingFactory,
+				queue,
 				execCtx,
 			)
 		})

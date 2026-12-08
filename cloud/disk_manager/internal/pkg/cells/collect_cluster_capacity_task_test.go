@@ -406,6 +406,7 @@ func TestCollectClusterCapacitySkipsDisabledZone(t *testing.T) {
 			zones.NewPolicy(&server_config.DisabledZonesConfig{
 				Zones: []string{"zone-b"},
 			}),
+			nil, // deletionQueue
 		),
 		state:             &protos.CollectClusterCapacityTaskState{},
 		expirationTimeout: time.Hour,
