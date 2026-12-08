@@ -50,10 +50,12 @@ struct TOptions
     TString ListenAddress;
     TString ListenUnixSocketPath;
 
-    bool ConnectDevice = false;
-    TString ConnectDevicePath;
+    bool Device = false;
+    TString DevicePath;
 
     bool Netlink = false;
+    bool LinearMapping = false;
+    TString DeviceMapperControlPath = "/dev/mapper/control";
     bool Disconnect = false;
     bool Reconfigure = false;
 

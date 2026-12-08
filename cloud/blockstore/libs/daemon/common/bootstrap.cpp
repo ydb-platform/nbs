@@ -46,6 +46,7 @@
 #include <cloud/blockstore/libs/local_nvme/service.h>
 #include <cloud/blockstore/libs/local_nvme/service_proxy.h>
 #include <cloud/blockstore/libs/nbd/device.h>
+#include <cloud/blockstore/libs/nbd/mapped_device.h>
 #include <cloud/blockstore/libs/nbd/error_handler.h>
 #include <cloud/blockstore/libs/nbd/netlink_device.h>
 #include <cloud/blockstore/libs/nbd/server.h>
@@ -702,6 +703,13 @@ void TBootstrapBase::Init()
             BootstrapConfig->ServerConfig
                 ->GetNbdConnectionTimeout());  // timeout
     }
+
+    nbdDeviceFactory = NBD::CreateMappedDeviceFactory(
+        DM::CreateDeviceMapper(
+            Configs->ServerConfig->GetNbdDeviceMapperControl()),
+        std::move(nbdDeviceFactory),
+        Configs->ServerConfig->GetNbdDevicePrefix(),
+        Configs->ServerConfig->GetNbdDeviceLinearMapping());
 
     EndpointManager = CreateEndpointManager(
         Timer,

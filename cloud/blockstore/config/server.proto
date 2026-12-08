@@ -196,7 +196,9 @@ message TServerConfig
     // Path to vhost server executable.
     optional string VhostServerPath = 108;
 
-    // Prefix for nbd device paths, e.g. "/dev/nbd"
+    // Prefix for NBD device paths, e.g. "/dev/nbd". Mapped device nodes will
+    // use the same directory, e.g. "/dev/nbs-mapped-nbd0". Must not interfere
+    // with udev, which by default uses the /dev/mapper/ directory
     optional string NbdDevicePrefix = 109;
 
     // Access mode for endpoint socket files
@@ -313,6 +315,14 @@ message TServerConfig
     // Only static configuration value is used. Runtime configuration updates
     // do not affect the value used.
     optional bool DynamicYamlConfigurationEnabled = 140;
+
+    // Create a linear mapping for freshly allocated NBD devices. Existing
+    // endpoints will select the device type based on their persisted path
+    // regardless of this flag.
+    optional bool NbdDeviceLinearMapping = 141;
+
+    // Device mapper control node. Defaults to /dev/mapper/control.
+    optional string NbdDeviceMapperControl = 143;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

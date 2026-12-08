@@ -18,6 +18,7 @@
 #include <cloud/blockstore/libs/encryption/encryption_key.h>
 #include <cloud/blockstore/libs/endpoints_grpc/socket_endpoint_listener.h>
 #include <cloud/blockstore/libs/nbd/device.h>
+#include <cloud/blockstore/libs/nbd/mapped_device.h>
 #include <cloud/blockstore/libs/nbd/error_handler.h>
 #include <cloud/blockstore/libs/server/client_storage_factory.h>
 #include <cloud/blockstore/libs/service/device_handler.h>
@@ -198,12 +199,45 @@ struct TDelayedResizeDevice final: public NBD::IDevice
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TTestDevice final
+    : public NBD::IDevice
+{
+    TString Path;
+    NProto::TError StopError;
+
+    explicit TTestDevice(TString path)
+        : Path(std::move(path))
+    {}
+
+    TFuture<NProto::TError> Start() override
+    {
+        return MakeFuture(NProto::TError());
+    }
+
+    TFuture<NProto::TError> Stop(bool) override
+    {
+        return MakeFuture(StopError);
+    }
+
+    TFuture<NProto::TError> Resize(ui64) override
+    {
+        return MakeFuture(NProto::TError());
+    }
+
+    TString GetPath() const override
+    {
+        return Path;
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 struct TTestDeviceFactory
     : public NBD::IDeviceFactory
 {
     TVector<TString> Devices;
     ui64 Index = 0;
-    NBD::IDevicePtr Device = NBD::CreateDeviceStub();
+    NBD::IDevicePtr Device;
 
     NBD::IDevicePtr Create(
         const TNetworkAddress& connectAddress,
@@ -215,7 +249,10 @@ struct TTestDeviceFactory
         Y_UNUSED(blockCount);
         Y_UNUSED(blockSize);
         Devices.push_back(deviceName);
-        return Device;
+        if (Device) {
+            return Device;
+        }
+        return std::make_shared<TTestDevice>(std::move(deviceName));
     }
 
     NBD::IDevicePtr CreateFree(
@@ -224,11 +261,33 @@ struct TTestDeviceFactory
         ui64 blockCount,
         ui32 blockSize) override
     {
-        Y_UNUSED(connectAddress);
-        Y_UNUSED(blockCount);
-        Y_UNUSED(blockSize);
-        Devices.push_back(devicePrefix + Index++);
-        return Device;
+        return Create(
+            connectAddress,
+            devicePrefix + ToString(Index++),
+            blockCount,
+            blockSize);
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TTestDeviceMapper final
+    : public DM::IDeviceMapper
+{
+    TFuture<NProto::TError> Create(const TString&, const TString&) override
+    {
+        return MakeFuture(NProto::TError());
+    }
+
+    TFuture<NProto::TError> Remove(const TString&, const TString&) override
+    {
+        return MakeFuture(NProto::TError());
+    }
+
+    TFuture<NProto::TError> Resize(
+        const TString&, const TString&, ui64) override
+    {
+        return MakeFuture(NProto::TError());
     }
 };
 
@@ -1519,6 +1578,175 @@ Y_UNIT_TEST_SUITE(TEndpointManagerTest)
         UNIT_ASSERT_VALUES_EQUAL(
             "resize failed",
             response.GetError().GetMessage());
+    }
+
+    Y_UNIT_TEST(ShouldPersistMappedDevicePath)
+    {
+        TTempDir dir;
+        const auto prefix = (dir.Path() / "nbd").GetPath();
+        const auto path = NBD::GetMappedDevicePath(prefix + "0");
+
+        TBootstrap bootstrap;
+        TMap<TString, NProto::TMountVolumeRequest> mountedVolumes;
+        bootstrap.Service = CreateTestService(mountedVolumes);
+        bootstrap.EndpointListeners = {
+            {NProto::IPC_NBD, std::make_shared<TTestEndpointListener>()}};
+        bootstrap.NbdDeviceFactory = NBD::CreateMappedDeviceFactory(
+            std::make_shared<TTestDeviceMapper>(),
+            std::make_shared<TTestDeviceFactory>(),
+            prefix,
+            true);
+        bootstrap.Options.NbdDevicePrefix = prefix;
+        bootstrap.Options.AutomaticNbdDeviceManagement = true;
+
+        auto manager = CreateEndpointManager(bootstrap);
+        bootstrap.Start();
+        Y_DEFER
+        {
+            bootstrap.Stop();
+        };
+        UNIT_ASSERT(manager->RestoreEndpoints().Wait(5s));
+
+        NProto::TStartEndpointRequest request;
+        SetDefaultHeaders(request);
+        request.SetUnixSocketPath((dir.Path() / "socket").GetPath());
+        request.SetDiskId("new-volume");
+        request.SetClientId(TestClientId);
+        request.SetIpcType(NProto::IPC_NBD);
+        request.SetPersistent(true);
+        request.SetUseFreeNbdDeviceFile(true);
+
+        auto response = StartEndpoint(*manager, request).GetValue(5s);
+        UNIT_ASSERT_C(!HasError(response), response.GetError());
+        UNIT_ASSERT_VALUES_EQUAL(path, response.GetNbdDeviceFile());
+        auto [str, error] =
+            bootstrap.EndpointStorage->GetEndpoint(request.GetUnixSocketPath());
+        UNIT_ASSERT(!HasError(error));
+        auto stored = DeserializeEndpoint<NProto::TStartEndpointRequest>(str);
+        UNIT_ASSERT(stored);
+        UNIT_ASSERT_VALUES_EQUAL(path, stored->GetNbdDeviceFile());
+        UNIT_ASSERT(!stored->GetUseFreeNbdDeviceFile());
+    }
+
+    Y_UNIT_TEST(ShouldRestoreAndRecoverMappedDevice)
+    {
+        TTempDir dir;
+        const auto prefix = (dir.Path() / "nbd").GetPath();
+        const auto rawPath = prefix + "0";
+        const auto path = NBD::GetMappedDevicePath(rawPath);
+
+        TBootstrap bootstrap;
+        TMap<TString, NProto::TMountVolumeRequest> mountedVolumes;
+        bootstrap.Service = CreateTestService(mountedVolumes);
+        bootstrap.EndpointListeners = {
+            {NProto::IPC_NBD, std::make_shared<TTestEndpointListener>()}};
+        auto factory = std::make_shared<TTestDeviceFactory>();
+        bootstrap.NbdDeviceFactory = NBD::CreateMappedDeviceFactory(
+            std::make_shared<TTestDeviceMapper>(),
+            factory,
+            prefix,
+            false);
+        bootstrap.Options.NbdDevicePrefix = prefix;
+        bootstrap.Options.AutomaticNbdDeviceManagement = true;
+
+        NProto::TStartEndpointRequest request;
+        SetDefaultHeaders(request);
+        request.SetUnixSocketPath((dir.Path() / "socket").GetPath());
+        request.SetDiskId("restored-volume");
+        request.SetClientId(TestClientId);
+        request.SetIpcType(NProto::IPC_NBD);
+        request.SetPersistent(true);
+        request.SetNbdDeviceFile(path);
+        auto [str, error] = SerializeEndpoint(request);
+        UNIT_ASSERT(!HasError(error));
+        UNIT_ASSERT(!HasError(bootstrap.EndpointStorage->AddEndpoint(
+            request.GetUnixSocketPath(),
+            str)));
+
+        auto manager = CreateEndpointManager(bootstrap);
+        bootstrap.Start();
+        Y_DEFER
+        {
+            bootstrap.Stop();
+        };
+        UNIT_ASSERT(manager->RestoreEndpoints().Wait(5s));
+        UNIT_ASSERT_VALUES_EQUAL(TVector<TString>({rawPath}), factory->Devices);
+
+        bootstrap.Executor->Execute([&] {
+            auto handler = bootstrap.NbdErrorHandlerMap->Get(
+                request.GetUnixSocketPath());
+            UNIT_ASSERT(handler);
+            handler->ProcessException({});
+        }).GetValue(5s);
+        bootstrap.Executor->Execute([&] {
+            bootstrap.Scheduler->RunAllScheduledTasks();
+        }).GetValue(5s);
+        auto listed = ListEndpoints(*manager).GetValue(5s);
+        UNIT_ASSERT_C(!HasError(listed), listed.GetError());
+        UNIT_ASSERT_VALUES_EQUAL(1, listed.EndpointsSize());
+        UNIT_ASSERT_VALUES_EQUAL(
+            path,
+            listed.GetEndpoints(0).GetNbdDeviceFile());
+        UNIT_ASSERT_VALUES_EQUAL(
+            TVector<TString>({rawPath, rawPath}),
+            factory->Devices);
+    }
+
+    Y_UNIT_TEST(ShouldKeepEndpointOnStopFailure)
+    {
+        TTempDir dir;
+        const auto prefix = (dir.Path() / "nbd").GetPath();
+        const auto path = prefix + "0";
+
+        TBootstrap bootstrap;
+        TMap<TString, NProto::TMountVolumeRequest> mountedVolumes;
+        bootstrap.Service = CreateTestService(mountedVolumes);
+        bootstrap.EndpointListeners = {
+            {NProto::IPC_NBD, std::make_shared<TTestEndpointListener>()}};
+        auto device = std::make_shared<TTestDevice>(path);
+        auto factory = std::make_shared<TTestDeviceFactory>();
+        factory->Device = device;
+        bootstrap.NbdDeviceFactory = factory;
+        bootstrap.Options.NbdDevicePrefix = prefix;
+        bootstrap.Options.AutomaticNbdDeviceManagement = true;
+
+        auto manager = CreateEndpointManager(bootstrap);
+        bootstrap.Start();
+        Y_DEFER
+        {
+            bootstrap.Stop();
+        };
+        UNIT_ASSERT(manager->RestoreEndpoints().Wait(5s));
+
+        NProto::TStartEndpointRequest request;
+        SetDefaultHeaders(request);
+        request.SetUnixSocketPath((dir.Path() / "socket").GetPath());
+        request.SetDiskId("stop-failure-volume");
+        request.SetClientId(TestClientId);
+        request.SetIpcType(NProto::IPC_NBD);
+        request.SetPersistent(true);
+        request.SetNbdDeviceFile(path);
+
+        auto started = StartEndpoint(*manager, request).GetValue(5s);
+        UNIT_ASSERT_C(!HasError(started), started.GetError());
+
+        device->StopError = MakeError(E_FAIL);
+        auto stopped =
+            StopEndpoint(*manager, request.GetUnixSocketPath()).GetValue(5s);
+        UNIT_ASSERT_VALUES_EQUAL(E_FAIL, stopped.GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            ListEndpoints(*manager).GetValue(5s).EndpointsSize());
+        UNIT_ASSERT(mountedVolumes.contains(request.GetDiskId()));
+
+        device->StopError.Clear();
+        stopped =
+            StopEndpoint(*manager, request.GetUnixSocketPath()).GetValue(5s);
+        UNIT_ASSERT_C(!HasError(stopped), stopped.GetError());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            ListEndpoints(*manager).GetValue(5s).EndpointsSize());
+        UNIT_ASSERT(mountedVolumes.empty());
     }
 
     Y_UNIT_TEST(ShouldStartEndpointWithNbdDevice)
