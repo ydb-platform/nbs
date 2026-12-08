@@ -72,6 +72,7 @@ public:
                         .FailedCount = CreateMetric(214),
                     },
                 .WriteDataRequestDroppedCount = CreateMetric(221),
+                .WriteDataRequestDroppedOnShutdownCount = CreateMetric(222),
                 .Barriers =
                     {
                         .ActiveCount = CreateMetric(231),
@@ -297,6 +298,7 @@ component=client:
         sensor=Storage_Corrupted: 5698
         sensor=UnflushedQueue_MaxTime: 4250
         sensor=WriteDataRequest_DroppedCount: 2431
+        sensor=WriteDataRequest_DroppedOnShutdownCount: 2442
 
         state=Active:
             sensor=OperationalState: 3091
@@ -396,6 +398,7 @@ component=client_fs:
                             sensor=UnflushedQueue_ProcessedCount: 423
                             sensor=UnflushedQueue_ProcessedTime: 424
                             sensor=WriteDataRequest_DroppedCount: 221
+                            sensor=WriteDataRequest_DroppedOnShutdownCount: 222
 
                             state=Active:
                                 sensor=OperationalState: 281
@@ -491,6 +494,7 @@ component=client_fs:
                             sensor=UnflushedQueue_ProcessedCount: 4230
                             sensor=UnflushedQueue_ProcessedTime: 4240
                             sensor=WriteDataRequest_DroppedCount: 2210
+                            sensor=WriteDataRequest_DroppedOnShutdownCount: 2220
 
                             state=Active:
                                 sensor=OperationalState: 2810
@@ -522,6 +526,7 @@ component=client:
         sensor=Storage_Corrupted: 5180
         sensor=UnflushedQueue_MaxTime: 4250
         sensor=WriteDataRequest_DroppedCount: 2431
+        sensor=WriteDataRequest_DroppedOnShutdownCount: 2442
 
         state=Active:
             sensor=OperationalState: 2810
@@ -623,6 +628,7 @@ component=client_fs:
                             sensor=UnflushedQueue_ProcessedCount: 4230
                             sensor=UnflushedQueue_ProcessedTime: 4240
                             sensor=WriteDataRequest_DroppedCount: 2210
+                            sensor=WriteDataRequest_DroppedOnShutdownCount: 2220
 
                             state=Active:
                                 sensor=OperationalState: 2810

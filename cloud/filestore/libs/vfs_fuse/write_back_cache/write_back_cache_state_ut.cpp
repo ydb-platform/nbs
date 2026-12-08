@@ -4,7 +4,6 @@
 #include "write_back_cache_stats.h"
 #include "write_data_request.h"
 
-#include <cloud/filestore/libs/diagnostics/critical_events.h>
 #include <cloud/filestore/libs/diagnostics/metrics/metric.h>
 #include <cloud/filestore/libs/service/error.h>
 #include <cloud/filestore/libs/vfs_fuse/counters/relaxed_counters.h>
@@ -14,7 +13,6 @@
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/timer_test.h>
 
-#include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/system/spinlock.h>
@@ -561,14 +559,8 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         UNIT_ASSERT(!b.State->IsDrained());
     }
 
-    Y_UNIT_TEST(ShouldReportShutdownDataLossAfterEvictingPinnedData)
+    Y_UNIT_TEST(ShouldCountShutdownDropsBeforeEvictingPinnedData)
     {
-        auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
-        InitCriticalEventsCounter(counters);
-        const auto dataLoss = counters->GetCounter(
-            GetCriticalEventForWriteBackCacheDataLossError(),
-            true);
-
         TBootstrap b;
         UNIT_ASSERT(b.Add(1, 101, 0, "abc").GetValue());
 
@@ -582,11 +574,15 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
             1,
             b.Metrics.WriteDataRequestDroppedCount->Get());
         UNIT_ASSERT(!shutdown.IsReady());
-        UNIT_ASSERT_VALUES_EQUAL(0, dataLoss->Val());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            b.Metrics.WriteDataRequestDroppedOnShutdownCount->Get());
 
         b.State->UnpinCachedData(1, pin);
         UNIT_ASSERT(shutdown.HasValue());
-        UNIT_ASSERT_VALUES_EQUAL(1, dataLoss->Val());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            b.Metrics.WriteDataRequestDroppedOnShutdownCount->Get());
     }
 
     Y_UNIT_TEST(ShouldKeepDrainPendingAfterDeferredEvictionFailure)
@@ -997,6 +993,9 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
 
         b.UpdateStats();
         UNIT_ASSERT_VALUES_EQUAL(1, stats.WriteDataRequestDroppedCount->Get());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            stats.WriteDataRequestDroppedOnShutdownCount->Get());
     }
 
     Y_UNIT_TEST(ReportStats_Barriers)

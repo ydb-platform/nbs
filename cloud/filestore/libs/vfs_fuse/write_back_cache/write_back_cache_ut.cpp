@@ -2258,6 +2258,9 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         UNIT_ASSERT_VALUES_EQUAL(
             2,
             b.Metrics.WriteDataRequestDroppedCount->Get());
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            b.Metrics.WriteDataRequestDroppedOnShutdownCount->Get());
         b.CheckStatsAreEmpty();
 
         b.RunAllScheduledTasks();
@@ -2420,6 +2423,9 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             b.Metrics.WriteDataRequestDroppedCount->Get());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            b.Metrics.WriteDataRequestDroppedOnShutdownCount->Get());
     }
 
     Y_UNIT_TEST(ShouldRetryFlushWithLiveHandle)
