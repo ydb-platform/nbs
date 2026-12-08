@@ -12,6 +12,7 @@ SRCS(
     logging.cpp
     max_calculator.cpp
     monitoring.cpp
+    startup_monitoring.cpp
     postpone_time_predictor.cpp
     request_counters.cpp
     solomon_counters.cpp

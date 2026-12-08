@@ -16,6 +16,7 @@
 
 #include <cloud/storage/core/libs/common/public.h>
 #include <cloud/storage/core/libs/diagnostics/public.h>
+#include <cloud/storage/core/libs/diagnostics/startup_monitoring.h>
 #include <cloud/storage/core/libs/grpc/public.h>
 #include <cloud/storage/core/libs/kikimr/node_registration_settings.h>
 #include <cloud/storage/core/libs/kikimr/public.h>
@@ -67,13 +68,6 @@ private:
     std::shared_ptr<IUserCounterSupplier> UserCounters;
     TMaybe<TVector<ui32>> FastShardCpus;
     bool FastShardRuntimeStarted = false;
-
-    // Serves /counters until Kikimr monitoring takes over.
-    struct TStartupMonitoring;
-    std::unique_ptr<TStartupMonitoring> StartupMonitoring;
-
-    // Set to 1 during bootstrap and reset to 0 after Start() completes its work
-    NMonitoring::TDynamicCounters::TCounterPtr StartupInProgress;
 
 protected:
     TLog Log;
@@ -142,14 +136,13 @@ protected:
         const TVector<std::tuple<TString, TString>>& probesToTrace);
 
 private:
+    // Serves /counters until Kikimr monitoring takes over.
+    TStartupMonitoring StartupMonitoring;
+
     void InitCommonConfigs();
     void InitActorSystem();
     void InitDiagnostics();
     void InitLogs();
-
-    void StartStartupMonitoring(
-        const NMonitoring::TDynamicCountersPtr& counters);
-    void StopStartupMonitoring();
 
     // CPUs taken for the fastshard runtime. Empty if the fastshard runtime
     // should use all the CPUs of the daemon.

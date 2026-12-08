@@ -23,6 +23,7 @@
 
 #include <cloud/storage/core/libs/common/public.h>
 #include <cloud/storage/core/libs/coroutine/public.h>
+#include <cloud/storage/core/libs/diagnostics/startup_monitoring.h>
 #include <cloud/storage/core/libs/grpc/public.h>
 #include <cloud/storage/core/libs/opentelemetry/iface/public.h>
 #include <cloud/storage/core/libs/rdma/iface/public.h>
@@ -30,6 +31,7 @@
 #include <contrib/ydb/library/actors/util/should_continue.h>
 
 #include <library/cpp/logger/log.h>
+#include <library/cpp/monlib/dynamic_counters/counters.h>
 
 #include <util/datetime/base.h>
 
@@ -88,6 +90,7 @@ protected:
     ITaskQueuePtr BackgroundThreadPool;
     ISchedulerPtr BackgroundScheduler;
     IMonitoringServicePtr Monitoring;
+    TStartupMonitoring StartupMonitoring;
     IRequestStatsPtr RequestStats;
     IVolumeStatsPtr VolumeStats;
     IServerStatsPtr ServerStats;

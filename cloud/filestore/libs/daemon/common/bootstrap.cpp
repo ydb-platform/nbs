@@ -41,8 +41,6 @@
 
 #include <library/cpp/lwtrace/mon/mon_lwtrace.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
-#include <library/cpp/monlib/dynamic_counters/page.h>
-#include <library/cpp/monlib/service/monservice.h>
 #include <library/cpp/protobuf/util/pb_io.h>
 
 #include <util/generic/yexception.h>
@@ -75,28 +73,6 @@ const TString SlowRequestsFilterId = "st_slow_requests_filter";
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Use TMonService2, the same base as vhost-local monitoring
-struct TBootstrapCommon::TStartupMonitoring final: TMonService2
-{
-    using TMonService2::TMonService2;
-
-    ~TStartupMonitoring() override
-    {
-        // TMtHttpServer stops its workers after TMonService2 destroys its
-        // page registry and auth provider. Stop them here while both are alive.
-        try {
-            Stop();
-        } catch (...) {
-            // Destroying the pages is unsafe if the workers failed to stop.
-            Y_ABORT(
-                "Cannot stop startup monitoring: %s",
-                CurrentExceptionMessage().c_str());
-        }
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
 TBootstrapCommon::TBootstrapCommon(
         std::shared_ptr<NKikimr::TModuleFactories> moduleFactories,
         TString logComponent,
@@ -107,6 +83,7 @@ TBootstrapCommon::TBootstrapCommon(
     , ModuleFactories(std::move(moduleFactories))
     , UserCounters(std::move(userCounters))
     , MultiFileSystemEventHandler(CreateMultiFileSystemEventHandler())
+    , StartupMonitoring(Log)
 {
 }
 
@@ -122,11 +99,7 @@ void TBootstrapCommon::Start()
     FILESTORE_LOG_START_COMPONENT(TraceProcessor);
     FILESTORE_LOG_START_COMPONENT(TraceSerializer);
 
-    // Close the listening sockets asynchronously so in-flight scrapes cannot
-    // delay startup. Kikimr retries if it binds before the port is released.
-    if (StartupMonitoring) {
-        StartupMonitoring->Shutdown();
-    }
+    StartupMonitoring.Shutdown();
     FILESTORE_LOG_START_COMPONENT(ActorSystem);
     FILESTORE_LOG_START_COMPONENT(BackgroundThreadPool);
     FILESTORE_LOG_START_COMPONENT(ProfileLog);
@@ -149,18 +122,12 @@ void TBootstrapCommon::Start()
         STORAGE_INFO("Process memory locked");
     }
 
-    // StartupInProgress is a dynamic counter used as a gauge for service
-    // startup. It reports 1 from before node registration until Start()
-    // completes successfully, then reports 0.
-    if (StartupInProgress) {
-        *StartupInProgress = 0;
-    }
+    StartupMonitoring.MarkStartupComplete();
 }
 
 void TBootstrapCommon::Stop()
 {
-    // Join the startup listener's workers, including after a failed Init().
-    StopStartupMonitoring();
+    StartupMonitoring.Stop();
     Drain();
 
     // Before the scheduler: an on-demand certificate update needs it and would
@@ -404,20 +371,15 @@ void TBootstrapCommon::InitActorSystem()
     // and any configuration fetch. If either operation stalls, the metrics
     // endpoint would remain unavailable and scrapes could fail.
     //
-    // We start a temporary HTTP listener before registration. It serves the
-    // shared counter tree at /counters so scrapers can read startup counters
-    // while bootstrap waits for the node broker.
-    //
-    // When the actor system starts, we signal the temporary listener to close
-    // its listening sockets without waiting for active scrapes to finish.
-    // Kikimr takes over the same port and reuses the counter tree so metric
-    // values survive the handover.
-    auto startupCounters = MakeIntrusive<TDynamicCounters>();
-    StartupInProgress = FILESTORE_COUNTERS_ROOT(startupCounters)
-                            ->GetSubgroup("component", "bootstrap")
-                            ->GetCounter("StartupInProgress", false);
-    *StartupInProgress = 1;
-    StartStartupMonitoring(startupCounters);
+    const auto& monitoringConfig =
+        Configs->KikimrConfig->GetMonitoringConfig();
+    const bool https = monitoringConfig.GetMonitoringCertificate() ||
+                       monitoringConfig.GetMonitoringCertificateFile();
+    auto startupCounters = StartupMonitoring.Start(
+        https ? 0 : monitoringConfig.GetMonitoringPort(),
+        monitoringConfig.GetMonitoringAddress(),
+        monitoringConfig.GetMonitoringThreads(),
+        "filestore");
 
     auto logging = std::make_shared<TLoggingProxy>();
     auto monitoring = std::make_shared<TMonitoringProxy>();
@@ -530,63 +492,6 @@ void TBootstrapCommon::InitActorSystem()
 
     logging->Init(ActorSystem);
     monitoring->Init(ActorSystem);
-}
-
-// A temporary monitoring serving only /counters before Kikimr monitoring starts
-void TBootstrapCommon::StartStartupMonitoring(
-    const NMonitoring::TDynamicCountersPtr& counters)
-{
-    const auto& config = Configs->KikimrConfig->GetMonitoringConfig();
-
-    // Metrics are currently scraped over plain HTTP, so the temporary listener
-    // only supports HTTP. Skip it when monitoring is disabled or configured
-    // for HTTPS so the port never serves plaintext in place of TLS.
-    if (!config.GetMonitoringPort() || config.GetMonitoringCertificate() ||
-        config.GetMonitoringCertificateFile())
-    {
-        return;
-    }
-
-    try {
-        auto options = TMonService2::HttpServerOptions(
-            config.GetMonitoringPort(),
-            config.GetMonitoringAddress(),
-            config.GetMonitoringThreads());
-
-        // At handover, Shutdown() signals the listener to stop accepting new
-        // connections and returns without waiting for active scrapes. Later,
-        // Stop() waits for those scrapes to finish. Disable keep-alive so
-        // connections close after each scrape, and time out stalled reads or
-        // writes after two seconds. A scrape that keeps making progress can
-        // still run longer and delay Stop().
-        options.EnableKeepAlive(false).SetClientTimeout(TDuration::Seconds(2));
-
-        // Serve the shared tree without auth, like Kikimr's legacy /counters.
-        // Actor-page auth, CORS, and rate limiting begin at handover.
-        auto page = MakeIntrusive<TDynamicCountersPage>(
-            "counters",
-            "Counters",
-            counters);
-        page->SetUnknownGroupPolicy(EUnknownGroupPolicy::Ignore);
-
-        auto monitor =
-            std::make_unique<TStartupMonitoring>(options, "Startup monitoring");
-        monitor->Register(std::move(page));
-        monitor->StartOrThrow();
-        StartupMonitoring = std::move(monitor);
-    } catch (...) {
-        STORAGE_WARN(
-            "Cannot start initialization monitoring: "
-            << CurrentExceptionMessage());
-    }
-}
-
-void TBootstrapCommon::StopStartupMonitoring()
-{
-    if (StartupMonitoring) {
-        StartupMonitoring.reset();
-        STORAGE_INFO("Stopped StartupMonitoring");
-    }
 }
 
 void TBootstrapCommon::InitLogs()

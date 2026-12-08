@@ -13,6 +13,7 @@
 #include <cloud/blockstore/libs/spdk/iface/public.h>
 #include <cloud/blockstore/libs/storage/disk_agent/public.h>
 
+#include <cloud/storage/core/libs/diagnostics/startup_monitoring.h>
 #include <cloud/storage/core/libs/diagnostics/stats_fetcher.h>
 #include <cloud/storage/core/libs/http/simple_http_server.h>
 #include <cloud/storage/core/libs/rdma/iface/public.h>
@@ -21,6 +22,7 @@
 #include <contrib/ydb/library/actors/util/should_continue.h>
 
 #include <library/cpp/logger/log.h>
+#include <library/cpp/monlib/dynamic_counters/counters.h>
 
 namespace NCloud::NBlockStore::NServer {
 
@@ -68,6 +70,7 @@ private:
     NCloud::NStorage::IStatsFetcherPtr StatsFetcher;
     IStatsUpdaterPtr CriticalEventsStatsUpdater;
     IMonitoringServicePtr Monitoring;
+    TStartupMonitoring StartupMonitoring;
     TVector<ITraceReaderPtr> TraceReaders;
     ITraceProcessorPtr TraceProcessor;
     IProfileLogPtr ProfileLog;

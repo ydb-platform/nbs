@@ -216,6 +216,7 @@ TThrottlingServiceConfig CreateThrottlingServicePolicyConfig(
 
 TBootstrapBase::TBootstrapBase(IDeviceHandlerFactoryPtr deviceHandlerFactory)
     : DeviceHandlerFactory(std::move(deviceHandlerFactory))
+    , StartupMonitoring(Log)
 {}
 
 TBootstrapBase::~TBootstrapBase()
@@ -1107,6 +1108,9 @@ void TBootstrapBase::Start()
     START_KIKIMR_COMPONENT(StatsUploader);
     START_COMMON_COMPONENT(Spdk);
     START_COMMON_COMPONENT(FileIOServiceProvider);
+
+    StartupMonitoring.Shutdown();
+
     START_KIKIMR_COMPONENT(ActorSystem);
     START_COMMON_COMPONENT(EndpointManager);
     START_COMMON_COMPONENT(Service);
@@ -1164,12 +1168,16 @@ void TBootstrapBase::Start()
         STORAGE_INFO("Process memory locked");
     }
 
+    StartupMonitoring.MarkStartupComplete();
+
 #undef START_COMMON_COMPONENT
 #undef START_KIKIMR_COMPONENT
 }
 
 void TBootstrapBase::Stop()
 {
+    StartupMonitoring.Stop();
+
 #define STOP_COMMON_COMPONENT(c)                                               \
     if (c) {                                                                   \
         STORAGE_INFO("Stopping " << #c << "...");                              \
