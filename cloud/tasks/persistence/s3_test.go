@@ -666,7 +666,7 @@ func TestS3ShouldLimitPutObjectAttemptsIncludingRetries(t *testing.T) {
 	require.Less(t, elapsed, 400*time.Millisecond)
 }
 
-func TestConfirmedDeleteKeys(t *testing.T) {
+func TestProcessResultAndReturnDeletedKeys(t *testing.T) {
 	result := &aws_s3.DeleteObjectsOutput{
 		Deleted: []*aws_s3.DeletedObject{
 			{Key: aws.String("chunks/b")},
@@ -679,7 +679,7 @@ func TestConfirmedDeleteKeys(t *testing.T) {
 			{Key: aws.String("chunks/d"), Code: aws.String("InternalError")},
 		},
 	}
-	deleted, err := confirmedDeleteKeys(
+	deleted, err := processResultAndReturnDeletedKeys(
 		result,
 		[]string{"chunks/a", "chunks/b", "chunks/c", "chunks/d"},
 	)
@@ -689,11 +689,11 @@ func TestConfirmedDeleteKeys(t *testing.T) {
 	require.Equal(t, []string{"chunks/a", "chunks/b"}, deleted)
 }
 
-func TestConfirmedDeleteKeysWithoutConfirmation(t *testing.T) {
+func TestProcessResultAndReturnDeletedKeysWithoutConfirmation(t *testing.T) {
 	result := &aws_s3.DeleteObjectsOutput{
 		Deleted: []*aws_s3.DeletedObject{{Key: aws.String("chunks/a")}},
 	}
-	deleted, err := confirmedDeleteKeys(
+	deleted, err := processResultAndReturnDeletedKeys(
 		result,
 		[]string{"chunks/a", "chunks/b"},
 	)

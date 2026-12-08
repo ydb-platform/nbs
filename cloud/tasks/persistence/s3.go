@@ -794,6 +794,54 @@ func (c *S3Client) DeleteObject(
 	return wrapError(err)
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
+func processResultAndReturnDeletedKeys(
+	result *aws_s3.DeleteObjectsOutput,
+	keys []string,
+) ([]string, error) {
+
+	confirmed := make(map[string]bool, len(result.Deleted))
+	for _, object := range result.Deleted {
+		confirmed[aws.StringValue(object.Key)] = true
+	}
+
+	for _, failure := range result.Errors {
+		delete(confirmed, aws.StringValue(failure.Key))
+	}
+
+	var deleted []string
+	for _, key := range keys {
+		if confirmed[key] {
+			deleted = append(deleted, key)
+		}
+	}
+
+	if len(result.Errors) != 0 {
+		failure := result.Errors[0]
+		return deleted, errors.NewRetriableErrorf(
+			"S3 failed to delete %d of %d keys, first %q: %s: %s",
+			len(result.Errors),
+			len(keys),
+			aws.StringValue(failure.Key),
+			aws.StringValue(failure.Code),
+			aws.StringValue(failure.Message),
+		)
+	}
+
+	if len(deleted) != len(keys) {
+		return deleted, errors.NewRetriableErrorf(
+			"S3 confirmed deletion of %d of %d keys",
+			len(deleted),
+			len(keys),
+		)
+	}
+
+	return deleted, nil
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 // Maximum number of keys in one DeleteObjects request allowed by S3.
 const S3MaxDeleteObjectsKeys = 1000
 
@@ -848,51 +896,7 @@ func (c *S3Client) DeleteObjects(
 		return nil, wrapError(err)
 	}
 
-	return confirmedDeleteKeys(result, keys)
-}
-
-func confirmedDeleteKeys(
-	result *aws_s3.DeleteObjectsOutput,
-	keys []string,
-) ([]string, error) {
-
-	confirmed := make(map[string]bool, len(result.Deleted))
-	for _, object := range result.Deleted {
-		confirmed[aws.StringValue(object.Key)] = true
-	}
-
-	for _, failure := range result.Errors {
-		delete(confirmed, aws.StringValue(failure.Key))
-	}
-
-	var deleted []string
-	for _, key := range keys {
-		if confirmed[key] {
-			deleted = append(deleted, key)
-		}
-	}
-
-	if len(result.Errors) != 0 {
-		failure := result.Errors[0]
-		return deleted, errors.NewRetriableErrorf(
-			"S3 failed to delete %d of %d keys, first %q: %s: %s",
-			len(result.Errors),
-			len(keys),
-			aws.StringValue(failure.Key),
-			aws.StringValue(failure.Code),
-			aws.StringValue(failure.Message),
-		)
-	}
-
-	if len(deleted) != len(keys) {
-		return deleted, errors.NewRetriableErrorf(
-			"S3 confirmed deletion of %d of %d keys",
-			len(deleted),
-			len(keys),
-		)
-	}
-
-	return deleted, nil
+	return processResultAndReturnDeletedKeys(result, keys)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
