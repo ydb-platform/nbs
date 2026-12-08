@@ -1121,7 +1121,10 @@ void TWriteBackCacheState::DropCachedData(
             SetFailedFlag();
             break;
         }
-        Stats->WriteDataRequestDropped(ShutdownRequested);
+        Stats->WriteDataRequestDropped();
+        if (ShutdownRequested) {
+            Stats->WriteDataRequestDroppedOnShutdownRequested();
+        }
         ++droppedRequestCount;
     }
 

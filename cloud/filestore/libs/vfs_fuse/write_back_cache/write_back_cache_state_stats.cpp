@@ -50,12 +50,14 @@ public:
         FailedFlushCounter.Inc();
     }
 
-    void WriteDataRequestDropped(bool shutdownRequested) override
+    void WriteDataRequestDropped() override
     {
         WriteDataRequestDroppedCounter.Inc();
-        if (shutdownRequested) {
-            WriteDataRequestDroppedOnShutdownCounter.Inc();
-        }
+    }
+
+    void WriteDataRequestDroppedOnShutdownRequested() override
+    {
+        WriteDataRequestDroppedOnShutdownCounter.Inc();
     }
 
     void BarrierAcquired() override

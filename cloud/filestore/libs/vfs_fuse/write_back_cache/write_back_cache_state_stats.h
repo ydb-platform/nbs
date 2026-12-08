@@ -111,7 +111,8 @@ struct IWriteBackCacheStateStats
     virtual void FlushStarted() = 0;
     virtual void FlushCompleted() = 0;
     virtual void FlushFailed() = 0;
-    virtual void WriteDataRequestDropped(bool shutdownRequested) = 0;
+    virtual void WriteDataRequestDropped() = 0;
+    virtual void WriteDataRequestDroppedOnShutdownRequested() = 0;
 
     virtual void BarrierAcquired() = 0;
     virtual void BarrierReleased(TDuration duration) = 0;
