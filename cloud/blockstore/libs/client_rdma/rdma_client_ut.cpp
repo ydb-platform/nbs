@@ -38,17 +38,51 @@ constexpr ui32 DefaultBlockSize = 4096;
 
 class TRequest: public NRdma::TClientRequest
 {
+private:
+    ui32& LiveRequests;
+
 public:
     TRequest(
             NRdma::IClientRequestHandlerPtr handler,
-            std::unique_ptr<NRdma::TNullContext> context)
+            std::unique_ptr<NRdma::TNullContext> context,
+            ui32& liveRequests)
         : NRdma::TClientRequest(std::move(handler), std::move(context))
-    {}
+        , LiveRequests(liveRequests)
+    {
+        ++LiveRequests;
+    }
 
     ~TRequest() override
     {
         delete[] RequestBuffer.data();
         delete[] ResponseBuffer.data();
+        --LiveRequests;
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TManualTaskQueue: public ITaskQueue
+{
+    TVector<ITaskPtr> Tasks;
+
+    void Start() override
+    {}
+
+    void Stop() override
+    {}
+
+    void Enqueue(ITaskPtr task) override
+    {
+        Tasks.push_back(std::move(task));
+    }
+
+    void RunAll()
+    {
+        auto tasks = std::move(Tasks);
+        for (auto& task: tasks) {
+            task->Execute();
+        }
     }
 };
 
@@ -65,7 +99,10 @@ struct TTestClientEndpoint: public NRdma::IClientEndpoint
     TReadBlocksRequestCallback ReadBlocksCheck;
     TWriteBlocksRequestCallback WriteBlocksCheck;
 
+    ui32 ReadBlocksResponseMsgId = TBlockStoreProtocol::ReadBlocksResponse;
+
     ui64 NextRequestId = 0;
+    ui32 LiveRequests = 0;
 
     TResultOrError<NRdma::TClientRequestPtr> AllocateRequest(
         NRdma::IClientRequestHandlerPtr handler,
@@ -75,7 +112,8 @@ struct TTestClientEndpoint: public NRdma::IClientEndpoint
     {
         auto req = std::make_unique<TRequest>(
             std::move(handler),
-            std::move(context));
+            std::move(context),
+            LiveRequests);
         req->RequestBuffer = {new char[requestBytes], requestBytes};
         req->ResponseBuffer = {new char[responseBytes], responseBytes};
 
@@ -108,7 +146,7 @@ struct TTestClientEndpoint: public NRdma::IClientEndpoint
 
                 const size_t dataBytes =
                     request->GetBlockSize() * request->GetBlocksCount();
-                TString payload(dataBytes, 0);
+                TString payload(dataBytes, 'r');
                 TSgList payloadSgList{
                     {payload.data(), payload.size()},
                 };
@@ -116,7 +154,7 @@ struct TTestClientEndpoint: public NRdma::IClientEndpoint
                 responseBytes = NRdma::TProtoMessageSerializer::
                     SerializeWithData(
                         req->ResponseBuffer,
-                        TBlockStoreProtocol::ReadBlocksResponse,
+                        ReadBlocksResponseMsgId,
                         0,
                         response,
                         payloadSgList);
@@ -424,6 +462,50 @@ Y_UNIT_TEST_SUITE(TRdmaClientTest)
         UNIT_ASSERT_C(
             !env.Client->Endpoint->StopPromise.HasValue(),
             "the stop completed on its own, so the test proves nothing");
+    }
+
+    Y_UNIT_TEST(ShouldCompleteOnTaskQueueAfterReleasingRequest)
+    {
+        TTestEnv env;
+        auto taskQueue = std::make_shared<TManualTaskQueue>();
+        env.TaskQueue = taskQueue;
+        auto endpoint = env.CreateDataEndpoint();
+
+        TVector<TString> blocks;
+        auto future = endpoint->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeReadRequest(0, 1, blocks));
+
+        // a reconnect may free the response buffer once the request is gone,
+        // so the data is copied out before the completion is handed over
+        UNIT_ASSERT(!future.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(0, env.Client->Endpoint->LiveRequests);
+        UNIT_ASSERT_VALUES_EQUAL(TString(DefaultBlockSize, 'r'), blocks[0]);
+
+        taskQueue->RunAll();
+
+        UNIT_ASSERT(future.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            future.GetValue().GetError().GetCode());
+    }
+
+    Y_UNIT_TEST(ShouldCompleteWithErrorWhenResponseHandlingThrows)
+    {
+        TTestEnv env;
+        env.Client->Endpoint->ReadBlocksResponseMsgId =
+            TBlockStoreProtocol::WriteBlocksResponse;
+        auto endpoint = env.CreateDataEndpoint();
+
+        TVector<TString> blocks;
+        auto future = endpoint->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeReadRequest(0, 1, blocks));
+
+        UNIT_ASSERT(future.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            future.GetValue().GetError().GetCode());
     }
 }
 
