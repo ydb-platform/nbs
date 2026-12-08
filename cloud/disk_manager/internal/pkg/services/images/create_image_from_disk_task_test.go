@@ -19,7 +19,11 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func TestCreateImageFromDiskPassesBlockSizeToDataplane(t *testing.T) {
+// The task schedules dataplane.CreateSnapshotFromDisk on every run, and the
+// scheduler rejects a request that differs from the stored one. The request
+// must therefore stay the same across versions running side by side during a
+// rollout, so BlockSize is left for the dataplane task to resolve.
+func TestCreateImageFromDiskDoesNotPassBlockSizeToDataplane(t *testing.T) {
 	ctx := context.Background()
 	storage := resources_mocks.NewStorageMock()
 	scheduler := tasks_mocks.NewSchedulerMock()
@@ -69,7 +73,6 @@ func TestCreateImageFromDiskPassesBlockSizeToDataplane(t *testing.T) {
 			SrcDisk:             disk,
 			SrcDiskCheckpointId: "image",
 			DstSnapshotId:       "image",
-			BlockSize:           8192,
 		},
 	).Return("copy-task", nil).Once()
 
