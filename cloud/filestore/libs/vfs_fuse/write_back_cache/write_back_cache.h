@@ -158,8 +158,10 @@ public:
     /* Irreversibly stops accepting cached writes and starts asynchronous
      * flushing similar to Drain(). WriteDataDirect remains allowed.
      *
-     * A flush error can cause cached writes to be dropped. If any writes are
-     * dropped during shutdown, the shutdown-drop metric counts them.
+     * A flush error can cause cached writes to be dropped.
+     * WriteDataRequest_DroppedOnShutdownCount counts every write dropped
+     * while shutdown is requested, including drops when no live handles
+     * remain.
      *
      * The future completes when the cache is healthy and no pending writes or
      * cached entries remain. Any storage error that puts the cache in a failed
