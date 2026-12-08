@@ -100,9 +100,6 @@ private:
     // flush errors even with live handles.
     bool ShutdownRequested = false;
 
-    // Counts all shutdown drops, including those without live handles.
-    ui64 ShutdownDroppedRequestCount = 0;
-
     // Published when the cache is healthy and no pending writes or cached
     // entries remain.
     std::atomic<bool> Drained = false;

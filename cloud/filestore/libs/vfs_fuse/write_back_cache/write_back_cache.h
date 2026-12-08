@@ -159,7 +159,7 @@ public:
      * flushing similar to Drain(). WriteDataDirect remains allowed.
      *
      * A flush error can cause cached writes to be dropped. If any writes are
-     * dropped during shutdown, drain completion reports a critical event.
+     * dropped during shutdown, the shutdown-drop metric counts them.
      *
      * The future completes when the cache is healthy and no pending writes or
      * cached entries remain. Any storage error that puts the cache in a failed

@@ -837,14 +837,6 @@ void TWriteBackCacheState::CompleteDrainIfNeeded()
         QueuedOperations.CompleteDrainedPromise(DrainedPromise);
         Drained.store(true, std::memory_order_relaxed);
         STORAGE_INFO(LogTag << " Complete WriteBackCache draining");
-
-        if (ShutdownDroppedRequestCount > 0) {
-            ReportWriteBackCacheDataLossError(
-                TStringBuilder()
-                << LogTag
-                << " Dropped unflushed WriteData requests during shutdown"
-                << " RequestCount=" << ShutdownDroppedRequestCount);
-        }
     }
 }
 
@@ -1129,12 +1121,8 @@ void TWriteBackCacheState::DropCachedData(
             SetFailedFlag();
             break;
         }
-        Stats->WriteDataRequestDropped();
+        Stats->WriteDataRequestDropped(ShutdownRequested);
         ++droppedRequestCount;
-    }
-
-    if (ShutdownRequested) {
-        ShutdownDroppedRequestCount += droppedRequestCount;
     }
 
     if (droppedRequestCount > 0) {

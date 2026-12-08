@@ -21,6 +21,7 @@ private:
     TRelaxedEventCounter<> FlushEventCounter;
     TRelaxedCounter FailedFlushCounter;
     TRelaxedCounter WriteDataRequestDroppedCounter;
+    TRelaxedCounter WriteDataRequestDroppedOnShutdownCounter;
     TRelaxedEventCounterWithTimeStats<> BarrierEventCounter;
 
     TRelaxedExtendedEventCounterWithTimeStats<> FlushRequestCounter;
@@ -49,9 +50,12 @@ public:
         FailedFlushCounter.Inc();
     }
 
-    void WriteDataRequestDropped() override
+    void WriteDataRequestDropped(bool shutdownRequested) override
     {
         WriteDataRequestDroppedCounter.Inc();
+        if (shutdownRequested) {
+            WriteDataRequestDroppedOnShutdownCounter.Inc();
+        }
     }
 
     void BarrierAcquired() override
@@ -103,6 +107,11 @@ public:
                      [self] { return self->FailedFlushCounter.Get(); })},
             .WriteDataRequestDroppedCount = CreateMetric(
                 [self] { return self->WriteDataRequestDroppedCounter.Get(); }),
+            .WriteDataRequestDroppedOnShutdownCount = CreateMetric(
+                [self]
+                {
+                    return self->WriteDataRequestDroppedOnShutdownCounter.Get();
+                }),
             .Barriers =
                 {
                     .ActiveCount = CreateMetric(
@@ -255,6 +264,12 @@ void TWriteBackCacheStateMetrics::Register(
     aggregatableMetricsRegistry.Register(
         {CreateSensor("WriteDataRequest_DroppedCount")},
         WriteDataRequestDroppedCount,
+        EAggregationType::AT_SUM,
+        EMetricType::MT_DERIVATIVE);
+
+    aggregatableMetricsRegistry.Register(
+        {CreateSensor("WriteDataRequest_DroppedOnShutdownCount")},
+        WriteDataRequestDroppedOnShutdownCount,
         EAggregationType::AT_SUM,
         EMetricType::MT_DERIVATIVE);
 
