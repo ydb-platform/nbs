@@ -1252,11 +1252,8 @@ void TFileSystem::FSyncDir(
     if (WriteBackCache) {
         // Wait for cached writes for ordering. A flush error may come from an
         // unrelated inode and must not prevent syncing this directory.
-        auto writeBackCacheFlushFuture = WriteBackCache.FlushAllData()
-            .Apply([] (const auto&) { return MakeError(S_OK); });
-
-        future = NWait::WaitAll(fsyncQueueFuture, writeBackCacheFlushFuture)
-            .Apply([=] (const auto&) { return fsyncQueueFuture.GetValue(); });
+        future = WriteBackCache.FlushAllData().Apply(
+            [fsyncQueueFuture](const auto&) { return fsyncQueueFuture; });
     }
 
     future.Subscribe(std::move(waitCallback));
