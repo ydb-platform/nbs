@@ -325,8 +325,8 @@ void TIndexTabletActor::HandleUnlinkNode(
             Config->GetParentlessFilesOnly() ? ValidateRequestOnlyNodeId
                                              : ValidateRequest);
         if (!session) {
-            // We are not honest here finalizing the profile request info
-            // with no error, but it's the beest thing we can do.
+            // AcceptRequest sends the error reply internally, so we finalize
+            // the profile log entry without the error.
             onReply({});
             return;
         }
