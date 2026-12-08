@@ -118,7 +118,8 @@ private:
 
     TResultOrError<TMultiShardFileStoreConfig> SetupFileStoreConfig(
         const TDescribeResponse& described,
-        TMaybe<ui32> explicitShardCount) const;
+        bool sharded,
+        ui32 explicitShardCount) const;
 
     TVector<NKikimrFileStore::TConfig> BuildShardConfigs(
         const TVector<NKikimrFileStore::TConfig>& shardConfigs) const;
@@ -321,7 +322,10 @@ TResultOrError<TResizePlan> TResizeFileStoreActor::BuildShardPlan(
         return MakeError(E_ARGUMENT, "Cannot add shards to a shard");
     }
 
-    auto fileStoreConfig = SetupFileStoreConfig(described, 0);
+    auto fileStoreConfig = SetupFileStoreConfig(
+        described,
+        false,   // sharded
+        0);      // explicitShardCount
     if (HasError(fileStoreConfig)) {
         return fileStoreConfig.GetError();
     }
@@ -487,19 +491,24 @@ auto TResizeFileStoreActor::BuildFileStoreConfig(
     // Without an explicit count automatic shard creation chooses it by the
     // size. Requested counts, zero included, and fast shards make the count
     // explicit.
-    TMaybe<ui32> explicitShardCount = existingShardCount
+    ui32 explicitShardCount = existingShardCount
         + newShards.OrdinaryCount
         + newShards.FastCount;
+
+    // The filesystem is sharded if its shard count is chosen automatically or
+    // if it has a non-zero explicitly specified shard count
+    bool sharded = explicitShardCount > 0;
 
     if (StorageConfig->GetAutomaticShardCreationEnabled() &&
         !ExplicitOrdinaryShardCount.Defined() &&
         !ExplicitFastShardCount &&
         !existing.FastCount)
     {
-        explicitShardCount = Nothing();
+        explicitShardCount = 0;
+        sharded = true;
     }
 
-    auto result = SetupFileStoreConfig(described, explicitShardCount);
+    auto result = SetupFileStoreConfig(described, sharded, explicitShardCount);
     if (HasError(result)) {
         return result.GetError();
     }
@@ -553,10 +562,12 @@ auto TResizeFileStoreActor::BuildFileStoreConfig(
     return fileStoreConfig;
 }
 
-// Without a shard count the shards are chosen by the filesystem size.
+// A sharded filesystem with a zero shard count has its shards chosen by the
+// filesystem size.
 auto TResizeFileStoreActor::SetupFileStoreConfig(
     const TDescribeResponse& described,
-    TMaybe<ui32> explicitShardCount) const
+    bool sharded,
+    ui32 explicitShardCount) const
     -> TResultOrError<TMultiShardFileStoreConfig>
 {
     const auto& mainConfig = described.Config.MainFileSystemConfig;
@@ -576,18 +587,13 @@ auto TResizeFileStoreActor::SetupFileStoreConfig(
     auto targetConfig = mainConfig;
     targetConfig.SetBlocksCount(Request.GetBlocksCount());
 
-    // The filesystem is sharded if its shard count is chosen automatically or
-    // if it has a non-zero explicitly specified shard count
-    const bool sharded = !described.Topology.GetShardNo() &&
-        (!explicitShardCount.Defined() || *explicitShardCount > 0);
-
     TMultiShardFileStoreConfig result;
     if (!allocateMixed0 && sharded) {
         result = SetupMultiShardFileStorePerformanceAndChannels(
             *StorageConfig,
             targetConfig,
             Request.GetPerformanceProfile(),
-            explicitShardCount.GetOrElse(0));
+            explicitShardCount);
     } else {
         SetupFileStorePerformanceAndChannels(
             allocateMixed0,
