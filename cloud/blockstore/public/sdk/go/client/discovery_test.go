@@ -1310,11 +1310,12 @@ type testNode struct {
 	pingFails     bool // ping is rejected
 	pingHangs     bool // ping waits until cancelled
 	discoverFails bool
-	opFails       bool // DescribeVolume is rejected
-	opHangs       bool // DescribeVolume waits until cancelled
+	opFailures    int64 // DescribeVolume is rejected this many times
+	opHangs       bool  // DescribeVolume waits until cancelled
 
 	pings     atomic.Int64
 	discovers atomic.Int64
+	ops       atomic.Int64
 }
 
 func (node *testNode) balancerClient() ClientIface {
@@ -1391,7 +1392,7 @@ func (cluster *testCluster) instanceClient(node *testNode) ClientIface {
 				return nil, ctx.Err()
 			}
 
-			if node.opFails {
+			if node.ops.Add(1) <= node.opFailures {
 				return nil, &ClientError{Code: E_REJECTED}
 			}
 
@@ -1671,7 +1672,7 @@ func TestDiscoveryClientRand2Disabled(t *testing.T) {
 // pings and discovery but rejects the request: the retry must go to the other.
 func TestDiscoveryClientRand2RetriesViaOtherBalancer(t *testing.T) {
 	cluster := &testCluster{nodes: []*testNode{
-		{name: "a", load: 100, opFails: true},
+		{name: "a", load: 100, opFailures: 1},
 		{name: "b", load: 200},
 	}}
 
@@ -1693,30 +1694,29 @@ func TestDiscoveryClientRand2RetriesViaOtherBalancer(t *testing.T) {
 	_ = discovery.Close()
 }
 
-// Both nodes reject the request: once each has had its turn, a new pair is
-// drawn.
+// Both nodes reject the request at first: once each has had its turn, a new
+// pair is drawn.
 func TestDiscoveryClientRand2DrawsNewPairAfterBothFail(t *testing.T) {
 	cluster := &testCluster{nodes: []*testNode{
-		{name: "a", load: 100, opFails: true},
-		{name: "b", load: 200, opFails: true},
+		{name: "a", load: 100, opFailures: 2},
+		{name: "b", load: 200, opFailures: 1},
 	}}
 
 	discovery := cluster.newDiscoveryClient(
 		&DiscoveryClientOpts{
 			UseRand2Balancing: true,
 			RetryDelay:        10 * time.Millisecond,
-			HardTimeout:       300 * time.Millisecond,
+			HardTimeout:       3 * time.Second,
 		},
 	)
 
 	err := describeVolume(context.TODO(), discovery)
-	require.Error(t, err)
+	require.NoError(t, err)
 
-	require.GreaterOrEqual(t, len(cluster.route), 4)
-	require.Equal(t, []string{"a", "b", "a", "b"}, cluster.route[:4])
-	// one draw for every two attempts
-	require.GreaterOrEqual(t, cluster.draws.Load(), int64(2))
-	require.Equal(t, cluster.pings()["a"], cluster.draws.Load())
+	require.Equal(t, []string{"a", "b", "a", "b"}, cluster.route)
+	// one draw, and one ping of each balancer, for every two attempts
+	require.EqualValues(t, 2, cluster.draws.Load())
+	require.Equal(t, nodeCounts{"a": 2, "b": 2}, cluster.pings())
 
 	_ = discovery.Close()
 }
@@ -1746,6 +1746,65 @@ func TestDiscoveryClientRand2HedgesViaOtherBalancer(t *testing.T) {
 	require.Equal(t, []string{"a", "b"}, cluster.route)
 
 	_ = discovery.Close()
+}
+
+// DiscoverInstances is a single discovery, not a request with retries: every
+// call draws a pair and asks the less loaded balancer.
+func TestDiscoveryClientRand2DiscoverInstances(t *testing.T) {
+	cluster := &testCluster{nodes: []*testNode{
+		{name: "a", load: 300},
+		{name: "b", load: 100},
+	}}
+
+	discovery := cluster.newDiscoveryClient(
+		&DiscoveryClientOpts{UseRand2Balancing: true},
+	)
+
+	for i := 0; i != 2; i++ {
+		resp, err := discovery.DiscoverInstances(
+			context.TODO(),
+			&protos.TDiscoverInstancesRequest{},
+		)
+		require.NoError(t, err)
+		require.Len(t, resp.Instances, 1)
+		require.Equal(t, "b", resp.Instances[0].Host)
+	}
+
+	require.EqualValues(t, 2, cluster.draws.Load())
+	require.Equal(t, nodeCounts{"b": 2}, cluster.discovers())
+
+	_ = discovery.Close()
+}
+
+// A closed client has no balancers left, not even the chosen one: requests
+// fail without asking any.
+func TestDiscoveryClientClosed(t *testing.T) {
+	for _, rand2 := range []bool{false, true} {
+		cluster := &testCluster{nodes: []*testNode{
+			{name: "a", load: 100},
+			{name: "b", load: 200},
+		}}
+
+		discovery := cluster.newDiscoveryClient(
+			&DiscoveryClientOpts{
+				UseRand2Balancing: rand2,
+				HardTimeout:       time.Second,
+			},
+		)
+
+		// without rand2 this request chooses a balancer
+		err := describeVolume(context.TODO(), discovery)
+		require.NoError(t, err)
+
+		_ = discovery.Close()
+
+		discovers := cluster.discovers()
+
+		err = describeVolume(context.TODO(), discovery)
+		require.Error(t, err)
+		require.Equal(t, discovers, cluster.discovers())
+		require.Len(t, cluster.route, 1)
+	}
 }
 
 // Closing the client while requests are running must not panic, with or

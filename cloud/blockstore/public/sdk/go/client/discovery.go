@@ -98,29 +98,30 @@ func orDefault[T comparable](value T, defaultValue T) T {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// balancerCache remembers a balancer to ask: the client's chosen one, or a
-// request's alternate one (see nextRand2Balancer).
+// balancerCache holds the client's balancers and remembers which of them to
+// ask: the chosen one and, with rand2 balancing, each request's alternate one
+// (see nextRand2Balancer).
 type balancerCache struct {
-	mutex    sync.Mutex
-	balancer ClientIface
+	mutex     sync.Mutex
+	balancers []ClientIface // nil once closed
+	chosen    ClientIface
 }
 
+// all returns all balancers, or nil once the cache is closed. The returned
+// slice is never modified, so it stays valid if the cache gets closed.
+func (c *balancerCache) all() []ClientIface {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	return c.balancers
+}
+
+// get returns the chosen balancer, or nil if there is none.
 func (c *balancerCache) get() ClientIface {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
-	return c.balancer
-}
-
-// take returns the remembered balancer and forgets it.
-func (c *balancerCache) take() ClientIface {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	balancer := c.balancer
-	c.balancer = nil
-
-	return balancer
+	return c.chosen
 }
 
 // remember keeps the balancer, unless another one is already remembered.
@@ -128,8 +129,8 @@ func (c *balancerCache) remember(balancer ClientIface) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
-	if c.balancer == nil {
-		c.balancer = balancer
+	if c.chosen == nil {
+		c.chosen = balancer
 	}
 }
 
@@ -138,16 +139,74 @@ func (c *balancerCache) forget(balancer ClientIface) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
-	if c.balancer == balancer {
-		c.balancer = nil
+	if c.chosen == balancer {
+		c.chosen = nil
 	}
 }
 
-func (c *balancerCache) reset() {
+// alternateKey is the context key of a request's alternate balancer.
+type alternateKey struct{}
+
+// withAlternate returns the context of one request: the request's alternate
+// balancer is remembered in it, so the request's two shots share it and other
+// requests don't.
+func (c *balancerCache) withAlternate(ctx context.Context) context.Context {
+	return context.WithValue(ctx, alternateKey{}, new(ClientIface))
+}
+
+// takeAlternate returns the request's alternate balancer and forgets it.
+func (c *balancerCache) takeAlternate(ctx context.Context) ClientIface {
+	alternate, ok := ctx.Value(alternateKey{}).(*ClientIface)
+	if !ok {
+		return nil
+	}
+
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
-	c.balancer = nil
+	balancer := *alternate
+	*alternate = nil
+
+	return balancer
+}
+
+// rememberAlternate keeps the balancer as the request's alternate one, unless
+// another one is already remembered.
+func (c *balancerCache) rememberAlternate(
+	ctx context.Context,
+	balancer ClientIface,
+) {
+
+	alternate, ok := ctx.Value(alternateKey{}).(*ClientIface)
+	if !ok {
+		return
+	}
+
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	if *alternate == nil {
+		*alternate = balancer
+	}
+}
+
+// close closes all balancers and forgets them.
+func (c *balancerCache) close() error {
+	c.mutex.Lock()
+	balancers := c.balancers
+	c.balancers = nil
+	c.chosen = nil
+	c.mutex.Unlock()
+
+	var res error
+
+	for _, balancer := range balancers {
+		if err := balancer.Close(); err != nil {
+			res = err
+		}
+	}
+
+	return res
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -155,9 +214,7 @@ func (c *balancerCache) reset() {
 type instanceAddress = protos.TDiscoveredInstance
 
 type discoveryClient struct {
-	balancers              []ClientIface
-	balancersMutex         sync.Mutex
-	chosenBalancer         balancerCache
+	balancerCache          balancerCache
 	clientFactory          CreateClientFunc
 	logger                 Logger
 	discoverInstancesLimit uint32
@@ -184,7 +241,7 @@ func newDiscoveryClient(
 	}
 
 	return &discoveryClient{
-		balancers:     balancers,
+		balancerCache: balancerCache{balancers: balancers},
 		clientFactory: factory,
 		logger:        log,
 		portFilter:    portFilter,
@@ -205,33 +262,8 @@ func newDiscoveryClient(
 	}
 }
 
-// currentBalancers returns the balancers, or nil once the client is closed.
-// Callers keep working with the returned slice, so a concurrent Close can't
-// change it under them.
-func (client *discoveryClient) currentBalancers() []ClientIface {
-	client.balancersMutex.Lock()
-	defer client.balancersMutex.Unlock()
-
-	return client.balancers
-}
-
 func (client *discoveryClient) Close() error {
-	client.balancersMutex.Lock()
-	balancers := client.balancers
-	client.balancers = nil
-	client.balancersMutex.Unlock()
-
-	var res error
-
-	for _, balancer := range balancers {
-		if err := balancer.Close(); err != nil {
-			res = err
-		}
-	}
-
-	client.chosenBalancer.reset()
-
-	return res
+	return client.balancerCache.close()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -414,22 +446,22 @@ func (client *discoveryClient) discoverViaChosenBalancer(
 	req *protos.TDiscoverInstancesRequest,
 ) (*protos.TDiscoverInstancesResponse, error) {
 
-	if balancer := client.chosenBalancer.get(); balancer != nil {
+	if balancer := client.balancerCache.get(); balancer != nil {
 		resp, err := client.discoverVia(ctx, balancer, req)
 		if err == nil {
-			client.chosenBalancer.remember(balancer)
+			client.balancerCache.remember(balancer)
 			return resp, nil
 		}
 
-		client.chosenBalancer.forget(balancer)
+		client.balancerCache.forget(balancer)
 	}
 
-	balancer, err := findClosestBalancer(ctx, client.currentBalancers())
+	balancer, err := findClosestBalancer(ctx, client.balancerCache.all())
 	if err != nil {
 		return nil, err
 	}
 
-	client.chosenBalancer.remember(balancer)
+	client.balancerCache.remember(balancer)
 
 	return client.discoverVia(ctx, balancer, req)
 }
@@ -442,7 +474,7 @@ func (client *discoveryClient) pickTwoRandomBalancers(
 	ctx context.Context,
 ) (lessLoaded ClientIface, moreLoaded ClientIface) {
 
-	balancers := client.currentBalancers()
+	balancers := client.balancerCache.all()
 
 	switch len(balancers) {
 	case 0:
@@ -492,22 +524,21 @@ func (client *discoveryClient) pickTwoRandomBalancers(
 // nextRand2Balancer returns the balancer the request's next discovery should
 // ask, or nil if no balancer answered the ping. It picks two random balancers,
 // returns the less loaded one and remembers the other as the request's
-// alternate: the next call returns that one. So the request's discoveries (its
-// retries and its hedged shot) take the pair in turn, and a balancer whose
-// instances keep failing doesn't get every attempt.
+// alternate: the next call for the same request returns that one. So the
+// request's discoveries (its retries and its hedged shot) take the pair in
+// turn, and a balancer whose instances keep failing doesn't get every attempt.
 //
 // If both shots get here at the same time, each picks its own pair.
 func (client *discoveryClient) nextRand2Balancer(
 	ctx context.Context,
-	alternate *balancerCache,
 ) ClientIface {
 
-	if balancer := alternate.take(); balancer != nil {
+	if balancer := client.balancerCache.takeAlternate(ctx); balancer != nil {
 		return balancer
 	}
 
 	lessLoaded, moreLoaded := client.pickTwoRandomBalancers(ctx)
-	alternate.remember(moreLoaded)
+	client.balancerCache.rememberAlternate(ctx, moreLoaded)
 
 	return lessLoaded
 }
@@ -518,14 +549,13 @@ func (client *discoveryClient) nextRand2Balancer(
 func (client *discoveryClient) discoverViaBalancer(
 	ctx context.Context,
 	req *protos.TDiscoverInstancesRequest,
-	alternate *balancerCache,
 ) (*protos.TDiscoverInstancesResponse, error) {
 
 	if !client.useRand2Balancing {
 		return client.discoverViaChosenBalancer(ctx, req)
 	}
 
-	if balancer := client.nextRand2Balancer(ctx, alternate); balancer != nil {
+	if balancer := client.nextRand2Balancer(ctx); balancer != nil {
 		resp, err := client.discoverVia(ctx, balancer, req)
 		if err == nil {
 			return resp, nil
@@ -541,7 +571,6 @@ func (client *discoveryClient) discoverViaBalancer(
 // instances.
 func (client *discoveryClient) discoverInstances(
 	ctx context.Context,
-	alternate *balancerCache,
 ) ([]*instanceAddress, error) {
 
 	req := &protos.TDiscoverInstancesRequest{
@@ -549,7 +578,7 @@ func (client *discoveryClient) discoverInstances(
 		InstanceFilter: client.portFilter,
 	}
 
-	resp, err := client.discoverViaBalancer(ctx, req, alternate)
+	resp, err := client.discoverViaBalancer(ctx, req)
 	if err != nil {
 		client.logger.Errorf("discovery error: %v", err)
 		return nil, err
@@ -564,11 +593,10 @@ func (client *discoveryClient) discoverInstances(
 func (client *discoveryClient) mainShoot(
 	ctx context.Context,
 	op operation,
-	alternate *balancerCache,
 ) shootResult {
 
 	for {
-		instances, err := client.discoverInstances(ctx, alternate)
+		instances, err := client.discoverInstances(ctx)
 		if err != nil {
 			return shootResult{err: err}
 		}
@@ -596,10 +624,9 @@ func (client *discoveryClient) mainShoot(
 func (client *discoveryClient) hedgedShoot(
 	ctx context.Context,
 	op operation,
-	alternate *balancerCache,
 ) (shootResult, bool) {
 
-	instances, err := client.discoverInstances(ctx, alternate)
+	instances, err := client.discoverInstances(ctx)
 	if err != nil {
 		return shootResult{err: err}, true
 	}
@@ -623,13 +650,15 @@ func (client *discoveryClient) shootWithHedging(
 	ctx, cancel := context.WithTimeout(ctx, client.hardTimeout)
 	defer cancel()
 
+	// rand2: the request's alternate balancer, shared by both shots
+	ctx = client.balancerCache.withAlternate(ctx)
+
 	results := make(chan shootResult, 2)
-	alternate := &balancerCache{} // rand2 only; shared by both shots
 	wg.Add(2)
 
 	go func() {
 		defer wg.Done()
-		results <- client.mainShoot(ctx, op, alternate)
+		results <- client.mainShoot(ctx, op)
 	}()
 
 	go func() {
@@ -637,7 +666,7 @@ func (client *discoveryClient) shootWithHedging(
 		select {
 		case <-ctx.Done():
 		case <-time.After(client.softTimeout):
-			if r, final := client.hedgedShoot(ctx, op, alternate); final {
+			if r, final := client.hedgedShoot(ctx, op); final {
 				results <- r
 			}
 		}
