@@ -1047,6 +1047,14 @@ TMixedBlobMeta TIndexTabletState::FindBlob(ui32 rangeId, TPartialBlobId blobId) 
     return Impl->MixedBlocks.FindBlob(rangeId, blobId);
 }
 
+const NCloud::NProto::TBlobCompressionInfo*
+TIndexTabletState::FindBlobCompressionInfo(
+    ui32 rangeId,
+    const TPartialBlobId& blobId) const
+{
+    return Impl->MixedBlocks.FindBlobCompressionInfo(rangeId, blobId);
+}
+
 void TIndexTabletState::MarkMixedBlocksDeleted(
     IIndexTabletDatabase& db,
     ui64 nodeId,

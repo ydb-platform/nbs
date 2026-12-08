@@ -8,6 +8,7 @@
 #include <cloud/storage/core/libs/tablet/model/partial_blob_id.h>
 #include <cloud/storage/core/protos/compression.pb.h>
 
+#include <util/generic/hash.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 
@@ -54,6 +55,11 @@ CloneCompressionInfo(
     return std::make_unique<NCloud::NProto::TBlobCompressionInfo>(
         *compressionInfo);
 }
+
+using TBlobCompressionInfoMap = THashMap<
+    TPartialBlobId,
+    NCloud::NProto::TBlobCompressionInfo,
+    TPartialBlobIdHash>;
 
 ////////////////////////////////////////////////////////////////////////////////
 

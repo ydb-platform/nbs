@@ -349,6 +349,7 @@ private:
     const TByteRange ActualRange;
     const ui64 TotalSize;
     const TVector<TBlockDataRef> Blocks;
+    const TBlobCompressionInfoMap CompressionInfos;
     TVector<TBlockBytes> Bytes;
     const IBlockBufferPtr Buffer;
     /*const*/ TSet<ui32> MixedBlocksRanges;
@@ -372,6 +373,7 @@ public:
         TByteRange actualRange,
         ui64 totalSize,
         TVector<TBlockDataRef> blocks,
+        TBlobCompressionInfoMap compressionInfos,
         TVector<TBlockBytes> bytes,
         IBlockBufferPtr buffer,
         TSet<ui32> mixedBlocksRanges,
@@ -415,6 +417,7 @@ TReadDataActor::TReadDataActor(
         TByteRange actualRange,
         ui64 totalSize,
         TVector<TBlockDataRef> blocks,
+        TBlobCompressionInfoMap compressionInfos,
         TVector<TBlockBytes> bytes,
         IBlockBufferPtr buffer,
         TSet<ui32> mixedBlocksRanges,
@@ -435,6 +438,7 @@ TReadDataActor::TReadDataActor(
     , ActualRange(actualRange)
     , TotalSize(totalSize)
     , Blocks(std::move(blocks))
+    , CompressionInfos(std::move(compressionInfos))
     , Bytes(std::move(bytes))
     , Buffer(std::move(buffer))
     , MixedBlocksRanges(std::move(mixedBlocksRanges))
@@ -488,7 +492,10 @@ void TReadDataActor::ReadBlob(const TActorContext& ctx)
 
     for (auto& [blobId, blocks]: blocksByBlob) {
         Sort(blocks, comparer);
-        request->Blobs.emplace_back(blobId, std::move(blocks));
+        request->Blobs.emplace_back(
+            blobId,
+            std::move(blocks),
+            CloneCompressionInfo(CompressionInfos.FindPtr(blobId)));
     }
 
     NCloud::Send(ctx, Tablet, std::move(request));
@@ -1045,6 +1052,30 @@ bool TIndexTabletActor::PrepareTx_ReadData(
         args.CommitId,
         args.ActualRange());
 
+    if (!args.DescribeOnly) {
+        TPartialBlobId prevBlobId;
+        for (ui32 i = 0; i < args.Blocks.size(); ++i) {
+            const auto& blobId = args.Blocks[i].BlobId;
+            if (!blobId || blobId == prevBlobId) {
+                continue;
+            }
+            prevBlobId = blobId;
+
+            if (args.CompressionInfos.contains(blobId)) {
+                continue;
+            }
+
+            const auto rangeId = GetMixedRangeIndex(
+                args.NodeId,
+                IntegerCast<ui32>(args.ActualRange().FirstBlock() + i));
+            const auto* compressionInfo =
+                FindBlobCompressionInfo(rangeId, blobId);
+            if (compressionInfo) {
+                args.CompressionInfos.emplace(blobId, *compressionInfo);
+            }
+        }
+    }
+
     return true;
 }
 
@@ -1240,6 +1271,7 @@ void TIndexTabletActor::CompleteTx_ReadData(
         args.ActualRange(),
         args.Node->Attrs.GetSize(),
         std::move(args.Blocks),
+        std::move(args.CompressionInfos),
         std::move(args.Bytes),
         std::move(args.Buffer),
         std::move(args.MixedBlocksRanges),
