@@ -497,7 +497,7 @@ func TestDeletePlacementGroupInDisabledZone(t *testing.T) {
 	zonePolicy := zones.NewPolicy(&server_config.DisabledZonesConfig{
 		Zones: []string{"zone-b"},
 	})
-	nbsFactory := zones.NewNBSFactory(underlyingFactory, zonePolicy)
+	nbsFactory := zones.NewNBSFactory(underlyingFactory, zonePolicy, nil)
 	cellsConfig := &cells_config.CellsConfig{
 		Cells: map[string]*cells_config.ZoneCells{
 			"zone-a": {Cells: []string{"zone-a"}},

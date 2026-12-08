@@ -15,8 +15,8 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Base disks of disabled zones stay in scheduling.
-func TestScheduleBaseDisksTaskSkipsDisabledZones(t *testing.T) {
+// Base disks of zones that are not available stay in scheduling.
+func TestScheduleBaseDisksTaskSkipsNotAvailableZones(t *testing.T) {
 	ctx := newContext()
 	storage := storage_mocks.NewStorageMock()
 	scheduler := tasks_mocks.NewSchedulerMock()
@@ -26,7 +26,8 @@ func TestScheduleBaseDisksTaskSkipsDisabledZones(t *testing.T) {
 		scheduler: scheduler,
 		storage:   storage,
 		zonePolicy: zones.NewPolicy(&server_config.DisabledZonesConfig{
-			Zones: []string{"zone-d"},
+			Zones:            []string{"zone-d"},
+			UnavailableZones: []string{"zone-u"},
 		}),
 	}
 
@@ -38,6 +39,7 @@ func TestScheduleBaseDisksTaskSkipsDisabledZones(t *testing.T) {
 	storage.On("TakeBaseDisksToSchedule", ctx).Return([]pools_storage.BaseDisk{
 		available,
 		{ID: "base-d", ImageID: "image", ZoneID: "zone-d"},
+		{ID: "base-u", ImageID: "image", ZoneID: "zone-u"},
 	}, nil).Once()
 
 	scheduler.On(

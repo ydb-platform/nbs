@@ -12,6 +12,7 @@ import (
 	storage_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
+	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
 )
 
@@ -33,6 +34,7 @@ func TestRebaseOverlayDiskTaskInDisabledZone(t *testing.T) {
 			zones.NewPolicy(&server_config.DisabledZonesConfig{
 				Zones: []string{"zone"},
 			}),
+			nil, // deletionQueue
 		),
 		request: &protos.RebaseOverlayDiskRequest{
 			OverlayDisk:      &types.Disk{ZoneId: "zone", DiskId: "overlay"},
@@ -54,5 +56,47 @@ func TestRebaseOverlayDiskTaskInDisabledZone(t *testing.T) {
 
 	err := task.Run(ctx, execCtx)
 	require.NoError(t, err)
+	mock.AssertExpectationsForObjects(t, storage, underlyingFactory)
+}
+
+// The overlay disk of a temporarily unavailable zone comes back with the
+// zone, so the rebase waits for that.
+func TestRebaseOverlayDiskTaskInUnavailableZone(t *testing.T) {
+	ctx := newContext()
+	storage := storage_mocks.NewStorageMock()
+	underlyingFactory := nbs_mocks.NewFactoryMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+	execCtx.On("GetTaskID").Return("rebase")
+
+	task := &rebaseOverlayDiskTask{
+		storage: storage,
+		nbsFactory: zones.NewNBSFactory(
+			underlyingFactory,
+			zones.NewPolicy(&server_config.DisabledZonesConfig{
+				UnavailableZones: []string{"zone"},
+			}),
+			nil, // deletionQueue
+		),
+		request: &protos.RebaseOverlayDiskRequest{
+			OverlayDisk:      &types.Disk{ZoneId: "zone", DiskId: "overlay"},
+			BaseDiskId:       "base",
+			TargetBaseDiskId: "target",
+		},
+		state: &protos.RebaseOverlayDiskTaskState{},
+	}
+
+	storage.On("OverlayDiskRebasing", ctx, pools_storage.RebaseInfo{
+		OverlayDisk:      task.request.OverlayDisk,
+		BaseDiskID:       "base",
+		TargetBaseDiskID: "target",
+	}).Return(nil).Once()
+
+	err := task.Run(ctx, execCtx)
+	require.True(
+		t,
+		task_errors.Is(err, task_errors.NewInterruptExecutionError()),
+		"%v",
+		err,
+	)
 	mock.AssertExpectationsForObjects(t, storage, underlyingFactory)
 }

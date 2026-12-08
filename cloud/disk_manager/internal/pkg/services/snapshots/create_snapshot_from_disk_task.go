@@ -211,7 +211,7 @@ func (t *createSnapshotFromDiskTask) Cancel(
 
 	selfTaskID := execCtx.GetTaskID()
 
-	checkpointID, err := common.CancelCheckpointCreation(
+	checkpointIDs, err := common.CancelCheckpointCreation(
 		ctx,
 		t.scheduler,
 		t.nbsFactory,
@@ -224,7 +224,7 @@ func (t *createSnapshotFromDiskTask) Cancel(
 		return err
 	}
 
-	if checkpointID != "" {
+	for _, checkpointID := range checkpointIDs {
 		err = zones.DeleteCheckpoint(
 			ctx,
 			t.nbsFactory,

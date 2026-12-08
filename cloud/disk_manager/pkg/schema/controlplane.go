@@ -7,6 +7,7 @@ import (
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	pools_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
+	zones_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones/storage"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 	tasks_storage "github.com/ydb-platform/nbs/cloud/tasks/storage"
 )
@@ -23,6 +24,18 @@ func initControlplane(
 	err := tasks_storage.CreateYDBTables(
 		ctx,
 		config.GetTasksConfig(),
+		db,
+		dropUnusedColumns,
+	)
+	if err != nil {
+		return err
+	}
+
+	// Tasks on both controlplane and dataplane hosts may defer calls to
+	// temporarily unavailable zones.
+	err = zones_storage.CreateYDBTables(
+		ctx,
+		config.GetDisabledZonesConfig(),
 		db,
 		dropUnusedColumns,
 	)

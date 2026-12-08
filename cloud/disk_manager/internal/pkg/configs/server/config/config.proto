@@ -61,6 +61,17 @@ message GrpcConfig {
 message DisabledZonesConfig {
     // Zones that are gone for good together with their resources.
     repeated string Zones = 1;
+
+    // Zones that will come back. Released resources are queued and deleted
+    // after the zone is removed from this list. A zone listed in both lists
+    // is treated as gone for good.
+    repeated string UnavailableZones = 2;
+
+    // Folder of the deletion queue table.
+    optional string StorageFolder = 3 [default = "zones"];
+    optional string CollectDeletionQueueTaskScheduleInterval = 4 [default = "1m"];
+    // Max entries handled by one run of the deletion queue collector.
+    optional uint64 CollectDeletionQueueLimit = 5 [default = 100];
 }
 
 ////////////////////////////////////////////////////////////////////////////////

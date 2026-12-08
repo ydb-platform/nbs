@@ -27,6 +27,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/util"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
+	zones_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/auth"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/snapshot"
 	"github.com/ydb-platform/nbs/cloud/tasks"
@@ -231,7 +232,8 @@ func run(
 		logging.Error(ctx, "Failed to create nbs factory: %v", err)
 		return err
 	}
-	nbsFactory = zones.NewNBSFactory(nbsFactory, zonePolicy)
+	deletionQueue := zones_storage.NewDeletionQueue(config.GetDisabledZonesConfig(), db)
+	nbsFactory = zones.NewNBSFactory(nbsFactory, zonePolicy, deletionQueue)
 
 	nfsConfig := config.GetNfsConfig()
 	nfsClientMetricsRegistry := mon.NewRegistry("nfs_client")
@@ -467,6 +469,7 @@ func run(
 					nfsTlsProvider,
 				),
 				zonePolicy,
+				deletionQueue,
 			)
 
 			filesystemDB, err := persistence.NewYDBClient(
@@ -513,6 +516,7 @@ func run(
 			ctx,
 			config,
 			zonePolicy,
+			deletionQueue,
 			mon,
 			creds,
 			newAuthorizer,
