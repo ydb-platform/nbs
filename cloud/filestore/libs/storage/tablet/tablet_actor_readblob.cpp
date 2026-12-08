@@ -16,7 +16,6 @@
 #include <util/string/builder.h>
 
 #include <optional>
-#include <ranges>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -40,16 +39,9 @@ struct TCompressedBlocksReadPlan
 {
     // sorted by BlobOffset
     TVector<TReadBlob::TBlock> Blocks;
+    // the range of each block in the uncompressed blob
+    TVector<TBlobRange> Ranges;
     TCompressedBlobReadPlan Plan;
-
-    auto GetBlobRanges(ui32 blockSize) const
-    {
-        return Blocks | std::views::transform([blockSize] (const auto& block) {
-            return TBlobRange{
-                static_cast<ui64>(block.BlobOffset) * blockSize,
-                blockSize};
-        });
-    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -309,7 +301,7 @@ bool TReadBlobActor::ReadCompressedBlob(
     const auto error = ReadRangesFromChunks(
         compressed.Plan.Layout,
         data.GetResult(),
-        compressed.GetBlobRanges(BlockSize),
+        compressed.Ranges,
         [&] (size_t i, ui64 offset, TStringBuf block) {
             // a block does not cross a chunk boundary
             TABLET_VERIFY(!offset && block.size() == BlockSize);
@@ -481,11 +473,18 @@ void TIndexTabletActor::HandleReadBlob(
                 compressed.Blocks,
                 [] (const auto& block) { return block.BlobOffset; });
 
+            compressed.Ranges.reserve(compressed.Blocks.size());
+            for (const auto& block: compressed.Blocks) {
+                compressed.Ranges.push_back({
+                    static_cast<ui64>(block.BlobOffset) * blockSize,
+                    blockSize});
+            }
+
             auto plan = PlanCompressedBlobRead(
                 *blob.CompressionInfo,
                 blob.BlobId.BlobSize(),
                 blockSize,
-                compressed.GetBlobRanges(blockSize));
+                compressed.Ranges);
             if (HasError(plan)) {
                 auto message = ReportBlobDecompressionError(TStringBuilder()
                     << LogTag << " blob " << blobId << ": "
