@@ -509,6 +509,12 @@ void TIndexTabletActor::ExecuteTx_ConfigureShards(
     LOG_INFO(
         ctx,
         TFileStoreComponents::TABLET,
+        "%s Configuring shards in ExecuteTx_ConfigureShards, shards count: %zu",
+        LogTag.c_str(),
+        config.GetShardFileSystemIds().size());
+    LOG_DEBUG(
+        ctx,
+        TFileStoreComponents::TABLET,
         "%s Configuring shards in ExecuteTx_ConfigureShards, target config: %s",
         LogTag.c_str(),
         config.ShortDebugString().c_str());
@@ -520,7 +526,17 @@ void TIndexTabletActor::CompleteTx_ConfigureShards(
     const TActorContext& ctx,
     TTxIndexTablet::TConfigureShards& args)
 {
-    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+    LOG_INFO(
+        ctx,
+        TFileStoreComponents::TABLET,
+        "%s Configured shards: %zu shards, %zu topology entries",
+        LogTag.c_str(),
+        GetFileSystem().GetShardFileSystemIds().size(),
+        GetFileSystem().GetShardTopology().GetShards().size());
+
+    LOG_DEBUG(
+        ctx,
+        TFileStoreComponents::TABLET,
         "%s Configured shards, new shard list: %s, new file shard list: %s",
         LogTag.c_str(),
         JoinSeq(",", GetFileSystem().GetShardFileSystemIds()).c_str(),
@@ -652,7 +668,19 @@ void TIndexTabletActor::CompleteTx_ConfigureAsShard(
     const TActorContext& ctx,
     TTxIndexTablet::TConfigureAsShard& args)
 {
-    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+    LOG_INFO(
+        ctx,
+        TFileStoreComponents::TABLET,
+        "%s Configured as shard, ShardNo: %u, shards: %zu, "
+        "topology entries: %zu",
+        LogTag.c_str(),
+        args.Request.GetShardNo(),
+        GetFileSystem().GetShardFileSystemIds().size(),
+        GetFileSystem().GetShardTopology().GetShards().size());
+
+    LOG_DEBUG(
+        ctx,
+        TFileStoreComponents::TABLET,
         "%s Configured as shard, ShardNo: %u, new shard list: %s"
         ", new file shard list: %s",
         LogTag.c_str(),
