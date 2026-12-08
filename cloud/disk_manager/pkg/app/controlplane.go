@@ -28,6 +28,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools"
 	pools_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/snapshots"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/auth"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -144,6 +145,7 @@ func newGrpcServer(
 func registerControlplaneTasks(
 	ctx context.Context,
 	config *server_config.ServerConfig,
+	zonePolicy *zones.Policy,
 	mon *monitoring.Monitoring,
 	creds auth.Credentials,
 	db *persistence.YDBClient,
@@ -170,6 +172,7 @@ func registerControlplaneTasks(
 		taskScheduler,
 		poolStorage,
 		nbsFactory,
+		zonePolicy,
 		resourceStorage,
 	)
 	if err != nil {
@@ -250,6 +253,7 @@ func registerControlplaneTasks(
 		err = filesystem.RegisterForExecution(
 			ctx,
 			config.GetFilesystemConfig(),
+			zonePolicy,
 			taskScheduler,
 			taskRegistry,
 			resourceStorage,
@@ -317,6 +321,7 @@ func registerControlplaneTasks(
 func initControlplane(
 	ctx context.Context,
 	config *server_config.ServerConfig,
+	zonePolicy *zones.Policy,
 	mon *monitoring.Monitoring,
 	creds auth.Credentials,
 	newAuthorizer auth.NewAuthorizer,
@@ -344,13 +349,16 @@ func initControlplane(
 	}
 
 	nfsSessionMetricsRegistry := mon.NewRegistry("nfs_session")
-	nfsFactory := nfs.NewFactoryWithCreds(
-		ctx,
-		config.GetNfsConfig(),
-		creds,
-		nfsClientMetricsRegistry,
-		nfsSessionMetricsRegistry,
-		nfsTlsProvider,
+	nfsFactory := zones.NewNFSFactory(
+		nfs.NewFactoryWithCreds(
+			ctx,
+			config.GetNfsConfig(),
+			creds,
+			nfsClientMetricsRegistry,
+			nfsSessionMetricsRegistry,
+			nfsTlsProvider,
+		),
+		zonePolicy,
 	)
 
 	poolService := pools.NewService(taskScheduler, poolStorage)
@@ -398,15 +406,17 @@ func initControlplane(
 		cellStorage = cells_storage.NewStorage(config.GetCellsConfig(), db)
 	}
 
+	// Cells config is extended only for cell selection: cluster capacity
+	// collection must not walk over disabled zones.
 	cellSelector := cells.NewCellSelector(
-		config.GetCellsConfig(),
+		zonePolicy.ExtendCellsConfig(config.GetCellsConfig()),
 		cellStorage,
 		nbsFactory,
 		nfsFactory,
 	)
 
 	filestoreCellsSelector := cells.NewCellSelector(
-		config.GetFilestoreCellsConfig(),
+		zonePolicy.ExtendCellsConfig(config.GetFilestoreCellsConfig()),
 		cellStorage,
 		nbsFactory,
 		nfsFactory,
@@ -425,6 +435,7 @@ func initControlplane(
 	err = registerControlplaneTasks(
 		ctx,
 		config,
+		zonePolicy,
 		mon,
 		creds,
 		db,

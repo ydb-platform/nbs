@@ -13,6 +13,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -553,12 +554,12 @@ func (t *createSnapshotFromDiskTask) deleteProxyOverlayDiskIfNeeded(
 		return nil
 	}
 
-	nbsClient, err := t.getNbsClient(ctx)
-	if err != nil {
-		return err
-	}
-
-	return nbsClient.Delete(ctx, t.getProxyOverlayDiskID())
+	return zones.DeleteDisk(
+		ctx,
+		t.nbsFactory,
+		t.request.SrcDisk.ZoneId,
+		t.getProxyOverlayDiskID(),
+	)
 }
 
 func (t *createSnapshotFromDiskTask) getProxyOverlayDiskID() string {

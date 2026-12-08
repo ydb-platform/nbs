@@ -9,6 +9,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/placementgroup/protos"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 )
 
@@ -42,10 +43,9 @@ func (t *alterPlacementGroupMembershipTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	client, err := selectClientByGroup(
+	zoneID, err := selectZoneByGroup(
 		ctx,
 		t.storage,
-		t.nbsFactory,
 		t.cellSelector,
 		t.request.GroupId,
 		t.request.ZoneId,
@@ -54,12 +54,14 @@ func (t *alterPlacementGroupMembershipTask) Run(
 		return err
 	}
 
-	return client.AlterPlacementGroupMembership(
+	return zones.AlterPlacementGroupMembership(
 		ctx,
+		t.nbsFactory,
 		func() error {
 			// Confirm that current generation is not obsolete.
 			return execCtx.SaveState(ctx)
 		},
+		zoneID,
 		t.request.GroupId,
 		t.request.PlacementPartitionIndex,
 		t.request.DisksToAdd,

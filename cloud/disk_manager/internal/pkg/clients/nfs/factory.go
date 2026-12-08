@@ -92,6 +92,10 @@ func (f *factory) NewClient(
 	}, nil
 }
 
+func (f *factory) GetZones() []string {
+	return maps.Keys(f.config.GetZones())
+}
+
 func (f *factory) NewClientFromDefaultZone(
 	ctx context.Context,
 ) (Client, error) {

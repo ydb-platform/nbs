@@ -6,6 +6,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
@@ -110,22 +111,30 @@ func CreateCheckpoint(
 	return typedResponse.CheckpointId, nil
 }
 
+// Cancels creation of a checkpoint and returns the checkpoint that should be
+// deleted from the disk, if there is one.
 func CancelCheckpointCreation(
 	ctx context.Context,
 	scheduler tasks.Scheduler,
-	nbsClient nbs.Client,
+	nbsFactory nbs.Factory,
 	disk *types.Disk,
 	snapshotID string,
 	selfTaskID string,
 	retryBrokenDRBasedDiskCheckpoint bool,
 ) (string, error) {
 
-	diskParams, err := nbsClient.Describe(ctx, disk.DiskId)
+	diskParams, err := describeDisk(ctx, nbsFactory, disk)
 	if err != nil {
 		if nbs.IsNotFoundError(err) {
 			// Nothing to do.
 			return "", nil
 		}
+
+		if zones.IsZoneError(err) {
+			// The checkpoint is gone together with the zone.
+			return "", nil
+		}
+
 		return "", err
 	}
 
@@ -173,4 +182,18 @@ func CancelCheckpointCreation(
 	}
 
 	return typedMetadata.CheckpointId, nil
+}
+
+func describeDisk(
+	ctx context.Context,
+	nbsFactory nbs.Factory,
+	disk *types.Disk,
+) (nbs.DiskParams, error) {
+
+	nbsClient, err := nbsFactory.GetClient(ctx, disk.ZoneId)
+	if err != nil {
+		return nbs.DiskParams{}, err
+	}
+
+	return nbsClient.Describe(ctx, disk.DiskId)
 }

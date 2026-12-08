@@ -2,6 +2,7 @@ package disks
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	nbs_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs/mocks"
+	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	storage_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources/mocks"
@@ -16,6 +18,7 @@ import (
 	pools_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/mocks"
 	pools_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
 )
@@ -375,6 +378,74 @@ func TestDeleteDiskTaskEstimatedInflightDurationForLocalDisks(t *testing.T) {
 				testCase.sync,
 				testCase.diskKind,
 				testCase.expectedEstimatedInflightDuration,
+			)
+		})
+	}
+}
+
+// The disk of a disabled zone is deleted in metadata without calls to NBS,
+// even if the zone is unknown to the NBS client config.
+func TestDeleteDiskTaskInDisabledZone(t *testing.T) {
+	for _, sync := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sync=%v", sync), func(t *testing.T) {
+			ctx := newContext()
+			storage := storage_mocks.NewStorageMock()
+			scheduler := tasks_mocks.NewSchedulerMock()
+			poolService := pools_mocks.NewServiceMock()
+			underlyingFactory := nbs_mocks.NewFactoryMock()
+			execCtx := newExecutionContextMock()
+
+			task := &deleteDiskTask{
+				storage:     storage,
+				scheduler:   scheduler,
+				poolService: poolService,
+				nbsFactory: zones.NewNBSFactory(
+					underlyingFactory,
+					zones.NewPolicy(&server_config.DisabledZonesConfig{
+						Zones: []string{"zone"},
+					}),
+				),
+				request: &protos.DeleteDiskRequest{
+					Disk: &types.Disk{DiskId: "disk"},
+					Sync: sync,
+				},
+				state: &protos.DeleteDiskTaskState{},
+			}
+
+			diskMeta := &resources.DiskMeta{
+				ZoneID:       "zone",
+				Kind:         "ssd",
+				DeleteTaskID: "toplevel_task_id",
+			}
+			if sync {
+				storage.On("GetDiskMeta", ctx, "disk").Return(diskMeta, nil).Once()
+			}
+			storage.On(
+				"DeleteDisk",
+				ctx,
+				"disk",
+				"toplevel_task_id",
+				mock.Anything,
+			).Return(diskMeta, nil).Once()
+			scheduler.On(
+				"ScheduleTask",
+				headers.SetIncomingIdempotencyKey(ctx, "toplevel_task_id_delete_disk_from_incremental"),
+				"dataplane.DeleteDiskFromIncremental",
+				"",
+				mock.Anything,
+			).Return("deleteTask", nil)
+			scheduler.On("WaitTask", ctx, execCtx, "deleteTask").Return(nil, nil)
+			storage.On("DiskDeleted", ctx, "disk", mock.Anything).Return(nil).Once()
+
+			err := task.Run(ctx, execCtx)
+			require.NoError(t, err)
+			mock.AssertExpectationsForObjects(
+				t,
+				storage,
+				scheduler,
+				poolService,
+				underlyingFactory,
+				execCtx,
 			)
 		})
 	}

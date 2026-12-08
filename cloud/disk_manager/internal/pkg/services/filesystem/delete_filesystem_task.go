@@ -10,6 +10,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/protos"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
@@ -73,12 +74,6 @@ func (t *deleteFilesystemTask) deleteFilesystem(
 		return t.storage.FilesystemDeleted(ctx, filesystemID, time.Now())
 	}
 
-	client, err := t.factory.NewClient(ctx, zoneID)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-
 	if filesystemMeta.IsExternal {
 		taskID, err := t.scheduler.ScheduleTask(
 			headers.SetIncomingIdempotencyKey(ctx, selfTaskID+"_run"),
@@ -102,7 +97,7 @@ func (t *deleteFilesystemTask) deleteFilesystem(
 			return err
 		}
 	} else {
-		err = client.Delete(ctx, filesystemID, false)
+		err = zones.DeleteFilesystem(ctx, t.factory, zoneID, filesystemID)
 		if err != nil {
 			return err
 		}

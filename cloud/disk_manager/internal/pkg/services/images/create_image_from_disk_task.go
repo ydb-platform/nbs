@@ -16,6 +16,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/images/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
@@ -232,15 +233,10 @@ func (t *createImageFromDiskTask) Cancel(
 		return err
 	}
 
-	nbsClient, err := t.nbsFactory.GetClient(ctx, disk.ZoneId)
-	if err != nil {
-		return err
-	}
-
 	checkpointID, err := common.CancelCheckpointCreation(
 		ctx,
 		t.scheduler,
-		nbsClient,
+		t.nbsFactory,
 		disk,
 		t.request.DstImageId,
 		execCtx.GetTaskID(),
@@ -251,7 +247,13 @@ func (t *createImageFromDiskTask) Cancel(
 	}
 
 	if checkpointID != "" {
-		err = nbsClient.DeleteCheckpoint(ctx, disk.DiskId, checkpointID)
+		err = zones.DeleteCheckpoint(
+			ctx,
+			t.nbsFactory,
+			disk.ZoneId,
+			disk.DiskId,
+			checkpointID,
+		)
 		if err != nil {
 			return err
 		}
