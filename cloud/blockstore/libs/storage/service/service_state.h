@@ -38,7 +38,8 @@ struct TClientInfo
     TString ClientVersionInfo;
     ui64 FillSeqNumber = 0;
     ui64 FillGeneration = 0;
-    std::shared_ptr<NCells::TCellInboundActivity::TIoCounters> InboundIo;
+    std::shared_ptr<NCells::TCellInboundActivity::TIoCounters>
+        CellInboundIOCounters;
 
     // IPC info
     NProto::EClientIpcType IpcType = NProto::IPC_GRPC;

@@ -1372,7 +1372,7 @@ TClientInfo& TVolumeSessionActor::AddClientToVolume(
     return *clientInfo;
 }
 
-void TVolumeSessionActor::RecordInboundMount(
+void TVolumeSessionActor::RecordCellInboundMount(
     TClientInfo& client,
     const NProto::THeaders& headers,
     TInstant now)
@@ -1389,13 +1389,13 @@ void TVolumeSessionActor::RecordInboundMount(
         (source == NCloud::NProto::SOURCE_SECURE_CONTROL_CHANNEL ||
          source == NCloud::NProto::SOURCE_INSECURE_CONTROL_CHANNEL);
     if (interCellControl) {
-        client.InboundIo = activity->Record(
+        client.CellInboundIOCounters = activity->Record(
             internal.GetPeer(),
             VolumeInfo->DiskId,
             client.ClientId,
             now);
     } else {
-        client.InboundIo.reset();
+        client.CellInboundIOCounters.reset();
     }
 }
 
@@ -1488,7 +1488,10 @@ void TVolumeSessionActor::HandleInternalMountVolume(
             // won't reset the flag.
             VolumeInfo->RebindingIsInflight = false;
         } else if (clientInfo && !HasError(*error)) {
-            RecordInboundMount(*clientInfo, msg->Record.GetHeaders(), ctx.Now());
+            RecordCellInboundMount(
+                *clientInfo,
+                msg->Record.GetHeaders(),
+                ctx.Now());
         }
 
         SendInternalMountVolumeResponse(
@@ -1630,7 +1633,10 @@ void TVolumeSessionActor::HandleMountRequestProcessed(
 
     auto& clientInfo = AddClientToVolume(ctx, mountRequest, mountStartTick);
     if (msg->PreemptionSource == NProto::SOURCE_NONE) {
-        RecordInboundMount(clientInfo, mountRequest.GetHeaders(), ctx.Now());
+        RecordCellInboundMount(
+            clientInfo,
+            mountRequest.GetHeaders(),
+            ctx.Now());
     }
 
     VolumeInfo->OnMountFinished(

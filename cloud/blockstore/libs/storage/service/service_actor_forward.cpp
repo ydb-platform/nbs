@@ -180,7 +180,7 @@ void TServiceActor::ForwardRequest(
     }
 
     if constexpr (IsReadOrWriteMethod<TMethod>) {
-        if (auto* io = clientInfo->InboundIo.get()) {
+        if (auto* io = clientInfo->CellInboundIOCounters.get()) {
             if constexpr (IsReadMethod<TMethod>) {
                 io->Read.fetch_add(1, std::memory_order_relaxed);
             } else if constexpr (IsZeroMethod<TMethod>) {

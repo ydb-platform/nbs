@@ -142,7 +142,7 @@ private:
         const TProtoRequest& mountRequest,
         ui64 mountTick);
 
-    void RecordInboundMount(
+    void RecordCellInboundMount(
         TClientInfo& client,
         const NProto::THeaders& headers,
         TInstant now);
