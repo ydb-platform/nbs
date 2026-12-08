@@ -1,5 +1,7 @@
 #include "device_mapper_linux.h"
 
+#include <cloud/storage/core/libs/diagnostics/logging.h>
+
 #include <library/cpp/testing/gtest/gtest.h>
 
 #include <util/datetime/base.h>
@@ -61,6 +63,7 @@ struct TTableRequest
 class TDeviceMapperTest: public ::testing::Test
 {
 protected:
+    const ILoggingServicePtr Logging = CreateLoggingService("console");
     TTempDir Dir = TTempDir::NewTempDir("/tmp");
     const TString ControlPath = "/dev/mapper/control";
     const TFsPath DeviceDir = Dir.Path() / "devices";
@@ -95,7 +98,9 @@ protected:
         ASSERT_EQ(0, fstat(Loop, &st)) << strerror(errno);
         BackingDevice = st.st_rdev;
 
-        Mapper = CreateDeviceMapper(ControlPath);
+        Mapper = CreateDeviceMapper(
+            Logging->CreateLog("BLOCKSTORE_DEVICE_MAPPER"),
+            ControlPath);
     }
 
     void TearDown() override
@@ -291,7 +296,9 @@ TEST_F(TDeviceMapperTest, ShouldCreateAndReuseMapping)
     ASSERT_NO_FATAL_FAILURE(CheckSize(device, DEVICE_SIZE));
     ASSERT_NO_FATAL_FAILURE(CheckIO(device));
 
-    auto restored = CreateDeviceMapper(ControlPath);
+    auto restored = CreateDeviceMapper(
+        Logging->CreateLog("BLOCKSTORE_DEVICE_MAPPER"),
+        ControlPath);
     ASSERT_TRUE(IsSuccess(restored->Create(Path, MappedPath)));
     ASSERT_NO_FATAL_FAILURE(CheckData(device));
     ASSERT_NO_FATAL_FAILURE(CheckSize(device, DEVICE_SIZE));
@@ -340,7 +347,9 @@ TEST_F(TDeviceMapperTest, ShouldRecreateMissingNode)
     ASSERT_EQ(0, unlink(MappedPath.c_str())) << strerror(errno);
     ASSERT_NO_FATAL_FAILURE(CheckMappingExists(true));
 
-    auto restored = CreateDeviceMapper(ControlPath);
+    auto restored = CreateDeviceMapper(
+        Logging->CreateLog("BLOCKSTORE_DEVICE_MAPPER"),
+        ControlPath);
     ASSERT_TRUE(IsSuccess(restored->Create(Path, MappedPath)));
     {
         TFile device(MappedPath, OpenExisting | RdWr);
@@ -360,7 +369,9 @@ TEST_F(TDeviceMapperTest, ShouldUpdateMappingSizeOnCreate)
     ASSERT_NO_FATAL_FAILURE(CheckIO(device));
     ASSERT_NO_FATAL_FAILURE(GrowBackingDevice());
 
-    auto restored = CreateDeviceMapper(ControlPath);
+    auto restored = CreateDeviceMapper(
+        Logging->CreateLog("BLOCKSTORE_DEVICE_MAPPER"),
+        ControlPath);
     ASSERT_TRUE(IsSuccess(restored->Create(Path, MappedPath)));
 
     ASSERT_NO_FATAL_FAILURE(CheckSize(device, 2 * DEVICE_SIZE));
@@ -571,7 +582,9 @@ TEST_F(TDeviceMapperTest, ShouldPreserveReadOnlyState)
     TFile device(MappedPath, OpenExisting | RdOnly);
     ASSERT_NO_FATAL_FAILURE(CheckData(device));
 
-    auto restored = CreateDeviceMapper(ControlPath);
+    auto restored = CreateDeviceMapper(
+        Logging->CreateLog("BLOCKSTORE_DEVICE_MAPPER"),
+        ControlPath);
     ASSERT_TRUE(IsSuccess(restored->Create(Path, MappedPath)));
     ASSERT_NO_FATAL_FAILURE(
         CheckMappingFlags(DM_ACTIVE_PRESENT_FLAG | DM_READONLY_FLAG));

@@ -10,6 +10,7 @@ ENDIF()
 
 PEERDIR(
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/diagnostics
     contrib/libs/linux-headers
 )
 

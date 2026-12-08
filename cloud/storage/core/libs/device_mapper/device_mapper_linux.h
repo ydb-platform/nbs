@@ -2,6 +2,7 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
+#include <library/cpp/logger/log.h>
 #include <library/cpp/threading/future/future.h>
 
 #include <util/generic/string.h>
@@ -41,6 +42,6 @@ struct IDeviceMapper
 using IDeviceMapperPtr = std::shared_ptr<IDeviceMapper>;
 
 // Control device path, e.g. /dev/mapper/control
-IDeviceMapperPtr CreateDeviceMapper(TString controlPath);
+IDeviceMapperPtr CreateDeviceMapper(TLog log, TString controlPath);
 
 }   // namespace NCloud::NDeviceMapper
