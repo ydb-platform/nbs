@@ -8,6 +8,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1295,4 +1296,418 @@ func TestDiscoveryClientCachedBalancers(t *testing.T) {
 
 	eventuallyEq(t, &fooState.requests, 2)
 	eventuallyEq(t, &barState.requests, 2)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type rand2Balancer struct {
+	name          string
+	load          uint64
+	pingDelay     time.Duration
+	pingFails     bool // ping is rejected
+	pingHangs     bool // ping waits until cancelled
+	discoverFails bool
+
+	pings     atomic.Int64
+	discovers atomic.Int64
+}
+
+// client of a balancer that discovers a single instance named after it.
+func (b *rand2Balancer) client() ClientIface {
+	return &testClient{
+		PingHandler: func(
+			ctx context.Context,
+			req *protos.TPingRequest,
+		) (*protos.TPingResponse, error) {
+
+			b.pings.Add(1)
+
+			if b.pingHangs {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(b.pingDelay):
+			}
+
+			if b.pingFails {
+				return nil, &ClientError{Code: E_REJECTED}
+			}
+
+			return &protos.TPingResponse{LastByteCount: b.load}, nil
+		},
+		DiscoverInstancesHandler: func(
+			ctx context.Context,
+			req *protos.TDiscoverInstancesRequest,
+		) (*protos.TDiscoverInstancesResponse, error) {
+
+			b.discovers.Add(1)
+
+			if b.discoverFails {
+				return nil, &ClientError{Code: E_REJECTED}
+			}
+
+			return &protos.TDiscoverInstancesResponse{
+				Instances: []*instanceAddress{{Host: b.name}},
+			}, nil
+		},
+	}
+}
+
+type rand2Env struct {
+	balancers []*rand2Balancer
+
+	mutex   sync.Mutex
+	route   []string // instances that got DescribeVolume
+	created atomic.Int64
+}
+
+func (env *rand2Env) newDiscoveryClient(
+	t *testing.T,
+	opts *DiscoveryClientOpts,
+	picks ...int, // values for randIntn, if not random
+) ClientIface {
+
+	clients := []ClientIface{}
+	for _, b := range env.balancers {
+		clients = append(clients, b.client())
+	}
+
+	factory := func(host string, port uint32) (ClientIface, error) {
+		env.created.Add(1)
+		return &testClient{
+			DescribeVolumeHandler: func(
+				ctx context.Context,
+				req *protos.TDescribeVolumeRequest,
+			) (*protos.TDescribeVolumeResponse, error) {
+
+				env.mutex.Lock()
+				defer env.mutex.Unlock()
+				env.route = append(env.route, host)
+				return &protos.TDescribeVolumeResponse{}, nil
+			},
+		}, nil
+	}
+
+	discovery := newDiscoveryClient(
+		clients,
+		opts,
+		factory,
+		newStderrLog(),
+		false,
+	)
+
+	if picks != nil {
+		n := len(env.balancers)
+		// called from request goroutines: t.Errorf, not t.Fatalf, so a failed
+		// check doesn't hang the request
+		discovery.(*discoveryClient).randIntn = func(max int) int {
+			if len(picks) == 0 {
+				t.Errorf("Unexpected random choice")
+				return 0
+			}
+			if max != n {
+				t.Errorf("Unexpected random choice among %d (want %d)", max, n)
+			}
+			pick := picks[0]
+			picks = picks[1:]
+			n-- // the second pick is among the rest
+			return pick
+		}
+	}
+
+	return discovery
+}
+
+func (env *rand2Env) discovers() map[string]int64 {
+	res := map[string]int64{}
+	for _, b := range env.balancers {
+		if d := b.discovers.Load(); d != 0 {
+			res[b.name] = d
+		}
+	}
+	return res
+}
+
+func (env *rand2Env) pings() map[string]int64 {
+	res := map[string]int64{}
+	for _, b := range env.balancers {
+		if p := b.pings.Load(); p != 0 {
+			res[b.name] = p
+		}
+	}
+	return res
+}
+
+func TestDiscoveryClientRand2PicksLessLoadedBalancer(t *testing.T) {
+	for _, tc := range []struct {
+		picks    []int
+		pinged   map[string]int64
+		expected string
+	}{
+		// a vs b
+		{[]int{0, 0}, map[string]int64{"a": 1, "b": 1}, "b"},
+		// c vs a
+		{[]int{2, 0}, map[string]int64{"c": 1, "a": 1}, "c"},
+		// b vs c
+		{[]int{1, 1}, map[string]int64{"b": 1, "c": 1}, "b"},
+	} {
+		env := &rand2Env{balancers: []*rand2Balancer{
+			{name: "a", load: 300},
+			{name: "b", load: 100},
+			{name: "c", load: 200},
+		}}
+
+		discovery := env.newDiscoveryClient(
+			t,
+			&DiscoveryClientOpts{UseRand2Balancing: true},
+			tc.picks...,
+		)
+
+		err := describeVolume(context.TODO(), discovery)
+		if err != nil {
+			t.Error(err)
+		}
+
+		expectedRoute := []string{tc.expected}
+		if !reflect.DeepEqual(env.route, expectedRoute) {
+			t.Errorf(
+				"Unexpected route %v. Expected %v",
+				env.route,
+				expectedRoute,
+			)
+		}
+
+		if pings := env.pings(); !reflect.DeepEqual(pings, tc.pinged) {
+			t.Errorf("Unexpected pings %v. Expected %v", pings, tc.pinged)
+		}
+
+		discovers := env.discovers()
+		expectedDiscovers := map[string]int64{tc.expected: 1}
+		if !reflect.DeepEqual(discovers, expectedDiscovers) {
+			t.Errorf(
+				"Unexpected discovers %v. Expected %v",
+				discovers,
+				expectedDiscovers,
+			)
+		}
+
+		// balancers are pinged through their own clients: the only new client
+		// is the one for the request
+		if created := env.created.Load(); created != 1 {
+			t.Errorf("Unexpected clients created: %d", created)
+		}
+
+		_ = discovery.Close()
+	}
+}
+
+func TestDiscoveryClientRand2SpreadsLoad(t *testing.T) {
+	env := &rand2Env{balancers: []*rand2Balancer{
+		{name: "low", load: 10},
+		{name: "mid", load: 20},
+		{name: "high", load: 30},
+	}}
+
+	discovery := env.newDiscoveryClient(
+		t,
+		&DiscoveryClientOpts{UseRand2Balancing: true},
+	)
+
+	requests := 300
+
+	for i := 0; i != requests; i++ {
+		err := describeVolume(context.TODO(), discovery)
+		if err != nil {
+			t.Error(err)
+		}
+	}
+
+	// the most loaded balancer loses every pair; the others are both used
+	discovers := env.discovers()
+	if discovers["low"] == 0 ||
+		discovers["mid"] == 0 ||
+		discovers["high"] != 0 {
+
+		t.Errorf("Unexpected discovers %v", discovers)
+	}
+
+	if discovers["low"]+discovers["mid"] != int64(requests) {
+		t.Errorf("Unexpected discovers %v (expected %d)", discovers, requests)
+	}
+
+	_ = discovery.Close()
+}
+
+func TestDiscoveryClientRand2HungBalancer(t *testing.T) {
+	env := &rand2Env{balancers: []*rand2Balancer{
+		{name: "a", pingHangs: true},
+		{name: "b", load: 100},
+	}}
+
+	discovery := env.newDiscoveryClient(
+		t,
+		&DiscoveryClientOpts{
+			UseRand2Balancing: true,
+			PingTimeout:       100 * time.Millisecond,
+			SoftTimeout:       2 * time.Second,
+			HardTimeout:       3 * time.Second,
+		},
+		0, 0, // a vs b
+	)
+
+	start := time.Now()
+
+	err := describeVolume(context.TODO(), discovery)
+	if err != nil {
+		t.Error(err)
+	}
+
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Hung ping wasn't cut by PingTimeout: %v", elapsed)
+	}
+
+	expectedRoute := []string{"b"}
+	if !reflect.DeepEqual(env.route, expectedRoute) {
+		t.Errorf("Unexpected route %v. Expected %v", env.route, expectedRoute)
+	}
+
+	_ = discovery.Close()
+}
+
+func TestDiscoveryClientRand2FallsBackWhenPingsFail(t *testing.T) {
+	env := &rand2Env{balancers: []*rand2Balancer{
+		{name: "a", pingFails: true},
+		{name: "b", pingFails: true},
+		{name: "c", load: 100},
+	}}
+
+	discovery := env.newDiscoveryClient(
+		t,
+		&DiscoveryClientOpts{UseRand2Balancing: true},
+		0, 0, // a vs b
+	)
+
+	err := describeVolume(context.TODO(), discovery)
+	if err != nil {
+		t.Error(err)
+	}
+
+	// findClosestBalancer picks c, the only one to answer
+	expectedRoute := []string{"c"}
+	if !reflect.DeepEqual(env.route, expectedRoute) {
+		t.Errorf("Unexpected route %v. Expected %v", env.route, expectedRoute)
+	}
+
+	_ = discovery.Close()
+}
+
+func TestDiscoveryClientRand2FallsBackWhenDiscoveryFails(t *testing.T) {
+	env := &rand2Env{balancers: []*rand2Balancer{
+		{
+			name:          "a",
+			load:          100,
+			pingDelay:     100 * time.Millisecond,
+			discoverFails: true,
+		},
+		{name: "b", load: 200, pingDelay: 100 * time.Millisecond},
+		{name: "c", load: 300},
+	}}
+
+	discovery := env.newDiscoveryClient(
+		t,
+		&DiscoveryClientOpts{UseRand2Balancing: true},
+		0, 0, // a vs b
+	)
+
+	err := describeVolume(context.TODO(), discovery)
+	if err != nil {
+		t.Error(err)
+	}
+
+	// a wins the pair but fails; findClosestBalancer picks c, the fastest
+	expectedRoute := []string{"c"}
+	if !reflect.DeepEqual(env.route, expectedRoute) {
+		t.Errorf("Unexpected route %v. Expected %v", env.route, expectedRoute)
+	}
+
+	expectedDiscovers := map[string]int64{"a": 1, "c": 1}
+	discovers := env.discovers()
+	if !reflect.DeepEqual(discovers, expectedDiscovers) {
+		t.Errorf(
+			"Unexpected discovers %v. Expected %v",
+			discovers,
+			expectedDiscovers,
+		)
+	}
+
+	_ = discovery.Close()
+}
+
+func TestDiscoveryClientRand2SingleBalancer(t *testing.T) {
+	env := &rand2Env{balancers: []*rand2Balancer{{name: "a"}}}
+
+	discovery := env.newDiscoveryClient(
+		t,
+		&DiscoveryClientOpts{UseRand2Balancing: true},
+		[]int{}..., // no random choice expected
+	)
+
+	err := describeVolume(context.TODO(), discovery)
+	if err != nil {
+		t.Error(err)
+	}
+
+	if pings := env.pings(); len(pings) != 0 {
+		t.Errorf("Unexpected pings %v", pings)
+	}
+
+	expectedRoute := []string{"a"}
+	if !reflect.DeepEqual(env.route, expectedRoute) {
+		t.Errorf("Unexpected route %v. Expected %v", env.route, expectedRoute)
+	}
+
+	_ = discovery.Close()
+}
+
+func TestDiscoveryClientRand2Disabled(t *testing.T) {
+	env := &rand2Env{balancers: []*rand2Balancer{
+		{name: "a", load: 300},
+		{name: "b", load: 100},
+		{name: "c", load: 200},
+	}}
+
+	discovery := env.newDiscoveryClient(
+		t,
+		&DiscoveryClientOpts{},
+		[]int{}..., // no random choice expected
+	)
+
+	requests := 5
+
+	for i := 0; i != requests; i++ {
+		err := describeVolume(context.TODO(), discovery)
+		if err != nil {
+			t.Error(err)
+		}
+	}
+
+	// one balancer is chosen and kept
+	discovers := env.discovers()
+	if len(discovers) != 1 {
+		t.Errorf(
+			"Unexpected discovers %v: expected a single balancer",
+			discovers,
+		)
+	}
+	for _, d := range discovers {
+		if d != int64(requests) {
+			t.Errorf("Unexpected discovers %v", discovers)
+		}
+	}
+
+	_ = discovery.Close()
 }

@@ -3,6 +3,7 @@ package client
 import (
 	"errors"
 	"fmt"
+	"math/rand"
 	"sync"
 	"time"
 
@@ -16,9 +17,12 @@ import (
 //
 // Every request is executed within hardTimeout:
 //
-//  1. Discover: ask the chosen balancer for up to `discoverInstancesLimit`
-//     instances. If it fails (or none is chosen yet), all balancers are
-//     pinged and the first one to answer is chosen and asked. Each discovery
+//  1. Discover: ask a balancer for up to `discoverInstancesLimit` instances.
+//     By default it's the chosen balancer: if it fails (or none is chosen
+//     yet), all balancers are pinged and the first one to answer is chosen
+//     and asked. With UseRand2Balancing, two random balancers are pinged
+//     instead, each within pingTimeout, and the less loaded one is asked; if
+//     that fails, the chosen balancer is used as above. Each discovery
 //     request to a balancer is limited by softTimeout.
 //     See "Choosing a balancer" below.
 //
@@ -40,6 +44,7 @@ const (
 	defaultHardTimeout            = 8 * time.Minute
 	defaultSoftTimeout            = 15 * time.Second
 	defaultRetryDelay             = 200 * time.Millisecond
+	defaultPingTimeout            = time.Second
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -51,6 +56,14 @@ type DiscoveryClientOpts struct {
 	HardTimeout time.Duration
 	SoftTimeout time.Duration
 	RetryDelay  time.Duration
+
+	// Choose a balancer for every request by "power of two choices": ping
+	// two random balancers and ask the less loaded one. Otherwise the
+	// balancer that answers a ping first is chosen and kept until it fails.
+	UseRand2Balancing bool
+
+	// Timeout of each ping in rand2 balancing. 1s by default.
+	PingTimeout time.Duration
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -136,6 +149,9 @@ type discoveryClient struct {
 	hardTimeout            time.Duration
 	softTimeout            time.Duration
 	retryDelay             time.Duration
+	useRand2Balancing      bool
+	pingTimeout            time.Duration
+	randIntn               func(n int) int
 }
 
 func newDiscoveryClient(
@@ -163,6 +179,10 @@ func newDiscoveryClient(
 			opts.Limit,
 			defaultDiscoverInstancesLimit,
 		),
+
+		useRand2Balancing: opts.UseRand2Balancing,
+		pingTimeout:       orDefault(opts.PingTimeout, defaultPingTimeout),
+		randIntn:          rand.Intn,
 	}
 }
 
@@ -281,11 +301,13 @@ func (client *discoveryClient) shoot(
 
 // Choosing a balancer.
 //
-// To get instances, call discoverViaChosenBalancer: it keeps using the chosen
-// balancer and calls findClosestBalancer to choose a new one only when none is
-// chosen yet or the chosen one has failed. Don't use findClosestBalancer on
-// its own: it doesn't remember its choice, so every request would ping every
-// balancer.
+// To get instances, call discoverViaBalancer. By default it uses
+// discoverViaChosenBalancer: it keeps using the chosen balancer and calls
+// findClosestBalancer to choose a new one only when none is chosen yet or the
+// chosen one has failed. Don't use findClosestBalancer on its own: it doesn't
+// remember its choice, so every request would ping every balancer. With
+// UseRand2Balancing it uses discoverViaRand2Balancer, which picks a balancer
+// for every request.
 //
 // findClosestBalancer pings all balancers in parallel and returns the first
 // one to answer. Pings still in flight are cancelled on return. If all pings
@@ -379,6 +401,95 @@ func (client *discoveryClient) discoverViaChosenBalancer(
 	return client.discoverVia(ctx, balancer, req)
 }
 
+// pickRand2Balancer pings two random balancers, each within pingTimeout, and
+// returns the less loaded one, by the LastByteCount it reports. If only one of
+// them answers, it returns that one; if neither does, nil. A single balancer
+// is returned without a ping.
+func (client *discoveryClient) pickRand2Balancer(
+	ctx context.Context,
+) ClientIface {
+
+	n := len(client.balancers)
+	switch n {
+	case 0:
+		return nil
+	case 1:
+		return client.balancers[0]
+	}
+
+	i := client.randIntn(n)
+	j := client.randIntn(n - 1)
+	if j >= i {
+		j++
+	}
+	candidates := []ClientIface{client.balancers[i], client.balancers[j]}
+
+	ctx, cancel := context.WithTimeout(ctx, client.pingTimeout)
+	defer cancel()
+
+	type pong struct {
+		load uint64
+		err  error
+	}
+
+	var pongs [2]pong
+	var wg sync.WaitGroup
+
+	for k, balancer := range candidates {
+		wg.Add(1)
+		go func(k int, balancer ClientIface) {
+			defer wg.Done()
+
+			resp, err := balancer.Ping(ctx, &protos.TPingRequest{})
+			pongs[k] = pong{resp.GetLastByteCount(), err}
+		}(k, balancer)
+	}
+	wg.Wait()
+
+	var best ClientIface
+	var bestLoad uint64
+
+	for k, p := range pongs {
+		if p.err == nil && (best == nil || p.load < bestLoad) {
+			best, bestLoad = candidates[k], p.load
+		}
+	}
+
+	return best
+}
+
+// discoverViaRand2Balancer sends req to the balancer picked by
+// pickRand2Balancer. If none is picked, or it fails, it falls back to
+// discoverViaChosenBalancer.
+func (client *discoveryClient) discoverViaRand2Balancer(
+	ctx context.Context,
+	req *protos.TDiscoverInstancesRequest,
+) (*protos.TDiscoverInstancesResponse, error) {
+
+	if balancer := client.pickRand2Balancer(ctx); balancer != nil {
+		resp, err := client.discoverVia(ctx, balancer, req)
+		if err == nil {
+			return resp, nil
+		}
+
+		client.logger.Debugf("rand2 balancer failed: %v", err)
+	}
+
+	return client.discoverViaChosenBalancer(ctx, req)
+}
+
+func (client *discoveryClient) discoverViaBalancer(
+	ctx context.Context,
+	req *protos.TDiscoverInstancesRequest,
+) (*protos.TDiscoverInstancesResponse, error) {
+
+	if client.useRand2Balancing {
+		return client.discoverViaRand2Balancer(ctx, req)
+	}
+
+	return client.discoverViaChosenBalancer(ctx, req)
+}
+
 // discoverInstances asks a balancer for up to `discoverInstancesLimit`
 // instances.
 func (client *discoveryClient) discoverInstances(
@@ -390,7 +501,7 @@ func (client *discoveryClient) discoverInstances(
 		InstanceFilter: client.portFilter,
 	}
 
-	resp, err := client.discoverViaChosenBalancer(ctx, req)
+	resp, err := client.discoverViaBalancer(ctx, req)
 	if err != nil {
 		client.logger.Errorf("discovery error: %v", err)
 		return nil, err
