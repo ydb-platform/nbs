@@ -517,7 +517,10 @@ Y_UNIT_TEST_SUITE(TRequestHandlerTest)
         response.SetValue({});
 
         UNIT_ASSERT(reply.HasValue());
-        UNIT_ASSERT(std::this_thread::get_id() == reply.GetValue().ThreadId);
+        const auto& result = reply.GetValue();
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, result.Error);
+        UNIT_ASSERT(result.ResponseBytes > 0);
+        UNIT_ASSERT(std::this_thread::get_id() == result.ThreadId);
 
         env.Target->Stop();
     }
@@ -556,7 +559,10 @@ Y_UNIT_TEST_SUITE(TRequestHandlerTest)
         response.SetValue({});
 
         UNIT_ASSERT(reply.HasValue());
-        UNIT_ASSERT(std::this_thread::get_id() == reply.GetValue().ThreadId);
+        const auto& result = reply.GetValue();
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, result.Error);
+        UNIT_ASSERT(result.ResponseBytes > 0);
+        UNIT_ASSERT(std::this_thread::get_id() == result.ThreadId);
 
         env.Target->Stop();
     }
