@@ -24,6 +24,11 @@ TActorSystem::TActorSystem(const TActorSystemArgs& args)
 
 void TActorSystem::Init()
 {
+    // Keep serving the same StartupInProgress gauge after Kikimr takes over.
+    if (Args.StartupCounters) {
+        Counters = Args.StartupCounters;
+    }
+
     TKikimrRunConfig runConfig(
         *Args.AppConfig,
         Args.NodeId,

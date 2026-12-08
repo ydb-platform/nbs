@@ -50,7 +50,7 @@ class _Counters:
         return json.dumps(self.__data, indent=4)
 
 
-def _get_counters(mon_port):
+def get_counters(mon_port):
     url = f"http://localhost:{mon_port}/counters/counters=blockstore/json"
     r = requests.get(url, timeout=10)
     r.raise_for_status()
@@ -82,7 +82,7 @@ class Nbs(Daemon):
 
     @property
     def counters(self):
-        return _get_counters(self.mon_port)
+        return get_counters(self.mon_port)
 
 
 class DiskAgent(Daemon):
@@ -114,7 +114,7 @@ class DiskAgent(Daemon):
 
     @property
     def counters(self):
-        return _get_counters(self.mon_port)
+        return get_counters(self.mon_port)
 
     def is_registered(self):
         url = f"http://localhost:{self.mon_port}/blockstore/disk_agent"
@@ -175,7 +175,8 @@ def start_disk_agent(
         name='disk-agent',
         restart_interval=None,
         restart_flag=None,
-        reserved_ports=()):
+        reserved_ports=(),
+        ydb_ssl_port=None):
     exe_path = yatest_common.binary_path("cloud/blockstore/apps/disk_agent/diskagentd")
 
     cwd = get_unique_path_for_current_test(
@@ -190,7 +191,7 @@ def start_disk_agent(
     )
     ensure_path_exists(config_path)
 
-    config.install(config_path)
+    config.install(config_path, ydb_ssl_port=ydb_ssl_port)
 
     commands = [exe_path] + config.params
 

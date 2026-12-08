@@ -85,6 +85,7 @@
 #include <cloud/storage/core/libs/kikimr/node.h>
 #include <cloud/storage/core/libs/kikimr/node_registration_settings.h>
 #include <cloud/storage/core/libs/kikimr/proxy.h>
+#include <cloud/storage/core/libs/kikimr/startup_monitoring.h>
 #include <cloud/storage/core/libs/opentelemetry/iface/trace_service_client.h>
 #include <cloud/storage/core/libs/rdma/iface/probes.h>
 
@@ -587,6 +588,14 @@ void TBootstrapYdb::InitKikimrService()
 {
     InitConfigs();
 
+    // Kikimr monitoring starts only with the actor system, after registration.
+    // Serve /counters from a temporary listener until then, so a stalled
+    // registration or config fetch is visible. See IStartupMonitoring.
+    StartupMonitoring = CreateStartupMonitoring(
+        Log,
+        ConfigInitializer->KikimrConfig->GetMonitoringConfig(),
+        "blockstore");
+
     // Defer YAML-dependent file loading until the startup snapshot is ready.
     NStorage::TManuallyPreemptedVolumesPtr preemptedVolumes;
     if (!ConfigInitializer->GetDynamicYamlConfigurationStaticallyEnabled()) {
@@ -1082,6 +1091,8 @@ void TBootstrapYdb::InitKikimrService()
     args.NodeId = nodeId;
     args.ScopeId = scopeId;
     args.AppConfig = ConfigInitializer->KikimrConfig;
+    // Reuse counters created by startup monitoring
+    args.StartupCounters = StartupMonitoring->GetCounters();
     args.StaticBlockstoreConfigProto = std::move(staticBlockstoreConfig);
     args.CmsBlockstoreConfig = std::move(cmsBlockstoreConfig);
     args.StartupDynamicConfigNormalizationDiagnostics =
