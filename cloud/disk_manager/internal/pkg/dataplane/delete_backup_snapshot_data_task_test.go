@@ -48,7 +48,8 @@ func putFollowerObject(
 	require.NoError(t, err)
 }
 
-// Puts a chunk map that names the key of the meta, as the copy does.
+// Puts a chunk map that names the key of the meta, as the copy does. With an
+// empty key the map names none.
 func putFollowerChunkMap(
 	t *testing.T,
 	ctx context.Context,
@@ -57,16 +58,18 @@ func putFollowerChunkMap(
 	metaKey string,
 ) {
 
+	object := persistence.S3Object{Data: []byte("abc")}
+	if len(metaKey) != 0 {
+		object.Metadata = map[string]*string{
+			backup.MetaKeyMetadataKey: &metaKey,
+		}
+	}
+
 	err := follower.backupS3.PutObject(
 		ctx,
 		backup.ChunkMapKey(id),
 		follower.encryptedDEK,
-		persistence.S3Object{
-			Data: []byte("abc"),
-			Metadata: map[string]*string{
-				backup.MetaKeyMetadataKey: &metaKey,
-			},
-		},
+		object,
 	)
 	require.NoError(t, err)
 }
@@ -126,18 +129,22 @@ func TestDeleteBackupSnapshotDataTaskWaitsUntilDeletion(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The chunk map names the key of the meta, whether of a snapshot or of an
-// image: both are deleted.
+// The meta that the chunk map names is deleted, then the chunk map.
 func TestDeleteBackupSnapshotDataTask(t *testing.T) {
+	snapshotMetaKey := backup.SnapshotMetaKey("disk", "snap1")
 	for _, tc := range []struct {
 		name    string
-		metaKey string
+		metaKey string // Named by the chunk map, empty for none.
+		hasMeta bool
 	}{
-		{name: "snapshot", metaKey: backup.SnapshotMetaKey("disk", "snap1")},
-		{name: "image", metaKey: backup.ImageMetaKey("snap1")},
+		{"snapshot", snapshotMetaKey, true},
+		{"image", backup.ImageMetaKey("snap1"), true},
+		// A retry after the meta is deleted still deletes the chunk map.
+		{"meta already deleted", snapshotMetaKey, false},
+		// A chunk map that names no key of the meta is deleted alone.
+		{"no meta key", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			metaKey := tc.metaKey
 			ctx := test.NewContext()
 
 			storage, closeFunc := newStorage(t, ctx)
@@ -146,16 +153,20 @@ func TestDeleteBackupSnapshotDataTask(t *testing.T) {
 			follower := newTestFollower(t, ctx)
 			chunkID := createSnapshotWithChunk(t, ctx, storage, "snap1")
 			putFollowerObject(t, ctx, follower, backup.ChunkKey(chunkID))
-			putFollowerObject(t, ctx, follower, metaKey)
-			putFollowerChunkMap(t, ctx, follower, "snap1", metaKey)
+			if tc.hasMeta {
+				putFollowerObject(t, ctx, follower, tc.metaKey)
+			}
+			putFollowerChunkMap(t, ctx, follower, "snap1", tc.metaKey)
 			removeSnapshot(t, ctx, storage, "snap1")
 
 			task := newDeleteBackupSnapshotDataTask(storage, follower, "snap1")
 			err := task.Run(ctx, newBackupExecutionContext(ctx))
 			require.NoError(t, err)
 
-			_, err = follower.getObject(ctx, metaKey)
-			require.Error(t, err)
+			if tc.hasMeta {
+				_, err = follower.getObject(ctx, tc.metaKey)
+				require.Error(t, err)
+			}
 			_, err = follower.getObject(ctx, backup.ChunkMapKey("snap1"))
 			require.Error(t, err)
 
@@ -164,52 +175,6 @@ func TestDeleteBackupSnapshotDataTask(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
-}
-
-// A chunk map that names no key of the meta is deleted alone.
-func TestDeleteBackupSnapshotDataTaskWithoutMetaKey(t *testing.T) {
-	ctx := test.NewContext()
-
-	storage, closeFunc := newStorage(t, ctx)
-	defer closeFunc()
-
-	follower := newTestFollower(t, ctx)
-	createSnapshotWithChunk(t, ctx, storage, "snap1")
-	putFollowerObject(t, ctx, follower, backup.ChunkMapKey("snap1"))
-	removeSnapshot(t, ctx, storage, "snap1")
-
-	task := newDeleteBackupSnapshotDataTask(storage, follower, "snap1")
-	err := task.Run(ctx, newBackupExecutionContext(ctx))
-	require.NoError(t, err)
-
-	_, err = follower.getObject(ctx, backup.ChunkMapKey("snap1"))
-	require.Error(t, err)
-}
-
-// A retry after the meta is deleted still deletes the chunk map.
-func TestDeleteBackupSnapshotDataTaskAfterMetaIsDeleted(t *testing.T) {
-	ctx := test.NewContext()
-
-	storage, closeFunc := newStorage(t, ctx)
-	defer closeFunc()
-
-	follower := newTestFollower(t, ctx)
-	createSnapshotWithChunk(t, ctx, storage, "snap1")
-	putFollowerChunkMap(
-		t,
-		ctx,
-		follower,
-		"snap1",
-		backup.SnapshotMetaKey("disk", "snap1"),
-	)
-	removeSnapshot(t, ctx, storage, "snap1")
-
-	task := newDeleteBackupSnapshotDataTask(storage, follower, "snap1")
-	err := task.Run(ctx, newBackupExecutionContext(ctx))
-	require.NoError(t, err)
-
-	_, err = follower.getObject(ctx, backup.ChunkMapKey("snap1"))
-	require.Error(t, err)
 }
 
 func TestDeleteBackupSnapshotDataTaskWithoutChunkMap(t *testing.T) {

@@ -69,5 +69,4 @@ func TestDeleteBackupMetaTask(t *testing.T) {
 	err := task.Run(ctx, execCtx)
 	require.True(t, errors.Is(err, errors.NewInterruptExecutionError()))
 	mock.AssertExpectationsForObjects(t, storage, scheduler, execCtx)
-
 }

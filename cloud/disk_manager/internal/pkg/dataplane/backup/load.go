@@ -10,7 +10,6 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
-	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -75,7 +74,7 @@ func Load(
 		return nil, err
 	}
 
-	key := chunkMapMetaKey(chunkMapObject)
+	key := metaKeyOf(chunkMapObject.Metadata)
 	imageMetaKey := ImageMetaKey(options.ID)
 	switch {
 	case key == "":
@@ -120,28 +119,6 @@ func Load(
 	if !isImage {
 		var snapshot SnapshotMeta
 		err = json.Unmarshal(object.Data, &snapshot)
-		if err == nil && snapshot.DiskID == "" {
-			return nil, missingDiskID(ctx, key, options.ID)
-		}
-		// The meta of a snapshot lies under its disk.
-		if err == nil && key != SnapshotMetaKey(snapshot.DiskID, options.ID) {
-			return nil, errors.NewNonRetriableErrorf(
-				"%v has disk id %q",
-				key,
-				snapshot.DiskID,
-			)
-		}
-		if err == nil && options.DiskID != "" &&
-			snapshot.DiskID != options.DiskID {
-
-			return nil, errors.NewNonRetriableErrorf(
-				"%v has disk id %q, expected %q",
-				key,
-				snapshot.DiskID,
-				options.DiskID,
-			)
-		}
-
 		meta = Meta{
 			DiskID:            snapshot.DiskID,
 			BlockSize:         snapshot.BlockSize,
@@ -172,6 +149,27 @@ func Load(
 			key,
 			err,
 		)
+	}
+
+	if !isImage {
+		switch {
+		case meta.DiskID == "":
+			return nil, missingDiskID(ctx, key, options.ID)
+		// The meta of a snapshot lies under its disk.
+		case key != SnapshotMetaKey(meta.DiskID, options.ID):
+			return nil, errors.NewNonRetriableErrorf(
+				"%v has disk id %q",
+				key,
+				meta.DiskID,
+			)
+		case options.DiskID != "" && meta.DiskID != options.DiskID:
+			return nil, errors.NewNonRetriableErrorf(
+				"%v has disk id %q, expected %q",
+				key,
+				meta.DiskID,
+				options.DiskID,
+			)
+		}
 	}
 
 	if meta.ID != options.ID {
@@ -248,9 +246,9 @@ func missingDiskID(ctx context.Context, key string, snapshotID string) error {
 	)
 }
 
-// Returns the key of the meta that the chunk map names.
-func chunkMapMetaKey(object persistence.S3Object) string {
-	key := object.Metadata[MetaKeyMetadataKey]
+// Returns the key of the meta that the metadata of a chunk map names.
+func metaKeyOf(metadata map[string]*string) string {
+	key := metadata[MetaKeyMetadataKey]
 	if key == nil {
 		return ""
 	}

@@ -261,19 +261,29 @@ func (s *S3) DeleteObject(ctx context.Context, key string) error {
 	return s.s3.DeleteObject(ctx, s.bucket, s.Key(key))
 }
 
-// Returns the key of the meta that the chunk map of a snapshot or image
-// names. Empty: there is no chunk map, or it names no key.
-func (s *S3) GetMetaKey(ctx context.Context, id string) (string, error) {
+// Deletes the meta that the chunk map of a snapshot or image names, then the
+// chunk map. The meta goes first: a backup without it is not complete, and
+// until the map is gone a retry still finds the key of the meta in it. A
+// missing chunk map, or one that names no key, leaves no meta to delete.
+func (s *S3) DeleteMetaAndChunkMap(ctx context.Context, id string) error {
 	metadata, err := s.s3.GetObjectMetadata(
 		ctx,
 		s.bucket,
 		s.Key(ChunkMapKey(id)),
 	)
 	if err != nil {
-		return "", err
+		return err
 	}
 
-	return chunkMapMetaKey(persistence.S3Object{Metadata: metadata}), nil
+	metaKey := metaKeyOf(metadata)
+	if len(metaKey) != 0 {
+		err = s.DeleteObject(ctx, metaKey)
+		if err != nil {
+			return err
+		}
+	}
+
+	return s.DeleteChunkMap(ctx, id)
 }
 
 func (s *S3) DeleteChunk(ctx context.Context, chunkID string) error {

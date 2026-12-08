@@ -252,19 +252,20 @@ func readBackupChunkMap(
 	return chunkMap
 }
 
-// The key of the meta the copy put into the metadata of the chunk map, nil if
-// none.
+// The key of the meta the copy put into the metadata of the chunk map.
 func backupChunkMapMetaKey(
 	t *testing.T,
 	ctx context.Context,
 	follower testFollower,
 	snapshotID string,
-) *string {
+) string {
 
 	object, err := follower.getObject(ctx, backup.ChunkMapKey(snapshotID))
 	require.NoError(t, err)
 
-	return object.Metadata[backup.MetaKeyMetadataKey]
+	metaKey := object.Metadata[backup.MetaKeyMetadataKey]
+	require.NotNil(t, metaKey)
+	return *metaKey
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -354,9 +355,11 @@ func TestBackupSnapshotDataTask(t *testing.T) {
 
 	chunkMap := readBackupChunkMap(t, ctx, follower, "snap1")
 	require.Equal(t, []string{chunk0, ""}, chunkMap.ChunkIds)
-	metaKey := backupChunkMapMetaKey(t, ctx, follower, "snap1")
-	require.NotNil(t, metaKey)
-	require.Equal(t, backupTestMetaKey("snap1"), *metaKey)
+	require.Equal(
+		t,
+		backupTestMetaKey("snap1"),
+		backupChunkMapMetaKey(t, ctx, follower, "snap1"),
+	)
 	requireBackupMeta(t, ctx, follower, "snap1")
 
 	cleared, err := storage.ClearBackupChunks(ctx, "snap1", 10)
@@ -730,9 +733,11 @@ func TestBackupSnapshotDataTaskBacksUpShallowCopyWithoutCreatorBackup(t *testing
 
 	chunkMap := readBackupChunkMap(t, ctx, follower, "image1")
 	require.Equal(t, []string{chunk0}, chunkMap.ChunkIds)
-	metaKey := backupChunkMapMetaKey(t, ctx, follower, "image1")
-	require.NotNil(t, metaKey)
-	require.Equal(t, backup.ImageMetaKey("image1"), *metaKey)
+	require.Equal(
+		t,
+		backup.ImageMetaKey("image1"),
+		backupChunkMapMetaKey(t, ctx, follower, "image1"),
+	)
 }
 
 func TestBackupSnapshotDataTaskSkipsDeletedSnapshot(t *testing.T) {

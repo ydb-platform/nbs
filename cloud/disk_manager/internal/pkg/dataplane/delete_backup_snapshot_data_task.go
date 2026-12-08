@@ -15,9 +15,8 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 // Deletes the meta and the chunk map of a deleted snapshot or image from the
-// follower. The chunks
-// are not touched here: each one is queued for deletion when it is deleted
-// from chunk_blobs, see dataplane.DeleteBackupChunks.
+// follower. The chunks are not touched here: each one is queued for deletion
+// when it is deleted from chunk_blobs, see dataplane.DeleteBackupChunks.
 type deleteBackupSnapshotDataTask struct {
 	storage  storage.Storage
 	backupS3 *backup.S3
@@ -49,22 +48,7 @@ func (t *deleteBackupSnapshotDataTask) Run(
 		return errors.NewInterruptExecutionError()
 	}
 
-	// The chunk map names the key of the meta. The meta goes first: a backup
-	// without it is not complete, and until it is gone a retry still finds
-	// its key in the map.
-	metaKey, err := t.backupS3.GetMetaKey(ctx, t.request.SnapshotId)
-	if err != nil {
-		return err
-	}
-
-	if len(metaKey) != 0 {
-		err = t.backupS3.DeleteObject(ctx, metaKey)
-		if err != nil {
-			return err
-		}
-	}
-
-	return t.backupS3.DeleteChunkMap(ctx, t.request.SnapshotId)
+	return t.backupS3.DeleteMetaAndChunkMap(ctx, t.request.SnapshotId)
 }
 
 func (t *deleteBackupSnapshotDataTask) Cancel(

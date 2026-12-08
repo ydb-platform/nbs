@@ -278,12 +278,10 @@ func (e *restoreTestEnv) backupDisk(
 	}
 	require.NoError(t, err)
 
-	metaKey := backupChunkMapMetaKey(t, ctx, e.follower, snapshotID)
-	require.NotNil(t, metaKey)
 	require.Equal(
 		t,
 		backup.SnapshotMetaKey(disk.DiskId, snapshotID),
-		*metaKey,
+		backupChunkMapMetaKey(t, ctx, e.follower, snapshotID),
 	)
 }
 

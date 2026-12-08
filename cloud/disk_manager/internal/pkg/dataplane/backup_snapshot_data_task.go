@@ -349,7 +349,6 @@ func (t *backupSnapshotDataTask) backupChunkMap(
 
 	// The map names the key of the meta: the backup is read and deleted by
 	// the ID alone.
-	metaKey := t.request.MetaKey
 	err = t.backupS3.PutObject(
 		ctx,
 		backup.ChunkMapKey(meta.ID),
@@ -357,7 +356,7 @@ func (t *backupSnapshotDataTask) backupChunkMap(
 		persistence.S3Object{
 			Data: data,
 			Metadata: map[string]*string{
-				backup.MetaKeyMetadataKey: &metaKey,
+				backup.MetaKeyMetadataKey: proto.String(t.request.MetaKey),
 			},
 		},
 	)
