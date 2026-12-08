@@ -56,8 +56,8 @@ TasksConfig: <
     MaxRetriableErrorCount: 1000
     MaxPanicCount: 1
     HangingTaskTimeout: "24h"
-    InflightHangingTaskTimeout: "100s"
-    StallingHangingTaskTimeout: "30m"
+    InflightHangingTaskTimeout: "{inflight_hanging_task_timeout}"
+    StallingHangingTaskTimeout: "{stalling_hanging_task_timeout}"
 >
 {nfs_config}
 FilestoreCellsConfig: <
@@ -514,6 +514,7 @@ NfsConfig: <
         >
     >
     RootCertsFile: "{root_certs_file}"
+{scheme_shard_operation_timeout}
 >
 """
 
@@ -614,6 +615,7 @@ class DiskManagerLauncher:
         backup_schedule_interval=None,
         # Appended to the server config before the database is initialized.
         extra_config="",
+        scheme_shard_operation_timeout="",
     ):
         self.__idx = idx
 
@@ -684,6 +686,10 @@ class DiskManagerLauncher:
                         nfs2_port=nfs2_port,
                         nfs3_port=nfs3_port,
                         root_certs_file=root_certs_file,
+                        scheme_shard_operation_timeout=(
+                            f'    SchemeShardOperationTimeout: "{scheme_shard_operation_timeout}"'
+                            if scheme_shard_operation_timeout else ""
+                        ),
                     ),
                 ) + extra_config)
         else:
@@ -706,11 +712,21 @@ class DiskManagerLauncher:
                     cert_file=cert_file,
                     private_key_file=cert_key_file,
                     root_certs_file=root_certs_file,
+                    inflight_hanging_task_timeout=(
+                        "2h" if scheme_shard_operation_timeout else "100s"
+                    ),
+                    stalling_hanging_task_timeout=(
+                        "2h" if scheme_shard_operation_timeout else "30m"
+                    ),
                     nfs_config=NFS_CONFIG_TEMPLATE.format(
                         nfs_port=nfs_port,
                         nfs2_port=nfs2_port,
                         nfs3_port=nfs3_port,
                         root_certs_file=root_certs_file,
+                        scheme_shard_operation_timeout=(
+                            f'    SchemeShardOperationTimeout: "{scheme_shard_operation_timeout}"'
+                            if scheme_shard_operation_timeout else ""
+                        ),
                     ),
                     nbs_port=nbs_port,
                     nbs2_port=nbs2_port,
