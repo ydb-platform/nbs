@@ -1380,7 +1380,6 @@ func TestComputeSnapshotChecksumTaskFailsIfSnapshotIsDeletedMeanwhile(
 	)
 }
 
-// The stored data of a chunk is lost.
 func TestComputeSnapshotChecksumTaskFailsOnMissingChunk(t *testing.T) {
 	f := newChecksumTestFixture(t)
 	runners := f.startRunners(t, f.storage)
