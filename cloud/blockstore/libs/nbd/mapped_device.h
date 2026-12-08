@@ -20,12 +20,12 @@ inline TString GetMappedDevicePath(const TString& path)
 // Mapped devices use NBD directory. E.g. /dev/nbd1 becomes
 // /dev/nbs-mapped-nbd1.
 //
-// Create selects device type based on it's path. E.g. /dev/nbd1 starts an NBD
+// Create selects device type based on its path. E.g. /dev/nbd1 starts an NBD
 // device and /dev/nbs-mapped-nbd1 starts a mapped device.
 //
 // CreateFree maps new devices only when mapNewDevices is true.
 IDeviceFactoryPtr CreateMappedDeviceFactory(
-    DM::IDeviceMapperPtr mapper,
+    NDeviceMapper::IDeviceMapperPtr mapper,
     IDeviceFactoryPtr nbdFactory,
     TString nbdDevicePrefix,
     bool mapNewDevices);

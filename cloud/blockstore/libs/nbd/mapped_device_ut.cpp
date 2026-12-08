@@ -38,9 +38,9 @@ struct TTestDevice final
         return StopResult;
     }
 
-    TFuture<NProto::TError> Resize(ui64 size) override
+    TFuture<NProto::TError> Resize(ui64 bytes) override
     {
-        Events.push_back(TStringBuilder() << "nbd-resize:" << size);
+        Events.push_back(TStringBuilder() << "nbd-resize:" << bytes);
         return ResizeResult;
     }
 
@@ -80,7 +80,7 @@ struct TTestFactory final
 };
 
 struct TTestMapper final
-    : DM::IDeviceMapper
+    : NDeviceMapper::IDeviceMapper
 {
     TVector<TString>& Events;
     TString MappedPath;
@@ -101,21 +101,19 @@ struct TTestMapper final
         return CreateResult;
     }
 
-    TFuture<NProto::TError> Remove(
-        const TString& path,
-        const TString& mappedPath) override
+    TFuture<NProto::TError> Remove(const TString& mappedPath) override
     {
         MappedPath = mappedPath;
-        Events.push_back("dm-remove:" + path);
+        Events.push_back("dm-remove:" + mappedPath);
         return RemoveResult;
     }
 
     TFuture<NProto::TError>
-    Resize(const TString& path, const TString& mappedPath, ui64 size) override
+    Resize(const TString& path, const TString& mappedPath, ui64 bytes) override
     {
         MappedPath = mappedPath;
         Events.push_back(
-            TStringBuilder() << "dm-resize:" << path << ":" << size);
+            TStringBuilder() << "dm-resize:" << path << ":" << bytes);
         return ResizeResult;
     }
 };
@@ -280,13 +278,13 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
                 f.CheckEvents(
                     {"nbd-start",
                      "dm-create:/dev/nbd7",
-                     "dm-remove:/dev/nbd7"});
+                     "dm-remove:/dev/nbs-mapped-nbd7"});
                 removed.SetValue({});
                 UNIT_ASSERT(!started.IsReady());
                 f.CheckEvents(
                     {"nbd-start",
                      "dm-create:/dev/nbd7",
-                     "dm-remove:/dev/nbd7",
+                     "dm-remove:/dev/nbs-mapped-nbd7",
                      "nbd-delete"});
             }
             stopped.SetValue({});
@@ -302,15 +300,17 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         auto device = f.Create();
         UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, GetCode(device->Start()));
         f.CheckEvents(
-            {"nbd-start", "dm-create:/dev/nbd7", "dm-remove:/dev/nbd7"});
+            {"nbd-start",
+             "dm-create:/dev/nbd7",
+             "dm-remove:/dev/nbs-mapped-nbd7"});
 
         f.Events.clear();
         UNIT_ASSERT_VALUES_EQUAL(E_FAIL, GetCode(device->Stop(true)));
-        f.CheckEvents({"dm-remove:/dev/nbd7"});
+        f.CheckEvents({"dm-remove:/dev/nbs-mapped-nbd7"});
         f.Mapper->RemoveResult = MakeFuture(NProto::TError());
         f.Events.clear();
         UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(device->Stop(true)));
-        f.CheckEvents({"dm-remove:/dev/nbd7", "nbd-delete"});
+        f.CheckEvents({"dm-remove:/dev/nbs-mapped-nbd7", "nbd-delete"});
     }
 
     Y_UNIT_TEST(ShouldKeepMappingUnlessDisconnected)
@@ -325,11 +325,11 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
         f.Mapper->RemoveResult = removed.GetFuture();
         auto stopped = device->Stop(true);
         UNIT_ASSERT(!stopped.IsReady());
-        f.CheckEvents({"dm-remove:/dev/nbd7"});
+        f.CheckEvents({"dm-remove:/dev/nbs-mapped-nbd7"});
         UNIT_ASSERT_VALUES_EQUAL("/dev/nbs-mapped-nbd7", f.Mapper->MappedPath);
         removed.SetValue({});
         UNIT_ASSERT_VALUES_EQUAL(S_OK, GetCode(stopped));
-        f.CheckEvents({"dm-remove:/dev/nbd7", "nbd-delete"});
+        f.CheckEvents({"dm-remove:/dev/nbs-mapped-nbd7", "nbd-delete"});
     }
 
     Y_UNIT_TEST(ShouldResizeInOrder)

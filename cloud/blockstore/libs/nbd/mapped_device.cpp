@@ -16,14 +16,14 @@ class TMappedDevice final
     , public std::enable_shared_from_this<TMappedDevice>
 {
 private:
-    const DM::IDeviceMapperPtr Mapper;
+    const NDeviceMapper::IDeviceMapperPtr Mapper;
     const IDevicePtr NbdDevice;
 
     TFuture<NProto::TError> StartResult;
 
 public:
     TMappedDevice(
-        DM::IDeviceMapperPtr mapper,
+        NDeviceMapper::IDeviceMapperPtr mapper,
         IDevicePtr nbdDevice)
         : Mapper(std::move(mapper))
         , NbdDevice(std::move(nbdDevice))
@@ -57,10 +57,7 @@ public:
                 if (!deleteDevice) {
                     return self->NbdDevice->Stop(false);
                 }
-                return
-                    self->Mapper->Remove(
-                        self->NbdDevice->GetPath(),
-                        self->GetPath())
+                return self->Mapper->Remove(self->GetPath())
                     .Apply([self](const auto& result) {
                         const auto error = ExtractResponse(result);
                         if (HasError(error)) {
@@ -111,7 +108,7 @@ private:
                 }
                 // Create can fail after changing the mapping. Remove it before
                 // disconnecting a new NBD device. Preserve both, if device was
-                // reused
+                // reused.
                 const bool deleteDevice = nbdStart.GetCode() != S_ALREADY;
                 return self->Stop(deleteDevice).Apply(
                     [error = std::move(error)](const auto& result) mutable {
@@ -134,7 +131,7 @@ class TMappedDeviceFactory final
     : public IDeviceFactory
 {
 private:
-    const DM::IDeviceMapperPtr Mapper;
+    const NDeviceMapper::IDeviceMapperPtr Mapper;
     const IDeviceFactoryPtr NbdFactory;
     const TString NbdPrefix;
     const TString MappedDevicePrefix;
@@ -142,7 +139,7 @@ private:
 
 public:
     TMappedDeviceFactory(
-        DM::IDeviceMapperPtr mapper,
+        NDeviceMapper::IDeviceMapperPtr mapper,
         IDeviceFactoryPtr nbdFactory,
         TString nbdPrefix,
         bool mapNewDevices)
@@ -204,7 +201,7 @@ public:
 ////////////////////////////////////////////////////////////////////////////////
 
 IDeviceFactoryPtr CreateMappedDeviceFactory(
-    DM::IDeviceMapperPtr mapper,
+    NDeviceMapper::IDeviceMapperPtr mapper,
     IDeviceFactoryPtr nbdFactory,
     TString nbdDevicePrefix,
     bool mapNewDevices)
