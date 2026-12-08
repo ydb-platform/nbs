@@ -425,7 +425,7 @@ void CheckLeaderRemovalDuringPromotion(ELeaderRemovalPoint removalPoint)
     auto makeLinkRequest = [](NProto::ELinkAction action)
     {
         auto request =
-            std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+            std::make_unique<TEvService::TEvUpdateLinkOnFollowerRequest>();
         request->Record.SetDiskId("vol2");
         request->Record.SetLeaderDiskId("vol1");
         request->Record.SetLinkUUID("test-link");
@@ -446,7 +446,7 @@ void CheckLeaderRemovalDuringPromotion(ELeaderRemovalPoint removalPoint)
 
     volume.SendToPipe(makeLinkRequest(NProto::LINK_ACTION_CREATE));
     auto created =
-        volume.RecvResponse<TEvVolume::TEvUpdateLinkOnFollowerResponse>();
+        volume.RecvResponse<TEvService::TEvUpdateLinkOnFollowerResponse>();
     UNIT_ASSERT_C(!HasError(created->GetError()), created->GetErrorReason());
 
     bool holdCommits = removalPoint == ELeaderRemovalPoint::PromotionCommit;
@@ -471,11 +471,11 @@ void CheckLeaderRemovalDuringPromotion(ELeaderRemovalPoint removalPoint)
                 return true;
             }
             if (event->GetTypeRewrite() ==
-                    TEvVolume::EvUpdateLinkOnFollowerResponse &&
+                    TEvService::EvUpdateLinkOnFollowerResponse &&
                 event->Recipient == volume.GetSender())
             {
                 responses[event->Cookie] =
-                    event->Get<TEvVolume::TEvUpdateLinkOnFollowerResponse>()
+                    event->Get<TEvService::TEvUpdateLinkOnFollowerResponse>()
                         ->GetStatus();
                 return true;
             }
@@ -712,7 +712,7 @@ Y_UNIT_TEST_SUITE(TUpdateLinkOnFollowerTest)
             NProto::ELinkAction action)
         {
             auto request =
-                std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+                std::make_unique<TEvService::TEvUpdateLinkOnFollowerRequest>();
             request->Record.SetDiskId(link.FollowerDiskId);
             request->Record.SetLinkUUID(link.LinkUUID);
             request->Record.SetLeaderDiskId(link.LeaderDiskId);
@@ -721,7 +721,7 @@ Y_UNIT_TEST_SUITE(TUpdateLinkOnFollowerTest)
             request->Record.SetAction(action);
             Volume.SendToPipe(std::move(request));
             return Volume.RecvResponse<
-                TEvVolume::TEvUpdateLinkOnFollowerResponse>()->GetStatus();
+                TEvService::TEvUpdateLinkOnFollowerResponse>()->GetStatus();
         }
 
         void CheckLinkStatus(NProto::ELinkStatus expectedStatus)
@@ -864,7 +864,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
                 TAutoPtr<IEventHandle>& event)
             {
                 if (event->GetTypeRewrite() !=
-                        TEvVolume::EvUpdateLinkOnFollowerRequest ||
+                        TEvService::EvUpdateLinkOnFollowerRequest ||
                     event->Recipient != MakeVolumeProxyServiceId())
                 {
                     return false;
@@ -873,7 +873,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
                 callbackRuntime.SendAsync(new IEventHandle(
                     event->Sender,
                     event->Recipient,
-                    new TEvVolume::TEvUpdateLinkOnFollowerResponse(
+                    new TEvService::TEvUpdateLinkOnFollowerResponse(
                         attempts <= 3 ? MakeError(E_REJECTED, "try again")
                                       : MakeError(S_OK)), 0, event->Cookie));
                 return true;
@@ -927,7 +927,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
                 [](NProto::ELinkAction action, const TString& uuid)
             {
                 auto request = std::make_unique<
-                    TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+                    TEvService::TEvUpdateLinkOnFollowerRequest>();
                 request->Record.SetDiskId("vol0");
                 request->Record.SetLeaderDiskId("source");
                 request->Record.SetLinkUUID(uuid);
@@ -950,12 +950,12 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
                         return true;
                     }
                     if (event->GetTypeRewrite() ==
-                            TEvVolume::EvUpdateLinkOnFollowerResponse &&
+                            TEvService::EvUpdateLinkOnFollowerResponse &&
                         event->Recipient == volume.GetSender())
                     {
                         responses[event->Cookie] =
                             event
-                                ->Get<TEvVolume::
+                                ->Get<TEvService::
                                           TEvUpdateLinkOnFollowerResponse>()
                                 ->GetStatus();
                         return true;
@@ -1108,10 +1108,10 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
         {
             if (event->Recipient == MakeVolumeProxyServiceId()) {
                 if (event->GetTypeRewrite() ==
-                    TEvVolume::EvUpdateLinkOnFollowerRequest)
+                    TEvService::EvUpdateLinkOnFollowerRequest)
                 {
                     auto* msg =
-                        event->Get<TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+                        event->Get<TEvService::TEvUpdateLinkOnFollowerRequest>();
                     forwardRequest(event, msg->Record.GetDiskId());
                 }
 
@@ -1297,17 +1297,17 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
         {
             if (event->Recipient == MakeVolumeProxyServiceId()) {
                 if (event->GetTypeRewrite() ==
-                    TEvVolume::EvUpdateLinkOnFollowerRequest)
+                    TEvService::EvUpdateLinkOnFollowerRequest)
                 {
                     auto* msg =
-                        event->Get<TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+                        event->Get<TEvService::TEvUpdateLinkOnFollowerRequest>();
                     forwardRequest(event, msg->Record.GetDiskId());
                 }
                 return true;
             }
 
             if (event->GetTypeRewrite() ==
-                TEvVolume::EvUpdateLinkOnFollowerResponse)
+                TEvService::EvUpdateLinkOnFollowerResponse)
             {
                 // Drop the first two responses from the follower.
                 if (updateLinkOnFollowerResponseCount++ < 2) {
@@ -1385,20 +1385,20 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
         {
             if (event->Recipient == MakeVolumeProxyServiceId()) {
                 if (event->GetTypeRewrite() ==
-                    TEvVolume::EvUpdateLinkOnFollowerRequest)
+                    TEvService::EvUpdateLinkOnFollowerRequest)
                 {
                     auto* msg =
-                        event->Get<TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+                        event->Get<TEvService::TEvUpdateLinkOnFollowerRequest>();
                     forwardRequest(event, msg->Record.GetDiskId());
                 }
                 return true;
             }
 
             if (event->GetTypeRewrite() ==
-                TEvVolume::EvUpdateLinkOnFollowerRequest)
+                TEvService::EvUpdateLinkOnFollowerRequest)
             {
                 auto response = std::make_unique<
-                    TEvVolume::TEvUpdateLinkOnFollowerResponse>(MakeError(
+                    TEvService::TEvUpdateLinkOnFollowerResponse>(MakeError(
                     E_ARGUMENT,
                     "Simulated non-retriable error on follower"));
 
@@ -2058,10 +2058,10 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
             }
 
             if (event->GetTypeRewrite() ==
-                TEvVolume::EvUpdateLinkOnFollowerRequest)
+                TEvService::EvUpdateLinkOnFollowerRequest)
             {
                 auto* msg =
-                    event->Get<TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+                    event->Get<TEvService::TEvUpdateLinkOnFollowerRequest>();
                 propagatedAction = msg->Record.GetAction();
             }
 
@@ -2360,16 +2360,16 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
             }
 
             if (event->GetTypeRewrite() ==
-                TEvVolume::EvUpdateLinkOnFollowerRequest)
+                TEvService::EvUpdateLinkOnFollowerRequest)
             {
                 const auto* msg =
-                    event->Get<TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+                    event->Get<TEvService::TEvUpdateLinkOnFollowerRequest>();
 
                 if (msg->Record.GetAction() ==
                     NProto::ELinkAction::LINK_ACTION_COMPLETED)
                 {
                     auto response = std::make_unique<
-                        TEvVolume::TEvUpdateLinkOnFollowerResponse>(
+                        TEvService::TEvUpdateLinkOnFollowerResponse>(
                         MakeSchemeShardError(
                             NKikimrScheme::StatusPathDoesNotExist,
                             "path does not exist"));
@@ -2489,10 +2489,10 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
             }
 
             if (event->GetTypeRewrite() ==
-                TEvVolume::EvUpdateLinkOnFollowerRequest)
+                TEvService::EvUpdateLinkOnFollowerRequest)
             {
                 const auto* msg =
-                    event->Get<TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+                    event->Get<TEvService::TEvUpdateLinkOnFollowerRequest>();
 
                 if (stealDataTransferredPropagation &&
                     msg->Record.GetAction() ==
@@ -3078,7 +3078,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
                     TAutoPtr<IEventHandle>& event)
                 {
                     if (event->GetTypeRewrite() ==
-                        TEvVolume::EvUpdateLinkOnFollowerRequest)
+                        TEvService::EvUpdateLinkOnFollowerRequest)
                     {
                         ++propagationAttempts;
                         // Keep the regression bounded if errors are retried
@@ -3089,7 +3089,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
                         runtime.SendAsync(new IEventHandle(
                             event->Sender,
                             event->Recipient,
-                            new TEvVolume::TEvUpdateLinkOnFollowerResponse(
+                            new TEvService::TEvUpdateLinkOnFollowerResponse(
                                 MakeError(
                                     completeTransfer &&
                                             propagationAttempts ==
@@ -3177,7 +3177,7 @@ Y_UNIT_TEST_SUITE(TLinkedVolumeTest)
                     ++leaderPoisonRequests;
                 }
                 if (event->GetTypeRewrite() ==
-                    TEvVolume::EvUpdateLinkOnFollowerRequest)
+                    TEvService::EvUpdateLinkOnFollowerRequest)
                 {
                     ++propagationAttempts;
                     return true;

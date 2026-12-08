@@ -273,6 +273,10 @@ public:
         const TString& followerDiskId,
         const TString& followerCellId = {});
 
+    std::unique_ptr<TEvService::TEvUpdateLinkOnFollowerRequest>
+    CreateUpdateLinkOnFollowerRequest(
+        const NProto::TUpdateLinkOnFollowerRequest& record);
+
     void WaitForVolume(const TString& diskId = DefaultDiskId);
 
 #define BLOCKSTORE_DECLARE_METHOD(name, ns)                                    \

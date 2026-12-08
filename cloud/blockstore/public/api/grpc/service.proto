@@ -98,6 +98,16 @@ service TBlockStoreService
         };
     }
 
+    // Service operation for cross-cell link coordination.
+    // CREATE and DESTROY are supported; COMPLETED requires remote cleanup
+    // support and is rejected for now. DESTROY does not fence a late CREATE.
+    rpc UpdateLinkOnFollower(TUpdateLinkOnFollowerRequest) returns (TUpdateLinkOnFollowerResponse) {
+        option (google.api.http) = {
+            post: "/update_link_on_follower"
+            body: "*"
+        };
+    }
+
     rpc RemoveVolumeClient(TRemoveVolumeClientRequest) returns (TRemoveVolumeClientResponse) {
         option (google.api.http) = {
             post: "/remove_volume_client"

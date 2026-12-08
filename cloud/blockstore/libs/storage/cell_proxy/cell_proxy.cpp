@@ -37,6 +37,7 @@ struct TEvPrivate
         EvConnectionCreated = TBlockStorePrivateEvents::CELLS_PROXY_START,
         EvDescribeVolumeCompleted,
         EvExecuteActionCompleted,
+        EvUpdateLinkOnFollowerCompleted,
         EvEnd
     };
 
@@ -105,6 +106,18 @@ struct TDescribeVolumeMethod
 
 ////////////////////////////////////////////////////////////////////////////////
 
+void PrepareForwardedHeaders(
+    NProto::THeaders& forwarded,
+    const NProto::THeaders& headers,
+    ui64 requestId)
+{
+    forwarded.ClearInternal();
+    forwarded.MergeFrom(headers);
+    if (!forwarded.GetRequestId()) {
+        forwarded.SetRequestId(requestId);
+    }
+}
+
 struct TExecuteActionMethod
 {
     using TRequest = TEvCellProxy::TExecuteActionRequest;
@@ -124,12 +137,10 @@ struct TExecuteActionMethod
     {
         auto record = std::make_shared<NProto::TExecuteActionRequest>(
             std::move(request.Record));
-        auto* forwardedHeaders = record->MutableHeaders();
-        forwardedHeaders->ClearInternal();
-        forwardedHeaders->MergeFrom(headers);
-        if (!forwardedHeaders->GetRequestId()) {
-            forwardedHeaders->SetRequestId(callContext->RequestId);
-        }
+        PrepareForwardedHeaders(
+            *record->MutableHeaders(),
+            headers,
+            callContext->RequestId);
         return service.ExecuteAction(std::move(callContext), std::move(record));
     }
 
@@ -138,6 +149,42 @@ struct TExecuteActionMethod
         return std::make_unique<TResponseEvent>(
             response.GetError(),
             std::move(*response.MutableOutput()));
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TUpdateLinkOnFollowerMethod
+{
+    using TRequest = TEvCellProxy::TUpdateLinkOnFollowerRequest;
+    using TResponse = NProto::TUpdateLinkOnFollowerResponse;
+    using TResponseEvent = TEvCellProxy::TEvUpdateLinkOnFollowerResponse;
+    using TCompletionEvent = TEvPrivate::TEvRequestCompleted<
+        TResponse,
+        TEvPrivate::EvUpdateLinkOnFollowerCompleted>;
+
+    static constexpr TStringBuf Name = "UpdateLinkOnFollower";
+
+    static auto Execute(
+        IBlockStore& service,
+        TCallContextPtr callContext,
+        TRequest& request,
+        const NProto::THeaders& headers)
+    {
+        auto record = std::make_shared<NProto::TUpdateLinkOnFollowerRequest>(
+            std::move(request.Record));
+        PrepareForwardedHeaders(
+            *record->MutableHeaders(),
+            headers,
+            callContext->RequestId);
+        return service.UpdateLinkOnFollower(
+            std::move(callContext),
+            std::move(record));
+    }
+
+    static auto MakeResponse(TResponse response)
+    {
+        return std::make_unique<TResponseEvent>(std::move(response));
     }
 };
 
@@ -346,6 +393,33 @@ public:
     }
 
 private:
+    NProto::TError CheckArguments(
+        const TString& cellId,
+        TStringBuf fieldName,
+        const TString& fieldValue,
+        TDuration timeout)
+    {
+        if (!CellManager) {
+            return MakeError(E_REJECTED, "CellProxy is not initialized");
+        }
+        if (!cellId || !fieldValue || timeout <= TDuration::Zero()) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder() << "Wrong arguments received: "
+                                 << "CellId=" << cellId.Quote() << ", "
+                                 << fieldName << "=" << fieldValue.Quote()
+                                 << ", Timeout=" << FormatDuration(timeout));
+        }
+        if (timeout > MaxRequestTimeout) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder() << "Timeout " << FormatDuration(timeout)
+                                 << " exceeds the uint32 millisecond limit");
+        }
+
+        return MakeError(S_OK);
+    }
+
     void HandleInitialize(
         const TEvCellProxy::TEvInitializeRequest::TPtr& ev,
         const TActorContext& ctx)
@@ -379,91 +453,70 @@ private:
         }
     }
 
+    // fieldValue may refer into the event: it is only read before the
+    // request is moved into the per-request actor.
+    template <typename TMethod, typename TEventPtr>
+    void ForwardToCell(
+        const TEventPtr& ev,
+        const TActorContext& ctx,
+        TStringBuf fieldName,
+        const TString& fieldValue)
+    {
+        auto* msg = ev->Get();
+        if (const NProto::TError error = CheckArguments(
+                msg->CellId,
+                fieldName,
+                fieldValue,
+                msg->Timeout);
+            HasError(error))
+        {
+            NCloud::Reply(
+                ctx,
+                *ev,
+                std::make_unique<typename TMethod::TResponseEvent>(error));
+            return;
+        }
+
+        // The request event derives from its argument struct.
+        typename TMethod::TRequest& request = *msg;
+        NCloud::Register<TCellRequestActor<TMethod>>(
+            ctx,
+            CellManager,
+            CreateRequestInfo(ev->Sender, ev->Cookie, msg->CallContext),
+            std::move(request));
+    }
+
     void HandleDescribeVolume(
         const TEvCellProxy::TEvDescribeVolumeRequest::TPtr& ev,
         const TActorContext& ctx)
     {
-        auto* msg = ev->Get();
-        NProto::TError error;
-        if (!CellManager) {
-            error = MakeError(E_REJECTED, "CellProxy is not initialized");
-        } else if (
-            !msg->CellId || !msg->DiskId || msg->Timeout <= TDuration::Zero())
-        {
-            error = MakeError(
-                E_ARGUMENT,
-                TStringBuilder()
-                    << "CellId, DiskId and a positive timeout are required: "
-                    << "CellId=\"" << msg->CellId << "\", DiskId=\""
-                    << msg->DiskId << "\", Timeout="
-                    << FormatDuration(msg->Timeout));
-        } else if (msg->Timeout > MaxRequestTimeout) {
-            error = MakeError(
-                E_ARGUMENT,
-                TStringBuilder()
-                    << "Timeout " << FormatDuration(msg->Timeout)
-                    << " exceeds the uint32 millisecond limit");
-        }
-        if (HasError(error)) {
-            NCloud::Reply(
-                ctx,
-                *ev,
-                std::make_unique<TEvCellProxy::TEvDescribeVolumeResponse>(
-                    error));
-            return;
-        }
-        NCloud::Register<TCellRequestActor<TDescribeVolumeMethod>>(
+        ForwardToCell<TDescribeVolumeMethod>(
+            ev,
             ctx,
-            CellManager,
-            CreateRequestInfo(ev->Sender, ev->Cookie, msg->CallContext),
-            TEvCellProxy::TDescribeVolumeRequest(
-                std::move(msg->CellId),
-                std::move(msg->DiskId),
-                msg->Timeout));
+            "DiskId",
+            ev->Get()->DiskId);
     }
 
     void HandleExecuteAction(
         const TEvCellProxy::TEvExecuteActionRequest::TPtr& ev,
         const TActorContext& ctx)
     {
-        auto* msg = ev->Get();
-        NProto::TError error;
-        if (!CellManager) {
-            error = MakeError(E_REJECTED, "CellProxy is not initialized");
-        } else if (
-            !msg->CellId || !msg->Record.GetAction() ||
-            msg->Timeout <= TDuration::Zero())
-        {
-            error = MakeError(
-                E_ARGUMENT,
-                TStringBuilder()
-                    << "CellId, Action and a positive timeout are required: "
-                    << "CellId=\"" << msg->CellId << "\", Action=\""
-                    << msg->Record.GetAction()
-                    << "\", Timeout=" << FormatDuration(msg->Timeout));
-        } else if (msg->Timeout > MaxRequestTimeout) {
-            error = MakeError(
-                E_ARGUMENT,
-                TStringBuilder()
-                    << "Timeout " << FormatDuration(msg->Timeout)
-                    << " exceeds the uint32 millisecond limit");
-        }
-        if (HasError(error)) {
-            NCloud::Reply(
-                ctx,
-                *ev,
-                std::make_unique<TEvCellProxy::TEvExecuteActionResponse>(
-                    error));
-            return;
-        }
-        NCloud::Register<TCellRequestActor<TExecuteActionMethod>>(
+        ForwardToCell<TExecuteActionMethod>(
+            ev,
             ctx,
-            CellManager,
-            CreateRequestInfo(ev->Sender, ev->Cookie, msg->CallContext),
-            TEvCellProxy::TExecuteActionRequest(
-                std::move(msg->CellId),
-                std::move(msg->Record),
-                msg->Timeout));
+            "Action",
+            ev->Get()->Record.GetAction());
+    }
+
+    void HandleUpdateLinkOnFollower(
+        const TEvCellProxy::TEvUpdateLinkOnFollowerRequest::TPtr& ev,
+        const TActorContext& ctx)
+    {
+        ForwardToCell<TUpdateLinkOnFollowerMethod>(
+            ev,
+            ctx,
+            "DiskId",
+            ev->Get()->Record.GetDiskId());
     }
 
     STFUNC(StateWork)
@@ -472,6 +525,9 @@ private:
             HFunc(TEvCellProxy::TEvInitializeRequest, HandleInitialize);
             HFunc(TEvCellProxy::TEvDescribeVolumeRequest, HandleDescribeVolume);
             HFunc(TEvCellProxy::TEvExecuteActionRequest, HandleExecuteAction);
+            HFunc(
+                TEvCellProxy::TEvUpdateLinkOnFollowerRequest,
+                HandleUpdateLinkOnFollower);
             CFunc(TEvents::TEvPoisonPill::EventType, Die);
             default:
                 HandleUnexpectedEvent(

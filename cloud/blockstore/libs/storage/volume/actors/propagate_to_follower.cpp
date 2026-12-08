@@ -45,7 +45,7 @@ void TPropagateLinkToFollowerActor::PersistOnFollower(
         TryCount);
 
     auto request =
-        std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+        std::make_unique<TEvService::TEvUpdateLinkOnFollowerRequest>();
     request->Record.MutableHeaders()->SetExactDiskIdMatch(true);
     request->Record.SetLinkUUID(Link.LinkUUID);
     request->Record.SetDiskId(Link.FollowerDiskId);
@@ -77,7 +77,7 @@ void TPropagateLinkToFollowerActor::PersistOnFollower(
 }
 
 void TPropagateLinkToFollowerActor::HandlePersistedOnFollower(
-    const TEvVolume::TEvUpdateLinkOnFollowerResponse::TPtr& ev,
+    const TEvService::TEvUpdateLinkOnFollowerResponse::TPtr& ev,
     const NActors::TActorContext& ctx)
 {
     auto* message = ev->Get();
@@ -161,7 +161,7 @@ STFUNC(TPropagateLinkToFollowerActor::StateWork)
 {
     switch (ev->GetTypeRewrite()) {
         HFunc(
-            TEvVolume::TEvUpdateLinkOnFollowerResponse,
+            TEvService::TEvUpdateLinkOnFollowerResponse,
             HandlePersistedOnFollower);
 
         HFunc(NActors::TEvents::TEvWakeup, HandleWakeup);

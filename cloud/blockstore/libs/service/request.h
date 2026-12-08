@@ -172,6 +172,7 @@ TZeroBlocksRequest CopyRequest(const TZeroBlocksRequest& request);
     xxx(DestroyVolumeLink,                  __VA_ARGS__)                       \
     xxx(RemoveVolumeClient,                 __VA_ARGS__)                       \
     xxx(UpdateVolumeThrottlingConfig,       __VA_ARGS__)                       \
+    xxx(UpdateLinkOnFollower,               __VA_ARGS__)                       \
 // BLOCKSTORE_GRPC_STORAGE_SERVICE
 
 #define BLOCKSTORE_ENDPOINT_SERVICE(xxx, ...)                                  \
