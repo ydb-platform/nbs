@@ -47,11 +47,6 @@ void TStorageServiceActor::Bootstrap(const TActorContext& ctx)
 {
     Become(&TThis::StateWork);
 
-    // Start measuring CPU wait
-    if (StatsFetcher) {
-        StatsFetcher->GetCpuWait();
-        LastCpuWaitTs = ctx.Monotonic();
-    }
     LastCpuWaitTs = ctx.Monotonic();
     ServiceState = NProto::SERVICE_STATE_RUNNING;
 

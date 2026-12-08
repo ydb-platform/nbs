@@ -160,7 +160,9 @@ TVolumeBalancerActor::TVolumeBalancerActor(
 void TVolumeBalancerActor::Bootstrap(const TActorContext& ctx)
 {
     // Start measuring CPU wait
-    StatsFetcher->GetCpuWait();
+    if (StatsFetcher) {
+        StatsFetcher->GetCpuWait();
+    }
     LastCpuWaitTs = ctx.Monotonic();
 
     RegisterPages(ctx);
@@ -258,108 +260,110 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
     const TEvService::TEvGetVolumeStatsResponse::TPtr& ev,
     const TActorContext& ctx)
 {
-    if (State) {
-        const auto *msg = ev->Get();
+    if (!State || !StatsFetcher) {
+        return;
+    }
+    const auto* msg = ev->Get();
 
-        auto [cpuWait, error] = StatsFetcher->GetCpuWait();
-        if (HasError(error)) {
-            auto errorMessage =
-                ReportCpuWaitCounterReadError(FormatError(error));
-                LOG_WARN_S(
-                    ctx,
-                    TBlockStoreComponents::VOLUME_BALANCER,
-                    "Failed to get CpuWait stats: " << errorMessage);
-        }
+    auto [cpuWait, error] = StatsFetcher->GetCpuWait();
+    if (HasError(error)) {
+        auto errorMessage = ReportCpuWaitCounterReadError(FormatError(error));
+        LOG_WARN_S(
+            ctx,
+            TBlockStoreComponents::VOLUME_BALANCER,
+            "Failed to get CpuWait stats: " << errorMessage);
+    }
 
-        auto now = ctx.Monotonic();
-        if (LastCpuWaitTs < now) {
-            auto intervalUs = (now - LastCpuWaitTs).MicroSeconds();
-            auto cpuLack = CpuLackPercentsMultiplier * cpuWait.MicroSeconds();
-            cpuLack /= intervalUs;
-            *CpuWaitCounter = cpuLack;
+    auto now = ctx.Monotonic();
+    if (LastCpuWaitTs < now) {
+        auto intervalUs = (now - LastCpuWaitTs).MicroSeconds();
+        auto cpuLack = CpuLackPercentsMultiplier * cpuWait.MicroSeconds();
+        cpuLack /= intervalUs;
+        *CpuWaitCounter = cpuLack;
 
-            if (cpuLack >= StorageConfig->GetCpuLackThreshold()) {
-                LOG_WARN_S(ctx, TBlockStoreComponents::VOLUME_BALANCER,
-                    "Cpu wait is " << cpuLack);
-            }
-        }
-
-        LastCpuWaitTs = now;
-
-        ui64 numManuallyPreempted = 0;
-        ui64 numBalancerPreempted = 0;
-        ui64 numInitiallyPreempted = 0;
-        for (const auto& v: msg->VolumeStats) {
-            LOG_DEBUG_S(
-                ctx,
-                TBlockStoreComponents::VOLUME_BALANCER,
-                TStringBuilder() << "Disk:" << v.GetDiskId()
-                << " Local:" << v.GetIsLocal()
-                << " Preemption: " << static_cast<ui32>(v.GetPreemptionSource()));
-            switch (v.GetPreemptionSource()) {
-                case NProto::EPreemptionSource::SOURCE_MANUAL: {
-                    ++numManuallyPreempted;
-                    break;
-                }
-                case NProto::EPreemptionSource::SOURCE_BALANCER: {
-                    ++numBalancerPreempted;
-                    break;
-                }
-                case NProto::EPreemptionSource::SOURCE_INITIAL_MOUNT: {
-                    ++numInitiallyPreempted;
-                    break;
-                }
-                default: {
-                }
-            }
-        }
-
-        *ManuallyPreempted = numManuallyPreempted;
-        *BalancerPreempted = numBalancerPreempted;
-        *InitiallyPreempted = numInitiallyPreempted;
-
-        auto status = VolumeStats->GatherVolumePerfStatuses();
-        THashMap<TString, ui32> statusMap(status.begin(), status.end());
-
-        const auto prevStatus = State->GetStatus();
-
-        State->UpdateVolumeStats(
-            std::move(msg->VolumeStats),
-            std::move(statusMap),
-            *CpuWaitCounter,
-            ctx.Now());
-
-        if (prevStatus == NPrivateProto::EBalancerOpStatus::ENABLE &&
-            State->GetStatus() == NPrivateProto::EBalancerOpStatus::WARNING)
-        {
-            *VolumeBalancerInWarning = 1;
+        if (cpuLack >= StorageConfig->GetCpuLackThreshold()) {
             LOG_WARN_S(
                 ctx,
                 TBlockStoreComponents::VOLUME_BALANCER,
-                "Some of preempted volumes suffers: Volume balancer has been "
-                "switched to WARNING state");
+                "Cpu wait is " << cpuLack);
         }
-
-        if (!IsMaxInProgressLimitReached()) {
-            if (auto vol = State->GetVolumeToPush()) {
-                SendVolumeToHive(ctx, std::move(vol));
-            } else if (auto vol = State->GetVolumeToPull()) {
-                PullVolumeFromHive(ctx, std::move(vol));
-            }
-        } else {
-            // StorageConfig isn't nullptr as limit wouldn't
-            // be in effect otherwise
-            LOG_INFO_S(
-                ctx,
-                TBlockStoreComponents::VOLUME_BALANCER,
-                "Skipping balancer operation: "
-                    << State->GetVolumesInProgressCount() << "/"
-                    << StorageConfig->GetVolumeBalancerMaxInProgress()
-                    << " volumes already in progress");
-        }
-
-        ctx.Schedule(Timeout, new TEvents::TEvWakeup());
     }
+
+    LastCpuWaitTs = now;
+
+    ui64 numManuallyPreempted = 0;
+    ui64 numBalancerPreempted = 0;
+    ui64 numInitiallyPreempted = 0;
+    for (const auto& v: msg->VolumeStats) {
+        LOG_DEBUG_S(
+            ctx,
+            TBlockStoreComponents::VOLUME_BALANCER,
+            TStringBuilder() << "Disk:" << v.GetDiskId()
+                             << " Local:" << v.GetIsLocal() << " Preemption: "
+                             << static_cast<ui32>(v.GetPreemptionSource()));
+        switch (v.GetPreemptionSource()) {
+            case NProto::EPreemptionSource::SOURCE_MANUAL: {
+                ++numManuallyPreempted;
+                break;
+            }
+            case NProto::EPreemptionSource::SOURCE_BALANCER: {
+                ++numBalancerPreempted;
+                break;
+            }
+            case NProto::EPreemptionSource::SOURCE_INITIAL_MOUNT: {
+                ++numInitiallyPreempted;
+                break;
+            }
+            default: {
+            }
+        }
+    }
+
+    *ManuallyPreempted = numManuallyPreempted;
+    *BalancerPreempted = numBalancerPreempted;
+    *InitiallyPreempted = numInitiallyPreempted;
+
+    auto status = VolumeStats->GatherVolumePerfStatuses();
+    THashMap<TString, ui32> statusMap(status.begin(), status.end());
+
+    const auto prevStatus = State->GetStatus();
+
+    State->UpdateVolumeStats(
+        std::move(msg->VolumeStats),
+        std::move(statusMap),
+        *CpuWaitCounter,
+        ctx.Now());
+
+    if (prevStatus == NPrivateProto::EBalancerOpStatus::ENABLE &&
+        State->GetStatus() == NPrivateProto::EBalancerOpStatus::WARNING)
+    {
+        *VolumeBalancerInWarning = 1;
+        LOG_WARN_S(
+            ctx,
+            TBlockStoreComponents::VOLUME_BALANCER,
+            "Some of preempted volumes suffers: Volume balancer has been "
+            "switched to WARNING state");
+    }
+
+    if (!IsMaxInProgressLimitReached()) {
+        if (auto vol = State->GetVolumeToPush()) {
+            SendVolumeToHive(ctx, std::move(vol));
+        } else if (auto vol = State->GetVolumeToPull()) {
+            PullVolumeFromHive(ctx, std::move(vol));
+        }
+    } else {
+        // StorageConfig isn't nullptr as limit wouldn't
+        // be in effect otherwise
+        LOG_INFO_S(
+            ctx,
+            TBlockStoreComponents::VOLUME_BALANCER,
+            "Skipping balancer operation: "
+                << State->GetVolumesInProgressCount() << "/"
+                << StorageConfig->GetVolumeBalancerMaxInProgress()
+                << " volumes already in progress");
+    }
+
+    ctx.Schedule(Timeout, new TEvents::TEvWakeup());
 }
 
 void TVolumeBalancerActor::HandleWakeup(
