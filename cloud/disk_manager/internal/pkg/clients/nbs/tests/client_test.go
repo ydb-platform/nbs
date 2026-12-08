@@ -2257,3 +2257,56 @@ func TestQueryAvailableStorage(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, availableStorageInfos)
 }
+
+func TestRebaseCopiedOverlay(t *testing.T) {
+	// Create the current and replacement bases.
+	ctx := newContext()
+	client := newClient(t, ctx)
+	logicalDiskID := t.Name()
+	physicalDiskID := logicalDiskID + "-copy"
+	baseDiskID := logicalDiskID + "-base"
+	targetBaseDiskID := logicalDiskID + "-new-base"
+
+	createStandardSSDDisk(t, ctx, client, baseDiskID)
+	createStandardSSDDisk(t, ctx, client, targetBaseDiskID)
+
+	// Only the physical copy of the overlay remains after transfer.
+	err := client.Create(ctx, nbs.CreateDiskParams{
+		ID:                   physicalDiskID,
+		BaseDiskID:           baseDiskID,
+		BaseDiskCheckpointID: "checkpoint",
+		BlocksCount:          10,
+		BlockSize:            4096,
+		Kind:                 types.DiskKind_DISK_KIND_SSD,
+		CloudID:              "cloud",
+		FolderID:             "folder",
+	})
+	require.NoError(t, err)
+
+	// Give the physical overlay a newer config version than the new base.
+	updatedCloudID := "updated-cloud"
+	err = client.Alter(
+		ctx,
+		func() error { return nil },
+		physicalDiskID,
+		updatedCloudID,
+		"folder",
+	)
+	require.NoError(t, err)
+
+	// Rebase using the logical ID stored in the pool slot.
+	err = client.Rebase(
+		ctx,
+		func() error { return nil },
+		logicalDiskID,
+		baseDiskID,
+		targetBaseDiskID,
+	)
+	require.NoError(t, err)
+
+	// Verify the new base and the previously updated cloud ID.
+	params, err := client.Describe(ctx, physicalDiskID)
+	require.NoError(t, err)
+	require.Equal(t, targetBaseDiskID, params.BaseDiskID)
+	require.Equal(t, updatedCloudID, params.CloudID)
+}
