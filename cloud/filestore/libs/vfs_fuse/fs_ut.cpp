@@ -8399,6 +8399,11 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             CreateScheduler(),
             features);
 
+        bootstrap.Service->FsyncHandler = [](auto, const auto&)
+        {
+            return MakeFuture(NProto::TFsyncResponse());
+        };
+
         // Any attempt to flush data will fail
         bootstrap.Service->WriteDataHandler = [&](auto, const auto& rq)
         {
@@ -8435,6 +8440,13 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         auto flush = std::make_shared<TFlushRequest>(NodeId, NodeId + 1);
         UNIT_ASSERT(bootstrap.Fuse->SendRequest(flush).Wait(WaitTimeout));
         UNIT_ASSERT(flush->Out->Header.error);
+
+        auto fsync = std::make_shared<TFsyncRequest>(
+            NodeId,
+            NodeId + 1,
+            false /* datasync */);
+        UNIT_ASSERT(bootstrap.Fuse->SendRequest(fsync).Wait(WaitTimeout));
+        UNIT_ASSERT(fsync->Out->Header.error);
 
         // 3. Write with DSYNC - should fail because flush fails
         auto writeDSync = std::make_shared<TWriteRequest>(
