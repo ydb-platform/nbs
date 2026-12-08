@@ -32,7 +32,9 @@ TStatsFetcherActor::TStatsFetcherActor(
 void TStatsFetcherActor::Bootstrap(const TActorContext& ctx)
 {
     // Start measuring CPU wait
-    StatsFetcher->GetCpuWait();
+    if (StatsFetcher) {
+        StatsFetcher->GetCpuWait();
+    }
     LastCpuWaitTs = ctx.Monotonic();
 
     RegisterCounters(ctx);
@@ -56,6 +58,9 @@ void TStatsFetcherActor::HandleWakeup(
 {
     Y_UNUSED(ev);
 
+    if (!StatsFetcher) {
+        return;
+    }
     auto [cpuWait, error] = StatsFetcher->GetCpuWait();
     if (HasError(error)) {
         auto errorMessage = ReportCpuWaitCounterReadError(FormatError(error));
