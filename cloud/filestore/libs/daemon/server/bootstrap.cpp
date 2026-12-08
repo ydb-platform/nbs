@@ -127,8 +127,6 @@ TConfigInitializerCommonPtr TBootstrapServer::InitConfigs(int argc, char** argv)
 
 void TBootstrapServer::InitActorSystemPrerequisites()
 {
-    InitConfigs();
-
     //
     // The first FQDNHostName() call blocks in DNS and throws on
     // failure - which must not happen on an actor thread or a silk
@@ -156,7 +154,6 @@ void TBootstrapServer::InitActorSystemPrerequisites()
 
 void TBootstrapServer::InitComponents()
 {
-    InitConfigs();
     SetGrpcThreadsLimit(Configs->ServerConfig->GetGrpcThreadsLimit());
 
     CertificateWatcher = CreateCertificateWatcher(
@@ -233,11 +230,6 @@ void TBootstrapServer::InitComponents()
     RegisterServer(Server);
 
     InitLWTrace();
-}
-
-void TBootstrapServer::InitConfigs()
-{
-    Configs->InitAppConfig();
 }
 
 void TBootstrapServer::InitLWTrace()

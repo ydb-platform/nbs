@@ -383,8 +383,6 @@ void TBootstrapVhost::InitRdmaClient()
 
 void TBootstrapVhost::InitComponents()
 {
-    InitConfig();
-
     // The counters of the critical events don't exist until InitDiagnostics.
     if (RdmaClientError) {
         ReportTabletRdmaCritEvent(
@@ -529,11 +527,6 @@ void TBootstrapVhost::InitComponents()
     }
 
     InitLWTrace();
-}
-
-void TBootstrapVhost::InitConfig()
-{
-    Configs->InitAppConfig();
 }
 
 void TBootstrapVhost::InitEndpoints()

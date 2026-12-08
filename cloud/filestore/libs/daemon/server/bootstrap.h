@@ -42,7 +42,6 @@ protected:
     void StopComponents() override;
 
 private:
-    void InitConfigs();
     void InitLWTrace();
     void InitKikimrService();
     void InitRdmaTarget();

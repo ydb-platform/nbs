@@ -23,6 +23,11 @@ void TConfigInitializerServer::InitAppConfig()
         ParseProtoTextFromFileRobust(Options->AppConfig, AppConfig);
     }
 
+    SetupAppConfig();
+}
+
+void TConfigInitializerServer::SetupAppConfig()
+{
     auto& serverConfig = *AppConfig.MutableServerConfig();
     if (Options->ServerPort) {
         serverConfig.SetPort(Options->ServerPort);
@@ -40,8 +45,7 @@ void TConfigInitializerServer::ApplyServerAppConfig(const TString& text)
     AppConfig.Clear();
     ParseProtoTextFromStringRobust(text, AppConfig);
 
-    ServerConfig = std::make_shared<NServer::TServerConfig>(
-        AppConfig.GetServerConfig());
+    SetupAppConfig();
 }
 
 }   // namespace NCloud::NFileStore::NDaemon

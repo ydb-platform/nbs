@@ -41,6 +41,8 @@ public:
     NFeatures::TFeaturesConfigPtr FeaturesConfig;
     NProto::TRdmaConfig RdmaConfig;
 
+    virtual void InitAppConfig() = 0;
+
     void InitDiagnosticsConfig();
     void InitStorageConfig();
     void InitFeaturesConfig();
