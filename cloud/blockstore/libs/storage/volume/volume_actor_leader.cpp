@@ -309,6 +309,8 @@ void TVolumeActor::HandleUpdateFollowerState(
 
     if (currentFollower) {
         msg->Follower.Link = currentFollower->Link;
+        // The copy strategy belongs to the link, including creator retries.
+        msg->Follower.CopyMode = currentFollower->CopyMode;
 
         if (currentFollower->State == EState::Error) {
             replyError(

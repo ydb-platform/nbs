@@ -9,8 +9,10 @@
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/core/forward_helpers.h>
 #include <cloud/blockstore/libs/storage/core/probes.h>
+#include <cloud/blockstore/libs/storage/partition_nonrepl/copy_overlay_range.h>
 #include <cloud/blockstore/libs/storage/partition_nonrepl/copy_range.h>
 #include <cloud/blockstore/libs/storage/partition_nonrepl/direct_copy_range.h>
+
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 
 namespace NCloud::NBlockStore::NStorage {
@@ -78,6 +80,28 @@ void TNonreplicatedPartitionMigrationCommonActor::StartRangeMigration(
     ScheduleRangeMigration(ctx);
 }
 
+template <typename TCopyActor>
+void TNonreplicatedPartitionMigrationCommonActor::StartRangeCopy(
+    const NActors::TActorContext& ctx,
+    TBlockRange64 range)
+{
+    NCloud::Register<TCopyActor>(
+        ctx,
+        CreateRequestInfo(
+            SelfId(),
+            0,   // cookie
+            MakeIntrusive<TCallContext>()),
+        BlockSize,
+        range,
+        MigrationSrcActorId,
+        DstActorId,
+        RWClientId,
+        BlockDigestGenerator,
+        VolumeActorId,
+        Config->GetAssignIdToWriteAndZeroRequestsEnabled(),
+        MigrationOwner->GetActorToLockAndDrainRange());
+}
+
 void TNonreplicatedPartitionMigrationCommonActor::MigrateRange(
     const NActors::TActorContext& ctx,
     TBlockRange64 range)
@@ -101,40 +125,15 @@ void TNonreplicatedPartitionMigrationCommonActor::MigrateRange(
             {{"disk", DiskId}, {"range", range}});
     }
 
-    if (DirectCopyPolicy == EDirectCopyPolicy::CanUse &&
+    if (MigrationOwner->CopyOnlyOwnedOverlayBlocks()) {
+        StartRangeCopy<TCopyOverlayRangeActor>(ctx, range);
+    } else if (
+        DirectCopyPolicy == EDirectCopyPolicy::CanUse &&
         Config->GetUseDirectCopyRange())
     {
-        NCloud::Register<TDirectCopyRangeActor>(
-            ctx,
-            CreateRequestInfo(
-                SelfId(),
-                0,   // cookie
-                MakeIntrusive<TCallContext>()),
-            BlockSize,
-            range,
-            MigrationSrcActorId,
-            DstActorId,
-            RWClientId,
-            BlockDigestGenerator,
-            VolumeActorId,
-            Config->GetAssignIdToWriteAndZeroRequestsEnabled(),
-            MigrationOwner->GetActorToLockAndDrainRange());
+        StartRangeCopy<TDirectCopyRangeActor>(ctx, range);
     } else {
-        NCloud::Register<TCopyRangeActor>(
-            ctx,
-            CreateRequestInfo(
-                SelfId(),
-                0,   // cookie
-                MakeIntrusive<TCallContext>()),
-            BlockSize,
-            range,
-            MigrationSrcActorId,
-            DstActorId,
-            RWClientId,
-            BlockDigestGenerator,
-            VolumeActorId,
-            Config->GetAssignIdToWriteAndZeroRequestsEnabled(),
-            MigrationOwner->GetActorToLockAndDrainRange());
+        StartRangeCopy<TCopyRangeActor>(ctx, range);
     }
 }
 
