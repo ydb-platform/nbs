@@ -2,8 +2,6 @@
 
 #include <cloud/filestore/libs/storage/core/system_counters.h>
 
-#include <cloud/storage/core/libs/diagnostics/stats_fetcher.h>
-
 #include <contrib/ydb/core/base/appdata.h>
 #include <contrib/ydb/core/mon/mon.h>
 
