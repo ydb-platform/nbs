@@ -1,4 +1,4 @@
-TabletDirectRdmaEnabled: false
+TabletDirectRdmaEnabled: true
 ThreeStageWriteEnabled: true
 TwoStageReadEnabled: true
 TwoStageReadThreshold: 65536
