@@ -36,11 +36,11 @@ struct TConfigInitializerCommon
     NStorage::TDiskAgentConfigPtr DiskAgentConfig;
     NStorage::TDiskRegistryProxyConfigPtr DiskRegistryProxyConfig;
     TDiagnosticsConfigPtr DiagnosticsConfig;
-    TLatencySliConfigPtr LatencySliConfig;
     NSpdk::TSpdkEnvConfigPtr SpdkEnvConfig;
     NClient::THostPerformanceProfile HostPerformanceProfile;
     NRdma::TRdmaConfigPtr RdmaConfig;
     NCells::TCellsConfigPtr CellsConfig;
+    TLatencySliConfigPtr LatencySliConfig;
 
     TString Rack;
     TLog Log;
@@ -50,7 +50,6 @@ struct TConfigInitializerCommon
 
     void InitServerConfig();
     void InitDiagnosticsConfig();
-    void InitLatencySliConfig();
     void InitDiscoveryConfig();   // requires ServerConfig
     void InitDiskAgentConfig();
     void InitDiskRegistryProxyConfig();
@@ -59,6 +58,7 @@ struct TConfigInitializerCommon
     void InitSpdkEnvConfig();
     void InitRdmaConfig();
     void InitCellsConfig();
+    void InitLatencySliConfig();
 
     virtual bool GetUseNonreplicatedRdmaActor() const = 0;
     virtual TDuration GetInactiveClientsTimeout() const = 0;

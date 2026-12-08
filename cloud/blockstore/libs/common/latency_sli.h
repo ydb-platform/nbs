@@ -2,17 +2,16 @@
 
 #include <cloud/blockstore/config/latency_sli.pb.h>
 
-#include <util/generic/hash.h>
 #include <util/generic/strbuf.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 #include <util/system/types.h>
 
-#include <array>
 #include <memory>
-#include <optional>
 
 namespace NCloud::NBlockStore {
+
+////////////////////////////////////////////////////////////////////////////////
 
 enum class ELatencySliResult
 {
@@ -21,69 +20,103 @@ enum class ELatencySliResult
     Unknown
 };
 
-struct TLatencySliThreshold
-{
-    ui64 StartBytes = 0;
-    ui64 EndBytes = 0;
-    ui64 ThresholdUs = 0;
-};
-
-// Immutable after configuration. No allocation or clock reads on completion.
-class TLatencySliTable
-{
-private:
-    bool Enabled = false;
-    std::array<TVector<TLatencySliThreshold>, 2> Thresholds;
-    std::array<bool, 2> Valid = {true, true};
-
-public:
-    TLatencySliTable();
-    TLatencySliTable(bool enabled,
-                     std::array<TVector<TLatencySliThreshold>, 2> thresholds);
-
-    bool GetEnabled() const;
-    const TVector<TLatencySliThreshold>& GetThresholds(bool write) const;
-
-    // Invalid or overlapping intervals clear only that operation's table.
-    bool IsValid(bool write) const;
-
-    ELatencySliResult Classify(bool write, ui64 bytes, ui64 elapsedUs,
-                               bool failed) const;
-};
+class TLatencySliTable;
+class TLatencySliConfig;
 
 using TLatencySliTablePtr = std::shared_ptr<const TLatencySliTable>;
+using TLatencySliConfigPtr = std::shared_ptr<const TLatencySliConfig>;
 
-// Text sent to vhost-server in NBS_LATENCY_SLI_CONFIG. An empty string
-// disables collection. An enabled config starts with the format version
-// ("1" alone means no thresholds), followed by zero or more rows.
-// For example, "1;0:4096:8192:100" sets a 100 us limit for reads
-// (0 = read, 1 = write) of sizes in [4096, 8192) bytes.
-TString SerializeLatencySliTable(const TLatencySliTable& table);
+// Immutable operations latency limits table.
+// Used for one media kind.
+// Classifying a request does not allocate or read the clock.
+//
+// Serialization format:
+//
+//  - An empty string encodes a disabled table.
+//  - An enabled table starts with the version "1", followed by zero or more
+//    "op:start:end:limit" rows, separated by ';' with no ';' at the end:
+//      "1;op:start:end:limit;..."
+//  - "1" alone encodes an enabled table without thresholds.
+//  - Operation 0 is read and 1 is write.
+//  - Each row sets a limit in microseconds for sizes in the byte range
+//    [start, end).
+//  - Serialization orders rows by operation, then start.
+class TLatencySliTable
+{
+public:
+    TLatencySliTable();
+    ~TLatencySliTable();
 
-// An empty string yields a disabled config. An unsupported version,
-// malformed row or invalid table yields std::nullopt.
-std::optional<TLatencySliTable> TryParseLatencySliTable(TStringBuf value);
+    [[nodiscard]] bool GetEnabled() const;
+
+    // Check that the ranges for every supported operation are valid.
+    [[nodiscard]] bool IsValid() const;
+
+    // Check that the operation is supported and its ranges are valid.
+    // An empty set of ranges is valid.
+    [[nodiscard]] bool IsValid(NProto::TLatencySli::EOperation operation) const;
+
+    // Return request classification result:
+    //  - Unknown if no range matches the operation and size.
+    //  - For a match:
+    //      - Good on success within the limit (inclusive)
+    //      - otherwise Bad.
+    [[nodiscard]] ELatencySliResult Classify(
+        NProto::TLatencySli::EOperation operation,
+        ui64 bytes,
+        ui64 elapsedUs,
+        bool failed) const;
+
+    // Return the serialized text representation of this table.
+    [[nodiscard]] TString Serialize() const;
+
+    // Return the CityHash128 of the serialized table as "city128-v1:<a>:<b>",
+    // where a and b are the two unsigned 64-bit words in decimal.
+    [[nodiscard]] TString GetFingerprint() const;
+
+public:
+    // Parse a serialized table. Return nullptr if the input is invalid.
+    [[nodiscard]] static TLatencySliTablePtr TryDeserialize(TStringBuf value);
+
+private:
+    friend class TLatencySliConfig;
+
+    struct TImpl;
+
+    explicit TLatencySliTable(TImpl&& impl);
+
+    // Validated thresholds for this table.
+    std::unique_ptr<const TImpl> Impl;
+
+private:
+    [[nodiscard]] static const TLatencySliTablePtr& GetEmptyTable(bool enabled);
+};
+
+////////////////////////////////////////////////////////////////////////////////
 
 class TLatencySliConfig
 {
-private:
-    NProto::TLatencySliConfig Config;
-    THashMap<ui32, TLatencySliTable> Tables;
-    TLatencySliTable EmptyTable;
-    TVector<TString> Warnings;
-
 public:
     TLatencySliConfig();
     explicit TLatencySliConfig(NProto::TLatencySliConfig config);
+    ~TLatencySliConfig();
 
-    // Returns the original input, including rows excluded from the tables.
+    // Return the original input, including rows excluded from the tables.
     [[nodiscard]] const NProto::TLatencySliConfig& GetConfigProto() const;
-    bool GetEnabled() const;
-    const TLatencySliTable& GetTable(
-        NCloud::NProto::EStorageMediaKind mediaKind) const;
-    const TVector<TString>& GetWarnings() const;
-};
+    [[nodiscard]] bool GetEnabled() const;
 
-using TLatencySliConfigPtr = std::shared_ptr<const TLatencySliConfig>;
+    // Return the table for this media kind, or an empty table with the config's
+    // Enabled flag. Copy the pointer to keep the table alive independently.
+    [[nodiscard]] const TLatencySliTablePtr& GetTable(
+        NCloud::NProto::EStorageMediaKind mediaKind) const;
+
+    [[nodiscard]] const TVector<TString>& GetValidationErrors() const;
+
+private:
+    struct TImpl;
+
+    // Original settings, per-media tables and validation errors.
+    std::unique_ptr<const TImpl> Impl;
+};
 
 }   // namespace NCloud::NBlockStore

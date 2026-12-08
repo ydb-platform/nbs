@@ -71,23 +71,6 @@ void TConfigInitializerCommon::InitDiagnosticsConfig()
     DiagnosticsConfig = std::make_shared<TDiagnosticsConfig>(diagnosticsConfig);
 }
 
-void TConfigInitializerCommon::InitLatencySliConfig()
-{
-    NProto::TLatencySliConfig proto;
-    if (Options->LatencySliConfigFile) {
-        ParseProtoTextFromFileRobust(Options->LatencySliConfigFile, proto);
-    }
-
-    LatencySliConfig = std::make_shared<TLatencySliConfig>(std::move(proto));
-    for (const auto& warning: LatencySliConfig->GetWarnings()) {
-        if (Log.IsNotNullLog()) {
-            STORAGE_WARN("%s", warning.c_str());
-        } else {
-            Cerr << warning << Endl;
-        }
-    }
-}
-
 void TConfigInitializerCommon::InitDiskAgentConfig()
 {
     NProto::TDiskAgentConfig diskAgentConfig;
@@ -250,6 +233,24 @@ void TConfigInitializerCommon::InitSpdkEnvConfig()
 {
     NProto::TSpdkEnvConfig config;
     SpdkEnvConfig = std::make_shared<NSpdk::TSpdkEnvConfig>(config);
+}
+
+void TConfigInitializerCommon::InitLatencySliConfig()
+{
+    NProto::TLatencySliConfig proto;
+    if (Options->LatencySliConfigFile) {
+        ParseProtoTextFromFileRobust(Options->LatencySliConfigFile, proto);
+    }
+
+    LatencySliConfig =
+        std::make_shared<TLatencySliConfig>(std::move(proto));
+    for (const auto& error: LatencySliConfig->GetValidationErrors()) {
+        if (Log.IsNotNullLog()) {
+            STORAGE_WARN("[LatencySliConfig] %s", error.c_str());
+        } else {
+            Cerr << "[LatencySliConfig] " << error << Endl;
+        }
+    }
 }
 
 bool TConfigInitializerCommon::GetDynamicYamlConfigurationStaticallyEnabled() const

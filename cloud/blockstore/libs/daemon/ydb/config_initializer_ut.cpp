@@ -196,183 +196,6 @@ void ShouldLoadKikimrFeaturesFromCms(
 
 Y_UNIT_TEST_SUITE(TConfigInitializerTest)
 {
-    Y_UNIT_TEST(ShouldLoadStaticLatencySliSectionFromFile)
-    {
-        TTempDir dir;
-        const auto path = dir.Path() / "nbs-latency-sli.txt";
-        TOFStream(path.GetPath()).Write(R"(
-            Enabled: true
-            Thresholds {
-                MediaKind: STORAGE_MEDIA_SSD Operation: READ
-                StartBytes: 1 EndBytes: 4097 ThresholdUs: 1000
-            }
-            Thresholds {
-                MediaKind: STORAGE_MEDIA_SSD Operation: WRITE
-                StartBytes: 1 EndBytes: 4097 ThresholdUs: 2000
-            }
-            Thresholds {
-                MediaKind: STORAGE_MEDIA_HDD Operation: READ
-                StartBytes: 1 EndBytes: 8193 ThresholdUs: 5000
-            }
-        )");
-        auto options = CreateOptions();
-        const char* argv[] = {"nbs", "--latency-sli-file", path.c_str()};
-        NLastGetopt::TOptsParseResult parsed(&options->Opts, 3, argv);
-        UNIT_ASSERT_VALUES_EQUAL(path.GetPath(), options->LatencySliConfigFile);
-        auto ci = TConfigInitializerYdb(options);
-        ci.InitLatencySliConfig();
-
-        const auto& ssd =
-            ci.LatencySliConfig->GetTable(::NCloud::NProto::STORAGE_MEDIA_SSD);
-        UNIT_ASSERT_VALUES_EQUAL("1;0:1:4097:1000;1:1:4097:2000",
-                                 SerializeLatencySliTable(ssd));
-        const auto& hdd =
-            ci.LatencySliConfig->GetTable(::NCloud::NProto::STORAGE_MEDIA_HDD);
-        UNIT_ASSERT_VALUES_EQUAL("1;0:1:8193:5000",
-                                 SerializeLatencySliTable(hdd));
-
-        const auto config = ci.GetCurrentBlockstoreConfig();
-        UNIT_ASSERT(config.HasLatencySli());
-        UNIT_ASSERT_VALUES_EQUAL(
-            ci.LatencySliConfig->GetConfigProto().SerializeAsString(),
-            config.GetLatencySli().SerializeAsString());
-    }
-
-    Y_UNIT_TEST(ShouldDisableLatencySliWithoutFile)
-    {
-        auto ci = TConfigInitializerYdb(CreateOptions());
-        ci.InitLatencySliConfig();
-        UNIT_ASSERT(!ci.LatencySliConfig->GetEnabled());
-    }
-
-    Y_UNIT_TEST(ShouldRejectUnreadableOrMalformedLatencySliFiles)
-    {
-        TTempDir dir;
-        const auto path = dir.Path() / "nbs-latency-sli.txt";
-        auto options = CreateOptions();
-        options->LatencySliConfigFile = path.GetPath();
-        auto ci = TConfigInitializerYdb(options);
-        UNIT_ASSERT_EXCEPTION(ci.InitLatencySliConfig(), yexception);
-        for (const TString text: {
-                 "Thresholds {",
-                 "Thresholds { MediaKind: UNKNOWN_MEDIA }",
-                 "Thresholds { ThresholdUs: -1 }"})
-        {
-            TOFStream(path.GetPath()).Write(text);
-            UNIT_ASSERT_EXCEPTION(ci.InitLatencySliConfig(), yexception);
-        }
-        // Failed parsing must not cache a partially populated configuration.
-        TOFStream(path.GetPath()).Write(R"(Enabled: true Thresholds {
-            MediaKind: STORAGE_MEDIA_SSD Operation: READ
-            StartBytes: 1 EndBytes: 4097 ThresholdUs: 1000
-        })");
-        ci.InitLatencySliConfig();
-        UNIT_ASSERT_VALUES_EQUAL(
-            "1;0:1:4097:1000",
-            SerializeLatencySliTable(ci.LatencySliConfig->GetTable(
-                ::NCloud::NProto::STORAGE_MEDIA_SSD)));
-    }
-
-    Y_UNIT_TEST(ShouldAcceptUnknownLatencySliFields)
-    {
-        TTempDir dir;
-        const auto path = dir.Path() / "nbs-latency-sli.txt";
-        TOFStream(path.GetPath()).Write(R"(
-            Enabled: true
-            FutureSetting: true
-            Thresholds {
-                MediaKind: STORAGE_MEDIA_SSD Operation: READ
-                StartBytes: 1 EndBytes: 4097 ThresholdUs: 1000
-                FutureThresholdSetting: 123
-            }
-        )");
-        auto options = CreateOptions();
-        options->LatencySliConfigFile = path.GetPath();
-        auto ci = TConfigInitializerYdb(options);
-        ci.InitLatencySliConfig();
-        UNIT_ASSERT_VALUES_EQUAL(
-            "1;0:1:4097:1000",
-            SerializeLatencySliTable(ci.LatencySliConfig->GetTable(
-                ::NCloud::NProto::STORAGE_MEDIA_SSD)));
-    }
-
-    Y_UNIT_TEST(ShouldWarnAboutInvalidLatencySliRows)
-    {
-        TTempDir dir;
-        const auto path = dir.Path() / "nbs-latency-sli.txt";
-        TOFStream(path.GetPath()).Write(R"(
-            Enabled: true
-            Thresholds {
-                MediaKind: STORAGE_MEDIA_SSD Operation: READ
-                StartBytes: 1 EndBytes: 4097 ThresholdUs: 0
-            }
-            Thresholds {
-                Operation: READ StartBytes: 1 EndBytes: 4097 ThresholdUs: 100
-            }
-            Thresholds {
-                MediaKind: STORAGE_MEDIA_HDD
-                StartBytes: 1 EndBytes: 4097 ThresholdUs: 100
-            }
-        )");
-        auto options = CreateOptions();
-        options->LatencySliConfigFile = path.GetPath();
-        TStringStream messages;
-        auto ci = TConfigInitializerYdb(options);
-        ci.Log = TLog(MakeHolder<TStreamLogBackend>(&messages));
-        ci.InitLatencySliConfig();
-        UNIT_ASSERT_STRING_CONTAINS(messages.Str(), "Operation=READ");
-        UNIT_ASSERT_STRING_CONTAINS(messages.Str(), "will be Unknown");
-        UNIT_ASSERT_STRING_CONTAINS(messages.Str(), "without MediaKind");
-        UNIT_ASSERT_STRING_CONTAINS(messages.Str(), "without Operation");
-        const auto& hdd =
-            ci.LatencySliConfig->GetTable(::NCloud::NProto::STORAGE_MEDIA_HDD);
-        UNIT_ASSERT(hdd.GetThresholds(false).empty());
-        UNIT_ASSERT(hdd.GetThresholds(true).empty());
-    }
-
-    Y_UNIT_TEST(ShouldApplyExistingIntervalValidationToLatencySliFiles)
-    {
-        TTempDir dir;
-        const auto path = dir.Path() / "nbs-latency-sli.txt";
-        for (const TString rows: {
-                 "StartBytes: 4097 EndBytes: 1 ThresholdUs: 1000",
-                 "StartBytes: 1 EndBytes: 4097 ThresholdUs: 0",
-                 "StartBytes: 1 EndBytes: 4097",
-                 "StartBytes: 1 EndBytes: 4097 ThresholdUs: 1000 } "
-                 "Thresholds { MediaKind: STORAGE_MEDIA_SSD Operation: READ "
-                 "StartBytes: 4096 EndBytes: 8193 ThresholdUs: 2000"})
-        {
-            TOFStream(path.GetPath())
-                .Write(
-                    TStringBuilder()
-                    << "Enabled: true "
-                    << "Thresholds { MediaKind: STORAGE_MEDIA_SSD Operation: "
-                       "READ "
-                    << rows << " } "
-                    << "Thresholds { MediaKind: STORAGE_MEDIA_SSD Operation: "
-                       "WRITE "
-                    << "StartBytes: 1 EndBytes: 4097 ThresholdUs: 2000 }");
-            auto options = CreateOptions();
-            options->LatencySliConfigFile = path.GetPath();
-            TStringStream messages;
-            auto ci = TConfigInitializerYdb(options);
-            ci.Log = TLog(MakeHolder<TStreamLogBackend>(&messages));
-            ci.InitLatencySliConfig();
-            const auto& table = ci.LatencySliConfig->GetTable(
-                ::NCloud::NProto::STORAGE_MEDIA_SSD);
-            UNIT_ASSERT_C(table.GetThresholds(false).empty(), rows);
-            UNIT_ASSERT_STRING_CONTAINS(messages.Str(), "Operation=READ");
-            UNIT_ASSERT_STRING_CONTAINS(messages.Str(), "will be Unknown");
-            UNIT_ASSERT(!messages.Str().Contains("Operation=WRITE"));
-            UNIT_ASSERT_C(
-                table.Classify(false, 4096, 1, false) ==
-                    ELatencySliResult::Unknown, rows);
-            UNIT_ASSERT_C(
-                table.Classify(true, 4096, 2000, false) ==
-                    ELatencySliResult::Good, rows);
-        }
-    }
-
     // Verify that the initializer exposes the default YAML mode before loading
     // ServerConfig and captures the local value in InitServerConfig.
     Y_UNIT_TEST(ShouldExposeDynamicYamlConfigurationFlag)
@@ -1745,6 +1568,293 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
             ci.InitVolumeThrottlingConfig(),
             yexception,
             "Invalid volume throttling coefficients");
+    }
+
+    Y_UNIT_TEST(ShouldLoadStaticLatencySliSectionFromFile)
+    {
+        TTempDir dir;
+        const auto path = dir.Path() / "nbs-latency-sli.txt";
+        TOFStream(path.GetPath()).Write(R"(
+            Enabled: true
+
+            Media {
+              MediaKind: STORAGE_MEDIA_SSD
+
+              Thresholds {
+                Operation: READ
+                Ranges: [
+                  { StartBytes: 0      EndBytes: 16384   ThresholdUs: 1000 },
+                  { StartBytes: 16384  EndBytes: 131072  ThresholdUs: 2000 },
+                  { StartBytes: 131072 EndBytes: 1048576 ThresholdUs: 4000 }
+                ]
+              }
+
+              Thresholds {
+                Operation: WRITE
+                Ranges: [
+                  { StartBytes: 0      EndBytes: 16384   ThresholdUs: 1500 },
+                  { StartBytes: 16384  EndBytes: 131072  ThresholdUs: 3000 },
+                  { StartBytes: 131072 EndBytes: 1048576 ThresholdUs: 6000 }
+                ]
+              }
+            }
+
+            Media {
+              MediaKind: STORAGE_MEDIA_HDD
+
+              Thresholds {
+                Operation: READ
+                Ranges: [
+                  { StartBytes: 0      EndBytes: 16384   ThresholdUs: 8000  },
+                  { StartBytes: 16384  EndBytes: 131072  ThresholdUs: 16000 },
+                  { StartBytes: 131072 EndBytes: 1048576 ThresholdUs: 32000 }
+                ]
+              }
+
+              Thresholds {
+                Operation: WRITE
+                Ranges: [
+                  { StartBytes: 0      EndBytes: 16384   ThresholdUs: 12000 },
+                  { StartBytes: 16384  EndBytes: 131072  ThresholdUs: 24000 },
+                  { StartBytes: 131072 EndBytes: 1048576 ThresholdUs: 48000 }
+                ]
+              }
+            }
+        )");
+        auto options = CreateOptions();
+        const char* argv[] = {"nbs", "--latency-sli-file", path.c_str()};
+        NLastGetopt::TOptsParseResult parsed(&options->Opts, 3, argv);
+        UNIT_ASSERT_VALUES_EQUAL(path.GetPath(), options->LatencySliConfigFile);
+        auto ci = TConfigInitializerYdb(options);
+        ci.InitLatencySliConfig();
+
+        const auto& ssd =
+            ci.LatencySliConfig->GetTable(::NCloud::NProto::STORAGE_MEDIA_SSD);
+        UNIT_ASSERT_VALUES_EQUAL(
+            "1;0:0:16384:1000;0:16384:131072:2000;0:131072:1048576:4000"
+            ";1:0:16384:1500;1:16384:131072:3000;1:131072:1048576:6000",
+            ssd->Serialize());
+        const auto& hdd =
+            ci.LatencySliConfig->GetTable(::NCloud::NProto::STORAGE_MEDIA_HDD);
+        UNIT_ASSERT_VALUES_EQUAL(
+            "1;0:0:16384:8000;0:16384:131072:16000;0:131072:1048576:32000"
+            ";1:0:16384:12000;1:16384:131072:24000;1:131072:1048576:48000",
+            hdd->Serialize());
+
+        const auto config = ci.GetCurrentBlockstoreConfig();
+        UNIT_ASSERT(config.HasLatencySli());
+        UNIT_ASSERT_VALUES_EQUAL(
+            ci.LatencySliConfig->GetConfigProto().SerializeAsString(),
+            config.GetLatencySli().SerializeAsString());
+    }
+
+    Y_UNIT_TEST(ShouldDisableLatencySliWithoutFile)
+    {
+        auto ci = TConfigInitializerYdb(CreateOptions());
+        ci.InitLatencySliConfig();
+        UNIT_ASSERT(!ci.LatencySliConfig->GetEnabled());
+    }
+
+    Y_UNIT_TEST(ShouldRejectUnreadableOrMalformedLatencySliFiles)
+    {
+        TTempDir dir;
+        const auto path = dir.Path() / "nbs-latency-sli.txt";
+        auto options = CreateOptions();
+        options->LatencySliConfigFile = path.GetPath();
+        auto ci = TConfigInitializerYdb(options);
+        UNIT_ASSERT_EXCEPTION(ci.InitLatencySliConfig(), yexception);
+        for (const TString text: {
+                 "Media {",
+                 R"(
+            Media {
+              MediaKind: UNKNOWN_MEDIA
+            }
+        )",
+                 R"(
+            Media {
+              Thresholds {
+                Ranges: [
+                  { ThresholdUs: -1 }
+                ]
+              }
+            }
+        )"})
+        {
+            TOFStream(path.GetPath()).Write(text);
+            UNIT_ASSERT_EXCEPTION(ci.InitLatencySliConfig(), yexception);
+        }
+        // Failed parsing must not cache a partially populated configuration.
+        TOFStream(path.GetPath()).Write(R"(
+            Enabled: true
+
+            Media {
+              MediaKind: STORAGE_MEDIA_SSD
+
+              Thresholds {
+                Operation: READ
+                Ranges: [
+                  { StartBytes: 1 EndBytes: 4097 ThresholdUs: 1000 }
+                ]
+              }
+            }
+        )");
+        ci.InitLatencySliConfig();
+        UNIT_ASSERT_VALUES_EQUAL(
+            "1;0:1:4097:1000",
+            ci.LatencySliConfig->GetTable(::NCloud::NProto::STORAGE_MEDIA_SSD)
+                ->Serialize());
+    }
+
+    Y_UNIT_TEST(ShouldAcceptUnknownLatencySliFields)
+    {
+        TTempDir dir;
+        const auto path = dir.Path() / "nbs-latency-sli.txt";
+        TOFStream(path.GetPath()).Write(R"(
+            Enabled: true
+            FutureSetting: true
+
+            Media {
+              MediaKind: STORAGE_MEDIA_SSD
+
+              Thresholds {
+                Operation: READ
+                Ranges: [
+                  { StartBytes: 1 EndBytes: 4097 ThresholdUs: 1000 FutureThresholdSetting: 123 }
+                ]
+              }
+            }
+        )");
+        auto options = CreateOptions();
+        options->LatencySliConfigFile = path.GetPath();
+        auto ci = TConfigInitializerYdb(options);
+        ci.InitLatencySliConfig();
+        UNIT_ASSERT_VALUES_EQUAL(
+            "1;0:1:4097:1000",
+            ci.LatencySliConfig->GetTable(::NCloud::NProto::STORAGE_MEDIA_SSD)
+                ->Serialize());
+    }
+
+    Y_UNIT_TEST(ShouldWarnAboutInvalidLatencySliRows)
+    {
+        TTempDir dir;
+        const auto path = dir.Path() / "nbs-latency-sli.txt";
+        TOFStream(path.GetPath()).Write(R"(
+            Enabled: true
+
+            Media {
+              MediaKind: STORAGE_MEDIA_SSD
+
+              Thresholds {
+                Operation: READ
+                Ranges: [
+                  { StartBytes: 1 EndBytes: 4097 ThresholdUs: 0 }
+                ]
+              }
+            }
+
+            Media {
+              Thresholds {
+                Operation: READ
+                Ranges: [
+                  { StartBytes: 1 EndBytes: 4097 ThresholdUs: 100 }
+                ]
+              }
+            }
+
+            Media {
+              MediaKind: STORAGE_MEDIA_HDD
+
+              Thresholds {
+                Ranges: [
+                  { StartBytes: 1 EndBytes: 4097 ThresholdUs: 100 }
+                ]
+              }
+            }
+        )");
+        auto options = CreateOptions();
+        options->LatencySliConfigFile = path.GetPath();
+        TStringStream messages;
+        auto ci = TConfigInitializerYdb(options);
+        ci.Log = TLog(MakeHolder<TStreamLogBackend>(&messages));
+        ci.InitLatencySliConfig();
+        UNIT_ASSERT_STRING_CONTAINS(
+            messages.Str(),
+            "[LatencySliConfig] MediaKind=STORAGE_MEDIA_SSD, Operation=READ: "
+            "invalid or overlapping ranges. "
+            "Requests for this operation will be Unknown.");
+        UNIT_ASSERT_STRING_CONTAINS(
+            messages.Str(),
+            "[LatencySliConfig] Media[1]: missing MediaKind. "
+            "Ignoring media group.");
+        UNIT_ASSERT_STRING_CONTAINS(
+            messages.Str(),
+            "[LatencySliConfig] Media[2].Thresholds[0] "
+            "(MediaKind=STORAGE_MEDIA_HDD): missing Operation. "
+            "Ignoring thresholds group.");
+        const auto& hdd =
+            ci.LatencySliConfig->GetTable(::NCloud::NProto::STORAGE_MEDIA_HDD);
+        UNIT_ASSERT_VALUES_EQUAL("1", hdd->Serialize());
+    }
+
+    Y_UNIT_TEST(ShouldApplyExistingIntervalValidationToLatencySliFiles)
+    {
+        using TOp = NProto::TLatencySli;
+        using ESli = ELatencySliResult;
+
+        TTempDir dir;
+        const auto path = dir.Path() / "nbs-latency-sli.txt";
+        for (const TString rows: {
+                 "{ StartBytes: 4097 EndBytes: 1 ThresholdUs: 1000 }",
+                 "{ StartBytes: 1 EndBytes: 4097 ThresholdUs: 0 }",
+                 "{ StartBytes: 1 EndBytes: 4097 }",
+                 R"({ StartBytes: 1    EndBytes: 4097 ThresholdUs: 1000 },
+                  { StartBytes: 4096 EndBytes: 8193 ThresholdUs: 2000 })"})
+        {
+            TOFStream(path.GetPath())
+                .Write(
+                    TStringBuilder()
+                    << R"(
+            Enabled: true
+
+            Media {
+              MediaKind: STORAGE_MEDIA_SSD
+
+              Thresholds {
+                Operation: READ
+                Ranges: [
+                  )"
+                    << rows << R"(
+                ]
+              }
+
+              Thresholds {
+                Operation: WRITE
+                Ranges: [
+                  { StartBytes: 1 EndBytes: 4097 ThresholdUs: 2000 }
+                ]
+              }
+            }
+        )");
+            auto options = CreateOptions();
+            options->LatencySliConfigFile = path.GetPath();
+            TStringStream messages;
+            auto ci = TConfigInitializerYdb(options);
+            ci.Log = TLog(MakeHolder<TStreamLogBackend>(&messages));
+            ci.InitLatencySliConfig();
+            const auto& table = ci.LatencySliConfig->GetTable(
+                ::NCloud::NProto::STORAGE_MEDIA_SSD);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                "1;1:1:4097:2000", table->Serialize(), rows);
+            UNIT_ASSERT_STRING_CONTAINS(messages.Str(), "Operation=READ");
+            UNIT_ASSERT_STRING_CONTAINS(messages.Str(), "will be Unknown");
+            UNIT_ASSERT(!messages.Str().Contains("Operation=WRITE"));
+            UNIT_ASSERT_C(
+                table->Classify(TOp::READ, 4096, 1, false) == ESli::Unknown,
+                rows);
+            UNIT_ASSERT_C(
+                table->Classify(TOp::WRITE, 4096, 2000, false) == ESli::Good,
+                rows);
+        }
     }
 }
 

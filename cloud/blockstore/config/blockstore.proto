@@ -49,6 +49,5 @@ message TBlockstoreConfig
     optional TCellsConfig Cells = 18;
     optional TLocalNVMeConfig LocalNVMe = 19;
     optional TVolumeThrottlingServiceConfig VolumeThrottling = 20 [(NMarkers.AllowRuntimeUpdate) = true];
-    // Static-only: removed from dynamic configs.
     optional TLatencySliConfig LatencySli = 21;
 }
