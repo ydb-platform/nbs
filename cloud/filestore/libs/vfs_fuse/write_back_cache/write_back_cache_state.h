@@ -103,8 +103,8 @@ private:
     // Counts all shutdown drops, including those without live handles.
     ui64 ShutdownDroppedRequestCount = 0;
 
-    // Published once the cache is healthy and no pending or unflushed writes
-    // remain.
+    // Published when the cache is healthy and no pending writes or cached
+    // entries remain.
     std::atomic<bool> Drained = false;
 
     // Completed by the first successful drain, whether requested by Drain()
@@ -178,7 +178,8 @@ public:
     // Note: a barrier should be acquired via AcquireBarrier
     void ResetMaxWrittenOffset(ui64 nodeId);
 
-    // Prevent WriteData requests from being evicted from cache after flush
+    // Keep pinned entries in the cache after a flush. These entries can
+    // delay drain and shutdown until the pin is released.
     TNodeCachedDataPin PinCachedData(ui64 nodeId);
     void UnpinCachedData(ui64 nodeId, TNodeCachedDataPin pin);
 
@@ -250,6 +251,7 @@ private:
     void TriggerFlushCompletions(TNodeState& nodeState);
     void CompleteDrainIfNeeded();
 
+    // Eviction can complete drain when no writes or cached entries remain.
     void EvictUnpinnedFlushedEntries(ui64 nodeId, TNodeState& nodeState);
     void CheckAndAcquireBarriers(TNodeState& nodeState);
 

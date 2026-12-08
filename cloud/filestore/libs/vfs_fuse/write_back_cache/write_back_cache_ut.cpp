@@ -874,6 +874,28 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         UNIT_ASSERT_VALUES_EQUAL("ef", readFuture2.GetValue().GetBuffer());
     }
 
+    Y_UNIT_TEST(ShouldWaitForPartialReadBeforeCompletingShutdown)
+    {
+        TBootstrap b;
+        TManualProceedHandlers read(b.Session->ReadDataHandler);
+
+        b.WriteToCacheSync(1, 0, "abc");
+        auto partialRead = b.ReadFromCache(1, 0, 4);
+        UNIT_ASSERT(!partialRead.IsReady());
+        b.FlushCache(1);
+
+        auto shutdown = b.Cache.Shutdown();
+        UNIT_ASSERT(!shutdown.IsReady());
+        UNIT_ASSERT(!b.Cache.IsDrained());
+
+        read.ProceedAll();
+
+        UNIT_ASSERT(partialRead.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL("abc", partialRead.GetValue().GetBuffer());
+        UNIT_ASSERT(shutdown.HasValue());
+        UNIT_ASSERT(b.Cache.IsDrained());
+    }
+
     Y_UNIT_TEST(ShouldReadAfterWrite)
     {
         TBootstrap b;
