@@ -119,7 +119,7 @@ The utility supports the following options:
   * registers the actor TPartitionCheckRangeActor, a subclass of TCheckRangeActor. partition2 registers TCheckRangeActor itself and runs only the read stage.
 
   * describe stage: sends TEvDescribeBlocksRequest with IndexOnly and IgnoreBaseDisk to the partition to get the blobs that hold the range. A describe error is returned as is.
-  * integrity stage: sends TEvCheckIntegrity for each blob to its group proxy, one request at a time, with the AsyncRead handle class and a BlobStorageAsyncRequestTimeoutSSD/HDD deadline.
+  * integrity stage: sends all TEvCheckIntegrity requests in parallel, one per blob to its group proxy, with the AsyncRead handle class and a BlobStorageAsyncRequestTimeoutSSD/HDD deadline. The worker waits for every reply before proceeding.
     * a blob is healthy when the status is OK, PlacementStatus is PS_OK or PS_REPLICATION_IN_PROGRESS, and DataStatus is DS_OK;
     * the DataInfo of failed blobs is logged at error level.
   * if some blobs failed, the range is described again and only the failed blobs it still references are reported. Garbage collection may delete a blob after its blocks were overwritten, and such a blob looks lost.

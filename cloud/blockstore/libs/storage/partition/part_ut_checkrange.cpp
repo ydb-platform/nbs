@@ -17,6 +17,7 @@
 
 #include <library/cpp/testing/unittest/registar.h>
 
+#include <util/generic/hash.h>
 #include <util/generic/size_literals.h>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
@@ -46,11 +47,14 @@ char BlobFill(ui32 blobIndex)
     return static_cast<char>('a' + blobIndex);
 }
 
-void WriteBlobs(TPartitionClient& partition)
+void WriteBlobs(
+    TPartitionClient& partition,
+    ui32 blobCount = BlobCount,
+    ui32 blocksPerBlob = BlobBlockCount)
 {
-    for (ui32 i = 0; i < BlobCount; ++i) {
+    for (ui32 i = 0; i < blobCount; ++i) {
         partition.WriteBlocks(
-            TBlockRange32::WithLength(i * BlobBlockCount, BlobBlockCount),
+            TBlockRange32::WithLength(i * blocksPerBlob, blocksPerBlob),
             BlobFill(i));
     }
 }
@@ -59,6 +63,95 @@ ui32 BlockChecksum(char fill)
 {
     const auto block = GetBlockContent(fill);
     return TBlockChecksum().Extend(block.data(), block.size());
+}
+
+void TestParallelIntegrityChecks(bool injectFailures)
+{
+    constexpr ui32 blobCount = 6;
+    constexpr ui32 blocksPerBlob = 128;
+    auto runtime = PrepareTestActorRuntime(CheckRangeConfig());
+    TPartitionClient partition(*runtime);
+    partition.WaitReady();
+    WriteBlobs(partition, blobCount, blocksPerBlob);
+
+    TVector<TLogoBlobID> requests;
+    THashMap<TLogoBlobID, TAutoPtr<IEventHandle>> heldReplies;
+    ui32 readRequests = 0;
+    ui32 describeRequests = 0;
+    runtime->SetEventFilter(
+        [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+        {
+            switch (event->GetTypeRewrite()) {
+                case TEvBlobStorage::EvCheckIntegrity: {
+                    requests.push_back(
+                        event->Get<TEvBlobStorage::TEvCheckIntegrity>()->Id);
+                    break;
+                }
+                case TEvBlobStorage::EvCheckIntegrityResult: {
+                    const auto id = event->Get<TCheckIntegrityResult>()->Id;
+                    heldReplies[id] = event.Release();
+                    return true;
+                }
+                case TEvVolume::EvDescribeBlocksRequest: {
+                    ++describeRequests;
+                    break;
+                }
+                case TEvService::EvReadBlocksLocalRequest: {
+                    ++readRequests;
+                    break;
+                }
+            }
+            return false;
+        });
+
+    partition.SendCheckRangeRequest("id", 0, blobCount * blocksPerBlob);
+    TDispatchOptions options;
+    options.CustomFinalCondition = [&]
+    {
+        return heldReplies.size() == blobCount;
+    };
+    runtime->DispatchEvents(options, TDuration::Seconds(1));
+    UNIT_ASSERT_VALUES_EQUAL(blobCount, requests.size());
+    UNIT_ASSERT_VALUES_EQUAL(blobCount, heldReplies.size());
+
+    if (injectFailures) {
+        auto* rejected =
+            heldReplies.at(requests[1])->Get<TCheckIntegrityResult>();
+        rejected->Id = {};
+        rejected->Status = NKikimrProto::ERROR;
+        rejected->ErrorReason = "proxy error";
+
+        auto* lost = heldReplies.at(requests[3])->Get<TCheckIntegrityResult>();
+        lost->Id = {};
+        lost->Status = NKikimrProto::NODATA;
+    }
+
+    for (auto it = requests.rbegin(); it != requests.rend(); ++it) {
+        UNIT_ASSERT_VALUES_EQUAL(0, readRequests);
+        UNIT_ASSERT_VALUES_EQUAL(1, describeRequests);
+        runtime->Send(heldReplies.at(*it).Release());
+    }
+
+    const auto response = partition.RecvCheckRangeResponse();
+    if (injectFailures) {
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_IO,
+            response->GetStatus(),
+            response->GetErrorReason());
+        UNIT_ASSERT_STRING_CONTAINS(
+            response->GetErrorReason(),
+            "[" + requests[1].ToString() + " ERROR: proxy error, " +
+                requests[3].ToString() + " NODATA]");
+        UNIT_ASSERT_VALUES_EQUAL(0, readRequests);
+        UNIT_ASSERT_VALUES_EQUAL(2, describeRequests);
+    } else {
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            S_OK,
+            response->GetStatus(),
+            response->GetErrorReason());
+        UNIT_ASSERT_VALUES_EQUAL(1, readRequests);
+        UNIT_ASSERT_VALUES_EQUAL(1, describeRequests);
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -143,6 +236,35 @@ private:
 
 Y_UNIT_TEST_SUITE(TPartitionCheckRangeTest)
 {
+    Y_UNIT_TEST(ShouldReadAfterAllParallelIntegrityChecksSucceed)
+    {
+        TestParallelIntegrityChecks(false);
+    }
+
+    Y_UNIT_TEST(ShouldReportParallelIntegrityFailuresInRequestOrder)
+    {
+        TestParallelIntegrityChecks(true);
+    }
+
+    Y_UNIT_TEST(ShouldReadWhenRangeReferencesNoBlobs)
+    {
+        auto runtime = PrepareTestActorRuntime(CheckRangeConfig());
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+
+        runtime->ClearCounters();
+        const auto response = partition.CheckRange("id", 0, 1);
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            runtime->GetCounter(TEvBlobStorage::EvCheckIntegrity));
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            runtime->GetCounter(TEvService::EvReadBlocksLocalRequest));
+        const auto& checksums = response->Record.GetDiskChecksums().GetData();
+        UNIT_ASSERT_VALUES_EQUAL(1, checksums.size());
+        UNIT_ASSERT_VALUES_EQUAL(BlockChecksum(0), checksums[0]);
+    }
+
     Y_UNIT_TEST(ShouldCheckIntegrityOfEachBlobBeforeReading)
     {
         auto runtime = PrepareTestActorRuntime(CheckRangeConfig());

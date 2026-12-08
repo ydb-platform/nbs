@@ -8,6 +8,7 @@
 #include <contrib/ydb/core/base/blobstorage.h>
 
 #include <util/generic/hash_set.h>
+#include <util/generic/map.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 #include <util/string/builder.h>
@@ -27,15 +28,8 @@ namespace {
 
 using TCheckIntegrityResult = TEvBlobStorage::TEvCheckIntegrityResult;
 
-struct TBlobToCheck
-{
-    TLogoBlobID BlobId;
-    ui32 GroupId = 0;
-};
-
 struct TFailedBlob
 {
-    TLogoBlobID BlobId;
     bool IsLost = false;
     TString Description;
 };
@@ -90,9 +84,9 @@ class TPartitionCheckRangeActor final: public TCheckRangeActor
 private:
     const TDuration BlobStorageAsyncRequestTimeout;
 
-    TVector<TBlobToCheck> BlobsToCheck;
-    size_t CheckedBlobCount = 0;
-    TVector<TFailedBlob> FailedBlobs;
+    TVector<TLogoBlobID> BlobIds;
+    size_t PendingChecks = 0;
+    TMap<size_t, TFailedBlob> FailedBlobs;
 
 public:
     TPartitionCheckRangeActor(
@@ -109,7 +103,6 @@ protected:
 
 private:
     void SendDescribeBlocksRequest(const TActorContext& ctx);
-    void CheckNextBlobIntegrity(const TActorContext& ctx);
     void ReplyWithStillReferencedFailedBlobs(
         const TActorContext& ctx,
         const NProto::TDescribeBlocksResponse& describeResponse);
@@ -195,34 +188,56 @@ void TPartitionCheckRangeActor::HandleDescribeBlocksResponse(
         return;
     }
 
-    BlobsToCheck.reserve(record.BlobPiecesSize());
-    for (const auto& blobPiece: record.GetBlobPieces()) {
-        BlobsToCheck.push_back(
-            {.BlobId = LogoBlobIDFromLogoBlobID(blobPiece.GetBlobId()),
-             .GroupId = blobPiece.GetBSGroupId()});
+    PendingChecks = record.BlobPiecesSize();
+    if (!PendingChecks) {
+        TCheckRangeActor::SendReadBlocksRequest(ctx);
+        return;
     }
 
-    CheckNextBlobIntegrity(ctx);
-}
-
-void TPartitionCheckRangeActor::CheckNextBlobIntegrity(const TActorContext& ctx)
-{
-    if (CheckedBlobCount < BlobsToCheck.size()) {
-        const auto& blob = BlobsToCheck[CheckedBlobCount];
+    BlobIds.reserve(PendingChecks);
+    for (size_t i = 0; i < PendingChecks; ++i) {
+        const auto& blobPiece = record.GetBlobPieces(i);
+        const auto blobId = LogoBlobIDFromLogoBlobID(blobPiece.GetBlobId());
+        BlobIds.push_back(blobId);
         const auto deadline = BlobStorageAsyncRequestTimeout
                                   ? ctx.Now() + BlobStorageAsyncRequestTimeout
                                   : TInstant::Max();
 
         SendToBSProxy(
             ctx,
-            blob.GroupId,
+            blobPiece.GetBSGroupId(),
             new TEvBlobStorage::TEvCheckIntegrity(
-                blob.BlobId,
+                blobId,
                 deadline,
                 NKikimrBlobStorage::AsyncRead,
-                true,   // singleLine
-                true    // omitDataInfoUnlessError
-                ));
+                true,    // singleLine
+                true),   // omitDataInfoUnlessError
+            i);
+    }
+}
+
+void TPartitionCheckRangeActor::HandleCheckIntegrityResult(
+    const TEvBlobStorage::TEvCheckIntegrityResult::TPtr& ev,
+    const TActorContext& ctx)
+{
+    const auto* msg = ev->Get();
+    const auto blobIndex = ev->Cookie;
+    Y_ABORT_UNLESS(PendingChecks && blobIndex < BlobIds.size());
+
+    if (!IsHealthy(*msg)) {
+        LOG_ERROR_S(
+            ctx,
+            TBlockStoreComponents::PARTITION_WORKER,
+            LogTitle.GetWithTime()
+                << " blob integrity check failed for blob: "
+                << BlobIds[blobIndex] << " with error: " << msg->Print(false));
+
+        FailedBlobs[blobIndex] = {
+            .IsLost = IsLost(*msg),
+            .Description = DescribeFailedBlob(BlobIds[blobIndex], *msg)};
+    }
+
+    if (--PendingChecks) {
         return;
     }
 
@@ -234,31 +249,6 @@ void TPartitionCheckRangeActor::CheckNextBlobIntegrity(const TActorContext& ctx)
     }
 
     TCheckRangeActor::SendReadBlocksRequest(ctx);
-}
-
-void TPartitionCheckRangeActor::HandleCheckIntegrityResult(
-    const TEvBlobStorage::TEvCheckIntegrityResult::TPtr& ev,
-    const TActorContext& ctx)
-{
-    const auto* msg = ev->Get();
-    Y_DEBUG_ABORT_UNLESS(CheckedBlobCount < BlobsToCheck.size());
-    const auto& blobId = BlobsToCheck[CheckedBlobCount].BlobId;
-    ++CheckedBlobCount;
-
-    if (!IsHealthy(*msg)) {
-        LOG_ERROR_S(
-            ctx,
-            TBlockStoreComponents::PARTITION_WORKER,
-            LogTitle.GetWithTime()
-                << " blob integrity check failed: " << msg->Print(false));
-
-        FailedBlobs.push_back(
-            {.BlobId = blobId,
-             .IsLost = IsLost(*msg),
-             .Description = DescribeFailedBlob(blobId, *msg)});
-    }
-
-    CheckNextBlobIntegrity(ctx);
 }
 
 void TPartitionCheckRangeActor::ReplyWithStillReferencedFailedBlobs(
@@ -273,8 +263,8 @@ void TPartitionCheckRangeActor::ReplyWithStillReferencedFailedBlobs(
 
     TVector<TString> failedBlobDescriptions;
     bool anyBlobLost = false;
-    for (const auto& failedBlob: FailedBlobs) {
-        if (referencedBlobIds.contains(failedBlob.BlobId)) {
+    for (const auto& [blobIndex, failedBlob]: FailedBlobs) {
+        if (referencedBlobIds.contains(BlobIds[blobIndex])) {
             failedBlobDescriptions.push_back(failedBlob.Description);
             anyBlobLost |= failedBlob.IsLost;
         }
