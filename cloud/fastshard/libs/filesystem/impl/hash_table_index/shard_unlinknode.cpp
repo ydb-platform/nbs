@@ -1,6 +1,6 @@
 #include "shard_impl.h"
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -82,7 +82,7 @@ NProto::TError THashTableIndexShardImpl::UnrefNode(
 {
     TNodeTableSlot slot{};
     ui64 slotNo = 0;
-    NProto::TNodeAttr attr;
+    NFileStore::NProto::TNodeAttr attr;
     auto error = Nodes.GetNodeForUpdate(
         nodeId,
         writeContext,
@@ -142,10 +142,11 @@ NProto::TError THashTableIndexShardImpl::UnrefNode(
     return {};
 }
 
-NProto::TUnlinkNodeResponse
-THashTableIndexShardImpl::UnlinkNode(NProto::TUnlinkNodeRequest request)
+NFileStore::NProto::TUnlinkNodeResponse
+THashTableIndexShardImpl::UnlinkNode(
+    NFileStore::NProto::TUnlinkNodeRequest request)
 {
-    NProto::TUnlinkNodeResponse response;
+    NFileStore::NProto::TUnlinkNodeResponse response;
     if (!CheckReady(response)) {
         return response;
     }
@@ -233,4 +234,4 @@ THashTableIndexShardImpl::UnlinkNode(NProto::TUnlinkNodeRequest request)
     return response;
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

@@ -16,7 +16,7 @@
 
 #include <sys/stat.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -52,7 +52,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
         auto s = CreateMemFileSystemShard(ShardNo, config);
 
         {
-            NProto::TGetNodeAttrRequest request;
+            NFileStore::NProto::TGetNodeAttrRequest request;
             request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName("f0");
             auto response = s->GetNodeAttr(request).GetValue();
@@ -93,7 +93,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
         //
 
         {
-            NProto::TGetNodeAttrRequest request;
+            NFileStore::NProto::TGetNodeAttrRequest request;
             request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName("f1");
             auto response = s->GetNodeAttr(request).GetValue();
@@ -118,7 +118,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
             // Create upon access
             //
 
-            NProto::TGetNodeAttrRequest request;
+            NFileStore::NProto::TGetNodeAttrRequest request;
             request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName("f0");
             auto response = s->GetNodeAttr(request).GetValue();
@@ -153,7 +153,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
             // Create upon access
             //
 
-            NProto::TGetNodeAttrBatchRequest request;
+            NFileStore::NProto::TGetNodeAttrBatchRequest request;
             request.SetNodeId(NFileSystem::RootNodeId);
             request.AddNames("f1");
             auto response = s->GetNodeAttrBatch(request).GetValue();
@@ -188,7 +188,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
             // Create upon access
             //
 
-            NProto::TCreateHandleRequest request;
+            NFileStore::NProto::TCreateHandleRequest request;
             request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName("f2");
             auto response = s->CreateHandle(request).GetValue();
@@ -231,7 +231,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
             constexpr ui32 Mode = 0444;
             constexpr ui64 Uid = 1111;
             constexpr ui64 Gid = 2222;
-            NProto::TCreateNodeRequest request;
+            NFileStore::NProto::TCreateNodeRequest request;
             request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName("f3");
             request.MutableFile()->SetMode(Mode);
@@ -270,7 +270,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
             // Nonexistent file - no op.
             //
 
-            NProto::TUnlinkNodeRequest request;
+            NFileStore::NProto::TUnlinkNodeRequest request;
             request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName("f4");
             auto response = s->UnlinkNode(request).GetValue();
@@ -287,7 +287,7 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
         }
 
         {
-            NProto::TWriteDataRequest request;
+            NFileStore::NProto::TWriteDataRequest request;
             request.SetHandle(handle);
             request.SetBuffer(TString(5_KB, 'x'));
             auto response = s->WriteData(request).GetValue();
@@ -307,4 +307,4 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
     }
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

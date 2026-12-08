@@ -2,7 +2,7 @@
 
 #include <silk/fibers/fiber.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 using NCloud::NFastShard::IDelayPolicyPtr;
 using NCloud::NFastShard::IStorageGroup;
@@ -100,4 +100,4 @@ NCloud::NFastShard::IStorageGroupPtr CreateNullStorageGroup(
         pageSize);
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

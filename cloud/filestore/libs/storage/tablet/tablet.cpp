@@ -21,7 +21,7 @@ IActorPtr CreateIndexTablet(
     ITraceSerializerPtr traceSerializer,
     TSystemCountersPtr systemCounters,
     NMetrics::IMetricsRegistryPtr metricsRegistry,
-    NFastShard::IServerPtr fastShardServer,
+    NFastShard::IFileSystemServerPtr fastShardServer,
     NFastShard::IFileSystemShardFactoryPtr fastShardFactory,
     IRdmaTabletRegistryPtr rdmaTabletRegistry,
     ITxReschedulerPtr txRescheduler)

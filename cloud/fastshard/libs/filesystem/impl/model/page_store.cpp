@@ -8,7 +8,7 @@
 
 #include <mutex>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 namespace {
 
@@ -775,4 +775,4 @@ IPageStorePtr CreateMemPageStore(const TPageStoreConfig& config)
     return std::make_shared<TMemPageStore>(config);
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

@@ -4,25 +4,28 @@
 
 #include <util/system/types.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class IEndpoint
+class IFileSystemEndpoint
 {
 public:
-    virtual ~IEndpoint() = default;
+    virtual ~IFileSystemEndpoint() = default;
 
-    virtual NProtoSrv::TResponse Send(const NProtoSrv::TRequest& req) = 0;
+    virtual NProto::NFastShard::NFileSystem::TResponse Send(
+        const NProto::NFastShard::NFileSystem::TRequest& req) = 0;
 };
 
 // Async TCP client for the fastshard server.
 // Uses silk's non-blocking poll + io_uring under the hood.
 // Must be called from a silk fiber context.
-class TClient
+class TFileSystemClient
 {
 public:
-    std::shared_ptr<IEndpoint> Connect(const TString& host, ui16 port);
+    std::shared_ptr<IFileSystemEndpoint> Connect(
+        const TString& host,
+        ui16 port);
 };
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

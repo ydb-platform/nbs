@@ -9,7 +9,6 @@
 
 using namespace NCloud;
 using namespace NFileStore;
-using namespace NFileStore::NStorage::NFastShard;
 using namespace NCloud::NFastShard;
 
 namespace {

@@ -17,8 +17,8 @@
 
 namespace NCloud::NFileStore {
 
-using namespace NStorage::NFastShard;
-using namespace NStorage::NFastShard::NProtoSrv;
+using namespace NCloud::NFastShard;
+using namespace NCloud::NProto::NFastShard::NFileSystem;
 using namespace NThreading;
 
 namespace {
@@ -84,7 +84,7 @@ class TEndpointPool: public TThrRefBase
 private:
     TLog Log;
     TAdaptiveLock Lock;
-    TDeque<IAsyncEndpointPtr> Endpoints;
+    TDeque<IFileSystemAsyncEndpointPtr> Endpoints;
     ui32 Generation = 0;
 
 public:
@@ -93,9 +93,9 @@ public:
     {}
 
 public:
-    IAsyncEndpointPtr Pop(ui32* generation)
+    IFileSystemAsyncEndpointPtr Pop(ui32* generation)
     {
-        IAsyncEndpointPtr e;
+        IFileSystemAsyncEndpointPtr e;
 
         with_lock (Lock) {
             *generation = Generation;
@@ -112,7 +112,7 @@ public:
         return e;
     }
 
-    void Push(IAsyncEndpointPtr e, ui32 generation)
+    void Push(IFileSystemAsyncEndpointPtr e, ui32 generation)
     {
         if (!e) {
             return;
@@ -157,14 +157,14 @@ private:
 
     const TString ActualFileSystemId;
     TLog Log;
-    std::shared_ptr<IAsyncClient> Client;
+    std::shared_ptr<IFileSystemAsyncClient> Client;
     TEndpointPoolPtr EndpointPool;
 
 public:
     TFileSystemTCPSideChannel(
             TString actualFileSystemId,
             TLog log,
-            std::shared_ptr<IAsyncClient> client)
+            std::shared_ptr<IFileSystemAsyncClient> client)
         : ActualFileSystemId(std::move(actualFileSystemId))
         , Log(std::move(log))
         , Client(std::move(client))
@@ -189,7 +189,7 @@ public:
             [
                 ep = EndpointPool,
                 generation
-            ] (const TFuture<IAsyncEndpointPtr>& f) {
+            ] (const TFuture<IFileSystemAsyncEndpointPtr>& f) {
                 // Copy instead of UnsafeExtractValue: this is a secondary
                 // subscriber (TryConnect already attached a logging
                 // subscriber to the same future). Moving the value out
@@ -217,14 +217,14 @@ public:
             << ", fileSystemId=" << ActualFileSystemId);
 
         ui32 generation = 0;
-        IAsyncEndpointPtr e = EndpointPool->Pop(&generation);
+        IFileSystemAsyncEndpointPtr e = EndpointPool->Pop(&generation);
 
         auto complete = [
             response = std::move(response),
             ep = EndpointPool,
             extractBody,
             onComplete = std::move(onComplete)
-        ](IAsyncEndpointPtr e, ui32 generation, TResponse r) mutable
+        ](IFileSystemAsyncEndpointPtr e, ui32 generation, TResponse r) mutable
         {
             TResp resp;
             bool dropEndpoint = false;
@@ -305,13 +305,13 @@ public:
             ep = EndpointPool,
             generation,
             weakPtr
-        ] (const TFuture<IAsyncEndpointPtr>& f) mutable {
+        ] (const TFuture<IFileSystemAsyncEndpointPtr>& f) mutable {
             // Copy instead of UnsafeExtractValue: this is a secondary
             // subscriber (TryConnect attached a logging subscriber to the
             // same future). Moving the value out races with the logging
             // callback when SetValue is still iterating callbacks on
             // another thread while Subscribe runs us synchronously here.
-            IAsyncEndpointPtr e = f.GetValue();
+            IFileSystemAsyncEndpointPtr e = f.GetValue();
 
             if (!e) {
                 if (auto self = weakPtr.lock()) {
@@ -359,7 +359,7 @@ public:
     }
 
 private:
-    TFuture<IAsyncEndpointPtr> TryConnect()
+    TFuture<IFileSystemAsyncEndpointPtr> TryConnect()
     {
         TString host;
         ui16 port = 0;
@@ -377,7 +377,7 @@ private:
             Log = Log,
             host = std::move(host),
             port = port
-        ] (const TFuture<IAsyncEndpointPtr>& f) {
+        ] (const TFuture<IFileSystemAsyncEndpointPtr>& f) {
             if (f.GetValue()) {
                 STORAGE_INFO("connected to host=" << host << ", port=" << port);
             } else {
@@ -439,14 +439,14 @@ private:
     TLog Log;
     const IProfileLogPtr ProfileLog;
     const ITimerPtr Timer;
-    std::shared_ptr<IAsyncClient> Client;
+    std::shared_ptr<IFileSystemAsyncClient> Client;
 
 public:
     TTCPSideChannel(
             ILoggingService& logging,
             IProfileLogPtr profileLog,
             ITimerPtr timer,
-            std::shared_ptr<IAsyncClient> client)
+            std::shared_ptr<IFileSystemAsyncClient> client)
         : Log(logging.CreateLog("TCP_SIDE_CHANNEL"))
         , ProfileLog(std::move(profileLog))
         , Timer(std::move(timer))
@@ -665,7 +665,7 @@ ISideChannelPtr CreateTCPSideChannel(
     ILoggingService& logging,
     IProfileLogPtr profileLog,
     ITimerPtr timer,
-    std::shared_ptr<IAsyncClient> client)
+    std::shared_ptr<IFileSystemAsyncClient> client)
 {
     return std::make_shared<TTCPSideChannel>(
         logging,

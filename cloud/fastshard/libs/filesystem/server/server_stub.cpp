@@ -1,12 +1,12 @@
 #include "server.h"
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class TServer: public IServer
+class TServer: public IFileSystemServer
 {
 public:
     explicit TServer(ui16 port)
@@ -38,9 +38,9 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-IServerPtr CreateServer(ui16 port)
+IFileSystemServerPtr CreateFileSystemServer(ui16 port)
 {
     return std::make_unique<TServer>(port);
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

@@ -1,13 +1,14 @@
 #include "shard_impl.h"
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProto::TDestroyHandleResponse THashTableIndexShardImpl::DestroyHandle(
-    NProto::TDestroyHandleRequest request)
+NFileStore::NProto::TDestroyHandleResponse
+THashTableIndexShardImpl::DestroyHandle(
+    NFileStore::NProto::TDestroyHandleRequest request)
 {
-    NProto::TDestroyHandleResponse response;
+    NFileStore::NProto::TDestroyHandleResponse response;
     if (!CheckReady(response)) {
         return response;
     }
@@ -37,7 +38,7 @@ NProto::TDestroyHandleResponse THashTableIndexShardImpl::DestroyHandle(
 
             TNodeTableSlot slot{};
             ui64 slotNo = 0;
-            NProto::TNodeAttr attr;
+            NFileStore::NProto::TNodeAttr attr;
             auto error = Nodes.GetNodeForUpdate(
                 nodeHandles.NodeId,
                 writeContext,
@@ -100,4 +101,4 @@ NProto::TDestroyHandleResponse THashTableIndexShardImpl::DestroyHandle(
     return response;
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

@@ -6,11 +6,11 @@
 
 #include <util/generic/string.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct IServer: public IStartable
+struct IFileSystemServer: public IStartable
 {
     // Register a shard under the given filesystem id. Requests with
     // matching FileSystemId will be routed to this shard.
@@ -24,8 +24,8 @@ struct IServer: public IStartable
     virtual void UnregisterShard(const TString& fileSystemId) = 0;
 };
 
-using IServerPtr = std::shared_ptr<IServer>;
+using IFileSystemServerPtr = std::shared_ptr<IFileSystemServer>;
 
-IServerPtr CreateServer(ui16 port);
+IFileSystemServerPtr CreateFileSystemServer(ui16 port);
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

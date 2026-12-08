@@ -10,7 +10,7 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 // inode table layout
@@ -42,8 +42,8 @@ static_assert(NodeSlotSize % alignof(TNodeTableSlot) == 0);
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProto::TNodeAttr Convert(const TNodeTableSlot& slot);
-TNodeTableSlot Convert(const NProto::TNodeAttr& attr);
+NFileStore::NProto::TNodeAttr Convert(const TNodeTableSlot& slot);
+TNodeTableSlot Convert(const NFileStore::NProto::TNodeAttr& attr);
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -81,13 +81,13 @@ public:
     NProto::TError UpdateNode(
         ui64 nodeId,
         ui32 flags,
-        const NProto::TSetNodeAttrRequest::TUpdate& update,
-        NProto::TNodeAttr* attr,
+        const NFileStore::NProto::TSetNodeAttrRequest::TUpdate& update,
+        NFileStore::NProto::TNodeAttr* attr,
         TVector<ui64>* pagesToDeallocate,
         TWriteContext& writeContext);
 
     NProto::TError PutNode(
-        const NProto::TNodeAttr& attr,
+        const NFileStore::NProto::TNodeAttr& attr,
         TWriteContext& writeContext);
 
     NProto::TError DeleteNode(
@@ -95,22 +95,24 @@ public:
         TWriteContext& writeContext,
         TNodeTableSlot* slot);
 
-    NProto::TError GetNodeForLookup(ui64 nodeId, NProto::TNodeAttr* attr) const;
+    NProto::TError GetNodeForLookup(
+        ui64 nodeId,
+        NFileStore::NProto::TNodeAttr* attr) const;
 
     NProto::TError GetNodeForUpdate(
         ui64 nodeId,
         TWriteContext& writeContext,
-        NProto::TNodeAttr* attr) const;
+        NFileStore::NProto::TNodeAttr* attr) const;
 
     NProto::TError GetNodeForUpdate(
         ui64 nodeId,
         TWriteContext& writeContext,
         TNodeTableSlot* slot,
         ui64* slotNo,
-        NProto::TNodeAttr* attr) const;
+        NFileStore::NProto::TNodeAttr* attr) const;
 
     [[nodiscard]] NProto::TError CollectStats(
         TFileSystemShardStats* stats) const;
 };
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

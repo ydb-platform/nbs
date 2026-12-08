@@ -1,14 +1,15 @@
 #include "shard_impl.h"
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProto::TAllocateDataResponse THashTableIndexShardImpl::AllocateData(
-    NProto::TAllocateDataRequest request)
+NFileStore::NProto::TAllocateDataResponse
+THashTableIndexShardImpl::AllocateData(
+    NFileStore::NProto::TAllocateDataRequest request)
 {
     Y_UNUSED(request);
     return {};
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

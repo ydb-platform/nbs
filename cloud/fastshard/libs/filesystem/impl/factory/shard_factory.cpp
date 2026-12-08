@@ -8,7 +8,7 @@
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 namespace {
 
@@ -63,4 +63,4 @@ IFileSystemShardFactoryPtr CreateFileSystemShardFactory(bool runtimeEnabled)
     return std::make_shared<TFileSystemShardFactory>(runtimeEnabled);
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

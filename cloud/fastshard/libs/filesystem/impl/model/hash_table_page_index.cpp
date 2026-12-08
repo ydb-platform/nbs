@@ -7,7 +7,7 @@
 #include <util/digest/city.h>
 #include <util/string/builder.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -413,4 +413,4 @@ NProto::TError TPageAllocator::CollectStats(
     return {};
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

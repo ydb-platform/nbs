@@ -24,7 +24,7 @@
 #include <cstdlib>
 #include <mutex>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 namespace {
 
@@ -162,4 +162,4 @@ void RegisterHashTableIndexShardBenchmarks(TString name, ui32 maxCpuCount)
         cpuCount);
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

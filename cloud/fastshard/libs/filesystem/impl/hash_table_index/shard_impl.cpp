@@ -9,7 +9,7 @@
 
 #include <util/string/cast.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 namespace {
 
@@ -480,4 +480,4 @@ NProto::TError THashTableIndexShardImpl::CheckReady() const
     return MakeError(E_INVALID_STATE, "detected incompatible format");
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

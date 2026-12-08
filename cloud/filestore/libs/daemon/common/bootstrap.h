@@ -89,7 +89,7 @@ protected:
     ITaskQueuePtr BackgroundThreadPool;
     IProfileLogPtr ProfileLog;
     IActorSystemPtr ActorSystem;
-    NStorage::NFastShard::IServerPtr FastShardServer;
+    NFastShard::IFileSystemServerPtr FastShardServer;
     NStorage::TRdmaTabletRegistryPtr RdmaTabletRegistry;
     NCloud::NStorage::NRdma::IClientPtr RdmaClient;
     NCloud::NStorage::IStatsFetcherPtr StatsFetcher;

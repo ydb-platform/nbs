@@ -19,19 +19,19 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 using NCloud::NFastShard::RecvAll;
 using NCloud::NFastShard::SendAll;
 
 using silk::FiberScheduler;
-using namespace NProtoSrv;
+using namespace NProto::NFastShard::NFileSystem;
 
 namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TEndpoint: IEndpoint
+struct TEndpoint: IFileSystemEndpoint
 {
     int Fd;
     bool Broken = false;
@@ -110,7 +110,9 @@ private:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-std::shared_ptr<IEndpoint> TClient::Connect(const TString& host, ui16 port)
+std::shared_ptr<IFileSystemEndpoint> TFileSystemClient::Connect(
+    const TString& host,
+    ui16 port)
 {
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
@@ -185,4 +187,4 @@ std::shared_ptr<IEndpoint> TClient::Connect(const TString& host, ui16 port)
     return nullptr;
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

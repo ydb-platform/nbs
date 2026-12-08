@@ -1,17 +1,18 @@
 #include "async_client.h"
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TAsyncClient::TAsyncClient() = default;
+TFileSystemAsyncClient::TFileSystemAsyncClient() = default;
 
-NThreading::TFuture<IAsyncEndpointPtr> TAsyncClient::Connect(
+NThreading::TFuture<IFileSystemAsyncEndpointPtr>
+TFileSystemAsyncClient::Connect(
     const TString& host,
     ui16 port)
 {
     Y_UNUSED(host, port);
-    return NThreading::MakeFuture<IAsyncEndpointPtr>(nullptr);
+    return NThreading::MakeFuture<IFileSystemAsyncEndpointPtr>(nullptr);
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

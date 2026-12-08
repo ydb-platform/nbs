@@ -1,13 +1,14 @@
 #include "shard_impl.h"
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProto::TCreateHandleResponse THashTableIndexShardImpl::CreateHandle(
-    NProto::TCreateHandleRequest request)
+NFileStore::NProto::TCreateHandleResponse
+THashTableIndexShardImpl::CreateHandle(
+    NFileStore::NProto::TCreateHandleRequest request)
 {
-    NProto::TCreateHandleResponse response;
+    NFileStore::NProto::TCreateHandleResponse response;
     if (!CheckReady(response)) {
         return response;
     }
@@ -25,8 +26,8 @@ NProto::TCreateHandleResponse THashTableIndexShardImpl::CreateHandle(
     lc.NodeId = request.GetNodeId();
 
     const ui32 flags = request.GetFlags();
-    const auto createFlag = NProto::TCreateHandleRequest::E_CREATE;
-    const auto exclFlag = NProto::TCreateHandleRequest::E_EXCLUSIVE;
+    const auto createFlag = NFileStore::NProto::TCreateHandleRequest::E_CREATE;
+    const auto exclFlag = NFileStore::NProto::TCreateHandleRequest::E_EXCLUSIVE;
 
     std::unique_lock l(Mutex);
 
@@ -40,7 +41,7 @@ NProto::TCreateHandleResponse THashTableIndexShardImpl::CreateHandle(
     wcg.Init();
 
     ui64 nodeId = request.GetNodeId();
-    NProto::TNodeAttr attr;
+    NFileStore::NProto::TNodeAttr attr;
     if (request.GetName().empty()) {
         auto error = Nodes.GetNodeForUpdate(nodeId, writeContext, &attr);
         if (HasError(error)) {
@@ -171,4 +172,4 @@ NProto::TCreateHandleResponse THashTableIndexShardImpl::CreateHandle(
     return response;
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

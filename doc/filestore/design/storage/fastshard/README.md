@@ -112,8 +112,8 @@ stays as is:
   `network-ssd-nonreplicated` and `network-ssd-io-m3` disks).
 
 In addition to the actor-system path there is an optional TCP side channel: the
-tablet registers its shard in `NFastShard::IServer`, which serves the same
-`IFileSystemShard` methods over a length-prefixed protobuf protocol
+tablet registers its shard in `NFastShard::IFileSystemServer`, which serves the
+same `IFileSystemShard` methods over a length-prefixed protobuf protocol
 (`server/protos/fastshard.proto`). The host and port are published through
 the filestore backend info. This optional side channel can be used to bypass
 actor system and interconnect for `ReadData` and `WriteData` requests

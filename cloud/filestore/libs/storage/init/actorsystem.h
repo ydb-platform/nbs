@@ -46,7 +46,7 @@ struct TActorSystemArgs
 
     NCloud::NStorage::IStatsFetcherPtr StatsFetcher;
 
-    NFastShard::IServerPtr FastShardServer;
+    NFastShard::IFileSystemServerPtr FastShardServer;
     NFastShard::IFileSystemShardFactoryPtr FastShardFactory;
 
     IRdmaTabletRegistryPtr RdmaTabletRegistry;

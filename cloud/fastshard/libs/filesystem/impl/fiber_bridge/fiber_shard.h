@@ -19,7 +19,7 @@
 
 #include <memory>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -160,7 +160,7 @@ private:
     }                                                                          \
     // FAST_SHARD_FB_DEFINE_METHOD
 
-    FAST_SHARD_PUBLIC_METHODS(FAST_SHARD_FB_DEFINE_METHOD, NProto)
+    FAST_SHARD_PUBLIC_METHODS(FAST_SHARD_FB_DEFINE_METHOD, NFileStore::NProto)
 
 #undef FAST_SHARD_FB_DEFINE_METHOD
 
@@ -326,7 +326,7 @@ public:
     }                                                                          \
     // FAST_SHARD_FB_DEFINE_METHOD
 
-    FAST_SHARD_PUBLIC_METHODS(FAST_SHARD_FB_DEFINE_METHOD, NProto)
+    FAST_SHARD_PUBLIC_METHODS(FAST_SHARD_FB_DEFINE_METHOD, NFileStore::NProto)
 
 #undef FAST_SHARD_FB_DEFINE_METHOD
 
@@ -381,4 +381,4 @@ public:
     }
 };
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

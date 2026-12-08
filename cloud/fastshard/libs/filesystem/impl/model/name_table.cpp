@@ -4,7 +4,7 @@
 
 #include <cloud/storage/core/libs/filesystem/error.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -155,4 +155,4 @@ NProto::TError TNameTable::GetForUpdate(
     return {};
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

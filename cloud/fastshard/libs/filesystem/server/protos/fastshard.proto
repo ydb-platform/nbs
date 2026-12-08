@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package NCloud.NFileStore.NStorage.NFastShard.NProtoSrv;
+package NCloud.NProto.NFastShard.NFileSystem;
 
 import "cloud/filestore/public/api/protos/data.proto";
 import "cloud/filestore/public/api/protos/locks.proto";

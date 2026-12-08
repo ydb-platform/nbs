@@ -1,6 +1,6 @@
 #include <cloud/fastshard/libs/filesystem/impl/bench/lib/hash_table_index_bench.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 namespace {
 
@@ -15,4 +15,4 @@ namespace {
 
 }   // namespace
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

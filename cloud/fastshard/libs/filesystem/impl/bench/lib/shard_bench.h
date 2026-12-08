@@ -6,7 +6,7 @@
 
 #include <functional>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -34,4 +34,4 @@ void RegisterShardBenchmarks(
     TShardFactory factory,
     ui32 cpuCount);
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

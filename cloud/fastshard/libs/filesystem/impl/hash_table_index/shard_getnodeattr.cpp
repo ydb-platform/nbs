@@ -1,14 +1,14 @@
 #include "shard_impl.h"
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProto::TGetNodeAttrBatchResponse
+NFileStore::NProto::TGetNodeAttrBatchResponse
 THashTableIndexShardImpl::GetNodeAttrBatch(
-    NProto::TGetNodeAttrBatchRequest request)
+    NFileStore::NProto::TGetNodeAttrBatchRequest request)
 {
-    NProto::TGetNodeAttrBatchResponse response;
+    NFileStore::NProto::TGetNodeAttrBatchResponse response;
     if (!CheckReady(response)) {
         return response;
     }
@@ -24,7 +24,7 @@ THashTableIndexShardImpl::GetNodeAttrBatch(
         lc.Name = name;
         lc.NodeId = request.GetNodeId();
 
-        NProto::TNodeAttr attr;
+        NFileStore::NProto::TNodeAttr attr;
         auto error = GetNodeAttr(lc, request.GetNodeId(), name, &attr);
         if (HasError(error)) {
             SILK_LOG(
@@ -47,7 +47,7 @@ NProto::TError THashTableIndexShardImpl::GetNodeAttr(
     TLoggingContext& lc,
     ui64 nodeId,
     const TString& name,
-    NProto::TNodeAttr* attr)
+    NFileStore::NProto::TNodeAttr* attr)
 {
     std::lock_guard g(Mutex);
 
@@ -64,10 +64,10 @@ NProto::TError THashTableIndexShardImpl::GetNodeAttr(
     return Nodes.GetNodeForLookup(nodeId, attr);
 }
 
-NProto::TGetNodeAttrResponse THashTableIndexShardImpl::GetNodeAttr(
-    NProto::TGetNodeAttrRequest request)
+NFileStore::NProto::TGetNodeAttrResponse THashTableIndexShardImpl::GetNodeAttr(
+    NFileStore::NProto::TGetNodeAttrRequest request)
 {
-    NProto::TGetNodeAttrResponse response;
+    NFileStore::NProto::TGetNodeAttrResponse response;
     if (!CheckReady(response)) {
         return response;
     }
@@ -84,7 +84,7 @@ NProto::TGetNodeAttrResponse THashTableIndexShardImpl::GetNodeAttr(
     lc.Name = request.GetName();
     lc.NodeId = request.GetNodeId();
 
-    NProto::TNodeAttr attr;
+    NFileStore::NProto::TNodeAttr attr;
     auto error =
         GetNodeAttr(lc, request.GetNodeId(), request.GetName(), &attr);
     if (HasError(error)) {
@@ -101,4 +101,4 @@ NProto::TGetNodeAttrResponse THashTableIndexShardImpl::GetNodeAttr(
     return response;
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

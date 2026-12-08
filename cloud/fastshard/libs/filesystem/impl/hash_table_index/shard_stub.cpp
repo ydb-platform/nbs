@@ -2,7 +2,7 @@
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -18,4 +18,4 @@ IFileSystemShardPtr CreateHashTableIndexFileSystemShard(
     return nullptr;
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

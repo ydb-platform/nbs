@@ -2,7 +2,7 @@
 
 #include <sys/stat.h>
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 namespace {
 
@@ -12,9 +12,9 @@ auto CreateAttrs(ui64 id, ui32 mode, ui64 size, ui64 uid, ui64 gid)
 {
     ui64 now = MicroSeconds();
 
-    NProto::TNodeAttr attrs;
+    NFileStore::NProto::TNodeAttr attrs;
     attrs.SetId(id);
-    attrs.SetType(NProto::E_REGULAR_NODE);
+    attrs.SetType(NFileStore::NProto::E_REGULAR_NODE);
     attrs.SetMode(S_IFREG | mode);
     attrs.SetATime(now);
     attrs.SetMTime(now);
@@ -38,7 +38,7 @@ NProto::TError THashTableIndexShardImpl::CreateNodeImpl(
     ui64 uid,
     ui64 gid,
     TWriteContext& writeContext,
-    NProto::TNodeAttr* attr)
+    NFileStore::NProto::TNodeAttr* attr)
 {
     ui64 nodeId = 0;
     auto error = SuperBlock.AllocateNodeId(writeContext, &nodeId);
@@ -81,10 +81,11 @@ NProto::TError THashTableIndexShardImpl::CreateNodeImpl(
     return {};
 }
 
-NProto::TCreateNodeResponse
-THashTableIndexShardImpl::CreateNode(NProto::TCreateNodeRequest request)
+NFileStore::NProto::TCreateNodeResponse
+THashTableIndexShardImpl::CreateNode(
+    NFileStore::NProto::TCreateNodeRequest request)
 {
-    NProto::TCreateNodeResponse response;
+    NFileStore::NProto::TCreateNodeResponse response;
     if (!CheckReady(response)) {
         return response;
     }
@@ -109,7 +110,7 @@ THashTableIndexShardImpl::CreateNode(NProto::TCreateNodeRequest request)
     TWriteContext writeContext;
     TWriteContextGuard wcg(writeContext, *PageStore);
 
-    NProto::TNodeAttr attr;
+    NFileStore::NProto::TNodeAttr attr;
     NProto::TError error;
     {
         std::lock_guard g(Mutex);
@@ -160,4 +161,4 @@ THashTableIndexShardImpl::CreateNode(NProto::TCreateNodeRequest request)
     return response;
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard

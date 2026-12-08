@@ -1,6 +1,6 @@
 #include "shard_impl.h"
 
-namespace NCloud::NFileStore::NStorage::NFastShard {
+namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -8,28 +8,33 @@ namespace NCloud::NFileStore::NStorage::NFastShard {
 // Ok to keep xattr API unsupported in prototype.
 //
 
-NProto::TRemoveNodeXAttrResponse THashTableIndexShardImpl::RemoveNodeXAttr(
-    NProto::TRemoveNodeXAttrRequest request)
+NFileStore::NProto::TRemoveNodeXAttrResponse
+THashTableIndexShardImpl::RemoveNodeXAttr(
+    NFileStore::NProto::TRemoveNodeXAttrRequest request)
 {
-    return NotImplemented<NProto::TRemoveNodeXAttrResponse>(request);
+    return NotImplemented<NFileStore::NProto::TRemoveNodeXAttrResponse>(
+        request);
 }
 
-NProto::TGetNodeXAttrResponse THashTableIndexShardImpl::GetNodeXAttr(
-    NProto::TGetNodeXAttrRequest request)
+NFileStore::NProto::TGetNodeXAttrResponse
+THashTableIndexShardImpl::GetNodeXAttr(
+    NFileStore::NProto::TGetNodeXAttrRequest request)
 {
-    return NotImplemented<NProto::TGetNodeXAttrResponse>(request);
+    return NotImplemented<NFileStore::NProto::TGetNodeXAttrResponse>(request);
 }
 
-NProto::TSetNodeXAttrResponse THashTableIndexShardImpl::SetNodeXAttr(
-    NProto::TSetNodeXAttrRequest request)
+NFileStore::NProto::TSetNodeXAttrResponse
+THashTableIndexShardImpl::SetNodeXAttr(
+    NFileStore::NProto::TSetNodeXAttrRequest request)
 {
-    return NotImplemented<NProto::TSetNodeXAttrResponse>(request);
+    return NotImplemented<NFileStore::NProto::TSetNodeXAttrResponse>(request);
 }
 
-NProto::TListNodeXAttrResponse THashTableIndexShardImpl::ListNodeXAttr(
-    NProto::TListNodeXAttrRequest request)
+NFileStore::NProto::TListNodeXAttrResponse
+THashTableIndexShardImpl::ListNodeXAttr(
+    NFileStore::NProto::TListNodeXAttrRequest request)
 {
-    return NotImplemented<NProto::TListNodeXAttrResponse>(request);
+    return NotImplemented<NFileStore::NProto::TListNodeXAttrResponse>(request);
 }
 
-}   // namespace NCloud::NFileStore::NStorage::NFastShard
+}   // namespace NCloud::NFastShard
