@@ -8,25 +8,47 @@ import "cloud/storage/core/protos/media.proto";
 
 ////////////////////////////////////////////////////////////////////////////////
 
-message TLatencySliThreshold
+//
+// Latency SLI configuration
+//
+
+message TLatencySli
 {
+    // Tracked operations
     enum EOperation
     {
         READ = 0;
         WRITE = 1;
     }
 
-    optional NCloud.NProto.EStorageMediaKind MediaKind = 1;
-    optional EOperation Operation = 2;
-    // Original request size, in bytes, in [StartBytes, EndBytes).
-    optional uint64 StartBytes = 3;
-    optional uint64 EndBytes = 4;
-    optional uint64 ThresholdUs = 5;
+    // Limit in microseconds for request sizes in [StartBytes, EndBytes).
+    message TRange
+    {
+        optional uint64 StartBytes = 1;
+        optional uint64 EndBytes = 2;
+        optional uint64 ThresholdUs = 3;
+    }
+
+    // Configuration for a single operation (of a single media kind).
+    message TOperationThresholds
+    {
+        optional EOperation Operation = 1;
+        repeated TRange Ranges = 2;
+    }
+
+    // Configuration for a single media kind.
+    // Ranges from Thresholds entries with the same Operation are combined.
+    message TMediaThresholds
+    {
+        optional NCloud.NProto.EStorageMediaKind MediaKind = 1;
+        repeated TOperationThresholds Thresholds = 2;
+    }
 }
 
-// Latency SLI settings for all media kinds. Static-only; read at startup.
+// Configuration for all media kinds.
+// Thresholds from Media entries with the same MediaKind are combined.
 message TLatencySliConfig
 {
     optional bool Enabled = 1;
-    repeated TLatencySliThreshold Thresholds = 2;
+    repeated TLatencySli.TMediaThresholds Media = 2;
 }

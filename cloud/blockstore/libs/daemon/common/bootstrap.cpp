@@ -881,10 +881,10 @@ void TBootstrapBase::InitDbgConfigs()
     ConfigInitializer->InitRdmaConfig();
     ConfigInitializer->InitDiskRegistryProxyConfig();
     ConfigInitializer->InitDiagnosticsConfig();
-    ConfigInitializer->InitLatencySliConfig();
     ConfigInitializer->InitDiscoveryConfig();
     ConfigInitializer->InitSpdkEnvConfig();
     ConfigInitializer->InitCellsConfig();
+    ConfigInitializer->InitLatencySliConfig();
 
     // Select local inputs before tracing and transport initialization use them.
     SetBootstrapConfig({

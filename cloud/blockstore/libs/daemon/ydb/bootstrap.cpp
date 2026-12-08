@@ -486,7 +486,6 @@ void TBootstrapYdb::InitConfigs()
     ConfigInitializer->InitStorageConfig();
     ConfigInitializer->InitDiskRegistryProxyConfig();
     ConfigInitializer->InitDiagnosticsConfig();
-    ConfigInitializer->InitLatencySliConfig();
     ConfigInitializer->InitStatsUploadConfig();
     ConfigInitializer->InitDiscoveryConfig();
     ConfigInitializer->InitSpdkEnvConfig();
@@ -499,6 +498,7 @@ void TBootstrapYdb::InitConfigs()
     ConfigInitializer->InitCellsConfig();
     ConfigInitializer->InitLocalNVMeConfig();
     ConfigInitializer->InitVolumeThrottlingConfig();
+    ConfigInitializer->InitLatencySliConfig();
 }
 
 void TBootstrapYdb::InitSpdk()
