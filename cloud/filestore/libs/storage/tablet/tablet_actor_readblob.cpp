@@ -70,6 +70,62 @@ struct TReadBlobRequest
 
 ////////////////////////////////////////////////////////////////////////////////
 
+TResultOrError<TCompressedBlocksReadPlan> PlanCompressedBlocksRead(
+    const NCloud::NProto::TBlobCompressionInfo& compressionInfo,
+    ui32 blobSize,
+    ui32 blockSize,
+    TVector<TReadBlob::TBlock> blocks)
+{
+    TCompressedBlocksReadPlan compressed;
+    compressed.Blocks = std::move(blocks);
+    SortBy(
+        compressed.Blocks,
+        [] (const auto& block) { return block.BlobOffset; });
+
+    compressed.Ranges.reserve(compressed.Blocks.size());
+    for (const auto& block: compressed.Blocks) {
+        compressed.Ranges.push_back({
+            static_cast<ui64>(block.BlobOffset) * blockSize,
+            blockSize});
+    }
+
+    auto plan = PlanCompressedBlobRead(
+        compressionInfo,
+        blobSize,
+        blockSize,
+        compressed.Ranges);
+    if (HasError(plan)) {
+        return plan.GetError();
+    }
+    compressed.Plan = plan.ExtractResult();
+
+    return compressed;
+}
+
+void AddBlockRanges(
+    ui64 commitId,
+    const TVector<TReadBlob::TBlock>& blocks,
+    ui32 blockSize,
+    NProto::TProfileLogRequestInfo& profileLogRequest)
+{
+    for (size_t first = 0, i = 1; i <= blocks.size(); ++i) {
+        if (i < blocks.size()
+                && blocks[i].BlockOffset == blocks[i - 1].BlockOffset + 1)
+        {
+            continue;
+        }
+
+        AddRange(
+            commitId,
+            static_cast<ui64>(blocks[first].BlockOffset) * blockSize,
+            static_cast<ui64>(i - first) * blockSize,
+            profileLogRequest);
+        first = i;
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 TString DumpBlobIds(const TVector<TReadBlobRequest>& requests)
 {
     TStringStream out;
@@ -467,24 +523,11 @@ void TIndexTabletActor::HandleReadBlob(
         ui32 blocksCount = blob.Blocks.size();
 
         if (blob.CompressionInfo) {
-            TCompressedBlocksReadPlan compressed;
-            compressed.Blocks = std::move(blob.Blocks);
-            SortBy(
-                compressed.Blocks,
-                [] (const auto& block) { return block.BlobOffset; });
-
-            compressed.Ranges.reserve(compressed.Blocks.size());
-            for (const auto& block: compressed.Blocks) {
-                compressed.Ranges.push_back({
-                    static_cast<ui64>(block.BlobOffset) * blockSize,
-                    blockSize});
-            }
-
-            auto plan = PlanCompressedBlobRead(
+            auto plan = PlanCompressedBlocksRead(
                 *blob.CompressionInfo,
                 blob.BlobId.BlobSize(),
                 blockSize,
-                compressed.Ranges);
+                std::move(blob.Blocks));
             if (HasError(plan)) {
                 auto message = ReportBlobDecompressionError(TStringBuilder()
                     << LogTag << " blob " << blobId << ": "
@@ -504,27 +547,15 @@ void TIndexTabletActor::HandleReadBlob(
                 return;
             }
 
-            compressed.Plan = plan.ExtractResult();
+            auto compressed = plan.ExtractResult();
+
+            AddBlockRanges(
+                blob.BlobId.CommitId(),
+                compressed.Blocks,
+                blockSize,
+                profileLogRequest);
 
             auto queries = MakeGetQueries(compressed.Plan, blobId);
-
-            const auto& blocks = compressed.Blocks;
-            for (size_t first = 0, i = 1; i <= blocks.size(); ++i) {
-                if (i < blocks.size()
-                        && blocks[i].BlockOffset
-                            == blocks[i - 1].BlockOffset + 1)
-                {
-                    continue;
-                }
-
-                AddRange(
-                    blob.BlobId.CommitId(),
-                    static_cast<ui64>(blocks[first].BlockOffset) * blockSize,
-                    static_cast<ui64>(i - first) * blockSize,
-                    profileLogRequest);
-                first = i;
-            }
-
             auto request =
                 createGetRequest(queries.Items, queries.Size, blob);
             requests.emplace_back(
