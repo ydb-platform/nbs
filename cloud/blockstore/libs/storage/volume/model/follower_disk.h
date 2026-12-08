@@ -112,6 +112,13 @@ struct TFollowerDiskInfo
         Error = 50,
     };
 
+    enum class ECopyMode : ui32
+    {
+        Full = 0,
+        // Copy only blocks owned by the source overlay, including explicit zeros.
+        Overlay = 1,
+    };
+
     TLeaderFollowerLink Link;
     TInstant CreatedAt;
     EState State = EState::None;
@@ -119,6 +126,7 @@ struct TFollowerDiskInfo
         NProto::EStorageMediaKind::STORAGE_MEDIA_DEFAULT;
     std::optional<ui64> MigratedBytes;
     TString ErrorMessage;
+    ECopyMode CopyMode = ECopyMode::Full;
 
     bool IsCopyInProgress() const;
     TString Describe() const;

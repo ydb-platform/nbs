@@ -88,6 +88,13 @@ public:
     {
         return {};
     }
+
+    // Copy only the blocks owned by the source overlay disk, including explicit
+    // zeros, and skip the blocks it inherits from its base disk.
+    [[nodiscard]] virtual bool CopyOnlyOwnedOverlayBlocks() const
+    {
+        return false;
+    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -301,6 +308,8 @@ private:
     void ScheduleRangeMigration(const NActors::TActorContext& ctx);
     void StartRangeMigration(const NActors::TActorContext& ctx);
     void MigrateRange(const NActors::TActorContext& ctx, TBlockRange64 range);
+    template <typename TCopyActor>
+    void StartRangeCopy(const NActors::TActorContext& ctx, TBlockRange64 range);
 
     void NotifyMigrationProgressIfNeeded(
         const NActors::TActorContext& ctx,

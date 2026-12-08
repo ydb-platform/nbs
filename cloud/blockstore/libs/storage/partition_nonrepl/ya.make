@@ -6,6 +6,7 @@ SRCS(
     agent_availability_monitoring_actor.cpp
     checksum_range.cpp
     config.cpp
+    copy_overlay_range.cpp
     copy_range.cpp
     get_device_for_range_companion.cpp
     direct_copy_range.cpp
