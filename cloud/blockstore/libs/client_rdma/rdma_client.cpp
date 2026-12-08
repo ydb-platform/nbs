@@ -118,6 +118,20 @@ void HandleResponseBuffer(
     handler.HandleError(error.GetCode(), error.GetMessage());
 }
 
+void CompleteRequest(TLog& Log, IRequestHandler& handler)
+{
+    auto error = SafeExecute<NProto::TError>(
+        [&]
+        {
+            handler.Complete();
+            return NProto::TError();
+        });
+
+    if (HasError(error)) {
+        STORAGE_ERROR("Exception in callback: " << FormatError(error));
+    }
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 template <typename TResponse>
@@ -852,9 +866,9 @@ void TRdmaDataEndpoint::HandleResponse(
     // the response buffer is valid only during this call, a reconnect may free
     // it right after, so only the completion, holding none of it, moves on
     TaskQueue->ExecuteSimple(
-        [context = std::move(req->Context)]
+        [context = std::move(req->Context), log = Log]() mutable
         {
-            static_cast<IRequestHandler&>(*context).Complete();
+            CompleteRequest(log, static_cast<IRequestHandler&>(*context));
         });
 }
 

@@ -507,6 +507,25 @@ Y_UNIT_TEST_SUITE(TRdmaClientTest)
             E_REJECTED,
             future.GetValue().GetError().GetCode());
     }
+
+    Y_UNIT_TEST(ShouldSurviveExceptionInResponseSubscriber)
+    {
+        TTestEnv env;
+        auto taskQueue = std::make_shared<TManualTaskQueue>();
+        env.TaskQueue = taskQueue;
+        auto endpoint = env.CreateDataEndpoint();
+
+        TVector<TString> blocks;
+        auto future = endpoint->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            MakeReadRequest(0, 1, blocks));
+        future.Subscribe([](const auto&) { ythrow yexception() << "test"; });
+
+        // a task must not let it out: ITask::Execute is noexcept
+        taskQueue->RunAll();
+
+        UNIT_ASSERT(future.HasValue());
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NClient
