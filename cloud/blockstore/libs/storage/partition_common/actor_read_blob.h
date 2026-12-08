@@ -76,7 +76,7 @@ public:
     void Bootstrap(const NActors::TActorContext& ctx);
 
 private:
-    TReadPlan GetQueries() const;
+    TResultOrError<TReadPlan> GetQueries() const;
 
     void SendGetRequest(const NActors::TActorContext& ctx);
     void NotifyCompleted(

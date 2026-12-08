@@ -25,6 +25,25 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Coalesces sorted, unique block offsets into uncompressed byte ranges.
+TVector<TBlobRange> MakeBlobRanges(
+    std::span<const ui16> blockOffsets,
+    ui32 blockSize)
+{
+    TVector<TBlobRange> ranges;
+    for (const ui16 blockOffset: blockOffsets) {
+        const ui64 offset = static_cast<ui64>(blockOffset) * blockSize;
+        if (ranges && ranges.back().Offset + ranges.back().Length == offset) {
+            ranges.back().Length += blockSize;
+        } else {
+            ranges.push_back({offset, blockSize});
+        }
+    }
+    return ranges;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 TError ValidateDecompressionBuffers(
     ui32 blockSize,
     const TRope& compressedData,
@@ -166,7 +185,10 @@ TResultOrError<TValidatedBlobRead> ValidateReadBlobInput(
             TStringBuilder() << "Block offset " << blockOffsets.back()
                              << " is outside the uncompressed blob");
     }
-    return TValidatedBlobRead{blockSize, layout.ExtractResult()};
+    return TValidatedBlobRead{
+        blockSize,
+        layout.ExtractResult(),
+        MakeBlobRanges(blockOffsets, blockSize)};
 }
 
 TResultOrError<TReadPlan> PlanReadBlob(
@@ -187,73 +209,35 @@ TResultOrError<TReadPlan> PlanReadBlob(
     if (HasError(read.GetError())) {
         return read.GetError();
     }
-    return PlanReadBlob(read.GetResult(), blobId, blockOffsets);
+    return PlanReadBlob(read.GetResult(), blobId);
 }
 
-TReadPlan PlanReadBlob(
+TResultOrError<TReadPlan> PlanReadBlob(
     const TValidatedBlobRead& read,
-    const NKikimr::TLogoBlobID& blobId,
-    std::span<const ui16> blockOffsets)
+    const NKikimr::TLogoBlobID& blobId)
 {
     const auto& layout = read.Layout;
 
-    // A query reads a run of adjacent chunks.
-    const size_t maxQueryCount =
-        Min<size_t>(blockOffsets.size(), layout.GetChunkCount());
-
+    // Each request range needs at most one query. A raw chunk can need several.
     TReadPlan plan;
-    plan.Queries.reserve(maxQueryCount);
-    plan.QueryBlockRanges.reserve(maxQueryCount);
+    plan.Queries.reserve(read.BlobRanges.size());
+    plan.QueryBlockRanges.reserve(read.BlobRanges.size());
 
-    std::optional<ui32> currentChunk;
-    for (const auto blockOffset: blockOffsets) {
-        const ui64 blockStart = static_cast<ui64>(blockOffset) * read.BlockSize;
-        if (blockStart >= layout.GetUncompressedSize()) {
-            continue;
-        }
-
-        const ui32 chunk = FindChunk(layout, currentChunk, blockStart);
-
-        if (!layout.IsRawChunk(chunk) && chunk == currentChunk) {
-            plan.QueryBlockRanges.back().End = blockOffset;
-            continue;
-        }
-
-        NKikimr::TEvBlobStorage::TEvGet::TQuery queryForThisBlockOffset;
-
-        const auto storedChunkSize =
-            SafeIntegerCast<ui32>(layout.GetStoredChunkLength(chunk));
-        const ui64 storedChunkOffset = layout.GetStoredChunkOffset(chunk);
-
-        if (layout.IsRawChunk(chunk)) {
-            const ui64 chunkOffset = layout.GetChunkOffset(chunk);
-            const ui64 blockOffsetInChunk = blockStart - chunkOffset;
-
-            queryForThisBlockOffset.Set(
+    const auto error = MapUncompressedBlobRangesToCompressedBlobRanges(
+        layout,
+        read.BlobRanges,
+        [&](TBlobRange uncompressed, TBlobRange compressed)
+        {
+            plan.Queries.emplace_back().Set(
                 blobId,
-                SafeIntegerCast<ui32>(storedChunkOffset + blockOffsetInChunk),
-                read.BlockSize);
-        } else {
-            queryForThisBlockOffset.Set(
-                blobId,
-                SafeIntegerCast<ui32>(storedChunkOffset),
-                storedChunkSize);
-        }
-
-        const bool adjacent =
-            plan.Queries &&
-            plan.Queries.back().Shift + plan.Queries.back().Size ==
-                queryForThisBlockOffset.Shift;
-
-        if (adjacent) {
-            plan.Queries.back().Size += queryForThisBlockOffset.Size;
-        } else {
-            plan.Queries.emplace_back(queryForThisBlockOffset);
-            plan.QueryBlockRanges.push_back(
-                TBlockRange32::MakeOneBlock(blockOffset));
-        }
-        plan.QueryBlockRanges.back().End = blockOffset;
-        currentChunk = chunk;
+                SafeIntegerCast<ui32>(compressed.Offset),
+                SafeIntegerCast<ui32>(compressed.Length));
+            plan.QueryBlockRanges.push_back(TBlockRange32::WithLength(
+                SafeIntegerCast<ui32>(uncompressed.Offset / read.BlockSize),
+                SafeIntegerCast<ui32>(uncompressed.Length / read.BlockSize)));
+        });
+    if (HasError(error)) {
+        return error;
     }
 
     return plan;
@@ -299,53 +283,44 @@ TError DecompressBlob(
     }
 
     const auto& layout = read.Layout;
-    TStoredChunkReader reader(layout, compressedData);
 
-    std::optional<ui32> currentChunk;
-    TStringBuf chunkData;
-    for (size_t i = 0; i < blockOffsets.size(); ++i) {
-        const ui64 blockStart =
-            static_cast<ui64>(blockOffsets[i]) * read.BlockSize;
-        if (blockStart >= layout.GetUncompressedSize()) {
-            return MakeError(
-                E_REJECTED,
-                TStringBuilder() << "Block offset " << blockOffsets[i]
-                                 << " is outside the uncompressed blob");
-        }
-
-        const ui32 chunk = FindChunk(layout, currentChunk, blockStart);
-
-        const bool needToReadData =
-            layout.IsRawChunk(chunk) || chunk != currentChunk;
-        if (needToReadData) {
-            TResultOrError<TStringBuf> readResult =
-                layout.IsRawChunk(chunk) ? reader.ReadRawBytes(read.BlockSize)
-                                         : reader.ReadChunk(chunk);
-            if (HasError(readResult.GetError())) {
-                return MakeError(E_REJECTED, readResult.GetError().GetMessage());
-            }
-            chunkData = readResult.GetResult();
-            currentChunk = chunk;
-        }
-
-        const ui64 offsetInChunk = blockStart - layout.GetChunkOffset(chunk);
-        const char* block = layout.IsRawChunk(chunk)
-                                ? chunkData.data()
-                                : chunkData.data() + offsetInChunk;
-
-        if (blockChecksums) {
-            blockChecksums->push_back(
-                ComputeDefaultDigest({block, read.BlockSize}));
-        }
-
-        std::memcpy(
-            const_cast<char*>(outputBuffers[i].Data()),
-            block,
-            read.BlockSize);
+    ui64 validatedBytes = 0;
+    for (const auto& range: read.BlobRanges) {
+        validatedBytes += range.Length;
+    }
+    TConstArrayRef<TBlobRange> ranges = read.BlobRanges;
+    TVector<TBlobRange> subsetRanges;
+    if (validatedBytes != blockOffsets.size() * ui64(read.BlockSize)) {
+        // Repair mode can read a subset of the validated request.
+        subsetRanges = MakeBlobRanges(blockOffsets, read.BlockSize);
+        ranges = subsetRanges;
     }
 
-    if (reader.GetRemainingBytes() != 0) {
-        return MakeError(E_REJECTED, "Unexpected compressed data after chunks");
+    size_t blockIndex = 0;
+    auto putPieceIntoSgList = [&](size_t, ui64, TStringBuf piece)
+    {
+        for (size_t offset = 0; offset < piece.size(); offset += read.BlockSize)
+        {
+            const char* block = piece.data() + offset;
+            if (blockChecksums) {
+                blockChecksums->push_back(
+                    ComputeDefaultDigest({block, read.BlockSize}));
+            }
+            std::memcpy(
+                const_cast<char*>(outputBuffers[blockIndex].Data()),
+                block,
+                read.BlockSize);
+            ++blockIndex;
+        }
+    };
+
+    const auto error = NCloud::DecompressBlob(
+        layout,
+        compressedData,
+        ranges,
+        putPieceIntoSgList);
+    if (HasError(error)) {
+        return MakeError(E_REJECTED, error.GetMessage());
     }
     return {};
 }

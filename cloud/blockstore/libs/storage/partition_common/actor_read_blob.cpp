@@ -125,15 +125,12 @@ void TReadBlobActor::Bootstrap(const TActorContext& ctx)
     SendGetRequest(ctx);
 }
 
-TReadPlan TReadBlobActor::GetQueries() const
+TResultOrError<TReadPlan> TReadBlobActor::GetQueries() const
 {
     using TEvGetQuery = TEvBlobStorage::TEvGet::TQuery;
 
     if (ValidatedCompressedRead) {
-        return PlanReadBlob(
-            *ValidatedCompressedRead,
-            Request->BlobId,
-            Request->BlobOffsets);
+        return PlanReadBlob(*ValidatedCompressedRead, Request->BlobId);
     }
 
     size_t blocksCount = Request->BlobOffsets.size();
@@ -165,7 +162,16 @@ TReadPlan TReadBlobActor::GetQueries() const
 
 void TReadBlobActor::SendGetRequest(const TActorContext& ctx)
 {
-    auto plan = GetQueries();
+    auto [plan, error] = GetQueries();
+    if (HasError(error)) {
+        ReplyError(
+            ctx,
+            error.GetMessage(),
+            EErrorSource::ContractViolation,
+            nullptr);
+        return;
+    }
+
     Queries = std::move(plan.Queries);
     QueryBlockRanges = std::move(plan.QueryBlockRanges);
     using TQuery = TEvBlobStorage::TEvGet::TQuery;

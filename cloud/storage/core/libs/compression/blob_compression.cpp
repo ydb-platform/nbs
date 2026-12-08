@@ -521,18 +521,40 @@ TResultOrError<TStringBuf> TStoredChunkReader::ReadChunk(ui32 chunk)
     return TStringBuf(Decoded.Data(), Decoded.Size());
 }
 
-TResultOrError<TStringBuf> TStoredChunkReader::ReadRawBytes(ui64 readSize)
+TResultOrError<TStringBuf>
+TStoredChunkReader::ReadRawBlocks(ui32 chunk, ui64 offsetInChunk, ui64 size)
 {
-    if (readSize > RemainingBytes) {
+    if (chunk >= Layout.GetChunkCount()) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "invalid chunk " << chunk << " of "
+                             << Layout.GetChunkCount());
+    }
+    if (!Layout.IsRawChunk(chunk)) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "chunk " << chunk << " is compressed");
+    }
+
+    const ui64 chunkSize = Layout.GetChunkLength(chunk);
+    if (!size || offsetInChunk >= chunkSize || size > chunkSize - offsetInChunk)
+    {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "invalid raw range in chunk " << chunk
+                             << ": offset " << offsetInChunk << ", size "
+                             << size << ", chunk size " << chunkSize);
+    }
+    if (size > RemainingBytes) {
         return MakeError(
             E_ARGUMENT,
             TStringBuilder()
-                << "Trying to read " << readSize << " raw bytes, though only "
+                << "Trying to read " << size << " raw bytes, though only "
                 << RemainingBytes << " bytes left in buffer");
     }
 
-    const auto stored = ExtractContiguous(Iter, readSize, Stored);
-    RemainingBytes -= readSize;
+    const auto stored = ExtractContiguous(Iter, size, Stored);
+    RemainingBytes -= size;
 
     return stored;
 }
