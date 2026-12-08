@@ -79,7 +79,6 @@ private:
 
 private:
     void InitLWTrace();
-    void InitConfig();
     void InitRdmaClient();
     void InitEndpoints();
     void InitNullEndpoints();

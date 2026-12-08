@@ -21,10 +21,11 @@ public:
 
     explicit TConfigInitializerServer(TOptionsServerPtr options);
 
-    void InitAppConfig();
+    void InitAppConfig() override;
 
 private:
     void ApplyServerAppConfig(const TString& text);
+    void SetupAppConfig();
 };
 
 }   // namespace NCloud::NFileStore::NDaemon

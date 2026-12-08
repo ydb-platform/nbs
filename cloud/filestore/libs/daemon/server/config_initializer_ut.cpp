@@ -507,6 +507,53 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
             }
         }
     }
+
+    Y_UNIT_TEST(ShouldApplyCmsConfigOverAppConfigFile)
+    {
+        NKikimrConfig::TAppConfig cmsConfig;
+        auto* namedConfig = cmsConfig.AddNamedConfigs();
+        namedConfig->SetName("Cloud.Filestore.ServerAppConfig");
+        namedConfig->SetConfig(R"(
+            ServerConfig {
+                Host: "cms"
+                Port: 1
+            }
+        )");
+
+        TTempDir dir;
+        const auto configPath = dir.Path() / "nfs-server.txt";
+        TOFStream(configPath.GetPath()).Write(R"(
+            ServerConfig {
+                Host: "file"
+                GrpcThreadsLimit: 7
+            }
+        )");
+
+        auto options = CreateOptions();
+        options->AppConfig = configPath.GetPath();
+        options->ServerPort = 1234;
+
+        auto ci = TConfigInitializerServer(std::move(options));
+        ci.InitAppConfig();
+        UNIT_ASSERT_VALUES_EQUAL("file", ci.ServerConfig->GetHost());
+        UNIT_ASSERT_VALUES_EQUAL(7, ci.ServerConfig->GetGrpcThreadsLimit());
+        UNIT_ASSERT_VALUES_EQUAL(1234, ci.ServerConfig->GetPort());
+
+        //
+        // The CMS config replaces the file as a whole, the options stay
+        //
+
+        const auto defaultThreadsLimit =
+            NServer::TServerConfig().GetGrpcThreadsLimit();
+        UNIT_ASSERT_VALUES_UNEQUAL(7, defaultThreadsLimit);
+
+        ci.ApplyCustomCMSConfigs(cmsConfig);
+        UNIT_ASSERT_VALUES_EQUAL("cms", ci.ServerConfig->GetHost());
+        UNIT_ASSERT_VALUES_EQUAL(
+            defaultThreadsLimit,
+            ci.ServerConfig->GetGrpcThreadsLimit());
+        UNIT_ASSERT_VALUES_EQUAL(1234, ci.ServerConfig->GetPort());
+    }
 }
 
 }   // namespace NCloud::NFileStore::NDaemon

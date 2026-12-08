@@ -23,10 +23,11 @@ public:
 
     explicit TConfigInitializerVhost(TOptionsVhostPtr options);
 
-    void InitAppConfig();
+    void InitAppConfig() override;
 
 private:
     void ApplyVHostAppConfig(const TString& text);
+    void SetupAppConfig();
 };
 
 }   // namespace NCloud::NFileStore::NDaemon

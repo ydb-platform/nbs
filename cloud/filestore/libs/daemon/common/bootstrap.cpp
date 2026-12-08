@@ -252,6 +252,7 @@ void TBootstrapCommon::InitCommonConfigs()
     Configs->InitDiagnosticsConfig();
     Configs->InitFeaturesConfig();
     Configs->InitRdmaConfig();
+    Configs->InitAppConfig();
 }
 
 void TBootstrapCommon::InitDiagnostics()
