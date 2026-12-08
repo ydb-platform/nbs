@@ -317,6 +317,19 @@ func TestLoadBackupFindsMetaByChunkMap(t *testing.T) {
 	require.Equal(t, []string{ChunkMapKey("snapshot"), key}, r.requestedKeys)
 }
 
+// A backup that does not exist or is still being copied has no chunk map.
+func TestLoadBackupWithoutChunkMap(t *testing.T) {
+	r := newFakeObjectReader()
+	_, err := Load(newTestContext(), r, LoadOptions{
+		Kind: protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
+		ID:   "snapshot",
+	})
+	require.ErrorContains(t, err, "is not complete or does not exist")
+	require.ErrorContains(t, err, ChunkMapKey("snapshot"))
+	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+	require.True(t, errors.IsSilent(err))
+}
+
 // A chunk map that names no key of the meta is not read further.
 func TestLoadBackupRejectsChunkMapWithoutMetaKey(t *testing.T) {
 	for _, tc := range []struct {

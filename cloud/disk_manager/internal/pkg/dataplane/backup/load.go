@@ -71,6 +71,21 @@ func Load(
 	chunkMapKey := ChunkMapKey(options.ID)
 	chunkMapObject, err := reader.GetObject(ctx, chunkMapKey)
 	if err != nil {
+		// S3 reports NoSuchKey as a silent non-retriable error. The copy
+		// writes the chunk map at its end, right before the meta.
+		if errors.Is(err, errors.NewEmptyNonRetriableError()) &&
+			errors.IsSilent(err) {
+
+			return nil, errors.NewSilentNonRetriableErrorf(
+				"backup %q is not complete or does not exist: "+
+					"chunk map %q is missing. "+
+					"Wait for the backup to finish and retry, or check "+
+					"the source ID and backup S3 configuration",
+				options.ID,
+				chunkMapKey,
+			)
+		}
+
 		return nil, err
 	}
 
@@ -97,21 +112,6 @@ func Load(
 
 	object, err := reader.GetObject(ctx, key)
 	if err != nil {
-		// S3 reports NoSuchKey as a silent non-retriable error. The meta
-		// is written last and marks completion of the backup.
-		if errors.Is(err, errors.NewEmptyNonRetriableError()) &&
-			errors.IsSilent(err) {
-
-			return nil, errors.NewSilentNonRetriableErrorf(
-				"backup %q is not complete or does not exist: "+
-					"completion metadata %q is missing. "+
-					"Wait for the backup to finish and retry, or check "+
-					"the source IDs and backup S3 configuration",
-				options.ID,
-				key,
-			)
-		}
-
 		return nil, err
 	}
 
