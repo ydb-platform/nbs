@@ -22,6 +22,7 @@ PEERDIR(
     cloud/fastshard/public/api/protos
 
     cloud/filestore/config
+    cloud/filestore/libs/storage/tablet/protos
     cloud/filestore/private/api/protos
     cloud/filestore/public/api/protos
 
