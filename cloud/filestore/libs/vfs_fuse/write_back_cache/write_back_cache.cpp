@@ -209,33 +209,7 @@ public:
         if (isDirect) {
             return ReadDataDirect(std::move(callContext), std::move(request));
         }
-        return ReadDataBuffered(std::move(callContext), std::move(request));
-    }
 
-    TFuture<NProto::TWriteDataResponse> WriteData(
-        TCallContextPtr callContext,
-        std::shared_ptr<NProto::TWriteDataRequest> request,
-        bool isDirect,
-        TFunctionRef<void()> onBypassCache)
-    {
-        if (State.IsDrained()) {
-            onBypassCache();
-            return Session->WriteData(
-                std::move(callContext),
-                std::move(request));
-        }
-        if (isDirect || State.IsDrainRequested()) {
-            onBypassCache();
-            return WriteDataDirect(std::move(callContext), std::move(request));
-        }
-
-        return WriteDataBuffered(std::move(callContext), std::move(request));
-    }
-
-    TFuture<NProto::TReadDataResponse> ReadDataBuffered(
-        TCallContextPtr callContext,
-        std::shared_ptr<NProto::TReadDataRequest> request)
-    {
         if (request->GetFileSystemId().empty()) {
             request->SetFileSystemId(callContext->FileSystemId);
         }
@@ -330,10 +304,23 @@ public:
         return future;
     }
 
-    TFuture<NProto::TWriteDataResponse> WriteDataBuffered(
+    TFuture<NProto::TWriteDataResponse> WriteData(
         TCallContextPtr callContext,
-        std::shared_ptr<NProto::TWriteDataRequest> request)
+        std::shared_ptr<NProto::TWriteDataRequest> request,
+        bool isDirect,
+        TFunctionRef<void()> onBypassCache)
     {
+        if (State.IsDrained()) {
+            onBypassCache();
+            return Session->WriteData(
+                std::move(callContext),
+                std::move(request));
+        }
+        if (isDirect || State.IsDrainRequested()) {
+            onBypassCache();
+            return WriteDataDirect(std::move(callContext), std::move(request));
+        }
+
         if (request->GetFileSystemId().empty()) {
             request->SetFileSystemId(callContext->FileSystemId);
         }
