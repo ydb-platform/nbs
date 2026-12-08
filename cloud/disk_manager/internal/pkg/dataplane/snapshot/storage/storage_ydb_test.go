@@ -2792,7 +2792,7 @@ func TestBackupChunkDeleteQueue(t *testing.T) {
 			deleteSnapshot(f, "snap1")
 			deleteSnapshot(f, "snap2")
 
-			got, err := f.storage.GetBackupChunksToDelete(f.ctx, 10)
+			got, err := f.storage.GetBackupChunksToDelete(f.ctx, "", 10)
 			require.NoError(t, err)
 			require.Equal(t, []string{queued}, got)
 
@@ -2810,9 +2810,61 @@ func TestBackupChunkDeleteQueue(t *testing.T) {
 			err = f.storage.BackupChunksDeleted(f.ctx, got)
 			require.NoError(t, err)
 
-			got, err = f.storage.GetBackupChunksToDelete(f.ctx, 10)
+			got, err = f.storage.GetBackupChunksToDelete(f.ctx, "", 10)
 			require.NoError(t, err)
 			require.Empty(t, got)
+		})
+	}
+}
+
+// Batches read after the last chunk of the previous batch cover the queue in
+// order, without gaps or repeats.
+func TestBackupChunkDeleteQueueReadsInBatches(t *testing.T) {
+	for _, testCase := range testCasesWithBackupsEnabled() {
+		t.Run(testCase.name, func(t *testing.T) {
+			f := createFixture(t, testCase.backupEnabled)
+			defer f.teardown()
+
+			useS3 := testCase.useS3
+
+			var queued []string
+			for i := 0; i < 5; i++ {
+				snapshotID := fmt.Sprintf("snap%v", i)
+				chunkID := createSnapshotWithChunk(f, snapshotID, useS3)
+				err := f.storage.EnqueueBackupChunks(
+					f.ctx,
+					snapshotID,
+					[]BackupChunkQueueEntry{{
+						SnapshotID:   snapshotID,
+						ChunkID:      chunkID,
+						StoredInS3:   useS3,
+						EncryptedDEK: []byte("dek"),
+					}},
+				)
+				require.NoError(t, err)
+				deleteSnapshot(f, snapshotID)
+				queued = append(queued, chunkID)
+			}
+
+			sort.Strings(queued)
+
+			var got []string
+			var batchSizes []int
+			after := ""
+			for {
+				batch, err := f.storage.GetBackupChunksToDelete(f.ctx, after, 2)
+				require.NoError(t, err)
+				if len(batch) == 0 {
+					break
+				}
+
+				got = append(got, batch...)
+				batchSizes = append(batchSizes, len(batch))
+				after = batch[len(batch)-1]
+			}
+
+			require.Equal(t, []int{2, 2, 1}, batchSizes)
+			require.Equal(t, queued, got)
 		})
 	}
 }
@@ -2854,7 +2906,7 @@ func TestBackupChunkDeleteQueueTakesFollowerChunksTableOfConfig(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			got, err := second.GetBackupChunksToDelete(f.ctx, 10)
+			got, err := second.GetBackupChunksToDelete(f.ctx, "", 10)
 			require.NoError(t, err)
 			require.Equal(t, []string{ofSecond}, got)
 		})
