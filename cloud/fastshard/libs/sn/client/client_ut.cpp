@@ -3,6 +3,7 @@
 #include <cloud/fastshard/libs/sn/iface/storage_node.h>
 #include <cloud/fastshard/libs/sn/server/server.h>
 #include <cloud/fastshard/libs/sn/testlib/fake_storage_node.h>
+#include <cloud/fastshard/libs/sn/testlib/fiber_test.h>
 #include <cloud/fastshard/libs/sn/testlib/silk_env.h>
 #include <cloud/fastshard/public/api/protos/device.pb.h>
 
@@ -15,6 +16,7 @@
 #include <library/cpp/testing/common/network.h>
 
 #include <util/datetime/base.h>
+#include <util/generic/scope.h>
 #include <util/generic/string.h>
 #include <util/string/cast.h>
 
@@ -188,439 +190,401 @@ ui32 RunBurst(IStorageNode& client, ui32 count)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TEST(ClientTest, AcquireDevicesRoundTrip)
+FIBER_TEST(ClientTest, AcquireDevicesRoundTrip)
 {
-    const int r = FiberScheduler::run(
-        +[](int*) noexcept -> int
-        {
-            TFixture fx;
+    TFixture fx;
 
-            NProto::TAcquireDevicesRequest req;
-            req.AddDeviceUUIDs("dev-a");
-            req.AddDeviceUUIDs("dev-b");
-            auto resp = fx.Client->AcquireDevices(fx.Ctx, std::move(req));
+    NProto::TAcquireDevicesRequest req;
+    req.AddDeviceUUIDs("dev-a");
+    req.AddDeviceUUIDs("dev-b");
+    auto resp = fx.Client->AcquireDevices(fx.Ctx, std::move(req));
 
-            EXPECT_FALSE(resp.HasError() && resp.GetError().GetCode())
-                << resp.GetError().GetMessage();
-            EXPECT_EQ(1u, fx.Storage->AcquireCalls.size());
-            EXPECT_EQ(2u, fx.Storage->AcquireCalls[0].DeviceUUIDsSize());
-            EXPECT_EQ("dev-a", fx.Storage->AcquireCalls[0].GetDeviceUUIDs(0));
-            EXPECT_EQ("dev-b", fx.Storage->AcquireCalls[0].GetDeviceUUIDs(1));
-            EXPECT_LT(0u, fx.Ctx.ExecCycles.load());
-            return 0;
-        },
-        0);
-    EXPECT_EQ(0, r);
+    ASSERT_FALSE(resp.HasError() && resp.GetError().GetCode())
+        << resp.GetError().GetMessage();
+    ASSERT_EQ(1u, fx.Storage->AcquireCalls.size());
+    ASSERT_EQ(2u, fx.Storage->AcquireCalls[0].DeviceUUIDsSize());
+    ASSERT_EQ("dev-a", fx.Storage->AcquireCalls[0].GetDeviceUUIDs(0));
+    ASSERT_EQ("dev-b", fx.Storage->AcquireCalls[0].GetDeviceUUIDs(1));
+    ASSERT_LT(0u, fx.Ctx.ExecCycles.load());
 }
 
-TEST(ClientTest, ReleaseDevicesRoundTrip)
+FIBER_TEST(ClientTest, ReleaseDevicesRoundTrip)
 {
-    const int r = FiberScheduler::run(
-        +[](int*) noexcept -> int
-        {
-            TFixture fx;
+    TFixture fx;
 
-            NProto::TReleaseDevicesRequest req;
-            req.AddDeviceUUIDs("dev-x");
-            auto resp = fx.Client->ReleaseDevices(fx.Ctx, std::move(req));
+    NProto::TReleaseDevicesRequest req;
+    req.AddDeviceUUIDs("dev-x");
+    auto resp = fx.Client->ReleaseDevices(fx.Ctx, std::move(req));
 
-            EXPECT_EQ(0u, resp.GetError().GetCode());
-            EXPECT_EQ(1u, fx.Storage->ReleaseCalls.size());
-            EXPECT_EQ(1u, fx.Storage->ReleaseCalls[0].DeviceUUIDsSize());
-            EXPECT_EQ("dev-x", fx.Storage->ReleaseCalls[0].GetDeviceUUIDs(0));
-            return 0;
-        },
-        0);
-    EXPECT_EQ(0, r);
+    ASSERT_EQ(0u, resp.GetError().GetCode());
+    ASSERT_EQ(1u, fx.Storage->ReleaseCalls.size());
+    ASSERT_EQ(1u, fx.Storage->ReleaseCalls[0].DeviceUUIDsSize());
+    ASSERT_EQ("dev-x", fx.Storage->ReleaseCalls[0].GetDeviceUUIDs(0));
 }
 
-TEST(ClientTest, ReadPagesRoundTrip)
+FIBER_TEST(ClientTest, ReadPagesRoundTrip)
 {
-    const int r = FiberScheduler::run(
-        +[](int*) noexcept -> int
-        {
-            TFixture fx;
+    TFixture fx;
 
-            //
-            // Preload the canned response before the client connects so
-            // the server-side dispatch returns exactly what the client
-            // should see back.
-            //
+    //
+    // Preload the canned response before the client connects so
+    // the server-side dispatch returns exactly what the client
+    // should see back.
+    //
 
-            auto* pg = fx.Storage->ReadResp.AddPageGroups();
-            pg->SetFirstPageNo(5);
-            pg->AddContent("page-content");
+    auto* pg = fx.Storage->ReadResp.AddPageGroups();
+    pg->SetFirstPageNo(5);
+    pg->AddContent("page-content");
 
-            NProto::TReadPagesRequest req;
-            req.SetDeviceUUID("dev-42");
-            auto* ref = req.AddPageGroupRefs();
-            ref->SetFirstPageNo(5);
-            ref->SetPageCount(2);
-            ref->SetPageSize(4096);
+    NProto::TReadPagesRequest req;
+    req.SetDeviceUUID("dev-42");
+    auto* ref = req.AddPageGroupRefs();
+    ref->SetFirstPageNo(5);
+    ref->SetPageCount(2);
+    ref->SetPageSize(4096);
 
-            auto resp = fx.Client->ReadPages(fx.Ctx, std::move(req));
+    auto resp = fx.Client->ReadPages(fx.Ctx, std::move(req));
 
-            EXPECT_EQ(0u, resp.GetError().GetCode());
-            EXPECT_EQ(1u, resp.PageGroupsSize());
-            EXPECT_EQ(5u, resp.GetPageGroups(0).GetFirstPageNo());
-            EXPECT_EQ("page-content", resp.GetPageGroups(0).GetContent(0));
+    ASSERT_EQ(0u, resp.GetError().GetCode());
+    ASSERT_EQ(1u, resp.PageGroupsSize());
+    ASSERT_EQ(5u, resp.GetPageGroups(0).GetFirstPageNo());
+    ASSERT_EQ("page-content", resp.GetPageGroups(0).GetContent(0));
 
-            EXPECT_EQ(1u, fx.Storage->ReadCalls.size());
-            EXPECT_EQ("dev-42", fx.Storage->ReadCalls[0].GetDeviceUUID());
-            EXPECT_EQ(1u, fx.Storage->ReadCalls[0].PageGroupRefsSize());
-            EXPECT_EQ(
-                5u,
-                fx.Storage->ReadCalls[0].GetPageGroupRefs(0).GetFirstPageNo());
-            EXPECT_EQ(
-                2u,
-                fx.Storage->ReadCalls[0].GetPageGroupRefs(0).GetPageCount());
-            EXPECT_EQ(
-                4096u,
-                fx.Storage->ReadCalls[0].GetPageGroupRefs(0).GetPageSize());
-            return 0;
-        },
-        0);
-    EXPECT_EQ(0, r);
+    ASSERT_EQ(1u, fx.Storage->ReadCalls.size());
+    ASSERT_EQ("dev-42", fx.Storage->ReadCalls[0].GetDeviceUUID());
+    ASSERT_EQ(1u, fx.Storage->ReadCalls[0].PageGroupRefsSize());
+    ASSERT_EQ(5u, fx.Storage->ReadCalls[0].GetPageGroupRefs(0).GetFirstPageNo());
+    ASSERT_EQ(2u, fx.Storage->ReadCalls[0].GetPageGroupRefs(0).GetPageCount());
+    ASSERT_EQ(4096u, fx.Storage->ReadCalls[0].GetPageGroupRefs(0).GetPageSize());
 }
 
-TEST(ClientTest, WriteLogRecordRoundTrip)
+FIBER_TEST(ClientTest, WriteLogRecordRoundTrip)
 {
-    const int r = FiberScheduler::run(
-        +[](int*) noexcept -> int
-        {
-            TFixture fx;
+    TFixture fx;
 
-            NProto::TWriteLogRecordRequest req;
-            req.SetDeviceUUID("dev-99");
-            req.SetLogSequenceNumber(1234);
-            auto* pg = req.AddPageGroups();
-            pg->SetFirstPageNo(0);
-            pg->AddContent("payload");
+    NProto::TWriteLogRecordRequest req;
+    req.SetDeviceUUID("dev-99");
+    req.SetLogSequenceNumber(1234);
+    auto* pg = req.AddPageGroups();
+    pg->SetFirstPageNo(0);
+    pg->AddContent("payload");
 
-            auto resp = fx.Client->WriteLogRecord(fx.Ctx, std::move(req));
+    auto resp = fx.Client->WriteLogRecord(fx.Ctx, std::move(req));
 
-            EXPECT_EQ(0u, resp.GetError().GetCode());
-            EXPECT_EQ(1u, fx.Storage->WriteCalls.size());
-            EXPECT_EQ("dev-99", fx.Storage->WriteCalls[0].GetDeviceUUID());
-            EXPECT_EQ(1234u, fx.Storage->WriteCalls[0].GetLogSequenceNumber());
-            EXPECT_EQ(1u, fx.Storage->WriteCalls[0].PageGroupsSize());
-            EXPECT_EQ(
-                "payload",
-                fx.Storage->WriteCalls[0].GetPageGroups(0).GetContent(0));
-            return 0;
-        },
-        0);
-    EXPECT_EQ(0, r);
+    ASSERT_EQ(0u, resp.GetError().GetCode());
+    ASSERT_EQ(1u, fx.Storage->WriteCalls.size());
+    ASSERT_EQ("dev-99", fx.Storage->WriteCalls[0].GetDeviceUUID());
+    ASSERT_EQ(1234u, fx.Storage->WriteCalls[0].GetLogSequenceNumber());
+    ASSERT_EQ(1u, fx.Storage->WriteCalls[0].PageGroupsSize());
+    ASSERT_EQ(
+        "payload",
+        fx.Storage->WriteCalls[0].GetPageGroups(0).GetContent(0));
 }
 
-TEST(ClientTest, WritePagesRoundTrip)
+FIBER_TEST(ClientTest, WritePagesRoundTrip)
 {
-    const int r = FiberScheduler::run(
-        +[](int*) noexcept -> int
-        {
-            TFixture fx;
+    TFixture fx;
 
-            NProto::TWritePagesRequest req;
-            req.SetDeviceUUID("dev-99");
-            auto* pg = req.AddPageGroups();
-            pg->SetFirstPageNo(7);
-            pg->AddContent("payload");
+    NProto::TWritePagesRequest req;
+    req.SetDeviceUUID("dev-99");
+    auto* pg = req.AddPageGroups();
+    pg->SetFirstPageNo(7);
+    pg->AddContent("payload");
 
-            auto resp = fx.Client->WritePages(fx.Ctx, req);
+    auto resp = fx.Client->WritePages(fx.Ctx, req);
 
-            EXPECT_EQ(0u, resp.GetError().GetCode());
-            EXPECT_EQ(1u, fx.Storage->WritePagesCalls.size());
-            if (fx.Storage->WritePagesCalls.size() != 1) {
-                return 1;
-            }
-            EXPECT_EQ(
-                req.DebugString(),
-                fx.Storage->WritePagesCalls[0].DebugString());
-            return 0;
-        },
-        0);
-    EXPECT_EQ(0, r);
+    ASSERT_EQ(0u, resp.GetError().GetCode());
+    ASSERT_EQ(1u, fx.Storage->WritePagesCalls.size());
+    ASSERT_EQ(
+        req.DebugString(),
+        fx.Storage->WritePagesCalls[0].DebugString());
 }
 
-TEST(ClientTest, StorageErrorPassesThrough)
+FIBER_TEST(ClientTest, StorageErrorPassesThrough)
 {
-    const int r = FiberScheduler::run(
-        +[](int*) noexcept -> int
-        {
-            TFixture fx;
+    TFixture fx;
 
-            //
-            // Storage returns a non-OK response. The client must relay
-            // the Error field verbatim on the concrete response type.
-            //
+    //
+    // Storage returns a non-OK response. The client must relay
+    // the Error field verbatim on the concrete response type.
+    //
 
-            *fx.Storage->AcquireResp.MutableError() =
-                NCloud::MakeError(NCloud::E_FS_IO, "disk on fire");
+    *fx.Storage->AcquireResp.MutableError() =
+        NCloud::MakeError(NCloud::E_FS_IO, "disk on fire");
 
-            NProto::TAcquireDevicesRequest req;
-            req.AddDeviceUUIDs("dev-a");
-            auto resp = fx.Client->AcquireDevices(fx.Ctx, std::move(req));
+    NProto::TAcquireDevicesRequest req;
+    req.AddDeviceUUIDs("dev-a");
+    auto resp = fx.Client->AcquireDevices(fx.Ctx, std::move(req));
 
-            EXPECT_EQ(
-                static_cast<ui32>(NCloud::E_FS_IO),
-                resp.GetError().GetCode());
-            return 0;
-        },
-        0);
-    EXPECT_EQ(0, r);
+    ASSERT_EQ(
+        static_cast<ui32>(NCloud::E_FS_IO),
+        resp.GetError().GetCode());
 }
 
-TEST(ClientTest, ConnectFailureReturnsRejected)
+FIBER_TEST(ClientTest, ConnectFailureReturnsRejected)
 {
-    const int r = FiberScheduler::run(
-        +[](int*) noexcept -> int
-        {
-            TUnreachableFixture fx;
+    TUnreachableFixture fx;
 
-            NProto::TAcquireDevicesRequest req;
-            req.AddDeviceUUIDs("dev-a");
-            auto resp = fx.Client->AcquireDevices(fx.Ctx, std::move(req));
+    NProto::TAcquireDevicesRequest req;
+    req.AddDeviceUUIDs("dev-a");
+    auto resp = fx.Client->AcquireDevices(fx.Ctx, std::move(req));
 
-            EXPECT_EQ(
-                static_cast<ui32>(NCloud::E_REJECTED),
-                resp.GetError().GetCode());
-            return 0;
-        },
-        0);
-    EXPECT_EQ(0, r);
+    ASSERT_EQ(
+        static_cast<ui32>(NCloud::E_REJECTED),
+        resp.GetError().GetCode());
 }
 
-TEST(ClientTest, ConcurrentCallsUseMultipleConnections)
+FIBER_TEST(ClientTest, ConcurrentCallsUseMultipleConnections)
 {
-    const int r = FiberScheduler::run(
-        +[](int*) noexcept -> int
+    //
+    // Storage delays every call, so all concurrent calls are in
+    // flight at the same time and each needs its own connection.
+    // A client that serializes calls on one connection would
+    // create and use exactly one.
+    //
+
+    constexpr ui64 DelayNs = 100'000'000ULL;
+    constexpr ui32 Concurrency = 10U;
+
+    auto storage = std::make_shared<TFakeStorageNode>();
+    auto slow = std::make_shared<TSlowStorageNode>(storage, DelayNs);
+    NTesting::TPortHolder port = NTesting::GetFreePort();
+    auto server = CreateServer(port, slow);
+    server->Start();
+    Y_DEFER
+    {
+        server->Stop();
+    };
+
+    auto metrics = std::make_shared<TStorageNodeClientMetrics>();
+    auto client =
+        CreateStorageNodeClient("localhost", port, metrics);
+
+    const ui32 errorCount = RunBurst(*client, Concurrency);
+
+    ASSERT_EQ(0u, errorCount);
+    ASSERT_EQ(Concurrency, storage->AcquireCalls.size());
+    ASSERT_GT(metrics->ConnectionsCreated.load(), 1u);
+    ASSERT_GT(metrics->ConnectionsUsed.load(), 1u);
+    ASSERT_EQ(Concurrency, metrics->RequestsCompleted.load());
+}
+
+FIBER_TEST(ClientTest, ConcurrentBurstAllSucceed)
+{
+    TFixture fx;
+
+    //
+    // Several waves through the same client: the first wave
+    // grows the pool, the following waves must reuse the pooled
+    // connections without errors.
+    //
+
+    constexpr ui32 Concurrency = 16U;
+    constexpr ui32 Waves = 4U;
+
+    for (ui32 wave = 0; wave < Waves; ++wave) {
+        ASSERT_EQ(0u, RunBurst(*fx.Client, Concurrency));
+    }
+
+    ASSERT_EQ(
+        Concurrency * Waves,
+        fx.Storage->AcquireCalls.size());
+
+    //
+    // A connection is only opened when a request finds the pool
+    // empty, and at most Concurrency requests are in flight at
+    // any moment - so the total across all waves stays bounded
+    // by one wave's parallelism no matter how the waves
+    // interleave.
+    //
+
+    ASSERT_LE(fx.Metrics->ConnectionsCreated.load(), Concurrency);
+    ASSERT_EQ(
+        Concurrency * Waves,
+        fx.Metrics->RequestsCompleted.load());
+}
+
+FIBER_TEST(ClientTest, ReconnectsAfterServerRestart)
+{
+    auto storage = std::make_shared<TFakeStorageNode>();
+    NTesting::TPortHolder port = NTesting::GetFreePort();
+
+    auto client = CreateStorageNodeClient("localhost", port);
+    TFastShardContext ctx(0);
+
+    //
+    // The first server must be destroyed too - Stop() ends the
+    // accept loop but the listening socket is closed by the
+    // destructor, and a lingering listener would swallow a
+    // reconnect into a dead backlog.
+    //
+
+    {
+        auto server = CreateServer(port, storage);
+        server->Start();
+        Y_DEFER
         {
-            //
-            // Storage delays every call, so all concurrent calls are in
-            // flight at the same time and each needs its own connection.
-            // A client that serializes calls on one connection would
-            // create and use exactly one.
-            //
-
-            constexpr ui64 DelayNs = 100'000'000ULL;
-            constexpr ui32 Concurrency = 10U;
-
-            auto storage = std::make_shared<TFakeStorageNode>();
-            auto slow = std::make_shared<TSlowStorageNode>(storage, DelayNs);
-            NTesting::TPortHolder port = NTesting::GetFreePort();
-            auto server = CreateServer(port, slow);
-            server->Start();
-
-            auto metrics = std::make_shared<TStorageNodeClientMetrics>();
-            auto client =
-                CreateStorageNodeClient("localhost", port, metrics);
-
-            const ui32 errorCount = RunBurst(*client, Concurrency);
-
-            EXPECT_EQ(0u, errorCount);
-            EXPECT_EQ(Concurrency, storage->AcquireCalls.size());
-            EXPECT_GT(metrics->ConnectionsCreated.load(), 1u);
-            EXPECT_GT(metrics->ConnectionsUsed.load(), 1u);
-            EXPECT_EQ(Concurrency, metrics->RequestsCompleted.load());
-
             server->Stop();
-            return 0;
-        },
-        0);
-    EXPECT_EQ(0, r);
+        };
+
+        NProto::TAcquireDevicesRequest req;
+        req.AddDeviceUUIDs("dev-before");
+        auto resp = client->AcquireDevices(ctx, std::move(req));
+        ASSERT_EQ(0u, resp.GetError().GetCode());
+    }
+
+    //
+    // The pooled connection is dead now: the call must fail with
+    // E_REJECTED and the client must drop the connection.
+    //
+
+    {
+        NProto::TAcquireDevicesRequest req;
+        req.AddDeviceUUIDs("dev-down");
+        auto resp = client->AcquireDevices(ctx, std::move(req));
+        ASSERT_EQ(
+            static_cast<ui32>(NCloud::E_REJECTED),
+            resp.GetError().GetCode());
+    }
+
+    //
+    // A new server on the same port: the client must reconnect
+    // transparently.
+    //
+
+    auto server2 = CreateServer(port, storage);
+    server2->Start();
+    Y_DEFER
+    {
+        server2->Stop();
+    };
+
+    {
+        NProto::TAcquireDevicesRequest req;
+        req.AddDeviceUUIDs("dev-after");
+        auto resp = client->AcquireDevices(ctx, std::move(req));
+        ASSERT_EQ(0u, resp.GetError().GetCode());
+    }
 }
 
-TEST(ClientTest, ConcurrentBurstAllSucceed)
+FIBER_TEST(ClientTest, ReusesConnectionAcrossSequentialCalls)
 {
-    const int r = FiberScheduler::run(
-        +[](int*) noexcept -> int
-        {
-            TFixture fx;
+    TFixture fx;
 
-            //
-            // Several waves through the same client: the first wave
-            // grows the pool, the following waves must reuse the pooled
-            // connections without errors.
-            //
+    //
+    // Sequential calls never overlap, so the pool must serve
+    // all of them with the single connection opened by the
+    // first call.
+    //
 
-            constexpr ui32 Concurrency = 16U;
-            constexpr ui32 Waves = 4U;
+    for (ui32 i = 1; i <= 3; ++i) {
+        NProto::TAcquireDevicesRequest req;
+        req.AddDeviceUUIDs(TString("dev-") + ToString(i));
+        auto resp = fx.Client->AcquireDevices(fx.Ctx, std::move(req));
+        ASSERT_EQ(0u, resp.GetError().GetCode());
+    }
 
-            for (ui32 wave = 0; wave < Waves; ++wave) {
-                EXPECT_EQ(0u, RunBurst(*fx.Client, Concurrency));
-            }
+    ASSERT_EQ(3u, fx.Storage->AcquireCalls.size());
+    ASSERT_EQ("dev-1", fx.Storage->AcquireCalls[0].GetDeviceUUIDs(0));
+    ASSERT_EQ("dev-2", fx.Storage->AcquireCalls[1].GetDeviceUUIDs(0));
+    ASSERT_EQ("dev-3", fx.Storage->AcquireCalls[2].GetDeviceUUIDs(0));
 
-            EXPECT_EQ(
-                Concurrency * Waves,
-                fx.Storage->AcquireCalls.size());
-
-            //
-            // A connection is only opened when a request finds the pool
-            // empty, and at most Concurrency requests are in flight at
-            // any moment - so the total across all waves stays bounded
-            // by one wave's parallelism no matter how the waves
-            // interleave.
-            //
-
-            EXPECT_LE(fx.Metrics->ConnectionsCreated.load(), Concurrency);
-            EXPECT_EQ(
-                Concurrency * Waves,
-                fx.Metrics->RequestsCompleted.load());
-            return 0;
-        },
-        0);
-    EXPECT_EQ(0, r);
+    ASSERT_EQ(1u, fx.Metrics->ConnectionsCreated.load());
+    ASSERT_EQ(1u, fx.Metrics->ConnectionsUsed.load());
+    ASSERT_EQ(3u, fx.Metrics->RequestsCompleted.load());
+    ASSERT_GT(fx.Metrics->ConnectTimeUs.load(), 0u);
 }
 
-TEST(ClientTest, ReconnectsAfterServerRestart)
+FIBER_TEST(ClientTest, ShouldInterruptNetworkPollOnCtxCancel)
 {
-    const int r = FiberScheduler::run(
-        +[](int*) noexcept -> int
+    auto storage = std::make_shared<TParkingStorageNode>();
+    NTesting::TPortHolder port = NTesting::GetFreePort();
+    auto server = CreateServer(port, storage);
+    server->Start();
+    Y_DEFER
+    {
+        server->Stop();
+    };
+
+    auto metrics = std::make_shared<TStorageNodeClientMetrics>();
+    auto client =
+        CreateStorageNodeClient("localhost", port, metrics);
+
+    // The server holds the request; the cancel ends the call.
+    std::atomic<ui32> errorCount = 0;
+    {
+        TFastShardContext clientCtx(0);
+
+        silk::FiberFuture done;
+        int r = FiberScheduler::run(
+            BurstCallFiber,
+            TBurstParams{
+                .Client = client.get(),
+                .Ctx = &clientCtx,
+                .ErrorCount = &errorCount},
+            &done);
+        Y_ABORT_UNLESS(r == 0);
+
+        storage->Arrived.wait();
+        clientCtx.Cancel.set();
+
+        done.wait();
+        storage->Gate.set();
+        ASSERT_EQ(1u, errorCount.load());
+        ASSERT_EQ(0u, metrics->RequestsCompleted.load());
+    }
+
+    // connection should be dropped
+    NProto::TAcquireDevicesRequest req;
+    req.AddDeviceUUIDs("dev-a");
+
+    TFastShardContext ctx(1);
+    auto resp = client->AcquireDevices(ctx, std::move(req));
+    ASSERT_EQ(0u, resp.GetError().GetCode());
+    ASSERT_EQ(2u, metrics->ConnectionsCreated.load());
+}
+
+FIBER_TEST(ClientTest, ShouldDropIdleConnectionClosedByServer)
+{
+    auto storage = std::make_shared<TFakeStorageNode>();
+    NTesting::TPortHolder port = NTesting::GetFreePort();
+
+    auto metrics = std::make_shared<TStorageNodeClientMetrics>();
+    auto client =
+        CreateStorageNodeClient("localhost", port, metrics);
+    TFastShardContext ctx(0);
+
+    // The first call leaves one idle connection in the pool.
+    {
+        auto server = CreateServer(port, storage);
+        server->Start();
+        Y_DEFER
         {
-            auto storage = std::make_shared<TFakeStorageNode>();
-            NTesting::TPortHolder port = NTesting::GetFreePort();
-            auto server = CreateServer(port, storage);
-            server->Start();
-
-            auto client = CreateStorageNodeClient("localhost", port);
-            TFastShardContext ctx(0);
-
-            {
-                NProto::TAcquireDevicesRequest req;
-                req.AddDeviceUUIDs("dev-before");
-                auto resp = client->AcquireDevices(ctx, std::move(req));
-                EXPECT_EQ(0u, resp.GetError().GetCode());
-            }
-
             server->Stop();
+        };
 
-            //
-            // The pooled connection is dead now: the call must fail with
-            // E_REJECTED and the client must drop the connection.
-            //
+        NProto::TAcquireDevicesRequest req;
+        req.AddDeviceUUIDs("dev-before");
+        auto resp = client->AcquireDevices(ctx, std::move(req));
+        ASSERT_EQ(0u, resp.GetError().GetCode());
+    }
 
-            {
-                NProto::TAcquireDevicesRequest req;
-                req.AddDeviceUUIDs("dev-down");
-                auto resp = client->AcquireDevices(ctx, std::move(req));
-                EXPECT_EQ(
-                    static_cast<ui32>(NCloud::E_REJECTED),
-                    resp.GetError().GetCode());
-            }
+    // The server restarts while the connection is idle.
+    auto server2 = CreateServer(port, storage);
+    server2->Start();
+    Y_DEFER
+    {
+        server2->Stop();
+    };
 
-            //
-            // A new server on the same port: the client must reconnect
-            // transparently. The first server must be destroyed first -
-            // Stop() ends the accept loop but the listening socket is
-            // closed by the destructor, and a lingering listener would
-            // both fail the new bind and swallow the reconnect into a
-            // dead backlog.
-            //
+    // The next call must succeed over a new connection.
+    {
+        NProto::TAcquireDevicesRequest req;
+        req.AddDeviceUUIDs("dev-after");
+        auto resp = client->AcquireDevices(ctx, std::move(req));
+        ASSERT_EQ(0u, resp.GetError().GetCode());
+    }
 
-            server = nullptr;
-
-            auto server2 = CreateServer(port, storage);
-            server2->Start();
-
-            {
-                NProto::TAcquireDevicesRequest req;
-                req.AddDeviceUUIDs("dev-after");
-                auto resp = client->AcquireDevices(ctx, std::move(req));
-                EXPECT_EQ(0u, resp.GetError().GetCode());
-            }
-
-            server2->Stop();
-            return 0;
-        },
-        0);
-    EXPECT_EQ(0, r);
-}
-
-TEST(ClientTest, ReusesConnectionAcrossSequentialCalls)
-{
-    const int r = FiberScheduler::run(
-        +[](int*) noexcept -> int
-        {
-            TFixture fx;
-
-            //
-            // Sequential calls never overlap, so the pool must serve
-            // all of them with the single connection opened by the
-            // first call.
-            //
-
-            for (ui32 i = 1; i <= 3; ++i) {
-                NProto::TAcquireDevicesRequest req;
-                req.AddDeviceUUIDs(TString("dev-") + ToString(i));
-                auto resp = fx.Client->AcquireDevices(fx.Ctx, std::move(req));
-                EXPECT_EQ(0u, resp.GetError().GetCode());
-            }
-
-            EXPECT_EQ(3u, fx.Storage->AcquireCalls.size());
-            EXPECT_EQ("dev-1", fx.Storage->AcquireCalls[0].GetDeviceUUIDs(0));
-            EXPECT_EQ("dev-2", fx.Storage->AcquireCalls[1].GetDeviceUUIDs(0));
-            EXPECT_EQ("dev-3", fx.Storage->AcquireCalls[2].GetDeviceUUIDs(0));
-
-            EXPECT_EQ(1u, fx.Metrics->ConnectionsCreated.load());
-            EXPECT_EQ(1u, fx.Metrics->ConnectionsUsed.load());
-            EXPECT_EQ(3u, fx.Metrics->RequestsCompleted.load());
-            EXPECT_GT(fx.Metrics->ConnectTimeUs.load(), 0u);
-            return 0;
-        },
-        0);
-    EXPECT_EQ(0, r);
-}
-
-TEST(ClientTest, ShouldInterruptNetworkPollOnCtxCancel)
-{
-    const int r = FiberScheduler::run(
-        +[](int*) noexcept -> int
-        {
-            auto storage = std::make_shared<TParkingStorageNode>();
-            NTesting::TPortHolder port = NTesting::GetFreePort();
-            auto server = CreateServer(port, storage);
-            server->Start();
-
-            auto metrics = std::make_shared<TStorageNodeClientMetrics>();
-            auto client =
-                CreateStorageNodeClient("localhost", port, metrics);
-
-            // The server holds the request; the cancel ends the call.
-            std::atomic<ui32> errorCount = 0;
-            {
-                TFastShardContext clientCtx(0);
-
-                silk::FiberFuture done;
-                int r = FiberScheduler::run(
-                    BurstCallFiber,
-                    TBurstParams{
-                        .Client = client.get(),
-                        .Ctx = &clientCtx,
-                        .ErrorCount = &errorCount},
-                    &done);
-                Y_ABORT_UNLESS(r == 0);
-
-                storage->Arrived.wait();
-                clientCtx.Cancel.set();
-
-                done.wait();
-                EXPECT_EQ(1u, errorCount.load());
-                EXPECT_EQ(0u, metrics->RequestsCompleted.load());
-                storage->Gate.set();
-            }
-
-            // connection should be dropped
-            NProto::TAcquireDevicesRequest req;
-            req.AddDeviceUUIDs("dev-a");
-
-            TFastShardContext ctx(1);
-            auto resp = client->AcquireDevices(ctx, std::move(req));
-            EXPECT_EQ(0u, resp.GetError().GetCode());
-            EXPECT_EQ(2u, metrics->ConnectionsCreated.load());
-
-            server->Stop();
-            return 0;
-        },
-        0);
-    EXPECT_EQ(0, r);
+    ASSERT_EQ(2u, metrics->ConnectionsCreated.load());
+    ASSERT_EQ(2u, metrics->RequestsCompleted.load());
 }
