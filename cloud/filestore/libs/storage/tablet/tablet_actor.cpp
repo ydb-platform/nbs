@@ -2444,8 +2444,6 @@ void TIndexTabletActor::ResendNextNodeRefWaiter(
     }
 
     if (auto request = PopNodeRefWaiter(key)) {
-        // Keep the original sender and cookie for the reply.
-        request->Rewrite(request->GetTypeRewrite(), SelfId());
         ctx.Send(IEventHandle::TPtr(request.Release()));
     }
 }
