@@ -1311,7 +1311,6 @@ type testNode struct {
 	pingHangs     bool // ping waits until cancelled
 	discoverFails bool
 	opFailures    int64 // DescribeVolume is rejected this many times
-	opHangs       bool  // DescribeVolume waits until cancelled
 
 	pings     atomic.Int64
 	discovers atomic.Int64
@@ -1386,11 +1385,6 @@ func (cluster *testCluster) instanceClient(node *testNode) ClientIface {
 			cluster.mutex.Lock()
 			cluster.route = append(cluster.route, node.name)
 			cluster.mutex.Unlock()
-
-			if node.opHangs {
-				<-ctx.Done()
-				return nil, ctx.Err()
-			}
 
 			if node.ops.Add(1) <= node.opFailures {
 				return nil, &ClientError{Code: E_REJECTED}
@@ -1668,9 +1662,9 @@ func TestDiscoveryClientRand2Disabled(t *testing.T) {
 	_ = discovery.Close()
 }
 
-// Without discovery each node discovers itself. The less loaded node answers
-// pings and discovery but rejects the request: the retry must go to the other.
-func TestDiscoveryClientRand2RetriesViaOtherBalancer(t *testing.T) {
+// Every discovery picks again: a retry pings a new pair and asks the less
+// loaded balancer, even if it's the one whose instance has just failed.
+func TestDiscoveryClientRand2RetryPicksAgain(t *testing.T) {
 	cluster := &testCluster{nodes: []*testNode{
 		{name: "a", load: 100, opFailures: 1},
 		{name: "b", load: 200},
@@ -1687,98 +1681,9 @@ func TestDiscoveryClientRand2RetriesViaOtherBalancer(t *testing.T) {
 	err := describeVolume(context.TODO(), discovery)
 	require.NoError(t, err)
 
-	require.Equal(t, []string{"a", "b"}, cluster.route)
-	// one pair for the request: the retry doesn't ping again
-	require.Equal(t, nodeCounts{"a": 1, "b": 1}, cluster.pings())
-
-	_ = discovery.Close()
-}
-
-// Both nodes reject the request at first: once each has had its turn, a new
-// pair is drawn.
-func TestDiscoveryClientRand2DrawsNewPairAfterBothFail(t *testing.T) {
-	cluster := &testCluster{nodes: []*testNode{
-		{name: "a", load: 100, opFailures: 2},
-		{name: "b", load: 200, opFailures: 1},
-	}}
-
-	discovery := cluster.newDiscoveryClient(
-		&DiscoveryClientOpts{
-			UseRand2Balancing: true,
-			RetryDelay:        10 * time.Millisecond,
-			HardTimeout:       3 * time.Second,
-		},
-	)
-
-	err := describeVolume(context.TODO(), discovery)
-	require.NoError(t, err)
-
-	require.Equal(t, []string{"a", "b", "a", "b"}, cluster.route)
-	// one draw, and one ping of each balancer, for every two attempts
+	require.Equal(t, []string{"a", "a"}, cluster.route)
 	require.EqualValues(t, 2, cluster.draws.Load())
 	require.Equal(t, nodeCounts{"a": 2, "b": 2}, cluster.pings())
-
-	_ = discovery.Close()
-}
-
-// The less loaded node hangs on the request: the hedged shot must go to the
-// other one.
-func TestDiscoveryClientRand2HedgesViaOtherBalancer(t *testing.T) {
-	cluster := &testCluster{nodes: []*testNode{
-		{name: "a", load: 100, opHangs: true},
-		{name: "b", load: 200},
-	}}
-
-	discovery := cluster.newDiscoveryClient(
-		&DiscoveryClientOpts{
-			UseRand2Balancing: true,
-			SoftTimeout:       100 * time.Millisecond,
-			HardTimeout:       3 * time.Second,
-		},
-	)
-
-	start := time.Now()
-
-	err := describeVolume(context.TODO(), discovery)
-	require.NoError(t, err)
-
-	require.Less(t, time.Since(start), time.Second)
-	require.Equal(t, []string{"a", "b"}, cluster.route)
-
-	_ = discovery.Close()
-}
-
-// The hedged shot fires while the main shot is still pinging its pair: it
-// waits for that pick and takes the alternate, it doesn't draw a pair itself.
-func TestDiscoveryClientRand2HedgeWaitsForPick(t *testing.T) {
-	cluster := &testCluster{nodes: []*testNode{
-		{
-			name:      "a",
-			load:      100,
-			pingDelay: 200 * time.Millisecond,
-			opHangs:   true,
-		},
-		{name: "b", load: 200},
-	}}
-
-	discovery := cluster.newDiscoveryClient(
-		&DiscoveryClientOpts{
-			UseRand2Balancing: true,
-			SoftTimeout:       50 * time.Millisecond,
-			HardTimeout:       3 * time.Second,
-		},
-	)
-
-	start := time.Now()
-
-	err := describeVolume(context.TODO(), discovery)
-	require.NoError(t, err)
-
-	require.Less(t, time.Since(start), time.Second)
-	// one pair for both shots; they go on in parallel, in either order
-	require.EqualValues(t, 1, cluster.draws.Load())
-	require.Equal(t, nodeCounts{"a": 1, "b": 1}, cluster.pings())
-	require.ElementsMatch(t, []string{"a", "b"}, cluster.route)
 
 	_ = discovery.Close()
 }
