@@ -6,6 +6,8 @@
 #include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
 
+#include <cloud/storage/core/libs/tablet/huge_blob.h>
+
 #include <library/cpp/blockcodecs/codecs.h>
 #include <library/cpp/testing/unittest/registar.h>
 
@@ -35,6 +37,31 @@ T GetResultOrFail(TResultOrError<T> result)
 {
     UNIT_ASSERT_C(!HasError(result.GetError()), FormatError(result.GetError()));
     return result.ExtractResult();
+}
+
+TResultOrError<TCompressedBlob> CompressBlobForTest(
+    ui32 blockSize,
+    ui32 chunkSize,
+    NCloud::NProto::ECompressionCodec codec,
+    std::span<const TBlockDataRef> blobPayload)
+{
+    auto compressor = TBlobCompressor::Create(
+        codec,
+        {blockSize,
+         chunkSize,
+         {} /* hugeBlobSlotSizes */,
+         0 /* hugeBlobHeaderSize */,
+         0 /* minHugeBlobPartSizeHDD */,
+         0 /* minHugeBlobPartSizeSSD */,
+         0 /* minSavingsPercent */});
+    if (HasError(compressor.GetError())) {
+        return compressor.GetError();
+    }
+    return compressor.GetResult()->CompressBlob(
+        blobPayload,
+        false /* isSsd */,
+        NKikimr::TBlobStorageGroupType(),
+        NKikimr::TErasureType::CrcModeNone);
 }
 
 // Stored sizes of the chunks: a raw chunk occupies its uncompressed size.
@@ -144,7 +171,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
         const NKikimr::TBlobStorageGroupType groupType;
         const TString payload(ChunkSize + BlockSize, 'a');
         const auto blocks = MakeSgList(payload);
-        const auto compressed = GetResultOrFail(CompressBlob(
+        const auto compressed = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -180,6 +207,107 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
         UNIT_ASSERT_VALUES_EQUAL(
             compressed.Info.SerializeAsString(),
             result.GetResult().Info.SerializeAsString());
+    }
+
+    void TestConfiguredHugeBlobThreshold(
+        const NKikimr::TBlobStorageGroupType& groupType,
+        NKikimr::TErasureType::ECrcMode crcMode,
+        bool isSsd,
+        ui32 chunkCount)
+    {
+        TVector<ui32> slots;
+        for (ui32 size = BlockSize; size <= 8 * ChunkSize; size += BlockSize) {
+            slots.push_back(
+                groupType.MaxPartSize(crcMode, size) + BlobHeaderSize);
+        }
+        const ui32 ssdThreshold =
+            groupType.MaxPartSize(crcMode, 2 * ChunkSize) + BlobHeaderSize;
+        const ui32 hddThreshold =
+            groupType.MaxPartSize(crcMode, 4 * ChunkSize) + BlobHeaderSize;
+        const auto compressor = GetResultOrFail(TBlobCompressor::Create(
+            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
+            TBlobCompressor::TCompressionConfig{
+                BlockSize,
+                ChunkSize,
+                slots,
+                BlobHeaderSize,
+                hddThreshold,
+                ssdThreshold,
+                0 /* minSavingsPercent */}));
+
+        const ui32 thresholdChunks = isSsd ? 2 : 4;
+        const ui32 threshold = isSsd ? ssdThreshold : hddThreshold;
+        const TString payload(chunkCount * ChunkSize, 'a');
+        auto result = compressor->CompressBlobIfNeeded(
+            MakeSgList(payload),
+            isSsd,
+            groupType,
+            crcMode);
+
+        // Keep the tail of the blob uncompressed if compressing another chunk
+        // would make it fall below the huge blob threshold. All chunks in this
+        // test are highly compressible, so we leave `thresholdChunks` chunks
+        // uncompressed at the tail. If the blob is not huge, this logic does
+        // not apply, and we compress all chunks.
+        const ui32 compressedChunks = chunkCount < thresholdChunks
+                                          ? chunkCount
+                                          : chunkCount - thresholdChunks;
+        if (!compressedChunks) {
+            UNIT_ASSERT_VALUES_EQUAL(S_ALREADY, result.GetError().GetCode());
+            return;
+        }
+        const auto blob = GetResultOrFail(std::move(result));
+
+        // Check that a huge blob remains huge after compression.
+        auto isHuge = [&](ui64 size)
+        {
+            return IsHugeBlob(
+                size,
+                groupType,
+                crcMode,
+                BlobHeaderSize,
+                threshold);
+        };
+        const bool wasHugeBlob = isHuge(payload.size());
+        const bool isHugeAfterCompression = isHuge(blob.Content.size());
+        UNIT_ASSERT_VALUES_EQUAL(wasHugeBlob, isHugeAfterCompression);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            chunkCount,
+            blob.Info.CompressedChunkSizesSize());
+        for (ui32 i = 0; i < chunkCount; ++i) {
+            // Only the first `compressedChunks` chunks should be stored in
+            // compressed form.
+            UNIT_ASSERT_VALUES_EQUAL(
+                i < compressedChunks,
+                blob.Info.GetCompressedChunkSizes(i) != 0);
+        }
+        UNIT_ASSERT_VALUES_EQUAL(
+            payload,
+            DecompressWholeBlob(blob.Info, blob.Content, payload.size()));
+    }
+
+    Y_UNIT_TEST(ShouldUseConfiguredHugeBlobThreshold)
+    {
+        using TErasure = NKikimr::TErasureType;
+        const NKikimr::TBlobStorageGroupType groupTypes[] = {
+            NKikimr::TBlobStorageGroupType(),
+            NKikimr::TBlobStorageGroupType(TErasure::Erasure4Plus2Block)};
+        for (const auto& groupType: groupTypes) {
+            for (const auto crcMode:
+                 {TErasure::CrcModeNone, TErasure::CrcModeWholePart})
+            {
+                for (const bool isSsd: {false, true}) {
+                    for (ui32 chunkCount = 1; chunkCount <= 8; ++chunkCount) {
+                        TestConfiguredHugeBlobThreshold(
+                            groupType,
+                            crcMode,
+                            isSsd,
+                            chunkCount);
+                    }
+                }
+            }
+        }
     }
 
     Y_UNIT_TEST(ShouldApplyCompressionPolicyForMediaKind)
@@ -474,7 +602,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
                 const auto codec = GetResultOrFail(ParseCompressionCodec(
                     config.GetBlobCompressionCodec()));
                 UNIT_ASSERT(test.Type == codec);
-                const auto blob = GetResultOrFail(CompressBlob(
+                const auto blob = GetResultOrFail(CompressBlobForTest(
                     BlockSize,
                     ChunkSize,
                     codec,
@@ -548,11 +676,12 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
             const TString payload = TString(chunkSize, 'a') +
                                     TString(chunkSize, 'b') +
                                     TString(BlockSize, 'c');
-            const auto [compressed, compression] = GetResultOrFail(CompressBlob(
-                BlockSize,
-                chunkSize,
-                NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-                MakeSgList(payload)));
+            const auto [compressed, compression] =
+                GetResultOrFail(CompressBlobForTest(
+                    BlockSize,
+                    chunkSize,
+                    NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
+                    MakeSgList(payload)));
 
             UNIT_ASSERT(
                 NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE ==
@@ -596,8 +725,11 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
         {
             const auto codec =
                 GetResultOrFail(ParseCompressionCodec(codecName));
-            const auto blob = GetResultOrFail(
-                CompressBlob(BlockSize, ChunkSize, codec, MakeSgList(payload)));
+            const auto blob = GetResultOrFail(CompressBlobForTest(
+                BlockSize,
+                ChunkSize,
+                codec,
+                MakeSgList(payload)));
             NProto::TBlobCompressionInfo metadata;
             UNIT_ASSERT(
                 metadata.ParseFromString(blob.Info.SerializeAsString()));
@@ -614,7 +746,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
         const TString payload = TString(ChunkSize, 'a') +
                                 TString(ChunkSize, 'b') +
                                 TString(BlockSize, 'c');
-        const auto blob = GetResultOrFail(CompressBlob(
+        const auto blob = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -682,7 +814,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
                 }
             }
 
-            const auto blob = GetResultOrFail(CompressBlob(
+            const auto blob = GetResultOrFail(CompressBlobForTest(
                 BlockSize,
                 ChunkSize,
                 NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -715,10 +847,11 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
             AssertArgumentError(
                 [&]
                 {
-                    return CompressBlob(
+                    return CompressBlobForTest(
                                BlockSize,
                                ChunkSize,
-                               NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
+                               NCloud::NProto::
+                                   COMPRESSION_CODEC_LZ4_FAST14_SAFE,
                                input)
                         .GetError();
                 });
@@ -730,7 +863,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
         AssertArgumentError(
             [&]
             {
-                return CompressBlob(
+                return CompressBlobForTest(
                            BlockSize,
                            ChunkSize,
                            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -773,11 +906,12 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
             byte = static_cast<char>(rng.GenRand());
         }
 
-        const auto [compressed, compression] = GetResultOrFail(CompressBlob(
-            BlockSize,
-            ChunkSize,
-            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-            MakeSgList(payload)));
+        const auto [compressed, compression] =
+            GetResultOrFail(CompressBlobForTest(
+                BlockSize,
+                ChunkSize,
+                NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
+                MakeSgList(payload)));
 
         // A chunk which does not shrink is stored raw.
         UNIT_ASSERT_VALUES_EQUAL(3, compression.CompressedChunkSizesSize());
@@ -885,7 +1019,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
         // A full chunk and a chunk of one block.
         const TString payload =
             TString(ChunkSize, 'a') + TString(BlockSize, 'b');
-        const auto blob = GetResultOrFail(CompressBlob(
+        const auto blob = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1013,7 +1147,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
                     payload.append(TString(blockSize, 'a' + i));
                 }
                 const auto [compressed, compression] =
-                    GetResultOrFail(CompressBlob(
+                    GetResultOrFail(CompressBlobForTest(
                         blockSize,
                         chunkSize,
                         NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1064,7 +1198,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
         for (ui32 i = 0; i < 33; ++i) {
             payload.append(TString(BlockSize, 'a' + i));
         }
-        const auto blob = GetResultOrFail(CompressBlob(
+        const auto blob = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1118,7 +1252,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
             for (ui32 i = 0; i <= lastBlock; ++i) {
                 payload.append(TString(BlockSize, static_cast<char>(i)));
             }
-            const auto blob = GetResultOrFail(CompressBlob(
+            const auto blob = GetResultOrFail(CompressBlobForTest(
                 BlockSize,
                 chunkSize,
                 NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1196,7 +1330,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
         for (ui32 i = 0; i < 17; ++i) {
             payload.append(TString(BlockSize, 'a' + i));
         }
-        const auto blob = GetResultOrFail(CompressBlob(
+        const auto blob = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1279,7 +1413,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
     Y_UNIT_TEST(ShouldRejectInvalidChunkSizeMetadata)
     {
-        const auto blob = GetResultOrFail(CompressBlob(
+        const auto blob = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1317,7 +1451,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
     Y_UNIT_TEST(ShouldRejectInvalidLastChunkSizeMetadata)
     {
-        const auto blob = GetResultOrFail(CompressBlob(
+        const auto blob = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1360,7 +1494,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
             for (const ui32 lastBlocks: {1u, 3u, ChunkSize / BlockSize}) {
                 const ui32 blockCount =
                     fullChunks * (ChunkSize / BlockSize) + lastBlocks;
-                const auto blob = GetResultOrFail(CompressBlob(
+                const auto blob = GetResultOrFail(CompressBlobForTest(
                     BlockSize,
                     ChunkSize,
                     NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1409,7 +1543,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
     Y_UNIT_TEST(ShouldRejectLastChunkSizeMismatch)
     {
-        const auto blob = GetResultOrFail(CompressBlob(
+        const auto blob = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1436,7 +1570,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
     Y_UNIT_TEST(ShouldRejectInvalidDecompressionBuffers)
     {
-        const auto blob = GetResultOrFail(CompressBlob(
+        const auto blob = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1552,7 +1686,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
     Y_UNIT_TEST(ShouldRejectTruncatedChunksAcrossRopes)
     {
-        const auto blob = GetResultOrFail(CompressBlob(
+        const auto blob = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1590,7 +1724,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
     Y_UNIT_TEST(ShouldRejectChunkWithInflatedDecodedLength)
     {
-        auto blob = GetResultOrFail(CompressBlob(
+        auto blob = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1616,7 +1750,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
 
     Y_UNIT_TEST(ShouldRejectInvalidCompressedChunksAndMetadata)
     {
-        const auto blob = GetResultOrFail(CompressBlob(
+        const auto blob = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1733,7 +1867,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
                 .GetCode());
 
         // Only the final chunk is allowed to be shorter than ChunkSize.
-        const auto partial = GetResultOrFail(CompressBlob(
+        const auto partial = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1753,20 +1887,25 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
                 .GetCode());
     }
 
-    Y_UNIT_TEST(ShouldRejectInvalidChunkSizes)
+    Y_UNIT_TEST(ShouldNormalizeChunkSizesBeforeCompressing)
     {
-        const TString payload(BlockSize, 'a');
-        for (const ui32 chunkSize: {BlockSize / 2, BlockSize + 1}) {
-            AssertArgumentError(
-                [&]
-                {
-                    return CompressBlob(
-                               BlockSize,
-                               chunkSize,
-                               NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-                               MakeSgList(payload))
-                        .GetError();
-                });
+        const TString payload(3 * BlockSize, 'a');
+        const std::pair<ui32, ui32> cases[] = {
+            {0, BlockSize},
+            {BlockSize / 2, BlockSize},
+            {BlockSize + 1, 2 * BlockSize}};
+        for (const auto& [chunkSize, expectedChunkSize]: cases) {
+            const auto blob = GetResultOrFail(CompressBlobForTest(
+                BlockSize,
+                chunkSize,
+                NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
+                MakeSgList(payload)));
+            UNIT_ASSERT_VALUES_EQUAL(
+                expectedChunkSize,
+                blob.Info.GetRegularChunks().GetMaxUncompressedChunkSize());
+            UNIT_ASSERT_VALUES_EQUAL(
+                payload,
+                DecompressWholeBlob(blob.Info, blob.Content, payload.size()));
         }
     }
 
@@ -1824,7 +1963,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
         AssertArgumentError(
             [&]
             {
-                return CompressBlob(
+                return CompressBlobForTest(
                            0,
                            ChunkSize,
                            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1835,18 +1974,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
         AssertArgumentError(
             [&]
             {
-                return CompressBlob(
-                           BlockSize,
-                           0,
-                           NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
-                           MakeSgList(payload))
-                    .GetError();
-            });
-
-        AssertArgumentError(
-            [&]
-            {
-                return CompressBlob(
+                return CompressBlobForTest(
                            BlockSize,
                            ChunkSize,
                            NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,
@@ -1887,7 +2015,7 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
     {
         const TString payload =
             TString(BlockSize, 'a') + TString(BlockSize, 'b');
-        const auto blob = GetResultOrFail(CompressBlob(
+        const auto blob = GetResultOrFail(CompressBlobForTest(
             BlockSize,
             ChunkSize,
             NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE,

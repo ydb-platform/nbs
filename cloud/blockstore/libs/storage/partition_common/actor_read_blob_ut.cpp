@@ -111,11 +111,23 @@ Y_UNIT_TEST_SUITE(TReadBlobTests)
             UNIT_ASSERT_C(
                 !HasError(sgListOrError.GetError()),
                 FormatError(sgListOrError.GetError()));
-            auto blobOrError = CompressBlob(
-                BlockSize,
-                ChunkSize,
+            auto compressor = TBlobCompressor::Create(
                 codec,
-                sgListOrError.GetResult());
+                {BlockSize,
+                 ChunkSize,
+                 {} /* hugeBlobSlotSizes */,
+                 0 /* hugeBlobHeaderSize */,
+                 0 /* minHugeBlobPartSizeHDD */,
+                 0 /* minHugeBlobPartSizeSSD */,
+                 0 /* minSavingsPercent */});
+            UNIT_ASSERT_C(
+                !HasError(compressor.GetError()),
+                FormatError(compressor.GetError()));
+            auto blobOrError = compressor.GetResult()->CompressBlob(
+                sgListOrError.GetResult(),
+                false /* isSsd */,
+                NKikimr::TBlobStorageGroupType(),
+                NKikimr::TErasureType::CrcModeNone);
             UNIT_ASSERT_C(
                 !HasError(blobOrError.GetError()),
                 FormatError(blobOrError.GetError()));
