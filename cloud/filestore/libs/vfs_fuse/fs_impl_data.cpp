@@ -82,7 +82,7 @@ fuse_file_info MakeFuseFileInfo(
     return fi;
 }
 
-TFuture<NProto::TError> WaitForSyncAndCacheFlush(
+TFuture<NProto::TError> WaitForFSyncQueueAndCacheFlush(
     const TFuture<NProto::TError>& fsyncQueueFuture,
     const TFuture<NProto::TError>& writeBackCacheFlushFuture)
 {
@@ -1043,7 +1043,7 @@ void TFileSystem::Flush(
     auto future = fsyncQueueFuture;
 
     if (WriteBackCache) {
-        future = WaitForSyncAndCacheFlush(
+        future = WaitForFSyncQueueAndCacheFlush(
             fsyncQueueFuture,
             WriteBackCache.FlushNodeData(ino));
     }
@@ -1149,7 +1149,7 @@ void TFileSystem::FSync(
     auto future = fsyncQueueFuture;
 
     if (WriteBackCache) {
-        future = WaitForSyncAndCacheFlush(
+        future = WaitForFSyncQueueAndCacheFlush(
             fsyncQueueFuture,
             fi ? WriteBackCache.FlushNodeData(ino)
                : WriteBackCache.FlushAllData());
@@ -1248,11 +1248,9 @@ void TFileSystem::FSyncDir(
     auto future = fsyncQueueFuture;
 
     if (WriteBackCache) {
-        auto writeBackCacheFlushFuture = WriteBackCache.FlushAllData()
-            .Apply([] (const auto&) { return MakeError(S_OK); });
-
-        future = NWait::WaitAll(fsyncQueueFuture, writeBackCacheFlushFuture)
-            .Apply([=] (const auto&) { return fsyncQueueFuture.GetValue(); });
+        future = WaitForFSyncQueueAndCacheFlush(
+            fsyncQueueFuture,
+            WriteBackCache.FlushAllData());
     }
 
     future.Subscribe(std::move(waitCallback));

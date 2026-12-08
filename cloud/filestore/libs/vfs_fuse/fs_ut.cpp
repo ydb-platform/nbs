@@ -8399,9 +8399,18 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             CreateScheduler(),
             features);
 
-        bootstrap.Service->FsyncHandler = [](auto, const auto&)
+        std::atomic<int> fsyncCalled = 0;
+        bootstrap.Service->FsyncHandler = [&](auto, const auto&)
         {
+            ++fsyncCalled;
             return MakeFuture(NProto::TFsyncResponse());
+        };
+
+        std::atomic<int> fsyncDirCalled = 0;
+        bootstrap.Service->FsyncDirHandler = [&](auto, const auto&)
+        {
+            ++fsyncDirCalled;
+            return MakeFuture(NProto::TFsyncDirResponse());
         };
 
         // Any attempt to flush data will fail
@@ -8441,14 +8450,29 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         UNIT_ASSERT(bootstrap.Fuse->SendRequest(flush).Wait(WaitTimeout));
         UNIT_ASSERT(flush->Out->Header.error);
 
-        auto fsync = std::make_shared<TFsyncRequest>(
-            NodeId,
-            NodeId + 1,
-            false /* datasync */);
-        UNIT_ASSERT(bootstrap.Fuse->SendRequest(fsync).Wait(WaitTimeout));
-        UNIT_ASSERT(fsync->Out->Header.error);
+        // 3. FSync
+        for (bool datasync: {false, true}) {
+            auto fsync = std::make_shared<TFsyncRequest>(
+                NodeId,
+                NodeId + 1,
+                datasync);
+            UNIT_ASSERT(bootstrap.Fuse->SendRequest(fsync).Wait(WaitTimeout));
+            UNIT_ASSERT_VALUES_EQUAL(-EIO, fsync->Out->Header.error);
+            UNIT_ASSERT_VALUES_EQUAL(0, fsyncCalled.load());
+        }
 
-        // 3. Write with DSYNC - should fail because flush fails
+        // 4. FSyncDir flushes cached writes across inodes
+        const ui64 DirNodeId = NodeId + 2;
+        auto dirHandle = bootstrap.Fuse->SendRequest<TOpenDirRequest>(DirNodeId);
+        auto fsyncDir = std::make_shared<TFsyncDirRequest>(
+            DirNodeId,
+            dirHandle.GetValue(WaitTimeout),
+            false /* datasync */);
+        UNIT_ASSERT(bootstrap.Fuse->SendRequest(fsyncDir).Wait(WaitTimeout));
+        UNIT_ASSERT_VALUES_EQUAL(-EIO, fsyncDir->Out->Header.error);
+        UNIT_ASSERT_VALUES_EQUAL(0, fsyncDirCalled.load());
+
+        // 5. Write with DSYNC - should fail because flush fails
         auto writeDSync = std::make_shared<TWriteRequest>(
             NodeId,
             NodeId + 1,
@@ -8459,7 +8483,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         UNIT_ASSERT(bootstrap.Fuse->SendRequest(writeDSync).Wait(WaitTimeout));
         UNIT_ASSERT(writeDSync->Out->Header.error);
 
-        // 4. Release - should fail because cached data could not be flushed
+        // 6. Release - should fail because cached data could not be flushed
         auto release = std::make_shared<TReleaseRequest>(
             NodeId,
             NodeId + 1,
@@ -8467,7 +8491,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         UNIT_ASSERT(bootstrap.Fuse->SendRequest(release).Wait(WaitTimeout));
         UNIT_ASSERT(release->Out->Header.error);
 
-        // 5. Release again - success because the handle is no longer tracked
+        // 7. Release again - success because the handle is no longer tracked
         auto release2 = std::make_shared<TReleaseRequest>(
             NodeId,
             NodeId + 1,
