@@ -1,8 +1,8 @@
 #include "command.h"
 #include "helpers.h"
-#include "latency_normalization.h"
 
 #include <cloud/filestore/libs/diagnostics/aggregate.h>
+#include <cloud/filestore/libs/diagnostics/latency_normalization.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <library/cpp/json/json_writer.h>
@@ -405,8 +405,9 @@ private:
 
             const auto& totals = it->second;
 
-            // Since we normalize against a prior estimate, calculate the average
-            // latency of this request type excluding the requests to this node.
+            // Since we normalize against a prior estimate, calculate the
+            // average latency of this request type excluding the requests to
+            // this node.
             const ui64 otherRequestCount =
                 totals.RequestCount - row.Data.RequestCount;
             const ui64 otherTotalLatencyUs =
@@ -426,12 +427,11 @@ private:
                     ? row.Data.GetAverageDecayedLatencyUs() / rawAvgLatencyUs
                     : 1.0;
 
-            row.Data.NormalizedAverageLatencyUs =
-                NormalizeLatencyUs(
-                    row.Data.TotalLatencyUs,
-                    row.Data.RequestCount,
-                    priorAvgLatencyUs,
-                    decayFactor);
+            row.Data.NormalizedAverageLatencyUs = NDiagnostics::NormalizeLatencyUs(
+                row.Data.TotalLatencyUs,
+                row.Data.RequestCount,
+                priorAvgLatencyUs,
+                decayFactor);
         }
     }
 
