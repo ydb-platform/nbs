@@ -532,7 +532,15 @@ public:
         : AppCtx(appCtx)
         , ExecCtx(execCtx)
         , Writer(Context.get())
-    {}
+    {
+        if constexpr (
+            std::is_same_v<TResponse, NProto::TListFileStoresResponse>)
+        {
+            ProtoMessagePrinter.RegisterTruncatedRepeatedField(
+                NProto::TListFileStoresResponse::descriptor()->FindFieldByName(
+                    "FileStores"));
+        }
+    }
 
     static void Start(TExecutorContext& execCtx, TAppContext& appCtx)
     {
