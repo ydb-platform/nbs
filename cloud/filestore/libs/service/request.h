@@ -2,13 +2,15 @@
 
 #include "public.h"
 
-#include <google/protobuf/text_format.h>
-
+#include <util/generic/noncopyable.h>
 #include <util/generic/string.h>
 #include <util/stream/output.h>
 
+#include <google/protobuf/text_format.h>
+
 namespace google::protobuf {
-    class Message;
+class FieldDescriptor;
+class Message;
 }
 
 namespace NCloud::NFileStore {
@@ -329,15 +331,22 @@ consteval bool HasResponseHeaders();
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Registered message printers keep a reference to Printer.
 class TProtoMessagePrinter
+    : private TNonCopyable
 {
 public:
-    TProtoMessagePrinter();
+    explicit TProtoMessagePrinter(size_t maxRepeatedFieldCount = 5);
+    virtual ~TProtoMessagePrinter() = default;
 
     virtual TString ToString(const google::protobuf::Message& message);
 
 private:
     google::protobuf::TextFormat::Printer Printer;
+    size_t MaxRepeatedFieldCount;
+
+    void RegisterTruncatedRepeatedField(
+        const google::protobuf::FieldDescriptor* field);
 };
 
 ////////////////////////////////////////////////////////////////////////////////

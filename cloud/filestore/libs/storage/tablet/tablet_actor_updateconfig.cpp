@@ -509,9 +509,9 @@ void TIndexTabletActor::ExecuteTx_ConfigureShards(
     LOG_INFO(
         ctx,
         TFileStoreComponents::TABLET,
-        "%s Configuring shards in ExecuteTx_ConfigureShards, shards count: %zu",
+        "%s Configuring shards in ExecuteTx_ConfigureShards, target config: %s",
         LogTag.c_str(),
-        config.GetShardFileSystemIds().size());
+        ProtoMessagePrinter.ToString(config).c_str());
     LOG_DEBUG(
         ctx,
         TFileStoreComponents::TABLET,
@@ -529,10 +529,9 @@ void TIndexTabletActor::CompleteTx_ConfigureShards(
     LOG_INFO(
         ctx,
         TFileStoreComponents::TABLET,
-        "%s Configured shards: %zu shards, %zu topology entries",
+        "%s Configured shards, new config: %s",
         LogTag.c_str(),
-        GetFileSystem().GetShardFileSystemIds().size(),
-        GetFileSystem().GetShardTopology().GetShards().size());
+        ProtoMessagePrinter.ToString(GetFileSystem()).c_str());
 
     LOG_DEBUG(
         ctx,
@@ -671,12 +670,10 @@ void TIndexTabletActor::CompleteTx_ConfigureAsShard(
     LOG_INFO(
         ctx,
         TFileStoreComponents::TABLET,
-        "%s Configured as shard, ShardNo: %u, shards: %zu, "
-        "topology entries: %zu",
+        "%s Configured as shard, ShardNo: %u, new config: %s",
         LogTag.c_str(),
         args.Request.GetShardNo(),
-        GetFileSystem().GetShardFileSystemIds().size(),
-        GetFileSystem().GetShardTopology().GetShards().size());
+        ProtoMessagePrinter.ToString(GetFileSystem()).c_str());
 
     LOG_DEBUG(
         ctx,
