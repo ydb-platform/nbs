@@ -1748,6 +1748,41 @@ func TestDiscoveryClientRand2HedgesViaOtherBalancer(t *testing.T) {
 	_ = discovery.Close()
 }
 
+// The hedged shot fires while the main shot is still pinging its pair: it
+// waits for that pick and takes the alternate, it doesn't draw a pair itself.
+func TestDiscoveryClientRand2HedgeWaitsForPick(t *testing.T) {
+	cluster := &testCluster{nodes: []*testNode{
+		{
+			name:      "a",
+			load:      100,
+			pingDelay: 200 * time.Millisecond,
+			opHangs:   true,
+		},
+		{name: "b", load: 200},
+	}}
+
+	discovery := cluster.newDiscoveryClient(
+		&DiscoveryClientOpts{
+			UseRand2Balancing: true,
+			SoftTimeout:       50 * time.Millisecond,
+			HardTimeout:       3 * time.Second,
+		},
+	)
+
+	start := time.Now()
+
+	err := describeVolume(context.TODO(), discovery)
+	require.NoError(t, err)
+
+	require.Less(t, time.Since(start), time.Second)
+	// one pair for both shots; they go on in parallel, in either order
+	require.EqualValues(t, 1, cluster.draws.Load())
+	require.Equal(t, nodeCounts{"a": 1, "b": 1}, cluster.pings())
+	require.ElementsMatch(t, []string{"a", "b"}, cluster.route)
+
+	_ = discovery.Close()
+}
+
 // DiscoverInstances is a single discovery, not a request with retries: every
 // call draws a pair and asks the less loaded balancer.
 func TestDiscoveryClientRand2DiscoverInstances(t *testing.T) {

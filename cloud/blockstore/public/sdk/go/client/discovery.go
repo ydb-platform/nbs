@@ -98,9 +98,7 @@ func orDefault[T comparable](value T, defaultValue T) T {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// balancerCache holds the client's balancers and remembers which of them to
-// ask: the chosen one and, with rand2 balancing, each request's alternate one
-// (see nextRand2Balancer).
+// balancerCache holds the client's balancers and remembers the chosen one.
 type balancerCache struct {
 	mutex     sync.Mutex
 	balancers []ClientIface // nil once closed
@@ -141,52 +139,6 @@ func (c *balancerCache) forget(balancer ClientIface) {
 
 	if c.chosen == balancer {
 		c.chosen = nil
-	}
-}
-
-// alternateKey is the context key of a request's alternate balancer.
-type alternateKey struct{}
-
-// withAlternate returns the context of one request: the request's alternate
-// balancer is remembered in it, so the request's two shots share it and other
-// requests don't.
-func (c *balancerCache) withAlternate(ctx context.Context) context.Context {
-	return context.WithValue(ctx, alternateKey{}, new(ClientIface))
-}
-
-// takeAlternate returns the request's alternate balancer and forgets it.
-func (c *balancerCache) takeAlternate(ctx context.Context) ClientIface {
-	alternate, ok := ctx.Value(alternateKey{}).(*ClientIface)
-	if !ok {
-		return nil
-	}
-
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	balancer := *alternate
-	*alternate = nil
-
-	return balancer
-}
-
-// rememberAlternate keeps the balancer as the request's alternate one, unless
-// another one is already remembered.
-func (c *balancerCache) rememberAlternate(
-	ctx context.Context,
-	balancer ClientIface,
-) {
-
-	alternate, ok := ctx.Value(alternateKey{}).(*ClientIface)
-	if !ok {
-		return
-	}
-
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	if *alternate == nil {
-		*alternate = balancer
 	}
 }
 
@@ -521,24 +473,36 @@ func (client *discoveryClient) pickTwoRandomBalancers(
 	return first, second
 }
 
+// discoveryRequest is one request going through the balancing algorithm:
+// its discoveries, its main shot and its hedged shot. With rand2 balancing it
+// remembers its alternate balancer (see nextRand2Balancer).
+type discoveryRequest struct {
+	*discoveryClient
+
+	mutex     sync.Mutex
+	alternate ClientIface
+}
+
 // nextRand2Balancer returns the balancer the request's next discovery should
 // ask, or nil if no balancer answered the ping. It picks two random balancers,
 // returns the less loaded one and remembers the other as the request's
-// alternate: the next call for the same request returns that one. So the
-// request's discoveries (its retries and its hedged shot) take the pair in
-// turn, and a balancer whose instances keep failing doesn't get every attempt.
-//
-// If both shots get here at the same time, each picks its own pair.
-func (client *discoveryClient) nextRand2Balancer(
+// alternate: the next call returns that one. So the request's discoveries (its
+// retries and its hedged shot) take the pair in turn, and a balancer whose
+// instances keep failing doesn't get every attempt.
+func (request *discoveryRequest) nextRand2Balancer(
 	ctx context.Context,
 ) ClientIface {
 
-	if balancer := client.balancerCache.takeAlternate(ctx); balancer != nil {
+	request.mutex.Lock()
+	defer request.mutex.Unlock()
+
+	if balancer := request.alternate; balancer != nil {
+		request.alternate = nil
 		return balancer
 	}
 
-	lessLoaded, moreLoaded := client.pickTwoRandomBalancers(ctx)
-	client.balancerCache.rememberAlternate(ctx, moreLoaded)
+	lessLoaded, moreLoaded := request.pickTwoRandomBalancers(ctx)
+	request.alternate = moreLoaded
 
 	return lessLoaded
 }
@@ -546,63 +510,63 @@ func (client *discoveryClient) nextRand2Balancer(
 // discoverViaBalancer sends req to a balancer. With UseRand2Balancing it's the
 // request's next rand2 balancer; otherwise, or if there is none or it fails,
 // the chosen balancer.
-func (client *discoveryClient) discoverViaBalancer(
+func (request *discoveryRequest) discoverViaBalancer(
 	ctx context.Context,
 	req *protos.TDiscoverInstancesRequest,
 ) (*protos.TDiscoverInstancesResponse, error) {
 
-	if !client.useRand2Balancing {
-		return client.discoverViaChosenBalancer(ctx, req)
+	if !request.useRand2Balancing {
+		return request.discoverViaChosenBalancer(ctx, req)
 	}
 
-	if balancer := client.nextRand2Balancer(ctx); balancer != nil {
-		resp, err := client.discoverVia(ctx, balancer, req)
+	if balancer := request.nextRand2Balancer(ctx); balancer != nil {
+		resp, err := request.discoverVia(ctx, balancer, req)
 		if err == nil {
 			return resp, nil
 		}
 
-		client.logger.Debugf("rand2 balancer failed: %v", err)
+		request.logger.Debugf("rand2 balancer failed: %v", err)
 	}
 
-	return client.discoverViaChosenBalancer(ctx, req)
+	return request.discoverViaChosenBalancer(ctx, req)
 }
 
 // discoverInstances asks a balancer for up to `discoverInstancesLimit`
 // instances.
-func (client *discoveryClient) discoverInstances(
+func (request *discoveryRequest) discoverInstances(
 	ctx context.Context,
 ) ([]*instanceAddress, error) {
 
 	req := &protos.TDiscoverInstancesRequest{
-		Limit:          client.discoverInstancesLimit,
-		InstanceFilter: client.portFilter,
+		Limit:          request.discoverInstancesLimit,
+		InstanceFilter: request.portFilter,
 	}
 
-	resp, err := client.discoverViaBalancer(ctx, req)
+	resp, err := request.discoverViaBalancer(ctx, req)
 	if err != nil {
-		client.logger.Errorf("discovery error: %v", err)
+		request.logger.Errorf("discovery error: %v", err)
 		return nil, err
 	}
 
-	client.logger.Debugf("discovered instances: %v", resp.Instances)
+	request.logger.Debugf("discovered instances: %v", resp.Instances)
 	return resp.Instances, nil
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func (client *discoveryClient) mainShoot(
+func (request *discoveryRequest) mainShoot(
 	ctx context.Context,
 	op operation,
 ) shootResult {
 
 	for {
-		instances, err := client.discoverInstances(ctx)
+		instances, err := request.discoverInstances(ctx)
 		if err != nil {
 			return shootResult{err: err}
 		}
 
 		for _, addr := range instances {
-			if r := client.shoot(ctx, addr, op); r.final() {
+			if r := request.shoot(ctx, addr, op); r.final() {
 				return r
 			}
 		}
@@ -610,7 +574,7 @@ func (client *discoveryClient) mainShoot(
 		select {
 		case <-ctx.Done():
 			return shootResult{err: ctx.Err()}
-		case <-time.After(client.retryDelay):
+		case <-time.After(request.retryDelay):
 		}
 	}
 }
@@ -621,12 +585,12 @@ func (client *discoveryClient) mainShoot(
 // success, a non-retriable error or a discovery error; false if there were no
 // instances or the shot failed with a retriable error. In the latter case the
 // result must be ignored and the request is left to the main shot.
-func (client *discoveryClient) hedgedShoot(
+func (request *discoveryRequest) hedgedShoot(
 	ctx context.Context,
 	op operation,
 ) (shootResult, bool) {
 
-	instances, err := client.discoverInstances(ctx)
+	instances, err := request.discoverInstances(ctx)
 	if err != nil {
 		return shootResult{err: err}, true
 	}
@@ -635,7 +599,7 @@ func (client *discoveryClient) hedgedShoot(
 		return shootResult{}, false
 	}
 
-	r := client.shoot(ctx, instances[0], op)
+	r := request.shoot(ctx, instances[0], op)
 	return r, r.final()
 }
 
@@ -650,15 +614,13 @@ func (client *discoveryClient) shootWithHedging(
 	ctx, cancel := context.WithTimeout(ctx, client.hardTimeout)
 	defer cancel()
 
-	// rand2: the request's alternate balancer, shared by both shots
-	ctx = client.balancerCache.withAlternate(ctx)
-
+	request := &discoveryRequest{discoveryClient: client}
 	results := make(chan shootResult, 2)
 	wg.Add(2)
 
 	go func() {
 		defer wg.Done()
-		results <- client.mainShoot(ctx, op)
+		results <- request.mainShoot(ctx, op)
 	}()
 
 	go func() {
@@ -666,7 +628,7 @@ func (client *discoveryClient) shootWithHedging(
 		select {
 		case <-ctx.Done():
 		case <-time.After(client.softTimeout):
-			if r, final := client.hedgedShoot(ctx, op); final {
+			if r, final := request.hedgedShoot(ctx, op); final {
 				results <- r
 			}
 		}
