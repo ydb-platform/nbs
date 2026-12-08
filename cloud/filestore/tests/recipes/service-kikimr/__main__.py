@@ -15,7 +15,7 @@ from cloud.filestore.config.storage_pb2 import TStorageConfig
 from cloud.filestore.config.diagnostics_pb2 import TDiagnosticsConfig
 from cloud.storage.core.protos.authorization_mode_pb2 import EAuthorizationMode
 from cloud.filestore.tests.python.lib.common import shutdown, get_restart_interval
-from cloud.filestore.tests.python.lib.rdma import get_soft_roce_address
+from cloud.filestore.tests.python.lib.rdma import get_rdma_address
 from cloud.filestore.tests.python.lib.server import FilestoreServer, wait_for_filestore_server
 from cloud.filestore.tests.python.lib.daemon_config import FilestoreServerConfigGenerator
 from cloud.storage.core.tools.testing.access_service.lib import AccessService
@@ -88,7 +88,7 @@ def start(argv):
         with open(common.source_path(args.rdma_config)) as p:
             rdma_config = text_format.Parse(p.read(), TRdmaConfig())
         if rdma_config.ServerEnabled and not rdma_config.Target.Endpoint.Host:
-            rdma_config.Target.Endpoint.Host = get_soft_roce_address()
+            rdma_config.Target.Endpoint.Host = get_rdma_address()
 
     if server_config.ServerConfig.SharedMemoryBasePath != "":
         shared_memory_base_path = expand_placeholders(
