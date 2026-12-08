@@ -2,6 +2,7 @@
 
 #include "public.h"
 
+#include <cloud/blockstore/libs/cells/iface/public.h>
 #include <cloud/blockstore/libs/kikimr/components.h>
 #include <cloud/blockstore/libs/kikimr/events.h>
 #include <cloud/blockstore/libs/storage/core/disk_counters.h>
@@ -332,6 +333,20 @@ struct TEvServicePrivate
     };
 
     //
+    // InitializeCellInboundActivity request
+    //
+
+    struct TInitializeCellInboundActivity
+    {
+        std::shared_ptr<NCells::TCellInboundActivity> Activity;
+
+        explicit TInitializeCellInboundActivity(
+            std::shared_ptr<NCells::TCellInboundActivity> activity)
+            : Activity(std::move(activity))
+        {}
+    };
+
+    //
     // Events declaration
     //
 
@@ -362,6 +377,7 @@ struct TEvServicePrivate
         EvReleaseVolumeToHiveRequest,
         EvReleaseVolumeToHiveResponse,
         EvGentlePreemptionRequestProcessed,
+        EvInitializeCellInboundActivity,
 
         EvEnd
     };
@@ -475,6 +491,10 @@ struct TEvServicePrivate
     using TEvGentlePreemptionRequestProcessed = TResponseEvent<
         TGentlePreemptionRequestProcessed,
         EvGentlePreemptionRequestProcessed>;
+
+    using TEvInitializeCellInboundActivity = TRequestEvent<
+        TInitializeCellInboundActivity,
+        EvInitializeCellInboundActivity>;
 };
 
 }   // namespace NCloud::NBlockStore::NStorage

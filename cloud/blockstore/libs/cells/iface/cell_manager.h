@@ -49,6 +49,8 @@ struct TCellDescribeResult
     ECellDescribeStatus Status;
     TString Fqdn;             // the host that answered, when Found
     NProto::TError Error;     // detail behind Failed
+    TString TabletHost;
+    NProto::TError TabletHostError;
 };
 
 // A cell host as shown on the outbound-status table.

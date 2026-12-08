@@ -180,6 +180,16 @@ void TServiceActor::ForwardRequest(
     }
 
     if constexpr (IsReadOrWriteMethod<TMethod>) {
+        if (auto* io = clientInfo->CellInboundIOCounters.get()) {
+            if constexpr (IsReadMethod<TMethod>) {
+                io->Read.fetch_add(1, std::memory_order_relaxed);
+            } else if constexpr (IsZeroMethod<TMethod>) {
+                io->Zero.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                io->Write.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+
         if (volume->VolumeInfo.Defined()) {
             ReadWriteCounters.Update(
                 ctx.Now(),

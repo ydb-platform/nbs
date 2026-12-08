@@ -137,10 +137,15 @@ private:
         ui64 tick);
 
     template <typename TProtoRequest>
-    void AddClientToVolume(
+    TClientInfo& AddClientToVolume(
         const NActors::TActorContext& ctx,
         const TProtoRequest& mountRequest,
         ui64 mountTick);
+
+    void RecordCellInboundMount(
+        TClientInfo& client,
+        const NProto::THeaders& headers,
+        TInstant now);
 
     void LogNewClient(
         const NActors::TActorContext& ctx,

@@ -155,6 +155,10 @@ private:
         const TEvServicePrivate::TEvSelfPing::TPtr& ev,
         const NActors::TActorContext& ctx);
 
+    void HandleInitializeCellInboundActivity(
+        const TEvServicePrivate::TEvInitializeCellInboundActivity::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
     void HandleHttpInfo(
         const NActors::NMon::TEvHttpInfo::TPtr& ev,
         const NActors::TActorContext& ctx);

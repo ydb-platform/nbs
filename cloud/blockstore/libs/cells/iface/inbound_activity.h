@@ -7,21 +7,19 @@
 #include <util/generic/vector.h>
 #include <util/system/spinlock.h>
 
+#include <atomic>
+#include <memory>
+
 namespace NCloud::NBlockStore::NCells {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Last-seen table of inter-cell control requests that skipped authorization,
-// keyed by who they came from - the sending host (peer), disk and client. The
-// request only carries the target cell id, not the source cell, so the source
-// cell cannot be shown; the peer host identifies where a request came from.
-// A row is dropped once it has not been seen for the TTL - pruned both on a
-// snapshot and, amortized, on record, so the table stays bounded even if the
-// mon page is never opened.
+// Recent inter-cell mounts, keyed by peer, disk and client. The request carries
+// the target cell id, so the peer address identifies where it came from.
+// Rows expire after Ttl without another mount.
 class TCellInboundActivity
 {
 public:
-    // who a request came from; the identity a row is keyed by
     struct TKey
     {
         TString Peer;
@@ -39,18 +37,30 @@ public:
         }
     };
 
+    // The service actor increments these; monitoring reads them concurrently.
+    struct TIoCounters
+    {
+        std::atomic<ui64> Read = 0;
+        std::atomic<ui64> Write = 0;
+        std::atomic<ui64> Zero = 0;
+    };
+
     struct TRow
     {
         TString Peer;
         TString DiskId;
         TString ClientId;
         TInstant LastSeen;
+        ui64 ReadRequests = 0;
+        ui64 WriteRequests = 0;
+        ui64 ZeroRequests = 0;
     };
 
     // rows unseen for this long are pruned
     static constexpr TDuration Ttl = TDuration::Minutes(5);
 
-    void Record(
+    // Returns the counters to retain on the mounted client.
+    [[nodiscard]] std::shared_ptr<TIoCounters> Record(
         const TString& peer,
         const TString& diskId,
         const TString& clientId,
@@ -61,8 +71,14 @@ public:
     [[nodiscard]] TVector<TRow> Snapshot(TInstant now);
 
 private:
+    struct TEntry
+    {
+        TInstant LastSeen;
+        std::shared_ptr<TIoCounters> Io;
+    };
+
     TAdaptiveLock Lock;
-    THashMap<TKey, TRow, TKeyHash> Rows;
+    THashMap<TKey, TEntry, TKeyHash> Rows;
     TInstant LastPruned;
 
     void PruneLocked(TInstant now);

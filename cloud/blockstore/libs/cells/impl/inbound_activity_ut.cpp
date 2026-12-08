@@ -11,21 +11,28 @@ Y_UNIT_TEST_SUITE(TCellInboundActivityTest)
         TCellInboundActivity activity;
         const auto now = TInstant::Seconds(100);
 
-        activity.Record(
-            "peer-a", "disk-1", "client-x", now);
-        activity.Record(
-            "peer-a", "disk-1", "client-x", now);
-        activity.Record(
-            "peer-b", "disk-2", "client-y", now);
+        auto first = activity.Record("peer-a", "disk-1", "client-x", now);
+        auto remount = activity.Record("peer-a", "disk-1", "client-x", now);
+        auto second = activity.Record("peer-a", "disk-2", "client-x", now);
+        UNIT_ASSERT(first == remount);
+        UNIT_ASSERT(first != second);
+
+        first->Read.fetch_add(1, std::memory_order_relaxed);
+        second->Write.fetch_add(1, std::memory_order_relaxed);
 
         auto rows = activity.Snapshot(now);
         UNIT_ASSERT_VALUES_EQUAL(2, rows.size());
 
-        // rows for the same source collapse into one
-        const auto* a = FindIfPtr(
-            rows, [](const auto& row) { return row.Peer == "peer-a"; });
-        UNIT_ASSERT(a);
-        UNIT_ASSERT_VALUES_EQUAL("disk-1", a->DiskId);
+        const auto* firstRow = FindIfPtr(
+            rows, [](const auto& row) { return row.DiskId == "disk-1"; });
+        const auto* secondRow = FindIfPtr(
+            rows, [](const auto& row) { return row.DiskId == "disk-2"; });
+        UNIT_ASSERT(firstRow);
+        UNIT_ASSERT(secondRow);
+        UNIT_ASSERT_VALUES_EQUAL(1, firstRow->ReadRequests);
+        UNIT_ASSERT_VALUES_EQUAL(0, firstRow->WriteRequests);
+        UNIT_ASSERT_VALUES_EQUAL(0, secondRow->ReadRequests);
+        UNIT_ASSERT_VALUES_EQUAL(1, secondRow->WriteRequests);
     }
 
     Y_UNIT_TEST(ShouldPruneRowsPastTheTtl)
@@ -33,8 +40,7 @@ Y_UNIT_TEST_SUITE(TCellInboundActivityTest)
         TCellInboundActivity activity;
         const auto start = TInstant::Seconds(100);
 
-        activity.Record(
-            "peer-a", "disk-1", "client-x", start);
+        auto stats = activity.Record("peer-a", "disk-1", "client-x", start);
 
         // still within the TTL
         UNIT_ASSERT_VALUES_EQUAL(
@@ -47,6 +53,12 @@ Y_UNIT_TEST_SUITE(TCellInboundActivityTest)
             activity.Snapshot(
                 start + TCellInboundActivity::Ttl + TDuration::Seconds(1))
                 .size());
+        auto newStats = activity.Record(
+            "peer-a",
+            "disk-1",
+            "client-x",
+            start + TCellInboundActivity::Ttl + TDuration::Seconds(1));
+        UNIT_ASSERT(stats != newStats);
     }
 }
 
