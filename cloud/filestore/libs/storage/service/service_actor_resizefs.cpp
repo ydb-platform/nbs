@@ -400,7 +400,7 @@ TResultOrError<TNewShards> TResizeFileStoreActor::CalculateNewShards(
 {
     TNewShards newShards;
 
-    if (ExplicitOrdinaryShardCount) {
+    if (ExplicitOrdinaryShardCount.Defined()) {
         if (*ExplicitOrdinaryShardCount < existing.OrdinaryCount) {
             return MakeError(
                 E_ARGUMENT,
@@ -492,7 +492,7 @@ auto TResizeFileStoreActor::BuildFileStoreConfig(
         + newShards.FastCount;
 
     if (StorageConfig->GetAutomaticShardCreationEnabled() &&
-        ExplicitOrdinaryShardCount.Empty() &&
+        !ExplicitOrdinaryShardCount.Defined() &&
         !ExplicitFastShardCount &&
         !existing.FastCount)
     {
@@ -579,7 +579,7 @@ auto TResizeFileStoreActor::SetupFileStoreConfig(
     // The filesystem is sharded if its shard count is chosen automatically or
     // if it has a non-zero explicitly specified shard count
     const bool sharded = !described.Topology.GetShardNo() &&
-        (explicitShardCount.Empty() || *explicitShardCount > 0);
+        (!explicitShardCount.Defined() || *explicitShardCount > 0);
 
     TMultiShardFileStoreConfig result;
     if (!allocateMixed0 && sharded) {
