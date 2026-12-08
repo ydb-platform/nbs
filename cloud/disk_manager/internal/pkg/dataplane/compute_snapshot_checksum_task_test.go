@@ -626,7 +626,6 @@ func (r *checksumTestRunners) requireTaskFailed(
 
 	taskState, _ := r.getTaskState(t, taskID)
 	require.Equal(t, tasks_storage.TaskStatusCancelled, taskState.Status)
-	require.False(t, taskState.ErrorSilent)
 	require.Contains(t, taskState.ErrorMessage, "Non retriable error")
 	require.Contains(t, taskState.ErrorMessage, expectedErrorMessage)
 }
@@ -1381,8 +1380,7 @@ func TestComputeSnapshotChecksumTaskFailsIfSnapshotIsDeletedMeanwhile(
 	)
 }
 
-// The stored data of a chunk is lost. The storage reports it with a silent
-// error, but the task should not fail silently.
+// The stored data of a chunk is lost.
 func TestComputeSnapshotChecksumTaskFailsOnMissingChunk(t *testing.T) {
 	f := newChecksumTestFixture(t)
 	runners := f.startRunners(t, f.storage)

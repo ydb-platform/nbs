@@ -13,7 +13,6 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
 	"github.com/ydb-platform/nbs/cloud/tasks"
-	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
@@ -49,25 +48,6 @@ func (t *computeSnapshotChecksumTask) IgnoreRetryLimit() bool {
 }
 
 func (t *computeSnapshotChecksumTask) Run(
-	ctx context.Context,
-	execCtx tasks.ExecutionContext,
-) error {
-
-	err := t.run(ctx, execCtx)
-
-	// The storage reports a missing or not ready snapshot and a chunk that is
-	// missing in S3 with a silent error: such an error is not counted in the
-	// metrics of failed tasks. The checksum is requested for a snapshot that
-	// has been seen ready, so here it is a failure that should be noticed.
-	nonRetriableError := errors.NewEmptyNonRetriableError()
-	if errors.As(err, &nonRetriableError) && nonRetriableError.Silent {
-		return errors.NewNonRetriableError(nonRetriableError.Err)
-	}
-
-	return err
-}
-
-func (t *computeSnapshotChecksumTask) run(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
 ) error {
