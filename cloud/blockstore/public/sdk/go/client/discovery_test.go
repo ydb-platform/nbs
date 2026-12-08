@@ -1463,9 +1463,21 @@ func TestDiscoveryClientRand2PicksLessLoadedBalancer(t *testing.T) {
 		pinged    nodeCounts
 		expected  string
 	}{
-		{[]int{0, 1, 2}, nodeCounts{"a": 1, "b": 1}, "b"}, // a vs b
-		{[]int{2, 0, 1}, nodeCounts{"c": 1, "a": 1}, "c"}, // c vs a
-		{[]int{1, 2, 0}, nodeCounts{"b": 1, "c": 1}, "b"}, // b vs c
+		{
+			drawOrder: []int{0, 1, 2}, // a vs b
+			pinged:    nodeCounts{"a": 1, "b": 1},
+			expected:  "b",
+		},
+		{
+			drawOrder: []int{2, 0, 1}, // c vs a
+			pinged:    nodeCounts{"c": 1, "a": 1},
+			expected:  "c",
+		},
+		{
+			drawOrder: []int{1, 2, 0}, // b vs c
+			pinged:    nodeCounts{"b": 1, "c": 1},
+			expected:  "b",
+		},
 	} {
 		cluster := &testCluster{
 			nodes: []*testNode{
@@ -1550,6 +1562,8 @@ func TestDiscoveryClientRand2HungBalancer(t *testing.T) {
 		// the hung ping is cut off by Rand2PingTimeout
 		require.Less(t, time.Since(start), time.Second)
 		require.Equal(t, []string{"b"}, cluster.route)
+		// b is asked straight away, with no fallback and its pings
+		require.Equal(t, nodeCounts{"a": 1, "b": 1}, cluster.pings())
 
 		_ = discovery.Close()
 	}
@@ -1675,6 +1689,34 @@ func TestDiscoveryClientRand2RetriesViaOtherBalancer(t *testing.T) {
 	require.Equal(t, []string{"a", "b"}, cluster.route)
 	// one pair for the request: the retry doesn't ping again
 	require.Equal(t, nodeCounts{"a": 1, "b": 1}, cluster.pings())
+
+	_ = discovery.Close()
+}
+
+// Both nodes reject the request: once each has had its turn, a new pair is
+// drawn.
+func TestDiscoveryClientRand2DrawsNewPairAfterBothFail(t *testing.T) {
+	cluster := &testCluster{nodes: []*testNode{
+		{name: "a", load: 100, opFails: true},
+		{name: "b", load: 200, opFails: true},
+	}}
+
+	discovery := cluster.newDiscoveryClient(
+		&DiscoveryClientOpts{
+			UseRand2Balancing: true,
+			RetryDelay:        10 * time.Millisecond,
+			HardTimeout:       300 * time.Millisecond,
+		},
+	)
+
+	err := describeVolume(context.TODO(), discovery)
+	require.Error(t, err)
+
+	require.GreaterOrEqual(t, len(cluster.route), 4)
+	require.Equal(t, []string{"a", "b", "a", "b"}, cluster.route[:4])
+	// one draw for every two attempts
+	require.GreaterOrEqual(t, cluster.draws.Load(), int64(2))
+	require.Equal(t, cluster.pings()["a"], cluster.draws.Load())
 
 	_ = discovery.Close()
 }

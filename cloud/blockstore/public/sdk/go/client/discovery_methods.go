@@ -56,7 +56,7 @@ func (client *discoveryClient) DiscoverInstances(
 	req *protos.TDiscoverInstancesRequest,
 ) (*protos.TDiscoverInstancesResponse, error) {
 
-	return client.discoverViaBalancer(ctx, req, &balancerQueue{})
+	return client.discoverViaBalancer(ctx, req, &balancerCache{})
 }
 
 func (client *discoveryClient) CreateVolume(
