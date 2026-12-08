@@ -1307,6 +1307,8 @@ type rand2Balancer struct {
 	pingFails     bool // ping is rejected
 	pingHangs     bool // ping waits until cancelled
 	discoverFails bool
+	opRejects     bool // DescribeVolume on its instance is rejected
+	opHangs       bool // DescribeVolume on its instance waits until cancelled
 
 	pings     atomic.Int64
 	discovers atomic.Int64
@@ -1376,6 +1378,11 @@ func (env *rand2Env) newDiscoveryClient(
 		clients = append(clients, b.client())
 	}
 
+	byName := map[string]*rand2Balancer{}
+	for _, b := range env.balancers {
+		byName[b.name] = b
+	}
+
 	factory := func(host string, port uint32) (ClientIface, error) {
 		env.created.Add(1)
 		return &testClient{
@@ -1385,8 +1392,18 @@ func (env *rand2Env) newDiscoveryClient(
 			) (*protos.TDescribeVolumeResponse, error) {
 
 				env.mutex.Lock()
-				defer env.mutex.Unlock()
 				env.route = append(env.route, host)
+				env.mutex.Unlock()
+
+				if b := byName[host]; b != nil && b.opHangs {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+
+				if b := byName[host]; b != nil && b.opRejects {
+					return nil, &ClientError{Code: E_REJECTED}
+				}
+
 				return &protos.TDescribeVolumeResponse{}, nil
 			},
 		}, nil
@@ -1402,6 +1419,7 @@ func (env *rand2Env) newDiscoveryClient(
 
 	if picks != nil {
 		n := len(env.balancers)
+		calls := 0
 		// called from request goroutines: t.Errorf, not t.Fatalf, so a failed
 		// check doesn't hang the request
 		discovery.(*discoveryClient).randIntn = func(max int) int {
@@ -1409,12 +1427,17 @@ func (env *rand2Env) newDiscoveryClient(
 				t.Errorf("Unexpected random choice")
 				return 0
 			}
-			if max != n {
-				t.Errorf("Unexpected random choice among %d (want %d)", max, n)
+			// i is chosen among n balancers, j among the other n-1
+			if want := n - calls%2; max != want {
+				t.Errorf(
+					"Unexpected random choice among %d (want %d)",
+					max,
+					want,
+				)
 			}
+			calls++
 			pick := picks[0]
 			picks = picks[1:]
-			n-- // the second pick is among the rest
 			return pick
 		}
 	}
@@ -1710,4 +1733,124 @@ func TestDiscoveryClientRand2Disabled(t *testing.T) {
 	}
 
 	_ = discovery.Close()
+}
+
+// Without discovery each node returns itself. The less loaded node answers
+// pings and discovery but rejects the request: the retry must go to the other.
+func TestDiscoveryClientRand2RetriesOtherCandidate(t *testing.T) {
+	env := &rand2Env{balancers: []*rand2Balancer{
+		{name: "a", load: 100, opRejects: true},
+		{name: "b", load: 200},
+	}}
+
+	discovery := env.newDiscoveryClient(
+		t,
+		&DiscoveryClientOpts{
+			UseRand2Balancing: true,
+			RetryDelay:        10 * time.Millisecond,
+			HardTimeout:       3 * time.Second,
+		},
+		0, 0, // a vs b
+	)
+
+	err := describeVolume(context.TODO(), discovery)
+	if err != nil {
+		t.Error(err)
+	}
+
+	expectedRoute := []string{"a", "b"}
+	if !reflect.DeepEqual(env.route, expectedRoute) {
+		t.Errorf(
+			"Unexpected route %v. Expected %v",
+			env.route,
+			expectedRoute,
+		)
+	}
+
+	// one pick for the request: no new pings for the retry
+	expectedPings := map[string]int64{"a": 1, "b": 1}
+	if pings := env.pings(); !reflect.DeepEqual(pings, expectedPings) {
+		t.Errorf("Unexpected pings %v. Expected %v", pings, expectedPings)
+	}
+
+	_ = discovery.Close()
+}
+
+// The less loaded node hangs on the request: the hedged shot must go to the
+// other one.
+func TestDiscoveryClientRand2HedgesToOtherCandidate(t *testing.T) {
+	env := &rand2Env{balancers: []*rand2Balancer{
+		{name: "a", load: 100, opHangs: true},
+		{name: "b", load: 200},
+	}}
+
+	discovery := env.newDiscoveryClient(
+		t,
+		&DiscoveryClientOpts{
+			UseRand2Balancing: true,
+			SoftTimeout:       100 * time.Millisecond,
+			HardTimeout:       3 * time.Second,
+		},
+		0, 0, // a vs b
+	)
+
+	start := time.Now()
+
+	err := describeVolume(context.TODO(), discovery)
+	if err != nil {
+		t.Error(err)
+	}
+
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Hedged shot didn't help: %v", elapsed)
+	}
+
+	env.mutex.Lock()
+	defer env.mutex.Unlock()
+
+	expectedRoute := []string{"a", "b"}
+	if !reflect.DeepEqual(env.route, expectedRoute) {
+		t.Errorf(
+			"Unexpected route %v. Expected %v",
+			env.route,
+			expectedRoute,
+		)
+	}
+
+	_ = discovery.Close()
+}
+
+func TestDiscoveryClientCloseDuringRequests(t *testing.T) {
+	for _, rand2 := range []bool{false, true} {
+		for iteration := 0; iteration != 200; iteration++ {
+			env := &rand2Env{balancers: []*rand2Balancer{
+				{name: "a", load: 100},
+				{name: "b", load: 200},
+				{name: "c", load: 300},
+			}}
+
+			discovery := env.newDiscoveryClient(
+				t,
+				&DiscoveryClientOpts{
+					UseRand2Balancing: rand2,
+					HardTimeout:       100 * time.Millisecond,
+				},
+			)
+
+			var wg sync.WaitGroup
+			for i := 0; i != 4; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for j := 0; j != 3; j++ {
+						// errors are expected once the client is closed
+						_ = describeVolume(context.TODO(), discovery)
+					}
+				}()
+			}
+
+			_ = discovery.Close()
+			wg.Wait()
+		}
+	}
 }
