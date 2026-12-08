@@ -240,12 +240,14 @@ void TIndexTabletActor::HandleDoRenameNode(
     auto* msg = ev->Get();
 
     if (HasError(msg->Error)) {
-        UnlockNodeRef(ctx, {
-            msg->Request.GetOriginalRequest().GetNodeId(),
-            msg->Request.GetOriginalRequest().GetName()});
-        UnlockNodeRef(ctx, {
-            msg->Request.GetOriginalRequest().GetNewParentId(),
-            msg->Request.GetOriginalRequest().GetNewName()});
+        UnlockNodeRef(
+            ctx,
+            {msg->Request.GetOriginalRequest().GetNodeId(),
+             msg->Request.GetOriginalRequest().GetName()});
+        UnlockNodeRef(
+            ctx,
+            {msg->Request.GetOriginalRequest().GetNewParentId(),
+             msg->Request.GetOriginalRequest().GetNewName()});
 
         using TMethod = TEvService::TRenameNodeMethod;
         auto response =

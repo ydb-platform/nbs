@@ -413,9 +413,6 @@ private:
     void ResendNextNodeRefWaiter(
         const NActors::TActorContext& ctx,
         const TNodeRefKey& key);
-    void RejectNodeRefWaiters(
-        const NActors::TActorContext& ctx,
-        const NProto::TError& error);
 
     template <typename TEvent>
     bool EnqueueNodeRefWaiter(

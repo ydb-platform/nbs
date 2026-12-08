@@ -1045,10 +1045,6 @@ void TIndexTabletActor::CompleteTx_UnsafeChangeTabletState(
 {
     RemoveInFlightRequest(*args.RequestInfo);
 
-    if (args.Request.HasFrozen() && GetFileSystem().GetFrozen()) {
-        RejectNodeRefWaiters(ctx, MakeError(E_REJECTED, "tablet is frozen"));
-    }
-
     auto response =
         std::make_unique<TEvIndexTablet::TEvUnsafeChangeTabletStateResponse>();
     if (HasError(args.Response)) {

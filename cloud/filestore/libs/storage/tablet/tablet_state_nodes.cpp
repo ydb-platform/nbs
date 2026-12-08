@@ -824,18 +824,6 @@ THolder<NActors::IEventHandle> TIndexTabletState::PopNodeRefWaiter(
     return request;
 }
 
-TVector<THolder<NActors::IEventHandle>> TIndexTabletState::TakeNodeRefWaiters()
-{
-    TVector<THolder<NActors::IEventHandle>> requests;
-    for (auto& [key, queue]: Impl->NodeRefWaiters) {
-        for (auto& request: queue) {
-            requests.push_back(std::move(request));
-        }
-    }
-    Impl->NodeRefWaiters.clear();
-    return requests;
-}
-
 void TIndexTabletState::VisitNodeRefLocks(
     const TNodeRefLockVisitor& visitor) const
 {

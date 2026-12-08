@@ -287,13 +287,6 @@ void TIndexTabletActor::HandleUnlinkNode(
     auto* msg = ev->Get();
     const TNodeRefKey key{msg->Record.GetNodeId(), msg->Record.GetName()};
 
-    bool beforeLockAttempt = true;
-    Y_DEFER {
-        if (beforeLockAttempt) {
-            ResendNextNodeRefWaiter(ctx, key);
-        }
-    };
-
     if (auto error = IsDataOperationAllowed(); HasError(error)) {
         NCloud::Reply(
             ctx,
@@ -315,6 +308,7 @@ void TIndexTabletActor::HandleUnlinkNode(
         behaveAsShard);
 
     auto onReply = [&] (const NProto::TError& error) {
+        ResendNextNodeRefWaiter(ctx, key);
         FinalizeProfileLogRequestInfo(
             std::move(profileLogRequest),
             ctx.Now(),
@@ -331,6 +325,9 @@ void TIndexTabletActor::HandleUnlinkNode(
             Config->GetParentlessFilesOnly() ? ValidateRequestOnlyNodeId
                                              : ValidateRequest);
         if (!session) {
+            // We are not honest here finalizing the profile request info
+            // with no error, but it's the beest thing we can do.
+            onReply({});
             return;
         }
 
@@ -348,7 +345,12 @@ void TIndexTabletActor::HandleUnlinkNode(
         }
     }
 
-    beforeLockAttempt = false;
+    auto requestInfo = CreateRequestInfo(
+        ev->Sender,
+        ev->Cookie,
+        msg->CallContext);
+    requestInfo->StartedTs = ctx.Now();
+
     if (!TryLockNodeRef(key)) {
         if (!EnqueueNodeRefWaiter(key, ev)) {
             auto error = MakeError(
@@ -373,14 +375,10 @@ void TIndexTabletActor::HandleUnlinkNode(
                 ctx);
         }
 
+        AddInFlightRequest<TEvService::TUnlinkNodeMethod>(*requestInfo);
+
         return;
     }
-
-    auto requestInfo = CreateRequestInfo(
-        ev->Sender,
-        ev->Cookie,
-        msg->CallContext);
-    requestInfo->StartedTs = ctx.Now();
 
     AddInFlightRequest<TEvService::TUnlinkNodeMethod>(*requestInfo);
 
