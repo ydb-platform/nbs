@@ -12,35 +12,70 @@
 #include <library/cpp/testing/unittest/registar.h>
 #include <library/cpp/threading/future/future.h>
 
+#include <util/generic/hash.h>
+#include <util/system/mutex.h>
+
+#include <thread>
+
 namespace NCloud::NBlockStore::NStorage {
+
+using NCloud::NStorage::NRdma::TProtoMessageSerializer;
 
 namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+constexpr ui32 TestBlockSize = 4096;
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TReply
+{
+    size_t ResponseBytes = 0;
+    ui32 Error = S_OK;
+    std::thread::id ThreadId;
+};
+
 class TTestEndpoint: public NCloud::NStorage::NRdma::IServerEndpoint
 {
-    NThreading::TPromise<void> Done{NThreading::NewPromise<void>()};
+    TMutex Lock;
+    THashMap<void*, NThreading::TPromise<TReply>> Replies;
 
 public:
     void SendResponse(void* context, size_t responseBytes) override
     {
-        Y_UNUSED(context);
-        Y_UNUSED(responseBytes);
-        Done.SetValue();
+        GetReply(context).SetValue(
+            {.ResponseBytes = responseBytes,
+             .ThreadId = std::this_thread::get_id()});
     }
 
     void SendError(void* context, ui32 error, TStringBuf message) override
     {
-        Y_UNUSED(context);
-        Y_UNUSED(error);
         Y_UNUSED(message);
-        Done.SetValue();
+        GetReply(context).SetValue(
+            {.Error = error, .ThreadId = std::this_thread::get_id()});
+    }
+
+    NThreading::TFuture<TReply> WaitReply(void* context = nullptr)
+    {
+        return GetReply(context).GetFuture();
     }
 
     NThreading::TFuture<void> WaitDone()
     {
-        return Done.GetFuture();
+        return WaitReply().IgnoreResult();
+    }
+
+private:
+    NThreading::TPromise<TReply> GetReply(void* context)
+    {
+        with_lock (Lock) {
+            auto& reply = Replies[context];
+            if (!reply.Initialized()) {
+                reply = NThreading::NewPromise<TReply>();
+            }
+            return reply;
+        }
     }
 };
 
@@ -130,6 +165,61 @@ TTestEnv CreateTestEnv(IBlockStorePtr service)
     target->Start();
 
     return TTestEnv{std::move(server), std::move(target)};
+}
+
+TString SerializeReadBlocksRequest(ui32 blocksCount)
+{
+    NProto::TReadBlocksRequest request;
+    request.SetBlockSize(TestBlockSize);
+    request.SetBlocksCount(blocksCount);
+
+    TString buffer(TProtoMessageSerializer::MessageByteSize(request, 0), 0);
+    TProtoMessageSerializer::Serialize(
+        buffer,
+        TBlockStoreServerProtocol::EvReadBlocksRequest,
+        0,
+        request);
+    return buffer;
+}
+
+TString SerializeWriteBlocksRequest(const TString& data)
+{
+    NProto::TWriteBlocksRequest request;
+    request.SetBlockSize(TestBlockSize);
+
+    const TBlockDataRef dataRef{data.data(), data.size()};
+
+    TString buffer(
+        TProtoMessageSerializer::MessageByteSize(request, data.size()),
+        0);
+    TProtoMessageSerializer::SerializeWithData(
+        buffer,
+        TBlockStoreServerProtocol::EvWriteBlocksRequest,
+        0,
+        request,
+        TBlockDataRefSpan{&dataRef, 1});
+    return buffer;
+}
+
+// The target has a single worker, so a ping sent while the service is being
+// called is handled only after the task that called it is over.
+void WaitForHandlingTask(
+    const NCloud::NStorage::NRdma::IServerHandlerPtr& handler,
+    TTestEndpoint& endpoint)
+{
+    NProto::TPingRequest request;
+    TString in(TProtoMessageSerializer::MessageByteSize(request, 0), 0);
+    TProtoMessageSerializer::Serialize(
+        in,
+        TBlockStoreServerProtocol::EvPingRequest,
+        0,
+        request);
+    TString out(4_KB, 0);
+    int context = 0;
+
+    auto reply = endpoint.WaitReply(&context);
+    handler->HandleRequest(&context, handler->CreateCallContext(), in, out);
+    reply.Wait();
 }
 
 }   // namespace
@@ -306,6 +396,167 @@ Y_UNIT_TEST_SUITE(TRequestHandlerTest)
         doneFuture.Wait();
 
         UNIT_ASSERT_C(handlerCalled, "MountVolume handler was not called");
+
+        env.Target->Stop();
+    }
+
+    Y_UNIT_TEST(ShouldReadBlocksStraightIntoResponseBuffer)
+    {
+        constexpr ui32 BlocksCount = 2;
+        constexpr size_t DataBytes = BlocksCount * TestBlockSize;
+
+        TSgList readInto;
+        auto service = std::make_shared<TTestService>();
+        service->ReadBlocksLocalHandler =
+            [&](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
+        {
+            if (auto guard = request->Sglist.Acquire()) {
+                readInto = guard.Get();
+                for (const auto& block: readInto) {
+                    memset(const_cast<char*>(block.Data()), 'r', block.Size());
+                }
+            }
+            return NThreading::MakeFuture(NProto::TReadBlocksLocalResponse{});
+        };
+
+        auto env = CreateTestEnv(service);
+        auto handler = env.GetHandler();
+        auto endpoint = env.GetEndpoint();
+
+        const TString inBuf = SerializeReadBlocksRequest(BlocksCount);
+        // as the client allocates it: room for the proto, then the data
+        TString outBuf(4_KB + DataBytes, 0);
+        const char* dataBegin = outBuf.data() + outBuf.size() - DataBytes;
+
+        auto reply = endpoint->WaitReply();
+        handler->HandleRequest(
+            nullptr,
+            handler->CreateCallContext(),
+            inBuf,
+            outBuf);
+        reply.Wait();
+
+        UNIT_ASSERT_VALUES_EQUAL(BlocksCount, readInto.size());
+        for (const auto& block: readInto) {
+            UNIT_ASSERT(dataBegin <= block.Data());
+            UNIT_ASSERT(
+                block.Data() + block.Size() <= outBuf.data() + outBuf.size());
+        }
+
+        auto [result, error] = TBlockStoreServerProtocol::Serializer()->Parse(
+            TStringBuf(outBuf).Head(reply.GetValue().ResponseBytes));
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT_VALUES_EQUAL(TString(DataBytes, 'r'), result.Data);
+
+        env.Target->Stop();
+    }
+
+    Y_UNIT_TEST(ShouldRejectReadBlocksIfResponseBufferCannotHoldData)
+    {
+        bool handlerCalled = false;
+        auto service = std::make_shared<TTestService>();
+        service->ReadBlocksLocalHandler =
+            [&](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
+        {
+            Y_UNUSED(request);
+            handlerCalled = true;
+            return NThreading::MakeFuture(NProto::TReadBlocksLocalResponse{});
+        };
+
+        auto env = CreateTestEnv(service);
+        auto handler = env.GetHandler();
+        auto endpoint = env.GetEndpoint();
+
+        const TString inBuf = SerializeReadBlocksRequest(2);
+        TString outBuf(TestBlockSize, 0);
+
+        auto reply = endpoint->WaitReply();
+        handler->HandleRequest(
+            nullptr,
+            handler->CreateCallContext(),
+            inBuf,
+            outBuf);
+        reply.Wait();
+
+        UNIT_ASSERT(!handlerCalled);
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, reply.GetValue().Error);
+
+        env.Target->Stop();
+    }
+
+    Y_UNIT_TEST(ShouldRespondToReadBlocksFromCompletingThread)
+    {
+        auto serviceCalled = NThreading::NewPromise<void>();
+        auto response =
+            NThreading::NewPromise<NProto::TReadBlocksLocalResponse>();
+        auto service = std::make_shared<TTestService>();
+        service->ReadBlocksLocalHandler =
+            [&](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
+        {
+            Y_UNUSED(request);
+            serviceCalled.SetValue();
+            return response.GetFuture();
+        };
+
+        auto env = CreateTestEnv(service);
+        auto handler = env.GetHandler();
+        auto endpoint = env.GetEndpoint();
+
+        const TString inBuf = SerializeReadBlocksRequest(1);
+        TString outBuf(4_KB + TestBlockSize, 0);
+
+        auto reply = endpoint->WaitReply();
+        handler->HandleRequest(
+            nullptr,
+            handler->CreateCallContext(),
+            inBuf,
+            outBuf);
+        serviceCalled.GetFuture().Wait();
+        WaitForHandlingTask(handler, *endpoint);
+
+        response.SetValue({});
+
+        UNIT_ASSERT(reply.HasValue());
+        UNIT_ASSERT(std::this_thread::get_id() == reply.GetValue().ThreadId);
+
+        env.Target->Stop();
+    }
+
+    Y_UNIT_TEST(ShouldRespondToWriteBlocksFromCompletingThread)
+    {
+        auto serviceCalled = NThreading::NewPromise<void>();
+        auto response =
+            NThreading::NewPromise<NProto::TWriteBlocksLocalResponse>();
+        auto service = std::make_shared<TTestService>();
+        service->WriteBlocksLocalHandler =
+            [&](std::shared_ptr<NProto::TWriteBlocksLocalRequest> request)
+        {
+            Y_UNUSED(request);
+            serviceCalled.SetValue();
+            return response.GetFuture();
+        };
+
+        auto env = CreateTestEnv(service);
+        auto handler = env.GetHandler();
+        auto endpoint = env.GetEndpoint();
+
+        const TString inBuf =
+            SerializeWriteBlocksRequest(TString(TestBlockSize, 'w'));
+        TString outBuf(4_KB, 0);
+
+        auto reply = endpoint->WaitReply();
+        handler->HandleRequest(
+            nullptr,
+            handler->CreateCallContext(),
+            inBuf,
+            outBuf);
+        serviceCalled.GetFuture().Wait();
+        WaitForHandlingTask(handler, *endpoint);
+
+        response.SetValue({});
+
+        UNIT_ASSERT(reply.HasValue());
+        UNIT_ASSERT(std::this_thread::get_id() == reply.GetValue().ThreadId);
 
         env.Target->Stop();
     }

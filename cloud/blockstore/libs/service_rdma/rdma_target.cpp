@@ -193,24 +193,28 @@ private:
             });
     }
 
-    size_t SerializeReadBlocksResponse(
+    // the data has already been read to the end of the buffer
+    static size_t SerializeReadBlocksResponse(
         const NProto::TReadBlocksResponse& response,
         TStringBuf out,
         ui32 flags,
-        TBlockDataRef data) const
+        size_t dataBytes)
     {
-        return SUCCEEDED(response.GetError().GetCode())
-                   ? TProtoMessageSerializer::SerializeWithData(
-                         out,
-                         TBlockStoreServerProtocol::EvReadBlocksResponse,
-                         flags,
-                         response,
-                         TBlockDataRefSpan{{data}})
-                   : TProtoMessageSerializer::Serialize(
-                         out,
-                         TBlockStoreServerProtocol::EvReadBlocksResponse,
-                         flags,
-                         response);
+        if (!SUCCEEDED(response.GetError().GetCode())) {
+            return TProtoMessageSerializer::Serialize(
+                out,
+                TBlockStoreServerProtocol::EvReadBlocksResponse,
+                flags,
+                response);
+        }
+
+        TProtoMessageSerializer::SerializeWithDataLength(
+            out,
+            TBlockStoreServerProtocol::EvReadBlocksResponse,
+            flags,
+            response,
+            dataBytes);
+        return out.length();
     }
 
     template <typename TResponse>
@@ -245,17 +249,24 @@ private:
         Y_ENSURE_RETURN(requestData.length() == 0, "invalid request");
         Y_ENSURE_RETURN(request->GetBlockSize() != 0, "empty BlockSize");
 
-        TGuardedBuffer buffer(
-            TString::Uninitialized(
-                static_cast<size_t>(request->GetBlockSize()) *
-                request->GetBlocksCount()));
+        const size_t dataBytes =
+            static_cast<size_t>(request->GetBlockSize()) *
+            request->GetBlocksCount();
+        if (out.length() < dataBytes) {
+            return MakeError(
+                E_REJECTED,
+                TStringBuilder() << "response buffer is too small: "
+                                 << out.length() << " < " << dataBytes);
+        }
 
+        // RDMA_PROTO_FLAG_DATA_AT_THE_END lets the data be read straight into
+        // the response buffer
         auto [sglist, error] = SgListNormalize(
-            TBlockDataRef{buffer.Get().data(), buffer.Get().length()},
+            TBlockDataRef{out.data() + out.length() - dataBytes, dataBytes},
             request->GetBlockSize());
         Y_ENSURE_RETURN(error.GetCode() == 0, "cannot create sgList");
 
-        auto guardedSgList = buffer.CreateGuardedSgList(std::move(sglist));
+        TGuardedSgList guardedSgList(std::move(sglist));
 
         auto req = std::make_shared<NProto::TReadBlocksLocalRequest>();
         req->CopyFrom(*request);
@@ -266,69 +277,52 @@ private:
 
         future.Subscribe(
             [=,
-             buffer = std::move(buffer),
              guardedSgList = std::move(guardedSgList),
-             blockSize = request->GetBlockSize(),
-             taskQueue = TaskQueue,
              endpoint = Endpoint,
              weakSelf = weak_from_this()](
                 const TFuture<NProto::TReadBlocksLocalResponse>& future) mutable
             {
-                taskQueue->ExecuteSimple(
-                    [=,
-                     future = future,
-                     buffer = std::move(buffer),
-                     guardedSgList = std::move(guardedSgList),
-                     weakSelf = std::move(weakSelf)]() mutable
-                    {
-                        auto response =
-                            SafeExecute<NProto::TReadBlocksLocalResponse>(
-                                [&] { return future.GetValue();});
-                        FillResponse(callContext, response);
+                auto response = SafeExecute<NProto::TReadBlocksLocalResponse>(
+                    [&] { return future.GetValue(); });
+                FillResponse(callContext, response);
 
-                        guardedSgList.Close();
+                guardedSgList.Close();
 
-                        if (response.ByteSizeLong() > MaxRealProtoSize) {
-                            // TODO: consider variable length proto size
-                            // or switch from lwtrace to open telemetry like
-                            // solution to avoid sending traces between nodes
-                            response.MutableHeaders()->ClearTrace();
-                        }
+                if (response.ByteSizeLong() > MaxRealProtoSize) {
+                    // TODO: consider variable length proto size
+                    // or switch from lwtrace to open telemetry like
+                    // solution to avoid sending traces between nodes
+                    response.MutableHeaders()->ClearTrace();
+                }
 
-                        ui32 flags = 0;
-                        SetProtoFlag(
-                            flags,
-                            NCloud::NStorage::NRdma::
-                                RDMA_PROTO_FLAG_DATA_AT_THE_END);
+                ui32 flags = 0;
+                SetProtoFlag(
+                    flags,
+                    NCloud::NStorage::NRdma::RDMA_PROTO_FLAG_DATA_AT_THE_END);
 
-                        size_t responseBytes = 0;
-                        try {
-                            responseBytes = SerializeReadBlocksResponse(
-                                response,
-                                out,
-                                flags,
-                                TBlockDataRef{
-                                    buffer.Get().data(),
-                                    buffer.Get().length()});
-                        } catch (...) {
-                            if (auto self = weakSelf.lock()) {
-                                self->OnSerializeException(
-                                    response,
-                                    "ReadBlocks");
-                            }
-                            if (auto ep = endpoint.lock()) {
-                                ep->SendError(
-                                    context,
-                                    E_REJECTED,
-                                    "unable to serialize ReadBlocks response");
-                            }
-                            return;
-                        }
+                size_t responseBytes = 0;
+                try {
+                    responseBytes = SerializeReadBlocksResponse(
+                        response,
+                        out,
+                        flags,
+                        dataBytes);
+                } catch (...) {
+                    if (auto self = weakSelf.lock()) {
+                        self->OnSerializeException(response, "ReadBlocks");
+                    }
+                    if (auto ep = endpoint.lock()) {
+                        ep->SendError(
+                            context,
+                            E_REJECTED,
+                            "unable to serialize ReadBlocks response");
+                    }
+                    return;
+                }
 
-                        if (auto ep = endpoint.lock()) {
-                            ep->SendResponse(context, responseBytes);
-                        }
-                    });
+                if (auto ep = endpoint.lock()) {
+                    ep->SendResponse(context, responseBytes);
+                }
             });
 
         return {};
@@ -373,62 +367,50 @@ private:
         future.Subscribe(
             [=,
              guardedSgList = std::move(guardedSgList),
-             taskQueue = TaskQueue,
              endpoint = Endpoint,
              weakSelf = weak_from_this()](
                 const TFuture<NProto::TWriteBlocksLocalResponse>&
                     future) mutable
             {
-                taskQueue->ExecuteSimple(
-                    [=,
-                     guardedSgList = std::move(guardedSgList),
-                     future = future]() mutable
-                    {
-                        auto response =
-                            SafeExecute<NProto::TWriteBlocksLocalResponse>(
-                                [&] { return future.GetValue(); });
-                        FillResponse(callContext, response);
-                        guardedSgList.Close();
+                auto response = SafeExecute<NProto::TWriteBlocksLocalResponse>(
+                    [&] { return future.GetValue(); });
+                FillResponse(callContext, response);
+                guardedSgList.Close();
 
-                        if (response.ByteSizeLong() > MaxRealProtoSize) {
-                            // TODO: consider variable length proto size
-                            // or switch from lwtrace to open telemetry like
-                            // solution to avoid sending traces between nodes
-                            response.MutableHeaders()->ClearTrace();
-                        }
+                if (response.ByteSizeLong() > MaxRealProtoSize) {
+                    // TODO: consider variable length proto size
+                    // or switch from lwtrace to open telemetry like
+                    // solution to avoid sending traces between nodes
+                    response.MutableHeaders()->ClearTrace();
+                }
 
-                        ui32 flags = 0;
-                        SetProtoFlag(
-                            flags,
-                            NCloud::NStorage::NRdma::
-                                RDMA_PROTO_FLAG_DATA_AT_THE_END);
+                ui32 flags = 0;
+                SetProtoFlag(
+                    flags,
+                    NCloud::NStorage::NRdma::RDMA_PROTO_FLAG_DATA_AT_THE_END);
 
-                        size_t responseBytes = 0;
-                        try {
-                            responseBytes = TProtoMessageSerializer::Serialize(
-                                out,
-                                TBlockStoreServerProtocol::
-                                    EvWriteBlocksResponse,
-                                flags,   // flags
-                                response);
-                        } catch (...) {
-                            if (auto self = weakSelf.lock()) {
-                                self->OnSerializeException(
-                                    response,
-                                    "WriteBlocks");
-                            }
-                            if (auto ep = endpoint.lock()) {
-                                ep->SendError(
-                                    context,
-                                    E_REJECTED,
-                                    "unable to serialize WriteBlocks response");
-                            }
-                            return;
-                        }
-                        if (auto ep = endpoint.lock()) {
-                            ep->SendResponse(context, responseBytes);
-                        }
-                    });
+                size_t responseBytes = 0;
+                try {
+                    responseBytes = TProtoMessageSerializer::Serialize(
+                        out,
+                        TBlockStoreServerProtocol::EvWriteBlocksResponse,
+                        flags,   // flags
+                        response);
+                } catch (...) {
+                    if (auto self = weakSelf.lock()) {
+                        self->OnSerializeException(response, "WriteBlocks");
+                    }
+                    if (auto ep = endpoint.lock()) {
+                        ep->SendError(
+                            context,
+                            E_REJECTED,
+                            "unable to serialize WriteBlocks response");
+                    }
+                    return;
+                }
+                if (auto ep = endpoint.lock()) {
+                    ep->SendResponse(context, responseBytes);
+                }
             });
 
         return {};
