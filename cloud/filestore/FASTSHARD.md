@@ -8,7 +8,10 @@ by blockstore-disk-agent from the [example](../../example) NBS setup.
 
 ## Prerequisites
 
-* Linux 5.17 or newer.
+* Linux 5.18 or newer. Silk requires `IORING_FEAT_CQE_SKIP` (since 5.17)
+  and uses `IORING_OP_MSG_RING` (since 5.18); see
+  [io_uring_setup(2)](https://man7.org/linux/man-pages/man2/io_uring_setup.2.html)
+  and [io_uring_enter(2)](https://man7.org/linux/man-pages/man2/io_uring_enter.2.html).
   There is no runtime fallback - the whole setup below needs a newer kernel.
 * the local filestore setup is up and running as described in
   [README.md](README.md) - its ydbd will also serve as the storage node for
