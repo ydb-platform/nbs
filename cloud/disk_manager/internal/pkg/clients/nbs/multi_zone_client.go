@@ -21,6 +21,25 @@ type multiZoneClient struct {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+func makeCreateVolumeOpts(
+	volume *protos.TVolume,
+	encryptionSpec *protos.TEncryptionSpec,
+) *nbs_client.CreateVolumeOpts {
+
+	return &nbs_client.CreateVolumeOpts{
+		BlockSize:        volume.BlockSize,
+		StorageMediaKind: volume.StorageMediaKind,
+		CloudId:          volume.CloudId,
+		FolderId:         volume.FolderId,
+		TabletVersion:    volume.TabletVersion,
+		PartitionsCount:  volume.PartitionsCount,
+		IsSystem:         volume.IsSystem,
+		ProjectId:        volume.ProjectId,
+		ChannelsCount:    volume.ChannelsCount,
+		EncryptionSpec:   encryptionSpec,
+	}
+}
+
 func (c *multiZoneClient) Clone(
 	ctx context.Context,
 	diskID string,
@@ -32,6 +51,14 @@ func (c *multiZoneClient) Clone(
 ) (err error) {
 
 	defer c.metrics.StatRequest("Clone")(&err)
+
+	// Clone uses one disk ID, so a same-cell call would target its source.
+	if c.srcZoneClient.zoneID == c.dstZoneClient.zoneID {
+		return errors.NewNonRetriableErrorf(
+			"cloning disk %q within the same cell is not supported",
+			diskID,
+		)
+	}
 
 	ctx, span := tracing.StartSpan(
 		ctx,
@@ -94,7 +121,7 @@ func (c *multiZoneClient) deleteOutdatedDstDisk(
 ) error {
 
 	if fillGeneration > 1 {
-		volume, err := c.dstZoneClient.describeVolume(ctx, diskID)
+		volume, err := c.dstZoneClient.describeVolume(ctx, diskID, false /* exactDiskIDMatch */)
 		if IsNotFoundError(err) {
 			return nil
 		}
@@ -130,41 +157,35 @@ func (c *multiZoneClient) clone(
 	tagsStr string,
 ) (err error) {
 
-	volume, err := c.srcZoneClient.describeVolume(ctx, diskID)
+	volume, err := c.srcZoneClient.describeVolume(ctx, diskID, false /* exactDiskIDMatch */)
 	if err != nil {
 		return err
 	}
+
+	opts := makeCreateVolumeOpts(
+		volume,
+		&protos.TEncryptionSpec{
+			Mode: volume.EncryptionDesc.Mode,
+			KeyParam: &protos.TEncryptionSpec_KeyHash{
+				KeyHash: volume.EncryptionDesc.KeyHash,
+			},
+		},
+	)
+	opts.BaseDiskId = baseDiskID
+	opts.BaseDiskCheckpointId = volume.BaseDiskCheckpointId
+	opts.PlacementGroupId = dstPlacementGroupID
+	opts.PlacementPartitionIndex = dstPlacementPartitionIndex
+	// TODO: NBS-3679: provide these parameters correctly
+	opts.StoragePoolName = ""
+	opts.AgentIds = []string{}
+	opts.FillGeneration = fillGeneration
+	opts.TagsStr = tagsStr
 
 	err = c.dstZoneClient.createVolume(
 		ctx,
 		volume.DiskId,
 		volume.BlocksCount,
-		&nbs_client.CreateVolumeOpts{
-			BaseDiskId:              baseDiskID,
-			BaseDiskCheckpointId:    volume.BaseDiskCheckpointId,
-			BlockSize:               volume.BlockSize,
-			StorageMediaKind:        volume.StorageMediaKind,
-			CloudId:                 volume.CloudId,
-			FolderId:                volume.FolderId,
-			TabletVersion:           volume.TabletVersion,
-			PlacementGroupId:        dstPlacementGroupID,
-			PlacementPartitionIndex: dstPlacementPartitionIndex,
-			PartitionsCount:         volume.PartitionsCount,
-			IsSystem:                volume.IsSystem,
-			ProjectId:               volume.ProjectId,
-			ChannelsCount:           volume.ChannelsCount,
-			EncryptionSpec: &protos.TEncryptionSpec{
-				Mode: volume.EncryptionDesc.Mode,
-				KeyParam: &protos.TEncryptionSpec_KeyHash{
-					KeyHash: volume.EncryptionDesc.KeyHash,
-				},
-			},
-			// TODO: NBS-3679: provide these parameters correctly
-			StoragePoolName: "",
-			AgentIds:        []string{},
-			FillGeneration:  fillGeneration,
-			TagsStr:         tagsStr,
-		},
+		opts,
 	)
 	if IsNotFoundError(err) {
 		return errors.NewRetriableErrorf(

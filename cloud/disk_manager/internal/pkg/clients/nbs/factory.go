@@ -207,10 +207,6 @@ func (f *factory) initMultiZoneClients() {
 
 	for srcZoneID := range f.config.GetZones() {
 		for dstZoneID := range f.config.GetZones() {
-			if srcZoneID == dstZoneID {
-				continue
-			}
-
 			srcClient := f.clients[srcZoneID]
 			dstClient := f.clients[dstZoneID]
 
