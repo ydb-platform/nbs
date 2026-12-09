@@ -427,6 +427,7 @@ func initControlplane(
 			nfsFactory,
 			resourceStorage,
 			filestoreCellsSelector,
+			disabledZones,
 		)
 	}
 

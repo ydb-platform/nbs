@@ -13,6 +13,10 @@ type FactoryMock struct {
 	mock.Mock
 }
 
+func (f *FactoryMock) HasZone(zoneID string) bool {
+	return f.Called(zoneID).Bool(0)
+}
+
 func (f *FactoryMock) NewClient(
 	ctx context.Context,
 	zoneID string,
