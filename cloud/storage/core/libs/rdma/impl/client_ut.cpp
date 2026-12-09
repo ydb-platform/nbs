@@ -572,9 +572,11 @@ TEST(TRdmaClientTest, ShouldProcessRequests)
 
     auto endpoint = client->StartEndpoint("::", 10020).ExtractValueSync();
 
+    std::atomic<size_t> posted = 0;
     testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
     {
         PostSend<TRequestMessage>(testContext, qp, wr);
+        ++posted;
     };
 
     struct TResponse
@@ -644,6 +646,10 @@ TEST(TRdmaClientTest, ShouldProcessRequests)
         endpoint->SendRequest(
             request.ExtractResult(),
             MakeIntrusive<TCallContextBase>(0u));
+
+        while (posted.load() != i + 1) {
+            SpinLockPause();
+        }
 
         if (i != 0 && i != RDMA_MAX_REQID - 3) {
             // complete request right away
@@ -975,9 +981,11 @@ TEST(TRdmaClientTest, ShouldReconnect)
 
     auto endpoint = client->StartEndpoint("::", 10020).ExtractValueSync();
 
+    std::atomic<size_t> posted = 0;
     testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
     {
         PostSend<TRequestMessage>(testContext, qp, wr);
+        ++posted;
     };
 
     Disconnect(testContext);
@@ -1028,6 +1036,10 @@ TEST(TRdmaClientTest, ShouldReconnect)
     endpoint->SendRequest(
         request.ExtractResult(),
         MakeIntrusive<TCallContextBase>(0u));
+
+    while (posted.load() != 1) {
+        SpinLockPause();
+    }
 
     while (true) {
         with_lock (testContext->CompletionLock) {
@@ -1252,6 +1264,7 @@ void SendEagerRequestsUpToNegotiatedLimit(bool alignedDataEnabled)
         ui32 InLength = 0;
     };
     TVector<TSentRequest> sentRequests;
+    std::atomic<size_t> posted = 0;
 
     testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr) {
         if (wr->opcode == IBV_WR_SEND) {
@@ -1265,9 +1278,16 @@ void SendEagerRequestsUpToNegotiatedLimit(bool alignedDataEnabled)
                 msg->In.Length});
         }
         PostSend<TRequestMessage>(testContext, qp, wr);
+        ++posted;
     };
 
+    size_t responded = 0;
     auto respond = [&] {
+        ++responded;
+        while (posted.load() != responded) {
+            SpinLockPause();
+        }
+
         while (true) {
             with_lock (testContext->CompletionLock) {
                 if (testContext->RecvEvents && testContext->ReqIds) {
@@ -1401,14 +1421,22 @@ TEST(TRdmaClientTest, ShouldNotSendEagerRequestsAboveServerLimit)
     auto endpoint = client->StartEndpoint("::", 10020).ExtractValueSync();
 
     std::atomic<int> sentSges = 0;
+    std::atomic<size_t> posted = 0;
     testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr) {
         if (wr->opcode == IBV_WR_SEND) {
             sentSges = wr->num_sge;
         }
         PostSend<TRequestMessage>(testContext, qp, wr);
+        ++posted;
     };
 
+    size_t responded = 0;
     auto respond = [&] {
+        ++responded;
+        while (posted.load() != responded) {
+            SpinLockPause();
+        }
+
         while (true) {
             with_lock (testContext->CompletionLock) {
                 if (testContext->RecvEvents && testContext->ReqIds) {
@@ -1595,6 +1623,7 @@ TEST(TRdmaClientTest, ShouldBindOnlyResponseBufferForEagerRequests)
     std::atomic<int> invalidated = 0;
     std::atomic<int> destroyed = 0;
     std::atomic<int> sentSges = 0;
+    std::atomic<size_t> posted = 0;
 
     auto client = CreateTestClient(verbs, logging, monitoring, clientConfig);
     client->Start();
@@ -1622,6 +1651,7 @@ TEST(TRdmaClientTest, ShouldBindOnlyResponseBufferForEagerRequests)
                 testContext->ReqIds.push_back(
                     reinterpret_cast<TRequestMessage*>(wr->sg_list[0].addr)
                         ->ReqId);
+                ++posted;
         }
 
         testContext->SendEvents.push_back(new ibv_send_wr(*wr));
@@ -1654,8 +1684,14 @@ TEST(TRdmaClientTest, ShouldBindOnlyResponseBufferForEagerRequests)
         }
     };
 
+    size_t handled = 0;
     auto handleRequest = [&]()
     {
+        ++handled;
+        while (posted.load() != handled) {
+            SpinLockPause();
+        }
+
         while (true) {
             with_lock (testContext->CompletionLock) {
                 if (testContext->RecvEvents && testContext->ReqIds) {
@@ -2669,6 +2705,7 @@ TEST(TRdmaClientTest, ShouldSendRequestsInline)
 
         TMutex lock;
         TVector<TSentRequest> sentRequests;
+        std::atomic<size_t> posted = 0;
 
         auto verbs = NVerbs::CreateTestVerbs(testContext);
         auto monitoring = CreateMonitoringServiceStub();
@@ -2708,8 +2745,10 @@ TEST(TRdmaClientTest, ShouldSendRequestsInline)
                 }
             }
             PostSend<TRequestMessage>(testContext, qp, wr);
+            ++posted;
         };
 
+        size_t executed = 0;
         auto execute = [&](size_t requestBytes)
         {
             TManualEvent ev;
@@ -2730,6 +2769,11 @@ TEST(TRdmaClientTest, ShouldSendRequestsInline)
             endpoint->SendRequest(
                 request.ExtractResult(),
                 MakeIntrusive<TCallContextBase>(0u));
+
+            ++executed;
+            while (posted.load() != executed) {
+                SpinLockPause();
+            }
 
             while (true) {
                 auto guard = Guard(testContext->CompletionLock);
@@ -2960,15 +3004,23 @@ TEST(TRdmaClientTest, ShouldReceiveEagerResponses)
 
     auto endpoint = client->StartEndpoint("::", 10020).ExtractValueSync();
 
+    std::atomic<size_t> posted = 0;
     testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
     {
         PostSend<TRequestMessage>(testContext, qp, wr);
+        ++posted;
     };
 
     // completes a recv WR with a response, the payload comes either
     // alongside the message or not at all (as if written by RDMA_WRITE)
+    size_t responded = 0;
     auto respond = [&](ui32 responseBytes, TStringBuf eagerPayload)
     {
+        ++responded;
+        while (posted.load() != responded) {
+            SpinLockPause();
+        }
+
         while (true) {
             with_lock (testContext->CompletionLock) {
                 if (testContext->RecvEvents && testContext->ReqIds) {
@@ -3128,6 +3180,7 @@ TEST(TRdmaClientTest, ShouldDisconnectOnMalformedEagerResponse)
         testContext->AllowConnect = true;
 
         std::atomic<bool> succeeded = false;
+        std::atomic<size_t> posted = 0;
 
         auto verbs = NVerbs::CreateTestVerbs(testContext);
         auto monitoring = CreateMonitoringServiceStub();
@@ -3160,6 +3213,7 @@ TEST(TRdmaClientTest, ShouldDisconnectOnMalformedEagerResponse)
         testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
         {
             PostSend<TRequestMessage>(testContext, qp, wr);
+            ++posted;
         };
 
         auto ctx = std::make_unique<TRequestContext>();
@@ -3180,6 +3234,10 @@ TEST(TRdmaClientTest, ShouldDisconnectOnMalformedEagerResponse)
         endpoint->SendRequest(
             request.ExtractResult(),
             MakeIntrusive<TCallContextBase>(0u));
+
+        while (posted.load() != 1) {
+            SpinLockPause();
+        }
 
         while (true) {
             auto guard = Guard(testContext->CompletionLock);
@@ -3252,6 +3310,7 @@ TEST(TRdmaClientTest, ShouldNotBindResponseBufferForEagerResponses)
     std::atomic<int> bound = 0;
     std::atomic<int> invalidated = 0;
     std::atomic<int> destroyed = 0;
+    std::atomic<size_t> posted = 0;
     int sentSges = 0;
     TBufferDesc sentOut;
 
@@ -3295,6 +3354,7 @@ TEST(TRdmaClientTest, ShouldNotBindResponseBufferForEagerResponses)
                 sentSges = wr->num_sge;
                 sentOut = msg->Out;
                 testContext->ReqIds.push_back(msg->ReqId);
+                ++posted;
             }
         }
 
@@ -3334,6 +3394,7 @@ TEST(TRdmaClientTest, ShouldNotBindResponseBufferForEagerResponses)
         bound = 0;
         invalidated = 0;
         destroyed = 0;
+        posted = 0;
 
         auto response = std::make_shared<TResponse>();
 
@@ -3347,6 +3408,10 @@ TEST(TRdmaClientTest, ShouldNotBindResponseBufferForEagerResponses)
         endpoint->SendRequest(
             request.ExtractResult(),
             MakeIntrusive<TCallContextBase>(0u));
+
+        while (posted.load() != 1) {
+            SpinLockPause();
+        }
 
         while (true) {
             auto guard = Guard(testContext->CompletionLock);
@@ -3554,6 +3619,7 @@ void CountReusesOfAbortedRequestId(
 
     std::atomic<ui32> abortedReqId = 0;
     std::atomic<size_t> reuses = 0;
+    std::atomic<size_t> posted = 0;
     std::atomic<size_t> completed = 0;
     std::atomic<size_t> failed = 0;
 
@@ -3582,6 +3648,7 @@ void CountReusesOfAbortedRequestId(
             ++reuses;
         }
         PostSend<TRequestMessage>(testContext, qp, wr);
+        ++posted;
     };
 
     auto handler = std::make_shared<TClientHandler>();
@@ -3617,21 +3684,20 @@ void CountReusesOfAbortedRequestId(
         responseMsg->ReqId = reqId;
 
         testContext->ProcessedRecvEvents.push_back(recv);
-        testContext->CompletionHandle.Set();
     };
 
     // the request is sent and aborted, there is no response to it so far
 
     const ui64 clientReqId = send();
 
+    while (posted.load() != 1) {
+        SpinLockPause();
+    }
+
     ui32 reqId = 0;
-    while (!reqId) {
-        with_lock (testContext->CompletionLock) {
-            if (testContext->ReqIds) {
-                reqId = testContext->ReqIds.front();
-                testContext->ReqIds.pop_front();
-            }
-        }
+    with_lock (testContext->CompletionLock) {
+        reqId = testContext->ReqIds.front();
+        testContext->ReqIds.pop_front();
     }
 
     endpoint->CancelRequest(clientReqId);
@@ -3643,6 +3709,7 @@ void CountReusesOfAbortedRequestId(
     auto execute = [&](size_t count)
     {
         const size_t done = completed.load();
+        const size_t wasPosted = posted.load();
 
         for (size_t sent = 0; sent < count;) {
             const size_t batch = Min<size_t>(100, count - sent);
@@ -3651,16 +3718,22 @@ void CountReusesOfAbortedRequestId(
             }
             sent += batch;
 
-            while (completed.load() != done + sent) {
-                with_lock (testContext->CompletionLock) {
-                    while (testContext->RecvEvents && testContext->ReqIds) {
-                        auto* recv = testContext->RecvEvents.front();
-                        testContext->RecvEvents.pop_front();
+            while (posted.load() != wasPosted + sent) {
+                SpinLockPause();
+            }
 
-                        respond(recv, testContext->ReqIds.front());
-                        testContext->ReqIds.pop_front();
-                    }
+            with_lock (testContext->CompletionLock) {
+                while (testContext->RecvEvents && testContext->ReqIds) {
+                    auto* recv = testContext->RecvEvents.front();
+                    testContext->RecvEvents.pop_front();
+
+                    respond(recv, testContext->ReqIds.front());
+                    testContext->ReqIds.pop_front();
                 }
+            }
+            testContext->CompletionHandle.Set();
+
+            while (completed.load() != done + sent) {
                 SpinLockPause();
             }
         }
@@ -3680,6 +3753,7 @@ void CountReusesOfAbortedRequestId(
             break;
         }
     }
+    testContext->CompletionHandle.Set();
 
     execute(RDMA_MAX_REQID + 100);
     ASSERT_EQ(reusesAfterResponse, reuses.load());
@@ -3822,6 +3896,7 @@ TEST(TRdmaClientTest, ShouldNotKeepIdsOfRequestsAbortedOnDisconnect)
     auto testContext = MakeIntrusive<NVerbs::TTestContext>();
     testContext->AllowConnect = true;
 
+    std::atomic<size_t> posted = 0;
     std::atomic<size_t> failed = 0;
 
     auto verbs = NVerbs::CreateTestVerbs(testContext);
@@ -3844,6 +3919,7 @@ TEST(TRdmaClientTest, ShouldNotKeepIdsOfRequestsAbortedOnDisconnect)
     testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
     {
         PostSend<TRequestMessage>(testContext, qp, wr);
+        ++posted;
     };
 
     auto handler = std::make_shared<TClientHandler>();
@@ -3866,11 +3942,8 @@ TEST(TRdmaClientTest, ShouldNotKeepIdsOfRequestsAbortedOnDisconnect)
             MakeIntrusive<TCallContextBase>(0u));
     }
 
-    while (true) {
-        auto guard = Guard(testContext->CompletionLock);
-        if (testContext->ReqIds.size() == requests) {
-            break;
-        }
+    while (posted.load() != requests) {
+        SpinLockPause();
     }
 
     // there are no responses, the requests are aborted with the connection
