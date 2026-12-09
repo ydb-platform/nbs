@@ -457,7 +457,7 @@ message TVolumeBalancerDiskStats
 
     string Host = 5;
 
-    bool IsManuallyPreempted = 6;
+    EVolumeBinding BindingType = 6;
     bool IsLocal = 7;
 
     EPreemptionSource PreemptionSource = 8;
