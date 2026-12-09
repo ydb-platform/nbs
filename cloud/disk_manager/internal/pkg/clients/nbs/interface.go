@@ -396,6 +396,23 @@ type Client interface {
 		ctx context.Context,
 		link VolumeLink,
 	) (VolumeLinkInfo, error)
+
+	// Reads metadata by physical ID without following a logical copy.
+	DescribePhysicalVolume(
+		ctx context.Context,
+		diskID string,
+	) (PhysicalVolume, error)
+
+	// Deletes the named physical volume synchronously, including on SDK retries.
+	DeletePhysicalVolume(ctx context.Context, diskID string) error
+
+	// Removes the specified tag values only at the observed config version.
+	RemoveVolumeTags(
+		ctx context.Context,
+		diskID string,
+		configVersion uint32,
+		tags []string,
+	) error
 }
 
 ////////////////////////////////////////////////////////////////////////////////

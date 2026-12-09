@@ -997,3 +997,109 @@ func TestDiskUpdatesRequireOwnedLock(t *testing.T) {
 	require.Zero(t, meta.FillGeneration)
 	require.Empty(t, meta.LockTaskID)
 }
+
+func TestFinishDiskTransferValidatesSourceAndOwner(t *testing.T) {
+	for _, name := range []string{
+		"same-cell",
+		"cross-cell",
+		"wrong-generation",
+		"wrong-source",
+		"wrong-owner",
+		"no-owner",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, db, storage := setupTest(t)
+			defer db.Close(ctx)
+
+			// Prepare the catalog disk and its current lock owner.
+			disk := DiskMeta{
+				ID:            t.Name(),
+				ZoneID:        "source-cell",
+				CreateTaskID:  "create-task",
+				CreateRequest: &wrappers.UInt64Value{Value: 1},
+				CreatingAt:    time.Now(),
+			}
+
+			_, err := storage.CreateDisk(ctx, disk)
+			require.NoError(t, err)
+			disk.CreatedAt = time.Now()
+			require.NoError(t, storage.DiskCreated(ctx, disk))
+			owner := "transfer-task"
+			if name == "wrong-owner" {
+				owner = "another-task"
+			}
+
+			if name != "no-owner" {
+				_, err = lockDisk(
+					t,
+					ctx,
+					db,
+					storage,
+					LockDiskParams{
+						DiskID: disk.ID,
+						TaskID: owner,
+					},
+				)
+				require.NoError(t, err)
+			}
+
+			sourceCell, targetCell, createTask := "source-cell", "target-cell", "create-task"
+			if name == "same-cell" {
+				targetCell = "source-cell"
+			}
+
+			if name == "wrong-generation" {
+				createTask = "another-create-task"
+			}
+
+			if name == "wrong-source" {
+				sourceCell = "another-cell"
+			}
+
+			// Relocate and release the lock in the caller's transaction.
+			err = db.Execute(
+				ctx,
+				func(ctx context.Context, session *persistence.Session) error {
+					tx, err := session.BeginRWTransaction(ctx)
+					if err != nil {
+						return err
+					}
+					defer tx.Rollback(ctx)
+					if err := storage.FinishDiskTransfer(
+						ctx,
+						tx,
+						FinishDiskTransferParams{
+							DiskID:       disk.ID,
+							SourceCellID: sourceCell,
+							TargetCellID: targetCell,
+							CreateTaskID: createTask,
+							TaskID:       "transfer-task",
+						},
+					); err != nil {
+						return err
+					}
+
+					return tx.Commit(ctx)
+				},
+			)
+			if name == "same-cell" || name == "cross-cell" {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				targetCell = "source-cell"
+			}
+
+			// A rejected update leaves both catalog fields untouched.
+			actual, err := storage.GetDiskMeta(ctx, disk.ID)
+			require.NoError(t, err)
+			require.Equal(t, targetCell, actual.ZoneID)
+			if name == "same-cell" || name == "cross-cell" ||
+				name == "no-owner" {
+
+				require.Empty(t, actual.LockTaskID)
+			} else {
+				require.Equal(t, owner, actual.LockTaskID)
+			}
+		})
+	}
+}

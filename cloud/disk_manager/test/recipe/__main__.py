@@ -51,6 +51,7 @@ def parse_args(args):
     )
     parser.add_argument("--ydb-only", action=argparse.BooleanOptionalAction)
     parser.add_argument("--encryption", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--prevent-concurrent-disk-modifications", action="store_true")
     parser.add_argument("--multiple-nbs", action=argparse.BooleanOptionalAction)
     parser.add_argument("--with-cells", action=argparse.BooleanOptionalAction)
     parser.add_argument("--with-filestore-cells", action=argparse.BooleanOptionalAction)
@@ -397,6 +398,7 @@ def start(argv):
             proxy_overlay_disk_id_prefix=proxy_overlay_disk_id_prefix,
             creation_and_deletion_allowed_only_for_disks_with_id_prefix=args.creation_and_deletion_allowed_only_for_disks_with_id_prefix,
             disable_disk_registry_based_disks=args.disable_disk_registry_based_disks,
+            prevent_concurrent_disk_modifications=args.prevent_concurrent_disk_modifications,
             retry_broken_disk_registry_based_disk_checkpoint=args.retry_broken_disk_registry_based_disk_checkpoint,
             cell_selection_policy=args.cell_selection_policy,
             image_s3_default_storage_class=args.image_s3_default_storage_class,
