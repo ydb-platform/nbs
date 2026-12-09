@@ -1307,10 +1307,10 @@ func TestDiscoveryClientCachedBalancers(t *testing.T) {
 type testNode struct {
 	name          string
 	pingDelay     time.Duration
-	pingHangs     bool // ping waits until cancelled
-	discoverFails bool
-	discoverHangs bool  // discovery waits until cancelled
-	opFailures    int64 // DescribeVolume is rejected this many times
+	pingHangs     bool   // ping waits until cancelled
+	discoverError uint32 // discovery fails with this code
+	discoverHangs bool   // discovery waits until cancelled
+	opFailures    int64  // DescribeVolume is rejected this many times
 
 	// Tests change these while the client is pinging the node: see setLoad
 	// and setPingFails.
@@ -1380,11 +1380,11 @@ func (node *testNode) balancerClient() ClientIface {
 
 			if node.discoverHangs {
 				<-ctx.Done()
-				return nil, ctx.Err()
+				return nil, &ClientError{Code: E_GRPC_DEADLINE_EXCEEDED}
 			}
 
-			if node.discoverFails {
-				return nil, &ClientError{Code: E_REJECTED}
+			if node.discoverError != 0 {
+				return nil, &ClientError{Code: node.discoverError}
 			}
 
 			return &protos.TDiscoverInstancesResponse{
@@ -1673,7 +1673,7 @@ func TestDiscoveryClientRand2SkipsUnavailableBalancers(t *testing.T) {
 func TestDiscoveryClientRand2PicksAnotherWhenDiscoveryFails(t *testing.T) {
 	cluster := &testCluster{
 		nodes: []*testNode{
-			{name: "a", load: 100, discoverFails: true},
+			{name: "a", load: 100, discoverError: E_REJECTED},
 			{name: "b", load: 200},
 			{name: "c", load: 300},
 		},
@@ -1707,7 +1707,7 @@ func TestDiscoveryClientRand2PicksAnotherWhenDiscoveryFails(t *testing.T) {
 // A balancer whose discovery failed is available again once it answers a
 // ping: every request here finds a available, asks it first and then b.
 func TestDiscoveryClientRand2FailedBalancerComesBack(t *testing.T) {
-	a := &testNode{name: "a", load: 100, discoverFails: true}
+	a := &testNode{name: "a", load: 100, discoverError: E_REJECTED}
 	b := &testNode{name: "b", load: 200}
 	cluster := &testCluster{nodes: []*testNode{a, b}}
 
@@ -1731,6 +1731,43 @@ func TestDiscoveryClientRand2FailedBalancerComesBack(t *testing.T) {
 		require.Greater(t, a.discovers.Load(), asked)
 		require.EqualValues(t, requests, b.ops.Load())
 	}
+}
+
+// A non-retriable error is returned as it is: another balancer would fail the
+// request too, and the balancer is not to blame.
+func TestDiscoveryClientRand2NonRetriableErrorIsReturned(t *testing.T) {
+	cluster := &testCluster{nodes: []*testNode{
+		{name: "a", load: 100, discoverError: E_ARGUMENT},
+		{name: "b", load: 200, discoverError: E_ARGUMENT},
+		{name: "c", load: 300, discoverError: E_ARGUMENT},
+	}}
+
+	discovery := cluster.newDiscoveryClient(
+		t,
+		&DiscoveryClientOpts{
+			UseRand2Balancing: true,
+			Rand2PingPeriod:   time.Hour,
+		},
+	)
+	cluster.waitForPings(t, discovery)
+
+	_, err := discovery.DiscoverInstances(
+		context.TODO(),
+		&protos.TDiscoverInstancesRequest{},
+	)
+	require.Error(t, err)
+	require.EqualValues(t, E_ARGUMENT, GetClientCode(err))
+
+	// one balancer was asked, and all of them are still available
+	discovers := int64(0)
+	for _, count := range cluster.discovers() {
+		discovers += count
+	}
+	require.EqualValues(t, 1, discovers)
+
+	cache := &discovery.(*discoveryClient).balancerCache
+	balancers, _ := cache.available()
+	require.Len(t, balancers, 3)
 }
 
 // A discovery that hangs is cut off by SoftTimeout, and another balancer is
@@ -1954,8 +1991,8 @@ func TestDiscoveryClientRand2DiscoverInstances(t *testing.T) {
 	require.Equal(t, nodeCounts{"b": 2}, cluster.discovers())
 }
 
-// Closing the client stops the background pinging: no goroutine is left in
-// pingBalancersPeriodically.
+// Close stops the background pinging: once it has returned, nobody is pinged,
+// and no goroutine stays in pingBalancersPeriodically.
 func TestDiscoveryClientRand2CloseStopsPinging(t *testing.T) {
 	pinging := func() bool {
 		var stacks strings.Builder
@@ -1964,26 +2001,32 @@ func TestDiscoveryClientRand2CloseStopsPinging(t *testing.T) {
 		return strings.Contains(stacks.String(), "pingBalancersPeriodically")
 	}
 
-	cluster := &testCluster{nodes: []*testNode{
-		{name: "a", load: 100},
-		{name: "b", load: 200},
-	}}
+	for cycle := 0; cycle != 100; cycle++ {
+		cluster := &testCluster{nodes: []*testNode{
+			{name: "a", load: 100},
+			{name: "b", load: 200},
+		}}
 
-	discovery := cluster.newDiscoveryClient(
-		t,
-		&DiscoveryClientOpts{
-			UseRand2Balancing: true,
-			Rand2PingPeriod:   time.Millisecond,
-		},
-	)
-	cluster.waitForPings(t, discovery)
-	require.True(t, pinging())
+		discovery := cluster.newDiscoveryClient(
+			t,
+			&DiscoveryClientOpts{
+				UseRand2Balancing: true,
+				Rand2PingPeriod:   time.Microsecond,
+			},
+		)
+		cluster.waitForPings(t, discovery)
+		require.True(t, pinging())
 
-	_ = discovery.Close()
+		_ = discovery.Close()
 
-	require.Eventually(t, func() bool {
-		return !pinging()
-	}, 5*time.Second, time.Millisecond)
+		pings := cluster.pings()
+
+		require.Eventually(t, func() bool {
+			return !pinging()
+		}, 5*time.Second, time.Millisecond)
+
+		require.Equal(t, pings, cluster.pings())
+	}
 }
 
 // A closed client has no balancers left, not even the chosen one: requests

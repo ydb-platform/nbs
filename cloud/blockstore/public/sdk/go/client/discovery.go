@@ -64,8 +64,8 @@ type DiscoveryClientOpts struct {
 	// Choose a balancer for every discovery by "power of two choices": ask
 	// the less loaded of two random available balancers. To know which
 	// balancers are available and how loaded they are, all of them are pinged
-	// in the background. Otherwise the balancer that answers a ping first is
-	// chosen and kept until it fails.
+	// in the background until the client is closed. Otherwise the balancer
+	// that answers a ping first is chosen and kept until it fails.
 	UseRand2Balancing bool
 
 	// How long to wait between two pings of a balancer in rand2 balancing.
@@ -223,6 +223,7 @@ type discoveryClient struct {
 	rand2PingTimeout       time.Duration
 	randPerm               func(n int) []int
 	stopPingingBalancers   context.CancelFunc // nil without rand2 balancing
+	pingingBalancers       sync.WaitGroup
 }
 
 // pingBalancers pings all balancers, each within rand2PingTimeout. Those that
@@ -256,6 +257,8 @@ func (client *discoveryClient) pingBalancers(ctx context.Context) {
 // pingBalancersPeriodically calls pingBalancers again and again, waiting
 // rand2PingPeriod in between, until ctx is cancelled.
 func (client *discoveryClient) pingBalancersPeriodically(ctx context.Context) {
+	defer client.pingingBalancers.Done()
+
 	for ctx.Err() == nil {
 		client.pingBalancers(ctx)
 
@@ -311,6 +314,7 @@ func newDiscoveryClient(
 		ctx, cancel := context.WithCancel(context.Background())
 		client.stopPingingBalancers = cancel
 
+		client.pingingBalancers.Add(1)
 		go client.pingBalancersPeriodically(ctx)
 	}
 
@@ -320,6 +324,8 @@ func newDiscoveryClient(
 func (client *discoveryClient) Close() error {
 	if client.stopPingingBalancers != nil {
 		client.stopPingingBalancers()
+		// the balancers are closed only after the last ping has ended
+		client.pingingBalancers.Wait()
 	}
 
 	return client.balancerCache.close()
@@ -581,6 +587,12 @@ func (client *discoveryClient) discoverViaBalancer(
 
 		if ctx.Err() != nil {
 			// the request is over, the balancer is not to blame
+			return nil, err
+		}
+
+		cerr := GetClientError(err)
+		if !cerr.IsRetriable() {
+			// another balancer would fail this request too
 			return nil, err
 		}
 
