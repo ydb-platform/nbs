@@ -451,10 +451,10 @@ TResultOrError<TVector<TChunkSpan>> FindChunkSpans(
         if (HasError(error)) {
             return error;
         }
-        prevEnd = range.Offset + range.Length;
+        const ui64 rangeEnd = range.Offset + range.Length;
 
         const ui32 firstChunk = FindChunk(layout, chunk, range.Offset);
-        const ui32 lastChunk = FindChunk(layout, firstChunk, prevEnd - 1);
+        const ui32 lastChunk = FindChunk(layout, firstChunk, rangeEnd - 1);
         chunk = lastChunk;
 
         if (spans && firstChunk <= spans.back().LastChunk + 1) {
@@ -462,6 +462,8 @@ TResultOrError<TVector<TChunkSpan>> FindChunkSpans(
         } else {
             spans.push_back({firstChunk, lastChunk});
         }
+
+        prevEnd = rangeEnd;
     }
 
     return spans;
@@ -503,7 +505,7 @@ NProto::TError ReadRangesFromChunks(
         if (HasError(error)) {
             return error;
         }
-        prevEnd = range.Offset + range.Length;
+        const ui64 rangeEnd = range.Offset + range.Length;
 
         // Goes through the range chunk by chunk. A chunk is read and
         // decompressed when the range enters it and stays decompressed, so a
@@ -511,7 +513,7 @@ NProto::TError ReadRangesFromChunks(
         // step gives the visitor the part of the range which lies in the current
         // chunk.
         ui64 offset = range.Offset;
-        while (offset < prevEnd) {
+        while (offset < rangeEnd) {
             // the current chunk is the hint: the offset is usually still in it
             const ui32 nextChunk = FindChunk(layout, chunk, offset);
             if (nextChunk != chunk) {
@@ -525,11 +527,12 @@ NProto::TError ReadRangesFromChunks(
             }
 
             const auto piece =
-                chunkData.SubStr(offset - chunkOffset, prevEnd - offset);
+                chunkData.SubStr(offset - chunkOffset, rangeEnd - offset);
             visitor(rangeIndex, offset - range.Offset, piece);
             offset += piece.size();
         }
 
+        prevEnd = rangeEnd;
         ++rangeIndex;
     }
 
