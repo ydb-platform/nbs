@@ -227,7 +227,7 @@ type discoveryClient struct {
 
 // pingBalancers pings all balancers, each within rand2PingTimeout. Those that
 // answer are marked available, with the load (LastByteCount) they report; the
-// others are mP0+r4B31\P0+r4B33\P0+r4B34\P0+r4B35\P0+r6B42\arked unavailable.
+// others are marked unavailable.
 func (client *discoveryClient) pingBalancers(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, client.rand2PingTimeout)
 	defer cancel()
