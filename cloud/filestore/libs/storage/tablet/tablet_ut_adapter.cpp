@@ -1292,6 +1292,43 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         auto sessions = tablet.DescribeSessions()->Record.GetSessions();
         UNIT_ASSERT_VALUES_EQUAL(0, sessions.size());
     }
+
+    TABLET_TEST_4K_ONLY(ShouldProcessSyncShardSessionsRequest)
+    {
+        //
+        // Currently proper session management logic is not implemented in
+        // adapter mode so this is basically a smoke test that checks that
+        // nothing crashes.
+        //
+
+        TTestEnv env(testEnvConfig);
+        auto& runtime = env.GetRuntime();
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        const ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(runtime, nodeIdx, tabletId, tabletConfig);
+        tablet.ConfigureAsShard(
+            1 /* shardNo */,
+            "main_fs",
+            "main_fs_s1",
+            true /* directoryCreationInShardsEnabled */,
+            TVector<TString>() /* shardIds */,
+            MemConfig(),
+            true /* isFastShard */);
+        tablet.ReconnectPipe();
+        tablet.WaitReady();
+
+        NProto::TCreateSessionInternalRequest session;
+        session.MutableHeaders()->SetClientId("client");
+        session.MutableHeaders()->SetSessionId("session");
+
+        tablet.SyncShardSessions(
+            TVector<NProto::TCreateSessionInternalRequest>{session});
+
+        auto sessions = tablet.DescribeSessions()->Record.GetSessions();
+        UNIT_ASSERT_VALUES_EQUAL(0, sessions.size());
+    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage

@@ -1989,6 +1989,131 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
             tablet.DestroySessionInternal();
         }
     }
+
+    Y_UNIT_TEST(ShouldCreateSessionsUponSyncShardSessions)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+
+        // the request is for the shards: their main tablet sends it to them
+        tablet.ConfigureAsShard(
+            1 /* shardNo */,
+            "main_fs_s1" /* fileSystemId */,
+            "main_fs" /* mainFileSystemId */);
+
+        auto makeRequest = [] (
+            const TString& clientId,
+            const TString& sessionId)
+        {
+            NProto::TCreateSessionInternalRequest request;
+            request.MutableHeaders()->SetClientId(clientId);
+            request.MutableHeaders()->SetSessionId(sessionId);
+            return request;
+        };
+
+        auto describeSessions = [&] () {
+            THashMap<TString, NProtoPrivate::TTabletSessionInfo> sessions;
+            auto response = tablet.DescribeSessions();
+            for (auto& session: *response->Record.MutableSessions()) {
+                const TString sessionId = session.GetSessionId();
+                sessions[sessionId] = std::move(session);
+            }
+            return sessions;
+        };
+
+        tablet.SyncShardSessions(
+            TVector<NProto::TCreateSessionInternalRequest>{
+                makeRequest("client1", "session1"),
+                makeRequest("client2", "session2")});
+
+        {
+            const auto sessions = describeSessions();
+            UNIT_ASSERT_VALUES_EQUAL(2, sessions.size());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "client1",
+                sessions.at("session1").GetClientId());
+            UNIT_ASSERT(!sessions.at("session1").GetIsOrphan());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "client2",
+                sessions.at("session2").GetClientId());
+            UNIT_ASSERT(!sessions.at("session2").GetIsOrphan());
+        }
+
+        // the sessions should be usable
+        tablet.SetHeaders("client1", "session1", 0);
+        const ui64 nodeId =
+            CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "file"));
+        const ui64 handle = CreateHandle(tablet, nodeId);
+
+        // the sessions become orphan after the restart of the tablet
+        tablet.RebootTablet();
+
+        for (const auto& [sessionId, session]: describeSessions()) {
+            UNIT_ASSERT_C(session.GetIsOrphan(), sessionId);
+        }
+
+        // session1 should be recovered and session3 should be created even
+        // though session2 can't be recovered: it belongs to another client.
+        // The sender should get the error.
+        {
+            auto response = tablet.AssertSyncShardSessionsFailed(
+                TVector<NProto::TCreateSessionInternalRequest>{
+                    makeRequest("client1", "session1"),
+                    makeRequest("client3", "session2"),
+                    makeRequest("client3", "session3")});
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_INVALID_STATE,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+
+        {
+            const auto sessions = describeSessions();
+            UNIT_ASSERT_VALUES_EQUAL(3, sessions.size());
+            UNIT_ASSERT(!sessions.at("session1").GetIsOrphan());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "client2",
+                sessions.at("session2").GetClientId());
+            UNIT_ASSERT(sessions.at("session2").GetIsOrphan());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "client3",
+                sessions.at("session3").GetClientId());
+            UNIT_ASSERT(!sessions.at("session3").GetIsOrphan());
+        }
+
+        // the recovered session should keep its handles
+        tablet.SetHeaders("client1", "session1", 0);
+        tablet.AcquireLock(handle, 1, 0, 1_KB);
+    }
+
+    Y_UNIT_TEST(ShouldRejectSyncShardSessionsInMainTablet)
+    {
+        TTestEnv env;
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+
+        NProto::TCreateSessionInternalRequest session;
+        session.MutableHeaders()->SetClientId("client");
+        session.MutableHeaders()->SetSessionId("session");
+
+        auto response = tablet.AssertSyncShardSessionsFailed(
+            TVector<NProto::TCreateSessionInternalRequest>{session});
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_ARGUMENT,
+            response->GetStatus(),
+            response->GetErrorReason());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            tablet.DescribeSessions()->Record.SessionsSize());
+    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage

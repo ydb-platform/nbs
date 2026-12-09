@@ -99,6 +99,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(ConfigureAsShard,                   __VA_ARGS__)                       \
                                                                                \
     xxx(CreateSession,                      __VA_ARGS__)                       \
+    xxx(SyncShardSessions,                  __VA_ARGS__)                       \
     xxx(ResetSession,                       __VA_ARGS__)                       \
     xxx(DestroySession,                     __VA_ARGS__)                       \
                                                                                \
@@ -537,6 +538,36 @@ struct TTxIndexTablet
             SessionId.clear();
             SessionInterrupted = false;
             OwnerGeneration = 0;
+        }
+    };
+
+    //
+    // SyncShardSessions
+    //
+
+    struct TSyncShardSessions: TTxIndexTabletBase
+    {
+        /* const */ TRequestInfoPtr RequestInfo;
+
+        // each session is processed by the code of the CreateSession tx
+        TVector<TCreateSession> SessionsToCreate;
+
+        TSyncShardSessions(
+                TRequestInfoPtr requestInfo,
+                NProtoPrivate::TSyncShardSessionsRequest request)
+            : RequestInfo(std::move(requestInfo))
+        {
+            SessionsToCreate.reserve(request.SessionsToCreateSize());
+            for (auto& session: *request.MutableSessionsToCreate()) {
+                SessionsToCreate.emplace_back(RequestInfo, std::move(session));
+            }
+        }
+
+        void Clear() override
+        {
+            for (auto& session: SessionsToCreate) {
+                session.Clear();
+            }
         }
     };
 

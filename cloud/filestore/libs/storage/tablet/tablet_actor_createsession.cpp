@@ -588,8 +588,106 @@ void TIndexTabletActor::CompleteTx_CreateSession(
         std::move(shardIds));
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
 void TIndexTabletActor::HandleSyncShardSessions(
-    const TEvIndexTabletPrivate::TEvSyncShardSessionsRequest::TPtr& ev,
+    const TEvIndexTablet::TEvSyncShardSessionsRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    auto* msg = ev->Get();
+
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "%s SyncShardSessions: %d sessions to create, sender: %s",
+        LogTag.c_str(),
+        msg->Record.SessionsToCreateSize(),
+        ToString(ev->Sender).c_str());
+
+    if (IsMainTablet()) {
+        // it's the main tablet which sends this request, to its shards
+        auto response =
+            std::make_unique<TEvIndexTablet::TEvSyncShardSessionsResponse>(
+                MakeError(E_ARGUMENT, "the tablet is not a shard"));
+        NCloud::Reply(ctx, *ev, std::move(response));
+        return;
+    }
+
+    auto requestInfo = CreateRequestInfo(
+        ev->Sender,
+        ev->Cookie,
+        msg->CallContext);
+    requestInfo->StartedTs = ctx.Now();
+
+    AddInFlightRequest<TEvIndexTablet::TSyncShardSessionsMethod>(*requestInfo);
+
+    ExecuteTx<TSyncShardSessions>(
+        ctx,
+        std::move(requestInfo),
+        std::move(msg->Record));
+}
+
+bool TIndexTabletActor::PrepareTx_SyncShardSessions(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxIndexTablet::TSyncShardSessions& args)
+{
+    Y_UNUSED(ctx);
+    Y_UNUSED(tx);
+    Y_UNUSED(args);
+
+    return true;
+}
+
+void TIndexTabletActor::ExecuteTx_SyncShardSessions(
+    const TActorContext& ctx,
+    TTransactionContext& tx,
+    TTxIndexTablet::TSyncShardSessions& args)
+{
+    for (auto& session: args.SessionsToCreate) {
+        ExecuteTx_CreateSession(ctx, tx, session);
+    }
+}
+
+void TIndexTabletActor::CompleteTx_SyncShardSessions(
+    const TActorContext& ctx,
+    TTxIndexTablet::TSyncShardSessions& args)
+{
+    RemoveInFlightRequest(*args.RequestInfo);
+
+    NProto::TError error;
+    for (const auto& session: args.SessionsToCreate) {
+        // A session which can't be created doesn't prevent the creation of
+        // the other ones, but the sender should know that it hasn't created
+        // all of them.
+        if (HasError(session.Error)) {
+            LOG_WARN(ctx, TFileStoreComponents::TABLET,
+                "%s SyncShardSessions: failed to create session c:%s, s:%s"
+                " (%s)",
+                LogTag.c_str(),
+                GetClientId(session.Request).c_str(),
+                GetSessionId(session.Request).c_str(),
+                FormatError(session.Error).c_str());
+
+            if (!HasError(error)) {
+                error = session.Error;
+            }
+        }
+    }
+
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "%s SyncShardSessions completed: %lu sessions (%s)",
+        LogTag.c_str(),
+        args.SessionsToCreate.size(),
+        FormatError(error).c_str());
+
+    auto response =
+        std::make_unique<TEvIndexTablet::TEvSyncShardSessionsResponse>(error);
+    NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+void TIndexTabletActor::HandleSyncShardSessionsOneByOne(
+    const TEvIndexTabletPrivate::TEvSyncShardSessionsOneByOneRequest::TPtr& ev,
     const NActors::TActorContext& ctx)
 {
     THashSet<TString> filter;
@@ -632,7 +730,8 @@ void TIndexTabletActor::HandleSyncShardSessions(
         ++info.SessionCount;
     }
 
-    using TResponse = TEvIndexTabletPrivate::TEvSyncShardSessionsResponse;
+    using TResponse =
+        TEvIndexTabletPrivate::TEvSyncShardSessionsOneByOneResponse;
     auto response = std::make_unique<TResponse>();
     response->Info = std::move(info);
     NCloud::Reply(ctx, *ev, std::move(response));
