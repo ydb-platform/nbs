@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/golang/protobuf/proto"
 	"github.com/golang/protobuf/ptypes/empty"
 	"github.com/stretchr/testify/require"
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
@@ -14,6 +15,11 @@ import (
 	internal_client "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/client"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/facade/testcommon"
+	pools_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
+	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
+	"github.com/ydb-platform/nbs/cloud/tasks/headers"
+	grpc_codes "google.golang.org/grpc/codes"
+	grpc_status "google.golang.org/grpc/status"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -762,4 +768,99 @@ func TestPrivateServiceListResources(t *testing.T) {
 	require.NoError(t, err)
 
 	testcommon.CheckConsistency(t, ctx)
+}
+
+func TestPrivateServiceRetireBaseDiskSource(t *testing.T) {
+	ctx := testcommon.NewContext()
+	client, err := testcommon.NewPrivateClient(ctx)
+	require.NoError(t, err)
+	defer client.Close()
+
+	taskStorage := testcommon.NewTaskStorage(t, ctx)
+	for _, testCase := range []struct {
+		name      string
+		srcDiskID *disk_manager.DiskId
+		invalid   bool
+	}{
+		{name: "omitted"},
+		{
+			name: "complete",
+			srcDiskID: &disk_manager.DiskId{
+				DiskId: "source",
+				ZoneId: "zone",
+			},
+		},
+		{
+			name:      "empty",
+			srcDiskID: &disk_manager.DiskId{},
+			invalid:   true,
+		},
+		{
+			name:      "missing_disk_id",
+			srcDiskID: &disk_manager.DiskId{ZoneId: "zone"},
+			invalid:   true,
+		},
+		{
+			name:      "missing_zone_id",
+			srcDiskID: &disk_manager.DiskId{DiskId: "source"},
+			invalid:   true,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			baseDiskID := t.Name() + "-base"
+			requestCtx := headers.SetOutgoingIdempotencyKey(
+				ctx,
+				t.Name(),
+			)
+
+			// Send the source exactly as provided by the caller.
+			operation, err := client.RetireBaseDisk(
+				requestCtx,
+				&api.RetireBaseDiskRequest{
+					BaseDiskId: baseDiskID,
+					SrcDiskId:  testCase.srcDiskID,
+				},
+			)
+			if testCase.invalid {
+				// Rejected requests must not create a task.
+				require.Equal(
+					t,
+					grpc_codes.InvalidArgument,
+					grpc_status.Code(err),
+				)
+				_, err = taskStorage.GetTaskByIdempotencyKey(
+					ctx,
+					t.Name(),
+					"",
+				)
+				var notFound *task_errors.NotFoundError
+				require.ErrorAs(t, err, &notFound)
+				return
+			}
+
+			// Check the source stored in the task request.
+			require.NoError(t, err)
+			task, err := taskStorage.GetTask(ctx, operation.Id)
+			require.NoError(t, err)
+			var req pools_protos.RetireBaseDiskRequest
+			require.NoError(t, proto.Unmarshal(task.Request, &req))
+			require.Equal(t, baseDiskID, req.BaseDiskId)
+			if testCase.srcDiskID == nil {
+				require.Nil(t, req.SrcDisk)
+				return
+			}
+
+			require.NotNil(t, req.SrcDisk)
+			require.Equal(
+				t,
+				testCase.srcDiskID.DiskId,
+				req.SrcDisk.DiskId,
+			)
+			require.Equal(
+				t,
+				testCase.srcDiskID.ZoneId,
+				req.SrcDisk.ZoneId,
+			)
+		})
+	}
 }
