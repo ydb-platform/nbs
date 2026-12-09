@@ -79,25 +79,26 @@ void TServiceActor::HandleGetVolumeStats(
     const TActorContext& ctx)
 {
     TVector<NProto::TVolumeBalancerDiskStats> volumes;
+    volumes.reserve(State.GetVolumes().size());
 
-    for (const auto& v: State.GetVolumes()) {
-        if (v.second->IsLocallyMounted()) {
-            NProto::TVolumeBalancerDiskStats stats;
-            stats.SetDiskId(v.first);
-            if (v.second->VolumeInfo) {
-                stats.SetCloudId(v.second->VolumeInfo->GetCloudId());
-                stats.SetFolderId(v.second->VolumeInfo->GetFolderId());
-                stats.SetStorageMediaKind(
-                    v.second->VolumeInfo->GetStorageMediaKind());
-            }
+    for (const auto& [diskId, info]: State.GetVolumes()) {
+        NProto::TVolumeBalancerDiskStats stats;
+        stats.SetDiskId(diskId);
 
-            if (v.second->BindingType != NProto::BINDING_REMOTE) {
-                stats.SetHost(FQDNHostName());
-                stats.SetIsLocal(true);
-            }
-            stats.SetPreemptionSource(v.second->PreemptionSource);
-            volumes.push_back(std::move(stats));
+        if (info->VolumeInfo) {
+            stats.SetCloudId(info->VolumeInfo->GetCloudId());
+            stats.SetFolderId(info->VolumeInfo->GetFolderId());
+            stats.SetStorageMediaKind(info->VolumeInfo->GetStorageMediaKind());
         }
+        stats.SetPreemptionSource(info->PreemptionSource);
+        stats.SetBindingType(info->BindingType);
+
+        if (info->IsLocallyMounted() &&
+            info->BindingType != NProto::BINDING_REMOTE)
+        {
+            stats.SetHost(FQDNHostName());
+        }
+        volumes.push_back(std::move(stats));
     }
 
     NCloud::Register<TVolumeStatActor>(
