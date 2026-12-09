@@ -45,13 +45,14 @@ func TestGetFileSystemTopology(t *testing.T) {
 	client := nfs_testing.NewClient(t, ctx)
 
 	filesystemID := t.Name()
+	shardCount := uint32(2)
 	err := client.Create(ctx, filesystemID, nfs.CreateFilesystemParams{
 		FolderID:    "folder",
 		CloudID:     "cloud",
 		BlocksCount: 1024,
 		BlockSize:   4096,
 		Kind:        types.FilesystemKind_FILESYSTEM_KIND_SSD,
-		ShardCount:  2,
+		ShardCount:  &shardCount,
 	})
 	require.NoError(t, err)
 	defer client.Delete(ctx, filesystemID, false)
@@ -72,6 +73,58 @@ func TestGetFileSystemTopology(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Equal(t, filesystemID, shardTopology.MainFileSystemID)
+}
+
+func TestCreateFilesystemWithZeroShardCount(t *testing.T) {
+	ctx := nfs_testing.NewContext()
+	client := nfs_testing.NewClient(t, ctx)
+
+	// Automatic shard creation is enabled in the nfs recipe and the default
+	// shard allocation unit is 4 TiB, so a filesystem of 8 TiB gets 2 shards
+	// unless the shard count is explicitly set to zero.
+	const blockSize = 4096
+	const blocksCount = (8 << 40) / blockSize
+
+	filesystemID := t.Name()
+	shardCount := uint32(0)
+	err := client.Create(ctx, filesystemID, nfs.CreateFilesystemParams{
+		FolderID:    "folder",
+		CloudID:     "cloud",
+		BlocksCount: blocksCount,
+		BlockSize:   blockSize,
+		Kind:        types.FilesystemKind_FILESYSTEM_KIND_SSD,
+		ShardCount:  &shardCount,
+	})
+	require.NoError(t, err)
+	defer client.Delete(ctx, filesystemID, false)
+
+	topology, err := client.GetFileSystemTopology(ctx, filesystemID)
+	require.NoError(t, err)
+	require.Empty(t, topology.ShardFileSystemIDs)
+
+	// The same filesystem without a shard count should get its shards.
+	controlFilesystemID := t.Name() + "_control"
+	err = client.Create(ctx, controlFilesystemID, nfs.CreateFilesystemParams{
+		FolderID:    "folder",
+		CloudID:     "cloud",
+		BlocksCount: blocksCount,
+		BlockSize:   blockSize,
+		Kind:        types.FilesystemKind_FILESYSTEM_KIND_SSD,
+	})
+	require.NoError(t, err)
+	defer client.Delete(ctx, controlFilesystemID, false)
+
+	expectedShardIDs := []string{
+		controlFilesystemID + "_s1",
+		controlFilesystemID + "_s2",
+	}
+
+	controlTopology, err := client.GetFileSystemTopology(
+		ctx,
+		controlFilesystemID,
+	)
+	require.NoError(t, err)
+	require.Equal(t, expectedShardIDs, controlTopology.ShardFileSystemIDs)
 }
 
 func TestGetStorageStats(t *testing.T) {
@@ -226,7 +279,7 @@ func TestListNodesFileSystemUnsafe(t *testing.T) {
 		BlocksCount: 1024,
 		BlockSize:   4096,
 		Kind:        types.FilesystemKind_FILESYSTEM_KIND_SSD,
-		ShardCount:  shardCount,
+		ShardCount:  &shardCount,
 	})
 	require.NoError(t, err)
 	defer client.Delete(ctx, filesystemID, false)
@@ -743,7 +796,7 @@ func TestUnsafeCreateNodeRestoreShardAfterDeletion(t *testing.T) {
 		BlocksCount: 1024,
 		BlockSize:   4096,
 		Kind:        types.FilesystemKind_FILESYSTEM_KIND_SSD,
-		ShardCount:  shardCount,
+		ShardCount:  &shardCount,
 	})
 	require.NoError(t, err)
 	defer client.Delete(ctx, filesystemID, true /* force */)

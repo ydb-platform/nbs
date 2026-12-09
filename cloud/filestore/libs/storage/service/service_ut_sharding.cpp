@@ -8531,6 +8531,50 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         UNIT_ASSERT_VALUES_EQUAL(expected, ids);
     }
 
+    TVector<TString> ListFileStoreIds(TServiceClient& service)
+    {
+        auto listing = service.ListFileStores();
+        const auto& fsIds = listing->Record.GetFileStores();
+        TVector<TString> ids(fsIds.begin(), fsIds.end());
+        Sort(ids);
+        return ids;
+    }
+
+    void CreateFileStoreWithShardCount(
+        TServiceClient& service,
+        const TString& fsId,
+        ui64 blockCount,
+        ui32 shardCount)
+    {
+        auto request = service.CreateCreateFileStoreRequest(fsId, blockCount);
+        request->Record.SetShardCount(shardCount);
+        service.SendCreateFileStoreRequest(std::move(request));
+        auto response = service.RecvCreateFileStoreResponse();
+        UNIT_ASSERT_C(
+            SUCCEEDED(response->GetStatus()),
+            response->GetErrorReason());
+    }
+
+    // TServiceClient::ResizeFileStore treats zero as an absent shard count
+    NProto::TError ResizeFileStoreWithShardCount(
+        TServiceClient& service,
+        const TString& fsId,
+        ui64 blockCount,
+        ui32 shardCount)
+    {
+        auto request = service.CreateResizeFileStoreRequest(fsId, blockCount);
+        request->Record.SetShardCount(shardCount);
+        service.SendResizeFileStoreRequest(std::move(request));
+        return service.RecvResizeFileStoreResponse()->GetError();
+    }
+
+    ui64 GetFileStoreBlocksCount(TServiceClient& service, const TString& fsId)
+    {
+        return service.GetFileStoreInfo(fsId)
+            ->Record.GetFileStore()
+            .GetBlocksCount();
+    }
+
     SERVICE_TEST(ShouldCreateShardsUponExplicitShardCountInCreateRequest)
     {
         // AutomaticShardCreationEnabled is left disabled - shards should be
@@ -8543,13 +8587,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         TServiceClient service(env.GetRuntime(), nodeIdx);
 
         const TString fsId = "test";
-        auto request = service.CreateCreateFileStoreRequest(fsId, 1_GB / 4_KB);
-        request->Record.SetShardCount(3);
-        service.SendCreateFileStoreRequest(std::move(request));
-        auto response = service.RecvCreateFileStoreResponse();
-        UNIT_ASSERT_C(
-            SUCCEEDED(response->GetStatus()),
-            response->GetErrorReason());
+        CreateFileStoreWithShardCount(service, fsId, 1_GB / 4_KB, 3);
 
         auto listIds = [&] {
             auto listing = service.ListFileStores();
@@ -8589,6 +8627,105 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         // decreasing the shard count is prohibited
         service.AssertResizeFileStoreFailed(fsId, 2_GB / 4_KB, false, 2);
         UNIT_ASSERT_VALUES_EQUAL(expected, listIds());
+    }
+
+    SERVICE_TEST(ShouldNotCreateShardsUponExplicitZeroShardCountInCreateRequest)
+    {
+        config.SetAutomaticShardCreationEnabled(true);
+        config.SetShardAllocationUnit(1_GB);
+        config.SetAutomaticallyCreatedShardSize(2_GB);
+        TTestEnv env({}, config);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+
+        const TString fsId = "test";
+        CreateFileStoreWithShardCount(service, fsId, 2_GB / 4_KB, 0);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            GetFileSystemTopology(service, fsId).ShardFileSystemIdsSize());
+
+        DoTestShardedFileSystemConfigured(fsId, service, {fsId});
+
+        // without an explicit ShardCount a filesystem of the same size gets
+        // its shards
+        const TString fsId2 = "test2";
+        service.CreateFileStore(fsId2, 2_GB / 4_KB);
+
+        const TVector<TString> expected = {
+            fsId,
+            fsId2,
+            fsId2 + "_s1",
+            fsId2 + "_s2",
+        };
+        UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
+    }
+
+    SERVICE_TEST(ShouldNotAddShardsUponExplicitZeroShardCountInResizeRequest)
+    {
+        config.SetAutomaticShardCreationEnabled(true);
+        config.SetShardAllocationUnit(1_GB);
+        config.SetAutomaticallyCreatedShardSize(2_GB);
+        TTestEnv env({}, config);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+
+        TServiceClient service(env.GetRuntime(), nodeIdx);
+
+        // big enough to get a shard upon creation
+        const TString fsId = "test";
+        CreateFileStoreWithShardCount(service, fsId, 1_GB / 4_KB, 0);
+
+        // too small to get a shard upon creation
+        const TString fsId2 = "test2";
+        service.CreateFileStore(fsId2, (1_GB - 4_KB) / 4_KB);
+
+        TVector<TString> expected = {fsId, fsId2};
+        UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
+
+        for (const auto& id: {fsId, fsId2}) {
+            const auto error =
+                ResizeFileStoreWithShardCount(service, id, 3_GB / 4_KB, 0);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                error.GetCode(),
+                FormatError(error));
+
+            UNIT_ASSERT_VALUES_EQUAL(
+                3_GB / 4_KB,
+                GetFileStoreBlocksCount(service, id));
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                GetFileSystemTopology(service, id).ShardFileSystemIdsSize());
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
+
+        // the explicit zero is not persisted: the shard count is derived from
+        // the filesystem size upon a resize without an explicit ShardCount,
+        // even if the size doesn't change
+        service.ResizeFileStore(fsId, 3_GB / 4_KB);
+
+        expected = TVector<TString>{
+            fsId,
+            fsId2,
+            fsId + "_s1",
+            fsId + "_s2",
+            fsId + "_s3",
+        };
+        Sort(expected);
+        UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
+
+        // the shard count can't be decreased, zero is not an exception
+        const auto error =
+            ResizeFileStoreWithShardCount(service, fsId, 3_GB / 4_KB, 0);
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_ARGUMENT,
+            error.GetCode(),
+            FormatError(error));
+        UNIT_ASSERT_VALUES_EQUAL(expected, ListFileStoreIds(service));
     }
 
     SERVICE_TEST(ShouldCreateDirectoryStructureInShards)

@@ -217,8 +217,10 @@ message TCreateFileStoreRequest
     // File system performance profile.
     TFileStorePerformanceProfile PerformanceProfile = 9;
 
-    // Explicitly specified shard count.
-    uint32 ShardCount = 10;
+    // Shard count. If zero, no shards are created. If nul, shard count is
+    // derived from the fs size (under AutomaticShardCreationEnabled flag).
+    // zero overrides automatic shard creation MinShardCount storage config option.
+    optional uint32 ShardCount = 10;
 
     // Explicitly specified fast shard count.
     uint32 FastShardCount = 11;
@@ -311,8 +313,10 @@ message TResizeFileStoreRequest
     // Allows to decrease the size of the filesystem.
     bool Force = 6;
 
-    // Explicitly specified shard count.
-    uint32 ShardCount = 7;
+    // Shard count. If zero, no shards are created. If nul, shard count is
+    // derived from the fs size (under AutomaticShardCreationEnabled flag).
+    // zero overrides automatic shard creation MinShardCount storage config option.
+    optional uint32 ShardCount = 7;
 
     // Turn on strict size enforcement mode for the whole filesystem.
     bool EnableStrictFileSystemSizeEnforcement = 8;

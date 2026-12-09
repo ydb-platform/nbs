@@ -26,7 +26,9 @@ def start(argv):
     parser.add_argument("--socket-path", action="store", default="/tmp")
     parser.add_argument("--socket-prefix", action="store", default="test.vhost")
     parser.add_argument("--mount-seqno", action="store", default=0)
-    parser.add_argument("--shard-count", action="store", default=0, type=int)
+    # None means that the shard count is not specified, which is not the same
+    # as an explicit zero
+    parser.add_argument("--shard-count", action="store", default=None, type=int)
     parser.add_argument("--blocks-count", action="store", default=None, type=int)
     parser.add_argument("--fast-shard-count", action="store", default=None, type=int)
     parser.add_argument("--fast-shard-storage-kind", action="store", default=None)
@@ -66,7 +68,7 @@ def start(argv):
     set_env("NFS_FILESYSTEM", args.filesystem)
 
     set_env("NFS_VHOST_SOCKET_COUNT", str(args.endpoint_count))
-    set_env("FILESTORE_SHARD_COUNT", str(args.shard_count))
+    set_env("FILESTORE_SHARD_COUNT", str(args.shard_count or 0))
     for i in range(args.endpoint_count):
         socket = create_endpoint(
             client,
