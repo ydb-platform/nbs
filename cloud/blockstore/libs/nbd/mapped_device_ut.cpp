@@ -1,5 +1,6 @@
 #include "mapped_device.h"
 
+#include <cloud/storage/core/libs/coroutine/executor.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
 #include <library/cpp/testing/unittest/registar.h>
@@ -127,6 +128,7 @@ ui32 GetCode(const TFuture<NProto::TError>& result)
 
 struct TFixture
 {
+    const TExecutorPtr Executor = TExecutor::Create("MappedDevice");
     const ILoggingServicePtr Logging = CreateLoggingService("console");
     TVector<TString> Events;
     std::shared_ptr<TTestDevice> Nbd = std::make_shared<TTestDevice>(Events);
@@ -134,10 +136,21 @@ struct TFixture
         std::make_shared<TTestFactory>(Nbd);
     std::shared_ptr<TTestMapper> Mapper = std::make_shared<TTestMapper>(Events);
 
+    TFixture()
+    {
+        Executor->Start();
+    }
+
+    ~TFixture()
+    {
+        Executor->Stop();
+    }
+
     IDeviceFactoryPtr Factory(bool mapNewDevices, TString prefix = "/dev/nbd")
     {
         return CreateMappedDeviceFactory(
             Logging->CreateLog("BLOCKSTORE_NBD"),
+            Executor,
             Mapper,
             NbdFactory,
             std::move(prefix),
@@ -163,7 +176,11 @@ struct TFixture
 
     void CheckEvents(std::initializer_list<TString> expected) const
     {
-        UNIT_ASSERT_VALUES_EQUAL(TVector<TString>(expected), Events);
+        auto checked = Executor->Execute(
+            [this, expected = TVector<TString>(expected)] {
+                UNIT_ASSERT_VALUES_EQUAL(expected, Events);
+            });
+        checked.GetValue(TDuration::Seconds(5));
     }
 };
 
@@ -231,6 +248,7 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
             auto mappingCreated = NewPromise<NProto::TError>();
             f.Nbd->StartResult = nbdStarted.GetFuture();
             f.Mapper->CreateResult = mappingCreated.GetFuture();
+            f.Nbd->Path.clear();
             auto device = f.Create();
             std::weak_ptr<IDevice> weakDevice = device;
             auto started = device->Start();
@@ -240,6 +258,7 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
             UNIT_ASSERT(!started.IsReady());
             f.CheckEvents({"nbd-start"});
 
+            f.Nbd->Path = "/dev/nbd7";
             nbdStarted.SetValue(MakeError(nbdStatus));
             UNIT_ASSERT(!started.IsReady());
             UNIT_ASSERT(!weakDevice.expired());
@@ -251,6 +270,8 @@ Y_UNIT_TEST_SUITE(TMappedDeviceTest)
             mappingCreated.SetValue({});
             UNIT_ASSERT_VALUES_EQUAL(nbdStatus, GetCode(started));
             UNIT_ASSERT_VALUES_EQUAL(nbdStatus, GetCode(repeated));
+            // Let the executor release the completed task's device reference.
+            f.Executor->Execute([] {}).GetValue(TDuration::Seconds(5));
             UNIT_ASSERT(weakDevice.expired());
         }
     }

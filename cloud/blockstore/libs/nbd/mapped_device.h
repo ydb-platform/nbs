@@ -2,6 +2,7 @@
 
 #include "device.h"
 
+#include <cloud/storage/core/libs/coroutine/public.h>
 #include <cloud/storage/core/libs/device_mapper/device_mapper_linux.h>
 
 #include <library/cpp/logger/log.h>
@@ -28,6 +29,7 @@ inline TString GetMappedDevicePath(const TString& path)
 // CreateFree maps new devices only when mapNewDevices is true.
 IDeviceFactoryPtr CreateMappedDeviceFactory(
     TLog log,
+    TExecutorPtr executor,
     NDeviceMapper::IDeviceMapperPtr mapper,
     IDeviceFactoryPtr nbdFactory,
     TString nbdDevicePrefix,
