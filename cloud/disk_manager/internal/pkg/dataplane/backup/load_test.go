@@ -371,6 +371,7 @@ func TestLoadBackupRejectsBackupOfOtherKind(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "is not a backup of an image")
 	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+	require.Equal(t, []string{ChunkMapKey("snapshot")}, r.requestedKeys)
 
 	r = newFakeObjectReader()
 	putLoadTestMap(t, r, ImageMetaKey("snapshot"), []string{""})
@@ -380,6 +381,7 @@ func TestLoadBackupRejectsBackupOfOtherKind(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "is a backup of an image")
 	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+	require.Equal(t, []string{ChunkMapKey("snapshot")}, r.requestedKeys)
 }
 
 // The meta that the chunk map names must be the meta of this very snapshot.

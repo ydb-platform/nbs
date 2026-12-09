@@ -52,6 +52,9 @@ func marshalBackupChunkMap(t *testing.T, chunkIDs []string) []byte {
 type fakeBackupReader struct {
 	objects       map[string][]byte
 	requestedKeys []string
+	// Chunk maps name no key of the meta, as a copy of an older build wrote
+	// them.
+	withoutMetaKey bool
 }
 
 func newFakeBackupReader() *fakeBackupReader {
@@ -79,7 +82,7 @@ func (r *fakeBackupReader) GetObject(
 	object := persistence.S3Object{Data: data}
 	// The chunk map names the key of the meta, as the copy writes it.
 	id, ok := strings.CutPrefix(key, backup.ChunkMapKey(""))
-	if ok {
+	if ok && !r.withoutMetaKey {
 		metaKey := backup.SnapshotMetaKey(restoreTestSrcDiskID, id)
 		if id == restoreTestImageID {
 			metaKey = backup.ImageMetaKey(id)
@@ -411,6 +414,35 @@ func TestTransferFromBackupToDiskFailsOnInvalidChunkMap(t *testing.T) {
 			require.ErrorContains(t, err, testCase.expectedError)
 		})
 	}
+}
+
+// A backup whose chunk map names no key of the meta is not restored.
+func TestTransferFromBackupToDiskFailsOnChunkMapWithoutMetaKey(t *testing.T) {
+	ctx := newContext()
+
+	reader := newFakeBackupReader()
+	reader.withoutMetaKey = true
+	reader.putJSON(
+		t,
+		backup.SnapshotMetaKey(restoreTestSrcDiskID, restoreTestSnapshotID),
+		newRestoreSnapshotMeta(1),
+	)
+	reader.putChunkMap(t, restoreTestSnapshotID, []string{"chunk0"})
+
+	task := newTransferFromBackupToDiskTask(
+		reader,
+		nbs_mocks.NewFactoryMock(),
+		newRestoreFromSnapshotRequest(),
+	)
+
+	err := task.Run(ctx, tasks_mocks.NewExecutionContextMock())
+	requireNonSilentNonRetriableError(t, err)
+	require.ErrorContains(t, err, "does not name the key of the meta")
+	require.Equal(
+		t,
+		[]string{backup.ChunkMapKey(restoreTestSnapshotID)},
+		reader.requestedKeys,
+	)
 }
 
 // Backup that is not found is not an emergency, as well as snapshot that is

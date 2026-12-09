@@ -673,8 +673,10 @@ func (c *S3Client) GetObjectMetadata(
 	if err != nil {
 		// A response to HEAD has no body: the status alone tells that the
 		// object is missing.
-		failure, ok := err.(awserr.RequestFailure)
-		if ok && failure.StatusCode() == http.StatusNotFound {
+		var failure awserr.RequestFailure
+		if errors.As(err, &failure) &&
+			failure.StatusCode() == http.StatusNotFound {
+
 			return nil, nil
 		}
 
