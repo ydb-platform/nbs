@@ -68,7 +68,7 @@ type DiscoveryClientOpts struct {
 	// 1s by default.
 	Rand2PingPeriod time.Duration
 
-	// Timeout of each ping in rand2 balancing. 1s by default.
+	// Timeout of each ping in rand2 balancing. 2s by default.
 	Rand2PingTimeout time.Duration
 }
 

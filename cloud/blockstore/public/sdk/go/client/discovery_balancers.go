@@ -14,7 +14,7 @@ import (
 
 const (
 	defaultRand2PingPeriod  = time.Second
-	defaultRand2PingTimeout = time.Second
+	defaultRand2PingTimeout = 2 * time.Second
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -37,6 +37,11 @@ const (
 //     find out which balancers are available and how loaded they are: a
 //     discovery doesn't ping anybody. If no balancer is available, the chosen
 //     one is asked.
+//
+//     Picking by load is for the NBS servers configured in such a way that
+//     DiscoverInstances returns only the server itself. There is no balancing
+//     on the server side then: every request goes to the balancer that was
+//     asked. That's why we balance on the client side as well.
 type balancers struct {
 	logger            Logger
 	softTimeout       time.Duration // of each discovery request
@@ -362,7 +367,11 @@ func (b *balancers) discover(
 		}
 
 		if ctx.Err() != nil {
-			// the request is over, the balancer is not to blame
+			// The request is cancelled or has timed out, so we must stop
+			// here. The check below doesn't catch it: E_GRPC_CANCELLED and
+			// E_GRPC_DEADLINE_EXCEEDED are considered retriable, so
+			// without this check we would mark the balancer unavailable
+			// and pick the next one.
 			return nil, err
 		}
 
