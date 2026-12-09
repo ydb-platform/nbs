@@ -26,6 +26,7 @@
 #include <util/generic/utility.h>
 #include <util/stream/str.h>
 #include <util/string/builder.h>
+#include <util/string/strip.h>
 
 #include <array>
 
@@ -115,6 +116,14 @@ TString RemoteVolumeSearchUrl(
            "blockstore/" + VolumeSearchPath(diskId);
 }
 
+TString RemoteCellsUrl(
+    const TString& fqdn,
+    const TDiagnosticsConfig& diagnosticsConfig)
+{
+    return GetExternalHostUrl(fqdn, EHostService::Nbs, diagnosticsConfig) +
+           "blockstore/cells";
+}
+
 void RenderLink(IOutputStream& out, const TString& url, const TString& text)
 {
     out << "<a href='" << EncodeHtmlPcdata(url)
@@ -126,6 +135,7 @@ void RenderLink(IOutputStream& out, const TString& url, const TString& text)
 // folding is plain <details>, so the page needs no script of its own
 constexpr TStringBuf PageStyle =
     "<style>"
+    ".container:has(> .cells-page) > h2:first-child{display:none}"
     ".cells-page summary{cursor:pointer}"
     ".cells-page .stat{font-size:24px}"
     ".cells-page .panel>table{margin-bottom:0}"
@@ -172,7 +182,8 @@ TString RenderSearchResultTable(
                 TABLER() {
                     TABLEH() { out << "Cell"; }
                     TABLEH() { out << "Volume"; }
-                    TABLEH() { out << "Host"; }
+                    TABLEH() { out << "Responding host"; }
+                    TABLEH() { out << "Tablet host"; }
                     TABLEH() { out << "Status"; }
                 }
             }
@@ -203,7 +214,38 @@ TString RenderSearchResultTable(
                                     diskId);
                             }
                         }
-                        TABLED() { out << EncodeHtmlPcdata(result.Fqdn); }
+                        TABLED() {
+                            if (result.Fqdn) {
+                                RenderLink(
+                                    out,
+                                    result.CellId
+                                        ? RemoteCellsUrl(
+                                              result.Fqdn,
+                                              diagnosticsConfig)
+                                        : "cells",
+                                    result.Fqdn);
+                            }
+                        }
+                        TABLED() {
+                            if (result.TabletHost) {
+                                RenderLink(
+                                    out,
+                                    RemoteCellsUrl(
+                                        result.TabletHost,
+                                        diagnosticsConfig),
+                                    result.TabletHost);
+                            } else if (HasError(result.TabletHostError)) {
+                                const auto code =
+                                    result.TabletHostError.GetCode();
+                                RenderLabel(
+                                    out,
+                                    "warning",
+                                    code == E_TIMEOUT ||
+                                            code == E_GRPC_DEADLINE_EXCEEDED
+                                        ? "timeout"
+                                        : "unavailable");
+                            }
+                        }
                         TABLED() {
                             switch (result.Status) {
                                 case ECellDescribeStatus::Found:
@@ -245,14 +287,29 @@ void RenderStat(IOutputStream& out, size_t value, TStringBuf caption)
 // cells need no tile: each one's panel heading below is its summary
 void RenderSummary(IOutputStream& out, const TCellsSnapshot& snapshot)
 {
-    THashSet<TString> peers;
+    THashSet<TString> outboundHosts;
+    THashSet<TString> outboundDisks;
+    for (const auto& mount: snapshot.Mounts) {
+        if (mount.Host) {
+            outboundHosts.insert(mount.Host);
+        }
+        outboundDisks.insert(mount.DiskId);
+    }
+
+    THashSet<TString> inboundClients;
+    THashSet<TString> inboundDisks;
     for (const auto& row: snapshot.InboundActivity) {
-        peers.insert(row.Peer);
+        if (row.ClientId) {
+            inboundClients.insert(row.ClientId);
+        }
+        inboundDisks.insert(row.DiskId);
     }
 
     out << "<div class='row'>";
-    RenderStat(out, snapshot.Mounts.size(), "intercell mounts");
-    RenderStat(out, peers.size(), "inbound peers");
+    RenderStat(out, outboundHosts.size(), "outbound hosts");
+    RenderStat(out, outboundDisks.size(), "outbound disks");
+    RenderStat(out, inboundClients.size(), "inbound clients");
+    RenderStat(out, inboundDisks.size(), "inbound disks");
     out << "</div>";
 }
 
@@ -403,7 +460,7 @@ void RenderCells(
     const THashMap<TString, TVector<TCellHostStatus>>& hostStatuses)
 {
     HTML(out) {
-        TAG(TH3) { out << "Cells"; }
+        TAG(TH3) { out << "Neighbor cells"; }
     }
 
     TVector<TString> cellIds;
@@ -493,16 +550,7 @@ void RenderMounts(
     const TDiagnosticsConfig& diagnosticsConfig)
 {
     out << "<h3>Intercell mounts <small>disks this node serves through other "
-           "cells</small></h3>"
-        << "<p class='text-muted'>Transport selection applies to this "
-           "disk/client "
-           "on this node until the connection closes. RDMA and IC V2 keep "
-           "their "
-           "configured gRPC fallback policy. The selector shows the preferred "
-           "transport. The badge shows the active data route. The IC V2 column "
-           "shows the peer connection state. Idle means no connection has "
-           "been attempted yet. I/O shows successful/failed requests on the "
-           "current route.</p>";
+           "cells</small></h3>";
     if (mounts.empty()) {
         out << "<p class='text-muted'>None.</p>";
         return;
@@ -524,10 +572,9 @@ void RenderMounts(
             }
             TABLEBODY() {
                 for (const auto& mount: mounts) {
+                    const auto hostUrl =
+                        RemoteCellsUrl(mount.Host, diagnosticsConfig);
                     TABLER() {
-                        TABLED() { out << EncodeHtmlPcdata(mount.DiskId); }
-                        TABLED() { out << EncodeHtmlPcdata(mount.ClientId); }
-                        TABLED() { out << EncodeHtmlPcdata(mount.CellId); }
                         TABLED() {
                             RenderLink(
                                 out,
@@ -535,8 +582,11 @@ void RenderMounts(
                                     mount.Host,
                                     mount.DiskId,
                                     diagnosticsConfig),
-                                mount.Host);
+                                mount.DiskId);
                         }
+                        TABLED() { out << EncodeHtmlPcdata(mount.ClientId); }
+                        TABLED() { out << EncodeHtmlPcdata(mount.CellId); }
+                        TABLED() { RenderLink(out, hostUrl, mount.Host); }
                         TABLED() {
                             RenderLabel(
                                 out,
@@ -566,17 +616,15 @@ void RenderMounts(
                                 << "<br>Z: " << zero.SuccessCount << "/"
                                 << zero.ErrorCount;
                         }
-                        TABLED () {
+                        TABLED() {
                             // empty when the cell is older than the field
                             if (mount.TabletHost == mount.Host) {
-                                out << "<span class='text-muted'>"
-                                       "same host</span>";
+                                RenderLink(out, hostUrl, "same host");
                             } else if (mount.TabletHost) {
                                 RenderLink(
                                     out,
-                                    RemoteVolumeSearchUrl(
+                                    RemoteCellsUrl(
                                         mount.TabletHost,
-                                        mount.DiskId,
                                         diagnosticsConfig),
                                     mount.TabletHost);
                                 out << " ";
@@ -618,15 +666,26 @@ void RenderInbound(
                     TABLEH() { out << "Disk"; }
                     TABLEH() { out << "Client"; }
                     TABLEH() { out << "Last mount"; }
+                    TABLEH() { out << "I/O requests"; }
                 }
             }
             TABLEBODY() {
                 for (const auto& row: rows) {
                     TABLER() {
                         TABLED() { out << EncodeHtmlPcdata(row.Peer); }
-                        TABLED() { out << EncodeHtmlPcdata(row.DiskId); }
+                        TABLED() {
+                            RenderLink(
+                                out,
+                                VolumeSearchPath(row.DiskId),
+                                row.DiskId);
+                        }
                         TABLED() { out << EncodeHtmlPcdata(row.ClientId); }
                         TABLED() { out << FormatAgo(now - row.LastSeen); }
+                        TABLED() {
+                            out << "R: " << row.ReadRequests
+                                << "<br>W: " << row.WriteRequests
+                                << "<br>Z: " << row.ZeroRequests;
+                        }
                     }
                 }
             }
@@ -704,8 +763,10 @@ private:
             return;
         }
 
-        if (params.Get("action") == "search" && params.Get("Volume")) {
-            StartSearch(ctx, ev->Sender, ev->Cookie, params.Get("Volume"));
+        if (const auto diskId = StripString(params.Get("Volume"));
+            params.Get("action") == "search" && !diskId.empty())
+        {
+            StartSearch(ctx, ev->Sender, ev->Cookie, diskId);
             return;
         }
 
@@ -863,7 +924,7 @@ void RenderCellsPage(
     const TDiagnosticsConfig& diagnosticsConfig)
 {
     out << PageStyle << "<div class='cells-page'>"
-        << "<h2>Cells <span class='label label-primary'>this node: "
+        << "<h2><span class='label label-primary'>this node: "
         << EncodeHtmlPcdata(config.GetCellId()) << "</span></h2>";
     RenderSummary(out, snapshot);
     RenderSearchPanel(out, {}, {});

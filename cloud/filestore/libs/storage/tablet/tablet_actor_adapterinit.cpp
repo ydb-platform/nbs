@@ -1,7 +1,8 @@
 #include "tablet_actor.h"
 
 #include <cloud/filestore/libs/diagnostics/critical_events.h>
-#include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
+
+#include <cloud/fastshard/libs/filesystem/iface/fs.h>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -62,6 +63,7 @@ void TIndexTabletActor::HandleFastShardInitCompleted(
             LogTag << " Switching tablet to BROKEN state due to the failed"
             << " FastShard init: " << FormatError(error));
 
+        BrokenStateError = error;
         BecomeAux(ctx, STATE_ADAPTER_BROKEN);
 
         // allow pipes to connect
@@ -82,7 +84,6 @@ void TIndexTabletActor::HandleFastShardInitCompleted(
     BecomeAux(ctx, STATE_ADAPTER);
 
     ScheduleUpdateCounters(ctx);
-    ScheduleSyncSessions(ctx);
     ScheduleCleanupSessions(ctx);
     RegisterFileStore(ctx);
 

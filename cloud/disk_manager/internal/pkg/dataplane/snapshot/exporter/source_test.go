@@ -102,8 +102,13 @@ func newExportBackup(
 	)
 
 	require.NoError(t, err)
-	r.objects[backup.ChunkMapKey("resource")] =
-		persistence.S3Object{Data: chunkMap}
+	// The chunk map names the key of the meta, as the copy writes it.
+	r.objects[backup.ChunkMapKey("resource")] = persistence.S3Object{
+		Data: chunkMap,
+		Metadata: map[string]*string{
+			backup.MetaKeyMetadataKey: &metaKey,
+		},
+	}
 
 	data := make([]byte, 3*chunkSize)
 	for _, index := range []int{0, 2} {
@@ -451,6 +456,7 @@ func TestBackupImageSourceValidation(t *testing.T) {
 				)
 				metaKey := backup.ImageMetaKey("resource")
 				mapKey := backup.ChunkMapKey("resource")
+				mapMetadata := r.objects[mapKey].Metadata
 				var meta backup.ImageMeta
 				require.NoError(
 					t,
@@ -483,7 +489,10 @@ func TestBackupImageSourceValidation(t *testing.T) {
 				case "missing map":
 					delete(r.objects, mapKey)
 				case "invalid map":
-					r.objects[mapKey] = persistence.S3Object{Data: []byte{0xff}}
+					r.objects[mapKey] = persistence.S3Object{
+						Data:     []byte{0xff},
+						Metadata: mapMetadata,
+					}
 				case "short map", "long map":
 					ids := []string{"", ""}
 					if failure == "long map" {
@@ -496,7 +505,10 @@ func TestBackupImageSourceValidation(t *testing.T) {
 						},
 					)
 					require.NoError(t, err)
-					r.objects[mapKey] = persistence.S3Object{Data: data}
+					r.objects[mapKey] = persistence.S3Object{
+						Data:     data,
+						Metadata: mapMetadata,
+					}
 				}
 
 				// Existing snapshot metadata must never be used as a fallback.
@@ -518,7 +530,13 @@ func TestBackupImageSourceValidation(t *testing.T) {
 				)
 				require.Error(t, err)
 				require.Nil(t, source)
-				require.Equal(t, 1, r.calls[metaKey])
+				// The chunk map names the key of the meta: without the map
+				// the meta is not read.
+				if failure == "missing map" {
+					require.Zero(t, r.calls[metaKey])
+				} else {
+					require.Equal(t, 1, r.calls[metaKey])
+				}
 				require.Zero(t, r.calls[snapshotKey])
 			},
 		)

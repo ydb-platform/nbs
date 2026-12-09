@@ -1,6 +1,8 @@
 #pragma once
 
-#include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
+#include <cloud/fastshard/libs/filesystem/iface/fs.h>
+
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 
@@ -24,7 +26,6 @@ struct TNotImplementedFastShard: NFastShard::IFileSystemShard
     }                                                                          \
     // FAST_SHARD_NOT_IMPLEMENTED
 
-    FAST_SHARD_PRIVATE_METHODS(FAST_SHARD_NOT_IMPLEMENTED, NProtoPrivate)
     FAST_SHARD_PUBLIC_METHODS(FAST_SHARD_NOT_IMPLEMENTED, NProto)
 
 protected:
@@ -57,15 +58,17 @@ struct TTestFastShard: TNotImplementedFastShard
         NThreading::NewPromise<NCloud::NProto::TError>();
     bool TornDown = false;
     ui64 Generation = 0;
-    NProtoPrivate::TFastShardConfig Config;
+    NCloud::NProto::NFastShard::TFastShardConfig Config;
     NProto::TError ValidateConfigUpdateResult;
 
-    NThreading::TFuture<NProtoPrivate::TCreateSessionResponse> CreateSession(
-        NProtoPrivate::TCreateSessionRequest request) override;
+    NThreading::TFuture<NProto::TCreateSessionInternalResponse>
+    CreateSessionInternal(
+        NProto::TCreateSessionInternalRequest request) override;
     NThreading::TFuture<NProto::TResetSessionResponse> ResetSession(
         NProto::TResetSessionRequest request) override;
-    NThreading::TFuture<NProtoPrivate::TDestroySessionResponse> DestroySession(
-        NProtoPrivate::TDestroySessionRequest request) override;
+    NThreading::TFuture<NProto::TDestroySessionInternalResponse>
+    DestroySessionInternal(
+        NProto::TDestroySessionInternalRequest request) override;
 
     NThreading::TFuture<NCloud::NProto::TError> Init() override;
     NThreading::TFuture<NCloud::NProto::TError> Format() override;
@@ -76,20 +79,22 @@ struct TTestFastShard: TNotImplementedFastShard
     void DumpLayoutJson(IOutputStream& out) const override;
 
     NProto::TError ValidateConfigUpdate(
-        const NProtoPrivate::TFastShardConfig& oldConfig,
-        const NProtoPrivate::TFastShardConfig& newConfig) const override;
+        const NCloud::NProto::NFastShard::TFastShardConfig& oldConfig,
+        const NCloud::NProto::NFastShard::TFastShardConfig& newConfig)
+        const override;
 };
 
-inline NProtoPrivate::TFastShardConfig MemConfig()
+inline NCloud::NProto::NFastShard::TFastShardConfig MemConfig()
 {
-    NProtoPrivate::TFastShardConfig config;
+    NCloud::NProto::NFastShard::TFastShardConfig config;
     config.MutableMemConfig();
     return config;
 }
 
-inline NProtoPrivate::TFastShardConfig PersistentConfig(ui32 pageSize = 0)
+inline NCloud::NProto::NFastShard::TFastShardConfig
+PersistentConfig(ui32 pageSize = 0)
 {
-    NProtoPrivate::TFastShardConfig config;
+    NCloud::NProto::NFastShard::TFastShardConfig config;
     config.MutablePersistentConfig()->SetPageSize(pageSize);
     return config;
 }
@@ -104,7 +109,7 @@ struct TTestFastShards: NFastShard::IFileSystemShardFactory
 
     TResultOrError<NFastShard::IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
-        const NProtoPrivate::TFastShardConfig& config,
+        const NCloud::NProto::NFastShard::TFastShardConfig& config,
         ui32 shardNo,
         ui64 generation) override;
 };

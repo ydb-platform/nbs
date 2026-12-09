@@ -162,7 +162,10 @@ void TCompactionActor::ReadBlob(const TActorContext& ctx)
                 blocks.size() * BlockSize,
                 BlockSize
             ));
-            request->Blobs.emplace_back(blob.BlobId, std::move(blocks));
+            request->Blobs.emplace_back(
+                blob.BlobId,
+                std::move(blocks),
+                CloneCompressionInfo(blob.CompressionInfo.get()));
             request->Blobs.back().Async = true;
 
             Buffers[blob.BlobId] = request->Buffer;

@@ -21,6 +21,16 @@ enum EDescribeKind : ui64
     DESCRIBE_KIND_FOLLOWER = 1
 };
 
+// A BlobStorage-based overlay disk with a base disk checkpoint.
+bool IsYdbOverlay(const NProto::TVolume& volume)
+{
+    const auto mediaKind = volume.GetStorageMediaKind();
+    return (mediaKind == NProto::STORAGE_MEDIA_SSD ||
+            mediaKind == NProto::STORAGE_MEDIA_HDD ||
+            mediaKind == NProto::STORAGE_MEDIA_HYBRID) &&
+           volume.GetBaseDiskId() && volume.GetBaseDiskCheckpointId();
+}
+
 }   // namespace
 
 TCreateVolumeLinkActor::TCreateVolumeLinkActor(
@@ -84,6 +94,14 @@ void TCreateVolumeLinkActor::LinkVolumes(const TActorContext& ctx)
         return;
     }
 
+    // Copy only owned blocks between overlays with matching geometry.
+    const bool copyOverlay =
+        IsYdbOverlay(LeaderVolume) && IsYdbOverlay(FollowerVolume) &&
+        LeaderVolume.GetBlockSize() == FollowerVolume.GetBlockSize() &&
+        LeaderVolume.GetBlocksCount() == FollowerVolume.GetBlocksCount();
+    Follower.CopyMode = copyOverlay
+                            ? TFollowerDiskInfo::ECopyMode::Overlay
+                            : TFollowerDiskInfo::ECopyMode::Full;
     Follower.MediaKind = FollowerVolume.GetStorageMediaKind();
     Follower.State = TFollowerDiskInfo::EState::Created;
     PersistOnLeader(ctx);

@@ -78,10 +78,8 @@ TBootstrapServer::~TBootstrapServer()
 
 void TBootstrapServer::StartComponents()
 {
-    if (FastShardServer
-            || Configs->StorageConfig->GetFastShardRuntimeEnabled())
-    {
-        NCloud::NFastShard::Init();
+    if (IsFastShardRuntimeEnabled()) {
+        StartFastShardRuntime();
         if (Configs->StorageConfig->GetFastShardExtendedVerificationEnabled())
         {
             // TODO(#5895): properly integrate fastshard with log settings.
@@ -109,11 +107,13 @@ void TBootstrapServer::StopComponents()
     FILESTORE_LOG_STOP_COMPONENT(Service);
     FILESTORE_LOG_STOP_COMPONENT(ThreadPool);
     FILESTORE_LOG_STOP_COMPONENT(FastShardServer);
-    if (FastShardServer
-            || Configs->StorageConfig->GetFastShardRuntimeEnabled())
-    {
-        NCloud::NFastShard::Destroy();
-    }
+    StopFastShardRuntime();
+}
+
+bool TBootstrapServer::IsFastShardRuntimeEnabled() const
+{
+    return FastShardServer
+        || Configs->StorageConfig->GetFastShardRuntimeEnabled();
 }
 
 TConfigInitializerCommonPtr TBootstrapServer::InitConfigs(int argc, char** argv)
@@ -127,8 +127,6 @@ TConfigInitializerCommonPtr TBootstrapServer::InitConfigs(int argc, char** argv)
 
 void TBootstrapServer::InitActorSystemPrerequisites()
 {
-    InitConfigs();
-
     //
     // The first FQDNHostName() call blocks in DNS and throws on
     // failure - which must not happen on an actor thread or a silk
@@ -144,7 +142,7 @@ void TBootstrapServer::InitActorSystemPrerequisites()
     const ui32 port = Configs->StorageConfig->GetFastShardServerPort();
     if (port) {
         FastShardServer =
-            NStorage::NFastShard::CreateServer(port);
+            NFastShard::CreateFileSystemServer(port);
     }
 
     if (Configs->RdmaConfig.GetServerEnabled()) {
@@ -156,7 +154,6 @@ void TBootstrapServer::InitActorSystemPrerequisites()
 
 void TBootstrapServer::InitComponents()
 {
-    InitConfigs();
     SetGrpcThreadsLimit(Configs->ServerConfig->GetGrpcThreadsLimit());
 
     CertificateWatcher = CreateCertificateWatcher(
@@ -233,11 +230,6 @@ void TBootstrapServer::InitComponents()
     RegisterServer(Server);
 
     InitLWTrace();
-}
-
-void TBootstrapServer::InitConfigs()
-{
-    Configs->InitAppConfig();
 }
 
 void TBootstrapServer::InitLWTrace()

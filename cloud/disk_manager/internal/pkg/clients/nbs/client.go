@@ -619,7 +619,7 @@ func (c *client) updateVolume(
 
 	retries := 0
 	for {
-		volume, err := c.describeVolume(ctx, diskID)
+		volume, err := c.describeVolume(ctx, diskID, false /* exactDiskIDMatch */)
 		if err != nil {
 			return err
 		}
@@ -712,6 +712,7 @@ func (c *client) executeAction(
 	action string,
 	request proto.Message,
 	response proto.Message,
+	exactDiskIDMatch bool,
 ) (err error) {
 
 	ctx, span := tracing.StartSpan(
@@ -735,12 +736,19 @@ func (c *client) executeAction(
 	span.SetAttributes(tracing.AttributeString("input", input))
 
 	ctx = c.withTimeoutHeader(ctx)
-	output, err := c.nbs.ExecuteAction(ctx, action, []byte(input))
+	actionResponse, err := c.nbs.Impl.ExecuteAction(
+		ctx,
+		&protos.TExecuteActionRequest{
+			Headers: &protos.THeaders{ExactDiskIdMatch: exactDiskIDMatch},
+			Action:  action,
+			Input:   []byte(input),
+		},
+	)
 	if err != nil {
 		return wrapError(err)
 	}
 
-	outputString := string(output)
+	outputString := string(actionResponse.GetOutput())
 	span.SetAttributes(tracing.AttributeString("output", outputString))
 	err = new(jsonpb.Unmarshaler).Unmarshal(
 		strings.NewReader(outputString),
@@ -762,7 +770,7 @@ func (c *client) getMountFlags(
 ) (uint32, error) {
 
 	if len(c.enableThrottlingForMediaKinds) != 0 {
-		volume, err := c.describeVolume(ctx, diskID)
+		volume, err := c.describeVolume(ctx, diskID, false /* exactDiskIDMatch */)
 		if err != nil {
 			return 0, err
 		}
@@ -890,7 +898,7 @@ func (c *client) CreateProxyOverlayDisk(
 	// original base disk: this method is retried after a crash, and in the
 	// meantime the overlay disk may have been rebased onto another base disk
 	// and the original base disk deleted (see pools.RetireBaseDisk task).
-	existing, err := c.describeVolume(ctx, diskID)
+	existing, err := c.describeVolume(ctx, diskID, false /* exactDiskIDMatch */)
 	if err == nil {
 		if len(existing.BaseDiskId) == 0 ||
 			existing.BaseDiskCheckpointId != baseDiskCheckpointID {
@@ -923,7 +931,7 @@ func (c *client) CreateProxyOverlayDisk(
 		return false, err
 	}
 
-	volume, err := c.describeVolume(ctx, baseDiskID)
+	volume, err := c.describeVolume(ctx, baseDiskID, false /* exactDiskIDMatch */)
 	if err != nil {
 		return false, err
 	}
@@ -1075,6 +1083,7 @@ func (c *client) DeleteCheckpointData(
 			CheckpointId: checkpointID,
 		},
 		response,
+		false, // exactDiskIDMatch
 	)
 	if IsNotFoundError(err) {
 		return nil
@@ -1204,16 +1213,19 @@ func (c *client) Rebase(
 			)
 		}
 
+		// RebaseVolume uses an exact match for the volume it alters.
+		// DescribeVolume can resolve a logical ID to its copy.
 		response := &private_protos.TRebaseVolumeResponse{}
 		return c.executeAction(
 			ctx,
 			"RebaseVolume",
 			&private_protos.TRebaseVolumeRequest{
-				DiskId:           diskID,
+				DiskId:           volume.GetDiskId(),
 				TargetBaseDiskId: targetBaseDiskID,
 				ConfigVersion:    volume.ConfigVersion,
 			},
 			response,
+			false, // exactDiskIDMatch
 		)
 	})
 }
@@ -1310,7 +1322,7 @@ func (c *client) Describe(
 
 	defer c.metrics.StatRequest("Describe")(&err)
 
-	volume, err := c.describeVolume(ctx, diskID)
+	volume, err := c.describeVolume(ctx, diskID, false /* exactDiskIDMatch */)
 	if err != nil {
 		return DiskParams{}, err
 	}
@@ -1326,6 +1338,7 @@ func (c *client) Describe(
 	}
 
 	return DiskParams{
+		DiskID:         volume.DiskId,
 		BlockSize:      volume.BlockSize,
 		BlocksCount:    volume.BlocksCount,
 		Kind:           diskKind,
@@ -1604,7 +1617,7 @@ func (c *client) GetCheckpointSize(
 	defer span.End()
 	defer tracing.SetError(span, &err)
 
-	volume, err := c.describeVolume(ctx, diskID)
+	volume, err := c.describeVolume(ctx, diskID, false /* exactDiskIDMatch */)
 	if err != nil {
 		return err
 	}
@@ -1693,7 +1706,7 @@ func (c *client) GetChangedBytes(
 		span.SetAttributes(tracing.AttributeInt64("diff", int64(*diff)))
 	}(&diff)
 
-	volume, err := c.describeVolume(ctx, diskID)
+	volume, err := c.describeVolume(ctx, diskID, false /* exactDiskIDMatch */)
 	if err != nil {
 		return 0, err
 	}
@@ -1834,6 +1847,7 @@ func (c *client) ModifyTags(
 					ConfigVersion: volume.ConfigVersion,
 				},
 				response,
+				false, // exactDiskIDMatch
 			)
 		},
 	)
@@ -1859,6 +1873,7 @@ func (c *client) Freeze(
 				ConfigVersion: volume.ConfigVersion,
 			},
 			response,
+			false, // exactDiskIDMatch
 		)
 	})
 }
@@ -1883,6 +1898,7 @@ func (c *client) Unfreeze(
 				ConfigVersion: volume.ConfigVersion,
 			},
 			response,
+			false, // exactDiskIDMatch
 		)
 	})
 }
@@ -1905,6 +1921,7 @@ func (c *client) ScanDisk(
 			BatchSize: batchSize,
 		},
 		response,
+		false, // exactDiskIDMatch
 	)
 }
 
@@ -1924,6 +1941,7 @@ func (c *client) GetScanDiskStatus(
 			DiskId: diskID,
 		},
 		response,
+		false, // exactDiskIDMatch
 	)
 	if err != nil {
 		return ScanDiskStatus{}, err
@@ -1952,6 +1970,7 @@ func (c *client) FinishFillDisk(
 				FillGeneration: fillGeneration,
 			},
 			response,
+			false, // exactDiskIDMatch
 		)
 	})
 }
@@ -1969,6 +1988,7 @@ func (c *client) GetClusterCapacity(
 		"GetClusterCapacity",
 		&private_protos.TGetClusterCapacityRequest{},
 		response,
+		false, // exactDiskIDMatch
 	)
 	if err != nil {
 		return nil, err
@@ -2034,6 +2054,7 @@ func (c *client) createVolume(
 func (c *client) describeVolume(
 	ctx context.Context,
 	diskID string,
+	exactDiskIDMatch bool,
 ) (volume *protos.TVolume, err error) {
 
 	ctx = c.withTimeoutHeader(ctx)
@@ -2047,11 +2068,17 @@ func (c *client) describeVolume(
 	defer span.End()
 	defer tracing.SetError(span, &err)
 
-	volume, err = c.nbs.DescribeVolume(ctx, diskID)
+	response, err := c.nbs.Impl.DescribeVolume(
+		ctx,
+		&protos.TDescribeVolumeRequest{
+			Headers: &protos.THeaders{ExactDiskIdMatch: exactDiskIDMatch},
+			DiskId:  diskID,
+		},
+	)
 	if err != nil {
 		return nil, wrapError(err)
 	}
-	return volume, nil
+	return response.GetVolume(), nil
 }
 
 func (c *client) describePlacementGroup(

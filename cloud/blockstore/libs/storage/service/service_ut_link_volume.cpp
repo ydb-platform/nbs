@@ -382,6 +382,213 @@ void CheckSourceDiskIdTagRemoval(
     }
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
+void CheckOverlayCopy(NProto::EStorageMediaKind mediaKind, bool keepOverlay)
+{
+    const ui32 blocksCount = 1024;
+    TTestEnv env(1, 1, 4);
+    NProto::TStorageServiceConfig config;
+    // Keep the source session alive while the test advances copy timers.
+    config.SetInactiveClientsTimeout(TDuration::Minutes(15).MilliSeconds());
+    auto* bandwidth = config.MutableLinkedDiskFillBandwidth()->Add();
+    bandwidth->SetReadBandwidth(100);
+    bandwidth->SetWriteBandwidth(100);
+    bandwidth->SetReadIoDepth(4);
+    bandwidth->SetWriteIoDepth(4);
+    const ui32 nodeIdx = SetupTestEnv(env, config);
+    auto& runtime = env.GetRuntime();
+    TServiceClient service(runtime, nodeIdx);
+
+    TTestActorRuntimeBase::TScheduledEventFilter previousScheduledFilter;
+    previousScheduledFilter = runtime.SetScheduledEventFilter(
+        [&](TTestActorRuntimeBase& callbackRuntime,
+            TAutoPtr<IEventHandle>& event,
+            TDuration delay,
+            TInstant& deadline)
+        {
+            // Service events are normally excluded from tablet timers. Allow
+            // the real delayed cleanup so this test reaches COMPLETED.
+            if (event->GetTypeRewrite() == TEvService::EvDestroyVolumeRequest &&
+                event->Get<TEvService::TEvDestroyVolumeRequest>()
+                        ->Record.GetDiskId() == "overlay")
+            {
+                return false;
+            }
+            return previousScheduledFilter(
+                callbackRuntime,
+                event,
+                delay,
+                deadline);
+        });
+
+    auto create = [&](const TString& diskId, bool overlay, bool target)
+    {
+        auto request = service.CreateCreateVolumeRequest(diskId, blocksCount);
+        request->Record.SetStorageMediaKind(
+            diskId == "base" ? NProto::STORAGE_MEDIA_SSD : mediaKind);
+        if (overlay) {
+            request->Record.SetBaseDiskId("base");
+            request->Record.SetBaseDiskCheckpointId("base-cp");
+        }
+        if (target) {
+            request->Record.SetTagsStr(MakeTag("source-disk-id", "overlay"));
+        }
+        service.SendRequest(MakeStorageServiceId(), std::move(request));
+        auto response = service.RecvCreateVolumeResponse();
+        UNIT_ASSERT_C(
+            !HasError(response->GetError()),
+            response->GetErrorReason());
+    };
+
+    // Seed the base with nonzero data so missing inherited blocks are visible.
+    create("base", false, false);
+    const auto baseSession = service.MountVolume("base")->Record.GetSessionId();
+    service
+        .WriteBlocks("base", TBlockRange64::WithLength(0, 8), baseSession, 'b');
+    service.CreateCheckpoint("base", "base-cp");
+    // Give the source overlay its own data and a zero that overrides the base.
+    create("overlay", true, false);
+    const auto sourceSession =
+        service.MountVolume("overlay")->Record.GetSessionId();
+    service.WriteBlocks(
+        "overlay",
+        TBlockRange64::MakeOneBlock(1),
+        sourceSession,
+        'o');
+    service.ZeroBlocks("overlay", 3, sourceSession);
+    // Ownership is significant even when user data matches the base bytes.
+    service.WriteBlocks(
+        "overlay",
+        TBlockRange64::MakeOneBlock(5),
+        sourceSession,
+        'b');
+    create("overlay-copy", keepOverlay, true);
+
+    const bool checkRangeOverlap =
+        mediaKind == NProto::STORAGE_MEDIA_SSD && keepOverlay;
+    bool holdMask = checkRangeOverlap;
+    TAutoPtr<IEventHandle> pendingMask;
+
+    runtime.SetEventFilter(
+        [&](auto&, auto& event)
+        {
+            const auto eventType = event->GetTypeRewrite();
+            if (holdMask &&
+                eventType == TEvService::EvGetChangedBlocksRequest) {
+                const auto& record =
+                    event
+                        ->template Get<TEvService::TEvGetChangedBlocksRequest>()
+                        ->Record;
+                // The overlay copy worker asks the source partition directly.
+                if (record.GetIgnoreBaseDisk() &&
+                    record.GetHeaders().GetIsBackgroundRequest())
+                {
+                    holdMask = false;
+                    pendingMask = event.Release();
+                    return true;
+                }
+            }
+            if (eventType == TEvVolumePrivate::EvUpdateFollowerStateRequest) {
+                const auto& follower =
+                    event
+                        ->template Get<
+                            TEvVolumePrivate::TEvUpdateFollowerStateRequest>()
+                        ->Follower;
+                if (follower.Link.FollowerDiskId == "overlay-copy" &&
+                    follower.State == TFollowerDiskInfo::EState::DataReady)
+                {
+                    using ECopyMode = TFollowerDiskInfo::ECopyMode;
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        keepOverlay ? ECopyMode::Overlay : ECopyMode::Full,
+                        follower.CopyMode);
+                }
+            }
+            return false;
+        });
+    service.CreateVolumeLink("overlay", "overlay-copy");
+    // Hold the ownership mask so the write overlaps an active copy range.
+    if (checkRangeOverlap) {
+        TDispatchOptions options;
+        options.CustomFinalCondition = [&]
+        {
+            return bool(pendingMask);
+        };
+        runtime.DispatchEvents(options, TDuration::Seconds(5));
+        UNIT_ASSERT(pendingMask);
+        const auto start =
+            pendingMask->Get<TEvService::TEvGetChangedBlocksRequest>()
+                ->Record.GetStartIndex();
+        service.SendWriteBlocksRequest(
+            "overlay",
+            TBlockRange64::MakeOneBlock(start),
+            sourceSession,
+            'x');
+        const auto response = service.RecvWriteBlocksResponse();
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
+        runtime.Send(pendingMask.Release(), nodeIdx);
+    }
+    NProto::TGetLinkStatusResponse status;
+    for (ui32 i = 0; i < 512; ++i) {
+        status = GetLinkStatus(service, "overlay", "overlay-copy", {});
+        if (status.GetStatus() == NProto::LINK_STATUS_COMPLETED) {
+            break;
+        }
+        UNIT_ASSERT_C(
+            status.GetStatus() != NProto::LINK_STATUS_ERROR,
+            status.ShortDebugString());
+        // Completion includes the existing delayed source destruction.
+        runtime.AdvanceCurrentTime(TDuration::Seconds(1));
+        runtime.DispatchEvents({}, TDuration::MilliSeconds(10));
+    }
+    UNIT_ASSERT_EQUAL_C(
+        NProto::LINK_STATUS_COMPLETED,
+        status.GetStatus(),
+        status.ShortDebugString());
+
+    // Check the target after handover, including inherited and owned data.
+    const auto description = service.DescribeVolume("overlay-copy", true);
+    UNIT_ASSERT_VALUES_EQUAL(
+        keepOverlay ? "base" : "",
+        description->Record.GetVolume().GetBaseDiskId());
+    UNIT_ASSERT_VALUES_EQUAL(
+        keepOverlay ? "base-cp" : "",
+        description->Record.GetVolume().GetBaseDiskCheckpointId());
+    const auto targetSession =
+        service.MountVolume("overlay-copy")->Record.GetSessionId();
+    auto read =
+        service.CreateReadBlocksRequest("overlay-copy", 0, targetSession);
+    read->Record.SetBlocksCount(8);
+    read->Record.MutableHeaders()->SetExactDiskIdMatch(true);
+    service.SendRequest(MakeStorageServiceId(), std::move(read));
+    auto response = service.RecvReadBlocksResponse();
+    UNIT_ASSERT_C(!HasError(response->GetError()), response->GetErrorReason());
+    const auto& buffers = response->Record.GetBlocks().GetBuffers();
+    UNIT_ASSERT_VALUES_EQUAL(8, buffers.size());
+    for (ui32 i = 0; i < 8; ++i) {
+        const char expected = i == 1 ? 'o' : (i == 3 ? 0 : 'b');
+        if (buffers[i].empty()) {
+            UNIT_ASSERT_VALUES_EQUAL(0, expected);
+        } else {
+            UNIT_ASSERT_VALUES_EQUAL(
+                TString(DefaultBlockSize, expected),
+                buffers[i]);
+        }
+    }
+    // Correct reads alone would not detect inherited blocks materialized on
+    // the target. Check its ownership mask as well.
+    if (keepOverlay) {
+        auto changed =
+            service.CreateGetChangedBlocksRequest("overlay-copy", 0, 8);
+        changed->Record.SetIgnoreBaseDisk(true);
+        changed->Record.MutableHeaders()->SetExactDiskIdMatch(true);
+        service.SendRequest(MakeStorageServiceId(), std::move(changed));
+        auto mask = service.RecvGetChangedBlocksResponse();
+        UNIT_ASSERT_C(!HasError(mask->GetError()), mask->GetErrorReason());
+        UNIT_ASSERT_VALUES_EQUAL(TString(1, '\x2a'), mask->Record.GetMask());
+    }
+}
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1515,6 +1722,22 @@ Y_UNIT_TEST_SUITE(TServiceLinkVolumeTest)
             linkStatus.GetStatus(),
             linkStatus.ShortDebugString());
     }
+
+    Y_UNIT_TEST(ShouldCopyOnlyOwnedYdbOverlayBlocks)
+    {
+        CheckOverlayCopy(NProto::STORAGE_MEDIA_SSD, true);
+    }
+
+    Y_UNIT_TEST(ShouldCopyOnlyOwnedHybridOverlayBlocks)
+    {
+        CheckOverlayCopy(NProto::STORAGE_MEDIA_HYBRID, true);
+    }
+
+    Y_UNIT_TEST(ShouldKeepFullCopyFromOverlayToPlainVolume)
+    {
+        CheckOverlayCopy(NProto::STORAGE_MEDIA_SSD, false);
+    }
+
 }
 
 }   // namespace NCloud::NBlockStore::NStorage

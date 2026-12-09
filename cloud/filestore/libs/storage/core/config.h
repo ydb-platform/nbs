@@ -449,6 +449,8 @@ public:
     [[nodiscard]] ui32 GetFastShardServerPort() const;
     [[nodiscard]] bool GetFastShardRuntimeEnabled() const;
     [[nodiscard]] bool GetFastShardExtendedVerificationEnabled() const;
+    [[nodiscard]] ui32 GetFastShardCpuCoreCount() const;
+    [[nodiscard]] ui32 GetFastShardMinActorSystemCpuCount() const;
     [[nodiscard]] ui64 GetFastShardDiskRegistryTabletId() const;
     [[nodiscard]] ui64 GetFastShardDiskRegistryOwner() const;
     [[nodiscard]] ui64 GetFastShardDiskRegistryOwnerIdx() const;

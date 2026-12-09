@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"math"
-	"strings"
 
 	"github.com/golang/protobuf/proto"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
-	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -20,8 +18,9 @@ import (
 const ChunkSize = 4 * 1024 * 1024
 
 type LoadOptions struct {
-	Kind             protos.BackupSourceKind
-	ID               string
+	Kind protos.BackupSourceKind
+	ID   string
+	// If set, the snapshot must be of this disk.
 	DiskID           string
 	ExpectedFolderID string
 }
@@ -56,27 +55,11 @@ func Load(
 		return nil, errors.NewNonRetriableErrorf("backup source id is empty")
 	}
 
-	var key string
-	var chunkMapObject persistence.S3Object
-	mapLoaded := false
+	isImage := false
 	switch options.Kind {
 	case protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT:
-		if options.DiskID == "" {
-			var err error
-			chunkMapObject, err = reader.GetObject(ctx, ChunkMapKey(options.ID))
-			if err != nil {
-				return nil, err
-			}
-			mapLoaded = true
-			options.DiskID = chunkMapDiskID(chunkMapObject)
-			if options.DiskID == "" {
-				return nil, missingDiskID(ctx, ChunkMapKey(options.ID), options.ID)
-			}
-		}
-
-		key = SnapshotMetaKey(options.DiskID, options.ID)
 	case protos.BackupSourceKind_BACKUP_SOURCE_KIND_IMAGE:
-		key = ImageMetaKey(options.ID)
+		isImage = true
 	default:
 		return nil, errors.NewNonRetriableErrorf(
 			"unknown backup source kind %v",
@@ -84,44 +67,60 @@ func Load(
 		)
 	}
 
-	object, err := reader.GetObject(ctx, key)
+	// The chunk map lies under the ID alone and names the key of the meta.
+	chunkMapKey := ChunkMapKey(options.ID)
+	chunkMapObject, err := reader.GetObject(ctx, chunkMapKey)
 	if err != nil {
-		// S3 reports NoSuchKey as a silent non-retriable error. The meta
-		// is written last and marks completion of the backup.
+		// S3 reports NoSuchKey as a silent non-retriable error. The copy
+		// writes the chunk map at its end, right before the meta.
 		if errors.Is(err, errors.NewEmptyNonRetriableError()) &&
 			errors.IsSilent(err) {
 
 			return nil, errors.NewSilentNonRetriableErrorf(
 				"backup %q is not complete or does not exist: "+
-					"completion metadata %q is missing. "+
+					"chunk map %q is missing. "+
 					"Wait for the backup to finish and retry, or check "+
-					"the source IDs and backup S3 configuration",
+					"the source ID and backup S3 configuration",
 				options.ID,
-				key,
+				chunkMapKey,
 			)
 		}
 
 		return nil, err
 	}
 
+	key := metaKeyOf(chunkMapObject.Metadata)
+	imageMetaKey := ImageMetaKey(options.ID)
+	switch {
+	case key == "":
+		return nil, errors.NewNonRetriableErrorf(
+			"chunk map %v does not name the key of the meta",
+			chunkMapKey,
+		)
+	case isImage && key != imageMetaKey:
+		return nil, errors.NewNonRetriableErrorf(
+			"%v is not a backup of an image: its meta is %v",
+			options.ID,
+			key,
+		)
+	case !isImage && key == imageMetaKey:
+		return nil, errors.NewNonRetriableErrorf(
+			"%v is a backup of an image, not of a snapshot",
+			options.ID,
+		)
+	}
+
+	object, err := reader.GetObject(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+
 	var meta Meta
-	if options.Kind == protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT {
+	if !isImage {
 		var snapshot SnapshotMeta
 		err = json.Unmarshal(object.Data, &snapshot)
-		if err == nil && snapshot.DiskID == "" {
-			return nil, missingDiskID(ctx, key, options.ID)
-		}
-		if err == nil && snapshot.DiskID != options.DiskID {
-			return nil, errors.NewNonRetriableErrorf(
-				"%v has disk id %q, expected %q",
-				key,
-				snapshot.DiskID,
-				options.DiskID,
-			)
-		}
-
 		meta = Meta{
-			DiskID:            options.DiskID,
+			DiskID:            snapshot.DiskID,
 			BlockSize:         snapshot.BlockSize,
 			ID:                snapshot.ID,
 			FolderID:          snapshot.FolderID,
@@ -150,6 +149,27 @@ func Load(
 			key,
 			err,
 		)
+	}
+
+	if !isImage {
+		switch {
+		case meta.DiskID == "":
+			return nil, missingDiskID(ctx, key, options.ID)
+		// The meta of a snapshot lies under its disk.
+		case key != SnapshotMetaKey(meta.DiskID, options.ID):
+			return nil, errors.NewNonRetriableErrorf(
+				"%v has disk id %q",
+				key,
+				meta.DiskID,
+			)
+		case options.DiskID != "" && meta.DiskID != options.DiskID:
+			return nil, errors.NewNonRetriableErrorf(
+				"%v has disk id %q, expected %q",
+				key,
+				meta.DiskID,
+				options.DiskID,
+			)
+		}
 	}
 
 	if meta.ID != options.ID {
@@ -189,27 +209,11 @@ func Load(
 		)
 	}
 
-	key = ChunkMapKey(options.ID)
-	if !mapLoaded {
-		chunkMapObject, err = reader.GetObject(ctx, key)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if diskID := chunkMapDiskID(chunkMapObject); diskID != "" &&
-		options.Kind == protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT &&
-		diskID != meta.DiskID {
-
-		return nil, errors.NewNonRetriableErrorf(
-			"%v has disk id %q, expected %q", key, diskID, meta.DiskID,
-		)
-	}
-
 	var chunkMap protos.BackupChunkMap
 	if err := proto.Unmarshal(chunkMapObject.Data, &chunkMap); err != nil {
 		return nil, errors.NewNonRetriableErrorf(
 			"failed to parse %v: %w",
-			key,
+			chunkMapKey,
 			err,
 		)
 	}
@@ -217,7 +221,7 @@ func Load(
 	if uint64(len(chunkMap.ChunkIds)) != chunkCount {
 		return nil, errors.NewNonRetriableErrorf(
 			"%v has %v chunks, expected %v",
-			key,
+			chunkMapKey,
 			len(chunkMap.ChunkIds),
 			chunkCount,
 		)
@@ -242,13 +246,13 @@ func missingDiskID(ctx context.Context, key string, snapshotID string) error {
 	)
 }
 
-func chunkMapDiskID(object persistence.S3Object) string {
-	for name, value := range object.Metadata {
-		if strings.EqualFold(name, DiskIDMetadataKey) && value != nil {
-			return *value
-		}
+// Returns the key of the meta that the metadata of a chunk map names.
+func metaKeyOf(metadata map[string]*string) string {
+	key := metadata[MetaKeyMetadataKey]
+	if key == nil {
+		return ""
 	}
-	return ""
+	return *key
 }
 
 ////////////////////////////////////////////////////////////////////////////////

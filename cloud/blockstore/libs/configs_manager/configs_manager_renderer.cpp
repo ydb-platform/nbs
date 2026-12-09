@@ -12,6 +12,7 @@ Repeated values are aligned by index and map values by key across sources.
 #include "configs_manager_renderer_impl.h"
 
 #include <cloud/storage/core/config/markers.pb.h>
+#include <cloud/storage/core/libs/common/proto_helpers.h>
 
 #include <library/cpp/html/pcdata/pcdata.h>
 #include <library/cpp/monlib/service/pages/templates.h>
@@ -23,7 +24,6 @@ Repeated values are aligned by index and map values by key across sources.
 #include <util/string/builder.h>
 #include <util/string/cast.h>
 #include <util/string/escape.h>
-#include <util/system/compiler.h>
 
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/descriptor.pb.h>
@@ -33,7 +33,6 @@ Repeated values are aligned by index and map values by key across sources.
 #include <array>
 #include <optional>
 #include <utility>
-#include <vector>
 
 namespace NCloud::NBlockStore {
 
@@ -77,6 +76,8 @@ NProto::TBlockstoreConfig BuildEffectiveConfig(
     *config.MutableCells() = currentConfig.GetCellsConfig()->GetCellsConfig();
     *config.MutableLocalNVMe() =
         currentConfig.GetLocalNVMeConfig()->GetConfigProto();
+    *config.MutableVolumeThrottling() =
+        *currentConfig.GetVolumeThrottlingConfig();
 
     return config;
 }
@@ -102,6 +103,7 @@ enum EConfigSource : size_t
 };
 
 using TMessages = std::array<const Message*, ConfigSourceCount>;
+using TOverrideInfo = NStorage::TStorageConfigControls::TOverrideInfo;
 
 // Rendering inputs borrowed by field helpers for one configuration section.
 // Create a context per section; referenced data must outlive the rendering
@@ -140,10 +142,14 @@ TStringBuf GetUpdateStatusName(EConfigUpdateStatus status)
     switch (status) {
         case EConfigUpdateStatus::Startup:
             return "startup";
+        case EConfigUpdateStatus::StartupPartiallyApplied:
+            return "startup (partially applied)";
         case EConfigUpdateStatus::Runtime:
             return "runtime";
         case EConfigUpdateStatus::RuntimeUnchanged:
             return "runtime (unchanged)";
+        case EConfigUpdateStatus::RuntimePartiallyApplied:
+            return "runtime (partially applied)";
     }
     return "<error>";
 }
@@ -182,19 +188,7 @@ GetMessage(const Message* message, const FieldDescriptor* field, int index = -1)
                : &reflection->GetMessage(*message, field);
 }
 
-// Check whether a present message has no explicitly set known fields.
-bool IsMessageEmpty(const Message* message)
-{
-    if (!message) {
-        return false;
-    }
-
-    std::vector<const FieldDescriptor*> fields;
-    message->GetReflection()->ListFields(*message, &fields);
-    return fields.empty();
-}
-
-// Format declared enum values with both their name and number.
+// Format enum names with their numbers and label undeclared values.
 TString FormatEnumValue(
     const google::protobuf::EnumDescriptor& enumType,
     i64 value)
@@ -205,7 +199,7 @@ TString FormatEnumValue(
             : nullptr;
     return enumValue
                ? (TStringBuilder() << enumValue->name() << " (" << value << ')')
-               : ToString(value);
+               : ToString(value) + " (unknown enum value)";
 }
 
 // Show bool and enum names with numbers; keep other ICB values numeric.
@@ -234,7 +228,8 @@ GetValue(const Message* message, const FieldDescriptor* field, int index = -1)
     }
 
     if (field->cpp_type() == FieldDescriptor::CPPTYPE_MESSAGE) {
-        return IsMessageEmpty(GetMessage(message, field, index))
+        const auto* nested = GetMessage(message, field, index);
+        return nested && !HasKnownFields(*nested)
                    ? std::optional<TString>("{}")
                    : std::nullopt;
     }
@@ -255,6 +250,16 @@ GetValue(const Message* message, const FieldDescriptor* field, int index = -1)
         index,
         &value);
     return value;
+}
+
+// Format the captured ICB value and explain why an invalid enum is ignored.
+TString FormatIcbOverride(
+    const FieldDescriptor& field,
+    const TOverrideInfo& info)
+{
+    return info.IsValid
+               ? FormatIcbValue(field, info.Value)
+               : ToString(info.Value) + " (unknown enum value; ignored)";
 }
 
 // Render one source value cell and its optional ignored static-only label.
@@ -337,7 +342,7 @@ void RenderField(
     const FieldDescriptor* field,
     TStringBuf path,
     const TRenderContext& context,
-    std::optional<TAtomicBase> icb = std::nullopt,
+    std::optional<TOverrideInfo> icb = std::nullopt,
     int index = -1)
 {
     HTML (out) {
@@ -383,7 +388,7 @@ void RenderField(
                         icb ? std::optional<TString>(
                                   IsSensitive(*field)
                                       ? TString("[redacted]")
-                                      : FormatIcbValue(*field, *icb))
+                                      : FormatIcbOverride(*field, *icb))
                             : std::nullopt,
                         /*ignoredFromDynamic=*/false);
                 } else {
@@ -461,7 +466,8 @@ bool RenderNestedMessage(
     for (size_t source = 0; source != sources.size(); ++source) {
         children[source] = GetMessage(sources[source], field, index);
         // Ignore empty top-level sections created by BuildEffectiveConfig.
-        hasEmptyMessage |= IsMessageEmpty(children[source]) &&
+        hasEmptyMessage |= children[source] &&
+                           !HasKnownFields(*children[source]) &&
                            (source != EffectiveSource ||
                             field->containing_type() !=
                                 NProto::TBlockstoreConfig::descriptor());
@@ -473,8 +479,8 @@ bool RenderNestedMessage(
 
     // Retain empty source cells even when another source has populated fields.
     if (hasEmptyMessage) {
-        counts.Dynamic +=
-            IsMessageEmpty(children[context.CurrentDynamicSource]);
+        const auto* dynamicMessage = children[context.CurrentDynamicSource];
+        counts.Dynamic += dynamicMessage && !HasKnownFields(*dynamicMessage);
         RenderField(out, sources, field, path, context, std::nullopt, index);
     }
 
@@ -599,14 +605,14 @@ bool RenderScalarField(
 {
     // Read ICB only for direct StorageService fields to avoid nested name
     // clashes.
-    std::optional<TAtomicBase> icb;
+    std::optional<TOverrideInfo> icb;
     if (context.ShowIcb &&
         field->containing_type() == NProto::TStorageServiceConfig::descriptor())
     {
-        icb = context.Controls.GetOverride(field->name());
+        icb = context.Controls.GetOverrideInfo(field->name());
     }
 
-    // Omit unset fields unless a live ICB override supplies their value.
+    // Keep a row for any explicit ICB override, including rejected values.
     if (!icb &&
         AllOf(
             sources,
@@ -699,7 +705,8 @@ TString TBlockstoreConfigRenderer::RenderHtml(
     const auto& controls = *config.GetStorageConfig()->GetControls();
     const auto effectiveConfig = NPrivate::BuildEffectiveConfig(config);
     const bool hasRuntimeUpdate =
-        Data.UpdateStatus != EConfigUpdateStatus::Startup;
+        Data.UpdateStatus != EConfigUpdateStatus::Startup &&
+        Data.UpdateStatus != EConfigUpdateStatus::StartupPartiallyApplied;
     const TMessages sources = {
         &staticConfig,
         &Data.StartupDynamicConfig,
@@ -903,6 +910,13 @@ $(function () {
                             out << EncodeHtmlPcdata(
                                 GetUpdateStatusName(Data.UpdateStatus));
 
+                            if (Data.RejectedSectionsReason) {
+                                out << " <span class='config-update-rejected'>"
+                                       "- section fallback: "
+                                    << EncodeHtmlPcdata(
+                                           Data.RejectedSectionsReason)
+                                    << "</span>";
+                            }
                             if (Data.RejectedUpdateReason) {
                                 // Highlight the last rejected delivery reason.
                                 out << " <span class='config-update-rejected'>"

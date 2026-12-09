@@ -1,6 +1,7 @@
 #include "device_page_store.h"
 
 #include "memory_device.h"
+#include "ut_helpers.h"
 
 #include <cloud/fastshard/libs/journal/iface/device.h>
 
@@ -66,17 +67,16 @@ TString Describe(const TVector<TPageRangeRef>& ranges)
 
 struct TBrokenDevice final: public IDevice
 {
-    NThreading::TFuture<TResultOrError<TVector<TBuffer>>> ReadPages(
-        TVector<TPageRangeRef> rangeRefs) override
+    NThreading::TFuture<NProto::TError> ReadPages(
+        TVector<TPageRangeView> rangeViews) override
     {
-        Y_UNUSED(rangeRefs);
+        Y_UNUSED(rangeViews);
 
-        return NThreading::MakeFuture<TResultOrError<TVector<TBuffer>>>(
-            MakeError(E_IO, "device is broken"));
+        return NThreading::MakeFuture(MakeError(E_IO, "device is broken"));
     }
 
     NThreading::TFuture<NProto::TError> WritePages(
-        TVector<TPageRange> ranges) override
+        TVector<TConstPageRangeView> ranges) override
     {
         Y_UNUSED(ranges);
 
@@ -100,7 +100,8 @@ TVector<TPageRangeRef> WriteRecord(
     auto ranges = store->Allocate(pages.size());
     UNIT_ASSERT(pages.empty() || !ranges.empty());
 
-    const auto error = store->Write(ranges, MakePages(pages)).GetValue();
+    const auto error =
+        store->Write(ranges, MakePageViews(MakePages(pages))).GetValue();
     UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
 
     return ranges;
@@ -110,15 +111,33 @@ TVector<TPageRangeRef> WriteRecord(
 TString
 ReadFromDevice(const IDevicePtr& device, ui64 firstPageNo, ui64 pageCount)
 {
-    const auto result = device
-        ->ReadPages({{.FirstPageNo = firstPageNo, .PageCount = pageCount}})
-        .GetValueSync();
+    const auto result = ReadPages(
+        *device,
+        {{.FirstPageNo = firstPageNo, .PageCount = pageCount}},
+        DefaultPageSize);
     UNIT_ASSERT_VALUES_EQUAL_C(
         S_OK,
         result.GetError().GetCode(),
         FormatError(result.GetError()));
 
     return Join(result.GetResult());
+}
+
+// reads the pages through the store into new buffers
+TResultOrError<TVector<TBuffer>> Read(
+    const IDevicePageStorePtr& store,
+    const TVector<TPageRangeRef>& ranges,
+    ui32 pageSize = DefaultPageSize)
+{
+    TVector<TBuffer> pages;
+
+    const auto error =
+        store->Read(MakePageRangeViews(ranges, pageSize, &pages)).GetValue();
+    if (HasError(error)) {
+        return error;
+    }
+
+    return pages;
 }
 
 }   // namespace
@@ -191,7 +210,7 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
 
         UNIT_ASSERT_VALUES_EQUAL(
             "aaaa|bbbb",
-            Join(store->Read(ranges).GetValue().GetResult()));
+            Join(Read(store, ranges).GetResult()));
     }
 
     Y_UNIT_TEST(ShouldRejectPagesOfWrongSize)
@@ -211,7 +230,8 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
                  {"aaaa", ""}})       // empty
         {
             const auto error =
-                store->Write(ranges, MakePages(pages)).GetValue();
+                store->Write(ranges, MakePageViews(MakePages(pages)))
+                    .GetValue();
 
             UNIT_ASSERT_VALUES_EQUAL_C(
                 E_ARGUMENT,
@@ -221,12 +241,13 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
 
         // a write of the right size still goes through
         const auto error =
-            store->Write(ranges, MakePages({"aaaa", "bbbb"})).GetValue();
+            store->Write(ranges, MakePageViews(MakePages({"aaaa", "bbbb"})))
+                .GetValue();
         UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
 
         UNIT_ASSERT_VALUES_EQUAL(
             "aaaa|bbbb",
-            Join(store->Read(ranges).GetValue().GetResult()));
+            Join(Read(store, ranges).GetResult()));
     }
 
     Y_UNIT_TEST(ShouldWriteIntoFragmentedRefs)
@@ -246,14 +267,17 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
         UNIT_ASSERT_VALUES_EQUAL("1x2, 5x1", Describe(ranges));
 
         const auto error =
-            store->Write(ranges, MakePages({"aaaa", "bbbb", "cccc"}))
+            store
+                ->Write(
+                    ranges,
+                    MakePageViews(MakePages({"aaaa", "bbbb", "cccc"})))
                 .GetValue();
         UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
 
         // the pages follow the ranges, in order
         UNIT_ASSERT_VALUES_EQUAL(
             "aaaa|bbbb|cccc",
-            Join(store->Read(ranges).GetValue().GetResult()));
+            Join(Read(store, ranges).GetResult()));
     }
 
     Y_UNIT_TEST(ShouldRejectWriteWithWrongNumberOfPages)
@@ -267,12 +291,15 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
         auto ranges = store->Allocate(2);
 
         const auto tooMany =
-            store->Write(ranges, MakePages({"aaaa", "bbbb", "cccc"}))
+            store
+                ->Write(
+                    ranges,
+                    MakePageViews(MakePages({"aaaa", "bbbb", "cccc"})))
                 .GetValue();
         UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, tooMany.GetCode());
 
         const auto tooFew =
-            store->Write(ranges, MakePages({"aaaa"})).GetValue();
+            store->Write(ranges, MakePageViews(MakePages({"aaaa"}))).GetValue();
         UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, tooFew.GetCode());
     }
 
@@ -285,14 +312,17 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
             EDevicePageStoreMode::Checked);
 
         // a write does not look at the allocation state of the pages
-        const auto free =
-            store->Write(MakeRanges({{0, 1}}), MakePages({"aaaa"})).GetValue();
+        const auto free = store
+                              ->Write(
+                                  MakeRanges({{0, 1}}),
+                                  MakePageViews(MakePages({"aaaa"})))
+                              .GetValue();
         UNIT_ASSERT_VALUES_EQUAL_C(S_OK, free.GetCode(), FormatError(free));
 
         const auto beyond = store
                                 ->Write(
                                     MakeRanges({{DefaultPageCount, 1}}),
-                                    MakePages({"aaaa"}))
+                                    MakePageViews(MakePages({"aaaa"})))
                                 .GetValue();
         UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, beyond.GetCode());
     }
@@ -312,14 +342,14 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
         auto free = MakeRanges({{0, 2}});
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
-            store->Read(free).GetValue().GetError().GetCode());
+            Read(store, free).GetError().GetCode());
         UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, store->Free(free).GetCode());
 
         // the ranges beyond the device are rejected as ill-formed
         auto beyond = MakeRanges({{DefaultPageCount - 1, 2}});
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
-            store->Read(beyond).GetValue().GetError().GetCode());
+            Read(store, beyond).GetError().GetCode());
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
             store->AllocateAt(beyond).GetCode());
@@ -346,10 +376,12 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
 
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
-            store->Write(overlapping, pages).GetValue().GetCode());
+            store->Write(overlapping, MakePageViews(pages))
+                .GetValue()
+                .GetCode());
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
-            store->Read(overlapping).GetValue().GetError().GetCode());
+            Read(store, overlapping).GetError().GetCode());
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
             store->Free(overlapping).GetCode());
@@ -358,19 +390,20 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
         const auto repeated = MakeRanges({{1, 1}, {1, 1}});
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
-            store->Read(repeated).GetValue().GetError().GetCode());
+            Read(store, repeated).GetError().GetCode());
         UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, store->Free(repeated).GetCode());
 
         // the ranges that only touch each other do not intersect
         const auto adjacent = MakeRanges({{0, 2}, {2, 2}});
-        const auto written = store->Write(adjacent, pages).GetValue();
+        const auto written =
+            store->Write(adjacent, MakePageViews(pages)).GetValue();
         UNIT_ASSERT_VALUES_EQUAL_C(
             S_OK,
             written.GetCode(),
             FormatError(written));
         UNIT_ASSERT_VALUES_EQUAL(
             "aaaa|bbbb|cccc|dddd",
-            Join(store->Read(adjacent).GetValue().GetResult()));
+            Join(Read(store, adjacent).GetResult()));
 
         // and nothing is freed by the rejected requests
         UNIT_ASSERT_VALUES_EQUAL(S_OK, store->Free(adjacent).GetCode());
@@ -432,7 +465,7 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
         auto kept = MakeRanges({{2, 1}});
         UNIT_ASSERT_VALUES_EQUAL(
             "cccc",
-            Join(store->Read(kept).GetValue().GetResult()));
+            Join(Read(store, kept).GetResult()));
     }
 
     Y_UNIT_TEST(ShouldNotFreeAnythingWhenRefIsRejected)
@@ -453,7 +486,7 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
         auto written = MakeRanges({{0, 2}});
         UNIT_ASSERT_VALUES_EQUAL(
             "aaaa|bbbb",
-            Join(store->Read(written).GetValue().GetResult()));
+            Join(Read(store, written).GetResult()));
     }
 
     Y_UNIT_TEST(ShouldReuseFreedPages)
@@ -556,7 +589,7 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
         // the rejected call leaves the pages alone
         UNIT_ASSERT_VALUES_EQUAL(
             "aaaa|bbbb",
-            Join(store->Read(ranges).GetValue().GetResult()));
+            Join(Read(store, ranges).GetResult()));
     }
 
     Y_UNIT_TEST(ShouldAcceptEmptyRequest)
@@ -573,7 +606,7 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
             store->Write(none, {}).GetValue().GetCode());
-        UNIT_ASSERT(store->Read(none).GetValue().GetResult().empty());
+        UNIT_ASSERT(Read(store, none).GetResult().empty());
         UNIT_ASSERT_VALUES_EQUAL(S_OK, store->Free(none).GetCode());
         UNIT_ASSERT_VALUES_EQUAL(S_OK, store->AllocateAt(none).GetCode());
     }
@@ -608,12 +641,12 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
         auto ranges = MakeRanges({{0, 2}});
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
-            store->Write(ranges, MakePages({"aaaa", "bbbb"}))
+            store->Write(ranges, MakePageViews(MakePages({"aaaa", "bbbb"})))
                 .GetValue()
                 .GetCode());
         UNIT_ASSERT_VALUES_EQUAL(
             "aaaa|bbbb",
-            Join(store->Read(ranges).GetValue().GetResult()));
+            Join(Read(store, ranges).GetResult()));
 
         // and freed
         UNIT_ASSERT_VALUES_EQUAL(S_OK, store->Free(ranges).GetCode());
@@ -628,12 +661,12 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
 
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
-            checked->Write(ranges, MakePages({"aaaa", "bbbb"}))
+            checked->Write(ranges, MakePageViews(MakePages({"aaaa", "bbbb"})))
                 .GetValue()
                 .GetCode());
         UNIT_ASSERT_VALUES_EQUAL(
             "aaaa|bbbb",
-            Join(checked->Read(ranges).GetValue().GetResult()));
+            Join(Read(checked, ranges).GetResult()));
         UNIT_ASSERT_VALUES_EQUAL(
             E_INVALID_STATE,
             checked->Free(ranges).GetCode());
@@ -699,12 +732,29 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
 
         UNIT_ASSERT_VALUES_EQUAL(
             E_IO,
-            store->Write(ranges, MakePages({"aaaa", "bbbb"}))
+            store->Write(ranges, MakePageViews(MakePages({"aaaa", "bbbb"})))
                 .GetValue()
                 .GetCode());
 
         // the pages stay allocated, releasing them is up to the caller
         UNIT_ASSERT_VALUES_EQUAL("2x1", Describe(store->Allocate(1)));
+    }
+
+    Y_UNIT_TEST(ShouldRejectPageBufferOfWrongSizeOnRead)
+    {
+        auto store = CreateDevicePageStore(
+            CreateInMemoryDevice(DefaultPageSize),
+            DefaultPageCount,
+            DefaultPageSize,
+            EDevicePageStoreMode::Checked);
+
+        auto ranges = store->Allocate(1);
+
+        for (ui32 size: {DefaultPageSize - 1, DefaultPageSize + 1, 0u}) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_ARGUMENT,
+                Read(store, ranges, size).GetError().GetCode());
+        }
     }
 
     Y_UNIT_TEST(ShouldReportDeviceReadError)
@@ -719,7 +769,7 @@ Y_UNIT_TEST_SUITE(TDevicePageStoreTest)
 
         UNIT_ASSERT_VALUES_EQUAL(
             E_IO,
-            store->Read(ranges).GetValue().GetError().GetCode());
+            Read(store, ranges).GetError().GetCode());
     }
 }
 

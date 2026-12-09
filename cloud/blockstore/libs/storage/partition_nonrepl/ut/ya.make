@@ -3,6 +3,7 @@ UNITTEST_FOR(cloud/blockstore/libs/storage/partition_nonrepl)
 INCLUDE(${ARCADIA_ROOT}/cloud/storage/core/tests/recipes/medium.inc)
 
 SRCS(
+    copy_overlay_range_ut.cpp
     lagging_agents_replica_proxy_ut.cpp
     migration_timeout_calculator_ut.cpp
     migration_request_actor_ut.cpp

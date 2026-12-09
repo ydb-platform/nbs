@@ -115,12 +115,31 @@ struct TFixture: public NUnitTest::TBaseFixture
 
     NProto::TError WritePages(TVector<TPageRange> ranges)
     {
-        return Device->WritePages(std::move(ranges)).GetValueSync();
+        return Device->WritePages(MakePageRangeViews(ranges)).GetValueSync();
     }
 
-    auto ReadPages(TVector<TPageRangeRef> rangeRefs)
+    // Reads into new buffers of |blockSize| bytes: one per requested page, in
+    // the order of the refs.
+    static TResultOrError<TVector<TBuffer>> ReadPages(
+        IDevice& device,
+        const TVector<TPageRangeRef>& rangeRefs,
+        ui32 blockSize = DefaultBlockSize)
     {
-        return Device->ReadPages(std::move(rangeRefs)).GetValueSync();
+        TVector<TBuffer> pages;
+
+        auto error = device
+            .ReadPages(MakePageRangeViews(rangeRefs, blockSize, &pages))
+            .GetValueSync();
+        if (HasError(error)) {
+            return error;
+        }
+
+        return pages;
+    }
+
+    auto ReadPages(const TVector<TPageRangeRef>& rangeRefs)
+    {
+        return ReadPages(*Device, rangeRefs);
     }
 
     NProto::TError ZeroPages(TVector<TPageRangeRef> rangeRefs)
@@ -299,6 +318,21 @@ Y_UNIT_TEST_SUITE(TDeviceAdapterTest)
         }
     }
 
+    Y_UNIT_TEST_F(ShouldRejectPageBufferOfWrongSizeOnRead, TFixture)
+    {
+        for (ui32 size: {DefaultBlockSize / 2, DefaultBlockSize * 2, 0u}) {
+            const auto result = ReadPages(
+                *Device,
+                {{.FirstPageNo = 0x10, .PageCount = 1}},
+                size);
+
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                result.GetError().GetCode(),
+                FormatError(result.GetError()));
+        }
+    }
+
     Y_UNIT_TEST_F(ShouldServeADeviceRegion, TFixture)
     {
         constexpr ui64 firstBlock = 16;
@@ -315,8 +349,9 @@ Y_UNIT_TEST_SUITE(TDeviceAdapterTest)
 
         const auto readPage = [&](ui64 pageNo)
         {
-            return region->ReadPages({{.FirstPageNo = pageNo, .PageCount = 1}})
-                .GetValueSync();
+            return ReadPages(
+                *region,
+                {{.FirstPageNo = pageNo, .PageCount = 1}});
         };
 
         const auto assertBlock = [&](const TBuffer& page, char expected)
@@ -353,7 +388,7 @@ Y_UNIT_TEST_SUITE(TDeviceAdapterTest)
             range.Pages.push_back(MakeBlock(DefaultBlockSize, 'Z'));
 
             const auto error =
-                region->WritePages(std::move(ranges)).GetValueSync();
+                region->WritePages(MakePageRangeViews(ranges)).GetValueSync();
             UNIT_ASSERT_VALUES_EQUAL_C(
                 S_OK,
                 error.GetCode(),
@@ -377,7 +412,7 @@ Y_UNIT_TEST_SUITE(TDeviceAdapterTest)
             range.Pages.push_back(MakeBlock(DefaultBlockSize, 'Q'));
 
             const auto error =
-                region->WritePages(std::move(ranges)).GetValueSync();
+                region->WritePages(MakePageRangeViews(ranges)).GetValueSync();
             UNIT_ASSERT_VALUES_EQUAL_C(
                 E_ARGUMENT,
                 error.GetCode(),
@@ -506,13 +541,11 @@ Y_UNIT_TEST_SUITE(TDeviceAdapterTest)
             DefaultBlockSize);
 
         // the rejected range is between two ranges that the storage reads
-        const auto result =
-            device
-                ->ReadPages(
-                    {{.FirstPageNo = 0, .PageCount = 1},
-                     {.FirstPageNo = 1, .PageCount = tooManyBlocks},
-                     {.FirstPageNo = blockCount - 1, .PageCount = 1}})
-                .GetValueSync();
+        const auto result = ReadPages(
+            *device,
+            {{.FirstPageNo = 0, .PageCount = 1},
+             {.FirstPageNo = 1, .PageCount = tooManyBlocks},
+             {.FirstPageNo = blockCount - 1, .PageCount = 1}});
 
         UNIT_ASSERT_VALUES_EQUAL_C(
             E_ARGUMENT,
@@ -521,8 +554,7 @@ Y_UNIT_TEST_SUITE(TDeviceAdapterTest)
 
         // the device still serves requests
         const auto ok =
-            device->ReadPages({{.FirstPageNo = 0, .PageCount = 1}})
-                .GetValueSync();
+            ReadPages(*device, {{.FirstPageNo = 0, .PageCount = 1}});
         UNIT_ASSERT_C(!HasError(ok), FormatError(ok.GetError()));
     }
 }

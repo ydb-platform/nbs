@@ -9,6 +9,7 @@
 //
 syntax = "proto3";
 
+import "cloud/fastshard/public/api/protos/shard.proto";
 import "cloud/storage/core/protos/compressed_bitmap.proto";
 import "cloud/storage/core/protos/error.proto";
 import "cloud/storage/core/protos/media.proto";
@@ -52,71 +53,6 @@ message TWaitReadyRequest
 }
 
 message TWaitReadyResponse
-{
-    // Optional error, set only if error happened.
-    NCloud.NProto.TError Error = 1;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-// CreateSession request/response.
-
-message TCreateSessionRequest
-{
-    // Optional request headers.
-    NProto.THeaders Headers = 1;
-
-    // FileSystem identifier.
-    string FileSystemId = 2;
-
-    // Checkpoint to work with (read-only access to historic data).
-    string CheckpointId = 3;
-
-    // Restore session by client id.
-    bool RestoreClientSession = 4;
-
-    bool ReadOnly = 5;
-
-    uint64 MountSeqNumber = 6;
-
-    // Don't return FileStore in the response.
-    bool NoFileStoreInfo = 7;
-}
-
-message TCreateSessionResponse
-{
-    // Optional error, set only if error happened.
-    NCloud.NProto.TError Error = 1;
-
-    // SessionId (recovered or requested).
-    string SessionId = 2;
-
-    // Previous saved state if any.
-    bytes SessionState = 3;
-
-    // Filestore description.
-    NProto.TFileStore FileStore = 4;
-
-    // Tablet generation and owner generation
-    // for the accepted subsession owner.
-    uint64 OwnerGeneration = 5;
-
-    // True if this tablet is configured to run in adapter mode.
-    bool AdapterModeEnabled = 6;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-// DestroySession request/response.
-
-message TDestroySessionRequest
-{
-    // Optional request headers.
-    NProto.THeaders Headers = 1;
-
-    // FileSystem identifier.
-    string FileSystemId = 2;
-}
-
-message TDestroySessionResponse
 {
     // Optional error, set only if error happened.
     NCloud.NProto.TError Error = 1;
@@ -865,7 +801,7 @@ message TShardTopology
         uint64 TabletId = 4;
 
         oneof Data {
-            TFastShardConfig FastShardConfig = 100;
+            NCloud.NProto.NFastShard.TFastShardConfig FastShardConfig = 100;
         };
     }
 
@@ -876,55 +812,6 @@ message TConfigureShardsResponse
 {
     // Optional error, set only if error happened.
     NCloud.NProto.TError Error = 1;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-// FastShard config.
-//
-// Experimental. This API is subject to change in the future.
-
-message TStorageDevice
-{
-    string Host = 1;
-    uint32 Port = 2;
-    string DeviceId = 3;
-}
-
-message TStorageGroup
-{
-    repeated TStorageDevice Devices = 1;
-    NProto.EFastShardStorageKind Type = 2;
-}
-
-message TPersistentFastShardConfig
-{
-    repeated TStorageGroup StorageGroups = 1;
-    uint64 NodesPerGroup = 2;
-    uint64 ExpectedGroupCapacity = 3;
-
-    // Retry policy for storage node requests. Zero values mean defaults:
-    // 5min total timeout, 500ms backoff increment.
-    uint64 RetryTotalTimeoutMs = 4;
-    uint64 RetryBackoffIncrementMs = 5;
-
-    uint32 PageSize = 6;
-
-    // Shard PageStore data page cache size (metadata pages are always cached).
-    uint32 MaxCachedDataPages = 7;
-}
-
-message TMemFastShardConfig
-{
-    bool CreateNodeUponAccess = 1;
-}
-
-message TFastShardConfig
-{
-    oneof Config
-    {
-        TPersistentFastShardConfig PersistentConfig = 1;
-        TMemFastShardConfig MemConfig = 2;
-    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -963,7 +850,7 @@ message TConfigureAsShardRequest
     // FastShardConfig to determine where and how to store the files instead of
     // using BlobStorage.
     bool IsFastShard = 10;
-    TFastShardConfig FastShardConfig = 11;
+    NCloud.NProto.NFastShard.TFastShardConfig FastShardConfig = 11;
 
     TShardTopology ShardTopology = 12;
 }
@@ -997,38 +884,6 @@ message TGetStorageConfigResponse
 
     // Result Storage config.
     NProto.TStorageConfig StorageConfig = 2;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-// GetNodeAttrBatch request/response.
-
-message TGetNodeAttrBatchRequest
-{
-    // Optional request headers.
-    NProto.THeaders Headers = 1;
-
-    // FileSystem identifier.
-    string FileSystemId = 2;
-
-    // Parent.
-    uint64 NodeId = 3;
-
-    // Nodes.
-    repeated bytes Names = 4;
-}
-
-message TGetNodeAttrBatchResponse
-{
-    // Optional error, set only if error happened.
-    NCloud.NProto.TError Error = 1;
-
-    // Individual node responses.
-    repeated NProto.TGetNodeAttrResponse Responses = 2;
-
-    // For how long (in milliseconds) the client is allowed to cache the
-    // returned Nodes. Zero means that caching is not allowed. The NodeRefs
-    // looked up by GetNodeAttrBatch are shard-internal and are never cached.
-    uint32 NodeCacheTTL = 3;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

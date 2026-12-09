@@ -165,6 +165,7 @@ struct TRequest
     ui32 ReqId = 0;   // 16-bit RDMA request id
     ui64 ClientReqId = 0;
 
+    ui32 RequestBytes = 0;
     ui32 MaxResponseBytes = 0;
 
     // set upon receiving response
@@ -1125,9 +1126,16 @@ TResultOrError<TClientRequestPtr> TClientEndpoint::AllocateRequest(
                 << CurrentExceptionMessage());
     }
 
+    // In case if AlignedDataEnabled is off, we can reduce the sending size but
+    // not sending the empty tail of the buffer. If it is enabled, the caller
+    // can set "WriteAtTheEnd" mode and empty space will be in the midle of the
+    // buffer and reduction in this case is not safe.
+    req->RequestBytes = static_cast<ui32>(
+        Config.AlignedDataEnabled ? req->InBuffer.Length : requestBytes);
+
     req->RequestBuffer = TStringBuf {
         reinterpret_cast<char*>(req->InBuffer.Address),
-        req->InBuffer.Length,
+        req->RequestBytes,
     };
     req->ResponseBuffer = TStringBuf {
         reinterpret_cast<char*>(req->OutBuffer.Address),
@@ -1658,10 +1666,11 @@ void TClientEndpoint::StartRequest(TRequestPtr request, TSendWr* send) noexcept
     InitMessageHeader(msg);
     msg->ReqId = req->ReqId;
     msg->In = req->InBuffer;
+    msg->In.Length = req->RequestBytes;
     msg->Out = req->OutBuffer;
 
-    req->Eager = req->InBuffer.Length > 0 &&
-                 req->InBuffer.Length <= NegotiatedEagerRequestBytes;
+    req->Eager = req->RequestBytes > 0 &&
+                 req->RequestBytes <= NegotiatedEagerRequestBytes;
 
     ui32 sendBytes = sizeof(TRequestMessage);
 
@@ -1671,10 +1680,10 @@ void TClientEndpoint::StartRequest(TRequestPtr request, TSendWr* send) noexcept
 
         send->wr.num_sge = 2;
         send->sg_list[1].addr = req->InBuffer.Address;
-        send->sg_list[1].length = req->InBuffer.Length;
+        send->sg_list[1].length = req->RequestBytes;
         send->sg_list[1].lkey = req->InBuffer.LKey;
 
-        sendBytes += req->InBuffer.Length;
+        sendBytes += req->RequestBytes;
     } else {
         send->wr.num_sge = 1;
     }

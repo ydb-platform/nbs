@@ -11,6 +11,7 @@
 #include <cloud/blockstore/libs/config/blockstore_config_management.h>
 #include <cloud/blockstore/libs/config/blockstore_config_provider_private.h>
 #include <cloud/blockstore/libs/config/opaque_config_parser.h>
+#include <cloud/blockstore/libs/config/sections_update.h>
 #include <cloud/blockstore/libs/diagnostics/block_digest.h>
 #include <cloud/blockstore/libs/diagnostics/config.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
@@ -51,6 +52,7 @@
 #include <cloud/blockstore/libs/spdk/iface/env.h>
 #include <cloud/blockstore/libs/spdk/iface/env_stub.h>
 #include <cloud/blockstore/libs/storage/api/cell_proxy.h>
+#include <cloud/blockstore/libs/storage/api/service.h>
 #include <cloud/blockstore/libs/storage/core/block_digest_factory.h>
 #include <cloud/blockstore/libs/storage/core/manually_preempted_volumes.h>
 #include <cloud/blockstore/libs/storage/core/partition_budget_manager.h>
@@ -58,6 +60,7 @@
 #include <cloud/blockstore/libs/storage/disk_agent/model/bootstrap.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/config.h>
 #include <cloud/blockstore/libs/storage/init/server/actorsystem.h>
+#include <cloud/blockstore/libs/storage/service/service_events_private.h>
 #include <cloud/blockstore/libs/ydbstats/ydbstats.h>
 
 #include <cloud/storage/core/libs/actors/helpers.h>
@@ -133,6 +136,34 @@ void LogIgnoredDynamicFields(
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// Report startup section issues through the bootstrap log, describe each
+// rejected section's static fallback, and return the rejection reasons.
+TString ReportStartupConfigSectionsIssues(
+    const TConfigSectionsUpdateReport& report,
+    TLog& Log)
+{
+    TString rejectedSectionsReason;
+    for (const auto& section: report.Sections) {
+        // Log compatible skips independently of a possible section rejection.
+        for (const auto& issue: section.Issues) {
+            STORAGE_WARN(issue);
+        }
+        if (HasError(section.RejectionError)) {
+            const auto reason = FormatConfigSectionRejection(section);
+            if (!rejectedSectionsReason.empty()) {
+                rejectedSectionsReason += "; ";
+            }
+            rejectedSectionsReason += reason;
+
+            ReportDynamicConfigError(
+                TStringBuilder() << reason
+                                 << ". Using static configuration for section "
+                                 << section.Path << ".");
+        }
+    }
+    return rejectedSectionsReason;
+}
 
 NCloud::NStorage::NRdma::TClientConfigPtr CreateRdmaClientConfig(
     const NRdma::TRdmaConfig& config)
@@ -466,6 +497,7 @@ void TBootstrapYdb::InitConfigs()
     ConfigInitializer->InitComputeClientConfig();
     ConfigInitializer->InitCellsConfig();
     ConfigInitializer->InitLocalNVMeConfig();
+    ConfigInitializer->InitVolumeThrottlingConfig();
 }
 
 void TBootstrapYdb::InitSpdk()
@@ -663,6 +695,7 @@ void TBootstrapYdb::InitKikimrService()
         Log);
 
     NProto::TBlockstoreConfig cmsBlockstoreConfig;
+    TString startupRejectedSectionsReason;
 
     if (cmsConfig) {
         if (ConfigInitializer->GetDynamicYamlConfigurationStaticallyEnabled()) {
@@ -679,9 +712,21 @@ void TBootstrapYdb::InitKikimrService()
                 ReportGetConfigsFromCmsYamlParseError(
                     TStringBuilder()
                     << error.GetMessage()
-                    << ". Starting without PrivateDatabaseConfig.");
+                    << ". Starting without dynamic PrivateDatabaseConfig.");
             } else {
-                cmsBlockstoreConfig = std::move(config);
+                try {
+                    const auto report =
+                        PrepareDynamicConfigSectionsUpdate(config, nullptr);
+                    startupRejectedSectionsReason =
+                        ReportStartupConfigSectionsIssues(report, Log);
+                    cmsBlockstoreConfig = std::move(config);
+                } catch (...) {
+                    ReportDynamicConfigError(
+                        TStringBuilder()
+                        << "Failed to prepare startup PrivateDatabaseConfig: "
+                        << CurrentExceptionMessage()
+                        << ". Starting without dynamic PrivateDatabaseConfig.");
+                }
             }
         }
 
@@ -1041,6 +1086,8 @@ void TBootstrapYdb::InitKikimrService()
     args.CmsBlockstoreConfig = std::move(cmsBlockstoreConfig);
     args.StartupDynamicConfigNormalizationDiagnostics =
         std::move(startupDynamicConfigNormalizationDiagnostics);
+    args.StartupRejectedSectionsReason =
+        std::move(startupRejectedSectionsReason);
     args.StartupBlockstoreConfigProto = std::move(startupBlockstoreConfigProto);
     args.StartupBlockstoreConfig = StartupBlockstoreConfig;
     args.ConfigHolder = std::move(configHolder);
@@ -1279,6 +1326,11 @@ void TBootstrapYdb::SetupCellMonitoringActor()
     if (CellManager && ActorSystem &&
         BootstrapConfig->CellsConfig->GetCellsEnabled())
     {
+        ActorSystem->Send(
+            NStorage::MakeStorageServiceId(),
+            std::make_unique<
+                NStorage::TEvServicePrivate::TEvInitializeCellInboundActivity>(
+                CellManager->GetInboundActivity()));
         ActorSystem->Register(NCells::CreateCellsMonActor(
             CellManager,
             BootstrapConfig->DiagnosticsConfig));
@@ -1292,9 +1344,7 @@ IBlockStorePtr TBootstrapYdb::WrapServiceForInterCellForward(
     auto service = NCells::CreateCellForwardService(
         std::move(authorized),
         std::move(trusted),
-        CellManager->GetInboundActivity(),
-        Logging,
-        Timer);
+        Logging);
 
     STORAGE_INFO("CellForwardService initialized");
 

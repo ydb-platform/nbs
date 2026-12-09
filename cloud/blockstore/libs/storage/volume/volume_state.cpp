@@ -328,7 +328,16 @@ void TVolumeState::ResetThrottlingPolicy(
     const NProto::TVolumeThrottlingRule& throttlingRule,
     ui32 throttlingRuleVersion)
 {
-    ThrottlingPolicy.Reset(throttlingRule, throttlingRuleVersion);
+    // Preserve backpressure when an update changes other volumes' rules but
+    // leaves this volume's rule unchanged.
+    if (google::protobuf::util::MessageDifferencer::Equals(
+            throttlingRule,
+            ThrottlingPolicy.GetVolatileThrottlingRule()))
+    {
+        ThrottlingPolicy.SetVolatileThrottlingVersion(throttlingRuleVersion);
+    } else {
+        ThrottlingPolicy.Reset(throttlingRule, throttlingRuleVersion);
+    }
     ThrottlingRuleOutdated = false;
 }
 

@@ -14,6 +14,8 @@ import (
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/snapshot"
 	"github.com/ydb-platform/nbs/cloud/tasks"
+	"github.com/ydb-platform/nbs/cloud/tasks/errors"
+	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -130,6 +132,20 @@ func RegisterForExecution(
 			storage:           storage,
 		}
 	})
+	if err != nil {
+		return err
+	}
+
+	err = taskRegistry.RegisterForExecution(
+		"dataplane.ComputeSnapshotChecksum",
+		func() tasks.Task {
+			return &computeSnapshotChecksumTask{
+				config:            config,
+				performanceConfig: performanceConfig,
+				storage:           storage,
+			}
+		},
+	)
 	if err != nil {
 		return err
 	}
@@ -296,6 +312,11 @@ func RegisterForExecution(
 			return err
 		}
 
+		err = validateDeleteBackupChunksConfig(config)
+		if err != nil {
+			return err
+		}
+
 		err = taskRegistry.RegisterForExecution(
 			"dataplane.BackupSnapshotData",
 			func() tasks.Task {
@@ -394,6 +415,9 @@ func RegisterForExecution(
 					inflightLimit: int(
 						config.GetDeleteBackupChunksInflightLimit(),
 					),
+					batchesPerRun: int(
+						config.GetDeleteBackupChunksTaskBatchesPerRun(),
+					),
 					registry: metricsRegistry,
 				}
 			},
@@ -436,6 +460,7 @@ var newTaskByTaskType = map[string]func() tasks.Task{
 	"dataplane.MigrateSnapshotDatabaseTask": func() tasks.Task { return &migrateSnapshotDatabaseTask{} },
 	"dataplane.TransferFromSnapshotToDisk":  func() tasks.Task { return &transferFromSnapshotToDiskTask{} },
 	"dataplane.TransferFromBackupToDisk":    func() tasks.Task { return &transferFromBackupToDiskTask{} },
+	"dataplane.ComputeSnapshotChecksum":     func() tasks.Task { return &computeSnapshotChecksumTask{} },
 	"dataplane.TransferFromDiskToDisk":      func() tasks.Task { return &transferFromDiskToDiskTask{} },
 	"dataplane.ReplicateDisk":               func() tasks.Task { return &replicateDiskTask{} },
 	"dataplane.DeleteSnapshot":              func() tasks.Task { return &deleteSnapshotTask{} },
@@ -447,4 +472,31 @@ var newTaskByTaskType = map[string]func() tasks.Task{
 	"dataplane.ScheduleBackupChunksTasks":   func() tasks.Task { return &scheduleBackupChunksTasks{} },
 	"dataplane.DeleteBackupSnapshotData":    func() tasks.Task { return &deleteBackupSnapshotDataTask{} },
 	"dataplane.DeleteBackupChunks":          func() tasks.Task { return &deleteBackupChunksTask{} },
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func validateDeleteBackupChunksConfig(config *config.DataplaneConfig) error {
+	batchSize := config.GetDeleteBackupChunksTaskBatchSize()
+	if batchSize < 1 || batchSize > persistence.S3MaxDeleteObjectsKeys {
+		return errors.NewNonRetriableErrorf(
+			"DeleteBackupChunksTaskBatchSize must be between 1 and %v, got %v",
+			persistence.S3MaxDeleteObjectsKeys,
+			batchSize,
+		)
+	}
+
+	if config.GetDeleteBackupChunksInflightLimit() == 0 {
+		return errors.NewNonRetriableErrorf(
+			"DeleteBackupChunksInflightLimit should not be zero",
+		)
+	}
+
+	if config.GetDeleteBackupChunksTaskBatchesPerRun() == 0 {
+		return errors.NewNonRetriableErrorf(
+			"DeleteBackupChunksTaskBatchesPerRun should not be zero",
+		)
+	}
+
+	return nil
 }

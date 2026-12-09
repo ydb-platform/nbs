@@ -28,10 +28,15 @@ namespace NCloud::NFileStore::NStorage {
     xxx(UnsafeChangeTabletState,    __VA_ARGS__)                               \
 // FILESTORE_UNSAFE_TABLET_REQUESTS
 
-#define FILESTORE_TABLET_REQUESTS(xxx, ...)                                    \
+// The requests whose messages are defined in the public API protos.
+#define FILESTORE_TABLET_PUBLIC_PROTO_REQUESTS(xxx, ...)                       \
+    xxx(CreateSessionInternal,      __VA_ARGS__)                               \
+    xxx(DestroySessionInternal,     __VA_ARGS__)                               \
+    xxx(GetNodeAttrBatch,           __VA_ARGS__)                               \
+// FILESTORE_TABLET_PUBLIC_PROTO_REQUESTS
+
+#define FILESTORE_TABLET_PRIVATE_PROTO_REQUESTS(xxx, ...)                      \
     xxx(WaitReady,                  __VA_ARGS__)                               \
-    xxx(CreateSession,              __VA_ARGS__)                               \
-    xxx(DestroySession,             __VA_ARGS__)                               \
     xxx(GetStorageStats,            __VA_ARGS__)                               \
     xxx(GetDiagnosticStats,         __VA_ARGS__)                               \
     xxx(GetFileSystemConfig,        __VA_ARGS__)                               \
@@ -47,7 +52,6 @@ namespace NCloud::NFileStore::NStorage {
     xxx(ConfigureShards,            __VA_ARGS__)                               \
     xxx(ConfigureAsShard,           __VA_ARGS__)                               \
     xxx(GetStorageConfig,           __VA_ARGS__)                               \
-    xxx(GetNodeAttrBatch,           __VA_ARGS__)                               \
     xxx(ListNodesInternal,          __VA_ARGS__)                               \
     xxx(WriteCompactionMap,         __VA_ARGS__)                               \
     xxx(ForcedOperationStatus,      __VA_ARGS__)                               \
@@ -74,6 +78,11 @@ namespace NCloud::NFileStore::NStorage {
     xxx(RegisterRdmaPipeClient,     __VA_ARGS__)                               \
                                                                                \
     FILESTORE_UNSAFE_TABLET_REQUESTS(xxx, __VA_ARGS__)                         \
+// FILESTORE_TABLET_PRIVATE_PROTO_REQUESTS
+
+#define FILESTORE_TABLET_REQUESTS(xxx, ...)                                    \
+    FILESTORE_TABLET_PUBLIC_PROTO_REQUESTS(xxx, __VA_ARGS__)                   \
+    FILESTORE_TABLET_PRIVATE_PROTO_REQUESTS(xxx, __VA_ARGS__)                  \
 // FILESTORE_TABLET_REQUESTS
 
 #define FILESTORE_TABLET_ADAPTER_REQUESTS_PLAIN(xxx, ...)                      \
@@ -83,7 +92,6 @@ namespace NCloud::NFileStore::NStorage {
     xxx(GetFileSystemConfig,        __VA_ARGS__)                               \
     xxx(GetStorageConfigFields,     __VA_ARGS__)                               \
     xxx(ChangeStorageConfig,        __VA_ARGS__)                               \
-    xxx(DescribeSessions,           __VA_ARGS__)                               \
     xxx(ConfigureShards,            __VA_ARGS__)                               \
     xxx(ConfigureAsShard,           __VA_ARGS__)                               \
     xxx(GetStorageConfig,           __VA_ARGS__)                               \
@@ -94,8 +102,8 @@ namespace NCloud::NFileStore::NStorage {
 
 #define FILESTORE_TABLET_ADAPTER_REQUESTS(xxx, ...)                            \
     xxx(GetNodeAttrBatch,           __VA_ARGS__)                               \
-    xxx(CreateSession,              __VA_ARGS__)                               \
-    xxx(DestroySession,             __VA_ARGS__)                               \
+    xxx(CreateSessionInternal,      __VA_ARGS__)                               \
+    xxx(DestroySessionInternal,     __VA_ARGS__)                               \
 // FILESTORE_TABLET_ADAPTER_REQUESTS
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -113,11 +121,11 @@ struct TEvIndexTablet
         EvWaitReadyRequest = EvBegin + 1,
         EvWaitReadyResponse,
 
-        EvCreateSessionRequest = EvBegin + 3,
-        EvCreateSessionResponse,
+        EvCreateSessionInternalRequest = EvBegin + 3,
+        EvCreateSessionInternalResponse,
 
-        EvDestroySessionRequest = EvBegin + 5,
-        EvDestroySessionResponse,
+        EvDestroySessionInternalRequest = EvBegin + 5,
+        EvDestroySessionInternalResponse,
 
         EvGetStorageStatsRequest = EvBegin + 7,
         EvGetStorageStatsResponse,
@@ -269,7 +277,13 @@ struct TEvIndexTablet
     static_assert(EvEnd < (int)TFileStoreEvents::TABLET_END,
         "EvEnd expected to be < TFileStoreEvents::TABLET_END");
 
-    FILESTORE_TABLET_REQUESTS(FILESTORE_DECLARE_PROTO_EVENTS, NProtoPrivate)
+    FILESTORE_TABLET_PRIVATE_PROTO_REQUESTS(
+        FILESTORE_DECLARE_PROTO_EVENTS,
+        NProtoPrivate)
+
+    FILESTORE_TABLET_PUBLIC_PROTO_REQUESTS(
+        FILESTORE_DECLARE_PROTO_EVENTS,
+        NProto)
 };
 
 }   // namespace NCloud::NFileStore::NStorage

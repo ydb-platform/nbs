@@ -7,5 +7,6 @@ RECURSE(
     open_close_bench
     profile_log
     readtag
+    stale_node_attr_loop
     stale_read_loop
 )

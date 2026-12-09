@@ -3,8 +3,9 @@
 #include <cloud/filestore/libs/diagnostics/profile_log.h>
 #include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/service/request.h>
-#include <cloud/filestore/libs/storage/fastshard/client/async_client.h>
 #include <cloud/filestore/libs/storage/model/utils.h>
+
+#include <cloud/fastshard/libs/filesystem/client/async_client.h>
 
 #include <cloud/storage/core/libs/common/timer_test.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
@@ -14,7 +15,8 @@
 namespace NCloud::NFileStore {
 
 using namespace NThreading;
-using namespace NStorage::NFastShard;
+using namespace NCloud::NFastShard;
+using namespace NCloud::NProto::NFastShard::NFileSystem;
 
 namespace {
 
@@ -24,24 +26,24 @@ constexpr TStringBuf FileSystemId = "fs";
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TTestAsyncEndpoint: public IAsyncEndpoint
+struct TTestAsyncEndpoint: public IFileSystemAsyncEndpoint
 {
-    TPromise<NProtoSrv::TResponse> Response;
-    NProtoSrv::TRequest Req;
+    TPromise<TResponse> Response;
+    TRequest Req;
     bool RequestReceived = false;
     TAdaptiveLock Lock;
 
-    TFuture<NProtoSrv::TResponse> Send(NProtoSrv::TRequest req) override
+    TFuture<TResponse> Send(TRequest req) override
     {
         auto g = Guard(Lock);
         UNIT_ASSERT(!RequestReceived);
         Req = std::move(req);
         RequestReceived = true;
-        Response = NewPromise<NProtoSrv::TResponse>();
+        Response = NewPromise<TResponse>();
         return Response;
     }
 
-    bool Reply(NProtoSrv::TResponse r)
+    bool Reply(TResponse r)
     {
         auto g = Guard(Lock);
         if (!RequestReceived) {
@@ -83,16 +85,18 @@ struct TConnInfo
     ui16 Port = 0;
 };
 
-struct TTestAsyncClient: public IAsyncClient
+struct TTestAsyncClient: public IFileSystemAsyncClient
 {
-    TDeque<TPromise<IAsyncEndpointPtr>> Endpoints;
+    TDeque<TPromise<IFileSystemAsyncEndpointPtr>> Endpoints;
     TDeque<TConnInfo> ConnInfos;
     TAdaptiveLock Lock;
 
-    TFuture<IAsyncEndpointPtr> Connect(const TString& host, ui16 port) override
+    TFuture<IFileSystemAsyncEndpointPtr> Connect(
+        const TString& host,
+        ui16 port) override
     {
         auto g = Guard(Lock);
-        Endpoints.push_back(NewPromise<IAsyncEndpointPtr>());
+        Endpoints.push_back(NewPromise<IFileSystemAsyncEndpointPtr>());
         ConnInfos.push_back({host, port});
         return Endpoints.back();
     }
@@ -158,7 +162,7 @@ auto WriteReq(ui64 handle, ui64 offset, TString data)
 
 auto WriteResp(NProto::TError e)
 {
-    NProtoSrv::TResponse r;
+    TResponse r;
     auto* wd = r.MutableWriteData();
     *wd->MutableError() = std::move(e);
     return r;
@@ -166,7 +170,7 @@ auto WriteResp(NProto::TError e)
 
 auto ReadResp(NProto::TError e, TString data)
 {
-    NProtoSrv::TResponse r;
+    TResponse r;
     auto* rd = r.MutableReadData();
     *rd->MutableError() = std::move(e);
     rd->SetBuffer(std::move(data));
@@ -378,7 +382,7 @@ Y_UNIT_TEST_SUITE(TSideChannelTest)
             writeResponse);
         UNIT_ASSERT(success);
 
-        NProtoSrv::TResponse brokenResp;
+        TResponse brokenResp;
         *brokenResp.MutableError() =
             MakeError(E_UNAVAILABLE, "recv length failed: 104");
         UNIT_ASSERT(e->Reply(std::move(brokenResp)));

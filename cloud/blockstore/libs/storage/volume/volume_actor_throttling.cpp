@@ -98,18 +98,6 @@ TThrottlingRequestInfo BuildThrottlingRequestInfo(
     };
 }
 
-template <typename TMethod>
-bool GetThrottlingEnabled(
-    const TStorageConfig& config,
-    const NProto::TPartitionConfig& partitionConfig)
-{
-    if constexpr (IsZeroMethod<TMethod>) {
-        return GetThrottlingEnabledZeroBlocks(config, partitionConfig);
-    }
-
-    return GetThrottlingEnabled(config, partitionConfig);
-}
-
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -173,6 +161,24 @@ void TVolumeActor::HandleWakeup(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+bool TVolumeActor::GetEffectiveThrottlingEnabled() const
+{
+    return GetThrottlingEnabled(
+        *Config,
+        State->GetConfig().GetStorageMediaKind(),
+        State->GetThrottlingPolicy().GetConfig());
+}
+
+bool TVolumeActor::GetEffectiveThrottlingEnabledZeroBlocks() const
+{
+    return GetThrottlingEnabledZeroBlocks(
+        *Config,
+        State->GetConfig().GetStorageMediaKind(),
+        State->GetThrottlingPolicy().GetConfig());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 template <typename TMethod>
 NProto::TError TVolumeActor::Throttle(
     const TActorContext& ctx,
@@ -183,9 +189,9 @@ NProto::TError TVolumeActor::Throttle(
     static const auto ok = MakeError(S_OK);
     static const auto err = MakeError(E_BS_THROTTLED, "Throttled");
 
-    if (!RequiresThrottling<TMethod>
-            || throttlingDisabled
-            || !GetThrottlingEnabled<TMethod>(*Config, State->GetConfig()))
+    if (!RequiresThrottling<TMethod> || throttlingDisabled ||
+        !(IsZeroMethod<TMethod> ? GetEffectiveThrottlingEnabledZeroBlocks()
+                                : GetEffectiveThrottlingEnabled()))
     {
         return ok;
     }

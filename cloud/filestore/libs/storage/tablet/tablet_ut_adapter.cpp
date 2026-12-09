@@ -6,6 +6,8 @@
 #include <cloud/filestore/libs/storage/testlib/test_fast_shard.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/diagnostics/public.h>
 
 #include <library/cpp/testing/unittest/registar.h>
@@ -575,7 +577,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
                 {"filesystem", "test"}}, 0},
         });
 
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
     }
 
     TABLET_TEST_4K_ONLY(ShouldReturnFastShardEndpointOnlyForFastShards)
@@ -655,7 +657,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
             UNIT_ASSERT(response->Record.GetAdapterModeEnabled());
         }
 
-        tablet.DestroySession();
+        tablet.DestroySessionInternal();
 
         {
             auto response = tablet.SendAndRecvCreateNode(
@@ -1006,7 +1008,8 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         shards->Created[0]->InitResult.SetValue({});
         tablet.ReconnectPipe();
 
-        using TCase = std::pair<NProtoPrivate::TFastShardConfig, bool>;
+        using TCase =
+            std::pair<NCloud::NProto::NFastShard::TFastShardConfig, bool>;
         const TVector<TCase> cases = {
             {MemConfig(), true},          // persistent -> mem
             {MemConfig(), false},         // fast -> regular, mem
@@ -1054,7 +1057,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
             "main_fs_s1",
             true /* directoryCreationInShardsEnabled */,
             TVector<TString>() /* shardIds */,
-            NProtoPrivate::TFastShardConfig(),
+            NCloud::NProto::NFastShard::TFastShardConfig(),
             true /* isFastShard */);
         auto response = tablet.RecvConfigureAsShardResponse();
         UNIT_ASSERT_VALUES_EQUAL_C(
@@ -1187,7 +1190,10 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         shards->Created[0]->InitResult.SetValue({});
         tablet.ReconnectPipe();
 
-        auto forced = [&](NProtoPrivate::TFastShardConfig config, bool isFast) {
+        auto forced = [&](
+            NCloud::NProto::NFastShard::TFastShardConfig config,
+            bool isFast)
+        {
             auto request = tablet.CreateConfigureAsShardRequest(
                 1 /* shardNo */,
                 "main_fs",
@@ -1221,6 +1227,70 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         UNIT_ASSERT_VALUES_EQUAL(
             4_KB,
             shards->Created[1]->Config.GetPersistentConfig().GetPageSize());
+    }
+
+    TABLET_TEST_4K_ONLY(ShouldProcessCleanupSessionsRequest)
+    {
+        //
+        // Currently proper session management logic is not implemented in
+        // adapter mode so this is basically a smoke test that checks that
+        // nothing crashes.
+        //
+
+        TTestEnv env(testEnvConfig);
+        auto& runtime = env.GetRuntime();
+        auto registry = env.GetRegistry();
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        const ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(runtime, nodeIdx, tabletId, tabletConfig);
+        tablet.ConfigureAsShard(
+            1 /* shardNo */,
+            "main_fs",
+            "main_fs_s1",
+            true /* directoryCreationInShardsEnabled */,
+            TVector<TString>() /* shardIds */,
+            MemConfig(),
+            true /* isFastShard */);
+        tablet.ReconnectPipe();
+        tablet.WaitReady();
+
+        tablet.InitSession("client", "session");
+
+        tablet.AdvanceTime(TDuration::Seconds(15));
+        runtime.DispatchEvents({}, TDuration::MilliSeconds(100));
+
+        TTestRegistryVisitor visitor;
+        registry->Visit(TInstant::Zero(), visitor);
+        visitor.ValidateExpectedCounters({
+            {{{"sensor", "UsedSessionsCount"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "StatefulSessionsCount"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "StatelessSessionsCount"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "SessionTimeouts"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "SessionCleanupAttempts"}, {"filesystem", "test"}}, 0},
+        });
+
+        tablet.RebootTablet();
+        tablet.WaitReady();
+
+        tablet.AdvanceTime(TDuration::Hours(1));
+        tablet.CleanupSessions();
+
+        tablet.AdvanceTime(TDuration::Seconds(15));
+        runtime.DispatchEvents({}, TDuration::Seconds(5));
+
+        registry->Visit(TInstant::Zero(), visitor);
+        visitor.ValidateExpectedCounters({
+            {{{"sensor", "UsedSessionsCount"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "StatefulSessionsCount"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "StatelessSessionsCount"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "SessionTimeouts"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "SessionCleanupAttempts"}, {"filesystem", "test"}}, 2},
+        });
+
+        auto sessions = tablet.DescribeSessions()->Record.GetSessions();
+        UNIT_ASSERT_VALUES_EQUAL(0, sessions.size());
     }
 }
 

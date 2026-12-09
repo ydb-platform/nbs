@@ -23,6 +23,8 @@
 #include <util/generic/hash_set.h>
 #include <util/generic/intrlist.h>
 
+#include <atomic>
+
 namespace NCloud::NFileStore::NFuse::NWriteBackCache {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -92,18 +94,19 @@ private:
 
     // Set by Drain() or Shutdown() and never cleared: reject new cached writes
     // and flush existing data.
-    bool DrainRequested = false;
+    std::atomic<bool> DrainRequested = false;
 
     // Set by Shutdown() and never cleared: permits dropping cached data on
     // flush errors even with live handles.
     bool ShutdownRequested = false;
 
-    // Counts all shutdown drops, including those without live handles.
-    ui64 ShutdownDroppedRequestCount = 0;
+    // Published when the cache is healthy and no pending writes or cached
+    // entries remain.
+    std::atomic<bool> Drained = false;
 
-    // Prevents queuing shutdown completion more than once
-    bool ShutdownCompleted = false;
-    NThreading::TPromise<void> ShutdownPromise = NThreading::NewPromise<void>();
+    // Completed by the first successful drain, whether requested by Drain()
+    // or Shutdown().
+    NThreading::TPromise<void> DrainedPromise = NThreading::NewPromise<void>();
 
 public:
     using TEntryVisitor = TFunctionRef<void(const TCachedWriteDataRequest*)>;
@@ -127,14 +130,14 @@ public:
     // WriteData requests will fail with E_REJECTED error.
     void Drain();
 
-    // Similar to Drain() but drops cached data on flush errors.
-    // The future completes once the cache is healthy and no pending or
-    // unflushed writes remain.
+    // Shutdown() is a variation of Drain() that allows dropping cached data on
+    // flush errors. The future completes once the cache is drained.
     NThreading::TFuture<void> Shutdown();
 
-    // Returns true if the cache is in draining mode and there are no more
-    // unflushed requests.
-    // Note: only transition from false to true is possible.
+    // Lock-free check for drain/shutdown requests
+    bool IsDrainRequested() const;
+
+    // Lock-free check for drain completion
     bool IsDrained() const;
 
     // Add a WriteData request to the pending queue and completes the future
@@ -172,7 +175,8 @@ public:
     // Note: a barrier should be acquired via AcquireBarrier
     void ResetMaxWrittenOffset(ui64 nodeId);
 
-    // Prevent WriteData requests from being evicted from cache after flush
+    // Keep pinned entries in the cache after a flush. These entries can
+    // delay drain and shutdown until the pin is released.
     TNodeCachedDataPin PinCachedData(ui64 nodeId);
     void UnpinCachedData(ui64 nodeId, TNodeCachedDataPin pin);
 
@@ -242,8 +246,9 @@ private:
     bool GetBackpressureStatus(const TNodeState& nodeState) const;
     void UpdateFlushStatus(ui64 nodeId, TNodeState& nodeState);
     void TriggerFlushCompletions(TNodeState& nodeState);
-    void CompleteShutdownIfNeeded();
+    void CompleteDrainIfNeeded();
 
+    // Eviction can complete drain when no writes or cached entries remain.
     void EvictUnpinnedFlushedEntries(ui64 nodeId, TNodeState& nodeState);
     void CheckAndAcquireBarriers(TNodeState& nodeState);
 
@@ -294,7 +299,7 @@ private:
 
     void FailAllUnallocatedPendingRequests(const NCloud::NProto::TError& error);
 
-    void SetDrainRequestedFlag();
+    void RequestDrain();
     void SetFailedFlag();
 };
 

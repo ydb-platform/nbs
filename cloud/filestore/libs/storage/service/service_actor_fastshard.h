@@ -7,6 +7,8 @@
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 #include <cloud/filestore/public/api/protos/fs.pb.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/actors/public.h>
 #include <cloud/storage/core/libs/common/error.h>
 
@@ -40,14 +42,15 @@ auto MakeAllocateDevicesRequest(
     ui64 tabletId,
     const TString& cloudId,
     const TString& folderId,
-    NProto::EFastShardStorageKind storageKind)
+    NCloud::NProto::NFastShard::EFastShardStorageKind storageKind)
     -> std::unique_ptr<TEvDiskRegistryProxy::TEvAllocateDevicesRequest>;
 
-TResultOrError<NProtoPrivate::TFastShardConfig> MakeFastShardConfig(
+TResultOrError<NCloud::NProto::NFastShard::TFastShardConfig>
+MakeFastShardConfig(
     const TStorageConfig& config,
     const TString& shardId,
     const TEvDiskRegistryProxy::TDeviceLayout& layout,
-    NProto::EFastShardStorageKind storageKind,
+    NCloud::NProto::NFastShard::EFastShardStorageKind storageKind,
     ui32 blockSize);
 
 // Destroys the fast shards and then deallocates their devices. A shard without

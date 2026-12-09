@@ -16,7 +16,9 @@ message TRdmaEndpoint
 
 message TRdmaTarget
 {
-    // Address and port to listen on ("::" and 10021 by default).
+    // Address and port to listen on ("::" and 10021 by default). If
+    // "SourceInterface" of the RDMA server is set, the address of that
+    // interface is used instead of the host.
     optional TRdmaEndpoint Endpoint = 1;
 
     // Time (in milliseconds) given to the tablet to answer a request received

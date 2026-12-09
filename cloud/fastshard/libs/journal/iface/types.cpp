@@ -1,10 +1,26 @@
 #include "types.h"
 
-#include <util/string/builder.h>
-
-#include <cstring>
-
 namespace NCloud::NJournalled {
+
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+template <typename TView>
+TVector<TPageRangeRef> MakePageRangeRefsImpl(const TVector<TView>& rangeViews)
+{
+    TVector<TPageRangeRef> rangeRefs;
+    rangeRefs.reserve(rangeViews.size());
+
+    for (const auto& view: rangeViews) {
+        rangeRefs.push_back(
+            {.FirstPageNo = view.FirstPageNo, .PageCount = view.Pages.size()});
+    }
+
+    return rangeRefs;
+}
+
+}   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -42,56 +58,32 @@ TVector<TPageRangeView> MakePageRangeViews(
 TVector<TPageRangeRef> MakePageRangeRefs(
     const TVector<TPageRangeView>& rangeViews)
 {
-    TVector<TPageRangeRef> rangeRefs;
-    rangeRefs.reserve(rangeViews.size());
-
-    for (const auto& view: rangeViews) {
-        rangeRefs.push_back(
-            {.FirstPageNo = view.FirstPageNo, .PageCount = view.Pages.size()});
-    }
-
-    return rangeRefs;
+    return MakePageRangeRefsImpl(rangeViews);
 }
 
-NProto::TError CopyPages(
-    const TVector<TBuffer>& pages,
-    const TVector<TPageRangeView>& rangeViews)
+TVector<TPageRangeRef> MakePageRangeRefs(
+    const TVector<TConstPageRangeView>& rangeViews)
 {
-    ui64 pageCount = 0;
-    for (const auto& view: rangeViews) {
-        pageCount += view.Pages.size();
-    }
+    return MakePageRangeRefsImpl(rangeViews);
+}
 
-    if (pages.size() != pageCount) {
-        return MakeError(
-            E_INVALID_STATE,
-            TStringBuilder() << "read " << pages.size() << " pages, expected "
-                             << pageCount);
-    }
+TVector<TConstPageRangeView> MakePageRangeViews(
+    const TVector<TPageRange>& ranges)
+{
+    TVector<TConstPageRangeView> views;
+    views.reserve(ranges.size());
 
-    ui64 pageIndex = 0;
-    for (const auto& view: rangeViews) {
-        for (const auto& buffer: view.Pages) {
-            const TBuffer& page = pages[pageIndex++];
+    for (const auto& range: ranges) {
+        auto& view = views.emplace_back();
+        view.FirstPageNo = range.FirstPageNo;
+        view.Pages.reserve(range.Pages.size());
 
-            if (page.Size() > buffer.size()) {
-                return MakeError(
-                    E_INVALID_STATE,
-                    TStringBuilder()
-                        << "read a page of " << page.Size()
-                        << " bytes into a buffer of " << buffer.size()
-                        << " bytes");
-            }
-
-            std::memcpy(buffer.data(), page.Data(), page.Size());
-            std::memset(
-                buffer.data() + page.Size(),
-                0,
-                buffer.size() - page.Size());
+        for (const auto& page: range.Pages) {
+            view.Pages.emplace_back(page.Data(), page.Size());
         }
     }
 
-    return {};
+    return views;
 }
 
 }   // namespace NCloud::NJournalled

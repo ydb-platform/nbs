@@ -13,6 +13,7 @@
 #include <util/generic/strbuf.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
+#include <util/string/builder.h>
 #include <util/system/yassert.h>
 
 #include <concepts>
@@ -85,11 +86,127 @@ struct TCompressedBlob
     NProto::TBlobCompressionInfo Info;
 };
 
+enum class ECompressDecision
+{
+    CompressChunk,
+    SkipChunk,
+    StopBlobCompression
+};
+
+namespace NDetail {
+
+////////////////////////////////////////////////////////////////////////////////
+
+NProto::TError ValidateCompressionInput(
+    ui32 blockSize,
+    ui32 chunkSize,
+    size_t dataSize,
+    TConstArrayRef<ui32> chunkSizes);
+
+void InitCompressionInfo(
+    NProto::ECompressionCodec codec,
+    ui32 chunkSize,
+    TConstArrayRef<ui32> chunkSizes,
+    NProto::TBlobCompressionInfo& info);
+
+NProto::TError ApplyCompressionDecision(
+    ECompressDecision decision,
+    TStringBuf remainingData,
+    TConstArrayRef<ui32> remainingChunkSizes,
+    size_t storedSize,
+    size_t compressedSize,
+    TCompressedBlob& result);
+
+}   // namespace NDetail
+
+template <typename T>
+concept TCompressedChunkVisitor =
+    requires(T visitor, ui64 compressedSize, ui64 size) {
+        {
+            visitor(compressedSize, size)
+        } -> std::same_as<ECompressDecision>;
+    };
+
+template <TCompressedChunkVisitor TVisitor>
+TResultOrError<TCompressedBlob> CompressChunks(
+    NProto::ECompressionCodec codec,
+    ui32 blockSize,
+    ui32 chunkSize,
+    TVisitor&& compressedChunkVisitor,
+    TStringBuf data,
+    TConstArrayRef<ui32> uncompressedChunkSizes)
+{
+    const auto codecOrError = GetCompressionCodec(codec);
+    if (HasError(codecOrError.GetError())) {
+        return codecOrError.GetError();
+    }
+    const auto* blockCodec = codecOrError.GetResult();
+
+    const auto error = NDetail::ValidateCompressionInput(
+        blockSize,
+        chunkSize,
+        data.size(),
+        uncompressedChunkSizes);
+    if (HasError(error)) {
+        return error;
+    }
+
+    TCompressedBlob result;
+    NDetail::InitCompressionInfo(
+        codec,
+        chunkSize,
+        uncompressedChunkSizes,
+        result.Info);
+
+    auto& content = result.Content;
+
+    size_t offset = 0;
+    try {
+        content.reserve(blockCodec->MaxCompressedLength(data));
+
+        for (size_t chunkIdx = 0; chunkIdx < uncompressedChunkSizes.size();
+             ++chunkIdx)
+        {
+            size_t size = uncompressedChunkSizes[chunkIdx];
+            const auto chunk = data.SubStr(offset, size);
+            const size_t storedSize = content.size();
+            const size_t maxChunkSize =
+                Max(chunk.size(), blockCodec->MaxCompressedLength(chunk));
+            content.ReserveAndResize(storedSize + maxChunkSize);
+
+            const size_t compressedSize =
+                blockCodec->Compress(chunk, content.begin() + storedSize);
+            const auto decision = compressedChunkVisitor(compressedSize, size);
+            const auto decisionError = NDetail::ApplyCompressionDecision(
+                decision,
+                data.SubStr(offset),
+                uncompressedChunkSizes.subspan(chunkIdx),
+                storedSize,
+                compressedSize,
+                result);
+            if (HasError(decisionError)) {
+                return decisionError;
+            }
+            if (decision == ECompressDecision::StopBlobCompression) {
+                return result;
+            }
+            offset += size;
+        }
+    } catch (...) {
+        return MakeError(
+            E_FAIL,
+            TStringBuilder()
+                << "failed to compress chunk: " << CurrentExceptionMessage());
+    }
+
+    return result;
+}
+
 // Compresses data chunk by chunk. chunkSize is a multiple of blockSize.
-// chunkSizes are the uncompressed chunk sizes: each one is a nonzero multiple
-// of blockSize and at most chunkSize, their sum is data.size().
-// A chunk which is not worth storing compressed is stored raw.
-// Invalid arguments return E_ARGUMENT, codec failures return E_FAIL.
+// chunkSizes are the uncompressed chunk sizes: each one is a nonzero
+// multiple of blockSize and at most chunkSize, their sum is data.size(). A
+// chunk which is not worth storing compressed is stored raw. Invalid
+// arguments return E_ARGUMENT, codec failures return E_FAIL.
 TResultOrError<TCompressedBlob> CompressChunks(
     NProto::ECompressionCodec codec,
     ui32 blockSize,
@@ -334,10 +451,10 @@ TResultOrError<TVector<TChunkSpan>> FindChunkSpans(
         if (HasError(error)) {
             return error;
         }
-        prevEnd = range.Offset + range.Length;
+        const ui64 rangeEnd = range.Offset + range.Length;
 
         const ui32 firstChunk = FindChunk(layout, chunk, range.Offset);
-        const ui32 lastChunk = FindChunk(layout, firstChunk, prevEnd - 1);
+        const ui32 lastChunk = FindChunk(layout, firstChunk, rangeEnd - 1);
         chunk = lastChunk;
 
         if (spans && firstChunk <= spans.back().LastChunk + 1) {
@@ -345,6 +462,8 @@ TResultOrError<TVector<TChunkSpan>> FindChunkSpans(
         } else {
             spans.push_back({firstChunk, lastChunk});
         }
+
+        prevEnd = rangeEnd;
     }
 
     return spans;
@@ -386,7 +505,7 @@ NProto::TError ReadRangesFromChunks(
         if (HasError(error)) {
             return error;
         }
-        prevEnd = range.Offset + range.Length;
+        const ui64 rangeEnd = range.Offset + range.Length;
 
         // Goes through the range chunk by chunk. A chunk is read and
         // decompressed when the range enters it and stays decompressed, so a
@@ -394,7 +513,7 @@ NProto::TError ReadRangesFromChunks(
         // step gives the visitor the part of the range which lies in the current
         // chunk.
         ui64 offset = range.Offset;
-        while (offset < prevEnd) {
+        while (offset < rangeEnd) {
             // the current chunk is the hint: the offset is usually still in it
             const ui32 nextChunk = FindChunk(layout, chunk, offset);
             if (nextChunk != chunk) {
@@ -408,11 +527,12 @@ NProto::TError ReadRangesFromChunks(
             }
 
             const auto piece =
-                chunkData.SubStr(offset - chunkOffset, prevEnd - offset);
+                chunkData.SubStr(offset - chunkOffset, rangeEnd - offset);
             visitor(rangeIndex, offset - range.Offset, piece);
             offset += piece.size();
         }
 
+        prevEnd = rangeEnd;
         ++rangeIndex;
     }
 

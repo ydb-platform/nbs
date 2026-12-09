@@ -45,8 +45,8 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Channels)
 
         // check that requests are rejected
         {
-            tablet.SendCreateSessionRequest("client", "session");
-            auto response = tablet.RecvCreateSessionResponse();
+            tablet.SendCreateSessionInternalRequest("client", "session");
+            auto response = tablet.RecvCreateSessionInternalResponse();
             UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
         }
     }

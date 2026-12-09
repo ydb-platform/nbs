@@ -229,7 +229,7 @@ void TDirViewerActor::GetNodeAttrsBatch(const TActorContext& ctx)
 {
     struct TBatch
     {
-        NProtoPrivate::TGetNodeAttrBatchRequest Record;
+        NProto::TGetNodeAttrBatchRequest Record;
         TVector<ui32> NodeIndices;
     };
     THashMap<TString, TBatch> batches;

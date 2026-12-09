@@ -76,7 +76,7 @@ TIndexTabletActor::TIndexTabletActor(
         ITraceSerializerPtr traceSerializer,
         TSystemCountersPtr systemCounters,
         NMetrics::IMetricsRegistryPtr metricsRegistry,
-        NFastShard::IServerPtr fastShardServer,
+        NFastShard::IFileSystemServerPtr fastShardServer,
         NFastShard::IFileSystemShardFactoryPtr fastShardFactory,
         IRdmaTabletRegistryPtr rdmaTabletRegistry,
         ITxReschedulerPtr txRescheduler)
@@ -367,22 +367,11 @@ bool TIndexTabletActor::OnRenderAppHtmlPage(
     return true;
 }
 
-void TIndexTabletActor::OnDetach(const TActorContext& ctx)
+void TIndexTabletActor::BeforeDie(const TActorContext& ctx)
 {
     Counters = nullptr;
-    UnregisterRdmaTablet(ctx);
-
-    Die(ctx);
-}
-
-void TIndexTabletActor::OnTabletDead(
-    TEvTablet::TEvTabletDead::TPtr& ev,
-    const TActorContext& ctx)
-{
-    Y_UNUSED(ev);
 
     RejectInFlightRequests(ctx);
-
     for (const auto& actor: WorkerActors) {
         ctx.Send(actor, new TEvents::TEvPoisonPill());
     }
@@ -398,7 +387,27 @@ void TIndexTabletActor::OnTabletDead(
     if (FastShard) {
         FastShard->TearDown();
     }
+}
 
+// The executor broke and detaches the tablet. Happens due to
+// - local db read/compaction/tx errors(like too large write)
+void TIndexTabletActor::OnDetach(const TActorContext& ctx)
+{
+    BeforeDie(ctx);
+    Die(ctx);
+}
+
+// The system tablet actor declared the tablet dead. Happens due to
+// - Blobstorage write/tx commit errors
+// - Hive/Local stopping the tablet
+// - Suicide/Poison pill event
+void TIndexTabletActor::OnTabletDead(
+    TEvTablet::TEvTabletDead::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+
+    BeforeDie(ctx);
     Die(ctx);
 }
 
@@ -1276,6 +1285,14 @@ void TIndexTabletActor::HandleGetFileSystemTopology(
     LOG_INFO(
         ctx,
         TFileStoreComponents::TABLET,
+        "%s GetFileSystemTopology response: %zu shards, "
+        "%zu topology entries",
+        LogTag.c_str(),
+        response->Record.GetShardFileSystemIds().size(),
+        response->Record.GetShardTopology().GetShards().size());
+    LOG_DEBUG(
+        ctx,
+        TFileStoreComponents::TABLET,
         "%s GetFileSystemTopology response: %s; Filesystem: %s",
         LogTag.c_str(),
         response->Record.ShortDebugString().c_str(),
@@ -1637,7 +1654,7 @@ bool TIndexTabletActor::HandleRequestsByFrozenTablet(STFUNC_SIG)
         //
 
         FILESTORE_HANDLE_REQUEST(WaitReady, TEvIndexTablet)
-        FILESTORE_HANDLE_REQUEST(CreateSession, TEvIndexTablet)
+        FILESTORE_HANDLE_REQUEST(CreateSessionInternal, TEvIndexTablet)
 
 
         default:
@@ -1885,9 +1902,7 @@ bool TIndexTabletActor::HandleRequestsByAdapter(STFUNC_SIG)
         FILESTORE_TABLET_ADAPTER_REQUESTS(
             FILESTORE_HANDLE_ADAPTER_REQUEST,
             TEvIndexTablet)
-        FILESTORE_TABLET_ADAPTER_REQUESTS_PRIVATE(
-            FILESTORE_HANDLE_REQUEST,
-            TEvIndexTabletPrivate)
+        FILESTORE_TABLET_ADAPTER_REQUESTS_AUX(FILESTORE_HANDLE_ADAPTER_REQUEST)
 
         default:
             return false;
@@ -1933,17 +1948,8 @@ STFUNC(TIndexTabletActor::StateAdapter)
             HandleUpdateLeakyBucketCounters);
 
         HFunc(
-            TEvIndexTabletPrivate::TEvNodeRenamedInDestination,
-            HandleNodeRenamedInDestination);
-        HFunc(
-            TEvIndexTabletPrivate::TEvResponseLogEntryDeleted,
-            HandleResponseLogEntryDeleted);
-        HFunc(
             TEvIndexTabletPrivate::TEvAggregateStatsCompleted,
             HandleAggregateStatsCompleted);
-        HFunc(
-            TEvIndexTabletPrivate::TEvShardRequestCompleted,
-            HandleShardRequestCompleted);
 
         HFunc(TEvents::TEvWakeup, HandleWakeup);
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);

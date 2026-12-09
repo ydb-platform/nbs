@@ -305,7 +305,10 @@ void TFlushBytesActor::ReadBlobs(const TActorContext& ctx)
                 blocks.size() * BlockSize,
                 BlockSize
             ));
-            request->Blobs.emplace_back(blobToRead.BlobId, std::move(blocks));
+            request->Blobs.emplace_back(
+                blobToRead.BlobId,
+                std::move(blocks),
+                CloneCompressionInfo(SrcBlobs[i].CompressionInfo.get()));
             request->Blobs.back().Async = true;
 
             Buffers[blobToRead.BlobId] = request->Buffer;

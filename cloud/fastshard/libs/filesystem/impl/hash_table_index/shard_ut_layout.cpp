@@ -1,0 +1,323 @@
+#include <cloud/fastshard/libs/filesystem/iface/fs.h>
+#include <cloud/fastshard/libs/filesystem/impl/factory/group_factory.h>
+#include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard.h>
+
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
+#include <cloud/storage/core/libs/common/error.h>
+
+#include <library/cpp/json/json_reader.h>
+
+#include <util/generic/size_literals.h>
+#include <util/stream/str.h>
+#include <util/string/cast.h>
+
+#include <gtest/gtest.h>
+
+using namespace NCloud;
+using namespace NFileStore;
+using namespace NCloud::NFastShard;
+
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+constexpr ui32 ShardNo = 1;
+constexpr size_t NodesPerGroup = 64;
+
+////////////////////////////////////////////////////////////////////////////////
+// The layout dump does no IO, so a storage group whose methods do
+// nothing is enough.
+
+struct TNullStorageGroup: IStorageGroup
+{
+    TResultOrError<ui64> Init(ui64 generation) override
+    {
+        Y_UNUSED(generation);
+
+        return {0};
+    }
+
+    void TearDown() override
+    {}
+
+    NCloud::NProto::TError WriteLogRecord(
+        NCloud::NProto::TDeviceRequestHeaders headers,
+        TVector<TPageGroup> pageGroups,
+        TLsnLink link) override
+    {
+        Y_UNUSED(headers, pageGroups, link);
+
+        return {};
+    }
+
+    NCloud::NProto::TError ReadPages(
+        NCloud::NProto::TDeviceRequestHeaders headers,
+        const TVector<TPageGroupRef>& pageGroupRefs,
+        TVector<TPageGroup>* pageGroups) override
+    {
+        Y_UNUSED(headers);
+
+        for (const auto& pgr: pageGroupRefs) {
+            auto& pg = pageGroups->emplace_back();
+            pg.FirstPageNo = pgr.FirstPageNo;
+            for (ui64 i = 0; i < pgr.PageCount; ++i) {
+                TBuffer page;
+                page.Resize(4_KB);
+                memset(page.Data(), 0, 4_KB);
+                pg.Content.push_back(std::move(page));
+            }
+        }
+
+        return {};
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TStorageFixture
+{
+    NCloud::NProto::NFastShard::TPersistentFastShardConfig Config;
+    std::shared_ptr<TNullStorageGroup> Group =
+        std::make_shared<TNullStorageGroup>();
+
+    TStorageFixture()
+    {
+        Config.SetNodesPerGroup(NodesPerGroup);
+        Config.SetExpectedGroupCapacity(64_MB);
+        Config.SetPageSize(4_KB);
+
+        //
+        // The null storage group ignores the devices; they are
+        // here so that the layout dump has something to display.
+        //
+
+        auto* group = Config.AddStorageGroups();
+        group->SetType(
+            NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR);
+        for (ui32 i = 1; i <= 3; ++i) {
+            auto* device = group->AddDevices();
+            device->SetHost("host-" + ToString(i));
+            device->SetPort(29900 + i);
+            device->SetDeviceId("device-" + ToString(i));
+        }
+    }
+};
+
+}   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
+
+TEST(HashTableIndexShardLayoutTest, DumpsLayout)
+{
+    TStorageFixture fx;
+
+    auto shard = CreateHashTableIndexFileSystemShard(
+        "fs0",
+        ShardNo,
+        1 /* generation */,
+        fx.Group,
+        fx.Config);
+    {
+        auto e = shard->Init().GetValueSync();
+        ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
+    }
+
+    //
+    // Json test.
+    //
+
+    TStringStream json;
+    shard->DumpLayoutJson(json);
+
+    NJson::TJsonValue parsed;
+    ASSERT_TRUE(NJson::ReadJsonTree(json.Str(), &parsed)) << json.Str();
+    const auto& components = parsed["components"].GetArray();
+    ASSERT_EQ(7u, components.size()) << json.Str();
+
+    //
+    // The components must cover the group contiguously in the
+    // documented order, starting at offset 0.
+    //
+
+    {
+        const auto& c = components[0];
+        EXPECT_EQ("SuperBlock", c["name"].GetString());
+        EXPECT_EQ(0ULL, c["offsetBytes"].GetUInteger());
+        EXPECT_EQ(8_KB, c["sizeBytes"].GetUInteger());
+        EXPECT_EQ(1ULL, c["slotCount"].GetUInteger());
+    }
+
+    {
+        const auto& c = components[1];
+        EXPECT_EQ("NodeTable", c["name"].GetString());
+        EXPECT_EQ(8_KB, c["offsetBytes"].GetUInteger());
+        EXPECT_EQ(12_KB, c["sizeBytes"].GetUInteger());
+        EXPECT_EQ(84ULL, c["slotCount"].GetUInteger());
+    }
+
+    {
+        const auto& c = components[2];
+        EXPECT_EQ("NameTable", c["name"].GetString());
+        EXPECT_EQ(20_KB, c["offsetBytes"].GetUInteger());
+        EXPECT_EQ(8_KB, c["sizeBytes"].GetUInteger());
+        EXPECT_EQ(85ULL, c["slotCount"].GetUInteger());
+    }
+
+    {
+        const auto& c = components[3];
+        EXPECT_EQ("HandleTable", c["name"].GetString());
+        EXPECT_EQ(28_KB, c["offsetBytes"].GetUInteger());
+        EXPECT_EQ(20_KB, c["sizeBytes"].GetUInteger());
+        EXPECT_EQ(1024ULL, c["slotCount"].GetUInteger());
+    }
+
+    {
+        const auto& c = components[4];
+        EXPECT_EQ("PageIndex", c["name"].GetString());
+        EXPECT_EQ(48_KB, c["offsetBytes"].GetUInteger());
+        EXPECT_EQ(56_KB, c["sizeBytes"].GetUInteger());
+        EXPECT_EQ(2210ULL, c["slotCount"].GetUInteger());
+    }
+
+    {
+        const auto& c = components[5];
+        EXPECT_EQ("PageAllocatorBitmap", c["name"].GetString());
+        EXPECT_EQ(104_KB, c["offsetBytes"].GetUInteger());
+        EXPECT_EQ(8_KB, c["sizeBytes"].GetUInteger());
+        EXPECT_EQ(2048ULL, c["slotCount"].GetUInteger());
+    }
+
+    {
+        const auto& c = components[6];
+        EXPECT_EQ("DataPages", c["name"].GetString());
+        EXPECT_EQ(128_KB, c["offsetBytes"].GetUInteger());
+        EXPECT_EQ(64_MB, c["sizeBytes"].GetUInteger());
+        EXPECT_EQ(2048ULL, c["slotCount"].GetUInteger());
+    }
+
+    //
+    // Storage groups mirror the config, with every device field.
+    //
+
+    {
+        const auto& groups = parsed["storageGroups"].GetArray();
+        ASSERT_EQ(1u, groups.size()) << json.Str();
+        EXPECT_EQ("FAST_SHARD_STORAGE_QUORUM_MIRROR", groups[0]["type"].GetString());
+
+        const auto& devices = groups[0]["devices"].GetArray();
+        ASSERT_EQ(3u, devices.size()) << json.Str();
+        for (ui32 i = 1; i <= 3; ++i) {
+            const auto& d = devices[i - 1];
+            EXPECT_EQ("host-" + ToString(i), d["host"].GetString());
+            EXPECT_EQ(29900 + i, d["port"].GetUInteger());
+            EXPECT_EQ("device-" + ToString(i), d["deviceId"].GetString());
+        }
+    }
+
+    //
+    // Html test.
+    //
+
+    const TVector<TString> expectedNames = {
+        "SuperBlock",
+        "NodeTable",
+        "NameTable",
+        "HandleTable",
+        "PageIndex",
+        "PageAllocatorBitmap",
+        "DataPages",
+    };
+
+    TStringStream html;
+    shard->DumpLayoutHtml(html);
+
+    EXPECT_TRUE(html.Str().Contains("Fast Shard Layout")) << html.Str();
+    for (const auto& name: expectedNames) {
+        EXPECT_TRUE(html.Str().Contains("<td>" + name + "</td>"))
+            << html.Str();
+    }
+
+    //
+    // The stats section: the collect button, the loader and the script
+    // driving them must make it into the page.
+    //
+
+    EXPECT_TRUE(html.Str().Contains("fsl-stats-btn")) << html.Str();
+    EXPECT_TRUE(html.Str().Contains("fsl-stats-loader")) << html.Str();
+    EXPECT_TRUE(html.Str().Contains("function fslCollectStats()"))
+        << html.Str();
+    EXPECT_TRUE(html.Str().Contains("action=fastShardStatsJson")
+        || html.Str().Contains("fastShardStatsJson")) << html.Str();
+
+    EXPECT_TRUE(html.Str().Contains("Storage Groups")) << html.Str();
+    EXPECT_TRUE(html.Str().Contains("<td>FAST_SHARD_STORAGE_QUORUM_MIRROR</td>")) << html.Str();
+    for (ui32 i = 1; i <= 3; ++i) {
+        EXPECT_TRUE(
+            html.Str().Contains("<td>host-" + ToString(i) + "</td>"))
+            << html.Str();
+        EXPECT_TRUE(
+            html.Str().Contains("<td>" + ToString(29900 + i) + "</td>"))
+            << html.Str();
+        EXPECT_TRUE(
+            html.Str().Contains("<td>device-" + ToString(i) + "</td>"))
+            << html.Str();
+    }
+
+    //
+    // Every template variable must have been substituted.
+    //
+
+    EXPECT_FALSE(html.Str().Contains("{{")) << html.Str();
+}
+
+TEST(HashTableIndexShardLayoutTest, RejectsLayoutChange)
+{
+    TStorageFixture fx;
+
+    auto shard = CreateHashTableIndexFileSystemShard(
+        "fs0",
+        ShardNo,
+        1 /* generation */,
+        fx.Group,
+        fx.Config);
+
+    NCloud::NProto::NFastShard::TFastShardConfig config;
+    *config.MutablePersistentConfig() = fx.Config;
+    EXPECT_EQ(S_OK, shard->ValidateConfigUpdate(config, config).GetCode());
+
+    auto nodes = config;
+    nodes.MutablePersistentConfig()->SetNodesPerGroup(NodesPerGroup / 2);
+    EXPECT_EQ(E_ARGUMENT, shard->ValidateConfigUpdate(config, nodes).GetCode());
+
+    auto capacity = config;
+    capacity.MutablePersistentConfig()->SetExpectedGroupCapacity(128_MB);
+    EXPECT_EQ(E_ARGUMENT, shard->ValidateConfigUpdate(config, capacity).GetCode());
+}
+
+TEST(StorageGroupFactoryTest, ChecksDeviceCount)
+{
+    NCloud::NProto::NFastShard::TPersistentFastShardConfig config;
+    EXPECT_EQ(
+        E_ARGUMENT,
+        CreateStorageGroup("fs0", config).GetError().GetCode());
+
+    // A non-replicated group takes exactly one device.
+    auto* group = config.AddStorageGroups();
+    group->SetType(NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL);
+    for (const ui32 code: {E_ARGUMENT, S_OK, E_ARGUMENT}) {
+        const auto result = CreateStorageGroup("fs0", config);
+        EXPECT_EQ(code, result.GetError().GetCode())
+            << group->DevicesSize() << " devices";
+
+        auto* device = group->AddDevices();
+        device->SetHost("localhost");
+        device->SetPort(29900 + group->DevicesSize());
+        device->SetDeviceId("device");
+    }
+
+    // A quorum group takes any number of them.
+    group->SetType(
+        NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_QUORUM_MIRROR);
+    EXPECT_EQ(S_OK, CreateStorageGroup("fs0", config).GetError().GetCode());
+}

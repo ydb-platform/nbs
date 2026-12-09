@@ -12,6 +12,7 @@ SRCS(
     multi_zone_client.go
     session.go
     testing_client.go
+    volume_link.go
 )
 
 END()
@@ -23,4 +24,5 @@ RECURSE(
 RECURSE_FOR_TESTS(
     mocks
     tests
+    ut
 )

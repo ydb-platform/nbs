@@ -337,8 +337,8 @@ struct TTestVerbs
 
         if (TestContext->PostSend) {
             TestContext->PostSend(qp, wr);
-            return;
         }
+        ++TestContext->PostSendCounter;
     }
 
     void PostRecv(ibv_qp* qp, ibv_recv_wr* wr) override

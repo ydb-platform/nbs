@@ -1,8 +1,8 @@
 #include "volume_actor.h"
 
 #include <cloud/blockstore/libs/storage/api/service.h>
-#include <cloud/blockstore/libs/storage/api/volume_throttling_manager.h>
 #include <cloud/blockstore/libs/storage/api/volume.h>
+#include <cloud/blockstore/libs/storage/api/volume_throttling_manager.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/model/volume_label.h>
 #include <cloud/blockstore/libs/storage/volume/model/volume_throttling_policy.h>
@@ -13,6 +13,8 @@
 #include <contrib/ydb/library/actors/testlib/test_runtime.h>
 
 #include <library/cpp/testing/unittest/registar.h>
+
+#include <util/generic/maybe.h>
 
 #include <utility>
 
@@ -76,16 +78,17 @@ NProto::TVolumeThrottlingRule CreateFilterRule(
 TVolumeClient CreateVolume(
     TTestActorRuntime& runtime,
     const TString& disk = diskId,
-    NProto::EStorageMediaKind media = NProto::STORAGE_MEDIA_HDD)
+    NProto::EStorageMediaKind media = NProto::STORAGE_MEDIA_HDD,
+    bool baseProfileThrottlingEnabled = true)
 {
     TVolumeClient volume(runtime);
     volume.UpdateVolumeConfig(
-        MaxBandwidth,   // maxBandwidth
-        MaxIops,        // maxIops
-        100,            // burstPercentage
-        100,            // maxPostponedWeight
-        true,           // throttlingEnabled
-        1,              // version
+        MaxBandwidth,                   // maxBandwidth
+        MaxIops,                        // maxIops
+        100,                            // burstPercentage
+        100,                            // maxPostponedWeight
+        baseProfileThrottlingEnabled,   // throttlingEnabled
+        1,                              // version
         media,
         2048,       // block count per partition
         disk,       // diskId
@@ -113,12 +116,15 @@ void SendThrottlingConfig(
     ui32 version,
     const TVector<NProto::TVolumeThrottlingRule>& rules)
 {
+    auto config = std::make_shared<NProto::TVolumeThrottlingConfig>();
+    config->SetVersion(version);
+    for (const auto& rule: rules) {
+        *config->AddRules() = rule;
+    }
+
     auto notification = std::make_unique<
         TEvVolumeThrottlingManager::TEvVolumeThrottlingConfigNotification>();
-    notification->Config.SetVersion(version);
-    for (const auto& rule: rules) {
-        *notification->Config.AddRules() = rule;
-    }
+    notification->Config = std::move(config);
     volume.SendToPipe(std::move(notification));
 }
 
@@ -195,6 +201,97 @@ Y_UNIT_TEST_SUITE(TVolumeActorUpdateThrottlingConfigTest)
             MaxBandwidth * readBwCoef,
             policy.GetMaxReadBandwidth());
         UNIT_ASSERT_VALUES_EQUAL(MaxBandwidth, policy.GetMaxWriteBandwidth());
+    }
+
+    void DoShouldReportThrottlingEnabledFromVolumeAndNodeConfig(
+        NProto::EStorageMediaKind mediaKind,
+        bool volumeEnabled,
+        bool nodeEnabled)
+    {
+        // Give the other media type the opposite gate to check which
+        // node setting controls this volume.
+        const bool isSsd = mediaKind == NProto::STORAGE_MEDIA_SSD;
+
+        NProto::TStorageServiceConfig storageConfig;
+        storageConfig.SetThrottlingEnabled(isSsd ? !nodeEnabled : nodeEnabled);
+        storageConfig.SetThrottlingEnabledSSD(
+            isSsd ? nodeEnabled : !nodeEnabled);
+        storageConfig.SetMaxThrottlerDelay(1);
+
+        auto runtime = PrepareTestActorRuntime(storageConfig);
+        auto volume = CreateVolume(*runtime, diskId, mediaKind, volumeEnabled);
+        auto clientInfo = CreateVolumeClientInfo(
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_LOCAL,
+            0);
+
+        volume.AddClient(clientInfo);
+
+        ui32 version = 0;
+        for (const auto ruleEnabled:
+             {TMaybe<bool>{}, TMaybe<bool>{false}, TMaybe<bool>{true}})
+        {
+            // Apply each flag state without changing the saved volume profile.
+            auto rule = CreateSpecificDisksRule({diskId}, 0.5);
+            if (ruleEnabled) {
+                rule.MutableCoefficients()->SetThrottlingEnabled(*ruleEnabled);
+            }
+            SendThrottlingConfig(volume, ++version, {rule});
+
+            // Check the effective flag, requested rule and scaled limits.
+            const bool expectedEnabled =
+                ruleEnabled.GetOrElse(volumeEnabled) && nodeEnabled;
+            const auto response = volume.StatVolume();
+            const auto& info = response->Record.GetVolatileThrottlingInfo();
+            UNIT_ASSERT_VALUES_EQUAL(
+                volumeEnabled,
+                response->Record.GetVolume()
+                    .GetPerformanceProfile()
+                    .GetThrottlingEnabled());
+            UNIT_ASSERT_VALUES_EQUAL(
+                ruleEnabled.Defined(),
+                info.GetAppliedRule().GetCoefficients().HasThrottlingEnabled());
+            UNIT_ASSERT_VALUES_EQUAL(
+                ruleEnabled.GetOrElse(false),
+                info.GetAppliedRule().GetCoefficients().GetThrottlingEnabled());
+            UNIT_ASSERT_VALUES_EQUAL(
+                expectedEnabled,
+                info.GetActualPerformanceProfile().GetThrottlingEnabled());
+            UNIT_ASSERT_VALUES_EQUAL(
+                MaxBandwidth / 2,
+                info.GetActualPerformanceProfile().GetMaxReadBandwidth());
+
+            // Exceed the delay limit to reject throttled reads immediately.
+            // Complete the same read when throttling is disabled.
+            volume.SendReadBlocksRequest(
+                TBlockRange64::MakeOneBlock(0),
+                clientInfo.GetClientId());
+            const auto readResponse = volume.RecvReadBlocksResponse();
+            UNIT_ASSERT_VALUES_EQUAL(
+                expectedEnabled ? E_BS_THROTTLED : S_OK,
+                readResponse->GetStatus());
+        }
+    }
+
+    // Verify that StatVolume and I/O use the effective profile flag with node
+    // permissions, inheriting the base flag when the rule omits it.
+    Y_UNIT_TEST(ShouldReportThrottlingEnabledFromVolumeAndNodeConfig)
+    {
+        for (const auto mediaKind:
+             {NProto::STORAGE_MEDIA_HDD, NProto::STORAGE_MEDIA_SSD})
+        {
+            for (const auto& [volumeEnabled, nodeEnabled]:
+                 {std::pair{true, true},
+                  std::pair{true, false},
+                  std::pair{false, true},
+                  std::pair{false, false}})
+            {
+                DoShouldReportThrottlingEnabledFromVolumeAndNodeConfig(
+                    mediaKind,
+                    volumeEnabled,
+                    nodeEnabled);
+            }
+        }
     }
 
     // Check that changing CloudId or FolderId lets a repeated configuration
@@ -407,28 +504,28 @@ Y_UNIT_TEST_SUITE(TVolumeActorUpdateThrottlingConfigTest)
             policy.GetMaxReadBandwidth());
     }
 
-    Y_UNIT_TEST(ShouldApplyLastMatchingFilterRule)
+    Y_UNIT_TEST(ShouldApplyFirstMatchingFilterRule)
     {
         auto runtime = PrepareTestActorRuntime();
         TVolumeClient volume = CreateVolume(*runtime);
 
-        // Send multiple matching filter rules - last (ruleB) should win
+        // Place a narrow filter before a broader matching fallback.
         ui32 version = 1;
         double readBwCoef = 0.5;
         auto ruleA = CreateFilterRule(
             {cloudId},
             {folderId},
             {NProto::STORAGE_MEDIA_HDD},
-            0.3);
+            readBwCoef);
         auto ruleB = CreateFilterRule(
             {cloudId},
-            {folderId},
-            {NProto::STORAGE_MEDIA_HDD},
-            readBwCoef);
+            {},
+            {},
+            0.3);
         SendThrottlingConfig(volume, version, {ruleA, ruleB});
         runtime->DispatchEvents({}, TDuration::Seconds(1));
 
-        // Verify last matching rule applied
+        // Verify that a later matching filter cannot replace the first one.
         const auto& throttlingInfo = GetVolatileThrottlingInfo(volume);
         UNIT_ASSERT_VALUES_EQUAL(version, throttlingInfo.GetVersion());
 
@@ -487,6 +584,28 @@ Y_UNIT_TEST_SUITE(TVolumeActorUpdateThrottlingConfigTest)
 
         const auto& policy = throttlingInfo.GetActualPerformanceProfile();
         UNIT_ASSERT_VALUES_EQUAL(MaxBandwidth, policy.GetMaxReadBandwidth());
+    }
+
+    // Verify that the first matching VolumeThrottling Disks rule wins when
+    // multiple rules include the same disk.
+    Y_UNIT_TEST(ShouldApplyFirstMatchingDiskRule)
+    {
+        auto runtime = PrepareTestActorRuntime();
+        TVolumeClient volume = CreateVolume(*runtime);
+
+        // Send a rule for one disk followed by a rule for a group including it.
+        SendThrottlingConfig(
+            volume,
+            1,
+            {CreateSpecificDisksRule({diskId}, 0.5),
+             CreateSpecificDisksRule({diskId, otherDiskId}, 0.3)});
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+
+        // Check that Volume uses the first rule and its bandwidth coefficient.
+        const auto info = GetVolatileThrottlingInfo(volume);
+        UNIT_ASSERT_VALUES_EQUAL(
+            MaxBandwidth * 0.5,
+            info.GetActualPerformanceProfile().GetMaxReadBandwidth());
     }
 }
 

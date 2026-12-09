@@ -56,10 +56,36 @@ format_disk() {
 setup_remote_disk_agent() {
     if [ -z "$1" ]; then echo "Agent number is required"; exit 1; fi
 
-    truncate -s  1G "$BIN_DIR/data/remote$1-1024-1.bin"
-    truncate -s  1G "$BIN_DIR/data/remote$1-1024-2.bin"
-    truncate -s  1G "$BIN_DIR/data/remote$1-1024-3.bin"
-    truncate -s  1G "$BIN_DIR/data/remote$1-1024-4.bin"
+    local device device_file offset size_config
+    local file_devices=""
+    local slice_size=$((1024 * 1024 * 1024))
+
+    local split_file="$BIN_DIR/data/remote$1-1024-split.bin"
+    if [[ ${NBS_EXAMPLE_SPLIT_DEVICE:-1} == 1 ]]; then
+        truncate -s 4G "$split_file"
+    fi
+
+    for device in 1 2 3 4; do
+        size_config=""
+        if [[ ${NBS_EXAMPLE_SPLIT_DEVICE:-1} == 1 ]]; then
+            device_file="$split_file"
+            offset=$(( (device - 1) * slice_size ))
+            size_config=$'\n'"    Offset: $offset"$'\n'"    FileSize: $slice_size"
+        else
+            device_file="$BIN_DIR/data/remote$1-1024-$device.bin"
+            truncate -s 1G "$device_file"
+        fi
+
+        file_devices+=$(cat <<EOF
+FileDevices: {
+    Path: "$device_file"
+    DeviceId: "remote$1-1024-$device"
+    BlockSize: 4096$size_config
+}
+EOF
+)
+        file_devices+=$'\n\n'
+    done
 
     cat > $BIN_DIR/nbs/nbs-disk-agent-$1.txt <<EOF
 AgentId: "remote$1.cloud-example.net"
@@ -69,30 +95,7 @@ Backend: DISK_AGENT_BACKEND_AIO
 AcquireRequired: true
 JournalledDeviceTcpServerListenAddress: "localhost:$(( JOURNAL_PORT + $1 ))"
 
-FileDevices: {
-    Path: "$BIN_DIR/data/remote$1-1024-1.bin"
-    DeviceId: "remote$1-1024-1"
-    BlockSize: 4096
-}
-
-FileDevices: {
-    Path: "$BIN_DIR/data/remote$1-1024-2.bin"
-    DeviceId: "remote$1-1024-2"
-    BlockSize: 4096
-}
-
-FileDevices: {
-    Path: "$BIN_DIR/data/remote$1-1024-3.bin"
-    DeviceId: "remote$1-1024-3"
-    BlockSize: 4096
-}
-
-FileDevices: {
-    Path: "$BIN_DIR/data/remote$1-1024-4.bin"
-    DeviceId: "remote$1-1024-4"
-    BlockSize: 4096
-}
-
+${file_devices}
 ThrottlingConfig: {
     InfraThrottlingConfigPath: "nbs/nbs-throttling.json"
     DefaultNetworkMbitThroughput: 100
@@ -170,46 +173,22 @@ EOF
 setup_nonrepl_disk_registry() {
 
     setup_local_disk_agent
-    setup_remote_disk_agent 1
-    setup_remote_disk_agent 2
-    setup_remote_disk_agent 3
-    setup_remote_disk_agent 4
+    local agent device
+    local known_remote_agents=""
+    for agent in 1 2 3 4; do
+        setup_remote_disk_agent "$agent"
+        known_remote_agents+=$'KnownAgents {\n'
+        known_remote_agents+="    AgentId: \"remote$agent.cloud-example.net\""$'\n'
+        for device in 1 2 3 4; do
+            known_remote_agents+="    Devices: \"remote$agent-1024-$device\""$'\n'
+        done
+        known_remote_agents+=$'}\n\n'
+    done
 
     cat > "$BIN_DIR"/nbs/nbs-disk-registry.txt <<EOF
 IgnoreVersion: true
 
-KnownAgents {
-    AgentId: "remote1.cloud-example.net"
-    Devices: "remote1-1024-1"
-    Devices: "remote1-1024-2"
-    Devices: "remote1-1024-3"
-    Devices: "remote1-1024-4"
-}
-
-KnownAgents {
-    AgentId: "remote2.cloud-example.net"
-    Devices: "remote2-1024-1"
-    Devices: "remote2-1024-2"
-    Devices: "remote2-1024-3"
-    Devices: "remote2-1024-4"
-}
-
-KnownAgents {
-    AgentId: "remote3.cloud-example.net"
-    Devices: "remote3-1024-1"
-    Devices: "remote3-1024-2"
-    Devices: "remote3-1024-3"
-    Devices: "remote3-1024-4"
-}
-
-KnownAgents {
-    AgentId: "remote4.cloud-example.net"
-    Devices: "remote4-1024-1"
-    Devices: "remote4-1024-2"
-    Devices: "remote4-1024-3"
-    Devices: "remote4-1024-4"
-}
-
+${known_remote_agents}
 KnownAgents {
     AgentId: "$LOCALHOST"
     Devices: "local-1024-1"

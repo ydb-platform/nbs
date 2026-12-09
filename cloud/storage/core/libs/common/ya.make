@@ -18,6 +18,7 @@ SRCS(
     concurrent_queue.cpp
     connection_handler.cpp
     context.cpp
+    cpu_topology.cpp
     disjoint_interval_map.cpp
     error.cpp
     file_io_service.cpp

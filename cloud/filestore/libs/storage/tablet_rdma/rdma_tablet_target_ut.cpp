@@ -10,6 +10,7 @@
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/storage/core/libs/common/block_data_ref.h>
+#include <cloud/storage/core/libs/common/ip_address.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/rdma/iface/protobuf.h>
 #include <cloud/storage/core/libs/rdma/iface/server.h>
@@ -316,6 +317,29 @@ Y_UNIT_TEST_SUITE(TRdmaTabletTargetTest)
 
         endpoint = GetRdmaTabletEndpoint(config);
         UNIT_ASSERT_VALUES_EQUAL("192.168.0.101", endpoint.GetHost());
+        UNIT_ASSERT_VALUES_EQUAL(10022, endpoint.GetPort());
+    }
+
+    Y_UNIT_TEST(ShouldReturnSourceInterfaceAddressForClients)
+    {
+        NProto::TRdmaConfig config;
+        auto* listen = config.MutableTarget()->MutableEndpoint();
+        listen->SetHost("192.168.0.101");
+        listen->SetPort(10022);
+
+        config.MutableServer()->SetSourceInterface("no-such-interface");
+
+        auto endpoint = GetRdmaTabletEndpoint(config);
+        UNIT_ASSERT_VALUES_EQUAL("192.168.0.101", endpoint.GetHost());
+        UNIT_ASSERT_VALUES_EQUAL(10022, endpoint.GetPort());
+
+        const auto address = FindInterfaceAddress("lo");
+        UNIT_ASSERT(address);
+
+        config.MutableServer()->SetSourceInterface("lo");
+
+        endpoint = GetRdmaTabletEndpoint(config);
+        UNIT_ASSERT_VALUES_EQUAL(address, endpoint.GetHost());
         UNIT_ASSERT_VALUES_EQUAL(10022, endpoint.GetPort());
     }
 

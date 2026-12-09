@@ -28,12 +28,12 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-ui64 PageCountOf(const TPageRange& range)
+ui64 PageCountOf(const TPageRangeView& view)
 {
-    return range.Pages.size();
+    return view.Pages.size();
 }
 
-ui64 PageCountOf(const TPageRangeView& view)
+ui64 PageCountOf(const TConstPageRangeView& view)
 {
     return view.Pages.size();
 }
@@ -43,12 +43,12 @@ ui64 PageCountOf(const TPageMapping& mapping)
     return mapping.Location.PageCount;
 }
 
-ui64 FirstPageNoOf(const TPageRange& range)
+ui64 FirstPageNoOf(const TPageRangeView& view)
 {
-    return range.FirstPageNo;
+    return view.FirstPageNo;
 }
 
-ui64 FirstPageNoOf(const TPageRangeView& view)
+ui64 FirstPageNoOf(const TConstPageRangeView& view)
 {
     return view.FirstPageNo;
 }
@@ -225,35 +225,20 @@ NProto::TError FillPageRanges(
     return {};
 }
 
-TVector<TPageRangeRef> GetPageRangeRefs(const TVector<TPageRange>& ranges)
-{
-    TVector<TPageRangeRef> rangeRefs;
-    rangeRefs.reserve(ranges.size());
-
-    for (const auto& range: ranges) {
-        rangeRefs.push_back(
-            {.FirstPageNo = range.FirstPageNo,
-             .PageCount = range.Pages.size()});
-    }
-
-    return rangeRefs;
-}
-
-// Moves the pages out of the ranges, in the order of the ranges.
-TVector<TBuffer> ExtractPages(TVector<TPageRange> ranges)
+// Returns the pages of the ranges as one list, in the order of the ranges.
+TVector<TArrayRef<const char>> GetPages(
+    const TVector<TConstPageRangeView>& ranges)
 {
     size_t pageCount = 0;
     for (const auto& range: ranges) {
         pageCount += range.Pages.size();
     }
 
-    TVector<TBuffer> pages;
+    TVector<TArrayRef<const char>> pages;
     pages.reserve(pageCount);
 
-    for (auto& range: ranges) {
-        for (auto& page: range.Pages) {
-            pages.push_back(std::move(page));
-        }
+    for (const auto& range: ranges) {
+        pages.insert(pages.end(), range.Pages.begin(), range.Pages.end());
     }
 
     return pages;
@@ -367,6 +352,7 @@ private:
     const IDevicePageStorePtr DataStore;
     const TString DeviceUUID;
     const ui64 DevicePageCount;
+    const ui32 PageSize;
 
     TLog Log;
 
@@ -387,13 +373,14 @@ public:
         IKeyBufferStorePtr metaStore,
         IDevicePageStorePtr dataStore,
         TString deviceUUID,
-        ui64 devicePageCount);
+        ui64 devicePageCount,
+        ui32 pageSize);
 
     // Restores the journal state and returns lsn of the last indexed record
     [[nodiscard]] TResultOrError<ui64> Restore() override;
 
     [[nodiscard]] TFuture<NProto::TError> Write(
-        TVector<TPageRange> ranges,
+        TVector<TConstPageRangeView> ranges,
         ui64 lsn,
         ui64 prevLsn) override;
 
@@ -425,11 +412,9 @@ private:
 
     NProto::TError ValidateRecordPages(const TLogRecord& record, ui64 ackedLsn);
 
-    TResultOrError<ui32> ReadPagesCrc(const TLogRecord& record);
-
     TFuture<NProto::TError> WriteLogRecord(
         TLogRecord& record,
-        TVector<TPageRange> ranges);
+        TVector<TConstPageRangeView> ranges);
 
     void OnWriteLogRecord(NProto::TError error, TLogRecord& record);
 
@@ -437,14 +422,10 @@ private:
 
     void IndexChainedRecords();
 
-    static TResultOrError<ui64> OnRead(
-        const TVector<TPageRangeView>& journalViews,
-        ui64 lastIndexedLsn,
-        const TResultOrError<TVector<TBuffer>>& buffersOrError);
-
-    NProto::TError ReadPageRanges(
-        const TVector<TPageMapping>& mappings,
-        TVector<TPageRange>* ranges) const;
+    // Reads the pages at |locations| of the data store into new buffers -
+    // one buffer per page, in the order of the locations. Waits for the read.
+    TResultOrError<TVector<TBuffer>> ReadLocations(
+        const TVector<TPageRangeRef>& locations) const;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -455,13 +436,15 @@ TJournal::TJournal(
     IKeyBufferStorePtr metaStore,
     IDevicePageStorePtr dataStore,
     TString deviceUUID,
-    ui64 devicePageCount)
+    ui64 devicePageCount,
+    ui32 pageSize)
     : Logging(std::move(logging))
     , Executor(std::move(executor))
     , MetaStore(std::move(metaStore))
     , DataStore(std::move(dataStore))
     , DeviceUUID(std::move(deviceUUID))
     , DevicePageCount(devicePageCount)
+    , PageSize(pageSize)
     , Log(Logging->CreateLog("BLOCKSTORE_JOURNALLED_DEVICE"))
 {}
 
@@ -679,16 +662,16 @@ NProto::TError TJournal::ValidateRecordPages(
         return {};
     }
 
-    auto crcOrError = ReadPagesCrc(record);
-    if (HasError(crcOrError)) {
-        const auto& error = crcOrError.GetError();
+    auto response = ReadLocations(GetLocations(record.PageMappings));
+    if (HasError(response)) {
+        const auto& error = response.GetError();
         return MakeError(
             error.GetCode(),
             TStringBuilder()
                 << "unable to read the pages back: " << error.GetMessage());
     }
 
-    const ui32 crc = crcOrError.GetResult();
+    const ui32 crc = CalculatePagesCrc(response.GetResult());
     if (crc != record.PagesCrc) {
         return MakeError(
             E_INVALID_STATE,
@@ -699,22 +682,25 @@ NProto::TError TJournal::ValidateRecordPages(
     return {};
 }
 
-TResultOrError<ui32> TJournal::ReadPagesCrc(const TLogRecord& record)
+TResultOrError<TVector<TBuffer>> TJournal::ReadLocations(
+    const TVector<TPageRangeRef>& locations) const
 {
-    auto locations = GetLocations(record.PageMappings);
+    // The buffers outlive the read: the fiber waits for it right here
+    TVector<TBuffer> buffers;
 
-    auto future = DataStore->Read(locations);
-    const auto& response = Executor->WaitFor(future);
+    auto future =
+        DataStore->Read(MakePageRangeViews(locations, PageSize, &buffers));
 
-    if (HasError(response)) {
-        return response.GetError();
+    const auto& error = Executor->WaitFor(future);
+    if (HasError(error)) {
+        return error;
     }
 
-    return CalculatePagesCrc(response.GetResult());
+    return buffers;
 }
 
 TFuture<NProto::TError> TJournal::Write(
-    TVector<TPageRange> ranges,
+    TVector<TConstPageRangeView> ranges,
     ui64 lsn,
     ui64 prevLsn)
 {
@@ -791,7 +777,7 @@ void TJournal::OnWriteLogRecord(NProto::TError error, TLogRecord& record)
 
 TFuture<NProto::TError> TJournal::WriteLogRecord(
     TLogRecord& record,
-    TVector<TPageRange> ranges)
+    TVector<TConstPageRangeView> ranges)
 {
     //
     // Allocate free journal pages for the pages of the request - they may be
@@ -799,8 +785,8 @@ TFuture<NProto::TError> TJournal::WriteLogRecord(
     // journal page
     //
 
-    auto requestPageRanges = GetPageRangeRefs(ranges);
-    auto pages = ExtractPages(std::move(ranges));
+    auto requestPageRanges = MakePageRangeRefs(ranges);
+    auto pages = GetPages(ranges);
 
     auto locations = DataStore->Allocate(pages.size());
     if (locations.empty() && !pages.empty()) {
@@ -970,39 +956,25 @@ TResultOrError<TJournalReadResult> TJournal::Read(
     // the caller can read the missing pages from the device at the same time
     //
 
-    auto future = DataStore->Read(GetLocations(lookup.Mappings));
+    auto future = DataStore->Read(std::move(journalViews));
 
     result.Future = future.Apply(
         [lsnBarrierGuard = std::move(lsnBarrierGuard),
-         journalViews = std::move(journalViews),
-         lastIndexedLsn = lookup.LastIndexedLsn](const auto& future)
+         lastIndexedLsn = lookup.LastIndexedLsn](const auto& future) -> TResult
         {
             // Release the flushed lsn when the read is done and not when the
             // callback object is destroyed, which can be much later
             auto guard = std::move(*lsnBarrierGuard);
 
-            return OnRead(journalViews, lastIndexedLsn, future.GetValue());
+            const auto& error = future.GetValue();
+            if (HasError(error)) {
+                return error;
+            }
+
+            return lastIndexedLsn;
         });
 
     return result;
-}
-
-TResultOrError<ui64> TJournal::OnRead(
-    const TVector<TPageRangeView>& journalViews,
-    ui64 lastIndexedLsn,
-    const TResultOrError<TVector<TBuffer>>& buffersOrError)
-{
-    if (HasError(buffersOrError)) {
-        return buffersOrError.GetError();
-    }
-
-    // The pages are in the order of the mappings, as the views are
-    auto error = CopyPages(buffersOrError.GetResult(), journalViews);
-    if (HasError(error)) {
-        return error;
-    }
-
-    return lastIndexedLsn;
 }
 
 TResultOrError<TJournalTail> TJournal::ReadTail(
@@ -1042,8 +1014,20 @@ TResultOrError<TJournalTail> TJournal::ReadTail(
         journalRecord.Lsn = record->Lsn;
         journalRecord.PrevLsn = record->PrevLsn;
 
-        auto error =
-            ReadPageRanges(record->PageMappings, &journalRecord.Ranges);
+        auto response = ReadLocations(GetLocations(record->PageMappings));
+        if (HasError(response)) {
+            return response.GetError();
+        }
+
+        auto buffers = response.ExtractResult();
+
+        size_t bufferCount = 0;
+        auto error = FillPageRanges(
+            record->PageMappings,
+            buffers,
+            0, /* firstBufferIndex */
+            &bufferCount,
+            &journalRecord.Ranges);
 
         if (HasError(error)) {
             return error;
@@ -1163,7 +1147,7 @@ TResultOrError<TJournalRecords> TJournal::GetRecordsToFlush(
     // for all the records, not one per record
     //
 
-    auto response = Executor->ExtractResponse(DataStore->Read(locations));
+    auto response = ReadLocations(locations);
     if (HasError(response)) {
         return response.GetError();
     }
@@ -1278,27 +1262,6 @@ NProto::TError TJournal::CleanupFlushedRecords()
     return result;
 }
 
-NProto::TError TJournal::ReadPageRanges(
-    const TVector<TPageMapping>& mappings,
-    TVector<TPageRange>* ranges) const
-{
-    auto response =
-        Executor->ExtractResponse(DataStore->Read(GetLocations(mappings)));
-    if (HasError(response)) {
-        return response.GetError();
-    }
-
-    auto buffers = response.ExtractResult();
-
-    size_t bufferCount = 0;
-    return FillPageRanges(
-        mappings,
-        buffers,
-        0, /* firstBufferIndex */
-        &bufferCount,
-        ranges);
-}
-
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1309,7 +1272,8 @@ IJournalPtr CreateJournal(
     IKeyBufferStorePtr metaStore,
     IDevicePageStorePtr dataStore,
     TString deviceUUID,
-    ui64 devicePageCount)
+    ui64 devicePageCount,
+    ui32 pageSize)
 {
     return std::make_shared<TJournal>(
         std::move(logging),
@@ -1317,7 +1281,8 @@ IJournalPtr CreateJournal(
         std::move(metaStore),
         std::move(dataStore),
         std::move(deviceUUID),
-        devicePageCount);
+        devicePageCount,
+        pageSize);
 }
 
 }   // namespace NCloud::NJournalled

@@ -250,7 +250,7 @@ private:
 
     void DestroySessions(const TActorContext& ctx);
     void HandleSessionDestroyed(
-        const TEvIndexTablet::TEvDestroySessionResponse::TPtr& ev,
+        const TEvIndexTablet::TEvDestroySessionInternalResponse::TPtr& ev,
         const TActorContext& ctx);
 
     void HandlePoisonPill(
@@ -289,8 +289,8 @@ void TCleanupSessionsActor::DestroySessions(const TActorContext& ctx)
             LogTag.c_str(),
             Sessions[i].GetSessionId().c_str());
 
-        auto request =
-            std::make_unique<TEvIndexTablet::TEvDestroySessionRequest>();
+        using TRequest = TEvIndexTablet::TEvDestroySessionInternalRequest;
+        auto request = std::make_unique<TRequest>();
 
         auto* headers = request->Record.MutableHeaders();
         headers->SetSessionId(Sessions[i].GetSessionId());
@@ -302,7 +302,7 @@ void TCleanupSessionsActor::DestroySessions(const TActorContext& ctx)
 }
 
 void TCleanupSessionsActor::HandleSessionDestroyed(
-    const TEvIndexTablet::TEvDestroySessionResponse::TPtr& ev,
+    const TEvIndexTablet::TEvDestroySessionInternalResponse::TPtr& ev,
     const TActorContext& ctx)
 {
     auto* msg = ev->Get();
@@ -353,7 +353,9 @@ STFUNC(TCleanupSessionsActor::StateWork)
     switch (ev->GetTypeRewrite()) {
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
 
-        HFunc(TEvIndexTablet::TEvDestroySessionResponse, HandleSessionDestroyed);
+        HFunc(
+            TEvIndexTablet::TEvDestroySessionInternalResponse,
+            HandleSessionDestroyed);
 
         default:
             HandleUnexpectedEvent(

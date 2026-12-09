@@ -231,6 +231,10 @@ func NewRWSession(
 	)
 }
 
+func WithLowPriorityBlobStorageIO(ctx context.Context) context.Context {
+	return nbs_client.WithLowPriorityBlobStorageIO(ctx)
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func (s *session) init(ctx context.Context) error {

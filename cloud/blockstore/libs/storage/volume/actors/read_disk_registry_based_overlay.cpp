@@ -21,25 +21,35 @@ bool operator < (const TRequest& lsv, const TRequest& rsv)
         && lsv.BlobMark.BlobOffset < rsv.BlobMark.BlobOffset;
 }
 
+struct TReadBlobRequest
+{
+    NKikimr::TLogoBlobID BlobId;
+    NActors::TActorId Proxy;
+    TVector<ui16> BlobOffsets;
+    ui32 GroupId = 0;
+    TBlobCompressionMetadata CompressionMetadata;
+};
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
 template <ReadRequest TMethod>
 TReadDiskRegistryBasedOverlayActor<TMethod>::TReadDiskRegistryBasedOverlayActor(
-        TRequestInfoPtr requestInfo,
-        TRequest originalRequest,
-        const TCompressedBitmap& usedBlocks,
-        TActorId volumeActorId,
-        TActorId partActorId,
-        ui64 volumeTabletId,
-        TString baseDiskId,
-        TString baseDiskCheckpointId,
-        ui32 blockSize,
-        EStorageAccessMode mode,
-        TDuration longRunningThreshold,
-        TChildLogTitle logTitle,
-        bool enableDataIntegrityValidation)
+    TRequestInfoPtr requestInfo,
+    TRequest originalRequest,
+    const TCompressedBitmap& usedBlocks,
+    TActorId volumeActorId,
+    TActorId partActorId,
+    ui64 volumeTabletId,
+    TString baseDiskId,
+    TString baseDiskCheckpointId,
+    ui32 blockSize,
+    EStorageAccessMode mode,
+    TDuration longRunningThreshold,
+    TChildLogTitle logTitle,
+    bool enableDataIntegrityValidation,
+    bool verifyBlobCompressionMetadata)
     : RequestInfo(std::move(requestInfo))
     , OriginalRequest(std::move(originalRequest))
     , VolumeActorId(volumeActorId)
@@ -51,6 +61,7 @@ TReadDiskRegistryBasedOverlayActor<TMethod>::TReadDiskRegistryBasedOverlayActor(
     , LongRunningThreshold(longRunningThreshold)
     , LogTitle(std::move(logTitle))
     , EnableDataIntegrityValidation(enableDataIntegrityValidation)
+    , VerifyBlobCompressionMetadata(verifyBlobCompressionMetadata)
     , Mode(mode)
     , BlockMarks(MakeUsedBlockMarks(
           usedBlocks,
@@ -213,6 +224,7 @@ void TReadDiskRegistryBasedOverlayActor<TMethod>::SendBaseDiskRequest(
     NCloud::Register<TDescribeBaseDiskBlocksActor>(
         ctx,
         requestInfo,
+        VolumeTabletId,
         BaseDiskId,
         BaseDiskCheckpointId,
         TBlockRange64::WithLength(
@@ -222,7 +234,8 @@ void TReadDiskRegistryBasedOverlayActor<TMethod>::SendBaseDiskRequest(
             BaseDiskRequest.GetStartIndex(),
             BaseDiskRequest.GetBlocksCount()),
         std::move(BlockMarks),
-        BlockSize);
+        BlockSize,
+        VerifyBlobCompressionMetadata);
 }
 
 template <ReadRequest TMethod>
@@ -363,51 +376,24 @@ void TReadDiskRegistryBasedOverlayActor<TMethod>::HandleDescribeBlocksCompleted(
         RequestInfo->Cookie,
         RequestInfo->CallContext);
 
-    auto currentRequest = std::make_unique<
-        TEvPartitionCommonPrivate::TEvReadBlobRequest>();
-    currentRequest->Deadline = TInstant::Max();
+    TReadBlobRequest currentRequest;
     TSgList currentSgList;
 
-    for (const auto& request: requests) {
-        const auto& requestRef = request.BlobMark;
-        const auto& dataRef = request.DataRef;
-
-        if (currentRequest->BlobId != requestRef.BlobId) {
-            if (currentRequest->BlobOffsets) {
-                ++RequestsInFlight;
-                currentRequest->Sglist = BaseDiskRequest.Sglist.Create(std::move(currentSgList));
-                NCloud::Register<TReadBlobActor>(
-                    ctx,
-                    requestInfo,
-                    TBase::SelfId(),
-                    VolumeActorId,
-                    VolumeTabletId,
-                    BlockSize,
-                    false,   // shouldCalculateChecksums
-                    Mode,
-                    std::move(currentRequest),
-                    LongRunningThreshold,
-                    0ull,
-                    false);   // passTraceIdToBlobstorage
-                currentRequest = std::make_unique<
-                    TEvPartitionCommonPrivate::TEvReadBlobRequest>();
-                currentRequest->Deadline = TInstant::Max();
-            }
-            currentRequest->BlobId = requestRef.BlobId;
-            currentRequest->Proxy = NKikimr::MakeBlobStorageProxyID(requestRef.BSGroupId);
-            currentRequest->GroupId = requestRef.BSGroupId;
-            currentRequest->CompressionMetadata = ExtractCompressionMetadata(
-                msg->BlobId2CompressionMetadata,
-                requestRef.BlobId);
-        }
-
-        currentRequest->BlobOffsets.push_back(requestRef.BlobOffset);
-        currentSgList.push_back(dataRef);
-    }
-
-    if (currentRequest->BlobOffsets) {
+    auto sendReadBlobRequest = [&](TReadBlobRequest&& request, TSgList&& sgList)
+    {
         ++RequestsInFlight;
-        currentRequest->Sglist = BaseDiskRequest.Sglist.Create(std::move(currentSgList));
+
+        auto event =
+            std::make_unique<TEvPartitionCommonPrivate::TEvReadBlobRequest>(
+                request.BlobId,
+                request.Proxy,
+                std::move(request.BlobOffsets),
+                BaseDiskRequest.Sglist.Create(std::move(sgList)),
+                request.GroupId,
+                NKikimrBlobStorage::FastRead,
+                TInstant::Max(),
+                false,
+                std::move(request.CompressionMetadata));
         NCloud::Register<TReadBlobActor>(
             ctx,
             requestInfo,
@@ -416,11 +402,59 @@ void TReadDiskRegistryBasedOverlayActor<TMethod>::HandleDescribeBlocksCompleted(
             VolumeTabletId,
             BlockSize,
             false,   // shouldCalculateChecksums
-            EStorageAccessMode::Default,
-            std::move(currentRequest),
+            Mode,
+            std::move(event),
             LongRunningThreshold,
             0ull,
             false);   // passTraceIdToBlobstorage
+    };
+
+    for (const auto& request: requests) {
+        const auto& requestRef = request.BlobMark;
+        const auto& dataRef = request.DataRef;
+
+        if (currentRequest.BlobId != requestRef.BlobId) {
+            if (currentRequest.BlobOffsets) {
+                sendReadBlobRequest(
+                    std::move(currentRequest),
+                    std::move(currentSgList));
+                // reset current request and sglist
+                currentRequest = TReadBlobRequest();
+                currentSgList.clear();
+            }
+            currentRequest.BlobId = requestRef.BlobId;
+            currentRequest.Proxy =
+                NKikimr::MakeBlobStorageProxyID(requestRef.BSGroupId);
+            currentRequest.GroupId = requestRef.BSGroupId;
+
+            auto it = msg->BlobId2CompressionMetadata.find(requestRef.BlobId);
+            const bool metadataKnown =
+                it != msg->BlobId2CompressionMetadata.end();
+            auto error = ValidateBlobCompressionMetadataPresence(
+                VerifyBlobCompressionMetadata,
+                VolumeTabletId,
+                requestRef.BlobId,
+                metadataKnown);
+            if (HasError(error)) {
+                ReplyAndDie(ctx, error);
+                return;
+            }
+
+            currentRequest.CompressionMetadata =
+                metadataKnown
+                    ? std::move(it->second)
+                    : TBlobCompressionMetadata{TNotCompressedBlobMarker{}};
+            msg->BlobId2CompressionMetadata.erase(it);
+        }
+
+        currentRequest.BlobOffsets.push_back(requestRef.BlobOffset);
+        currentSgList.push_back(dataRef);
+    }
+
+    if (currentRequest.BlobOffsets) {
+        sendReadBlobRequest(
+            std::move(currentRequest),
+            std::move(currentSgList));
     }
 }
 

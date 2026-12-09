@@ -232,6 +232,11 @@ void TFollowerDiskActor::OnMigrationError(const NActors::TActorContext& ctx)
     PersistFollowerState(ctx, newFollowerInfo);
 }
 
+bool TFollowerDiskActor::CopyOnlyOwnedOverlayBlocks() const
+{
+    return FollowerDiskInfo.CopyMode == TFollowerDiskInfo::ECopyMode::Overlay;
+}
+
 void TFollowerDiskActor::PersistFollowerState(
     const NActors::TActorContext& ctx,
     const TFollowerDiskInfo& newDiskInfo)

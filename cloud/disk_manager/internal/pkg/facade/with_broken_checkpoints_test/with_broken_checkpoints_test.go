@@ -14,6 +14,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/facade/testcommon"
 	sdk_client "github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client"
+	grpc_status "google.golang.org/grpc/status"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -203,6 +204,7 @@ func testCreateSnapshotOrImageFromDiskWithFailedShadowDisk(
 	time.Sleep(waitDuration)
 
 	// Disabling device of the shadow disk to enforce checkpoint status ERROR.
+	var disabledDeviceUUID string
 	for {
 		diskRegistryStateBackup, err := nbsClient.BackupDiskRegistryState(ctx)
 		require.NoError(t, err)
@@ -220,7 +222,8 @@ func testCreateSnapshotOrImageFromDiskWithFailedShadowDisk(
 
 		deviceUUIDs := shadowDisk.DeviceUUIDs
 		require.Equal(t, 1, len(deviceUUIDs))
-		agentID := diskRegistryStateBackup.GetAgentIDByDeviceUUID(deviceUUIDs[0])
+		disabledDeviceUUID = deviceUUIDs[0]
+		agentID := diskRegistryStateBackup.GetAgentIDByDeviceUUID(disabledDeviceUUID)
 		require.NotEmpty(t, agentID)
 
 		err = nbsClient.DisableDevices(ctx, agentID, deviceUUIDs, t.Name())
@@ -244,6 +247,14 @@ func testCreateSnapshotOrImageFromDiskWithFailedShadowDisk(
 		}
 
 		if shouldCancelOperation && strings.Contains(err.Error(), "Cancelled by client") {
+			return
+		}
+
+		// A read after the checkpoint enters ERROR can prefix the device failure
+		// with the checkpoint ID.
+		message := grpc_status.Convert(err).Message()
+		if strings.HasPrefix(message, "E_IO ") &&
+			strings.HasSuffix(message, "Devices ["+disabledDeviceUUID+"] are unavailable") {
 			return
 		}
 

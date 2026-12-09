@@ -2,6 +2,7 @@ LIBRARY(filestore-libs-storage-core)
 
 SRCS(
     blob_id.cpp
+    compressed_blob_read.cpp
     config.cpp
     cpu_timer.cpp
     helpers.cpp
@@ -17,12 +18,15 @@ SRCS(
 
 PEERDIR(
     cloud/filestore/config
+    cloud/filestore/libs/rdma
     cloud/filestore/libs/service
     cloud/filestore/private/api/protos
     cloud/filestore/public/api/protos
 
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/compression
     cloud/storage/core/libs/features
+    cloud/storage/core/libs/rdma/iface
 
     contrib/ydb/library/actors/core
     library/cpp/deprecated/atomic

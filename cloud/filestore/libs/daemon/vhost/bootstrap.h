@@ -74,12 +74,12 @@ private:
     void InitActorSystemPrerequisites() override;
     void InitComponents() override;
     void StartComponents() override;
+    bool IsFastShardRuntimeEnabled() const override;
     void StopComponents() override;
     void Drain() override;
 
 private:
     void InitLWTrace();
-    void InitConfig();
     void InitRdmaClient();
     void InitEndpoints();
     void InitNullEndpoints();

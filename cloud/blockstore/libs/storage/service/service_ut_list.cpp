@@ -1,5 +1,7 @@
 #include "service_ut.h"
 
+#include "service_events_private.h"
+
 #include <cloud/blockstore/config/storage.pb.h>
 #include <cloud/blockstore/libs/storage/api/ss_proxy.h>
 
@@ -11,8 +13,103 @@ using namespace NActors;
 
 ////////////////////////////////////////////////////////////////////////////////
 
+namespace {
+
+// Request all local actors, even without clients mounted through ServiceActor.
+auto ListLocalVolumeActors(TServiceClient& service)
+{
+    service.SendRequest(
+        MakeStorageServiceId(),
+        std::make_unique<TEvServicePrivate::TEvListLocalVolumeActorsRequest>());
+    return service.RecvResponse<
+        TEvServicePrivate::TEvListLocalVolumeActorsResponse>();
+}
+
+}   // namespace
+
 Y_UNIT_TEST_SUITE(TServiceListVolumesTest)
 {
+    // Verify that actors without clients mounted through ServiceActor appear
+    // once across disk IDs, and a replaced actor's unregister preserves its
+    // replacement's registration.
+    Y_UNIT_TEST(ShouldListRegisteredLocalVolumeActors)
+    {
+        // Register one actor for two disk IDs without mounting clients.
+        TTestEnv env;
+        const auto nodeIdx = SetupTestEnv(env);
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
+        TServiceClient oldVolume(runtime, nodeIdx);
+        TServiceClient newVolume(runtime, nodeIdx);
+        for (const auto& diskId: {"volume", "shadow"}) {
+            oldVolume.SendRequest(
+                MakeStorageServiceId(),
+                std::make_unique<TEvService::TEvRegisterVolume>(
+                    diskId, 1, NProto::TVolume{}));
+        }
+        auto response = ListLocalVolumeActors(service);
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Volumes.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            oldVolume.GetSender(), response->Volumes[0].VolumeActor);
+        UNIT_ASSERT(!response->Volumes[0].HasLocalMountSession);
+
+        // Replace the actor registered for the primary disk and ignore the old
+        // actor's delayed unregister for that disk.
+        newVolume.SendRequest(
+            MakeStorageServiceId(),
+            std::make_unique<TEvService::TEvRegisterVolume>(
+                "volume", 1, NProto::TVolume{}));
+        oldVolume.SendRequest(
+            MakeStorageServiceId(),
+            std::make_unique<TEvService::TEvUnregisterVolume>("volume"));
+        response = ListLocalVolumeActors(service);
+        UNIT_ASSERT_VALUES_EQUAL(2, response->Volumes.size());
+
+        // Unregister the old actor's shadow disk; retain the new primary actor.
+        oldVolume.SendRequest(
+            MakeStorageServiceId(),
+            std::make_unique<TEvService::TEvUnregisterVolume>("shadow"));
+        response = ListLocalVolumeActors(service);
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Volumes.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            newVolume.GetSender(), response->Volumes[0].VolumeActor);
+
+        // Remove the last registration and exclude the actor from the list.
+        newVolume.SendRequest(
+            MakeStorageServiceId(),
+            std::make_unique<TEvService::TEvUnregisterVolume>("volume"));
+        UNIT_ASSERT(ListLocalVolumeActors(service)->Volumes.empty());
+    }
+
+    // Verify that an actor with clients mounted through ServiceActor keeps
+    // HasLocalMountSession when another disk alias has no mounted clients.
+    Y_UNIT_TEST(ShouldReportLocalMountSessionForRegisteredActor)
+    {
+        // Mount through ServiceActor and check the reported client mount state.
+        TTestEnv env;
+        const auto nodeIdx = SetupTestEnv(env);
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
+        service.CreateVolume();
+        service.MountVolume();
+        auto response = ListLocalVolumeActors(service);
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Volumes.size());
+        UNIT_ASSERT(response->Volumes[0].HasLocalMountSession);
+        const auto actorId = response->Volumes[0].VolumeActor;
+
+        // Register another disk ID for the actor without mounting clients.
+        runtime.Send(
+            new IEventHandle(
+                MakeStorageServiceId(), actorId,
+                new TEvService::TEvRegisterVolume(
+                    "shadow", 1, NProto::TVolume{})),
+            nodeIdx);
+        response = ListLocalVolumeActors(service);
+        UNIT_ASSERT_VALUES_EQUAL(1, response->Volumes.size());
+        UNIT_ASSERT_VALUES_EQUAL(actorId, response->Volumes[0].VolumeActor);
+        UNIT_ASSERT(response->Volumes[0].HasLocalMountSession);
+    }
+
     Y_UNIT_TEST(ShouldListVolumes)
     {
         TTestEnv env;

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go/aws"
+	aws_s3 "github.com/aws/aws-sdk-go/service/s3"
 	"github.com/golang/protobuf/proto"
 	"github.com/stretchr/testify/require"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
@@ -662,4 +664,53 @@ func TestS3ShouldLimitPutObjectAttemptsIncludingRetries(t *testing.T) {
 	// The throttle pause is the configured milliseconds, not the SDK
 	// default of 500 ms and more.
 	require.Less(t, elapsed, 400*time.Millisecond)
+}
+
+func TestProcessResultAndReturnDeletedKeys(t *testing.T) {
+	result := &aws_s3.DeleteObjectsOutput{
+		Deleted: []*aws_s3.DeletedObject{
+			{Key: aws.String("chunks/b")},
+			{Key: aws.String("chunks/a")},
+			{Key: aws.String("chunks/d")},
+		},
+		Errors: []*aws_s3.Error{
+			{Key: aws.String("chunks/c"), Code: aws.String("AccessDenied")},
+			// Listed as both deleted and failed: not confirmed.
+			{Key: aws.String("chunks/d"), Code: aws.String("InternalError")},
+		},
+	}
+	deleted, err := processResultAndReturnDeletedKeys(
+		result,
+		[]string{"chunks/a", "chunks/b", "chunks/c", "chunks/d"},
+	)
+	require.ErrorContains(t, err, "2 of 4 keys")
+	require.ErrorContains(t, err, "AccessDenied")
+	require.True(t, errors.Is(err, errors.NewEmptyRetriableError()))
+	require.Equal(t, []string{"chunks/a", "chunks/b"}, deleted)
+}
+
+func TestProcessResultAndReturnDeletedKeysWithoutConfirmation(t *testing.T) {
+	result := &aws_s3.DeleteObjectsOutput{
+		Deleted: []*aws_s3.DeletedObject{{Key: aws.String("chunks/a")}},
+	}
+	deleted, err := processResultAndReturnDeletedKeys(
+		result,
+		[]string{"chunks/a", "chunks/b"},
+	)
+	require.ErrorContains(t, err, "1 of 2 keys")
+	require.True(t, errors.Is(err, errors.NewEmptyRetriableError()))
+	require.Equal(t, []string{"chunks/a"}, deleted)
+}
+
+func TestDeleteObjectsChecksKeyCount(t *testing.T) {
+	ctx := context.Background()
+	client := &S3Client{}
+
+	deleted, err := client.DeleteObjects(ctx, "bucket", nil)
+	require.NoError(t, err)
+	require.Empty(t, deleted)
+
+	keys := make([]string, S3MaxDeleteObjectsKeys+1)
+	_, err = client.DeleteObjects(ctx, "bucket", keys)
+	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
 }

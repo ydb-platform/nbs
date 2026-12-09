@@ -2,6 +2,7 @@
 
 #include "public.h"
 
+#include <cloud/blockstore/libs/cells/iface/public.h>
 #include <cloud/blockstore/libs/kikimr/components.h>
 #include <cloud/blockstore/libs/kikimr/events.h>
 #include <cloud/blockstore/libs/storage/core/disk_counters.h>
@@ -249,21 +250,28 @@ struct TEvServicePrivate
     };
 
     //
-    // List mounted volumes
+    // List local Volume actors
     //
 
-    struct TListMountedVolumesRequest
+    // Request for all registered Volume actors running on this node.
+    struct TListLocalVolumeActorsRequest
     {
     };
 
-    struct TListMountedVolumesResponse
+    // List of registered local Volume actors, with one entry per actor.
+    struct TListLocalVolumeActorsResponse
     {
-        struct TMountedVolumeInfo
+        // Local Volume actor and its client mount state.
+        struct TLocalVolumeActorInfo
         {
-            TString DiskId;
+            // Local Volume actor registered for one or more disk IDs.
             NActors::TActorId VolumeActor;
+
+            bool HasLocalMountSession = false;
         };
-        TVector<TMountedVolumeInfo> MountedVolumes;
+
+        // Registered local actors, without duplicate actor IDs.
+        TVector<TLocalVolumeActorInfo> Volumes;
     };
 
     //
@@ -325,6 +333,20 @@ struct TEvServicePrivate
     };
 
     //
+    // InitializeCellInboundActivity request
+    //
+
+    struct TInitializeCellInboundActivity
+    {
+        std::shared_ptr<NCells::TCellInboundActivity> Activity;
+
+        explicit TInitializeCellInboundActivity(
+            std::shared_ptr<NCells::TCellInboundActivity> activity)
+            : Activity(std::move(activity))
+        {}
+    };
+
+    //
     // Events declaration
     //
 
@@ -350,11 +372,12 @@ struct TEvServicePrivate
         EvSyncManuallyPreemptedVolumesComplete,
         EvSelfPing,
         EvCreateEncryptionKeyResponse,
-        EvListMountedVolumesRequest,
-        EvListMountedVolumesResponse,
+        EvListLocalVolumeActorsRequest,
+        EvListLocalVolumeActorsResponse,
         EvReleaseVolumeToHiveRequest,
         EvReleaseVolumeToHiveResponse,
         EvGentlePreemptionRequestProcessed,
+        EvInitializeCellInboundActivity,
 
         EvEnd
     };
@@ -449,13 +472,13 @@ struct TEvServicePrivate
         TCreateEncryptionKeyResponse,
         EvCreateEncryptionKeyResponse>;
 
-    using TEvListMountedVolumesRequest = TResponseEvent<
-        TListMountedVolumesRequest,
-        EvListMountedVolumesRequest>;
+    using TEvListLocalVolumeActorsRequest = TRequestEvent<
+        TListLocalVolumeActorsRequest,
+        EvListLocalVolumeActorsRequest>;
 
-    using TEvListMountedVolumesResponse = TResponseEvent<
-        TListMountedVolumesResponse,
-        EvListMountedVolumesResponse>;
+    using TEvListLocalVolumeActorsResponse = TResponseEvent<
+        TListLocalVolumeActorsResponse,
+        EvListLocalVolumeActorsResponse>;
 
     using TEvReleaseVolumeToHiveRequest = TRequestEvent<
         TReleaseVolumeToHiveRequest,
@@ -468,6 +491,10 @@ struct TEvServicePrivate
     using TEvGentlePreemptionRequestProcessed = TResponseEvent<
         TGentlePreemptionRequestProcessed,
         EvGentlePreemptionRequestProcessed>;
+
+    using TEvInitializeCellInboundActivity = TRequestEvent<
+        TInitializeCellInboundActivity,
+        EvInitializeCellInboundActivity>;
 };
 
 }   // namespace NCloud::NBlockStore::NStorage

@@ -366,7 +366,9 @@ public:
         }
     }
 
-    TResultOrError<TPageRange> GeneratePage(TEntry entry, ui32 pageSize)
+    TResultOrError<TConstPageRangeView> GeneratePage(
+        TEntry entry,
+        ui32 pageSize)
     {
         auto pageManager = PageManager.lock();
         if (!pageManager) {
@@ -400,9 +402,16 @@ public:
         }
         NewPage.PageBuffer = result.ExtractResult();
 
-        TPageRange page;
+        //
+        // Point the range to the page buffer of the controller: the caller
+        // keeps the controller alive until the page is written
+        //
+
+        TConstPageRangeView page;
         page.FirstPageNo = NewPage.PageNo;
-        page.Pages.push_back(NewPage.PageBuffer);
+        page.Pages.emplace_back(
+            NewPage.PageBuffer.Data(),
+            NewPage.PageBuffer.Size());
         return page;
     }
 
@@ -476,7 +485,8 @@ public:
 
 private:
     TRestoreResult RestoreFromPages(
-        TVector<TFuture<TResultOrError<TVector<TBuffer>>>> futures);
+        const TVector<TFuture<NProto::TError>>& futures,
+        TVector<TBuffer> pages);
 
     using TSuperblockUpdate = std::function<bool(TSuperblock&)>;
 
@@ -538,20 +548,30 @@ TFuture<IKeyBufferStore::TRestoreResult> TDeviceKeyBufferStore::Restore()
 
     // the scan goes straight to the device - the page store knows
     // nothing about the pages before the restore
-    TVector<TFuture<TResultOrError<TVector<TBuffer>>>> futures;
+    TVector<TPageRangeRef> refs;
 
     for (ui64 offset = 0; offset < PageCount; offset += MaxPagesPerReadRequest)
     {
-        TPageRangeRef ref{
-            .FirstPageNo = offset,
-            .PageCount = Min(MaxPagesPerReadRequest, PageCount - offset)};
+        refs.push_back(
+            {.FirstPageNo = offset,
+             .PageCount = Min(MaxPagesPerReadRequest, PageCount - offset)});
+    }
 
-        futures.push_back(Device->ReadPages({ref}));
+    // the callback below owns the pages, so they outlive the reads
+    TVector<TBuffer> pages;
+    auto views = MakePageRangeViews(refs, PageSize, &pages);
+
+    TVector<TFuture<NProto::TError>> futures;
+    futures.reserve(views.size());
+
+    for (auto& view: views) {
+        futures.push_back(Device->ReadPages({std::move(view)}));
     }
 
     return WaitAll(futures).Apply(
         [weakSelf = weak_from_this(),
-         futures = std::move(futures)](const TFuture<void>&) mutable
+         futures = std::move(futures),
+         pages = std::move(pages)](const TFuture<void>&) mutable
         {
             auto self = weakSelf.lock();
             if (!self) {
@@ -559,7 +579,7 @@ TFuture<IKeyBufferStore::TRestoreResult> TDeviceKeyBufferStore::Restore()
                     MakeError(E_CANCELLED, "KeyBufferStore is destroyed"));
             }
 
-            return self->RestoreFromPages(std::move(futures));
+            return self->RestoreFromPages(futures, std::move(pages));
         });
 }
 
@@ -614,7 +634,7 @@ TResultOrError<TFuture<NProto::TError>> TDeviceKeyBufferStore::Write(
     }
     auto pageRange = result.ExtractResult();
 
-    TVector<TPageRange> ranges;
+    TVector<TConstPageRangeView> ranges;
     ranges.push_back(std::move(pageRange));
 
     return Device->WritePages(std::move(ranges))
@@ -736,17 +756,25 @@ TFuture<NProto::TError> TDeviceKeyBufferStore::DoWriteSuperblock(
         return MakeFuture(result.GetError());
     }
 
-    auto superblockPage = result.ExtractResult();
+    //
+    // Keep the page in the callback until the write is done: the range only
+    // points to it
+    //
 
-    TVector<TPageRange> ranges;
+    auto superblockPage =
+        std::make_shared<const TBuffer>(result.ExtractResult());
+
+    TVector<TConstPageRangeView> ranges;
     ranges.push_back({
         .FirstPageNo = slot,
-        .Pages = {std::move(superblockPage)},
+        .Pages = {{superblockPage->Data(), superblockPage->Size()}},
     });
 
     return Device->WritePages(std::move(ranges))
         .Apply(
-            [weakSelf = weak_from_this(), superblock = std::move(superblock)](
+            [weakSelf = weak_from_this(),
+             superblock = std::move(superblock),
+             superblockPage = std::move(superblockPage)](
                 const TFuture<NProto::TError>& future) mutable
             {
                 auto self = weakSelf.lock();
@@ -763,28 +791,14 @@ TFuture<NProto::TError> TDeviceKeyBufferStore::DoWriteSuperblock(
 }
 
 IKeyBufferStore::TRestoreResult TDeviceKeyBufferStore::RestoreFromPages(
-    TVector<TFuture<TResultOrError<TVector<TBuffer>>>> futures)
+    const TVector<TFuture<NProto::TError>>& futures,
+    TVector<TBuffer> pages)
 {
-    TVector<TBuffer> pages;
-    pages.reserve(PageCount);
-
-    for (auto& future: futures) {
-        auto result = UnsafeExtractValue(future);
-        if (HasError(result)) {
-            return TRestoreResult(result.GetError());
+    for (const auto& future: futures) {
+        const auto& error = future.GetValue();
+        if (HasError(error)) {
+            return TRestoreResult(error);
         }
-
-        auto readPages = result.ExtractResult();
-        for (auto& readPage: readPages) {
-            pages.emplace_back(std::move(readPage));
-        }
-    }
-
-    if (pages.size() != PageCount) {
-        return TRestoreResult(MakeError(
-            E_INVALID_STATE,
-            TStringBuilder() << "the device returned " << pages.size()
-                             << " pages, expected " << PageCount));
     }
 
     ui64 maxSeq = 0;

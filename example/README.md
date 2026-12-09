@@ -30,6 +30,12 @@ Setup recreates both cells' YDB disks; run it only when initializing a fresh sta
 
 `prepare_cells.py` generates the NBS cells configurations for both cells and
 the second cell's YDB/NBS configurations from the shared source files.
+Each remote agent uses one sparse 4 GiB backing file containing four logical
+devices of 1 GiB at offsets 0, 1 GiB, 2 GiB, and 3 GiB. The file appears as one
+`device=…` block in Disk Registry monitoring. The local agent uses three
+separate 1 GiB files. Set `NBS_EXAMPLE_SPLIT_DEVICE=0` during setup to use
+separate 1 GiB files for the remote agents as well.
+
 To regenerate these configurations without initializing disks or certificates:
 
 ```bash
@@ -96,12 +102,8 @@ creating nonreplicated or mirrored disks. Secure erase starts after a 30-second
 cooldown; device readiness is visible in Disk Registry monitoring.
 The agent monitoring ports are 9100–9104.
 
-The example preserves the source stand's experimental storage settings,
-including RDMA and disk-agent chaos injection. For deterministic debugging,
-disable `ChaosConfig` in `setup_cell.sh` before setup. On a host without RDMA,
-set `UseRdma` and `UseNonreplicatedRdmaActor` to `false` in
-`nbs/nbs-storage.txt` and `nbs/nbs-storage2.txt`, and disable the RDMA endpoints
-in `nbs/nbs-rdma.txt`.
+The example enables disk-agent chaos injection. For deterministic debugging,
+disable `ChaosConfig` in `setup_cell.sh` before setup.
 
 ## Create and attach disk
 Run the following command in a new tab to create new disk:
@@ -150,14 +152,24 @@ ssh -L 8766:localhost:8766 <vm_ip>
   it requires KVM and the QEMU binary and guest image from `buildall`.
   Add `--cell2` to use the second cell, its socket suffix, and its QMP/SSH ports.
 - `7-make-disks.sh` creates a selection of disks and placement groups in cell-1.
-  Add `--cell2` to create the same set in cell-2, with `-cell2` appended to
-  disk and placement-group names. It attempts all creations even if an earlier
-  command fails (for example, because a placement group already exists).
+  The set includes the empty SSD base `base0`, its `base-cp` checkpoint, and
+  `overlay0`. Add `--cell2` to create the same set in cell-2, with `-cell2`
+  appended to disk and placement-group names.
 - `8-attach-qemu.sh` opens an SSH session to the QEMU guest; pass a command to
   execute it, for example `./8-attach-qemu.sh 'lsblk; fio --version'`.
   Add `--cell2` for port 18679 instead of 8679; `QEMU_SSH_PORT` overrides
   either default. The script prepares and removes a private copy of the test key.
-- `copy_volume.py` exercises volume links to copy a volume.
+- `copy_volume.py` copies a volume using a volume link. By default, it creates
+  a fresh overlay target on the source's base disk and checkpoint when copying
+  an overlay. Use `--full-copy` to copy all blocks into a target without a base
+  disk. Run it from `example/`.
+
+  ```bash
+  python3 copy_volume.py --disk-id overlay0 --apply
+  python3 copy_volume.py --disk-id overlay0 --full-copy --apply
+  ```
+
+  Omit `--apply` to print the planned commands.
 - `cleanup.sh` removes generated configs, backups, and runtime symlinks. Stop all
   processes first. The persistent files in `$PERSISTENT_TMP_DIR` remain on disk.
 
@@ -253,9 +265,14 @@ QEMU's default socket is `/tmp/<diskid>.sock` in cell-1 and
 
 ## Verify intercell I/O over IC V2
 
-Generate the cells configuration with `python3 ./prepare_cells.py`. In `nbs/nbs-cells.txt`, `nbs/nbs-cells2.txt` and the two corresponding files under `cell2/nbs/`, set the peer's `Transport` to `CELL_DATA_TRANSPORT_ICV2`. Restart NBS in both cells to load the configuration.
+The generated cells configuration selects IC V2 for cross-cell I/O by default.
+Control requests use TLS gRPC. Data uses gRPC fallback while the IC V2 channel
+is unavailable.
 
-The first and second NBS nodes listen for IC V2 on `127.0.0.1` and `127.0.0.2`. Both nodes use port `29602` in cell-1 and `39602` in cell-2. The generated peer entry uses `localhost` so the stand also works with `--one-nbs`.
+The generator binds IC V2 to the host's resolved IPv4 address. The two NBS
+nodes use ports `29602` and `29622` in cell-1 and `39602` and `39622` in
+cell-2. Each peer entry points to the first node, which also works with
+`--one-nbs`.
 
 Create a dedicated test disk in each cell. Run QEMU in cell-1 with the disk from cell-2, and run QEMU in cell-2 with the disk from cell-1. For example, with `cell1-volume` and `cell2-volume` as the test disk IDs, start these commands in separate terminals.
 

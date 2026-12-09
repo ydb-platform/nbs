@@ -12,6 +12,7 @@
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
 #include <cloud/filestore/libs/storage/core/blob_id.h>
 #include <cloud/filestore/libs/storage/core/probes.h>
+#include <cloud/filestore/libs/storage/core/rdma_request.h>
 #include <cloud/filestore/libs/storage/model/block_buffer.h>
 #include <cloud/filestore/libs/storage/tablet/model/sparse_segment.h>
 
@@ -35,6 +36,14 @@ using namespace NActors;
 using namespace NKikimr;
 
 namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+// The largest expected size of a response header to a read sent over RDMA
+constexpr size_t MaxRdmaResponseHeaderBytes = 512;
+
+// The expected ratio of the described data to its metadata
+constexpr size_t DataToMetadataRatio = 32;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -73,6 +82,13 @@ struct TReadRequestContext
     const bool UseCustomReadDataResponseParser = false;
     const bool ZeroCopyReadEnabled = false;
 
+    // The tablet returns the data of ReadData as a payload, which is not
+    // supported over direct tablet RDMA.
+    const bool ExternalReadDataPayload;
+
+    // Empty if the tablet requests are to be sent through IndexTabletProxy.
+    const NCloud::NStorage::NRdma::IClientEndpointPtr RdmaEndpoint;
+
     TReadRequestContext(
         NProto::TReadDataRequest readRequest,
         TString logTag,
@@ -90,7 +106,9 @@ struct TReadRequestContext
         NCloud::NProto::EStorageMediaKind mediaKind,
         bool useTwoStageRead,
         bool useCustomReadDataResponseParser,
-        bool zeroCopyReadEnabled)
+        bool zeroCopyReadEnabled,
+        bool externalReadDataPayload,
+        NCloud::NStorage::NRdma::IClientEndpointPtr rdmaEndpoint)
         : ReadRequest(std::move(readRequest))
         , LogTag(std::move(logTag))
         , BlockSize(blockSize)
@@ -108,6 +126,8 @@ struct TReadRequestContext
         , UseTwoStageRead(useTwoStageRead)
         , UseCustomReadDataResponseParser(useCustomReadDataResponseParser)
         , ZeroCopyReadEnabled(zeroCopyReadEnabled)
+        , ExternalReadDataPayload(externalReadDataPayload)
+        , RdmaEndpoint(std::move(rdmaEndpoint))
     {}
 };
 
@@ -404,12 +424,19 @@ void TReadDataActor::DescribeData(const TActorContext& ctx)
         *request->Record.MutableHeaders()->MutableInternal()->MutableTrace(),
         state.MainInFlightRequest->CallContext->LWOrbit);
 
-    // forward request through tablet proxy
-    ctx.Send(
-        MakeIndexTabletProxyServiceId(),
-        request.release(),
-        0 /* flags */,
-        GetCookie(RequestGeneration, 0));
+    // "length" is a buffer for the case when the data comes in the fresh data
+    // ranges of the response. length/32 - buffer for metadata
+    const ui64 length = request->Record.GetLength();
+    const ui64 maxResponseBytes =
+        length + length / DataToMetadataRatio + MaxRdmaResponseHeaderBytes;
+
+    SendTabletRequest<TEvIndexTablet::TDescribeDataMethod>(
+        ctx,
+        state.RequestContext.RdmaEndpoint,
+        false /* skipRdma */,
+        std::move(request),
+        GetCookie(RequestGeneration, 0),
+        maxResponseBytes);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -887,14 +914,16 @@ void TReadDataActor::ReadData(
     state.RequestContext.ReadRequest.MutableIovecs()->Swap(
         request->Record.MutableIovecs());
     // Length should be preserved to validate payload size
-    state.RequestContext.ReadRequest.SetLength(request->Record.GetLength());
+    const ui64 length = request->Record.GetLength();
+    state.RequestContext.ReadRequest.SetLength(length);
 
-    // forward request through tablet proxy
-    ctx.Send(
-        MakeIndexTabletProxyServiceId(),
-        request.release(),
-        0 /* flags */,
-        GetCookie(RequestGeneration, 0));
+    SendTabletRequest<TEvService::TReadDataMethod>(
+        ctx,
+        state.RequestContext.RdmaEndpoint,
+        state.RequestContext.ExternalReadDataPayload /* skipRdma */,
+        std::move(request),
+        GetCookie(RequestGeneration, 0),
+        length + MaxRdmaResponseHeaderBytes);
 }
 
 NProto::TError TReadDataActor::ProcessExternalPayload(
@@ -1415,6 +1444,10 @@ void TStorageServiceActor::HandleReadData(
         filestore.GetFeatures().GetZeroCopyReadEnabled() &&
         !msg->Record.GetIovecs().empty();
 
+    auto rdmaEndpoint = RdmaEndpoints.Value(
+        msg->Record.GetFileSystemId(),
+        nullptr /* defaultValue */);
+
     TReadRequestContext context(
         std::move(msg->Record),
         filestore.GetFileSystemId(),
@@ -1435,7 +1468,9 @@ void TStorageServiceActor::HandleReadData(
         // with ExternalReadDataPayload
         filestore.GetFeatures().GetUseCustomReadDataResponseParser() &&
             !filestore.GetFeatures().GetExternalReadDataPayload(),
-        zeroCopyReadEnabled);
+        zeroCopyReadEnabled,
+        filestore.GetFeatures().GetExternalReadDataPayload(),
+        std::move(rdmaEndpoint));
 
     if (StorageConfig->GetPermanentReadWriteDataActorsEnabled()) {
         auto request = std::make_unique<TEvStartReadData>(std::move(context));

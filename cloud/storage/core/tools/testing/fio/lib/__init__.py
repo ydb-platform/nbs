@@ -302,17 +302,32 @@ def _lay_out_files(directory, name, jobs, size):
         _lay_out_file('{}/{}.{}.0'.format(directory, name, i), size)
 
 
+def _log_aio_usage(stage):
+    try:
+        with open("/proc/sys/fs/aio-nr") as current:
+            aio_nr = int(current.read())
+        with open("/proc/sys/fs/aio-max-nr") as maximum:
+            aio_max_nr = int(maximum.read())
+    except (IOError, ValueError) as error:
+        logger.debug("%s: unable to read Linux AIO usage: %s", stage, error)
+        return
+
+    logger.info(
+        "%s: fs.aio-nr=%d fs.aio-max-nr=%d available_slots=%d",
+        stage, aio_nr, aio_max_nr, max(0, aio_max_nr - aio_nr))
+
+
 def _execute_command(cmd, fail_on_errors):
     logger.info("execute " + " ".join(cmd))
+    _log_aio_usage("before fio")
     fio_artifacts = "./*.dat.*"
     try:
         ex = common.execute(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT)
-    except common.process.ExecutionError as e:
-        raise e
     finally:
+        _log_aio_usage("after fio")
         for filepath in glob.glob(fio_artifacts):
             shutil.copy(filepath, common.output_path())
 

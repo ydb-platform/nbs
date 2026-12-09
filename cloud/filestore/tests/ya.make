@@ -34,9 +34,11 @@ RECURSE_FOR_TESTS(
     loadtest
     profile_log
     range_id_hasher
+    rdma
     registration
     scheme_cache
     service
+    unconfirmed_writes_stale_attr
     update_certificates
     xfs_suite
 )

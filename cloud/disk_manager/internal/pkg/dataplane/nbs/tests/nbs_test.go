@@ -185,6 +185,7 @@ func TestChunkIndices(t *testing.T) {
 			false, // ignoreBaseDisk
 			false, // dontReadFromCheckpoint
 			0,     // maxSizeBytes, whole disk
+			false, // useLowPriorityBlobStorageReads
 		)
 		require.NoError(t, err)
 		defer source.Close(ctx)
@@ -319,6 +320,7 @@ func TestMaxSizeBytes(t *testing.T) {
 				false, // ignoreBaseDisk
 				false, // dontReadFromCheckpoint
 				tc.maxSizeBytes,
+				false, // useLowPriorityBlobStorageReads
 			)
 			require.NoError(t, err)
 			defer source.Close(ctx)
@@ -422,29 +424,34 @@ func TestReadWrite(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	source, err := nbs.NewDiskSource(
-		ctx,
-		client,
-		diskID,
-		"",    // proxyDiskID
-		false, // mountLocally
-		"",    // baseCheckpointID
-		"checkpoint",
-		nil, // encryption
-		chunkSize,
-		false, // duplicateChunkIndices
-		false, // ignoreBaseDisk
-		false, // dontReadFromCheckpoint
-		0,     // maxSizeBytes, whole disk
-	)
-	require.NoError(t, err)
-	defer source.Close(ctx)
+	for _, useLowPriorityBlobStorageReads := range []bool{false, true} {
+		func() {
+			source, err := nbs.NewDiskSource(
+				ctx,
+				client,
+				diskID,
+				"",    // proxyDiskID
+				false, // mountLocally
+				"",    // baseCheckpointID
+				"checkpoint",
+				nil, // encryption
+				chunkSize,
+				false, // duplicateChunkIndices
+				false, // ignoreBaseDisk
+				false, // dontReadFromCheckpoint
+				0,     // maxSizeBytes, whole disk
+				useLowPriorityBlobStorageReads,
+			)
+			require.NoError(t, err)
+			defer source.Close(ctx)
 
-	checkChunks(t, ctx, source, chunks)
+			checkChunks(t, ctx, source, chunks)
 
-	sourceChunkCount, err := source.ChunkCount(ctx)
-	require.NoError(t, err)
-	require.Equal(t, chunkCount, sourceChunkCount)
+			sourceChunkCount, err := source.ChunkCount(ctx)
+			require.NoError(t, err)
+			require.Equal(t, chunkCount, sourceChunkCount)
+		}()
+	}
 }
 
 func TestDontReadFromCheckpoint(t *testing.T) {
@@ -525,7 +532,8 @@ func TestDontReadFromCheckpoint(t *testing.T) {
 				false, // duplicateChunkIndices
 				false, // ignoreBaseDisk
 				dontReadFromCheckpoint,
-				0, // maxSizeBytes, whole disk
+				0,     // maxSizeBytes, whole disk
+				false, // useLowPriorityBlobStorageReads
 			)
 			require.NoError(t, err)
 			defer source.Close(ctx)

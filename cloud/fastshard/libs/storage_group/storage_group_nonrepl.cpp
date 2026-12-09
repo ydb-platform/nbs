@@ -167,10 +167,6 @@ private:
             return error;
         }
 
-        if (ctx.Cancel.isSet()) {
-            return MakeError(E_REJECTED, "storage group is shutting down");
-        }
-
         const ui64 lastLsn = State->Proxies[0]->GetLastAckedLsn();
         State->QuorumLsn.advance(lastLsn);
         State->LowWatermarkLsn.advance(lastLsn);

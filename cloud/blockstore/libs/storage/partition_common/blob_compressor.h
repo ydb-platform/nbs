@@ -1,5 +1,6 @@
 #pragma once
 
+#include "model/blob_compression_metadata.h"
 #include "part_counters_wrapper.h"
 
 #include <cloud/blockstore/libs/common/block_range.h>
@@ -28,29 +29,20 @@ namespace NCloud::NBlockStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using TPartialBlobId2CompressionMetadataMap = THashMap<
-    TPartialBlobId,
-    std::optional<NProto::TBlobCompressionInfo>,
-    TPartialBlobIdHash>;
+using TPartialBlobId2CompressionMetadataMap =
+    THashMap<TPartialBlobId, TBlobCompressionMetadata, TPartialBlobIdHash>;
 using TBlobId2CompressionMetadataMap =
-    THashMap<NKikimr::TLogoBlobID, std::optional<NProto::TBlobCompressionInfo>>;
-
-template <typename TMap>
-std::optional<NProto::TBlobCompressionInfo> ExtractCompressionMetadata(
-    TMap& metadata,
-    const typename TMap::key_type& blobId)
-{
-    auto it = metadata.find(blobId);
-    if (it == metadata.end()) {
-        return std::nullopt;
-    }
-
-    auto result = std::move(it->second);
-    metadata.erase(it);
-    return result;
-}
+    THashMap<NKikimr::TLogoBlobID, TBlobCompressionMetadata>;
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// An explicit marker identifies an uncompressed blob. Only a missing entry is
+// rejected when verification is on.
+NProto::TError ValidateBlobCompressionMetadataPresence(
+    bool verify,
+    ui64 readerTabletId,
+    const NKikimr::TLogoBlobID& blobId,
+    bool metadataKnown);
 
 /**
  * Checks the codec and chunk layout against the compressed blob size in bytes
@@ -92,6 +84,18 @@ struct TValidatedBlobRead
     ui32 blobSize,
     std::span<const ui16> blockOffsets);
 
+struct TCompressedBlob
+{
+    // Stored chunks concatenated in their original order.
+    TString Content;
+
+    // Codec and layout of the stored and uncompressed chunks.
+    NProto::TBlobCompressionInfo Info;
+
+    // Optional checksums of the copied uncompressed blocks, in blob order.
+    TVector<ui32> BlockChecksums;
+};
+
 struct TReadPlan
 {
     /** Queries after deduplication and coalescing. */
@@ -103,32 +107,6 @@ struct TReadPlan
      */
     TVector<TBlockRange32> QueryBlockRanges;
 };
-
-/**
- * Compresses a blob in independently decodable chunks using the codec resolved
- * from the given compression type.
- * Chunks contain whole blocks; only the final chunk may be shorter than
- * chunkSize. A chunk which is not smaller after compression is stored raw.
- * Chunks are concatenated in blob order. Returns an error if the settings or
- * payload are invalid, or compression fails.
- *
- * @param blockSize - Nonzero size of one uncompressed block in bytes.
- * @param chunkSize - Uncompressed chunk size in bytes; must be a multiple
- *  of and at least blockSize.
- * @param compressionType - Compression type used to select the codec and
- *  recorded in the blob metadata.
- * @param blobPayload - Nonempty list of uncompressed blocks in blob order,
- *  with one buffer of exactly blockSize bytes per block. Null data represents
- *  a zero block.
- *
- * @return - Concatenated chunks and their metadata, or an error.
- *  Invalid arguments return E_ARGUMENT; codec failures return E_FAIL.
- */
-[[nodiscard]] TResultOrError<TCompressedBlob> CompressBlob(
-    ui32 blockSize,
-    ui32 chunkSize,
-    NCloud::NProto::ECompressionCodec compressionType,
-    std::span<const TBlockDataRef> blobPayload);
 
 /**
  * Restores requested blocks using the blob's codec and chunk size. Each
@@ -245,6 +223,30 @@ private:
 
 public:
     /**
+     * Compresses independently decodable chunks using the configured codec
+     * and chunk size. Non-shrinking chunks stay raw. Compression stops before
+     * accepting a chunk would make a huge blob non-huge; remaining chunks stay
+     * raw. Returns the result before checking total savings and huge slots.
+     *
+     * @param blobPayload - Nonempty list of blocks in blob order, each exactly
+     *  BlockSize bytes. Null data represents a zero block.
+     * @param isSsd - Selects the SSD or HDD huge blob threshold.
+     * @param groupType - Target channel's TTabletChannelInfo::Type.
+     * @param crcMode - CRC mode used for the encoded blob parts.
+     * @param calculateChecksums - Include checksums of the copied
+     *  uncompressed blocks in blob order.
+     *
+     * @return - Concatenated chunks and metadata, E_ARGUMENT for invalid inputs
+     *  or E_FAIL for codec failures.
+     */
+    [[nodiscard]] TResultOrError<TCompressedBlob> CompressBlob(
+        std::span<const TBlockDataRef> blobPayload,
+        bool isSsd,
+        const NKikimr::TBlobStorageGroupType& groupType,
+        NKikimr::TErasureType::ECrcMode crcMode,
+        bool calculateChecksums) const;
+
+    /**
      * Validates the codec and settings and normalizes chunk and slot sizes.
      *
      * @param codec - Compression codec used for write payloads.
@@ -264,7 +266,8 @@ public:
      * header. Non-huge blobs must save strictly more than MinSavingsPercent of
      * the payload bytes. Huge blobs must remain huge and fit into a strictly
      * smaller huge slot. A missing fitting slot rejects compression for huge
-     * blobs. Metadata size is not included.
+     * blobs. Metadata size is not included. Compression stops before accepting
+     * a chunk would make a huge blob non-huge; the remaining chunks stay raw.
      *
      * @param blobPayload - Uncompressed blocks in blob order, with one buffer
      *  per block.
@@ -272,6 +275,8 @@ public:
      *  MinHugeBlobPartSizeHDD when false.
      * @param groupType - Target channel's TTabletChannelInfo::Type.
      * @param crcMode - CRC mode used for the encoded blob parts.
+     * @param calculateChecksums - Include checksums of the copied
+     *  uncompressed blocks in blob order.
      *
      * @return - A compressed blob or an error. Returns S_ALREADY with no
      *  payload when the applicable policy rejects compression. Check for
@@ -281,7 +286,8 @@ public:
         std::span<const TBlockDataRef> blobPayload,
         bool isSsd,
         const NKikimr::TBlobStorageGroupType& groupType,
-        NKikimr::TErasureType::ECrcMode crcMode) const;
+        NKikimr::TErasureType::ECrcMode crcMode,
+        bool calculateChecksums) const;
 };
 
 using TBlobCompressorPtr = std::shared_ptr<TBlobCompressor>;

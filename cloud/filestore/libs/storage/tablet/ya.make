@@ -16,6 +16,7 @@ SRCS(
     tablet_actor_acquirelock.cpp
     tablet_actor_adapter.cpp
     tablet_actor_adapterinit.cpp
+    tablet_actor_adaptersessions.cpp
     tablet_actor_fastshard_command.cpp
     tablet_actor_addblob.cpp
     tablet_actor_adddata.cpp
@@ -114,14 +115,16 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/fastshard/public/api/protos
+
     cloud/filestore/libs/diagnostics
     cloud/filestore/libs/diagnostics/metrics
     cloud/filestore/libs/service
     cloud/filestore/libs/storage/api
     cloud/filestore/libs/storage/core
-    cloud/filestore/libs/storage/fastshard/iface
-    cloud/filestore/libs/storage/fastshard/impl/mem
-    cloud/filestore/libs/storage/fastshard/impl/hash_table_index
+    cloud/fastshard/libs/filesystem/iface
+    cloud/fastshard/libs/filesystem/impl/mem
+    cloud/fastshard/libs/filesystem/impl/hash_table_index
     cloud/filestore/libs/storage/model
     cloud/filestore/libs/storage/tablet/actors
     cloud/filestore/libs/storage/tablet/events
@@ -132,6 +135,7 @@ PEERDIR(
 
     cloud/storage/core/libs/api
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/compression
     cloud/storage/core/libs/diagnostics
     cloud/storage/core/libs/tablet
     cloud/storage/core/libs/tablet/model

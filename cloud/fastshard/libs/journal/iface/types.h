@@ -1,7 +1,5 @@
 #pragma once
 
-#include <cloud/storage/core/libs/common/error.h>
-
 #include <util/generic/array_ref.h>
 #include <util/generic/buffer.h>
 #include <util/generic/vector.h>
@@ -29,6 +27,13 @@ struct TPageRangeView
     TVector<TArrayRef<char>> Pages;
 };
 
+// Points to the pages to write.
+struct TConstPageRangeView
+{
+    ui64 FirstPageNo = 0;
+    TVector<TArrayRef<const char>> Pages;
+};
+
 // Resizes |pages| to one buffer of |pageSize| bytes per page of |rangeRefs|
 // and returns the views of the buffers, in the order of the refs.
 TVector<TPageRangeView> MakePageRangeViews(
@@ -39,12 +44,8 @@ TVector<TPageRangeView> MakePageRangeViews(
 TVector<TPageRangeRef> MakePageRangeRefs(
     const TVector<TPageRangeView>& rangeViews);
 
-// Copies |pages| into the buffers of |rangeViews|, one page per buffer, in
-// the order of the views. A page that is shorter than its buffer is padded
-// with zeroes.
-NProto::TError CopyPages(
-    const TVector<TBuffer>& pages,
-    const TVector<TPageRangeView>& rangeViews);
+TVector<TPageRangeRef> MakePageRangeRefs(
+    const TVector<TConstPageRangeView>& rangeViews);
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -61,5 +62,13 @@ struct TJournalTail
     ui64 LsnLowWatermark = 0;
     TVector<TJournalRecord> Records;
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+// The views point to the pages of the argument. The argument must live as
+// long as the views are used.
+
+TVector<TConstPageRangeView> MakePageRangeViews(
+    const TVector<TPageRange>& ranges);
 
 }   // namespace NCloud::NJournalled

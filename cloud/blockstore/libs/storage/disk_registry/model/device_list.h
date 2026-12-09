@@ -134,6 +134,8 @@ public:
     [[nodiscard]] TDiskId FindDiskId(const TDeviceId& id) const;
     [[nodiscard]] const NProto::TDeviceConfig* FindDevice(const TDeviceId& id) const;
 
+    [[nodiscard]] std::span<const NProto::TDeviceConfig> GetFreeDevices(
+        TNodeId nodeId) const;
     [[nodiscard]] TVector<NProto::TDeviceConfig> GetBrokenDevices() const;
     [[nodiscard]] TVector<NProto::TDeviceConfig> GetDirtyDevices() const;
     [[nodiscard]] TVector<TString> GetDirtyDevicesId() const;

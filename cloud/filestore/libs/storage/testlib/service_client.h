@@ -181,7 +181,11 @@ public:
         request->Record.SetFileSystemId(fileSystemId);
         request->Record.SetBlocksCount(blocksCount);
         request->Record.SetForce(force);
-        request->Record.SetShardCount(shardCount);
+        // Zero means that the shard count is not specified. An explicit zero
+        // has to be set in the request directly.
+        if (shardCount) {
+            request->Record.SetShardCount(shardCount);
+        }
         request->Record.SetEnableStrictFileSystemSizeEnforcement(
             enableStrictSizeMode);
         request->Record.SetEnableDirectoryCreationInShards(

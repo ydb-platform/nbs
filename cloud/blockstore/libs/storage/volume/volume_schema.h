@@ -329,6 +329,13 @@ struct TVolumeSchema
         {
         };
 
+        // Stores whether the link copies all blocks or only those owned by the
+        // source overlay so the same mode is used after a volume tablet restart.
+        struct CopyMode
+            : public Column<11, NKikimr::NScheme::NTypeIds::Uint32>
+        {
+        };
+
         using TKey = TableKey<Uuid>;
         using TColumns = TableColumns<
             Uuid,
@@ -340,7 +347,8 @@ struct TVolumeSchema
             LeaderDiskId,
             LeaderShardId,
             FollowerMediaKind,
-            ErrorMessage>;
+            ErrorMessage,
+            CopyMode>;
     };
 
     struct LeaderDisks: public TTableSchema<12>

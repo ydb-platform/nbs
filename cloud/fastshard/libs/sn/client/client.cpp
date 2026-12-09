@@ -168,6 +168,15 @@ int OpenTcp(IPoller& poller, const TString& host, ui16 port, int* result)
     return err;
 }
 
+// An idle connection has nothing to read: EOF, an error or stray bytes
+// mean the server closed it or the protocol state is unknown.
+bool IsIdleConnectionAlive(int fd)
+{
+    char byte = 0;
+    const ssize_t n = ::recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+    return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // Pool of idle TCP connections to one host:port. Acquire pops an idle
 // connection or opens a new one; a request uses the connection
@@ -175,7 +184,8 @@ int OpenTcp(IPoller& poller, const TString& host, ui16 port, int* result)
 // closes the connection instead of releasing it, so the pool never
 // stores a connection in an unknown protocol state. The pool is not
 // capped: it grows to the maximum number of concurrent requests
-// observed.
+// observed. Acquire drops the idle connections the server has closed,
+// and an I/O error drops all of them.
 
 struct TPooledConnection
 {
@@ -207,13 +217,11 @@ public:
 
     int Acquire(IPoller& poller, TPooledConnection* conn)
     {
-        {
-            std::lock_guard g(Lock);
-            if (!Idle.empty()) {
-                *conn = Idle.back();
-                Idle.pop_back();
+        while (PopIdle(conn)) {
+            if (IsIdleConnectionAlive(conn->Fd)) {
                 return 0;
             }
+            ::close(conn->Fd);
         }
 
         //
@@ -243,6 +251,32 @@ public:
     {
         std::lock_guard g(Lock);
         Idle.push_back(conn);
+    }
+
+    void CloseIdle()
+    {
+        TVector<TPooledConnection> idle;
+        {
+            std::lock_guard g(Lock);
+            idle.swap(Idle);
+        }
+
+        for (const auto& conn: idle) {
+            ::close(conn.Fd);
+        }
+    }
+
+private:
+    bool PopIdle(TPooledConnection* conn)
+    {
+        std::lock_guard g(Lock);
+        if (Idle.empty()) {
+            return false;
+        }
+
+        *conn = Idle.back();
+        Idle.pop_back();
+        return true;
     }
 
 private:
@@ -391,6 +425,9 @@ private:
     {
         SILK_WARN("sn client fd=%d: %s: %s", fd, op, SystemErrorText(err).c_str());
         ::close(fd);
+        if (err != ECANCELED) {
+            Pool.CloseIdle();
+        }
         return MakeErrorResponse(
             requestId,
             E_REJECTED,

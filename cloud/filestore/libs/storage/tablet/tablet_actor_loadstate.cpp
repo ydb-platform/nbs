@@ -314,6 +314,7 @@ void TIndexTabletActor::CompleteTx_LoadState(
             << "Switching tablet to BROKEN state due to the failed TxLoadState: "
             << FormatError(args.Error));
 
+        BrokenStateError = args.Error;
         BecomeAux(ctx, STATE_BROKEN);
 
         // allow pipes to connect

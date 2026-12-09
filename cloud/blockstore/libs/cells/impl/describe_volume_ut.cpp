@@ -636,7 +636,8 @@ Y_UNIT_TEST_SUITE(TDescribeVolumeTest)
         }
 
         auto local = std::make_shared<TTestServiceClient>();
-        local->DescribeVolumePromise.SetValue(NProto::TDescribeVolumeResponse());
+        local->DescribeVolumePromise.SetValue(
+            NProto::TDescribeVolumeResponse());
 
         auto request = CreateDescribeRequest();
         request.SetDiskId("disk");
@@ -693,9 +694,27 @@ Y_UNIT_TEST_SUITE(TDescribeVolumeTest)
     {
         TCellHostEndpointsByCellId endpoints;
         auto found = CreateCellEndpoint("cell1", "s1h1", endpoints);
+        auto otherHost = CreateCellEndpoint("cell1", "s1h2", endpoints);
+        auto local = CreateService();
         // cell2 is configured but has no connected host
 
         found->DescribeVolumePromise.SetValue(NProto::TDescribeVolumeResponse());
+        otherHost->DescribeVolumePromise.SetValue(
+            NProto::TDescribeVolumeResponse());
+        found->OnStatVolume = [](const NProto::TStatVolumeRequest& req)
+        {
+            UNIT_ASSERT_VALUES_EQUAL("disk", req.GetDiskId());
+            UNIT_ASSERT_VALUES_EQUAL("cell1", req.GetHeaders().GetCellId());
+            UNIT_ASSERT(!req.GetHeaders().HasInternal());
+            UNIT_ASSERT(req.GetNoPartition());
+        };
+        NProto::TStatVolumeResponse stat;
+        stat.SetTabletHost("tablet-host");
+        found->StatVolumePromise.SetValue(std::move(stat));
+        local->DescribeVolumePromise.SetValue(NProto::TDescribeVolumeResponse());
+        NProto::TStatVolumeResponse statError;
+        *statError.MutableError() = MakeError(E_FAIL);
+        local->StatVolumePromise.SetValue(std::move(statError));
 
         auto request = CreateDescribeRequest();
         request.SetDiskId("disk");
@@ -708,12 +727,12 @@ Y_UNIT_TEST_SUITE(TDescribeVolumeTest)
                            request,
                            {"cell1", "cell2"},
                            endpoints,
-                           nullptr,
+                           local,
                            TDuration::Seconds(5),
                            scheduler)
                            .GetValue(TDuration::Seconds(5));
 
-        UNIT_ASSERT_VALUES_EQUAL(2, results.size());
+        UNIT_ASSERT_VALUES_EQUAL(3, results.size());
 
         auto byId = [&] (const TString& id) -> const TCellDescribeResult& {
             for (const auto& result: results) {
@@ -729,9 +748,19 @@ Y_UNIT_TEST_SUITE(TDescribeVolumeTest)
             static_cast<int>(ECellDescribeStatus::Found),
             static_cast<int>(byId("cell1").Status));
         UNIT_ASSERT_VALUES_EQUAL("s1h1", byId("cell1").Fqdn);
+        UNIT_ASSERT_VALUES_EQUAL("tablet-host", byId("cell1").TabletHost);
+        UNIT_ASSERT_VALUES_EQUAL(1, found->StatVolumeCalled);
+        UNIT_ASSERT_VALUES_EQUAL(0, otherHost->StatVolumeCalled);
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<int>(ECellDescribeStatus::Unavailable),
             static_cast<int>(byId("cell2").Status));
+        UNIT_ASSERT(!results.back().CellId);
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<int>(ECellDescribeStatus::Found),
+            static_cast<int>(results.back().Status));
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_FAIL,
+            results.back().TabletHostError.GetCode());
     }
 
     Y_UNIT_TEST(ShouldTimeOutSearchOnDeadline)
@@ -739,6 +768,10 @@ Y_UNIT_TEST_SUITE(TDescribeVolumeTest)
         TCellHostEndpointsByCellId endpoints;
         // cell-b never answers; cell-a has no endpoints
         auto pending = CreateCellEndpoint("cell-b", "s1h1", endpoints);
+        // cell-c describes successfully, but the tablet doesn't answer
+        auto noStat = CreateCellEndpoint("cell-c", "s2h1", endpoints);
+        noStat->DescribeVolumePromise.SetValue(
+            NProto::TDescribeVolumeResponse());
 
         auto request = CreateDescribeRequest();
         request.SetDiskId("disk");
@@ -749,7 +782,7 @@ Y_UNIT_TEST_SUITE(TDescribeVolumeTest)
 
         auto results = SearchVolumeAcrossCells(
                            request,
-                           {"cell-a", "cell-b"},
+                           {"cell-a", "cell-b", "cell-c"},
                            endpoints,
                            nullptr,
                            TDuration::MilliSeconds(200),
@@ -773,9 +806,20 @@ Y_UNIT_TEST_SUITE(TDescribeVolumeTest)
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<int>(ECellDescribeStatus::Unavailable),
             static_cast<int>(byId("cell-a").Status));
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<int>(ECellDescribeStatus::Found),
+            static_cast<int>(byId("cell-c").Status));
+        UNIT_ASSERT_VALUES_EQUAL("s2h1", byId("cell-c").Fqdn);
+        UNIT_ASSERT_VALUES_EQUAL("", byId("cell-c").TabletHost);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_TIMEOUT,
+            byId("cell-c").TabletHostError.GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(1, noStat->StatVolumeCalled);
+        UNIT_ASSERT_VALUES_EQUAL(0, pending->StatVolumeCalled);
 
         pending->DescribeVolumePromise.SetValue(
             NProto::TDescribeVolumeResponse());
+        noStat->StatVolumePromise.SetValue(NProto::TStatVolumeResponse());
     }
 
     Y_UNIT_TEST(ShouldReportFailedWhenDescribeThrows)

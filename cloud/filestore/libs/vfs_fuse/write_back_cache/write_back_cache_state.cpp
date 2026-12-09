@@ -69,7 +69,7 @@ void TWriteBackCacheState::Drain()
 {
     auto guard = LockStateAndPostponeQueuedOperations();
 
-    SetDrainRequestedFlag();
+    RequestDrain();
 }
 
 TFuture<void> TWriteBackCacheState::Shutdown()
@@ -77,15 +77,18 @@ TFuture<void> TWriteBackCacheState::Shutdown()
     auto guard = LockStateAndPostponeQueuedOperations();
 
     ShutdownRequested = true;
-    SetDrainRequestedFlag();
-    return ShutdownPromise.GetFuture();
+    RequestDrain();
+    return DrainedPromise.GetFuture();
+}
+
+bool TWriteBackCacheState::IsDrainRequested() const
+{
+    return DrainRequested.load(std::memory_order_relaxed);
 }
 
 bool TWriteBackCacheState::IsDrained() const
 {
-    auto guard = LockStateAndPostponeQueuedOperations();
-
-    return GetOperationalState() == EOperationalState::Inactive;
+    return Drained.load(std::memory_order_relaxed);
 }
 
 TFuture<TWriteDataResponse> TWriteBackCacheState::AddWriteDataRequest(
@@ -93,7 +96,7 @@ TFuture<TWriteDataResponse> TWriteBackCacheState::AddWriteDataRequest(
 {
     auto guard = LockStateAndPostponeQueuedOperations();
 
-    if (DrainRequested) {
+    if (IsDrainRequested()) {
         // This may happen due to race condition that is valid scenario:
         // - TWriteBackCache::Drain is called in one thread;
         // - WriteData request is being processed in another thread.
@@ -424,7 +427,6 @@ void TWriteBackCacheState::FlushSucceeded(ui64 nodeId, size_t requestCount)
     TriggerFlushCompletions(nodeState);
     UpdateFlushStatus(nodeId, nodeState);
     EvictUnpinnedFlushedEntries(nodeId, nodeState);
-    CompleteShutdownIfNeeded();
 }
 
 EFlushRetryStatus TWriteBackCacheState::FlushFailed(
@@ -647,6 +649,16 @@ void TWriteBackCacheState::UpdateStats() const
 
     auto guard = LockStateAndPostponeQueuedOperations();
 
+    Y_DEBUG_ABORT_UNLESS(
+        IsDrained() || IsFailed || !IsDrainRequested() ||
+            RequestManager.HasRequests(),
+        "Drain completion was not checked after the cache became empty "
+        "(Drained=%d, IsFailed=%d, DrainRequested=%d, HasRequests=%d)",
+        IsDrained(),
+        IsFailed,
+        IsDrainRequested(),
+        RequestManager.HasRequests());
+
     const IWriteBackCacheStateStats::TMaxInProgressDurations durations = {
         .ActiveBarrier =
             ActiveBarriers.Empty()
@@ -682,10 +694,9 @@ EOperationalState TWriteBackCacheState::GetOperationalState() const
     if (IsFailed) {
         return EOperationalState::Failed;
     }
-    if (DrainRequested) {
-        return RequestManager.HasPendingOrUnflushedRequests()
-                   ? EOperationalState::Stopping
-                   : EOperationalState::Inactive;
+    if (IsDrainRequested()) {
+        return IsDrained() ? EOperationalState::Inactive
+                           : EOperationalState::Stopping;
     }
     return EOperationalState::Active;
 }
@@ -818,21 +829,14 @@ void TWriteBackCacheState::TriggerFlushCompletions(TNodeState& nodeState)
     }
 }
 
-void TWriteBackCacheState::CompleteShutdownIfNeeded()
+void TWriteBackCacheState::CompleteDrainIfNeeded()
 {
-    if (ShutdownRequested && !ShutdownCompleted &&
-        GetOperationalState() == EOperationalState::Inactive)
+    if (!IsDrained() && !IsFailed && IsDrainRequested() &&
+        !RequestManager.HasRequests())
     {
-        QueuedOperations.CompleteShutdownPromise(ShutdownPromise);
-        ShutdownCompleted = true;
-
-        if (ShutdownDroppedRequestCount > 0) {
-            ReportWriteBackCacheDataLossError(
-                TStringBuilder()
-                << LogTag
-                << " Dropped unflushed WriteData requests during shutdown"
-                << " RequestCount=" << ShutdownDroppedRequestCount);
-        }
+        QueuedOperations.CompleteDrainedPromise(DrainedPromise);
+        Drained.store(true, std::memory_order_relaxed);
+        STORAGE_INFO(LogTag << " Complete WriteBackCache draining");
     }
 }
 
@@ -889,6 +893,8 @@ void TWriteBackCacheState::EvictUnpinnedFlushedEntries(
     if (shouldProcessPendingRequests) {
         ProcessPendingRequests();
     }
+
+    CompleteDrainIfNeeded();
 }
 
 void TWriteBackCacheState::CheckAndAcquireBarriers(TNodeState& nodeState)
@@ -1116,11 +1122,10 @@ void TWriteBackCacheState::DropCachedData(
             break;
         }
         Stats->WriteDataRequestDropped();
+        if (ShutdownRequested) {
+            Stats->WriteDataRequestDroppedOnShutdownRequested();
+        }
         ++droppedRequestCount;
-    }
-
-    if (ShutdownRequested) {
-        ShutdownDroppedRequestCount += droppedRequestCount;
     }
 
     if (droppedRequestCount > 0) {
@@ -1154,7 +1159,6 @@ void TWriteBackCacheState::DropCachedData(
     nodeState.HandlesWithReleaseRequests.clear();
 
     EvictUnpinnedFlushedEntries(nodeId, nodeState);
-    CompleteShutdownIfNeeded();
 }
 
 void TWriteBackCacheState::FailUnallocatedPendingRequest(
@@ -1212,13 +1216,16 @@ void TWriteBackCacheState::FailAllUnallocatedPendingRequests(
     }
 }
 
-void TWriteBackCacheState::SetDrainRequestedFlag()
+void TWriteBackCacheState::RequestDrain()
 {
-    DrainRequested = true;
+    if (!IsDrainRequested()) {
+        DrainRequested.store(true, std::memory_order_relaxed);
+        STORAGE_INFO(LogTag << " Request WriteBackCache draining");
+    }
     if (!IsFailed) {
         TriggerFlushAll(true);
     }
-    CompleteShutdownIfNeeded();
+    CompleteDrainIfNeeded();
 }
 
 void TWriteBackCacheState::SetFailedFlag()

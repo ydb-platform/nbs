@@ -1,5 +1,6 @@
 syntax = "proto3";
 
+import "cloud/fastshard/public/api/protos/shard.proto";
 import "cloud/filestore/public/api/protos/headers.proto";
 import "cloud/storage/core/protos/error.proto";
 import "cloud/storage/core/protos/media.proto";
@@ -193,20 +194,6 @@ message TFileStoreStats
 };
 
 ////////////////////////////////////////////////////////////////////////////////
-// Fast shard storage kind.
-
-enum EFastShardStorageKind
-{
-    // Non-replicated, a single device.
-    FAST_SHARD_STORAGE_NONREPL = 0;
-
-    // Mirrors every write into all devices but acks after n/m write acks.
-    // Reads are served by any device that has caught up to the last
-    // quorum-acked record.
-    FAST_SHARD_STORAGE_QUORUM_MIRROR = 1;
-}
-
-////////////////////////////////////////////////////////////////////////////////
 // CreateFileStore request/response
 
 message TCreateFileStoreRequest
@@ -230,14 +217,17 @@ message TCreateFileStoreRequest
     // File system performance profile.
     TFileStorePerformanceProfile PerformanceProfile = 9;
 
-    // Explicitly specified shard count.
-    uint32 ShardCount = 10;
+    // Shard count. If zero, no shards are created. If nul, shard count is
+    // derived from the fs size (under AutomaticShardCreationEnabled flag).
+    // zero overrides automatic shard creation MinShardCount storage config option.
+    optional uint32 ShardCount = 10;
 
     // Explicitly specified fast shard count.
     uint32 FastShardCount = 11;
 
     // Storage kind of the fast shards.
-    optional EFastShardStorageKind FastShardStorageKind = 12;
+    optional NCloud.NProto.NFastShard.EFastShardStorageKind
+        FastShardStorageKind = 12;
 }
 
 message TCreateFileStoreResponse
@@ -323,8 +313,10 @@ message TResizeFileStoreRequest
     // Allows to decrease the size of the filesystem.
     bool Force = 6;
 
-    // Explicitly specified shard count.
-    uint32 ShardCount = 7;
+    // Shard count. If zero, no shards are created. If nul, shard count is
+    // derived from the fs size (under AutomaticShardCreationEnabled flag).
+    // zero overrides automatic shard creation MinShardCount storage config option.
+    optional uint32 ShardCount = 7;
 
     // Turn on strict size enforcement mode for the whole filesystem.
     bool EnableStrictFileSystemSizeEnforcement = 8;

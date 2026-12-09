@@ -17,14 +17,15 @@
 #include <cloud/filestore/libs/storage/core/config.h>
 #include <cloud/filestore/libs/storage/core/system_counters.h>
 #include <cloud/filestore/libs/storage/core/tablet.h>
-#include <cloud/filestore/libs/storage/fastshard/iface/fs.h>
-#include <cloud/filestore/libs/storage/fastshard/server/server.h>
 #include <cloud/filestore/libs/storage/model/public.h>
 #include <cloud/filestore/libs/storage/model/utils.h>
 #include <cloud/filestore/libs/storage/tablet/events/tablet_private.h>
 #include <cloud/filestore/libs/storage/tablet/model/filesystem_event_subscriptions.h>
 #include <cloud/filestore/libs/storage/tablet/model/throttler_logger.h>
 #include <cloud/filestore/libs/storage/tablet/model/verify.h>
+
+#include <cloud/fastshard/libs/filesystem/iface/fs.h>
+#include <cloud/fastshard/libs/filesystem/server/server.h>
 
 #include <cloud/storage/core/libs/common/byte_range.h>
 #include <cloud/storage/core/libs/diagnostics/busy_idle_calculator.h>
@@ -181,6 +182,7 @@ private:
 
     static const TStateInfo States[];
     EState CurrentState = STATE_BOOT;
+    NProto::TError BrokenStateError;
 
     NKikimr::TTabletCountersWithTxTypes* Counters = nullptr;
     bool UpdateCountersScheduled = false;
@@ -246,7 +248,7 @@ private:
     TProtoMessagePrinter ProtoMessagePrinter;
 
     NFastShard::IFileSystemShardPtr FastShard;
-    NFastShard::IServerPtr FastShardServer;
+    NFastShard::IFileSystemServerPtr FastShardServer;
     NFastShard::IFileSystemShardFactoryPtr FastShardFactory;
 
     IRdmaTabletRegistryPtr RdmaTabletRegistry;
@@ -262,7 +264,7 @@ public:
         ITraceSerializerPtr traceSerializer,
         TSystemCountersPtr systemCounters,
         NMetrics::IMetricsRegistryPtr metricsRegistry,
-        NFastShard::IServerPtr fastShardServer,
+        NFastShard::IFileSystemServerPtr fastShardServer,
         NFastShard::IFileSystemShardFactoryPtr fastShardFactory,
         IRdmaTabletRegistryPtr rdmaTabletRegistry,
         ITxReschedulerPtr txRescheduler);
@@ -330,6 +332,7 @@ private:
         NKikimr::TEvTablet::TEvTabletDead::TPtr& ev,
         const NActors::TActorContext& ctx) override;
 
+    void BeforeDie(const NActors::TActorContext& ctx);
     void Suicide(const NActors::TActorContext& ctx);
     void BecomeAux(const NActors::TActorContext& ctx, EState state);
     void ReportTabletState(const NActors::TActorContext& ctx);
@@ -370,8 +373,9 @@ private:
     void CreateSessionsInShards(
         const NActors::TActorContext& ctx,
         TRequestInfoPtr requestInfo,
-        NProtoPrivate::TCreateSessionRequest request,
-        std::unique_ptr<TEvIndexTablet::TEvCreateSessionResponse> response,
+        NProto::TCreateSessionInternalRequest request,
+        std::unique_ptr<TEvIndexTablet::TEvCreateSessionInternalResponse>
+            response,
         TVector<TString> shardIds);
     void RestartCheckpointDestruction(const NActors::TActorContext& ctx);
 
@@ -1037,12 +1041,6 @@ private:
 
     FILESTORE_TABLET_REQUESTS(FILESTORE_IMPLEMENT_REQUEST, TEvIndexTablet)
     FILESTORE_SERVICE_REQUESTS(FILESTORE_IMPLEMENT_REQUEST, TEvService)
-    FILESTORE_SERVICE_ADAPTER_REQUESTS(
-        FILESTORE_IMPLEMENT_ADAPTER_REQUEST,
-        TEvService)
-    FILESTORE_TABLET_ADAPTER_REQUESTS(
-        FILESTORE_IMPLEMENT_ADAPTER_REQUEST,
-        TEvIndexTablet)
 
     FILESTORE_TABLET_REQUESTS_PRIVATE_SYNC(
         FILESTORE_IMPLEMENT_REQUEST,
@@ -1050,6 +1048,14 @@ private:
     FILESTORE_TABLET_REQUESTS_PRIVATE_ASYNC(
         FILESTORE_IMPLEMENT_ASYNC_REQUEST,
         TEvIndexTabletPrivate)
+
+    FILESTORE_TABLET_ADAPTER_REQUESTS(
+        FILESTORE_IMPLEMENT_ADAPTER_REQUEST,
+        TEvIndexTablet)
+    FILESTORE_SERVICE_ADAPTER_REQUESTS(
+        FILESTORE_IMPLEMENT_ADAPTER_REQUEST,
+        TEvService)
+    FILESTORE_TABLET_ADAPTER_REQUESTS_AUX(FILESTORE_IMPLEMENT_ADAPTER_REQUEST)
 
     FILESTORE_TABLET_RW_TRANSACTIONS(
         FILESTORE_IMPLEMENT_RW_TRANSACTION,

@@ -10,7 +10,7 @@ run-name: |
     }}
 on:
   schedule:
-    - cron: "30 23 * * *"
+    - cron: "17 22 * * *"
   workflow_dispatch:
     inputs:
       build_target:

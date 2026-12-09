@@ -1,10 +1,11 @@
 #include "request.h"
 
-#include <cloud/filestore/libs/storage/fastshard/client/client.h>
-#include <cloud/filestore/libs/storage/fastshard/server/protos/fastshard.pb.h>
 #include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/service/request.h>
 #include <cloud/filestore/public/api/protos/node.pb.h>
+
+#include <cloud/fastshard/libs/filesystem/client/client.h>
+#include <cloud/fastshard/libs/filesystem/server/protos/fastshard.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
@@ -21,8 +22,8 @@
 namespace NCloud::NFileStore::NLoadTest {
 
 using namespace NThreading;
-using namespace NCloud::NFileStore::NStorage::NFastShard;
-using namespace NCloud::NFileStore::NStorage::NFastShard::NProtoSrv;
+using namespace NCloud::NFastShard;
+using namespace NCloud::NProto::NFastShard::NFileSystem;
 using silk::FiberScheduler;
 
 namespace {
@@ -75,8 +76,8 @@ private:
     const ui64 InitialFileSize;
     TCountLimiterPtr CountLimiter;
 
-    TClient Client;
-    TDeque<std::shared_ptr<IEndpoint>> Endpoints;
+    TFileSystemClient Client;
+    TDeque<std::shared_ptr<IFileSystemEndpoint>> Endpoints;
     TAdaptiveLock EndpointsLock;
 
     TVector<std::pair<ui64, NProto::EAction>> Actions;
@@ -187,7 +188,7 @@ private:
             return;
         }
 
-        std::shared_ptr<IEndpoint> e;
+        std::shared_ptr<IFileSystemEndpoint> e;
         with_lock (ptr->EndpointsLock) {
             Y_ABORT_UNLESS(ptr->Endpoints.size());
             e = std::move(ptr->Endpoints.back());

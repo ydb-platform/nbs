@@ -1,6 +1,7 @@
 LIBRARY(filestore-libs-storage-testlib)
 
 SRCS(
+    compaction_compressor.cpp
     helpers.cpp
     service_client.cpp
     ss_proxy_client.cpp
@@ -13,11 +14,13 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/fastshard/public/api/protos
+
     cloud/filestore/libs/diagnostics
     cloud/filestore/libs/storage/api
     cloud/filestore/libs/storage/core
-    cloud/filestore/libs/storage/fastshard/iface
-    cloud/filestore/libs/storage/fastshard/impl/factory
+    cloud/fastshard/libs/filesystem/iface
+    cloud/fastshard/libs/filesystem/impl/factory
     cloud/filestore/libs/storage/model
     cloud/filestore/libs/storage/service
     cloud/filestore/libs/storage/ss_proxy
@@ -27,6 +30,7 @@ PEERDIR(
     cloud/filestore/libs/storage/tablet_rdma
     cloud/storage/core/libs/api
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/compression
     cloud/storage/core/libs/diagnostics
     cloud/storage/core/libs/hive_proxy
     cloud/storage/core/libs/kikimr

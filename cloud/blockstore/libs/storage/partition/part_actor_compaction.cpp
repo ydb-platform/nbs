@@ -120,6 +120,7 @@ public:
         TRangeCompactionInfo* RangeCompactionInfo = nullptr;
         ui32 GroupId = 0;
         TVector<ui32> BlockChecksums;
+        TBlobCompressionMetadata CompressionMetadata;
 
         TBatchRequest() = default;
 
@@ -164,6 +165,7 @@ private:
     // read into a separate transaction issued by TCompactionActor instead of
     // doing it inside the main TCompaction prepare phase.
     const bool SplitCompactionTxEnabled;
+    const bool VerifyBlobCompressionMetadata;
 
     TVector<TPartialBlobId> BlobsToReadBlockMasks;
     TVector<TPartialBlobId> BlobsToReadBlobMetas;
@@ -219,7 +221,8 @@ public:
         bool splitTxEnabled,
         TVector<TPartialBlobId> blobsToReadBlockMasks,
         TVector<TPartialBlobId> blobsToReadBlobMetas,
-        TPartialBlobId2CompressionMetadataMap blobId2CompressionMetadata);
+        TPartialBlobId2CompressionMetadataMap blobId2CompressionMetadata,
+        bool verifyBlobCompressionMetadata);
 
     void Bootstrap(const TActorContext& ctx);
 
@@ -297,7 +300,8 @@ TCompactionActor::TCompactionActor(
     bool splitTxEnabled,
     TVector<TPartialBlobId> blobsToReadBlockMasks,
     TVector<TPartialBlobId> blobsToReadBlobMetas,
-    TPartialBlobId2CompressionMetadataMap blobId2CompressionMetadata)
+    TPartialBlobId2CompressionMetadataMap blobId2CompressionMetadata,
+    bool verifyBlobCompressionMetadata)
     : RequestInfo(std::move(requestInfo))
     , TabletId(tabletId)
     , VolumeLabels(std::move(volumeLabels))
@@ -314,6 +318,7 @@ TCompactionActor::TCompactionActor(
     , RangeCompactionInfos(std::move(rangeCompactionInfos))
     , Requests(std::move(requests))
     , SplitCompactionTxEnabled(splitTxEnabled)
+    , VerifyBlobCompressionMetadata(verifyBlobCompressionMetadata)
     , BlobsToReadBlockMasks(std::move(blobsToReadBlockMasks))
     , BlobsToReadBlobMetas(std::move(blobsToReadBlobMetas))
     , BlobId2CompressionMetadata(std::move(blobId2CompressionMetadata))
@@ -585,6 +590,24 @@ void TCompactionActor::ReadBlocks(const TActorContext& ctx)
             current.GroupId);
     }
 
+    for (auto& batch: BatchRequests) {
+        auto it = BlobId2CompressionMetadata.find(batch.BlobId);
+        const bool metadataKnown = it != BlobId2CompressionMetadata.end();
+        auto error = ValidateBlobCompressionMetadataPresence(
+            VerifyBlobCompressionMetadata,
+            TabletId,
+            MakeBlobId(TabletId, batch.BlobId),
+            metadataKnown);
+        if (HandleError(ctx, error)) {
+            return;
+        }
+
+        batch.CompressionMetadata =
+            metadataKnown
+                ? it->second
+                : TBlobCompressionMetadata{TNotCompressedBlobMarker{}};
+    }
+
     const auto readBlobDeadline =
         BlobStorageAsyncRequestTimeout
             ? ctx.Now() + BlobStorageAsyncRequestTimeout
@@ -619,16 +642,6 @@ void TCompactionActor::ReadBlocks(const TActorContext& ctx)
 
         const bool shouldCalculateChecksums =
             !batch.RangeCompactionInfo->BlockChecksums.empty();
-        // Batches for the same blob are adjacent, one per compaction range.
-        const bool lastBatchForBlob =
-            batchIndex + 1 == BatchRequests.size() ||
-            BatchRequests[batchIndex + 1].BlobId != batch.BlobId;
-        auto compressionMetadata =
-            lastBatchForBlob
-                ? ExtractCompressionMetadata(
-                      BlobId2CompressionMetadata,
-                      batch.BlobId)
-                : BlobId2CompressionMetadata.Value(batch.BlobId, std::nullopt);
         auto request =
             std::make_unique<TEvPartitionCommonPrivate::TEvReadBlobRequest>(
                 MakeBlobId(TabletId, batch.BlobId),
@@ -636,10 +649,10 @@ void TCompactionActor::ReadBlocks(const TActorContext& ctx)
                 std::move(batch.BlobOffsets),
                 std::move(subSgList),
                 batch.GroupId,
-                true,               // async
+                NKikimrBlobStorage::AsyncRead,
                 readBlobDeadline,   // deadline
                 shouldCalculateChecksums,
-                std::move(compressionMetadata));
+                std::move(batch.CompressionMetadata));
 
         if (!RequestInfo->CallContext->LWOrbit.Fork(request->CallContext->LWOrbit)) {
             LWTRACK(
@@ -813,7 +826,7 @@ void TCompactionActor::AddBlobs(const TActorContext& ctx)
                 range,
                 skipMask,
                 std::move(ensuredBlockChecksums),
-                std::nullopt);
+                TNotCompressedBlobMarker{});
             mergedBlobCompactionInfos.push_back(
                 {blobsSkipped,
                  blocksSkipped,
@@ -2442,7 +2455,9 @@ void TPartitionActor::CompleteCompaction(
             {
                 const auto* info =
                     args.BlobId2CompressionMetadata.FindPtr(blob.first);
-                return info && info->has_value();
+                return info &&
+                       std::holds_alternative<NProto::TBlobCompressionInfo>(
+                           *info);
             });
         CompleteRangeCompaction(
             blobPatchingEnabled && !compressedSource,
@@ -2499,7 +2514,8 @@ void TPartitionActor::CompleteCompaction(
         TVector<TPartialBlobId>(
             args.BlobsToReadBlobMetas.begin(),
             args.BlobsToReadBlobMetas.end()),
-        std::move(args.BlobId2CompressionMetadata));
+        std::move(args.BlobId2CompressionMetadata),
+        Config->GetVerifyBlobCompressionMetadata());
     LOG_DEBUG(
         ctx,
         TBlockStoreComponents::PARTITION,

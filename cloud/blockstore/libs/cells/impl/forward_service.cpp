@@ -4,7 +4,6 @@
 #include <cloud/blockstore/libs/service/service.h>
 #include <cloud/blockstore/libs/service/service_method.h>
 
-#include <cloud/storage/core/libs/common/timer.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
 namespace NCloud::NBlockStore::NCells {
@@ -38,21 +37,15 @@ class TCellForwardService final
 private:
     const IBlockStorePtr Authorized;
     const IBlockStorePtr Trusted;
-    const std::shared_ptr<TCellInboundActivity> Activity;
-    const ITimerPtr Timer;
     TLog Log;
 
 public:
     TCellForwardService(
             IBlockStorePtr authorized,
             IBlockStorePtr trusted,
-            std::shared_ptr<TCellInboundActivity> activity,
-            ILoggingServicePtr logging,
-            ITimerPtr timer)
+            ILoggingServicePtr logging)
         : Authorized(std::move(authorized))
         , Trusted(std::move(trusted))
-        , Activity(std::move(activity))
-        , Timer(std::move(timer))
     {
         Log = logging->CreateLog("BLOCKSTORE_CELLS");
     }
@@ -83,48 +76,29 @@ public:
         const auto& headers = request->GetHeaders();
         const bool whitelisted = IsWhitelisted(TMethod::BlockStoreRequest);
         const bool hasCellId = !headers.GetCellId().empty();
-        const bool trustedSource =
-            IsTrustedSource(headers.GetInternal().GetRequestSource());
+        const auto source = headers.GetInternal().GetRequestSource();
+        const bool trustedSource = IsTrustedSource(source);
 
         if (whitelisted && hasCellId && !trustedSource) {
             STORAGE_WARN(
                 "[cell " << headers.GetCellId() << "] inter-cell marker from"
                     << " an untrusted source "
-                    << static_cast<int>(
-                           headers.GetInternal().GetRequestSource())
+                    << static_cast<int>(source)
                     << ", authorizing normally");
         }
 
-        if (whitelisted && hasCellId && trustedSource) {
-            const auto& cellId = headers.GetCellId();
-            const auto& peer = headers.GetInternal().GetPeer();
-            const auto diskId = GetDiskId(*request);
-
-            // only a mount: an unmount or a describe leaving a row behind
-            // would read as a disk mounted from that peer
-            if (Activity &&
-                TMethod::BlockStoreRequest == EBlockStoreRequest::MountVolume)
-            {
-                Activity->Record(
-                    peer,
-                    diskId,
-                    headers.GetClientId(),
-                    Timer->Now());
-            }
-
+        const bool forwardAsTrusted = whitelisted && hasCellId && trustedSource;
+        auto* service = forwardAsTrusted ? Trusted.get() : Authorized.get();
+        if (forwardAsTrusted) {
             STORAGE_TRACE(
-                "[cell " << cellId << "] inter-cell "
-                    << GetBlockStoreRequestName(TMethod::BlockStoreRequest)
-                    << ", peer=" << peer << " disk=" << diskId);
-
-            return TMethod::Execute(
-                Trusted.get(),
-                std::move(callContext),
-                std::move(request));
+                "[cell " << headers.GetCellId() << "] inter-cell "
+                         << GetBlockStoreRequestName(TMethod::BlockStoreRequest)
+                         << ", peer=" << headers.GetInternal().GetPeer()
+                         << " disk=" << GetDiskId(*request));
         }
 
         return TMethod::Execute(
-            Authorized.get(),
+            service,
             std::move(callContext),
             std::move(request));
     }
@@ -137,16 +111,12 @@ public:
 IBlockStorePtr CreateCellForwardService(
     IBlockStorePtr authorized,
     IBlockStorePtr trusted,
-    std::shared_ptr<TCellInboundActivity> activity,
-    ILoggingServicePtr logging,
-    ITimerPtr timer)
+    ILoggingServicePtr logging)
 {
     return std::make_shared<TCellForwardService>(
         std::move(authorized),
         std::move(trusted),
-        std::move(activity),
-        std::move(logging),
-        std::move(timer));
+        std::move(logging));
 }
 
 }   // namespace NCloud::NBlockStore::NCells

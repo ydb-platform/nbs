@@ -22,9 +22,13 @@ TVector<TPageRangeView> MakePageRangeViews(
     ui32 pageSize,
     NProto::TReadPagesResponse* response);
 
-TVector<TPageRange> MakePageRanges(const NProto::TWritePagesRequest& request);
+// The views below point to the pages of the request. The request must live
+// as long as they are used.
 
-TVector<TPageRange> MakePageRanges(
+TVector<TConstPageRangeView> MakePageRangeViews(
+    const NProto::TWritePagesRequest& request);
+
+TVector<TConstPageRangeView> MakePageRangeViews(
     const NProto::TWriteLogRecordRequest& request);
 
 NProto::TReadJournalTailResponse MakeReadJournalTailResponse(

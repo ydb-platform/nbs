@@ -90,7 +90,8 @@ TJournalledStorageNode::TJournalledStorageNode(
             Layout.PageSize,
             EDevicePageStoreMode::Checked),
         DeviceUUID,
-        Layout.DataPageCount);
+        Layout.DataPageCount,
+        Layout.PageSize);
 
     Device = CreateJournalledDeviceV2(
         Logging,
@@ -202,7 +203,7 @@ NProto::TWriteLogRecordResponse TJournalledStorageNode::WriteLogRecord(
     }
 
     return TErrorResponse(WaitInFiber(Device->WriteLogRecord(
-        MakePageRanges(request),
+        MakePageRangeViews(request),
         request.GetLogSequenceNumber(),
         request.GetPrevLogSequenceNumber())));
 }
@@ -268,7 +269,7 @@ NProto::TWritePagesResponse TJournalledStorageNode::WritePages(
     }
 
     return TErrorResponse(
-        WaitInFiber(Device->WritePages(MakePageRanges(request))));
+        WaitInFiber(Device->WritePages(MakePageRangeViews(request))));
 }
 
 }   // namespace NCloud::NFastShard

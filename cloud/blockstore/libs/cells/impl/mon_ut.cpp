@@ -65,7 +65,15 @@ Y_UNIT_TEST_SUITE(TCellsMonTest)
             html,
             "value='CELL_DATA_TRANSPORT_ICV2'>IC V2</option>");
         UNIT_ASSERT_STRING_CONTAINS(html, "grpc fallback</span>");
-        UNIT_ASSERT_STRING_CONTAINS(html, "disk&lt;&amp;&quot;&#39;");
+        UNIT_ASSERT_STRING_CONTAINS(
+            html,
+            "href='http://localhost:8766/blockstore/cells' "
+            "target='_blank' rel='noopener'>same host</a>");
+        UNIT_ASSERT_STRING_CONTAINS(
+            html,
+            "href='http://localhost:8766/blockstore/service?action=search"
+            "&amp;Volume=disk%3C%26%22%27' target='_blank' rel='noopener'>"
+            "disk&lt;&amp;&quot;&#39;</a>");
         UNIT_ASSERT_STRING_CONTAINS(html, "client&lt;&amp;&quot;&#39;");
         UNIT_ASSERT_STRING_CONTAINS(html, "remote&lt;&amp;&quot;&#39;");
     }
@@ -102,9 +110,8 @@ Y_UNIT_TEST_SUITE(TCellsMonTest)
         UNIT_ASSERT_STRING_CONTAINS(html, "disconnected</span>");
         UNIT_ASSERT_STRING_CONTAINS(html, "attempts: 2, failures: 1");
         UNIT_ASSERT_STRING_CONTAINS(html, "I/O (current transport)</th>");
-        UNIT_ASSERT_STRING_CONTAINS(
-            html,
-            "I/O shows successful/failed requests on the current route.");
+        UNIT_ASSERT(
+            html.find("Transport selection applies to this") == TString::npos);
         UNIT_ASSERT_STRING_CONTAINS(html, "R: 3/1<br>W: 2/2<br>Z: 1/1");
         UNIT_ASSERT_STRING_CONTAINS(html, "label-success'>icv2</span>");
         UNIT_ASSERT_STRING_CONTAINS(html, "label-warning'>disconnected</span>");

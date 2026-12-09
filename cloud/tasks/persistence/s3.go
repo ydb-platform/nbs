@@ -642,6 +642,50 @@ func (c *S3Client) GetObject(
 	}, nil
 }
 
+// Returns the metadata of an object without downloading its payload. A
+// missing object has none: nil is returned.
+func (c *S3Client) GetObjectMetadata(
+	ctx context.Context,
+	bucket string,
+	key string,
+) (metadata map[string]*string, err error) {
+
+	ctx = withComponentLoggingField(ctx)
+	logging.Info(
+		ctx,
+		"getting object metadata from s3, bucket %v, key %v",
+		bucket,
+		key,
+	)
+
+	ctx, cancel := context.WithTimeout(ctx, c.callTimeout)
+	defer cancel()
+
+	defer c.metrics.StatCall(ctx, "HeadObject", bucket, key)(&err)
+
+	res, err := c.s3.HeadObjectWithContext(
+		ctx,
+		&aws_s3.HeadObjectInput{
+			Bucket: &bucket,
+			Key:    &key,
+		},
+	)
+	if err != nil {
+		// A response to HEAD has no body: the status alone tells that the
+		// object is missing.
+		var failure awserr.RequestFailure
+		if errors.As(err, &failure) &&
+			failure.StatusCode() == http.StatusNotFound {
+
+			return nil, nil
+		}
+
+		return nil, errors.NewRetriableError(err)
+	}
+
+	return res.Metadata, nil
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func (c *S3Client) PutObject(
@@ -791,18 +835,112 @@ func (c *S3Client) DeleteObject(
 			Key:    &key,
 		},
 	)
-	if err != nil {
-		if aerr, ok := err.(awserr.Error); ok {
-			switch aerr.Code() {
-			case aws_s3.ErrCodeNoSuchBucket:
-				return errors.NewNonRetriableError(err)
-			}
-		}
+	return wrapError(err)
+}
 
-		return errors.NewRetriableError(err)
+////////////////////////////////////////////////////////////////////////////////
+
+func processResultAndReturnDeletedKeys(
+	result *aws_s3.DeleteObjectsOutput,
+	keys []string,
+) ([]string, error) {
+
+	confirmed := make(map[string]bool, len(result.Deleted))
+	for _, object := range result.Deleted {
+		confirmed[aws.StringValue(object.Key)] = true
 	}
 
-	return nil
+	for _, failure := range result.Errors {
+		delete(confirmed, aws.StringValue(failure.Key))
+	}
+
+	var deleted []string
+	for _, key := range keys {
+		if confirmed[key] {
+			deleted = append(deleted, key)
+		}
+	}
+
+	if len(result.Errors) != 0 {
+		failure := result.Errors[0]
+		return deleted, errors.NewRetriableErrorf(
+			"S3 failed to delete %d of %d keys, first %q: %s: %s",
+			len(result.Errors),
+			len(keys),
+			aws.StringValue(failure.Key),
+			aws.StringValue(failure.Code),
+			aws.StringValue(failure.Message),
+		)
+	}
+
+	if len(deleted) != len(keys) {
+		return deleted, errors.NewRetriableErrorf(
+			"S3 confirmed deletion of %d of %d keys",
+			len(deleted),
+			len(keys),
+		)
+	}
+
+	return deleted, nil
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Maximum number of keys in one DeleteObjects request allowed by S3.
+const S3MaxDeleteObjectsKeys = 1000
+
+// DeleteObjects returns the keys whose deletion S3 confirmed, including on
+// partial failure.
+func (c *S3Client) DeleteObjects(
+	ctx context.Context,
+	bucket string,
+	keys []string,
+) (deleted []string, err error) {
+
+	if len(keys) == 0 {
+		return nil, nil
+	}
+
+	if len(keys) > S3MaxDeleteObjectsKeys {
+		return nil, errors.NewNonRetriableErrorf(
+			"DeleteObjects takes at most %v keys, got %v",
+			S3MaxDeleteObjectsKeys,
+			len(keys),
+		)
+	}
+
+	ctx = withComponentLoggingField(ctx)
+	logging.Info(
+		ctx,
+		"deleting %v objects from s3, bucket %v, keys %v..%v",
+		len(keys),
+		bucket,
+		keys[0],
+		keys[len(keys)-1],
+	)
+
+	ctx, cancel := context.WithTimeout(ctx, c.callTimeout)
+	defer cancel()
+
+	defer c.metrics.StatCall(ctx, "DeleteObjects", bucket, keys[0])(&err)
+
+	objects := make([]*aws_s3.ObjectIdentifier, len(keys))
+	for i, key := range keys {
+		objects[i] = &aws_s3.ObjectIdentifier{Key: aws.String(key)}
+	}
+
+	result, err := c.s3.DeleteObjectsWithContext(
+		ctx,
+		&aws_s3.DeleteObjectsInput{
+			Bucket: aws.String(bucket),
+			Delete: &aws_s3.Delete{Objects: objects},
+		},
+	)
+	if err != nil {
+		return nil, wrapError(err)
+	}
+
+	return processResultAndReturnDeletedKeys(result, keys)
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -13,6 +13,7 @@
 #include <cloud/filestore/libs/storage/core/blob_id.h>
 #include <cloud/filestore/libs/storage/core/helpers.h>
 #include <cloud/filestore/libs/storage/core/probes.h>
+#include <cloud/filestore/libs/storage/core/rdma_request.h>
 
 #include <cloud/storage/core/libs/common/backoff_delay_provider.h>
 #include <cloud/storage/core/libs/common/byte_range.h>
@@ -23,6 +24,8 @@
 #include <contrib/ydb/library/actors/core/event_local.h>
 
 #include <library/cpp/iterator/enumerate.h>
+
+#include <util/generic/size_literals.h>
 
 #include <optional>
 #include <utility>
@@ -51,6 +54,9 @@ bool IsThreeStageWriteEnabled(const NProto::TFileStore& fs)
 
 constexpr ui32 ProxyCriticalRetryThreshold = 10;
 static_assert(ProxyCriticalRetryThreshold > 0);
+
+// The largest expected response to a request of a write sent over RDMA.
+constexpr size_t MaxRdmaResponseBytes = 4_KB;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -126,12 +132,25 @@ void PrepareWriteDataRequestPayload(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TInFlightRequestParams
+{
+    const TActorId Sender;
+    const ui64 Cookie;
+    TCallContextPtr CallContext;
+    const TInstant StartTime;
+    const ui64 RequestCookie;
+    TString ClientId;
+    const bool BlockChecksumsEnabled;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 struct TWriteRequestContext
 {
     // Original request
     NProto::TWriteDataRequest WriteRequest;
     const TByteRange Range;
-    const TRequestInfoPtr RequestInfo;
+    TInFlightRequestParams InFlightParams;
 
     // Filesystem-specific params
     const TString LogTag;
@@ -147,10 +166,13 @@ struct TWriteRequestContext
     [[maybe_unused]] const bool EnableRdmaForWrites = false;
     const std::optional<TWriteDataZeroCounters> ZeroCounters;
 
+    // Empty if the tablet requests are to be sent through IndexTabletProxy.
+    const NCloud::NStorage::NRdma::IClientEndpointPtr RdmaEndpoint;
+
     TWriteRequestContext(
         NProto::TWriteDataRequest writeRequest,
         TByteRange range,
-        TRequestInfoPtr requestInfo,
+        TInFlightRequestParams inFlightParams,
         TString logTag,
         bool writeBlobDisabled,
         bool useUnconfirmedFlow,
@@ -159,10 +181,11 @@ struct TWriteRequestContext
         bool useThreeStageWrite,
         bool externalWriteDataPayloadEnabled,
         bool enableRdmaForWrites,
-        std::optional<TWriteDataZeroCounters> zeroCounters)
+        std::optional<TWriteDataZeroCounters> zeroCounters,
+        NCloud::NStorage::NRdma::IClientEndpointPtr rdmaEndpoint)
         : WriteRequest(std::move(writeRequest))
         , Range(range)
-        , RequestInfo(std::move(requestInfo))
+        , InFlightParams(std::move(inFlightParams))
         , LogTag(std::move(logTag))
         , WriteBlobDisabled(writeBlobDisabled)
         , UseUnconfirmedFlow(useUnconfirmedFlow)
@@ -172,6 +195,7 @@ struct TWriteRequestContext
         , ExternalWriteDataPayloadEnabled(externalWriteDataPayloadEnabled)
         , EnableRdmaForWrites(enableRdmaForWrites)
         , ZeroCounters(std::move(zeroCounters))
+        , RdmaEndpoint(std::move(rdmaEndpoint))
     {}
 };
 
@@ -209,6 +233,7 @@ private:
             TDuration::MilliSeconds(50),
             TDuration::Seconds(1)};
 
+        TInFlightRequest* MainInFlightRequest = nullptr;
         // Refers to GenerateBlobIds/AddData/ConfirmAddData/CancelAddData
         // request, depending on which one is in flight
         TMaybe<TInFlightRequest> InFlightRequest;
@@ -227,6 +252,9 @@ private:
 
     const IProfileLogPtr ProfileLog;
     const ITraceSerializerPtr TraceSerializer;
+    // holding this IntrusivePtr to guarantee that MainInFlightRequest is not
+    // deallocated
+    const TInFlightRequestStoragePtr InFlightRequests;
 
     // Empty for one-shot actors and when shutting down.
     TActorId ServiceActorId;
@@ -241,9 +269,11 @@ public:
     TWriteDataActor(
         IProfileLogPtr profileLog,
         ITraceSerializerPtr traceSerializer,
+        TInFlightRequestStoragePtr inFlightRequests,
         TActorId serviceActorId)
         : ProfileLog(std::move(profileLog))
         , TraceSerializer(std::move(traceSerializer))
+        , InFlightRequests(std::move(inFlightRequests))
         , ServiceActorId(serviceActorId)
     {}
 
@@ -278,6 +308,30 @@ private:
         auto& state = GetState();
         ++RequestGeneration;
 
+        // Registering InFlightRequest and calculating checksums here - it's
+        // quite expensive so we don't want to do it in TStorageServiceActor
+        state.MainInFlightRequest = InFlightRequests->Register(
+            state.RequestContext.InFlightParams.Sender,
+            state.RequestContext.InFlightParams.Cookie,
+            std::move(state.RequestContext.InFlightParams.CallContext),
+            state.RequestContext.MediaKind,
+            {} /* checksumCalcInfo */,
+            state.RequestContext.RequestStats,
+            state.RequestContext.InFlightParams.StartTime,
+            state.RequestContext.InFlightParams.RequestCookie);
+
+        InitProfileLogRequestInfo(
+            state.MainInFlightRequest->AccessProfileLogRequest(),
+            state.RequestContext.WriteRequest);
+        state.MainInFlightRequest->AccessProfileLogRequest().SetClientId(
+            std::move(state.RequestContext.InFlightParams.ClientId));
+        if (state.RequestContext.InFlightParams.BlockChecksumsEnabled) {
+            CalculateWriteDataRequestChecksums(
+                state.RequestContext.WriteRequest,
+                state.RequestContext.Range.BlockSize,
+                state.MainInFlightRequest->AccessProfileLogRequest());
+        }
+
         if (state.RequestContext.ZeroCounters) {
             state.ZeroBlockStats = CalculateZeroBlockStats(
                 state.RequestContext.WriteRequest,
@@ -303,7 +357,7 @@ private:
 
         FILESTORE_TRACK(
             RequestReceived_ServiceWorker,
-            state.RequestContext.RequestInfo->CallContext,
+            state.MainInFlightRequest->CallContext,
             "GenerateBlobIds");
 
         state.Rope = CreateRope(state.RequestContext.WriteRequest.GetIovecs());
@@ -345,11 +399,7 @@ private:
             state.BlobRange.Length,
             state.BlobRange.Offset);
 
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0 /* flags */,
-            RequestGeneration);
+        SendToTablet<TEvIndexTablet::TGenerateBlobIdsMethod>(ctx, std::move(request));
     }
 
 private:
@@ -357,6 +407,20 @@ private:
     {
         Y_ABORT_UNLESS(RequestState);
         return *RequestState;
+    }
+
+    template <typename TMethod>
+    void SendToTablet(
+        const TActorContext& ctx,
+        std::unique_ptr<typename TMethod::TRequest> request)
+    {
+        SendTabletRequest<TMethod>(
+            ctx,
+            GetState().RequestContext.RdmaEndpoint,
+            false /* skipRdma */,
+            std::move(request),
+            RequestGeneration,
+            MaxRdmaResponseBytes);
     }
 
     void UpdateZeroCounters()
@@ -469,7 +533,7 @@ private:
 
         SERVICE_VERIFY(state.InFlightRequest);
 
-        state.RequestContext.RequestInfo->CallContext->LWOrbit.Join(
+        state.MainInFlightRequest->CallContext->LWOrbit.Join(
             state.InFlightRequest->CallContext->LWOrbit);
         FinalizeProfileLogRequestInfo(
             state.InFlightRequest->AccessProfileLogRequest(),
@@ -481,7 +545,7 @@ private:
             return;
         }
 
-        state.GenerateBlobIdsResponse.CopyFrom(msg->Record);
+        state.GenerateBlobIdsResponse.Swap(&msg->Record);
 
         LOG_DEBUG(
             ctx,
@@ -521,7 +585,7 @@ private:
 
         FILESTORE_TRACK(
             RequestReceived_ServiceWorker,
-            state.RequestContext.RequestInfo->CallContext,
+            state.MainInFlightRequest->CallContext,
             "WriteBlobs");
 
         state.RemainingBlobsToWrite = state.GenerateBlobIdsResponse.BlobsSize();
@@ -543,15 +607,15 @@ private:
                 LogoBlobIDFromLogoBlobID(blob.GetBlobId());
 
             auto writeBlobCallContext = MakeIntrusive<TCallContext>(
-                state.RequestContext.RequestInfo->CallContext->FileSystemId,
-                state.RequestContext.RequestInfo->CallContext->RequestId);
+                state.MainInFlightRequest->CallContext->FileSystemId,
+                state.MainInFlightRequest->CallContext->RequestId);
             writeBlobCallContext->SetRequestStartedCycles(GetCycleCount());
             writeBlobCallContext->RequestType = EFileStoreRequest::WriteBlob;
             state.InFlightBSRequests.emplace_back(
                 std::make_unique<TInFlightRequest>(
                     TRequestInfo(
-                        state.RequestContext.RequestInfo->Sender,
-                        state.RequestContext.RequestInfo->Cookie,
+                        state.RequestContext.InFlightParams.Sender,
+                        state.RequestContext.InFlightParams.Cookie,
                         std::move(writeBlobCallContext)),
                     ProfileLog,
                     state.RequestContext.MediaKind,
@@ -617,12 +681,12 @@ private:
                 offset += blobId.BlobSize();
             }
 
-            if (!state.RequestContext.RequestInfo->CallContext->LWOrbit.Fork(
+            if (!state.MainInFlightRequest->CallContext->LWOrbit.Fork(
                     request->Orbit))
             {
                 FILESTORE_TRACK(
                     ForkFailed,
-                    state.RequestContext.RequestInfo->CallContext,
+                    state.MainInFlightRequest->CallContext,
                     "TEvBlobStorage::TEvPut");
             }
 
@@ -657,7 +721,7 @@ private:
         }
 
         const auto* msg = ev->Get();
-        state.RequestContext.RequestInfo->CallContext->LWOrbit.Join(msg->Orbit);
+        state.MainInFlightRequest->CallContext->LWOrbit.Join(msg->Orbit);
 
         LOG_DEBUG(
             ctx,
@@ -747,22 +811,22 @@ private:
         auto& state = GetState();
 
         auto callContext = MakeIntrusive<TCallContext>(
-            state.RequestContext.RequestInfo->CallContext->FileSystemId,
-            state.RequestContext.RequestInfo->CallContext->RequestId);
+            state.MainInFlightRequest->CallContext->FileSystemId,
+            state.MainInFlightRequest->CallContext->RequestId);
         callContext->SetRequestStartedCycles(GetCycleCount());
         callContext->RequestType = requestType;
-        if (!state.RequestContext.RequestInfo->CallContext->LWOrbit.Fork(
+        if (!state.MainInFlightRequest->CallContext->LWOrbit.Fork(
                 callContext->LWOrbit))
         {
             FILESTORE_TRACK(
                 ForkFailed,
-                state.RequestContext.RequestInfo->CallContext,
+                state.MainInFlightRequest->CallContext,
                 GetFileStoreRequestName(requestType));
         }
         state.InFlightRequest.ConstructInPlace(
             TRequestInfo(
-                state.RequestContext.RequestInfo->Sender,
-                state.RequestContext.RequestInfo->Cookie,
+                state.RequestContext.InFlightParams.Sender,
+                state.RequestContext.InFlightParams.Cookie,
                 std::move(callContext)),
             ProfileLog,
             state.RequestContext.MediaKind,
@@ -786,7 +850,7 @@ private:
             record.MutableHeaders()->MutableInternal()->MutableTrace();
         TraceSerializer->BuildTraceRequest(
             *trace,
-            state.RequestContext.RequestInfo->CallContext->LWOrbit);
+            state.MainInFlightRequest->CallContext->LWOrbit);
     }
 
     void AddData(const TActorContext& ctx)
@@ -795,7 +859,7 @@ private:
 
         FILESTORE_TRACK(
             RequestReceived_ServiceWorker,
-            state.RequestContext.RequestInfo->CallContext,
+            state.MainInFlightRequest->CallContext,
             "AddData");
 
         auto request = std::make_unique<TEvIndexTablet::TEvAddDataRequest>();
@@ -833,11 +897,7 @@ private:
             state.RequestContext.LogTag.c_str(),
             request->Record.DebugString().Quote().c_str());
 
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0 /* flags */,
-            RequestGeneration);
+        SendToTablet<TEvIndexTablet::TAddDataMethod>(ctx, std::move(request));
     }
 
     void HandleAddDataResponse(
@@ -855,7 +915,7 @@ private:
         auto* msg = ev->Get();
 
         SERVICE_VERIFY(state.InFlightRequest);
-        state.RequestContext.RequestInfo->CallContext->LWOrbit.Join(
+        state.MainInFlightRequest->CallContext->LWOrbit.Join(
             state.InFlightRequest->CallContext->LWOrbit);
         FinalizeProfileLogRequestInfo(
             state.InFlightRequest->AccessProfileLogRequest(),
@@ -877,7 +937,7 @@ private:
 
         FILESTORE_TRACK(
             RequestReceived_ServiceWorker,
-            state.RequestContext.RequestInfo->CallContext,
+            state.MainInFlightRequest->CallContext,
             "ConfirmAddData");
 
         auto request =
@@ -907,11 +967,7 @@ private:
             state.RequestContext.LogTag.c_str(),
             state.GenerateBlobIdsResponse.GetCommitId());
 
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0 /* flags */,
-            RequestGeneration);
+        SendToTablet<TEvIndexTablet::TConfirmAddDataMethod>(ctx, std::move(request));
     }
 
     void CancelAddData(const TActorContext& ctx)
@@ -920,7 +976,7 @@ private:
 
         FILESTORE_TRACK(
             RequestReceived_ServiceWorker,
-            state.RequestContext.RequestInfo->CallContext,
+            state.MainInFlightRequest->CallContext,
             "CancelAddData");
 
         auto request =
@@ -947,11 +1003,7 @@ private:
             state.RequestContext.LogTag.c_str(),
             state.GenerateBlobIdsResponse.GetCommitId());
 
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0 /* flags */,
-            RequestGeneration);
+        SendToTablet<TEvIndexTablet::TCancelAddDataMethod>(ctx, std::move(request));
     }
 
     void HandleConfirmAddDataResponse(
@@ -972,7 +1024,7 @@ private:
         auto* msg = ev->Get();
 
         SERVICE_VERIFY(state.InFlightRequest);
-        state.RequestContext.RequestInfo->CallContext->LWOrbit.Join(
+        state.MainInFlightRequest->CallContext->LWOrbit.Join(
             state.InFlightRequest->CallContext->LWOrbit);
         FinalizeProfileLogRequestInfo(
             state.InFlightRequest->AccessProfileLogRequest(),
@@ -1015,7 +1067,7 @@ private:
         auto* msg = ev->Get();
 
         SERVICE_VERIFY(state.InFlightRequest);
-        state.RequestContext.RequestInfo->CallContext->LWOrbit.Join(
+        state.MainInFlightRequest->CallContext->LWOrbit.Join(
             state.InFlightRequest->CallContext->LWOrbit);
         FinalizeProfileLogRequestInfo(
             state.InFlightRequest->AccessProfileLogRequest(),
@@ -1140,30 +1192,26 @@ private:
 
         FILESTORE_TRACK(
             RequestReceived_ServiceWorker,
-            state.RequestContext.RequestInfo->CallContext,
+            state.MainInFlightRequest->CallContext,
             "WriteData");
 
         auto request = std::make_unique<TEvService::TEvWriteDataRequest>();
         request->Record = std::move(state.RequestContext.WriteRequest);
         PrepareWriteDataRequestPayload(
             *request,
-            state.RequestContext.ExternalWriteDataPayloadEnabled);
+            state.RequestContext.ExternalWriteDataPayloadEnabled &&
+                !state.RequestContext.RdmaEndpoint);
         if (isFallback) {
             request->Record.MutableHeaders()->SetThrottlingDisabled(true);
         }
-        request->CallContext = state.RequestContext.RequestInfo->CallContext;
+        request->CallContext = state.MainInFlightRequest->CallContext;
         auto* trace =
             request->Record.MutableHeaders()->MutableInternal()->MutableTrace();
         TraceSerializer->BuildTraceRequest(
             *trace,
-            state.RequestContext.RequestInfo->CallContext->LWOrbit);
+            state.MainInFlightRequest->CallContext->LWOrbit);
 
-        // forward request through tablet proxy
-        ctx.Send(
-            MakeIndexTabletProxyServiceId(),
-            request.release(),
-            0 /* flags */,
-            RequestGeneration);
+        SendToTablet<TEvService::TWriteDataMethod>(ctx, std::move(request));
     }
 
     void HandleWriteDataResponse(
@@ -1202,35 +1250,42 @@ private:
             UpdateZeroCounters();
         }
 
-        FILESTORE_TRACK(
-            ResponseSent_ServiceWorker,
-            state.RequestContext.RequestInfo->CallContext,
-            "WriteData");
-
         auto response = std::make_unique<TEvService::TEvWriteDataResponse>();
         response->Record = std::move(record);
-        NCloud::Reply(
-            ctx,
-            *state.RequestContext.RequestInfo,
-            std::move(response));
-        ReleaseToPoolOrDie(ctx);
+        CompleteRequestAndReply(ctx, std::move(response));
     }
 
     void HandleError(const TActorContext& ctx, const NProto::TError& error)
+    {
+        CompleteRequestAndReply(
+            ctx,
+            std::make_unique<TEvService::TEvWriteDataResponse>(error));
+    }
+
+    void CompleteRequestAndReply(
+        const TActorContext& ctx,
+        std::unique_ptr<TEvService::TEvWriteDataResponse> response)
     {
         auto& state = GetState();
 
         FILESTORE_TRACK(
             ResponseSent_ServiceWorker,
-            state.RequestContext.RequestInfo->CallContext,
+            state.MainInFlightRequest->CallContext,
             "WriteData");
 
-        auto response =
-            std::make_unique<TEvService::TEvWriteDataResponse>(error);
-        NCloud::Reply(
+        CompleteRequestImpl<TEvService::TWriteDataMethod>(
             ctx,
-            *state.RequestContext.RequestInfo,
-            std::move(response));
+            response->Record,
+            state.MainInFlightRequest,
+            *InFlightRequests,
+            state.RequestContext.InFlightParams.RequestCookie);
+
+        ctx.Send(
+            state.RequestContext.InFlightParams.Sender,
+            response.release(),
+            0 /* flags */,
+            state.RequestContext.InFlightParams.Cookie);
+
         ReleaseToPoolOrDie(ctx);
     }
 
@@ -1317,14 +1372,18 @@ private:
 
 TWriteDataActorPool::TWriteDataActorPool(
     IProfileLogPtr profileLog,
-    ITraceSerializerPtr traceSerializer)
+    ITraceSerializerPtr traceSerializer,
+    TInFlightRequestStoragePtr inFlightRequests)
     : TWorkerActorPool(
           [profileLog = std::move(profileLog),
-           traceSerializer = std::move(traceSerializer)](TActorId parentActorId)
+           traceSerializer = std::move(traceSerializer),
+           inFlightRequests =
+               std::move(inFlightRequests)](TActorId parentActorId)
           {
               return new TWriteDataActor(
                   profileLog,
                   traceSerializer,
+                  inFlightRequests,
                   parentActorId);
           })
 {}
@@ -1415,32 +1474,27 @@ void TStorageServiceActor::HandleWriteData(
         StorageConfig->GetBlockChecksumsInProfileLogEnabled();
 
     auto logTag = filestore.GetFileSystemId();
-    auto [cookie, inflight] = CreateInFlightRequest(
-        TRequestInfo(ev->Sender, ev->Cookie, msg->CallContext),
-        session->MediaKind,
-        session->RequestStats,
-        startTime);
-
-    InitProfileLogRequestInfo(inflight->AccessProfileLogRequest(), msg->Record);
-    inflight->AccessProfileLogRequest().SetClientId(session->ClientId);
-    if (blockChecksumsEnabled) {
-        CalculateWriteDataRequestChecksums(
-            msg->Record,
-            blockSize,
-            inflight->AccessProfileLogRequest());
-    }
-
-    auto requestInfo = CreateRequestInfo(SelfId(), cookie, msg->CallContext);
 
     std::optional<TWriteDataZeroCounters> zeroCounters;
     if (filestore.GetFeatures().GetWriteDataZeroBlockStatsEnabled()) {
         zeroCounters = WriteDataZeroCounters;
     }
 
+    auto rdmaEndpoint = RdmaEndpoints.Value(
+        msg->Record.GetFileSystemId(),
+        nullptr /* defaultValue */);
+
     TWriteRequestContext context(
         std::move(msg->Record),
         range,
-        std::move(requestInfo),
+        TInFlightRequestParams{
+            .Sender = ev->Sender,
+            .Cookie = ev->Cookie,
+            .CallContext = std::move(msg->CallContext),
+            .StartTime = startTime,
+            .RequestCookie = GenerateRequestCookie(),
+            .ClientId = session->ClientId,
+            .BlockChecksumsEnabled = blockChecksumsEnabled},
         std::move(logTag),
         filestore.GetFeatures().GetWriteBlobDisabled(),
         filestore.GetFeatures().GetUnconfirmedFlowEnabled(),
@@ -1449,7 +1503,8 @@ void TStorageServiceActor::HandleWriteData(
         threeStageWriteEnabled,
         filestore.GetFeatures().GetExternalWriteDataPayloadEnabled(),
         filestore.GetFeatures().GetEnableRdmaForWrites(),
-        std::move(zeroCounters));
+        std::move(zeroCounters),
+        std::move(rdmaEndpoint));
 
     if (StorageConfig->GetPermanentReadWriteDataActorsEnabled()) {
         auto request = std::make_unique<TEvStartWriteData>(std::move(context));
@@ -1461,6 +1516,7 @@ void TStorageServiceActor::HandleWriteData(
         auto actor = std::make_unique<TWriteDataActor>(
             ProfileLog,
             TraceSerializer,
+            InFlightRequests,
             TActorId{});
         actor->Initialize(std::move(context));
         NCloud::Register(ctx, std::move(actor));

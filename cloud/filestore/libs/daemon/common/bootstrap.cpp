@@ -2,6 +2,8 @@
 
 #include "config_initializer.h"
 
+#include <cloud/fastshard/libs/bootstrap/core.h>
+
 #include <cloud/filestore/libs/diagnostics/config.h>
 #include <cloud/filestore/libs/diagnostics/filesystem_counters.h>
 #include <cloud/filestore/libs/diagnostics/metrics/service.h>
@@ -13,9 +15,9 @@
 #include <cloud/filestore/libs/server/server.h>
 #include <cloud/filestore/libs/service/filesystem_event.h>
 #include <cloud/filestore/libs/storage/core/config.h>
-#include <cloud/filestore/libs/storage/fastshard/impl/factory/shard_factory.h>
 #include <cloud/filestore/libs/storage/init/actorsystem.h>
 #include <cloud/storage/core/libs/aio/service.h>
+#include <cloud/storage/core/libs/common/cpu_topology.h>
 #include <cloud/storage/core/libs/common/file_io_service.h>
 #include <cloud/storage/core/libs/common/scheduler.h>
 #include <cloud/storage/core/libs/common/task_queue.h>
@@ -35,6 +37,8 @@
 #include <cloud/storage/core/libs/kikimr/node.h>
 #include <cloud/storage/core/libs/kikimr/proxy.h>
 
+#include <cloud/fastshard/libs/filesystem/impl/factory/shard_factory.h>
+
 #include <library/cpp/lwtrace/mon/mon_lwtrace.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/monlib/dynamic_counters/page.h>
@@ -43,7 +47,10 @@
 
 #include <util/generic/yexception.h>
 #include <util/stream/file.h>
+#include <util/string/join.h>
 #include <util/system/fs.h>
+
+#include <sched.h>
 
 namespace NCloud::NFileStore::NDaemon {
 
@@ -180,6 +187,88 @@ void TBootstrapCommon::Stop()
     FILESTORE_LOG_STOP_COMPONENT(Logging);
 }
 
+void TBootstrapCommon::StartFastShardRuntime()
+{
+    const auto& cpus = GetFastShardCpus();
+    if (cpus.empty()) {
+        NCloud::NFastShard::Init();
+    } else {
+        cpu_set_t mask;
+        CPU_ZERO(&mask);
+        for (ui32 cpu: cpus) {
+            CPU_SET(cpu, &mask);
+        }
+
+        NCloud::NFastShard::Init(mask);
+    }
+
+    FastShardRuntimeStarted = true;
+}
+
+void TBootstrapCommon::StopFastShardRuntime()
+{
+    if (FastShardRuntimeStarted) {
+        NCloud::NFastShard::Destroy();
+        FastShardRuntimeStarted = false;
+    }
+}
+
+const TVector<ui32>& TBootstrapCommon::GetFastShardCpus()
+{
+    if (!FastShardCpus) {
+        FastShardCpus = SelectFastShardCpus();
+    }
+
+    return *FastShardCpus;
+}
+
+TVector<ui32> TBootstrapCommon::SelectFastShardCpus()
+{
+    const auto& config = *Configs->StorageConfig;
+
+    const ui32 coreCount = config.GetFastShardCpuCoreCount();
+    if (!coreCount) {
+        return {};
+    }
+
+    //
+    // Read the affinity here, on the main thread at start: this is the mask
+    // the daemon got from outside
+    //
+
+    const auto allowedCpus = GetCurrentThreadCpus();
+
+    const auto [topology, error] = ReadCpuTopology();
+    if (HasError(error)) {
+        STORAGE_WARN(
+            "Cannot read the CPU topology: " << FormatError(error)
+            << ", FastShard runtime uses all " << allowedCpus.size()
+            << " CPUs");
+        return {};
+    }
+
+    if (topology.empty()) {
+        STORAGE_WARN(
+            "CPU topology is not known, FastShard runtime uses all "
+            << allowedCpus.size() << " CPUs");
+        return {};
+    }
+
+    auto cpus = SelectCpusOnSingleNumaNode(topology, allowedCpus, coreCount);
+
+    if (cpus.empty()) {
+        STORAGE_WARN(
+            "No NUMA node with " << coreCount << " free cores"
+            << ", FastShard runtime uses all " << allowedCpus.size()
+            << " CPUs");
+        return {};
+    }
+
+    STORAGE_INFO(
+        "FastShard runtime uses CPUs [" << JoinSeq(",", cpus) << "]");
+    return cpus;
+}
+
 TProgramShouldContinue& TBootstrapCommon::GetShouldContinue()
 {
     if (ActorSystem) {
@@ -251,6 +340,7 @@ void TBootstrapCommon::InitCommonConfigs()
     Configs->InitDiagnosticsConfig();
     Configs->InitFeaturesConfig();
     Configs->InitRdmaConfig();
+    Configs->InitAppConfig();
 }
 
 void TBootstrapCommon::InitDiagnostics()
@@ -361,6 +451,34 @@ void TBootstrapCommon::InitActorSystem()
         Configs->ApplyCMSConfigs(std::move(cmsConfig->AppConfig));
     }
 
+    //
+    // Exclude the fastshard CPUs after the CMS configs are applied and before
+    // the actor system is created
+    //
+
+    if (IsFastShardRuntimeEnabled()) {
+        const auto& cpus = GetFastShardCpus();
+        const ui32 minCpusLeft =
+            Configs->StorageConfig->GetFastShardMinActorSystemCpuCount();
+
+        const auto error = Configs->ExcludeCpusFromActorSystem(
+            cpus,
+            GetCurrentThreadCpus(),
+            minCpusLeft);
+
+        if (HasError(error)) {
+            //
+            // Keep the fastshard runtime pinned anyway
+            //
+
+            STORAGE_WARN(
+                "Cannot exclude FastShard runtime CPUs ["
+                << JoinSeq(",", cpus) << "] from the actor system: "
+                << FormatError(error)
+                << ". Actor system threads can run on these CPUs");
+        }
+    }
+
     TraceSerializer = CreateTraceSerializer(
         logging,
         "NFS_TRACE",
@@ -399,7 +517,7 @@ void TBootstrapCommon::InitActorSystem()
     args.RdmaTabletRegistry = RdmaTabletRegistry;
     args.RdmaClient = RdmaClient;
     args.FileSystemEventHandler = MultiFileSystemEventHandler;
-    args.FastShardFactory = NStorage::NFastShard::CreateFileSystemShardFactory(
+    args.FastShardFactory = NFastShard::CreateFileSystemShardFactory(
         Configs->StorageConfig->GetFastShardRuntimeEnabled());
 
     if (!Configs->StorageConfig->GetFastShardRuntimeEnabled()) {

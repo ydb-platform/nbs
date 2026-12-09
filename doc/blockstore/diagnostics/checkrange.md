@@ -132,6 +132,12 @@ The utility supports the following options:
               * wait for all responses;
               * generate the response through CreateReadBlocksResponse;
     * errors are checked and the received checksums are calculated and set in response processing (TCheckRangeActor::HandleReadBlocksResponse)
+  * the read request has the IsBackgroundRequest header. In partition v1 this header:
+    * enables the verification of block checksums stored in blobs even when CheckBlockChecksumsInBlobsUponRead is off, for reads that start within the first DiskPrefixLengthWithBlockChecksumsInBlobs bytes of the disk; a mismatch fails the check with E_REJECTED "block digest mismatch";
+    * makes blob reads use the AsyncRead handle class;
+    * keeps blob read errors out of the MaxReadBlobErrorsBeforeSuicide count, so check range doesn't restart the tablet.
+
+    Other background reads of partition v1, such as linked-disk migration reads from a YDB-based leader, behave the same way.
 
 ## Unit tests
 ### Volume
@@ -152,7 +158,7 @@ It contains common logic for all types of partitioning. The disk type is receive
 All tests are implemented as «common» in volume.
 
 ### ydb-based disk
-All tests are implemented as «common» in volume.
+Many tests are implemented as «common» in volume. Partition v1 tests are in partition/part_ut_checkrange.cpp.
 
 ### Mirror disk
 Many tests are implemented as «common» in volume.

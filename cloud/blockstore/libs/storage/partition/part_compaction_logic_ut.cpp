@@ -348,7 +348,7 @@ Y_UNIT_TEST_SUITE(TRangeCompactionLogicTest)
                     blobId,
                     TBlockRange32::MakeClosedInterval(0, 3),
                     TBlockMask{},
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         TTxPartition::TRangeCompaction args(
@@ -400,7 +400,7 @@ Y_UNIT_TEST_SUITE(TRangeCompactionLogicTest)
                     blobId,
                     TBlockRange32::MakeClosedInterval(0, 3),
                     TBlockMask{},
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         TTxPartition::TRangeCompaction args(
@@ -453,7 +453,7 @@ Y_UNIT_TEST_SUITE(TRangeCompactionLogicTest)
                     blobId,
                     TBlockRange32::MakeClosedInterval(1023, 1024),
                     TBlockMask{},
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         TTxPartition::TRangeCompaction args(
@@ -504,7 +504,11 @@ Y_UNIT_TEST_SUITE(TRangeCompactionLogicTest)
             [&](TPartitionDatabase db)
             {
                 blobId = executor.MakeBlobId(blobRange.Size());
-                db.WriteMergedBlocks(blobId, blobRange, skipMask, std::nullopt);
+                db.WriteMergedBlocks(
+                    blobId,
+                    blobRange,
+                    skipMask,
+                    TNotCompressedBlobMarker{});
             });
 
         TTxPartition::TRangeCompaction args(
@@ -559,7 +563,7 @@ Y_UNIT_TEST_SUITE(TRangeCompactionLogicTest)
                     blobId,
                     TBlockRange32::MakeClosedInterval(0, 3),
                     TBlockMask{},
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         state.GetCleanupQueue().Add({blobId, executor.CommitId(), {}});
@@ -613,7 +617,7 @@ Y_UNIT_TEST_SUITE(TRangeCompactionLogicTest)
                     blobId,
                     TBlockRange32::MakeClosedInterval(0, 3),
                     TBlockMask{},
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         auto config = MakeStorageConfig(1000 * DefaultBlockSize);
@@ -667,7 +671,7 @@ Y_UNIT_TEST_SUITE(TRangeCompactionLogicTest)
                     blobId,
                     TBlockRange32::MakeClosedInterval(0, 3),
                     TBlockMask{},
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         TTxPartition::TRangeCompaction args(
@@ -722,14 +726,14 @@ Y_UNIT_TEST_SUITE(TRangeCompactionLogicTest)
                     blobId1,
                     TBlockRange32::MakeClosedInterval(0, 3),
                     TBlockMask{},
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
 
                 blobId2 = executor.MakeBlobId(4);
                 db.WriteMergedBlocks(
                     blobId2,
                     TBlockRange32::MakeClosedInterval(4, 7),
                     TBlockMask{},
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         TTxPartition::TRangeCompaction args(
@@ -885,7 +889,7 @@ Y_UNIT_TEST_SUITE(TRangeCompactionLogicTest)
                     blobId,
                     blockRange,
                     skipMask,
-                    std::nullopt);
+                    TNotCompressedBlobMarker{});
             });
 
         const auto compactionCommitId = MakeCommitId(0, 100);
@@ -1079,19 +1083,19 @@ Y_UNIT_TEST_SUITE(TRangeCompactionLogicTest)
                             skippedBlobId,
                             TBlockRange32::MakeClosedInterval(0, 3),
                             skipMask,
-                            std::nullopt);
+                            TNotCompressedBlobMarker{});
                     }
                     // Overwrite one block of the incrementally skipped blob.
                     db.WriteMergedBlocks(
                         compactedBlobId,
                         TBlockRange32::WithLength(0, 1),
                         TBlockMask{},
-                        std::nullopt);
+                        TNotCompressedBlobMarker{});
                     db.WriteMergedBlocks(
                         newerBlobId,
                         TBlockRange32::WithLength(4, 1),
                         TBlockMask{},
-                        std::nullopt);
+                        TNotCompressedBlobMarker{});
                 });
 
             auto args = MakeArgs();

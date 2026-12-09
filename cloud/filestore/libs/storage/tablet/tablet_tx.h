@@ -17,6 +17,7 @@
 #include <cloud/filestore/libs/storage/tablet/model/profile_log_events.h>
 #include <cloud/filestore/libs/storage/tablet/model/range_locks.h>
 #include <cloud/filestore/libs/storage/tablet/model/request_metrics.h>
+#include <cloud/filestore/libs/storage/tablet/model/xattr_acl_helpers.h>
 #include <cloud/filestore/libs/storage/tablet/protos/tablet.pb.h>
 
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
@@ -516,7 +517,7 @@ struct TTxIndexTablet
     struct TCreateSession: TTxIndexTabletBase, TErrorAware
     {
         /* const */ TRequestInfoPtr RequestInfo;
-        /* const */ NProtoPrivate::TCreateSessionRequest Request;
+        /* const */ NProto::TCreateSessionInternalRequest Request;
 
         TString SessionId;
         bool SessionInterrupted = false;
@@ -524,7 +525,7 @@ struct TTxIndexTablet
 
         TCreateSession(
                 TRequestInfoPtr requestInfo,
-                NProtoPrivate::TCreateSessionRequest request)
+                NProto::TCreateSessionInternalRequest request)
             : RequestInfo(std::move(requestInfo))
             , Request(std::move(request))
         {}
@@ -597,7 +598,7 @@ struct TTxIndexTablet
         const ui64 SessionSeqNo;
         const ui32 MaxHandlesPerTx;
         const bool IsContinuation;
-        /* const */ NProtoPrivate::TDestroySessionRequest Request;
+        /* const */ NProto::TDestroySessionInternalRequest Request;
 
         TNodeSet Nodes;
         ui64 CommitId = InvalidCommitId;
@@ -609,7 +610,7 @@ struct TTxIndexTablet
                 ui64 sessionSeqNo,
                 ui32 maxHandlesPerTx,
                 bool isContinuation,
-                NProtoPrivate::TDestroySessionRequest request)
+                NProto::TDestroySessionInternalRequest request)
             : RequestInfo(std::move(requestInfo))
             , SessionId(std::move(sessionId))
             , SessionSeqNo(sessionSeqNo)
@@ -1704,6 +1705,8 @@ struct TTxIndexTablet
 
         ui64 CommitId = InvalidCommitId;
         TMaybe<INodeIndexTabletDatabase::TNode> Node;
+        TMaybe<TIndexTabletDatabase::TNodeAttr> AccessAclAttr;
+        TMaybe<TNodeXattrAcl> UpdatedAccessAcl;
         bool NodeSizeUpdateStarted = false;
 
         TSetNodeAttr(
@@ -1722,6 +1725,8 @@ struct TTxIndexTablet
 
             CommitId = InvalidCommitId;
             Node.Clear();
+            AccessAclAttr.Clear();
+            UpdatedAccessAcl.Clear();
             NodeSizeUpdateStarted = false;
         }
     };
@@ -1790,16 +1795,16 @@ struct TTxIndexTablet
         , TIndexStateNodeUpdates
     {
         const TRequestInfoPtr RequestInfo;
-        const NProtoPrivate::TGetNodeAttrBatchRequest Request;
+        const NProto::TGetNodeAttrBatchRequest Request;
 
-        NProtoPrivate::TGetNodeAttrBatchResponse Response;
+        NProto::TGetNodeAttrBatchResponse Response;
 
         ui64 CommitId = InvalidCommitId;
         TMaybe<INodeIndexTabletDatabase::TNode> ParentNode;
 
         TGetNodeAttrBatch(
                 TRequestInfoPtr requestInfo,
-                NProtoPrivate::TGetNodeAttrBatchRequest request)
+                NProto::TGetNodeAttrBatchRequest request)
             : TSessionAware(request)
             , RequestInfo(std::move(requestInfo))
             , Request(std::move(request))
@@ -1826,6 +1831,32 @@ struct TTxIndexTablet
     // SetNodeXAttr
     //
 
+    struct TXattrAcl
+    {
+        enum class EScope
+        {
+            Absent,
+            Default,
+            Access
+        };
+
+        EScope Scope = EScope::Absent;
+        EXattrAclType Type = EXattrAclType::Undefined;
+        ui32 Mode = 0;
+
+        bool ShouldDropAcl() const
+        {
+            return (Scope == EScope::Default &&
+                    Type == EXattrAclType::HeaderOnly) ||
+                   (Scope == EScope::Access && Type != EXattrAclType::Extended);
+        }
+
+        bool IsToSetMode() const
+        {
+            return Scope == EScope::Access && Type != EXattrAclType::HeaderOnly;
+        }
+    };
+
     struct TSetNodeXAttr
         : TTxIndexTabletBase
         , TErrorAware
@@ -1836,7 +1867,7 @@ struct TTxIndexTablet
         const NProto::TSetNodeXAttrRequest Request;
         const ui64 NodeId;
         const TString Name;
-        const TString Value;
+        const TXattrAcl Acl;
 
         ui64 Version = 0;
         ui64 CommitId = InvalidCommitId;
@@ -1845,13 +1876,14 @@ struct TTxIndexTablet
 
         TSetNodeXAttr(
                 TRequestInfoPtr requestInfo,
-                const NProto::TSetNodeXAttrRequest& request)
+                const NProto::TSetNodeXAttrRequest& request,
+                TXattrAcl acl)
             : TSessionAware(request)
             , RequestInfo(std::move(requestInfo))
             , Request(request)
             , NodeId(request.GetNodeId())
             , Name(request.GetName())
-            , Value(request.GetValue())
+            , Acl(std::move(acl))
         {}
 
         void Clear() override
@@ -2294,6 +2326,7 @@ struct TTxIndexTablet
         TMaybe<INodeIndexTabletDatabase::TNode> Node;
         TVector<TBlockDataRef> Blocks;
         TVector<TBlockBytes> Bytes;
+        TBlobCompressionInfoMap CompressionInfos;
 
         // NOTE: should persist state across tx restarts
         TSet<ui32> MixedBlocksRanges;
@@ -2334,6 +2367,7 @@ struct TTxIndexTablet
 
             std::fill(Blocks.begin(), Blocks.end(), TBlockDataRef());
             std::fill(Bytes.begin(), Bytes.end(), TBlockBytes());
+            CompressionInfos.clear();
 
             // deliberately not calling TProfileAware::Clear()
         }

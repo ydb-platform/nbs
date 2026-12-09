@@ -262,7 +262,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
                 EDiagnosticsErrorKind::Success,
                 NCloud::NProto::EF_NONE,
                 false,
-                0);
+                0,
+                false);
         };
 
         auto readData = [](auto volume, auto type){
@@ -280,7 +281,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
                 EDiagnosticsErrorKind::Success,
                 NCloud::NProto::EF_NONE,
                 false,
-                0);
+                0,
+                false);
         };
 
         Mount(
@@ -674,7 +676,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
                 errorKind,
                 NCloud::NProto::EF_NONE,
                 false,
-                0);
+                0,
+                false);
         };
 
         Mount(
@@ -782,7 +785,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
                 errorKind,
                 errorFlags,
                 false,
-                0);
+                0,
+                false);
         };
 
         auto mount = [&volumeStats, &getCounters] (
@@ -1028,7 +1032,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
             {},
             NCloud::NProto::EF_NONE,
             false,
-            0);
+            0,
+            false);
 
         volumeStats->UpdateStats(false);
 
@@ -1089,7 +1094,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
                 {},
                 NCloud::NProto::EF_NONE,
                 false,
-                0);
+                0,
+                false);
         }
 
         volumeStats->UpdateStats(false);
@@ -1123,7 +1129,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
                 {},
                 NCloud::NProto::EF_NONE,
                 false,
-                0);
+                0,
+                false);
         }
 
         volumeStats->UpdateStats(false);
@@ -1213,7 +1220,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
                 {},
                 NCloud::NProto::EF_NONE,
                 false,
-                0);
+                0,
+                false);
 
         auto volumesGroup = monitoring->GetCounters()
                                 ->GetSubgroup("counters", "blockstore")
@@ -1267,6 +1275,83 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldNotReportSufferMetricsForLowPriorityReads)
+    {
+        auto monitoring = CreateMonitoringServiceStub();
+        auto counters = monitoring->GetCounters()
+                            ->GetSubgroup("counters", "blockstore")
+                            ->GetSubgroup("component", "server");
+
+        NProto::TDiagnosticsConfig cfg;
+        cfg.MutableSsdPerfSettings()->MutableWrite()->SetIops(4200);
+        cfg.MutableSsdPerfSettings()->MutableWrite()->SetBandwidth(342000000);
+        cfg.MutableSsdPerfSettings()->MutableRead()->SetIops(4200);
+        cfg.MutableSsdPerfSettings()->MutableRead()->SetBandwidth(342000000);
+        auto diagConfig = std::make_shared<TDiagnosticsConfig>(std::move(cfg));
+
+        auto volumeStats = CreateVolumeStats(
+            monitoring,
+            diagConfig,
+            TDuration::Max(),
+            EVolumeStatsType::EServerStats,
+            CreateWallClockTimer());
+
+        Mount(
+            volumeStats,
+            "test1",
+            "client1",
+            "instance1",
+            NCloud::NProto::STORAGE_MEDIA_SSD);
+        auto volume = volumeStats->GetVolumeInfo("test1", "client1");
+
+        const auto requestDuration =
+            TDuration::MilliSeconds(400) +
+            diagConfig->GetExpectedIoParallelism() *
+                CostPerIO(
+                    diagConfig->GetSsdPerfSettings().Read.Iops,
+                    diagConfig->GetSsdPerfSettings().Read.Bandwidth,
+                    1_MB);
+
+        auto completeSlowRead = [&](bool lowPriorityBlobStorageIO)
+        {
+            const ui64 now = GetCycleCount();
+            volume->RequestCompleted(
+                EBlockStoreRequest::ReadBlocks,
+                now - Min(now, DurationToCyclesSafe(requestDuration)),
+                TDuration::Zero(),   // postponedTime
+                TDuration::Zero(),   // backoffTime
+                TDuration::Zero(),   // shapingTime
+                1_MB,
+                EDiagnosticsErrorKind::Success,
+                NCloud::NProto::EF_NONE,
+                false,   // unaligned
+                0,       // responseSent
+                lowPriorityBlobStorageIO);
+        };
+
+        auto disksSuffer = counters->GetCounter("DisksSuffer", false);
+        auto criticalDisksSuffer =
+            counters->GetCounter("CriticalDisksSuffer", false);
+
+        completeSlowRead(true);
+        volumeStats->UpdateStats(false);
+
+        auto perfStatuses = volumeStats->GatherVolumePerfStatuses();
+        UNIT_ASSERT_VALUES_EQUAL(1, perfStatuses.size());
+        UNIT_ASSERT_VALUES_EQUAL(0, perfStatuses[0].second);
+        UNIT_ASSERT_VALUES_EQUAL(0, disksSuffer->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, criticalDisksSuffer->Val());
+
+        completeSlowRead(false);
+        volumeStats->UpdateStats(false);
+
+        perfStatuses = volumeStats->GatherVolumePerfStatuses();
+        UNIT_ASSERT_VALUES_EQUAL(1, perfStatuses.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, perfStatuses[0].second);
+        UNIT_ASSERT_VALUES_EQUAL(1, disksSuffer->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, criticalDisksSuffer->Val());
+    }
+
     Y_UNIT_TEST(ShouldCorrectlyCalculatePossiblePostponeTimeForVolume)
     {
         auto timer = std::make_shared<TTestTimer>();
@@ -1317,7 +1402,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
             {},
             NCloud::NProto::EF_NONE,
             false,
-            0);
+            0,
+            false);
         UNIT_ASSERT_VALUES_EQUAL(
             postponeDuration,
             volumeInfos[0]->GetPossiblePostponeDuration());
@@ -1344,7 +1430,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
             {},
             NCloud::NProto::EF_NONE,
             false,
-            0);
+            0,
+            false);
         UNIT_ASSERT_VALUES_EQUAL(
             postponeDuration,
             volumeInfos[0]->GetPossiblePostponeDuration());
@@ -1415,7 +1502,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
             {},
             NCloud::NProto::EF_NONE,
             false,
-            0);
+            0,
+            false);
 
         volumeStats->UpdateStats(false);
         UNIT_ASSERT_VALUES_EQUAL(0, counters->GetCounter("DownDisks")->Val());
@@ -1494,7 +1582,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
             TRequestTime{
                 .TotalTime = TDuration::Seconds(15),
                 .ExecutionTime = TDuration::Seconds(15)
-            }
+            },
+            false
         );
 
         timer->AdvanceTime(TDuration::Seconds(15));
@@ -1512,6 +1601,81 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
             1,
             counters->GetSubgroup("type", "ssd")
                 ->GetCounter("DownDisks")->Val());
+    }
+
+    Y_UNIT_TEST(ShouldNotTrackDownDisksForLowPriorityReads)
+    {
+        auto monitoring = CreateMonitoringServiceStub();
+        auto volumeStats = CreateVolumeStats(
+            monitoring,
+            std::make_shared<TDiagnosticsConfig>(NProto::TDiagnosticsConfig()),
+            TDuration::Max(),
+            EVolumeStatsType::EServerStats,
+            std::make_shared<TTestTimer>());
+
+        Mount(
+            volumeStats,
+            "test1",
+            "client1",
+            "instance1",
+            NCloud::NProto::STORAGE_MEDIA_SSD);
+        auto volumeInfo = volumeStats->GetVolumeInfo("test1", "client1");
+
+        auto downDisks = monitoring->GetCounters()
+                             ->GetSubgroup("counters", "blockstore")
+                             ->GetSubgroup("component", "server")
+                             ->GetCounter("DownDisks");
+        auto volumeCounters = monitoring->GetCounters()
+                                  ->GetSubgroup("counters", "blockstore")
+                                  ->GetSubgroup("component", "server_volume")
+                                  ->GetSubgroup("host", "cluster")
+                                  ->GetSubgroup("volume", "test1")
+                                  ->GetSubgroup("instance", "instance1")
+                                  ->GetSubgroup("cloud", DefaultCloudId)
+                                  ->GetSubgroup("folder", DefaultFolderId)
+                                  ->GetSubgroup("type", "ssd");
+        auto hasDowntime = volumeCounters->GetCounter("HasDowntime");
+        auto readCount = volumeCounters->GetSubgroup("request", "ReadBlocks")
+                             ->GetCounter("Count");
+
+        auto completeSlowRead = [&](bool lowPriorityBlobStorageIO)
+        {
+            const ui64 started = volumeInfo->RequestStarted(
+                EBlockStoreRequest::ReadBlocks,
+                1_MB);
+            volumeInfo->RequestCompleted(
+                EBlockStoreRequest::ReadBlocks,
+                started - DurationToCyclesSafe(TDuration::Seconds(30)),
+                TDuration::Zero(),   // postponedTime
+                TDuration::Zero(),   // backoffTime
+                TDuration::Zero(),   // shapingTime
+                1_MB,
+                EDiagnosticsErrorKind::Success,
+                NCloud::NProto::EF_NONE,
+                false,   // unaligned
+                0,       // responseSent
+                lowPriorityBlobStorageIO);
+        };
+
+        completeSlowRead(true);
+        volumeInfo->AddIncompleteStats(
+            EBlockStoreRequest::ReadBlocks,
+            TRequestTime{
+                .TotalTime = TDuration::Seconds(30),
+                .ExecutionTime = TDuration::Seconds(30)},
+            true);   // lowPriorityBlobStorageIO
+
+        volumeStats->UpdateStats(true);
+        UNIT_ASSERT_VALUES_EQUAL(0, downDisks->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, hasDowntime->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, readCount->Val());
+
+        completeSlowRead(false);
+
+        volumeStats->UpdateStats(true);
+        UNIT_ASSERT_VALUES_EQUAL(1, downDisks->Val());
+        UNIT_ASSERT_VALUES_EQUAL(1, hasDowntime->Val());
+        UNIT_ASSERT_VALUES_EQUAL(2, readCount->Val());
     }
 
     Y_UNIT_TEST_F(
@@ -1538,7 +1702,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
                 EDiagnosticsErrorKind::ErrorSilent,
                 errorFlags,
                 false,
-                0);
+                0,
+                false);
         }
 
         // The number of down disks must remain unchanged while the hardware
@@ -1596,7 +1761,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
                 EDiagnosticsErrorKind::Success,
                 0,
                 false,
-                0);
+                0,
+                false);
         }
 
         VolumeStats->UpdateStats(true);
@@ -1639,7 +1805,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
                 EDiagnosticsErrorKind::Success,
                 0,
                 false,
-                0);
+                0,
+                false);
         }
 
         // The number of down disks must remain unchanged while the hardware
@@ -1893,7 +2060,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
             {},
             NCloud::NProto::EF_NONE,
             false,
-            0);
+            0,
+            false);
 
         // During downtime observed still advances, but available and healthy
         // freeze.
@@ -1973,7 +2141,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
             {},
             NCloud::NProto::EF_NONE,
             false,
-            0);
+            0,
+            false);
 
         // During critical suffering observed and available advance, but
         // healthy freezes.
@@ -2889,7 +3058,8 @@ Y_UNIT_TEST_SUITE(TVolumeStatsTest)
                 EDiagnosticsErrorKind::Success,
                 NCloud::NProto::EF_NONE,
                 false,
-                0);
+                0,
+                false);
         };
 
         Mount(

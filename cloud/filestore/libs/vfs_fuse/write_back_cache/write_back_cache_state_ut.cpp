@@ -327,6 +327,32 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         UNIT_ASSERT_VALUES_EQUAL("", b.VisitCachedData(1));
     }
 
+    Y_UNIT_TEST(ShouldWaitForOldestPinBeforeCompletingShutdown)
+    {
+        TBootstrap b;
+        UNIT_ASSERT(b.Add(1, 101, 0, "abc").GetValue());
+        const auto olderPin = b.State->PinCachedData(1);
+        UNIT_ASSERT(b.Add(2, 202, 0, "ef").GetValue());
+        auto shutdown = b.State->Shutdown();
+        b.State->FlushSucceeded(1, 1);
+        b.State->FlushSucceeded(2, 1);
+        UNIT_ASSERT_VALUES_EQUAL("0:abc", b.VisitCachedData(1));
+        UNIT_ASSERT_VALUES_EQUAL("", b.VisitCachedData(2));
+        UNIT_ASSERT(!b.State->IsDrained());
+        b.UpdateStats();
+
+        const auto newerPin = b.State->PinCachedData(1);
+        b.State->UnpinCachedData(1, newerPin);
+        UNIT_ASSERT_VALUES_EQUAL(1, b.Metrics.FlushedQueue.Count->Get());
+        UNIT_ASSERT(!shutdown.IsReady());
+
+        b.State->UnpinCachedData(1, olderPin);
+        UNIT_ASSERT_VALUES_EQUAL("", b.VisitCachedData(1));
+        UNIT_ASSERT_VALUES_EQUAL(0, b.Metrics.FlushedQueue.Count->Get());
+        UNIT_ASSERT(b.State->IsDrained());
+        UNIT_ASSERT(shutdown.HasValue());
+    }
+
     Y_UNIT_TEST(Recreate)
     {
         TBootstrap b;
@@ -504,19 +530,35 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         UNIT_ASSERT_VALUES_EQUAL(error, f1.GetValue());
     }
 
+    class TFailFreeStorage final: public TTestStorage
+    {
+    public:
+        using TTestStorage::TTestStorage;
+
+        NProto::TError Free(const void*) override
+        {
+            return MakeError(E_IO, "Injected Free failure");
+        }
+    };
+
+    Y_UNIT_TEST(ShouldNotWriteToCacheInDrainingMode)
+    {
+        TBootstrap b;
+        UNIT_ASSERT(b.Add(1, 101, 0, "abc").GetValue());
+
+        b.State->Drain();
+        UNIT_ASSERT(!b.State->IsDrained());
+
+        auto write = b.AddAndGetError(1, 101, 3, "def");
+        UNIT_ASSERT(write.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, write.GetValue().GetCode());
+
+        b.State->FlushSucceeded(1, 1);
+        UNIT_ASSERT(b.State->IsDrained());
+    }
+
     Y_UNIT_TEST(ShouldKeepShutdownPendingAfterEvictionFailure)
     {
-        class TFailFreeStorage final: public TTestStorage
-        {
-        public:
-            using TTestStorage::TTestStorage;
-
-            NProto::TError Free(const void*) override
-            {
-                return MakeError(E_IO, "Injected Free failure");
-            }
-        };
-
         TBootstrap b;
         b.Storage = std::make_shared<TFailFreeStorage>(
             b.Stats->GetPersistentStorageStats());
@@ -524,9 +566,58 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         UNIT_ASSERT(b.Add(1, 101, 0, "abc").GetValue());
 
         auto shutdown = b.State->Shutdown();
+
+        // Eviction fails before drain completion check is evaluated.
+        // The cache remains in a draining state.
         b.State->FlushSucceeded(1, 1);
 
         UNIT_ASSERT(!shutdown.IsReady());
+        UNIT_ASSERT(!b.State->IsDrained());
+    }
+
+    Y_UNIT_TEST(ShouldCountShutdownDropsBeforeEvictingPinnedData)
+    {
+        TBootstrap b;
+        UNIT_ASSERT(b.Add(1, 101, 0, "abc").GetValue());
+
+        const auto pin = b.State->PinCachedData(1);
+        auto shutdown = b.State->Shutdown();
+        UNIT_ASSERT(
+            b.State->FlushFailed(1, MakeError(E_IO, "Flush failed")) ==
+            EFlushRetryStatus::ShouldNotRetry);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            b.Metrics.WriteDataRequestDroppedCount->Get());
+        UNIT_ASSERT(!shutdown.IsReady());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            b.Metrics.WriteDataRequestDroppedOnShutdownCount->Get());
+
+        b.State->UnpinCachedData(1, pin);
+        UNIT_ASSERT(shutdown.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            b.Metrics.WriteDataRequestDroppedOnShutdownCount->Get());
+    }
+
+    Y_UNIT_TEST(ShouldKeepDrainPendingAfterDeferredEvictionFailure)
+    {
+        TBootstrap b;
+        b.Storage = std::make_shared<TFailFreeStorage>(
+            b.Stats->GetPersistentStorageStats());
+        UNIT_ASSERT(b.Recreate());
+        UNIT_ASSERT(b.Add(1, 101, 0, "abc").GetValue());
+
+        const auto pin = b.State->PinCachedData(1);
+        b.State->Drain();
+        b.State->FlushSucceeded(1, 1);
+        UNIT_ASSERT(!b.State->IsDrained());
+
+        b.State->UnpinCachedData(1, pin);
+
+        b.UpdateStats();
+        UNIT_ASSERT_VALUES_EQUAL(1, b.Metrics.OperationalState.Failed->Get());
         UNIT_ASSERT(!b.State->IsDrained());
     }
 
@@ -918,6 +1009,9 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
 
         b.UpdateStats();
         UNIT_ASSERT_VALUES_EQUAL(1, stats.WriteDataRequestDroppedCount->Get());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            stats.WriteDataRequestDroppedOnShutdownCount->Get());
     }
 
     Y_UNIT_TEST(ReportStats_Barriers)

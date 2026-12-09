@@ -103,20 +103,17 @@ void FillPage(TArrayRef<char> page, TStringBuf prefix, ui64 pageNo)
     std::memcpy(page.data(), name.data(), name.size());
 }
 
-// Serves every requested range ref with pages named after the device.
-TVector<TBuffer> ServePagesFromDevice(const TVector<TPageRangeRef>& rangeRefs)
+// Fills every requested page with its name after the device.
+NProto::TError ServePagesFromDevice(const TVector<TPageRangeView>& rangeViews)
 {
-    TVector<TBuffer> pages;
-
-    for (const auto& ref: rangeRefs) {
-        for (ui64 i = 0; i < ref.PageCount; ++i) {
-            auto& page = pages.emplace_back();
-            page.Resize(DefaultPageSize);
-            FillPage({page.Data(), page.Size()}, "D", ref.FirstPageNo + i);
+    for (const auto& view: rangeViews) {
+        ui64 pageNo = view.FirstPageNo;
+        for (const auto& page: view.Pages) {
+            FillPage(page, "D", pageNo++);
         }
     }
 
-    return pages;
+    return {};
 }
 
 // What a read of the device gives: the lsn that it returns and the buffers
@@ -215,7 +212,7 @@ struct TTestJournal final: public IJournal
     }
 
     TFuture<NProto::TError> Write(
-        TVector<TPageRange> ranges,
+        TVector<TConstPageRangeView> ranges,
         ui64 lsn,
         ui64 prevLsn) override
     {
@@ -420,10 +417,10 @@ struct TTestJournal final: public IJournal
 
 struct TTestDevice final: public IDevice
 {
-    using TReadHandler = std::function<TResultOrError<TVector<TBuffer>>(
-        const TVector<TPageRangeRef>&)>;
+    using TReadHandler =
+        std::function<NProto::TError(const TVector<TPageRangeView>&)>;
     using TWriteHandler =
-        std::function<NProto::TError(const TVector<TPageRange>&)>;
+        std::function<NProto::TError(const TVector<TConstPageRangeView>&)>;
 
     TReadHandler ReadHandler = ServePagesFromDevice;
 
@@ -443,22 +440,23 @@ struct TTestDevice final: public IDevice
 
     // IDevice
 
-    TFuture<TResultOrError<TVector<TBuffer>>> ReadPages(
-        TVector<TPageRangeRef> rangeRefs) override
+    TFuture<NProto::TError> ReadPages(
+        TVector<TPageRangeView> rangeViews) override
     {
         with_lock (Mutex) {
-            ReadRequests.push_back(rangeRefs);
+            ReadRequests.push_back(MakePageRangeRefs(rangeViews));
         }
 
-        return MakeFuture(ReadHandler(rangeRefs));
+        return MakeFuture(ReadHandler(rangeViews));
     }
 
-    TFuture<NProto::TError> WritePages(TVector<TPageRange> ranges) override
+    TFuture<NProto::TError> WritePages(
+        TVector<TConstPageRangeView> ranges) override
     {
         bool isFirst = false;
         with_lock (Mutex) {
             isFirst = WriteRequests.empty();
-            WriteRequests.push_back(ranges);
+            WriteRequests.push_back(CopyPageRanges(ranges));
         }
 
         if (isFirst && FirstWriteResult.Initialized()) {
@@ -585,7 +583,7 @@ struct TFixture: public NUnitTest::TBaseFixture
     {
         const TString page = "W10";
 
-        TVector<TPageRange> ranges;
+        TVector<TConstPageRangeView> ranges;
         auto& range = ranges.emplace_back();
         range.FirstPageNo = 10;
         range.Pages.emplace_back(page.data(), page.size());
@@ -605,7 +603,9 @@ struct TFixture: public NUnitTest::TBaseFixture
 
     NProto::TError WritePages(const TPageRefs& refs = {{10, 2}, {20, 1}})
     {
-        return Device->WritePages(MakePageRanges(refs)).GetValueSync();
+        const auto ranges = MakePageRanges(refs);
+
+        return Device->WritePages(MakePageRangeViews(ranges)).GetValueSync();
     }
 
     void HoldFirstDataStoreWrite()
@@ -802,44 +802,6 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
         UNIT_ASSERT_VALUES_EQUAL(0, DataStore->GetReadRequests().size());
     }
 
-    Y_UNIT_TEST_F(ShouldFailIfDataStoreReturnsMorePagesThanAsked, TFixture)
-    {
-        Journal->JournalRanges = {{12, 2}};
-
-        // the data store returns the pages the journal covers as well
-
-        DataStore->ReadHandler = [] (const auto& rangeRefs) {
-            Y_UNUSED(rangeRefs);
-            return ServePagesFromDevice({{.FirstPageNo = 10, .PageCount = 4}});
-        };
-
-        const auto response = ReadPages({{10, 4}});
-
-        UNIT_ASSERT_VALUES_EQUAL_C(
-            E_INVALID_STATE,
-            response.GetError().GetCode(),
-            FormatError(response.GetError()));
-    }
-
-    Y_UNIT_TEST_F(ShouldFailIfDataStoreMissesPage, TFixture)
-    {
-        Journal->JournalRanges = {{10, 1}};
-
-        // the data store does not return the missing page
-
-        DataStore->ReadHandler = [] (const auto& rangeRefs) {
-            Y_UNUSED(rangeRefs);
-            return TVector<TBuffer>();
-        };
-
-        const auto response = ReadPages({{10, 2}});
-
-        UNIT_ASSERT_VALUES_EQUAL_C(
-            E_INVALID_STATE,
-            response.GetError().GetCode(),
-            FormatError(response.GetError()));
-    }
-
     Y_UNIT_TEST_F(ShouldReadFromJournalAndDataStoreInParallel, TFixture)
     {
         Journal->JournalRanges = {{12, 2}};
@@ -851,9 +813,9 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
         Journal->ReadBarrier = journalReadBarrier.GetFuture();
 
         TManualEvent dataStoreReadStarted;
-        DataStore->ReadHandler = [&] (const auto& rangeRefs) {
+        DataStore->ReadHandler = [&] (const auto& rangeViews) {
             dataStoreReadStarted.Signal();
-            return ServePagesFromDevice(rangeRefs);
+            return ServePagesFromDevice(rangeViews);
         };
 
         TVector<TBuffer> pages;
@@ -898,10 +860,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
 
     Y_UNIT_TEST_F(ShouldHandleDataStoreReadError, TFixture)
     {
-        DataStore->ReadHandler = [] (const auto& rangeRefs)
-            -> TResultOrError<TVector<TBuffer>>
-        {
-            Y_UNUSED(rangeRefs);
+        DataStore->ReadHandler = [] (const auto& rangeViews) {
+            Y_UNUSED(rangeViews);
             return MakeError(E_IO, "device is broken");
         };
 
@@ -960,7 +920,9 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
         HoldFirstDataStoreWrite();
 
         // pages 10, 11 and 20 stay in flight
-        auto first = Device->WritePages(MakePageRanges());
+        // the test keeps the pages until the write is done
+        const auto ranges = MakePageRanges();
+        auto first = Device->WritePages(MakePageRangeViews(ranges));
         WaitForFirstDataStoreWrite();
 
         UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, WritePages({{11, 3}}).GetCode());
@@ -984,7 +946,9 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
     {
         HoldFirstDataStoreWrite();
 
-        auto first = Device->WritePages(MakePageRanges());
+        // the test keeps the pages until the write is done
+        const auto ranges = MakePageRanges();
+        auto first = Device->WritePages(MakePageRangeViews(ranges));
         WaitForFirstDataStoreWrite();
 
         DataStore->FirstWriteResult.SetValue(
@@ -1010,7 +974,9 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
         HoldFirstDataStoreWrite();
 
         // pages 10, 11 and 20 stay in flight
-        auto first = Device->WritePages(MakePageRanges());
+        // the test keeps the pages until the write is done
+        const auto ranges = MakePageRanges();
+        auto first = Device->WritePages(MakePageRangeViews(ranges));
         WaitForFirstDataStoreWrite();
 
         Journal->RestoreResponse = 1;
@@ -1241,7 +1207,8 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2Test)
         StartDeviceAndCheck();
         HoldFirstDataStoreWrite();
 
-        auto write = Device->WritePages(MakePageRanges());
+        const auto ranges = MakePageRanges();
+        auto write = Device->WritePages(MakePageRangeViews(ranges));
         WaitForFirstDataStoreWrite();
 
         auto stopped = Device->Stop();

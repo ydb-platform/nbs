@@ -172,7 +172,6 @@ func RegisterForExecution(
 				return &deleteBackupMetaTask{
 					scheduler: taskScheduler,
 					storage:   storage,
-					backupS3:  backupS3,
 					batchSize: int(
 						config.GetDeleteBackupMetaTaskBatchSize(),
 					),

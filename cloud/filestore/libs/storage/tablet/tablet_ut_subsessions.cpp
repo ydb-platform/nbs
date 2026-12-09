@@ -150,7 +150,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_SubSessions)
         tclient1.WriteData(handle, 0, 4_KB, '0');
         tclient1.WriteData(handle, 100, 10, 'a');
 
-        tclient1.DestroySession();
+        tclient1.DestroySessionInternal();
 
         TString expected;
         expected.ReserveAndResize(4_KB);
@@ -287,7 +287,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_SubSessions)
         tclient1.WriteData(handle, 100, 10, 'a');
 
         tclient2.InitSession("client1", "session", "", 2, false);
-        tclient1.DestroySession();
+        tclient1.DestroySessionInternal();
 
         TString expected;
         expected.ReserveAndResize(4_KB);
@@ -327,7 +327,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_SubSessions)
         tclient1.WriteData(handle, 100, 10, 'a');
 
         tclient1.InitSession("client1", "session", "", 1, true);
-        tclient2.DestroySession();
+        tclient2.DestroySessionInternal();
 
         TString expected;
         expected.ReserveAndResize(4_KB);

@@ -79,14 +79,14 @@ struct TAddMergedBlob
     const TBlockRange32 BlockRange;
     const TBlockMask SkipMask;
     const TVector<ui32> Checksums;
-    const std::optional<NProto::TBlobCompressionInfo> CompressionMetadata;
+    const TBlobCompressionMetadata CompressionMetadata;
 
     TAddMergedBlob(
         const TPartialBlobId& blobId,
         const TBlockRange32& blockRange,
         const TBlockMask& skipMask,
         TVector<ui32> checksums,
-        std::optional<NProto::TBlobCompressionInfo> compressionMetadata)
+        TBlobCompressionMetadata compressionMetadata)
         : BlobId(blobId)
         , BlockRange(blockRange)
         , SkipMask(skipMask)

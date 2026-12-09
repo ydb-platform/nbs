@@ -36,12 +36,12 @@
 #include <cloud/filestore/libs/service_null/service.h>
 #include <cloud/filestore/libs/storage/api/components.h>
 #include <cloud/filestore/libs/storage/core/probes.h>
-#include <cloud/filestore/libs/storage/fastshard/client/async_client.h>
 #include <cloud/filestore/libs/vfs/probes.h>
 #include <cloud/filestore/libs/vfs_fuse/persistent_state_manager.h>
 #include <cloud/filestore/libs/vhost/server.h>
 
 #include <cloud/fastshard/libs/bootstrap/core.h>
+#include <cloud/fastshard/libs/filesystem/client/async_client.h>
 
 #include <cloud/storage/core/libs/aio/service.h>
 #include <cloud/storage/core/libs/common/file_io_service.h>
@@ -274,7 +274,7 @@ private:
                     *Logging,
                     ProfileLog,
                     Timer,
-                    std::make_shared<NStorage::NFastShard::TAsyncClient>());
+                    std::make_shared<NFastShard::TFileSystemAsyncClient>());
             }
         }
 
@@ -383,8 +383,6 @@ void TBootstrapVhost::InitRdmaClient()
 
 void TBootstrapVhost::InitComponents()
 {
-    InitConfig();
-
     // The counters of the critical events don't exist until InitDiagnostics.
     if (RdmaClientError) {
         ReportTabletRdmaCritEvent(
@@ -529,11 +527,6 @@ void TBootstrapVhost::InitComponents()
     }
 
     InitLWTrace();
-}
-
-void TBootstrapVhost::InitConfig()
-{
-    Configs->InitAppConfig();
 }
 
 void TBootstrapVhost::InitEndpoints()
@@ -703,9 +696,8 @@ void TBootstrapVhost::InitLWTrace()
 
 void TBootstrapVhost::StartComponents()
 {
-    const auto& serviceConfig = *Configs->VhostServiceConfig;
-    if (serviceConfig.GetSideChannelType() == NProto::SCT_TCP) {
-        NCloud::NFastShard::Init();
+    if (IsFastShardRuntimeEnabled()) {
+        StartFastShardRuntime();
     }
 
     FILESTORE_LOG_START_COMPONENT(ModuleStatsUpdater);
@@ -741,12 +733,14 @@ void TBootstrapVhost::StopComponents()
     FILESTORE_LOG_STOP_COMPONENT(TcMallocStatsUpdater);
     FILESTORE_LOG_STOP_COMPONENT(ModuleStatsUpdater);
 
-    if (Configs->VhostServiceConfig) {
-        const auto& serviceConfig = *Configs->VhostServiceConfig;
-        if (serviceConfig.GetSideChannelType() == NProto::SCT_TCP) {
-            NCloud::NFastShard::Destroy();
-        }
-    }
+    StopFastShardRuntime();
+}
+
+bool TBootstrapVhost::IsFastShardRuntimeEnabled() const
+{
+    return Configs->VhostServiceConfig
+        && Configs->VhostServiceConfig->GetSideChannelType()
+            == NProto::SCT_TCP;
 }
 
 void TBootstrapVhost::Drain()

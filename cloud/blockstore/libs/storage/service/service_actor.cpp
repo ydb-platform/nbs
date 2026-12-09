@@ -183,6 +183,7 @@ void TServiceActor::HandleRegisterVolume(
     auto volume = State.GetOrAddVolume(msg->DiskId);
     volume->TabletId = msg->TabletId;
     volume->VolumeInfo = msg->Config;
+    RegisteredVolumeActors[msg->DiskId] = ev->Sender;
 }
 
 void TServiceActor::HandleVolumeConfigUpdated(
@@ -209,9 +210,19 @@ void TServiceActor::HandleUnregisterVolume(
     Y_UNUSED(ctx);
 
     const auto& msg = ev->Get();
+
     auto volume = State.GetVolume(msg->DiskId);
     if (volume && !volume->VolumeSessionActor) {
         State.RemoveVolume(std::move(volume));
+    }
+
+    const auto registration = RegisteredVolumeActors.find(msg->DiskId);
+    if (registration != RegisteredVolumeActors.end()) {
+        // Ignore unregister from an actor replaced by a newer registration
+        // for the same disk ID.
+        if (registration->second == ev->Sender) {
+            RegisteredVolumeActors.erase(registration);
+        }
     }
 }
 
@@ -233,6 +244,16 @@ void TServiceActor::HandleSelfPing(
 {
     SelfPingMaxUs = std::max(SelfPingMaxUs, GetCycleCount() - ev->Get()->StartCycles);
     ScheduleSelfPing(ctx);
+}
+
+void TServiceActor::HandleInitializeCellInboundActivity(
+    const TEvServicePrivate::TEvInitializeCellInboundActivity::TPtr& ev,
+    const TActorContext& ctx)
+{
+    auto* msg = ev->Get();
+    Y_UNUSED(ctx);
+
+    SharedCounters->CellInboundActivity = std::move(msg->Activity);
 }
 
 void TServiceActor::HandlePing(
@@ -307,6 +328,9 @@ STFUNC(TServiceActor::StateWork)
         HFunc(TEvService::TEvVolumeConfigUpdated, HandleVolumeConfigUpdated);
 
         HFunc(TEvServicePrivate::TEvSessionActorDied, HandleSessionActorDied);
+        HFunc(
+            TEvServicePrivate::TEvInitializeCellInboundActivity,
+            HandleInitializeCellInboundActivity);
 
         HFunc(
             TEvServicePrivate::TEvUpdateManuallyPreemptedVolume,
@@ -319,8 +343,8 @@ STFUNC(TServiceActor::StateWork)
             HandleRunVolumesLivenessCheckResponse);
 
         HFunc(
-            TEvServicePrivate::TEvListMountedVolumesRequest,
-            HandleListMountedVolumes);
+            TEvServicePrivate::TEvListLocalVolumeActorsRequest,
+            HandleListLocalVolumeActors);
 
         HFunc(
             TEvService::TEvSetVhostDiscardFlagRequest,

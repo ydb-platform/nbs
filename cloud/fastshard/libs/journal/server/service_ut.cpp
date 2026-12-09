@@ -71,22 +71,22 @@ struct TTestDevice final: public IDevice
         , ZeroPagesError(std::move(zeroPagesError))
     {}
 
-    [[nodiscard]] auto ReadPages(TVector<TPageRangeRef> /*rangeRefs*/)
-        -> TFuture<TResultOrError<TVector<TBuffer>>> final
+    [[nodiscard]] TFuture<NProto::TError> ReadPages(
+        TVector<TPageRangeView> /*rangeViews*/) final
     {
         UNIT_FAIL("unexpected ReadPages");
         return {};
     }
 
-    [[nodiscard]] auto WritePages(TVector<TPageRange> /*ranges*/)
-        -> TFuture<NProto::TError> final
+    [[nodiscard]] TFuture<NProto::TError> WritePages(
+        TVector<TConstPageRangeView> /*ranges*/) final
     {
         UNIT_FAIL("unexpected WritePages");
         return {};
     }
 
-    [[nodiscard]] auto ZeroPages(TVector<TPageRangeRef> ranges)
-        -> TFuture<NProto::TError> final
+    [[nodiscard]] TFuture<NProto::TError> ZeroPages(
+        TVector<TPageRangeRef> ranges) final
     {
         ZeroPagesCalls.push_back(
             {.DeviceUUID = DeviceUUID,
@@ -121,8 +121,8 @@ struct TTestDeviceManager final: public IDeviceManager
 
     NProto::TError ZeroPagesError;
 
-    [[nodiscard]] auto AcquireDevices(NProto::TAcquireDevicesRequest request)
-        -> TFuture<NProto::TAcquireDevicesResponse> final
+    [[nodiscard]] TFuture<NProto::TAcquireDevicesResponse> AcquireDevices(
+        NProto::TAcquireDevicesRequest request) final
     {
         AcquireDevicesRequests.push_back(std::move(request));
 
@@ -131,8 +131,8 @@ struct TTestDeviceManager final: public IDeviceManager
         return MakeFuture(std::move(response));
     }
 
-    [[nodiscard]] auto ReleaseDevices(NProto::TReleaseDevicesRequest request)
-        -> TFuture<NProto::TReleaseDevicesResponse> final
+    [[nodiscard]] TFuture<NProto::TReleaseDevicesResponse> ReleaseDevices(
+        NProto::TReleaseDevicesRequest request) final
     {
         ReleaseDevicesRequests.push_back(std::move(request));
 
@@ -285,7 +285,7 @@ public:
     }
 
     TFuture<NProto::TError> WriteLogRecord(
-        TVector<TPageRange> /*ranges*/,
+        TVector<TConstPageRangeView> /*ranges*/,
         ui64 /*lsn*/,
         ui64 /*prevLsn*/) final
     {
@@ -307,7 +307,8 @@ public:
         return MakeFuture<NProto::TError>();
     }
 
-    TFuture<NProto::TError> WritePages(TVector<TPageRange> /*ranges*/) final
+    TFuture<NProto::TError> WritePages(
+        TVector<TConstPageRangeView> /*ranges*/) final
     {
         ++RequestCount;
         return MakeFuture<NProto::TError>();
@@ -444,10 +445,8 @@ struct TFixture: public NUnitTest::TBaseFixture
 
     // Creates a service over |count| devices that complete their start only
     // when told to.
-    auto CreateDeferredStartService(ui32 count, ui32 restoreConcurrency)
-        -> std::pair<
-            IServerBackendPtr,
-            TVector<std::shared_ptr<TTestJournalledDevice>>>
+    std::pair<IServerBackendPtr, TVector<std::shared_ptr<TTestJournalledDevice>>>
+    CreateDeferredStartService(ui32 count, ui32 restoreConcurrency)
     {
         TVector<std::shared_ptr<TTestJournalledDevice>> devices;
         TVector<TJournalledDeviceConfig> configs;
@@ -653,6 +652,16 @@ struct TFixture: public NUnitTest::TBaseFixture
         return FormatDeviceAsync(deviceUUID, wholeDevice)
             .GetValueSync()
             .GetError();
+    }
+
+    NProto::TError StopDevice(const TString& deviceUUID)
+    {
+        return Service->StopDevice(deviceUUID).GetValueSync();
+    }
+
+    NProto::TError FormatDeviceJournal(const TString& deviceUUID)
+    {
+        return Service->FormatDeviceJournal(deviceUUID).GetValueSync();
     }
 };
 
@@ -1312,12 +1321,251 @@ Y_UNIT_TEST_SUITE(TServiceTest)
         {
             const auto error = FormatDevice(config.DeviceUUID, true);
             UNIT_ASSERT_VALUES_EQUAL_C(
-                E_INVALID_STATE,
+                E_CANCELLED,
                 error.GetCode(),
                 FormatError(error));
         }
         UNIT_ASSERT_VALUES_EQUAL(0, DeviceManager->ZeroPagesCalls.size());
         UNIT_ASSERT_VALUES_EQUAL(2, device->GetStartCount());
+    }
+
+    Y_UNIT_TEST_F(ShouldFormatJournalWithoutClient, TFixture)
+    {
+        StartService();
+
+        const auto& config = Configs[0];
+        const auto& device = Devices[0];
+        const ui64 logMetaBlockCount = config.LogMetaSize / config.BlockSize;
+
+        {
+            const auto error = FormatDeviceJournal(config.DeviceUUID);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        //
+        // Check that the journal metadata was wiped and the device was
+        // restarted
+        //
+
+        const auto& calls = DeviceManager->ZeroPagesCalls;
+        UNIT_ASSERT_VALUES_EQUAL(1, calls.size());
+        UNIT_ASSERT_VALUES_EQUAL(config.DeviceUUID, calls[0].DeviceUUID);
+        UNIT_ASSERT_VALUES_EQUAL(0, calls[0].Region.FirstPageNo);
+        UNIT_ASSERT_VALUES_EQUAL(logMetaBlockCount, calls[0].Region.PageCount);
+
+        UNIT_ASSERT_VALUES_EQUAL(1, device->StopCount.load());
+        UNIT_ASSERT_VALUES_EQUAL(2, device->GetStartCount());
+
+        for (const auto& error: SendJournalledDeviceRequests(config.DeviceUUID))
+        {
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        //
+        // Check that the other device was not touched
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(0, Devices[1]->StopCount.load());
+    }
+
+    Y_UNIT_TEST_F(ShouldStopDeviceUntilJournalFormat, TFixture)
+    {
+        StartService();
+
+        const auto& config = Configs[0];
+        const auto& device = Devices[0];
+
+        {
+            const auto error = StopDevice(config.DeviceUUID);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        //
+        // Check that the device is stopped and does not serve requests
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(1, device->StopCount.load());
+        UNIT_ASSERT_VALUES_EQUAL(1, device->GetStartCount());
+        UNIT_ASSERT_VALUES_EQUAL(0, DeviceManager->ZeroPagesCalls.size());
+
+        for (const auto& error: SendJournalledDeviceRequests(config.DeviceUUID))
+        {
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_INVALID_STATE,
+                error.GetCode(),
+                FormatError(error));
+        }
+        UNIT_ASSERT_VALUES_EQUAL(0, device->RequestCount.load());
+
+        //
+        // Check that the other device works
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(0, Devices[1]->StopCount.load());
+
+        for (const auto& error:
+             SendJournalledDeviceRequests(Configs[1].DeviceUUID))
+        {
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        //
+        // Stop the stopped device again: there is nothing to stop
+        //
+
+        {
+            const auto error = StopDevice(config.DeviceUUID);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(1, device->StopCount.load());
+
+        //
+        // Format the journal: the device is started again
+        //
+
+        {
+            const auto error = FormatDeviceJournal(config.DeviceUUID);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(1, DeviceManager->ZeroPagesCalls.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, device->StopCount.load());
+        UNIT_ASSERT_VALUES_EQUAL(2, device->GetStartCount());
+
+        for (const auto& error: SendJournalledDeviceRequests(config.DeviceUUID))
+        {
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+    }
+
+    Y_UNIT_TEST_F(ShouldRejectFormatDeviceUntilJournalFormat, TFixture)
+    {
+        StartService();
+
+        const auto& config = Configs[0];
+        const auto& device = Devices[0];
+
+        {
+            const auto error = StopDevice(config.DeviceUUID);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        //
+        // Check that FormatDevice does not start the stopped device
+        //
+
+        for (const bool wholeDevice: {false, true}) {
+            const auto error = FormatDevice(config.DeviceUUID, wholeDevice);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_REJECTED,
+                error.GetCode(),
+                FormatError(error));
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(0, DeviceManager->ZeroPagesCalls.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, device->GetStartCount());
+
+        //
+        // Check that FormatDevice of the other device works
+        //
+
+        {
+            const auto error = FormatDevice(Configs[1].DeviceUUID, true);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        //
+        // Format the journal: FormatDevice works again
+        //
+
+        {
+            const auto error = FormatDeviceJournal(config.DeviceUUID);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        {
+            const auto error = FormatDevice(config.DeviceUUID, false);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+    }
+
+    Y_UNIT_TEST_F(ShouldStartStoppedDeviceWithoutJournal, TFixture)
+    {
+        StartService();
+
+        // The device has no journal
+
+        const auto& config = Configs[1];
+        const auto& device = Devices[1];
+
+        {
+            const auto error = StopDevice(config.DeviceUUID);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(1, device->StopCount.load());
+
+        {
+            const auto error = FormatDeviceJournal(config.DeviceUUID);
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+
+        //
+        // Check that the device was started again and nothing was wiped
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(0, DeviceManager->ZeroPagesCalls.size());
+        UNIT_ASSERT_VALUES_EQUAL(2, device->GetStartCount());
+
+        for (const auto& error: SendJournalledDeviceRequests(config.DeviceUUID))
+        {
+            UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), FormatError(error));
+        }
+    }
+
+    Y_UNIT_TEST_F(ShouldNotStopUnknownDevice, TFixture)
+    {
+        StartService();
+
+        const auto error = StopDevice("unknown");
+        UNIT_ASSERT_VALUES_EQUAL_C(S_FALSE, error.GetCode(), FormatError(error));
+
+        for (const auto& device: Devices) {
+            UNIT_ASSERT_VALUES_EQUAL(0, device->StopCount.load());
+        }
+    }
+
+    Y_UNIT_TEST_F(ShouldNotFormatJournalOfUnknownDevice, TFixture)
+    {
+        StartService();
+
+        const auto error = FormatDeviceJournal("unknown");
+        UNIT_ASSERT_VALUES_EQUAL_C(S_FALSE, error.GetCode(), FormatError(error));
+
+        for (const auto& device: Devices) {
+            UNIT_ASSERT_VALUES_EQUAL(0, device->StopCount.load());
+        }
+        UNIT_ASSERT_VALUES_EQUAL(0, DeviceManager->ZeroPagesCalls.size());
+    }
+
+    Y_UNIT_TEST_F(ShouldNotFormatJournalAfterStop, TFixture)
+    {
+        StartService();
+
+        const auto& config = Configs[0];
+        const auto& device = Devices[0];
+
+        Service->Stop();
+
+        const auto error = FormatDeviceJournal(config.DeviceUUID);
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_CANCELLED,
+            error.GetCode(),
+            FormatError(error));
+
+        UNIT_ASSERT_VALUES_EQUAL(1, device->GetStartCount());
+        UNIT_ASSERT_VALUES_EQUAL(0, DeviceManager->ZeroPagesCalls.size());
     }
 
     Y_UNIT_TEST_F(ShouldListDevices, TFixture)

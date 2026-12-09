@@ -12,6 +12,7 @@
 
 #include <cloud/storage/core/libs/common/context.h>
 #include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/common/ip_address.h>
 #include <cloud/storage/core/libs/common/thread.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
@@ -24,7 +25,6 @@
 
 #include <util/datetime/base.h>
 #include <util/generic/vector.h>
-#include <util/network/interface.h>
 #include <util/random/random.h>
 #include <util/stream/format.h>
 #include <util/system/mutex.h>
@@ -1879,13 +1879,8 @@ void TServer::Listen(TServerEndpoint* endpoint)
     endpoint->Connection.get();
 
     // find the first non local address of the specified interface
-    for (auto& interface: NAddr::GetNetworkInterfaces()) {
-        if (interface.Name == Config->SourceInterface &&
-            GetScopeId(interface.Address->Addr()) == 0)
-        {
-            endpoint->Host = NAddr::PrintHost(*interface.Address);
-            break;
-        }
+    if (auto address = FindInterfaceAddress(Config->SourceInterface)) {
+        endpoint->Host = std::move(address);
     }
 
     rdma_addrinfo hints = {

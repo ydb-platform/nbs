@@ -640,11 +640,26 @@ NProto::TError ToPartitionRequests<TEvVolume::TCheckRangeMethod>(
     TVector<TPartitionRequest<TEvVolume::TCheckRangeMethod>>* requests,
     TBlockRange64* blockRange)
 {
-    Y_UNUSED(blockSize);
-    Y_UNUSED(blocksPerStripe);
-    Y_UNUSED(blockRange);
+    const auto& proto = ev->Get()->Record;
 
-    return ToPartitionRequestsSimple(partitions, ev, requests);
+    *blockRange = BuildRequestBlockRange(*ev->Get(), blockSize);
+
+    requests->resize(
+        CalculateRequestCount(blocksPerStripe, *blockRange, partitions.size()));
+
+    for (ui32 i = 0; i < requests->size(); ++i) {
+        const auto blocksCount =
+            InitPartitionRequest<TEvVolume::TCheckRangeMethod>(
+                partitions,
+                proto.GetBlocksCount(),
+                blocksPerStripe,
+                i,
+                proto,
+                (*requests)[i]);
+        (*requests)[i].Event->Record.SetBlocksCount(blocksCount);
+    }
+
+    return MakeError(S_OK);
 }
 
 }   // namespace NCloud::NBlockStore::NStorage

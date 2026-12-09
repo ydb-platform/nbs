@@ -703,10 +703,10 @@ FIBER_TEST(NonReplicatedGroupTest, ShouldPushLowWatermark)
         ASSERT_TRUE(WaitFor([&] { return fx[0].Watermarks.Count() == 2; }));
         ASSERT_EQ(Lsn, fx[0].Watermarks.Last().GetLsnLowWatermark());
 
-        error = Write(*fx.Group, Lsn + 5);
+        error = Write(*fx.Group, Lsn + 1);
         ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
         ASSERT_TRUE(WaitFor([&] { return fx[0].Watermarks.Count() == 3; }));
-        ASSERT_EQ(Lsn + 5, fx[0].Watermarks.Last().GetLsnLowWatermark());
+        ASSERT_EQ(Lsn + 1, fx[0].Watermarks.Last().GetLsnLowWatermark());
     }
 
     // A watermark non-retriable error stops the group.

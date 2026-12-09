@@ -103,10 +103,12 @@ void TReadBlobActor::Bootstrap(const TActorContext& ctx)
         lastOffset = offset;
     }
 
-    if (Request->CompressionMetadata) {
+    if (const auto* compression = std::get_if<NProto::TBlobCompressionInfo>(
+            &Request->CompressionMetadata))
+    {
         auto read = ValidateReadBlobInput(
             BlockSize,
-            *Request->CompressionMetadata,
+            *compression,
             Request->BlobId.BlobSize(),
             Request->BlobOffsets);
         if (HasError(read.GetError())) {
@@ -178,8 +180,7 @@ void TReadBlobActor::SendGetRequest(const TActorContext& ctx)
         requestQueries,
         Queries.size(),
         Request->Deadline,
-        Request->Async ? NKikimrBlobStorage::AsyncRead
-                       : NKikimrBlobStorage::FastRead);
+        Request->HandleClass);
 
     NWilson::TTraceId traceId;
     if (PassTraceIdToBlobstorage) {
@@ -213,6 +214,7 @@ void TReadBlobActor::NotifyCompleted(
     request->GroupId = Request->GroupId;
     request->BSGroupOperationId = BSGroupOperationId;
     request->ErrorSource = response.ErrorSource;
+    request->IsBackgroundRequest = Request->IsBackgroundRequest;
 
     if (DeadlineSeen) {
         request->DeadlineSeen = true;

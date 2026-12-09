@@ -21,8 +21,6 @@
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 
-#include <optional>
-
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -132,7 +130,7 @@ public:
         const TPartialBlobId& blobId,
         const TBlockRange32& blockRange,
         const TBlockMask& skipMask,
-        const std::optional<NProto::TBlobCompressionInfo>& compressionMetadata);
+        const TBlobCompressionMetadata& compressionMetadata);
 
     void DeleteMergedBlocks(
         const TPartialBlobId& blobId,

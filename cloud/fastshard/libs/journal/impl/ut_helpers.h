@@ -21,6 +21,26 @@ struct TPageGroup
     TVector<TString> Pages;
 };
 
+// Reads the pages of |rangeRefs| into new buffers of |pageSize| bytes, one
+// buffer per page, in the order of the refs. Waits for the read.
+inline TResultOrError<TVector<TBuffer>> ReadPages(
+    IDevice& device,
+    const TVector<TPageRangeRef>& rangeRefs,
+    ui32 pageSize)
+{
+    TVector<TBuffer> pages;
+
+    auto future =
+        device.ReadPages(MakePageRangeViews(rangeRefs, pageSize, &pages));
+
+    auto error = future.GetValueSync();
+    if (HasError(error)) {
+        return error;
+    }
+
+    return pages;
+}
+
 // Drops the zeroes at the end of the page: a page that is written shorter
 // than the page size is read back padded with them.
 inline TString TrimPage(TStringBuf page)
@@ -65,6 +85,40 @@ inline TResultOrError<TVector<TPageGroup>> GroupPages(
     }
 
     return groups;
+}
+
+// Copies the pages that the views point to. A test device uses it to keep the
+// pages of a write after the write is done.
+inline TVector<TPageRange> CopyPageRanges(
+    const TVector<TConstPageRangeView>& views)
+{
+    TVector<TPageRange> ranges;
+    ranges.reserve(views.size());
+
+    for (const auto& view: views) {
+        auto& range = ranges.emplace_back();
+        range.FirstPageNo = view.FirstPageNo;
+
+        for (const auto& page: view.Pages) {
+            range.Pages.emplace_back(page.data(), page.size());
+        }
+    }
+
+    return ranges;
+}
+
+// The views point to |pages|, so |pages| must live as long as the views.
+inline TVector<TArrayRef<const char>> MakePageViews(
+    const TVector<TBuffer>& pages)
+{
+    TVector<TArrayRef<const char>> views;
+    views.reserve(pages.size());
+
+    for (const auto& page: pages) {
+        views.emplace_back(page.Data(), page.Size());
+    }
+
+    return views;
 }
 
 }   // namespace NCloud::NJournalled

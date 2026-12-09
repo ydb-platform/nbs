@@ -212,7 +212,7 @@ message TCreateNodeRequest
     // owns the real parent and carried along for the cross-shard operation.
     uint32 QuotaId = 20;
 
-    bool GuestPosixAclEnabled = 21;
+    reserved 21;
 
     // POSIX ACLs inherited from the parent. These fields are resolved by the
     // tablet that owns the parent directory and carried to the shard that
@@ -563,6 +563,38 @@ message TGetNodeAttrResponse
 
     // Optional response headers.
     TResponseHeaders Headers = 1000;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// GetNodeAttrBatch request/response.
+
+message TGetNodeAttrBatchRequest
+{
+    // Optional request headers.
+    NProto.THeaders Headers = 1;
+
+    // FileSystem identifier.
+    string FileSystemId = 2;
+
+    // Parent.
+    uint64 NodeId = 3;
+
+    // Nodes.
+    repeated bytes Names = 4;
+}
+
+message TGetNodeAttrBatchResponse
+{
+    // Optional error, set only if error happened.
+    NCloud.NProto.TError Error = 1;
+
+    // Individual node responses.
+    repeated NProto.TGetNodeAttrResponse Responses = 2;
+
+    // For how long (in milliseconds) the client is allowed to cache the
+    // returned Nodes. Zero means that caching is not allowed. The NodeRefs
+    // looked up by GetNodeAttrBatch are shard-internal and are never cached.
+    uint32 NodeCacheTTL = 3;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

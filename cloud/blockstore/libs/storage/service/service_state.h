@@ -2,6 +2,7 @@
 
 #include "public.h"
 
+#include <cloud/blockstore/libs/cells/iface/inbound_activity.h>
 #include <cloud/blockstore/libs/storage/api/service.h>
 
 #include <cloud/blockstore/libs/storage/core/config.h>
@@ -37,6 +38,8 @@ struct TClientInfo
     TString ClientVersionInfo;
     ui64 FillSeqNumber = 0;
     ui64 FillGeneration = 0;
+    std::shared_ptr<NCells::TCellInboundActivity::TIoCounters>
+        CellInboundIOCounters;
 
     // IPC info
     NProto::EClientIpcType IpcType = NProto::IPC_GRPC;
@@ -62,6 +65,9 @@ struct TSharedServiceCounters
     const TStorageConfigPtr Config;
 
     TAtomic LocalVolumeCount = 0;
+
+    // Accessed by the storage service and its session actors in one mailbox.
+    std::shared_ptr<NCells::TCellInboundActivity> CellInboundActivity;
 
     TSharedServiceCounters(TStorageConfigPtr config)
         : Config(std::move(config))

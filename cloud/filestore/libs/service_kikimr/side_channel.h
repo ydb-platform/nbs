@@ -3,7 +3,8 @@
 #include "public.h"
 
 #include <cloud/filestore/libs/service/context.h>
-#include <cloud/filestore/libs/storage/fastshard/client/async_client.h>
+
+#include <cloud/fastshard/libs/filesystem/client/async_client.h>
 
 #include <cloud/filestore/libs/diagnostics/public.h>
 
@@ -41,6 +42,6 @@ ISideChannelPtr CreateTCPSideChannel(
     ILoggingService& logging,
     IProfileLogPtr profileLog,
     ITimerPtr timer,
-    std::shared_ptr<NStorage::NFastShard::IAsyncClient> client);
+    std::shared_ptr<NFastShard::IFileSystemAsyncClient> client);
 
 }   // namespace NCloud::NFileStore

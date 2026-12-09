@@ -14,8 +14,11 @@
 #include <cloud/filestore/libs/storage/model/channel_data_kind.h>
 #include <cloud/filestore/libs/storage/model/utils.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
+#include <util/generic/maybe.h>
 #include <util/generic/utility.h>
 #include <util/generic/vector.h>
 #include <util/string/builder.h>
@@ -49,7 +52,8 @@ struct TExistingShards
     ui32 OrdinaryCount = 0;
     ui32 FastCount = 0;
     ui64 FastCapacity = 0;
-    std::optional<NProto::EFastShardStorageKind> FastStorageKind;
+    std::optional<NCloud::NProto::NFastShard::EFastShardStorageKind>
+        FastStorageKind;
 };
 
 // The shards that the request adds.
@@ -69,7 +73,7 @@ private:
     const TStorageConfigPtr StorageConfig;
     const TRequestInfoPtr RequestInfo;
     const NProto::TResizeFileStoreRequest Request;
-    const ui32 ExplicitOrdinaryShardCount;
+    const TMaybe<ui32> ExplicitOrdinaryShardCount;
     const ui32 ExplicitFastShardCount;
 
     TResizePlan Plan;
@@ -114,6 +118,7 @@ private:
 
     TResultOrError<TMultiShardFileStoreConfig> SetupFileStoreConfig(
         const TDescribeResponse& described,
+        bool sharded,
         ui32 explicitShardCount) const;
 
     TVector<NKikimrFileStore::TConfig> BuildShardConfigs(
@@ -162,7 +167,10 @@ TResizeFileStoreActor::TResizeFileStoreActor(
     : StorageConfig(std::make_shared<TStorageConfig>(storageConfig))
     , RequestInfo(std::move(requestInfo))
     , Request(std::move(request))
-    , ExplicitOrdinaryShardCount(Request.GetShardCount())
+    , ExplicitOrdinaryShardCount(
+          Request.HasShardCount()
+              ? TMaybe<ui32>(Request.GetShardCount())
+              : Nothing())
     , ExplicitFastShardCount(Request.GetFastShardCount())
 {}
 
@@ -310,11 +318,14 @@ TResultOrError<TResizePlan> TResizeFileStoreActor::BuildPlan(
 TResultOrError<TResizePlan> TResizeFileStoreActor::BuildShardPlan(
     const TDescribeResponse& described) const
 {
-    if (ExplicitOrdinaryShardCount || ExplicitFastShardCount) {
+    if (ExplicitOrdinaryShardCount.GetOrElse(0) || ExplicitFastShardCount) {
         return MakeError(E_ARGUMENT, "Cannot add shards to a shard");
     }
 
-    auto fileStoreConfig = SetupFileStoreConfig(described, 0);
+    auto fileStoreConfig = SetupFileStoreConfig(
+        described,
+        false,   // sharded
+        0);      // explicitShardCount
     if (HasError(fileStoreConfig)) {
         return fileStoreConfig.GetError();
     }
@@ -393,17 +404,17 @@ TResultOrError<TNewShards> TResizeFileStoreActor::CalculateNewShards(
 {
     TNewShards newShards;
 
-    if (ExplicitOrdinaryShardCount) {
-        if (ExplicitOrdinaryShardCount < existing.OrdinaryCount) {
+    if (ExplicitOrdinaryShardCount.Defined()) {
+        if (*ExplicitOrdinaryShardCount < existing.OrdinaryCount) {
             return MakeError(
                 E_ARGUMENT,
                 TStringBuilder()
                     << "Cannot decrease number of shards: current="
                     << existing.OrdinaryCount
-                    << ", requested=" << ExplicitOrdinaryShardCount);
+                    << ", requested=" << *ExplicitOrdinaryShardCount);
         }
 
-        newShards.OrdinaryCount = ExplicitOrdinaryShardCount
+        newShards.OrdinaryCount = *ExplicitOrdinaryShardCount
             - existing.OrdinaryCount;
     }
 
@@ -478,20 +489,26 @@ auto TResizeFileStoreActor::BuildFileStoreConfig(
     const ui32 existingShardCount = existing.Topology.ShardsSize();
 
     // Without an explicit count automatic shard creation chooses it by the
-    // size. Requested counts and fast shards make the count explicit.
+    // size. Requested counts, zero included, and fast shards make the count
+    // explicit.
     ui32 explicitShardCount = existingShardCount
         + newShards.OrdinaryCount
         + newShards.FastCount;
 
+    // The filesystem is sharded if its shard count is chosen automatically or
+    // if it has a non-zero explicitly specified shard count
+    bool sharded = explicitShardCount > 0;
+
     if (StorageConfig->GetAutomaticShardCreationEnabled() &&
-        !ExplicitOrdinaryShardCount &&
+        !ExplicitOrdinaryShardCount.Defined() &&
         !ExplicitFastShardCount &&
         !existing.FastCount)
     {
         explicitShardCount = 0;
+        sharded = true;
     }
 
-    auto result = SetupFileStoreConfig(described, explicitShardCount);
+    auto result = SetupFileStoreConfig(described, sharded, explicitShardCount);
     if (HasError(result)) {
         return result.GetError();
     }
@@ -499,7 +516,7 @@ auto TResizeFileStoreActor::BuildFileStoreConfig(
     auto fileStoreConfig = result.ExtractResult();
     if (fileStoreConfig.ShardConfigs.size() < existingShardCount) {
         if (!StorageConfig->GetStrictFileSystemSizeEnforcementEnabled() ||
-            ExplicitOrdinaryShardCount)
+            ExplicitOrdinaryShardCount.Defined())
         {
             return MakeError(
                 E_ARGUMENT,
@@ -545,8 +562,11 @@ auto TResizeFileStoreActor::BuildFileStoreConfig(
     return fileStoreConfig;
 }
 
+// A sharded filesystem with a zero shard count has its shards chosen by the
+// filesystem size.
 auto TResizeFileStoreActor::SetupFileStoreConfig(
     const TDescribeResponse& described,
+    bool sharded,
     ui32 explicitShardCount) const
     -> TResultOrError<TMultiShardFileStoreConfig>
 {
@@ -566,9 +586,6 @@ auto TResizeFileStoreActor::SetupFileStoreConfig(
 
     auto targetConfig = mainConfig;
     targetConfig.SetBlocksCount(Request.GetBlocksCount());
-
-    const bool sharded = !described.Topology.GetShardNo() &&
-        (StorageConfig->GetAutomaticShardCreationEnabled() || explicitShardCount > 0);
 
     TMultiShardFileStoreConfig result;
     if (!allocateMixed0 && sharded) {

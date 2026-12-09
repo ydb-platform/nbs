@@ -310,6 +310,8 @@ void TVolumeActor::HandleStatVolume(
     auto* throttlingInfo = record.MutableVolatileThrottlingInfo();
     throttlingInfo->SetVersion(State->GetThrottlingPolicy().GetVolatileThrottlingVersion());
     *throttlingInfo->MutableActualPerformanceProfile() = State->GetThrottlingPolicy().GetCurrentPerformanceProfile();
+    throttlingInfo->MutableActualPerformanceProfile()->SetThrottlingEnabled(
+        GetEffectiveThrottlingEnabled());
     *throttlingInfo->MutableAppliedRule() = State->GetThrottlingPolicy().GetVolatileThrottlingRule();
 
     TActiveCheckpointsMap activeCheckpoints = State->GetCheckpointStore().GetActiveCheckpoints();

@@ -80,7 +80,7 @@ SRCS(
     service_actor_forward.cpp
     service_actor_forward_to_disk_registry.cpp
     service_actor_list.cpp
-    service_actor_list_mounted.cpp
+    service_actor_list_local_volume_actors.cpp
     service_actor_monitoring.cpp
     service_actor_monitoring_binding.cpp
     service_actor_monitoring_clients.cpp
@@ -110,6 +110,7 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/blockstore/libs/cells/iface
     cloud/blockstore/libs/common
     cloud/blockstore/libs/diagnostics
     cloud/blockstore/libs/discovery

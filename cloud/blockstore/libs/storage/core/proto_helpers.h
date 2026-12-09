@@ -145,9 +145,19 @@ bool GetThrottlingEnabled(
     const TStorageConfig& config,
     const NProto::TPartitionConfig& partitionConfig);
 
+bool GetThrottlingEnabled(
+    const TStorageConfig& storageConfig,
+    NProto::EStorageMediaKind mediaKind,
+    const NProto::TVolumePerformanceProfile& performanceProfile);
+
 bool GetThrottlingEnabledZeroBlocks(
     const TStorageConfig& config,
     const NProto::TPartitionConfig& partitionConfig);
+
+bool GetThrottlingEnabledZeroBlocks(
+    const TStorageConfig& storageConfig,
+    NProto::EStorageMediaKind mediaKind,
+    const NProto::TVolumePerformanceProfile& performanceProfile);
 
 bool CompareVolumeConfigs(
     const NKikimrBlockStore::TVolumeConfig& prevConfig,
@@ -226,6 +236,10 @@ TBlockRange64 BuildRequestBlockRange(
 
 TBlockRange64 BuildRequestBlockRange(
     const TEvVolume::TEvCompactRangeRequest& request,
+    const ui32 blockSize);
+
+TBlockRange64 BuildRequestBlockRange(
+    const TEvVolume::TEvCheckRangeRequest& request,
     const ui32 blockSize);
 
 TBlockRange64 BuildRequestBlockRange(

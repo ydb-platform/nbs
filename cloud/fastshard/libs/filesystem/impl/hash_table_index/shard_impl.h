@@ -1,0 +1,254 @@
+#pragma once
+
+#include <cloud/filestore/public/api/protos/node.pb.h>
+#include <cloud/filestore/public/api/protos/session.pb.h>
+
+#include <cloud/fastshard/libs/filesystem/iface/fs.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/component.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/handle_table.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/hash_table_page_index.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/helpers.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/name_table.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/node_table.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/page_store.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/superblock.h>
+#include <cloud/fastshard/libs/storage_group/storage_group.h>
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
+#include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/common/helpers.h>
+#include <cloud/storage/core/libs/filesystem/error.h>
+#include <cloud/storage/core/libs/filesystem/ids.h>
+
+#include <silk/fibers/mutex.h>
+#include <silk/util/logger.h>
+
+#include <util/generic/buffer.h>
+#include <util/generic/string.h>
+#include <util/generic/vector.h>
+#include <util/stream/output.h>
+#include <util/string/builder.h>
+
+#include <atomic>
+#include <mutex>
+
+namespace NCloud::NFastShard {
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TComponentLayout
+{
+    // Component tag; the upcoming per-component statistics method will
+    // accept these tags, so they must stay stable.
+    TString Name;
+
+    ui64 OffsetBytes = 0;
+    ui64 SizeBytes = 0;
+
+    // Slot size and count in the component's own units: hash table
+    // slots for the tables, page clusters for the data region. Zero
+    // when not applicable (the allocator bitmap counts bits).
+    ui64 SlotSize = 0;
+    ui64 SlotCount = 0;
+
+    IComponent* Component = nullptr;
+};
+
+silk::LogLevel LogLevel(const NProto::TError& e);
+
+////////////////////////////////////////////////////////////////////////////////
+
+class THashTableIndexShardImpl
+{
+private:
+    const TString FileSystemId;
+    const ui32 ShardNo;
+    const ui64 Generation;
+    const NCloud::NProto::NFastShard::TPersistentFastShardConfig Config;
+    const ui64 PageSize;
+    const ui64 PageClusterSize;
+
+    IStorageGroupPtr Storage;
+    std::atomic<bool> Initialized = false;
+    std::atomic<bool> Ready = false;
+    IPageStorePtr PageStore;
+    TSuperBlock SuperBlock;
+    TNodeTable Nodes;
+    TNameTable Names;
+    THandleTable Handles;
+    THashTablePageIndex PageIndex;
+    TPageAllocator PageAllocator;
+
+    mutable silk::FiberMutex Mutex;
+
+    TVector<TComponentLayout> Layout;
+    mutable silk::FiberMutex LayoutMutex;
+
+public:
+    THashTableIndexShardImpl(
+        TString fileSystemId,
+        ui32 shardNo,
+        ui64 generation,
+        IStorageGroupPtr storageGroup,
+        NCloud::NProto::NFastShard::TPersistentFastShardConfig config);
+
+private:
+    static ui64 CalcRequiredMetadataPageCount(
+        const NCloud::NProto::NFastShard::TPersistentFastShardConfig& config,
+        ui32 pageSize);
+
+    void InitDataStructures();
+
+    TLoggingContext MakeLoggingContext() const;
+
+public:
+    void DumpLayoutHtml(IOutputStream& out) const;
+
+    void DumpLayoutJson(IOutputStream& out) const;
+
+    [[nodiscard]] NCloud::NProto::TError ValidateConfigUpdate(
+        const NCloud::NProto::NFastShard::TFastShardConfig& oldConfig,
+        const NCloud::NProto::NFastShard::TFastShardConfig& newConfig) const;
+
+public:
+    NFileStore::NProto::TGetNodeAttrBatchResponse GetNodeAttrBatch(
+        NFileStore::NProto::TGetNodeAttrBatchRequest request);
+
+    NProto::TError GetNodeAttr(
+        TLoggingContext& lc,
+        ui64 nodeId,
+        const TString& name,
+        NFileStore::NProto::TNodeAttr* attr);
+
+    NFileStore::NProto::TGetNodeAttrResponse GetNodeAttr(
+        NFileStore::NProto::TGetNodeAttrRequest request);
+
+    NFileStore::NProto::TSetNodeAttrResponse SetNodeAttr(
+        NFileStore::NProto::TSetNodeAttrRequest request);
+
+    NProto::TError CreateNodeImpl(
+        TLoggingContext& lc,
+        const TString& name,
+        ui32 mode,
+        ui64 uid,
+        ui64 gid,
+        TWriteContext& writeContext,
+        NFileStore::NProto::TNodeAttr* attr);
+
+    NFileStore::NProto::TCreateNodeResponse CreateNode(
+        NFileStore::NProto::TCreateNodeRequest request);
+
+    NProto::TError DestroyNode(
+        TLoggingContext& lc,
+        ui64 nodeId,
+        TWriteContext& writeContext);
+
+    NProto::TError UnrefNode(
+        TLoggingContext& lc,
+        ui64 nodeId,
+        TWriteContext& writeContext);
+
+    NFileStore::NProto::TUnlinkNodeResponse UnlinkNode(
+        NFileStore::NProto::TUnlinkNodeRequest request);
+
+    NFileStore::NProto::TCreateHandleResponse CreateHandle(
+        NFileStore::NProto::TCreateHandleRequest request);
+
+    NFileStore::NProto::TDestroyHandleResponse DestroyHandle(
+        NFileStore::NProto::TDestroyHandleRequest request);
+
+    NFileStore::NProto::TWriteDataResponse WriteData(
+        NFileStore::NProto::TWriteDataRequest request);
+
+    NFileStore::NProto::TReadDataResponse ReadData(
+        NFileStore::NProto::TReadDataRequest request);
+
+    NFileStore::NProto::TAccessNodeResponse AccessNode(
+        NFileStore::NProto::TAccessNodeRequest request);
+
+    NFileStore::NProto::TAllocateDataResponse AllocateData(
+        NFileStore::NProto::TAllocateDataRequest request);
+
+    NFileStore::NProto::TAcquireLockResponse AcquireLock(
+        NFileStore::NProto::TAcquireLockRequest request);
+
+    NFileStore::NProto::TReleaseLockResponse ReleaseLock(
+        NFileStore::NProto::TReleaseLockRequest request);
+
+    NFileStore::NProto::TTestLockResponse TestLock(
+        NFileStore::NProto::TTestLockRequest request);
+
+    NFileStore::NProto::TRemoveNodeXAttrResponse RemoveNodeXAttr(
+        NFileStore::NProto::TRemoveNodeXAttrRequest request);
+
+    NFileStore::NProto::TGetNodeXAttrResponse GetNodeXAttr(
+        NFileStore::NProto::TGetNodeXAttrRequest request);
+
+    NFileStore::NProto::TSetNodeXAttrResponse SetNodeXAttr(
+        NFileStore::NProto::TSetNodeXAttrRequest request);
+
+    NFileStore::NProto::TListNodeXAttrResponse ListNodeXAttr(
+        NFileStore::NProto::TListNodeXAttrRequest request);
+
+    NFileStore::NProto::TCreateSessionInternalResponse CreateSessionInternal(
+        NFileStore::NProto::TCreateSessionInternalRequest request);
+
+    NFileStore::NProto::TResetSessionResponse ResetSession(
+        NFileStore::NProto::TResetSessionRequest request);
+
+    NFileStore::NProto::TDestroySessionInternalResponse DestroySessionInternal(
+        NFileStore::NProto::TDestroySessionInternalRequest request);
+
+    [[nodiscard]] NProto::TError CollectStats(
+        TFileSystemShardStats* stats) const;
+
+private:
+    template <typename TResponse, typename TRequest>
+    TResponse NotImplemented(TRequest request)
+    {
+        Y_UNUSED(request);
+
+        TResponse response;
+        *response.MutableError() = MakeError(E_FS_NOTSUPP);
+        return response;
+    }
+
+    NProto::TError CheckInitialized() const;
+
+    template <typename TResponse>
+    bool CheckInitialized(TResponse& response) const
+    {
+        auto error = CheckInitialized();
+        if (HasError(error)) {
+            *response.MutableError() = std::move(error);
+            return false;
+        }
+
+        return true;
+    }
+
+    NProto::TError CheckReady() const;
+
+    template <typename TResponse>
+    bool CheckReady(TResponse& response) const
+    {
+        auto error = CheckReady();
+        if (HasError(error)) {
+            *response.MutableError() = std::move(error);
+            return false;
+        }
+
+        return true;
+    }
+
+public:
+    NProto::TError Init();
+
+    void TearDown();
+
+    NProto::TError CheckFormat();
+
+    NProto::TError Format();
+};
+
+}   // namespace NCloud::NFastShard

@@ -1,5 +1,7 @@
 #include "test_fast_shard.h"
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/common/error.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -8,11 +10,12 @@ namespace NCloud::NFileStore::NStorage {
 
 using namespace NThreading;
 
-TFuture<NProtoPrivate::TCreateSessionResponse> TTestFastShard::CreateSession(
-    NProtoPrivate::TCreateSessionRequest request)
+TFuture<NProto::TCreateSessionInternalResponse>
+TTestFastShard::CreateSessionInternal(
+    NProto::TCreateSessionInternalRequest request)
 {
     Y_UNUSED(request);
-    return MakeFuture(NProtoPrivate::TCreateSessionResponse{});
+    return MakeFuture(NProto::TCreateSessionInternalResponse{});
 }
 
 TFuture<NProto::TResetSessionResponse> TTestFastShard::ResetSession(
@@ -22,11 +25,12 @@ TFuture<NProto::TResetSessionResponse> TTestFastShard::ResetSession(
     return MakeFuture(NProto::TResetSessionResponse{});
 }
 
-TFuture<NProtoPrivate::TDestroySessionResponse> TTestFastShard::DestroySession(
-    NProtoPrivate::TDestroySessionRequest request)
+TFuture<NProto::TDestroySessionInternalResponse>
+TTestFastShard::DestroySessionInternal(
+    NProto::TDestroySessionInternalRequest request)
 {
     Y_UNUSED(request);
-    return MakeFuture(NProtoPrivate::TDestroySessionResponse{});
+    return MakeFuture(NProto::TDestroySessionInternalResponse{});
 }
 
 TFuture<NCloud::NProto::TError> TTestFastShard::Init()
@@ -63,8 +67,8 @@ void TTestFastShard::DumpLayoutJson(IOutputStream& out) const
 }
 
 NProto::TError TTestFastShard::ValidateConfigUpdate(
-    const NProtoPrivate::TFastShardConfig&,
-    const NProtoPrivate::TFastShardConfig&) const
+    const NCloud::NProto::NFastShard::TFastShardConfig&,
+    const NCloud::NProto::NFastShard::TFastShardConfig&) const
 {
     return ValidateConfigUpdateResult;
 }
@@ -73,7 +77,7 @@ NProto::TError TTestFastShard::ValidateConfigUpdate(
 
 auto TTestFastShards::CreateShard(
     const TString& fileSystemId,
-    const NProtoPrivate::TFastShardConfig& config,
+    const NCloud::NProto::NFastShard::TFastShardConfig& config,
     ui32 shardNo,
     ui64 generation) -> TResultOrError<NFastShard::IFileSystemShardPtr>
 {

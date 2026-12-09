@@ -1110,6 +1110,101 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         UNIT_ASSERT_STRING_CONTAINS(html, "&lt;static&amp;&gt;");
     }
 
+    // Check that scalar and repeated enum fields label unknown numeric values.
+    Y_UNIT_TEST(ShouldRenderUnknownEnumValues)
+    {
+        // Keep undeclared numbers in ordinary configuration fields.
+        // Use open proto3 enums so protobuf preserves undeclared numbers in
+        // the fields.
+        auto staticConfig = MakeConfig(100);
+        auto* server = staticConfig.MutableServer()->MutableServerConfig();
+        server->SetEncryptZeroPolicy(
+            static_cast<NProto::EEncryptZeroPolicy>(2));
+        server->MutableChecksumFlags()->AddMediaKindsToValidateDataIntegrity(
+            static_cast<NCloud::NProto::EStorageMediaKind>(123));
+        auto controls = std::make_shared<NStorage::TStorageConfigControls>();
+        const auto config =
+            MakeStartupBlockstoreConfig(
+                staticConfig,
+                {},
+                controls,
+                /*extraParameters=*/{})
+                .Config;
+
+        // Render the source and its unchanged effective protobuf values.
+        const TBlockstoreConfigRenderer renderer;
+        const auto html =
+            renderer.RenderHtml(*config, staticConfig, {});
+
+        // Mark unknown values without claiming they were ignored.
+        AssertParameterRow(
+            html,
+            {
+                .ParameterName = "Server.ServerConfig.EncryptZeroPolicy",
+                .StaticValue = "2 (unknown enum value)",
+                .StartupDynamicValue = "—",
+                .RuntimeDynamicValue = "—",
+                .IcbValue = std::nullopt,
+                .EffectiveValue = "2 (unknown enum value)",
+            });
+
+        AssertParameterRow(
+            html,
+            {
+                .ParameterName =
+                    "Server.ServerConfig.ChecksumFlags."
+                    "MediaKindsToValidateDataIntegrity[0]",
+                .StaticValue = "123 (unknown enum value)",
+                .StartupDynamicValue = "—",
+                .RuntimeDynamicValue = "—",
+                .IcbValue = std::nullopt,
+                .EffectiveValue = "123 (unknown enum value)",
+            });
+    }
+
+    // Display invalid enum overrides without applying them to Effective.
+    Y_UNIT_TEST(ShouldRenderInvalidEnumOverrides)
+    {
+        // Keep an explicit valid enum as the fallback for an invalid override.
+        auto staticConfig = MakeConfig(100);
+        staticConfig.MutableStorageService()->SetSSDCompactionType(
+            NProto::CT_DEFAULT);
+        auto controls = std::make_shared<NStorage::TStorageConfigControls>();
+        const auto config =
+            MakeStartupBlockstoreConfig(
+                staticConfig,
+                {},
+                controls,
+                /*extraParameters=*/{})
+                .Config;
+        controls->UpdateDefaults(config->GetStorageConfig()->GetConfigProto());
+        NKikimr::TControlBoard board;
+        controls->Register(board);
+        TAtomic previous = 0;
+        const TBlockstoreConfigRenderer renderer;
+
+        // Cover an unknown number and one that would narrow to a known enum.
+        for (const i64 value: {i64{2}, (i64{1} << 32) + 1}) {
+            board.SetValue("BlockStore_SSDCompactionType", value, previous);
+            const auto html =
+                renderer.RenderHtml(*config, staticConfig, {});
+
+            // Keep the entered integer visible and retain the valid fallback.
+            AssertParameterRow(
+                html,
+                {
+                    .ParameterName = "StorageService.SSDCompactionType",
+                    .StaticValue = "CT_DEFAULT (0)",
+                    .StartupDynamicValue = "—",
+                    .RuntimeDynamicValue = "—",
+                    .IcbValue =
+                        ToString(value) + " (unknown enum value; ignored)",
+                    .EffectiveValue = "CT_DEFAULT (0)",
+                });
+            UNIT_ASSERT_STRING_CONTAINS(html, "class='config-icb'>1</span>");
+        }
+    }
+
     // Show ordinary security settings and file names while hiding token values.
     Y_UNIT_TEST(ShouldRenderPublicSecuritySettingsAndRedactTokenValues)
     {
@@ -2122,7 +2217,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         UNIT_ASSERT_STRING_CONTAINS(
             html,
             ", startup <span class='config-update-rejected'>- rejected: "
-            "Failed to apply PrivateDatabaseConfig from CMS: ");
+            "Failed to apply dynamic PrivateDatabaseConfig: ");
         UNIT_ASSERT_STRING_CONTAINS(
             html,
             "test configuration preparation failure");
@@ -2194,6 +2289,287 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             "<span class='config-update-rejected'>- rejected: "
             "Internal error: received a null PrivateDatabaseConfig "
             "payload from ConfigsDispatcher</span>");
+    }
+
+    // Verify that startup section rejection is visible before dispatcher
+    // delivery, with escaped details and no runtime source.
+    Y_UNIT_TEST_F(
+        ShouldRenderPartiallyAppliedStartupBeforeFirstDelivery,
+        TConfigsManagerFixture)
+    {
+        // Set the startup rejection before reading the initial monitoring page.
+        StartupRejectedSectionsReason =
+            "Rejected TestSection configuration: invalid value <&>";
+        StartManager(
+            /*staticConfig=*/MakeConfig(100),
+            /*dynamicConfig=*/MakeConfig(200));
+
+        // Read the initial state without delivering a runtime configuration.
+        const auto startupTime = Runtime.GetCurrentTime().ToString();
+        const auto html = GetMonitoringPage();
+
+        // Attribute the rejected section and accepted values to startup.
+        UNIT_ASSERT_STRING_CONTAINS(
+            html,
+            startupTime +
+                ", startup (partially applied) "
+                "<span class='config-update-rejected'>- section fallback: "
+                "Rejected TestSection configuration: invalid value "
+                "&lt;&amp;&gt;</span>");
+
+        AssertParameterRow(
+            html,
+            {
+                .ParameterName = "StorageService.WriteBlobThreshold",
+                .StaticValue = "100",
+                .StartupDynamicValue = "200",
+                .RuntimeDynamicValue = "—",
+                .IcbValue = "—",
+                .EffectiveValue = "200",
+            });
+    }
+
+    // Verify that monitoring tracks section rejections for the accepted
+    // configuration independently of the latest delivery failure.
+    Y_UNIT_TEST_F(
+        ShouldRenderSectionAndDeliveryRejectionsIndependently,
+        TConfigsManagerFixture)
+    {
+        // Start with accepted values and a rejected section.
+        StartupRejectedSectionsReason =
+            "Rejected TestSection configuration: invalid value";
+        StartManager(
+            /*staticConfig=*/MakeConfig(100),
+            /*dynamicConfig=*/MakeConfig(200));
+
+        // Reject a delivery with a present private section and a null payload.
+        auto event =
+            std::make_unique<TEvConsole::TEvConfigNotificationRequest>();
+        event->OpaqueConfigs.emplace(PrivateDatabaseConfigKind, nullptr);
+        Runtime.Send(
+            new IEventHandle(Manager, Dispatcher, event.release(), 0, 1));
+
+        // Show both reasons alongside the retained startup status.
+        const auto rejectedHtml = GetMonitoringPage();
+        UNIT_ASSERT_STRING_CONTAINS(
+            rejectedHtml,
+            ", startup (partially applied)");
+        UNIT_ASSERT_STRING_CONTAINS(rejectedHtml, StartupRejectedSectionsReason);
+        UNIT_ASSERT_STRING_CONTAINS(
+            rejectedHtml,
+            "received a null PrivateDatabaseConfig payload");
+
+        // Clear both reasons even when a valid delivery leaves values unchanged.
+        SendNotification(
+            std::make_shared<NProto::TBlockstoreConfig>(MakeConfig(200)),
+            2);
+        WaitForAck(2);
+        UNIT_ASSERT_STRING_CONTAINS(
+            GetMonitoringPage(),
+            ", runtime (unchanged)</td>");
+    }
+
+    // Verify that clean initial deliveries clear startup rejection and a new
+    // delivery cookie switches unchanged values to runtime.
+    Y_UNIT_TEST_F(
+        ShouldClearStartupSectionRejectionOnAcceptedDelivery,
+        TConfigsManagerFixture)
+    {
+        // Start with a rejection that the first accepted delivery must clear.
+        StartupRejectedSectionsReason =
+            "Rejected TestSection configuration: invalid value <&>";
+        StartManager(
+            /*staticConfig=*/MakeConfig(100),
+            /*dynamicConfig=*/MakeConfig(200));
+
+        const auto startupTime = Runtime.GetCurrentTime().ToString();
+
+        // Clear the rejection without changing startup time or values, and
+        // preserve that state when the dispatcher repeats its first delivery.
+        for (int i = 0; i != 2; ++i) {
+            Runtime.AdvanceCurrentTime(TDuration::Seconds(1));
+            SendNotification(
+                std::make_shared<NProto::TBlockstoreConfig>(MakeConfig(200)),
+                1);
+            WaitForAck(1);
+
+            const auto html = GetMonitoringPage();
+            UNIT_ASSERT_STRING_CONTAINS(html, startupTime + ", startup</td>");
+
+            AssertParameterRow(
+                html,
+                {
+                    .ParameterName = "StorageService.WriteBlobThreshold",
+                    .StaticValue = "100",
+                    .StartupDynamicValue = "200",
+                    .RuntimeDynamicValue = "—",
+                    .IcbValue = "—",
+                    .EffectiveValue = "200",
+                });
+        }
+
+        // Treat a new delivery with the same values as a runtime update.
+        Runtime.AdvanceCurrentTime(TDuration::Seconds(1));
+        const auto receiptTime = Runtime.GetCurrentTime().ToString();
+        SendNotification(
+            std::make_shared<NProto::TBlockstoreConfig>(MakeConfig(200)),
+            2);
+        WaitForAck(2);
+
+        const auto html = GetMonitoringPage();
+        UNIT_ASSERT_STRING_CONTAINS(
+            html,
+            receiptTime + ", runtime (unchanged)</td>");
+
+        AssertParameterRow(
+            html,
+            {
+                .ParameterName = "StorageService.WriteBlobThreshold",
+                .StaticValue = "100",
+                .StartupDynamicValue = "200",
+                .RuntimeDynamicValue = "200",
+                .IcbValue = "—",
+                .EffectiveValue = "200",
+            });
+    }
+
+    // Verify partial runtime status, accepted values, and section rejection
+    // after an update and a repeat of the first delivery with the same cookie.
+    Y_UNIT_TEST_F(
+        ShouldRenderPartiallyAppliedRuntimeConfig,
+        TConfigsManagerFixture)
+    {
+        // Use distinct source values to make accepted updates visible.
+        StartManager(
+            /*staticConfig=*/MakeConfig(100),
+            /*dynamicConfig=*/MakeConfig(200));
+
+        // Apply storage settings while rejecting invalid dynamic throttling.
+        auto update =
+            std::make_shared<NProto::TBlockstoreConfig>(MakeConfig(300));
+        auto* rule = update->MutableVolumeThrottling()->AddRules();
+        rule->MutableFilter();
+        rule->MutableCoefficients()->SetMaxReadIops(2);
+
+        // Keep runtime attribution when the first delivery is repeated.
+        for (int i = 0; i < 2; i++) {
+            SendNotification(update, 1);
+            WaitForAck(1);
+
+            // Show the rejection together with the accepted runtime values.
+            const auto html = GetMonitoringPage();
+            UNIT_ASSERT_STRING_CONTAINS(html, ", runtime (partially applied)");
+            UNIT_ASSERT_STRING_CONTAINS(
+                html,
+                "Rejected invalid VolumeThrottling configuration");
+            UNIT_ASSERT_STRING_CONTAINS(
+                html,
+                "VolumeThrottling.Rules[0].Coefficients.MaxReadIops = 2");
+
+            AssertParameterRow(
+                html,
+                {
+                    .ParameterName = "StorageService.WriteBlobThreshold",
+                    .StaticValue = "100",
+                    .StartupDynamicValue = "200",
+                    .RuntimeDynamicValue = "300",
+                    .IcbValue = "—",
+                    .EffectiveValue = "300",
+                });
+        }
+    }
+
+    // Verify startup and runtime section rejection, then verify its removal
+    // after a fully accepted runtime delivery without changing accepted values.
+    Y_UNIT_TEST_F(
+        ShouldRenderSectionRejectionWithUnchangedAcceptedValues,
+        TConfigsManagerFixture)
+    {
+        // Keep accepted values unchanged while making their sources distinct.
+        StartManager(
+            /*staticConfig=*/MakeConfig(100),
+            /*dynamicConfig=*/MakeConfig(200));
+
+        auto update =
+            std::make_shared<NProto::TBlockstoreConfig>(MakeConfig(200));
+        auto* rule = update->MutableVolumeThrottling()->AddRules();
+        rule->MutableFilter();
+        rule->MutableCoefficients()->SetMaxReadIops(2);
+
+        // Show 'startup (partially applied)' for the first delivery and its
+        // repeat.
+        for (int i = 0; i != 2; ++i) {
+            SendNotification(update, 1);
+            WaitForAck(1);
+
+            const auto html = GetMonitoringPage();
+            UNIT_ASSERT_STRING_CONTAINS(html, ", startup (partially applied)");
+            UNIT_ASSERT_STRING_CONTAINS(
+                html,
+                "Rejected invalid VolumeThrottling configuration");
+            UNIT_ASSERT_STRING_CONTAINS(
+                html,
+                "VolumeThrottling.Rules[0].Coefficients.MaxReadIops = 2");
+
+            AssertParameterRow(
+                html,
+                {
+                    .ParameterName = "StorageService.WriteBlobThreshold",
+                    .StaticValue = "100",
+                    .StartupDynamicValue = "200",
+                    .RuntimeDynamicValue = "—",
+                    .IcbValue = "—",
+                    .EffectiveValue = "200",
+                });
+        }
+
+        // Show the same accepted values as runtime after a new runtime delivery
+        // cookie.
+        SendNotification(update, 2);
+        WaitForAck(2);
+        const auto runtimeHtml = GetMonitoringPage();
+        UNIT_ASSERT_STRING_CONTAINS(
+            runtimeHtml,
+            ", runtime (partially applied)");
+        UNIT_ASSERT_STRING_CONTAINS(
+            runtimeHtml,
+            "Rejected invalid VolumeThrottling configuration");
+        UNIT_ASSERT_STRING_CONTAINS(
+            runtimeHtml,
+            "VolumeThrottling.Rules[0].Coefficients.MaxReadIops = 2");
+
+        AssertParameterRow(
+            runtimeHtml,
+            {
+                .ParameterName = "StorageService.WriteBlobThreshold",
+                .StaticValue = "100",
+                .StartupDynamicValue = "200",
+                .RuntimeDynamicValue = "200",
+                .IcbValue = "—",
+                .EffectiveValue = "200",
+            });
+
+        // Clear the rejection without changing any accepted values.
+        update->ClearVolumeThrottling();
+        SendNotification(update, 3);
+        WaitForAck(3);
+        const auto acceptedHtml = GetMonitoringPage();
+        UNIT_ASSERT_STRING_CONTAINS(acceptedHtml, ", runtime (unchanged)</td>");
+        UNIT_ASSERT(
+            !acceptedHtml.Contains("<span class='config-update-rejected'>"));
+        UNIT_ASSERT(
+            !acceptedHtml.Contains("Rejected invalid VolumeThrottling"));
+
+        AssertParameterRow(
+            acceptedHtml,
+            {
+                .ParameterName = "StorageService.WriteBlobThreshold",
+                .StaticValue = "100",
+                .StartupDynamicValue = "200",
+                .RuntimeDynamicValue = "200",
+                .IcbValue = "—",
+                .EffectiveValue = "200",
+            });
     }
 }
 

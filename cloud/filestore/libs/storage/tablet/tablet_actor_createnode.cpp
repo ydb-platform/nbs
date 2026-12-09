@@ -244,18 +244,7 @@ void TCreateNodeInShardActor::ProcessNodeAttr(NProto::TNodeAttr attr)
 {
     NProto::TNode requestAttrs;
     InitAttrs(requestAttrs, Request);
-    // by the time of the request, the node may be already modified and thus we
-    // can ignore those nodes that mismatch in size, but have updated mtime
-    //
-    // This MTime condition also takes into account the fact that the times in
-    // shard and leader can drift off and thus uses a 1-minute tolerance for
-    // this comparsion
-    const TDuration mtimeTolerance = TDuration::Minutes(1);
-    if ((attr.GetSize() != requestAttrs.GetSize() &&
-         attr.GetMTime() + mtimeTolerance.MicroSeconds() <=
-             requestAttrs.GetMTime()) ||
-        attr.GetType() != requestAttrs.GetType())
-    {
+    if (attr.GetType() != requestAttrs.GetType()) {
         ReportCreateNodeRequestResponseMismatchInShard(TStringBuilder()
             << "filesystem: " << LogTag
             << ", shard: " << Request.GetFileSystemId()
@@ -689,7 +678,7 @@ bool TIndexTabletActor::PrepareTx_CreateNode(
     }
 
     if (!behaveAsShard &&
-        args.Request.GetGuestPosixAclEnabled() &&
+        args.Request.GetHeaders().GetGuestPosixAclEnabled() &&
         !args.Request.HasSymLink() &&
         args.TargetNodeId == InvalidNodeId)
     {
@@ -795,8 +784,9 @@ bool TIndexTabletActor::PrepareTx_CreateNode(
 
             // hard link must stay within the target's quota domain
             if (!behaveAsShard
-                    && args.ParentNode->Attrs.GetQuotaId()
-                        != args.ChildNode->Attrs.GetQuotaId())
+                    && GetEffectiveQuotaId(args.ParentNode->Attrs.GetQuotaId())
+                        != GetEffectiveQuotaId(
+                            args.ChildNode->Attrs.GetQuotaId()))
             {
                 args.Error = ErrorCrossQuotaDomainHardLinkNotSupported(
                     args.ParentNodeId,
@@ -808,8 +798,9 @@ bool TIndexTabletActor::PrepareTx_CreateNode(
             // QuotaId comes from ShardNodeAttr since it isn't local here.
             // A rejection makes TLinkActor undo the shard's already
             // incremented link count (issue #2667)
-            if (args.ParentNode->Attrs.GetQuotaId()
-                    != args.Request.GetShardNodeAttr().GetQuotaId())
+            if (GetEffectiveQuotaId(args.ParentNode->Attrs.GetQuotaId())
+                    != GetEffectiveQuotaId(
+                        args.Request.GetShardNodeAttr().GetQuotaId()))
             {
                 args.Error = ErrorCrossQuotaDomainHardLinkNotSupported(
                     args.ParentNodeId,

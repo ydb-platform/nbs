@@ -1,0 +1,8 @@
+ThreeStageWriteEnabled: true
+UnalignedThreeStageWriteEnabled: true
+AddingUnconfirmedDataEnabled: true
+ThreeStageWriteThreshold: 1024
+# Without in-memory caching the original issue cannot happen, as there
+# will be no stale data in cache.
+InMemoryIndexCacheEnabled: true
+InMemoryIndexCacheNodesCapacity: 1000

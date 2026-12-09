@@ -10,8 +10,9 @@
 #include <cloud/filestore/libs/server/public.h>
 #include <cloud/filestore/libs/service/public.h>
 #include <cloud/filestore/libs/storage/core/public.h>
-#include <cloud/filestore/libs/storage/fastshard/server/server.h>
 #include <cloud/filestore/libs/storage/tablet_rdma/rdma_tablet_registry.h>
+
+#include <cloud/fastshard/libs/filesystem/server/server.h>
 
 #include <cloud/storage/core/libs/common/public.h>
 #include <cloud/storage/core/libs/diagnostics/public.h>
@@ -24,6 +25,9 @@
 #include <library/cpp/logger/log.h>
 #include <library/cpp/lwtrace/probes.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
+
+#include <util/generic/maybe.h>
+#include <util/generic/vector.h>
 
 #include <memory>
 
@@ -61,6 +65,8 @@ private:
     ILoggingServicePtr BootstrapLogging;
     TProgramShouldContinue ProgramShouldContinue;
     std::shared_ptr<IUserCounterSupplier> UserCounters;
+    TMaybe<TVector<ui32>> FastShardCpus;
+    bool FastShardRuntimeStarted = false;
 
     // Serves /counters until Kikimr monitoring takes over.
     struct TStartupMonitoring;
@@ -88,7 +94,7 @@ protected:
     ITaskQueuePtr BackgroundThreadPool;
     IProfileLogPtr ProfileLog;
     IActorSystemPtr ActorSystem;
-    NStorage::NFastShard::IServerPtr FastShardServer;
+    NFastShard::IFileSystemServerPtr FastShardServer;
     NStorage::TRdmaTabletRegistryPtr RdmaTabletRegistry;
     NCloud::NStorage::NRdma::IClientPtr RdmaClient;
     NCloud::NStorage::IStatsFetcherPtr StatsFetcher;
@@ -122,6 +128,13 @@ protected:
     virtual void Drain() = 0;
     virtual void StopComponents() = 0;
 
+    // Tells if the daemon is going to start the fastshard runtime. The answer
+    // should be final after the CMS configs are applied.
+    virtual bool IsFastShardRuntimeEnabled() const = 0;
+
+    void StartFastShardRuntime();
+    void StopFastShardRuntime();
+
     void RegisterServer(NServer::IServerPtr server);
 
     void InitLWTrace(
@@ -137,6 +150,11 @@ private:
     void StartStartupMonitoring(
         const NMonitoring::TDynamicCountersPtr& counters);
     void StopStartupMonitoring();
+
+    // CPUs taken for the fastshard runtime. Empty if the fastshard runtime
+    // should use all the CPUs of the daemon.
+    const TVector<ui32>& GetFastShardCpus();
+    TVector<ui32> SelectFastShardCpus();
 };
 
 } // namespace NCloud::NFileStore::NDaemon

@@ -31,6 +31,16 @@ namespace {
 
 const TString LocalDescribeLabel{"local"};
 
+void PrepareCellHeaders(NProto::THeaders& headers, const TString& cellId)
+{
+    if (cellId) {
+        headers.ClearInternal();
+        headers.SetCellId(cellId);
+    } else {
+        headers.SetCellId(LocalDescribeLabel);
+    }
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 struct TCellHostInfo
@@ -372,11 +382,14 @@ void TDescribeResponseHandler::HandleResponse(const auto& future)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Collects one describe answer per cell (no first-success short-circuit) and
-// completes a promise once all arrive or the deadline hits.
+// The first successful describe in each cell also queries the tablet host.
+// The result still reports the volume as found if that lookup times out.
 class TCellsSearchHandler
     : public std::enable_shared_from_this<TCellsSearchHandler>
 {
+    const NProto::TDescribeVolumeRequest Request;
+    const TVector<TCellDescribeTarget> Targets;
+    const TInstant Deadline;
     TVector<TCellDescribeResult> Results;
     TVector<ui32> PendingPerResult;
     ui32 Pending = 0;
@@ -386,64 +399,146 @@ class TCellsSearchHandler
         NewPromise<TVector<TCellDescribeResult>>();
 
 public:
-    explicit TCellsSearchHandler(TVector<TCellDescribeResult> results)
-        : Results(std::move(results))
+    TCellsSearchHandler(
+        const NProto::TDescribeVolumeRequest& request,
+        TMonitoringDescribePlan plan,
+        TInstant deadline)
+        : Request(request)
+        , Targets(std::move(plan.Targets))
+        , Deadline(deadline)
+        , Results(std::move(plan.Results))
         , PendingPerResult(Results.size(), 0)
-    {}
+        , Pending(Targets.size())
+    {
+        for (const auto& target: Targets) {
+            ++PendingPerResult[target.ResultIndex];
+        }
+    }
 
     TFuture<TVector<TCellDescribeResult>> GetFuture()
     {
         return Promise.GetFuture();
     }
 
-    void AddTarget(ui32 resultIndex)
+    const TVector<TCellDescribeTarget>& GetTargets() const
     {
-        ++PendingPerResult[resultIndex];
-        ++Pending;
+        return Targets;
     }
 
     void OnResponse(
-        ui32 resultIndex,
-        const TString& fqdn,
+        size_t targetIndex,
         const NProto::TDescribeVolumeResponse& response)
     {
-        TVector<TCellDescribeResult> results;
-        with_lock (Lock) {
-            if (Completed) {
-                return;
-            }
-            --PendingPerResult[resultIndex];
-            ApplyDescribeResponse(Results[resultIndex], fqdn, response);
-            if (--Pending != 0) {
-                return;
-            }
-            Completed = true;
-            results = std::move(Results);
+        const auto& target = Targets[targetIndex];
+        TGuard<TAdaptiveLock> guard(Lock);
+        if (Completed) {
+            return;
         }
 
-        // set the value outside the lock: the future's subscribers run inline
-        // here and could otherwise re-enter this handler under the same lock
-        Promise.SetValue(std::move(results));
+        auto& result = Results[target.ResultIndex];
+        const auto previousStatus = result.Status;
+        ApplyDescribeResponse(result, target.Fqdn, response);
+        if (previousStatus != ECellDescribeStatus::Found &&
+            result.Status == ECellDescribeStatus::Found)
+        {
+            // The stat now owns this target's place in the pending count.
+            guard.Release();
+            StatTabletHost(target);
+        } else {
+            FinishTarget(target.ResultIndex, std::move(guard));
+        }
     }
 
     void OnTimeout()
     {
-        TVector<TCellDescribeResult> results;
-        with_lock (Lock) {
-            if (Completed) {
-                return;
-            }
-            // only cells still awaited time out; unqueried ones stay Unavailable
-            for (ui32 i = 0; i < Results.size(); ++i) {
-                if (PendingPerResult[i] > 0) {
-                    ApplyDescribeTimeout(Results[i]);
-                }
-            }
-            Completed = true;
-            results = std::move(Results);
+        TGuard<TAdaptiveLock> guard(Lock);
+        if (Completed) {
+            return;
         }
 
+        // Unqueried cells stay Unavailable.
+        for (size_t i = 0; i < Results.size(); ++i) {
+            if (!PendingPerResult[i]) {
+                continue;
+            }
+            auto& result = Results[i];
+            ApplyDescribeTimeout(result);
+            if (result.Status == ECellDescribeStatus::Found &&
+                !result.TabletHost && !HasError(result.TabletHostError))
+            {
+                result.TabletHostError = MakeError(E_TIMEOUT);
+            }
+        }
+        Reply(std::move(guard));
+    }
+
+private:
+    void FinishTarget(ui32 resultIndex, TGuard<TAdaptiveLock> guard)
+    {
+        --PendingPerResult[resultIndex];
+        if (--Pending == 0) {
+            Reply(std::move(guard));
+        }
+    }
+
+    void Reply(TGuard<TAdaptiveLock> guard)
+    {
+        Completed = true;
+        auto results = std::move(Results);
+        // Subscribers may run inline, so set the value outside the lock.
+        guard.Release();
         Promise.SetValue(std::move(results));
+    }
+
+    void StatTabletHost(const TCellDescribeTarget& target)
+    {
+        const auto now = TInstant::Now();
+        if (now >= Deadline) {
+            OnTimeout();
+            return;
+        }
+
+        auto request = std::make_shared<NProto::TStatVolumeRequest>();
+        request->SetDiskId(Request.GetDiskId());
+        request->SetNoPartition(true);
+        auto& headers = *request->MutableHeaders();
+        headers.CopyFrom(Request.GetHeaders());
+        PrepareCellHeaders(headers, target.CellId);
+        headers.SetRequestTimeout(
+            Max<ui64>(1, (Deadline - now).MilliSeconds()));
+
+        auto stat = SafeAsyncExecute(
+            [&] {
+                return target.Service->StatVolume(
+                    MakeIntrusive<TCallContext>(),
+                    std::move(request));
+            });
+        stat.Subscribe(
+            [weak = weak_from_this(), resultIndex = target.ResultIndex]   //
+            (const auto& f)
+            {
+                if (auto self = weak.lock()) {
+                    self->OnStatResponse(resultIndex, ExtractResponse(f));
+                }
+            });
+    }
+
+    void OnStatResponse(ui32 resultIndex, NProto::TStatVolumeResponse response)
+    {
+        TGuard<TAdaptiveLock> guard(Lock);
+        if (Completed) {
+            return;
+        }
+
+        auto& result = Results[resultIndex];
+        if (HasError(response)) {
+            result.TabletHostError = std::move(*response.MutableError());
+        } else if (response.GetTabletHost()) {
+            result.TabletHost = std::move(*response.MutableTabletHost());
+        } else {
+            result.TabletHostError = MakeError(E_NOT_FOUND);
+        }
+        FinishTarget(resultIndex, std::move(guard));
     }
 };
 
@@ -520,13 +615,7 @@ std::shared_ptr<NProto::TDescribeVolumeRequest> PrepareCellDescribeRequest(
     const TString& cellId)
 {
     auto req = std::make_shared<NProto::TDescribeVolumeRequest>(request);
-    auto& headers = *req->MutableHeaders();
-    if (cellId) {
-        headers.ClearInternal();
-        headers.SetCellId(cellId);
-    } else {
-        headers.SetCellId(LocalDescribeLabel);
-    }
+    PrepareCellHeaders(*req->MutableHeaders(), cellId);
     return req;
 }
 
@@ -610,51 +699,40 @@ TFuture<TVector<TCellDescribeResult>> SearchVolumeAcrossCells(
     // bound the fired RPCs to the same deadline as our wait
     request.MutableHeaders()->SetRequestTimeout(timeout.MilliSeconds());
 
-    auto plan = PrepareMonitoringDescribe(
-        cellIds, endpoints, std::move(localService));
-
-    auto handler =
-        std::make_shared<TCellsSearchHandler>(std::move(plan.Results));
-
+    auto plan = PrepareMonitoringDescribe(cellIds, endpoints, localService);
     if (plan.Targets.empty()) {
-        // nothing to ask (no configured cells / no local service): the results
-        // are already final
-        handler->OnTimeout();
-        return handler->GetFuture();
+        return MakeFuture(std::move(plan.Results));
     }
 
-    for (const auto& target: plan.Targets) {
-        handler->AddTarget(target.ResultIndex);
-    }
-
+    const auto deadline = TInstant::Now() + timeout;
+    auto handler = std::make_shared<TCellsSearchHandler>(
+        request,
+        std::move(plan),
+        deadline);
     auto future = handler->GetFuture();
-    // keep the handler alive until the promise is set; the callbacks below hold
-    // only a weak ref, so a hung describe cannot leak it past the deadline
-    future.Subscribe([handler] (const auto&) {});
+    // Keep the handler and endpoints alive until completion. RPC callbacks
+    // hold weak references so a hung request cannot retain them.
+    future.Subscribe([handler](const auto&) {});
 
     auto weak = handler->weak_from_this();
-    for (const auto& target: plan.Targets) {
-        // a describe can throw on launch (bad endpoint) or hand back a future
-        // that carries an exception; either way it is one Failed answer for
-        // this target, so the search still completes and keeps its deadline
-        DescribeTarget(target, request).Subscribe(
-            [weak, resultIndex = target.ResultIndex, fqdn = target.Fqdn]
-            (const auto& f)
-            {
-                if (auto self = weak.lock()) {
-                    self->OnResponse(resultIndex, fqdn, ExtractResponse(f));
-                }
-            });
-    }
-
     scheduler->Schedule(
-        TInstant::Now() + timeout,
-        [weak = std::move(weak)]
-        {
+        deadline,
+        [weak] {
             if (auto self = weak.lock()) {
                 self->OnTimeout();
             }
         });
+
+    const auto& targets = handler->GetTargets();
+    for (size_t i = 0; i < targets.size(); ++i) {
+        auto describe = DescribeTarget(targets[i], request);
+        describe.Subscribe(
+            [weak, i](const auto& f) {
+                if (auto self = weak.lock()) {
+                    self->OnResponse(i, ExtractResponse(f));
+                }
+            });
+    }
 
     return future;
 }

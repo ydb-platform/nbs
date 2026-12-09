@@ -15,22 +15,22 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 using TDestroyShardSessionsActor = TShardRequestActor<
-    TEvIndexTablet::TEvDestroySessionRequest,
-    TEvIndexTablet::TEvDestroySessionResponse>;
+    TEvIndexTablet::TEvDestroySessionInternalRequest,
+    TEvIndexTablet::TEvDestroySessionInternalResponse>;
 
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void TIndexTabletActor::HandleDestroySession(
-    const TEvIndexTablet::TEvDestroySessionRequest::TPtr& ev,
+void TIndexTabletActor::HandleDestroySessionInternal(
+    const TEvIndexTablet::TEvDestroySessionInternalRequest::TPtr& ev,
     const TActorContext& ctx)
 {
     if (auto error = IsDataOperationAllowed(); HasError(error)) {
         NCloud::Reply(
             ctx,
             *ev,
-            std::make_unique<TEvIndexTablet::TEvDestroySessionResponse>(
+            std::make_unique<TEvIndexTablet::TEvDestroySessionInternalResponse>(
                 std::move(error)));
 
         return;
@@ -51,8 +51,8 @@ void TIndexTabletActor::HandleDestroySession(
 
     auto* session = FindSession(sessionId);
     if (!session) {
-        auto response =
-            std::make_unique<TEvIndexTablet::TEvDestroySessionResponse>();
+        using TResponse = TEvIndexTablet::TEvDestroySessionInternalResponse;
+        auto response = std::make_unique<TResponse>();
 
         NCloud::Reply(ctx, *ev, std::move(response));
         return;
@@ -60,7 +60,7 @@ void TIndexTabletActor::HandleDestroySession(
 
     if (session->GetClientId() != clientId) {
         auto response =
-            std::make_unique<TEvIndexTablet::TEvDestroySessionResponse>(
+            std::make_unique<TEvIndexTablet::TEvDestroySessionInternalResponse>(
                 ErrorInvalidSession(clientId, sessionId, sessionSeqNo));
 
         NCloud::Reply(ctx, *ev, std::move(response));
@@ -73,7 +73,8 @@ void TIndexTabletActor::HandleDestroySession(
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
-    AddInFlightRequest<TEvIndexTablet::TDestroySessionMethod>(*requestInfo);
+    AddInFlightRequest<TEvIndexTablet::TDestroySessionInternalMethod>(
+        *requestInfo);
 
     ExecuteTx<TDestroySession>(
         ctx,
@@ -208,8 +209,8 @@ void TIndexTabletActor::CompleteTx_DestroySession(
 
     RemoveInFlightRequest(*args.RequestInfo);
 
-    auto response =
-        std::make_unique<TEvIndexTablet::TEvDestroySessionResponse>(args.Error);
+    using TResponse = TEvIndexTablet::TEvDestroySessionInternalResponse;
+    auto response = std::make_unique<TResponse>(args.Error);
 
     if (HasError(args.Error)) {
         NCloud::Reply(ctx, *args.RequestInfo, std::move(response));

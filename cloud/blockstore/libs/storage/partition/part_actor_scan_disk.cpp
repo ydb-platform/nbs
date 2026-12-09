@@ -70,7 +70,8 @@ public:
                 MakeBlobId(TabletInfo.TabletID, Args.LastVisitedBlobId),
                 group);
 
-            std::optional<NProto::TBlobCompressionInfo> compressionMetadata;
+            TBlobCompressionMetadata compressionMetadata =
+                TNotCompressedBlobMarker{};
             if (blobMeta.HasMergedBlocks() &&
                 blobMeta.GetMergedBlocks().HasCompressionMetadata())
             {
@@ -93,6 +94,8 @@ class TScanDiskActor final
 {
 private:
     const TActorId Tablet;
+    const ui64 ReaderTabletId;
+    const bool VerifyBlobCompressionMetadata;
     const ui32 BlobsPerBatch = 0;
     const TPartialBlobId FinalBlobId;
     const TDuration RetryTimeout;
@@ -111,6 +114,8 @@ private:
 public:
     TScanDiskActor(
         const TActorId& tablet,
+        ui64 readerTabletId,
+        bool verifyBlobCompressionMetadata,
         ui32 blobsPerBatch,
         ui64 finalCommitId,
         TDuration retryTimeout,
@@ -125,7 +130,9 @@ private:
         const TActorContext& ctx,
         const NProto::TError& error = {});
 
-    void SendReadBlobRequest(const TActorContext& ctx, ui32 requestIndex);
+    NProto::TError SendReadBlobRequest(
+        const TActorContext& ctx,
+        ui32 requestIndex);
 
 private:
     STFUNC(StateWork);
@@ -150,12 +157,16 @@ private:
 ////////////////////////////////////////////////////////////////////////////////
 
 TScanDiskActor::TScanDiskActor(
-        const TActorId& tablet,
-        ui32 blobsPerBatch,
-        ui64 finalCommitId,
-        TDuration retryTimeout,
-        TBlockBuffer blockBuffer)
+    const TActorId& tablet,
+    ui64 readerTabletId,
+    bool verifyBlobCompressionMetadata,
+    ui32 blobsPerBatch,
+    ui64 finalCommitId,
+    TDuration retryTimeout,
+    TBlockBuffer blockBuffer)
     : Tablet(tablet)
+    , ReaderTabletId(readerTabletId)
+    , VerifyBlobCompressionMetadata(verifyBlobCompressionMetadata)
     , BlobsPerBatch(blobsPerBatch)
     , FinalBlobId(MakePartialBlobId(finalCommitId, Max()))
     , RetryTimeout(retryTimeout)
@@ -192,15 +203,32 @@ void TScanDiskActor::NotifyCompleted(
     Die(ctx);
 }
 
-void TScanDiskActor::SendReadBlobRequest(
+NProto::TError TScanDiskActor::SendReadBlobRequest(
     const TActorContext& ctx,
     ui32 requestIndex)
 {
+    const auto& blobMark = RequestsInCurrentBatch[requestIndex];
+    auto it = BlobId2CompressionMetadataForCurrentBatch.find(MakePartialBlobId(blobMark.BlobId));
+    const bool metadataKnown =
+        it != BlobId2CompressionMetadataForCurrentBatch.end();
+    auto error = ValidateBlobCompressionMetadataPresence(
+        VerifyBlobCompressionMetadata,
+        ReaderTabletId,
+        blobMark.BlobId,
+        metadataKnown);
+    if (HasError(error)) {
+        return error;
+    }
+
+    auto compressionMetadata =
+        metadataKnown ? std::move(it->second)
+                      : TBlobCompressionMetadata{TNotCompressedBlobMarker{}};
+    BlobId2CompressionMetadataForCurrentBatch.erase(it);
+
     const auto& dstSglist = GuardedBuffer.Get().GetBlocks();
     TSgList subset{dstSglist[requestIndex]};
     auto subSgList = GuardedBuffer.CreateGuardedSgList(std::move(subset));
 
-    const auto& blobMark = RequestsInCurrentBatch[requestIndex];
     TVector<ui16> blobOffsets{0};
 
     auto request =
@@ -210,18 +238,17 @@ void TScanDiskActor::SendReadBlobRequest(
             std::move(blobOffsets),
             std::move(subSgList),
             blobMark.BSGroupId,
-            false,             // async
+            NKikimrBlobStorage::FastRead,
             TInstant::Max(),   // deadline
             false,             // shouldCalculateChecksums
-            ExtractCompressionMetadata(
-                BlobId2CompressionMetadataForCurrentBatch,
-                MakePartialBlobId(blobMark.BlobId)));
+            std::move(compressionMetadata));
 
     NCloud::Send(
         ctx,
         Tablet,
         std::move(request),
         requestIndex);
+    return {};
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -298,8 +325,14 @@ void TScanDiskActor::HandleScanDiskBatchResponse(
     RequestsInCurrentBatch = std::move(msg->BlobsInBatch);
     BlobId2CompressionMetadataForCurrentBatch =
         std::move(msg->BlobId2CompressionMetadata);
+
     for (ui32 requestIndex = 0; requestIndex < RequestsInCurrentBatch.size(); ++requestIndex) {
-        SendReadBlobRequest(ctx, requestIndex);
+        if (auto error = SendReadBlobRequest(ctx, requestIndex);
+            HasError(error))
+        {
+            NotifyCompleted(ctx, error);
+            return;
+        }
     }
 }
 
@@ -615,6 +648,8 @@ IActorPtr TPartitionActor::CreateScanDiskActor(
 {
     return std::make_unique<TScanDiskActor>(
         std::move(tablet),
+        TabletID(),
+        Config->GetVerifyBlobCompressionMetadata(),
         blobsPerBatch,
         finalCommitId,
         retryTimeout,

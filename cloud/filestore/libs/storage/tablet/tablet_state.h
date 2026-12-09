@@ -975,7 +975,7 @@ public:
         const TSessionHistoryEntry& entry, size_t maxEntryCount);
 
     using TCreateSessionRequests =
-        TVector<NProtoPrivate::TCreateSessionRequest>;
+        TVector<NProto::TCreateSessionInternalRequest>;
     TCreateSessionRequests BuildCreateSessionRequests(
         const THashSet<TString>& filter) const;
     TVector<TMonSessionInfo> GetActiveSessionInfos() const;
@@ -1353,6 +1353,11 @@ public:
 
     TMixedBlobMeta FindBlob(ui32 rangeId, TPartialBlobId blobId) const;
 
+    // Null for a raw blob. Valid until the blob or the range is removed.
+    const NCloud::NProto::TBlobCompressionInfo* FindBlobCompressionInfo(
+        ui32 rangeId,
+        const TPartialBlobId& blobId) const;
+
     void MarkMixedBlocksDeleted(
         IIndexTabletDatabase& db,
         ui64 nodeId,
@@ -1522,6 +1527,9 @@ public:
 
     const NProto::TQuota* FindQuota(ui32 quotaId) const;
     const NProto::TQuota* FindQuotaByName(const TString& name) const;
+
+    // if the quota is already deleted, it should be considered as zero
+    ui32 GetEffectiveQuotaId(ui32 quotaId) const;
 
     // quotaId == 0 allocates a new id
     const NProto::TQuota& SetQuota(

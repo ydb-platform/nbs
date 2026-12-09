@@ -12,6 +12,8 @@
 #include <cloud/filestore/libs/storage/core/helpers.h>
 #include <cloud/filestore/libs/storage/core/model.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
 #include <util/generic/bitops.h>
@@ -70,11 +72,13 @@ NProto::TError ValidateFastShards(
     if (!request.GetShardCount()) {
         return MakeError(
             E_ARGUMENT,
-            "fast shards need an explicit shard count");
+            "fast shards need an explicit non-zero shard count");
     }
 
     const auto storageKind = request.GetFastShardStorageKind();
-    if (!NProto::EFastShardStorageKind_IsValid(storageKind)) {
+    if (!NCloud::NProto::NFastShard::EFastShardStorageKind_IsValid(
+            storageKind))
+    {
         return MakeError(
             E_ARGUMENT,
             TStringBuilder()
@@ -255,9 +259,13 @@ void TCreateFileStoreActor::CreateMainFileStore(const TActorContext& ctx)
     config.SetStorageMediaKind(Request.GetStorageMediaKind());
     config.SetRangeIdHasherType(1);
 
-    if (StorageConfig->GetAutomaticShardCreationEnabled() ||
-        Request.GetShardCount() > 0)
-    {
+    // An explicit shard count, zero included, takes precedence over automatic
+    // shard creation.
+    const bool isSharded =
+        Request.HasShardCount()
+            ? Request.GetShardCount() > 0
+            : StorageConfig->GetAutomaticShardCreationEnabled();
+    if (isSharded) {
         const ui32 fastShardCount = GetFastShardCount(*StorageConfig, Request);
         auto fileStoreConfig = SetupMultiShardFileStorePerformanceAndChannels(
             *StorageConfig,

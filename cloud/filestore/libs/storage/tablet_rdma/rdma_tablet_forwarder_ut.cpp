@@ -292,7 +292,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
             static_cast<ui32>(TEvIndexTablet::EvGetNodeAttrBatchResponse),
             attrs.MethodId);
         const auto& record =
-            env.Record<NProtoPrivate::TGetNodeAttrBatchResponse>(attrs);
+            env.Record<NProto::TGetNodeAttrBatchResponse>(attrs);
         UNIT_ASSERT_VALUES_EQUAL(1, record.ResponsesSize());
         UNIT_ASSERT_VALUES_EQUAL(
             nodeId,
@@ -336,7 +336,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
 
         const ui32 unsupported[] = {
             1,
-            TEvIndexTablet::EvCreateSessionRequest,
+            TEvIndexTablet::EvCreateSessionInternalRequest,
             TEvIndexTablet::EvChangeStorageConfigRequest,
             TEvIndexTablet::EvUnsafeGetNodeRequest,
             TEvIndexTablet::EvRenameNodeInDestinationRequest,

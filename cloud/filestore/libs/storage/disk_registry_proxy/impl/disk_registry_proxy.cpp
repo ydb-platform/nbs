@@ -4,6 +4,8 @@
 #include <cloud/filestore/libs/storage/core/config.h>
 #include <cloud/filestore/libs/storage/disk_registry_proxy/api/service.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/blockstore/libs/storage/api/disk_registry.h>
 #include <cloud/blockstore/libs/storage/api/volume.h>
 
@@ -120,7 +122,7 @@ private:
         ui64 cookie,
         const TRecord& record);
 
-    NProtoPrivate::TStorageDevice ToStorageDevice(
+    NCloud::NProto::NFastShard::TStorageDeviceConfig ToStorageDevice(
         NBlockStore::NProto::TDeviceConfig&& device) const;
 
     FILESTORE_DISK_REGISTRY_PROXY_REQUESTS(
@@ -438,12 +440,13 @@ void TDiskRegistryProxyActor::ReplyNoFields(
     }
 }
 
-NProtoPrivate::TStorageDevice TDiskRegistryProxyActor::ToStorageDevice(
+NCloud::NProto::NFastShard::TStorageDeviceConfig
+TDiskRegistryProxyActor::ToStorageDevice(
     NBlockStore::NProto::TDeviceConfig&& device) const
 {
     auto& endpoint = *device.MutableJournalledEndpoint();
 
-    NProtoPrivate::TStorageDevice storageDevice;
+    NCloud::NProto::NFastShard::TStorageDeviceConfig storageDevice;
     storageDevice.SetHost(std::move(*endpoint.MutableHost()));
     storageDevice.SetPort(endpoint.GetPort());
     storageDevice.SetDeviceId(std::move(*device.MutableDeviceUUID()));

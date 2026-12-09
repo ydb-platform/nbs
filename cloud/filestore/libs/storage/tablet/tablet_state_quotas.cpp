@@ -32,6 +32,11 @@ const NProto::TQuota* TIndexTabletState::FindQuotaByName(
     return Impl->Quotas.FindQuotaByName(name);
 }
 
+ui32 TIndexTabletState::GetEffectiveQuotaId(ui32 quotaId) const
+{
+    return quotaId && Impl->Quotas.FindQuota(quotaId) ? quotaId : 0;
+}
+
 const NProto::TQuota& TIndexTabletState::SetQuota(
     IIndexTabletDatabase& db,
     ui32 quotaId,

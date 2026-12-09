@@ -327,6 +327,7 @@ func (t *createSnapshotFromDiskTask) run(
 		false,       // ignoreBaseDisk
 		false,       // dontReadFromCheckpoint
 		0,           // maxSizeBytes, whole disk
+		t.config.GetUseLowPriorityBlobStorageReadsForSnapshots(),
 	)
 	if err != nil {
 		return err

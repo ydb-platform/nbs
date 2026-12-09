@@ -70,6 +70,13 @@ func (f *factory) initClients(
 		}
 	}
 
+	grpcClientTimeout, err := time.ParseDuration(
+		f.config.GetGrpcClientTimeout(),
+	)
+	if err != nil {
+		return err
+	}
+
 	durableClientTimeout, err := time.ParseDuration(
 		f.config.GetDurableClientTimeout(),
 	)
@@ -134,6 +141,7 @@ func (f *factory) initClients(
 			zone.Endpoints,
 			&nbs_client.GrpcClientOpts{
 				Credentials:        clientCreds,
+				Timeout:            &grpcClientTimeout,
 				DialContext:        dialer,
 				UseGZIPCompression: f.config.GetUseGZIPCompression(),
 			},
@@ -199,10 +207,6 @@ func (f *factory) initMultiZoneClients() {
 
 	for srcZoneID := range f.config.GetZones() {
 		for dstZoneID := range f.config.GetZones() {
-			if srcZoneID == dstZoneID {
-				continue
-			}
-
 			srcClient := f.clients[srcZoneID]
 			dstClient := f.clients[dstZoneID]
 

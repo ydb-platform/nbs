@@ -1059,7 +1059,17 @@ message TStorageConfig
     // measuring.
     optional uint32 BlobCompressionMinBlobSize = 573;
 
+    // Number of physical cores the fastshard runtime takes for its threads.
+    // The daemon selects them at start on one NUMA node and keeps the actor
+    // system threads away from them. 8 by default, 0 turns the selection off.
+    optional uint32 FastShardCpuCoreCount = 574;
+
+    // Minimum number of CPUs that should stay for the actor system. If fewer
+    // CPUs stay, the actor system threads can run on the selected cores too.
+    // 16 by default.
+    optional uint32 FastShardMinActorSystemCpuCount = 575;
+
     // Queue requests that encounter a locked node reference until
     // the reference is unlocked.
-    optional bool WaitForLockedNodeRefsEnabled = 574;
+    optional bool WaitForLockedNodeRefsEnabled = 576;
 }

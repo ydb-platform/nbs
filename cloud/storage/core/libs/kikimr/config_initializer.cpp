@@ -9,6 +9,10 @@
 #include <contrib/ydb/core/protos/blobstorage.pb.h>
 #include <contrib/ydb/core/protos/feature_flags.pb.h>
 #include <contrib/ydb/core/protos/shared_cache.pb.h>
+#include <contrib/ydb/library/actors/util/cpumask.h>
+
+#include <util/string/builder.h>
+#include <util/string/cast.h>
 
 namespace NCloud::NStorage {
 
@@ -18,14 +22,14 @@ namespace {
 
 void AdjustActorSystemThreadsAccordingToAvailableCpus(
     NKikimrConfig::TActorSystemConfig& config,
-    ui32 availableCpuCoresPercentage)
+    ui32 availableCpuCoresPercentage,
+    size_t availableCores)
 {
     if (availableCpuCoresPercentage == 0) {
         // do nothing
         return;
     }
 
-    const size_t availableCores = TAffinity::Current().GetCores().size();
     if (config.GetUseAutoConfig()) {
         // Auto config ignores Executor and derives every pool from CpuCount.
         config.SetCpuCount(static_cast<ui32>(
@@ -120,9 +124,12 @@ void TConfigInitializerYdbBase::InitKikimrConfig()
     if (Options->SysConfig) {
         ParseProtoTextFromFileRobust(Options->SysConfig, sysConfig);
     }
-    AdjustActorSystemThreadsAccordingToAvailableCpus(
-        sysConfig,
-        Options->ActorSystemAvailableCpuCoresPercentage);
+    if (Options->ActorSystemAvailableCpuCoresPercentage) {
+        AdjustActorSystemThreadsAccordingToAvailableCpus(
+            sysConfig,
+            Options->ActorSystemAvailableCpuCoresPercentage,
+            TAffinity::Current().GetCores().size());
+    }
 
     auto& interconnectConfig = *KikimrConfig->MutableInterconnectConfig();
     if (Options->InterconnectConfig) {
@@ -304,6 +311,122 @@ void TConfigInitializerYdbBase::ApplyActorSystemConfig(const TString& text)
     ParseProtoTextFromStringRobust(
         text,
         *KikimrConfig->MutableActorSystemConfig());
+}
+
+NProto::TError TConfigInitializerYdbBase::ExcludeCpusFromActorSystem(
+    const TVector<ui32>& excludedCpus,
+    const TVector<ui32>& allowedCpus,
+    ui32 minCpusLeft)
+{
+    if (excludedCpus.empty()) {
+        return {};
+    }
+
+    TCpuMask allowedCpuMask;
+    TCpuMask excludedCpuMask;
+    for (ui32 cpu: allowedCpus) {
+        allowedCpuMask.Set(cpu);
+    }
+    for (ui32 cpu: excludedCpus) {
+        excludedCpuMask.Set(cpu);
+    }
+
+    //
+    // Refuse if too few CPUs would stay for the actor system
+    //
+
+    const ui32 cpusLeft = (allowedCpuMask - excludedCpuMask).CpuCount();
+    if (cpusLeft < minCpusLeft) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "only " << cpusLeft << " CPUs would stay for the actor"
+                << " system, need at least " << minCpusLeft);
+    }
+
+    auto& config = *KikimrConfig->MutableActorSystemConfig();
+
+    //
+    // Refuse the auto config: it makes its executors later. YDB uses it in
+    // these three cases
+    //
+
+    if (config.GetUseAutoConfig() || config.HasNodeType() ||
+        config.HasCpuCount())
+    {
+        return MakeError(
+            E_NOT_IMPLEMENTED,
+            "the auto config of the actor system is not supported");
+    }
+
+    //
+    // Refuse Placement: an executor cannot have both Placement and Affinity
+    //
+
+    for (const auto& executor: config.GetExecutor()) {
+        if (executor.HasPlacement()) {
+            return MakeError(
+                E_NOT_IMPLEMENTED,
+                TStringBuilder()
+                    << "executor " << executor.GetName().Quote()
+                    << " with Placement is not supported");
+        }
+    }
+
+    //
+    // Refuse if an executor would have no CPUs left: the actor system does
+    // not pin such an executor at all. Count only the CPUs of the daemon
+    //
+
+    for (const auto& executor: config.GetExecutor()) {
+        const auto& affinity = executor.GetAffinity();
+
+        TCpuMask mask = allowedCpuMask;
+        if (affinity.GetCpuList()) {
+            mask = TCpuMask(affinity.GetCpuList()) & allowedCpuMask;
+        } else if (affinity.XSize()) {
+            mask = TCpuMask(affinity.GetX().data(), affinity.XSize())
+                & allowedCpuMask;
+        }
+        if (affinity.GetExcludeCpuList()) {
+            mask = mask - TCpuMask(affinity.GetExcludeCpuList());
+        }
+
+        if ((mask - excludedCpuMask).IsEmpty()) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "executor " << executor.GetName().Quote()
+                    << " would have no CPUs left");
+        }
+    }
+
+    const auto exclude = [&] (NKikimrConfig::TAffinity& affinity) {
+        TStringBuilder cpuList;
+        cpuList << affinity.GetExcludeCpuList();
+        for (ui32 cpu: excludedCpus) {
+            if (cpuList) {
+                cpuList << ',';
+            }
+            cpuList << cpu;
+        }
+        affinity.SetExcludeCpuList(std::move(cpuList));
+    };
+
+    for (auto& executor: *config.MutableExecutor()) {
+        exclude(*executor.MutableAffinity());
+    }
+
+    //
+    // Count the threads again without the excluded CPUs
+    //
+
+    AdjustActorSystemThreadsAccordingToAvailableCpus(
+        config,
+        Options->ActorSystemAvailableCpuCoresPercentage,
+        cpusLeft);
+
+    return {};
 }
 
 void TConfigInitializerYdbBase::ApplyInterconnectConfig(const TString& text)

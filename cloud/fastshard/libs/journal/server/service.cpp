@@ -103,9 +103,13 @@ public:
     // the same device is rejected.
     bool Formatting = false;
 
+    // Set from StopDevice until FormatDeviceJournal: a FormatDevice in
+    // between is rejected, it would start the device again.
+    bool StoppedUntilJournalFormat = false;
+
 private:
     // Protects only |Device|: the executor changes it while the threads of
-    // the connections read it. |Config| never changes, and |Formatting| is
+    // the connections read it. |Config| never changes, and the flags are
     // used only in the executor, so they need no lock.
     mutable std::mutex DeviceLock;
 
@@ -255,28 +259,43 @@ public:
         future.Wait();
     }
 
-    [[nodiscard]] auto AcquireDevices(NProto::TAcquireDevicesRequest request)
-        -> TFuture<NProto::TAcquireDevicesResponse> final
+    [[nodiscard]] TFuture<NProto::TAcquireDevicesResponse> AcquireDevices(
+        NProto::TAcquireDevicesRequest request) final
     {
         return DeviceManager->AcquireDevices(std::move(request));
     }
 
-    [[nodiscard]] auto ReleaseDevices(NProto::TReleaseDevicesRequest request)
-        -> TFuture<NProto::TReleaseDevicesResponse> final
+    [[nodiscard]] TFuture<NProto::TReleaseDevicesResponse> ReleaseDevices(
+        NProto::TReleaseDevicesRequest request) final
     {
         return DeviceManager->ReleaseDevices(std::move(request));
     }
 
-    [[nodiscard]] auto FormatDevice(NProto::TFormatDeviceRequest request)
-        -> TFuture<NProto::TFormatDeviceResponse> final
+    [[nodiscard]] TFuture<NProto::TFormatDeviceResponse> FormatDevice(
+        NProto::TFormatDeviceRequest request) final
     {
         return Execute<NProto::TFormatDeviceResponse>(
             [req = std::move(request)](auto& self) mutable
             { return self.DoFormatDevice(std::move(req)); });
     }
 
-    [[nodiscard]] auto ListDevices(NProto::TListDevicesRequest request)
-        -> TFuture<NProto::TListDevicesResponse> final
+    [[nodiscard]] TFuture<NProto::TError> StopDevice(TString deviceUUID) final
+    {
+        return Execute<NProto::TError>(
+            [uuid = std::move(deviceUUID)](auto& self)
+            { return self.DoStopDevice(uuid); });
+    }
+
+    [[nodiscard]] TFuture<NProto::TError> FormatDeviceJournal(
+        TString deviceUUID) final
+    {
+        return Execute<NProto::TError>(
+            [uuid = std::move(deviceUUID)](auto& self)
+            { return self.DoFormatDeviceJournal(uuid); });
+    }
+
+    [[nodiscard]] TFuture<NProto::TListDevicesResponse> ListDevices(
+        NProto::TListDevicesRequest request) final
     {
         Y_UNUSED(request);
 
@@ -298,8 +317,8 @@ public:
         return MakeFuture(std::move(response));
     }
 
-    [[nodiscard]] auto ReadPages(NProto::TReadPagesRequest request)
-        -> TFuture<NProto::TReadPagesResponse> final
+    [[nodiscard]] TFuture<NProto::TReadPagesResponse> ReadPages(
+        NProto::TReadPagesRequest request) final
     {
         const auto& deviceUUID = request.GetDeviceUUID();
         const auto& clientId = request.GetHeaders().GetClientId();
@@ -355,8 +374,8 @@ public:
             });
     }
 
-    [[nodiscard]] auto WriteLogRecord(NProto::TWriteLogRecordRequest request)
-        -> TFuture<NProto::TWriteLogRecordResponse> final
+    [[nodiscard]] TFuture<NProto::TWriteLogRecordResponse> WriteLogRecord(
+        NProto::TWriteLogRecordRequest request) final
     {
         auto [device, error] = GetDevice(
             request.GetDeviceUUID(),
@@ -368,18 +387,27 @@ public:
                 TErrorResponse(error));
         }
 
+        //
+        // Keep the request in the callback until the write is done: the
+        // ranges point to the pages of the request.
+        //
+
+        auto holder = std::make_shared<const NProto::TWriteLogRecordRequest>(
+            std::move(request));
+
         auto future = device->WriteLogRecord(
-            MakePageRanges(request),
-            request.GetLogSequenceNumber(),
-            request.GetPrevLogSequenceNumber());
+            MakePageRangeViews(*holder),
+            holder->GetLogSequenceNumber(),
+            holder->GetPrevLogSequenceNumber());
 
         return future.Apply(
-            [](const auto& future) -> NProto::TWriteLogRecordResponse
+            [holder = std::move(holder)](
+                const auto& future) -> NProto::TWriteLogRecordResponse
             { return TErrorResponse(future.GetValue()); });
     }
 
-    [[nodiscard]] auto ReadJournalTail(NProto::TReadJournalTailRequest request)
-        -> TFuture<NProto::TReadJournalTailResponse> final
+    [[nodiscard]] TFuture<NProto::TReadJournalTailResponse> ReadJournalTail(
+        NProto::TReadJournalTailRequest request) final
     {
         auto [device, error] = GetDevice(
             request.GetDeviceUUID(),
@@ -428,8 +456,8 @@ public:
             { return TErrorResponse(future.GetValue()); });
     }
 
-    [[nodiscard]] auto WritePages(NProto::TWritePagesRequest request)
-        -> TFuture<NProto::TWritePagesResponse> final
+    [[nodiscard]] TFuture<NProto::TWritePagesResponse> WritePages(
+        NProto::TWritePagesRequest request) final
     {
         auto [device, error] = GetDevice(
             request.GetDeviceUUID(),
@@ -441,10 +469,19 @@ public:
                 TErrorResponse(error));
         }
 
-        auto future = device->WritePages(MakePageRanges(request));
+        //
+        // Keep the request in the callback until the write is done: the
+        // ranges point to the pages of the request
+        //
+
+        auto holder = std::make_shared<const NProto::TWritePagesRequest>(
+            std::move(request));
+
+        auto future = device->WritePages(MakePageRangeViews(*holder));
 
         return future.Apply(
-            [](const auto& future) -> NProto::TWritePagesResponse
+            [holder = std::move(holder)](
+                const auto& future) -> NProto::TWritePagesResponse
             { return TErrorResponse(future.GetValue()); });
     }
 
@@ -550,6 +587,16 @@ private:
 
     NProto::TFormatDeviceResponse DoFormatDevice(
         NProto::TFormatDeviceRequest request);
+
+    NProto::TError DoStopDevice(const TString& deviceUUID);
+
+    NProto::TError DoFormatDeviceJournal(const TString& deviceUUID);
+
+    // Runs in the executor: stops the device, wipes its first |blocksCount|
+    // blocks, if any, and starts the device again.
+    NProto::TError FormatJournalledDevice(
+        TJournalledDeviceSpec& spec,
+        ui64 blocksCount);
 
     TResultOrError<IJournalledDevicePtr> GetDevice(
         const TString& deviceUUID,
@@ -658,12 +705,88 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
         return TErrorResponse(S_FALSE, "nothing to format");
     }
 
+    if (spec->StoppedUntilJournalFormat) {
+        return TErrorResponse(
+            E_REJECTED,
+            TStringBuilder()
+                << "Device " << config.DeviceUUID.Quote()
+                << " is stopped until its journal is formatted");
+    }
+
+    NProto::TFormatDeviceResponse response;
+    *response.MutableError() = FormatJournalledDevice(*spec, blocksCount);
+    return response;
+}
+
+NProto::TError TJournalledDeviceHandler::DoStopDevice(
+    const TString& deviceUUID)
+{
+    auto* spec = DeviceSpecs.FindPtr(deviceUUID);
+    if (!spec) {
+        return MakeError(S_FALSE, "unknown device");
+    }
+
+    //
+    // Mark the device as busy while it stops: a format that comes in the
+    // meantime would start the device again
+    //
+
+    if (std::exchange(spec->Formatting, true) == true) {
+        return MakeError(
+            E_REJECTED,
+            TStringBuilder() << "Device " << deviceUUID.Quote()
+                             << " is being formatted");
+    }
+
+    //
+    // Count the stop as a format, so that a stop of the service waits for it
+    //
+
+    ++FormatsInFlight;
+
+    Y_DEFER
+    {
+        spec->Formatting = false;
+        --FormatsInFlight;
+        FormatsDone.BroadCast();
+    };
+
+    DoStopJournalledDevice(*spec);
+
+    spec->StoppedUntilJournalFormat = true;
+
+    return {};
+}
+
+NProto::TError TJournalledDeviceHandler::DoFormatDeviceJournal(
+    const TString& deviceUUID)
+{
+    auto* spec = DeviceSpecs.FindPtr(deviceUUID);
+    if (!spec) {
+        return MakeError(S_FALSE, "unknown device");
+    }
+
+    spec->StoppedUntilJournalFormat = false;
+
+    const auto& config = spec->Config;
+
+    return FormatJournalledDevice(
+        *spec,
+        config.LogMetaSize / config.BlockSize);
+}
+
+NProto::TError TJournalledDeviceHandler::FormatJournalledDevice(
+    TJournalledDeviceSpec& spec,
+    ui64 blocksCount)
+{
+    const auto& config = spec.Config;
+
     //
     // Reject a format after Stop: it would start a device nobody stops
     //
 
     if (Stopped) {
-        return TErrorResponse(E_INVALID_STATE, "the service is stopped");
+        return MakeError(E_CANCELLED, "the service is stopped");
     }
 
     //
@@ -672,8 +795,8 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
     // completes
     //
 
-    if (std::exchange(spec->Formatting, true) == true) {
-        return TErrorResponse(
+    if (std::exchange(spec.Formatting, true) == true) {
+        return MakeError(
             E_INVALID_STATE,
             TStringBuilder() << "Device " << config.DeviceUUID.Quote()
                              << " is being formatted");
@@ -688,7 +811,7 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
 
     Y_DEFER
     {
-        spec->Formatting = false;
+        spec.Formatting = false;
         --FormatsInFlight;
         FormatsDone.BroadCast();
     };
@@ -697,33 +820,32 @@ NProto::TFormatDeviceResponse TJournalledDeviceHandler::DoFormatDevice(
     // Stop the current journalled device
     //
 
-    DoStopJournalledDevice(*spec);
+    DoStopJournalledDevice(spec);
 
     //
     // Wipe the region
     //
 
-    TPageRangeRef region{.FirstPageNo = 0, .PageCount = blocksCount};
+    if (blocksCount) {
+        TPageRangeRef region{.FirstPageNo = 0, .PageCount = blocksCount};
 
-    auto device = DeviceManager->CreateDevice(
-        config.DeviceUUID,
-        region,
-        config.BlockSize);
+        auto device = DeviceManager->CreateDevice(
+            config.DeviceUUID,
+            region,
+            config.BlockSize);
 
-    auto zeroError = Executor->ExtractResponse(device->ZeroPages({region}));
-    if (HasError(zeroError)) {
-        return TErrorResponse(zeroError);
+        auto zeroError =
+            Executor->ExtractResponse(device->ZeroPages({region}));
+        if (HasError(zeroError)) {
+            return zeroError;
+        }
     }
-
-    device.reset();
 
     //
     // Start a new journalled device over the wiped region
     //
 
-    NProto::TFormatDeviceResponse response;
-    *response.MutableError() = DoStartJournalledDevice(*spec);
-    return response;
+    return DoStartJournalledDevice(spec);
 }
 
 }   // namespace

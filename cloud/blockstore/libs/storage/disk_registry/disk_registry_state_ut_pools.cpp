@@ -1003,43 +1003,88 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStatePoolsTest)
 
     Y_UNIT_TEST(ShouldQueryOnlyAttachedPathsWhenAttachDetachEnabled)
     {
-        auto agent = AgentConfig(1, {
-            Device("dev-1", "uuid-1"),
-            Device("dev-2", "uuid-2"),
-            Device("dev-3", "uuid-3"),
-        });
+        auto agent = AgentConfig(
+            1,
+            {
+                Device("dev-1", "uuid-1"),
+                Device("dev-2", "uuid-2"),
+                Device("dev-3", "uuid-3"),
+                Device("dev-1", "uuid-4"),
+                Device("dev-4", "uuid-5"),
+            });
 
         (*agent.MutablePathAttachStates())["dev-1"] =
             NProto::PATH_ATTACH_STATE_ATTACHED;
         (*agent.MutablePathAttachStates())["dev-2"] =
             NProto::PATH_ATTACH_STATE_DETACHED;
+        (*agent.MutablePathAttachStates())["dev-4"] =
+            NProto::PATH_ATTACH_STATE_ATTACHING;
         // dev-3 has no path attach state entry.
 
-        auto makeState = [&] (bool attachDetachEnabled) {
+        const auto monitoring = CreateMonitoringServiceStub();
+        const auto registryCounters = monitoring->GetCounters()->GetSubgroup(
+            "component",
+            "disk_registry");
+        const auto checkPathCounters = [&registryCounters, &agent]   //
+            (i64 expectedAttached, i64 expectedDetached)
+        {
+            const auto group =
+                registryCounters->FindSubgroup("agent", agent.GetAgentId());
+            UNIT_ASSERT(group);
+            const auto attached = group->FindCounter("Attached");
+            const auto detached = group->FindCounter("Detached");
+            UNIT_ASSERT(attached);
+            UNIT_ASSERT(detached);
+            UNIT_ASSERT_VALUES_EQUAL(expectedAttached, attached->Val());
+            UNIT_ASSERT_VALUES_EQUAL(expectedDetached, detached->Val());
+        };
+
+        const auto makeState = [&]   //
+            (bool attachDetachEnabled, bool publishDeviceStateCounters)
+        {
             auto storageConfig = CreateDefaultStorageConfigProto();
             storageConfig.SetAttachDetachPathsEnabled(attachDetachEnabled);
+            if (publishDeviceStateCounters) {
+                storageConfig.SetDiskRegistryDeviceStateCountersEnabled(true);
+            }
 
             return TDiskRegistryStateBuilder()
+                .With(registryCounters)
                 .WithStorageConfig(std::move(storageConfig))
                 .WithKnownAgents({agent})
                 .Build();
         };
 
         {
-            auto statePtr = makeState(false);
-            auto [infos, error] = statePtr->QueryAvailableStorage(
-                agent.GetAgentId(),
-                TString {},
-                NProto::DEVICE_POOL_KIND_DEFAULT);
-            UNIT_ASSERT(!HasError(error));
+            auto statePtr = makeState(true, false);
+            statePtr->PublishCounters(Now());
 
-            UNIT_ASSERT_VALUES_EQUAL(1, infos.size());
-            UNIT_ASSERT_VALUES_EQUAL(3, infos[0].ChunkCount);
-            UNIT_ASSERT_VALUES_EQUAL(3, infos[0].FreeChunks);
+            const auto group =
+                registryCounters->FindSubgroup("agent", agent.GetAgentId());
+            UNIT_ASSERT(group);
+            UNIT_ASSERT(group->FindCounter("ReadBytes"));
+            UNIT_ASSERT(!group->FindCounter("KnownDevices"));
+            UNIT_ASSERT(!group->FindCounter("Attached"));
+            UNIT_ASSERT(!group->FindCounter("Detached"));
+            UNIT_ASSERT(!group->FindCounter("AllocatedDevicesOnDetached"));
+
+            const auto device = group->FindSubgroup(
+                "device",
+                agent.GetAgentId() + ":dev-1");
+            UNIT_ASSERT(device);
+            UNIT_ASSERT(device->FindCounter("ReadBytes"));
+            UNIT_ASSERT(!device->FindCounter("KnownDevices"));
+
+            const auto attached =
+                registryCounters->FindCounter("PathsInAttachedState");
+            UNIT_ASSERT(attached);
+            UNIT_ASSERT_VALUES_EQUAL(1, attached->Val());
         }
 
         {
-            auto statePtr = makeState(true);
+            auto statePtr = makeState(false, true);
+            statePtr->PublishCounters(Now());
+            checkPathCounters(0, 0);
             auto [infos, error] = statePtr->QueryAvailableStorage(
                 agent.GetAgentId(),
                 TString {},
@@ -1047,8 +1092,86 @@ Y_UNIT_TEST_SUITE(TDiskRegistryStatePoolsTest)
             UNIT_ASSERT(!HasError(error));
 
             UNIT_ASSERT_VALUES_EQUAL(1, infos.size());
-            UNIT_ASSERT_VALUES_EQUAL(1, infos[0].ChunkCount);
-            UNIT_ASSERT_VALUES_EQUAL(1, infos[0].FreeChunks);
+            UNIT_ASSERT_VALUES_EQUAL(5, infos[0].ChunkCount);
+            UNIT_ASSERT_VALUES_EQUAL(5, infos[0].FreeChunks);
+        }
+
+        {
+            auto statePtr = makeState(true, true);
+            statePtr->PublishCounters(Now());
+            checkPathCounters(1, 2);
+            auto [infos, error] = statePtr->QueryAvailableStorage(
+                agent.GetAgentId(),
+                TString {},
+                NProto::DEVICE_POOL_KIND_DEFAULT);
+            UNIT_ASSERT(!HasError(error));
+
+            UNIT_ASSERT_VALUES_EQUAL(1, infos.size());
+            UNIT_ASSERT_VALUES_EQUAL(2, infos[0].ChunkCount);
+            UNIT_ASSERT_VALUES_EQUAL(2, infos[0].FreeChunks);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldCountAllocatedOnDetachedDevices)
+    {
+        auto agent = AgentConfig(
+            1,
+            {
+                Device("detached", "uuid-1"),
+                Device("detached", "uuid-2"),
+                Device("detached", "uuid-3"),
+                Device("detached", "uuid-4"),
+                Device("attaching", "uuid-5"),
+                Device("attached", "uuid-6"),
+            });
+        agent.MutableDevices(1)->SetState(NProto::DEVICE_STATE_WARNING);
+        agent.MutableDevices(2)->SetState(NProto::DEVICE_STATE_ERROR);
+
+        auto& paths = *agent.MutablePathAttachStates();
+        paths["detached"] = NProto::PATH_ATTACH_STATE_DETACHED;
+        paths["attaching"] = NProto::PATH_ATTACH_STATE_ATTACHING;
+        paths["attached"] = NProto::PATH_ATTACH_STATE_ATTACHED;
+
+        for (const auto agentState:
+             {NProto::AGENT_STATE_ONLINE,
+              NProto::AGENT_STATE_WARNING,
+              NProto::AGENT_STATE_UNAVAILABLE})
+        {
+            agent.SetState(agentState);
+            const auto monitoring = CreateMonitoringServiceStub();
+            const auto registryCounters = monitoring->GetCounters()->GetSubgroup(
+                "component",
+                "disk_registry");
+            auto storageConfig = CreateDefaultStorageConfigProto();
+            storageConfig.SetAttachDetachPathsEnabled(true);
+            storageConfig.SetDiskRegistryDeviceStateCountersEnabled(true);
+
+            auto state =
+                TDiskRegistryStateBuilder()
+                    .With(registryCounters)
+                    .WithStorageConfig(std::move(storageConfig))
+                    .WithKnownAgents({agent})
+                    .WithDisks({Disk(
+                        "disk",
+                        {"uuid-1", "uuid-2", "uuid-3", "uuid-5", "uuid-6"})})
+                    .Build();
+            state->PublishCounters(Now());
+
+            const auto group =
+                registryCounters->FindSubgroup("agent", agent.GetAgentId());
+            UNIT_ASSERT(group);
+            const auto count = group->FindCounter("AllocatedDevicesOnDetached");
+            UNIT_ASSERT(count);
+            UNIT_ASSERT_VALUES_EQUAL(
+                agentState == NProto::AGENT_STATE_UNAVAILABLE ? 0 : 3,
+                count->Val());
+
+            const auto onlineCount =
+                registryCounters->FindCounter("DetachedDevicesInOnlineState");
+            UNIT_ASSERT(onlineCount);
+            UNIT_ASSERT_VALUES_EQUAL(
+                agentState == NProto::AGENT_STATE_ONLINE ? 3 : 0,
+                onlineCount->Val());
         }
     }
 
