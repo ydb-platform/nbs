@@ -545,29 +545,21 @@ struct TTxIndexTablet
     // SyncShardSessions
     //
 
-    struct TSyncShardSessions: TTxIndexTabletBase
+    struct TSyncShardSessions: TTxIndexTabletBase, TErrorAware
     {
         /* const */ TRequestInfoPtr RequestInfo;
-
-        // each session is processed by the code of the CreateSession tx
-        TVector<TCreateSession> SessionsToCreate;
+        /* const */ NProtoPrivate::TSyncShardSessionsRequest Request;
 
         TSyncShardSessions(
                 TRequestInfoPtr requestInfo,
                 NProtoPrivate::TSyncShardSessionsRequest request)
             : RequestInfo(std::move(requestInfo))
-        {
-            SessionsToCreate.reserve(request.SessionsToCreateSize());
-            for (auto& session: *request.MutableSessionsToCreate()) {
-                SessionsToCreate.emplace_back(RequestInfo, std::move(session));
-            }
-        }
+            , Request(std::move(request))
+        {}
 
         void Clear() override
         {
-            for (auto& session: SessionsToCreate) {
-                session.Clear();
-            }
+            TErrorAware::Clear();
         }
     };
 

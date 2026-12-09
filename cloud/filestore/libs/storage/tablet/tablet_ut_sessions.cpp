@@ -2031,16 +2031,16 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
                 makeRequest("client2", "session2")});
 
         {
-            const auto sessions = describeSessions();
+            auto sessions = describeSessions();
             UNIT_ASSERT_VALUES_EQUAL(2, sessions.size());
             UNIT_ASSERT_VALUES_EQUAL(
                 "client1",
-                sessions.at("session1").GetClientId());
-            UNIT_ASSERT(!sessions.at("session1").GetIsOrphan());
+                sessions["session1"].GetClientId());
+            UNIT_ASSERT(!sessions["session1"].GetIsOrphan());
             UNIT_ASSERT_VALUES_EQUAL(
                 "client2",
-                sessions.at("session2").GetClientId());
-            UNIT_ASSERT(!sessions.at("session2").GetIsOrphan());
+                sessions["session2"].GetClientId());
+            UNIT_ASSERT(!sessions["session2"].GetIsOrphan());
         }
 
         // the sessions should be usable
@@ -2072,17 +2072,17 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Sessions)
         }
 
         {
-            const auto sessions = describeSessions();
+            auto sessions = describeSessions();
             UNIT_ASSERT_VALUES_EQUAL(3, sessions.size());
-            UNIT_ASSERT(!sessions.at("session1").GetIsOrphan());
+            UNIT_ASSERT(!sessions["session1"].GetIsOrphan());
             UNIT_ASSERT_VALUES_EQUAL(
                 "client2",
-                sessions.at("session2").GetClientId());
-            UNIT_ASSERT(sessions.at("session2").GetIsOrphan());
+                sessions["session2"].GetClientId());
+            UNIT_ASSERT(sessions["session2"].GetIsOrphan());
             UNIT_ASSERT_VALUES_EQUAL(
                 "client3",
-                sessions.at("session3").GetClientId());
-            UNIT_ASSERT(!sessions.at("session3").GetIsOrphan());
+                sessions["session3"].GetClientId());
+            UNIT_ASSERT(!sessions["session3"].GetIsOrphan());
         }
 
         // the recovered session should keep its handles

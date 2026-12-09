@@ -151,54 +151,6 @@ void FillFeatures(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TActorId DoRecoverSession(
-    IIndexTabletDatabase& db,
-    TIndexTabletState& state,
-    TSession* session,
-    const TString& clientId,
-    const TString& sessionId,
-    const TString& checkpointId,
-    ui64 sessionSeqNo,
-    bool readOnly,
-    const TActorId& owner,
-    const TActorContext& ctx)
-{
-    auto oldSessionSeqNo = session->GetSessionSeqNo();
-
-    auto oldOwner =
-        state.RecoverSession(session, sessionSeqNo, readOnly, owner);
-    if (oldOwner) {
-        LOG_INFO(ctx, TFileStoreComponents::TABLET,
-            "[s:%s][n:%lu] kill from tablet %s self %s",
-            sessionId.Quote().c_str(),
-            sessionSeqNo,
-            ToString(oldOwner).c_str(),
-            ToString(ctx.SelfID).c_str());
-
-        NCloud::Send(ctx, oldOwner, std::make_unique<TEvents::TEvPoisonPill>());
-    }
-
-    LOG_INFO(ctx, TFileStoreComponents::TABLET,
-        "DoRecoverSession c:%s, s:%s, session seqno:%lu new seqno:%lu",
-        clientId.c_str(),
-        session->GetSessionId().c_str(),
-        session->GetSessionSeqNo(),
-        sessionSeqNo);
-
-    if (oldSessionSeqNo < session->GetSessionSeqNo()) {
-        NProto::TSession proto;
-        proto.SetClientId(clientId);
-        proto.SetSessionId(sessionId);
-        proto.SetCheckpointId(checkpointId);
-        proto.SetSessionState(session->GetSessionState());
-        proto.SetMaxSeqNo(session->GetSessionSeqNo());
-        proto.SetMaxRwSeqNo(session->GetSessionRwSeqNo());
-        db.WriteSession(proto);
-    }
-
-    return oldOwner;
-}
-
 void Convert(
     const NProto::TFileSystem& fileSystem,
     const ui64 nodesCount,
@@ -329,155 +281,19 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
     TTransactionContext& tx,
     TTxIndexTablet::TCreateSession& args)
 {
-    const auto& clientId = GetClientId(args.Request);
-    const auto& sessionId = GetSessionId(args.Request);
-    const auto& checkpointId = args.Request.GetCheckpointId();
-    const auto& originFqdn = GetOriginFqdn(args.Request);
-    const auto seqNo = args.Request.GetMountSeqNumber();
-    const auto readOnly = args.Request.GetReadOnly();
-
-    const auto owner = args.RequestInfo->Sender;
-
     auto db = CreateIndexTabletDatabase(tx.DB);
 
-    // check if client reconnecting with known session id
-    auto* session = FindSession(sessionId);
-    if (session) {
-        if (session->GetClientId() == clientId) {
-            args.SessionId = session->GetSessionId();
-            auto toKill = DoRecoverSession(
-                *db,
-                *this,
-                session,
-                clientId,
-                args.SessionId,
-                checkpointId,
-                seqNo,
-                readOnly,
-                owner,
-                ctx);
-            args.SessionInterrupted = true;
-            if (toKill != owner) {
-                const auto subSession =
-                    session->SubSessions.GetSubSessionBySeqNo(seqNo);
-                if (subSession) {
-                    args.OwnerGeneration = subSession->OwnerGeneration;
-                } else {
-                    LOG_ERROR(ctx, TFileStoreComponents::TABLET,
-                        "%s CreateSession c:%s, s:%s, seqno:%lu recovered "
-                        "by session, but subsession was not found",
-                        LogTag.c_str(),
-                        clientId.c_str(),
-                        session->GetSessionId().c_str(),
-                        seqNo);
-                }
-                LOG_INFO(ctx, TFileStoreComponents::TABLET,
-                    "%s CreateSession c:%s, s:%s, seqno:%lu recovered by session",
-                    LogTag.c_str(),
-                    clientId.c_str(),
-                    session->GetSessionId().c_str(),
-                    seqNo);
-            } else {
-                args.Error = MakeError(E_INVALID_STATE, "session seqno is too old");
-                LOG_ERROR(ctx, TFileStoreComponents::TABLET,
-                    "%s CreateSession c:%s, s:%s, seqno:%lu failed to restore session: %s",
-                    LogTag.c_str(),
-                    clientId.c_str(),
-                    args.SessionId.c_str(),
-                    seqNo,
-                    FormatError(args.Error).c_str());
-            }
-        } else {
-            args.Error = MakeError(E_INVALID_STATE, "session client id mismatch");
-        }
-        return;
-    }
-
-    // check if there is existing session for the client
-    if (args.Request.GetRestoreClientSession()) {
-        auto* session = FindSessionByClientId(clientId);
-        if (session) {
-            LOG_INFO(ctx, TFileStoreComponents::TABLET,
-                "%s CreateSession c:%s, s:%s recovered by client",
-                LogTag.c_str(),
-                clientId.c_str(),
-                session->GetSessionId().c_str());
-
-            args.SessionId = session->GetSessionId();
-
-            DoRecoverSession(
-                *db,
-                *this,
-                session,
-                clientId,
-                args.SessionId,
-                checkpointId,
-                seqNo,
-                readOnly,
-                owner,
-                ctx);
-            const auto subSession =
-                session->SubSessions.GetSubSessionBySeqNo(seqNo);
-            if (subSession) {
-                args.OwnerGeneration = subSession->OwnerGeneration;
-            } else {
-                LOG_ERROR(ctx, TFileStoreComponents::TABLET,
-                    "%s CreateSession c:%s, s:%s, seqno:%lu recovered by "
-                    "client, but subsession was not found",
-                    LogTag.c_str(),
-                    clientId.c_str(),
-                    session->GetSessionId().c_str(),
-                    seqNo);
-            }
-            args.SessionInterrupted = true;
-
-            return;
-        }
-
-        LOG_INFO(ctx, TFileStoreComponents::TABLET,
-            "%s CreateSession: no session available for client c: %s",
-            LogTag.c_str(),
-            clientId.c_str());
-    }
-
-    if (!sessionId) {
-        args.Error = MakeError(E_ARGUMENT, "empty session id");
-        return;
-    }
-
-    args.SessionId = sessionId;
-    LOG_INFO(ctx, TFileStoreComponents::TABLET,
-        "%s CreateSession c:%s, s:%s, n:%lu creating new session",
-        LogTag.c_str(),
-        clientId.c_str(),
-        args.SessionId.c_str(),
-        seqNo);
-
-    const auto sessionOptions = TSession::CreateSessionOptions(Config);
-
-    auto* newSession = CreateSession(
+    auto result = CreateOrRecoverSession(
+        ctx,
         *db,
-        clientId,
-        args.SessionId,
-        checkpointId,
-        originFqdn,
-        seqNo,
-        readOnly,
-        owner,
-        sessionOptions);
-    const auto subSession =
-        newSession->SubSessions.GetSubSessionBySeqNo(seqNo);
-    if (subSession) {
-        args.OwnerGeneration = subSession->OwnerGeneration;
-    } else {
-        LOG_ERROR(ctx, TFileStoreComponents::TABLET,
-            "%s CreateSession c:%s, s:%s, seqno:%lu created new session, "
-            "but subsession was not found",
-            LogTag.c_str(),
-            clientId.c_str(),
-            newSession->GetSessionId().c_str(),
-            seqNo);
-    }
+        args.Request,
+        args.RequestInfo->Sender,
+        TSession::CreateSessionOptions(Config));
+
+    args.Error = std::move(result.Error);
+    args.SessionId = std::move(result.SessionId);
+    args.OwnerGeneration = result.OwnerGeneration;
+    args.SessionInterrupted = result.Recovered;
 }
 
 void TIndexTabletActor::CompleteTx_CreateSession(
@@ -642,8 +458,33 @@ void TIndexTabletActor::ExecuteTx_SyncShardSessions(
     TTransactionContext& tx,
     TTxIndexTablet::TSyncShardSessions& args)
 {
-    for (auto& session: args.SessionsToCreate) {
-        ExecuteTx_CreateSession(ctx, tx, session);
+    auto db = CreateIndexTabletDatabase(tx.DB);
+    const auto sessionOptions = TSession::CreateSessionOptions(Config);
+
+    for (const auto& request: args.Request.GetSessionsToCreate()) {
+        const auto result = CreateOrRecoverSession(
+            ctx,
+            *db,
+            request,
+            args.RequestInfo->Sender,
+            sessionOptions);
+
+        // A session which can't be created doesn't prevent the creation of
+        // the other ones, but the sender should know that it hasn't created
+        // all of them.
+        if (HasError(result.Error)) {
+            LOG_WARN(ctx, TFileStoreComponents::TABLET,
+                "%s SyncShardSessions: failed to create session c:%s, s:%s"
+                " (%s)",
+                LogTag.c_str(),
+                GetClientId(request).c_str(),
+                GetSessionId(request).c_str(),
+                FormatError(result.Error).c_str());
+
+            if (!HasError(args.Error)) {
+                args.Error = result.Error;
+            }
+        }
     }
 }
 
@@ -653,34 +494,15 @@ void TIndexTabletActor::CompleteTx_SyncShardSessions(
 {
     RemoveInFlightRequest(*args.RequestInfo);
 
-    NProto::TError error;
-    for (const auto& session: args.SessionsToCreate) {
-        // A session which can't be created doesn't prevent the creation of
-        // the other ones, but the sender should know that it hasn't created
-        // all of them.
-        if (HasError(session.Error)) {
-            LOG_WARN(ctx, TFileStoreComponents::TABLET,
-                "%s SyncShardSessions: failed to create session c:%s, s:%s"
-                " (%s)",
-                LogTag.c_str(),
-                GetClientId(session.Request).c_str(),
-                GetSessionId(session.Request).c_str(),
-                FormatError(session.Error).c_str());
-
-            if (!HasError(error)) {
-                error = session.Error;
-            }
-        }
-    }
-
     LOG_INFO(ctx, TFileStoreComponents::TABLET,
-        "%s SyncShardSessions completed: %lu sessions (%s)",
+        "%s SyncShardSessions completed: %d sessions (%s)",
         LogTag.c_str(),
-        args.SessionsToCreate.size(),
-        FormatError(error).c_str());
+        args.Request.SessionsToCreateSize(),
+        FormatError(args.Error).c_str());
 
     auto response =
-        std::make_unique<TEvIndexTablet::TEvSyncShardSessionsResponse>(error);
+        std::make_unique<TEvIndexTablet::TEvSyncShardSessionsResponse>(
+            args.Error);
     NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
 }
 
