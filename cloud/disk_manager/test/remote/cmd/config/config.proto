@@ -16,4 +16,19 @@ message TestConfig {
     repeated string SkippedTests = 7;
     optional uint32 MonitoringPort = 8 [default = 10900];
     optional string ResourceExpirationTimeout = 9 [default = "48h"];
+    // When set, include the large filesystem scenario in the regular test run.
+    optional LargeFilesystemTestConfig LargeFilesystemTest = 10;
+}
+
+message LargeFilesystemTestConfig {
+    // Number of shards after CreateFilesystem.
+    required uint32 CreateShardCount = 1;
+    // Number of shards after ResizeFilesystem.
+    required uint32 ResizeShardCount = 2;
+    // Logical filesystem bytes per shard. Must match the
+    // TStorageConfig.ShardAllocationUnit loaded by the Filestore server for
+    // TestConfig.ZoneID; this does not configure it.
+    required uint64 ShardAllocationUnit = 3;
+    // Minimum delay after a large filesystem attempt in periodic mode.
+    optional string RunInterval = 4 [default = "1h"];
 }

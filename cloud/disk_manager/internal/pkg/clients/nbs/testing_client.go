@@ -25,6 +25,10 @@ type testingClient struct {
 	client
 }
 
+func (c *testingClient) Close() error {
+	return c.nbs.Close()
+}
+
 func newFactory(
 	ctx context.Context,
 	client_config *nbs_config.ClientConfig,
