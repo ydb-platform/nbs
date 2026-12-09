@@ -69,9 +69,7 @@ Y_UNIT_TEST_SUITE(TServiceStatsTest)
         UNIT_ASSERT_VALUES_EQUAL(1, response->VolumeStats.size());
         const auto& stats = response->VolumeStats.front();
         UNIT_ASSERT_VALUES_EQUAL(DefaultDiskId, stats.GetDiskId());
-        UNIT_ASSERT_VALUES_EQUAL(
-            NProto::BINDING_REMOTE,
-            stats.GetBindingType());
+        UNIT_ASSERT(stats.GetBindingType() == NProto::BINDING_REMOTE);
         UNIT_ASSERT(stats.GetIsLocal());
         UNIT_ASSERT(stats.GetHost().empty());
         UNIT_ASSERT_VALUES_EQUAL(2, stats.GetReadBlobCount());

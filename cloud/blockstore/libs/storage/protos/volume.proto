@@ -457,7 +457,7 @@ message TVolumeBalancerDiskStats
 
     string Host = 5;
 
-    EVolumeBinding BindingType = 6;
+    bool IsManuallyPreempted = 6;
     bool IsLocal = 7;
 
     EPreemptionSource PreemptionSource = 8;
@@ -473,6 +473,8 @@ message TVolumeBalancerDiskStats
     uint64 ReadBlobBytes = 14;
     uint64 WriteBlobCount = 15;
     uint64 WriteBlobBytes = 16;
+
+    EVolumeBinding BindingType = 17;
 }
 
 message TGetVolumeLoadInfoRequest
