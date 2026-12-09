@@ -6290,6 +6290,9 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         std::atomic<int> writeDataCalled = 0;
         std::atomic<int> firstPayload = 0;
         std::atomic<int> secondPayload = 0;
+        std::atomic<int> fsyncCalls = 0;
+        auto syncWriteStarted = NewPromise();
+        auto syncWriteResponse = NewPromise<NProto::TWriteDataResponse>();
 
         bootstrap.Service->WriteDataHandler =
             [&](auto callContext, const auto& request)
@@ -6303,14 +6306,26 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
                 firstPayload.store(payload);
             } else if (index == 1) {
                 secondPayload.store(payload);
+                syncWriteStarted.SetValue();
+                return syncWriteResponse.GetFuture();
             }
 
             return MakeFuture(NProto::TWriteDataResponse());
         };
 
+        bootstrap.Service->FsyncHandler = [&](auto, auto)
+        {
+            ++fsyncCalls;
+            return MakeFuture(NProto::TFsyncResponse{});
+        };
+
         bootstrap.Start();
         Y_DEFER {
             bootstrap.Stop();
+        };
+
+        Y_DEFER {
+            syncWriteResponse.TrySetValue({});
         };
 
         auto writeReq = std::make_shared<TWriteRequest>(
@@ -6331,7 +6346,19 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         writeReq->In->Body.flags |= O_WRONLY;
         writeReq->In->Body.flags |= O_SYNC;
         write = bootstrap.Fuse->SendRequest<TWriteRequest>(writeReq);
+        syncWriteStarted.GetFuture().GetValue(WaitTimeout);
+
+        auto fsync = bootstrap.Fuse->SendRequest<TFsyncRequest>(
+            nodeId,
+            handleId,
+            false /* no data sync */);
+        UNIT_ASSERT(!fsync.Wait(TDuration::MilliSeconds(100)));
+        UNIT_ASSERT_VALUES_EQUAL(0, fsyncCalls.load());
+
+        syncWriteResponse.SetValue({});
         UNIT_ASSERT_NO_EXCEPTION(write.GetValue(WaitTimeout));
+        UNIT_ASSERT_NO_EXCEPTION(fsync.GetValue(WaitTimeout));
+        UNIT_ASSERT_VALUES_EQUAL(1, fsyncCalls.load());
 
         UNIT_ASSERT_VALUES_EQUAL(2, writeDataCalled.load());
         UNIT_ASSERT_VALUES_EQUAL(static_cast<int>('a'), firstPayload.load());

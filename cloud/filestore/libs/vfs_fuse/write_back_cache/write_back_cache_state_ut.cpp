@@ -541,6 +541,22 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         }
     };
 
+    Y_UNIT_TEST(ShouldNotWriteToCacheInDrainingMode)
+    {
+        TBootstrap b;
+        UNIT_ASSERT(b.Add(1, 101, 0, "abc").GetValue());
+
+        b.State->Drain();
+        UNIT_ASSERT(!b.State->IsDrained());
+
+        auto write = b.AddAndGetError(1, 101, 3, "def");
+        UNIT_ASSERT(write.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, write.GetValue().GetCode());
+
+        b.State->FlushSucceeded(1, 1);
+        UNIT_ASSERT(b.State->IsDrained());
+    }
+
     Y_UNIT_TEST(ShouldKeepShutdownPendingAfterEvictionFailure)
     {
         TBootstrap b;

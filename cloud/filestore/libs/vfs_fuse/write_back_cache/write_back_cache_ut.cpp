@@ -22,6 +22,7 @@
 
 #include <fcntl.h>
 
+#include <util/datetime/base.h>
 #include <util/generic/hash.h>
 #include <util/generic/string.h>
 #include <util/generic/yexception.h>
@@ -1991,7 +1992,8 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         iovec->SetBase(base);
         iovec->SetLength(source->size());
 
-        b.Cache.WriteDataDirect(b.CallContext, request).GetValueSync();
+        b.Cache.WriteData(b.CallContext, request, true /* isDirect */)
+            .GetValueSync();
 
         // The source may be released once the direct write resolves.
         source.reset();
@@ -2204,21 +2206,156 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             persistentStorageMetrics.Storage.EntryMaxCount->Get());
     }
 
-    Y_UNIT_TEST(ShouldNotWriteToCacheInDrainingMode)
+    Y_UNIT_TEST(ShouldRouteBufferedIOWhileDraining)
     {
+        int enqueuedCount = 0;
+        const auto onBypassCache = [&] { ++enqueuedCount; };
+
         TBootstrap b;
 
-        b.WriteToCacheSync(1, 0, "abc");
-        b.Cache.Drain();
+        auto flushResponse = NewPromise<NProto::TWriteDataResponse>();
+        int directWrites = 0;
+        int enqueuedAtDispatch = 0;
+        b.Session->WriteDataHandler = [&](auto, const auto& request)
+        {
+            if (request->GetOffset() == 0) {
+                return flushResponse.GetFuture();
+            }
+            ++directWrites;
+            enqueuedAtDispatch = enqueuedCount;
+            return MakeFuture(NProto::TWriteDataResponse{});
+        };
 
-        auto future = b.WriteToCache(1, 1, "def");
-        UNIT_ASSERT(future.HasValue());
-        auto error = future.GetValue().GetError();
-        UNIT_ASSERT(HasError(error));
-        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, error.GetCode());
+        int sessionReads = 0;
+        b.Session->ReadDataHandler = [&](auto, auto)
+        {
+            ++sessionReads;
+            NProto::TReadDataResponse response;
+            response.SetBuffer("xyz");
+            return MakeFuture(std::move(response));
+        };
+
+        auto read = [&](bool isDirect)
+        {
+            auto request = std::make_shared<NProto::TReadDataRequest>();
+            request->SetNodeId(1);
+            request->SetHandle(101);
+            request->SetLength(3);
+            return b.Cache.ReadData(b.CallContext, std::move(request), isDirect);
+        };
+
+        auto write = [&](ui64 offset)
+        {
+            auto request = std::make_shared<NProto::TWriteDataRequest>();
+            request->SetNodeId(1);
+            request->SetHandle(101);
+            request->SetOffset(offset);
+            request->SetBuffer("abc");
+            return b.Cache.WriteData(
+                b.CallContext,
+                std::move(request),
+                false /* isDirect */,
+                onBypassCache);
+        };
+
+        UNIT_ASSERT(!HasError(write(0).GetValue()));
+        UNIT_ASSERT_VALUES_EQUAL(0, enqueuedCount);
+
+        b.Cache.Drain();
+        UNIT_ASSERT(!b.Cache.IsDrained());
+        UNIT_ASSERT_VALUES_EQUAL("abc", read(false).GetValue().GetBuffer());
+
+        auto directRead = read(true);
+        UNIT_ASSERT(!directRead.IsReady());
+        UNIT_ASSERT_VALUES_EQUAL(0, sessionReads);
+
+        auto direct = write(3);
+        UNIT_ASSERT_VALUES_EQUAL(1, enqueuedCount);
+        UNIT_ASSERT(!direct.IsReady());
+        UNIT_ASSERT_VALUES_EQUAL(0, directWrites);
+        flushResponse.SetValue({});
+        UNIT_ASSERT(!HasError(direct.GetValue()));
+        UNIT_ASSERT_VALUES_EQUAL(1, directWrites);
+        UNIT_ASSERT_VALUES_EQUAL(1, enqueuedAtDispatch);
         UNIT_ASSERT(b.Cache.IsDrained());
+        UNIT_ASSERT_VALUES_EQUAL("xyz", directRead.GetValue().GetBuffer());
+        UNIT_ASSERT_VALUES_EQUAL(1, sessionReads);
+
+        const auto missCount = b.Metrics.ReadData.CacheMissCount;
+        const auto misses = missCount->Get();
+        const auto releasedCount = b.Metrics.Barriers.ReleasedCount;
+        const auto releasedBarriers = releasedCount->Get();
+        UNIT_ASSERT_VALUES_EQUAL("xyz", read(false).GetValue().GetBuffer());
+        UNIT_ASSERT_VALUES_EQUAL(2, sessionReads);
+        UNIT_ASSERT_VALUES_EQUAL(misses, missCount->Get());
+        UNIT_ASSERT_VALUES_EQUAL(releasedBarriers, releasedCount->Get());
+
+        UNIT_ASSERT(!HasError(write(6).GetValue()));
+        UNIT_ASSERT_VALUES_EQUAL(2, directWrites);
+        UNIT_ASSERT_VALUES_EQUAL(2, enqueuedAtDispatch);
+        UNIT_ASSERT_VALUES_EQUAL(releasedBarriers, releasedCount->Get());
         b.Cache.Shutdown().GetValue();
         b.Cache.Shutdown().GetValue();
+    }
+
+    Y_UNIT_TEST(ShouldReturnConsistentPartialReadAcrossDrain)
+    {
+        TBootstrap b;
+        auto flushResponse = NewPromise<NProto::TWriteDataResponse>();
+        auto readResponse = NewPromise<NProto::TReadDataResponse>();
+        TString backendData = "0000";
+        bool flushStarted = false;
+        b.Session->WriteDataHandler = [&](auto, const auto& request)
+        {
+            if (request->GetBuffer() == "AA") {
+                flushStarted = true;
+                return flushResponse.GetFuture();
+            }
+
+            backendData = request->GetBuffer();
+            return MakeFuture(NProto::TWriteDataResponse{});
+        };
+
+        bool readStarted = false;
+        b.Session->ReadDataHandler = [&](auto, const auto&)
+        {
+            readStarted = true;
+            return readResponse.GetFuture();
+        };
+
+        b.WriteToCacheSync(1, 101, 0, "AA");
+        b.Cache.Drain();
+        UNIT_ASSERT(flushStarted);
+        UNIT_ASSERT(!b.Cache.IsDrained());
+
+        auto read = b.ReadFromCache(1, 101, 0, 4);
+        UNIT_ASSERT(!read.IsReady());
+
+        UNIT_ASSERT(readStarted);
+        backendData = "AA00";
+        flushResponse.SetValue({});
+        const bool drainedWithPinnedData = b.Cache.IsDrained();
+        UNIT_ASSERT(!read.IsReady());
+
+        auto writeRequest = std::make_shared<NProto::TWriteDataRequest>();
+        writeRequest->SetNodeId(1);
+        writeRequest->SetHandle(101);
+        writeRequest->SetBuffer("BBBB");
+        auto write = b.Cache.WriteData(b.CallContext, std::move(writeRequest));
+        const bool writeCompletedBeforeRead = write.IsReady();
+
+        NProto::TReadDataResponse response;
+        response.SetBuffer(backendData);
+        readResponse.SetValue(std::move(response));
+        UNIT_ASSERT(read.IsReady());
+        UNIT_ASSERT(!HasError(read.GetValue()));
+        UNIT_ASSERT_VALUES_EQUAL("AA00", read.GetValue().GetBuffer());
+        UNIT_ASSERT(!drainedWithPinnedData);
+        UNIT_ASSERT(!writeCompletedBeforeRead);
+        UNIT_ASSERT(b.Cache.IsDrained());
+        UNIT_ASSERT(write.IsReady());
+        UNIT_ASSERT(!HasError(write.GetValue()));
+        UNIT_ASSERT_VALUES_EQUAL("BBBB", backendData);
     }
 
     Y_UNIT_TEST(ShouldCompleteShutdownAfterFlushAllFailure)
@@ -2852,8 +2989,10 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         request->SetOffset(12);
         request->SetBuffer("+++");
 
-        auto directWriteFuture =
-            b.Cache.WriteDataDirect(b.CallContext, std::move(request));
+        auto directWriteFuture = b.Cache.WriteData(
+            b.CallContext,
+            std::move(request),
+            true /* isDirect */);
 
         UNIT_ASSERT(b.WriteToCache(1, 10, "ghi").HasValue());
         UNIT_ASSERT(b.WriteToCache(1, 14, "jkl").HasValue());
@@ -2977,8 +3116,10 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         writeRequest->SetOffset(0);
         writeRequest->SetBuffer("abc");
 
-        auto directWriteFuture =
-            b.Cache.WriteDataDirect(b.CallContext, std::move(writeRequest));
+        auto directWriteFuture = b.Cache.WriteData(
+            b.CallContext,
+            std::move(writeRequest),
+            true /* isDirect */);
 
         auto readRequest = std::make_shared<NProto::TReadDataRequest>();
         readRequest->SetNodeId(1);
@@ -2986,8 +3127,10 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         readRequest->SetOffset(0);
         readRequest->SetLength(3);
 
-        auto directReadFuture =
-            b.Cache.ReadDataDirect(b.CallContext, std::move(readRequest));
+        auto directReadFuture = b.Cache.ReadData(
+            b.CallContext,
+            std::move(readRequest),
+            true /* isDirect */);
 
         auto setNodeAttrRequest =
             std::make_shared<NProto::TSetNodeAttrRequest>();
@@ -3266,9 +3409,16 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             iovec->SetBase(reinterpret_cast<ui64>(buffer.data()));
             iovec->SetLength(buffer.size());
 
-            const auto response =
-                Cache.WriteData(CallContext, std::move(request))
-                    .GetValue(WaitTimeout);
+            auto response = Cache.WriteData(CallContext, request, false)
+                                .GetValue(WaitTimeout);
+
+            if (response.GetError().GetCode() == E_REJECTED) {
+                // Drain can start between routing and buffered admission.
+                // To be removed: https://github.com/ydb-platform/nbs/pull/8297
+                response =
+                    Cache.WriteData(CallContext, std::move(request), false)
+                        .GetValue(WaitTimeout);
+            }
 
             Y_ENSURE(
                 !HasError(response),
@@ -3357,6 +3507,10 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
             }
 
             start.arrive_and_wait();
+
+            // Ensure that Drain doesn't lead to data corruption
+            Sleep(TestDuration * 3 / 4);
+            Cache.Drain();
 
             for (auto& thread: threads) {
                 thread.join();
@@ -3482,23 +3636,3 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
 }
 
 }   // namespace NCloud::NFileStore::NFuse
-
-////////////////////////////////////////////////////////////////////////////////
-
-template <>
-void Out<NCloud::NFileStore::NFuse::EWriteBackCacheMode>(
-    IOutputStream& out,
-    NCloud::NFileStore::NFuse::EWriteBackCacheMode value)
-{
-    switch (value) {
-        case NCloud::NFileStore::NFuse::EWriteBackCacheMode::Normal:
-            out << "Normal";
-            break;
-        case NCloud::NFileStore::NFuse::EWriteBackCacheMode::Draining:
-            out << "Draining";
-            break;
-        case NCloud::NFileStore::NFuse::EWriteBackCacheMode::Drained:
-            out << "Drained";
-            break;
-    }
-}
