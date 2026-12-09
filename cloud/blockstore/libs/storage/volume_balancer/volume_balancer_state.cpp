@@ -96,20 +96,18 @@ void TVolumeBalancerState::UpdateVolumeStats(
 
     SwitchToWarningIfNeeded();
 
-    // Push the volume, if
-    // 1. balancer is in ENABLE state;
-    // 2. CPU is in emergency state;
-    // 3. push is suppressed based on the share of locally bound
-    // volumes load
-
+    // Push the volume, if balancer is in ENABLE state and if the CPU is in
+    // emergency state. Otherwise, pull the volume
     const bool pushVolume =
         Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
-        cpuLack >= StorageConfig->GetCpuLackThreshold() &&
-        !SuppessPushBasedOnLoad();
+        cpuLack >= StorageConfig->GetCpuLackThreshold();
 
     if (pushVolume) {
         VolumeToPull = {};
-        UpdateVolumeToPush();
+
+        if (!SuppessPushBasedOnLoad()) {
+            UpdateVolumeToPush();
+        }
     } else {
         VolumeToPush = {};
         UpdateVolumeToPull(now);
@@ -454,7 +452,8 @@ bool TVolumeBalancerState::IsVolumePreemptibleToPush(
 
     return Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
            IsPreemptionEnabled(diskId, volume) && volume.IsLocal &&
-           isSuitableMediaKind && !VolumesInProgress.contains(diskId);
+           volume.BindingType != NProto::BINDING_REMOTE && isSuitableMediaKind &&
+           !VolumesInProgress.contains(diskId);
 }
 
 bool TVolumeBalancerState::IsVolumePreemptibleToPull(
