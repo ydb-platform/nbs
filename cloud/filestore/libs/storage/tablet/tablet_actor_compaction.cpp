@@ -8,6 +8,7 @@
 
 #include <util/generic/algorithm.h>
 #include <util/generic/hash.h>
+#include <util/generic/scope.h>
 #include <util/generic/vector.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -741,6 +742,17 @@ void TIndexTabletActor::CompleteTx_Compaction(
         }
     };
 
+    // The range was referenced by LoadMixedBlocks in PrepareTx_Compaction.
+    // If the compaction actor is started, HandleCompactionCompleted releases
+    // it. Otherwise it must be released here, or the range stays loaded until
+    // the tablet restarts.
+    bool releaseRange = args.RangeLoaded;
+    Y_DEFER {
+        if (releaseRange) {
+            ReleaseMixedBlocks(args.RangeId);
+        }
+    };
+
     if (args.SkipRangeRewrite) {
         LOG_DEBUG(ctx, TFileStoreComponents::TABLET,
             "%s Compaction completed, nothing to do (range: #%u)",
@@ -832,6 +844,9 @@ void TIndexTabletActor::CompleteTx_Compaction(
 
     auto actorId = NCloud::Register(ctx, std::move(actor));
     WorkerActors.insert(actorId);
+
+    // Released by HandleCompactionCompleted
+    releaseRange = false;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
