@@ -316,7 +316,7 @@ public:
                 std::move(callContext),
                 std::move(request));
         }
-        if (isDirect || State.IsDrainRequested()) {
+        if (isDirect) {
             onBypassCache();
             return WriteDataDirect(std::move(callContext), std::move(request));
         }
@@ -328,8 +328,9 @@ public:
         auto error = TUtils::ValidateWriteDataRequest(*request, FileSystemId);
         if (HasError(error)) {
             Y_DEBUG_ABORT_UNLESS(false, "%s", error.GetMessage().c_str());
-            return MakeFuture<NProto::TWriteDataResponse>(
-                TErrorResponse(std::move(error)));
+            NProto::TWriteDataResponse response;
+            *response.MutableError() = std::move(error);
+            return MakeFuture(std::move(response));
         }
 
         if (auto future = State.TryAddWriteDataRequest(request)) {

@@ -143,11 +143,11 @@ public:
     // Queues a write and returns a future that completes when the persistent
     // cache stores the write.
     //
-    // On admission, the cache takes ownership of the write request. The caller
-    // can no longer access the write through that pointer.
-    //
+    // Moves from request only when the write is queued.
     // Once drain starts, returns std::nullopt without reporting a critical
-    // event. The request remains available for direct execution.
+    // event and leaves request available for direct execution.
+    // If the cache is failed and drain has not started, returns a pending
+    // future and leaves request unchanged.
     std::optional<NThreading::TFuture<NProto::TWriteDataResponse>>
     TryAddWriteDataRequest(std::shared_ptr<NProto::TWriteDataRequest>& request);
 
