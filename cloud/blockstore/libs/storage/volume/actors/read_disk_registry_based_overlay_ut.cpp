@@ -343,7 +343,8 @@ Y_UNIT_TEST_SUITE(TNonreplReadTests)
             blobSglist,
             false /* isSsd */,
             NKikimr::TBlobStorageGroupType(),
-            NKikimr::TErasureType::CrcModeNone);
+            NKikimr::TErasureType::CrcModeNone,
+            false /* calculateChecksums */);
         UNIT_ASSERT(!HasError(compressedOrError.GetError()));
         const auto compressed = compressedOrError.ExtractResult();
         NKikimr::TLogoBlobID

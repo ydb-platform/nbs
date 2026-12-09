@@ -84,6 +84,18 @@ struct TValidatedBlobRead
     ui32 blobSize,
     std::span<const ui16> blockOffsets);
 
+struct TCompressedBlob
+{
+    // Stored chunks concatenated in their original order.
+    TString Content;
+
+    // Codec and layout of the stored and uncompressed chunks.
+    NProto::TBlobCompressionInfo Info;
+
+    // Optional checksums of the copied uncompressed blocks, in blob order.
+    TVector<ui32> BlockChecksums;
+};
+
 struct TReadPlan
 {
     /** Queries after deduplication and coalescing. */
@@ -221,6 +233,8 @@ public:
      * @param isSsd - Selects the SSD or HDD huge blob threshold.
      * @param groupType - Target channel's TTabletChannelInfo::Type.
      * @param crcMode - CRC mode used for the encoded blob parts.
+     * @param calculateChecksums - Include checksums of the copied
+     *  uncompressed blocks in blob order.
      *
      * @return - Concatenated chunks and metadata, E_ARGUMENT for invalid inputs
      *  or E_FAIL for codec failures.
@@ -229,7 +243,8 @@ public:
         std::span<const TBlockDataRef> blobPayload,
         bool isSsd,
         const NKikimr::TBlobStorageGroupType& groupType,
-        NKikimr::TErasureType::ECrcMode crcMode) const;
+        NKikimr::TErasureType::ECrcMode crcMode,
+        bool calculateChecksums) const;
 
     /**
      * Validates the codec and settings and normalizes chunk and slot sizes.
@@ -260,6 +275,8 @@ public:
      *  MinHugeBlobPartSizeHDD when false.
      * @param groupType - Target channel's TTabletChannelInfo::Type.
      * @param crcMode - CRC mode used for the encoded blob parts.
+     * @param calculateChecksums - Include checksums of the copied
+     *  uncompressed blocks in blob order.
      *
      * @return - A compressed blob or an error. Returns S_ALREADY with no
      *  payload when the applicable policy rejects compression. Check for
@@ -269,7 +286,8 @@ public:
         std::span<const TBlockDataRef> blobPayload,
         bool isSsd,
         const NKikimr::TBlobStorageGroupType& groupType,
-        NKikimr::TErasureType::ECrcMode crcMode) const;
+        NKikimr::TErasureType::ECrcMode crcMode,
+        bool calculateChecksums) const;
 };
 
 using TBlobCompressorPtr = std::shared_ptr<TBlobCompressor>;
