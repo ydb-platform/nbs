@@ -85,19 +85,18 @@ func TestRequestTimeoutOverride(t *testing.T) {
 				}
 
 				req := &protos.TPingRequest{Headers: &protos.THeaders{}}
+				var deadline time.Time
 				checkDeadline := func(ctx context.Context) (response, error) {
-					deadline, ok := ctx.Deadline()
+					var ok bool
+					deadline, ok = ctx.Deadline()
 					if !ok {
 						t.Fatal("request context has no deadline")
-					}
-					remaining := time.Until(deadline)
-					if remaining > test.expectedTimeout || remaining < test.expectedTimeout-5*time.Second {
-						t.Fatalf("unexpected deadline: remaining %v, want about %v", remaining, test.expectedTimeout)
 					}
 					return &protos.TPingResponse{}, nil
 				}
 
 				var err error
+				started := time.Now()
 				if endpoint {
 					client := &grpcEndpointClient{logger: NewStderrLog(LOG_DEBUG), timeout: defaultTimeout}
 					_, err = client.executeRequest(ctx, req, checkDeadline)
@@ -105,8 +104,14 @@ func TestRequestTimeoutOverride(t *testing.T) {
 					client := &grpcClient{logger: NewStderrLog(LOG_DEBUG), timeout: defaultTimeout}
 					_, err = client.executeRequest(ctx, req, checkDeadline)
 				}
+				finished := time.Now()
 				if err != nil {
 					t.Fatal(err)
+				}
+				if deadline.Before(started.Add(test.expectedTimeout)) ||
+					deadline.After(finished.Add(test.expectedTimeout)) {
+					t.Fatalf("unexpected deadline: %v, want between %v and %v",
+						deadline, started.Add(test.expectedTimeout), finished.Add(test.expectedTimeout))
 				}
 
 				expectedHeader := uint32(durationToMsec(test.expectedTimeout))

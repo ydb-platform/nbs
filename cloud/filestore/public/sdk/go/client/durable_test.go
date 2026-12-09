@@ -108,7 +108,9 @@ func TestRequestTimeoutOverrideAppliesToAllRetries(t *testing.T) {
 	}, NewStderrLog(LOG_DEBUG))
 
 	ctx := WithRequestTimeout(context.Background(), overrideTimeout)
+	started := time.Now()
 	_, err := durable.Ping(ctx, &protos.TPingRequest{})
+	finished := time.Now()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,8 +120,9 @@ func TestRequestTimeoutOverrideAppliesToAllRetries(t *testing.T) {
 	if deadlines[0] != deadlines[1] {
 		t.Fatalf("retry deadline changed: %v, %v", deadlines[0], deadlines[1])
 	}
-	remaining := time.Until(deadlines[0])
-	if remaining > overrideTimeout || remaining < overrideTimeout-5*time.Second {
-		t.Fatalf("unexpected retry deadline: remaining %v, want about %v", remaining, overrideTimeout)
+	if deadlines[0].Before(started.Add(overrideTimeout)) ||
+		deadlines[0].After(finished.Add(overrideTimeout)) {
+		t.Fatalf("unexpected retry deadline: %v, want between %v and %v",
+			deadlines[0], started.Add(overrideTimeout), finished.Add(overrideTimeout))
 	}
 }
