@@ -708,11 +708,12 @@ bool TIndexTabletDatabase::ReadNodeRefs(
 {
     using TTable = TIndexTabletSchema::NodeRefs;
 
-    if (!startNodeId && startCookie.empty()) {
-        Table<TTable>().Precharge();
-    }
-
-    auto it = Table<TTable>().GreaterOrEqual(startNodeId, startCookie).Select();
+    // NOTE: NodeRefsNoPrecharge is used on purpose - Select() upon NodeRefs
+    // would implicitly precharge the whole [start, +inf) range with no limits.
+    // Callers should precharge explicitly via PrechargeNodeRefsFrom
+    auto it = Table<TIndexTabletSchema::NodeRefsNoPrecharge>()
+        .GreaterOrEqual(startNodeId, startCookie)
+        .Select();
 
     if (!it.IsReady()) {
         return false;   // not ready
@@ -753,6 +754,20 @@ bool TIndexTabletDatabase::PrechargeNodeRefs(
     return Table<TTable>()
         .GreaterOrEqual(nodeId, cookie)
         .LessOrEqual(nodeId)
+        // NOTE: rows count, bytes count
+        .Precharge(rowsToPrecharge, bytesToPrecharge);
+}
+
+bool TIndexTabletDatabase::PrechargeNodeRefsFrom(
+    ui64 startNodeId,
+    const TString& startCookie,
+    ui64 rowsToPrecharge,
+    ui64 bytesToPrecharge)
+{
+    using TTable = TIndexTabletSchema::NodeRefs;
+
+    return Table<TTable>()
+        .GreaterOrEqual(startNodeId, startCookie)
         // NOTE: rows count, bytes count
         .Precharge(rowsToPrecharge, bytesToPrecharge);
 }

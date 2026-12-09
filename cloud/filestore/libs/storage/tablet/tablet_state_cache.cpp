@@ -382,6 +382,17 @@ bool TInMemoryIndexState<TNodeRefsImpl>::PrechargeNodeRefs(
 }
 
 template <typename TNodeRefsImpl>
+bool TInMemoryIndexState<TNodeRefsImpl>::PrechargeNodeRefsFrom(
+    ui64 startNodeId,
+    const TString& startCookie,
+    ui64 rowsToPrecharge,
+    ui64 bytesToPrecharge)
+{
+    Y_UNUSED(startNodeId, startCookie, rowsToPrecharge, bytesToPrecharge);
+    return true;
+}
+
+template <typename TNodeRefsImpl>
 void TInMemoryIndexState<TNodeRefsImpl>::WriteNodeRef(
     ui64 nodeId,
     ui64 commitId,
