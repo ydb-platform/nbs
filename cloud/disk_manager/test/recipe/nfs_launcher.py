@@ -8,6 +8,7 @@ from cloud.filestore.tests.python.lib.server import FilestoreServer, wait_for_fi
 from cloud.tasks.test.common.processes import register_process, kill_processes
 
 SERVICE_NAME = "nfs"
+LARGE_FILESYSTEM_SHARD_ALLOCATION_UNIT = 64 * 1024 * 1024
 
 
 class NfsLauncher:
@@ -22,6 +23,7 @@ class NfsLauncher:
         ydb_binary_path: str,
         dynamic_storage_pools: list[str],
         allow_filestore_force_destroy: bool = False,
+        shard_management_test: bool = False,
     ):
         server_config = TServerAppConfig()
         server_config.KikimrServiceConfig.CopyFrom(TKikimrServiceConfig())
@@ -35,6 +37,10 @@ class NfsLauncher:
         storage_config.AllowFileStoreForceDestroy = allow_filestore_force_destroy
         storage_config.AutomaticShardCreationEnabled = True
         storage_config.ShardIdSelectionInLeaderEnabled = True
+        if shard_management_test:
+            storage_config.ShardAllocationUnit = LARGE_FILESYSTEM_SHARD_ALLOCATION_UNIT
+            storage_config.MaxShardCount = 256
+            storage_config.MaxShardManagementRequestsInFlight = 8
         self.__nfs_configurator = FilestoreServerConfigGenerator(
             binary_path=nfs_binary_path,
             app_config=server_config,
