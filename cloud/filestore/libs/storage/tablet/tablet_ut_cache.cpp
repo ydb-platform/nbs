@@ -1733,6 +1733,91 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_NodesCache)
         UNIT_ASSERT_VALUES_EQUAL(4, stats.OffloadedRanges);
     }
 
+    Y_UNIT_TEST(ShouldNotLeakMixedIndexUponSkippedCompaction)
+    {
+        NProto::TStorageConfig storageConfig;
+        // No background compaction and cleanup
+        storageConfig.SetCompactionThreshold(999'999);
+        storageConfig.SetCompactionThresholdAverage(999'999);
+        storageConfig.SetGarbageCompactionThreshold(999'999);
+        storageConfig.SetGarbageCompactionThresholdAverage(999'999);
+        storageConfig.SetCleanupThreshold(999'999);
+        storageConfig.SetCleanupThresholdAverage(999'999);
+        // A range with large blobs and no garbage is only marked compacted,
+        // its blobs are not rewritten
+        storageConfig.SetNewCompactionEnabled(true);
+        storageConfig.SetCompactRangeGarbagePercentageThreshold(10);
+        storageConfig.SetCompactRangeAverageBlobSizeThreshold(256_KB);
+        storageConfig.SetMixedBlocksOffloadedRangesCapacity(1024);
+        TTestEnv env({}, storageConfig);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        auto id = CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+        auto handle = CreateHandle(tablet, id);
+
+        // One 256 KiB blob in the range
+        tablet.WriteData(handle, 0, 256_KB, 'a');
+
+        auto stats = GetBlobMetaMapStats(env, tablet);
+        UNIT_ASSERT_VALUES_EQUAL(0, stats.LoadedRanges);
+        UNIT_ASSERT_VALUES_EQUAL(0, stats.OffloadedRanges);
+
+        // The range is loaded by the compaction tx, the rewrite is skipped
+        const ui32 rangeId = GetMixedRangeIndex(id, 0);
+        {
+            auto response = tablet.Compaction(rangeId);
+            UNIT_ASSERT_VALUES_EQUAL(S_FALSE, response->GetStatus());
+        }
+        {
+            auto response = tablet.GetStorageStats(1);
+            const auto& storageStats = response->Record.GetStats();
+            UNIT_ASSERT_VALUES_EQUAL(1, storageStats.GetMixedBlobsCount());
+            // marked compacted
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                storageStats.CompactionRangeStatsSize());
+        }
+
+        // ... and released afterwards
+        stats = GetBlobMetaMapStats(env, tablet);
+        UNIT_ASSERT_VALUES_EQUAL(0, stats.LoadedRanges);
+        UNIT_ASSERT_VALUES_EQUAL(1, stats.OffloadedRanges);
+
+        // The same for a range without blobs
+        const ui32 emptyRangeId = GetMixedRangeIndex(id, BlockGroupSize);
+        UNIT_ASSERT_VALUES_UNEQUAL(rangeId, emptyRangeId);
+        {
+            auto response = tablet.Compaction(emptyRangeId);
+            UNIT_ASSERT_VALUES_EQUAL(S_FALSE, response->GetStatus());
+        }
+
+        stats = GetBlobMetaMapStats(env, tablet);
+        UNIT_ASSERT_VALUES_EQUAL(0, stats.LoadedRanges);
+        UNIT_ASSERT_VALUES_EQUAL(2, stats.OffloadedRanges);
+
+        // A rewrite is released by HandleCompactionCompleted
+        tablet.WriteData(handle, 0, 4_KB, 'b');
+        tablet.Flush();
+        {
+            auto response = tablet.Compaction(rangeId);
+            UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+        }
+        {
+            auto response = tablet.GetStorageStats(1);
+            const auto& storageStats = response->Record.GetStats();
+            UNIT_ASSERT_VALUES_EQUAL(1, storageStats.GetMixedBlobsCount());
+        }
+
+        stats = GetBlobMetaMapStats(env, tablet);
+        UNIT_ASSERT_VALUES_EQUAL(0, stats.LoadedRanges);
+        UNIT_ASSERT_VALUES_EQUAL(2, stats.OffloadedRanges);
+    }
+
     Y_UNIT_TEST(ShouldNotIncreaseListNodesPrechargeSizeUponInMemoryCacheMiss)
     {
         NProto::TStorageConfig storageConfig;
