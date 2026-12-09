@@ -1365,13 +1365,13 @@ type nodeCounts = map[string]int64
 
 type testCluster struct {
 	nodes []*testNode
-	// The order in which rand2 draws the nodes: it pings the first two.
-	// Random if nil.
+	// The order in which rand2 goes through the nodes: it takes the first two
+	// that answer the ping. Random if nil.
 	drawOrder []int
 
 	mutex          sync.Mutex
 	route          []string     // nodes that got DescribeVolume, in order
-	draws          atomic.Int64 // times rand2 drew two nodes
+	draws          atomic.Int64 // times rand2 picked a balancer
 	clientsCreated atomic.Int64 // not counting the balancers' clients
 }
 
@@ -1455,24 +1455,11 @@ func (cluster *testCluster) discovers() nodeCounts {
 func TestDiscoveryClientRand2PicksLessLoadedBalancer(t *testing.T) {
 	for _, tc := range []struct {
 		drawOrder []int
-		pinged    nodeCounts
 		expected  string
 	}{
-		{
-			drawOrder: []int{0, 1, 2}, // a vs b
-			pinged:    nodeCounts{"a": 1, "b": 1},
-			expected:  "b",
-		},
-		{
-			drawOrder: []int{2, 0, 1}, // c vs a
-			pinged:    nodeCounts{"c": 1, "a": 1},
-			expected:  "c",
-		},
-		{
-			drawOrder: []int{1, 2, 0}, // b vs c
-			pinged:    nodeCounts{"b": 1, "c": 1},
-			expected:  "b",
-		},
+		{drawOrder: []int{0, 1, 2}, expected: "b"}, // a vs b
+		{drawOrder: []int{2, 0, 1}, expected: "c"}, // c vs a
+		{drawOrder: []int{1, 2, 0}, expected: "b"}, // b vs c
 	} {
 		cluster := &testCluster{
 			nodes: []*testNode{
@@ -1491,7 +1478,6 @@ func TestDiscoveryClientRand2PicksLessLoadedBalancer(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Equal(t, []string{tc.expected}, cluster.route)
-		require.Equal(t, tc.pinged, cluster.pings())
 		require.Equal(t, nodeCounts{tc.expected: 1}, cluster.discovers())
 		// balancers are pinged through their own clients: the only new client
 		// is the one for the request
@@ -1519,7 +1505,7 @@ func TestDiscoveryClientRand2SpreadsLoad(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// the most loaded balancer loses every pair; the others are both used
+	// the most loaded balancer never wins; the others are both used
 	discovers := cluster.discovers()
 	require.NotZero(t, discovers["low"])
 	require.NotZero(t, discovers["mid"])
@@ -1530,7 +1516,7 @@ func TestDiscoveryClientRand2SpreadsLoad(t *testing.T) {
 }
 
 func TestDiscoveryClientRand2HungBalancer(t *testing.T) {
-	// the hung balancer is drawn first, then second
+	// the hung balancer comes first in the order, then second
 	for _, drawOrder := range [][]int{{0, 1}, {1, 0}} {
 		cluster := &testCluster{
 			nodes: []*testNode{
@@ -1564,14 +1550,18 @@ func TestDiscoveryClientRand2HungBalancer(t *testing.T) {
 	}
 }
 
-func TestDiscoveryClientRand2FallsBackWhenPingsFail(t *testing.T) {
+// The two candidates are taken among the balancers that answered the ping:
+// here b and c, the first two of them in the order drawn. The one that failed
+// the ping is skipped, and d, the least loaded of all, isn't looked at.
+func TestDiscoveryClientRand2PicksAmongAvailableBalancers(t *testing.T) {
 	cluster := &testCluster{
 		nodes: []*testNode{
 			{name: "a", pingFails: true},
-			{name: "b", pingFails: true},
+			{name: "b", load: 300},
 			{name: "c", load: 100},
+			{name: "d", load: 50},
 		},
-		drawOrder: []int{0, 1, 2}, // a vs b
+		drawOrder: []int{0, 1, 2, 3},
 	}
 
 	discovery := cluster.newDiscoveryClient(
@@ -1581,8 +1571,67 @@ func TestDiscoveryClientRand2FallsBackWhenPingsFail(t *testing.T) {
 	err := describeVolume(context.TODO(), discovery)
 	require.NoError(t, err)
 
-	// findClosestBalancer chooses c, the only one to answer
 	require.Equal(t, []string{"c"}, cluster.route)
+	require.Equal(t, nodeCounts{"c": 1}, cluster.discovers())
+	// one round of pings: no fallback to the chosen balancer
+	require.EqualValues(t, 1, cluster.pings()["a"])
+
+	_ = discovery.Close()
+}
+
+// A balancer that doesn't answer is waited for only if it's needed: here b and
+// c, drawn first, both answer, so the hung a doesn't hold the request up.
+func TestDiscoveryClientRand2DoesNotWaitForUnneededBalancer(t *testing.T) {
+	cluster := &testCluster{
+		nodes: []*testNode{
+			{name: "a", pingHangs: true},
+			{name: "b", load: 100},
+			{name: "c", load: 200},
+		},
+		drawOrder: []int{1, 2, 0},
+	}
+
+	discovery := cluster.newDiscoveryClient(
+		&DiscoveryClientOpts{
+			UseRand2Balancing: true,
+			Rand2PingTimeout:  2 * time.Second,
+			HardTimeout:       5 * time.Second,
+		},
+	)
+
+	start := time.Now()
+
+	err := describeVolume(context.TODO(), discovery)
+	require.NoError(t, err)
+
+	require.Less(t, time.Since(start), time.Second)
+	require.Equal(t, []string{"b"}, cluster.route)
+
+	_ = discovery.Close()
+}
+
+// No balancer answers the ping: the request fails.
+func TestDiscoveryClientRand2NoBalancerAvailable(t *testing.T) {
+	cluster := &testCluster{nodes: []*testNode{
+		{name: "a", pingFails: true},
+		{name: "b", pingFails: true},
+	}}
+
+	discovery := cluster.newDiscoveryClient(
+		&DiscoveryClientOpts{
+			UseRand2Balancing: true,
+			HardTimeout:       3 * time.Second,
+		},
+	)
+
+	start := time.Now()
+
+	err := describeVolume(context.TODO(), discovery)
+	require.Error(t, err)
+
+	require.Less(t, time.Since(start), time.Second)
+	require.Empty(t, cluster.route)
+	require.Empty(t, cluster.discovers())
 
 	_ = discovery.Close()
 }
@@ -1662,8 +1711,8 @@ func TestDiscoveryClientRand2Disabled(t *testing.T) {
 	_ = discovery.Close()
 }
 
-// Every discovery picks again: a retry pings a new pair and asks the less
-// loaded balancer, even if it's the one whose instance has just failed.
+// Every discovery picks again: a retry pings the balancers again and asks the
+// less loaded one, even if it's the one whose instance has just failed.
 func TestDiscoveryClientRand2RetryPicksAgain(t *testing.T) {
 	cluster := &testCluster{nodes: []*testNode{
 		{name: "a", load: 100, opFailures: 1},
@@ -1688,8 +1737,7 @@ func TestDiscoveryClientRand2RetryPicksAgain(t *testing.T) {
 	_ = discovery.Close()
 }
 
-// DiscoverInstances is a single discovery, not a request with retries: every
-// call draws a pair and asks the less loaded balancer.
+// DiscoverInstances is a single discovery: every call picks a balancer.
 func TestDiscoveryClientRand2DiscoverInstances(t *testing.T) {
 	cluster := &testCluster{nodes: []*testNode{
 		{name: "a", load: 300},
