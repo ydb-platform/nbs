@@ -89,6 +89,8 @@ struct TVolumeStatsRecipe
     const bool IsLocal = true;
     const NProto::EPreemptionSource Source = NProto::SOURCE_BALANCER;
     const NProto::EStorageMediaKind Kind = NProto::STORAGE_MEDIA_SSD;
+    const NProto::EVolumeBinding BindingType =
+        IsLocal ? NProto::BINDING_LOCAL : NProto::BINDING_REMOTE;
     const TVolumeLoadProfile LoadProfile = LoadZero;
     const ui32 SufferCount = 0;
 };
@@ -103,6 +105,7 @@ NProto::TVolumeBalancerDiskStats CreateVolumeStats(
     stats.SetIsLocal(recipe.IsLocal);
     stats.SetPreemptionSource(recipe.Source);
     stats.SetStorageMediaKind(recipe.Kind);
+    stats.SetBindingType(recipe.BindingType);
 
     return stats;
 }
@@ -127,6 +130,7 @@ public:
 
     void Push(const TString& diskId);
     void Pull(const TString& diskId);
+    void SetVolumeInProgress(const TString& diskId);
 
     void Simulate(TDuration elapsed, ui64 cpuLack);
     void AddCounters(TDuration elapsed);
@@ -167,6 +171,7 @@ void TVolumeBalancerStateTestEnv::Push(const TString& diskId)
         if (v.GetDiskId() == diskId) {
             UNIT_ASSERT_C(v.GetIsLocal(), "Attempt to push non-local volume");
             v.SetIsLocal(false);
+            v.SetBindingType(NProto::BINDING_REMOTE);
             return;
         }
     }
@@ -179,10 +184,16 @@ void TVolumeBalancerStateTestEnv::Pull(const TString& diskId)
         if (v.GetDiskId() == diskId) {
             UNIT_ASSERT_C(!v.GetIsLocal(), "Attempt to pull local volume");
             v.SetIsLocal(true);
+            v.SetBindingType(NProto::BINDING_LOCAL);
             return;
         }
     }
     UNIT_FAIL("Unknown volume: " << diskId);
+}
+
+void TVolumeBalancerStateTestEnv::SetVolumeInProgress(const TString& diskId)
+{
+    State.SetVolumeInProgress(diskId);
 }
 
 void TVolumeBalancerStateTestEnv::Simulate(TDuration elapsed, ui64 cpuLack)
@@ -874,6 +885,123 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
             UNIT_ASSERT_VALUES_EQUAL(
                 state.GetStatus(),
                 NPrivateProto::EBalancerOpStatus::WARNING);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldSkipPushBasedOnLocallyBoundVolumeLoad)
+    {
+        const auto local = [](ui64 readIops, const TString& diskId = "local")
+        {
+            return TVolumeStatsRecipe{
+                .DiskId = diskId,
+                .Source = NProto::SOURCE_NONE,
+                .BindingType = NProto::BINDING_LOCAL,
+                .LoadProfile =
+                    {.ReadBlobIops = readIops, .ReadBlobBW = readIops * 4_KB},
+                .SufferCount = 1};
+        };
+        const auto hive = [](ui64 readIops, bool isLocal = true)
+        {
+            return TVolumeStatsRecipe{
+                .DiskId = "hive",
+                .IsLocal = isLocal,
+                .Source = NProto::SOURCE_NONE,
+                .BindingType = NProto::BINDING_REMOTE,
+                .LoadProfile = {
+                    .ReadBlobIops = readIops,
+                    .ReadBlobBW = readIops * 4_KB}};
+        };
+        const TVolumeStatsRecipe preempted{
+            .DiskId = "preempted",
+            .IsLocal = false,
+            .Source = NProto::SOURCE_BALANCER,
+            .BindingType = NProto::BINDING_REMOTE};
+
+        struct TCase
+        {
+            TString Name;
+            TVector<TVolumeStatsRecipe> Volumes;
+            TString ExpectedPush;
+            TString ExpectedPull;
+            bool SkipPushBasedOnLoad = true;
+            TString VolumeInProgress;
+            NProto::EVolumePreemptionType PreemptionType =
+                NProto::PREEMPTION_MOVE_MOST_HEAVY;
+            ui64 CpuLack = CpuOverload;
+        };
+
+        constexpr ui32 MinLoadPercentage = 40;
+        const TCase cases[] = {
+            {.Name = "below threshold", .Volumes = {local(39), hive(61)}},
+
+            {.Name = "at threshold",
+             .Volumes = {local(40), hive(60)},
+             .ExpectedPush = "local"},
+
+            {.Name = "above threshold",
+             .Volumes = {local(41), hive(59)},
+             .ExpectedPush = "local"},
+
+            {.Name = "suppression disabled",
+             .Volumes = {local(39), hive(61)},
+             .ExpectedPush = "local",
+
+             .SkipPushBasedOnLoad = false},
+            {.Name = "no blob I/O",
+             .Volumes = {local(0), hive(0)},
+             .ExpectedPush = "local"},
+
+            {.Name = "Hive tablet on another node",
+             .Volumes = {local(39), hive(61, /*isLocal=*/false)},
+             .ExpectedPush = "local"},
+
+            {.Name = "Hive tablet in progress",
+             .Volumes = {local(39), hive(61)},
+             .ExpectedPush = "local",
+             .VolumeInProgress = "hive"},
+
+            {.Name = "heaviest tablet is managed by Hive",
+             .Volumes = {local(35), local(25, "second-local"), hive(40)},
+             .ExpectedPush = "local",
+             .PreemptionType = NProto::PREEMPTION_MOVE_IO_COST_MOST_HEAVY},
+
+            {.Name = "suppressed push with a volume due for pull",
+             .Volumes = {local(39), hive(61), preempted}},
+
+            {.Name = "volume due for pull after CPU load drops",
+             .Volumes = {local(39), hive(61), preempted},
+             .ExpectedPull = "preempted",
+             .CpuLack = CpuUnderload},
+        };
+
+        for (const auto& test: cases) {
+            NProto::TStorageServiceConfig config;
+            config.SetVolumeBalancerMinLoadPercentage(MinLoadPercentage);
+            config.SetVolumeBalancerSkipPushBasedOnLoad(
+                test.SkipPushBasedOnLoad);
+            TVolumeBalancerStateTestEnv testEnv(
+                CreateStorageConfig(
+                    test.PreemptionType,
+                    /*volumeBalancerEnabled=*/true,
+                    DefaultCpuThreshold,
+                    /*featuresConfig=*/nullptr,
+                    InitialPullDelay,
+                    std::move(config)),
+                CreateDiagnosticsConfig(),
+                test.Volumes);
+            if (test.VolumeInProgress) {
+                testEnv.SetVolumeInProgress(test.VolumeInProgress);
+            }
+            testEnv.Simulate(WholeCyclesOver(InitialPullDelay), test.CpuLack);
+
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                test.ExpectedPush,
+                testEnv.GetVolumeToPush(),
+                test.Name);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                test.ExpectedPull,
+                testEnv.GetVolumeToPull(),
+                test.Name);
         }
     }
 }
