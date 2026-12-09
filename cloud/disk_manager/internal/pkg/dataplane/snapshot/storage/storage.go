@@ -45,6 +45,15 @@ type ChunkMapEntry struct {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+type SnapshotIDs struct {
+	// Snapshots that are not deleting, i.e. creating or ready.
+	Alive tasks_common.StringSet
+	// Snapshots that are ready, a subset of Alive.
+	Ready tasks_common.StringSet
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 type BackupChunkQueueEntry struct {
 	SnapshotID   string
 	ChunkID      string
@@ -196,7 +205,7 @@ type Storage interface {
 		disk *types.Disk,
 	) (snapshotID string, checkpointID string, err error)
 
-	ListSnapshots(ctx context.Context) (tasks_common.StringSet, error)
+	ListSnapshots(ctx context.Context) (SnapshotIDs, error)
 
 	EnqueueBackupChunks(
 		ctx context.Context,

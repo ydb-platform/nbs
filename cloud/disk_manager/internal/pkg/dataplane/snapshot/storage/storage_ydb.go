@@ -6,7 +6,6 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
-	tasks_common "github.com/ydb-platform/nbs/cloud/tasks/common"
 	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
@@ -310,16 +309,16 @@ func (s *storageYDB) GetIncremental(
 
 func (s *storageYDB) ListSnapshots(
 	ctx context.Context,
-) (ids tasks_common.StringSet, err error) {
+) (snapshots SnapshotIDs, err error) {
 
 	err = s.db.Execute(
 		ctx,
 		func(ctx context.Context, session *persistence.Session) error {
-			ids, err = s.listSnapshots(ctx, session)
+			snapshots, err = s.listSnapshots(ctx, session)
 			return err
 		},
 	)
-	return ids, err
+	return snapshots, err
 }
 
 ////////////////////////////////////////////////////////////////////////////////

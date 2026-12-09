@@ -26,6 +26,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/test"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	tasks_common "github.com/ydb-platform/nbs/cloud/tasks/common"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"github.com/ydb-platform/nbs/cloud/tasks/metrics/mocks"
@@ -3072,4 +3073,44 @@ func TestGetQueuedChunksToBackupReadsShardRangeAfterCursor(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Empty(t, got)
+}
+
+func TestListSnapshots(t *testing.T) {
+	f := createFixture(t, false /* backupEnabled */)
+	defer f.teardown()
+
+	for _, snapshotID := range []string{"creating", "ready", "deleting"} {
+		_, err := f.storage.CreateSnapshot(f.ctx, SnapshotMeta{ID: snapshotID})
+		require.NoError(t, err)
+	}
+
+	err := f.storage.SnapshotCreated(f.ctx, "ready", 0, 0, 0, nil)
+	require.NoError(t, err)
+	_, err = f.storage.DeletingSnapshot(f.ctx, "deleting", "task")
+	require.NoError(t, err)
+
+	snapshots, err := f.storage.ListSnapshots(f.ctx)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		SnapshotIDs{
+			Alive: tasks_common.NewStringSet("creating", "ready"),
+			Ready: tasks_common.NewStringSet("ready"),
+		},
+		snapshots,
+	)
+
+	err = f.storage.SnapshotCreated(f.ctx, "creating", 0, 0, 0, nil)
+	require.NoError(t, err)
+
+	snapshots, err = f.storage.ListSnapshots(f.ctx)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		SnapshotIDs{
+			Alive: tasks_common.NewStringSet("creating", "ready"),
+			Ready: tasks_common.NewStringSet("creating", "ready"),
+		},
+		snapshots,
+	)
 }

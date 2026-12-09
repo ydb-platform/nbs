@@ -120,7 +120,7 @@ func (m *migrateSnapshotDatabaseTask) Run(
 			return err
 		}
 
-		snapshotsToMigrate := srcSnapshots.Subtract(dstSnapshots)
+		snapshotsToMigrate := srcSnapshots.Ready.Subtract(dstSnapshots.Ready)
 		snapshotsToProcessCount := snapshotsToMigrate.Size()
 		subregistry.Gauge(
 			"snapshots/migratingCount",
