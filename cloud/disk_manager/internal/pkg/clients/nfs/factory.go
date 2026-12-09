@@ -60,10 +60,10 @@ func (f *factory) NewClient(
 	if err != nil {
 		return nil, err
 	}
-	var schemeShardOperationTimeout time.Duration
-	if len(f.config.GetSchemeShardOperationTimeout()) != 0 {
-		schemeShardOperationTimeout, err = time.ParseDuration(
-			f.config.GetSchemeShardOperationTimeout(),
+	var shardManagementRequestTimeout time.Duration
+	if len(f.config.GetShardManagementRequestTimeout()) != 0 {
+		shardManagementRequestTimeout, err = time.ParseDuration(
+			f.config.GetShardManagementRequestTimeout(),
 		)
 		if err != nil {
 			return nil, err
@@ -94,11 +94,11 @@ func (f *factory) NewClient(
 	}
 
 	return &client{
-		nfs:                         nfs,
-		schemeShardOperationTimeout: schemeShardOperationTimeout,
-		metrics:                     f.metrics,
-		sessionMetricsRegistry:      f.sessionMetricsRegistry,
-		zoneID:                      zoneID,
+		nfs:                           nfs,
+		shardManagementRequestTimeout: shardManagementRequestTimeout,
+		metrics:                       f.metrics,
+		sessionMetricsRegistry:        f.sessionMetricsRegistry,
+		zoneID:                        zoneID,
 	}, nil
 }
 

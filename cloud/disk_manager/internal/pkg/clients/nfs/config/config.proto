@@ -19,9 +19,9 @@ message ClientConfig {
     optional string GrpcClientTimeout = 6 [default = "30s"];
     // Period of automatic root certificates refresh, zero disables it.
     optional string RefreshCertsPeriod = 7 [default = "0s"];
-    // Timeout for long SchemeShard operations (create, resize, destroy
+    // Timeout for long shard management requests (create, resize, destroy
     // filestore, etc.). Used both as gRPC and durable client timeout, so the
     // request is not retried after the gRPC timeout expires.
     // Unset or empty value means default client timeouts are used.
-    optional string SchemeShardOperationTimeout = 8;
+    optional string ShardManagementRequestTimeout = 8;
 }

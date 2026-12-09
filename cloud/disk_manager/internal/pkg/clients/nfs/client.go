@@ -135,7 +135,7 @@ type client struct {
 	sessionMetricsRegistry metrics.Registry
 	zoneID                 string
 	// Zero means default client timeouts are used.
-	schemeShardOperationTimeout time.Duration
+	shardManagementRequestTimeout time.Duration
 }
 
 func NewClient(
@@ -204,15 +204,15 @@ func (c *client) Close() error {
 	return c.nfs.Close()
 }
 
-func (c *client) withSchemeShardOperationTimeout(
+func (c *client) withShardManagementRequestTimeout(
 	ctx context.Context,
 ) context.Context {
 
-	if c.schemeShardOperationTimeout == 0 {
+	if c.shardManagementRequestTimeout == 0 {
 		return ctx
 	}
 
-	return nfs_client.WithRequestTimeout(ctx, c.schemeShardOperationTimeout)
+	return nfs_client.WithRequestTimeout(ctx, c.shardManagementRequestTimeout)
 }
 
 func (c *client) Create(
@@ -229,7 +229,7 @@ func (c *client) Create(
 	}
 
 	_, err = c.nfs.CreateFileStore(
-		c.withSchemeShardOperationTimeout(ctx),
+		c.withShardManagementRequestTimeout(ctx),
 		filesystemID,
 		&nfs_client.CreateFileStoreOpts{
 			FolderID:         params.FolderID,
@@ -253,7 +253,7 @@ func (c *client) Delete(
 	defer c.metrics.StatRequest("DestroyFileStore")(&err)
 
 	err = c.nfs.DestroyFileStore(
-		c.withSchemeShardOperationTimeout(ctx),
+		c.withShardManagementRequestTimeout(ctx),
 		filesystemID,
 		force,
 	)
@@ -281,7 +281,7 @@ func (c *client) Resize(
 
 		// so far no need in checkpoint; resize is race safe as we cannot reduce space
 		return c.nfs.ResizeFileStore(
-			c.withSchemeShardOperationTimeout(ctx),
+			c.withShardManagementRequestTimeout(ctx),
 			filesystemID,
 			newBlocksCount,
 			filestore.ConfigVersion,
@@ -300,7 +300,7 @@ func (c *client) EnableDirectoryCreationInShards(
 	defer c.metrics.StatRequest("EnableDirectoryCreationInShards")(&err)
 	updateFunc := func(filestore *protos.TFileStore) error {
 		return c.nfs.EnableDirectoryCreationInShards(
-			c.withSchemeShardOperationTimeout(ctx),
+			c.withShardManagementRequestTimeout(ctx),
 			filesystemID,
 			filestore.BlocksCount,
 			filestore.ConfigVersion,
