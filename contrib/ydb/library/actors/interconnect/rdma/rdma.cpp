@@ -538,7 +538,7 @@ template<>
 void Out<NInterconnect::NRdma::THandshakeData>(IOutputStream& os, const NInterconnect::NRdma::THandshakeData& hd) {
     ibv_gid gid;
     gid.global.subnet_prefix = hd.SubnetPrefix;
-    gid.global.interface_id = hd.InterfaceId; 
+    gid.global.interface_id = hd.InterfaceId;
     os << "[" << hd.QpNum << ", " << gid << ", " << hd.MtuIndex << "]";
 }
 
