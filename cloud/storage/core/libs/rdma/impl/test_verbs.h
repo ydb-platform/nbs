@@ -36,6 +36,7 @@ struct TTestContext: TAtomicRefCount<TTestContext>
     TDeque<ibv_recv_wr*> RecvEvents;
     TDeque<ibv_recv_wr*> ProcessedRecvEvents;
     TSpinLock CompletionLock;
+    std::atomic<size_t> PostSendCounter = 0;
     TAtomic PostRecvCounter = 0;
     std::atomic<ui32> RKey = 0;
     std::atomic<ui32> MaxInlineData = 0;

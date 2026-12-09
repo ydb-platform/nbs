@@ -133,6 +133,57 @@ TString MakeAcceptMessage(TStringBuf options)
     return result;
 }
 
+// completes a posted recv WR with a response to the oldest posted request
+void RespondToRequest(
+    NVerbs::TTestContextPtr context,
+    std::function<void(ibv_recv_wr* recv, TResponseMessage* response)> fill)
+{
+    auto countPosted = [&]
+    {
+        return context->PostSendCounter.load() +
+               AtomicGet(context->PostRecvCounter);
+    };
+
+    while (true) {
+        const size_t posted = countPosted();
+
+        with_lock (context->CompletionLock) {
+            if (context->RecvEvents && context->ReqIds) {
+                auto* recv = context->RecvEvents.front();
+                auto* response =
+                    reinterpret_cast<TResponseMessage*>(recv->sg_list[0].addr);
+                Zero(*response);
+                InitMessageHeader(response);
+                response->ReqId = context->ReqIds.front();
+                fill(recv, response);
+
+                context->ReqIds.pop_front();
+                context->RecvEvents.pop_front();
+                context->ProcessedRecvEvents.push_back(recv);
+                break;
+            }
+        }
+
+        // the lock is taken again only after another WR is posted
+        while (countPosted() == posted) {
+            SpinLockPause();
+        }
+    }
+
+    context->CompletionHandle.Set();
+}
+
+void RespondToRequest(NVerbs::TTestContextPtr context)
+{
+    RespondToRequest(
+        std::move(context),
+        [](ibv_recv_wr* recv, TResponseMessage* response)
+        {
+            Y_UNUSED(recv);
+            Y_UNUSED(response);
+        });
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 // TODO: use custom timer
@@ -606,28 +657,6 @@ TEST(TRdmaClientTest, ShouldProcessRequests)
         return ctx;
     };
 
-    auto handleRequest = [](NVerbs::TTestContext& testContext)
-    {
-        while (true) {
-            with_lock (testContext.CompletionLock) {
-                if (testContext.RecvEvents && testContext.ReqIds) {
-                    auto* re = testContext.RecvEvents.front();
-                    auto* responseMsg = reinterpret_cast<TResponseMessage*>(
-                        re->sg_list[0].addr);
-                    Zero(*responseMsg);
-                    InitMessageHeader(responseMsg);
-                    responseMsg->ReqId = testContext.ReqIds.front();
-
-                    testContext.ReqIds.pop_front();
-                    testContext.RecvEvents.pop_front();
-                    testContext.ProcessedRecvEvents.push_back(re);
-                    testContext.CompletionHandle.Set();
-                    break;
-                }
-            }
-        }
-    };
-
     long timedOutRequests = 0;
 
     for (size_t i = 0; i < RequestCount; ++i) {
@@ -647,7 +676,7 @@ TEST(TRdmaClientTest, ShouldProcessRequests)
 
         if (i != 0 && i != RDMA_MAX_REQID - 3) {
             // complete request right away
-            handleRequest(*testContext);
+            RespondToRequest(testContext);
 
             ev.WaitT(clientConfig->MaxResponseDelay + 1s);
             ASSERT_TRUE(response.Received);
@@ -671,7 +700,7 @@ TEST(TRdmaClientTest, ShouldProcessRequests)
             timedOutRequests++;
 
             // complete request to drain the test transport
-            handleRequest(*testContext);
+            RespondToRequest(testContext);
         }
 
         auto counters = GetClientCounters(monitoring);
@@ -1029,24 +1058,7 @@ TEST(TRdmaClientTest, ShouldReconnect)
         request.ExtractResult(),
         MakeIntrusive<TCallContextBase>(0u));
 
-    while (true) {
-        with_lock (testContext->CompletionLock) {
-            if (testContext->RecvEvents && testContext->ReqIds) {
-                auto* re = testContext->RecvEvents.front();
-                auto* responseMsg =
-                    reinterpret_cast<TResponseMessage*>(re->sg_list[0].addr);
-                Zero(*responseMsg);
-                InitMessageHeader(responseMsg);
-                responseMsg->ReqId = testContext->ReqIds.front();
-
-                testContext->ReqIds.pop_front();
-                testContext->RecvEvents.pop_front();
-                testContext->ProcessedRecvEvents.push_back(re);
-                testContext->CompletionHandle.Set();
-                break;
-            }
-        }
-    }
+    RespondToRequest(testContext);
 
     ev.Wait();
     ASSERT_TRUE(response.Received);
@@ -1267,27 +1279,6 @@ void SendEagerRequestsUpToNegotiatedLimit(bool alignedDataEnabled)
         PostSend<TRequestMessage>(testContext, qp, wr);
     };
 
-    auto respond = [&] {
-        while (true) {
-            with_lock (testContext->CompletionLock) {
-                if (testContext->RecvEvents && testContext->ReqIds) {
-                    auto* re = testContext->RecvEvents.front();
-                    auto* responseMsg = reinterpret_cast<TResponseMessage*>(
-                        re->sg_list[0].addr);
-                    Zero(*responseMsg);
-                    InitMessageHeader(responseMsg);
-                    responseMsg->ReqId = testContext->ReqIds.front();
-
-                    testContext->ReqIds.pop_front();
-                    testContext->RecvEvents.pop_front();
-                    testContext->ProcessedRecvEvents.push_back(re);
-                    testContext->CompletionHandle.Set();
-                    break;
-                }
-            }
-        }
-    };
-
     struct TCase
     {
         size_t RequestBytes;
@@ -1330,7 +1321,7 @@ void SendEagerRequestsUpToNegotiatedLimit(bool alignedDataEnabled)
             request.ExtractResult(),
             MakeIntrusive<TCallContextBase>(0u));
 
-        respond();
+        RespondToRequest(testContext);
         ev.WaitT(clientConfig->MaxResponseDelay + 1s);
         ASSERT_TRUE(received);
 
@@ -1408,27 +1399,6 @@ TEST(TRdmaClientTest, ShouldNotSendEagerRequestsAboveServerLimit)
         PostSend<TRequestMessage>(testContext, qp, wr);
     };
 
-    auto respond = [&] {
-        while (true) {
-            with_lock (testContext->CompletionLock) {
-                if (testContext->RecvEvents && testContext->ReqIds) {
-                    auto* re = testContext->RecvEvents.front();
-                    auto* responseMsg = reinterpret_cast<TResponseMessage*>(
-                        re->sg_list[0].addr);
-                    Zero(*responseMsg);
-                    InitMessageHeader(responseMsg);
-                    responseMsg->ReqId = testContext->ReqIds.front();
-
-                    testContext->ReqIds.pop_front();
-                    testContext->RecvEvents.pop_front();
-                    testContext->ProcessedRecvEvents.push_back(re);
-                    testContext->CompletionHandle.Set();
-                    break;
-                }
-            }
-        }
-    };
-
     struct TCase
     {
         size_t RequestBytes;
@@ -1461,7 +1431,7 @@ TEST(TRdmaClientTest, ShouldNotSendEagerRequestsAboveServerLimit)
             request.ExtractResult(),
             MakeIntrusive<TCallContextBase>(0u));
 
-        respond();
+        RespondToRequest(testContext);
         ev.WaitT(clientConfig->MaxResponseDelay + 1s);
         ASSERT_TRUE(received);
         ASSERT_EQ(testCase.NumSge, sentSges.load());
@@ -1654,28 +1624,6 @@ TEST(TRdmaClientTest, ShouldBindOnlyResponseBufferForEagerRequests)
         }
     };
 
-    auto handleRequest = [&]()
-    {
-        while (true) {
-            with_lock (testContext->CompletionLock) {
-                if (testContext->RecvEvents && testContext->ReqIds) {
-                    auto* recv = testContext->RecvEvents.front();
-                    auto* response = reinterpret_cast<TResponseMessage*>(
-                        recv->sg_list[0].addr);
-                    Zero(*response);
-                    InitMessageHeader(response);
-                    response->ReqId = testContext->ReqIds.front();
-
-                    testContext->ReqIds.pop_front();
-                    testContext->RecvEvents.pop_front();
-                    testContext->ProcessedRecvEvents.push_back(recv);
-                    testContext->CompletionHandle.Set();
-                    break;
-                }
-            }
-        }
-    };
-
     auto counters = GetClientCounters(monitoring);
     auto waitForIdle = [&]()
     {
@@ -1711,7 +1659,7 @@ TEST(TRdmaClientTest, ShouldBindOnlyResponseBufferForEagerRequests)
     // eager request binds and invalidates the response buffer only
     auto response1 = std::make_shared<TResponse>();
     send(response1, 64_KB);
-    handleRequest();
+    RespondToRequest(testContext);
 
     ASSERT_TRUE(response1->Received.WaitT(clientConfig->MaxResponseDelay + 1s));
     // request duration is measured against the wall clock, so it can
@@ -1739,7 +1687,7 @@ TEST(TRdmaClientTest, ShouldBindOnlyResponseBufferForEagerRequests)
     ASSERT_EQ(1, destroyed);
 
     // complete request to drain the test transport
-    handleRequest();
+    RespondToRequest(testContext);
     waitForIdle();
 
     bound = 0;
@@ -1749,7 +1697,7 @@ TEST(TRdmaClientTest, ShouldBindOnlyResponseBufferForEagerRequests)
     // request above the eager limit binds both buffers
     auto response3 = std::make_shared<TResponse>();
     send(response3, 256_KB);
-    handleRequest();
+    RespondToRequest(testContext);
 
     ASSERT_TRUE(response3->Received.WaitT(clientConfig->MaxResponseDelay + 1s));
     if (response3->Status == RDMA_PROTO_OK) {
@@ -2731,24 +2679,7 @@ TEST(TRdmaClientTest, ShouldSendRequestsInline)
                 request.ExtractResult(),
                 MakeIntrusive<TCallContextBase>(0u));
 
-            while (true) {
-                auto guard = Guard(testContext->CompletionLock);
-
-                if (testContext->RecvEvents && testContext->ReqIds) {
-                    auto* re = testContext->RecvEvents.front();
-                    auto* responseMsg = reinterpret_cast<TResponseMessage*>(
-                        re->sg_list[0].addr);
-                    Zero(*responseMsg);
-                    InitMessageHeader(responseMsg);
-                    responseMsg->ReqId = testContext->ReqIds.front();
-
-                    testContext->ReqIds.pop_front();
-                    testContext->RecvEvents.pop_front();
-                    testContext->ProcessedRecvEvents.push_back(re);
-                    testContext->CompletionHandle.Set();
-                    break;
-                }
-            }
+            RespondToRequest(testContext);
 
             Y_ABORT_UNLESS(ev.WaitT(clientConfig->MaxResponseDelay + 1s));
 
@@ -2969,43 +2900,30 @@ TEST(TRdmaClientTest, ShouldReceiveEagerResponses)
     // alongside the message or not at all (as if written by RDMA_WRITE)
     auto respond = [&](ui32 responseBytes, TStringBuf eagerPayload)
     {
-        while (true) {
-            with_lock (testContext->CompletionLock) {
-                if (testContext->RecvEvents && testContext->ReqIds) {
-                    auto* re = testContext->RecvEvents.front();
-                    auto* responseMsg = reinterpret_cast<TResponseMessage*>(
-                        re->sg_list[0].addr);
-                    Zero(*responseMsg);
-                    InitMessageHeader(responseMsg);
-                    responseMsg->ReqId = testContext->ReqIds.front();
-                    responseMsg->ResponseBytes = responseBytes;
+        RespondToRequest(
+            testContext,
+            [&](ibv_recv_wr* recv, TResponseMessage* response)
+            {
+                response->ResponseBytes = responseBytes;
 
-                    if (eagerPayload) {
-                        memcpy(
-                            reinterpret_cast<char*>(re->sg_list[1].addr),
-                            eagerPayload.data(),
-                            eagerPayload.size());
-                    }
-
-                    const ui64 wrId = re->wr_id;
-                    const ui32 byteLen =
-                        sizeof(TResponseMessage) + eagerPayload.size();
-                    testContext->HandleCompletionEvent =
-                        [wrId, byteLen](ibv_wc* wc)
-                    {
-                        if (wc->opcode == IBV_WC_RECV && wc->wr_id == wrId) {
-                            wc->byte_len = byteLen;
-                        }
-                    };
-
-                    testContext->ReqIds.pop_front();
-                    testContext->RecvEvents.pop_front();
-                    testContext->ProcessedRecvEvents.push_back(re);
-                    testContext->CompletionHandle.Set();
-                    break;
+                if (eagerPayload) {
+                    memcpy(
+                        reinterpret_cast<char*>(recv->sg_list[1].addr),
+                        eagerPayload.data(),
+                        eagerPayload.size());
                 }
-            }
-        }
+
+                const ui64 wrId = recv->wr_id;
+                const ui32 byteLen =
+                    sizeof(TResponseMessage) + eagerPayload.size();
+                testContext->HandleCompletionEvent =
+                    [wrId, byteLen](ibv_wc* wc)
+                {
+                    if (wc->opcode == IBV_WC_RECV && wc->wr_id == wrId) {
+                        wc->byte_len = byteLen;
+                    }
+                };
+            });
     };
 
     struct TResponse
@@ -3181,19 +3099,13 @@ TEST(TRdmaClientTest, ShouldDisconnectOnMalformedEagerResponse)
             request.ExtractResult(),
             MakeIntrusive<TCallContextBase>(0u));
 
-        while (true) {
-            auto guard = Guard(testContext->CompletionLock);
+        RespondToRequest(
+            testContext,
+            [&](ibv_recv_wr* recv, TResponseMessage* response)
+            {
+                response->ResponseBytes = testCase.ResponseBytes;
 
-            if (testContext->RecvEvents && testContext->ReqIds) {
-                auto* re = testContext->RecvEvents.front();
-                auto* responseMsg =
-                    reinterpret_cast<TResponseMessage*>(re->sg_list[0].addr);
-                Zero(*responseMsg);
-                InitMessageHeader(responseMsg);
-                responseMsg->ReqId = testContext->ReqIds.front();
-                responseMsg->ResponseBytes = testCase.ResponseBytes;
-
-                const ui64 wrId = re->wr_id;
+                const ui64 wrId = recv->wr_id;
                 const ui32 byteLen = testCase.ByteLen;
                 testContext->HandleCompletionEvent =
                     [wrId, byteLen](ibv_wc* wc)
@@ -3202,14 +3114,7 @@ TEST(TRdmaClientTest, ShouldDisconnectOnMalformedEagerResponse)
                         wc->byte_len = byteLen;
                     }
                 };
-
-                testContext->ReqIds.pop_front();
-                testContext->RecvEvents.pop_front();
-                testContext->ProcessedRecvEvents.push_back(re);
-                testContext->CompletionHandle.Set();
-                break;
-            }
-        }
+            });
 
         while (handler->GetEvents().size() < 2) {
             SpinLockPause();
@@ -3348,24 +3253,7 @@ TEST(TRdmaClientTest, ShouldNotBindResponseBufferForEagerResponses)
             request.ExtractResult(),
             MakeIntrusive<TCallContextBase>(0u));
 
-        while (true) {
-            auto guard = Guard(testContext->CompletionLock);
-
-            if (testContext->RecvEvents && testContext->ReqIds) {
-                auto* recv = testContext->RecvEvents.front();
-                auto* responseMsg =
-                    reinterpret_cast<TResponseMessage*>(recv->sg_list[0].addr);
-                Zero(*responseMsg);
-                InitMessageHeader(responseMsg);
-                responseMsg->ReqId = testContext->ReqIds.front();
-
-                testContext->ReqIds.pop_front();
-                testContext->RecvEvents.pop_front();
-                testContext->ProcessedRecvEvents.push_back(recv);
-                testContext->CompletionHandle.Set();
-                break;
-            }
-        }
+        RespondToRequest(testContext);
 
         ASSERT_TRUE(
             response->Received.WaitT(clientConfig->MaxResponseDelay + 1s));
@@ -3617,21 +3505,20 @@ void CountReusesOfAbortedRequestId(
         responseMsg->ReqId = reqId;
 
         testContext->ProcessedRecvEvents.push_back(recv);
-        testContext->CompletionHandle.Set();
     };
 
     // the request is sent and aborted, there is no response to it so far
 
     const ui64 clientReqId = send();
 
+    while (testContext->PostSendCounter.load() != 1) {
+        SpinLockPause();
+    }
+
     ui32 reqId = 0;
-    while (!reqId) {
-        with_lock (testContext->CompletionLock) {
-            if (testContext->ReqIds) {
-                reqId = testContext->ReqIds.front();
-                testContext->ReqIds.pop_front();
-            }
-        }
+    with_lock (testContext->CompletionLock) {
+        reqId = testContext->ReqIds.front();
+        testContext->ReqIds.pop_front();
     }
 
     endpoint->CancelRequest(clientReqId);
@@ -3643,6 +3530,7 @@ void CountReusesOfAbortedRequestId(
     auto execute = [&](size_t count)
     {
         const size_t done = completed.load();
+        const size_t posted = testContext->PostSendCounter.load();
 
         for (size_t sent = 0; sent < count;) {
             const size_t batch = Min<size_t>(100, count - sent);
@@ -3651,16 +3539,22 @@ void CountReusesOfAbortedRequestId(
             }
             sent += batch;
 
-            while (completed.load() != done + sent) {
-                with_lock (testContext->CompletionLock) {
-                    while (testContext->RecvEvents && testContext->ReqIds) {
-                        auto* recv = testContext->RecvEvents.front();
-                        testContext->RecvEvents.pop_front();
+            while (testContext->PostSendCounter.load() != posted + sent) {
+                SpinLockPause();
+            }
 
-                        respond(recv, testContext->ReqIds.front());
-                        testContext->ReqIds.pop_front();
-                    }
+            with_lock (testContext->CompletionLock) {
+                while (testContext->RecvEvents && testContext->ReqIds) {
+                    auto* recv = testContext->RecvEvents.front();
+                    testContext->RecvEvents.pop_front();
+
+                    respond(recv, testContext->ReqIds.front());
+                    testContext->ReqIds.pop_front();
                 }
+            }
+            testContext->CompletionHandle.Set();
+
+            while (completed.load() != done + sent) {
                 SpinLockPause();
             }
         }
@@ -3680,6 +3574,7 @@ void CountReusesOfAbortedRequestId(
             break;
         }
     }
+    testContext->CompletionHandle.Set();
 
     execute(RDMA_MAX_REQID + 100);
     ASSERT_EQ(reusesAfterResponse, reuses.load());
@@ -3711,7 +3606,6 @@ void AbortTooManyRequests(ui32 maxEagerResponseBytes, bool disconnected)
     auto testContext = MakeIntrusive<NVerbs::TTestContext>();
     testContext->AllowConnect = true;
 
-    std::atomic<size_t> posted = 0;
     std::atomic<size_t> failed = 0;
 
     auto verbs = NVerbs::CreateTestVerbs(testContext);
@@ -3744,7 +3638,6 @@ void AbortTooManyRequests(ui32 maxEagerResponseBytes, bool disconnected)
     testContext->PostSend = [&](ibv_qp* qp, ibv_send_wr* wr)
     {
         PostSend<TRequestMessage>(testContext, qp, wr);
-        ++posted;
     };
 
     auto handler = std::make_shared<TClientHandler>();
@@ -3771,7 +3664,7 @@ void AbortTooManyRequests(ui32 maxEagerResponseBytes, bool disconnected)
                 MakeIntrusive<TCallContextBase>(0u)));
         }
 
-        while (posted.load() != aborted + batch) {
+        while (testContext->PostSendCounter.load() != aborted + batch) {
             SpinLockPause();
         }
 
@@ -3866,11 +3759,8 @@ TEST(TRdmaClientTest, ShouldNotKeepIdsOfRequestsAbortedOnDisconnect)
             MakeIntrusive<TCallContextBase>(0u));
     }
 
-    while (true) {
-        auto guard = Guard(testContext->CompletionLock);
-        if (testContext->ReqIds.size() == requests) {
-            break;
-        }
+    while (testContext->PostSendCounter.load() != requests) {
+        SpinLockPause();
     }
 
     // there are no responses, the requests are aborted with the connection
