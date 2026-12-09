@@ -8,6 +8,7 @@
 #include <cloud/blockstore/libs/storage/core/public.h>
 #include <cloud/blockstore/libs/storage/model/channel_data_kind.h>
 #include <cloud/blockstore/libs/storage/testlib/disk_registry_proxy_mock.h>
+#include <cloud/blockstore/libs/storage/testlib/test_runtime.h>
 
 #include <cloud/storage/core/libs/common/helpers.h>
 #include <cloud/storage/core/libs/common/media.h>
@@ -1984,6 +1985,106 @@ Y_UNIT_TEST_SUITE(TServiceCreateVolumeTest)
                     "Encrypted overlay disks are not supported"),
                 response->GetErrorReason());
         }
+    }
+
+    // Check that a dynamic configuration update preserves the configuration of
+    // an ongoing volume creation and takes effect for the next request.
+    Y_UNIT_TEST(ShouldUseConsistentConfigThroughoutVolumeCreation)
+    {
+        // Enable HDD conversion and automatic encryption for the first request.
+        TTestEnv env;
+        NProto::TStorageServiceConfig config;
+        config.SetRootKmsEncryptionForDiskRegistryBasedDisksEnabled(true);
+        NProto::TFeaturesConfig featuresConfig;
+        auto* feature = featuresConfig.AddFeatures();
+        feature->SetName("UseNonReplicatedHDDInsteadOfReplicated");
+        feature->MutableWhitelist()->AddFolderIds("encrypted-folder");
+
+        auto storageConfig = std::make_shared<TStorageConfig>(
+            *CreateTestStorageConfig(config, featuresConfig));
+        env.CreateSubDomain("nbs");
+        const auto nodeIdx = env.CreateBlockStoreNode(
+            "nbs",
+            storageConfig,
+            CreateTestDiagnosticsConfig());
+        auto& runtime = env.GetRuntime();
+        TServiceClient service(runtime, nodeIdx);
+
+        // Create the base disk before observing the overlay creation.
+        service.CreateVolume(
+            "baseDisk",
+            93_GB / DefaultBlockSize,
+            DefaultBlockSize,
+            TString(),
+            TString(),
+            NCloud::NProto::STORAGE_MEDIA_SSD);
+
+        // Disable both settings after the request selects its media kind and
+        // before the child actor checks the encryption policy.
+        bool configUpdated = false;
+        auto observer = runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                        TEvSSProxy::EvDescribeVolumeResponse &&
+                    !configUpdated)
+                {
+                    auto newConfig =
+                        std::make_shared<NProto::TStorageServiceConfig>(
+                            *storageConfig->GetStorageConfigProto());
+                    newConfig
+                        ->SetRootKmsEncryptionForDiskRegistryBasedDisksEnabled(
+                            false);
+                    storageConfig->SetRwStorageAndFeaturesConfig(
+                        std::move(newConfig),
+                        std::make_shared<NFeatures::TFeaturesConfig>(
+                            NProto::TFeaturesConfig()));
+                    configUpdated = true;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        // Use the base disk lookup to separate media selection from encryption.
+        auto request = service.CreateCreateVolumeRequest(
+            "overlay",
+            93_GB / DefaultBlockSize,
+            DefaultBlockSize,
+            "encrypted-folder",
+            TString(),
+            NCloud::NProto::STORAGE_MEDIA_HDD);
+        request->Record.SetBaseDiskId("baseDisk");
+        request->Record.SetBaseDiskCheckpointId("baseDiskCheckpointId");
+        service.SendRequest(MakeStorageServiceId(), std::move(request));
+        auto response = service.RecvCreateVolumeResponse();
+        runtime.SetObserverFunc(std::move(observer));
+
+        // Keep the original policy, which rejects encrypted overlay disks.
+        UNIT_ASSERT(configUpdated);
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_NOT_IMPLEMENTED,
+            response->GetStatus(),
+            response->GetErrorReason());
+        UNIT_ASSERT_C(
+            response->GetErrorReason().Contains(
+                "Encrypted overlay disks are not supported"),
+            response->GetErrorReason());
+
+        // Apply the updated rules and storage values to the next request.
+        service.CreateVolume(
+            "after-update",
+            93_GB / DefaultBlockSize,
+            DefaultBlockSize,
+            "encrypted-folder",
+            TString(),
+            NCloud::NProto::STORAGE_MEDIA_HDD);
+        auto description = service.DescribeVolume("after-update");
+        const auto& volume = description->Record.GetVolume();
+        UNIT_ASSERT_VALUES_EQUAL(
+            NCloud::NProto::STORAGE_MEDIA_HDD,
+            volume.GetStorageMediaKind());
+        UNIT_ASSERT_EQUAL(
+            NProto::NO_ENCRYPTION,
+            volume.GetEncryptionDesc().GetMode());
     }
 
     Y_UNIT_TEST(ShouldSetVhostDiscardEnabledFlagCorrectlyWhenCreateVolume)
