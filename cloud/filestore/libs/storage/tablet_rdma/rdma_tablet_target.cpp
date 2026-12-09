@@ -100,6 +100,12 @@ NProto::TRdmaEndpoint GetRdmaTabletEndpoint(const NProto::TRdmaConfig& config)
 {
     auto endpoint = config.GetTarget().GetEndpoint();
 
+    auto address =
+        FindInterfaceAddress(config.GetServer().GetSourceInterface());
+    if (address) {
+        endpoint.SetHost(std::move(address));
+    }
+
     const auto& host = endpoint.GetHost();
     if (!host || IsWildcardIP(host)) {
         endpoint.SetHost(FQDNHostName());

@@ -27,4 +27,13 @@ TEST(TIpAddressTest, ShouldDetectWildcardIP)
     }
 }
 
+TEST(TIpAddressTest, ShouldFindInterfaceAddress)
+{
+    EXPECT_EQ("", FindInterfaceAddress(""));
+    EXPECT_EQ("", FindInterfaceAddress("no-such-interface"));
+
+    const auto address = FindInterfaceAddress("lo");
+    EXPECT_TRUE(address == "127.0.0.1" || address == "::1") << address;
+}
+
 }   // namespace NCloud

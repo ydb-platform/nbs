@@ -18,7 +18,9 @@ namespace NCloud::NFileStore::NStorage {
 /**
  * Returns the endpoint that the clients connect to in order to reach the
  * target created from the same config: the listen port, and the listen
- * address unless it is a wildcard one - then the host name of the node.
+ * address unless it is a wildcard one - then the host name of the node. If
+ * the source interface of the RDMA server is set, the server listens on the
+ * address of that interface, so that address is returned instead.
  */
 NProto::TRdmaEndpoint GetRdmaTabletEndpoint(const NProto::TRdmaConfig& config);
 
