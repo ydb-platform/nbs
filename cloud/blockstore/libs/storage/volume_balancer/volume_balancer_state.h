@@ -155,6 +155,8 @@ private:
 
     std::optional<TDuration> CalculateCostPerIO(
         const NProto::TVolumeBalancerDiskStats& stats) const;
+
+    bool SuppessPushBasedOnLoad() const;
 };
 
 }   // namespace NCloud::NBlockStore::NStorage

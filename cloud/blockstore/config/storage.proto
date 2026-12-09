@@ -1725,7 +1725,13 @@ message TStorageServiceConfig
     // Number of ranges to process in a single mixed-block-count compaction run.
     optional uint32 MixedBlocksCountCompactionRangeCountPerRun = 534 [(NMarkers.AllowRuntimeUpdate) = true];
 
-    reserved 535, 536;
+    // Suppress volume push-preemption based on the ratio of the locally bound
+    // volumes load relative to the hive managed volumes load.
+    optional bool VolumeBalancerSkipPushBasedOnLoad = 535;
+
+    // If the percentage of locally bound volumes load relative to total load is
+    // lower than this value, the push-preemption will be suppressed.
+    optional uint32 VolumeBalancerMinLoadPercentage = 536;
 
     // Track concurrent writes when updating compaction range statistics.
     optional bool CompactionStatsTrackerEnabled = 537 [(NMarkers.AllowRuntimeUpdate) = true];
