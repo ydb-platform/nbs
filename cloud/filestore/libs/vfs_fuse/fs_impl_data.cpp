@@ -1243,10 +1243,17 @@ void TFileSystem::FSyncDir(
     auto future = fsyncQueueFuture;
 
     if (WriteBackCache) {
-        // Wait for cached writes for ordering. A flush error may come from an
-        // unrelated inode and must not prevent syncing this directory.
-        future = WriteBackCache.FlushAllData().Apply(
-            [fsyncQueueFuture](const auto&) { return fsyncQueueFuture; });
+        // Cached writes can change file metadata such as size. Flush them
+        // before syncing the directory.
+        // The cache does not track which directories contain the files it
+        // caches, so flush all cached writes.
+        // An error from an unrelated file is preferable to reporting success
+        // when a write to a file in this directory failed to flush.
+        // During normal operation, failed writes stay cached for retry as long
+        // as a live handle for the inode can still observe a flush error.
+        future = WaitForFSyncQueueAndCacheFlush(
+            fsyncQueueFuture,
+            WriteBackCache.FlushAllData());
     }
 
     future.Subscribe(std::move(waitCallback));

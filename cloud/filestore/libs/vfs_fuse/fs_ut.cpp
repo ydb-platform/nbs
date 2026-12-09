@@ -8493,15 +8493,16 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         const ui64 DirNodeId = NodeId + 2;
         checkFsyncError(DirNodeId, static_cast<ui64>(-1), false /* datasync */);
 
-        // An unrelated flush failure does not block directory sync.
+        // FSyncDir reports flush failures across inodes.
         auto dirHandle = bootstrap.Fuse->SendRequest<TOpenDirRequest>(DirNodeId);
         const ui64 dirHandleId = dirHandle.GetValue(WaitTimeout);
-        auto fsyncDir = bootstrap.Fuse->SendRequest<TFsyncDirRequest>(
+        auto fsyncDir = std::make_shared<TFsyncDirRequest>(
             DirNodeId,
             dirHandleId,
             false /* datasync */);
-        UNIT_ASSERT_NO_EXCEPTION(fsyncDir.GetValue(WaitTimeout));
-        UNIT_ASSERT_VALUES_EQUAL(1, fsyncDirCalled.load());
+        UNIT_ASSERT(bootstrap.Fuse->SendRequest(fsyncDir).Wait(WaitTimeout));
+        UNIT_ASSERT_VALUES_EQUAL(-EIO, fsyncDir->Out->Header.error);
+        UNIT_ASSERT_VALUES_EQUAL(0, fsyncDirCalled.load());
 
         auto releaseDir = bootstrap.Fuse->SendRequest<TReleaseDirRequest>(
             DirNodeId,
