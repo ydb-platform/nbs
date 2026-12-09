@@ -88,7 +88,7 @@ Y_UNIT_TEST_SUITE(TFeaturesConfigSectionTest)
                 /*extraParameters=*/{})
                 .Config;
         const auto& runtimeFeatures =
-            *config->GetPublishedStorageConfig()->GetFeaturesConfig();
+            *config->GetStorageConfig()->GetFeaturesConfig();
 
         UNIT_ASSERT_VALUES_EQUAL(
             result.GetFeatures().SerializeAsString(),

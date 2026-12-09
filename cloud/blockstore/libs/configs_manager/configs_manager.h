@@ -65,7 +65,7 @@ struct TConfigsManagerArgs
     TString StartupRejectedSectionsReason;
 
     // Live storage configuration updated in runtime; non-null.
-    NStorage::TStorageConfigMutablePtr StorageConfig;
+    NStorage::TStorageConfigMutablePtr LiveStorageConfig;
 
     // The dispatcher override; zero selects the node-local service.
     // Required for tests

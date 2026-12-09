@@ -22,15 +22,14 @@ public:
         const NProto::TBlockstoreConfig& config,
         NFeatures::TFeaturesConfigPtr featuresConfig,
         NStorage::TStorageServiceConfigPtr storageServiceConfig,
-        NStorage::TStorageConfigPtr storageConfig,
+        NStorage::TStorageConfigPtr liveStorageConfig,
         NStorage::TDiskAgentConfigPtr diskAgentConfig);
 
     const NServer::TServerAppConfigPtr& GetServerConfig() const override;
 
-    const NStorage::TStorageConfigPtr&
-    GetPublishedStorageConfig() const override;
-
     const NStorage::TStorageConfigPtr& GetStorageConfig() const override;
+
+    const NStorage::TStorageConfigPtr& GetLiveStorageConfig() const override;
 
     const TDiagnosticsConfigPtr& GetDiagnosticsConfig() const override;
 
@@ -71,8 +70,8 @@ public:
 
 private:
     const NServer::TServerAppConfigPtr ServerConfig;
-    const NStorage::TStorageConfigPtr PublishedStorageConfig;
     const NStorage::TStorageConfigPtr StorageConfig;
+    const NStorage::TStorageConfigPtr LiveStorageConfig;
     const TDiagnosticsConfigPtr DiagnosticsConfig;
     const NDiscovery::TDiscoveryConfigPtr DiscoveryServiceConfig;
     const NClient::TClientAppConfigPtr EndpointConfig;
@@ -96,15 +95,15 @@ TBlockstoreConfigImpl::TBlockstoreConfigImpl(
     const NProto::TBlockstoreConfig& config,
     NFeatures::TFeaturesConfigPtr featuresConfig,
     NStorage::TStorageServiceConfigPtr storageServiceConfig,
-    NStorage::TStorageConfigPtr storageConfig,
+    NStorage::TStorageConfigPtr liveStorageConfig,
     NStorage::TDiskAgentConfigPtr diskAgentConfig)
     : ServerConfig(
           std::make_shared<NServer::TServerAppConfig>(config.GetServer()))
-    , PublishedStorageConfig(std::make_shared<NStorage::TStorageConfig>(
+    , StorageConfig(std::make_shared<NStorage::TStorageConfig>(
           *storageServiceConfig,
           std::move(featuresConfig),
           nullptr))
-    , StorageConfig(std::move(storageConfig))
+    , LiveStorageConfig(std::move(liveStorageConfig))
     , DiagnosticsConfig(
           std::make_shared<TDiagnosticsConfig>(config.GetDiagnostics()))
     , DiscoveryServiceConfig(
@@ -139,8 +138,8 @@ TBlockstoreConfigImpl::TBlockstoreConfigImpl(
           std::make_shared<NProto::TVolumeThrottlingServiceConfig>(
               config.GetVolumeThrottling()))
 {
-    Y_ABORT_UNLESS(PublishedStorageConfig->GetFeaturesConfig());
-    Y_ABORT_UNLESS(StorageConfig);
+    Y_ABORT_UNLESS(StorageConfig->GetFeaturesConfig());
+    Y_ABORT_UNLESS(LiveStorageConfig);
     Y_ABORT_UNLESS(DiskAgentConfig);
 }
 
@@ -151,15 +150,15 @@ TBlockstoreConfigImpl::GetServerConfig() const
 }
 
 const NStorage::TStorageConfigPtr&
-TBlockstoreConfigImpl::GetPublishedStorageConfig() const
-{
-    return PublishedStorageConfig;
-}
-
-const NStorage::TStorageConfigPtr&
 TBlockstoreConfigImpl::GetStorageConfig() const
 {
     return StorageConfig;
+}
+
+const NStorage::TStorageConfigPtr&
+TBlockstoreConfigImpl::GetLiveStorageConfig() const
+{
+    return LiveStorageConfig;
 }
 
 const TDiagnosticsConfigPtr& TBlockstoreConfigImpl::GetDiagnosticsConfig() const
@@ -419,7 +418,7 @@ TBlockstoreConfigBuildResult MakeBlockstoreConfig(
         config.GetStorageService(),
         featuresConfig,
         std::move(controls));
-    auto storageServiceConfig = storageConfig->GetRwStorageConfigProto();
+    auto storageServiceConfig = storageConfig->GetStorageConfigProto();
     auto diskAgentConfig = std::make_shared<NStorage::TDiskAgentConfig>(
         config.GetDiskAgent(),
         std::move(extraParameters.DiskAgent.Rack),
@@ -443,11 +442,10 @@ TBlockstoreConfigBuildResult MakeBlockstoreConfig(
 {
     auto featuresConfig =
         std::make_shared<NFeatures::TFeaturesConfig>(config.GetFeatures());
-    auto storageConfigCopy = std::make_shared<NStorage::TStorageConfig>(
-        *storageConfig.GetRwStorageConfigProto(),
-        featuresConfig,
-        storageConfig.GetControls());
-    auto rawStorage = storageConfigCopy->GetRwStorageConfigProto();
+    auto storageConfigCopy =
+        std::make_shared<NStorage::TStorageConfig>(storageConfig);
+    storageConfigCopy->SetFeaturesConfig(featuresConfig);
+    auto rawStorage = storageConfigCopy->GetStorageConfigProto();
     auto diskAgentConfigCopy =
         std::make_shared<NStorage::TDiskAgentConfig>(diskAgentConfig);
 

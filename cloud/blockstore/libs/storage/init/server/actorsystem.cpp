@@ -139,7 +139,7 @@ public:
         const TAppData* appData) override
     {
         const auto config = Args.StartupBlockstoreConfig;
-        const auto storageConfig = config->GetStorageConfig();
+        const auto storageConfig = config->GetLiveStorageConfig();
 
         storageConfig->GetControls()->Register(*appData->Icb);
 
@@ -165,7 +165,7 @@ public:
                             Args.StartupDynamicConfigNormalizationDiagnostics,
                         .StartupRejectedSectionsReason =
                             Args.StartupRejectedSectionsReason,
-                        .StorageConfig = Args.RuntimeStorageConfig,
+                        .LiveStorageConfig = Args.LiveStorageConfig,
                     }),
                     TMailboxType::Revolving,
                     appData->UserPoolId));
@@ -675,7 +675,7 @@ IActorSystemPtr CreateActorSystem(const TServerActorSystemArgs& sArgs)
         initializers.AddServiceInitializer(new TCustomLocalServiceInitializer(
             *sArgs.AppConfig,
             sArgs.Logging,
-            sArgs.StartupBlockstoreConfig->GetStorageConfig(),
+            sArgs.StartupBlockstoreConfig->GetLiveStorageConfig(),
             sArgs.StartupBlockstoreConfig->GetDiagnosticsConfig(),
             sArgs.ProfileLog,
             sArgs.BlockDigestGeneratorFactory,

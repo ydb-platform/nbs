@@ -4,11 +4,8 @@ TStorageConfig combines two configuration parts:
   - StorageServiceConfig
   - Features
 
-Runtime updates to Features and StorageServiceConfig are independent.
-
-An instance can be created with its own StorageServiceConfig RO/RW values while
-sharing Features and ICB controls with another instance.
-RW value updates affect only the instance being updated.
+Runtime updates can replace Features, StorageServiceConfig, or both together.
+Instances may share ICB controls.
 
 Within this module, "raw values" are parameter values from proto fields, or
 compiled defaults for absent fields. They do not include ICB overrides.
@@ -18,7 +15,7 @@ StorageServiceConfig
 
 The StorageServiceConfig part uses four layers:
   - Compiled defaults: module-defined values for absent proto fields.
-  - RO config: immutable construction-time proto used by RO getters.
+  - RO config: construction-time proto used by RO getters.
   - RW config supports runtime updates and contains:
     - atomic raw values used by RW getters
     - the RW proto, copied from the input proto
@@ -64,15 +61,37 @@ Runtime updates and raw proto access work as follows:
 Features
 --------
 
-Feature rules are replaced with SetFeaturesConfig() for all instances
-sharing same Features.
+Feature rules are replaced with SetFeaturesConfig().
 
-Feature lookups require non-null rules. Each lookup retains one immutable
-rules object until it finishes. A lookup already in progress may finish using
+Feature lookups require non-null rules. Each lookup retains the rules object
+until it finishes. A lookup already in progress may finish using
 the previous rules after a runtime update.
 
-Internally, shared Features use a THotSwap shared between instances to replace
-the rules atomically.
+Internally, Features use a THotSwap to replace the rules atomically.
+
+Consistent configuration
+------------------------
+
+A consistent configuration is a set of storage raw values and feature rules
+that describe one complete configuration state. It does not mix values from
+before and after a joint Storage and Features configuration update via
+SetRwStorageAndFeaturesConfig().
+
+USE a consistent configuration when a decision depends on multiple
+configuration values, whether they come from Storage, Features, or both.
+Read all related values from the same returned configuration to avoid mixing
+raw storage values and feature rules from different configuration states.
+
+For example, functionality may be enabled by either a storage flag or a
+feature rule. Updating their values from {true, false} to {false, true}
+keeps it enabled. Reading the two parts from different states may produce
+{false, false} or {true, true}, neither of which was configured.
+The {false, false} combination would incorrectly disable the functionality.
+
+Consistent configurations share the source's live ICB controls. Their getters
+continue to reflect ICB overrides.
+
+Access to a consistent configuration is provided via GetConsistentConfig().
 
 *******************************************************************************/
 
@@ -186,11 +205,9 @@ private:
 ////////////////////////////////////////////////////////////////////////////////
 
 // Storage configuration with:
-//  - construction-time RO values owned by this instance
-//  - atomic raw RW values owned by this instance;
-//    their updates affect only this instance
-//  - feature rules that may be shared between instances;
-//    their updates are visible to every instance sharing them
+//  - construction-time RO values
+//  - atomic raw RW values
+//  - feature rules
 //  - ICB controls that may be shared between instances;
 //    their updates are visible to every instance sharing them
 class TStorageConfig
@@ -198,6 +215,8 @@ class TStorageConfig
 private:
     struct TImpl;
     std::unique_ptr<TImpl> Impl;
+
+    explicit TStorageConfig(std::unique_ptr<TImpl> impl);
 
     [[nodiscard]] const TStorageConfigControls::TImpl* ControlsImpl() const;
 
@@ -251,17 +270,16 @@ public:
 
     // Create a config with:
     //  - RO and RW values from 'storageServiceConfig'
-    //  - feature rules shared with 'other'
+    //  - feature rules from 'other'
     //  - ICB controls shared with 'other'
     TStorageConfig(
         const TStorageConfig& other,
         TStorageServiceConfigPtr storageServiceConfig);
 
     // Create a config with:
-    //  - RO and RW values from 'other.GetRwStorageConfigProto()'
-    //  - feature rules shared with 'other'
+    //  - RO and RW values from 'other'
+    //  - feature rules from 'other'
     //  - ICB controls shared with 'other'
-    // RO values may differ from those returned by the RO getters of 'other'.
     TStorageConfig(const TStorageConfig& other);
 
     TStorageConfig& operator=(const TStorageConfig&) = delete;
@@ -277,7 +295,7 @@ public:
     // See TStorageConfigControls::UpdateDefaults().
     void UpdateControlsDefaults() const;
 
-    // Replace feature rules for all instances using the same shared Features.
+    // Replace feature rules and update the consistent configuration.
     void SetFeaturesConfig(NFeatures::TFeaturesConfigPtr featuresConfig);
 
     // Return an owning pointer to the current feature rules.
@@ -289,15 +307,38 @@ public:
     // different RO values. Concurrent updates are serialized.
     void SetRwStorageConfig(TStorageServiceConfigPtr config);
 
-    // Apply 'patch' to the RW proto of 'config'.
+    // Replace raw RW values and feature rules together.
+    // Preserve construction-time RO values and publish a consistent
+    // configuration only after both parts are ready.
+    void SetRwStorageAndFeaturesConfig(
+        TStorageServiceConfigPtr config,
+        NFeatures::TFeaturesConfigPtr featuresConfig);
+
+    // Return the stored consistent configuration with fixed raw storage
+    // values and feature rules.
+    //
+    //  - Keep the same live ICB controls, including nullptr if disabled.
+    //  - Return the same instance when called on a configuration previously
+    //    returned by this method.
+    //
+    // NOTE:
+    // Read related storage settings and feature rules from the same returned
+    // configuration. Separate calls may return different configuration states.
+    [[nodiscard]] TStorageConfigPtr GetConsistentConfig() const;
+
+    // Apply 'patch' to the current raw configuration of 'config'.
     // 'config' is returned if the proto is unchanged. Otherwise a new instance
-    // is created from the patched proto, with feature rules and ICB controls
-    // shared with 'config'.
+    // is created from the patched proto, retaining the current feature rules
+    // and sharing ICB controls with 'config'.
     [[nodiscard]] static TStorageConfigPtr Merge(
         TStorageConfigPtr config,
         const NProto::TStorageServiceConfig& patch);
 
-    [[nodiscard]] TValueByName GetValueByName(const TString& name) const;
+    // Return the actual raw proto:
+    //  - construction-time RO fields
+    //  - current RW fields
+    // Preserve field presence and exclude ICB overrides.
+    [[nodiscard]] TStorageServiceConfigPtr GetStorageConfigProto() const;
 
     // Return the RO proto.
     // Input fields and their presence are preserved from construction.
@@ -310,11 +351,13 @@ public:
     // returned pointers are held.
     [[nodiscard]] TStorageServiceConfigPtr GetRwStorageConfigProto() const;
 
-    // Return a copy of the RW proto with current applicable ICB
-    // overrides set (even for absent proto fields). Return the RW proto copy
+    // Return a copy of the raw proto with current applicable ICB
+    // overrides set (even for absent proto fields). Return the raw proto copy
     // unchanged if ICB is disabled.
     [[nodiscard]] NProto::TStorageServiceConfig
     GetEffectiveStorageConfigProto() const;
+
+    [[nodiscard]] TValueByName GetValueByName(const TString& name) const;
 
     TString GetSchemeShardDir() const;
     [[nodiscard]] ui32 GetListVolumesConcurrency() const;

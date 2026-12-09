@@ -246,7 +246,7 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
         UNIT_ASSERT(!config->GetDiskAgentConfig()->GetEnabled());
         UNIT_ASSERT_VALUES_EQUAL(
             "/static",
-            config->GetStorageConfig()->GetSchemeShardDir());
+            config->GetLiveStorageConfig()->GetSchemeShardDir());
         // Keep normalization and merging isolated from both source messages.
         UNIT_ASSERT_VALUES_EQUAL(staticBytes, staticConfig.SerializeAsString());
         UNIT_ASSERT_VALUES_EQUAL(
@@ -319,14 +319,14 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
             diagnostics);
 
         // Keep host restrictions and startup-only values in the ready adapters.
-        const auto& storage = *config->GetStorageConfig();
-        UNIT_ASSERT_EQUAL(sharedStorageConfig, config->GetStorageConfig());
+        const auto& storage = *config->GetLiveStorageConfig();
+        UNIT_ASSERT_EQUAL(sharedStorageConfig, config->GetLiveStorageConfig());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            config->GetPublishedStorageConfig()->GetCleanupThreshold());
+            config->GetStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            sharedStorageConfig->GetRwStorageConfigProto()
+            sharedStorageConfig->GetStorageConfigProto()
                 ->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(20, storage.GetListVolumesConcurrency());
         UNIT_ASSERT_VALUES_EQUAL("/static", storage.GetSchemeShardDir());
@@ -379,10 +379,10 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
             diagnostics);
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            removed->GetPublishedStorageConfig()->GetCleanupThreshold());
+            removed->GetStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             20,
-            removed->GetStorageConfig()->GetListVolumesConcurrency());
+            removed->GetLiveStorageConfig()->GetListVolumesConcurrency());
         UNIT_ASSERT_VALUES_EQUAL(1, diagnostics.IgnoredPaths.size());
         UNIT_ASSERT_VALUES_EQUAL(200, control.GetDefault());
         UNIT_ASSERT_VALUES_EQUAL(400, static_cast<i64>(control));
@@ -406,10 +406,10 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
             diagnostics);
 
         // Keep filtered values and prefer StaticOnly for the shared path.
-        const auto& rebuiltStorage = *rebuilt->GetStorageConfig();
+        const auto& rebuiltStorage = *rebuilt->GetLiveStorageConfig();
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            rebuilt->GetPublishedStorageConfig()->GetCleanupThreshold());
+            rebuilt->GetStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL("/old", rebuiltStorage.GetSchemeShardDir());
         UNIT_ASSERT_VALUES_EQUAL(5, diagnostics.IgnoredPaths.size());
         UNIT_ASSERT(
@@ -636,7 +636,7 @@ root_kms: {address: kms}
 
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            first->GetStorageConfig()->GetCleanupThreshold());
+            first->GetLiveStorageConfig()->GetCleanupThreshold());
 
         // Apply an ICB override and verify the effective proto.
         TAtomic previous = 0;
@@ -646,10 +646,10 @@ root_kms: {address: kms}
             previous));
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            first->GetStorageConfig()->GetCleanupThreshold());
+            first->GetLiveStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            first->GetStorageConfig()
+            first->GetLiveStorageConfig()
                 ->GetEffectiveStorageConfigProto()
                 .GetCleanupThreshold());
 
@@ -666,10 +666,10 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(100, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            second->GetStorageConfig()->GetCleanupThreshold());
+            second->GetLiveStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            second->GetStorageConfig()
+            second->GetLiveStorageConfig()
                 ->GetEffectiveStorageConfigProto()
                 .GetCleanupThreshold());
 
@@ -680,7 +680,7 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(100, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            currentConfig->GetStorageConfig()->GetCleanupThreshold());
+            currentConfig->GetLiveStorageConfig()->GetCleanupThreshold());
 
         // Change the override and verify that both configs use the shared
         // controls.
@@ -690,10 +690,10 @@ root_kms: {address: kms}
             previous));
         UNIT_ASSERT_VALUES_EQUAL(
             150,
-            first->GetStorageConfig()->GetCleanupThreshold());
+            first->GetLiveStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             150,
-            currentConfig->GetStorageConfig()->GetCleanupThreshold());
+            currentConfig->GetLiveStorageConfig()->GetCleanupThreshold());
 
         // Clear the override and read each config's own raw value.
         controlBoard.RestoreDefault("BlockStore_CleanupThreshold");
@@ -701,13 +701,13 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(nativeDefault, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            first->GetStorageConfig()->GetCleanupThreshold());
+            first->GetLiveStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            second->GetStorageConfig()->GetCleanupThreshold());
+            second->GetLiveStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            holder.Get()->GetStorageConfig()->GetCleanupThreshold());
+            holder.Get()->GetLiveStorageConfig()->GetCleanupThreshold());
 
         // Build without dynamic overrides and read the static configuration
         // value.
@@ -720,7 +720,7 @@ root_kms: {address: kms}
 
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            third->GetStorageConfig()->GetCleanupThreshold());
+            third->GetLiveStorageConfig()->GetCleanupThreshold());
     }
 
     // Supply Server and Diagnostics fields from both config layers. Check
@@ -778,6 +778,14 @@ root_kms: {address: kms}
             config.GetStorageService(),
             features,
             controls);
+
+        // Keep construction-time RO values when copying updated RW values.
+        auto updatedStorage = std::make_shared<NProto::TStorageServiceConfig>(
+            config.GetStorageService());
+        updatedStorage->SetSchemeShardDir("/ignored");
+        updatedStorage->SetCleanupThreshold(150);
+        storage->SetRwStorageConfig(std::move(updatedStorage));
+
         config.MutableStorageService()->SetCleanupThreshold(300);
         NKikimr::TControlBoard controlBoard;
         controls->Register(controlBoard);
@@ -794,7 +802,7 @@ root_kms: {address: kms}
             diskAgent).Config;
 
         const auto& publishedStorage =
-            blockstoreConfig->GetPublishedStorageConfig();
+            blockstoreConfig->GetStorageConfig();
         const auto publishedFeatures = publishedStorage->GetFeaturesConfig();
         UNIT_ASSERT(!publishedStorage->GetControls());
 
@@ -803,7 +811,7 @@ root_kms: {address: kms}
             publishedFeatures.get());
         UNIT_ASSERT_UNEQUAL(
             storage.get(),
-            blockstoreConfig->GetStorageConfig().get());
+            blockstoreConfig->GetLiveStorageConfig().get());
         UNIT_ASSERT_UNEQUAL(
             &diskAgent,
             blockstoreConfig->GetDiskAgentConfig().get());
@@ -829,11 +837,17 @@ root_kms: {address: kms}
             {},
             "config-feature"));
         UNIT_ASSERT_VALUES_EQUAL(
-            100,
-            blockstoreConfig->GetStorageConfig()->GetCleanupThreshold());
+            150,
+            blockstoreConfig->GetLiveStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
-            100,
+            150,
             publishedStorage->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "/Root",
+            blockstoreConfig->GetLiveStorageConfig()->GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "/Root",
+            publishedStorage->GetSchemeShardDir());
         UNIT_ASSERT_VALUES_EQUAL(
             "bootstrap-agent",
             blockstoreConfig->GetDiskAgentConfig()->GetAgentId());
@@ -851,11 +865,11 @@ root_kms: {address: kms}
             previous));
         UNIT_ASSERT_VALUES_EQUAL(200, storage->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
-            100,
+            150,
             publishedStorage->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            blockstoreConfig->GetStorageConfig()->GetCleanupThreshold());
+            blockstoreConfig->GetLiveStorageConfig()->GetCleanupThreshold());
     }
 
     // Store an owning pointer to a top-level configuration section and release
@@ -927,7 +941,8 @@ root_kms: {address: kms}
                     while (!stop.load()) {
                         const auto config = getter->Get();
                         if (config->GetServerConfig()->GetPort() !=
-                            config->GetStorageConfig()->GetCleanupThreshold())
+                            config->GetLiveStorageConfig()
+                                ->GetCleanupThreshold())
                         {
                             consistent.store(false);
                         }
@@ -951,10 +966,10 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(1, retained->GetServerConfig()->GetPort());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            retained->GetStorageConfig()->GetCleanupThreshold());
+            retained->GetLiveStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             99,
-            getter->Get()->GetStorageConfig()->GetCleanupThreshold());
+            getter->Get()->GetLiveStorageConfig()->GetCleanupThreshold());
     }
 
     // Check that updating one holder preserves the other holder's configuration
@@ -1041,7 +1056,7 @@ root_kms: {address: kms}
                                        controls,
                                        /*extraParameters=*/{})
                                        .Config;
-        initialConfig->GetStorageConfig()->UpdateControlsDefaults();
+        initialConfig->GetLiveStorageConfig()->UpdateControlsDefaults();
         TBlockstoreConfigHolder holder(initialConfig);
         NKikimr::TControlBoard controlBoard;
         controls->Register(controlBoard);
@@ -1058,7 +1073,7 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(500, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             500,
-            initialConfig->GetStorageConfig()->GetCleanupThreshold());
+            initialConfig->GetLiveStorageConfig()->GetCleanupThreshold());
 
         // Build a config with a new raw value without changing the ICB
         // controls.
@@ -1072,7 +1087,7 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(500, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             500,
-            newConfig->GetStorageConfig()->GetCleanupThreshold());
+            newConfig->GetLiveStorageConfig()->GetCleanupThreshold());
 
         // Publish new raw values without changing the shared ICB defaults or
         // override.
@@ -1082,35 +1097,35 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(500, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             500,
-            currentConfig->GetStorageConfig()->GetCleanupThreshold());
+            currentConfig->GetLiveStorageConfig()->GetCleanupThreshold());
 
         // Reset the override using the new raw value and preserve the old
         // config's fallback.
-        currentConfig->GetStorageConfig()->UpdateControlsDefaults();
+        currentConfig->GetLiveStorageConfig()->UpdateControlsDefaults();
         UNIT_ASSERT_VALUES_EQUAL(300, control.GetDefault());
         UNIT_ASSERT_VALUES_EQUAL(300, static_cast<i64>(control));
         UNIT_ASSERT(!controls->GetOverrideInfo("CleanupThreshold"));
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            currentConfig->GetStorageConfig()->GetCleanupThreshold());
+            currentConfig->GetLiveStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            initialConfig->GetStorageConfig()->GetCleanupThreshold());
+            initialConfig->GetLiveStorageConfig()->GetCleanupThreshold());
 
         // Preserve a new override when the raw configuration remains unchanged.
         UNIT_ASSERT(!controlBoard.SetValue(
             "BlockStore_CleanupThreshold",
             600,
             previous));
-        currentConfig->GetStorageConfig()->UpdateControlsDefaults();
+        currentConfig->GetLiveStorageConfig()->UpdateControlsDefaults();
         UNIT_ASSERT_VALUES_EQUAL(300, control.GetDefault());
         UNIT_ASSERT_VALUES_EQUAL(600, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             600,
-            currentConfig->GetStorageConfig()->GetCleanupThreshold());
+            currentConfig->GetLiveStorageConfig()->GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             600,
-            initialConfig->GetStorageConfig()->GetCleanupThreshold());
+            initialConfig->GetLiveStorageConfig()->GetCleanupThreshold());
     }
 
     // Verify that normalization reports only present fields removed from CMS,
