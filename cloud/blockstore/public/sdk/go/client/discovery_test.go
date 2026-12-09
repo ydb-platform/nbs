@@ -1455,7 +1455,7 @@ func (cluster *testCluster) newDiscoveryClient(
 		false,
 	)
 
-	discovery.(*discoveryClient).randPerm = func(n int) []int {
+	discovery.(*discoveryClient).balancers.randPerm = func(n int) []int {
 		cluster.draws.Add(1)
 
 		if cluster.drawOrder == nil {
@@ -1477,6 +1477,22 @@ func (cluster *testCluster) newDiscoveryClient(
 	return discovery
 }
 
+// availableBalancers returns the balancers that the client considers
+// available, and their loads.
+func availableBalancers(discovery ClientIface) map[ClientIface]uint64 {
+	balancers := discovery.(*discoveryClient).balancers
+
+	balancers.mutex.Lock()
+	defer balancers.mutex.Unlock()
+
+	loads := map[ClientIface]uint64{}
+	for balancer, load := range balancers.loads {
+		loads[balancer] = load
+	}
+
+	return loads
+}
+
 // waitForPings waits until the background pings have told the client the
 // current state of every node: whether it's available and how loaded it is.
 func (cluster *testCluster) waitForPings(
@@ -1492,17 +1508,8 @@ func (cluster *testCluster) waitForPings(
 		}
 	}
 
-	cache := &discovery.(*discoveryClient).balancerCache
-
 	require.Eventually(t, func() bool {
-		balancers, loads := cache.available()
-
-		actual := map[ClientIface]uint64{}
-		for i, balancer := range balancers {
-			actual[balancer] = loads[i]
-		}
-
-		return reflect.DeepEqual(expected, actual)
+		return reflect.DeepEqual(expected, availableBalancers(discovery))
 	}, 5*time.Second, time.Millisecond)
 }
 
@@ -1614,6 +1621,8 @@ func TestDiscoveryClientRand2FollowsPings(t *testing.T) {
 		},
 	)
 
+	start := time.Now()
+
 	for _, step := range []struct {
 		change   func()
 		expected string
@@ -1631,6 +1640,9 @@ func TestDiscoveryClientRand2FollowsPings(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, step.expected, cluster.route[len(cluster.route)-1])
 	}
+
+	// with the default period and timeout it would take much longer
+	require.Less(t, time.Since(start), 3*time.Second)
 }
 
 // Balancers that don't answer the ping are not picked: here the choice is
@@ -1765,9 +1777,7 @@ func TestDiscoveryClientRand2NonRetriableErrorIsReturned(t *testing.T) {
 	}
 	require.EqualValues(t, 1, discovers)
 
-	cache := &discovery.(*discoveryClient).balancerCache
-	balancers, _ := cache.available()
-	require.Len(t, balancers, 3)
+	require.Len(t, availableBalancers(discovery), 3)
 }
 
 // A discovery that hangs is cut off by SoftTimeout, and another balancer is
@@ -1823,9 +1833,7 @@ func TestDiscoveryClientRand2TimedOutRequestKeepsBalancer(t *testing.T) {
 	// let the discovery notice that the request is over
 	time.Sleep(100 * time.Millisecond)
 
-	cache := &discovery.(*discoveryClient).balancerCache
-	balancers, _ := cache.available()
-	require.Len(t, balancers, 2)
+	require.Len(t, availableBalancers(discovery), 2)
 	require.Equal(t, nodeCounts{"a": 1}, cluster.discovers())
 }
 
@@ -1992,13 +2000,13 @@ func TestDiscoveryClientRand2DiscoverInstances(t *testing.T) {
 }
 
 // Close stops the background pinging: once it has returned, nobody is pinged,
-// and no goroutine stays in pingBalancersPeriodically.
+// and no goroutine stays in pingPeriodically.
 func TestDiscoveryClientRand2CloseStopsPinging(t *testing.T) {
 	pinging := func() bool {
 		var stacks strings.Builder
 		_ = pprof.Lookup("goroutine").WriteTo(&stacks, 1)
 
-		return strings.Contains(stacks.String(), "pingBalancersPeriodically")
+		return strings.Contains(stacks.String(), "pingPeriodically")
 	}
 
 	for cycle := 0; cycle != 100; cycle++ {
