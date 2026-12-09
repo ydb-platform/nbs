@@ -8420,11 +8420,26 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         features.SetServerWriteBackCacheEnabled(true);
 
         const ui64 NodeId = 123;
+        const ui64 HandleId = NodeId + 1;
 
         TBootstrap bootstrap(
             CreateWallClockTimer(),
             CreateScheduler(),
             features);
+
+        std::atomic<int> fsyncCalled = 0;
+        bootstrap.Service->FsyncHandler = [&](auto, const auto&)
+        {
+            ++fsyncCalled;
+            return MakeFuture(NProto::TFsyncResponse());
+        };
+
+        std::atomic<int> fsyncDirCalled = 0;
+        bootstrap.Service->FsyncDirHandler = [&](auto, const auto&)
+        {
+            ++fsyncDirCalled;
+            return MakeFuture(NProto::TFsyncDirResponse());
+        };
 
         // Any attempt to flush data will fail
         bootstrap.Service->WriteDataHandler = [&](auto, const auto& rq)
@@ -8448,25 +8463,55 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         };
 
         auto write = bootstrap.Fuse->SendRequest<TWriteRequest>(
-            NodeId, NodeId + 1, 0, CreateBuffer(4096, 'a'));
+            NodeId, HandleId, 0, CreateBuffer(4096, 'a'));
         UNIT_ASSERT_NO_EXCEPTION(write.GetValue(WaitTimeout));
 
         // 1. SetAttr
-        auto setAttr = std::make_shared<TSetAttrRequest>(NodeId, NodeId + 1);
+        auto setAttr = std::make_shared<TSetAttrRequest>(NodeId, HandleId);
         setAttr->In->Body.valid = FUSE_SET_ATTR_SIZE;
         setAttr->In->Body.size = 11;
         UNIT_ASSERT(bootstrap.Fuse->SendRequest(setAttr).Wait(WaitTimeout));
         UNIT_ASSERT(setAttr->Out->Header.error);
 
         // 2. Flush
-        auto flush = std::make_shared<TFlushRequest>(NodeId, NodeId + 1);
+        auto flush = std::make_shared<TFlushRequest>(NodeId, HandleId);
         UNIT_ASSERT(bootstrap.Fuse->SendRequest(flush).Wait(WaitTimeout));
         UNIT_ASSERT(flush->Out->Header.error);
+
+        auto checkFsyncError = [&](ui64 nodeId, ui64 handle, bool datasync)
+        {
+            auto fsync = std::make_shared<TFsyncRequest>(nodeId, handle, datasync);
+            UNIT_ASSERT(bootstrap.Fuse->SendRequest(fsync).Wait(WaitTimeout));
+            UNIT_ASSERT_VALUES_EQUAL(-EIO, fsync->Out->Header.error);
+            UNIT_ASSERT_VALUES_EQUAL(0, fsyncCalled.load());
+        };
+
+        checkFsyncError(NodeId, HandleId, false /* datasync */);
+        checkFsyncError(NodeId, HandleId, true /* datasync */);
+
+        // A handleless FSync sees failures on other inodes.
+        const ui64 DirNodeId = NodeId + 2;
+        checkFsyncError(DirNodeId, static_cast<ui64>(-1), false /* datasync */);
+
+        // An unrelated flush failure does not block directory sync.
+        auto dirHandle = bootstrap.Fuse->SendRequest<TOpenDirRequest>(DirNodeId);
+        const ui64 dirHandleId = dirHandle.GetValue(WaitTimeout);
+        auto fsyncDir = bootstrap.Fuse->SendRequest<TFsyncDirRequest>(
+            DirNodeId,
+            dirHandleId,
+            false /* datasync */);
+        UNIT_ASSERT_NO_EXCEPTION(fsyncDir.GetValue(WaitTimeout));
+        UNIT_ASSERT_VALUES_EQUAL(1, fsyncDirCalled.load());
+
+        auto releaseDir = bootstrap.Fuse->SendRequest<TReleaseDirRequest>(
+            DirNodeId,
+            dirHandleId);
+        UNIT_ASSERT_NO_EXCEPTION(releaseDir.GetValue(WaitTimeout));
 
         // 3. Write with DSYNC - should fail because flush fails
         auto writeDSync = std::make_shared<TWriteRequest>(
             NodeId,
-            NodeId + 1,
+            HandleId,
             11,
             CreateBuffer(4096, 'a'));
         writeDSync->In->Body.flags |= O_DSYNC;
@@ -8477,7 +8522,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         // 4. Release - should fail because cached data could not be flushed
         auto release = std::make_shared<TReleaseRequest>(
             NodeId,
-            NodeId + 1,
+            HandleId,
             O_WRONLY);
         UNIT_ASSERT(bootstrap.Fuse->SendRequest(release).Wait(WaitTimeout));
         UNIT_ASSERT(release->Out->Header.error);
@@ -8485,7 +8530,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         // 5. Release again - success because the handle is no longer tracked
         auto release2 = std::make_shared<TReleaseRequest>(
             NodeId,
-            NodeId + 1,
+            HandleId,
             O_WRONLY);
         UNIT_ASSERT(bootstrap.Fuse->SendRequest(release2).Wait(WaitTimeout));
         UNIT_ASSERT(!release2->Out->Header.error);
