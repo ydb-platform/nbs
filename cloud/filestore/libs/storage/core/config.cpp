@@ -396,6 +396,8 @@ using TAliases = NProto::TStorageConfig::TFilestoreAliases;
     xxx(FastShardServerPort,                    ui32,   0                     )\
     xxx(FastShardRuntimeEnabled,                bool,   false                 )\
     xxx(FastShardExtendedVerificationEnabled,   bool,   false                 )\
+    xxx(FastShardCpuCoreCount,                  ui32,   8                     )\
+    xxx(FastShardMinActorSystemCpuCount,        ui32,   16                    )\
                                                                                \
     xxx(FastShardDiskRegistryTabletId,      ui64,       0                     )\
     xxx(FastShardDiskRegistryOwner,         ui64,       0                     )\

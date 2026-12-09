@@ -13,6 +13,7 @@
 #include <util/string/printf.h>
 
 #include <iterator>
+#include <numeric>
 
 namespace NCloud::NStorage {
 
@@ -50,6 +51,13 @@ struct TConfigInitializerYdb
 };
 
 ////////////////////////////////////////////////////////////////////////////////
+
+TVector<ui32> MakeCpus(ui32 count)
+{
+    TVector<ui32> cpus(count);
+    std::iota(cpus.begin(), cpus.end(), 0);
+    return cpus;
+}
 
 TAffinity TakeFirstAllowedCores(size_t count)
 {
@@ -444,6 +452,272 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
         for (const auto& executor: config.GetExecutor()) {
             UNIT_ASSERT_VALUES_EQUAL(2, executor.GetThreads());
         }
+    }
+
+    Y_UNIT_TEST(ShouldExcludeCpusFromActorSystem)
+    {
+        const TString sysConfig = R"(
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "System"
+            }
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "User"
+                Affinity {
+                    CpuList: "0-7"
+                    ExcludeCpuList: "0"
+                }
+            }
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "IC"
+                Affinity {
+                    CpuList: "2-3,16-31"
+                }
+            }
+            Scheduler {
+                Resolution: 2048
+            }
+        )";
+
+        TTempDir dir;
+        auto sysConfigPath = dir.Path() / "nbs-sys.txt";
+        TOFStream(sysConfigPath.GetPath()).Write(sysConfig);
+
+        auto options = CreateOptions();
+        options->SysConfig = sysConfigPath.GetPath();
+
+        auto ci = TConfigInitializerYdb(std::move(options));
+        ci.InitKikimrConfig();
+
+        const auto allowedCpus = MakeCpus(32);
+
+        UNIT_ASSERT(
+            !HasError(ci.ExcludeCpusFromActorSystem({}, allowedCpus, 0)));
+
+        const auto& config = ci.KikimrConfig->GetActorSystemConfig();
+        UNIT_ASSERT(!config.GetExecutor(0).HasAffinity());
+
+        //
+        // 29 CPUs stay for the actor system
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            ci.ExcludeCpusFromActorSystem({4, 5, 20}, allowedCpus, 30)
+                .GetCode());
+        UNIT_ASSERT(!config.GetExecutor(0).HasAffinity());
+
+        UNIT_ASSERT(!HasError(
+            ci.ExcludeCpusFromActorSystem({4, 5, 20}, allowedCpus, 29)));
+
+        UNIT_ASSERT_VALUES_EQUAL(3, config.ExecutorSize());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "4,5,20",
+            config.GetExecutor(0).GetAffinity().GetExcludeCpuList());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "0,4,5,20",
+            config.GetExecutor(1).GetAffinity().GetExcludeCpuList());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "4,5,20",
+            config.GetExecutor(2).GetAffinity().GetExcludeCpuList());
+
+        //
+        // Check that the scheduler affinity is not changed
+        //
+
+        UNIT_ASSERT(!config.GetScheduler().HasAffinity());
+
+        //
+        // Check that the thread counts are not changed: the cores percentage
+        // is not set
+        //
+
+        for (const auto& executor: config.GetExecutor()) {
+            UNIT_ASSERT_VALUES_EQUAL(1, executor.GetThreads());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldNotExcludeCpusFromUnsupportedActorSystemConfig)
+    {
+        const TString withPlacement = R"(
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "System"
+            }
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "IC"
+                Placement: 0
+            }
+            Scheduler {
+                Resolution: 2048
+            }
+        )";
+
+        const TString withAutoConfig = R"(
+            UseAutoConfig: true
+        )";
+
+        const TString withCpuCount = R"(
+            CpuCount: 8
+        )";
+
+        const TString withNodeType = R"(
+            NodeType: COMPUTE
+        )";
+
+        const TString withNoCpusLeft = R"(
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "System"
+                Affinity {
+                    CpuList: "0-31"
+                }
+            }
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "IC"
+                Affinity {
+                    CpuList: "1-3,18"
+                    ExcludeCpuList: "1"
+                }
+            }
+            Scheduler {
+                Resolution: 2048
+            }
+        )";
+
+        const TVector<std::pair<TString, EWellKnownResultCodes>> sysConfigs = {
+            {withPlacement, E_NOT_IMPLEMENTED},
+            {withAutoConfig, E_NOT_IMPLEMENTED},
+            {withCpuCount, E_NOT_IMPLEMENTED},
+            {withNodeType, E_NOT_IMPLEMENTED},
+            {withNoCpusLeft, E_ARGUMENT}};
+
+        for (const auto& [sysConfig, code]: sysConfigs) {
+            TTempDir dir;
+            auto sysConfigPath = dir.Path() / "nbs-sys.txt";
+            TOFStream(sysConfigPath.GetPath()).Write(sysConfig);
+
+            auto options = CreateOptions();
+            options->SysConfig = sysConfigPath.GetPath();
+            options->ActorSystemAvailableCpuCoresPercentage = 100;
+
+            auto ci = TConfigInitializerYdb(std::move(options));
+            ci.InitKikimrConfig();
+
+            const auto& config = ci.KikimrConfig->GetActorSystemConfig();
+            const TString before = config.ShortDebugString();
+
+            const auto error =
+                ci.ExcludeCpusFromActorSystem({2, 3, 18}, MakeCpus(32), 0);
+            UNIT_ASSERT_VALUES_EQUAL_C(code, error.GetCode(), sysConfig);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                before,
+                config.ShortDebugString(),
+                sysConfig);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldNotExcludeCpusIfExecutorKeepsOnlyForeignCpus)
+    {
+        //
+        // The daemon has no CPUs 24-31
+        //
+
+        const TString sysConfig = R"(
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "System"
+            }
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "User"
+                Affinity {
+                    CpuList: "0-7,24-31"
+                }
+            }
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "IC"
+            }
+        )";
+
+        TTempDir dir;
+        auto sysConfigPath = dir.Path() / "nbs-sys.txt";
+        TOFStream(sysConfigPath.GetPath()).Write(sysConfig);
+
+        auto options = CreateOptions();
+        options->SysConfig = sysConfigPath.GetPath();
+
+        auto ci = TConfigInitializerYdb(std::move(options));
+        ci.InitKikimrConfig();
+
+        const auto& config = ci.KikimrConfig->GetActorSystemConfig();
+        const TString before = config.ShortDebugString();
+
+        const TVector<ui32> excludedCpus =
+            {0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17, 18, 19};
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            ci.ExcludeCpusFromActorSystem(excludedCpus, MakeCpus(24), 0)
+                .GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(before, config.ShortDebugString());
+
+        //
+        // The same config works on a host that has these CPUs
+        //
+
+        UNIT_ASSERT(!HasError(
+            ci.ExcludeCpusFromActorSystem(excludedCpus, MakeCpus(32), 0)));
+    }
+
+    Y_UNIT_TEST(ShouldCountCpusLeftOnHostWithMoreThan256Cpus)
+    {
+        const TString sysConfig = R"(
+            Executor {
+                Type: BASIC
+                Threads: 1
+                Name: "System"
+            }
+        )";
+
+        TTempDir dir;
+        auto sysConfigPath = dir.Path() / "nbs-sys.txt";
+        TOFStream(sysConfigPath.GetPath()).Write(sysConfig);
+
+        auto options = CreateOptions();
+        options->SysConfig = sysConfigPath.GetPath();
+
+        auto ci = TConfigInitializerYdb(std::move(options));
+        ci.InitKikimrConfig();
+
+        const auto& config = ci.KikimrConfig->GetActorSystemConfig();
+        const auto allowedCpus = MakeCpus(512);
+        const auto excludedCpus = MakeCpus(16);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            ci.ExcludeCpusFromActorSystem(excludedCpus, allowedCpus, 497)
+                .GetCode());
+        UNIT_ASSERT(!config.GetExecutor(0).HasAffinity());
+
+        UNIT_ASSERT(!HasError(
+            ci.ExcludeCpusFromActorSystem(excludedCpus, allowedCpus, 496)));
+        UNIT_ASSERT(config.GetExecutor(0).HasAffinity());
     }
 
     Y_UNIT_TEST(ShouldApplySystemTabletBackupPathRegardlessOfInitOrder)
