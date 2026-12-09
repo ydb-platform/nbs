@@ -261,7 +261,6 @@ func (e *restoreTestEnv) backupDisk(
 	require.NoError(t, err)
 
 	dataTask := newBackupSnapshotDataTask(e.storage, e.follower, snapshotID)
-	dataTask.request.DiskId = disk.DiskId
 	dataTask.request.MetaKey = backup.SnapshotMetaKey(disk.DiskId, snapshotID)
 	dataTask.request.Meta = data
 	dataExecCtx := newBackupExecutionContext(ctx)
@@ -279,9 +278,11 @@ func (e *restoreTestEnv) backupDisk(
 	}
 	require.NoError(t, err)
 
-	chunkMapDiskID := backupChunkMapDiskID(t, ctx, e.follower, snapshotID)
-	require.NotNil(t, chunkMapDiskID)
-	require.Equal(t, disk.DiskId, *chunkMapDiskID)
+	require.Equal(
+		t,
+		backup.SnapshotMetaKey(disk.DiskId, snapshotID),
+		backupChunkMapMetaKey(t, ctx, e.follower, snapshotID),
+	)
 }
 
 func (e *restoreTestEnv) readSnapshotMeta(
