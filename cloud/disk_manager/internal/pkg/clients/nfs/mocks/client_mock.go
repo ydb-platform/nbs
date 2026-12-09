@@ -63,6 +63,15 @@ func (c *ClientMock) EnableDirectoryCreationInShards(
 	return args.Error(0)
 }
 
+func (c *ClientMock) FilesystemExists(
+	ctx context.Context,
+	filesystemID string,
+) (bool, error) {
+
+	args := c.Called(ctx, filesystemID)
+	return args.Bool(0), args.Error(1)
+}
+
 func (c *ClientMock) GetFileSystemTopology(
 	ctx context.Context,
 	filesystemID string,

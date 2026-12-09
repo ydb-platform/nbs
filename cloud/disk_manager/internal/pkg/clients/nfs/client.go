@@ -30,6 +30,10 @@ func getClientID() string {
 
 const (
 	maxConsecutiveRetries = 3
+
+	// NKikimrScheme::StatusPathDoesNotExist is defined in
+	// contrib/ydb/core/protos/flat_tx_scheme.proto.
+	schemeShardPathDoesNotExistStatus = 2
 )
 
 func getStorageMediaKind(
@@ -87,7 +91,7 @@ func isNotFoundError(err error) bool {
 	if errors.As(err, &clientErr) {
 		// TODO: remove support for PathDoesNotExist
 		if clientErr.Facility() == nfs_client.FACILITY_SCHEMESHARD &&
-			clientErr.Status() == 2 {
+			clientErr.Status() == schemeShardPathDoesNotExistStatus {
 			return true
 		}
 		if clientErr.Code == nfs_client.E_NOT_FOUND {
@@ -465,6 +469,25 @@ func checkActionError(errorProto *coreprotos.TError) error {
 	}
 
 	return nil
+}
+
+func (c *client) FilesystemExists(
+	ctx context.Context,
+	filesystemID string,
+) (_ bool, err error) {
+
+	defer c.metrics.StatRequest("GetFileStoreInfo")(&err)
+
+	_, err = c.nfs.GetFileStoreInfo(ctx, filesystemID)
+	if isNotFoundError(err) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, wrapError(err)
+	}
+
+	return true, nil
 }
 
 func (c *client) GetFileSystemTopology(
