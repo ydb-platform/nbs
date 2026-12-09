@@ -1,5 +1,7 @@
 #include "mapped_device.h"
 
+#include <cloud/storage/core/libs/diagnostics/logging.h>
+
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/vector.h>
@@ -125,6 +127,7 @@ ui32 GetCode(const TFuture<NProto::TError>& result)
 
 struct TFixture
 {
+    const ILoggingServicePtr Logging = CreateLoggingService("console");
     TVector<TString> Events;
     std::shared_ptr<TTestDevice> Nbd = std::make_shared<TTestDevice>(Events);
     std::shared_ptr<TTestFactory> NbdFactory =
@@ -134,6 +137,7 @@ struct TFixture
     IDeviceFactoryPtr Factory(bool mapNewDevices, TString prefix = "/dev/nbd")
     {
         return CreateMappedDeviceFactory(
+            Logging->CreateLog("BLOCKSTORE_NBD"),
             Mapper,
             NbdFactory,
             std::move(prefix),

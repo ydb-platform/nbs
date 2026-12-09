@@ -4,6 +4,8 @@
 
 #include <cloud/storage/core/libs/device_mapper/device_mapper_linux.h>
 
+#include <library/cpp/logger/log.h>
+
 #include <util/folder/path.h>
 
 namespace NCloud::NBlockStore::NBD {
@@ -25,6 +27,7 @@ inline TString GetMappedDevicePath(const TString& path)
 //
 // CreateFree maps new devices only when mapNewDevices is true.
 IDeviceFactoryPtr CreateMappedDeviceFactory(
+    TLog log,
     NDeviceMapper::IDeviceMapperPtr mapper,
     IDeviceFactoryPtr nbdFactory,
     TString nbdDevicePrefix,
