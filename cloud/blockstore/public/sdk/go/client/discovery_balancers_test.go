@@ -1,0 +1,638 @@
+package client
+
+import (
+	"fmt"
+	"reflect"
+	"runtime/pprof"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	protos "github.com/ydb-platform/nbs/cloud/blockstore/public/api/protos"
+	"golang.org/x/net/context"
+)
+
+////////////////////////////////////////////////////////////////////////////////
+
+// If something expected doesn't happen within this time, the test fails.
+const testTimeout = 5 * time.Second
+
+// testNode is an NBS server without discovery configured: as a balancer it
+// discovers a single instance, itself.
+type testNode struct {
+	name string
+
+	// How the node behaves.
+	pingHangs        bool   // ping waits until cancelled
+	discoverFailures int64  // the first discoveries fail, this many
+	discoverError    uint32 // the code they fail with; E_REJECTED if not set
+	discoverHangs    bool   // discovery waits until cancelled
+	opFailures       int64  // the first DescribeVolume requests are rejected
+
+	// A test may change these while the client is running: see setLoad and
+	// setPingFails.
+	mutex     sync.Mutex
+	load      uint64 // reported in the answer to a ping
+	pingFails bool   // ping is rejected
+
+	// What the node has received.
+	pings     atomic.Int64
+	discovers atomic.Int64
+	ops       atomic.Int64
+
+	balancer ClientIface // the client of the node as a balancer
+}
+
+func (node *testNode) setLoad(load uint64) {
+	node.mutex.Lock()
+	defer node.mutex.Unlock()
+
+	node.load = load
+}
+
+func (node *testNode) setPingFails(pingFails bool) {
+	node.mutex.Lock()
+	defer node.mutex.Unlock()
+
+	node.pingFails = pingFails
+}
+
+func (node *testNode) pingState() (load uint64, pingFails bool) {
+	node.mutex.Lock()
+	defer node.mutex.Unlock()
+
+	return node.load, node.pingFails
+}
+
+func (node *testNode) balancerClient() ClientIface {
+	return &testClient{
+		PingHandler: func(
+			ctx context.Context,
+			req *protos.TPingRequest,
+		) (*protos.TPingResponse, error) {
+
+			node.pings.Add(1)
+
+			if node.pingHangs {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+
+			load, pingFails := node.pingState()
+			if pingFails {
+				return nil, &ClientError{Code: E_REJECTED}
+			}
+
+			return &protos.TPingResponse{LastByteCount: load}, nil
+		},
+		DiscoverInstancesHandler: func(
+			ctx context.Context,
+			req *protos.TDiscoverInstancesRequest,
+		) (*protos.TDiscoverInstancesResponse, error) {
+
+			discovers := node.discovers.Add(1)
+
+			if node.discoverHangs {
+				<-ctx.Done()
+				// what a real client returns for a request out of time
+				return nil, &ClientError{Code: E_GRPC_DEADLINE_EXCEEDED}
+			}
+
+			if discovers <= node.discoverFailures {
+				code := orDefault(node.discoverError, E_REJECTED)
+				return nil, &ClientError{Code: code}
+			}
+
+			return &protos.TDiscoverInstancesResponse{
+				Instances: []*instanceAddress{{Host: node.name}},
+			}, nil
+		},
+	}
+}
+
+func (node *testNode) instanceClient() ClientIface {
+	return &testClient{
+		DescribeVolumeHandler: func(
+			ctx context.Context,
+			req *protos.TDescribeVolumeRequest,
+		) (*protos.TDescribeVolumeResponse, error) {
+
+			if node.ops.Add(1) <= node.opFailures {
+				return nil, &ClientError{Code: E_REJECTED}
+			}
+
+			return &protos.TDescribeVolumeResponse{}, nil
+		},
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// testCluster is a few nodes and a discovery client that has them as its
+// balancers.
+type testCluster struct {
+	t         *testing.T
+	nodes     []*testNode
+	discovery ClientIface
+}
+
+// startTestCluster creates a discovery client for the nodes. The client is
+// closed when the test ends.
+//
+// Unless the test sets Rand2PingPeriod, the nodes are pinged only once, at the
+// start, so that nothing changes behind the test's back: later pings are up to
+// the test (see pingAll).
+func startTestCluster(
+	t *testing.T,
+	opts DiscoveryClientOpts,
+	nodes ...*testNode,
+) *testCluster {
+
+	opts.Rand2PingPeriod = orDefault(opts.Rand2PingPeriod, time.Hour)
+
+	balancers := []ClientIface{}
+	byName := map[string]*testNode{}
+
+	for _, node := range nodes {
+		node.balancer = node.balancerClient()
+		balancers = append(balancers, node.balancer)
+		byName[node.name] = node
+	}
+
+	factory := func(host string, port uint32) (ClientIface, error) {
+		return byName[host].instanceClient(), nil
+	}
+
+	discovery := newDiscoveryClient(
+		balancers,
+		&opts,
+		factory,
+		newStderrLog(),
+		false,
+	)
+	t.Cleanup(func() { _ = discovery.Close() })
+
+	return &testCluster{t: t, nodes: nodes, discovery: discovery}
+}
+
+func (cluster *testCluster) balancers() *balancers {
+	return cluster.discovery.(*discoveryClient).balancers
+}
+
+// available returns the nodes that the client considers available, with the
+// loads it knows.
+func (cluster *testCluster) available() map[string]uint64 {
+	balancers := cluster.balancers()
+
+	balancers.mutex.Lock()
+	defer balancers.mutex.Unlock()
+
+	loads := map[string]uint64{}
+
+	for _, node := range cluster.nodes {
+		if load, ok := balancers.loads[node.balancer]; ok {
+			loads[node.name] = load
+		}
+	}
+
+	return loads
+}
+
+// waitForPings waits until the background pings have told the client the
+// current state of every node: whether it's available and how loaded it is.
+func (cluster *testCluster) waitForPings() {
+	expected := map[string]uint64{}
+
+	for _, node := range cluster.nodes {
+		load, pingFails := node.pingState()
+		if !pingFails && !node.pingHangs {
+			expected[node.name] = load
+		}
+	}
+
+	require.Eventually(cluster.t, func() bool {
+		return reflect.DeepEqual(expected, cluster.available())
+	}, testTimeout, time.Millisecond)
+}
+
+// pingAll makes the client ping all nodes right now and waits for the pings.
+func (cluster *testCluster) pingAll() {
+	cluster.balancers().pingAll(context.Background())
+}
+
+// discoverWithin sends a discovery request and returns the name of the node
+// that answered it.
+func (cluster *testCluster) discoverWithin(
+	ctx context.Context,
+) (string, error) {
+
+	resp, err := cluster.discovery.DiscoverInstances(
+		ctx,
+		&protos.TDiscoverInstancesRequest{},
+	)
+	if err != nil {
+		return "", err
+	}
+
+	return resp.Instances[0].Host, nil
+}
+
+// discover is discoverWithin for a request that must succeed.
+func (cluster *testCluster) discover() string {
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+
+	node, err := cluster.discoverWithin(ctx)
+	require.NoError(cluster.t, err)
+
+	return node
+}
+
+// pingingInBackground tells whether some client is pinging its balancers in
+// the background.
+func pingingInBackground() bool {
+	var stacks strings.Builder
+	_ = pprof.Lookup("goroutine").WriteTo(&stacks, 1)
+
+	return strings.Contains(stacks.String(), "pingPeriodically")
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Choosing a balancer by its load.
+
+func TestDiscoveryClientRand2AsksLessLoadedBalancer(t *testing.T) {
+	a := &testNode{name: "a", load: 300}
+	b := &testNode{name: "b", load: 100}
+
+	cluster := startTestCluster(
+		t,
+		DiscoveryClientOpts{UseRand2Balancing: true},
+		a, b,
+	)
+	cluster.waitForPings()
+
+	require.Equal(t, "b", cluster.discover())
+}
+
+// The two balancers to compare are picked at random: the most loaded one
+// never wins, and the other two both do. Requests don't ping anybody.
+func TestDiscoveryClientRand2SpreadsLoad(t *testing.T) {
+	low := &testNode{name: "low", load: 10}
+	mid := &testNode{name: "mid", load: 20}
+	high := &testNode{name: "high", load: 30}
+
+	cluster := startTestCluster(
+		t,
+		DiscoveryClientOpts{UseRand2Balancing: true},
+		low, mid, high,
+	)
+	cluster.waitForPings()
+
+	requests := 300
+
+	for i := 0; i != requests; i++ {
+		err := describeVolume(context.TODO(), cluster.discovery)
+		require.NoError(t, err)
+	}
+
+	require.NotZero(t, low.ops.Load())
+	require.NotZero(t, mid.ops.Load())
+	require.Zero(t, high.ops.Load())
+	require.EqualValues(t, requests, low.ops.Load()+mid.ops.Load())
+
+	// each node was pinged once, in the background
+	for _, node := range cluster.nodes {
+		require.EqualValues(t, 1, node.pings.Load())
+	}
+}
+
+// The background pings keep track of the balancers: which of them are
+// available and how loaded they are. The ping of c hangs and is cut off by
+// Rand2PingTimeout every time, so it doesn't hold the next pings up.
+func TestDiscoveryClientRand2FollowsPings(t *testing.T) {
+	a := &testNode{name: "a", load: 100}
+	b := &testNode{name: "b", load: 200}
+	c := &testNode{name: "c", pingHangs: true}
+
+	cluster := startTestCluster(
+		t,
+		DiscoveryClientOpts{
+			UseRand2Balancing: true,
+			Rand2PingPeriod:   10 * time.Millisecond,
+			Rand2PingTimeout:  20 * time.Millisecond,
+		},
+		a, b, c,
+	)
+
+	cluster.waitForPings()
+	require.Equal(t, "a", cluster.discover())
+
+	a.setPingFails(true)
+	cluster.waitForPings()
+	require.Equal(t, "b", cluster.discover())
+
+	a.setPingFails(false)
+	cluster.waitForPings()
+	require.Equal(t, "a", cluster.discover())
+
+	a.setLoad(300)
+	cluster.waitForPings()
+	require.Equal(t, "b", cluster.discover())
+}
+
+// A balancer that hasn't answered a ping is not asked, however lightly loaded
+// it may be: here a rejects the pings and the ping of b is still hanging.
+func TestDiscoveryClientRand2SkipsUnavailableBalancers(t *testing.T) {
+	a := &testNode{name: "a", pingFails: true}
+	b := &testNode{name: "b", pingHangs: true}
+	c := &testNode{name: "c", load: 300}
+	d := &testNode{name: "d", load: 100}
+
+	cluster := startTestCluster(
+		t,
+		DiscoveryClientOpts{
+			UseRand2Balancing: true,
+			Rand2PingTimeout:  time.Hour,
+		},
+		a, b, c, d,
+	)
+	cluster.waitForPings()
+
+	require.Equal(t, "d", cluster.discover())
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// When something goes wrong.
+
+// A balancer whose discovery fails is marked unavailable, and another one is
+// asked. It's available again once it answers a ping.
+func TestDiscoveryClientRand2AsksAnotherWhenDiscoveryFails(t *testing.T) {
+	a := &testNode{name: "a", load: 100, discoverFailures: 1}
+	b := &testNode{name: "b", load: 200}
+
+	cluster := startTestCluster(
+		t,
+		DiscoveryClientOpts{UseRand2Balancing: true},
+		a, b,
+	)
+	cluster.waitForPings()
+
+	// a is asked first, fails and is marked unavailable
+	require.Equal(t, "b", cluster.discover())
+	require.EqualValues(t, 1, a.discovers.Load())
+
+	// a is not asked while it's unavailable
+	require.Equal(t, "b", cluster.discover())
+	require.EqualValues(t, 1, a.discovers.Load())
+
+	cluster.pingAll()
+	require.Equal(t, "a", cluster.discover())
+}
+
+// A discovery that hangs is cut off by SoftTimeout; then another balancer is
+// asked.
+func TestDiscoveryClientRand2AsksAnotherWhenDiscoveryHangs(t *testing.T) {
+	a := &testNode{name: "a", load: 100, discoverHangs: true}
+	b := &testNode{name: "b", load: 200}
+
+	cluster := startTestCluster(
+		t,
+		DiscoveryClientOpts{
+			UseRand2Balancing: true,
+			SoftTimeout:       50 * time.Millisecond,
+		},
+		a, b,
+	)
+	cluster.waitForPings()
+
+	require.Equal(t, "b", cluster.discover())
+	require.EqualValues(t, 1, a.discovers.Load())
+}
+
+// A non-retriable error is returned as it is: another balancer would fail the
+// request too. The balancer is not to blame and stays available.
+func TestDiscoveryClientRand2ReturnsNonRetriableError(t *testing.T) {
+	a := &testNode{
+		name:             "a",
+		load:             100,
+		discoverFailures: 1,
+		discoverError:    E_ARGUMENT,
+	}
+	b := &testNode{name: "b", load: 200}
+
+	cluster := startTestCluster(
+		t,
+		DiscoveryClientOpts{UseRand2Balancing: true},
+		a, b,
+	)
+	cluster.waitForPings()
+
+	_, err := cluster.discoverWithin(context.Background())
+	require.EqualValues(t, E_ARGUMENT, GetClientCode(err))
+	require.Zero(t, b.discovers.Load())
+
+	require.Equal(t, "a", cluster.discover())
+}
+
+// A request that runs out of time during a discovery doesn't make the balancer
+// unavailable: it's not the balancer that failed.
+func TestDiscoveryClientRand2RequestOutOfTimeKeepsBalancer(t *testing.T) {
+	a := &testNode{name: "a", load: 100, discoverHangs: true}
+	b := &testNode{name: "b", load: 200}
+
+	cluster := startTestCluster(
+		t,
+		DiscoveryClientOpts{UseRand2Balancing: true},
+		a, b,
+	)
+	cluster.waitForPings()
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		50*time.Millisecond,
+	)
+	defer cancel()
+
+	_, err := cluster.discoverWithin(ctx)
+	require.Error(t, err)
+
+	require.Zero(t, b.discovers.Load())
+	require.Len(t, cluster.available(), 2)
+}
+
+// If no balancer is available, the chosen one is asked, as without rand2. Here
+// both balancers fail their first discovery and are marked unavailable; then
+// the closest of them is chosen and answers.
+func TestDiscoveryClientRand2AsksChosenBalancerIfNoneIsAvailable(t *testing.T) {
+	a := &testNode{name: "a", discoverFailures: 1}
+	b := &testNode{name: "b", discoverFailures: 1}
+
+	cluster := startTestCluster(
+		t,
+		DiscoveryClientOpts{UseRand2Balancing: true},
+		a, b,
+	)
+	cluster.waitForPings()
+
+	cluster.discover()
+
+	require.Empty(t, cluster.available())
+	require.EqualValues(t, 3, a.discovers.Load()+b.discovers.Load())
+}
+
+// Every discovery picks a balancer again: when a request is retried, the less
+// loaded balancer is asked once more, even though it's the one whose instance
+// has just failed.
+func TestDiscoveryClientRand2RetryAsksLessLoadedBalancerAgain(t *testing.T) {
+	a := &testNode{name: "a", load: 100, opFailures: 1}
+	b := &testNode{name: "b", load: 200}
+
+	cluster := startTestCluster(
+		t,
+		DiscoveryClientOpts{
+			UseRand2Balancing: true,
+			RetryDelay:        10 * time.Millisecond,
+		},
+		a, b,
+	)
+	cluster.waitForPings()
+
+	err := describeVolume(context.TODO(), cluster.discovery)
+	require.NoError(t, err)
+
+	require.EqualValues(t, 2, a.ops.Load())
+	require.Zero(t, b.ops.Load())
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Without rand2, and closing the client.
+
+// Without UseRand2Balancing nothing changes: a balancer is chosen once and
+// kept, whatever the loads are, and nobody is pinged in the background.
+func TestDiscoveryClientWithoutRand2(t *testing.T) {
+	a := &testNode{name: "a", load: 100}
+	b := &testNode{name: "b", load: 200}
+
+	cluster := startTestCluster(t, DiscoveryClientOpts{}, a, b)
+
+	chosen := cluster.discover()
+
+	for i := 0; i != 5; i++ {
+		require.Equal(t, chosen, cluster.discover())
+	}
+
+	// the balancers were pinged once, to choose one of them
+	require.LessOrEqual(t, a.pings.Load()+b.pings.Load(), int64(2))
+	require.False(t, pingingInBackground())
+}
+
+func TestDiscoveryClientRand2CloseStopsPinging(t *testing.T) {
+	cluster := startTestCluster(
+		t,
+		DiscoveryClientOpts{
+			UseRand2Balancing: true,
+			Rand2PingPeriod:   time.Millisecond,
+		},
+		&testNode{name: "a"},
+	)
+	cluster.waitForPings()
+	require.True(t, pingingInBackground())
+
+	err := cluster.discovery.Close()
+	require.NoError(t, err)
+
+	require.False(t, pingingInBackground())
+}
+
+// A closed client has no balancers left, not even the chosen one: requests
+// fail without asking anybody.
+func TestDiscoveryClientClosed(t *testing.T) {
+	for _, rand2 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rand2=%v", rand2), func(t *testing.T) {
+			a := &testNode{name: "a"}
+
+			cluster := startTestCluster(
+				t,
+				DiscoveryClientOpts{UseRand2Balancing: rand2},
+				a,
+			)
+
+			// without rand2 this request chooses a balancer
+			cluster.discover()
+
+			err := cluster.discovery.Close()
+			require.NoError(t, err)
+
+			discovers := a.discovers.Load()
+
+			_, err = cluster.discoverWithin(context.Background())
+			require.Error(t, err)
+			require.Equal(t, discovers, a.discovers.Load())
+		})
+	}
+}
+
+// Closing the client while requests are running must not panic, and must be
+// clean under the race detector.
+func TestDiscoveryClientCloseDuringRequests(t *testing.T) {
+	for _, rand2 := range []bool{false, true} {
+		for iteration := 0; iteration != 200; iteration++ {
+			cluster := startTestCluster(
+				t,
+				DiscoveryClientOpts{
+					UseRand2Balancing: rand2,
+					Rand2PingPeriod:   time.Millisecond,
+					HardTimeout:       100 * time.Millisecond,
+				},
+				&testNode{name: "a"},
+				&testNode{name: "b"},
+				&testNode{name: "c"},
+			)
+
+			var wg sync.WaitGroup
+
+			for i := 0; i != 8; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+
+					// an error is expected once the client is closed
+					_ = describeVolume(context.TODO(), cluster.discovery)
+				}()
+			}
+
+			_ = cluster.discovery.Close()
+			wg.Wait()
+		}
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func TestDiscoveryClientBalancersOptions(t *testing.T) {
+	balancers := newBalancers(nil, &DiscoveryClientOpts{}, newStderrLog())
+
+	require.Equal(t, 15*time.Second, balancers.softTimeout)
+	require.Equal(t, time.Second, balancers.rand2PingPeriod)
+	require.Equal(t, 2*time.Second, balancers.rand2PingTimeout)
+
+	balancers = newBalancers(
+		nil,
+		&DiscoveryClientOpts{
+			SoftTimeout:      time.Minute,
+			Rand2PingPeriod:  2 * time.Minute,
+			Rand2PingTimeout: 3 * time.Minute,
+		},
+		newStderrLog(),
+	)
+
+	require.Equal(t, time.Minute, balancers.softTimeout)
+	require.Equal(t, 2*time.Minute, balancers.rand2PingPeriod)
+	require.Equal(t, 3*time.Minute, balancers.rand2PingTimeout)
+}

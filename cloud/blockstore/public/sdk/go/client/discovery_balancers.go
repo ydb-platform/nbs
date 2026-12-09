@@ -26,10 +26,10 @@ const (
 // balancer to ask:
 //
 //   - By default it's the chosen balancer: the closest one, that is the first
-//     to answer when all of them are pinged (findClosestBalancer). It's kept
-//     until it fails; then a new one is chosen the same way. Don't use
-//     findClosestBalancer on its own: it doesn't remember its choice, so
-//     every request would ping every balancer.
+//     to answer when all of them are pinged (findClosest). It's kept until it
+//     fails; then a new one is chosen the same way. Don't use findClosest on
+//     its own: it doesn't remember its choice, so every request would ping
+//     every balancer.
 //
 //   - With UseRand2Balancing it's the less loaded of two random available
 //     balancers (pickLessLoadedOfTwo), picked anew for every request.
@@ -43,21 +43,25 @@ const (
 //     on the server side then: every request goes to the balancer that was
 //     asked. That's why we balance on the client side as well.
 type balancers struct {
-	logger            Logger
-	softTimeout       time.Duration // of each discovery request
+	logger      Logger
+	softTimeout time.Duration // of each discovery request
+
+	mutex   sync.Mutex
+	clients []ClientIface // of all balancers; nil once closed
+	chosen  ClientIface   // nil if no balancer is chosen
+
+	// For rand2 balancing only.
 	useRand2Balancing bool
 	rand2PingPeriod   time.Duration
 	rand2PingTimeout  time.Duration
-	randPerm          func(n int) []int
-
-	stopPinging context.CancelFunc // nil without rand2 balancing
-	pinging     sync.WaitGroup
-
-	mutex   sync.Mutex
-	clients []ClientIface          // of all balancers; nil once closed
-	chosen  ClientIface            // nil if no balancer is chosen
-	loads   map[ClientIface]uint64 // of the available balancers
+	stopPinging       context.CancelFunc     // nil without rand2 balancing
+	pinging           sync.WaitGroup         // the background pinging
+	loads             map[ClientIface]uint64 // of the available balancers
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+// The chosen balancer: the only way to pick a balancer before rand2 balancing.
 
 // all returns all balancers, or nil once they are closed. The returned slice
 // is never modified, so it stays valid if they get closed.
@@ -96,6 +100,99 @@ func (b *balancers) forgetChosen(balancer ClientIface) {
 		b.chosen = nil
 	}
 }
+
+// findClosest pings all balancers in parallel and returns the first one to
+// answer. Pings still in flight are cancelled on return. If all pings fail, it
+// returns the last error.
+func (b *balancers) findClosest(ctx context.Context) (ClientIface, error) {
+	clients := b.all()
+
+	if len(clients) == 0 {
+		return nil, errors.New("no clients specified")
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type pong struct {
+		balancer ClientIface
+		err      error
+	}
+
+	pongs := make(chan pong, len(clients))
+
+	for _, balancer := range clients {
+		go func(balancer ClientIface) {
+			_, err := balancer.Ping(ctx, &protos.TPingRequest{})
+			pongs <- pong{balancer, err}
+		}(balancer)
+	}
+
+	var err error
+
+	for range clients {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+
+		case p := <-pongs:
+			if p.err == nil {
+				return p.balancer, nil
+			}
+			err = p.err
+		}
+	}
+
+	return nil, err
+}
+
+// discoverVia asks one particular balancer, within softTimeout.
+func (b *balancers) discoverVia(
+	ctx context.Context,
+	balancer ClientIface,
+	req *protos.TDiscoverInstancesRequest,
+) (*protos.TDiscoverInstancesResponse, error) {
+
+	ctx, cancel := context.WithTimeout(ctx, b.softTimeout)
+	defer cancel()
+
+	return balancer.DiscoverInstances(ctx, req)
+}
+
+// discoverViaChosen sends req to the chosen balancer. If none is chosen yet,
+// or the chosen one fails, it chooses the closest one with findClosest and
+// sends req there. Each request to a balancer is limited by softTimeout.
+//
+// An error means no balancer answered the ping, or the newly chosen one failed
+// too. In the latter case it stays chosen until it fails on a later call.
+func (b *balancers) discoverViaChosen(
+	ctx context.Context,
+	req *protos.TDiscoverInstancesRequest,
+) (*protos.TDiscoverInstancesResponse, error) {
+
+	if balancer := b.getChosen(); balancer != nil {
+		resp, err := b.discoverVia(ctx, balancer, req)
+		if err == nil {
+			b.rememberChosen(balancer)
+			return resp, nil
+		}
+
+		b.forgetChosen(balancer)
+	}
+
+	balancer, err := b.findClosest(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	b.rememberChosen(balancer)
+
+	return b.discoverVia(ctx, balancer, req)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// rand2 balancing.
 
 // markAvailable remembers that the balancer is available and how loaded it is.
 func (b *balancers) markAvailable(balancer ClientIface, load uint64) {
@@ -143,8 +240,6 @@ func (b *balancers) pingAll(ctx context.Context) {
 // pingPeriodically calls pingAll again and again, waiting rand2PingPeriod in
 // between, until ctx is cancelled.
 func (b *balancers) pingPeriodically(ctx context.Context) {
-	defer b.pinging.Done()
-
 	for ctx.Err() == nil {
 		b.pingAll(ctx)
 
@@ -154,6 +249,43 @@ func (b *balancers) pingPeriodically(ctx context.Context) {
 		}
 	}
 }
+
+// pickLessLoadedOfTwo returns the less loaded of two random available
+// balancers. If only one balancer is available, it returns that one; if none
+// is, nil. It doesn't ping anybody: availability and loads are what
+// pingPeriodically has found out.
+func (b *balancers) pickLessLoadedOfTwo() ClientIface {
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+
+	var available []ClientIface
+
+	for _, balancer := range b.clients {
+		if _, ok := b.loads[balancer]; ok {
+			available = append(available, balancer)
+		}
+	}
+
+	switch len(available) {
+	case 0:
+		return nil
+	case 1:
+		return available[0]
+	}
+
+	order := rand.Perm(len(available))
+	first, second := available[order[0]], available[order[1]]
+
+	if b.loads[second] < b.loads[first] {
+		return second
+	}
+
+	return first
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// What the discovery client uses.
 
 // newBalancers takes over the clients of the balancers: close closes them.
 // With UseRand2Balancing it starts pinging the balancers in the background.
@@ -166,6 +298,7 @@ func newBalancers(
 	b := &balancers{
 		logger:            logger,
 		softTimeout:       orDefault(opts.SoftTimeout, defaultSoftTimeout),
+		clients:           clients,
 		useRand2Balancing: opts.UseRand2Balancing,
 		rand2PingPeriod: orDefault(
 			opts.Rand2PingPeriod,
@@ -175,9 +308,7 @@ func newBalancers(
 			opts.Rand2PingTimeout,
 			defaultRand2PingTimeout,
 		),
-		randPerm: rand.Perm,
-		clients:  clients,
-		loads:    map[ClientIface]uint64{},
+		loads: map[ClientIface]uint64{},
 	}
 
 	if b.useRand2Balancing {
@@ -185,7 +316,10 @@ func newBalancers(
 		b.stopPinging = cancel
 
 		b.pinging.Add(1)
-		go b.pingPeriodically(ctx)
+		go func() {
+			defer b.pinging.Done()
+			b.pingPeriodically(ctx)
+		}()
 	}
 
 	return b
@@ -214,131 +348,6 @@ func (b *balancers) close() error {
 	}
 
 	return res
-}
-
-// findClosestBalancer pings all balancers in parallel and returns the first
-// one to answer. Pings still in flight are cancelled on return. If all pings
-// fail, it returns the last error.
-func findClosestBalancer(
-	ctx context.Context,
-	balancers []ClientIface,
-) (ClientIface, error) {
-
-	if len(balancers) == 0 {
-		return nil, errors.New("no clients specified")
-	}
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	type pong struct {
-		balancer ClientIface
-		err      error
-	}
-
-	pongs := make(chan pong, len(balancers))
-
-	for _, balancer := range balancers {
-		go func(balancer ClientIface) {
-			_, err := balancer.Ping(ctx, &protos.TPingRequest{})
-			pongs <- pong{balancer, err}
-		}(balancer)
-	}
-
-	var err error
-
-	for range balancers {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-
-		case p := <-pongs:
-			if p.err == nil {
-				return p.balancer, nil
-			}
-			err = p.err
-		}
-	}
-
-	return nil, err
-}
-
-// discoverVia asks one particular balancer, within softTimeout.
-func (b *balancers) discoverVia(
-	ctx context.Context,
-	balancer ClientIface,
-	req *protos.TDiscoverInstancesRequest,
-) (*protos.TDiscoverInstancesResponse, error) {
-
-	ctx, cancel := context.WithTimeout(ctx, b.softTimeout)
-	defer cancel()
-
-	return balancer.DiscoverInstances(ctx, req)
-}
-
-// discoverViaChosen sends req to the chosen balancer. If none is chosen yet,
-// or the chosen one fails, it chooses the closest one with
-// findClosestBalancer and sends req there. Each request to a balancer is
-// limited by softTimeout.
-//
-// An error means no balancer answered the ping, or the newly chosen one failed
-// too. In the latter case it stays chosen until it fails on a later call.
-func (b *balancers) discoverViaChosen(
-	ctx context.Context,
-	req *protos.TDiscoverInstancesRequest,
-) (*protos.TDiscoverInstancesResponse, error) {
-
-	if balancer := b.getChosen(); balancer != nil {
-		resp, err := b.discoverVia(ctx, balancer, req)
-		if err == nil {
-			b.rememberChosen(balancer)
-			return resp, nil
-		}
-
-		b.forgetChosen(balancer)
-	}
-
-	balancer, err := findClosestBalancer(ctx, b.all())
-	if err != nil {
-		return nil, err
-	}
-
-	b.rememberChosen(balancer)
-
-	return b.discoverVia(ctx, balancer, req)
-}
-
-// pickLessLoadedOfTwo returns the less loaded of two random available
-// balancers. If only one balancer is available, it returns that one; if none
-// is, nil. It doesn't ping anybody: availability and loads are what
-// pingPeriodically has found out.
-func (b *balancers) pickLessLoadedOfTwo() ClientIface {
-	b.mutex.Lock()
-	defer b.mutex.Unlock()
-
-	var available []ClientIface
-
-	for _, balancer := range b.clients {
-		if _, ok := b.loads[balancer]; ok {
-			available = append(available, balancer)
-		}
-	}
-
-	switch len(available) {
-	case 0:
-		return nil
-	case 1:
-		return available[0]
-	}
-
-	order := b.randPerm(len(available))
-	first, second := available[order[0]], available[order[1]]
-
-	if b.loads[second] < b.loads[first] {
-		return second
-	}
-
-	return first
 }
 
 // discover sends req to a balancer. With UseRand2Balancing it's the less
