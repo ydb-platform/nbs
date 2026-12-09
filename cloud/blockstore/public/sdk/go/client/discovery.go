@@ -23,9 +23,11 @@ import (
 //     request to a balancer is limited by softTimeout.
 //     See "Choosing a balancer" below.
 //
-//     With UseRand2Balancing, all balancers are pinged first, and the less
-//     loaded of two random ones among those that answer is asked. If none
-//     answers, or the one asked fails, the chosen balancer is used as above.
+//     With UseRand2Balancing, all balancers are pinged in the background
+//     every Rand2PingPeriod, and the less loaded of two random ones among
+//     those that answered their last ping is asked. If it fails, another one
+//     is picked the same way. If no balancer is available, the chosen
+//     balancer is used as above. No balancer is pinged during a discovery.
 //
 //  2. Main shot: try the instances in order until one succeeds or fails with
 //     a non-retriable error. If they all fail with retriable errors, wait
@@ -45,6 +47,7 @@ const (
 	defaultHardTimeout            = 8 * time.Minute
 	defaultSoftTimeout            = 15 * time.Second
 	defaultRetryDelay             = 200 * time.Millisecond
+	defaultRand2PingPeriod        = time.Second
 	defaultRand2PingTimeout       = time.Second
 )
 
@@ -58,11 +61,16 @@ type DiscoveryClientOpts struct {
 	SoftTimeout time.Duration
 	RetryDelay  time.Duration
 
-	// Choose a balancer for every discovery by "power of two choices": ping
-	// all balancers and ask the less loaded of two random ones among those
-	// that answer. Otherwise the balancer that answers a ping first is chosen
-	// and kept until it fails.
+	// Choose a balancer for every discovery by "power of two choices": ask
+	// the less loaded of two random available balancers. To know which
+	// balancers are available and how loaded they are, all of them are pinged
+	// in the background. Otherwise the balancer that answers a ping first is
+	// chosen and kept until it fails.
 	UseRand2Balancing bool
+
+	// How long to wait between two pings of a balancer in rand2 balancing.
+	// 1s by default.
+	Rand2PingPeriod time.Duration
 
 	// Timeout of each ping in rand2 balancing. 1s by default.
 	Rand2PingTimeout time.Duration
@@ -98,10 +106,13 @@ func orDefault[T comparable](value T, defaultValue T) T {
 ////////////////////////////////////////////////////////////////////////////////
 
 // balancerCache holds the client's balancers and remembers the chosen one.
+// For rand2 balancing it also remembers which balancers are available and how
+// loaded they are.
 type balancerCache struct {
 	mutex     sync.Mutex
 	balancers []ClientIface // nil once closed
 	chosen    ClientIface
+	loads     map[ClientIface]uint64 // of the available balancers
 }
 
 // all returns all balancers, or nil once the cache is closed. The returned
@@ -141,6 +152,40 @@ func (c *balancerCache) forget(balancer ClientIface) {
 	}
 }
 
+// available returns the available balancers and their loads.
+func (c *balancerCache) available() ([]ClientIface, []uint64) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	var balancers []ClientIface
+	var loads []uint64
+
+	for _, balancer := range c.balancers {
+		if load, ok := c.loads[balancer]; ok {
+			balancers = append(balancers, balancer)
+			loads = append(loads, load)
+		}
+	}
+
+	return balancers, loads
+}
+
+// markAvailable remembers that the balancer is available and how loaded it is.
+func (c *balancerCache) markAvailable(balancer ClientIface, load uint64) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	c.loads[balancer] = load
+}
+
+// markUnavailable remembers that the balancer is not available.
+func (c *balancerCache) markUnavailable(balancer ClientIface) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	delete(c.loads, balancer)
+}
+
 // close closes all balancers and forgets them.
 func (c *balancerCache) close() error {
 	c.mutex.Lock()
@@ -174,8 +219,51 @@ type discoveryClient struct {
 	softTimeout            time.Duration
 	retryDelay             time.Duration
 	useRand2Balancing      bool
+	rand2PingPeriod        time.Duration
 	rand2PingTimeout       time.Duration
 	randPerm               func(n int) []int
+	stopPingingBalancers   context.CancelFunc // nil without rand2 balancing
+}
+
+// pingBalancers pings all balancers, each within rand2PingTimeout. Those that
+// answer are marked available, with the load (LastByteCount) they report; the
+// others are mP0+r4B31\P0+r4B33\P0+r4B34\P0+r4B35\P0+r6B42\arked unavailable.
+func (client *discoveryClient) pingBalancers(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, client.rand2PingTimeout)
+	defer cancel()
+
+	var wg sync.WaitGroup
+
+	for _, balancer := range client.balancerCache.all() {
+		wg.Add(1)
+		go func(balancer ClientIface) {
+			defer wg.Done()
+
+			resp, err := balancer.Ping(ctx, &protos.TPingRequest{})
+			if err != nil {
+				client.balancerCache.markUnavailable(balancer)
+				return
+			}
+
+			load := resp.GetLastByteCount()
+			client.balancerCache.markAvailable(balancer, load)
+		}(balancer)
+	}
+
+	wg.Wait()
+}
+
+// pingBalancersPeriodically calls pingBalancers again and again, waiting
+// rand2PingPeriod in between, until ctx is cancelled.
+func (client *discoveryClient) pingBalancersPeriodically(ctx context.Context) {
+	for ctx.Err() == nil {
+		client.pingBalancers(ctx)
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(client.rand2PingPeriod):
+		}
+	}
 }
 
 func newDiscoveryClient(
@@ -191,8 +279,11 @@ func newDiscoveryClient(
 		portFilter = protos.EDiscoveryPortFilter_DISCOVERY_SECURE_PORT
 	}
 
-	return &discoveryClient{
-		balancerCache: balancerCache{balancers: balancers},
+	client := &discoveryClient{
+		balancerCache: balancerCache{
+			balancers: balancers,
+			loads:     map[ClientIface]uint64{},
+		},
 		clientFactory: factory,
 		logger:        log,
 		portFilter:    portFilter,
@@ -206,14 +297,31 @@ func newDiscoveryClient(
 
 		useRand2Balancing: opts.UseRand2Balancing,
 		randPerm:          rand.Perm,
+		rand2PingPeriod: orDefault(
+			opts.Rand2PingPeriod,
+			defaultRand2PingPeriod,
+		),
 		rand2PingTimeout: orDefault(
 			opts.Rand2PingTimeout,
 			defaultRand2PingTimeout,
 		),
 	}
+
+	if client.useRand2Balancing {
+		ctx, cancel := context.WithCancel(context.Background())
+		client.stopPingingBalancers = cancel
+
+		go client.pingBalancersPeriodically(ctx)
+	}
+
+	return client
 }
 
 func (client *discoveryClient) Close() error {
+	if client.stopPingingBalancers != nil {
+		client.stopPingingBalancers()
+	}
+
 	return client.balancerCache.close()
 }
 
@@ -318,8 +426,12 @@ func (client *discoveryClient) shoot(
 //
 // To get instances, call discoverViaBalancer: with UseRand2Balancing it asks
 // the less loaded of two random available balancers
-// (pickLessLoadedOfTwoBalancers); otherwise, or if that fails, it calls
-// discoverViaChosenBalancer.
+// (pickLessLoadedOfTwoBalancers); otherwise, or if no balancer is available,
+// it calls discoverViaChosenBalancer.
+//
+// With UseRand2Balancing, pingBalancersPeriodically runs in the background
+// until the client is closed. It's the one to find out which balancers are
+// available and how loaded they are: a discovery doesn't ping anybody.
 //
 // discoverViaChosenBalancer keeps using the chosen balancer and calls
 // findClosestBalancer to choose a new one only when none is chosen yet or the
@@ -418,19 +530,12 @@ func (client *discoveryClient) discoverViaChosenBalancer(
 	return client.discoverVia(ctx, balancer, req)
 }
 
-// pickLessLoadedOfTwoBalancers pings all balancers, each within
-// rand2PingTimeout, takes two random ones among those that answer and returns
-// the less loaded of the two (by the LastByteCount they report). If only one
-// balancer answers, it returns that one; if none does, nil. A single balancer
-// is returned without a ping.
-//
-// It doesn't wait for every ping: it goes through the balancers in a random
-// order and stops at the second one that answered.
-func (client *discoveryClient) pickLessLoadedOfTwoBalancers(
-	ctx context.Context,
-) ClientIface {
-
-	balancers := client.balancerCache.all()
+// pickLessLoadedOfTwoBalancers returns the less loaded of two random available
+// balancers. If only one balancer is available, it returns that one; if none
+// is, nil. It doesn't ping anybody: availability and loads are what
+// pingBalancersPeriodically has found out.
+func (client *discoveryClient) pickLessLoadedOfTwoBalancers() ClientIface {
+	balancers, loads := client.balancerCache.available()
 
 	switch len(balancers) {
 	case 0:
@@ -439,42 +544,9 @@ func (client *discoveryClient) pickLessLoadedOfTwoBalancers(
 		return balancers[0]
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, client.rand2PingTimeout)
-	defer cancel()
+	order := client.randPerm(len(balancers))
+	first, second := order[0], order[1]
 
-	loads := make([]uint64, len(balancers))
-	answered := make([]chan bool, len(balancers))
-
-	for i, balancer := range balancers {
-		answered[i] = make(chan bool, 1)
-
-		go func(i int, balancer ClientIface) {
-			resp, err := balancer.Ping(ctx, &protos.TPingRequest{})
-			loads[i] = resp.GetLastByteCount()
-			answered[i] <- err == nil
-		}(i, balancer)
-	}
-
-	var available []int
-
-	for _, i := range client.randPerm(len(balancers)) {
-		if <-answered[i] {
-			available = append(available, i)
-		}
-
-		if len(available) == 2 {
-			break
-		}
-	}
-
-	switch len(available) {
-	case 0:
-		return nil
-	case 1:
-		return balancers[available[0]]
-	}
-
-	first, second := available[0], available[1]
 	if loads[second] < loads[first] {
 		return balancers[second]
 	}
@@ -483,8 +555,10 @@ func (client *discoveryClient) pickLessLoadedOfTwoBalancers(
 }
 
 // discoverViaBalancer sends req to a balancer. With UseRand2Balancing it's the
-// less loaded of two random available balancers; otherwise, or if none is
-// available or the one asked fails, the chosen balancer.
+// less loaded of two random available balancers; if it fails, it's marked
+// unavailable (until it answers a ping) and another one is picked. Otherwise,
+// or if no balancer is available, it's the chosen balancer. No balancer is
+// available until the first pings are answered.
 func (client *discoveryClient) discoverViaBalancer(
 	ctx context.Context,
 	req *protos.TDiscoverInstancesRequest,
@@ -494,16 +568,25 @@ func (client *discoveryClient) discoverViaBalancer(
 		return client.discoverViaChosenBalancer(ctx, req)
 	}
 
-	if balancer := client.pickLessLoadedOfTwoBalancers(ctx); balancer != nil {
+	for {
+		balancer := client.pickLessLoadedOfTwoBalancers()
+		if balancer == nil {
+			return client.discoverViaChosenBalancer(ctx, req)
+		}
+
 		resp, err := client.discoverVia(ctx, balancer, req)
 		if err == nil {
 			return resp, nil
 		}
 
-		client.logger.Debugf("rand2 balancer failed: %v", err)
-	}
+		if ctx.Err() != nil {
+			// the request is over, the balancer is not to blame
+			return nil, err
+		}
 
-	return client.discoverViaChosenBalancer(ctx, req)
+		client.logger.Debugf("balancer failed, picking another: %v", err)
+		client.balancerCache.markUnavailable(balancer)
+	}
 }
 
 // discoverInstances asks a balancer for up to `discoverInstancesLimit`
