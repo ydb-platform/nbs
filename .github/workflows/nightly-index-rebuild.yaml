@@ -2,7 +2,7 @@ name: Nightly rebuild of all index files
 
 on:
   schedule:
-    - cron: "0 0 * * *"
+    - cron: "17 5 * * *"
   workflow_dispatch:
   workflow_call:
 
