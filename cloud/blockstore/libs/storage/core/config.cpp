@@ -838,6 +838,8 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(VolumeBalancerAutoWarningEnabled,           bool,       false         )\
     xxx(VolumeBalancerSufferCountThreshold,         ui32,       10            )\
     xxx(VolumeBalancerWarningSampleCount,           ui32,       20            )\
+    xxx(VolumeBalancerSkipPushBasedOnLoad,          bool,       false         )\
+    xxx(VolumeBalancerMinLoadPercentage,            ui32,       50            )\
                                                                                \
     xxx(MergedBlobsCompressionEnabled,             bool,      false           )\
     xxx(MergedBlobsCompressionChunkSize,           ui64,      32_KB           )\

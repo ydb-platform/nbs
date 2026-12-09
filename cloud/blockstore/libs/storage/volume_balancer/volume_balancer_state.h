@@ -66,6 +66,9 @@ private:
 
         TSufferStatistics SufferStatistics;
 
+        NProto::EVolumeBinding BindingType =
+            NProto::EVolumeBinding::BINDING_NOT_SET;
+
         TVolumeInfo(TDuration pullInterval, ui32 sufferStatsNumSamples);
 
         bool IsPreemptedByBalancer() const;
@@ -167,6 +170,8 @@ private:
 
     std::optional<TDuration> CalculateCostPerIO(
         const NProto::TVolumeBalancerDiskStats& stats) const;
+
+    bool SuppessPushBasedOnLoad() const;
 };
 
 }   // namespace NCloud::NBlockStore::NStorage

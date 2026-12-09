@@ -96,11 +96,16 @@ void TVolumeBalancerState::UpdateVolumeStats(
 
     SwitchToWarningIfNeeded();
 
-    // Push the volume, if balancer is in ENABLE state and if the CPU is in
-    // emergency state. Otherwise, pull the volume
+    // Push the volume, if
+    // 1. balancer is in ENABLE state;
+    // 2. CPU is in emergency state;
+    // 3. push is suppressed based on the share of locally bound
+    // volumes load
+
     const bool pushVolume =
         Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
-        cpuLack >= StorageConfig->GetCpuLackThreshold();
+        cpuLack >= StorageConfig->GetCpuLackThreshold() &&
+        !SuppessPushBasedOnLoad();
 
     if (pushVolume) {
         VolumeToPull = {};
@@ -153,6 +158,7 @@ void TVolumeBalancerState::UpdateVolumeInfo(
     info.FolderId = std::move(*stat.MutableFolderId());
     info.Host = std::move(*stat.MutableHost());
     info.MediaKind = stat.GetStorageMediaKind();
+    info.BindingType = stat.GetBindingType();
 
     info.IsLocal = stat.GetIsLocal();
     if (info.IsLocal) {
@@ -494,4 +500,38 @@ std::optional<TDuration> TVolumeBalancerState::CalculateCostPerIO(
     return writeCost + readCost;
 }
 
+bool TVolumeBalancerState::SuppessPushBasedOnLoad() const
+{
+    if (!StorageConfig->GetVolumeBalancerSkipPushBasedOnLoad()) {
+        return false;
+    }
+
+    ui64 locallyBoundLoad = 0;
+    ui64 hiveManagedLoad = 0;
+
+    for (const auto& [diskId, info]: Volumes) {
+        if (!info.Cost || VolumesInProgress.contains(diskId)) {
+            continue;
+        }
+        switch (info.BindingType) {
+            case NProto::EVolumeBinding::BINDING_LOCAL:
+                locallyBoundLoad += info.Cost->GetValue();
+                break;
+            case NProto::EVolumeBinding::BINDING_REMOTE:
+                hiveManagedLoad += info.Cost->GetValue();
+                break;
+            default:
+                break;
+        }
+    }
+
+    const ui64 total = locallyBoundLoad + hiveManagedLoad;
+    if (total == 0) {
+        return false;
+    }
+
+    const double value = 100 * static_cast<double>(locallyBoundLoad) /
+                         static_cast<double>(total);
+    return value < StorageConfig->GetVolumeBalancerMinLoadPercentage();
+}
 }   // namespace NCloud::NBlockStore::NStorage
