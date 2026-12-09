@@ -105,10 +105,7 @@ void TVolumeBalancerState::UpdateVolumeStats(
 
     if (pushVolume) {
         VolumeToPull = {};
-
-        if (!SuppessPushBasedOnLoad()) {
-            UpdateVolumeToPush();
-        }
+        UpdateVolumeToPush();
     } else {
         VolumeToPush = {};
         UpdateVolumeToPull(now);
@@ -401,6 +398,11 @@ bool TVolumeBalancerState::HasSufferingPreemptedVolume() const
 
 void TVolumeBalancerState::UpdateVolumeToPush()
 {
+    VolumeToPush = {};
+    if (SuppessPushBasedOnLoad()) {
+        return;
+    }
+
     const auto preemptionType = StorageConfig->GetVolumePreemptionType();
     const bool useIoCostOrdering =
         preemptionType == NProto::PREEMPTION_MOVE_IO_COST_MOST_HEAVY ||
@@ -410,7 +412,6 @@ void TVolumeBalancerState::UpdateVolumeToPush()
         preemptionType == NProto::PREEMPTION_MOVE_MOST_HEAVY ||
         preemptionType == NProto::PREEMPTION_MOVE_IO_COST_MOST_HEAVY;
 
-    VolumeToPush = {};
     ui64 bestValue = moveMostHeavy ? 0 : Max<ui64>();
 
     for (const auto& [diskId, info]: Volumes) {
@@ -531,7 +532,7 @@ bool TVolumeBalancerState::SuppessPushBasedOnLoad() const
     ui64 hiveManagedLoad = 0;
 
     for (const auto& [diskId, info]: Volumes) {
-        if (!info.Cost || VolumesInProgress.contains(diskId)) {
+        if (!info.IsLocal || !info.Cost || VolumesInProgress.contains(diskId)) {
             continue;
         }
         switch (info.BindingType) {
