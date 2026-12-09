@@ -78,17 +78,25 @@ private:
         });
     }
 
+    // Can be used with temporary futures.
+    NProto::TError WaitFor(TFuture<NProto::TError> future)
+    {
+        return SafeExecute<NProto::TError>([this, &future] {
+            return Executor->WaitFor(future);
+        });
+    }
+
     NProto::TError DoStart()
     {
         STORAGE_INFO("Start backing device " << NbdDevice->GetPath());
-        const auto nbdStart = Executor->ExtractResponse(NbdDevice->Start());
+        const auto nbdStart = WaitFor(NbdDevice->Start());
         if (HasError(nbdStart)) {
             return nbdStart;
         }
         const auto path = NbdDevice->GetPath();
         const auto mappedPath = GetMappedDevicePath(path);
         STORAGE_INFO("Start mapped device " << mappedPath);
-        auto error = Executor->ExtractResponse(Mapper->Create(path, mappedPath));
+        auto error = WaitFor(Mapper->Create(path, mappedPath));
         if (!HasError(error)) {
             return nbdStart;
         }
@@ -121,8 +129,7 @@ private:
             "Stop mapped device " << mappedPath
                                   << ": delete_device=" << deleteDevice);
         if (deleteDevice) {
-            const auto error =
-                Executor->ExtractResponse(Mapper->Remove(mappedPath));
+            const auto error = WaitFor(Mapper->Remove(mappedPath));
             if (HasError(error)) {
                 return error;
             }
@@ -130,7 +137,7 @@ private:
         STORAGE_INFO(
             "Stop backing device " << path
                                    << ": delete_device=" << deleteDevice);
-        return Executor->ExtractResponse(NbdDevice->Stop(deleteDevice));
+        return WaitFor(NbdDevice->Stop(deleteDevice));
     }
 
     NProto::TError DoResize(ui64 bytes)
@@ -138,7 +145,7 @@ private:
         const auto path = NbdDevice->GetPath();
         STORAGE_INFO(
             "Resize backing device " << path << " to " << bytes << " bytes");
-        const auto error = Executor->ExtractResponse(NbdDevice->Resize(bytes));
+        const auto error = WaitFor(NbdDevice->Resize(bytes));
         if (HasError(error)) {
             return error;
         }
@@ -146,7 +153,7 @@ private:
         STORAGE_INFO(
             "Resize mapped device " << mappedPath << " to " << bytes
                                     << " bytes");
-        return Executor->ExtractResponse(Mapper->Resize(path, mappedPath, bytes));
+        return WaitFor(Mapper->Resize(path, mappedPath, bytes));
     }
 };
 
