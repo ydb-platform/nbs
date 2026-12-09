@@ -108,7 +108,7 @@ private:
     const TRequestInfoPtr RequestInfo;
     const NProto::TResizeFileStoreRequest Request;
     const TMaybe<ui32> ExplicitOrdinaryShardCount;
-    const ui32 ExplicitFastShardCount;
+    const TMaybe<ui32> ExplicitFastShardCount;
 
     TResizePlan Plan;
 
@@ -204,7 +204,10 @@ TResizeFileStoreActor::TResizeFileStoreActor(
           Request.HasShardCount()
               ? TMaybe<ui32>(Request.GetShardCount())
               : Nothing())
-    , ExplicitFastShardCount(Request.GetFastShardCount())
+    , ExplicitFastShardCount(
+          Request.HasFastShardCount()
+              ? TMaybe<ui32>(Request.GetFastShardCount())
+              : Nothing())
 {}
 
 void TResizeFileStoreActor::Bootstrap(const TActorContext& ctx)
@@ -352,7 +355,9 @@ TResultOrError<TResizePlan> TResizeFileStoreActor::BuildPlan(
 TResultOrError<TResizePlan> TResizeFileStoreActor::BuildShardPlan(
     const TDescribeResponse& described) const
 {
-    if (ExplicitOrdinaryShardCount.GetOrElse(0) || ExplicitFastShardCount) {
+    if (ExplicitOrdinaryShardCount.GetOrElse(0) ||
+        ExplicitFastShardCount.GetOrElse(0))
+    {
         return MakeError(E_ARGUMENT, "Cannot add shards to a shard");
     }
 
@@ -455,7 +460,7 @@ TResultOrError<TNewShards> TResizeFileStoreActor::CalculateNewShards(
             - existing.OrdinaryCount;
     }
 
-    if (ExplicitFastShardCount && !existing.FastCount) {
+    if (ExplicitFastShardCount.GetOrElse(0) && !existing.FastCount) {
         return MakeError(
             E_ARGUMENT,
             "Cannot add fast shards to a filesystem created without them");
@@ -484,22 +489,22 @@ TResultOrError<TNewShards> TResizeFileStoreActor::CalculateNewShards(
             newShards.FastCount = minFastCount - existing.FastCount;
         }
 
-        if (ExplicitFastShardCount) {
-            if (ExplicitFastShardCount < existing.FastCount) {
+        if (ExplicitFastShardCount.Defined()) {
+            if (*ExplicitFastShardCount < existing.FastCount) {
                 return MakeError(
                     E_ARGUMENT,
                     TStringBuilder()
                         << "Cannot decrease number of fast shards: current="
                         << existing.FastCount
-                        << ", requested=" << ExplicitFastShardCount);
+                        << ", requested=" << *ExplicitFastShardCount);
             }
 
-            newShards.FastCount = ExplicitFastShardCount - existing.FastCount;
+            newShards.FastCount = *ExplicitFastShardCount - existing.FastCount;
             if (newShards.FastCount < requiredFastCount) {
                 return MakeError(
                     E_ARGUMENT,
                     TStringBuilder()
-                        << "fast shard count " << ExplicitFastShardCount
+                        << "fast shard count " << *ExplicitFastShardCount
                         << " cannot hold the filesystem, "
                         << existing.FastCount + requiredFastCount
                         << " needed");

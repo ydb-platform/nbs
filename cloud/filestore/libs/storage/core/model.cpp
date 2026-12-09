@@ -5,6 +5,8 @@
 
 #include <cloud/storage/core/protos/media.pb.h>
 
+#include <util/generic/utility.h>
+#include <util/generic/ymath.h>
 #include <util/string/builder.h>
 
 namespace NCloud::NFileStore::NStorage {
@@ -508,20 +510,27 @@ ui32 ComputeShardCount(
     const ui32 minShardCount,
     const ui32 maxShardCount)
 {
-    const double fileStoreSize = blocksCount * blockSize;
+    const ui64 fileStoreSize = blocksCount * blockSize;
 
     if (!minShardCount && fileStoreSize < shardAllocationUnit) {
         // No need in using sharding for small enough filesystems
         return 0;
     }
 
-    const double shardCount = std::ceil(fileStoreSize / shardAllocationUnit);
-    if (shardCount >= maxShardCount) {
-        return maxShardCount;
+    // A zero unit gives the maximum shard count.
+    const ui64 unit = Max<ui64>(shardAllocationUnit, 1);
+
+    const ui64 unitCount = CeilDiv(fileStoreSize, unit);
+
+    ui32 shardCount = maxShardCount;
+    if (unitCount < maxShardCount) {
+        shardCount = static_cast<ui32>(unitCount);
     }
 
-    const ui32 count = static_cast<ui32>(shardCount);
-    return Min(Max(count, minShardCount), maxShardCount);
+    shardCount = Max(shardCount, minShardCount);
+    shardCount = Min(shardCount, maxShardCount);
+
+    return shardCount;
 }
 
 TMultiShardFileStoreConfig SetupMultiShardFileStorePerformanceAndChannels(

@@ -222,8 +222,8 @@ message TCreateFileStoreRequest
     // zero overrides automatic shard creation MinShardCount storage config option.
     optional uint32 ShardCount = 10;
 
-    // Explicitly specified fast shard count.
-    uint32 FastShardCount = 11;
+    // Fast shard count: zero means none, derived from the fs size if not set.
+    optional uint32 FastShardCount = 11;
 
     // Storage kind of the fast shards.
     optional NCloud.NProto.NFastShard.EFastShardStorageKind
@@ -328,8 +328,8 @@ message TResizeFileStoreRequest
     // the LastNodeId check in the main tablet.
     bool ForceDirectoryCreationInShards = 10;
 
-    // New number of fast shards.
-    uint32 FastShardCount = 11;
+    // New fast shard count: zero adds none, derived from the fs size if not set.
+    optional uint32 FastShardCount = 11;
 }
 
 message TResizeFileStoreResponse
