@@ -2807,6 +2807,8 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Data)
             {{{"sensor", "WritableChannelCount"}, {"filesystem", "test"}}, 3},
             {{{"sensor", "UnwritableChannelCount"}, {"filesystem", "test"}}, 1},
             {{{"sensor", "ChannelsToMoveCount"}, {"filesystem", "test"}}, 1},
+            // failed compaction should not leak the mixed range
+            {{{"sensor", "MixedIndexLoadedRanges"}, {"filesystem", "test"}}, 0},
         });
         // clang-format on
 
