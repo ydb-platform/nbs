@@ -521,7 +521,7 @@ struct TTxIndexTablet
         /* const */ NProto::TCreateSessionInternalRequest Request;
 
         TString SessionId;
-        bool SessionInterrupted = false;
+        bool SessionRecovered = false;
         ui64 OwnerGeneration = 0;
 
         TCreateSession(
@@ -536,7 +536,7 @@ struct TTxIndexTablet
             TErrorAware::Clear();
 
             SessionId.clear();
-            SessionInterrupted = false;
+            SessionRecovered = false;
             OwnerGeneration = 0;
         }
     };

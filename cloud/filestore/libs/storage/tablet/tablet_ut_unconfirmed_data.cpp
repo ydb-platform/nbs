@@ -2427,7 +2427,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_UnconfirmedData)
 
         AssertStorageStats(client1, 1, 0);
 
-        // Different owner recovers the same session => SessionInterrupted path.
+        // Different owner recovers the same session => SessionRecovered path.
         TIndexTabletClient client2(runtime, nodeIdx, tabletId);
         client2.InitSession("client", "session");
         runtime.DispatchEvents({}, TDuration::Seconds(1));

@@ -293,7 +293,7 @@ void TIndexTabletActor::ExecuteTx_CreateSession(
     args.Error = std::move(result.Error);
     args.SessionId = std::move(result.SessionId);
     args.OwnerGeneration = result.OwnerGeneration;
-    args.SessionInterrupted = result.Recovered;
+    args.SessionRecovered = result.Recovered;
 }
 
 void TIndexTabletActor::CompleteTx_CreateSession(
@@ -302,7 +302,7 @@ void TIndexTabletActor::CompleteTx_CreateSession(
 {
     RemoveInFlightRequest(*args.RequestInfo);
 
-    if (args.SessionInterrupted) {
+    if (args.SessionRecovered) {
         DeleteUnconfirmedDataForSession(args.SessionId, ctx);
     }
 
