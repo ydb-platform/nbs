@@ -48,4 +48,7 @@ private:
     void OnAddBlob(TEvIndexTabletPrivate::TEvAddBlobRequest& msg);
 };
 
+// Every block has its own pattern, [64_KB, 80_KB) does not compress.
+TString MakeCompressibleData(size_t size);
+
 }   // namespace NCloud::NFileStore::NStorage

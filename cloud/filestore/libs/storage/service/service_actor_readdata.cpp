@@ -11,12 +11,14 @@
 #include <cloud/filestore/libs/storage/api/tablet.h>
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
 #include <cloud/filestore/libs/storage/core/blob_id.h>
+#include <cloud/filestore/libs/storage/core/compressed_blob_read.h>
 #include <cloud/filestore/libs/storage/core/probes.h>
 #include <cloud/filestore/libs/storage/core/rdma_request.h>
 #include <cloud/filestore/libs/storage/model/block_buffer.h>
 #include <cloud/filestore/libs/storage/tablet/model/sparse_segment.h>
 
 #include <cloud/storage/core/libs/common/byte_range.h>
+#include <cloud/storage/core/libs/compression/blob_compression.h>
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 
 #include <contrib/libs/protobuf/src/google/protobuf/io/coded_stream.h>
@@ -24,6 +26,7 @@
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 #include <contrib/ydb/library/actors/core/event_local.h>
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 
@@ -158,6 +161,8 @@ private:
         std::unique_ptr<TString> BlockBuffer;
         TRope TargetBuffers;
         NProtoPrivate::TDescribeDataResponse DescribeResponse;
+        // by index of a blob piece, empty if not compressed
+        TVector<TCompressedBlobReadPlan> CompressedReadPlans;
         ui32 RemainingBlobsToRead = 0;
         bool ReadDataFallbackEnabled = false;
         TSparseSegment ZeroIntervals;
@@ -212,11 +217,20 @@ private:
         const TEvIndexTablet::TEvDescribeDataResponse::TPtr& ev,
         const TActorContext& ctx);
 
+    NProto::TError PlanCompressedBlobReads();
+
     void ReadBlobsIfNeeded(const TActorContext& ctx);
 
     void HandleReadBlobResponse(
         const TEvBlobStorage::TEvGetResult::TPtr& ev,
         const TActorContext& ctx);
+
+    NProto::TError ReadCompressedBlobPiece(
+        const NProtoPrivate::TBlobPiece& blobPiece,
+        const TCompressedBlobReadPlan& plan,
+        const TEvBlobStorage::TEvGetResult& response);
+
+    void BlobPieceCompleted(const TActorContext& ctx);
 
     void HandlePoisonPill(
         const TEvents::TEvPoisonPill::TPtr& ev,
@@ -581,6 +595,51 @@ void TReadDataActor::HandleDescribeDataResponse(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+NProto::TError TReadDataActor::PlanCompressedBlobReads()
+{
+    auto& state = GetState();
+    auto& blobPieces = *state.DescribeResponse.MutableBlobPieces();
+
+    for (int i = 0; i < blobPieces.size(); ++i) {
+        auto& blobPiece = blobPieces[i];
+        if (!blobPiece.HasCompressionInfo()) {
+            continue;
+        }
+
+        // the tablet returns the ranges in the order of the file offsets
+        auto& ranges = *blobPiece.MutableRanges();
+        std::sort(
+            ranges.pointer_begin(),
+            ranges.pointer_end(),
+            [] (const auto* l, const auto* r) {
+                return l->GetBlobOffset() < r->GetBlobOffset();
+            });
+
+        TVector<TBlobRange> blobRanges(Reserve(ranges.size()));
+        for (const auto& range: ranges) {
+            blobRanges.push_back({range.GetBlobOffset(), range.GetLength()});
+        }
+
+        const auto blobId = LogoBlobIDFromLogoBlobID(blobPiece.GetBlobId());
+        auto plan = PlanCompressedBlobRead(
+            blobPiece.GetCompressionInfo(),
+            blobId.BlobSize(),
+            state.RequestContext.BlockSize,
+            std::move(blobRanges));
+        if (HasError(plan)) {
+            return MakeError(
+                plan.GetError().GetCode(),
+                TStringBuilder() << "blob " << blobId << ": "
+                    << plan.GetError().GetMessage());
+        }
+
+        state.CompressedReadPlans.resize(blobPieces.size());
+        state.CompressedReadPlans[i] = plan.ExtractResult();
+    }
+
+    return {};
+}
+
 void TReadDataActor::ReadBlobsIfNeeded(const TActorContext& ctx)
 {
     auto& state = GetState();
@@ -609,6 +668,11 @@ void TReadDataActor::ReadBlobsIfNeeded(const TActorContext& ctx)
     state.RemainingBlobsToRead = state.DescribeResponse.GetBlobPieces().size();
     if (state.RemainingBlobsToRead == 0) {
         ReplyTwoStageAndDie(ctx);
+        return;
+    }
+
+    if (const auto error = PlanCompressedBlobReads(); HasError(error)) {
+        ReadData(ctx, FormatError(error));
         return;
     }
 
@@ -645,26 +709,33 @@ void TReadDataActor::ReadBlobsIfNeeded(const TActorContext& ctx)
         NKikimr::TActorId proxy =
             MakeBlobStorageProxyID(blobPiece.GetBSGroupId());
         using TEvGetQuery = TEvBlobStorage::TEvGet::TQuery;
-        TArrayHolder<TEvGetQuery> queries(
-            new TEvGetQuery[blobPiece.RangesSize()]);
-        for (size_t i = 0; i < blobPiece.RangesSize(); ++i) {
-            LOG_DEBUG(
-                ctx,
-                TFileStoreComponents::SERVICE,
-                "Adding query for blobId: %s, offset: %lu, length: %lu, "
-                "blobsize: %lu",
-                blobId.ToString().c_str(),
-                blobPiece.GetRanges(i).GetBlobOffset(),
-                blobPiece.GetRanges(i).GetLength(),
-                blobId.BlobSize());
-            queries[i].Set(
-                blobId,
-                blobPiece.GetRanges(i).GetBlobOffset(),
-                blobPiece.GetRanges(i).GetLength());
+        TGetQueries queries;
+        if (blobPiece.HasCompressionInfo()) {
+            queries = MakeGetQueries(
+                state.CompressedReadPlans[blobPieceId],
+                blobId);
+        } else {
+            queries.Size = blobPiece.RangesSize();
+            queries.Items.Reset(new TEvGetQuery[queries.Size]);
+            for (size_t i = 0; i < blobPiece.RangesSize(); ++i) {
+                LOG_DEBUG(
+                    ctx,
+                    TFileStoreComponents::SERVICE,
+                    "Adding query for blobId: %s, offset: %lu, length: %lu, "
+                    "blobsize: %lu",
+                    blobId.ToString().c_str(),
+                    blobPiece.GetRanges(i).GetBlobOffset(),
+                    blobPiece.GetRanges(i).GetLength(),
+                    blobId.BlobSize());
+                queries.Items[i].Set(
+                    blobId,
+                    blobPiece.GetRanges(i).GetBlobOffset(),
+                    blobPiece.GetRanges(i).GetLength());
+            }
         }
         auto request = std::make_unique<TEvBlobStorage::TEvGet>(
-            queries,
-            blobPiece.RangesSize(),
+            queries.Items,
+            queries.Size,
             TInstant::Max(),
             NKikimrBlobStorage::FastRead);
 
@@ -681,7 +752,7 @@ void TReadDataActor::ReadBlobsIfNeeded(const TActorContext& ctx)
             ctx,
             TFileStoreComponents::SERVICE,
             "Sending ReadBlob request, size: %lu, blobId: %s",
-            blobPiece.RangesSize(),
+            queries.Size,
             blobId.ToString().c_str());
 
         SendToBSProxy(
@@ -750,6 +821,21 @@ void TReadDataActor::HandleReadBlobResponse(
 
     SERVICE_VERIFY(blobPieceId < state.DescribeResponse.BlobPiecesSize());
     const auto& blobPiece = state.DescribeResponse.GetBlobPieces(blobPieceId);
+
+    if (blobPiece.HasCompressionInfo()) {
+        const auto error = ReadCompressedBlobPiece(
+            blobPiece,
+            state.CompressedReadPlans[blobPieceId],
+            *msg);
+        if (HasError(error)) {
+            state.InFlightRequest->Complete(ctx.Now(), error);
+            ReadData(ctx, FormatError(error));
+            return;
+        }
+
+        BlobPieceCompleted(ctx);
+        return;
+    }
 
     for (size_t i = 0; i < msg->ResponseSz; ++i) {
         SERVICE_VERIFY(i < blobPiece.RangesSize());
@@ -846,6 +932,55 @@ void TReadDataActor::HandleReadBlobResponse(
                 blobByteRange.Describe().c_str());
         }
     }
+
+    BlobPieceCompleted(ctx);
+}
+
+NProto::TError TReadDataActor::ReadCompressedBlobPiece(
+    const NProtoPrivate::TBlobPiece& blobPiece,
+    const TCompressedBlobReadPlan& plan,
+    const TEvBlobStorage::TEvGetResult& response)
+{
+    auto& state = GetState();
+
+    const auto data = ExtractStoredSpans(
+        plan,
+        LogoBlobIDFromLogoBlobID(blobPiece.GetBlobId()),
+        response);
+    if (HasError(data)) {
+        return data.GetError();
+    }
+
+    return ReadRangesFromChunks(
+        plan.Layout,
+        data.GetResult(),
+        plan.Ranges,
+        [&] (size_t i, ui64 offset, TStringBuf piece) {
+            const TByteRange pieceByteRange(
+                blobPiece.GetRanges(i).GetOffset() + offset,
+                piece.size(),
+                state.RequestContext.BlockSize);
+            const auto commonRange =
+                state.OriginByteRange.Intersect(pieceByteRange);
+            if (!commonRange.Length) {
+                return;
+            }
+
+            const auto relOffset =
+                commonRange.Offset - state.OriginByteRange.Offset;
+            TRopeUtils::Memcpy(
+                state.TargetBuffers.Begin() + relOffset,
+                piece.data() + (commonRange.Offset - pieceByteRange.Offset),
+                commonRange.Length);
+            state.ZeroIntervals.PunchHole(
+                relOffset,
+                relOffset + commonRange.Length);
+        });
+}
+
+void TReadDataActor::BlobPieceCompleted(const TActorContext& ctx)
+{
+    auto& state = GetState();
 
     --state.RemainingBlobsToRead;
     if (state.RemainingBlobsToRead == 0) {

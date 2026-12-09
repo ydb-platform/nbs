@@ -570,6 +570,9 @@ Y_UNIT_TEST_SUITE(TReadAheadTest)
             makeBlobRange(10_MB, 256_KB, 512_KB);
         *src.MutableBlobPieces(0)->AddRanges() =
             makeBlobRange(10_MB + 512_KB, 128_KB, 1_MB);
+        src.MutableBlobPieces(0)
+            ->MutableCompressionInfo()
+            ->AddCompressedChunkSizes(123);
 
         *src.AddBlobPieces() = makeBlobPiece(4, 5, 6, 20);
         *src.MutableBlobPieces(1)->AddRanges() =
@@ -611,6 +614,9 @@ Y_UNIT_TEST_SUITE(TReadAheadTest)
             UNIT_ASSERT_VALUES_EQUAL(2, blobPieces[0].GetBlobId().GetRawX2());
             UNIT_ASSERT_VALUES_EQUAL(3, blobPieces[0].GetBlobId().GetRawX3());
             UNIT_ASSERT_VALUES_EQUAL(10, blobPieces[0].GetBSGroupId());
+            UNIT_ASSERT_VALUES_EQUAL(
+                src.GetBlobPieces(0).GetCompressionInfo().ShortDebugString(),
+                blobPieces[0].GetCompressionInfo().ShortDebugString());
             UNIT_ASSERT_VALUES_EQUAL(1, blobPieces[0].RangesSize());
             UNIT_ASSERT_VALUES_EQUAL(
                 10_MB,
@@ -673,6 +679,7 @@ Y_UNIT_TEST_SUITE(TReadAheadTest)
             UNIT_ASSERT_VALUES_EQUAL(5, blobPieces[0].GetBlobId().GetRawX2());
             UNIT_ASSERT_VALUES_EQUAL(6, blobPieces[0].GetBlobId().GetRawX3());
             UNIT_ASSERT_VALUES_EQUAL(20, blobPieces[0].GetBSGroupId());
+            UNIT_ASSERT(!blobPieces[0].HasCompressionInfo());
             UNIT_ASSERT_VALUES_EQUAL(1, blobPieces[0].RangesSize());
             UNIT_ASSERT_VALUES_EQUAL(
                 11_MB - 128_KB,

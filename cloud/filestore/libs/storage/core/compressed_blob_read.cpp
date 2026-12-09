@@ -6,6 +6,31 @@ using namespace NKikimr;
 
 ////////////////////////////////////////////////////////////////////////////////
 
+TResultOrError<TCompressedBlobReadPlan> PlanCompressedBlobRead(
+    const NCloud::NProto::TBlobCompressionInfo& compressionInfo,
+    ui32 blobSize,
+    ui32 blockSize,
+    TVector<TBlobRange> ranges)
+{
+    auto layout =
+        TBlobChunkLayout::Create(compressionInfo, blobSize, blockSize);
+    if (HasError(layout)) {
+        return layout.GetError();
+    }
+
+    TCompressedBlobReadPlan plan;
+    plan.Layout = layout.ExtractResult();
+    plan.Ranges = std::move(ranges);
+
+    auto spans = FindChunkSpans(plan.Layout, plan.Ranges);
+    if (HasError(spans)) {
+        return spans.GetError();
+    }
+    plan.Spans = spans.ExtractResult();
+
+    return plan;
+}
+
 TGetQueries MakeGetQueries(
     const TCompressedBlobReadPlan& plan,
     const TLogoBlobID& blobId)

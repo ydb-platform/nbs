@@ -11,6 +11,7 @@ syntax = "proto3";
 
 import "cloud/fastshard/public/api/protos/shard.proto";
 import "cloud/storage/core/protos/compressed_bitmap.proto";
+import "cloud/storage/core/protos/compression.proto";
 import "cloud/storage/core/protos/error.proto";
 import "cloud/storage/core/protos/media.proto";
 import "cloud/filestore/public/api/protos/fs.proto";
@@ -431,6 +432,10 @@ message TBlobPiece
 
     // Data ranges.
     repeated TRangeInBlob Ranges = 3;
+
+    // Set for a compressed blob. "BlobOffset" in the ranges is for
+    // uncompressed blob.
+    NCloud.NProto.TBlobCompressionInfo CompressionInfo = 4;
 }
 
 message TDescribeDataResponse

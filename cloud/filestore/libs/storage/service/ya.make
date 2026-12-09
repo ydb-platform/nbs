@@ -74,6 +74,7 @@ PEERDIR(
     cloud/filestore/private/api/protos
 
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/compression
     cloud/storage/core/libs/diagnostics
 
     contrib/ydb/library/actors/core

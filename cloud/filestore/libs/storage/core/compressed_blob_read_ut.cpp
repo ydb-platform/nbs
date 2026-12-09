@@ -83,6 +83,7 @@ Y_UNIT_TEST_SUITE(TCompressedBlobReadTest)
     {
         const auto plan = PlanRead();
 
+        UNIT_ASSERT_VALUES_EQUAL(3, plan.Ranges.size());
         UNIT_ASSERT_VALUES_EQUAL(2, plan.Spans.size());
         UNIT_ASSERT_VALUES_EQUAL(0, plan.Spans[0].FirstChunk);
         UNIT_ASSERT_VALUES_EQUAL(1, plan.Spans[0].LastChunk);
