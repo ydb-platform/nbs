@@ -910,12 +910,14 @@ public:
         const TString& shardNodeName);
 
     bool TryLockNodeRef(TNodeRefKey key);
-    bool UnlockNodeRef(const TNodeRefKey& key);
+    void UnlockNodeRef(const TNodeRefKey& key);
     bool IsNodeRefLocked(const TNodeRefKey& key) const;
-    void EnqueueNodeRefWaiterInState(
+    void EnqueueNodeRefWaiter(
         TNodeRefKey key,
-        THolder<NActors::IEventHandle> request);
-    THolder<NActors::IEventHandle> PopNodeRefWaiter(const TNodeRefKey& key);
+        THolder<NActors::IEventHandle> request,
+        TRequestInfoPtr requestInfo);
+    std::pair<THolder<NActors::IEventHandle>, TRequestInfoPtr> PopNodeRefWaiter(
+        const TNodeRefKey& key);
     using TNodeRefLockVisitor = std::function<void(const TNodeRefKey&)>;
     void VisitNodeRefLocks(const TNodeRefLockVisitor& visitor) const;
 

@@ -2426,9 +2426,8 @@ void TIndexTabletActor::UnlockNodeRef(
     const TActorContext& ctx,
     const TNodeRefKey& key)
 {
-    if (TIndexTabletState::UnlockNodeRef(key)) {
-        ResendNextNodeRefWaiter(ctx, key);
-    }
+    TIndexTabletState::UnlockNodeRef(key);
+    ResendNextNodeRefWaiter(ctx, key);
 }
 
 void TIndexTabletActor::ResendNextNodeRefWaiter(
@@ -2443,8 +2442,10 @@ void TIndexTabletActor::ResendNextNodeRefWaiter(
         return;
     }
 
-    if (auto request = PopNodeRefWaiter(key)) {
-        ctx.Send(IEventHandle::TPtr(request.Release()));
+    auto [request, requestInfo] = PopNodeRefWaiter(key);
+    if (request) {
+        ctx.Send(IEventHandle::TPtr(request));
+        RemoveInFlightRequest(*requestInfo);
     }
 }
 

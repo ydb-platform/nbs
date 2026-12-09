@@ -307,7 +307,11 @@ void TIndexTabletActor::HandleUnlinkNode(
         ctx.Now(),
         behaveAsShard);
 
-    auto onReply = [&] (const NProto::TError& error) {
+    auto onReply = [&](const NProto::TError& error)
+    {
+        // If a replayed request finishes before acquiring the node reference
+        // lock, there is no unlock to wake the next waiter, so resend the next
+        // waiter here
         ResendNextNodeRefWaiter(ctx, key);
         FinalizeProfileLogRequestInfo(
             std::move(profileLogRequest),
@@ -352,7 +356,7 @@ void TIndexTabletActor::HandleUnlinkNode(
     requestInfo->StartedTs = ctx.Now();
 
     if (!TryLockNodeRef(key)) {
-        if (!EnqueueNodeRefWaiter(key, ev)) {
+        if (!EnqueueNodeRefWaiter(key, ev, requestInfo)) {
             auto error = MakeError(
                 E_REJECTED,
                 TStringBuilder() << "node ref " << msg->Record.GetNodeId()

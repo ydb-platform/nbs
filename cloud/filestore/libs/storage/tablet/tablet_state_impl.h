@@ -86,7 +86,7 @@ struct TIndexTabletState::TImpl
     THashSet<TNodeRefKey, TNodeRefKeyHash> LockedNodeRefs;
     THashMap<
         TNodeRefKey,
-        TDeque<THolder<NActors::IEventHandle>>,
+        TDeque<std::pair<THolder<NActors::IEventHandle>, TRequestInfoPtr>>,
         TNodeRefKeyHash>
         NodeRefWaiters;
     THashSet<ui64> OpLogEntryIds;

@@ -417,15 +417,16 @@ private:
     template <typename TEvent>
     bool EnqueueNodeRefWaiter(
         TNodeRefKey key,
-        const TAutoPtr<NActors::TEventHandle<TEvent>>& request)
+        const TAutoPtr<NActors::TEventHandle<TEvent>>& request,
+        TRequestInfoPtr requestInfo)
     {
         if (!Config->GetWaitForLockedNodeRefsEnabled()) {
             return false;
         }
 
-        EnqueueNodeRefWaiterInState(
+        TIndexTabletState::EnqueueNodeRefWaiter(
             std::move(key),
-            THolder<NActors::IEventHandle>(request.Release()));
+            THolder<NActors::IEventHandle>(request.Release()), requestInfo);
         return true;
     }
 
