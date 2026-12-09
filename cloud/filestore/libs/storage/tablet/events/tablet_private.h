@@ -50,7 +50,7 @@ namespace NCloud::NFileStore::NStorage {
     xxx(ZeroRange,                              __VA_ARGS__)                   \
     xxx(FilterAliveNodes,                       __VA_ARGS__)                   \
     xxx(GenerateCommitId,                       __VA_ARGS__)                   \
-    xxx(SyncShardSessions,                      __VA_ARGS__)                   \
+    xxx(SyncShardSessionsOneByOne,              __VA_ARGS__)                   \
     xxx(LoadCompactionMapChunk,                 __VA_ARGS__)                   \
     xxx(PrepareRenameNodeInSource,              __VA_ARGS__)                   \
     xxx(CommitRenameNodeInSource,               __VA_ARGS__)                   \
@@ -69,6 +69,7 @@ namespace NCloud::NFileStore::NStorage {
 #define FILESTORE_TABLET_ADAPTER_REQUESTS_AUX(xxx)                             \
     xxx(CleanupSessions,                        TEvIndexTabletPrivate)         \
     xxx(DescribeSessions,                       TEvIndexTablet)                \
+    xxx(SyncShardSessions,                      TEvIndexTablet)                \
 // FILESTORE_TABLET_ADAPTER_REQUESTS_AUX
 
 #define FILESTORE_DECLARE_PRIVATE_EVENT_IDS(name, ...)                         \
@@ -234,13 +235,13 @@ struct TEvIndexTabletPrivate
         TVector<TShardSessionsInfo> ShardSessionsInfos;
     };
 
-    struct TSyncShardSessionsRequest
+    struct TSyncShardSessionsOneByOneRequest
     {
         TString ShardId;
         NProtoPrivate::TDescribeSessionsResponse Sessions;
     };
 
-    struct TSyncShardSessionsResponse
+    struct TSyncShardSessionsOneByOneResponse
     {
         TShardSessionsInfo Info;
     };

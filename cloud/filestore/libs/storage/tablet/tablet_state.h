@@ -217,6 +217,17 @@ struct TTrackedUnconfirmedData
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TCreateOrRecoverSessionResult
+{
+    NProto::TError Error;
+    TString SessionId;
+    ui64 OwnerGeneration = 0;
+    // the tablet had the session: it has been recovered, not created
+    bool Recovered = false;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 class TIndexTabletState
 {
 private:
@@ -956,6 +967,16 @@ public:
         ui64 sessionSeqNo,
         bool readOnly,
         const NActors::TActorId& owner);
+
+    // Creates the session of the request, or recovers it if the tablet
+    // already has it.
+    TCreateOrRecoverSessionResult CreateOrRecoverSession(
+        const NActors::TActorContext& ctx,
+        IIndexTabletDatabase& db,
+        const NProto::TCreateSessionInternalRequest& request,
+        const NActors::TActorId& owner,
+        const NProto::TSessionOptions& sessionOptions);
+
     void OrphanSession(const NActors::TActorId& owner, TInstant inactivityDeadline);
     void ResetSession(IIndexTabletDatabase& db, TSession* session, const TMaybe<TString>& state);
 

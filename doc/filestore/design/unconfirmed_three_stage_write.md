@@ -357,7 +357,7 @@ control pipe does not touch unconfirmed data.
 `DeleteUnconfirmedDataForSession` is called when:
 
 - a session is **recreated/restored** — `CompleteTx_CreateSession` with
-  `SessionInterrupted` set (a client `CreateSession` that recovers an existing
+  `SessionRecovered` set (a client `CreateSession` that recovers an existing
   session, by seqNo or via `RestoreClientSession`);
 - a session is **destroyed** — `CompleteTx_DestroySession`.
 
@@ -402,7 +402,7 @@ sequenceDiagram
 
     alt Pipe / server disconnect (TEvServerDisconnected)
         T->>T: DeleteUnconfirmedDataForPipeServer (msg.ServerId)
-    else Session recreation (CreateSession, SessionInterrupted)
+    else Session recreation (CreateSession, SessionRecovered)
         T->>T: DeleteUnconfirmedDataForSession (this session)
     else DestroySession
         T->>T: DeleteUnconfirmedDataForSession (this session)
@@ -441,7 +441,7 @@ sequenceDiagram
 
     alt Pipe / server disconnect (TEvServerDisconnected)
         T->>T: DeleteUnconfirmedDataForPipeServer (msg.ServerId)
-    else Session recreation (CreateSession, SessionInterrupted)
+    else Session recreation (CreateSession, SessionRecovered)
         T->>T: DeleteUnconfirmedDataForSession (this session)
     else DestroySession
         T->>T: DeleteUnconfirmedDataForSession (this session)
@@ -475,7 +475,7 @@ sequenceDiagram
 
     alt Pipe / server disconnect (TEvServerDisconnected)
         T->>T: DeleteUnconfirmedDataForPipeServer (msg.ServerId)
-    else Session recreation (CreateSession, SessionInterrupted)
+    else Session recreation (CreateSession, SessionRecovered)
         T->>T: DeleteUnconfirmedDataForSession (this session)
     else DestroySession
         T->>T: DeleteUnconfirmedDataForSession (this session)

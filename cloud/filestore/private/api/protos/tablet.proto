@@ -18,6 +18,7 @@ import "cloud/filestore/public/api/protos/filesystem_event.proto";
 import "cloud/filestore/public/api/protos/headers.proto";
 import "cloud/filestore/public/api/protos/node.proto";
 import "cloud/filestore/public/api/protos/quota.proto";
+import "cloud/filestore/public/api/protos/session.proto";
 import "cloud/filestore/config/rdma.proto";
 import "cloud/filestore/config/storage.proto";
 
@@ -1602,4 +1603,30 @@ message TGenerateFileSystemEventResponse
     // Number of clients the event was sent to (would have been sent to in
     // FileSystemEventsDryRunModeEnabled mode).
     uint32 ClientCount = 2;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// SyncShardSessions request/response: a main tablet tells its shard which
+// sessions the shard should have.
+
+message TSyncShardSessionsRequest
+{
+    // Optional request headers.
+    NProto.THeaders Headers = 1;
+
+    // FileSystem identifier.
+    string FileSystemId = 2;
+
+    // The sessions to create or to recover.
+    repeated NProto.TCreateSessionInternalRequest SessionsToCreate = 3;
+
+    // TODO(#8091): SessionsToDestroy - the sessions which the shard has and
+    // the main tablet doesn't.
+}
+
+message TSyncShardSessionsResponse
+{
+    // Set if at least one of the sessions has failed: it's the error of the
+    // first of them. The other sessions of the request are processed anyway.
+    NCloud.NProto.TError Error = 1;
 }

@@ -4,12 +4,16 @@
 
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
+#include <cloud/storage/core/libs/actors/helpers.h>
+
 #include <contrib/ydb/library/actors/core/actor.h>
+#include <contrib/ydb/library/actors/core/events.h>
 #include <contrib/ydb/library/actors/core/log.h>
 #include <google/protobuf/messagext.h>
 
 #include <util/generic/singleton.h>
 #include <util/random/random.h>
+#include <util/string/cast.h>
 
 namespace NCloud::NFileStore::NStorage {
 
@@ -50,6 +54,54 @@ NProto::TSessionLock MakeSessionLock(
     proto.SetMode(static_cast<ui32>(range.LockMode));
     proto.SetLockOrigin(ConvertTo<NProto::ELockOrigin>(range.LockOrigin));
     return proto;
+}
+
+TActorId DoRecoverSession(
+    IIndexTabletDatabase& db,
+    TIndexTabletState& state,
+    TSession* session,
+    const TString& clientId,
+    const TString& sessionId,
+    const TString& checkpointId,
+    ui64 sessionSeqNo,
+    bool readOnly,
+    const TActorId& owner,
+    const TActorContext& ctx)
+{
+    auto oldSessionSeqNo = session->GetSessionSeqNo();
+
+    auto oldOwner =
+        state.RecoverSession(session, sessionSeqNo, readOnly, owner);
+    if (oldOwner) {
+        LOG_INFO(ctx, TFileStoreComponents::TABLET,
+            "[s:%s][n:%lu] kill from tablet %s self %s",
+            sessionId.Quote().c_str(),
+            sessionSeqNo,
+            ToString(oldOwner).c_str(),
+            ToString(ctx.SelfID).c_str());
+
+        NCloud::Send(ctx, oldOwner, std::make_unique<TEvents::TEvPoisonPill>());
+    }
+
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "DoRecoverSession c:%s, s:%s, session seqno:%lu new seqno:%lu",
+        clientId.c_str(),
+        session->GetSessionId().c_str(),
+        session->GetSessionSeqNo(),
+        sessionSeqNo);
+
+    if (oldSessionSeqNo < session->GetSessionSeqNo()) {
+        NProto::TSession proto;
+        proto.SetClientId(clientId);
+        proto.SetSessionId(sessionId);
+        proto.SetCheckpointId(checkpointId);
+        proto.SetSessionState(session->GetSessionState());
+        proto.SetMaxSeqNo(session->GetSessionSeqNo());
+        proto.SetMaxRwSeqNo(session->GetSessionRwSeqNo());
+        db.WriteSession(proto);
+    }
+
+    return oldOwner;
 }
 
 }   // namespace
@@ -263,6 +315,162 @@ NActors::TActorId TIndexTabletState::RecoverSession(
     session->SetRecoveryTimestampUs(Now().MicroSeconds());
 
     return oldOwner;
+}
+
+TCreateOrRecoverSessionResult TIndexTabletState::CreateOrRecoverSession(
+    const TActorContext& ctx,
+    IIndexTabletDatabase& db,
+    const NProto::TCreateSessionInternalRequest& request,
+    const TActorId& owner,
+    const NProto::TSessionOptions& sessionOptions)
+{
+    const auto& clientId = GetClientId(request);
+    const auto& sessionId = GetSessionId(request);
+    const auto& checkpointId = request.GetCheckpointId();
+    const auto& originFqdn = GetOriginFqdn(request);
+    const auto seqNo = request.GetMountSeqNumber();
+    const auto readOnly = request.GetReadOnly();
+
+    TCreateOrRecoverSessionResult result;
+
+    // check if client reconnecting with known session id
+    auto* session = FindSession(sessionId);
+    if (session) {
+        if (session->GetClientId() == clientId) {
+            result.SessionId = session->GetSessionId();
+            auto toKill = DoRecoverSession(
+                db,
+                *this,
+                session,
+                clientId,
+                result.SessionId,
+                checkpointId,
+                seqNo,
+                readOnly,
+                owner,
+                ctx);
+            result.Recovered = true;
+            if (toKill != owner) {
+                const auto subSession =
+                    session->SubSessions.GetSubSessionBySeqNo(seqNo);
+                if (subSession) {
+                    result.OwnerGeneration = subSession->OwnerGeneration;
+                } else {
+                    LOG_ERROR(ctx, TFileStoreComponents::TABLET,
+                        "%s CreateSession c:%s, s:%s, seqno:%lu recovered "
+                        "by session, but subsession was not found",
+                        LogTag.c_str(),
+                        clientId.c_str(),
+                        session->GetSessionId().c_str(),
+                        seqNo);
+                }
+                LOG_INFO(ctx, TFileStoreComponents::TABLET,
+                    "%s CreateSession c:%s, s:%s, seqno:%lu recovered by session",
+                    LogTag.c_str(),
+                    clientId.c_str(),
+                    session->GetSessionId().c_str(),
+                    seqNo);
+            } else {
+                result.Error = MakeError(E_INVALID_STATE, "session seqno is too old");
+                LOG_ERROR(ctx, TFileStoreComponents::TABLET,
+                    "%s CreateSession c:%s, s:%s, seqno:%lu failed to restore session: %s",
+                    LogTag.c_str(),
+                    clientId.c_str(),
+                    result.SessionId.c_str(),
+                    seqNo,
+                    FormatError(result.Error).c_str());
+            }
+        } else {
+            result.Error = MakeError(E_INVALID_STATE, "session client id mismatch");
+        }
+        return result;
+    }
+
+    // check if there is existing session for the client
+    if (request.GetRestoreClientSession()) {
+        auto* session = FindSessionByClientId(clientId);
+        if (session) {
+            LOG_INFO(ctx, TFileStoreComponents::TABLET,
+                "%s CreateSession c:%s, s:%s recovered by client",
+                LogTag.c_str(),
+                clientId.c_str(),
+                session->GetSessionId().c_str());
+
+            result.SessionId = session->GetSessionId();
+
+            DoRecoverSession(
+                db,
+                *this,
+                session,
+                clientId,
+                result.SessionId,
+                checkpointId,
+                seqNo,
+                readOnly,
+                owner,
+                ctx);
+            const auto subSession =
+                session->SubSessions.GetSubSessionBySeqNo(seqNo);
+            if (subSession) {
+                result.OwnerGeneration = subSession->OwnerGeneration;
+            } else {
+                LOG_ERROR(ctx, TFileStoreComponents::TABLET,
+                    "%s CreateSession c:%s, s:%s, seqno:%lu recovered by "
+                    "client, but subsession was not found",
+                    LogTag.c_str(),
+                    clientId.c_str(),
+                    session->GetSessionId().c_str(),
+                    seqNo);
+            }
+            result.Recovered = true;
+
+            return result;
+        }
+
+        LOG_INFO(ctx, TFileStoreComponents::TABLET,
+            "%s CreateSession: no session available for client c: %s",
+            LogTag.c_str(),
+            clientId.c_str());
+    }
+
+    if (!sessionId) {
+        result.Error = MakeError(E_ARGUMENT, "empty session id");
+        return result;
+    }
+
+    result.SessionId = sessionId;
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "%s CreateSession c:%s, s:%s, n:%lu creating new session",
+        LogTag.c_str(),
+        clientId.c_str(),
+        result.SessionId.c_str(),
+        seqNo);
+
+    auto* newSession = CreateSession(
+        db,
+        clientId,
+        result.SessionId,
+        checkpointId,
+        originFqdn,
+        seqNo,
+        readOnly,
+        owner,
+        sessionOptions);
+    const auto subSession =
+        newSession->SubSessions.GetSubSessionBySeqNo(seqNo);
+    if (subSession) {
+        result.OwnerGeneration = subSession->OwnerGeneration;
+    } else {
+        LOG_ERROR(ctx, TFileStoreComponents::TABLET,
+            "%s CreateSession c:%s, s:%s, seqno:%lu created new session, "
+            "but subsession was not found",
+            LogTag.c_str(),
+            clientId.c_str(),
+            newSession->GetSessionId().c_str(),
+            seqNo);
+    }
+
+    return result;
 }
 
 TSession* TIndexTabletState::FindSession(const TString& sessionId) const
