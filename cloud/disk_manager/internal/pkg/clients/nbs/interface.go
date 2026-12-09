@@ -448,6 +448,7 @@ type Factory interface {
 // Used in tests.
 type TestingClient interface {
 	Client
+	Close() error
 
 	FillDisk(
 		ctx context.Context,

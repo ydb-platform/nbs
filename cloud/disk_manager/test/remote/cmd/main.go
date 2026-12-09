@@ -20,6 +20,8 @@ import (
 	internal_client "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/client"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	nbs_client_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs/config"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
+	nfs_client_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs/config"
 	client_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/client/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring"
 	monitoring_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/config"
@@ -93,6 +95,7 @@ type testRun struct {
 	dmClient                  client.Client
 	privateClient             internal_client.PrivateClient
 	nbsClient                 nbs.TestingClient
+	nfsClient                 nfs.Client
 	testConfig                *test_config.TestConfig
 	resourceExpirationTimeout time.Duration
 	metrics                   *remoteTestMetrics
@@ -100,16 +103,69 @@ type testRun struct {
 	lastReqNumber             int
 }
 
+func newNBSClientFromFile(
+	ctx context.Context,
+	configFileName string,
+	zoneID string,
+) (nbs.TestingClient, error) {
+	log.Printf("Reading NBS client config file %v", configFileName)
+	configBytes, err := os.ReadFile(configFileName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read NBS client config file %v: %w", configFileName, err)
+	}
+
+	nbsConfig := &nbs_client_config.ClientConfig{}
+	if err := proto.UnmarshalText(string(configBytes), nbsConfig); err != nil {
+		return nil, fmt.Errorf("failed to parse NBS client config file %v: %w", configFileName, err)
+	}
+
+	nbsClient, err := nbs.NewTestingClient(ctx, zoneID, nbsConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create NBS testing client: %w", err)
+	}
+	return nbsClient, nil
+}
+
+func newNFSClientFromFile(
+	ctx context.Context,
+	configFileName string,
+	zoneID string,
+) (nfs.Client, error) {
+	log.Printf("Reading NFS client config file %v", configFileName)
+	configBytes, err := os.ReadFile(configFileName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read NFS client config file %v: %w", configFileName, err)
+	}
+
+	nfsConfig := &nfs_client_config.ClientConfig{}
+	if err := proto.UnmarshalText(string(configBytes), nfsConfig); err != nil {
+		return nil, fmt.Errorf("failed to parse NFS client config file %v: %w", configFileName, err)
+	}
+
+	nfsFactory := nfs.NewFactory(
+		ctx,
+		nfsConfig,
+		monitoring_metrics.NewEmptyRegistry(),
+		monitoring_metrics.NewEmptyRegistry(),
+		nil,
+	)
+	nfsClient, err := nfsFactory.NewClient(ctx, zoneID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create NFS client: %w", err)
+	}
+	return nfsClient, nil
+}
+
 func newTestRunFromConfig(
 	ctx context.Context,
 	testConfigFileName string,
 	clientConfigFileName string,
 	nbsConfigFileName string,
+	nfsConfigFileName string,
 ) (*testRun, error) {
 
 	testConfig := &test_config.TestConfig{}
 	clientConfig := &client_config.ClientConfig{}
-	nbsConfig := &nbs_client_config.ClientConfig{}
 
 	if len(testConfigFileName) != 0 {
 		log.Printf("Reading test config file %v", testConfigFileName)
@@ -132,6 +188,12 @@ func newTestRunFromConfig(
 				testConfigFileName,
 				err,
 			)
+		}
+	}
+	largeFilesystemTest := testConfig.GetLargeFilesystemTest() != nil
+	if largeFilesystemTest {
+		if err := validateLargeFilesystemTestConfig(testConfig); err != nil {
+			return nil, err
 		}
 	}
 
@@ -157,28 +219,6 @@ func newTestRunFromConfig(
 		)
 	}
 
-	log.Printf("Reading NBS client config file %v", nbsConfigFileName)
-
-	configBytes, err = os.ReadFile(nbsConfigFileName)
-	if err != nil {
-		return nil, fmt.Errorf(
-			"failed to read NBS config file %v: %w",
-			nbsConfigFileName,
-			err,
-		)
-	}
-
-	log.Printf("Parsing NBS config file as protobuf")
-
-	err = proto.UnmarshalText(string(configBytes), nbsConfig)
-	if err != nil {
-		return nil, fmt.Errorf(
-			"failed to parse NBS config file %v as protobuf: %w",
-			nbsConfigFileName,
-			err,
-		)
-	}
-
 	resourceExpirationTimeout, err := parseResourceExpirationTimeout(testConfig)
 	if err != nil {
 		return nil, err
@@ -197,11 +237,17 @@ func newTestRunFromConfig(
 		return nil, fmt.Errorf("failed to create private client: %w", err)
 	}
 
-	nbsClient, err := nbs.NewTestingClient(ctx, testConfig.GetZoneID(), nbsConfig)
+	var nbsClient nbs.TestingClient
+	var nfsClient nfs.Client
+	if largeFilesystemTest {
+		nfsClient, err = newNFSClientFromFile(ctx, nfsConfigFileName, testConfig.GetZoneID())
+	} else {
+		nbsClient, err = newNBSClientFromFile(ctx, nbsConfigFileName, testConfig.GetZoneID())
+	}
 	if err != nil {
 		_ = privateClient.Close()
 		_ = dmClient.Close()
-		return nil, fmt.Errorf("failed to create NBS testing client: %w", err)
+		return nil, err
 	}
 
 	metrics := newRemoteTestMetricsFromConfig(ctx, testConfig)
@@ -210,6 +256,7 @@ func newTestRunFromConfig(
 		dmClient:                  dmClient,
 		privateClient:             privateClient,
 		nbsClient:                 nbsClient,
+		nfsClient:                 nfsClient,
 		testConfig:                testConfig,
 		resourceExpirationTimeout: resourceExpirationTimeout,
 		metrics:                   metrics,
@@ -218,9 +265,21 @@ func newTestRunFromConfig(
 
 func (r *testRun) Close() error {
 	var err error
+	if r.nfsClient != nil {
+		err = r.nfsClient.Close()
+	}
+	if r.nbsClient != nil {
+		closeErr := r.nbsClient.Close()
+		if err == nil {
+			err = closeErr
+		}
+	}
 
 	if r.privateClient != nil {
-		err = r.privateClient.Close()
+		closeErr := r.privateClient.Close()
+		if err == nil {
+			err = closeErr
+		}
 	}
 
 	if r.dmClient != nil {
@@ -1702,6 +1761,7 @@ func main() {
 	var testConfigFileName string
 	var clientConfigFileName string
 	var nbsConfigFileName string
+	var nfsConfigFileName string
 
 	rootCmd := &cobra.Command{
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1712,6 +1772,7 @@ func main() {
 				testConfigFileName,
 				clientConfigFileName,
 				nbsConfigFileName,
+				nfsConfigFileName,
 			)
 			if err != nil {
 				return err
@@ -1722,6 +1783,10 @@ func main() {
 					log.Printf("Failed to close test run: %v", err)
 				}
 			}()
+
+			if r.testConfig.GetLargeFilesystemTest() != nil {
+				return r.runLargeFilesystemTest(ctx)
+			}
 
 			if r.testConfig.GetPeriodicRunsEnabled() {
 				return r.runTestsPeriodically(ctx)
@@ -1751,6 +1816,8 @@ func main() {
 		"",
 		"Path to the NBS client config file",
 	)
+
+	rootCmd.PersistentFlags().StringVar(&nfsConfigFileName, "nfs-client-config", "", "Path to the NFS client config file")
 
 	if err := rootCmd.Execute(); err != nil {
 		log.Fatalf("Failed to run: %v", err)
