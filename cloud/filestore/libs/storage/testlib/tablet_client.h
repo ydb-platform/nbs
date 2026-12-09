@@ -688,6 +688,11 @@ public:
         return std::make_unique<TEvIndexTabletPrivate::TEvCleanupSessionsRequest>();
     }
 
+    auto CreateDescribeSessionsRequest()
+    {
+        return std::make_unique<TEvIndexTablet::TEvDescribeSessionsRequest>();
+    }
+
     auto CreateUpdateCounters()
     {
         return std::make_unique<TEvIndexTabletPrivate::TEvUpdateCounters>();

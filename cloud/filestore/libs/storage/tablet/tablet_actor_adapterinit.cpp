@@ -84,7 +84,6 @@ void TIndexTabletActor::HandleFastShardInitCompleted(
     BecomeAux(ctx, STATE_ADAPTER);
 
     ScheduleUpdateCounters(ctx);
-    ScheduleSyncSessions(ctx);
     ScheduleCleanupSessions(ctx);
     RegisterFileStore(ctx);
 

@@ -1228,6 +1228,70 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
             4_KB,
             shards->Created[1]->Config.GetPersistentConfig().GetPageSize());
     }
+
+    TABLET_TEST_4K_ONLY(ShouldProcessCleanupSessionsRequest)
+    {
+        //
+        // Currently proper session management logic is not implemented in
+        // adapter mode so this is basically a smoke test that checks that
+        // nothing crashes.
+        //
+
+        TTestEnv env(testEnvConfig);
+        auto& runtime = env.GetRuntime();
+        auto registry = env.GetRegistry();
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        const ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(runtime, nodeIdx, tabletId, tabletConfig);
+        tablet.ConfigureAsShard(
+            1 /* shardNo */,
+            "main_fs",
+            "main_fs_s1",
+            true /* directoryCreationInShardsEnabled */,
+            TVector<TString>() /* shardIds */,
+            MemConfig(),
+            true /* isFastShard */);
+        tablet.ReconnectPipe();
+        tablet.WaitReady();
+
+        tablet.InitSession("client", "session");
+
+        tablet.AdvanceTime(TDuration::Seconds(15));
+        runtime.DispatchEvents({}, TDuration::MilliSeconds(100));
+
+        TTestRegistryVisitor visitor;
+        registry->Visit(TInstant::Zero(), visitor);
+        visitor.ValidateExpectedCounters({
+            {{{"sensor", "UsedSessionsCount"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "StatefulSessionsCount"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "StatelessSessionsCount"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "SessionTimeouts"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "SessionCleanupAttempts"}, {"filesystem", "test"}}, 0},
+        });
+
+        tablet.RebootTablet();
+        tablet.WaitReady();
+
+        tablet.AdvanceTime(TDuration::Hours(1));
+        tablet.CleanupSessions();
+
+        tablet.AdvanceTime(TDuration::Seconds(15));
+        runtime.DispatchEvents({}, TDuration::Seconds(5));
+
+        registry->Visit(TInstant::Zero(), visitor);
+        visitor.ValidateExpectedCounters({
+            {{{"sensor", "UsedSessionsCount"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "StatefulSessionsCount"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "StatelessSessionsCount"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "SessionTimeouts"}, {"filesystem", "test"}}, 0},
+            {{{"sensor", "SessionCleanupAttempts"}, {"filesystem", "test"}}, 2},
+        });
+
+        auto sessions = tablet.DescribeSessions()->Record.GetSessions();
+        UNIT_ASSERT_VALUES_EQUAL(0, sessions.size());
+    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage

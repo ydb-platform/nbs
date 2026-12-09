@@ -1902,9 +1902,7 @@ bool TIndexTabletActor::HandleRequestsByAdapter(STFUNC_SIG)
         FILESTORE_TABLET_ADAPTER_REQUESTS(
             FILESTORE_HANDLE_ADAPTER_REQUEST,
             TEvIndexTablet)
-        FILESTORE_TABLET_ADAPTER_REQUESTS_PRIVATE(
-            FILESTORE_HANDLE_REQUEST,
-            TEvIndexTabletPrivate)
+        FILESTORE_TABLET_ADAPTER_REQUESTS_AUX(FILESTORE_HANDLE_ADAPTER_REQUEST)
 
         default:
             return false;
@@ -1950,17 +1948,8 @@ STFUNC(TIndexTabletActor::StateAdapter)
             HandleUpdateLeakyBucketCounters);
 
         HFunc(
-            TEvIndexTabletPrivate::TEvNodeRenamedInDestination,
-            HandleNodeRenamedInDestination);
-        HFunc(
-            TEvIndexTabletPrivate::TEvResponseLogEntryDeleted,
-            HandleResponseLogEntryDeleted);
-        HFunc(
             TEvIndexTabletPrivate::TEvAggregateStatsCompleted,
             HandleAggregateStatsCompleted);
-        HFunc(
-            TEvIndexTabletPrivate::TEvShardRequestCompleted,
-            HandleShardRequestCompleted);
 
         HFunc(TEvents::TEvWakeup, HandleWakeup);
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
