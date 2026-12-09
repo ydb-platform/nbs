@@ -45,10 +45,9 @@ def daemon_log_files(prefix, cwd):
 
 
 class VirtioFsServer:
-    def __init__(self, virtiofs_server_binary, socket_path, fspath):
+    def __init__(self, virtiofs_server_binary, mount_paths):
         self.virtiofs_server_binary = virtiofs_server_binary
-        self.socket_path = socket_path
-        self.fspath = fspath
+        self.mount_paths = mount_paths
 
     @property
     def daemon(self):
@@ -59,25 +58,29 @@ class VirtioFsServer:
         return self.daemon.daemon.process.pid
 
     def start(self, output_path, tag):
-        # Keep the export symlink out of collected test artifacts; reuse state
-        # when restarting the same socket during migration.
+        self.tag = tag
+        # Keep the export symlinks out of collected test artifacts; reuse state
+        # when restarting the same sockets during migration.
+        sockets = sorted(os.path.abspath(socket_path) for _, _, socket_path in self.mount_paths)
         statePath = Path(common.work_path("virtiofs-state-" + hashlib.sha256(
-            os.path.abspath(self.socket_path).encode()).hexdigest()[:16]))
-        sharedPath = Path(self.fspath).resolve(strict=True)
-        if not sharedPath.is_dir():
-            raise ValueError("shared directory is not a directory: {}".format(sharedPath))
+            "\n".join(sockets).encode()).hexdigest()[:16]))
         paths = ("root", "sessions", "endpoints", "handles", "cache", "directories")
         for name in paths:
             (statePath / name).mkdir(parents=True, exist_ok=True)
 
         # The local service opens RootPath / (PathPrefix + filesystemId).
-        # Symlink root/nfs_shared to the existing directory we want to share.
-        export = statePath / "root" / "nfs_shared"
-        if export.is_symlink():
-            if export.resolve() != sharedPath:
-                raise ValueError("socket state belongs to another shared directory")
-        else:
-            export.symlink_to(sharedPath, target_is_directory=True)
+        # Each socket serves its own filesystem: a symlink to the existing
+        # directory we want to share.
+        for _, path, socket_path in self.mount_paths:
+            sharedPath = Path(path).resolve(strict=True)
+            if not sharedPath.is_dir():
+                raise ValueError("shared directory is not a directory: {}".format(sharedPath))
+            export = statePath / "root" / ("nfs_" + os.path.basename(socket_path))
+            if export.is_symlink():
+                if export.resolve() != sharedPath:
+                    raise ValueError("socket state belongs to another shared directory")
+            else:
+                export.symlink_to(sharedPath, target_is_directory=True)
         config = statePath / "vhost.txt"
         config.write_text('''VhostServiceConfig {
   ServiceEndpoints {}
@@ -86,6 +89,10 @@ class VirtioFsServer:
     StatePath: %(sessions)s
     PathPrefix: "nfs_"
     OpenNodeByHandleEnabled: false
+    NumThreads: 4
+    AioConfig {
+      Entries: 128
+    }
   }
   EndpointStorageType: ENDPOINT_STORAGE_FILE
   EndpointStorageDir: %(endpoints)s
@@ -107,14 +114,17 @@ class VirtioFsServer:
                 **daemon_log_files(prefix="virtiofs-server-{}".format(tag), cwd=output_path))
             try:
                 self.virtiofs_server.start()
-                self._run_client(self.local_port, [
-                    "create", "--filesystem", "shared", "--cloud", "test",
-                    "--folder", "test", "--block-size", "4096", "--blocks-count", "26214400"])
-                self._run_client(endpoint_port, [
-                    "startendpoint", "--filesystem", "shared",
-                    "--socket-path", os.path.abspath(self.socket_path), "--client-id", "virtiofs-shared"])
+                for _, _, socket_path in self.mount_paths:
+                    filesystem = os.path.basename(socket_path)
+                    self._run_client(self.local_port, [
+                        "create", "--filesystem", filesystem, "--cloud", "test",
+                        "--folder", "test", "--block-size", "4096", "--blocks-count", "26214400"])
+                    self._run_client(endpoint_port, [
+                        "startendpoint", "--filesystem", filesystem,
+                        "--socket-path", os.path.abspath(socket_path), "--client-id", "virtiofs-shared"])
+                    self._wait_for_socket(socket_path)
             except BaseException:
-                self.stop(tag)
+                self.stop()
                 raise
 
     def _run_client(self, port, args):
@@ -136,28 +146,27 @@ class VirtioFsServer:
             time.sleep(0.1)
         raise RuntimeError("filestore-client {} failed: {}".format(args[0], error))
 
-    def stop(self, tag=None, timeout=10):
+    def stop(self, timeout=10):
         daemon = self.daemon.daemon
         if daemon is None:
             return
 
         self.stop_pid(
-            tag or self.socket_path,
+            self.tag,
             daemon.process.pid,
             is_alive=self.daemon.is_alive,
             timeout=timeout)
 
-    def wait_for_socket(self, tag=None, timeout=10):
+    def _wait_for_socket(self, socket_path, timeout=10):
         deadline = time.time() + timeout
         while time.time() < deadline:
             if not self.daemon.is_alive():
                 raise RuntimeError(
-                    "virtiofs-server {} exited before creating socket {}".format(
-                        tag or self.socket_path,
-                        self.socket_path))
+                    "virtiofs-server exited before creating socket {}".format(
+                        socket_path))
 
             try:
-                mode = os.stat(self.socket_path).st_mode
+                mode = os.stat(socket_path).st_mode
                 if stat.S_ISSOCK(mode):
                     return
             except OSError:
@@ -166,9 +175,8 @@ class VirtioFsServer:
             time.sleep(0.1)
 
         raise RuntimeError(
-            "virtiofs-server {} did not create socket {} in {} seconds".format(
-                tag or self.socket_path,
-                self.socket_path,
+            "virtiofs-server did not create socket {} in {} seconds".format(
+                socket_path,
                 timeout))
 
     @staticmethod
@@ -240,39 +248,31 @@ class VirtioFsServerSet:
         self.output_path = output_path
         self.env_get = env_get
         self.env_set = env_set
-        self.servers = {}
+        self.server = None
 
     def restart(self, mount_paths, seqno):
-        for tag, path, socket_path in mount_paths:
-            if not socket_path:
-                continue
-
-            self.stop(tag)
-            VirtioFsServer.cleanup_socket_files(socket_path)
-
-            logger.info("restart virtiofs-server %s on %s", tag, socket_path)
-            virtiofs = VirtioFsServer(
-                self.virtiofs_server_binary,
-                socket_path,
-                path)
-            virtiofs.start(
-                self.output_path,
-                "{}-migration-{}".format(tag, seqno))
-            virtiofs.wait_for_socket(tag)
-
-            self.servers[tag] = virtiofs
-            self.env_set("VIRTIOFS_PID_{}".format(tag), str(virtiofs.pid))
-
-    def stop(self, tag):
-        virtiofs = self.servers.pop(tag, None)
-        if virtiofs:
-            virtiofs.stop(tag)
+        mount_paths = [(tag, path, socket) for tag, path, socket in mount_paths if socket]
+        if not mount_paths:
             return
 
-        pid = self.env_get("VIRTIOFS_PID_{}".format(tag))
-        if pid:
-            VirtioFsServer.stop_pid(tag, pid)
+        if self.server:
+            self.stop_all()
+        else:
+            pid = self.env_get("VIRTIOFS_PID")
+            if pid:
+                VirtioFsServer.stop_pid("recipe", pid)
+
+        for _, _, socket_path in mount_paths:
+            VirtioFsServer.cleanup_socket_files(socket_path)
+
+        logger.info("restart virtiofs-server")
+        virtiofs = VirtioFsServer(self.virtiofs_server_binary, mount_paths)
+        virtiofs.start(self.output_path, "migration-{}".format(seqno))
+
+        self.server = virtiofs
+        self.env_set("VIRTIOFS_PID", str(virtiofs.pid))
 
     def stop_all(self):
-        for tag in list(self.servers):
-            self.stop(tag)
+        if self.server:
+            self.server.stop()
+            self.server = None
