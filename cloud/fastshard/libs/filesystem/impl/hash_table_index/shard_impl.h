@@ -11,6 +11,7 @@
 #include <cloud/fastshard/libs/filesystem/impl/model/name_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/node_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/page_store.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/session_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/superblock.h>
 #include <cloud/fastshard/libs/storage_group/storage_group.h>
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
@@ -76,6 +77,7 @@ private:
     TNodeTable Nodes;
     TNameTable Names;
     THandleTable Handles;
+    TSessionTable Sessions;
     THashTablePageIndex PageIndex;
     TPageAllocator PageAllocator;
 

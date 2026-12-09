@@ -140,6 +140,31 @@ NProto::TError TSuperBlock::AllocateHandleId(
         writeContext.PageGroups);
 }
 
+NProto::TError TSuperBlock::AllocateSessionKey(
+    TWriteContext& writeContext,
+    ui64* sessionKey)
+{
+    TBuffer page;
+    TSuperBlockSlot slot;
+    auto error = AccessSlot(writeContext.Lsn, page, &slot);
+    if (HasError(error)) {
+        return error;
+    }
+
+    *sessionKey = ++slot.LastSessionKey;
+
+    page.Clear();
+    page.Resize(PageStore->GetPageSize());
+
+    memcpy(page.Data(), reinterpret_cast<char*>(&slot), sizeof(slot));
+
+    return PageStore->WritePage(
+        writeContext.Lsn,
+        PageNo,
+        page,
+        writeContext.PageGroups);
+}
+
 NProto::TError TSuperBlock::CollectStats(TFileSystemShardStats* stats) const
 {
     TBuffer page;
