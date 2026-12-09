@@ -118,7 +118,7 @@ void HandleResponseBuffer(
     handler.HandleError(error.GetCode(), error.GetMessage());
 }
 
-void CompleteRequest(TLog& Log, IRequestHandler& handler)
+void CompleteRequest(const TLog& Log, IRequestHandler& handler)
 {
     auto error = SafeExecute<NProto::TError>(
         [&]
@@ -128,7 +128,7 @@ void CompleteRequest(TLog& Log, IRequestHandler& handler)
         });
 
     if (HasError(error)) {
-        STORAGE_ERROR("Exception in callback: " << FormatError(error));
+        STORAGE_ERROR("Exception in subscriber: " << FormatError(error));
     }
 }
 
@@ -859,14 +859,14 @@ void TRdmaDataEndpoint::HandleResponse(
         });
 
     if (HasError(error)) {
-        STORAGE_ERROR("Exception in callback: " << FormatError(error));
+        STORAGE_ERROR("Failed to handle response: " << FormatError(error));
         handler->HandleError(E_REJECTED, error.GetMessage());
     }
 
     // the response buffer is valid only during this call, a reconnect may free
     // it right after, so only the completion, holding none of it, moves on
     TaskQueue->ExecuteSimple(
-        [context = std::move(req->Context), log = Log]() mutable
+        [context = std::move(req->Context), log = Log]
         {
             CompleteRequest(log, static_cast<IRequestHandler&>(*context));
         });
