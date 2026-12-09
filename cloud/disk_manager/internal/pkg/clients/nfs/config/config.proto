@@ -21,7 +21,10 @@ message ClientConfig {
     optional string RefreshCertsPeriod = 7 [default = "0s"];
     // Timeout for long shard management requests (create, resize, destroy
     // filestore, etc.). Used both as gRPC and durable client timeout, so the
-    // request is not retried after the gRPC timeout expires.
+    // request is not retried after the gRPC timeout expires. A stalled attempt
+    // can consume the whole retry budget without a retry. If this value is
+    // below DurableClientTimeout, fast retriable failures have less time for
+    // retries than they do with the default client timeouts.
     // Unset or empty value means default client timeouts are used.
     optional string ShardManagementRequestTimeout = 8;
 }
