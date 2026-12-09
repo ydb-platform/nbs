@@ -170,7 +170,12 @@ def start_nbs(
     return nbs
 
 
-def start_disk_agent(config: NbsConfigurator, name='disk-agent'):
+def start_disk_agent(
+        config: NbsConfigurator,
+        name='disk-agent',
+        restart_interval=None,
+        restart_flag=None,
+        reserved_ports=()):
     exe_path = yatest_common.binary_path("cloud/blockstore/apps/disk_agent/diskagentd")
 
     cwd = get_unique_path_for_current_test(
@@ -188,6 +193,23 @@ def start_disk_agent(config: NbsConfigurator, name='disk-agent'):
     config.install(config_path)
 
     commands = [exe_path] + config.params
+
+    if restart_interval:
+        commands = [
+            yatest_common.binary_path(
+                "cloud/storage/core/tools/testing/unstable-process/storage-unstable-process"),
+            "--restart-interval", str(restart_interval),
+            "--ping-port", str(config.mon_port),
+            "--ping-path", "/blockstore/disk_agent",
+            "--ping-success-codes", "200",
+            "--ping-timeout", "2",
+            "--cmdline", " ".join(commands),
+        ]
+        if restart_flag:
+            commands += ["--allow-restart-flag", restart_flag]
+        # the launcher holds the ports while the agent is down
+        for port in reserved_ports:
+            commands += ["--reserve-port", str(port)]
 
     agent = DiskAgent(
         mon_port=config.mon_port,
