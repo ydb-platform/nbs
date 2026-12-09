@@ -6088,6 +6088,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
 
         bootstrap.Start();
         Y_DEFER {
+            flushResponse.TrySetValue(NProto::TWriteDataResponse());
             bootstrap.Stop();
         };
 
@@ -8446,11 +8447,14 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         std::atomic<int> fsyncDirCalled = 0;
         bootstrap.Service->FsyncDirHandler = [&](auto, const auto&)
         {
-            ++fsyncDirCalled;
-            return MakeFuture(NProto::TFsyncDirResponse());
+            NProto::TFsyncDirResponse response;
+            if (++fsyncDirCalled == 2) {
+                response = TErrorResponse(E_FS_PERM, "Backend FsyncDir failed");
+            }
+            return MakeFuture(response);
         };
 
-        // Any attempt to flush data will fail
+        // Simulate flush fail when writing at offset 0
         bootstrap.Service->WriteDataHandler = [&](auto, const auto& rq)
         {
             NProto::TWriteDataResponse result;
@@ -8513,6 +8517,18 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         UNIT_ASSERT_VALUES_EQUAL(-EIO, fsyncDir->Out->Header.error);
         UNIT_ASSERT_VALUES_EQUAL(1, fsyncDirCalled.load());
 
+        // The backend error takes priority while the cache flush still fails.
+        auto fsyncDirWithBackendError = std::make_shared<TFsyncDirRequest>(
+            DirNodeId,
+            dirHandleId,
+            false /* datasync */);
+        UNIT_ASSERT(bootstrap.Fuse->SendRequest(fsyncDirWithBackendError)
+                        .Wait(WaitTimeout));
+        UNIT_ASSERT_VALUES_EQUAL(
+            -EPERM,
+            fsyncDirWithBackendError->Out->Header.error);
+        UNIT_ASSERT_VALUES_EQUAL(2, fsyncDirCalled.load());
+
         // 3. Write with DSYNC - should fail because flush fails
         auto writeDSync = std::make_shared<TWriteRequest>(
             NodeId,
@@ -8539,7 +8555,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
                 dirHandleId,
                 false /* datasync */);
         UNIT_ASSERT_NO_EXCEPTION(fsyncDirAfterRelease.GetValue(WaitTimeout));
-        UNIT_ASSERT_VALUES_EQUAL(2, fsyncDirCalled.load());
+        UNIT_ASSERT_VALUES_EQUAL(3, fsyncDirCalled.load());
 
         auto releaseDir = bootstrap.Fuse->SendRequest<TReleaseDirRequest>(
             DirNodeId,

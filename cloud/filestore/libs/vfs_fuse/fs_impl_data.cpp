@@ -1103,6 +1103,8 @@ void TFileSystem::FSync(
                 return;
             }
 
+            // This cache flush covers the target inode. If it fails, the
+            // backend Fsync cannot sync the writes that are still cached
             if (HasError(future.GetValue())) {
                 callback(future);
                 return;
