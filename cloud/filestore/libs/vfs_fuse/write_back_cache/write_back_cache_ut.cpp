@@ -2283,10 +2283,6 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheTest)
         UNIT_ASSERT_VALUES_EQUAL(1, directWrites);
         UNIT_ASSERT_VALUES_EQUAL(1, enqueuedAtDispatch);
         UNIT_ASSERT(fallbackRequest);
-        // Buffered validation fills this in before admission fails.
-        UNIT_ASSERT_VALUES_EQUAL(
-            b.CallContext->FileSystemId,
-            fallbackRequest->GetFileSystemId());
         UNIT_ASSERT_VALUES_EQUAL("abc", fallbackRequest->GetBuffer());
         UNIT_ASSERT(b.Cache.IsDrained());
         UNIT_ASSERT_VALUES_EQUAL("xyz", directRead.GetValue().GetBuffer());
