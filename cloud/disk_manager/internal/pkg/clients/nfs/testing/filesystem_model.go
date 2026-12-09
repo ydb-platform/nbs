@@ -41,7 +41,7 @@ func GetEndpoint() string {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func NewFactory(ctx context.Context) nfs.Factory {
+func NewFactory(ctx context.Context) (nfs.Factory, error) {
 	clientTimeout := "60s"
 	rootCertsFile := os.Getenv("DISK_MANAGER_RECIPE_ROOT_CERTS_FILE")
 	return nfs.NewFactory(
@@ -62,7 +62,8 @@ func NewFactory(ctx context.Context) nfs.Factory {
 }
 
 func NewClient(t *testing.T, ctx context.Context) nfs.Client {
-	factory := NewFactory(ctx)
+	factory, err := NewFactory(ctx)
+	require.NoError(t, err)
 	client, err := factory.NewClient(ctx, "zone")
 	require.NoError(t, err)
 	return client

@@ -416,13 +416,14 @@ func NewNfsTestingClient(
 	zoneID string,
 ) nfs_testing.TestingClient {
 
-	nfsFactory := nfs.NewFactory(
+	nfsFactory, err := nfs.NewFactory(
 		ctx,
 		newNfsClientConfig(),
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
 	)
+	require.NoError(t, err)
 	client, err := nfsFactory.NewClient(ctx, zoneID)
 	require.NoError(t, err)
 	return nfs_testing.NewTestingClient(t, client)

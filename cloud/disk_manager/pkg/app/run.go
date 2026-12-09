@@ -456,7 +456,7 @@ func run(
 				"nfs_client_dataplane",
 			)
 			nfsSessionMetricsRegistry := mon.NewRegistry("nfs_session_dataplane")
-			nfsFactory := nfs.NewFactoryWithCreds(
+			nfsFactory, err := nfs.NewFactoryWithCreds(
 				ctx,
 				config.GetNfsConfig(),
 				creds,
@@ -464,6 +464,9 @@ func run(
 				nfsSessionMetricsRegistry,
 				nfsTlsProvider,
 			)
+			if err != nil {
+				return fmt.Errorf("failed to initialize NFS factory: %w", err)
+			}
 
 			filesystemDB, err := persistence.NewYDBClient(
 				ctx,

@@ -76,7 +76,8 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	ctx := nfs_testing.NewContext()
 	client := nfs_testing.NewClient(t, ctx)
-	factory := nfs_testing.NewFactory(ctx)
+	factory, err := nfs_testing.NewFactory(ctx)
+	require.NoError(t, err)
 
 	return newFixtureWithFactory(t, ctx, client, factory)
 }

@@ -2,6 +2,8 @@ package nfs
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"time"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/auth"
@@ -17,10 +19,11 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 type factory struct {
-	config                 *nfs_config.ClientConfig
-	clientCredentials      *nfs_client.ClientCredentials
-	metrics                client_metrics.Metrics
-	sessionMetricsRegistry metrics.Registry
+	config                        *nfs_config.ClientConfig
+	clientCredentials             *nfs_client.ClientCredentials
+	metrics                       client_metrics.Metrics
+	sessionMetricsRegistry        metrics.Registry
+	shardManagementRequestTimeout time.Duration
 	// map from zone
 	endpointPickers map[string]*endpointPicker
 }
@@ -60,16 +63,6 @@ func (f *factory) NewClient(
 	if err != nil {
 		return nil, err
 	}
-	var shardManagementRequestTimeout time.Duration
-	if len(f.config.GetShardManagementRequestTimeout()) != 0 {
-		shardManagementRequestTimeout, err = time.ParseDuration(
-			f.config.GetShardManagementRequestTimeout(),
-		)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	endpoint, err := f.endpointPickers[zoneID].pickEndpoint(ctx)
 	if err != nil {
 		return nil, err
@@ -95,7 +88,7 @@ func (f *factory) NewClient(
 
 	return &client{
 		nfs:                           nfs,
-		shardManagementRequestTimeout: shardManagementRequestTimeout,
+		shardManagementRequestTimeout: f.shardManagementRequestTimeout,
 		metrics:                       f.metrics,
 		sessionMetricsRegistry:        f.sessionMetricsRegistry,
 		zoneID:                        zoneID,
@@ -126,7 +119,19 @@ func NewFactoryWithCreds(
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
 	tlsProvider TlsConfigProvider,
-) Factory {
+) (Factory, error) {
+	var shardManagementRequestTimeout time.Duration
+	if value := config.GetShardManagementRequestTimeout(); value != "" {
+		var err error
+		shardManagementRequestTimeout, err = time.ParseDuration(value)
+		if err != nil {
+			return nil, fmt.Errorf("invalid ShardManagementRequestTimeout %q: %w", value, err)
+		}
+		maxTimeout := time.Duration(math.MaxUint32) * time.Millisecond
+		if shardManagementRequestTimeout < time.Millisecond || shardManagementRequestTimeout > maxTimeout {
+			return nil, fmt.Errorf("ShardManagementRequestTimeout %q must be between 1ms and %v", value, maxTimeout)
+		}
+	}
 
 	clientMetrics := client_metrics.NewClientMetrics(clientMetricsRegistry)
 	if config.GetDisableAuthentication() {
@@ -151,12 +156,13 @@ func NewFactoryWithCreds(
 	}
 
 	return &factory{
-		config:                 config,
-		clientCredentials:      clientCredentials,
-		metrics:                clientMetrics,
-		sessionMetricsRegistry: sessionMetricsRegistry,
-		endpointPickers:        endpointPickers,
-	}
+		config:                        config,
+		clientCredentials:             clientCredentials,
+		metrics:                       clientMetrics,
+		sessionMetricsRegistry:        sessionMetricsRegistry,
+		shardManagementRequestTimeout: shardManagementRequestTimeout,
+		endpointPickers:               endpointPickers,
+	}, nil
 }
 
 func NewFactory(
@@ -165,7 +171,7 @@ func NewFactory(
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
 	tlsProvider TlsConfigProvider,
-) Factory {
+) (Factory, error) {
 
 	return NewFactoryWithCreds(
 		ctx,
