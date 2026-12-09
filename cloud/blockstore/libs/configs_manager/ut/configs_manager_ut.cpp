@@ -80,7 +80,9 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         WaitForConfigChanged(subscriber);
         UNIT_ASSERT_EQUAL(
             NProto::PREEMPTION_MOVE_LEAST_HEAVY,
-            ConfigHolder->Get()->GetStorageConfig()->GetVolumePreemptionType());
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetVolumePreemptionType());
 
         // Apply explicit zero, restore an omitted field, and set the enum again.
         const std::pair<TString, NProto::EVolumePreemptionType> updates[] = {
@@ -100,7 +102,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
             UNIT_ASSERT_EQUAL(
                 expected,
                 ConfigHolder->Get()
-                    ->GetStorageConfig()
+                    ->GetLiveStorageConfig()
                     ->GetVolumePreemptionType());
         }
 
@@ -110,7 +112,9 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         WaitForConfigChanged(subscriber);
         UNIT_ASSERT_EQUAL(
             NProto::PREEMPTION_MOVE_MOST_HEAVY,
-            ConfigHolder->Get()->GetStorageConfig()->GetVolumePreemptionType());
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetVolumePreemptionType());
     }
 
     // Verify that runtime changes and removal preserve the startup RO value
@@ -131,7 +135,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         const auto initialConfig = ConfigHolder->Get();
         UNIT_ASSERT_VALUES_EQUAL(
             20,
-            initialConfig->GetStorageConfig()->GetListVolumesConcurrency());
+            initialConfig->GetLiveStorageConfig()->GetListVolumesConcurrency());
 
         // Accept the RW change while keeping the startup RO value.
         auto dynamicConfig =
@@ -141,11 +145,13 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         WaitForAck(101);
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            ConfigHolder->Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             20,
             ConfigHolder->Get()
-                ->GetStorageConfig()
+                ->GetLiveStorageConfig()
                 ->GetListVolumesConcurrency());
         UNIT_ASSERT(CriticalEventsLog.Str().empty());
 
@@ -154,11 +160,13 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         WaitForAck(102);
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            ConfigHolder->Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             20,
             ConfigHolder->Get()
-                ->GetStorageConfig()
+                ->GetLiveStorageConfig()
                 ->GetListVolumesConcurrency());
     }
 
@@ -194,13 +202,13 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         UNIT_ASSERT_VALUES_EQUAL(300, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            updatedConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            updatedConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            initialConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            initialConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            initialConfig->GetPublishedStorageConfig()
+            initialConfig->GetStorageConfig()
                 ->GetWriteBlobThreshold());
 
         // Publish another field without overwriting the unchanged field's ICB.
@@ -216,17 +224,17 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         UNIT_ASSERT_VALUES_EQUAL(500, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             500,
-            publishedConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            publishedConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             500,
-            initialConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            initialConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            initialConfig->GetPublishedStorageConfig()
+            initialConfig->GetStorageConfig()
                 ->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             "300",
-            publishedConfig->GetStorageConfig()
+            publishedConfig->GetLiveStorageConfig()
                 ->GetValueByName("WriteBlobThreshold")
                 .Value);
 
@@ -254,10 +262,10 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         UNIT_ASSERT_VALUES_EQUAL(100, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            resetConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            resetConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            publishedConfig->GetPublishedStorageConfig()
+            publishedConfig->GetStorageConfig()
                 ->GetWriteBlobThreshold());
     }
 
@@ -280,7 +288,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         UNIT_ASSERT_EQUAL(initial.Get(), ConfigHolder->Get().Get());
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            initial->GetStorageConfig()->GetWriteBlobThreshold());
+            initial->GetLiveStorageConfig()->GetWriteBlobThreshold());
 
         // Publish and observe the new snapshot as soon as the notice arrives.
         SendNotification(
@@ -290,7 +298,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         UNIT_ASSERT_EQUAL(updated.Get(), ConfigHolder->Get().Get());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            updated->GetStorageConfig()->GetWriteBlobThreshold());
+            updated->GetLiveStorageConfig()->GetWriteBlobThreshold());
         WaitForAck(31);
 
         // Let the second consumer lag; it must not block removal or upstream
@@ -300,7 +308,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         const auto reset = WaitForConfigChanged(first);
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            reset->GetStorageConfig()->GetWriteBlobThreshold());
+            reset->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_EQUAL(reset.Get(), ConfigHolder->Get().Get());
         const auto delayedInitial = WaitForConfigChanged(second);
         UNIT_ASSERT_EQUAL(initial.Get(), delayedInitial.Get());
@@ -308,19 +316,19 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         UNIT_ASSERT_EQUAL(updated.Get(), delayedUpdate.Get());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            delayedUpdate->GetPublishedStorageConfig()
+            delayedUpdate->GetStorageConfig()
                 ->GetWriteBlobThreshold());
         UNIT_ASSERT_EQUAL(
-            delayedUpdate->GetStorageConfig(),
-            reset->GetStorageConfig());
+            delayedUpdate->GetLiveStorageConfig(),
+            reset->GetLiveStorageConfig());
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            delayedUpdate->GetStorageConfig()->GetWriteBlobThreshold());
+            delayedUpdate->GetLiveStorageConfig()->GetWriteBlobThreshold());
         const auto delayedReset = WaitForConfigChanged(second);
         UNIT_ASSERT_EQUAL(reset.Get(), delayedReset.Get());
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            initial->GetPublishedStorageConfig()->GetWriteBlobThreshold());
+            initial->GetStorageConfig()->GetWriteBlobThreshold());
     }
 
     // Check that published Storage values and Features stay unchanged while
@@ -339,10 +347,10 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         const auto subscriber = Runtime.AllocateEdgeActor();
         Subscribe(subscriber);
         const auto first = WaitForConfigChanged(subscriber);
-        const auto storage = first->GetStorageConfig();
-        const auto firstPublished = first->GetPublishedStorageConfig();
+        const auto storage = first->GetLiveStorageConfig();
+        const auto firstPublished = first->GetStorageConfig();
         const auto defaultThreshold = firstPublished->GetWriteBlobThreshold();
-        const auto firstProto = firstPublished->GetRwStorageConfigProto();
+        const auto firstProto = firstPublished->GetStorageConfigProto();
         UNIT_ASSERT_UNEQUAL(storage, firstPublished);
         UNIT_ASSERT(!firstPublished->GetControls());
         UNIT_ASSERT(!firstProto->HasWriteBlobThreshold());
@@ -362,10 +370,10 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         SendNotification(next, 110);
         WaitForAck(110);
         const auto second = WaitForConfigChanged(subscriber);
-        const auto secondPublished = second->GetPublishedStorageConfig();
-        const auto secondProto = secondPublished->GetRwStorageConfigProto();
+        const auto secondPublished = second->GetStorageConfig();
+        const auto secondProto = secondPublished->GetStorageConfigProto();
         UNIT_ASSERT(!secondPublished->GetControls());
-        UNIT_ASSERT_EQUAL(storage, second->GetStorageConfig());
+        UNIT_ASSERT_EQUAL(storage, second->GetLiveStorageConfig());
         UNIT_ASSERT(!firstProto->HasWriteBlobThreshold());
         UNIT_ASSERT(secondProto->HasWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
@@ -496,7 +504,9 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         UNIT_ASSERT_VALUES_EQUAL(2, notifications);
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            ConfigHolder->Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetWriteBlobThreshold());
 
         // Remove a delegated subscription after its initial delivery fails.
         Subscribe(live, subscriber);
@@ -515,7 +525,9 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         UNIT_ASSERT_VALUES_EQUAL(2, undelivered);
         UNIT_ASSERT_VALUES_EQUAL(
             400,
-            ConfigHolder->Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetWriteBlobThreshold());
         UNIT_ASSERT(CriticalEventsLog.Str().empty());
     }
 
@@ -614,11 +626,11 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         UNIT_ASSERT(CriticalEventsLog.Str().empty());
         UNIT_ASSERT_VALUES_EQUAL(
             "static-node",
-            ConfigHolder->Get()->GetStorageConfig()->GetNodeType());
+            ConfigHolder->Get()->GetLiveStorageConfig()->GetNodeType());
         UNIT_ASSERT_VALUES_EQUAL(
             20,
             ConfigHolder->Get()
-                ->GetStorageConfig()
+                ->GetLiveStorageConfig()
                 ->GetListVolumesConcurrency());
     }
 
@@ -643,7 +655,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerTest)
         UNIT_ASSERT_UNEQUAL(previousConfig.Get(), config.Get());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            config->GetStorageConfig()->GetWriteBlobThreshold());
+            config->GetLiveStorageConfig()->GetWriteBlobThreshold());
     }
 
     // Check that a large double from YAML is published and acknowledged with
@@ -686,7 +698,7 @@ storage_service:
             static_cast<TAtomicBase>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             1e100,
-            config->GetStorageConfig()
+            config->GetLiveStorageConfig()
                 ->GetDiskRegistryInitialAgentRejectionThreshold());
     }
 
@@ -704,7 +716,7 @@ storage_service:
         Subscribe(subscriber);
         WaitForConfigChanged(subscriber);
         const auto initialSettings = ConfigHolder->Get()
-                                         ->GetStorageConfig()
+                                         ->GetLiveStorageConfig()
                                          ->GetConfigDispatcherSettings();
 
         // Mix a mutable value with overrides of every static-only storage
@@ -726,7 +738,7 @@ storage_service:
         // Publish the mutable value while keeping the static node identity and
         // the complete dispatcher settings, including rules and labels.
         const auto publishedConfig = ConfigHolder->Get();
-        const auto publishedStorage = publishedConfig->GetStorageConfig();
+        const auto publishedStorage = publishedConfig->GetLiveStorageConfig();
         UNIT_ASSERT_VALUES_EQUAL(
             300,
             publishedStorage->GetWriteBlobThreshold());
@@ -750,10 +762,10 @@ storage_service:
         WaitForConfigChanged(subscriber);
         UNIT_ASSERT_VALUES_EQUAL(
             "nbs",
-            ConfigHolder->Get()->GetStorageConfig()->GetNodeType());
+            ConfigHolder->Get()->GetLiveStorageConfig()->GetNodeType());
         UNIT_ASSERT_VALUES_EQUAL(
             "/Root/nbs",
-            ConfigHolder->Get()->GetStorageConfig()->GetSchemeShardDir());
+            ConfigHolder->Get()->GetLiveStorageConfig()->GetSchemeShardDir());
 
         // Remember the original source, including all ignored fields.
         const auto updatedConfig = ConfigHolder->Get();
@@ -801,7 +813,7 @@ storage_service:
             UNIT_ASSERT_VALUES_EQUAL(
                 200,
                 ConfigHolder->Get()
-                    ->GetStorageConfig()
+                    ->GetLiveStorageConfig()
                     ->GetWriteBlobThreshold());
             UNIT_ASSERT_UNEQUAL(
                 previousConfig.Get(),
@@ -816,7 +828,7 @@ storage_service:
         UNIT_ASSERT_UNEQUAL(startupConfig.Get(), emptyConfig.Get());
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            emptyConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            emptyConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
 
         // Distinguish absent, empty and static-only sections in the source.
         for (const TString yaml:
@@ -841,7 +853,7 @@ storage_service:
             UNIT_ASSERT_VALUES_EQUAL(
                 100,
                 ConfigHolder->Get()
-                    ->GetStorageConfig()
+                    ->GetLiveStorageConfig()
                     ->GetWriteBlobThreshold());
 
             // Suppress a repeat of exactly the same received proto.
@@ -895,7 +907,9 @@ storage_service:
         WaitForConfigChanged(subscriber);
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            ConfigHolder->Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetWriteBlobThreshold());
         UNIT_ASSERT(!ConfigHolder->Get()->GetDiskAgentConfig()->GetEnabled());
         UNIT_ASSERT(
             ConfigHolder->Get()->GetDiskAgentConfig()->GetDedicatedDiskAgent());
@@ -1007,7 +1021,7 @@ storage_service:
         UNIT_ASSERT_UNEQUAL(initialConfig.Get(), ConfigHolder->Get().Get());
         UNIT_ASSERT_VALUES_EQUAL(
             "/static",
-            ConfigHolder->Get()->GetStorageConfig()->GetSchemeShardDir());
+            ConfigHolder->Get()->GetLiveStorageConfig()->GetSchemeShardDir());
     }
 
     // Verify that reordered map entries are duplicates while a changed map
@@ -1116,7 +1130,7 @@ storage_service:
         const auto emptyConfig = ConfigHolder->Get();
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            emptyConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            emptyConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
 
         // Alternate absence and empty input without replacing the snapshot.
         ui64 cookie = 51;
@@ -1154,7 +1168,9 @@ storage_service:
         UNIT_ASSERT_EQUAL(previousConfig.Get(), ConfigHolder->Get().Get());
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            ConfigHolder->Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetWriteBlobThreshold());
         UNIT_ASSERT_STRING_CONTAINS(
             CriticalEventsLog.Str(),
             "CRITICAL_EVENT:AppCriticalEvents/DynamicConfigError");
@@ -1182,7 +1198,9 @@ storage_service:
 
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            ConfigHolder->Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetWriteBlobThreshold());
     }
 
     // Verify that preparation exceptions preserve the publication and controls,
@@ -1215,7 +1233,7 @@ storage_service:
         UNIT_ASSERT_EQUAL(previousConfig.Get(), ConfigHolder->Get().Get());
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            previousConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            previousConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
         AssertNoConfigChanged(subscriber);
         UNIT_ASSERT_STRING_CONTAINS(
             CriticalEventsLog.Str(),
@@ -1235,7 +1253,9 @@ storage_service:
         UNIT_ASSERT(previousConfig.Get() != ConfigHolder->Get().Get());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            ConfigHolder->Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetWriteBlobThreshold());
     }
 
     // Check that missing required fields report a critical event without
@@ -1282,7 +1302,9 @@ storage_service:
         WaitForConfigChanged(subscriber);
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            ConfigHolder->Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetWriteBlobThreshold());
     }
 
     // Check that removing PrivateDatabaseConfig restores the static value.
@@ -1295,7 +1317,9 @@ storage_service:
         // Observe the initial private value before removing its source.
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            ConfigHolder->Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetWriteBlobThreshold());
 
         // Remove the private source and wait for its acknowledgement.
         SendNotification({}, 20);
@@ -1306,7 +1330,7 @@ storage_service:
         auto config = ConfigHolder->Get();
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            config->GetStorageConfig()->GetWriteBlobThreshold());
+            config->GetLiveStorageConfig()->GetWriteBlobThreshold());
     }
 
     // Check that a wrong message type preserves the config and receives no ACK.
@@ -1426,7 +1450,10 @@ storage_service:
         WaitForAck(19);
         WaitForConfigChanged(subscriber);
         UNIT_ASSERT_VALUES_EQUAL(
-            300, ConfigHolder->Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            300,
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             previousRules,
             ConfigHolder->Get()->GetVolumeThrottlingConfig()->SerializeAsString());
@@ -1459,7 +1486,10 @@ storage_service:
         WaitForAck(20);
         WaitForConfigChanged(subscriber);
         UNIT_ASSERT_VALUES_EQUAL(
-            400, ConfigHolder->Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            400,
+            ConfigHolder->Get()
+                ->GetLiveStorageConfig()
+                ->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             previousRules,
             ConfigHolder->Get()->GetVolumeThrottlingConfig()->SerializeAsString());

@@ -51,16 +51,21 @@ using TVolumeThrottlingConfigPtr =
 ////////////////////////////////////////////////////////////////////////////////
 
 // An independently owned, read-only set of top-level Blockstore configuration
-// sections.MakeBlockstoreConfig() creates implementations that own all
-// sections, see blockstore_config_management.h.
+// sections snapshot.
+//
+// MakeBlockstoreConfig() creates implementations that own sections,
+// see blockstore_config_management.h.
+//
 // Getters return const owning pointers, so callers may retain the
 // whole configuration or an individual section.
+//
 // Each new snapshot reuses the TStorageConfig created at server startup and
-// provides it via GetStorageConfig():
-//  - GetStorageConfig() gives access to the current working server settings
+// provides it via GetLiveStorageConfig():
+//  - GetLiveStorageConfig() gives access to the current working server
+//    settings
 //  - its RW getters and feature queries reflect later updates even when
 //    accessed through an older snapshot or retained TStorageConfigPtr
-// GetPublishedStorageConfig() retains this publication's Storage values and
+// GetStorageConfig() retains this publication's Storage values and
 // feature rules with ICB disabled.
 class IBlockstoreConfig: public TAtomicRefCount<IBlockstoreConfig>
 {
@@ -74,19 +79,23 @@ public:
 
     virtual ~IBlockstoreConfig() = default;
 
+    /**
+     * Live-updated configs
+     *
+     * RW values, feature rules and ICB overrides reflect later configuration
+     * updates.
+     */
+    [[nodiscard]] virtual const NStorage::TStorageConfigPtr&
+    GetLiveStorageConfig() const = 0;
+
+    /**
+     * Snapshot configs
+     */
+
     [[nodiscard]] virtual const NServer::TServerAppConfigPtr&
     GetServerConfig() const = 0;
-
-    // Return this publication's Storage values and feature rules with ICB
-    // disabled.
-    [[nodiscard]] virtual const NStorage::TStorageConfigPtr&
-    GetPublishedStorageConfig() const = 0;
-
-    // Return the the current working server TStorageConfig.
-    // (RW values and feature rules reflect later configuration updates).
     [[nodiscard]] virtual const NStorage::TStorageConfigPtr&
     GetStorageConfig() const = 0;
-
     [[nodiscard]] virtual const TDiagnosticsConfigPtr&
     GetDiagnosticsConfig() const = 0;
     [[nodiscard]] virtual const NDiscovery::TDiscoveryConfigPtr&

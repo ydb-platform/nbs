@@ -178,6 +178,8 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
             UNIT_ASSERT(config.GetControls() == controls);
             UNIT_ASSERT(!configWithoutControls.GetControls());
+            UNIT_ASSERT(
+                !configWithoutControls.GetConsistentConfig()->GetControls());
 
             UNIT_ASSERT_VALUES_EQUAL(
                 300,
@@ -236,7 +238,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         }
 
         // TStorageConfig(const TStorageConfig&)
-        // Check both RO and RW values taken from the current RW proto.
+        // Check construction-time RO values and current RW values.
         {
             TStorageConfig initialConfig(initialProto, featuresConfig);
 
@@ -252,15 +254,25 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
                 "/initial",
                 initialConfig.GetSchemeShardDir());
 
-            UNIT_ASSERT_VALUES_EQUAL("/updated-rw", config.GetSchemeShardDir());
+            UNIT_ASSERT_VALUES_EQUAL("/initial", config.GetSchemeShardDir());
             UNIT_ASSERT_VALUES_EQUAL(200, config.GetWriteBlobThreshold());
 
             UNIT_ASSERT_VALUES_EQUAL(
-                "/updated-rw",
+                "/initial",
                 config.GetRoStorageConfigProto()->GetSchemeShardDir());
+            UNIT_ASSERT_VALUES_EQUAL(
+                100,
+                config.GetRoStorageConfigProto()->GetWriteBlobThreshold());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "/updated-rw",
+                config.GetRwStorageConfigProto()->GetSchemeShardDir());
             UNIT_ASSERT_VALUES_EQUAL(
                 200,
                 config.GetRwStorageConfigProto()->GetWriteBlobThreshold());
+
+            UNIT_ASSERT_VALUES_EQUAL(
+                initialConfig.GetStorageConfigProto()->SerializeAsString(),
+                config.GetStorageConfigProto()->SerializeAsString());
 
             UNIT_ASSERT(config.IsUseRdmaFeatureEnabled({}, {}, "disk"));
 
@@ -288,9 +300,9 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT_VALUES_EQUAL("/initial", retained->GetSchemeShardDir());
     }
 
-    // Verify that copying preserves absent RO fields in the current RW proto
-    // and uses their compiled defaults instead of the original RO values.
-    Y_UNIT_TEST(ShouldUseRoDefaultsWhenCopiedRwProtoOmitsRoFields)
+    // Verify that copying preserves RO values when the current RW proto
+    // omits the corresponding fields.
+    Y_UNIT_TEST(ShouldPreserveRoValuesWhenCopiedRwProtoOmitsRoFields)
     {
         // Keep an explicit RO value in the original construction-time proto.
         TStorageProto initialProto;
@@ -298,8 +310,6 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         initialProto.SetWriteBlobThreshold(100);
 
         TStorageConfig initialConfig(initialProto, nullptr);
-
-        const TStorageConfig defaults({}, nullptr);
 
         // Omit that RO field from the RW proto used to construct the copy.
         auto updatedRwProto = std::make_shared<TStorageProto>();
@@ -309,19 +319,17 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
         const TStorageConfig copiedConfig(initialConfig);
 
-        // Preserve the absence in both copied protos and the original RO value.
+        // Preserve the original RO value and its absence in the RW proto.
         UNIT_ASSERT_VALUES_EQUAL("/initial", initialConfig.GetSchemeShardDir());
 
         UNIT_ASSERT(
             !initialConfig.GetRwStorageConfigProto()->HasSchemeShardDir());
         UNIT_ASSERT(
-            !copiedConfig.GetRoStorageConfigProto()->HasSchemeShardDir());
+            copiedConfig.GetRoStorageConfigProto()->HasSchemeShardDir());
         UNIT_ASSERT(
             !copiedConfig.GetRwStorageConfigProto()->HasSchemeShardDir());
 
-        UNIT_ASSERT_VALUES_EQUAL(
-            defaults.GetSchemeShardDir(),
-            copiedConfig.GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL("/initial", copiedConfig.GetSchemeShardDir());
 
         UNIT_ASSERT_VALUES_EQUAL(200, copiedConfig.GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
@@ -546,78 +554,41 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT_VALUES_EQUAL(200, rwProto->GetWriteBlobThreshold());
     }
 
-    // Verify shared feature updates from the original and either copy while
-    // independently constructed configurations retain their initial rules.
-    Y_UNIT_TEST(ShouldShareFeatureUpdatesBetweenOriginalAndCopies)
+    // Verify independent feature updates in the original configuration and
+    // copies.
+    Y_UNIT_TEST(ShouldReplaceFeaturesIndependentlyInCopies)
     {
-        // Give independent instances the same initial rules and create copies.
-        const auto featuresConfig = MakeRdmaFeaturesConfig("initial");
-
-        TStorageConfig initialConfig({}, featuresConfig);
-
-        TStorageConfig independentConfig({}, featuresConfig);
-
-        TStorageConfig configWithSharedControls(
-            {},
-            featuresConfig,
-            initialConfig.GetControls());
-
-        TStorageConfig copiedConfig(initialConfig);
-
-        TStorageConfig configWithNewProto(
-            initialConfig,
+        // Give the original and its copies the same initial feature rules.
+        TStorageConfig original({}, MakeRdmaFeaturesConfig("initial"));
+        TStorageConfig copy(original);
+        TStorageConfig copyWithNewProto(
+            original,
             std::make_shared<TStorageProto>());
+        UNIT_ASSERT_EQUAL(
+            original.GetFeaturesConfig(),
+            copy.GetFeaturesConfig());
+        UNIT_ASSERT_EQUAL(original.GetControls(), copy.GetControls());
 
-        for (const auto* config:
-             {&initialConfig,
-              &independentConfig,
-              &configWithSharedControls,
-              &copiedConfig,
-              &configWithNewProto})
-        {
-            UNIT_ASSERT(config->IsUseRdmaFeatureEnabled({}, {}, "initial"));
-            UNIT_ASSERT(!config->IsUseRdmaFeatureEnabled({}, {}, "other"));
-        }
+        // Replace the source rules without changing either copy.
+        original.SetFeaturesConfig(MakeRdmaFeaturesConfig("original"));
+        UNIT_ASSERT(original.IsUseRdmaFeatureEnabled({}, {}, "original"));
+        UNIT_ASSERT(copy.IsUseRdmaFeatureEnabled({}, {}, "initial"));
+        UNIT_ASSERT(
+            copyWithNewProto.IsUseRdmaFeatureEnabled({}, {}, "initial"));
 
-        // Replace the shared rules through each instance that shares Features.
-        const std::pair<TStorageConfig*, TString> updates[] = {
-            {&initialConfig, "from-original"},
-            {&copiedConfig, "from-copy"},
-            {&configWithNewProto, "from-new-proto"}};
-        TString previousDiskId = "initial";
-
-        for (const auto& [updatedConfig, diskId]: updates) {
-            updatedConfig->SetFeaturesConfig(MakeRdmaFeaturesConfig(diskId));
-
-            for (const auto* config:
-                 {&initialConfig, &copiedConfig, &configWithNewProto})
-            {
-                UNIT_ASSERT_C(
-                    config->IsUseRdmaFeatureEnabled({}, {}, diskId),
-                    diskId);
-                UNIT_ASSERT_C(
-                    !config->IsUseRdmaFeatureEnabled({}, {}, previousDiskId),
-                    diskId);
-            }
-
-            for (const auto* config:
-                 {&independentConfig, &configWithSharedControls})
-            {
-                UNIT_ASSERT(config->IsUseRdmaFeatureEnabled({}, {}, "initial"));
-                UNIT_ASSERT_C(
-                    !config->IsUseRdmaFeatureEnabled({}, {}, diskId),
-                    diskId);
-            }
-
-            previousDiskId = diskId;
-        }
+        // Replace a copy's rules without changing its source or sibling.
+        copy.SetFeaturesConfig(MakeRdmaFeaturesConfig("copy"));
+        UNIT_ASSERT(copy.IsUseRdmaFeatureEnabled({}, {}, "copy"));
+        UNIT_ASSERT(original.IsUseRdmaFeatureEnabled({}, {}, "original"));
+        UNIT_ASSERT(
+            copyWithNewProto.IsUseRdmaFeatureEnabled({}, {}, "initial"));
     }
 
-    // Verify that RW updates preserve shared feature rules and feature updates
+    // Verify that RW updates preserve feature rules and feature updates
     // preserve each instance's RO/RW values and complete protos.
     Y_UNIT_TEST(ShouldUpdateFeaturesAndRwConfigIndependently)
     {
-        // Create shared feature rules with independent configuration values.
+        // Create a configuration and a copy with the same initial values.
         TStorageProto initialProto;
         initialProto.SetSchemeShardDir("/initial");
         initialProto.SetWriteBlobThreshold(100);
@@ -628,7 +599,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
         TStorageConfig copiedConfig(initialConfig);
 
-        // Change RW values without clearing the existing shared feature rules.
+        // Change RW values without clearing the existing feature rules.
         auto updatedRwProto = std::make_shared<TStorageProto>();
         updatedRwProto->SetSchemeShardDir("/updated-rw");
         updatedRwProto->SetWriteBlobThreshold(200);
@@ -647,15 +618,16 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
         const auto copiedRwProto = *copiedConfig.GetRwStorageConfigProto();
 
-        // Replace shared feature rules without modifying either instance's
-        // data.
+        // Replace the copy's feature rules without changing RO/RW values.
         copiedConfig.SetFeaturesConfig(MakeRdmaFeaturesConfig("updated"));
 
         for (const auto* config: {&initialConfig, &copiedConfig}) {
-            UNIT_ASSERT(config->IsUseRdmaFeatureEnabled({}, {}, "updated"));
-            UNIT_ASSERT(!config->IsUseRdmaFeatureEnabled({}, {}, "initial"));
             UNIT_ASSERT_VALUES_EQUAL("/initial", config->GetSchemeShardDir());
         }
+        UNIT_ASSERT(initialConfig.IsUseRdmaFeatureEnabled({}, {}, "initial"));
+        UNIT_ASSERT(!initialConfig.IsUseRdmaFeatureEnabled({}, {}, "updated"));
+        UNIT_ASSERT(copiedConfig.IsUseRdmaFeatureEnabled({}, {}, "updated"));
+        UNIT_ASSERT(!copiedConfig.IsUseRdmaFeatureEnabled({}, {}, "initial"));
         UNIT_ASSERT_VALUES_EQUAL(200, initialConfig.GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(100, copiedConfig.GetWriteBlobThreshold());
 
@@ -672,6 +644,106 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT_VALUES_EQUAL(
             copiedRwProto.SerializeAsString(),
             copiedConfig.GetRwStorageConfigProto()->SerializeAsString());
+    }
+
+    // Verify that consistent configurations remain unchanged after updates.
+    Y_UNIT_TEST(ShouldRetainConsistentConfigAcrossUpdates)
+    {
+        // Retain the initial consistent configuration.
+        TStorageProto initial;
+        initial.SetSchemeShardDir("/initial");
+        initial.SetWriteBlobThreshold(100);
+        TStorageConfig config(initial, MakeRdmaFeaturesConfig("initial"));
+        const auto first = config.GetConsistentConfig();
+        UNIT_ASSERT(first);
+        UNIT_ASSERT_EQUAL(first, config.GetConsistentConfig());
+        UNIT_ASSERT_EQUAL(first, first->GetConsistentConfig());
+        UNIT_ASSERT_EQUAL(config.GetControls(), first->GetControls());
+
+        // Publish both new parts while keeping construction-time RO values.
+        auto update = std::make_shared<TStorageProto>();
+        update->SetSchemeShardDir("/ignored");
+        update->SetWriteBlobThreshold(200);
+        config.SetRwStorageAndFeaturesConfig(
+            update,
+            MakeRdmaFeaturesConfig("updated"));
+        const auto second = config.GetConsistentConfig();
+        UNIT_ASSERT(second != first);
+        UNIT_ASSERT_EQUAL(second, config.GetConsistentConfig());
+        UNIT_ASSERT_VALUES_EQUAL("/initial", second->GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL(200, second->GetWriteBlobThreshold());
+        UNIT_ASSERT(second->IsUseRdmaFeatureEnabled({}, {}, "updated"));
+        UNIT_ASSERT_VALUES_EQUAL(100, first->GetWriteBlobThreshold());
+        UNIT_ASSERT(first->IsUseRdmaFeatureEnabled({}, {}, "initial"));
+
+        // Keep the consistent configuration unchanged when a copy is updated.
+        TStorageConfig copy(*first);
+        copy.SetFeaturesConfig(MakeRdmaFeaturesConfig("copy"));
+        UNIT_ASSERT(first->IsUseRdmaFeatureEnabled({}, {}, "initial"));
+        UNIT_ASSERT(copy.IsUseRdmaFeatureEnabled({}, {}, "copy"));
+    }
+
+    // Verify RO/RW composition and field presence after updates.
+    // Check that previously returned protos remain unchanged.
+    Y_UNIT_TEST(ShouldPrepareCurrentStorageConfigProto)
+    {
+        // Give the initial proto both RO and RW fields.
+        TStorageProto initial;
+        initial.SetSchemeShardDir("/initial");
+        initial.SetWriteBlobThreshold(100);
+        initial.SetHiveLockExpireTimeout(123);
+        TStorageConfig config(initial, MakeRdmaFeaturesConfig("initial"));
+        const auto first = config.GetStorageConfigProto();
+
+        // Ignore incoming RO, preserve explicit zero and clear absent RW.
+        auto update = std::make_shared<TStorageProto>();
+        update->SetSchemeShardDir("/ignored");
+        update->SetWriteBlobThreshold(0);
+        config.SetRwStorageConfig(update);
+        const auto second = config.GetStorageConfigProto();
+        UNIT_ASSERT_VALUES_EQUAL("/initial", second->GetSchemeShardDir());
+        UNIT_ASSERT(second->HasWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(0, second->GetWriteBlobThreshold());
+        UNIT_ASSERT(!second->HasHiveLockExpireTimeout());
+        UNIT_ASSERT_VALUES_EQUAL(100, first->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(123, first->GetHiveLockExpireTimeout());
+
+        // Reuse the Storage proto when only Features change.
+        config.SetFeaturesConfig(MakeRdmaFeaturesConfig("updated"));
+        UNIT_ASSERT_EQUAL(second, config.GetStorageConfigProto());
+        const auto consistent = config.GetConsistentConfig();
+        UNIT_ASSERT_VALUES_EQUAL(0, consistent->GetWriteBlobThreshold());
+        UNIT_ASSERT(consistent->IsUseRdmaFeatureEnabled({}, {}, "updated"));
+        UNIT_ASSERT_EQUAL(second, consistent->GetStorageConfigProto());
+
+        // Check that later input changes do not affect the configuration.
+        update->SetWriteBlobThreshold(300);
+        UNIT_ASSERT_VALUES_EQUAL(0, config.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(0, second->GetWriteBlobThreshold());
+    }
+
+    // Verify that a consistent configuration remains usable after its source
+    // TStorageConfig is destroyed. Check that releasing the last shared pointer
+    // destroys the consistent configuration (no self-reference).
+    Y_UNIT_TEST(ShouldReleaseConsistentConfigWithItsLastOwner)
+    {
+        TStorageConfigPtr retained;
+        std::weak_ptr<const TStorageConfig> weak;
+
+        // Keep a consistent configuration after destroying its live source.
+        {
+            TStorageProto proto;
+            proto.SetWriteBlobThreshold(100);
+            TStorageConfig config(proto, nullptr);
+            retained = config.GetConsistentConfig();
+            weak = retained;
+        }
+        UNIT_ASSERT_VALUES_EQUAL(100, retained->GetWriteBlobThreshold());
+        UNIT_ASSERT_EQUAL(retained, retained->GetConsistentConfig());
+
+        // Release the last reference and check that the configuration is freed.
+        retained.reset();
+        UNIT_ASSERT(weak.expired());
     }
 
     // Check changed and unchanged ui32 defaults, including an explicit zero.
@@ -1452,19 +1524,28 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT_VALUES_EQUAL(100, copiedConfig.GetWriteBlobThreshold());
     }
 
+    // Check that patches use current RW values and construction-time RO values.
     Y_UNIT_TEST(ShouldOverrideConfigFields)
     {
+        // Start with distinct RO and RW fields.
         NProto::TStorageServiceConfig globalConfigProto;
+        globalConfigProto.SetSchemeShardDir("/initial");
         globalConfigProto.SetMaxMigrationBandwidth(100);
         globalConfigProto.SetMaxMigrationIoDepth(4);
-
-        NProto::TStorageServiceConfig patch;
-        patch.SetMaxMigrationBandwidth(400);
 
         auto globalConfig = std::make_shared<TStorageConfig>(
             globalConfigProto,
             std::make_shared<NFeatures::TFeaturesConfig>());
 
+        // Ignore an incoming RO change while accepting the new RW value.
+        auto updatedRwProto = std::make_shared<TStorageProto>(globalConfigProto);
+        updatedRwProto->SetSchemeShardDir("/ignored");
+        updatedRwProto->SetMaxMigrationIoDepth(8);
+        globalConfig->SetRwStorageConfig(updatedRwProto);
+
+        // Override one RW field without changing the other current values.
+        NProto::TStorageServiceConfig patch;
+        patch.SetMaxMigrationBandwidth(400);
         auto config = TStorageConfig::Merge(globalConfig, patch);
         UNIT_ASSERT_UNEQUAL(config, globalConfig);
 
@@ -1473,10 +1554,10 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
             config->GetMaxMigrationBandwidth());
 
         UNIT_ASSERT_VALUES_EQUAL(
-            globalConfigProto.GetMaxMigrationIoDepth(),
+            updatedRwProto->GetMaxMigrationIoDepth(),
             config->GetMaxMigrationIoDepth());
 
-        UNIT_ASSERT_VALUES_EQUAL("/Root", config->GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL("/initial", config->GetSchemeShardDir());
     }
 
     Y_UNIT_TEST(ShouldIgnoreEmptyPatch)
@@ -1502,7 +1583,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
     // Verify that effective proto copies contain current ICB overrides over RW
     // fields without modifying stored RO/RW protos or adding compiled defaults.
-    Y_UNIT_TEST(ShouldReturnRwProtoWithIcbOverridesApplied)
+    Y_UNIT_TEST(ShouldReturnCurrentProtoWithIcbOverridesApplied)
     {
         // Keep different RO fields and raw RW values in the two stored protos.
         TStorageProto initialProto;
@@ -1547,10 +1628,10 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
         const auto effectiveProto = config.GetEffectiveStorageConfigProto();
 
-        // Return RW proto fields even when RO getters use different values.
+        // Keep effective RO fields consistent with the RO getters.
         UNIT_ASSERT_VALUES_EQUAL("/initial", config.GetSchemeShardDir());
         UNIT_ASSERT_VALUES_EQUAL(
-            "/updated-rw",
+            "/initial",
             effectiveProto.GetSchemeShardDir());
 
         UNIT_ASSERT_VALUES_EQUAL(
@@ -1577,7 +1658,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
             rwProto.SerializeAsString(),
             config.GetRwStorageConfigProto()->SerializeAsString());
 
-        // Omit the previously absent field after the ICB override is reset.
+        // Restore current raw values, including construction-time RO fields.
         board.RestoreDefaults();
 
         const auto restoredProto = config.GetEffectiveStorageConfigProto();
@@ -1586,8 +1667,11 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
         UNIT_ASSERT(!restoredProto.HasHiveLockExpireTimeout());
 
+        auto expectedProto = initialProto;
+        expectedProto.SetMaxMigrationIoDepth(1);
+        expectedProto.SetExpectedDiskAgentSize(100);
         UNIT_ASSERT_VALUES_EQUAL(
-            rwProto.SerializeAsString(),
+            expectedProto.SerializeAsString(),
             restoredProto.SerializeAsString());
     }
 
@@ -1793,9 +1877,9 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT_VALUES_EQUAL("/Root", defaults.GetSchemeShardDir());
     }
 
-    // Verify that named lookups use RW proto values and field presence while
-    // ignoring ICB overrides and construction-time RO values.
-    Y_UNIT_TEST(ShouldReadNamedValuesFromRwProtoWithoutApplyingIcbOverrides)
+    // Verify that named lookups preserve current raw RO/RW values and field
+    // presence without applying ICB overrides.
+    Y_UNIT_TEST(ShouldReadNamedRawValuesWithoutApplyingIcbOverrides)
     {
         using TStatus = TStorageConfig::TValueByName::ENameStatus;
 
@@ -1844,7 +1928,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         const auto namedRo = config.GetValueByName("SchemeShardDir");
 
         UNIT_ASSERT_EQUAL(TStatus::FoundInProto, namedRo.Status);
-        UNIT_ASSERT_VALUES_EQUAL(R"("/updated-rw")", namedRo.Value);
+        UNIT_ASSERT_VALUES_EQUAL(R"("/initial")", namedRo.Value);
         UNIT_ASSERT_VALUES_EQUAL("/initial", config.GetSchemeShardDir());
 
         UNIT_ASSERT_EQUAL(

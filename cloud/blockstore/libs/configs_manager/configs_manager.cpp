@@ -124,7 +124,7 @@ private:
 
     // Live storage configuration reused by every publication and updated
     // in runtime; non-null.
-    const NStorage::TStorageConfigMutablePtr StorageConfig;
+    const NStorage::TStorageConfigMutablePtr LiveStorageConfig;
 
     // ConfigsDispatcher actor; zero selects the node-local service.
     const TActorId ConfigsDispatcherId;
@@ -209,7 +209,7 @@ TConfigsManagerActor::TConfigsManagerActor(TConfigsManagerArgs args)
     , StaticConfig(std::move(args.StaticConfig))
     , StartupConfig(std::move(args.StartupConfig))
     , DynamicConfig(std::move(args.InitialDynamicConfig))
-    , StorageConfig(std::move(args.StorageConfig))
+    , LiveStorageConfig(std::move(args.LiveStorageConfig))
     , ConfigsDispatcherId(args.ConfigsDispatcherId)
 {
     InitRenderer(
@@ -540,7 +540,7 @@ void TConfigsManagerActor::Handle(
             StaticConfig,
             StartupConfig,
             newDynamicConfig,
-            StorageConfig,
+            LiveStorageConfig,
             GetBlockstoreConfigExtraParameters(*currentConfig),
             diagnostics);
         rejectedSectionsReason = ReportConfigSectionsIssues(report, ctx);
@@ -555,11 +555,12 @@ void TConfigsManagerActor::Handle(
 
     // Publish before notifying consumers and acknowledging the dispatcher
     // so the new configuration is already available to readers.
-    const auto& storageConfig = newConfig->GetPublishedStorageConfig();
-    StorageConfig->SetRwStorageConfig(storageConfig->GetRwStorageConfigProto());
-    StorageConfig->GetControls()->UpdateDefaults(
-        *storageConfig->GetRwStorageConfigProto());
-    StorageConfig->SetFeaturesConfig(storageConfig->GetFeaturesConfig());
+    const auto& storageConfig = newConfig->GetStorageConfig();
+    // Preserve LiveStorageConfig consistency on subconfigs update.
+    LiveStorageConfig->SetRwStorageAndFeaturesConfig(
+        storageConfig->GetStorageConfigProto(),
+        storageConfig->GetFeaturesConfig());
+    LiveStorageConfig->UpdateControlsDefaults();
 
     ConfigHolder->Set(newConfig);
     DynamicConfig = std::move(newDynamicConfig);

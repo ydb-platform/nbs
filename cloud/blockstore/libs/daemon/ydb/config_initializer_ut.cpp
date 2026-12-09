@@ -599,7 +599,7 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
                     config->GetRdmaConfig()->GetConfigProto().DebugString());
                 UNIT_ASSERT_VALUES_EQUAL(
                     300,
-                    config->GetStorageConfig()->GetWriteBlobThreshold());
+                    config->GetLiveStorageConfig()->GetWriteBlobThreshold());
             }
 
             // Apply explicit RDMA overrides over the same local base.
@@ -620,7 +620,7 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
                     config->GetRdmaConfig()->GetConfigProto().DebugString());
                 UNIT_ASSERT_VALUES_EQUAL(
                     300,
-                    config->GetStorageConfig()->GetWriteBlobThreshold());
+                    config->GetLiveStorageConfig()->GetWriteBlobThreshold());
             }
 
             // Restore local settings after removing the entire dynamic source.
@@ -636,7 +636,7 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
                     config->GetRdmaConfig()->GetConfigProto().DebugString());
                 UNIT_ASSERT_VALUES_EQUAL(
                     ci.StorageConfig->GetWriteBlobThreshold(),
-                    config->GetStorageConfig()->GetWriteBlobThreshold());
+                    config->GetLiveStorageConfig()->GetWriteBlobThreshold());
             }
         }
     }

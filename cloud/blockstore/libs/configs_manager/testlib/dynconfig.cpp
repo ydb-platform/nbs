@@ -41,17 +41,18 @@ void TTestBlockstoreConfigProvider::Publish()
 
 IBlockstoreConfigMutablePtr TTestBlockstoreConfigProvider::BuildPublication()
 {
-    auto publication = MakeBlockstoreConfig(
+    auto config = MakeBlockstoreConfig(
         Config,
         StorageConfig,
         /*extraParameters=*/{});
-    const auto& publishedStorageConfig =
-        publication->GetPublishedStorageConfig();
-    StorageConfig->SetFeaturesConfig(
-        publishedStorageConfig->GetFeaturesConfig());
-    StorageConfig->SetRwStorageConfig(
-        publishedStorageConfig->GetRwStorageConfigProto());
-    return publication;
+
+    const auto storageConfig = config->GetStorageConfig();
+
+    StorageConfig->SetRwStorageAndFeaturesConfig(
+        storageConfig->GetStorageConfigProto(),
+        storageConfig->GetFeaturesConfig());
+
+    return config;
 }
 
 void SendDynconfigTo(

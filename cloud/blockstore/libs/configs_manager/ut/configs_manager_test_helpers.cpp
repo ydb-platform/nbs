@@ -114,7 +114,7 @@ void TConfigsManagerFixture::StartManager(
         .StartupDynamicConfigNormalizationDiagnostics =
             std::move(startupConfig.NormalizationDiagnostics),
         .StartupRejectedSectionsReason = StartupRejectedSectionsReason,
-        .StorageConfig = std::move(startupConfig.StorageConfig),
+        .LiveStorageConfig = std::move(startupConfig.StorageConfig),
         .ConfigsDispatcherId = Dispatcher,
     }));
 
