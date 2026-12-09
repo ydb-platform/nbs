@@ -266,7 +266,9 @@ auto CreateFileStore(
     if (shardCount) {
         request->Record.SetShardCount(shardCount);
     }
-    request->Record.SetFastShardCount(fastShardCount);
+    if (fastShardCount) {
+        request->Record.SetFastShardCount(fastShardCount);
+    }
     request->Record.SetFastShardStorageKind(kind);
     env.Service.SendCreateFileStoreRequest(std::move(request));
     return env.Service.RecvCreateFileStoreResponse()->GetStatus();
@@ -284,7 +286,9 @@ auto ResizeFileStore(
         blocksCount,
         false /* force */,
         shardCount);
-    request->Record.SetFastShardCount(fastShardCount);
+    if (fastShardCount) {
+        request->Record.SetFastShardCount(fastShardCount);
+    }
     env.Service.SendResizeFileStoreRequest(std::move(request));
     return env.Service.RecvResizeFileStoreResponse()->GetStatus();
 }
@@ -890,6 +894,88 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
         UNIT_ASSERT_VALUES_EQUAL(
             "explicit_s2,explicit_s3",
             GetFastShardIds(env, "explicit"));
+    }
+
+    Y_UNIT_TEST(ShouldRespectExplicitZeroShardCounts)
+    {
+        TFastShardTestEnv env(MakeAutomaticShardCreationConfig());
+
+        const auto kind = NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL;
+
+        // Zero counts should give a filesystem without shards.
+        {
+            auto request =
+                env.Service.CreateCreateFileStoreRequest("restored", BlocksCount);
+            request->Record.SetShardCount(0);
+            request->Record.SetFastShardCount(0);
+            request->Record.SetFastShardStorageKind(kind);
+            env.Service.SendCreateFileStoreRequest(std::move(request));
+            UNIT_ASSERT_VALUES_EQUAL(
+                S_OK,
+                env.Service.RecvCreateFileStoreResponse()->GetStatus());
+        }
+        UNIT_ASSERT_VALUES_EQUAL("", GetOrdinaryShardIds(env, "restored"));
+        UNIT_ASSERT_VALUES_EQUAL("", GetFastShardIds(env, "restored"));
+
+        // A zero fast shard count should leave the ordinary shards automatic.
+        {
+            auto request =
+                env.Service.CreateCreateFileStoreRequest("ordinary", BlocksCount);
+            request->Record.SetFastShardCount(0);
+            request->Record.SetFastShardStorageKind(kind);
+            env.Service.SendCreateFileStoreRequest(std::move(request));
+            UNIT_ASSERT_VALUES_EQUAL(
+                S_OK,
+                env.Service.RecvCreateFileStoreResponse()->GetStatus());
+        }
+        UNIT_ASSERT_VALUES_EQUAL(
+            "ordinary_s1,ordinary_s2",
+            GetOrdinaryShardIds(env, "ordinary"));
+        UNIT_ASSERT_VALUES_EQUAL("", GetFastShardIds(env, "ordinary"));
+
+        // Fast shards with a zero shard count should be rejected.
+        {
+            auto request =
+                env.Service.CreateCreateFileStoreRequest("fast", BlocksCount);
+            request->Record.SetShardCount(0);
+            request->Record.SetFastShardStorageKind(kind);
+            env.Service.SendCreateFileStoreRequest(std::move(request));
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_ARGUMENT,
+                env.Service.RecvCreateFileStoreResponse()->GetStatus());
+        }
+
+        // A resize with zero counts should add no shards.
+        {
+            auto request = env.Service.CreateResizeFileStoreRequest(
+                "restored",
+                4 * BlocksCount);
+            request->Record.SetShardCount(0);
+            request->Record.SetFastShardCount(0);
+            env.Service.SendResizeFileStoreRequest(std::move(request));
+            UNIT_ASSERT_VALUES_EQUAL(
+                S_OK,
+                env.Service.RecvResizeFileStoreResponse()->GetStatus());
+        }
+        UNIT_ASSERT_VALUES_EQUAL("", GetOrdinaryShardIds(env, "restored"));
+        UNIT_ASSERT_VALUES_EQUAL("", GetFastShardIds(env, "restored"));
+
+        // A zero fast shard count should not remove the fast shards.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            CreateFileStore(env, "small", BlocksCount, 0, 0, kind));
+        {
+            auto request =
+                env.Service.CreateResizeFileStoreRequest("small", BlocksCount);
+            request->Record.SetFastShardCount(0);
+            env.Service.SendResizeFileStoreRequest(std::move(request));
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_ARGUMENT,
+                env.Service.RecvResizeFileStoreResponse()->GetStatus());
+        }
+        UNIT_ASSERT_VALUES_EQUAL(
+            "small_s3,small_s4",
+            GetFastShardIds(env, "small"));
     }
 
     Y_UNIT_TEST(ShouldRejectFastShardsWithoutCapacity)

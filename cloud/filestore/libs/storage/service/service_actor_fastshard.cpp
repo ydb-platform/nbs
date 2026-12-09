@@ -24,6 +24,7 @@
 #include <contrib/ydb/library/actors/core/log.h>
 
 #include <util/generic/utility.h>
+#include <util/generic/ymath.h>
 #include <util/string/builder.h>
 
 #include <memory>
@@ -307,12 +308,16 @@ TResultOrError<ui32> CalculateFastShardCount(
     }
 
     const ui64 blocksPerShard = GetFastShardCapacity(config) / blockSize;
-    ui64 count = blocksCount / blocksPerShard;
-    if (blocksCount % blocksPerShard) {
-        ++count;
+    const ui64 count = CeilDiv(blocksCount, blocksPerShard);
+    if (count > MaxShardCount) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "filesystem needs " << count << " fast shards, at most "
+                << MaxShardCount << " are possible");
     }
 
-    return static_cast<ui32>(Min<ui64>(count, Max<ui32>()));
+    return static_cast<ui32>(count);
 }
 
 ui32 CalculateOrdinaryShardCount(

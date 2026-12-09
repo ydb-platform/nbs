@@ -50,6 +50,10 @@ TResultOrError<ui32> GetFastShardCount(
         return 0;
     }
 
+    if (request.HasFastShardCount() && !request.GetFastShardCount()) {
+        return 0;
+    }
+
     if (!config.GetDirectoryCreationInShardsEnabled()) {
         return MakeError(
             E_PRECONDITION_FAILED,
