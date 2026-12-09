@@ -2426,8 +2426,9 @@ void TIndexTabletActor::UnlockNodeRef(
     const TActorContext& ctx,
     const TNodeRefKey& key)
 {
-    TIndexTabletState::UnlockNodeRef(key);
-    ResendNextNodeRefWaiter(ctx, key);
+    if( TIndexTabletState::UnlockNodeRef(key) ) {
+        ResendNextNodeRefWaiter(ctx, key);
+    }
 }
 
 void TIndexTabletActor::ResendNextNodeRefWaiter(

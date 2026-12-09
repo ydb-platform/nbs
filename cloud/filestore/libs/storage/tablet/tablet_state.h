@@ -910,7 +910,7 @@ public:
         const TString& shardNodeName);
 
     bool TryLockNodeRef(TNodeRefKey key);
-    void UnlockNodeRef(const TNodeRefKey& key);
+    bool UnlockNodeRef(const TNodeRefKey& key);
     bool IsNodeRefLocked(const TNodeRefKey& key) const;
     void EnqueueNodeRefWaiter(
         TNodeRefKey key,

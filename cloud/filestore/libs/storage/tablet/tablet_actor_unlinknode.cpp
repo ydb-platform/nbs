@@ -321,6 +321,8 @@ void TIndexTabletActor::HandleUnlinkNode(
             ProfileLog);
     };
 
+    bool profileRequestStarted = false;
+
     // DupCache isn't needed for Create/UnlinkNode requests in shards
     if (!behaveAsShard) {
         auto* session = AcceptRequest<TEvService::TUnlinkNodeMethod>(
@@ -334,6 +336,8 @@ void TIndexTabletActor::HandleUnlinkNode(
             onReply({});
             return;
         }
+
+        profileRequestStarted = true;
 
         const auto requestId = GetRequestId(msg->Record);
         if (const auto* e = session->LookupDupEntry(requestId)) {
@@ -369,10 +373,15 @@ void TIndexTabletActor::HandleUnlinkNode(
             return;
         }
 
-        if (!behaveAsShard) {
+        if (profileRequestStarted) {
             // AcceptRequest will start accounting again when this is resent.
             auto response =
-                std::make_unique<TEvService::TEvUnlinkNodeResponse>();
+                std::make_unique<TEvService::TEvUnlinkNodeResponse>(MakeError(
+                    E_TRY_AGAIN,
+                    TStringBuilder()
+                        << "UnlinkNode queued until the lock on node ref "
+                        << msg->Record.GetNodeId() << "/"
+                        << msg->Record.GetName() << " is released."));
             CompleteResponse<TEvService::TUnlinkNodeMethod>(
                 response->Record,
                 msg->CallContext,
