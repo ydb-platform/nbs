@@ -6065,10 +6065,15 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         const ui64 handleId = 456;
 
         std::atomic<int> writeDataCalled = 0;
+        auto flushStarted = NewPromise<void>();
+        auto flushResponse = NewPromise<NProto::TWriteDataResponse>();
 
         bootstrap.Service->WriteDataHandler = [&] (auto callContext, auto) {
             UNIT_ASSERT_VALUES_EQUAL(FileSystemId, callContext->FileSystemId);
-            writeDataCalled++;
+            if (++writeDataCalled == 1) {
+                flushStarted.SetValue();
+                return flushResponse.GetFuture();
+            }
             NProto::TWriteDataResponse result;
             return MakeFuture(result);
         };
@@ -6104,6 +6109,10 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
 
         auto fsyncDir = bootstrap.Fuse->SendRequest<TFsyncDirRequest>(
             nodeId, dirHandleId, false /* datasync */);
+        UNIT_ASSERT(flushStarted.GetFuture().Wait(WaitTimeout));
+        const auto callsBeforeFlushCompletes = fsyncDirCalled.load();
+        flushResponse.SetValue(NProto::TWriteDataResponse());
+        UNIT_ASSERT_VALUES_EQUAL(0, callsBeforeFlushCompletes);
         UNIT_ASSERT_NO_EXCEPTION(fsyncDir.GetValue(WaitTimeout));
         UNIT_ASSERT_VALUES_EQUAL(1, fsyncDirCalled.load());
         // cache should be flushed
@@ -8502,12 +8511,7 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             false /* datasync */);
         UNIT_ASSERT(bootstrap.Fuse->SendRequest(fsyncDir).Wait(WaitTimeout));
         UNIT_ASSERT_VALUES_EQUAL(-EIO, fsyncDir->Out->Header.error);
-        UNIT_ASSERT_VALUES_EQUAL(0, fsyncDirCalled.load());
-
-        auto releaseDir = bootstrap.Fuse->SendRequest<TReleaseDirRequest>(
-            DirNodeId,
-            dirHandleId);
-        UNIT_ASSERT_NO_EXCEPTION(releaseDir.GetValue(WaitTimeout));
+        UNIT_ASSERT_VALUES_EQUAL(1, fsyncDirCalled.load());
 
         // 3. Write with DSYNC - should fail because flush fails
         auto writeDSync = std::make_shared<TWriteRequest>(
@@ -8527,6 +8531,20 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
             O_WRONLY);
         UNIT_ASSERT(bootstrap.Fuse->SendRequest(release).Wait(WaitTimeout));
         UNIT_ASSERT(release->Out->Header.error);
+
+        // FSyncDir succeeds after releasing the last handle drops the failed write.
+        auto fsyncDirAfterRelease =
+            bootstrap.Fuse->SendRequest<TFsyncDirRequest>(
+                DirNodeId,
+                dirHandleId,
+                false /* datasync */);
+        UNIT_ASSERT_NO_EXCEPTION(fsyncDirAfterRelease.GetValue(WaitTimeout));
+        UNIT_ASSERT_VALUES_EQUAL(2, fsyncDirCalled.load());
+
+        auto releaseDir = bootstrap.Fuse->SendRequest<TReleaseDirRequest>(
+            DirNodeId,
+            dirHandleId);
+        UNIT_ASSERT_NO_EXCEPTION(releaseDir.GetValue(WaitTimeout));
 
         // 5. Release again - success because the handle is no longer tracked
         auto release2 = std::make_shared<TReleaseRequest>(

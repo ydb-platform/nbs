@@ -1212,23 +1212,26 @@ void TFileSystem::FSyncDir(
          callContext,
          ino,
          datasync,
-         callback = std::move(callback)] (const auto& future) mutable
+         callback = std::move(callback)](const auto& future) mutable
     {
         auto self = ptr.lock();
         if (!self) {
             return;
         }
 
-        if (HasError(future.GetValue())) {
-            callback(future);
-            return;
-        }
-
+        // The filesystem-wide cache flush can fail on an unrelated inode.
+        // Still sync the directory so that failure cannot prevent its metadata
+        // from reaching durable storage.
         auto request = StartRequest<NProto::TFsyncDirRequest>(ino);
         request->SetDataSync(datasync);
         self->Session->FsyncDir(callContext, std::move(request))
-            .Apply([](const auto& future)
-                   { return future.GetValue().GetError(); })
+            .Apply(
+                [flushError = future.GetValue()](const auto& fsyncDirFuture)
+                {
+                    const auto& fsyncDirError =
+                        fsyncDirFuture.GetValue().GetError();
+                    return HasError(fsyncDirError) ? fsyncDirError : flushError;
+                })
             .Subscribe(std::move(callback));
     };
 
@@ -1243,14 +1246,11 @@ void TFileSystem::FSyncDir(
     auto future = fsyncQueueFuture;
 
     if (WriteBackCache) {
-        // Cached writes can change file metadata such as size. Flush them
-        // before syncing the directory.
-        // The cache does not track which directories contain the files it
-        // caches, so flush all cached writes.
+        // Cached writes can change file metadata. The cache does not track
+        // directory membership, so flush all cached writes before syncing the
+        // directory.
         // An error from an unrelated file is preferable to reporting success
         // when a write to a file in this directory failed to flush.
-        // During normal operation, failed writes stay cached for retry as long
-        // as a live handle for the inode can still observe a flush error.
         future = WaitForFSyncQueueAndCacheFlush(
             fsyncQueueFuture,
             WriteBackCache.FlushAllData());
