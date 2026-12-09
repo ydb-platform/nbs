@@ -1,11 +1,11 @@
-ServerEnabled: false
+ServerEnabled: true
 Server {
     MaxEagerRequestBytes: 8192
     MaxEagerResponseBytes: 4096
     MaxInlineResponseBytes: 512
 }
 
-ClientEnabled: false
+ClientEnabled: true
 Client {
     MaxEagerRequestBytes: 8192
     MaxEagerResponseBytes: 4096

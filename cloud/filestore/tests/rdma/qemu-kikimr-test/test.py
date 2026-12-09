@@ -21,11 +21,6 @@ from cloud.storage.core.tools.testing.qemu.lib.common import (
 
 logger = logging.getLogger(__name__)
 
-# RDMA is disabled in nfs-rdma.txt and nfs-storage-patch.txt until soft-RoCE
-# is set up in CI. The tests do not fail if the requests do not go over RDMA:
-# they write to the log whether the connection is established and how many
-# requests went over it.
-
 FIO_TIMEOUT = 180
 COUNTERS_TIMEOUT = 30
 # fio runs for 15 seconds
@@ -179,6 +174,9 @@ def test_connection():
         connected,
         accepted)
 
+    assert connected
+    assert accepted
+
 
 @pytest.mark.parametrize("name", TESTS.keys())
 def test_fio(name):
@@ -195,6 +193,7 @@ def test_fio(name):
 
     assert counters["WriteData"] > 0, counters
     assert counters["ReadData"] > 0, counters
+    assert all_reads_and_writes_went_over_rdma(counters), counters
 
 
 def test_tablet_restart():
@@ -234,3 +233,4 @@ def test_tablet_restart():
 
     assert counters["WriteData"] > 0, counters
     assert counters["ReadData"] > 0, counters
+    assert all_reads_and_writes_went_over_rdma(counters), counters

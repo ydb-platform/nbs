@@ -1,50 +1,74 @@
-import fcntl
+import ipaddress
 import os
-import socket
-import struct
 
 RDMA_DEVICES_PATH = "/sys/class/infiniband"
 
-SIOCGIFADDR = 0x8915
+ROCE_V2 = "RoCE v2"
 
 
-def _get_ipv4_address(netdev):
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        try:
-            ifreq = fcntl.ioctl(
-                s.fileno(),
-                SIOCGIFADDR,
-                struct.pack("256s", netdev.encode()[:15]))
-        except OSError:
-            return None
-
-    return socket.inet_ntoa(ifreq[20:24])
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        # the attributes of an empty GID table entry cannot be read
+        return None
 
 
-def get_soft_roce_address():
+def _get_port_addresses(port):
     """
-    Returns the IPv4 address of the network device that a soft-RoCE device is
-    attached to: an RDMA connection over soft-RoCE can be established only to
-    such an address.
+    Returns the IP addresses of an active RoCE port: its GID table mirrors the
+    addresses of the network device that the port is attached to.
+    """
+
+    state = _read(os.path.join(port, "state")) or ""
+    if not state.endswith("ACTIVE"):
+        return []
+
+    if _read(os.path.join(port, "link_layer")) != "Ethernet":
+        return []
+
+    addresses = []
+    for index in sorted(os.listdir(os.path.join(port, "gids")), key=int):
+        # a hardware device has a RoCE v1 entry for each address as well
+        gid_type = _read(os.path.join(port, "gid_attrs", "types", index))
+        if gid_type != ROCE_V2:
+            continue
+
+        gid = ipaddress.IPv6Address(_read(os.path.join(port, "gids", index)))
+        address = gid.ipv4_mapped or gid
+        # a link-local address cannot be used without a scope
+        if not address.is_link_local:
+            addresses.append(address)
+
+    return addresses
+
+
+def get_rdma_address(devices_path=RDMA_DEVICES_PATH):
+    """
+    Returns an IP address of an active RoCE device, either a soft-RoCE or a
+    hardware one: an RDMA connection can be established only to such an
+    address. An IPv4 address is preferred to an IPv6 one.
     """
 
     devices = []
-    if os.path.isdir(RDMA_DEVICES_PATH):
-        devices = sorted(os.listdir(RDMA_DEVICES_PATH))
+    if os.path.isdir(devices_path):
+        devices = sorted(os.listdir(devices_path))
 
+    addresses = []
     for device in devices:
-        # only the software devices have a parent network device
-        parent = os.path.join(RDMA_DEVICES_PATH, device, "parent")
-        if not os.path.isfile(parent):
+        ports = os.path.join(devices_path, device, "ports")
+        if not os.path.isdir(ports):
             continue
 
-        with open(parent) as f:
-            netdev = f.read().strip()
+        for port in sorted(os.listdir(ports), key=int):
+            addresses += _get_port_addresses(os.path.join(ports, port))
 
-        address = _get_ipv4_address(netdev)
-        if address:
-            return address
+    for version in [4, 6]:
+        for address in addresses:
+            if address.version == version:
+                return str(address)
 
     raise RuntimeError(
-        "no soft-RoCE device with an IPv4 address, RDMA devices: {}".format(
+        "no active RoCE device with an IP address, RDMA devices: {}".format(
             devices))
