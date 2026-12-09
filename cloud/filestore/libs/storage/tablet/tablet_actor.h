@@ -43,6 +43,7 @@
 #include <contrib/ydb/library/actors/core/log.h>
 #include <contrib/ydb/library/actors/core/mon.h>
 
+#include <util/generic/hash_set.h>
 #include <util/generic/size_literals.h>
 #include <util/generic/string.h>
 #include <util/system/hostname.h>
@@ -253,6 +254,8 @@ private:
 
     IRdmaTabletRegistryPtr RdmaTabletRegistry;
     NActors::TActorId RdmaForwarderId;
+
+    THashSet<NActors::TActorId> RdmaPipeServers;
 
 public:
     TIndexTabletActor(

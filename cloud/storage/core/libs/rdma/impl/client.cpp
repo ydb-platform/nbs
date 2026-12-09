@@ -1988,6 +1988,8 @@ void TClientEndpoint::RecvResponseCompleted(
 
     // request has been aborted
     if (!req) {
+        RDMA_INFO(
+            "late response to request " << reqId << ", status " << status);
         ActiveRequests.ReleaseAbortedId(reqId);
         return;
     }
@@ -2622,6 +2624,10 @@ private:
 
     void DropTimedOutRequests()
     {
+        if (!Config->MaxResponseDelay) {
+            return;
+        }
+
         auto endpoints = Endpoints.Get();
 
         for (const auto& endpoint: *endpoints) {

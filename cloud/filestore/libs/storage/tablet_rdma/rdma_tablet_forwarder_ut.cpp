@@ -540,7 +540,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
         auto response = env.Wait(
             env.Send(env.Tablet.CreateReadDataRequest(handle, 0, 4_KB)));
         UNIT_ASSERT_VALUES_EQUAL(
-            static_cast<ui32>(E_NOT_IMPLEMENTED),
+            static_cast<ui32>(E_REJECTED),
             response.Error.GetCode());
     }
 
@@ -584,15 +584,19 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
             received->Get()->Record.GetInvalidateNode().GetNodeId());
     }
 
-    Y_UNIT_TEST(ShouldNotSubscribeRequestsOfDisconnectedPipe)
+    Y_UNIT_TEST(ShouldRejectRequestsThatReachTabletAfterPipeDisconnection)
     {
         NProto::TStorageConfig storageConfig;
         storageConfig.SetFileSystemEventsEnabled(true);
+        storageConfig.SetWriteBlobThreshold(1);
+        storageConfig.SetAddingUnconfirmedDataEnabled(true);
+        storageConfig.SetUnconfirmedDataCountHardLimit(10);
 
         TEnv env(TDuration::Zero(), std::move(storageConfig));
 
         const ui64 nodeId =
             CreateNode(env.Tablet, TCreateNodeArgs::File(RootNodeId, "file"));
+        const ui64 handle = CreateHandle(env.Tablet, nodeId);
 
         const auto tabletActorId =
             env.Registry->FindPipe(env.Pipe.ServerId)->TabletActorId;
@@ -606,14 +610,32 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
             env.Pipe.ServerId,
             tabletActorId,
             env.ForwarderId);
+        const auto connection = env.Connect(env.Pipe.ServerId);
 
         auto attr = env.Wait(env.Send(
             env.Tablet.CreateGetNodeAttrRequest(RootNodeId, "file"),
-            env.Connect(env.Pipe.ServerId)));
-        const auto& record = env.Record<NProto::TGetNodeAttrResponse>(attr);
-        UNIT_ASSERT_VALUES_EQUAL(nodeId, record.GetNode().GetId());
-        UNIT_ASSERT_VALUES_EQUAL(0, record.GetNodeCacheTTL());
-        UNIT_ASSERT_VALUES_EQUAL(0, record.GetNodeRefCacheTTL());
+            connection));
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
+            env.Record<NProto::TGetNodeAttrResponse>(attr)
+                .GetError()
+                .GetCode());
+
+        // the unconfirmed data of the request would outlive the cleanup that
+        // the tablet does when the pipe disconnects
+        auto generated = env.Wait(env.Send(
+            env.Tablet.CreateGenerateBlobIdsRequest(nodeId, handle, 0, 4_KB),
+            connection));
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
+            env.Record<NProtoPrivate::TGenerateBlobIdsResponse>(generated)
+                .GetError()
+                .GetCode());
+        env.Runtime.DispatchEvents({}, TDuration::Seconds(1));
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            GetStorageStats(env.Tablet).GetUnconfirmedDataCount());
 
         NProto::TFileSystemEvent event;
         event.MutableInvalidateNode()->SetNodeId(nodeId);

@@ -27,8 +27,6 @@ namespace {
 const TString DefaultListenAddress = "::";
 constexpr ui32 DefaultListenPort = 10021;
 
-constexpr TDuration DefaultTabletRequestTimeout = TDuration::Minutes(1);
-
 struct TRdmaTabletTargetConfig
 {
     TString ListenAddress = DefaultListenAddress;
@@ -120,12 +118,8 @@ NProto::TRdmaEndpoint GetRdmaTabletEndpoint(const NProto::TRdmaConfig& config)
 
 TDuration GetRdmaTabletRequestTimeout(const NProto::TRdmaConfig& config)
 {
-    const auto& target = config.GetTarget();
-    if (!target.HasTabletRequestTimeout()) {
-        return DefaultTabletRequestTimeout;
-    }
-
-    return TDuration::MilliSeconds(target.GetTabletRequestTimeout());
+    return TDuration::MilliSeconds(
+        config.GetTarget().GetTabletRequestTimeout());
 }
 
 IStartablePtr CreateRdmaTabletTarget(

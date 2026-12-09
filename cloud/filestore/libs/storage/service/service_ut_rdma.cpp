@@ -108,6 +108,30 @@ struct TRdmaEnv
             .ReadData(Headers, FileSystemId, NodeId, Handle, offset, length)
             ->Record.GetBuffer();
     }
+
+    ui32 GetWriteDataError(ui64 offset, const TString& data)
+    {
+        Service.SendWriteDataRequest(
+            Headers,
+            FileSystemId,
+            NodeId,
+            Handle,
+            offset,
+            data);
+        return Service.RecvWriteDataResponse()->GetError().GetCode();
+    }
+
+    ui32 GetReadDataError(ui64 offset, ui64 length)
+    {
+        Service.SendReadDataRequest(
+            Headers,
+            FileSystemId,
+            NodeId,
+            Handle,
+            offset,
+            length);
+        return Service.RecvReadDataResponse()->GetError().GetCode();
+    }
 };
 
 }   // namespace
@@ -155,21 +179,23 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
     }
 
-    Y_UNIT_TEST(ShouldSendWriteDataThroughTabletProxyIfRdmaRequestFails)
+    Y_UNIT_TEST(ShouldRejectWriteDataIfRdmaRequestFails)
     {
         TRdmaEnv env;
         env.Endpoint->Failing = true;
         env.UpdateRdmaConnection(env.Endpoint);
 
         const auto data = GenerateValidateData(DefaultBlockSize);
-        env.WriteData(0, data);
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
+            env.GetWriteDataError(0, data));
 
-        UNIT_ASSERT_VALUES_EQUAL(1, env.ProxyRequests);
+        // the request is not sent again through the tablet proxy
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyRequests);
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             env.Endpoint
                 ->MethodIdToRequestCount[TEvService::EvWriteDataRequest]);
-        UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
     }
 
     Y_UNIT_TEST(ShouldSendWriteDataThroughTabletProxyIfRdmaIsUnavailable)
@@ -219,7 +245,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         UNIT_ASSERT_VALUES_EQUAL(data.size(), request.GetLength());
     }
 
-    Y_UNIT_TEST(ShouldSendReadDataThroughTabletProxyIfRdmaRequestFails)
+    Y_UNIT_TEST(ShouldRejectReadDataIfRdmaRequestFails)
     {
         TRdmaEnv env;
 
@@ -229,11 +255,86 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         env.Endpoint->Failing = true;
         env.UpdateRdmaConnection(env.Endpoint);
 
-        UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
+            env.GetReadDataError(0, data.size()));
 
-        UNIT_ASSERT_VALUES_EQUAL(1, env.ProxyReadRequests);
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyReadRequests);
         UNIT_ASSERT_VALUES_EQUAL(
             1,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvReadDataRequest]);
+    }
+
+    Y_UNIT_TEST(ShouldSendReadDataAgainWithLargerBufferIfResponseDoesNotFit)
+    {
+        TRdmaEnv env;
+
+        const auto data = GenerateValidateData(DefaultBlockSize);
+        NProto::TReadDataResponse answer;
+        answer.SetBuffer(data);
+        env.Endpoint->SetResponse<TEvService::TReadDataMethod>(answer);
+        env.Endpoint->MinResponseBufferSize = 3 * data.size();
+        env.UpdateRdmaConnection(env.Endpoint);
+
+        UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
+
+        // the buffer of the request is doubled twice
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyReadRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvReadDataRequest]);
+        UNIT_ASSERT_GT(
+            env.Endpoint
+                ->MethodIdToResponseBufferSize[TEvService::EvReadDataRequest],
+            4 * data.size());
+
+        // the next request starts with the regular buffer
+        env.Endpoint->MinResponseBufferSize = 0;
+        UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
+        UNIT_ASSERT_LT(
+            env.Endpoint
+                ->MethodIdToResponseBufferSize[TEvService::EvReadDataRequest],
+            2 * data.size());
+    }
+
+    Y_UNIT_TEST(ShouldSendWriteDataAgainWithLargerBufferIfResponseDoesNotFit)
+    {
+        TRdmaEnv env;
+        env.Endpoint->MinResponseBufferSize = 3 * 4_KB;
+        env.UpdateRdmaConnection(env.Endpoint);
+
+        env.WriteData(0, GenerateValidateData(DefaultBlockSize));
+
+        // the buffer of the request is doubled twice
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvWriteDataRequest]);
+        UNIT_ASSERT_GT(
+            env.Endpoint
+                ->MethodIdToResponseBufferSize[TEvService::EvWriteDataRequest],
+            4 * 4_KB);
+    }
+
+    Y_UNIT_TEST(ShouldRejectReadDataIfResponseDoesNotFitLargestRdmaBuffer)
+    {
+        TRdmaEnv env;
+
+        const auto data = GenerateValidateData(DefaultBlockSize);
+        env.Endpoint->MinResponseBufferSize = Max<size_t>();
+        env.Endpoint->MaxResponseBufferSize = 4 * data.size();
+        env.UpdateRdmaConnection(env.Endpoint);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
+            env.GetReadDataError(0, data.size()));
+
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyReadRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
             env.Endpoint
                 ->MethodIdToRequestCount[TEvService::EvReadDataRequest]);
     }
@@ -285,12 +386,12 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
             env.Endpoint->MethodIdToRequestCount
                 [TEvIndexTablet::EvDescribeDataRequest]);
 
-        // after a failure the request goes through the proxy, and the tablet
-        // has no data
         env.Endpoint->Failing = true;
-        UNIT_ASSERT_VALUES_EQUAL("", env.ReadData(0, data.size()));
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
+            env.GetReadDataError(0, data.size()));
 
-        UNIT_ASSERT_VALUES_EQUAL(1, env.ProxyReadRequests);
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyReadRequests);
         UNIT_ASSERT_VALUES_EQUAL(
             2,
             env.Endpoint->MethodIdToRequestCount
@@ -317,7 +418,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyRequests);
     }
 
-    Y_UNIT_TEST(ShouldSendThreeStageWriteRequestsOverRdma)
+    Y_UNIT_TEST(ShouldRejectThreeStageWriteIfGenerateBlobIdsFailsOverRdma)
     {
         NProto::TStorageConfig storageConfig;
         storageConfig.SetThreeStageWriteEnabled(true);
@@ -328,21 +429,18 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         env.UpdateRdmaConnection(env.Endpoint);
 
         const auto data = GenerateValidateData(DefaultBlockSize);
-        env.WriteData(0, data);
-
-        UNIT_ASSERT_VALUES_EQUAL(2, env.ProxyRequests);
         UNIT_ASSERT_VALUES_EQUAL(
-            2,
+            static_cast<ui32>(E_REJECTED),
+            env.GetWriteDataError(0, data));
+
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
             env.Endpoint->MethodIdToRequestCount.size());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             env.Endpoint->MethodIdToRequestCount
                 [TEvIndexTablet::EvGenerateBlobIdsRequest]);
-        UNIT_ASSERT_VALUES_EQUAL(
-            1,
-            env.Endpoint
-                ->MethodIdToRequestCount[TEvIndexTablet::EvAddDataRequest]);
-        UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
     }
 }
 

@@ -55,6 +55,25 @@ bool TIndexTabletActor::AcceptRequestNoSession(
     auto* msg = ev->Get();
     auto& request = msg->Record;
 
+    //
+    // A request that comes over RDMA is sent on behalf of the client's pipe,
+    // and it may reach the tablet after the pipe has disconnected. Some tablet
+    // internals rely on the fact, that tablet will not receive events after
+    // pipe diconnection, so we check that pipe is not disconnected
+    //
+
+    if (RdmaForwarderId && ev->Sender == RdmaForwarderId &&
+        !RdmaPipeServers.contains(ev->Recipient))
+    {
+        auto response = std::make_unique<typename TMethod::TResponse>(
+            MakeError(
+                E_REJECTED,
+                TStringBuilder()
+                    << "pipe server is gone: " << ev->Recipient.ToString()));
+        NCloud::Reply(ctx, *ev, std::move(response));
+        return false;
+    }
+
     msg->CallContext->RequestId = GetRequestId(request);
     if (!msg->CallContext->LWOrbit.HasShuttles()) {
         msg->CallContext->SetRequestStartedCycles(GetCycleCount());

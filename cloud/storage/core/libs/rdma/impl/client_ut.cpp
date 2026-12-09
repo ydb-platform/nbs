@@ -839,6 +839,71 @@ TEST(TRdmaClientTest, ShouldAbortRequests)
     ASSERT_TRUE(handler->Done.Wait());
 }
 
+TEST(TRdmaClientTest, ShouldNotTimeOutRequestsWithoutMaxResponseDelay)
+{
+    auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+    testContext->AllowConnect = true;
+
+    auto verbs = NVerbs::CreateTestVerbs(testContext);
+    auto monitoring = CreateMonitoringServiceStub();
+    auto clientConfig = std::make_shared<TClientConfig>();
+    clientConfig->MaxResponseDelay = TDuration::Zero();
+
+    auto logging =
+        CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
+
+    auto client = CreateTestClient(verbs, logging, monitoring, clientConfig);
+    client->Start();
+    Y_DEFER {
+        client->Stop();
+    };
+
+    TManualEvent sent;
+    testContext->PostSend = [&](auto* qp, auto* wr)
+    {
+        Y_UNUSED(qp);
+        Y_UNUSED(wr);
+        sent.Signal();
+    };
+
+    auto endpoint = client->StartEndpoint("::", 10020).ExtractValueSync();
+
+    struct TClientHandler: IClientRequestHandler
+    {
+        TManualEvent Done;
+
+        void HandleResponse(
+            TClientRequestPtr req,
+            ui32 status,
+            size_t responseBytes) override
+        {
+            Y_UNUSED(req);
+            Y_UNUSED(status);
+            Y_UNUSED(responseBytes);
+
+            Done.Signal();
+        }
+    };
+
+    auto handler = std::make_shared<TClientHandler>();
+    auto request = endpoint->AllocateRequest(
+        handler,
+        std::make_unique<TNullContext>(),
+        4096,    // requestBytes
+        4096);   // responseBytes
+    ASSERT_FALSE(HasError(request.GetError()));
+
+    endpoint->SendRequest(
+        request.ExtractResult(),
+        MakeIntrusive<TCallContextBase>(0u));
+
+    ASSERT_TRUE(sent.Wait());
+    ASSERT_FALSE(handler->Done.WaitT(3s));
+
+    Disconnect(testContext);
+    ASSERT_TRUE(handler->Done.Wait());
+}
+
 TEST(TRdmaClientTest, ShouldCancelRequests)
 {
     auto testContext = MakeIntrusive<NVerbs::TTestContext>();
