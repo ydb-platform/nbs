@@ -45,4 +45,19 @@ void TIndexTabletActor::HandleAdapterDescribeSessions(
     NCloud::Reply(ctx, *ev, std::move(response));
 }
 
+void TIndexTabletActor::HandleAdapterSyncShardSessions(
+    const TEvIndexTablet::TEvSyncShardSessionsRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    auto* msg = ev->Get();
+    Y_UNUSED(msg);
+
+    auto response =
+        std::make_unique<TEvIndexTablet::TEvSyncShardSessionsResponse>();
+
+    // TODO(#6958): implement session sync for fastshard
+
+    NCloud::Reply(ctx, *ev, std::move(response));
+}
+
 }   // namespace NCloud::NFileStore::NStorage

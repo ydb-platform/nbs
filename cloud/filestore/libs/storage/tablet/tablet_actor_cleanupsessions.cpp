@@ -14,8 +14,8 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class TSyncShardSessionsActor final
-    : public TActorBootstrapped<TSyncShardSessionsActor>
+class TSyncShardSessionsOneByOneActor final
+    : public TActorBootstrapped<TSyncShardSessionsOneByOneActor>
 {
 private:
     const TString LogTag;
@@ -27,7 +27,7 @@ private:
     TMap<TString, TEvIndexTabletPrivate::TShardSessionsInfo> Shard2Info;
 
 public:
-    TSyncShardSessionsActor(
+    TSyncShardSessionsOneByOneActor(
         TString logTag,
         TActorId tablet,
         TVector<TString> shardIds,
@@ -43,12 +43,13 @@ private:
         const TEvIndexTablet::TEvDescribeSessionsResponse::TPtr& ev,
         const TActorContext& ctx);
 
-    void SyncShardSessions(
+    void SyncShardSessionsOneByOne(
         const TActorContext& ctx,
         const TString& shardId,
         NProtoPrivate::TDescribeSessionsResponse response);
-    void HandleSyncShardSessionsResponse(
-        const TEvIndexTabletPrivate::TEvSyncShardSessionsResponse::TPtr& ev,
+    void HandleSyncShardSessionsOneByOneResponse(
+        const TEvIndexTabletPrivate::TEvSyncShardSessionsOneByOneResponse::TPtr&
+            ev,
         const TActorContext& ctx);
 
     void HandlePoisonPill(
@@ -60,7 +61,7 @@ private:
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TSyncShardSessionsActor::TSyncShardSessionsActor(
+TSyncShardSessionsOneByOneActor::TSyncShardSessionsOneByOneActor(
         TString logTag,
         TActorId tablet,
         TVector<TString> shardIds,
@@ -71,13 +72,13 @@ TSyncShardSessionsActor::TSyncShardSessionsActor(
     , RequestInfo(std::move(requestInfo))
 {}
 
-void TSyncShardSessionsActor::Bootstrap(const TActorContext& ctx)
+void TSyncShardSessionsOneByOneActor::Bootstrap(const TActorContext& ctx)
 {
     DescribeSessions(ctx);
     Become(&TThis::StateWork);
 }
 
-void TSyncShardSessionsActor::DescribeSessions(const TActorContext& ctx)
+void TSyncShardSessionsOneByOneActor::DescribeSessions(const TActorContext& ctx)
 {
     ui32 cookie = 0;
     for (const auto& shardId: ShardIds) {
@@ -100,7 +101,7 @@ void TSyncShardSessionsActor::DescribeSessions(const TActorContext& ctx)
     }
 }
 
-void TSyncShardSessionsActor::HandleDescribeSessionsResponse(
+void TSyncShardSessionsOneByOneActor::HandleDescribeSessionsResponse(
     const TEvIndexTablet::TEvDescribeSessionsResponse::TPtr& ev,
     const TActorContext& ctx)
 {
@@ -123,16 +124,16 @@ void TSyncShardSessionsActor::HandleDescribeSessionsResponse(
             ReplyAndDie(ctx);
         }
     } else {
-        SyncShardSessions(ctx, shardId, std::move(msg->Record));
+        SyncShardSessionsOneByOne(ctx, shardId, std::move(msg->Record));
     }
 }
 
-void TSyncShardSessionsActor::SyncShardSessions(
+void TSyncShardSessionsOneByOneActor::SyncShardSessionsOneByOne(
     const TActorContext& ctx,
     const TString& shardId,
     NProtoPrivate::TDescribeSessionsResponse response)
 {
-    using TRequest = TEvIndexTabletPrivate::TEvSyncShardSessionsRequest;
+    using TRequest = TEvIndexTabletPrivate::TEvSyncShardSessionsOneByOneRequest;
     auto request = std::make_unique<TRequest>();
     request->ShardId = shardId;
     request->Sessions = std::move(response);
@@ -140,15 +141,15 @@ void TSyncShardSessionsActor::SyncShardSessions(
     LOG_DEBUG(
         ctx,
         TFileStoreComponents::TABLET_WORKER,
-        "%s Sending SyncShardSessionsRequest for shard %s",
+        "%s Sending SyncShardSessionsOneByOneRequest for shard %s",
         LogTag.c_str(),
         shardId.c_str());
 
     ctx.Send(Tablet, request.release());
 }
 
-void TSyncShardSessionsActor::HandleSyncShardSessionsResponse(
-    const TEvIndexTabletPrivate::TEvSyncShardSessionsResponse::TPtr& ev,
+void TSyncShardSessionsOneByOneActor::HandleSyncShardSessionsOneByOneResponse(
+    const TEvIndexTabletPrivate::TEvSyncShardSessionsOneByOneResponse::TPtr& ev,
     const TActorContext& ctx)
 {
     auto* msg = ev->Get();
@@ -170,7 +171,7 @@ void TSyncShardSessionsActor::HandleSyncShardSessionsResponse(
     }
 }
 
-void TSyncShardSessionsActor::HandlePoisonPill(
+void TSyncShardSessionsOneByOneActor::HandlePoisonPill(
     const TEvents::TEvPoisonPill::TPtr& ev,
     const TActorContext& ctx)
 {
@@ -179,7 +180,7 @@ void TSyncShardSessionsActor::HandlePoisonPill(
     ReplyAndDie(ctx);
 }
 
-void TSyncShardSessionsActor::ReplyAndDie(const TActorContext& ctx)
+void TSyncShardSessionsOneByOneActor::ReplyAndDie(const TActorContext& ctx)
 {
     {
         // notify tablet
@@ -201,7 +202,7 @@ void TSyncShardSessionsActor::ReplyAndDie(const TActorContext& ctx)
     Die(ctx);
 }
 
-STFUNC(TSyncShardSessionsActor::StateWork)
+STFUNC(TSyncShardSessionsOneByOneActor::StateWork)
 {
     switch (ev->GetTypeRewrite()) {
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
@@ -211,8 +212,8 @@ STFUNC(TSyncShardSessionsActor::StateWork)
             HandleDescribeSessionsResponse);
 
         HFunc(
-            TEvIndexTabletPrivate::TEvSyncShardSessionsResponse,
-            HandleSyncShardSessionsResponse);
+            TEvIndexTabletPrivate::TEvSyncShardSessionsOneByOneResponse,
+            HandleSyncShardSessionsOneByOneResponse);
 
         default:
             HandleUnexpectedEvent(
@@ -416,7 +417,7 @@ void TIndexTabletActor::HandleSyncSessions(
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
 
-    auto actor = std::make_unique<TSyncShardSessionsActor>(
+    auto actor = std::make_unique<TSyncShardSessionsOneByOneActor>(
         LogTag,
         ctx.SelfID,
         std::move(shardIds),
