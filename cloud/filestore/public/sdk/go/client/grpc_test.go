@@ -70,10 +70,30 @@ func TestRequestTimeoutOverride(t *testing.T) {
 		headerOverride  time.Duration
 	}{
 		{name: "default", expectedTimeout: defaultTimeout},
-		{name: "override", withOverride: true, override: overrideTimeout, expectedTimeout: overrideTimeout},
-		{name: "non-positive override", withOverride: true, override: 0, expectedTimeout: defaultTimeout},
-		{name: "header override", expectedTimeout: defaultTimeout, headerOverride: headerTimeout},
-		{name: "both overrides", withOverride: true, override: overrideTimeout, expectedTimeout: overrideTimeout, headerOverride: headerTimeout},
+		{
+			name:            "override",
+			withOverride:    true,
+			override:        overrideTimeout,
+			expectedTimeout: overrideTimeout,
+		},
+		{
+			name:            "non-positive override",
+			withOverride:    true,
+			override:        0,
+			expectedTimeout: defaultTimeout,
+		},
+		{
+			name:            "header override",
+			expectedTimeout: defaultTimeout,
+			headerOverride:  headerTimeout,
+		},
+		{
+			name:            "both overrides",
+			withOverride:    true,
+			override:        overrideTimeout,
+			expectedTimeout: overrideTimeout,
+			headerOverride:  headerTimeout,
+		},
 	}
 
 	for _, test := range tests {
@@ -105,10 +125,16 @@ func TestRequestTimeoutOverride(t *testing.T) {
 				var err error
 				started := time.Now()
 				if endpoint {
-					client := &grpcEndpointClient{logger: NewStderrLog(LOG_DEBUG), timeout: defaultTimeout}
+					client := &grpcEndpointClient{
+						logger:  NewStderrLog(LOG_DEBUG),
+						timeout: defaultTimeout,
+					}
 					_, err = client.executeRequest(ctx, req, checkDeadline)
 				} else {
-					client := &grpcClient{logger: NewStderrLog(LOG_DEBUG), timeout: defaultTimeout}
+					client := &grpcClient{
+						logger:  NewStderrLog(LOG_DEBUG),
+						timeout: defaultTimeout,
+					}
 					_, err = client.executeRequest(ctx, req, checkDeadline)
 				}
 				finished := time.Now()
@@ -117,8 +143,12 @@ func TestRequestTimeoutOverride(t *testing.T) {
 				}
 				if deadline.Before(started.Add(test.expectedTimeout)) ||
 					deadline.After(finished.Add(test.expectedTimeout)) {
-					t.Fatalf("unexpected deadline: %v, want between %v and %v",
-						deadline, started.Add(test.expectedTimeout), finished.Add(test.expectedTimeout))
+					t.Fatalf(
+						"unexpected deadline: %v, want between %v and %v",
+						deadline,
+						started.Add(test.expectedTimeout),
+						finished.Add(test.expectedTimeout),
+					)
 				}
 
 				expectedHeaderTimeout := defaultTimeout
@@ -127,7 +157,11 @@ func TestRequestTimeoutOverride(t *testing.T) {
 				}
 				expectedHeader := uint32(durationToMsec(expectedHeaderTimeout))
 				if req.Headers.RequestTimeout != expectedHeader {
-					t.Fatalf("request timeout header is %d, want %d", req.Headers.RequestTimeout, expectedHeader)
+					t.Fatalf(
+						"request timeout header is %d, want %d",
+						req.Headers.RequestTimeout,
+						expectedHeader,
+					)
 				}
 			})
 		}

@@ -207,6 +207,7 @@ func (c *client) Close() error {
 func (c *client) withShardManagementRequestTimeout(
 	ctx context.Context,
 ) context.Context {
+
 	return nfs_client.WithRequestTimeout(ctx, c.shardManagementRequestTimeout)
 }
 

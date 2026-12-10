@@ -120,16 +120,28 @@ func NewFactoryWithCreds(
 	sessionMetricsRegistry metrics.Registry,
 	tlsProvider TlsConfigProvider,
 ) (Factory, error) {
+
 	var shardManagementRequestTimeout time.Duration
 	if value := config.GetShardManagementRequestTimeout(); value != "" {
 		var err error
 		shardManagementRequestTimeout, err = time.ParseDuration(value)
 		if err != nil {
-			return nil, fmt.Errorf("invalid ShardManagementRequestTimeout %q: %w", value, err)
+			return nil, fmt.Errorf(
+				"invalid ShardManagementRequestTimeout %q: %w",
+				value,
+				err,
+			)
 		}
+
 		maxTimeout := time.Duration(math.MaxUint32) * time.Millisecond
-		if shardManagementRequestTimeout < time.Millisecond || shardManagementRequestTimeout > maxTimeout {
-			return nil, fmt.Errorf("ShardManagementRequestTimeout %q must be between 1ms and %v", value, maxTimeout)
+		if shardManagementRequestTimeout < time.Millisecond ||
+			shardManagementRequestTimeout > maxTimeout {
+
+			return nil, fmt.Errorf(
+				"ShardManagementRequestTimeout %q must be between 1ms and %v",
+				value,
+				maxTimeout,
+			)
 		}
 	}
 

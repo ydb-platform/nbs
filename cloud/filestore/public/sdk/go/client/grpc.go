@@ -30,7 +30,8 @@ type requestTimeoutKey struct{}
 // WithRequestTimeout overrides the client-side deadlines for requests made
 // with the returned context: both the per-attempt gRPC timeout and the total
 // retry timeout of the durable client. It does not change the request timeout
-// header; use RequestTimeoutHeaderKey for that. Non-positive values are ignored.
+// header; use RequestTimeoutHeaderKey for that. Non-positive values are
+// ignored.
 func WithRequestTimeout(
 	ctx context.Context,
 	timeout time.Duration,

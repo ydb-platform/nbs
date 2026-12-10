@@ -88,7 +88,11 @@ func TestRequestTimeoutOverrideAppliesToAllRetries(t *testing.T) {
 	var deadlines []time.Time
 
 	client := &testClient{
-		PingHandler: func(ctx context.Context, req *protos.TPingRequest) (*protos.TPingResponse, error) {
+		PingHandler: func(
+			ctx context.Context,
+			req *protos.TPingRequest,
+		) (*protos.TPingResponse, error) {
+
 			deadline, ok := ctx.Deadline()
 			if !ok {
 				t.Fatal("request context has no deadline")
