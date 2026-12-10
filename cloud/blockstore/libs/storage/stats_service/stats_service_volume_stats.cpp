@@ -146,7 +146,6 @@ void TStatsServiceActor::HandleGetVolumeStats(
 {
     for (auto& v: ev->Get()->VolumeStats) {
         const auto& diskId = v.GetDiskId();
-
         // TStatsServiceState::GetVolume returns the same
         // TVolumeStatsInfo-object for disk and its copy
         if (auto* volume = State.GetVolume(diskId)) {
