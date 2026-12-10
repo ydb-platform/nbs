@@ -185,6 +185,8 @@ public:
 
     void TryForceReconnect() override;
 
+    size_t GetMaxBufferSize() const override;
+
     TClientRequestId TakeNewReqId()
     {
         return ReqIdPool.fetch_add(1);
@@ -258,6 +260,11 @@ TFuture<void> TClientEndpoint::Stop()
 }
 
 void TClientEndpoint::TryForceReconnect() {}
+
+size_t TClientEndpoint::GetMaxBufferSize() const
+{
+    return Max<size_t>();
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 

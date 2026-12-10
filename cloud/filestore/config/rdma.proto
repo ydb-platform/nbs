@@ -22,8 +22,11 @@ message TRdmaTarget
     optional TRdmaEndpoint Endpoint = 1;
 
     // Time (in milliseconds) given to the tablet to answer a request received
-    // over RDMA, after which the request is failed with E_TIMEOUT (1 minute by
+    // over RDMA, after which the request is failed with E_TIMEOUT (24 hours by
     // default). Zero means no timeout.
+    //
+    // In practice client waits for min("TabletRequestTimeout", interconnect timeout).
+    // When interconnect breaks pipe, the client drops RDMA requests together with the pipe.
     optional uint32 TabletRequestTimeout = 2;
 }
 

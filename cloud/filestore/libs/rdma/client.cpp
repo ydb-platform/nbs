@@ -19,10 +19,7 @@ using namespace NCloud::NStorage::NRdma;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Fits an error reply and stays within what a response sent inline can carry.
-constexpr size_t MinResponseBufferSize = 200;
-
-size_t ResponseBufferSize(size_t maxResponseBytes)
+size_t MaxEnvelopeSize()
 {
     static const size_t maxEnvelopeSize = [] {
         NProtoPrivate::TTabletRdmaResponse envelope;
@@ -30,7 +27,7 @@ size_t ResponseBufferSize(size_t maxResponseBytes)
         return TProtoMessageSerializer::MessageByteSize(envelope, 0);
     }();
 
-    return Max(maxEnvelopeSize + maxResponseBytes, MinResponseBufferSize);
+    return maxEnvelopeSize;
 }
 
 }   // namespace
@@ -50,7 +47,7 @@ TResultOrError<TClientRequestPtr> AllocateRdmaTabletRequest(
         TProtoMessageSerializer::MessageByteSize(
             envelope,
             request.ByteSizeLong()),
-        ResponseBufferSize(maxResponseBytes));
+        MaxEnvelopeSize() + maxResponseBytes);
 
     if (HasError(allocationError)) {
         return std::move(allocationError);
@@ -74,6 +71,14 @@ TResultOrError<TClientRequestPtr> AllocateRdmaTabletRequest(
     }
 
     return std::move(clientRequest);
+}
+
+size_t GetMaxRdmaTabletResponseBytes(const IClientEndpoint& endpoint)
+{
+    const size_t maxBufferSize = endpoint.GetMaxBufferSize();
+    return maxBufferSize > MaxEnvelopeSize()
+        ? maxBufferSize - MaxEnvelopeSize()
+        : 0;
 }
 
 TResultOrError<ui32> ParseRdmaTabletResponse(

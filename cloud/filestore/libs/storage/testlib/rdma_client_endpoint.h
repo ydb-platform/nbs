@@ -52,14 +52,20 @@ struct TTestRdmaClientEndpoint
 
     // refuses to take a request
     bool Unavailable = false;
+    bool Stopped = false;
     // fails the requests it has taken
     bool Failing = false;
     // answers as an RDMA server that throttles the requests
     bool Throttling = false;
+    // answers as an RDMA server whose response does not fit a smaller buffer
+    size_t MinResponseBufferSize = 0;
+    // refuses to take a request with a larger response buffer
+    size_t MaxResponseBufferSize = Max<size_t>();
 
     THashMap<ui32, TResponse> MethodIdToResponse;
     THashMap<ui32, ui32> MethodIdToRequestCount;
     THashMap<ui32, TString> MethodIdToRequestBody;
+    THashMap<ui32, size_t> MethodIdToResponseBufferSize;
 
     template <typename TMethod, typename TRecord>
     void SetResponse(const TRecord& record)
@@ -75,8 +81,12 @@ struct TTestRdmaClientEndpoint
         size_t requestBytes,
         size_t responseBytes) override
     {
-        if (Unavailable) {
+        if (Unavailable || Stopped) {
             return MakeError(E_RDMA_UNAVAILABLE, "not connected");
+        }
+
+        if (responseBytes > MaxResponseBufferSize) {
+            return MakeError(E_FAIL, "response exceeds maximum supported size");
         }
 
         return NCloud::NStorage::NRdma::TClientRequestPtr(
@@ -107,12 +117,16 @@ struct TTestRdmaClientEndpoint
                 *parsed.Proto).GetMethodId();
         ++MethodIdToRequestCount[methodId];
         MethodIdToRequestBody[methodId] = TString(parsed.Data);
+        MethodIdToResponseBufferSize[methodId] = req->ResponseBuffer.size();
 
         auto handler = req->Handler;
 
-        if (Failing || Throttling) {
+        const bool responseTooLarge =
+            req->ResponseBuffer.size() < MinResponseBufferSize;
+
+        if (Failing || Throttling || responseTooLarge) {
             const auto responseBytes = SerializeError(
-                E_REJECTED,
+                responseTooLarge ? E_RDMA_RESPONSE_TOO_LARGE : E_TIMEOUT,
                 "request failed",
                 req->ResponseBuffer);
             handler->HandleResponse(
@@ -154,11 +168,17 @@ struct TTestRdmaClientEndpoint
 
     NThreading::TFuture<void> Stop() override
     {
+        Stopped = true;
         return NThreading::MakeFuture();
     }
 
     void TryForceReconnect() override
     {}
+
+    size_t GetMaxBufferSize() const override
+    {
+        return MaxResponseBufferSize;
+    }
 };
 
 }   // namespace NCloud::NFileStore::NStorage

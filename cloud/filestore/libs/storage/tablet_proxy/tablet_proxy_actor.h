@@ -22,6 +22,8 @@
 #include <contrib/ydb/library/actors/core/hfunc.h>
 #include <contrib/ydb/library/actors/core/log.h>
 
+#include <library/cpp/monlib/dynamic_counters/counters.h>
+
 #include <util/datetime/base.h>
 #include <util/generic/deque.h>
 #include <util/generic/string.h>
@@ -88,6 +90,12 @@ class TIndexTabletProxyActor final
 
     using TActiveRequestMap = THashMap<ui64, TActiveRequest>;
 
+    struct TRdmaConnectionCounters
+    {
+        NMonitoring::TDynamicCounters::TCounterPtr ConnectedEndpoints;
+        NMonitoring::TDynamicCounters::TCounterPtr Disconnects;
+    };
+
 private:
     const TStorageConfigPtr Config;
     const ITraceSerializerPtr TraceSerializer;
@@ -106,6 +114,7 @@ private:
 
     THashSet<TString> RdmaFileSystemIds;
     THashMap<ui64, ui64> RdmaRegistrationCookie2ConnId;
+    TRdmaConnectionCounters RdmaCounters;
 
 public:
     TIndexTabletProxyActor(
@@ -163,6 +172,8 @@ private:
         TConnection& conn);
 
     void ResetRdma(const NActors::TActorContext& ctx, TConnection& conn);
+
+    void RegisterRdmaCounters(const NActors::TActorContext& ctx);
 
 private:
     void HandleClientConnected(

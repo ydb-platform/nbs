@@ -56,6 +56,11 @@ class TDummyClientEndpoint: public NCloud::NStorage::NRdma::IClientEndpoint
 
     void TryForceReconnect() override
     {}
+
+    size_t GetMaxBufferSize() const override
+    {
+        return Max<size_t>();
+    }
 };
 
 class TRdmaClientHelper: public NCloud::NStorage::NRdma::IClient

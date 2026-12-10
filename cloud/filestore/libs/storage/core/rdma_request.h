@@ -25,17 +25,26 @@ struct TRdmaTabletRequestContext final
     NActors::TActorSystem* const ActorSystem;
     const NActors::TActorId Sender;
     const ui64 Cookie;
+
+    // The request is sent again with a larger buffer if its response does not
+    // fit the buffer.
+    const NCloud::NStorage::NRdma::IClientEndpointPtr Endpoint;
     std::unique_ptr<typename TMethod::TRequest> Request;
+    const size_t MaxResponseBytes;
 
     TRdmaTabletRequestContext(
             NActors::TActorSystem* actorSystem,
             const NActors::TActorId& sender,
             ui64 cookie,
-            std::unique_ptr<typename TMethod::TRequest> request)
+            NCloud::NStorage::NRdma::IClientEndpointPtr endpoint,
+            std::unique_ptr<typename TMethod::TRequest> request,
+            size_t maxResponseBytes)
         : ActorSystem(actorSystem)
         , Sender(sender)
         , Cookie(cookie)
+        , Endpoint(std::move(endpoint))
         , Request(std::move(request))
+        , MaxResponseBytes(maxResponseBytes)
     {}
 };
 
@@ -43,6 +52,16 @@ struct TRdmaTabletRequestContext final
 
 // Handles the responses to the requests of the method. Has no state, so one
 // handler serves all the requests of the method.
+//
+// A request whose response did not fit the buffer is sent again
+// with a buffer twice as large, the largest buffer of the endpoint at most. If
+// the response does not fit the largest buffer, the endpoint is stopped: the
+// requests go through IndexTabletProxy until it starts a new endpoint.
+//
+// The sender gets the response of the tablet or one of the errors:
+// E_FS_THROTTLED - the RDMA server has throttled the request;
+// E_REJECTED - any other failure of the request. It comes as the one that
+// IndexTabletProxy sends when the pipe breaks: from the id of the proxy.
 template <typename TMethod>
 class TRdmaTabletRequestHandler final
     : public NCloud::NStorage::NRdma::IClientRequestHandler
@@ -72,34 +91,93 @@ public:
                 TStringBuilder() << "unexpected response " << methodId);
         }
 
-        if (!HasError(error)) {
-            Reply(context, std::move(response));
+        if (!HasError(error) || error.GetCode() == E_FS_THROTTLED) {
+            if (HasError(error)) {
+                response = std::make_unique<TResponse>(error);
+            }
+            Reply(context, NActors::TActorId(), std::move(response));
             return;
         }
 
-        if (error.GetCode() == E_FS_THROTTLED) {
-            Reply(context, std::make_unique<TResponse>(error));
-            return;
+        Y_ABORT_UNLESS(
+            error.GetCode() != E_NOT_IMPLEMENTED,
+            "%s request is not supported over RDMA: %s",
+            TMethod::Name,
+            FormatError(error).c_str());
+
+        if (error.GetCode() == E_RDMA_RESPONSE_TOO_LARGE) {
+            const size_t largest =
+                GetMaxRdmaTabletResponseBytes(*context.Endpoint);
+
+            if (context.MaxResponseBytes < largest) {
+                if (SendWithLargerBuffer(*req, largest)) {
+                    return;
+                }
+            } else {
+                LOG_ERROR_S(*context.ActorSystem, TFileStoreComponents::RDMA,
+                    TMethod::Name << " response did not fit "
+                    << context.MaxResponseBytes << " bytes, the largest RDMA"
+                    << " buffer: stopping the RDMA endpoint");
+
+                context.Endpoint->Stop();
+            }
         }
 
         LOG_WARN_S(*context.ActorSystem, TFileStoreComponents::RDMA,
-            TMethod::Name << " request failed over RDMA, sending it"
-            << " through the tablet proxy: " << FormatError(error));
+            TMethod::Name << " request failed over RDMA: "
+            << FormatError(error));
 
-        context.ActorSystem->Send(new NActors::IEventHandle(
+        // We need MakeIndexTabletProxyServiceId here, because for
+        // ConfirmAddData and CancelAddData we have special cases where we need
+        // to distinguish tablet errors from transport and currently it
+        // identifies transport error by the MakeIndexTabletProxyServiceId
+        Reply(
+            context,
             MakeIndexTabletProxyServiceId(),
-            context.Sender,
-            context.Request.release(),
-            0 /* flags */,
-            context.Cookie));
+            std::make_unique<TResponse>(MakeError(
+                E_REJECTED,
+                TStringBuilder()
+                    << "request failed over RDMA: " << FormatError(error))));
     }
 
 private:
-    static void Reply(TContext& context, std::unique_ptr<TResponse> response)
+    // Sends the request again with a response buffer twice as large
+    static bool SendWithLargerBuffer(
+        NCloud::NStorage::NRdma::TClientRequest& req,
+        size_t largest)
+    {
+        auto& context = static_cast<TContext&>(*req.Context);
+
+        // double the real used(aligned) buffer size
+        const size_t maxResponseBytes =
+            Min(2 * req.ResponseBuffer.size(), largest);
+
+        if (!SendRdmaTabletRequest<TMethod>(
+                context.ActorSystem,
+                context.Endpoint,
+                context.Request,
+                context.Sender,
+                context.Cookie,
+                maxResponseBytes))
+        {
+            return false;
+        }
+
+        LOG_WARN_S(*context.ActorSystem, TFileStoreComponents::RDMA,
+            TMethod::Name << " response did not fit "
+            << context.MaxResponseBytes << " bytes, sending the request again"
+            << " with " << maxResponseBytes << " bytes");
+        return true;
+    }
+
+    static void Reply(
+        TContext& context,
+        const NActors::TActorId& sender,
+        std::unique_ptr<TResponse> response)
     {
         context.ActorSystem->Send(new NActors::IEventHandle(
             context.Sender,
-            NActors::TActorId(),
+            sender,
             response.release(),
             0 /* flags */,
             context.Cookie));
@@ -118,13 +196,14 @@ NCloud::NStorage::NRdma::IClientRequestHandlerPtr GetRdmaTabletRequestHandler()
 
 // Sends the request to the tablet through the RDMA endpoint that
 // IndexTabletProxy has for the tablet's filesystem. The sender gets the
-// response as it gets one from IndexTabletProxy.
+// response as it gets one from IndexTabletProxy, see
+// "TRdmaTabletRequestHandler" for the errors.
 //
 // Returns false if the request is not sent.
 template <typename TMethod>
 bool SendRdmaTabletRequest(
-    const NActors::TActorContext& ctx,
-    NCloud::NStorage::NRdma::IClientEndpoint& endpoint,
+    NActors::TActorSystem* actorSystem,
+    const NCloud::NStorage::NRdma::IClientEndpointPtr& endpoint,
     std::unique_ptr<typename TMethod::TRequest>& request,
     const NActors::TActorId& sender,
     ui64 cookie,
@@ -138,29 +217,30 @@ bool SendRdmaTabletRequest(
     envelope.SetMethodId(TMethod::TRequest::EventType);
 
     auto [clientRequest, error] = AllocateRdmaTabletRequest(
-        endpoint,
+        *endpoint,
         GetRdmaTabletRequestHandler<TMethod>(),
         envelope,
         request->Record,
         maxResponseBytes);
 
     if (HasError(error)) {
-        LOG_DEBUG(ctx, TFileStoreComponents::RDMA,
-            "%s request is not sent over RDMA: %s",
-            TMethod::Name,
-            FormatError(error).c_str());
+        LOG_DEBUG_S(*actorSystem, TFileStoreComponents::RDMA,
+            TMethod::Name << " request is not sent over RDMA: "
+            << FormatError(error));
         return false;
     }
 
     auto callContext = request->CallContext;
     clientRequest->Context =
         std::make_unique<TRdmaTabletRequestContext<TMethod>>(
-            ctx.ActorSystem(),
+            actorSystem,
             sender,
             cookie,
-            std::move(request));
+            endpoint,
+            std::move(request),
+            maxResponseBytes);
 
-    endpoint.SendRequest(std::move(clientRequest), std::move(callContext));
+    endpoint->SendRequest(std::move(clientRequest), std::move(callContext));
     return true;
 }
 
@@ -175,16 +255,15 @@ void SendTabletRequest(
     ui64 cookie,
     size_t maxRdmaResponseBytes)
 {
-    const bool sent =
-        !skipRdma &&
-        rdmaEndpoint &&
-        SendRdmaTabletRequest<TMethod>(
-            ctx,
-            *rdmaEndpoint,
-            request,
-            ctx.SelfID,
-            cookie,
-            maxRdmaResponseBytes);
+    const bool sent = !skipRdma && rdmaEndpoint &&
+                      SendRdmaTabletRequest<TMethod>(
+                          ctx.ActorSystem(),
+                          rdmaEndpoint,
+                          request,
+                          ctx.SelfID,
+                          cookie,
+                          Min(maxRdmaResponseBytes,
+                              GetMaxRdmaTabletResponseBytes(*rdmaEndpoint)));
 
     if (!sent) {
         ctx.Send(
