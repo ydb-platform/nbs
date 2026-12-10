@@ -32,7 +32,7 @@ func checkShardTopology(
 	filesystemID string,
 	expectedCount int,
 	expectedSize int64,
-) {
+) []string {
 
 	t.Helper()
 
@@ -42,13 +42,15 @@ func checkShardTopology(
 	require.GreaterOrEqual(t, topology.MaxShardCount, uint32(resizeShardCount))
 	require.Len(t, topology.ShardFileSystemIDs, expectedCount)
 	require.Len(t, topology.ShardTopology, expectedCount)
-	for _, shard := range topology.ShardTopology {
+	for i, shard := range topology.ShardTopology {
 		require.Equal(t, uint32(private_protos.TShardTopology_E_ORDINARY), shard.Type)
+		require.Equal(t, topology.ShardFileSystemIDs[i], shard.ShardID)
 	}
 
 	stats, err := client.GetStorageStats(ctx, filesystemID)
 	require.NoError(t, err)
 	require.Equal(t, uint64(expectedSize/blockSize), stats.TotalBlocksCount)
+	return topology.ShardFileSystemIDs
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -117,7 +119,7 @@ func TestCreateResizeDelete100To200ShardFilesystem(t *testing.T) {
 		time.Since(started),
 		operation.Id,
 	)
-	checkShardTopology(
+	createdShardIDs := checkShardTopology(
 		t,
 		ctx,
 		nfsClient,
@@ -143,7 +145,7 @@ func TestCreateResizeDelete100To200ShardFilesystem(t *testing.T) {
 		time.Since(started),
 		operation.Id,
 	)
-	checkShardTopology(
+	resizedShardIDs := checkShardTopology(
 		t,
 		ctx,
 		nfsClient,
@@ -151,6 +153,7 @@ func TestCreateResizeDelete100To200ShardFilesystem(t *testing.T) {
 		resizeShardCount,
 		resizeSize,
 	)
+	require.Equal(t, createdShardIDs, resizedShardIDs[:len(createdShardIDs)])
 
 	started = time.Now()
 	operation, err = client.DeleteFilesystem(
