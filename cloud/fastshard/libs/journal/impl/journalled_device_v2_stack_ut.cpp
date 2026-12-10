@@ -777,6 +777,43 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2StackTest)
             ReadPagesOrFail({{10, 1}, {20, 1}}));
     }
 
+    Y_UNIT_TEST_F(ShouldStopWithOutOfOrderRecordInFlight, TFixture)
+    {
+        //
+        // Write a record before the one it chains from. The write is not
+        // answered until the gap in the chain is closed. The test keeps the
+        // pages until the write is done
+        //
+
+        const auto ranges = MakeRanges('B', {{20, 1}});
+        auto second = Device->WriteLogRecord(MakePageRangeViews(ranges), 2, 1);
+
+        Sleep(TDuration::MilliSeconds(200));
+
+        UNIT_ASSERT(!second.HasValue());
+
+        //
+        // Stop the device. No new request is accepted after that, so the gap
+        // is never closed. The stop must answer the waiting write itself
+        //
+
+        auto stopped = Device->Stop();
+
+        //
+        // Skip the stop in TearDown: if this stop hangs, that one hangs too,
+        // and the test never reports the failure
+        //
+
+        Started = false;
+
+        UNIT_ASSERT_C(
+            stopped.Wait(TDuration::Seconds(5)),
+            "the stop waits for a record that can never join the chain");
+
+        UNIT_ASSERT(second.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, second.GetValue().GetCode());
+    }
+
     Y_UNIT_TEST_F(ShouldRejectRecordForkingChain, TFixture)
     {
         WriteRecordOrFail(1, 0, 'A', {{10, 1}});

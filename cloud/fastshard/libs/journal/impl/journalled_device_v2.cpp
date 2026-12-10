@@ -335,6 +335,7 @@ TFuture<void> TJournalledDeviceV2::Stop() noexcept
 
     if (!ShouldStop.exchange(true)) {
         RequestsInFlight->Stop();
+        Journal->Close();
     }
 
     auto drained = RequestsInFlight->GetDrainedFuture();

@@ -57,6 +57,9 @@ public:
     // caller. Fails without changing anything when |lsn| > LastChainedLsn + 1.
     TResultOrError<TErasedRecords> EraseBelow(ui64 lsn);
 
+    // Removes and returns the ready records above the chained run.
+    TVector<TLogRecordPtr> EraseUnchained();
+
     // The ready record following |lsn|, nullptr when missing or not ready.
     TLogRecordPtr GetNext(ui64 lsn) const;
 

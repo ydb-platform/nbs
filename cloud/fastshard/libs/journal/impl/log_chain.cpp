@@ -154,6 +154,26 @@ auto TLogRecordChain::EraseBelow(ui64 lsn) -> TResultOrError<TErasedRecords>
     return erased;
 }
 
+TVector<TLogRecordPtr> TLogRecordChain::EraseUnchained()
+{
+    TVector<TLogRecordPtr> erased;
+
+    {
+        std::lock_guard lock(Lock);
+
+        for (auto it = Records.begin(); it != Records.end();) {
+            if (it->second.Ready && it->second.Record->Lsn > LastChainedLsn) {
+                erased.push_back(std::move(it->second.Record));
+                Records.erase(it++);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    return erased;
+}
+
 TLogRecordPtr TLogRecordChain::GetNext(ui64 lsn) const
 {
     std::lock_guard lock(Lock);

@@ -202,6 +202,9 @@ struct TTestJournal final: public IJournal
 
     // IJournal
 
+    void Close() override
+    {}
+
     TResultOrError<ui64> Restore() override
     {
         with_lock (Mutex) {
