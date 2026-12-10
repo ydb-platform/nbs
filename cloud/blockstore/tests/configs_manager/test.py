@@ -413,7 +413,7 @@ def test_dynamic_blockstore_config_lifecycle():
             ydb,
             0,
             "storage_service:\n"
-            "  write_blob_threshold: 200\n"
+            "  cleanup_threshold: 200\n"
             "server:\n"
             "  server_config:\n"
             f"    node_registration_token: {SECRET}",
@@ -421,7 +421,7 @@ def test_dynamic_blockstore_config_lifecycle():
 
         # Distinguish the PrivateDatabaseConfig startup seed from the static configuration.
         config = make_nbs_config(ydb, True)
-        config.files["storage"].WriteBlobThreshold = 100
+        config.files["storage"].CleanupThreshold = 100
         config.files["storage"].ConfigDispatcherSettings.AllowList.Names.append(
             "NameserviceConfigItem"
         )
@@ -431,7 +431,7 @@ def test_dynamic_blockstore_config_lifecycle():
         # Observe the applied seed in the configuration retained by a startup consumer.
         page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
         page.raise_for_status()
-        assert re.search(r"<td>WriteBlobThreshold</td>\s*<td>200</td>", page.text)
+        assert re.search(r"<td>CleanupThreshold</td>\s*<td>200</td>", page.text)
         log = Path(nbs.stderr_file_name).read_text()
         assert re.search(r"BLOCKSTORE_SERVER.*Received CMS configuration for YAML mode", log)
         assert re.search(r"BLOCKSTORE_SERVER.*Applied startup PrivateDatabaseConfig", log)
@@ -442,13 +442,13 @@ def test_dynamic_blockstore_config_lifecycle():
             nbs,
             "PrivateDatabaseConfig is unchanged; skipping publication",
         )
-        assert get_icb_values(nbs, "WriteBlobThreshold") == (200, 200)
+        assert get_icb_values(nbs, "CleanupThreshold") == (200, 200)
 
         # Check source columns, published startup values and secret redaction.
         page = wait_monitoring_page(
             nbs,
             lambda text: (
-                "StorageService.WriteBlobThreshold</td>"
+                "StorageService.CleanupThreshold</td>"
                 "<td>100</td><td>200</td><td>&mdash;</td>" in text
             ),
         )
@@ -463,7 +463,7 @@ def test_dynamic_blockstore_config_lifecycle():
             assert f"<th>{title}</th>" in page
         assert "class='config-dynamic-total'>1</span>" in page
         assert re.search(r"Last update</td><td>[^<]+, startup</td>", page)
-        assert get_parameter_row(page, "StorageService.WriteBlobThreshold") == (
+        assert get_parameter_row(page, "StorageService.CleanupThreshold") == (
             "<td>100</td><td>200</td><td>&mdash;</td>"
             "<td>&mdash;</td><td>200</td>"
         )
@@ -471,40 +471,40 @@ def test_dynamic_blockstore_config_lifecycle():
         assert SECRET not in page
 
         # Replace an operator override when the configured base changes.
-        set_icb_value(nbs, "WriteBlobThreshold", 500)
-        assert get_icb_values(nbs, "WriteBlobThreshold") == (500, 200)
+        set_icb_value(nbs, "CleanupThreshold", 500)
+        assert get_icb_values(nbs, "CleanupThreshold") == (500, 200)
 
         # Verify runtime publication when the configured allow list
         # does not include PrivateDatabaseConfigItem.
         replace_database_config(
             ydb,
             1,
-            "storage_service:\n  write_blob_threshold: 300",
+            "storage_service:\n  cleanup_threshold: 300",
         )
         updates = wait_config_delivery(nbs, updates)
         applied_count = wait_config_manager_log(nbs, "Accepted PrivateDatabaseConfig")
-        assert get_icb_values(nbs, "WriteBlobThreshold") == (300, 300)
+        assert get_icb_values(nbs, "CleanupThreshold") == (300, 300)
 
         # Show the accepted runtime source and the new effective base.
         page = wait_monitoring_page(
             nbs,
             lambda text: (
                 re.search(r"Last update</td><td>[^<]+, runtime(?: \(unchanged\))?</td>", text)
-                and "StorageService.WriteBlobThreshold</td>"
+                and "StorageService.CleanupThreshold</td>"
                 "<td>100</td><td>200</td><td>300</td>" in text
             ),
         )
-        assert get_parameter_row(page, "StorageService.WriteBlobThreshold") == (
+        assert get_parameter_row(page, "StorageService.CleanupThreshold") == (
             "<td>100</td><td>200</td><td>300</td>"
             "<td>&mdash;</td><td>300</td>"
         )
 
         # Keep this override when another control's configured base changes.
-        set_icb_value(nbs, "WriteBlobThreshold", 600)
+        set_icb_value(nbs, "CleanupThreshold", 600)
         replace_database_config(
             ydb,
             2,
-            "storage_service:\n  write_blob_threshold: 300\n  max_migration_io_depth: 7",
+            "storage_service:\n  cleanup_threshold: 300\n  max_migration_io_depth: 7",
         )
         updates = wait_config_delivery(nbs, updates)
         applied_count = wait_config_manager_log(
@@ -512,7 +512,7 @@ def test_dynamic_blockstore_config_lifecycle():
             "Accepted PrivateDatabaseConfig",
             previous_count=applied_count,
         )
-        assert get_icb_values(nbs, "WriteBlobThreshold") == (600, 300)
+        assert get_icb_values(nbs, "CleanupThreshold") == (600, 300)
         assert get_icb_values(nbs, "MaxMigrationIoDepth") == (7, 7)
 
         # Reject malformed input without changing defaults or overrides.
@@ -532,7 +532,7 @@ def test_dynamic_blockstore_config_lifecycle():
         # assert parse_errors is not None and parse_errors["value"] >= 1
         assert "Fix or roll back the cluster configuration before restarting nodes" in log
         assert "will be lost after a restart" in log
-        assert get_icb_values(nbs, "WriteBlobThreshold") == (600, 300)
+        assert get_icb_values(nbs, "CleanupThreshold") == (600, 300)
 
         # Show the rejection reason while retaining the accepted source and ICB.
         page = wait_monitoring_page(
@@ -545,7 +545,7 @@ def test_dynamic_blockstore_config_lifecycle():
             ),
         )
         assert "expected json map" in page
-        assert get_parameter_row(page, "StorageService.WriteBlobThreshold") == (
+        assert get_parameter_row(page, "StorageService.CleanupThreshold") == (
             "<td>100</td><td>200</td><td>300</td><td>600</td><td>600</td>"
         )
 
@@ -553,7 +553,7 @@ def test_dynamic_blockstore_config_lifecycle():
         replace_database_config(
             ydb,
             4,
-            "storage_service:\n  write_blob_threshold: 400",
+            "storage_service:\n  cleanup_threshold: 400",
         )
         updates = wait_config_delivery(nbs, updates)
         wait_config_manager_log(
@@ -561,14 +561,14 @@ def test_dynamic_blockstore_config_lifecycle():
             "Accepted PrivateDatabaseConfig",
             previous_count=applied_count,
         )
-        assert get_icb_values(nbs, "WriteBlobThreshold") == (400, 400)
+        assert get_icb_values(nbs, "CleanupThreshold") == (400, 400)
 
         # Clear the rejection suffix after accepting the corrected source.
         wait_monitoring_page(
             nbs,
             lambda text: (
                 re.search(r"Last update</td><td>[^<]+, runtime(?: \(unchanged\))?</td>", text)
-                and "StorageService.WriteBlobThreshold</td>"
+                and "StorageService.CleanupThreshold</td>"
                 "<td>100</td><td>200</td><td>400</td>" in text
             ),
         )
@@ -583,18 +583,18 @@ def test_dynamic_blockstore_config_lifecycle():
             nbs,
             "Reset PrivateDatabaseConfig",
         )
-        assert get_icb_values(nbs, "WriteBlobThreshold") == (100, 100)
+        assert get_icb_values(nbs, "CleanupThreshold") == (100, 100)
 
         # Show source removal and the restored mutable static base.
         page = wait_monitoring_page(
             nbs,
             lambda text: (
                 re.search(r"Dynamic config</td><td><span[^>]*>absent</span></td>", text)
-                and "StorageService.WriteBlobThreshold</td>"
+                and "StorageService.CleanupThreshold</td>"
                 "<td>100</td><td>200</td><td>&mdash;</td>" in text
             ),
         )
-        assert get_parameter_row(page, "StorageService.WriteBlobThreshold") == (
+        assert get_parameter_row(page, "StorageService.CleanupThreshold") == (
             "<td>100</td><td>200</td><td>&mdash;</td>"
             "<td>&mdash;</td><td>100</td>"
         )
@@ -614,28 +614,28 @@ def test_runtime_markers_and_node_restart():
         replace_config(ydb, make_main_config(ydb))
         replace_database_config(
             ydb, 0,
-            "storage_service: {list_volumes_concurrency: 20, write_blob_threshold: 200}",
+            "storage_service: {list_volumes_concurrency: 20, cleanup_threshold: 200}",
         )
         config = make_nbs_config(ydb, True)
         config.files["storage"].ListVolumesConcurrency = 10
-        config.files["storage"].WriteBlobThreshold = 100
+        config.files["storage"].CleanupThreshold = 100
         nbs = start_nbs(config)
         updates = wait_config_delivery(nbs)
         page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
         page.raise_for_status()
         assert re.search(r"<td>ListVolumesConcurrency</td>\s*<td>20</td>", page.text)
-        assert get_icb_values(nbs, "WriteBlobThreshold") == (200, 200)
+        assert get_icb_values(nbs, "CleanupThreshold") == (200, 200)
 
         # Accept the RW change while the running consumer retains startup RO.
         replace_database_config(
             ydb, 1,
-            "storage_service: {list_volumes_concurrency: 30, write_blob_threshold: 300}",
+            "storage_service: {list_volumes_concurrency: 30, cleanup_threshold: 300}",
         )
         updates = wait_config_delivery(nbs, updates)
         page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
         page.raise_for_status()
         assert re.search(r"<td>ListVolumesConcurrency</td>\s*<td>20</td>", page.text)
-        assert get_icb_values(nbs, "WriteBlobThreshold") == (300, 300)
+        assert get_icb_values(nbs, "CleanupThreshold") == (300, 300)
 
         # Mark the RO change deferred to restart while preserving source values.
         page = wait_monitoring_page(
@@ -661,7 +661,7 @@ def test_runtime_markers_and_node_restart():
         page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
         page.raise_for_status()
         assert re.search(r"<td>ListVolumesConcurrency</td>\s*<td>30</td>", page.text)
-        assert get_icb_values(nbs, "WriteBlobThreshold") == (300, 300)
+        assert get_icb_values(nbs, "CleanupThreshold") == (300, 300)
 
         # Clear the deferred count once the new process accepts the source.
         wait_monitoring_page(
@@ -675,7 +675,7 @@ def test_runtime_markers_and_node_restart():
         page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
         page.raise_for_status()
         assert re.search(r"<td>ListVolumesConcurrency</td>\s*<td>30</td>", page.text)
-        assert get_icb_values(nbs, "WriteBlobThreshold") == (100, 100)
+        assert get_icb_values(nbs, "CleanupThreshold") == (100, 100)
 
         # Keep the new process's startup source after removing its runtime config.
         page = wait_monitoring_page(
@@ -714,7 +714,7 @@ def test_static_only_fields_are_ignored_at_startup():
             ydb,
             0,
             "storage_service:\n"
-            "  write_blob_threshold: 200\n"
+            "  cleanup_threshold: 200\n"
             "  node_type: other\n"
             "  scheme_shard_dir: /Root/other\n"
             "  config_dispatcher_settings:\n"
@@ -725,7 +725,7 @@ def test_static_only_fields_are_ignored_at_startup():
             "        value: dynamic",
         )
         config = make_nbs_config(ydb, True)
-        config.files["storage"].WriteBlobThreshold = 100
+        config.files["storage"].CleanupThreshold = 100
         config.files["storage"].ConfigDispatcherSettings.AdditionalNodeLabels.add(
             Key="zone",
             Value="local",
@@ -748,7 +748,7 @@ def test_static_only_fields_are_ignored_at_startup():
         page.raise_for_status()
         assert re.search(r"<td>NodeType</td>\s*<td>nbs</td>", page.text)
         assert re.search(rf"<td>SchemeShardDir</td>\s*<td>{DATABASE}</td>", page.text)
-        assert re.search(r"<td>WriteBlobThreshold</td>\s*<td>200</td>", page.text)
+        assert re.search(r"<td>CleanupThreshold</td>\s*<td>200</td>", page.text)
 
         # Keep the original labels despite the PrivateDatabaseConfig NodeType and label additions.
         page = requests.get(
@@ -775,13 +775,13 @@ def test_startup_without_overrides(config_yaml):
         replace_config(ydb, make_main_config(ydb))
         replace_database_config(ydb, 0, config_yaml)
         config = make_nbs_config(ydb, True)
-        config.files["storage"].WriteBlobThreshold = 100
+        config.files["storage"].CleanupThreshold = 100
 
         # Preserve the static value without reporting a rejected startup source.
         nbs = start_nbs(config)
         page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
         page.raise_for_status()
-        assert re.search(r"<td>WriteBlobThreshold</td>\s*<td>100</td>", page.text)
+        assert re.search(r"<td>CleanupThreshold</td>\s*<td>100</td>", page.text)
         log = Path(nbs.stderr_file_name).read_text()
         assert "Starting without dynamic PrivateDatabaseConfig" not in log
         assert "No startup PrivateDatabaseConfig applied; using configuration after CMS" in log
@@ -791,7 +791,7 @@ def test_startup_without_overrides(config_yaml):
         replace_database_config(
             ydb,
             1,
-            "storage_service:\n  write_blob_threshold: 300",
+            "storage_service:\n  cleanup_threshold: 300",
         )
         wait_config_delivery(nbs, updates)
     finally:
@@ -810,18 +810,18 @@ def test_invalid_config_is_skipped_at_startup():
         replace_database_config(
             ydb,
             0,
-            "storage_service:\n  write_blob_threshold: 200\n"
+            "storage_service:\n  cleanup_threshold: 200\n"
             "server: private-secret-value",
         )
         config = make_nbs_config(ydb, True)
-        config.files["storage"].WriteBlobThreshold = 100
+        config.files["storage"].CleanupThreshold = 100
 
         # Start without any PrivateDatabaseConfig values and keep static settings.
         nbs = start_nbs(config)
         initial_pid = nbs.pid
         page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
         page.raise_for_status()
-        assert re.search(r"<td>WriteBlobThreshold</td>\s*<td>100</td>", page.text)
+        assert re.search(r"<td>CleanupThreshold</td>\s*<td>100</td>", page.text)
         log = Path(nbs.stderr_file_name).read_text()
         assert "CRITICAL_EVENT:AppCriticalEvents/GetConfigsFromCmsYamlParseError" in log
         assert "Starting without dynamic PrivateDatabaseConfig" in log
@@ -835,7 +835,7 @@ def test_invalid_config_is_skipped_at_startup():
         replace_database_config(
             ydb,
             1,
-            "storage_service:\n  write_blob_threshold: 300",
+            "storage_service:\n  cleanup_threshold: 300",
         )
         wait_config_delivery(nbs, updates)
         assert nbs.pid == initial_pid
@@ -928,11 +928,11 @@ def test_temporary_server_skips_private_config(tmp_path, invalid_private_config)
         cms_config = TAppConfig()
         named = cms_config.NamedConfigs.add()
         named.Name = "Cloud.NBS.StorageServiceConfig"
-        named.Config = b"WriteBlobThreshold: 300"
+        named.Config = b"CleanupThreshold: 300"
         ydb.client.add_config_item(cms_config)
         private_config = "storage_service: invalid" if invalid_private_config else yaml.safe_dump({
             "storage_service": {
-                "write_blob_threshold": 200,
+                "cleanup_threshold": 200,
                 "remote_mount_only": False,
                 "disable_manually_preempted_volumes_tracking": False,
             },
@@ -942,7 +942,7 @@ def test_temporary_server_skips_private_config(tmp_path, invalid_private_config)
 
         # Use a local nameservice marker that must be replaced by the CMS config.
         config = make_nbs_config(ydb, True)
-        config.files["storage"].WriteBlobThreshold = 100
+        config.files["storage"].CleanupThreshold = 100
         config.files["naming"] = copy.deepcopy(ydb.names_txt)
         config.files["naming"].ClusterUUID = "temporary-local-nameservice"
         config_path = tmp_path / "cfg"
@@ -964,7 +964,7 @@ def test_temporary_server_skips_private_config(tmp_path, invalid_private_config)
         # Preserve temporary restrictions and local NBS values without PROTO fallback.
         page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
         page.raise_for_status()
-        assert re.search(r"<td>WriteBlobThreshold</td>\s*<td>100</td>", page.text)
+        assert re.search(r"<td>CleanupThreshold</td>\s*<td>100</td>", page.text)
         assert re.search(r"<td>RemoteMountOnly</td>\s*<td>(1|true)</td>", page.text)
         assert re.search(
             r"<td>DisableManuallyPreemptedVolumesTracking</td>\s*<td>(1|true)</td>",
@@ -1156,14 +1156,14 @@ def test_invalid_volume_throttling_section_at_startup():
         # Supply an invalid throttling coefficient beside a valid storage value.
         replace_config(ydb, make_main_config(ydb))
         replace_database_config(ydb, 0, yaml.safe_dump({
-            "storage_service": {"write_blob_threshold": 200},
+            "storage_service": {"cleanup_threshold": 200},
             "volume_throttling": {"rules": [{
                 "filter": {},
                 "coefficients": {"max_read_bandwidth": 2},
             }]},
         }))
         config = make_nbs_config(ydb, True)
-        config.files["storage"].WriteBlobThreshold = 100
+        config.files["storage"].CleanupThreshold = 100
         static = TVolumeThrottlingServiceConfig()
         rule = static.Rules.add()
         rule.Filter.SetInParent()
@@ -1174,7 +1174,7 @@ def test_invalid_volume_throttling_section_at_startup():
         # Observe bootstrap's accepted storage value rather than a runtime update.
         page = requests.get(f"http://localhost:{nbs.mon_port}/blockstore/service", timeout=10)
         page.raise_for_status()
-        assert re.search(r"<td>WriteBlobThreshold</td>\s*<td>200</td>", page.text)
+        assert re.search(r"<td>CleanupThreshold</td>\s*<td>200</td>", page.text)
         log = Path(nbs.stderr_file_name).read_text()
         assert "CRITICAL_EVENT:AppCriticalEvents/DynamicConfigError" in log
         assert "Using static configuration for section VolumeThrottling" in log

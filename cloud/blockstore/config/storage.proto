@@ -211,7 +211,7 @@ message TStorageServiceConfig
 
     // Minimum write request size (in bytes) that lets us write the data directly
     // to blobstorage (as a merged blob).
-    optional uint32 WriteBlobThreshold = 6 [(NMarkers.AllowRuntimeUpdate) = true];
+    optional uint32 WriteBlobThreshold = 6;
 
     // The size of data (in bytes) in the fresh blocks table that triggers
     // flushing for HDD disks.
@@ -521,7 +521,7 @@ message TStorageServiceConfig
     optional uint32 MaxDisksInPartitionPlacementGroup = 296 [(NMarkers.AllowRuntimeUpdate) = true];
 
     // Overrides WriteBlobThreshold for SSD volumes.
-    optional uint32 WriteBlobThresholdSSD = 146 [(NMarkers.AllowRuntimeUpdate) = true];
+    optional uint32 WriteBlobThresholdSSD = 146;
 
     // DiskRegistry destroys broken disks after this period of time.
     optional uint32 BrokenDiskDestructionDelay = 147 [(NMarkers.AllowRuntimeUpdate) = true];   // in ms
