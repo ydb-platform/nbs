@@ -113,6 +113,12 @@ func getDiskKind(
 	}
 }
 
+// Unknown physical media kinds never match a supported DM disk kind.
+func (v VolumeInfo) HasKind(kind types.DiskKind) bool {
+	actual, err := getDiskKind(v.MediaKind)
+	return err == nil && actual == kind
+}
+
 func getDiskState(state protos.EDiskState) (types.DiskState, error) {
 	switch state {
 	case protos.EDiskState_DISK_STATE_ONLINE:
@@ -991,6 +997,7 @@ func (c *client) Delete(
 		diskID,
 		false, // sync
 		0,     // fillGeneration
+		false, // exactDiskIDMatch
 	)
 }
 
@@ -1004,8 +1011,9 @@ func (c *client) DeleteSync(
 	return c.destroyVolume(
 		ctx,
 		diskID,
-		true, // sync
-		0,    // fillGeneration
+		true,  // sync
+		0,     // fillGeneration
+		false, // exactDiskIDMatch
 	)
 }
 
@@ -1022,6 +1030,23 @@ func (c *client) DeleteWithFillGeneration(
 		diskID,
 		false, // sync
 		fillGeneration,
+		false, // exactDiskIDMatch
+	)
+}
+
+func (c *client) DeleteWithoutCopyFallback(
+	ctx context.Context,
+	diskID string,
+) (err error) {
+
+	defer c.metrics.StatRequest("DeleteWithoutCopyFallback")(&err)
+
+	return c.destroyVolume(
+		ctx,
+		diskID,
+		false, // sync
+		0,     // fillGeneration
+		true,  // exactDiskIDMatch
 	)
 }
 
@@ -1349,6 +1374,27 @@ func (c *client) Describe(
 		IsFillFinished: volume.IsFillFinished,
 
 		IsDiskRegistryBasedDisk: isDiskRegistryBasedDisk(volume.StorageMediaKind),
+	}, nil
+}
+
+func (c *client) DescribeWithoutCopyFallback(
+	ctx context.Context,
+	diskID string,
+) (info VolumeInfo, err error) {
+
+	defer c.metrics.StatRequest("DescribeWithoutCopyFallback")(&err)
+
+	volume, err := c.describeVolume(ctx, diskID, true /* exactDiskIDMatch */)
+	if err != nil {
+		return VolumeInfo{}, err
+	}
+
+	return VolumeInfo{
+		BlockSize:     volume.GetBlockSize(),
+		BlocksCount:   volume.GetBlocksCount(),
+		MediaKind:     volume.GetStorageMediaKind(),
+		Tags:          volume.GetTags(),
+		ConfigVersion: volume.GetConfigVersion(),
 	}, nil
 }
 
@@ -2142,6 +2188,7 @@ func (c *client) destroyVolume(
 	diskID string,
 	sync bool,
 	fillGeneration uint64,
+	exactDiskIDMatch bool,
 ) (err error) {
 
 	ctx = c.withTimeoutHeader(ctx)
@@ -2157,7 +2204,15 @@ func (c *client) destroyVolume(
 	defer span.End()
 	defer tracing.SetError(span, &err)
 
-	err = c.nbs.DestroyVolume(ctx, diskID, sync, fillGeneration)
+	_, err = c.nbs.Impl.DestroyVolume(
+		ctx,
+		&protos.TDestroyVolumeRequest{
+			Headers:        &protos.THeaders{ExactDiskIdMatch: exactDiskIDMatch},
+			DiskId:         diskID,
+			Sync:           sync,
+			FillGeneration: fillGeneration,
+		},
+	)
 	return wrapError(err)
 }
 

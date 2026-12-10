@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	core_protos "github.com/ydb-platform/nbs/cloud/storage/core/protos"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -72,6 +73,14 @@ type DiskParams struct {
 	IsFillFinished bool
 
 	IsDiskRegistryBasedDisk bool
+}
+
+type VolumeInfo struct {
+	MediaKind     core_protos.EStorageMediaKind
+	BlockSize     uint32
+	BlocksCount   uint64
+	Tags          map[string]string
+	ConfigVersion uint32
 }
 
 type DiskState struct {
@@ -396,6 +405,24 @@ type Client interface {
 		ctx context.Context,
 		link VolumeLink,
 	) (VolumeLinkInfo, error)
+
+	// Reads metadata only for the volume with the supplied disk ID.
+	DescribeWithoutCopyFallback(
+		ctx context.Context,
+		diskID string,
+	) (VolumeInfo, error)
+
+	// Deletes only the volume with the supplied disk ID.
+	DeleteWithoutCopyFallback(ctx context.Context, diskID string) error
+
+	// Removes matching tag values at configVersion, which must be nonzero.
+	// If none match, NBS may return success without checking the version.
+	RemoveVolumeTags(
+		ctx context.Context,
+		diskID string,
+		configVersion uint32,
+		tags []string,
+	) error
 }
 
 ////////////////////////////////////////////////////////////////////////////////
