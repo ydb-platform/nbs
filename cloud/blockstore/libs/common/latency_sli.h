@@ -57,7 +57,8 @@ public:
     [[nodiscard]] bool IsValid(NProto::TLatencySli::EOperation operation) const;
 
     // Return request classification result:
-    //  - Unknown if no range matches the operation and size.
+    //  - Unknown if the table is disabled or no range matches the operation
+    //    and size.
     //  - For a match:
     //      - Good on success within the limit (inclusive)
     //      - otherwise Bad.
@@ -76,7 +77,7 @@ public:
 
 public:
     // Parse a serialized table. Return nullptr if the input is invalid.
-    [[nodiscard]] static TLatencySliTablePtr TryDeserialize(TStringBuf value);
+    [[nodiscard]] static TLatencySliTablePtr Deserialize(TStringBuf value);
 
 private:
     friend class TLatencySliConfig;
