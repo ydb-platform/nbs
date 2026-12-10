@@ -9,6 +9,9 @@
 #include <util/system/error.h>
 #include <util/system/sanitizers.h>
 
+#include <bit>
+#include <type_traits>
+
 namespace NCloud::NIoUring {
 
 namespace {
@@ -16,6 +19,61 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 const TDuration DefaultTimeout = TDuration::Minutes(1);
+
+// A CQE doesn't carry the opcode, so the request type is kept in the lowest bit
+// of the user data, which is free since completions are 8-byte aligned
+constexpr ui64 WriteRequestTag = 1;
+
+static_assert(alignof(TFileIOCompletion) > WriteRequestTag);
+
+ui64 MakeUserData(TFileIOCompletion* completion, EFileIORequest request)
+{
+    const auto data = std::bit_cast<ui64>(completion);
+    return request == EFileIORequest::Write ? data | WriteRequestTag : data;
+}
+
+TFileIOCompletion* GetCompletion(ui64 userData)
+{
+    return std::bit_cast<TFileIOCompletion*>(userData & ~WriteRequestTag);
+}
+
+EFileIORequest GetRequestTypeFromUserData(ui64 userData)
+{
+    return userData & WriteRequestTag ? EFileIORequest::Write
+                                      : EFileIORequest::Read;
+}
+
+// Without statistics the request type isn't needed, so the user data is just
+// the completion pointer, as without the accounting
+template <typename TStats>
+ui64 ToUserData(TFileIOCompletion* completion, EFileIORequest request)
+{
+    if constexpr (std::is_same_v<TStats, TFileIOStatsStub>) {
+        return std::bit_cast<ui64>(completion);
+    } else {
+        return MakeUserData(completion, request);
+    }
+}
+
+template <typename TStats>
+TFileIOCompletion* FromUserData(ui64 userData)
+{
+    if constexpr (std::is_same_v<TStats, TFileIOStatsStub>) {
+        return std::bit_cast<TFileIOCompletion*>(userData);
+    } else {
+        return GetCompletion(userData);
+    }
+}
+
+EFileIORequest GetRequestTypeFromOpcode(int op)
+{
+    if (op == IORING_OP_READ || op == IORING_OP_READV) {
+        return EFileIORequest::Read;
+    }
+
+    Y_DEBUG_ABORT_UNLESS(op == IORING_OP_WRITE || op == IORING_OP_WRITEV);
+    return EFileIORequest::Write;
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -142,8 +200,12 @@ NProto::TError InitRing(io_uring* ring, ui32 entries, io_uring* wqOwner, ui32 fl
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TContext::TContext(TParams params)
-    : SubmissionThread(CreateThreadPool(params.SubmissionThreadName, 1))
+template <typename TStats>
+TContext<TStats>::TContext(TParams params)
+    : Stats(
+          params.Stats ? std::move(params.Stats)
+                       : std::make_shared<TStats>())
+    , SubmissionThread(CreateThreadPool(params.SubmissionThreadName, 1))
     , CompletionThread(
           std::bind_front(
               &TContext::CompletionThreadProc,
@@ -171,7 +233,8 @@ TContext::TContext(TParams params)
     }
 }
 
-TContext::~TContext()
+template <typename TStats>
+TContext<TStats>::~TContext()
 {
     Stop();
 
@@ -179,7 +242,8 @@ TContext::~TContext()
     Ring = {};
 }
 
-void TContext::Start()
+template <typename TStats>
+void TContext<TStats>::Start()
 {
     SubmissionThread->Start();
 
@@ -212,7 +276,8 @@ void TContext::Start()
         });
 }
 
-void TContext::Stop()
+template <typename TStats>
+void TContext<TStats>::Stop()
 {
     if (!Started.Initialized()) {
         return;
@@ -227,7 +292,8 @@ void TContext::Stop()
     SubmissionThread->Stop();
 }
 
-void TContext::AsyncIO(
+template <typename TStats>
+void TContext<TStats>::AsyncIO(
     int op,
     int fd,
     const void* addr,
@@ -242,17 +308,33 @@ void TContext::AsyncIO(
         { SubmitIO(op, fd, addr, len, offset, completion, sqeFlags, rwFlags); });
 }
 
-void TContext::AsyncNOP(TFileIOCompletion* completion, ui32 flags)
+template <typename TStats>
+TFileIOCompletion* TContext<TStats>::StartRequest(
+    EFileIORequest request,
+    TFileIOCompletion* completion)
 {
-    SubmissionThread->ExecuteSimple([=, this] { SubmitNOP(completion, flags); });
+    completion->StartCycles = Stats->RequestStarted(request);
+    return completion;
 }
 
-void TContext::PostCompletion(TFileIOCompletion* completion, int res)
+template <typename TStats>
+void TContext<TStats>::Reject(
+    EFileIORequest request,
+    TFileIOCompletion* completion)
+{
+    Stats->RequestRejected(request);
+    completion->Func(completion, MakeError(E_REJECTED, "Overloaded"), 0);
+}
+
+template <typename TStats>
+void TContext<TStats>::PostCompletion(TFileIOCompletion* completion, int res)
+    requires std::is_same_v<TStats, TFileIOStatsStub>
 {
     SubmissionThread->ExecuteSimple([=, this] { SubmitMsg(completion, res); });
 }
 
-void TContext::SubmitMsg(TFileIOCompletion* completion, int res)
+template <typename TStats>
+void TContext<TStats>::SubmitMsg(TFileIOCompletion* completion, int res)
 {
     io_uring_sqe* sqe = io_uring_get_sqe(&Ring);
     if (!sqe) {
@@ -279,7 +361,8 @@ void TContext::SubmitMsg(TFileIOCompletion* completion, int res)
         FormatError(error).c_str());
 }
 
-void TContext::SubmitIO(
+template <typename TStats>
+void TContext<TStats>::SubmitIO(
     int op,
     int fd,
     const void* addr,
@@ -289,14 +372,16 @@ void TContext::SubmitIO(
     ui32 sqeFlags,
     ui32 rwFlags)
 {
+    const auto request = GetRequestTypeFromOpcode(op);
+
     io_uring_sqe* sqe = io_uring_get_sqe(&Ring);
     if (!sqe) {
-        completion->Func(completion, MakeError(E_REJECTED, "Overloaded"), 0);
+        Reject(request, completion);
         return;
     }
 
     io_uring_prep_rw(op, sqe, fd, addr, len, offset);
-    io_uring_sqe_set_data(sqe, completion);
+    io_uring_sqe_set_data64(sqe, ToUserData<TStats>(completion, request));
     io_uring_sqe_set_flags(sqe, sqeFlags);
     sqe->rw_flags = rwFlags;
 
@@ -310,29 +395,8 @@ void TContext::SubmitIO(
         FormatError(error).c_str());
 }
 
-void TContext::SubmitNOP(TFileIOCompletion* completion, ui32 flags)
-{
-    io_uring_sqe* sqe = io_uring_get_sqe(&Ring);
-    if (!sqe) {
-        completion->Func(completion, MakeError(E_REJECTED, "Overloaded"), 0);
-        return;
-    }
-
-    io_uring_prep_nop(sqe);
-    io_uring_sqe_set_data(sqe, completion);
-    io_uring_sqe_set_flags(sqe, flags);
-
-    NSan::Release(completion);
-
-    // TODO(sharpeye): more resilent error handling for io_uring_submit
-    const auto error = Submit(&Ring);
-    Y_ABORT_IF(
-        HasError(error),
-        "can't submit NOP: %s",
-        FormatError(error).c_str());
-}
-
-void TContext::SubmitStopSignal()
+template <typename TStats>
+void TContext<TStats>::SubmitStopSignal()
 {
     for (;;) {
         io_uring_sqe* sqe = io_uring_get_sqe(&Ring);
@@ -353,17 +417,25 @@ void TContext::SubmitStopSignal()
     }
 }
 
-void TContext::ProcessCompletion(io_uring_cqe* cqe)
+template <typename TStats>
+void TContext<TStats>::ProcessCompletion(io_uring_cqe* cqe)
 {
-    void* data = io_uring_cqe_get_data(cqe);
-    Y_DEBUG_ABORT_UNLESS(data);
+    const ui64 userData = io_uring_cqe_get_data64(cqe);
+    Y_DEBUG_ABORT_UNLESS(userData);
 
-    if (!data) {
+    if (!userData) {
         return;
     }
 
-    auto* completion = static_cast<TFileIOCompletion*>(data);
+    auto* completion = FromUserData<TStats>(userData);
     NSan::Acquire(completion);
+
+    // the callback may destroy the completion
+    Stats->RequestCompleted(
+        GetRequestTypeFromUserData(userData),
+        completion->StartCycles,
+        cqe->res < 0 ? 0 : cqe->res,
+        cqe->res < 0);
 
     if (cqe->res < 0) {
         completion->Func(
@@ -375,7 +447,8 @@ void TContext::ProcessCompletion(io_uring_cqe* cqe)
     }
 }
 
-void TContext::CompletionThreadProc(const TString& threadName)
+template <typename TStats>
+void TContext<TStats>::CompletionThreadProc(const TString& threadName)
 {
     SetHighestThreadPriority();
     NCloud::SetCurrentThreadName(threadName);
@@ -402,7 +475,8 @@ void TContext::CompletionThreadProc(const TString& threadName)
     }
 }
 
-void TContext::AsyncWrite(
+template <typename TStats>
+void TContext<TStats>::AsyncWrite(
     int fd,
     TArrayRef<const char> buffer,
     ui64 offset,
@@ -416,12 +490,13 @@ void TContext::AsyncWrite(
         buffer.data(),
         buffer.size(),
         offset,
-        completion,
+        StartRequest(EFileIORequest::Write, completion),
         sqeFlags,
         rwFlags);
 }
 
-void TContext::AsyncRead(
+template <typename TStats>
+void TContext<TStats>::AsyncRead(
     int fd,
     TArrayRef<char> buffer,
     ui64 offset,
@@ -434,11 +509,12 @@ void TContext::AsyncRead(
         buffer.data(),
         buffer.size(),
         offset,
-        completion,
+        StartRequest(EFileIORequest::Read, completion),
         flags);
 }
 
-void TContext::AsyncWriteV(
+template <typename TStats>
+void TContext<TStats>::AsyncWriteV(
     int fd,
     TArrayRef<const TArrayRef<const char>> buffers,
     ui64 offset,
@@ -452,12 +528,13 @@ void TContext::AsyncWriteV(
         buffers.data(),
         buffers.size(),
         offset,
-        completion,
+        StartRequest(EFileIORequest::Write, completion),
         sqeFlags,
         rwFlags);
 }
 
-void TContext::AsyncReadV(
+template <typename TStats>
+void TContext<TStats>::AsyncReadV(
     int fd,
     TArrayRef<const TArrayRef<char>> buffers,
     ui64 offset,
@@ -470,8 +547,11 @@ void TContext::AsyncReadV(
         buffers.data(),
         buffers.size(),
         offset,
-        completion,
+        StartRequest(EFileIORequest::Read, completion),
         flags);
 }
+
+template class TContext<TFileIOStats>;
+template class TContext<TFileIOStatsStub>;
 
 }   // namespace NCloud::NIoUring
