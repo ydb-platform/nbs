@@ -9,7 +9,7 @@ SRCS(
 )
 
 PEERDIR(
-    contrib/proto/opentelemetry
+    contrib/libs/opentelemetry-proto
     contrib/ydb/library/actors/core
     contrib/ydb/library/actors/protos
     contrib/ydb/library/actors/wilson/protos

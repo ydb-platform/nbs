@@ -1,6 +1,5 @@
 #include "ydb_admin.h"
 
-#include "ydb_database_attribute.h"
 #include "ydb_dynamic_config.h"
 #include "ydb_node_config.h"
 #include "ydb_storage_config.h"
@@ -32,15 +31,14 @@ public:
     TCommandDatabase()
         : TClientCommandTree("database", {}, "Database-wide administration")
     {
-        AddCommand(std::make_unique<NDynamicConfig::TCommandConfig>(false));
+        AddCommand(std::make_unique<NDynamicConfig::TCommandConfig>());
         AddCommand(std::make_unique<TCommandDatabaseDump>());
         AddCommand(std::make_unique<TCommandDatabaseRestore>());
-        AddCommand(std::make_unique<TCommandDatabaseAttribute>());
     }
 };
 
-TCommandDatabaseDump::TCommandDatabaseDump()
-    : TYdbReadOnlyCommand("dump", {}, "Dump database into local directory")
+TCommandDatabaseDump::TCommandDatabaseDump() 
+    : TYdbReadOnlyCommand("dump", {}, "Dump database into local directory") 
 {}
 
 void TCommandDatabaseDump::Config(TConfig& config) {
@@ -68,8 +66,8 @@ int TCommandDatabaseDump::Run(TConfig& config) {
     return EXIT_SUCCESS;
 }
 
-TCommandDatabaseRestore::TCommandDatabaseRestore()
-    : TYdbCommand("restore", {}, "Restore database from local dump")
+TCommandDatabaseRestore::TCommandDatabaseRestore() 
+    : TYdbCommand("restore", {}, "Restore database from local dump") 
 {}
 
 void TCommandDatabaseRestore::Config(TConfig& config) {
@@ -111,7 +109,6 @@ TCommandAdmin::TCommandAdmin()
     UseOnlyExplicitProfile();
     // keep old commands "safe", to keep old behavior
     AddHiddenCommand(std::make_unique<NDynamicConfig::TCommandConfig>(
-                         true,
                          NDynamicConfig::TCommandFlagsOverrides{.Dangerous = false, .OnlyExplicitProfile = false},
                          false));
     AddHiddenCommand(std::make_unique<NDynamicConfig::TCommandVolatileConfig>());

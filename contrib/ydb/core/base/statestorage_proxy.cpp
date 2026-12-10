@@ -45,9 +45,9 @@ class TStateStorageProxyRequest : public TActor<TStateStorageProxyRequest> {
     TArrayHolder<ui64> Signature;
 
     TStateStorageInfo::TSelection::EStatus ReplyStatus;
-    ui32 RepliesMerged;
+    // Used only to decide whether to send a signature update on timeout.
     ui32 RepliesAfterReply;
-    ui32 SignaturesMerged;
+    ui32 NoDataReplies;
 
     TActorId ReplyLeader;
     TActorId ReplyLeaderTablet;
@@ -57,6 +57,28 @@ class TStateStorageProxyRequest : public TActor<TStateStorageProxyRequest> {
     ui64 ReplyLockedFor;
 
     TMap<TActorId, TActorId> Followers;
+
+    ui32 RepliedReplicasCount() const {
+        ui32 count = 0;
+        for (ui32 i = 0; i < Replicas; ++i) {
+            count += Signature[i] != 0 && Signature[i] != Max<ui64>();
+        }
+        return count;
+    }
+
+    ui32 AccountedReplicasCount() const {
+        // Zero means pending; Max<ui64>() means unavailable. A late reply
+        // replaces the unavailable marker without counting the replica twice.
+        ui32 count = 0;
+        for (ui32 i = 0; i < Replicas; ++i) {
+            count += Signature[i] != 0;
+        }
+        return count;
+    }
+
+    ui32 Majority() const {
+        return Replicas / 2 + 1;
+    }
 
     void SelectRequestReplicas(TStateStorageInfo *info) {
         THolder<TStateStorageInfo::TSelection> selection(new TStateStorageInfo::TSelection());
@@ -102,7 +124,7 @@ class TStateStorageProxyRequest : public TActor<TStateStorageProxyRequest> {
 
     void ReplyAndSig(NKikimrProto::EReplyStatus status) {
         Reply(status);
-        if (ProxyOptions.SigWaitMode == ProxyOptions.SigAsync && RepliesMerged != Replicas)
+        if (ProxyOptions.SigWaitMode == ProxyOptions.SigAsync && AccountedReplicasCount() != Replicas)
             Become(&TThis::StateUpdateSig);
         else
             PassAway();
@@ -175,7 +197,6 @@ class TStateStorageProxyRequest : public TActor<TStateStorageProxyRequest> {
 
         if (Signature[cookie] == 0) {
             Signature[cookie] = Max<ui64>();
-            ++RepliesMerged;
 
             ReplicaSelection->MergeReply(TStateStorageInfo::TSelection::StatusUnavailable, &ReplyStatus, cookie, false);
         }
@@ -187,10 +208,10 @@ class TStateStorageProxyRequest : public TActor<TStateStorageProxyRequest> {
         const ui64 cookie = record.GetCookie();
 
         Y_ABORT_UNLESS(cookie < Replicas);
-        Y_ABORT_UNLESS(Signature[cookie] == 0 || Signature[cookie] == Max<ui64>());
+        if (Signature[cookie] != 0 && Signature[cookie] != Max<ui64>()) {
+            return; // Ignore duplicate replica replies.
+        }
         Signature[cookie] = ev->Record.GetSignature();
-        ++RepliesMerged;
-        ++SignaturesMerged;
 
         switch (status) {
         case NKikimrProto::OK: {
@@ -227,6 +248,7 @@ class TStateStorageProxyRequest : public TActor<TStateStorageProxyRequest> {
         // NOTE: replicas currently reply with ERROR when there is no data for the tablet
         case NKikimrProto::ERROR:
         case NKikimrProto::NODATA:
+            ++NoDataReplies;
             ReplicaSelection->MergeReply(TStateStorageInfo::TSelection::StatusNoInfo, &ReplyStatus, cookie, false);
             break;
         default:
@@ -313,7 +335,7 @@ class TStateStorageProxyRequest : public TActor<TStateStorageProxyRequest> {
             ReplyAndDie(NKikimrProto::OK);
             return;
         case TStateStorageInfo::TSelection::StatusNoInfo:
-            ReplyAndDie(NKikimrProto::NODATA);
+            ReplyAndDie(NoDataReplies >= Majority() ? NKikimrProto::NODATA : NKikimrProto::TIMEOUT);
             return;
         case TStateStorageInfo::TSelection::StatusOutdated:
             ReplyAndDie(NKikimrProto::RACE);
@@ -327,10 +349,9 @@ class TStateStorageProxyRequest : public TActor<TStateStorageProxyRequest> {
     }
 
     void CheckLookupReply() {
-        const ui32 majority = (Replicas / 2 + 1);
         const bool allowReply = ProxyOptions.SigWaitMode == ProxyOptions.SigNone
-            || (ProxyOptions.SigWaitMode == ProxyOptions.SigAsync && SignaturesMerged >= majority)
-            || RepliesMerged == Replicas;
+            || (ProxyOptions.SigWaitMode == ProxyOptions.SigAsync && RepliedReplicasCount() >= Majority())
+            || AccountedReplicasCount() == Replicas;
 
         if (allowReply) {
             switch (ReplyStatus) {
@@ -340,8 +361,12 @@ class TStateStorageProxyRequest : public TActor<TStateStorageProxyRequest> {
                 ReplyAndSig(NKikimrProto::OK);
                 return;
             case TStateStorageInfo::TSelection::StatusNoInfo:
-                if (RepliesMerged == Replicas) { // for negative response always waits for full reply set to avoid herding of good replicas by fast retry cycle
+                // StatusNoInfo may include delivery failures. Only actual empty
+                // replica replies count towards a negative lookup quorum.
+                if (NoDataReplies >= Majority()) {
                     ReplyAndSig(NKikimrProto::NODATA);
+                } else if (AccountedReplicasCount() == Replicas) {
+                    ReplyAndSig(NKikimrProto::ERROR);
                 }
                 return;
             case TStateStorageInfo::TSelection::StatusOutdated:
@@ -404,7 +429,7 @@ class TStateStorageProxyRequest : public TActor<TStateStorageProxyRequest> {
     }
 
     void CheckUpdateReply() {
-        const bool allowReply = ProxyOptions.SigWaitMode != ProxyOptions.SigSync || RepliesMerged == Replicas;
+        const bool allowReply = ProxyOptions.SigWaitMode != ProxyOptions.SigSync || AccountedReplicasCount() == Replicas;
 
         if (allowReply) {
             switch (ReplyStatus) {
@@ -467,15 +492,15 @@ class TStateStorageProxyRequest : public TActor<TStateStorageProxyRequest> {
     void UpdateSigFor(ui64 cookie, ui64 sig) {
         Y_ABORT_UNLESS(cookie < Replicas);
 
-        if (Signature[cookie] == 0) {
-            Signature[cookie] = sig;
-            ++RepliesAfterReply;
-            ++SignaturesMerged;
+        if (Signature[cookie] != 0 && Signature[cookie] != Max<ui64>()) {
+            return;
+        }
+        Signature[cookie] = sig;
+        ++RepliesAfterReply;
 
-            if (RepliesMerged + RepliesAfterReply == Replicas) {
-                Send(Source, new TEvStateStorage::TEvUpdateSignature(TabletID, Signature.Get(), Replicas));
-                return PassAway();
-            }
+        if (AccountedReplicasCount() == Replicas) {
+            Send(Source, new TEvStateStorage::TEvUpdateSignature(TabletID, Signature.Get(), Replicas));
+            return PassAway();
         }
     }
 
@@ -492,7 +517,7 @@ class TStateStorageProxyRequest : public TActor<TStateStorageProxyRequest> {
 
         MergeSigNodeError(node);
 
-        if (RepliesMerged + RepliesAfterReply == Replicas) {
+        if (AccountedReplicasCount() == Replicas) {
             Send(Source, new TEvStateStorage::TEvUpdateSignature(TabletID, Signature.Get(), Replicas));
             return PassAway();
         }
@@ -504,7 +529,6 @@ class TStateStorageProxyRequest : public TActor<TStateStorageProxyRequest> {
         TEvStateStorage::TEvReplicaInfo *msg = ev->Get();
         const ui64 cookie = msg->Record.GetCookie();
         Y_ABORT_UNLESS(cookie < Replicas);
-        Y_ABORT_UNLESS(Signature[cookie] == 0 || Signature[cookie] == Max<ui64>());
 
         return UpdateSigFor(cookie, msg->Record.GetSignature());
     }
@@ -532,9 +556,8 @@ public:
         , SuggestedStep(0)
         , Replicas(0)
         , ReplyStatus(TStateStorageInfo::TSelection::StatusUnknown)
-        , RepliesMerged(0)
         , RepliesAfterReply(0)
-        , SignaturesMerged(0)
+        , NoDataReplies(0)
         , ReplyGeneration(0)
         , ReplyStep(0)
         , ReplyLocked(false)

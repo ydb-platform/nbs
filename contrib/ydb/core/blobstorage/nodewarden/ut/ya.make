@@ -10,8 +10,8 @@ ELSE()
 ENDIF()
 
 PEERDIR(
-    contrib/ydb/core/util/actorsys_test
     contrib/ydb/core/testlib/default
+    contrib/ydb/core/util/actorsys_test
 )
 
 SRCS(

@@ -18,6 +18,7 @@ SRCS(
     assimilation.cpp
     backpressure.cpp
     block_race.cpp
+    bsc_cache.cpp
     counting_events.cpp
     corrupted_reads.cpp
     deadlines.cpp

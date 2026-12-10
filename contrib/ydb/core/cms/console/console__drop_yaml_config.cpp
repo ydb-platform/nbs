@@ -32,15 +32,11 @@ public:
             }
 
             if (Self->ClusterName != cluster) {
-                ythrow yexception() << "ClusterName mismatch"
-                    << " expected " << Self->ClusterName
-                    << " but got " << cluster;
+                ythrow yexception() << "ClusterName mismatch";
             }
 
             if (Version != Self->YamlVersion) {
-                ythrow yexception() << "Version mismatch"
-                    << " expected " << Self->YamlVersion
-                    << " but got " << Version;
+                ythrow yexception() << "Version mismatch";
             }
         } catch (const yexception& ex) {
             Error = true;

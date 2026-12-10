@@ -26,13 +26,7 @@
 #include <variant>
 
 namespace NActors {
-#if defined(_arm_)
-    // Increase StackSize to 128kb to avoid stack overflow on ARM due to older
-    // glibc implementations(< 1.38) allocate a page-sized buffer using alloca
-    static constexpr ui32 StackSize = 128 * 1024;
-#else
     static constexpr ui32 StackSize = 64 * 1024; // 64k should be enough
-#endif
 
     static constexpr size_t RdmaHandshakeRegionSize = 4096;
     static constexpr ui32 RdmaSendReceiveVersion = 1;
@@ -379,9 +373,10 @@ namespace NActors {
             NInterconnect::NRdma::ICq::TPtr Cq;
             NInterconnect::NRdma::TQueuePair::TPtr Qp;
             NInterconnect::NRdma::TMemRegionPtr HandShakeMemRegion;
+            TActorId SyncActor;
             void Clear() noexcept {
-                Cq.reset();
                 Qp.reset();
+                Cq.reset();
             }
             operator bool() const noexcept {
                 return Cq && Qp;
@@ -447,8 +442,15 @@ namespace NActors {
             } catch (...) {
                 Y_ABORT("unhandled exception");
             }
+            StopRdmaSyncActor();
             if (SubscribedForConnection) {
                 SendToProxy(MakeHolder<TEvSubscribeForConnection>(*HandshakeId, false));
+            }
+        }
+
+        void StopRdmaSyncActor() {
+            if (const TActorId actorId = std::exchange(Rdma.SyncActor, TActorId())) {
+                Send(actorId, new TEvents::TEvPoisonPill);
             }
         }
 
@@ -620,6 +622,11 @@ namespace NActors {
                 case TEvReportConnection::EventType:
                     PendingXdcConnection.Reset(static_cast<TEvReportConnection::THandle*>(ev.Release()));
                     break;
+
+                case NInterconnect::NRdma::TEvQpCacheReady::EventType:
+                case NInterconnect::NRdma::TEvQpCacheNoResources::EventType:
+                case NInterconnect::NRdma::TEvQpCacheError::EventType:
+                    break; // stale notification after the local QP cache wait timed out
 
                 case TEvents::TSystem::Poison:
                    throw TExPoison();
@@ -887,10 +894,11 @@ namespace NActors {
 
         TRdmaPreinitedSessionPtr RunRdmaIncomingHandshakePart() {
             MainChannel.ResetPollerToken();
-            Register(NInterconnect::NRdma::CreateRdmaIncommingSyncActor(
+            Rdma.SyncActor = Register(NInterconnect::NRdma::CreateRdmaIncommingSyncActor(
                 Common, SelfVirtualId, PeerVirtualId, PeerNodeId, MainChannel.GetSocketRef(), Rdma.Qp, Rdma.Cq));
 
             auto ev = WaitForSpecificEvent<TEvRdmaSyncResult>("TEvRdmaSyncResult");
+            Rdma.SyncActor = TActorId();
             MainChannel.RegisterInPoller();
 
             if (auto err = ev->Get()->Error()) {
@@ -932,10 +940,11 @@ namespace NActors {
                     // 2. perform barrier to make sure sessions are ready to handle receive
                     MainChannel.ResetPollerToken();
 
-                    Register(NInterconnect::NRdma::CreateRdmaOutgoingSyncActor(
+                    Rdma.SyncActor = Register(NInterconnect::NRdma::CreateRdmaOutgoingSyncActor(
                         Common, SelfVirtualId, PeerVirtualId, PeerNodeId, MainChannel.GetSocketRef(), Rdma.Qp, Rdma.Cq));
 
                     auto ev = WaitForSpecificEvent<TEvRdmaSyncResult>("TEvRdmaSyncResult");
+                    Rdma.SyncActor = TActorId();
                     MainChannel.RegisterInPoller();
                     if (auto err = ev->Get()->Error()) {
                         LOG_LOG_IC_X(NActorsServices::INTERCONNECT, "ICRDMA", NLog::PRI_ERROR,
@@ -1118,6 +1127,7 @@ namespace NActors {
                             "Non success qp response from remote side");
                         Rdma.HandShakeMemRegion.Reset();
                         Rdma.Clear();
+                        RunDelayedRdmaHandshake = success.GetRdmaRetryable();
                     }
                 }
 
@@ -1397,8 +1407,9 @@ namespace NActors {
                 // remember program info (assuming successful handshake)
                 ProgramInfo = GetProgramInfo(request);
 
+                const bool peerRequestedRdma = request.HasRdmaHandshake();
                 std::optional<NActorsInterconnect::TRdmaHandshake> rdmaIncomingHandshake;
-                if (Rdma && request.HasRdmaHandshake()) {
+                if (Rdma && peerRequestedRdma) {
                     rdmaIncomingHandshake = request.GetRdmaHandshake();
                 } else {
                     Rdma.Clear();
@@ -1444,6 +1455,9 @@ namespace NActors {
                         }
                     } else {
                         success.SetRdmaErr("Rdma is not ready on the incoming side");
+                    }
+                    if (peerRequestedRdma && RunDelayedRdmaHandshake) {
+                        success.SetRdmaRetryable(true);
                     }
 
                     success.SetUseModernFrame(true);
@@ -1577,15 +1591,49 @@ namespace NActors {
 
             if (rdmaCtx) {
                 if (ICq::TPtr cqPtr = CreateRdmaCq(rdmaCtx)) {
-                    LOG_TRACE_IC("ICRDMA", "Got CQ handle at: %p", (void*)cqPtr.get());
-                    Rdma.Qp.reset(new NInterconnect::NRdma::TQueuePair);
-                    int err = Rdma.Qp->Init(rdmaCtx, cqPtr.get(), 1024); //TODO: move in to settings
-                    if (err) {
-                        LOG_ERROR_IC("ICRDMA", "Unable to initialize QP, no more attempt to use RDMA on this session");
-                        Rdma.Qp.reset();
+                    LOG_TRACE_IC("ICRDMA", "Got CQ handle at: %p", static_cast<void*>(cqPtr.get()));
+
+                    const TMonotonic now = TActivationContext::Monotonic();
+                    const TMonotonic qpCacheDeadline = now + (Deadline - now) / 2;
+                    for (;;) {
+                        ICq::TGetQpResult result = cqPtr->GetQp(GetActorContext());
+                        if (auto* qp = std::get_if<TQueuePair::TPtr>(&result)) {
+                            Rdma.Qp = std::move(*qp);
+                            Rdma.Cq = std::move(cqPtr);
+                            break;
+                        }
+
+                        if (std::holds_alternative<ICq::TQpCacheEmpty>(result)) {
+                            auto ev = WaitForSpecificEvent<TEvQpCacheReady, TEvQpCacheNoResources, TEvQpCacheError>(
+                                "WaitRdmaQpCache", qpCacheDeadline);
+                            if (!ev) {
+                                LOG_WARN_IC("ICRDMA",
+                                    "Timed out waiting for RDMA QP cache, continue handshake without RDMA");
+                                RunDelayedRdmaHandshake = true;
+                                break;
+                            }
+                            if (ev->GetTypeRewrite() == TEvQpCacheReady::EventType) {
+                                // The notification does not reserve a QP for this handshake.
+                                // Retry because another consumer may have taken it already.
+                                continue;
+                            }
+                            if (ev->GetTypeRewrite() == TEvQpCacheNoResources::EventType) {
+                                LOG_WARN_IC("ICRDMA",
+                                    "Unable to fill RDMA QP cache due to temporary resource exhaustion");
+                            } else {
+                                Y_ABORT_UNLESS(ev->GetTypeRewrite() == TEvQpCacheError::EventType);
+                                LOG_ERROR_IC("ICRDMA", "Unable to get QP due to RDMA QP cache error");
+                            }
+                        } else if (std::holds_alternative<ICq::TQpNoResources>(result)) {
+                            LOG_WARN_IC("ICRDMA",
+                                "Unable to get QP due to temporary RDMA resource exhaustion");
+                        } else {
+                            Y_ABORT_UNLESS(std::holds_alternative<ICq::TQpCacheError>(result));
+                            LOG_ERROR_IC("ICRDMA", "Unable to get QP due to RDMA QP cache error");
+                        }
+
                         RunDelayedRdmaHandshake = true;
-                    } else {
-                        Rdma.Cq = cqPtr;
+                        break;
                     }
                 } else {
                     LOG_ERROR_IC("ICRDMA", "Unable to get CQ handle, no more attempt to use RDMA on this session");

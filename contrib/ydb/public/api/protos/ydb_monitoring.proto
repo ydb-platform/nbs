@@ -164,6 +164,11 @@ message LocationComputeTablet {
     uint32 count = 3;
 }
 
+message LocationComputeSchema {
+    string type = 1;
+    string path = 2;
+}
+
 message LocationStateStorage {
     uint32 ring = 1;
     LocationNode node = 2;
@@ -173,6 +178,7 @@ message LocationCompute {
     LocationNode node = 1;
     LocationComputePool pool = 2;
     LocationComputeTablet tablet = 3;
+    LocationComputeSchema schema = 4;
     LocationStateStorage state_storage = 6;
 }
 

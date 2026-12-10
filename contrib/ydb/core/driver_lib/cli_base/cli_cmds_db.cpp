@@ -1273,7 +1273,7 @@ public:
 class TClientCommandSchemaUserAttribute: public TClientCommandTree {
 public:
     TClientCommandSchemaUserAttribute()
-        : TClientCommandTree("attribute", { "user-attribute", "ua" }, "User attribute operations")
+        : TClientCommandTree("user-attribute", { "ua" }, "User attribute operations")
     {
         AddCommand(std::make_unique<TClientCommandSchemaUserAttributeGet>());
         AddCommand(std::make_unique<TClientCommandSchemaUserAttributeSet>());
