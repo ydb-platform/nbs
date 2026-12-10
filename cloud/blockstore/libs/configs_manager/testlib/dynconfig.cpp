@@ -49,7 +49,7 @@ IBlockstoreConfigMutablePtr TTestBlockstoreConfigProvider::BuildPublication()
     const auto storageConfig = config->GetStorageConfig();
 
     StorageConfig->SetRwStorageAndFeaturesConfig(
-        storageConfig->GetStorageConfigProto(),
+        *storageConfig->GetStorageConfigProto(),
         storageConfig->GetFeaturesConfig());
 
     return config;

@@ -2029,11 +2029,9 @@ Y_UNIT_TEST_SUITE(TServiceCreateVolumeTest)
                         TEvSSProxy::EvDescribeVolumeResponse &&
                     !configUpdated)
                 {
-                    auto newConfig =
-                        std::make_shared<NProto::TStorageServiceConfig>(
-                            *storageConfig->GetStorageConfigProto());
+                    auto newConfig = *storageConfig->GetStorageConfigProto();
                     newConfig
-                        ->SetRootKmsEncryptionForDiskRegistryBasedDisksEnabled(
+                        .SetRootKmsEncryptionForDiskRegistryBasedDisksEnabled(
                             false);
                     storageConfig->SetRwStorageAndFeaturesConfig(
                         std::move(newConfig),
@@ -2079,7 +2077,7 @@ Y_UNIT_TEST_SUITE(TServiceCreateVolumeTest)
             NCloud::NProto::STORAGE_MEDIA_HDD);
         auto description = service.DescribeVolume("after-update");
         const auto& volume = description->Record.GetVolume();
-        UNIT_ASSERT_VALUES_EQUAL(
+        UNIT_ASSERT_EQUAL(
             NCloud::NProto::STORAGE_MEDIA_HDD,
             volume.GetStorageMediaKind());
         UNIT_ASSERT_EQUAL(

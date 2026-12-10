@@ -52,7 +52,7 @@ void ApplyStorageConfig(
 {
     const auto& storageConfig = config.GetStorageConfig();
     liveStorageConfig.SetRwStorageAndFeaturesConfig(
-        storageConfig->GetStorageConfigProto(),
+        *storageConfig->GetStorageConfigProto(),
         storageConfig->GetFeaturesConfig());
 }
 
@@ -344,16 +344,15 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         const auto config = startup.Config;
 
         // Apply new Storage values and Features to the live configuration.
-        auto storage = std::make_shared<NProto::TStorageServiceConfig>(
-            *config->GetStorageConfig()->GetStorageConfigProto());
-        storage->SetWriteBlobThreshold(200);
-        storage->SetMaxMigrationBandwidth(250);
+        auto storage = *config->GetStorageConfig()->GetStorageConfigProto();
+        storage.SetWriteBlobThreshold(200);
+        storage.SetMaxMigrationBandwidth(250);
         NCloud::NProto::TFeaturesConfig features;
         auto* feature = features.AddFeatures();
         feature->SetName("UseRdma");
         feature->MutableWhitelist()->AddEntityIds("updated");
         startup.StorageConfig->SetRwStorageAndFeaturesConfig(
-            storage,
+            std::move(storage),
             std::make_shared<NFeatures::TFeaturesConfig>(features));
 
         // Apply an ICB override and assemble the Effective configuration.

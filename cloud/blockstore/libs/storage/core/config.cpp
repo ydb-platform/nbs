@@ -42,7 +42,7 @@ resumes reading the raw value; it does not clamp the value returned by a getter.
 #include <util/generic/size_literals.h>
 #include <util/generic/store_policy.h>
 #include <util/string/builder.h>
-#include <util/system/mutex.h>
+#include <util/system/guard.h>
 #include <util/system/spinlock.h>
 
 #include <google/protobuf/descriptor.h>
@@ -1306,7 +1306,7 @@ public:
 private:
     // Lock protecting updates and access to the raw configuration pointer.
     mutable TAdaptiveLock ConfigLock;
-    // RW proto, copied from the input with all fields preserved.
+    // RW proto, with all input fields preserved.
     // Readers can retain previous versions returned by Get().
     TStorageServiceConfigPtr Config;
 
@@ -1322,15 +1322,17 @@ TRwStorageConfig::TRwStorageConfig(TStorageServiceConfigPtr config)
 
 void TRwStorageConfig::Set(TStorageServiceConfigPtr config)
 {
-    TGuard guard(ConfigLock);
-    Config = std::move(config);
-    StoreRawValues(*Config);
+    with_lock (ConfigLock) {
+        Config = std::move(config);
+        StoreRawValues(*Config);
+    }
 }
 
 TStorageServiceConfigPtr TRwStorageConfig::Get() const
 {
-    TGuard guard(ConfigLock);
-    return Config;
+    with_lock (ConfigLock) {
+        return Config;
+    }
 }
 
 void TRwStorageConfig::StoreRawValues(
@@ -1362,7 +1364,7 @@ struct TStorageConfigControls::TImpl
 {
     // Registration-state lock. It serializes the first registration and
     // protects RegisteredBoard.
-    TMutex RegistrationLock;
+    TAdaptiveLock RegistrationLock;
 
     // Non-owning address of the registered board. It is null before Register(),
     // then remains equal to that board for the lifetime of this control set.
@@ -1433,7 +1435,7 @@ TStorageConfigControls::~TStorageConfigControls() = default;
 
 void TStorageConfigControls::Register(TControlBoard& controlBoard)
 {
-    TGuard<TMutex> guard(Impl->RegistrationLock);
+    TGuard<TAdaptiveLock> guard(Impl->RegistrationLock);
 
     // Another board could replace wrappers with controls registered under the
     // same names there, so this control set remains bound to its first board.
@@ -1517,17 +1519,20 @@ TStorageConfigControls::GetOverrideInfo(TStringBuf name) const
 
 struct TStorageConfig::TImpl
 {
+    // Lock serializing updates of:
+    //  - RwConfig
+    //  - Features
+    //  - ConsistentConfig
+    TAdaptiveLock UpdateLock;
     // Construction-time proto used by RO getters throughout this lifetime.
     TStorageServiceConfigPtr RoConfig;
-    // RW config containing atomic raw values and a copy of the input proto.
+    // RW config containing atomic raw values and the input proto.
     std::unique_ptr<TRwStorageConfig> RwConfig;
     // Latest feature rules.
     THotSwap<TFeaturesConfigHolder> Features;
     // ICB controls, or nullptr if ICB is disabled.
     // May be shared between several TStorageConfig instances.
     TStorageConfigControlsPtr Controls;
-    // Lock serializing partial and joint subconfigs updates.
-    TAdaptiveLock UpdateLock;
     // Prepared consistent configuration; empty within a consistent
     // configuration itself.
     THotSwap<TStorageConfigHolder> ConsistentConfig;
@@ -1659,9 +1664,9 @@ TStorageConfig::TStorageConfig(std::unique_ptr<TImpl> impl)
 
 TStorageConfig::TStorageConfig(
     const TStorageConfig& other,
-    TStorageServiceConfigPtr storageServiceConfig)
+    NProto::TStorageServiceConfig storageServiceConfig)
     : TStorageConfig(
-          *storageServiceConfig,
+          std::move(storageServiceConfig),
           other.GetFeaturesConfig(),
           other.GetControls())
 {}
@@ -1713,8 +1718,9 @@ void TStorageConfig::UpdateControlsDefaults() const
 void TStorageConfig::SetFeaturesConfig(
     NFeatures::TFeaturesConfigPtr featuresConfig)
 {
-    TGuard guard(Impl->UpdateLock);
-    Impl->Update(Impl->RwConfig->Get(), std::move(featuresConfig));
+    with_lock (Impl->UpdateLock) {
+        Impl->Update(Impl->RwConfig->Get(), std::move(featuresConfig));
+    }
 }
 
 NFeatures::TFeaturesConfigPtr TStorageConfig::GetFeaturesConfig() const
@@ -1724,20 +1730,26 @@ NFeatures::TFeaturesConfigPtr TStorageConfig::GetFeaturesConfig() const
     return *featuresHolder->Ptr();
 }
 
-void TStorageConfig::SetRwStorageConfig(TStorageServiceConfigPtr config)
+void TStorageConfig::SetRwStorageConfig(NProto::TStorageServiceConfig config)
 {
-    config = std::make_shared<const NProto::TStorageServiceConfig>(*config);
-    TGuard guard(Impl->UpdateLock);
-    Impl->Update(std::move(config), GetFeaturesConfig());
+    auto rwConfig = std::make_shared<const NProto::TStorageServiceConfig>(
+        std::move(config));
+
+    with_lock (Impl->UpdateLock) {
+        Impl->Update(std::move(rwConfig), GetFeaturesConfig());
+    }
 }
 
 void TStorageConfig::SetRwStorageAndFeaturesConfig(
-    TStorageServiceConfigPtr config,
+    NProto::TStorageServiceConfig config,
     NFeatures::TFeaturesConfigPtr featuresConfig)
 {
-    config = std::make_shared<const NProto::TStorageServiceConfig>(*config);
-    TGuard guard(Impl->UpdateLock);
-    Impl->Update(std::move(config), std::move(featuresConfig));
+    auto rwConfig = std::make_shared<const NProto::TStorageServiceConfig>(
+        std::move(config));
+
+    with_lock (Impl->UpdateLock) {
+        Impl->Update(std::move(rwConfig), std::move(featuresConfig));
+    }
 }
 
 TStorageConfigPtr TStorageConfig::GetConsistentConfig() const
@@ -1903,8 +1915,7 @@ TStorageConfigPtr TStorageConfig::Merge(
 
     return std::make_shared<TStorageConfig>(
         *consistentConfig,
-        std::make_shared<const NProto::TStorageServiceConfig>(
-            std::move(patchedConfigProto)));
+        std::move(patchedConfigProto));
 }
 
 ui64 GetAllocationUnit(

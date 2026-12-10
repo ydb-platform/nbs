@@ -780,10 +780,9 @@ root_kms: {address: kms}
             controls);
 
         // Keep construction-time RO values when copying updated RW values.
-        auto updatedStorage = std::make_shared<NProto::TStorageServiceConfig>(
-            config.GetStorageService());
-        updatedStorage->SetSchemeShardDir("/ignored");
-        updatedStorage->SetWriteBlobThreshold(150);
+        auto updatedStorage = config.GetStorageService();
+        updatedStorage.SetSchemeShardDir("/ignored");
+        updatedStorage.SetWriteBlobThreshold(150);
         storage->SetRwStorageConfig(std::move(updatedStorage));
 
         config.MutableStorageService()->SetWriteBlobThreshold(300);

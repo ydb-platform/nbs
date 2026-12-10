@@ -208,16 +208,18 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
             UNIT_ASSERT(patched->IsUseRdmaFeatureEnabled({}, {}, "disk"));
         }
 
-        // TStorageConfig(const TStorageConfig&, TStorageServiceConfigPtr)
+        // TStorageConfig(const TStorageConfig&, NProto::TStorageServiceConfig)
         // Check replacement values, inherited Features and shared controls.
         {
             const TStorageConfig initialConfig(initialProto, featuresConfig);
 
-            auto replacementProto = std::make_shared<TStorageProto>();
-            replacementProto->SetSchemeShardDir("/replacement");
-            replacementProto->SetWriteBlobThreshold(400);
+            TStorageProto replacementProto;
+            replacementProto.SetSchemeShardDir("/replacement");
+            replacementProto.SetWriteBlobThreshold(400);
 
-            const TStorageConfig config(initialConfig, replacementProto);
+            const TStorageConfig config(
+                initialConfig,
+                std::move(replacementProto));
 
             UNIT_ASSERT_VALUES_EQUAL(
                 "/replacement",
@@ -242,11 +244,11 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         {
             TStorageConfig initialConfig(initialProto, featuresConfig);
 
-            auto updatedRwProto = std::make_shared<TStorageProto>();
-            updatedRwProto->SetSchemeShardDir("/updated-rw");
-            updatedRwProto->SetWriteBlobThreshold(200);
+            TStorageProto updatedRwProto;
+            updatedRwProto.SetSchemeShardDir("/updated-rw");
+            updatedRwProto.SetWriteBlobThreshold(200);
 
-            initialConfig.SetRwStorageConfig(updatedRwProto);
+            initialConfig.SetRwStorageConfig(std::move(updatedRwProto));
 
             const TStorageConfig config(initialConfig);
 
@@ -280,20 +282,22 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         }
     }
 
-    // Verify that construction copies both RO and RW fields from a shared proto.
+    // Verify that construction copies both RO and RW fields from the input
+    // proto.
     Y_UNIT_TEST(ShouldCopyInputProtoOnConstruction)
     {
         // Create a configuration while retaining mutable access to its input.
         const TStorageConfig source({}, nullptr);
-        auto proto = std::make_shared<TStorageProto>();
-        proto->SetWriteBlobThreshold(100);
-        proto->SetSchemeShardDir("/initial");
+        TStorageProto proto;
+        proto.SetWriteBlobThreshold(100);
+        proto.SetSchemeShardDir("/initial");
         const TStorageConfig config(source, proto);
         const auto retained = config.GetRwStorageConfigProto();
 
-        // Change the input and keep both getters and the stored proto unchanged.
-        proto->SetWriteBlobThreshold(200);
-        proto->SetSchemeShardDir("/changed");
+        // Change the input and keep both getters and the stored proto
+        // unchanged.
+        proto.SetWriteBlobThreshold(200);
+        proto.SetSchemeShardDir("/changed");
         UNIT_ASSERT_VALUES_EQUAL(100, config.GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL("/initial", config.GetSchemeShardDir());
         UNIT_ASSERT_VALUES_EQUAL(100, retained->GetWriteBlobThreshold());
@@ -312,10 +316,10 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         TStorageConfig initialConfig(initialProto, nullptr);
 
         // Omit that RO field from the RW proto used to construct the copy.
-        auto updatedRwProto = std::make_shared<TStorageProto>();
-        updatedRwProto->SetWriteBlobThreshold(200);
+        TStorageProto updatedRwProto;
+        updatedRwProto.SetWriteBlobThreshold(200);
 
-        initialConfig.SetRwStorageConfig(updatedRwProto);
+        initialConfig.SetRwStorageConfig(std::move(updatedRwProto));
 
         const TStorageConfig copiedConfig(initialConfig);
 
@@ -346,12 +350,12 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
         const auto initialRwProto = config.GetRwStorageConfigProto();
 
-        auto updatedRwProto = std::make_shared<TStorageProto>();
-        updatedRwProto->SetNonReplicatedAgentTimeoutGrowthFactor(2.75);
-        updatedRwProto->SetMaxReadWriteRangeSize(Max<ui64>());
-        updatedRwProto->SetHiveLockExpireTimeout(123);
+        TStorageProto updatedRwProto;
+        updatedRwProto.SetNonReplicatedAgentTimeoutGrowthFactor(2.75);
+        updatedRwProto.SetMaxReadWriteRangeSize(Max<ui64>());
+        updatedRwProto.SetHiveLockExpireTimeout(123);
 
-        config.SetRwStorageConfig(updatedRwProto);
+        config.SetRwStorageConfig(std::move(updatedRwProto));
 
         // Preserve fractional doubles, full unsigned values and duration units.
         UNIT_ASSERT_VALUES_EQUAL(
@@ -369,7 +373,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT(!initialRwProto->HasMaxReadWriteRangeSize());
 
         // Restore compiled defaults by replacing all RW fields with absence.
-        config.SetRwStorageConfig(initialRwProto);
+        config.SetRwStorageConfig(*initialRwProto);
 
         const TStorageConfig defaults({}, nullptr);
 
@@ -389,27 +393,29 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
             !config.GetRwStorageConfigProto()->HasMaxReadWriteRangeSize());
     }
 
-    // Verify that RW updates copy their input and preserve previously read protos.
+    // Verify that RW updates copy their input and preserve previously read
+    // protos.
     Y_UNIT_TEST(ShouldCopyInputProtoOnRwUpdate)
     {
         // Apply an update while retaining mutable access to its input.
         TStorageConfig config({}, nullptr);
-        auto proto = std::make_shared<TStorageProto>();
-        proto->SetWriteBlobThreshold(100);
+        TStorageProto proto;
+        proto.SetWriteBlobThreshold(100);
         config.SetRwStorageConfig(proto);
         const auto retained = config.GetRwStorageConfigProto();
 
         // Keep the accepted values until the modified input is applied again.
-        proto->SetWriteBlobThreshold(200);
+        proto.SetWriteBlobThreshold(200);
         UNIT_ASSERT_VALUES_EQUAL(100, config.GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             100,
             config.GetRwStorageConfigProto()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(100, retained->GetWriteBlobThreshold());
 
-        // Reuse and then clear the input without changing either stored version.
+        // Reuse and then clear the input without changing either stored
+        // version.
         config.SetRwStorageConfig(proto);
-        proto->Clear();
+        proto.Clear();
         UNIT_ASSERT_VALUES_EQUAL(200, config.GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             200,
@@ -429,9 +435,9 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         const auto rwProto = config.GetRwStorageConfigProto();
 
         // Supply a different RO value and omit the RW field in the new input.
-        auto update = std::make_shared<TStorageProto>();
-        update->SetSchemeShardDir("/updated");
-        config.SetRwStorageConfig(update);
+        TStorageProto update;
+        update.SetSchemeShardDir("/updated");
+        config.SetRwStorageConfig(std::move(update));
 
         // Keep the initial RO proto and its original RW field unchanged.
         UNIT_ASSERT_VALUES_EQUAL(
@@ -474,10 +480,12 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
             nullptr,
             initialConfig.GetControls());
 
-        auto replacementProto = std::make_shared<TStorageProto>();
-        replacementProto->SetWriteBlobThreshold(400);
+        TStorageProto replacementProto;
+        replacementProto.SetWriteBlobThreshold(400);
 
-        TStorageConfig configWithNewProto(initialConfig, replacementProto);
+        TStorageConfig configWithNewProto(
+            initialConfig,
+            std::move(replacementProto));
 
         TStorageConfig copiedConfig(initialConfig);
         const TVector<TStorageConfig*> configs = {
@@ -490,10 +498,10 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         // Update each instance and keep every other instance's values
         // unchanged.
         for (ui32 i = 0; i != configs.size(); ++i) {
-            auto updatedRwProto = std::make_shared<TStorageProto>();
-            updatedRwProto->SetWriteBlobThreshold(1000 + i);
+            TStorageProto updatedRwProto;
+            updatedRwProto.SetWriteBlobThreshold(1000 + i);
 
-            configs[i]->SetRwStorageConfig(updatedRwProto);
+            configs[i]->SetRwStorageConfig(std::move(updatedRwProto));
 
             expectedValues[i] = 1000 + i;
 
@@ -531,10 +539,10 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
             roProto = config.GetRoStorageConfigProto();
             initialRwProto = config.GetRwStorageConfigProto();
 
-            auto replacementProto = std::make_shared<TStorageProto>();
-            replacementProto->SetWriteBlobThreshold(200);
+            TStorageProto replacementProto;
+            replacementProto.SetWriteBlobThreshold(200);
 
-            config.SetRwStorageConfig(replacementProto);
+            config.SetRwStorageConfig(std::move(replacementProto));
 
             rwProto = config.GetRwStorageConfigProto();
         }
@@ -561,9 +569,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         // Give the original and its copies the same initial feature rules.
         TStorageConfig original({}, MakeRdmaFeaturesConfig("initial"));
         TStorageConfig copy(original);
-        TStorageConfig copyWithNewProto(
-            original,
-            std::make_shared<TStorageProto>());
+        TStorageConfig copyWithNewProto(original, TStorageProto{});
         UNIT_ASSERT_EQUAL(
             original.GetFeaturesConfig(),
             copy.GetFeaturesConfig());
@@ -600,11 +606,11 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         TStorageConfig copiedConfig(initialConfig);
 
         // Change RW values without clearing the existing feature rules.
-        auto updatedRwProto = std::make_shared<TStorageProto>();
-        updatedRwProto->SetSchemeShardDir("/updated-rw");
-        updatedRwProto->SetWriteBlobThreshold(200);
+        TStorageProto updatedRwProto;
+        updatedRwProto.SetSchemeShardDir("/updated-rw");
+        updatedRwProto.SetWriteBlobThreshold(200);
 
-        initialConfig.SetRwStorageConfig(updatedRwProto);
+        initialConfig.SetRwStorageConfig(std::move(updatedRwProto));
 
         for (const auto* config: {&initialConfig, &copiedConfig}) {
             UNIT_ASSERT(config->IsUseRdmaFeatureEnabled({}, {}, "initial"));
@@ -661,11 +667,11 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT_EQUAL(config.GetControls(), first->GetControls());
 
         // Publish both new parts while keeping construction-time RO values.
-        auto update = std::make_shared<TStorageProto>();
-        update->SetSchemeShardDir("/ignored");
-        update->SetWriteBlobThreshold(200);
+        TStorageProto update;
+        update.SetSchemeShardDir("/ignored");
+        update.SetWriteBlobThreshold(200);
         config.SetRwStorageAndFeaturesConfig(
-            update,
+            std::move(update),
             MakeRdmaFeaturesConfig("updated"));
         const auto second = config.GetConsistentConfig();
         UNIT_ASSERT(second != first);
@@ -696,9 +702,9 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         const auto first = config.GetStorageConfigProto();
 
         // Ignore incoming RO, preserve explicit zero and clear absent RW.
-        auto update = std::make_shared<TStorageProto>();
-        update->SetSchemeShardDir("/ignored");
-        update->SetWriteBlobThreshold(0);
+        TStorageProto update;
+        update.SetSchemeShardDir("/ignored");
+        update.SetWriteBlobThreshold(0);
         config.SetRwStorageConfig(update);
         const auto second = config.GetStorageConfigProto();
         UNIT_ASSERT_VALUES_EQUAL("/initial", second->GetSchemeShardDir());
@@ -717,7 +723,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT_EQUAL(second, consistent->GetStorageConfigProto());
 
         // Check that later input changes do not affect the configuration.
-        update->SetWriteBlobThreshold(300);
+        update.SetWriteBlobThreshold(300);
         UNIT_ASSERT_VALUES_EQUAL(0, config.GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(0, second->GetWriteBlobThreshold());
     }
@@ -1372,13 +1378,12 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
                         previousValue));
 
                     if (useReplacementProto) {
-                        auto replacementProto =
-                            std::make_shared<TStorageProto>(initialProto);
-                        replacementProto->SetWriteBlobThreshold(
+                        auto replacementProto = initialProto;
+                        replacementProto.SetWriteBlobThreshold(
                             expectedRawValue);
                         copiedConfig = std::make_shared<TStorageConfig>(
                             originalConfig,
-                            replacementProto);
+                            std::move(replacementProto));
                     } else {
                         copiedConfig =
                             std::make_shared<TStorageConfig>(originalConfig);
@@ -1471,11 +1476,11 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
         // Replace RW data without changing the existing ICB default or
         // override.
-        auto updatedRwProto = std::make_shared<TStorageProto>();
-        updatedRwProto->SetSchemeShardDir("/updated-rw");
-        updatedRwProto->SetWriteBlobThreshold(200);
+        TStorageProto updatedRwProto;
+        updatedRwProto.SetSchemeShardDir("/updated-rw");
+        updatedRwProto.SetWriteBlobThreshold(200);
 
-        config.SetRwStorageConfig(updatedRwProto);
+        config.SetRwStorageConfig(std::move(updatedRwProto));
 
         UNIT_ASSERT_VALUES_EQUAL(100, threshold.GetDefault());
 
@@ -1503,7 +1508,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
             400,
             previousValue));
 
-        config.SetRwStorageConfig(std::make_shared<TStorageProto>());
+        config.SetRwStorageConfig({});
 
         UNIT_ASSERT_VALUES_EQUAL(200, threshold.GetDefault());
 
@@ -1538,9 +1543,9 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
             std::make_shared<NFeatures::TFeaturesConfig>());
 
         // Ignore an incoming RO change while accepting the new RW value.
-        auto updatedRwProto = std::make_shared<TStorageProto>(globalConfigProto);
-        updatedRwProto->SetSchemeShardDir("/ignored");
-        updatedRwProto->SetMaxMigrationIoDepth(8);
+        auto updatedRwProto = globalConfigProto;
+        updatedRwProto.SetSchemeShardDir("/ignored");
+        updatedRwProto.SetMaxMigrationIoDepth(8);
         globalConfig->SetRwStorageConfig(updatedRwProto);
 
         // Override one RW field without changing the other current values.
@@ -1554,7 +1559,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
             config->GetMaxMigrationBandwidth());
 
         UNIT_ASSERT_VALUES_EQUAL(
-            updatedRwProto->GetMaxMigrationIoDepth(),
+            updatedRwProto.GetMaxMigrationIoDepth(),
             config->GetMaxMigrationIoDepth());
 
         UNIT_ASSERT_VALUES_EQUAL("/initial", config->GetSchemeShardDir());
@@ -1593,12 +1598,12 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
         TStorageConfig config(initialProto, nullptr);
 
-        auto updatedRwProto = std::make_shared<TStorageProto>(initialProto);
-        updatedRwProto->SetSchemeShardDir("/updated-rw");
-        updatedRwProto->SetMaxMigrationIoDepth(1);
-        updatedRwProto->SetExpectedDiskAgentSize(100);
+        auto updatedRwProto = initialProto;
+        updatedRwProto.SetSchemeShardDir("/updated-rw");
+        updatedRwProto.SetMaxMigrationIoDepth(1);
+        updatedRwProto.SetExpectedDiskAgentSize(100);
 
-        config.SetRwStorageConfig(updatedRwProto);
+        config.SetRwStorageConfig(std::move(updatedRwProto));
 
         const auto roProto = *config.GetRoStorageConfigProto();
 
@@ -1891,12 +1896,12 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
         TStorageConfig config(initialProto, nullptr);
 
-        auto updatedRwProto = std::make_shared<TStorageProto>();
-        updatedRwProto->SetSchemeShardDir("/updated-rw");
-        updatedRwProto->SetWriteBlobThreshold(200);
-        updatedRwProto->SetMaxMigrationBandwidth(0);
+        TStorageProto updatedRwProto;
+        updatedRwProto.SetSchemeShardDir("/updated-rw");
+        updatedRwProto.SetWriteBlobThreshold(200);
+        updatedRwProto.SetMaxMigrationBandwidth(0);
 
-        config.SetRwStorageConfig(updatedRwProto);
+        config.SetRwStorageConfig(std::move(updatedRwProto));
 
         NKikimr::TControlBoard board;
         config.GetControls()->Register(board);
