@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/golang/protobuf/proto"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	grpc_codes "google.golang.org/grpc/codes"
@@ -18,52 +19,23 @@ import (
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
-	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Runs a preparation as the task storage does: an error of the preparation
-// rolls the transaction back and is returned.
-type preparingExecutionContext struct {
-	*tasks_mocks.ExecutionContextMock
-}
-
-func (c *preparingExecutionContext) SaveStateWithPreparation(
-	ctx context.Context,
-	preparation func(context.Context, *persistence.Transaction) error,
-) error {
-
-	return preparation(ctx, nil)
-}
-
-func (c *preparingExecutionContext) FinishWithPreparation(
-	ctx context.Context,
-	preparation func(context.Context, *persistence.Transaction) error,
-) error {
-
-	return preparation(ctx, nil)
-}
-
-func (c *preparingExecutionContext) FinishCancellationWithPreparation(
-	ctx context.Context,
-	preparation func(context.Context, *persistence.Transaction) error,
-) error {
-
-	return preparation(ctx, nil)
-}
-
+// The task holds the image whatever the config says: the mode comes from
+// the state.
 func newHoldingExportImageTask(
 	scheduler tasks.Scheduler,
 	storage resources.Storage,
 	state *protos.ExportImageTaskState,
 ) (*exportImageTask, tasks.Task) {
 
-	hold := true
+	state.HoldResource = true
 	task := &exportImageTask{
 		scheduler: scheduler,
 		storage:   storage,
-		config:    &server_config.ExportConfig{HoldResource: &hold},
+		config:    &server_config.ExportConfig{},
 		request: &api.ExportImageRequest{
 			ImageId:  "image",
 			FolderId: "folder",
@@ -78,6 +50,8 @@ func newHoldingExportImageTask(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// A new task takes the mode from the config. A task with a saved state keeps
+// its mode when the config changes.
 func TestExportImageKeepsHoldModeOfStartedTask(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -86,13 +60,11 @@ func TestExportImageKeepsHoldModeOfStartedTask(t *testing.T) {
 		holds  bool
 	}{
 		{
-			name:  "new task without hold",
-			state: &protos.ExportImageTaskState{},
+			name: "new task without hold",
 		},
 		{
 			name:   "new task with hold",
 			config: true,
-			state:  &protos.ExportImageTaskState{},
 			holds:  true,
 		},
 		{
@@ -112,12 +84,22 @@ func TestExportImageKeepsHoldModeOfStartedTask(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var state []byte
+			if tc.state != nil {
+				var err error
+				state, err = proto.Marshal(tc.state)
+				require.NoError(t, err)
+			}
+
 			task := &exportImageTask{
 				config: &server_config.ExportConfig{HoldResource: &tc.config},
-				state:  tc.state,
 			}
-			require.Equal(t, tc.holds, task.holdsResource())
-			require.Equal(t, tc.holds, task.state.HoldResource)
+			require.NoError(t, task.Load(nil, state))
+
+			hold := &imageExportHold{task: task}
+			require.Equal(t, tc.holds, hold.IsExclusive())
+			// The export keeps the retry limit in both modes.
+			require.False(t, hold.IgnoreRetryLimit())
 		})
 	}
 }
@@ -128,9 +110,7 @@ func TestExportImageHoldsImageUntilTaskEnds(t *testing.T) {
 	})
 	storage := resources_mocks.NewStorageMock()
 	scheduler := tasks_mocks.NewSchedulerMock()
-	execCtx := &preparingExecutionContext{
-		ExecutionContextMock: tasks_mocks.NewExecutionContextMock(),
-	}
+	execCtx := tasks_mocks.NewPreparingExecutionContextMock()
 	task, wrapped := newHoldingExportImageTask(
 		scheduler,
 		storage,
@@ -221,9 +201,7 @@ func TestExportImageHoldErrorsArePublic(t *testing.T) {
 		t.Run(tc.message, func(t *testing.T) {
 			ctx := context.Background()
 			storage := resources_mocks.NewStorageMock()
-			execCtx := &preparingExecutionContext{
-				ExecutionContextMock: tasks_mocks.NewExecutionContextMock(),
-			}
+			execCtx := tasks_mocks.NewPreparingExecutionContextMock()
 			_, wrapped := newHoldingExportImageTask(
 				nil,
 				storage,
@@ -260,9 +238,7 @@ func TestExportImageReleasesImageAfterCopyEnds(t *testing.T) {
 	ctx := context.Background()
 	storage := resources_mocks.NewStorageMock()
 	scheduler := tasks_mocks.NewSchedulerMock()
-	execCtx := &preparingExecutionContext{
-		ExecutionContextMock: tasks_mocks.NewExecutionContextMock(),
-	}
+	execCtx := tasks_mocks.NewPreparingExecutionContextMock()
 	_, wrapped := newHoldingExportImageTask(
 		scheduler,
 		storage,

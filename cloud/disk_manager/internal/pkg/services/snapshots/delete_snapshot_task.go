@@ -9,6 +9,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/snapshots/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
@@ -84,7 +85,17 @@ func (t *deleteSnapshotTask) deleteSnapshot(
 		return err
 	}
 
-	return t.storage.SnapshotDeleted(ctx, t.request.SnapshotId, time.Now())
+	return common.FinishDeletionCancellingExport(
+		ctx,
+		t.scheduler,
+		func() error {
+			return t.storage.SnapshotDeleted(
+				ctx,
+				t.request.SnapshotId,
+				time.Now(),
+			)
+		},
+	)
 }
 
 func (t *deleteSnapshotTask) Run(

@@ -8,11 +8,9 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go/aws/awserr"
-	grpc_codes "google.golang.org/grpc/codes"
-	grpc_status "google.golang.org/grpc/status"
 
+	internal_common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/codes"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
@@ -47,24 +45,6 @@ func wrapSnapshotExportStageError(
 	}
 
 	return &snapshotExportStageError{err: err, stage: stage}
-}
-
-// Retain the cause for retry decisions, but never serialize it to clients.
-type snapshotExportPublicError struct {
-	err     error
-	message string
-}
-
-func (e *snapshotExportPublicError) Error() string {
-	return e.message
-}
-
-func (e *snapshotExportPublicError) Unwrap() error {
-	return e.err
-}
-
-func (e *snapshotExportPublicError) GRPCStatus() *grpc_status.Status {
-	return grpc_status.New(grpc_codes.Aborted, e.message)
 }
 
 func publicSnapshotExportError(
@@ -107,15 +87,7 @@ func publicSnapshotExportError(
 		message = fmt.Sprintf("Failed to read %v data.", resourceKind)
 	}
 
-	return errors.NewDetailedErrorFull(
-		&snapshotExportPublicError{err: err, message: message},
-		&errors.ErrorDetails{
-			Code:     codes.Aborted,
-			Message:  message,
-			Internal: false,
-		},
-		errors.IsSilent(err),
-	)
+	return internal_common.NewPublicAbortedError(err, message)
 }
 
 func snapshotExportTargetMessage(target *snapshotExportTargetError) string {

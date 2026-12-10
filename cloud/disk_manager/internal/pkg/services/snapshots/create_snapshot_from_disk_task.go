@@ -336,7 +336,17 @@ func (t *createSnapshotFromDiskTask) Cancel(
 		return err
 	}
 
-	return t.storage.SnapshotDeleted(ctx, t.request.DstSnapshotId, time.Now())
+	return common.FinishDeletionCancellingExport(
+		ctx,
+		t.scheduler,
+		func() error {
+			return t.storage.SnapshotDeleted(
+				ctx,
+				t.request.DstSnapshotId,
+				time.Now(),
+			)
+		},
+	)
 }
 
 func (t *createSnapshotFromDiskTask) GetMetadata(

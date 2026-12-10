@@ -238,12 +238,16 @@ func TestExportHoldDelaysEndOfDeletion(t *testing.T) {
 			var notReady *NotReadyForExportError
 			require.ErrorAs(t, hold("next"), &notReady)
 
+			// The deletion names the export it waits for.
 			for i := 0; i != 2; i++ {
 				err := resource.deleted(ctx, storage, "resource")
 				require.True(
 					t,
 					errors.Is(err, errors.NewInterruptExecutionError()),
 				)
+				var held *HeldForExportError
+				require.ErrorAs(t, err, &held)
+				require.Equal(t, "export", held.TaskID)
 			}
 
 			err := inTransaction(ctx, db, func(tx *persistence.Transaction) error {

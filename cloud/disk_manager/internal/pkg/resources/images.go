@@ -790,9 +790,8 @@ func (s *storageYDB) imageDeleted(
 	}
 
 	if len(state.exportTaskID) != 0 {
-		// The export stops on its own when it sees the mark. The deletion ends
-		// only after that, so that the export never reads an image created
-		// again with the same ID.
+		// The deletion ends only after the export stops, so that the export
+		// never reads an image created again with the same ID.
 		err = tx.Commit(ctx)
 		if err != nil {
 			return err
@@ -804,7 +803,10 @@ func (s *storageYDB) imageDeleted(
 			imageID,
 			state.exportTaskID,
 		)
-		return errors.NewInterruptExecutionError()
+		return &HeldForExportError{
+			ResourceID: imageID,
+			TaskID:     state.exportTaskID,
+		}
 	}
 
 	state.status = imageStatusDeleted
