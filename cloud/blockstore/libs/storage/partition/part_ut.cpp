@@ -7018,97 +7018,101 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
 
     Y_UNIT_TEST(ShouldTidyUpBelowMaintenanceThresholds)
     {
-        auto config = DefaultConfig();
-        config.SetFreshChannelWriteRequestsEnabled(true);
-        config.SetCleanupThreshold(1000);
-        config.SetCollectGarbageThreshold(1000);
-        config.SetHDDCompactionType(NProto::CT_LOAD);
-        config.SetMaxBlobsPerRangeInTidyUpMode(1);
-        config.SetHDDMaxBlobsPerRange(1000);
-        config.SetCompactionGarbageThreshold(1000);
-        config.SetCompactionRangeGarbageThreshold(1000);
-        auto runtime = PrepareTestActorRuntime(config, 1024, {}, {}, {},
-                                               EStorageAccessMode::Default,
-                                               {});
-        TPartitionClient partition(*runtime);
-        partition.WaitReady();
+        const ui32 blockedEventTypes[] = {
+            TEvPartitionPrivate::EvFlushRequest,
+            TEvPartitionCommonPrivate::EvTrimFreshLogCompleted,
+            TEvPartitionPrivate::EvCompactionRequest,
+            TEvPartitionPrivate::EvCleanupRequest,
+            TEvPartitionPrivate::EvCollectGarbageRequest};
 
-        // Leave obsolete blobs below the cleanup/GC thresholds and a small
-        // fresh write below the flush threshold before restarting for GC.
-        partition.WriteBlocks(0, 1);
-        partition.Flush();
-        partition.WriteBlocks(0, 2);
-        partition.Flush();
-        partition.WriteBlocks(1, 3);
-        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        for (const ui32 blockedEventType: blockedEventTypes) {
+            auto config = DefaultConfig();
+            config.SetFreshChannelWriteRequestsEnabled(true);
+            config.SetCleanupThreshold(1000);
+            config.SetCollectGarbageThreshold(1000);
+            config.SetHDDCompactionType(NProto::CT_LOAD);
+            config.SetMaxBlobsPerRangeInTidyUpMode(1);
+            config.SetHDDMaxBlobsPerRange(1000);
+            config.SetCompactionGarbageThreshold(1000);
+            config.SetCompactionRangeGarbageThreshold(1000);
+            auto runtime = PrepareTestActorRuntime(config, 1024, {}, {}, {},
+                                                   EStorageAccessMode::Default,
+                                                   {});
+            TPartitionClient partition(*runtime);
+            partition.WaitReady();
 
-        bool completed = false;
-        bool garbageCollected = false;
-        ui32 compactions = 0;
-        TAutoPtr<IEventHandle> trim;
-        runtime->SetEventFilter(
-            [&](auto&, auto& event)
-            {
-                if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted) {
-                    garbageCollected = true;
-                }
-                if (event->GetTypeRewrite() ==
-                    TEvPartitionCommonPrivate::EvTrimFreshLogCompleted)
+            // Leave obsolete blobs below the cleanup/GC thresholds and a small
+            // fresh write below the flush threshold before restarting for GC.
+            partition.WriteBlocks(0, 1);
+            partition.Flush();
+            partition.WriteBlocks(0, 2);
+            partition.Flush();
+            partition.WriteBlocks(1, 3);
+            runtime->DispatchEvents({}, TDuration::Seconds(1));
+
+            bool completed = false;
+            ui32 compactions = 0;
+            TAutoPtr<IEventHandle> blocked;
+            runtime->SetEventFilter(
+                [&](auto&, auto& event)
                 {
-                    trim = event.Release();
-                    return true;
-                }
-                if (event->GetTypeRewrite() ==
-                    TEvPartitionPrivate::EvCompactionRequest)
+                    if (event->GetTypeRewrite() ==
+                        TEvPartitionPrivate::EvCompactionRequest)
+                    {
+                        ++compactions;
+                    }
+                    if (event->GetTypeRewrite() ==
+                        blockedEventType)
+                    {
+                        blocked = event.Release();
+                        return true;
+                    }
+                    if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
+                        event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted)
+                    {
+                        completed = true;
+                    }
+                    return false;
+                });
+            partition.RebootTablet();
+            partition.SendToPipe(
+                std::make_unique<TEvPartition::TEvSetTidyUpPartitionMode>(true));
+            runtime->DispatchEvents({}, TDuration::Seconds(1));
+            UNIT_ASSERT_C(blocked, blockedEventType);
+            UNIT_ASSERT(!completed);
+            runtime->SetEventFilter(
+                [&](auto&, auto& event)
                 {
-                    ++compactions;
-                }
-                if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                    event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted)
-                {
-                    completed = true;
-                }
-                return false;
-            });
-        partition.RebootTablet();
-        partition.SendToPipe(
-            std::make_unique<TEvPartition::TEvSetTidyUpPartitionMode>(true));
-        runtime->DispatchEvents({}, TDuration::Seconds(1));
-        UNIT_ASSERT(trim);
-        UNIT_ASSERT(garbageCollected);
-        UNIT_ASSERT(!completed);
-        runtime->SetEventFilter(
-            [&](auto&, auto& event)
-            {
-                if (event->GetTypeRewrite() ==
-                    TEvPartitionPrivate::EvCompactionRequest)
-                {
-                    ++compactions;
-                }
-                if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                    event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted)
-                {
-                    completed = true;
-                }
-                return false;
-            });
-        runtime->Send(trim.Release());
-        TDispatchOptions options;
-        options.CustomFinalCondition = [&] { return completed; };
-        runtime->DispatchEvents(options, TDuration::Seconds(10));
-        UNIT_ASSERT(completed);
-        UNIT_ASSERT(compactions);
-        const auto response = partition.StatPartition();
-        UNIT_ASSERT_VALUES_EQUAL(
-            0, response->Record.GetStats().GetFreshBlocksCount());
-        UNIT_ASSERT_VALUES_EQUAL(
-            0, response->Record.GetStats().GetCleanupQueueBytes());
-        UNIT_ASSERT_VALUES_EQUAL(
-            0, response->Record.GetStats().GetGarbageQueueSize());
-        UNIT_ASSERT_VALUES_EQUAL(GetBlockContent(2),
-                                 GetBlockContent(partition.ReadBlocks(0)));
-        UNIT_ASSERT_VALUES_EQUAL(GetBlockContent(3),
-                                 GetBlockContent(partition.ReadBlocks(1)));
+                    if (event->GetTypeRewrite() ==
+                        TEvPartitionPrivate::EvCompactionRequest)
+                    {
+                        ++compactions;
+                    }
+                    if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
+                        event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted)
+                    {
+                        completed = true;
+                    }
+                    return false;
+                });
+            runtime->Send(blocked.Release());
+            TDispatchOptions options;
+            options.CustomFinalCondition = [&] { return completed; };
+            runtime->DispatchEvents(options, TDuration::Seconds(10));
+            UNIT_ASSERT(completed);
+            UNIT_ASSERT_C(compactions, blockedEventType);
+            const auto response = partition.StatPartition();
+            UNIT_ASSERT_VALUES_EQUAL(
+                0, response->Record.GetStats().GetFreshBlocksCount());
+            UNIT_ASSERT_VALUES_EQUAL(
+                0, response->Record.GetStats().GetCleanupQueueBytes());
+            UNIT_ASSERT_VALUES_EQUAL(
+                0, response->Record.GetStats().GetGarbageQueueSize());
+            UNIT_ASSERT_VALUES_EQUAL(GetBlockContent(2),
+                                     GetBlockContent(partition.ReadBlocks(0)));
+            UNIT_ASSERT_VALUES_EQUAL(GetBlockContent(3),
+                                     GetBlockContent(partition.ReadBlocks(1)));
+        }
     }
 
     Y_UNIT_TEST(ShouldRespectMaxBlobsPerRangeInTidyUpMode)

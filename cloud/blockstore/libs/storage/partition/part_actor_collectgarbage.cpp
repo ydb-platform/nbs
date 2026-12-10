@@ -599,7 +599,8 @@ void TPartitionActor::EnqueueCollectGarbageIfNeeded(const TActorContext& ctx)
         if (pendingBlobs < GetCollectGarbageThreshold() &&
             State->GetStartupGcExecuted())
         {
-            // not ready
+            // Nothing left to collect.
+            ReportNoGarbageToCollect();
             return;
         }
     }

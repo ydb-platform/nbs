@@ -119,7 +119,8 @@ void TPartitionActor::EnqueueTrimFreshLogIfNeeded(const TActorContext& ctx)
     if (ChooseTrimFreshLogKind(ctx, SharedState->GetFreshTrimSnapshot()) ==
         ETrimFreshLogKind::None)
     {
-        // not ready
+        // Nothing left to trim.
+        ReportNothingToTrimFreshLog();
         return;
     }
 
