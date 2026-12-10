@@ -4,6 +4,35 @@
 
 namespace NCloud::NFastShard {
 
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+NProto::TError ValidateIds(
+    const NFileStore::NProto::TCreateSessionInternalRequest& request)
+{
+    const auto& clientId = request.GetHeaders().GetClientId();
+    const auto& sessionId = request.GetHeaders().GetSessionId();
+
+    auto error = TSessionTable::ValidateClientId(clientId);
+    if (HasError(error)) {
+        return error;
+    }
+
+    if (request.GetRestoreClientSession() && !sessionId) {
+        //
+        // A restore may come without a session id: the client asks for the
+        // session it has, whatever its id is.
+        //
+
+        return {};
+    }
+
+    return TSessionTable::ValidateSessionId(sessionId);
+}
+
+}   // namespace
+
 ////////////////////////////////////////////////////////////////////////////////
 
 NFileStore::NProto::TCreateSessionInternalResponse
@@ -17,9 +46,7 @@ THashTableIndexShardImpl::CreateSessionInternal(
 
     auto lc = MakeLoggingContext();
 
-    auto error = TSessionTable::ValidateIds(
-        request.GetHeaders().GetClientId(),
-        request.GetHeaders().GetSessionId());
+    auto error = ValidateIds(request);
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
@@ -31,100 +58,57 @@ THashTableIndexShardImpl::CreateSessionInternal(
         return response;
     }
 
+    const auto& clientId = request.GetHeaders().GetClientId();
+    const auto& sessionId = request.GetHeaders().GetSessionId();
+
     std::unique_lock l(Mutex);
 
     TWriteContext writeContext;
     TWriteContextGuard wcg(writeContext, *PageStore);
     wcg.Init();
 
+    //
+    // A client has at most one session in a shard. A restore recovers the
+    // session the client has, whatever its id is. Otherwise a session with
+    // the same id is recovered and a session with another id is replaced:
+    // the main tablet has created a new session for the client.
+    //
+
     TSessionTableSlot slot{};
     ui64 slotNo = 0;
-    error = Sessions.GetForUpdate(
-        request.GetHeaders().GetClientId(),
-        request.GetHeaders().GetSessionId(),
+    error = Sessions.GetByClientIdForUpdate(
+        clientId,
         writeContext,
         &slot,
         &slotNo);
 
-    //
-    // A client has at most one session in a shard. If the client already has
-    // a session with another id, the main tablet has created a new session
-    // for it, so the new session replaces the old one. It gets a new key
-    // since it's a different session.
-    //
-
-    const bool isNewClient = error.GetCode() == E_FS_NOENT;
-    const bool isNewSession = isNewClient || error.GetCode() == S_FALSE;
-    if (isNewSession) {
-        if (!isNewClient) {
-            SILK_INFO(
-                "[%s] CreateSessionInternal replacing the session: %s",
-                lc.Describe().c_str(),
-                error.GetMessage().c_str());
-        }
-
-        ui64 sessionKey = 0;
-        error = SuperBlock.AllocateSessionKey(writeContext, &sessionKey);
-        if (HasError(error)) {
-            SILK_LOG(
-                LogLevel(error),
-                "[%s] CreateSessionInternal::SuperBlock.AllocateSessionKey"
-                " error=%s",
-                lc.Describe().c_str(),
-                FormatError(error).c_str());
-        } else {
-            if (isNewClient) {
-                slot = {};
-                strncpy(
-                    slot.ClientId,
-                    request.GetHeaders().GetClientId().c_str(),
-                    ClientIdCapacity - 1);
-            }
-
-            slot.SessionKey = sessionKey;
-            memset(slot.SessionId, 0, SessionIdCapacity);
-            strncpy(
-                slot.SessionId,
-                request.GetHeaders().GetSessionId().c_str(),
-                SessionIdCapacity - 1);
+    if (error.GetCode() == E_FS_NOENT) {
+        error = AddSession(clientId, sessionId, writeContext, &slot);
+    } else if (!HasError(error)) {
+        const TString storedSessionId(
+            slot.SessionId,
+            strnlen(slot.SessionId, SessionIdCapacity));
+        const bool recover = request.GetRestoreClientSession()
+            || storedSessionId == sessionId;
+        if (recover) {
             slot.RestoreTs = Now();
-            slot.Generation = 1;
-
-            error = isNewClient
-                ? Sessions.Put(slot, writeContext)
-                : Sessions.Update(slot, slotNo, writeContext);
-
-            if (HasError(error)) {
-                SILK_LOG(
-                    LogLevel(error),
-                    "[%s] CreateSessionInternal::Sessions.%s error=%s",
-                    lc.Describe().c_str(),
-                    isNewClient ? "Put" : "Update",
-                    FormatError(error).c_str());
-            }
-        }
-    } else if (HasError(error)) {
-        SILK_LOG(
-            LogLevel(error),
-            "[%s] CreateSessionInternal::Sessions.GetForUpdate"
-            " error=%s",
-            lc.Describe().c_str(),
-            FormatError(error).c_str());
-    } else {
-        slot.RestoreTs = Now();
-
-        error = Sessions.Update(slot, slotNo, writeContext);
-
-        if (HasError(error)) {
-            SILK_LOG(
-                LogLevel(error),
-                "[%s] CreateSessionInternal::Sessions.Update error=%s",
+            error = Sessions.Update(slot, slotNo, writeContext);
+        } else {
+            SILK_INFO(
+                "[%s] CreateSessionInternal replacing session %s with %s",
                 lc.Describe().c_str(),
-                FormatError(error).c_str());
+                storedSessionId.Quote().c_str(),
+                sessionId.Quote().c_str());
+            error = ReplaceSession(sessionId, slotNo, writeContext, &slot);
         }
     }
 
     if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] CreateSessionInternal error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
         *response.MutableError() = std::move(error);
         return response;
     }
@@ -197,7 +181,9 @@ THashTableIndexShardImpl::ResetSession(
         writeContext,
         &slot,
         &slotNo);
-    if (error.GetCode() == E_FS_NOENT || error.GetCode() == S_FALSE) {
+    if (error.GetCode() == E_FS_NOENT
+            || error.GetCode() == E_FS_INVALID_SESSION)
+    {
         SILK_DEBUG(
             "[%s] ResetSession::Sessions.GetForUpdate no such session: %s",
             lc.Describe().c_str(),
@@ -311,7 +297,7 @@ THashTableIndexShardImpl::DestroySessionInternal(
         return response;
     }
 
-    if (error.GetCode() == S_FALSE) {
+    if (error.GetCode() == E_FS_INVALID_SESSION) {
         //
         // The client has another session: the requested one is already gone,
         // e.g. this is a late destroy of a session which has been replaced.
@@ -373,6 +359,71 @@ THashTableIndexShardImpl::DestroySessionInternal(
     PageStore->CommitPages(writeContext.Lsn, pages);
 
     return response;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+NProto::TError THashTableIndexShardImpl::AddSession(
+    const TString& clientId,
+    const TString& sessionId,
+    TWriteContext& writeContext,
+    TSessionTableSlot* slot)
+{
+    if (!sessionId) {
+        //
+        // A restore for a client which has no session: there's nothing to
+        // restore and no session id to create a session with.
+        //
+
+        return MakeError(E_ARGUMENT, "empty session id");
+    }
+
+    *slot = {};
+    strncpy(slot->ClientId, clientId.c_str(), ClientIdCapacity - 1);
+
+    auto error = InitSession(sessionId, writeContext, slot);
+    if (HasError(error)) {
+        return error;
+    }
+
+    return Sessions.Put(*slot, writeContext);
+}
+
+NProto::TError THashTableIndexShardImpl::ReplaceSession(
+    const TString& sessionId,
+    ui64 slotNo,
+    TWriteContext& writeContext,
+    TSessionTableSlot* slot)
+{
+    auto error = InitSession(sessionId, writeContext, slot);
+    if (HasError(error)) {
+        return error;
+    }
+
+    return Sessions.Update(*slot, slotNo, writeContext);
+}
+
+NProto::TError THashTableIndexShardImpl::InitSession(
+    const TString& sessionId,
+    TWriteContext& writeContext,
+    TSessionTableSlot* slot)
+{
+    //
+    // A new session gets a new key since it's a different session, even if
+    // it replaces a session of the same client.
+    //
+
+    auto error = SuperBlock.AllocateSessionKey(writeContext, &slot->SessionKey);
+    if (HasError(error)) {
+        return error;
+    }
+
+    memset(slot->SessionId, 0, SessionIdCapacity);
+    strncpy(slot->SessionId, sessionId.c_str(), SessionIdCapacity - 1);
+    slot->RestoreTs = Now();
+    slot->Generation = 1;
+
+    return {};
 }
 
 }   // namespace NCloud::NFastShard

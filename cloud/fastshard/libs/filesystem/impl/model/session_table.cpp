@@ -24,7 +24,37 @@ bool IsTombstoneClientId(TStringBuf clientId)
             == TStringBuf::npos;
 }
 
-NProto::TError ValidateClientId(TStringBuf clientId)
+TStringBuf GetClientId(const TSessionTableSlot& slot)
+{
+    return {slot.ClientId, strnlen(slot.ClientId, ClientIdCapacity)};
+}
+
+TStringBuf GetSessionId(const TSessionTableSlot& slot)
+{
+    return {slot.SessionId, strnlen(slot.SessionId, SessionIdCapacity)};
+}
+
+NProto::TError CheckSessionId(
+    const TSessionTableSlot& slot,
+    const TString& sessionId)
+{
+    const TStringBuf storedSessionId = GetSessionId(slot);
+    if (storedSessionId != sessionId) {
+        return MakeError(E_FS_INVALID_SESSION, TStringBuilder()
+            << "client " << TString(GetClientId(slot)).Quote()
+            << " has session " << TString(storedSessionId).Quote()
+            << ", not " << sessionId.Quote());
+    }
+
+    return {};
+}
+
+}   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
+
+/* static */ NProto::TError TSessionTable::ValidateClientId(
+    TStringBuf clientId)
 {
     if (clientId.size() >= ClientIdCapacity) {
         return MakeError(E_ARGUMENT, TStringBuilder() << "client id too long: "
@@ -46,7 +76,8 @@ NProto::TError ValidateClientId(TStringBuf clientId)
     return {};
 }
 
-NProto::TError ValidateSessionId(TStringBuf sessionId)
+/* static */ NProto::TError TSessionTable::ValidateSessionId(
+    TStringBuf sessionId)
 {
     if (sessionId.size() >= SessionIdCapacity) {
         return MakeError(E_ARGUMENT, TStringBuilder() << "session id too long: "
@@ -63,35 +94,6 @@ NProto::TError ValidateSessionId(TStringBuf sessionId)
 
     return {};
 }
-
-TStringBuf GetClientId(const TSessionTableSlot& slot)
-{
-    return {slot.ClientId, strnlen(slot.ClientId, ClientIdCapacity)};
-}
-
-TStringBuf GetSessionId(const TSessionTableSlot& slot)
-{
-    return {slot.SessionId, strnlen(slot.SessionId, SessionIdCapacity)};
-}
-
-NProto::TError CheckSessionId(
-    const TSessionTableSlot& slot,
-    const TString& sessionId)
-{
-    const TStringBuf storedSessionId = GetSessionId(slot);
-    if (storedSessionId != sessionId) {
-        return MakeError(S_FALSE, TStringBuilder()
-            << "client " << TString(GetClientId(slot)).Quote()
-            << " has session " << TString(storedSessionId).Quote()
-            << ", not " << sessionId.Quote());
-    }
-
-    return {};
-}
-
-}   // namespace
-
-////////////////////////////////////////////////////////////////////////////////
 
 /* static */ NProto::TError TSessionTable::ValidateIds(
     const TString& clientId,
@@ -218,7 +220,12 @@ NProto::TError TSessionTable::GetForLookup(
         return error;
     }
 
-    return CheckSessionId(*slot, sessionId);
+    error = CheckSessionId(*slot, sessionId);
+    if (HasError(error)) {
+        *slot = {};
+    }
+
+    return error;
 }
 
 NProto::TError TSessionTable::GetForUpdate(
@@ -238,7 +245,26 @@ NProto::TError TSessionTable::GetForUpdate(
         return error;
     }
 
-    return CheckSessionId(*slot, sessionId);
+    error = CheckSessionId(*slot, sessionId);
+    if (HasError(error)) {
+        *slot = {};
+    }
+
+    return error;
+}
+
+NProto::TError TSessionTable::GetByClientIdForUpdate(
+    const TString& clientId,
+    TWriteContext& writeContext,
+    TSessionTableSlot* slot,
+    ui64* slotNo) const
+{
+    auto error = ValidateClientId(clientId);
+    if (HasError(error)) {
+        return error;
+    }
+
+    return Slots->GetForUpdate(writeContext.Lsn, clientId, slot, slotNo);
 }
 
 [[nodiscard]] NProto::TError TSessionTable::CollectStats(

@@ -92,6 +92,17 @@ struct TShardFixture
         return Shard->CreateSessionInternal(request).GetValueSync();
     }
 
+    TCreateSessionInternalResponse Restore(
+        const TString& clientId,
+        const TString& sessionId)
+    {
+        TCreateSessionInternalRequest request;
+        request.MutableHeaders()->SetClientId(clientId);
+        request.MutableHeaders()->SetSessionId(sessionId);
+        request.SetRestoreClientSession(true);
+        return Shard->CreateSessionInternal(request).GetValueSync();
+    }
+
     NCloud::NProto::TError Reset(
         const TString& clientId,
         const TString& sessionId)
@@ -781,4 +792,129 @@ TEST(HashTableIndexShardSessionsTest, RejectsRequestsBeforeInit)
     EXPECT_EQ(E_REJECTED, error.GetCode()) << FormatError(error);
 
     EXPECT_TRUE(fx.Group->WriteLinks.empty());
+}
+
+TEST(HashTableIndexShardSessionsTest, RestoresSessionOfClient)
+{
+    TShardFixture fx;
+    auto error = fx.Start();
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    auto response = fx.Create("client", "session");
+    ASSERT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
+    const ui64 sessionKey = fx.Stats().LastSessionKey;
+
+    //
+    // A restore returns the session the client has, whatever session id the
+    // request carries, and neither replaces it nor allocates a new key.
+    //
+
+    for (const TString& sessionId: {
+        TString(),
+        TString("session"),
+        TString("other-session")})
+    {
+        response = fx.Restore("client", sessionId);
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << sessionId.Quote() << " " << FormatError(response.GetError());
+        EXPECT_EQ("session", response.GetSessionId()) << sessionId.Quote();
+    }
+
+    EXPECT_EQ(sessionKey, fx.Stats().LastSessionKey);
+    EXPECT_EQ(1U, fx.Stats().UsedSessionCount);
+
+    error = fx.Reset("client", "session");
+    EXPECT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    error = fx.Reset("client", "other-session");
+    EXPECT_EQ(E_FS_INVALID_SESSION, error.GetCode()) << FormatError(error);
+
+    //
+    // The session survives a restart and is restored after it as well.
+    //
+
+    error = fx.Restart();
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    response = fx.Restore("client", "");
+    ASSERT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
+    EXPECT_EQ("session", response.GetSessionId());
+    EXPECT_EQ(sessionKey, fx.Stats().LastSessionKey);
+}
+
+TEST(HashTableIndexShardSessionsTest, RestoreCreatesSessionForNewClient)
+{
+    TShardFixture fx;
+    auto error = fx.Start();
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    //
+    // There's nothing to restore and no session id to create a session with.
+    //
+
+    const ui64 linksBefore = fx.Group->WriteLinks.size();
+    auto response = fx.Restore("client", "");
+    EXPECT_EQ(E_ARGUMENT, response.GetError().GetCode())
+        << FormatError(response.GetError());
+    EXPECT_EQ(linksBefore, fx.Group->WriteLinks.size());
+    EXPECT_EQ(0U, fx.Stats().UsedSessionCount);
+    EXPECT_EQ(0U, fx.Stats().LastSessionKey);
+
+    //
+    // With a session id the session is created.
+    //
+
+    response = fx.Restore("client", "session");
+    ASSERT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
+    EXPECT_EQ("session", response.GetSessionId());
+    EXPECT_EQ(1U, fx.Stats().UsedSessionCount);
+    EXPECT_EQ(1U, fx.Stats().LastSessionKey);
+
+    error = fx.Reset("client", "session");
+    EXPECT_EQ(S_OK, error.GetCode()) << FormatError(error);
+}
+
+TEST(HashTableIndexShardSessionsTest, ValidatesIdsOfRestore)
+{
+    TShardFixture fx;
+    auto error = fx.Start();
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    auto response = fx.Create("client", "session");
+    ASSERT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
+
+    //
+    // Only an empty session id is allowed in a restore; an invalid non-empty
+    // one is rejected even if the client has a session.
+    //
+
+    struct TCase
+    {
+        TString ClientId;
+        TString SessionId;
+    };
+
+    const TVector<TCase> invalid = {
+        {"", ""},
+        {"", "session"},
+        {TString("client\0", 7), ""},
+        {TString(ClientIdCapacity - 1, 1), ""},
+        {TString(ClientIdCapacity, 'c'), ""},
+        {"client", TString("session\0", 8)},
+        {"client", TString(SessionIdCapacity, 's')},
+    };
+
+    const ui64 linksBefore = fx.Group->WriteLinks.size();
+    for (const auto& c: invalid) {
+        response = fx.Restore(c.ClientId, c.SessionId);
+        EXPECT_EQ(E_ARGUMENT, response.GetError().GetCode())
+            << c.ClientId.Quote() << " " << c.SessionId.Quote() << " "
+            << FormatError(response.GetError());
+    }
+
+    EXPECT_EQ(linksBefore, fx.Group->WriteLinks.size());
+    EXPECT_EQ(1U, fx.Stats().UsedSessionCount);
 }

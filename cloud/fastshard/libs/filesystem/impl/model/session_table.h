@@ -47,10 +47,27 @@ public:
     [[nodiscard]] static ui64 CalcRequiredPageCount(ui32 pageSize);
 
     /**
-     * Checks that a client id and a session id can be stored in the table and
-     * looked up by: they are not empty, fit into their slot fields, contain
-     * no NUL bytes, and the client id is not the one reserved for deleted
-     * slots.
+     * Checks that a client id can be stored in the table and looked up by: it
+     * is not empty, fits into its slot field, contains no NUL bytes and is
+     * not the one reserved for deleted slots.
+     *
+     * @param clientId - Client id.
+     * @return - S_OK if the id is valid, E_ARGUMENT otherwise.
+     */
+    [[nodiscard]] static NProto::TError ValidateClientId(TStringBuf clientId);
+
+    /**
+     * Checks that a session id can be stored in the table and compared with:
+     * it is not empty, fits into its slot field and contains no NUL bytes.
+     *
+     * @param sessionId - Session id.
+     * @return - S_OK if the id is valid, E_ARGUMENT otherwise.
+     */
+    [[nodiscard]] static NProto::TError ValidateSessionId(
+        TStringBuf sessionId);
+
+    /**
+     * Checks both ids with ValidateClientId and ValidateSessionId.
      *
      * @param clientId - Client id.
      * @param sessionId - Session id.
@@ -101,11 +118,13 @@ public:
      * @param clientId - Client id.
      * @param sessionId - Session id which the caller expects the client to
      *  have.
-     * @param slot - (out) The session of the client if it has one.
-     * @return - S_OK if the client has a session with the given id, S_FALSE
-     *  if the client has a session with another id, E_FS_NOENT if the
-     *  client has no session, E_ARGUMENT if the ids are invalid, another
-     *  error if the lookup failed.
+     * @param slot - (out) The session if the client has one with the given
+     *  id.
+     * @return - S_OK if the client has a session with the given id,
+     *  E_FS_INVALID_SESSION if the client has a session with another id,
+     *  E_FS_NOENT if the client has no session, E_ARGUMENT if the ids are
+     *  invalid, another error if the lookup failed. The slot is filled in
+     *  only upon S_OK.
      */
     NProto::TError GetForLookup(
         const TString& clientId,
@@ -120,17 +139,38 @@ public:
      * @param sessionId - Session id which the caller expects the client to
      *  have.
      * @param writeContext - Write context of the update.
-     * @param slot - (out) The session of the client if it has one.
+     * @param slot - (out) The session if the client has one with the given
+     *  id.
      * @param slotNo - (out) The number of the slot which holds the session,
      *  to be passed to Update.
-     * @return - S_OK if the client has a session with the given id, S_FALSE
-     *  if the client has a session with another id, E_FS_NOENT if the
-     *  client has no session, E_ARGUMENT if the ids are invalid, another
-     *  error if the lookup failed.
+     * @return - S_OK if the client has a session with the given id,
+     *  E_FS_INVALID_SESSION if the client has a session with another id,
+     *  E_FS_NOENT if the client has no session, E_ARGUMENT if the ids are
+     *  invalid, another error if the lookup failed. The slot is filled in
+     *  only upon S_OK.
      */
     NProto::TError GetForUpdate(
         const TString& clientId,
         const TString& sessionId,
+        TWriteContext& writeContext,
+        TSessionTableSlot* slot,
+        ui64* slotNo) const;
+
+    /**
+     * Finds the session of the client for an update, whatever the id of the
+     * session is.
+     *
+     * @param clientId - Client id.
+     * @param writeContext - Write context of the update.
+     * @param slot - (out) The session of the client if it has one.
+     * @param slotNo - (out) The number of the slot which holds the session,
+     *  to be passed to Update.
+     * @return - S_OK if the client has a session, E_FS_NOENT if it has none,
+     *  E_ARGUMENT if the client id is invalid, another error if the lookup
+     *  failed.
+     */
+    NProto::TError GetByClientIdForUpdate(
+        const TString& clientId,
         TWriteContext& writeContext,
         TSessionTableSlot* slot,
         ui64* slotNo) const;

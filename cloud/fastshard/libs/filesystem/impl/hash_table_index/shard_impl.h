@@ -243,6 +243,23 @@ private:
         return true;
     }
 
+    NProto::TError AddSession(
+        const TString& clientId,
+        const TString& sessionId,
+        TWriteContext& writeContext,
+        TSessionTableSlot* slot);
+
+    NProto::TError ReplaceSession(
+        const TString& sessionId,
+        ui64 slotNo,
+        TWriteContext& writeContext,
+        TSessionTableSlot* slot);
+
+    NProto::TError InitSession(
+        const TString& sessionId,
+        TWriteContext& writeContext,
+        TSessionTableSlot* slot);
+
 public:
     NProto::TError Init();
 

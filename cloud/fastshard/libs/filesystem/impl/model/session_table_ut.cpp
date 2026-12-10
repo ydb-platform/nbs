@@ -560,8 +560,8 @@ TEST(SessionTableTest, ReportsSessionIdMismatch)
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
     //
-    // A lookup with another session id finds the client but reports the
-    // mismatch and still returns the stored session.
+    // A lookup with another session id is an error, and it doesn't hand out
+    // the stored session.
     //
 
     for (const TString& sessionId: {
@@ -572,10 +572,26 @@ TEST(SessionTableTest, ReportsSessionIdMismatch)
     {
         TSessionTableSlot slot{};
         error = fx.Lookup("client", sessionId, &slot);
-        EXPECT_EQ(S_FALSE, error.GetCode())
+        EXPECT_EQ(E_FS_INVALID_SESSION, error.GetCode())
             << sessionId.Quote() << " " << FormatError(error);
-        EXPECT_STREQ("s1", slot.SessionId) << sessionId.Quote();
-        EXPECT_EQ(1U, slot.SessionKey) << sessionId.Quote();
+        EXPECT_STREQ("", slot.ClientId) << sessionId.Quote();
+        EXPECT_STREQ("", slot.SessionId) << sessionId.Quote();
+        EXPECT_EQ(0U, slot.SessionKey) << sessionId.Quote();
+
+        error = fx.Write(
+            [&](TWriteContext& wc)
+            {
+                ui64 slotNo = 0;
+                return fx.Table.GetForUpdate(
+                    "client",
+                    sessionId,
+                    wc,
+                    &slot,
+                    &slotNo);
+            });
+        EXPECT_EQ(E_FS_INVALID_SESSION, error.GetCode())
+            << sessionId.Quote() << " " << FormatError(error);
+        EXPECT_STREQ("", slot.SessionId) << sessionId.Quote();
     }
 
     //
@@ -587,7 +603,48 @@ TEST(SessionTableTest, ReportsSessionIdMismatch)
     EXPECT_EQ(E_ARGUMENT, fx.Lookup("client", TString("s1\0x", 4)).GetCode());
 
     //
-    // The slot found with a mismatch can be updated to the new session.
+    // A missing client is still E_FS_NOENT whatever the session id.
+    //
+
+    EXPECT_EQ(E_FS_NOENT, fx.Lookup("other", "s2").GetCode());
+}
+
+TEST(SessionTableTest, GetsSessionByClientIdForUpdate)
+{
+    TFixture fx;
+
+    auto error = fx.Put(MakeSlot("client", "s1", 1, 3));
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    auto get = [&](const TString& clientId, TSessionTableSlot* slot)
+    {
+        return fx.Write(
+            [&](TWriteContext& wc)
+            {
+                ui64 slotNo = 0;
+                return fx.Table.GetByClientIdForUpdate(
+                    clientId,
+                    wc,
+                    slot,
+                    &slotNo);
+            });
+    };
+
+    TSessionTableSlot slot{};
+    error = get("client", &slot);
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    EXPECT_STREQ("s1", slot.SessionId);
+    EXPECT_EQ(1U, slot.SessionKey);
+    EXPECT_EQ(3U, slot.Generation);
+
+    EXPECT_EQ(E_FS_NOENT, get("other", &slot).GetCode());
+    EXPECT_EQ(E_FS_NOENT, get("clien", &slot).GetCode());
+    EXPECT_EQ(E_ARGUMENT, get("", &slot).GetCode());
+    EXPECT_EQ(E_ARGUMENT, get(TString("client\0", 7), &slot).GetCode());
+    EXPECT_EQ(E_ARGUMENT, get(TombstoneClientId(), &slot).GetCode());
+
+    //
+    // The slot found by the client id can be updated to a new session.
     //
 
     error = fx.Write(
@@ -595,9 +652,9 @@ TEST(SessionTableTest, ReportsSessionIdMismatch)
         {
             TSessionTableSlot s{};
             ui64 slotNo = 0;
-            auto e = fx.Table.GetForUpdate("client", "s2", wc, &s, &slotNo);
-            if (e.GetCode() != S_FALSE) {
-                return MakeError(E_FAIL, FormatError(e));
+            auto e = fx.Table.GetByClientIdForUpdate("client", wc, &s, &slotNo);
+            if (HasError(e)) {
+                return e;
             }
 
             memset(s.SessionId, 0, SessionIdCapacity);
@@ -608,19 +665,12 @@ TEST(SessionTableTest, ReportsSessionIdMismatch)
         });
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
-    TSessionTableSlot slot{};
     error = fx.Lookup("client", "s2", &slot);
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
     EXPECT_EQ(2U, slot.SessionKey);
     EXPECT_EQ(1U, slot.Generation);
-    EXPECT_EQ(S_FALSE, fx.Lookup("client", "s1").GetCode());
+    EXPECT_EQ(E_FS_INVALID_SESSION, fx.Lookup("client", "s1").GetCode());
     EXPECT_EQ(1U, fx.Stats().UsedSessionCount);
-
-    //
-    // A missing client is still E_FS_NOENT whatever the session id.
-    //
-
-    EXPECT_EQ(E_FS_NOENT, fx.Lookup("other", "s2").GetCode());
 }
 
 TEST(SessionTableTest, ValidatesIds)
