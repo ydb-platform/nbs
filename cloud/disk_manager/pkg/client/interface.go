@@ -62,5 +62,13 @@ type Client interface {
 	CreateFilesystemSnapshot(ctx context.Context, req *disk_manager.CreateFilesystemSnapshotRequest) (*disk_manager.Operation, error)
 	DeleteFilesystemSnapshot(ctx context.Context, req *disk_manager.DeleteFilesystemSnapshotRequest) (*disk_manager.Operation, error)
 
+	// QuotaService
+	CreateQuota(ctx context.Context, req *disk_manager.CreateQuotaRequest) (*disk_manager.Operation, error)
+	DeleteQuota(ctx context.Context, req *disk_manager.DeleteQuotaRequest) (*disk_manager.Operation, error)
+	UpdateQuota(ctx context.Context, req *disk_manager.UpdateQuotaRequest) (*disk_manager.Operation, error)
+	AttachQuota(ctx context.Context, req *disk_manager.AttachQuotaRequest) (*disk_manager.Operation, error)
+	GetQuota(ctx context.Context, req *disk_manager.GetQuotaRequest) (*disk_manager.Quota, error)
+	ListQuotas(ctx context.Context, req *disk_manager.ListQuotasRequest) (*disk_manager.ListQuotasResponse, error)
+
 	Close() error
 }
