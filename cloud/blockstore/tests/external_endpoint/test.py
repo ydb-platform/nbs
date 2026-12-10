@@ -128,24 +128,23 @@ def start_ydb_cluster():
 def setup_fake_vhost_server_script():
 
     class Script:
+        def __init__(self):
+            self._port_manager = PortManager()
+            self.port = self._port_manager.get_port()
+            self.path = None
 
-        def __init__(self, port, path):
-            self.port = port
-            self.path = path
+    script = Script()
 
-    port = PortManager().get_port()
-
-    with tempfile.NamedTemporaryFile(mode='w') as script:
-        script.write("\n".join([
+    with tempfile.NamedTemporaryFile(mode='w') as f:
+        script.path = f.name
+        f.write("\n".join([
             "#!/bin/bash",
-            f"exec {FAKE_VHOST_SERVER} --port {port} $@"
+            f"exec {FAKE_VHOST_SERVER} --port {script.port} $@",
         ]))
+        os.chmod(f.name, os.stat(f.name).st_mode | stat.S_IXUSR)
+        f.close()
 
-        os.chmod(script.name, os.stat(script.name).st_mode | stat.S_IXUSR)
-
-        script.file.close()
-
-        yield Script(port, script.name)
+        yield script
 
 
 def __generate_test_disk_id(prefix):
