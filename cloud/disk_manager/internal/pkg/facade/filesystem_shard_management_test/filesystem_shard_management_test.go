@@ -39,7 +39,6 @@ func checkShardTopology(
 	topology, err := client.GetFileSystemTopology(ctx, filesystemID)
 	require.NoError(t, err)
 	require.Equal(t, filesystemID, topology.MainFileSystemID)
-	require.GreaterOrEqual(t, topology.MaxShardCount, uint32(resizeShardCount))
 	require.Len(t, topology.ShardFileSystemIDs, expectedCount)
 	require.Len(t, topology.ShardTopology, expectedCount)
 	for i, shard := range topology.ShardTopology {

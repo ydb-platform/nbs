@@ -42,7 +42,6 @@ class NfsLauncher:
                 LARGE_FILESYSTEM_SHARD_ALLOCATION_UNIT
             )
             storage_config.AutomaticallyCreatedShardSize = 1024 * 1024 * 1024
-            storage_config.MaxShardCount = 256
             storage_config.MaxShardManagementRequestsInFlight = 8
         self.__nfs_configurator = FilestoreServerConfigGenerator(
             binary_path=nfs_binary_path,
