@@ -741,42 +741,46 @@ void TPartitionActor::ProcessTidyUp(const TActorContext& ctx)
         return;
     }
 
+    // Refresh all reports so an earlier operation cannot leave stale readiness
+    // for a later operation. No new writes arrive in tidy-up mode.
+    TidyUpReadiness = {};
     EnqueueFlushIfNeeded(ctx);
     EnqueueTrimFreshLogIfNeeded(ctx);
     EnqueueCompactionIfNeeded(ctx);
     EnqueueCleanupIfNeeded(ctx);
     EnqueueCollectGarbageIfNeeded(ctx);
 
-    const ui64 collectCommitId = State->GetCollectCommitId();
-    const auto& garbageQueue = State->GetGarbageQueue();
-    const size_t pendingGcBlobs =
-        garbageQueue.GetNewBlobsCount(collectCommitId) +
-        garbageQueue.GetGarbageBlobsCount(collectCommitId);
-
-    // No new writes arrive in tidy-up mode.
-    // Wait for startup recovery and scheduled operations to finish.
-    // Also check for pending work.
-    if (CompactionMapLoadState ||
-        State->GetFlushState().GetOperationState().Status !=
-            EOperationStatus::Idle ||
-        State->GetTrimFreshLogState().Status != EOperationStatus::Idle ||
-        State->GetCompactionState(ECompactionType::Tablet).Status !=
-            EOperationStatus::Idle ||
-        State->GetCleanupState().Status != EOperationStatus::Idle ||
-        State->GetCollectGarbageState().Status != EOperationStatus::Idle ||
-        State->CollectGarbageHardRequested ||
-        !State->GetStartupGcExecuted() ||
-        pendingGcBlobs >= GetCollectGarbageThreshold() ||
-        HasPendingCompaction(ctx) ||
-        State->HasBlobCountToCleanupReachedThreshold(
-            State->GetCleanupCommitId(), GetCleanupThreshold()) ||
-        State->GetAddConfirmedBlobsState().Status != EOperationStatus::Idle)
-    {
+    if (!TidyUpReadiness.AllReady()) {
         return;
     }
 
     TidyUpCompleted = true;
     SendGarbageCollectorCompleted(ctx, true);
+}
+
+void TPartitionActor::ReportNothingToFlush()
+{
+    TidyUpReadiness.Flush = true;
+}
+
+void TPartitionActor::ReportNothingToTrimFreshLog()
+{
+    TidyUpReadiness.TrimFreshLog = TidyUpReadiness.Flush;
+}
+
+void TPartitionActor::ReportNothingToCompact()
+{
+    TidyUpReadiness.Compaction = TidyUpReadiness.Flush;
+}
+
+void TPartitionActor::ReportNothingToCleanup()
+{
+    TidyUpReadiness.Cleanup = TidyUpReadiness.Compaction;
+}
+
+void TPartitionActor::ReportNoGarbageToCollect()
+{
+    TidyUpReadiness.CollectGarbage = TidyUpReadiness.Cleanup;
 }
 
 void TPartitionActor::SendGarbageCollectorCompleted(

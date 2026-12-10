@@ -60,7 +60,8 @@ void TPartitionActor::EnqueueCleanupIfNeeded(const TActorContext& ctx)
             cleanupCommitId,
             GetCleanupThreshold()))
     {
-        // Not ready
+        // Nothing left to clean up.
+        ReportNothingToCleanup();
         return;
     }
 

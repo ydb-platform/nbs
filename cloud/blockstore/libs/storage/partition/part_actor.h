@@ -122,6 +122,23 @@ private:
     bool TidyUpPartitionMode = false;
     bool TidyUpCompleted = false;
 
+    struct TTidyUpReadiness
+    {
+        bool Flush = false;
+        bool TrimFreshLog = false;
+        bool Compaction = false;
+        bool Cleanup = false;
+        bool CollectGarbage = false;
+
+        bool AllReady() const
+        {
+            return Flush && TrimFreshLog && Compaction && Cleanup &&
+                CollectGarbage;
+        }
+    };
+
+    TTidyUpReadiness TidyUpReadiness;
+
     const ui64 StartTime = GetCycleCount();
     const TStorageConfigPtr Config;
     const NProto::TPartitionConfig PartitionConfig;
@@ -258,6 +275,11 @@ private:
 
     bool HasPendingCompaction(const NActors::TActorContext& ctx);
     void ProcessTidyUp(const NActors::TActorContext& ctx);
+    void ReportNothingToFlush();
+    void ReportNothingToTrimFreshLog();
+    void ReportNothingToCompact();
+    void ReportNothingToCleanup();
+    void ReportNoGarbageToCollect();
     void HandleSetTidyUpPartitionMode(
         const TEvPartition::TEvSetTidyUpPartitionMode::TPtr& ev,
         const NActors::TActorContext& ctx);

@@ -1940,6 +1940,9 @@ void TPartitionActor::EnqueueCompactionIfNeeded(const TActorContext& ctx)
     }
 
     if (!State->IsCompactionAllowed()) {
+        if (!HasPendingCompaction(ctx)) {
+            ReportNothingToCompact();
+        }
         return;
     }
 
@@ -1949,6 +1952,7 @@ void TPartitionActor::EnqueueCompactionIfNeeded(const TActorContext& ctx)
     auto info = triggerer.TriggerCompactionIfNeeded();
     if (!info) {
         // No need to compact.
+        ReportNothingToCompact();
         return;
     }
 
