@@ -332,6 +332,23 @@ bool TIndexTabletDatabaseWithFailureInjection::PrechargeNodeRefs(
         bytesToPrecharge);
 }
 
+bool TIndexTabletDatabaseWithFailureInjection::PrechargeNodeRefsFrom(
+    ui64 startNodeId,
+    const TString& startCookie,
+    ui64 rowsToPrecharge,
+    ui64 bytesToPrecharge)
+{
+    if (Y_UNLIKELY(ShouldFailReadInTest())) {
+        return false;
+    }
+
+    return Real->PrechargeNodeRefsFrom(
+        startNodeId,
+        startCookie,
+        rowsToPrecharge,
+        bytesToPrecharge);
+}
+
 void TIndexTabletDatabaseWithFailureInjection::WriteNodeRefVer(
     ui64 nodeId,
     ui64 minCommitId,

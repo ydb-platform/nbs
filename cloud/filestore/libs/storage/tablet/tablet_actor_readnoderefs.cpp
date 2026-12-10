@@ -26,6 +26,16 @@ bool TIndexTabletActor::PrepareTx_ReadNodeRefs(
     INodeIndexTabletDatabase& db,
     TTxIndexTablet::TReadNodeRefs& args)
 {
+    if (!PrechargeNodeRefsFrom(
+            db,
+            args.NodeId,
+            args.Cookie,
+            args.RowsToPrecharge,
+            Max<ui64>()))
+    {
+        return false;   // not ready
+    }
+
     bool ready = ReadNodeRefs(
         db,
         args.NodeId,
@@ -59,10 +69,12 @@ void TIndexTabletActor::CompleteTx_ReadNodeRefs(
         ctx,
         TFileStoreComponents::TABLET,
         "%s ReadNodeRefs iteration completed, next nodeId: %lu, next cookie: "
-        "%s",
+        "%s, attempts: %u, rows precharged: %lu",
         LogTag.c_str(),
         args.NextNodeId,
-        args.NextCookie.c_str());
+        args.NextCookie.c_str(),
+        args.PrepareAttempts,
+        args.RowsToPrecharge);
     auto response = std::make_unique<TEvIndexTablet::TEvReadNodeRefsResponse>();
     response->Record.SetNextNodeId(args.NextNodeId);
     response->Record.SetNextCookie(args.NextCookie);
@@ -95,7 +107,8 @@ void TIndexTabletActor::HandleReadNodeRefs(
     ExecuteTx<TReadNodeRefs>(
         ctx,
         std::move(requestInfo),
-        msg->Record);
+        msg->Record,
+        Config->GetMaxBytesMultiplier());
 }
 
 }   // namespace NCloud::NFileStore::NStorage

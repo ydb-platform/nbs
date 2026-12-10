@@ -660,8 +660,9 @@ message TStorageConfig
     // Enable FUSE_HANDLE_KILLPRIV_V2 on guest (FUSE client)
     optional bool GuestHandleKillPrivV2Enabled = 468;
 
-    // Multiplier for MaxBytes when calculating upper bound in ClampVal
-    // for BytesToPrecharge in ListNodes transaction
+    // Upper bound for the NodeRefs precharge growth upon transaction restarts:
+    // the precharge is doubled upon each restart, up to this multiple of the
+    // initial size (bytes in ListNodes, rows in LoadNodeRefs/ReadNodeRefs)
     optional uint32 MaxBytesMultiplier = 469;
 
     // Allow SysViewProcessor and StatisticsAggregator tablets for compatibility

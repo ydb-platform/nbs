@@ -209,9 +209,23 @@ public:
         ui64& nextNodeId,
         TString& nextCookie) = 0;
 
+    /**
+     * @brief precharge the refs of a single node: the range is limited to the
+     * keys with the given nodeId, starting from (nodeId, cookie)
+     */
     virtual bool PrechargeNodeRefs(
         ui64 nodeId,
         const TString& cookie,
+        ui64 rowsToPrecharge,
+        ui64 bytesToPrecharge) = 0;
+
+    /**
+     * @brief precharge the refs starting from key (startNodeId, startCookie)
+     * without the upper bound
+     */
+    virtual bool PrechargeNodeRefsFrom(
+        ui64 startNodeId,
+        const TString& startCookie,
         ui64 rowsToPrecharge,
         ui64 bytesToPrecharge) = 0;
 

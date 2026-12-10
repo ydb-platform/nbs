@@ -910,6 +910,13 @@ public:
         ui64 rowsToPrecharge,
         ui64 bytesToPrecharge);
 
+    bool PrechargeNodeRefsFrom(
+        INodeIndexTabletDatabase& db,
+        ui64 startNodeId,
+        const TString& startCookie,
+        ui64 rowsToPrecharge,
+        ui64 bytesToPrecharge);
+
     void RewriteNodeRef(
         IIndexTabletDatabase& db,
         ui64 nodeId,

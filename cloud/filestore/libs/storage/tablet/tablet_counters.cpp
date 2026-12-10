@@ -447,6 +447,24 @@ void TTabletMetrics::Register(
         ListNodesExtra.ResponseNodeRefs,
         EAggregationType::AT_SUM,
         EMetricType::MT_DERIVATIVE);
+    AggregatableFsRegistry->Register(
+        {CreateLabel("request", "LoadNodeRefs"),
+         CreateSensor("RequestedRowsPrecharge")},
+        LoadNodeRefsExtra.RequestedRowsPrecharge,
+        EAggregationType::AT_SUM,
+        EMetricType::MT_DERIVATIVE);
+    AggregatableFsRegistry->Register(
+        {CreateLabel("request", "LoadNodeRefs"),
+         CreateSensor("PrepareAttempts")},
+        LoadNodeRefsExtra.PrepareAttempts,
+        EAggregationType::AT_SUM,
+        EMetricType::MT_DERIVATIVE);
+    AggregatableFsRegistry->Register(
+        {CreateLabel("request", "LoadNodeRefs"),
+         CreateSensor("LoadedNodeRefs")},
+        LoadNodeRefsExtra.LoadedNodeRefs,
+        EAggregationType::AT_SUM,
+        EMetricType::MT_DERIVATIVE);
 
     AggregatableFsRegistry->Register(
         {CreateLabel("request", "CreateHandle"), CreateSensor("GuestKeepCacheSet")},

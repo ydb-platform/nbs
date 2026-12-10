@@ -167,6 +167,11 @@ FILESTORE_FILESYSTEM_STATS(FILESTORE_DECLARE_STATS)
         const TString& cookie,
         ui64 rowsToPrecharge,
         ui64 bytesToPrecharge) override;
+    bool PrechargeNodeRefsFrom(
+        ui64 startNodeId,
+        const TString& startCookie,
+        ui64 rowsToPrecharge,
+        ui64 bytesToPrecharge) override;
 
     //
     // NodeRefs_Ver

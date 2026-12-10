@@ -213,6 +213,12 @@ public:
         ui64 rowsToPrecharge,
         ui64 bytesToPrecharge) override;
 
+    bool PrechargeNodeRefsFrom(
+        ui64 startNodeId,
+        const TString& startCookie,
+        ui64 rowsToPrecharge,
+        ui64 bytesToPrecharge) override;
+
     //
     // NodeRefs_Ver
     //

@@ -177,6 +177,53 @@ TListNodesTxStats GetListNodesTxStats(
     return stats;
 }
 
+struct TLoadNodeRefsTxStats
+{
+    ui64 RowsPrecharge = 0;
+    ui64 PrepareAttempts = 0;
+    ui64 LoadedNodeRefs = 0;
+};
+
+TLoadNodeRefsTxStats GetLoadNodeRefsTxStats(
+    TTestEnv& env,
+    TIndexTabletClient& tablet)
+{
+    TLoadNodeRefsTxStats stats;
+    TTestRegistryVisitor visitor;
+
+    tablet.SendRequest(tablet.CreateUpdateCounters());
+    env.GetRuntime().DispatchEvents({}, TDuration::Seconds(1));
+    env.GetRegistry()->Visit(TInstant::Zero(), visitor);
+
+    visitor.ValidateExpectedCountersWithPredicate({
+        {{{"filesystem", "test"},
+          {"sensor", "RequestedRowsPrecharge"},
+          {"request", "LoadNodeRefs"}},
+         [&stats](i64 value)
+         {
+             stats.RowsPrecharge = value;
+             return true;
+         }},
+        {{{"filesystem", "test"},
+          {"sensor", "PrepareAttempts"},
+          {"request", "LoadNodeRefs"}},
+         [&stats](i64 value)
+         {
+             stats.PrepareAttempts = value;
+             return true;
+         }},
+        {{{"filesystem", "test"},
+          {"sensor", "LoadedNodeRefs"},
+          {"request", "LoadNodeRefs"}},
+         [&stats](i64 value)
+         {
+             stats.LoadedNodeRefs = value;
+             return true;
+         }},
+    });
+    return stats;
+}
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1762,6 +1809,48 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_NodesCache)
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             listNodesTxStats.ResponseNodeRefs);
+    }
+
+    Y_UNIT_TEST(ShouldReportLoadNodeRefsPrechargeStats)
+    {
+        NProto::TStorageConfig storageConfig;
+        storageConfig.SetInMemoryIndexCacheEnabled(true);
+        storageConfig.SetInMemoryIndexCacheNodesCapacity(100);
+        storageConfig.SetInMemoryIndexCacheNodeRefsCapacity(100);
+        storageConfig.SetInMemoryIndexCacheLoadOnTabletStart(true);
+        storageConfig.SetInMemoryIndexCacheLoadOnTabletStartRowsPerTx(2);
+        storageConfig.SetInMemoryIndexCacheLoadSchedulePeriod(
+            TDuration::Seconds(1).MilliSeconds());
+        TTestEnv env({}, storageConfig);
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+        tablet.InitSession("client", "session");
+
+        for (int i = 0; i < 5; ++i) {
+            tablet.CreateNode(
+                TCreateNodeArgs::File(RootNodeId, "file" + ToString(i)));
+        }
+
+        tablet.RebootTablet();
+
+        for (int i = 0; i < 10; ++i) {
+            tablet.AdvanceTime(TDuration::Seconds(1));
+            env.GetRuntime().DispatchEvents({}, TDuration::Seconds(1));
+        }
+
+        tablet.InitSession("client", "session");
+
+        auto stats = GetLoadNodeRefsTxStats(env, tablet);
+
+        // 5 nodeRefs are loaded in 3 batches: 2 + 2 + 1
+        UNIT_ASSERT_VALUES_EQUAL(5, stats.LoadedNodeRefs);
+        // Every batch takes at least one attempt and precharges at least
+        // RowsPerTx + 1 rows (one extra row for the next cursor)
+        UNIT_ASSERT_LE(3, stats.PrepareAttempts);
+        UNIT_ASSERT_LE(3 * 3, stats.RowsPrecharge);
     }
 }
 

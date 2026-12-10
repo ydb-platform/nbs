@@ -326,6 +326,13 @@ struct TTabletMetrics: TAtomicRefCount<TTabletMetrics>
         }
     } ListNodesExtra;
 
+    struct TExtraLoadNodeRefsMetrics
+    {
+        std::atomic<i64> RequestedRowsPrecharge{0};
+        std::atomic<i64> PrepareAttempts{0};
+        std::atomic<i64> LoadedNodeRefs{0};
+    } LoadNodeRefsExtra;
+
     struct TExtraCreateHandleMetrics
     {
         std::atomic<i64> GuestKeepCacheSet{0};

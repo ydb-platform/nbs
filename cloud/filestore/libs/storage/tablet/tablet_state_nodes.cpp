@@ -753,6 +753,20 @@ bool TIndexTabletState::PrechargeNodeRefs(
         .PrechargeNodeRefs(nodeId, cookie, rowsToPrecharge, bytesToPrecharge);
 }
 
+bool TIndexTabletState::PrechargeNodeRefsFrom(
+    INodeIndexTabletDatabase& db,
+    ui64 startNodeId,
+    const TString& startCookie,
+    ui64 rowsToPrecharge,
+    ui64 bytesToPrecharge)
+{
+    return db.PrechargeNodeRefsFrom(
+        startNodeId,
+        startCookie,
+        rowsToPrecharge,
+        bytesToPrecharge);
+}
+
 void TIndexTabletState::RewriteNodeRef(
     IIndexTabletDatabase& db,
     ui64 nodeId,
