@@ -272,9 +272,15 @@ void TStorageServiceActor::HandleUnregisterLocalFileStore(
 
 void TStorageServiceActor::HandleUpdateRdmaConnection(
     const TEvService::TEvUpdateRdmaConnection::TPtr& ev,
-    const TActorContext&)
+    const TActorContext& ctx)
 {
     const auto* msg = ev->Get();
+
+    LOG_INFO(ctx, TFileStoreComponents::SERVICE,
+        "[f:%s] RDMA endpoint is %s",
+        msg->FileSystemId.c_str(),
+        msg->Endpoint ? "set" : "removed");
+
     if (msg->Endpoint) {
         RdmaEndpoints[msg->FileSystemId] = msg->Endpoint;
     } else {

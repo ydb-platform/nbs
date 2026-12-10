@@ -628,7 +628,9 @@ Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
 
         UNIT_ASSERT(!env.Responded);
         UNIT_ASSERT(env.Failed);
-        UNIT_ASSERT_VALUES_EQUAL(static_cast<ui32>(E_ARGUMENT), env.ErrorCode);
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_RDMA_RESPONSE_TOO_LARGE),
+            env.ErrorCode);
     }
 }
 

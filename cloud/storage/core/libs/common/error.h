@@ -186,6 +186,7 @@ enum EWellKnownResultCodes: ui32
     E_FS_THROTTLED               = MAKE_FILESTORE_ERROR(102),
 
     E_RDMA_UNAVAILABLE           = MAKE_RDMA_ERROR(1),
+    E_RDMA_RESPONSE_TOO_LARGE    = MAKE_RDMA_ERROR(2),
 };
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -29,13 +29,19 @@ struct TTestRdmaEndpoint final
 {
     const TString Host;
     const ui32 Port;
+    const IClientConnectionHandlerPtr Handler;
     const TBuffer ExternalData;
 
     bool Stopped = false;
 
-    TTestRdmaEndpoint(TString host, ui32 port, TBuffer externalData)
+    TTestRdmaEndpoint(
+            TString host,
+            ui32 port,
+            IClientConnectionHandlerPtr handler,
+            TBuffer externalData)
         : Host(std::move(host))
         , Port(port)
+        , Handler(std::move(handler))
         , ExternalData(std::move(externalData))
     {}
 
@@ -70,6 +76,11 @@ struct TTestRdmaEndpoint final
 
     void TryForceReconnect() override
     {}
+
+    size_t GetMaxBufferSize() const override
+    {
+        return Max<size_t>();
+    }
 
     TActorId GetPipeServerId() const
     {
@@ -113,6 +124,7 @@ struct TTestRdmaClient final
         Endpoints.push_back(std::make_shared<TTestRdmaEndpoint>(
             std::move(host),
             port,
+            std::move(handler),
             std::move(externalData)));
         return NRdma::IClientEndpointPtr(Endpoints.back());
     }
@@ -247,6 +259,15 @@ struct TRdmaEnv
         return ssProxy.DescribeFileStore(FileSystemId)
             ->PathDescription.GetFileStoreDescription()
             .GetIndexTabletId();
+    }
+
+    i64 GetCounter(const TString& name, bool derivative = false)
+    {
+        return Runtime.GetAppData(NodeIdx).Counters
+            ->GetSubgroup("counters", "filestore")
+            ->GetSubgroup("component", "tablet_proxy")
+            ->GetCounter(name, derivative)
+            ->Val();
     }
 
     // The pipe is registered by the tablet for RDMA, and the endpoint is the
@@ -490,6 +511,46 @@ Y_UNIT_TEST_SUITE(TIndexTabletProxyTest)
         env.WaitForResponses(1);
 
         UNIT_ASSERT_VALUES_EQUAL(0, env.Client->Endpoints.size());
+    }
+
+    Y_UNIT_TEST(ShouldCountRdmaConnections)
+    {
+        TRdmaEnv env;
+
+        env.EnableRdma();
+        env.TabletProxy.WaitReady(env.FileSystemId);
+        env.WaitForEndpoints(1);
+
+        const auto getDisconnects = [&] {
+            return env.GetCounter("RdmaDisconnects", true /* derivative */);
+        };
+
+        UNIT_ASSERT_VALUES_EQUAL(0, env.GetCounter("RdmaConnectedEndpoints"));
+
+        const auto endpoint = env.Client->Endpoints[0];
+        endpoint->Handler->HandleConnected();
+        UNIT_ASSERT_VALUES_EQUAL(1, env.GetCounter("RdmaConnectedEndpoints"));
+
+        // the endpoint reconnects by itself
+        endpoint->Handler->HandleDisconnected();
+        UNIT_ASSERT_VALUES_EQUAL(0, env.GetCounter("RdmaConnectedEndpoints"));
+        UNIT_ASSERT_VALUES_EQUAL(1, getDisconnects());
+
+        endpoint->Handler->HandleUnavailable();
+        endpoint->Handler->HandleConnected();
+        UNIT_ASSERT_VALUES_EQUAL(1, env.GetCounter("RdmaConnectedEndpoints"));
+
+        // the endpoint is stopped along with the pipe
+        RebootTablet(
+            env.Runtime,
+            env.GetTabletId(),
+            env.TabletProxy.GetSender(),
+            env.NodeIdx);
+        env.WaitFor([&] { return endpoint->Stopped; });
+
+        endpoint->Handler->HandleDisconnected();
+        UNIT_ASSERT_VALUES_EQUAL(0, env.GetCounter("RdmaConnectedEndpoints"));
+        UNIT_ASSERT_VALUES_EQUAL(2, getDisconnects());
     }
 
     Y_UNIT_TEST(ShouldStopRdmaEndpointWhenPipeBreaksAndStartItForNewPipe)

@@ -27,7 +27,7 @@ namespace {
 const TString DefaultListenAddress = "::";
 constexpr ui32 DefaultListenPort = 10021;
 
-constexpr TDuration DefaultTabletRequestTimeout = TDuration::Minutes(1);
+constexpr TDuration DefaultTabletRequestTimeout = TDuration::Hours(24);
 
 struct TRdmaTabletTargetConfig
 {

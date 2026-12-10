@@ -164,7 +164,7 @@ private:
                 "RDMA response does not fit the message buffer: "
                 << dataLen << " body bytes, " << out.size() << " buffer bytes");
             return MakeError(
-                E_ARGUMENT,
+                E_RDMA_RESPONSE_TOO_LARGE,
                 "response does not fit one RDMA message");
         }
 

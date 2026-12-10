@@ -2218,7 +2218,14 @@ void TIndexTabletActor::HandleRegisterRdmaPipeClient(
             pipeServerId,
             SelfId(),
             RdmaForwarderId);
+        RdmaPipeServers.insert(pipeServerId);
     }
+
+    LOG_INFO(ctx, TFileStoreComponents::TABLET,
+        "%s Pipe %s registration for RDMA: %s",
+        LogTag.c_str(),
+        pipeServerId.ToString().c_str(),
+        FormatError(error).c_str());
 
     auto response = std::make_unique<TResponse>(error);
     if (!HasError(error)) {
@@ -2234,6 +2241,8 @@ void TIndexTabletActor::UnregisterRdmaPipe(const TActorId& pipeServerId)
     if (RdmaTabletRegistry && Config->GetTabletDirectRdmaEnabled()) {
         RdmaTabletRegistry->UnregisterPipe(pipeServerId);
     }
+
+    RdmaPipeServers.erase(pipeServerId);
 }
 
 void TIndexTabletActor::UnregisterRdmaTablet(const TActorContext& ctx)
@@ -2241,6 +2250,8 @@ void TIndexTabletActor::UnregisterRdmaTablet(const TActorContext& ctx)
     if (RdmaTabletRegistry && Config->GetTabletDirectRdmaEnabled()) {
         RdmaTabletRegistry->UnregisterTablet(SelfId());
     }
+
+    RdmaPipeServers.clear();
 
     if (RdmaForwarderId) {
         NCloud::Send(

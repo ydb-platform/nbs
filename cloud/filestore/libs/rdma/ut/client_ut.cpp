@@ -54,6 +54,7 @@ struct TTestClientEndpoint final
     : public IClientEndpoint
 {
     NProto::TError AllocationError;
+    size_t MaxBufferSize = Max<size_t>();
 
     TResultOrError<TClientRequestPtr> AllocateRequest(
         IClientRequestHandlerPtr handler,
@@ -93,6 +94,11 @@ struct TTestClientEndpoint final
 
     void TryForceReconnect() override
     {}
+
+    size_t GetMaxBufferSize() const override
+    {
+        return MaxBufferSize;
+    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -550,12 +556,18 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         UNIT_ASSERT_VALUES_EQUAL(largest.GetMessage(), record.GetMessage());
     }
 
-    Y_UNIT_TEST(ShouldAllocateResponseBufferThatFitsErrorReply)
+    Y_UNIT_TEST(ShouldAllocateLargestResponseBufferOfEndpoint)
     {
         TTestClientEndpoint endpoint;
-        auto request = Allocate(endpoint, 100, MakeRecord("request"), 0);
+        endpoint.MaxBufferSize = 64_KB;
 
-        UNIT_ASSERT_VALUES_EQUAL(200, request->ResponseBuffer.size());
+        auto request = Allocate(
+            endpoint,
+            100,
+            MakeRecord("request"),
+            GetMaxRdmaTabletResponseBytes(endpoint));
+
+        UNIT_ASSERT_VALUES_EQUAL(64_KB, request->ResponseBuffer.size());
     }
 }
 

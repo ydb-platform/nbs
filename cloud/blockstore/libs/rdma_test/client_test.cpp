@@ -331,6 +331,11 @@ struct TRdmaClientTest::TRdmaEndpointImpl
         }
     }
 
+    size_t GetMaxBufferSize() const override
+    {
+        return Max<size_t>();
+    }
+
     TDeque<TString>& GetDeviceBlocks(
         const TString& deviceUUID,
         size_t minBlockCount)

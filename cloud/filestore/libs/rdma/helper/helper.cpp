@@ -14,6 +14,12 @@ NCloud::NStorage::NRdma::IClientPtr CreateRdmaClient(
     IMonitoringServicePtr monitoring,
     const NCloud::NProto::TRdmaClient& config)
 {
+    auto clientConfig = NCloud::NStorage::NRdma::CreateClientConfigPtr(config);
+    // Default behaviour as for PIPE transport
+    if (!config.GetMaxResponseDelay()) {
+        clientConfig->MaxResponseDelay = TDuration::Hours(24);
+    }
+
     return NCloud::NStorage::NRdma::CreateClient(
         NCloud::NStorage::NRdma::NVerbs::CreateVerbs(),
         NCloud::NStorage::NRdma::TObservabilityProvider(
@@ -22,7 +28,7 @@ NCloud::NStorage::NRdma::IClientPtr CreateRdmaClient(
             "NFS_RDMA" /* logComponent */,
             "filestore" /* countersGroupName */,
             "rdma_client" /* countersComponentName */),
-        NCloud::NStorage::NRdma::CreateClientConfigPtr(config));
+        std::move(clientConfig));
 }
 
 NCloud::NStorage::NRdma::IServerPtr CreateRdmaServer(

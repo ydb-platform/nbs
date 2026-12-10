@@ -173,6 +173,11 @@ struct TTestClientEndpoint: public NRdma::IClientEndpoint
     void TryForceReconnect() override
     {
     }
+
+    size_t GetMaxBufferSize() const override
+    {
+        return Max<size_t>();
+    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////

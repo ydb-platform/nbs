@@ -66,7 +66,11 @@ private:
     {
         auto it = InFlight.find(cookie);
         if (it == InFlight.end()) {
-            // late response: the request timed out or its tablet is gone
+            LOG_WARN(ctx, TFileStoreComponents::RDMA,
+                "Late response to RDMA request %u of connection %u: the "
+                "request timed out or its tablet is gone",
+                GetRdmaRequestId(cookie),
+                GetRdmaConnectionId(cookie));
             return;
         }
 
@@ -226,7 +230,7 @@ private:
                 ActorContext(),                                                \
                 (*x)->Cookie,                                                  \
                 TTabletTransportResponse(MakeError(                            \
-                    E_NOT_IMPLEMENTED,                                         \
+                    E_REJECTED,                                                \
                     "response payload is not supported over RDMA")));          \
             break;                                                             \
         }                                                                      \
