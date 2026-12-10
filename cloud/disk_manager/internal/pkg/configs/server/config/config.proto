@@ -111,6 +111,12 @@ message ExportConfig {
     optional string CheckpointInterval = 20 [default = "1s"];
     // Maximum part rows deleted by one cleanup transaction.
     optional uint32 PartsCleanupBatchSize = 21 [default = 1000];
+    // The export task holds the snapshot or image until it ends: deletion
+    // ends only after the export stops, and another export of it fails.
+    // Enable only after all controllers and task executors run a release
+    // that knows the hold: an older binary can end a task without releasing
+    // it. A task keeps the mode chosen before it starts the export.
+    optional bool HoldResource = 22 [default = false];
 }
 
 ////////////////////////////////////////////////////////////////////////////////

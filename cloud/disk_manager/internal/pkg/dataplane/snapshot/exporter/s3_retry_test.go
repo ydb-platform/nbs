@@ -30,7 +30,7 @@ type flakyS3Source struct {
 
 func (s flakyS3Source) CheckSnapshotReady(ctx context.Context, id string) (storage.SnapshotMeta, error) {
 	meta, err := s.s3TestSource.CheckSnapshotReady(ctx, id)
-	if s.readyCalls == 1 {
+	if s.readyCalls.Load() == 1 {
 		return meta, task_errors.NewRetriableErrorf("temporary metadata failure")
 	}
 	return meta, err
@@ -87,7 +87,8 @@ func testS3ExportRetriesSourceAndDestination(t *testing.T, maxRetries int) {
 	defer cancel()
 	_, err := ExportToS3(ctx, source, "snapshot", destination, options)
 	require.NoError(t, err)
-	require.Equal(t, 2, source.readyCalls)
+	// Two attempts of the initial check and one check after the part is read.
+	require.EqualValues(t, 3, source.readyCalls.Load())
 	require.EqualValues(t, 2, source.mapCalls.Load())
 	require.EqualValues(t, 2, source.readCalls.Load())
 	require.Equal(t, 2, attempts)
@@ -317,7 +318,7 @@ func TestS3RetryRejectsInvalidLimit(t *testing.T) {
 	options.MaxRetries = -2
 	_, err = ExportToS3(newContext(), source, "snapshot", destination, options)
 	require.ErrorContains(t, err, "S3 max retries")
-	require.Zero(t, source.readyCalls)
+	require.Zero(t, source.readyCalls.Load())
 	require.Empty(t, destination.uploads)
 }
 

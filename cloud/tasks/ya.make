@@ -5,6 +5,7 @@ SRCS(
     clear_ended_tasks_task.go
     collect_lister_metrics_task.go
     controller.go
+    exclusive_access_task.go
     execution_context.go
     lister.go
     registry.go
