@@ -71,6 +71,8 @@ type snapshotState struct {
 	backupCompleted   bool
 	encryptionMode    uint32
 	encryptionKeyHash []byte
+	// The export task that holds the snapshot.
+	exportTaskID string
 
 	status snapshotStatus
 }
@@ -134,6 +136,10 @@ func (s *snapshotState) structValue() persistence.Value {
 			"backup_completed",
 			persistence.BoolValue(s.backupCompleted),
 		),
+		persistence.StructFieldValue(
+			"export_task_id",
+			persistence.UTF8Value(s.exportTaskID),
+		),
 		persistence.StructFieldValue("status", persistence.Int64Value(int64(s.status))),
 	)
 }
@@ -163,6 +169,7 @@ func scanSnapshotState(res persistence.Result) (state snapshotState, err error) 
 			"backup_completed",
 			&state.backupCompleted,
 		),
+		persistence.OptionalWithDefault("export_task_id", &state.exportTaskID),
 		persistence.OptionalWithDefault("status", &state.status),
 	)
 	return
@@ -211,6 +218,7 @@ func snapshotStateStructTypeString() string {
 		encryption_mode: Uint32,
 		encryption_keyhash: String,
 		backup_completed: Bool,
+		export_task_id: Utf8,
 		status: Int64>`
 }
 
@@ -241,6 +249,10 @@ func snapshotStateTableDescription() persistence.CreateTableDescription {
 		persistence.WithColumn(
 			"backup_completed",
 			persistence.Optional(persistence.TypeBool),
+		),
+		persistence.WithColumn(
+			"export_task_id",
+			persistence.Optional(persistence.TypeUTF8),
 		),
 		persistence.WithColumn("status", persistence.Optional(persistence.TypeInt64)),
 		persistence.WithPrimaryKeyColumn("id"),
@@ -791,6 +803,24 @@ func (s *storageYDB) snapshotDeleted(
 			snapshotID,
 			snapshotStatusToString(state.status),
 		)
+	}
+
+	if len(state.exportTaskID) != 0 {
+		// The export stops on its own when it sees the mark. The deletion ends
+		// only after that, so that the export never reads a snapshot created
+		// again with the same ID.
+		err = tx.Commit(ctx)
+		if err != nil {
+			return err
+		}
+
+		logging.Info(
+			ctx,
+			"Snapshot %v is deleting, waiting for export task %v",
+			snapshotID,
+			state.exportTaskID,
+		)
+		return errors.NewInterruptExecutionError()
 	}
 
 	state.status = snapshotStatusDeleted
@@ -1642,6 +1672,126 @@ func (s *storageYDB) SnapshotBackupDeletionsCompleted(
 			)
 		},
 	)
+}
+
+// HoldSnapshotForExport must run in the task's SaveStateWithPreparation
+// transaction.
+func (s *storageYDB) HoldSnapshotForExport(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	snapshotID string,
+	taskID string,
+) error {
+
+	err := checkExportIdentity(snapshotID, taskID)
+	if err != nil {
+		return err
+	}
+
+	state, err := s.findSnapshotState(ctx, tx, snapshotID)
+	if err != nil {
+		return err
+	}
+
+	var exportTaskID string
+	if state != nil {
+		exportTaskID = state.exportTaskID
+	}
+
+	hold, err := needsExportHold(
+		snapshotID,
+		taskID,
+		state != nil,
+		state != nil && state.status == snapshotStatusReady,
+		exportTaskID,
+	)
+	if err != nil || !hold {
+		return err
+	}
+
+	state.exportTaskID = taskID
+	return s.updateSnapshotState(ctx, tx, *state)
+}
+
+func (s *storageYDB) ReleaseSnapshotForExport(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	snapshotID string,
+	taskID string,
+) error {
+
+	err := checkExportIdentity(snapshotID, taskID)
+	if err != nil {
+		return err
+	}
+
+	state, err := s.findSnapshotState(ctx, tx, snapshotID)
+	if err != nil {
+		return err
+	}
+
+	// Releasing an absent or already released hold is a no-op.
+	// Never release a hold of another task.
+	if state == nil || state.exportTaskID != taskID {
+		return nil
+	}
+
+	state.exportTaskID = ""
+	return s.updateSnapshotState(ctx, tx, *state)
+}
+
+func (s *storageYDB) findSnapshotState(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	snapshotID string,
+) (*snapshotState, error) {
+
+	res, err := tx.Execute(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $id as Utf8;
+
+		select *
+		from snapshots
+		where id = $id
+	`, s.snapshotsPath),
+		persistence.ValueParam("$id", persistence.UTF8Value(snapshotID)),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Close()
+
+	states, err := scanSnapshotStates(ctx, res)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(states) == 0 {
+		return nil, nil
+	}
+
+	return &states[0], nil
+}
+
+func (s *storageYDB) updateSnapshotState(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	state snapshotState,
+) error {
+
+	_, err := tx.Execute(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $states as List<%v>;
+
+		upsert into snapshots
+		select *
+		from AS_TABLE($states)
+	`, s.snapshotsPath, snapshotStateStructTypeString()),
+		persistence.ValueParam("$states", persistence.ListValue(state.structValue())),
+	)
+	return err
 }
 
 ////////////////////////////////////////////////////////////////////////////////

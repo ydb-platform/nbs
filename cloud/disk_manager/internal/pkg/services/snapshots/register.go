@@ -40,11 +40,11 @@ func RegisterForExecution(
 		err := taskRegistry.RegisterForExecution(
 			"snapshots.ExportSnapshot",
 			func() tasks.Task {
-				return &exportSnapshotTask{
-					scheduler: taskScheduler,
-					storage:   storage,
-					config:    exportConfig,
-				}
+				return newExportSnapshotTask(
+					taskScheduler,
+					storage,
+					exportConfig,
+				)
 			},
 		)
 		if err != nil {

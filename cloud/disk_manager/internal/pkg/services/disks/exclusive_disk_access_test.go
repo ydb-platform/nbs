@@ -689,10 +689,6 @@ func TestDiskLockReleasesWithoutReenteringExecutionContext(
 				state: &protos.ResizeDiskTaskState{},
 			}
 
-			lockingTask := newExclusiveDiskAccessTask(
-				task,
-				storage,
-			).(*exclusiveDiskAccessTask)
 			locked := &preparationLockedExecutionContext{
 				ExecutionContext: exec,
 				t:                t,
@@ -700,16 +696,17 @@ func TestDiskLockReleasesWithoutReenteringExecutionContext(
 
 			// Complete without reentering the locked context.
 			if method == "FinishWithPreparation" {
-				lockCtx := &diskOperationExecutionContext{
-					ExecutionContext: locked,
-					task:             lockingTask,
-				}
+				lockCtx := tasks.NewExclusiveAccessExecutionContext(
+					locked,
+					newExclusiveDiskAccess(task, storage),
+				)
 
 				require.NoError(
 					t,
 					lockCtx.FinishWithPreparation(ctx, nil),
 				)
 			} else {
+				lockingTask := newExclusiveDiskAccessTask(task, storage)
 				require.NoError(
 					t,
 					lockingTask.Cancel(ctx, locked),
@@ -770,14 +767,10 @@ func TestDiskLockRetriesFailedFinishPreparation(t *testing.T) {
 		state: &protos.ResizeDiskTaskState{},
 	}
 
-	lockingTask := newExclusiveDiskAccessTask(
-		task,
-		storage,
-	).(*exclusiveDiskAccessTask)
-	lockCtx := &diskOperationExecutionContext{
-		ExecutionContext: exec,
-		task:             lockingTask,
-	}
+	lockCtx := tasks.NewExclusiveAccessExecutionContext(
+		exec,
+		newExclusiveDiskAccess(task, storage),
+	)
 
 	// Make the task-specific preparation fail.
 	failure := errors.NewRetriableErrorf("preparation failed")

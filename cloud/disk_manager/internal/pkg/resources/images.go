@@ -70,6 +70,8 @@ type imageState struct {
 	encryptionMode    uint32
 	encryptionKeyHash []byte
 	backupCompleted   bool
+	// The export task that holds the image.
+	exportTaskID string
 
 	status imageStatus
 }
@@ -127,6 +129,10 @@ func (s *imageState) structValue() persistence.Value {
 			"backup_completed",
 			persistence.BoolValue(s.backupCompleted),
 		),
+		persistence.StructFieldValue(
+			"export_task_id",
+			persistence.UTF8Value(s.exportTaskID),
+		),
 		persistence.StructFieldValue("status", persistence.Int64Value(int64(s.status))),
 	)
 }
@@ -157,6 +163,7 @@ func scanImageState(res persistence.Result) (state imageState, err error) {
 			"backup_completed",
 			&state.backupCompleted,
 		),
+		persistence.OptionalWithDefault("export_task_id", &state.exportTaskID),
 	)
 	return
 }
@@ -203,6 +210,7 @@ func imageStateStructTypeString() string {
 		encryption_mode: Uint32,
 		encryption_keyhash: String,
 		backup_completed: Bool,
+		export_task_id: Utf8,
 		status: Int64>`
 }
 
@@ -230,6 +238,10 @@ func imageStateTableDescription() persistence.CreateTableDescription {
 		persistence.WithColumn(
 			"backup_completed",
 			persistence.Optional(persistence.TypeBool),
+		),
+		persistence.WithColumn(
+			"export_task_id",
+			persistence.Optional(persistence.TypeUTF8),
 		),
 		persistence.WithColumn("status", persistence.Optional(persistence.TypeInt64)),
 		persistence.WithPrimaryKeyColumn("id"),
@@ -775,6 +787,24 @@ func (s *storageYDB) imageDeleted(
 			imageID,
 			imageStatusToString(state.status),
 		)
+	}
+
+	if len(state.exportTaskID) != 0 {
+		// The export stops on its own when it sees the mark. The deletion ends
+		// only after that, so that the export never reads an image created
+		// again with the same ID.
+		err = tx.Commit(ctx)
+		if err != nil {
+			return err
+		}
+
+		logging.Info(
+			ctx,
+			"Image %v is deleting, waiting for export task %v",
+			imageID,
+			state.exportTaskID,
+		)
+		return errors.NewInterruptExecutionError()
 	}
 
 	state.status = imageStatusDeleted
@@ -1598,6 +1628,126 @@ func (s *storageYDB) ImageBackupDeletionsCompleted(
 			return s.imageBackupDeletionsCompleted(ctx, session, imageIDs)
 		},
 	)
+}
+
+// HoldImageForExport must run in the task's SaveStateWithPreparation
+// transaction.
+func (s *storageYDB) HoldImageForExport(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	imageID string,
+	taskID string,
+) error {
+
+	err := checkExportIdentity(imageID, taskID)
+	if err != nil {
+		return err
+	}
+
+	state, err := s.findImageState(ctx, tx, imageID)
+	if err != nil {
+		return err
+	}
+
+	var exportTaskID string
+	if state != nil {
+		exportTaskID = state.exportTaskID
+	}
+
+	hold, err := needsExportHold(
+		imageID,
+		taskID,
+		state != nil,
+		state != nil && state.status == imageStatusReady,
+		exportTaskID,
+	)
+	if err != nil || !hold {
+		return err
+	}
+
+	state.exportTaskID = taskID
+	return s.updateImageState(ctx, tx, *state)
+}
+
+func (s *storageYDB) ReleaseImageForExport(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	imageID string,
+	taskID string,
+) error {
+
+	err := checkExportIdentity(imageID, taskID)
+	if err != nil {
+		return err
+	}
+
+	state, err := s.findImageState(ctx, tx, imageID)
+	if err != nil {
+		return err
+	}
+
+	// Releasing an absent or already released hold is a no-op.
+	// Never release a hold of another task.
+	if state == nil || state.exportTaskID != taskID {
+		return nil
+	}
+
+	state.exportTaskID = ""
+	return s.updateImageState(ctx, tx, *state)
+}
+
+func (s *storageYDB) findImageState(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	imageID string,
+) (*imageState, error) {
+
+	res, err := tx.Execute(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $id as Utf8;
+
+		select *
+		from images
+		where id = $id
+	`, s.imagesPath),
+		persistence.ValueParam("$id", persistence.UTF8Value(imageID)),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Close()
+
+	states, err := scanImageStates(ctx, res)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(states) == 0 {
+		return nil, nil
+	}
+
+	return &states[0], nil
+}
+
+func (s *storageYDB) updateImageState(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	state imageState,
+) error {
+
+	_, err := tx.Execute(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $states as List<%v>;
+
+		upsert into images
+		select *
+		from AS_TABLE($states)
+	`, s.imagesPath, imageStateStructTypeString()),
+		persistence.ValueParam("$states", persistence.ListValue(state.structValue())),
+	)
+	return err
 }
 
 ////////////////////////////////////////////////////////////////////////////////

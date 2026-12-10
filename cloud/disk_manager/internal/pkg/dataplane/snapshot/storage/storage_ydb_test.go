@@ -1978,13 +1978,23 @@ func TestCheckSnapshotReady(t *testing.T) {
 			f := createFixture(t, testCase.backupEnabled)
 			defer f.teardown()
 
-			_, err := f.storage.CreateSnapshot(
+			var notReady *SnapshotNotReadyError
+			_, err := f.storage.CheckSnapshotReady(f.ctx, "snapshot")
+			require.ErrorAs(t, err, &notReady)
+			require.Equal(t, "not found", notReady.Reason)
+			require.False(t, errors.CanRetry(err))
+
+			_, err = f.storage.CreateSnapshot(
 				f.ctx,
 				SnapshotMeta{
 					ID: "snapshot",
 				},
 			)
 			require.NoError(t, err)
+
+			_, err = f.storage.CheckSnapshotReady(f.ctx, "snapshot")
+			require.ErrorAs(t, err, &notReady)
+			require.Equal(t, "not ready", notReady.Reason)
 
 			diskSize := uint64(2 * 1024 * 1024)
 			chunkCount := uint32(2)

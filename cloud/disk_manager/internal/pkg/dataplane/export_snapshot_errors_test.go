@@ -17,6 +17,7 @@ import (
 
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/codes"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
@@ -344,5 +345,50 @@ func TestExportTaskHidesDiskServiceErrors(t *testing.T) {
 		require.True(t, errors.IsPublic(err))
 		require.NotContains(t, err.Error(), "private")
 		execCtx.AssertExpectations(t)
+	}
+}
+
+// The client can act on this source error, so it gets its own message.
+func TestExportSourceNotReadyErrorIsPublic(t *testing.T) {
+	for _, kind := range []string{"snapshot", "image"} {
+		sourceErr := errors.NewSilentNonRetriableError(
+			&storage.SnapshotNotReadyError{
+				SnapshotID: "private-snapshot",
+				Reason:     "not ready",
+			},
+		)
+		for _, original := range []error{
+			// A check after a part is read.
+			fmt.Errorf("reading part: %w", sourceErr),
+			// A check before the export starts.
+			wrapSnapshotExportStageError(sourceErr, snapshotExportReadStage),
+		} {
+			err := publicSnapshotExportError(newContext(), kind, original)
+			require.Equal(
+				t,
+				fmt.Sprintf("The %v is being deleted or does not exist.", kind),
+				grpc_status.Convert(err).Message(),
+			)
+			require.ErrorIs(t, err, original)
+			require.False(t, errors.CanRetry(err))
+			require.True(t, errors.IsSilent(err))
+			require.True(t, errors.IsPublic(err))
+			require.NotContains(t, err.Error(), "private")
+		}
+
+		// Another non-retriable storage failure keeps the generic message.
+		err := publicSnapshotExportError(
+			newContext(),
+			kind,
+			wrapSnapshotExportStageError(
+				errors.NewNonRetriableErrorf("failed to parse row"),
+				snapshotExportReadStage,
+			),
+		)
+		require.Equal(
+			t,
+			fmt.Sprintf("Failed to read %v data.", kind),
+			grpc_status.Convert(err).Message(),
+		)
 	}
 }
