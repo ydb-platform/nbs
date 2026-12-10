@@ -178,7 +178,7 @@ void TIndexTabletActor::HandleRenameNode(
         ctx);
     if (HasError(error)) {
         RemoveInFlightRequest(*requestInfo);
-        UnlockNodeRef({msg->Record.GetNodeId(), msg->Record.GetName()});
+        UnlockNodeRef(ctx, {msg->Record.GetNodeId(), msg->Record.GetName()});
         auto response = std::make_unique<TEvService::TEvRenameNodeResponse>(
             error);
         NCloud::Reply(ctx, *ev, std::move(response));
@@ -211,7 +211,7 @@ void TIndexTabletActor::HandleRenameNode(
             msg->Record.GetNewParentId(),
             msg->Record.GetNewName()}))
     {
-        UnlockNodeRef({msg->Record.GetNodeId(), msg->Record.GetName()});
+        UnlockNodeRef(ctx, {msg->Record.GetNodeId(), msg->Record.GetName()});
         auto error = MakeError(E_REJECTED, TStringBuilder() << "new node ref "
             << msg->Record.GetNewParentId() << " " << msg->Record.GetNewName()
             << " is locked for RenameNode");
@@ -240,12 +240,14 @@ void TIndexTabletActor::HandleDoRenameNode(
     auto* msg = ev->Get();
 
     if (HasError(msg->Error)) {
-        UnlockNodeRef({
-            msg->Request.GetOriginalRequest().GetNodeId(),
-            msg->Request.GetOriginalRequest().GetName()});
-        UnlockNodeRef({
-            msg->Request.GetOriginalRequest().GetNewParentId(),
-            msg->Request.GetOriginalRequest().GetNewName()});
+        UnlockNodeRef(
+            ctx,
+            {msg->Request.GetOriginalRequest().GetNodeId(),
+             msg->Request.GetOriginalRequest().GetName()});
+        UnlockNodeRef(
+            ctx,
+            {msg->Request.GetOriginalRequest().GetNewParentId(),
+             msg->Request.GetOriginalRequest().GetNewName()});
 
         using TMethod = TEvService::TRenameNodeMethod;
         auto response =
@@ -766,8 +768,8 @@ void TIndexTabletActor::CompleteTx_RenameNode(
         args.Error = MakeError(E_INVALID_STATE, std::move(message));
     }
 
-    UnlockNodeRef({args.ParentNodeId, args.Name});
-    UnlockNodeRef({args.NewParentNodeId, args.NewName});
+    UnlockNodeRef(ctx, {args.ParentNodeId, args.Name});
+    UnlockNodeRef(ctx, {args.NewParentNodeId, args.NewName});
 
     InvalidateReadAheadCache(args.ParentNodeId);
     InvalidateReadAheadCache(args.NewParentNodeId);

@@ -2425,6 +2425,37 @@ void TIndexTabletActor::HandleRunRegularTasks(
     RunRegularTasks(ctx);
 }
 
+
+////////////////////////////////////////////////////////////////////////////////
+
+void TIndexTabletActor::UnlockNodeRef(
+    const TActorContext& ctx,
+    const TNodeRefKey& key)
+{
+    if (TIndexTabletState::UnlockNodeRef(key)) {
+        ResendNextNodeRefWaiter(ctx, key);
+    }
+}
+
+void TIndexTabletActor::ResendNextNodeRefWaiter(
+    const TActorContext& ctx,
+    const TNodeRefKey& key)
+{
+    if (!Config->GetWaitForLockedNodeRefsEnabled()) {
+        return;
+    }
+
+    if (IsNodeRefLocked(key)) {
+        return;
+    }
+
+    auto [request, requestInfo] = PopNodeRefWaiter(key);
+    if (request) {
+        ctx.Send(IEventHandle::TPtr(request));
+        RemoveInFlightRequest(*requestInfo);
+    }
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // Factories
 

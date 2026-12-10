@@ -459,7 +459,7 @@ void TIndexTabletActor::HandleDoRenameNodeInDestination(
     auto* msg = ev->Get();
 
     if (HasError(msg->Error)) {
-        UnlockNodeRef({
+        UnlockNodeRef(ctx, {
             msg->Request.GetNewParentId(),
             msg->Request.GetNewName()});
 
@@ -825,7 +825,9 @@ void TIndexTabletActor::CompleteTx_RenameNodeInDestination(
     // the tablet will recreate the unlink actor after restart).
     //
 
-    UnlockNodeRef({args.Request.GetNewParentId(), args.Request.GetNewName()});
+    UnlockNodeRef(
+        ctx,
+        {args.Request.GetNewParentId(), args.Request.GetNewName()});
     CommitResponseLogEntry(std::move(args.ResponseLogEntry));
 
     InvalidateReadAheadCache(args.NewParentNodeId);
@@ -906,7 +908,9 @@ void TIndexTabletActor::HandleUnlinkDirectoryNodeAbortedInShard(
 
     auto* msg = ev->Get();
 
-    UnlockNodeRef({msg->Request.GetNewParentId(), msg->Request.GetNewName()});
+    UnlockNodeRef(
+        ctx,
+        {msg->Request.GetNewParentId(), msg->Request.GetNewName()});
 
     Y_DEFER {
         ExecuteTx<TDeleteOpLogEntry>(
@@ -946,7 +950,7 @@ void TIndexTabletActor::HandleUnlinkDirectoryNodeAbortedInShard(
         //
 
         const auto& renameNodeRequest = msg->Request.GetOriginalRequest();
-        UnlockNodeRef({
+        UnlockNodeRef(ctx, {
             renameNodeRequest.GetNodeId(),
             renameNodeRequest.GetName()});
 

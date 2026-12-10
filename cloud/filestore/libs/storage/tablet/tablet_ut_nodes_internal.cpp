@@ -3117,6 +3117,92 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_NodesInternal)
             false /* useRenameInDestination */);
     }
 
+    void TestUnlinkWhileNodeRefLocked(
+        const TTestEnvConfig& testEnvConfig,
+        const TFileSystemConfig& tabletConfig,
+        bool waitForLockedNodeRefs)
+    {
+        NProto::TStorageConfig storageConfig;
+        storageConfig.SetWaitForLockedNodeRefsEnabled(waitForLockedNodeRefs);
+        TTestEnv env(testEnvConfig, storageConfig);
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        const ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        auto& runtime = env.GetRuntime();
+        TIndexTabletClient tablet(runtime, nodeIdx, tabletId, tabletConfig);
+
+        tablet.InitSession("client", "session");
+
+        tablet.CreateNode(TCreateNodeArgs::File(RootNodeId, "source"));
+
+        TAutoPtr<IEventHandle> heldPut;
+        runtime.SetEventFilter(
+            [&](auto&, TAutoPtr<IEventHandle>& ev)
+            {
+                if (!heldPut && ev->GetTypeRewrite() == TEvBlobStorage::EvPut) {
+                    heldPut = std::move(ev);
+                    return true;
+                }
+                return false;
+            });
+
+        // Hold the rename commit so the destination stays locked.
+        tablet.SendRenameNodeRequest(RootNodeId, "source", RootNodeId, "file");
+        runtime.DispatchEvents(
+            TDispatchOptions{
+                .CustomFinalCondition = [&] { return heldPut != nullptr; }});
+        runtime.SetEventFilter(TTestActorRuntimeBase::DefaultFilterFunc);
+
+        const ui64 requestId = 111;
+        tablet.SendUnlinkNodeRequest(RootNodeId, "file", false, requestId);
+        if (waitForLockedNodeRefs) {
+            // Queue a duplicate and an independent unlink behind the first.
+            tablet.SendUnlinkNodeRequest(RootNodeId, "file", false, requestId);
+            tablet.SendUnlinkNodeRequest(
+                RootNodeId,
+                "file",
+                false,
+                requestId + 1);
+            tablet.WaitReady();
+        } else {
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_REJECTED,
+                tablet.RecvUnlinkNodeResponse()->GetStatus());
+        }
+
+        runtime.Send(heldPut.Release(), nodeIdx);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            tablet.RecvRenameNodeResponse()->GetStatus());
+        if (!waitForLockedNodeRefs) {
+            return;
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            tablet.RecvUnlinkNodeResponse()->GetStatus());
+        // The duplicate returns before taking the lock. The next waiter
+        // still needs to run and see that the file is gone.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            tablet.RecvUnlinkNodeResponse()->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_FS_NOENT,
+            tablet.RecvUnlinkNodeResponse()->GetStatus());
+    }
+
+    TABLET_TEST_4K_ONLY(ShouldRejectUnlinkWhenWaitingForLockedNodeRefsIsDisabled)
+    {
+        TestUnlinkWhileNodeRefLocked(testEnvConfig, tabletConfig, false);
+    }
+
+    TABLET_TEST_4K_ONLY(ShouldResumeQueuedUnlinksAfterDuplicateReply)
+    {
+        TestUnlinkWhileNodeRefLocked(testEnvConfig, tabletConfig, true);
+    }
+
     TABLET_TEST_4K_ONLY(ShouldRejectCreateHandleWhileUnlinking)
     {
         // The following sequence was observed:

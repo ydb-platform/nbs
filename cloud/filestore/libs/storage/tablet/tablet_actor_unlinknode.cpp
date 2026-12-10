@@ -284,6 +284,9 @@ void TIndexTabletActor::HandleUnlinkNode(
     const TEvService::TEvUnlinkNodeRequest::TPtr& ev,
     const TActorContext& ctx)
 {
+    auto* msg = ev->Get();
+    const TNodeRefKey key{msg->Record.GetNodeId(), msg->Record.GetName()};
+
     if (auto error = IsDataOperationAllowed(); HasError(error)) {
         NCloud::Reply(
             ctx,
@@ -293,8 +296,6 @@ void TIndexTabletActor::HandleUnlinkNode(
 
         return;
     }
-
-    auto* msg = ev->Get();
 
     const bool behaveAsShard = BehaveAsShard(msg->Record.GetHeaders());
 
@@ -306,7 +307,12 @@ void TIndexTabletActor::HandleUnlinkNode(
         ctx.Now(),
         behaveAsShard);
 
-    auto onReply = [&] (const NProto::TError& error) {
+    auto onReply = [&](const NProto::TError& error)
+    {
+        // If a replayed request finishes before acquiring the node reference
+        // lock, there is no unlock to wake the next waiter, so resend the next
+        // waiter here
+        ResendNextNodeRefWaiter(ctx, key);
         FinalizeProfileLogRequestInfo(
             std::move(profileLogRequest),
             ctx.Now(),
@@ -314,6 +320,8 @@ void TIndexTabletActor::HandleUnlinkNode(
             error,
             ProfileLog);
     };
+
+    bool profileRequestStarted = false;
 
     // DupCache isn't needed for Create/UnlinkNode requests in shards
     if (!behaveAsShard) {
@@ -323,8 +331,13 @@ void TIndexTabletActor::HandleUnlinkNode(
             Config->GetParentlessFilesOnly() ? ValidateRequestOnlyNodeId
                                              : ValidateRequest);
         if (!session) {
+            // AcceptRequest sends the error reply internally, so we finalize
+            // the profile log entry without the error.
+            onReply({});
             return;
         }
+
+        profileRequestStarted = true;
 
         const auto requestId = GetRequestId(msg->Record);
         if (const auto* e = session->LookupDupEntry(requestId)) {
@@ -340,22 +353,45 @@ void TIndexTabletActor::HandleUnlinkNode(
         }
     }
 
-    if (!TryLockNodeRef({msg->Record.GetNodeId(), msg->Record.GetName()})) {
-        auto error = MakeError(E_REJECTED, TStringBuilder() << "node ref "
-            << msg->Record.GetNodeId() << " " << msg->Record.GetName()
-            << " is locked for UnlinkNode");
-        auto response = std::make_unique<TEvService::TEvUnlinkNodeResponse>(
-            error);
-        NCloud::Reply(ctx, *ev, std::move(response));
-        onReply(error);
-        return;
-    }
-
     auto requestInfo = CreateRequestInfo(
         ev->Sender,
         ev->Cookie,
         msg->CallContext);
     requestInfo->StartedTs = ctx.Now();
+
+    if (!TryLockNodeRef(key)) {
+        if (!EnqueueNodeRefWaiter(key, ev, requestInfo)) {
+            auto error = MakeError(
+                E_REJECTED,
+                TStringBuilder() << "node ref " << msg->Record.GetNodeId()
+                                 << " " << msg->Record.GetName()
+                                 << " is locked for UnlinkNode");
+            auto response =
+                std::make_unique<TEvService::TEvUnlinkNodeResponse>(error);
+            NCloud::Reply(ctx, *ev, std::move(response));
+            onReply(error);
+            return;
+        }
+
+        if (profileRequestStarted) {
+            // AcceptRequest will start accounting again when this is resent.
+            auto response =
+                std::make_unique<TEvService::TEvUnlinkNodeResponse>(MakeError(
+                    E_TRY_AGAIN,
+                    TStringBuilder()
+                        << "UnlinkNode queued until the lock on node ref "
+                        << msg->Record.GetNodeId() << "/"
+                        << msg->Record.GetName() << " is released."));
+            CompleteResponse<TEvService::TUnlinkNodeMethod>(
+                response->Record,
+                msg->CallContext,
+                ctx);
+        }
+
+        AddInFlightRequest<TEvService::TUnlinkNodeMethod>(*requestInfo);
+
+        return;
+    }
 
     AddInFlightRequest<TEvService::TUnlinkNodeMethod>(*requestInfo);
 
@@ -615,7 +651,7 @@ void TIndexTabletActor::CompleteTx_UnlinkNode(
           args.OpLogEntry.GetUnlinkNodeInShardRequest()
               .GetShouldUnlockUponCompletion()))
     {
-        UnlockNodeRef({args.ParentNodeId, args.Name});
+        UnlockNodeRef(ctx, {args.ParentNodeId, args.Name});
     }
 
     if (!HasError(args.Error)) {
@@ -812,7 +848,7 @@ void TIndexTabletActor::CompleteTx_CompleteUnlinkNode(
             args.ChildRef->ShardId.c_str(),
             args.ChildRef->ShardNodeName.c_str());
 
-        UnlockNodeRef({args.ParentNodeId, args.Name});
+        UnlockNodeRef(ctx, {args.ParentNodeId, args.Name});
     }
 
     EnqueueBlobIndexOpIfNeeded(ctx);

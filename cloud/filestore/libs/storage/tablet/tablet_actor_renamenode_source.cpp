@@ -594,7 +594,7 @@ void TIndexTabletActor::CompleteTx_PrepareRenameNodeInSource(
         }
     }
 
-    UnlockNodeRef({args.ParentNodeId, args.Name});
+    UnlockNodeRef(ctx, {args.ParentNodeId, args.Name});
 
     Metrics->RenameNode.Update(
         1,
@@ -741,7 +741,7 @@ void TIndexTabletActor::ExecuteTx_CommitRenameNodeInSource(
         return;
     }
 
-    UnlockNodeRef({args.Request.GetNodeId(), args.Request.GetName()});
+    UnlockNodeRef(ctx, {args.Request.GetNodeId(), args.Request.GetName()});
 
     if (HasError(args.Response)) {
         NProto::TRenameNodeResponse response;

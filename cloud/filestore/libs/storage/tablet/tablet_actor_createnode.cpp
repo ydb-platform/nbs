@@ -1089,7 +1089,7 @@ void TIndexTabletActor::HandleNodeCreatedInShard(
 
     EndNodeCreateInShard(msg->NodeName);
 
-    UnlockNodeRef(msg->OriginalNodeRefKey);
+    UnlockNodeRef(ctx, msg->OriginalNodeRefKey);
 
     Metrics->NodeExistsWhileCreatingInShardCount.fetch_add(
         msg->NodeAlreadyExists,
