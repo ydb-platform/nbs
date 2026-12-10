@@ -60,16 +60,20 @@ func TestListEndpoints(t *testing.T) {
 func TestRequestTimeoutOverride(t *testing.T) {
 	defaultTimeout := 20 * time.Second
 	overrideTimeout := 2 * time.Minute
+	headerTimeout := 10 * time.Second
 
 	tests := []struct {
 		name            string
 		withOverride    bool
 		override        time.Duration
 		expectedTimeout time.Duration
+		headerOverride  time.Duration
 	}{
 		{name: "default", expectedTimeout: defaultTimeout},
 		{name: "override", withOverride: true, override: overrideTimeout, expectedTimeout: overrideTimeout},
 		{name: "non-positive override", withOverride: true, override: 0, expectedTimeout: defaultTimeout},
+		{name: "header override", expectedTimeout: defaultTimeout, headerOverride: headerTimeout},
+		{name: "both overrides", withOverride: true, override: overrideTimeout, expectedTimeout: overrideTimeout, headerOverride: headerTimeout},
 	}
 
 	for _, test := range tests {
@@ -82,6 +86,9 @@ func TestRequestTimeoutOverride(t *testing.T) {
 				ctx := context.Background()
 				if test.withOverride {
 					ctx = WithRequestTimeout(ctx, test.override)
+				}
+				if test.headerOverride != 0 {
+					ctx = context.WithValue(ctx, RequestTimeoutHeaderKey, test.headerOverride)
 				}
 
 				req := &protos.TPingRequest{Headers: &protos.THeaders{}}
@@ -114,7 +121,11 @@ func TestRequestTimeoutOverride(t *testing.T) {
 						deadline, started.Add(test.expectedTimeout), finished.Add(test.expectedTimeout))
 				}
 
-				expectedHeader := uint32(durationToMsec(test.expectedTimeout))
+				expectedHeaderTimeout := defaultTimeout
+				if test.headerOverride != 0 {
+					expectedHeaderTimeout = test.headerOverride
+				}
+				expectedHeader := uint32(durationToMsec(expectedHeaderTimeout))
 				if req.Headers.RequestTimeout != expectedHeader {
 					t.Fatalf("request timeout header is %d, want %d", req.Headers.RequestTimeout, expectedHeader)
 				}

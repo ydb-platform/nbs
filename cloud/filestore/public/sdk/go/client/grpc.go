@@ -27,9 +27,10 @@ const (
 
 type requestTimeoutKey struct{}
 
-// WithRequestTimeout overrides the client timeouts for requests made with the
-// returned context: both the per-attempt gRPC timeout and the total retry
-// timeout of the durable client. Non-positive values are ignored.
+// WithRequestTimeout overrides the client-side deadlines for requests made
+// with the returned context: both the per-attempt gRPC timeout and the total
+// retry timeout of the durable client. It does not change the request timeout
+// header; use RequestTimeoutHeaderKey for that. Non-positive values are ignored.
 func WithRequestTimeout(
 	ctx context.Context,
 	timeout time.Duration,
@@ -103,7 +104,7 @@ func (client *grpcClient) setupHeaders(ctx context.Context, req request) {
 	}
 
 	if timeout == 0 {
-		timeout = getRequestTimeout(ctx, client.timeout)
+		timeout = client.timeout
 	}
 
 	headers.RequestTimeout = uint32(durationToMsec(timeout))
@@ -629,7 +630,7 @@ func (client *grpcEndpointClient) setupHeaders(ctx context.Context, req request)
 	}
 
 	if timeout == 0 {
-		timeout = getRequestTimeout(ctx, client.timeout)
+		timeout = client.timeout
 	}
 
 	headers.RequestTimeout = uint32(durationToMsec(timeout))
