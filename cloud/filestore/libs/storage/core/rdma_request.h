@@ -3,7 +3,6 @@
 #include <cloud/filestore/libs/rdma/client.h>
 #include <cloud/filestore/libs/storage/api/components.h>
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
-#include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/rdma/iface/client.h>
@@ -11,6 +10,7 @@
 #include <contrib/ydb/library/actors/core/actor.h>
 #include <contrib/ydb/library/actors/core/actorsystem.h>
 #include <contrib/ydb/library/actors/core/log.h>
+#include <contrib/ydb/library/actors/util/rope.h>
 
 #include <memory>
 
@@ -47,6 +47,27 @@ struct TRdmaTabletRequestContext final
         , MaxResponseBytes(maxResponseBytes)
     {}
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Replaces the payload of the request, which may reference the memory of
+// iovecs, with a deep copy that the request owns.
+template <typename TRequest>
+void DeepCopyIovecsToPayload(TRequest& request)
+{
+    if (!request.GetPayloadCount()) {
+        return;
+    }
+
+    const TRope& payload = request.GetPayload(0);
+    const auto bytesToCopy = payload.GetSize();
+    // only 1 allocation
+    TRcBuf buffer = TRcBuf::Uninitialized(bytesToCopy);
+    TRopeUtils::Memcpy(buffer.UnsafeGetDataMut(), payload.Begin(), bytesToCopy);
+
+    request.StripPayload();
+    request.AddPayload(TRope(std::move(buffer)));
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -199,6 +220,9 @@ NCloud::NStorage::NRdma::IClientRequestHandlerPtr GetRdmaTabletRequestHandler()
 // response as it gets one from IndexTabletProxy, see
 // "TRdmaTabletRequestHandler" for the errors.
 //
+// The payload of the request may reference memory that stays valid until the
+// sender gets the response.
+//
 // Returns false if the request is not sent.
 template <typename TMethod>
 bool SendRdmaTabletRequest(
@@ -209,18 +233,14 @@ bool SendRdmaTabletRequest(
     ui64 cookie,
     size_t maxResponseBytes)
 {
-    if (request->GetPayloadCount()) {
-        return false;
-    }
-
-    NProtoPrivate::TTabletRdmaRequest envelope;
-    envelope.SetMethodId(TMethod::TRequest::EventType);
+    static const TRope NoPayload;
 
     auto [clientRequest, error] = AllocateRdmaTabletRequest(
         *endpoint,
         GetRdmaTabletRequestHandler<TMethod>(),
-        envelope,
+        TMethod::TRequest::EventType,
         request->Record,
+        request->GetPayloadCount() ? request->GetPayload(0) : NoPayload,
         maxResponseBytes);
 
     if (HasError(error)) {
@@ -245,7 +265,8 @@ bool SendRdmaTabletRequest(
 }
 
 // Sends the request of an actor to the tablet: through the RDMA endpoint, if
-// possbile and tablet proxy otherwise.
+// possbile and tablet proxy otherwise. A request that the RDMA endpoint does
+// not take gets a payload of its own.
 template <typename TMethod>
 void SendTabletRequest(
     const NActors::TActorContext& ctx,
@@ -255,7 +276,8 @@ void SendTabletRequest(
     ui64 cookie,
     size_t maxRdmaResponseBytes)
 {
-    const bool sent = !skipRdma && rdmaEndpoint &&
+    const bool useRdma = !skipRdma && rdmaEndpoint;
+    const bool sent = useRdma &&
                       SendRdmaTabletRequest<TMethod>(
                           ctx.ActorSystem(),
                           rdmaEndpoint,
@@ -266,6 +288,10 @@ void SendTabletRequest(
                               GetMaxRdmaTabletResponseBytes(*rdmaEndpoint)));
 
     if (!sent) {
+        if (useRdma) {
+            DeepCopyIovecsToPayload(*request);
+        }
+
         ctx.Send(
             MakeIndexTabletProxyServiceId(),
             request.release(),
