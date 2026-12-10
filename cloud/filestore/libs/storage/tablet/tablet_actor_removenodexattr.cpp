@@ -1,5 +1,9 @@
 #include "tablet_actor.h"
 
+#include "helpers.h"
+
+#include <cloud/filestore/libs/storage/tablet/model/xattr_acl_helpers.h>
+
 namespace NCloud::NFileStore::NStorage {
 
 using namespace NActors;
@@ -99,7 +103,15 @@ void TIndexTabletActor::ExecuteTx_RemoveNodeXAttr(
     Y_UNUSED(ctx);
 
     if (!args.Attr) {
-        args.Error = ErrorAttributeDoesNotExist(args.Name);
+        if (!IsPosixAcl(args.Name) ||
+            !args.Request.GetHeaders().GetGuestPosixAclEnabled())
+        {
+            args.Error = ErrorAttributeDoesNotExist(args.Name);
+        } else if (args.Node->Attrs.GetType() == NProto::E_LINK_NODE) {
+            args.Error = MakeError(
+                E_FS_NOTSUPP,
+                "POSIX ACL removal is unsupported on symlinks");
+        }
         return;
     }
 
@@ -118,6 +130,15 @@ void TIndexTabletActor::ExecuteTx_RemoveNodeXAttr(
         args.Attr->MinCommitId,
         args.CommitId,
         *args.Attr);
+
+    UpdateNode(
+        *db,
+        args.FileSystemEvents,
+        args.NodeId,
+        args.Node->MinCommitId,
+        args.CommitId,
+        CopyAttrs(args.Node->Attrs, E_CM_CTIME),
+        args.Node->Attrs);
 }
 
 void TIndexTabletActor::CompleteTx_RemoveNodeXAttr(

@@ -439,6 +439,7 @@ void TFileSystem::RemoveXAttr(
                 //
 
                 self->InvalidateCachedXAttr(ino, name);
+                self->InvalidateCachedNodeAttrs(ino);
 
                 self->ReplyError(*callContext, error, req, 0);
             }
