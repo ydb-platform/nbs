@@ -13,9 +13,9 @@ import (
 
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/api"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
 	test_config "github.com/ydb-platform/nbs/cloud/disk_manager/test/remote/cmd/config"
 	private_protos "github.com/ydb-platform/nbs/cloud/filestore/private/api/protos"
-	nfs_client "github.com/ydb-platform/nbs/cloud/filestore/public/sdk/go/client"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -79,16 +79,6 @@ func largeFilesystemScenarioTimeout(
 	return timeout, nil
 }
 
-func isFilesystemNotFoundError(err error) bool {
-	var clientErr *nfs_client.ClientError
-	return errors.As(err, &clientErr) &&
-		(clientErr.Code == nfs_client.E_NOT_FOUND ||
-			clientErr.Facility() == nfs_client.FACILITY_SCHEMESHARD &&
-				clientErr.Status() == 2)
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
 // mayCreateLargeFileSystem rejects if the filesystem ID is still present in
 // Disk Manager or Filestore.
 func (r *testRun) mayCreateLargeFileSystem(
@@ -128,7 +118,7 @@ func (r *testRun) mayCreateLargeFileSystem(
 		return fmt.Errorf("filesystem %q is live in Filestore", filesystemID)
 	}
 
-	if !isFilesystemNotFoundError(err) {
+	if !nfs.IsNotFoundError(err) {
 		return fmt.Errorf(
 			"cannot determine whether filesystem %q exists in Filestore: %w",
 			filesystemID,
@@ -265,7 +255,7 @@ func (r *testRun) deleteLargeFilesystem(
 			)
 		}
 
-		if !isFilesystemNotFoundError(err) {
+		if !nfs.IsNotFoundError(err) {
 			return fmt.Errorf(
 				"cannot confirm deletion of filesystem path %q: %w",
 				filesystemID,
