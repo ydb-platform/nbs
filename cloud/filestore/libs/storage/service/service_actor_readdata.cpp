@@ -225,12 +225,15 @@ private:
         const TEvBlobStorage::TEvGetResult::TPtr& ev,
         const TActorContext& ctx);
 
+    NProto::TError ReadBlobPiece(
+        const TActorContext& ctx,
+        const NProtoPrivate::TBlobPiece& blobPiece,
+        const TEvBlobStorage::TEvGetResult& msg);
+
     NProto::TError ReadCompressedBlobPiece(
         const NProtoPrivate::TBlobPiece& blobPiece,
         const TCompressedBlobReadPlan& plan,
         const TEvBlobStorage::TEvGetResult& response);
-
-    void BlobPieceCompleted(const TActorContext& ctx);
 
     void HandlePoisonPill(
         const TEvents::TEvPoisonPill::TPtr& ev,
@@ -822,26 +825,39 @@ void TReadDataActor::HandleReadBlobResponse(
     SERVICE_VERIFY(blobPieceId < state.DescribeResponse.BlobPiecesSize());
     const auto& blobPiece = state.DescribeResponse.GetBlobPieces(blobPieceId);
 
-    if (blobPiece.HasCompressionInfo()) {
-        const auto error = ReadCompressedBlobPiece(
-            blobPiece,
-            state.CompressedReadPlans[blobPieceId],
-            *msg);
-        if (HasError(error)) {
-            state.InFlightRequest->Complete(ctx.Now(), error);
-            ReadData(ctx, FormatError(error));
-            return;
-        }
-
-        BlobPieceCompleted(ctx);
+    const auto error = blobPiece.HasCompressionInfo()
+        ? ReadCompressedBlobPiece(
+              blobPiece,
+              state.CompressedReadPlans[blobPieceId],
+              *msg)
+        : ReadBlobPiece(ctx, blobPiece, *msg);
+    if (HasError(error)) {
+        state.InFlightRequest->Complete(ctx.Now(), error);
+        ReadData(ctx, FormatError(error));
         return;
     }
 
-    for (size_t i = 0; i < msg->ResponseSz; ++i) {
+    --state.RemainingBlobsToRead;
+    if (state.RemainingBlobsToRead == 0) {
+        state.InFlightRequest->Complete(ctx.Now(), {});
+
+        ReplyTwoStageAndDie(ctx);
+    }
+}
+
+NProto::TError TReadDataActor::ReadBlobPiece(
+    const TActorContext& ctx,
+    const NProtoPrivate::TBlobPiece& blobPiece,
+    const TEvBlobStorage::TEvGetResult& msg)
+{
+    auto& state = GetState();
+    const auto& LogTag = state.RequestContext.LogTag;
+
+    for (size_t i = 0; i < msg.ResponseSz; ++i) {
         SERVICE_VERIFY(i < blobPiece.RangesSize());
 
         const auto& blobRange = blobPiece.GetRanges(i);
-        const auto& response = msg->Responses[i];
+        const auto& response = msg.Responses[i];
         if (response.Status != NKikimrProto::OK) {
             LOG_WARN(
                 ctx,
@@ -850,13 +866,9 @@ void TReadDataActor::HandleReadBlobResponse(
                 " status %s, response %s",
                 state.RequestContext.LogTag.c_str(),
                 NKikimrProto::EReplyStatus_Name(response.Status).c_str(),
-                msg->Print(false).c_str());
+                msg.Print(false).c_str());
 
-            const auto error =
-                MakeError(MAKE_KIKIMR_ERROR(response.Status), "read error");
-            state.InFlightRequest->Complete(ctx.Now(), error);
-            ReadData(ctx, FormatError(error));
-            return;
+            return MakeError(MAKE_KIKIMR_ERROR(response.Status), "read error");
         }
 
         const auto blobId = LogoBlobIDFromLogoBlobID(blobPiece.GetBlobId());
@@ -864,7 +876,7 @@ void TReadDataActor::HandleReadBlobResponse(
         STORAGE_CHECK_PRECONDITION(response.Id == blobId);
         STORAGE_CHECK_PRECONDITION(!response.Buffer.empty());
         if (response.Id != blobId || response.Buffer.empty()) {
-            const auto error = FormatError(MakeError(
+            auto error = MakeError(
                 E_FAIL,
                 Sprintf(
                     "invalid response received: "
@@ -872,19 +884,15 @@ void TReadDataActor::HandleReadBlobResponse(
                     "%lu",
                     blobId.ToString().c_str(),
                     response.Id.ToString().c_str(),
-                    response.Buffer.size())));
+                    response.Buffer.size()));
             LOG_WARN(
                 ctx,
                 TFileStoreComponents::SERVICE,
                 "%s ReadBlob error: %s",
                 state.RequestContext.LogTag.c_str(),
-                error.c_str());
-            state.InFlightRequest->Complete(
-                ctx.Now(),
-                MakeError(E_FAIL, error));
-            ReadData(ctx, error);
+                FormatError(error).c_str());
 
-            return;
+            return error;
         }
 
         LOG_DEBUG(
@@ -933,7 +941,7 @@ void TReadDataActor::HandleReadBlobResponse(
         }
     }
 
-    BlobPieceCompleted(ctx);
+    return {};
 }
 
 NProto::TError TReadDataActor::ReadCompressedBlobPiece(
@@ -976,18 +984,6 @@ NProto::TError TReadDataActor::ReadCompressedBlobPiece(
                 relOffset,
                 relOffset + commonRange.Length);
         });
-}
-
-void TReadDataActor::BlobPieceCompleted(const TActorContext& ctx)
-{
-    auto& state = GetState();
-
-    --state.RemainingBlobsToRead;
-    if (state.RemainingBlobsToRead == 0) {
-        state.InFlightRequest->Complete(ctx.Now(), {});
-
-        ReplyTwoStageAndDie(ctx);
-    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
