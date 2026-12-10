@@ -17,6 +17,8 @@
 #include <util/generic/scope.h>
 #include <util/network/address.h>
 
+#include <atomic>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <type_traits>
@@ -153,6 +155,9 @@ private:
     std::mutex ConnectionsLock;
     TVector<TConnectionPtr> Connections;
 
+    std::shared_ptr<std::atomic<bool>> Stopping =
+        std::make_shared<std::atomic<bool>>(false);
+
 public:
     TServer(
         const TNetworkAddress& listenAddress,
@@ -195,57 +200,15 @@ private:
     template <typename TMethod>
     void ProcessRequest(
         TConnectionPtr conn,
-        NProto::TDeviceProtocolRequest&& request)
-    {
-        using TResponse = typename TMethod::TResponse;
+        NProto::TDeviceProtocolRequest&& request);
 
-        TFuture<TResponse> future;
-
-        const ui64 requestId = request.GetRequestId();
-
-        try {
-            auto& proto = TMethod::MutableProto(request);
-
-            STORAGE_TRACE(
-                TMethod::Name << " #" << requestId
-                              << " received: " << DescribeRequest(proto));
-
-            future = TMethod::Execute(*Backend, std::move(proto));
-        } catch (...) {
-            STORAGE_ERROR(
-                TMethod::Name << " failed: " << CurrentExceptionMessage());
-
-            future = MakeErrorFuture<TResponse>(std::current_exception());
-        }
-
-        future.Subscribe(
-            [Log = Log, conn, requestId](const auto& future)
-            {
-                NProto::TDeviceProtocolResponse response;
-                response.SetRequestId(requestId);
-
-                auto& proto = TMethod::MutableProto(response);
-
-                if constexpr (TMethod::MovesResponse) {
-                    // Move the value: nobody else reads this future
-                    proto = ExtractResponse(future);
-                } else {
-                    // Copy the value: MakeFuture<T>() returns a shared future
-                    proto.CopyFrom(SafeExecute<TResponse>(
-                        [&] { return future.GetValue(); }));
-                }
-
-                const bool failed = HasError(proto.GetError());
-
-                STORAGE_LOG(
-                    failed ? TLOG_ERR : TLOG_RESOURCES,
-                    TMethod::Name << " #" << requestId
-                                  << (failed ? " failed: " : " completed: ")
-                                  << FormatError(proto.GetError()));
-
-                conn->ResponseQueue.Enqueue(std::move(response));
-            });
-    }
+    template <typename TMethod>
+    static void OnProcessRequest(
+        const TLog& Log,
+        const std::atomic<bool>& stopping,
+        const TConnectionPtr& conn,
+        ui64 requestId,
+        const TFuture<typename TMethod::TResponse>& future);
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -275,6 +238,8 @@ void TServer::Start()
 
 void TServer::Stop()
 {
+    Stopping->store(true);
+
     auto future = Executor->Execute([this] { StopImpl(); });
     future.Wait();
 
@@ -301,8 +266,8 @@ void TServer::OnAcceptFull(const TAcceptFull& accept)
     // Add the connection to the list first, so that a stop finds it
     //
 
-    auto executor = ConnectionExecutors[
-        NextConnectionExecutor++ % ConnectionExecutors.size()];
+    auto executor = ConnectionExecutors
+        [NextConnectionExecutor++ % ConnectionExecutors.size()];
 
     auto conn = std::make_shared<TConnection>(std::move(socket), executor);
 
@@ -393,8 +358,8 @@ void TServer::StopImpl()
     futures.reserve(connections.size());
 
     for (const auto& conn: connections) {
-        futures.push_back(conn->Executor->Execute(
-            [this, conn] { StopConnection(conn); }));
+        futures.push_back(
+            conn->Executor->Execute([this, conn] { StopConnection(conn); }));
     }
 
     Executor->WaitFor(WaitAll(futures));
@@ -423,7 +388,15 @@ void TServer::Receive(TConnectionPtr conn)
             "connection closed by peer "
             << PrintHostAndPort(*NAddr::GetPeerAddr(conn->Socket)));
     } catch (...) {
-        STORAGE_ERROR("Receive: " << CurrentExceptionMessage());
+        //
+        // Log the error as debug if the coroutine is cancelled: only the
+        // stop of the server cancels it, so the error is expected
+        //
+
+        const ELogPriority priority =
+            RunningCont()->Cancelled() ? TLOG_DEBUG : TLOG_ERR;
+
+        STORAGE_LOG(priority, "Receive: " << CurrentExceptionMessage());
     }
 
     conn->OnReceiveStopped();
@@ -452,7 +425,15 @@ void TServer::Send(TConnectionPtr conn)
             io.Flush();
         }
     } catch (...) {
-        STORAGE_ERROR("Send: " << CurrentExceptionMessage());
+        //
+        // Log the error as debug if the coroutine is cancelled: only the
+        // stop of the server cancels it, so the error is expected
+        //
+
+        const ELogPriority priority =
+            RunningCont()->Cancelled() ? TLOG_DEBUG : TLOG_ERR;
+
+        STORAGE_LOG(priority, "Send: " << CurrentExceptionMessage());
     }
 
     conn->OnSendStopped();
@@ -556,6 +537,80 @@ void TServer::HandleRequest(
             conn->ResponseQueue.Enqueue(std::move(response));
         }
     }
+}
+
+template <typename TMethod>
+void TServer::ProcessRequest(
+    TConnectionPtr conn,
+    NProto::TDeviceProtocolRequest&& request)
+{
+    using TResponse = typename TMethod::TResponse;
+
+    TFuture<TResponse> future;
+
+    const ui64 requestId = request.GetRequestId();
+
+    try {
+        auto& proto = TMethod::MutableProto(request);
+
+        STORAGE_TRACE(
+            TMethod::Name << " #" << requestId
+                          << " received: " << DescribeRequest(proto));
+
+        future = TMethod::Execute(*Backend, std::move(proto));
+    } catch (...) {
+        STORAGE_ERROR(
+            TMethod::Name << " failed: " << CurrentExceptionMessage());
+
+        future = MakeErrorFuture<TResponse>(std::current_exception());
+    }
+
+    future.Subscribe(
+        [Log = Log, stopping = Stopping, conn, requestId](const auto& future)
+        {
+            OnProcessRequest<TMethod>(Log, *stopping, conn, requestId, future);
+        });
+}
+
+template <typename TMethod>
+void TServer::OnProcessRequest(
+    const TLog& Log,
+    const std::atomic<bool>& stopping,
+    const TConnectionPtr& conn,
+    ui64 requestId,
+    const TFuture<typename TMethod::TResponse>& future)
+{
+    using TResponse = typename TMethod::TResponse;
+
+    NProto::TDeviceProtocolResponse response;
+    response.SetRequestId(requestId);
+
+    auto& proto = TMethod::MutableProto(response);
+
+    if constexpr (TMethod::MovesResponse) {
+        // Move the value: nobody else reads this future
+        proto = ExtractResponse(future);
+    } else {
+        // Copy the value: MakeFuture<T>() returns a shared future
+        proto.CopyFrom(
+            SafeExecute<TResponse>([&] { return future.GetValue(); }));
+    }
+
+    const bool failed = HasError(proto.GetError());
+    const bool expected = stopping.load() && GetErrorKind(proto.GetError()) ==
+                                                 EErrorKind::ErrorRetriable;
+
+    const ELogPriority priority = !failed    ? TLOG_RESOURCES
+                                  : expected ? TLOG_DEBUG
+                                             : TLOG_ERR;
+
+    STORAGE_LOG(
+        priority,
+        TMethod::Name << " #" << requestId
+                      << (failed ? " failed: " : " completed: ")
+                      << FormatError(proto.GetError()));
+
+    conn->ResponseQueue.Enqueue(std::move(response));
 }
 
 }   // namespace
