@@ -1618,13 +1618,19 @@ Y_UNIT_TEST_SUITE(TJournalTest)
             E_ARGUMENT,
             WriteRecord(1, 0, 'A', {{10, 4}, {12, 4}}));
 
+        // the groups must go in the order of their pages
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            WriteRecord(1, 0, 'A', {{20, 4}, {10, 4}}));
+
         // the rejected record has taken nothing: no chain entry, no pages
         UNIT_ASSERT_VALUES_EQUAL("", DescribeRecords(ReadTail(0)));
         UNIT_ASSERT_VALUES_EQUAL("", StoredKeys());
 
+        // the groups that only touch each other are fine
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
-            WriteRecord(1, 0, 'A', {{10, 4}, {20, 4}}));
+            WriteRecord(1, 0, 'A', {{10, 4}, {14, 2}, {20, 4}}));
 
         // a group that covers no pages carries nothing to write
         UNIT_ASSERT_VALUES_EQUAL(
@@ -1705,8 +1711,8 @@ Y_UNIT_TEST_SUITE(TJournalTest)
 
         // every range gets its own gaps, in the order of the request
         UNIT_ASSERT_VALUES_EQUAL(
-            "17+1, 30+2, 9+1, 14+1",
-            MissingRanges({{16, 2}, {30, 2}, {9, 6}}));
+            "9+1, 14+1, 17+1, 30+2",
+            MissingRanges({{9, 6}, {16, 2}, {30, 2}}));
     }
 
     Y_UNIT_TEST_F(ShouldReturnFlushedPagesAsMissing, TFixture)
@@ -1863,6 +1869,10 @@ Y_UNIT_TEST_SUITE(TJournalTest)
         UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteRecord(1, 0, 'A', {{10, 4}}));
 
         auto response = ReadPages({{10, 2}, {11, 2}});
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, response.GetError().GetCode());
+
+        // the refs must go in the order of their pages
+        response = ReadPages({{12, 2}, {10, 1}});
         UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, response.GetError().GetCode());
 
         // the refs a request is allowed to hold still work

@@ -77,7 +77,7 @@ NProto::TError THashTableIndexShardImpl::CheckFormat()
     auto pages = CollectPages(writeContext);
     auto error = Storage->WriteLogRecord(
         std::move(writeContext.Headers),
-        std::move(writeContext.PageGroups),
+        writeContext.ExtractPageGroups(),
         writeContext.GetLink());
     if (HasError(error)) {
         SILK_ERROR(
@@ -162,7 +162,7 @@ NProto::TError THashTableIndexShardImpl::Format()
         auto pages = CollectPages(writeContext);
         error = Storage->WriteLogRecord(
             std::move(writeContext.Headers),
-            std::move(writeContext.PageGroups),
+            writeContext.ExtractPageGroups(),
             writeContext.GetLink());
         if (HasError(error)) {
             SILK_ERROR(

@@ -6,6 +6,7 @@
 #include <util/generic/scope.h>
 #include <util/string/builder.h>
 
+#include <algorithm>
 #include <mutex>
 
 namespace NCloud::NFastShard {
@@ -89,6 +90,81 @@ struct TPageVersions
         return Committed.Content;
     }
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Keeps the page groups sorted by page number and merges the adjacent ones.
+void AddPage(TPageGroupMap& pageGroups, ui64 pageNo, const TBuffer& page)
+{
+    //
+    // Skip the search when the page goes after the last group: pages are
+    // mostly written in ascending order
+    //
+
+    auto next = pageGroups.end();
+    if (!pageGroups.empty() && pageNo < pageGroups.rbegin()->first) {
+        next = pageGroups.upper_bound(pageNo);
+    }
+
+    auto prev = next == pageGroups.begin() ? pageGroups.end() : std::prev(next);
+    if (prev != pageGroups.end()) {
+        auto& content = prev->second;
+        const ui64 prevEndPageNo = prev->first + content.size();
+        if (pageNo < prevEndPageNo) {
+            content[pageNo - prev->first] = page;
+            return;
+        }
+
+        if (pageNo > prevEndPageNo) {
+            prev = pageGroups.end();
+        }
+    }
+
+    const bool extendsNext =
+        next != pageGroups.end() && next->first == pageNo + 1;
+
+    if (prev != pageGroups.end()) {
+        auto& content = prev->second;
+        if (!extendsNext) {
+            content.push_back(page);
+            return;
+        }
+
+        //
+        // Join the two groups by moving the pages of the smaller group into
+        // the bigger one
+        //
+
+        auto& nextContent = next->second;
+        if (content.size() < nextContent.size()) {
+            nextContent.push_front(page);
+            for (auto it = content.rbegin(); it != content.rend(); ++it) {
+                nextContent.push_front(std::move(*it));
+            }
+            content = std::move(nextContent);
+        } else {
+            content.push_back(page);
+            for (auto& buffer: nextContent) {
+                content.push_back(std::move(buffer));
+            }
+        }
+
+        pageGroups.erase(next);
+        return;
+    }
+
+    if (extendsNext) {
+        const auto hint = std::next(next);
+        auto node = pageGroups.extract(next);
+        node.key() = pageNo;
+        node.mapped().push_front(page);
+        pageGroups.insert(hint, std::move(node));
+        return;
+    }
+
+    auto group = pageGroups.emplace_hint(next, pageNo, TDeque<TBuffer>());
+    group->second.push_back(page);
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -314,7 +390,7 @@ public:
         ui64 lsn,
         ui64 pageNo,
         TBuffer page,
-        TVector<TPageGroup>& logRecord) override;
+        TPageGroupMap& logRecord) override;
     NProto::TError ReadPageForLookup(ui64 pageNo, TBuffer* page) const override;
     NProto::TError
     ReadPageForUpdate(ui64 lsn, ui64 pageNo, TBuffer* page) const override;
@@ -460,7 +536,7 @@ NProto::TError TPageStore::WritePage(
     ui64 lsn,
     ui64 pageNo,
     TBuffer page,
-    TVector<TPageGroup>& logRecord)
+    TPageGroupMap& logRecord)
 {
     std::lock_guard g(Mutex);
     TPageCache::TSlot* cacheSlot;
@@ -469,37 +545,7 @@ NProto::TError TPageStore::WritePage(
         return error;
     }
 
-    //
-    // Linear search is ok because we don't expect to have more than a couple
-    // page groups in log-record.
-    //
-
-    bool found = false;
-
-    for (auto& pg: logRecord) {
-        const ui64 endPageNo = pg.FirstPageNo + pg.Content.size();
-        if (pg.FirstPageNo <= pageNo && endPageNo > pageNo) {
-            pg.Content[pageNo - pg.FirstPageNo] = page;
-            found = true;
-        }
-    }
-
-    if (!found) {
-        bool added = false;
-        if (logRecord.size()) {
-            const ui64 nextPageNo =
-                logRecord.back().FirstPageNo + logRecord.back().Content.size();
-            if (nextPageNo == pageNo) {
-                logRecord.back().Content.push_back(page);
-                added = true;
-            }
-        }
-
-        if (!added) {
-            logRecord.push_back(
-                {.FirstPageNo = pageNo, .Content = TVector<TBuffer>({page})});
-        }
-    }
+    AddPage(logRecord, pageNo, page);
 
     //
     // Updating page cache.

@@ -64,10 +64,14 @@ bool IsInsideDevice(ui64 firstPageNo, ui64 pageCount, ui64 devicePageCount)
            pageCount <= devicePageCount - firstPageNo;
 }
 
+// The ranges must be sorted by page number and must not intersect.
 template <typename TRanges>
 NProto::TError ValidatePageRanges(const TRanges& ranges, ui64 devicePageCount)
 {
     const auto count = static_cast<ui64>(ranges.size());
+
+    ui64 prevBegin = 0;
+    ui64 prevEnd = 0;
 
     for (ui64 i = 0; i < count; ++i) {
         const ui64 begin = FirstPageNoOf(ranges[i]);
@@ -93,26 +97,23 @@ NProto::TError ValidatePageRanges(const TRanges& ranges, ui64 devicePageCount)
                     << " pages");
         }
 
-        const ui64 end = begin + pageCount;
-
         //
-        // Check that the range does not intersect the ones before it
+        // Check that the range goes after the previous one
         //
 
-        for (ui64 j = 0; j < i; ++j) {
-            const ui64 otherPageCount = PageCountOf(ranges[j]);
-            const ui64 otherBegin = FirstPageNoOf(ranges[j]);
-            const ui64 otherEnd = otherBegin + otherPageCount;
-
-            if (begin < otherEnd && otherBegin < end) {
-                return MakeError(
-                    E_ARGUMENT,
-                    TStringBuilder()
-                        << "page ranges " << otherBegin << "x" << otherPageCount
-                        << " and " << begin << "x" << pageCount
-                        << " intersect");
-            }
+        if (begin < prevEnd) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "page range #" << i << " " << begin << "x" << pageCount
+                    << " of " << count << " starts before the end of the"
+                    << " previous one " << prevBegin << "x"
+                    << (prevEnd - prevBegin)
+                    << ": the ranges are not sorted or intersect");
         }
+
+        prevBegin = begin;
+        prevEnd = begin + pageCount;
     }
 
     return {};
