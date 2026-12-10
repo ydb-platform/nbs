@@ -83,7 +83,7 @@ public:
         ui32 flags,
         const NFileStore::NProto::TSetNodeAttrRequest::TUpdate& update,
         NFileStore::NProto::TNodeAttr* attr,
-        TVector<ui64>* pagesToDeallocate,
+        ui64* prevSize,
         TWriteContext& writeContext);
 
     NProto::TError PutNode(

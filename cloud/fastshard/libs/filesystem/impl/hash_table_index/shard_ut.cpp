@@ -1405,3 +1405,111 @@ TEST(HashTableIndexShardTest, DeallocatesPagesUponTruncate)
         // Cerr << "A: " << response.GetBuffer() << Endl;
     }
 }
+
+TEST(HashTableIndexShardTest, TruncatesInTheMiddleOfPageCluster)
+{
+    silk::Logger::setLevel(silk::LogLevel::DEBUG);
+
+    TStorageFixture fx;
+
+    auto shard = fx.Shard;
+    {
+        auto e = shard->Init().GetValueSync();
+        ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
+    }
+
+    const ui32 createHandleFlags = ProtoFlag(TCreateHandleRequest::E_CREATE) |
+                                   ProtoFlag(TCreateHandleRequest::E_READ) |
+                                   ProtoFlag(TCreateHandleRequest::E_WRITE);
+
+    ui64 nodeId = 0;
+    ui64 handle = 0;
+    {
+        TCreateHandleRequest request;
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName("file1");
+        request.SetFlags(createHandleFlags);
+        request.SetMode(0644);
+        request.SetUid(111);
+        request.SetGid(222);
+        auto response = shard->CreateHandle(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        handle = response.GetHandle();
+        EXPECT_TRUE(handle != 0);
+        nodeId = response.GetNodeAttr().GetId();
+        EXPECT_TRUE(nodeId != 0);
+    }
+
+    auto resize = [&](ui64 size) {
+        TSetNodeAttrRequest request;
+        request.SetNodeId(nodeId);
+        request.SetFlags(ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_SIZE));
+        request.MutableUpdate()->SetSize(size);
+        auto response = shard->SetNodeAttr(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        EXPECT_EQ(size, response.GetNode().GetSize());
+    };
+
+    auto usedPageCount = [&]() {
+        TFileSystemShardStats stats;
+        auto e = shard->CollectStats(&stats).GetValueSync();
+        EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
+        return stats.UsedPageCount;
+    };
+
+    const ui64 clusterSize = 32_KB;
+    const ui64 fileSize = 3 * clusterSize;
+
+    auto read = [&]() {
+        TReadDataRequest request;
+        request.SetHandle(handle);
+        request.SetOffset(0);
+        request.SetLength(fileSize);
+        auto response = shard->ReadData(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        return response.GetBuffer();
+    };
+
+    auto expectedData = GenerateValidateData(fileSize);
+
+    {
+        TWriteDataRequest request;
+        request.SetHandle(handle);
+        request.SetOffset(0);
+        *request.MutableBuffer() = expectedData;
+        auto response = shard->WriteData(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    }
+
+    EXPECT_EQ(24ULL, usedPageCount());
+
+    auto truncateAndCheck = [&](ui64 size, ui64 expectedUsedPageCount) {
+        resize(size);
+        EXPECT_EQ(expectedUsedPageCount, usedPageCount());
+
+        //
+        // Growing the node back - the data before the truncation point
+        // should be intact and the data past it should be zeroed.
+        //
+
+        resize(fileSize);
+        EXPECT_EQ(expectedUsedPageCount, usedPageCount());
+
+        memset(expectedData.begin() + size, 0, fileSize - size);
+        EXPECT_TRUE(expectedData == read()) << "size=" << size;
+    };
+
+    // unaligned, the last page cluster is kept
+    truncateAndCheck(2 * clusterSize + 5_KB + 123, 24);
+    // page-aligned, in the middle of the 2nd page cluster
+    truncateAndCheck(clusterSize + 12_KB, 16);
+    // unaligned, in the first page of the 2nd page cluster
+    truncateAndCheck(clusterSize + 1, 16);
+    // in the last page of the 1st page cluster
+    truncateAndCheck(clusterSize - 1, 8);
+    truncateAndCheck(0, 0);
+}

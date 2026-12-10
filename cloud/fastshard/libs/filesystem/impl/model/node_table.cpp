@@ -157,7 +157,7 @@ NProto::TError TNodeTable::UpdateNode(
     ui32 flags,
     const NFileStore::NProto::TSetNodeAttrRequest::TUpdate& update,
     NFileStore::NProto::TNodeAttr* attr,
-    TVector<ui64>* pagesToDeallocate,
+    ui64* prevSize,
     TWriteContext& writeContext)
 {
     TNodeTableSlot slot{};
@@ -187,16 +187,9 @@ NProto::TError TNodeTable::UpdateNode(
     if (HasProtoFlag(flags, TRequest::F_SET_ATTR_CTIME)) {
         slot.CTime = update.GetCTime();
     }
-    if (HasProtoFlag(flags, TRequest::F_SET_ATTR_SIZE)) {
-        if (slot.Size > update.GetSize()) {
-            for (ui64 offset = RoundUp(update.GetSize(), PageSize);
-                    offset < slot.Size; offset += PageSize)
-            {
-                const ui64 pageNo = offset / PageSize;
-                pagesToDeallocate->push_back(pageNo);
-            }
-        }
+    *prevSize = slot.Size;
 
+    if (HasProtoFlag(flags, TRequest::F_SET_ATTR_SIZE)) {
         slot.Size = update.GetSize();
     }
 

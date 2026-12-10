@@ -126,6 +126,18 @@ public:
     NFileStore::NProto::TSetNodeAttrResponse SetNodeAttr(
         NFileStore::NProto::TSetNodeAttrRequest request);
 
+    /**
+     * Releases the data of a node which is past newSize. The page clusters
+     * that are completely past newSize are deallocated, the tail of the
+     * page cluster which contains newSize is zeroed.
+     */
+    NProto::TError TruncateNodeData(
+        TLoggingContext& lc,
+        ui64 nodeId,
+        ui64 prevSize,
+        ui64 newSize,
+        TWriteContext& writeContext);
+
     NProto::TError CreateNodeImpl(
         TLoggingContext& lc,
         const TString& name,
