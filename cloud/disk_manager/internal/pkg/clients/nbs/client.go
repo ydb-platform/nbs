@@ -1381,9 +1381,11 @@ func (c *client) describe(
 		EncryptionDesc: encryptionDesc,
 		CloudID:        volume.CloudId,
 		FolderID:       volume.FolderId,
-		BaseDiskID:     volume.BaseDiskId,
 		IsFillFinished: volume.IsFillFinished,
 		Tags:           volume.GetTags(),
+
+		BaseDiskID:           volume.GetBaseDiskId(),
+		BaseDiskCheckpointID: volume.GetBaseDiskCheckpointId(),
 
 		IsDiskRegistryBasedDisk: isDiskRegistryBasedDisk(volume.StorageMediaKind),
 	}, nil
