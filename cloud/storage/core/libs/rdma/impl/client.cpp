@@ -732,6 +732,7 @@ public:
         TCallContextBasePtr callContext) noexcept override;
     void CancelRequest(ui64 reqId) noexcept override;
     void TryForceReconnect() noexcept override;
+    size_t GetMaxBufferSize() const noexcept override;
     TFuture<void> Stop() noexcept override;
 
     // called from CQ thread
@@ -1306,6 +1307,11 @@ void TClientEndpoint::CancelRequest(ui64 clientRequestId) noexcept
     if (WaitMode == EWaitMode::Poll) {
         CancelRequestEvent.Set();
     }
+}
+
+size_t TClientEndpoint::GetMaxBufferSize() const noexcept
+{
+    return Config.MaxBufferSize;
 }
 
 void TClientEndpoint::TryForceReconnect() noexcept

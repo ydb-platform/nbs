@@ -139,6 +139,10 @@ struct IClientEndpoint
     // Attempts to do an instant reconnect. Does nothing if the connection is
     // established.
     virtual void TryForceReconnect() = 0;
+
+    // The size of the largest buffer that AllocateRequest gives to a request
+    // or to its response.
+    virtual size_t GetMaxBufferSize() const = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

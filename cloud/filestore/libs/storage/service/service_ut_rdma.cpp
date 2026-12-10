@@ -319,22 +319,65 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
             4 * 4_KB);
     }
 
-    Y_UNIT_TEST(ShouldRejectReadDataIfResponseDoesNotFitLargestRdmaBuffer)
+    Y_UNIT_TEST(ShouldSendReadDataAgainWithLargestRdmaBuffer)
     {
         TRdmaEnv env;
 
         const auto data = GenerateValidateData(DefaultBlockSize);
+        NProto::TReadDataResponse answer;
+        answer.SetBuffer(data);
+        env.Endpoint->SetResponse<TEvService::TReadDataMethod>(answer);
+        env.Endpoint->MinResponseBufferSize = 3 * data.size();
+        env.Endpoint->MaxResponseBufferSize = 3 * data.size() + 1_KB;
+        env.UpdateRdmaConnection(env.Endpoint);
+
+        UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
+
+        // the buffer of the request is doubled, and there is no buffer twice
+        // as large once more
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyReadRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvReadDataRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.Endpoint->MaxResponseBufferSize,
+            env.Endpoint
+                ->MethodIdToResponseBufferSize[TEvService::EvReadDataRequest]);
+    }
+
+    Y_UNIT_TEST(ShouldStopRdmaEndpointIfResponseDoesNotFitLargestBuffer)
+    {
+        TRdmaEnv env;
+
+        const auto data = GenerateValidateData(DefaultBlockSize);
+        env.WriteData(0, data);
+
         env.Endpoint->MinResponseBufferSize = Max<size_t>();
-        env.Endpoint->MaxResponseBufferSize = 4 * data.size();
+        env.Endpoint->MaxResponseBufferSize = 3 * data.size();
         env.UpdateRdmaConnection(env.Endpoint);
 
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_REJECTED),
             env.GetReadDataError(0, data.size()));
 
+        // the buffer of the request is doubled and then gets the largest size
+        UNIT_ASSERT(env.Endpoint->Stopped);
         UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyReadRequests);
         UNIT_ASSERT_VALUES_EQUAL(
-            2,
+            3,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvReadDataRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.Endpoint->MaxResponseBufferSize,
+            env.Endpoint
+                ->MethodIdToResponseBufferSize[TEvService::EvReadDataRequest]);
+
+        // the requests go through the tablet proxy
+        UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
+        UNIT_ASSERT_VALUES_EQUAL(1, env.ProxyReadRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
             env.Endpoint
                 ->MethodIdToRequestCount[TEvService::EvReadDataRequest]);
     }
@@ -395,6 +438,38 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         UNIT_ASSERT_VALUES_EQUAL(
             2,
             env.Endpoint->MethodIdToRequestCount
+                [TEvIndexTablet::EvDescribeDataRequest]);
+    }
+
+    Y_UNIT_TEST(ShouldCapDescribeDataResponseBufferAtLargestRdmaBuffer)
+    {
+        NProto::TStorageConfig storageConfig;
+        storageConfig.SetTwoStageReadEnabled(true);
+        storageConfig.SetTwoStageReadThreshold(1);
+
+        TRdmaEnv env(storageConfig);
+
+        const auto data = GenerateValidateData(DefaultBlockSize);
+        NProtoPrivate::TDescribeDataResponse answer;
+        answer.SetFileSize(data.size());
+        auto* range = answer.AddFreshDataRanges();
+        range->SetOffset(0);
+        range->SetContent(data);
+        env.Endpoint->SetResponse<TEvIndexTablet::TDescribeDataMethod>(answer);
+        // the request asks for more: the data and the metadata
+        env.Endpoint->MaxResponseBufferSize = data.size() + 256;
+        env.UpdateRdmaConnection(env.Endpoint);
+
+        UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
+
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyReadRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Endpoint->MethodIdToRequestCount
+                [TEvIndexTablet::EvDescribeDataRequest]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            env.Endpoint->MaxResponseBufferSize,
+            env.Endpoint->MethodIdToResponseBufferSize
                 [TEvIndexTablet::EvDescribeDataRequest]);
     }
 

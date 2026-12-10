@@ -29,8 +29,8 @@ struct TRdmaTabletRequestContext final
     // The request is sent again with a larger buffer if its response does not
     // fit the buffer.
     const NCloud::NStorage::NRdma::IClientEndpointPtr Endpoint;
-    const std::unique_ptr<typename TMethod::TRequest> Request;
-    size_t MaxResponseBytes;
+    std::unique_ptr<typename TMethod::TRequest> Request;
+    const size_t MaxResponseBytes;
 
     TRdmaTabletRequestContext(
             NActors::TActorSystem* actorSystem,
@@ -53,8 +53,10 @@ struct TRdmaTabletRequestContext final
 // Handles the responses to the requests of the method. Has no state, so one
 // handler serves all the requests of the method.
 //
-// A request whose response did not fit the buffer given for it is sent again
-// with a buffer twice as large, until the response fits.
+// A request whose response did not fit the buffer is sent again
+// with a buffer twice as large, the largest buffer of the endpoint at most. If
+// the response does not fit the largest buffer, the endpoint is stopped: the
+// requests go through IndexTabletProxy until it starts a new endpoint.
 //
 // The sender gets the response of the tablet or one of the errors:
 // E_FS_THROTTLED - the RDMA server has throttled the request;
@@ -100,10 +102,22 @@ public:
             TMethod::Name,
             FormatError(error).c_str());
 
-        if (error.GetCode() == E_RDMA_RESPONSE_TOO_LARGE &&
-            SendWithLargerBuffer(*req))
-        {
-            return;
+        if (error.GetCode() == E_RDMA_RESPONSE_TOO_LARGE) {
+            const size_t largest =
+                GetMaxRdmaTabletResponseBytes(*context.Endpoint);
+
+            if (context.MaxResponseBytes < largest) {
+                if (SendWithLargerBuffer(*req, largest)) {
+                    return;
+                }
+            } else {
+                LOG_ERROR_S(*context.ActorSystem, TFileStoreComponents::RDMA,
+                    TMethod::Name << " response did not fit "
+                    << context.MaxResponseBytes << " bytes, the largest RDMA"
+                    << " buffer: stopping the RDMA endpoint");
+
+                context.Endpoint->Stop();
+            }
         }
 
         if (error.GetCode() == E_FS_THROTTLED) {
@@ -128,26 +142,25 @@ public:
     }
 
 private:
-    // Sends the request again with a response buffer twice as large. Returns
-    // false if there is no such buffer.
+    // Sends the request again with a response buffer twice as large
     static bool SendWithLargerBuffer(
-        NCloud::NStorage::NRdma::TClientRequest& req)
+        NCloud::NStorage::NRdma::TClientRequest& req,
+        size_t largest)
     {
         auto& context = static_cast<TContext&>(*req.Context);
 
-        NProtoPrivate::TTabletRdmaRequest envelope;
-        envelope.SetMethodId(TMethod::TRequest::EventType);
+        // double the real used(aligned) buffer size
+        const size_t maxResponseBytes =
+            Min(2 * req.ResponseBuffer.size(), largest);
 
-        const size_t maxResponseBytes = 2 * context.MaxResponseBytes;
-
-        auto [clientRequest, error] = AllocateRdmaTabletRequest(
-            *context.Endpoint,
-            req.Handler,
-            envelope,
-            context.Request->Record,
-            maxResponseBytes);
-
-        if (HasError(error)) {
+        if (!SendRdmaTabletRequest<TMethod>(
+                context.ActorSystem,
+                context.Endpoint,
+                context.Request,
+                context.Sender,
+                context.Cookie,
+                maxResponseBytes))
+        {
             return false;
         }
 
@@ -155,13 +168,6 @@ private:
             TMethod::Name << " response did not fit "
             << context.MaxResponseBytes << " bytes, sending the request again"
             << " with " << maxResponseBytes << " bytes");
-
-        context.MaxResponseBytes = maxResponseBytes;
-
-        auto endpoint = context.Endpoint;
-        auto callContext = context.Request->CallContext;
-        clientRequest->Context = std::move(req.Context);
-        endpoint->SendRequest(std::move(clientRequest), std::move(callContext));
         return true;
     }
 
@@ -197,7 +203,7 @@ NCloud::NStorage::NRdma::IClientRequestHandlerPtr GetRdmaTabletRequestHandler()
 // Returns false if the request is not sent.
 template <typename TMethod>
 bool SendRdmaTabletRequest(
-    const NActors::TActorContext& ctx,
+    NActors::TActorSystem* actorSystem,
     const NCloud::NStorage::NRdma::IClientEndpointPtr& endpoint,
     std::unique_ptr<typename TMethod::TRequest>& request,
     const NActors::TActorId& sender,
@@ -219,17 +225,16 @@ bool SendRdmaTabletRequest(
         maxResponseBytes);
 
     if (HasError(error)) {
-        LOG_DEBUG(ctx, TFileStoreComponents::RDMA,
-            "%s request is not sent over RDMA: %s",
-            TMethod::Name,
-            FormatError(error).c_str());
+        LOG_DEBUG_S(*actorSystem, TFileStoreComponents::RDMA,
+            TMethod::Name << " request is not sent over RDMA: "
+            << FormatError(error));
         return false;
     }
 
     auto callContext = request->CallContext;
     clientRequest->Context =
         std::make_unique<TRdmaTabletRequestContext<TMethod>>(
-            ctx.ActorSystem(),
+            actorSystem,
             sender,
             cookie,
             endpoint,
@@ -251,16 +256,15 @@ void SendTabletRequest(
     ui64 cookie,
     size_t maxRdmaResponseBytes)
 {
-    const bool sent =
-        !skipRdma &&
-        rdmaEndpoint &&
-        SendRdmaTabletRequest<TMethod>(
-            ctx,
-            rdmaEndpoint,
-            request,
-            ctx.SelfID,
-            cookie,
-            maxRdmaResponseBytes);
+    const bool sent = !skipRdma && rdmaEndpoint &&
+                      SendRdmaTabletRequest<TMethod>(
+                          ctx.ActorSystem(),
+                          rdmaEndpoint,
+                          request,
+                          ctx.SelfID,
+                          cookie,
+                          Min(maxRdmaResponseBytes,
+                              GetMaxRdmaTabletResponseBytes(*rdmaEndpoint)));
 
     if (!sent) {
         ctx.Send(

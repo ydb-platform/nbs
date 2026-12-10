@@ -77,6 +77,11 @@ struct TTestRdmaEndpoint final
     void TryForceReconnect() override
     {}
 
+    size_t GetMaxBufferSize() const override
+    {
+        return Max<size_t>();
+    }
+
     TActorId GetPipeServerId() const
     {
         auto pipeServerId = TTabletRdmaProtocol::ParsePipeServerId(

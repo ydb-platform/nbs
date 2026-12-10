@@ -52,6 +52,7 @@ struct TTestRdmaClientEndpoint
 
     // refuses to take a request
     bool Unavailable = false;
+    bool Stopped = false;
     // fails the requests it has taken
     bool Failing = false;
     // answers as an RDMA server that throttles the requests
@@ -80,7 +81,7 @@ struct TTestRdmaClientEndpoint
         size_t requestBytes,
         size_t responseBytes) override
     {
-        if (Unavailable) {
+        if (Unavailable || Stopped) {
             return MakeError(E_RDMA_UNAVAILABLE, "not connected");
         }
 
@@ -167,11 +168,17 @@ struct TTestRdmaClientEndpoint
 
     NThreading::TFuture<void> Stop() override
     {
+        Stopped = true;
         return NThreading::MakeFuture();
     }
 
     void TryForceReconnect() override
     {}
+
+    size_t GetMaxBufferSize() const override
+    {
+        return MaxResponseBufferSize;
+    }
 };
 
 }   // namespace NCloud::NFileStore::NStorage

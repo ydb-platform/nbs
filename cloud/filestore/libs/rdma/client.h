@@ -26,6 +26,11 @@ AllocateRdmaTabletRequest(
     const google::protobuf::Message& request,
     size_t maxResponseBytes);
 
+// The largest maxResponseBytes that AllocateRdmaTabletRequest takes for the
+// endpoint.
+size_t GetMaxRdmaTabletResponseBytes(
+    const NCloud::NStorage::NRdma::IClientEndpoint& endpoint);
+
 // Decodes the response to such a request, as its handler gets it, into
 // response and returns the event type of the response.
 //
