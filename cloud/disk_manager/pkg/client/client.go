@@ -58,6 +58,7 @@ func NewClient(
 		snapshotServiceClient:           disk_manager.NewSnapshotServiceClient(conn),
 		filesystemServiceClient:         disk_manager.NewFilesystemServiceClient(conn),
 		filesystemSnapshotServiceClient: disk_manager.NewFilesystemSnapshotServiceClient(conn),
+		quotaServiceClient:              disk_manager.NewQuotaServiceClient(conn),
 	}, nil
 }
 
@@ -74,6 +75,7 @@ type client struct {
 	snapshotServiceClient           disk_manager.SnapshotServiceClient
 	filesystemServiceClient         disk_manager.FilesystemServiceClient
 	filesystemSnapshotServiceClient disk_manager.FilesystemSnapshotServiceClient
+	quotaServiceClient              disk_manager.QuotaServiceClient
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -370,4 +372,52 @@ func (c *client) DeleteFilesystemSnapshot(
 ) (*disk_manager.Operation, error) {
 
 	return c.filesystemSnapshotServiceClient.Delete(ctx, req)
+}
+
+func (c *client) CreateQuota(
+	ctx context.Context,
+	req *disk_manager.CreateQuotaRequest,
+) (*disk_manager.Operation, error) {
+
+	return c.quotaServiceClient.Create(ctx, req)
+}
+
+func (c *client) DeleteQuota(
+	ctx context.Context,
+	req *disk_manager.DeleteQuotaRequest,
+) (*disk_manager.Operation, error) {
+
+	return c.quotaServiceClient.Delete(ctx, req)
+}
+
+func (c *client) UpdateQuota(
+	ctx context.Context,
+	req *disk_manager.UpdateQuotaRequest,
+) (*disk_manager.Operation, error) {
+
+	return c.quotaServiceClient.Update(ctx, req)
+}
+
+func (c *client) AttachQuota(
+	ctx context.Context,
+	req *disk_manager.AttachQuotaRequest,
+) (*disk_manager.Operation, error) {
+
+	return c.quotaServiceClient.Attach(ctx, req)
+}
+
+func (c *client) GetQuota(
+	ctx context.Context,
+	req *disk_manager.GetQuotaRequest,
+) (*disk_manager.Quota, error) {
+
+	return c.quotaServiceClient.Get(ctx, req)
+}
+
+func (c *client) ListQuotas(
+	ctx context.Context,
+	req *disk_manager.ListQuotasRequest,
+) (*disk_manager.ListQuotasResponse, error) {
+
+	return c.quotaServiceClient.List(ctx, req)
 }
