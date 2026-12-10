@@ -68,11 +68,13 @@ type DiskParams struct {
 	EncryptionDesc *types.EncryptionDesc
 	CloudID        string
 	FolderID       string
-	BaseDiskID     string
 	IsFillFinished bool
 
 	// NBS returns only one value per key even if it stores multiple values.
 	Tags map[string]string
+
+	BaseDiskID           string
+	BaseDiskCheckpointID string
 
 	IsDiskRegistryBasedDisk bool
 }
@@ -438,6 +440,8 @@ type MultiZoneClient interface {
 	) error
 
 	// Creates the follower with the source volume's physical parameters.
+	// An overlay keeps its base checkpoint within a cell. Across cells the
+	// follower is a standalone volume.
 	// The caller supplies tags and handles target ownership and reuse.
 	// The required saveState callback confirms the task generation before
 	// CreateVolume is called.
