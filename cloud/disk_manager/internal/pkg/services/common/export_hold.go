@@ -12,10 +12,13 @@ import (
 ////////////////////////////////////////////////////////////////////////////////
 
 // Runs deleted, the last step of the deletion of a snapshot or an image. If an
-// export holds the resource, the deletion takes priority: the export is
-// cancelled, and the step runs again once the export has ended, which releases
-// the hold. The export may still be ending after TaskWaitingTimeout: then the
-// step returns InterruptExecutionError, and the deletion runs again later.
+// export holds the resource, the deletion takes priority over it.
+//
+// The export usually stops on its own once it sees the deletion mark, with a
+// message the client can act on, so the deletion first waits for it up to
+// TaskWaitingTimeout. Only if the export is still running after that, the
+// deletion cancels it and runs again later; the export releases the hold when
+// its cancellation ends. Repeating the cancellation is a no-op.
 func FinishDeletionCancellingExport(
 	ctx context.Context,
 	scheduler tasks.Scheduler,
@@ -28,6 +31,19 @@ func FinishDeletionCancellingExport(
 		return err
 	}
 
+	// A task that is gone has ended. If it left its hold, as ForceFinishTask
+	// does, deleted keeps returning InterruptExecutionError.
+	err = scheduler.WaitTaskEnded(ctx, held.TaskID)
+	if err == nil || errors.Is(err, errors.NewEmptyNotFoundError()) {
+		return deleted()
+	}
+
+	// Other errors include the cancellation of ctx, when the runner stops or
+	// the deletion loses its generation: the export is left alone then.
+	if !errors.Is(err, errors.NewInterruptExecutionError()) {
+		return err
+	}
+
 	logging.Info(
 		ctx,
 		"Cancelling export task %v of deleted resource %v",
@@ -36,14 +52,13 @@ func FinishDeletionCancellingExport(
 	)
 
 	_, err = scheduler.CancelTask(ctx, held.TaskID)
-	if err == nil {
-		err = scheduler.WaitTaskEnded(ctx, held.TaskID)
+	if errors.Is(err, errors.NewEmptyNotFoundError()) {
+		return deleted()
 	}
-	// A task that is gone has ended. If it left its hold, as ForceFinishTask
-	// does, the step keeps returning InterruptExecutionError.
-	if err != nil && !errors.Is(err, errors.NewEmptyNotFoundError()) {
+
+	if err != nil {
 		return err
 	}
 
-	return deleted()
+	return errors.NewInterruptExecutionError()
 }

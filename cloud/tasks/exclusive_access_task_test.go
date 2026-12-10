@@ -20,10 +20,12 @@ func (c *exclusiveAccessCalls) add(call string) {
 	*c = append(*c, call)
 }
 
-// Runs a preparation as the task storage does, with a nil transaction.
+// Runs a preparation as the task storage does, with a nil transaction. Like
+// executionContext, it ignores a finish after a successful one.
 type preparingExecutionContext struct {
 	*executionContextMock
-	calls *exclusiveAccessCalls
+	calls    *exclusiveAccessCalls
+	finished bool
 }
 
 func (c *preparingExecutionContext) SaveStateWithPreparation(
@@ -35,13 +37,32 @@ func (c *preparingExecutionContext) SaveStateWithPreparation(
 	return preparation(ctx, nil)
 }
 
+func (c *preparingExecutionContext) finish(
+	ctx context.Context,
+	call string,
+	preparation func(context.Context, *persistence.Transaction) error,
+) error {
+
+	if c.finished {
+		return nil
+	}
+
+	c.calls.add(call)
+	err := preparation(ctx, nil)
+	if err != nil {
+		return err
+	}
+
+	c.finished = true
+	return nil
+}
+
 func (c *preparingExecutionContext) FinishWithPreparation(
 	ctx context.Context,
 	preparation func(context.Context, *persistence.Transaction) error,
 ) error {
 
-	c.calls.add("finish")
-	return preparation(ctx, nil)
+	return c.finish(ctx, "finish", preparation)
 }
 
 func (c *preparingExecutionContext) FinishCancellationWithPreparation(
@@ -49,8 +70,7 @@ func (c *preparingExecutionContext) FinishCancellationWithPreparation(
 	preparation func(context.Context, *persistence.Transaction) error,
 ) error {
 
-	c.calls.add("finish cancellation")
-	return preparation(ctx, nil)
+	return c.finish(ctx, "finish cancellation", preparation)
 }
 
 func (c *preparingExecutionContext) FinishWithNonCancellableErrorAndPreparation(
@@ -59,8 +79,7 @@ func (c *preparingExecutionContext) FinishWithNonCancellableErrorAndPreparation(
 	preparation func(context.Context, *persistence.Transaction) error,
 ) error {
 
-	c.calls.add("finish with error")
-	return preparation(ctx, nil)
+	return c.finish(ctx, "finish with error", preparation)
 }
 
 type exclusiveAccessFake struct {
@@ -189,10 +208,7 @@ func TestExclusiveAccessTaskReleasesWithPreparationOfTask(t *testing.T) {
 	require.Equal(
 		t,
 		exclusiveAccessCalls{
-			"save", "lock task",
-			"finish", "preparation", "unlock task",
-			// Repeating it is a no-op in the task storage.
-			"finish", "unlock task",
+			"save", "lock task", "finish", "preparation", "unlock task",
 		},
 		*f.calls,
 	)
