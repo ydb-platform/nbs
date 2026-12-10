@@ -153,7 +153,6 @@ void TVolumeBalancerState::UpdateVolumeInfo(
     info.FolderId = std::move(*stat.MutableFolderId());
     info.Host = std::move(*stat.MutableHost());
     info.MediaKind = stat.GetStorageMediaKind();
-    info.BindingType = stat.GetBindingType();
 
     info.IsLocal = stat.GetIsLocal();
     if (info.IsLocal) {
@@ -181,12 +180,7 @@ void TVolumeBalancerState::UpdateVolumeInfo(
     if (!info.IsPreemptedByBalancer()) {
         info.SufferStatistics.Reset();
     }
-
-    if (info.IsLocal) {
-        info.Cost = CalculateCostPerIO(stat);
-    } else {
-        info.Cost = std::nullopt;
-    }
+    info.Cost = CalculateCostPerIO(stat);
 }
 
 void TVolumeBalancerState::SwitchToWarningIfNeeded()
@@ -257,7 +251,7 @@ void TVolumeBalancerState::RenderPreemptedVolumes(
                 }
             }
             for (const auto& v: Volumes) {
-                if (!v.second.IsLocal) {
+                if (v.second.IsPreemptedByBalancer()) {
                     auto cls = (v.second.NextPullAttempt <= now)
                         ? "success"
                         : "danger";
@@ -453,7 +447,7 @@ bool TVolumeBalancerState::IsVolumePreemptibleToPush(
 
     return Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
            IsPreemptionEnabled(diskId, volume) && volume.IsLocal &&
-           volume.BindingType != NProto::BINDING_REMOTE && isSuitableMediaKind &&
+           isSuitableMediaKind &&
            !VolumesInProgress.contains(diskId);
 }
 
@@ -510,18 +504,14 @@ bool TVolumeBalancerState::SuppessPushBasedOnLoad() const
     ui64 hiveManagedLoad = 0;
 
     for (const auto& [diskId, info]: Volumes) {
-        if (!info.IsLocal || !info.Cost || VolumesInProgress.contains(diskId)) {
+        if (!info.Cost || VolumesInProgress.contains(diskId)) {
             continue;
         }
-        switch (info.BindingType) {
-            case NProto::EVolumeBinding::BINDING_LOCAL:
-                locallyBoundLoad += info.Cost->GetValue();
-                break;
-            case NProto::EVolumeBinding::BINDING_REMOTE:
-                hiveManagedLoad += info.Cost->GetValue();
-                break;
-            default:
-                break;
+
+        if (info.IsLocal) {
+            locallyBoundLoad += info.Cost->GetValue();
+        } else {
+            hiveManagedLoad += info.Cost->GetValue();
         }
     }
 

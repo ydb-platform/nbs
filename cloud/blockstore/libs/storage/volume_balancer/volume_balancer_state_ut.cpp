@@ -89,8 +89,6 @@ struct TVolumeStatsRecipe
     const bool IsLocal = true;
     const NProto::EPreemptionSource Source = NProto::SOURCE_BALANCER;
     const NProto::EStorageMediaKind Kind = NProto::STORAGE_MEDIA_SSD;
-    const NProto::EVolumeBinding BindingType =
-        IsLocal ? NProto::BINDING_LOCAL : NProto::BINDING_REMOTE;
     const TVolumeLoadProfile LoadProfile = LoadZero;
     const ui32 SufferCount = 0;
 };
@@ -105,7 +103,6 @@ NProto::TVolumeBalancerDiskStats CreateVolumeStats(
     stats.SetIsLocal(recipe.IsLocal);
     stats.SetPreemptionSource(recipe.Source);
     stats.SetStorageMediaKind(recipe.Kind);
-    stats.SetBindingType(recipe.BindingType);
 
     return stats;
 }
@@ -171,7 +168,6 @@ void TVolumeBalancerStateTestEnv::Push(const TString& diskId)
         if (v.GetDiskId() == diskId) {
             UNIT_ASSERT_C(v.GetIsLocal(), "Attempt to push non-local volume");
             v.SetIsLocal(false);
-            v.SetBindingType(NProto::BINDING_REMOTE);
             return;
         }
     }
@@ -184,7 +180,6 @@ void TVolumeBalancerStateTestEnv::Pull(const TString& diskId)
         if (v.GetDiskId() == diskId) {
             UNIT_ASSERT_C(!v.GetIsLocal(), "Attempt to pull local volume");
             v.SetIsLocal(true);
-            v.SetBindingType(NProto::BINDING_LOCAL);
             return;
         }
     }
@@ -895,27 +890,31 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
             return TVolumeStatsRecipe{
                 .DiskId = diskId,
                 .Source = NProto::SOURCE_NONE,
-                .BindingType = NProto::BINDING_LOCAL,
                 .LoadProfile =
                     {.ReadBlobIops = readIops, .ReadBlobBW = readIops * 4_KB},
                 .SufferCount = 1};
         };
-        const auto hive = [](ui64 readIops, bool isLocal = true)
+        const auto hive = [](ui64 readIops)
         {
             return TVolumeStatsRecipe{
                 .DiskId = "hive",
-                .IsLocal = isLocal,
+                .IsLocal = false,
                 .Source = NProto::SOURCE_NONE,
-                .BindingType = NProto::BINDING_REMOTE,
                 .LoadProfile = {
                     .ReadBlobIops = readIops,
                     .ReadBlobBW = readIops * 4_KB}};
         };
-        const TVolumeStatsRecipe preempted{
-            .DiskId = "preempted",
-            .IsLocal = false,
-            .Source = NProto::SOURCE_BALANCER,
-            .BindingType = NProto::BINDING_REMOTE};
+
+        const auto preempted = [](ui64 readIops = 0)
+        {
+            return TVolumeStatsRecipe{
+                .DiskId = "preempted",
+                .IsLocal = false,
+                .Source = NProto::SOURCE_BALANCER,
+                .LoadProfile = {
+                    .ReadBlobIops = readIops,
+                    .ReadBlobBW = readIops * 4_KB}};
+        };
 
         struct TCase
         {
@@ -951,10 +950,6 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
              .Volumes = {local(0), hive(0)},
              .ExpectedPush = "local"},
 
-            {.Name = "Hive tablet on another node",
-             .Volumes = {local(39), hive(61, /*isLocal=*/false)},
-             .ExpectedPush = "local"},
-
             {.Name = "Hive tablet in progress",
              .Volumes = {local(39), hive(61)},
              .ExpectedPush = "local",
@@ -966,12 +961,19 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
              .PreemptionType = NProto::PREEMPTION_MOVE_IO_COST_MOST_HEAVY},
 
             {.Name = "suppressed push with a volume due for pull",
-             .Volumes = {local(39), hive(61), preempted}},
+             .Volumes = {local(39), hive(61), preempted()}},
 
             {.Name = "volume due for pull after CPU load drops",
-             .Volumes = {local(39), hive(61), preempted},
+             .Volumes = {local(39), hive(61), preempted()},
              .ExpectedPull = "preempted",
              .CpuLack = CpuUnderload},
+
+            {.Name = "suppressed push with a volume due for pull",
+             .Volumes = {local(39), preempted(61)}},
+
+            {.Name = "push after the preempted tablet moves to another node",
+             .Volumes = {local(39), preempted()},
+             .ExpectedPush = "local"},
         };
 
         for (const auto& test: cases) {
