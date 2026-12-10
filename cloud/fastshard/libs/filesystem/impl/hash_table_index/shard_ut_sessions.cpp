@@ -9,6 +9,8 @@
 
 #include <silk/util/logger.h>
 
+#include <library/cpp/json/json_reader.h>
+
 #include <util/digest/city.h>
 #include <util/string/cast.h>
 
@@ -52,7 +54,7 @@ struct TShardFixture
         }
     }
 
-    NCloud::NProto::TError Start()
+    void CreateShard()
     {
         Shard = CreateHashTableIndexFileSystemShard(
             "fs0",
@@ -60,6 +62,11 @@ struct TShardFixture
             ++Generation,
             Group,
             Config);
+    }
+
+    NCloud::NProto::TError Start()
+    {
+        CreateShard();
         return Shard->Init().GetValueSync();
     }
 
@@ -756,4 +763,22 @@ TEST(HashTableIndexShardSessionsTest, ReportsOutOfSpaceWhenFull)
     ASSERT_EQ(S_OK, response.GetError().GetCode())
         << FormatError(response.GetError());
     EXPECT_EQ(slotCount, fx.Stats().UsedSessionCount);
+}
+
+TEST(HashTableIndexShardSessionsTest, RejectsRequestsBeforeInit)
+{
+    TShardFixture fx;
+    fx.CreateShard();
+
+    auto response = fx.Create("client", "session");
+    EXPECT_EQ(E_REJECTED, response.GetError().GetCode())
+        << FormatError(response.GetError());
+
+    auto error = fx.Reset("client", "session");
+    EXPECT_EQ(E_REJECTED, error.GetCode()) << FormatError(error);
+
+    error = fx.Destroy("client", "session");
+    EXPECT_EQ(E_REJECTED, error.GetCode()) << FormatError(error);
+
+    EXPECT_TRUE(fx.Group->WriteLinks.empty());
 }

@@ -11,6 +11,9 @@ THashTableIndexShardImpl::CreateSessionInternal(
     NFileStore::NProto::TCreateSessionInternalRequest request)
 {
     NFileStore::NProto::TCreateSessionInternalResponse response;
+    if (!CheckReady(response)) {
+        return response;
+    }
 
     auto lc = MakeLoggingContext();
 
@@ -160,6 +163,9 @@ THashTableIndexShardImpl::ResetSession(
     NFileStore::NProto::TResetSessionRequest request)
 {
     NFileStore::NProto::TResetSessionResponse response;
+    if (!CheckReady(response)) {
+        return response;
+    }
 
     auto lc = MakeLoggingContext();
 
@@ -259,6 +265,9 @@ THashTableIndexShardImpl::DestroySessionInternal(
     NFileStore::NProto::TDestroySessionInternalRequest request)
 {
     NFileStore::NProto::TDestroySessionInternalResponse response;
+    if (!CheckReady(response)) {
+        return response;
+    }
 
     auto lc = MakeLoggingContext();
 

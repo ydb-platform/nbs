@@ -11,7 +11,7 @@
 namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
-// name table layout
+// session table layout
 
 constexpr ui32 SessionTableLayoutMinVersion = 1;
 constexpr ui32 SessionTableLayoutVersion = 1;
