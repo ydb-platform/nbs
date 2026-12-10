@@ -83,3 +83,11 @@ func (s *CellSelectorMock) ResolveCells(zoneID string) ([]string, error) {
 	args := s.Called(zoneID)
 	return args.Get(0).([]string), args.Error(1)
 }
+
+func (s *CellSelectorMock) CellsShareZone(
+	sourceCellID string,
+	targetCellID string,
+) bool {
+
+	return s.Called(sourceCellID, targetCellID).Bool(0)
+}
