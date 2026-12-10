@@ -19,6 +19,7 @@
 #include <cloud/blockstore/libs/service/storage.h>
 
 #include <cloud/storage/core/libs/common/scheduler.h>
+#include <cloud/storage/core/libs/common/task_queue.h>
 #include <cloud/storage/core/libs/common/timer.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
@@ -347,6 +348,7 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
             testContext.ServerStats,
             CreateClientCertificateProvider(config),
             nullptr,
+            nullptr,
             {},
             CreateLocalService());
 
@@ -410,6 +412,7 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
             testContext.TraceSerializer,
             testContext.ServerStats,
             CreateClientCertificateProvider(config),
+            nullptr,
             nullptr,
             {},
             CreateLocalService());
@@ -624,6 +627,7 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
             testContext.ServerStats,
             CreateClientCertificateProvider(config),
             nullptr,
+            nullptr,
             {},
             CreateLocalService());
 
@@ -695,6 +699,7 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
             testContext.TraceSerializer,
             testContext.ServerStats,
             CreateClientCertificateProvider(config),
+            nullptr,
             nullptr,
             {},
             CreateLocalService());
@@ -808,6 +813,7 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
             testContext.TraceSerializer,
             testContext.ServerStats,
             CreateClientCertificateProvider(config),
+            nullptr,
             nullptr,
             {},
             CreateLocalService());
@@ -929,6 +935,7 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
             testContext.ServerStats,
             CreateClientCertificateProvider(config),
             nullptr,
+            nullptr,
             {},
             CreateLocalService());
 
@@ -974,6 +981,62 @@ Y_UNIT_TEST_SUITE(TCellManagerTest)
             html,
             "<td>host-3</td><td><span class='label label-default'>"
             "not probed</span></td>");
+    }
+
+    Y_UNIT_TEST(ShouldLeaveRdmaTaskQueueToItsOwner)
+    {
+        struct TTaskQueue: ITaskQueue
+        {
+            ui32 Starts = 0;
+            ui32 Stops = 0;
+
+            void Start() override
+            {
+                ++Starts;
+            }
+
+            void Stop() override
+            {
+                ++Stops;
+            }
+
+            void Enqueue(ITaskPtr task) override
+            {
+                task->Execute();
+            }
+        };
+
+        TTestContext testContext;
+
+        auto cfg = TCellConfigBuilder("abc", true)
+            .AddCell("xyz", 9001, 0, 1, 0, {"host-1"})
+            .Build();
+        auto config = std::make_shared<TCellsConfig>(std::move(cfg));
+
+        auto taskQueue = std::make_shared<TTaskQueue>();
+
+        auto cellManager = CreateCellManager(
+            config,
+            testContext.Timer,
+            testContext.Scheduler,
+            testContext.Logging,
+            testContext.Monitoring,
+            testContext.TraceSerializer,
+            testContext.ServerStats,
+            CreateClientCertificateProvider(config),
+            nullptr,
+            taskQueue,
+            {},
+            CreateLocalService());
+
+        cellManager->Start();
+        cellManager->Stop();
+        cellManager.reset();
+
+        // rdma endpoints complete requests until the rdma client stops, and
+        // that is after the manager
+        UNIT_ASSERT_VALUES_EQUAL(0, taskQueue->Starts);
+        UNIT_ASSERT_VALUES_EQUAL(0, taskQueue->Stops);
     }
 }
 
