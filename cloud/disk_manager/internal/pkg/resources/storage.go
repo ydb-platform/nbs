@@ -18,6 +18,16 @@ type LockDiskParams struct {
 	TaskID string
 }
 
+type FinishDiskTransferParams struct {
+	DiskID       string
+	SourceCellID string
+	TargetCellID string
+	// Identifies the disk instance observed when the transfer started.
+	CreateTaskID string
+	// Identifies the transfer task that holds the disk lock.
+	TaskID string
+}
+
 type DiskMeta struct {
 	ID                      string `json:"id"`
 	ZoneID                  string `json:"zone_id"`
@@ -529,5 +539,15 @@ type Storage interface {
 		tx *persistence.Transaction,
 		diskID string,
 		taskID string,
+	) error
+
+	// Call FinishDiskTransfer from FinishWithPreparation to commit the new
+	// cell and release the lock together with task completion. A same-cell
+	// transfer keeps the current cell and only releases the lock.
+	// A missing or foreign lock interrupts execution without changing the disk.
+	FinishDiskTransfer(
+		ctx context.Context,
+		tx *persistence.Transaction,
+		params FinishDiskTransferParams,
 	) error
 }
