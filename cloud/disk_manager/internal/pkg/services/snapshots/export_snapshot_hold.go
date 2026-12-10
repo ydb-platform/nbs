@@ -18,7 +18,11 @@ type snapshotExportHold struct {
 }
 
 func (h *snapshotExportHold) IsExclusive() bool {
-	return h.task.holdsResource()
+	return h.task.state.GetHoldResource()
+}
+
+func (h *snapshotExportHold) IgnoreRetryLimit() bool {
+	return false
 }
 
 func (h *snapshotExportHold) Lock(

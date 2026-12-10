@@ -35,17 +35,14 @@ func (t *exportSnapshotTask) Load(request, state []byte) error {
 	}
 
 	t.state = &protos.ExportSnapshotTaskState{}
-	return proto.Unmarshal(state, t.state)
-}
-
-// The config chooses the mode until the dataplane export is scheduled. The
-// state keeps it for the later attempts and for the cancellation.
-func (t *exportSnapshotTask) holdsResource() bool {
-	if !t.state.HoldResource && t.state.DataplaneTaskId == "" {
+	if len(state) == 0 {
+		// Nothing is saved yet, so the task takes the mode from the config.
+		// The state keeps it for the later attempts and for the cancellation.
 		t.state.HoldResource = t.config.GetHoldResource()
+		return nil
 	}
 
-	return t.state.HoldResource
+	return proto.Unmarshal(state, t.state)
 }
 
 func (t *exportSnapshotTask) Run(

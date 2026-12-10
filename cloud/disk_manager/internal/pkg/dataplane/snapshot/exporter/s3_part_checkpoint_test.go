@@ -258,9 +258,9 @@ func TestS3ExternalCheckpointUsesConfiguredBatchSize(t *testing.T) {
 // read. It stops being ready once deleted is closed.
 type deletedS3Source struct {
 	*s3TestSource
-	deleted  <-chan struct{}
-	notReady error
-	checks   atomic.Int32
+	deleted    <-chan struct{}
+	notReady   error
+	partChecks atomic.Int32
 }
 
 func (s *deletedS3Source) CheckSnapshotReady(
@@ -268,7 +268,9 @@ func (s *deletedS3Source) CheckSnapshotReady(
 	snapshotID string,
 ) (storage.SnapshotMeta, error) {
 
-	if s.checks.Add(1) <= 2 {
+	// Every part reads its chunk map first, so a check before any map is read
+	// is a check at the start of the export.
+	if s.mapCalls.Load() == 0 || s.partChecks.Add(1) == 1 {
 		return s.meta, nil
 	}
 

@@ -37,6 +37,10 @@ func (a *exclusiveDiskAccess) IsExclusive() bool {
 	return request.GetPreventConcurrentDiskModifications()
 }
 
+func (a *exclusiveDiskAccess) IgnoreRetryLimit() bool {
+	return a.IsExclusive()
+}
+
 func (a *exclusiveDiskAccess) Lock(
 	ctx context.Context,
 	tx *persistence.Transaction,

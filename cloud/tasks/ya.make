@@ -18,6 +18,7 @@ SRCS(
 )
 
 GO_TEST_SRCS(
+    exclusive_access_task_test.go
     runner_test.go
     scheduler_test.go
     task_test.go

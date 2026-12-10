@@ -18,7 +18,11 @@ type imageExportHold struct {
 }
 
 func (h *imageExportHold) IsExclusive() bool {
-	return h.task.holdsResource()
+	return h.task.state.GetHoldResource()
+}
+
+func (h *imageExportHold) IgnoreRetryLimit() bool {
+	return false
 }
 
 func (h *imageExportHold) Lock(

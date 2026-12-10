@@ -227,7 +227,7 @@ type Storage interface {
 		deletingAt time.Time,
 	) (*ImageMeta, error)
 
-	// Returns InterruptExecutionError while an export holds the image.
+	// Returns HeldForExportError while an export holds the image.
 	ImageDeleted(ctx context.Context, imageID string, deletedAt time.Time) error
 
 	ClearDeletedImages(ctx context.Context, deletedBefore time.Time, limit int) error
@@ -310,7 +310,7 @@ type Storage interface {
 		deletingAt time.Time,
 	) (*SnapshotMeta, error)
 
-	// Returns InterruptExecutionError while an export holds the snapshot.
+	// Returns HeldForExportError while an export holds the snapshot.
 	SnapshotDeleted(ctx context.Context, snapshotID string, deletedAt time.Time) error
 
 	ClearDeletedSnapshots(ctx context.Context, deletedBefore time.Time, limit int) error

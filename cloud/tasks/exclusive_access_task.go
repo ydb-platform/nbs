@@ -19,6 +19,11 @@ type ExclusiveAccess interface {
 	// the task, not from the current config of the worker.
 	IsExclusive() bool
 
+	// The retry policy of the task, see TaskWithRetryPolicy. The release does
+	// not need it: the task releases the resource however it ends, after the
+	// retry limit too.
+	IgnoreRetryLimit() bool
+
 	// Runs in the SaveStateWithPreparation transaction at the start of each
 	// Run, so that the acquisition commits together with the check of the task
 	// execution generation. Must be idempotent for the same task.
@@ -43,10 +48,8 @@ type exclusiveAccessTask struct {
 	access ExclusiveAccess
 }
 
-// Transient errors of the lock transactions are retried without a limit, so
-// that a task does not end without releasing the resource.
 func (t *exclusiveAccessTask) IgnoreRetryLimit() bool {
-	return t.access.IsExclusive()
+	return t.access.IgnoreRetryLimit()
 }
 
 func (t *exclusiveAccessTask) Run(
