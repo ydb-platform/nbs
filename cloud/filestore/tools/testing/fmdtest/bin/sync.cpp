@@ -19,6 +19,8 @@ namespace {
 
 constexpr ui32 MaxFrameSize = 256_MB;
 
+constexpr auto RetryDelay = TDuration::MilliSeconds(200);
+
 NProto::TError MakeSystemError(const TString& what, int error)
 {
     return MakeError(
@@ -354,20 +356,29 @@ TResultOrError<std::unique_ptr<TSyncClient>> TSyncClient::Connect(
     // via exceptions.
     //
 
+    const TInstant deadline = timeout.ToDeadLine();
     TMaybe<TSocket> socket;
-    try {
-        socket.ConstructInPlace(TNetworkAddress(host, port), timeout);
-    } catch (...) {
-        return MakeError(
-            E_IO,
-            TStringBuilder() << "connect to " << host << ":" << port << ": "
-                << CurrentExceptionMessage());
+    while (true) {
+        try {
+            socket.ConstructInPlace(TNetworkAddress(host, port), deadline);
+            break;
+        } catch (...) {
+            const TInstant now = TInstant::Now();
+            if (now >= deadline) {
+                return MakeError(
+                    E_IO,
+                    TStringBuilder() << "connect to " << host << ":" << port
+                                     << ": " << CurrentExceptionMessage());
+            }
+            // The hub may still be starting
+            SleepUntil(Min(deadline, now + RetryDelay));
+        }
     }
 
     NJson::TJsonValue hello(NJson::JSON_MAP);
     hello["type"] = "hello";
     hello["instance"] = instanceId;
-    auto error = SendFrame(*socket, hello, timeout.ToDeadLine());
+    auto error = SendFrame(*socket, hello, deadline);
     if (HasError(error)) {
         return error;
     }
