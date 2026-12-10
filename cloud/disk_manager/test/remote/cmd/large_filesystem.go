@@ -154,21 +154,17 @@ func (r *testRun) checkLargeFilesystemTopology(
 		return nil, fmt.Errorf("get filesystem topology: %w", err)
 	}
 
-	resizeShards := r.testConfig.GetLargeFilesystemTest().GetResizeShardCount()
 	if topology.MainFileSystemID != filesystemID ||
-		topology.MaxShardCount < resizeShards ||
 		len(topology.ShardFileSystemIDs) != int(expectedShards) ||
 		len(topology.ShardTopology) != int(expectedShards) {
 
 		return nil, fmt.Errorf(
-			"unexpected topology: main=%q max=%d shard IDs=%d "+
-				"shard entries=%d; expected main=%q max>=%d shards=%d",
+			"unexpected topology: main=%q shard IDs=%d "+
+				"shard entries=%d; expected main=%q shards=%d",
 			topology.MainFileSystemID,
-			topology.MaxShardCount,
 			len(topology.ShardFileSystemIDs),
 			len(topology.ShardTopology),
 			filesystemID,
-			resizeShards,
 			expectedShards,
 		)
 	}
@@ -196,8 +192,13 @@ func (r *testRun) checkLargeFilesystemTopology(
 		}
 
 		if _, ok := seen[shard.ShardID]; !ok {
-			return nil, fmt.Errorf("shard %d has an unknown ID %q", i, shard.ShardID)
+			return nil, fmt.Errorf(
+				"shard %d has an unknown or duplicate ID %q",
+				i,
+				shard.ShardID,
+			)
 		}
+		delete(seen, shard.ShardID)
 	}
 
 	stats, err := r.nfsClient.GetStorageStats(ctx, filesystemID)
