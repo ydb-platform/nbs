@@ -492,6 +492,49 @@ func TestCreateSnapshotCheckpointCleanup(t *testing.T) {
 	}
 }
 
+// The durability of the request goes to the record of the snapshot, where the
+// storage keeps it.
+func TestCreateSnapshotPassesDurabilityToStorage(t *testing.T) {
+	for _, durability := range []types.SnapshotDurability{
+		types.SnapshotDurability_SNAPSHOT_DURABILITY_DEFAULT,
+		types.SnapshotDurability_SNAPSHOT_DURABILITY_STANDARD,
+		types.SnapshotDurability_SNAPSHOT_DURABILITY_HIGH,
+	} {
+		t.Run(durability.String(), func(t *testing.T) {
+			env := newSnapshotCreationTestEnv(
+				t,
+				nil, // disabledZones
+				"zone-a-shard1",
+				false, // resumed
+			)
+			env.task.request.Durability = durability
+			client := nbs_mocks.NewClientMock()
+			expectedErr := fmt.Errorf("stop after the record is created")
+
+			env.expectDiskLocationChecks(1)
+			env.factory.On(
+				"GetClient", env.ctx, "zone-a-shard1",
+			).Return(client, nil).Once()
+			env.execCtx.On("GetTaskID").Return("create").Once()
+			client.On(
+				"Describe", env.ctx, "disk",
+			).Return(nbs.DiskParams{}, nil).Once()
+			env.storage.On(
+				"CreateSnapshot",
+				env.ctx,
+				mock.MatchedBy(func(meta resources.SnapshotMeta) bool {
+					return meta.ID == "snapshot" && meta.Durability == durability
+				}),
+			).Return(resources.SnapshotMeta{}, expectedErr).Once()
+
+			err := env.task.Run(env.ctx, env.execCtx)
+
+			require.Same(t, expectedErr, err)
+			client.AssertExpectations(t)
+		})
+	}
+}
+
 // Checks disabled-zone rejection and cleanup regardless of cells configuration,
 // using the request zone only when source metadata is missing.
 func TestCreateSnapshotDisabledZoneResolution(t *testing.T) {

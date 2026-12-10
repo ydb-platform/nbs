@@ -69,6 +69,7 @@ type snapshotState struct {
 	size              uint64
 	storageSize       uint64
 	backupCompleted   bool
+	durability        uint32
 	encryptionMode    uint32
 	encryptionKeyHash []byte
 
@@ -103,7 +104,14 @@ func (s *snapshotState) toSnapshotMeta() *SnapshotMeta {
 		},
 		Ready:           s.status == snapshotStatusReady,
 		BackupCompleted: s.backupCompleted,
+		Durability:      types.SnapshotDurability(s.durability),
 	}
+}
+
+// A snapshot of the standard durability is never backed up.
+func (s *snapshotState) hasStandardDurability() bool {
+	return types.SnapshotDurability(s.durability) ==
+		types.SnapshotDurability_SNAPSHOT_DURABILITY_STANDARD
 }
 
 func (s *snapshotState) structValue() persistence.Value {
@@ -134,6 +142,10 @@ func (s *snapshotState) structValue() persistence.Value {
 			"backup_completed",
 			persistence.BoolValue(s.backupCompleted),
 		),
+		persistence.StructFieldValue(
+			"durability",
+			persistence.Uint32Value(s.durability),
+		),
 		persistence.StructFieldValue("status", persistence.Int64Value(int64(s.status))),
 	)
 }
@@ -163,6 +175,7 @@ func scanSnapshotState(res persistence.Result) (state snapshotState, err error) 
 			"backup_completed",
 			&state.backupCompleted,
 		),
+		persistence.OptionalWithDefault("durability", &state.durability),
 		persistence.OptionalWithDefault("status", &state.status),
 	)
 	return
@@ -211,6 +224,7 @@ func snapshotStateStructTypeString() string {
 		encryption_mode: Uint32,
 		encryption_keyhash: String,
 		backup_completed: Bool,
+		durability: Uint32,
 		status: Int64>`
 }
 
@@ -241,6 +255,10 @@ func snapshotStateTableDescription() persistence.CreateTableDescription {
 		persistence.WithColumn(
 			"backup_completed",
 			persistence.Optional(persistence.TypeBool),
+		),
+		persistence.WithColumn(
+			"durability",
+			persistence.Optional(persistence.TypeUint32),
 		),
 		persistence.WithColumn("status", persistence.Optional(persistence.TypeInt64)),
 		persistence.WithPrimaryKeyColumn("id"),
@@ -318,11 +336,40 @@ func (s *storageYDB) getSnapshotMeta(
 	}
 }
 
+// Reports whether a snapshot is queued for backup when it becomes ready.
+// Nothing is queued unless backups are configured. Otherwise the durability of
+// the snapshot decides; the default one leaves it to the configuration of the
+// folder.
+func (s *storageYDB) backupRequiredForNewSnapshot(state snapshotState) bool {
+	if !s.backupEnabled {
+		return false
+	}
+
+	switch types.SnapshotDurability(state.durability) {
+	case types.SnapshotDurability_SNAPSHOT_DURABILITY_STANDARD:
+		return false
+	case types.SnapshotDurability_SNAPSHOT_DURABILITY_HIGH:
+		return true
+	default:
+		return s.backupEnabledForFolder(state.folderID)
+	}
+}
+
 func (s *storageYDB) createSnapshot(
 	ctx context.Context,
 	session *persistence.Session,
 	snapshot SnapshotMeta,
 ) (SnapshotMeta, error) {
+
+	highDurability := snapshot.Durability ==
+		types.SnapshotDurability_SNAPSHOT_DURABILITY_HIGH
+	if highDurability && !s.backupEnabled {
+		return SnapshotMeta{}, errors.NewNonCancellableErrorf(
+			"snapshot with id %v can't be created with the high durability, "+
+				"because backups are not configured",
+			snapshot.ID,
+		)
+	}
 
 	tx, err := session.BeginRWTransaction(ctx)
 	if err != nil {
@@ -421,6 +468,7 @@ func (s *storageYDB) createSnapshot(
 		creatingAt:        snapshot.CreatingAt,
 		createdBy:         snapshot.CreatedBy,
 		useDataplaneTasks: true,
+		durability:        uint32(snapshot.Durability),
 
 		status: snapshotStatusCreating,
 	}
@@ -557,7 +605,7 @@ func (s *storageYDB) snapshotCreated(
 	// A new ready snapshot of a configured folder is queued in the same
 	// transaction. Other snapshots are queued by EnqueueSnapshotBackup. The
 	// snapshot becomes ready once, so its create task identifies the attempt.
-	if s.backupEnabledForFolder(state.folderID) {
+	if s.backupRequiredForNewSnapshot(state) {
 		_, err = tx.Execute(ctx, fmt.Sprintf(`
 			--!syntax_v1
 			pragma TablePathPrefix = "%v";
@@ -1295,6 +1343,13 @@ func (s *storageYDB) enqueueSnapshotBackup(
 			"snapshot with id %v and status %v can't be backed up",
 			snapshotID,
 			snapshotStatusToString(state.status),
+		)
+	}
+	if state.hasStandardDurability() {
+		return errors.NewNonRetriableErrorf(
+			"snapshot with id %v has the standard durability and is never "+
+				"backed up",
+			snapshotID,
 		)
 	}
 
