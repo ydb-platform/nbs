@@ -4,7 +4,7 @@ import os
 
 import yatest.common as common
 
-from library.python.testing.recipe import declare_recipe
+from library.python.testing.recipe import declare_recipe, set_env
 
 from contrib.ydb.tests.library.harness.kikimr_runner import (
     get_unique_path_for_current_test,
@@ -36,6 +36,8 @@ DEVICE_BLOCK_SIZE = 4096
 DEVICE_HEADER = 4096
 DEVICE_PADDING = 4096
 STORAGE_POOL_NAME = "fastshard"
+JOURNAL_META_SIZE = 4 * 1024 * 1024
+JOURNAL_DATA_SIZE = 96 * 1024 * 1024
 
 
 def _shutdown(pid_file):
@@ -67,6 +69,12 @@ def start(argv):
         type=int,
         default=128 * 1024 * 1024,
         help="size of each device in bytes",
+    )
+    parser.add_argument(
+        "--restart-interval",
+        type=int,
+        default=None,
+        help="restart each disk-agent every N seconds once the guest is ready",
     )
     args = parser.parse_args(argv)
 
@@ -116,6 +124,12 @@ def start(argv):
     import contrib.ydb.tests.library.common.yatest_common as _yatest_common
     port_manager = _yatest_common.PortManager()
 
+    restart_flag = None
+    if args.restart_interval:
+        # the agents must stay up until the filesystem is created and mounted
+        restart_flag = os.path.join(common.work_path(), "disk-agent-restart-flag")
+        set_env("QEMU_SET_READY_FLAG", restart_flag)
+
     for i in range(args.agent_count):
         agent_id = f"agent-{i}"
 
@@ -138,7 +152,11 @@ def start(argv):
                     "PathRegExp": f"{data_dir}/NVMEFS([0-9]+)",
                     "PoolConfigs": [{
                         "PoolName": STORAGE_POOL_NAME,
-                        "JournalConfig": {"Enabled": True},
+                        "JournalConfig": {
+                            "Enabled": True,
+                            "LogMetaSize": JOURNAL_META_SIZE,
+                            "LogDataSize": JOURNAL_DATA_SIZE,
+                        },
                         "Layout": {
                             "DeviceSize": args.device_size,
                             "DevicePadding": DEVICE_PADDING,
@@ -149,12 +167,27 @@ def start(argv):
             },
         )
 
+        da_conf.JournalEnabled = True
+        # the device sessions must outlive an agent restart
+        da_conf.CachedSessionsPath = os.path.join(data_dir, "sessions.txt")
+
         # The disk agent reports its devices at the fqdn.
+        journal_port = port_manager.get_port()
         da_conf.JournalledDeviceTcpServerListenAddress = \
-            f"{bs_daemon.get_fqdn()}:{port_manager.get_port()}"
+            f"{bs_daemon.get_fqdn()}:{journal_port}"
         da_cfg.files["disk-agent"] = da_conf
 
-        disk_agent = bs_daemon.start_disk_agent(da_cfg, name=agent_id)
+        disk_agent = bs_daemon.start_disk_agent(
+            da_cfg,
+            name=agent_id,
+            restart_interval=args.restart_interval,
+            restart_flag=restart_flag,
+            reserved_ports=[
+                journal_port,
+                da_cfg.ic_port,
+                da_cfg.mon_port,
+                da_cfg.server_port,
+            ])
         with open(DA_PID_FILE, "a") as f:
             f.write(f"{disk_agent.pid}\n")
         disk_agent.wait_for_registration()
