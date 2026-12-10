@@ -1243,6 +1243,10 @@ func (c *scheduleTransferFromBackupToDiskTask) run() error {
 		return err
 	}
 
+	if c.serverConfig.GetSnapshotStorageBackupConfig() == nil {
+		return fmt.Errorf("backup is not configured")
+	}
+
 	err = c.init()
 	if err != nil {
 		return err
