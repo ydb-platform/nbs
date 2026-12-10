@@ -727,6 +727,10 @@ TFuture<NProto::TError> TJournal::Write(
         return MakeFuture(std::move(insertError));
     }
 
+    if (!inserted) {
+        return MakeFuture(std::move(insertError));
+    }
+
     if (inserted != record) {
         return inserted->Promise.GetFuture();
     }

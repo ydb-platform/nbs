@@ -740,6 +740,38 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2StackTest)
         UNIT_ASSERT_VALUES_EQUAL("10:[B010]", ReadPagesOrFail({{10, 1}}));
     }
 
+    Y_UNIT_TEST_F(ShouldAnswerRetryOfErasedRecord, TFixture)
+    {
+        WriteRecordOrFail(1, 0, 'A', {{10, 1}});
+        WriteRecordOrFail(2, 1, 'B', {{20, 1}});
+
+        //
+        // Advance the watermark, so that the journal flushes both records
+        // and erases them. Until then a retry gets S_OK from the held record
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, AdvanceLsnLowWatermark(2));
+
+        WaitUntil(
+            [&] { return WriteRecord(1, 0, 'A', {{10, 1}}) == S_FALSE; },
+            "the retry of an erased record to get S_FALSE");
+
+        UNIT_ASSERT_VALUES_EQUAL(S_FALSE, WriteRecord(2, 1, 'B', {{20, 1}}));
+
+        //
+        // Check that the retries have changed nothing: the pages are on the
+        // data device, and the next record is written as usual
+        //
+
+        UNIT_ASSERT_VALUES_EQUAL("", DescribeRecords(ReadTail()));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "10:[A010] 20:[B020]",
+            ReadPagesOrFail({{10, 1}, {20, 1}}));
+
+        WriteRecordOrFail(3, 2, 'C', {{30, 1}});
+        UNIT_ASSERT_VALUES_EQUAL("30:[C030]", ReadPagesOrFail({{30, 1}}));
+    }
+
     Y_UNIT_TEST_F(ShouldRejectWatermarkAboveIndexedLsn, TFixture)
     {
         WriteRecordOrFail(1, 0, 'A', {{10, 1}});

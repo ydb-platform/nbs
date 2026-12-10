@@ -30,7 +30,7 @@ TResultOrError<TLogRecordPtr> TLogRecordChain::Insert(TLogRecordPtr record)
 
         if (record->Lsn <= LastErasedLsn) {
             return MakeError(
-                E_INVALID_STATE,
+                S_FALSE,
                 TStringBuilder()
                     << "log record with lsn " << record->Lsn
                     << " is not above the last erased lsn " << LastErasedLsn);

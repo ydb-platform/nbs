@@ -686,7 +686,7 @@ Y_UNIT_TEST_SUITE(TLogRecordChainTest)
         UNIT_ASSERT(chain.EraseUnchained().empty());
     }
 
-    Y_UNIT_TEST(ShouldRejectRecordAtOrBelowLastErasedLsn)
+    Y_UNIT_TEST(ShouldNotInsertRecordAtOrBelowLastErasedLsn)
     {
         TLogRecordChain chain;
         chain.InitLastErasedLsn(10);
@@ -696,13 +696,13 @@ Y_UNIT_TEST_SUITE(TLogRecordChainTest)
         InsertReady(chain, 30, 40);
         EraseBelow(chain, 31);
 
-        // an erased record is gone for good, the chain will not take it back
-        UNIT_ASSERT_VALUES_EQUAL(
-            E_INVALID_STATE,
-            chain.Insert(MakeRecord(10, 20)).GetError().GetCode());
-        UNIT_ASSERT_VALUES_EQUAL(
-            E_INVALID_STATE,
-            chain.Insert(MakeRecord(20, 30)).GetError().GetCode());
+        // an erased record is gone for good, the chain will not take it back:
+        // a retry is answered with S_FALSE and no record to wait on
+        for (auto record: {MakeRecord(10, 20), MakeRecord(20, 30)}) {
+            auto result = chain.Insert(record);
+            UNIT_ASSERT_VALUES_EQUAL(S_FALSE, result.GetError().GetCode());
+            UNIT_ASSERT(!result.GetResult());
+        }
 
         // nothing was inserted - the chain still starts where it did
         UNIT_ASSERT(!chain.MarkAsReady(10));
@@ -715,7 +715,7 @@ Y_UNIT_TEST_SUITE(TLogRecordChainTest)
         chain.InitLastErasedLsn(30);
 
         UNIT_ASSERT_VALUES_EQUAL(
-            E_INVALID_STATE,
+            S_FALSE,
             chain.Insert(MakeRecord(20, 30)).GetError().GetCode());
         UNIT_ASSERT(!chain.GetNext(30));
 
@@ -761,7 +761,7 @@ Y_UNIT_TEST_SUITE(TLogRecordChainTest)
 
         // the watermark stays at 30, so lsn 20 is still reported as erased
         UNIT_ASSERT_VALUES_EQUAL(
-            E_INVALID_STATE,
+            S_FALSE,
             chain.Insert(MakeRecord(10, 20)).GetError().GetCode());
         UNIT_ASSERT(!chain.GetNext(30));
     }
