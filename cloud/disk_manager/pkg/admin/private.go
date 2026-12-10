@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	client_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/client/config"
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
 	filesystem_snapshot_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/filesystem/snapshot/protos"
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
@@ -1237,6 +1239,102 @@ func (c *scheduleTransferFromBackupToDiskTask) newRequest() (
 	return request, nil
 }
 
+// There is no control plane task for the restore, so the command makes the
+// checks such a task would make before the disk is overwritten.
+func (c *scheduleTransferFromBackupToDiskTask) checkRequest(
+	request *dataplane_protos.TransferFromBackupToDiskRequest,
+) error {
+
+	ctx := newContext(c.clientConfig)
+
+	reader, err := newBackupReader(ctx, c.serverConfig)
+	if err != nil {
+		return err
+	}
+
+	loaded, err := backup.Load(
+		ctx,
+		reader,
+		backup.LoadOptions{
+			Kind:             request.SrcKind,
+			ID:               request.SrcId,
+			DiskID:           request.SrcDiskId,
+			ExpectedFolderID: request.ExpectedFolderId,
+		},
+	)
+	if err != nil {
+		return err
+	}
+
+	nbsFactory, err := nbs.NewFactory(
+		ctx,
+		c.serverConfig.NbsConfig,
+		metrics.NewEmptyRegistry(),
+		metrics.NewEmptyRegistry(),
+		nil, // tlsProvider
+	)
+	if err != nil {
+		return err
+	}
+
+	client, err := nbsFactory.GetClient(ctx, request.DstDisk.ZoneId)
+	if err != nil {
+		return err
+	}
+
+	dstDisk, err := client.Describe(ctx, request.DstDisk.DiskId)
+	if err != nil {
+		return err
+	}
+
+	return checkRestore(loaded.Meta, dstDisk, request.DstEncryption)
+}
+
+func checkRestore(
+	backupMeta backup.Meta,
+	dstDisk nbs.DiskParams,
+	dstEncryption *types.EncryptionDesc,
+) error {
+
+	dstDiskSize := dstDisk.BlocksCount * uint64(dstDisk.BlockSize)
+	if dstDiskSize < backupMeta.Size {
+		return fmt.Errorf(
+			"disk size %v is less than backup size %v",
+			dstDiskSize,
+			backupMeta.Size,
+		)
+	}
+
+	// NBS writes the chunks as is when the disk is mounted with a key hash,
+	// and encrypts them when it is mounted with a key. So an encrypted backup
+	// needs the key hash it was encrypted with, as for a disk created from an
+	// encrypted snapshot, and a plain backup can not be restored with a key
+	// hash only.
+	backupEncryption := types.EncryptionMode(backupMeta.EncryptionMode)
+	if backupEncryption == types.EncryptionMode_NO_ENCRYPTION {
+		if len(dstEncryption.GetKeyHash()) != 0 {
+			return fmt.Errorf(
+				"backup is not encrypted, dst-encryption-desc should not " +
+					"have a key hash",
+			)
+		}
+
+		return nil
+	}
+
+	if dstEncryption.GetMode() != backupEncryption ||
+		!bytes.Equal(dstEncryption.GetKeyHash(), backupMeta.EncryptionKeyHash) {
+
+		return fmt.Errorf(
+			"backup is encrypted, dst-encryption-desc should have mode %v "+
+				"and key hash of the backup",
+			backupEncryption,
+		)
+	}
+
+	return nil
+}
+
 func (c *scheduleTransferFromBackupToDiskTask) run() error {
 	request, err := c.newRequest()
 	if err != nil {
@@ -1245,6 +1343,11 @@ func (c *scheduleTransferFromBackupToDiskTask) run() error {
 
 	if c.serverConfig.GetSnapshotStorageBackupConfig() == nil {
 		return fmt.Errorf("backup is not configured")
+	}
+
+	err = c.checkRequest(request)
+	if err != nil {
+		return err
 	}
 
 	err = c.init()
