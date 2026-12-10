@@ -35,13 +35,15 @@ public:
     TSyncClient(TSocket socket, TDuration timeout);
 
     /**
-     * Connects to the hub and introduces the instance.
+     * Connects to the hub and introduces the instance. Failed initial
+     * connection attempts are retried every 200 ms until timeout expires.
      *
      * @param host - Hub host.
      * @param port - Hub port.
      * @param instanceId - Id of this instance.
-     * @param timeout - Max wait for each network operation, including the
-     *  wait for the other instances at a barrier.
+     * @param timeout - Time limit shared by all connection attempts and the
+     * initial greeting. Each subsequent barrier exchange and completion
+     * attempt gets a separate time limit of this duration.
      * @return - The client or an error.
      */
     static TResultOrError<std::unique_ptr<TSyncClient>> Connect(
