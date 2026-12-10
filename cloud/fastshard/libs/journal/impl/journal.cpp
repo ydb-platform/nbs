@@ -2,6 +2,7 @@
 
 #include "device_page_store.h"
 #include "key_buffer_store.h"
+#include "key_buffer_store_format.h"
 #include "log_chain.h"
 #include "log_index.h"
 #include "lsn_barrier.h"
@@ -339,6 +340,12 @@ TVector<TPageMapping> CreatePageMappings(
     return mappings;
 }
 
+ui32 GetMaxPageBufferSize(ui32 pageSize)
+{
+    const ui32 headerSize = GetPageHeaderSize() + GetSerializedEntrySize(0);
+    return pageSize < headerSize ? 0 : pageSize - headerSize;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 class TJournal final
@@ -353,6 +360,7 @@ private:
     const TString DeviceUUID;
     const ui64 DevicePageCount;
     const ui32 PageSize;
+    const ui32 MaxPageMappingCount;
 
     TLog Log;
 
@@ -450,6 +458,8 @@ TJournal::TJournal(
     , DeviceUUID(std::move(deviceUUID))
     , DevicePageCount(devicePageCount)
     , PageSize(pageSize)
+    , MaxPageMappingCount(
+          CalculateMaxPageMappingCount(GetMaxPageBufferSize(pageSize)))
     , Log(Logging->CreateLog("BLOCKSTORE_JOURNALLED_DEVICE"))
 {}
 
@@ -714,6 +724,15 @@ TFuture<NProto::TError> TJournal::Write(
         return MakeFuture(std::move(error));
     }
 
+    if (ranges.size() > MaxPageMappingCount) {
+        return MakeFuture(MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "record with lsn " << lsn << " holds " << ranges.size()
+                << " page ranges, a record fits at most "
+                << MaxPageMappingCount));
+    }
+
     auto record = CreateRecord(lsn, prevLsn);
 
     //
@@ -828,6 +847,25 @@ TFuture<NProto::TError> TJournal::WriteLogRecord(
         locations,
         DeviceUUID,
         record.Lsn);
+
+    //
+    // Fragmented free journal pages split the ranges of the request - the
+    // flush defragments them, so the writer may retry
+    //
+
+    if (record.PageMappings.size() > MaxPageMappingCount) {
+        FreePages(locations, record.Lsn);
+        return MakeFuture(MakeError(
+            E_REJECTED,
+            TStringBuilder()
+                << "record with lsn " << record.Lsn << " of "
+                << requestPageRanges.size() << " page ranges and "
+                << pages.size() << " pages needs "
+                << record.PageMappings.size() << " page mappings over "
+                << locations.size() << " runs of free journal pages, a"
+                << " record fits at most " << MaxPageMappingCount));
+    }
+
     record.PagesCrc = CalculatePagesCrc(pages);
 
     //
