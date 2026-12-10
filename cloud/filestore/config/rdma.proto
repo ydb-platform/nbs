@@ -25,9 +25,8 @@ message TRdmaTarget
     // over RDMA, after which the request is failed with E_TIMEOUT (24 hours by
     // default). Zero means no timeout.
     //
-    // A request ends earlier, with E_REJECTED, only if the tablet itself stops
-    // The wait does not depend on RDMA/PIPE connection, if the connection breaks
-    // first, the request stays in the tablet and its response is dropped.
+    // In practice client waits for min("TabletRequestTimeout", interconnect timeout).
+    // When interconnect breaks pipe, the client drops RDMA requests together with the pipe.
     optional uint32 TabletRequestTimeout = 2;
 }
 
