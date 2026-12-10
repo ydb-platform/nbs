@@ -1,6 +1,6 @@
 # Large filesystem remote test
 
-Add `LargeFilesystemTest` to the runner's `TestConfig` to execute one Create 5K shards → Resize 15K shards → Delete cycle. The presence of this section selects the large filesystem scenario. It does not run the regular disk suite or enter its 10-minute periodic loop. It rejects `PeriodicRunsEnabled: true`.
+Add `LargeFilesystemTest` to the runner's `TestConfig` to execute one Create 5K shards → Resize 15K shards → Delete cycle. The presence of this section selects the large filesystem scenario. It does not run the regular disk suite or enter its 10-minute periodic loop. It rejects `PeriodicRunsEnabled: true` and nonempty `SkippedTests`.
 
 Add the following section to the runner's existing `TestConfig` textproto. Keep its required `ZoneID`, `ImageURL`, `ImageSize`, and `ImageCrc32` fields. Set `ZoneID` to the zone where the filesystem will be created.
 

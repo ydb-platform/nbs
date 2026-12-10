@@ -36,6 +36,9 @@ func validateLargeFilesystemTestConfig(config *test_config.TestConfig) error {
 	if config.GetPeriodicRunsEnabled() {
 		return fmt.Errorf("large filesystem test requires PeriodicRunsEnabled=false")
 	}
+	if len(config.GetSkippedTests()) != 0 {
+		return fmt.Errorf("large filesystem test does not support SkippedTests")
+	}
 
 	scenario := config.GetLargeFilesystemTest()
 	if scenario == nil || scenario.GetFilesystemID() == "" {
@@ -430,6 +433,11 @@ func (r *testRun) runLargeFilesystemScenario(
 			return
 		}
 
+		cleanupErrors := []error{result}
+		defer func() {
+			result = errors.Join(cleanupErrors...)
+		}()
+
 		cleanupCtx, cancel := context.WithTimeout(newContext(), 90*time.Minute)
 		defer cancel()
 		if topology, err := r.nfsClient.GetFileSystemTopology(
@@ -446,7 +454,10 @@ func (r *testRun) runLargeFilesystemScenario(
 			shardIDs,
 		); err != nil {
 
-			result = errors.Join(result, fmt.Errorf("cleanup failed: %w", err))
+			cleanupErrors = append(
+				cleanupErrors,
+				fmt.Errorf("cleanup failed: %w", err),
+			)
 		}
 
 		_, err := r.nfsClient.GetFileSystemTopology(
@@ -454,14 +465,14 @@ func (r *testRun) runLargeFilesystemScenario(
 			filesystemID.FilesystemId,
 		)
 		if err == nil {
-			result = errors.Join(result, fmt.Errorf(
+			cleanupErrors = append(cleanupErrors, fmt.Errorf(
 				"cannot sweep orphan shards while main filesystem %q still exists",
 				filesystemID.FilesystemId,
 			))
 			return
 		}
 		if !nfs.IsNotFoundError(err) {
-			result = errors.Join(result, fmt.Errorf(
+			cleanupErrors = append(cleanupErrors, fmt.Errorf(
 				"cannot confirm removal of main filesystem %q before orphan shard sweep: %w",
 				filesystemID.FilesystemId,
 				err,
@@ -473,7 +484,10 @@ func (r *testRun) runLargeFilesystemScenario(
 			filesystemID.FilesystemId,
 			scenario.GetResizeShardCount(),
 		); err != nil {
-			result = errors.Join(result, fmt.Errorf("orphan shard cleanup failed: %w", err))
+			cleanupErrors = append(
+				cleanupErrors,
+				fmt.Errorf("orphan shard cleanup failed: %w", err),
+			)
 		}
 	}()
 
