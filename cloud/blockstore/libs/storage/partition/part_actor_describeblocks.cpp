@@ -182,7 +182,7 @@ void TPartitionActor::HandleDescribeBlocks(
         NCloud::Reply(ctx, *requestInfo, std::move(response));
     };
 
-    if (State->GetBaseDiskId()) {
+    if (State->GetBaseDiskId() && !msg->Record.GetIgnoreBaseDisk()) {
         auto response =
             std::make_unique<TEvVolume::TEvDescribeBlocksResponse>(MakeError(
                 E_NOT_IMPLEMENTED,

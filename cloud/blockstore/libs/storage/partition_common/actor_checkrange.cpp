@@ -110,8 +110,9 @@ void TCheckRangeActor::ReplyAndDie(
     const TActorContext& ctx,
     std::unique_ptr<TEvVolume::TEvCheckRangeResponse> response)
 {
-    LOG_INFO(
+    LOG_LOG(
         ctx,
+        HasError(response->GetError()) ? NLog::PRI_ERROR : NLog::PRI_DEBUG,
         TBlockStoreComponents::PARTITION_WORKER,
         "%s CheckRangeActor has finished with status %d",
         LogTitle.GetWithTime().c_str(),
