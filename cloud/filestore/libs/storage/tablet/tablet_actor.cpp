@@ -2432,7 +2432,7 @@ void TIndexTabletActor::UnlockNodeRef(
     const TActorContext& ctx,
     const TNodeRefKey& key)
 {
-    if( TIndexTabletState::UnlockNodeRef(key) ) {
+    if (TIndexTabletState::UnlockNodeRef(key)) {
         ResendNextNodeRefWaiter(ctx, key);
     }
 }
