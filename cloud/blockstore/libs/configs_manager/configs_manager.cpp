@@ -544,6 +544,12 @@ void TConfigsManagerActor::Handle(
             GetBlockstoreConfigExtraParameters(*currentConfig),
             diagnostics);
         rejectedSectionsReason = ReportConfigSectionsIssues(report, ctx);
+
+        const auto& storageConfig = newConfig->GetStorageConfig();
+        // Preserve LiveStorageConfig consistency on subconfigs update.
+        LiveStorageConfig->SetRwStorageAndFeaturesConfig(
+            storageConfig->GetStorageConfigProto(),
+            storageConfig->GetFeaturesConfig());
     } catch (...) {
         ReportConfigUpdateError(
             TStringBuilder()
@@ -555,11 +561,6 @@ void TConfigsManagerActor::Handle(
 
     // Publish before notifying consumers and acknowledging the dispatcher
     // so the new configuration is already available to readers.
-    const auto& storageConfig = newConfig->GetStorageConfig();
-    // Preserve LiveStorageConfig consistency on subconfigs update.
-    LiveStorageConfig->SetRwStorageAndFeaturesConfig(
-        storageConfig->GetStorageConfigProto(),
-        storageConfig->GetFeaturesConfig());
     LiveStorageConfig->UpdateControlsDefaults();
 
     ConfigHolder->Set(newConfig);
