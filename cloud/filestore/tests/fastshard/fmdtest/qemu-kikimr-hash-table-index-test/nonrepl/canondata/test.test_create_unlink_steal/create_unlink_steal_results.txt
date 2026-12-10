@@ -48,6 +48,7 @@
             "description": "G=1 P=3746 MV=1 V=1 D={C=HandleTable O[Handles]=3747 O[NodeId2HandleCount]=7855}"
         },
         {
+<<<<<<< HEAD
             "name": "PageIndex",
             "offsetBytes": 33857536,
             "sizeBytes": 679936,
@@ -67,6 +68,35 @@
             "name": "DataPages",
             "offsetBytes": 34570240,
             "sizeBytes": 861536256,
+=======
+            "name": "SessionTable",
+            "offsetBytes": 37974016,
+            "sizeBytes": 33558528,
+            "slotSize": 1024,
+            "slotCount": 32768,
+            "description": "G=1 P=9271 MV=1 V=1 D={C=SessionTable O[Slots]=9272}"
+        },
+        {
+            "name": "PageIndex",
+            "offsetBytes": 71532544,
+            "sizeBytes": 761856,
+            "slotSize": 24,
+            "slotCount": 31450,
+            "description": "G=1 P=17464 MV=1 V=1 D={C=PageIndex O[Slots]=17465}"
+        },
+        {
+            "name": "PageAllocatorBitmap",
+            "offsetBytes": 72294400,
+            "sizeBytes": 8192,
+            "slotSize": 0,
+            "slotCount": 29492,
+            "description": "G=1 P=17650 MV=1 V=1 D={C=PageAllocator O[Bitmap]=17651 O[Data]=17656}"
+        },
+        {
+            "name": "DataPages",
+            "offsetBytes": 72318976,
+            "sizeBytes": 966393856,
+>>>>>>> eb966585ed (issue-6958: fastshard - recanon tests and changed size LARGE -> MEDIUM)
             "slotSize": 32768,
             "slotCount": 26292
         }
@@ -119,6 +149,7 @@
             "description": "G=1 P=3746 MV=1 V=1 D={C=HandleTable O[Handles]=3747 O[NodeId2HandleCount]=7855}"
         },
         {
+<<<<<<< HEAD
             "name": "PageIndex",
             "offsetBytes": 33857536,
             "sizeBytes": 679936,
@@ -138,6 +169,35 @@
             "name": "DataPages",
             "offsetBytes": 34570240,
             "sizeBytes": 861536256,
+=======
+            "name": "SessionTable",
+            "offsetBytes": 37974016,
+            "sizeBytes": 33558528,
+            "slotSize": 1024,
+            "slotCount": 32768,
+            "description": "G=1 P=9271 MV=1 V=1 D={C=SessionTable O[Slots]=9272}"
+        },
+        {
+            "name": "PageIndex",
+            "offsetBytes": 71532544,
+            "sizeBytes": 761856,
+            "slotSize": 24,
+            "slotCount": 31450,
+            "description": "G=1 P=17464 MV=1 V=1 D={C=PageIndex O[Slots]=17465}"
+        },
+        {
+            "name": "PageAllocatorBitmap",
+            "offsetBytes": 72294400,
+            "sizeBytes": 8192,
+            "slotSize": 0,
+            "slotCount": 29492,
+            "description": "G=1 P=17650 MV=1 V=1 D={C=PageAllocator O[Bitmap]=17651 O[Data]=17656}"
+        },
+        {
+            "name": "DataPages",
+            "offsetBytes": 72318976,
+            "sizeBytes": 966393856,
+>>>>>>> eb966585ed (issue-6958: fastshard - recanon tests and changed size LARGE -> MEDIUM)
             "slotSize": 32768,
             "slotCount": 26292
         }
@@ -190,6 +250,7 @@
             "description": "G=1 P=3746 MV=1 V=1 D={C=HandleTable O[Handles]=3747 O[NodeId2HandleCount]=7855}"
         },
         {
+<<<<<<< HEAD
             "name": "PageIndex",
             "offsetBytes": 33857536,
             "sizeBytes": 679936,
@@ -209,6 +270,35 @@
             "name": "DataPages",
             "offsetBytes": 34570240,
             "sizeBytes": 861536256,
+=======
+            "name": "SessionTable",
+            "offsetBytes": 37974016,
+            "sizeBytes": 33558528,
+            "slotSize": 1024,
+            "slotCount": 32768,
+            "description": "G=1 P=9271 MV=1 V=1 D={C=SessionTable O[Slots]=9272}"
+        },
+        {
+            "name": "PageIndex",
+            "offsetBytes": 71532544,
+            "sizeBytes": 761856,
+            "slotSize": 24,
+            "slotCount": 31450,
+            "description": "G=1 P=17464 MV=1 V=1 D={C=PageIndex O[Slots]=17465}"
+        },
+        {
+            "name": "PageAllocatorBitmap",
+            "offsetBytes": 72294400,
+            "sizeBytes": 8192,
+            "slotSize": 0,
+            "slotCount": 29492,
+            "description": "G=1 P=17650 MV=1 V=1 D={C=PageAllocator O[Bitmap]=17651 O[Data]=17656}"
+        },
+        {
+            "name": "DataPages",
+            "offsetBytes": 72318976,
+            "sizeBytes": 966393856,
+>>>>>>> eb966585ed (issue-6958: fastshard - recanon tests and changed size LARGE -> MEDIUM)
             "slotSize": 32768,
             "slotCount": 26292
         }
