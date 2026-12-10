@@ -42,7 +42,10 @@ Maps file pages to storage pages. Allocation is done in page clusters -
 groups of 8 consecutive pages.
 
 * Prototype: `TPersistentHashTable` with `<NodeId, PageClusterNo>` keys and
-  `StoragePageClusterNo` values.
+  `StoragePageClusterNo` values. The hash picks an index page by
+  `<NodeId, PageClusterNo / SlotsPerPage>` and the slot in it by
+  `PageClusterNo % SlotsPerPage`, so consecutive page clusters of a file share
+  an index page.
 * V1: same hash table but page cluster sizes will have variable size - page
   clusters at further offsets relative to the beginning of the file will be
   much larger.

@@ -90,6 +90,60 @@ TEST(HashTablePageIndexTest, PutsGetsAndDeletes)
         index.GetForLookup(key, &storagePageClusterId).GetCode());
 }
 
+TEST(HashTablePageIndexTest, KeepsConsecutivePageClustersInOneIndexPage)
+{
+    //
+    // Large enough to have many index pages.
+    //
+
+    constexpr ui64 groupCapacity = 1_GB;
+    constexpr ui64 slotsPerPage = PageSize / NodePageClusterSlotSize;
+
+    TFixture fx;
+    THashTablePageIndex index;
+    const ui64 indexPageCount =
+        index.Init(groupCapacity, 0 /* firstPageNo */, fx.PageStore);
+    ASSERT_LT(100U, indexPageCount);
+
+    //
+    // Slots of one index page cover slotsPerPage consecutive page clusters.
+    //
+
+    for (ui64 first: {0UL, slotsPerPage, 7 * slotsPerPage}) {
+        TWriteContext writeContext;
+        auto error = fx.Write(
+            [&](TWriteContext& wc)
+            {
+                for (ui64 i = 0; i < slotsPerPage; ++i) {
+                    auto error = index.Put(
+                        {
+                            .Key = {.NodeId = 2, .PageClusterId = first + i},
+                            .StoragePageClusterId = 100 + first + i,
+                        },
+                        wc);
+                    if (HasError(error)) {
+                        return error;
+                    }
+                }
+
+                writeContext.PageGroups = wc.PageGroups;
+                return NCloud::NProto::TError();
+            });
+        ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+        ASSERT_EQ(1U, writeContext.PageGroups.size());
+        ASSERT_EQ(1U, writeContext.PageGroups[0].Content.size());
+    }
+
+    for (ui64 i = 0; i < slotsPerPage; ++i) {
+        ui64 storagePageClusterId = 0;
+        auto error = index.GetForLookup(
+            {.NodeId = 2, .PageClusterId = 7 * slotsPerPage + i},
+            &storagePageClusterId);
+        ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+        ASSERT_EQ(100 + 7 * slotsPerPage + i, storagePageClusterId);
+    }
+}
+
 TEST(PageAllocatorTest, AllocatesAndDeallocates)
 {
     TFixture fx;

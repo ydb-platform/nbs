@@ -139,11 +139,22 @@ ui64 THashTablePageIndex::Init(
             std::move(pageStore),
             [](const TNodePageClusterSlot& s) -> TNodePageClusterKey
             { return s.Key; },
-            [](const TNodePageClusterKey& k) -> ui64
+            [slotsPerPage, indexPageCount](
+                const TNodePageClusterKey& k) -> ui64
             {
-                return CityHash64(
-                    reinterpret_cast<const char*>(&k),
-                    sizeof(TNodePageClusterKey));
+                //
+                // Consecutive page clusters of a node share an index page.
+                //
+
+                const TNodePageClusterKey first{
+                    .NodeId = k.NodeId,
+                    .PageClusterId = k.PageClusterId / slotsPerPage,
+                };
+                const ui64 indexPageNo = CityHash64(
+                    reinterpret_cast<const char*>(&first),
+                    sizeof(TNodePageClusterKey)) % indexPageCount;
+                return indexPageNo * slotsPerPage
+                    + k.PageClusterId % slotsPerPage;
             });
 
         totalPageCount += indexPageCount;
