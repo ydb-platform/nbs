@@ -31,10 +31,10 @@ constexpr ui32 PrivateDatabaseConfigKind =
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProto::TBlockstoreConfig MakeConfig(ui32 writeBlobThreshold)
+NProto::TBlockstoreConfig MakeConfig(ui32 cleanupThreshold)
 {
     NProto::TBlockstoreConfig config;
-    config.MutableStorageService()->SetWriteBlobThreshold(writeBlobThreshold);
+    config.MutableStorageService()->SetCleanupThreshold(cleanupThreshold);
     return config;
 }
 

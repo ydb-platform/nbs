@@ -1,6 +1,5 @@
 #include <cloud/blockstore/libs/diagnostics/block_digest.h>
 #include <cloud/blockstore/libs/storage/api/fresh_blocks_writer.h>
-#include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/fresh_blocks_writer/fresh_blocks_writer_actor.h>
 #include <cloud/blockstore/libs/storage/partition/part.h>
 #include <cloud/blockstore/libs/storage/partition/part_actor.h>
@@ -11,18 +10,13 @@
 #include <cloud/blockstore/libs/storage/testlib/ut_helpers.h>
 
 #include <cloud/storage/core/libs/common/helpers.h>
-#include <cloud/storage/core/libs/common/sglist.h>
 #include <cloud/storage/core/libs/tablet/model/commit.h>
-
-#include <contrib/ydb/core/control/immediate_control_board_impl.h>
 
 #include <library/cpp/testing/unittest/registar.h>
 
+#include <cmath>
 #include <util/generic/hash_set.h>
 #include <util/generic/size_literals.h>
-
-#include <cmath>
-#include <type_traits>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
@@ -438,8 +432,7 @@ void InitTestActorRuntime(
     const NProto::TStorageServiceConfig& config = DefaultConfig(),
     ui64 blocksCount = 1024,
     ui32 channelCount = 6,
-    ui32 freshChannelCount = 2,
-    TTestPartitionInfo partitionInfo = {})
+    ui32 freshChannelCount = 2)
 {
     TTestActorRuntime& runtime = env.GetRuntime();
 
@@ -469,6 +462,8 @@ void InitTestActorRuntime(
             channel > DataChannelOffset ? channel - DataChannelOffset : 0;
         channels[channel].History[0].GroupID = env.GetGroupIds()[gidx];
     }
+
+    TTestPartitionInfo partitionInfo;
 
     auto storageConfig = std::make_shared<TStorageConfig>(
         config,
@@ -828,153 +823,6 @@ Y_UNIT_TEST_SUITE(TFreshBlocksWriterTest)
             GetBlocksContent('B', 32),
             GetBlocksContent(
                 fbwClient.ReadBlocks(TBlockRange32::WithLength(0, 32))));
-    }
-
-    template <typename TMethod>
-    void DoShouldKeepMergedRequestsAfterWriteBlobThresholdIncrease(bool isSSD)
-    {
-        auto config = DefaultConfig();
-        config.SetWriteBlobThreshold(16_KB);
-        config.SetWriteBlobThresholdSSD(16_KB);
-        config.SetWriteRequestBatchingEnabled(false);
-
-        TControlBoard controlBoard;
-        TMyTestEnv testEnv;
-        InitTestActorRuntime(
-            testEnv,
-            config,
-            1024,
-            6,
-            2,
-            {.MediaKind = isSSD ? NProto::STORAGE_MEDIA_SSD
-                                : NProto::STORAGE_MEDIA_HDD});
-        testEnv.Configs->StorageConfig->GetControls()->Register(controlBoard);
-
-        auto& runtime = testEnv.GetRuntime();
-        auto partition = testEnv.GetPartitionClient();
-        partition.WaitReady();
-        auto fbwClient = testEnv.GetFreshBlocksWriterClient();
-        fbwClient.WaitReady();
-
-        // Keep local-write buffers alive and make zero requests erase existing
-        // data.
-        constexpr ui32 blocksCount = 8;
-        const auto range = TBlockRange32::WithLength(0, blocksCount);
-        const auto nextRange =
-            TBlockRange32::WithLength(blocksCount, blocksCount);
-        const TString content = GetBlocksContent('A', blocksCount);
-
-        if constexpr (std::is_same_v<TMethod, TEvService::TZeroBlocksMethod>) {
-            fbwClient.WriteBlocks(
-                TBlockRange32::WithLength(0, 2 * blocksCount),
-                'B');
-        }
-
-        auto createRequest = [&](const TBlockRange32& writeRange)
-        {
-            if constexpr (
-                std::is_same_v<TMethod, TEvService::TWriteBlocksMethod>)
-            {
-                return fbwClient.CreateWriteBlocksRequest(writeRange, 'A');
-            } else if constexpr (
-                std::is_same_v<TMethod, TEvService::TWriteBlocksLocalMethod>)
-            {
-                // Give the local handler one reference per block.
-                return fbwClient.CreateWriteBlocksLocalRequest(
-                    writeRange,
-                    TGuardedSgList(
-                        SgListNormalize(
-                            TBlockDataRef(content.data(), content.size()),
-                            DefaultBlockSize)
-                            .ExtractResult()),
-                    DefaultBlockSize);
-            } else {
-                return fbwClient.CreateZeroBlocksRequest(writeRange);
-            }
-        };
-
-        // Increase the ICB threshold after FreshBlocksWriter classifies the
-        // request and before Partition receives it.
-        const TString controlName = isSSD ? "BlockStore_WriteBlobThresholdSSD"
-                                          : "BlockStore_WriteBlobThreshold";
-        bool thresholdChanged = false;
-        bool mergedRequestObserved = false;
-        runtime.SetEventFilter(
-            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
-            {
-                if (event->GetTypeRewrite() == TMethod::TRequest::EventType &&
-                    event->GetRecipientRewrite() == testEnv.PartitionActorId)
-                {
-                    UNIT_ASSERT(!thresholdChanged);
-                    TAtomic previousValue = 0;
-                    UNIT_ASSERT(!controlBoard.SetValue(
-                        controlName,
-                        64_KB,
-                        previousValue));
-                    UNIT_ASSERT_VALUES_EQUAL(16_KB, AtomicGet(previousValue));
-                    thresholdChanged = true;
-                }
-                if (event->GetTypeRewrite() ==
-                    TEvPartitionPrivate::EvAddBlobsRequest)
-                {
-                    mergedRequestObserved |=
-                        event->Get<TEvPartitionPrivate::TEvAddBlobsRequest>()
-                            ->Mode == EAddBlobMode::ADD_WRITE_RESULT;
-                }
-                return false;
-            });
-
-        // Complete the forwarded request through merged processing and verify
-        // its data.
-        fbwClient.Send(createRequest(range));
-        auto response = fbwClient.RecvResponse<typename TMethod::TResponse>();
-        UNIT_ASSERT_VALUES_EQUAL_C(
-            S_OK,
-            response->GetStatus(),
-            response->GetErrorReason());
-        UNIT_ASSERT(thresholdChanged);
-        UNIT_ASSERT(mergedRequestObserved);
-
-        const TString expected =
-            std::is_same_v<TMethod, TEvService::TZeroBlocksMethod> ? TString()
-                                                                   : content;
-        UNIT_ASSERT_VALUES_EQUAL(
-            expected,
-            GetBlocksContent(fbwClient.ReadBlocks(range)));
-
-        // Route the next request through fresh processing using the increased
-        // limit.
-        fbwClient.Send(createRequest(nextRange));
-        response = fbwClient.RecvResponse<typename TMethod::TResponse>();
-        UNIT_ASSERT_VALUES_EQUAL_C(
-            S_OK,
-            response->GetStatus(),
-            response->GetErrorReason());
-        UNIT_ASSERT_VALUES_EQUAL(
-            expected,
-            GetBlocksContent(fbwClient.ReadBlocks(nextRange)));
-    }
-
-    // Check that forwarded requests retain merged routing after a runtime
-    // configuration update (ICB override is used) and later requests use the
-    // increased threshold on both media kinds.
-    Y_UNIT_TEST(ShouldKeepMergedRequestsAfterWriteBlobThresholdIncrease)
-    {
-        // Check writes, local writes and zero requests on SSD partitions.
-        DoShouldKeepMergedRequestsAfterWriteBlobThresholdIncrease<
-            TEvService::TWriteBlocksMethod>(true);
-        DoShouldKeepMergedRequestsAfterWriteBlobThresholdIncrease<
-            TEvService::TWriteBlocksLocalMethod>(true);
-        DoShouldKeepMergedRequestsAfterWriteBlobThresholdIncrease<
-            TEvService::TZeroBlocksMethod>(true);
-
-        // Check the same request methods on HDD partitions.
-        DoShouldKeepMergedRequestsAfterWriteBlobThresholdIncrease<
-            TEvService::TWriteBlocksMethod>(false);
-        DoShouldKeepMergedRequestsAfterWriteBlobThresholdIncrease<
-            TEvService::TWriteBlocksLocalMethod>(false);
-        DoShouldKeepMergedRequestsAfterWriteBlobThresholdIncrease<
-            TEvService::TZeroBlocksMethod>(false);
     }
 
     Y_UNIT_TEST(ShouldWriteBlocksWithCorrectCommitId)

@@ -101,7 +101,7 @@ Y_UNIT_TEST_SUITE(TConfigSectionsUpdateTest)
         // Use an invalid section for which a nonfatal issue is reported before
         // rejection. Include a valid setting in another section.
         NProto::TBlockstoreConfig invalid;
-        invalid.MutableStorageService()->SetWriteBlobThreshold(300);
+        invalid.MutableStorageService()->SetCleanupThreshold(300);
         invalid.MutableVolumeThrottling()->AddRules();
         auto* rule = invalid.MutableVolumeThrottling()->AddRules();
         rule->MutableFilter();
@@ -134,7 +134,7 @@ Y_UNIT_TEST_SUITE(TConfigSectionsUpdateTest)
             }
             UNIT_ASSERT_VALUES_EQUAL(
                 300,
-                candidate.GetStorageService().GetWriteBlobThreshold());
+                candidate.GetStorageService().GetCleanupThreshold());
         }
 
         // Verify that the last accepted configuration remains intact.
