@@ -10,12 +10,14 @@
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
 #include <library/cpp/coroutine/engine/network.h>
-#include <library/cpp/coroutine/engine/sockpool.h>
 #include <library/cpp/coroutine/listener/listen.h>
 #include <library/cpp/threading/future/wait/wait.h>
 
 #include <util/generic/scope.h>
 #include <util/network/address.h>
+#include <util/stream/input.h>
+#include <util/stream/output.h>
+#include <util/system/error.h>
 
 #include <atomic>
 #include <memory>
@@ -28,6 +30,56 @@ namespace NCloud::NJournalled {
 using namespace NThreading;
 
 namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+class TConnectionIO final
+    : public IInputStream
+    , public IOutputStream
+{
+private:
+    const SOCKET Socket;
+    TCont* Cont;
+    int Error = 0;
+
+public:
+    TConnectionIO(SOCKET socket, TCont* cont)
+        : Socket(socket)
+        , Cont(cont)
+    {}
+
+    int GetError() const
+    {
+        return Error;
+    }
+
+private:
+    size_t DoRead(void* buf, size_t len) override
+    {
+        if (Error) {
+            return 0;
+        }
+
+        const auto status = NCoro::ReadI(Cont, Socket, buf, len);
+        Error = status.Status();
+        return Error ? 0 : status.Processed();
+    }
+
+    void DoWrite(const void* buf, size_t len) override
+    {
+        if (Error) {
+            return;
+        }
+
+        Error = NCoro::WriteI(Cont, Socket, buf, len).Status();
+    }
+};
+
+void LogIOError(const TLog& Log, TStringBuf what, int error)
+{
+    const ELogPriority priority = (error == ECANCELED ? TLOG_DEBUG : TLOG_ERR);
+    STORAGE_LOG(priority, what << ": " << LastSystemErrorText(error));
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -190,7 +242,7 @@ private:
     void Send(TConnectionPtr conn);
     void OnExit(TConnectionPtr conn);
 
-    auto ReadDeviceProtocolRequest(TContIO& io)
+    auto ReadDeviceProtocolRequest(IInputStream& io)
         -> std::optional<NProto::TDeviceProtocolRequest>;
 
     void HandleRequest(
@@ -203,7 +255,7 @@ private:
         NProto::TDeviceProtocolRequest&& request);
 
     template <typename TMethod>
-    static void OnProcessRequest(
+    static void ProcessResponse(
         const TLog& Log,
         const std::atomic<bool>& stopping,
         const TConnectionPtr& conn,
@@ -378,25 +430,21 @@ void TServer::StopImpl()
 void TServer::Receive(TConnectionPtr conn)
 {
     try {
-        TContIO io(conn->Socket, RunningCont());
+        TConnectionIO io(conn->Socket, RunningCont());
 
         while (auto request = ReadDeviceProtocolRequest(io)) {
             HandleRequest(*request, conn);
         }
 
-        STORAGE_DEBUG(
-            "connection closed by peer "
-            << PrintHostAndPort(*NAddr::GetPeerAddr(conn->Socket)));
+        if (const int error = io.GetError()) {
+            LogIOError(Log, "Receive", error);
+        } else {
+            STORAGE_DEBUG(
+                "connection closed by peer "
+                << PrintHostAndPort(*NAddr::GetPeerAddr(conn->Socket)));
+        }
     } catch (...) {
-        //
-        // Log the error as debug if the coroutine is cancelled: only the
-        // stop of the server cancels it, so the error is expected
-        //
-
-        const ELogPriority priority =
-            RunningCont()->Cancelled() ? TLOG_DEBUG : TLOG_ERR;
-
-        STORAGE_LOG(priority, "Receive: " << CurrentExceptionMessage());
+        STORAGE_ERROR("Receive: " << CurrentExceptionMessage());
     }
 
     conn->OnReceiveStopped();
@@ -406,7 +454,7 @@ void TServer::Receive(TConnectionPtr conn)
 void TServer::Send(TConnectionPtr conn)
 {
     try {
-        TContIO io(conn->Socket, RunningCont());
+        TConnectionIO io(conn->Socket, RunningCont());
 
         NProto::TDeviceProtocolResponse response;
         while (conn->DequeueResponse(&response)) {
@@ -423,17 +471,14 @@ void TServer::Send(TConnectionPtr conn)
             }
 
             io.Flush();
+
+            if (const int error = io.GetError()) {
+                LogIOError(Log, "Send", error);
+                break;
+            }
         }
     } catch (...) {
-        //
-        // Log the error as debug if the coroutine is cancelled: only the
-        // stop of the server cancels it, so the error is expected
-        //
-
-        const ELogPriority priority =
-            RunningCont()->Cancelled() ? TLOG_DEBUG : TLOG_ERR;
-
-        STORAGE_LOG(priority, "Send: " << CurrentExceptionMessage());
+        STORAGE_ERROR("Send: " << CurrentExceptionMessage());
     }
 
     conn->OnSendStopped();
@@ -454,7 +499,7 @@ void TServer::OnExit(TConnectionPtr conn)
     std::erase(Connections, conn);
 }
 
-auto TServer::ReadDeviceProtocolRequest(TContIO& io)
+auto TServer::ReadDeviceProtocolRequest(IInputStream& io)
     -> std::optional<NProto::TDeviceProtocolRequest>
 {
     ui32 wireSize = 0;
@@ -568,12 +613,12 @@ void TServer::ProcessRequest(
     future.Subscribe(
         [Log = Log, stopping = Stopping, conn, requestId](const auto& future)
         {
-            OnProcessRequest<TMethod>(Log, *stopping, conn, requestId, future);
+            ProcessResponse<TMethod>(Log, *stopping, conn, requestId, future);
         });
 }
 
 template <typename TMethod>
-void TServer::OnProcessRequest(
+void TServer::ProcessResponse(
     const TLog& Log,
     const std::atomic<bool>& stopping,
     const TConnectionPtr& conn,
