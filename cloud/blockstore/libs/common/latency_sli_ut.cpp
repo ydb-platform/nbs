@@ -6,6 +6,7 @@
 
 #include <util/string/builder.h>
 
+#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -18,7 +19,7 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
 
     Y_UNIT_TEST(ShouldUseManualSizeBoundariesAndInclusiveThreshold)
     {
-        const TLatencySliTablePtr table = TLatencySliTable::TryDeserialize(
+        const TLatencySliTablePtr table = TLatencySliTable::Deserialize(
             "1;0:4097:8193:200;0:1:4097:100;1:1:8193:300");
         UNIT_ASSERT(table);
         UNIT_ASSERT(table->Classify(TOp::READ, 4096, 100, false) == ESli::Good);
@@ -32,7 +33,7 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
         UNIT_ASSERT_VALUES_EQUAL(
             "1;0:1:4097:100;0:4097:8193:200;1:1:8193:300",
             serialized);
-        const auto parsed = TLatencySliTable::TryDeserialize(serialized);
+        const auto parsed = TLatencySliTable::Deserialize(serialized);
         UNIT_ASSERT(parsed);
         UNIT_ASSERT_VALUES_EQUAL(serialized, parsed->Serialize());
     }
@@ -45,7 +46,7 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
               "1;0:1:9:100;0:8:10:200",
               "1;0:1:9:100;1:5:5:100"})
         {
-            UNIT_ASSERT_C(!TLatencySliTable::TryDeserialize(value), value);
+            UNIT_ASSERT_C(!TLatencySliTable::Deserialize(value), value);
         }
     }
 
@@ -88,6 +89,59 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
                 UNIT_ASSERT_VALUES_EQUAL(
                     enabled ? "1" : "",
                     table->Serialize());
+            }
+        }
+    }
+
+    // Verify that Enabled controls READ/WRITE classification and that the
+    // results remain unchanged after serialization and deserialization.
+    Y_UNIT_TEST(ShouldRespectEnabledDuringClassification)
+    {
+        // Configure valid ranges independently of the Enabled flag.
+        NProto::TLatencySliConfig proto;
+        auto* media = proto.AddMedia();
+        media->SetMediaKind(NCloud::NProto::STORAGE_MEDIA_SSD);
+        for (const auto operation: {TOp::READ, TOp::WRITE}) {
+            auto* thresholds = media->AddThresholds();
+            thresholds->SetOperation(operation);
+            auto* row = thresholds->AddRanges();
+            row->SetEndBytes(8192);
+            row->SetThresholdUs(100);
+        }
+
+        // Exercise the default, explicitly disabled and enabled configurations.
+        for (const auto enabled:
+             {std::optional<bool>{}, std::optional{false}, std::optional{true}})
+        {
+            auto configProto = proto;
+            if (enabled) {
+                configProto.SetEnabled(*enabled);
+            }
+            const TLatencySliConfig config(std::move(configProto));
+            const auto table =
+                config.GetTable(NCloud::NProto::STORAGE_MEDIA_SSD);
+            const auto restored =
+                TLatencySliTable::Deserialize(table->Serialize());
+            UNIT_ASSERT(restored);
+
+            // Preserve classification for successes and failures across the
+            // serialization boundary, including the disabled configurations.
+            const auto good =
+                enabled.value_or(false) ? ESli::Good : ESli::Unknown;
+            const auto bad =
+                enabled.value_or(false) ? ESli::Bad : ESli::Unknown;
+            for (const auto& current: {table, restored}) {
+                for (const auto operation: {TOp::READ, TOp::WRITE}) {
+                    UNIT_ASSERT(
+                        current->Classify(operation, 4096, 100, false) == good);
+                    UNIT_ASSERT(
+                        current->Classify(operation, 4096, 101, false) == bad);
+                    UNIT_ASSERT(
+                        current->Classify(operation, 4096, 100, true) == bad);
+                    UNIT_ASSERT(
+                        current->Classify(operation, 8192, 1, false) ==
+                        ESli::Unknown);
+                }
             }
         }
     }
@@ -305,7 +359,7 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
 
     Y_UNIT_TEST(ShouldPreserveChildTableFingerprint)
     {
-        const auto table = TLatencySliTable::TryDeserialize("1;0:1:9:100");
+        const auto table = TLatencySliTable::Deserialize("1;0:1:9:100");
         UNIT_ASSERT(table);
         UNIT_ASSERT_VALUES_EQUAL(
             "city128-v1:14511399367245914853:13989758724939815414",
@@ -330,12 +384,12 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
               "1;0:1:9:abc",
               "1;0:1:9:18446744073709551616"})
         {
-            UNIT_ASSERT_C(!TLatencySliTable::TryDeserialize(value), value);
+            UNIT_ASSERT_C(!TLatencySliTable::Deserialize(value), value);
         }
-        const auto disabled = TLatencySliTable::TryDeserialize("");
+        const auto disabled = TLatencySliTable::Deserialize("");
         UNIT_ASSERT(disabled);
         UNIT_ASSERT(!disabled->GetEnabled());
-        const auto empty = TLatencySliTable::TryDeserialize("1");
+        const auto empty = TLatencySliTable::Deserialize("1");
         UNIT_ASSERT(empty);
         UNIT_ASSERT(empty->GetEnabled());
         UNIT_ASSERT_VALUES_EQUAL("1", empty->Serialize());
@@ -343,7 +397,7 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
 
     Y_UNIT_TEST(ShouldLeaveRequestsWithoutThresholdsUnjudged)
     {
-        const auto table = TLatencySliTable::TryDeserialize("1;0:1:8193:100");
+        const auto table = TLatencySliTable::Deserialize("1;0:1:8193:100");
         UNIT_ASSERT(table);
         for (bool failed: {false, true}) {
             const auto expected = ESli::Unknown;
@@ -359,7 +413,7 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
     Y_UNIT_TEST(ShouldLeaveUnsupportedOperationsUnjudged)
     {
         const auto table =
-            TLatencySliTable::TryDeserialize("1;0:0:8192:100;1:0:8192:100");
+            TLatencySliTable::Deserialize("1;0:0:8192:100;1:0:8192:100");
         UNIT_ASSERT(table);
 
         for (const int value:
@@ -368,7 +422,7 @@ Y_UNIT_TEST_SUITE(TLatencySliTest)
             const TString serialized = TStringBuilder()
                                        << "1;" << value << ":0:8192:100";
             UNIT_ASSERT_C(
-                !TLatencySliTable::TryDeserialize(serialized),
+                !TLatencySliTable::Deserialize(serialized),
                 serialized);
 
             const auto operation = static_cast<TOp::EOperation>(value);

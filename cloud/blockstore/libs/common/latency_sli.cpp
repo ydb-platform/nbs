@@ -221,7 +221,7 @@ ELatencySliResult TLatencySliTable::Classify(
     ui64 elapsedUs,
     bool failed) const
 {
-    if (!IsValid(operation)) {
+    if (!GetEnabled() || !IsValid(operation)) {
         return ELatencySliResult::Unknown;
     }
 
@@ -259,7 +259,7 @@ TString TLatencySliTable::GetFingerprint() const
            << "city128-v1:" << hash.first << ':' << hash.second;
 }
 
-TLatencySliTablePtr TLatencySliTable::TryDeserialize(TStringBuf value)
+TLatencySliTablePtr TLatencySliTable::Deserialize(TStringBuf value)
 {
     if (!value) {
         return GetEmptyTable(false);
