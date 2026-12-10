@@ -3,6 +3,7 @@
 #include "context.h"
 
 #include <cloud/storage/core/libs/common/file_io_service.h>
+#include <cloud/storage/core/libs/common/file_io_stats.h>
 #include <cloud/storage/core/libs/common/task_queue.h>
 #include <cloud/storage/core/libs/common/thread.h>
 #include <cloud/storage/core/libs/common/thread_pool.h>
@@ -28,13 +29,18 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+constexpr TStringBuf BackendName = "io_uring";
+
+template <typename TStats>
 struct TIoUringServiceBase
     : public IFileIOService
 {
-    TContext Context;
+    TContext<TStats> Context;
     const ui32 SqeFlags;
 
-    explicit TIoUringServiceBase(TContext::TParams params, ui32 sqeFlags)
+    explicit TIoUringServiceBase(
+            typename TContext<TStats>::TParams params,
+            ui32 sqeFlags)
         : Context(std::move(params))
         , SqeFlags(sqeFlags)
     {}
@@ -52,10 +58,14 @@ struct TIoUringServiceBase
 
 ////////////////////////////////////////////////////////////////////////////////
 
+template <typename TStats>
 struct TIoUringService final
-    : public TIoUringServiceBase
+    : public TIoUringServiceBase<TStats>
 {
-    using TIoUringServiceBase::TIoUringServiceBase;
+    using TBase = TIoUringServiceBase<TStats>;
+    using TBase::TBase;
+    using TBase::Context;
+    using TBase::SqeFlags;
 
     void AsyncRead(
         TFileHandle& file,
@@ -110,10 +120,13 @@ struct TIoUringService final
 
 ////////////////////////////////////////////////////////////////////////////////
 
+template <typename TStats>
 struct TIoUringServiceNull final
-    : public TIoUringServiceBase
+    : public TIoUringServiceBase<TStats>
 {
-    using TIoUringServiceBase::TIoUringServiceBase;
+    using TBase = TIoUringServiceBase<TStats>;
+    using TBase::TBase;
+    using TBase::Context;
 
     void AsyncRead(
         TFileHandle& file,
@@ -123,7 +136,10 @@ struct TIoUringServiceNull final
     {
         Y_UNUSED(file, offset);
 
-        Context.PostCompletion(completion, buffer.size());
+        Context.PostCompletion(
+            EFileIORequest::Read,
+            completion,
+            buffer.size());
     }
 
     void AsyncReadV(
@@ -139,7 +155,7 @@ struct TIoUringServiceNull final
             len += static_cast<ui32>(buf.size());
         }
 
-        Context.PostCompletion(completion, len);
+        Context.PostCompletion(EFileIORequest::Read, completion, len);
     }
 
     void AsyncWrite(
@@ -151,7 +167,10 @@ struct TIoUringServiceNull final
     {
         Y_UNUSED(file, offset, flags);
 
-        Context.PostCompletion(completion, buffer.size());
+        Context.PostCompletion(
+            EFileIORequest::Write,
+            completion,
+            buffer.size());
     }
 
     void AsyncWriteV(
@@ -168,32 +187,36 @@ struct TIoUringServiceNull final
             len += static_cast<ui32>(buf.size());
         }
 
-        Context.PostCompletion(completion, len);
+        Context.PostCompletion(EFileIORequest::Write, completion, len);
     }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
 
-template <typename TService>
+template <template <typename> typename TService, typename TStats>
 class TIoUringServiceFactory final
     : public IFileIOServiceFactory
 {
 private:
     const TIoUringServiceParams Params;
+    const TFileIOStatsRegistryPtr StatsRegistry;
 
-    std::shared_ptr<TContext> WqOwner;
+    std::shared_ptr<TContext<TStats>> WqOwner;
     ui32 Index = 0;
 
 public:
-    explicit TIoUringServiceFactory(TIoUringServiceParams params)
+    explicit TIoUringServiceFactory(
+            TIoUringServiceParams params,
+            TFileIOStatsRegistryPtr statsRegistry)
         : Params(std::move(params))
+        , StatsRegistry(std::move(statsRegistry))
     {}
 
     IFileIOServicePtr CreateFileIOService() final
     {
         const ui32 index = Index++;
 
-        TContext::TParams params{
+        typename TContext<TStats>::TParams params{
             .SubmissionThreadName = TStringBuilder()
                                     << Params.SubmissionThreadName << index,
             .CompletionThreadName = TStringBuilder()
@@ -206,36 +229,57 @@ public:
             .Flags = Params.SQKernelPollingEnabled ? IORING_SETUP_SQPOLL : 0,
         };
 
+        if constexpr (std::is_same_v<TStats, TFileIOStats>) {
+            params.Stats = StatsRegistry->Register(TString(BackendName));
+        }
+
         const ui32 sqeFlags = Params.ForceAsyncIO ? IOSQE_ASYNC : 0;
 
-        auto service = std::make_shared<TService>(std::move(params), sqeFlags);
+        auto service =
+            std::make_shared<TService<TStats>>(std::move(params), sqeFlags);
 
         if (Params.ShareKernelWorkers && !WqOwner) {
-            WqOwner = std::shared_ptr<TContext>(service, &service->Context);
+            WqOwner =
+                std::shared_ptr<TContext<TStats>>(service, &service->Context);
         }
 
         return service;
     }
 };
 
+template <template <typename> typename TService>
+IFileIOServiceFactoryPtr CreateFactory(
+    TIoUringServiceParams params,
+    TFileIOStatsRegistryPtr statsRegistry)
+{
+    if (statsRegistry) {
+        return std::make_shared<TIoUringServiceFactory<TService, TFileIOStats>>(
+            std::move(params),
+            std::move(statsRegistry));
+    }
+
+    return std::make_shared<TIoUringServiceFactory<TService, TNoFileIOStats>>(
+        std::move(params),
+        nullptr);
+}
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
 IFileIOServiceFactoryPtr CreateIoUringServiceFactory(
-    TIoUringServiceParams params)
+    TIoUringServiceParams params,
+    TFileIOStatsRegistryPtr statsRegistry)
 {
-    using TFactory = TIoUringServiceFactory<TIoUringService>;
-
-    return std::make_shared<TFactory>(std::move(params));
+    return CreateFactory<TIoUringService>(
+        std::move(params),
+        std::move(statsRegistry));
 }
 
 IFileIOServiceFactoryPtr CreateIoUringServiceNullFactory(
     TIoUringServiceParams params)
 {
-    using TFactory = TIoUringServiceFactory<TIoUringServiceNull>;
-
-    return std::make_shared<TFactory>(std::move(params));
+    return CreateFactory<TIoUringServiceNull>(std::move(params), nullptr);
 }
 
 }   // namespace NCloud
