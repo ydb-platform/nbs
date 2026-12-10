@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
@@ -55,8 +58,25 @@ func validateLargeFilesystemTestConfig(config *test_config.TestConfig) error {
 	if uint64(resizeShards) > math.MaxInt64/shardAllocationUnit {
 		return fmt.Errorf("LargeFilesystemTest resized filesystem size exceeds int64")
 	}
+	if _, err := largeFilesystemScenarioTimeout(scenario); err != nil {
+		return err
+	}
 
 	return nil
+}
+
+func largeFilesystemScenarioTimeout(
+	scenario *test_config.LargeFilesystemTestConfig,
+) (time.Duration, error) {
+
+	timeout, err := time.ParseDuration(scenario.GetScenarioTimeout())
+	if err != nil || timeout <= 0 {
+		return 0, fmt.Errorf(
+			"LargeFilesystemTest ScenarioTimeout must be a positive duration, got %q",
+			scenario.GetScenarioTimeout(),
+		)
+	}
+	return timeout, nil
 }
 
 func isFilesystemNotFoundError(err error) bool {
@@ -88,21 +108,24 @@ func (r *testRun) mayCreateLargeFileSystem(
 		return fmt.Errorf("list Disk Manager filesystems: %w", err)
 	}
 
+	metadataExists := false
 	for _, id := range response.GetFilesystemIds() {
 		if id == filesystemID {
-			return fmt.Errorf(
-				"filesystem %q still has Disk Manager metadata; "+
-					"wait for its cleanup before creating it again",
-				filesystemID,
-			)
+			metadataExists = true
+			break
 		}
 	}
 
-	// Filestore may still have the filesystem after Disk Manager metadata is
-	// gone.
 	_, err = r.nfsClient.GetFileSystemTopology(ctx, filesystemID)
 	if err == nil {
-		return fmt.Errorf("filesystem %q already exists in Filestore", filesystemID)
+		if metadataExists {
+			return fmt.Errorf(
+				"filesystem %q is live in Filestore and has Disk Manager metadata; "+
+					"delete it before reusing the ID",
+				filesystemID,
+			)
+		}
+		return fmt.Errorf("filesystem %q is live in Filestore", filesystemID)
 	}
 
 	if !isFilesystemNotFoundError(err) {
@@ -110,6 +133,13 @@ func (r *testRun) mayCreateLargeFileSystem(
 			"cannot determine whether filesystem %q exists in Filestore: %w",
 			filesystemID,
 			err,
+		)
+	}
+	if metadataExists {
+		return fmt.Errorf(
+			"filesystem %q has Disk Manager metadata but is absent in Filestore; "+
+				"this may be a deleted-filesystem marker awaiting cleanup",
+			filesystemID,
 		)
 	}
 
@@ -255,6 +285,17 @@ func (r *testRun) deleteLargeFilesystem(
 
 func (r *testRun) runLargeFilesystemTest(ctx context.Context) error {
 	const name = "testCreateResizeDeleteLargeFilesystem"
+	timeout, err := largeFilesystemScenarioTimeout(
+		r.testConfig.GetLargeFilesystemTest(),
+	)
+	if err != nil {
+		return err
+	}
+	signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(signalCtx, timeout)
+	defer cancel()
+
 	log.Printf("Starting test %s", name)
 	if err := r.runLargeFilesystemScenario(ctx); err != nil {
 		r.reportFailure(name)

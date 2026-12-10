@@ -32,4 +32,7 @@ message LargeFilesystemTestConfig {
     // TStorageConfig.ShardAllocationUnit loaded by the Filestore server for
     // TestConfig.ZoneID; this does not configure it.
     required uint64 ShardAllocationUnit = 4;
+    // Maximum time for the Create, Resize, and Delete scenario, excluding
+    // cleanup. Must be a positive Go duration.
+    required string ScenarioTimeout = 5;
 }
