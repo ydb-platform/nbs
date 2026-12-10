@@ -607,6 +607,23 @@ func (c *client) updateVolume(
 	saveState func() error,
 	diskID string,
 	do func(volume *protos.TVolume) error,
+) error {
+
+	return c.updateVolumeImpl(
+		ctx,
+		saveState,
+		diskID,
+		false, // exactDiskIDMatch
+		do,
+	)
+}
+
+func (c *client) updateVolumeImpl(
+	ctx context.Context,
+	saveState func() error,
+	diskID string,
+	exactDiskIDMatch bool,
+	do func(volume *protos.TVolume) error,
 ) (err error) {
 
 	ctx, span := tracing.StartSpan(
@@ -619,7 +636,7 @@ func (c *client) updateVolume(
 
 	retries := 0
 	for {
-		volume, err := c.describeVolume(ctx, diskID, false /* exactDiskIDMatch */)
+		volume, err := c.describeVolume(ctx, diskID, exactDiskIDMatch)
 		if err != nil {
 			return err
 		}
@@ -720,6 +737,7 @@ func (c *client) executeAction(
 		"blockstore.executeAction",
 		tracing.WithAttributes(
 			tracing.AttributeString("action", action),
+			tracing.AttributeBool("exact_disk_id_match", exactDiskIDMatch),
 		),
 	)
 	defer span.End()
@@ -991,6 +1009,7 @@ func (c *client) Delete(
 		diskID,
 		false, // sync
 		0,     // fillGeneration
+		false, // exactDiskIDMatch
 	)
 }
 
@@ -1004,8 +1023,9 @@ func (c *client) DeleteSync(
 	return c.destroyVolume(
 		ctx,
 		diskID,
-		true, // sync
-		0,    // fillGeneration
+		true,  // sync
+		0,     // fillGeneration
+		false, // exactDiskIDMatch
 	)
 }
 
@@ -1022,6 +1042,23 @@ func (c *client) DeleteWithFillGeneration(
 		diskID,
 		false, // sync
 		fillGeneration,
+		false, // exactDiskIDMatch
+	)
+}
+
+func (c *client) DeleteWithoutCopyFallback(
+	ctx context.Context,
+	diskID string,
+) (err error) {
+
+	defer c.metrics.StatRequest("DeleteWithoutCopyFallback")(&err)
+
+	return c.destroyVolume(
+		ctx,
+		diskID,
+		false, // sync
+		0,     // fillGeneration
+		true,  // exactDiskIDMatch
 	)
 }
 
@@ -1315,14 +1352,13 @@ func (c *client) DescribeModel(
 	}, nil
 }
 
-func (c *client) Describe(
+func (c *client) describe(
 	ctx context.Context,
 	diskID string,
-) (diskParams DiskParams, err error) {
+	exactDiskIDMatch bool,
+) (DiskParams, error) {
 
-	defer c.metrics.StatRequest("Describe")(&err)
-
-	volume, err := c.describeVolume(ctx, diskID, false /* exactDiskIDMatch */)
+	volume, err := c.describeVolume(ctx, diskID, exactDiskIDMatch)
 	if err != nil {
 		return DiskParams{}, err
 	}
@@ -1347,9 +1383,30 @@ func (c *client) Describe(
 		FolderID:       volume.FolderId,
 		BaseDiskID:     volume.BaseDiskId,
 		IsFillFinished: volume.IsFillFinished,
+		Tags:           volume.GetTags(),
 
 		IsDiskRegistryBasedDisk: isDiskRegistryBasedDisk(volume.StorageMediaKind),
 	}, nil
+}
+
+func (c *client) Describe(
+	ctx context.Context,
+	diskID string,
+) (diskParams DiskParams, err error) {
+
+	defer c.metrics.StatRequest("Describe")(&err)
+
+	return c.describe(ctx, diskID, false /* exactDiskIDMatch */)
+}
+
+func (c *client) DescribeWithoutCopyFallback(
+	ctx context.Context,
+	diskID string,
+) (diskParams DiskParams, err error) {
+
+	defer c.metrics.StatRequest("DescribeWithoutCopyFallback")(&err)
+
+	return c.describe(ctx, diskID, true /* exactDiskIDMatch */)
 }
 
 func (c *client) ListDiskStates(
@@ -1821,20 +1878,20 @@ func (c *client) QueryAvailableStorage(
 	return infos, nil
 }
 
-func (c *client) ModifyTags(
+func (c *client) modifyTags(
 	ctx context.Context,
 	saveState func() error,
 	diskID string,
 	tagsToAdd []string,
 	tagsToRemove []string,
-) (err error) {
+	exactDiskIDMatch bool,
+) error {
 
-	defer c.metrics.StatRequest("ModifyTags")(&err)
-
-	return c.updateVolume(
+	return c.updateVolumeImpl(
 		ctx,
 		saveState,
 		diskID,
+		exactDiskIDMatch,
 		func(volume *protos.TVolume) error {
 			response := &private_protos.TModifyTagsResponse{}
 			return c.executeAction(
@@ -1847,9 +1904,49 @@ func (c *client) ModifyTags(
 					ConfigVersion: volume.ConfigVersion,
 				},
 				response,
-				false, // exactDiskIDMatch
+				exactDiskIDMatch,
 			)
 		},
+	)
+}
+
+func (c *client) ModifyTags(
+	ctx context.Context,
+	saveState func() error,
+	diskID string,
+	tagsToAdd []string,
+	tagsToRemove []string,
+) (err error) {
+
+	defer c.metrics.StatRequest("ModifyTags")(&err)
+
+	return c.modifyTags(
+		ctx,
+		saveState,
+		diskID,
+		tagsToAdd,
+		tagsToRemove,
+		false, // exactDiskIDMatch
+	)
+}
+
+func (c *client) ModifyTagsWithoutCopyFallback(
+	ctx context.Context,
+	saveState func() error,
+	diskID string,
+	tagsToAdd []string,
+	tagsToRemove []string,
+) (err error) {
+
+	defer c.metrics.StatRequest("ModifyTagsWithoutCopyFallback")(&err)
+
+	return c.modifyTags(
+		ctx,
+		saveState,
+		diskID,
+		tagsToAdd,
+		tagsToRemove,
+		true, // exactDiskIDMatch
 	)
 }
 
@@ -2063,6 +2160,7 @@ func (c *client) describeVolume(
 		"blockstore.describeVolume",
 		tracing.WithAttributes(
 			tracing.AttributeString("disk_id", diskID),
+			tracing.AttributeBool("exact_disk_id_match", exactDiskIDMatch),
 		),
 	)
 	defer span.End()
@@ -2142,6 +2240,7 @@ func (c *client) destroyVolume(
 	diskID string,
 	sync bool,
 	fillGeneration uint64,
+	exactDiskIDMatch bool,
 ) (err error) {
 
 	ctx = c.withTimeoutHeader(ctx)
@@ -2152,12 +2251,21 @@ func (c *client) destroyVolume(
 			tracing.AttributeString("disk_id", diskID),
 			tracing.AttributeBool("sync", sync),
 			tracing.AttributeInt64("fill_generation", int64(fillGeneration)),
+			tracing.AttributeBool("exact_disk_id_match", exactDiskIDMatch),
 		),
 	)
 	defer span.End()
 	defer tracing.SetError(span, &err)
 
-	err = c.nbs.DestroyVolume(ctx, diskID, sync, fillGeneration)
+	_, err = c.nbs.Impl.DestroyVolume(
+		ctx,
+		&protos.TDestroyVolumeRequest{
+			Headers:        &protos.THeaders{ExactDiskIdMatch: exactDiskIDMatch},
+			DiskId:         diskID,
+			Sync:           sync,
+			FillGeneration: fillGeneration,
+		},
+	)
 	return wrapError(err)
 }
 

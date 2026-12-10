@@ -71,6 +71,9 @@ type DiskParams struct {
 	BaseDiskID     string
 	IsFillFinished bool
 
+	// NBS returns only one value per key even if it stores multiple values.
+	Tags map[string]string
+
 	IsDiskRegistryBasedDisk bool
 }
 
@@ -396,6 +399,27 @@ type Client interface {
 		ctx context.Context,
 		link VolumeLink,
 	) (VolumeLinkInfo, error)
+
+	// Reads metadata only for the volume with the supplied disk ID.
+	DescribeWithoutCopyFallback(
+		ctx context.Context,
+		diskID string,
+	) (DiskParams, error)
+
+	// Deletes only the volume with the supplied disk ID.
+	// A missing volume normally yields S_ALREADY, which the SDK treats as success.
+	DeleteWithoutCopyFallback(ctx context.Context, diskID string) error
+
+	// Modifies tags only on the volume with the supplied disk ID.
+	// NBS removes each matching key=value pair independently. Removal succeeds
+	// even if none of the requested pairs match.
+	ModifyTagsWithoutCopyFallback(
+		ctx context.Context,
+		saveState func() error,
+		diskID string,
+		tagsToAdd []string,
+		tagsToRemove []string,
+	) error
 }
 
 ////////////////////////////////////////////////////////////////////////////////
