@@ -7,6 +7,7 @@ SRCS(
     client_handler.cpp
     error_handler.cpp
     limiter.cpp
+    mapped_device.cpp
     protocol.cpp
     server.cpp
     server_handler.cpp
@@ -26,6 +27,7 @@ PEERDIR(
     cloud/blockstore/libs/diagnostics
     cloud/blockstore/libs/service
     cloud/storage/core/libs/coroutine
+    cloud/storage/core/libs/device_mapper
     cloud/storage/core/libs/netlink
     contrib/libs/linux-headers
     library/cpp/coroutine/engine

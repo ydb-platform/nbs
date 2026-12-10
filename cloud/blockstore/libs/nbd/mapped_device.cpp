@@ -1,0 +1,281 @@
+#include "mapped_device.h"
+
+#include <cloud/storage/core/libs/coroutine/executor.h>
+#include <cloud/storage/core/libs/diagnostics/logging.h>
+
+#include <util/folder/path.h>
+#include <util/generic/yexception.h>
+#include <util/string/builder.h>
+
+namespace NCloud::NBlockStore::NBD {
+
+using namespace NThreading;
+
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+TString GetMappedDevicePath(const TString& path)
+{
+    const TFsPath devicePath(path);
+    return (devicePath.Parent() / ("nbs-mapped-" + devicePath.GetName()))
+        .GetPath();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+class TMappedDevice final
+    : public IDevice
+    , public std::enable_shared_from_this<TMappedDevice>
+{
+private:
+    const TExecutorPtr Executor;
+    TLog Log;
+    const NDeviceMapper::IDeviceMapperPtr Mapper;
+    const IDevicePtr NbdDevice;
+
+    TFuture<NProto::TError> StartResult;
+
+public:
+    TMappedDevice(
+        TLog log,
+        TExecutorPtr executor,
+        NDeviceMapper::IDeviceMapperPtr mapper,
+        IDevicePtr nbdDevice)
+        : Executor(std::move(executor))
+        , Log(std::move(log))
+        , Mapper(std::move(mapper))
+        , NbdDevice(std::move(nbdDevice))
+    {}
+
+    TFuture<NProto::TError> Start() override
+    {
+        if (!StartResult.Initialized()) {
+            StartResult = Execute([self = shared_from_this()] {
+                return self->DoStart();
+            });
+        }
+        return StartResult;
+    }
+
+    TFuture<NProto::TError> Stop(bool deleteDevice) override
+    {
+        return Execute([self = shared_from_this(), deleteDevice] {
+            return self->DoStop(deleteDevice);
+        });
+    }
+
+    TFuture<NProto::TError> Resize(ui64 bytes) override
+    {
+        return Execute([self = shared_from_this(), bytes] {
+            return self->DoResize(bytes);
+        });
+    }
+
+    TString GetPath() const override
+    {
+        return GetMappedDevicePath(NbdDevice->GetPath());
+    }
+
+private:
+    template <typename F>
+    TFuture<NProto::TError> Execute(F func)
+    {
+        return SafeAsyncExecute([this, &func] {
+            return Executor->Execute([func = std::move(func)] {
+                return SafeExecute<NProto::TError>(func);
+            });
+        });
+    }
+
+    // Can be used with temporary futures.
+    NProto::TError WaitFor(TFuture<NProto::TError> future)
+    {
+        return SafeExecute<NProto::TError>([this, &future] {
+            return Executor->WaitFor(future);
+        });
+    }
+
+    // Create can fail after changing the mapping. Remove it before
+    // disconnecting a new NBD device. Preserve both, if device was reused.
+    NProto::TError CleanupFailedStart(
+        const TString& mappedPath,
+        bool deleteDevice,
+        NProto::TError error)
+    {
+        STORAGE_ERROR(
+            "Failed to create mapping " << mappedPath << ": "
+                                        << FormatError(error));
+        STORAGE_INFO("Clean up mapped device " << mappedPath);
+        const auto cleanup = DoStop(deleteDevice);
+        if (HasError(cleanup)) {
+            STORAGE_ERROR(
+                "Failed to clean up mapped device " << mappedPath << ": "
+                                                    << FormatError(cleanup));
+            error.SetMessage(
+                TStringBuilder() << error.GetMessage() << "; cleanup failed: "
+                                 << FormatError(cleanup));
+        }
+        return error;
+    }
+
+    NProto::TError DoStart()
+    {
+        STORAGE_INFO("Start backing device " << NbdDevice->GetPath());
+        const auto nbdStart = WaitFor(NbdDevice->Start());
+        if (HasError(nbdStart)) {
+            return nbdStart;
+        }
+        const auto path = NbdDevice->GetPath();
+        const auto mappedPath = GetMappedDevicePath(path);
+        STORAGE_INFO("Start mapped device " << mappedPath);
+        auto error = WaitFor(Mapper->Create(path, mappedPath));
+        if (HasError(error)) {
+            const auto removeDevice = nbdStart.GetCode() != S_ALREADY;
+            return CleanupFailedStart(
+                mappedPath,
+                removeDevice,
+                std::move(error));
+        }
+        return nbdStart;
+    }
+
+    NProto::TError DoStop(bool deleteDevice)
+    {
+        const auto path = NbdDevice->GetPath();
+        const auto mappedPath = GetMappedDevicePath(path);
+        STORAGE_INFO(
+            "Stop mapped device " << mappedPath
+                                  << ": delete_device=" << deleteDevice);
+        if (deleteDevice) {
+            const auto error = WaitFor(Mapper->Remove(mappedPath));
+            if (HasError(error)) {
+                return error;
+            }
+        }
+        STORAGE_INFO(
+            "Stop backing device " << path
+                                   << ": delete_device=" << deleteDevice);
+        return WaitFor(NbdDevice->Stop(deleteDevice));
+    }
+
+    NProto::TError DoResize(ui64 bytes)
+    {
+        const auto path = NbdDevice->GetPath();
+        STORAGE_INFO(
+            "Resize backing device " << path << " to " << bytes << " bytes");
+        const auto error = WaitFor(NbdDevice->Resize(bytes));
+        if (HasError(error)) {
+            return error;
+        }
+        const auto mappedPath = GetMappedDevicePath(path);
+        STORAGE_INFO(
+            "Resize mapped device " << mappedPath << " to " << bytes
+                                    << " bytes");
+        return WaitFor(Mapper->Resize(path, mappedPath, bytes));
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+class TMappedDeviceFactory final
+    : public IDeviceFactory
+{
+private:
+    const TExecutorPtr Executor;
+    TLog Log;
+    const NDeviceMapper::IDeviceMapperPtr Mapper;
+    const IDeviceFactoryPtr NbdFactory;
+    const TString NbdPrefix;
+    const TString MappedDevicePrefix;
+    const bool MapNewDevices;
+
+public:
+    TMappedDeviceFactory(
+        TLog log,
+        TExecutorPtr executor,
+        NDeviceMapper::IDeviceMapperPtr mapper,
+        IDeviceFactoryPtr nbdFactory,
+        TString nbdPrefix,
+        bool mapNewDevices)
+        : Executor(std::move(executor))
+        , Log(std::move(log))
+        , Mapper(std::move(mapper))
+        , NbdFactory(std::move(nbdFactory))
+        , NbdPrefix(std::move(nbdPrefix))
+        , MappedDevicePrefix(GetMappedDevicePath(NbdPrefix))
+        , MapNewDevices(mapNewDevices)
+    {
+        Y_ENSURE(NbdPrefix, "Empty NBD device prefix");
+    }
+
+    IDevicePtr Create(
+        const TNetworkAddress& address,
+        TString devicePath,
+        ui64 blockCount,
+        ui32 blockSize) override
+    {
+        if (!devicePath.StartsWith(MappedDevicePrefix)) {
+            return NbdFactory->Create(
+                address,
+                std::move(devicePath),
+                blockCount,
+                blockSize);
+        }
+        const auto suffix = devicePath.substr(MappedDevicePrefix.size());
+        auto device = NbdFactory->Create(
+            address,
+            NbdPrefix + suffix,
+            blockCount,
+            blockSize);
+        return std::make_shared<TMappedDevice>(
+            Log,
+            Executor,
+            Mapper,
+            std::move(device));
+    }
+
+    IDevicePtr CreateFree(
+        const TNetworkAddress& address,
+        TString devicePrefix,
+        ui64 blockCount,
+        ui32 blockSize) override
+    {
+        auto device = NbdFactory->CreateFree(
+            address,
+            std::move(devicePrefix),
+            blockCount,
+            blockSize);
+        if (!MapNewDevices) {
+            return device;
+        }
+        return std::make_shared<TMappedDevice>(
+            Log,
+            Executor,
+            Mapper,
+            std::move(device));
+    }
+};
+
+}   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
+
+IDeviceFactoryPtr CreateMappedDeviceFactory(
+    TLog log,
+    TExecutorPtr executor,
+    NDeviceMapper::IDeviceMapperPtr mapper,
+    IDeviceFactoryPtr nbdFactory,
+    TString nbdDevicePrefix,
+    bool mapNewDevices)
+{
+    return std::make_shared<TMappedDeviceFactory>(
+        std::move(log),
+        std::move(executor),
+        std::move(mapper),
+        std::move(nbdFactory),
+        std::move(nbdDevicePrefix),
+        mapNewDevices);
+}
+
+}   // namespace NCloud::NBlockStore::NBD
