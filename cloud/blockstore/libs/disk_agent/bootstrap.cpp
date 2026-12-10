@@ -226,6 +226,7 @@ TBootstrap::TBootstrap(
         std::shared_ptr<TServerModuleFactories> serverModuleFactories)
     : ModuleFactories(std::move(moduleFactories))
     , ServerModuleFactories(std::move(serverModuleFactories))
+    , StartupMonitoring(Log)
 {}
 
 TBootstrap::~TBootstrap()
@@ -478,6 +479,16 @@ bool TBootstrap::InitKikimrService()
         }
     }
 
+    const auto& monitoringConfig =
+        Configs->KikimrConfig->GetMonitoringConfig();
+    const bool https = monitoringConfig.GetMonitoringCertificate() ||
+                       monitoringConfig.GetMonitoringCertificateFile();
+    auto startupCounters = StartupMonitoring.Start(
+        https ? 0 : monitoringConfig.GetMonitoringPort(),
+        monitoringConfig.GetMonitoringAddress(),
+        monitoringConfig.GetMonitoringThreads(),
+        "blockstore");
+
     auto registrant =
         CreateNodeRegistrant(Configs->KikimrConfig, registerOpts, Log);
 
@@ -557,6 +568,7 @@ bool TBootstrap::InitKikimrService()
     args.NodeId = nodeId;
     args.ScopeId = scopeId;
     args.AppConfig = Configs->KikimrConfig;
+    args.StartupCounters = std::move(startupCounters);
     args.StorageConfig = Configs->StorageConfig;
     args.DiskAgentConfig = Configs->DiskAgentConfig;
     args.RdmaConfig = Configs->RdmaConfig;
@@ -689,6 +701,7 @@ void TBootstrap::Start()
     START_COMPONENT(RdmaServer);
     START_COMPONENT(FileIOServiceProvider);
     START_COMPONENT(LocalNVMeService);
+    StartupMonitoring.Shutdown();
     START_COMPONENT(ActorSystem);
     START_COMPONENT(CriticalEventsStatsUpdater);
 
@@ -704,11 +717,15 @@ void TBootstrap::Start()
         STORAGE_INFO("Process memory locked");
     }
 
+    StartupMonitoring.MarkStartupComplete();
+
 #undef START_COMPONENT
 }
 
 void TBootstrap::Stop()
 {
+    StartupMonitoring.Stop();
+
     if (!Initialized) {
         if (StubMonPageServer) {
             StubMonPageServer->Stop();

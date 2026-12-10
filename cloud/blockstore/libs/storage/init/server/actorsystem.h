@@ -45,6 +45,7 @@ struct TServerActorSystemArgs
     ui32 NodeId;
     NActors::TScopeId ScopeId;
     NKikimrConfig::TAppConfigPtr AppConfig;
+    NMonitoring::TDynamicCountersPtr StartupCounters;
 
     // Local configuration with CLI overrides, captured before CMS. RDMA is
     // initialized from its own file or legacy fields.

@@ -587,6 +587,16 @@ void TBootstrapYdb::InitKikimrService()
 {
     InitConfigs();
 
+    const auto& monitoringConfig =
+        ConfigInitializer->KikimrConfig->GetMonitoringConfig();
+    const bool https = monitoringConfig.GetMonitoringCertificate() ||
+                       monitoringConfig.GetMonitoringCertificateFile();
+    auto startupCounters = StartupMonitoring.Start(
+        https ? 0 : monitoringConfig.GetMonitoringPort(),
+        monitoringConfig.GetMonitoringAddress(),
+        monitoringConfig.GetMonitoringThreads(),
+        "blockstore");
+
     // Defer YAML-dependent file loading until the startup snapshot is ready.
     NStorage::TManuallyPreemptedVolumesPtr preemptedVolumes;
     if (!ConfigInitializer->GetDynamicYamlConfigurationStaticallyEnabled()) {
@@ -1082,6 +1092,7 @@ void TBootstrapYdb::InitKikimrService()
     args.NodeId = nodeId;
     args.ScopeId = scopeId;
     args.AppConfig = ConfigInitializer->KikimrConfig;
+    args.StartupCounters = std::move(startupCounters);
     args.StaticBlockstoreConfigProto = std::move(staticBlockstoreConfig);
     args.CmsBlockstoreConfig = std::move(cmsBlockstoreConfig);
     args.StartupDynamicConfigNormalizationDiagnostics =

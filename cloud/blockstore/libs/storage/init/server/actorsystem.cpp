@@ -754,6 +754,7 @@ IActorSystemPtr CreateActorSystem(const TServerActorSystemArgs& sArgs)
         .NodeId = sArgs.NodeId,
         .ScopeId = sArgs.ScopeId,
         .AppConfig = sArgs.AppConfig,
+        .StartupCounters = sArgs.StartupCounters,
         .AsyncLogger = sArgs.AsyncLogger,
         .OnInitialize = std::move(onInitialize),
         .PrepareKikimrRunConfig = std::move(prepareKikimrRunConfig),
