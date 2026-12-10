@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -23,6 +24,9 @@ import (
 
 const (
 	largeFilesystemBlockSize = 4096
+	// Keep in sync with NCloud::NFileStore::ShardNumPrefix in core/model.h.
+	largeFilesystemShardIDPrefix  = "_s"
+	largeFilesystemCleanupWorkers = 32
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -273,6 +277,99 @@ func (r *testRun) deleteLargeFilesystem(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// cleanupOrphanShards checks every shard ID that the scenario could have
+// created, including shards missing from the main filesystem's topology.
+func (r *testRun) cleanupOrphanShards(
+	ctx context.Context,
+	filesystemID string,
+	shardCount uint32,
+) error {
+
+	shardNumbers := make(chan uint32)
+	var workers sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+	var failedCount uint32
+	var deletedCount uint32
+
+	recordError := func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		failedCount++
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	// Each worker processes one shard at a time, bounding concurrent NFS calls.
+	for i := 0; i < largeFilesystemCleanupWorkers; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for shardNumber := range shardNumbers {
+				shardID := fmt.Sprintf(
+					"%s%s%d",
+					filesystemID,
+					largeFilesystemShardIDPrefix,
+					shardNumber,
+				)
+				_, err := r.nfsClient.GetFileSystemTopology(ctx, shardID)
+				if nfs.IsNotFoundError(err) {
+					continue
+				}
+				if err != nil {
+					recordError(fmt.Errorf("probe shard %q: %w", shardID, err))
+					continue
+				}
+
+				if err = r.nfsClient.Delete(ctx, shardID, false); err != nil {
+					recordError(fmt.Errorf("delete orphan shard %q: %w", shardID, err))
+					continue
+				}
+				_, err = r.nfsClient.GetFileSystemTopology(ctx, shardID)
+				if !nfs.IsNotFoundError(err) {
+					recordError(fmt.Errorf(
+						"confirm deletion of orphan shard %q: %v",
+						shardID,
+						err,
+					))
+					continue
+				}
+
+				mu.Lock()
+				deletedCount++
+				mu.Unlock()
+			}
+		}()
+	}
+
+sendShards:
+	for i := uint32(0); i < shardCount; i++ {
+		select {
+		case <-ctx.Done():
+			break sendShards
+		case shardNumbers <- i + 1:
+		}
+	}
+	close(shardNumbers)
+	workers.Wait()
+
+	log.Printf(
+		"Checked up to %d shard paths and deleted %d orphan shards",
+		shardCount,
+		deletedCount,
+	)
+	if err := ctx.Err(); err != nil {
+		return errors.Join(firstErr, fmt.Errorf("orphan shard cleanup: %w", err))
+	}
+	if firstErr != nil {
+		return fmt.Errorf("failed to clean up %d shard paths: %w", failedCount, firstErr)
+	}
+	return nil
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 func (r *testRun) runLargeFilesystemTest(ctx context.Context) error {
 	const name = "testCreateResizeDeleteLargeFilesystem"
 	timeout, err := largeFilesystemScenarioTimeout(
@@ -349,6 +446,33 @@ func (r *testRun) runLargeFilesystemScenario(
 		); err != nil {
 
 			result = errors.Join(result, fmt.Errorf("cleanup failed: %w", err))
+		}
+
+		_, err := r.nfsClient.GetFileSystemTopology(
+			cleanupCtx,
+			filesystemID.FilesystemId,
+		)
+		if err == nil {
+			result = errors.Join(result, fmt.Errorf(
+				"cannot sweep orphan shards while main filesystem %q still exists",
+				filesystemID.FilesystemId,
+			))
+			return
+		}
+		if !nfs.IsNotFoundError(err) {
+			result = errors.Join(result, fmt.Errorf(
+				"cannot confirm removal of main filesystem %q before orphan shard sweep: %w",
+				filesystemID.FilesystemId,
+				err,
+			))
+			return
+		}
+		if err = r.cleanupOrphanShards(
+			cleanupCtx,
+			filesystemID.FilesystemId,
+			scenario.GetResizeShardCount(),
+		); err != nil {
+			result = errors.Join(result, fmt.Errorf("orphan shard cleanup failed: %w", err))
 		}
 	}()
 
