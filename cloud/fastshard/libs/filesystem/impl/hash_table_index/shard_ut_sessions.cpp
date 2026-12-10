@@ -118,7 +118,7 @@ struct TShardFixture
 
 TString TombstoneClientId()
 {
-    return TString(ClientIdCapacity - 1, '\x02');
+    return TString(ClientIdCapacity - 1, 1);
 }
 
 ui64 HomeSlotNo(TStringBuf clientId, ui64 slotCount)
@@ -287,6 +287,9 @@ TEST(HashTableIndexShardSessionsTest, ValidatesIds)
         {"client", longSessionId},
         {longClientId, longSessionId},
         {TString(10_KB, 'c'), "session"},
+        {TString("client\0", 7), "session"},
+        {"client", TString("session\0", 8)},
+        {TString(ClientIdCapacity - 1, 1), "session"},
     };
 
     const ui64 linksBefore = fx.Group->WriteLinks.size();
@@ -367,7 +370,12 @@ TEST(HashTableIndexShardSessionsTest, RejectsIdsWithEmbeddedNul)
         << FormatError(response.GetError());
 
     error = fx.Destroy(clientWithNul, "session-of-a");
-    EXPECT_NE(S_OK, error.GetCode()) << FormatError(error);
+    EXPECT_EQ(E_ARGUMENT, error.GetCode()) << FormatError(error);
+    error = fx.Reset(clientWithNul, "session-of-a");
+    EXPECT_EQ(E_ARGUMENT, error.GetCode()) << FormatError(error);
+    response = fx.Create(clientWithNul, "session-of-a");
+    EXPECT_EQ(E_ARGUMENT, response.GetError().GetCode())
+        << FormatError(response.GetError());
 
     error = fx.Reset("a", "session-of-a");
     EXPECT_EQ(S_OK, error.GetCode())
@@ -501,7 +509,7 @@ TEST(HashTableIndexShardSessionsTest, RejectsResetOfAnotherSessionOfClient)
     EXPECT_EQ(S_OK, error.GetCode()) << FormatError(error);
 }
 
-TEST(HashTableIndexShardSessionsTest, IgnoresTombstoneClientId)
+TEST(HashTableIndexShardSessionsTest, RejectsTombstoneClientId)
 {
     TShardFixture fx;
     auto error = fx.Start();
@@ -509,10 +517,10 @@ TEST(HashTableIndexShardSessionsTest, IgnoresTombstoneClientId)
 
     //
     // The session table marks deleted slots with a slot whose client id is
-    // 255 bytes of '\x02'. That's a valid client id for ValidateIds. Putting
-    // a tombstone into the home slot of that id: two clients with that home
-    // slot, the first one is destroyed while the second one occupies the next
-    // slot.
+    // 255 bytes equal to 1. Putting a tombstone into the home slot of that id
+    // so that a lookup by it would reach the tombstone: two clients with that
+    // home slot, the first one is destroyed while the second one occupies the
+    // next slot.
     //
 
     const ui64 slotCount = fx.Stats().TotalSessionCount;
@@ -538,19 +546,22 @@ TEST(HashTableIndexShardSessionsTest, IgnoresTombstoneClientId)
     ASSERT_EQ(1U, fx.Stats().UsedSessionCount);
 
     //
-    // None of the requests for the tombstone id may find a session.
+    // Every request for the tombstone id is rejected and writes nothing.
     //
 
+    const ui64 linksBefore = fx.Group->WriteLinks.size();
+
     auto response = fx.Create(tombstoneId, "session");
-    EXPECT_NE(S_OK, response.GetError().GetCode())
-        << "a session was created for the tombstone id, session id returned: "
-        << response.GetSessionId().Quote();
+    EXPECT_EQ(E_ARGUMENT, response.GetError().GetCode())
+        << "session id returned: " << response.GetSessionId().Quote();
 
     error = fx.Reset(tombstoneId, "session");
-    EXPECT_NE(S_OK, error.GetCode()) << "the tombstone was reset";
+    EXPECT_EQ(E_ARGUMENT, error.GetCode()) << FormatError(error);
 
     error = fx.Destroy(tombstoneId, "session");
-    EXPECT_NE(S_OK, error.GetCode()) << "the tombstone was destroyed";
+    EXPECT_EQ(E_ARGUMENT, error.GetCode()) << FormatError(error);
+
+    EXPECT_EQ(linksBefore, fx.Group->WriteLinks.size());
 
     //
     // The client behind the tombstone is still reachable.

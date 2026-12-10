@@ -40,7 +40,7 @@ TSessionTableSlot MakeSlot(
 
 TString TombstoneClientId()
 {
-    return TString(ClientIdCapacity - 1, '\x02');
+    return TString(ClientIdCapacity - 1, 1);
 }
 
 ui64 HomeSlotNo(TStringBuf clientId, ui64 slotCount)
@@ -275,7 +275,7 @@ TEST(SessionTableTest, KeepsMaxLengthIdsIntact)
         fx.Lookup(TString(ClientIdCapacity - 2, 'c'), sessionId).GetCode());
 }
 
-TEST(SessionTableTest, DoesNotAliasClientIdsWithEmbeddedNul)
+TEST(SessionTableTest, RejectsIdsWithEmbeddedNul)
 {
     TFixture fx;
 
@@ -283,14 +283,31 @@ TEST(SessionTableTest, DoesNotAliasClientIdsWithEmbeddedNul)
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
     //
-    // "a\0b" is a different 3-byte client id. The table must not find or
-    // delete the session of "a" by it.
+    // The ids are stored as C strings, so "a\0b" would be looked up as "a".
+    // The table must reject such ids instead of reaching the session of "a".
     //
 
     const TString withNul("a\0b", 3);
-    EXPECT_EQ(E_FS_NOENT, fx.Lookup(withNul, "session").GetCode());
-    EXPECT_EQ(E_FS_NOENT, fx.Delete(withNul).GetCode());
+    EXPECT_EQ(E_ARGUMENT, fx.Lookup(withNul, "session").GetCode());
+    EXPECT_EQ(E_ARGUMENT, fx.Lookup("a", TString("session\0x", 9)).GetCode());
+    EXPECT_EQ(E_ARGUMENT, fx.Delete(withNul).GetCode());
+
+    error = fx.Write(
+        [&](TWriteContext& wc)
+        {
+            TSessionTableSlot slot{};
+            ui64 slotNo = 0;
+            return fx.Table.GetForUpdate(
+                withNul,
+                "session",
+                wc,
+                &slot,
+                &slotNo);
+        });
+    EXPECT_EQ(E_ARGUMENT, error.GetCode()) << FormatError(error);
+
     EXPECT_EQ(S_OK, fx.Lookup("a", "session").GetCode());
+    EXPECT_EQ(1U, fx.Stats().UsedSessionCount);
 }
 
 TEST(SessionTableTest, RejectsTombstoneKey)
@@ -330,14 +347,13 @@ TEST(SessionTableTest, NeverReturnsTombstoneAsSession)
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
     //
-    // The tombstone must look like a missing session for every operation. The
-    // session id of a tombstone is empty, so a lookup with an empty session
-    // id would even get S_OK if the tombstone matched.
+    // The tombstone id must be rejected for every operation rather than match
+    // the tombstone.
     //
 
     TSessionTableSlot slot{};
-    error = fx.Lookup(tombstoneId, "", &slot);
-    EXPECT_EQ(E_FS_NOENT, error.GetCode())
+    error = fx.Lookup(tombstoneId, "session", &slot);
+    EXPECT_EQ(E_ARGUMENT, error.GetCode())
         << "a tombstone was returned as a session";
 
     error = fx.Write(
@@ -346,15 +362,15 @@ TEST(SessionTableTest, NeverReturnsTombstoneAsSession)
             ui64 slotNo = 0;
             return fx.Table.GetForUpdate(
                 tombstoneId,
-                "",
+                "session",
                 wc,
                 &slot,
                 &slotNo);
         });
-    EXPECT_EQ(E_FS_NOENT, error.GetCode()) << FormatError(error);
+    EXPECT_EQ(E_ARGUMENT, error.GetCode()) << FormatError(error);
 
     error = fx.Delete(tombstoneId);
-    EXPECT_EQ(E_FS_NOENT, error.GetCode()) << FormatError(error);
+    EXPECT_EQ(E_ARGUMENT, error.GetCode()) << FormatError(error);
 
     //
     // The probe chain must stay intact behind the tombstone.
@@ -552,8 +568,7 @@ TEST(SessionTableTest, ReportsSessionIdMismatch)
         TString("s2"),
         TString("s"),
         TString("s12"),
-        TString(""),
-        TString("s1\0x", 4)})
+        TString(SessionIdCapacity - 1, 's')})
     {
         TSessionTableSlot slot{};
         error = fx.Lookup("client", sessionId, &slot);
@@ -562,6 +577,14 @@ TEST(SessionTableTest, ReportsSessionIdMismatch)
         EXPECT_STREQ("s1", slot.SessionId) << sessionId.Quote();
         EXPECT_EQ(1U, slot.SessionKey) << sessionId.Quote();
     }
+
+    //
+    // An invalid session id is rejected rather than compared: "s1\0x" would
+    // match "s1" as a C string.
+    //
+
+    EXPECT_EQ(E_ARGUMENT, fx.Lookup("client", "").GetCode());
+    EXPECT_EQ(E_ARGUMENT, fx.Lookup("client", TString("s1\0x", 4)).GetCode());
 
     //
     // The slot found with a mismatch can be updated to the new session.
@@ -598,4 +621,58 @@ TEST(SessionTableTest, ReportsSessionIdMismatch)
     //
 
     EXPECT_EQ(E_FS_NOENT, fx.Lookup("other", "s2").GetCode());
+}
+
+TEST(SessionTableTest, ValidatesIds)
+{
+    const TString tombstoneId = TombstoneClientId();
+    TString almostTombstoneId = tombstoneId;
+    almostTombstoneId.back() = 2;
+
+    struct TCase
+    {
+        TString ClientId;
+        TString SessionId;
+        ui32 Code;
+    };
+
+    const TVector<TCase> cases = {
+        {"client", "session", S_OK},
+        {TString(ClientIdCapacity - 1, 'c'), "session", S_OK},
+        {"client2", TString(SessionIdCapacity - 1, 's'), S_OK},
+        {almostTombstoneId, "session", S_OK},
+        {tombstoneId.substr(1), "session", S_OK},
+        {tombstoneId + "x", "session", E_ARGUMENT},
+        {tombstoneId, "session", E_ARGUMENT},
+        {"", "session", E_ARGUMENT},
+        {"client", "", E_ARGUMENT},
+        {TString(ClientIdCapacity, 'c'), "session", E_ARGUMENT},
+        {"client", TString(SessionIdCapacity, 's'), E_ARGUMENT},
+        {TString("\0", 1), "session", E_ARGUMENT},
+        {TString("client\0", 7), "session", E_ARGUMENT},
+        {"client", TString("\0session", 8), E_ARGUMENT},
+    };
+
+    for (const auto& c: cases) {
+        auto error = TSessionTable::ValidateIds(c.ClientId, c.SessionId);
+        EXPECT_EQ(c.Code, error.GetCode())
+            << "client id " << c.ClientId.Quote() << ", session id "
+            << c.SessionId.Quote() << ": " << FormatError(error);
+    }
+
+    //
+    // The ids which pass the validation can be stored and found.
+    //
+
+    TFixture fx;
+    for (const auto& c: cases) {
+        if (c.Code != S_OK) {
+            continue;
+        }
+
+        auto error = fx.Put(MakeSlot(c.ClientId, c.SessionId, 1, 1));
+        EXPECT_EQ(S_OK, error.GetCode()) << FormatError(error);
+        error = fx.Lookup(c.ClientId, c.SessionId);
+        EXPECT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    }
 }

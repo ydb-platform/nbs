@@ -46,6 +46,20 @@ private:
 public:
     [[nodiscard]] static ui64 CalcRequiredPageCount(ui32 pageSize);
 
+    /**
+     * Checks that a client id and a session id can be stored in the table and
+     * looked up by: they are not empty, fit into their slot fields, contain
+     * no NUL bytes, and the client id is not the one reserved for deleted
+     * slots.
+     *
+     * @param clientId - Client id.
+     * @param sessionId - Session id.
+     * @return - S_OK if both ids are valid, E_ARGUMENT otherwise.
+     */
+    [[nodiscard]] static NProto::TError ValidateIds(
+        const TString& clientId,
+        const TString& sessionId);
+
     ui64 Init(ui64 firstPageNo, IPageStorePtr pageStore);
 
     [[nodiscard]] ui64 GetSlotCount() const
@@ -53,6 +67,15 @@ public:
         return Slots->GetSlotCount();
     }
 
+    /**
+     * Adds the session of a client which has no session yet.
+     *
+     * @param slot - The session. Its ids must pass ValidateIds.
+     * @param writeContext - Write context of the update.
+     * @return - S_OK, E_ARGUMENT if the ids of the session are invalid,
+     *  E_FS_EXIST if the client already has a session, E_FS_OUT_OF_SPACE if
+     *  the table is full, or another error if the update failed.
+     */
     NProto::TError Put(
         const TSessionTableSlot& slot,
         TWriteContext& writeContext);
@@ -62,6 +85,14 @@ public:
         ui64 slotNo,
         TWriteContext& writeContext);
 
+    /**
+     * Deletes the session of a client.
+     *
+     * @param clientId - Client id.
+     * @param writeContext - Write context of the update.
+     * @return - S_OK, E_ARGUMENT if the client id is invalid, E_FS_NOENT if
+     *  the client has no session, or another error if the update failed.
+     */
     NProto::TError Delete(const TString& clientId, TWriteContext& writeContext);
 
     /**
@@ -73,7 +104,8 @@ public:
      * @param slot - (out) The session of the client if it has one.
      * @return - S_OK if the client has a session with the given id, S_FALSE
      *  if the client has a session with another id, E_FS_NOENT if the
-     *  client has no session, an error if the lookup failed.
+     *  client has no session, E_ARGUMENT if the ids are invalid, another
+     *  error if the lookup failed.
      */
     NProto::TError GetForLookup(
         const TString& clientId,
@@ -93,7 +125,8 @@ public:
      *  to be passed to Update.
      * @return - S_OK if the client has a session with the given id, S_FALSE
      *  if the client has a session with another id, E_FS_NOENT if the
-     *  client has no session, an error if the lookup failed.
+     *  client has no session, E_ARGUMENT if the ids are invalid, another
+     *  error if the lookup failed.
      */
     NProto::TError GetForUpdate(
         const TString& clientId,

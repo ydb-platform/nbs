@@ -10,19 +10,78 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+//
+// The client id of a deleted slot consists of this char only. It needs to
+// differ from the client id of an empty slot, which is empty.
+//
+
+constexpr char TombstoneClientIdChar = 1;
+
+bool IsTombstoneClientId(TStringBuf clientId)
+{
+    return clientId.size() == ClientIdCapacity - 1
+        && clientId.find_first_not_of(TombstoneClientIdChar)
+            == TStringBuf::npos;
+}
+
+NProto::TError ValidateClientId(TStringBuf clientId)
+{
+    if (clientId.size() >= ClientIdCapacity) {
+        return MakeError(E_ARGUMENT, TStringBuilder() << "client id too long: "
+            << clientId.size());
+    }
+
+    if (clientId.empty()) {
+        return MakeError(E_ARGUMENT, "empty client id");
+    }
+
+    if (clientId.find('\0') != TStringBuf::npos) {
+        return MakeError(E_ARGUMENT, "client id contains a NUL byte");
+    }
+
+    if (IsTombstoneClientId(clientId)) {
+        return MakeError(E_ARGUMENT, "reserved client id");
+    }
+
+    return {};
+}
+
+NProto::TError ValidateSessionId(TStringBuf sessionId)
+{
+    if (sessionId.size() >= SessionIdCapacity) {
+        return MakeError(E_ARGUMENT, TStringBuilder() << "session id too long: "
+            << sessionId.size());
+    }
+
+    if (sessionId.empty()) {
+        return MakeError(E_ARGUMENT, "empty session id");
+    }
+
+    if (sessionId.find('\0') != TStringBuf::npos) {
+        return MakeError(E_ARGUMENT, "session id contains a NUL byte");
+    }
+
+    return {};
+}
+
+TStringBuf GetClientId(const TSessionTableSlot& slot)
+{
+    return {slot.ClientId, strnlen(slot.ClientId, ClientIdCapacity)};
+}
+
+TStringBuf GetSessionId(const TSessionTableSlot& slot)
+{
+    return {slot.SessionId, strnlen(slot.SessionId, SessionIdCapacity)};
+}
+
 NProto::TError CheckSessionId(
     const TSessionTableSlot& slot,
     const TString& sessionId)
 {
-    const TStringBuf storedSessionId(
-        slot.SessionId,
-        strnlen(slot.SessionId, SessionIdCapacity));
+    const TStringBuf storedSessionId = GetSessionId(slot);
     if (storedSessionId != sessionId) {
-        const TStringBuf clientId(
-            slot.ClientId,
-            strnlen(slot.ClientId, ClientIdCapacity));
         return MakeError(S_FALSE, TStringBuilder()
-            << "client " << TString(clientId).Quote()
+            << "client " << TString(GetClientId(slot)).Quote()
             << " has session " << TString(storedSessionId).Quote()
             << ", not " << sessionId.Quote());
     }
@@ -33,6 +92,18 @@ NProto::TError CheckSessionId(
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
+
+/* static */ NProto::TError TSessionTable::ValidateIds(
+    const TString& clientId,
+    const TString& sessionId)
+{
+    auto error = ValidateClientId(clientId);
+    if (HasError(error)) {
+        return error;
+    }
+
+    return ValidateSessionId(sessionId);
+}
 
 /* static */ ui64 TSessionTable::CalcRequiredPageCount(ui32 pageSize)
 {
@@ -69,8 +140,7 @@ ui64 TSessionTable::Init(ui64 firstPageNo, IPageStorePtr pageStore)
         debuilder.RegisterOffset("Slots", firstPageNo);
 
         const ui64 pageCount = SessionTableSize / pageSize;
-        // Tombstone key needs to be different from an empty slot key
-        memset(Tombstone.ClientId, 2, ClientIdCapacity - 1);
+        memset(Tombstone.ClientId, TombstoneClientIdChar, ClientIdCapacity - 1);
         Slots = std::make_unique<THt>(
             firstPageNo,
             pageCount,
@@ -96,6 +166,16 @@ NProto::TError TSessionTable::Put(
     const TSessionTableSlot& slot,
     TWriteContext& writeContext)
 {
+    auto error = ValidateClientId(GetClientId(slot));
+    if (HasError(error)) {
+        return error;
+    }
+
+    error = ValidateSessionId(GetSessionId(slot));
+    if (HasError(error)) {
+        return error;
+    }
+
     return Slots->Put(writeContext.Lsn, slot, writeContext.PageGroups);
 }
 
@@ -112,6 +192,11 @@ NProto::TError TSessionTable::Delete(
     const TString& clientId,
     TWriteContext& writeContext)
 {
+    auto error = ValidateClientId(clientId);
+    if (HasError(error)) {
+        return error;
+    }
+
     TSessionTableSlot slot;
     return Slots
         ->Delete(writeContext.Lsn, clientId, &slot, writeContext.PageGroups);
@@ -122,8 +207,13 @@ NProto::TError TSessionTable::GetForLookup(
     const TString& sessionId,
     TSessionTableSlot* slot) const
 {
+    auto error = ValidateIds(clientId, sessionId);
+    if (HasError(error)) {
+        return error;
+    }
+
     ui64 slotNo = 0;
-    auto error = Slots->GetForLookup(clientId.c_str(), slot, &slotNo);
+    error = Slots->GetForLookup(clientId, slot, &slotNo);
     if (HasError(error)) {
         return error;
     }
@@ -138,11 +228,12 @@ NProto::TError TSessionTable::GetForUpdate(
     TSessionTableSlot* slot,
     ui64* slotNo) const
 {
-    auto error = Slots->GetForUpdate(
-        writeContext.Lsn,
-        clientId.c_str(),
-        slot,
-        slotNo);
+    auto error = ValidateIds(clientId, sessionId);
+    if (HasError(error)) {
+        return error;
+    }
+
+    error = Slots->GetForUpdate(writeContext.Lsn, clientId, slot, slotNo);
     if (HasError(error)) {
         return error;
     }

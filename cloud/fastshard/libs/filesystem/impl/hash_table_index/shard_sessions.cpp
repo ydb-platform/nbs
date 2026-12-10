@@ -4,35 +4,6 @@
 
 namespace NCloud::NFastShard {
 
-namespace {
-
-////////////////////////////////////////////////////////////////////////////////
-
-NProto::TError ValidateIds(const TString& clientId, const TString& sessionId)
-{
-    if (clientId.size() >= ClientIdCapacity) {
-        return MakeError(E_ARGUMENT, TStringBuilder() << "client id too long: "
-            << clientId.size());
-    }
-
-    if (sessionId.size() >= SessionIdCapacity) {
-        return MakeError(E_ARGUMENT, TStringBuilder() << "session id too long: "
-            << sessionId.size());
-    }
-
-    if (clientId.empty()) {
-        return MakeError(E_ARGUMENT, "empty client id");
-    }
-
-    if (sessionId.empty()) {
-        return MakeError(E_ARGUMENT, "empty session id");
-    }
-
-    return {};
-}
-
-}   // namespace
-
 ////////////////////////////////////////////////////////////////////////////////
 
 NFileStore::NProto::TCreateSessionInternalResponse
@@ -43,7 +14,7 @@ THashTableIndexShardImpl::CreateSessionInternal(
 
     auto lc = MakeLoggingContext();
 
-    auto error = ValidateIds(
+    auto error = TSessionTable::ValidateIds(
         request.GetHeaders().GetClientId(),
         request.GetHeaders().GetSessionId());
     if (HasError(error)) {
@@ -192,7 +163,7 @@ THashTableIndexShardImpl::ResetSession(
 
     auto lc = MakeLoggingContext();
 
-    auto error = ValidateIds(
+    auto error = TSessionTable::ValidateIds(
         request.GetHeaders().GetClientId(),
         request.GetHeaders().GetSessionId());
     if (HasError(error)) {
@@ -291,7 +262,7 @@ THashTableIndexShardImpl::DestroySessionInternal(
 
     auto lc = MakeLoggingContext();
 
-    auto error = ValidateIds(
+    auto error = TSessionTable::ValidateIds(
         request.GetHeaders().GetClientId(),
         request.GetHeaders().GetSessionId());
     if (HasError(error)) {
