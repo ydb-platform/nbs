@@ -104,7 +104,8 @@ void TIndexTabletActor::HandleFastShardInitCompleted(
     if (FastShardServer) {
         FastShardServer->RegisterShard(
             GetFileSystemId(),
-            FastShard);
+            FastShard,
+            GetGeneration());
     }
 
     RunRegularTasks(ctx);

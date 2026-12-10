@@ -225,29 +225,41 @@ TResponse Dispatch(IFileSystemShard& shard, const TRequest& req)
 
 class TShardRegistry
 {
+private:
+    struct TEntry
+    {
+        IFileSystemShardPtr Shard;
+        ui32 Generation = 0;
+    };
+
+    TAdaptiveLock Lock;
+    THashMap<TString, TEntry> Shards;
+
 public:
-    void Register(const TString& id, IFileSystemShardPtr shard)
+    void Register(const TString& id, IFileSystemShardPtr shard, ui32 generation)
     {
         auto guard = Guard(Lock);
-        Shards[id] = std::move(shard);
+        auto [it, inserted] = Shards.try_emplace(id);
+        if (inserted || it->second.Generation < generation) {
+            it->second = {std::move(shard), generation};
+        }
     }
 
-    void Unregister(const TString& id)
+    void Unregister(const TString& id, ui32 generation)
     {
         auto guard = Guard(Lock);
-        Shards.erase(id);
+        auto it = Shards.find(id);
+        if (it != Shards.end() && it->second.Generation == generation) {
+            Shards.erase(it);
+        }
     }
 
     IFileSystemShardPtr Find(const TString& id)
     {
         auto guard = Guard(Lock);
         auto it = Shards.find(id);
-        return it != Shards.end() ? it->second : nullptr;
+        return it != Shards.end() ? it->second.Shard : nullptr;
     }
-
-private:
-    TAdaptiveLock Lock;
-    THashMap<TString, IFileSystemShardPtr> Shards;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -567,14 +579,15 @@ public:
 
     void RegisterShard(
         const TString& fileSystemId,
-        IFileSystemShardPtr shard) override
+        IFileSystemShardPtr shard,
+        ui32 generation) override
     {
-        Registry->Register(fileSystemId, std::move(shard));
+        Registry->Register(fileSystemId, std::move(shard), generation);
     }
 
-    void UnregisterShard(const TString& fileSystemId) override
+    void UnregisterShard(const TString& fileSystemId, ui32 generation) override
     {
-        Registry->Unregister(fileSystemId);
+        Registry->Unregister(fileSystemId, generation);
     }
 
 private:

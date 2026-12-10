@@ -17,11 +17,14 @@ struct IFileSystemServer: public IStartable
     // Thread-safe; may be called while the server is running.
     virtual void RegisterShard(
         const TString& fileSystemId,
-        IFileSystemShardPtr shard) = 0;
+        IFileSystemShardPtr shard,
+        ui32 generation) = 0;
 
     // Unregister a previously registered shard. Subsequent requests
     // for this filesystem id will fail.
-    virtual void UnregisterShard(const TString& fileSystemId) = 0;
+    virtual void UnregisterShard(
+        const TString& fileSystemId,
+        ui32 generation) = 0;
 };
 
 using IFileSystemServerPtr = std::shared_ptr<IFileSystemServer>;

@@ -67,7 +67,7 @@ struct TServerFixture
 
     void StartServer(IFileSystemShardPtr shard)
     {
-        Server->RegisterShard("test-fs", std::move(shard));
+        Server->RegisterShard("test-fs", std::move(shard), 1);
         Server->Start();
     }
 
@@ -332,6 +332,62 @@ TEST(ServerTest, AsyncClientUnknownShardReturnsError)
     EXPECT_EQ(
         resp.GetError().GetCode(),
         static_cast<ui32>(NCloud::E_NOT_FOUND));
+
+    fixture.StopServer();
+}
+
+TEST(ServerTest, StaleGenerationDoesNotReplaceOrUnregisterShard)
+{
+    NCloud::NProto::NFastShard::TMemFastShardConfig cfg;
+    auto oldShard = CreateMemFileSystemShard(1, cfg);
+
+    // the old tablet is registered with generation 1
+    TServerFixture fixture;
+    fixture.StartServer(oldShard);
+
+    TFileSystemAsyncClient client;
+    auto endpoint =
+        client.Connect("localhost", fixture.Port).ExtractValue(WaitTimeout);
+    ASSERT_NE(endpoint, nullptr);
+
+    // the restarted tablet registers generation 2, the node exists only there
+    fixture.Server->RegisterShard(
+        "test-fs",
+        CreateMemFileSystemShard(1, cfg),
+        2);
+    {
+        TRequest req;
+        req.SetFileSystemId("test-fs");
+        req.MutableCreateNode()->SetNodeId(1);
+        req.MutableCreateNode()->MutableFile()->SetMode(0644);
+        req.MutableCreateNode()->SetName("file.txt");
+        auto resp = endpoint->Send(std::move(req)).ExtractValue(WaitTimeout);
+        ASSERT_TRUE(resp.HasCreateNode());
+        ASSERT_FALSE(NCloud::HasError(resp.GetCreateNode()));
+    }
+
+    TRequest getAttr;
+    getAttr.SetFileSystemId("test-fs");
+    getAttr.MutableGetNodeAttr()->SetNodeId(1);
+    getAttr.MutableGetNodeAttr()->SetName("file.txt");
+
+    // the old tablet registers late and dies: generation 2 still serves
+    fixture.Server->RegisterShard("test-fs", oldShard, 1);
+    fixture.Server->UnregisterShard("test-fs", 1);
+    {
+        auto resp = endpoint->Send(getAttr).ExtractValue(WaitTimeout);
+        ASSERT_TRUE(resp.HasGetNodeAttr());
+        ASSERT_FALSE(NCloud::HasError(resp.GetGetNodeAttr()));
+    }
+
+    // generation 2 unregisters: the filesystem is gone
+    fixture.Server->UnregisterShard("test-fs", 2);
+    {
+        auto resp = endpoint->Send(getAttr).ExtractValue(WaitTimeout);
+        ASSERT_EQ(
+            resp.GetError().GetCode(),
+            static_cast<ui32>(NCloud::E_NOT_FOUND));
+    }
 
     fixture.StopServer();
 }
