@@ -8,7 +8,7 @@ from cloud.filestore.tests.python.lib.server import FilestoreServer, wait_for_fi
 from cloud.tasks.test.common.processes import register_process, kill_processes
 
 SERVICE_NAME = "nfs"
-LARGE_FILESYSTEM_SHARD_ALLOCATION_UNIT = 64 * 1024 * 1024
+SHARD_MANAGEMENT_TEST_ALLOCATION_UNIT = 64 * 1024 * 1024
 
 
 class NfsLauncher:
@@ -39,7 +39,7 @@ class NfsLauncher:
         storage_config.ShardIdSelectionInLeaderEnabled = True
         if shard_management_test:
             storage_config.ShardAllocationUnit = (
-                LARGE_FILESYSTEM_SHARD_ALLOCATION_UNIT
+                SHARD_MANAGEMENT_TEST_ALLOCATION_UNIT
             )
             storage_config.AutomaticallyCreatedShardSize = 1024 * 1024 * 1024
             storage_config.MaxShardManagementRequestsInFlight = 8

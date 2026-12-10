@@ -618,6 +618,12 @@ class DiskManagerLauncher:
         shard_management_request_timeout="",
     ):
         self.__idx = idx
+        shard_management_request_timeout_config = (
+            '    ShardManagementRequestTimeout: "{}"'.format(
+                shard_management_request_timeout,
+            )
+            if shard_management_request_timeout else ""
+        )
 
         self.__port_manager = yatest_common.PortManager()
         self.__port = self.__port_manager.get_port()
@@ -687,10 +693,7 @@ class DiskManagerLauncher:
                         nfs3_port=nfs3_port,
                         root_certs_file=root_certs_file,
                         shard_management_request_timeout=(
-                            '    ShardManagementRequestTimeout: "{}"'.format(
-                                shard_management_request_timeout,
-                            )
-                            if shard_management_request_timeout else ""
+                            shard_management_request_timeout_config
                         ),
                     ),
                 ) + extra_config)
@@ -720,10 +723,7 @@ class DiskManagerLauncher:
                         nfs3_port=nfs3_port,
                         root_certs_file=root_certs_file,
                         shard_management_request_timeout=(
-                            '    ShardManagementRequestTimeout: "{}"'.format(
-                                shard_management_request_timeout,
-                            )
-                            if shard_management_request_timeout else ""
+                            shard_management_request_timeout_config
                         ),
                     ),
                     nbs_port=nbs_port,
