@@ -16,6 +16,7 @@ PEERDIR(
     cloud/storage/core/libs/rdma/iface
 
     contrib/ydb/library/actors/core
+    contrib/ydb/library/actors/util
 
     library/cpp/threading/future
 )

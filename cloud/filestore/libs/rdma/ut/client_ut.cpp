@@ -124,6 +124,7 @@ struct TTestRequestHandler final
 {
     NProtoPrivate::TTabletRdmaRequest Envelope;
     TString Body;
+    TString Payload;
 
     TPromise<TTabletTransportResponse> Response =
         NewPromise<TTabletTransportResponse>();
@@ -131,12 +132,14 @@ struct TTestRequestHandler final
     TFuture<TTabletTransportResponse> HandleRequest(
         const NProtoPrivate::TTabletRdmaRequest& envelope,
         TStringBuf requestBody,
+        TRope payload,
         TCallContextBasePtr callContext) override
     {
         Y_UNUSED(callContext);
 
         Envelope = envelope;
         Body = TString(requestBody);
+        Payload = payload.ConvertToString();
         return Response.GetFuture();
     }
 };
@@ -184,8 +187,9 @@ TClientRequestPtr Allocate(
     auto [request, error] = AllocateRdmaTabletRequest(
         endpoint,
         std::make_shared<TTestResponseHandler>(),
-        MakeEnvelope(methodId),
+        methodId,
         record,
+        TRope() /* payload */,
         maxResponseBytes);
     UNIT_ASSERT_C(!HasError(error), FormatError(error));
     UNIT_ASSERT(request);
@@ -225,8 +229,9 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         auto [request, error] = AllocateRdmaTabletRequest(
             endpoint,
             handler,
-            MakeEnvelope(100),
+            100 /* methodId */,
             MakeRecord("request"),
+            TRope() /* payload */,
             1_KB);
         UNIT_ASSERT_C(!HasError(error), FormatError(error));
         UNIT_ASSERT_EQUAL(handler, request->Handler);
@@ -249,6 +254,40 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         UNIT_ASSERT(
             record.ParseFromArray(parsed.Data.data(), parsed.Data.size()));
         UNIT_ASSERT_VALUES_EQUAL("request", record.GetMessage());
+    }
+
+    Y_UNIT_TEST(ShouldEncodePayloadAfterRecord)
+    {
+        TTestClientEndpoint endpoint;
+
+        const auto record = MakeRecord("request");
+
+        TRope payload(TString("pay"));
+        payload.Insert(payload.End(), TRope(TString("load")));
+
+        auto [request, error] = AllocateRdmaTabletRequest(
+            endpoint,
+            std::make_shared<TTestResponseHandler>(),
+            100 /* methodId */,
+            record,
+            payload,
+            1_KB);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+
+        auto result =
+            TTabletRdmaProtocol::Serializer()->Parse(request->RequestBuffer);
+        UNIT_ASSERT_C(!HasError(result), FormatError(result.GetError()));
+        auto parsed = result.ExtractResult();
+
+        const auto* envelope =
+            static_cast<const NProtoPrivate::TTabletRdmaRequest*>(
+                parsed.Proto.get());
+        UNIT_ASSERT_VALUES_EQUAL(100, envelope->GetMethodId());
+        UNIT_ASSERT_VALUES_EQUAL(7, envelope->GetPayloadSize());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            record.SerializeAsString() + "payload",
+            parsed.Data);
     }
 
     Y_UNIT_TEST(ShouldParseTypedResponse)
@@ -317,7 +356,17 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
                 endpointHandler);
             UNIT_ASSERT_C(!HasError(startError), FormatError(startError));
 
-            request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
+            auto [clientRequest, allocationError] = AllocateRdmaTabletRequest(
+                endpoint,
+                std::make_shared<TTestResponseHandler>(),
+                100 /* methodId */,
+                MakeRecord("request"),
+                TRope(TString("payload")),
+                1_KB);
+            UNIT_ASSERT_C(
+                !HasError(allocationError),
+                FormatError(allocationError));
+            request = std::move(clientRequest);
 
             auto [handler, connectError] = server->Connect(
                 TStringBuf(externalData.Data(), externalData.Size()));
@@ -339,6 +388,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
             NProto::TError requestRecord;
             UNIT_ASSERT(requestRecord.ParseFromString(requestHandler->Body));
             UNIT_ASSERT_VALUES_EQUAL("request", requestRecord.GetMessage());
+            UNIT_ASSERT_VALUES_EQUAL("payload", requestHandler->Payload);
 
             return ParseRdmaTabletResponse(
                 *request,
@@ -425,8 +475,9 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         auto [request, error] = AllocateRdmaTabletRequest(
             endpoint,
             std::make_shared<TTestResponseHandler>(),
-            MakeEnvelope(100),
+            100 /* methodId */,
             MakeRecord("request"),
+            TRope() /* payload */,
             1_KB);
         UNIT_ASSERT(!request);
         UNIT_ASSERT_VALUES_EQUAL(
