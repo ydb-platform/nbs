@@ -1,6 +1,5 @@
 import os
 import logging
-import signal
 import uuid
 import argparse
 
@@ -55,62 +54,35 @@ def create_virtiofs_socket(tag):
 
 def start(argv):
     args = _parse_args(argv)
+    logger.info("start virtiofs-server")
+
+    mount_paths = []
     for index in range(args.server_count):
-        start_server(args, index)
+        for tag, path in _get_mount_paths():
+            socket = create_virtiofs_socket(tag)
+            recipe_set_env("VIRTIOFS_SOCKET_{}".format(tag), socket, index)
+            mount_paths.append((tag, path, socket))
 
+    virtiofs = VirtioFsServer(get_virtiofs_server_binary(), mount_paths)
+    virtiofs.start(common.output_path(), "recipe")
+    append_recipe_err_files(
+        ERR_LOG_FILE_NAMES_FILE, virtiofs.daemon.stderr_file_name
+    )
 
-def start_server(args, index):
-    logger.info("start virtiofs-servers")
-
-    for tag, path in _get_mount_paths():
-
-        socket = create_virtiofs_socket(tag)
-
-        recipe_set_env("VIRTIOFS_SOCKET_{}".format(tag), socket, index)
-
-        virtiofs_server_binary = get_virtiofs_server_binary()
-
-        virtiofs = VirtioFsServer(virtiofs_server_binary,
-                                  socket,
-                                  path)
-
-        virtiofs.start(common.output_path(), tag)
-        append_recipe_err_files(
-            ERR_LOG_FILE_NAMES_FILE, virtiofs.daemon.stderr_file_name
-        )
-        virtiofs.wait_for_socket(tag)
-
-        recipe_set_env("VIRTIOFS_PID_{}".format(tag),
-                       str(virtiofs.pid),
-                       index)
+    recipe_set_env("VIRTIOFS_PID", str(virtiofs.pid))
 
 
 def stop(argv):
-    args = _parse_args(argv)
-    for index in range(args.server_count):
-        stop_server(args, index)
+    logger.info("shutdown virtiofs-server")
+    pid = recipe_get_env("VIRTIOFS_PID")
+    if pid:
+        VirtioFsServer.stop_pid("recipe", pid)
 
     errors = process_recipe_err_files(ERR_LOG_FILE_NAMES_FILE)
     if errors:
         raise RuntimeError(
             "Errors occurred during virtiofs-server execution: {}".format(errors)
         )
-
-
-def stop_server(args, index):
-    logger.info("shutdown virtiofs-servers")
-    for tag, _ in _get_mount_paths():
-        pid = recipe_get_env("VIRTIOFS_PID_{}".format(tag), index)
-        if pid:
-            logger.info("will kill virtiofs-server with pid `%s`", pid)
-            try:
-                os.kill(int(pid), signal.SIGTERM)
-            except ProcessLookupError:
-                logger.info("virtiofs-server pid `%s` already exited", pid)
-                continue
-            except OSError:
-                logger.exception("While killing pid `%s`", pid)
-                raise
 
 
 def _parse_args(argv):
