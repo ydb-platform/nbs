@@ -268,6 +268,10 @@ func (t *exportSnapshotTask) run(
 		return wrapSnapshotExportStageError(err, snapshotExportReadStage)
 	}
 
+	if err := t.validateEncryption(meta); err != nil {
+		return wrapSnapshotExportStageError(err, snapshotExportReadStage)
+	}
+
 	if meta.BlockSize != 0 && t.request.BlockSize != 0 &&
 		meta.BlockSize != t.request.BlockSize {
 
@@ -443,16 +447,6 @@ func (t *exportSnapshotTask) selectSource(
 			)
 		}
 
-		meta, err := t.storage.CheckSnapshotReady(ctx, t.request.SnapshotId)
-		if err != nil {
-			t.logSourceCallError(ctx, "CheckSnapshotReady", err)
-			return nil, err
-		}
-
-		if err := t.validateEncryption(meta); err != nil {
-			return nil, err
-		}
-
 		return newSnapshotExportSource(t.storage, sourceRetries),
 			t.saveState(ctx, execCtx)
 	}
@@ -504,16 +498,6 @@ func (t *exportSnapshotTask) selectSource(
 		loaded,
 		storage_metrics.New(t.registry, "backup"),
 	)
-	meta, err := source.CheckSnapshotReady(ctx, t.request.SnapshotId)
-	if err != nil {
-		t.logSourceCallError(ctx, "CheckSnapshotReady", err)
-		return nil, err
-	}
-
-	if err := t.validateEncryption(meta); err != nil {
-		return nil, err
-	}
-
 	sourceRetries.checkpoint(t.state)
 	return source, t.saveState(ctx, execCtx)
 }
