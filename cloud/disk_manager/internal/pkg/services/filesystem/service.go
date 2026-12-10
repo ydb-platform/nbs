@@ -82,15 +82,32 @@ func (s *service) validateFilesystemZone(zoneID string) error {
 	if s.factory.HasZone(zoneID) {
 		return nil
 	}
-	message := fmt.Sprintf("filesystem operations are not supported in zone %q", zoneID)
-	details := &disk_manager.ErrorDetails{Code: codes.InvalidArgument, Message: message, Internal: false}
-	status, err := grpc_status.New(grpc_codes.InvalidArgument, message).WithDetails(details)
+
+	message := fmt.Sprintf(
+		"filesystem operations are not supported in zone %q",
+		zoneID,
+	)
+	details := &disk_manager.ErrorDetails{
+		Code:     codes.InvalidArgument,
+		Message:  message,
+		Internal: false,
+	}
+	status, err := grpc_status.New(
+		grpc_codes.InvalidArgument,
+		message,
+	).WithDetails(details)
 	if err != nil {
 		return err
 	}
-	return task_errors.NewDetailedError(status.Err(), &task_errors.ErrorDetails{
-		Code: codes.InvalidArgument, Message: message, Internal: false,
-	})
+
+	return task_errors.NewDetailedError(
+		status.Err(),
+		&task_errors.ErrorDetails{
+			Code:     codes.InvalidArgument,
+			Message:  message,
+			Internal: false,
+		},
+	)
 }
 
 func (s *service) getZoneIDForExistingFilesystem(
@@ -236,7 +253,10 @@ func (s *service) DeleteFilesystem(
 	}
 
 	zoneID := req.FilesystemId.ZoneId
-	if zoneID != "" && !s.disabledZones.IsDisabled(zoneID) {
+	// Allow deletion in disabled zones even without an NFS backend configured.
+	// The deletion task skips backend deletion there and cleans up the
+	// filesystem's database records.
+	if len(zoneID) != 0 && !s.disabledZones.IsDisabled(zoneID) {
 		if err := s.validateFilesystemZone(zoneID); err != nil {
 			return "", err
 		}
