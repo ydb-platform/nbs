@@ -13,8 +13,6 @@
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
-#include <util/generic/size_literals.h>
-
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
@@ -312,46 +310,20 @@ NProto::TError TAlterVolumeActor::ValidateVolumeResize(
                              << " should be <= " << maxBlocks << " blocks");
     }
 
-    const auto size = volumeParams.GetBlocksCount() * volumeParams.BlockSize;
-
-    if (volumeParams.MediaKind ==
-            NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED &&
-        size % (Config->GetAllocationUnitNonReplicatedSSD() * 1_GB) != 0)
+    const auto mediaKind = volumeParams.MediaKind;
+    if (IsDiskRegistryMediaKind(mediaKind) &&
+        !IsDiskRegistryLocalMediaKind(mediaKind))
     {
-        return MakeError(
-            E_ARGUMENT,
-            TStringBuilder()
-                << "volume size should be divisible by "
-                << (Config->GetAllocationUnitNonReplicatedSSD() * 1_GB));
-    }
+        const ui64 size =
+            volumeParams.GetBlocksCount() * volumeParams.BlockSize;
+        const ui64 unit = GetAllocationUnit(*Config, mediaKind);
 
-    if (volumeParams.MediaKind ==
-            NCloud::NProto::STORAGE_MEDIA_HDD_NONREPLICATED &&
-        size % (Config->GetAllocationUnitNonReplicatedHDD() * 1_GB) != 0)
-    {
-        return MakeError(
-            E_ARGUMENT,
-            TStringBuilder()
-                << "volume size should be divisible by "
-                << (Config->GetAllocationUnitNonReplicatedHDD() * 1_GB));
-    }
-
-    if (volumeParams.MediaKind == NCloud::NProto::STORAGE_MEDIA_SSD_MIRROR2 &&
-        size % (Config->GetAllocationUnitMirror2SSD() * 1_GB) != 0)
-    {
-        return MakeError(
-            E_ARGUMENT,
-            TStringBuilder() << "volume size should be divisible by "
-                             << (Config->GetAllocationUnitMirror2SSD() * 1_GB));
-    }
-
-    if (volumeParams.MediaKind == NCloud::NProto::STORAGE_MEDIA_SSD_MIRROR3 &&
-        size % (Config->GetAllocationUnitMirror3SSD() * 1_GB) != 0)
-    {
-        return MakeError(
-            E_ARGUMENT,
-            TStringBuilder() << "volume size should be divisible by "
-                             << (Config->GetAllocationUnitMirror3SSD() * 1_GB));
+        if (size % unit != 0) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "volume size should be divisible by " << unit);
+        }
     }
 
     return {};
