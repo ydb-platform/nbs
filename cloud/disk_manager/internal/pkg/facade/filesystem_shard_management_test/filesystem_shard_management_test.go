@@ -2,7 +2,6 @@ package tests
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strconv"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/facade/testcommon"
 	private_protos "github.com/ydb-platform/nbs/cloud/filestore/private/api/protos"
-	nfs_client "github.com/ydb-platform/nbs/cloud/filestore/public/sdk/go/client"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -169,18 +167,9 @@ func TestCreateResizeDelete100To200ShardFilesystem(t *testing.T) {
 	)
 
 	_, err = nfsClient.GetFileSystemTopology(ctx, filesystemID)
-	var clientErr *nfs_client.ClientError
 	require.True(
 		t,
-		errors.As(err, &clientErr),
-		"expected a Filestore error, got %v",
-		err,
-	)
-	require.True(
-		t,
-		clientErr.Code == nfs_client.E_NOT_FOUND ||
-			clientErr.Facility() == nfs_client.FACILITY_SCHEMESHARD &&
-				clientErr.Status() == 2,
+		nfs.IsNotFoundError(err),
 		"expected filesystem to be absent, got %v",
 		err,
 	)
