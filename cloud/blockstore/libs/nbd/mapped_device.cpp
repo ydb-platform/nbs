@@ -3,6 +3,7 @@
 #include <cloud/storage/core/libs/coroutine/executor.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
+#include <util/folder/path.h>
 #include <util/generic/yexception.h>
 #include <util/string/builder.h>
 
@@ -11,6 +12,15 @@ namespace NCloud::NBlockStore::NBD {
 using namespace NThreading;
 
 namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+TString GetMappedDevicePath(const TString& path)
+{
+    const TFsPath devicePath(path);
+    return (devicePath.Parent() / ("nbs-mapped-" + devicePath.GetName()))
+        .GetPath();
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -86,6 +96,29 @@ private:
         });
     }
 
+    // Create can fail after changing the mapping. Remove it before
+    // disconnecting a new NBD device. Preserve both, if device was reused.
+    NProto::TError CleanupFailedStart(
+        const TString& mappedPath,
+        bool deleteDevice,
+        NProto::TError error)
+    {
+        STORAGE_ERROR(
+            "Failed to create mapping " << mappedPath << ": "
+                                        << FormatError(error));
+        STORAGE_INFO("Clean up mapped device " << mappedPath);
+        const auto cleanup = DoStop(deleteDevice);
+        if (HasError(cleanup)) {
+            STORAGE_ERROR(
+                "Failed to clean up mapped device " << mappedPath << ": "
+                                                    << FormatError(cleanup));
+            error.SetMessage(
+                TStringBuilder() << error.GetMessage() << "; cleanup failed: "
+                                 << FormatError(cleanup));
+        }
+        return error;
+    }
+
     NProto::TError DoStart()
     {
         STORAGE_INFO("Start backing device " << NbdDevice->GetPath());
@@ -97,28 +130,14 @@ private:
         const auto mappedPath = GetMappedDevicePath(path);
         STORAGE_INFO("Start mapped device " << mappedPath);
         auto error = WaitFor(Mapper->Create(path, mappedPath));
-        if (!HasError(error)) {
-            return nbdStart;
+        if (HasError(error)) {
+            const auto removeDevice = nbdStart.GetCode() != S_ALREADY;
+            return CleanupFailedStart(
+                mappedPath,
+                removeDevice,
+                std::move(error));
         }
-        // Create can fail after changing the mapping. Remove it before
-        // disconnecting a new NBD device. Preserve both, if device was reused.
-        const bool deleteDevice = nbdStart.GetCode() != S_ALREADY;
-        STORAGE_ERROR(
-            "Failed to create mapping " << mappedPath << ": "
-                                        << FormatError(error));
-        STORAGE_INFO("Clean up mapped device " << mappedPath);
-        const auto cleanup = SafeExecute<NProto::TError>([this, deleteDevice] {
-            return DoStop(deleteDevice);
-        });
-        if (HasError(cleanup)) {
-            STORAGE_ERROR(
-                "Failed to clean up mapped device " << mappedPath << ": "
-                                                    << FormatError(cleanup));
-            error.SetMessage(
-                TStringBuilder() << error.GetMessage() << "; cleanup failed: "
-                                 << FormatError(cleanup));
-        }
-        return error;
+        return nbdStart;
     }
 
     NProto::TError DoStop(bool deleteDevice)

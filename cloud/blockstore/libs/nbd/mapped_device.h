@@ -7,18 +7,9 @@
 
 #include <library/cpp/logger/log.h>
 
-#include <util/folder/path.h>
-
 namespace NCloud::NBlockStore::NBD {
 
 ////////////////////////////////////////////////////////////////////////////////
-
-inline TString GetMappedDevicePath(const TString& path)
-{
-    const TFsPath devicePath(path);
-    return (devicePath.Parent() / ("nbs-mapped-" + devicePath.GetName()))
-        .GetPath();
-}
 
 // Mapped devices use NBD directory. E.g. /dev/nbd1 becomes
 // /dev/nbs-mapped-nbd1.
