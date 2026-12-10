@@ -1,1 +1,5 @@
+NumThreads: 4
 ZeroCopyEnabled: true
+AioConfig {
+    Entries: 128
+}
