@@ -12,7 +12,10 @@ from cloud.disk_manager.test.recipe.disk_manager_launcher import DiskManagerLaun
 from cloud.disk_manager.test.recipe.kms_launcher import KmsLauncher
 from cloud.disk_manager.test.recipe.metadata_service_launcher import MetadataServiceLauncher
 from cloud.disk_manager.test.recipe.nbs_launcher import NbsLauncher
-from cloud.disk_manager.test.recipe.nfs_launcher import NfsLauncher, LARGE_FILESYSTEM_SHARD_ALLOCATION_UNIT
+from cloud.disk_manager.test.recipe.nfs_launcher import (
+    NfsLauncher,
+    LARGE_FILESYSTEM_SHARD_ALLOCATION_UNIT,
+)
 from cloud.disk_manager.test.recipe.s3_launcher import S3Launcher
 from cloud.disk_manager.test.recipe.ydb_launcher import YDBLauncher
 from cloud.storage.core.tests.common import (
@@ -56,7 +59,9 @@ def parse_args(args):
     parser.add_argument("--with-filestore-cells", action=argparse.BooleanOptionalAction)
     parser.add_argument("--nbs-only", action=argparse.BooleanOptionalAction)
     parser.add_argument("--nfs-only", action=argparse.BooleanOptionalAction)
-    parser.add_argument("--shard-management-test", action="store_true", default=False)
+    parser.add_argument(
+        "--shard-management-test", action="store_true", default=False,
+    )
     parser.add_argument("--multiple-disk-managers", action=argparse.BooleanOptionalAction)
     parser.add_argument(
         "--disk-manager-binary-path",
@@ -98,7 +103,9 @@ def read_regular_filesystem_scrubbing_config(config_path: str) -> str:
 
 def start(argv):
     args = parse_args(argv)
-    shard_management_request_timeout = "5m" if args.shard_management_test else ""
+    shard_management_request_timeout = (
+        "5m" if args.shard_management_test else ""
+    )
     set_env("NEMESIS_ENABLED", str(bool(args.nemesis)).lower())
 
     if args.regular_filesystem_scrubbing_config:

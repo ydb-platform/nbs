@@ -17,11 +17,15 @@ import (
 	nfs_client "github.com/ydb-platform/nbs/cloud/filestore/public/sdk/go/client"
 )
 
+////////////////////////////////////////////////////////////////////////////////
+
 const (
 	createShardCount = 100
 	resizeShardCount = 200
 	blockSize        = 4096
 )
+
+////////////////////////////////////////////////////////////////////////////////
 
 func checkShardTopology(
 	t *testing.T,
@@ -31,6 +35,7 @@ func checkShardTopology(
 	expectedCount int,
 	expectedSize int64,
 ) {
+
 	t.Helper()
 
 	topology, err := client.GetFileSystemTopology(ctx, filesystemID)
@@ -48,10 +53,14 @@ func checkShardTopology(
 	require.Equal(t, uint64(expectedSize/blockSize), stats.TotalBlocksCount)
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
 func TestCreateResizeDelete100To200ShardFilesystem(t *testing.T) {
 	ctx := testcommon.NewContext()
 	shardAllocationUnit, err := strconv.ParseInt(
-		os.Getenv("DISK_MANAGER_RECIPE_NFS_SHARD_ALLOCATION_UNIT"), 10, 64,
+		os.Getenv("DISK_MANAGER_RECIPE_NFS_SHARD_ALLOCATION_UNIT"),
+		10,
+		64,
 	)
 	require.NoError(t, err)
 	require.Positive(t, shardAllocationUnit)
@@ -67,11 +76,13 @@ func TestCreateResizeDelete100To200ShardFilesystem(t *testing.T) {
 		ZoneId:       "zone-a",
 		FilesystemId: filesystemID,
 	}
+
 	cleanupNeeded := true
 	defer func() {
 		if !cleanupNeeded {
 			return
 		}
+
 		operation, cleanupErr := client.DeleteFilesystem(
 			testcommon.GetRequestContext(t, ctx),
 			&disk_manager.DeleteFilesystemRequest{FilesystemId: fsID},
@@ -79,6 +90,7 @@ func TestCreateResizeDelete100To200ShardFilesystem(t *testing.T) {
 		if cleanupErr == nil {
 			cleanupErr = internal_client.WaitOperation(ctx, client, operation.Id)
 		}
+
 		if cleanupErr != nil {
 			t.Errorf("filesystem cleanup failed: %v", cleanupErr)
 		}
@@ -99,8 +111,20 @@ func TestCreateResizeDelete100To200ShardFilesystem(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.NoError(t, internal_client.WaitOperation(ctx, client, operation.Id))
-	t.Logf("create %d shards completed in %v, operation %s", createShardCount, time.Since(started), operation.Id)
-	checkShardTopology(t, ctx, nfsClient, filesystemID, createShardCount, createSize)
+	t.Logf(
+		"create %d shards completed in %v, operation %s",
+		createShardCount,
+		time.Since(started),
+		operation.Id,
+	)
+	checkShardTopology(
+		t,
+		ctx,
+		nfsClient,
+		filesystemID,
+		createShardCount,
+		createSize,
+	)
 
 	resizeSize := resizeShardCount * shardAllocationUnit
 	started = time.Now()
@@ -113,8 +137,20 @@ func TestCreateResizeDelete100To200ShardFilesystem(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.NoError(t, internal_client.WaitOperation(ctx, client, operation.Id))
-	t.Logf("resize to %d shards completed in %v, operation %s", resizeShardCount, time.Since(started), operation.Id)
-	checkShardTopology(t, ctx, nfsClient, filesystemID, resizeShardCount, resizeSize)
+	t.Logf(
+		"resize to %d shards completed in %v, operation %s",
+		resizeShardCount,
+		time.Since(started),
+		operation.Id,
+	)
+	checkShardTopology(
+		t,
+		ctx,
+		nfsClient,
+		filesystemID,
+		resizeShardCount,
+		resizeSize,
+	)
 
 	started = time.Now()
 	operation, err = client.DeleteFilesystem(
@@ -123,15 +159,28 @@ func TestCreateResizeDelete100To200ShardFilesystem(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.NoError(t, internal_client.WaitOperation(ctx, client, operation.Id))
-	t.Logf("delete %d shards completed in %v, operation %s", resizeShardCount, time.Since(started), operation.Id)
+	t.Logf(
+		"delete %d shards completed in %v, operation %s",
+		resizeShardCount,
+		time.Since(started),
+		operation.Id,
+	)
 
 	_, err = nfsClient.GetFileSystemTopology(ctx, filesystemID)
 	var clientErr *nfs_client.ClientError
-	require.True(t, errors.As(err, &clientErr), "expected a Filestore error, got %v", err)
-	require.True(t,
+	require.True(
+		t,
+		errors.As(err, &clientErr),
+		"expected a Filestore error, got %v",
+		err,
+	)
+	require.True(
+		t,
 		clientErr.Code == nfs_client.E_NOT_FOUND ||
-			clientErr.Facility() == nfs_client.FACILITY_SCHEMESHARD && clientErr.Status() == 2,
-		"expected filesystem to be absent, got %v", err,
+			clientErr.Facility() == nfs_client.FACILITY_SCHEMESHARD &&
+				clientErr.Status() == 2,
+		"expected filesystem to be absent, got %v",
+		err,
 	)
 	cleanupNeeded = false
 }

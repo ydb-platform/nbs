@@ -687,7 +687,9 @@ class DiskManagerLauncher:
                         nfs3_port=nfs3_port,
                         root_certs_file=root_certs_file,
                         shard_management_request_timeout=(
-                            f'    ShardManagementRequestTimeout: "{shard_management_request_timeout}"'
+                            '    ShardManagementRequestTimeout: "{}"'.format(
+                                shard_management_request_timeout,
+                            )
                             if shard_management_request_timeout else ""
                         ),
                     ),
@@ -724,7 +726,9 @@ class DiskManagerLauncher:
                         nfs3_port=nfs3_port,
                         root_certs_file=root_certs_file,
                         shard_management_request_timeout=(
-                            f'    ShardManagementRequestTimeout: "{shard_management_request_timeout}"'
+                            '    ShardManagementRequestTimeout: "{}"'.format(
+                                shard_management_request_timeout,
+                            )
                             if shard_management_request_timeout else ""
                         ),
                     ),
