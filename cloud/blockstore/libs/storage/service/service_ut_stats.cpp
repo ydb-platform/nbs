@@ -1,7 +1,5 @@
 #include "service_ut.h"
 
-#include <cloud/blockstore/libs/storage/api/stats_service.h>
-
 #include <library/cpp/testing/unittest/registar.h>
 
 namespace NCloud::NBlockStore::NStorage {
