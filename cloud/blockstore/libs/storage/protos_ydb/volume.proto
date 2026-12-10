@@ -111,6 +111,10 @@ message TDescribeBlocksRequest
 
     // If true, return only index information (no BlocksContent in FreshBlockRanges).
     bool IndexOnly = 8;
+
+    // If true, overlay disks describe only their own blocks and skip the base
+    // disk.
+    bool IgnoreBaseDisk = 9;
 }
 
 // Represents blocks range with content.
