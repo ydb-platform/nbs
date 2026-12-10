@@ -316,7 +316,7 @@ public:
                 std::move(callContext),
                 std::move(request));
         }
-        if (isDirect || State.IsDrainRequested()) {
+        if (isDirect) {
             onBypassCache();
             return WriteDataDirect(std::move(callContext), std::move(request));
         }
@@ -333,7 +333,12 @@ public:
             return MakeFuture(std::move(response));
         }
 
-        return State.AddWriteDataRequest(std::move(request));
+        if (auto future = State.TryAddWriteDataRequest(request)) {
+            return std::move(*future);
+        }
+
+        onBypassCache();
+        return WriteDataDirect(std::move(callContext), std::move(request));
     }
 
     TFuture<NProto::TError> FlushNodeData(ui64 nodeId)

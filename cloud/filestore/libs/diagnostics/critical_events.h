@@ -41,7 +41,6 @@ namespace NCloud::NFileStore{
     xxx(WriteBackCacheCorruptionError)                                         \
     xxx(WriteBackCacheImpossibleState)                                         \
     xxx(WriteBackCacheInitializationError)                                     \
-    xxx(WriteBackCacheWritingNotAllowedInDrainingMode)                         \
     xxx(ErrorWasSentToTheGuest)                                                \
     xxx(DirectoryHandleStorageError)                                           \
     xxx(BadDirectoryHandle)                                                    \
