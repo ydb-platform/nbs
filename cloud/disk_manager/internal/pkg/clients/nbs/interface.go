@@ -70,6 +70,7 @@ type DiskParams struct {
 	FolderID       string
 	BaseDiskID     string
 	IsFillFinished bool
+	Tags           map[string]string
 
 	IsDiskRegistryBasedDisk bool
 }
@@ -396,6 +397,25 @@ type Client interface {
 		ctx context.Context,
 		link VolumeLink,
 	) (VolumeLinkInfo, error)
+
+	// Reads metadata only for the volume with the supplied disk ID.
+	DescribeWithoutCopyFallback(
+		ctx context.Context,
+		diskID string,
+	) (DiskParams, error)
+
+	// Deletes only the volume with the supplied disk ID.
+	DeleteWithoutCopyFallback(ctx context.Context, diskID string) error
+
+	// Modifies tags only on the volume with the supplied disk ID.
+	// NBS removes each matching key=value pair independently.
+	ModifyTagsWithoutCopyFallback(
+		ctx context.Context,
+		saveState func() error,
+		diskID string,
+		tagsToAdd []string,
+		tagsToRemove []string,
+	) error
 }
 
 ////////////////////////////////////////////////////////////////////////////////

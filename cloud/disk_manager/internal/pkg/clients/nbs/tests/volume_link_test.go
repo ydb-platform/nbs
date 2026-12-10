@@ -606,3 +606,102 @@ func TestVolumeLinkPreservesDiskContents(t *testing.T) {
 		client.ValidateCrc32(ctx, link.FollowerDiskID, sourceContent),
 	)
 }
+
+func TestDeleteWithoutCopyFallback(t *testing.T) {
+	ctx := newContext()
+	client := newClient(t, ctx)
+	diskID := t.Name()
+	copyID := diskID + "-copy"
+
+	// Only the copy exists, so an ordinary describe resolves to it.
+	createStandardSSDDisk(t, ctx, client, copyID)
+	t.Cleanup(func() {
+		err := client.DeleteSync(ctx, copyID)
+		if !nbs.IsNotFoundError(err) {
+			require.NoError(t, err)
+		}
+	})
+	params, err := client.Describe(ctx, diskID)
+	require.NoError(t, err)
+	require.Equal(t, copyID, params.DiskID)
+
+	// A physical lookup and deletion by the missing ID must leave the copy.
+	_, err = client.DescribeWithoutCopyFallback(ctx, diskID)
+	require.True(t, nbs.IsNotFoundError(err), "%v", err)
+	err = client.DeleteWithoutCopyFallback(ctx, diskID)
+	if !nbs.IsNotFoundError(err) {
+		require.NoError(t, err)
+	}
+
+	volume, err := client.DescribeWithoutCopyFallback(ctx, copyID)
+	require.NoError(t, err)
+	require.Equal(t, params.Kind, volume.Kind)
+	require.Equal(t, params.BlockSize, volume.BlockSize)
+	require.Equal(t, params.BlocksCount, volume.BlocksCount)
+
+	// Deleting the copy by its own ID removes it from the volume namespace.
+	require.NoError(t, client.DeleteWithoutCopyFallback(ctx, copyID))
+	_, err = client.DescribeWithoutCopyFallback(ctx, copyID)
+	require.True(t, nbs.IsNotFoundError(err), "%v", err)
+}
+
+func TestModifyTagsWithoutCopyFallback(t *testing.T) {
+	ctx := newContext()
+	client := newClient(t, ctx)
+	diskID := t.Name()
+	copyID := diskID + "-copy"
+
+	// Only the copy exists. A logical lookup would resolve to it.
+	createStandardSSDDisk(t, ctx, client, copyID)
+	t.Cleanup(func() {
+		require.NoError(t, client.DeleteSync(ctx, copyID))
+	})
+
+	// A missing physical ID must fail before saving state or changing tags.
+	stateSaves := 0
+	err := client.ModifyTagsWithoutCopyFallback(
+		ctx,
+		func() error {
+			stateSaves++
+			return nil
+		},
+		diskID,
+		[]string{"unexpected=value"},
+		nil,
+	)
+	require.True(t, nbs.IsNotFoundError(err), "%v", err)
+	require.Zero(t, stateSaves)
+
+	// Change the config after the first describe to force a version conflict.
+	saveState := func() error {
+		stateSaves++
+		if stateSaves > 1 {
+			return nil
+		}
+
+		return client.ModifyTags(
+			ctx,
+			func() error { return nil },
+			copyID,
+			[]string{"owner=task", "keep=value"},
+			nil,
+		)
+	}
+
+	// The retry must read the new version and remove only matching pairs.
+	err = client.ModifyTagsWithoutCopyFallback(
+		ctx,
+		saveState,
+		copyID,
+		nil,
+		[]string{"owner=task", "keep=other"},
+	)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, stateSaves, 2)
+
+	params, err := client.DescribeWithoutCopyFallback(ctx, copyID)
+	require.NoError(t, err)
+	require.NotContains(t, params.Tags, "unexpected")
+	require.NotContains(t, params.Tags, "owner")
+	require.Equal(t, "value", params.Tags["keep"])
+}
