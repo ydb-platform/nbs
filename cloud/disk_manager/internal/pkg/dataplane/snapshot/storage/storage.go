@@ -186,6 +186,24 @@ type Storage interface {
 		taskID string,
 	) error
 
+	// HoldSnapshotForExport marks the snapshot as read by the export taskID.
+	// Deletion does not wait to start: it marks the snapshot as deleting, so
+	// that the export stops, and then waits until the export releases the
+	// snapshot. Repeating it is idempotent; another export fails with
+	// SnapshotExportInProgressError.
+	HoldSnapshotForExport(
+		ctx context.Context,
+		snapshotID string,
+		taskID string,
+	) error
+
+	// ReleaseSnapshotForExport clears the hold if taskID owns it.
+	ReleaseSnapshotForExport(
+		ctx context.Context,
+		snapshotID string,
+		taskID string,
+	) error
+
 	GetSnapshotMeta(
 		ctx context.Context,
 		snapshotID string,

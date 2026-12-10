@@ -2,6 +2,7 @@ GO_LIBRARY()
 
 SRCS(
     common.go
+    errors.go
     factory.go
     storage.go
     storage_ydb.go

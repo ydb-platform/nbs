@@ -257,6 +257,26 @@ func (s *StorageMock) ReleaseSnapshotForBackup(
 	return args.Error(0)
 }
 
+func (s *StorageMock) HoldSnapshotForExport(
+	ctx context.Context,
+	snapshotID string,
+	taskID string,
+) error {
+
+	args := s.Called(ctx, snapshotID, taskID)
+	return args.Error(0)
+}
+
+func (s *StorageMock) ReleaseSnapshotForExport(
+	ctx context.Context,
+	snapshotID string,
+	taskID string,
+) error {
+
+	args := s.Called(ctx, snapshotID, taskID)
+	return args.Error(0)
+}
+
 func (s *StorageMock) GetSnapshotMeta(
 	ctx context.Context,
 	snapshotID string,

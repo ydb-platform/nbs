@@ -62,11 +62,12 @@ func TestImageExportReadsImageBackupWithoutDiskID(t *testing.T) {
 	}
 	execCtx := tasks_mocks.NewExecutionContextMock()
 	execCtx.On("SaveState", mock.Anything).Return(nil).Once()
-	source, err := task.selectSource(
+	source, selected, err := task.selectSource(
 		context.Background(), execCtx,
 		newSnapshotExportSourceRetries(task.state, 30*time.Minute),
 	)
 	require.NoError(t, err)
+	require.Equal(t, "image", selected.ID)
 	loaded, err := source.CheckSnapshotReady(context.Background(), "image")
 	require.NoError(t, err)
 	require.Equal(t, "image", loaded.ID)
@@ -107,11 +108,12 @@ func TestSnapshotExportReadsBackupWithoutDiskID(t *testing.T) {
 	}
 	execCtx := tasks_mocks.NewExecutionContextMock()
 	execCtx.On("SaveState", mock.Anything).Return(nil).Once()
-	source, err := task.selectSource(
+	source, selected, err := task.selectSource(
 		context.Background(), execCtx,
 		newSnapshotExportSourceRetries(task.state, 30*time.Minute),
 	)
 	require.NoError(t, err)
+	require.Equal(t, "snapshot", selected.ID)
 	loaded, err := source.CheckSnapshotReady(context.Background(), "snapshot")
 	require.NoError(t, err)
 	require.Equal(t, "disk", loaded.Disk.GetDiskId())

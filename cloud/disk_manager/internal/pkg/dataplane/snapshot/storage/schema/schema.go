@@ -272,6 +272,8 @@ func snapshotStateTableDescription() persistence.CreateTableDescription {
 		persistence.WithColumn("lock_task_id", persistence.Optional(persistence.TypeUTF8)),
 		// The backup copy that holds the snapshot; deletion waits for it.
 		persistence.WithColumn("backup_task_id", persistence.Optional(persistence.TypeUTF8)),
+		// The export that reads the snapshot; deletion waits until it stops.
+		persistence.WithColumn("export_task_id", persistence.Optional(persistence.TypeUTF8)),
 		persistence.WithColumn("encryption_mode", persistence.Optional(persistence.TypeUint32)),
 		persistence.WithColumn("encryption_keyhash", persistence.Optional(persistence.TypeString)),
 		persistence.WithColumn("status", persistence.Optional(persistence.TypeInt64)),
