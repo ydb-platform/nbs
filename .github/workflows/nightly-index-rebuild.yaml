@@ -3,6 +3,7 @@ name: Nightly rebuild of all index files
 on:
   schedule:
     - cron: "17 5 * * *"
+      timezone: "Europe/Amsterdam"
   workflow_dispatch:
   workflow_call:
 

@@ -7,6 +7,7 @@ run-name: |
 on:
   schedule:
     - cron: "17 21 * * *"
+      timezone: "Europe/Amsterdam"
   workflow_dispatch:
 
 permissions:
