@@ -121,7 +121,7 @@ func (m *migrateSnapshotDatabaseTask) Run(
 			return err
 		}
 
-		err = m.markDeletedSnapshots(
+		err = m.markSnapshotsDeletedInDst(
 			ctx,
 			execCtx,
 			dstSnapshots.Alive.Subtract(srcSnapshots.Ready),
@@ -161,13 +161,15 @@ func (m *migrateSnapshotDatabaseTask) GetResponse() proto.Message {
 	return &empty.Empty{}
 }
 
+// Snapshot database migration task can span multiple days (potentially weeks),
+// a several hours downtime within that period should not discard the migration progress.
 func (m *migrateSnapshotDatabaseTask) IgnoreRetryLimit() bool {
 	return true
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func (m *migrateSnapshotDatabaseTask) markDeletedSnapshots(
+func (m *migrateSnapshotDatabaseTask) markSnapshotsDeletedInDst(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
 	snapshotIDs tasks_common.StringSet,
