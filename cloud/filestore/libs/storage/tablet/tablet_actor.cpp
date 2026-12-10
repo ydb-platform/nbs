@@ -381,7 +381,7 @@ void TIndexTabletActor::BeforeDie(const TActorContext& ctx)
     UnregisterRdmaTablet(ctx);
 
     if (FastShardServer) {
-        FastShardServer->UnregisterShard(GetFileSystemId());
+        FastShardServer->UnregisterShard(GetFileSystemId(), GetGeneration());
     }
 
     if (FastShard) {
