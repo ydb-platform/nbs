@@ -18,7 +18,7 @@ The StorageServiceConfig part uses four layers:
   - RO config: construction-time proto used by RO getters.
   - RW config supports runtime updates and contains:
     - atomic raw values used by RW getters
-    - the RW proto, copied from the input proto
+    - the RW proto with all input fields preserved
   - ICB overrides: control RW values that take priority over raw RW values.
 
 The RO and RW protos retain all input fields. Their RO fields may differ.
@@ -42,7 +42,7 @@ is read with one relaxed atomic load.
 
 Runtime updates and raw proto access work as follows:
   - SetRwStorageConfig():
-    - the input proto is copied and kept with all fields preserved
+    - the input proto is retained with all fields preserved
     - its values are used for present RW fields
     - compiled defaults are used for absent RW fields
     - the instance's RO config is preserved; RO getters are unaffected by
@@ -274,7 +274,7 @@ public:
     //  - ICB controls shared with 'other'
     TStorageConfig(
         const TStorageConfig& other,
-        TStorageServiceConfigPtr storageServiceConfig);
+        NProto::TStorageServiceConfig storageServiceConfig);
 
     // Create a config with:
     //  - RO and RW values from 'other'
@@ -301,17 +301,17 @@ public:
     // Return an owning pointer to the current feature rules.
     [[nodiscard]] NFeatures::TFeaturesConfigPtr GetFeaturesConfig() const;
 
-    // Set raw RW values from 'config' and retain a copy of the proto.
+    // Set raw RW values from 'config' and retain the proto.
     // Input values are used for present RW fields and compiled defaults for
     // absent RW fields. RO values remain unchanged, even if 'config' contains
     // different RO values. Concurrent updates are serialized.
-    void SetRwStorageConfig(TStorageServiceConfigPtr config);
+    void SetRwStorageConfig(NProto::TStorageServiceConfig config);
 
     // Replace raw RW values and feature rules together.
     // Preserve construction-time RO values and publish a consistent
     // configuration only after both parts are ready.
     void SetRwStorageAndFeaturesConfig(
-        TStorageServiceConfigPtr config,
+        NProto::TStorageServiceConfig config,
         NFeatures::TFeaturesConfigPtr featuresConfig);
 
     // Return the stored consistent configuration with fixed raw storage

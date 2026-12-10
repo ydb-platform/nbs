@@ -548,7 +548,7 @@ void TConfigsManagerActor::Handle(
         const auto& storageConfig = newConfig->GetStorageConfig();
         // Preserve LiveStorageConfig consistency on subconfigs update.
         LiveStorageConfig->SetRwStorageAndFeaturesConfig(
-            storageConfig->GetStorageConfigProto(),
+            *storageConfig->GetStorageConfigProto(),
             storageConfig->GetFeaturesConfig());
     } catch (...) {
         ReportConfigUpdateError(

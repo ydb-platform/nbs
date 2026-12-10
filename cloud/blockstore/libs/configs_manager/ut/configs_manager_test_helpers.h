@@ -113,8 +113,7 @@ protected:
 
 #define FORWARDED_CONFIG_GETTERS(xxx)                                          \
     xxx(GetServerConfig)                                                       \
-    xxx(GetStorageServiceConfig)                                               \
-    xxx(GetFeaturesConfig)                                                     \
+    xxx(GetLiveStorageConfig)                                                  \
     xxx(GetStorageConfig)                                                      \
     xxx(GetDiagnosticsConfig)                                                  \
     xxx(GetDiscoveryServiceConfig)                                             \
