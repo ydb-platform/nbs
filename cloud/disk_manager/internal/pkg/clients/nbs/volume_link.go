@@ -265,12 +265,18 @@ func (c *multiZoneClient) CreateVolumeLinkTarget(
 	opts := makeCreateVolumeOpts(volume, encryptionSpec)
 	opts.TagsStr = tagsStr
 
+	// TODO: Preserve cross-cell overlays once DM can select an equivalent
+	// base checkpoint in the target cell. For now they are copied in full.
+	if volume.GetBaseDiskId() != "" && link.LeaderCellID == link.FollowerCellID {
+		opts.BaseDiskId = volume.GetBaseDiskId()
+		opts.BaseDiskCheckpointId = volume.GetBaseDiskCheckpointId()
+	}
+
 	// Confirm the task generation after reading the source volume.
 	if err := saveState(); err != nil {
 		return err
 	}
 
-	// TODO: Support transfers that keep the target as an overlay volume.
 	return c.dstZoneClient.createVolume(
 		ctx,
 		link.FollowerDiskID,
