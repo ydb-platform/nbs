@@ -48,6 +48,7 @@ private:
         TString CloudId;
         TString FolderId;
 
+        // Volumes managed by balancer on this node
         bool IsLocal = true;
         NProto::EPreemptionSource PreemptionSource = NProto::SOURCE_BALANCER;
         NProto::EStorageMediaKind MediaKind = NProto::STORAGE_MEDIA_DEFAULT;

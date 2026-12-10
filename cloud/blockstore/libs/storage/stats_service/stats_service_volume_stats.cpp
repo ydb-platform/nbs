@@ -21,7 +21,6 @@ void TStatsServiceActor::HandleGetVolumeStats(
 {
     for (auto& v: ev->Get()->VolumeStats) {
         const auto& diskId = v.GetDiskId();
-        bool isLocal = false;
 
         // TStatsServiceState::GetVolume returns the same
         // TVolumeStatsInfo-object for disk and its copy
@@ -39,13 +38,8 @@ void TStatsServiceActor::HandleGetVolumeStats(
                 // Counter difference has been accumulated since the previous
                 // stats request and is no longer needed
                 counters.Reset();
-
-                // Only volumes running on current node are registered in stats
-                // service
-                isLocal = true;
             }
         }
-        v.SetIsLocal(isLocal);
     }
 
     auto response = std::make_unique<TEvStatsService::TEvGetVolumeStatsResponse>(

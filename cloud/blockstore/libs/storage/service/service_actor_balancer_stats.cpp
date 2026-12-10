@@ -90,14 +90,21 @@ void TServiceActor::HandleGetVolumeStats(
             stats.SetFolderId(info->VolumeInfo->GetFolderId());
             stats.SetStorageMediaKind(info->VolumeInfo->GetStorageMediaKind());
         }
-        stats.SetPreemptionSource(info->PreemptionSource);
-        stats.SetBindingType(info->BindingType);
 
-        if (info->IsLocallyMounted() &&
-            info->BindingType != NProto::BINDING_REMOTE)
-        {
-            stats.SetHost(FQDNHostName());
+        const bool localMount = info->IsLocallyMounted();
+        if (localMount) {
+            stats.SetPreemptionSource(info->PreemptionSource);
+
+            if (info->BindingType != NProto::BINDING_REMOTE) {
+                stats.SetHost(FQDNHostName());
+            }
+        } else {
+            stats.SetPreemptionSource(NProto::SOURCE_NONE);
         }
+        stats.SetIsLocal(
+            localMount && info->BindingType == NProto::BINDING_LOCAL &&
+            RegisteredVolumeActors.contains(diskId));
+
         volumes.push_back(std::move(stats));
     }
 
