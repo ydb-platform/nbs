@@ -301,11 +301,13 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
             MakeRecord("response"));
 
         NProto::TError record;
+        TStringBuf payload;
         auto [methodId, error] = ParseRdmaTabletResponse(
             *request,
             RDMA_PROTO_OK,
             responseBytes,
-            &record);
+            &record,
+            &payload);
         UNIT_ASSERT_C(!HasError(error), FormatError(error));
         UNIT_ASSERT_VALUES_EQUAL(101, methodId);
         UNIT_ASSERT_VALUES_EQUAL(static_cast<ui32>(E_IO), record.GetCode());
@@ -341,7 +343,8 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
 
         auto exchange = [&](
             TTabletTransportResponse serverResponse,
-            NProto::TError& record)
+            NProto::TError& record,
+            TStringBuf& payload)
         {
             auto requestHandler = std::make_shared<TTestRequestHandler>();
             requestHandler->Response.SetValue(std::move(serverResponse));
@@ -394,27 +397,51 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
                 *request,
                 status,
                 responseBytes,
-                &record);
+                &record,
+                &payload);
         };
 
         {
+            TTabletTransportResponse serverResponse(
+                101,
+                std::make_unique<NProto::TError>(MakeRecord("response")));
+            serverResponse.Payload = TRope(TString("pay"));
+            serverResponse.Payload.Insert(
+                serverResponse.Payload.End(),
+                TRope(TString("load")));
+
             NProto::TError record;
-            auto [methodId, error] = exchange(
-                TTabletTransportResponse(
-                    101,
-                    std::make_unique<NProto::TError>(MakeRecord("response"))),
-                record);
+            TStringBuf payload;
+            auto [methodId, error] =
+                exchange(std::move(serverResponse), record, payload);
             UNIT_ASSERT_C(!HasError(error), FormatError(error));
             UNIT_ASSERT_VALUES_EQUAL(101, methodId);
             UNIT_ASSERT_VALUES_EQUAL("response", record.GetMessage());
+            UNIT_ASSERT_VALUES_EQUAL("payload", payload);
         }
 
         {
             NProto::TError record;
+            TStringBuf payload;
+            auto [methodId, error] = exchange(
+                TTabletTransportResponse(
+                    101,
+                    std::make_unique<NProto::TError>(MakeRecord("response"))),
+                record,
+                payload);
+            UNIT_ASSERT_C(!HasError(error), FormatError(error));
+            UNIT_ASSERT_VALUES_EQUAL("response", record.GetMessage());
+            UNIT_ASSERT_VALUES_EQUAL("", payload);
+        }
+
+        {
+            NProto::TError record;
+            TStringBuf payload;
             auto [methodId, error] = exchange(
                 TTabletTransportResponse(
                     MakeError(E_REJECTED, "unknown pipe server")),
-                record);
+                record,
+                payload);
             UNIT_ASSERT_VALUES_EQUAL(
                 static_cast<ui32>(E_REJECTED),
                 error.GetCode());
@@ -433,11 +460,13 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
             request->ResponseBuffer);
 
         NProto::TError record;
+        TStringBuf payload;
         auto [methodId, error] = ParseRdmaTabletResponse(
             *request,
             RDMA_PROTO_FAIL,
             responseBytes,
-            &record);
+            &record,
+            &payload);
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_TIMEOUT),
             error.GetCode());
@@ -455,11 +484,13 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
             SerializeError(E_REJECTED, "throttled", request->ResponseBuffer);
 
         NProto::TError record;
+        TStringBuf payload;
         auto [methodId, error] = ParseRdmaTabletResponse(
             *request,
             RDMA_PROTO_THROTTLED,
             responseBytes,
-            &record);
+            &record,
+            &payload);
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_FS_THROTTLED),
             error.GetCode());
@@ -491,11 +522,13 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         auto request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
 
         NProto::TError record;
+        TStringBuf payload;
         auto [methodId, error] = ParseRdmaTabletResponse(
             *request,
             RDMA_PROTO_OK,
             RDMA_PROTO_HEADER_SIZE,
-            &record);
+            &record,
+            &payload);
         UNIT_ASSERT(HasError(error));
     }
 
@@ -511,13 +544,46 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
             MakeEnvelope(100));
 
         NProto::TError record;
+        TStringBuf payload;
         auto [methodId, error] = ParseRdmaTabletResponse(
             *request,
             RDMA_PROTO_OK,
             responseBytes,
-            &record);
+            &record,
+            &payload);
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_NOT_IMPLEMENTED),
+            error.GetCode());
+    }
+
+    Y_UNIT_TEST(ShouldRejectResponsePayloadThatDoesNotFitResponse)
+    {
+        TTestClientEndpoint endpoint;
+        auto request = Allocate(endpoint, 100, MakeRecord("request"), 1_KB);
+
+        NProtoPrivate::TTabletRdmaResponse envelope;
+        envelope.SetMethodId(101);
+        envelope.SetPayloadSize(5);
+
+        const TString body = "body";
+        const TBlockDataRef dataRef(body.data(), body.size());
+        const size_t responseBytes = TProtoMessageSerializer::SerializeWithData(
+            request->ResponseBuffer,
+            TTabletRdmaProtocol::TabletResponse,
+            0 /* flags */,
+            envelope,
+            TBlockDataRefSpan(&dataRef, 1));
+
+        NProto::TError record;
+        TStringBuf payload;
+        auto [methodId, error] = ParseRdmaTabletResponse(
+            *request,
+            RDMA_PROTO_OK,
+            responseBytes,
+            &record,
+            &payload);
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_ARGUMENT),
             error.GetCode());
     }
 
@@ -540,11 +606,13 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
             TBlockDataRefSpan(&dataRef, 1));
 
         NProto::TError record;
+        TStringBuf payload;
         auto [methodId, error] = ParseRdmaTabletResponse(
             *request,
             RDMA_PROTO_OK,
             responseBytes,
-            &record);
+            &record,
+            &payload);
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_ARGUMENT),
             error.GetCode());
@@ -570,11 +638,13 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
             bufferSize);
 
         NProto::TError record;
+        TStringBuf payload;
         auto [methodId, error] = ParseRdmaTabletResponse(
             *request,
             RDMA_PROTO_OK,
             responseBytes,
-            &record);
+            &record,
+            &payload);
         UNIT_ASSERT_STRING_CONTAINS(
             error.GetMessage(),
             "invalid buffer length");
@@ -598,11 +668,13 @@ Y_UNIT_TEST_SUITE(TRdmaTabletClientTest)
         UNIT_ASSERT_VALUES_EQUAL(request->ResponseBuffer.size(), responseBytes);
 
         NProto::TError record;
+        TStringBuf payload;
         auto [methodId, error] = ParseRdmaTabletResponse(
             *request,
             RDMA_PROTO_OK,
             responseBytes,
-            &record);
+            &record,
+            &payload);
         UNIT_ASSERT_C(!HasError(error), FormatError(error));
         UNIT_ASSERT_VALUES_EQUAL(largest.GetMessage(), record.GetMessage());
     }

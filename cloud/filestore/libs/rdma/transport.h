@@ -25,12 +25,14 @@ namespace NCloud::NFileStore::NStorage {
 ////////////////////////////////////////////////////////////////////////////////
 
 // Outcome of one tablet request. On success Response is the record for
-// MethodId, serialized by the RDMA target straight into the send buffer.
+// MethodId, serialized by the RDMA target straight into the send buffer, and
+// Payload is the payload of the response event, copied after the record.
 struct TTabletTransportResponse
 {
     NCloud::NProto::TError Error;
     ui32 MethodId = 0;
     std::unique_ptr<google::protobuf::Message> Response;
+    TRope Payload;
 
     TTabletTransportResponse() = default;
 

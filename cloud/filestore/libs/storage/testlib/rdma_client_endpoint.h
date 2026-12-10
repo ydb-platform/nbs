@@ -48,6 +48,7 @@ struct TTestRdmaClientEndpoint
     {
         ui32 MethodId = 0;
         TString Record;
+        TString Payload;
     };
 
     // refuses to take a request
@@ -71,9 +72,16 @@ struct TTestRdmaClientEndpoint
     template <typename TMethod, typename TRecord>
     void SetResponse(const TRecord& record)
     {
+        SetResponse<TMethod>(record, TString() /* payload */);
+    }
+
+    template <typename TMethod, typename TRecord>
+    void SetResponse(const TRecord& record, TString payload)
+    {
         MethodIdToResponse[TMethod::TRequest::EventType] = {
             .MethodId = TMethod::TResponse::EventType,
-            .Record = record.SerializeAsString()};
+            .Record = record.SerializeAsString(),
+            .Payload = std::move(payload)};
     }
 
     TResultOrError<NCloud::NStorage::NRdma::TClientRequestPtr> AllocateRequest(
@@ -147,6 +155,9 @@ struct TTestRdmaClientEndpoint
 
         NProtoPrivate::TTabletRdmaResponse envelope;
         envelope.SetMethodId(response->MethodId);
+        envelope.SetPayloadSize(response->Payload.size());
+
+        const TString data = response->Record + response->Payload;
 
         const size_t dataOffset =
             TProtoMessageSerializer::SerializeWithDataLength(
@@ -154,16 +165,16 @@ struct TTestRdmaClientEndpoint
                 TTabletRdmaProtocol::TabletResponse,
                 0 /* flags */,
                 envelope,
-                response->Record.size());
+                data.size());
         memcpy(
             const_cast<char*>(req->ResponseBuffer.data()) + dataOffset,
-            response->Record.data(),
-            response->Record.size());
+            data.data(),
+            data.size());
 
         handler->HandleResponse(
             std::move(req),
             RDMA_PROTO_OK,
-            dataOffset + response->Record.size());
+            dataOffset + data.size());
         return 0;
     }
 

@@ -174,11 +174,14 @@ private:
             return response.Error;
         }
 
+        const size_t recordLen =
+            response.Response ? response.Response->ByteSizeLong() : 0;
+        const size_t payloadLen = response.Payload.GetSize();
+        const size_t dataLen = recordLen + payloadLen;
+
         NProtoPrivate::TTabletRdmaResponse envelope;
         envelope.SetMethodId(response.MethodId);
-
-        const size_t dataLen =
-            response.Response ? response.Response->ByteSizeLong() : 0;
+        envelope.SetPayloadSize(payloadLen);
 
         if (dataLen > out.size() ||
             TProtoMessageSerializer::MessageByteSize(envelope, dataLen) >
@@ -199,13 +202,19 @@ private:
             envelope,
             dataLen);
 
+        auto* body = const_cast<char*>(out.data()) + offset;
+
         if (response.Response) {
-            auto* body =
-                reinterpret_cast<ui8*>(const_cast<char*>(out.data())) + offset;
-            auto* end =
-                response.Response->SerializeWithCachedSizesToArray(body);
-            Y_DEBUG_ABORT_UNLESS(end == body + dataLen);
+            auto* end = response.Response->SerializeWithCachedSizesToArray(
+                reinterpret_cast<ui8*>(body));
+            Y_DEBUG_ABORT_UNLESS(
+                end == reinterpret_cast<ui8*>(body) + recordLen);
         }
+
+        TRopeUtils::Memcpy(
+            body + recordLen,
+            response.Payload.Begin(),
+            payloadLen);
 
         return offset + dataLen;
     }

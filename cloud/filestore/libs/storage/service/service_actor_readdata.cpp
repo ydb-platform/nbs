@@ -82,10 +82,6 @@ struct TReadRequestContext
     const bool UseCustomReadDataResponseParser = false;
     const bool ZeroCopyReadEnabled = false;
 
-    // The tablet returns the data of ReadData as a payload, which is not
-    // supported over direct tablet RDMA.
-    const bool ExternalReadDataPayload;
-
     // Empty if the tablet requests are to be sent through IndexTabletProxy.
     const NCloud::NStorage::NRdma::IClientEndpointPtr RdmaEndpoint;
 
@@ -107,7 +103,6 @@ struct TReadRequestContext
         bool useTwoStageRead,
         bool useCustomReadDataResponseParser,
         bool zeroCopyReadEnabled,
-        bool externalReadDataPayload,
         NCloud::NStorage::NRdma::IClientEndpointPtr rdmaEndpoint)
         : ReadRequest(std::move(readRequest))
         , LogTag(std::move(logTag))
@@ -126,7 +121,6 @@ struct TReadRequestContext
         , UseTwoStageRead(useTwoStageRead)
         , UseCustomReadDataResponseParser(useCustomReadDataResponseParser)
         , ZeroCopyReadEnabled(zeroCopyReadEnabled)
-        , ExternalReadDataPayload(externalReadDataPayload)
         , RdmaEndpoint(std::move(rdmaEndpoint))
     {}
 };
@@ -433,7 +427,6 @@ void TReadDataActor::DescribeData(const TActorContext& ctx)
     SendTabletRequest<TEvIndexTablet::TDescribeDataMethod>(
         ctx,
         state.RequestContext.RdmaEndpoint,
-        false /* skipRdma */,
         std::move(request),
         GetCookie(RequestGeneration, 0),
         maxResponseBytes);
@@ -920,7 +913,6 @@ void TReadDataActor::ReadData(
     SendTabletRequest<TEvService::TReadDataMethod>(
         ctx,
         state.RequestContext.RdmaEndpoint,
-        state.RequestContext.ExternalReadDataPayload /* skipRdma */,
         std::move(request),
         GetCookie(RequestGeneration, 0),
         length + MaxRdmaResponseHeaderBytes);
@@ -1469,7 +1461,6 @@ void TStorageServiceActor::HandleReadData(
         filestore.GetFeatures().GetUseCustomReadDataResponseParser() &&
             !filestore.GetFeatures().GetExternalReadDataPayload(),
         zeroCopyReadEnabled,
-        filestore.GetFeatures().GetExternalReadDataPayload(),
         std::move(rdmaEndpoint));
 
     if (StorageConfig->GetPermanentReadWriteDataActorsEnabled()) {

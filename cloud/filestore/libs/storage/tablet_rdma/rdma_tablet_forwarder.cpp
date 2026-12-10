@@ -225,21 +225,13 @@ private:
     case ns::TEv##name##Response::EventType: {                                 \
         auto* x = reinterpret_cast<ns::TEv##name##Response::TPtr*>(&ev);       \
         using TRecord = std::decay_t<decltype((*x)->Get()->Record)>;           \
+        TTabletTransportResponse response(                                     \
+            ns::TEv##name##Response::EventType,                                \
+            std::make_unique<TRecord>(std::move((*x)->Get()->Record)));        \
         if ((*x)->Get()->GetPayloadCount()) {                                  \
-            Complete(                                                          \
-                ActorContext(),                                                \
-                (*x)->Cookie,                                                  \
-                TTabletTransportResponse(MakeError(                            \
-                    E_REJECTED,                                                \
-                    "response payload is not supported over RDMA")));          \
-            break;                                                             \
+            response.Payload = (*x)->Get()->GetPayload(0);                     \
         }                                                                      \
-        Complete(                                                              \
-            ActorContext(),                                                    \
-            (*x)->Cookie,                                                      \
-            TTabletTransportResponse(                                          \
-                ns::TEv##name##Response::EventType,                            \
-                std::make_unique<TRecord>(std::move((*x)->Get()->Record))));   \
+        Complete(ActorContext(), (*x)->Cookie, std::move(response));           \
         break;                                                                 \
     }                                                                          \
 // FILESTORE_HANDLE_RDMA_RESPONSE

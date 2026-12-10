@@ -41,6 +41,9 @@ message TTabletRdmaResponse
 {
     // Event type of the wrapped response.
     uint32 MethodId = 1;
+
+    // Size of the event payload that follows the wrapped response.
+    uint32 PayloadSize = 2;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

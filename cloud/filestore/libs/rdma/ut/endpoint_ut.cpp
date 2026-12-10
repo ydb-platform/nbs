@@ -550,6 +550,49 @@ Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
         UNIT_ASSERT(!connection);
     }
 
+    Y_UNIT_TEST(ShouldSerializeResponsePayloadAfterRecord)
+    {
+        TEnv env(4_KB);
+
+        env.Send(MakeRequest(100, "request-body"));
+
+        TTabletTransportResponse response(101, MakeRecord("response"));
+        response.Payload = TRope(TString("pay"));
+        response.Payload.Insert(response.Payload.End(), TRope(TString("load")));
+        env.RequestHandler->Response.SetValue(std::move(response));
+
+        UNIT_ASSERT(!env.Failed);
+        auto parsed = env.ParseResponse();
+        const auto* envelope = static_cast<NProtoPrivate::TTabletRdmaResponse*>(
+            parsed.Proto.get());
+        UNIT_ASSERT_VALUES_EQUAL(101, envelope->GetMethodId());
+        UNIT_ASSERT_VALUES_EQUAL(7, envelope->GetPayloadSize());
+
+        const auto bodySize = parsed.Data.size() - 7;
+        UNIT_ASSERT_VALUES_EQUAL(
+            "response",
+            ParseRecord(parsed.Data.Head(bodySize)).GetMessage());
+        UNIT_ASSERT_VALUES_EQUAL("payload", parsed.Data.Tail(bodySize));
+    }
+
+    Y_UNIT_TEST(ShouldRejectResponsePayloadThatDoesNotFitOutBuffer)
+    {
+        const auto record = MakeRecord("response");
+        TEnv env(ResponseByteSize(101, *record) + 6);
+
+        env.Send(MakeRequest(100, "request-body"));
+
+        TTabletTransportResponse response(101, MakeRecord("response"));
+        response.Payload = TRope(TString("payload"));
+        env.RequestHandler->Response.SetValue(std::move(response));
+
+        UNIT_ASSERT(!env.Responded);
+        UNIT_ASSERT(env.Failed);
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_RDMA_RESPONSE_TOO_LARGE),
+            env.ErrorCode);
+    }
+
     Y_UNIT_TEST(ShouldSerializeEmptyResponse)
     {
         TEnv env(4_KB);

@@ -558,7 +558,7 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
             late.Error.GetMessage());
     }
 
-    Y_UNIT_TEST(ShouldRejectResponsesWithPayload)
+    Y_UNIT_TEST(ShouldForwardResponsePayload)
     {
         NProto::TStorageConfig storageConfig;
         storageConfig.SetExternalReadDataPayload(true);
@@ -572,9 +572,13 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
 
         auto response = env.Wait(
             env.Send(env.Tablet.CreateReadDataRequest(handle, 0, 4_KB)));
+        const auto& record = env.Record<NProto::TReadDataResponse>(response);
+        UNIT_ASSERT_VALUES_EQUAL("", record.GetBuffer());
+        UNIT_ASSERT_VALUES_EQUAL(response.Payload.GetSize(), record.GetLength());
         UNIT_ASSERT_VALUES_EQUAL(
-            static_cast<ui32>(E_REJECTED),
-            response.Error.GetCode());
+            TString(4_KB, 'a'),
+            response.Payload.ConvertToString().substr(
+                record.GetBufferOffset()));
     }
 
     Y_UNIT_TEST(ShouldSubscribeClientOfPipeToFileSystemEvents)

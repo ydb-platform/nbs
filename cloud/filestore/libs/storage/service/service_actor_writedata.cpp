@@ -428,7 +428,6 @@ private:
         SendTabletRequest<TMethod>(
             ctx,
             GetState().RequestContext.RdmaEndpoint,
-            false /* skipRdma */,
             std::move(request),
             RequestGeneration,
             MaxRdmaResponseBytes);

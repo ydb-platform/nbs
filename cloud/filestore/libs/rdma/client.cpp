@@ -26,6 +26,7 @@ size_t MaxEnvelopeSize()
     static const size_t maxEnvelopeSize = [] {
         NProtoPrivate::TTabletRdmaResponse envelope;
         envelope.SetMethodId(Max<ui32>());
+        envelope.SetPayloadSize(Max<ui32>());
         return TProtoMessageSerializer::MessageByteSize(envelope, 0);
     }();
 
@@ -108,7 +109,8 @@ TResultOrError<ui32> ParseRdmaTabletResponse(
     const TClientRequest& request,
     ui32 status,
     size_t responseBytes,
-    google::protobuf::Message* response)
+    google::protobuf::Message* response,
+    TStringBuf* payload)
 {
     const TStringBuf buffer = request.ResponseBuffer.Head(responseBytes);
 
@@ -136,12 +138,24 @@ TResultOrError<ui32> ParseRdmaTabletResponse(
         static_cast<const NProtoPrivate::TTabletRdmaResponse*>(
             parsed.Proto.get());
 
-    if (!response->ParseFromArray(parsed.Data.data(), parsed.Data.size())) {
+    const size_t payloadSize = envelope->GetPayloadSize();
+    if (payloadSize > parsed.Data.size()) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "invalid payload size in RDMA response for"
+                             << " method " << envelope->GetMethodId());
+    }
+
+    const TStringBuf body = parsed.Data.Head(parsed.Data.size() - payloadSize);
+
+    if (!response->ParseFromArray(body.data(), body.size())) {
         return MakeError(
             E_ARGUMENT,
             TStringBuilder() << "malformed RDMA response body for method "
                              << envelope->GetMethodId());
     }
+
+    *payload = parsed.Data.Tail(body.size());
 
     return envelope->GetMethodId();
 }

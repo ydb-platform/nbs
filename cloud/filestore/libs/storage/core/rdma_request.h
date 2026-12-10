@@ -99,12 +99,14 @@ public:
         auto& context = static_cast<TContext&>(*req->Context);
 
         auto response = std::make_unique<TResponse>();
+        TStringBuf payload;
 
         auto [methodId, error] = ParseRdmaTabletResponse(
             *req,
             status,
             responseBytes,
-            &response->Record);
+            &response->Record,
+            &payload);
 
         if (!HasError(error) && methodId != TResponse::EventType) {
             error = MakeError(
@@ -113,6 +115,12 @@ public:
         }
 
         if (!HasError(error)) {
+            if (payload) {
+                // the response buffer is valid only until the request is freed
+                response->AddPayload(
+                    TRope(TRcBuf::Copy(payload.data(), payload.size())));
+            }
+
             Reply(context, NActors::TActorId(), std::move(response));
             return;
         }
@@ -272,13 +280,11 @@ template <typename TMethod>
 void SendTabletRequest(
     const NActors::TActorContext& ctx,
     const NCloud::NStorage::NRdma::IClientEndpointPtr& rdmaEndpoint,
-    bool skipRdma,
     std::unique_ptr<typename TMethod::TRequest> request,
     ui64 cookie,
     size_t maxRdmaResponseBytes)
 {
-    const bool useRdma = !skipRdma && rdmaEndpoint;
-    const bool sent = useRdma &&
+    const bool sent = rdmaEndpoint &&
                       SendRdmaTabletRequest<TMethod>(
                           ctx.ActorSystem(),
                           rdmaEndpoint,
@@ -289,7 +295,7 @@ void SendTabletRequest(
                               GetMaxRdmaTabletResponseBytes(*rdmaEndpoint)));
 
     if (!sent) {
-        if (useRdma) {
+        if (rdmaEndpoint) {
             DeepCopyIovecsToPayload(*request);
         }
 

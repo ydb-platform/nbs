@@ -538,7 +538,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
                 ->MethodIdToRequestCount[TEvService::EvReadDataRequest]);
     }
 
-    Y_UNIT_TEST(ShouldNotSendReadDataOverRdmaIfTabletReturnsPayload)
+    Y_UNIT_TEST(ShouldSendReadDataOverRdmaIfTabletReturnsPayload)
     {
         NProto::TStorageConfig storageConfig;
         storageConfig.SetExternalReadDataPayload(true);
@@ -546,14 +546,55 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
         TRdmaEnv env(storageConfig);
 
         const auto data = GenerateValidateData(DefaultBlockSize);
-        env.WriteData(0, data);
+        NProto::TReadDataResponse answer;
+        answer.SetLength(data.size());
+        env.Endpoint->SetResponse<TEvService::TReadDataMethod>(answer, data);
+        env.UpdateRdmaConnection(env.Endpoint);
 
+        // nothing was written: the data comes from the endpoint
+        UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
+
+        const TVector<TString> iovecs = {
+            TString(1000, 0),
+            TString(data.size() - 1000, 0)};
+        env.Service.ReadData(
+            env.Headers,
+            env.FileSystemId,
+            env.NodeId,
+            env.Handle,
+            0 /* offset */,
+            data.size(),
+            iovecs);
+        UNIT_ASSERT_VALUES_EQUAL(data, iovecs[0] + iovecs[1]);
+
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyReadRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvReadDataRequest]);
+    }
+
+    Y_UNIT_TEST(ShouldSendReadDataWithPayloadAgainIfResponseDoesNotFit)
+    {
+        NProto::TStorageConfig storageConfig;
+        storageConfig.SetExternalReadDataPayload(true);
+
+        TRdmaEnv env(storageConfig);
+
+        const auto data = GenerateValidateData(DefaultBlockSize);
+        NProto::TReadDataResponse answer;
+        answer.SetLength(data.size());
+        env.Endpoint->SetResponse<TEvService::TReadDataMethod>(answer, data);
+        env.Endpoint->MinResponseBufferSize = 3 * data.size();
         env.UpdateRdmaConnection(env.Endpoint);
 
         UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
 
-        UNIT_ASSERT_VALUES_EQUAL(1, env.ProxyReadRequests);
-        UNIT_ASSERT(env.Endpoint->MethodIdToRequestCount.empty());
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyReadRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvReadDataRequest]);
     }
 
     Y_UNIT_TEST(ShouldSendDescribeDataOverRdma)
