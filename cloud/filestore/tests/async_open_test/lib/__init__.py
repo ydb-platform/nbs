@@ -67,10 +67,12 @@ def get_confirm_create_handle_count():
         "cloud/filestore/tools/analytics/profile_tool/filestore-profile-tool")
     result = common.execute([
         "bash",
+        "-o",
+        "pipefail",
         "-c",
         (
             '"$1" dumpevents --profile-log "$2" --fs-id nfs_test '
-            "--request-name ConfirmCreateHandle | "
+            "--request-name ConfirmCreateHandle --skip-disk-space-check | "
             "awk '$5 == \"S_OK\" { count++ } END { print count + 0 }'"
         ),
         "--",
