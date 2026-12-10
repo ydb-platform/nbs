@@ -26,6 +26,10 @@
 
 #include <cloud/storage/core/libs/common/byte_range.h>
 
+#include <contrib/ydb/library/actors/core/event.h>
+
+#include <util/generic/deque.h>
+
 namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -80,6 +84,11 @@ struct TIndexTabletState::TImpl
     TSet<ui64> DeferredNodeDestructionIds;
     TSet<TString> PendingNodeCreateInShardNames;
     THashSet<TNodeRefKey, TNodeRefKeyHash> LockedNodeRefs;
+    THashMap<
+        TNodeRefKey,
+        TDeque<std::pair<THolder<NActors::IEventHandle>, TRequestInfoPtr>>,
+        TNodeRefKeyHash>
+        NodeRefWaiters;
     THashSet<ui64> OpLogEntryIds;
     THashMap<
         TInternalRequestId,

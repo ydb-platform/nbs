@@ -411,6 +411,29 @@ private:
         TRequestInfo& requestInfo,
         TRequestInfo::TCancelRoutine cancelRoutine);
 
+    void UnlockNodeRef(
+        const NActors::TActorContext& ctx,
+        const TNodeRefKey& key);
+    void ResendNextNodeRefWaiter(
+        const NActors::TActorContext& ctx,
+        const TNodeRefKey& key);
+
+    template <typename TEvent>
+    bool EnqueueNodeRefWaiter(
+        TNodeRefKey key,
+        const TAutoPtr<NActors::TEventHandle<TEvent>>& request,
+        TRequestInfoPtr requestInfo)
+    {
+        if (!Config->GetWaitForLockedNodeRefsEnabled()) {
+            return false;
+        }
+
+        TIndexTabletState::EnqueueNodeRefWaiter(
+            std::move(key),
+            THolder<NActors::IEventHandle>(request.Release()), requestInfo);
+        return true;
+    }
+
     template <typename TMethod>
     void AddInFlightRequest(TRequestInfo& requestInfo)
     {

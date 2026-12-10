@@ -678,7 +678,7 @@ void TIndexTabletActor::CompleteCreateHandle(
     // TIndexTabletActor::HandleNodeCreatedInShard, otherwise it should be
     // unlocked here.
     if (args.IsNodeRefLocked) {
-        UnlockNodeRef({args.NodeId, args.Name});
+        UnlockNodeRef(ctx, {args.NodeId, args.Name});
     }
 
     auto response =
