@@ -127,6 +127,10 @@ public:
             TMethod::Name << " request failed over RDMA: "
             << FormatError(error));
 
+        // We need MakeIndexTabletProxyServiceId here, because for
+        // ConfirmAddData and CancelAddData we have special cases where we need
+        // to distinguish tablet errors from transport and currently it
+        // identifies transport error by the MakeIndexTabletProxyServiceId
         Reply(
             context,
             MakeIndexTabletProxyServiceId(),
