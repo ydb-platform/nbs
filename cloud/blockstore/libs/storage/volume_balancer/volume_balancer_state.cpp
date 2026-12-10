@@ -163,7 +163,9 @@ void TVolumeBalancerState::UpdateVolumeInfo(
         if (info.LastSuccessfulPull + PullDelayResetTimespan <= now) {
             info.BackoffDelayProvider.Reset();
         }
-    } else if (!info.NextPullAttempt) {
+    } else if (!info.NextPullAttempt &&
+               info.PreemptionSource != NProto::SOURCE_NONE)
+    {
         info.NextPullAttempt =
             now + info.BackoffDelayProvider.GetDelayAndIncrease();
     }
@@ -502,8 +504,8 @@ bool TVolumeBalancerState::SuppessPushBasedOnLoad() const
     ui64 locallyBoundLoad = 0;
     ui64 hiveManagedLoad = 0;
 
-    for (const auto& [diskId, info]: Volumes) {
-        if (!info.Cost || VolumesInProgress.contains(diskId)) {
+    for (const auto& [_, info]: Volumes) {
+        if (!info.Cost) {
             continue;
         }
 

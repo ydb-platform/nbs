@@ -950,10 +950,15 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
              .Volumes = {local(0), hive(0)},
              .ExpectedPush = "local"},
 
-            {.Name = "Hive tablet in progress",
-             .Volumes = {local(39), hive(61)},
+            {.Name = "pending pull still contributes Hive-managed load",
+             .Volumes = {local(39), preempted(61)},
+             .VolumeInProgress = "preempted"},
+
+            {.Name = "pending push still contributes locally bound load",
+             .Volumes = {local(60, "releasing"), local(10), hive(30)},
              .ExpectedPush = "local",
-             .VolumeInProgress = "hive"},
+             .VolumeInProgress = "releasing",
+             .PreemptionType = NProto::PREEMPTION_MOVE_IO_COST_MOST_HEAVY},
 
             {.Name = "heaviest tablet is managed by Hive",
              .Volumes = {local(35), local(25, "second-local"), hive(40)},
