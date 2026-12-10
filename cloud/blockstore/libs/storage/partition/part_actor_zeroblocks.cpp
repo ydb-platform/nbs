@@ -297,9 +297,6 @@ void TPartitionActor::HandleZeroBlocks(
         return;
     }
 
-    // all small zero requests should be handled by TFreshBlocksWriter
-    STORAGE_VERIFY(!isFreshRequest, TWellKnownEntityTypes::TABLET, TabletID());
-
     SharedState->WriteAndZeroRequestsInProgress.fetch_add(1);
 
     LOG_TRACE(

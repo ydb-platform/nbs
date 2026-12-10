@@ -305,9 +305,6 @@ void TPartitionActor::WriteBlocks(
         return;
     }
 
-    // all small zero requests should be handled by TFreshBlocksWriter
-    STORAGE_VERIFY(!isFreshRequest, TWellKnownEntityTypes::TABLET, TabletID());
-
     // large writes could skip FreshBlocks table completely
     WriteMergedBlocks(ctx, std::move(requestInBuffer));
 }
