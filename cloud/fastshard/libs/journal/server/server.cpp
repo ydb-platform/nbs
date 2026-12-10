@@ -17,6 +17,7 @@
 #include <util/network/address.h>
 #include <util/stream/input.h>
 #include <util/stream/output.h>
+#include <util/string/builder.h>
 #include <util/system/error.h>
 
 #include <atomic>
@@ -75,10 +76,18 @@ private:
     }
 };
 
-void LogIOError(const TLog& Log, TStringBuf what, int error)
+NProto::TError MakeIOError(int error, const TStringBuf what)
 {
-    const ELogPriority priority = (error == ECANCELED ? TLOG_DEBUG : TLOG_ERR);
-    STORAGE_LOG(priority, what << ": " << LastSystemErrorText(error));
+    return MakeError(
+        error == ECANCELED ? E_CANCELLED : E_IO,
+        TStringBuilder() << what << ": " << LastSystemErrorText(error));
+}
+
+void LogIOError(const TLog& Log, TStringBuf what, const NProto::TError& error)
+{
+    const ELogPriority priority =
+        (error.GetCode() == E_CANCELLED ? TLOG_DEBUG : TLOG_ERR);
+    STORAGE_LOG(priority, what << ": " << FormatError(error));
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -242,8 +251,12 @@ private:
     void Send(TConnectionPtr conn);
     void OnExit(TConnectionPtr conn);
 
-    auto ReadDeviceProtocolRequest(IInputStream& io)
-        -> std::optional<NProto::TDeviceProtocolRequest>;
+    TResultOrError<NProto::TDeviceProtocolRequest> ReadDeviceProtocolRequest(
+        TConnectionIO& io);
+
+    NProto::TError SendDeviceProtocolResponse(
+        TConnectionIO& io,
+        NProto::TDeviceProtocolResponse response);
 
     void HandleRequest(
         NProto::TDeviceProtocolRequest& request,
@@ -432,16 +445,15 @@ void TServer::Receive(TConnectionPtr conn)
     try {
         TConnectionIO io(conn->Socket, RunningCont());
 
-        while (auto request = ReadDeviceProtocolRequest(io)) {
-            HandleRequest(*request, conn);
-        }
+        while (true) {
+            auto requestOrError = ReadDeviceProtocolRequest(io);
+            if (HasError(requestOrError)) {
+                LogIOError(Log, "Receive", requestOrError.GetError());
+                break;
+            }
 
-        if (const int error = io.GetError()) {
-            LogIOError(Log, "Receive", error);
-        } else {
-            STORAGE_DEBUG(
-                "connection closed by peer "
-                << PrintHostAndPort(*NAddr::GetPeerAddr(conn->Socket)));
+            auto request = requestOrError.ExtractResult();
+            HandleRequest(request, conn);
         }
     } catch (...) {
         STORAGE_ERROR("Receive: " << CurrentExceptionMessage());
@@ -458,21 +470,8 @@ void TServer::Send(TConnectionPtr conn)
 
         NProto::TDeviceProtocolResponse response;
         while (conn->DequeueResponse(&response)) {
-            TString payload;
-
-            const bool ok = response.SerializeToString(&payload);
-            Y_ABORT_UNLESS(ok);
-
-            const ui32 wireSize = HostToInet(static_cast<ui32>(payload.size()));
-
-            io.Write(&wireSize, sizeof(wireSize));
-            if (!payload.empty()) {
-                io.Write(payload.data(), payload.size());
-            }
-
-            io.Flush();
-
-            if (const int error = io.GetError()) {
+            auto error = SendDeviceProtocolResponse(io, std::move(response));
+            if (HasError(error)) {
                 LogIOError(Log, "Send", error);
                 break;
             }
@@ -483,6 +482,36 @@ void TServer::Send(TConnectionPtr conn)
 
     conn->OnSendStopped();
     OnExit(conn);
+}
+
+NProto::TError TServer::SendDeviceProtocolResponse(
+    TConnectionIO& io,
+    NProto::TDeviceProtocolResponse response)
+{
+    TString payload;
+
+    const bool ok = response.SerializeToString(&payload);
+    Y_ABORT_UNLESS(ok);
+
+    const ui32 wireSize = HostToInet(static_cast<ui32>(payload.size()));
+
+    io.Write(&wireSize, sizeof(wireSize));
+    if (!payload.empty()) {
+        io.Write(payload.data(), payload.size());
+    }
+
+    io.Flush();
+
+    //
+    // Check the error once, after all the writes:
+    // a write does nothing after the first error
+    //
+
+    if (int error = io.GetError()) {
+        return MakeIOError(error, "unable to write a response");
+    }
+
+    return {};
 }
 
 void TServer::OnExit(TConnectionPtr conn)
@@ -499,19 +528,25 @@ void TServer::OnExit(TConnectionPtr conn)
     std::erase(Connections, conn);
 }
 
-auto TServer::ReadDeviceProtocolRequest(IInputStream& io)
-    -> std::optional<NProto::TDeviceProtocolRequest>
+auto TServer::ReadDeviceProtocolRequest(TConnectionIO& io)
+    -> TResultOrError<NProto::TDeviceProtocolRequest>
 {
     ui32 wireSize = 0;
     const size_t headerSize = io.Load(&wireSize, sizeof(wireSize));
-    if (headerSize == 0) {
-        // The peer closed the connection
-        return std::nullopt;
+    if (int error = io.GetError()) {
+        return MakeIOError(error, "unable to read a request");
     }
 
-    Y_ENSURE(
-        headerSize == sizeof(wireSize),
-        "truncated request header: " << headerSize << " bytes");
+    if (headerSize == 0) {
+        return MakeError(E_CANCELLED, "connection closed by peer");
+    }
+
+    if (headerSize != sizeof(wireSize)) {
+        return MakeError(
+            E_IO,
+            TStringBuilder()
+                << "truncated request header: " << headerSize << " bytes");
+    }
 
     const ui32 size = InetToHost(wireSize);
 
@@ -519,10 +554,24 @@ auto TServer::ReadDeviceProtocolRequest(IInputStream& io)
 
     TString payload;
     payload.resize(size);
-    io.LoadOrFail(payload.Detach(), size);
+    const size_t realLen = io.Load(payload.Detach(), size);
+    if (int error = io.GetError()) {
+        return MakeIOError(error, "unable to read a request");
+    }
+
+    if (realLen != size) {
+        return MakeError(
+            E_IO,
+            TStringBuilder()
+                << "truncated request payload: " << realLen << " bytes");
+    }
 
     NProto::TDeviceProtocolRequest request;
-    Y_ENSURE(request.ParseFromString(payload));
+    if (!request.ParseFromString(payload)) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "failed to parse request of size " << size);
+    }
 
     return request;
 }
@@ -612,9 +661,7 @@ void TServer::ProcessRequest(
 
     future.Subscribe(
         [Log = Log, stopping = Stopping, conn, requestId](const auto& future)
-        {
-            ProcessResponse<TMethod>(Log, *stopping, conn, requestId, future);
-        });
+        { ProcessResponse<TMethod>(Log, *stopping, conn, requestId, future); });
 }
 
 template <typename TMethod>
