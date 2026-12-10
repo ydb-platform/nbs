@@ -59,7 +59,7 @@ bool TIndexTabletActor::AcceptRequestNoSession(
     // A request that comes over RDMA is sent on behalf of the client's pipe,
     // and it may reach the tablet after the pipe has disconnected. Some tablet
     // internals rely on the fact, that tablet will not receive events after
-    // pipe diconnection, so we check that pipe is not disconnected
+    // pipe disconnection, so we check that pipe is not disconnected
     //
 
     if (RdmaForwarderId && ev->Sender == RdmaForwarderId &&

@@ -54,6 +54,12 @@ ui64 GetFileSystemEventSourceId(ui64 tabletId)
     return tabletId;
 }
 
+TString GetLogTag(const TString& fileSystemId, ui64 tabletId)
+{
+    return TStringBuilder()
+        << "[f:" << fileSystemId << "][t:" << tabletId << "]";
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 template <typename TArgs, ui32 EventId>
@@ -379,10 +385,9 @@ void TIndexTabletProxyActor::RegisterRdmaPipeClient(
     }
 
     LOG_INFO(ctx, TFileStoreComponents::TABLET_PROXY,
-        "[f:%s] Register pipe %s to tablet %lu for RDMA",
-        conn.FileSystemId.c_str(),
-        ToString(conn.PipeServerId).c_str(),
-        conn.TabletId);
+        "%s Register pipe %s for RDMA",
+        GetLogTag(conn.FileSystemId, conn.TabletId).c_str(),
+        ToString(conn.PipeServerId).c_str());
 
     auto request =
         std::make_unique<TEvIndexTablet::TEvRegisterRdmaPipeClientRequest>();
@@ -414,9 +419,8 @@ void TIndexTabletProxyActor::ResetRdma(
 
     if (conn.RdmaEndpoint) {
         LOG_INFO(ctx, TFileStoreComponents::TABLET_PROXY,
-            "[f:%s] Stop RDMA endpoint for tablet %lu: the pipe is gone",
-            conn.FileSystemId.c_str(),
-            conn.TabletId);
+            "%s Stop RDMA endpoint: the pipe is gone",
+            GetLogTag(conn.FileSystemId, conn.TabletId).c_str());
 
         conn.RdmaEndpoint->Stop();
         conn.RdmaEndpoint.reset();
@@ -614,10 +618,9 @@ void TIndexTabletProxyActor::HandleRegisterRdmaPipeClientResponse(
 
     if (HasError(msg->GetError())) {
         LOG_WARN(ctx, TFileStoreComponents::TABLET_PROXY,
-            "[f:%s] Tablet %lu doesn't serve pipe %s over RDMA until the pipe"
+            "%s Tablet doesn't serve pipe %s over RDMA until the pipe"
             " reconnects: %s",
-            conn->FileSystemId.c_str(),
-            conn->TabletId,
+            GetLogTag(conn->FileSystemId, conn->TabletId).c_str(),
             ToString(conn->PipeServerId).c_str(),
             FormatError(msg->GetError()).c_str());
         return;
@@ -626,10 +629,9 @@ void TIndexTabletProxyActor::HandleRegisterRdmaPipeClientResponse(
     const auto& endpoint = msg->Record.GetEndpoint();
     if (!endpoint.GetHost() || !endpoint.GetPort()) {
         LOG_WARN(ctx, TFileStoreComponents::TABLET_PROXY,
-            "[f:%s] Tablet %lu returned no RDMA endpoint for pipe %s, no RDMA"
-            " until the pipe reconnects",
-            conn->FileSystemId.c_str(),
-            conn->TabletId,
+            "%s Tablet returned no RDMA endpoint for pipe %s, no RDMA until"
+            " the pipe reconnects",
+            GetLogTag(conn->FileSystemId, conn->TabletId).c_str(),
             ToString(conn->PipeServerId).c_str());
         return;
     }
@@ -640,8 +642,8 @@ void TIndexTabletProxyActor::HandleRegisterRdmaPipeClientResponse(
         std::make_shared<TRdmaConnectionHandler>(
             ctx.ActorSystem(),
             TStringBuilder()
-                << "[f:" << conn->FileSystemId << "][t:" << conn->TabletId
-                << "][" << endpoint.GetHost() << ":" << endpoint.GetPort()
+                << GetLogTag(conn->FileSystemId, conn->TabletId)
+                << "[" << endpoint.GetHost() << ":" << endpoint.GetPort()
                 << "]",
             RdmaCounters.ConnectedEndpoints,
             RdmaCounters.Disconnects),
@@ -649,22 +651,20 @@ void TIndexTabletProxyActor::HandleRegisterRdmaPipeClientResponse(
 
     if (HasError(error)) {
         LOG_WARN(ctx, TFileStoreComponents::TABLET_PROXY,
-            "[f:%s] Cannot start RDMA endpoint %s:%u for tablet %lu, no RDMA"
-            " until the pipe reconnects: %s",
-            conn->FileSystemId.c_str(),
+            "%s Cannot start RDMA endpoint %s:%u, no RDMA until the pipe"
+            " reconnects: %s",
+            GetLogTag(conn->FileSystemId, conn->TabletId).c_str(),
             endpoint.GetHost().c_str(),
             endpoint.GetPort(),
-            conn->TabletId,
             FormatError(error).c_str());
         return;
     }
 
     LOG_INFO(ctx, TFileStoreComponents::TABLET_PROXY,
-        "[f:%s] Started RDMA endpoint %s:%u for tablet %lu, pipe %s",
-        conn->FileSystemId.c_str(),
+        "%s Started RDMA endpoint %s:%u, pipe %s",
+        GetLogTag(conn->FileSystemId, conn->TabletId).c_str(),
         endpoint.GetHost().c_str(),
         endpoint.GetPort(),
-        conn->TabletId,
         ToString(conn->PipeServerId).c_str());
 
     conn->RdmaEndpoint = std::move(rdmaEndpoint);

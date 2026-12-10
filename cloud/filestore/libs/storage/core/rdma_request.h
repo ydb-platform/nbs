@@ -91,7 +91,10 @@ public:
                 TStringBuilder() << "unexpected response " << methodId);
         }
 
-        if (!HasError(error)) {
+        if (!HasError(error) || error.GetCode() == E_FS_THROTTLED) {
+            if (HasError(error)) {
+                response = std::make_unique<TResponse>(error);
+            }
             Reply(context, NActors::TActorId(), std::move(response));
             return;
         }
@@ -118,14 +121,6 @@ public:
 
                 context.Endpoint->Stop();
             }
-        }
-
-        if (error.GetCode() == E_FS_THROTTLED) {
-            Reply(
-                context,
-                NActors::TActorId(),
-                std::make_unique<TResponse>(error));
-            return;
         }
 
         LOG_WARN_S(*context.ActorSystem, TFileStoreComponents::RDMA,

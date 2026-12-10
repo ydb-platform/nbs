@@ -345,15 +345,19 @@ Y_UNIT_TEST_SUITE(TRdmaTabletTargetTest)
 
     Y_UNIT_TEST(ShouldReturnTabletRequestTimeout)
     {
-        // no timeout by default
         NProto::TRdmaConfig config;
         UNIT_ASSERT_VALUES_EQUAL(
-            TDuration::Zero(),
+            TDuration::Hours(24),
             GetRdmaTabletRequestTimeout(config));
 
         config.MutableTarget()->SetTabletRequestTimeout(30000);
         UNIT_ASSERT_VALUES_EQUAL(
             TDuration::Seconds(30),
+            GetRdmaTabletRequestTimeout(config));
+
+        config.MutableTarget()->SetTabletRequestTimeout(0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::Zero(),
             GetRdmaTabletRequestTimeout(config));
     }
 

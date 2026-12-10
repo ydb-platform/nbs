@@ -17,7 +17,7 @@ NCloud::NStorage::NRdma::IClientPtr CreateRdmaClient(
     auto clientConfig = NCloud::NStorage::NRdma::CreateClientConfigPtr(config);
     // Default behaviour as for PIPE transport
     if (!config.GetMaxResponseDelay()) {
-        clientConfig->MaxResponseDelay = TDuration::Zero();
+        clientConfig->MaxResponseDelay = TDuration::Hours(24);
     }
 
     return NCloud::NStorage::NRdma::CreateClient(

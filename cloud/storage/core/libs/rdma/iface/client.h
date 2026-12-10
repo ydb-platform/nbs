@@ -34,7 +34,6 @@ struct TClientConfig
     EWaitMode WaitMode = EWaitMode::Poll;
     ui32 PollerThreads = 1;
     TDuration MaxReconnectDelay = TDuration::Seconds(60);
-    // zero - the requests wait for their responses without a timeout
     TDuration MaxResponseDelay = TDuration::Seconds(60);
     TDuration AdaptiveWaitSleepDelay = TDuration::MilliSeconds(10);
     TDuration AdaptiveWaitSleepDuration = TDuration::MicroSeconds(100);

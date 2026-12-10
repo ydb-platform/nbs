@@ -2630,10 +2630,6 @@ private:
 
     void DropTimedOutRequests()
     {
-        if (!Config->MaxResponseDelay) {
-            return;
-        }
-
         auto endpoints = Endpoints.Get();
 
         for (const auto& endpoint: *endpoints) {
