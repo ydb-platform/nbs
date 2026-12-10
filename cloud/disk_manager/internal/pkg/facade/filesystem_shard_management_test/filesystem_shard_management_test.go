@@ -55,6 +55,8 @@ func checkShardTopology(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Cover Disk Manager to Filestore integration with throttled shard management
+// across create, resize, and delete.
 func TestCreateResizeDelete100To200ShardFilesystem(t *testing.T) {
 	ctx := testcommon.NewContext()
 	shardAllocationUnit, err := strconv.ParseInt(
