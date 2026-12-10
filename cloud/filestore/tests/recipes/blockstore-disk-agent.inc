@@ -21,6 +21,14 @@ IF (FASTSHARD_DA_DEVICE_SIZE)
         --device-size $FASTSHARD_DA_DEVICE_SIZE)
 ENDIF()
 
+IF (FASTSHARD_DA_RESTART_INTERVAL)
+    DEPENDS(
+        cloud/storage/core/tools/testing/unstable-process
+    )
+    SET_APPEND(BLOCKSTORE_DA_RECIPE_ARGS
+        --restart-interval $FASTSHARD_DA_RESTART_INTERVAL)
+ENDIF()
+
 # The recipe shares the ydb with service-kikimr.inc, the settings must match
 IF (OPENSOURCE)
     SET(YDB_ENABLE_EXTERNAL_DATA_CHANNEL yes)
