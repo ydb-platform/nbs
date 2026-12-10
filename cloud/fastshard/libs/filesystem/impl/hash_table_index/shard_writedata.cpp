@@ -147,7 +147,9 @@ THashTableIndexShardImpl::WriteData(
             storagePageClusterIdIt != storagePageClusterIdsToWrite.end());
         Y_ABORT_UNLESS(
             lcStoragePageClusterIdIt != lc.StoragePageClusterIds.end());
-        if (*storagePageClusterIdIt == InvalidStoragePageClusterId) {
+        const bool isNewPageCluster =
+            *storagePageClusterIdIt == InvalidStoragePageClusterId;
+        if (isNewPageCluster) {
             Y_ABORT_UNLESS(
                 newStoragePageClusterIdIt !=
                 newStoragePageClusterIds.end());
@@ -173,30 +175,39 @@ THashTableIndexShardImpl::WriteData(
         //
         // Writing this page cluster to storage.
         //
+        // The pages of a deallocated page cluster keep their content, so a
+        // newly allocated page cluster may contain the data of its previous
+        // owner. Such a page cluster is written as a whole: everything
+        // apart from the request data is zeroed.
+        //
 
         const ui64 firstPageInCluster =
             *storagePageClusterIdIt * PageClusterPageCount;
 
+        const ui64 pageClusterStart = pageClusterId * PageClusterSize;
         const ui64 pageClusterOffset = fileOffset % PageClusterSize;
         const ui32 pageNoOffsetInCluster = pageClusterOffset / PageSize;
-        ui32 pageNoInCluster = pageNoOffsetInCluster;
+        ui32 pageNoInCluster = isNewPageCluster ? 0 : pageNoOffsetInCluster;
         while (pageNoInCluster < PageClusterPageCount) {
             const ui64 storagePageNo = firstPageInCluster + pageNoInCluster;
             const ui64 pageStart =
-                RoundDown(fileOffset, PageSize) +
-                (pageNoInCluster - pageNoOffsetInCluster) * PageSize;
+                pageClusterStart + pageNoInCluster * PageSize;
             const ui64 pageEnd = pageStart + PageSize;
-            const bool isUnalignedHead =
-                pageNoInCluster == pageNoOffsetInCluster &&
-                pageStart != fileOffset;
-            const bool isUnalignedTail = pageEnd > endOffset;
+            const ui64 dataStart = Max(pageStart, fileOffset);
+            const ui64 dataEnd = Min(pageEnd, endOffset);
+            const ui64 toCopy = dataStart < dataEnd ? dataEnd - dataStart : 0;
 
-            if (pageStart >= endOffset) {
+            if (!toCopy && !isNewPageCluster) {
                 break;
             }
 
             TBuffer page;
-            if (isUnalignedHead || isUnalignedTail) {
+            if (toCopy == PageSize) {
+                page.Resize(PageSize);
+            } else if (isNewPageCluster) {
+                page.Resize(PageSize);
+                memset(page.Data(), 0, PageSize);
+            } else {
                 error = PageStore->ReadPageForUpdate(
                     writeContext.Lsn,
                     storagePageNo,
@@ -210,20 +221,14 @@ THashTableIndexShardImpl::WriteData(
                         FormatError(error).c_str());
                     break;
                 }
-            } else {
-                page.Resize(PageSize);
             }
 
-            const ui64 offsetInPage =
-                pageNoInCluster == pageNoOffsetInCluster
-                    ? fileOffset - pageStart
-                    : 0;
-            const ui64 toCopy =
-                Min(pageEnd, endOffset) - (pageStart + offsetInPage);
-            memcpy(
-                page.Data() + offsetInPage,
-                request.GetBuffer().data() + bufferOffset,
-                toCopy);
+            if (toCopy) {
+                memcpy(
+                    page.Data() + (dataStart - pageStart),
+                    request.GetBuffer().data() + bufferOffset,
+                    toCopy);
+            }
 
             error = PageStore->WritePage(
                 writeContext.Lsn,

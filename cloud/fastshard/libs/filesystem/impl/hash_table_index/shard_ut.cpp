@@ -1405,3 +1405,144 @@ TEST(HashTableIndexShardTest, DeallocatesPagesUponTruncate)
         // Cerr << "A: " << response.GetBuffer() << Endl;
     }
 }
+
+TEST(HashTableIndexShardTest, ZeroesReusedPageClustersUponAllocation)
+{
+    silk::Logger::setLevel(silk::LogLevel::DEBUG);
+
+    TStorageFixture fx;
+
+    auto shard = fx.Shard;
+    {
+        auto e = shard->Init().GetValueSync();
+        ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
+    }
+
+    const ui32 mode = 0644;
+    const ui64 uid = 111;
+    const ui64 gid = 222;
+
+    const ui32 createHandleFlags = ProtoFlag(TCreateHandleRequest::E_CREATE) |
+                                   ProtoFlag(TCreateHandleRequest::E_READ) |
+                                   ProtoFlag(TCreateHandleRequest::E_WRITE);
+
+    auto createHandle = [&](const TString& name) {
+        TCreateHandleRequest request;
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName(name);
+        request.SetFlags(createHandleFlags);
+        request.SetMode(mode);
+        request.SetUid(uid);
+        request.SetGid(gid);
+        auto response = shard->CreateHandle(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        EXPECT_TRUE(response.GetHandle() != 0);
+        return response.GetHandle();
+    };
+
+    auto write = [&](ui64 handle, ui64 offset, const TString& data) {
+        TWriteDataRequest request;
+        request.SetHandle(handle);
+        request.SetOffset(offset);
+        *request.MutableBuffer() = data;
+        auto response = shard->WriteData(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    };
+
+    auto usedPageCount = [&]() {
+        TFileSystemShardStats stats;
+        auto e = shard->CollectStats(&stats).GetValueSync();
+        EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
+        return stats.UsedPageCount;
+    };
+
+    const ui64 clusterSize = 32_KB;
+
+    //
+    // Filling 2 page clusters with data and releasing them. The released
+    // pages keep their content.
+    //
+
+    {
+        const TString file1 = "file1";
+        const ui64 handle = createHandle(file1);
+        write(handle, 0, GenerateValidateData(2 * clusterSize));
+        EXPECT_EQ(16ULL, usedPageCount());
+
+        {
+            TDestroyHandleRequest request;
+            request.SetHandle(handle);
+            auto response = shard->DestroyHandle(request).GetValueSync();
+            EXPECT_EQ(S_OK, response.GetError().GetCode())
+                << FormatError(response.GetError());
+        }
+
+        {
+            TUnlinkNodeRequest request;
+            request.SetNodeId(NFileSystem::RootNodeId);
+            request.SetName(file1);
+            auto response = shard->UnlinkNode(request).GetValueSync();
+            EXPECT_EQ(S_OK, response.GetError().GetCode())
+                << FormatError(response.GetError());
+        }
+
+        EXPECT_EQ(0ULL, usedPageCount());
+    }
+
+    //
+    // Small unaligned writes into another file reuse the released page
+    // clusters. Everything apart from the written ranges should be zeroed:
+    // both the rest of the partially written pages and the untouched pages.
+    //
+
+    const ui64 handle = createHandle("file2");
+
+    const ui64 offset1 = 5_KB;
+    const auto data1 = GenerateValidateData(1_KB, 7);
+    // crosses a page boundary, ends at the end of the page cluster
+    const ui64 offset2 = clusterSize + 22_KB;
+    const auto data2 = GenerateValidateData(10_KB, 13);
+
+    write(handle, offset1, data1);
+    write(handle, offset2, data2);
+    EXPECT_EQ(16ULL, usedPageCount());
+
+    TString expectedData(2 * clusterSize, 0);
+    memcpy(expectedData.begin() + offset1, data1.data(), data1.size());
+    memcpy(expectedData.begin() + offset2, data2.data(), data2.size());
+
+    {
+        TReadDataRequest request;
+        request.SetHandle(handle);
+        request.SetOffset(0);
+        request.SetLength(expectedData.size());
+        auto response = shard->ReadData(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        EXPECT_TRUE(expectedData == response.GetBuffer());
+    }
+
+    //
+    // Partial overwrites of the already allocated page clusters should keep
+    // the existing data.
+    //
+
+    const ui64 offset3 = 9_KB;
+    const auto data3 = GenerateValidateData(2_KB, 21);
+    write(handle, offset3, data3);
+    memcpy(expectedData.begin() + offset3, data3.data(), data3.size());
+    EXPECT_EQ(16ULL, usedPageCount());
+
+    {
+        TReadDataRequest request;
+        request.SetHandle(handle);
+        request.SetOffset(0);
+        request.SetLength(expectedData.size());
+        auto response = shard->ReadData(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        EXPECT_TRUE(expectedData == response.GetBuffer());
+    }
+}
