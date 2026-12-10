@@ -44,6 +44,9 @@ struct IJournal
     // Must be called on the executor thread.
     [[nodiscard]] virtual TResultOrError<ui64> Restore() = 0;
 
+    // Answers with an error the writes that wait for a gap in the chain.
+    virtual void Close() = 0;
+
     //
     // Device API
     //
