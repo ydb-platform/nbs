@@ -26,6 +26,7 @@ from contrib.ydb.public.api.protos.ydb_status_codes_pb2 import StatusIds
 import contrib.ydb.core.protos.blobstorage_config_pb2 as bs
 from contrib.ydb.tests.library.predicates.blobstorage import blobstorage_controller_has_started_on_some_node
 from contrib.ydb.tests.library.clients.kikimr_config_client import config_client_factory
+from contrib.ydb.tests.library.common.helpers import plain_or_under_sanitizer
 
 
 logger = logging.getLogger(__name__)
@@ -728,7 +729,7 @@ class KiKiMR(kikimr_cluster_interface.KiKiMRClusterInterface):
         self._bs_config_invoke(request)
 
     def _bs_config_invoke(self, request):
-        timeout = 240
+        timeout = plain_or_under_sanitizer(120, 240)
         sleep = 5
         retries, success = timeout / sleep, False
         while retries > 0 and not success:
@@ -781,7 +782,7 @@ class KiKiMR(kikimr_cluster_interface.KiKiMRClusterInterface):
         def predicate():
             return blobstorage_controller_has_started_on_some_node(monitors)
 
-        timeout_seconds = 240
+        timeout_seconds = plain_or_under_sanitizer(480, 960)
         bs_controller_started = wait_for(
             predicate=predicate, timeout_seconds=timeout_seconds, step_seconds=1.0, multiply=1.3
         )
