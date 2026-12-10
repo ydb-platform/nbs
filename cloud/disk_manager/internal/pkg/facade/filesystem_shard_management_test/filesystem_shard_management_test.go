@@ -78,25 +78,6 @@ func TestCreateResizeDelete100To200ShardFilesystem(t *testing.T) {
 		FilesystemId: filesystemID,
 	}
 
-	cleanupNeeded := true
-	defer func() {
-		if !cleanupNeeded {
-			return
-		}
-
-		operation, cleanupErr := client.DeleteFilesystem(
-			testcommon.GetRequestContext(t, ctx),
-			&disk_manager.DeleteFilesystemRequest{FilesystemId: fsID},
-		)
-		if cleanupErr == nil {
-			cleanupErr = internal_client.WaitOperation(ctx, client, operation.Id)
-		}
-
-		if cleanupErr != nil {
-			t.Errorf("filesystem cleanup failed: %v", cleanupErr)
-		}
-	}()
-
 	createSize := createShardCount * shardAllocationUnit
 	started := time.Now()
 	operation, err := client.CreateFilesystem(
@@ -175,5 +156,4 @@ func TestCreateResizeDelete100To200ShardFilesystem(t *testing.T) {
 		"expected filesystem to be absent, got %v",
 		err,
 	)
-	cleanupNeeded = false
 }
