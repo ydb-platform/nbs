@@ -92,7 +92,7 @@ public:
         }
 
         SILK_DEBUG("nrg write: %s", DebugMessage(request).c_str());
-        TInflightRequest op(State->RequestId++);
+        TInflightRequest op(State->RequestId++, link);
         if (auto error = State->InflightTracker.Add(op); HasError(error)) {
             return error;
         }
@@ -100,7 +100,7 @@ public:
         auto error = State->Proxies[0]->Write(op.Ctx, request);
         if (!HasError(error)) {
             State->QuorumLsn.advance(link.Lsn);
-            State->LowWatermarkLsn.advance(link.Lsn);
+            State->ConfirmedLsn.advance(link.Lsn);
         } else if (op.Ctx.Cancel.isSet()) {
             error = MakeError(E_REJECTED, "write cancelled");
         } else {
@@ -169,7 +169,7 @@ private:
 
         const ui64 lastLsn = State->Proxies[0]->GetLastAckedLsn();
         State->QuorumLsn.advance(lastLsn);
-        State->LowWatermarkLsn.advance(lastLsn);
+        State->ConfirmedLsn.advance(lastLsn);
 
         error = StartLowWatermarkLoop(State);
         if (HasError(error)) {
