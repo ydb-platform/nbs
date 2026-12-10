@@ -33,7 +33,8 @@ the device protocol:
 | `AdvanceWatermark` | the writer no longer needs the records up to and including this lsn - they may be flushed to the data device and dropped |
 | `WritePages` | write pages right to the data device, past the journal. The caller must not read or write the same pages at the same time |
 
-The page ranges of a single request must not intersect.
+The page ranges of a single request must not intersect. `WriteLogRecord` and
+`ReadPages` also require them to be sorted by page number.
 
 The device does not check which device a request is addressed to. The journal
 service (`cloud/fastshard/libs/journal/server`) finds the device by the
@@ -148,8 +149,8 @@ pages orphaned by a crash mid-write come back as free.
 
 ### Write
 
-1. Validate the request: the page groups must sit inside the data device and
-   must not intersect. A record at or below `LastIndexedLsn` is answered
+1. Validate the request: the page groups must sit inside the data device, be
+   sorted by page number and must not intersect. A record at or below `LastIndexedLsn` is answered
    `S_ALREADY`.
 2. Insert the record into the chain. A record overlapping one already held is
    rejected; an exact duplicate (a retry) gets the held record's future

@@ -219,6 +219,47 @@ TEST(PageStoreTest, ShouldOverwriteDirtyVersionAtSameLsn)
     ASSERT_EQ(0U, env.Storage->ReadCount);
 }
 
+TEST(PageStoreTest, ShouldKeepPageGroupsSortedAndMerged)
+{
+    TEnv env;
+
+    env.Write(1, 10, 'a');
+    env.Write(1, 4, 'b');
+    env.Write(1, 7, 'c');
+    env.Write(1, 20, 'd');
+
+    ASSERT_EQ(4U, env.LogRecord.size());
+    ASSERT_EQ(4U, env.LogRecord[0].FirstPageNo);
+    ASSERT_EQ(7U, env.LogRecord[1].FirstPageNo);
+    ASSERT_EQ(10U, env.LogRecord[2].FirstPageNo);
+    ASSERT_EQ(20U, env.LogRecord[3].FirstPageNo);
+
+    //
+    // Page 9 extends the group of page 10 backwards, page 5 extends the group
+    // of page 4, page 8 joins the groups of pages 7 and 9, page 6 joins the
+    // groups of pages 4 and 7.
+    //
+
+    env.Write(1, 9, 'e');
+    env.Write(1, 5, 'f');
+    env.Write(1, 8, 'g');
+    ASSERT_EQ(3U, env.LogRecord.size());
+
+    env.Write(1, 6, 'h');
+    env.Write(1, 7, 'i');
+
+    ASSERT_EQ(2U, env.LogRecord.size());
+    ASSERT_EQ(4U, env.LogRecord[0].FirstPageNo);
+    ASSERT_EQ(20U, env.LogRecord[1].FirstPageNo);
+    ASSERT_EQ(1U, env.LogRecord[1].Content.size());
+
+    const TString expected = "bfhigea";
+    ASSERT_EQ(expected.size(), env.LogRecord[0].Content.size());
+    for (ui64 i = 0; i < expected.size(); ++i) {
+        ASSERT_EQ(expected[i], env.LogRecord[0].Content[i].Data()[0]);
+    }
+}
+
 TEST(PageStoreTest, ShouldNotLoadPageWithDirtyVersionForUpdate)
 {
     TEnv env;

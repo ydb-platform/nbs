@@ -6,6 +6,7 @@
 #include <util/generic/scope.h>
 #include <util/string/builder.h>
 
+#include <algorithm>
 #include <mutex>
 
 namespace NCloud::NFastShard {
@@ -89,6 +90,56 @@ struct TPageVersions
         return Committed.Content;
     }
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Keeps the page groups sorted by page number and merges the adjacent ones.
+void AddPage(TVector<TPageGroup>& pageGroups, ui64 pageNo, const TBuffer& page)
+{
+    auto* next = std::upper_bound(
+        pageGroups.begin(),
+        pageGroups.end(),
+        pageNo,
+        [] (ui64 pageNo, const TPageGroup& pg) {
+            return pageNo < pg.FirstPageNo;
+        });
+
+    auto* prev = next == pageGroups.begin() ? pageGroups.end() : next - 1;
+    if (prev != pageGroups.end()) {
+        const ui64 prevEndPageNo = prev->FirstPageNo + prev->Content.size();
+        if (pageNo < prevEndPageNo) {
+            prev->Content[pageNo - prev->FirstPageNo] = page;
+            return;
+        }
+
+        if (pageNo > prevEndPageNo) {
+            prev = pageGroups.end();
+        }
+    }
+
+    const bool extendsNext =
+        next != pageGroups.end() && next->FirstPageNo == pageNo + 1;
+
+    if (prev != pageGroups.end()) {
+        prev->Content.push_back(page);
+        if (extendsNext) {
+            for (auto& content: next->Content) {
+                prev->Content.push_back(std::move(content));
+            }
+            pageGroups.erase(next);
+        }
+        return;
+    }
+
+    if (extendsNext) {
+        next->Content.insert(next->Content.begin(), page);
+        next->FirstPageNo = pageNo;
+        return;
+    }
+
+    auto* group = pageGroups.insert(next, {.FirstPageNo = pageNo});
+    group->Content.push_back(page);
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -469,37 +520,7 @@ NProto::TError TPageStore::WritePage(
         return error;
     }
 
-    //
-    // Linear search is ok because we don't expect to have more than a couple
-    // page groups in log-record.
-    //
-
-    bool found = false;
-
-    for (auto& pg: logRecord) {
-        const ui64 endPageNo = pg.FirstPageNo + pg.Content.size();
-        if (pg.FirstPageNo <= pageNo && endPageNo > pageNo) {
-            pg.Content[pageNo - pg.FirstPageNo] = page;
-            found = true;
-        }
-    }
-
-    if (!found) {
-        bool added = false;
-        if (logRecord.size()) {
-            const ui64 nextPageNo =
-                logRecord.back().FirstPageNo + logRecord.back().Content.size();
-            if (nextPageNo == pageNo) {
-                logRecord.back().Content.push_back(page);
-                added = true;
-            }
-        }
-
-        if (!added) {
-            logRecord.push_back(
-                {.FirstPageNo = pageNo, .Content = TVector<TBuffer>({page})});
-        }
-    }
+    AddPage(logRecord, pageNo, page);
 
     //
     // Updating page cache.
