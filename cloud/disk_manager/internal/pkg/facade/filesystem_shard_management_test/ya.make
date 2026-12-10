@@ -9,4 +9,10 @@ GO_XTEST_SRCS(
 
 SIZE(MEDIUM)
 
+REQUIREMENTS(
+    cpu:4
+    ram:16
+    disk_usage:200
+)
+
 END()

@@ -56,8 +56,8 @@ TasksConfig: <
     MaxRetriableErrorCount: 1000
     MaxPanicCount: 1
     HangingTaskTimeout: "24h"
-    InflightHangingTaskTimeout: "{inflight_hanging_task_timeout}"
-    StallingHangingTaskTimeout: "{stalling_hanging_task_timeout}"
+    InflightHangingTaskTimeout: "100s"
+    StallingHangingTaskTimeout: "30m"
 >
 {nfs_config}
 FilestoreCellsConfig: <
@@ -714,12 +714,6 @@ class DiskManagerLauncher:
                     cert_file=cert_file,
                     private_key_file=cert_key_file,
                     root_certs_file=root_certs_file,
-                    inflight_hanging_task_timeout=(
-                        "2h" if shard_management_request_timeout else "100s"
-                    ),
-                    stalling_hanging_task_timeout=(
-                        "2h" if shard_management_request_timeout else "30m"
-                    ),
                     nfs_config=NFS_CONFIG_TEMPLATE.format(
                         nfs_port=nfs_port,
                         nfs2_port=nfs2_port,
