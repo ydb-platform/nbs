@@ -1,5 +1,6 @@
 #pragma once
 
+#include <contrib/ydb/core/blobstorage/vdisk/common/blob_header_mode.h>
 #include "defs.h"
 #include <contrib/ydb/core/blobstorage/groupinfo/blobstorage_groupinfo.h>
 #include <contrib/ydb/core/blobstorage/vdisk/ingress/blobstorage_ingress_matrix.h>
@@ -35,6 +36,19 @@ namespace NKikimr {
 
     public:
         static const size_t HeaderSize = sizeof(ui32) + sizeof(ui8);
+
+        static ui32 GetBlobHeaderSize(EBlobHeaderMode blobHeaderMode) {
+            switch (blobHeaderMode) {
+                case EBlobHeaderMode::OLD_HEADER:
+                    return HeaderSize;
+
+                case EBlobHeaderMode::NO_HEADER:
+                    return 0;
+
+                case EBlobHeaderMode::XXH3_64BIT_HEADER:
+                    return sizeof(ui64);
+            }
+        }
 
         TDiskBlob() = default;
 
