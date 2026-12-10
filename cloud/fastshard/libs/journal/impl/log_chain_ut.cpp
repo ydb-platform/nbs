@@ -659,6 +659,33 @@ Y_UNIT_TEST_SUITE(TLogRecordChainTest)
         UNIT_ASSERT_VALUES_EQUAL(30, chain.GetNext(20)->Lsn);
     }
 
+    Y_UNIT_TEST(ShouldEraseReadyRecordsAboveChainedRun)
+    {
+        TLogRecordChain chain;
+        chain.InitLastErasedLsn(10);
+
+        InsertReady(chain, 10, 20);
+        chain.Insert(MakeRecord(20, 30));   // still being written
+        auto waiting = InsertReady(chain, 30, 40);
+        InsertReady(chain, 50, 60);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            (TVector<ui64>{40, 60}),
+            GetSortedLsns(chain.EraseUnchained()));
+
+        // the chain does not touch promises, the caller fails them
+        UNIT_ASSERT(!waiting->Promise.Initialized());
+
+        // nothing is left to erase
+        UNIT_ASSERT(chain.EraseUnchained().empty());
+
+        // the chained run and the record being written stay
+        UNIT_ASSERT_VALUES_EQUAL(20, chain.GetNext(10)->Lsn);
+        UNIT_ASSERT(chain.MarkAsReady(20));
+        UNIT_ASSERT_VALUES_EQUAL(30, chain.GetNext(20)->Lsn);
+        UNIT_ASSERT(chain.EraseUnchained().empty());
+    }
+
     Y_UNIT_TEST(ShouldRejectRecordAtOrBelowLastErasedLsn)
     {
         TLogRecordChain chain;

@@ -363,6 +363,7 @@ private:
     std::shared_ptr<TLsnBarrier> FlushedLsnBarrier =
         std::make_shared<TLsnBarrier>();
 
+    std::atomic<bool> Closed = false;
     std::atomic<bool> AdvancingLsnLowWatermark = false;
     std::atomic<ui64> LsnLowWatermark = 0;
 
@@ -378,6 +379,8 @@ public:
 
     // Restores the journal state and returns lsn of the last indexed record
     [[nodiscard]] TResultOrError<ui64> Restore() override;
+
+    void Close() override;
 
     [[nodiscard]] TFuture<NProto::TError> Write(
         TVector<TConstPageRangeView> ranges,
@@ -421,6 +424,8 @@ private:
     void FreePages(const TVector<TPageRangeRef>& locations, ui64 lsn);
 
     void IndexChainedRecords();
+
+    void RejectUnchainedRecords();
 
     // Reads the pages at |locations| of the data store into new buffers -
     // one buffer per page, in the order of the locations. Waits for the read.
@@ -773,6 +778,28 @@ void TJournal::OnWriteLogRecord(NProto::TError error, TLogRecord& record)
     //
 
     IndexChainedRecords();
+
+    //
+    // Reject the record if it still waits for a gap after the stop.
+    //
+
+    if (Closed.load()) {
+        RejectUnchainedRecords();
+    }
+}
+
+void TJournal::Close()
+{
+    Closed.store(true);
+
+    RejectUnchainedRecords();
+}
+
+void TJournal::RejectUnchainedRecords()
+{
+    for (const auto& record: LogRecordChain.EraseUnchained()) {
+        record->Promise.SetValue(MakeError(E_REJECTED, "journal is closed"));
+    }
 }
 
 TFuture<NProto::TError> TJournal::WriteLogRecord(
