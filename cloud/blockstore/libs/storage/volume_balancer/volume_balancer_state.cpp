@@ -469,8 +469,7 @@ bool TVolumeBalancerState::IsVolumePreemptibleToPush(
 
     return Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
            IsPreemptionEnabled(diskId, volume) && volume.IsLocal &&
-           isSuitableMediaKind &&
-           !VolumesInProgress.contains(diskId);
+           isSuitableMediaKind && !VolumesInProgress.contains(diskId);
 }
 
 bool TVolumeBalancerState::IsVolumePreemptibleToPull(
