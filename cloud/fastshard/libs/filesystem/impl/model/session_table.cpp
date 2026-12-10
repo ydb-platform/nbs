@@ -2,7 +2,35 @@
 
 #include <cloud/storage/core/libs/filesystem/error.h>
 
+#include <util/string/builder.h>
+
 namespace NCloud::NFastShard {
+
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+NProto::TError CheckSessionId(
+    const TSessionTableSlot& slot,
+    const TString& sessionId)
+{
+    const TStringBuf storedSessionId(
+        slot.SessionId,
+        strnlen(slot.SessionId, SessionIdCapacity));
+    if (storedSessionId != sessionId) {
+        const TStringBuf clientId(
+            slot.ClientId,
+            strnlen(slot.ClientId, ClientIdCapacity));
+        return MakeError(S_FALSE, TStringBuilder()
+            << "client " << TString(clientId).Quote()
+            << " has session " << TString(storedSessionId).Quote()
+            << ", not " << sessionId.Quote());
+    }
+
+    return {};
+}
+
+}   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -91,6 +119,7 @@ NProto::TError TSessionTable::Delete(
 
 NProto::TError TSessionTable::GetForLookup(
     const TString& clientId,
+    const TString& sessionId,
     TSessionTableSlot* slot) const
 {
     ui64 slotNo = 0;
@@ -99,11 +128,12 @@ NProto::TError TSessionTable::GetForLookup(
         return error;
     }
 
-    return {};
+    return CheckSessionId(*slot, sessionId);
 }
 
 NProto::TError TSessionTable::GetForUpdate(
     const TString& clientId,
+    const TString& sessionId,
     TWriteContext& writeContext,
     TSessionTableSlot* slot,
     ui64* slotNo) const
@@ -117,7 +147,7 @@ NProto::TError TSessionTable::GetForUpdate(
         return error;
     }
 
-    return {};
+    return CheckSessionId(*slot, sessionId);
 }
 
 [[nodiscard]] NProto::TError TSessionTable::CollectStats(

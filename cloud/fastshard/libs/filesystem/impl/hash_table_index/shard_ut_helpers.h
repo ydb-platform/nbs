@@ -1,0 +1,72 @@
+#pragma once
+
+#include <cloud/fastshard/libs/storage_group/storage_group.h>
+
+#include <cloud/storage/core/libs/common/error.h>
+
+#include <util/generic/buffer.h>
+#include <util/generic/vector.h>
+
+namespace NCloud::NFastShard {
+
+////////////////////////////////////////////////////////////////////////////////
+
+/**
+ * An error which is returned a limited number of times and then turns into
+ * S_OK.
+ */
+struct TInjectedError
+{
+    NCloud::NProto::TError E;
+    ui64 Ttl = 0;
+
+    /**
+     * Arms the error.
+     *
+     * @param e - The error to return.
+     * @param ttl - The number of calls which get the error.
+     */
+    void Set(NCloud::NProto::TError e, ui64 ttl);
+
+    /**
+     * Returns the armed error and decrements its ttl, or S_OK if the error
+     * isn't armed.
+     *
+     * @return - The error to return from the current call.
+     */
+    NCloud::NProto::TError Get();
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+/**
+ * A storage group which keeps the pages in memory, applies each log record
+ * at once and can fail reads and writes on demand.
+ */
+struct TInMemoryStorageGroup: IStorageGroup
+{
+    const ui64 PageSize;
+
+    TVector<TBuffer> Pages;
+    TInjectedError ReadError;
+    TInjectedError WriteError;
+    ui64 LastLsn = 0;
+    TVector<TLsnLink> WriteLinks;
+
+    TInMemoryStorageGroup(ui64 pageSize, ui64 pageCount);
+
+    TResultOrError<ui64> Init(ui64 generation) override;
+    void TearDown() override;
+
+    NCloud::NProto::TError WriteLogRecord(
+        NCloud::NProto::TDeviceRequestHeaders headers,
+        TVector<TPageGroup> pageGroups,
+        TLsnLink link) override;
+
+    NCloud::NProto::TError ReadPages(
+        NCloud::NProto::TDeviceRequestHeaders headers,
+        const TVector<TPageGroupRef>& pageGroupRefs,
+        TVector<TPageGroup>* pageGroups) override;
+};
+
+}   // namespace NCloud::NFastShard

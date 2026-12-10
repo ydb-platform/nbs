@@ -1,5 +1,6 @@
 #include <cloud/fastshard/libs/filesystem/iface/fs.h>
 #include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard.h>
+#include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard_ut_helpers.h>
 
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
@@ -29,110 +30,11 @@ constexpr size_t NodesPerGroup = 64;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-struct TTempError
-{
-    NCloud::NProto::TError E;
-    ui64 Ttl = 0;
-
-    void Set(NCloud::NProto::TError e, ui64 ttl)
-    {
-        E = std::move(e);
-        Ttl = ttl;
-    }
-
-    auto Get()
-    {
-        if (!Ttl) {
-            return MakeError(S_OK);
-        }
-
-        --Ttl;
-        return E;
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
-struct TTestStorageGroup: IStorageGroup
-{
-    //
-    // Deliberately not brace-initialized: TBuffer(size_t) is implicit, so
-    // {PageCount} would create a single buffer instead of PageCount empty
-    // pages.
-    //
-
-    TVector<TBuffer> Pages = TVector<TBuffer>(PageCount);
-    TTempError ReadError;
-    TTempError WriteError;
-    ui64 LastLsn = 0;
-    TVector<TLsnLink> WriteLinks;
-
-    TResultOrError<ui64> Init(ui64 generation) override
-    {
-        Y_UNUSED(generation);
-
-        return LastLsn;
-    }
-
-    void TearDown() override
-    {}
-
-    NCloud::NProto::TError WriteLogRecord(
-        NCloud::NProto::TDeviceRequestHeaders headers,
-        TVector<TPageGroup> pageGroups,
-        TLsnLink link) override
-    {
-        Y_UNUSED(headers);
-
-        auto e = WriteError.Get();
-        if (HasError(e)) {
-            return e;
-        }
-
-        WriteLinks.push_back(link);
-        for (auto& pg: pageGroups) {
-            for (ui64 i = 0; i < pg.Content.size(); ++i) {
-                Pages[pg.FirstPageNo + i] = std::move(pg.Content[i]);
-            }
-        }
-
-        return {};
-    }
-
-    NCloud::NProto::TError ReadPages(
-        NCloud::NProto::TDeviceRequestHeaders headers,
-        const TVector<TPageGroupRef>& pageGroupRefs,
-        TVector<TPageGroup>* pageGroups) override
-    {
-        Y_UNUSED(headers);
-
-        auto e = ReadError.Get();
-        if (HasError(e)) {
-            return e;
-        }
-
-        for (const auto& pgr: pageGroupRefs) {
-            auto& pg = pageGroups->emplace_back();
-            pg.FirstPageNo = pgr.FirstPageNo;
-            for (ui64 i = 0; i < pgr.PageCount; ++i) {
-                pg.Content.push_back(Pages[pgr.FirstPageNo + i]);
-                if (pg.Content.back().Empty()) {
-                    pg.Content.back().Fill(0, PageSize);
-                }
-            }
-        }
-
-        return {};
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
 struct TStorageFixture
 {
     NCloud::NProto::NFastShard::TPersistentFastShardConfig Config;
-    std::shared_ptr<TTestStorageGroup> Group =
-        std::make_shared<TTestStorageGroup>();
+    std::shared_ptr<TInMemoryStorageGroup> Group =
+        std::make_shared<TInMemoryStorageGroup>(PageSize, PageCount);
 
     TStorageFixture()
     {

@@ -1,5 +1,7 @@
 #include "shard_impl.h"
 
+#include <cloud/storage/core/libs/filesystem/error.h>
+
 namespace NCloud::NFastShard {
 
 namespace {
@@ -65,11 +67,30 @@ THashTableIndexShardImpl::CreateSessionInternal(
     ui64 slotNo = 0;
     error = Sessions.GetForUpdate(
         request.GetHeaders().GetClientId(),
+        request.GetHeaders().GetSessionId(),
         writeContext,
         &slot,
         &slotNo);
-    if (error.GetCode() == E_FS_NOENT) {
-        error = SuperBlock.AllocateSessionKey(writeContext, &slot.SessionKey);
+
+    //
+    // A client has at most one session in a shard. If the client already has
+    // a session with another id, the main tablet has created a new session
+    // for it, so the new session replaces the old one. It gets a new key
+    // since it's a different session.
+    //
+
+    const bool isNewClient = error.GetCode() == E_FS_NOENT;
+    const bool isNewSession = isNewClient || error.GetCode() == S_FALSE;
+    if (isNewSession) {
+        if (!isNewClient) {
+            SILK_INFO(
+                "[%s] CreateSessionInternal replacing the session: %s",
+                lc.Describe().c_str(),
+                error.GetMessage().c_str());
+        }
+
+        ui64 sessionKey = 0;
+        error = SuperBlock.AllocateSessionKey(writeContext, &sessionKey);
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),
@@ -78,10 +99,16 @@ THashTableIndexShardImpl::CreateSessionInternal(
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
         } else {
-            strncpy(
-                slot.ClientId,
-                request.GetHeaders().GetClientId().c_str(),
-                ClientIdCapacity - 1);
+            if (isNewClient) {
+                slot = {};
+                strncpy(
+                    slot.ClientId,
+                    request.GetHeaders().GetClientId().c_str(),
+                    ClientIdCapacity - 1);
+            }
+
+            slot.SessionKey = sessionKey;
+            memset(slot.SessionId, 0, SessionIdCapacity);
             strncpy(
                 slot.SessionId,
                 request.GetHeaders().GetSessionId().c_str(),
@@ -89,13 +116,16 @@ THashTableIndexShardImpl::CreateSessionInternal(
             slot.RestoreTs = Now();
             slot.Generation = 1;
 
-            error = Sessions.Put(slot, writeContext);
+            error = isNewClient
+                ? Sessions.Put(slot, writeContext)
+                : Sessions.Update(slot, slotNo, writeContext);
 
             if (HasError(error)) {
                 SILK_LOG(
                     LogLevel(error),
-                    "[%s] CreateSessionInternal::Sessions.Put error=%s",
+                    "[%s] CreateSessionInternal::Sessions.%s error=%s",
                     lc.Describe().c_str(),
+                    isNewClient ? "Put" : "Update",
                     FormatError(error).c_str());
             }
         }
@@ -186,9 +216,22 @@ THashTableIndexShardImpl::ResetSession(
     ui64 slotNo = 0;
     error = Sessions.GetForUpdate(
         request.GetHeaders().GetClientId(),
+        request.GetHeaders().GetSessionId(),
         writeContext,
         &slot,
         &slotNo);
+    if (error.GetCode() == E_FS_NOENT || error.GetCode() == S_FALSE) {
+        SILK_DEBUG(
+            "[%s] ResetSession::Sessions.GetForUpdate no such session: %s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        *response.MutableError() = NCloud::NFileSystem::ErrorInvalidSession(
+            request.GetHeaders().GetClientId(),
+            request.GetHeaders().GetSessionId(),
+            request.GetHeaders().GetSessionSeqNo());
+        return response;
+    }
+
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
@@ -272,6 +315,7 @@ THashTableIndexShardImpl::DestroySessionInternal(
     ui64 slotNo = 0;
     error = Sessions.GetForUpdate(
         request.GetHeaders().GetClientId(),
+        request.GetHeaders().GetSessionId(),
         writeContext,
         &slot,
         &slotNo);
@@ -284,6 +328,22 @@ THashTableIndexShardImpl::DestroySessionInternal(
         //
 
         *response.MutableError() = MakeError(S_ALREADY);
+        return response;
+    }
+
+    if (error.GetCode() == S_FALSE) {
+        //
+        // The client has another session: the requested one is already gone,
+        // e.g. this is a late destroy of a session which has been replaced.
+        // The tablet doesn't destroy anything for an unknown session id
+        // either.
+        //
+
+        SILK_DEBUG(
+            "[%s] DestroySessionInternal no such session: %s",
+            lc.Describe().c_str(),
+            error.GetMessage().c_str());
+        *response.MutableError() = MakeError(S_ALREADY, error.GetMessage());
         return response;
     }
 

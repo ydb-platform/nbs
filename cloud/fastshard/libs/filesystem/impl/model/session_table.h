@@ -64,11 +64,40 @@ public:
 
     NProto::TError Delete(const TString& clientId, TWriteContext& writeContext);
 
+    /**
+     * Finds the session of the client. A client has at most one session.
+     *
+     * @param clientId - Client id.
+     * @param sessionId - Session id which the caller expects the client to
+     *  have.
+     * @param slot - (out) The session of the client if it has one.
+     * @return - S_OK if the client has a session with the given id, S_FALSE
+     *  if the client has a session with another id, E_FS_NOENT if the
+     *  client has no session, an error if the lookup failed.
+     */
     NProto::TError GetForLookup(
         const TString& clientId,
+        const TString& sessionId,
         TSessionTableSlot* slot) const;
+
+    /**
+     * Same as GetForLookup but reads the session for an update within the
+     * given write context.
+     *
+     * @param clientId - Client id.
+     * @param sessionId - Session id which the caller expects the client to
+     *  have.
+     * @param writeContext - Write context of the update.
+     * @param slot - (out) The session of the client if it has one.
+     * @param slotNo - (out) The number of the slot which holds the session,
+     *  to be passed to Update.
+     * @return - S_OK if the client has a session with the given id, S_FALSE
+     *  if the client has a session with another id, E_FS_NOENT if the
+     *  client has no session, an error if the lookup failed.
+     */
     NProto::TError GetForUpdate(
         const TString& clientId,
+        const TString& sessionId,
         TWriteContext& writeContext,
         TSessionTableSlot* slot,
         ui64* slotNo) const;
