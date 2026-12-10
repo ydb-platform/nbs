@@ -108,10 +108,11 @@ struct TBootstrap
         request->SetOffset(offset);
         *request->MutableBuffer() = std::move(data);
 
-        auto future = State->AddWriteDataRequest(std::move(request));
+        auto future = State->TryAddWriteDataRequest(request);
+        UNIT_ASSERT(future);
 
-        return future.Apply([](const auto& result)
-                            { return !HasError(result.GetValue()); });
+        return future->Apply([](const auto& result)
+                             { return !HasError(result.GetValue()); });
     }
 
     auto AddAndGetError(ui64 nodeId, ui64 handle, ui64 offset, TString data)
@@ -123,10 +124,11 @@ struct TBootstrap
         request->SetOffset(offset);
         *request->MutableBuffer() = std::move(data);
 
-        auto future = State->AddWriteDataRequest(std::move(request));
+        auto future = State->TryAddWriteDataRequest(request);
+        UNIT_ASSERT(future);
 
-        return future.Apply([](const auto& result)
-                            { return result.GetValue().GetError(); });
+        return future->Apply([](const auto& result)
+                             { return result.GetValue().GetError(); });
     }
 
     bool Recreate()
@@ -541,7 +543,7 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         }
     };
 
-    Y_UNIT_TEST(ShouldNotWriteToCacheInDrainingMode)
+    Y_UNIT_TEST(ShouldPreserveWriteWhenDrainDeclinesAdmission)
     {
         TBootstrap b;
         UNIT_ASSERT(b.Add(1, 101, 0, "abc").GetValue());
@@ -549,9 +551,16 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         b.State->Drain();
         UNIT_ASSERT(!b.State->IsDrained());
 
-        auto write = b.AddAndGetError(1, 101, 3, "def");
-        UNIT_ASSERT(write.HasValue());
-        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, write.GetValue().GetCode());
+        auto request = std::make_shared<NProto::TWriteDataRequest>();
+        request->SetNodeId(1);
+        request->SetHandle(101);
+        request->SetOffset(3);
+        request->SetBuffer("def");
+        const auto* original = request.get();
+
+        UNIT_ASSERT(!b.State->TryAddWriteDataRequest(request));
+        UNIT_ASSERT_VALUES_EQUAL(original, request.get());
+        UNIT_ASSERT_VALUES_EQUAL("def", request->GetBuffer());
 
         b.State->FlushSucceeded(1, 1);
         UNIT_ASSERT(b.State->IsDrained());
@@ -1481,10 +1490,11 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         request->SetNodeId(2);
         request->SetHandle(202);
         request->SetBuffer("def");
-        auto future = b.State->AddWriteDataRequest(std::move(request));
-        b.ObserveCompletion(future);
+        auto future = b.State->TryAddWriteDataRequest(request);
+        UNIT_ASSERT(future);
+        b.ObserveCompletion(*future);
         b.State->FlushSucceeded(1, 1);
-        b.CheckCompletion(future, S_OK);
+        b.CheckCompletion(*future, S_OK);
     }
 
     Y_UNIT_TEST(ShouldDestroyFailedWriteOutsideLock)
@@ -1496,10 +1506,11 @@ Y_UNIT_TEST_SUITE(TWriteBackCacheStateTest)
         request->SetNodeId(2);
         request->SetHandle(202);
         request->SetBuffer("def");
-        auto future = b.State->AddWriteDataRequest(std::move(request));
-        b.ObserveCompletion(future);
+        auto future = b.State->TryAddWriteDataRequest(request);
+        UNIT_ASSERT(future);
+        b.ObserveCompletion(*future);
         b.State->FlushFailed(1, MakeError(E_FS_NOSPC, "No space left"));
-        b.CheckCompletion(future, E_FS_NOSPC);
+        b.CheckCompletion(*future, E_FS_NOSPC);
     }
 
     Y_UNIT_TEST(ShouldFailPendingRequestsOnFlushFailure)
