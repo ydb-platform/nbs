@@ -260,7 +260,6 @@ func createServices(
 			nfsFactory,
 			resourceStorage,
 			nil, // cellSelector
-			nil, // disabledZones
 		)
 }
 

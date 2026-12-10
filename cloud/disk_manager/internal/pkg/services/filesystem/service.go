@@ -75,7 +75,6 @@ type service struct {
 	factory         nfs.Factory
 	resourceStorage resources.Storage
 	cellSelector    cells.CellSelector
-	disabledZones   *common.DisabledZones
 }
 
 func (s *service) validateFilesystemZone(zoneID string) error {
@@ -253,10 +252,7 @@ func (s *service) DeleteFilesystem(
 	}
 
 	zoneID := req.FilesystemId.ZoneId
-	// Allow deletion in disabled zones even without an NFS backend configured.
-	// The deletion task skips backend deletion there and cleans up the
-	// filesystem's database records.
-	if len(zoneID) != 0 && !s.disabledZones.IsDisabled(zoneID) {
+	if len(zoneID) != 0 {
 		if err := s.validateFilesystemZone(zoneID); err != nil {
 			return "", err
 		}
@@ -388,7 +384,6 @@ func NewService(
 	factory nfs.Factory,
 	resourceStorage resources.Storage,
 	cellSelector cells.CellSelector,
-	disabledZones *common.DisabledZones,
 ) Service {
 
 	return &service{
@@ -397,6 +392,5 @@ func NewService(
 		factory:         factory,
 		resourceStorage: resourceStorage,
 		cellSelector:    cellSelector,
-		disabledZones:   disabledZones,
 	}
 }

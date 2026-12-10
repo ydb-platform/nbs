@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
 	nfs_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nfs/mocks"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/config"
 	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
 	task_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
@@ -78,7 +77,7 @@ func TestFilesystemServiceZoneValidation(t *testing.T) {
 }
 
 func TestDeleteFilesystemZoneExceptions(t *testing.T) {
-	for _, zone := range []string{"", "disabled"} {
+	for _, zone := range []string{""} {
 		t.Run("zone="+zone, func(t *testing.T) {
 			factory := nfs_mocks.NewFactoryMock()
 			scheduler := &task_mocks.SchedulerMock{}
@@ -91,9 +90,8 @@ func TestDeleteFilesystemZoneExceptions(t *testing.T) {
 				mock.Anything,
 			).Return("task", nil).Once()
 			s := &service{
-				factory:       factory,
-				scheduler:     scheduler,
-				disabledZones: common.NewDisabledZones([]string{"disabled"}),
+				factory:   factory,
+				scheduler: scheduler,
 			}
 			id, err := s.DeleteFilesystem(
 				context.Background(),
