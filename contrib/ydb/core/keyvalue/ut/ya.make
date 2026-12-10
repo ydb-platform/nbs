@@ -15,6 +15,7 @@ PEERDIR(
     library/cpp/regex/pcre
     library/cpp/svnversion
     contrib/ydb/core/testlib/default
+    contrib/ydb/core/util/actorsys_test
 )
 
 YQL_LAST_ABI_VERSION()

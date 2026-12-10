@@ -2,7 +2,6 @@
 #include "yaml_config_impl.h"
 
 #include <util/digest/sequence.h>
-#include <stack>
 
 template <>
 struct THash<NKikimr::NYamlConfig::TLabel> {
@@ -352,172 +351,31 @@ void RemoveTags(NFyaml::TDocument& doc) {
     }
 }
 
-void ApplySelectors(
-    NFyaml::TDocument& doc,
-    const TSet<TNamedLabel>& labels)
-{
-    if (!doc.Root()) {
-        return;
-    }
-
-    doc.Resolve();
-
-    auto rootMap = doc.Root().Map();
-
-    if (!rootMap.Has("config")) {
-        return;
-    }
-    if (!rootMap.Has("selector_config")) {
-        return;
-    }
-
-    auto config = rootMap.at("config");
-    auto selectorConfig = rootMap.at("selector_config").Sequence();
-
-    for (auto it = selectorConfig.begin(); it != selectorConfig.end(); ++it) {
-        auto selectorMap = it->Map();
-        auto desc = selectorMap.at("description").Scalar();
-        auto selectorNode = selectorMap.at("selector");
-        auto selector = ParseSelector(selectorNode);
-        if (Fit(selector, labels)) {
-            Apply(config, selectorMap.at("config"));
-        }
-    }
-}
-
-void DeepCopyTags(NFyaml::TNodeRef rootNode) {
-    std::stack<NFyaml::TNodeRef> nodes;
-
-    nodes.push(rootNode);
-
-    while (!nodes.empty()) {
-        auto node = nodes.top();
-        nodes.pop();
-
-        if (!node) {
-            continue;
-        }
-
-        // Reassign tag
-        if (auto tag = node.Tag(); tag) {
-            node.SetTag(*tag);
-        }
-
-        // Go deep
-        switch (node.Type()) {
-            case NFyaml::ENodeType::Mapping:
-                for (auto& pair : node.Map()) {
-                    nodes.push(pair.Value());
-                }
-                break;
-            case NFyaml::ENodeType::Sequence:
-                for (auto& item : node.Sequence()) {
-                    nodes.push(item);
-                }
-                break;
-            default:
-                break;
-        }
-    }
-}
-
-void SaveNodesTags(NFyaml::TNodeRef rootNode, TElementsTags& tags) {
-    std::stack<NFyaml::TNodeRef> nodes;
-
-    nodes.push(rootNode);
-
-    while (!nodes.empty()) {
-        auto node = nodes.top();
-        nodes.pop();
-
-        if (!node) {
-            continue;
-        }
-
-        // Save tag
-        if (auto tag = node.Tag(); tag) {
-            tags[node.Path()] = *tag;
-        }
-
-        // Go deep
-        switch (node.Type()) {
-            case NFyaml::ENodeType::Mapping:
-                for (auto& pair : node.Map()) {
-                    nodes.push(pair.Value());
-                }
-                break;
-            case NFyaml::ENodeType::Sequence:
-                for (auto& item : node.Sequence()) {
-                    // Sequence element's internals tags are non-functional
-                    // - never saved/restored (do not go deep).
-                    // Process sequence elements in-place
-                    if (auto tag = item.Tag(); tag) {
-                        tags[item.Path()] = *tag;
-                    }
-                }
-                break;
-            default:
-                break;
-        }
-    }
-}
-
-void RestoreNodesTags(NFyaml::TNodeRef rootNode, const TElementsTags& tags) {
-    std::stack<NFyaml::TNodeRef> nodes;
-
-    nodes.push(rootNode);
-
-    while (!nodes.empty()) {
-        auto node = nodes.top();
-        nodes.pop();
-
-        if (!node) {
-            continue;
-        }
-
-        // Restore tag
-        {
-            auto tag = tags.find(node.Path());
-            if (tag != tags.end()) {
-                node.SetTag(tag->second);
-            }
-        }
-
-        // Go deep
-        switch (node.Type()) {
-            case NFyaml::ENodeType::Mapping:
-                for (auto& pair : node.Map()) {
-                    nodes.push(pair.Value());
-                }
-                break;
-            case NFyaml::ENodeType::Sequence:
-                for (auto item : node.Sequence()) {
-                    // Sequence element's internals tags are non-functional
-                    // - never saved/restored (do not go deep).
-                    // Process sequence elements in-place
-                    auto tag = tags.find(item.Path());
-                    if (tag != tags.end()) {
-                        item.SetTag(tag->second);
-                    }
-                }
-                break;
-            default:
-                break;
-        }
-    }
-}
-
 TDocumentConfig Resolve(
     const NFyaml::TDocument& doc,
     const TSet<TNamedLabel>& labels)
 {
     TDocumentConfig res{doc.Clone(), NFyaml::TNodeRef{}};
-
-    ApplySelectors(res.first, labels);
-    RemoveTags(res.first);
+    res.first.Resolve();
 
     auto rootMap = res.first.Root().Map();
-    auto config = rootMap.Has("config") ? rootMap.at("config") : res.first.Root();
+    auto config = rootMap.at("config");
+    if (rootMap.Has("selector_config")) {
+        auto selectorConfig = rootMap.at("selector_config").Sequence();
+
+        for (auto it = selectorConfig.begin(); it != selectorConfig.end(); ++it) {
+            auto selectorMap = it->Map();
+            auto desc = selectorMap.at("description").Scalar();
+            auto selectorNode = selectorMap.at("selector");
+            auto selector = ParseSelector(selectorNode);
+            if (Fit(selector, labels)) {
+                Apply(config, selectorMap.at("config"));
+            }
+        }
+    }
+
+    RemoveTags(res.first);
+
     res.second = config;
 
     return res;
@@ -778,57 +636,7 @@ description: Implicit DatabaseConfig node
 selector: {}
 )"));
     auto node = databaseConfigRoot.Map()["config"].Copy(config);
-    DeepCopyTags(node.Ref());
-    selectors.at(selectors.size() - 1).Map().Append(config.Buildf("config"), node);
-}
-
-void ResolveDatabaseConfig(NFyaml::TDocument& doc, const TSet<TNamedLabel>& labels)
-{
-    auto rootMap = doc.Root().Map();
-
-    bool hasSelectors = rootMap.Has("selector_config");
-    bool hasAllowedLabels = rootMap.Has("allowed_labels");
-
-    if (!hasSelectors && !hasAllowedLabels) {
-        return;
-    }
-
-    auto removeSelectorsAndAllowedLabels =
-        [&]() {
-            if (hasSelectors) {
-                if (auto pair = rootMap.pair_at_opt("selector_config"); pair) {
-                    rootMap.Remove(pair);
-                }
-            }
-            if (hasAllowedLabels) {
-                if (auto pair = rootMap.pair_at_opt("allowed_labels"); pair) {
-                    rootMap.Remove(pair);
-                }
-            }
-        };
-
-    if (!rootMap.Has("config")) {
-        // No config section - just remove selectors and allowed_labels
-        removeSelectorsAndAllowedLabels();
-        return;
-    }
-    auto configNode = rootMap.at("config");
-
-    // Save existing nodes tags to restore them later
-    TElementsTags savedTags;
-    SaveNodesTags(configNode, savedTags);
-
-    // Resolve
-    ApplySelectors(doc, labels);
-
-    // Remove all tags
-    RemoveTags(doc);
-
-    // Remove selectors and allowed_labels
-    removeSelectorsAndAllowedLabels();
-
-    // Restore existed nodes tags
-    RestoreNodesTags(configNode, savedTags);
+    selectors.at(0).Map().Append(config.Buildf("config"), node);
 }
 
 ui64 GetVersion(const TString& config) {
@@ -1071,27 +879,6 @@ std::variant<TMainMetadata, TDatabaseMetadata, TError> GetGenericMetadata(const 
             .Error = e.what(),
         };
     }
-}
-
-TString UpgradeMainConfigVersion(const TString& config) {
-    auto metadata = GetMainMetadata(config);
-    Y_ENSURE(metadata.Version);
-    *metadata.Version = *metadata.Version + 1;
-    return ReplaceMetadata(config, metadata);
-}
-
-TString UpgradeStorageConfigVersion(const TString& config) {
-    auto metadata = GetStorageMetadata(config);
-    Y_ENSURE(metadata.Version);
-    *metadata.Version = *metadata.Version + 1;
-    return ReplaceMetadata(config, metadata);
-}
-
-TString UpgradeDatabaseConfigVersion(const TString& config) {
-    auto metadata = GetDatabaseMetadata(config);
-    Y_ENSURE(metadata.Version);
-    *metadata.Version = *metadata.Version + 1;
-    return ReplaceMetadata(config, metadata);
 }
 
 } // namespace NKikimr::NYamlConfig

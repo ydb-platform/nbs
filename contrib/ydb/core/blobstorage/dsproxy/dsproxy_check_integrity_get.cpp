@@ -13,7 +13,6 @@ class TBlobStorageGroupCheckIntegrityRequest : public TBlobStorageGroupRequestAc
     const TInstant Deadline;
     const NKikimrBlobStorage::EGetHandleClass GetHandleClass;
     const bool SingleLine;
-    const bool OmitDataInfoUnlessError;
 
     TGroupQuorumTracker QuorumTracker;
 
@@ -185,20 +184,15 @@ class TBlobStorageGroupCheckIntegrityRequest : public TBlobStorageGroupRequestAc
             PendingResult->DataStatus = TEvCheckIntegrityResult::DS_ERROR;
         }
 
-        const bool omitDataInfo = OmitDataInfoUnlessError
-            && PendingResult->PlacementStatus == TEvCheckIntegrityResult::PS_OK
-            && PendingResult->DataStatus == TEvCheckIntegrityResult::DS_OK;
-        if (!omitDataInfo) {
-            TStringStream str;
-            str << "Disks:" << separator;
-            for (ui32 diskIdx = 0; diskIdx < Info->Type.BlobSubgroupSize(); ++diskIdx) {
-                auto vDiskIdShort = Info->GetTopology().GetVDiskInSubgroup(diskIdx, Id.Hash());
-                str << diskIdx << ": " << Info->CreateVDiskID(vDiskIdShort) << separator;
-            }
-
-            PendingResult->DataInfo = str.Str();
-            PendingResult->DataInfo += partsState.DataInfo;
+        TStringStream str;
+        str << "Disks:" << separator;
+        for (ui32 diskIdx = 0; diskIdx < Info->Type.BlobSubgroupSize(); ++diskIdx) {
+            auto vDiskIdShort = Info->GetTopology().GetVDiskInSubgroup(diskIdx, Id.Hash());
+            str << diskIdx << ": " << Info->CreateVDiskID(vDiskIdShort) << separator;
         }
+
+        PendingResult->DataInfo = str.Str();
+        PendingResult->DataInfo += partsState.DataInfo;
 
         ReplyAndDie(NKikimrProto::OK);
     }
@@ -207,7 +201,7 @@ class TBlobStorageGroupCheckIntegrityRequest : public TBlobStorageGroupRequestAc
         ++*Mon->NodeMon->RestartCheckIntegrity;
 
         auto ev = std::make_unique<TEvBlobStorage::TEvCheckIntegrity>(
-            Id, Deadline, GetHandleClass, SingleLine, OmitDataInfoUnlessError);
+            Id, Deadline, GetHandleClass);
         ev->RestartCounter = counter;
         return ev;
     }
@@ -227,7 +221,6 @@ public:
         , Deadline(params.Common.Event->Deadline)
         , GetHandleClass(params.Common.Event->GetHandleClass)
         , SingleLine(params.Common.Event->SingleLine)
-        , OmitDataInfoUnlessError(params.Common.Event->OmitDataInfoUnlessError)
         , QuorumTracker(Info.Get())
     {}
 

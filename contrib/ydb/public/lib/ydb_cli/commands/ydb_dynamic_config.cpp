@@ -39,22 +39,19 @@ TString WrapStaticConfig(const TString& yaml) {
 }
 
 TCommandConfig::TCommandConfig(
-        bool useLegacyApi,
         TCommandFlagsOverrides commandFlagsOverrides,
         bool allowEmptyDatabase)
     : TClientCommandTree("config", {}, "Dynamic config")
     , CommandFlagsOverrides(commandFlagsOverrides)
 {
-    AddCommand(std::make_unique<TCommandConfigFetch>(useLegacyApi, allowEmptyDatabase));
-    AddCommand(std::make_unique<TCommandConfigReplace>(useLegacyApi, allowEmptyDatabase));
+    AddCommand(std::make_unique<TCommandConfigFetch>(allowEmptyDatabase));
+    AddCommand(std::make_unique<TCommandConfigReplace>(allowEmptyDatabase));
     AddCommand(std::make_unique<TCommandConfigResolve>());
     AddCommand(std::make_unique<TCommandGenerateDynamicConfig>(allowEmptyDatabase));
 }
 
-TCommandConfig::TCommandConfig(
-    bool useLegacyApi,
-    bool allowEmptyDatabase)
-    : TCommandConfig(useLegacyApi, TCommandFlagsOverrides{}, allowEmptyDatabase)
+TCommandConfig::TCommandConfig(bool allowEmptyDatabase)
+    : TCommandConfig(TCommandFlagsOverrides{}, allowEmptyDatabase)
 {}
 
 void TCommandConfig::PropagateFlags(const TCommandFlags& flags) {
@@ -73,11 +70,8 @@ void TCommandConfig::PropagateFlags(const TCommandFlags& flags) {
     }
 }
 
-TCommandConfigFetch::TCommandConfigFetch(
-        bool useLegacyApi,
-        bool allowEmptyDatabase)
+TCommandConfigFetch::TCommandConfigFetch(bool allowEmptyDatabase)
     : TYdbReadOnlyCommand("fetch", {"get", "dump"}, "Fetch main dynamic-config")
-    , UseLegacyApi(useLegacyApi)
     , AllowEmptyDatabase(allowEmptyDatabase)
 {
 }
@@ -112,16 +106,11 @@ int TCommandConfigFetch::Run(TConfig& config) {
     auto driver = std::make_unique<NYdb::TDriver>(CreateDriver(config));
     auto client = NYdb::NConfig::TConfigClient(*driver);
 
-    NYdb::NConfig::TFetchConfigResult result(TStatus(EStatus::CLIENT_CALL_UNIMPLEMENTED, {}), {});
-
-    if (!UseLegacyApi) {
-        NYdb::NConfig::TFetchAllConfigsSettings settings;
-        result = client.FetchAllConfigs(settings).GetValueSync();
-    }
+    NYdb::NConfig::TFetchAllConfigsSettings settings;
+    auto result = client.FetchAllConfigs(settings).GetValueSync();
 
     // if the new Config API is not supported, fallback to the old DynamicConfig API
     if (result.GetStatus() == EStatus::CLIENT_CALL_UNIMPLEMENTED || result.GetStatus() == EStatus::UNSUPPORTED) {
-        Cerr << "Warning: Fallback to DynamicConfig API" << Endl;
         auto client = NYdb::NDynamicConfig::TDynamicConfigClient(*driver);
         auto result = client.GetConfig().GetValueSync();
         NStatusHelpers::ThrowOnErrorOrPrintIssues(result);
@@ -155,7 +144,6 @@ int TCommandConfigFetch::Run(TConfig& config) {
     NStatusHelpers::ThrowOnErrorOrPrintIssues(result);
     TString clusterConfig;
     TString storageConfig;
-    TString databaseConfig;
 
     for (const auto& entry : result.GetConfigs()) {
         std::visit([&](auto&& arg) {
@@ -168,71 +156,25 @@ int TCommandConfigFetch::Run(TConfig& config) {
                 if (DedicatedStorageSection || !DedicatedClusterSection) {
                     storageConfig = entry.Config;
                 }
-            } else if constexpr (std::is_same_v<T, NYdb::NConfig::TDatabaseConfigIdentity>) {
-                databaseConfig = entry.Config;
             }
         }, entry.Identity);
     }
 
-    // TODO: rewrite it in proper way, without stdout and stderr confusion
     if (!clusterConfig.empty()) {
-        try {
-            clusterConfig = NYamlConfig::UpgradeMainConfigVersion(clusterConfig);
-        } catch(...) {
-            // it is better to return at least something
-            // because for user it is the only way to get config
-            // user will be unable to reupload this config without manual interaction
-            // and will get attention that something went horribly wrong
-            Cerr << "Unable to bump main config version, returning as-is" << Endl;
-        }
-        if (!storageConfig.empty() || !databaseConfig.empty() ||
-            DedicatedStorageSection)
-        {
+        if (!storageConfig.empty() || DedicatedStorageSection) {
             Cerr << "cluster config: " << Endl;
         }
         Cout << clusterConfig << Endl;
     }
 
     if (!storageConfig.empty()) {
-        try {
-            storageConfig = NYamlConfig::UpgradeStorageConfigVersion(storageConfig);
-        } catch(...) {
-            // it is better to return at least something
-            // because for user it is the only way to get config
-            // user will be unable to reupload this config without manual interaction
-            // and will get attention that something went horribly wrong
-            Cerr << "Unable to bump storage config version, returning as-is" << Endl;
-        }
-        if (!clusterConfig.empty() || !databaseConfig.empty() ||
-            DedicatedClusterSection)
-        {
+        if (!clusterConfig.empty() || DedicatedClusterSection) {
             Cerr << "storage config:" << Endl;
         }
         Cout << storageConfig << Endl;
     }
 
-    if (!databaseConfig.empty()) {
-        // NOTE: there is no native new-API path for per-database YAML config fetch yet —
-        // the request is routed through Console via the legacy API (see
-        // TFetchStorageConfigRequest::Bootstrap() in rpc_config.cpp).
-        // Console's contract for per-database YAML config replace is
-        // wire metadata.version == stored version, so the CLI must return the fetched
-        // body as-is. Bumping metadata.version here would break the next
-        // fetch | edit | replace round-trip — the user would have to manually fix
-        // the version before re-submitting. Once a native new-API path lands,
-        // this branch can mirror the cluster/storage branches and call
-        // UpgradeDatabaseConfigVersion.
-
-        if (!clusterConfig.empty() || !storageConfig.empty() ||
-            DedicatedStorageSection || DedicatedClusterSection)
-        {
-            Cerr << "database config:" << Endl;
-        }
-        Cout << databaseConfig << Endl;
-    }
-
-    if (clusterConfig.empty() && storageConfig.empty() && databaseConfig.empty())
-    {
+    if (clusterConfig.empty() && storageConfig.empty()) {
         Cerr << "No config returned." << Endl;
         return EXIT_FAILURE;
     }
@@ -240,11 +182,8 @@ int TCommandConfigFetch::Run(TConfig& config) {
     return EXIT_SUCCESS;
 }
 
-TCommandConfigReplace::TCommandConfigReplace(
-        bool useLegacyApi,
-        bool allowEmptyDatabase)
+TCommandConfigReplace::TCommandConfigReplace(bool allowEmptyDatabase)
     : TYdbCommand("replace", {}, "Replace dynamic config")
-    , UseLegacyApi(useLegacyApi)
     , IgnoreCheck(false)
     , AllowEmptyDatabase(allowEmptyDatabase)
 {
@@ -303,11 +242,7 @@ int TCommandConfigReplace::Run(TConfig& config) {
         settings.AllowUnknownFields();
     }
 
-    auto status = TStatus(EStatus::CLIENT_CALL_UNIMPLEMENTED, {});
-
-    if (!UseLegacyApi) {
-        status = client.ReplaceConfig(DynamicConfig, settings).GetValueSync();
-    }
+    auto status = client.ReplaceConfig(DynamicConfig, settings).GetValueSync();
 
     if (status.GetStatus() == EStatus::CLIENT_CALL_UNIMPLEMENTED || status.GetStatus() == EStatus::UNSUPPORTED) {
         Cerr << "Warning: Fallback to DynamicConfig API" << Endl;

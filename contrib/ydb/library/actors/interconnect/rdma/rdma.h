@@ -61,7 +61,7 @@ struct TRdmaRuntimeParams {
 
 // Wrapper for ibv Completion Queue
 // Hides logic to controll work request count
-// https://www.rdmamojo.com/2012/11/03/ibv_create_cq/ 
+// https://www.rdmamojo.com/2012/11/03/ibv_create_cq/
 class ICq : public std::enable_shared_from_this<ICq>{
     ICq() {};
     friend class TCqCommon;

@@ -111,7 +111,6 @@ class TLocalNodeRegistrar : public TActorBootstrapped<TLocalNodeRegistrar> {
     TDuration LastSendTabletMetricsDuration = {};
     constexpr static TDuration TABLET_METRICS_BATCH_INTERVAL = TDuration::MilliSeconds(5000);
     constexpr static TDuration UPDATE_SYSTEM_USAGE_INTERVAL = TDuration::MilliSeconds(1000);
-    constexpr static TDuration DRAIN_NODE_TIMEOUT = TDuration::MilliSeconds(15000);
     // running sums of the last reported CPU, Memory and Network over the tablets in OnlineTablets, updated
     // when a tablet reports or leaves so that exporting them costs nothing per send; see SubtractFromTabletMetricsSums
     ui64 TabletsCpuSum = 0;
@@ -936,8 +935,16 @@ class TLocalNodeRegistrar : public TActorBootstrapped<TLocalNodeRegistrar> {
         TEvTablet::TEvTabletDead *msg = ev->Get();
         const auto tabletId = msg->TabletID;
         const ui32 generation = msg->Generation;
-        LOG_DEBUG_S(ctx, NKikimrServices::LOCAL, "TLocalNodeRegistrar: Handle TEvTablet::TEvTabletDead tabletId:"
-                    << tabletId << " generation:" << generation << " reason:" << (ui32)msg->Reason);
+        // a poison pill is a requested stop and a demotion happens when a new instance takes over (e.g. on a tablet move),
+        // any other reason is a failure worth seeing in the node's log
+        const bool regularDeath = msg->Reason == TEvTablet::TEvTabletDead::ReasonPill
+            || msg->Reason == TEvTablet::TEvTabletDead::ReasonDemotedByStateStorage
+            || msg->Reason == TEvTablet::TEvTabletDead::ReasonDemotedByBlobStorage;
+        LOG_LOG_S(ctx, regularDeath ? NActors::NLog::PRI_DEBUG : NActors::NLog::PRI_NOTICE, NKikimrServices::LOCAL,
+            "Tablet is dead. nodeId: " << ctx.SelfID.NodeId() <<
+            " tabletId: " << tabletId <<
+            " generation: " << generation <<
+            " reason: " << msg->Reason);
 
         switch (msg->Reason) {
         case TEvTablet::TEvTabletDead::ReasonBootLocked:
@@ -1060,7 +1067,7 @@ class TLocalNodeRegistrar : public TActorBootstrapped<TLocalNodeRegistrar> {
             LastDrainRequest = ev->Get()->DrainProgress;
             UpdateEstimate();
             NTabletPipe::SendData(ctx, HivePipeClient, new TEvHive::TEvDrainNode(SelfId().NodeId()));
-            ctx.Schedule(DRAIN_NODE_TIMEOUT, new TEvPrivate::TEvLocalDrainTimeout());
+            ctx.Schedule(Config->DrainNodeTimeout, new TEvPrivate::TEvLocalDrainTimeout());
             ev->Get()->DrainProgress->OnReceive();
         } else {
             ev->Get()->DrainProgress->OnReceive();

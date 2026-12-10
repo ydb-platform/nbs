@@ -1,7 +1,7 @@
 PROTO_LIBRARY()
 
     PEERDIR(
-        contrib/proto/opentelemetry
+        contrib/libs/opentelemetry-proto
     )
 
     EXCLUDE_TAGS(
