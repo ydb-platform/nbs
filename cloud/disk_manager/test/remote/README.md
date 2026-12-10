@@ -1,6 +1,6 @@
 # Large filesystem remote test
 
-Add `LargeFilesystemTest` to the runner's `TestConfig` to execute one Create 5K shards → Resize 15K shards → Delete cycle. The presence of this section selects the large filesystem scenario. It does not run the regular disk suite or enter its 10-minute periodic loop. It rejects `PeriodicRunsEnabled: true` and nonempty `SkippedTests`.
+Add `LargeFilesystemTest` to the runner's `TestConfig` to execute one Create 5K shards → Resize 25K shards → Delete cycle. The presence of this section selects the large filesystem scenario. It does not run the regular disk suite or enter its 10-minute periodic loop. It rejects `PeriodicRunsEnabled: true` and nonempty `SkippedTests`.
 
 Add the following section to the runner's existing `TestConfig` textproto. Keep its required `ZoneID`, `ImageURL`, `ImageSize`, and `ImageCrc32` fields. Set `ZoneID` to the zone where the filesystem will be created.
 
@@ -8,7 +8,7 @@ Add the following section to the runner's existing `TestConfig` textproto. Keep 
 LargeFilesystemTest {
     FilesystemID: "<dedicated-fixed-id>"
     CreateShardCount: 5000
-    ResizeShardCount: 15000
+    ResizeShardCount: 25000
     ShardAllocationUnit: <active-filestore-shard-allocation-unit-in-bytes>
     ScenarioTimeout: "3h"
 }
@@ -18,7 +18,7 @@ LargeFilesystemTest {
 | --- | --- |
 | `FilesystemID` | A fixed ID reserved for this test in `ZoneID`. Use the same ID on later runs, after Disk Manager has cleared the previous filesystem metadata. |
 | `CreateShardCount` | Expected number of ordinary shards after Create. Set to 5000 for the first devlab run. |
-| `ResizeShardCount` | Expected number of ordinary shards after Resize. Set to 15000 for the first devlab run. |
+| `ResizeShardCount` | Expected number of ordinary shards after Resize. Set to 25000 for the first devlab run. |
 | `ShardAllocationUnit` | Logical filesystem bytes per shard. Set this to `TStorageConfig.ShardAllocationUnit` loaded by the Filestore server serving `ZoneID`. This is not the physical disk space used by a shard, and this test field does not change the server setting. |
 | `ScenarioTimeout` | Positive Go duration for the full Create → Resize → Delete scenario. Use `3h` for the first devlab run. Cleanup has a separate 90-minute deadline. |
 
