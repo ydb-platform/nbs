@@ -180,6 +180,7 @@ NProto::TError TSuperBlock::CollectStats(TFileSystemShardStats* stats) const
     memcpy(slotPtr, page.Data(), sizeof(slot));
     stats->LastNodeId = slot.LastNodeId;
     stats->LastHandleId = slot.LastHandleId;
+    stats->LastSessionKey = slot.LastSessionKey;
 
     return {};
 }
