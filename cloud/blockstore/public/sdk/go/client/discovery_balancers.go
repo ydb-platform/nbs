@@ -32,11 +32,11 @@ const (
 //     every balancer.
 //
 //   - With UseRand2Balancing it's the less loaded of two random available
-//     balancers (pickLessLoadedOfTwo), picked anew for every request.
-//     pingPeriodically runs in the background until close. It's the one to
-//     find out which balancers are available and how loaded they are: a
-//     discovery doesn't ping anybody. If no balancer is available, the chosen
-//     one is asked.
+//     balancers (pickLessLoadedOfTwo), picked anew for every request. Every
+//     balancer is pinged in the background until close (pingPeriodically):
+//     that's how we know which balancers are available and how loaded they
+//     are, so picking one doesn't take a ping. If no balancer is available,
+//     the chosen one is asked, and choosing it does ping them all.
 //
 //     Picking by load is for the NBS servers configured in such a way that
 //     DiscoverInstances returns only the server itself. There is no balancing
@@ -124,7 +124,7 @@ func (b *balancers) findClosest(ctx context.Context) (ClientIface, error) {
 	for _, balancer := range clients {
 		go func(balancer ClientIface) {
 			_, err := balancer.Ping(ctx, &protos.TPingRequest{})
-			pongs <- pong{balancer, err}
+			pongs <- pong{balancer: balancer, err: err}
 		}(balancer)
 	}
 
@@ -210,57 +210,61 @@ func (b *balancers) markUnavailable(balancer ClientIface) {
 	delete(b.loads, balancer)
 }
 
-// pingAll pings all balancers, each within rand2PingTimeout. Those that answer
-// are marked available, with the load (LastByteCount) they report; the others
-// are marked unavailable.
-func (b *balancers) pingAll(ctx context.Context) {
+// ping pings the balancer, within rand2PingTimeout. If it answers, it's marked
+// available, with the load (LastByteCount) it reports; otherwise it's marked
+// unavailable.
+func (b *balancers) ping(ctx context.Context, balancer ClientIface) {
 	ctx, cancel := context.WithTimeout(ctx, b.rand2PingTimeout)
 	defer cancel()
 
-	var wg sync.WaitGroup
-
-	for _, balancer := range b.all() {
-		wg.Add(1)
-		go func(balancer ClientIface) {
-			defer wg.Done()
-
-			resp, err := balancer.Ping(ctx, &protos.TPingRequest{})
-			if err != nil {
-				b.markUnavailable(balancer)
-				return
-			}
-
-			b.markAvailable(balancer, resp.GetLastByteCount())
-		}(balancer)
+	resp, err := balancer.Ping(ctx, &protos.TPingRequest{})
+	if err != nil {
+		b.markUnavailable(balancer)
+		return
 	}
 
-	wg.Wait()
+	b.markAvailable(balancer, resp.GetLastByteCount())
 }
 
-// pingPeriodically calls pingAll again and again, waiting rand2PingPeriod in
-// between, until ctx is cancelled.
-func (b *balancers) pingPeriodically(ctx context.Context) {
+// pingPeriodically pings the balancer again and again, waiting rand2PingPeriod
+// after each ping, until ctx is cancelled. Every balancer is pinged on its
+// own, so a slow one doesn't hold the others up.
+func (b *balancers) pingPeriodically(
+	ctx context.Context,
+	balancer ClientIface,
+) {
+
 	for ctx.Err() == nil {
-		b.pingAll(ctx)
+		b.ping(ctx, balancer)
+
+		pause := time.NewTimer(b.rand2PingPeriod)
 
 		select {
 		case <-ctx.Done():
-		case <-time.After(b.rand2PingPeriod):
+			pause.Stop()
+		case <-pause.C:
 		}
 	}
 }
 
 // pickLessLoadedOfTwo returns the less loaded of two random available
-// balancers. If only one balancer is available, it returns that one; if none
-// is, nil. It doesn't ping anybody: availability and loads are what
-// pingPeriodically has found out.
-func (b *balancers) pickLessLoadedOfTwo() ClientIface {
+// balancers, not counting those in except. If only one such balancer is
+// there, it returns that one; if none is, nil. It doesn't ping anybody:
+// availability and loads are what pingPeriodically has found out.
+func (b *balancers) pickLessLoadedOfTwo(
+	except map[ClientIface]bool,
+) ClientIface {
+
 	b.mutex.Lock()
 	defer b.mutex.Unlock()
 
 	var available []ClientIface
 
 	for _, balancer := range b.clients {
+		if except[balancer] {
+			continue
+		}
+
 		if _, ok := b.loads[balancer]; ok {
 			available = append(available, balancer)
 		}
@@ -315,11 +319,13 @@ func newBalancers(
 		ctx, cancel := context.WithCancel(context.Background())
 		b.stopPinging = cancel
 
-		b.pinging.Add(1)
-		go func() {
-			defer b.pinging.Done()
-			b.pingPeriodically(ctx)
-		}()
+		for _, balancer := range clients {
+			b.pinging.Add(1)
+			go func(balancer ClientIface) {
+				defer b.pinging.Done()
+				b.pingPeriodically(ctx, balancer)
+			}(balancer)
+		}
 	}
 
 	return b
@@ -355,6 +361,10 @@ func (b *balancers) close() error {
 // unavailable (until it answers a ping) and another one is picked. Otherwise,
 // or if no balancer is available, it's the chosen balancer. No balancer is
 // available until the first pings are answered.
+//
+// A balancer that has failed is not asked again for the same req, even if it
+// answers a ping in the meantime: with slow failures and frequent pings the
+// balancers would otherwise be asked in turn until ctx is over.
 func (b *balancers) discover(
 	ctx context.Context,
 	req *protos.TDiscoverInstancesRequest,
@@ -364,8 +374,10 @@ func (b *balancers) discover(
 		return b.discoverViaChosen(ctx, req)
 	}
 
+	failed := map[ClientIface]bool{}
+
 	for {
-		balancer := b.pickLessLoadedOfTwo()
+		balancer := b.pickLessLoadedOfTwo(failed)
 		if balancer == nil {
 			return b.discoverViaChosen(ctx, req)
 		}
@@ -392,5 +404,6 @@ func (b *balancers) discover(
 
 		b.logger.Debugf("balancer failed, picking another: %v", err)
 		b.markUnavailable(balancer)
+		failed[balancer] = true
 	}
 }

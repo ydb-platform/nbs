@@ -25,7 +25,8 @@ import (
 //     every Rand2PingPeriod, and the less loaded of two random ones among
 //     those that answered their last ping is asked. If it fails, another one
 //     is picked the same way. If no balancer is available, the chosen
-//     balancer is used as above. No balancer is pinged during a discovery.
+//     balancer is used as above: that's the only case when a discovery pings
+//     the balancers.
 //
 //  2. Main shot: try the instances in order until one succeeds or fails with
 //     a non-retriable error. If they all fail with retriable errors, wait
