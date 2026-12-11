@@ -753,6 +753,8 @@ void TCompactionActor::CompressBlobsIfNeeded()
             continue;
         }
         auto result = compressed.ExtractResult();
+        // CompressBlobIfNeeded should normally return valid metadata. The extra
+        // validation and fallback to the uncompressed blob are a safety check.
         if (auto error = ValidateCompressionMetadata(
                 BlockSize,
                 result.Info,
