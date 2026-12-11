@@ -133,6 +133,16 @@ struct TService final: TTestService
             std::move(callContext),
             std::move(request));
     }
+
+    TFuture<NProto::TUpdateLinkOnFollowerResponse> UpdateLinkOnFollower(
+        TCallContextPtr callContext,
+        std::shared_ptr<NProto::TUpdateLinkOnFollowerRequest> request) override
+    {
+        LastContext = callContext;
+        return TTestService::UpdateLinkOnFollower(
+            std::move(callContext),
+            std::move(request));
+    }
 };
 
 void CheckForwardedHeaders(
@@ -888,6 +898,109 @@ Y_UNIT_TEST_SUITE(TCellProxyTest)
             UNIT_ASSERT_VALUES_EQUAL(
                 connected ? E_TIMEOUT : E_INVALID_STATE,
                 env.Recv()->Get()->GetStatus());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldForwardTypedLinkUpdateAndPreserveError)
+    {
+        TEnv env;
+        env.Initialize();
+        auto context = MakeIntrusive<TCallContext>(ui64{123});
+        NProto::TUpdateLinkOnFollowerRequest record;
+        record.SetDiskId("follower");
+        record.SetLeaderDiskId("source");
+        record.SetLeaderCellId("cell-a");
+        record.SetFollowerCellId("cell-b");
+        record.SetLinkUUID("test-link");
+        record.SetAction(NProto::LINK_ACTION_CREATE);
+        auto* headers = record.MutableHeaders();
+        headers->SetRequestId(456);
+        headers->SetTraceId("caller-trace");
+        headers->SetCellId("wrong-cell");
+        headers->MutableInternal()->SetPeer("untrusted-peer");
+        auto error = MakeError(E_INVALID_STATE, "Follower rejected the update");
+        error.SetFlags(7);
+        env.Service->UpdateLinkOnFollowerHandler = [record, error](auto request)
+        {
+            auto expected = record;
+            expected.ClearHeaders();
+            auto actual = *request;
+            actual.ClearHeaders();
+            UNIT_ASSERT_VALUES_EQUAL(
+                expected.SerializeAsString(),
+                actual.SerializeAsString());
+            CheckForwardedHeaders(request->GetHeaders(), "cell-b");
+            UNIT_ASSERT_VALUES_EQUAL(456, request->GetHeaders().GetRequestId());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "caller-trace",
+                request->GetHeaders().GetTraceId());
+            NProto::TUpdateLinkOnFollowerResponse response;
+            *response.MutableError() = error;
+            return MakeFuture(std::move(response));
+        };
+
+        env.Send(new IEventHandle(
+            MakeCellProxyServiceId(),
+            env.Sender,
+            new TEvCellProxy::TEvUpdateLinkOnFollowerRequest(
+                context,
+                "cell-b",
+                std::move(record),
+                TDuration::Seconds(1)),
+            0,
+            42));
+        const auto response = env.GrabEdgeEventRethrow<
+            TEvCellProxy::TEvUpdateLinkOnFollowerResponse>(env.Sender);
+        UNIT_ASSERT_VALUES_EQUAL("cell-b", env.Manager->LastCellId);
+        UNIT_ASSERT(context == env.Service->LastContext);
+        UNIT_ASSERT_VALUES_EQUAL(42, response->Cookie);
+        UNIT_ASSERT_VALUES_EQUAL(
+            error.SerializeAsString(),
+            response->Get()->GetError().SerializeAsString());
+    }
+
+    Y_UNIT_TEST(ShouldValidateTypedLinkUpdateRequests)
+    {
+        struct TCase
+        {
+            bool Initialize;
+            TString CellId;
+            TString DiskId;
+            TDuration Timeout;
+            ui32 ExpectedStatus;
+        };
+
+        const auto timeout = TDuration::Seconds(1);
+        const auto excessiveTimeout =
+            TDuration::MilliSeconds(std::numeric_limits<ui32>::max()) +
+            TDuration::MilliSeconds(1);
+        for (const auto& test:
+             TVector<TCase>{
+                 {false, "cell-b", "follower", timeout, E_REJECTED},
+                 {true, "", "follower", timeout, E_ARGUMENT},
+                 {true, "cell-b", "", timeout, E_ARGUMENT},
+                 {true, "cell-b", "follower", TDuration::Zero(), E_ARGUMENT},
+                 {true, "cell-b", "follower", excessiveTimeout, E_ARGUMENT}})
+        {
+            TEnv env;
+            if (test.Initialize) {
+                env.Initialize();
+            }
+            NProto::TUpdateLinkOnFollowerRequest record;
+            record.SetDiskId(test.DiskId);
+            env.Send(new IEventHandle(
+                MakeCellProxyServiceId(),
+                env.Sender,
+                new TEvCellProxy::TEvUpdateLinkOnFollowerRequest(
+                    test.CellId,
+                    std::move(record),
+                    test.Timeout)));
+            const auto response = env.GrabEdgeEventRethrow<
+                TEvCellProxy::TEvUpdateLinkOnFollowerResponse>(env.Sender);
+            UNIT_ASSERT_VALUES_EQUAL(
+                test.ExpectedStatus,
+                response->Get()->GetStatus());
+            UNIT_ASSERT_VALUES_EQUAL(0, env.Manager->Requests);
         }
     }
 }

@@ -41,7 +41,6 @@ namespace NCloud::NBlockStore::NStorage {
     xxx(GracefulShutdown,                                          __VA_ARGS__)\
     xxx(LinkLeaderVolumeToFollower,                                __VA_ARGS__)\
     xxx(UnlinkLeaderVolumeFromFollower,                            __VA_ARGS__)\
-    xxx(UpdateLinkOnFollower,                                      __VA_ARGS__)\
     xxx(GetLinkStatus,                                             __VA_ARGS__)\
     xxx(CheckRange,                                                __VA_ARGS__)\
 
@@ -59,6 +58,7 @@ namespace NCloud::NBlockStore::NStorage {
     xxx(GetCheckpointStatus,  __VA_ARGS__)                                     \
     xxx(ReadBlocksLocal,      __VA_ARGS__)                                     \
     xxx(WriteBlocksLocal,     __VA_ARGS__)                                     \
+    xxx(UpdateLinkOnFollower, __VA_ARGS__)                                     \
 // BLOCKSTORE_VOLUME_REQUESTS_FWD_SERVICE
 
 // responses which are forwarded back via volume (volume has handlers for these)
@@ -389,8 +389,7 @@ struct TEvVolume
 
         EvScrubberCounters = EvBegin + 68,
 
-        EvUpdateLinkOnFollowerRequest = EvBegin + 69,
-        EvUpdateLinkOnFollowerResponse = EvBegin + 70,
+        // +69/+70 are reserved (former UpdateLinkOnFollower request/response).
 
         EvRetryAcquireReleaseDisk = EvBegin + 71,
 

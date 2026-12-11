@@ -133,6 +133,7 @@ TPermissionList GetRequestPermissions(EBlockStoreRequest requestType)
         case EBlockStoreRequest::DescribeDiskRegistryConfig:
         case EBlockStoreRequest::UpdateDiskRegistryConfig:
         case EBlockStoreRequest::UpdateVolumeThrottlingConfig:
+        case EBlockStoreRequest::UpdateLinkOnFollower:
             return TPermissionList().Flip();  // Require admin permissions.
 
         case EBlockStoreRequest::CreateVolumeLink:

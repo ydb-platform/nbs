@@ -1340,7 +1340,7 @@ STFUNC(TVolumeActor::StateZombie)
         IgnoreFunc(TEvVolumePrivate::TEvUpdateFollowerStateRequest);
         IgnoreFunc(TEvVolume::TEvLinkLeaderVolumeToFollowerRequest);
         IgnoreFunc(TEvVolume::TEvUnlinkLeaderVolumeFromFollowerRequest);
-        IgnoreFunc(TEvVolume::TEvUpdateLinkOnFollowerResponse);
+        IgnoreFunc(TEvService::TEvUpdateLinkOnFollowerResponse);
         IgnoreFunc(TEvVolume::TEvRetryAcquireReleaseDisk);
 
         IgnoreFunc(TEvPartitionCommonPrivate::TEvPartCountersCombined);

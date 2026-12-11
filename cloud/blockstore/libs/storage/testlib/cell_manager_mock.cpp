@@ -33,6 +33,14 @@ struct TExecuteActionMethod: TBlockStoreExecuteActionMethod
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TUpdateLinkOnFollowerMethod: TBlockStoreUpdateLinkOnFollowerMethod
+{
+    using TRequestEvent = TEvService::TEvUpdateLinkOnFollowerRequest;
+    using TResponseEvent = TEvService::TEvUpdateLinkOnFollowerResponse;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 template <typename TMethod>
 class TServiceRequestActor final
     : public TActorBootstrapped<TServiceRequestActor<TMethod>>
@@ -147,11 +155,18 @@ public:
                 std::move(request));
         }
 
+        if constexpr (
+            std::is_same_v<TMethod, TBlockStoreUpdateLinkOnFollowerMethod>)
+        {
+            return SendRequest<TUpdateLinkOnFollowerMethod>(
+                std::move(callContext),
+                std::move(request));
+        }
+
         return MakeFuture(
             ErrorResponse<typename TMethod::TResponse>(
                 E_NOT_IMPLEMENTED,
-                "Test cell transport supports only DescribeVolume and "
-                "ExecuteAction"));
+                "Test cell transport does not support this method"));
     }
 
 private:

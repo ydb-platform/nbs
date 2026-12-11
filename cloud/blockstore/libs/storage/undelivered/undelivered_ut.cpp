@@ -171,6 +171,18 @@ Y_UNIT_TEST_SUITE(TUndeliveredActorTest)
         auto statResponse = client.StatVolume();
         UNIT_ASSERT(statResponse->GetError().GetCode() == E_REJECTED);
     }
+
+    Y_UNIT_TEST(ShouldRejectUndeliveredLinkUpdate)
+    {
+        auto runtime = PrepareTestActorRuntime();
+        TUndeliveredClient client(*runtime);
+
+        client.SendRequest(
+            std::make_unique<TEvService::TEvUpdateLinkOnFollowerRequest>());
+        const auto response =
+            client.RecvResponse<TEvService::TEvUpdateLinkOnFollowerResponse>();
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NStorage

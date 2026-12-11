@@ -1862,6 +1862,97 @@ Y_UNIT_TEST_SUITE(TServerTest)
             UNIT_ASSERT_C(!HasError(response), response.GetError());
         }
     }
+
+    Y_UNIT_TEST(ShouldRoundTripFollowerLinkUpdatesOverGrpc)
+    {
+        NProto::TUpdateLinkOnFollowerRequest record;
+        record.SetDiskId("follower");
+        record.SetLeaderDiskId("source");
+        record.SetLeaderCellId("cell-a");
+        record.SetFollowerCellId("cell-b");
+        record.SetLinkUUID("test-link");
+        auto* headers = record.MutableHeaders();
+        headers->SetCellId("cell-b");
+        headers->SetExactDiskIdMatch(true);
+        headers->SetRequestId(123);
+        auto error =
+            MakeError(E_INVALID_STATE, "Follower rejected link removal");
+        error.SetFlags(7);
+
+        auto service = std::make_shared<TTestService>();
+        service->UpdateLinkOnFollowerHandler = [record, error](auto request)
+        {
+            UNIT_ASSERT(
+                request->GetAction() == NProto::LINK_ACTION_CREATE ||
+                request->GetAction() == NProto::LINK_ACTION_DESTROY);
+            auto expected = record;
+            expected.SetAction(request->GetAction());
+            expected.ClearHeaders();
+            auto actual = *request;
+            actual.ClearHeaders();
+            UNIT_ASSERT_VALUES_EQUAL(
+                expected.SerializeAsString(),
+                actual.SerializeAsString());
+            const auto& headers = request->GetHeaders();
+            UNIT_ASSERT_VALUES_EQUAL("cell-b", headers.GetCellId());
+            UNIT_ASSERT(headers.GetExactDiskIdMatch());
+            UNIT_ASSERT_VALUES_EQUAL(123, headers.GetRequestId());
+            UNIT_ASSERT_EQUAL(
+                NProto::SOURCE_INSECURE_CONTROL_CHANNEL,
+                headers.GetInternal().GetRequestSource());
+            UNIT_ASSERT(!headers.GetInternal().GetPeer().empty());
+            NProto::TUpdateLinkOnFollowerResponse response;
+            if (request->GetAction() == NProto::LINK_ACTION_DESTROY) {
+                *response.MutableError() = error;
+            }
+            return MakeFuture(std::move(response));
+        };
+
+        TPortManager portManager;
+        const auto port = portManager.GetPort();
+        const auto dataPort = portManager.GetPort();
+        TTestFactory testFactory;
+        auto server = testFactory.CreateServerBuilder()
+                          .SetPort(port)
+                          .SetDataPort(dataPort)
+                          .SetCellId("cell-b")
+                          .BuildServer(service);
+        auto client = testFactory.CreateClientBuilder()
+                          .SetPort(port)
+                          .SetDataPort(dataPort)
+                          .BuildClient();
+        server->Start();
+        client->Start();
+        Y_DEFER
+        {
+            client->Stop();
+            server->Stop();
+        };
+        auto endpoint = client->CreateEndpoint();
+        endpoint->Start();
+        Y_DEFER
+        {
+            endpoint->Stop();
+        };
+
+        for (const auto action:
+             {NProto::LINK_ACTION_CREATE, NProto::LINK_ACTION_DESTROY})
+        {
+            auto request =
+                std::make_shared<NProto::TUpdateLinkOnFollowerRequest>(record);
+            request->SetAction(action);
+            auto future = endpoint->UpdateLinkOnFollower(
+                MakeIntrusive<TCallContext>(ui64{123}),
+                std::move(request));
+            const auto& response = future.GetValue(TDuration::Seconds(5));
+            const auto expected = action == NProto::LINK_ACTION_DESTROY
+                                      ? error
+                                      : NProto::TError();
+            UNIT_ASSERT_VALUES_EQUAL(
+                expected.SerializeAsString(),
+                response.GetError().SerializeAsString());
+        }
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NServer
