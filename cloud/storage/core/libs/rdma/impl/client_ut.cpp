@@ -446,6 +446,46 @@ TEST(TRdmaClientTest, ShouldDetachFromPoller)
     }
 }
 
+TEST(TRdmaClientTest, ShouldDestroyConnectionsBeforeEventChannel)
+{
+    auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+    testContext->AllowConnect = true;
+
+    bool connectionDestroyed = false;
+    bool eventChannelDestroyed = false;
+    bool connectionDestroyedFirst = false;
+
+    testContext->DestroyConnection = [&](rdma_cm_id* id) {
+        Y_UNUSED(id);
+        connectionDestroyed = true;
+    };
+
+    testContext->DestroyEventChannel = [&] {
+        eventChannelDestroyed = true;
+        connectionDestroyedFirst = connectionDestroyed;
+    };
+
+    auto verbs = NVerbs::CreateTestVerbs(testContext);
+    auto monitoring = CreateMonitoringServiceStub();
+    auto clientConfig = std::make_shared<TClientConfig>();
+
+    auto logging =
+        CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
+
+    auto client = CreateTestClient(verbs, logging, monitoring, clientConfig);
+
+    client->Start();
+
+    auto endpoint = client->StartEndpoint("::", 10020).ExtractValueSync();
+
+    client->Stop();
+    ASSERT_FALSE(eventChannelDestroyed);
+
+    endpoint.reset();
+    ASSERT_TRUE(eventChannelDestroyed);
+    ASSERT_TRUE(connectionDestroyedFirst);
+}
+
 TEST(TRdmaClientTest, ShouldNotTriggerCompletionAfterFlushTimeout)
 {
     auto context = MakeIntrusive<NVerbs::TTestContext>();
