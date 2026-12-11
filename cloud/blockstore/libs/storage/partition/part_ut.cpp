@@ -18,6 +18,7 @@
 #include <cloud/blockstore/libs/storage/core/block_handler.h>
 #include <cloud/blockstore/libs/storage/core/compaction_options.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
+#include <cloud/blockstore/libs/storage/core/volume_model.h>
 #include <cloud/blockstore/libs/storage/model/channel_data_kind.h>
 #include <cloud/blockstore/libs/storage/partition/part.h>
 #include <cloud/blockstore/libs/storage/partition/part_events_private.h>
@@ -989,12 +990,22 @@ void InitTestActorRuntime(
     cps->Add()->SetDataKind(static_cast<ui32>(EChannelDataKind::Index));
 
     const ui32 freshChannelCount = partitionInfo.HasFreshChannel ? 1 : 0;
+    const auto poolKinds = GetPoolKinds(
+        *storageConfig,
+        partitionInfo.MediaKind,
+        partConfig.GetCloudId(),
+        partConfig.GetFolderId(),
+        partConfig.GetDiskId());
     for (ui32 i = 0; i < channelCount - DataChannelOffset - freshChannelCount;
          ++i)
     {
-        cps->Add()->SetDataKind(static_cast<ui32>(
+        auto* profile = cps->Add();
+        profile->SetDataKind(static_cast<ui32>(
             i < partitionInfo.MixedChannelCount ? EChannelDataKind::Mixed
                                                 : EChannelDataKind::Merged));
+        profile->SetPoolKind(
+            i < partitionInfo.MixedChannelCount ? poolKinds.Mixed
+                                                : poolKinds.Merged);
     }
 
     if (partitionInfo.HasFreshChannel) {

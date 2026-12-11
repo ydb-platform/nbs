@@ -601,6 +601,73 @@ Y_UNIT_TEST_SUITE(TPartitionDatabaseTest)
         });
     }
 
+    Y_UNIT_TEST(ShouldReadUnconfirmedBlobCompressionMetadata)
+    {
+        TTestExecutor executor;
+        executor.WriteTx([&](TPartitionDatabase db) { db.InitSchema(); });
+
+        NProto::TBlobCompressionInfo info;
+        info.SetCodec(NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE);
+        info.AddCompressedChunkSizes(123);
+        info.AddCompressedChunkSizes(45);
+        auto* chunks = info.MutableRegularChunks();
+        chunks->SetMaxUncompressedChunkSize(2 * DefaultBlockSize);
+        chunks->SetLastUncompressedChunkSize(DefaultBlockSize);
+        const TVector<TBlobCompressionMetadata> entries = {
+            TNotCompressedBlobMarker{},
+            std::move(info)};
+
+        TVector<TPartialBlobId> blobIds;
+        for (ui32 i = 0; i < entries.size(); ++i) {
+            executor.WriteTx(
+                [&](TPartitionDatabase db)
+                {
+                    const auto blobId = executor.MakeBlobId();
+                    blobIds.push_back(blobId);
+                    db.WriteUnconfirmedBlob(
+                        blobId,
+                        TBlobToConfirm(
+                            blobId.UniqueId(),
+                            TBlockRange32::WithLength(i * 128, 3),
+                            {},
+                            entries[i]));
+                });
+        }
+
+        executor.ReadTx(
+            [&](TPartitionDatabase db)
+            {
+                TCommitIdToBlobsToConfirm blobs;
+                UNIT_ASSERT(db.ReadUnconfirmedBlobs(blobs));
+                UNIT_ASSERT_VALUES_EQUAL(entries.size(), blobs.size());
+                for (ui32 i = 0; i < entries.size(); ++i) {
+                    const auto it = blobs.find(blobIds[i].CommitId());
+                    UNIT_ASSERT(it != blobs.end());
+                    UNIT_ASSERT_VALUES_EQUAL(1, it->second.size());
+                    const auto& blob = it->second.front();
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        blobIds[i].UniqueId(),
+                        blob.UniqueId);
+                    UNIT_ASSERT_VALUES_EQUAL(i * 128, blob.BlockRange.Start);
+                    UNIT_ASSERT_VALUES_EQUAL(3, blob.BlockRange.Size());
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        entries[i].index(),
+                        blob.CompressionMetadata.index());
+                    if (const auto* expected =
+                            std::get_if<NProto::TBlobCompressionInfo>(
+                                &entries[i]))
+                    {
+                        const auto& actual =
+                            std::get<NProto::TBlobCompressionInfo>(
+                                blob.CompressionMetadata);
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            expected->SerializeAsString(),
+                            actual.SerializeAsString());
+                    }
+                }
+            });
+    }
+
     Y_UNIT_TEST(ShouldReadMergedBlobCompressionMetadata)
     {
         TTestExecutor executor;
