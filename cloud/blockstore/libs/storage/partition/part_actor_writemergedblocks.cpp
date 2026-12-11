@@ -246,6 +246,8 @@ NProto::TError TWriteMergedBlocksActor::PrepareBlob(TWriteBlobRequest& request)
     // The blob ID still describes the original, uncompressed payload.
     const ui32 blockSize =
         request.BlobId.BlobSize() / request.WriteRange.Size();
+    // CompressBlobIfNeeded should normally return valid metadata. The extra
+    // validation and fallback to the uncompressed blob are a safety check.
     if (auto error = ValidateCompressionMetadata(
             blockSize,
             result.Info,
