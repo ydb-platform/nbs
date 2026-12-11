@@ -8,6 +8,8 @@
 #include <cloud/storage/core/libs/rdma/iface/protobuf.h>
 #include <cloud/storage/core/libs/rdma/iface/protocol.h>
 
+#include <contrib/ydb/library/actors/util/rope.h>
+
 #include <util/generic/ylimits.h>
 #include <util/string/builder.h>
 
@@ -37,16 +39,24 @@ size_t MaxEnvelopeSize()
 TResultOrError<TClientRequestPtr> AllocateRdmaTabletRequest(
     IClientEndpoint& endpoint,
     IClientRequestHandlerPtr handler,
-    const NProtoPrivate::TTabletRdmaRequest& envelope,
+    ui32 methodId,
     const google::protobuf::Message& request,
+    const TRope& payload,
     size_t maxResponseBytes)
 {
+    const size_t requestBytes = request.ByteSizeLong();
+    const size_t payloadBytes = payload.GetSize();
+
+    NProtoPrivate::TTabletRdmaRequest envelope;
+    envelope.SetMethodId(methodId);
+    envelope.SetPayloadSize(payloadBytes);
+
     auto [clientRequest, allocationError] = endpoint.AllocateRequest(
         std::move(handler),
-        nullptr,   // context
+        nullptr /* context */,
         TProtoMessageSerializer::MessageByteSize(
             envelope,
-            request.ByteSizeLong()),
+            requestBytes + payloadBytes),
         MaxEnvelopeSize() + maxResponseBytes);
 
     if (HasError(allocationError)) {
@@ -56,12 +66,25 @@ TResultOrError<TClientRequestPtr> AllocateRdmaTabletRequest(
     auto error = SafeExecute<NProto::TError>(
         [&]
         {
-            TProtoMessageSerializer::SerializeWithProtoData(
-                clientRequest->RequestBuffer,
-                TTabletRdmaProtocol::TabletRequest,
-                0,   // flags
-                envelope,
-                request);
+            const size_t offset =
+                TProtoMessageSerializer::SerializeWithDataLength(
+                    clientRequest->RequestBuffer,
+                    TTabletRdmaProtocol::TabletRequest,
+                    0 /* flags */,
+                    envelope,
+                    requestBytes + payloadBytes);
+
+            auto* body =
+                const_cast<char*>(clientRequest->RequestBuffer.data()) + offset;
+            auto* end = request.SerializeWithCachedSizesToArray(
+                reinterpret_cast<ui8*>(body));
+            Y_DEBUG_ABORT_UNLESS(
+                end == reinterpret_cast<ui8*>(body) + requestBytes);
+
+            TRopeUtils::Memcpy(
+                body + requestBytes,
+                payload.Begin(),
+                payloadBytes);
 
             return NProto::TError();
         });

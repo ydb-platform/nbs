@@ -102,6 +102,12 @@ struct TRdmaEnv
         Service.WriteData(Headers, FileSystemId, NodeId, Handle, offset, data);
     }
 
+    void WriteData(ui64 offset, const TVector<TString>& iovecs)
+    {
+        Service
+            .WriteData(Headers, FileSystemId, NodeId, Handle, offset, iovecs);
+    }
+
     TString ReadData(ui64 offset, ui64 length)
     {
         return Service
@@ -118,6 +124,18 @@ struct TRdmaEnv
             Handle,
             offset,
             data);
+        return Service.RecvWriteDataResponse()->GetError().GetCode();
+    }
+
+    ui32 GetWriteDataError(ui64 offset, const TVector<TString>& iovecs)
+    {
+        Service.SendWriteDataRequest(
+            Headers,
+            FileSystemId,
+            NodeId,
+            Handle,
+            offset,
+            iovecs);
         return Service.RecvWriteDataResponse()->GetError().GetCode();
     }
 
@@ -206,6 +224,112 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
 
         const auto data = GenerateValidateData(DefaultBlockSize);
         env.WriteData(0, data);
+
+        UNIT_ASSERT_VALUES_EQUAL(1, env.ProxyRequests);
+        UNIT_ASSERT(env.Endpoint->MethodIdToRequestCount.empty());
+        UNIT_ASSERT_VALUES_EQUAL(data, env.ReadData(0, data.size()));
+    }
+
+    Y_UNIT_TEST(ShouldSendWriteDataAsPayloadOverRdmaIfExternalPayloadIsEnabled)
+    {
+        NProto::TStorageConfig storageConfig;
+        storageConfig.SetExternalWriteDataPayloadEnabled(true);
+
+        TRdmaEnv env(storageConfig);
+        env.UpdateRdmaConnection(env.Endpoint);
+
+        const auto data = GenerateValidateData(DefaultBlockSize);
+
+        auto checkRequest = [&] (ui32 requestCount) {
+            UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyRequests);
+            UNIT_ASSERT_VALUES_EQUAL(
+                requestCount,
+                env.Endpoint
+                    ->MethodIdToRequestCount[TEvService::EvWriteDataRequest]);
+
+            NProto::TWriteDataRequest request;
+            UNIT_ASSERT(request.ParseFromString(
+                env.Endpoint
+                    ->MethodIdToRequestBody[TEvService::EvWriteDataRequest]));
+            UNIT_ASSERT_VALUES_EQUAL(env.Handle, request.GetHandle());
+            UNIT_ASSERT_VALUES_EQUAL(0, request.IovecsSize());
+            UNIT_ASSERT_VALUES_EQUAL("", request.GetBuffer());
+            UNIT_ASSERT_VALUES_EQUAL(
+                data,
+                env.Endpoint->MethodIdToRequestPayload
+                    [TEvService::EvWriteDataRequest]);
+        };
+
+        env.WriteData(
+            0,
+            TVector<TString>{data.substr(0, 1000), data.substr(1000)});
+        checkRequest(1);
+
+        env.Endpoint->MethodIdToRequestPayload.clear();
+
+        env.WriteData(0, data);
+        checkRequest(2);
+    }
+
+    Y_UNIT_TEST(ShouldSendWriteDataIovecsInRecordOverRdmaIfExternalPayloadIsDisabled)
+    {
+        TRdmaEnv env;
+        env.UpdateRdmaConnection(env.Endpoint);
+
+        const auto data = GenerateValidateData(DefaultBlockSize);
+        env.WriteData(
+            0,
+            TVector<TString>{data.substr(0, 1000), data.substr(1000)});
+
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyRequests);
+
+        NProto::TWriteDataRequest request;
+        UNIT_ASSERT(request.ParseFromString(
+            env.Endpoint
+                ->MethodIdToRequestBody[TEvService::EvWriteDataRequest]));
+        UNIT_ASSERT_VALUES_EQUAL(0, request.IovecsSize());
+        UNIT_ASSERT_VALUES_EQUAL(data, request.GetBuffer());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "",
+            env.Endpoint
+                ->MethodIdToRequestPayload[TEvService::EvWriteDataRequest]);
+    }
+
+    Y_UNIT_TEST(ShouldRejectWriteDataWithPayloadIfRdmaRequestFails)
+    {
+        NProto::TStorageConfig storageConfig;
+        storageConfig.SetExternalWriteDataPayloadEnabled(true);
+
+        TRdmaEnv env(storageConfig);
+        env.Endpoint->Failing = true;
+        env.UpdateRdmaConnection(env.Endpoint);
+
+        const auto data = GenerateValidateData(DefaultBlockSize);
+        const TVector<TString> iovecs{data.substr(0, 1000), data.substr(1000)};
+        UNIT_ASSERT_VALUES_EQUAL(
+            static_cast<ui32>(E_REJECTED),
+            env.GetWriteDataError(0, iovecs));
+
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvWriteDataRequest]);
+    }
+
+    Y_UNIT_TEST(ShouldSendWriteDataIovecsThroughTabletProxyIfRdmaIsUnavailable)
+    {
+        NProto::TStorageConfig storageConfig;
+        storageConfig.SetExternalWriteDataPayloadEnabled(true);
+
+        TRdmaEnv env(storageConfig);
+        env.Endpoint->Unavailable = true;
+        env.UpdateRdmaConnection(env.Endpoint);
+
+        const auto data = GenerateValidateData(DefaultBlockSize);
+        env.WriteData(
+            0,
+            TVector<TString>{data.substr(0, 1000), data.substr(1000)});
 
         UNIT_ASSERT_VALUES_EQUAL(1, env.ProxyRequests);
         UNIT_ASSERT(env.Endpoint->MethodIdToRequestCount.empty());
@@ -317,6 +441,38 @@ Y_UNIT_TEST_SUITE(TStorageServiceRdmaTest)
             env.Endpoint
                 ->MethodIdToResponseBufferSize[TEvService::EvWriteDataRequest],
             4 * 4_KB);
+    }
+
+    Y_UNIT_TEST(ShouldSendWriteDataWithPayloadAgainIfResponseDoesNotFit)
+    {
+        NProto::TStorageConfig storageConfig;
+        storageConfig.SetExternalWriteDataPayloadEnabled(true);
+
+        TRdmaEnv env(storageConfig);
+        env.Endpoint->MinResponseBufferSize = 3 * 4_KB;
+        env.UpdateRdmaConnection(env.Endpoint);
+
+        const auto data = GenerateValidateData(DefaultBlockSize);
+        env.WriteData(
+            0,
+            TVector<TString>{data.substr(0, 1000), data.substr(1000)});
+
+        UNIT_ASSERT_VALUES_EQUAL(0, env.ProxyRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            env.Endpoint
+                ->MethodIdToRequestCount[TEvService::EvWriteDataRequest]);
+
+        // the last request carries the data as the first one does
+        NProto::TWriteDataRequest request;
+        UNIT_ASSERT(request.ParseFromString(
+            env.Endpoint
+                ->MethodIdToRequestBody[TEvService::EvWriteDataRequest]));
+        UNIT_ASSERT_VALUES_EQUAL("", request.GetBuffer());
+        UNIT_ASSERT_VALUES_EQUAL(
+            data,
+            env.Endpoint
+                ->MethodIdToRequestPayload[TEvService::EvWriteDataRequest]);
     }
 
     Y_UNIT_TEST(ShouldSendReadDataAgainWithLargestRdmaBuffer)

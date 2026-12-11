@@ -36,6 +36,7 @@ struct TTestRequestHandler final
     ui32 Calls = 0;
     NProtoPrivate::TTabletRdmaRequest Envelope;
     TString Body;
+    TString Payload;
     TString Exception;
 
     TPromise<TTabletTransportResponse> Response =
@@ -44,6 +45,7 @@ struct TTestRequestHandler final
     TFuture<TTabletTransportResponse> HandleRequest(
         const NProtoPrivate::TTabletRdmaRequest& envelope,
         TStringBuf requestBody,
+        TRope payload,
         TCallContextBasePtr callContext) override
     {
         Y_UNUSED(callContext);
@@ -55,6 +57,7 @@ struct TTestRequestHandler final
 
         Envelope = envelope;
         Body = TString(requestBody);
+        Payload = payload.ConvertToString();
         return Response.GetFuture();
     }
 };
@@ -425,6 +428,42 @@ Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
         auto record = ParseRecord(parsed.Data);
         UNIT_ASSERT_VALUES_EQUAL(static_cast<ui32>(E_IO), record.GetCode());
         UNIT_ASSERT_VALUES_EQUAL("typed response", record.GetMessage());
+    }
+
+    Y_UNIT_TEST(ShouldPassPayloadSeparatelyFromRequestBody)
+    {
+        TEnv env(4_KB);
+
+        NProtoPrivate::TTabletRdmaRequest envelope;
+        envelope.SetMethodId(100);
+        envelope.SetPayloadSize(7);
+
+        env.Send(MakeRequest(envelope, "request-bodypayload"));
+
+        UNIT_ASSERT_VALUES_EQUAL(1, env.RequestHandler->Calls);
+        UNIT_ASSERT_VALUES_EQUAL("request-body", env.RequestHandler->Body);
+        UNIT_ASSERT_VALUES_EQUAL("payload", env.RequestHandler->Payload);
+
+        env.Send(MakeRequest(100, "request-body"));
+
+        UNIT_ASSERT_VALUES_EQUAL(2, env.RequestHandler->Calls);
+        UNIT_ASSERT_VALUES_EQUAL("request-body", env.RequestHandler->Body);
+        UNIT_ASSERT_VALUES_EQUAL("", env.RequestHandler->Payload);
+    }
+
+    Y_UNIT_TEST(ShouldRejectPayloadThatDoesNotFitRequest)
+    {
+        TEnv env(4_KB);
+
+        NProtoPrivate::TTabletRdmaRequest envelope;
+        envelope.SetMethodId(100);
+        envelope.SetPayloadSize(13);
+
+        env.Send(MakeRequest(envelope, "request-body"));
+
+        UNIT_ASSERT_VALUES_EQUAL(0, env.RequestHandler->Calls);
+        UNIT_ASSERT(env.Failed);
+        UNIT_ASSERT_VALUES_EQUAL(static_cast<ui32>(E_ARGUMENT), env.ErrorCode);
     }
 
     Y_UNIT_TEST(ShouldAnswerRequestCompletedWhileEndpointIsStarting)

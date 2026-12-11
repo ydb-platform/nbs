@@ -70,6 +70,7 @@ public:
     TFuture<TTabletTransportResponse> HandleRequest(
         const NProtoPrivate::TTabletRdmaRequest& envelope,
         TStringBuf requestBody,
+        TRope payload,
         TCallContextBasePtr callContext) override
     {
         Y_UNUSED(callContext);
@@ -109,6 +110,9 @@ public:
             break;                                                             \
         }                                                                      \
         DisableFileSystemEventClientRegistration(request->Record);             \
+        if (payload) {                                                         \
+            request->AddPayload(std::move(payload));                           \
+        }                                                                      \
         Send(std::move(request), promise);                                     \
         break;                                                                 \
     }                                                                          \

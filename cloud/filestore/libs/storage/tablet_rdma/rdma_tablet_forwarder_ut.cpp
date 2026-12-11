@@ -110,7 +110,8 @@ struct TEnv
     TFuture<TTabletTransportResponse> Send(
         const IRdmaTabletRequestHandlerPtr& connection,
         ui32 methodId,
-        TStringBuf body)
+        TStringBuf body,
+        TRope payload)
     {
         NProtoPrivate::TTabletRdmaRequest envelope;
         envelope.SetMethodId(methodId);
@@ -118,6 +119,7 @@ struct TEnv
         return connection->HandleRequest(
             envelope,
             body,
+            std::move(payload),
             MakeIntrusive<TCallContextBase>(ui64{0}));
     }
 
@@ -128,7 +130,13 @@ struct TEnv
     {
         TString body;
         Y_ABORT_UNLESS(request->Record.SerializeToString(&body));
-        return Send(connection, TRequest::EventType, body);
+
+        TRope payload;
+        if (request->GetPayloadCount()) {
+            payload = request->GetPayload(0);
+        }
+
+        return Send(connection, TRequest::EventType, body, std::move(payload));
     }
 
     template <typename TRequest>
@@ -279,6 +287,26 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
             ReadData(env.Tablet, handle, 4_KB));
     }
 
+    Y_UNIT_TEST(ShouldForwardRequestPayloadToTablet)
+    {
+        TEnv env(TDuration::Zero());
+
+        const ui64 nodeId =
+            CreateNode(env.Tablet, TCreateNodeArgs::File(RootNodeId, "file"));
+        const ui64 handle = CreateHandle(env.Tablet, nodeId);
+
+        auto request = env.Tablet.CreateWriteDataRequest(handle, 0, 4_KB, 'a');
+        request->Record.ClearBuffer();
+        request->AddPayload(TRope(TString(4_KB, 'a')));
+
+        auto written = env.Wait(env.Send(std::move(request)));
+        env.Record<NProto::TWriteDataResponse>(written);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            TString(4_KB, 'a'),
+            ReadData(env.Tablet, handle, 4_KB));
+    }
+
     Y_UNIT_TEST(ShouldForwardTabletRequestsToTablet)
     {
         TEnv env(TDuration::Zero());
@@ -345,7 +373,11 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
         for (const ui32 methodId: unsupported) {
             UNIT_ASSERT_C(!IsRdmaTabletMethod(methodId), methodId);
 
-            auto future = env.Send(env.Pipe.Connection, methodId, "");
+            auto future = env.Send(
+                env.Pipe.Connection,
+                methodId,
+                "" /* body */,
+                TRope() /* payload */);
             UNIT_ASSERT_C(future.HasValue(), methodId);
             UNIT_ASSERT_VALUES_EQUAL_C(
                 static_cast<ui32>(E_NOT_IMPLEMENTED),
@@ -361,7 +393,8 @@ Y_UNIT_TEST_SUITE(TRdmaTabletForwarderTest)
         auto future = env.Send(
             env.Pipe.Connection,
             TEvService::EvCreateNodeRequest,
-            TString(11, '\xff'));
+            TString(11, '\xff'),
+            TRope() /* payload */);
         UNIT_ASSERT(future.HasValue());
         UNIT_ASSERT_VALUES_EQUAL(
             static_cast<ui32>(E_ARGUMENT),

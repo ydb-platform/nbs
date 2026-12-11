@@ -81,13 +81,37 @@ public:
         const auto* envelope =
             static_cast<NProtoPrivate::TTabletRdmaRequest*>(parsed.Proto.get());
 
+        const size_t payloadSize = envelope->GetPayloadSize();
+        if (payloadSize > parsed.Data.size()) {
+            STORAGE_WARN(
+                "RDMA request payload does not fit the request: "
+                << payloadSize << " payload bytes, " << parsed.Data.size()
+                << " request bytes");
+            SendError(
+                context,
+                E_ARGUMENT,
+                "invalid payload size in RDMA request");
+            return;
+        }
+
+        const TStringBuf requestBody =
+            parsed.Data.Head(parsed.Data.size() - payloadSize);
+
+        TRope payload;
+        if (payloadSize) {
+            payload = TRope(TRcBuf::Copy(
+                parsed.Data.data() + requestBody.size(),
+                payloadSize));
+        }
+
         auto error = SafeExecute<NProto::TError>(
             [&]
             {
                 RequestHandler
                     ->HandleRequest(
                         *envelope,
-                        parsed.Data,
+                        requestBody,
+                        std::move(payload),
                         std::move(callContext))
                     .Subscribe(
                         [self = shared_from_this(), context, out](

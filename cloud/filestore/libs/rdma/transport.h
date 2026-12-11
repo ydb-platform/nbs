@@ -6,6 +6,7 @@
 #include <cloud/storage/core/libs/common/public.h>
 
 #include <contrib/ydb/library/actors/core/actorid.h>
+#include <contrib/ydb/library/actors/util/rope.h>
 
 #include <google/protobuf/message.h>
 
@@ -57,6 +58,7 @@ struct IRdmaTabletRequestHandler
     virtual NThreading::TFuture<TTabletTransportResponse> HandleRequest(
         const NProtoPrivate::TTabletRdmaRequest& envelope,
         TStringBuf requestBody,
+        TRope payload,
         TCallContextBasePtr callContext) = 0;
 };
 
