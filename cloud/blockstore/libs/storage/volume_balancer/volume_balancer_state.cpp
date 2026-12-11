@@ -17,6 +17,7 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 constexpr TDuration MaxPullDelay = TDuration::Hours(24);
+constexpr ui32 PercentsMultiplier = 100;
 
 }   // namespace
 
@@ -103,6 +104,8 @@ void TVolumeBalancerState::UpdateVolumeStats(
         Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
         cpuLack >= StorageConfig->GetCpuLackThreshold();
 
+    PushSuppressedByLoad = false;
+
     if (pushVolume) {
         VolumeToPull = {};
         UpdateVolumeToPush();
@@ -153,6 +156,11 @@ TString TVolumeBalancerState::GetVolumeToPush() const
 TString TVolumeBalancerState::GetVolumeToPull() const
 {
     return VolumeToPull;
+}
+
+bool TVolumeBalancerState::IsPushSuppressed() const
+{
+    return PushSuppressedByLoad;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -274,17 +282,19 @@ void TVolumeBalancerState::RenderPreemptedVolumes(
                     TABLEH() { out << "Estimated time to pull back"; }
                 }
             }
-            for (const auto& v: Volumes) {
-                if (v.second.IsPreemptedByBalancer()) {
-                    auto cls = (v.second.NextPullAttempt <= now)
+            for (const auto& [diskId, info]: Volumes) {
+                if (!info.IsLocal && info.PreemptionSource !=
+                                         NProto::EPreemptionSource::SOURCE_NONE)
+                {
+                    auto cls = (info.NextPullAttempt <= now)
                         ? "success"
                         : "danger";
                     TABLER_CLASS(cls) {
-                        TABLED() { out << v.first; }
+                        TABLED() { out << diskId; }
                         TABLED() {
-                            out << v.second.BackoffDelayProvider.GetDelay();
+                            out << info.BackoffDelayProvider.GetDelay();
                         }
-                        TABLED() { out << v.second.NextPullAttempt; }
+                        TABLED() { out << info.NextPullAttempt; }
                     }
                 }
             }
@@ -395,7 +405,12 @@ bool TVolumeBalancerState::HasSufferingPreemptedVolume() const
 void TVolumeBalancerState::UpdateVolumeToPush()
 {
     VolumeToPush = {};
-    if (SuppessPushBasedOnLoad()) {
+    PushSuppressedByLoad = SuppressPushByLoad();
+
+    const bool pushEnabled =
+        Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
+        !PushSuppressedByLoad;
+    if (!pushEnabled) {
         return;
     }
 
@@ -469,8 +484,7 @@ bool TVolumeBalancerState::IsVolumePreemptibleToPush(
         (volume.MediaKind != NProto::STORAGE_MEDIA_DEFAULT) &&
         !IsDiskRegistryMediaKind(volume.MediaKind);
 
-    return Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
-           IsPreemptionEnabled(diskId, volume) && volume.IsLocal &&
+    return IsPreemptionEnabled(diskId, volume) && volume.IsLocal &&
            isSuitableMediaKind && !VolumesInProgress.contains(diskId);
 }
 
@@ -517,7 +531,7 @@ std::optional<TDuration> TVolumeBalancerState::CalculateCostPerIO(
     return writeCost + readCost;
 }
 
-bool TVolumeBalancerState::SuppessPushBasedOnLoad() const
+bool TVolumeBalancerState::SuppressPushByLoad() const
 {
     if (!StorageConfig->GetVolumeBalancerSkipPushBasedOnLoad()) {
         return false;
@@ -530,21 +544,15 @@ bool TVolumeBalancerState::SuppessPushBasedOnLoad() const
         if (!info.Cost) {
             continue;
         }
-
         if (info.IsLocal) {
             locallyBoundLoad += info.Cost->GetValue();
         } else {
             hiveManagedLoad += info.Cost->GetValue();
         }
     }
-
     const ui64 total = locallyBoundLoad + hiveManagedLoad;
-    if (total == 0) {
-        return false;
-    }
-
-    const double value = 100 * static_cast<double>(locallyBoundLoad) /
-                         static_cast<double>(total);
-    return value < StorageConfig->GetVolumeBalancerMinLoadPercentage();
+    return total != 0 &&
+           locallyBoundLoad * PercentsMultiplier <
+               StorageConfig->GetVolumeBalancerMinLoadPercentage() * total;
 }
 }   // namespace NCloud::NBlockStore::NStorage
