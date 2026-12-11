@@ -40,11 +40,7 @@ TResultOrError<ui64> TCpuWaitCalculator::CalculateCpuWait(TMonotonic now)
 
     const auto waitUs = (value - previous->Value).MicroSeconds();
     const auto elapsedUs = (now - previous->Timestamp).MicroSeconds();
-    const auto percent = ui128{waitUs} * 100 / elapsedUs;
-    if (percent > Max<ui64>()) {
-        return MakeError(E_INVALID_STATE, "CPU wait percentage exceeds ui64");
-    }
-    return static_cast<ui64>(percent);
+    return waitUs * 100 / elapsedUs;
 }
 
 }   // namespace NCloud::NStorage

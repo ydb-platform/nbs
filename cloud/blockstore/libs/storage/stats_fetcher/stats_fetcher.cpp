@@ -26,16 +26,13 @@ TStatsFetcherActor::TStatsFetcherActor(
         TStorageConfigPtr storageConfig,
         NCloud::NStorage::IStatsFetcherPtr statsFetcher)
     : StorageConfig(std::move(storageConfig))
-    , StatsFetcher(std::move(statsFetcher))
+    , CpuWaitCalculator(std::move(statsFetcher))
 {}
 
 void TStatsFetcherActor::Bootstrap(const TActorContext& ctx)
 {
-    // Start measuring CPU wait
-    if (StatsFetcher) {
-        StatsFetcher->GetCpuWait();
-    }
-    LastCpuWaitTs = ctx.Monotonic();
+    // To initialize the first measurement
+    CpuWaitCalculator.CalculateCpuWait(ctx.Monotonic());
 
     RegisterCounters(ctx);
     Become(&TThis::StateWork);
@@ -58,34 +55,20 @@ void TStatsFetcherActor::HandleWakeup(
 {
     Y_UNUSED(ev);
 
-    if (!StatsFetcher) {
-        return;
-    }
-    auto [cpuWait, error] = StatsFetcher->GetCpuWait();
+    auto [cpuLack, error] = CpuWaitCalculator.CalculateCpuWait(ctx.Monotonic());
     if (HasError(error)) {
         auto errorMessage = ReportCpuWaitCounterReadError(FormatError(error));
         LOG_WARN_S(
             ctx,
             TBlockStoreComponents::STATS_SERVICE,
             "Failed to get CpuWait stats: " << errorMessage);
+    } else if (cpuLack >= StorageConfig->GetCpuLackThreshold()) {
+        LOG_WARN_S(
+            ctx,
+            TBlockStoreComponents::STATS_SERVICE,
+            "Cpu wait is " << cpuLack);
     }
-
-    auto now = ctx.Monotonic();
-    if (LastCpuWaitTs < now) {
-        auto intervalUs = (now - LastCpuWaitTs).MicroSeconds();
-        auto cpuLack = 100 * cpuWait.MicroSeconds();
-        cpuLack /= intervalUs;
-        *CpuWaitCounter = cpuLack;
-
-        if (cpuLack >= StorageConfig->GetCpuLackThreshold()) {
-            LOG_WARN_S(
-                ctx,
-                TBlockStoreComponents::STATS_SERVICE,
-                "Cpu wait is " << cpuLack);
-        }
-    }
-
-    LastCpuWaitTs = now;
+    *CpuWaitCounter = cpuLack;
 
     ctx.Schedule(FetchStatsPeriod, new TEvents::TEvWakeup());
 }
