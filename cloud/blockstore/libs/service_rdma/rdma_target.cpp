@@ -197,9 +197,13 @@ private:
     static size_t SerializeReadBlocksResponse(
         const NProto::TReadBlocksResponse& response,
         TStringBuf out,
-        ui32 flags,
         size_t dataBytes)
     {
+        ui32 flags = 0;
+        SetProtoFlag(
+            flags,
+            NCloud::NStorage::NRdma::RDMA_PROTO_FLAG_DATA_AT_THE_END);
+
         if (!SUCCEEDED(response.GetError().GetCode())) {
             return TProtoMessageSerializer::Serialize(
                 out,
@@ -295,18 +299,10 @@ private:
                     response.MutableHeaders()->ClearTrace();
                 }
 
-                ui32 flags = 0;
-                SetProtoFlag(
-                    flags,
-                    NCloud::NStorage::NRdma::RDMA_PROTO_FLAG_DATA_AT_THE_END);
-
                 size_t responseBytes = 0;
                 try {
-                    responseBytes = SerializeReadBlocksResponse(
-                        response,
-                        out,
-                        flags,
-                        dataBytes);
+                    responseBytes =
+                        SerializeReadBlocksResponse(response, out, dataBytes);
                 } catch (...) {
                     if (auto self = weakSelf.lock()) {
                         self->OnSerializeException(response, "ReadBlocks");
@@ -475,11 +471,6 @@ private:
                             response,
                             "ZeroBlocks");
                     }
-                    response = NProto::TZeroBlocksResponse{};
-                    *response.MutableError() =
-                        MakeError(
-                            E_REJECTED,
-                            "Unable to serialize ZeroBlocks response");
                     if (auto ep = endpoint.lock()) {
                         ep->SendError(
                             context,
@@ -577,11 +568,6 @@ private:
                             response,
                             "MountVolume");
                     }
-                    response = NProto::TMountVolumeResponse{};
-                    *response.MutableError() =
-                        MakeError(
-                            E_REJECTED,
-                            "Unable to serialize MountVolume response");
                     if (auto ep = endpoint.lock()) {
                         ep->SendError(
                             context,
@@ -646,11 +632,6 @@ private:
                             response,
                             "UnmountVolume");
                     }
-                    response = NProto::TUnmountVolumeResponse{};
-                    *response.MutableError() =
-                        MakeError(
-                            E_REJECTED,
-                            "Unable to serialize UnmountVolume response");
                     if (auto ep = endpoint.lock()) {
                         ep->SendError(
                             context,
