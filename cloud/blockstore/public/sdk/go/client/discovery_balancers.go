@@ -210,6 +210,20 @@ func (b *balancers) markUnavailable(balancer ClientIface) {
 	delete(b.loads, balancer)
 }
 
+// available returns the available balancers and their loads.
+func (b *balancers) available() map[ClientIface]uint64 {
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+
+	loads := map[ClientIface]uint64{}
+
+	for balancer, load := range b.loads {
+		loads[balancer] = load
+	}
+
+	return loads
+}
+
 // ping pings the balancer, within rand2PingTimeout. If it answers, it's marked
 // available, with the load (LastByteCount) it reports; otherwise it's marked
 // unavailable.
@@ -255,32 +269,27 @@ func (b *balancers) pickLessLoadedOfTwo(
 	except map[ClientIface]bool,
 ) ClientIface {
 
-	b.mutex.Lock()
-	defer b.mutex.Unlock()
+	loads := b.available()
 
-	var available []ClientIface
+	var candidates []ClientIface
 
-	for _, balancer := range b.clients {
-		if except[balancer] {
-			continue
-		}
-
-		if _, ok := b.loads[balancer]; ok {
-			available = append(available, balancer)
+	for balancer := range loads {
+		if !except[balancer] {
+			candidates = append(candidates, balancer)
 		}
 	}
 
-	switch len(available) {
+	switch len(candidates) {
 	case 0:
 		return nil
 	case 1:
-		return available[0]
+		return candidates[0]
 	}
 
-	order := rand.Perm(len(available))
-	first, second := available[order[0]], available[order[1]]
+	order := rand.Perm(len(candidates))
+	first, second := candidates[order[0]], candidates[order[1]]
 
-	if b.loads[second] < b.loads[first] {
+	if loads[second] < loads[first] {
 		return second
 	}
 
@@ -343,6 +352,7 @@ func (b *balancers) close() error {
 	clients := b.clients
 	b.clients = nil
 	b.chosen = nil
+	b.loads = map[ClientIface]uint64{}
 	b.mutex.Unlock()
 
 	var res error

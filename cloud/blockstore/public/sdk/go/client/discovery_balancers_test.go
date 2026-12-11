@@ -1,7 +1,6 @@
 package client
 
 import (
-	"fmt"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -15,8 +14,14 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// If something expected doesn't happen within this time, the test fails.
-const testTimeout = 5 * time.Second
+// waitUntil waits until the condition holds. It has no timeout of its own, so
+// that a stall of the machine can't fail a test: if the condition never
+// holds, the test runs into the timeout of the test framework.
+func waitUntil(condition func() bool) {
+	for !condition() {
+		time.Sleep(time.Millisecond)
+	}
+}
 
 // testNode is an NBS server without discovery configured: as a balancer it
 // discovers a single instance, itself.
@@ -184,15 +189,12 @@ func (cluster *testCluster) balancers() *balancers {
 // available returns the nodes that the client considers available, with the
 // loads it knows.
 func (cluster *testCluster) available() map[string]uint64 {
-	balancers := cluster.balancers()
-
-	balancers.mutex.Lock()
-	defer balancers.mutex.Unlock()
+	available := cluster.balancers().available()
 
 	loads := map[string]uint64{}
 
 	for _, node := range cluster.nodes {
-		if load, ok := balancers.loads[node.balancer]; ok {
+		if load, ok := available[node.balancer]; ok {
 			loads[node.name] = load
 		}
 	}
@@ -212,9 +214,9 @@ func (cluster *testCluster) waitForPings() {
 		}
 	}
 
-	require.Eventually(cluster.t, func() bool {
+	waitUntil(func() bool {
 		return reflect.DeepEqual(expected, cluster.available())
-	}, testTimeout, time.Millisecond)
+	})
 }
 
 // pingAll makes the client ping all nodes right now and waits for the pings.
@@ -224,12 +226,9 @@ func (cluster *testCluster) pingAll() {
 	}
 }
 
-// discoverWithin sends a discovery request and returns the name of the node
-// that answered it.
-func (cluster *testCluster) discoverWithin(
-	ctx context.Context,
-) (string, error) {
-
+// discover sends a discovery request and returns the name of the node that
+// answered it.
+func (cluster *testCluster) discover(ctx context.Context) (string, error) {
 	resp, err := cluster.discovery.DiscoverInstances(
 		ctx,
 		&protos.TDiscoverInstancesRequest{},
@@ -241,12 +240,9 @@ func (cluster *testCluster) discoverWithin(
 	return resp.Instances[0].Host, nil
 }
 
-// discover is discoverWithin for a request that must succeed.
-func (cluster *testCluster) discover() string {
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-	defer cancel()
-
-	node, err := cluster.discoverWithin(ctx)
+// mustDiscover is discover for a request that must succeed.
+func (cluster *testCluster) mustDiscover() string {
+	node, err := cluster.discover(context.Background())
 	require.NoError(cluster.t, err)
 
 	return node
@@ -267,7 +263,7 @@ func TestDiscoveryClientRand2AsksLessLoadedBalancer(t *testing.T) {
 	)
 	cluster.waitForPings()
 
-	require.Equal(t, "b", cluster.discover())
+	require.Equal(t, "b", cluster.mustDiscover())
 }
 
 // The two balancers to compare are picked at random: the most loaded one
@@ -320,19 +316,19 @@ func TestDiscoveryClientRand2FollowsPings(t *testing.T) {
 	)
 
 	cluster.waitForPings()
-	require.Equal(t, "a", cluster.discover())
+	require.Equal(t, "a", cluster.mustDiscover())
 
 	a.setPingHangs(true)
 	cluster.waitForPings()
-	require.Equal(t, "b", cluster.discover())
+	require.Equal(t, "b", cluster.mustDiscover())
 
 	a.setPingHangs(false)
 	cluster.waitForPings()
-	require.Equal(t, "a", cluster.discover())
+	require.Equal(t, "a", cluster.mustDiscover())
 
 	a.setLoad(300)
 	cluster.waitForPings()
-	require.Equal(t, "b", cluster.discover())
+	require.Equal(t, "b", cluster.mustDiscover())
 }
 
 // A balancer that hasn't answered a ping is not asked, however lightly loaded
@@ -353,7 +349,7 @@ func TestDiscoveryClientRand2SkipsUnavailableBalancers(t *testing.T) {
 	)
 	cluster.waitForPings()
 
-	require.Equal(t, "d", cluster.discover())
+	require.Equal(t, "d", cluster.mustDiscover())
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -374,15 +370,15 @@ func TestDiscoveryClientRand2AsksAnotherWhenDiscoveryFails(t *testing.T) {
 	cluster.waitForPings()
 
 	// a is asked first, fails and is marked unavailable
-	require.Equal(t, "b", cluster.discover())
+	require.Equal(t, "b", cluster.mustDiscover())
 	require.EqualValues(t, 1, a.discovers.Load())
 
 	// a is not asked while it's unavailable
-	require.Equal(t, "b", cluster.discover())
+	require.Equal(t, "b", cluster.mustDiscover())
 	require.EqualValues(t, 1, a.discovers.Load())
 
 	cluster.pingAll()
-	require.Equal(t, "a", cluster.discover())
+	require.Equal(t, "a", cluster.mustDiscover())
 }
 
 // A discovery that hangs is cut off by SoftTimeout; then another balancer is
@@ -401,7 +397,7 @@ func TestDiscoveryClientRand2AsksAnotherWhenDiscoveryHangs(t *testing.T) {
 	)
 	cluster.waitForPings()
 
-	require.Equal(t, "b", cluster.discover())
+	require.Equal(t, "b", cluster.mustDiscover())
 	require.EqualValues(t, 1, a.discovers.Load())
 }
 
@@ -424,10 +420,7 @@ func TestDiscoveryClientRand2AsksEveryBalancerOnce(t *testing.T) {
 	)
 	cluster.waitForPings()
 
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-	defer cancel()
-
-	_, err := cluster.discoverWithin(ctx)
+	_, err := cluster.discover(context.Background())
 	require.Error(t, err)
 
 	require.NotZero(t, a.discovers.Load())
@@ -456,11 +449,11 @@ func TestDiscoveryClientRand2ReturnsNonRetriableError(t *testing.T) {
 	)
 	cluster.waitForPings()
 
-	_, err := cluster.discoverWithin(context.Background())
+	_, err := cluster.discover(context.Background())
 	require.EqualValues(t, E_ARGUMENT, GetClientCode(err))
 	require.Zero(t, b.discovers.Load())
 
-	require.Equal(t, "a", cluster.discover())
+	require.Equal(t, "a", cluster.mustDiscover())
 }
 
 // A request that runs out of time during a discovery doesn't make the balancer
@@ -482,7 +475,7 @@ func TestDiscoveryClientRand2RequestOutOfTimeKeepsBalancer(t *testing.T) {
 	)
 	defer cancel()
 
-	_, err := cluster.discoverWithin(ctx)
+	_, err := cluster.discover(ctx)
 	require.Error(t, err)
 
 	require.Zero(t, b.discovers.Load())
@@ -503,7 +496,7 @@ func TestDiscoveryClientRand2AsksChosenBalancerIfNoneIsAvailable(t *testing.T) {
 	)
 	cluster.waitForPings()
 
-	cluster.discover()
+	cluster.mustDiscover()
 
 	require.Empty(t, cluster.available())
 	require.EqualValues(t, 3, a.discovers.Load()+b.discovers.Load())
@@ -549,18 +542,18 @@ func TestDiscoveryClientWithoutRand2(t *testing.T) {
 		a, b,
 	)
 
-	chosen := cluster.discover()
+	chosen := cluster.mustDiscover()
 
 	for i := 0; i != 5; i++ {
-		require.Equal(t, chosen, cluster.discover())
+		require.Equal(t, chosen, cluster.mustDiscover())
 	}
 
 	// each balancer is pinged once, to choose one of them, and never again
 	pings := func() int64 { return a.pings.Load() + b.pings.Load() }
 
-	require.Eventually(t, func() bool {
+	waitUntil(func() bool {
 		return pings() == 2
-	}, testTimeout, time.Millisecond)
+	})
 
 	require.Never(t, func() bool {
 		return pings() != 2
@@ -594,29 +587,38 @@ func TestDiscoveryClientRand2CloseStopsPinging(t *testing.T) {
 // A closed client has no balancers left, not even the chosen one: requests
 // fail without asking anybody.
 func TestDiscoveryClientClosed(t *testing.T) {
-	for _, rand2 := range []bool{false, true} {
-		t.Run(fmt.Sprintf("rand2=%v", rand2), func(t *testing.T) {
-			a := &testNode{name: "a"}
+	a := &testNode{name: "a"}
 
-			cluster := startTestCluster(
-				t,
-				DiscoveryClientOpts{UseRand2Balancing: rand2},
-				a,
-			)
+	cluster := startTestCluster(t, DiscoveryClientOpts{}, a)
 
-			// without rand2 this request chooses a balancer
-			cluster.discover()
+	// this request chooses a
+	cluster.mustDiscover()
 
-			err := cluster.discovery.Close()
-			require.NoError(t, err)
+	err := cluster.discovery.Close()
+	require.NoError(t, err)
 
-			discovers := a.discovers.Load()
+	_, err = cluster.discover(context.Background())
+	require.Error(t, err)
+	require.EqualValues(t, 1, a.discovers.Load())
+}
 
-			_, err = cluster.discoverWithin(context.Background())
-			require.Error(t, err)
-			require.Equal(t, discovers, a.discovers.Load())
-		})
-	}
+// The same with rand2 balancing: a closed client has no available balancers.
+func TestDiscoveryClientRand2Closed(t *testing.T) {
+	a := &testNode{name: "a"}
+
+	cluster := startTestCluster(
+		t,
+		DiscoveryClientOpts{UseRand2Balancing: true},
+		a,
+	)
+	cluster.waitForPings()
+
+	err := cluster.discovery.Close()
+	require.NoError(t, err)
+
+	_, err = cluster.discover(context.Background())
+	require.Error(t, err)
+	require.Zero(t, a.discovers.Load())
 }
 
 // Closing the client while requests are running must not panic, and must be
