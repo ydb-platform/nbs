@@ -6,6 +6,8 @@
 #include <util/string/builder.h>
 #include <util/ysaveload.h>
 
+#include <google/protobuf/wire_format_lite.h>
+
 namespace NCloud::NBlockStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -69,6 +71,41 @@ TString BuildFreshBlobContent(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+void TZeroFreshBlocksBlobSizeEstimator::AddBlockRange(TBlockRange32 blockRange)
+{
+    using TWireFormat = google::protobuf::internal::WireFormatLite;
+    StartIndicesSize += TWireFormat::UInt32Size(blockRange.Start);
+    EndIndicesSize += TWireFormat::UInt32Size(blockRange.End);
+}
+
+size_t TZeroFreshBlocksBlobSizeEstimator::GetSize(TInstant timestamp) const
+{
+    using TWireFormat = google::protobuf::internal::WireFormatLite;
+    auto packedFieldSize = [](int fieldNumber, size_t dataSize) -> size_t
+    {
+        if (!dataSize) {
+            return 0;
+        }
+        return TWireFormat::TagSize(fieldNumber, TWireFormat::TYPE_UINT32) +
+               TWireFormat::LengthDelimitedSize(dataSize);
+    };
+
+    NProto::TFreshBlobMeta meta;
+    meta.SetIsZero(true);
+    meta.SetTimestamp(timestamp.MicroSeconds());
+
+    return sizeof(TFreshBlobFormatVersion) + sizeof(TProtobufSize) +
+           meta.ByteSizeLong() +
+           packedFieldSize(
+               NProto::TFreshBlobMeta::kStartIndicesFieldNumber,
+               StartIndicesSize) +
+           packedFieldSize(
+               NProto::TFreshBlobMeta::kEndIndicesFieldNumber,
+               EndIndicesSize);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 TString BuildWriteFreshBlocksBlobContent(
     const TVector<TBlockRange32>& blockRanges,
     const TVector<TGuardHolder>& guardHolders,
@@ -78,10 +115,10 @@ TString BuildWriteFreshBlocksBlobContent(
 }
 
 TString BuildZeroFreshBlocksBlobContent(
-    TBlockRange32 blockRange,
+    const TVector<TBlockRange32>& blockRanges,
     TInstant timestamp)
 {
-    return BuildFreshBlobContent({blockRange}, {}, true, timestamp);
+    return BuildFreshBlobContent(blockRanges, {}, true, timestamp);
 }
 
 NProto::TError ParseFreshBlobContent(

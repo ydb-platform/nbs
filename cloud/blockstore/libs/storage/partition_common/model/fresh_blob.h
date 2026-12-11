@@ -64,13 +64,28 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Tracks the serialized zero blob size without serializing every prefix.
+class TZeroFreshBlocksBlobSizeEstimator
+{
+private:
+    size_t StartIndicesSize = 0;
+    size_t EndIndicesSize = 0;
+
+public:
+    void AddBlockRange(TBlockRange32 blockRange);
+
+    [[nodiscard]] size_t GetSize(TInstant timestamp) const;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 TString BuildWriteFreshBlocksBlobContent(
     const TVector<TBlockRange32>& blockRanges,
     const TVector<TGuardHolder>& guardHolders,
     TInstant timestamp);
 
 TString BuildZeroFreshBlocksBlobContent(
-    TBlockRange32 blockRange,
+    const TVector<TBlockRange32>& blockRanges,
     TInstant timestamp);
 
 NProto::TError ParseFreshBlobContent(
