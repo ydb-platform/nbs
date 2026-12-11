@@ -999,6 +999,81 @@ Y_UNIT_TEST_SUITE(TServerTest)
         stopThread->Join();
     }
 
+    Y_UNIT_TEST(ShouldReleaseServerBeforeStopCompletionIsObserved)
+    {
+        const TString unixSocketPath = CreateGuidAsString() + ".sock";
+        auto deviceStopped = NewPromise<NProto::TError>();
+        TManualEvent completionPaused;
+        TManualEvent resumeCompletion;
+
+        auto queueFactory = std::make_shared<TTestVhostQueueFactory>();
+        queueFactory->DeviceStopFutureHandler =
+            [deviceStopped](const TString&)
+        {
+            return deviceStopped.GetFuture();
+        };
+
+        auto server = CreateServer(
+            CreateLoggingService("console"),
+            CreateServerStatsStub(),
+            queueFactory,
+            CreateDefaultDeviceHandlerFactory(),
+            TServerConfig(),
+            TVhostCallbacks());
+        server->Start();
+
+        const auto deadline = TInstant::Now() + TDuration::Seconds(5);
+        while (!queueFactory->Queues.at(0)->IsRun() &&
+               TInstant::Now() < deadline)
+        {
+            Sleep(TDuration::MilliSeconds(10));
+        }
+        UNIT_ASSERT(queueFactory->Queues.at(0)->IsRun());
+
+        TStorageOptions options;
+        options.DiskId = "testDiskId";
+        options.BlockSize = 4096;
+        options.BlocksCount = 256;
+        options.VhostQueuesCount = 1;
+
+        const auto startError =
+            server->StartEndpoint(
+                      unixSocketPath,
+                      std::make_shared<TTestStorage>(),
+                      options)
+                .GetValue(TDuration::Seconds(5));
+        UNIT_ASSERT_C(!HasError(startError), startError);
+
+        auto stopFuture = server->StopEndpoint(unixSocketPath);
+        UNIT_ASSERT(!stopFuture.HasValue());
+        stopFuture.Subscribe(
+            [&](const auto&)
+            {
+                completionPaused.Signal();
+                resumeCompletion.Wait();
+            });
+
+        auto completionThread = SystemThreadFactory()->Run(
+            [&] { deviceStopped.SetValue(NProto::TError()); });
+        Y_DEFER
+        {
+            resumeCompletion.Signal();
+            completionThread->Join();
+        };
+
+        UNIT_ASSERT(completionPaused.WaitT(TDuration::Seconds(5)));
+        UNIT_ASSERT(stopFuture.HasValue());
+
+        server->Stop();
+        std::weak_ptr<IServer> weakServer = server;
+        server.reset();
+
+        // A ready stop future must not leave the server owned by the
+        // completion callback. Otherwise its last reference (and the real
+        // libvhost factory) may be destroyed on the control thread.
+        UNIT_ASSERT(weakServer.expired());
+    }
+
     Y_UNIT_TEST(ShouldReleaseExecutorAssignmentsBeforeRequestCallbackReturns)
     {
         const TString unixSocketPath = CreateGuidAsString() + ".sock";
