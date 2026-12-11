@@ -19,6 +19,8 @@ THashTableIndexShardImpl::DestroyHandle(
     TWriteContext writeContext;
     TWriteContextGuard wcg(writeContext, *PageStore);
 
+    ui64 orphanNodeId = 0;
+
     {
         std::lock_guard g(Mutex);
         wcg.Init();
@@ -53,7 +55,9 @@ THashTableIndexShardImpl::DestroyHandle(
                     FormatError(error).c_str());
                 *response.MutableError() = std::move(error);
             } else if (slot.Links == 0) {
-                error = DestroyNode(lc, nodeHandles.NodeId, writeContext);
+                bool done = false;
+                error =
+                    DestroyNode(lc, nodeHandles.NodeId, writeContext, &done);
                 if (HasError(error)) {
                     SILK_LOG(
                         LogLevel(error),
@@ -61,6 +65,8 @@ THashTableIndexShardImpl::DestroyHandle(
                         lc.Describe().c_str(),
                         FormatError(error).c_str());
                     *response.MutableError() = std::move(error);
+                } else if (!done) {
+                    orphanNodeId = nodeHandles.NodeId;
                 }
             }
         }
@@ -97,6 +103,10 @@ THashTableIndexShardImpl::DestroyHandle(
     SILK_DEBUG("[%s] DestroyHandle complete", lc.Describe().c_str());
 
     PageStore->CommitPages(writeContext.Lsn, pages);
+
+    if (orphanNodeId) {
+        EnqueueOrphan(orphanNodeId);
+    }
 
     return response;
 }

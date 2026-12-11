@@ -331,6 +331,51 @@ public:
         return {};
     }
 
+    /**
+     * Visits the committed values of the slots [firstSlotNo, firstSlotNo +
+     * slotCount), the slots past the end of the table are skipped.
+     */
+    [[nodiscard]] NProto::TError Scan(
+        ui64 firstSlotNo,
+        ui64 slotCount,
+        const std::function<void(const TValue&)>& visit) const
+    {
+        if (firstSlotNo >= SlotCount) {
+            return {};
+        }
+
+        slotCount = Min(slotCount, SlotCount - firstSlotNo);
+
+        TSlotIterator it(
+            *PageStore,
+            0 /* lsn */,
+            FirstPageNo,
+            SlotSize,
+            SlotCount,
+            SlotsPerPage,
+            firstSlotNo);
+
+        auto error = it.Init();
+        if (HasError(error)) {
+            return error;
+        }
+
+        for (ui64 i = 0; i < slotCount; ++i) {
+            if (i) {
+                error = it.ToNextSlot();
+                if (HasError(error)) {
+                    return error;
+                }
+            }
+
+            if (!IsEmpty(it.GetRaw()) && MakeKey(it.Get()) != TombstoneKey) {
+                visit(it.Get());
+            }
+        }
+
+        return {};
+    }
+
 private:
     [[nodiscard]] NProto::TError WritePage(
         ui64 lsn,

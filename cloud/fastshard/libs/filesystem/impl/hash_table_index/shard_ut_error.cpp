@@ -11,7 +11,11 @@
 
 #include <library/cpp/json/json_reader.h>
 
+#include <util/datetime/base.h>
+
 #include <gtest/gtest.h>
+
+#include <atomic>
 
 using namespace NCloud;
 using namespace NFileStore;
@@ -64,6 +68,8 @@ struct TTestStorageGroup: IStorageGroup
     TVector<TBuffer> Pages = TVector<TBuffer>(PageCount);
     TTempError ReadError;
     TTempError WriteError;
+    // Once the given number of writes succeeds, the rest are rejected.
+    std::atomic<ui64> WritesBeforeRejection = Max<ui64>();
     ui64 LastLsn = 0;
     TVector<TLsnLink> WriteLinks;
 
@@ -87,6 +93,14 @@ struct TTestStorageGroup: IStorageGroup
         auto e = WriteError.Get();
         if (HasError(e)) {
             return e;
+        }
+
+        if (WritesBeforeRejection == 0) {
+            return MakeError(E_REJECTED, "write rejected");
+        }
+
+        if (WritesBeforeRejection != Max<ui64>()) {
+            --WritesBeforeRejection;
         }
 
         WriteLinks.push_back(link);
@@ -141,6 +155,95 @@ struct TStorageFixture
         Config.SetPageSize(PageSize);
     }
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+constexpr ui64 PageClusterSize = 8 * PageSize;
+
+IFileSystemShardPtr CreateShard(TStorageFixture& fx)
+{
+    auto shard = CreateHashTableIndexFileSystemShard(
+        "fs0",
+        ShardNo,
+        1 /* generation */,
+        fx.Group,
+        fx.Config);
+    auto e = shard->Init().GetValueSync();
+    EXPECT_EQ(S_OK, e.GetCode()) << e.GetMessage();
+    return shard;
+}
+
+// Creates a file of the given size, returns its handle.
+ui64 CreateFile(IFileSystemShard& shard, const TString& name, ui64 size)
+{
+    TCreateHandleRequest request;
+    request.SetNodeId(NFileSystem::RootNodeId);
+    request.SetName(name);
+    request.SetMode(0644);
+    request.SetFlags(
+        ProtoFlag(TCreateHandleRequest::E_CREATE) |
+        ProtoFlag(TCreateHandleRequest::E_WRITE));
+    auto response = shard.CreateHandle(request).GetValueSync();
+    EXPECT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
+    const ui64 handle = response.GetHandle();
+
+    const TString data(1_MB, 'a');
+    for (ui64 offset = 0; offset < size; offset += data.size()) {
+        TWriteDataRequest request;
+        request.SetHandle(handle);
+        request.SetOffset(offset);
+        *request.MutableBuffer() = data;
+        auto response = shard.WriteData(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    }
+
+    return handle;
+}
+
+ui32 DestroyHandle(IFileSystemShard& shard, ui64 handle)
+{
+    TDestroyHandleRequest request;
+    request.SetHandle(handle);
+    return shard.DestroyHandle(request).GetValueSync().GetError().GetCode();
+}
+
+ui32 UnlinkNode(IFileSystemShard& shard, const TString& name)
+{
+    TUnlinkNodeRequest request;
+    request.SetNodeId(NFileSystem::RootNodeId);
+    request.SetName(name);
+    return shard.UnlinkNode(request).GetValueSync().GetError().GetCode();
+}
+
+TFileSystemShardStats CollectStats(IFileSystemShard& shard)
+{
+    TFileSystemShardStats stats;
+    auto e = shard.CollectStats(&stats).GetValueSync();
+    EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
+    return stats;
+}
+
+// Waits until the shard holds the given number of nodes and data pages.
+bool WaitForUsage(IFileSystemShard& shard, ui64 nodeCount, ui64 pageCount)
+{
+    const TInstant deadline = TInstant::Now() + TDuration::Seconds(30);
+    for (;;) {
+        const auto stats = CollectStats(shard);
+        if (stats.UsedNodeCount == nodeCount &&
+            stats.UsedPageCount == pageCount)
+        {
+            return true;
+        }
+
+        if (TInstant::Now() >= deadline) {
+            return false;
+        }
+
+        Sleep(TDuration::MilliSeconds(10));
+    }
+}
 
 }   // namespace
 
@@ -493,4 +596,79 @@ TEST(HashTableIndexShardErrorTest, EntersErrorStateUponBrokenFormatPage)
 
         shard->TearDown();
     }
+}
+
+TEST(HashTableIndexShardErrorTest, ReleasesPagesOfLargeUnlinkedFileInBackground)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    //
+    // More page clusters than a single log record releases.
+    //
+
+    const ui64 fileSize = 40_MB;
+    const ui64 pageCount = fileSize / PageSize;
+
+    ui64 handle = CreateFile(*shard, "file1", fileSize);
+    ASSERT_EQ(S_OK, DestroyHandle(*shard, handle));
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pageCount));
+
+    ASSERT_EQ(S_OK, UnlinkNode(*shard, "file1"));
+    ASSERT_TRUE(WaitForUsage(*shard, 0, 0));
+
+    //
+    // The same upon the destruction of the last handle of an unlinked file.
+    //
+
+    handle = CreateFile(*shard, "file1", fileSize);
+    ASSERT_EQ(S_OK, UnlinkNode(*shard, "file1"));
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pageCount));
+
+    ASSERT_EQ(S_OK, DestroyHandle(*shard, handle));
+    ASSERT_TRUE(WaitForUsage(*shard, 0, 0));
+
+    shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, ReleasesPagesOfOrphanNodeAfterRestart)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    const ui64 fileSize = 40_MB;
+    const ui64 pageCount = fileSize / PageSize;
+
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    ASSERT_EQ(S_OK, DestroyHandle(*shard, handle));
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pageCount));
+
+    //
+    // UnlinkNode succeeds and releases a part of the file, the background
+    // cleanup of the rest is rejected.
+    //
+
+    fx.Group->WritesBeforeRejection = 1;
+    ASSERT_EQ(S_OK, UnlinkNode(*shard, "file1"));
+
+    const auto stats = CollectStats(*shard);
+    ASSERT_EQ(1U, stats.UsedNodeCount);
+    ASSERT_EQ(0U, stats.UsedNameCount);
+    ASSERT_LT(0U, stats.UsedPageCount);
+    ASSERT_GT(pageCount, stats.UsedPageCount);
+    ASSERT_EQ(0U, stats.UsedPageCount % (PageClusterSize / PageSize));
+
+    shard->TearDown();
+    shard.reset();
+
+    //
+    // The next generation of the shard finds the orphan node and finishes
+    // the cleanup.
+    //
+
+    fx.Group->WritesBeforeRejection = Max<ui64>();
+    shard = CreateShard(fx);
+    ASSERT_TRUE(WaitForUsage(*shard, 0, 0));
+
+    shard->TearDown();
 }

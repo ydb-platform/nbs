@@ -1,5 +1,6 @@
 #include "shard_impl.h"
 
+#include <cloud/fastshard/libs/fiber/event.h>
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/storage/core/libs/common/simple_template.h>
@@ -424,7 +425,31 @@ NProto::TError THashTableIndexShardImpl::CollectStats(
         return e;
     }
 
-    e = SuperBlock.CollectStats(stats);
+    //
+    // The stats are collected without Mutex, so a page may happen to be
+    // loading on behalf of another fiber - e.g. of the orphan scan.
+    //
+
+    constexpr ui32 MaxAttemptCount = 1000;
+    const TDuration retryPeriod = TDuration::MilliSeconds(1);
+
+    for (ui32 attempt = 1;; ++attempt) {
+        *stats = {};
+
+        e = DoCollectStats(stats);
+        if (e.GetCode() != E_REJECTED || attempt == MaxAttemptCount) {
+            return e;
+        }
+
+        silk::FiberEvent never;
+        WaitFor(never, retryPeriod);
+    }
+}
+
+NProto::TError THashTableIndexShardImpl::DoCollectStats(
+    TFileSystemShardStats* stats) const
+{
+    auto e = SuperBlock.CollectStats(stats);
     if (HasError(e)) {
         return e;
     }

@@ -35,7 +35,12 @@ struct TNodeTableSlot
     ui64 CTime;
     ui64 Size;
     ui32 Links;
+    ui32 Flags;
 };
+
+// The node is unlinked and has no handles, its page clusters are being
+// released from the tail, Size is the offset below which they may remain.
+constexpr ui32 NodeFlagOrphan = 1;
 
 static_assert(sizeof(TNodeTableSlot) <= NodeSlotSize);
 static_assert(NodeSlotSize % alignof(TNodeTableSlot) == 0);
@@ -95,6 +100,25 @@ public:
         TWriteContext& writeContext,
         TNodeTableSlot* slot);
 
+    /**
+     * Looks up a node which is going to be destroyed within writeContext.
+     * Unlike the other lookups, finds the orphan nodes as well.
+     */
+    NProto::TError GetNodeForDestroy(
+        ui64 nodeId,
+        TWriteContext& writeContext,
+        TNodeTableSlot* slot,
+        ui64* slotNo) const;
+
+    /**
+     * Collects the ids of the orphan nodes found among the committed slots
+     * [firstSlotNo, firstSlotNo + slotCount).
+     */
+    NProto::TError CollectOrphans(
+        ui64 firstSlotNo,
+        ui64 slotCount,
+        TVector<ui64>* nodeIds) const;
+
     NProto::TError GetNodeForLookup(
         ui64 nodeId,
         NFileStore::NProto::TNodeAttr* attr) const;
@@ -113,6 +137,20 @@ public:
 
     [[nodiscard]] NProto::TError CollectStats(
         TFileSystemShardStats* stats) const;
+
+private:
+    // Orphan nodes are not found.
+    NProto::TError FindForLookup(
+        ui64 nodeId,
+        TNodeTableSlot* slot,
+        ui64* slotNo) const;
+
+    // Orphan nodes are not found.
+    NProto::TError FindForUpdate(
+        ui64 nodeId,
+        TWriteContext& writeContext,
+        TNodeTableSlot* slot,
+        ui64* slotNo) const;
 };
 
 }   // namespace NCloud::NFastShard

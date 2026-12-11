@@ -107,6 +107,18 @@ THashTableIndexShardImpl::WriteData(
             pageClusterIdsToAllocate,
             &newStoragePageClusterIds,
             writeContext);
+        if (error.GetCode() == E_FS_OUT_OF_SPACE && HasOrphans()) {
+            //
+            // The space of the unlinked files is still being released.
+            //
+
+            error = MakeError(
+                E_REJECTED,
+                TStringBuilder()
+                    << "no free page clusters until the unlinked files are"
+                    << " cleaned up: " << FormatError(error));
+        }
+
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),

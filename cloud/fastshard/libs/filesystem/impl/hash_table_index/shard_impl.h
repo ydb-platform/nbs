@@ -4,6 +4,7 @@
 #include <cloud/filestore/public/api/protos/session.pb.h>
 
 #include <cloud/fastshard/libs/filesystem/iface/fs.h>
+#include <cloud/fastshard/libs/filesystem/impl/fiber_bridge/fiber_shard.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/component.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/handle_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/hash_table_page_index.h>
@@ -25,10 +26,12 @@
 #include <silk/util/logger.h>
 
 #include <util/generic/buffer.h>
+#include <util/generic/deque.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 #include <util/stream/output.h>
 #include <util/string/builder.h>
+#include <util/system/spinlock.h>
 
 #include <atomic>
 #include <mutex>
@@ -84,6 +87,11 @@ private:
 
     TVector<TComponentLayout> Layout;
     mutable silk::FiberMutex LayoutMutex;
+
+    TAdaptiveLock OrphanLock;
+    TDeque<ui64> OrphanNodeIds;
+    ui64 OrphanScanSlotNo = 0;
+    std::atomic<bool> OrphanScanPending = true;
 
     std::atomic<bool> CleanupStopRequested = false;
     std::atomic<bool> CleanupStarted = false;
@@ -144,15 +152,30 @@ public:
     NFileStore::NProto::TCreateNodeResponse CreateNode(
         NFileStore::NProto::TCreateNodeRequest request);
 
+    /**
+     * Releases the page clusters of a node from the tail - as many as fit
+     * a log record. Deletes the node if none are left, otherwise turns it
+     * into an orphan which the orphan cleaner has to finish.
+     *
+     * @param done - (out) Whether the node is deleted.
+     */
     NProto::TError DestroyNode(
         TLoggingContext& lc,
         ui64 nodeId,
-        TWriteContext& writeContext);
+        TWriteContext& writeContext,
+        bool* done);
 
+    /**
+     * @param orphaned - (out) Whether the node became an orphan - pass it
+     *  to EnqueueOrphan after the commit.
+     */
     NProto::TError UnrefNode(
         TLoggingContext& lc,
         ui64 nodeId,
-        TWriteContext& writeContext);
+        TWriteContext& writeContext,
+        bool* orphaned);
+
+    void EnqueueOrphan(ui64 nodeId);
 
     void RunCleanup();
     void StopCleanup();
@@ -236,7 +259,16 @@ private:
         return true;
     }
 
+    NProto::TError DoCollectStats(TFileSystemShardStats* stats) const;
     NProto::TError CleanupStep(bool* idle);
+
+    // Looks for the orphans in the next part of the node table.
+    NProto::TError ScanOrphans();
+
+    NProto::TError CleanupOrphan(ui64 nodeId, bool* done);
+
+    // Whether some page clusters are still to be released in background.
+    bool HasOrphans();
 
     NProto::TError CheckReady() const;
 

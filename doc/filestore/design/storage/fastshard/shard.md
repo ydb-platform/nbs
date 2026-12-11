@@ -87,6 +87,28 @@ V2 mostly keeps this design; a more sophisticated allocator is a possible
 future change. Large files will also need to address storage pages from other
 groups.
 
+## Destroying nodes
+
+A node is destroyed when its last link and its last handle are gone. One log
+record cannot release all the page clusters of a big file - it would not fit
+the journal - so they are released from the tail in chunks: up to 1024 page
+clusters and up to 64 page groups per log record.
+
+* The log record of `UnlinkNode` / `DestroyHandle` releases the first chunk.
+  If nothing is left, it deletes the node as well - small files are destroyed
+  atomically.
+* Otherwise the node becomes an orphan: `NodeFlagOrphan` is set in its node
+  table slot and `Size` is lowered to the offset below which page clusters
+  may remain. An orphan is not found by any request.
+* The cleanup fiber releases the rest, one chunk and one log record at a
+  time, taking the shard mutex per chunk. The last chunk deletes the node.
+  `TFiberShard` starts the fiber along with `Init`, `TearDown` stops it; the
+  fiber sleeps while the shard is not ready or there are no orphans.
+* Upon `Init` the cleanup scans the node table for the orphans left by the
+  previous generation of the shard.
+* While there are orphans, `WriteData` which finds no free page clusters is
+  answered `E_REJECTED` instead of `E_FS_OUT_OF_SPACE`.
+
 ## Per-group layout
 
 Offsets are in bytes; the implementation rounds each region up to `PageSize`.
