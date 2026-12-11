@@ -196,7 +196,7 @@ void MoveIovecsToPayload(TEvService::TEvWriteDataRequest& request)
  * Uses an external payload when enabled in requestContext
  *
  * If iovecs are present, copies the required data into the selected destination
- * and clears the iovecs. For an external payload, uses the actor system's RC
+ * and clears the iovecs. For an external payload, uses the actor system's
  * buffer allocator when IC RDMA writes are enabled and the allocator is
  * available. If no iovecs are present, moves the existing request buffer into
  * an external payload when applicable and clears the buffer.
