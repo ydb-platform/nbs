@@ -1919,6 +1919,10 @@ message TStorageServiceConfig
     // disables compression for the partition and raises a critical event.
     repeated TPoolKindToErasureSpeciesMapping PoolKindToErasureSpeciesMapping = 583;
 
-    // Maximum blobs per range during tidy-up. Zero disables tidy-up mode.
-    optional uint32 MaxBlobsPerRangeInTidyUpMode = 584 [(NMarkers.AllowRuntimeUpdate) = true];
+    // Allows partitions to enter tidy-up mode.
+    optional bool AllowTidyUpPartitionMode = 584 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Blob count compaction thresholds per allocation unit during tidy-up.
+    optional uint32 SSDMaxBlobsPerUnitInTidyUpMode = 585 [(NMarkers.AllowRuntimeUpdate) = true];
+    optional uint32 HDDMaxBlobsPerUnitInTidyUpMode = 586 [(NMarkers.AllowRuntimeUpdate) = true];
 }
