@@ -199,6 +199,7 @@ TPermissionList GetRequestPermissions(
         perms("checkblob", {EPermission::Get}),
         perms("describevolume", {EPermission::Get}),
         perms("getcompactionstatus", {EPermission::Get}),
+        perms("getlinkstatusonvolume", {EPermission::Get}),
         perms("getpartitioninfo", {EPermission::Get}),
         perms("getrebuildmetadatastatus", {EPermission::Get}),
         perms("getscandiskstatus", {EPermission::Get}),
