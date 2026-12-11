@@ -39,6 +39,10 @@ struct ISession
         const NProto::THeaders& headers = {}) = 0;
 
     virtual NThreading::TFuture<NProto::TMountVolumeResponse> EnsureVolumeMounted() = 0;
+
+    // Disable automatic remounts before enabling I/O forwarding.
+    // An in-flight mount can still complete. Explicit unmount remains available.
+    virtual void StopRemounting() = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
