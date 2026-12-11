@@ -18,11 +18,21 @@ struct TStatsFetcherStub final
     {
         return TDuration::Zero();
     }
+
+    TResultOrError<TDuration> ReadCpuWaitTotal() const override
+    {
+        return TDuration::Zero();
+    }
 };
 
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
+
+TResultOrError<TDuration> IStatsFetcher::ReadCpuWaitTotal() const
+{
+    return MakeError(E_NOT_IMPLEMENTED, "Cumulative CPU wait is unavailable");
+}
 
 IStatsFetcherPtr CreateStatsFetcherStub()
 {
