@@ -6953,8 +6953,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             partition.Flush();
             bool completed = false;
             runtime->SetEventFilter([&](auto&, auto& event) {
-                if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                    event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted) {
+                if (event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted) {
                     completed = true;
                 }
                 return false;
@@ -7069,8 +7068,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                 trim = event.Release();
                 return true;
             }
-            if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted) {
+            if (event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted) {
                 completed = true;
             }
             return false;
@@ -7085,8 +7083,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             std::make_unique<TEvPartition::TEvSetTidyUpPartitionMode>(false));
         runtime->DispatchEvents({}, TDuration::Seconds(1));
         runtime->SetEventFilter([&](auto&, auto& event) {
-            if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted) {
+            if (event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted) {
                 completed = true;
             }
             return false;
@@ -7153,8 +7150,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                         blocked = event.Release();
                         return true;
                     }
-                    if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                        event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted)
+                    if (event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted)
                     {
                         completed = true;
                     }
@@ -7174,8 +7170,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                     {
                         ++compactions;
                     }
-                    if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                        event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted)
+                    if (event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted)
                     {
                         completed = true;
                     }
@@ -7237,11 +7232,9 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                     return true;
                 }
                 if (event->GetTypeRewrite() ==
-                    TEvPartition::EvGarbageCollectorCompleted)
+                    TEvPartition::EvTidyUpCompleted)
                 {
-                    completed |= event->template Get<
-                        TEvPartition::TEvGarbageCollectorCompleted>()->
-                        TidyUpCompleted;
+                    completed = true;
                 }
                 return false;
             });
@@ -7336,8 +7329,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
                                             TEvPartitionPrivate::BlobCountCompaction);
                                     ++compactions;
                                 }
-                                if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                                    event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted)
+                                if (event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted)
                                 {
                                     completed = true;
                                 }
@@ -7386,8 +7378,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         runtime->SetEventFilter([&](auto&, auto& event) {
             compactions += event->GetTypeRewrite() ==
                 TEvPartitionPrivate::EvCompactionRequest;
-            completed |= event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted;
+            completed |= event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted;
             return false;
         });
         partition.RebootTablet();
@@ -7416,10 +7407,8 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             ui32 gcReports = 0;
             ui32 tidyUpReports = 0;
             runtime->SetEventFilter([&](auto&, auto& event) {
-                gcReports += event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                    !event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted;
-                tidyUpReports += event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                    event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted;
+                gcReports += event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted;
+                tidyUpReports += event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted;
                 return false;
             });
             TPartitionClient partition(*runtime);
