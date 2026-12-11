@@ -1,5 +1,6 @@
 #include "fresh_blocks_writer_actor.h"
 
+#include <cloud/blockstore/libs/storage/core/write_buffer_request.h>
 #include <cloud/blockstore/libs/storage/partition_common/actor_writefreshblocks.h>
 
 #include <cloud/storage/core/libs/common/helpers.h>
@@ -13,6 +14,17 @@ using namespace NKikimr;
 using namespace NPartition;
 
 LWTRACE_USING(BLOCKSTORE_STORAGE_PROVIDER);
+
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+bool IsZeroRequest(const TRequestInBuffer<TWriteBufferRequestData>& r)
+{
+    return !r.Data.Handler;
+}
+
+}   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -30,6 +42,12 @@ void TFreshBlocksWriterActor::WriteFreshBlocks(
     if (requestsInBuffer.empty()) {
         return;
     }
+
+    const bool hasZeroRequests = AnyOf(requestsInBuffer, IsZeroRequest);
+    STORAGE_VERIFY(
+        !hasZeroRequests,
+        TWellKnownEntityTypes::TABLET,
+        PartitionTabletID);
 
     if (auto error = CheckFreshHardLimits(
             SharedState->UnflushedFreshBlobByteCount.load(),
@@ -141,9 +159,25 @@ void TFreshBlocksWriterActor::WriteFreshBlocks(
 
 void TFreshBlocksWriterActor::ZeroFreshBlocks(
     const NActors::TActorContext& ctx,
-    TRequestInfoPtr requestInfo,
-    TBlockRange32 writeRange)
+    TRequestInBuffer<TWriteBufferRequestData> requestInBuffer)
 {
+    ZeroFreshBlocks(ctx, MakeArrayRef(&requestInBuffer, 1));
+}
+
+void TFreshBlocksWriterActor::ZeroFreshBlocks(
+    const NActors::TActorContext& ctx,
+    TArrayRef<TRequestInBuffer<TWriteBufferRequestData>> requestsInBuffer)
+{
+    if (requestsInBuffer.empty()) {
+        return;
+    }
+
+    const bool allRequestsAreZero = AllOf(requestsInBuffer, IsZeroRequest);
+    STORAGE_VERIFY(
+        allRequestsAreZero,
+        TWellKnownEntityTypes::TABLET,
+        PartitionTabletID);
+
     if (auto error = CheckFreshHardLimits(
             SharedState->UnflushedFreshBlobByteCount.load(),
             SharedState->UnflushedFreshBlocksCount.load() *
@@ -154,55 +188,71 @@ void TFreshBlocksWriterActor::ZeroFreshBlocks(
             Config->GetFreshLogicalBlocksByteCountHardLimit());
         HasError(error))
     {
-        auto response = std::make_unique<TEvService::TEvZeroBlocksResponse>(
-            std::move(error));
+        for (const auto& r: requestsInBuffer) {
+            auto response =
+                std::make_unique<TEvService::TEvZeroBlocksResponse>(error);
 
-        LWTRACK(
-            ResponseSent_Partition,
-            requestInfo->CallContext->LWOrbit,
-            "ZeroBlocks",
-            requestInfo->CallContext->RequestId);
+            LWTRACK(
+                ResponseSent_Partition,
+                r.Data.RequestInfo->CallContext->LWOrbit,
+                "ZeroBlocks",
+                r.Data.RequestInfo->CallContext->RequestId);
+            NCloud::Reply(ctx, *r.Data.RequestInfo, std::move(response));
+        }
 
-        NCloud::Reply(ctx, *requestInfo, std::move(response));
+        SharedState->WriteAndZeroRequestsInProgress.fetch_sub(
+            requestsInBuffer.size());
+        SharedState->AccessDrainActorCompanion()->ProcessDrainRequests(ctx);
         return;
     }
 
-    SharedState->WriteAndZeroRequestsInProgress.fetch_add(1);
+    TVector<TWriteFreshBlocksActor::TRequest> requests;
+    auto blockRanges = GetZeroBlockRanges(requestsInBuffer);
+    requests.reserve(requestsInBuffer.size());
 
-    const ui32 blockCount = writeRange.Size();
+    for (const auto& r: requestsInBuffer) {
+        requests.emplace_back(
+            r.Data.RequestInfo,
+            EFreshRequestType::ZeroBlocks);
+    }
+
+    ui32 blockCount = 0;
+    for (const auto& range: blockRanges) {
+        blockCount += range.Size();
+    }
     SharedState->IncrementFreshBlocksInFlight(blockCount);
 
     const auto [commitId, timestamp] =
         SharedState->StartFreshWrite(ctx, blockCount);
 
     if (commitId == InvalidCommitId) {
-        requestInfo->CancelRequest(ctx);
+        for (const auto& r: requestsInBuffer) {
+            r.Data.RequestInfo->CancelRequest(ctx);
+        }
+
         RebootOnCommitIdOverflow(ctx, "ZeroFreshBlocks");
         return;
     }
-
-    LOG_TRACE(
-        ctx,
-        TBlockStoreComponents::PARTITION,
-        "%s Start zero blocks @%lu (range: %s)",
-        LogTitle.GetWithTime().c_str(),
-        commitId,
-        DescribeRange(writeRange).c_str());
 
     const bool freshChannelZeroRequestsEnabled =
         Config->GetFreshChannelZeroRequestsEnabled();
 
     STORAGE_VERIFY_C(
-        freshChannelZeroRequestsEnabled && ChannelsState->GetFreshChannelCount() > 0,
+        freshChannelZeroRequestsEnabled &&
+            ChannelsState->GetFreshChannelCount() > 0,
         TWellKnownEntityTypes::TABLET,
         PartitionTabletID,
         "Fresh channels write requests are not enabled");
 
-    TVector<TWriteFreshBlocksActor::TRequest> requests;
-    TVector<TBlockRange32> blockRanges;
-
-    requests.emplace_back(requestInfo, EFreshRequestType::ZeroBlocks);
-    blockRanges.emplace_back(writeRange);
+    for (const auto& r: requestsInBuffer) {
+        LOG_TRACE(
+            ctx,
+            TBlockStoreComponents::PARTITION,
+            "%s Start zero blocks @%lu (range: %s)",
+            LogTitle.GetWithTime().c_str(),
+            commitId,
+            DescribeRange(r.Data.Range).c_str());
+    }
 
     const ui32 channel = ChannelsState->PickNextChannel(
         EChannelDataKind::Fresh,
