@@ -24,10 +24,88 @@ using namespace NKikimr;
 using namespace NCloud::NStorage;
 using namespace std::chrono_literals;
 
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+class TWriteQueueGuard
+{
+private:
+    TTestActorRuntime& Runtime;
+    TTestActorRuntime::TEventFilter PreviousFilter;
+    std::unique_ptr<IEventHandle> ProcessQueue;
+    bool Released = false;
+
+public:
+    explicit TWriteQueueGuard(TTestActorRuntime& runtime)
+        : Runtime(runtime)
+    {
+        PreviousFilter = Runtime.SetEventFilter(
+            [this](
+                TTestActorRuntimeBase& runtime,
+                TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                    TEvPartitionPrivate::EvProcessWriteQueue)
+                {
+                    ProcessQueue.reset(event.Release());
+                    return true;
+                }
+                return PreviousFilter && PreviousFilter(runtime, event);
+            });
+    }
+
+    ~TWriteQueueGuard()
+    {
+        if (!Released) {
+            Runtime.SetEventFilter(std::move(PreviousFilter));
+        }
+    }
+
+    void Release()
+    {
+        Runtime.DispatchEvents({}, 10ms);
+        UNIT_ASSERT(ProcessQueue);
+        Runtime.SetEventFilter(std::move(PreviousFilter));
+        Released = true;
+        Runtime.SendAsync(ProcessQueue.release());
+    }
+};
+
+}   // namespace
+
 ////////////////////////////////////////////////////////////////////////////////
 
 Y_UNIT_TEST_SUITE(TPartitionFreshBlocksTest)
 {
+    Y_UNIT_TEST(ShouldTrackFreshBlocksInFlightForDatabaseZeros)
+    {
+        for (const bool hasFreshChannel: {false, true}) {
+            auto config = DefaultConfig();
+            config.SetFreshBlocksWriterEnabled(false);
+            config.SetFreshChannelZeroRequestsEnabled(!hasFreshChannel);
+
+            TTestPartitionInfo partitionInfo;
+            partitionInfo.HasFreshChannel = hasFreshChannel;
+            auto runtime =
+                PrepareTestActorRuntime(config, 1024, {}, partitionInfo);
+            TPartitionClient partition(*runtime);
+            partition.WaitReady();
+
+            const auto range = TBlockRange32::WithLength(0, 3);
+            partition.ZeroBlocks(range);
+            const auto info = partition.GetPartitionInfo();
+            const auto state =
+                NJson::ReadJsonFastTree(info->Record.GetPayload())["State"];
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                state["FreshBlocksInFlight"].GetUInteger());
+            UNIT_ASSERT_VALUES_EQUAL(
+                range.Size(),
+                state["FreshBlocksFromDb"].GetUInteger());
+        }
+    }
+
     Y_UNIT_TEST(ShouldRecoverBlocksOnRebootFromFreshChannel)
     {
         auto config = DefaultConfig();
@@ -82,6 +160,283 @@ Y_UNIT_TEST_SUITE(TPartitionFreshBlocksTest)
         UNIT_ASSERT_VALUES_EQUAL(
             TString(),
             GetBlockContent(partition.ReadBlocks(6)));
+    }
+
+    Y_UNIT_TEST(ShouldRecoverMultipleZeroRequestsFromSingleFreshBlobOnReboot)
+    {
+        auto config = DefaultConfig();
+        config.SetFreshBlocksWriterEnabled(false);
+        config.SetFreshChannelZeroRequestsEnabled(true);
+        config.SetZeroRequestBatchingEnabled(true);
+
+        auto runtime = PrepareTestActorRuntime(config);
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+
+        const auto writtenRange = TBlockRange32::WithLength(0, 12);
+        partition.WriteBlocks(writtenRange, 'x');
+        partition.Flush();
+
+        // Keep the zero blob in the fresh channel, including after reboot.
+        runtime->SetEventFilter(
+            [](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event) {
+                return event->GetTypeRewrite() ==
+                       TEvPartitionPrivate::EvFlushRequest;
+            });
+
+        const TVector<TBlockRange32> zeroRanges = {
+            TBlockRange32::WithLength(1, 2),
+            TBlockRange32::MakeOneBlock(5),
+            TBlockRange32::WithLength(8, 3),
+            TBlockRange32::WithLength(2, 4)};
+        constexpr ui32 zeroBlockCount = 8;
+        TWriteQueueGuard queueGuard(*runtime);
+        for (const auto& range: zeroRanges) {
+            partition.SendZeroBlocksRequest(range);
+        }
+        queueGuard.Release();
+        for (size_t i = 0; i < zeroRanges.size(); ++i) {
+            const auto response = partition.RecvZeroBlocksResponse();
+            UNIT_ASSERT_C(
+                SUCCEEDED(response->GetStatus()),
+                response->GetErrorReason());
+        }
+        partition.Drain();
+
+        auto checkBlocks = [&]
+        {
+            const auto stats = partition.StatPartition()->Record.GetStats();
+            UNIT_ASSERT_VALUES_EQUAL(
+                zeroBlockCount,
+                stats.GetFreshBlocksCount());
+            UNIT_ASSERT_VALUES_EQUAL(1, stats.GetFreshBlobsCount());
+            for (ui32 blockIndex: xrange(writtenRange)) {
+                const bool zeroed = AnyOf(
+                    zeroRanges,
+                    [blockIndex](const auto& range)
+                    { return range.Contains(blockIndex); });
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    zeroed ? TString() : GetBlockContent('x'),
+                    GetBlockContent(partition.ReadBlocks(blockIndex)),
+                    blockIndex);
+            }
+        };
+        checkBlocks();
+        partition.RebootTablet();
+        partition.WaitReady();
+        checkBlocks();
+    }
+
+    Y_UNIT_TEST(ShouldBatchZeroRequestsSeparatelyFromWrites)
+    {
+        for (const bool freshChannelEnabled: {false, true}) {
+            auto config = DefaultConfig();
+            config.SetFreshBlocksWriterEnabled(false);
+            config.SetFreshChannelWriteRequestsEnabled(true);
+            config.SetFreshChannelZeroRequestsEnabled(freshChannelEnabled);
+            config.SetWriteRequestBatchingEnabled(true);
+            config.SetZeroRequestBatchingEnabled(true);
+            config.SetWriteBlobThreshold(16_KB);
+
+            auto runtime = PrepareTestActorRuntime(config);
+            TPartitionClient partition(*runtime);
+            partition.WaitReady();
+
+            constexpr ui32 requestCount = 10;
+            partition.WriteBlocks(
+                TBlockRange32::WithLength(0, 2 * requestCount),
+                'x');
+            partition.Flush();
+            const auto initialRequestCount = partition.StatPartition()
+                                                 ->Record.GetStats()
+                                                 .GetUserWriteCounters()
+                                                 .GetRequestsCount();
+
+            ui32 zeroBlobCount = 0;
+            runtime->SetObserverFunc(
+                [&](TAutoPtr<IEventHandle>& event)
+                {
+                    if (event->GetTypeRewrite() ==
+                        TEvPartitionCommonPrivate::EvAddFreshBlocksRequest)
+                    {
+                        using TRequest =
+                            TEvPartitionCommonPrivate::TEvAddFreshBlocksRequest;
+                        const auto* msg = event->Get<TRequest>();
+                        if (msg->WriteHandlers.empty()) {
+                            ++zeroBlobCount;
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                requestCount,
+                                msg->BlockRanges.size());
+                        }
+                    }
+                    return TTestActorRuntime::DefaultObserverFunc(event);
+                });
+
+            TWriteQueueGuard queueGuard(*runtime);
+            for (ui32 i = 0; i < requestCount; ++i) {
+                partition.SendWriteBlocksRequest(2 * i + 1, 'a' + i);
+                partition.SendZeroBlocksRequest(2 * i);
+            }
+            queueGuard.Release();
+            for (ui32 i = 0; i < requestCount; ++i) {
+                const auto zeroResponse = partition.RecvZeroBlocksResponse();
+                UNIT_ASSERT_C(
+                    SUCCEEDED(zeroResponse->GetStatus()),
+                    zeroResponse->GetErrorReason());
+                const auto writeResponse = partition.RecvWriteBlocksResponse();
+                UNIT_ASSERT_C(
+                    SUCCEEDED(writeResponse->GetStatus()),
+                    writeResponse->GetErrorReason());
+            }
+            partition.Drain();
+            UNIT_ASSERT_VALUES_EQUAL(
+                freshChannelEnabled ? 1 : 0,
+                zeroBlobCount);
+            const auto stats = partition.StatPartition()->Record.GetStats();
+            UNIT_ASSERT_VALUES_EQUAL(requestCount, stats.GetMixedBlocksCount());
+            UNIT_ASSERT_VALUES_EQUAL(
+                initialRequestCount + 2 * requestCount,
+                stats.GetUserWriteCounters().GetRequestsCount());
+
+            auto checkBlocks = [&]
+            {
+                for (ui32 i = 0; i < requestCount; ++i) {
+                    UNIT_ASSERT_VALUES_EQUAL_C(
+                        TString(),
+                        GetBlockContent(partition.ReadBlocks(2 * i)),
+                        i);
+                    UNIT_ASSERT_VALUES_EQUAL_C(
+                        GetBlockContent('a' + i),
+                        GetBlockContent(partition.ReadBlocks(2 * i + 1)),
+                        i);
+                }
+            };
+            checkBlocks();
+            partition.RebootTablet();
+            partition.WaitReady();
+            checkBlocks();
+        }
+    }
+
+    Y_UNIT_TEST(ShouldLimitSerializedZeroBlobSize)
+    {
+        constexpr ui32 requestCount = 1100;
+        auto config = DefaultConfig();
+        config.SetFreshBlocksWriterEnabled(false);
+        config.SetFreshChannelZeroRequestsEnabled(true);
+        config.SetZeroRequestBatchingEnabled(true);
+        config.SetWriteBlobThreshold(4_KB + 16);
+        config.SetFlushThresholdHDD(16_MB);
+
+        auto runtime = PrepareTestActorRuntime(config, requestCount);
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+        const auto range = TBlockRange32::WithLength(0, requestCount);
+        partition.WriteBlocks(range, 'x');
+        partition.Flush();
+
+        ui32 zeroBlobCount = 0;
+        ui32 persistedRangeCount = 0;
+        runtime->SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                    TEvPartitionCommonPrivate::EvAddFreshBlocksRequest)
+                {
+                    using TRequest =
+                        TEvPartitionCommonPrivate::TEvAddFreshBlocksRequest;
+                    const auto* msg = event->Get<TRequest>();
+                    UNIT_ASSERT(msg->WriteHandlers.empty());
+                    UNIT_ASSERT_LT(
+                        msg->BlobSize,
+                        config.GetWriteBlobThreshold());
+                    ++zeroBlobCount;
+                    persistedRangeCount += msg->BlockRanges.size();
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        TWriteQueueGuard queueGuard(*runtime);
+        for (ui32 i = 0; i < requestCount; ++i) {
+            partition.SendZeroBlocksRequest(i);
+        }
+        queueGuard.Release();
+        for (ui32 i = 0; i < requestCount; ++i) {
+            const auto response = partition.RecvZeroBlocksResponse();
+            UNIT_ASSERT_C(
+                SUCCEEDED(response->GetStatus()),
+                response->GetErrorReason());
+        }
+        partition.Drain();
+        UNIT_ASSERT_VALUES_EQUAL(2, zeroBlobCount);
+        UNIT_ASSERT_VALUES_EQUAL(requestCount, persistedRangeCount);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TString(),
+            GetBlocksContent(partition.ReadBlocks(range)));
+
+        partition.RebootTablet();
+        partition.WaitReady();
+        UNIT_ASSERT_VALUES_EQUAL(
+            TString(),
+            GetBlocksContent(partition.ReadBlocks(range)));
+    }
+
+    Y_UNIT_TEST(ShouldDrainQueuedZeroRequests)
+    {
+        for (const bool rejectRequests: {false, true}) {
+            auto config = DefaultConfig();
+            config.SetFreshBlocksWriterEnabled(false);
+            config.SetFreshChannelWriteRequestsEnabled(true);
+            config.SetFreshChannelZeroRequestsEnabled(true);
+            config.SetZeroRequestBatchingEnabled(true);
+            config.SetFreshLogicalBlocksByteCountHardLimit(
+                rejectRequests ? 4_KB : 0);
+
+            auto runtime = PrepareTestActorRuntime(config);
+            TPartitionClient partition(*runtime);
+            partition.WaitReady();
+            if (rejectRequests) {
+                partition.WriteBlocks(20, 'x');
+            }
+
+            bool holdQueue = true;
+            bool drainResponseObserved = false;
+            std::unique_ptr<IEventHandle> processQueue;
+            runtime->SetObserverFunc(
+                [&](TAutoPtr<IEventHandle>& event)
+                {
+                    if (holdQueue &&
+                        event->GetTypeRewrite() ==
+                            TEvPartitionPrivate::EvProcessWriteQueue)
+                    {
+                        holdQueue = false;
+                        processQueue.reset(event.Release());
+                        return TTestActorRuntime::EEventAction::DROP;
+                    }
+                    drainResponseObserved |= event->GetTypeRewrite() ==
+                                             TEvPartition::EvDrainResponse;
+                    return TTestActorRuntime::DefaultObserverFunc(event);
+                });
+
+            partition.SendZeroBlocksRequest(0);
+            partition.SendZeroBlocksRequest(1);
+            partition.SendDrainRequest();
+            runtime->DispatchEvents({}, 10ms);
+            UNIT_ASSERT(processQueue);
+            UNIT_ASSERT(!drainResponseObserved);
+
+            runtime->SendAsync(processQueue.release());
+            for (ui32 i = 0; i < 2; ++i) {
+                const auto response = partition.RecvZeroBlocksResponse();
+                UNIT_ASSERT_VALUES_EQUAL(
+                    rejectRequests ? E_REJECTED : S_OK,
+                    response->GetStatus());
+            }
+            const auto response = partition.RecvDrainResponse();
+            UNIT_ASSERT_C(
+                SUCCEEDED(response->GetStatus()),
+                response->GetErrorReason());
+        }
     }
 
     Y_UNIT_TEST(ShouldRecoverFreshBlobTimestampsOnReboot)

@@ -1,6 +1,7 @@
 #include "part_actor.h"
 
 #include <cloud/blockstore/libs/diagnostics/block_digest.h>
+#include <cloud/blockstore/libs/storage/core/write_buffer_request.h>
 #include <cloud/blockstore/libs/storage/partition_common/actor_writefreshblocks.h>
 #include <cloud/blockstore/libs/storage/partition_common/model/fresh_blob.h>
 
@@ -476,11 +477,25 @@ void TPartitionActor::ZeroFreshBlocks(
     TRequestInfoPtr requestInfo,
     TBlockRange32 writeRange)
 {
+    TRequestInBuffer<TWriteBufferRequestData> request{
+        writeRange.Size(),
+        {std::move(requestInfo), writeRange, {}, false}};
+    ZeroFreshBlocks(ctx, MakeArrayRef(&request, 1));
+}
+
+void TPartitionActor::ZeroFreshBlocks(
+    const NActors::TActorContext& ctx,
+    TArrayRef<TRequestInBuffer<TWriteBufferRequestData>> requestsInBuffer)
+{
     STORAGE_VERIFY_C(
         !IsFreshBlocksWriterEnabled(),
         TWellKnownEntityTypes::TABLET,
         TabletID(),
         "All small writes should be handled by TFreshBlockWriter");
+
+    if (requestsInBuffer.empty()) {
+        return;
+    }
 
     if (auto error = CheckFreshHardLimits(
             State->GetUnflushedFreshBlobByteCount(),
@@ -492,96 +507,131 @@ void TPartitionActor::ZeroFreshBlocks(
             Config->GetFreshLogicalBlocksByteCountHardLimit());
         HasError(error))
     {
-        auto response = std::make_unique<TEvService::TEvZeroBlocksResponse>(
-            std::move(error));
+        for (const auto& r: requestsInBuffer) {
+            auto response =
+                std::make_unique<TEvService::TEvZeroBlocksResponse>(error);
 
-        LWTRACK(
-            ResponseSent_Partition,
-            requestInfo->CallContext->LWOrbit,
-            "ZeroBlocks",
-            requestInfo->CallContext->RequestId);
+            LWTRACK(
+                ResponseSent_Partition,
+                r.Data.RequestInfo->CallContext->LWOrbit,
+                "ZeroBlocks",
+                r.Data.RequestInfo->CallContext->RequestId);
 
-        NCloud::Reply(ctx, *requestInfo, std::move(response));
+            NCloud::Reply(ctx, *r.Data.RequestInfo, std::move(response));
+        }
+        SharedState->WriteAndZeroRequestsInProgress.fetch_sub(
+            requestsInBuffer.size());
+        SharedState->AccessDrainActorCompanion()->ProcessDrainRequests(ctx);
         return;
     }
-
-    SharedState->WriteAndZeroRequestsInProgress.fetch_add(1);
 
     const bool freshChannelZeroRequestsEnabled =
         Config->GetFreshChannelZeroRequestsEnabled();
 
-    const ui32 blockCount = writeRange.Size();
+    if (freshChannelZeroRequestsEnabled && State->GetFreshChannelCount() > 0) {
+        DoZeroFreshBlocksInChannel(ctx, requestsInBuffer);
+        return;
+    }
+
+    for (auto& req: requestsInBuffer) {
+        DoZeroFreshBlocksInDb(ctx, req);
+    }
+}
+
+void TPartitionActor::DoZeroFreshBlocksInChannel(
+    const NActors::TActorContext& ctx,
+    TArrayRef<TRequestInBuffer<TWriteBufferRequestData>> requestsInBuffer)
+{
+    TVector<TWriteFreshBlocksActor::TRequest> requests;
+    auto blockRanges = GetZeroBlockRanges(requestsInBuffer);
+    requests.reserve(requestsInBuffer.size());
+
+    for (const auto& r: requestsInBuffer) {
+        requests.emplace_back(
+            r.Data.RequestInfo,
+            EFreshRequestType::ZeroBlocks);
+    }
+
+    ui32 blockCount = 0;
+    for (const auto& range: blockRanges) {
+        blockCount += range.Size();
+    }
     State->IncrementFreshBlocksInFlight(blockCount);
 
-    if (freshChannelZeroRequestsEnabled && State->GetFreshChannelCount() > 0) {
-        TVector<TWriteFreshBlocksActor::TRequest> requests;
-        TVector<TBlockRange32> blockRanges;
-
-        requests.emplace_back(requestInfo, EFreshRequestType::ZeroBlocks);
-        blockRanges.emplace_back(writeRange);
-
-        const auto [commitId, timestamp] =
-            SharedState->StartFreshWrite(ctx, blockCount);
-        if (commitId == InvalidCommitId) {
-            requestInfo->CancelRequest(ctx);
-            RebootPartitionOnCommitIdOverflow(ctx, "ZeroFreshBlocks");
-            return;
+    const auto [commitId, timestamp] =
+        SharedState->StartFreshWrite(ctx, blockCount);
+    if (commitId == InvalidCommitId) {
+        for (const auto& r: requestsInBuffer) {
+            r.Data.RequestInfo->CancelRequest(ctx);
         }
-
-        LOG_TRACE(
-            ctx,
-            TBlockStoreComponents::PARTITION,
-            "%s Start zero blocks @%lu (range: %s)",
-            LogTitle.GetWithTime().c_str(),
-            commitId,
-            DescribeRange(writeRange).c_str());
-
-        const ui32 channel = State->PickNextChannel(
-            EChannelDataKind::Fresh,
-            EChannelPermission::UserWritesAllowed);
-
-        auto actor = NCloud::Register<TWriteFreshBlocksActor>(
-            ctx,
-            SelfId(),   // owner
-            SelfId(),   // actorToAddFreshBlocks
-            commitId,
-            timestamp,
-            channel,
-            blockCount,
-            std::move(requests),
-            std::move(blockRanges),
-            TVector<IWriteBlocksHandlerPtr>{},
-            BlockDigestGenerator,
-            true,   // waitForAddFreshBlocksResponseBeforeResponse
-            TabletID(),
-            VolumeLabels,
-            nullptr);   // sharedState
-
-        Actors.Insert(actor);
-    } else {
-        const ui64 commitId = State->GenerateCommitId();
-        if (commitId == InvalidCommitId) {
-            requestInfo->CancelRequest(ctx);
-            RebootPartitionOnCommitIdOverflow(ctx, "ZeroFreshBlocks");
-            return;
-        }
-
-        LOG_TRACE(
-            ctx,
-            TBlockStoreComponents::PARTITION,
-            "%s Start zero blocks @%lu (range: %s)",
-            LogTitle.GetWithTime().c_str(),
-            commitId,
-            DescribeRange(writeRange).c_str());
-
-        State->AccessCommitQueue()->AcquireBarrier(commitId);
-
-        AddTransaction<TEvService::TZeroBlocksMethod>(*requestInfo);
-
-        auto tx = CreateTx<TZeroBlocks>(requestInfo, commitId, writeRange);
-
-        ExecuteTx(ctx, std::move(tx));
+        RebootPartitionOnCommitIdOverflow(ctx, "ZeroFreshBlocks");
+        return;
     }
+
+    for (const auto& r: requestsInBuffer) {
+        LOG_TRACE(
+            ctx,
+            TBlockStoreComponents::PARTITION,
+            "%s Start zero blocks @%lu (range: %s)",
+            LogTitle.GetWithTime().c_str(),
+            commitId,
+            DescribeRange(r.Data.Range).c_str());
+    }
+
+    const ui32 channel = State->PickNextChannel(
+        EChannelDataKind::Fresh,
+        EChannelPermission::UserWritesAllowed);
+
+    auto actor = NCloud::Register<TWriteFreshBlocksActor>(
+        ctx,
+        SelfId(),   // owner
+        SelfId(),   // actorToAddFreshBlocks
+        commitId,
+        timestamp,
+        channel,
+        blockCount,
+        std::move(requests),
+        std::move(blockRanges),
+        TVector<IWriteBlocksHandlerPtr>{},
+        BlockDigestGenerator,
+        true,   // waitForAddFreshBlocksResponseBeforeResponse
+        TabletID(),
+        VolumeLabels,
+        nullptr);   // sharedState
+
+    Actors.Insert(actor);
+}
+
+void TPartitionActor::DoZeroFreshBlocksInDb(
+    const NActors::TActorContext& ctx,
+    TRequestInBuffer<TWriteBufferRequestData>& requestsInBuffer)
+{
+    auto requestInfo = requestsInBuffer.Data.RequestInfo;
+    auto writeRange = requestsInBuffer.Data.Range;
+    const ui64 commitId = State->GenerateCommitId();
+    if (commitId == InvalidCommitId) {
+        requestInfo->CancelRequest(ctx);
+        RebootPartitionOnCommitIdOverflow(ctx, "ZeroFreshBlocks");
+        return;
+    }
+
+    State->IncrementFreshBlocksInFlight(writeRange.Size());
+
+    LOG_TRACE(
+        ctx,
+        TBlockStoreComponents::PARTITION,
+        "%s Start zero blocks @%lu (range: %s)",
+        LogTitle.GetWithTime().c_str(),
+        commitId,
+        DescribeRange(writeRange).c_str());
+
+    State->AccessCommitQueue()->AcquireBarrier(commitId);
+
+    AddTransaction<TEvService::TZeroBlocksMethod>(*requestInfo);
+
+    auto tx = CreateTx<TZeroBlocks>(requestInfo, commitId, writeRange);
+
+    ExecuteTx(ctx, std::move(tx));
 }
 
 }   // namespace NCloud::NBlockStore::NStorage::NPartition
