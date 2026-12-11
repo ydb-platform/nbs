@@ -735,6 +735,11 @@ void TPartitionActor::HandleSetTidyUpPartitionMode(
     ProcessTidyUp(ctx);
 }
 
+bool TPartitionActor::ShouldUseTidyUpThresholds() const
+{
+    return TidyUpPartitionMode && Config->GetAllowTidyUpPartitionMode();
+}
+
 void TPartitionActor::ProcessTidyUp(const TActorContext& ctx)
 {
     if (!TidyUpPartitionMode || TidyUpCompleted || CurrentState != STATE_WORK) {
