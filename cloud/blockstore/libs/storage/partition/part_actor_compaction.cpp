@@ -1442,12 +1442,26 @@ public:
     }
 
 private:
-    [[nodiscard]] ui32 GetMaxBlobsPerRange() const
+    [[nodiscard]] ui32 GetMaxBlobsPerDisk() const
     {
-        const ui32 maxBlobsPerRange = State.GetMaxBlobsPerRange();
-        return TidyUpPartitionMode && Config->GetMaxBlobsPerRangeInTidyUpMode()
-            ? Config->GetMaxBlobsPerRangeInTidyUpMode()
-            : maxBlobsPerRange;
+        if (!TidyUpPartitionMode) {
+            return State.GetMaxBlobsPerDisk();
+        }
+
+        const auto& partitionConfig = State.GetConfig();
+        const auto mediaKind = partitionConfig.GetStorageMediaKind();
+        const ui32 maxBlobsPerUnit =
+            mediaKind == NCloud::NProto::STORAGE_MEDIA_SSD
+                ? Config->GetSSDMaxBlobsPerUnitInTidyUpMode()
+                : Config->GetHDDMaxBlobsPerUnitInTidyUpMode();
+
+        return Min<ui64>(
+            CalculatePerDiskThreshold(
+                partitionConfig.GetBlocksCount(),
+                partitionConfig.GetBlockSize(),
+                GetAllocationUnit(*Config, mediaKind),
+                Max(1u, maxBlobsPerUnit)),
+            Max<ui32>());
     }
 
     [[nodiscard]] ui64 GetBlockCount() const
@@ -1510,12 +1524,10 @@ private:
         }
 
         const ui64 blobCount = State.GetTotalBlobsCount();
-        const bool rangeThresholdExceeded = TidyUpPartitionMode &&
-            TopByBlobCount.BlobCount > GetMaxBlobsPerRange();
-        const bool diskThresholdExceeded = State.GetMaxBlobsPerDisk() &&
-            blobCount > State.GetMaxBlobsPerDisk() +
-                            State.GetCleanupQueue().GetCount();
-        if (!rangeThresholdExceeded && !diskThresholdExceeded) {
+        const ui32 maxBlobsPerDisk = GetMaxBlobsPerDisk();
+        if (!maxBlobsPerDisk ||
+            blobCount <= maxBlobsPerDisk + State.GetCleanupQueue().GetCount())
+        {
             return std::nullopt;
         }
 
@@ -1528,13 +1540,11 @@ private:
 
         return TTriggerInfo(
             TopByBlobCount.BlobCount,
-            GetMaxBlobsPerRange(),
+            State.GetMaxBlobsPerRange(),
             blobCount,
-            State.GetMaxBlobsPerDisk(),
+            maxBlobsPerDisk,
             TEvPartitionPrivate::BlobCountCompaction,
-            rangeThresholdExceeded
-                ? ECompactionTriggerKind::ByBlobCountPerRange
-                : ECompactionTriggerKind::ByBlobCountPerDisk,
+            ECompactionTriggerKind::ByBlobCountPerDisk,
             throttlingAllowed,
             fullCompaction);
     }

@@ -725,7 +725,7 @@ void TPartitionActor::HandleSetTidyUpPartitionMode(
     const TActorContext& ctx)
 {
     const bool enabled = ev->Get()->Enabled &&
-        Config->GetMaxBlobsPerRangeInTidyUpMode();
+        Config->GetAllowTidyUpPartitionMode();
     if (TidyUpPartitionMode == enabled) {
         return;
     }
