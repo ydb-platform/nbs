@@ -1180,6 +1180,8 @@ void TIndexTabletActor::HandleLayoutChanged(
     // * even if it does succeed, then, again either the current shard is
     //  inactive and doesn't renew the acquire lease or it's active and then the
     //  new owner will fail to acquire the device and will report a mount error
+    // * and the right setup is to use a separate fastshard device pool anyway
+    //  so there should be no blockstore volumes competing for the same devices
     //
     // TODO(#6957) - implement proper layout changes and replication.
     //
@@ -1956,6 +1958,10 @@ STFUNC(TIndexTabletActor::StateAdapterInit)
             TEvIndexTabletPrivate::TEvFastShardInitCompleted,
             HandleFastShardInitCompleted);
 
+        HFunc(
+            TEvDiskRegistryProxy::TEvLayoutChangedRequest,
+            HandleLayoutChanged);
+
         default:
             StateInit(ev);
             break;
@@ -2066,6 +2072,8 @@ STFUNC(TIndexTabletActor::StateZombie)
         IgnoreFunc(TEvHiveProxy::TEvReassignTabletResponse);
         IgnoreFunc(TEvents::TEvWakeup);
 
+        IgnoreFunc(TEvDiskRegistryProxy::TEvLayoutChangedRequest);
+
         HFunc(
             TEvIndexTabletPrivate::TEvNodeCreatedInShard,
             HandleNodeCreatedInShard);
@@ -2135,6 +2143,8 @@ STFUNC(TIndexTabletActor::StateBroken)
         IgnoreFunc(TEvIndexTabletPrivate::TEvConfirmBlobsCompleted);
 
         IgnoreFunc(TEvHiveProxy::TEvReassignTabletResponse);
+
+        IgnoreFunc(TEvDiskRegistryProxy::TEvLayoutChangedRequest);
 
         HFunc(
             TEvIndexTabletPrivate::TEvNodeCreatedInShard,
