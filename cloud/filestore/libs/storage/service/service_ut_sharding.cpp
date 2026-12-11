@@ -2066,6 +2066,24 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
         clearAcl(fileId, AccessAcl);
         UNIT_ASSERT_VALUES_EQUAL(01751, getAttrs(fileId).GetMode());
         UNIT_ASSERT_GT(getAttrs(fileId).GetCTime(), initialCTime);
+
+        // An unchanged access ACL can still clear setgid and update ctime.
+        SetFacl(service, headers, fileSystemId, fileId, AccessAcl, extended);
+        service.SetNodeAttr(
+            headers,
+            fileSystemId,
+            TSetNodeAttrArgs(fileId).SetMode(03751));
+        UNIT_ASSERT_VALUES_EQUAL(03751, getAttrs(fileId).GetMode());
+        resetCTime(fileId);
+        const auto clearSetgid = setAccessAclWithFlag(
+            SerializeAcl(extended),
+            NProto::TSetNodeXAttrRequest::F_CLEAR_SETGID);
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, clearSetgid->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(01751, getAttrs(fileId).GetMode());
+        UNIT_ASSERT_GT(getAttrs(fileId).GetCTime(), initialCTime);
+        AssertFacl(
+            extended,
+            GetFacl(service, headers, fileSystemId, fileId, AccessAcl));
     }
 
     SERVICE_TEST_ALL_SHARDING_MODES(
