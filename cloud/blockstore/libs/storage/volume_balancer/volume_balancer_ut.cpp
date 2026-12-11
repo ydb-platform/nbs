@@ -231,15 +231,29 @@ struct TVolumeStatsTestMock final: public IVolumeStats
 struct TStatsFetcherMock: public NCloud::NStorage::IStatsFetcher
 {
     TResultOrError<TDuration> Value = TDuration::Zero();
+    TDuration CpuWaitTotal;
+    mutable bool ReturnedReadError = false;
 
     void SetCpuWaitValue(TResultOrError<TDuration> value)
     {
+        if (!HasError(value)) {
+            CpuWaitTotal += value.GetResult();
+        }
         Value = std::move(value);
     }
 
     TResultOrError<TDuration> GetCpuWait() override
     {
         return Value;
+    }
+
+    TResultOrError<TDuration> ReadCpuWaitTotal() const override
+    {
+        if (HasError(Value)) {
+            ReturnedReadError = true;
+            return Value.GetError();
+        }
+        return CpuWaitTotal;
     }
 };
 
@@ -976,8 +990,9 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
         auto cpuWaitCounter = counters->GetCounter("CpuWait", false);
         UNIT_ASSERT_VALUES_EQUAL(0, cpuWaitCounter->Val());
 
-        UNIT_ASSERT_VALUES_UNEQUAL(
-            0,
+        UNIT_ASSERT(testEnv.Fetcher->ReturnedReadError);
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
             serverGroup
                 ->GetCounter("AppCriticalEvents/CpuWaitCounterReadError", true)
                 ->Val());

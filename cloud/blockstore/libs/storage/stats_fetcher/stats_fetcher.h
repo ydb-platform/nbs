@@ -3,7 +3,7 @@
 #include <cloud/blockstore/libs/kikimr/components.h>
 #include <cloud/blockstore/libs/storage/core/public.h>
 
-#include <cloud/storage/core/libs/diagnostics/stats_fetcher.h>
+#include <cloud/storage/core/libs/diagnostics/cpu_wait_calculator.h>
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
@@ -18,7 +18,7 @@ class TStatsFetcherActor final
 {
 private:
     const TStorageConfigPtr StorageConfig;
-    const NCloud::NStorage::IStatsFetcherPtr StatsFetcher;
+    NCloud::NStorage::TCpuWaitCalculator CpuWaitCalculator;
 
     NMonitoring::TDynamicCounters::TCounterPtr CpuWaitCounter;
 
