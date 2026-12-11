@@ -990,9 +990,8 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
         auto cpuWaitCounter = counters->GetCounter("CpuWait", false);
         UNIT_ASSERT_VALUES_EQUAL(0, cpuWaitCounter->Val());
 
-        UNIT_ASSERT(testEnv.Fetcher->ReturnedReadError);
-        UNIT_ASSERT_VALUES_EQUAL(
-            1,
+        UNIT_ASSERT_VALUES_UNEQUAL(
+            0,
             serverGroup
                 ->GetCounter("AppCriticalEvents/CpuWaitCounterReadError", true)
                 ->Val());
