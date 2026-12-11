@@ -25,13 +25,15 @@ DiskInfo:
                     "AgentId": "sas09-ct7-28.cloud.yandex.net",
                     "DeviceUUID": "09bcd3a3e8162681b3d4601d76ff99ed",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "sas09-ct7-26.cloud.yandex.net",
                     "DeviceUUID": "08267596b6d0a5a4231db21556a8670d",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -46,13 +48,15 @@ DiskInfo:
                     "AgentId": "sas09-ct7-28.cloud.yandex.net",
                     "DeviceUUID": "0b15e95e28499e8b0365f7e0bcce5f21",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "sas09-ct7-26.cloud.yandex.net",
                     "DeviceUUID": "180fbf6782d5294fbd3d2289c7e56f9c",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -67,13 +71,15 @@ DiskInfo:
                     "AgentId": "sas09-ct7-28.cloud.yandex.net",
                     "DeviceUUID": "13d18eafb47ba22a7260c220ef309b02",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "sas09-ct7-26.cloud.yandex.net",
                     "DeviceUUID": "264e2a446ff76d5d2f80844e84fcfa36",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -88,13 +94,15 @@ DiskInfo:
                     "AgentId": "sas09-ct7-28.cloud.yandex.net",
                     "DeviceUUID": "21e5a4f685008cb4aebc6cfbdca01c07",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "sas09-ct7-26.cloud.yandex.net",
                     "DeviceUUID": "28a71af8a69ee515f6228882d485d421",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -109,13 +117,15 @@ DiskInfo:
                     "AgentId": "sas09-ct7-28.cloud.yandex.net",
                     "DeviceUUID": "332f7e30773a4f011a167fe43d6a89e7",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "sas09-ct7-26.cloud.yandex.net",
                     "DeviceUUID": "35d973ad90a9520921681634e0db4b46",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -130,13 +140,15 @@ DiskInfo:
                     "AgentId": "sas09-ct7-28.cloud.yandex.net",
                     "DeviceUUID": "3ebe8b3fa091b35b33b0a404f48806f1",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "sas09-ct7-26.cloud.yandex.net",
                     "DeviceUUID": "3627e6ff71cfcb088c205416cf0ad111",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -151,13 +163,15 @@ DiskInfo:
                     "AgentId": "sas09-ct7-28.cloud.yandex.net",
                     "DeviceUUID": "4713cbf44431b15a2c8f4daae6577c7c",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "sas09-ct7-26.cloud.yandex.net",
                     "DeviceUUID": "3ecae5af722831f2d11dc3a8bfc9b584",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -172,13 +186,15 @@ DiskInfo:
                     "AgentId": "sas09-ct7-28.cloud.yandex.net",
                     "DeviceUUID": "604456261fb247fa61ccf4fc9030a69a",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "sas09-ct7-26.cloud.yandex.net",
                     "DeviceUUID": "6ed17b82b9ea3a54d5f5e2f9c2bef8a3",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -193,13 +209,15 @@ DiskInfo:
                     "AgentId": "sas09-ct7-28.cloud.yandex.net",
                     "DeviceUUID": "6e5330aa68b72e862d0123a35744890f",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "sas09-ct7-26.cloud.yandex.net",
                     "DeviceUUID": "7433a4b3d74df2d78ff97f4c449a4e22",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -214,13 +232,15 @@ DiskInfo:
                     "AgentId": "sas09-ct7-28.cloud.yandex.net",
                     "DeviceUUID": "6ee12979847dd94a8556006c2f7f15f0",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "sas09-ct7-26.cloud.yandex.net",
                     "DeviceUUID": "76a3696137b7354d5f40154e3f9adda4",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -235,13 +255,15 @@ DiskInfo:
                     "AgentId": "sas09-ct7-28.cloud.yandex.net",
                     "DeviceUUID": "76c012842084746901ca4eee7c7c8882",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "sas09-ct7-26.cloud.yandex.net",
                     "DeviceUUID": "7ec789c0b702102959477a53a531160a",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         }

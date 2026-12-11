@@ -26,19 +26,22 @@ DiskInfo:
                     "AgentId": "vla04-ct5-8.cloud.yandex.net",
                     "DeviceUUID": "e69e8e7332a453ecd314ea7dd8c01cfc",
                     "State": "fresh",
-                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-7.cloud.yandex.net",
                     "DeviceUUID": "8836b1055b15ff7194c8ddcaeceece9e",
                     "State": "",
-                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-6.cloud.yandex.net",
                     "DeviceUUID": "56436cba3e28735109ff3abe2bf15e59",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -53,19 +56,22 @@ DiskInfo:
                     "AgentId": "vla04-ct5-4.cloud.yandex.net",
                     "DeviceUUID": "c5228e9dc6f2b6e59d3364f72609a828",
                     "State": "",
-                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-7.cloud.yandex.net",
                     "DeviceUUID": "7d5484af33f2c4a50826144c4d168158",
                     "State": "",
-                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-6.cloud.yandex.net",
                     "DeviceUUID": "5b6388aa375e3b64c18e5f193e63ebd2",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -80,19 +86,22 @@ DiskInfo:
                     "AgentId": "vla04-ct5-8.cloud.yandex.net",
                     "DeviceUUID": "0668602e4ed326e410f7f0a8d99599ef",
                     "State": "",
-                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-7.cloud.yandex.net",
                     "DeviceUUID": "dc72273b0fb80ed83cd748bfc7c567fd",
                     "State": "",
-                    "StateMessage": "private api: -"
+                    "StateMessage": "private api: -",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-6.cloud.yandex.net",
                     "DeviceUUID": "7b21beedc298eb7a6eadbd1df76af406",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -107,19 +116,22 @@ DiskInfo:
                     "AgentId": "vla04-ct5-8.cloud.yandex.net",
                     "DeviceUUID": "6a427266571e102b0b6c145a829427af",
                     "State": "",
-                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-7.cloud.yandex.net",
                     "DeviceUUID": "9547e2120f160d7690de6c8e1e137e32",
                     "State": "",
-                    "StateMessage": "private api: -"
+                    "StateMessage": "private api: -",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-6.cloud.yandex.net",
                     "DeviceUUID": "8a37a49ae1679f55c3d8ecc30789ad66",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -134,19 +146,22 @@ DiskInfo:
                     "AgentId": "vla04-ct5-8.cloud.yandex.net",
                     "DeviceUUID": "759361c90e1c3e61537f2e84729e1cf8",
                     "State": "",
-                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-7.cloud.yandex.net",
                     "DeviceUUID": "4a98c8cedf5d81671b5aea8a1cbd8b97",
                     "State": "",
-                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-6.cloud.yandex.net",
                     "DeviceUUID": "ad98d5b47b53b917a3985246b6a952e0",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -161,19 +176,22 @@ DiskInfo:
                     "AgentId": "vla04-ct5-8.cloud.yandex.net",
                     "DeviceUUID": "78628d24e420ae99cb76e082c0fcd2cb",
                     "State": "",
-                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-7.cloud.yandex.net",
                     "DeviceUUID": "6b25edd2a7753df36c34462dd078df09",
                     "State": "",
-                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-6.cloud.yandex.net",
                     "DeviceUUID": "b0ffc477c0c514086de68abf759de709",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -188,19 +206,22 @@ DiskInfo:
                     "AgentId": "vla04-ct5-8.cloud.yandex.net",
                     "DeviceUUID": "58a8532426613928a660cbb3a23a0cb1",
                     "State": "",
-                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-7.cloud.yandex.net",
                     "DeviceUUID": "4f4bf53de0438cd7c9bb665adc6f7d55",
                     "State": "",
-                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+                    "StateMessage": "private api: chaos-monkey: restoring device state, prev state message: MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-6.cloud.yandex.net",
                     "DeviceUUID": "b51f2986ba92d69a22c3288d83da785c",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -215,19 +236,22 @@ DiskInfo:
                     "AgentId": "vla04-ct5-8.cloud.yandex.net",
                     "DeviceUUID": "925200e09af4ef0c76e96a2e28266485",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-7.cloud.yandex.net",
                     "DeviceUUID": "af9102488dcaafaae1a52258554c33ac",
                     "State": "",
-                    "StateMessage": "private api: -"
+                    "StateMessage": "private api: -",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-6.cloud.yandex.net",
                     "DeviceUUID": "bf4f8caa0b72c07889f30db5729f048e",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -242,19 +266,22 @@ DiskInfo:
                     "AgentId": "vla04-ct5-8.cloud.yandex.net",
                     "DeviceUUID": "aaeb1ca32827de3fc530ef4fa27e4bc0",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-7.cloud.yandex.net",
                     "DeviceUUID": "f04df48f58b8b06b5d0b7dc3f7ea3343",
                     "State": "",
-                    "StateMessage": "private api: -"
+                    "StateMessage": "private api: -",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-6.cloud.yandex.net",
                     "DeviceUUID": "c4bead9d69a8b62d02e0ce79b9fa5bd3",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -269,19 +296,22 @@ DiskInfo:
                     "AgentId": "vla04-ct5-8.cloud.yandex.net",
                     "DeviceUUID": "b155145db001496af602d643045eeb08",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-7.cloud.yandex.net",
                     "DeviceUUID": "b47a4674b40c0d8b43c39a52032b05be",
                     "State": "",
-                    "StateMessage": "private api: -"
+                    "StateMessage": "private api: -",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-6.cloud.yandex.net",
                     "DeviceUUID": "cf71a43961bb538b88cf83082c9e6636",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         },
@@ -296,19 +326,22 @@ DiskInfo:
                     "AgentId": "vla04-ct5-8.cloud.yandex.net",
                     "DeviceUUID": "bb0fbae0ae5c1285b29ad657069a8abb",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-7.cloud.yandex.net",
                     "DeviceUUID": "eb20aebb3dccf40224687ac01bc8258a",
                     "State": "",
-                    "StateMessage": "private api: -"
+                    "StateMessage": "private api: -",
+                    "PoolName": ""
                 },
                 {
                     "AgentId": "vla04-ct5-6.cloud.yandex.net",
                     "DeviceUUID": "d6d2cd433c255f04e136339049aa3173",
                     "State": "",
-                    "StateMessage": ""
+                    "StateMessage": "",
+                    "PoolName": ""
                 }
             ]
         }
@@ -420,7 +453,8 @@ DiskInfo:
             "AgentId": "vla04-ct5-4.cloud.yandex.net",
             "DeviceUUID": "0750cecf67723c52d8b6501e882f9673",
             "State": "DEVICE_STATE_ERROR",
-            "StateMessage": "MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+            "StateMessage": "MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+            "PoolName": ""
         }
     ]
 }
@@ -454,6 +488,7 @@ Targets to heal:
         "AgentId": "vla04-ct5-4.cloud.yandex.net",
         "DeviceUUID": "0750cecf67723c52d8b6501e882f9673",
         "State": "DEVICE_STATE_ERROR",
-        "StateMessage": "MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure"
+        "StateMessage": "MirroredDiskId=fsa0uap9g03n6o91mjnl, ReplacementReason=device failure",
+        "PoolName": ""
     }
 ]
