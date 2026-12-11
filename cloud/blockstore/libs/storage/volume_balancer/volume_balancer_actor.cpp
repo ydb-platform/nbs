@@ -1,7 +1,5 @@
 #include "volume_balancer_actor.h"
 
-#include "volume_balancer_events_private.h"
-
 #include <cloud/blockstore/libs/diagnostics/volume_stats.h>
 #include <cloud/blockstore/libs/kikimr/helpers.h>
 #include <cloud/blockstore/libs/service/request_helpers.h>
