@@ -39,6 +39,10 @@ struct ISession
         const NProto::THeaders& headers = {}) = 0;
 
     virtual NThreading::TFuture<NProto::TMountVolumeResponse> EnsureVolumeMounted() = 0;
+
+    // After handoff, the old session must let the caller retry rejected I/O
+    // through the current session. Explicit unmount is still available.
+    virtual void StopRemounting() = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

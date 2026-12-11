@@ -6,13 +6,17 @@
 #include <cloud/blockstore/libs/client/durable.h>
 #include <cloud/blockstore/libs/diagnostics/request_stats.h>
 #include <cloud/blockstore/libs/diagnostics/volume_stats.h>
+#include <cloud/blockstore/libs/service/service_method.h>
 #include <cloud/blockstore/libs/service/service_test.h>
 
 #include <cloud/storage/core/libs/common/scheduler.h>
+#include <cloud/storage/core/libs/common/scheduler_test.h>
 #include <cloud/storage/core/libs/common/timer.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
 #include <library/cpp/testing/unittest/registar.h>
+
+#include <functional>
 
 namespace NCloud::NBlockStore::NClient {
 
@@ -280,6 +284,199 @@ TTestSession CreateTestSession(
         .Session = session};
 }
 
+class TSwitchObserver final
+    : public TBlockStoreImpl<TSwitchObserver, ISwitchableBlockStore>
+{
+private:
+    const ISwitchableBlockStorePtr Client;
+    const std::function<void()> OnSwitch;
+
+public:
+    TSwitchObserver(
+            ISwitchableBlockStorePtr client,
+            std::function<void()> onSwitch)
+        : Client(std::move(client))
+        , OnSwitch(std::move(onSwitch))
+    {}
+
+    void Start() override
+    {}
+
+    void Stop() override
+    {}
+
+    TStorageBuffer AllocateBuffer(size_t bytesCount) override
+    {
+        return Client->AllocateBuffer(bytesCount);
+    }
+
+    void BeforeSwitching() override
+    {
+        Client->BeforeSwitching();
+    }
+
+    void Switch(
+        IBlockStorePtr newClient,
+        const TString& newDiskId,
+        const TString& newSessionId) override
+    {
+        Client->Switch(std::move(newClient), newDiskId, newSessionId);
+        OnSwitch();
+    }
+
+    void AfterSwitching() override
+    {
+        Client->AfterSwitching();
+    }
+
+    template <typename TMethod>
+    auto Execute(
+        TCallContextPtr callContext,
+        std::shared_ptr<typename TMethod::TRequest> request)
+    {
+        return TMethod::Execute(
+            Client.get(),
+            std::move(callContext),
+            std::move(request));
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+void CheckRetriedRequestAfterSwitch(bool destinationSessionChanged)
+{
+    auto timer = CreateCpuCycleTimer();
+    auto scheduler = std::make_shared<TTestScheduler>();
+
+    TTestSession session1 =
+        CreateTestSession(timer, scheduler, "disk-1", "session-1");
+    TTestSession session2 =
+        CreateTestSession(timer, scheduler, "disk-2", "session-2");
+
+    auto switchableSession = CreateSwitchableSession(
+        CreateLoggingService("console"),
+        session1.Scheduler,
+        "disk-1",
+        session1.Session,
+        session1.SwitchableClient);
+
+    // Prepare the handler that will slow down the response to the request
+    // so that at the time of switching the session there will be requests
+    // in flight.
+    TPromise<NProto::TReadBlocksLocalResponse> readPromise =
+        NewPromise<NProto::TReadBlocksLocalResponse>();
+    size_t primaryReadCount = 0;
+    session1.DataClient->SetHandler(
+        [&](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
+        {
+            Y_UNUSED(request);
+            ++primaryReadCount;
+            return readPromise;
+        });
+
+    // Send request to primary disk before session switch
+    auto request = std::make_shared<NProto::TReadBlocksLocalRequest>();
+    request->SetDiskId("disk-1");
+    request->SetSessionId("session-1");
+
+    auto readFuture = TStorageHelper::DoExecute(
+        switchableSession.get(),
+        MakeIntrusive<TCallContext>(),
+        std::move(request));
+
+    // The request is processed on the lower layer (TTestService).
+    UNIT_ASSERT_VALUES_EQUAL(false, readFuture.HasValue());
+    UNIT_ASSERT_VALUES_EQUAL(1, primaryReadCount);
+
+    session1.DataClient->MountVolumeHandler =
+        [](const std::shared_ptr<NProto::TMountVolumeRequest>&)
+    {
+        return MakeFuture<NProto::TMountVolumeResponse>(
+            TErrorResponse(E_FAIL, "Unexpected source remount"));
+    };
+
+    auto destinationMount = NewPromise<NProto::TMountVolumeResponse>();
+    auto destinationMountStarted = NewPromise();
+    session2.DataClient->MountVolumeHandler =
+        [&](const std::shared_ptr<NProto::TMountVolumeRequest>& request)
+    {
+        UNIT_ASSERT_VALUES_EQUAL("disk-2", request->GetDiskId());
+        destinationMountStarted.SetValue();
+        return destinationMount.GetFuture();
+    };
+
+    session2.DataClient->SetHandler(
+        [&](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
+        {
+            UNIT_ASSERT_VALUES_EQUAL("disk-2", request->GetDiskId());
+
+            if (destinationSessionChanged &&
+                request->GetSessionId() == "session-2")
+            {
+                return MakeFuture<NProto::TReadBlocksLocalResponse>(
+                    TErrorResponse(
+                        E_BS_INVALID_SESSION,
+                        "Invalid session (SessionId does not match)"));
+            }
+
+            UNIT_ASSERT_VALUES_EQUAL(
+                destinationSessionChanged ? "session-2-remounted"
+                                          : "session-2",
+                request->GetSessionId());
+            return MakeFuture<NProto::TReadBlocksLocalResponse>();
+        });
+
+    // Start switching to the second session
+    session1.SwitchableClient->BeforeSwitching();
+    auto drainFuture = switchableSession->SwitchSession(
+        "disk-2",
+        "session-2",
+        session2.Session,
+        session2.SwitchableClient);
+    session1.SwitchableClient->AfterSwitching();
+
+    // The source still has a request in flight.
+    scheduler->RunAllScheduledTasks();
+    UNIT_ASSERT_VALUES_EQUAL(false, drainFuture.HasValue());
+
+    // The durable client retries the old request through the switchable client.
+    {
+        NProto::TReadBlocksLocalResponse response;
+        *response.MutableError() = MakeError(E_REJECTED, "some error");
+        readPromise.SetValue(std::move(response));
+    }
+
+    scheduler->RunAllScheduledTasks();
+    if (destinationSessionChanged) {
+        UNIT_ASSERT(destinationMountStarted.HasValue());
+        // The source can be unmounted while the destination is remounting.
+        scheduler->RunAllScheduledTasks();
+        UNIT_ASSERT(drainFuture.HasValue());
+        UNIT_ASSERT(!readFuture.HasValue());
+        const auto unmount = session1.Session->UnmountVolume().GetValue(
+            TDuration::Seconds(3));
+        UNIT_ASSERT_C(!HasError(unmount), FormatError(unmount.GetError()));
+
+        NProto::TMountVolumeResponse response;
+        response.SetSessionId("session-2-remounted");
+        response.MutableVolume()->SetDiskId("disk-2");
+        response.MutableVolume()->SetBlockSize(DefaultBlockSize);
+        response.MutableVolume()->SetBlocksCount(DefaultBlockCount);
+        destinationMount.SetValue(std::move(response));
+    }
+
+    // Check that the request was completed successfully.
+    const auto& readResponse = readFuture.GetValue();
+    UNIT_ASSERT_VALUES_EQUAL_C(
+        S_OK,
+        readResponse.GetError().GetCode(),
+        FormatError(readResponse.GetError()));
+
+    // Checking that the old session has drained
+    scheduler->RunAllScheduledTasks();
+    UNIT_ASSERT(drainFuture.HasValue());
+}
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -405,105 +602,71 @@ Y_UNIT_TEST_SUITE(TSwitchableSessionTest)
 
     Y_UNIT_TEST(ShouldForwardRetriedRequestsToSecondaryClientAfterSwitch)
     {
+        CheckRetriedRequestAfterSwitch(false);
+    }
+
+    Y_UNIT_TEST(ShouldRemountDestinationWhenForwardedRequestHasStaleSessionId)
+    {
+        CheckRetriedRequestAfterSwitch(true);
+    }
+
+    Y_UNIT_TEST(ShouldRecoverFromInvalidSessionAsSoonAsClientSwitches)
+    {
         auto timer = CreateCpuCycleTimer();
-        auto scheduler = CreateScheduler(timer);
-        scheduler->Start();
+        auto scheduler = CreateSchedulerStub();
+        auto source = CreateTestSession(timer, scheduler, "source", "old-id");
+        auto target = CreateTestSession(timer, scheduler, "target", "new-id");
 
-        TTestSession session1 =
-            CreateTestSession(timer, scheduler, "disk-1", "session-1");
-        TTestSession session2 =
-            CreateTestSession(timer, scheduler, "disk-2", "session-2");
-
-        auto switchableSession = CreateSwitchableSession(
-            CreateLoggingService("console"),
-            session1.Scheduler,
-            "disk-1",
-            session1.Session,
-            session1.SwitchableClient);
-
-        // Prepare the handler that will slow down the response to the request
-        // so that at the time of switching the session there will be requests
-        // in flight.
-        TPromise<NProto::TReadBlocksLocalResponse> readPromise =
-            NewPromise<NProto::TReadBlocksLocalResponse>();
-        size_t primaryReadCount = 0;
-        session1.DataClient->SetHandler(
-            [&](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
-            {
-                Y_UNUSED(request);
-                ++primaryReadCount;
-                return readPromise;
-            });
-
-        // Send request to primary disk before session switch
-        auto request = std::make_shared<NProto::TReadBlocksLocalRequest>();
-        request->SetDiskId("disk-1");
-        request->SetSessionId("session-1");
-
-        auto readFuture = TStorageHelper::DoExecute(
-            switchableSession.get(),
-            MakeIntrusive<TCallContext>(),
-            std::move(request));
-
-        // The request is processed on the lower layer (TTestService).
-        UNIT_ASSERT_VALUES_EQUAL(false, readFuture.HasValue());
-        UNIT_ASSERT_VALUES_EQUAL(1, primaryReadCount);
-
-        // Preapare the handler for the secondary disk, which will response S_OK
-        // for request.
-        size_t secondaryRequestCount = 0;
-        session2.DataClient->SetHandler(
-            [&](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
-            {
-                UNIT_ASSERT_VALUES_EQUAL("disk-2", request->GetDiskId());
-                UNIT_ASSERT_VALUES_EQUAL("session-2", request->GetSessionId());
-
-                ++secondaryRequestCount;
-                NProto::TReadBlocksLocalResponse response;
-                *response.MutableError() = MakeError(S_OK);
-                return MakeFuture(std::move(response));
-            });
-
-        // Start switching to the second session
-        session1.SwitchableClient->BeforeSwitching();
-        auto drainFuture = switchableSession->SwitchSession(
-            "disk-2",
-            "session-2",
-            session2.Session,
-            session2.SwitchableClient);
-        session1.SwitchableClient->AfterSwitching();
-
-        // Check that the session has not switched, as there are requests in
-        // flight.
-        Cerr << "Before drainFuture.Wait\n";
-        drainFuture.Wait(TDuration::Seconds(2.5));
-        UNIT_ASSERT_VALUES_EQUAL(false, drainFuture.HasValue());
-
-        // Responding with a retriable error to the request from the first disk.
-        // This will cause the durable client to retry request, and the request
-        // will forwarded by switchable client to second session that will
-        // successfully complete the request.
+        auto pending = NewPromise<NProto::TReadBlocksLocalResponse>();
+        source.DataClient->ReadBlocksLocalHandler =
+            [pending](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
         {
-            NProto::TReadBlocksLocalResponse response;
-            *response.MutableError() = MakeError(E_REJECTED, "some error");
-            Cerr << "Before readPromise.SetValue\n";
-            readPromise.SetValue(std::move(response));
-            Cerr << "After readPromise.SetValue\n";
-        }
+            Y_UNUSED(request);
+            return pending.GetFuture();
+        };
+        source.DataClient->MountVolumeHandler =
+            [](std::shared_ptr<NProto::TMountVolumeRequest> request)
+        {
+            Y_UNUSED(request);
+            return MakeFuture<NProto::TMountVolumeResponse>(
+                TErrorResponse(E_FAIL, "Unexpected source remount"));
+        };
+        target.DataClient->ReadBlocksLocalHandler =
+            [](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
+        {
+            UNIT_ASSERT_VALUES_EQUAL("target", request->GetDiskId());
+            UNIT_ASSERT_VALUES_EQUAL("new-id", request->GetSessionId());
+            return MakeFuture<NProto::TReadBlocksLocalResponse>();
+        };
 
-        // Check that the request was completed successfully.
-        const auto& readResponse = readFuture.GetValue(TDuration::Seconds(5));
-        UNIT_ASSERT_VALUES_EQUAL(1, secondaryRequestCount);
-        UNIT_ASSERT_VALUES_EQUAL_C(
-            S_OK,
-            readResponse.GetError().GetCode(),
-            FormatError(readResponse.GetError()));
+        auto observer = std::make_shared<TSwitchObserver>(
+            source.SwitchableClient,
+            [pending]() mutable
+            {
+                pending.SetValue(TErrorResponse(E_BS_INVALID_SESSION));
+            });
+        auto session = CreateSwitchableSession(
+            CreateLoggingService("console"),
+            scheduler,
+            "source",
+            source.Session,
+            observer);
 
-        // Checking that the old session has drained
-        drainFuture.Wait(TDuration::Seconds(3));
-        UNIT_ASSERT_VALUES_EQUAL(true, drainFuture.HasValue());
+        auto read = session->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            std::make_shared<NProto::TReadBlocksLocalRequest>());
+        UNIT_ASSERT(!read.HasValue());
 
-        scheduler->Stop();
+        observer->BeforeSwitching();
+        session->SwitchSession(
+            "target",
+            "new-id",
+            target.Session,
+            target.SwitchableClient);
+        observer->AfterSwitching();
+
+        const auto& response = read.GetValue(TDuration::Seconds(3));
+        UNIT_ASSERT_C(!HasError(response), FormatError(response.GetError()));
     }
 
     Y_UNIT_TEST(ShouldSwitchMultipleTimes)

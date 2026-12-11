@@ -18,6 +18,8 @@
 #include <util/string/builder.h>
 #include <util/system/mutex.h>
 
+#include <atomic>
+
 namespace NCloud::NBlockStore::NClient {
 
 using namespace NThreading;
@@ -127,6 +129,7 @@ private:
     TLog Log;
     TSessionInfo SessionInfo;
 
+    std::atomic<bool> RemountingStopped = false;
     bool InPlannedRemount = false;
     TPromise<NProto::TMountVolumeResponse> LastSuccessfulMountResponse;
 
@@ -159,6 +162,8 @@ public:
         const NProto::THeaders& headers) override;
 
     TFuture<NProto::TMountVolumeResponse> EnsureVolumeMounted() override;
+
+    void StopRemounting() override;
 
     TFuture<NProto::TReadBlocksLocalResponse> ReadBlocksLocal(
         TCallContextPtr callContext,
@@ -744,6 +749,11 @@ TFuture<NProto::TMountVolumeResponse> TSession::EnsureVolumeMounted()
         }
 
         if (SessionInfo.MountState == EMountState::MountRequested) {
+            if (RemountingStopped) {
+                return MakeFuture<NProto::TMountVolumeResponse>(
+                    TErrorResponse(E_BS_INVALID_SESSION, "Session switched"));
+            }
+
             SessionInfo.MountState = EMountState::MountInProgress;
             SessionInfo.MountResponse = NewPromise<NProto::TMountVolumeResponse>();
 
@@ -778,6 +788,11 @@ TFuture<NProto::TMountVolumeResponse> TSession::EnsureVolumeMounted()
     return response;
 }
 
+void TSession::StopRemounting()
+{
+    RemountingStopped = true;
+}
+
 void TSession::ScheduleVolumeRemount(
     const NProto::TMountVolumeResponse& response)
 {
@@ -787,9 +802,7 @@ void TSession::ScheduleVolumeRemount(
     SessionInfo.RemountPeriod =
         TDuration::MilliSeconds(response.GetInactiveClientsTimeout());
 
-    if (!SessionInfo.RemountPeriod) {
-        // This means the service doesn't timeout inactive clients
-        // so remount is not needed
+    if (RemountingStopped || !SessionInfo.RemountPeriod) {
         return;
     }
     SessionInfo.RemountTime = TInstant::Now() + SessionInfo.RemountPeriod;
@@ -810,7 +823,7 @@ void TSession::RemountVolume(ui64 epoch)
     std::shared_ptr<NProto::TMountVolumeRequest> request;
 
     with_lock (SessionInfo.MountLock) {
-        if (epoch == SessionInfo.RemountTimerEpoch &&
+        if (!RemountingStopped && epoch == SessionInfo.RemountTimerEpoch &&
             SessionInfo.MountState != EMountState::UnmountInProgress &&
             SessionInfo.MountState != EMountState::MountInProgress)
         {
@@ -969,7 +982,7 @@ void TSession::HandleResponse(
         error.SetMessage(CurrentExceptionMessage());
     }
 
-    if (error.GetCode() == E_BS_INVALID_SESSION) {
+    if (error.GetCode() == E_BS_INVALID_SESSION && !RemountingStopped) {
         const auto errorKind = GetDiagnosticsErrorKind(error);
         const auto errorFlags = error.GetFlags();
 
