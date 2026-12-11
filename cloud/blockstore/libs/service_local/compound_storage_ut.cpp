@@ -34,6 +34,7 @@ struct TTestStorage final
     : public IStorage
 {
     TString Data;
+    TFuture<void> Ready = MakeFuture();
 
     explicit TTestStorage(ui32 blockCount, char fill = 0)
         : Data(blockCount * DefaultBlockSize, fill)
@@ -74,7 +75,8 @@ struct TTestStorage final
 
         SgListCopy({ Data.begin() + offset, bytes }, dst);
 
-        return MakeFuture(NProto::TReadBlocksLocalResponse());
+        return Ready.Apply(
+            [](const auto&) { return NProto::TReadBlocksLocalResponse(); });
     }
 
     TFuture<NProto::TWriteBlocksLocalResponse> WriteBlocksLocal(
@@ -93,7 +95,8 @@ struct TTestStorage final
 
         SgListCopy(src, { Data.begin() + offset, bytes });
 
-        return MakeFuture(NProto::TWriteBlocksLocalResponse());
+        return Ready.Apply(
+            [](const auto&) { return NProto::TWriteBlocksLocalResponse(); });
     }
 
     TStorageBuffer AllocateBuffer(size_t bytesCount) override
@@ -815,6 +818,69 @@ Y_UNIT_TEST_SUITE(TCompoundStorageTest)
                 std::move(request)).ExtractValueSync();
 
             UNIT_ASSERT_VALUES_EQUAL(E_CANCELLED, response.GetError().GetCode());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldReleaseSglistBeforeCompletingLocalRequest)
+    {
+        auto monitoring = CreateMonitoringServiceStub();
+
+        auto first = std::make_shared<TTestStorage>(100, 'A');
+        auto second = std::make_shared<TTestStorage>(100, 'B');
+        auto storage = CreateTestStorage({first, second}, monitoring);
+
+        TString buffer(200 * DefaultBlockSize, 0);
+
+        {
+            auto ready = NewPromise();
+            first->Ready = ready.GetFuture();
+            second->Ready = ready.GetFuture();
+
+            TGuardedSgList sglist(CreateSgListFromBuffer(buffer));
+
+            auto request = std::make_shared<NProto::TReadBlocksLocalRequest>();
+            request->SetBlocksCount(200);
+            request->SetBlockSize(DefaultBlockSize);
+            request->Sglist = sglist;
+
+            // the consumer closes the sglist right in the completion, as
+            // the vhost endpoint does
+            auto response = storage->ReadBlocksLocal(
+                MakeIntrusive<TCallContext>(),
+                std::move(request)).Apply([&] (const auto& future) {
+                    sglist.Close();
+                    return future.GetValue();
+                });
+
+            ready.SetValue();
+
+            UNIT_ASSERT(response.HasValue());
+            UNIT_ASSERT(!HasError(response.GetValue()));
+        }
+
+        {
+            auto ready = NewPromise();
+            first->Ready = ready.GetFuture();
+            second->Ready = ready.GetFuture();
+
+            TGuardedSgList sglist(CreateSgListFromBuffer(buffer));
+
+            auto request = std::make_shared<NProto::TWriteBlocksLocalRequest>();
+            request->BlocksCount = 200;
+            request->SetBlockSize(DefaultBlockSize);
+            request->Sglist = sglist;
+
+            auto response = storage->WriteBlocksLocal(
+                MakeIntrusive<TCallContext>(),
+                std::move(request)).Apply([&] (const auto& future) {
+                    sglist.Close();
+                    return future.GetValue();
+                });
+
+            ready.SetValue();
+
+            UNIT_ASSERT(response.HasValue());
+            UNIT_ASSERT(!HasError(response.GetValue()));
         }
     }
 }

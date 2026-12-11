@@ -9,6 +9,7 @@
 #include <cloud/storage/core/libs/common/sglist_block_range.h>
 
 #include <util/generic/algorithm.h>
+#include <util/generic/maybe.h>
 #include <library/cpp/deprecated/atomic/atomic.h>
 #include <util/system/yassert.h>
 
@@ -173,10 +174,12 @@ struct TGenericBlocksCtx
     TAtomic RemainingRequests;
     TAdaptiveLock Lock;
     NProto::TError LastError;
+    TMaybe<TGuardedSgList::TGuard> Guard;
 
-    explicit TGenericBlocksCtx(ui32 count)
+    TGenericBlocksCtx(ui32 count, TMaybe<TGuardedSgList::TGuard> guard)
         : Promise(NewPromise<R>())
         , RemainingRequests(count)
+        , Guard(std::move(guard))
     {}
 
     void OnResponse(const NProto::TError& error)
@@ -188,6 +191,9 @@ struct TGenericBlocksCtx
         }
 
         if (AtomicDecrement(RemainingRequests) == 0) {
+            // release guard so subscriber can Close() the sglist
+            Guard.Clear();
+
             R response;
             response.MutableError()->Swap(&LastError);
             Promise.SetValue(std::move(response));
@@ -197,22 +203,9 @@ struct TGenericBlocksCtx
 
 using TWriteBlocksCtx = TGenericBlocksCtx<NProto::TWriteBlocksResponse>;
 using TZeroBlocksCtx = TGenericBlocksCtx<NProto::TZeroBlocksResponse>;
-
-////////////////////////////////////////////////////////////////////////////////
-
-template <typename R>
-struct TLocalBlocksCtx : TGenericBlocksCtx<R>
-{
-    TGuardedSgList::TGuard Guard;
-
-    TLocalBlocksCtx(ui32 count, TGuardedSgList::TGuard guard)
-        : TGenericBlocksCtx<R>(count)
-        , Guard(std::move(guard))
-    {}
-};
-
-using TReadBlocksLocalCtx = TLocalBlocksCtx<NProto::TReadBlocksLocalResponse>;
-using TWriteBlocksLocalCtx = TLocalBlocksCtx<NProto::TWriteBlocksLocalResponse>;
+using TReadBlocksLocalCtx = TGenericBlocksCtx<NProto::TReadBlocksLocalResponse>;
+using TWriteBlocksLocalCtx =
+    TGenericBlocksCtx<NProto::TWriteBlocksLocalResponse>;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -356,7 +349,7 @@ TFuture<NProto::TZeroBlocksResponse> TCompoundStorage::ZeroBlocks(
             std::move(request));
     }
 
-    auto requestContext = std::make_shared<TZeroBlocksCtx>(count);
+    auto requestContext = std::make_shared<TZeroBlocksCtx>(count, Nothing());
 
     TStorageBlockRange storageBlockRange;
     while (it.Next(storageBlockRange)) {
