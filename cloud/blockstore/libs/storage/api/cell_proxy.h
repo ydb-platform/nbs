@@ -78,6 +78,23 @@ struct TEvCellProxy
         {}
     };
 
+    struct TUpdateLinkOnFollowerRequest
+    {
+        TString CellId;
+        NProto::TUpdateLinkOnFollowerRequest Record;
+        // Bounds local waiting; a timeout leaves the remote outcome unknown.
+        TDuration Timeout;
+
+        TUpdateLinkOnFollowerRequest(
+            TString cellId,
+            NProto::TUpdateLinkOnFollowerRequest record,
+            TDuration timeout)
+            : CellId(std::move(cellId))
+            , Record(std::move(record))
+            , Timeout(timeout)
+        {}
+    };
+
     enum EEvents
     {
         EvBegin = TBlockStoreEvents::CELLS_START,
@@ -87,6 +104,8 @@ struct TEvCellProxy
         EvDescribeVolumeResponse,
         EvExecuteActionRequest,
         EvExecuteActionResponse,
+        EvUpdateLinkOnFollowerRequest,
+        EvUpdateLinkOnFollowerResponse,
         EvEnd
     };
 
@@ -103,6 +122,12 @@ struct TEvCellProxy
         TRequestEvent<TExecuteActionRequest, EvExecuteActionRequest>;
     using TEvExecuteActionResponse =
         TResponseEvent<TExecuteActionResponse, EvExecuteActionResponse>;
+    using TEvUpdateLinkOnFollowerRequest = TRequestEvent<
+        TUpdateLinkOnFollowerRequest,
+        EvUpdateLinkOnFollowerRequest>;
+    using TEvUpdateLinkOnFollowerResponse = TProtoResponseEvent<
+        NProto::TUpdateLinkOnFollowerResponse,
+        EvUpdateLinkOnFollowerResponse>;
 };
 
 NActors::TActorId MakeCellProxyServiceId();

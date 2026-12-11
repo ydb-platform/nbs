@@ -11852,10 +11852,10 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         {
             if (event->Recipient == MakeVolumeProxyServiceId()) {
                 if (event->GetTypeRewrite() ==
-                    TEvVolume::EvUpdateLinkOnFollowerRequest)
+                    TEvService::EvUpdateLinkOnFollowerRequest)
                 {
                     auto* msg =
-                        event->Get<TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+                        event->Get<TEvService::TEvUpdateLinkOnFollowerRequest>();
                     forwardRequest(event, msg->Record.GetDiskId());
                 }
 

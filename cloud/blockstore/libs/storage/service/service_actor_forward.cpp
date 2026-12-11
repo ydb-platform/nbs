@@ -8,6 +8,8 @@
 #include <cloud/blockstore/libs/storage/core/probes.h>
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
 
+#include <util/string/builder.h>
+
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
@@ -55,6 +57,42 @@ bool ConvertToRemoteRequestAndForward<TEvService::TWriteBlocksLocalMethod>(
         volume.VolumeInfo->GetBlockSize(),
         volume.VolumeClientActor));
     return true;
+}
+
+NProto::TError ValidateUpdateLinkOnFollowerRequest(
+    const NProto::TUpdateLinkOnFollowerRequest& record,
+    const TString& localCellId)
+{
+    const auto action = record.GetAction();
+    if (!record.GetDiskId() || !record.GetLinkUUID() ||
+        !record.GetLeaderDiskId() || !record.GetLeaderCellId() ||
+        !record.GetFollowerCellId() ||
+        record.GetFollowerCellId() != localCellId ||
+        record.GetLeaderCellId() == record.GetFollowerCellId() ||
+        !NProto::ELinkAction_IsValid(action) ||
+        action == NProto::LINK_ACTION_UNSPECIFIED)
+    {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "Invalid UpdateLinkOnFollower arguments: "
+                << "DiskId=" << record.GetDiskId().Quote()
+                << ", LinkUUID=" << record.GetLinkUUID().Quote()
+                << ", LeaderDiskId=" << record.GetLeaderDiskId().Quote()
+                << ", LeaderCellId=" << record.GetLeaderCellId().Quote()
+                << ", FollowerCellId=" << record.GetFollowerCellId().Quote()
+                << ", LocalCellId=" << localCellId.Quote()
+                << ", Action=" << static_cast<int>(action));
+    }
+
+    // Promotion starts source cleanup, which still targets the local cell.
+    if (action == NProto::LINK_ACTION_COMPLETED) {
+        return MakeError(
+            E_NOT_IMPLEMENTED,
+            "LINK_ACTION_COMPLETED is not supported by this method yet");
+    }
+
+    return {};
 }
 
 }   // namespace
@@ -250,5 +288,28 @@ BLOCKSTORE_FORWARD_REQUEST(ReadBlocksLocal,     TEvService)
 BLOCKSTORE_FORWARD_REQUEST(WriteBlocksLocal,    TEvService)
 
 #undef BLOCKSTORE_FORWARD_REQUEST
+
+////////////////////////////////////////////////////////////////////////////////
+
+void TServiceActor::HandleUpdateLinkOnFollower(
+    const TEvService::TEvUpdateLinkOnFollowerRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    // Validate the external entry only. Native same-cell callers still send
+    // their requests directly to VolumeProxy.
+    auto& record = ev->Get()->Record;
+    const auto error = ValidateUpdateLinkOnFollowerRequest(record, CellId);
+    if (HasError(error)) {
+        NCloud::Reply(
+            ctx,
+            *ev,
+            std::make_unique<TEvService::TEvUpdateLinkOnFollowerResponse>(
+                error));
+        return;
+    }
+
+    record.MutableHeaders()->SetExactDiskIdMatch(true);
+    ForwardRequest<TEvService::TUpdateLinkOnFollowerMethod>(ctx, ev);
+}
 
 }   // namespace NCloud::NBlockStore::NStorage

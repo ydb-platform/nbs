@@ -1,7 +1,7 @@
 
 #pragma once
 
-#include <cloud/blockstore/libs/storage/api/volume.h>
+#include <cloud/blockstore/libs/storage/api/service.h>
 #include <cloud/blockstore/libs/storage/core/public.h>
 #include <cloud/blockstore/libs/storage/core/request_info.h>
 #include <cloud/blockstore/libs/storage/volume/model/follower_disk.h>
@@ -49,7 +49,7 @@ private:
     void PersistOnFollower(const NActors::TActorContext& ctx);
 
     void HandlePersistedOnFollower(
-        const TEvVolume::TEvUpdateLinkOnFollowerResponse::TPtr& ev,
+        const TEvService::TEvUpdateLinkOnFollowerResponse::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void HandleWakeup(

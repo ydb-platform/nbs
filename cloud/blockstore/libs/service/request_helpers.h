@@ -345,6 +345,7 @@ constexpr bool IsControlRequest(EBlockStoreRequest requestType)
         case EBlockStoreRequest::QueryAgentsInfo:
         case EBlockStoreRequest::CreateVolumeLink:
         case EBlockStoreRequest::DestroyVolumeLink:
+        case EBlockStoreRequest::UpdateLinkOnFollower:
         case EBlockStoreRequest::RemoveVolumeClient:
         case EBlockStoreRequest::ListDiskStates:
         case EBlockStoreRequest::ListNVMeDevices:

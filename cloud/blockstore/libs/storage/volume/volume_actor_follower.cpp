@@ -25,6 +25,17 @@ std::optional<TString> GetSourceDiskId(const NProto::TVolumeMeta& meta)
     return *sourceDiskId;
 }
 
+void ReplyToLinkUpdate(
+    const TActorContext& ctx,
+    const TRequestInfo& requestInfo,
+    const NProto::TError& error)
+{
+    NCloud::Reply(
+        ctx,
+        requestInfo,
+        std::make_unique<TEvService::TEvUpdateLinkOnFollowerResponse>(error));
+}
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -74,11 +85,10 @@ void TVolumeActor::CompleteUpdateLeader(
     // A cancelled promotion must not enable client I/O while the removal
     // transaction is still waiting for its commit.
     if (State->IsLeaderLinkBeingRemoved(args.Leader.Link)) {
-        NCloud::Reply(
+        ReplyToLinkUpdate(
             ctx,
             *args.RequestInfo,
-            std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                MakeError(E_CANCELLED, "Leader link was removed")));
+            MakeError(E_CANCELLED, "Leader link was removed"));
         return;
     }
 
@@ -95,10 +105,7 @@ void TVolumeActor::CompleteUpdateLeader(
         return;
     }
 
-    auto response =
-        std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-            MakeError(S_OK));
-    NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+    ReplyToLinkUpdate(ctx, *args.RequestInfo, MakeError(S_OK));
 
     DestroyOutdatedLeaderIfNeeded(ctx);
 }
@@ -140,11 +147,7 @@ void TVolumeActor::CompleteRemoveLeader(
     State->RemoveLeader(args.Link);
     State->FinishRemovingLeaderLink(args.Link);
 
-    auto response =
-        std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-            MakeError(S_OK));
-
-    NCloud::Reply(ctx, *args.RequestInfo, std::move(response));
+    ReplyToLinkUpdate(ctx, *args.RequestInfo, MakeError(S_OK));
 
     RestartPartition(ctx, {});
 }
@@ -158,23 +161,19 @@ void TVolumeActor::CreateLeaderLink(
 {
     auto currentLeader = State->FindLeader(link);
     if (currentLeader) {
-        NCloud::Reply(
-            ctx,
-            *requestInfo,
-            std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                MakeError(S_ALREADY)));
+        ReplyToLinkUpdate(ctx, *requestInfo, MakeError(S_ALREADY));
         return;
     }
 
     if (State->IsVolumeOperationRestricted()) {
         // Link propagation retries E_REJECTED responses with backoff.
-        auto response =
-            std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                MakeError(
-                    E_REJECTED,
-                    "CreateVolumeLink is not allowed while another exclusive "
-                    "volume operation is in progress on the follower volume"));
-        NCloud::Reply(ctx, *requestInfo, std::move(response));
+        ReplyToLinkUpdate(
+            ctx,
+            *requestInfo,
+            MakeError(
+                E_REJECTED,
+                "CreateVolumeLink is not allowed while another exclusive "
+                "volume operation is in progress on the follower volume"));
         return;
     }
 
@@ -200,11 +199,7 @@ void TVolumeActor::DestroyLeaderLink(
     if (!currentLeader) {
         const auto creatingLink = State->FindCreatingLeaderLink(link);
         if (!creatingLink) {
-            NCloud::Reply(
-                ctx,
-                *requestInfo,
-                std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                    MakeError(S_ALREADY)));
+            ReplyToLinkUpdate(ctx, *requestInfo, MakeError(S_ALREADY));
             return;
         }
 
@@ -214,13 +209,12 @@ void TVolumeActor::DestroyLeaderLink(
     } else {
         link = currentLeader->Link;
         if (currentLeader->State >= TLeaderDiskInfo::EState::Leader) {
-            NCloud::Reply(
+            ReplyToLinkUpdate(
                 ctx,
                 *requestInfo,
-                std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                    MakeError(
-                        E_INVALID_STATE,
-                        "Cannot unlink after leadership has been transferred")));
+                MakeError(
+                    E_INVALID_STATE,
+                    "Cannot unlink after leadership has been transferred"));
             return;
         }
     }
@@ -239,23 +233,21 @@ void TVolumeActor::UpdateLeaderLink(
 
     if (!currentLeader || State->IsLeaderLinkBeingRemoved(currentLeader->Link))
     {
-        NCloud::Reply(
+        ReplyToLinkUpdate(
             ctx,
             *requestInfo,
-            std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                MakeError(E_CANCELLED, "Leader link was removed")));
+            MakeError(E_CANCELLED, "Leader link was removed"));
         return;
     }
 
     if (currentLeader->State > state) {
-        NCloud::Reply(
+        ReplyToLinkUpdate(
             ctx,
             *requestInfo,
-            std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                MakeError(
-                    S_FALSE,
-                    TStringBuilder() << "Leader state already "
-                                     << ToString(currentLeader->State))));
+            MakeError(
+                S_FALSE,
+                TStringBuilder() << "Leader state already "
+                                 << ToString(currentLeader->State)));
         return;
     }
 
@@ -269,11 +261,7 @@ void TVolumeActor::UpdateLeaderLink(
             return;
         }
 
-        NCloud::Reply(
-            ctx,
-            *requestInfo,
-            std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                MakeError(S_ALREADY)));
+        ReplyToLinkUpdate(ctx, *requestInfo, MakeError(S_ALREADY));
         return;
     }
 
@@ -341,13 +329,12 @@ void TVolumeActor::AddPendingLeadershipTransferRequest(
         return;
     }
 
-    NCloud::Reply(
+    ReplyToLinkUpdate(
         ctx,
         *requestInfo,
-        std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-            MakeError(
-                E_REJECTED,
-                "A leadership transfer request is already pending")));
+        MakeError(
+            E_REJECTED,
+            "A leadership transfer request is already pending"));
 }
 
 void TVolumeActor::ReplyToPendingLeadershipTransferRequest(
@@ -358,12 +345,7 @@ void TVolumeActor::ReplyToPendingLeadershipTransferRequest(
         return;
     }
 
-    const auto leader = State->FindLeader(pending->Link);
-    NCloud::Reply(
-        ctx,
-        *pending->Request,
-        std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-            MakeError(S_OK)));
+    ReplyToLinkUpdate(ctx, *pending->Request, MakeError(S_OK));
 }
 
 void TVolumeActor::RemoveSourceDiskIdTagIfNeeded(const TActorContext& ctx)
@@ -515,7 +497,7 @@ void TVolumeActor::HandleDestroyOutdatedLeaderVolumeResponse(
 }
 
 void TVolumeActor::HandleUpdateLinkOnFollower(
-    const TEvVolume::TEvUpdateLinkOnFollowerRequest::TPtr& ev,
+    const TEvService::TEvUpdateLinkOnFollowerRequest::TPtr& ev,
     const TActorContext& ctx)
 {
     const auto* msg = ev->Get();
@@ -550,11 +532,10 @@ void TVolumeActor::HandleUpdateLinkOnFollower(
             link.Describe().c_str(),
             message.c_str());
 
-        NCloud::Reply(
+        ReplyToLinkUpdate(
             ctx,
             *requestInfo,
-            std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerResponse>(
-                MakeError(E_ARGUMENT, std::move(message))));
+            MakeError(E_ARGUMENT, std::move(message)));
         return;
     }
 

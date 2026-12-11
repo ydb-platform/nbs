@@ -53,7 +53,7 @@ private:
         const TActorContext& ctx);
 
     void HandleLinkRemovedOnFollower(
-        const TEvVolume::TEvUpdateLinkOnFollowerResponse::TPtr& ev,
+        const TEvService::TEvUpdateLinkOnFollowerResponse::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void ReplyAndDie(
@@ -106,7 +106,7 @@ void TDestroyVolumeLinkActor::RemoveLinkOnFollower(
     const NActors::TActorContext& ctx)
 {
     auto request =
-        std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+        std::make_unique<TEvService::TEvUpdateLinkOnFollowerRequest>();
     request->Record.MutableHeaders()->SetExactDiskIdMatch(true);
     request->Record.SetDiskId(FollowerDiskId);
     request->Record.SetFollowerCellId(FollowerCellId);
@@ -144,7 +144,7 @@ void TDestroyVolumeLinkActor::HandleUnlinkLeaderVolumeFromFollowerResponse(
 }
 
 void TDestroyVolumeLinkActor::HandleLinkRemovedOnFollower(
-    const TEvVolume::TEvUpdateLinkOnFollowerResponse::TPtr& ev,
+    const TEvService::TEvUpdateLinkOnFollowerResponse::TPtr& ev,
     const NActors::TActorContext& ctx)
 {
     auto* message = ev->Get();
@@ -185,7 +185,7 @@ STFUNC(TDestroyVolumeLinkActor::StateWork)
             HandleUnlinkLeaderVolumeFromFollowerResponse);
 
         HFunc(
-            TEvVolume::TEvUpdateLinkOnFollowerResponse,
+            TEvService::TEvUpdateLinkOnFollowerResponse,
             HandleLinkRemovedOnFollower);
 
         default:

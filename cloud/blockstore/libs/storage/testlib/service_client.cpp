@@ -571,4 +571,16 @@ void TServiceClient::WaitForVolume(const TString& diskId)
     UNIT_ASSERT_C(SUCCEEDED(response->GetStatus()), response->GetErrorReason());
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
+std::unique_ptr<TEvService::TEvUpdateLinkOnFollowerRequest>
+TServiceClient::CreateUpdateLinkOnFollowerRequest(
+    const NProto::TUpdateLinkOnFollowerRequest& record)
+{
+    auto request =
+        std::make_unique<TEvService::TEvUpdateLinkOnFollowerRequest>();
+    request->Record = record;
+    return request;
+}
+
 }   // namespace NCloud::NBlockStore::NStorage

@@ -80,7 +80,7 @@ void CheckSourceDiskIdTagRemoval(
     auto makeLinkRequest = [](NProto::ELinkAction action)
     {
         auto request =
-            std::make_unique<TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+            std::make_unique<TEvService::TEvUpdateLinkOnFollowerRequest>();
         request->Record.MutableHeaders()->SetExactDiskIdMatch(true);
         request->Record.SetDiskId("vol-1-copy");
         request->Record.SetLeaderDiskId("vol-1");
@@ -95,7 +95,7 @@ void CheckSourceDiskIdTagRemoval(
         MakeVolumeProxyServiceId(),
         makeLinkRequest(NProto::LINK_ACTION_CREATE));
     auto linked =
-        service.RecvResponse<TEvVolume::TEvUpdateLinkOnFollowerResponse>();
+        service.RecvResponse<TEvService::TEvUpdateLinkOnFollowerResponse>();
     UNIT_ASSERT_C(!HasError(linked->GetError()), linked->GetErrorReason());
 
     ui64 followerTabletId = 0;
@@ -207,19 +207,19 @@ void CheckSourceDiskIdTagRemoval(
                 }
             }
             if (event->GetTypeRewrite() ==
-                    TEvVolume::EvUpdateLinkOnFollowerResponse &&
+                    TEvService::EvUpdateLinkOnFollowerResponse &&
                 event->Sender == cleanupSender &&
                 !HasError(
-                    event->Get<TEvVolume::TEvUpdateLinkOnFollowerResponse>()
+                    event->Get<TEvService::TEvUpdateLinkOnFollowerResponse>()
                         ->GetError()))
             {
                 prematureCompletion = prematureCompletion || !cleanupSucceeded;
             }
             if (event->GetTypeRewrite() ==
-                    TEvVolume::EvUpdateLinkOnFollowerResponse &&
+                    TEvService::EvUpdateLinkOnFollowerResponse &&
                 event->Recipient == service.GetSender() &&
                 !HasError(
-                    event->Get<TEvVolume::TEvUpdateLinkOnFollowerResponse>()
+                    event->Get<TEvService::TEvUpdateLinkOnFollowerResponse>()
                         ->GetError()))
             {
                 ++completionResponses;
@@ -266,7 +266,7 @@ void CheckSourceDiskIdTagRemoval(
             service.GetSender(),
             nodeIdx);
         auto interrupted =
-            service.RecvResponse<TEvVolume::TEvUpdateLinkOnFollowerResponse>();
+            service.RecvResponse<TEvService::TEvUpdateLinkOnFollowerResponse>();
         UNIT_ASSERT(HasError(interrupted->GetError()));
 
         // Replicated volumes start partitions lazily after reboot.
@@ -331,7 +331,7 @@ void CheckSourceDiskIdTagRemoval(
     }
 
     auto completed =
-        service.RecvResponse<TEvVolume::TEvUpdateLinkOnFollowerResponse>();
+        service.RecvResponse<TEvService::TEvUpdateLinkOnFollowerResponse>();
     UNIT_ASSERT_C(
         !HasError(completed->GetError()),
         completed->GetErrorReason());
@@ -374,7 +374,7 @@ void CheckSourceDiskIdTagRemoval(
             MakeVolumeProxyServiceId(),
             makeLinkRequest(NProto::LINK_ACTION_COMPLETED));
         auto repeated =
-            service.RecvResponse<TEvVolume::TEvUpdateLinkOnFollowerResponse>();
+            service.RecvResponse<TEvService::TEvUpdateLinkOnFollowerResponse>();
         UNIT_ASSERT_VALUES_EQUAL(S_ALREADY, repeated->GetStatus());
         UNIT_ASSERT_VALUES_EQUAL(attemptsAfterCompletion, removalAttempts);
         UNIT_ASSERT_VALUES_EQUAL(2, completionResponses);
@@ -823,10 +823,10 @@ Y_UNIT_TEST_SUITE(TServiceLinkVolumeTest)
                 Y_UNUSED(callbackRuntime);
 
                 if (holdCreation && event->GetTypeRewrite() ==
-                                        TEvVolume::EvUpdateLinkOnFollowerRequest)
+                                        TEvService::EvUpdateLinkOnFollowerRequest)
                 {
                     const auto& record = event->Get<
-                        TEvVolume::TEvUpdateLinkOnFollowerRequest>()->Record;
+                        TEvService::TEvUpdateLinkOnFollowerRequest>()->Record;
                     if (record.GetDiskId() == "vol-2" &&
                         record.GetAction() == NProto::LINK_ACTION_CREATE)
                     {
@@ -1098,12 +1098,12 @@ Y_UNIT_TEST_SUITE(TServiceLinkVolumeTest)
             Y_UNUSED(runtime);
 
             if (ev->GetTypeRewrite() ==
-                TEvVolume::EvUpdateLinkOnFollowerRequest)
+                TEvService::EvUpdateLinkOnFollowerRequest)
             {
                 ++followerNotificationCount;
 
                 const auto* msg =
-                    ev->Get<TEvVolume::TEvUpdateLinkOnFollowerRequest>();
+                    ev->Get<TEvService::TEvUpdateLinkOnFollowerRequest>();
                 UNIT_ASSERT_VALUES_EQUAL(
                     "vol-1",
                     msg->Record.GetLeaderDiskId());
@@ -1327,10 +1327,10 @@ Y_UNIT_TEST_SUITE(TServiceLinkVolumeTest)
             [&](TTestActorRuntimeBase& runtime, TAutoPtr<IEventHandle>& ev)
             {
                 if (ev->GetTypeRewrite() ==
-                    TEvVolume::EvUpdateLinkOnFollowerResponse)
+                    TEvService::EvUpdateLinkOnFollowerResponse)
                 {
                     const auto* msg = ev->Get<
-                        TEvVolume::TEvUpdateLinkOnFollowerResponse>();
+                        TEvService::TEvUpdateLinkOnFollowerResponse>();
                     if (msg->GetError().GetCode() == E_REJECTED) {
                         UNIT_ASSERT_VALUES_EQUAL(
                             "CreateVolumeLink is not allowed while another "

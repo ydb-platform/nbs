@@ -14,14 +14,7 @@ import "cloud/storage/core/protos/error.proto";
 import "cloud/storage/core/protos/media.proto";
 
 ////////////////////////////////////////////////////////////////////////////////
-// Follower volume link update action
-
-enum ELinkAction
-{
-    LINK_ACTION_CREATE = 0;
-    LINK_ACTION_DESTROY = 1;
-    LINK_ACTION_COMPLETED = 2;
-};
+// Volume link status
 
 enum ELinkStatus
 {
@@ -841,41 +834,6 @@ message TLinkLeaderVolumeToFollowerResponse
 
     // Uuid of created link.
     string LinkUUID = 2;
-
-    // Optional response headers.
-    TResponseHeaders Headers = 1000;
-}
-
-message TUpdateLinkOnFollowerRequest
-{
-    // Optional request headers.
-    THeaders Headers = 1;
-
-    // Follower volume.
-    string DiskId = 2;
-
-    // Uuid of link.
-    string LinkUUID = 3;
-
-    // Reason of notification.
-    ELinkAction Action = 4;
-
-    // Leader volume.
-    string LeaderDiskId = 5;
-
-    // Leader volume cell.
-    string LeaderCellId = 6;
-
-    // Follower volume cell.
-    string FollowerCellId = 7;
-}
-
-message TUpdateLinkOnFollowerResponse
-{
-    reserved 3;
-
-    // Optional error, set only if error happened.
-    NCloud.NProto.TError Error = 1;
 
     // Optional response headers.
     TResponseHeaders Headers = 1000;
