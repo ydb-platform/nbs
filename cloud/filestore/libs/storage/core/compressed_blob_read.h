@@ -19,6 +19,8 @@ namespace NCloud::NFileStore::NStorage {
 struct TCompressedBlobReadPlan
 {
     TBlobChunkLayout Layout;
+    // the range of each block in the uncompressed blob
+    TVector<TBlobRange> Ranges;
     // one span per TEvGet query
     TVector<TChunkSpan> Spans;
 };
@@ -29,30 +31,11 @@ struct TCompressedBlobReadPlan
  *
  * @return - E_ARGUMENT for an invalid compression info or range.
  */
-template <TBlobRanges TRanges>
 TResultOrError<TCompressedBlobReadPlan> PlanCompressedBlobRead(
     const NCloud::NProto::TBlobCompressionInfo& compressionInfo,
     ui32 blobSize,
     ui32 blockSize,
-    TRanges&& ranges)
-{
-    auto layout =
-        TBlobChunkLayout::Create(compressionInfo, blobSize, blockSize);
-    if (HasError(layout)) {
-        return layout.GetError();
-    }
-
-    TCompressedBlobReadPlan plan;
-    plan.Layout = layout.ExtractResult();
-
-    auto spans = FindChunkSpans(plan.Layout, ranges);
-    if (HasError(spans)) {
-        return spans.GetError();
-    }
-    plan.Spans = spans.ExtractResult();
-
-    return plan;
-}
+    TVector<TBlobRange> ranges);
 
 struct TGetQueries
 {

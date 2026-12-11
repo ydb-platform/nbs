@@ -4,6 +4,8 @@
 
 #include <cloud/storage/core/libs/compression/blob_compression.h>
 
+#include <util/random/fast.h>
+
 namespace NCloud::NFileStore::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -79,6 +81,26 @@ void TCompactionCompressor::OnAddBlob(
             blob.BlobId = compressed->BlobId;
         }
     }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+TString MakeCompressibleData(size_t size)
+{
+    TString data;
+    data.ReserveAndResize(size);
+
+    char* bytes = data.begin();
+    for (size_t i = 0; i < size; ++i) {
+        bytes[i] = static_cast<char>((i / 4_KB) * 3 + i % 7);
+    }
+
+    TReallyFastRng32 rng(42);
+    for (size_t i = 64_KB; i < Min<size_t>(size, 80_KB); ++i) {
+        bytes[i] = static_cast<char>(rng.Uniform(256));
+    }
+
+    return data;
 }
 
 }   // namespace NCloud::NFileStore::NStorage

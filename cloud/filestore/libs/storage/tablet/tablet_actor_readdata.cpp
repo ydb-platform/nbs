@@ -151,6 +151,11 @@ void FillDescribeDataResponse(
             x.first.Channel(),
             x.first.Generation()));
 
+        const auto* compressionInfo = args.CompressionInfos.FindPtr(x.first);
+        if (compressionInfo) {
+            *piece.MutableCompressionInfo() = *compressionInfo;
+        }
+
         // joining adjacent ranges from this blob
         NProtoPrivate::TRangeInBlob rangeInBlob;
         ui32 prevBlobOffset = 0;
@@ -1052,27 +1057,24 @@ bool TIndexTabletActor::PrepareTx_ReadData(
         args.CommitId,
         args.ActualRange());
 
-    if (!args.DescribeOnly) {
-        TPartialBlobId prevBlobId;
-        for (ui32 i = 0; i < args.Blocks.size(); ++i) {
-            const auto& blobId = args.Blocks[i].BlobId;
-            if (!blobId || blobId == prevBlobId) {
-                continue;
-            }
-            prevBlobId = blobId;
+    TPartialBlobId prevBlobId;
+    for (ui32 i = 0; i < args.Blocks.size(); ++i) {
+        const auto& blobId = args.Blocks[i].BlobId;
+        if (!blobId || blobId == prevBlobId) {
+            continue;
+        }
+        prevBlobId = blobId;
 
-            if (args.CompressionInfos.contains(blobId)) {
-                continue;
-            }
+        if (args.CompressionInfos.contains(blobId)) {
+            continue;
+        }
 
-            const auto rangeId = GetMixedRangeIndex(
-                args.NodeId,
-                IntegerCast<ui32>(args.ActualRange().FirstBlock() + i));
-            const auto* compressionInfo =
-                FindBlobCompressionInfo(rangeId, blobId);
-            if (compressionInfo) {
-                args.CompressionInfos.emplace(blobId, *compressionInfo);
-            }
+        const auto rangeId = GetMixedRangeIndex(
+            args.NodeId,
+            IntegerCast<ui32>(args.ActualRange().FirstBlock() + i));
+        const auto* compressionInfo = FindBlobCompressionInfo(rangeId, blobId);
+        if (compressionInfo) {
+            args.CompressionInfos.emplace(blobId, *compressionInfo);
         }
     }
 

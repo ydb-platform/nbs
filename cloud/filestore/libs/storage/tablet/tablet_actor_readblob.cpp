@@ -37,10 +37,8 @@ struct TReadBlockRange
 
 struct TCompressedBlocksReadPlan
 {
-    // sorted by BlobOffset
+    // sorted by BlobOffset, Plan.Ranges[i] is the range of Blocks[i]
     TVector<TReadBlob::TBlock> Blocks;
-    // the range of each block in the uncompressed blob
-    TVector<TBlobRange> Ranges;
     TCompressedBlobReadPlan Plan;
 };
 
@@ -82,9 +80,9 @@ TResultOrError<TCompressedBlocksReadPlan> PlanCompressedBlocksRead(
         compressed.Blocks,
         [] (const auto& block) { return block.BlobOffset; });
 
-    compressed.Ranges.reserve(compressed.Blocks.size());
+    TVector<TBlobRange> ranges(Reserve(compressed.Blocks.size()));
     for (const auto& block: compressed.Blocks) {
-        compressed.Ranges.push_back({
+        ranges.push_back({
             static_cast<ui64>(block.BlobOffset) * blockSize,
             blockSize});
     }
@@ -93,7 +91,7 @@ TResultOrError<TCompressedBlocksReadPlan> PlanCompressedBlocksRead(
         compressionInfo,
         blobSize,
         blockSize,
-        compressed.Ranges);
+        std::move(ranges));
     if (HasError(plan)) {
         return plan.GetError();
     }
@@ -357,7 +355,7 @@ bool TReadBlobActor::ReadCompressedBlob(
     const auto error = ReadRangesFromChunks(
         compressed.Plan.Layout,
         data.GetResult(),
-        compressed.Ranges,
+        compressed.Plan.Ranges,
         [&] (size_t i, ui64 offset, TStringBuf block) {
             // a block does not cross a chunk boundary
             TABLET_VERIFY(!offset && block.size() == BlockSize);
