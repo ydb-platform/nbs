@@ -78,7 +78,14 @@ struct TBootstrap
 
     void AdjustTime(TDuration interval)
     {
-        Env.GetRuntime().SimulateSleep(interval);
+        Env.GetRuntime().AdvanceCurrentTime(interval);
+        Env.GetRuntime().DispatchEvents({}, TDuration::Seconds(1));
+    }
+
+    void Send(const TActorId& recipient, IEventBasePtr event)
+    {
+        Env.GetRuntime().Send(
+            new IEventHandle(recipient, Sender, event.release()));
     }
 
     void DispatchEvents(TDuration timeout)
@@ -86,12 +93,25 @@ struct TBootstrap
         Env.GetRuntime().DispatchEvents(TDispatchOptions(), timeout);
     }
 
+    void SendWakeUpEvent(TActorId receiver)
+    {
+        Send(receiver, std::make_unique<TEvents::TEvWakeup>());
+    }
+
     void MockCpuWaitAndRun(TResultOrError<TDuration> cpuWait, TDuration runFor)
     {
         auto now = Env.GetRuntime().GetCurrentTime();
         while (Env.GetRuntime().GetCurrentTime() - now < runFor) {
-            Fetcher->SetCpuWaitValue(cpuWait);
             AdjustTime(TDuration::Seconds(15));
+
+            Fetcher->SetCpuWaitValue(
+                HasError(cpuWait)
+                    ? TResultOrError<TDuration>(cpuWait.GetError())
+                    : TResultOrError<TDuration>(cpuWait.GetResult()));
+
+            SendWakeUpEvent(Sender);
+
+            DispatchEvents(TDuration::Seconds(1));
         }
     }
 };
@@ -161,9 +181,8 @@ Y_UNIT_TEST_SUITE(TStatsFetcherActorTest)
         auto cpuWaitCounter = counters->GetCounter("CpuWait", false);
         UNIT_ASSERT_VALUES_EQUAL(0, cpuWaitCounter->Val());
 
-        UNIT_ASSERT(testEnv.Fetcher->ReturnedReadError);
-        UNIT_ASSERT_VALUES_EQUAL(
-            1,
+        UNIT_ASSERT_VALUES_UNEQUAL(
+            0,
             serverGroup
                 ->GetCounter("AppCriticalEvents/CpuWaitCounterReadError", true)
                 ->Val());

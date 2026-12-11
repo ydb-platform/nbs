@@ -71,7 +71,9 @@ Y_UNIT_TEST_SUITE(TCpuWaitCalculatorTest)
 
         TCpuWaitCalculator calculator(std::make_shared<TDeltaOnlyFetcher>());
         const auto result = calculator.CalculateCpuWait(TMonotonic::Zero());
-        UNIT_ASSERT_VALUES_EQUAL(E_NOT_IMPLEMENTED, result.GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_NOT_IMPLEMENTED,
+            result.GetError().GetCode());
     }
 
     Y_UNIT_TEST(ShouldCalculateCpuWaitBetweenSuccessfulReads)
