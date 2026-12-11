@@ -9,6 +9,10 @@
 #include "log.h"
 #include "persistent_state_manager.h"
 
+#if defined(FUSE_VIRTIO)
+#include <cloud/contrib/virtiofsd/fuse.h>
+#endif
+
 #include <cloud/filestore/libs/client/session.h>
 #include <cloud/filestore/libs/diagnostics/critical_events.h>
 #include <cloud/filestore/libs/diagnostics/filesystem_counters.h>
@@ -1626,6 +1630,11 @@ private:
                 conn->nbs_driver_build,
                 conn->nbs_guest_features);
         }
+        if (FileSystemConfig->GetGuestPosixAclEnabled() &&
+            !FileSystemConfig->GetExtendedAttributesDisabled())
+        {
+            conn->want |= conn->capable & FUSE_CAP_SETXATTR_EXT;
+        }
 #endif
 
         // in case of newly mount we should drop any prev state
@@ -1981,8 +1990,34 @@ private:
         // Extended node attributes
         //
 
-        ops.setxattr = [] (fuse_req_t req, fuse_ino_t ino, const char* name, const char* value, size_t size, int flags) {
-            CALL(SetXAttr, EFileStoreRequest::SetNodeXAttr, EAvailability::None, 0, req, ino, name, TString{value, size}, flags);
+        ops.setxattr = [](
+                           fuse_req_t req,
+                           fuse_ino_t ino,
+                           const char* name,
+                           const char* value,
+                           size_t size,
+                           int flags
+#if defined(FUSE_VIRTIO)
+                           , uint32_t setxattrFlags
+#endif
+                       ) {
+#if defined(FUSE_VIRTIO)
+            const bool clearSetgid =
+                setxattrFlags & FUSE_SETXATTR_ACL_KILL_SGID;
+#else
+            const bool clearSetgid = false;
+#endif
+            CALL(
+                SetXAttr,
+                EFileStoreRequest::SetNodeXAttr,
+                EAvailability::None,
+                0,
+                req,
+                ino,
+                name,
+                TString(value, size),
+                flags,
+                clearSetgid);
         };
         ops.getxattr = [] (fuse_req_t req, fuse_ino_t ino, const char* name, size_t size) {
             CALL(GetXAttr, EFileStoreRequest::GetNodeXAttr, EAvailability::None, 0, req, ino, name, size);

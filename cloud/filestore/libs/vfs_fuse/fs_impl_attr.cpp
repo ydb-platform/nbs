@@ -224,7 +224,8 @@ void TFileSystem::SetXAttr(
     fuse_ino_t ino,
     TString name,
     TString value,
-    int xflags)
+    int xflags,
+    bool clearSetgid)
 {
     STORAGE_DEBUG("SetXAttr #" << ino << " name: " << name.Quote()
         << ", value:" << value.Quote()
@@ -248,6 +249,9 @@ void TFileSystem::SetXAttr(
     }
     if (xflags & XATTR_REPLACE) {
         SetProtoFlag(flags, NProto::TSetNodeXAttrRequest::F_REPLACE);
+    }
+    if (clearSetgid && name == AclAccess) {
+        SetProtoFlag(flags, NProto::TSetNodeXAttrRequest::F_CLEAR_SETGID);
     }
 
     request->SetFlags(flags);

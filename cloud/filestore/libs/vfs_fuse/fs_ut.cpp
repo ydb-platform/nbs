@@ -2405,6 +2405,140 @@ Y_UNIT_TEST_SUITE(TFileSystemTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldUseLegacySetXAttrWhenGuestPosixAclIsDisabled)
+    {
+        // With guest POSIX ACLs disabled by default, vhost declines the
+        // guest's FUSE_SETXATTR_EXT capability. It decodes the legacy SETXATTR
+        // request and forwards its fields in a SetNodeXAttr.
+        const TString name = "user.test";
+        const TString value = "value";
+        std::atomic<bool> setXAttrCalled = false;
+
+        TBootstrap bootstrap;
+        bootstrap.Service->SetHandlerSetNodeXAttr(
+            [&](auto, auto request)
+            {
+                UNIT_ASSERT_VALUES_EQUAL(RootNodeId, request->GetNodeId());
+                UNIT_ASSERT_VALUES_EQUAL(name, request->GetName());
+                UNIT_ASSERT_VALUES_EQUAL(value, request->GetValue());
+                UNIT_ASSERT_VALUES_EQUAL(0, request->GetFlags());
+                setXAttrCalled = true;
+                return MakeFuture(NProto::TSetNodeXAttrResponse{});
+            });
+
+        UNIT_ASSERT(!HasError(bootstrap.Start(false /* sendInitRequest */)));
+        auto init = std::make_shared<TInitRequest>(
+            TInitRequest::DefaultFlags | FUSE_SETXATTR_EXT);
+        bootstrap.Fuse->SendRequest(init).GetValue(WaitTimeout);
+        UNIT_ASSERT(!(init->Out->Body.flags & FUSE_SETXATTR_EXT));
+
+        auto set = bootstrap.Fuse->SendRequest<TSetXAttrValueRequest>(
+            name,
+            value,
+            RootNodeId);
+        UNIT_ASSERT_VALUES_EQUAL(0, set.GetValue(WaitTimeout));
+        UNIT_ASSERT(setXAttrCalled.load());
+    }
+
+    Y_UNIT_TEST(ShouldNegotiateAndRestoreAclSetgid)
+    {
+        // Tests the path from a guest FUSE request to the
+        // Filestore SetNodeXAttr. It checks that vhost can read both SETXATTR
+        // formats, translate the setgid flag, and remember the negotiated
+        // format across a restart.
+
+        TString savedState;
+        const TString accessAcl = "system.posix_acl_access";
+        const TString defaultAcl = "system.posix_acl_default";
+        // ACL values are binary. Verify the bytes after the NUL reach the
+        // service.
+        const TString value("acl\0value", 9);
+        std::atomic<ui32> requestFlags = 0;
+
+        // Start a fresh vhost, then restart it with the saved session state.
+        // The guest keeps using the negotiated format without another
+        // FUSE_INIT.
+        for (const bool restore: {false, true}) {
+            TBootstrap bootstrap;
+            TMutex stateMutex;
+            bootstrap.Service->CreateSessionHandler = [&](auto, auto)
+            {
+                NProto::TCreateSessionResponse response;
+                response.MutableFileStore()->SetFileSystemId(FileSystemId);
+                response.MutableFileStore()->SetBlockSize(4096);
+                auto* features = response.MutableFileStore()->MutableFeatures();
+                features->SetGuestPosixAclEnabled(true);
+                response.MutableSession()->SetSessionId(CreateGuidAsString());
+                if (restore) {
+                    with_lock (stateMutex) {
+                        response.MutableSession()->SetSessionState(savedState);
+                    }
+                }
+                return MakeFuture(response);
+            };
+            bootstrap.Service->ResetSessionHandler = [&](auto, auto request)
+            {
+                with_lock (stateMutex) {
+                    if (request->GetSessionState()) {
+                        savedState = request->GetSessionState();
+                    }
+                }
+                return MakeFuture(NProto::TResetSessionResponse{});
+            };
+            bootstrap.Service->SetHandlerSetNodeXAttr(
+                [&](auto, auto request)
+                {
+                    UNIT_ASSERT_VALUES_EQUAL(value, request->GetValue());
+                    requestFlags = request->GetFlags();
+                    return MakeFuture(NProto::TSetNodeXAttrResponse{});
+                });
+
+            bootstrap.Start(false /* sendInitRequest */);
+            Y_DEFER
+            {
+                bootstrap.Stop();
+            };
+
+            if (!restore) {
+                // A guest that omits FUSE_SETXATTR_EXT sends the legacy body,
+                // which has no place for the setgid flag.
+                auto legacy = std::make_shared<TInitRequest>();
+                bootstrap.Fuse->SendRequest(legacy).GetValue(WaitTimeout);
+                UNIT_ASSERT(!(legacy->Out->Body.flags & FUSE_SETXATTR_EXT));
+                bootstrap.Fuse
+                    ->SendRequest<TSetXAttrValueRequest>(accessAcl, value, 123)
+                    .GetValue(WaitTimeout);
+                UNIT_ASSERT_VALUES_EQUAL(0, requestFlags.load());
+
+                // An explicit capability bit enables the extended body even
+                // though this server still reports FUSE protocol minor 31.
+                auto init = std::make_shared<TInitRequest>(
+                    TInitRequest::DefaultFlags | FUSE_SETXATTR_EXT);
+                bootstrap.Fuse->SendRequest(init).GetValue(WaitTimeout);
+                UNIT_ASSERT(init->Out->Body.flags & FUSE_SETXATTR_EXT);
+                UNIT_ASSERT_VALUES_EQUAL(31, init->Out->Body.minor);
+            }
+
+            auto setAcl = [&](const TString& name, ui32 expectedFlags)
+            {
+                requestFlags = 0;
+                auto request = std::make_shared<TSetXAttrValueExtRequest>(
+                    name,
+                    value,
+                    123);
+                request->In->Body.setxattr_flags = FUSE_SETXATTR_ACL_KILL_SGID;
+                bootstrap.Fuse->SendRequest(request).GetValue(WaitTimeout);
+                UNIT_ASSERT_VALUES_EQUAL(expectedFlags, requestFlags.load());
+            };
+            // Both requests carry KILL_SGID. Only an access ACL update can
+            // change the inode mode, so only that request forwards the flag.
+            setAcl(
+                accessAcl,
+                ProtoFlag(NProto::TSetNodeXAttrRequest::F_CLEAR_SETGID));
+            setAcl(defaultAcl, 0);
+        }
+    }
+
     Y_UNIT_TEST(ShouldResetSessionStateUponInitAndDestroy)
     {
         TBootstrap bootstrap;
