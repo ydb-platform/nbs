@@ -183,8 +183,7 @@ public:
         TCallContextPtr callContext,
         TRequest&& request)
     {
-        auto sessionInfo = Session.AtomicLoad();
-        ++sessionInfo->InflightRequestCounter;
+        auto sessionInfo = RegisterRequest();
 
         auto future = DoExecute(
             sessionInfo->Session.get(),
@@ -208,8 +207,7 @@ public:
         std::shared_ptr<TRequest> request)
         -> decltype(DoExecute(nullptr, callContext, request))
     {
-        auto sessionInfo = Session.AtomicLoad();
-        ++sessionInfo->InflightRequestCounter;
+        auto sessionInfo = RegisterRequest();
 
         auto future =
             DoExecute(sessionInfo->Session.get(), callContext, request);
@@ -365,6 +363,21 @@ public:
     }
 
 private:
+    TSessionInfoPtr RegisterRequest()
+    {
+        for (;;) {
+            auto sessionInfo = Session.AtomicLoad();
+            ++sessionInfo->InflightRequestCounter;
+
+            // The old session may have drained before we registered.
+            if (Session.AtomicLoad() == sessionInfo) {
+                return sessionInfo;
+            }
+
+            sessionInfo->CompleteRequest();
+        }
+    }
+
     void ScheduleCheckAllRequestsDrained(TSessionInfoPtr sessionInfo)
     {
         Scheduler->Schedule(

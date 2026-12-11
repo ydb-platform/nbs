@@ -946,7 +946,11 @@ void TSession::HandleRequestAfterMount(
                 });
             return;
         }
-        error = mountRes.GetError();
+        // The I/O has not been sent. Let the caller retry on the current
+        // session if the old mount failed after handoff.
+        error = RemountingStopped
+            ? MakeError(E_BS_INVALID_SESSION, "Session switched")
+            : mountRes.GetError();
     } catch (const TServiceError& e) {
         error.SetCode(e.GetCode());
         error.SetMessage(e.what());

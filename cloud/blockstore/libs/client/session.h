@@ -40,8 +40,8 @@ struct ISession
 
     virtual NThreading::TFuture<NProto::TMountVolumeResponse> EnsureVolumeMounted() = 0;
 
-    // After handoff, the old session must let the caller retry rejected I/O
-    // through the current session. Explicit unmount is still available.
+    // Disable automatic remounts before enabling I/O forwarding.
+    // An in-flight mount can still complete. Explicit unmount remains available.
     virtual void StopRemounting() = 0;
 };
 
