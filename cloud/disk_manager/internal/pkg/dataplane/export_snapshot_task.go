@@ -493,7 +493,6 @@ func (t *exportSnapshotTask) selectSource(
 		backup.LoadOptions{
 			Kind:             kind,
 			ID:               t.request.SnapshotId,
-			DiskID:           t.request.SourceDiskId,
 			ExpectedFolderID: t.request.FolderId,
 		},
 	)

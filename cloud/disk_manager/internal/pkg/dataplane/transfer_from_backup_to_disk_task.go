@@ -67,7 +67,6 @@ func (t *transferFromBackupToDiskTask) Run(
 		backup.LoadOptions{
 			Kind:             t.request.SrcKind,
 			ID:               t.request.SrcId,
-			DiskID:           t.request.SrcDiskId,
 			ExpectedFolderID: t.request.ExpectedFolderId,
 		},
 	)
@@ -173,15 +172,6 @@ func (t *transferFromBackupToDiskTask) GetResponse() proto.Message {
 func (t *transferFromBackupToDiskTask) validateRequest() error {
 	if len(t.request.SrcId) == 0 {
 		return errors.NewNonRetriableErrorf("backup source id is empty")
-	}
-
-	isSnapshot := t.request.SrcKind ==
-		protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT
-	if isSnapshot && len(t.request.SrcDiskId) == 0 {
-		return errors.NewNonRetriableErrorf(
-			"source disk id is required for backup of snapshot %v",
-			t.request.SrcId,
-		)
 	}
 
 	dstDisk := t.request.DstDisk

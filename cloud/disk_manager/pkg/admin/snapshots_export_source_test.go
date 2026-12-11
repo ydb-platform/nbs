@@ -169,7 +169,7 @@ func TestSnapshotExportSourceOptions(t *testing.T) {
 
 		{
 			"backup stdout",
-			[]string{"--source=backup", "--src-disk-id=disk"},
+			[]string{"--source=backup"},
 			true,
 			"backup",
 		},
@@ -178,7 +178,6 @@ func TestSnapshotExportSourceOptions(t *testing.T) {
 			"backup partition",
 			[]string{
 				"--source=backup",
-				"--src-disk-id=disk",
 				"--partition=2",
 				"--partition-count=3",
 			},
@@ -186,16 +185,6 @@ func TestSnapshotExportSourceOptions(t *testing.T) {
 			"backup",
 		},
 
-		{"backup missing disk", []string{"--source=backup"}, true, "backup"},
-		{
-			"backup empty disk",
-			[]string{"--source=backup", "--src-disk-id="},
-			true,
-			"backup",
-		},
-
-		{"disk for storage", []string{"--src-disk-id=disk"}, false, ""},
-		{"empty disk for storage", []string{"--src-disk-id="}, false, ""},
 		{"invalid source", []string{"--source=image"}, false, ""},
 		{"empty source", []string{"--source="}, false, ""},
 	} {
@@ -206,7 +195,6 @@ func TestSnapshotExportSourceOptions(t *testing.T) {
 				require.NoError(t, cmd.ParseFlags(tc.args))
 				c := &exportResource{kind: exportSnapshotKind}
 				c.source, _ = cmd.Flags().GetString("source")
-				c.srcDiskID, _ = cmd.Flags().GetString("src-disk-id")
 				err := c.validateSourceOptions(cmd)
 				if tc.valid {
 					require.NoError(t, err)
@@ -611,10 +599,6 @@ func testExportBackupNeedsOnlyS3(
 					"--read-workers=2",
 				}
 
-				if kind == exportSnapshotKind {
-					args = append(args, "--src-disk-id=disk")
-				}
-
 				cmd.SetArgs(args)
 
 				err = cmd.Execute()
@@ -716,15 +700,8 @@ func testExportBackupNeedsOnlyS3(
 							fmt.Sprintf("--partition-count=%v", partitionCount),
 						}
 
-						if kind == exportSnapshotKind {
-							rawArgs = append(rawArgs, "--src-disk-id=disk")
-						}
-
 						if partitionCount == 1 {
 							rawArgs = rawArgs[:2]
-							if kind == exportSnapshotKind {
-								rawArgs = append(rawArgs, "--src-disk-id=disk")
-							}
 						}
 
 						rawCmd.SetArgs(rawArgs)

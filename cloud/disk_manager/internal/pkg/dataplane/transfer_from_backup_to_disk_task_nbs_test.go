@@ -322,7 +322,6 @@ func (e *restoreTestEnv) runRestoreTask(
 
 	request := newRestoreFromSnapshotRequest()
 	request.SrcId = snapshotID
-	request.SrcDiskId = srcDisk.DiskId
 	request.DstDisk = dstDisk
 	request.DstEncryption = dstEncryption
 

@@ -813,10 +813,7 @@ func TestSnapshotsDeletionStopsBackup(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(
 		t,
-		[]SnapshotBackupID{{
-			DiskID:     "disk",
-			SnapshotID: "snapshot",
-		}},
+		[]string{"snapshot"},
 		snapshotBackupIDsForDeletion,
 	)
 
@@ -828,10 +825,7 @@ func TestSnapshotsDeletionStopsBackup(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(
 		t,
-		[]SnapshotBackupID{{
-			DiskID:     "disk",
-			SnapshotID: "snapshot",
-		}},
+		[]string{"snapshot"},
 		snapshotBackupIDsForDeletion,
 	)
 

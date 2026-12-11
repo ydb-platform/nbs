@@ -274,16 +274,6 @@ func newExportCmd(
 		"snapshot-storage",
 		"Source: snapshot-storage or backup",
 	)
-	if kind == exportSnapshotKind {
-		cmd.Flags().StringVar(
-			&c.srcDiskID,
-			"src-disk-id",
-			"",
-			"Original disk ID override for --source=backup; "+
-				"otherwise read from backup metadata",
-		)
-	}
-
 	cmd.Flags().IntVar(
 		&c.readWorkerCount,
 		"read-workers",

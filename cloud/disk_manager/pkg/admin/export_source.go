@@ -146,15 +146,7 @@ func (c *exportResource) getExportDiskMetadata(
 ////////////////////////////////////////////////////////////////////////////////
 
 func (c *exportResource) validateSourceOptions(cmd *cobra.Command) error {
-	switch c.source {
-	case "snapshot-storage":
-		if cmd.Flags().Changed("src-disk-id") {
-			return fmt.Errorf("--src-disk-id requires --source=backup")
-		}
-
-	case "backup":
-
-	default:
+	if c.source != "snapshot-storage" && c.source != "backup" {
 		return fmt.Errorf(
 			"--source must be snapshot-storage or backup, got %q",
 			c.source,
@@ -245,7 +237,7 @@ func (c *exportResource) newBackupSource(
 		)
 	}
 	source, err := exporter.NewBackupSnapshotSource(
-		ctx, reader, c.resourceID, c.srcDiskID, backupMetrics,
+		ctx, reader, c.resourceID, backupMetrics,
 	)
 	if err != nil {
 		return nil, err
@@ -254,7 +246,7 @@ func (c *exportResource) newBackupSource(
 	if err != nil {
 		return nil, err
 	}
-	// Include the resolved ID in the local checkpoint source identity.
+	// Include the disk of the backup in the local checkpoint source identity.
 	c.srcDiskID = meta.Disk.GetDiskId()
 	return source, nil
 }

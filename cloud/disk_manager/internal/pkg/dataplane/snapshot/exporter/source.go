@@ -38,7 +38,6 @@ func NewBackupSnapshotSource(
 	ctx context.Context,
 	reader backup.ObjectReader,
 	snapshotID string,
-	diskID string,
 	metrics storage_metrics.Metrics,
 ) (Source, error) {
 
@@ -46,9 +45,8 @@ func NewBackupSnapshotSource(
 		ctx,
 		reader,
 		backup.LoadOptions{
-			Kind:   protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
-			ID:     snapshotID,
-			DiskID: diskID,
+			Kind: protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
+			ID:   snapshotID,
 		},
 		metrics,
 	)
