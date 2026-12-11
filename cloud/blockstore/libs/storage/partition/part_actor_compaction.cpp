@@ -2383,9 +2383,10 @@ bool TPartitionActor::PrepareCompaction(
             PartitionConfig.GetDiskId());
     const bool fullCompaction =
         args.CompactionOptions.test(ToBit(ECompactionOption::Full));
-    const ui32 maxSkippedBlobs = !incrementalCompactionEnabled || fullCompaction
-        ? 0
-        : PartitionConfig.GetStorageMediaKind() == NCloud::NProto::STORAGE_MEDIA_SSD
+    const ui32 maxSkippedBlobs =
+        (!incrementalCompactionEnabled || fullCompaction) ? 0
+        : PartitionConfig.GetStorageMediaKind() ==
+                NCloud::NProto::STORAGE_MEDIA_SSD
             ? Config->GetMaxSkippedBlobsDuringCompaction()
             : Config->GetMaxSkippedBlobsDuringCompactionHDD();
 

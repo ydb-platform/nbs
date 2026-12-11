@@ -730,6 +730,11 @@ void TPartitionActor::HandleSetTidyUpPartitionMode(
         return;
     }
 
+    LOG_INFO(
+        ctx,
+        TBlockStoreComponents::PARTITION,
+        "%s Tidy-up partition mode %s",
+        LogTitle.GetWithTime().c_str(), enabled ? "enabled" : "disabled");
     TidyUpPartitionMode = enabled;
     TidyUpCompleted = false;
     ProcessTidyUp(ctx);
@@ -760,6 +765,10 @@ void TPartitionActor::ProcessTidyUp(const TActorContext& ctx)
     }
 
     TidyUpCompleted = true;
+    LOG_INFO(
+        ctx,
+        TBlockStoreComponents::PARTITION,
+        "%s Send tidy-up completed", LogTitle.GetWithTime().c_str());
     NCloud::Send(
         ctx,
         LauncherID(),
