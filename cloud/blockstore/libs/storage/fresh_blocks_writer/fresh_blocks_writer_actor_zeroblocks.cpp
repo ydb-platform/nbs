@@ -17,7 +17,7 @@ void TFreshBlocksWriterActor::HandleZeroBlocks(
 {
     auto* msg = ev->Get();
 
-    auto requestInfo = CreateRequestInfo(
+    auto requestInfo = CreateRequestInfo<TEvService::TZeroBlocksMethod>(
         ev->Sender,
         ev->Cookie,
         msg->CallContext);
@@ -68,7 +68,26 @@ void TFreshBlocksWriterActor::HandleZeroBlocks(
         return;
     }
 
-    ZeroFreshBlocks(ctx, requestInfo, ConvertRangeSafe(writeRange));
+    SharedState->WriteAndZeroRequestsInProgress.fetch_add(1);
+
+    TRequestInBuffer<TWriteBufferRequestData> requestInBuffer{
+        writeRange.Size(),
+        {requestInfo, ConvertRangeSafe(writeRange), {}, false}};
+
+    if (Config->GetZeroRequestBatchingEnabled()) {
+        EnqueueProcessWriteQueueIfNeeded(ctx);
+
+        LOG_TRACE(
+            ctx,
+            TBlockStoreComponents::PARTITION,
+            "%s Enqueueing zero fresh blocks (range: %s)",
+            LogTitle.GetWithTime().c_str(),
+            DescribeRange(writeRange).c_str());
+        FlushState->AccessWriteBuffer().Put(std::move(requestInBuffer));
+        return;
+    }
+
+    ZeroFreshBlocks(ctx, std::move(requestInBuffer));
 }
 
 void TFreshBlocksWriterActor::HandleZeroBlocksCompleted(
@@ -93,19 +112,22 @@ void TFreshBlocksWriterActor::HandleZeroBlocksCompleted(
         TUpdateCPUUsageStat{ctx.Now(), msg->ExecCycles});
 
     auto time = CyclesToDurationSafe(msg->TotalCycles).MicroSeconds();
+    const auto requestCount =
+        msg->Stats.GetUserWriteCounters().GetRequestsCount();
     SharedState->PartCounters.Access(
         [&](auto& partCounters)
         {
             partCounters->RequestCounters.ZeroBlocks.AddRequest(
                 time,
-                requestBytes);
+                requestBytes,
+                requestCount);
         });
 
     Actors.Erase(ev->Sender);
 
     Y_DEBUG_ABORT_UNLESS(
-        SharedState->WriteAndZeroRequestsInProgress.load() > 0);
-    SharedState->WriteAndZeroRequestsInProgress.fetch_sub(1);
+        SharedState->WriteAndZeroRequestsInProgress.load() >= requestCount);
+    SharedState->WriteAndZeroRequestsInProgress.fetch_sub(requestCount);
 
     SharedState->FinishFreshWrite(
         ctx,
