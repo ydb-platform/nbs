@@ -65,6 +65,8 @@ struct TValidatedBlobRead
 {
     ui32 BlockSize;
     TBlobChunkLayout Layout;
+    // Coalesced ranges of the requested bytes in the uncompressed blob.
+    TVector<TBlobRange> BlobRanges;
 };
 
 /**
@@ -76,7 +78,7 @@ struct TValidatedBlobRead
  * @param blockOffsets - Requested block positions, sorted in strictly
  *  increasing order.
  *
- * @return - A validated read layout or an error.
+ * @return - A validated read layout with coalesced request ranges, or an error.
  */
 [[nodiscard]] TResultOrError<TValidatedBlobRead> ValidateReadBlobInput(
     ui32 blockSize,
@@ -112,13 +114,16 @@ struct TReadPlan
  * Restores requested blocks using the blob's codec and chunk size. Each
  * requested chunk is decoded once, even if several blocks refer to it.
  * Returns an error for invalid inputs or decoding failures.
- * Output buffers may already have been written when a failure occurs.
+ * Output buffers may already have been written and checksums appended when a
+ * failure occurs.
  *
  * @param blockSize - Block size used for compression.
- * @param compressedData - Data from the ranges returned by PlanReadBlob
- *  for these block offsets, concatenated in query order. Compressed chunks
- *  may span rope segments. Such a chunk is copied into a reusable buffer
- *  before decoding.
+ * @param compressedData - Exact bytes selected by PlanReadBlob for these
+ *  block offsets, concatenated in query order. Compressed chunks are included
+ *  in full; raw chunks contribute only the requested block bytes. Unrequested
+ *  raw prefixes, suffixes and gaps must be omitted. Compressed chunks may span
+ *  rope segments and are copied into a reusable buffer when needed for
+ * decoding.
  * @param compression - Metadata describing the compressed blob.
  * @param blobSize - Total compressed blob size, including unread chunks.
  * @param blockOffsets - Block positions within the original blob, sorted
@@ -144,9 +149,11 @@ struct TReadPlan
     TVector<ui32>* blockChecksums);
 
 /**
- * Plans reads of the complete compressed chunks needed for the requested
- * blocks, using the chunk size from the blob's metadata. Each requested
- * chunk is read once and adjacent chunks are coalesced into a single range.
+ * Plans stored byte ranges for the requested blocks using the blob's chunk
+ * metadata. Compressed chunks are read in full and deduplicated. Raw chunks
+ * contribute only the requested block bytes, with gaps omitted. Adjacent
+ * stored byte ranges are coalesced. A raw chunk can require several queries,
+ * and queries may start or end inside a raw chunk.
  * Returns E_ARGUMENT for invalid chunk metadata, unsupported or unavailable
  * codecs, offsets outside the uncompressed blob or read ranges extending beyond
  * the compressed blob. Codec lookup failures return E_FAIL.
@@ -158,9 +165,10 @@ struct TReadPlan
  *  in strictly increasing order (no duplicates).
  *
  * @return - A read plan or an error. Queries are for blobId, sorted by byte
- * offset (Shift), and cover disjoint ranges of complete compressed chunks.
- * An empty block list returns an empty query vector without validating the
- * blob ID or metadata.
+ *  offset (Shift), and cover disjoint stored byte ranges. Concatenate exactly
+ *  each query's Shift/Size bytes in query order for DecompressBlob.
+ *  An empty block list returns an empty query vector without validating the
+ *  blob ID or metadata.
  */
 [[nodiscard]] TResultOrError<TReadPlan> PlanReadBlob(
     ui32 blockSize,
@@ -171,25 +179,23 @@ struct TReadPlan
 /**
  * Plans reads using the result of ValidateReadBlobInput for the same blob.
  *
- * @param read - Validated read layout for the blob.
+ * @param read - Validated layout and request ranges for the blob.
  * @param blobId - ID of the compressed blob to read.
- * @param blockOffsets - Sorted subset of the validated block offsets.
- *  Offsets outside the blob are not planned.
  *
- * @return - A read plan covering the requested blocks within the blob.
+ * @return - A read plan, or an error if the requested blob ranges are invalid.
  */
-[[nodiscard]] TReadPlan PlanReadBlob(
+[[nodiscard]] TResultOrError<TReadPlan> PlanReadBlob(
     const TValidatedBlobRead& read,
-    const NKikimr::TLogoBlobID& blobId,
-    std::span<const ui16> blockOffsets);
+    const NKikimr::TLogoBlobID& blobId);
 
 /**
  * Restores requested blocks using the result of ValidateReadBlobInput for
  * the same blob.
  *
  * @param read - Validated read layout for the blob.
- * @param compressedData - Data from the planned ranges, concatenated in query
- *  order.
+ * @param compressedData - Exact planned bytes for the supplied blockOffsets,
+ *  concatenated in query order: full compressed chunks and only requested raw
+ *  block bytes. Unrequested raw prefixes, suffixes and gaps must be omitted.
  * @param blockOffsets - Sorted subset of the validated block offsets.
  *  Offsets outside the blob are rejected.
  * @param outputBuffers - One writable buffer of exactly read.BlockSize bytes
@@ -197,6 +203,7 @@ struct TReadPlan
  * @param blockChecksums - Optional output; appends one checksum per block.
  *
  * @return - Success or an error if the inputs or compressed data are invalid.
+ *  Output buffers and blockChecksums may already be modified on failure.
  */
 [[nodiscard]] NProto::TError DecompressBlob(
     const TValidatedBlobRead& read,

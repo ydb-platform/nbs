@@ -6,6 +6,8 @@
 #include <util/random/fast.h>
 #include <util/string/printf.h>
 
+#include <sstream>
+
 namespace NCloud {
 
 namespace {
@@ -103,6 +105,24 @@ TRope MakeRope(TStringBuf data, size_t segmentSize)
             TRope(TString(data.SubStr(offset, segmentSize))));
     }
     return rope;
+}
+
+TString PlannedBytesOrFail(
+    const TCompressedBlob& blob,
+    const TBlobChunkLayout& layout,
+    const TVector<TBlobRange>& ranges)
+{
+    TString stored;
+    const auto error = MapUncompressedBlobRangesToCompressedBlobRanges(
+        layout,
+        ranges,
+        [&](TBlobRange, TBlobRange compressed)
+        {
+            stored += TStringBuf(blob.Content)
+                          .SubStr(compressed.Offset, compressed.Length);
+        });
+    UNIT_ASSERT_C(!HasError(error), FormatError(error));
+    return stored;
 }
 
 ui32 CompressionCode(
@@ -1195,6 +1215,115 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
             reader.ReadChunk(0).GetError().GetCode());
     }
 
+    Y_UNIT_TEST(ShouldReadRawBlocksFromRope)
+    {
+        const auto data = CompressibleData(16_KB) + RandomData(16_KB) +
+                          CompressibleData(8_KB);
+        const auto blob =
+            CompressOrFail(Lz4, 16_KB, 12, data, {16_KB, 16_KB, 8_KB});
+        const auto layout = LayoutOrFail(blob);
+        UNIT_ASSERT(layout.IsRawChunk(1));
+
+        // Two sparse ranges of raw chunk 1, followed by compressed chunk 2.
+        const auto first = data.substr(16_KB + 5, 73);
+        const auto last = data.substr(32_KB - 37, 37);
+        const auto stored =
+            first + last + blob.Content.substr(layout.GetStoredChunkOffset(2));
+        for (const size_t segmentSize: TVector<size_t>{stored.size(), 17}) {
+            const auto rope = MakeRope(stored, segmentSize);
+            TStoredChunkReader reader(layout, rope);
+
+            const auto firstResult = reader.ReadRawBlocks(1, 5, 73);
+            UNIT_ASSERT_C(
+                !HasError(firstResult),
+                FormatError(firstResult.GetError()));
+            UNIT_ASSERT_VALUES_EQUAL(first, firstResult.GetResult());
+            UNIT_ASSERT_VALUES_EQUAL(
+                stored.size() - first.size(),
+                reader.GetRemainingBytes());
+
+            const auto lastResult = reader.ReadRawBlocks(1, 16_KB - 37, 37);
+            UNIT_ASSERT_C(
+                !HasError(lastResult),
+                FormatError(lastResult.GetError()));
+            UNIT_ASSERT_VALUES_EQUAL(last, lastResult.GetResult());
+
+            const auto compressed = reader.ReadChunk(2);
+            UNIT_ASSERT_C(
+                !HasError(compressed),
+                FormatError(compressed.GetError()));
+            UNIT_ASSERT_VALUES_EQUAL(
+                data.substr(32_KB),
+                compressed.GetResult());
+            UNIT_ASSERT_VALUES_EQUAL(0, reader.GetRemainingBytes());
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_ARGUMENT,
+                reader.ReadRawBlocks(1, 0, 1).GetError().GetCode());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldRejectInvalidRawBlockReads)
+    {
+        // The last raw chunk has 8_KB despite the nominal chunk size of 16_KB.
+        const auto raw = RandomData(8_KB);
+        const auto blob = CompressOrFail(
+            Lz4,
+            16_KB,
+            12,
+            CompressibleData(16_KB) + raw,
+            {16_KB, 8_KB});
+        const auto layout = LayoutOrFail(blob);
+        UNIT_ASSERT(layout.IsRawChunk(1));
+        const auto rope = MakeRope(raw, 17);
+        TStoredChunkReader reader(layout, rope);
+
+        struct TCase
+        {
+            ui32 Chunk;
+            ui64 Offset;
+            ui64 Size;
+        };
+
+        const TCase cases[] = {
+            {2, 0, 1},
+            {Max<ui32>(), 0, 1},
+            {0, 0, 1},
+            {1, 0, 0},
+            {1, 8_KB, 1},
+            {1, 8_KB - 1, 2},
+            {1, 16_KB - 1, 1},
+            {1, Max<ui64>(), 1},
+            {1, 1, Max<ui64>()},
+            {1, 0, Max<ui64>()}};
+        for (const auto& test: cases) {
+            const auto result =
+                reader.ReadRawBlocks(test.Chunk, test.Offset, test.Size);
+            UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, result.GetError().GetCode());
+            UNIT_ASSERT(!result.GetError().GetMessage().empty());
+            UNIT_ASSERT_VALUES_EQUAL(raw.size(), reader.GetRemainingBytes());
+        }
+
+        // Failed reads leave the reader positioned at the same bytes.
+        const auto whole = reader.ReadRawBlocks(1, 0, 8_KB);
+        UNIT_ASSERT_C(!HasError(whole), FormatError(whole.GetError()));
+        UNIT_ASSERT_VALUES_EQUAL(raw, whole.GetResult());
+        UNIT_ASSERT_VALUES_EQUAL(0, reader.GetRemainingBytes());
+
+        const auto truncated = raw.substr(0, raw.size() - 1);
+        const auto shortRope = MakeRope(truncated, 17);
+        TStoredChunkReader shortReader(layout, shortRope);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            shortReader.ReadRawBlocks(1, 0, 8_KB).GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            truncated.size(),
+            shortReader.GetRemainingBytes());
+        const auto prefix = shortReader.ReadRawBlocks(1, 0, truncated.size());
+        UNIT_ASSERT_C(!HasError(prefix), FormatError(prefix.GetError()));
+        UNIT_ASSERT_VALUES_EQUAL(truncated, prefix.GetResult());
+        UNIT_ASSERT_VALUES_EQUAL(0, shortReader.GetRemainingBytes());
+    }
+
     Y_UNIT_TEST(ShouldFindChunkSpans)
     {
         // five chunks of 16_KB and a chunk of 8_KB
@@ -1258,6 +1387,239 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
         UNIT_ASSERT_VALUES_EQUAL(
             E_ARGUMENT,
             code({{0, 8_KB}, {4_KB, 8_KB}}));
+    }
+
+    Y_UNIT_TEST(ShouldMapUncompressedBlobRangesToCompressedBlobRanges)
+    {
+        // Six chunks: compressed, raw, compressed, compressed, raw, compressed.
+        // All have 100 uncompressed bytes except the last one, which has 50.
+        NProto::TBlobCompressionInfo info;
+        info.SetCodec(Lz4);
+        for (const ui32 size: {10, 0, 20, 30, 0, 5}) {
+            info.AddCompressedChunkSizes(size);
+        }
+        info.MutableRegularChunks()->SetMaxUncompressedChunkSize(100);
+        info.MutableRegularChunks()->SetLastUncompressedChunkSize(50);
+
+        struct TCase
+        {
+            TVector<TBlobRange> Ranges;
+            TVector<TBlobRange> Stored;
+            TVector<TBlobRange> Uncompressed;
+        };
+
+        const TCase cases[] = {
+            {{}, {}, {}},
+            {{{5, 10}}, {{0, 10}}, {{5, 10}}},
+            {{{540, 10}}, {{260, 5}}, {{540, 10}}},
+            {{{115, 10}}, {{25, 10}}, {{115, 10}}},
+            // Sparse requests in one compressed chunk share a read.
+            {{{5, 10}, {70, 10}}, {{0, 10}}, {{5, 75}}},
+            // Gaps in raw chunks are not read; adjacent requests are joined.
+            {{{115, 10}, {140, 10}},
+             {{25, 10}, {50, 10}},
+             {{115, 10}, {140, 10}}},
+            {{{115, 10}, {125, 10}}, {{25, 20}}, {{115, 20}}},
+            {{{5, 10}, {115, 10}}, {{0, 10}, {25, 10}}, {{5, 10}, {115, 10}}},
+            // Joining reads extends the range of dependent requests over gaps.
+            {{{5, 10}, {100, 15}}, {{0, 25}}, {{5, 110}}},
+            {{{195, 5}, {205, 10}}, {{105, 25}}, {{195, 20}}},
+            {{{205, 10}, {350, 10}}, {{110, 50}}, {{205, 155}}},
+            // Unrequested chunks are skipped.
+            {{{5, 10}, {205, 10}}, {{0, 10}, {110, 20}}, {{5, 10}, {205, 10}}},
+            // Ranges may cross any number of raw and compressed chunks.
+            {{{0, 550}}, {{0, 265}}, {{0, 550}}},
+            {{{95, 10}}, {{0, 15}}, {{95, 10}}},
+            {{{195, 10}}, {{105, 25}}, {{195, 10}}},
+            {{{215, 100}}, {{110, 50}}, {{215, 100}}},
+            {{{95, 310}}, {{0, 165}}, {{95, 310}}},
+            {{{115, 310}}, {{25, 160}}, {{115, 310}}},
+            {{{350, 60}}, {{130, 40}}, {{350, 60}}},
+            {{{490, 60}}, {{250, 15}}, {{490, 60}}}};
+
+        for (const bool explicitChunks: {false, true}) {
+            if (explicitChunks) {
+                info.ClearRegularChunks();
+                for (const ui32 size: {100, 100, 100, 100, 100, 50}) {
+                    info.MutableExplicitChunks()->AddUncompressedChunkSizes(
+                        size);
+                }
+            }
+            const auto layout = TBlobChunkLayout::Create(info, 265, 1);
+            UNIT_ASSERT_C(!HasError(layout), FormatError(layout.GetError()));
+
+            const auto check = [&](const TCase& test, auto&& ranges)
+            {
+                size_t index = 0;
+                const auto error =
+                    MapUncompressedBlobRangesToCompressedBlobRanges(
+                        layout.GetResult(),
+                        ranges,
+                        [&](TBlobRange uncompressed, TBlobRange stored)
+                        {
+                            UNIT_ASSERT(index < test.Stored.size());
+                            UNIT_ASSERT(index < test.Uncompressed.size());
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                test.Stored[index].Offset,
+                                stored.Offset);
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                test.Stored[index].Length,
+                                stored.Length);
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                test.Uncompressed[index].Offset,
+                                uncompressed.Offset);
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                test.Uncompressed[index].Length,
+                                uncompressed.Length);
+                            ++index;
+                        });
+                UNIT_ASSERT_C(!HasError(error), FormatError(error));
+                UNIT_ASSERT_VALUES_EQUAL(test.Stored.size(), index);
+                UNIT_ASSERT_VALUES_EQUAL(test.Uncompressed.size(), index);
+            };
+
+            for (const auto& test: cases) {
+                check(test, test.Ranges);
+            }
+
+            // A view which can only be traversed once.
+            std::istringstream offsets("5 70 200 505");
+            auto ranges =
+                std::ranges::istream_view<ui64>(offsets) |
+                std::views::transform([](ui64 offset)
+                                      { return TBlobRange{offset, 5}; });
+            check(
+                {{},
+                 {{0, 10}, {110, 20}, {260, 5}},
+                 {{5, 70}, {200, 5}, {505, 5}}},
+                ranges);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldMapBlobRangesBeyond32BitOffsets)
+    {
+        const ui64 largeSize = Max<ui32>();
+        NProto::TBlobCompressionInfo info;
+        info.SetCodec(Lz4);
+        for (const ui32 size: {10, 0, 0, 5}) {
+            info.AddCompressedChunkSizes(size);
+        }
+        for (const ui32 size:
+             TVector<ui32>{Max<ui32>(), 200, Max<ui32>() - 1, 50})
+        {
+            info.MutableExplicitChunks()->AddUncompressedChunkSizes(size);
+        }
+        const auto layout = TBlobChunkLayout::Create(info, largeSize + 214, 1);
+        UNIT_ASSERT_C(!HasError(layout), FormatError(layout.GetError()));
+
+        const TVector<TBlobRange> ranges = {
+            {largeSize - 5, 10},
+            {largeSize + 205, 17},
+            {2 * largeSize + 190, 12}};
+        const TVector<TBlobRange> expectedStored = {
+            {0, 15},
+            {215, 17},
+            {largeSize + 200, 14}};
+        size_t index = 0;
+        const auto error = MapUncompressedBlobRangesToCompressedBlobRanges(
+            layout.GetResult(),
+            ranges,
+            [&](const TBlobRange& uncompressed, const TBlobRange& stored)
+            {
+                UNIT_ASSERT(index < expectedStored.size());
+                UNIT_ASSERT(index < ranges.size());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    expectedStored[index].Offset,
+                    stored.Offset);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    expectedStored[index].Length,
+                    stored.Length);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    ranges[index].Offset,
+                    uncompressed.Offset);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    ranges[index].Length,
+                    uncompressed.Length);
+                ++index;
+            });
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT_VALUES_EQUAL(expectedStored.size(), index);
+    }
+
+    Y_UNIT_TEST(ShouldRejectInvalidBlobRangeMappings)
+    {
+        const auto blob = CompressOrFail(
+            Lz4,
+            16_KB,
+            12,
+            CompressibleData(24_KB),
+            {16_KB, 8_KB});
+        const auto layout = LayoutOrFail(blob);
+        const TVector<TBlobRange> cases[] = {
+            {{0, 0}},
+            {{24_KB, 1}},
+            {{24_KB - 1, 2}},
+            {{Max<ui64>(), 1}},
+            {{0, Max<ui64>()}},
+            {{1, Max<ui64>()}},
+            {{8_KB, 4_KB}, {4_KB, 4_KB}},
+            {{0, 8_KB}, {4_KB, 8_KB}},
+            {{0, 4_KB}, {0, 4_KB}},
+            {{0, 1}, {24_KB, 1}}};
+        for (const auto& ranges: cases) {
+            size_t calls = 0;
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_ARGUMENT,
+                MapUncompressedBlobRangesToCompressedBlobRanges(
+                    layout,
+                    ranges,
+                    [&](TBlobRange, TBlobRange) { ++calls; })
+                    .GetCode());
+            UNIT_ASSERT_VALUES_EQUAL(0, calls);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldEmitCompletedBlobRangeMappingsBeforeInputEnds)
+    {
+        const auto blob = CompressOrFail(
+            Lz4,
+            16_KB,
+            12,
+            CompressibleData(80_KB),
+            SplitIntoChunks(TVector<ui32>{80_KB}, 16_KB));
+        const auto layout = LayoutOrFail(blob);
+
+        size_t calls = 0;
+        auto ranges = std::views::iota(0u, 4u) |
+                      std::views::transform(
+                          [&](ui32 i)
+                          {
+                              UNIT_ASSERT_VALUES_EQUAL(i ? i - 1 : 0, calls);
+                              return TBlobRange{i * 32_KB + 1, 1};
+                          });
+        const auto error = MapUncompressedBlobRangesToCompressedBlobRanges(
+            layout,
+            ranges,
+            [&](TBlobRange uncompressed, TBlobRange stored)
+            {
+                UNIT_ASSERT(calls < 2);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    calls * 32_KB + 1,
+                    uncompressed.Offset);
+                UNIT_ASSERT_VALUES_EQUAL(1, uncompressed.Length);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    layout.GetStoredChunkOffset(calls * 2),
+                    stored.Offset);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    layout.GetStoredChunkLength(calls * 2),
+                    stored.Length);
+                ++calls;
+            });
+
+        // The last input is invalid. The preceding pair is still pending and
+        // is not emitted, while the two earlier pairs have been delivered.
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, error.GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(2, calls);
     }
 
     Y_UNIT_TEST(ShouldReadRangesFromChunks)
@@ -1397,6 +1759,153 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
                 MakeRope(storedBytes({{32_KB, 4_KB}}), 1000),
                 &pieces).GetCode());
         UNIT_ASSERT_VALUES_EQUAL(0, pieces[0].size());
+    }
+
+    Y_UNIT_TEST(ShouldDecompressPlannedBlobRanges)
+    {
+        for (const auto& chunkSizes:
+             {TVector<ui32>{16_KB, 16_KB, 16_KB, 8_KB},
+              TVector<ui32>{8_KB, 16_KB, 8_KB, 16_KB, 8_KB}})
+        {
+            // Both layouts have 56_KB, with a raw second chunk.
+            const auto data = CompressibleData(chunkSizes[0]) +
+                              RandomData(16_KB) +
+                              CompressibleData(40_KB - chunkSizes[0]);
+            const auto blob = CompressOrFail(Lz4, 16_KB, 12, data, chunkSizes);
+            const auto layout = LayoutOrFail(blob);
+            UNIT_ASSERT(!layout.IsRawChunk(0));
+            UNIT_ASSERT(layout.IsRawChunk(1));
+            const ui64 rawBegin = layout.GetChunkOffset(1);
+            const ui64 rawEnd = rawBegin + layout.GetChunkLength(1);
+
+            const TVector<TBlobRange> sparseRaw = {
+                {rawBegin + 1, 19},
+                {rawBegin + 8000, 53}};
+            UNIT_ASSERT_VALUES_EQUAL(
+                72,
+                PlannedBytesOrFail(blob, layout, sparseRaw).size());
+
+            const TVector<TBlobRange> cases[] = {
+                {},
+                {{0, data.size()}},
+                {{37, 111}},
+                {{37, 111}, {900, 19}},
+                sparseRaw,
+                {{rawBegin - 11, 37}},
+                {{rawEnd - 17, 41}},
+                {{rawBegin - 11, 16_KB + 37}},
+                {{0, 41}, {rawEnd + 1, 97}},
+                {{data.size() - 19, 19}}};
+            for (const auto& ranges: cases) {
+                const auto stored = PlannedBytesOrFail(blob, layout, ranges);
+                for (const size_t segmentSize:
+                     TVector<size_t>{17, 1000, stored.size() + 1})
+                {
+                    TVector<TString> actual(ranges.size());
+                    const auto error = DecompressBlob(
+                        layout,
+                        MakeRope(stored, segmentSize),
+                        ranges,
+                        [&](size_t rangeIndex,
+                            ui64 offsetInRange,
+                            TStringBuf piece)
+                        {
+                            UNIT_ASSERT(rangeIndex < ranges.size());
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                actual[rangeIndex].size(),
+                                offsetInRange);
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                TStringBuf(data).SubStr(
+                                    ranges[rangeIndex].Offset + offsetInRange,
+                                    piece.size()),
+                                piece);
+                            actual[rangeIndex] += piece;
+                        });
+                    UNIT_ASSERT_C(!HasError(error), FormatError(error));
+                    for (size_t i = 0; i < ranges.size(); ++i) {
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            data.substr(ranges[i].Offset, ranges[i].Length),
+                            actual[i]);
+                    }
+                }
+            }
+
+            // The input can also be a view that is traversed only once.
+            std::istringstream offsets("37 900");
+            auto ranges =
+                std::ranges::istream_view<ui64>(offsets) |
+                std::views::transform([](ui64 offset)
+                                      { return TBlobRange{offset, 11}; });
+            const auto stored =
+                PlannedBytesOrFail(blob, layout, {{37, 11}, {900, 11}});
+            size_t calls = 0;
+            const auto error = DecompressBlob(
+                layout,
+                MakeRope(stored, 17),
+                ranges,
+                [&](size_t rangeIndex, ui64 offsetInRange, TStringBuf piece)
+                {
+                    UNIT_ASSERT_VALUES_EQUAL(calls, rangeIndex);
+                    UNIT_ASSERT_VALUES_EQUAL(0, offsetInRange);
+                    UNIT_ASSERT_VALUES_EQUAL(11, piece.size());
+                    ++calls;
+                });
+            UNIT_ASSERT_C(!HasError(error), FormatError(error));
+            UNIT_ASSERT_VALUES_EQUAL(2, calls);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldRejectInvalidPlannedBlobData)
+    {
+        const auto data = CompressibleData(16_KB) + RandomData(16_KB) +
+                          CompressibleData(8_KB);
+        const auto blob =
+            CompressOrFail(Lz4, 16_KB, 12, data, {16_KB, 16_KB, 8_KB});
+        const auto layout = LayoutOrFail(blob);
+        const auto code =
+            [&](const TVector<TBlobRange>& ranges, const TString& stored)
+        {
+            return DecompressBlob(
+                       layout,
+                       MakeRope(stored, 17),
+                       ranges,
+                       [](size_t, ui64, TStringBuf) {})
+                .GetCode();
+        };
+
+        const TVector<TBlobRange> compressedRanges = {{37, 111}};
+        const auto compressed =
+            PlannedBytesOrFail(blob, layout, compressedRanges);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            code(
+                compressedRanges,
+                compressed.substr(0, compressed.size() - 1)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            code(compressedRanges, TString(compressed.size(), '?')));
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            code(compressedRanges, compressed + "x"));
+
+        const TVector<TBlobRange> rawRanges = {{16_KB + 1, 19}};
+        const auto raw = PlannedBytesOrFail(blob, layout, rawRanges);
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            code(rawRanges, raw.substr(0, 18)));
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, code(rawRanges, raw + "x"));
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, code({}, ""));
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, code({}, "x"));
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, code({{0, 0}}, ""));
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, code({{40_KB, 1}}, ""));
+        UNIT_ASSERT_VALUES_EQUAL(E_ARGUMENT, code({{0, Max<ui64>()}}, ""));
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            code({{16_KB, 10}, {16_KB + 5, 10}}, TString(20, '?')));
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            code({{16_KB + 10, 10}, {16_KB, 10}}, TString(20, '?')));
     }
 
     Y_UNIT_TEST(ShouldEstimateCompressedSize)
