@@ -33,7 +33,7 @@ public:
     {
     }
 
-    TResultOrError<TDuration> ReadCpuWaitTotal() const override
+    TResultOrError<TDuration> ReadCpuWaitTotal() override
     {
         try {
             TFile cpuAcctWait = TFile(
