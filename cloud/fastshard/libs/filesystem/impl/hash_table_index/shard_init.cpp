@@ -26,12 +26,20 @@ NProto::TError THashTableIndexShardImpl::Init()
     }
 
     Ready = true;
+    CleanupWakeup.set();
+
     return {};
 }
 
 void THashTableIndexShardImpl::TearDown()
 {
     Ready = false;
+
+    StopCleanup();
+    if (CleanupStarted) {
+        CleanupExited.wait();
+    }
+
     Storage->TearDown();
 }
 
@@ -200,6 +208,7 @@ NProto::TError THashTableIndexShardImpl::Format()
     }
 
     Ready = true;
+    CleanupWakeup.set();
 
     SILK_INFO("[F=%s] Format complete", FileSystemId.c_str());
     return {};

@@ -7,6 +7,7 @@ IF (OPENSOURCE AND NOT FORCE_FASTSHARD_IPC_STUB)
         shard.cpp
         shard_accessnode.cpp
         shard_allocatedata.cpp
+        shard_cleanup.cpp
         shard_createhandle.cpp
         shard_createnode.cpp
         shard_destroyhandle.cpp
@@ -27,6 +28,7 @@ IF (OPENSOURCE AND NOT FORCE_FASTSHARD_IPC_STUB)
         cloud/fastshard/libs/filesystem/impl/hash_table_index/resources
         cloud/fastshard/libs/filesystem/impl/model
 
+        cloud/fastshard/libs/fiber
         cloud/fastshard/libs/ipc
 
         cloud/storage/core/libs/common
