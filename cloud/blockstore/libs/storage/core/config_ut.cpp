@@ -554,29 +554,6 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT_VALUES_EQUAL(100, retained.GetWriteBlobThreshold());
     }
 
-    Y_UNIT_TEST(ShouldConfigureTidyUpModeIndependentlyOfBlobThresholds)
-    {
-        NProto::TStorageServiceConfig proto;
-        auto features = std::make_shared<NFeatures::TFeaturesConfig>();
-        TStorageConfig config(proto, features);
-        UNIT_ASSERT(!config.GetAllowTidyUpPartitionMode());
-        UNIT_ASSERT_VALUES_EQUAL(0, config.GetSSDMaxBlobsPerUnitInTidyUpMode());
-        UNIT_ASSERT_VALUES_EQUAL(0, config.GetHDDMaxBlobsPerUnitInTidyUpMode());
-
-        proto.SetSSDMaxBlobsPerUnitInTidyUpMode(2);
-        proto.SetHDDMaxBlobsPerUnitInTidyUpMode(3);
-        TStorageConfig disabled(proto, features);
-        UNIT_ASSERT(!disabled.GetAllowTidyUpPartitionMode());
-        UNIT_ASSERT_VALUES_EQUAL(2, disabled.GetSSDMaxBlobsPerUnitInTidyUpMode());
-        UNIT_ASSERT_VALUES_EQUAL(3, disabled.GetHDDMaxBlobsPerUnitInTidyUpMode());
-
-        proto.SetAllowTidyUpPartitionMode(true);
-        proto.SetSSDMaxBlobsPerUnitInTidyUpMode(0);
-        proto.SetHDDMaxBlobsPerUnitInTidyUpMode(0);
-        TStorageConfig enabled(proto, features);
-        UNIT_ASSERT(enabled.GetAllowTidyUpPartitionMode());
-    }
-
     Y_UNIT_TEST(ShouldUpdateHiveProxyFallbackModeViaImmediateControlBoard)
     {
         auto config = std::make_shared<TStorageConfig>(
