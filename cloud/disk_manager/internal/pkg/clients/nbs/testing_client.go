@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"math/rand"
+	"sync"
 	"time"
 
 	"github.com/ydb-platform/nbs/cloud/blockstore/public/api/protos"
@@ -23,6 +25,9 @@ import (
 
 type testingClient struct {
 	client
+	ownedClients []*nbs_client.DiscoveryClient
+	closeOnce    sync.Once
+	closeErr     error
 }
 
 func newFactory(
@@ -51,12 +56,26 @@ func NewTestingClient(
 		return nil, err
 	}
 
+	testing := &testingClient{}
+	for _, zoneClient := range factory.clients {
+		testing.ownedClients = append(testing.ownedClients, zoneClient.nbs)
+	}
 	c, err := factory.getClient(ctx, zoneID)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, testing.Close())
 	}
 
-	return &testingClient{client: *c}, nil
+	testing.client = *c
+	return testing, nil
+}
+
+func (c *testingClient) Close() error {
+	c.closeOnce.Do(func() {
+		for _, sdkClient := range c.ownedClients {
+			c.closeErr = errors.Join(c.closeErr, sdkClient.Close())
+		}
+	})
+	return c.closeErr
 }
 
 ////////////////////////////////////////////////////////////////////////////////

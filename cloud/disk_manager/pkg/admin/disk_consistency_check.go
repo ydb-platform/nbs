@@ -271,6 +271,7 @@ func (c *diskConsistencyCheck) run(
 	if err != nil {
 		return nil, fmt.Errorf("failed to create NBS client: %w", err)
 	}
+	defer nbsClient.Close()
 	poolStorage, db, err := newPoolStorage(ctx, c.serverConfig)
 	if db != nil {
 		defer db.Close(ctx)

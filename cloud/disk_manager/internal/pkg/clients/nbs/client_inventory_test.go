@@ -36,7 +36,7 @@ func newInventoryTestClient(
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		require.NoError(t, c.(*testingClient).nbs.Close())
+		require.NoError(t, c.Close())
 	})
 	return ctx, c, service
 }
