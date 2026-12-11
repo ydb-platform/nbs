@@ -745,7 +745,7 @@ TEvStatsService::TVolumeSelfCounters TVolumeActor::GetVolumeSelfCounters(
 
     simple.LastVolumeLoadTime.Set(GetLoadTime().MicroSeconds());
     simple.LastVolumeStartTime.Set(GetStartTime().MicroSeconds());
-    simple.HasStorageConfigPatch.Set(HasStorageConfigPatch);
+    simple.HasStorageConfigPatch.Set(HasStorageConfigPatch());
     simple.UseFastPath.Set(
         State->GetUseFastPath() &&
         State->GetMeta().GetMigrations().size() == 0);
