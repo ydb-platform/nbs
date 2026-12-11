@@ -28,11 +28,10 @@ namespace NCloud::NBlockStore::NTestDynconfig {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// A test provider owning an editable protobuf draft and an atomic publication
-// holder.
-// Construct with an optional initial draft and shared ICB controls.
+// A test provider owning an editable protobuf draft, a live Storage config
+// with ICB controls, and an atomic publication holder.
+// Construct with an optional initial draft.
 // Edit Config and call Publish() to replace the published configuration.
-// The provider creates controls when none are supplied.
 class TTestBlockstoreConfigProvider final: public IBlockstoreConfigGetter
 {
 public:
@@ -41,13 +40,14 @@ public:
     NProto::TBlockstoreConfig Config;
 
     explicit TTestBlockstoreConfigProvider(
-        NProto::TBlockstoreConfig config = {},
-        NStorage::TStorageConfigControlsPtr controls = {});
+        NProto::TBlockstoreConfig config = {});
 
     // Get the last published configuration.
     [[nodiscard]] IBlockstoreConfigPtr Get() const override;
 
-    // Publish an independent copy of Config without changing ICB defaults.
+    // Simulate a runtime configuration update using the current Config draft.
+    // Update the shared live configuration and ICB defaults, then publish an
+    // independent snapshot.
     void Publish();
 
 private:
@@ -58,8 +58,6 @@ private:
     // while their readers retain them.
     TBlockstoreConfigHolder Holder;
 
-    // Build a snapshot from 'Config' and update RW values and feature rules
-    // in the shared 'StorageConfig'.
     IBlockstoreConfigMutablePtr BuildPublication();
 };
 

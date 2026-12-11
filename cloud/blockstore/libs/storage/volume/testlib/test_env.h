@@ -603,6 +603,12 @@ std::unique_ptr<TTestActorRuntime> PrepareTestActorRuntime(
     IProfileLogPtr profileLog = nullptr,
     EVolumeStartMode startMode = EVolumeStartMode::ONLINE);
 
+// Create a runtime whose volumes share the supplied live storage config and
+// controls. Require a non-null 'liveStorageConfig' with ICB controls. Use the
+// config as supplied, without applying test defaults.
+std::unique_ptr<TTestActorRuntime> PrepareTestActorRuntimeWithStorageConfig(
+    TStorageConfigPtr liveStorageConfig);
+
 struct TTestRuntimeBuilder
 {
     NProto::TStorageServiceConfig StorageServiceConfig;
