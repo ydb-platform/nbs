@@ -21,6 +21,7 @@ PEERDIR(
     cloud/storage/core/libs/daemon
 
     contrib/ydb/core/security
+    contrib/ydb/core/tx/schemeshard
     contrib/ydb/library/keys
 )
 
