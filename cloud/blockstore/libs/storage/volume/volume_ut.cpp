@@ -8861,6 +8861,113 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         UNIT_ASSERT_VALUES_EQUAL("transport0", devices[0].GetTransportId());
     }
 
+    Y_UNIT_TEST(ShouldTidyUpStoppedPartitionsOnManualRequest)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetAllowTidyUpPartitionMode(true);
+        auto runtime = PrepareTestActorRuntime(config);
+        TVolumeClient volume(*runtime);
+        volume.UpdateVolumeConfig(
+            0, 0, 0, 0, false, 1,
+            NCloud::NProto::STORAGE_MEDIA_HYBRID,
+            1024, "vol0", "cloud", "folder", 2);
+        const auto clientInfo = CreateVolumeClientInfo(
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_LOCAL, false);
+        volume.AddClient(clientInfo);
+        volume.RemoveClient(clientInfo.GetClientId());
+        volume.RebootTablet();
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+
+        ui32 boots = 0;
+        ui32 stops = 0;
+        ui32 reboots = 0;
+        runtime->SetEventFilter([&](auto&, auto& event) {
+            if (event->GetTypeRewrite() == TEvents::TEvPoisonPill::EventType &&
+                event->Sender == event->GetRecipientRewrite())
+            {
+                ++reboots;
+            }
+            if (event->GetTypeRewrite() == TEvPartition::EvWaitReadyResponse) {
+                ++boots;
+            }
+            if (event->GetTypeRewrite() == TEvBootstrapper::EvStop) {
+                ++stops;
+            }
+            return false;
+        });
+        const auto tidyUp = [&] {
+            const auto response = volume.TidyUpPartitions("vol0");
+            UNIT_ASSERT_VALUES_EQUAL(S_OK, response->GetStatus());
+            runtime->DispatchEvents({}, TDuration::Seconds(1));
+            volume.ReconnectPipe();
+        };
+        // Both runs start idle partitions even after the persistent flag was
+        // reset, and completion from the previous run must not be reused.
+        for (ui32 attempt = 0; attempt < 2; ++attempt) {
+            boots = stops = reboots = 0;
+            tidyUp();
+            UNIT_ASSERT_VALUES_EQUAL(1, reboots);
+            UNIT_ASSERT_VALUES_EQUAL(2, boots);
+            UNIT_ASSERT_VALUES_EQUAL(2, stops);
+        }
+
+        volume.AddClient(clientInfo);
+        volume.WaitReady();
+        boots = stops = reboots = 0;
+        tidyUp();
+        UNIT_ASSERT_VALUES_EQUAL(0, reboots);
+        UNIT_ASSERT_VALUES_EQUAL(0, boots);
+        UNIT_ASSERT_VALUES_EQUAL(0, stops);
+    }
+
+    Y_UNIT_TEST(ShouldResumeManualTidyUpAfterVolumeRestart)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetAllowTidyUpPartitionMode(true);
+        auto runtime = PrepareTestActorRuntime(config);
+        TVolumeClient volume(*runtime);
+        volume.UpdateVolumeConfig();
+        volume.RebootTablet();
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+
+        bool holdCompletion = true;
+        ui32 boots = 0;
+        ui32 stops = 0;
+        ui32 completions = 0;
+        runtime->SetEventFilter([&](auto&, auto& event) {
+            boots += event->GetTypeRewrite() == TEvPartition::EvWaitReadyResponse;
+            stops += event->GetTypeRewrite() == TEvBootstrapper::EvStop;
+            if (event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted) {
+                ++completions;
+                return holdCompletion;
+            }
+            return false;
+        });
+        volume.TidyUpPartitions("vol0");
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT_VALUES_EQUAL(1, boots);
+        UNIT_ASSERT_VALUES_EQUAL(1, completions);
+        UNIT_ASSERT_VALUES_EQUAL(0, stops);
+
+        // The manual request must survive a restart without any client mount.
+        holdCompletion = false;
+        boots = stops = completions = 0;
+        volume.RebootTablet();
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT_VALUES_EQUAL(1, boots);
+        UNIT_ASSERT(completions);
+        // Stop the old partition on reboot, then the resumed one on completion.
+        UNIT_ASSERT_VALUES_EQUAL(2, stops);
+
+        // Completion must also persistently clear StartPartitionsNeeded.
+        boots = completions = 0;
+        volume.RebootTablet();
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT_VALUES_EQUAL(0, boots);
+        UNIT_ASSERT_VALUES_EQUAL(0, completions);
+    }
+
     Y_UNIT_TEST(ShouldLeaveTidyUpOnClientMount)
     {
         NProto::TStorageServiceConfig config;
@@ -9043,6 +9150,30 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
             runtime->DispatchEvents({}, TDuration::Seconds(1));
             UNIT_ASSERT_VALUES_EQUAL(2, stops);
         }
+    }
+
+    Y_UNIT_TEST(ShouldIgnoreTidyUpActionWhenDisabled)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetAllowTidyUpPartitionMode(false);
+        auto runtime = PrepareTestActorRuntime(config);
+        TVolumeClient volume(*runtime);
+        volume.UpdateVolumeConfig();
+        volume.RebootTablet();
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        ui32 boots = 0;
+        ui32 tidyUpReports = 0;
+        runtime->SetEventFilter([&](auto&, auto& event) {
+            boots += event->GetTypeRewrite() == TEvPartition::EvWaitReadyResponse;
+            tidyUpReports += event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted;
+            return false;
+        });
+        volume.TidyUpPartitions("vol0");
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        volume.RebootTablet();
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT_VALUES_EQUAL(0, boots);
+        UNIT_ASSERT_VALUES_EQUAL(0, tidyUpReports);
     }
 
     Y_UNIT_TEST(ShouldStartPartitionsOnce)
