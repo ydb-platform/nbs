@@ -20,8 +20,11 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
+	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
+	tasks_storage "github.com/ydb-platform/nbs/cloud/tasks/storage"
+	task_storage_mocks "github.com/ydb-platform/nbs/cloud/tasks/storage/mocks"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -987,4 +990,308 @@ func TestDiskLockModePersistsAcrossWorkerConfigs(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestScheduleVolumeTransferCapturesSource(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		zoneID    string
+		dstCellID string
+	}{
+		{name: "source only"},
+		{name: "explicit options", zoneID: "zone-a", dstCellID: "target"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			storage := storage_mocks.NewStorageMock()
+			scheduler := tasks_mocks.NewSchedulerMock()
+			svc := &service{
+				config: &disks_config.DisksConfig{
+					PreventConcurrentDiskModifications: proto.Bool(true),
+				},
+				resourceStorage: storage,
+				taskScheduler:   scheduler,
+			}
+
+			// A busy disk can be queued. The worker takes the lock at execution.
+			meta := readyTransferDisk()
+			meta.LockTaskID = "resize-task"
+			storage.On("GetDiskMeta", ctx, "disk").Return(meta, nil).Once()
+
+			// Pin the current source identity and forward the public options.
+			scheduler.On(
+				"ScheduleNonCancellableTask",
+				ctx,
+				TransferVolumeViaLinkTaskType,
+				"",
+				"",
+				&protos.TransferVolumeViaLinkRequest{
+					LogicalDiskId:              "disk",
+					DstCellId:                  test.dstCellID,
+					ZoneId:                     test.zoneID,
+					ExpectedSourceCreateTaskId: "create-task",
+					ExpectedSourceCellId:       "source",
+				},
+			).Return("task-id", nil).Once()
+
+			id, err := svc.scheduleVolumeTransfer(
+				ctx,
+				&disk_manager.TransferVolumeViaLinkRequest{
+					SrcDiskId: "disk",
+					DstCellId: test.dstCellID,
+					ZoneId:    test.zoneID,
+				},
+			)
+			require.NoError(t, err)
+			require.Equal(t, "task-id", id)
+			storage.AssertExpectations(t)
+			scheduler.AssertExpectations(t)
+		})
+	}
+}
+
+func TestTransferRPCChecksSourceAndFeatureFlag(t *testing.T) {
+	ctx := context.Background()
+	storage := storage_mocks.NewStorageMock()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	svc := &service{resourceStorage: storage, taskScheduler: scheduler}
+
+	// A source ID is required, including for a nil request.
+	id, err := svc.TransferVolumeViaLink(ctx, nil)
+	require.ErrorContains(t, err, "source disk ID is required")
+	require.Empty(t, id)
+
+	// With the default configuration, admission stops before disk lookup.
+	req := &disk_manager.TransferVolumeViaLinkRequest{SrcDiskId: "disk"}
+	id, err = svc.TransferVolumeViaLink(ctx, req)
+	require.ErrorContains(t, err, "PreventConcurrentDiskModifications")
+	require.Empty(t, id)
+	storage.AssertNotCalled(t, "GetDiskMeta", mock.Anything, mock.Anything)
+	scheduler.AssertNumberOfCalls(t, "ScheduleNonCancellableTask", 0)
+}
+
+func TestTransferRPCRejectsInvalidSourceMetadata(t *testing.T) {
+	lookupErr := errors.NewRetriableErrorf("disk metadata unavailable")
+	for _, test := range []struct {
+		name    string
+		meta    *resources.DiskMeta
+		err     error
+		message string
+	}{
+		{name: "missing", message: "does not exist"},
+		{
+			name:    "deleting",
+			meta:    &resources.DiskMeta{DeleteTaskID: "delete"},
+			message: "being deleted",
+		},
+		{
+			name:    "missing-creator",
+			meta:    &resources.DiskMeta{ZoneID: "source"},
+			message: "incomplete metadata",
+		},
+		{
+			name:    "missing-cell",
+			meta:    &resources.DiskMeta{CreateTaskID: "create"},
+			message: "incomplete metadata",
+		},
+		{name: "lookup-error", err: lookupErr},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			storage := storage_mocks.NewStorageMock()
+			scheduler := tasks_mocks.NewSchedulerMock()
+			svc := &service{
+				config: &disks_config.DisksConfig{
+					PreventConcurrentDiskModifications: proto.Bool(true),
+				},
+				resourceStorage: storage,
+				taskScheduler:   scheduler,
+			}
+
+			// Admission needs the creation task ID and the exact source cell.
+			storage.On("GetDiskMeta", ctx, "disk").Return(test.meta, test.err).Once()
+			id, err := svc.TransferVolumeViaLink(
+				ctx,
+				&disk_manager.TransferVolumeViaLinkRequest{SrcDiskId: "disk"},
+			)
+			if test.err != nil {
+				require.ErrorIs(t, err, test.err)
+			} else {
+				require.ErrorContains(t, err, test.message)
+			}
+
+			require.Empty(t, id)
+			scheduler.AssertNumberOfCalls(t, "ScheduleNonCancellableTask", 0)
+			storage.AssertExpectations(t)
+		})
+	}
+}
+
+func TestTransferRPCReplaysOriginalOperationAfterMove(t *testing.T) {
+	ctx := headers.SetIncomingIdempotencyKey(context.Background(), "key")
+	ctx = headers.SetAccountID(ctx, "caller")
+	storage := storage_mocks.NewStorageMock()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	taskStorage := task_storage_mocks.NewStorageMock()
+	svc := &service{
+		config: &disks_config.DisksConfig{
+			PreventConcurrentDiskModifications: proto.Bool(true),
+		},
+		resourceStorage: storage,
+		taskScheduler:   scheduler,
+		taskStorage:     taskStorage,
+	}
+
+	// The first request captured cell-a before moving the disk to cell-b.
+	first := &protos.TransferVolumeViaLinkRequest{
+		LogicalDiskId:              "disk",
+		ZoneId:                     "zone",
+		DstCellId:                  "cell-b",
+		ExpectedSourceCreateTaskId: "create-task",
+		ExpectedSourceCellId:       "cell-a",
+	}
+	saved, err := proto.Marshal(first)
+	require.NoError(t, err)
+	previous := tasks_storage.TaskState{
+		ID:        "first-transfer",
+		TaskType:  TransferVolumeViaLinkTaskType,
+		Request:   saved,
+		CreatedBy: "caller",
+	}
+
+	// On replay, the scheduler sees a different source cell in its request.
+	meta := readyTransferDisk()
+	meta.ZoneID = "cell-b"
+	storage.On("GetDiskMeta", ctx, "disk").Return(meta, nil).Once()
+	replay := proto.Clone(first).(*protos.TransferVolumeViaLinkRequest)
+	replay.ExpectedSourceCellId = "cell-b"
+	scheduler.On(
+		"ScheduleNonCancellableTask",
+		ctx,
+		TransferVolumeViaLinkTaskType,
+		"",
+		"",
+		replay,
+	).Return("", errors.NewNonRetriableErrorf("different request")).Once()
+	taskStorage.On("GetTaskByIdempotencyKey", ctx, "key", "caller").
+		Return(previous, nil).Once()
+
+	// The caller sent the same public parameters and must get the first ID.
+	id, err := svc.TransferVolumeViaLink(
+		ctx,
+		&disk_manager.TransferVolumeViaLinkRequest{
+			SrcDiskId: "disk",
+			ZoneId:    "zone",
+			DstCellId: "cell-b",
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "first-transfer", id)
+	storage.AssertExpectations(t)
+	scheduler.AssertExpectations(t)
+	taskStorage.AssertExpectations(t)
+}
+
+func TestTransferRPCRejectsUnrelatedIdempotencyKeys(t *testing.T) {
+	ctx := headers.SetIncomingIdempotencyKey(context.Background(), "key")
+	ctx = headers.SetAccountID(ctx, "caller")
+	req := &disk_manager.TransferVolumeViaLinkRequest{
+		SrcDiskId: "disk",
+		DstCellId: "target",
+		ZoneId:    "zone",
+	}
+
+	// With new transfers disabled, look up the original operation by key.
+	saved, err := proto.Marshal(&protos.TransferVolumeViaLinkRequest{
+		LogicalDiskId: "disk",
+		DstCellId:     "target",
+		ZoneId:        "zone",
+	})
+	require.NoError(t, err)
+	notFound := errors.NewNonRetriableError(
+		errors.NewNotFoundErrorWithIdempotencyKey("key"),
+	)
+	for _, test := range []struct {
+		name      string
+		creator   string
+		taskType  string
+		lookupErr error
+		message   string
+	}{
+		{
+			name:      "unknown key",
+			lookupErr: notFound,
+			message:   "PreventConcurrentDiskModifications",
+		},
+		{
+			name:     "other caller",
+			creator:  "other",
+			taskType: TransferVolumeViaLinkTaskType,
+			message:  "different request",
+		},
+		{
+			name:     "other operation",
+			creator:  "caller",
+			taskType: "disks.ResizeDisk",
+			message:  "different request",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			taskStorage := task_storage_mocks.NewStorageMock()
+			svc := &service{taskStorage: taskStorage}
+			task := tasks_storage.TaskState{
+				ID:        "unrelated",
+				TaskType:  test.taskType,
+				CreatedBy: test.creator,
+				Request:   saved,
+			}
+			taskStorage.On("GetTaskByIdempotencyKey", ctx, "key", "caller").
+				Return(task, test.lookupErr).Once()
+
+			id, err := svc.TransferVolumeViaLink(ctx, req)
+			require.ErrorContains(t, err, test.message)
+			require.Empty(t, id)
+			taskStorage.AssertExpectations(t)
+		})
+	}
+
+	t.Run("scheduler returns an existing resize ID", func(t *testing.T) {
+		storage := storage_mocks.NewStorageMock()
+		scheduler := tasks_mocks.NewSchedulerMock()
+		taskStorage := task_storage_mocks.NewStorageMock()
+		svc := &service{
+			config: &disks_config.DisksConfig{
+				PreventConcurrentDiskModifications: proto.Bool(true),
+			},
+			resourceStorage: storage,
+			taskScheduler:   scheduler,
+			taskStorage:     taskStorage,
+		}
+
+		// Legacy storage can return a resize ID for the same key and caller.
+		storage.On("GetDiskMeta", ctx, "disk").
+			Return(readyTransferDisk(), nil).Once()
+		scheduler.On(
+			"ScheduleNonCancellableTask",
+			ctx,
+			TransferVolumeViaLinkTaskType,
+			"",
+			"",
+			mock.Anything,
+		).Return("resize-id", nil).Once()
+		resize := tasks_storage.TaskState{
+			ID:        "resize-id",
+			TaskType:  "disks.ResizeDisk",
+			CreatedBy: "caller",
+		}
+		taskStorage.On("GetTask", ctx, "resize-id").Return(resize, nil).Once()
+
+		// Scheduling succeeded, but the ID does not belong to this transfer.
+		id, err := svc.TransferVolumeViaLink(ctx, req)
+		require.ErrorContains(t, err, "different request")
+		require.Empty(t, id)
+		taskStorage.AssertExpectations(t)
+		scheduler.AssertExpectations(t)
+		storage.AssertExpectations(t)
+	})
 }

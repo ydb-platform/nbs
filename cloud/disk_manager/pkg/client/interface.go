@@ -63,4 +63,10 @@ type Client interface {
 	DeleteFilesystemSnapshot(ctx context.Context, req *disk_manager.DeleteFilesystemSnapshotRequest) (*disk_manager.Operation, error)
 
 	Close() error
+
+	// Transfers a disk within its public zone using an NBS volume link.
+	TransferVolumeViaLink(
+		ctx context.Context,
+		req *disk_manager.TransferVolumeViaLinkRequest,
+	) (*disk_manager.Operation, error)
 }
