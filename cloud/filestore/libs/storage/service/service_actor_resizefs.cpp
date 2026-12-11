@@ -51,7 +51,7 @@ struct TExistingShards
     NProtoPrivate::TShardTopology Topology;
     ui32 OrdinaryCount = 0;
     ui32 FastCount = 0;
-    ui64 FastCapacity = 0;
+    ui64 FastBlocksCount = 0;
     std::optional<NCloud::NProto::NFastShard::EFastShardStorageKind>
         FastStorageKind;
 };
@@ -97,7 +97,7 @@ bool HasMixed0Channel(const NKikimrFileStore::TConfig& config)
 // number of its in-flight shard requests, emitting a new request on each
 // response. If it is zero, a step sends the requests for all shards at once
 // and the created shards are not saved.
-// A shard is resized alone: steps 1-3.
+// A direct shard resize request runs only steps 1-3.
 
 class TResizeFileStoreActor final
     : public TActorBootstrapped<TResizeFileStoreActor>
@@ -138,8 +138,11 @@ private:
     TResultOrError<TResizePlan> BuildShardPlan(
         const TDescribeResponse& described) const;
 
+    NProto::TError CheckBlocksCount(const TDescribeResponse& described) const;
+
     TResultOrError<TExistingShards> CollectExistingShards(
-        const NProtoPrivate::TGetFileSystemTopologyResponse& topology) const;
+        const NProtoPrivate::TGetFileSystemTopologyResponse& topology,
+        ui32 blockSize) const;
 
     TResultOrError<TNewShards> CalculateNewShards(
         const TDescribeResponse& described,
@@ -270,7 +273,13 @@ TResultOrError<TResizePlan> TResizeFileStoreActor::BuildPlan(
         return BuildShardPlan(described);
     }
 
-    auto existingShards = CollectExistingShards(described.Topology);
+    if (auto error = CheckBlocksCount(described); HasError(error)) {
+        return error;
+    }
+
+    auto existingShards = CollectExistingShards(
+        described.Topology,
+        described.Config.MainFileSystemConfig.GetBlockSize());
     if (HasError(existingShards)) {
         return existingShards.GetError();
     }
@@ -393,8 +402,22 @@ TResultOrError<TResizePlan> TResizeFileStoreActor::BuildShardPlan(
     return plan;
 }
 
+NProto::TError TResizeFileStoreActor::CheckBlocksCount(
+    const TDescribeResponse& described) const
+{
+    const auto& mainConfig = described.Config.MainFileSystemConfig;
+    if (mainConfig.GetBlocksCount() > Request.GetBlocksCount() &&
+        !Request.GetForce())
+    {
+        return MakeError(E_ARGUMENT, "Cannot decrease filestore size");
+    }
+
+    return {};
+}
+
 TResultOrError<TExistingShards> TResizeFileStoreActor::CollectExistingShards(
-    const NProtoPrivate::TGetFileSystemTopologyResponse& topology) const
+    const NProtoPrivate::TGetFileSystemTopologyResponse& topology,
+    ui32 blockSize) const
 {
     TExistingShards existing;
     existing.Topology = GetShardTopology(topology);
@@ -415,7 +438,8 @@ TResultOrError<TExistingShards> TResizeFileStoreActor::CollectExistingShards(
         }
 
         ++existing.FastCount;
-        existing.FastCapacity += config.GetExpectedGroupCapacity();
+        existing.FastBlocksCount +=
+            config.GetExpectedGroupCapacity() / blockSize;
 
         for (const auto& storageGroup: config.GetStorageGroups()) {
             const auto storageKind = storageGroup.GetType();
@@ -460,73 +484,106 @@ TResultOrError<TNewShards> TResizeFileStoreActor::CalculateNewShards(
             - existing.OrdinaryCount;
     }
 
+    // Explicit 0 doesn't change fast shard count in any way.
     if (ExplicitFastShardCount.GetOrElse(0) && !existing.FastCount) {
         return MakeError(
             E_ARGUMENT,
             "Cannot add fast shards to a filesystem created without them");
     }
 
-    const ui32 blockSize = described.Config.MainFileSystemConfig.GetBlockSize();
     const ui64 blocksCount = Request.GetBlocksCount();
+    const ui32 blockSize = described.Config.MainFileSystemConfig.GetBlockSize();
+    ui32 maxShardCount = described.Topology.GetMaxShardCount();
+
     if (existing.FastCount) {
         // The fast shards that the part of the filesystem over the existing
         // fast shard capacity needs.
-        const ui64 missingBlocksCount = blocksCount
-            - Min(blocksCount, existing.FastCapacity / blockSize);
-        auto result = CalculateFastShardCount(
-            *StorageConfig,
-            missingBlocksCount,
-            blockSize);
-        if (HasError(result)) {
-            return result.GetError();
+        ui64 missingBlocksCount = blocksCount
+            - Min(blocksCount, existing.FastBlocksCount);
+
+        ui64 requiredFastCount = 0;
+        if (missingBlocksCount) {
+            auto required = CalculateFastShardCount(
+                *StorageConfig,
+                missingBlocksCount,
+                blockSize);
+            if (HasError(required)) {
+                return required.GetError();
+            }
+
+            requiredFastCount = required.GetResult();
         }
 
-        const ui64 requiredFastCount = result.GetResult();
-
         newShards.FastCount = requiredFastCount;
-        const ui64 minFastCount = StorageConfig->GetMinFastShardCount();
+
+        // MinFastShardCount applies only within the room under the limit.
+        ui64 shardCount = existing.Topology.ShardsSize()
+            + newShards.OrdinaryCount;
+
+        ui64 minFastCount = 0;
+        ui64 room = maxShardCount - Min<ui64>(maxShardCount, shardCount);
+
+        // A broken config fails the resize only if it adds fast shards.
+        auto configError = ValidateFastShardConfig(*StorageConfig, blockSize);
+        if (StorageConfig->GetAutomaticShardCreationEnabled() &&
+            !HasError(configError))
+        {
+            minFastCount = Min<ui64>(
+                StorageConfig->GetMinFastShardCount(),
+                existing.FastCount + room);
+        }
+
         if (existing.FastCount + newShards.FastCount < minFastCount) {
             newShards.FastCount = minFastCount - existing.FastCount;
         }
 
         if (ExplicitFastShardCount.Defined()) {
-            if (*ExplicitFastShardCount < existing.FastCount) {
+            ui64 fastCount = *ExplicitFastShardCount;
+            if (!fastCount) {
+                fastCount = existing.FastCount;
+            }
+
+            if (fastCount < existing.FastCount) {
                 return MakeError(
                     E_ARGUMENT,
                     TStringBuilder()
                         << "Cannot decrease number of fast shards: current="
                         << existing.FastCount
-                        << ", requested=" << *ExplicitFastShardCount);
+                        << ", requested=" << fastCount);
             }
 
-            newShards.FastCount = *ExplicitFastShardCount - existing.FastCount;
+            newShards.FastCount = fastCount - existing.FastCount;
             if (newShards.FastCount < requiredFastCount) {
                 return MakeError(
                     E_ARGUMENT,
                     TStringBuilder()
-                        << "fast shard count " << *ExplicitFastShardCount
+                        << "fast shard count " << fastCount
                         << " cannot hold the filesystem, "
                         << existing.FastCount + requiredFastCount
                         << " needed");
             }
         }
+
+        if (HasError(configError) && newShards.FastCount) {
+            return configError;
+        }
     }
 
-    const bool mixed0 = HasMixed0Channel(
-        described.Config.MainFileSystemConfig);
+    bool mixed0 = HasMixed0Channel(described.Config.MainFileSystemConfig);
     if (!ExplicitOrdinaryShardCount.Defined() && !mixed0) {
-        const ui32 fastCount = existing.FastCount + newShards.FastCount;
-        const ui64 ordinaryCount = CalculateOrdinaryShardCount(
+        ui32 fastCount = existing.FastCount + newShards.FastCount;
+        ui64 ordinaryCount = CalculateOrdinaryShardCount(
             *StorageConfig,
             blocksCount,
             blockSize,
             fastCount);
+
         if (existing.OrdinaryCount < ordinaryCount) {
             newShards.OrdinaryCount = ordinaryCount - existing.OrdinaryCount;
         }
 
-        // Only a strict filesystem and a filesystem with fast shards keep
-        // the shards over the automatic count.
+        // More shards than the automatic count is an error, except for strict
+        // filesystems and filesystems with fast shards: they keep the shards.
         if (ordinaryCount < existing.OrdinaryCount &&
             StorageConfig->GetAutomaticShardCreationEnabled() &&
             !StorageConfig->GetStrictFileSystemSizeEnforcementEnabled() &&
@@ -542,14 +599,12 @@ TResultOrError<TNewShards> TResizeFileStoreActor::CalculateNewShards(
     }
 
     // Only the shards that the request adds are checked against the limit.
-    const ui64 existingShardCount = existing.Topology.ShardsSize();
-    const ui64 totalShardCount = existingShardCount
+    ui64 existingShardCount = existing.Topology.ShardsSize();
+    ui64 totalShardCount = existingShardCount
         + newShards.OrdinaryCount
         + newShards.FastCount;
-    const ui32 maxShardCount = described.Topology.GetMaxShardCount();
-    if (totalShardCount > existingShardCount &&
-        totalShardCount > maxShardCount)
-    {
+
+    if (totalShardCount > existingShardCount && totalShardCount > maxShardCount) {
         return MakeError(
             E_ARGUMENT,
             TStringBuilder()
@@ -558,7 +613,7 @@ TResultOrError<TNewShards> TResizeFileStoreActor::CalculateNewShards(
     }
 
     if (mixed0) {
-        return TNewShards();
+        return TNewShards{};
     }
 
     return newShards;
@@ -582,7 +637,7 @@ auto TResizeFileStoreActor::BuildFileStoreConfig(
 
     auto fileStoreConfig = result.ExtractResult();
     if (fileStoreConfig.ShardConfigs.size() < existingShardCount) {
-        // Only a filesystem with the legacy mixed0 channel gets here.
+        // Reachable only with the legacy mixed0 channel: it gets no shards.
         if (!StorageConfig->GetStrictFileSystemSizeEnforcementEnabled() ||
             ExplicitOrdinaryShardCount.Defined())
         {
@@ -624,13 +679,11 @@ auto TResizeFileStoreActor::SetupFileStoreConfig(
     ui32 shardCount) const
     -> TResultOrError<TMultiShardFileStoreConfig>
 {
-    const auto& mainConfig = described.Config.MainFileSystemConfig;
-    if (mainConfig.GetBlocksCount() > Request.GetBlocksCount() &&
-        !Request.GetForce())
-    {
-        return MakeError(E_ARGUMENT, "Cannot decrease filestore size");
+    if (auto error = CheckBlocksCount(described); HasError(error)) {
+        return error;
     }
 
+    const auto& mainConfig = described.Config.MainFileSystemConfig;
     const bool allocateMixed0 = HasMixed0Channel(mainConfig);
 
     auto targetConfig = mainConfig;

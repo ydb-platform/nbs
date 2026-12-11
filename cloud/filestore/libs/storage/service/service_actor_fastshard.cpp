@@ -283,9 +283,8 @@ ui64 GetFastShardCapacity(const TStorageConfig& config)
            config.GetFastShardReservedSize();
 }
 
-TResultOrError<ui32> CalculateFastShardCount(
+NProto::TError ValidateFastShardConfig(
     const TStorageConfig& config,
-    ui64 blocksCount,
     ui32 blockSize)
 {
     const ui64 allocationSize = config.GetFastShardAllocationSize();
@@ -307,6 +306,19 @@ TResultOrError<ui32> CalculateFastShardCount(
                  << " blockSize: " << blockSize);
     }
 
+    return {};
+}
+
+TResultOrError<ui32> CalculateFastShardCount(
+    const TStorageConfig& config,
+    ui64 blocksCount,
+    ui32 blockSize)
+{
+    auto error = ValidateFastShardConfig(config, blockSize);
+    if (HasError(error)) {
+        return error;
+    }
+
     const ui64 blocksPerShard = GetFastShardCapacity(config) / blockSize;
     const ui64 count = CeilDiv(blocksCount, blocksPerShard);
     if (count > MaxShardCount) {
@@ -326,22 +338,22 @@ ui32 CalculateOrdinaryShardCount(
     ui32 blockSize,
     ui32 fastShardCount)
 {
-    const ui32 maxShardCount = config.GetMaxShardCount();
-    ui32 count = 0;
-    if (config.GetAutomaticShardCreationEnabled()) {
-        count = ComputeShardCount(
-            blocksCount,
-            blockSize,
-            config.GetShardAllocationUnit(),
-            config.GetMinShardCount(),
-            maxShardCount);
+    if (!config.GetAutomaticShardCreationEnabled()) {
+        return 0;
     }
 
-    if (fastShardCount) {
-        count = Max(count, Max(fastShardCount, config.GetMinShardCount()));
-    }
+    ui32 maxShardCount = config.GetMaxShardCount();
+    ui32 count = ComputeShardCount(
+        blocksCount,
+        blockSize,
+        config.GetShardAllocationUnit(),
+        config.GetMinShardCount(),
+        maxShardCount);
 
-    const ui32 room = maxShardCount - Min(maxShardCount, fastShardCount);
+    // Directories live only in ordinary shards: at least one per fast shard.
+    count = Max(count, fastShardCount);
+
+    ui32 room = maxShardCount - Min(maxShardCount, fastShardCount);
     return Min(count, room);
 }
 

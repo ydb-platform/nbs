@@ -599,6 +599,79 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
     }
 
+    Y_UNIT_TEST(ShouldAddFastShardsForFileStoreSize)
+    {
+        TFastShardTestEnv env(MakeFastShardConfig());
+
+        // A fast shard holds 1 GiB, a filesystem of 3 GiB needs three of them.
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            CreateFileStore(
+                env,
+                "test",
+                3 * BlocksCount,
+                1,
+                2,
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
+        // Without a fast shard count it gets them.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            CreateFileStore(
+                env,
+                "test",
+                3 * BlocksCount,
+                1,
+                0,
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test,test_s1,test_s2,test_s3,test_s4",
+            GetFileStoreIds(env));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test_s2,test_s3,test_s4",
+            GetFastShardIds(env, "test"));
+
+        // A resize to the same size adds no shards.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            ResizeFileStore(env, "test", 3 * BlocksCount, 0, 0));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test,test_s1,test_s2,test_s3,test_s4",
+            GetFileStoreIds(env));
+
+        // A bigger filesystem gets the fast shards for the added size.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            ResizeFileStore(env, "test", 5 * BlocksCount, 0, 0));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test,test_s1,test_s2,test_s3,test_s4,test_s5,test_s6",
+            GetFileStoreIds(env));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test_s2,test_s3,test_s4,test_s5,test_s6",
+            GetFastShardIds(env, "test"));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test_s2,test_s3,test_s4,test_s5,test_s6",
+            GetDiskIds(env));
+
+        // A block over the capacity of the fast shards needs one more.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            ResizeFileStore(env, "test", 5 * BlocksCount + 1, 0, 0));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test_s2,test_s3,test_s4,test_s5,test_s6,test_s7",
+            GetFastShardIds(env, "test"));
+
+        // An explicit fast shard count has to hold the filesystem too.
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            ResizeFileStore(env, "test", 7 * BlocksCount, 0, 6));
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            ResizeFileStore(env, "test", 7 * BlocksCount, 0, 7));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test_s2,test_s3,test_s4,test_s5,test_s6,test_s7,test_s8",
+            GetFastShardIds(env, "test"));
+    }
+
     Y_UNIT_TEST(ShouldAutomaticallyCreateShards)
     {
         TFastShardTestEnv env(MakeAutomaticShardCreationConfig());
@@ -696,7 +769,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
             "medium_s4,medium_s5,medium_s6",
             GetFastShardIds(env, "medium"));
 
-        // The ordinary shards should take the room that the fast ones leave.
+        // The ordinary shards should get only the room that the fast shards
+        // leave under the limit.
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
             CreateFileStore(
@@ -803,14 +877,25 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
                 0,
                 7,
                 NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
+
+        // The counts that are over the maximum together should be rejected.
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            CreateFileStore(
+                env,
+                "huge",
+                BlocksCount,
+                5,
+                2,
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
     }
 
     Y_UNIT_TEST(ShouldAutomaticallyAddFastShardsUponResize)
     {
         TFastShardTestEnv env(MakeAutomaticShardCreationConfig());
 
-        // Filesystems with the minimum of both types, with one fast shard
-        // and with one ordinary shard.
+        // Three filesystems: both counts derived, one explicit fast shard,
+        // one explicit ordinary shard.
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
             CreateFileStore(
@@ -881,7 +966,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
             E_ARGUMENT,
             ResizeFileStore(env, "few", 3 * BlocksCount, 0, 2));
 
-        // The shards over the automatic count should be kept.
+        // Ordinary shards over the automatic count should be kept.
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
             ResizeFileStore(env, "explicit", BlocksCount, 4, 0));
@@ -893,6 +978,113 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
             GetOrdinaryShardIds(env, "explicit"));
         UNIT_ASSERT_VALUES_EQUAL(
             "explicit_s2,explicit_s3",
+            GetFastShardIds(env, "explicit"));
+
+        // The new fast shards should leave no room for a new ordinary shard.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            CreateFileStore(
+                env,
+                "large",
+                BlocksCount,
+                0,
+                0,
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            ResizeFileStore(env, "large", 4 * BlocksCount, 0, 0));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "large_s1,large_s2",
+            GetOrdinaryShardIds(env, "large"));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "large_s3,large_s4,large_s5,large_s6",
+            GetFastShardIds(env, "large"));
+    }
+
+    Y_UNIT_TEST(ShouldKeepMinFastShardCountWithinShardLimit)
+    {
+        TFastShardTestEnv env(MakeAutomaticShardCreationConfig());
+
+        // Five ordinary shards should leave room for one fast shard, not for
+        // the minimum of two.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            CreateFileStore(
+                env,
+                "derived",
+                BlocksCount,
+                5,
+                0,
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
+        UNIT_ASSERT_VALUES_EQUAL("derived_s6", GetFastShardIds(env, "derived"));
+
+        // A filesystem at the shard limit with one fast shard, below the
+        // minimum of two.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            CreateFileStore(
+                env,
+                "full",
+                BlocksCount,
+                5,
+                1,
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
+
+        // A resize without a count should keep the shards as they are.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            ResizeFileStore(env, "full", BlocksCount, 0, 0));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "full_s1,full_s2,full_s3,full_s4,full_s5",
+            GetOrdinaryShardIds(env, "full"));
+        UNIT_ASSERT_VALUES_EQUAL("full_s6", GetFastShardIds(env, "full"));
+
+        // One more block needs a fast shard over the limit: rejected.
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            ResizeFileStore(env, "full", BlocksCount + 1, 0, 0));
+    }
+
+    Y_UNIT_TEST(ShouldNotDeriveShardCountsWithoutAutomaticCreation)
+    {
+        // The automatic shard creation is off, the minimums are set.
+        auto config = MakeFastShardConfig();
+        config.SetMinShardCount(2);
+        config.SetMinFastShardCount(2);
+        TFastShardTestEnv env(config);
+
+        const auto kind = NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL;
+
+        // A filesystem without fast shards should get no shards.
+        env.Service.CreateFileStore("plain", BlocksCount);
+        UNIT_ASSERT_VALUES_EQUAL("", GetOrdinaryShardIds(env, "plain"));
+
+        // Fast shards without a shard count should be rejected.
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            CreateFileStore(env, "derived", BlocksCount, 0, 3, kind));
+
+        // Without a fast shard count a filesystem should get the fast shards
+        // that its size needs, not the minimum.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            CreateFileStore(env, "explicit", BlocksCount, 1, 0, kind));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "explicit_s1",
+            GetOrdinaryShardIds(env, "explicit"));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "explicit_s2",
+            GetFastShardIds(env, "explicit"));
+
+        // A resize without the counts should keep the shards as they are.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            ResizeFileStore(env, "explicit", BlocksCount, 0, 0));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "explicit_s1",
+            GetOrdinaryShardIds(env, "explicit"));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "explicit_s2",
             GetFastShardIds(env, "explicit"));
     }
 
@@ -917,7 +1109,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
         UNIT_ASSERT_VALUES_EQUAL("", GetOrdinaryShardIds(env, "restored"));
         UNIT_ASSERT_VALUES_EQUAL("", GetFastShardIds(env, "restored"));
 
-        // A zero fast shard count should leave the ordinary shards automatic.
+        // With a zero fast shard count the ordinary shards should still be
+        // derived.
         {
             auto request =
                 env.Service.CreateCreateFileStoreRequest("ordinary", BlocksCount);
@@ -960,22 +1153,70 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
         UNIT_ASSERT_VALUES_EQUAL("", GetOrdinaryShardIds(env, "restored"));
         UNIT_ASSERT_VALUES_EQUAL("", GetFastShardIds(env, "restored"));
 
-        // A zero fast shard count should not remove the fast shards.
+        // A zero fast shard count should keep the single fast shard, though
+        // the minimum is two.
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
-            CreateFileStore(env, "small", BlocksCount, 0, 0, kind));
+            CreateFileStore(env, "few", BlocksCount, 0, 1, kind));
         {
             auto request =
-                env.Service.CreateResizeFileStoreRequest("small", BlocksCount);
+                env.Service.CreateResizeFileStoreRequest("few", BlocksCount);
+            request->Record.SetFastShardCount(0);
+            env.Service.SendResizeFileStoreRequest(std::move(request));
+            UNIT_ASSERT_VALUES_EQUAL(
+                S_OK,
+                env.Service.RecvResizeFileStoreResponse()->GetStatus());
+        }
+        UNIT_ASSERT_VALUES_EQUAL("few_s3", GetFastShardIds(env, "few"));
+
+        // With a zero count a size over its capacity should be rejected.
+        {
+            auto request = env.Service.CreateResizeFileStoreRequest(
+                "few",
+                BlocksCount + 1);
             request->Record.SetFastShardCount(0);
             env.Service.SendResizeFileStoreRequest(std::move(request));
             UNIT_ASSERT_VALUES_EQUAL(
                 E_ARGUMENT,
                 env.Service.RecvResizeFileStoreResponse()->GetStatus());
         }
+    }
+
+    Y_UNIT_TEST(ShouldCheckFastShardConfigUponResizeThatAddsFastShards)
+    {
+        auto config = MakeAutomaticShardCreationConfig();
+        TFastShardTestEnv env(config);
+
+        // One fast shard, below the minimum of two.
         UNIT_ASSERT_VALUES_EQUAL(
-            "small_s3,small_s4",
-            GetFastShardIds(env, "small"));
+            S_OK,
+            CreateFileStore(
+                env,
+                "test",
+                BlocksCount,
+                1,
+                1,
+                NCloud::NProto::NFastShard::FAST_SHARD_STORAGE_NONREPL));
+
+        // The reserve becomes bigger than the allocation.
+        config.SetFastShardReservedSize(2 * AllocationSize);
+        RestartService(env, config);
+
+        // A resize that needs no fast shards should succeed, and the minimum
+        // should add none.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            ResizeFileStore(env, "test", BlocksCount, 0, 0));
+
+        // A new fast shard should be rejected, whether the count or the size
+        // asks for it.
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_PRECONDITION_FAILED,
+            ResizeFileStore(env, "test", BlocksCount, 0, 2));
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_PRECONDITION_FAILED,
+            ResizeFileStore(env, "test", BlocksCount + 1, 0, 0));
+        UNIT_ASSERT_VALUES_EQUAL("test_s2", GetFastShardIds(env, "test"));
     }
 
     Y_UNIT_TEST(ShouldRejectFastShardsWithoutCapacity)
@@ -1045,10 +1286,13 @@ Y_UNIT_TEST_SUITE(TStorageServiceFastShardTest)
             GetFastShardIds(env, "test"));
         UNIT_ASSERT_VALUES_EQUAL("test_s3,test_s4,test_s6", GetDiskIds(env));
 
-        // A resize without a shard count keeps the other shards.
+        // A resize without a shard count adds no ordinary shards.
         UNIT_ASSERT_VALUES_EQUAL(
             S_OK,
             ResizeFileStore(env, "test", BlocksCount, 0, 4));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "test_s1,test_s2,test_s5,test_s7",
+            GetOrdinaryShardIds(env, "test"));
         UNIT_ASSERT_VALUES_EQUAL(
             "test_s3,test_s4,test_s6,test_s8",
             GetFastShardIds(env, "test"));

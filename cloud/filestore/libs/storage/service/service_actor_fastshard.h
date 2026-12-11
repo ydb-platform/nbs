@@ -30,13 +30,17 @@ namespace NCloud::NFileStore::NStorage {
 // Capacity of one fast shard for file data.
 ui64 GetFastShardCapacity(const TStorageConfig& config);
 
+NProto::TError ValidateFastShardConfig(
+    const TStorageConfig& config,
+    ui32 blockSize);
+
 // The number of fast shards that hold the given blocks.
 TResultOrError<ui32> CalculateFastShardCount(
     const TStorageConfig& config,
     ui64 blocksCount,
     ui32 blockSize);
 
-// The automatic ordinary shard count of a filesystem.
+// Derived ordinary shard count, zero if automatic shard creation is off.
 ui32 CalculateOrdinaryShardCount(
     const TStorageConfig& config,
     ui64 blocksCount,

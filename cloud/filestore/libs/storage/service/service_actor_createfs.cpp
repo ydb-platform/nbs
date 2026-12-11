@@ -50,6 +50,15 @@ TResultOrError<ui32> GetFastShardCount(
         return 0;
     }
 
+    const auto storageKind = request.GetFastShardStorageKind();
+    if (!NCloud::NProto::NFastShard::EFastShardStorageKind_IsValid(storageKind)) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "invalid fast shard storage kind: "
+                << static_cast<int>(storageKind));
+    }
+
     if (request.HasFastShardCount() && !request.GetFastShardCount()) {
         return 0;
     }
@@ -58,15 +67,6 @@ TResultOrError<ui32> GetFastShardCount(
         return MakeError(
             E_PRECONDITION_FAILED,
             "fast shards need directory creation in shards");
-    }
-
-    const auto storageKind = request.GetFastShardStorageKind();
-    if (!NCloud::NProto::NFastShard::EFastShardStorageKind_IsValid(storageKind)) {
-        return MakeError(
-            E_ARGUMENT,
-            TStringBuilder()
-                << "invalid fast shard storage kind: "
-                << static_cast<int>(storageKind));
     }
 
     auto result = CalculateFastShardCount(
@@ -80,7 +80,21 @@ TResultOrError<ui32> GetFastShardCount(
     const ui32 requiredFastShardCount = result.GetResult();
     ui32 count = request.GetFastShardCount();
     if (!count) {
-        count = Max(requiredFastShardCount, config.GetMinFastShardCount());
+        ui32 minCount = 0;
+        if (config.GetAutomaticShardCreationEnabled()) {
+            // MinFastShardCount applies only within the shards that
+            // MaxShardCount leaves after the ordinary ones.
+            ui32 ordinaryShardCount = 1;
+            if (request.HasShardCount()) {
+                ordinaryShardCount = request.GetShardCount();
+            }
+
+            ui32 maxShardCount = config.GetMaxShardCount();
+            ui32 room = maxShardCount - Min(maxShardCount, ordinaryShardCount);
+            minCount = Min(config.GetMinFastShardCount(), room);
+        }
+
+        count = Max(requiredFastShardCount, minCount);
     }
 
     if (count < requiredFastShardCount) {
@@ -92,12 +106,14 @@ TResultOrError<ui32> GetFastShardCount(
                 << " needed");
     }
 
-    if (count > config.GetMaxShardCount()) {
+    // Directories live only in ordinary shards: at least one is needed.
+    if (count >= config.GetMaxShardCount()) {
         return MakeError(
             E_ARGUMENT,
             TStringBuilder()
                 << "fast shard count " << count
-                << " should not be bigger than " << config.GetMaxShardCount());
+                << " leaves no room for an ordinary shard, the shard limit is "
+                << config.GetMaxShardCount());
     }
 
     return count;
@@ -108,27 +124,21 @@ TResultOrError<ui32> GetOrdinaryShardCount(
     const NProto::TCreateFileStoreRequest& request,
     ui32 fastShardCount)
 {
+    ui32 count = 0;
     if (request.HasShardCount()) {
-        if (fastShardCount && !request.GetShardCount()) {
-            return MakeError(
-                E_ARGUMENT,
-                "fast shards need a non-zero shard count");
-        }
-
-        return request.GetShardCount();
+        count = request.GetShardCount();
+    } else {
+        count = CalculateOrdinaryShardCount(
+            config,
+            request.GetBlocksCount(),
+            request.GetBlockSize(),
+            fastShardCount);
     }
 
-    const ui32 count = CalculateOrdinaryShardCount(
-        config,
-        request.GetBlocksCount(),
-        request.GetBlockSize(),
-        fastShardCount);
-
-    // The directories are not created in the fast shards.
     if (fastShardCount && !count) {
         return MakeError(
             E_ARGUMENT,
-            "fast shards leave no room for an ordinary shard");
+            "fast shards need a non-zero shard count");
     }
 
     return count;
@@ -194,7 +204,7 @@ TResultOrError<TShardCount> ValidateCreateFileSystemRequest(
             << "missing folder identifier");
     }
 
-    // The block arithmetic insde the tablet expect it to be power of 2.
+    // The block arithmetic inside the tablet expects a power of 2.
     ui32 blockSize = request.GetBlockSize();
     if (!IsPowerOf2(blockSize) || blockSize < 4_KB || blockSize > 128_KB) {
         return MakeError(E_ARGUMENT, TStringBuilder()
@@ -222,7 +232,6 @@ private:
     const TShardCount ShardCount;
 
     TMultiShardCreateConfig ShardsConfig;
-    // The step actor in flight.
     TActorId Worker;
 
 public:
@@ -309,7 +318,6 @@ void TCreateFileStoreActor::CreateMainFileStore(const TActorContext& ctx)
             ShardCount.Ordinary + ShardCount.Fast);
         config = fileStoreConfig.MainFileSystemConfig;
 
-        // The fast shards are the last ones.
         const auto& shardConfigs = fileStoreConfig.ShardConfigs;
         const auto fastShardsBegin = shardConfigs.end() - ShardCount.Fast;
         ShardsConfig.ShardsToCreate = ConvertToShardConfigs(
@@ -320,9 +328,10 @@ void TCreateFileStoreActor::CreateMainFileStore(const TActorContext& ctx)
         LOG_INFO(
             ctx,
             TFileStoreComponents::SERVICE,
-            "[%s] Will create filesystem with %lu shards",
+            "[%s] Will create filesystem: %u ordinary shards, %u fast shards",
             Request.GetFileSystemId().c_str(),
-            ShardsConfig.ShardsToCreate.size());
+            ShardCount.Ordinary,
+            ShardCount.Fast);
     } else {
         SetupFileStorePerformanceAndChannels(
             false,  // do not allocate mixed0 channel
@@ -400,6 +409,7 @@ void TCreateFileStoreActor::HandleCreateFileStoreResponse(
         return;
     }
 
+    // If inflight management is off, we can skip directly to shard creation.
     if (!StorageConfig->GetMaxShardManagementRequestsInFlight()) {
         CreateShards(ctx);
         return;
@@ -414,6 +424,7 @@ void TCreateFileStoreActor::HandleCreateFileStoreResponse(
     auto request =
         std::make_unique<TEvIndexTablet::TEvUnsafeChangeTabletStateRequest>();
     request->Record.SetFileSystemId(Request.GetFileSystemId());
+
     // Without a version the tablet only returns the state.
     request->Record.MutableShardCreationState();
     NCloud::Send(ctx, MakeIndexTabletProxyServiceId(), std::move(request));

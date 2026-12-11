@@ -46,7 +46,7 @@ public:
         Opts.AddLongOption("fast-shard-count")
             .RequiredArgument("NUM")
             .Help(
-                "explicitly specifies the required fast shard count, 0 means "
+                "explicitly specifies the required fast shard count, 0 adds "
                 "no fast shards")
             .StoreResult(&FastShardCount);
 
