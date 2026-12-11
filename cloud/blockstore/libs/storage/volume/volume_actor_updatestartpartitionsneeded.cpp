@@ -84,8 +84,31 @@ void TVolumeActor::HandleGarbageCollectorCompleted(
         partitionTabletId);
 
     if (State->ShouldStartPartitionsForGc(ctx.Now()) &&
-        (!TidyUpPartitionMode || ev->Get()->TidyUpCompleted))
+        !TidyUpPartitionMode)
     {
+        auto requestInfo = CreateRequestInfo(
+            ev->Sender,
+            ev->Cookie,
+            MakeIntrusive<TCallContext>());
+
+        ExecuteTx(ctx, CreateTx<TResetStartPartitionsNeeded>(
+            requestInfo, partitionTabletId));
+    }
+}
+
+void TVolumeActor::HandleTidyUpCompleted(
+    const NPartition::TEvPartition::TEvTidyUpCompleted::TPtr& ev,
+    const TActorContext& ctx)
+{
+    const auto partitionTabletId = ev->Get()->TabletId;
+    LOG_INFO(
+        ctx,
+        TBlockStoreComponents::VOLUME,
+        "%s Received TidyUpCompleted report from partition %lu",
+        LogTitle.GetWithTime().c_str(),
+        partitionTabletId);
+
+    if (State->ShouldStartPartitionsForGc(ctx.Now())) {
         auto requestInfo = CreateRequestInfo(
             ev->Sender,
             ev->Cookie,
