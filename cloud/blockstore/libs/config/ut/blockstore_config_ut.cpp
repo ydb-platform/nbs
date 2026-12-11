@@ -408,13 +408,13 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
             NConfig::EConfigIgnoreReason::RuntimeUpdateForbidden);
     }
 
-    // Check that the aggregate proto contains 20 top-level configuration
+    // Check that the aggregate proto contains 21 top-level configuration
     // sections, including the representative sections below.
     Y_UNIT_TEST(ShouldExposeCompleteAggregateSchema)
     {
         const auto* descriptor = NProto::TBlockstoreConfig::descriptor();
 
-        UNIT_ASSERT_VALUES_EQUAL(20, descriptor->field_count());
+        UNIT_ASSERT_VALUES_EQUAL(21, descriptor->field_count());
 
         // Selective check
         UNIT_ASSERT(descriptor->FindFieldByName("Server"));
@@ -1118,7 +1118,9 @@ root_kms: {address: kms}
         dynamicConfig.MutableStorageService()->SetSchemeShardDir("");
         dynamicConfig.MutableDiskAgent()->SetDedicatedDiskAgent(false);
         dynamicConfig.MutableDiskAgent()->SetEnabled(false);
+        dynamicConfig.MutableLatencySli();
         const THashSet<TString> expectedPaths = {
+            "LatencySli",
             "Server.ServerConfig.DynamicYamlConfigurationEnabled",
             "StorageService.ConfigDispatcherSettings",
             "StorageService.SchemeShardDir",
@@ -1209,6 +1211,7 @@ root_kms: {address: kms}
             ->MutableServerConfig()
             ->SetDynamicYamlConfigurationEnabled(false);
         config.MutableDiskAgent()->SetDedicatedDiskAgent(true);
+        config.MutableLatencySli()->SetEnabled(true);
 
         RemoveStaticOnlyBlockstoreFields(config);
 
@@ -1222,6 +1225,7 @@ root_kms: {address: kms}
                          .GetServerConfig()
                          .HasDynamicYamlConfigurationEnabled());
         UNIT_ASSERT(!config.HasDiskAgent());
+        UNIT_ASSERT(!config.HasLatencySli());
     }
 
     // Check that filtering preserves explicit defaults and sibling sections
