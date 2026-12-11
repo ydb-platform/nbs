@@ -327,6 +327,13 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
             *CpuWaitCounter,
             ctx.Now());
 
+        if (State->IsPushSuppressed()) {
+            LOG_INFO_S(
+                ctx,
+                TBlockStoreComponents::VOLUME_BALANCER,
+                "Push to Hive was suppressed");
+        }
+
         if (prevStatus == NPrivateProto::EBalancerOpStatus::ENABLE &&
             State->GetStatus() == NPrivateProto::EBalancerOpStatus::WARNING)
         {

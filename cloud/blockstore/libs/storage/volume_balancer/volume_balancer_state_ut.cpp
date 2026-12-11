@@ -134,6 +134,7 @@ public:
 
     TString GetVolumeToPush() const;
     TString GetVolumeToPull() const;
+    bool IsPushSuppressed() const;
 
 private:
     TVolumeBalancerState State;
@@ -242,6 +243,11 @@ TString TVolumeBalancerStateTestEnv::GetVolumeToPush() const
 TString TVolumeBalancerStateTestEnv::GetVolumeToPull() const
 {
     return State.GetVolumeToPull();
+}
+
+bool TVolumeBalancerStateTestEnv::IsPushSuppressed() const
+{
+    return State.IsPushSuppressed();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -922,6 +928,7 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
             TVector<TVolumeStatsRecipe> Volumes;
             TString ExpectedPush;
             TString ExpectedPull;
+            bool ExpectedPushSuppressed = false;
             bool SkipPushBasedOnLoad = true;
             TString VolumeInProgress;
             NProto::EVolumePreemptionType PreemptionType =
@@ -931,7 +938,9 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
 
         constexpr ui32 MinLoadPercentage = 40;
         const TCase cases[] = {
-            {.Name = "below threshold", .Volumes = {local(39), hive(61)}},
+            {.Name = "below threshold",
+             .Volumes = {local(39), hive(61)},
+             .ExpectedPushSuppressed = true},
 
             {.Name = "at threshold",
              .Volumes = {local(40), hive(60)},
@@ -952,6 +961,7 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
 
             {.Name = "pending pull still contributes Hive-managed load",
              .Volumes = {local(39), preempted(61)},
+             .ExpectedPushSuppressed = true,
              .VolumeInProgress = "preempted"},
 
             {.Name = "pending push still contributes locally bound load",
@@ -960,13 +970,18 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
              .VolumeInProgress = "releasing",
              .PreemptionType = NProto::PREEMPTION_MOVE_IO_COST_MOST_HEAVY},
 
+            {.Name = "only push candidate is in progress",
+             .Volumes = {local(100)},
+             .VolumeInProgress = "local"},
+
             {.Name = "heaviest tablet is managed by Hive",
              .Volumes = {local(35), local(25, "second-local"), hive(40)},
              .ExpectedPush = "local",
              .PreemptionType = NProto::PREEMPTION_MOVE_IO_COST_MOST_HEAVY},
 
             {.Name = "suppressed push with a volume due for pull",
-             .Volumes = {local(39), hive(61), preempted()}},
+             .Volumes = {local(39), hive(61), preempted()},
+             .ExpectedPushSuppressed = true},
 
             {.Name = "volume due for pull after CPU load drops",
              .Volumes = {local(39), hive(61), preempted()},
@@ -974,7 +989,8 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
              .CpuLack = CpuUnderload},
 
             {.Name = "suppressed push with a volume due for pull",
-             .Volumes = {local(39), preempted(61)}},
+             .Volumes = {local(39), preempted(61)},
+             .ExpectedPushSuppressed = true},
 
             {.Name = "push after the preempted tablet moves to another node",
              .Volumes = {local(39), preempted()},
@@ -1009,6 +1025,12 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
                 test.ExpectedPull,
                 testEnv.GetVolumeToPull(),
                 test.Name);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                test.ExpectedPushSuppressed,
+                testEnv.IsPushSuppressed(),
+                test.Name);
+
+            testEnv.Simulate(UpdateCountersInterval, CpuUnderload);
         }
     }
 }

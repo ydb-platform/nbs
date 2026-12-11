@@ -95,6 +95,7 @@ private:
     TDuration PullDelayResetTimespan;
 
     IVolumeBalancerSwitchPtr VolumeBalancerSwitch;
+    bool PushSuppressedByLoad = false;
 
 public:
     TVolumeBalancerState(
@@ -104,6 +105,8 @@ public:
 
     TString GetVolumeToPush() const;
     TString GetVolumeToPull() const;
+
+    bool IsPushSuppressed() const;
 
     void UpdateVolumeStats(
         TVector<NProto::TVolumeBalancerDiskStats> stats,
@@ -169,7 +172,7 @@ private:
     std::optional<TDuration> CalculateCostPerIO(
         const NProto::TVolumeBalancerDiskStats& stats) const;
 
-    bool SuppessPushBasedOnLoad() const;
+    bool SuppressPushByLoad() const;
 };
 
 }   // namespace NCloud::NBlockStore::NStorage
