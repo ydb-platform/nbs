@@ -11,6 +11,7 @@
 #include <cloud/blockstore/libs/storage/stats_service/stats_service_events_private.h>
 #include <cloud/blockstore/libs/storage/stats_service/stats_service_state.h>
 #include <cloud/blockstore/libs/storage/testlib/test_runtime.h>
+#include <cloud/blockstore/libs/storage/testlib/volume_stats.h>
 #include <cloud/blockstore/libs/ydbstats/ydbrow.h>
 #include <cloud/blockstore/libs/ydbstats/ydbstats.h>
 
@@ -2352,30 +2353,6 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
         RegisterVolume(runtime, DefaultDiskId);
         RegisterVolume(runtime, DefaultCopiedDiskId);
 
-        const auto report =
-            [&](const TString& diskId, ui64 reads, ui64 writes, ui64 patches)
-        {
-            auto counters = CreatePartitionDiskCounters(
-                EPublishingPolicy::Repl,
-                TDiagnosticsConfig{});
-            counters->RequestCounters.ReadBlob.Count = reads;
-            counters->RequestCounters.ReadBlob.RequestBytes = reads * 4096;
-            counters->RequestCounters.WriteBlob.Count = writes;
-            counters->RequestCounters.WriteBlob.RequestBytes = writes * 8192;
-            counters->RequestCounters.PatchBlob.Count = patches;
-            counters->RequestCounters.PatchBlob.RequestBytes = patches * 1024;
-            client.SendRequest(
-                MakeStorageStatsServiceId(),
-                std::make_unique<TEvStatsService::TEvVolumePartCounters>(
-                    MakeIntrusive<TCallContext>(),
-                    diskId,
-                    std::move(counters),
-                    0,
-                    0,
-                    false,
-                    NBlobMetrics::TBlobLoadMetrics{},
-                    NKikimrTabletBase::TMetrics{}));
-        };
         const auto read = [&](std::initializer_list<TString> diskIds)
         {
             TVector<NProto::TVolumeBalancerDiskStats> stats;
@@ -2389,51 +2366,44 @@ Y_UNIT_TEST_SUITE(TServiceVolumeStatsTest)
             }
             return client.GetVolumeStats(std::move(stats));
         };
-        const auto assertStats = [](const auto& stats,
-                                    const TString& diskId,
-                                    ui64 reads,
-                                    ui64 readBytes,
-                                    ui64 writes,
-                                    ui64 writeBytes)
-        {
-            UNIT_ASSERT_VALUES_EQUAL(diskId, stats.GetDiskId());
-            UNIT_ASSERT_VALUES_EQUAL(reads, stats.GetReadBlobCount());
-            UNIT_ASSERT_VALUES_EQUAL(readBytes, stats.GetReadBlobBytes());
-            UNIT_ASSERT_VALUES_EQUAL(writes, stats.GetWriteBlobCount());
-            UNIT_ASSERT_VALUES_EQUAL(writeBytes, stats.GetWriteBlobBytes());
-        };
 
-        report(DefaultDiskId, 2, 3, 5);
-        report(DefaultCopiedDiskId, 7, 11, 13);
-        report(DefaultDiskId, 17, 19, 23);
+        ReportBlobLoad(
+            client,
+            DefaultDiskId,
+            {{2, 8_KB}, {3, 24_KB}},
+            {5, 5_KB});
+        ReportBlobLoad(
+            client,
+            DefaultCopiedDiskId,
+            {{7, 28_KB}, {11, 88_KB}},
+            {13, 13_KB});
+        ReportBlobLoad(
+            client,
+            DefaultDiskId,
+            {{17, 68_KB}, {19, 152_KB}},
+            {23, 23_KB});
 
         // Accumulate both source reports and count patches as writes.
         auto response = read({DefaultDiskId});
         UNIT_ASSERT_VALUES_EQUAL(1, response->VolumeStats.size());
-        assertStats(
+        AssertDiskBlobLoad(
             response->VolumeStats[0],
             DefaultDiskId,
-            19,
-            19 * 4096,
-            50,
-            22 * 8192 + 28 * 1024);
+            {{19, 19 * 4_KB}, {50, 22 * 8_KB + 28_KB}});
 
         // Reading the source resets only its counters; the copy keeps its load.
         response = read({DefaultCopiedDiskId, DefaultDiskId});
         UNIT_ASSERT_VALUES_EQUAL(2, response->VolumeStats.size());
-        assertStats(
+        AssertDiskBlobLoad(
             response->VolumeStats[0],
             DefaultCopiedDiskId,
-            7,
-            7 * 4096,
-            24,
-            11 * 8192 + 13 * 1024);
-        assertStats(response->VolumeStats[1], DefaultDiskId, 0, 0, 0, 0);
+            {{7, 28_KB}, {24, 11 * 8_KB + 13_KB}});
+        AssertDiskBlobLoad(response->VolumeStats[1], DefaultDiskId, {});
 
         response = read({DefaultDiskId, DefaultCopiedDiskId});
         UNIT_ASSERT_VALUES_EQUAL(2, response->VolumeStats.size());
-        assertStats(response->VolumeStats[0], DefaultDiskId, 0, 0, 0, 0);
-        assertStats(response->VolumeStats[1], DefaultCopiedDiskId, 0, 0, 0, 0);
+        AssertDiskBlobLoad(response->VolumeStats[0], DefaultDiskId, {});
+        AssertDiskBlobLoad(response->VolumeStats[1], DefaultCopiedDiskId, {});
     }
 
     Y_UNIT_TEST(ShouldPollOnlyRegisteredRealDisksInPullScheme)
