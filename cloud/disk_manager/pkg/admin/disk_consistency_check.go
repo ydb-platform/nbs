@@ -2,11 +2,21 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log"
+	"os"
+	"os/signal"
 	"sync"
+	"syscall"
+
+	"github.com/spf13/cobra"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
+	client_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/client/config"
+	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	pool_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
+	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -239,4 +249,88 @@ func describeDisksForConsistency(
 		consume(description.id, description.params, description.err)
 	}
 	return ctx.Err()
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type diskConsistencyCheck struct {
+	clientConfig        *client_config.ClientConfig
+	serverConfig        *server_config.ServerConfig
+	zoneID              string
+	describeParallelism int
+}
+
+func (c *diskConsistencyCheck) run(
+	ctx context.Context,
+) (*diskConsistencyCheckResult, error) {
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	nbsClient, err := nbs.NewTestingClient(ctx, c.zoneID, c.serverConfig.GetNbsConfig())
+	if err != nil {
+		return nil, fmt.Errorf("failed to create NBS client: %w", err)
+	}
+	poolStorage, db, err := newPoolStorage(ctx, c.serverConfig)
+	if db != nil {
+		defer db.Close(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return checkDiskConsistency(ctx, nbsClient, poolStorage, c.zoneID, c.describeParallelism)
+}
+
+func (c *diskConsistencyCheck) command(
+	run func(context.Context) (*diskConsistencyCheckResult, error),
+) *cobra.Command {
+
+	cmd := &cobra.Command{
+		Use:   "check-consistency",
+		Short: "Checks base disk consistency between NBS and Disk Manager",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if c.zoneID == "" {
+				return fmt.Errorf("--zone-id must not be empty")
+			}
+			if c.describeParallelism < 1 {
+				return fmt.Errorf("--describe-parallelism must be at least 1")
+			}
+			cmd.SilenceUsage = true
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			ctx = logging.SetLogger(ctx, newExportLogger(logging.Level(c.clientConfig.GetLoggingConfig().GetLevel())))
+			ctx = addAuthHeader(ctx)
+
+			result, checkErr := run(ctx)
+			if result != nil {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				if err := encoder.Encode(result); err != nil {
+					return fmt.Errorf("writing disk consistency report: %w", err)
+				}
+			}
+			return checkErr
+		},
+	}
+	cmd.Flags().StringVar(&c.zoneID, "zone-id", "", "Configured zone/cell to check; required")
+	cmd.Flags().IntVar(&c.describeParallelism, "describe-parallelism", 0, "Maximum concurrent describes, at least 1; required")
+	for _, name := range []string{"zone-id", "describe-parallelism"} {
+		if err := cmd.MarkFlagRequired(name); err != nil {
+			log.Fatalf("Error setting flag %s as required: %v", name, err)
+		}
+	}
+	return cmd
+}
+
+func newDiskConsistencyCheckCmd(
+	clientConfig *client_config.ClientConfig,
+	serverConfig *server_config.ServerConfig,
+) *cobra.Command {
+
+	c := &diskConsistencyCheck{
+		clientConfig: clientConfig,
+		serverConfig: serverConfig,
+	}
+	return c.command(c.run)
 }

@@ -1,9 +1,13 @@
 package admin
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +19,8 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	pool_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
 	pool_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage/mocks"
+	"github.com/ydb-platform/nbs/cloud/tasks/logging"
+	"google.golang.org/grpc/metadata"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -55,6 +61,247 @@ func diskConsistencyNotFound() error {
 		Code:    nbs_client.E_NOT_FOUND,
 		Message: "volume not found",
 	}
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type diskConsistencyWriterFunc func([]byte) (int, error)
+
+func (f diskConsistencyWriterFunc) Write(p []byte) (int, error) {
+	return f(p)
+}
+
+func newDiskConsistencyTestReport() *diskConsistencyCheckResult {
+	return &diskConsistencyCheckResult{
+		ZoneID:                  "cell",
+		DesynchronizedBaseDisks: []diskConsistencyBaseDisk{},
+		UncheckedDisks:          []diskConsistencyUncheckedDisk{},
+		Warnings:                []string{},
+	}
+}
+
+func TestDiskConsistencyCommandRegistration(t *testing.T) {
+	cmd, _, err := newDisksCmd(nil, nil).Find([]string{"check-consistency"})
+	require.NoError(t, err)
+	require.Equal(t, "check-consistency", cmd.Name())
+	require.Equal(t, "disks check-consistency", cmd.CommandPath())
+	require.True(t, needsClientConfig(cmd))
+	require.True(t, needsServerConfig(cmd))
+}
+
+func TestDiskConsistencyCommandFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		err  string
+	}{
+		{name: "missing both", err: "required flag"},
+		{name: "missing cell", args: []string{"--describe-parallelism=1"}, err: "zone-id"},
+		{name: "missing parallelism", args: []string{"--zone-id=cell"}, err: "describe-parallelism"},
+		{name: "empty cell", args: []string{"--zone-id=", "--describe-parallelism=1"}, err: "--zone-id must not be empty"},
+		{name: "not an integer", args: []string{"--zone-id=cell", "--describe-parallelism=abc"}, err: "invalid argument"},
+		{name: "zero", args: []string{"--zone-id=cell", "--describe-parallelism=0"}, err: "at least 1"},
+		{name: "negative", args: []string{"--zone-id=cell", "--describe-parallelism=-1"}, err: "at least 1"},
+		{name: "unexpected argument", args: []string{"--zone-id=cell", "--describe-parallelism=1", "extra"}, err: "unknown command"},
+		{name: "valid", args: []string{"--zone-id=cell", "--describe-parallelism=3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &diskConsistencyCheck{}
+			called := false
+			cmd := c.command(func(ctx context.Context) (*diskConsistencyCheckResult, error) {
+				called = true
+				require.Equal(t, "cell", c.zoneID)
+				require.Equal(t, 3, c.describeParallelism)
+				return newDiskConsistencyTestReport(), nil
+			})
+			var output, diagnostic bytes.Buffer
+			cmd.SetOut(&output)
+			cmd.SetErr(&diagnostic)
+			cmd.SetArgs(tc.args)
+			err := cmd.Execute()
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				require.False(t, called)
+				require.Contains(t, output.String(), "Usage:")
+			} else {
+				require.NoError(t, err)
+				require.True(t, called)
+			}
+		})
+	}
+}
+
+func TestDiskConsistencyCommandReports(t *testing.T) {
+	for _, outcome := range []string{"complete", "mismatch", "incomplete", "interrupted", "source error"} {
+		t.Run(outcome, func(t *testing.T) {
+			report := newDiskConsistencyTestReport()
+			var checkErr error
+			switch outcome {
+			case "mismatch":
+				report.DesynchronizedBaseDisks = append(report.DesynchronizedBaseDisks, diskConsistencyBaseDisk{
+					DiskID: "base", ExistsIn: "nbs", OverlayDiskIDs: []string{},
+				})
+			case "incomplete":
+				report.UncheckedDisks = append(report.UncheckedDisks, diskConsistencyUncheckedDisk{
+					DiskID: "disk", Error: "initial describe: timeout",
+				})
+				checkErr = errors.New("check incomplete")
+			case "interrupted":
+				report.Interrupted = true
+				checkErr = context.Canceled
+			case "source error":
+				report = nil
+				checkErr = errors.New("DM read failed")
+			}
+			cmd := (&diskConsistencyCheck{}).command(func(context.Context) (*diskConsistencyCheckResult, error) {
+				return report, checkErr
+			})
+			var output, diagnostic bytes.Buffer
+			cmd.SetOut(&output)
+			cmd.SetErr(diskConsistencyWriterFunc(func(p []byte) (int, error) {
+				if report != nil {
+					require.NotEmpty(t, output.String(), "report must precede the error message")
+				}
+				return diagnostic.Write(p)
+			}))
+			cmd.SetArgs([]string{"--zone-id=cell", "--describe-parallelism=2"})
+			err := cmd.Execute()
+			if checkErr == nil {
+				require.NoError(t, err)
+				require.Empty(t, diagnostic.String())
+			} else {
+				require.ErrorIs(t, err, checkErr)
+				require.Contains(t, diagnostic.String(), checkErr.Error())
+			}
+			require.NotContains(t, output.String()+diagnostic.String(), "Usage:")
+			if report == nil {
+				require.Empty(t, output.String())
+				return
+			}
+			var decoded diskConsistencyCheckResult
+			decoder := json.NewDecoder(&output)
+			require.NoError(t, decoder.Decode(&decoded))
+			require.Equal(t, *report, decoded)
+			require.ErrorIs(t, decoder.Decode(&decoded), io.EOF)
+		})
+	}
+}
+
+func TestDiskConsistencyCommandJSON(t *testing.T) {
+	report := newDiskConsistencyTestReport()
+	report.DesynchronizedBaseDisks = []diskConsistencyBaseDisk{
+		{DiskID: "absent", ExistsIn: "nbs", OverlayDiskIDs: []string{}},
+		{DiskID: "deleted", ExistsIn: "nbs", DMStatus: "deleted", OverlayDiskIDs: []string{"overlay"}},
+		{DiskID: "ready", ExistsIn: "dm", DMStatus: "ready", OverlayDiskIDs: []string{}},
+	}
+	report.UncheckedDisks = []diskConsistencyUncheckedDisk{{DiskID: "unknown", Error: "initial describe: timeout"}}
+	report.Warnings = []string{"references may be incomplete"}
+	report.Interrupted = true
+	cmd := (&diskConsistencyCheck{}).command(func(context.Context) (*diskConsistencyCheckResult, error) {
+		return report, context.Canceled
+	})
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--zone-id=cell", "--describe-parallelism=1"})
+	require.ErrorIs(t, cmd.Execute(), context.Canceled)
+	require.Contains(t, output.String(), "\n  \"zone_id\":")
+	require.JSONEq(t, `{
+		"zone_id": "cell",
+		"desynchronized_base_disks": [
+			{"disk_id": "absent", "exists_in": "nbs", "dm_status": "", "overlay_disk_ids": []},
+			{"disk_id": "deleted", "exists_in": "nbs", "dm_status": "deleted", "overlay_disk_ids": ["overlay"]},
+			{"disk_id": "ready", "exists_in": "dm", "dm_status": "ready", "overlay_disk_ids": []}
+		],
+		"unchecked_disks": [{"disk_id": "unknown", "error": "initial describe: timeout"}],
+		"warnings": ["references may be incomplete"],
+		"interrupted": true
+	}`, output.String())
+}
+
+func TestDiskConsistencyCommandOutputError(t *testing.T) {
+	for _, checkErr := range []error{nil, errors.New("check incomplete")} {
+		t.Run(fmt.Sprint(checkErr), func(t *testing.T) {
+			writeErr := errors.New("output unavailable")
+			cmd := (&diskConsistencyCheck{}).command(func(context.Context) (*diskConsistencyCheckResult, error) {
+				return newDiskConsistencyTestReport(), checkErr
+			})
+			cmd.SetOut(diskConsistencyWriterFunc(func([]byte) (int, error) { return 0, writeErr }))
+			var diagnostic bytes.Buffer
+			cmd.SetErr(&diagnostic)
+			cmd.SetArgs([]string{"--zone-id=cell", "--describe-parallelism=1"})
+			require.ErrorIs(t, cmd.Execute(), writeErr)
+			require.Contains(t, diagnostic.String(), "writing disk consistency report")
+			require.NotContains(t, diagnostic.String(), "Usage:")
+		})
+	}
+}
+
+func TestDiskConsistencyCommandContext(t *testing.T) {
+	t.Setenv("IAM_TOKEN", "test-token")
+	type contextKey struct{}
+	parent := context.WithValue(context.Background(), contextKey{}, "parent value")
+	parent, cancel := context.WithCancel(parent)
+	defer cancel()
+	cmd := (&diskConsistencyCheck{}).command(func(ctx context.Context) (*diskConsistencyCheckResult, error) {
+		require.Equal(t, "parent value", ctx.Value(contextKey{}))
+		headers, ok := metadata.FromOutgoingContext(ctx)
+		require.True(t, ok)
+		require.Equal(t, []string{"Bearer test-token"}, headers.Get("authorization"))
+		cancel()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	cmd.SetContext(parent)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--zone-id=cell", "--describe-parallelism=1"})
+	require.ErrorIs(t, cmd.Execute(), context.Canceled)
+}
+
+func TestDiskConsistencyCommandLogging(t *testing.T) {
+	output, err := os.CreateTemp(t.TempDir(), "stdout")
+	require.NoError(t, err)
+	defer output.Close()
+	diagnostic, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(t, err)
+	defer diagnostic.Close()
+	oldOutput, oldDiagnostic := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = output, diagnostic
+	defer func() { os.Stdout, os.Stderr = oldOutput, oldDiagnostic }()
+	cmd := (&diskConsistencyCheck{}).command(func(ctx context.Context) (*diskConsistencyCheckResult, error) {
+		logging.Info(ctx, "disk check diagnostic")
+		return newDiskConsistencyTestReport(), nil
+	})
+	cmd.SetArgs([]string{"--zone-id=cell", "--describe-parallelism=1"})
+	require.NoError(t, cmd.Execute())
+	data, err := os.ReadFile(output.Name())
+	require.NoError(t, err)
+	require.True(t, json.Valid(data))
+	require.NotContains(t, string(data), "disk check diagnostic")
+	data, err = os.ReadFile(diagnostic.Name())
+	require.NoError(t, err)
+	require.Contains(t, string(data), "disk check diagnostic")
+}
+
+func TestDiskConsistencyCommandSetupErrors(t *testing.T) {
+	t.Run("unknown cell", func(t *testing.T) {
+		cmd := newDiskConsistencyCheckCmd(nil, nil)
+		var output, diagnostic bytes.Buffer
+		cmd.SetOut(&output)
+		cmd.SetErr(&diagnostic)
+		cmd.SetArgs([]string{"--zone-id=unknown", "--describe-parallelism=1"})
+		require.ErrorContains(t, cmd.Execute(), "unknown zone")
+		require.Empty(t, output.String())
+		require.NotContains(t, diagnostic.String(), "Usage:")
+	})
+	t.Run("cancelled setup", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		result, err := (&diskConsistencyCheck{}).run(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, result)
+	})
 }
 
 ////////////////////////////////////////////////////////////////////////////////
