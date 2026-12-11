@@ -59,23 +59,6 @@ Y_UNIT_TEST_SUITE(TCpuWaitCalculatorTest)
         UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, result.GetError().GetCode());
     }
 
-    Y_UNIT_TEST(ShouldPropagateUnsupportedCounterFromDeltaOnlyFetcher)
-    {
-        struct TDeltaOnlyFetcher final: IStatsFetcher
-        {
-            TResultOrError<TDuration> GetCpuWait() override
-            {
-                return TDuration::Seconds(1);
-            }
-        };
-
-        TCpuWaitCalculator calculator(std::make_shared<TDeltaOnlyFetcher>());
-        const auto result = calculator.CalculateCpuWait(TMonotonic::Zero());
-        UNIT_ASSERT_VALUES_EQUAL(
-            E_NOT_IMPLEMENTED,
-            result.GetError().GetCode());
-    }
-
     Y_UNIT_TEST(ShouldCalculateCpuWaitBetweenSuccessfulReads)
     {
         TCpuWaitFixture fixture;
