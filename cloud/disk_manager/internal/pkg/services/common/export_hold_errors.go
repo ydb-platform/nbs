@@ -33,3 +33,26 @@ func NewPublicExportHoldError(err error, resourceKind string) error {
 
 	return internal_common.NewPublicAbortedError(err, message)
 }
+
+// The export task finds the resource absent or not ready when it reads it.
+// The deletion may mark the resource after the hold is taken, so the client
+// gets the same message as when the hold is refused.
+func NewPublicNotReadyForExportError(
+	resourceKind string,
+	resourceID string,
+	found bool,
+) error {
+
+	reason := "not found"
+	if found {
+		reason = "not ready"
+	}
+
+	return NewPublicExportHoldError(
+		errors.NewSilentNonRetriableError(&resources.NotReadyForExportError{
+			ResourceID: resourceID,
+			Reason:     reason,
+		}),
+		resourceKind,
+	)
+}

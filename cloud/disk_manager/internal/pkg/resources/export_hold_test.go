@@ -7,6 +7,7 @@ import (
 
 	"github.com/golang/protobuf/ptypes/wrappers"
 	"github.com/stretchr/testify/require"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
@@ -44,6 +45,7 @@ func exportHoldResources() []exportHoldResource {
 				_, err := storage.CreateSnapshot(ctx, SnapshotMeta{
 					ID:            id,
 					FolderID:      "folder",
+					Disk:          &types.Disk{ZoneId: "zone", DiskId: "disk"},
 					CreateRequest: &wrappers.UInt64Value{Value: 1},
 					CreateTaskID:  "create",
 					CreatingAt:    time.Now(),
