@@ -12,6 +12,7 @@ SRCS(
     helpers_ut.cpp
     protobuf_utils_ut.cpp
     service_ut.cpp
+    service_ut_compression.cpp
     service_ut_control_namespace.cpp
     service_ut_fastshard.cpp
     service_ut_filesystem_events.cpp

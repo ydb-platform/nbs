@@ -251,6 +251,10 @@ void FilterResult(
         if (dstPiece.RangesSize()) {
             *dstPiece.MutableBlobId() = blobPiece.GetBlobId();
             dstPiece.SetBSGroupId(blobPiece.GetBSGroupId());
+            if (blobPiece.HasCompressionInfo()) {
+                *dstPiece.MutableCompressionInfo() =
+                    blobPiece.GetCompressionInfo();
+            }
             *dst->AddBlobPieces() = std::move(dstPiece);
         }
     }
