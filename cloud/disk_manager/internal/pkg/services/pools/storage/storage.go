@@ -27,6 +27,14 @@ type BaseDisk struct {
 	Ready               bool
 }
 
+type BaseDiskForCheck struct {
+	ID           string
+	ZoneID       string
+	Status       string
+	CreateTaskID string
+	DeletedAt    time.Time
+}
+
 type Slot struct {
 	OverlayDisk     *types.Disk
 	OverlayDiskKind types.DiskKind
@@ -176,6 +184,12 @@ type Storage interface {
 		imageID string,
 		zoneID string,
 	) ([]BaseDisk, error)
+
+	// Lists all persisted base disks in the zone for read-only consistency checks.
+	ListBaseDisksForCheck(
+		ctx context.Context,
+		zoneID string,
+	) ([]BaseDiskForCheck, error)
 
 	// Locks pool deletion.
 	LockPool(

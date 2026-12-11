@@ -431,6 +431,26 @@ func (s *storageYDB) ListBaseDisks(
 	return baseDisks, err
 }
 
+func (s *storageYDB) ListBaseDisksForCheck(
+	ctx context.Context,
+	zoneID string,
+) ([]BaseDiskForCheck, error) {
+
+	var baseDisks []BaseDiskForCheck
+	err := s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			var err error
+			baseDisks, err = s.listBaseDisksForCheck(ctx, session, zoneID)
+			return err
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	return baseDisks, nil
+}
+
 func (s *storageYDB) LockPool(
 	ctx context.Context,
 	imageID string,

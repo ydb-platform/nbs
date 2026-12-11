@@ -175,6 +175,91 @@ func normalizeBaseDisks(disks []BaseDisk) []BaseDisk {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+func TestStorageYDBListBaseDisksForCheck(t *testing.T) {
+	ctx := newContext()
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+	storage := newStorage(t, ctx, db)
+
+	var values []persistence.Value
+	var expected []BaseDiskForCheck
+	for _, zoneID := range []string{"zone-a", "zone-b"} {
+		for i, tc := range []struct {
+			status baseDiskStatus
+			name   string
+		}{
+			{baseDiskStatusScheduling, "scheduling"},
+			{baseDiskStatusCreating, "creating"},
+			{baseDiskStatusReady, "ready"},
+			{baseDiskStatusDeleting, "deleting"},
+			{baseDiskStatusDeleted, "deleted"},
+			{baseDiskStatusCreationFailed, "creation_failed"},
+		} {
+			deletedAt := time.Unix(0, 0).UTC()
+			if tc.status == baseDiskStatusDeleted {
+				deletedAt = time.Unix(1_700_000_000, 123_456_000).UTC()
+			}
+			disk := baseDisk{
+				id:           zoneID + "-" + tc.name,
+				imageID:      fmt.Sprintf("image-%d", i%2),
+				zoneID:       zoneID,
+				status:       tc.status,
+				fromPool:     i%2 == 0,
+				createTaskID: "create-" + tc.name,
+				deletedAt:    deletedAt,
+			}
+			values = append(values, disk.structValue())
+			if zoneID == "zone-a" {
+				expected = append(expected, BaseDiskForCheck{
+					ID:           disk.id,
+					ZoneID:       zoneID,
+					Status:       tc.name,
+					CreateTaskID: disk.createTaskID,
+					DeletedAt:    deletedAt,
+				})
+			}
+		}
+	}
+
+	// Seed persisted states directly, without lifecycle transitions or pool configs.
+	res, err := db.ExecuteRW(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $base_disks as List<%v>;
+
+		upsert into base_disks
+		select * from AS_TABLE($base_disks)
+	`, storage.(*storageYDB).tablesPath, baseDiskStructTypeString()),
+		persistence.ValueParam("$base_disks", persistence.ListValue(values...)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, res.Close())
+
+	t.Run("all states in selected cell", func(t *testing.T) {
+		disks, err := storage.ListBaseDisksForCheck(ctx, "zone-a")
+		require.NoError(t, err)
+		for i := range disks {
+			disks[i].DeletedAt = disks[i].DeletedAt.UTC()
+		}
+		require.ElementsMatch(t, expected, disks)
+	})
+	t.Run("empty cell", func(t *testing.T) {
+		disks, err := storage.ListBaseDisksForCheck(ctx, "zone-empty")
+		require.NoError(t, err)
+		require.Empty(t, disks)
+	})
+	t.Run("cancelled read", func(t *testing.T) {
+		cancelledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		disks, err := storage.ListBaseDisksForCheck(cancelledCtx, "zone-a")
+		require.Error(t, err)
+		require.Nil(t, disks)
+	})
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 // Reproduce the persisted idle candidate becoming busy before retirement in
 // https://github.com/ydb-platform/nbs/issues/6684. Use sequential storage calls
 // to force the interleaving without relying on goroutine scheduling or sleeps.
