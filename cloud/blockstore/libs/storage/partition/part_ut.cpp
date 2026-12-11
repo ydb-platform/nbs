@@ -6855,7 +6855,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             auto config = DefaultConfig();
             config.SetHDDCompactionType(NProto::CT_LOAD);
             config.SetHDDMaxBlobsPerRange(1000);
-            config.SetMaxBlobsPerRangeInTidyUpMode(featureEnabled ? 1 : 0);
+            config.SetAllowTidyUpPartitionMode(featureEnabled);
             config.SetCompactionGarbageThreshold(1000);
             config.SetCompactionRangeGarbageThreshold(1000);
             auto runtime = PrepareTestActorRuntime(config);
@@ -6920,7 +6920,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         auto config = DefaultConfig();
         config.SetHDDCompactionType(NProto::CT_LOAD);
         config.SetHDDMaxBlobsPerRange(1000);
-        config.SetMaxBlobsPerRangeInTidyUpMode(1);
+        config.SetAllowTidyUpPartitionMode(true);
         config.SetCompactionGarbageThreshold(1000);
         config.SetCompactionRangeGarbageThreshold(1000);
         auto runtime = PrepareTestActorRuntime(config);
@@ -6967,7 +6967,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
     Y_UNIT_TEST(ShouldDisableTidyUpWithTrimInFlight)
     {
         auto config = DefaultConfig();
-        config.SetMaxBlobsPerRangeInTidyUpMode(1);
+        config.SetAllowTidyUpPartitionMode(true);
         config.SetFreshChannelWriteRequestsEnabled(true);
         auto runtime = PrepareTestActorRuntime(
             config, 1024, {}, {}, {}, EStorageAccessMode::Default, {});
@@ -7031,7 +7031,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
             config.SetCleanupThreshold(1000);
             config.SetCollectGarbageThreshold(1000);
             config.SetHDDCompactionType(NProto::CT_LOAD);
-            config.SetMaxBlobsPerRangeInTidyUpMode(1);
+            config.SetAllowTidyUpPartitionMode(true);
             config.SetHDDMaxBlobsPerRange(1000);
             config.SetCompactionGarbageThreshold(1000);
             config.SetCompactionRangeGarbageThreshold(1000);
@@ -7115,65 +7115,85 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         }
     }
 
-    Y_UNIT_TEST(ShouldRespectMaxBlobsPerRangeInTidyUpMode)
+    Y_UNIT_TEST(ShouldRespectMaxBlobsPerUnitInTidyUpMode)
     {
-        for (const auto compactionType: {NProto::CT_DEFAULT, NProto::CT_LOAD}) {
-            for (const ui32 maxBlobs: {0u, 1u, 2u})
-            {
-                auto config = DefaultConfig();
-                config.SetWriteBlobThreshold(1);
-                config.SetIncrementalCompactionEnabled(true);
-                config.SetMaxSkippedBlobsDuringCompactionHDD(0);
-                config.SetTargetCompactionBytesPerOp(DefaultBlockSize);
-                config.SetHDDMaxBlobsPerRange(1000);
-                config.SetCompactionGarbageThreshold(1000);
-                config.SetCompactionRangeGarbageThreshold(1000);
-                config.SetHDDCompactionType(compactionType);
-                config.SetMaxBlobsPerRangeInTidyUpMode(maxBlobs);
-                auto runtime = PrepareTestActorRuntime(config, 1024, {}, {}, {},
-                                                       EStorageAccessMode::Default,
-                                                       {});
-                TPartitionClient partition(*runtime);
-                partition.WaitReady();
-                partition.WriteBlocks(0, 1);
-                partition.Flush();
-                partition.WriteBlocks(1, 2);
-                partition.Flush();
-                const auto before = partition.StatPartition();
-                UNIT_ASSERT_VALUES_EQUAL(2,
-                    before->Record.GetStats().GetMixedBlobsCount() +
-                    before->Record.GetStats().GetMergedBlobsCount());
-                bool completed = false;
-                ui32 compactions = 0;
-                runtime->SetEventFilter(
-                    [&](auto&, auto& event)
+        for (const auto mediaKind: {NCloud::NProto::STORAGE_MEDIA_SSD,
+                                   NCloud::NProto::STORAGE_MEDIA_HDD})
+        {
+            for (const ui32 allocationUnits: {1u, 2u}) {
+                for (const auto compactionType: {NProto::CT_DEFAULT, NProto::CT_LOAD}) {
+                    for (const ui32 maxBlobs: {0u, 1u, 2u})
                     {
-                        if (event->GetTypeRewrite() ==
-                            TEvPartitionPrivate::EvCompactionRequest)
-                        {
-                            UNIT_ASSERT(
-                                event->template Get<TEvPartitionPrivate::TEvCompactionRequest>()->Mode ==
-                                    TEvPartitionPrivate::BlobCountCompaction);
-                            ++compactions;
-                        }
-                        if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                            event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted)
-                        {
-                            completed = true;
-                        }
-                        return false;
-                    });
-                partition.RebootTablet();
-                partition.SendToPipe(
-                    std::make_unique<TEvPartition::TEvSetTidyUpPartitionMode>(true));
-                runtime->DispatchEvents({}, TDuration::Seconds(1));
-                UNIT_ASSERT_VALUES_EQUAL(maxBlobs != 0, completed);
-                const auto after = partition.StatPartition();
-                UNIT_ASSERT_VALUES_EQUAL(maxBlobs == 1 ? 1 : 2,
-                    after->Record.GetStats().GetMixedBlobsCount() +
-                    after->Record.GetStats().GetMergedBlobsCount());
-                UNIT_ASSERT_VALUES_EQUAL(maxBlobs == 1,
-                                         compactions != 0);
+                        auto config = DefaultConfig();
+                        config.SetWriteBlobThreshold(1);
+                        config.SetWriteBlobThresholdSSD(1);
+                        config.SetIncrementalCompactionEnabled(true);
+                        config.SetMaxSkippedBlobsDuringCompactionHDD(0);
+                        config.SetMaxSkippedBlobsDuringCompaction(0);
+                        config.SetTargetCompactionBytesPerOp(DefaultBlockSize);
+                        config.SetHDDMaxBlobsPerRange(1000);
+                        config.SetSSDMaxBlobsPerRange(1000);
+                        config.SetCompactionGarbageThreshold(1000);
+                        config.SetCompactionRangeGarbageThreshold(1000);
+                        config.SetHDDCompactionType(compactionType);
+                        config.SetSSDCompactionType(compactionType);
+                        config.SetAllowTidyUpPartitionMode(true);
+                        const bool isSSD =
+                            mediaKind == NCloud::NProto::STORAGE_MEDIA_SSD;
+                        config.SetHDDMaxBlobsPerUnitInTidyUpMode(
+                            isSSD ? 1000 : maxBlobs);
+                        config.SetSSDMaxBlobsPerUnitInTidyUpMode(
+                            isSSD ? maxBlobs : 1000);
+                        config.SetAllocationUnitHDD(1);
+                        config.SetAllocationUnitSSD(1);
+                        auto runtime = PrepareTestActorRuntime(
+                            config,
+                            allocationUnits * 1_GB / DefaultBlockSize,
+                            {},
+                            {.MediaKind = mediaKind});
+                        TPartitionClient partition(*runtime);
+                        partition.WaitReady();
+                        partition.WriteBlocks(0, 1);
+                        partition.Flush();
+                        partition.WriteBlocks(1, 2);
+                        partition.Flush();
+                        const auto before = partition.StatPartition();
+                        UNIT_ASSERT_VALUES_EQUAL(2,
+                            before->Record.GetStats().GetMixedBlobsCount() +
+                            before->Record.GetStats().GetMergedBlobsCount());
+                        bool completed = false;
+                        ui32 compactions = 0;
+                        runtime->SetEventFilter(
+                            [&](auto&, auto& event)
+                            {
+                                if (event->GetTypeRewrite() ==
+                                    TEvPartitionPrivate::EvCompactionRequest)
+                                {
+                                    UNIT_ASSERT(
+                                        event->template Get<TEvPartitionPrivate::TEvCompactionRequest>()->Mode ==
+                                            TEvPartitionPrivate::BlobCountCompaction);
+                                    ++compactions;
+                                }
+                                if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
+                                    event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted)
+                                {
+                                    completed = true;
+                                }
+                                return false;
+                            });
+                        partition.RebootTablet();
+                        partition.SendToPipe(
+                            std::make_unique<TEvPartition::TEvSetTidyUpPartitionMode>(true));
+                        runtime->DispatchEvents({}, TDuration::Seconds(1));
+                        UNIT_ASSERT_VALUES_EQUAL(true, completed);
+                        const auto after = partition.StatPartition();
+                        UNIT_ASSERT_VALUES_EQUAL((maxBlobs <= 1 && allocationUnits == 1) ? 1 : 2,
+                            after->Record.GetStats().GetMixedBlobsCount() +
+                            after->Record.GetStats().GetMergedBlobsCount());
+                        UNIT_ASSERT_VALUES_EQUAL((maxBlobs <= 1 && allocationUnits == 1),
+                                                 compactions != 0);
+                    }
+                }
             }
         }
     }
@@ -7189,7 +7209,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         config.SetHDDMaxBlobsPerRange(1000);
         config.SetCompactionGarbageThreshold(1000);
         config.SetCompactionRangeGarbageThreshold(1000);
-        config.SetMaxBlobsPerRangeInTidyUpMode(1);
+        config.SetAllowTidyUpPartitionMode(true);
         auto runtime = PrepareTestActorRuntime(
             config, 1024, {}, {}, {}, EStorageAccessMode::Default, {});
         TPartitionClient partition(*runtime);
@@ -7228,7 +7248,7 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
     {
         for (const bool enabled: {false, true}) {
             auto config = DefaultConfig();
-            config.SetMaxBlobsPerRangeInTidyUpMode(enabled ? 1 : 0);
+            config.SetAllowTidyUpPartitionMode(enabled);
             auto runtime = PrepareTestActorRuntime(
                 config, 1024, {}, {}, {}, EStorageAccessMode::Default, {});
             ui32 gcReports = 0;
