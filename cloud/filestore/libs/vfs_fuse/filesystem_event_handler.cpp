@@ -60,7 +60,7 @@ public:
 
     void OnDisconnect(ui64 sourceId) override
     {
-        STORAGE_DEBUG(
+        STORAGE_INFO(
             "[f:%s] FileSystemEvent transport disconnected: %lu",
             FileSystemId.Quote().c_str(),
             sourceId);
