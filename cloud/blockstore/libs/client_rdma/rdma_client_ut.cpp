@@ -88,6 +88,39 @@ struct TManualTaskQueue: public ITaskQueue
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TTestShuttle: public NLWTrace::IShuttle
+{
+    TTestShuttle()
+        : IShuttle(0, 0)
+    {}
+
+    bool DoAddProbe(NLWTrace::TProbe*, const NLWTrace::TParams&, ui64) override
+    {
+        return true;
+    }
+
+    void DoEndOfTrack() override
+    {}
+
+    void DoDrop() override
+    {}
+
+    void DoSerialize(NLWTrace::TShuttleTrace&) override
+    {}
+
+    bool DoFork(NLWTrace::TShuttlePtr&) override
+    {
+        return false;
+    }
+
+    bool DoJoin(const NLWTrace::TShuttlePtr&) override
+    {
+        return true;
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 struct TTestClientEndpoint: public NRdma::IClientEndpoint
 {
     using TReadBlocksRequestCallback =
@@ -136,6 +169,8 @@ struct TTestClientEndpoint: public NRdma::IClientEndpoint
         switch (result.MsgId) {
             case TBlockStoreProtocol::ReadBlocksRequest: {
                 NProto::TReadBlocksResponse response;
+                response.MutableHeaders()->MutableTrace()->SetRequestStartTime(
+                    1);
 
                 using TProto = NProto::TReadBlocksRequest;
                 auto* request = static_cast<TProto*>(result.Proto.get());
@@ -530,6 +565,49 @@ Y_UNIT_TEST_SUITE(TRdmaClientTest)
         taskQueue->RunAll();
 
         UNIT_ASSERT(future.HasValue());
+    }
+
+    Y_UNIT_TEST(ShouldReadIntoSglistLargerThanData)
+    {
+        TTestEnv env;
+        auto endpoint = env.CreateDataEndpoint();
+
+        TString buffer(2 * DefaultBlockSize, 0);
+        auto request = std::make_shared<NProto::TReadBlocksLocalRequest>();
+        request->SetBlocksCount(1);
+        request->SetBlockSize(DefaultBlockSize);
+        request->Sglist = TGuardedSgList({{buffer.data(), buffer.size()}});
+
+        auto future = endpoint->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            std::move(request));
+
+        UNIT_ASSERT(future.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            future.GetValue().GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            TString(DefaultBlockSize, 'r') + TString(DefaultBlockSize, 0),
+            buffer);
+    }
+
+    Y_UNIT_TEST(ShouldNotReturnServerTraceInReadResponse)
+    {
+        TTestEnv env;
+        auto endpoint = env.CreateDataEndpoint();
+
+        auto callContext = MakeIntrusive<TCallContext>();
+        callContext->LWOrbit.AddShuttle(MakeIntrusive<TTestShuttle>());
+
+        TVector<TString> blocks;
+        auto future = endpoint->ReadBlocksLocal(
+            callContext,
+            MakeReadRequest(0, 1, blocks));
+
+        UNIT_ASSERT(future.HasValue());
+        const auto& response = future.GetValue();
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, response.GetError().GetCode());
+        UNIT_ASSERT(!response.GetHeaders().HasTrace());
     }
 }
 
