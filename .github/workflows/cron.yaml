@@ -1,0 +1,56 @@
+name: Cron
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      resume_from:
+        description: 'First minute to check as a Unix timestamp, used when restarting'
+        type: string
+        required: false
+
+concurrency:
+  group: manual-scheduler
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: http.version
+  GIT_CONFIG_VALUE_0: HTTP/1.1
+
+jobs:
+  scheduler:
+    runs-on: [self-hosted, runner_light]
+    timeout-minutes: 1460
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: '.github'
+      - name: Disable sparse checkout (workaround for actions/checkout/issues/2249)
+        if: ${{ always() }}
+        run: git config core.sparseCheckout false
+        continue-on-error: true
+      - name: Set up gh cli
+        uses: ./.github/actions/gh_cli
+      - name: Install cron dependencies
+        run: python3 -m pip install -r .github/scripts/requirements.txt
+      - name: Dispatch scheduled workflows for 24 hours
+        id: cron
+        run: |
+          export PYTHONPATH="$PYTHONPATH:$GITHUB_WORKSPACE/.github"
+          python3 -m scripts.cron
+        env:
+          GH_TOKEN: ${{ secrets.GH_PERSONAL_ACCESS_TOKEN }}
+          RESUME_FROM: ${{ inputs.resume_from }}
+      - name: Restart scheduler
+        run: |
+          gh workflow run cron.yaml --repo "$GITHUB_REPOSITORY" \
+              --ref main --raw-field "resume_from=$RESUME_FROM"
+        env:
+          GH_TOKEN: ${{ secrets.GH_PERSONAL_ACCESS_TOKEN }}
+          RESUME_FROM: ${{ steps.cron.outputs.resume_from }}

@@ -1,10 +1,25 @@
 name: Nightly rebuild of all index files
-
+run-name: |
+  ${{ github.event_name == 'schedule'
+      && 'Nightly rebuild of all index files (schedule)'
+      || (
+            inputs.comment != ''
+            && format('Nightly rebuild of all index files (manual) (comment: {0})', inputs.comment)
+            || 'Nightly rebuild of all index files (manual)'
+          )
+    }}
+## schedule ## 17 5 * * * ##
 on:
   schedule:
     - cron: "17 5 * * *"
       timezone: "Europe/Amsterdam"
   workflow_dispatch:
+    inputs:
+      comment:
+        description: 'Comment'
+        type: string
+        required: false
+        default: ""
   workflow_call:
 
 permissions:
