@@ -119,7 +119,8 @@ void TPartitionActor::EnqueueTrimFreshLogIfNeeded(const TActorContext& ctx)
     if (ChooseTrimFreshLogKind(ctx, SharedState->GetFreshTrimSnapshot()) ==
         ETrimFreshLogKind::None)
     {
-        // not ready
+        // Nothing left to trim.
+        ReportNothingToTrimFreshLog();
         return;
     }
 
@@ -364,6 +365,7 @@ void TPartitionActor::HandleTrimFreshLogCompleted(
     UpdateCPUUsageStat(ctx.Now(), msg->ExecCycles);
 
     EnqueueTrimFreshLogIfNeeded(ctx);
+    ProcessTidyUp(ctx);
 
     ui64 time = CyclesToDurationSafe(msg->TotalCycles).MicroSeconds();
     PartCounters->RequestCounters.TrimFreshLog.AddRequest(time);
