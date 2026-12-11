@@ -798,17 +798,16 @@ void TBootstrapYdb::InitKikimrService()
         .ServerConfig = StartupBlockstoreConfig->GetServerConfig(),
         .EndpointConfig = StartupBlockstoreConfig->GetEndpointConfig(),
         .DiagnosticsConfig = StartupBlockstoreConfig->GetDiagnosticsConfig(),
+        .LatencySliConfig = StartupBlockstoreConfig->GetLatencySliConfig(),
         .DiskAgentConfig = StartupBlockstoreConfig->GetDiskAgentConfig(),
         .RdmaConfig = StartupBlockstoreConfig->GetRdmaConfig(),
         .CellsConfig = StartupBlockstoreConfig->GetCellsConfig(),
         .SpdkEnvConfig = StartupBlockstoreConfig->GetSpdkEnvConfig(),
         .DiscoveryConfig = StartupBlockstoreConfig->GetDiscoveryServiceConfig(),
-        .UseNonreplicatedRdmaActor =
-            StartupBlockstoreConfig->GetStorageConfig()
-                ->GetUseNonreplicatedRdmaActor(),
-        .InactiveClientsTimeout =
-            StartupBlockstoreConfig->GetStorageConfig()
-                ->GetInactiveClientsTimeout(),
+        .UseNonreplicatedRdmaActor = StartupBlockstoreConfig->GetStorageConfig()
+                                         ->GetUseNonreplicatedRdmaActor(),
+        .InactiveClientsTimeout = StartupBlockstoreConfig->GetStorageConfig()
+                                      ->GetInactiveClientsTimeout(),
     });
 
     if (ConfigInitializer->GetDynamicYamlConfigurationStaticallyEnabled()) {
@@ -849,8 +848,9 @@ void TBootstrapYdb::InitKikimrService()
     VolumeStats = CreateVolumeStats(
         monitoring,
         StartupBlockstoreConfig->GetDiagnosticsConfig(),
-        StartupBlockstoreConfig->GetStorageConfig()->GetInactiveClientsTimeout(),
-        EVolumeStatsType::EServerStats,
+        StartupBlockstoreConfig->GetLatencySliConfig(),
+        StartupBlockstoreConfig->GetStorageConfig()
+            ->GetInactiveClientsTimeout(), EVolumeStatsType::EServerStats,
         Timer);
 
     ClientPercentiles = CreateClientPercentileCalculator(logging);

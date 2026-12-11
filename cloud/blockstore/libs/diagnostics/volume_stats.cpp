@@ -1,5 +1,7 @@
 #include "volume_stats.h"
 
+#include "latency_sli.h"
+
 #include "config.h"
 #include "stats_helpers.h"
 #include "user_counter.h"
@@ -262,6 +264,8 @@ private:
     const TRealInstanceId RealInstanceId;
 
     TRequestCounters RequestCounters;
+    std::unique_ptr<TLatencySliCounters> LatencySli;
+    TDynamicCountersPtr LatencyCountersFolder;
     TDynamicCounters::TCounterPtr HasDowntimeCounter;
     TVolumeSufferCounters VolumeSufferCounters;
 
@@ -340,6 +344,11 @@ public:
               executionTimeSizeClasses))
         , AvailabilityLastUpdateTime(VolumeBase->Timer->Now())
     {}
+
+    TLatencySliCounters* GetLatencySli() const override
+    {
+        return LatencySli.get();
+    }
 
     bool IsPinned() const noexcept
     {
@@ -642,6 +651,7 @@ private:
     const IMonitoringServicePtr Monitoring;
     const TDuration InactiveClientsTimeout;
     const TDiagnosticsConfigPtr DiagnosticsConfig;
+    const TLatencySliConfigPtr LatencySliConfig;
     const EVolumeStatsType Type;
     const ITimerPtr Timer;
     const THashSet<TString> CloudIdsWithStrictSLA;
@@ -652,14 +662,14 @@ private:
     TDynamicCountersPtr Counters;
     // Separate, narrow counters tree (component=sli_volume) for the
     // cumulative availability counters (ObservedSeconds/AvailableSeconds/
-    // HealthySeconds) only. The main per-volume tree (component=
-    // server_volume / client_volume) also carries ~200-280 other per-volume
-    // perf counters, so scraping the whole subtree just to reach our ~3
-    // sensors is wasteful; this sibling group lets a monitoring agent pull
+    // HealthySeconds) and latency SLI counters. The main per-volume tree
+    // (component=server_volume / client_volume) carries ~200-280 other
+    // per-volume perf counters. Scraping the whole subtree just to reach the
+    // SLI sensors is wasteful; this sibling group lets a monitoring agent pull
     // only these specific counters. Populated for both EServerStats and
     // EClientStats in InitCounters; see RegisterInstance() for the per-volume
     // subgroup layout.
-    TDynamicCountersPtr AvailabilityCounters;
+    TDynamicCountersPtr SliCounters;
     std::shared_ptr<NUserCounter::IUserCounterSupplier> UserCounters;
     std::unique_ptr<TSufferCounters> SufferCounters;
     std::unique_ptr<TSufferCounters> SmoothSufferCounters;
@@ -679,28 +689,30 @@ private:
     TDynamicCounters::TCounterPtr TotalDownDisksCounter;
 
 public:
-    TVolumeStats(
-            IMonitoringServicePtr monitoring,
-            TDuration inactiveClientsTimeout,
-            TDiagnosticsConfigPtr diagnosticsConfig,
-            EVolumeStatsType type,
-            ITimerPtr timer)
+    TVolumeStats(IMonitoringServicePtr monitoring,
+                 TDuration inactiveClientsTimeout,
+                 TDiagnosticsConfigPtr diagnosticsConfig,
+                 TLatencySliConfigPtr latencySliConfig, EVolumeStatsType type,
+                 ITimerPtr timer)
         : Monitoring(std::move(monitoring))
         , InactiveClientsTimeout(inactiveClientsTimeout)
         , DiagnosticsConfig(std::move(diagnosticsConfig))
+        , LatencySliConfig(std::move(latencySliConfig))
         , Type(type)
         , Timer(std::move(timer))
-        , CloudIdsWithStrictSLA([] (const TVector<TString>& v) {
-            return THashSet<TString>(v.begin(), v.end());
-        }(DiagnosticsConfig->GetCloudIdsWithStrictSLA()))
+        , CloudIdsWithStrictSLA(
+              [](const TVector<TString>& v)
+              {
+                  return THashSet<TString>(v.begin(), v.end());
+              }(DiagnosticsConfig->GetCloudIdsWithStrictSLA()))
         , UserCounters(CreateUserCounterSupplier())
     {}
 
     // Not thread-safe
-    bool MountVolumeImpl(
-        NProto::TVolume volume,
-        const TRealInstanceId& realInstanceId,
-        size_t pinCountForNewInstance)
+    bool MountVolumeImpl(NProto::TVolume volume,
+                         const TRealInstanceId& realInstanceId,
+                         size_t pinCountForNewInstance,
+                         TDynamicCountersPtr latencyCountersFolder = {})
     {
         bool inserted = false;
 
@@ -718,7 +730,8 @@ public:
         auto volumeInfoIt = infos.find(realInstanceId);
         if (volumeInfoIt == infos.end()) {
             auto volumeInfo =
-                RegisterInstance(volumeIt->second.VolumeBase, realInstanceId);
+                RegisterInstance(volumeIt->second.VolumeBase, realInstanceId,
+                                 std::move(latencyCountersFolder));
             volumeInfoIt = infos.emplace(realInstanceId, volumeInfo).first;
             inserted = true;
             volumeInfoIt->second->PinCount = pinCountForNewInstance;
@@ -808,7 +821,19 @@ public:
 
         for (const auto& item: holder.VolumeInfos) {
             TVolumeInfo& info = *item.second;
-            MountVolumeImpl(volumeConfig, info.RealInstanceId, info.PinCount);
+            if (info.LatencyCountersFolder) {
+                // Availability starts a new series on remount. Only latency
+                // groups must stay reachable by operations already in flight.
+                const auto oldType = info.LatencyCountersFolder->GetSubgroup(
+                    "type",
+                    MediaKindToComputeType(
+                        info.VolumeBase->Volume.GetStorageMediaKind()));
+                oldType->RemoveCounter("ObservedSeconds");
+                oldType->RemoveCounter("AvailableSeconds");
+                oldType->RemoveCounter("HealthySeconds");
+            }
+            MountVolumeImpl(volumeConfig, info.RealInstanceId, info.PinCount,
+                            info.LatencyCountersFolder);
 
             Volumes.at(volumeConfig.GetDiskId())
                 .VolumeInfos.at(info.RealInstanceId)
@@ -1268,9 +1293,9 @@ private:
             .VolumeInfos = {}};
     }
 
-    TVolumeInfoPtr RegisterInstance(
-        TVolumeBasePtr volumeBase,
-        const TRealInstanceId& realInstanceId)
+    TVolumeInfoPtr RegisterInstance(TVolumeBasePtr volumeBase,
+                                    const TRealInstanceId& realInstanceId,
+                                    TDynamicCountersPtr previousLatencyFolder)
     {
         auto info = std::make_shared<TVolumeInfo>(
             volumeBase,
@@ -1305,29 +1330,42 @@ private:
             volumeBase->PerfCalc);
         info->CountersGroup = countersGroup;
 
-        // Register the cumulative counters in the narrow component=sli_volume
-        // tree (see AvailabilityCounters comment).
+        // Register latency and availability counters in the narrow
+        // component=sli_volume tree (see SliCounters comment).
         // "type" uses MediaKindToComputeType (not MediaKindToStatsString, the
         // convention used by the DownDisks aggregate below) to produce the
         // same disk-type spelling ("network-ssd", ...) this helper already
         // produces elsewhere in the codebase.
         // All per-instance trees are rebuilt when a remount changes any label
         // used in their subgroup chains.
-        auto availabilityCountersGroup =
-            AvailabilityCounters
-                ->GetSubgroup("volume", volumeConfig.GetDiskId())
+        auto sliCloud =
+            SliCounters->GetSubgroup("volume", volumeConfig.GetDiskId())
                 ->GetSubgroup("instance", realInstanceId.GetRealInstanceId())
-                ->GetSubgroup("cloud", volumeConfig.GetCloudId())
-                ->GetSubgroup("folder", volumeConfig.GetFolderId())
-                ->GetSubgroup(
-                    "type",
-                    MediaKindToComputeType(volumeConfig.GetStorageMediaKind()));
+                ->GetSubgroup("cloud", volumeConfig.GetCloudId());
+        if (previousLatencyFolder) {
+            sliCloud->RegisterSubgroup("folder", volumeConfig.GetFolderId(),
+                                       std::move(previousLatencyFolder));
+        }
+        auto sliFolder =
+            sliCloud->GetSubgroup("folder", volumeConfig.GetFolderId());
+        const auto type =
+            MediaKindToComputeType(volumeConfig.GetStorageMediaKind());
+        auto sliCountersGroup = sliFolder->GetSubgroup("type", type);
+
+        const auto& table =
+            LatencySliConfig->GetTable(volumeConfig.GetStorageMediaKind());
+        if (table->GetEnabled() && Type == EVolumeStatsType::EServerStats) {
+            info->LatencyCountersFolder = std::move(sliFolder);
+            info->LatencySli =
+                std::make_unique<TLatencySliCounters>(table, sliCountersGroup);
+        }
+
         info->ObservedSecondsCounter =
-            availabilityCountersGroup->GetCounter("ObservedSeconds", true);
+            sliCountersGroup->GetCounter("ObservedSeconds", true);
         info->AvailableSecondsCounter =
-            availabilityCountersGroup->GetCounter("AvailableSeconds", true);
+            sliCountersGroup->GetCounter("AvailableSeconds", true);
         info->HealthySecondsCounter =
-            availabilityCountersGroup->GetCounter("HealthySeconds", true);
+            sliCountersGroup->GetCounter("HealthySeconds", true);
 
         auto reportZeroBlocksMetrics =
             !DiagnosticsConfig
@@ -1357,7 +1395,7 @@ private:
         Counters->GetSubgroup("volume", volumeBase->Volume.GetDiskId())->
             RemoveSubgroup("instance", realInstanceId.GetRealInstanceId());
 
-        AvailabilityCounters
+        SliCounters
             ->GetSubgroup("volume", volumeBase->Volume.GetDiskId())
             ->RemoveSubgroup("instance", realInstanceId.GetRealInstanceId());
 
@@ -1377,7 +1415,7 @@ private:
 
         Counters->RemoveSubgroup("volume", volumeBase->Volume.GetDiskId());
 
-        AvailabilityCounters->RemoveSubgroup(
+        SliCounters->RemoveSubgroup(
             "volume",
             volumeBase->Volume.GetDiskId());
     }
@@ -1421,7 +1459,7 @@ private:
                     ++mk;
                 }
 
-                AvailabilityCounters = Counters
+                SliCounters = Counters
                     ->GetSubgroup("component", "sli_volume")
                     ->GetSubgroup("host", "cluster");
 
@@ -1429,7 +1467,7 @@ private:
                 break;
             }
             case EVolumeStatsType::EClientStats: {
-                AvailabilityCounters = Counters
+                SliCounters = Counters
                     ->GetSubgroup("component", "sli_volume")
                     ->GetSubgroup("host", "cluster");
 
@@ -1565,12 +1603,21 @@ IVolumeStatsPtr CreateVolumeStats(
     EVolumeStatsType type,
     ITimerPtr timer)
 {
-    Y_DEBUG_ABORT_UNLESS(diagnosticsConfig);
+    return CreateVolumeStats(std::move(monitoring),
+                             std::move(diagnosticsConfig),
+                             std::make_shared<const TLatencySliConfig>(),
+                             inactiveClientsTimeout, type, std::move(timer));
+}
+
+IVolumeStatsPtr CreateVolumeStats(
+    IMonitoringServicePtr monitoring, TDiagnosticsConfigPtr diagnosticsConfig,
+    TLatencySliConfigPtr latencySliConfig, TDuration inactiveClientsTimeout,
+    EVolumeStatsType type, ITimerPtr timer)
+{
+    Y_DEBUG_ABORT_UNLESS(diagnosticsConfig && latencySliConfig);
     return std::make_shared<TVolumeStats>(
-        std::move(monitoring),
-        inactiveClientsTimeout,
-        std::move(diagnosticsConfig),
-        type,
+        std::move(monitoring), inactiveClientsTimeout,
+        std::move(diagnosticsConfig), std::move(latencySliConfig), type,
         std::move(timer));
 }
 
@@ -1580,13 +1627,9 @@ IVolumeStatsPtr CreateVolumeStats(
     EVolumeStatsType type,
     ITimerPtr timer)
 {
-    NProto::TDiagnosticsConfig diagnosticsConfig;
-    return std::make_shared<TVolumeStats>(
-        std::move(monitoring),
-        inactiveClientsTimeout,
-        std::make_shared<TDiagnosticsConfig>(diagnosticsConfig),
-        type,
-        std::move(timer));
+    return CreateVolumeStats(std::move(monitoring),
+                             std::make_shared<TDiagnosticsConfig>(),
+                             inactiveClientsTimeout, type, std::move(timer));
 }
 
 

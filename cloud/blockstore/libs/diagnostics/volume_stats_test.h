@@ -44,6 +44,8 @@ class TTestVolumeInfo final
 public:
     NProto::TVolume Volume;
 
+    TLatencySliCounters* GetLatencySli() const override;
+
     const NProto::TVolume& GetInfo() const override
     {
         return Volume;
@@ -151,6 +153,15 @@ public:
         Y_UNUSED(sizeHist);
     }
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+template <typename TRequestProcessingPolicy>
+TLatencySliCounters*
+TTestVolumeInfo<TRequestProcessingPolicy>::GetLatencySli() const
+{
+    return nullptr;
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
