@@ -30,15 +30,18 @@ message TransferVolumeViaLinkTaskState {
     types.Disk DstDisk = 6;
     bool LinkCreationStarted = 7;
     bool TargetFinalized = 8;
-    string IncrementalCleanupTaskId = 9;
+    // Current cleanup child: release the source base slot, then remove the
+    // source disk from incremental mapping. Only one runs at a time.
+    string CleanupTaskId = 9;
     string ErrorMessage = 10;
     bool DiskLocked = 11;
     bool LockReleased = 12;
     // Keep the original error until rollback and lock release commit.
     bool FailurePending = 13;
+    // All cleanup required by the terminal path has finished.
     bool CleanupDone = 14;
     bool RecoveryRequired = 15;
-    uint64 IncrementalCleanupAttempt = 16;
+    uint64 CleanupAttempt = 16;
     // Source geometry captured before target creation.
     uint32 BlockSize = 17;
     uint64 BlocksCount = 18;
@@ -48,4 +51,6 @@ message TransferVolumeViaLinkTaskState {
     // Only same-cell targets inherit the source base and checkpoint.
     string SourceBaseDiskId = 21;
     string SourceBaseDiskCheckpointId = 22;
+    // A cross-cell standalone follower no longer needs the source base slot.
+    bool SourceBaseDiskSlotReleased = 23;
 }

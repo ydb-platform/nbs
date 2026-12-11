@@ -68,6 +68,9 @@ func (e *transferTargetTest) restart(t *testing.T, state []byte) {
 	task := &transferVolumeViaLinkTask{
 		nbsFactory:   e.factory,
 		cellSelector: e.task.cellSelector,
+		storage:      e.task.storage,
+		scheduler:    e.task.scheduler,
+		poolService:  e.task.poolService,
 	}
 	require.NoError(t, task.Load(request, state))
 	e.task = task
