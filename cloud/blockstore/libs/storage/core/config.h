@@ -142,8 +142,7 @@ using TPoolKindToMediaKindMapping =
 // Control defaults are initialized from proto values or compiled defaults for
 // absent fields.
 // Registration is limited to one board per set and one set per board.
-// TStorageConfig copies and Merge results reuse their source's controls,
-// with existing defaults preserved.
+// TStorageConfig copies reuse their source's controls and preserve defaults.
 class TStorageConfigControls
 {
 public:
