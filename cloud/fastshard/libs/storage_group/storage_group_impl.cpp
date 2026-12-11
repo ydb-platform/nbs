@@ -104,7 +104,14 @@ void RenewSessionsLoop(TFastShardContext& ctx, TGroupState& state)
 
 void PushLowWatermarkLoop(TFastShardContext& ctx, TGroupState& state)
 {
-    const ui64 watermark = state.LowWatermarkLsn.get();
+    const ui64 confirmed = state.ConfirmedLsn.get();
+    const ui64 prev = state.InflightTracker.GetLowestInflightPrevLsn();
+
+    ui64 watermark = confirmed;
+    if (prev != 0) {
+        watermark = Min(confirmed, prev);
+    }
+
     if (watermark <= state.LowWatermarkPushed) {
         return;
     }

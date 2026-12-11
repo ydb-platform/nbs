@@ -24,6 +24,7 @@
 #include <silk/fibers/future.h>
 #include <silk/util/logger.h>
 
+#include <atomic>
 #include <memory>
 
 #include <sched.h>
@@ -202,44 +203,52 @@ struct TNullStorageNode final: IStorageNode
 
 struct TBench
 {
-    const TOptions* Options = nullptr;
-    IStorageGroup* Group = nullptr;
-    benchmark::State* State = nullptr;
-    ui32 IoDepth = 0;
-    ui64 RequestsPerFiber = 0;
-    bool Write = false;
+    benchmark::State& State;
+
+    const IStorageGroupPtr Group;
+    const TOptions Options;
+    const ui32 IoDepth;
+    const bool Write;
+
+    std::atomic<ui64> LastLsn = 1;
 };
 
-int ReadFiberMain(TBench* bench) noexcept
+struct TFiberParams
 {
+    TBench* Bench;
+};
+
+int ReadFiberMain(TFiberParams* params) noexcept
+{
+    auto& bench = *params->Bench;
+
     const TVector<TPageGroupRef> ref{
         {
             .FirstPageNo = 0,
-            .PageCount = bench->Options->PageCount
+            .PageCount = bench.Options.PageCount
         }};
 
     TVector<TPageGroup> pages;
-    for (ui64 i = 0; i < bench->RequestsPerFiber; ++i) {
-        const auto error = bench->Group->ReadPages({}, ref, &pages);
+    for (ui64 i = 0; i < bench.Options.RequestsPerFiber; ++i) {
+        const auto error = bench.Group->ReadPages({}, ref, &pages);
         Y_ABORT_UNLESS(!HasError(error), "%s", FormatError(error).c_str());
     }
 
     return 0;
 }
 
-int WriteFiberMain(TBench* bench) noexcept
+int WriteFiberMain(TFiberParams* params) noexcept
 {
-    const auto& options = *bench->Options;
+    auto& bench = *params->Bench;
 
     TBuffer page;
-    page.Fill('x', options.PageSize);
+    page.Fill('x', bench.Options.PageSize);
     TVector<TPageGroup> record(1);
-    record[0].Content.assign(options.PageCount, page);
+    record[0].Content.assign(bench.Options.PageCount, page);
 
-    ui64 lsn = 1;
-    for (ui64 i = 0; i < bench->RequestsPerFiber; ++i) {
-        ++lsn;
-        const auto error = bench->Group->WriteLogRecord(
+    for (ui64 i = 0; i < bench.Options.RequestsPerFiber; ++i) {
+        const ui64 lsn = ++bench.LastLsn;
+        const auto error = bench.Group->WriteLogRecord(
             {},
             record,
             {
@@ -252,21 +261,23 @@ int WriteFiberMain(TBench* bench) noexcept
     return 0;
 }
 
-int BenchFiberMain(TBench* bench) noexcept
+int BenchFiberMain(TFiberParams* params) noexcept
 {
-    auto init = bench->Group->Init(0 /* generation */);
+    auto& bench = *params->Bench;
+
+    auto init = bench.Group->Init(0 /* generation */);
     Y_ABORT_UNLESS(
         !HasError(init.GetError()),
         "%s",
         FormatError(init.GetError()).c_str());
 
-    TVector<FiberFuture> futures(bench->IoDepth);
+    TVector<FiberFuture> futures(bench.IoDepth);
 
     THPTimer timer;
-    for (ui32 i = 0; i < bench->IoDepth; ++i) {
+    for (ui32 i = 0; i < bench.IoDepth; ++i) {
         const int r = FiberScheduler::run(
-            bench->Write ? WriteFiberMain : ReadFiberMain,
-            TBench(*bench),
+            bench.Write ? WriteFiberMain : ReadFiberMain,
+            TFiberParams{.Bench = &bench},
             &futures[i]);
         Y_ABORT_UNLESS(r == 0, "failed to spawn fiber: %s", ::strerror(r));
     }
@@ -275,8 +286,8 @@ int BenchFiberMain(TBench* bench) noexcept
         Y_ABORT_UNLESS(0 == future.wait());
     }
 
-    bench->State->SetIterationTime(timer.Passed());
-    bench->Group->TearDown();
+    bench.State.SetIterationTime(timer.Passed());
+    bench.Group->TearDown();
 
     return 0;
 }
@@ -306,16 +317,18 @@ void Bench(benchmark::State& state, const TOptions& options, bool write)
             devices,
             CreateFiberTimer());
 
-        Y_ABORT_UNLESS(0 == FiberScheduler::run(
+        TBench bench{
+            .State = state,
+            .Group = std::move(group),
+            .Options = options,
+            .IoDepth = ioDepth,
+            .Write = write,
+        };
+
+        const int r = FiberScheduler::run(
             BenchFiberMain,
-            TBench{
-                .Options = &options,
-                .Group = group.get(),
-                .State = &state,
-                .IoDepth = ioDepth,
-                .RequestsPerFiber = options.RequestsPerFiber,
-                .Write = write,
-            }));
+            TFiberParams{.Bench = &bench});
+        Y_ABORT_UNLESS(0 == r);
     }
 
     using benchmark::Counter;
