@@ -50,22 +50,21 @@ using TQuorumStatePtr = std::shared_ptr<TQuorumState>;
 struct TWriteState: public TInflightRequest
 {
     NProto::TWriteLogRecordRequest Request;
-    ui64 Lsn = 0;
-
     silk::FiberSequencer Acked;
 
     std::atomic<ui32> Done = 0;
 
-    explicit TWriteState(ui64 requestId)
-        : TInflightRequest(requestId)
+    TWriteState(ui64 requestId, TLsnLink link)
+        : TInflightRequest(requestId, link)
     {}
 
     void Finish(TQuorumState& state)
     {
         if (++Done == state.Proxies.size()) {
             if (Acked.get() == state.Proxies.size()) {
-                state.LowWatermarkLsn.advance(Lsn);
+                state.ConfirmedLsn.advance(Link.Lsn);
             }
+
             state.InflightTracker.Remove(*this);
         }
     }
@@ -248,7 +247,7 @@ NProto::TError RebuildJournal(TFastShardContext& ctx, TQuorumState& state)
     }
 
     state.QuorumLsn.advance(*high);
-    state.LowWatermarkLsn.advance(*high);
+    state.ConfirmedLsn.advance(*high);
 
     SILK_INFO("sg rebuild: every device at lsn %lu", *high);
     return {};
@@ -315,14 +314,14 @@ public:
         if (link.Lsn <= link.PrevLsn) {
             return MakeError(
                 E_ARGUMENT,
-                TStringBuilder() << "lsn " << link.Lsn
-                                 << " must be above the previous one "
-                                 << link.PrevLsn);
+                TStringBuilder()
+                    << "lsn " << link.Lsn
+                    << " must be above the previous one "
+                    << link.PrevLsn);
         }
 
         FillHeaders(State->Config, &headers);
-        auto op = std::make_shared<TWriteState>(State->RequestId++);
-        op->Lsn = link.Lsn;
+        auto op = std::make_shared<TWriteState>(State->RequestId++, link);
         op->Request = MakeWriteLogRecordRequest(
             std::move(headers),
             pageGroups,
@@ -440,7 +439,7 @@ private:
 
         // Publish before acking the caller. Quorum is monotonic, so we
         // do not care about actual ordering here.
-        State->QuorumLsn.advance(op->Lsn);
+        State->QuorumLsn.advance(op->Link.Lsn);
 
         return {};
     }

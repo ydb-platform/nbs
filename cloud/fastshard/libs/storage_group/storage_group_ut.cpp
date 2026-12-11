@@ -18,6 +18,7 @@
 
 #include <util/datetime/base.h>
 #include <util/generic/deque.h>
+#include <util/generic/scope.h>
 #include <util/generic/size_literals.h>
 #include <util/generic/strbuf.h>
 #include <util/generic/string.h>
@@ -242,6 +243,7 @@ struct TGroupFixture
             device->Writes.Unpause();
             device->Reads.Unpause();
             device->Acquires.Unpause();
+            device->Watermarks.Unpause();
         }
 
         Group->TearDown();
@@ -328,10 +330,10 @@ struct TNonReplicatedFixture: TGroupFixture
 ////////////////////////////////////////////////////////////////////////////////
 // Driving the group.
 
-// A record of one page group, linked to the record before it.
+// A record of one page group.
 NProto::TError WritePages(
     IStorageGroup& group,
-    ui64 lsn,
+    TLsnLink link,
     ui64 firstPageNo,
     std::initializer_list<TStringBuf> pages)
 {
@@ -342,10 +344,18 @@ NProto::TError WritePages(
 
     TVector<TPageGroup> pageGroups;
     pageGroups.push_back(std::move(pageGroup));
-    return group.WriteLogRecord(
-        NoHeaders,
-        std::move(pageGroups),
-        {.Lsn = lsn, .PrevLsn = lsn ? lsn - 1 : 0});
+    return group.WriteLogRecord(NoHeaders, std::move(pageGroups), link);
+}
+
+// Linked to the record right before it.
+NProto::TError WritePages(
+    IStorageGroup& group,
+    ui64 lsn,
+    ui64 firstPageNo,
+    std::initializer_list<TStringBuf> pages)
+{
+    const TLsnLink link{.Lsn = lsn, .PrevLsn = lsn ? lsn - 1 : 0};
+    return WritePages(group, link, firstPageNo, pages);
 }
 
 NProto::TError Write(IStorageGroup& group, ui64 lsn = Lsn)
@@ -724,6 +734,46 @@ FIBER_TEST(NonReplicatedGroupTest, ShouldPushLowWatermark)
         error = Write(*fx.Group);
         ASSERT_EQ(E_INVALID_STATE, error.GetCode()) << error.GetMessage();
     }
+}
+
+FIBER_TEST(NonReplicatedGroupTest, ShouldKeepLowWatermarkBelowWritesInFlight)
+{
+    auto config = MakeConfig();
+    config.LowWatermarkPeriod = TDuration::MilliSeconds(1);
+    TNonReplicatedFixture fx(false /* init */, config);
+
+    // The first push is held, so the next one sees every write below.
+    fx[0].Watermarks.Paused = true;
+    auto error = fx.Group->Init(Generation).GetError();
+    ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
+    ASSERT_TRUE(WaitFor([&] { return fx[0].Watermarks.Parked == 1; }));
+
+    // The device acks a record, holds the next one and acks the one after it.
+    error = Write(*fx.Group, Lsn);
+    ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
+
+    fx[0].Writes.Paused = true;
+    silk::FiberFuture held;
+    StartWrite(fx, Lsn + 1, &held);
+    Y_DEFER {
+        fx[0].Writes.Unpause();
+        Y_UNUSED(held.wait());
+    };
+    ASSERT_TRUE(WaitFor([&] { return fx[0].Writes.Parked == 1; }));
+
+    fx[0].Writes.Paused = false;
+    error = Write(*fx.Group, Lsn + 2);
+    ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
+
+    // The watermark stops right below the held record.
+    fx[0].Watermarks.Unpause();
+    ASSERT_TRUE(WaitFor([&] { return fx[0].Watermarks.Count() == 2; }));
+    ASSERT_EQ(Lsn, fx[0].Watermarks.Last().GetLsnLowWatermark());
+
+    // Once the held record is acked, the watermark covers all of them.
+    fx[0].Writes.Unpause();
+    ASSERT_TRUE(WaitFor([&] { return fx[0].Watermarks.Count() == 3; }));
+    ASSERT_EQ(Lsn + 2, fx[0].Watermarks.Last().GetLsnLowWatermark());
 }
 
 FIBER_TEST(NonReplicatedGroupTest, ShouldRenewSessions)
@@ -1297,7 +1347,11 @@ FIBER_TEST(QuorumGroupTest, ShouldPushLowWatermark)
         }
 
         // One push per move: the next record brings the third and no other.
-        error = Write(*fx.Group, Lsn + 5);
+        error = WritePages(
+            *fx.Group,
+            {.Lsn = Lsn + 5, .PrevLsn = Lsn},
+            PageNo,
+            {"page1"});
         ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
         for (ui32 i = 0; i < DeviceCount; ++i) {
             ASSERT_TRUE(WaitFor([&] { return fx[i].Watermarks.Count() == 3; }));
@@ -1343,6 +1397,48 @@ FIBER_TEST(QuorumGroupTest, ShouldPushLowWatermark)
         error = Write(*fx.Group);
         ASSERT_EQ(E_INVALID_STATE, error.GetCode()) << error.GetMessage();
         ASSERT_EQ(writes, TotalWrites(fx));
+    }
+}
+
+FIBER_TEST(QuorumGroupTest, ShouldKeepLowWatermarkBelowWritesInFlight)
+{
+    auto config = MakeConfig();
+    config.LowWatermarkPeriod = TDuration::MilliSeconds(1);
+    TQuorumFixture fx(false /* init */, config);
+
+    // The first push is held, so the next one sees every write below.
+    fx[0].Watermarks.Paused = true;
+    auto error = fx.Group->Init(Generation).GetError();
+    ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
+    ASSERT_TRUE(WaitFor([&] { return fx[0].Watermarks.Parked == 1; }));
+
+    // Every device acks a record, one holds the next, all ack the one after.
+    error = Write(*fx.Group, Lsn);
+    ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
+    // The header and the record: the laggard has caught up.
+    ASSERT_TRUE(WaitFor([&] { return fx[2].Writes.Count() == 2; }));
+
+    fx[2].Writes.Paused = true;
+    error = Write(*fx.Group, Lsn + 1);
+    ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
+    ASSERT_TRUE(WaitFor([&] { return fx[2].Writes.Parked == 1; }));
+
+    fx[2].Writes.Paused = false;
+    error = Write(*fx.Group, Lsn + 2);
+    ASSERT_EQ(S_OK, error.GetCode()) << error.GetMessage();
+
+    // The watermark stops right below the held record.
+    fx[0].Watermarks.Unpause();
+    for (ui32 i = 0; i < DeviceCount; ++i) {
+        ASSERT_TRUE(WaitFor([&] { return fx[i].Watermarks.Count() == 2; }));
+        ASSERT_EQ(Lsn, fx[i].Watermarks.Last().GetLsnLowWatermark());
+    }
+
+    // Once the held record is acked, the watermark covers all of them.
+    fx[2].Writes.Unpause();
+    for (ui32 i = 0; i < DeviceCount; ++i) {
+        ASSERT_TRUE(WaitFor([&] { return fx[i].Watermarks.Count() == 3; }));
+        ASSERT_EQ(Lsn + 2, fx[i].Watermarks.Last().GetLsnLowWatermark());
     }
 }
 

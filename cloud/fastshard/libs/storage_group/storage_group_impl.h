@@ -114,7 +114,7 @@ struct TGroupState
     silk::FiberSequencer QuorumLsn;
 
     // Highest lsn acked by every device.
-    silk::FiberSequencer LowWatermarkLsn;
+    silk::FiberSequencer ConfirmedLsn;
     ui64 LowWatermarkPushed = 0;
 
     TGroupState(TStorageGroupConfig config, ITimerPtr timer)
