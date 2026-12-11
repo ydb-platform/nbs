@@ -8864,7 +8864,7 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
     Y_UNIT_TEST(ShouldLeaveTidyUpOnClientMount)
     {
         NProto::TStorageServiceConfig config;
-        config.SetMaxBlobsPerRangeInTidyUpMode(1);
+        config.SetAllowTidyUpPartitionMode(true);
         config.SetFreshBlocksWriterEnabled(true);
         auto runtime = PrepareTestActorRuntime(config);
         TVolumeClient volume(*runtime);
@@ -8889,8 +8889,7 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
                     partitionActors.insert(msg->TabletUser);
                 }
             }
-            if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted) {
+            if (event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted) {
                 completion = event.Release();
                 return true;
             }
@@ -8932,7 +8931,7 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
     Y_UNIT_TEST(ShouldDisableTidyUpWhilePartitionIsBooting)
     {
         NProto::TStorageServiceConfig config;
-        config.SetMaxBlobsPerRangeInTidyUpMode(1);
+        config.SetAllowTidyUpPartitionMode(true);
         auto runtime = PrepareTestActorRuntime(config);
         TVolumeClient volume(*runtime);
         volume.UpdateVolumeConfig();
@@ -8951,8 +8950,7 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
                 started = event.Release();
                 return true;
             }
-            if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted) {
+            if (event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted) {
                 return true;
             }
             if (event->GetTypeRewrite() == TEvPartition::EvSetTidyUpPartitionMode &&
@@ -8994,7 +8992,7 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         for (const bool tidyUpEnabled: {false, true})
         {
             NProto::TStorageServiceConfig config;
-            config.SetMaxBlobsPerRangeInTidyUpMode(tidyUpEnabled ? 1 : 0);
+            config.SetAllowTidyUpPartitionMode(tidyUpEnabled);
             auto runtime = PrepareTestActorRuntime(config);
             TVolumeClient volume(*runtime);
             volume.UpdateVolumeConfig(
@@ -9007,8 +9005,10 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
             TVector<TAutoPtr<IEventHandle>> held;
             ui32 stops = 0;
             runtime->SetEventFilter([&](auto&, auto& event) {
-                if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                    event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted == tidyUpEnabled) {
+                const auto completionEvent = tidyUpEnabled
+                    ? TEvPartition::EvTidyUpCompleted
+                    : TEvPartition::EvGarbageCollectorCompleted;
+                if (event->GetTypeRewrite() == completionEvent) {
                     held.emplace_back(event.Release());
                     return true;
                 }
@@ -9024,11 +9024,15 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
                 return false;
             });
             // A duplicate report from one partition must not count for another.
-            const auto* report =
-                held[0]->Get<TEvPartition::TEvGarbageCollectorCompleted>();
-            auto* duplicateReport =
-                new TEvPartition::TEvGarbageCollectorCompleted(
-                    report->TabletId, report->TidyUpCompleted);
+            IEventBase* duplicateReport = nullptr;
+            if (tidyUpEnabled) {
+                duplicateReport = new TEvPartition::TEvTidyUpCompleted(
+                    held[0]->Get<TEvPartition::TEvTidyUpCompleted>()->TabletId);
+            } else {
+                duplicateReport = new TEvPartition::TEvGarbageCollectorCompleted(
+                    held[0]->Get<TEvPartition::TEvGarbageCollectorCompleted>()->
+                        TabletId);
+            }
             auto* duplicate = new IEventHandle(
                 held[0]->Recipient, held[0]->Sender, duplicateReport);
             runtime->Send(held[0].Release());

@@ -563,7 +563,7 @@ void TVolumeActor::StartPartitionsImpl(const TActorContext& ctx)
 
 bool TVolumeActor::IsTidyUpPartitionModeAllowed() const
 {
-    return Config->GetMaxBlobsPerRangeInTidyUpMode() != 0;
+    return Config->GetAllowTidyUpPartitionMode();
 }
 
 void TVolumeActor::DisableTidyUpPartitionMode(const TActorContext& ctx)

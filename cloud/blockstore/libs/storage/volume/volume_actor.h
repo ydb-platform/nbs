@@ -1116,6 +1116,10 @@ private:
         const NPartition::TEvPartition::TEvBackpressureReport::TPtr& ev,
         const NActors::TActorContext& ctx);
 
+    void HandleTidyUpCompleted(
+        const NPartition::TEvPartition::TEvTidyUpCompleted::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
     void HandleGarbageCollectorCompleted(
         const NPartition::TEvPartition::TEvGarbageCollectorCompleted::TPtr& ev,
         const NActors::TActorContext& ctx);
