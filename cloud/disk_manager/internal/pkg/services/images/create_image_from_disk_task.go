@@ -117,8 +117,9 @@ func (t *createImageFromDiskTask) run(
 		"dataplane.CreateSnapshotFromDisk",
 		"",
 		disk.ZoneId,
+		// BlockSize is not passed on purpose: the request must stay the same
+		// across versions, see the test. The dataplane task resolves it itself.
 		&dataplane_protos.CreateSnapshotFromDiskRequest{
-			BlockSize:           diskParams.BlockSize,
 			SrcDisk:             disk,
 			SrcDiskCheckpointId: checkpointID,
 			DstSnapshotId:       t.request.DstImageId,
