@@ -25,6 +25,7 @@ PEERDIR(
     cloud/storage/core/libs/rdma/impl
 
     contrib/ydb/core/security
+    contrib/ydb/core/tx/schemeshard
     contrib/ydb/library/keys
 
     library/cpp/getopt
