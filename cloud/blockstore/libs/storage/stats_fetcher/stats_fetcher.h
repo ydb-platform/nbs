@@ -22,8 +22,6 @@ private:
 
     NMonitoring::TDynamicCounters::TCounterPtr CpuWaitCounter;
 
-    TMonotonic LastCpuWaitTs;
-
 public:
     TStatsFetcherActor(
         TStorageConfigPtr storageConfig,
