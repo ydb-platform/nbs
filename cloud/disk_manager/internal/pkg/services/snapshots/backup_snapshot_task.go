@@ -24,6 +24,9 @@ type backupSnapshotTask struct {
 	backupS3  *backup.S3
 	request   *protos.BackupSnapshotRequest
 	state     *protos.BackupSnapshotTaskState
+	// The meta of a snapshot that has no disk lies under this prefix instead
+	// of a disk. Empty: such snapshots are not backed up.
+	snapshotsWithoutDiskKeyPrefix string
 }
 
 func (t *backupSnapshotTask) Save() ([]byte, error) {
@@ -58,11 +61,25 @@ func (t *backupSnapshotTask) Run(
 		return t.removeFromQueue(ctx)
 	}
 
-	if meta.Disk == nil {
-		return errors.NewNonRetriableErrorf(
-			"snapshot %v has no disk",
-			snapshotID,
-		)
+	var diskID string
+	if meta.Disk != nil {
+		diskID = meta.Disk.DiskId
+	}
+
+	// The meta lies under the disk of the snapshot. A snapshot is not
+	// expected to have no disk, but some old ones have no disk ID in their
+	// records: such a snapshot keeps the meta under the configured prefix.
+	metaDir := diskID
+	if len(diskID) == 0 {
+		if len(t.snapshotsWithoutDiskKeyPrefix) == 0 {
+			return errors.NewNonRetriableErrorf(
+				"snapshot %v has no disk: set SnapshotsWithoutDiskKeyPrefix "+
+					"to back it up",
+				snapshotID,
+			)
+		}
+
+		metaDir = t.snapshotsWithoutDiskKeyPrefix
 	}
 
 	snapshotMeta, err := backup.NewSnapshotMeta(*meta)
@@ -104,7 +121,7 @@ func (t *backupSnapshotTask) Run(
 			SnapshotId:   snapshotID,
 			EncryptedDek: t.state.EncryptedDek,
 			// The copy writes the meta while it holds the snapshot.
-			MetaKey: backup.SnapshotMetaKey(meta.Disk.DiskId, snapshotID),
+			MetaKey: backup.SnapshotMetaKey(metaDir, snapshotID),
 			Meta:    data,
 		},
 	)
@@ -129,7 +146,7 @@ func (t *backupSnapshotTask) Run(
 	err = backup.CheckSnapshotMeta(
 		ctx,
 		t.backupS3,
-		meta.Disk.DiskId,
+		metaDir,
 		snapshotID,
 	)
 	if err != nil {

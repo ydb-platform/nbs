@@ -241,6 +241,7 @@ func registerControlplaneTasks(
 		nbsFactory,
 		cellSelector,
 		backupS3,
+		config.GetSnapshotStorageBackupConfig().GetSnapshotsWithoutDiskKeyPrefix(),
 		backupQueueMetricsRegistry,
 		config.GetExportConfig(),
 	)

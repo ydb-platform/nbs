@@ -9,7 +9,6 @@ import (
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
-	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -149,18 +148,16 @@ func Load(
 		)
 	}
 
-	if !isImage {
-		switch {
-		case meta.DiskID == "":
-			return nil, missingDiskID(ctx, key, options.ID)
-		// The meta of a snapshot lies under its disk.
-		case key != SnapshotMetaKey(meta.DiskID, options.ID):
-			return nil, errors.NewNonRetriableErrorf(
-				"%v has disk id %q",
-				key,
-				meta.DiskID,
-			)
-		}
+	// The meta of a snapshot lies under its disk. A snapshot that has no disk
+	// keeps it under a prefix instead.
+	if !isImage && meta.DiskID != "" &&
+		key != SnapshotMetaKey(meta.DiskID, options.ID) {
+
+		return nil, errors.NewNonRetriableErrorf(
+			"%v has disk id %q",
+			key,
+			meta.DiskID,
+		)
 	}
 
 	if meta.ID != options.ID {
@@ -224,17 +221,6 @@ func Load(
 		MetaData:     object.Data,
 		ChunkMapData: chunkMapObject.Data,
 	}, nil
-}
-
-func missingDiskID(ctx context.Context, key string, snapshotID string) error {
-	logging.Error(
-		ctx, "disk_id not found in backup metadata, "+
-			"snapshot_id %v, object %v", snapshotID, key,
-	)
-	return errors.NewNonRetriableErrorf(
-		"disk_id not found in backup metadata %q for snapshot %v",
-		key, snapshotID,
-	)
 }
 
 // Returns the key of the meta that the metadata of a chunk map names.

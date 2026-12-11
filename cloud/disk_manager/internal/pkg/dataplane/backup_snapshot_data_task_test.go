@@ -2,6 +2,7 @@ package dataplane
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"testing"
 
@@ -1050,4 +1051,46 @@ func TestBackupSnapshotDataTaskCopiesChunkOfDeletedCreatorOnce(t *testing.T) {
 	require.Len(t, queue, 1)
 	require.Equal(t, own, queue[0].ChunkID)
 	require.Equal(t, []string{a, own}, readBackupChunkMap(t, ctx, follower, "S2").ChunkIds)
+}
+
+// A snapshot that has no disk keeps its meta under a prefix instead of a
+// disk, and the backup is still found by the snapshot ID alone.
+func TestBackupSnapshotDataTaskBacksUpSnapshotWithoutDisk(t *testing.T) {
+	ctx := test.NewContext()
+
+	storage, closeFunc := newStorage(t, ctx)
+	defer closeFunc()
+
+	follower := newTestFollower(t, ctx)
+	chunk0 := createSnapshotWithChunk(t, ctx, storage, "snap1")
+
+	meta, err := json.Marshal(backup.SnapshotMeta{
+		ID:   "snap1",
+		Size: backup.ChunkSize,
+	})
+	require.NoError(t, err)
+
+	execCtx := newBackupExecutionContext(ctx)
+	task := newBackupSnapshotDataTask(storage, follower, "snap1")
+	task.request.MetaKey = backup.SnapshotMetaKey("no-disk", "snap1")
+	task.request.Meta = meta
+
+	err = task.Run(ctx, execCtx)
+	require.True(t, errors.Is(err, errors.NewInterruptExecutionError()))
+	workerCtx := mocks.NewExecutionContextMock()
+	err = newBackupChunksTask(storage, follower).Run(ctx, workerCtx)
+	require.NoError(t, err)
+	require.NoError(t, task.Run(ctx, execCtx))
+
+	loaded, err := backup.Load(
+		ctx,
+		follower.backupS3,
+		backup.LoadOptions{
+			Kind: protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT,
+			ID:   "snap1",
+		},
+	)
+	require.NoError(t, err)
+	require.Empty(t, loaded.Meta.DiskID)
+	require.Equal(t, []string{chunk0}, loaded.ChunkIDs)
 }

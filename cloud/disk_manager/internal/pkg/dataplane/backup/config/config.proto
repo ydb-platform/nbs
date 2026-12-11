@@ -20,4 +20,18 @@ message SnapshotStorageBackupConfig {
     // Bytes per second one host writes to the bucket, in MiB, whatever the
     // number of copy tasks on it. 0 disables the limit.
     optional uint64 UploadBandwidthMiBsPerHost = 7;
+    // The meta of a snapshot lies under its disk:
+    // snapshots/<disk_id>/<snapshot_id>/meta.json.
+    //
+    // A snapshot is not expected to have no disk: it is created from a disk,
+    // and the API rejects a request without one. Still, some old snapshots
+    // have no disk ID in their records. Such a snapshot keeps its meta under
+    // this prefix instead of a disk:
+    // snapshots/<prefix>/<snapshot_id>/meta.json.
+    //
+    // It must not match an ID of a disk. Empty: such snapshots are not backed
+    // up. It may be changed: the chunk map of a backup keeps the key of its
+    // meta. Only a backup that is being copied at that moment fails and has
+    // to be queued again.
+    optional string SnapshotsWithoutDiskKeyPrefix = 8;
 }
