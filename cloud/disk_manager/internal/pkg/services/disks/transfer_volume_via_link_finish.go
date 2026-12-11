@@ -57,9 +57,7 @@ func (t *transferVolumeViaLinkTask) cleanupAndFail(
 
 	// Roll back only before the persisted create-link intent. A failed
 	// link RPC may already have promoted this target and removed the source.
-	if t.state.LinkCreationStarted || t.state.LinkCreated ||
-		t.state.Status == string(nbs.VolumeLinkStatusCompleted) {
-
+	if t.linkMayHaveBeenCreated() {
 		return t.recoveryError(ctx, execCtx, "unsafe target cleanup", failure)
 	}
 

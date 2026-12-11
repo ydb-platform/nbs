@@ -196,3 +196,16 @@ message ListDiskStatesResponse {
 
     repeated Item items = 1;
 }
+
+message TransferVolumeViaLinkMetadata {
+    string link_uuid = 1;
+    // NBS link status. DM may still be finalizing after LINK_STATUS_COMPLETED.
+    string status = 2;
+    string logical_disk_id = 3;
+    // Physical volume addresses. Each zone_id is the exact cell ID.
+    DiskId src_disk = 4;
+    DiskId dst_disk = 5;
+    string error_message = 6;
+    // DM retains the disk lock while it reconciles the transfer.
+    bool recovery_required = 7;
+}
