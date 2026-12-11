@@ -283,6 +283,7 @@ ICellManagerPtr CreateCellManager(
     IServerStatsPtr serverStats,
     ICertificateProviderPtr certificateProvider,
     NCloud::NStorage::NRdma::IClientPtr rdmaClient,
+    ITaskQueuePtr rdmaTaskQueue,
     NIcV2::IDataEndpointFactoryPtr icV2EndpointFactory,
     IBlockStorePtr localService)
 {
@@ -301,13 +302,6 @@ ICellManagerPtr CreateCellManager(
     if (HasError(result)) {
         STORAGE_THROW_SERVICE_ERROR(E_FAIL) << "unable to create gRPC client";
     }
-
-    auto rdmaTaskQueue =
-        config->GetRdmaTransportWorkers()
-            ? CreateThreadPool("CELLS", config->GetRdmaTransportWorkers())
-            : CreateTaskQueueStub();
-
-    rdmaTaskQueue->Start();
 
     TBootstrap bootstrap{
         .Timer = std::move(timer),
