@@ -5,6 +5,7 @@
 #include <cloud/blockstore/libs/cells/iface/public.h>
 #include <cloud/blockstore/libs/client/public.h>
 #include <cloud/blockstore/libs/client/throttling.h>
+#include <cloud/blockstore/libs/common/latency_sli.h>
 #include <cloud/blockstore/libs/diagnostics/public.h>
 #include <cloud/blockstore/libs/discovery/config.h>
 #include <cloud/blockstore/libs/discovery/public.h>
@@ -39,6 +40,7 @@ struct TConfigInitializerCommon
     NClient::THostPerformanceProfile HostPerformanceProfile;
     NRdma::TRdmaConfigPtr RdmaConfig;
     NCells::TCellsConfigPtr CellsConfig;
+    TLatencySliConfigPtr LatencySliConfig;
 
     TString Rack;
     TLog Log;
@@ -56,6 +58,7 @@ struct TConfigInitializerCommon
     void InitSpdkEnvConfig();
     void InitRdmaConfig();
     void InitCellsConfig();
+    void InitLatencySliConfig();
 
     virtual bool GetUseNonreplicatedRdmaActor() const = 0;
     virtual TDuration GetInactiveClientsTimeout() const = 0;
