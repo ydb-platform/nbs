@@ -41,6 +41,10 @@ void TVolumeActor::SetStorageConfigPatch(NProto::TStorageServiceConfig patch)
         PrivateStorageConfig.reset();
         Config = GlobalLiveStorageConfig;
     }
+
+    if (State) {
+        State->SetStorageConfig(Config);
+    }
 }
 
 void TVolumeActor::HandleStorageConfigChanged(

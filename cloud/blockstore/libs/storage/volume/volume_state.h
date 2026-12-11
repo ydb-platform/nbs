@@ -322,6 +322,11 @@ public:
         TLeaderDisks leaderDisks,
         bool startPartitionsNeeded);
 
+    void SetStorageConfig(TStorageConfigPtr storageConfig)
+    {
+        StorageConfig = std::move(storageConfig);
+    }
+
     const NProto::TVolumeMeta& GetMeta() const
     {
         return Meta;
