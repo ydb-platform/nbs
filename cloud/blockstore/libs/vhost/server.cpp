@@ -336,9 +336,14 @@ TServer::TStopRequest TServer::RegisterStoppingEndpoint(
     auto self = weak_from_this().lock();
 
     auto stopFuture = promise.GetFuture().Apply(
-        [this, self = std::move(self), socketPath](const auto& future)
+        [this, self = std::move(self), socketPath](const auto& future) mutable
         {
-            Y_UNUSED(self);
+            // Drop the server reference before Apply() makes stopFuture
+            // ready. Otherwise Stop() may return while this callback still
+            // owns the last reference, destroying the factory on the
+            // libvhost control thread when the callback is destroyed.
+            auto keepAlive = std::move(self);
+            Y_UNUSED(keepAlive);
             const auto& error = future.GetValue();
             HandleStoppedEndpoint(socketPath, error);
             return error;
