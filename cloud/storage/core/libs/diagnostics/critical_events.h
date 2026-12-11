@@ -36,7 +36,23 @@ namespace NCloud {
 ////////////////////////////////////////////////////////////////////////////////
 
 void SetCriticalEventsLog(TLog log);
+
+// Set the startup publication delay before attaching the counter root.
+// The default delay is zero even when this function is not called.
+void SetCriticalEventsInitialPublishDelay(TDuration initialPublishDelay);
+
+// Return the configured startup publication delay.
+TDuration GetCriticalEventsInitialPublishDelay();
+
+// Attach RATE counters and retain events reported before initialization.
+// Publish buffered counts immediately with zero delay; otherwise wait for
+// statistics updates. Reinitialization zeros counters without restarting
+// the initial delay. Call without concurrent reporting or initialization.
 void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters);
+
+// Publish buffered counts once the initial delay has elapsed.
+// The standard statistics updater calls this on each update.
+void UpdateCriticalEventsCounters();
 
 // Test-only guard for tests that intentionally trigger impossible events.
 // Suppresses aborts while logging and counters remain active.

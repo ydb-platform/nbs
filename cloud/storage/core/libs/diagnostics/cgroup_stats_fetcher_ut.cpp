@@ -1,6 +1,7 @@
 #include "stats_fetcher.h"
 
 #include "critical_events.h"
+#include "critical_events_ut_helpers.h"
 
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
 
@@ -72,6 +73,7 @@ Y_UNIT_TEST_SUITE(TCGroupStatFetcherTest)
 
     Y_UNIT_TEST(ShouldReportErrorIfFileIsMissing)
     {
+        TCriticalEventsReportingGuard criticalEventsTestGuard;
         auto monitoring = CreateMonitoringServiceStub();
         auto serverGroup = SetupCriticalEvents(monitoring);
 
