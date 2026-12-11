@@ -6,7 +6,9 @@ import (
 	"github.com/golang/protobuf/proto"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/cells"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/disks/protos"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 )
@@ -21,6 +23,9 @@ import (
 type transferVolumeViaLinkTask struct {
 	nbsFactory   nbs.Factory
 	cellSelector cells.CellSelector
+	storage      resources.Storage
+	scheduler    tasks.Scheduler
+	poolService  pools.Service
 	request      *protos.TransferVolumeViaLinkRequest
 	state        *protos.TransferVolumeViaLinkTaskState
 }
