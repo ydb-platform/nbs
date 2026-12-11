@@ -140,13 +140,17 @@ struct TEvPartition
     struct TGarbageCollectorCompleted
     {
         const ui64 TabletId;
-        // Startup GC may finish before the volume enables tidy-up mode.
-        // Only a report with this flag confirms that tidy-up is complete.
-        const bool TidyUpCompleted;
-
-        TGarbageCollectorCompleted(ui64 tabletId, bool tidyUpCompleted = false)
+        explicit TGarbageCollectorCompleted(ui64 tabletId)
             : TabletId(tabletId)
-            , TidyUpCompleted(tidyUpCompleted)
+        {}
+    };
+
+    struct TTidyUpCompleted
+    {
+        const ui64 TabletId;
+
+        explicit TTidyUpCompleted(ui64 tabletId)
+            : TabletId(tabletId)
         {}
     };
 
@@ -183,6 +187,7 @@ struct TEvPartition
         EvReleaseRange = EvBegin + 15,
 
         EvSetTidyUpPartitionMode = EvBegin + 16,
+        EvTidyUpCompleted = EvBegin + 17,
 
         EvEnd
     };
@@ -210,6 +215,9 @@ struct TEvPartition
         TBackpressureReport,
         EvBackpressureReport
     >;
+
+    using TEvTidyUpCompleted =
+        TRequestEvent<TTidyUpCompleted, EvTidyUpCompleted>;
 
     using TEvGarbageCollectorCompleted = TRequestEvent<
         TGarbageCollectorCompleted,

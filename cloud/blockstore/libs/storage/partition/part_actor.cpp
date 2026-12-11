@@ -760,7 +760,10 @@ void TPartitionActor::ProcessTidyUp(const TActorContext& ctx)
     }
 
     TidyUpCompleted = true;
-    SendGarbageCollectorCompleted(ctx, true);
+    NCloud::Send(
+        ctx,
+        LauncherID(),
+        std::make_unique<TEvPartition::TEvTidyUpCompleted>(TabletID()));
 }
 
 void TPartitionActor::ReportNothingToFlush()
@@ -789,8 +792,7 @@ void TPartitionActor::ReportNoGarbageToCollect()
 }
 
 void TPartitionActor::SendGarbageCollectorCompleted(
-    const TActorContext& ctx,
-    bool tidyUpCompleted) const
+    const TActorContext& ctx) const
 {
     LOG_INFO(
         ctx,
@@ -801,7 +803,7 @@ void TPartitionActor::SendGarbageCollectorCompleted(
         ctx,
         LauncherID(),
         std::make_unique<TEvPartition::TEvGarbageCollectorCompleted>(
-            TabletID(), tidyUpCompleted));
+            TabletID()));
 }
 
 ////////////////////////////////////////////////////////////////////////////////

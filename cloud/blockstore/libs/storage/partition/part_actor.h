@@ -478,8 +478,7 @@ private:
     void SendBackpressureReport(const NActors::TActorContext& ctx) const;
 
     void SendGarbageCollectorCompleted(
-        const NActors::TActorContext& ctx,
-        bool tidyUpCompleted = false) const;
+        const NActors::TActorContext& ctx) const;
 
     void RebootPartitionOnCommitIdOverflow(
         const NActors::TActorContext& ctx,
