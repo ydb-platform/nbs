@@ -149,6 +149,7 @@ TTestEnv CreateTestEnv(IBlockStorePtr service)
     auto server = std::make_shared<TTestServer>();
 
     NProto::TRdmaTarget rdmaTargetProto;
+    rdmaTargetProto.SetWorkerThreads(1);
     auto config =
         std::make_shared<TBlockstoreServerRdmaTargetConfig>(rdmaTargetProto);
 
@@ -437,11 +438,7 @@ Y_UNIT_TEST_SUITE(TRequestHandlerTest)
         reply.Wait();
 
         UNIT_ASSERT_VALUES_EQUAL(BlocksCount, readInto.size());
-        for (const auto& block: readInto) {
-            UNIT_ASSERT(dataBegin <= block.Data());
-            UNIT_ASSERT(
-                block.Data() + block.Size() <= outBuf.data() + outBuf.size());
-        }
+        UNIT_ASSERT_EQUAL(dataBegin, readInto.front().Data());
 
         auto [result, error] = TBlockStoreServerProtocol::Serializer()->Parse(
             TStringBuf(outBuf).Head(reply.GetValue().ResponseBytes));
@@ -563,6 +560,78 @@ Y_UNIT_TEST_SUITE(TRequestHandlerTest)
         UNIT_ASSERT_VALUES_EQUAL(S_OK, result.Error);
         UNIT_ASSERT(result.ResponseBytes > 0);
         UNIT_ASSERT(std::this_thread::get_id() == result.ThreadId);
+
+        env.Target->Stop();
+    }
+
+    Y_UNIT_TEST(ShouldNotSendDataWithReadBlocksError)
+    {
+        auto service = std::make_shared<TTestService>();
+        service->ReadBlocksLocalHandler =
+            [](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
+        {
+            if (auto guard = request->Sglist.Acquire()) {
+                for (const auto& block: guard.Get()) {
+                    memset(const_cast<char*>(block.Data()), 'r', block.Size());
+                }
+            }
+            NProto::TReadBlocksLocalResponse response;
+            *response.MutableError() = MakeError(E_IO, "read failed");
+            return NThreading::MakeFuture(std::move(response));
+        };
+
+        auto env = CreateTestEnv(service);
+        auto handler = env.GetHandler();
+        auto endpoint = env.GetEndpoint();
+
+        const TString inBuf = SerializeReadBlocksRequest(1);
+        TString outBuf(4_KB + TestBlockSize, 0);
+
+        auto reply = endpoint->WaitReply();
+        handler->HandleRequest(
+            nullptr,
+            handler->CreateCallContext(),
+            inBuf,
+            outBuf);
+        reply.Wait();
+
+        auto [result, error] = TBlockStoreServerProtocol::Serializer()->Parse(
+            TStringBuf(outBuf).Head(reply.GetValue().ResponseBytes));
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        const auto& response =
+            static_cast<const NProto::TReadBlocksResponse&>(*result.Proto);
+        UNIT_ASSERT_VALUES_EQUAL(E_IO, response.GetError().GetCode());
+        UNIT_ASSERT(result.Data.empty());
+
+        env.Target->Stop();
+    }
+
+    Y_UNIT_TEST(ShouldRejectReadBlocksIfResponseBufferCannotHoldProto)
+    {
+        auto service = std::make_shared<TTestService>();
+        service->ReadBlocksLocalHandler =
+            [](std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
+        {
+            Y_UNUSED(request);
+            return NThreading::MakeFuture(NProto::TReadBlocksLocalResponse{});
+        };
+
+        auto env = CreateTestEnv(service);
+        auto handler = env.GetHandler();
+        auto endpoint = env.GetEndpoint();
+
+        const TString inBuf = SerializeReadBlocksRequest(1);
+        TString outBuf(TestBlockSize + 1, 0);
+
+        auto reply = endpoint->WaitReply();
+        handler->HandleRequest(
+            nullptr,
+            handler->CreateCallContext(),
+            inBuf,
+            outBuf);
+        reply.Wait();
+
+        UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, reply.GetValue().Error);
 
         env.Target->Stop();
     }
