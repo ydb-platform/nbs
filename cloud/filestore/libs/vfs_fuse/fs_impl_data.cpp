@@ -102,6 +102,19 @@ TFuture<NProto::TError> WaitForFSyncQueueAndCacheFlush(
             });
 }
 
+// The directory sync error takes priority over the write sync error
+TFuture<NProto::TError> MergeFSyncDirAndWriteSyncErrors(
+    const TFuture<NProto::TFsyncDirResponse>& fsyncDirFuture,
+    NProto::TError writeSyncError)
+{
+    return fsyncDirFuture.Apply(
+        [writeSyncError = std::move(writeSyncError)](const auto& future)
+        {
+            const auto& fsyncDirError = future.GetValue().GetError();
+            return HasError(fsyncDirError) ? fsyncDirError : writeSyncError;
+        });
+}
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1188,8 +1201,47 @@ void TFileSystem::FSyncDir(
         THandle{fi->fh});
     requestInfo.SetLoopThreadId(callContext->LoopThreadId);
 
-    auto callback = [=, ptr = weak_from_this(), requestInfo = std::move(requestInfo)]
-        (const auto& future) mutable {
+    auto fsyncQueueFuture = datasync ? FSyncQueue->WaitForDataRequests(reqId)
+                                     : FSyncQueue->WaitForRequests(reqId);
+
+    // Cached writes can change file metadata. The cache does not track
+    // directory membership, so flush all cached writes before syncing the
+    // directory. An error from an unrelated file is preferable to reporting
+    // success when a write to a file in this directory failed to flush.
+    auto writeSyncFuture = WriteBackCache ? WaitForFSyncQueueAndCacheFlush(
+                                                fsyncQueueFuture,
+                                                WriteBackCache.FlushAllData())
+                                          : fsyncQueueFuture;
+
+    auto syncDirectory = [ptr = weak_from_this(), callContext, ino, datasync](
+                             const TFuture<NProto::TError>& writeSyncFuture)
+    {
+        auto self = ptr.lock();
+        if (!self) {
+            return MakeFuture(
+                MakeError(E_REJECTED, "file system is destroyed"));
+        }
+
+        // The filesystem-wide cache flush can fail on an unrelated inode.
+        // Still sync the directory so that failure cannot prevent its metadata
+        // from reaching durable storage.
+        auto request = StartRequest<NProto::TFsyncDirRequest>(ino);
+        request->SetDataSync(datasync);
+
+        auto fsyncDirFuture =
+            self->Session->FsyncDir(callContext, std::move(request));
+
+        return MergeFSyncDirAndWriteSyncErrors(
+            fsyncDirFuture,
+            writeSyncFuture.GetValue());
+    };
+
+    auto replyToFuse =
+        [ptr = weak_from_this(),
+         callContext,
+         req,
+         requestInfo = std::move(requestInfo)](
+            const TFuture<NProto::TError>& future) mutable {
             auto self = ptr.lock();
             if (!self) {
                 return;
@@ -1209,56 +1261,8 @@ void TFileSystem::FSyncDir(
             }
         };
 
-    auto waitCallback =
-        [ptr = weak_from_this(),
-         callContext,
-         ino,
-         datasync,
-         callback = std::move(callback)](const auto& future) mutable
-    {
-        auto self = ptr.lock();
-        if (!self) {
-            return;
-        }
-
-        // The filesystem-wide cache flush can fail on an unrelated inode.
-        // Still sync the directory so that failure cannot prevent its metadata
-        // from reaching durable storage.
-        auto request = StartRequest<NProto::TFsyncDirRequest>(ino);
-        request->SetDataSync(datasync);
-        self->Session->FsyncDir(callContext, std::move(request))
-            .Apply(
-                [flushError = future.GetValue()](const auto& fsyncDirFuture)
-                {
-                    const auto& fsyncDirError =
-                        fsyncDirFuture.GetValue().GetError();
-                    return HasError(fsyncDirError) ? fsyncDirError : flushError;
-                })
-            .Subscribe(std::move(callback));
-    };
-
-    TFuture<NProto::TError> fsyncQueueFuture;
-
-    if (datasync) {
-        fsyncQueueFuture = FSyncQueue->WaitForDataRequests(reqId);
-    } else {
-        fsyncQueueFuture = FSyncQueue->WaitForRequests(reqId);
-    }
-
-    auto future = fsyncQueueFuture;
-
-    if (WriteBackCache) {
-        // Cached writes can change file metadata. The cache does not track
-        // directory membership, so flush all cached writes before syncing the
-        // directory.
-        // An error from an unrelated file is preferable to reporting success
-        // when a write to a file in this directory failed to flush.
-        future = WaitForFSyncQueueAndCacheFlush(
-            fsyncQueueFuture,
-            WriteBackCache.FlushAllData());
-    }
-
-    future.Subscribe(std::move(waitCallback));
+    writeSyncFuture.Apply(std::move(syncDirectory))
+        .Subscribe(std::move(replyToFuse));
 }
 
 }   // namespace NCloud::NFileStore::NFuse
