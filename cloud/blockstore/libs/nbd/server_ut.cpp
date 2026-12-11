@@ -313,8 +313,12 @@ std::unique_ptr<TBootstrap> CreateBootstrap(
     }
 
     auto handlerFactory = CreateServerHandlerFactory(
-        CreateDefaultDeviceHandlerFactory(), logging, std::move(storage),
-        std::move(stats), std::move(errorHandler), options);
+        CreateDefaultDeviceHandlerFactory(),
+        logging,
+        std::move(storage),
+        std::move(stats),
+        std::move(errorHandler),
+        options);
 
     auto client = CreateClient(
         logging,
@@ -1214,9 +1218,14 @@ Y_UNIT_TEST_SUITE(TServerTest)
         TServerConfig serverConfig;
         serverConfig.ThreadsCount = 2;
 
-        auto bootstrap =
-            CreateBootstrap(connectAddress, storage, DefaultStorageOptions,
-                            serverConfig, nullptr, errorHandler, stats);
+        auto bootstrap = CreateBootstrap(
+            connectAddress,
+            storage,
+            DefaultStorageOptions,
+            serverConfig,
+            nullptr,
+            errorHandler,
+            stats);
 
         auto error = bootstrap->Start();
         UNIT_ASSERT_C(!HasError(error), error);

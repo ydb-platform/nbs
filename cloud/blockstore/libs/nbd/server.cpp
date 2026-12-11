@@ -278,8 +278,10 @@ private:
         ReleaseDrainRef();
     }
 
-    void DoSendResponse(TCont* c, TServerResponse& response,
-                        bool receiveFinished)
+    void DoSendResponse(
+        TCont* c,
+        TServerResponse& response,
+        bool receiveFinished)
     {
         if (receiveFinished || IsShutdownError(response.Error)) {
             Handler->CancelResponse(response);
