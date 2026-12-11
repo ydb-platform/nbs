@@ -3058,17 +3058,22 @@ void TClient::Reconnect(TClientEndpoint* endpoint) noexcept
             endpoint->Reconnect.Schedule();
             return;
 
-        // didn't even start to connect, try again
+        // didn't even start to connect, try again with a new cm_id: a query on
+        // the old cm_id may still run and send a late event in a wrong state
         case EEndpointState::ResolvingAddress:
             endpoint->ChangeState(
                 EEndpointState::ResolvingAddress,
                 EEndpointState::Disconnected);
+            endpoint->SetConnection(
+                ConnectionPoller->CreateConnection(Config->IpTypeOfService));
             break;
 
         case EEndpointState::ResolvingRoute:
             endpoint->ChangeState(
                 EEndpointState::ResolvingRoute,
                 EEndpointState::Disconnected);
+            endpoint->SetConnection(
+                ConnectionPoller->CreateConnection(Config->IpTypeOfService));
             break;
 
         // create new connection and try again
