@@ -2,7 +2,7 @@
 
 #include <util/generic/yexception.h>
 
-namespace NCloud::NFileStore::NClient {
+namespace NCloud::NFileStore {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -32,6 +32,6 @@ TString NodeTypeToString(NProto::ENodeType nodeType)
     }
 }
 
-}   // namespace NCloud::NFileStore::NClient
+}   // namespace NCloud::NFileStore
 
 ////////////////////////////////////////////////////////////////////////////////

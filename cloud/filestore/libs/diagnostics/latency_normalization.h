@@ -2,7 +2,7 @@
 
 #include <util/system/types.h>
 
-namespace NCloud::NFileStore::NClient {
+namespace NCloud::NFileStore::NDiagnostics {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -28,4 +28,4 @@ inline double NormalizeLatencyUs(
     return normalizedAvg * decayFactor;
 }
 
-}   // namespace NCloud::NFileStore::NClient
+}   // namespace NCloud::NFileStore::NDiagnostics
