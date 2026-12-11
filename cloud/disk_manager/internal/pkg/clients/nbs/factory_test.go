@@ -82,6 +82,16 @@ func (s *blockStoreServiceMock) ReadBlocks(
 	return res, args.Error(1)
 }
 
+func (s *blockStoreServiceMock) DescribeVolume(
+	ctx context.Context,
+	req *protos.TDescribeVolumeRequest,
+) (*protos.TDescribeVolumeResponse, error) {
+
+	args := s.Called(ctx, req)
+	res, _ := args.Get(0).(*protos.TDescribeVolumeResponse)
+	return res, args.Error(1)
+}
+
 func startBlockStoreServiceMock(t *testing.T) (*blockStoreServiceMock, string) {
 	listener, err := net.Listen("tcp", "localhost:0")
 	require.NoError(t, err)

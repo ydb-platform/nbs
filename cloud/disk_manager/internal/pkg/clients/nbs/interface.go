@@ -74,6 +74,10 @@ type DiskParams struct {
 	// NBS returns only one value per key even if it stores multiple values.
 	Tags map[string]string
 
+	IsSystem             bool
+	BaseDiskCheckpointID string
+	CreationTs           uint64 // In microseconds since Unix epoch.
+
 	IsDiskRegistryBasedDisk bool
 }
 
@@ -517,6 +521,8 @@ type TestingClient interface {
 	Write(diskID string, startIndex int, bytes []byte) error
 
 	GetCheckpoints(ctx context.Context, diskID string) ([]string, error)
+
+	DescribeExact(ctx context.Context, diskID string) (DiskParams, error)
 
 	List(ctx context.Context) ([]string, error)
 

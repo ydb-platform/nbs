@@ -585,6 +585,16 @@ func (c *testingClient) GetCheckpoints(
 	return c.client.nbs.GetCheckpoints(ctx, diskID)
 }
 
+func (c *testingClient) DescribeExact(
+	ctx context.Context,
+	diskID string,
+) (diskParams DiskParams, err error) {
+
+	defer c.metrics.StatRequest("DescribeExact")(&err)
+
+	return c.client.describe(ctx, diskID, true /* exactDiskIDMatch */)
+}
+
 func (c *testingClient) List(ctx context.Context) ([]string, error) {
 	return c.client.nbs.ListVolumes(ctx)
 }
