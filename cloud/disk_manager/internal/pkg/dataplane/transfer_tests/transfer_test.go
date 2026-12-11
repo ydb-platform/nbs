@@ -21,7 +21,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot"
 	snapshot_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/config"
 	snapshot_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
+	chunk_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/compressor"
 	storage_metrics "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/schema"
@@ -1107,7 +1107,7 @@ func (t *backupTarget) Write(
 		ctx,
 		backup.ChunkKey(chunkID),
 		encryptedDEK,
-		chunks.NewS3Object(chunks.ChunkBlob{
+		chunk_storage.NewS3Object(chunk_storage.ChunkBlob{
 			Data:        data,
 			Checksum:    chunk.Checksum(),
 			Compression: compression,
@@ -1122,34 +1122,6 @@ func (t *backupTarget) Write(
 }
 
 func (t *backupTarget) Close(ctx context.Context) {
-}
-
-// Writes non-zero data to every chunk of the disk.
-func fillDiskWithGarbage(
-	t *testing.T,
-	ctx context.Context,
-	factory nbs_client.Factory,
-	disk *types.Disk,
-) {
-
-	target, err := nbs.NewDiskTarget(
-		ctx,
-		factory,
-		disk,
-		nil,
-		chunkSize,
-		false, // ignoreZeroChunks
-		0,     // fillGeneration
-		0,     // fillSeqNumber
-	)
-	require.NoError(t, err)
-	defer target.Close(ctx)
-
-	data := bytes.Repeat([]byte{0xFF}, int(chunkSize))
-	for i := uint32(0); i < chunkCount; i++ {
-		err := target.Write(ctx, dataplane_common.Chunk{Index: i, Data: data})
-		require.NoError(t, err)
-	}
 }
 
 // Checks that the disk has the data of |expectedChunks| and zeroes everywhere
@@ -1339,7 +1311,14 @@ func TestTransferFromBackupToDisk(t *testing.T) {
 			createDisk(t, ctx, factory, disk, blockCount)
 			// Restore should overwrite the whole disk, including the ranges
 			// of zero chunks.
-			fillDiskWithGarbage(t, ctx, factory, disk)
+			test.FillDiskWithGarbage(
+				t,
+				ctx,
+				factory,
+				disk,
+				chunkSize,
+				chunkCount,
+			)
 
 			backupS3 := newBackupS3(t, ctx, testCase.withEncryption)
 

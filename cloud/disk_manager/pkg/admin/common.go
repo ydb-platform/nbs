@@ -12,6 +12,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/auth"
 	client_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/client/config"
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	pools_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
@@ -176,4 +177,63 @@ func newPoolStorage(
 	)
 
 	return poolsStorage, db, err
+}
+
+// Returns the reader of the backup bucket from SnapshotStorageBackupConfig.
+func newBackupReader(
+	ctx context.Context,
+	serverConfig *server_config.ServerConfig,
+) (*backup.S3, error) {
+
+	config := serverConfig.GetSnapshotStorageBackupConfig()
+	if config == nil || config.GetS3Config() == nil {
+		return nil, fmt.Errorf("backup S3 config is missing")
+	}
+
+	if config.GetS3Bucket() == "" {
+		return nil, fmt.Errorf("backup S3 bucket is missing")
+	}
+
+	kekFile, kekID := config.GetKekFile(), config.GetKekId()
+	if (kekFile == "") != (kekID == "") {
+		return nil, fmt.Errorf("set backup kek file and kek id together")
+	}
+
+	var kek []byte
+	if kekFile != "" {
+		var err error
+		kek, err = os.ReadFile(kekFile)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var creds auth.Credentials
+	if config.GetS3Config().GetUseIamToken() {
+		var err error
+		creds, err = auth.NewCredentials(ctx, serverConfig.GetAuthConfig())
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	s3, err := persistence.NewS3ClientFromConfig(
+		config.GetS3Config(),
+		metrics.NewEmptyRegistry(),
+		nil, // Availability monitoring.
+		creds,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return backup.NewS3(
+		s3,
+		config.GetS3Bucket(),
+		config.GetS3KeyPrefix(),
+		kekID,
+		kek,
+		0, // No upload limit; the reader only reads from the backup.
+		metrics.NewEmptyRegistry(),
+	)
 }

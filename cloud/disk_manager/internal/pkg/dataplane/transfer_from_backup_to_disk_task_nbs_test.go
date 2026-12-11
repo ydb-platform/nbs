@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/crc32"
-	"math/rand"
 	"os"
 	"strings"
 	"testing"
@@ -17,9 +16,7 @@ import (
 	nbs_client "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	nbs_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
-	dataplane_common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/config"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/nbs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	snapshot_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/test"
@@ -166,36 +163,6 @@ func (e *restoreTestEnv) createDisk(
 	require.NoError(t, err)
 
 	return &types.Disk{ZoneId: restoreTestZoneID, DiskId: diskID}
-}
-
-// Writes random data to every chunk of the disk.
-func (e *restoreTestEnv) fillDiskWithGarbage(
-	t *testing.T,
-	ctx context.Context,
-	disk *types.Disk,
-	chunkCount uint32,
-) {
-
-	target, err := nbs.NewDiskTarget(
-		ctx,
-		e.nbsFactory,
-		disk,
-		nil, // encryption
-		chunkSize,
-		false, // ignoreZeroChunks
-		0,     // fillGeneration
-		0,     // fillSeqNumber
-	)
-	require.NoError(t, err)
-	defer target.Close(ctx)
-
-	for i := uint32(0); i < chunkCount; i++ {
-		data := make([]byte, chunkSize)
-		rand.Read(data)
-
-		err := target.Write(ctx, dataplane_common.Chunk{Index: i, Data: data})
-		require.NoError(t, err)
-	}
 }
 
 // Does what Disk Manager does to back up a disk: creates a snapshot of the
@@ -586,7 +553,14 @@ func TestTransferFromBackupToDiskTaskIgnoreZeroChunks(t *testing.T) {
 				restoreTestChunkCount,
 				nil, // encryption
 			)
-			env.fillDiskWithGarbage(t, ctx, dstDisk, restoreTestChunkCount)
+			test.FillDiskWithGarbage(
+				t,
+				ctx,
+				env.nbsFactory,
+				dstDisk,
+				chunkSize,
+				restoreTestChunkCount,
+			)
 
 			garbageContentInfo, err := env.nbsClient.CalculateCrc32(
 				dstDisk.DiskId,
@@ -672,7 +646,14 @@ func TestTransferFromBackupToDiskTaskLargerDisk(t *testing.T) {
 		dstChunkCount,
 		nil, // encryption
 	)
-	env.fillDiskWithGarbage(t, ctx, dstDisk, dstChunkCount)
+	test.FillDiskWithGarbage(
+		t,
+		ctx,
+		env.nbsFactory,
+		dstDisk,
+		chunkSize,
+		dstChunkCount,
+	)
 
 	garbageContentInfo, err := env.nbsClient.CalculateCrc32(
 		dstDisk.DiskId,

@@ -76,13 +76,7 @@ func (t *transferFromBackupToDiskTask) Run(
 		return err
 	}
 
-	err = t.pinBackup(
-		ctx,
-		execCtx,
-		loaded.MetaData,
-		loaded.ChunkMapData,
-		len(loaded.ChunkIDs),
-	)
+	err = t.pinBackup(ctx, execCtx, loaded)
 	if err != nil {
 		return err
 	}
@@ -177,6 +171,15 @@ func (t *transferFromBackupToDiskTask) validateRequest() error {
 
 	isSnapshot := t.request.SrcKind ==
 		protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT
+	isImage := t.request.SrcKind ==
+		protos.BackupSourceKind_BACKUP_SOURCE_KIND_IMAGE
+	if !isSnapshot && !isImage {
+		return errors.NewNonRetriableErrorf(
+			"unknown backup source kind %v",
+			t.request.SrcKind,
+		)
+	}
+
 	if isSnapshot && len(t.request.SrcDiskId) == 0 {
 		return errors.NewNonRetriableErrorf(
 			"source disk id is required for backup of snapshot %v",
@@ -200,18 +203,16 @@ func (t *transferFromBackupToDiskTask) validateRequest() error {
 func (t *transferFromBackupToDiskTask) pinBackup(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
-	metaData []byte,
-	chunkMapData []byte,
-	chunkCount int,
+	loaded *backup.LoadedBackup,
 ) error {
 
-	metaHash := sha256.Sum256(metaData)
-	chunkMapHash := sha256.Sum256(chunkMapData)
+	metaHash := sha256.Sum256(loaded.MetaData)
+	chunkMapHash := sha256.Sum256(loaded.ChunkMapData)
 
 	if len(t.state.MetaSha256) == 0 {
 		t.state.MetaSha256 = metaHash[:]
 		t.state.ChunkMapSha256 = chunkMapHash[:]
-		t.state.ChunkCount = uint32(chunkCount)
+		t.state.ChunkCount = uint32(len(loaded.ChunkIDs))
 		return execCtx.SaveState(ctx)
 	}
 

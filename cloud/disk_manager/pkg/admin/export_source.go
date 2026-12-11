@@ -3,14 +3,12 @@ package admin
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/golang/protobuf/proto"
 	"github.com/spf13/cobra"
 
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/auth"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/exporter"
 	snapshot_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage"
 	storage_metrics "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/metrics"
@@ -180,57 +178,7 @@ func (c *exportResource) newBackupSource(
 	ctx context.Context,
 ) (exporter.Source, error) {
 
-	config := c.serverConfig.GetSnapshotStorageBackupConfig()
-	if config == nil || config.GetS3Config() == nil {
-		return nil, fmt.Errorf("%v backup S3 config is missing", c.kind)
-	}
-
-	if config.GetS3Bucket() == "" {
-		return nil, fmt.Errorf("%v backup S3 bucket is missing", c.kind)
-	}
-
-	kekFile, kekID := config.GetKekFile(), config.GetKekId()
-	var kek []byte
-	if kekFile != "" || kekID != "" {
-		if kekFile == "" || kekID == "" {
-			return nil, fmt.Errorf("set backup kek file and kek id together")
-		}
-
-		var err error
-		kek, err = os.ReadFile(kekFile)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	var creds auth.Credentials
-	if config.GetS3Config().GetUseIamToken() {
-		var err error
-		creds, err = auth.NewCredentials(ctx, c.serverConfig.GetAuthConfig())
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	s3, err := persistence.NewS3ClientFromConfig(
-		config.GetS3Config(),
-		metrics.NewEmptyRegistry(),
-		nil, // Availability monitoring.
-		creds,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	reader, err := backup.NewS3(
-		s3,
-		config.GetS3Bucket(),
-		config.GetS3KeyPrefix(),
-		kekID,
-		kek,
-		0, // No upload limit; this source only reads from the backup.
-		metrics.NewEmptyRegistry(),
-	)
+	reader, err := newBackupReader(ctx, c.serverConfig)
 	if err != nil {
 		return nil, err
 	}
