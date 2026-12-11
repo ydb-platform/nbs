@@ -57,6 +57,14 @@ service DiskService {
     // response: google.protobuf.Empty
     rpc Migrate(MigrateDiskRequest) returns (Operation);
 
+    // Transfers a managed disk within its public zone via an NBS link.
+    // NBS removes the source after handover. This operation is non-cancellable.
+    // While the operation is retained, the same caller can repeat the request
+    // with the same idempotency key and receive the original operation.
+    // metadata: TransferVolumeViaLinkMetadata
+    // response: google.protobuf.Empty
+    rpc TransferVolumeViaLink(TransferVolumeViaLinkRequest) returns (Operation);
+
     // Sends a signal to the migration operation, advancing migration process forward.
     rpc SendMigrationSignal(SendMigrationSignalRequest) returns (google.protobuf.Empty);
 
@@ -195,6 +203,14 @@ message ListDiskStatesResponse {
     }
 
     repeated Item items = 1;
+}
+
+message TransferVolumeViaLinkRequest {
+    string src_disk_id = 1;
+    // Empty selects the current cell of the source disk.
+    string dst_cell_id = 2;
+    // Optional public zone to check against both cells.
+    string zone_id = 3;
 }
 
 message TransferVolumeViaLinkMetadata {
