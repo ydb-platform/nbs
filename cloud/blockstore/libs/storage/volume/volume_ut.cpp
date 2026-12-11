@@ -8865,7 +8865,7 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
     Y_UNIT_TEST(ShouldTidyUpStoppedPartitionsOnManualRequest)
     {
         NProto::TStorageServiceConfig config;
-        config.SetMaxBlobsPerRangeInTidyUpMode(1);
+        config.SetAllowTidyUpPartitionMode(true);
         auto runtime = PrepareTestActorRuntime(config);
         TVolumeClient volume(*runtime);
         volume.UpdateVolumeConfig(
@@ -8925,7 +8925,7 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
     Y_UNIT_TEST(ShouldResumeManualTidyUpAfterVolumeRestart)
     {
         NProto::TStorageServiceConfig config;
-        config.SetMaxBlobsPerRangeInTidyUpMode(1);
+        config.SetAllowTidyUpPartitionMode(true);
         auto runtime = PrepareTestActorRuntime(config);
         TVolumeClient volume(*runtime);
         volume.UpdateVolumeConfig();
@@ -8939,8 +8939,7 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         runtime->SetEventFilter([&](auto&, auto& event) {
             boots += event->GetTypeRewrite() == TEvPartition::EvWaitReadyResponse;
             stops += event->GetTypeRewrite() == TEvBootstrapper::EvStop;
-            if (event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted) {
+            if (event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted) {
                 ++completions;
                 return holdCompletion;
             }
@@ -9381,7 +9380,7 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
     Y_UNIT_TEST(ShouldIgnoreTidyUpActionWhenDisabled)
     {
         NProto::TStorageServiceConfig config;
-        config.SetMaxBlobsPerRangeInTidyUpMode(0);
+        config.SetAllowTidyUpPartitionMode(false);
         auto runtime = PrepareTestActorRuntime(config);
         TVolumeClient volume(*runtime);
         volume.UpdateVolumeConfig();
@@ -9391,8 +9390,7 @@ Y_UNIT_TEST_SUITE(TVolumeTest)
         ui32 tidyUpReports = 0;
         runtime->SetEventFilter([&](auto&, auto& event) {
             boots += event->GetTypeRewrite() == TEvPartition::EvWaitReadyResponse;
-            tidyUpReports += event->GetTypeRewrite() == TEvPartition::EvGarbageCollectorCompleted &&
-                event->template Get<TEvPartition::TEvGarbageCollectorCompleted>()->TidyUpCompleted;
+            tidyUpReports += event->GetTypeRewrite() == TEvPartition::EvTidyUpCompleted;
             return false;
         });
         volume.TidyUpPartitions("vol0");
