@@ -143,6 +143,7 @@ func TestSnapshotExportRegistrationRequiresConfig(t *testing.T) {
 			nil, // nbsFactory
 			nil, // cellSelector
 			nil, // backupS3
+			"",  // snapshotsWithoutDiskKeyPrefix
 			nil, // backupMetricsRegistry
 			exportConfig,
 		)

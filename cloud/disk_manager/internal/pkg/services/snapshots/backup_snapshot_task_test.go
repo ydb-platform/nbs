@@ -520,3 +520,155 @@ func putMeta(
 	err = backupS3.PutObject(ctx, key, dek, persistence.S3Object{Data: data})
 	require.NoError(t, err)
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+func newSnapshotBackupTestS3(
+	t *testing.T,
+	ctx context.Context,
+) *backup.S3 {
+
+	s3, err := test.NewS3Client()
+	require.NoError(t, err)
+
+	exists, err := s3.BucketExists(ctx, backupTestBucket)
+	require.NoError(t, err)
+	if !exists {
+		err = s3.CreateBucket(ctx, backupTestBucket)
+		require.NoError(t, err)
+	}
+
+	backupS3, err := backup.NewS3(
+		s3,
+		backupTestBucket,
+		t.Name(),
+		"kek1",
+		make([]byte, 32),
+		0, // uploadBytesPerSecond
+		metrics.NewEmptyRegistry(),
+	)
+	require.NoError(t, err)
+	return backupS3
+}
+
+// The storage returns a snapshot that has no disk with an empty disk ID.
+func TestBackupSnapshotTaskBacksUpSnapshotWithoutDisk(t *testing.T) {
+	ctx := test.NewContext()
+	backupS3 := newSnapshotBackupTestS3(t, ctx)
+
+	snapshot := &resources.SnapshotMeta{
+		ID:    "snap1",
+		Disk:  &types.Disk{},
+		Ready: true,
+	}
+
+	storage := resources_mocks.NewStorageMock()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+	var scheduled *dataplane_protos.BackupSnapshotDataRequest
+
+	storage.On("GetSnapshotMeta", mock.Anything, "snap1").Return(snapshot, nil)
+	storage.On("SnapshotBackupCompleted", mock.Anything, "snap1").Return(nil)
+	storage.On(
+		"RemoveSnapshotFromBackupQueue",
+		mock.Anything,
+		"snap1",
+		"attempt1",
+	).Return(nil)
+	execCtx.On("GetTaskID").Return("backup1")
+	execCtx.On("SaveState", mock.Anything).Return(nil)
+	scheduler.On(
+		"ScheduleTask",
+		mock.Anything,
+		"dataplane.BackupSnapshotData",
+		"",
+		mock.MatchedBy(func(request *dataplane_protos.BackupSnapshotDataRequest) bool {
+			scheduled = request
+			return request.SnapshotId == "snap1"
+		}),
+	).Return("dataplane1", nil)
+	scheduler.On(
+		"WaitTask",
+		mock.Anything,
+		execCtx,
+		"dataplane1",
+	).Return(&empty.Empty{}, nil)
+
+	task := &backupSnapshotTask{
+		scheduler:                     scheduler,
+		storage:                       storage,
+		backupS3:                      backupS3,
+		snapshotsWithoutDiskKeyPrefix: "no-disk",
+		request: &protos.BackupSnapshotRequest{
+			SnapshotId: "snap1",
+			BackupId:   "attempt1",
+		},
+		state: &protos.BackupSnapshotTaskState{},
+	}
+
+	// The copy writes the meta under the prefix; the task finds it there.
+	metaKey := backup.SnapshotMetaKey("no-disk", "snap1")
+	putMeta(t, ctx, backupS3, metaKey, "snap1")
+
+	err := task.Run(ctx, execCtx)
+	require.NoError(t, err)
+	mock.AssertExpectationsForObjects(t, storage, scheduler, execCtx)
+
+	require.Equal(t, metaKey, scheduled.MetaKey)
+
+	var meta backup.SnapshotMeta
+	require.NoError(t, json.Unmarshal(scheduled.Meta, &meta))
+	require.Equal(t, "snap1", meta.ID)
+	require.Empty(t, meta.DiskID)
+}
+
+// Without the prefix there is no place for the meta: nothing is copied, and
+// the snapshot leaves the queue when the failed task is cancelled.
+func TestBackupSnapshotTaskRejectsSnapshotWithoutDiskWhenPrefixIsNotSet(
+	t *testing.T,
+) {
+
+	ctx := test.NewContext()
+	backupS3 := newSnapshotBackupTestS3(t, ctx)
+
+	snapshot := &resources.SnapshotMeta{
+		ID:    "snap1",
+		Disk:  &types.Disk{},
+		Ready: true,
+	}
+
+	storage := resources_mocks.NewStorageMock()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	execCtx := tasks_mocks.NewExecutionContextMock()
+
+	storage.On("GetSnapshotMeta", mock.Anything, "snap1").Return(snapshot, nil)
+	execCtx.On("GetTaskID").Return("backup1").Maybe()
+
+	task := &backupSnapshotTask{
+		scheduler: scheduler,
+		storage:   storage,
+		backupS3:  backupS3,
+		request: &protos.BackupSnapshotRequest{
+			SnapshotId: "snap1",
+			BackupId:   "attempt1",
+		},
+		state: &protos.BackupSnapshotTaskState{},
+	}
+
+	err := task.Run(ctx, execCtx)
+	require.ErrorContains(t, err, "snapshot snap1 has no disk")
+	require.ErrorContains(t, err, "SnapshotsWithoutDiskKeyPrefix")
+	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+	scheduler.AssertNotCalled(t, "ScheduleTask")
+	require.Empty(t, task.state.EncryptedDek)
+
+	storage.On(
+		"RemoveSnapshotFromBackupQueue",
+		mock.Anything,
+		"snap1",
+		"attempt1",
+	).Return(nil)
+	require.NoError(t, task.Cancel(ctx, execCtx))
+	scheduler.AssertNotCalled(t, "CancelTask")
+	mock.AssertExpectationsForObjects(t, storage)
+}
