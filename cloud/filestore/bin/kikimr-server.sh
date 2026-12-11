@@ -12,6 +12,11 @@ IC_PORT=${IC_PORT:-29501}
 GRPC_PORT=${GRPC_PORT:-9001}
 MON_PORT=${MON_PORT:-8765}
 
+BS_FILE=$BIN_DIR/static/bs.txt
+if [[ -e $BIN_DIR/inmem-pdisks.use ]]; then
+    BS_FILE=$BIN_DIR/inmem-pdisks/bs.txt
+fi
+
 # ya tool gdb --args \
 $BIN_DIR/ydbd server                                 \
     --tcp                                            \
@@ -20,7 +25,7 @@ $BIN_DIR/ydbd server                                 \
     --grpc-port         $GRPC_PORT                   \
     --mon-port          $MON_PORT                    \
     --bootstrap-file    $BIN_DIR/static/boot.txt     \
-    --bs-file           $BIN_DIR/static/bs.txt       \
+    --bs-file           $BS_FILE                     \
     --channels-file     $BIN_DIR/static/channels.txt \
     --domains-file      $BIN_DIR/static/domains.txt  \
     --log-file          $BIN_DIR/static/log.txt      \

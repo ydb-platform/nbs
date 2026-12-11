@@ -87,6 +87,11 @@ elif [[ "$1" == "startlocal" ]]; then
 
     shift
 elif [[ "$1" == "start" || "$1" == "initialize" ]]; then
+    # in-memory pdisks are empty after every ydbd start
+    if [[ -e $BIN_DIR/inmem-pdisks.use ]]; then
+        set -- initialize "${@:2}"
+    fi
+
     if [[ "$1" == "initialize" ]]; then
         rm -f $LOGS_DIR/*log.txt
         rm -f $PID_FILE

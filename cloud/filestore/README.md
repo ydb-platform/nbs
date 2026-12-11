@@ -53,6 +53,13 @@ export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$REPO_ROOT/$FILESTORE_APPS_PATH/vhost
 ./initctl.sh format initialize
 ```
 
+- to keep the pdisks in memory, create `inmem-pdisks.use` first; nothing is
+  formatted and every start initializes the service again
+```bash
+touch inmem-pdisks.use
+./initctl.sh start
+```
+
 - then you should create filestore and can start vhost endpoint
 ```bash
 ./initctl.sh create startendpoint
