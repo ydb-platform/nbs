@@ -1107,6 +1107,7 @@ void TBootstrapBase::Start()
     START_KIKIMR_COMPONENT(StatsUploader);
     START_COMMON_COMPONENT(Spdk);
     START_COMMON_COMPONENT(FileIOServiceProvider);
+    START_COMMON_COMPONENT(CellsRdmaTaskQueue);
     START_KIKIMR_COMPONENT(ActorSystem);
     START_COMMON_COMPONENT(EndpointManager);
     START_COMMON_COMPONENT(Service);
@@ -1220,6 +1221,9 @@ void TBootstrapBase::Stop()
 
     // DNS actors can enqueue results until the actor system stops.
     STOP_COMMON_COMPONENT(IcV2DnsThreadPool);
+
+    // Any thread stopped above can still complete a cells rdma request.
+    STOP_COMMON_COMPONENT(CellsRdmaTaskQueue);
 
     // stop FileIOServiceProvider after ActorSystem to ensure that there are no
     // in-flight I/O requests from TDiskAgentActor

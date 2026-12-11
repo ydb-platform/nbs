@@ -1292,6 +1292,11 @@ void TBootstrapYdb::SetupCellManager()
             std::move(certList));
     }
 
+    CellsRdmaTaskQueue =
+        cellsConfig->GetRdmaTransportWorkers()
+            ? CreateThreadPool("CELLS", cellsConfig->GetRdmaTransportWorkers())
+            : CreateTaskQueueStub();
+
     CellManager = CreateCellManager(
         cellsConfig,
         Timer,
@@ -1302,6 +1307,7 @@ void TBootstrapYdb::SetupCellManager()
         ServerStats,
         std::move(cellCertProvider),
         RdmaClient,
+        CellsRdmaTaskQueue,
         icV2Service,
         Service);
     IcV2Service = std::move(icV2Service);

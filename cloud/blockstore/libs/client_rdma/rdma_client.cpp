@@ -69,7 +69,68 @@ struct IRequestHandler: public NRdma::TNullContext
 {
     virtual void HandleResponse(TStringBuf buffer) = 0;
     virtual void HandleError(ui32 error, TStringBuf message) = 0;
+    virtual void Complete() = 0;
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+template <typename TResponse>
+class TRequestHandlerBase: public IRequestHandler
+{
+private:
+    TPromise<TResponse> Promise = NewPromise<TResponse>();
+    TResponse Response;
+
+public:
+    TFuture<TResponse> GetResponse() const
+    {
+        return Promise.GetFuture();
+    }
+
+    void HandleError(ui32 error, TStringBuf message) final
+    {
+        SetResponse(TErrorResponse(error, TString(message)));
+    }
+
+    void Complete() final
+    {
+        Promise.SetValue(std::move(Response));
+    }
+
+protected:
+    void SetResponse(TResponse response)
+    {
+        Response = std::move(response);
+    }
+};
+
+void HandleResponseBuffer(
+    IRequestHandler& handler,
+    ui32 status,
+    TStringBuf buffer)
+{
+    if (status == 0) {
+        handler.HandleResponse(buffer);
+        return;
+    }
+
+    auto error = NRdma::ParseError(buffer);
+    handler.HandleError(error.GetCode(), error.GetMessage());
+}
+
+void CompleteRequest(const TLog& Log, IRequestHandler& handler)
+{
+    auto error = SafeExecute<NProto::TError>(
+        [&]
+        {
+            handler.Complete();
+            return NProto::TError();
+        });
+
+    if (HasError(error)) {
+        STORAGE_ERROR("Exception in subscriber: " << FormatError(error));
+    }
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -96,7 +157,7 @@ void ProcessThrottleTime(
 ////////////////////////////////////////////////////////////////////////////////
 
 class TReadBlocksHandler final
-    : public IRequestHandler
+    : public TRequestHandlerBase<NProto::TReadBlocksLocalResponse>
 {
 public:
     using TRequest = NProto::TReadBlocksLocalRequest;
@@ -110,7 +171,6 @@ private:
 
     ui64 StartTime = 0;
 
-    TPromise<TResponse> Response = NewPromise<TResponse>();
     NRdma::TProtoMessageSerializer* Serializer =
         TBlockStoreProtocol::Serializer();
 
@@ -142,11 +202,6 @@ public:
                                  Request->GetBlocksCount());
     }
 
-    TFuture<TResponse> GetResponse() const
-    {
-        return Response.GetFuture();
-    }
-
     TPrepareResult PrepareRequest(TStringBuf buffer)
     {
         ui32 flags = 0;
@@ -167,7 +222,7 @@ public:
     {
         auto resultOrError = Serializer->Parse(buffer);
         if (HasError(resultOrError)) {
-            Response.SetValue(TErrorResponse(resultOrError.GetError()));
+            SetResponse(TErrorResponse(resultOrError.GetError()));
             return;
         }
 
@@ -183,7 +238,7 @@ public:
             auto result = CopyData(Request->Sglist, response.Data);
             if (HasError(result)) {
                 *localResponse.MutableError() = std::move(result);
-                Response.SetValue(std::move(localResponse));
+                SetResponse(std::move(localResponse));
                 return;
             }
         }
@@ -199,12 +254,7 @@ public:
 
         ProcessThrottleTime(CallContext, localResponse);
 
-        Response.SetValue(std::move(localResponse));
-    }
-
-    void HandleError(ui32 error, TStringBuf message) override
-    {
-        Response.SetValue(TErrorResponse(error, TString(message)));
+        SetResponse(std::move(localResponse));
     }
 
 private:
@@ -255,7 +305,7 @@ private:
 ////////////////////////////////////////////////////////////////////////////////
 
 class TWriteBlocksHandler final
-    : public IRequestHandler
+    : public TRequestHandlerBase<NProto::TWriteBlocksLocalResponse>
 {
 public:
     using TRequest = NProto::TWriteBlocksLocalRequest;
@@ -269,7 +319,6 @@ private:
 
     ui64 StartTime = 0;
 
-    TPromise<TResponse> Response = NewPromise<TResponse>();
     NRdma::TProtoMessageSerializer* Serializer =
         TBlockStoreProtocol::Serializer();
 
@@ -300,11 +349,6 @@ public:
     size_t GetResponseSize() const
     {
         return MAX_PROTO_SIZE;
-    }
-
-    TFuture<TResponse> GetResponse() const
-    {
-        return Response.GetFuture();
     }
 
     TPrepareResult PrepareRequest(TStringBuf buffer)
@@ -353,7 +397,7 @@ public:
     {
         auto resultOrError = Serializer->Parse(buffer);
         if (HasError(resultOrError)) {
-            Response.SetValue(TErrorResponse(resultOrError.GetError()));
+            SetResponse(TErrorResponse(resultOrError.GetError()));
             return;
         }
 
@@ -374,19 +418,14 @@ public:
 
         ProcessThrottleTime(CallContext, responseMsg);
 
-        Response.SetValue(std::move(responseMsg));
-    }
-
-    void HandleError(ui32 error, TStringBuf message) override
-    {
-        Response.SetValue(TErrorResponse(error, TString(message)));
+        SetResponse(std::move(responseMsg));
     }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
 
 class TZeroBlocksHandler final
-    : public IRequestHandler
+    : public TRequestHandlerBase<NProto::TZeroBlocksResponse>
 {
 public:
     using TRequest = NProto::TZeroBlocksRequest;
@@ -400,7 +439,6 @@ private:
 
     ui64 StartTime = 0;
 
-    TPromise<TResponse> Response = NewPromise<TResponse>();
     NRdma::TProtoMessageSerializer* Serializer =
         TBlockStoreProtocol::Serializer();
 
@@ -430,11 +468,6 @@ public:
         return MAX_PROTO_SIZE;
     }
 
-    TFuture<TResponse> GetResponse() const
-    {
-        return Response.GetFuture();
-    }
-
     TPrepareResult PrepareRequest(TStringBuf buffer)
     {
         ui32 flags = 0;
@@ -455,7 +488,7 @@ public:
     {
         auto resultOrError = Serializer->Parse(buffer);
         if (HasError(resultOrError)) {
-            Response.SetValue(TErrorResponse(resultOrError.GetError()));
+            SetResponse(TErrorResponse(resultOrError.GetError()));
             return;
         }
 
@@ -474,12 +507,7 @@ public:
 
         ProcessThrottleTime(CallContext, responseMsg);
 
-        Response.SetValue(std::move(responseMsg));
-    }
-
-    void HandleError(ui32 error, TStringBuf message) override
-    {
-        Response.SetValue(TErrorResponse(error, TString(message)));
+        SetResponse(std::move(responseMsg));
     }
 };
 
@@ -522,7 +550,7 @@ struct TUnmountVolumeMethod
 
 template <typename TMethod>
 class TProtoMessageHandler final
-    : public IRequestHandler
+    : public TRequestHandlerBase<typename TMethod::TResponse>
 {
 public:
     using TRequest =  TMethod::TRequest;
@@ -533,7 +561,6 @@ private:
     const std::shared_ptr<TRequest> Request;
     const ITraceSerializerPtr TraceSerializer;
 
-    TPromise<TResponse> Response = NewPromise<TResponse>();
     NRdma::TProtoMessageSerializer* Serializer =
         TBlockStoreProtocol::Serializer();
 
@@ -560,11 +587,6 @@ public:
         return MAX_PROTO_SIZE;
     }
 
-    TFuture<TResponse> GetResponse() const
-    {
-        return Response.GetFuture();
-    }
-
     TPrepareResult PrepareRequest(TStringBuf buffer)
     {
         ui32 flags = 0;
@@ -580,7 +602,7 @@ public:
     {
         auto resultOrError = Serializer->Parse(buffer);
         if (HasError(resultOrError)) {
-            Response.SetValue(TErrorResponse(resultOrError.GetError()));
+            this->SetResponse(TErrorResponse(resultOrError.GetError()));
             return;
         }
 
@@ -590,12 +612,7 @@ public:
 
         auto& responseMsg = static_cast<TResponse&>(*response.Proto);
 
-        Response.SetValue(std::move(responseMsg));
-    }
-
-    void HandleError(ui32 error, TStringBuf message) override
-    {
-        Response.SetValue(TErrorResponse(error, TString(message)));
+        this->SetResponse(std::move(responseMsg));
     }
 };
 
@@ -831,17 +848,29 @@ void TRdmaDataEndpoint::HandleResponse(
     size_t responseBytes)
 {
     auto* handler = static_cast<IRequestHandler*>(req->Context.get());
-    try {
-        auto buffer = req->ResponseBuffer.Head(responseBytes);
-        if (status == 0) {
-            handler->HandleResponse(buffer);
-        } else {
-            auto error = NRdma::ParseError(buffer);
-            handler->HandleError(error.GetCode(), error.GetMessage());
-        }
-    } catch (...) {
-        STORAGE_ERROR("Exception in callback: " << CurrentExceptionMessage());
+    auto error = SafeExecute<NProto::TError>(
+        [&]
+        {
+            HandleResponseBuffer(
+                *handler,
+                status,
+                req->ResponseBuffer.Head(responseBytes));
+            return NProto::TError();
+        });
+
+    if (HasError(error)) {
+        STORAGE_ERROR("Failed to handle response: " << FormatError(error));
+        handler->HandleError(E_REJECTED, error.GetMessage());
     }
+
+    // reconnect may free the response buffer as soon as this callback
+    // returns. parse and copy the response right away, then queue promise
+    //  completion which no longer needs the buffer
+    TaskQueue->ExecuteSimple(
+        [context = std::move(req->Context), log = Log]
+        {
+            CompleteRequest(log, static_cast<IRequestHandler&>(*context));
+        });
 }
 
 ////////////////////////////////////////////////////////////////////////////////

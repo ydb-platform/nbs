@@ -24,6 +24,7 @@ ICellManagerPtr CreateCellManager(
     IServerStatsPtr serverStats,
     ICertificateProviderPtr certificateProvider,
     NCloud::NStorage::NRdma::IClientPtr rdmaClient,
+    ITaskQueuePtr rdmaTaskQueue,
     NIcV2::IDataEndpointFactoryPtr icV2EndpointFactory,
     IBlockStorePtr localService);
 
