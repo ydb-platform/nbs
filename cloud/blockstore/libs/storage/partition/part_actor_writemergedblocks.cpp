@@ -59,7 +59,7 @@ public:
             , CompressionMetadata(TNotCompressedBlobMarker{})
         {}
 
-        bool WriteCompressedBlob() const
+        bool ShouldWriteCompressedBlob() const
         {
             return std::holds_alternative<NProto::TBlobCompressionInfo>(
                        CompressionMetadata) &&
@@ -281,15 +281,15 @@ void TWriteMergedBlocksActor::WriteBlobs(const TActorContext& ctx)
     for (ui32 i = 0; i < WriteBlobRequests.size(); ++i) {
         auto& req = WriteBlobRequests[i];
 
-        // Doesn't do compression estimation for blobs that already compressed
-        // or compression failed for them.
+        // Doesn't do compression estimation for blobs that are already
+        // compressed or compression failed for them.
         auto request = std::make_unique<
             TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
             req.BlobId,
             std::move(req.Content),
-            req.WriteCompressedBlob() ? 0 : BlockSizeForChecksums,
+            req.ShouldWriteCompressedBlob() ? 0 : BlockSizeForChecksums,
             false,   // async
-            !req.WriteCompressedBlob() &&
+            !req.ShouldWriteCompressedBlob() &&
                 !req.CompressionFailed);   // compressedSizeEstimationCandidate
 
         if (!RequestInfo->CallContext->LWOrbit.Fork(
@@ -482,7 +482,7 @@ void TWriteMergedBlocksActor::HandleWriteBlobResponse(
             TabletId);
     }
 
-    if (!request.WriteCompressedBlob()) {
+    if (!request.ShouldWriteCompressedBlob()) {
         auto& checksumsDestination = hasBlobsToConfirm
                                          ? BlobsToConfirm[ev->Cookie].Checksums
                                          : request.Checksums;
