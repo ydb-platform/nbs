@@ -863,8 +863,9 @@ void TRdmaDataEndpoint::HandleResponse(
         handler->HandleError(E_REJECTED, error.GetMessage());
     }
 
-    // the response buffer is valid only during this call, a reconnect may free
-    // it right after, so only the completion, holding none of it, moves on
+    // reconnect may free the response buffer as soon as this callback
+    // returns. parse and copy the response right away, then queue promise
+    //  completion which no longer needs the buffer
     TaskQueue->ExecuteSimple(
         [context = std::move(req->Context), log = Log]
         {
