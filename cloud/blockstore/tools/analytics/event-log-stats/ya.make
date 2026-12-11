@@ -7,7 +7,7 @@ PEERDIR(
 
     library/cpp/eventlog/dumper
     library/cpp/getopt
-    library/cpp/monlib/counters
+    library/cpp/histogram/hdr
 )
 
 SRCS(

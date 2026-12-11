@@ -5,7 +5,7 @@
 
 #include <library/cpp/eventlog/dumper/evlogdump.h>
 #include <library/cpp/getopt/small/last_getopt.h>
-#include <library/cpp/monlib/counters/histogram.h>
+#include <library/cpp/histogram/hdr/histogram.h>
 
 #include <util/generic/hash.h>
 #include <util/generic/maybe.h>
@@ -332,7 +332,7 @@ struct TIOStat
     TVector<TDuration> TimeAtDepth;
     TDuration TotalTime;
 
-    NMonitoring::THdrHistogram Histogram;
+    NHdr::THistogram Histogram;
 
     TIOStat(TString label)
         : Label(std::move(label))
@@ -380,15 +380,12 @@ struct TIOStat
             }
         }
 
-        NMonitoring::THistogramSnapshot snapshot;
-        Histogram.TakeSnaphot(&snapshot);
-
         Cout << Label << " latency stats(us):\n"
-            << "\tp50: " << snapshot.Percentile50 << Endl
-            << "\tp90: " << snapshot.Percentile90 << Endl
-            << "\tp99: " << snapshot.Percentile99 << Endl
-            << "\tp999: " << snapshot.Percentile999 << Endl
-            << "\ttotal req: " << snapshot.TotalCount << Endl
+            << "\tp50: " << Histogram.GetValueAtPercentile(50.0) << Endl
+            << "\tp90: " << Histogram.GetValueAtPercentile(90.0) << Endl
+            << "\tp99: " << Histogram.GetValueAtPercentile(99.0) << Endl
+            << "\tp999: " << Histogram.GetValueAtPercentile(99.9) << Endl
+            << "\ttotal req: " << Histogram.GetTotalCount() << Endl
             ;
     }
 };
