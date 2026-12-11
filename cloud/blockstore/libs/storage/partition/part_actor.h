@@ -272,8 +272,8 @@ private:
 
     [[nodiscard]] ui32 GetCleanupThreshold() const;
     [[nodiscard]] ui32 GetCollectGarbageThreshold() const;
+    [[nodiscard]] bool ShouldUseTidyUpThresholds() const;
 
-    bool HasPendingCompaction(const NActors::TActorContext& ctx);
     void ProcessTidyUp(const NActors::TActorContext& ctx);
     void ReportNothingToFlush();
     void ReportNothingToTrimFreshLog();

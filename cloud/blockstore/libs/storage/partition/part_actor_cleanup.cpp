@@ -23,7 +23,9 @@ LWTRACE_USING(BLOCKSTORE_STORAGE_PROVIDER);
 
 ui32 TPartitionActor::GetCleanupThreshold() const
 {
-    return TidyUpPartitionMode ? 1 : Config->GetCleanupThreshold();
+    return ShouldUseTidyUpThresholds()
+        ? 1
+        : Config->GetCleanupThreshold();
 }
 
 void TPartitionActor::EnqueueCleanupIfNeeded(const TActorContext& ctx)

@@ -7115,6 +7115,82 @@ Y_UNIT_TEST_SUITE(TPartitionTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldFinishTidyUpAfterDisablingThresholdOverrides)
+    {
+        TControlBoard controlBoard;
+        auto config = DefaultConfig();
+        config.SetAllowTidyUpPartitionMode(true);
+        config.SetHDDMaxBlobsPerRange(1000);
+        config.SetCleanupThreshold(1000);
+        config.SetCollectGarbageThreshold(1000);
+        config.SetCompactionGarbageThreshold(1000);
+        config.SetCompactionRangeGarbageThreshold(1000);
+        auto runtime = PrepareTestActorRuntime(
+            config, 4096, {}, {}, {}, EStorageAccessMode::Default, {},
+            &controlBoard);
+        TPartitionClient partition(*runtime);
+        partition.WaitReady();
+        partition.WriteBlocks(0, 1);
+        partition.Flush();
+        partition.WriteBlocks(1, 2);
+        partition.Flush();
+        partition.WriteBlocks(2048, 3);
+        partition.Flush();
+        partition.WriteBlocks(2049, 4);
+        partition.Flush();
+
+        TAutoPtr<IEventHandle> compaction;
+        bool completed = false;
+        runtime->SetEventFilter(
+            [&](auto&, auto& event)
+            {
+                if (event->GetTypeRewrite() ==
+                    TEvPartitionPrivate::EvCompactionRequest)
+                {
+                    compaction = event.Release();
+                    return true;
+                }
+                if (event->GetTypeRewrite() ==
+                    TEvPartition::EvGarbageCollectorCompleted)
+                {
+                    completed |= event->template Get<
+                        TEvPartition::TEvGarbageCollectorCompleted>()->
+                        TidyUpCompleted;
+                }
+                return false;
+            });
+        partition.SendToPipe(
+            std::make_unique<TEvPartition::TEvSetTidyUpPartitionMode>(true));
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT(compaction);
+        UNIT_ASSERT(!completed);
+
+        TAtomic previousValue = {};
+        UNIT_ASSERT(!controlBoard.SetValue(
+            "BlockStore_AllowTidyUpPartitionMode", 0, previousValue));
+        UNIT_ASSERT_VALUES_EQUAL(1, AtomicGet(previousValue));
+        runtime->Send(compaction.Release());
+        TDispatchOptions options;
+        options.CustomFinalCondition = [&] { return completed; };
+        runtime->DispatchEvents(options, TDuration::Seconds(10));
+        UNIT_ASSERT(completed);
+        UNIT_ASSERT(!compaction);
+        const auto response = partition.StatPartition();
+        UNIT_ASSERT(response->Record.GetStats().GetCleanupQueueBytes());
+        partition.Cleanup();
+        runtime->DispatchEvents({}, TDuration::Seconds(1));
+        UNIT_ASSERT(
+            partition.StatPartition()->Record.GetStats().GetGarbageQueueSize());
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent(1), GetBlockContent(partition.ReadBlocks(0)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent(2), GetBlockContent(partition.ReadBlocks(1)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent(3), GetBlockContent(partition.ReadBlocks(2048)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            GetBlockContent(4), GetBlockContent(partition.ReadBlocks(2049)));
+    }
+
     Y_UNIT_TEST(ShouldRespectMaxBlobsPerUnitInTidyUpMode)
     {
         for (const auto mediaKind: {NCloud::NProto::STORAGE_MEDIA_SSD,
