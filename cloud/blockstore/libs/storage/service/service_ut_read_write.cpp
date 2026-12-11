@@ -691,6 +691,91 @@ Y_UNIT_TEST_SUITE(TServiceReadWriteZeroBlocksTest)
                 callContext->GetPossiblePostponeDuration());
         }
     }
+
+    Y_UNIT_TEST(ShouldRejectReadBlocksLocalWithWrongBlockSizeForRemoteMount)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient service(runtime, nodeIdx);
+        service.CreateVolume();
+        service.AssignVolume(DefaultDiskId, "foo", "bar");
+        service.WaitForVolume();
+
+        auto sessionId = service.MountVolume(
+            DefaultDiskId,
+            "foo",
+            "bar",
+            NProto::IPC_VHOST,
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_REMOTE)->Record.GetSessionId();
+
+        for (ui32 blockSize: {DefaultBlockSize / 2, DefaultBlockSize * 2}) {
+            auto request =
+                std::make_unique<TEvService::TEvReadBlocksLocalRequest>();
+            request->Record.SetDiskId(DefaultDiskId);
+            request->Record.SetSessionId(sessionId);
+            request->Record.MutableHeaders()->SetClientId(
+                service.GetClientId());
+            request->Record.SetStartIndex(0);
+            request->Record.SetBlocksCount(1);
+            request->Record.SetBlockSize(blockSize);
+
+            TGuardedBuffer buffer(TString::Uninitialized(blockSize));
+            request->Record.Sglist = buffer.GetGuardedSgList();
+
+            service.SendRequest(MakeStorageServiceId(), std::move(request));
+            auto response = service.RecvReadBlocksLocalResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+    }
+
+    Y_UNIT_TEST(ShouldRejectWriteBlocksLocalWithWrongBlockSizeForRemoteMount)
+    {
+        TTestEnv env;
+        ui32 nodeIdx = SetupTestEnv(env);
+        auto& runtime = env.GetRuntime();
+
+        TServiceClient service(runtime, nodeIdx);
+        service.CreateVolume();
+        service.AssignVolume(DefaultDiskId, "foo", "bar");
+        service.WaitForVolume();
+
+        auto sessionId = service.MountVolume(
+            DefaultDiskId,
+            "foo",
+            "bar",
+            NProto::IPC_VHOST,
+            NProto::VOLUME_ACCESS_READ_WRITE,
+            NProto::VOLUME_MOUNT_REMOTE)->Record.GetSessionId();
+
+        for (ui32 blockSize: {DefaultBlockSize / 2, DefaultBlockSize * 2}) {
+            auto request =
+                std::make_unique<TEvService::TEvWriteBlocksLocalRequest>();
+            request->Record.SetDiskId(DefaultDiskId);
+            request->Record.SetSessionId(sessionId);
+            request->Record.MutableHeaders()->SetClientId(
+                service.GetClientId());
+            request->Record.SetStartIndex(0);
+            request->Record.BlocksCount = 1;
+            request->Record.SetBlockSize(blockSize);
+
+            TString data(blockSize, 'x');
+            request->Record.Sglist =
+                TGuardedSgList({TBlockDataRef(data.data(), data.size())});
+
+            service.SendRequest(MakeStorageServiceId(), std::move(request));
+            auto response = service.RecvWriteBlocksLocalResponse();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                E_ARGUMENT,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NStorage

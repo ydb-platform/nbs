@@ -33,16 +33,59 @@ bool ConvertToRemoteRequestAndForward(
     return false;
 }
 
+template <typename TMethod>
+bool ReplyIfBadSgList(
+    const TActorContext& ctx,
+    const typename TMethod::TRequest::TPtr& ev,
+    ui32 blockSize)
+{
+    const auto& request = ev->Get()->Record;
+
+    NProto::TError error;
+    if (auto guard = request.Sglist.Acquire()) {
+        const ui64 expected = CalculateBytesCount(request, blockSize);
+        const ui64 actual = SgListGetSize(guard.Get());
+        if (actual != expected) {
+            error = MakeError(
+                E_ARGUMENT,
+                TStringBuilder() << "sglist size " << actual
+                                 << " does not match the request size "
+                                 << expected);
+        }
+    } else {
+        error = MakeError(E_REJECTED, "failed to acquire sglist");
+    }
+
+    if (!HasError(error)) {
+        return false;
+    }
+
+    NCloud::Reply(
+        ctx,
+        *ev,
+        std::make_unique<typename TMethod::TResponse>(std::move(error)));
+    return true;
+}
+
 template <>
 bool ConvertToRemoteRequestAndForward<TEvService::TReadBlocksLocalMethod>(
     const TActorContext& ctx,
     const TEvService::TEvReadBlocksLocalRequest::TPtr& ev,
     const TVolumeInfo& volume)
 {
-    NCloud::Register(ctx, CreateReadBlocksRemoteActor(
-        ev,
-        volume.VolumeInfo->GetBlockSize(),
-        volume.VolumeClientActor));
+    const ui32 blockSize = volume.VolumeInfo->GetBlockSize();
+    if (!ReplyIfBadSgList<TEvService::TReadBlocksLocalMethod>(
+            ctx,
+            ev,
+            blockSize))
+    {
+        NCloud::Register(
+            ctx,
+            CreateReadBlocksRemoteActor(
+                ev,
+                blockSize,
+                volume.VolumeClientActor));
+    }
     return true;
 }
 
@@ -52,10 +95,19 @@ bool ConvertToRemoteRequestAndForward<TEvService::TWriteBlocksLocalMethod>(
     const TEvService::TEvWriteBlocksLocalRequest::TPtr& ev,
     const TVolumeInfo& volume)
 {
-    NCloud::Register(ctx, CreateWriteBlocksRemoteActor(
-        ev,
-        volume.VolumeInfo->GetBlockSize(),
-        volume.VolumeClientActor));
+    const ui32 blockSize = volume.VolumeInfo->GetBlockSize();
+    if (!ReplyIfBadSgList<TEvService::TWriteBlocksLocalMethod>(
+            ctx,
+            ev,
+            blockSize))
+    {
+        NCloud::Register(
+            ctx,
+            CreateWriteBlocksRemoteActor(
+                ev,
+                blockSize,
+                volume.VolumeClientActor));
+    }
     return true;
 }
 
