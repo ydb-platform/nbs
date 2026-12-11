@@ -3,20 +3,31 @@
 #include "part_events_private.h"
 #include "part_ut_overlay.h"
 
+#include <cloud/blockstore/libs/diagnostics/block_digest.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
 #include <cloud/blockstore/libs/storage/api/stats_service.h>
 #include <cloud/blockstore/libs/storage/core/compaction_options.h>
+#include <cloud/blockstore/libs/storage/partition_common/blob_compressor.h>
 #include <cloud/blockstore/libs/storage/partition_common/events_private.h>
 #include <cloud/blockstore/libs/storage/testlib/part_client.h>
 
 #include <cloud/storage/core/libs/common/sglist_test.h>
+#include <cloud/storage/core/libs/compression/blob_compression.h>
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
+#include <cloud/storage/core/libs/tablet/blob_id.h>
 
 #include <library/cpp/blockcodecs/codecs.h>
+#include <library/cpp/blockcodecs/core/register.h>
+#include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/algorithm.h>
+#include <util/generic/scope.h>
+#include <util/generic/size_literals.h>
+#include <util/random/fast.h>
+
+#include <utility>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
@@ -317,6 +328,82 @@ void TestScanWithMissingCompressionMetadata(bool duplicateBlob)
     UNIT_ASSERT_VALUES_EQUAL(duplicateBlob ? 1 : 0, reads);
 }
 
+enum class ECompressionFailure
+{
+    InvalidSettings,
+    CodecError,
+    InvalidMetadata,
+};
+
+class TFaultyCompressionCodec final: public NBlockCodecs::ICodec
+{
+private:
+    const bool ThrowOnCompress;
+
+public:
+    explicit TFaultyCompressionCodec(bool throwOnCompress)
+        : ThrowOnCompress(throwOnCompress)
+    {}
+
+    size_t DecompressedLength(const NBlockCodecs::TData&) const override
+    {
+        return 0;
+    }
+
+    size_t MaxCompressedLength(const NBlockCodecs::TData&) const override
+    {
+        return 0;
+    }
+
+    size_t Compress(const NBlockCodecs::TData&, void*) const override
+    {
+        if (ThrowOnCompress) {
+            ythrow NBlockCodecs::TCodecError() << "Injected compression error";
+        }
+        return 0;
+    }
+
+    size_t Decompress(const NBlockCodecs::TData&, void*) const override
+    {
+        return 0;
+    }
+
+    TStringBuf Name() const noexcept override
+    {
+        return "lz4-fast14-safe";
+    }
+};
+
+struct TPartitionWithRuntime
+{
+    std::unique_ptr<TTestActorRuntime> Runtime;
+    TPartitionClient Partition;
+
+    explicit TPartitionWithRuntime(
+        const NProto::TStorageServiceConfig& config,
+        TMaybe<ui32> maxBlocksInBlob = {})
+        : Runtime(PrepareTestActorRuntime(
+              config,
+              1024,
+              {},
+              {.MaxBlocksInBlob = maxBlocksInBlob}))
+        , Partition(*Runtime)
+    {
+        Partition.WaitReady();
+    }
+};
+
+struct TUserMergedWriteOptions
+{
+    bool Local = false;
+    bool Deferred = false;
+    bool RebootBeforeIndex = false;
+    bool CompressionEnabled = true;
+    ui64 MinSavingsPercent = 0;
+    bool ChecksumsEnabled = true;
+    TString CodecName = "lz4";
+};
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -556,6 +643,522 @@ Y_UNIT_TEST_SUITE(TPartitionCompressionTest)
             false,
             1,
             ECompressionBlobSource::MixedCompaction);
+    }
+
+    void DoShouldCompressUserMergedWrites(
+        const TUserMergedWriteOptions& options)
+    {
+        constexpr ui32 maxBlocksInBlob = 8;
+        constexpr ui32 blocksPerChunk = 3;
+        constexpr ui32 chunkSize = blocksPerChunk * DefaultBlockSize;
+        constexpr ui32 blockCount = 2 * maxBlocksInBlob + 1;
+        const auto range = TBlockRange32::WithLength(0, blockCount);
+        const bool expectCompression =
+            options.CompressionEnabled && options.MinSavingsPercent < 100;
+
+        NProto::TStorageServiceConfig config;
+        config.SetVerifyBlobCompressionMetadata(true);
+        config.SetBlobCompressionCodec(options.CodecName);
+        config.SetWriteBlobThreshold(1);
+        config.SetWriteBlobThresholdSSD(1);
+        config.SetAddingUnconfirmedBlobsEnabled(options.Deferred);
+        config.SetMergedBlobsCompressionEnabled(options.CompressionEnabled);
+        config.SetMergedBlobsCompressionChunkSize(chunkSize);
+        config.SetMergedBlobsCompressionMinSavingsPercent(
+            options.MinSavingsPercent);
+        config.SetDiskPrefixLengthWithBlockChecksumsInBlobs(
+            options.ChecksumsEnabled ? 1_GB : 0);
+        config.SetCheckBlockChecksumsInBlobsUponRead(true);
+        config.SetExtendedBlobCountersEnabled(true);
+        config.SetHDDMaxBlobsPerRange(100);
+        config.SetSSDMaxBlobsPerRange(100);
+        TPartitionWithRuntime env(config, maxBlocksInBlob);
+        auto& partition = env.Partition;
+        auto& runtime = *env.Runtime;
+
+        TVector<TString> blocks;
+        for (ui32 i = 0; i < blockCount; ++i) {
+            blocks.emplace_back(DefaultBlockSize, 'a' + i);
+        }
+
+        bool inspectWrites = true;
+        bool dropAddConfirmed = options.RebootBeforeIndex;
+        TVector<TAddMergedBlob> indexedBlobs;
+        ui32 unconfirmedBlobs = 0;
+        TVector<std::pair<NKikimr::TLogoBlobID, size_t>> writtenBlobs;
+        runtime.SetEventFilter(
+            [&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& event)
+            {
+                if (dropAddConfirmed &&
+                    event->GetTypeRewrite() ==
+                        TEvPartitionPrivate::EvAddConfirmedBlobsRequest)
+                {
+                    return true;
+                }
+                if (!inspectWrites) {
+                    return false;
+                }
+                switch (event->GetTypeRewrite()) {
+                    case NKikimr::TEvBlobStorage::EvPut: {
+                        const auto* msg =
+                            event->Get<NKikimr::TEvBlobStorage::TEvPut>();
+                        if (msg->Id.Channel() >= 3) {
+                            writtenBlobs.emplace_back(
+                                msg->Id,
+                                msg->Buffer.size());
+                        }
+                        break;
+                    }
+                    case TEvPartitionPrivate::EvAddUnconfirmedBlobsRequest: {
+                        const auto* msg =
+                            event->Get<TEvPartitionPrivate::
+                                           TEvAddUnconfirmedBlobsRequest>();
+                        unconfirmedBlobs += msg->Blobs.size();
+                        for (const auto& blob: msg->Blobs) {
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                expectCompression,
+                                std::holds_alternative<
+                                    NProto::TBlobCompressionInfo>(
+                                    blob.CompressionMetadata));
+                        }
+                        break;
+                    }
+                    case TEvPartitionPrivate::EvAddBlobsRequest: {
+                        const auto* msg = event->Get<
+                            TEvPartitionPrivate::TEvAddBlobsRequest>();
+                        if (msg->Mode != ADD_WRITE_RESULT) {
+                            break;
+                        }
+                        UNIT_ASSERT(msg->MixedBlobs.empty());
+                        for (const auto& blob: msg->MergedBlobs) {
+                            indexedBlobs.push_back(blob);
+                        }
+                        break;
+                    }
+                }
+                return false;
+            });
+
+        if (options.Local) {
+            auto request =
+                partition.CreateWriteBlocksLocalRequest(range, blocks.front());
+            TSgList sgList;
+            for (const auto& block: blocks) {
+                sgList.emplace_back(block.data(), block.size());
+            }
+            request->Record.Sglist = TGuardedSgList(std::move(sgList));
+            request->Record.SetBlockSize(DefaultBlockSize);
+            partition.SendToPipe(std::move(request));
+            UNIT_ASSERT_C(
+                !HasError(partition.RecvWriteBlocksLocalResponse()->GetError()),
+                "Local write failed");
+        } else {
+            auto request = partition.CreateWriteBlocksRequest(range);
+            for (ui32 i = 0; i < blockCount; ++i) {
+                *request->Record.MutableBlocks()->MutableBuffers(i) = blocks[i];
+            }
+            partition.SendToPipe(std::move(request));
+            UNIT_ASSERT_C(
+                !HasError(partition.RecvWriteBlocksResponse()->GetError()),
+                "Write failed");
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(3, writtenBlobs.size());
+        UNIT_ASSERT_VALUES_EQUAL(options.Deferred ? 3 : 0, unconfirmedBlobs);
+        if (options.RebootBeforeIndex) {
+            UNIT_ASSERT(indexedBlobs.empty());
+            dropAddConfirmed = false;
+            partition.RebootTablet();
+            partition.WaitReady();
+        }
+
+        const auto checkReads = [&]
+        {
+            for (const auto readRange:
+                 {range,
+                  TBlockRange32::WithLength(2, 4),
+                  TBlockRange32::WithLength(7, 3),
+                  TBlockRange32::WithLength(blockCount - 1, 1)})
+            {
+                const auto response = partition.ReadBlocks(readRange);
+                for (ui32 i = 0; i < readRange.Size(); ++i) {
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        blocks[readRange.Start + i],
+                        response->Record.GetBlocks().GetBuffers(i));
+                }
+            }
+        };
+        checkReads();
+        inspectWrites = false;
+
+        ui64 storedBytes = 0;
+        for (const auto& [blobId, size]: writtenBlobs) {
+            UNIT_ASSERT_VALUES_EQUAL(blobId.BlobSize(), size);
+            storedBytes += size;
+        }
+        UNIT_ASSERT_VALUES_EQUAL(3, indexedBlobs.size());
+        for (const auto& blob: indexedBlobs) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                expectCompression,
+                std::holds_alternative<NProto::TBlobCompressionInfo>(
+                    blob.CompressionMetadata));
+            UNIT_ASSERT(AnyOf(
+                writtenBlobs,
+                [&](const auto& writtenBlob) {
+                    return writtenBlob.first ==
+                           MakeBlobId(TestTabletId, blob.BlobId);
+                }));
+            if (expectCompression) {
+                const auto& info = std::get<NProto::TBlobCompressionInfo>(
+                    blob.CompressionMetadata);
+                UNIT_ASSERT(
+                    ParseCompressionCodec(options.CodecName).GetResult() ==
+                    info.GetCodec());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    chunkSize,
+                    info.GetRegularChunks().GetMaxUncompressedChunkSize());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    ((blob.BlockRange.Size() - 1) % blocksPerChunk + 1) *
+                        DefaultBlockSize,
+                    info.GetRegularChunks().GetLastUncompressedChunkSize());
+                UNIT_ASSERT_VALUES_EQUAL(
+                    (blob.BlockRange.Size() + blocksPerChunk - 1) /
+                        blocksPerChunk,
+                    info.CompressedChunkSizesSize());
+                UNIT_ASSERT(
+                    blob.BlobId.BlobSize() <
+                    blob.BlockRange.Size() * DefaultBlockSize);
+            } else {
+                UNIT_ASSERT_VALUES_EQUAL(
+                    blob.BlockRange.Size() * DefaultBlockSize,
+                    blob.BlobId.BlobSize());
+            }
+            // Deferred checksums are not persisted across reboot.
+            if (options.ChecksumsEnabled && !options.RebootBeforeIndex) {
+                UNIT_ASSERT_VALUES_EQUAL(
+                    blob.BlockRange.Size(),
+                    blob.Checksums.size());
+                for (ui32 i = 0; i < blob.Checksums.size(); ++i) {
+                    const auto& block = blocks[blob.BlockRange.Start + i];
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        ComputeDefaultDigest({block.data(), block.size()}),
+                        blob.Checksums[i]);
+                }
+            } else {
+                UNIT_ASSERT(blob.Checksums.empty());
+            }
+        }
+
+        const auto checkCounters = [&]
+        {
+            partition.SendToPipe(
+                std::make_unique<
+                    TEvPartitionCommonPrivate::TEvGetPartCountersRequest>());
+            const auto response = partition.RecvResponse<
+                TEvPartitionCommonPrivate::TEvGetPartCountersResponse>();
+            const auto& counters = response->DiskCounters->Simple;
+            UNIT_ASSERT_VALUES_EQUAL(
+                storedBytes,
+                counters.MergedBytesCount.Value);
+            UNIT_ASSERT_VALUES_EQUAL(
+                storedBytes,
+                counters.MergedIndexBytesCount.Value);
+            UNIT_ASSERT_VALUES_EQUAL(
+                blockCount * DefaultBlockSize,
+                counters.LogicalMergedBytesCount.Value);
+            UNIT_ASSERT_VALUES_EQUAL(
+                blockCount * DefaultBlockSize,
+                counters.LogicalMergedIndexBytesCount.Value);
+        };
+        checkCounters();
+        partition.RebootTablet();
+        partition.WaitReady();
+        checkReads();
+        checkCounters();
+
+        blocks[0] = TString(DefaultBlockSize, 'z');
+        partition.WriteBlocks(0, 'z');
+        partition.Compaction(0);
+        partition.Cleanup();
+        checkReads();
+        partition.RebootTablet();
+        partition.WaitReady();
+        checkReads();
+    }
+
+    Y_UNIT_TEST(ShouldCompressUserMergedWrites)
+    {
+        for (const bool local: {false, true}) {
+            for (const bool deferred: {false, true}) {
+                DoShouldCompressUserMergedWrites(
+                    {.Local = local, .Deferred = deferred});
+            }
+        }
+    }
+
+    Y_UNIT_TEST(ShouldUseConfiguredCodecForMergedWrites)
+    {
+        for (const TString& codecName: {TString("snappy"), TString("zstd")}) {
+            DoShouldCompressUserMergedWrites(
+                {.Deferred = true, .CodecName = codecName});
+        }
+    }
+
+    Y_UNIT_TEST(ShouldRecoverCompressedUserWritesBeforeDeferredIndexing)
+    {
+        for (const bool local: {false, true}) {
+            DoShouldCompressUserMergedWrites(
+                {.Local = local, .Deferred = true, .RebootBeforeIndex = true});
+        }
+    }
+
+    Y_UNIT_TEST(ShouldKeepUserMergedWritesUncompressedWhenDisabledOrRejected)
+    {
+        for (const bool local: {false, true}) {
+            for (const bool deferred: {false, true}) {
+                DoShouldCompressUserMergedWrites(
+                    {.Local = local,
+                     .Deferred = deferred,
+                     .CompressionEnabled = false});
+                DoShouldCompressUserMergedWrites(
+                    {.Local = local,
+                     .Deferred = deferred,
+                     .MinSavingsPercent = 100});
+            }
+        }
+    }
+
+    Y_UNIT_TEST(ShouldCompressUserMergedWritesWithoutChecksums)
+    {
+        for (const bool deferred: {false, true}) {
+            DoShouldCompressUserMergedWrites(
+                {.Deferred = deferred, .ChecksumsEnabled = false});
+        }
+    }
+
+    Y_UNIT_TEST(ShouldMixCompressedAndIncompressibleBlobsInUserWrite)
+    {
+        for (const bool deferred: {false, true}) {
+            NProto::TStorageServiceConfig config;
+            config.SetWriteBlobThreshold(1);
+            config.SetAddingUnconfirmedBlobsEnabled(deferred);
+            config.SetMergedBlobsCompressionEnabled(true);
+            config.SetDiskPrefixLengthWithBlockChecksumsInBlobs(1_GB);
+            config.SetCheckBlockChecksumsInBlobsUponRead(true);
+            TPartitionWithRuntime env(config, 8);
+            const auto range = TBlockRange32::WithLength(0, 16);
+            auto request = env.Partition.CreateWriteBlocksRequest(range, 'a');
+            TFastRng64 rng(123);
+            for (ui32 i = 8; i < range.Size(); ++i) {
+                for (auto& byte:
+                     *request->Record.MutableBlocks()->MutableBuffers(i))
+                {
+                    byte = static_cast<char>(rng.GenRand());
+                }
+            }
+            const auto expected = request->Record.GetBlocks();
+            ui32 compressed = 0;
+            ui32 uncompressed = 0;
+            env.Runtime->SetObserverFunc(
+                [&](TAutoPtr<IEventHandle>& event)
+                {
+                    if (event->GetTypeRewrite() ==
+                        TEvPartitionPrivate::EvAddBlobsRequest)
+                    {
+                        const auto* msg = event->Get<
+                            TEvPartitionPrivate::TEvAddBlobsRequest>();
+                        for (const auto& blob: msg->MergedBlobs) {
+                            const bool isCompressed = std::holds_alternative<
+                                NProto::TBlobCompressionInfo>(
+                                blob.CompressionMetadata);
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                blob.BlockRange.Start == 0,
+                                isCompressed);
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                blob.BlockRange.Size(),
+                                blob.Checksums.size());
+                            if (isCompressed) {
+                                ++compressed;
+                            } else {
+                                ++uncompressed;
+                            }
+                        }
+                    }
+                    return TTestActorRuntime::DefaultObserverFunc(event);
+                });
+            env.Partition.SendToPipe(std::move(request));
+            UNIT_ASSERT(
+                !HasError(env.Partition.RecvWriteBlocksResponse()->GetError()));
+            for (const bool reboot: {false, true}) {
+                if (reboot) {
+                    env.Partition.RebootTablet();
+                    env.Partition.WaitReady();
+                }
+                const auto response = env.Partition.ReadBlocks(range);
+                UNIT_ASSERT_VALUES_EQUAL(
+                    expected.SerializeAsString(),
+                    response->Record.GetBlocks().SerializeAsString());
+            }
+            UNIT_ASSERT_VALUES_EQUAL(1, compressed);
+            UNIT_ASSERT_VALUES_EQUAL(1, uncompressed);
+        }
+    }
+
+    void DoShouldWritePlainBlobOnCompressionFailure(
+        bool deferred,
+        ECompressionFailure failure)
+    {
+        // These tests deliberately trigger impossible events to verify
+        // fallback.
+        const auto abortGuard = DisableImpossibleEventsAbortForCurrentTest();
+
+        constexpr TStringBuf originalCodec = "partition-test-original-lz4";
+        NBlockCodecs::RegisterAlias(originalCodec, "lz4-fast14-safe");
+        Y_DEFER
+        {
+            NBlockCodecs::RegisterAlias("lz4-fast14-safe", originalCodec);
+        };
+        if (failure != ECompressionFailure::InvalidSettings) {
+            NBlockCodecs::RegisterCodec(MakeHolder<TFaultyCompressionCodec>(
+                failure == ECompressionFailure::CodecError));
+        }
+
+        NProto::TStorageServiceConfig config;
+        config.SetWriteBlobThreshold(1);
+        config.SetWriteBlobThresholdSSD(1);
+        config.SetAddingUnconfirmedBlobsEnabled(deferred);
+        config.SetMergedBlobsCompressionEnabled(true);
+        config.SetMergedBlobsCompressionChunkSize(
+            failure == ECompressionFailure::InvalidSettings
+                ? Max<ui64>()
+                : 3 * DefaultBlockSize);
+        auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
+        InitCriticalEventsCounter(counters);
+        TPartitionWithRuntime env(config);
+        auto& partition = env.Partition;
+        const auto range = TBlockRange32::WithLength(0, 9);
+        auto settingsErrors = counters->GetCounter(
+            GetCriticalEventForInvalidBlobCompressionSettings(),
+            true);
+        auto compressionErrors = counters->GetCounter(
+            GetCriticalEventForBlobCompressionError(),
+            true);
+        auto metadataErrors = counters->GetCounter(
+            GetCriticalEventForInvalidBlobCompressionMetadata(),
+            true);
+        ui32 writtenBlobs = 0;
+        ui32 indexedBlobs = 0;
+        ui32 unconfirmedBlobs = 0;
+        ui32 addConfirmedRequests = 0;
+        env.Runtime->SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                switch (event->GetTypeRewrite()) {
+                    case TEvPartitionCommonPrivate::EvWriteBlobRequest: {
+                        const auto* msg = event->Get<
+                            TEvPartitionCommonPrivate::TEvWriteBlobRequest>();
+                        ++writtenBlobs;
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            range.Size() * DefaultBlockSize,
+                            msg->BlobId.BlobSize());
+                        const auto* sgList =
+                            std::get_if<TGuardedSgList>(&msg->Data);
+                        UNIT_ASSERT(sgList);
+                        auto guard = sgList->Acquire();
+                        UNIT_ASSERT(guard);
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            range.Size() * DefaultBlockSize,
+                            SgListGetSize(guard.Get()));
+                        for (const auto& block: guard.Get()) {
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                TString(block.Size(), 'a'),
+                                block.AsStringBuf());
+                        }
+                        break;
+                    }
+                    case TEvPartitionPrivate::EvAddUnconfirmedBlobsRequest: {
+                        const auto* msg =
+                            event->Get<TEvPartitionPrivate::
+                                           TEvAddUnconfirmedBlobsRequest>();
+                        unconfirmedBlobs += msg->Blobs.size();
+                        for (const auto& blob: msg->Blobs) {
+                            UNIT_ASSERT(std::holds_alternative<
+                                        TNotCompressedBlobMarker>(
+                                blob.CompressionMetadata));
+                        }
+                        break;
+                    }
+                    case TEvPartitionPrivate::EvAddConfirmedBlobsRequest: {
+                        ++addConfirmedRequests;
+                        break;
+                    }
+                    case TEvPartitionPrivate::EvAddBlobsRequest: {
+                        const auto* msg = event->Get<
+                            TEvPartitionPrivate::TEvAddBlobsRequest>();
+                        if (msg->Mode != ADD_WRITE_RESULT) {
+                            break;
+                        }
+                        indexedBlobs += msg->MergedBlobs.size();
+                        for (const auto& blob: msg->MergedBlobs) {
+                            UNIT_ASSERT(std::holds_alternative<
+                                        TNotCompressedBlobMarker>(
+                                blob.CompressionMetadata));
+                        }
+                        break;
+                    }
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        partition.WriteBlocks(range, 'a');
+        if (!indexedBlobs) {
+            TDispatchOptions options;
+            options.CustomFinalCondition = [&]
+            {
+                return indexedBlobs != 0;
+            };
+            env.Runtime->DispatchEvents(options);
+        }
+        UNIT_ASSERT_VALUES_EQUAL(
+            failure == ECompressionFailure::CodecError ? 1 : 0,
+            compressionErrors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(
+            failure == ECompressionFailure::InvalidMetadata ? 1 : 0,
+            metadataErrors->Val());
+        UNIT_ASSERT_VALUES_EQUAL(
+            failure == ECompressionFailure::InvalidSettings,
+            settingsErrors->Val() > 0);
+        UNIT_ASSERT_VALUES_EQUAL(1, writtenBlobs);
+        UNIT_ASSERT_VALUES_EQUAL(deferred ? 1 : 0, addConfirmedRequests);
+        UNIT_ASSERT_VALUES_EQUAL(deferred ? 1 : 0, unconfirmedBlobs);
+        UNIT_ASSERT_VALUES_EQUAL(1, indexedBlobs);
+    }
+
+    Y_UNIT_TEST(ShouldWritePlainBlobWhenCompressionSettingsAreInvalid)
+    {
+        for (const bool deferred: {false, true}) {
+            DoShouldWritePlainBlobOnCompressionFailure(
+                deferred,
+                ECompressionFailure::InvalidSettings);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldWritePlainBlobWhenCodecFails)
+    {
+        for (const bool deferred: {false, true}) {
+            DoShouldWritePlainBlobOnCompressionFailure(
+                deferred,
+                ECompressionFailure::CodecError);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldWritePlainBlobWhenCompressionMetadataIsInvalid)
+    {
+        for (const bool deferred: {false, true}) {
+            DoShouldWritePlainBlobOnCompressionFailure(
+                deferred,
+                ECompressionFailure::InvalidMetadata);
+        }
     }
 }
 

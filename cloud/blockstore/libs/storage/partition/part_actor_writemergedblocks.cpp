@@ -1,6 +1,8 @@
 #include "part_actor.h"
 
 #include <cloud/blockstore/libs/diagnostics/block_digest.h>
+#include <cloud/blockstore/libs/diagnostics/critical_events.h>
+#include <cloud/blockstore/libs/storage/partition_common/blob_compressor.h>
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
@@ -39,16 +41,30 @@ class TWriteMergedBlocksActor final
 public:
     struct TWriteBlobRequest
     {
-        const TPartialBlobId BlobId;
+        TPartialBlobId BlobId;
         const TBlockRange32 WriteRange;
+        const bool IsSsd;
         TVector<ui32> Checksums;
+        std::variant<TGuardedSgList, TString> Content;
+        TBlobCompressionMetadata CompressionMetadata;
+        bool CompressionFailed = false;
 
         TWriteBlobRequest(
-                const TPartialBlobId& blobId,
-                const TBlockRange32& writeRange)
+            const TPartialBlobId& blobId,
+            const TBlockRange32& writeRange,
+            bool isSsd)
             : BlobId(blobId)
             , WriteRange(writeRange)
+            , IsSsd(isSsd)
+            , CompressionMetadata(TNotCompressedBlobMarker{})
         {}
+
+        bool ShouldWriteCompressedBlob() const
+        {
+            return std::holds_alternative<NProto::TBlobCompressionInfo>(
+                       CompressionMetadata) &&
+                   !CompressionFailed;
+        }
     };
 
 private:
@@ -63,6 +79,8 @@ private:
     const bool ShouldAddUnconfirmedBlobs = false;
     const IWriteBlocksHandlerPtr WriteHandler;
     const ui32 BlockSizeForChecksums;
+    const TBlobCompressorPtr BlobCompressor;
+    const TTabletStorageInfoPtr TabletInfo;
 
     TVector<IProfileLog::TBlockInfo> AffectedBlockInfos;
     size_t WriteBlobRequestsCompleted = 0;
@@ -83,12 +101,14 @@ public:
         bool replyLocal,
         bool shouldAddUnconfirmedBlobs,
         IWriteBlocksHandlerPtr writeHandler,
-        ui32 blockSizeForChecksums);
+        ui32 blockSizeForChecksums,
+        TBlobCompressorPtr blobCompressor,
+        TTabletStorageInfoPtr tabletInfo);
 
     void Bootstrap(const TActorContext& ctx);
 
 private:
-    TGuardedSgList BuildBlobContentAndComputeChecksums(TWriteBlobRequest& request);
+    NProto::TError PrepareBlob(TWriteBlobRequest& request);
 
     void WriteBlobs(const TActorContext& ctx);
     void AddBlobs(const TActorContext& ctx, bool confirmed);
@@ -126,16 +146,18 @@ private:
 ////////////////////////////////////////////////////////////////////////////////
 
 TWriteMergedBlocksActor::TWriteMergedBlocksActor(
-        const ui64 tabletId,
-        const TActorId& tablet,
-        IBlockDigestGeneratorPtr blockDigestGenerator,
-        ui64 commitId,
-        TRequestInfoPtr requestInfo,
-        TVector<TWriteBlobRequest> writeBlobRequests,
-        bool replyLocal,
-        bool shouldAddUnconfirmedBlobs,
-        IWriteBlocksHandlerPtr writeHandler,
-        ui32 blockSizeForChecksums)
+    const ui64 tabletId,
+    const TActorId& tablet,
+    IBlockDigestGeneratorPtr blockDigestGenerator,
+    ui64 commitId,
+    TRequestInfoPtr requestInfo,
+    TVector<TWriteBlobRequest> writeBlobRequests,
+    bool replyLocal,
+    bool shouldAddUnconfirmedBlobs,
+    IWriteBlocksHandlerPtr writeHandler,
+    ui32 blockSizeForChecksums,
+    TBlobCompressorPtr blobCompressor,
+    TTabletStorageInfoPtr tabletInfo)
     : TabletId(tabletId)
     , Tablet(tablet)
     , BlockDigestGenerator(std::move(blockDigestGenerator))
@@ -146,6 +168,8 @@ TWriteMergedBlocksActor::TWriteMergedBlocksActor(
     , ShouldAddUnconfirmedBlobs(shouldAddUnconfirmedBlobs)
     , WriteHandler(std::move(writeHandler))
     , BlockSizeForChecksums(blockSizeForChecksums)
+    , BlobCompressor(std::move(blobCompressor))
+    , TabletInfo(std::move(tabletInfo))
 {}
 
 void TWriteMergedBlocksActor::Bootstrap(const TActorContext& ctx)
@@ -160,51 +184,117 @@ void TWriteMergedBlocksActor::Bootstrap(const TActorContext& ctx)
 
     Become(&TThis::StateWork);
 
+    for (auto& request: WriteBlobRequests) {
+        if (HandleError(ctx, PrepareBlob(request))) {
+            return;
+        }
+    }
+
     WriteBlobs(ctx);
     if (ShouldAddUnconfirmedBlobs) {
         AddBlobs(ctx, false /* confirmed */);
     }
 }
 
-TGuardedSgList TWriteMergedBlocksActor::BuildBlobContentAndComputeChecksums(
-    TWriteBlobRequest& request)
+NProto::TError TWriteMergedBlocksActor::PrepareBlob(TWriteBlobRequest& request)
 {
     auto guardedSgList =
         WriteHandler->GetBlocks(ConvertRangeSafe(request.WriteRange));
+    auto guard = guardedSgList.Acquire();
+    if (!guard) {
+        return MakeError(
+            E_CANCELLED,
+            "failed to acquire sglist in WriteMergedBlocksActor");
+    }
 
-    if (auto guard = guardedSgList.Acquire()) {
-        const auto& sgList = guard.Get();
-
-        for (size_t index = 0; index < sgList.size(); ++index) {
-            const auto& block = sgList[index];
-
-            size_t blockIndex = request.WriteRange.Start + index;
-            const auto digest = BlockDigestGenerator->ComputeDigest(
-                blockIndex,
-                block);
-
-            if (digest.Defined()) {
-                AffectedBlockInfos.push_back({blockIndex, *digest});
-            }
+    const auto& sgList = guard.Get();
+    for (size_t index = 0; index < sgList.size(); ++index) {
+        const auto& block = sgList[index];
+        const size_t blockIndex = request.WriteRange.Start + index;
+        const auto digest =
+            BlockDigestGenerator->ComputeDigest(blockIndex, block);
+        if (digest.Defined()) {
+            AffectedBlockInfos.push_back({blockIndex, *digest});
         }
     }
-    return guardedSgList;
+
+    if (!BlobCompressor) {
+        request.Content = std::move(guardedSgList);
+        return {};
+    }
+
+    auto compressedBlob = BlobCompressor->CompressBlobIfNeeded(
+        sgList,
+        request.IsSsd,
+        TabletInfo->ChannelInfo(request.BlobId.Channel())->Type,
+        NKikimr::TErasureType::CrcModeNone,
+        BlockSizeForChecksums != 0);
+    if (compressedBlob.GetError().GetCode() == S_ALREADY) {
+        request.Content = std::move(guardedSgList);
+        return {};
+    }
+    if (HasError(compressedBlob.GetError())) {
+        ReportBlobCompressionError(
+            FormatError(compressedBlob.GetError()),
+            {{"tabletId", TabletId}, {"blobId", ToString(request.BlobId)}});
+        request.CompressionFailed = true;
+        request.Content = std::move(guardedSgList);
+        return {};
+    }
+
+    auto result = compressedBlob.ExtractResult();
+    // The blob ID still describes the original, uncompressed payload.
+    const ui32 blockSize =
+        request.BlobId.BlobSize() / request.WriteRange.Size();
+    // CompressBlobIfNeeded should normally return valid metadata. The extra
+    // validation and fallback to the uncompressed blob are a safety check.
+    if (auto error = ValidateCompressionMetadata(
+            blockSize,
+            result.Info,
+            static_cast<ui32>(result.Content.size()),
+            request.WriteRange.Size());
+        HasError(error))
+    {
+        ReportInvalidBlobCompressionMetadata(
+            FormatError(error),
+            {{"tabletId", TabletId}, {"blobId", ToString(request.BlobId)}});
+        request.CompressionFailed = true;
+        request.Content = std::move(guardedSgList);
+        return {};
+    }
+
+    request.BlobId = TPartialBlobId(
+        request.BlobId.Generation(),
+        request.BlobId.Step(),
+        request.BlobId.Channel(),
+        static_cast<ui32>(result.Content.size()),
+        request.BlobId.Cookie(),
+        request.BlobId.PartId());
+    request.Content = std::move(result.Content);
+    request.Checksums = std::move(result.BlockChecksums);
+    request.CompressionMetadata = std::move(result.Info);
+    return {};
 }
 
 void TWriteMergedBlocksActor::WriteBlobs(const TActorContext& ctx)
 {
     for (ui32 i = 0; i < WriteBlobRequests.size(); ++i) {
         auto& req = WriteBlobRequests[i];
-        auto guardedSglist = BuildBlobContentAndComputeChecksums(req);
 
-        auto request = std::make_unique<TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
+        // Doesn't do compression estimation for blobs that are already
+        // compressed or compression failed for them.
+        auto request = std::make_unique<
+            TEvPartitionCommonPrivate::TEvWriteBlobRequest>(
             req.BlobId,
-            std::move(guardedSglist),
-            BlockSizeForChecksums,
-            false,  // async
-            true);  // compressedSizeEstimationCandidate
+            std::move(req.Content),
+            req.ShouldWriteCompressedBlob() ? 0 : BlockSizeForChecksums,
+            false,   // async
+            !req.ShouldWriteCompressedBlob() &&
+                !req.CompressionFailed);   // compressedSizeEstimationCandidate
 
-        if (!RequestInfo->CallContext->LWOrbit.Fork(request->CallContext->LWOrbit)) {
+        if (!RequestInfo->CallContext->LWOrbit.Fork(
+                request->CallContext->LWOrbit))
+        {
             LWTRACK(
                 ForkFailed,
                 RequestInfo->CallContext->LWOrbit,
@@ -240,7 +330,7 @@ void TWriteMergedBlocksActor::AddBlobs(
                 req.WriteRange,
                 TBlockMask(),   // skipMask
                 std::move(req.Checksums),
-                TNotCompressedBlobMarker{});
+                std::move(req.CompressionMetadata));
         }
 
         request = std::make_unique<TEvPartitionPrivate::TEvAddBlobsRequest>(
@@ -258,8 +348,9 @@ void TWriteMergedBlocksActor::AddBlobs(
             BlobsToConfirm.emplace_back(
                 req.BlobId.UniqueId(),
                 req.WriteRange,
-                // checksums are not ready at this point
-                TVector<ui32>());
+                // Uncompressed blob checksums arrive with the write response.
+                req.Checksums,
+                req.CompressionMetadata);
         }
 
         request = std::make_unique<TEvPartitionPrivate::TEvAddUnconfirmedBlobsRequest>(
@@ -380,16 +471,22 @@ void TWriteMergedBlocksActor::HandleWriteBlobResponse(
         TWellKnownEntityTypes::TABLET,
         TabletId);
 
-    if (BlobsToConfirm.empty()) {
-        WriteBlobRequests[ev->Cookie].Checksums =
-            std::move(msg->BlockChecksums);
-    } else {
+    auto& request = WriteBlobRequests[ev->Cookie];
+
+    const bool hasBlobsToConfirm = !BlobsToConfirm.empty();
+
+    if (hasBlobsToConfirm) {
         STORAGE_VERIFY(
             BlobsToConfirm.size() == WriteBlobRequests.size(),
             TWellKnownEntityTypes::TABLET,
             TabletId);
+    }
 
-        BlobsToConfirm[ev->Cookie].Checksums = std::move(msg->BlockChecksums);
+    if (!request.ShouldWriteCompressedBlob()) {
+        auto& checksumsDestination = hasBlobsToConfirm
+                                         ? BlobsToConfirm[ev->Cookie].Checksums
+                                         : request.Checksums;
+        checksumsDestination = std::move(msg->BlockChecksums);
     }
 
     STORAGE_VERIFY(
@@ -534,7 +631,22 @@ void TPartitionActor::WriteMergedBlocks(
             range.Size() * State->GetBlockSize(),
             blobIndex++);
 
-        requests.emplace_back(blobId, range);
+        const auto poolKindToMediaKind =
+            Config->GetPoolKindToMediaKindMapping();
+        const auto& poolKind =
+            PartitionConfig.GetExplicitChannelProfiles(blobId.Channel())
+                .GetPoolKind();
+        const auto mediaKind = poolKindToMediaKind.find(poolKind);
+        // Fall back to the disk media kind if the pool media is unknown.
+        bool isSsd = PartitionConfig.GetStorageMediaKind() ==
+                     NCloud::NProto::STORAGE_MEDIA_SSD;
+        if (mediaKind != poolKindToMediaKind.end() &&
+            (mediaKind->second == NCloud::NProto::STORAGE_MEDIA_SSD ||
+             mediaKind->second == NCloud::NProto::STORAGE_MEDIA_HDD))
+        {
+            isSsd = mediaKind->second == NCloud::NProto::STORAGE_MEDIA_SSD;
+        }
+        requests.emplace_back(blobId, range, isSsd);
     }
 
     Y_ABORT_UNLESS(requests);
@@ -571,8 +683,9 @@ void TPartitionActor::WriteMergedBlocks(
         requestInBuffer.Data.ReplyLocal,
         shouldAddUnconfirmedBlobs,
         std::move(requestInBuffer.Data.Handler),
-        checksumsEnabled ? State->GetBlockSize() : 0
-    );
+        checksumsEnabled ? State->GetBlockSize() : 0,
+        BlobCompressor,
+        Info());
     Actors.Insert(actor);
 }
 
