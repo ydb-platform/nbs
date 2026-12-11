@@ -62,6 +62,7 @@
 #include <contrib/ydb/core/protos/config.pb.h>
 #include <contrib/ydb/core/tablet_flat/probes.h>
 
+#include <library/cpp/iterator/mapped.h>
 #include <library/cpp/lwtrace/mon/mon_lwtrace.h>
 #include <library/cpp/lwtrace/probes.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
@@ -71,6 +72,7 @@
 #include <util/datetime/base.h>
 #include <util/stream/file.h>
 #include <util/stream/str.h>
+#include <util/string/join.h>
 #include <util/system/hostname.h>
 
 namespace NCloud::NBlockStore::NServer {
@@ -104,7 +106,7 @@ void ParseProtoTextFromFile(const TString& fileName, T& dst)
 }
 
 bool AgentHasDevices(
-    TLog log,
+    TLog Log,
     const NStorage::TStorageConfigPtr& storageConfig,
     const NStorage::TDiskAgentConfigPtr& agentConfig)
 {
@@ -122,13 +124,16 @@ bool AgentHasDevices(
         return true;
     }
 
-    NStorage::TDeviceGenerator gen{std::move(log), agentConfig->GetAgentId()};
-    auto error = FindDevices(
-        agentConfig->GetStorageDiscoveryConfig(),
-        {},   // allowedPaths
-        std::ref(gen));
-    if (HasError(error)) {
-        return false;
+    NStorage::TDeviceGenerator gen{Log, agentConfig->GetAgentId()};
+
+    if (const auto& discoveryErrors = FindDevices(
+            agentConfig->GetStorageDiscoveryConfig(),
+            {},   // allowedPaths
+            std::ref(gen)))
+    {
+        STORAGE_WARN(
+            "Can't discover device: "
+            << JoinSeq("; ", MakeMappedRange(discoveryErrors, FormatError)));
     }
 
     return !gen.ExtractResult().empty();
