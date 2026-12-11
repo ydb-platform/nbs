@@ -606,3 +606,58 @@ func TestVolumeLinkPreservesDiskContents(t *testing.T) {
 		client.ValidateCrc32(ctx, link.FollowerDiskID, sourceContent),
 	)
 }
+
+func TestPhysicalVolumeOperations(t *testing.T) {
+	ctx := newContext()
+	client := newClient(t, ctx)
+	id := t.Name()
+	copyID := id + "-copy"
+	createStandardSSDDisk(t, ctx, client, copyID)
+	t.Cleanup(func() {
+		require.NoError(t, client.DeleteSync(ctx, copyID))
+	})
+
+	// Ordinary Describe resolves L to L-copy. Cleanup by physical ID must
+	// neither find nor remove the only remaining copy.
+	params, err := client.Describe(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, copyID, params.DiskID)
+	_, err = client.DescribePhysicalVolume(ctx, id)
+	require.True(t, nbs.IsNotFoundError(err), "%v", err)
+	err = client.DeletePhysicalVolume(ctx, id)
+	if !nbs.IsNotFoundError(err) {
+		require.NoError(t, err)
+	}
+
+	volume, err := client.DescribePhysicalVolume(ctx, copyID)
+	require.NoError(t, err)
+	require.True(t, volume.HasKind(params.Kind))
+	require.Equal(t, params.BlockSize, volume.BlockSize)
+	require.Equal(t, params.BlocksCount, volume.BlocksCount)
+
+	// A concurrent tag update invalidates the previously observed version.
+	err = client.ModifyTags(
+		ctx,
+		func() error { return nil },
+		copyID,
+		[]string{"owner=task", "keep=value"},
+		nil,
+	)
+	require.NoError(t, err)
+	remove := []string{"owner=task"}
+	err = client.RemoveVolumeTags(ctx, copyID, volume.ConfigVersion, remove)
+	require.Equal(t, nbs_client.E_ABORTED, nbs_client.GetClientCode(err))
+	require.True(t, errors.CanRetry(err))
+
+	current, err := client.DescribePhysicalVolume(ctx, copyID)
+	require.NoError(t, err)
+	require.Equal(t, "task", current.Tags["owner"])
+	require.NoError(
+		t,
+		client.RemoveVolumeTags(ctx, copyID, current.ConfigVersion, remove),
+	)
+	current, err = client.DescribePhysicalVolume(ctx, copyID)
+	require.NoError(t, err)
+	require.NotContains(t, current.Tags, "owner")
+	require.Equal(t, "value", current.Tags["keep"])
+}

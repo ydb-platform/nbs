@@ -18,6 +18,7 @@ SRCS(
     snapshots.go
     export_task.go
     tasks.go
+    transfer_volume_via_link.go
 )
 
 GO_TEST_SRCS(

@@ -1180,6 +1180,43 @@ func (s *storageYDB) DiskRelocated(
 	return s.updateDiskState(ctx, tx, state)
 }
 
+// FinishDiskTransfer participates in the transaction that finishes the task.
+// The creation task guards against relocating a deleted and recreated disk.
+func (s *storageYDB) FinishDiskTransfer(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	params FinishDiskTransferParams,
+) error {
+
+	if params.DiskID == "" || params.SourceCellID == "" || params.TargetCellID == "" ||
+		params.CreateTaskID == "" || params.TaskID == "" {
+
+		return errors.NewNonRetriableErrorf(
+			"disk transfer identity must be specified",
+		)
+	}
+
+	state, err := s.findDiskState(ctx, tx, params.DiskID)
+	if err != nil {
+		return err
+	}
+
+	if state == nil || state.status != diskStatusReady ||
+		state.createTaskID != params.CreateTaskID ||
+		state.zoneID != params.SourceCellID ||
+		state.lockTaskID != params.TaskID {
+
+		return errors.NewNonRetriableErrorf(
+			"disk %q changed while its volume was transferred",
+			params.DiskID,
+		)
+	}
+
+	state.zoneID = params.TargetCellID
+	state.lockTaskID = ""
+	return s.updateDiskState(ctx, tx, *state)
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func createDisksYDBTables(

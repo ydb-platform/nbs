@@ -18,6 +18,15 @@ type LockDiskParams struct {
 	TaskID string
 }
 
+// Compare the source instance and lock owner before changing its catalog cell.
+type FinishDiskTransferParams struct {
+	DiskID       string
+	SourceCellID string
+	TargetCellID string
+	CreateTaskID string
+	TaskID       string
+}
+
 type DiskMeta struct {
 	ID                      string `json:"id"`
 	ZoneID                  string `json:"zone_id"`
@@ -531,5 +540,11 @@ type Storage interface {
 		tx *persistence.Transaction,
 		diskID string,
 		taskID string,
+	) error
+
+	FinishDiskTransfer(
+		ctx context.Context,
+		tx *persistence.Transaction,
+		params FinishDiskTransferParams,
 	) error
 }
