@@ -1,0 +1,242 @@
+package admin
+
+import (
+	"context"
+	"fmt"
+	"sync"
+
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
+	pool_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
+)
+
+////////////////////////////////////////////////////////////////////////////////
+
+type diskConsistencyNBSClient interface {
+	List(context.Context) ([]string, error)
+	DescribeExact(context.Context, string) (nbs.DiskParams, error)
+}
+
+type diskConsistencyBaseDisk struct {
+	DiskID         string   `json:"disk_id"`
+	ExistsIn       string   `json:"exists_in"`
+	DMStatus       string   `json:"dm_status"`
+	OverlayDiskIDs []string `json:"overlay_disk_ids"`
+}
+
+type diskConsistencyUncheckedDisk struct {
+	DiskID string `json:"disk_id"`
+	Error  string `json:"error"`
+}
+
+type diskConsistencyCheckResult struct {
+	ZoneID                  string                         `json:"zone_id"`
+	DesynchronizedBaseDisks []diskConsistencyBaseDisk      `json:"desynchronized_base_disks"`
+	UncheckedDisks          []diskConsistencyUncheckedDisk `json:"unchecked_disks"`
+	Warnings                []string                       `json:"warnings"`
+	Interrupted             bool                           `json:"interrupted"`
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func checkDiskConsistency(
+	ctx context.Context,
+	nbsClient diskConsistencyNBSClient,
+	poolStorage pool_storage.Storage,
+	zoneID string,
+	describeParallelism int,
+) (*diskConsistencyCheckResult, error) {
+
+	if describeParallelism < 1 {
+		return nil, fmt.Errorf("describe parallelism must be at least 1")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ids, err := nbsClient.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing NBS volumes: %w", err)
+	}
+
+	result := &diskConsistencyCheckResult{
+		ZoneID:                  zoneID,
+		DesynchronizedBaseDisks: []diskConsistencyBaseDisk{},
+		UncheckedDisks:          []diskConsistencyUncheckedDisk{},
+		Warnings:                []string{},
+	}
+	volumes := make(map[string]nbs.DiskParams)
+	unknownIDs := make(map[string]bool)
+	overlays := make(map[string][]string)
+	err = describeDisksForConsistency(ctx, nbsClient, ids, describeParallelism,
+		func(id string, params nbs.DiskParams, err error) {
+			if err != nil {
+				if !nbs.IsNotFoundError(err) {
+					unknownIDs[id] = true
+					result.UncheckedDisks = append(result.UncheckedDisks, diskConsistencyUncheckedDisk{
+						DiskID: id, Error: fmt.Sprintf("initial describe: %v", err),
+					})
+				}
+				return
+			}
+			volumes[id] = params
+			if params.BaseDiskID != "" {
+				overlays[params.BaseDiskID] = append(overlays[params.BaseDiskID], id)
+			}
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("describing NBS volumes: %w", err)
+	}
+	if len(unknownIDs) != 0 {
+		result.Warnings = append(result.Warnings,
+			"Overlay references may be incomplete: some volumes could not be described.",
+		)
+	}
+
+	disks, err := poolStorage.ListBaseDisksForCheck(ctx, zoneID)
+	if err != nil {
+		return nil, fmt.Errorf("reading DM base disks: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("reading DM base disks: %w", err)
+	}
+
+	dmDisks := make(map[string]pool_storage.BaseDiskForCheck, len(disks))
+	for _, disk := range disks {
+		if ctx.Err() != nil {
+			break
+		}
+		dmDisks[disk.ID] = disk
+	}
+	candidates := make(map[string]string)
+	var candidateIDs []string
+	for id, volume := range volumes {
+		if ctx.Err() != nil {
+			break
+		}
+		if !volume.IsSystem || volume.BaseDiskID != "" {
+			continue
+		}
+		if disk, ok := dmDisks[id]; !ok || disk.Status == "deleted" {
+			candidates[id] = "nbs"
+			candidateIDs = append(candidateIDs, id)
+		}
+	}
+	for id, disk := range dmDisks {
+		if ctx.Err() != nil {
+			break
+		}
+		if disk.Status != "ready" || unknownIDs[id] {
+			continue
+		}
+		if _, ok := volumes[id]; !ok {
+			candidates[id] = "dm"
+			candidateIDs = append(candidateIDs, id)
+		}
+	}
+
+	stage := "base disk comparison"
+	err = ctx.Err()
+	if err == nil {
+		stage = "confirming describe"
+		err = describeDisksForConsistency(ctx, nbsClient, candidateIDs, describeParallelism,
+			func(id string, params nbs.DiskParams, err error) {
+				direction := candidates[id]
+				if err != nil && !nbs.IsNotFoundError(err) {
+					operation := "confirming describe NBS -> DM"
+					if direction == "dm" {
+						operation = "confirming describe DM -> NBS"
+					}
+					result.UncheckedDisks = append(result.UncheckedDisks, diskConsistencyUncheckedDisk{
+						DiskID: id, Error: fmt.Sprintf("%s: %v", operation, err),
+					})
+					return
+				}
+				if direction == "nbs" && err != nil || direction == "dm" && err == nil {
+					return
+				}
+				links := overlays[id]
+				if links == nil {
+					links = []string{}
+				}
+				result.DesynchronizedBaseDisks = append(result.DesynchronizedBaseDisks, diskConsistencyBaseDisk{
+					DiskID: id, ExistsIn: direction, DMStatus: dmDisks[id].Status,
+					OverlayDiskIDs: links,
+				})
+			},
+		)
+	}
+	if err != nil {
+		result.Interrupted = true
+		result.Warnings = append(result.Warnings,
+			fmt.Sprintf("Check interrupted during %s; some base disks may not have been checked.", stage),
+		)
+		return result, fmt.Errorf("disk consistency check interrupted: %w", err)
+	}
+	if len(result.UncheckedDisks) != 0 {
+		return result, fmt.Errorf("disk consistency check is incomplete: %d disks could not be checked", len(result.UncheckedDisks))
+	}
+	return result, nil
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func describeDisksForConsistency(
+	ctx context.Context,
+	nbsClient diskConsistencyNBSClient,
+	ids []string,
+	parallelism int,
+	consume func(string, nbs.DiskParams, error),
+) error {
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	type description struct {
+		id     string
+		params nbs.DiskParams
+		err    error
+	}
+	jobs := make(chan string)
+	results := make(chan description)
+	workerCount := min(parallelism, len(ids))
+	var wg sync.WaitGroup
+	wg.Add(workerCount + 1)
+	for i := 0; i < workerCount; i++ {
+		go func() {
+			defer wg.Done()
+			for id := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				params, err := nbsClient.DescribeExact(ctx, id)
+				// Drain completed calls even after cancellation to preserve their results.
+				results <- description{id: id, params: params, err: err}
+			}
+		}()
+	}
+	go func() {
+		defer wg.Done()
+		defer close(jobs)
+		for _, id := range ids {
+			if ctx.Err() != nil {
+				return
+			}
+			select {
+			case jobs <- id:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+	for description := range results {
+		consume(description.id, description.params, description.err)
+	}
+	return ctx.Err()
+}
