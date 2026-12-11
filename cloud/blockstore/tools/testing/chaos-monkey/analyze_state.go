@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -14,6 +15,7 @@ type Device struct {
 	State        string `json:"State"`
 	StateMessage string `json:"StateMessage"`
 	Rack         string `json:"Rack"`
+	PoolName     string `json:"PoolName"`
 }
 
 type Agent struct {
@@ -48,6 +50,7 @@ type BriefDeviceInfo struct {
 	DeviceUUID   string `json:"DeviceUUID"`
 	State        string `json:"State"`
 	StateMessage string `json:"StateMessage"`
+	PoolName     string `json:"PoolName"`
 }
 
 type CompleteDeviceInfo struct {
@@ -119,6 +122,9 @@ func (e DeviceTargetType) String() string {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The monkey never breaks devices from these pools.
+var protectedPools = []string{"journalled"}
+
 type Target struct {
 	DiskID      string   `json:"DiskId"`
 	DeviceUUIDs []string `json:"DeviceUUIDs"`
@@ -152,6 +158,7 @@ func getAllDevices(state *DiskRegistryStateBackup) DeviceInfoMap {
 					DeviceUUID:   device.DeviceUUID,
 					State:        device.State,
 					StateMessage: device.StateMessage,
+					PoolName:     device.PoolName,
 				},
 			}
 		}
@@ -356,12 +363,20 @@ func findTargetsToCurse(
 		if targetType == TwoDevicesForMirror3 {
 			if cell.GoodCount == 3 && targetCount > 1 {
 				// curse two devices only when disk is mirror-3 and all devices are online
-				for i := 0; i < 2; i++ {
-					device := cell.Devices[i]
-					devicesToCurse[device.AgentID] = append(
-						devicesToCurse[device.AgentID],
-						device.DeviceUUID)
-					targetCount--
+				// never curse devices from the protected pools.
+				var candidates []BriefDeviceInfo
+				for _, device := range cell.Devices {
+					if !slices.Contains(protectedPools, device.PoolName) {
+						candidates = append(candidates, device)
+					}
+				}
+				if len(candidates) >= 2 {
+					for _, device := range candidates[:2] {
+						devicesToCurse[device.AgentID] = append(
+							devicesToCurse[device.AgentID],
+							device.DeviceUUID)
+						targetCount--
+					}
 				}
 			}
 			continue
@@ -382,6 +397,9 @@ func findTargetsToCurse(
 
 		for _, device := range cell.Devices {
 			if len(sacrificeDeviceID) != 0 && device.DeviceUUID != sacrificeDeviceID {
+				continue
+			}
+			if slices.Contains(protectedPools, device.PoolName) {
 				continue
 			}
 			isReadyDevice := len(device.State) == 0
