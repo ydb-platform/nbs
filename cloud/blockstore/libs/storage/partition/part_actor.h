@@ -357,6 +357,18 @@ private:
         TRequestInfoPtr requestInfo,
         TBlockRange32 writeRange);
 
+    void ZeroFreshBlocks(
+        const NActors::TActorContext& ctx,
+        TArrayRef<TRequestInBuffer<TWriteBufferRequestData>> requestsInBuffer);
+
+    void DoZeroFreshBlocksInChannel(
+        const NActors::TActorContext& ctx,
+        TArrayRef<TRequestInBuffer<TWriteBufferRequestData>> requestsInBuffer);
+
+    void DoZeroFreshBlocksInDb(
+        const NActors::TActorContext& ctx,
+        TRequestInBuffer<TWriteBufferRequestData>& requestsInBuffer);
+
     void ClearWriteQueue(const NActors::TActorContext& ctx);
     void ProcessCommitQueue(const NActors::TActorContext& ctx);
     void ProcessCheckpointQueue(const NActors::TActorContext& ctx);
