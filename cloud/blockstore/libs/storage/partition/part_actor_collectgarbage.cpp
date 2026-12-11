@@ -580,7 +580,9 @@ STFUNC(TCollectGarbageHardActor::StateWork)
 
 ui32 TPartitionActor::GetCollectGarbageThreshold() const
 {
-    return TidyUpPartitionMode ? 1 : Config->GetCollectGarbageThreshold();
+    return ShouldUseTidyUpThresholds()
+        ? 1
+        : Config->GetCollectGarbageThreshold();
 }
 
 void TPartitionActor::EnqueueCollectGarbageIfNeeded(const TActorContext& ctx)

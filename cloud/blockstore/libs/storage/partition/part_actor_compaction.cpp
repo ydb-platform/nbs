@@ -1418,7 +1418,7 @@ class TCompactionTriggerer
 private:
     const TStorageConfigPtr Config;
     TPartitionState& State;
-    const bool TidyUpPartitionMode;
+    const bool UseTidyUpThresholds;
 
     TRangeStat TopRangeStat;
     TRangeStat TopByBlobCount;
@@ -1476,10 +1476,10 @@ public:
         const TStorageConfigPtr config,
         TPartitionState& state,
         TInstant now,
-        bool tidyUpPartitionMode)
+        bool useTidyUpThresholds)
         : Config(config)
         , State(state)
-        , TidyUpPartitionMode(tidyUpPartitionMode)
+        , UseTidyUpThresholds(useTidyUpThresholds)
     {
         const auto& cm = State.GetCompactionMap();
         TopRangeStat = cm.GetTop().Stat;
@@ -1532,7 +1532,7 @@ public:
 private:
     [[nodiscard]] ui32 GetMaxBlobsPerDisk() const
     {
-        if (!TidyUpPartitionMode) {
+        if (!UseTidyUpThresholds) {
             return State.GetMaxBlobsPerDisk();
         }
 
@@ -2011,13 +2011,6 @@ TDuration TPartitionActor::ComputeGarbageCompactionExecTime(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-bool TPartitionActor::HasPendingCompaction(const TActorContext& ctx)
-{
-    TCompactionTriggerer triggerer(
-        Config, *State, ctx.Now(), TidyUpPartitionMode);
-    return triggerer.TriggerCompactionIfNeeded().has_value();
-}
-
 void TPartitionActor::EnqueueCompactionIfNeeded(const TActorContext& ctx)
 {
     // Sending compaction request in non-work state can lead to rejection, which
@@ -2038,14 +2031,12 @@ void TPartitionActor::EnqueueCompactionIfNeeded(const TActorContext& ctx)
     }
 
     if (!State->IsCompactionAllowed()) {
-        if (!HasPendingCompaction(ctx)) {
-            ReportNothingToCompact();
-        }
         return;
     }
 
     auto now = ctx.Now();
-    TCompactionTriggerer triggerer(Config, *State, now, TidyUpPartitionMode);
+    TCompactionTriggerer triggerer(
+        Config, *State, now, ShouldUseTidyUpThresholds());
 
     auto info = triggerer.TriggerCompactionIfNeeded();
     if (!info) {
