@@ -167,14 +167,8 @@ public:
     {
         TVector<iocb*> batch;
         TSimpleStats queueStats;
-        PrepareIO(
-            Log,
-            encryptor,
-            Devices,
-            &bio.io,
-            batch,
-            GetCycleCount(),
-            queueStats);
+        PrepareIO(Log, encryptor, Devices, &bio.io, batch, GetCycleCount(),
+                  queueStats, nullptr);
 
         TVector<TAioSubRequestHolder> subs;
         for (iocb* cb: batch) {
@@ -183,11 +177,10 @@ public:
         return subs;
     }
 
-    void CompleteSubRequest(
-        TAioSubRequestHolder& sub,
-        vhd_bdev_io_result status,
-        TAtomicStats& stats,
-        IEncryptor* encryptor = nullptr)
+    void CompleteSubRequest(TAioSubRequestHolder& sub,
+                            vhd_bdev_io_result status, TAtomicStats& stats,
+                            IEncryptor* encryptor,
+                            const TLatencySliTable* latencySli)
     {
         CompleteCompoundRequestImpl(
             Log,
@@ -195,7 +188,8 @@ public:
             std::move(sub),
             status,
             stats,
-            CompleteBio);
+            CompleteBio,
+            latencySli);
     }
 };
 
@@ -232,7 +226,7 @@ TEST_P(TRequestAIOTest, ShouldPrepareIO)
 
     TVector<iocb*> batch;
     TSimpleStats queueStats;
-    PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats);
+    PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats, nullptr);
 
     EXPECT_EQ(1u, batch.size());
     auto req = TAioRequest::FromIocb(batch[0]);
@@ -281,7 +275,7 @@ TEST_P(TRequestAIOTest, ShouldAllocateBounceBuf)
 
     TVector<iocb*> batch;
     TSimpleStats queueStats;
-    PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats);
+    PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats, nullptr);
 
     EXPECT_EQ(1u, batch.size());
     auto req = TAioRequest::FromIocb(batch[0]);
@@ -327,7 +321,7 @@ TEST_P(TRequestAIOTest, ShouldPrepareCompoundIO)
 
     TVector<iocb*> batch;
     TSimpleStats queueStats;
-    PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats);
+    PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats, nullptr);
 
     EXPECT_EQ(2u, batch.size());
     EXPECT_NE(nullptr, batch[0]->data);
@@ -393,7 +387,7 @@ TEST_P(TRequestAIOTest, ShouldPrepareCompoundIOForSmallDevices)
 
     TVector<iocb*> batch;
     TSimpleStats queueStats;
-    PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats);
+    PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats, nullptr);
 
     EXPECT_EQ(3u, batch.size());
     EXPECT_NE(nullptr, batch[0]->data);
@@ -481,7 +475,8 @@ TEST_P(TRequestAIOTest, ShouldPrepareIOForSplitDevices)
         TVector<iocb*> batch;
 
         TSimpleStats queueStats;
-        PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats);
+        PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats,
+                  nullptr);
 
         EXPECT_EQ(1u, batch.size());
         auto req = TAioRequest::FromIocb(batch[0]);
@@ -531,7 +526,8 @@ TEST_P(TRequestAIOTest, ShouldPrepareIOForSplitDevices)
 
         TVector<iocb*> batch;
         TSimpleStats queueStats;
-        PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats);
+        PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats,
+                  nullptr);
 
         EXPECT_EQ(1u, batch.size());
         auto req = TAioRequest::FromIocb(batch[0]);
@@ -582,7 +578,7 @@ TEST_P(TRequestAIOTest, ShouldPrepareCompoundIOForSplitDevices)
 
     TVector<iocb*> batch;
     TSimpleStats queueStats;
-    PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats);
+    PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats, nullptr);
 
     EXPECT_EQ(3u, batch.size());
     EXPECT_NE(nullptr, batch[0]->data);
@@ -662,10 +658,10 @@ TEST_P(TRequestAIOTest, ShouldFailCompoundWriteIfEarlierPartFailed)
 
     TAtomicStats stats;
 
-    CompleteSubRequest(subs[0], VHD_BDEV_IOERR, stats);
+    CompleteSubRequest(subs[0], VHD_BDEV_IOERR, stats, nullptr, nullptr);
     EXPECT_TRUE(CompletedBios.empty());
 
-    CompleteSubRequest(subs[1], VHD_BDEV_SUCCESS, stats);
+    CompleteSubRequest(subs[1], VHD_BDEV_SUCCESS, stats, nullptr, nullptr);
     ASSERT_EQ(1u, CompletedBios.size());
     EXPECT_EQ(&bio.io, CompletedBios[0].Io);
     EXPECT_EQ(VHD_BDEV_IOERR, CompletedBios[0].Status);
@@ -701,8 +697,8 @@ TEST_P(TRequestAIOTest, ShouldNotCopyCompoundReadIfEarlierPartFailed)
 
     TAtomicStats stats;
 
-    CompleteSubRequest(subs[0], VHD_BDEV_IOERR, stats, &encryptor);
-    CompleteSubRequest(subs[1], VHD_BDEV_SUCCESS, stats, &encryptor);
+    CompleteSubRequest(subs[0], VHD_BDEV_IOERR, stats, &encryptor, nullptr);
+    CompleteSubRequest(subs[1], VHD_BDEV_SUCCESS, stats, &encryptor, nullptr);
 
     ASSERT_EQ(1u, CompletedBios.size());
     EXPECT_EQ(VHD_BDEV_IOERR, CompletedBios[0].Status);
@@ -736,10 +732,10 @@ TEST_P(TRequestAIOTest, ShouldFailCompoundRequestIfLastPartFailed)
 
     TAtomicStats stats;
 
-    CompleteSubRequest(subs[0], VHD_BDEV_SUCCESS, stats);
+    CompleteSubRequest(subs[0], VHD_BDEV_SUCCESS, stats, nullptr, nullptr);
     EXPECT_TRUE(CompletedBios.empty());
 
-    CompleteSubRequest(subs[1], VHD_BDEV_IOERR, stats);
+    CompleteSubRequest(subs[1], VHD_BDEV_IOERR, stats, nullptr, nullptr);
     ASSERT_EQ(1u, CompletedBios.size());
     EXPECT_EQ(VHD_BDEV_IOERR, CompletedBios[0].Status);
 
@@ -769,11 +765,11 @@ TEST_P(TRequestAIOTest, ShouldFailCompoundRequestIfMiddlePartFailed)
 
     TAtomicStats stats;
 
-    CompleteSubRequest(subs[0], VHD_BDEV_SUCCESS, stats);
-    CompleteSubRequest(subs[1], VHD_BDEV_IOERR, stats);
+    CompleteSubRequest(subs[0], VHD_BDEV_SUCCESS, stats, nullptr, nullptr);
+    CompleteSubRequest(subs[1], VHD_BDEV_IOERR, stats, nullptr, nullptr);
     EXPECT_TRUE(CompletedBios.empty());
 
-    CompleteSubRequest(subs[2], VHD_BDEV_SUCCESS, stats);
+    CompleteSubRequest(subs[2], VHD_BDEV_SUCCESS, stats, nullptr, nullptr);
     ASSERT_EQ(1u, CompletedBios.size());
     EXPECT_EQ(VHD_BDEV_IOERR, CompletedBios[0].Status);
 
@@ -807,8 +803,8 @@ TEST_P(TRequestAIOTest, ShouldCompleteCompoundReadIfAllPartsSucceeded)
 
     TAtomicStats stats;
 
-    CompleteSubRequest(subs[0], VHD_BDEV_SUCCESS, stats, &encryptor);
-    CompleteSubRequest(subs[1], VHD_BDEV_SUCCESS, stats, &encryptor);
+    CompleteSubRequest(subs[0], VHD_BDEV_SUCCESS, stats, &encryptor, nullptr);
+    CompleteSubRequest(subs[1], VHD_BDEV_SUCCESS, stats, &encryptor, nullptr);
 
     ASSERT_EQ(1u, CompletedBios.size());
     EXPECT_EQ(VHD_BDEV_SUCCESS, CompletedBios[0].Status);
@@ -832,8 +828,13 @@ TEST_P(TRequestAIOTest, ShouldCompleteCompoundRequestOnceInAnyOrder)
     TVector<char> guest(size, 'W');
     std::array buffers{vhd_buffer{.base = guest.data(), .len = size}};
 
-    // -1 means that all the parts succeed.
-    for (int failedPart: {-1, 0, 1, 2}) {
+    // Negative means all parts succeed; -2 also makes the parent slow.
+    for (int failedPart: {-2, -1, 0, 1, 2}) {
+        const ui64 thresholdUs = failedPart == -2 ? 100000 : 1000000000000000;
+        const auto latencySli = TLatencySliTable::Deserialize(
+            TStringBuilder() << "1;1:" << size << ':' << (size + 1) << ':'
+                             << thresholdUs);
+        ASSERT_TRUE(latencySli);
         std::array<size_t, 3> order{0, 1, 2};
         do {
             SCOPED_TRACE(
@@ -855,19 +856,46 @@ TEST_P(TRequestAIOTest, ShouldCompleteCompoundRequestOnceInAnyOrder)
             auto subs = PrepareCompoundIO(bio);
             ASSERT_EQ(3u, subs.size());
 
+            if (failedPart == -2) {
+                const auto elapsed =
+                    DurationToCyclesSafe(TDuration::Seconds(1));
+                const auto now = GetCycleCount();
+                ASSERT_GT(now, elapsed);
+                subs[0]->GetParentRequest()->SubmitTs = now - elapsed;
+            }
             TAtomicStats stats;
             for (size_t i: order) {
                 CompleteSubRequest(
                     subs[i],
                     static_cast<int>(i) == failedPart ? VHD_BDEV_IOERR
                                                       : VHD_BDEV_SUCCESS,
-                    stats);
+                    stats,
+                    nullptr,
+                    latencySli.get());
+                if (i != order.back()) {
+                    EXPECT_TRUE(CompletedBios.empty());
+                    EXPECT_EQ(
+                        0u,
+                        stats.Requests[VHD_BDEV_WRITE].FinalCount.load());
+                    EXPECT_EQ(
+                        0u,
+                        stats.Requests[VHD_BDEV_WRITE].FinalErrors.load());
+                }
             }
 
+            EXPECT_EQ(failedPart == -1 ? 1u : 0u,
+                stats.Requests[VHD_BDEV_WRITE].LatencyGood.load());
+            EXPECT_EQ(failedPart == -1 ? 0u : 1u,
+                stats.Requests[VHD_BDEV_WRITE].LatencyBad.load());
+            EXPECT_EQ(failedPart < 0 ? 1u : 0u,
+                stats.Requests[VHD_BDEV_WRITE].FinalCount.load());
+            EXPECT_EQ(failedPart < 0 ? 0u : 1u,
+                stats.Requests[VHD_BDEV_WRITE].FinalErrors.load());
+            EXPECT_EQ(0u, stats.Requests[VHD_BDEV_WRITE].LatencyUnknown.load());
             ASSERT_EQ(1u, CompletedBios.size());
             EXPECT_EQ(&bio.io, CompletedBios[0].Io);
             EXPECT_EQ(
-                failedPart == -1 ? VHD_BDEV_SUCCESS : VHD_BDEV_IOERR,
+                failedPart < 0 ? VHD_BDEV_SUCCESS : VHD_BDEV_IOERR,
                 CompletedBios[0].Status);
         } while (std::next_permutation(order.begin(), order.end()));
     }

@@ -24,7 +24,8 @@ bool IsBrokenDevice(const TAioDevice& device)
     return !device.File.IsOpen();
 }
 
-void DiscardRequest(vhd_io* io, TSimpleStats& queueStats)
+void DiscardRequest(vhd_io* io, TSimpleStats& queueStats,
+                    const TLatencySliTable* latencySli)
 {
     ++queueStats.SubFailed;
     auto* bio = vhd_get_bdev_io(io);
@@ -34,6 +35,8 @@ void DiscardRequest(vhd_io* io, TSimpleStats& queueStats)
     requestStat.Errors += 1;
     requestStat.Bytes += bytes;
 
+    queueStats.RecordLatency(bio->type == VHD_BDEV_WRITE, bytes, 0, true,
+                             latencySli, true);
     vhd_complete_bio(io, VHD_BDEV_IOERR);
 }
 
@@ -97,14 +100,11 @@ template <bool DoDecrypt>
     return {};
 }
 
-void PrepareCompoundIO(
-    IEncryptor* encryptor,
-    TLog& Log,
-    const TVector<TAioDevice>& devices,
-    vhd_io* io,
-    TVector<iocb*>& batch,
-    TCpuCycles now,
-    TSimpleStats& queueStats)
+void PrepareCompoundIO(IEncryptor* encryptor, TLog& Log,
+                       const TVector<TAioDevice>& devices, vhd_io* io,
+                       TVector<iocb*>& batch, TCpuCycles now,
+                       TSimpleStats& queueStats,
+                       const TLatencySliTable* latencySli)
 {
     auto* bio = vhd_get_bdev_io(io);
     const ui64 logicalOffset = bio->first_sector * VHD_SECTOR_SIZE;
@@ -130,7 +130,7 @@ void PrepareCompoundIO(
     Y_DEBUG_ABORT_UNLESS(deviceCount > 1);
 
     if (std::any_of(it, end, IsBrokenDevice)) {
-        DiscardRequest(io, queueStats);
+        DiscardRequest(io, queueStats, latencySli);
         return;
     }
 
@@ -161,6 +161,8 @@ void PrepareCompoundIO(
             bio->first_sector);
         if (!success) {
             ++queueStats.EncryptorErrors;
+            queueStats.RecordLatency(true, totalBytes, 0, true, latencySli,
+                                     true);
             vhd_complete_bio(req->Io, VHD_BDEV_IOERR);
             return;
         }
@@ -302,14 +304,10 @@ bool SgListCopyWithOptionalEncryption(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void PrepareIO(
-    TLog& Log,
-    IEncryptor* encryptor,
-    const TVector<TAioDevice>& devices,
-    vhd_io* io,
-    TVector<iocb*>& batch,
-    TCpuCycles now,
-    TSimpleStats& queueStats)
+void PrepareIO(TLog& Log, IEncryptor* encryptor,
+               const TVector<TAioDevice>& devices, vhd_io* io,
+               TVector<iocb*>& batch, TCpuCycles now, TSimpleStats& queueStats,
+               const TLatencySliTable* latencySli)
 {
     auto* bio = vhd_get_bdev_io(io);
     const ui64 logicalOffset = bio->first_sector * VHD_SECTOR_SIZE;
@@ -328,7 +326,8 @@ void PrepareIO(
 
     if (device.EndOffset < logicalOffset + totalBytes) {
         // The request is cross-device, so we split it into two.
-        PrepareCompoundIO(encryptor, Log, devices, io, batch, now, queueStats);
+        PrepareCompoundIO(
+            encryptor, Log, devices, io, batch, now, queueStats, latencySli);
         return;
     }
 
@@ -344,7 +343,7 @@ void PrepareIO(
         !device.File.IsOpen());
 
     if (IsBrokenDevice(device)) {
-        DiscardRequest(io, queueStats);
+        DiscardRequest(io, queueStats, latencySli);
         return;
     }
 
@@ -387,6 +386,8 @@ void PrepareIO(
                 bio->first_sector);
             if (!success) {
                 ++queueStats.EncryptorErrors;
+                queueStats.RecordLatency(true, totalBytes, 0, true, latencySli,
+                                         true);
                 vhd_complete_bio(req->Io, VHD_BDEV_IOERR);
                 return;
             }
@@ -424,12 +425,9 @@ void PrepareIO(
 }
 
 void CompleteCompoundRequestImpl(
-    TLog& log,
-    IEncryptor* encryptor,
-    TAioSubRequestHolder sub,
-    vhd_bdev_io_result status,
-    TAtomicStats& stats,
-    TCompleteBioFn completeBio)
+    TLog& log, IEncryptor* encryptor, TAioSubRequestHolder sub,
+    vhd_bdev_io_result status, TAtomicStats& stats, TCompleteBioFn completeBio,
+    const TLatencySliTable* latencySli)
 {
     auto* req = sub->GetParentRequest();
 
@@ -476,6 +474,9 @@ void CompleteCompoundRequestImpl(
             stats.Sizes[bio->type].Increment(bytes);
         }
 
+        stats.RecordLatency(bio->type == VHD_BDEV_WRITE, bytes,
+                            now - req->SubmitTs, status != VHD_BDEV_SUCCESS,
+                            latencySli, true);
         completeBio(req->Io, status);
     }
 }
