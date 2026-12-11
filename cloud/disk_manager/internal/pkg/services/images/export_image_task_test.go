@@ -59,7 +59,10 @@ func TestExportImageStartsCopyOnlyWhenReady(t *testing.T) {
 						return req.SnapshotId == "image" &&
 							req.ImageId == "image" &&
 							req.FolderId == "folder" &&
-							req.ComputeTaskId == "compute-export-task"
+							req.ComputeTaskId == "compute-export-task" &&
+							// The task does not hold the resource, so the copy
+							// locks the snapshot.
+							!req.SkipSnapshotLock
 					}),
 				).Return("copy-task", nil).Once()
 				scheduler.On(
@@ -82,7 +85,12 @@ func TestExportImageStartsCopyOnlyWhenReady(t *testing.T) {
 				require.ErrorIs(t, err, errors.NewInterruptExecutionError())
 				require.Equal(t, "copy-task", task.state.DataplaneTaskId)
 			} else {
-				require.ErrorContains(t, err, "is absent or not ready")
+				require.Equal(t, codes.Aborted, status.Code(err))
+				require.Equal(
+					t,
+					"The image is being deleted or does not exist.",
+					status.Convert(err).Message(),
+				)
 				require.ErrorIs(t, err, errors.NewEmptyNonRetriableError())
 				require.Empty(t, task.state.DataplaneTaskId)
 				scheduler.AssertNotCalled(

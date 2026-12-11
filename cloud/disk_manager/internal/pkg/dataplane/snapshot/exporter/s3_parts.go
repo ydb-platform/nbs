@@ -154,6 +154,18 @@ func readS3Part(
 		return s3PartUpload{}, err
 	}
 
+	// Deletion marks the snapshot as deleting without waiting for the export,
+	// and the export stops here once it sees the mark. The data of a marked
+	// snapshot is collected later, so a part read before this check passes is
+	// intact.
+	err = retryS3Call(ctx, options.MaxRetries, func() error {
+		_, err := source.CheckSnapshotReady(ctx, manifest.SnapshotID)
+		return err
+	})
+	if err != nil {
+		return s3PartUpload{}, err
+	}
+
 	return s3PartUpload{
 		buffer: buffer,
 		part: S3ManifestPart{

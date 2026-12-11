@@ -9,6 +9,7 @@ SRCS(
     delete_snapshot_task.go
     interface.go
     export.go
+    export_snapshot_hold.go
     export_snapshot_task.go
     register.go
     schedule_backup_snapshot_tasks.go
@@ -17,6 +18,7 @@ SRCS(
 
 GO_TEST_SRCS(
     collect_backup_queue_metrics_task_test.go
+    export_snapshot_hold_test.go
     export_snapshot_task_test.go
     create_snapshot_from_disk_disabled_zones_test.go
     delete_backup_meta_task_test.go

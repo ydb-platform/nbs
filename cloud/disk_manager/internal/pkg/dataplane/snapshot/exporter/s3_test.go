@@ -33,7 +33,7 @@ type s3TestSource struct {
 	readyErr        error
 	mapErr          error
 	readErr         error
-	readyCalls      int
+	readyCalls      atomic.Int32
 	mapCalls        atomic.Int32
 	readCalls       atomic.Int32
 	activeReads     atomic.Int32
@@ -47,7 +47,7 @@ func (s *s3TestSource) CheckSnapshotReady(
 	string,
 ) (storage.SnapshotMeta, error) {
 
-	s.readyCalls++
+	s.readyCalls.Add(1)
 	return s.meta, s.readyErr
 }
 

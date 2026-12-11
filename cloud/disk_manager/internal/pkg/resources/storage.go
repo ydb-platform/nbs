@@ -229,6 +229,7 @@ type Storage interface {
 		deletingAt time.Time,
 	) (*ImageMeta, error)
 
+	// Returns HeldForExportError while an export holds the image.
 	ImageDeleted(ctx context.Context, imageID string, deletedAt time.Time) error
 
 	ClearDeletedImages(ctx context.Context, deletedBefore time.Time, limit int) error
@@ -311,6 +312,7 @@ type Storage interface {
 		deletingAt time.Time,
 	) (*SnapshotMeta, error)
 
+	// Returns HeldForExportError while an export holds the snapshot.
 	SnapshotDeleted(ctx context.Context, snapshotID string, deletedAt time.Time) error
 
 	ClearDeletedSnapshots(ctx context.Context, deletedBefore time.Time, limit int) error
@@ -530,6 +532,46 @@ type Storage interface {
 		ctx context.Context,
 		tx *persistence.Transaction,
 		diskID string,
+		taskID string,
+	) error
+
+	// HoldSnapshotForExport holds a Ready snapshot for the export task, so that
+	// its deletion ends only after the export stops. The deletion does not
+	// wait to mark the snapshot. Repeating a request with the same task ID is
+	// idempotent, also after the snapshot is marked.
+	// Fails with NotReadyForExportError or ExportInProgressError.
+	// Use the transaction from SaveStateWithPreparation so the hold and task
+	// generation validation commit atomically.
+	HoldSnapshotForExport(
+		ctx context.Context,
+		tx *persistence.Transaction,
+		snapshotID string,
+		taskID string,
+	) error
+
+	// ReleaseSnapshotForExport releases only this task's hold.
+	// It is idempotent and never releases another task's hold.
+	// Commit task completion and release in the same transaction.
+	ReleaseSnapshotForExport(
+		ctx context.Context,
+		tx *persistence.Transaction,
+		snapshotID string,
+		taskID string,
+	) error
+
+	// The same as HoldSnapshotForExport, for an image.
+	HoldImageForExport(
+		ctx context.Context,
+		tx *persistence.Transaction,
+		imageID string,
+		taskID string,
+	) error
+
+	// The same as ReleaseSnapshotForExport, for an image.
+	ReleaseImageForExport(
+		ctx context.Context,
+		tx *persistence.Transaction,
+		imageID string,
 		taskID string,
 	) error
 }

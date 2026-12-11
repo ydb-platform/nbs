@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -251,4 +252,81 @@ func TestS3ExternalCheckpointUsesConfiguredBatchSize(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, validateS3Manifest(manifest))
 	require.Equal(t, []int{3, 1}, checkpoint.batchSizes)
+}
+
+// The snapshot is ready at the start of the export and after the first part is
+// read. It stops being ready once deleted is closed.
+type deletedS3Source struct {
+	*s3TestSource
+	deleted    <-chan struct{}
+	notReady   error
+	partChecks atomic.Int32
+}
+
+func (s *deletedS3Source) CheckSnapshotReady(
+	ctx context.Context,
+	snapshotID string,
+) (storage.SnapshotMeta, error) {
+
+	// Every part reads its chunk map first, so a check before any map is read
+	// is a check at the start of the export.
+	if s.mapCalls.Load() == 0 || s.partChecks.Add(1) == 1 {
+		return s.meta, nil
+	}
+
+	select {
+	case <-s.deleted:
+		return storage.SnapshotMeta{}, s.notReady
+	case <-ctx.Done():
+		return storage.SnapshotMeta{}, ctx.Err()
+	}
+}
+
+func TestS3ExportFailsWhenSnapshotIsDeletedDuringExport(t *testing.T) {
+	// The snapshot is deleted after the first of its two parts is confirmed.
+	partSaved := make(chan struct{})
+	checkpoint := &durablePartCheckpoint{
+		parts:     make(map[uint32]S3ManifestPart),
+		partSaved: partSaved,
+	}
+
+	source := &deletedS3Source{
+		s3TestSource: &s3TestSource{
+			meta: storage.SnapshotMeta{
+				ID:         "snapshot",
+				Ready:      true,
+				Size:       4 * chunkSize,
+				ChunkCount: 4,
+			},
+		},
+		deleted: partSaved,
+		notReady: task_errors.NewSilentNonRetriableErrorf(
+			"snapshot is not ready",
+		),
+	}
+
+	ctx, cancel := context.WithTimeout(newContext(), time.Minute)
+	defer cancel()
+
+	destination := newS3TestDestination()
+	options := s3TestOptions()
+	options.CheckpointPartCount = 1
+	options.CheckpointInterval = time.Hour
+
+	_, err := ExportToS3WithCheckpoint(
+		ctx,
+		source,
+		"snapshot",
+		destination,
+		options,
+		&S3ExportState{},
+		checkpoint,
+	)
+	require.ErrorIs(t, err, source.notReady)
+	require.False(t, task_errors.CanRetry(err))
+
+	// The part read after the deletion is neither uploaded nor confirmed.
+	require.Len(t, destination.uploads, 1)
+	require.Len(t, checkpoint.parts, 1)
+	require.NotContains(t, destination.objects, "parent/manifest.json")
 }

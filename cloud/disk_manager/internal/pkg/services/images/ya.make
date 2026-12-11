@@ -12,6 +12,7 @@ SRCS(
     delete_backup_meta_task.go
     delete_image_task.go
     export.go
+    export_image_hold.go
     export_image_task.go
     interface.go
     register.go
@@ -21,6 +22,7 @@ SRCS(
 
 GO_TEST_SRCS(
     create_image_from_disk_task_test.go
+    export_image_hold_test.go
     export_image_task_test.go
     collect_backup_queue_metrics_task_test.go
     delete_backup_meta_task_test.go

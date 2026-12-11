@@ -10,6 +10,7 @@ import (
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
+	services_common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/images/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
@@ -35,6 +36,13 @@ func (t *exportImageTask) Load(request, state []byte) error {
 	}
 
 	t.state = &protos.ExportImageTaskState{}
+	if len(state) == 0 {
+		// Nothing is saved yet, so the task takes the mode from the config.
+		// The state keeps it for the later attempts and for the cancellation.
+		t.state.HoldResource = t.config.GetHoldResource()
+		return nil
+	}
+
 	return proto.Unmarshal(state, t.state)
 }
 
@@ -63,9 +71,10 @@ func (t *exportImageTask) Run(
 		}
 
 		if meta == nil || !meta.Ready {
-			return errors.NewNonRetriableErrorf(
-				"image %v is absent or not ready",
+			return services_common.NewPublicNotReadyForExportError(
+				"image",
 				t.request.ImageId,
+				meta != nil,
 			)
 		}
 
@@ -104,14 +113,15 @@ func (t *exportImageTask) Run(
 			"dataplane.ExportImageToS3",
 			"",
 			&dataplane_protos.ExportSnapshotRequest{
-				SnapshotId:     t.request.ImageId,
-				ImageId:        t.request.ImageId,
-				ComputeTaskId:  computeTaskID,
-				FolderId:       meta.FolderID,
-				SourceDiskId:   diskID,
-				BlockSize:      blockSize,
-				Destination:    t.request.Dst,
-				DecryptionInfo: t.request.DecryptionInfo,
+				SnapshotId:       t.request.ImageId,
+				ImageId:          t.request.ImageId,
+				ComputeTaskId:    computeTaskID,
+				FolderId:         meta.FolderID,
+				SourceDiskId:     diskID,
+				BlockSize:        blockSize,
+				SkipSnapshotLock: t.state.HoldResource,
+				Destination:      t.request.Dst,
+				DecryptionInfo:   t.request.DecryptionInfo,
 			},
 		)
 		if err != nil {
