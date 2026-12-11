@@ -23,6 +23,7 @@ struct IStatsFetcher
     virtual ~IStatsFetcher() = default;
 
     virtual TResultOrError<TDuration> GetCpuWait() = 0;
+    virtual TResultOrError<TDuration> ReadCpuWaitTotal() const;
 };
 
 using IStatsFetcherPtr = std::shared_ptr<IStatsFetcher>;

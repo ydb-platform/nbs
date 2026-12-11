@@ -63,6 +63,10 @@ Y_UNIT_TEST_SUITE(TCGroupStatFetcherTest)
             cpuWait.GetResult());
 
         UpdateCGroupWaitDuration(statsFile, TDuration::MicroSeconds(20));
+        const auto total = fetcher->ReadCpuWaitTotal();
+        UNIT_ASSERT_C(!HasError(total), total.GetError());
+        UNIT_ASSERT_VALUES_EQUAL(TDuration::MicroSeconds(20), total.GetResult());
+
         cpuWait = fetcher->GetCpuWait();
         UNIT_ASSERT_C(!HasError(cpuWait), cpuWait.GetError());
         UNIT_ASSERT_VALUES_EQUAL(

@@ -4,6 +4,7 @@ SRCS(
     busy_idle_calculator.cpp
     counters_helper.cpp
     cgroup_stats_fetcher.cpp
+    cpu_wait_calculator.cpp
     critical_events.cpp
     executor_counters.cpp
     histogram_types.cpp

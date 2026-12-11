@@ -33,7 +33,7 @@ public:
     {
     }
 
-    TResultOrError<TDuration> GetCpuWait() override
+    TResultOrError<TDuration> ReadCpuWaitTotal() const override
     {
         try {
             TFile cpuAcctWait = TFile(
@@ -49,23 +49,14 @@ public:
             char buf[bufSize];
 
             auto cnt = cpuAcctWait.Read(buf, bufSize - 1);
+            if (cnt == 0) {
+                return MakeError(E_INVALID_STATE, StatsFile + " is empty");
+            }
             if (buf[cnt - 1] == '\n') {
                 --cnt;
             }
             buf[cnt] = '\0';
-            auto value = TDuration::MicroSeconds(FromString<ui64>(buf) / 1000);
-
-            if (value < Last) {
-                auto errorMessage = TStringBuilder()
-                                    << StatsFile << " : new value " << value
-                                    << " is less than previous " << Last;
-                Last = value;
-                return MakeError(E_INVALID_STATE, std::move(errorMessage));
-            }
-            auto retval = value - Last;
-            Last = value;
-
-            return retval;
+            return TDuration::MicroSeconds(FromString<ui64>(buf) / 1000);
         } catch (...) {
             auto errorMessage = TStringBuilder()
                                 << "IO error for " << StatsFile
@@ -74,6 +65,23 @@ public:
 
             return MakeError(E_FAIL, std::move(errorMessage));
         }
+    }
+
+    TResultOrError<TDuration> GetCpuWait() override
+    {
+        auto [value, error] = ReadCpuWaitTotal();
+        if (HasError(error)) {
+            return error;
+        }
+
+        const auto previous = std::exchange(Last, value);
+        if (value < previous) {
+            return MakeError(
+                E_INVALID_STATE,
+                TStringBuilder() << StatsFile << " : new value " << value
+                                 << " is less than previous " << previous);
+        }
+        return value - previous;
     }
 };
 
