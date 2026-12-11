@@ -13,19 +13,13 @@ namespace NCloud::NBlockStore::NTestDynconfig {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Publish the initial draft with supplied or newly created ICB controls.
+// Publish the initial draft with newly created ICB controls.
 TTestBlockstoreConfigProvider::TTestBlockstoreConfigProvider(
-    NProto::TBlockstoreConfig config,
-    NStorage::TStorageConfigControlsPtr controls)
+    NProto::TBlockstoreConfig config)
     : Config(std::move(config))
-    , StorageConfig(
-          controls ? std::make_shared<NStorage::TStorageConfig>(
-                         Config.GetStorageService(),
-                         nullptr,
-                         std::move(controls))
-                   : std::make_shared<NStorage::TStorageConfig>(
-                         Config.GetStorageService(),
-                         nullptr))
+    , StorageConfig(std::make_shared<NStorage::TStorageConfig>(
+          Config.GetStorageService(),
+          nullptr))
     , Holder(BuildPublication())
 {}
 
@@ -51,6 +45,7 @@ IBlockstoreConfigMutablePtr TTestBlockstoreConfigProvider::BuildPublication()
     StorageConfig->SetRwStorageAndFeaturesConfig(
         *storageConfig->GetStorageConfigProto(),
         storageConfig->GetFeaturesConfig());
+    StorageConfig->UpdateControlsDefaults();
 
     return config;
 }
