@@ -108,7 +108,6 @@ func (t *exportImageTask) Run(
 				ImageId:        t.request.ImageId,
 				ComputeTaskId:  computeTaskID,
 				FolderId:       meta.FolderID,
-				SourceDiskId:   diskID,
 				BlockSize:      blockSize,
 				Destination:    t.request.Dst,
 				DecryptionInfo: t.request.DecryptionInfo,

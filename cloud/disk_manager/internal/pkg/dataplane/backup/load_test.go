@@ -73,7 +73,6 @@ func TestLoadBackupPreservesMetadataAndOriginalBytes(t *testing.T) {
 					LoadOptions{
 						Kind:             kind,
 						ID:               "snapshot",
-						DiskID:           "disk",
 						ExpectedFolderID: "folder",
 					},
 				)
@@ -118,13 +117,6 @@ func TestLoadBackupValidation(t *testing.T) {
 			"empty id",
 			func(m *SnapshotMeta, o *LoadOptions) {
 				o.ID = ""
-			},
-		},
-
-		{
-			"other disk expected",
-			func(m *SnapshotMeta, o *LoadOptions) {
-				o.DiskID = "other"
 			},
 		},
 
@@ -179,7 +171,6 @@ func TestLoadBackupValidation(t *testing.T) {
 				options := LoadOptions{
 					Kind:             kind,
 					ID:               "snapshot",
-					DiskID:           "disk",
 					ExpectedFolderID: "folder",
 				}
 
@@ -250,9 +241,8 @@ func TestLoadBackupMissingAndInvalidObjects(t *testing.T) {
 					newTestContext(),
 					r,
 					LoadOptions{
-						Kind:   kind,
-						ID:     "snapshot",
-						DiskID: "disk",
+						Kind: kind,
+						ID:   "snapshot",
 					},
 				)
 
