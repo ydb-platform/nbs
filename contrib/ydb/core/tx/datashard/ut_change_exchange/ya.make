@@ -27,6 +27,7 @@ PEERDIR(
     contrib/ydb/public/sdk/cpp/src/client/topic
     contrib/ydb/public/sdk/cpp/src/client/persqueue_public
     contrib/ydb/public/sdk/cpp/src/client/result
+    contrib/ydb/public/sdk/cpp/src/client/table
 )
 
 YQL_LAST_ABI_VERSION()

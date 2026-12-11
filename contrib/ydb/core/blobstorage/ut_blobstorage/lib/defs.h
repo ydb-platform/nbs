@@ -9,6 +9,7 @@
 #include <contrib/ydb/core/blobstorage/pdisk/mock/pdisk_mock.h>
 #include <contrib/ydb/core/blobstorage/backpressure/queue_backpressure_client.h>
 #include <contrib/ydb/core/blobstorage/nodewarden/node_warden.h>
+#include <contrib/ydb/core/blobstorage/nodewarden/node_warden_events.h>
 #include <contrib/ydb/core/blobstorage/vdisk/common/vdisk_private_events.h>
 #include <contrib/ydb/core/node_whiteboard/node_whiteboard.h>
 #include <contrib/ydb/core/mind/bscontroller/bsc.h>

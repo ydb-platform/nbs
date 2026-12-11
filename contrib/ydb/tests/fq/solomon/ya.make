@@ -18,7 +18,7 @@ DATA(
     arcadia/contrib/ydb/library/yql/tests/sql # python files
 )
 
-INCLUDE(${ARCADIA_ROOT}/contrib/ydb/library/yql/tools/solomon_emulator_grpc/recipe.inc)
+INCLUDE(${ARCADIA_ROOT}/contrib/ydb/library/yql/tools/solomon_emulator/recipe/recipe.inc)
 
 PEERDIR(
     contrib/ydb/tests/fq/tools
