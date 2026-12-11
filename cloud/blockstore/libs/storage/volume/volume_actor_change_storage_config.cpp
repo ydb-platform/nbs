@@ -13,18 +13,25 @@ using namespace NKikimr::NTabletFlatExecutor;
 
 ////////////////////////////////////////////////////////////////////////////////
 
+bool TVolumeActor::HasStorageConfigPatch() const
+{
+    return StorageConfigPatch != nullptr;
+}
+
 NProto::TStorageServiceConfig TVolumeActor::MakePrivateStorageServiceConfig() const
 {
     auto config = *GlobalLastStorageConfig->GetStorageConfigProto();
-    config.MergeFrom(StorageConfigPatch);
+    config.MergeFrom(*StorageConfigPatch);
     return config;
 }
 
 void TVolumeActor::SetStorageConfigPatch(NProto::TStorageServiceConfig patch)
 {
-    StorageConfigPatch = std::move(patch);
-    HasStorageConfigPatch = StorageConfigPatch.ByteSizeLong() != 0;
-    if (HasStorageConfigPatch) {
+    StorageConfigPatch =
+        patch.ByteSizeLong() != 0
+            ? std::make_unique<NProto::TStorageServiceConfig>(std::move(patch))
+            : nullptr;
+    if (HasStorageConfigPatch()) {
         PrivateStorageConfig = std::make_shared<TStorageConfig>(
             MakePrivateStorageServiceConfig(),
             GlobalLastStorageConfig->GetFeaturesConfig(),
@@ -48,7 +55,7 @@ void TVolumeActor::HandleStorageConfigChanged(
 
     // Reapply the patch only to the volume-owned configuration. The shared
     // global object already receives updates independently of this actor.
-    if (HasStorageConfigPatch) {
+    if (HasStorageConfigPatch()) {
         PrivateStorageConfig->SetRwStorageAndFeaturesConfig(
             MakePrivateStorageServiceConfig(),
             GlobalLastStorageConfig->GetFeaturesConfig());

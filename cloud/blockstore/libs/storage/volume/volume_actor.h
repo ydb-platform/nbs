@@ -211,10 +211,10 @@ private:
     // Global raw storage values and feature rules from startup or the last
     // processed configuration publication.
     TStorageConfigPtr GlobalLastStorageConfig;
-    // Persisted local patch.
-    NProto::TStorageServiceConfig StorageConfigPatch;
+    // Persisted local patch; null when absent.
+    std::unique_ptr<NProto::TStorageServiceConfig> StorageConfigPatch;
     // Volume-owned configuration with the local patch; null when
-    // HasStorageConfigPatch is false.
+    // HasStorageConfigPatch() is false.
     TStorageConfigMutablePtr PrivateStorageConfig;
     // Working storage configuration:
     //  - GlobalLiveStorageConfig when no local patch is present
@@ -224,7 +224,6 @@ private:
     //    rules in the private object and leave its RO values unchanged
     //  - ICB controls are shared with the live global configuration
     TStorageConfigPtr Config;
-    bool HasStorageConfigPatch = false;
     bool HasPerformanceProfileModifications = false;
     const TDiagnosticsConfigPtr DiagnosticsConfig;
     const IProfileLogPtr ProfileLog;
@@ -548,11 +547,13 @@ private:
         const TString& diskId);
     void SendSelfStatsToService(const NActors::TActorContext& ctx);
 
+    bool HasStorageConfigPatch() const;
+
     // Create a private StorageServiceConfig proto by applying the persisted
     // local patch to a copy of the global proto.
     NProto::TStorageServiceConfig MakePrivateStorageServiceConfig() const;
 
-    // Replace the local patch and update HasStorageConfigPatch and Config.
+    // Replace the local patch and update Config.
     void SetStorageConfigPatch(NProto::TStorageServiceConfig patch);
 
     void HandleStorageConfigChanged(
