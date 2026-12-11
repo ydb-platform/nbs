@@ -2,10 +2,17 @@
 
 #include "public.h"
 
+#include "critical_events_ut_helpers.h"
+
+#include <cloud/storage/core/libs/common/timer.h>
+
 #include <library/cpp/logger/log.h>
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 
+#include <util/generic/hash.h>
 #include <util/string/builder.h>
+#include <util/system/guard.h>
+#include <util/system/spinlock.h>
 
 namespace NCloud {
 
@@ -17,8 +24,50 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NMonitoring::TDynamicCountersPtr CriticalEvents;
+// Process-wide RATE counters with startup event accumulation.
+// Initialize known counters to zero when attaching the root.
+// For a positive InitialPublishDelay, publish accumulated counts once, on the
+// first statistics update at least InitialPublishDelay after the first root
+// attachment. With zero delay, publish them during root initialization.
+// Subsequent reports after initial publication increment counters immediately.
+// Access all fields under Lock.
+struct TCriticalEvents
+{
+    TAdaptiveLock Lock;
+    // Monitoring tree owned by the module; null until counters are attached.
+    TDynamicCountersPtr CountersRoot;
+    // Event counts retained before initial publication, keyed by full event
+    // name.
+    THashMap<TString, i64> Unpublished;
+    // Delay from first root attachment; zero publishes during initialization.
+    TDuration InitialPublishDelay;
+    // First root attachment time; meaningful while CountersRoot is non-null.
+    TInstant InitialTime;
+    // Initial publication state; true until buffered counts have been added.
+    bool InitialPublicationPending = true;
+    // Clock shared by root initialization and publication checks; tests replace
+    // it before attaching counters. Production time advances with CPU cycles.
+    ITimerPtr Timer = CreateCpuCycleTimer();
+};
+
 TLog Log;
+
+TCriticalEvents& GetCriticalEvents()
+{
+    static TCriticalEvents criticalEvents;
+    return criticalEvents;
+}
+
+// Add pending counts and complete initial publication under the state lock.
+void PublishInitialCriticalEvents(TCriticalEvents& criticalEvents)
+{
+    for (const auto& [sensor, count]: criticalEvents.Unpublished) {
+        *criticalEvents.CountersRoot->GetCounter(sensor, /*derivative=*/true) +=
+            count;
+    }
+    criticalEvents.Unpublished.clear();
+    criticalEvents.InitialPublicationPending = false;
+}
 
 }  // namespace
 
@@ -46,23 +95,101 @@ void SetCriticalEventsLog(TLog log)
     Log = std::move(log);
 }
 
+void SetCriticalEventsInitialPublishDelay(TDuration initialPublishDelay)
+{
+    auto& criticalEvents = GetCriticalEvents();
+    with_lock (criticalEvents.Lock) {
+        criticalEvents.InitialPublishDelay = initialPublishDelay;
+    }
+}
+
+TDuration GetCriticalEventsInitialPublishDelay()
+{
+    auto& criticalEvents = GetCriticalEvents();
+    with_lock (criticalEvents.Lock) {
+        return criticalEvents.InitialPublishDelay;
+    }
+}
+
 void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters)
 {
-    CriticalEvents = std::move(counters);
+    auto& criticalEvents = GetCriticalEvents();
+    TGuard<TAdaptiveLock> guard(criticalEvents.Lock);
+
+    const bool firstRoot = !criticalEvents.CountersRoot;
+    criticalEvents.CountersRoot = std::move(counters);
 
 #define STORAGE_INIT_CRITICAL_EVENT_COUNTER(name)                              \
-    *CriticalEvents->GetCounter(GetCriticalEventFor##name(), true) = 0;        \
-// STORAGE_INIT_CRITICAL_EVENT_COUNTER
+    *criticalEvents.CountersRoot->GetCounter(                                  \
+        GetCriticalEventFor##name(),                                           \
+        true) = 0;                                                             \
+    // STORAGE_INIT_CRITICAL_EVENT_COUNTER
 
     STORAGE_CRITICAL_EVENTS(STORAGE_INIT_CRITICAL_EVENT_COUNTER)
 #undef STORAGE_INIT_CRITICAL_EVENT_COUNTER
 
 #define STORAGE_INIT_IMPOSSIBLE_EVENT_COUNTER(name)                            \
-    *CriticalEvents->GetCounter(GetImpossibleEventFor##name(), true) = 0;      \
-// STORAGE_INIT_IMPOSSIBLE_EVENT_COUNTER
+    *criticalEvents.CountersRoot->GetCounter(                                  \
+        GetImpossibleEventFor##name(),                                         \
+        true) = 0;                                                             \
+    // STORAGE_INIT_IMPOSSIBLE_EVENT_COUNTER
 
     STORAGE_IMPOSSIBLE_EVENTS(STORAGE_INIT_IMPOSSIBLE_EVENT_COUNTER)
 #undef STORAGE_INIT_IMPOSSIBLE_EVENT_COUNTER
+
+    *criticalEvents.CountersRoot->GetCounter("PreconditionFailed", true) = 0;
+
+    // Preserve the original deadline when replacing or reusing the root.
+    if (firstRoot) {
+        criticalEvents.InitialTime = criticalEvents.Timer->Now();
+    }
+
+    if (criticalEvents.InitialPublicationPending &&
+        criticalEvents.InitialPublishDelay == TDuration::Zero())
+    {
+        PublishInitialCriticalEvents(criticalEvents);
+    }
+}
+
+void UpdateCriticalEventsCounters()
+{
+    auto& criticalEvents = GetCriticalEvents();
+    with_lock (criticalEvents.Lock) {
+        if (!criticalEvents.InitialPublicationPending ||
+            !criticalEvents.CountersRoot ||
+            criticalEvents.Timer->Now() <
+                criticalEvents.InitialTime + criticalEvents.InitialPublishDelay)
+        {
+            return;
+        }
+        PublishInitialCriticalEvents(criticalEvents);
+    }
+}
+
+TCriticalEventsReportingGuard::TCriticalEventsReportingGuard()
+    : TCriticalEventsReportingGuard(CreateCpuCycleTimer())
+{}
+
+TCriticalEventsReportingGuard::TCriticalEventsReportingGuard(ITimerPtr timer)
+{
+    auto& criticalEvents = GetCriticalEvents();
+    with_lock (criticalEvents.Lock) {
+        criticalEvents.Timer = std::move(timer);
+    }
+}
+
+TCriticalEventsReportingGuard::~TCriticalEventsReportingGuard()
+{
+    auto& criticalEvents = GetCriticalEvents();
+    with_lock (criticalEvents.Lock) {
+        criticalEvents.CountersRoot.Reset();
+        criticalEvents.Unpublished.clear();
+        criticalEvents.InitialPublishDelay = TDuration::Zero();
+        criticalEvents.InitialTime = TInstant::Zero();
+        criticalEvents.InitialPublicationPending = true;
+        criticalEvents.Timer = CreateCpuCycleTimer();
+        Log = TLog();
+    }
 }
 
 TString GetCriticalEventFullName(const TString& name)
@@ -97,9 +224,13 @@ TString ReportCriticalEvent(
 
 void ReportCriticalEventWithoutLogging(const TString& sensorName)
 {
-    if (CriticalEvents) {
-        auto counter = CriticalEvents->GetCounter(sensorName, true);
-        counter->Inc();
+    auto& criticalEvents = GetCriticalEvents();
+    with_lock (criticalEvents.Lock) {
+        if (criticalEvents.InitialPublicationPending) {
+            ++criticalEvents.Unpublished[sensorName];
+            return;
+        }
+        criticalEvents.CountersRoot->GetCounter(sensorName, true)->Inc();
     }
 }
 

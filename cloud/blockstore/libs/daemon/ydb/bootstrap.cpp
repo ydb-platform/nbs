@@ -541,7 +541,7 @@ void TBootstrapYdb::InitRdmaClient()
             << CurrentExceptionMessage().c_str());
 
         RdmaClient = nullptr;
-        PostponedCriticalEvents.push_back(GetCriticalEventForRdmaError());
+        ReportRdmaError();
     }
 }
 
@@ -592,8 +592,7 @@ void TBootstrapYdb::InitKikimrService()
     if (!ConfigInitializer->GetDynamicYamlConfigurationStaticallyEnabled()) {
         preemptedVolumes = NStorage::CreateManuallyPreemptedVolumes(
             ConfigInitializer->StorageConfig,
-            Log,
-            PostponedCriticalEvents);
+            Log);
     }
 
     const auto& cert = ConfigInitializer->StorageConfig->GetNodeRegistrationCert();
@@ -813,8 +812,7 @@ void TBootstrapYdb::InitKikimrService()
     if (ConfigInitializer->GetDynamicYamlConfigurationStaticallyEnabled()) {
         preemptedVolumes = NStorage::CreateManuallyPreemptedVolumes(
             StartupBlockstoreConfig->GetStorageConfig(),
-            Log,
-            PostponedCriticalEvents);
+            Log);
         SetGrpcThreadsLimit(
             StartupBlockstoreConfig->GetServerConfig()->GetGrpcThreadsLimit());
     }
