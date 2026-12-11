@@ -269,23 +269,29 @@ void ProcessRequest(std::unique_ptr<TRequest> request)
 {
     Y_UNUSED(request->CallContext);  // TODO
 
-    if (auto context = request->Context.lock()) {
-        auto& service = *context->FileIOService;
-        const ui64 offset = request->FileOffset + request->BytesTransferred;
-        const auto buffer = request->GetNextBuffer();
-        const auto& file = context->File;
-
-        TFileHandleRef handle(file);
-
-        TRequest::TMethod::Execute(
-            service,
-            handle,
-            offset,
-            buffer,
-            request.get());
-
-        Y_UNUSED(request.release());    // ownership transferred
+    auto context = request->Context.lock();
+    if (!context) {
+        CompleteRequest(
+            std::move(request),
+            MakeError(E_REJECTED, "local storage is destroyed"));
+        return;
     }
+
+    auto& service = *context->FileIOService;
+    const ui64 offset = request->FileOffset + request->BytesTransferred;
+    const auto buffer = request->GetNextBuffer();
+    const auto& file = context->File;
+
+    TFileHandleRef handle(file);
+
+    TRequest::TMethod::Execute(
+        service,
+        handle,
+        offset,
+        buffer,
+        request.get());
+
+    Y_UNUSED(request.release());    // ownership transferred
 }
 
 template <typename TRequest>
