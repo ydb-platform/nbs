@@ -50,14 +50,13 @@ struct TStorageWithIoStats final
         const ui64 requestBytes = static_cast<ui64>(request->GetBlocksCount()) * BlockSize;
 
         const auto started = Now();
-        auto stats = Stats;
 
         auto result = Storage->ZeroBlocks(
             std::move(callContext),
             std::move(request));
 
-        return result.Subscribe([=, this] (const auto& future) {
-            if (HandleIoError(GetResponseErrorKind(future))) {
+        return result.Subscribe([=, stats = Stats] (const auto& future) {
+            if (HandleIoError(*stats, GetResponseErrorKind(future))) {
                 return;
             }
 
@@ -73,14 +72,13 @@ struct TStorageWithIoStats final
 
         const ui64 requestBytes = static_cast<ui64>(request->GetBlocksCount()) * BlockSize;
         const auto started = Now();
-        auto stats = Stats;
 
         auto result = Storage->ReadBlocksLocal(
             std::move(callContext),
             std::move(request));
 
-        return result.Subscribe([=, this] (const auto& future) {
-            if (HandleIoError(GetResponseErrorKind(future))) {
+        return result.Subscribe([=, stats = Stats] (const auto& future) {
+            if (HandleIoError(*stats, GetResponseErrorKind(future))) {
                 return;
             }
 
@@ -96,14 +94,13 @@ struct TStorageWithIoStats final
 
         const ui64 requestBytes = static_cast<ui64>(request->BlocksCount) * BlockSize;
         const auto started = Now();
-        auto stats = Stats;
 
         auto result = Storage->WriteBlocksLocal(
             std::move(callContext),
             std::move(request));
 
-        return result.Subscribe([=, this] (const auto& future) {
-            if (HandleIoError(GetResponseErrorKind(future))) {
+        return result.Subscribe([=, stats = Stats] (const auto& future) {
+            if (HandleIoError(*stats, GetResponseErrorKind(future))) {
                 return;
             }
 
@@ -117,11 +114,10 @@ struct TStorageWithIoStats final
         Stats->OnEraseStart();
 
         const auto started = Now();
-        auto stats = Stats;
 
         auto result = Storage->EraseDevice(method);
 
-        return result.Subscribe([=] (const auto& future) {
+        return result.Subscribe([=, stats = Stats] (const auto& future) {
             if (future.HasException() || HasError(future.GetValue())) {
                 stats->OnError();
             } else {
@@ -140,11 +136,11 @@ struct TStorageWithIoStats final
         Stats->OnError();
     }
 
-    bool HandleIoError(EErrorKind errorKind)
+    static bool HandleIoError(TStorageIoStats& stats, EErrorKind errorKind)
     {
         if (errorKind != EErrorKind::Success) {
             if (errorKind != EErrorKind::ErrorRetriable) {
-                Stats->OnError();
+                stats.OnError();
             }
             return true;
         }

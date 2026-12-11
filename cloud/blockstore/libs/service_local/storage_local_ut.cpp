@@ -112,6 +112,65 @@ auto CreateAndStartAIOServiceProvider()
     return provider;
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
+struct TManualFileIO final: public IFileIOService
+{
+    TVector<TFileIOCompletion*> ReadCompletions;
+
+    void Start() final
+    {}
+
+    void Stop() final
+    {}
+
+    void AsyncRead(
+        TFileHandle& file,
+        i64 offset,
+        TArrayRef<char> buffer,
+        TFileIOCompletion* completion) final
+    {
+        Y_UNUSED(file, offset, buffer);
+
+        ReadCompletions.push_back(completion);
+    }
+
+    void AsyncReadV(
+        TFileHandle& file,
+        i64 offset,
+        const TVector<TArrayRef<char>>& buffers,
+        TFileIOCompletion* completion) final
+    {
+        Y_UNUSED(file, offset, buffers);
+
+        completion->Func(completion, MakeError(E_NOT_IMPLEMENTED), 0);
+    }
+
+    void AsyncWrite(
+        TFileHandle& file,
+        i64 offset,
+        TArrayRef<const char> buffer,
+        TFileIOCompletion* completion,
+        ui32 flags) final
+    {
+        Y_UNUSED(file, offset, buffer, flags);
+
+        completion->Func(completion, MakeError(E_NOT_IMPLEMENTED), 0);
+    }
+
+    void AsyncWriteV(
+        TFileHandle& file,
+        i64 offset,
+        const TVector<TArrayRef<const char>>& buffers,
+        TFileIOCompletion* completion,
+        ui32 flags) final
+    {
+        Y_UNUSED(file, offset, buffers, flags);
+
+        completion->Func(completion, MakeError(E_NOT_IMPLEMENTED), 0);
+    }
+};
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -708,6 +767,58 @@ Y_UNIT_TEST_SUITE(TLocalStorageTest)
         UNIT_ASSERT_EQUAL(
             TDeallocateReq(3_GB, 10 * 4_KB),
             deallocateHistory->at(3));
+    }
+
+    Y_UNIT_TEST(ShouldCompleteRequestIfStorageIsDestroyedInTheMiddle)
+    {
+        const ui32 blockSize = 4_KB;
+        const auto filePath = TryGetRamDrivePath() / "test";
+
+        TFile fileData(filePath, EOpenModeFlag::CreateAlways);
+        fileData.Resize(2 * blockSize);
+
+        auto fileIO = std::make_shared<TManualFileIO>();
+
+        auto provider = CreateLocalStorageProvider(
+            CreateSingleFileIOServiceProvider(fileIO),
+            CreateNvmeManagerStub(),
+            {.DirectIO = false, .UseSubmissionThread = false});
+
+        NProto::TVolume volume;
+        volume.SetDiskId(filePath);
+        volume.SetBlockSize(blockSize);
+        volume.SetBlocksCount(2);
+
+        auto storage = provider->CreateStorage(
+            volume,
+            "",
+            NProto::VOLUME_ACCESS_READ_WRITE).GetValue();
+
+        // two buffers make two reads, the second one is issued from the
+        // completion of the first
+        TString first(blockSize, 0);
+        TString second(blockSize, 0);
+        auto response = ReadBlocksLocal(
+            *storage,
+            0,
+            2,
+            blockSize,
+            TGuardedSgList({
+                {first.data(), first.size()},
+                {second.data(), second.size()},
+            }));
+
+        UNIT_ASSERT_VALUES_EQUAL(1, fileIO->ReadCompletions.size());
+
+        storage.reset();
+
+        auto* completion = fileIO->ReadCompletions[0];
+        completion->Func(completion, {}, blockSize);
+
+        UNIT_ASSERT(response.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            response.GetValue().GetError().GetCode());
     }
 }
 
