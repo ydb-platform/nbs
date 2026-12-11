@@ -38,7 +38,13 @@ FAKE_VHOST_SERVER = yatest_common.binary_path(
     "cloud/blockstore/tools/testing/fake-vhost-server/fake-vhost-server")
 
 
-def run_ownerless_vhost_server(disk_id):
+@pytest.fixture
+def port_manager():
+    with PortManager() as pm:
+        yield pm
+
+
+def run_ownerless_vhost_server(disk_id, port_manager):
     out_r_fd, out_w_fd = os.pipe()
 
     with os.fdopen(out_r_fd, 'r') as out_r, \
@@ -47,7 +53,7 @@ def run_ownerless_vhost_server(disk_id):
             [
                 FAKE_VHOST_SERVER,
                 "--disk-id", disk_id,
-                "--port", str(PortManager().get_port()),
+                "--port", str(port_manager.get_port()),
                 "-s", "/tmp/dummy",
                 "-i", "dummy",
                 "--device", "/dev/vda:1000000:0"
@@ -125,7 +131,7 @@ def start_ydb_cluster():
 
 
 @pytest.fixture(name='fake_vhost_server')
-def setup_fake_vhost_server_script():
+def setup_fake_vhost_server_script(port_manager):
 
     class Script:
 
@@ -133,7 +139,7 @@ def setup_fake_vhost_server_script():
             self.port = port
             self.path = path
 
-    port = PortManager().get_port()
+    port = port_manager.get_port()
 
     with tempfile.NamedTemporaryFile(mode='w') as script:
         script.write("\n".join([
@@ -163,10 +169,10 @@ def generate_vol1_id():
 
 
 @pytest.fixture(name='nbs')
-def start_nbs_daemon(vol0_id, vol1_id, ydb, fake_vhost_server):
+def start_nbs_daemon(vol0_id, vol1_id, ydb, fake_vhost_server, port_manager):
     # run "old" external vhost-servers that serve the disks "vol0" and "vol1"
-    old_vhost_server_vol0 = run_ownerless_vhost_server(vol0_id)
-    old_vhost_server_vol1 = run_ownerless_vhost_server(vol1_id)
+    old_vhost_server_vol0 = run_ownerless_vhost_server(vol0_id, port_manager)
+    old_vhost_server_vol1 = run_ownerless_vhost_server(vol1_id, port_manager)
 
     cfg = NbsConfigurator(ydb)
     cfg.generate_default_nbs_configs()
