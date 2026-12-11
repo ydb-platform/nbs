@@ -105,6 +105,17 @@ TIndexTabletActor::TIndexTabletActor(
     , FastShardFactory(std::move(fastShardFactory))
     , RdmaTabletRegistry(std::move(rdmaTabletRegistry))
 {
+    RegisterTruncatedRepeatedFields();
+    UpdateLogTag();
+}
+
+TIndexTabletActor::~TIndexTabletActor()
+{
+    ReleaseInFlightRequests();
+}
+
+void TIndexTabletActor::RegisterTruncatedRepeatedFields()
+{
     ProtoMessagePrinter.RegisterTruncatedRepeatedField(
         NProto::TFileSystem::descriptor()->FindFieldByName(
             "ShardFileSystemIds"));
@@ -113,13 +124,6 @@ TIndexTabletActor::TIndexTabletActor(
             ->FindFieldByName("ShardFileSystemIds"));
     ProtoMessagePrinter.RegisterTruncatedRepeatedField(
         NProtoPrivate::TShardTopology::descriptor()->FindFieldByName("Shards"));
-
-    UpdateLogTag();
-}
-
-TIndexTabletActor::~TIndexTabletActor()
-{
-    ReleaseInFlightRequests();
 }
 
 TString TIndexTabletActor::GetStateName(ui32 state)

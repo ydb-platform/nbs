@@ -293,6 +293,8 @@ public:
         const NProto::TError& error);
 
 private:
+    void RegisterTruncatedRepeatedFields();
+
     void Enqueue(STFUNC_SIG) override;
     void DefaultSignalTabletActive(const NActors::TActorContext& ctx) override;
     void OnActivateExecutor(const NActors::TActorContext& ctx) override;
