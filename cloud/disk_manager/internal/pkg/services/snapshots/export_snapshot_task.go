@@ -10,6 +10,7 @@ import (
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
+	services_common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/snapshots/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
@@ -70,9 +71,10 @@ func (t *exportSnapshotTask) Run(
 		}
 
 		if meta == nil || !meta.Ready {
-			return errors.NewNonRetriableErrorf(
-				"snapshot %v is absent or not ready",
+			return services_common.NewPublicNotReadyForExportError(
+				"snapshot",
 				t.request.SnapshotId,
+				meta != nil,
 			)
 		}
 
@@ -116,13 +118,14 @@ func (t *exportSnapshotTask) Run(
 			"dataplane.ExportSnapshotToS3",
 			"",
 			&dataplane_protos.ExportSnapshotRequest{
-				SnapshotId:     t.request.SnapshotId,
-				ComputeTaskId:  computeTaskID,
-				FolderId:       meta.FolderID,
-				SourceDiskId:   diskID,
-				BlockSize:      blockSize,
-				Destination:    t.request.Dst,
-				DecryptionInfo: t.request.DecryptionInfo,
+				SnapshotId:       t.request.SnapshotId,
+				ComputeTaskId:    computeTaskID,
+				FolderId:         meta.FolderID,
+				SourceDiskId:     diskID,
+				BlockSize:        blockSize,
+				SkipSnapshotLock: t.state.HoldResource,
+				Destination:      t.request.Dst,
+				DecryptionInfo:   t.request.DecryptionInfo,
 			},
 		)
 		if err != nil {

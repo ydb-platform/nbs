@@ -12,6 +12,7 @@ import (
 
 	api "github.com/ydb-platform/nbs/cloud/disk_manager/api"
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
+	dataplane_protos "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	resources_mocks "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources/mocks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/snapshots/protos"
@@ -147,7 +148,10 @@ func TestExportSnapshotHoldsSnapshotUntilTaskEnds(t *testing.T) {
 		mock.Anything,
 		"dataplane.ExportSnapshotToS3",
 		"",
-		mock.Anything,
+		// The task holds the snapshot, so the copy does not lock it.
+		mock.MatchedBy(func(req *dataplane_protos.ExportSnapshotRequest) bool {
+			return req.SkipSnapshotLock
+		}),
 	).Return("copy-task", nil).Once()
 	execCtx.On("SaveState", ctx).Return(nil).Twice()
 	scheduler.On("WaitTask", ctx, mock.Anything, "copy-task").Return(
@@ -231,6 +235,54 @@ func TestExportSnapshotHoldErrorsArePublic(t *testing.T) {
 			)
 		})
 	}
+}
+
+// The deletion can mark the snapshot after the hold is taken: the client gets
+// the same message as when the hold is refused.
+func TestExportSnapshotReportsDeletionAfterHold(t *testing.T) {
+	ctx := headers.Append(context.Background(), map[string]string{
+		"x-task-id": "compute-export-task",
+	})
+	storage := resources_mocks.NewStorageMock()
+	execCtx := tasks_mocks.NewPreparingExecutionContextMock()
+	_, wrapped := newHoldingExportSnapshotTask(
+		nil,
+		storage,
+		&protos.ExportSnapshotTaskState{},
+	)
+
+	// The mocks fail the test if the copy starts.
+	execCtx.On("GetTaskID").Return("export-task")
+	storage.On(
+		"HoldSnapshotForExport",
+		ctx,
+		mock.Anything,
+		"snapshot",
+		"export-task",
+	).Return(nil).Once()
+	storage.On("GetSnapshotMeta", ctx, "snapshot").Return(
+		&resources.SnapshotMeta{
+			ID:       "snapshot",
+			FolderID: "folder",
+			Ready:    false,
+		},
+		nil,
+	).Once()
+
+	err := wrapped.Run(ctx, execCtx)
+	require.Equal(t, grpc_codes.Aborted, grpc_status.Code(err))
+	require.Equal(
+		t,
+		"The snapshot is being deleted or does not exist.",
+		grpc_status.Convert(err).Message(),
+	)
+	require.True(t, errors.IsPublic(err))
+	require.False(t, errors.CanRetry(err))
+	mock.AssertExpectationsForObjects(
+		t,
+		storage,
+		execCtx.ExecutionContextMock,
+	)
 }
 
 // The cancellation releases the snapshot only after the copy has ended.

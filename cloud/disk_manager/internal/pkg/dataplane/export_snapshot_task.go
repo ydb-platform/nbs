@@ -447,6 +447,24 @@ func (t *exportSnapshotTask) selectSource(
 			)
 		}
 
+		if !t.request.SkipSnapshotLock {
+			locked, err := t.storage.LockSnapshot(
+				ctx,
+				t.request.SnapshotId,
+				execCtx.GetTaskID(),
+			)
+			if err != nil {
+				t.logSourceCallError(ctx, "LockSnapshot", err)
+				return nil, err
+			}
+
+			if !locked {
+				return nil, errors.NewNonRetriableErrorf(
+					"source snapshot is being deleted or is absent",
+				)
+			}
+		}
+
 		return newSnapshotExportSource(t.storage, sourceRetries),
 			t.saveState(ctx, execCtx)
 	}
@@ -560,6 +578,8 @@ func (t *exportSnapshotTask) release(
 	execCtx tasks.ExecutionContext,
 ) error {
 
+	// Unlock only this task's reference, including a lock acquired before an
+	// unsuccessful state save. Another task's reference cannot be removed.
 	if t.storage != nil {
 		err := t.storage.UnlockSnapshot(
 			ctx,
