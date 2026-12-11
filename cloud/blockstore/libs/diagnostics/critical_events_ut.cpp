@@ -1,6 +1,7 @@
 #include "critical_events.h"
 
 #include "critical_events_init.h"
+#include "critical_events_ut_helpers.h"
 
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 #include <cloud/storage/core/libs/diagnostics/stats_handler.h>
@@ -73,6 +74,8 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
     void DoShouldEagerlyInitCriticalEventsCounters(
         NProto::EVolumeCriticalEventsReportingMode reportingMode)
     {
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
+
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
             root->GetSubgroup("component", AppCriticalEventsComponent.data());
@@ -125,6 +128,8 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
 
     Y_UNIT_TEST(ShouldDisableImpossibleEventCrashesOnlyWithinTestScope)
     {
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
+
         auto counters = MakeIntrusive<TDynamicCounters>();
         InitCriticalEventsCounter(counters);
         {
@@ -158,6 +163,8 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
 
     Y_UNIT_TEST(ShouldKeepAbortsDisabledUntilLastGuardIsDestroyed)
     {
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
+
         auto counters = MakeIntrusive<TDynamicCounters>();
         InitCriticalEventsCounter(counters);
 
@@ -176,6 +183,8 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
 #if defined(_unix_) && !defined(NDEBUG)
     Y_UNIT_TEST(ShouldAbortOnImpossibleEventWithMessageAndParams)
     {
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
+
         const pid_t child = fork();
         UNIT_ASSERT(child >= 0);
         if (!child) {
@@ -213,6 +222,7 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
         NProto::EVolumeCriticalEventsReportingMode reportingMode,
         bool shouldInit)
     {
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
             root->GetSubgroup("component", AppCriticalEventsComponent.data());
@@ -276,7 +286,7 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
         bool shouldReportApp,
         bool shouldReportVolume)
     {
-        ResetVolumeCriticalEventsCounter();
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
@@ -345,7 +355,7 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // while the per-host AppCriticalEvents/* counter is bumped synchronously
     Y_UNIT_TEST(ShouldEmitPerDiskCountersForVolumeCriticalEvents)
     {
-        ResetVolumeCriticalEventsCounter();
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
@@ -404,7 +414,7 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // The publish only runs when updateIntervalFinished is true
     Y_UNIT_TEST(ShouldPublishOnlyOnIntervalFinished)
     {
-        ResetVolumeCriticalEventsCounter();
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto volumeCriticalEventsGroup = root->GetSubgroup(
@@ -444,7 +454,7 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // The publish materializes only affected metrics
     Y_UNIT_TEST(ShouldNotCreateUnaffectedEventsMetricsOnPublish)
     {
-        ResetVolumeCriticalEventsCounter();
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto volumeCriticalEventsGroup = root->GetSubgroup(
@@ -485,7 +495,7 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // GAUGE semantics: with no new events the next flush resets to 0
     Y_UNIT_TEST(ShouldResetToZeroAfterFlushWithNoNewEvents)
     {
-        ResetVolumeCriticalEventsCounter();
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto volumeCriticalEventsGroup = root->GetSubgroup(
@@ -524,7 +534,7 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // Per-host counters contain summary
     Y_UNIT_TEST(ShouldKeepDistinctCountersPerDisk)
     {
-        ResetVolumeCriticalEventsCounter();
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
@@ -577,7 +587,7 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // Unpublished and be published once the root becomes available
     Y_UNIT_TEST(ShouldAccumulateEventsBeforeCountersRootInitialized)
     {
-        ResetVolumeCriticalEventsCounter();
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
@@ -636,7 +646,7 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // critical event.
     Y_UNIT_TEST(ShouldGracefullyReportNullVolumeLabels)
     {
-        ResetVolumeCriticalEventsCounter();
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
@@ -682,7 +692,7 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // event.
     Y_UNIT_TEST(ShouldGracefullyReportEmptyDiskId)
     {
-        ResetVolumeCriticalEventsCounter();
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =
@@ -728,7 +738,7 @@ Y_UNIT_TEST_SUITE(TVolumeCriticalEventsTest)
     // All Report...() overloads works
     Y_UNIT_TEST(ShouldProperlyImplementAllReportOverloads)
     {
-        ResetVolumeCriticalEventsCounter();
+        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
 
         auto root = MakeIntrusive<TDynamicCounters>();
         auto criticalEventsGroup =

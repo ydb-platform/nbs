@@ -346,6 +346,8 @@ void TBootstrapBase::Init()
     InitVolumeCriticalEventsReportingMode(
         BootstrapConfig->DiagnosticsConfig
             ->GetVolumeCriticalEventsReportingMode());
+    NCloud::SetCriticalEventsInitialPublishDelay(
+        diagnosticsConfig->GetCriticalEventsInitialPublishDelay());
     InitCriticalEventsCounter(serverGroup);
     InitVolumeCriticalEventsCounter(volumeCriticalEventsGroup);
 
@@ -399,14 +401,6 @@ void TBootstrapBase::Init()
             BootstrapConfig->ServerConfig->GetRootCertsFile(),
             std::move(certPathList));
     }
-
-    for (auto& event: PostponedCriticalEvents) {
-        ReportCriticalEvent(
-            event,
-            "",     // message
-            false); // verifyDebug
-    }
-    PostponedCriticalEvents.clear();
 
     RequestStats = CreateServerRequestStats(
         serverGroup,
