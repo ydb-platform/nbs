@@ -29,7 +29,8 @@ func getClientID() string {
 ////////////////////////////////////////////////////////////////////////////////
 
 const (
-	maxConsecutiveRetries = 3
+	maxConsecutiveRetries             = 3
+	schemeShardPathDoesNotExistStatus = 2
 )
 
 func getStorageMediaKind(
@@ -82,12 +83,13 @@ func isAbortedError(err error) bool {
 	return false
 }
 
-func isNotFoundError(err error) bool {
+// IsNotFoundError reports Filestore and legacy SchemeShard path-not-found errors.
+func IsNotFoundError(err error) bool {
 	var clientErr *nfs_client.ClientError
 	if errors.As(err, &clientErr) {
 		// TODO: remove support for PathDoesNotExist
 		if clientErr.Facility() == nfs_client.FACILITY_SCHEMESHARD &&
-			clientErr.Status() == 2 {
+			clientErr.Status() == schemeShardPathDoesNotExistStatus {
 			return true
 		}
 		if clientErr.Code == nfs_client.E_NOT_FOUND {
@@ -760,7 +762,7 @@ func (c *client) DeleteQuota(
 	defer c.metrics.StatRequest("DeleteQuota")(&err)
 
 	err = c.nfs.DeleteQuota(ctx, filesystemID, name)
-	if isNotFoundError(err) {
+	if IsNotFoundError(err) {
 		return nil
 	}
 
