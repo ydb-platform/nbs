@@ -1,0 +1,32 @@
+# Owners for cloud components.
+/cloud/  @svartmetal @yegorskii @qkrorlqr
+/cloud/blockstore/  @qkrorlqr @komarevtsev-d @svartmetal @sharpeye
+/cloud/contrib/  @e673 @yegorskii @budevg @svartmetal @qkrorlqr
+/cloud/disk_manager/  @jkuradobery @barkovbg @gy2411 @svartmetal
+/cloud/fastshard/  @qkrorlqr @arigachnyy @asorotsky
+/cloud/filestore/  @svartmetal @yegorskii @debnatkh @qkrorlqr @asorotsky
+/cloud/storage/  @svartmetal @yegorskii @qkrorlqr
+/cloud/tasks/  @svartmetal @barkovbg @gy2411 @jkuradobery
+/cloud/vm/  @qkrorlqr @agalibin @svartmetal
+
+# Component overrides. The last matching rule determines all owners.
+/cloud/blockstore/libs/cells/  @sharpeye @agalibin @yegorskii
+/cloud/blockstore/libs/nvme/  @sharpeye @komarevtsev-d
+/cloud/blockstore/libs/rdma/  @budevg @tpashkin @komarevtsev-d @yegorskii
+/cloud/blockstore/libs/storage/disk_agent/  @qkrorlqr @vladstepanyuk @komarevtsev-d @sharpeye
+/cloud/blockstore/libs/storage/disk_registry/  @sharpeye @komarevtsev-d @vladstepanyuk
+/cloud/blockstore/libs/storage/partition/  @svartmetal @qkrorlqr @vladstepanyuk @komarevtsev-d @sharpeye
+/cloud/blockstore/libs/storage/partition_common/  @svartmetal @qkrorlqr @vladstepanyuk @komarevtsev-d @sharpeye
+/cloud/blockstore/libs/storage/partition_nonrepl/  @sharpeye @vladstepanyuk @komarevtsev-d @qkrorlqr
+/cloud/blockstore/libs/storage/volume/  @qkrorlqr @svartmetal @drbasic @komarevtsev-d
+/cloud/filestore/libs/storage/service/  @debnatkh @yegorskii @qkrorlqr @asorotsky
+/cloud/filestore/libs/storage/tablet/  @debnatkh @yegorskii @neihar @qkrorlqr @asorotsky
+/cloud/filestore/tests/  @debnatkh @yegorskii @qkrorlqr
+/cloud/filestore/tools/  @debnatkh @yegorskii @qkrorlqr
+/cloud/storage/core/libs/rdma/  @budevg @komarevtsev-d @yegorskii @neihar @tpashkin @sharpeye
+
+# Third-party libraries.
+/contrib/libs/  @qkrorlqr @drbasic
+
+# Documentation.
+/doc/  @qkrorlqr @arigachnyy
