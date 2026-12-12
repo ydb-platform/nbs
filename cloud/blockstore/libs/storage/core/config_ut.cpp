@@ -195,17 +195,10 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
                 configWithoutControls.GetEffectiveStorageConfigProto()
                     .SerializeAsString());
 
-            // Preserve disabled ICB while copying and applying a patch.
-            const auto copy =
-                std::make_shared<TStorageConfig>(configWithoutControls);
-            UNIT_ASSERT(!copy->GetControls());
-            UNIT_ASSERT_VALUES_EQUAL(300, copy->GetWriteBlobThreshold());
-            TStorageProto patch;
-            patch.SetWriteBlobThreshold(400);
-            const auto patched = TStorageConfig::Merge(copy, patch);
-            UNIT_ASSERT(!patched->GetControls());
-            UNIT_ASSERT_VALUES_EQUAL(400, patched->GetWriteBlobThreshold());
-            UNIT_ASSERT(patched->IsUseRdmaFeatureEnabled({}, {}, "disk"));
+            // Preserve disabled ICB when copying.
+            const TStorageConfig copy(configWithoutControls);
+            UNIT_ASSERT(!copy.GetControls());
+            UNIT_ASSERT_VALUES_EQUAL(300, copy.GetWriteBlobThreshold());
         }
 
         // TStorageConfig(const TStorageConfig&, NProto::TStorageServiceConfig)
@@ -221,6 +214,14 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
                 initialConfig,
                 std::move(replacementProto));
 
+            const TStorageConfig initialConfigWithoutControls(
+                initialProto,
+                featuresConfig,
+                nullptr);
+            const TStorageConfig configWithoutControls(
+                initialConfigWithoutControls,
+                *config.GetStorageConfigProto());
+
             UNIT_ASSERT_VALUES_EQUAL(
                 "/replacement",
                 config.GetSchemeShardDir());
@@ -229,6 +230,13 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
             UNIT_ASSERT(config.IsUseRdmaFeatureEnabled({}, {}, "disk"));
 
             UNIT_ASSERT(config.GetControls() == initialConfig.GetControls());
+
+            UNIT_ASSERT(!configWithoutControls.GetControls());
+            UNIT_ASSERT_VALUES_EQUAL(
+                400,
+                configWithoutControls.GetWriteBlobThreshold());
+            UNIT_ASSERT(
+                configWithoutControls.IsUseRdmaFeatureEnabled({}, {}, "disk"));
 
             UNIT_ASSERT_VALUES_EQUAL(
                 "/initial",
@@ -1527,63 +1535,6 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
             defaults.GetWriteBlobThreshold(),
             config.GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(100, copiedConfig.GetWriteBlobThreshold());
-    }
-
-    // Check that patches use current RW values and construction-time RO values.
-    Y_UNIT_TEST(ShouldOverrideConfigFields)
-    {
-        // Start with distinct RO and RW fields.
-        NProto::TStorageServiceConfig globalConfigProto;
-        globalConfigProto.SetSchemeShardDir("/initial");
-        globalConfigProto.SetMaxMigrationBandwidth(100);
-        globalConfigProto.SetMaxMigrationIoDepth(4);
-
-        auto globalConfig = std::make_shared<TStorageConfig>(
-            globalConfigProto,
-            std::make_shared<NFeatures::TFeaturesConfig>());
-
-        // Ignore an incoming RO change while accepting the new RW value.
-        auto updatedRwProto = globalConfigProto;
-        updatedRwProto.SetSchemeShardDir("/ignored");
-        updatedRwProto.SetMaxMigrationIoDepth(8);
-        globalConfig->SetRwStorageConfig(updatedRwProto);
-
-        // Override one RW field without changing the other current values.
-        NProto::TStorageServiceConfig patch;
-        patch.SetMaxMigrationBandwidth(400);
-        auto config = TStorageConfig::Merge(globalConfig, patch);
-        UNIT_ASSERT_UNEQUAL(config, globalConfig);
-
-        UNIT_ASSERT_VALUES_EQUAL(
-            patch.GetMaxMigrationBandwidth(),
-            config->GetMaxMigrationBandwidth());
-
-        UNIT_ASSERT_VALUES_EQUAL(
-            updatedRwProto.GetMaxMigrationIoDepth(),
-            config->GetMaxMigrationIoDepth());
-
-        UNIT_ASSERT_VALUES_EQUAL("/initial", config->GetSchemeShardDir());
-    }
-
-    Y_UNIT_TEST(ShouldIgnoreEmptyPatch)
-    {
-        NProto::TStorageServiceConfig globalConfigProto;
-        globalConfigProto.SetMaxMigrationBandwidth(100);
-
-        NProto::TStorageServiceConfig patch;
-
-        auto globalConfig = std::make_shared<TStorageConfig>(
-            globalConfigProto,
-            std::make_shared<NFeatures::TFeaturesConfig>());
-
-        auto config = TStorageConfig::Merge(globalConfig, patch);
-        UNIT_ASSERT_EQUAL(globalConfig, config);
-
-        UNIT_ASSERT_VALUES_EQUAL(
-            globalConfigProto.GetMaxMigrationBandwidth(),
-            config->GetMaxMigrationBandwidth());
-
-        UNIT_ASSERT_VALUES_EQUAL("/Root", config->GetSchemeShardDir());
     }
 
     // Verify that effective proto copies contain current ICB overrides over RW
