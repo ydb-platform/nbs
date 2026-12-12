@@ -1370,8 +1370,10 @@ func (c *client) Describe(
 		EncryptionDesc: encryptionDesc,
 		CloudID:        volume.CloudId,
 		FolderID:       volume.FolderId,
-		BaseDiskID:     volume.BaseDiskId,
 		IsFillFinished: volume.IsFillFinished,
+
+		BaseDiskID:           volume.GetBaseDiskId(),
+		BaseDiskCheckpointID: volume.GetBaseDiskCheckpointId(),
 
 		IsDiskRegistryBasedDisk: isDiskRegistryBasedDisk(volume.StorageMediaKind),
 	}, nil
@@ -1395,6 +1397,9 @@ func (c *client) DescribeWithoutCopyFallback(
 		MediaKind:     volume.GetStorageMediaKind(),
 		Tags:          volume.GetTags(),
 		ConfigVersion: volume.GetConfigVersion(),
+
+		BaseDiskID:           volume.GetBaseDiskId(),
+		BaseDiskCheckpointID: volume.GetBaseDiskCheckpointId(),
 	}, nil
 }
 
