@@ -997,3 +997,163 @@ func TestDiskUpdatesRequireOwnedLock(t *testing.T) {
 	require.Zero(t, meta.FillGeneration)
 	require.Empty(t, meta.LockTaskID)
 }
+
+func TestFinishDiskTransfer(t *testing.T) {
+	const (
+		src    = "source-cell"
+		dst    = "target-cell"
+		create = "create-task"
+		owner  = "transfer-task"
+	)
+	const (
+		commit = iota
+		rollback
+		reject
+	)
+
+	ctx, db, storage := setupTest(t)
+	defer db.Close(ctx)
+
+	for _, test := range []struct {
+		name         string
+		sourceCellID string
+		targetCellID string
+		createTaskID string
+		lockOwner    string
+		outcome      int
+	}{
+		{"same-cell", src, src, create, owner, commit},
+		{"cross-cell", src, dst, create, owner, commit},
+		{"rollback", src, dst, create, owner, rollback},
+		{"wrong-create-task", src, dst, "another-create", owner, reject},
+		{"wrong-source-cell", "another-cell", dst, create, owner, reject},
+		{"wrong-lock-owner", src, dst, create, "another-owner", reject},
+		{"unlocked", src, dst, create, "", reject},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Create a ready disk in the source cell with a known creation task.
+			disk := DiskMeta{
+				ID:            t.Name(),
+				ZoneID:        src,
+				CreateTaskID:  create,
+				CreateRequest: &wrappers.UInt64Value{Value: 1},
+				CreatingAt:    time.Now(),
+			}
+			_, err := storage.CreateDisk(ctx, disk)
+			require.NoError(t, err)
+			disk.CreatedAt = time.Now()
+			require.NoError(t, storage.DiskCreated(ctx, disk))
+
+			// Only the registered owner may finish a transfer.
+			if test.lockOwner != "" {
+				lock := LockDiskParams{DiskID: disk.ID, TaskID: test.lockOwner}
+				_, err = lockDisk(t, ctx, db, storage, lock)
+				require.NoError(t, err)
+			}
+
+			// The caller controls the transaction that finishes the task.
+			params := FinishDiskTransferParams{
+				DiskID:       disk.ID,
+				SourceCellID: test.sourceCellID,
+				TargetCellID: test.targetCellID,
+				CreateTaskID: test.createTaskID,
+				TaskID:       owner,
+			}
+			err = db.Execute(
+				ctx,
+				func(ctx context.Context, session *persistence.Session) error {
+					tx, err := session.BeginRWTransaction(ctx)
+					if err != nil {
+						return err
+					}
+					defer tx.Rollback(ctx)
+
+					err = storage.FinishDiskTransfer(ctx, tx, params)
+					if err != nil {
+						return err
+					}
+
+					if test.outcome == rollback {
+						// Simulate failure after updating disk metadata, before commit.
+						return context.Canceled
+					}
+
+					return tx.Commit(ctx)
+				},
+			)
+			switch test.outcome {
+			case reject:
+				require.ErrorIs(t, err, errors.NewEmptyNonRetriableError())
+			case rollback:
+				require.ErrorIs(t, err, context.Canceled)
+			default:
+				require.NoError(t, err)
+			}
+
+			// The new cell and the unlocked state become visible together.
+			meta, err := storage.GetDiskMeta(ctx, disk.ID)
+			require.NoError(t, err)
+			require.NotNil(t, meta)
+			if test.outcome == commit {
+				require.Equal(t, test.targetCellID, meta.ZoneID)
+				require.Empty(t, meta.LockTaskID)
+			} else {
+				require.Equal(t, src, meta.ZoneID)
+				require.Equal(t, test.lockOwner, meta.LockTaskID)
+			}
+		})
+	}
+}
+
+func TestFinishDiskTransferMissingDiskDoesNotCommit(t *testing.T) {
+	ctx, db, storage := setupTest(t)
+	defer db.Close(ctx)
+
+	// Create the disk whose lock will show whether the transaction committed.
+	disk := DiskMeta{
+		ID:            t.Name(),
+		ZoneID:        "source-cell",
+		CreateTaskID:  "create-task",
+		CreateRequest: &wrappers.UInt64Value{Value: 1},
+		CreatingAt:    time.Now(),
+	}
+	_, err := storage.CreateDisk(ctx, disk)
+	require.NoError(t, err)
+	disk.CreatedAt = time.Now()
+	require.NoError(t, storage.DiskCreated(ctx, disk))
+
+	// Lock the existing disk, then finish a transfer for a missing disk.
+	lock := LockDiskParams{DiskID: disk.ID, TaskID: "transfer-task"}
+	params := FinishDiskTransferParams{
+		DiskID:       disk.ID + "-missing",
+		SourceCellID: disk.ZoneID,
+		TargetCellID: "target-cell",
+		CreateTaskID: "missing-disk-create-task",
+		TaskID:       lock.TaskID,
+	}
+	err = db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			tx, err := session.BeginRWTransaction(ctx)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+
+			_, err = storage.LockDisk(ctx, tx, lock)
+			if err != nil {
+				return err
+			}
+
+			return storage.FinishDiskTransfer(ctx, tx, params)
+		},
+	)
+	require.ErrorIs(t, err, errors.NewEmptyNonRetriableError())
+	require.ErrorContains(t, err, params.DiskID)
+
+	// The caller rolled back. Its earlier lock must not be visible.
+	meta, err := storage.GetDiskMeta(ctx, disk.ID)
+	require.NoError(t, err)
+	require.NotNil(t, meta)
+	require.Empty(t, meta.LockTaskID)
+}

@@ -1180,6 +1180,65 @@ func (s *storageYDB) DiskRelocated(
 	return s.updateDiskState(ctx, tx, state)
 }
 
+func (s *storageYDB) FinishDiskTransfer(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	params FinishDiskTransferParams,
+) error {
+
+	if params.DiskID == "" || params.CreateTaskID == "" || params.TaskID == "" ||
+		params.SourceCellID == "" || params.TargetCellID == "" {
+
+		return errors.NewNonRetriableErrorf(
+			"disk transfer identity must be specified: DiskID=%q, "+
+				"SourceCellID=%q, TargetCellID=%q, CreateTaskID=%q, TaskID=%q",
+			params.DiskID,
+			params.SourceCellID,
+			params.TargetCellID,
+			params.CreateTaskID,
+			params.TaskID,
+		)
+	}
+
+	state, err := s.findDiskState(ctx, tx, params.DiskID)
+	if err != nil {
+		return err
+	}
+
+	if state == nil {
+		return errors.NewNonRetriableErrorf(
+			"cannot finish transfer of disk %q: disk not found",
+			params.DiskID,
+		)
+	}
+
+	if state.status != diskStatusReady ||
+		state.createTaskID != params.CreateTaskID ||
+		state.zoneID != params.SourceCellID ||
+		state.lockTaskID != params.TaskID {
+
+		return errors.NewNonRetriableErrorf(
+			"cannot finish transfer of disk %q: "+
+				"expected Status=%q, CreateTaskID=%q, CellID=%q, LockTaskID=%q; "+
+				"got Status=%q, CreateTaskID=%q, CellID=%q, LockTaskID=%q",
+			params.DiskID,
+			diskStatusToString(diskStatusReady),
+			params.CreateTaskID,
+			params.SourceCellID,
+			params.TaskID,
+			diskStatusToString(state.status),
+			state.createTaskID,
+			state.zoneID,
+			state.lockTaskID,
+		)
+	}
+
+	state.zoneID = params.TargetCellID
+	state.lockTaskID = ""
+
+	return s.updateDiskState(ctx, tx, *state)
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func createDisksYDBTables(
