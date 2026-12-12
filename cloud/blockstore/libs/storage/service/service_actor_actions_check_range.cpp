@@ -151,6 +151,11 @@ void TCheckRangeActor::HandleCheckRangeResponse(
         response.MutableInconsistentChecksums()->Swap(
             record.MutableInconsistentChecksums());
     }
+    response.MutableFailedBlobs()->Swap(record.MutableFailedBlobs());
+    response.SetIntegrityCheckedBlobCount(
+        record.GetIntegrityCheckedBlobCount());
+    response.SetIntegrityCheckedBlockCount(
+        record.GetIntegrityCheckedBlockCount());
 
     return ReplyAndDie(ctx, ev->Get()->Record.GetError(), std::move(response));
 }

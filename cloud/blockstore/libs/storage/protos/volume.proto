@@ -782,6 +782,28 @@ message TMirrorInconsistentChecksums
     repeated TChecksums Replicas = 1;
 }
 
+enum ECheckRangeStage
+{
+    CHECK_RANGE_STAGE_UNSPECIFIED = 0;
+    CHECK_RANGE_STAGE_INTEGRITY_CHECK = 1;
+    CHECK_RANGE_STAGE_READ = 2;
+}
+
+message TCheckRangeFailedBlob
+{
+    string BlobId = 1;
+    uint32 BSGroupId = 2;
+    ECheckRangeStage Stage = 3;
+    // Integrity check only: NKikimrProto::EReplyStatus name.
+    string Status = 4;
+    // Integrity check only, and only when Status is OK.
+    string PlacementStatus = 5;
+    string DataStatus = 6;
+    // Integrity check: why the check didn't run, set when Status isn't OK.
+    // Read: the read response's error message.
+    string ErrorReason = 7;
+}
+
 message TCheckRangeResponse
 {
     reserved 2, 3, 4;
@@ -799,6 +821,12 @@ message TCheckRangeResponse
         TChecksums DiskChecksums = 5;
         TMirrorInconsistentChecksums InconsistentChecksums = 6;
     };
+
+    // Partition v1 only: the other partition kinds leave the fields below
+    // empty.
+    repeated TCheckRangeFailedBlob FailedBlobs = 7;
+    uint32 IntegrityCheckedBlobCount = 8;
+    uint32 IntegrityCheckedBlockCount = 9;
 
     // Optional response headers.
     TResponseHeaders Headers = 1000;

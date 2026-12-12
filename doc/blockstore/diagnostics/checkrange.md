@@ -55,12 +55,27 @@ The utility supports the following options:
         {
           "Data": [1, 2, 3, 4, 5]
         }
-      ]
+      ],
+      "FailedBlobs": [ // ydb-based disks (partition v1 only), if some blobs failed
+        {
+          "BlobId": "[72075186224037888:2:1:1:0:1048576:0]",
+          "BSGroupId": 2181038080, // missing for base disk blobs
+          "Stage": "CHECK_RANGE_STAGE_INTEGRITY_CHECK", // or CHECK_RANGE_STAGE_READ
+          "Status": "OK", // integrity check only
+          "PlacementStatus": "PS_BLOB_IS_LOST", // integrity check only, when Status is OK
+          "DataStatus": "DS_OK", // integrity check only, when Status is OK
+          "ErrorReason": "..." // integrity check: why the check didn't run; read: the read error
+        }
+      ],
+      "IntegrityCheckedBlobCount": 4, // ydb-based disks (partition v1 only), 0 otherwise
+      "IntegrityCheckedBlockCount": 1024
     }
   ],
   "Summary": {
     "RequestsNum": 1,
     "ErrorsNum": 0,
+    "IntegrityCheckedBlobCount": 4, // sums over all ranges
+    "IntegrityCheckedBlockCount": 1024,
     "ProblemRanges": [ // if there were errors in 2+ consecutive ranges, they are merged into 1 large one
       {
         "Start": 0,
@@ -76,6 +91,16 @@ The utility supports the following options:
   }
 }
 ```
+
+### Failed blobs and integrity check counters
+These fields are filled for ydb-based disks with partition v1 only. Other disks leave `FailedBlobs` out and have zero counters.
+
+- `IntegrityCheckedBlobCount` and `IntegrityCheckedBlockCount` count the partition's own blobs that hold the range and the blocks they hold. Blocks outside them weren't integrity-checked, only read: fresh blocks, base disk blocks of an overlay disk, and zeroed or never written blocks. Unchecked blocks of a range are `End - Start + 1 - IntegrityCheckedBlockCount`.
+- The counters are set once the integrity stage has run, whether the range passes or fails. A describe error leaves them zero.
+- A `CHECK_RANGE_STAGE_INTEGRITY_CHECK` entry is a blob the range still references that failed its integrity check. `PlacementStatus` and `DataStatus` are set only when `Status` is `OK`: when the check didn't run, they mean nothing.
+- A `CHECK_RANGE_STAGE_READ` entry is a blob whose read failed, or whose data didn't match the block checksums stored in it, after a clean integrity check. The read response carries one error, the last failed blob's, so every read entry of a range has the same `ErrorReason`.
+- `FailedBlobs` doesn't list the blocks of each blob. A compacted blob holds up to 1024 blocks, as many as the default request, so the range is already as precise. To narrow a problem range, rerun on it with a smaller `--blocks-per-request`.
+- `ProblemRanges` doesn't depend on `FailedBlobs`: it lists the ranges with an `Error`, as before.
 
 ## Internal structure / logic of work
 ### Utility's side
@@ -124,7 +149,7 @@ The utility supports the following options:
     * the DataInfo of failed blobs is logged at error level.
   * if some blobs failed, the range is described again and only the failed blobs it still references are reported. Garbage collection may delete a blob after its blocks were overwritten, and such a blob looks lost.
     * nothing left: E_REJECTED "range changed during check"; the client retry checks the range again;
-    * otherwise the reply comes without reading, in the same format as read failures: `blob integrity check failed, Fail in ranges:\n [<blob>, ...]`. A `<blob>` is `<blobId> <placement> <data> OK` when the check ran, and `<blobId> <status>[: <reason>]` when it didn't: the placement and data statuses mean nothing then.
+    * otherwise the worker replies before the read stage with `blob integrity check failed` and a `CHECK_RANGE_STAGE_INTEGRITY_CHECK` entry in `FailedBlobs` for each reported blob.
 
     | Integrity check result | CheckRange response |
     |---|---|
@@ -148,12 +173,13 @@ The utility supports the following options:
             * the work will be done with TReadBlocksLocalHandler::GetGuardedSgList, called from TReadBlocksActor::ReadBlocks;
             * TEvReadBlobRequest is sent;
             * TReadBlocksActor::HandleReadBlobResponse:
-              * check checksums in VerifyChecksums for each response;
+              * check checksums in VerifyChecksums for each response; a mismatch fails the blob like a read error;
               * wait for all responses;
               * generate the response through CreateReadBlocksResponse;
     * errors are checked and the received checksums are calculated and set in response processing (TCheckRangeActor::HandleReadBlocksResponse)
+    * TPartitionCheckRangeActor::OnReadBlocksResponse, called before the reply, sets the counters and adds a CHECK_RANGE_STAGE_READ entry to FailedBlobs for each failed blob of the read response. The group id comes from the describe, so base disk blobs get none. The base TCheckRangeActor hook does nothing.
   * the read request has the IsBackgroundRequest header. In partition v1 this header:
-    * enables the verification of block checksums stored in blobs even when CheckBlockChecksumsInBlobsUponRead is off, for reads that start within the first DiskPrefixLengthWithBlockChecksumsInBlobs bytes of the disk; a mismatch fails the check with E_REJECTED "block digest mismatch";
+    * enables the verification of block checksums stored in blobs even when CheckBlockChecksumsInBlobsUponRead is off, for reads that start within the first DiskPrefixLengthWithBlockChecksumsInBlobs bytes of the disk. A mismatch fails the blob read with E_REJECTED "block digest mismatch" and adds the blob to FailedBlobs.
     * makes blob reads use the AsyncRead handle class;
     * keeps blob read errors out of the MaxReadBlobErrorsBeforeSuicide count, so check range doesn't restart the tablet.
 
