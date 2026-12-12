@@ -1,4 +1,4 @@
-INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/large.inc)
+INCLUDE(${ARCADIA_ROOT}/cloud/filestore/tests/recipes/medium.inc)
 SPLIT_FACTOR(1)
 
 TEST_SRCS(

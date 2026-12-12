@@ -1,0 +1,93 @@
+#include "shard_ut_helpers.h"
+
+namespace NCloud::NFastShard {
+
+////////////////////////////////////////////////////////////////////////////////
+
+void TInjectedError::Set(NCloud::NProto::TError e, ui64 ttl)
+{
+    E = std::move(e);
+    Ttl = ttl;
+}
+
+NCloud::NProto::TError TInjectedError::Get()
+{
+    if (!Ttl) {
+        return MakeError(S_OK);
+    }
+
+    --Ttl;
+    return E;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+//
+// Deliberately not brace-initialized: TBuffer(size_t) is implicit, so
+// {pageCount} would create a single buffer instead of pageCount empty pages.
+//
+
+TInMemoryStorageGroup::TInMemoryStorageGroup(ui64 pageSize, ui64 pageCount)
+    : PageSize(pageSize)
+    , Pages(pageCount)
+{}
+
+TResultOrError<ui64> TInMemoryStorageGroup::Init(ui64 generation)
+{
+    Y_UNUSED(generation);
+
+    return LastLsn;
+}
+
+void TInMemoryStorageGroup::TearDown()
+{}
+
+NCloud::NProto::TError TInMemoryStorageGroup::WriteLogRecord(
+    NCloud::NProto::TDeviceRequestHeaders headers,
+    TVector<TPageGroup> pageGroups,
+    TLsnLink link)
+{
+    Y_UNUSED(headers);
+
+    auto e = WriteError.Get();
+    if (HasError(e)) {
+        return e;
+    }
+
+    WriteLinks.push_back(link);
+    for (auto& pg: pageGroups) {
+        for (ui64 i = 0; i < pg.Content.size(); ++i) {
+            Pages[pg.FirstPageNo + i] = std::move(pg.Content[i]);
+        }
+    }
+
+    return {};
+}
+
+NCloud::NProto::TError TInMemoryStorageGroup::ReadPages(
+    NCloud::NProto::TDeviceRequestHeaders headers,
+    const TVector<TPageGroupRef>& pageGroupRefs,
+    TVector<TPageGroup>* pageGroups)
+{
+    Y_UNUSED(headers);
+
+    auto e = ReadError.Get();
+    if (HasError(e)) {
+        return e;
+    }
+
+    for (const auto& pgr: pageGroupRefs) {
+        auto& pg = pageGroups->emplace_back();
+        pg.FirstPageNo = pgr.FirstPageNo;
+        for (ui64 i = 0; i < pgr.PageCount; ++i) {
+            pg.Content.push_back(Pages[pgr.FirstPageNo + i]);
+            if (pg.Content.back().Empty()) {
+                pg.Content.back().Fill(0, PageSize);
+            }
+        }
+    }
+
+    return {};
+}
+
+}   // namespace NCloud::NFastShard

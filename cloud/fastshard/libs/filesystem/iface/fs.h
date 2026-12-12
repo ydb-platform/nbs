@@ -55,6 +55,9 @@ struct TFileSystemShardStats
     ui64 TotalPageCount = 0;
     ui64 LastNodeId = 0;
     ui64 LastHandleId = 0;
+    ui64 LastSessionKey = 0;
+    ui64 TotalSessionCount = 0;
+    ui64 UsedSessionCount = 0;
 };
 
 struct IFileSystemShard

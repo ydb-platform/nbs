@@ -21,6 +21,7 @@ struct TSuperBlockSlot
 {
     ui64 LastNodeId;
     ui64 LastHandleId;
+    ui64 LastSessionKey;
 };
 
 static_assert(sizeof(TSuperBlockSlot) <= SuperBlockSlotSize);
@@ -50,6 +51,9 @@ public:
     NProto::TError AllocateHandleId(
         TWriteContext& writeContext,
         ui64* handleId);
+    NProto::TError AllocateSessionKey(
+        TWriteContext& writeContext,
+        ui64* sessionKey);
 
     [[nodiscard]] NProto::TError CollectStats(
         TFileSystemShardStats* stats) const;

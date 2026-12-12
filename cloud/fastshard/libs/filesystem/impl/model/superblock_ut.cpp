@@ -152,12 +152,46 @@ TEST(SuperBlockTest, AllocatesHandleIds)
     }
 }
 
+TEST(SuperBlockTest, AllocatesSessionKeys)
+{
+    TFixture fx;
+
+    auto allocate = [&](TSuperBlock& sb, ui64* sessionKey)
+    {
+        TWriteContext writeContext;
+        writeContext.Lsn = fx.PageStore->AllocateLsn();
+        auto error = sb.AllocateSessionKey(writeContext, sessionKey);
+        Flush(writeContext, *fx.PageStore);
+        return error;
+    };
+
+    ui64 sessionKey = 0;
+    for (ui64 expected = 1; expected <= 3; ++expected) {
+        auto error = allocate(fx.SB, &sessionKey);
+        ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+        ASSERT_EQ(expected, sessionKey);
+    }
+
+    //
+    // The counter is persistent: a superblock initialized over the same page
+    // store continues it.
+    //
+
+    TSuperBlock sb2;
+    sb2.Init(fx.FirstPageNo, fx.PageStore);
+
+    auto error = allocate(sb2, &sessionKey);
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    ASSERT_EQ(4U, sessionKey);
+}
+
 TEST(SuperBlockTest, CollectsStats)
 {
     TFixture fx;
 
     const ui64 nodeCount = 20;
     const ui64 handleCount = 100;
+    const ui64 sessionCount = 7;
 
     for (ui64 i = 0; i < nodeCount; ++i) {
         ui64 nodeId = 0;
@@ -179,9 +213,20 @@ TEST(SuperBlockTest, CollectsStats)
         Flush(writeContext, *fx.PageStore);
     }
 
+    for (ui64 i = 0; i < sessionCount; ++i) {
+        ui64 sessionKey = 0;
+        TWriteContext writeContext;
+        writeContext.Lsn = fx.PageStore->AllocateLsn();
+        auto error = fx.SB.AllocateSessionKey(writeContext, &sessionKey);
+        ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+        ASSERT_EQ(i + 1, sessionKey);
+        Flush(writeContext, *fx.PageStore);
+    }
+
     TFileSystemShardStats stats;
     auto error = fx.SB.CollectStats(&stats);
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
     ASSERT_EQ(nodeCount + 1, stats.LastNodeId);
     ASSERT_EQ(handleCount + 1, stats.LastHandleId);
+    ASSERT_EQ(sessionCount, stats.LastSessionKey);
 }
