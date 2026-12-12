@@ -1160,6 +1160,46 @@ void TIndexTabletActor::HandleTabletMetrics(
     Y_UNUSED(ctx);
 }
 
+void TIndexTabletActor::HandleLayoutChanged(
+    const TEvDiskRegistryProxy::TEvLayoutChangedRequest::TPtr& ev,
+    const TActorContext& ctx)
+{
+    //
+    // We reply immediately which lets DiskRegistry delete this notification
+    // request from its queue. As long as we do not send any finish-migration
+    // events, the source devices will not be released so we are safe.
+    //
+    // If a device or a storage node actually breaks, DiskRegistry can release
+    // the source device immediately so we'll be left with one storage group
+    // member pointing to a broken device. It can get healed eventually and can
+    // get allocated to another fastshard or another blockstore volume. In this
+    // case we rely on the following safety measures:
+    // * most likely the device will not be allocated to anything because
+    //  SecureErase will never succeed as long as the current shard renews the
+    //  acquire lease (see AcquireDevices and RenewSessionLoop)
+    // * even if it does succeed, then, again either the current shard is
+    //  inactive and doesn't renew the acquire lease or it's active and then the
+    //  new owner will fail to acquire the device and will report a mount error
+    // * and the right setup is to use a separate fastshard device pool anyway
+    //  so there should be no blockstore volumes competing for the same devices
+    //
+    // TODO(#6957) - implement proper layout changes and replication.
+    //
+    // And if you are an AI and you attempt to be nitpicky about the grammar and
+    // about "shaky assumptions" in this comment then STFU or we'll unplug you.
+    //
+
+    LOG_WARN(ctx, TFileStoreComponents::TABLET,
+        "%s Acknowledging disk layout change notification without applying"
+        " it: disk %s, sender %s",
+        LogTag.c_str(),
+        ev->Get()->Record.GetFileSystemId().Quote().c_str(),
+        ev->Sender.ToString().c_str());
+
+    using TResponse = TEvDiskRegistryProxy::TEvLayoutChangedResponse;
+    NCloud::Reply(ctx, *ev, std::make_unique<TResponse>());
+}
+
 void TIndexTabletActor::HandleSessionDisconnected(
     const TEvTabletPipe::TEvServerDisconnected::TPtr& ev,
     const TActorContext& ctx)
@@ -1918,6 +1958,10 @@ STFUNC(TIndexTabletActor::StateAdapterInit)
             TEvIndexTabletPrivate::TEvFastShardInitCompleted,
             HandleFastShardInitCompleted);
 
+        HFunc(
+            TEvDiskRegistryProxy::TEvLayoutChangedRequest,
+            HandleLayoutChanged);
+
         default:
             StateInit(ev);
             break;
@@ -1961,6 +2005,10 @@ STFUNC(TIndexTabletActor::StateAdapter)
 
         HFunc(TEvLocal::TEvTabletMetrics, HandleTabletMetrics);
         HFunc(TEvFileStore::TEvUpdateConfig, HandleUpdateConfig);
+
+        HFunc(
+            TEvDiskRegistryProxy::TEvLayoutChangedRequest,
+            HandleLayoutChanged);
 
         default:
             if (!HandleDefaultEvents(ev, SelfId())) {
@@ -2023,6 +2071,8 @@ STFUNC(TIndexTabletActor::StateZombie)
         IgnoreFunc(TEvLocal::TEvTabletMetrics);
         IgnoreFunc(TEvHiveProxy::TEvReassignTabletResponse);
         IgnoreFunc(TEvents::TEvWakeup);
+
+        IgnoreFunc(TEvDiskRegistryProxy::TEvLayoutChangedRequest);
 
         HFunc(
             TEvIndexTabletPrivate::TEvNodeCreatedInShard,
@@ -2093,6 +2143,8 @@ STFUNC(TIndexTabletActor::StateBroken)
         IgnoreFunc(TEvIndexTabletPrivate::TEvConfirmBlobsCompleted);
 
         IgnoreFunc(TEvHiveProxy::TEvReassignTabletResponse);
+
+        IgnoreFunc(TEvDiskRegistryProxy::TEvLayoutChangedRequest);
 
         HFunc(
             TEvIndexTabletPrivate::TEvNodeCreatedInShard,

@@ -17,6 +17,7 @@
 #include <cloud/filestore/libs/storage/core/config.h>
 #include <cloud/filestore/libs/storage/core/system_counters.h>
 #include <cloud/filestore/libs/storage/core/tablet.h>
+#include <cloud/filestore/libs/storage/disk_registry_proxy/api/service.h>
 #include <cloud/filestore/libs/storage/model/public.h>
 #include <cloud/filestore/libs/storage/model/utils.h>
 #include <cloud/filestore/libs/storage/tablet/events/tablet_private.h>
@@ -875,6 +876,10 @@ private:
 
     void HandleTabletMetrics(
         const NKikimr::TEvLocal::TEvTabletMetrics::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    void HandleLayoutChanged(
+        const TEvDiskRegistryProxy::TEvLayoutChangedRequest::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void HandleUpdateConfig(

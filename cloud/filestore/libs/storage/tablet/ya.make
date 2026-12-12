@@ -122,6 +122,7 @@ PEERDIR(
     cloud/filestore/libs/service
     cloud/filestore/libs/storage/api
     cloud/filestore/libs/storage/core
+    cloud/filestore/libs/storage/disk_registry_proxy/api
     cloud/fastshard/libs/filesystem/iface
     cloud/fastshard/libs/filesystem/impl/mem
     cloud/fastshard/libs/filesystem/impl/hash_table_index
