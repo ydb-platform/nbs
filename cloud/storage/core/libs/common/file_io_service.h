@@ -27,6 +27,10 @@ struct TFileIOCompletion
         ui32 bytesTransferred);
 
     TFunc Func = nullptr;
+
+    // Owned by the backend while the operation is in flight: keeps its start
+    // time without an extra allocation per operation
+    ui64 StartCycles = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

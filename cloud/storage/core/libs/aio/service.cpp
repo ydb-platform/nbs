@@ -2,6 +2,7 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 #include <cloud/storage/core/libs/common/file_io_service.h>
+#include <cloud/storage/core/libs/common/file_io_stats.h>
 #include <cloud/storage/core/libs/common/thread.h>
 #include <cloud/storage/core/libs/common/write_sync_flags.h>
 
@@ -24,6 +25,7 @@ namespace {
 
 constexpr ui32 MAX_EVENTS_BATCH = 32;
 constexpr timespec WAIT_TIMEOUT = {1, 0}; // 1 sec
+constexpr TStringBuf BackendName = "aio";
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -42,6 +44,18 @@ auto MakeIOError(i64 ret)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+EFileIORequest GetRequestType(const iocb& io)
+{
+    const auto op = io.aio_lio_opcode;
+
+    if (op == IO_CMD_PREAD || op == IO_CMD_PREADV) {
+        return EFileIORequest::Read;
+    }
+
+    Y_DEBUG_ABORT_UNLESS(op == IO_CMD_PWRITE || op == IO_CMD_PWRITEV);
+    return EFileIORequest::Write;
+}
 
 class TAsyncIOContext
 {
@@ -120,18 +134,23 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// TStats is TFileIOStats to collect statistics or TFileIOStatsStub not to
+template <typename TStats>
 class TAIOService final
     : public IFileIOService
 {
 private:
+    const std::shared_ptr<TStats> Stats;
+
     TAsyncIOContext IOContext;
 
     TThread PollerThread;
     std::atomic_flag ShouldStop = false;
 
 public:
-    explicit TAIOService(TAioServiceParams params)
-        : IOContext(params.MaxEvents)
+    TAIOService(TAioServiceParams params, std::shared_ptr<TStats> stats)
+        : Stats(std::move(stats))
+        , IOContext(params.MaxEvents)
         , PollerThread(
               std::bind_front(
                   &TAIOService::Run,
@@ -153,7 +172,7 @@ public:
         }
 
         // unblock the poller thread that may be blocked on io_getevents by
-        // initiating a read operation
+        // initiating a read operation (accounted in the stats)
 
         TFileHandle file {eventfd(1, EFD_NONBLOCK)};
 
@@ -280,6 +299,8 @@ private:
     void Submit(std::unique_ptr<iocb> request)
     {
         iocb* ptr = request.get();
+        auto* completion = static_cast<TFileIOCompletion*>(ptr->data);
+        completion->StartCycles = Stats->RequestStarted(GetRequestType(*ptr));
 
 #if defined(_tsan_enabled_)
         // tsan is not aware of barrier between io_submit/io_getevents
@@ -288,7 +309,8 @@ private:
         auto error = IOContext.Submit(ptr);
 
         if (HasError(error)) {
-            Complete(static_cast<TFileIOCompletion*>(ptr->data), error, 0);
+            Stats->RequestRejected(GetRequestType(*ptr));
+            Complete(completion, error, 0);
         } else {
             Y_UNUSED(request.release());  // ownership transferred
         }
@@ -312,11 +334,16 @@ private:
                 AtomicGet(*(TAtomicBase*)ptr.get());
 #endif
                 const i64 ret = static_cast<i64>(ev.res); // it is really signed
+                auto* completion = static_cast<TFileIOCompletion*>(ev.data);
 
-                Complete(
-                    static_cast<TFileIOCompletion*>(ev.data),
-                    MakeIOError(ret),
-                    ev.res);
+                // the callback may destroy the completion
+                Stats->RequestCompleted(
+                    GetRequestType(*ptr),
+                    completion->StartCycles,
+                    ret < 0 ? 0 : ret,
+                    ret < 0);
+
+                Complete(completion, MakeIOError(ret), ev.res);
             }
         }
     }
@@ -329,11 +356,15 @@ class TAIOServiceFactory final
 {
 private:
     const TAioServiceParams Params;
+    const TFileIOStatsRegistryPtr StatsRegistry;
     ui32 Index = 0;
 
 public:
-    explicit TAIOServiceFactory(TAioServiceParams params)
+    explicit TAIOServiceFactory(
+            TAioServiceParams params,
+            TFileIOStatsRegistryPtr statsRegistry = nullptr)
         : Params(std::move(params))
+        , StatsRegistry(std::move(statsRegistry))
     {}
 
     IFileIOServicePtr CreateFileIOService() final
@@ -343,7 +374,15 @@ public:
         params.CompletionThreadName = TStringBuilder()
                                       << params.CompletionThreadName << index;
 
-        return std::make_shared<TAIOService>(std::move(params));
+        if (StatsRegistry) {
+            return std::make_shared<TAIOService<TFileIOStats>>(
+                std::move(params),
+                StatsRegistry->Register(TString(BackendName)));
+        }
+
+        return std::make_shared<TAIOService<TFileIOStatsStub>>(
+            std::move(params),
+            std::make_shared<TFileIOStatsStub>());
     }
 };
 
@@ -368,9 +407,13 @@ IFileIOServicePtr CreateThreadedAIOService(
     return CreateRoundRobinFileIOService(threadCount, factory);
 }
 
-IFileIOServiceFactoryPtr CreateAIOServiceFactory(TAioServiceParams params)
+IFileIOServiceFactoryPtr CreateAIOServiceFactory(
+    TAioServiceParams params,
+    TFileIOStatsRegistryPtr statsRegistry)
 {
-    return std::make_shared<TAIOServiceFactory>(std::move(params));
+    return std::make_shared<TAIOServiceFactory>(
+        std::move(params),
+        std::move(statsRegistry));
 }
 
 }   // namespace NCloud
