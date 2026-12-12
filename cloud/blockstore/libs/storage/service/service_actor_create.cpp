@@ -727,8 +727,13 @@ void TServiceActor::HandleCreateVolume(
     const auto* msg = ev->Get();
     auto request = msg->Record;
 
+    // Keep raw storage values and feature rules consistent and unchanged
+    // throughout the operation so related decisions at different steps use the
+    // same configuration state.
+    const auto storageConfig = Config->GetConsistentConfig();
+
     const bool useNonReplicatedHdd =
-        Config->IsUseNonReplicatedHDDInsteadOfReplicatedFeatureEnabled(
+        storageConfig->IsUseNonReplicatedHDDInsteadOfReplicatedFeatureEnabled(
             request.GetCloudId(),
             request.GetFolderId(),
             request.GetDiskId());
@@ -758,7 +763,7 @@ void TServiceActor::HandleCreateVolume(
         ev->Cookie,
         msg->CallContext);
 
-    const auto error = ValidateCreateVolumeRequest(*Config, request);
+    const auto error = ValidateCreateVolumeRequest(*storageConfig, request);
     if (HasError(error)) {
         LOG_ERROR(
             ctx,
@@ -790,7 +795,7 @@ void TServiceActor::HandleCreateVolume(
     NCloud::Register<TCreateVolumeActor>(
         ctx,
         std::move(requestInfo),
-        Config,
+        storageConfig,
         std::move(request),
         RootKmsKeyProvider);
 }

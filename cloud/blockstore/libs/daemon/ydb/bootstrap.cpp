@@ -749,6 +749,7 @@ void TBootstrapYdb::InitKikimrService()
 
     STORAGE_INFO("CMS configs initialized");
 
+    NStorage::TStorageConfigMutablePtr liveStorageConfig;
     NProto::TBlockstoreConfig startupBlockstoreConfigProto;
     NConfig::TConfigPreparationDiagnostics
         startupDynamicConfigNormalizationDiagnostics;
@@ -765,6 +766,7 @@ void TBootstrapYdb::InitKikimrService()
             std::move(extraParameters));
         startupBlockstoreConfigProto = std::move(startupConfig.Proto);
         StartupBlockstoreConfig = std::move(startupConfig.Config);
+        liveStorageConfig = std::move(startupConfig.StorageConfig);
         startupDynamicConfigNormalizationDiagnostics =
             std::move(startupConfig.NormalizationDiagnostics);
 
@@ -772,7 +774,7 @@ void TBootstrapYdb::InitKikimrService()
             Log,
             startupDynamicConfigNormalizationDiagnostics);
 
-        StartupBlockstoreConfig->GetStorageConfig()->UpdateControlsDefaults();
+        liveStorageConfig->UpdateControlsDefaults();
 
         STORAGE_INFO(
             (startupConfig.HasDynamicOverrides
@@ -785,7 +787,7 @@ void TBootstrapYdb::InitKikimrService()
         StartupBlockstoreConfig = MakeBlockstoreConfig(
             startupBlockstoreConfigProto,
             *ConfigInitializer->StorageConfig,
-            *ConfigInitializer->DiskAgentConfig);
+            *ConfigInitializer->DiskAgentConfig).Config;
     }
 
     auto configHolder =
@@ -812,7 +814,7 @@ void TBootstrapYdb::InitKikimrService()
 
     if (ConfigInitializer->GetDynamicYamlConfigurationStaticallyEnabled()) {
         preemptedVolumes = NStorage::CreateManuallyPreemptedVolumes(
-            StartupBlockstoreConfig->GetStorageConfig(),
+            StartupBlockstoreConfig->GetLiveStorageConfig(),
             Log,
             PostponedCriticalEvents);
         SetGrpcThreadsLimit(
@@ -1044,7 +1046,7 @@ void TBootstrapYdb::InitKikimrService()
 
     PartitionBudgetManager =
         std::make_shared<NStorage::TPartitionBudgetManager>(
-            StartupBlockstoreConfig->GetStorageConfig());
+            StartupBlockstoreConfig->GetLiveStorageConfig());
 
     STORAGE_INFO("PartitionBudgetManager initialized")
 
@@ -1090,6 +1092,7 @@ void TBootstrapYdb::InitKikimrService()
         std::move(startupRejectedSectionsReason);
     args.StartupBlockstoreConfigProto = std::move(startupBlockstoreConfigProto);
     args.StartupBlockstoreConfig = StartupBlockstoreConfig;
+    args.LiveStorageConfig = std::move(liveStorageConfig);
     args.ConfigHolder = std::move(configHolder);
     args.AsyncLogger = AsyncLogger;
     args.StatsAggregator = StatsAggregator;

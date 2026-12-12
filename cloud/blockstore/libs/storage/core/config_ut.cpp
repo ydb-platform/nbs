@@ -9,11 +9,13 @@
 #include <util/generic/size_literals.h>
 #include <util/generic/vector.h>
 
+#include <barrier>
 #include <cmath>
 #include <functional>
 #include <latch>
 #include <limits>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -21,7 +23,19 @@ namespace NCloud::NBlockStore::NStorage {
 
 namespace {
 
+////////////////////////////////////////////////////////////////////////////////
+
 using TStorageProto = NProto::TStorageServiceConfig;
+
+// Create feature rules that enable UseRdma only for 'diskId'.
+NFeatures::TFeaturesConfigPtr MakeRdmaFeaturesConfig(const TString& diskId)
+{
+    NCloud::NProto::TFeaturesConfig proto;
+    auto* feature = proto.AddFeatures();
+    feature->SetName("UseRdma");
+    feature->MutableWhitelist()->AddEntityIds(diskId);
+    return std::make_shared<NFeatures::TFeaturesConfig>(proto);
+}
 
 // Check that a field has an applicable override with the expected value.
 void AssertOverrideValue(
@@ -105,6 +119,637 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
     {
         const auto error = TStorageConfig::VerifyParameterMarkers();
         UNIT_ASSERT_C(!HasError(error), error.GetMessage());
+    }
+
+    // Verify the value sources, initial Features and control ownership in all
+    // constructors, including copying from an RW proto with different RO
+    // fields.
+    Y_UNIT_TEST(ShouldInitializeRawValuesFeaturesAndControlsInAllConstructors)
+    {
+        const auto featuresConfig = MakeRdmaFeaturesConfig("disk");
+
+        TStorageProto initialProto;
+        initialProto.SetSchemeShardDir("/initial");
+        initialProto.SetWriteBlobThreshold(100);
+
+        // TStorageConfig(NProto::TStorageServiceConfig,
+        //                NFeatures::TFeaturesConfigPtr)
+        // Check initial values, Features and independently created controls.
+        {
+            const TStorageConfig config(initialProto, featuresConfig);
+            const TStorageConfig anotherConfig(initialProto, featuresConfig);
+
+            UNIT_ASSERT_VALUES_EQUAL("/initial", config.GetSchemeShardDir());
+            UNIT_ASSERT_VALUES_EQUAL(100, config.GetWriteBlobThreshold());
+
+            UNIT_ASSERT(config.IsUseRdmaFeatureEnabled({}, {}, "disk"));
+            UNIT_ASSERT(!config.IsUseRdmaFeatureEnabled({}, {}, "other"));
+
+            UNIT_ASSERT(config.GetControls());
+            UNIT_ASSERT(anotherConfig.GetControls());
+            UNIT_ASSERT(config.GetControls() != anotherConfig.GetControls());
+        }
+
+        // TStorageConfig(NProto::TStorageServiceConfig,
+        //                NFeatures::TFeaturesConfigPtr,
+        //                TStorageConfigControlsPtr)
+        // Check explicit control sharing and disabled ICB for a null parameter.
+        {
+            const auto controls =
+                std::make_shared<TStorageConfigControls>(initialProto);
+
+            TStorageProto configProto = initialProto;
+            configProto.SetSchemeShardDir("/shared-controls");
+            configProto.SetWriteBlobThreshold(300);
+
+            const TStorageConfig config(configProto, featuresConfig, controls);
+
+            const TStorageConfig configWithoutControls(
+                configProto,
+                featuresConfig,
+                nullptr);
+
+            UNIT_ASSERT_VALUES_EQUAL(
+                "/shared-controls",
+                config.GetSchemeShardDir());
+            UNIT_ASSERT_VALUES_EQUAL(300, config.GetWriteBlobThreshold());
+
+            UNIT_ASSERT(config.IsUseRdmaFeatureEnabled({}, {}, "disk"));
+
+            UNIT_ASSERT(config.GetControls() == controls);
+            UNIT_ASSERT(!configWithoutControls.GetControls());
+            UNIT_ASSERT(
+                !configWithoutControls.GetConsistentConfig()->GetControls());
+
+            UNIT_ASSERT_VALUES_EQUAL(
+                300,
+                configWithoutControls.GetWriteBlobThreshold());
+
+            UNIT_ASSERT(
+                configWithoutControls.IsUseRdmaFeatureEnabled({}, {}, "disk"));
+
+            // Keep the raw proto when defaults are refreshed without ICB.
+            configWithoutControls.UpdateControlsDefaults();
+            UNIT_ASSERT_VALUES_EQUAL(
+                configProto.SerializeAsString(),
+                configWithoutControls.GetEffectiveStorageConfigProto()
+                    .SerializeAsString());
+
+            // Preserve disabled ICB while copying and applying a patch.
+            const auto copy =
+                std::make_shared<TStorageConfig>(configWithoutControls);
+            UNIT_ASSERT(!copy->GetControls());
+            UNIT_ASSERT_VALUES_EQUAL(300, copy->GetWriteBlobThreshold());
+            TStorageProto patch;
+            patch.SetWriteBlobThreshold(400);
+            const auto patched = TStorageConfig::Merge(copy, patch);
+            UNIT_ASSERT(!patched->GetControls());
+            UNIT_ASSERT_VALUES_EQUAL(400, patched->GetWriteBlobThreshold());
+            UNIT_ASSERT(patched->IsUseRdmaFeatureEnabled({}, {}, "disk"));
+        }
+
+        // TStorageConfig(const TStorageConfig&, NProto::TStorageServiceConfig)
+        // Check replacement values, inherited Features and shared controls.
+        {
+            const TStorageConfig initialConfig(initialProto, featuresConfig);
+
+            TStorageProto replacementProto;
+            replacementProto.SetSchemeShardDir("/replacement");
+            replacementProto.SetWriteBlobThreshold(400);
+
+            const TStorageConfig config(
+                initialConfig,
+                std::move(replacementProto));
+
+            UNIT_ASSERT_VALUES_EQUAL(
+                "/replacement",
+                config.GetSchemeShardDir());
+            UNIT_ASSERT_VALUES_EQUAL(400, config.GetWriteBlobThreshold());
+
+            UNIT_ASSERT(config.IsUseRdmaFeatureEnabled({}, {}, "disk"));
+
+            UNIT_ASSERT(config.GetControls() == initialConfig.GetControls());
+
+            UNIT_ASSERT_VALUES_EQUAL(
+                "/initial",
+                initialConfig.GetSchemeShardDir());
+
+            UNIT_ASSERT_VALUES_EQUAL(
+                100,
+                initialConfig.GetWriteBlobThreshold());
+        }
+
+        // TStorageConfig(const TStorageConfig&)
+        // Check construction-time RO values and current RW values.
+        {
+            TStorageConfig initialConfig(initialProto, featuresConfig);
+
+            TStorageProto updatedRwProto;
+            updatedRwProto.SetSchemeShardDir("/updated-rw");
+            updatedRwProto.SetWriteBlobThreshold(200);
+
+            initialConfig.SetRwStorageConfig(std::move(updatedRwProto));
+
+            const TStorageConfig config(initialConfig);
+
+            UNIT_ASSERT_VALUES_EQUAL(
+                "/initial",
+                initialConfig.GetSchemeShardDir());
+
+            UNIT_ASSERT_VALUES_EQUAL("/initial", config.GetSchemeShardDir());
+            UNIT_ASSERT_VALUES_EQUAL(200, config.GetWriteBlobThreshold());
+
+            UNIT_ASSERT_VALUES_EQUAL(
+                "/initial",
+                config.GetRoStorageConfigProto()->GetSchemeShardDir());
+            UNIT_ASSERT_VALUES_EQUAL(
+                100,
+                config.GetRoStorageConfigProto()->GetWriteBlobThreshold());
+            UNIT_ASSERT_VALUES_EQUAL(
+                "/updated-rw",
+                config.GetRwStorageConfigProto()->GetSchemeShardDir());
+            UNIT_ASSERT_VALUES_EQUAL(
+                200,
+                config.GetRwStorageConfigProto()->GetWriteBlobThreshold());
+
+            UNIT_ASSERT_VALUES_EQUAL(
+                initialConfig.GetStorageConfigProto()->SerializeAsString(),
+                config.GetStorageConfigProto()->SerializeAsString());
+
+            UNIT_ASSERT(config.IsUseRdmaFeatureEnabled({}, {}, "disk"));
+
+            UNIT_ASSERT(config.GetControls() == initialConfig.GetControls());
+        }
+    }
+
+    // Verify that construction copies both RO and RW fields from the input
+    // proto.
+    Y_UNIT_TEST(ShouldCopyInputProtoOnConstruction)
+    {
+        // Create a configuration while retaining mutable access to its input.
+        const TStorageConfig source({}, nullptr);
+        TStorageProto proto;
+        proto.SetWriteBlobThreshold(100);
+        proto.SetSchemeShardDir("/initial");
+        const TStorageConfig config(source, proto);
+        const auto retained = config.GetRwStorageConfigProto();
+
+        // Change the input and keep both getters and the stored proto
+        // unchanged.
+        proto.SetWriteBlobThreshold(200);
+        proto.SetSchemeShardDir("/changed");
+        UNIT_ASSERT_VALUES_EQUAL(100, config.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL("/initial", config.GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL(100, retained->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL("/initial", retained->GetSchemeShardDir());
+    }
+
+    // Verify that copying preserves RO values when the current RW proto
+    // omits the corresponding fields.
+    Y_UNIT_TEST(ShouldPreserveRoValuesWhenCopiedRwProtoOmitsRoFields)
+    {
+        // Keep an explicit RO value in the original construction-time proto.
+        TStorageProto initialProto;
+        initialProto.SetSchemeShardDir("/initial");
+        initialProto.SetWriteBlobThreshold(100);
+
+        TStorageConfig initialConfig(initialProto, nullptr);
+
+        // Omit that RO field from the RW proto used to construct the copy.
+        TStorageProto updatedRwProto;
+        updatedRwProto.SetWriteBlobThreshold(200);
+
+        initialConfig.SetRwStorageConfig(std::move(updatedRwProto));
+
+        const TStorageConfig copiedConfig(initialConfig);
+
+        // Preserve the original RO value and its absence in the RW proto.
+        UNIT_ASSERT_VALUES_EQUAL("/initial", initialConfig.GetSchemeShardDir());
+
+        UNIT_ASSERT(
+            !initialConfig.GetRwStorageConfigProto()->HasSchemeShardDir());
+        UNIT_ASSERT(
+            copiedConfig.GetRoStorageConfigProto()->HasSchemeShardDir());
+        UNIT_ASSERT(
+            !copiedConfig.GetRwStorageConfigProto()->HasSchemeShardDir());
+
+        UNIT_ASSERT_VALUES_EQUAL("/initial", copiedConfig.GetSchemeShardDir());
+
+        UNIT_ASSERT_VALUES_EQUAL(200, copiedConfig.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            200,
+            copiedConfig.GetRwStorageConfigProto()->GetWriteBlobThreshold());
+    }
+
+    // Verify exact scalar values on RW replacement and compiled defaults for
+    // fields absent from the replacement proto.
+    Y_UNIT_TEST(ShouldPreserveScalarPrecisionWhenReplacingRwConfig)
+    {
+        // Retain the initial empty proto before setting exact scalar values.
+        TStorageConfig config({}, nullptr);
+
+        const auto initialRwProto = config.GetRwStorageConfigProto();
+
+        TStorageProto updatedRwProto;
+        updatedRwProto.SetNonReplicatedAgentTimeoutGrowthFactor(2.75);
+        updatedRwProto.SetMaxReadWriteRangeSize(Max<ui64>());
+        updatedRwProto.SetHiveLockExpireTimeout(123);
+
+        config.SetRwStorageConfig(std::move(updatedRwProto));
+
+        // Preserve fractional doubles, full unsigned values and duration units.
+        UNIT_ASSERT_VALUES_EQUAL(
+            2.75,
+            config.GetNonReplicatedAgentTimeoutGrowthFactor());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            Max<ui64>(),
+            config.GetMaxReadWriteRangeSize());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::MilliSeconds(123),
+            config.GetHiveLockExpireTimeout());
+
+        UNIT_ASSERT(!initialRwProto->HasMaxReadWriteRangeSize());
+
+        // Restore compiled defaults by replacing all RW fields with absence.
+        config.SetRwStorageConfig(*initialRwProto);
+
+        const TStorageConfig defaults({}, nullptr);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            defaults.GetNonReplicatedAgentTimeoutGrowthFactor(),
+            config.GetNonReplicatedAgentTimeoutGrowthFactor());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            defaults.GetMaxReadWriteRangeSize(),
+            config.GetMaxReadWriteRangeSize());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            defaults.GetHiveLockExpireTimeout(),
+            config.GetHiveLockExpireTimeout());
+
+        UNIT_ASSERT(
+            !config.GetRwStorageConfigProto()->HasMaxReadWriteRangeSize());
+    }
+
+    // Verify that RW updates copy their input and preserve previously read
+    // protos.
+    Y_UNIT_TEST(ShouldCopyInputProtoOnRwUpdate)
+    {
+        // Apply an update while retaining mutable access to its input.
+        TStorageConfig config({}, nullptr);
+        TStorageProto proto;
+        proto.SetWriteBlobThreshold(100);
+        config.SetRwStorageConfig(proto);
+        const auto retained = config.GetRwStorageConfigProto();
+
+        // Keep the accepted values until the modified input is applied again.
+        proto.SetWriteBlobThreshold(200);
+        UNIT_ASSERT_VALUES_EQUAL(100, config.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            100,
+            config.GetRwStorageConfigProto()->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(100, retained->GetWriteBlobThreshold());
+
+        // Reuse and then clear the input without changing either stored
+        // version.
+        config.SetRwStorageConfig(proto);
+        proto.Clear();
+        UNIT_ASSERT_VALUES_EQUAL(200, config.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            200,
+            config.GetRwStorageConfigProto()->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(100, retained->GetWriteBlobThreshold());
+    }
+
+    // Verify that RO and RW proto getters retain their separate input versions.
+    Y_UNIT_TEST(ShouldKeepRoProtoWhileReplacingRwProto)
+    {
+        // Retain both input views before applying a runtime update.
+        TStorageProto initial;
+        initial.SetSchemeShardDir("/initial");
+        initial.SetWriteBlobThreshold(100);
+        TStorageConfig config(initial, nullptr);
+        const auto roProto = config.GetRoStorageConfigProto();
+        const auto rwProto = config.GetRwStorageConfigProto();
+
+        // Supply a different RO value and omit the RW field in the new input.
+        TStorageProto update;
+        update.SetSchemeShardDir("/updated");
+        config.SetRwStorageConfig(std::move(update));
+
+        // Keep the initial RO proto and its original RW field unchanged.
+        UNIT_ASSERT_VALUES_EQUAL(
+            "/initial",
+            config.GetRoStorageConfigProto()->GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL(
+            100,
+            config.GetRoStorageConfigProto()->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL("/initial", roProto->GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL(100, rwProto->GetWriteBlobThreshold());
+
+        // Check the new RW input and the unchanged construction-time RO values.
+        const auto updatedRwProto = config.GetRwStorageConfigProto();
+        UNIT_ASSERT_VALUES_EQUAL(
+            "/updated",
+            updatedRwProto->GetSchemeShardDir());
+        UNIT_ASSERT(!updatedRwProto->HasWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL("/initial", config.GetSchemeShardDir());
+        const TStorageConfig defaults({}, nullptr);
+        UNIT_ASSERT_VALUES_EQUAL(
+            defaults.GetWriteBlobThreshold(),
+            config.GetWriteBlobThreshold());
+    }
+
+    // Verify that replacing RW values in any configuration changes neither
+    // the getters nor the RW protos of configurations sharing other parts.
+    Y_UNIT_TEST(ShouldUpdateRwConfigOnlyInTargetInstance)
+    {
+        // Create configurations through all constructors with shared controls.
+        TStorageProto initialProto;
+        initialProto.SetWriteBlobThreshold(100);
+
+        TStorageConfig initialConfig(initialProto, nullptr);
+
+        TStorageProto sharedControlsProto;
+        sharedControlsProto.SetWriteBlobThreshold(300);
+
+        TStorageConfig configWithSharedControls(
+            sharedControlsProto,
+            nullptr,
+            initialConfig.GetControls());
+
+        TStorageProto replacementProto;
+        replacementProto.SetWriteBlobThreshold(400);
+
+        TStorageConfig configWithNewProto(
+            initialConfig,
+            std::move(replacementProto));
+
+        TStorageConfig copiedConfig(initialConfig);
+        const TVector<TStorageConfig*> configs = {
+            &initialConfig,
+            &configWithSharedControls,
+            &configWithNewProto,
+            &copiedConfig};
+        TVector<ui32> expectedValues = {100, 300, 400, 100};
+
+        // Update each instance and keep every other instance's values
+        // unchanged.
+        for (ui32 i = 0; i != configs.size(); ++i) {
+            TStorageProto updatedRwProto;
+            updatedRwProto.SetWriteBlobThreshold(1000 + i);
+
+            configs[i]->SetRwStorageConfig(std::move(updatedRwProto));
+
+            expectedValues[i] = 1000 + i;
+
+            for (size_t j = 0; j != configs.size(); ++j) {
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    expectedValues[j],
+                    configs[j]->GetWriteBlobThreshold(),
+                    j);
+
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    expectedValues[j],
+                    configs[j]
+                        ->GetRwStorageConfigProto()
+                        ->GetWriteBlobThreshold(),
+                    j);
+            }
+        }
+    }
+
+    // Verify that retained RO/RW protos preserve values and field presence
+    // after the configuration that returned them is destroyed.
+    Y_UNIT_TEST(ShouldKeepReturnedProtosAfterConfigDestruction)
+    {
+        TStorageServiceConfigPtr roProto;
+        TStorageServiceConfigPtr initialRwProto;
+        TStorageServiceConfigPtr rwProto;
+
+        // Retain the original protos and a replacement with an absent RO field.
+        {
+            TStorageProto initialProto;
+            initialProto.SetSchemeShardDir("/initial");
+            initialProto.SetWriteBlobThreshold(100);
+
+            TStorageConfig config(initialProto, nullptr);
+            roProto = config.GetRoStorageConfigProto();
+            initialRwProto = config.GetRwStorageConfigProto();
+
+            TStorageProto replacementProto;
+            replacementProto.SetWriteBlobThreshold(200);
+
+            config.SetRwStorageConfig(std::move(replacementProto));
+
+            rwProto = config.GetRwStorageConfigProto();
+        }
+
+        // Read both original versions and the replacement without their owner.
+        for (const auto& proto: {roProto, initialRwProto}) {
+            UNIT_ASSERT(proto->HasSchemeShardDir());
+            UNIT_ASSERT(proto->HasWriteBlobThreshold());
+
+            UNIT_ASSERT_VALUES_EQUAL("/initial", proto->GetSchemeShardDir());
+            UNIT_ASSERT_VALUES_EQUAL(100, proto->GetWriteBlobThreshold());
+        }
+
+        UNIT_ASSERT(!rwProto->HasSchemeShardDir());
+        UNIT_ASSERT(rwProto->HasWriteBlobThreshold());
+
+        UNIT_ASSERT_VALUES_EQUAL(200, rwProto->GetWriteBlobThreshold());
+    }
+
+    // Verify independent feature updates in the original configuration and
+    // copies.
+    Y_UNIT_TEST(ShouldReplaceFeaturesIndependentlyInCopies)
+    {
+        // Give the original and its copies the same initial feature rules.
+        TStorageConfig original({}, MakeRdmaFeaturesConfig("initial"));
+        TStorageConfig copy(original);
+        TStorageConfig copyWithNewProto(original, TStorageProto{});
+        UNIT_ASSERT_EQUAL(
+            original.GetFeaturesConfig(),
+            copy.GetFeaturesConfig());
+        UNIT_ASSERT_EQUAL(original.GetControls(), copy.GetControls());
+
+        // Replace the source rules without changing either copy.
+        original.SetFeaturesConfig(MakeRdmaFeaturesConfig("original"));
+        UNIT_ASSERT(original.IsUseRdmaFeatureEnabled({}, {}, "original"));
+        UNIT_ASSERT(copy.IsUseRdmaFeatureEnabled({}, {}, "initial"));
+        UNIT_ASSERT(
+            copyWithNewProto.IsUseRdmaFeatureEnabled({}, {}, "initial"));
+
+        // Replace a copy's rules without changing its source or sibling.
+        copy.SetFeaturesConfig(MakeRdmaFeaturesConfig("copy"));
+        UNIT_ASSERT(copy.IsUseRdmaFeatureEnabled({}, {}, "copy"));
+        UNIT_ASSERT(original.IsUseRdmaFeatureEnabled({}, {}, "original"));
+        UNIT_ASSERT(
+            copyWithNewProto.IsUseRdmaFeatureEnabled({}, {}, "initial"));
+    }
+
+    // Verify that RW updates preserve feature rules and feature updates
+    // preserve each instance's RO/RW values and complete protos.
+    Y_UNIT_TEST(ShouldUpdateFeaturesAndRwConfigIndependently)
+    {
+        // Create a configuration and a copy with the same initial values.
+        TStorageProto initialProto;
+        initialProto.SetSchemeShardDir("/initial");
+        initialProto.SetWriteBlobThreshold(100);
+
+        TStorageConfig initialConfig(
+            initialProto,
+            MakeRdmaFeaturesConfig("initial"));
+
+        TStorageConfig copiedConfig(initialConfig);
+
+        // Change RW values without clearing the existing feature rules.
+        TStorageProto updatedRwProto;
+        updatedRwProto.SetSchemeShardDir("/updated-rw");
+        updatedRwProto.SetWriteBlobThreshold(200);
+
+        initialConfig.SetRwStorageConfig(std::move(updatedRwProto));
+
+        for (const auto* config: {&initialConfig, &copiedConfig}) {
+            UNIT_ASSERT(config->IsUseRdmaFeatureEnabled({}, {}, "initial"));
+            UNIT_ASSERT(!config->IsUseRdmaFeatureEnabled({}, {}, "updated"));
+        }
+        const auto roProto = *initialConfig.GetRoStorageConfigProto();
+
+        const auto rwProto = *initialConfig.GetRwStorageConfigProto();
+
+        const auto copiedRoProto = *copiedConfig.GetRoStorageConfigProto();
+
+        const auto copiedRwProto = *copiedConfig.GetRwStorageConfigProto();
+
+        // Replace the copy's feature rules without changing RO/RW values.
+        copiedConfig.SetFeaturesConfig(MakeRdmaFeaturesConfig("updated"));
+
+        for (const auto* config: {&initialConfig, &copiedConfig}) {
+            UNIT_ASSERT_VALUES_EQUAL("/initial", config->GetSchemeShardDir());
+        }
+        UNIT_ASSERT(initialConfig.IsUseRdmaFeatureEnabled({}, {}, "initial"));
+        UNIT_ASSERT(!initialConfig.IsUseRdmaFeatureEnabled({}, {}, "updated"));
+        UNIT_ASSERT(copiedConfig.IsUseRdmaFeatureEnabled({}, {}, "updated"));
+        UNIT_ASSERT(!copiedConfig.IsUseRdmaFeatureEnabled({}, {}, "initial"));
+        UNIT_ASSERT_VALUES_EQUAL(200, initialConfig.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(100, copiedConfig.GetWriteBlobThreshold());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            roProto.SerializeAsString(),
+            initialConfig.GetRoStorageConfigProto()->SerializeAsString());
+        UNIT_ASSERT_VALUES_EQUAL(
+            rwProto.SerializeAsString(),
+            initialConfig.GetRwStorageConfigProto()->SerializeAsString());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            copiedRoProto.SerializeAsString(),
+            copiedConfig.GetRoStorageConfigProto()->SerializeAsString());
+        UNIT_ASSERT_VALUES_EQUAL(
+            copiedRwProto.SerializeAsString(),
+            copiedConfig.GetRwStorageConfigProto()->SerializeAsString());
+    }
+
+    // Verify that consistent configurations remain unchanged after updates.
+    Y_UNIT_TEST(ShouldRetainConsistentConfigAcrossUpdates)
+    {
+        // Retain the initial consistent configuration.
+        TStorageProto initial;
+        initial.SetSchemeShardDir("/initial");
+        initial.SetWriteBlobThreshold(100);
+        TStorageConfig config(initial, MakeRdmaFeaturesConfig("initial"));
+        const auto first = config.GetConsistentConfig();
+        UNIT_ASSERT(first);
+        UNIT_ASSERT_EQUAL(first, config.GetConsistentConfig());
+        UNIT_ASSERT_EQUAL(first, first->GetConsistentConfig());
+        UNIT_ASSERT_EQUAL(config.GetControls(), first->GetControls());
+
+        // Publish both new parts while keeping construction-time RO values.
+        TStorageProto update;
+        update.SetSchemeShardDir("/ignored");
+        update.SetWriteBlobThreshold(200);
+        config.SetRwStorageAndFeaturesConfig(
+            std::move(update),
+            MakeRdmaFeaturesConfig("updated"));
+        const auto second = config.GetConsistentConfig();
+        UNIT_ASSERT(second != first);
+        UNIT_ASSERT_EQUAL(second, config.GetConsistentConfig());
+        UNIT_ASSERT_VALUES_EQUAL("/initial", second->GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL(200, second->GetWriteBlobThreshold());
+        UNIT_ASSERT(second->IsUseRdmaFeatureEnabled({}, {}, "updated"));
+        UNIT_ASSERT_VALUES_EQUAL(100, first->GetWriteBlobThreshold());
+        UNIT_ASSERT(first->IsUseRdmaFeatureEnabled({}, {}, "initial"));
+
+        // Keep the consistent configuration unchanged when a copy is updated.
+        TStorageConfig copy(*first);
+        copy.SetFeaturesConfig(MakeRdmaFeaturesConfig("copy"));
+        UNIT_ASSERT(first->IsUseRdmaFeatureEnabled({}, {}, "initial"));
+        UNIT_ASSERT(copy.IsUseRdmaFeatureEnabled({}, {}, "copy"));
+    }
+
+    // Verify RO/RW composition and field presence after updates.
+    // Check that previously returned protos remain unchanged.
+    Y_UNIT_TEST(ShouldPrepareCurrentStorageConfigProto)
+    {
+        // Give the initial proto both RO and RW fields.
+        TStorageProto initial;
+        initial.SetSchemeShardDir("/initial");
+        initial.SetWriteBlobThreshold(100);
+        initial.SetHiveLockExpireTimeout(123);
+        TStorageConfig config(initial, MakeRdmaFeaturesConfig("initial"));
+        const auto first = config.GetStorageConfigProto();
+
+        // Ignore incoming RO, preserve explicit zero and clear absent RW.
+        TStorageProto update;
+        update.SetSchemeShardDir("/ignored");
+        update.SetWriteBlobThreshold(0);
+        config.SetRwStorageConfig(update);
+        const auto second = config.GetStorageConfigProto();
+        UNIT_ASSERT_VALUES_EQUAL("/initial", second->GetSchemeShardDir());
+        UNIT_ASSERT(second->HasWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(0, second->GetWriteBlobThreshold());
+        UNIT_ASSERT(!second->HasHiveLockExpireTimeout());
+        UNIT_ASSERT_VALUES_EQUAL(100, first->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(123, first->GetHiveLockExpireTimeout());
+
+        // Reuse the Storage proto when only Features change.
+        config.SetFeaturesConfig(MakeRdmaFeaturesConfig("updated"));
+        UNIT_ASSERT_EQUAL(second, config.GetStorageConfigProto());
+        const auto consistent = config.GetConsistentConfig();
+        UNIT_ASSERT_VALUES_EQUAL(0, consistent->GetWriteBlobThreshold());
+        UNIT_ASSERT(consistent->IsUseRdmaFeatureEnabled({}, {}, "updated"));
+        UNIT_ASSERT_EQUAL(second, consistent->GetStorageConfigProto());
+
+        // Check that later input changes do not affect the configuration.
+        update.SetWriteBlobThreshold(300);
+        UNIT_ASSERT_VALUES_EQUAL(0, config.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(0, second->GetWriteBlobThreshold());
+    }
+
+    // Verify that a consistent configuration remains usable after its source
+    // TStorageConfig is destroyed. Check that releasing the last shared pointer
+    // destroys the consistent configuration (no self-reference).
+    Y_UNIT_TEST(ShouldReleaseConsistentConfigWithItsLastOwner)
+    {
+        TStorageConfigPtr retained;
+        std::weak_ptr<const TStorageConfig> weak;
+
+        // Keep a consistent configuration after destroying its live source.
+        {
+            TStorageProto proto;
+            proto.SetWriteBlobThreshold(100);
+            TStorageConfig config(proto, nullptr);
+            retained = config.GetConsistentConfig();
+            weak = retained;
+        }
+        UNIT_ASSERT_VALUES_EQUAL(100, retained->GetWriteBlobThreshold());
+        UNIT_ASSERT_EQUAL(retained, retained->GetConsistentConfig());
+
+        // Release the last reference and check that the configuration is freed.
+        retained.reset();
+        UNIT_ASSERT(weak.expired());
     }
 
     // Check changed and unchanged ui32 defaults, including an explicit zero.
@@ -573,113 +1218,84 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT(config->GetHiveProxyFallbackMode());
     }
 
-    // Check that controls created by a config can be reused with other protos,
-    // while Restore exposes each config's own raw value.
-    Y_UNIT_TEST(ShouldReuseAutomaticallyCreatedControlsViaIcb)
+    // Verify that shared ICB overrides affect all configurations and resetting
+    // them exposes each configuration's own raw values.
+    Y_UNIT_TEST(ShouldShareIcbOverridesAndReadOwnRawValuesAfterReset)
     {
-        // Verify that ICB overrides all configurations when one configuration
-        // default equals the ICB value and the other two defaults differ.
-        NProto::TStorageServiceConfig firstProto;
-        firstProto.SetWriteBlobThreshold(100);
-        auto first = std::make_shared<TStorageConfig>(
-            firstProto,
-            std::make_shared<NFeatures::TFeaturesConfig>());
-        auto controls = first->GetControls();
-        UNIT_ASSERT(controls);
+        const TStorageConfig defaults({}, nullptr);
 
-        NProto::TStorageServiceConfig secondProto;
-        secondProto.SetWriteBlobThreshold(200);
-        auto second = std::make_shared<TStorageConfig>(
-            secondProto,
-            std::make_shared<NFeatures::TFeaturesConfig>(),
-            controls);
-        UNIT_ASSERT(second->GetControls() == controls);
+        for (const bool useExplicitControls: {false, true}) {
+            // Register supplied controls before construction, or reuse controls
+            // created from the first configuration's initial values.
+            TStorageProto firstProto;
+            firstProto.SetWriteBlobThreshold(100);
 
-        NProto::TStorageServiceConfig thirdProto;
-        thirdProto.SetWriteBlobThreshold(300);
-        auto third = std::make_shared<TStorageConfig>(
-            thirdProto,
-            std::make_shared<NFeatures::TFeaturesConfig>(),
-            controls);
-        UNIT_ASSERT(third->GetControls() == controls);
+            NKikimr::TControlBoard board;
 
-        NKikimr::TControlBoard controlBoard;
-        controls->Register(controlBoard);
-        second->GetControls()->Register(controlBoard);
-        third->GetControls()->Register(controlBoard);
+            auto controls = useExplicitControls
+                                ? std::make_shared<TStorageConfigControls>()
+                                : nullptr;
 
-        TAtomic previousValue = {};
-        UNIT_ASSERT(!controlBoard.SetValue(
-            "BlockStore_WriteBlobThreshold",
-            200,
-            previousValue));
-        UNIT_ASSERT_VALUES_EQUAL(100, AtomicGet(previousValue));
-        UNIT_ASSERT_VALUES_EQUAL(200, first->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, second->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, third->GetWriteBlobThreshold());
+            if (controls) {
+                controls->Register(board);
+                controls->Register(board);
+            }
+            const TStorageConfig first =
+                useExplicitControls
+                    ? TStorageConfig(firstProto, nullptr, controls)
+                    : TStorageConfig(firstProto, nullptr);
+            controls = first.GetControls();
 
-        controlBoard.RestoreDefault("BlockStore_WriteBlobThreshold");
-        UNIT_ASSERT_VALUES_EQUAL(100, first->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, second->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(300, third->GetWriteBlobThreshold());
-    }
+            TStorageProto secondProto;
+            secondProto.SetWriteBlobThreshold(200);
 
-    // Check explicit control sharing and per-config raw fallback after Restore.
-    Y_UNIT_TEST(ShouldSetAndRestoreSharedControlsViaIcb)
-    {
-        // Verify that ICB overrides all configurations when one configuration
-        // default equals the ICB value and the other two defaults differ.
-        auto controls = std::make_shared<TStorageConfigControls>();
-        UNIT_ASSERT(!controls->GetOverrideInfo("WriteBlobThreshold"));
+            const TStorageConfig second(secondProto, nullptr, controls);
 
-        NKikimr::TControlBoard controlBoard;
-        controls->Register(controlBoard);
-        controls->Register(controlBoard);
+            TStorageProto thirdProto;
+            thirdProto.SetWriteBlobThreshold(300);
 
-        NProto::TStorageServiceConfig firstProto;
-        firstProto.SetWriteBlobThreshold(100);
-        auto first = std::make_shared<TStorageConfig>(
-            firstProto,
-            std::make_shared<NFeatures::TFeaturesConfig>(),
-            controls);
-        UNIT_ASSERT(first->GetControls() == controls);
+            const TStorageConfig third(thirdProto, nullptr, controls);
 
-        NProto::TStorageServiceConfig secondProto;
-        secondProto.SetWriteBlobThreshold(200);
-        auto second = std::make_shared<TStorageConfig>(
-            secondProto,
-            std::make_shared<NFeatures::TFeaturesConfig>(),
-            controls);
-        UNIT_ASSERT(second->GetControls() == controls);
+            UNIT_ASSERT(second.GetControls() == controls);
+            UNIT_ASSERT(third.GetControls() == controls);
 
-        NProto::TStorageServiceConfig thirdProto;
-        thirdProto.SetWriteBlobThreshold(300);
-        auto third = std::make_shared<TStorageConfig>(
-            thirdProto,
-            std::make_shared<NFeatures::TFeaturesConfig>(),
-            controls);
-        UNIT_ASSERT(third->GetControls() == controls);
+            UNIT_ASSERT(!controls->GetOverrideInfo("WriteBlobThreshold"));
 
-        UNIT_ASSERT_VALUES_EQUAL(100, first->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, second->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(300, third->GetWriteBlobThreshold());
+            UNIT_ASSERT_VALUES_EQUAL(100, first.GetWriteBlobThreshold());
+            UNIT_ASSERT_VALUES_EQUAL(200, second.GetWriteBlobThreshold());
+            UNIT_ASSERT_VALUES_EQUAL(300, third.GetWriteBlobThreshold());
 
-        TAtomic previousValue = {};
-        UNIT_ASSERT(!controlBoard.SetValue(
-            "BlockStore_WriteBlobThreshold",
-            200,
-            previousValue));
+            // Keep registration idempotent and apply an override equal to one
+            // instance's raw value while the other two raw values differ.
+            controls->Register(board);
+            second.GetControls()->Register(board);
+            third.GetControls()->Register(board);
 
-        AssertOverrideValue(*controls, "WriteBlobThreshold", 200);
-        UNIT_ASSERT_VALUES_EQUAL(200, first->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, second->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, third->GetWriteBlobThreshold());
+            TAtomic previousValue = {};
+            UNIT_ASSERT(!board.SetValue(
+                "BlockStore_WriteBlobThreshold",
+                200,
+                previousValue));
 
-        controlBoard.RestoreDefault("BlockStore_WriteBlobThreshold");
-        UNIT_ASSERT(!controls->GetOverrideInfo("WriteBlobThreshold"));
-        UNIT_ASSERT_VALUES_EQUAL(100, first->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, second->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(300, third->GetWriteBlobThreshold());
+            UNIT_ASSERT_VALUES_EQUAL(
+                useExplicitControls ? defaults.GetWriteBlobThreshold() : 100,
+                AtomicGet(previousValue));
+            AssertOverrideValue(*controls, "WriteBlobThreshold", 200);
+
+            for (const auto* config: {&first, &second, &third}) {
+                UNIT_ASSERT_VALUES_EQUAL(200, config->GetWriteBlobThreshold());
+            }
+
+            // Read the unchanged per-instance raw values after the shared
+            // reset.
+            board.RestoreDefault("BlockStore_WriteBlobThreshold");
+
+            UNIT_ASSERT(!controls->GetOverrideInfo("WriteBlobThreshold"));
+
+            UNIT_ASSERT_VALUES_EQUAL(100, first.GetWriteBlobThreshold());
+            UNIT_ASSERT_VALUES_EQUAL(200, second.GetWriteBlobThreshold());
+            UNIT_ASSERT_VALUES_EQUAL(300, third.GetWriteBlobThreshold());
+        }
     }
 
     // Check that concurrent registration of the same controls is idempotent.
@@ -714,161 +1330,227 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         AssertOverrideValue(*controls, "WriteBlobThreshold", 100);
     }
 
-    // Check that copies keep live controls and independent raw protos after
-    // destroying the original config, with explicit or automatic controls.
-    Y_UNIT_TEST(ShouldCopyConfigAndShareControlsViaIcb)
+    // Verify that both copying constructors retain Features and ICB controls
+    // after the original configuration and external configuration owners are
+    // gone.
+    Y_UNIT_TEST(ShouldKeepFeaturesAndControlsAfterOriginalConfigDestruction)
     {
-        const auto test = [](TStorageConfigControlsPtr controls) {
-            NProto::TStorageServiceConfig proto;
-            proto.SetWriteBlobThreshold(100);
-            proto.SetVolumePreemptionType(NProto::PREEMPTION_NONE);
+        for (const bool useExplicitControls: {false, true}) {
+            for (const bool useReplacementProto: {false, true}) {
+                const TString caseName =
+                    TString(
+                        useReplacementProto ? "(other, proto)" : "(other)") +
+                    (useExplicitControls ? ", supplied ICB"
+                                         : ", automatic ICB");
 
-            NKikimr::TControlBoard controlBoard;
-            TStorageConfigPtr copy;
-            {
-                auto source = std::make_shared<TStorageConfig>(
-                    proto,
-                    std::make_shared<NFeatures::TFeaturesConfig>(),
-                    controls);
-                controls = source->GetControls();
-                controls->Register(controlBoard);
+                NKikimr::TControlBoard board;
+                TStorageConfigMutablePtr copiedConfig;
+                const ui32 expectedRawValue = useReplacementProto ? 150 : 100;
 
+                // Construct a copy under an active override, with every owner
+                // except the copy confined to this scope.
+                {
+                    TStorageProto initialProto;
+                    initialProto.SetWriteBlobThreshold(100);
+                    initialProto.SetVolumePreemptionType(
+                        NProto::PREEMPTION_NONE);
+
+                    auto controls =
+                        useExplicitControls
+                            ? std::make_shared<TStorageConfigControls>()
+                            : nullptr;
+
+                    TStorageConfig originalConfig =
+                        useExplicitControls
+                            ? TStorageConfig(
+                                  initialProto,
+                                  MakeRdmaFeaturesConfig("initial"),
+                                  std::move(controls))
+                            : TStorageConfig(
+                                  initialProto,
+                                  MakeRdmaFeaturesConfig("initial"));
+                    originalConfig.GetControls()->Register(board);
+
+                    TAtomic previousValue = {};
+                    UNIT_ASSERT(!board.SetValue(
+                        "BlockStore_WriteBlobThreshold",
+                        200,
+                        previousValue));
+
+                    if (useReplacementProto) {
+                        auto replacementProto = initialProto;
+                        replacementProto.SetWriteBlobThreshold(
+                            expectedRawValue);
+                        copiedConfig = std::make_shared<TStorageConfig>(
+                            originalConfig,
+                            std::move(replacementProto));
+                    } else {
+                        copiedConfig =
+                            std::make_shared<TStorageConfig>(originalConfig);
+                    }
+                    UNIT_ASSERT_C(
+                        copiedConfig->GetControls() ==
+                            originalConfig.GetControls(),
+                        caseName);
+                    UNIT_ASSERT_VALUES_EQUAL_C(
+                        200,
+                        copiedConfig->GetWriteBlobThreshold(),
+                        caseName);
+
+                    UNIT_ASSERT_VALUES_EQUAL_C(
+                        expectedRawValue,
+                        copiedConfig->GetRwStorageConfigProto()
+                            ->GetWriteBlobThreshold(),
+                        caseName);
+
+                    UNIT_ASSERT(
+                        copiedConfig->GetVolumePreemptionType() ==
+                        NProto::PREEMPTION_NONE);
+                }
+
+                // Observe a later ICB write through either kind of surviving
+                // copy, without an external owner keeping its controls alive.
                 TAtomic previousValue = {};
-                UNIT_ASSERT(!controlBoard.SetValue(
+                UNIT_ASSERT(!board.SetValue(
                     "BlockStore_WriteBlobThreshold",
-                    200,
+                    300,
                     previousValue));
 
-                copy = std::make_shared<TStorageConfig>(*source);
-                UNIT_ASSERT_VALUES_EQUAL(200, copy->GetWriteBlobThreshold());
-                UNIT_ASSERT(copy->GetControls() == controls);
+                UNIT_ASSERT_VALUES_EQUAL(200, AtomicGet(previousValue));
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    300,
+                    copiedConfig->GetWriteBlobThreshold(),
+                    caseName);
+
+                UNIT_ASSERT_C(
+                    copiedConfig->IsUseRdmaFeatureEnabled({}, {}, "initial"),
+                    caseName);
+
+                // Replace retained Features, then reset ICB so getters read the
+                // copy's raw value, which differs for the two constructors.
+                copiedConfig->SetFeaturesConfig(
+                    MakeRdmaFeaturesConfig("updated"));
 
                 UNIT_ASSERT(
-                    copy->GetVolumePreemptionType() == NProto::PREEMPTION_NONE);
+                    copiedConfig->IsUseRdmaFeatureEnabled({}, {}, "updated"));
+                UNIT_ASSERT(
+                    !copiedConfig->IsUseRdmaFeatureEnabled({}, {}, "initial"));
+                board.RestoreDefault("BlockStore_WriteBlobThreshold");
+
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    expectedRawValue,
+                    copiedConfig->GetWriteBlobThreshold(),
+                    caseName);
             }
-
-            TAtomic previousValue = {};
-            UNIT_ASSERT(!controlBoard.SetValue(
-                "BlockStore_WriteBlobThreshold",
-                300,
-                previousValue));
-            UNIT_ASSERT_VALUES_EQUAL(200, AtomicGet(previousValue));
-            UNIT_ASSERT_VALUES_EQUAL(300, copy->GetWriteBlobThreshold());
-
-            controlBoard.RestoreDefault("BlockStore_WriteBlobThreshold");
-            UNIT_ASSERT_VALUES_EQUAL(100, copy->GetWriteBlobThreshold());
-        };
-
-        test(std::make_shared<TStorageConfigControls>());
-        test(nullptr);
+        }
     }
 
-    // Check that patching a config with automatically created controls keeps
-    // live ICB overrides and restores patched raw values.
-    Y_UNIT_TEST(ShouldMergeAutomaticallyCreatedControlsViaIcb)
+    // Verify that explicit ICB default updates use the current RW proto and
+    // compiled defaults for absent fields, while RW replacement alone does not.
+    Y_UNIT_TEST(ShouldUpdateIcbDefaultsFromCurrentRwProto)
     {
-        NProto::TStorageServiceConfig globalConfigProto;
-        globalConfigProto.SetMaxMigrationIoDepth(4);
-        auto globalConfig = std::make_shared<const TStorageConfig>(
-            globalConfigProto,
-            std::make_shared<NFeatures::TFeaturesConfig>());
+        // Observe native defaults while two configurations share the controls.
+        TStorageProto initialProto;
+        initialProto.SetSchemeShardDir("/initial");
+        initialProto.SetWriteBlobThreshold(100);
 
-        NKikimr::TControlBoard controlBoard;
-        globalConfig->GetControls()->Register(controlBoard);
+        TStorageConfig config(initialProto, nullptr);
+
+        const TStorageConfig copiedConfig(config);
+
+        const TStorageConfig defaults({}, nullptr);
+
+        NKikimr::TControlBoard board;
+        config.GetControls()->Register(board);
+
+        NKikimr::TControlWrapper threshold;
+        UNIT_ASSERT(!board.RegisterSharedControl(
+            threshold,
+            "BlockStore_WriteBlobThreshold"));
 
         TAtomic previousValue = {};
-        UNIT_ASSERT(!controlBoard.SetValue(
-            "BlockStore_MaxMigrationIoDepth",
-            8,
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_WriteBlobThreshold",
+            300,
             previousValue));
 
-        // Keep ICB above the patch without copying the override into its proto.
-        NProto::TStorageServiceConfig patch;
-        patch.SetMaxMigrationIoDepth(1);
-        auto config = TStorageConfig::Merge(globalConfig, patch);
+        // Replace RW data without changing the existing ICB default or
+        // override.
+        TStorageProto updatedRwProto;
+        updatedRwProto.SetSchemeShardDir("/updated-rw");
+        updatedRwProto.SetWriteBlobThreshold(200);
 
-        UNIT_ASSERT_UNEQUAL(config, globalConfig);
-        UNIT_ASSERT(config->GetControls());
+        config.SetRwStorageConfig(std::move(updatedRwProto));
+
+        UNIT_ASSERT_VALUES_EQUAL(100, threshold.GetDefault());
+
+        AssertOverrideValue(*config.GetControls(), "WriteBlobThreshold", 300);
+        UNIT_ASSERT_VALUES_EQUAL(300, config.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(300, copiedConfig.GetWriteBlobThreshold());
+
+        // Update the shared default from RW while preserving RO and copied raw
+        // values; using the construction-time RO proto would yield 100 instead.
+        config.UpdateControlsDefaults();
+
+        UNIT_ASSERT_VALUES_EQUAL(200, threshold.GetDefault());
+
         UNIT_ASSERT(
-            config->GetControls() == globalConfig->GetControls());
-        UNIT_ASSERT_VALUES_EQUAL(8, config->GetMaxMigrationIoDepth());
-        UNIT_ASSERT_VALUES_EQUAL(
-            8,
-            config->GetEffectiveStorageConfigProto().GetMaxMigrationIoDepth());
+            !config.GetControls()->GetOverrideInfo("WriteBlobThreshold"));
 
-        // Observe later operator writes through both configurations.
-        UNIT_ASSERT(!controlBoard.SetValue(
-            "BlockStore_MaxMigrationIoDepth",
-            16,
+        UNIT_ASSERT_VALUES_EQUAL(200, config.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(100, copiedConfig.GetWriteBlobThreshold());
+
+        UNIT_ASSERT_VALUES_EQUAL("/initial", config.GetSchemeShardDir());
+
+        // Remove the RW field and recover its compiled ICB default explicitly.
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_WriteBlobThreshold",
+            400,
             previousValue));
-        UNIT_ASSERT_VALUES_EQUAL(16, globalConfig->GetMaxMigrationIoDepth());
-        UNIT_ASSERT_VALUES_EQUAL(16, config->GetMaxMigrationIoDepth());
 
-        // Restore each configuration's own raw value.
-        controlBoard.RestoreDefault("BlockStore_MaxMigrationIoDepth");
-        UNIT_ASSERT_VALUES_EQUAL(4, globalConfig->GetMaxMigrationIoDepth());
-        UNIT_ASSERT_VALUES_EQUAL(1, config->GetMaxMigrationIoDepth());
+        config.SetRwStorageConfig({});
+
+        UNIT_ASSERT_VALUES_EQUAL(200, threshold.GetDefault());
+
+        AssertOverrideValue(*config.GetControls(), "WriteBlobThreshold", 400);
+
+        config.UpdateControlsDefaults();
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            defaults.GetWriteBlobThreshold(),
+            threshold.GetDefault());
+
+        UNIT_ASSERT(
+            !config.GetControls()->GetOverrideInfo("WriteBlobThreshold"));
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            defaults.GetWriteBlobThreshold(),
+            config.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(100, copiedConfig.GetWriteBlobThreshold());
     }
 
-    // Check that Merge retains supplied controls and applies ICB above a patch.
-    Y_UNIT_TEST(ShouldMergeSuppliedControlsViaIcb)
-    {
-        auto controls = std::make_shared<TStorageConfigControls>();
-        NKikimr::TControlBoard controlBoard;
-        controls->Register(controlBoard);
-
-        NProto::TStorageServiceConfig globalConfigProto;
-        globalConfigProto.SetMaxMigrationIoDepth(4);
-        auto globalConfig = std::make_shared<TStorageConfig>(
-            globalConfigProto,
-            std::make_shared<NFeatures::TFeaturesConfig>(),
-            controls);
-
-        TAtomic previousValue = {};
-        UNIT_ASSERT(!controlBoard.SetValue(
-            "BlockStore_MaxMigrationIoDepth",
-            8,
-            previousValue));
-
-        NProto::TStorageServiceConfig patch;
-        patch.SetMaxMigrationIoDepth(1);
-        auto config = TStorageConfig::Merge(globalConfig, patch);
-
-        UNIT_ASSERT_UNEQUAL(config, globalConfig);
-        UNIT_ASSERT(config->GetControls() == controls);
-        UNIT_ASSERT_VALUES_EQUAL(8, config->GetMaxMigrationIoDepth());
-        UNIT_ASSERT_VALUES_EQUAL(
-            8,
-            config->GetEffectiveStorageConfigProto().GetMaxMigrationIoDepth());
-
-        UNIT_ASSERT(!controlBoard.SetValue(
-            "BlockStore_MaxMigrationIoDepth",
-            16,
-            previousValue));
-        UNIT_ASSERT_VALUES_EQUAL(16, globalConfig->GetMaxMigrationIoDepth());
-        UNIT_ASSERT_VALUES_EQUAL(16, config->GetMaxMigrationIoDepth());
-
-        controlBoard.RestoreDefault("BlockStore_MaxMigrationIoDepth");
-        UNIT_ASSERT_VALUES_EQUAL(4, globalConfig->GetMaxMigrationIoDepth());
-        UNIT_ASSERT_VALUES_EQUAL(1, config->GetMaxMigrationIoDepth());
-        UNIT_ASSERT_VALUES_EQUAL(
-            1,
-            config->GetEffectiveStorageConfigProto().GetMaxMigrationIoDepth());
-    }
-
+    // Check that patches use current RW values and construction-time RO values.
     Y_UNIT_TEST(ShouldOverrideConfigFields)
     {
+        // Start with distinct RO and RW fields.
         NProto::TStorageServiceConfig globalConfigProto;
+        globalConfigProto.SetSchemeShardDir("/initial");
         globalConfigProto.SetMaxMigrationBandwidth(100);
         globalConfigProto.SetMaxMigrationIoDepth(4);
 
-        NProto::TStorageServiceConfig patch;
-        patch.SetMaxMigrationBandwidth(400);
-
         auto globalConfig = std::make_shared<TStorageConfig>(
             globalConfigProto,
             std::make_shared<NFeatures::TFeaturesConfig>());
 
+        // Ignore an incoming RO change while accepting the new RW value.
+        auto updatedRwProto = globalConfigProto;
+        updatedRwProto.SetSchemeShardDir("/ignored");
+        updatedRwProto.SetMaxMigrationIoDepth(8);
+        globalConfig->SetRwStorageConfig(updatedRwProto);
+
+        // Override one RW field without changing the other current values.
+        NProto::TStorageServiceConfig patch;
+        patch.SetMaxMigrationBandwidth(400);
         auto config = TStorageConfig::Merge(globalConfig, patch);
         UNIT_ASSERT_UNEQUAL(config, globalConfig);
 
@@ -877,10 +1559,10 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
             config->GetMaxMigrationBandwidth());
 
         UNIT_ASSERT_VALUES_EQUAL(
-            globalConfigProto.GetMaxMigrationIoDepth(),
+            updatedRwProto.GetMaxMigrationIoDepth(),
             config->GetMaxMigrationIoDepth());
 
-        UNIT_ASSERT_VALUES_EQUAL("/Root", config->GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL("/initial", config->GetSchemeShardDir());
     }
 
     Y_UNIT_TEST(ShouldIgnoreEmptyPatch)
@@ -904,280 +1586,366 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT_VALUES_EQUAL("/Root", config->GetSchemeShardDir());
     }
 
-    Y_UNIT_TEST(ShouldOverrideConfigsViaImmediateControlBoard)
+    // Verify that effective proto copies contain current ICB overrides over RW
+    // fields without modifying stored RO/RW protos or adding compiled defaults.
+    Y_UNIT_TEST(ShouldReturnCurrentProtoWithIcbOverridesApplied)
     {
-        const auto defaultConfig = std::make_shared<TStorageConfig>(
-            NProto::TStorageServiceConfig{},
-            std::make_shared<NFeatures::TFeaturesConfig>());
+        // Keep different RO fields and raw RW values in the two stored protos.
+        TStorageProto initialProto;
+        initialProto.SetSchemeShardDir("/initial");
+        initialProto.SetMaxMigrationBandwidth(100);
+        initialProto.SetMaxMigrationIoDepth(4);
 
-        NKikimr::TControlBoard controlBoard;
+        TStorageConfig config(initialProto, nullptr);
 
-        const NProto::TStorageServiceConfig globalConfigProto = [] {;
-            NProto::TStorageServiceConfig proto;
-            proto.SetMaxMigrationBandwidth(100);
-            proto.SetMaxMigrationIoDepth(4);
-            return proto;
-        } ();
+        auto updatedRwProto = initialProto;
+        updatedRwProto.SetSchemeShardDir("/updated-rw");
+        updatedRwProto.SetMaxMigrationIoDepth(1);
+        updatedRwProto.SetExpectedDiskAgentSize(100);
 
-        auto globalConfig = std::make_shared<TStorageConfig>(
-            globalConfigProto,
-            std::make_shared<NFeatures::TFeaturesConfig>());
+        config.SetRwStorageConfig(std::move(updatedRwProto));
 
-        globalConfig->GetControls()->Register(controlBoard);
+        const auto roProto = *config.GetRoStorageConfigProto();
+
+        const auto rwProto = *config.GetRwStorageConfigProto();
+
+        NKikimr::TControlBoard board;
+        config.GetControls()->Register(board);
+
+        // Override two present fields and one absent duration field.
+        TAtomic previousValue = {};
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_MaxMigrationBandwidth",
+            400,
+            previousValue));
+
+        UNIT_ASSERT_VALUES_EQUAL(100, AtomicGet(previousValue));
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_MaxMigrationIoDepth",
+            8,
+            previousValue));
+
+        UNIT_ASSERT_VALUES_EQUAL(4, AtomicGet(previousValue));
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_HiveLockExpireTimeout",
+            1234,
+            previousValue));
+
+        const auto effectiveProto = config.GetEffectiveStorageConfigProto();
+
+        // Keep effective RO fields consistent with the RO getters.
+        UNIT_ASSERT_VALUES_EQUAL("/initial", config.GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "/initial",
+            effectiveProto.GetSchemeShardDir());
 
         UNIT_ASSERT_VALUES_EQUAL(
-            globalConfigProto.GetMaxMigrationBandwidth(),
-            globalConfig->GetMaxMigrationBandwidth());
-
-        UNIT_ASSERT_VALUES_EQUAL(
-            globalConfigProto.GetMaxMigrationIoDepth(),
-            globalConfig->GetMaxMigrationIoDepth());
-
-        UNIT_ASSERT_VALUES_EQUAL(
-            defaultConfig->GetExpectedDiskAgentSize(),
-            globalConfig->GetExpectedDiskAgentSize());
-
-        UNIT_ASSERT_VALUES_EQUAL(
-            defaultConfig->GetSchemeShardDir(),
-            globalConfig->GetSchemeShardDir());
-
-        // override MaxMigrationBandwidth via ICB
-
-        const ui32 maxMigrationBandwidthICB = 400;
-
-        {
-            TAtomic prevValue = {};
-            UNIT_ASSERT(!controlBoard.SetValue(
-                "BlockStore_MaxMigrationBandwidth",
-                maxMigrationBandwidthICB,
-                prevValue));
-
-            UNIT_ASSERT_VALUES_EQUAL(
-                globalConfigProto.GetMaxMigrationBandwidth(),
-                AtomicGet(prevValue));
-        }
-
-        UNIT_ASSERT_VALUES_EQUAL(
-            maxMigrationBandwidthICB,
-            globalConfig->GetMaxMigrationBandwidth());
-
-        // override MaxMigrationIoDepth via ICB
-
-        const ui32 maxMigrationIoDepthICB = 8;
-
-        {
-            TAtomic prevValue = {};
-            UNIT_ASSERT(!controlBoard.SetValue(
-                "BlockStore_MaxMigrationIoDepth",
-                maxMigrationIoDepthICB,
-                prevValue));
-
-            UNIT_ASSERT_VALUES_EQUAL(
-                globalConfigProto.GetMaxMigrationIoDepth(),
-                AtomicGet(prevValue));
-        }
-
-        UNIT_ASSERT_VALUES_EQUAL(
-            maxMigrationIoDepthICB,
-            globalConfig->GetMaxMigrationIoDepth());
-
-        const auto effectiveProto =
-            globalConfig->GetEffectiveStorageConfigProto();
-        UNIT_ASSERT_VALUES_EQUAL(
-            maxMigrationBandwidthICB,
+            400,
             effectiveProto.GetMaxMigrationBandwidth());
+        UNIT_ASSERT_VALUES_EQUAL(8, effectiveProto.GetMaxMigrationIoDepth());
         UNIT_ASSERT_VALUES_EQUAL(
-            maxMigrationIoDepthICB,
-            effectiveProto.GetMaxMigrationIoDepth());
+            100,
+            effectiveProto.GetExpectedDiskAgentSize());
+        UNIT_ASSERT_VALUES_EQUAL(100, config.GetExpectedDiskAgentSize());
 
-        // Apply a patch with new MaxMigrationIoDepth & ExpectedDiskAgentSize
+        UNIT_ASSERT(effectiveProto.HasHiveLockExpireTimeout());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1234,
+            effectiveProto.GetHiveLockExpireTimeout());
 
-        const ui32 maxMigrationIoDepthPatch = 1;
-        const ui32 expectedDiskAgentSizePatch = 100;
-
-        NProto::TStorageServiceConfig patch;
-        patch.SetMaxMigrationIoDepth(maxMigrationIoDepthPatch);
-        patch.SetExpectedDiskAgentSize(expectedDiskAgentSizePatch);
-
-        auto config = TStorageConfig::Merge(globalConfig, patch);
-        UNIT_ASSERT_UNEQUAL(globalConfig, config);
+        UNIT_ASSERT(!effectiveProto.HasFlushThresholdHDD());
 
         UNIT_ASSERT_VALUES_EQUAL(
-            maxMigrationBandwidthICB,
-            config->GetMaxMigrationBandwidth());
+            roProto.SerializeAsString(),
+            config.GetRoStorageConfigProto()->SerializeAsString());
 
         UNIT_ASSERT_VALUES_EQUAL(
-            maxMigrationIoDepthICB,
-            config->GetMaxMigrationIoDepth());
+            rwProto.SerializeAsString(),
+            config.GetRwStorageConfigProto()->SerializeAsString());
 
-        UNIT_ASSERT_VALUES_EQUAL(
-            expectedDiskAgentSizePatch,
-            config->GetExpectedDiskAgentSize());
+        // Restore current raw values, including construction-time RO fields.
+        board.RestoreDefaults();
 
+        const auto restoredProto = config.GetEffectiveStorageConfigProto();
+        UNIT_ASSERT_VALUES_EQUAL(100, restoredProto.GetMaxMigrationBandwidth());
+        UNIT_ASSERT_VALUES_EQUAL(1, restoredProto.GetMaxMigrationIoDepth());
+
+        UNIT_ASSERT(!restoredProto.HasHiveLockExpireTimeout());
+
+        auto expectedProto = initialProto;
+        expectedProto.SetMaxMigrationIoDepth(1);
+        expectedProto.SetExpectedDiskAgentSize(100);
         UNIT_ASSERT_VALUES_EQUAL(
-            defaultConfig->GetSchemeShardDir(),
-            config->GetSchemeShardDir());
+            expectedProto.SerializeAsString(),
+            restoredProto.SerializeAsString());
     }
 
-    Y_UNIT_TEST(ShouldOverrideConfigsViaImmediateControlBoard2)
+    // Verify that ICB overrides take priority over both explicitly configured
+    // RW fields and compiled defaults of absent RW fields.
+    Y_UNIT_TEST(ShouldApplyIcbOverridesToProtoValuesAndCompiledDefaults)
     {
-        // Check for simple overrides.
-        {
-            NProto::TStorageServiceConfig overriddenProto = []
-            {
-                NProto::TStorageServiceConfig proto;
-                proto.SetMaxMigrationBandwidth(400);
-                proto.SetDefaultTabletVersion(1);
-                return proto;
-            }();
-            const auto overriddenConfig = std::make_shared<TStorageConfig>(
-                std::move(overriddenProto),
-                std::make_shared<NFeatures::TFeaturesConfig>());
+        // Read configured values and absent-field defaults before registration.
+        TStorageProto proto;
+        proto.SetMaxMigrationBandwidth(400);
+        proto.SetDefaultTabletVersion(1);
 
-            UNIT_ASSERT_VALUES_EQUAL(
-                400,
-                overriddenConfig->GetMaxMigrationBandwidth());
-            UNIT_ASSERT_VALUES_EQUAL(
-                1,
-                overriddenConfig->GetMaxMigrationIoDepth());
-            UNIT_ASSERT_VALUES_EQUAL(
-                1,
-                overriddenConfig->GetDefaultTabletVersion());
-            UNIT_ASSERT_VALUES_EQUAL(
-                TDuration::Minutes(1),
-                overriddenConfig
-                    ->GetNonReplicatedAgentDisconnectRecoveryInterval());
-            UNIT_ASSERT_EQUAL(
-                NCloud::NProto::AUTHORIZATION_IGNORE,
-                overriddenConfig->GetAuthorizationMode());
+        const TStorageConfig config(proto, nullptr);
 
-            NKikimr::TControlBoard controlBoard;
-            overriddenConfig->GetControls()->Register(controlBoard);
+        UNIT_ASSERT_VALUES_EQUAL(400, config.GetMaxMigrationBandwidth());
+        UNIT_ASSERT_VALUES_EQUAL(1, config.GetMaxMigrationIoDepth());
+        UNIT_ASSERT_VALUES_EQUAL(1, config.GetDefaultTabletVersion());
 
-            UNIT_ASSERT_VALUES_EQUAL(
-                400,
-                overriddenConfig->GetMaxMigrationBandwidth());
-            UNIT_ASSERT_VALUES_EQUAL(
-                1,
-                overriddenConfig->GetDefaultTabletVersion());
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::Minutes(1),
+            config.GetNonReplicatedAgentDisconnectRecoveryInterval());
 
-            TAtomic prevValue{};
-            UNIT_ASSERT(!controlBoard.SetValue(
-                "BlockStore_MaxMigrationBandwidth",
-                600,
-                prevValue));
-            UNIT_ASSERT_VALUES_EQUAL(
-                600,
-                overriddenConfig->GetMaxMigrationBandwidth());
+        UNIT_ASSERT_EQUAL(
+            NCloud::NProto::AUTHORIZATION_IGNORE,
+            config.GetAuthorizationMode());
 
-            UNIT_ASSERT(!controlBoard.SetValue(
-                "BlockStore_MaxMigrationBandwidth",
-                0,
-                prevValue));
-            UNIT_ASSERT_VALUES_EQUAL(
-                0,
-                overriddenConfig->GetMaxMigrationBandwidth());
+        // Register without changing raw values and override both field sources.
+        NKikimr::TControlBoard board;
+        config.GetControls()->Register(board);
 
-            UNIT_ASSERT(!controlBoard.SetValue(
-                "BlockStore_DefaultTabletVersion",
-                0,
-                prevValue));
-            UNIT_ASSERT_VALUES_EQUAL(
-                0,
-                overriddenConfig->GetDefaultTabletVersion());
+        UNIT_ASSERT_VALUES_EQUAL(400, config.GetMaxMigrationBandwidth());
+        UNIT_ASSERT_VALUES_EQUAL(1, config.GetDefaultTabletVersion());
 
-            UNIT_ASSERT(!controlBoard.SetValue(
-                "BlockStore_AuthorizationMode",
-                2,
-                prevValue));
-            UNIT_ASSERT_EQUAL(
-                NCloud::NProto::AUTHORIZATION_REQUIRE,
-                overriddenConfig->GetAuthorizationMode());
-        }
+        TAtomic previousValue = {};
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_MaxMigrationBandwidth",
+            600,
+            previousValue));
 
-        // Check with zeroed field in the proto config.
-        {
-            NProto::TStorageServiceConfig overriddenProto = []
-            {
-                NProto::TStorageServiceConfig proto;
-                proto.SetMaxMigrationBandwidth(0);
-                proto.SetAuthorizationMode(
-                    NCloud::NProto::AUTHORIZATION_ACCEPT);
-                return proto;
-            }();
-            const auto overriddenConfig = std::make_shared<TStorageConfig>(
-                std::move(overriddenProto),
-                std::make_shared<NFeatures::TFeaturesConfig>());
+        UNIT_ASSERT_VALUES_EQUAL(400, AtomicGet(previousValue));
 
-            UNIT_ASSERT_VALUES_EQUAL(
-                0,
-                overriddenConfig->GetMaxMigrationBandwidth());
-            UNIT_ASSERT_VALUES_EQUAL(
-                0,
-                overriddenConfig->GetDefaultTabletVersion());
-            UNIT_ASSERT_EQUAL(
-                NCloud::NProto::AUTHORIZATION_ACCEPT,
-                overriddenConfig->GetAuthorizationMode());
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_MaxMigrationIoDepth",
+            8,
+            previousValue));
 
-            NKikimr::TControlBoard controlBoard;
-            overriddenConfig->GetControls()->Register(controlBoard);
+        UNIT_ASSERT_VALUES_EQUAL(1, AtomicGet(previousValue));
 
-            TAtomic prevValue{};
+        UNIT_ASSERT_VALUES_EQUAL(600, config.GetMaxMigrationBandwidth());
+        UNIT_ASSERT_VALUES_EQUAL(8, config.GetMaxMigrationIoDepth());
+        UNIT_ASSERT_VALUES_EQUAL(1, config.GetDefaultTabletVersion());
+    }
 
-            UNIT_ASSERT(!controlBoard.SetValue(
-                "BlockStore_MaxMigrationBandwidth",
-                100,
-                prevValue));
-            UNIT_ASSERT_VALUES_EQUAL(
-                100,
-                overriddenConfig->GetMaxMigrationBandwidth());
+    // Verify that ICB can override explicit zero and false proto values and
+    // reset to them without losing their field presence.
+    Y_UNIT_TEST(ShouldApplyIcbOverridesToExplicitZeroAndFalseValues)
+    {
+        // Retain explicit zero/false fields and an absent field with default 0.
+        TStorageProto proto;
+        proto.SetMaxMigrationBandwidth(0);
+        proto.SetHiveProxyFallbackMode(false);
+        proto.SetAuthorizationMode(NCloud::NProto::AUTHORIZATION_ACCEPT);
 
-            UNIT_ASSERT(controlBoard.SetValue(
-                "BlockStore_MaxMigrationBandwidth",
-                0,
-                prevValue));
-            UNIT_ASSERT_VALUES_EQUAL(
-                0,
-                overriddenConfig->GetMaxMigrationBandwidth());
+        const TStorageConfig config(proto, nullptr);
 
-            UNIT_ASSERT(!controlBoard.SetValue(
-                "BlockStore_DefaultTabletVersion",
-                1,
-                prevValue));
-            UNIT_ASSERT_VALUES_EQUAL(
-                1,
-                overriddenConfig->GetDefaultTabletVersion());
+        NKikimr::TControlBoard board;
+        config.GetControls()->Register(board);
 
-            UNIT_ASSERT(!controlBoard.SetValue(
-                "BlockStore_AuthorizationMode",
-                2,
-                prevValue));
-            UNIT_ASSERT_EQUAL(
-                NCloud::NProto::AUTHORIZATION_REQUIRE,
-                overriddenConfig->GetAuthorizationMode());
-        }
+        UNIT_ASSERT_VALUES_EQUAL(0, config.GetMaxMigrationBandwidth());
 
-        // Check for RO overrides.
-        {
-            NProto::TStorageServiceConfig overriddenProto = []
-            {
-                NProto::TStorageServiceConfig proto;
-                proto.SetSchemeShardDir("foo");
-                proto.SetServiceVersionInfo("bar");
-                return proto;
-            }();
-            const auto overriddenConfig = std::make_shared<TStorageConfig>(
-                std::move(overriddenProto),
-                std::make_shared<NFeatures::TFeaturesConfig>());
+        UNIT_ASSERT_VALUES_EQUAL(0, config.GetDefaultTabletVersion());
 
-            UNIT_ASSERT_VALUES_EQUAL(
-                "foo",
-                overriddenConfig->GetSchemeShardDir());
-            UNIT_ASSERT_VALUES_EQUAL(
-                "bar",
-                overriddenConfig->GetServiceVersionInfo());
-            UNIT_ASSERT_VALUES_EQUAL("", overriddenConfig->GetFolderId());
-        }
+        UNIT_ASSERT(!config.GetHiveProxyFallbackMode());
+
+        UNIT_ASSERT_EQUAL(
+            NCloud::NProto::AUTHORIZATION_ACCEPT,
+            config.GetAuthorizationMode());
+
+        // Override explicit raw values and the absent field's compiled default.
+        TAtomic previousValue = {};
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_MaxMigrationBandwidth",
+            100,
+            previousValue));
+
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_DefaultTabletVersion",
+            1,
+            previousValue));
+
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_HiveProxyFallbackMode",
+            1,
+            previousValue));
+
+        UNIT_ASSERT(
+            !board.SetValue("BlockStore_AuthorizationMode", 2, previousValue));
+
+        UNIT_ASSERT_VALUES_EQUAL(100, config.GetMaxMigrationBandwidth());
+
+        UNIT_ASSERT_VALUES_EQUAL(1, config.GetDefaultTabletVersion());
+
+        UNIT_ASSERT(config.GetHiveProxyFallbackMode());
+
+        UNIT_ASSERT_EQUAL(
+            NCloud::NProto::AUTHORIZATION_REQUIRE,
+            config.GetAuthorizationMode());
+
+        // Reset a native zero default by assigning zero, then reset the rest.
+        UNIT_ASSERT(board.SetValue(
+            "BlockStore_MaxMigrationBandwidth",
+            0,
+            previousValue));
+
+        UNIT_ASSERT_VALUES_EQUAL(100, AtomicGet(previousValue));
+        UNIT_ASSERT_VALUES_EQUAL(0, config.GetMaxMigrationBandwidth());
+
+        board.RestoreDefaults();
+
+        UNIT_ASSERT_VALUES_EQUAL(0, config.GetDefaultTabletVersion());
+
+        UNIT_ASSERT(!config.GetHiveProxyFallbackMode());
+
+        UNIT_ASSERT_EQUAL(
+            NCloud::NProto::AUTHORIZATION_ACCEPT,
+            config.GetAuthorizationMode());
+
+        const auto rawProto = config.GetRwStorageConfigProto();
+
+        UNIT_ASSERT(rawProto->HasMaxMigrationBandwidth());
+        UNIT_ASSERT_VALUES_EQUAL(0, rawProto->GetMaxMigrationBandwidth());
+
+        UNIT_ASSERT(rawProto->HasHiveProxyFallbackMode());
+        UNIT_ASSERT(!rawProto->GetHiveProxyFallbackMode());
+
+        UNIT_ASSERT(!rawProto->HasDefaultTabletVersion());
+    }
+
+    // Verify that zero numeric overrides and valid enum overrides take priority
+    // over different raw values and disappear on reset.
+    Y_UNIT_TEST(ShouldApplyZeroAndEnumIcbOverrides)
+    {
+        // Use nonzero numeric defaults and the compiled authorization default.
+        TStorageProto proto;
+        proto.SetMaxMigrationBandwidth(400);
+        proto.SetDefaultTabletVersion(1);
+
+        const TStorageConfig config(proto, nullptr);
+
+        NKikimr::TControlBoard board;
+        config.GetControls()->Register(board);
+
+        // Keep zero as an active override when the native default is nonzero.
+        TAtomic previousValue = {};
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_MaxMigrationBandwidth",
+            0,
+            previousValue));
+
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_DefaultTabletVersion",
+            0,
+            previousValue));
+
+        UNIT_ASSERT(
+            !board.SetValue("BlockStore_AuthorizationMode", 2, previousValue));
+
+        UNIT_ASSERT_VALUES_EQUAL(0, config.GetMaxMigrationBandwidth());
+        UNIT_ASSERT_VALUES_EQUAL(0, config.GetDefaultTabletVersion());
+
+        UNIT_ASSERT_EQUAL(
+            NCloud::NProto::AUTHORIZATION_REQUIRE,
+            config.GetAuthorizationMode());
+
+        // Resume raw values and compiled defaults after resetting the
+        // overrides.
+        board.RestoreDefaults();
+
+        UNIT_ASSERT_VALUES_EQUAL(400, config.GetMaxMigrationBandwidth());
+        UNIT_ASSERT_VALUES_EQUAL(1, config.GetDefaultTabletVersion());
+
+        UNIT_ASSERT_EQUAL(
+            NCloud::NProto::AUTHORIZATION_IGNORE,
+            config.GetAuthorizationMode());
+    }
+
+    // Verify that RO getters use present construction-time fields or compiled
+    // defaults when the fields are absent.
+    Y_UNIT_TEST(ShouldReadRoValuesFromProtoOrCompiledDefaults)
+    {
+        TStorageProto proto;
+        proto.SetSchemeShardDir("foo");
+        proto.SetServiceVersionInfo("bar");
+
+        const TStorageConfig config(proto, nullptr);
+
+        const TStorageConfig defaults({}, nullptr);
+
+        UNIT_ASSERT_VALUES_EQUAL("foo", config.GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL("bar", config.GetServiceVersionInfo());
+
+        UNIT_ASSERT_VALUES_EQUAL("", config.GetFolderId());
+        UNIT_ASSERT_VALUES_EQUAL("/Root", defaults.GetSchemeShardDir());
+    }
+
+    // Verify that named lookups preserve current raw RO/RW values and field
+    // presence without applying ICB overrides.
+    Y_UNIT_TEST(ShouldReadNamedRawValuesWithoutApplyingIcbOverrides)
+    {
+        using TStatus = TStorageConfig::TValueByName::ENameStatus;
+
+        // Keep different construction-time RO values and current RW proto
+        // fields.
+        TStorageProto initialProto;
+        initialProto.SetSchemeShardDir("/initial");
+        initialProto.SetWriteBlobThreshold(100);
+
+        TStorageConfig config(initialProto, nullptr);
+
+        TStorageProto updatedRwProto;
+        updatedRwProto.SetSchemeShardDir("/updated-rw");
+        updatedRwProto.SetWriteBlobThreshold(200);
+        updatedRwProto.SetMaxMigrationBandwidth(0);
+
+        config.SetRwStorageConfig(std::move(updatedRwProto));
+
+        NKikimr::TControlBoard board;
+        config.GetControls()->Register(board);
+
+        TAtomic previousValue = {};
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_WriteBlobThreshold",
+            300,
+            previousValue));
+
+        UNIT_ASSERT(!board.SetValue(
+            "BlockStore_HiveLockExpireTimeout",
+            1234,
+            previousValue));
+
+        // Read raw values and their presence rather than effective getter
+        // values.
+        const auto namedValue = config.GetValueByName("WriteBlobThreshold");
+
+        UNIT_ASSERT_EQUAL(TStatus::FoundInProto, namedValue.Status);
+        UNIT_ASSERT_VALUES_EQUAL("200", namedValue.Value);
+        UNIT_ASSERT_VALUES_EQUAL(300, config.GetWriteBlobThreshold());
+
+        const auto namedZero = config.GetValueByName("MaxMigrationBandwidth");
+
+        UNIT_ASSERT_EQUAL(TStatus::FoundInProto, namedZero.Status);
+        UNIT_ASSERT_VALUES_EQUAL("0", namedZero.Value);
+
+        const auto namedRo = config.GetValueByName("SchemeShardDir");
+
+        UNIT_ASSERT_EQUAL(TStatus::FoundInProto, namedRo.Status);
+        UNIT_ASSERT_VALUES_EQUAL(R"("/initial")", namedRo.Value);
+        UNIT_ASSERT_VALUES_EQUAL("/initial", config.GetSchemeShardDir());
+
+        UNIT_ASSERT_EQUAL(
+            TStatus::FoundInDefaults,
+            config.GetValueByName("HiveLockExpireTimeout").Status);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::MilliSeconds(1234),
+            config.GetHiveLockExpireTimeout());
+
+        UNIT_ASSERT_EQUAL(
+            TStatus::NotFound,
+            config.GetValueByName("UnknownSetting").Status);
     }
 
     Y_UNIT_TEST(ShouldOverrideDoublesViaImmediateControlBoard)

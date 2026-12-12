@@ -73,6 +73,11 @@ struct TServerActorSystemArgs
     // In YAML mode, includes accepted PrivateDatabaseConfig overrides.
     IBlockstoreConfigMutablePtr StartupBlockstoreConfig;
 
+    // Live storage configuration from StartupBlockstoreConfig, passed to
+    // ConfigsManager for runtime updates. Null when dynamic YAML configuration
+    // is disabled.
+    TStorageConfigMutablePtr LiveStorageConfig;
+
     // Configuration publication point initialized by bootstrap; non-null and
     // shared with its read-only getter and the process-wide provider.
     TBlockstoreConfigHolderPtr ConfigHolder;

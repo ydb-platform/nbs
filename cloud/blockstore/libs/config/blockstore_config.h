@@ -51,12 +51,22 @@ using TVolumeThrottlingConfigPtr =
 ////////////////////////////////////////////////////////////////////////////////
 
 // An independently owned, read-only set of top-level Blockstore configuration
-// sections. MakeBlockstoreConfig() creates implementations that own all
-// sections, see blockstore_config_management.h.
+// sections snapshot.
+//
+// MakeBlockstoreConfig() creates implementations that own sections,
+// see blockstore_config_management.h.
+//
 // Getters return const owning pointers, so callers may retain the
-// whole configuration or an individual section. The Storage wrapper shares
-// live ICB controls: its effective values may change while its protobuf-backed
-// state remains immutable.
+// whole configuration or an individual section.
+//
+// Each new snapshot reuses the TStorageConfig created at server startup and
+// provides it via GetLiveStorageConfig():
+//  - GetLiveStorageConfig() gives access to the current working server
+//    settings
+//  - its RW getters and feature queries reflect later updates even when
+//    accessed through an older snapshot or retained TStorageConfigPtr
+// GetStorageConfig() retains this publication's Storage values and
+// feature rules with ICB disabled.
 class IBlockstoreConfig: public TAtomicRefCount<IBlockstoreConfig>
 {
 public:
@@ -69,15 +79,21 @@ public:
 
     virtual ~IBlockstoreConfig() = default;
 
+    /**
+     * Live-updated configs
+     *
+     * RW values, feature rules and ICB overrides reflect later configuration
+     * updates.
+     */
+    [[nodiscard]] virtual const NStorage::TStorageConfigPtr&
+    GetLiveStorageConfig() const = 0;
+
+    /**
+     * Snapshot configs
+     */
+
     [[nodiscard]] virtual const NServer::TServerAppConfigPtr&
     GetServerConfig() const = 0;
-
-    // Return the top-level Features section for configuration inspection and
-    // serialization. Storage decisions must use the typed feature accessors
-    // provided by TStorageConfig instead of reading this section directly.
-    [[nodiscard]] virtual const NFeatures::TFeaturesConfigPtr&
-    GetFeaturesConfig() const = 0;
-
     [[nodiscard]] virtual const NStorage::TStorageConfigPtr&
     GetStorageConfig() const = 0;
     [[nodiscard]] virtual const TDiagnosticsConfigPtr&
