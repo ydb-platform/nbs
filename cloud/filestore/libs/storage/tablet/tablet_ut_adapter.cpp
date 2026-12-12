@@ -2,6 +2,7 @@
 
 #include <cloud/filestore/libs/diagnostics/critical_events.h>
 #include <cloud/filestore/libs/storage/api/ss_proxy.h>
+#include <cloud/filestore/libs/storage/disk_registry_proxy/api/service.h>
 #include <cloud/filestore/libs/storage/testlib/tablet_client.h>
 #include <cloud/filestore/libs/storage/testlib/test_fast_shard.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
@@ -1328,6 +1329,51 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
 
         auto sessions = tablet.DescribeSessions()->Record.GetSessions();
         UNIT_ASSERT_VALUES_EQUAL(0, sessions.size());
+    }
+
+    TABLET_TEST_4K_ONLY(ShouldReplyToLayoutChangedRequest)
+    {
+        //
+        // DiskRegistry notifies the tablet about the changes of the layout of
+        // the disks of the fastshard. The layout is not applied yet, but the
+        // notification has to be handled and replied to - otherwise
+        // DiskRegistry resends it. The reply is matched to the disk by the
+        // cookie.
+        //
+
+        TTestEnv env(testEnvConfig);
+        auto& runtime = env.GetRuntime();
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        const ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(runtime, nodeIdx, tabletId, tabletConfig);
+        tablet.ConfigureAsShard(
+            1 /* shardNo */,
+            "main_fs",
+            "main_fs_s1",
+            true /* directoryCreationInShardsEnabled */,
+            TVector<TString>() /* shardIds */,
+            MemConfig(),
+            true /* isFastShard */);
+        tablet.ReconnectPipe();
+        tablet.WaitReady();
+
+        const ui64 cookie = 42;
+        auto request =
+            std::make_unique<TEvDiskRegistryProxy::TEvLayoutChangedRequest>();
+        request->Record.SetFileSystemId("main_fs_s1");
+        tablet.SendRequest(std::move(request), cookie);
+
+        TAutoPtr<IEventHandle> handle;
+        auto* response = runtime.GrabEdgeEventRethrow<
+            TEvDiskRegistryProxy::TEvLayoutChangedResponse>(handle);
+        UNIT_ASSERT(response);
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            S_OK,
+            response->GetStatus(),
+            response->GetErrorReason());
+        UNIT_ASSERT_VALUES_EQUAL(cookie, handle->Cookie);
     }
 }
 
