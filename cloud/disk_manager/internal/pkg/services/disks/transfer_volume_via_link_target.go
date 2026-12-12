@@ -299,3 +299,127 @@ func (t *transferVolumeViaLinkTask) ensureTarget(
 
 	return saveVolumeTransferState(ctx, execCtx)
 }
+
+func (t *transferVolumeViaLinkTask) deleteTarget(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) error {
+
+	link := t.volumeLink()
+	target, err := t.nbsFactory.GetClient(ctx, link.FollowerCellID)
+	if err != nil {
+		return err
+	}
+
+	volume, err := target.DescribeWithoutCopyFallback(ctx, link.FollowerDiskID)
+	if nbs.IsNotFoundError(err) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	// A failed creation can leave a foreign target at the requested name.
+	// This task has nothing to roll back on that volume.
+	if !ownsTransferTarget(volume, transferSourceID(link), execCtx.GetTaskID()) {
+		return nil
+	}
+
+	if err := saveVolumeTransferState(ctx, execCtx); err != nil {
+		return err
+	}
+
+	err = target.DeleteWithoutCopyFallback(ctx, link.FollowerDiskID)
+	if nbs.IsNotFoundError(err) {
+		return nil
+	}
+
+	return err
+}
+
+func (t *transferVolumeViaLinkTask) finalizeTarget(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+	link nbs.VolumeLink,
+) error {
+
+	target, err := t.nbsFactory.GetClient(ctx, link.FollowerCellID)
+	if err != nil {
+		return err
+	}
+
+	volume, err := target.DescribeWithoutCopyFallback(ctx, link.FollowerDiskID)
+	if err != nil {
+		return err
+	}
+
+	ownerTaskID, hasOwner := volume.Tags[transferTaskTag]
+	sourceID, hasSource := volume.Tags[transferSourceTag]
+	if !hasOwner && !hasSource && t.state.TagRemovalStarted {
+		// Tag removal succeeded before a lost reply or a worker restart.
+		return nil
+	}
+
+	taskID := execCtx.GetTaskID()
+	wantSourceID := transferSourceID(link)
+	if ownerTaskID != taskID || (hasSource && sourceID != wantSourceID) {
+
+		return errors.NewNonRetriableErrorf(
+			"cannot finalize target %q in cell %q: "+
+				"%s expected %q or absent, got %q; %s expected %q, got %q",
+			link.FollowerDiskID,
+			link.FollowerCellID,
+			transferSourceTag,
+			wantSourceID,
+			sourceID,
+			transferTaskTag,
+			taskID,
+			ownerTaskID,
+		)
+	}
+
+	tags := []string{transferTaskTag + "=" + ownerTaskID}
+	if hasSource {
+		// NBS may already have removed this tag during handover.
+		tags = append(tags, transferSourceTag+"="+sourceID)
+	}
+
+	// Fence this execution and persist why the next worker may find no tags.
+	wasStarted := t.state.TagRemovalStarted
+	t.state.TagRemovalStarted = true
+	if err := saveVolumeTransferState(ctx, execCtx); err != nil {
+		t.state.TagRemovalStarted = wasStarted
+		return err
+	}
+
+	// A version conflict returns to Run, which re-reads both ownership tags.
+	err = target.RemoveVolumeTags(
+		ctx,
+		link.FollowerDiskID,
+		volume.ConfigVersion,
+		tags,
+	)
+	if err != nil {
+		return err
+	}
+
+	// ModifyTags can return success without an alter if the supplied key/value
+	// pairs no longer exist. Confirm removal before updating disk metadata.
+	volume, err = target.DescribeWithoutCopyFallback(ctx, link.FollowerDiskID)
+	if err != nil {
+		return err
+	}
+
+	_, hasOwner = volume.Tags[transferTaskTag]
+	_, hasSource = volume.Tags[transferSourceTag]
+	if hasOwner || hasSource {
+		return errors.NewNonRetriableErrorf(
+			"target %q in cell %q still has transfer tags after finalization",
+			link.FollowerDiskID,
+			link.FollowerCellID,
+		)
+	}
+
+	return nil
+}
