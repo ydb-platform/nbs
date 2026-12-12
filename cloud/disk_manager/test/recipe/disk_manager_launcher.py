@@ -514,6 +514,7 @@ NfsConfig: <
         >
     >
     RootCertsFile: "{root_certs_file}"
+{shard_management_request_timeout}
 >
 """
 
@@ -614,8 +615,15 @@ class DiskManagerLauncher:
         backup_schedule_interval=None,
         # Appended to the server config before the database is initialized.
         extra_config="",
+        shard_management_request_timeout="",
     ):
         self.__idx = idx
+        shard_management_request_timeout_config = (
+            '    ShardManagementRequestTimeout: "{}"'.format(
+                shard_management_request_timeout,
+            )
+            if shard_management_request_timeout else ""
+        )
 
         self.__port_manager = yatest_common.PortManager()
         self.__port = self.__port_manager.get_port()
@@ -684,6 +692,9 @@ class DiskManagerLauncher:
                         nfs2_port=nfs2_port,
                         nfs3_port=nfs3_port,
                         root_certs_file=root_certs_file,
+                        shard_management_request_timeout=(
+                            shard_management_request_timeout_config
+                        ),
                     ),
                 ) + extra_config)
         else:
@@ -711,6 +722,9 @@ class DiskManagerLauncher:
                         nfs2_port=nfs2_port,
                         nfs3_port=nfs3_port,
                         root_certs_file=root_certs_file,
+                        shard_management_request_timeout=(
+                            shard_management_request_timeout_config
+                        ),
                     ),
                     nbs_port=nbs_port,
                     nbs2_port=nbs2_port,

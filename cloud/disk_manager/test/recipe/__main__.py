@@ -12,7 +12,10 @@ from cloud.disk_manager.test.recipe.disk_manager_launcher import DiskManagerLaun
 from cloud.disk_manager.test.recipe.kms_launcher import KmsLauncher
 from cloud.disk_manager.test.recipe.metadata_service_launcher import MetadataServiceLauncher
 from cloud.disk_manager.test.recipe.nbs_launcher import NbsLauncher
-from cloud.disk_manager.test.recipe.nfs_launcher import NfsLauncher
+from cloud.disk_manager.test.recipe.nfs_launcher import (
+    NfsLauncher,
+    SHARD_MANAGEMENT_TEST_ALLOCATION_UNIT,
+)
 from cloud.disk_manager.test.recipe.s3_launcher import S3Launcher
 from cloud.disk_manager.test.recipe.ydb_launcher import YDBLauncher
 from cloud.storage.core.tests.common import (
@@ -56,6 +59,10 @@ def parse_args(args):
     parser.add_argument("--with-filestore-cells", action=argparse.BooleanOptionalAction)
     parser.add_argument("--nbs-only", action=argparse.BooleanOptionalAction)
     parser.add_argument("--nfs-only", action=argparse.BooleanOptionalAction)
+    parser.add_argument(
+        "--shard-management-test", action=argparse.BooleanOptionalAction,
+    )
+    parser.add_argument("--shard-management-request-timeout", default="")
     parser.add_argument("--multiple-disk-managers", action=argparse.BooleanOptionalAction)
     parser.add_argument(
         "--disk-manager-binary-path",
@@ -303,10 +310,16 @@ def start(argv):
         nfs_binary_path=nfs_binary_path,
         ydb_binary_path=ydb_binary_path,
         allow_filestore_force_destroy=args.allow_filestore_force_destroy,
+        shard_management_test=args.shard_management_test,
     )
     nfs.start()
     set_env("DISK_MANAGER_RECIPE_NFS_PORT", str(nfs.insecure_port))
     set_env("DISK_MANAGER_RECIPE_NFS_SECURE_PORT", str(nfs.secure_port))
+    if args.shard_management_test:
+        set_env(
+            "DISK_MANAGER_RECIPE_NFS_SHARD_ALLOCATION_UNIT",
+            str(SHARD_MANAGEMENT_TEST_ALLOCATION_UNIT),
+        )
 
     append_recipe_err_files(ERR_LOG_FILE_NAMES_FILE, nfs.nfs_server.stderr_file_name)
     if args.with_filestore_cells:
@@ -400,6 +413,7 @@ def start(argv):
             retry_broken_disk_registry_based_disk_checkpoint=args.retry_broken_disk_registry_based_disk_checkpoint,
             cell_selection_policy=args.cell_selection_policy,
             image_s3_default_storage_class=args.image_s3_default_storage_class,
+            shard_management_request_timeout=args.shard_management_request_timeout,
         )
         disk_managers.append(disk_manager)
         disk_manager.start()
@@ -444,6 +458,7 @@ def start(argv):
             scrubbing_config_content=read_regular_filesystem_scrubbing_config(
                 args.regular_filesystem_scrubbing_config,
             ),
+            shard_management_request_timeout=args.shard_management_request_timeout,
         )
         disk_managers.append(disk_manager)
         disk_manager.start()
