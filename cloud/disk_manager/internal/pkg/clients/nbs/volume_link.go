@@ -4,6 +4,7 @@ import (
 	"context"
 
 	storage_protos "github.com/ydb-platform/nbs/cloud/blockstore/libs/storage/protos"
+	private_protos "github.com/ydb-platform/nbs/cloud/blockstore/private/api/protos"
 	core_protos "github.com/ydb-platform/nbs/cloud/storage/core/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/tracing"
@@ -163,6 +164,42 @@ func (c *client) GetVolumeLinkInfo(
 		LinkUUID:     response.GetLinkUUID(),
 		ErrorMessage: response.GetErrorMessage(),
 	}, nil
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func (c *client) RemoveVolumeTags(
+	ctx context.Context,
+	diskID string,
+	configVersion uint32,
+	tags []string,
+) (err error) {
+
+	defer c.metrics.StatRequest("RemoveVolumeTags")(&err)
+
+	// NBS treats zero as "use the latest version", which would drop the
+	// precondition established by the caller's ownership check.
+	if configVersion == 0 {
+		return errors.NewNonRetriableErrorf("missing config version for %q", diskID)
+	}
+
+	err = c.executeAction(
+		ctx,
+		"ModifyTags",
+		&private_protos.TModifyTagsRequest{
+			DiskId:        diskID,
+			ConfigVersion: configVersion,
+			TagsToRemove:  tags,
+		},
+		&private_protos.TModifyTagsResponse{},
+		true, // exactDiskIDMatch
+	)
+	if isAbortedError(err) {
+		// The caller must read the new owner before retrying.
+		return errors.NewRetriableError(err)
+	}
+
+	return err
 }
 
 ////////////////////////////////////////////////////////////////////////////////

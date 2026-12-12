@@ -458,6 +458,33 @@ func (c *ClientMock) GetVolumeLinkInfo(
 	return info, args.Error(1)
 }
 
+func (c *ClientMock) DescribeWithoutCopyFallback(
+	ctx context.Context,
+	diskID string,
+) (nbs.VolumeInfo, error) {
+
+	args := c.Called(ctx, diskID)
+	return args.Get(0).(nbs.VolumeInfo), args.Error(1)
+}
+
+func (c *ClientMock) DeleteWithoutCopyFallback(
+	ctx context.Context,
+	diskID string,
+) error {
+
+	return c.Called(ctx, diskID).Error(0)
+}
+
+func (c *ClientMock) RemoveVolumeTags(
+	ctx context.Context,
+	diskID string,
+	configVersion uint32,
+	tags []string,
+) error {
+
+	return c.Called(ctx, diskID, configVersion, tags).Error(0)
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func NewClientMock() *ClientMock {

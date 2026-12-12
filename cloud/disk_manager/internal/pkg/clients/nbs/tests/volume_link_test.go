@@ -606,3 +606,96 @@ func TestVolumeLinkPreservesDiskContents(t *testing.T) {
 		client.ValidateCrc32(ctx, link.FollowerDiskID, sourceContent),
 	)
 }
+
+func TestDeleteWithoutCopyFallback(t *testing.T) {
+	ctx := newContext()
+	client := newClient(t, ctx)
+	diskID := t.Name()
+	copyID := diskID + "-copy"
+
+	// Only the copy exists, so an ordinary describe resolves to it.
+	createStandardSSDDisk(t, ctx, client, copyID)
+	t.Cleanup(func() {
+		err := client.DeleteSync(ctx, copyID)
+		if !nbs.IsNotFoundError(err) {
+			require.NoError(t, err)
+		}
+	})
+	params, err := client.Describe(ctx, diskID)
+	require.NoError(t, err)
+	require.Equal(t, copyID, params.DiskID)
+
+	// A physical lookup and deletion by the missing ID must leave the copy.
+	_, err = client.DescribeWithoutCopyFallback(ctx, diskID)
+	require.True(t, nbs.IsNotFoundError(err), "%v", err)
+	err = client.DeleteWithoutCopyFallback(ctx, diskID)
+	if !nbs.IsNotFoundError(err) {
+		require.NoError(t, err)
+	}
+
+	volume, err := client.DescribeWithoutCopyFallback(ctx, copyID)
+	require.NoError(t, err)
+	require.True(t, volume.HasKind(params.Kind))
+	require.Equal(t, params.BlockSize, volume.BlockSize)
+	require.Equal(t, params.BlocksCount, volume.BlocksCount)
+
+	// Deleting the copy by its own ID removes it from the volume namespace.
+	require.NoError(t, client.DeleteWithoutCopyFallback(ctx, copyID))
+	_, err = client.DescribeWithoutCopyFallback(ctx, copyID)
+	require.True(t, nbs.IsNotFoundError(err), "%v", err)
+}
+
+func TestRemoveVolumeTagsChecksConfigVersion(t *testing.T) {
+	ctx := newContext()
+	client := newClient(t, ctx)
+	diskID := t.Name()
+	createStandardSSDDisk(t, ctx, client, diskID)
+	t.Cleanup(func() {
+		require.NoError(t, client.DeleteSync(ctx, diskID))
+	})
+
+	// Adding the tags makes the observed version stale.
+	previous, err := client.DescribeWithoutCopyFallback(ctx, diskID)
+	require.NoError(t, err)
+	err = client.ModifyTags(
+		ctx,
+		func() error { return nil },
+		diskID,
+		[]string{"owner=task", "keep=value"},
+		nil,
+	)
+	require.NoError(t, err)
+
+	// A missing version cannot authorize removal, even when the tag matches.
+	tagsToRemove := []string{"owner=task"}
+	err = client.RemoveVolumeTags(ctx, diskID, 0, tagsToRemove)
+	require.Error(t, err)
+	require.False(t, errors.CanRetry(err))
+
+	// A stale version requires the caller to recheck ownership and retry.
+	err = client.RemoveVolumeTags(
+		ctx,
+		diskID,
+		previous.ConfigVersion,
+		tagsToRemove,
+	)
+	require.Equal(t, nbs_client.E_ABORTED, nbs_client.GetClientCode(err))
+	require.True(t, errors.CanRetry(err))
+
+	// The owner survived both failures. The new version permits its removal.
+	current, err := client.DescribeWithoutCopyFallback(ctx, diskID)
+	require.NoError(t, err)
+	require.Equal(t, "task", current.Tags["owner"])
+	err = client.RemoveVolumeTags(
+		ctx,
+		diskID,
+		current.ConfigVersion,
+		tagsToRemove,
+	)
+	require.NoError(t, err)
+
+	current, err = client.DescribeWithoutCopyFallback(ctx, diskID)
+	require.NoError(t, err)
+	require.NotContains(t, current.Tags, "owner")
+	require.Equal(t, "value", current.Tags["keep"])
+}
