@@ -98,7 +98,8 @@ func newFixture(t *testing.T) *fixture {
 	storage := newStorage(t, ctx, db, storageFolder)
 
 	client := nfs_testing.NewClient(t, ctx)
-	factory := nfs_testing.NewFactory(ctx)
+	factory, err := nfs_testing.NewFactory(ctx)
+	require.NoError(t, err)
 
 	return &fixture{
 		ctx:     ctx,

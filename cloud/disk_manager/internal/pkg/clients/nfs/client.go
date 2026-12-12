@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/gofrs/uuid"
 	"github.com/golang/protobuf/jsonpb"
@@ -133,6 +134,8 @@ type client struct {
 	metrics                client_metrics.Metrics
 	sessionMetricsRegistry metrics.Registry
 	zoneID                 string
+	// Zero means default client timeouts are used.
+	shardManagementRequestTimeout time.Duration
 }
 
 func NewClient(
@@ -201,6 +204,13 @@ func (c *client) Close() error {
 	return c.nfs.Close()
 }
 
+func (c *client) withShardManagementRequestTimeout(
+	ctx context.Context,
+) context.Context {
+
+	return nfs_client.WithRequestTimeout(ctx, c.shardManagementRequestTimeout)
+}
+
 func (c *client) Create(
 	ctx context.Context,
 	filesystemID string,
@@ -215,7 +225,7 @@ func (c *client) Create(
 	}
 
 	_, err = c.nfs.CreateFileStore(
-		ctx,
+		c.withShardManagementRequestTimeout(ctx),
 		filesystemID,
 		&nfs_client.CreateFileStoreOpts{
 			FolderID:         params.FolderID,
@@ -238,7 +248,11 @@ func (c *client) Delete(
 
 	defer c.metrics.StatRequest("DestroyFileStore")(&err)
 
-	err = c.nfs.DestroyFileStore(ctx, filesystemID, force)
+	err = c.nfs.DestroyFileStore(
+		c.withShardManagementRequestTimeout(ctx),
+		filesystemID,
+		force,
+	)
 	return wrapError(err)
 }
 
@@ -263,7 +277,7 @@ func (c *client) Resize(
 
 		// so far no need in checkpoint; resize is race safe as we cannot reduce space
 		return c.nfs.ResizeFileStore(
-			ctx,
+			c.withShardManagementRequestTimeout(ctx),
 			filesystemID,
 			newBlocksCount,
 			filestore.ConfigVersion,
@@ -282,7 +296,7 @@ func (c *client) EnableDirectoryCreationInShards(
 	defer c.metrics.StatRequest("EnableDirectoryCreationInShards")(&err)
 	updateFunc := func(filestore *protos.TFileStore) error {
 		return c.nfs.EnableDirectoryCreationInShards(
-			ctx,
+			c.withShardManagementRequestTimeout(ctx),
 			filesystemID,
 			filestore.BlocksCount,
 			filestore.ConfigVersion,

@@ -198,7 +198,7 @@ func createServices(
 	require.NoError(t, err)
 
 	insecure := true
-	nfsFactory := nfs.NewFactory(
+	nfsFactory, err := nfs.NewFactory(
 		ctx,
 		&nfs_config.ClientConfig{
 			Zones: map[string]*nfs_config.Zone{
@@ -221,6 +221,7 @@ func createServices(
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
 	)
+	require.NoError(t, err)
 
 	deletedFilesystemExpirationTimeout := "1s"
 	clearDeletedFilesystemsTaskScheduleInterval := "100ms"

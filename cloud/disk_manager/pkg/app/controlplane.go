@@ -353,7 +353,7 @@ func initControlplane(
 	}
 
 	nfsSessionMetricsRegistry := mon.NewRegistry("nfs_session")
-	nfsFactory := nfs.NewFactoryWithCreds(
+	nfsFactory, err := nfs.NewFactoryWithCreds(
 		ctx,
 		config.GetNfsConfig(),
 		creds,
@@ -361,6 +361,9 @@ func initControlplane(
 		nfsSessionMetricsRegistry,
 		nfsTlsProvider,
 	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize NFS factory: %w", err)
+	}
 
 	poolService := pools.NewService(taskScheduler, poolStorage)
 
