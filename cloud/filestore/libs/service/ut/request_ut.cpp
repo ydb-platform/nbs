@@ -1,8 +1,101 @@
 #include <cloud/filestore/libs/service/request.h>
+#include <cloud/filestore/private/api/protos/tablet.pb.h>
 
 #include <library/cpp/testing/unittest/registar.h>
 
 namespace NCloud::NFileStore {
+
+////////////////////////////////////////////////////////////////////////////////
+
+Y_UNIT_TEST_SUITE(TProtoMessagePrinterTest)
+{
+    Y_UNIT_TEST(ShouldTruncateRepeatedFieldsAndPreserveOriginal)
+    {
+        NProtoPrivate::TGetFileSystemTopologyResponse response;
+        response.SetShardNo(7);
+        response.SetMainFileSystemId("main");
+        for (int i = 0; i < 100; ++i) {
+            response.AddShardFileSystemIds("shard-" + ToString(i));
+            response.MutableShardTopology()->AddShards()->SetShardId(
+                "shard-" + ToString(i));
+        }
+
+        TProtoMessagePrinter printer(2);
+        printer.RegisterTruncatedRepeatedField(
+            NProtoPrivate::TGetFileSystemTopologyResponse::descriptor()
+                ->FindFieldByName("ShardFileSystemIds"));
+        printer.RegisterTruncatedRepeatedField(
+            NProtoPrivate::TShardTopology::descriptor()->FindFieldByName(
+                "Shards"));
+        const auto shortText = printer.ToString(response);
+        UNIT_ASSERT_STRING_CONTAINS(
+            shortText,
+            "ShardFileSystemIds: [\"shard-0\", \"shard-1\", <98 more fields "
+            "truncated>]");
+        UNIT_ASSERT_STRING_CONTAINS(
+            shortText,
+            "Shards: [{ ShardId: \"shard-0\" }, { ShardId: \"shard-1\" }, <98 "
+            "more fields truncated>]");
+        UNIT_ASSERT_STRING_CONTAINS(shortText, "ShardNo: 7");
+        UNIT_ASSERT_STRING_CONTAINS(shortText, "MainFileSystemId: \"main\"");
+        UNIT_ASSERT(!shortText.Contains("shard-2"));
+        UNIT_ASSERT_C(shortText.size() < 1000, shortText.size());
+        UNIT_ASSERT_VALUES_EQUAL(100, response.ShardFileSystemIdsSize());
+        UNIT_ASSERT_VALUES_EQUAL(100, response.GetShardTopology().ShardsSize());
+    }
+
+    Y_UNIT_TEST(ShouldKeepSmallRepeatedFieldsComplete)
+    {
+        NProtoPrivate::TGetFileSystemTopologyResponse response;
+        response.AddShardFileSystemIds("shard-0");
+        response.AddShardFileSystemIds("shard-1");
+
+        TProtoMessagePrinter printer(2);
+        printer.RegisterTruncatedRepeatedField(
+            NProtoPrivate::TGetFileSystemTopologyResponse::descriptor()
+                ->FindFieldByName("ShardFileSystemIds"));
+        UNIT_ASSERT_VALUES_EQUAL(
+            TProtoMessagePrinter().ToString(response),
+            printer.ToString(response));
+        UNIT_ASSERT_STRING_CONTAINS(printer.ToString(response), "shard-1");
+    }
+
+    Y_UNIT_TEST(ShouldTreatZeroLimitAsUnlimited)
+    {
+        NProtoPrivate::TGetFileSystemTopologyResponse response;
+        for (int i = 0; i < 10; ++i) {
+            response.AddShardFileSystemIds("shard-" + ToString(i));
+        }
+
+        TProtoMessagePrinter printer(0);
+        printer.RegisterTruncatedRepeatedField(
+            NProtoPrivate::TGetFileSystemTopologyResponse::descriptor()
+                ->FindFieldByName("ShardFileSystemIds"));
+        UNIT_ASSERT_VALUES_EQUAL(
+            TProtoMessagePrinter().ToString(response),
+            printer.ToString(response));
+    }
+
+    Y_UNIT_TEST(ShouldTruncateListFileStoresResponse)
+    {
+        NProto::TListFileStoresResponse response;
+        for (int i = 0; i < 100; ++i) {
+            response.AddFileStores("fs-" + ToString(i));
+        }
+
+        TProtoMessagePrinter printer;
+        printer.RegisterTruncatedRepeatedField(
+            NProto::TListFileStoresResponse::descriptor()->FindFieldByName(
+                "FileStores"));
+
+        const auto text = printer.ToString(response);
+        UNIT_ASSERT_STRING_CONTAINS(
+            text,
+            "FileStores: [\"fs-0\", \"fs-1\", \"fs-2\", \"fs-3\", "
+            "\"fs-4\", <95 more fields truncated>]");
+        UNIT_ASSERT(!text.Contains("fs-5"));
+    }
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 

@@ -105,12 +105,25 @@ TIndexTabletActor::TIndexTabletActor(
     , FastShardFactory(std::move(fastShardFactory))
     , RdmaTabletRegistry(std::move(rdmaTabletRegistry))
 {
+    RegisterTruncatedRepeatedFields();
     UpdateLogTag();
 }
 
 TIndexTabletActor::~TIndexTabletActor()
 {
     ReleaseInFlightRequests();
+}
+
+void TIndexTabletActor::RegisterTruncatedRepeatedFields()
+{
+    ProtoMessagePrinter.RegisterTruncatedRepeatedField(
+        NProto::TFileSystem::descriptor()->FindFieldByName(
+            "ShardFileSystemIds"));
+    ProtoMessagePrinter.RegisterTruncatedRepeatedField(
+        NProtoPrivate::TGetFileSystemTopologyResponse::descriptor()
+            ->FindFieldByName("ShardFileSystemIds"));
+    ProtoMessagePrinter.RegisterTruncatedRepeatedField(
+        NProtoPrivate::TShardTopology::descriptor()->FindFieldByName("Shards"));
 }
 
 TString TIndexTabletActor::GetStateName(ui32 state)
@@ -1285,11 +1298,10 @@ void TIndexTabletActor::HandleGetFileSystemTopology(
     LOG_INFO(
         ctx,
         TFileStoreComponents::TABLET,
-        "%s GetFileSystemTopology response: %zu shards, "
-        "%zu topology entries",
+        "%s GetFileSystemTopology response: %s; Filesystem: %s",
         LogTag.c_str(),
-        response->Record.GetShardFileSystemIds().size(),
-        response->Record.GetShardTopology().GetShards().size());
+        ProtoMessagePrinter.ToString(response->Record).c_str(),
+        ProtoMessagePrinter.ToString(GetFileSystem()).c_str());
     LOG_DEBUG(
         ctx,
         TFileStoreComponents::TABLET,

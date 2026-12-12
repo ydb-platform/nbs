@@ -3,12 +3,15 @@
 #include "endpoint.h"
 #include "filestore.h"
 
+#include <util/generic/singleton.h>
+#include <util/generic/vector.h>
+#include <util/random/random.h>
+#include <util/string/builder.h>
+
 #include <google/protobuf/message.h>
 #include <google/protobuf/text_format.h>
 
-#include <util/generic/singleton.h>
-#include <util/random/random.h>
-#include <util/string/builder.h>
+#include <algorithm>
 
 namespace NCloud::NFileStore {
 
@@ -33,6 +36,125 @@ struct TSizePrinter
         generator->PrintString(TStringBuilder() << val.size() << " bytes");
     }
 };
+
+void AppendMessage(
+    const google::protobuf::Message& message,
+    const google::protobuf::TextFormat::Printer& printer,
+    size_t maxRepeatedFieldCount,
+    const TVector<const google::protobuf::FieldDescriptor*>& truncatedFields,
+    TStringBuilder& output);
+
+void AppendFieldValue(
+    const google::protobuf::Message& message,
+    const google::protobuf::FieldDescriptor* field,
+    int index,
+    const google::protobuf::TextFormat::Printer& printer,
+    size_t maxRepeatedFieldCount,
+    const TVector<const google::protobuf::FieldDescriptor*>& truncatedFields,
+    TStringBuilder& output)
+{
+    if (field->cpp_type() == google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE)
+    {
+        const auto* reflection = message.GetReflection();
+        const auto& nested =
+            index >= 0 ? reflection->GetRepeatedMessage(message, field, index)
+                       : reflection->GetMessage(message, field);
+        output << "{ ";
+        AppendMessage(
+            nested,
+            printer,
+            maxRepeatedFieldCount,
+            truncatedFields,
+            output);
+        output << " }";
+    } else {
+        TString value;
+        printer.PrintFieldValueToString(message, field, index, &value);
+        output << value;
+    }
+}
+
+void AppendMessage(
+    const google::protobuf::Message& message,
+    const google::protobuf::TextFormat::Printer& printer,
+    size_t maxRepeatedFieldCount,
+    const TVector<const google::protobuf::FieldDescriptor*>& truncatedFields,
+    TStringBuilder& output)
+{
+    const auto* reflection = message.GetReflection();
+    TVector<const google::protobuf::FieldDescriptor*> fields;
+    reflection->ListFields(message, &fields);
+
+    bool first = true;
+    for (const auto* field: fields) {
+        const int count =
+            field->is_repeated() ? reflection->FieldSize(message, field) : 1;
+        if (field->is_repeated() &&
+            std::find(truncatedFields.begin(), truncatedFields.end(), field) !=
+                truncatedFields.end() &&
+            static_cast<size_t>(count) > maxRepeatedFieldCount)
+        {
+            if (!first) {
+                output << " ";
+            }
+            first = false;
+            output << field->name() << ": [";
+            for (size_t i = 0; i < maxRepeatedFieldCount; ++i) {
+                if (i) {
+                    output << ", ";
+                }
+                AppendFieldValue(
+                    message,
+                    field,
+                    static_cast<int>(i),
+                    printer,
+                    maxRepeatedFieldCount,
+                    truncatedFields,
+                    output);
+            }
+            if (maxRepeatedFieldCount) {
+                output << ", ";
+            }
+            output << "<" << count - maxRepeatedFieldCount
+                   << " more fields truncated>]";
+            continue;
+        }
+
+        for (int i = 0; i < count; ++i) {
+            if (!first) {
+                output << " ";
+            }
+            first = false;
+            output << field->name();
+            if (field->cpp_type() ==
+                google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE)
+            {
+                output << " ";
+            } else {
+                output << ": ";
+            }
+            AppendFieldValue(
+                message,
+                field,
+                field->is_repeated() ? i : -1,
+                printer,
+                maxRepeatedFieldCount,
+                truncatedFields,
+                output);
+        }
+    }
+
+    TString unknownFields;
+    printer.PrintUnknownFieldsToString(
+        reflection->GetUnknownFields(message),
+        &unknownFields);
+    if (!unknownFields.empty()) {
+        if (!first) {
+            output << " ";
+        }
+        output << unknownFields;
+    }
+}
 
 }   // namespace
 
@@ -75,7 +197,8 @@ ui64 CreateRequestId()
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TProtoMessagePrinter::TProtoMessagePrinter()
+TProtoMessagePrinter::TProtoMessagePrinter(size_t maxRepeatedFieldCount)
+    : MaxRepeatedFieldCount(maxRepeatedFieldCount)
 {
     Printer.SetSingleLineMode(true);
     Printer.SetExpandAny(true);
@@ -90,11 +213,32 @@ TProtoMessagePrinter::TProtoMessagePrinter()
         new TSizePrinter());
 }
 
+void TProtoMessagePrinter::RegisterTruncatedRepeatedField(
+    const google::protobuf::FieldDescriptor* field)
+{
+    Y_ABORT_UNLESS(field && field->is_repeated());
+    TruncatedFields.push_back(field);
+}
+
 TString TProtoMessagePrinter::ToString(
     const google::protobuf::Message& message)
 {
-    TString result;
-    Printer.PrintToString(message, &result);
+    TStringBuilder result;
+    const bool hasTruncatedFields = std::any_of(
+        TruncatedFields.begin(),
+        TruncatedFields.end(),
+        [&](const auto* field)
+        { return field->containing_type() == message.GetDescriptor(); });
+    if (MaxRepeatedFieldCount && hasTruncatedFields) {
+        AppendMessage(
+            message,
+            Printer,
+            MaxRepeatedFieldCount,
+            TruncatedFields,
+            result);
+    } else {
+        Printer.PrintToString(message, &result);
+    }
 
     // single line mode currently might have an extra space at the end
     if (result.size() > 0 && result.back() == ' ') {
