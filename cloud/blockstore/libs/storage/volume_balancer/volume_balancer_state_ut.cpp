@@ -127,12 +127,14 @@ public:
 
     void Push(const TString& diskId);
     void Pull(const TString& diskId);
+    void SetVolumeInProgress(const TString& diskId);
 
     void Simulate(TDuration elapsed, ui64 cpuLack);
     void AddCounters(TDuration elapsed);
 
     TString GetVolumeToPush() const;
     TString GetVolumeToPull() const;
+    bool IsPushSuppressed() const;
 
 private:
     TVolumeBalancerState State;
@@ -183,6 +185,11 @@ void TVolumeBalancerStateTestEnv::Pull(const TString& diskId)
         }
     }
     UNIT_FAIL("Unknown volume: " << diskId);
+}
+
+void TVolumeBalancerStateTestEnv::SetVolumeInProgress(const TString& diskId)
+{
+    State.SetVolumeInProgress(diskId);
 }
 
 void TVolumeBalancerStateTestEnv::Simulate(TDuration elapsed, ui64 cpuLack)
@@ -236,6 +243,11 @@ TString TVolumeBalancerStateTestEnv::GetVolumeToPush() const
 TString TVolumeBalancerStateTestEnv::GetVolumeToPull() const
 {
     return State.GetVolumeToPull();
+}
+
+bool TVolumeBalancerStateTestEnv::IsPushSuppressed() const
+{
+    return State.IsPushSuppressed();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -874,6 +886,151 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
             UNIT_ASSERT_VALUES_EQUAL(
                 state.GetStatus(),
                 NPrivateProto::EBalancerOpStatus::WARNING);
+        }
+    }
+
+    Y_UNIT_TEST(ShouldSkipPushBasedOnLocallyBoundVolumeLoad)
+    {
+        const auto local = [](ui64 readIops, const TString& diskId = "local")
+        {
+            return TVolumeStatsRecipe{
+                .DiskId = diskId,
+                .Source = NProto::SOURCE_NONE,
+                .LoadProfile =
+                    {.ReadBlobIops = readIops, .ReadBlobBW = readIops * 4_KB},
+                .SufferCount = 1};
+        };
+        const auto hive = [](ui64 readIops)
+        {
+            return TVolumeStatsRecipe{
+                .DiskId = "hive",
+                .IsLocal = false,
+                .Source = NProto::SOURCE_NONE,
+                .LoadProfile = {
+                    .ReadBlobIops = readIops,
+                    .ReadBlobBW = readIops * 4_KB}};
+        };
+
+        const auto preempted = [](ui64 readIops = 0)
+        {
+            return TVolumeStatsRecipe{
+                .DiskId = "preempted",
+                .IsLocal = false,
+                .Source = NProto::SOURCE_BALANCER,
+                .LoadProfile = {
+                    .ReadBlobIops = readIops,
+                    .ReadBlobBW = readIops * 4_KB}};
+        };
+
+        struct TCase
+        {
+            TString Name;
+            TVector<TVolumeStatsRecipe> Volumes;
+            TString ExpectedPush;
+            TString ExpectedPull;
+            bool ExpectedPushSuppressed = false;
+            bool SkipPushBasedOnLoad = true;
+            TString VolumeInProgress;
+            NProto::EVolumePreemptionType PreemptionType =
+                NProto::PREEMPTION_MOVE_MOST_HEAVY;
+            ui64 CpuLack = CpuOverload;
+        };
+
+        constexpr ui32 MinLoadPercentage = 40;
+        const TCase cases[] = {
+            {.Name = "below threshold",
+             .Volumes = {local(39), hive(61)},
+             .ExpectedPushSuppressed = true},
+
+            {.Name = "at threshold",
+             .Volumes = {local(40), hive(60)},
+             .ExpectedPush = "local"},
+
+            {.Name = "above threshold",
+             .Volumes = {local(41), hive(59)},
+             .ExpectedPush = "local"},
+
+            {.Name = "suppression disabled",
+             .Volumes = {local(39), hive(61)},
+             .ExpectedPush = "local",
+
+             .SkipPushBasedOnLoad = false},
+            {.Name = "no blob I/O",
+             .Volumes = {local(0), hive(0)},
+             .ExpectedPush = "local"},
+
+            {.Name = "pending pull still contributes Hive-managed load",
+             .Volumes = {local(39), preempted(61)},
+             .ExpectedPushSuppressed = true,
+             .VolumeInProgress = "preempted"},
+
+            {.Name = "pending push still contributes locally bound load",
+             .Volumes = {local(60, "releasing"), local(10), hive(30)},
+             .ExpectedPush = "local",
+             .VolumeInProgress = "releasing",
+             .PreemptionType = NProto::PREEMPTION_MOVE_IO_COST_MOST_HEAVY},
+
+            {.Name = "only push candidate is in progress",
+             .Volumes = {local(100)},
+             .VolumeInProgress = "local"},
+
+            {.Name = "heaviest tablet is managed by Hive",
+             .Volumes = {local(35), local(25, "second-local"), hive(40)},
+             .ExpectedPush = "local",
+             .PreemptionType = NProto::PREEMPTION_MOVE_IO_COST_MOST_HEAVY},
+
+            {.Name = "suppressed push with a volume due for pull",
+             .Volumes = {local(39), hive(61), preempted()},
+             .ExpectedPushSuppressed = true},
+
+            {.Name = "volume due for pull after CPU load drops",
+             .Volumes = {local(39), hive(61), preempted()},
+             .ExpectedPull = "preempted",
+             .CpuLack = CpuUnderload},
+
+            {.Name = "suppressed push with a volume due for pull",
+             .Volumes = {local(39), preempted(61)},
+             .ExpectedPushSuppressed = true},
+
+            {.Name = "push after the preempted tablet moves to another node",
+             .Volumes = {local(39), preempted()},
+             .ExpectedPush = "local"},
+        };
+
+        for (const auto& test: cases) {
+            NProto::TStorageServiceConfig config;
+            config.SetVolumeBalancerMinLoadPercentage(MinLoadPercentage);
+            config.SetVolumeBalancerSkipPushBasedOnLoad(
+                test.SkipPushBasedOnLoad);
+            TVolumeBalancerStateTestEnv testEnv(
+                CreateStorageConfig(
+                    test.PreemptionType,
+                    /*volumeBalancerEnabled=*/true,
+                    DefaultCpuThreshold,
+                    /*featuresConfig=*/nullptr,
+                    InitialPullDelay,
+                    std::move(config)),
+                CreateDiagnosticsConfig(),
+                test.Volumes);
+            if (test.VolumeInProgress) {
+                testEnv.SetVolumeInProgress(test.VolumeInProgress);
+            }
+            testEnv.Simulate(WholeCyclesOver(InitialPullDelay), test.CpuLack);
+
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                test.ExpectedPush,
+                testEnv.GetVolumeToPush(),
+                test.Name);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                test.ExpectedPull,
+                testEnv.GetVolumeToPull(),
+                test.Name);
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                test.ExpectedPushSuppressed,
+                testEnv.IsPushSuppressed(),
+                test.Name);
+
+            testEnv.Simulate(UpdateCountersInterval, CpuUnderload);
         }
     }
 }

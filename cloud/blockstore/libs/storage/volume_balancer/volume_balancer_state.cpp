@@ -17,6 +17,7 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 constexpr TDuration MaxPullDelay = TDuration::Hours(24);
+constexpr ui32 PercentsMultiplier = 100;
 
 }   // namespace
 
@@ -102,6 +103,8 @@ void TVolumeBalancerState::UpdateVolumeStats(
         Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
         cpuLack >= StorageConfig->GetCpuLackThreshold();
 
+    PushSuppressedByLoad = false;
+
     if (pushVolume) {
         VolumeToPull = {};
         UpdateVolumeToPush();
@@ -134,6 +137,11 @@ TString TVolumeBalancerState::GetVolumeToPull() const
     return VolumeToPull;
 }
 
+bool TVolumeBalancerState::IsPushSuppressed() const
+{
+    return PushSuppressedByLoad;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 void TVolumeBalancerState::UpdateVolumeInfo(
@@ -163,7 +171,9 @@ void TVolumeBalancerState::UpdateVolumeInfo(
         if (info.LastSuccessfulPull + PullDelayResetTimespan <= now) {
             info.BackoffDelayProvider.Reset();
         }
-    } else if (!info.NextPullAttempt) {
+    } else if (!info.NextPullAttempt &&
+               info.PreemptionSource != NProto::SOURCE_NONE)
+    {
         info.NextPullAttempt =
             now + info.BackoffDelayProvider.GetDelayAndIncrease();
     }
@@ -180,12 +190,7 @@ void TVolumeBalancerState::UpdateVolumeInfo(
     if (!info.IsPreemptedByBalancer()) {
         info.SufferStatistics.Reset();
     }
-
-    if (info.IsLocal) {
-        info.Cost = CalculateCostPerIO(stat);
-    } else {
-        info.Cost = std::nullopt;
-    }
+    info.Cost = CalculateCostPerIO(stat);
 }
 
 void TVolumeBalancerState::SwitchToWarningIfNeeded()
@@ -255,17 +260,19 @@ void TVolumeBalancerState::RenderPreemptedVolumes(
                     TABLEH() { out << "Estimated time to pull back"; }
                 }
             }
-            for (const auto& v: Volumes) {
-                if (!v.second.IsLocal) {
-                    auto cls = (v.second.NextPullAttempt <= now)
+            for (const auto& [diskId, info]: Volumes) {
+                if (!info.IsLocal && info.PreemptionSource !=
+                                         NProto::EPreemptionSource::SOURCE_NONE)
+                {
+                    auto cls = (info.NextPullAttempt <= now)
                         ? "success"
                         : "danger";
                     TABLER_CLASS(cls) {
-                        TABLED() { out << v.first; }
+                        TABLED() { out << diskId; }
                         TABLED() {
-                            out << v.second.BackoffDelayProvider.GetDelay();
+                            out << info.BackoffDelayProvider.GetDelay();
                         }
-                        TABLED() { out << v.second.NextPullAttempt; }
+                        TABLED() { out << info.NextPullAttempt; }
                     }
                 }
             }
@@ -375,6 +382,16 @@ bool TVolumeBalancerState::HasSufferingPreemptedVolume() const
 
 void TVolumeBalancerState::UpdateVolumeToPush()
 {
+    VolumeToPush = {};
+    PushSuppressedByLoad = SuppressPushByLoad();
+
+    const bool pushEnabled =
+        Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
+        !PushSuppressedByLoad;
+    if (!pushEnabled) {
+        return;
+    }
+
     const auto preemptionType = StorageConfig->GetVolumePreemptionType();
     const bool useIoCostOrdering =
         preemptionType == NProto::PREEMPTION_MOVE_IO_COST_MOST_HEAVY ||
@@ -384,7 +401,6 @@ void TVolumeBalancerState::UpdateVolumeToPush()
         preemptionType == NProto::PREEMPTION_MOVE_MOST_HEAVY ||
         preemptionType == NProto::PREEMPTION_MOVE_IO_COST_MOST_HEAVY;
 
-    VolumeToPush = {};
     ui64 bestValue = moveMostHeavy ? 0 : Max<ui64>();
 
     for (const auto& [diskId, info]: Volumes) {
@@ -446,8 +462,7 @@ bool TVolumeBalancerState::IsVolumePreemptibleToPush(
         (volume.MediaKind != NProto::STORAGE_MEDIA_DEFAULT) &&
         !IsDiskRegistryMediaKind(volume.MediaKind);
 
-    return Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
-           IsPreemptionEnabled(diskId, volume) && volume.IsLocal &&
+    return IsPreemptionEnabled(diskId, volume) && volume.IsLocal &&
            isSuitableMediaKind && !VolumesInProgress.contains(diskId);
 }
 
@@ -494,4 +509,28 @@ std::optional<TDuration> TVolumeBalancerState::CalculateCostPerIO(
     return writeCost + readCost;
 }
 
+bool TVolumeBalancerState::SuppressPushByLoad() const
+{
+    if (!StorageConfig->GetVolumeBalancerSkipPushBasedOnLoad()) {
+        return false;
+    }
+
+    ui64 locallyBoundLoad = 0;
+    ui64 hiveManagedLoad = 0;
+
+    for (const auto& [_, info]: Volumes) {
+        if (!info.Cost) {
+            continue;
+        }
+        if (info.IsLocal) {
+            locallyBoundLoad += info.Cost->GetValue();
+        } else {
+            hiveManagedLoad += info.Cost->GetValue();
+        }
+    }
+    const ui64 total = locallyBoundLoad + hiveManagedLoad;
+    return total != 0 &&
+           locallyBoundLoad * PercentsMultiplier <
+               StorageConfig->GetVolumeBalancerMinLoadPercentage() * total;
+}
 }   // namespace NCloud::NBlockStore::NStorage

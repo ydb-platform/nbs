@@ -1886,4 +1886,13 @@ message TStorageServiceConfig
 
     // Publish device state counters per physical device and per agent.
     optional bool DiskRegistryDeviceStateCountersEnabled = 578 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Skip a push to Hive if the share of this node's total estimated blob I/O
+    // load from locally bound volumes is below VolumeBalancerMinLoadPercentage.
+    optional bool VolumeBalancerSkipPushBasedOnLoad = 579 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Minimum local load share in percent (0 to 100). The total includes blob
+    // I/O from both locally bound and Hive-managed volumes on this node.
+    // At the threshold or with zero total load, the usual push rules apply.
+    optional uint32 VolumeBalancerMinLoadPercentage = 580 [(NMarkers.AllowRuntimeUpdate) = true];
 }

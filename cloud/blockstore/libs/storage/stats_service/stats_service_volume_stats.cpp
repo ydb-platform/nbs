@@ -145,10 +145,6 @@ void TStatsServiceActor::HandleGetVolumeStats(
     const TActorContext& ctx)
 {
     for (auto& v: ev->Get()->VolumeStats) {
-        if (!v.GetHost()) {
-            continue;
-        }
-
         const auto& diskId = v.GetDiskId();
         // TStatsServiceState::GetVolume returns the same
         // TVolumeStatsInfo-object for disk and its copy
@@ -167,9 +163,6 @@ void TStatsServiceActor::HandleGetVolumeStats(
                 // stats request and is no longer needed
                 counters.Reset();
             }
-            v.SetIsLocal(true);
-        } else {
-            v.SetIsLocal(false);
         }
     }
 
