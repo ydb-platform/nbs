@@ -428,6 +428,82 @@ TEST(TRdmaServerTest, ShouldHandleSessionError)
     server->Stop();
 }
 
+TEST(TRdmaServerTest, ShouldDestroyConnectionsBeforeEventChannel)
+{
+    auto context = MakeIntrusive<NVerbs::TTestContext>();
+
+    context->ModifyQP = [&](ibv_qp* qp, ibv_qp_attr* attr, int mask)
+    {
+        Y_UNUSED(qp);
+
+        if (!((mask & IBV_QP_STATE) && attr->qp_state == IBV_QPS_ERR)) {
+            return;
+        }
+        NVerbs::Flush(context);
+    };
+
+    bool listenerDestroyed = false;
+    bool eventChannelDestroyed = false;
+    bool listenerDestroyedFirst = false;
+    bool sessionDestroyedFirst = false;
+
+    context->DestroyConnection = [&](rdma_cm_id* id) {
+        Y_UNUSED(id);
+        listenerDestroyed = true;
+    };
+
+    context->DestroyEventChannel = [&] {
+        // DestroyId fills rdma_cm_id with FF's
+        rdma_cm_id reference;
+        memset(&reference, 0xFF, sizeof(rdma_cm_id));
+
+        eventChannelDestroyed = true;
+        listenerDestroyedFirst = listenerDestroyed;
+        sessionDestroyedFirst =
+            0 == memcmp(
+                     reinterpret_cast<void*>(&reference),
+                     reinterpret_cast<void*>(
+                         context->ClientConnections.front().get()),
+                     sizeof(rdma_cm_id));
+    };
+
+    auto verbs = NVerbs::CreateTestVerbs(context);
+    auto monitoring = CreateMonitoringServiceStub();
+    auto serverConfig = std::make_shared<TServerConfig>();
+
+    auto logging = CreateLoggingService(
+        "console",
+        TLogSettings{TLOG_RESOURCES});
+
+    auto server = CreateTestServer(
+        verbs,
+        logging,
+        monitoring,
+        serverConfig);
+
+    server->Start();
+
+    auto serverEndpoint = server->StartEndpoint(
+        "::",
+        10020,
+        std::make_shared<TServerHandler>());
+
+    NVerbs::CreateConnection(context);
+
+    auto activeRecv = GetServerCounters(monitoring)->GetCounter("ActiveRecv");
+
+    // wait for session to initialize
+    while (activeRecv->Val() != serverConfig->QueueSize) {
+        SpinLockPause();
+    }
+
+    server->Stop();
+
+    ASSERT_TRUE(eventChannelDestroyed);
+    ASSERT_TRUE(listenerDestroyedFirst);
+    ASSERT_TRUE(sessionDestroyedFirst);
+}
+
 TEST(TRdmaServerTest, ShouldHandleErrors)
 {
     auto context = MakeIntrusive<NVerbs::TTestContext>();
