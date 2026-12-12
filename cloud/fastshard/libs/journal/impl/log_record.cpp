@@ -159,4 +159,13 @@ ui32 CalculateMinRecordBufferSize()
     return static_cast<ui32>(logRecordBuffer.size());
 }
 
+ui32 CalculateMaxPageMappingCount(ui32 maxRecordBufferSize)
+{
+    if (maxRecordBufferSize < sizeof(TRecordHeader)) {
+        return 0;
+    }
+
+    return (maxRecordBufferSize - sizeof(TRecordHeader)) / sizeof(TPageMapping);
+}
+
 }   // namespace NCloud::NJournalled

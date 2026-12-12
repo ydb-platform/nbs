@@ -35,6 +35,12 @@ the device protocol:
 
 The page ranges of a single request must not intersect.
 
+A log record must fit one page of the journal metadata: with 4 KiB pages it
+holds at most 167 page mappings. `WriteLogRecord` with more page ranges is
+answered `E_ARGUMENT`. Fragmented free journal pages may split a range into
+several mappings - a record that exceeds the limit only because of that is
+answered `E_REJECTED` and may be retried.
+
 The device does not check which device a request is addressed to. The journal
 service (`cloud/fastshard/libs/journal/server`) finds the device by the
 `DeviceUUID` of the request, rejects an empty or unknown one, and converts
