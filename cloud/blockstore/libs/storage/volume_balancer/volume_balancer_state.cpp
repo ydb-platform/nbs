@@ -51,9 +51,10 @@ ui32 TVolumeBalancerState::TSufferStatistics::GetMeanValue() const
 
 TVolumeBalancerState::TVolumeInfo::TVolumeInfo(
     TDuration pullInterval,
+    TInstant now,
     ui32 sufferStatsNumSamples)
     : BackoffDelayProvider(pullInterval, MaxPullDelay)
-    , LastSuccessfulPull(TInstant::Now())
+    , LastSuccessfulPull(now)
     , SufferStatistics(sufferStatsNumSamples)
 {}
 
@@ -124,6 +125,26 @@ void TVolumeBalancerState::SetStatus(NPrivateProto::EBalancerOpStatus status)
     }
 }
 
+NPrivateProto::EBalancerOpStatus TVolumeBalancerState::GetStatus() const
+{
+    return Status;
+}
+
+void TVolumeBalancerState::SetVolumeInProgress(TString volume)
+{
+    VolumesInProgress.emplace(std::move(volume));
+}
+
+void TVolumeBalancerState::SetVolumeInProgressCompleted(const TString& volume)
+{
+    VolumesInProgress.erase(volume);
+}
+
+size_t TVolumeBalancerState::GetVolumesInProgressCount() const
+{
+    return VolumesInProgress.size();
+}
+
 TString TVolumeBalancerState::GetVolumeToPush() const
 {
     return VolumeToPush;
@@ -143,6 +164,7 @@ void TVolumeBalancerState::UpdateVolumeInfo(
 {
     TVolumeInfo volumeInfo(
         StorageConfig->GetInitialPullDelay(),
+        now,
         StorageConfig->GetVolumeBalancerWarningSampleCount());
 
     auto it = Volumes.emplace(stat.GetDiskId(), std::move(volumeInfo)).first;

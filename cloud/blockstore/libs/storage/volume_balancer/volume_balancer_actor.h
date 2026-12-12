@@ -2,7 +2,6 @@
 
 #include "public.h"
 
-#include "volume_balancer_events_private.h"
 #include "volume_balancer_state.h"
 
 #include <cloud/blockstore/libs/kikimr/helpers.h>
