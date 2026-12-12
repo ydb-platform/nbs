@@ -5,6 +5,7 @@
 #include <cloud/blockstore/config/disk.pb.h>
 #include <cloud/blockstore/libs/nvme/nvme.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
+
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 
 #include <library/cpp/testing/unittest/registar.h>
@@ -14,6 +15,7 @@
 #include <util/generic/algorithm.h>
 #include <util/generic/size_literals.h>
 #include <util/system/file.h>
+#include <util/system/fs.h>
 
 namespace NCloud::NBlockStore::NStorage {
 
@@ -57,7 +59,7 @@ struct TFixture
         }
     }
 
-    NProto::TError Scan(
+    TVector<NProto::TError> Scan(
         const THashSet<TString>& allowedPaths,
         TVector<std::pair<NProto::TFileDeviceArgs, ui32>>& r)
     {
@@ -113,9 +115,9 @@ Y_UNIT_TEST_SUITE(TDeviceScannerTest)
 
         TVector<std::pair<NProto::TFileDeviceArgs, ui32>> r;
 
-        auto error = Scan({}, r);
+        auto errors = Scan({}, r);
 
-        UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), error.GetMessage());
+        UNIT_ASSERT_VALUES_EQUAL(0, errors.size());
         UNIT_ASSERT_VALUES_EQUAL(def.GetMaxDeviceCount(), r.size());
 
         auto [file, index] = r[0];
@@ -231,9 +233,9 @@ Y_UNIT_TEST_SUITE(TDeviceScannerTest)
 
         TVector<std::pair<NProto::TFileDeviceArgs, ui32>> r;
 
-        auto error = Scan({}, r);
+        auto errors = Scan({}, r);
 
-        UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), error.GetMessage());
+        UNIT_ASSERT_VALUES_EQUAL(0, errors.size());
 
         UNIT_ASSERT_VALUES_EQUAL(std::size(expected), r.size());
         SortBy(r, [] (const auto& p) {
@@ -275,11 +277,11 @@ Y_UNIT_TEST_SUITE(TDeviceScannerTest)
 
         TVector<std::pair<NProto::TFileDeviceArgs, ui32>> r;
 
-        auto error = Scan({}, r);
+        auto errors = Scan({}, r);
 
         // NVMENBS01 was accepted because of implicit MinSize = 10Kb and
         // the unlimited MaxSize.
-        UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), error.GetMessage());
+        UNIT_ASSERT_VALUES_EQUAL(0, errors.size());
         UNIT_ASSERT_VALUES_EQUAL(31, r.size());
 
         auto& [f, pathIndex] = r.front();
@@ -312,11 +314,82 @@ Y_UNIT_TEST_SUITE(TDeviceScannerTest)
 
         TVector<std::pair<NProto::TFileDeviceArgs, ui32>> r;
 
-        auto error = Scan({}, r);
+        auto errors = Scan({}, r);
 
         // NVMENBS01 wasn't accepted because of implicit MinSize = 10Kb
-        UNIT_ASSERT_VALUES_EQUAL_C(E_NOT_FOUND, error.GetCode(), error.GetMessage());
+        UNIT_ASSERT_VALUES_EQUAL(1, errors.size());
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_NOT_FOUND, errors[0].GetCode(), errors[0].GetMessage());
         UNIT_ASSERT_VALUES_EQUAL(0, r.size());
+    }
+
+    Y_UNIT_TEST_F(ShouldContinueScanningAfterDeviceErrors, TFixture)
+    {
+        PrepareFiles({
+            {"NVMENBS01", 1_KB},
+            {"NVMENBS02", 0},
+            {"NVMENBS03", 512},
+            {"NVMENBS00", 1_KB},
+            {"NVMENBS999999999999999999999999999999", 1_KB},
+            {"NVMENBS06", 1_KB},
+        });
+        GetPath("NVMENBS04").MkDirs();
+        UNIT_ASSERT(NFs::SymLink(GetPath("missing"), GetPath("NVMENBS05")));
+
+        auto& nvme = *Config.AddPathConfigs();
+        nvme.SetPathRegExp(RootDir / "NVMENBS([0-9]+)");
+        auto& pool = *nvme.AddPoolConfigs();
+        pool.SetMinSize(1_KB);
+        pool.SetMaxSize(1_KB);
+
+        TVector<std::pair<NProto::TFileDeviceArgs, ui32>> r;
+        const auto errors = Scan({}, r);
+
+        UNIT_ASSERT_VALUES_EQUAL(6, errors.size());
+        for (const auto& error: errors) {
+            UNIT_ASSERT(HasError(error));
+            UNIT_ASSERT_C(
+                error.GetMessage().Contains(RootDir.GetPath()),
+                error.GetMessage());
+        }
+
+        UNIT_ASSERT_VALUES_EQUAL(2, r.size());
+        SortBy(r, [](const auto& device) { return device.second; });
+        UNIT_ASSERT_VALUES_EQUAL(1, r[0].second);
+        UNIT_ASSERT_VALUES_EQUAL(GetPath("NVMENBS01"), r[0].first.GetPath());
+        UNIT_ASSERT_VALUES_EQUAL(6, r[1].second);
+        UNIT_ASSERT_VALUES_EQUAL(GetPath("NVMENBS06"), r[1].first.GetPath());
+
+        r.clear();
+        UNIT_ASSERT_VALUES_EQUAL(
+            0, Scan({GetPath("NVMENBS01"), GetPath("NVMENBS06")}, r).size());
+        UNIT_ASSERT_VALUES_EQUAL(2, r.size());
+    }
+
+    Y_UNIT_TEST_F(ShouldContinueScanningAfterPathConfigErrors, TFixture)
+    {
+        PrepareFiles({{"NVMENBS01", 1_KB}});
+
+        Config.AddPathConfigs()->SetPathRegExp(RootDir / "NVMENBS(");
+        Config.AddPathConfigs()->SetPathRegExp(
+            RootDir / "missing/NVMENBS([0-9]{2})");
+
+        auto& nvme = *Config.AddPathConfigs();
+        nvme.SetPathRegExp(RootDir / "NVMENBS([0-9]{2})");
+        nvme.AddPoolConfigs();
+
+        TVector<std::pair<NProto::TFileDeviceArgs, ui32>> r;
+        const auto errors = Scan({}, r);
+
+        UNIT_ASSERT_VALUES_EQUAL(2, errors.size());
+        UNIT_ASSERT_C(
+            errors[0].GetMessage().Contains("NVMENBS("),
+            errors[0].GetMessage());
+        UNIT_ASSERT_C(
+            errors[1].GetMessage().Contains("missing/NVMENBS"),
+            errors[1].GetMessage());
+        UNIT_ASSERT_VALUES_EQUAL(1, r.size());
+        UNIT_ASSERT_VALUES_EQUAL(GetPath("NVMENBS01"), r[0].first.GetPath());
     }
 
     Y_UNIT_TEST_F(ShouldApplyAllowedList, TFixture)
@@ -349,10 +422,11 @@ Y_UNIT_TEST_SUITE(TDeviceScannerTest)
 
         TVector<std::pair<NProto::TFileDeviceArgs, ui32>> r;
 
-        auto error = Scan({RootDir / "dev/disk/by-partlabel/NVMENBS01",
+        auto errors = Scan(
+            {RootDir / "dev/disk/by-partlabel/NVMENBS01",
              RootDir / "dev/disk/by-partlabel/NVMENBS04"}, r);
 
-        UNIT_ASSERT_VALUES_EQUAL_C(S_OK, error.GetCode(), error.GetMessage());
+        UNIT_ASSERT_VALUES_EQUAL(0, errors.size());
 
         UNIT_ASSERT_VALUES_EQUAL(std::size(expected), r.size());
         SortBy(r, [] (const auto& p) {

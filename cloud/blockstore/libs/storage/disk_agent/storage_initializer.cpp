@@ -19,10 +19,12 @@
 #include <cloud/blockstore/libs/storage/disk_agent/model/device_scanner.h>
 #include <cloud/blockstore/public/api/protos/mount.pb.h>
 
+#include <library/cpp/iterator/mapped.h>
 #include <library/cpp/protobuf/util/pb_io.h>
 
 #include <util/string/builder.h>
 #include <util/string/cast.h>
+#include <util/string/join.h>
 #include <util/string/printf.h>
 #include <util/system/file.h>
 #include <util/system/fs.h>
@@ -449,15 +451,15 @@ void TInitializer::ScanFileDevices(const THashSet<TString>& allowedPaths)
 
     TDeviceGenerator gen{Log, AgentConfig->GetAgentId()};
 
-    if (auto error = FindDevices(
+    if (auto discoveryErrors = FindDevices(
             AgentConfig->GetStorageDiscoveryConfig(),
             allowedPaths,
-            std::ref(gen));
-        HasError(error))
+            std::ref(gen)))
     {
-        ReportDiskAgentConfigMismatchEvent(TStringBuilder()
-            << "Can't generate config: " << FormatError(error));
-        return;
+        ReportDiskAgentConfigMismatchEvent(
+            TStringBuilder()
+            << "Device discovery errors: "
+            << JoinSeq("; ", MakeMappedRange(discoveryErrors, FormatError)));
     }
 
     TVector<NProto::TFileDeviceArgs> files = gen.ExtractResult();
