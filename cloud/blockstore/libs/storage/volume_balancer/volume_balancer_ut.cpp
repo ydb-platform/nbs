@@ -231,15 +231,29 @@ struct TVolumeStatsTestMock final: public IVolumeStats
 struct TStatsFetcherMock: public NCloud::NStorage::IStatsFetcher
 {
     TResultOrError<TDuration> Value = TDuration::Zero();
+    TDuration CpuWaitTotal;
+    mutable bool ReturnedReadError = false;
 
     void SetCpuWaitValue(TResultOrError<TDuration> value)
     {
+        if (!HasError(value)) {
+            CpuWaitTotal += value.GetResult();
+        }
         Value = std::move(value);
     }
 
     TResultOrError<TDuration> GetCpuWait() override
     {
         return Value;
+    }
+
+    TResultOrError<TDuration> ReadCpuWaitTotal() override
+    {
+        if (HasError(Value)) {
+            ReturnedReadError = true;
+            return Value.GetError();
+        }
+        return CpuWaitTotal;
     }
 };
 
@@ -759,6 +773,60 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerTest)
             1,
             {},
             TDuration::Seconds(15));
+    }
+
+    Y_UNIT_TEST(ShouldNotPreemptVolumeForCpuWaitBeforeStartup)
+    {
+        TVolumeBalancerTestEnv testEnv;
+        auto& runtime = testEnv.GetRuntime();
+        const auto cpuWaitFile = runtime.GetTempDir() + "/test-cpuacct.wait";
+        TFileOutput(cpuWaitFile)
+            .Write(ToString(TDuration::Seconds(600).NanoSeconds()));
+
+        TVolumeBalancerConfigBuilder config;
+        config.StorageConfig.SetCpuLackThreshold(70);
+        const auto balancer = testEnv.Register(CreateVolumeBalancerActor(
+            config.WithType(NProto::PREEMPTION_MOVE_MOST_HEAVY)
+                .WithEnabled(true),
+            testEnv.VolumeStats,
+            NCloud::NStorage::CreateCgroupStatsFetcher("test", cpuWaitFile),
+            testEnv.GetEdgeActor()));
+
+        testEnv.VolumeStats->SetPerfStats({{"vol0", 1}});
+        const auto volume = CreateVolumeStats(
+            "vol0",
+            "",
+            "",
+            true,
+            LoadLight,
+            NProto::SOURCE_NONE);
+        const auto cpuWait =
+            runtime.GetAppData(0)
+                .Counters->GetSubgroup("counters", "blockstore")
+                ->GetSubgroup("component", "server")
+                ->GetCounter("CpuWait");
+        auto replyToStatsRequest = [&](TDuration totalCpuWait)
+        {
+            UNIT_ASSERT(
+                runtime.GrabEdgeEvent<TEvService::TEvGetVolumeStatsRequest>(
+                    testEnv.GetEdgeActor(),
+                    UpdateCountersInterval));
+            TFileOutput(cpuWaitFile)
+                .Write(ToString(totalCpuWait.NanoSeconds()));
+            testEnv.SendVolumesStatsResponse(balancer, {volume});
+        };
+
+        replyToStatsRequest(TDuration::Seconds(603));
+        UNIT_ASSERT_VALUES_EQUAL(20, cpuWait->Val());
+        UNIT_ASSERT(!testEnv.GrabBindingRequest());
+
+        replyToStatsRequest(TDuration::Seconds(615));
+        UNIT_ASSERT_VALUES_EQUAL(80, cpuWait->Val());
+        auto request = testEnv.GrabBindingRequest();
+        UNIT_ASSERT(request);
+        UNIT_ASSERT(request->Action == EChangeBindingOp::RELEASE_TO_HIVE);
+        UNIT_ASSERT_VALUES_EQUAL("vol0", request->DiskId);
+        UNIT_ASSERT(!testEnv.GrabBindingRequest());
     }
 
     Y_UNIT_TEST(ShouldSetCpuWaitCounter)

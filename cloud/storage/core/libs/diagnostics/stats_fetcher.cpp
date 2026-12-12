@@ -18,6 +18,11 @@ struct TStatsFetcherStub final
     {
         return TDuration::Zero();
     }
+
+    TResultOrError<TDuration> ReadCpuWaitTotal() override
+    {
+        return TDuration::Zero();
+    }
 };
 
 }   // namespace

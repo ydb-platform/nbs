@@ -11,6 +11,7 @@
 #include <cloud/blockstore/libs/storage/api/volume_balancer.h>
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
 
+#include <cloud/storage/core/libs/diagnostics/cpu_wait_calculator.h>
 #include <cloud/storage/core/libs/diagnostics/public.h>
 
 #include <contrib/ydb/core/protos/nbs/blockstore.pb.h>
@@ -31,7 +32,7 @@ class TVolumeBalancerActor final
 private:
     const TStorageConfigPtr StorageConfig;
     const IVolumeStatsPtr VolumeStats;
-    const NCloud::NStorage::IStatsFetcherPtr StatsFetcher;
+    NCloud::NStorage::TCpuWaitCalculator CpuWaitCalculator{nullptr};
     const NActors::TActorId ServiceActorId;
 
     NMonitoring::TDynamicCounters::TCounterPtr PushCount;
@@ -45,8 +46,6 @@ private:
     NMonitoring::TDynamicCounters::TCounterPtr CpuWaitCounter;
 
     std::unique_ptr<TVolumeBalancerState> State;
-
-    TMonotonic LastCpuWaitTs;
 
 public:
     TVolumeBalancerActor(

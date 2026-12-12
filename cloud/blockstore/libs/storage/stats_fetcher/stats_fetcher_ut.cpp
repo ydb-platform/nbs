@@ -5,6 +5,7 @@
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/core/public.h>
 #include <cloud/blockstore/libs/storage/testlib/test_env.h>
+#include <cloud/blockstore/libs/storage/testlib/test_runtime.h>
 
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
@@ -24,15 +25,29 @@ namespace {
 struct TStatsFetcherMock: public NCloud::NStorage::IStatsFetcher
 {
     TResultOrError<TDuration> CpuWaitValue = TDuration::Zero();
+    TDuration CpuWaitTotal;
+    mutable bool ReturnedReadError = false;
 
     void SetCpuWaitValue(TResultOrError<TDuration> value)
     {
+        if (!HasError(value)) {
+            CpuWaitTotal += value.GetResult();
+        }
         CpuWaitValue = std::move(value);
     }
 
     TResultOrError<TDuration> GetCpuWait() override
     {
         return CpuWaitValue;
+    }
+
+    TResultOrError<TDuration> ReadCpuWaitTotal() override
+    {
+        if (HasError(CpuWaitValue)) {
+            ReturnedReadError = true;
+            return CpuWaitValue.GetError();
+        }
+        return CpuWaitTotal;
     }
 };
 
@@ -171,6 +186,40 @@ Y_UNIT_TEST_SUITE(TStatsFetcherActorTest)
             serverGroup
                 ->GetCounter("AppCriticalEvents/CpuWaitCounterReadError", true)
                 ->Val());
+    }
+
+    Y_UNIT_TEST(ShouldExcludeCpuWaitAccumulatedBeforeStartup)
+    {
+        TTestEnv testEnv;
+        auto& runtime = testEnv.GetRuntime();
+        const auto cpuWaitFile = runtime.GetTempDir() + "/test-cpuacct.wait";
+        TFileOutput(cpuWaitFile)
+            .Write(ToString(TDuration::Seconds(600).NanoSeconds()));
+        const auto readErrors =
+            SetupCriticalEvents(CreateMonitoringServiceStub())
+                ->GetCounter(
+                    GetCriticalEventForCpuWaitCounterReadError(),
+                    true);
+
+        auto actor = CreateStatsFetcherActor(
+            CreateTestStorageConfig({}),
+            NCloud::NStorage::CreateCgroupStatsFetcher("test", cpuWaitFile));
+        runtime.EnableScheduleForActor(runtime.Register(actor.release()));
+        runtime.DispatchEvents(
+            {.FinalEvents = {{TEvents::TSystem::Bootstrap}}});
+
+        const auto cpuWait =
+            runtime.GetAppData(0)
+                .Counters->GetSubgroup("counters", "blockstore")
+                ->GetSubgroup("component", "server")
+                ->GetCounter("CpuWait");
+        UNIT_ASSERT_VALUES_EQUAL(0, cpuWait->Val());
+
+        TFileOutput(cpuWaitFile)
+            .Write(ToString(TDuration::Seconds(603).NanoSeconds()));
+        runtime.SimulateSleep(TDuration::Seconds(15));
+        UNIT_ASSERT_VALUES_EQUAL(20, cpuWait->Val());
+        UNIT_ASSERT_VALUES_EQUAL(0, readErrors->Val());
     }
 }
 

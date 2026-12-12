@@ -1,0 +1,40 @@
+#include "cpu_wait_calculator.h"
+
+#include "stats_fetcher.h"
+
+namespace NCloud::NStorage {
+
+////////////////////////////////////////////////////////////////////////////////
+
+TCpuWaitCalculator::TCpuWaitCalculator(IStatsFetcherPtr statsFetcher)
+    : StatsFetcher(std::move(statsFetcher))
+{}
+
+TResultOrError<ui64> TCpuWaitCalculator::CalculateCpuWait(TMonotonic now)
+{
+    if (!StatsFetcher) {
+        return MakeError(E_INVALID_STATE, "CPU wait stats fetcher is missing");
+    }
+
+    auto [value, error] = StatsFetcher->ReadCpuWaitTotal();
+    if (HasError(error)) {
+        return error;
+    }
+    if (Last && now <= Last->Timestamp) {
+        return MakeError(E_INVALID_STATE, "CPU wait timestamp did not advance");
+    }
+
+    const auto previous = std::exchange(Last, TMeasurement{value, now});
+    if (!previous) {
+        return MakeError(E_INVALID_STATE, "First CPU wait measurement");
+    }
+    if (value < previous->Value) {
+        return MakeError(E_INVALID_STATE, "Cumulative CPU wait decreased");
+    }
+
+    const auto waitUs = (value - previous->Value).MicroSeconds();
+    const auto elapsedUs = (now - previous->Timestamp).MicroSeconds();
+    return waitUs * 100 / elapsedUs;
+}
+
+}   // namespace NCloud::NStorage

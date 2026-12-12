@@ -34,7 +34,6 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 
 constexpr TDuration Timeout = UpdateCountersInterval;
-constexpr ui32 CpuLackPercentsMultiplier = 100;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -148,7 +147,7 @@ TVolumeBalancerActor::TVolumeBalancerActor(
     TActorId serviceActorId)
     : StorageConfig(std::move(storageConfig))
     , VolumeStats(std::move(volumeStats))
-    , StatsFetcher(std::move(statsFetcher))
+    , CpuWaitCalculator(std::move(statsFetcher))
     , ServiceActorId(serviceActorId)
     , State(
           std::make_unique<TVolumeBalancerState>(
@@ -159,7 +158,8 @@ TVolumeBalancerActor::TVolumeBalancerActor(
 
 void TVolumeBalancerActor::Bootstrap(const TActorContext& ctx)
 {
-    LastCpuWaitTs = ctx.Monotonic();
+    // To initialize the first measurement
+    CpuWaitCalculator.CalculateCpuWait(ctx.Monotonic());
 
     RegisterPages(ctx);
     RegisterCounters(ctx);
@@ -259,7 +259,8 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
     if (State) {
         const auto *msg = ev->Get();
 
-        auto [cpuWait, error] = StatsFetcher->GetCpuWait();
+        auto [cpuLack, error] =
+            CpuWaitCalculator.CalculateCpuWait(ctx.Monotonic());
         if (HasError(error)) {
             auto errorMessage =
                 ReportCpuWaitCounterReadError(FormatError(error));
@@ -267,22 +268,13 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
                     ctx,
                     TBlockStoreComponents::VOLUME_BALANCER,
                     "Failed to get CpuWait stats: " << errorMessage);
+        } else if (cpuLack >= StorageConfig->GetCpuLackThreshold()) {
+            LOG_WARN_S(
+                ctx,
+                TBlockStoreComponents::VOLUME_BALANCER,
+                "Cpu wait is " << cpuLack);
         }
-
-        auto now = ctx.Monotonic();
-        if (LastCpuWaitTs < now) {
-            auto intervalUs = (now - LastCpuWaitTs).MicroSeconds();
-            auto cpuLack = CpuLackPercentsMultiplier * cpuWait.MicroSeconds();
-            cpuLack /= intervalUs;
-            *CpuWaitCounter = cpuLack;
-
-            if (cpuLack >= StorageConfig->GetCpuLackThreshold()) {
-                LOG_WARN_S(ctx, TBlockStoreComponents::VOLUME_BALANCER,
-                    "Cpu wait is " << cpuLack);
-            }
-        }
-
-        LastCpuWaitTs = now;
+        *CpuWaitCounter = cpuLack;
 
         ui64 numManuallyPreempted = 0;
         ui64 numBalancerPreempted = 0;
