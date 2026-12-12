@@ -10,7 +10,6 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
-	tasks_common "github.com/ydb-platform/nbs/cloud/tasks/common"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -277,10 +276,10 @@ func (s *StorageMock) GetIncremental(
 
 func (s *StorageMock) ListSnapshots(
 	ctx context.Context,
-) (tasks_common.StringSet, error) {
+) (storage.SnapshotIDs, error) {
 
 	args := s.Called(ctx)
-	return args.Get(0).(tasks_common.StringSet), args.Error(1)
+	return args.Get(0).(storage.SnapshotIDs), args.Error(1)
 }
 
 ////////////////////////////////////////////////////////////////////////////////

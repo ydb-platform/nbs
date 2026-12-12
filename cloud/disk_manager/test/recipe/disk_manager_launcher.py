@@ -421,7 +421,7 @@ DataplaneConfig: <
     ReaderCount: 50
     WriterCount: 50
     ChunksInflightLimit: 100
-    SnapshotCollectionTimeout: "1s"
+    SnapshotCollectionTimeout: "{snapshot_collection_timeout}"
     CollectSnapshotsTaskScheduleInterval: "2s"
     SnapshotCollectionInflightLimit: 10
 {migration_config}
@@ -599,6 +599,7 @@ class DiskManagerLauncher:
         migration_dst_s3_port=None,
         migration_dst_s3_credentials_file=None,
         migrating_snapshots_inflight_limit=None,
+        snapshot_collection_timeout="1s",
         retry_broken_disk_registry_based_disk_checkpoint=False,
         cell_selection_policy="FIRST_IN_CONFIG",
         filesystem_dataplane_enabled=False,
@@ -665,6 +666,7 @@ class DiskManagerLauncher:
                     ),
                     proxy_overlay_disk_id_prefix=proxy_overlay_disk_id_prefix,
                     dataplane_ydb_port=dataplane_ydb_port if dataplane_ydb_port is not None else ydb_port,
+                    snapshot_collection_timeout=snapshot_collection_timeout,
                     migration_config="" if migration_dst_ydb_port is None else MIGRATION_CONFIG_TEMPLATE.format(
                         migration_dst_ydb_port=migration_dst_ydb_port,
                         s3_config="" if migration_dst_s3_port is None else S3_CONFIG_TEMPLATE.format(

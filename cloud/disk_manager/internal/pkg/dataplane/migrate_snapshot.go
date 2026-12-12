@@ -48,6 +48,37 @@ func (t *migrateSnapshotTask) Run(
 	execCtx tasks.ExecutionContext,
 ) error {
 
+	err := t.migrate(ctx, execCtx)
+	if err == nil {
+		return nil
+	}
+
+	srcMeta, metaErr := t.srcStorage.GetSnapshotMeta(
+		ctx,
+		t.request.SrcSnapshotId,
+	)
+	if metaErr != nil {
+		return metaErr
+	}
+
+	if srcMeta != nil && srcMeta.Ready {
+		return err
+	}
+
+	logging.Info(
+		ctx,
+		"snapshot %v is not ready in the source, migration ended with: %v",
+		t.request.SrcSnapshotId,
+		err,
+	)
+	return nil
+}
+
+func (t *migrateSnapshotTask) migrate(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) error {
+
 	srcMeta, err := t.srcStorage.CheckSnapshotReady(
 		ctx,
 		t.request.SrcSnapshotId,
@@ -62,7 +93,7 @@ func (t *migrateSnapshotTask) Run(
 	// deletes the checkpoint. Incrementality is not preserved: the snapshot is
 	// an independent full one, so it gets no base here and never becomes a
 	// base for the next snapshot of the disk.
-	_, err = t.dstStorage.CreateSnapshot(
+	dstMeta, err := t.dstStorage.CreateSnapshot(
 		ctx,
 		storage.SnapshotMeta{
 			BlockSize:    srcMeta.BlockSize,
@@ -78,58 +109,24 @@ func (t *migrateSnapshotTask) Run(
 		return err
 	}
 
-	source := snapshot.NewSnapshotSource(
-		t.request.SrcSnapshotId,
-		t.srcStorage,
-	)
-	defer source.Close(ctx)
-
-	target := snapshot.NewSnapshotTarget(
-		execCtx.GetTaskID(),
-		t.request.SrcSnapshotId,
-		t.dstStorage,
-		true, // ignoreZeroChunks
-		t.useS3,
-		"", // storageClass
-	)
-	defer target.Close(ctx)
-
-	transferer := common.Transferer{
-		ReaderCount:         t.config.GetReaderCount(),
-		WriterCount:         t.config.GetWriterCount(),
-		ChunksInflightLimit: t.config.GetChunksInflightLimit(),
-		ChunkSize:           chunkSize,
+	if dstMeta.Ready {
+		return nil
 	}
 
-	transferredChunkCount, err := transferer.Transfer(
+	transferredChunkCount, err := t.transfer(
 		ctx,
-		source,
-		target,
-		common.Milestone{
-			ChunkIndex:            t.state.MilestoneChunkIndex,
-			TransferredChunkCount: t.state.TransferredChunkCount,
-		},
-		func(ctx context.Context, milestone common.Milestone) error {
-			_, err := t.srcStorage.CheckSnapshotReady(
-				ctx,
-				t.request.SrcSnapshotId,
-			)
-			if err != nil {
-				return err
-			}
+		execCtx,
+		dstMeta.CreateTaskID,
+	)
+	if err != nil {
+		return err
+	}
 
-			err = t.dstStorage.CheckSnapshotAlive(
-				ctx,
-				t.request.SrcSnapshotId,
-			)
-			if err != nil {
-				return err
-			}
-
-			t.state.MilestoneChunkIndex = milestone.ChunkIndex
-			t.state.TransferredChunkCount = milestone.TransferredChunkCount
-			return t.saveProgress(ctx, execCtx)
-		},
+	// A snapshot leaves the ready state before its data is deleted. So if it
+	// is still ready here, all its chunks were intact while they were read.
+	srcMeta, err = t.srcStorage.CheckSnapshotReady(
+		ctx,
+		t.request.SrcSnapshotId,
 	)
 	if err != nil {
 		return err
@@ -165,13 +162,73 @@ func (t *migrateSnapshotTask) Run(
 	)
 }
 
+func (t *migrateSnapshotTask) transfer(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+	createTaskID string,
+) (uint32, error) {
+
+	source := snapshot.NewSnapshotSource(
+		t.request.SrcSnapshotId,
+		t.srcStorage,
+	)
+	defer source.Close(ctx)
+
+	target := snapshot.NewSnapshotTarget(
+		createTaskID,
+		t.request.SrcSnapshotId,
+		t.dstStorage,
+		true, // ignoreZeroChunks
+		t.useS3,
+		"", // storageClass
+	)
+	defer target.Close(ctx)
+
+	transferer := common.Transferer{
+		ReaderCount:         t.config.GetReaderCount(),
+		WriterCount:         t.config.GetWriterCount(),
+		ChunksInflightLimit: t.config.GetChunksInflightLimit(),
+		ChunkSize:           chunkSize,
+	}
+
+	return transferer.Transfer(
+		ctx,
+		source,
+		target,
+		common.Milestone{
+			ChunkIndex:            t.state.MilestoneChunkIndex,
+			TransferredChunkCount: t.state.TransferredChunkCount,
+		},
+		func(ctx context.Context, milestone common.Milestone) error {
+			_, err := t.srcStorage.CheckSnapshotReady(
+				ctx,
+				t.request.SrcSnapshotId,
+			)
+			if err != nil {
+				return err
+			}
+
+			err = t.dstStorage.CheckSnapshotAlive(
+				ctx,
+				t.request.SrcSnapshotId,
+			)
+			if err != nil {
+				return err
+			}
+
+			t.state.MilestoneChunkIndex = milestone.ChunkIndex
+			t.state.TransferredChunkCount = milestone.TransferredChunkCount
+			return t.saveProgress(ctx, execCtx)
+		},
+	)
+}
+
 func (t *migrateSnapshotTask) Cancel(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	_, err := t.dstStorage.DeletingSnapshot(ctx, t.request.SrcSnapshotId, execCtx.GetTaskID())
-	return err
+	return nil
 }
 
 func (t *migrateSnapshotTask) GetMetadata(
@@ -189,6 +246,12 @@ func (t *migrateSnapshotTask) GetResponse() proto.Message {
 		SnapshotStorageSize: t.state.SnapshotStorageSize,
 		TransferredDataSize: t.state.TransferredDataSize,
 	}
+}
+
+// Snapshot migration should be retried indefinitely.
+// We want the migration to converge and ignore most transient errors.
+func (t *migrateSnapshotTask) IgnoreRetryLimit() bool {
+	return true
 }
 
 ////////////////////////////////////////////////////////////////////////////////
