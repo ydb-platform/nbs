@@ -11,6 +11,7 @@
 #include <cloud/fastshard/libs/filesystem/impl/model/name_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/node_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/page_store.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/session_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/superblock.h>
 #include <cloud/fastshard/libs/storage_group/storage_group.h>
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
@@ -77,6 +78,7 @@ private:
     TNodeTable Nodes;
     TNameTable Names;
     THandleTable Handles;
+    TSessionTable Sessions;
     THashTablePageIndex PageIndex;
     TPageAllocator PageAllocator;
 
@@ -251,6 +253,23 @@ private:
 
         return true;
     }
+
+    NProto::TError AddSession(
+        const TString& clientId,
+        const TString& sessionId,
+        TWriteContext& writeContext,
+        TSessionTableSlot* slot);
+
+    NProto::TError ReplaceSession(
+        const TString& sessionId,
+        ui64 slotNo,
+        TWriteContext& writeContext,
+        TSessionTableSlot* slot);
+
+    NProto::TError InitSession(
+        const TString& sessionId,
+        TWriteContext& writeContext,
+        TSessionTableSlot* slot);
 
 public:
     NProto::TError Init();

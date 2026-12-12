@@ -9,6 +9,8 @@
 
 #include <util/string/cast.h>
 
+#include <mutex>
+
 namespace NCloud::NFastShard {
 
 namespace {
@@ -223,6 +225,11 @@ THashTableIndexShardImpl::THashTableIndexShardImpl(
     SILK_INFO("handle table metadata pages=%lu", handleTablePageCount);
     totalPageCount += handleTablePageCount;
 
+    const ui64 sessionTablePageCount = TSessionTable::CalcRequiredPageCount(
+        pageSize);
+    SILK_INFO("session table metadata pages=%lu", sessionTablePageCount);
+    totalPageCount += sessionTablePageCount;
+
     const ui64 pageIndexPageCount =
         THashTablePageIndex::CalcRequiredPageCount(
             config.GetExpectedGroupCapacity(),
@@ -278,6 +285,11 @@ void THashTableIndexShardImpl::InitDataStructures()
         PageStore);
     firstPageNo += handleTablePageCount;
 
+    const ui64 sessionTableOffset = firstPageNo * PageSize;
+    SILK_INFO("session table offset=%lu", sessionTableOffset);
+    const ui64 sessionTablePageCount = Sessions.Init(firstPageNo, PageStore);
+    firstPageNo += sessionTablePageCount;
+
     const ui64 pageIndexOffset = firstPageNo * PageSize;
     SILK_INFO("page index offset=%lu", pageIndexOffset);
     const ui64 pageIndexPageCount = PageIndex.Init(
@@ -300,6 +312,7 @@ void THashTableIndexShardImpl::InitDataStructures()
     SILK_INFO("node table slots=%lu", Nodes.GetSlotCount());
     SILK_INFO("name table slots=%lu", Names.GetSlotCount());
     SILK_INFO("handle table slots=%lu", Handles.GetSlotCount());
+    SILK_INFO("session table slots=%lu", Sessions.GetSlotCount());
     SILK_INFO("page index table slots=%lu", PageIndex.GetSlotCount());
     SILK_INFO("page allocator bits=%lu", PageAllocator.GetBitCount());
 
@@ -337,6 +350,14 @@ void THashTableIndexShardImpl::InitDataStructures()
             .SlotSize = HandleSlotSize,
             .SlotCount = Handles.GetSlotCount(),
             .Component = &Handles,
+        },
+        {
+            .Name = "SessionTable",
+            .OffsetBytes = sessionTableOffset,
+            .SizeBytes = sessionTablePageCount * PageSize,
+            .SlotSize = SessionSlotSize,
+            .SlotCount = Sessions.GetSlotCount(),
+            .Component = &Sessions,
         },
         {
             .Name = "PageIndex",
@@ -440,6 +461,11 @@ NProto::TError THashTableIndexShardImpl::CollectStats(
     }
 
     e = Handles.CollectStats(stats);
+    if (HasError(e)) {
+        return e;
+    }
+
+    e = Sessions.CollectStats(stats);
     if (HasError(e)) {
         return e;
     }
