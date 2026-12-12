@@ -92,4 +92,9 @@ message TFastShardStats
     uint64 TotalHandleCount = 6;
     uint64 UsedPageCount = 7;
     uint64 TotalPageCount = 8;
+    uint64 LastNodeId = 9;
+    uint64 LastHandleId = 10;
+    uint64 LastSessionKey = 11;
+    uint64 UsedSessionCount = 12;
+    uint64 TotalSessionCount = 13;
 }

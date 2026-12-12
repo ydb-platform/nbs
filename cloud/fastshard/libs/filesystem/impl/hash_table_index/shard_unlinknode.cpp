@@ -72,6 +72,19 @@ NProto::TError THashTableIndexShardImpl::DestroyNode(
         return error;
     }
 
+    const i64 pageClusterCount = storagePageClusterIds.size();
+    error = SuperBlock.UpdateCounters(
+        writeContext,
+        {.NodeCount = -1, .PageClusterCount = -pageClusterCount});
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] DestroyNode::SuperBlock.UpdateCounters error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        return error;
+    }
+
     return {};
 }
 
@@ -190,6 +203,20 @@ THashTableIndexShardImpl::UnlinkNode(
             SILK_LOG(
                 LogLevel(error),
                 "[%s] UnlinkNode::Names.Delete error=%s",
+                lc.Describe().c_str(),
+                FormatError(error).c_str());
+            *response.MutableError() = std::move(error);
+            wcg.Rollback();
+            return response;
+        }
+
+        error = SuperBlock.UpdateCounters(
+            writeContext,
+            {.NameCount = -1});
+        if (HasError(error)) {
+            SILK_LOG(
+                LogLevel(error),
+                "[%s] UnlinkNode::SuperBlock.UpdateCounters error=%s",
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
             *response.MutableError() = std::move(error);

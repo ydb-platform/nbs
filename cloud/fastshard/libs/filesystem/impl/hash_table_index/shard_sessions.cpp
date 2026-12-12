@@ -324,11 +324,14 @@ THashTableIndexShardImpl::DestroySessionInternal(
     }
 
     error = Sessions.Delete(slot.ClientId, writeContext);
+    if (!HasError(error)) {
+        error = SuperBlock.UpdateCounters(writeContext, {.SessionCount = -1});
+    }
+
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
-            "[%s] DestroySessionInternal::Sessions.Delete"
-            " error=%s",
+            "[%s] DestroySessionInternal::Sessions.Delete error=%s",
             lc.Describe().c_str(),
             FormatError(error).c_str());
         *response.MutableError() = std::move(error);
@@ -386,7 +389,12 @@ NProto::TError THashTableIndexShardImpl::AddSession(
         return error;
     }
 
-    return Sessions.Put(*slot, writeContext);
+    error = Sessions.Put(*slot, writeContext);
+    if (HasError(error)) {
+        return error;
+    }
+
+    return SuperBlock.UpdateCounters(writeContext, {.SessionCount = 1});
 }
 
 NProto::TError THashTableIndexShardImpl::ReplaceSession(

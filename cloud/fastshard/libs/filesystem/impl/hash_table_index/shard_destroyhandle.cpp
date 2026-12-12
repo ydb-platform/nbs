@@ -65,6 +65,20 @@ THashTableIndexShardImpl::DestroyHandle(
             }
         }
 
+        if (!HasError(response.GetError())) {
+            error = SuperBlock.UpdateCounters(
+                writeContext,
+                {.HandleCount = -1});
+            if (HasError(error)) {
+                SILK_LOG(
+                    LogLevel(error),
+                    "[%s] DestroyHandle::SuperBlock.UpdateCounters error=%s",
+                    lc.Describe().c_str(),
+                    FormatError(error).c_str());
+                *response.MutableError() = std::move(error);
+            }
+        }
+
         if (HasError(response.GetError())) {
             SILK_LOG(
                 LogLevel(response.GetError()),

@@ -230,3 +230,77 @@ TEST(SuperBlockTest, CollectsStats)
     ASSERT_EQ(handleCount + 1, stats.LastHandleId);
     ASSERT_EQ(sessionCount, stats.LastSessionKey);
 }
+
+TEST(SuperBlockTest, UpdatesCounters)
+{
+    TFixture fx;
+
+    auto update = [&](const TSuperBlockCounterDelta& delta)
+    {
+        TWriteContext writeContext;
+        writeContext.Lsn = fx.PageStore->AllocateLsn();
+        auto error = fx.SB.UpdateCounters(writeContext, delta);
+        Flush(writeContext, *fx.PageStore);
+        return error;
+    };
+
+    auto error = update({
+        .NodeCount = 3,
+        .NameCount = 4,
+        .HandleCount = 5,
+        .PageClusterCount = 6,
+        .SessionCount = 7,
+    });
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    error = update({
+        .NodeCount = -1,
+        .NameCount = -2,
+        .HandleCount = 1,
+        .PageClusterCount = -6,
+        .SessionCount = 0,
+    });
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    //
+    // The counters are persistent: a superblock initialized over the same
+    // page store reads them.
+    //
+
+    TSuperBlock sb2;
+    sb2.Init(fx.FirstPageNo, fx.PageStore);
+
+    TSuperBlockSlot slot{};
+    error = sb2.ReadSlot(&slot);
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    ASSERT_EQ(2U, slot.UsedNodeCount);
+    ASSERT_EQ(2U, slot.UsedNameCount);
+    ASSERT_EQ(6U, slot.UsedHandleCount);
+    ASSERT_EQ(0U, slot.UsedPageClusterCount);
+    ASSERT_EQ(7U, slot.UsedSessionCount);
+}
+
+TEST(SuperBlockTest, ClampsCountersAtZero)
+{
+    TFixture fx;
+
+    TWriteContext writeContext;
+    writeContext.Lsn = fx.PageStore->AllocateLsn();
+    auto error = fx.SB.UpdateCounters(
+        writeContext,
+        {.NodeCount = 1, .HandleCount = -1});
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    error = fx.SB.UpdateCounters(
+        writeContext,
+        {.NodeCount = -2, .SessionCount = -1});
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    Flush(writeContext, *fx.PageStore);
+
+    TSuperBlockSlot slot{};
+    error = fx.SB.ReadSlot(&slot);
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    ASSERT_EQ(0U, slot.UsedNodeCount);
+    ASSERT_EQ(0U, slot.UsedHandleCount);
+    ASSERT_EQ(0U, slot.UsedSessionCount);
+}

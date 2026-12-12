@@ -213,6 +213,9 @@ public:
     [[nodiscard]] NProto::TError CollectStats(
         TFileSystemShardStats* stats) const;
 
+    [[nodiscard]] NProto::TError CollectBasicStats(
+        TFileSystemShardStats* stats) const;
+
 private:
     template <typename TResponse, typename TRequest>
     TResponse NotImplemented(TRequest request)

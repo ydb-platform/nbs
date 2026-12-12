@@ -631,6 +631,16 @@ public:
         return MakeFuture(MakeError(S_OK));
     }
 
+    [[nodiscard]] TFuture<NCloud::NProto::TError> CollectBasicStats(
+        TFileSystemShardStats* stats) const override
+    {
+        //
+        // Everything is in memory - the regular stats are cheap enough.
+        //
+
+        return CollectStats(stats);
+    }
+
 private:
     template <typename TResponse, typename TRequest>
     TFuture<TResponse> NotImplemented(const TRequest& request)
