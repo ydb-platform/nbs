@@ -89,6 +89,9 @@ type SnapshotMeta struct {
 	Encryption        *types.EncryptionDesc `json:"encryption"`
 	Ready             bool                  `json:"ready"`
 	BackupCompleted   bool                  `json:"backup_completed"`
+	// Set at creation: decides whether the snapshot is backed up when it
+	// becomes ready.
+	Durability types.SnapshotDurability `json:"durability"`
 }
 
 type FilesystemMeta struct {

@@ -42,6 +42,18 @@ message ExportSnapshotRequest {
     DecryptionInfo decryption_info = 5;
 }
 
+// How durably a snapshot is stored.
+enum SnapshotDurability {
+    // Taken from the configuration: the folder of the snapshot decides
+    // whether it is backed up.
+    SNAPSHOT_DURABILITY_DEFAULT = 0;
+    // Stored in the primary storage only; never backed up.
+    SNAPSHOT_DURABILITY_STANDARD = 1;
+    // Stored in the primary storage and copied to the backup storage, whatever
+    // the folder.
+    SNAPSHOT_DURABILITY_HIGH = 2;
+}
+
 message CreateSnapshotRequest {
     reserved 4, 5, 6;
 
@@ -51,6 +63,8 @@ message CreateSnapshotRequest {
     string snapshot_id = 2;
     string folder_id = 3;
     bool zonal = 7;
+    // Set once at creation.
+    SnapshotDurability durability = 8;
 }
 
 message CreateSnapshotMetadata {

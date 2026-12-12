@@ -259,15 +259,40 @@ func newBackupSnapshotCmd(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+func parseSnapshotDurability(
+	durability string,
+) (disk_manager.SnapshotDurability, error) {
+
+	switch durability {
+	case "":
+		return disk_manager.SnapshotDurability_SNAPSHOT_DURABILITY_DEFAULT, nil
+	case "standard":
+		return disk_manager.SnapshotDurability_SNAPSHOT_DURABILITY_STANDARD, nil
+	case "high":
+		return disk_manager.SnapshotDurability_SNAPSHOT_DURABILITY_HIGH, nil
+	default:
+		return 0, fmt.Errorf(
+			"unknown durability %q: expected standard or high",
+			durability,
+		)
+	}
+}
+
 type createSnapshot struct {
 	clientConfig  *client_config.ClientConfig
 	zoneID        string
 	srcDiskID     string
 	dstSnapshotID string
 	folderID      string
+	durability    string
 }
 
 func (c *createSnapshot) run() error {
+	durability, err := parseSnapshotDurability(c.durability)
+	if err != nil {
+		return err
+	}
+
 	ctx := newContext(c.clientConfig)
 
 	client, err := internal_client.NewClient(ctx, c.clientConfig)
@@ -283,6 +308,7 @@ func (c *createSnapshot) run() error {
 		},
 		SnapshotId: c.dstSnapshotID,
 		FolderId:   c.folderID,
+		Durability: durability,
 	}
 
 	resp, err := client.CreateSnapshot(getRequestContext(ctx), req)
@@ -349,6 +375,15 @@ func newCreateSnapshotCmd(
 	if err := cmd.MarkFlagRequired("folder-id"); err != nil {
 		log.Fatalf("Error setting flag folder-id as required: %v", err)
 	}
+
+	cmd.Flags().StringVar(
+		&c.durability,
+		"durability",
+		"",
+		"how durably the snapshot is stored: standard (never backed up) or "+
+			"high (backed up whatever the folder); by default the "+
+			"configuration of the folder decides",
+	)
 
 	return cmd
 }
