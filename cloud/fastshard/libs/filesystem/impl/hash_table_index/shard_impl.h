@@ -271,6 +271,13 @@ private:
         TWriteContext& writeContext,
         TSessionTableSlot* slot);
 
+    NProto::TError EnsureSession(
+        const TLoggingContext& lc,
+        const char* methodName,
+        const NFileStore::NProto::THeaders& headers,
+        TWriteContext& writeContext,
+        TSessionTableSlot* session);
+
 public:
     NProto::TError Init();
 

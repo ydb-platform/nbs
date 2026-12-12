@@ -40,6 +40,20 @@ THashTableIndexShardImpl::CreateHandle(
     TWriteContextGuard wcg(writeContext, *PageStore);
     wcg.Init();
 
+    TSessionTableSlot session;
+    {
+        auto error = EnsureSession(
+            lc,
+            "CreateHandle",
+            request.GetHeaders(),
+            writeContext,
+            &session);
+        if (HasError(error)) {
+            *response.MutableError() = std::move(error);
+            return response;
+        }
+    }
+
     ui64 nodeId = request.GetNodeId();
     NFileStore::NProto::TNodeAttr attr;
     if (request.GetName().empty()) {
@@ -133,7 +147,12 @@ THashTableIndexShardImpl::CreateHandle(
     handle = NFileSystem::ShardedId(handle, ShardNo);
     lc.Handle = handle;
 
-    error = Handles.Put({.Handle = handle, .NodeId = nodeId}, writeContext);
+    error = Handles.Put({
+        .Handle = handle,
+        .NodeId = nodeId,
+        .SessionKey = session.SessionKey,
+        .SessionGeneration = session.Generation,
+    }, writeContext);
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),

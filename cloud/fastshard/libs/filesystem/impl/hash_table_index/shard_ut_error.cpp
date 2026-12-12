@@ -65,6 +65,8 @@ TEST(HashTableIndexShardErrorTest, CreatesHandles)
         ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
     }
 
+    InitSession(*shard);
+
     const TString file1 = "file1";
     const ui32 mode = 0644;
     const ui32 expectedMode = S_IFREG | 0644;
@@ -79,6 +81,7 @@ TEST(HashTableIndexShardErrorTest, CreatesHandles)
 
     {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(mode);
@@ -95,6 +98,7 @@ TEST(HashTableIndexShardErrorTest, CreatesHandles)
     ui64 handle1 = 0;
     {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(mode);
@@ -134,6 +138,7 @@ TEST(HashTableIndexShardErrorTest, CreatesHandles)
     ui64 handle2 = 0;
     {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(mode);
@@ -201,7 +206,10 @@ TEST(HashTableIndexShardErrorTest, NumbersRecordsAboveTheStorageGroupLsn)
         ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
     }
 
+    InitSession(*shard);
+
     TCreateHandleRequest request;
+    SetSession(*request.MutableHeaders());
     request.SetNodeId(NFileSystem::RootNodeId);
     request.SetName("file1");
     request.SetMode(0644);
@@ -233,9 +241,12 @@ TEST(HashTableIndexShardErrorTest, LinksPastTheLsnOfAnOperationThatWroteNothing)
         ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
     }
 
+    InitSession(*shard);
+
     auto create = [&](const TString& name)
     {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(name);
         request.SetMode(0644);
@@ -256,12 +267,14 @@ TEST(HashTableIndexShardErrorTest, LinksPastTheLsnOfAnOperationThatWroteNothing)
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
     const auto& links = fx.Group->WriteLinks;
-    ASSERT_EQ(3U, links.size());
+    ASSERT_EQ(4U, links.size());
     // The chain is unbroken, and the lsn nobody wrote is not in it.
     EXPECT_EQ(links[0].Lsn, links[1].PrevLsn);
     EXPECT_EQ(links[1].Lsn, links[2].PrevLsn);
+    EXPECT_EQ(links[2].Lsn, links[3].PrevLsn);
     EXPECT_EQ(links[1].Lsn, links[0].Lsn + 1);
-    EXPECT_GT(links[2].Lsn, links[1].Lsn + 1);
+    EXPECT_EQ(links[2].Lsn, links[1].Lsn + 1);
+    EXPECT_GT(links[3].Lsn, links[2].Lsn + 1);
 }
 
 TEST(HashTableIndexShardErrorTest, EntersErrorStateUponBrokenFormatPage)
@@ -341,6 +354,11 @@ TEST(HashTableIndexShardErrorTest, EntersErrorStateUponBrokenFormatPage)
         e = shard->Init().GetValueSync();
         ASSERT_EQ(S_FALSE, e.GetCode()) << e.GetMessage();
 
+        {
+            auto error = TryInitSession(*shard);
+            EXPECT_EQ(E_INVALID_STATE, error.GetCode()) << FormatError(error);
+        }
+
         //
         // Requests should return an error.
         //
@@ -356,6 +374,7 @@ TEST(HashTableIndexShardErrorTest, EntersErrorStateUponBrokenFormatPage)
 
         {
             TCreateHandleRequest request;
+            SetSession(*request.MutableHeaders());
             request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName(file1);
             request.SetMode(mode);
@@ -379,8 +398,11 @@ TEST(HashTableIndexShardErrorTest, EntersErrorStateUponBrokenFormatPage)
         // Requests should work after formatting.
         //
 
+        InitSession(*shard);
+
         {
             TCreateHandleRequest request;
+            SetSession(*request.MutableHeaders());
             request.SetNodeId(NFileSystem::RootNodeId);
             request.SetName(file1);
             request.SetMode(mode);
