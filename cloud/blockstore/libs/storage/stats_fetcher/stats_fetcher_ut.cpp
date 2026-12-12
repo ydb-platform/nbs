@@ -41,7 +41,7 @@ struct TStatsFetcherMock: public NCloud::NStorage::IStatsFetcher
         return CpuWaitValue;
     }
 
-    TResultOrError<TDuration> ReadCpuWaitTotal() const override
+    TResultOrError<TDuration> ReadCpuWaitTotal() override
     {
         if (HasError(CpuWaitValue)) {
             ReturnedReadError = true;
