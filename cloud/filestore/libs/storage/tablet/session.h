@@ -30,6 +30,11 @@ struct TSessionHandle
 {
     TSession* const Session;
 
+    // Only the first I/O on this handle confirms that the guest processed
+    // the invalidating open. After a reboot, require a fresh invalidation.
+    ui64 PendingInvalidationCommitId = 0;
+    ui64 PendingInvalidationMTime = 0;
+
     TSessionHandle(TSession* session, const NProto::TSessionHandle& proto)
         : NProto::TSessionHandle(proto)
         , Session(session)
@@ -59,8 +64,11 @@ private:
 
     void OnGuestCacheInvalidated(ui64 mtime, ui64 commitId)
     {
-        MTimeAtLastCacheInvalidation = mtime;
-        CommitIdAtLastCacheInvalidation = commitId;
+        // Concurrent opens may issue their first I/O in reverse order.
+        if (commitId > CommitIdAtLastCacheInvalidation) {
+            MTimeAtLastCacheInvalidation = mtime;
+            CommitIdAtLastCacheInvalidation = commitId;
+        }
     }
 
     [[nodiscard]] bool Empty() const
@@ -104,17 +112,19 @@ public:
         }
     }
 
-    void OnGuestCacheInvalidated(const NProto::TNodeAttr& node, ui64 commitId)
+    void AcknowledgeGuestCacheInvalidation(TSessionHandle& handle)
     {
-        auto mtime = node.GetMTime();
-        if (mtime == 0) {
+        if (!handle.PendingInvalidationCommitId) {
             return;
         }
 
-        auto it = Stats.find(node.GetId());
+        auto it = Stats.find(handle.GetNodeId());
         if (it != Stats.end()) {
-            it->second.OnGuestCacheInvalidated(mtime, commitId);
+            it->second.OnGuestCacheInvalidated(
+                handle.PendingInvalidationMTime,
+                handle.PendingInvalidationCommitId);
         }
+        handle.PendingInvalidationCommitId = 0;
     }
 
     // The cache can be kept if the node was not modified since the last time

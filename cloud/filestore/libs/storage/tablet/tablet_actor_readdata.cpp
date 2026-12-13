@@ -770,7 +770,9 @@ void TIndexTabletActor::HandleDescribeData(
             Config->GetMaxFileBlocks());
     };
 
-    if (!AcceptRequest<TEvIndexTablet::TDescribeDataMethod>(ev, ctx, validator)) {
+    auto* session =
+        AcceptRequest<TEvIndexTablet::TDescribeDataMethod>(ev, ctx, validator);
+    if (!session) {
         FinalizeProfileLogRequestInfo(
             std::move(profileLogRequest),
             ctx.Now(),
@@ -819,6 +821,13 @@ void TIndexTabletActor::HandleDescribeData(
         &result);
 
     if (filled) {
+        // Cache hits bypass ValidateTx_ReadData.
+        if (handle && handle->Session == session &&
+            HasFlag(handle->GetFlags(), NProto::TCreateHandleRequest::E_READ))
+        {
+            session->HandleStatsByNode.AcknowledgeGuestCacheInvalidation(
+                *handle);
+        }
         RegisterDescribe(nodeId, msg->Record.GetHandle(), byteRange);
 
         auto response =
@@ -921,6 +930,7 @@ bool TIndexTabletActor::ValidateTx_ReadData(
             return false;
         }
 
+        session->HandleStatsByNode.AcknowledgeGuestCacheInvalidation(*handle);
         args.NodeId = handle->GetNodeId();
         args.CommitId = handle->GetCommitId();
     }

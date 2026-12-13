@@ -215,10 +215,12 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Handles)
         tablet.InitSession("client", "session");
 
         auto id = CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+        auto first = tablet.CreateHandle(id, TCreateHandleArgs::RDNLY);
+        UNIT_ASSERT(!first->Record.GetGuestKeepCache());
+        // A synchronous reply does not mean the guest has processed it.
         UNIT_ASSERT(!tablet.CreateHandle(id, TCreateHandleArgs::RDNLY)
                          ->Record.GetGuestKeepCache());
-        // Second CreateHandle call within this session should be allowed to
-        // keep cache
+        tablet.ReadData(first->Record.GetHandle(), 0, 1);
         UNIT_ASSERT(tablet.CreateHandle(id, TCreateHandleArgs::RDNLY)
                         ->Record.GetGuestKeepCache());
         // But not if this request is not read-only
@@ -232,6 +234,9 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Handles)
         id = CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test2"));
         auto writeHandle =
             CreateHandle(tablet, id, {}, TCreateHandleArgs::WRNLY);
+        auto reader = tablet.CreateHandle(id, TCreateHandleArgs::RDNLY);
+        UNIT_ASSERT(!reader->Record.GetGuestKeepCache());
+        tablet.ReadData(reader->Record.GetHandle(), 0, 1);
         UNIT_ASSERT(tablet.CreateHandle(id, TCreateHandleArgs::RDNLY)
                         ->Record.GetGuestKeepCache());
 
@@ -239,8 +244,9 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Handles)
         // place. Both should lead to the cache invalidation
         for (ui32 i = 0; i < 2; ++i) {
             tablet.WriteData(writeHandle, 0, 4_KB, 'a');
-            UNIT_ASSERT(!tablet.CreateHandle(id, TCreateHandleArgs::RDNLY)
-                             ->Record.GetGuestKeepCache());
+            reader = tablet.CreateHandle(id, TCreateHandleArgs::RDNLY);
+            UNIT_ASSERT(!reader->Record.GetGuestKeepCache());
+            tablet.ReadData(reader->Record.GetHandle(), 0, 4_KB);
             UNIT_ASSERT(tablet.CreateHandle(id, TCreateHandleArgs::RDNLY)
                             ->Record.GetGuestKeepCache());
         }
@@ -271,7 +277,8 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Handles)
         tablet.InitSession("client", "session");
 
         auto id = CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
-        tablet.CreateHandle(id, TCreateHandleArgs::RDNLY);
+        auto first = tablet.CreateHandle(id, TCreateHandleArgs::RDNLY);
+        tablet.ReadData(first->Record.GetHandle(), 0, 1);
 
         {
             // If the file was not changed since the last time we opened it, we
@@ -311,13 +318,14 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Handles)
         auto writeHandle =
             CreateHandle(tablet, id, {}, TCreateHandleArgs::WRNLY);
 
-        auto keepCache = [&] {
-            return tablet.CreateHandle(id, TCreateHandleArgs::RDNLY)
-                ->Record.GetGuestKeepCache();
+        auto open = [&] {
+            return tablet.CreateHandle(id, TCreateHandleArgs::RDNLY);
         };
 
-        // opening the write handle has already invalidated the cache
-        UNIT_ASSERT(keepCache());
+        auto first = open();
+        UNIT_ASSERT(!first->Record.GetGuestKeepCache());
+        tablet.ReadData(first->Record.GetHandle(), 0, 1);
+        UNIT_ASSERT(open()->Record.GetGuestKeepCache());
 
         // mtime set back to the value seen by the last invalidation should
         // not hide the write that happened in between
@@ -326,8 +334,10 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Handles)
         tablet.SetNodeAttr(TSetNodeAttrArgs(id).SetMTime(mtime));
         UNIT_ASSERT_VALUES_EQUAL(mtime, GetNodeAttrs(tablet, id).GetMTime());
 
-        UNIT_ASSERT(!keepCache());
-        UNIT_ASSERT(keepCache());
+        auto updated = open();
+        UNIT_ASSERT(!updated->Record.GetGuestKeepCache());
+        tablet.ReadData(updated->Record.GetHandle(), 0, 4_KB);
+        UNIT_ASSERT(open()->Record.GetGuestKeepCache());
     }
 
     Y_UNIT_TEST(ShouldSetHandleCreatedAsyncForEligibleCreateHandle)
@@ -490,11 +500,115 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Handles)
         UNIT_ASSERT(!response->Record.GetGuestKeepCache());
         UNIT_ASSERT_VALUES_EQUAL(211, response->Record.GetNodeAttr().GetSize());
 
-        // The node did not change since, so the next open keeps the cache.
+        // A's first read confirms the invalidation.
+        tablet.ReadData(response->Record.GetHandle(), 209, 2);
         env.SendAsyncOpen();
         response = tablet.AssertCreateHandleResponse(S_OK);
         UNIT_ASSERT(response->Record.GetHandleCreatedAsync());
         UNIT_ASSERT(response->Record.GetGuestKeepCache());
+    }
+
+    Y_UNIT_TEST(ShouldWaitForGuestIOBeforeAllowingKeepCache)
+    {
+        TAsyncOpenEnv env(AsyncOpenConfig(), 4_KB);
+        auto& tablet = env.Tablet;
+        auto open = [&] {
+            env.SendAsyncOpen();
+            auto response = tablet.AssertCreateHandleResponse(S_OK);
+            UNIT_ASSERT(response->Record.GetHandleCreatedAsync());
+            return response;
+        };
+
+        // A's reply has been sent, but the guest may process B first.
+        auto a = open();
+        UNIT_ASSERT(!a->Record.GetGuestKeepCache());
+        auto b = open();
+        UNIT_ASSERT(!b->Record.GetGuestKeepCache());
+
+        // Cleanup of an unused handle is not proof of guest invalidation.
+        tablet.DestroyHandle(a->Record.GetHandle());
+        UNIT_ASSERT(!open()->Record.GetGuestKeepCache());
+
+        tablet.DescribeData(b->Record.GetHandle(), 0, 4_KB);
+        UNIT_ASSERT(open()->Record.GetGuestKeepCache());
+    }
+
+    Y_UNIT_TEST(ShouldAcknowledgeGuestInvalidationOnReadAheadHit)
+    {
+        auto config = AsyncOpenConfig();
+        config.SetReadAheadCacheRangeSize(1_MB);
+        TAsyncOpenEnv env(config, 1_MB);
+        auto& tablet = env.Tablet;
+        auto open = [&] {
+            return tablet.CreateHandle(env.NodeId, TCreateHandleArgs::RDNLY);
+        };
+
+        // Populate the shared read-ahead cache using a handle opened
+        // before the append, so it cannot acknowledge the new version.
+        auto old = open();
+        tablet.WriteData(env.WriteHandle, 1_MB, 1_MB, 'b');
+        tablet.DescribeData(old->Record.GetHandle(), 0, 512_KB);
+        tablet.DescribeData(old->Record.GetHandle(), 512_KB, 512_KB);
+
+        auto current = open();
+        UNIT_ASSERT(!current->Record.GetGuestKeepCache());
+        tablet.DescribeData(current->Record.GetHandle(), 1_MB, 512_KB);
+        UNIT_ASSERT(open()->Record.GetGuestKeepCache());
+
+        tablet.SendRequest(tablet.CreateUpdateCounters());
+        env.Runtime.DispatchEvents({}, TDuration::Seconds(1));
+        TTestRegistryVisitor visitor;
+        env.Env.GetRegistry()->Visit(TInstant::Zero(), visitor);
+        visitor.ValidateExpectedCounters({
+            {{{"filesystem", "test"}, {"sensor", "ReadAheadCacheHitCount"}}, 1},
+        });
+    }
+
+    Y_UNIT_TEST(ShouldAcknowledgeOnlyTheVersionSeenAtOpen)
+    {
+        TAsyncOpenEnv env(AsyncOpenConfig(), 4_KB);
+        auto& tablet = env.Tablet;
+        auto open = [&] {
+            return tablet.CreateHandle(env.NodeId, TCreateHandleArgs::RDNLY);
+        };
+
+        auto first = open();
+        auto delayed = open();
+        UNIT_ASSERT(!first->Record.GetGuestKeepCache());
+        UNIT_ASSERT(!delayed->Record.GetGuestKeepCache());
+
+        // An old handle can read new data, but it only invalidated the
+        // cache for the version it saw at open.
+        tablet.WriteData(env.WriteHandle, 4_KB, 2, 'b');
+        tablet.ReadData(first->Record.GetHandle(), 4_KB, 2);
+        auto current = open();
+        UNIT_ASSERT(!current->Record.GetGuestKeepCache());
+        tablet.ReadData(current->Record.GetHandle(), 4_KB, 2);
+        UNIT_ASSERT(open()->Record.GetGuestKeepCache());
+
+        // A late acknowledgement must not regress the confirmed version.
+        tablet.ReadData(delayed->Record.GetHandle(), 0, 4_KB);
+        UNIT_ASSERT(open()->Record.GetGuestKeepCache());
+    }
+
+    Y_UNIT_TEST(ShouldRequireFreshGuestInvalidationAfterReboot)
+    {
+        TAsyncOpenEnv env(AsyncOpenConfig(), 4_KB);
+        auto& tablet = env.Tablet;
+        auto open = [&] {
+            return tablet.CreateHandle(env.NodeId, TCreateHandleArgs::RDNLY);
+        };
+
+        auto before = open();
+        UNIT_ASSERT(!before->Record.GetGuestKeepCache());
+        tablet.RebootTablet();
+        tablet.RecoverSession();
+
+        tablet.ReadData(before->Record.GetHandle(), 0, 4_KB);
+        auto after = open();
+        UNIT_ASSERT(!after->Record.GetGuestKeepCache());
+        tablet.ReadData(after->Record.GetHandle(), 0, 4_KB);
+        UNIT_ASSERT(open()->Record.GetGuestKeepCache());
     }
 
     Y_UNIT_TEST(ShouldNotDelayAsyncCreateHandleForWriteWithinFileSize)
@@ -1585,9 +1699,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Handles)
         });                                                                    \
     }
 
-        // Open a file and close it twice. The second create handle should have
-        // GuestKeepCache set because its mtime has not changed since the last
-        // time we opened it
+        // A confirmed invalidation survives offloading the handle stats.
 
         auto id = CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
         auto createHandleResponse =
@@ -1595,6 +1707,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Handles)
         UNIT_ASSERT(!createHandleResponse->Record.GetGuestKeepCache());
         // Stats={test}, Offloaded={}
         CHECK_HANDLE_STATS(1, 1, 1, 1, 0);
+        tablet.ReadData(createHandleResponse->Record.GetHandle(), 0, 1);
         tablet.DestroyHandle(createHandleResponse->Record.GetHandle());
         // Stats={}, Offloaded={test}
         CHECK_HANDLE_STATS(0, 0, 1, 1, 0);
