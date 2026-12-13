@@ -14,6 +14,8 @@
 #include <cloud/filestore/libs/storage/tablet/protos/tablet.pb.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
 
+#include <cloud/fastshard/public/api/protos/shard.pb.h>
+
 #include <cloud/storage/core/libs/common/byte_range.h>
 
 #include <contrib/ydb/core/base/blobstorage.h>
@@ -1197,6 +1199,16 @@ struct TEvIndexTabletPrivate
     };
 
     //
+    // FastShardStatsCollected - the result of the regular collection of the
+    // basic stats of the FastShard in Adapter mode
+    //
+
+    struct TFastShardStatsCollected
+    {
+        NCloud::NProto::NFastShard::TFastShardStats Stats;
+    };
+
+    //
     // ConfirmBlobs - used during crash recovery to confirm blobs in blob storage
     //
 
@@ -1259,6 +1271,8 @@ struct TEvIndexTabletPrivate
 
         EvFastShardInitCompleted,
 
+        EvFastShardStatsCollected,
+
         EvEnd
     };
 
@@ -1318,6 +1332,9 @@ struct TEvIndexTabletPrivate
 
     using TEvAggregateStatsCompleted =
         TResponseEvent<TAggregateStatsCompleted, EvAggregateStatsCompleted>;
+
+    using TEvFastShardStatsCollected =
+        TResponseEvent<TFastShardStatsCollected, EvFastShardStatsCollected>;
 
     using TEvShardRequestCompleted =
         TResponseEvent<TEmpty, EvShardRequestCompleted>;

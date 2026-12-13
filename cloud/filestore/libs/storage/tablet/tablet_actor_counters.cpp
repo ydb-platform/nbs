@@ -6,6 +6,8 @@
 #include <cloud/filestore/libs/service/request.h>
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
 
+#include <cloud/fastshard/libs/filesystem/iface/fs.h>
+
 #include <contrib/ydb/library/actors/core/actorsystem.h>
 #include <contrib/ydb/library/actors/core/executor_thread.h>
 
@@ -735,6 +737,7 @@ void TIndexTabletActor::HandleUpdateCounters(
 
     Store(Metrics->OpLogEntryCount, GetOpLogEntryCount());
     Store(Metrics->ResponseLogEntryCount, GetResponseLogEntryCount());
+    CollectFastShardStats(ctx);
 
     UpdateCountersScheduled = false;
     ScheduleUpdateCounters(ctx);
@@ -996,6 +999,66 @@ void TIndexTabletActor::HandleGetDiagnosticStats(
     }
 
     NCloud::Reply(ctx, *ev, std::move(response));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+void TIndexTabletActor::CollectFastShardStats(const TActorContext& ctx)
+{
+    if (!FastShard || FastShardStatsCollectionInFlight) {
+        return;
+    }
+
+    FastShardStatsCollectionInFlight = true;
+
+    auto stats = std::make_shared<NFastShard::TFileSystemShardStats>();
+    auto* actorSystem = ctx.ActorSystem();
+    const auto selfId = SelfId();
+
+    //
+    // The shard must not be captured here - see the comment in
+    // HandleFastShardCommand.
+    //
+
+    FastShard->CollectBasicStats(stats.get()).Subscribe(
+        [actorSystem, selfId, stats] (const auto& f) {
+            using TEvent = TEvIndexTabletPrivate::TEvFastShardStatsCollected;
+            auto event = std::make_unique<TEvent>(f.GetValue());
+            if (!HasError(event->GetError())) {
+                NFastShard::FillFastShardStats(*stats, &event->Stats);
+            }
+            actorSystem->Send(selfId, event.release());
+        });
+}
+
+void TIndexTabletActor::HandleFastShardStatsCollected(
+    const TEvIndexTabletPrivate::TEvFastShardStatsCollected::TPtr& ev,
+    const TActorContext& ctx)
+{
+    FastShardStatsCollectionInFlight = false;
+
+    const auto* msg = ev->Get();
+    if (HasError(msg->GetError())) {
+        LOG_WARN(ctx, TFileStoreComponents::TABLET,
+            "%s FastShard stats collection failed: %s",
+            LogTag.c_str(),
+            FormatError(msg->GetError()).c_str());
+        return;
+    }
+
+    const auto& stats = msg->Stats;
+    Store(Metrics->FastShardUsedNodeCount, stats.GetUsedNodeCount());
+    Store(Metrics->FastShardTotalNodeCount, stats.GetTotalNodeCount());
+    Store(Metrics->FastShardUsedNameCount, stats.GetUsedNameCount());
+    Store(Metrics->FastShardTotalNameCount, stats.GetTotalNameCount());
+    Store(Metrics->FastShardUsedHandleCount, stats.GetUsedHandleCount());
+    Store(Metrics->FastShardTotalHandleCount, stats.GetTotalHandleCount());
+    Store(Metrics->FastShardUsedPageCount, stats.GetUsedPageCount());
+    Store(Metrics->FastShardTotalPageCount, stats.GetTotalPageCount());
+    Store(Metrics->FastShardUsedSessionCount, stats.GetUsedSessionCount());
+    Store(
+        Metrics->FastShardTotalSessionCount,
+        stats.GetTotalSessionCount());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

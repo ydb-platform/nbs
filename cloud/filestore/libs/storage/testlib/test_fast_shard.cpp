@@ -56,6 +56,14 @@ TFuture<NCloud::NProto::TError> TTestFastShard::CollectStats(
     return MakeFuture(MakeError(E_NOT_IMPLEMENTED));
 }
 
+TFuture<NCloud::NProto::TError> TTestFastShard::CollectBasicStats(
+    NFastShard::TFileSystemShardStats* stats) const
+{
+    ++CollectBasicStatsCallCount;
+    *stats = BasicStats;
+    return MakeFuture(NCloud::NProto::TError{});
+}
+
 void TTestFastShard::DumpLayoutHtml(IOutputStream& out) const
 {
     Y_UNUSED(out);

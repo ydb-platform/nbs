@@ -1994,6 +1994,9 @@ STFUNC(TIndexTabletActor::StateAdapter)
         HFunc(
             TEvIndexTabletPrivate::TEvAggregateStatsCompleted,
             HandleAggregateStatsCompleted);
+        HFunc(
+            TEvIndexTabletPrivate::TEvFastShardStatsCollected,
+            HandleFastShardStatsCollected);
 
         HFunc(TEvents::TEvWakeup, HandleWakeup);
         HFunc(TEvents::TEvPoisonPill, HandlePoisonPill);
@@ -2061,6 +2064,7 @@ STFUNC(TIndexTabletActor::StateZombie)
 
         IgnoreFunc(TEvIndexTabletPrivate::TEvReadDataCompleted);
         IgnoreFunc(TEvIndexTabletPrivate::TEvFastShardInitCompleted);
+        IgnoreFunc(TEvIndexTabletPrivate::TEvFastShardStatsCollected);
         IgnoreFunc(TEvIndexTabletPrivate::TEvWriteDataCompleted);
         IgnoreFunc(TEvIndexTabletPrivate::TEvAddDataCompleted);
 
@@ -2116,6 +2120,7 @@ STFUNC(TIndexTabletActor::StateBroken)
 
     switch (ev->GetTypeRewrite()) {
         IgnoreFunc(TEvIndexTabletPrivate::TEvUpdateCounters);
+        IgnoreFunc(TEvIndexTabletPrivate::TEvFastShardStatsCollected);
         IgnoreFunc(TEvIndexTabletPrivate::TEvUpdateLeakyBucketCounters);
         IgnoreFunc(TEvIndexTabletPrivate::TEvRunRegularTasks);
         IgnoreFunc(TEvIndexTabletPrivate::TEvReleaseCollectBarrier);

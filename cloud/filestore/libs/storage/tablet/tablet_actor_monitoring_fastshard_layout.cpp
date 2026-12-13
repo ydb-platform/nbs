@@ -36,6 +36,16 @@ TString StatsToJson(const NFastShard::TFileSystemShardStats& stats)
     writer.WriteULongLong(stats.UsedPageCount);
     writer.WriteKey("totalPageCount");
     writer.WriteULongLong(stats.TotalPageCount);
+    writer.WriteKey("usedSessionCount");
+    writer.WriteULongLong(stats.UsedSessionCount);
+    writer.WriteKey("totalSessionCount");
+    writer.WriteULongLong(stats.TotalSessionCount);
+    writer.WriteKey("lastNodeId");
+    writer.WriteULongLong(stats.LastNodeId);
+    writer.WriteKey("lastHandleId");
+    writer.WriteULongLong(stats.LastHandleId);
+    writer.WriteKey("lastSessionKey");
+    writer.WriteULongLong(stats.LastSessionKey);
     writer.EndObject();
     return ss.Str();
 }

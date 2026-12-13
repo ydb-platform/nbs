@@ -60,6 +60,9 @@ struct TTestFastShard: TNotImplementedFastShard
     ui64 Generation = 0;
     NCloud::NProto::NFastShard::TFastShardConfig Config;
     NProto::TError ValidateConfigUpdateResult;
+    // Returned by CollectBasicStats.
+    NFastShard::TFileSystemShardStats BasicStats;
+    mutable ui32 CollectBasicStatsCallCount = 0;
 
     NThreading::TFuture<NProto::TCreateSessionInternalResponse>
     CreateSessionInternal(
@@ -74,6 +77,8 @@ struct TTestFastShard: TNotImplementedFastShard
     NThreading::TFuture<NCloud::NProto::TError> Format() override;
     void TearDown() override;
     NThreading::TFuture<NCloud::NProto::TError> CollectStats(
+        NFastShard::TFileSystemShardStats* stats) const override;
+    NThreading::TFuture<NCloud::NProto::TError> CollectBasicStats(
         NFastShard::TFileSystemShardStats* stats) const override;
     void DumpLayoutHtml(IOutputStream& out) const override;
     void DumpLayoutJson(IOutputStream& out) const override;

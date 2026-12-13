@@ -1331,6 +1331,88 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         UNIT_ASSERT_VALUES_EQUAL(0, sessions.size());
     }
 
+    TABLET_TEST_4K_ONLY(ShouldReportFastShardBasicStats)
+    {
+        auto shards = std::make_shared<TTestFastShards>();
+        testEnvConfig.FastShardFactory = shards;
+        TTestEnv env(testEnvConfig);
+        auto& runtime = env.GetRuntime();
+        auto registry = env.GetRegistry();
+
+        const ui32 nodeIdx = env.AddDynamicNode();
+        const ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(runtime, nodeIdx, tabletId, tabletConfig);
+        tablet.ConfigureAsShard(
+            1 /* shardNo */,
+            "main_fs",
+            "main_fs_s1",
+            true /* directoryCreationInShardsEnabled */,
+            TVector<TString>() /* shardIds */,
+            MemConfig(),
+            true /* isFastShard */);
+        tablet.ReconnectPipe();
+
+        DispatchUntil(runtime, [&] { return shards->Created.size() == 1; });
+        auto& shard = *shards->Created[0];
+        shard.BasicStats = {
+            .UsedNodeCount = 1,
+            .TotalNodeCount = 2,
+            .UsedNameCount = 3,
+            .TotalNameCount = 4,
+            .UsedHandleCount = 5,
+            .TotalHandleCount = 6,
+            .UsedPageCount = 7,
+            .TotalPageCount = 8,
+            .TotalSessionCount = 9,
+            .UsedSessionCount = 10,
+        };
+        shard.InitResult.SetValue({});
+        tablet.WaitReady();
+
+        auto updateCounters = [&]
+        {
+            tablet.AdvanceTime(TDuration::Seconds(15));
+            runtime.DispatchEvents({}, TDuration::MilliSeconds(100));
+        };
+
+        auto label = [](TString sensor) {
+            return TVector<TTestRegistryVisitor::TLabel>{
+                {"sensor", std::move(sensor)},
+                {"filesystem", "test"}};
+        };
+
+        updateCounters();
+        UNIT_ASSERT_LT(0U, shard.CollectBasicStatsCallCount);
+
+        TTestRegistryVisitor visitor;
+        registry->Visit(TInstant::Zero(), visitor);
+        visitor.ValidateExpectedCounters({
+            {label("FastShardUsedNodeCount"), 1},
+            {label("FastShardTotalNodeCount"), 2},
+            {label("FastShardUsedNameCount"), 3},
+            {label("FastShardTotalNameCount"), 4},
+            {label("FastShardUsedHandleCount"), 5},
+            {label("FastShardTotalHandleCount"), 6},
+            {label("FastShardUsedPageCount"), 7},
+            {label("FastShardTotalPageCount"), 8},
+            {label("FastShardTotalSessionCount"), 9},
+            {label("FastShardUsedSessionCount"), 10},
+        });
+
+        //
+        // The stats are collected anew on each counters update.
+        //
+
+        shard.BasicStats.UsedNodeCount = 11;
+        updateCounters();
+
+        registry->Visit(TInstant::Zero(), visitor);
+        visitor.ValidateExpectedCounters({
+            {label("FastShardUsedNodeCount"), 11},
+        });
+    }
+
     TABLET_TEST_4K_ONLY(ShouldReplyToLayoutChangedRequest)
     {
         //

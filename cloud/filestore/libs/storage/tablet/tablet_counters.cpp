@@ -191,6 +191,31 @@ void TTabletMetrics::Register(
     REGISTER_AGGREGATABLE_SUM(SessionTimeouts, EMetricType::MT_DERIVATIVE);
     REGISTER_AGGREGATABLE_SUM(SessionCleanupAttempts, EMetricType::MT_DERIVATIVE);
 
+    REGISTER_AGGREGATABLE_SUM(FastShardUsedNodeCount, EMetricType::MT_ABSOLUTE);
+    REGISTER_AGGREGATABLE_SUM(
+        FastShardTotalNodeCount,
+        EMetricType::MT_ABSOLUTE);
+    REGISTER_AGGREGATABLE_SUM(FastShardUsedNameCount, EMetricType::MT_ABSOLUTE);
+    REGISTER_AGGREGATABLE_SUM(
+        FastShardTotalNameCount,
+        EMetricType::MT_ABSOLUTE);
+    REGISTER_AGGREGATABLE_SUM(
+        FastShardUsedHandleCount,
+        EMetricType::MT_ABSOLUTE);
+    REGISTER_AGGREGATABLE_SUM(
+        FastShardTotalHandleCount,
+        EMetricType::MT_ABSOLUTE);
+    REGISTER_AGGREGATABLE_SUM(FastShardUsedPageCount, EMetricType::MT_ABSOLUTE);
+    REGISTER_AGGREGATABLE_SUM(
+        FastShardTotalPageCount,
+        EMetricType::MT_ABSOLUTE);
+    REGISTER_AGGREGATABLE_SUM(
+        FastShardUsedSessionCount,
+        EMetricType::MT_ABSOLUTE);
+    REGISTER_AGGREGATABLE_SUM(
+        FastShardTotalSessionCount,
+        EMetricType::MT_ABSOLUTE);
+
     REGISTER_LOCAL(
         StrictFileSystemSizeEnforcementEnabled,
         EMetricType::MT_ABSOLUTE);
