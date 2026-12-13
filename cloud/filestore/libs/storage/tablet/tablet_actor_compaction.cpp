@@ -745,7 +745,7 @@ void TIndexTabletActor::CompleteTx_Compaction(
         }
     };
 
-    bool releaseRange = args.RangeLoaded;
+    bool releaseRange = true;
     Y_DEFER {
         if (releaseRange) {
             ReleaseMixedBlocks(args.RangeId);

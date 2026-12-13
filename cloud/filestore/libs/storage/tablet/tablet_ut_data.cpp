@@ -9089,6 +9089,20 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Data)
         auto id = CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
         auto handle = CreateHandle(tablet, id);
 
+        auto checkNoLoadedMixedRanges = [&]
+        {
+            tablet.SendRequest(tablet.CreateUpdateCounters());
+            env.GetRuntime().DispatchEvents({}, TDuration::Seconds(1));
+
+            TTestRegistryVisitor visitor;
+            env.GetRegistry()->Visit(TInstant::Zero(), visitor);
+            visitor.ValidateExpectedCounters({
+                {{{"sensor", "MixedIndexLoadedRanges"},
+                  {"filesystem", "test"}},
+                 0},
+            });
+        };
+
         ui32 rangeId = GetMixedRangeIndex(id, 0);
         tablet.WriteData(handle, 0, 256_KB, 'a');
         {
@@ -9112,6 +9126,9 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Data)
             // pessimized in the compaction map
             UNIT_ASSERT_VALUES_EQUAL(0, stats.CompactionRangeStatsSize());
         }
+
+        // the skipped compaction should not leak the mixed range
+        checkNoLoadedMixedRanges();
 
         tablet.WriteData(handle, 0, 256_KB, 'a');
         {
@@ -9137,6 +9154,8 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Data)
             // pessimized in the compaction map
             UNIT_ASSERT_VALUES_EQUAL(0, stats.CompactionRangeStatsSize());
         }
+
+        checkNoLoadedMixedRanges();
     }
 
     TABLET_TEST_16K(ShouldNotSkipAlmostCompactRangesUponForcedCompaction)
