@@ -21,6 +21,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/auth"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/snapshot"
 	"github.com/ydb-platform/nbs/cloud/tasks"
+	tasks_config "github.com/ydb-platform/nbs/cloud/tasks/config"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
 
@@ -90,6 +91,8 @@ func initDataplane(
 		if err != nil {
 			return err
 		}
+
+		disableSnapshotCollection(config.GetTasksConfig())
 	}
 
 	return dataplane.RegisterForExecution(
@@ -109,6 +112,21 @@ func initDataplane(
 		useS3InSnapshotMigration,
 		backupS3,
 	)
+}
+
+// Snapshots must not be collected once the snapshot database migration is
+// configured. A node skips the tasks of a type whose inflight limit is zero, so
+// dataplane.CollectSnapshots stays scheduled but does not run, whatever limit
+// the config has for it. It runs again when the node is started without the
+// migration, which is after the switch to the destination database.
+//
+// Should be called before the runners are started.
+func disableSnapshotCollection(tasksConfig *tasks_config.TasksConfig) {
+	if tasksConfig.InflightTaskPerNodeLimits == nil {
+		tasksConfig.InflightTaskPerNodeLimits = make(map[string]int64)
+	}
+
+	tasksConfig.InflightTaskPerNodeLimits["dataplane.CollectSnapshots"] = 0
 }
 
 func initFilesystemDataplane(
