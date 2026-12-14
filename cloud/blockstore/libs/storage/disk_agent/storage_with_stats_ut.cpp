@@ -29,6 +29,7 @@ struct TTestStorage final
     : public IStorage
 {
     NProto::TError Error;
+    TFuture<void> Ready = MakeFuture();
 
     TTestStorage() = default;
 
@@ -76,7 +77,7 @@ struct TTestStorage final
         NProto::EDeviceEraseMethod method) override
     {
         Y_UNUSED(method);
-        return MakeFuture(NProto::TError());
+        return MakeFuture(Error);
     }
 
     void ReportIOError() override
@@ -89,7 +90,7 @@ private:
         T response;
         *response.MutableError() = Error;
 
-        return MakeFuture(response);
+        return Ready.Apply([response](const auto&) { return response; });
     }
 };
 
@@ -272,6 +273,51 @@ Y_UNIT_TEST_SUITE(TStorageWithIoStatsTest)
         storage->ReportIOError();
 
         UNIT_ASSERT_VALUES_EQUAL(2, AtomicGet(stats->Errors));
+    }
+
+    Y_UNIT_TEST(ShouldCountErrorsCompletedAfterStorageIsDestroyed)
+    {
+        auto stats = std::make_shared<TStorageIoStats>();
+
+        NProto::TError error;
+        error.SetCode(E_IO);
+        auto testStorage = std::make_shared<TTestStorage>(std::move(error));
+        auto ready = NewPromise();
+        testStorage->Ready = ready.GetFuture();
+
+        auto storage =
+            CreateStorageWithIoStats(testStorage, stats, DefaultBlockSize);
+
+        auto read = storage->ReadBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            std::make_shared<NProto::TReadBlocksLocalRequest>());
+        auto write = storage->WriteBlocksLocal(
+            MakeIntrusive<TCallContext>(),
+            std::make_shared<NProto::TWriteBlocksLocalRequest>());
+        auto zero = storage->ZeroBlocks(
+            MakeIntrusive<TCallContext>(),
+            std::make_shared<NProto::TZeroBlocksRequest>());
+
+        // the disk agent drops a detached device with requests in flight
+        storage.reset();
+        ready.SetValue();
+
+        UNIT_ASSERT_VALUES_EQUAL(3, AtomicGet(stats->Errors));
+    }
+
+    Y_UNIT_TEST(ShouldNotCountRejectedEraseAsError)
+    {
+        auto stats = std::make_shared<TStorageIoStats>();
+
+        CreateErrorStorage(stats, E_IO)
+            ->EraseDevice(NProto::DEVICE_ERASE_METHOD_ZERO_FILL)
+            .GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL(1, AtomicGet(stats->Errors));
+
+        CreateErrorStorage(stats, E_REJECTED)
+            ->EraseDevice(NProto::DEVICE_ERASE_METHOD_ZERO_FILL)
+            .GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL(1, AtomicGet(stats->Errors));
     }
 }
 
