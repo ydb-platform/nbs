@@ -20,7 +20,12 @@ using NCloud::NFastShard::TPageGroupRef;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using TPageGroupMap = TMap<ui64 /* pageNo */, TDeque<TBuffer>>;
+using TPageGroupMap = TMap<ui64 /* firstPageNo */, TDeque<TBuffer>>;
+
+// Adds the page to the groups or replaces it if it is already there. Extends
+// the group that touches the page. Joins two groups if the page fills the gap
+// between them.
+void AddPage(TPageGroupMap& pageGroups, ui64 pageNo, const TBuffer& page);
 
 ////////////////////////////////////////////////////////////////////////////////
 

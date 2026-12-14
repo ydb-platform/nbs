@@ -3,10 +3,13 @@
 #include <cloud/storage/core/libs/common/error.h>
 
 #include <util/generic/hash.h>
+#include <util/generic/map.h>
+#include <util/string/cast.h>
 
 #include <gtest/gtest.h>
 
 #include <functional>
+#include <random>
 
 using namespace NCloud;
 using namespace NCloud::NFastShard;
@@ -27,6 +30,25 @@ TBuffer MakePage(char c)
     TBuffer page;
     page.Fill(c, PageSize);
     return page;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Describes the page groups as "firstPageNo:pages", one letter per page.
+TString Describe(const TPageGroupMap& pageGroups)
+{
+    TString result;
+    for (const auto& [firstPageNo, content]: pageGroups) {
+        if (result) {
+            result += ' ';
+        }
+        result += ToString(firstPageNo) + ':';
+        for (const auto& page: content) {
+            EXPECT_EQ(PageSize, page.Size());
+            result += page.Data()[0];
+        }
+    }
+    return result;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -166,6 +188,176 @@ void Fill(TEnv& env)
 // ASSERT_OK
 
 }   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
+
+TEST(AddPageTest, ShouldAddPagesInAscendingOrder)
+{
+    TPageGroupMap pageGroups;
+
+    AddPage(pageGroups, 5, MakePage('a'));
+    ASSERT_EQ("5:a", Describe(pageGroups));
+
+    AddPage(pageGroups, 6, MakePage('b'));
+    AddPage(pageGroups, 7, MakePage('c'));
+    ASSERT_EQ("5:abc", Describe(pageGroups));
+
+    AddPage(pageGroups, 9, MakePage('d'));
+    AddPage(pageGroups, 10, MakePage('e'));
+    ASSERT_EQ("5:abc 9:de", Describe(pageGroups));
+}
+
+TEST(AddPageTest, ShouldAddPagesInDescendingOrder)
+{
+    TPageGroupMap pageGroups;
+
+    AddPage(pageGroups, 10, MakePage('a'));
+    AddPage(pageGroups, 9, MakePage('b'));
+    AddPage(pageGroups, 8, MakePage('c'));
+    ASSERT_EQ("8:cba", Describe(pageGroups));
+
+    AddPage(pageGroups, 6, MakePage('d'));
+    AddPage(pageGroups, 5, MakePage('e'));
+    ASSERT_EQ("5:ed 8:cba", Describe(pageGroups));
+
+    AddPage(pageGroups, 0, MakePage('f'));
+    ASSERT_EQ("0:f 5:ed 8:cba", Describe(pageGroups));
+}
+
+TEST(AddPageTest, ShouldKeepSeparateGroupsSorted)
+{
+    TPageGroupMap pageGroups;
+
+    AddPage(pageGroups, 10, MakePage('a'));
+    AddPage(pageGroups, 30, MakePage('b'));
+    AddPage(pageGroups, 20, MakePage('c'));
+    AddPage(pageGroups, 0, MakePage('d'));
+    AddPage(pageGroups, 40, MakePage('e'));
+    ASSERT_EQ("0:d 10:a 20:c 30:b 40:e", Describe(pageGroups));
+
+    //
+    // Extend the groups in the middle to both sides: the other groups must
+    // stay as they are
+    //
+
+    AddPage(pageGroups, 21, MakePage('f'));
+    AddPage(pageGroups, 19, MakePage('g'));
+    AddPage(pageGroups, 29, MakePage('h'));
+    ASSERT_EQ("0:d 10:a 19:gcf 29:hb 40:e", Describe(pageGroups));
+}
+
+TEST(AddPageTest, ShouldReplacePage)
+{
+    TPageGroupMap pageGroups;
+
+    AddPage(pageGroups, 5, MakePage('a'));
+    AddPage(pageGroups, 6, MakePage('b'));
+    AddPage(pageGroups, 7, MakePage('c'));
+    AddPage(pageGroups, 9, MakePage('d'));
+
+    AddPage(pageGroups, 5, MakePage('x'));
+    ASSERT_EQ("5:xbc 9:d", Describe(pageGroups));
+
+    AddPage(pageGroups, 6, MakePage('y'));
+    ASSERT_EQ("5:xyc 9:d", Describe(pageGroups));
+
+    AddPage(pageGroups, 7, MakePage('z'));
+    ASSERT_EQ("5:xyz 9:d", Describe(pageGroups));
+
+    AddPage(pageGroups, 9, MakePage('w'));
+    ASSERT_EQ("5:xyz 9:w", Describe(pageGroups));
+}
+
+TEST(AddPageTest, ShouldJoinGroups)
+{
+    //
+    // Check all three cases: the left group is smaller, the right group is
+    // smaller, the groups have the same size
+    //
+
+    {
+        TPageGroupMap pageGroups;
+        AddPage(pageGroups, 1, MakePage('a'));
+        AddPage(pageGroups, 3, MakePage('b'));
+        AddPage(pageGroups, 4, MakePage('c'));
+        AddPage(pageGroups, 5, MakePage('d'));
+        AddPage(pageGroups, 9, MakePage('e'));
+
+        AddPage(pageGroups, 2, MakePage('x'));
+        ASSERT_EQ("1:axbcd 9:e", Describe(pageGroups));
+    }
+
+    {
+        TPageGroupMap pageGroups;
+        AddPage(pageGroups, 1, MakePage('a'));
+        AddPage(pageGroups, 2, MakePage('b'));
+        AddPage(pageGroups, 3, MakePage('c'));
+        AddPage(pageGroups, 5, MakePage('d'));
+        AddPage(pageGroups, 9, MakePage('e'));
+
+        AddPage(pageGroups, 4, MakePage('x'));
+        ASSERT_EQ("1:abcxd 9:e", Describe(pageGroups));
+    }
+
+    {
+        TPageGroupMap pageGroups;
+        AddPage(pageGroups, 1, MakePage('a'));
+        AddPage(pageGroups, 2, MakePage('b'));
+        AddPage(pageGroups, 4, MakePage('c'));
+        AddPage(pageGroups, 5, MakePage('d'));
+
+        AddPage(pageGroups, 3, MakePage('x'));
+        ASSERT_EQ("1:abxcd", Describe(pageGroups));
+
+        //
+        // Check that the joined group still grows to both sides
+        //
+
+        AddPage(pageGroups, 0, MakePage('y'));
+        AddPage(pageGroups, 6, MakePage('z'));
+        ASSERT_EQ("0:yabxcdz", Describe(pageGroups));
+    }
+}
+
+TEST(AddPageTest, ShouldMatchPerPageModelForRandomWrites)
+{
+    constexpr ui64 PageCount = 64;
+    constexpr ui64 WriteCount = 2000;
+
+    std::mt19937 rng(42);
+
+    for (ui64 round = 0; round < 20; ++round) {
+        TPageGroupMap pageGroups;
+        TMap<ui64, char> model;
+
+        for (ui64 i = 0; i < WriteCount; ++i) {
+            const ui64 pageNo = rng() % PageCount;
+            const char c = static_cast<char>('a' + rng() % 26);
+            AddPage(pageGroups, pageNo, MakePage(c));
+            model[pageNo] = c;
+
+            //
+            // Build the expected groups from the model: a new group starts
+            // at every page that has no page right before it
+            //
+
+            TString expected;
+            ui64 nextPageNo = 0;
+            for (const auto& [modelPageNo, modelChar]: model) {
+                if (!expected || modelPageNo != nextPageNo) {
+                    if (expected) {
+                        expected += ' ';
+                    }
+                    expected += ToString(modelPageNo) + ':';
+                }
+                expected += modelChar;
+                nextPageNo = modelPageNo + 1;
+            }
+
+            ASSERT_EQ(expected, Describe(pageGroups));
+        }
+    }
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
