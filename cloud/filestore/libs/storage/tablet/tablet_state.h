@@ -894,7 +894,7 @@ public:
         bool noAutoPrecharge = false,
         NProto::EListNodesSizeMode sizeMode = NProto::LNSM_NAME_ONLY);
 
-    bool ReadNodeRefs(
+    bool ReadNodeRefsAtMost(
         INodeIndexTabletDatabase& db,
         ui64 startNodeId,
         const TString& startCookie,
@@ -907,6 +907,13 @@ public:
         INodeIndexTabletDatabase& db,
         ui64 nodeId,
         const TString& cookie,
+        ui64 rowsToPrecharge,
+        ui64 bytesToPrecharge);
+
+    bool PrechargeNodeRefsFrom(
+        INodeIndexTabletDatabase& db,
+        ui64 startNodeId,
+        const TString& startCookie,
         ui64 rowsToPrecharge,
         ui64 bytesToPrecharge);
 

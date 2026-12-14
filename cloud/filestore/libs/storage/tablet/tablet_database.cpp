@@ -698,7 +698,7 @@ bool TIndexTabletDatabase::ReadNodeRefs(
         sizeMode);
 }
 
-bool TIndexTabletDatabase::ReadNodeRefs(
+bool TIndexTabletDatabase::ReadNodeRefsAtMost(
     ui64 startNodeId,
     const TString& startCookie,
     ui64 maxCount,
@@ -708,11 +708,11 @@ bool TIndexTabletDatabase::ReadNodeRefs(
 {
     using TTable = TIndexTabletSchema::NodeRefs;
 
-    if (!startNodeId && startCookie.empty()) {
-        Table<TTable>().Precharge();
-    }
-
-    auto it = Table<TTable>().GreaterOrEqual(startNodeId, startCookie).Select();
+    // Select() on NodeRefs precharges [start, +inf) with no limits, so read via
+    // NodeRefsNoPrecharge and let the caller call PrechargeNodeRefsFrom
+    auto it = Table<TIndexTabletSchema::NodeRefsNoPrecharge>()
+        .GreaterOrEqual(startNodeId, startCookie)
+        .Select();
 
     if (!it.IsReady()) {
         return false;   // not ready
@@ -730,7 +730,12 @@ bool TIndexTabletDatabase::ReadNodeRefs(
         --maxCount;
 
         if (!it.Next()) {
-            return false;   // not ready
+            // next page is not loaded, return what was read and continue after
+            // the last ref (name + '\0' is the next possible name)
+            nextNodeId = refs.back().NodeId;
+            nextCookie = refs.back().Name;
+            nextCookie.append(1, '\0');
+            return true;
         }
     }
 
@@ -753,6 +758,20 @@ bool TIndexTabletDatabase::PrechargeNodeRefs(
     return Table<TTable>()
         .GreaterOrEqual(nodeId, cookie)
         .LessOrEqual(nodeId)
+        // NOTE: rows count, bytes count
+        .Precharge(rowsToPrecharge, bytesToPrecharge);
+}
+
+bool TIndexTabletDatabase::PrechargeNodeRefsFrom(
+    ui64 startNodeId,
+    const TString& startCookie,
+    ui64 rowsToPrecharge,
+    ui64 bytesToPrecharge)
+{
+    using TTable = TIndexTabletSchema::NodeRefs;
+
+    return Table<TTable>()
+        .GreaterOrEqual(startNodeId, startCookie)
         // NOTE: rows count, bytes count
         .Precharge(rowsToPrecharge, bytesToPrecharge);
 }
@@ -2468,7 +2487,7 @@ bool TIndexTabletDatabaseProxy::ReadNodeRefs(
     return result;
 }
 
-bool TIndexTabletDatabaseProxy::ReadNodeRefs(
+bool TIndexTabletDatabaseProxy::ReadNodeRefsAtMost(
     ui64 startNodeId,
     const TString& startCookie,
     ui64 maxCount,
@@ -2476,7 +2495,7 @@ bool TIndexTabletDatabaseProxy::ReadNodeRefs(
     ui64& nextNodeId,
     TString& nextCookie)
 {
-    auto result = TIndexTabletDatabase::ReadNodeRefs(
+    auto result = TIndexTabletDatabase::ReadNodeRefsAtMost(
         startNodeId,
         startCookie,
         maxCount,

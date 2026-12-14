@@ -232,7 +232,7 @@ public:
         bool noAutoPrecharge,
         NProto::EListNodesSizeMode sizeMode = NProto::LNSM_NAME_ONLY) override;
 
-    bool ReadNodeRefs(
+    bool ReadNodeRefsAtMost(
         ui64 startNodeId,
         const TString& startCookie,
         ui64 maxCount,
@@ -243,6 +243,12 @@ public:
     bool PrechargeNodeRefs(
         ui64 nodeId,
         const TString& cookie,
+        ui64 rowsToPrecharge,
+        ui64 bytesToPrecharge) override;
+
+    bool PrechargeNodeRefsFrom(
+        ui64 startNodeId,
+        const TString& startCookie,
         ui64 rowsToPrecharge,
         ui64 bytesToPrecharge) override;
 

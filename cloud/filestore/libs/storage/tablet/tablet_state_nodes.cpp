@@ -717,7 +717,7 @@ bool TIndexTabletState::ReadNodeRefs(
     return ready;
 }
 
-bool TIndexTabletState::ReadNodeRefs(
+bool TIndexTabletState::ReadNodeRefsAtMost(
     INodeIndexTabletDatabase& db,
     ui64 startNodeId,
     const TString& startCookie,
@@ -726,7 +726,7 @@ bool TIndexTabletState::ReadNodeRefs(
     ui64& nextNodeId,
     TString& nextCookie)
 {
-    bool ready = db.ReadNodeRefs(
+    bool ready = db.ReadNodeRefsAtMost(
         startNodeId,
         startCookie,
         maxCount,
@@ -751,6 +751,20 @@ bool TIndexTabletState::PrechargeNodeRefs(
 {
     return db
         .PrechargeNodeRefs(nodeId, cookie, rowsToPrecharge, bytesToPrecharge);
+}
+
+bool TIndexTabletState::PrechargeNodeRefsFrom(
+    INodeIndexTabletDatabase& db,
+    ui64 startNodeId,
+    const TString& startCookie,
+    ui64 rowsToPrecharge,
+    ui64 bytesToPrecharge)
+{
+    return db.PrechargeNodeRefsFrom(
+        startNodeId,
+        startCookie,
+        rowsToPrecharge,
+        bytesToPrecharge);
 }
 
 void TIndexTabletState::RewriteNodeRef(
