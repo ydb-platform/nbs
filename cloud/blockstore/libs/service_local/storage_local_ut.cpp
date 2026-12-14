@@ -24,6 +24,8 @@
 #include <util/system/event.h>
 #include <util/system/file.h>
 
+#include <fcntl.h>
+
 namespace NCloud::NBlockStore::NServer {
 
 using namespace NThreading;
@@ -118,6 +120,7 @@ auto CreateAndStartAIOServiceProvider()
 struct TManualFileIO final: public IFileIOService
 {
     TVector<TFileIOCompletion*> ReadCompletions;
+    TVector<FHANDLE> ReadFds;
     std::function<void(TFileIOCompletion*)> OnRead;
 
     void Start() final
@@ -132,12 +135,13 @@ struct TManualFileIO final: public IFileIOService
         TArrayRef<char> buffer,
         TFileIOCompletion* completion) final
     {
-        Y_UNUSED(file, offset, buffer);
+        Y_UNUSED(offset, buffer);
 
         if (OnRead) {
             OnRead(completion);
             return;
         }
+        ReadFds.push_back(file);
         ReadCompletions.push_back(completion);
     }
 
@@ -888,6 +892,54 @@ Y_UNIT_TEST_SUITE(TLocalStorageTest)
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
             secondResponse.GetValueSync().GetError().GetCode());
+    }
+
+    Y_UNIT_TEST(ShouldKeepFileOpenUntilRequestCompletes)
+    {
+        const ui32 blockSize = 4_KB;
+        const auto filePath = TryGetRamDrivePath() / "test";
+
+        TFile fileData(filePath, EOpenModeFlag::CreateAlways);
+        fileData.Resize(blockSize);
+
+        auto fileIO = std::make_shared<TManualFileIO>();
+
+        auto provider = CreateLocalStorageProvider(
+            CreateSingleFileIOServiceProvider(fileIO),
+            CreateNvmeManagerStub(),
+            {.DirectIO = false, .UseSubmissionThread = false});
+
+        NProto::TVolume volume;
+        volume.SetDiskId(filePath);
+        volume.SetBlockSize(blockSize);
+        volume.SetBlocksCount(1);
+
+        auto storage = provider->CreateStorage(
+            volume,
+            "",
+            NProto::VOLUME_ACCESS_READ_WRITE).GetValue();
+
+        TString buffer(blockSize, 0);
+        auto response = ReadBlocksLocal(
+            *storage,
+            0,
+            1,
+            blockSize,
+            TGuardedSgList({{buffer.data(), buffer.size()}}));
+
+        UNIT_ASSERT_VALUES_EQUAL(1, fileIO->ReadFds.size());
+
+        storage.reset();
+
+        // a deferred submission still uses the fd
+        UNIT_ASSERT_VALUES_UNEQUAL(-1, fcntl(fileIO->ReadFds[0], F_GETFD));
+
+        auto* completion = fileIO->ReadCompletions[0];
+        completion->Func(completion, {}, blockSize);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            response.GetValueSync().GetError().GetCode());
     }
 }
 
