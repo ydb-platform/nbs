@@ -737,7 +737,6 @@ void TIndexTabletActor::HandleUpdateCounters(
 
     Store(Metrics->OpLogEntryCount, GetOpLogEntryCount());
     Store(Metrics->ResponseLogEntryCount, GetResponseLogEntryCount());
-    CollectFastShardStats(ctx);
 
     UpdateCountersScheduled = false;
     ScheduleUpdateCounters(ctx);
@@ -1003,14 +1002,14 @@ void TIndexTabletActor::HandleGetDiagnosticStats(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+//
+// Runs only in Adapter mode: the first collection starts when the tablet
+// enters it, and each next one is scheduled when the previous one
+// completes, so at most one collection is in flight.
+//
+
 void TIndexTabletActor::CollectFastShardStats(const TActorContext& ctx)
 {
-    if (!FastShard || FastShardStatsCollectionInFlight) {
-        return;
-    }
-
-    FastShardStatsCollectionInFlight = true;
-
     auto stats = std::make_shared<NFastShard::TFileSystemShardStats>();
     auto* actorSystem = ctx.ActorSystem();
     const auto selfId = SelfId();
@@ -1031,11 +1030,22 @@ void TIndexTabletActor::CollectFastShardStats(const TActorContext& ctx)
         });
 }
 
+void TIndexTabletActor::HandleCollectFastShardStats(
+    const TEvIndexTabletPrivate::TEvCollectFastShardStats::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+
+    CollectFastShardStats(ctx);
+}
+
 void TIndexTabletActor::HandleFastShardStatsCollected(
     const TEvIndexTabletPrivate::TEvFastShardStatsCollected::TPtr& ev,
     const TActorContext& ctx)
 {
-    FastShardStatsCollectionInFlight = false;
+    ctx.Schedule(
+        UpdateCountersInterval,
+        new TEvIndexTabletPrivate::TEvCollectFastShardStats());
 
     const auto* msg = ev->Get();
     if (HasError(msg->GetError())) {

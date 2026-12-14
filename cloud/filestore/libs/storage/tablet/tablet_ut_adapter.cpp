@@ -1401,7 +1401,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         });
 
         //
-        // The stats are collected anew on each counters update.
+        // The stats are collected anew every UpdateCountersInterval.
         //
 
         shard.BasicStats.UsedNodeCount = 11;

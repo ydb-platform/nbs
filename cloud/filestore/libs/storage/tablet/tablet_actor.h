@@ -188,7 +188,6 @@ private:
 
     NKikimr::TTabletCountersWithTxTypes* Counters = nullptr;
     bool UpdateCountersScheduled = false;
-    bool FastShardStatsCollectionInFlight = false;
     bool UpdateLeakyBucketCountersScheduled = false;
     bool SyncSessionsScheduled = false;
     bool CleanupSessionsScheduled = false;
@@ -913,6 +912,10 @@ private:
 
     void HandleFastShardInitCompleted(
         const TEvIndexTabletPrivate::TEvFastShardInitCompleted::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    void HandleCollectFastShardStats(
+        const TEvIndexTabletPrivate::TEvCollectFastShardStats::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void HandleFastShardStatsCollected(

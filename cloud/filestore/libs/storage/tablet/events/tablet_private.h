@@ -1271,6 +1271,7 @@ struct TEvIndexTabletPrivate
 
         EvFastShardInitCompleted,
 
+        EvCollectFastShardStats,
         EvFastShardStatsCollected,
 
         EvEnd
@@ -1287,6 +1288,9 @@ struct TEvIndexTabletPrivate
         TRequestEvent<TEmpty, EvUpdateLeakyBucketCounters>;
 
     using TEvRunRegularTasks = TRequestEvent<TEmpty, EvRunRegularTasks>;
+
+    using TEvCollectFastShardStats =
+        TRequestEvent<TEmpty, EvCollectFastShardStats>;
 
     using TEvReleaseCollectBarrier =
         TRequestEvent<TReleaseCollectBarrier, EvReleaseCollectBarrier>;
