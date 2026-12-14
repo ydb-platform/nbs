@@ -77,7 +77,7 @@ struct TTestStorage final
         NProto::EDeviceEraseMethod method) override
     {
         Y_UNUSED(method);
-        return MakeFuture(NProto::TError());
+        return MakeFuture(Error);
     }
 
     void ReportIOError() override
@@ -303,6 +303,21 @@ Y_UNIT_TEST_SUITE(TStorageWithIoStatsTest)
         ready.SetValue();
 
         UNIT_ASSERT_VALUES_EQUAL(3, AtomicGet(stats->Errors));
+    }
+
+    Y_UNIT_TEST(ShouldNotCountRejectedEraseAsError)
+    {
+        auto stats = std::make_shared<TStorageIoStats>();
+
+        CreateErrorStorage(stats, E_IO)
+            ->EraseDevice(NProto::DEVICE_ERASE_METHOD_ZERO_FILL)
+            .GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL(1, AtomicGet(stats->Errors));
+
+        CreateErrorStorage(stats, E_REJECTED)
+            ->EraseDevice(NProto::DEVICE_ERASE_METHOD_ZERO_FILL)
+            .GetValueSync();
+        UNIT_ASSERT_VALUES_EQUAL(1, AtomicGet(stats->Errors));
     }
 }
 

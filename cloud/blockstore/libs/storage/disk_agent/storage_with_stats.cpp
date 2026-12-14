@@ -118,6 +118,11 @@ struct TStorageWithIoStats final
         auto result = Storage->EraseDevice(method);
 
         return result.Subscribe([=, stats = Stats] (const auto& future) {
+            if (!future.HasException() &&
+                future.GetValue().GetCode() == E_REJECTED)
+            {
+                return;
+            }
             if (future.HasException() || HasError(future.GetValue())) {
                 stats->OnError();
             } else {

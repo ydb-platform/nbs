@@ -21,6 +21,7 @@
 #include <util/generic/scope.h>
 #include <util/generic/size_literals.h>
 #include <util/generic/string.h>
+#include <util/system/event.h>
 #include <util/system/file.h>
 
 namespace NCloud::NBlockStore::NServer {
@@ -117,6 +118,7 @@ auto CreateAndStartAIOServiceProvider()
 struct TManualFileIO final: public IFileIOService
 {
     TVector<TFileIOCompletion*> ReadCompletions;
+    std::function<void(TFileIOCompletion*)> OnRead;
 
     void Start() final
     {}
@@ -132,6 +134,10 @@ struct TManualFileIO final: public IFileIOService
     {
         Y_UNUSED(file, offset, buffer);
 
+        if (OnRead) {
+            OnRead(completion);
+            return;
+        }
         ReadCompletions.push_back(completion);
     }
 
@@ -819,6 +825,69 @@ Y_UNIT_TEST_SUITE(TLocalStorageTest)
         UNIT_ASSERT_VALUES_EQUAL(
             E_REJECTED,
             response.GetValue().GetError().GetCode());
+    }
+
+    Y_UNIT_TEST(ShouldRejectRequestIfStorageIsDestroyedBeforeSubmission)
+    {
+        const ui32 blockSize = 4_KB;
+        const auto filePath = TryGetRamDrivePath() / "test";
+
+        TFile fileData(filePath, EOpenModeFlag::CreateAlways);
+        fileData.Resize(blockSize);
+
+        TManualEvent readStarted;
+        TManualEvent unblockRead;
+
+        auto fileIO = std::make_shared<TManualFileIO>();
+        fileIO->OnRead = [&] (TFileIOCompletion* completion) {
+            readStarted.Signal();
+            unblockRead.WaitI();
+            completion->Func(completion, {}, blockSize);
+        };
+
+        auto provider = CreateLocalStorageProvider(
+            CreateSingleFileIOServiceProvider(fileIO),
+            CreateNvmeManagerStub(),
+            {.DirectIO = false, .UseSubmissionThread = true});
+
+        NProto::TVolume volume;
+        volume.SetDiskId(filePath);
+        volume.SetBlockSize(blockSize);
+        volume.SetBlocksCount(1);
+
+        auto storage = provider->CreateStorage(
+            volume,
+            "",
+            NProto::VOLUME_ACCESS_READ_WRITE).GetValue();
+
+        TString first(blockSize, 0);
+        auto firstResponse = ReadBlocksLocal(
+            *storage,
+            0,
+            1,
+            blockSize,
+            TGuardedSgList({{first.data(), first.size()}}));
+
+        readStarted.WaitI();
+
+        // queued behind the blocked submission
+        TString second(blockSize, 0);
+        auto secondResponse = ReadBlocksLocal(
+            *storage,
+            0,
+            1,
+            blockSize,
+            TGuardedSgList({{second.data(), second.size()}}));
+
+        storage.reset();
+        unblockRead.Signal();
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            firstResponse.GetValueSync().GetError().GetCode());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            secondResponse.GetValueSync().GetError().GetCode());
     }
 }
 
