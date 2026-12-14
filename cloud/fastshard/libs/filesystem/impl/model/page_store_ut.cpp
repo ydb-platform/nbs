@@ -3,10 +3,13 @@
 #include <cloud/storage/core/libs/common/error.h>
 
 #include <util/generic/hash.h>
+#include <util/generic/map.h>
+#include <util/string/cast.h>
 
 #include <gtest/gtest.h>
 
 #include <functional>
+#include <random>
 
 using namespace NCloud;
 using namespace NCloud::NFastShard;
@@ -27,6 +30,25 @@ TBuffer MakePage(char c)
     TBuffer page;
     page.Fill(c, PageSize);
     return page;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Describes the page groups as "firstPageNo:pages", one letter per page.
+TString Describe(const TPageGroupMap& pageGroups)
+{
+    TString result;
+    for (const auto& [firstPageNo, content]: pageGroups) {
+        if (result) {
+            result += ' ';
+        }
+        result += ToString(firstPageNo) + ':';
+        for (const auto& page: content) {
+            EXPECT_EQ(PageSize, page.Size());
+            result += page.Data()[0];
+        }
+    }
+    return result;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -102,7 +124,18 @@ struct TEnv
             .PinnedPageCount = PinnedPageCount,
             .MaxCachedPageCount = MaxCachedPageCount,
         });
-    TVector<TPageGroup> LogRecord;
+    TPageGroupMap LogRecord;
+
+    [[nodiscard]] TVector<TPageGroup> GetPageGroups() const
+    {
+        TVector<TPageGroup> pageGroups;
+        for (const auto& [firstPageNo, content]: LogRecord) {
+            auto& pg = pageGroups.emplace_back();
+            pg.FirstPageNo = firstPageNo;
+            pg.Content.assign(content.begin(), content.end());
+        }
+        return pageGroups;
+    }
 
     void Write(ui64 lsn, ui64 pageNo, char c)
     {
@@ -158,6 +191,176 @@ void Fill(TEnv& env)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+TEST(AddPageTest, ShouldAddPagesInAscendingOrder)
+{
+    TPageGroupMap pageGroups;
+
+    AddPage(pageGroups, 5, MakePage('a'));
+    ASSERT_EQ("5:a", Describe(pageGroups));
+
+    AddPage(pageGroups, 6, MakePage('b'));
+    AddPage(pageGroups, 7, MakePage('c'));
+    ASSERT_EQ("5:abc", Describe(pageGroups));
+
+    AddPage(pageGroups, 9, MakePage('d'));
+    AddPage(pageGroups, 10, MakePage('e'));
+    ASSERT_EQ("5:abc 9:de", Describe(pageGroups));
+}
+
+TEST(AddPageTest, ShouldAddPagesInDescendingOrder)
+{
+    TPageGroupMap pageGroups;
+
+    AddPage(pageGroups, 10, MakePage('a'));
+    AddPage(pageGroups, 9, MakePage('b'));
+    AddPage(pageGroups, 8, MakePage('c'));
+    ASSERT_EQ("8:cba", Describe(pageGroups));
+
+    AddPage(pageGroups, 6, MakePage('d'));
+    AddPage(pageGroups, 5, MakePage('e'));
+    ASSERT_EQ("5:ed 8:cba", Describe(pageGroups));
+
+    AddPage(pageGroups, 0, MakePage('f'));
+    ASSERT_EQ("0:f 5:ed 8:cba", Describe(pageGroups));
+}
+
+TEST(AddPageTest, ShouldKeepSeparateGroupsSorted)
+{
+    TPageGroupMap pageGroups;
+
+    AddPage(pageGroups, 10, MakePage('a'));
+    AddPage(pageGroups, 30, MakePage('b'));
+    AddPage(pageGroups, 20, MakePage('c'));
+    AddPage(pageGroups, 0, MakePage('d'));
+    AddPage(pageGroups, 40, MakePage('e'));
+    ASSERT_EQ("0:d 10:a 20:c 30:b 40:e", Describe(pageGroups));
+
+    //
+    // Extend the groups in the middle to both sides: the other groups must
+    // stay as they are
+    //
+
+    AddPage(pageGroups, 21, MakePage('f'));
+    AddPage(pageGroups, 19, MakePage('g'));
+    AddPage(pageGroups, 29, MakePage('h'));
+    ASSERT_EQ("0:d 10:a 19:gcf 29:hb 40:e", Describe(pageGroups));
+}
+
+TEST(AddPageTest, ShouldReplacePage)
+{
+    TPageGroupMap pageGroups;
+
+    AddPage(pageGroups, 5, MakePage('a'));
+    AddPage(pageGroups, 6, MakePage('b'));
+    AddPage(pageGroups, 7, MakePage('c'));
+    AddPage(pageGroups, 9, MakePage('d'));
+
+    AddPage(pageGroups, 5, MakePage('x'));
+    ASSERT_EQ("5:xbc 9:d", Describe(pageGroups));
+
+    AddPage(pageGroups, 6, MakePage('y'));
+    ASSERT_EQ("5:xyc 9:d", Describe(pageGroups));
+
+    AddPage(pageGroups, 7, MakePage('z'));
+    ASSERT_EQ("5:xyz 9:d", Describe(pageGroups));
+
+    AddPage(pageGroups, 9, MakePage('w'));
+    ASSERT_EQ("5:xyz 9:w", Describe(pageGroups));
+}
+
+TEST(AddPageTest, ShouldJoinGroups)
+{
+    //
+    // Check all three cases: the left group is smaller, the right group is
+    // smaller, the groups have the same size
+    //
+
+    {
+        TPageGroupMap pageGroups;
+        AddPage(pageGroups, 1, MakePage('a'));
+        AddPage(pageGroups, 3, MakePage('b'));
+        AddPage(pageGroups, 4, MakePage('c'));
+        AddPage(pageGroups, 5, MakePage('d'));
+        AddPage(pageGroups, 9, MakePage('e'));
+
+        AddPage(pageGroups, 2, MakePage('x'));
+        ASSERT_EQ("1:axbcd 9:e", Describe(pageGroups));
+    }
+
+    {
+        TPageGroupMap pageGroups;
+        AddPage(pageGroups, 1, MakePage('a'));
+        AddPage(pageGroups, 2, MakePage('b'));
+        AddPage(pageGroups, 3, MakePage('c'));
+        AddPage(pageGroups, 5, MakePage('d'));
+        AddPage(pageGroups, 9, MakePage('e'));
+
+        AddPage(pageGroups, 4, MakePage('x'));
+        ASSERT_EQ("1:abcxd 9:e", Describe(pageGroups));
+    }
+
+    {
+        TPageGroupMap pageGroups;
+        AddPage(pageGroups, 1, MakePage('a'));
+        AddPage(pageGroups, 2, MakePage('b'));
+        AddPage(pageGroups, 4, MakePage('c'));
+        AddPage(pageGroups, 5, MakePage('d'));
+
+        AddPage(pageGroups, 3, MakePage('x'));
+        ASSERT_EQ("1:abxcd", Describe(pageGroups));
+
+        //
+        // Check that the joined group still grows to both sides
+        //
+
+        AddPage(pageGroups, 0, MakePage('y'));
+        AddPage(pageGroups, 6, MakePage('z'));
+        ASSERT_EQ("0:yabxcdz", Describe(pageGroups));
+    }
+}
+
+TEST(AddPageTest, ShouldMatchPerPageModelForRandomWrites)
+{
+    constexpr ui64 PageCount = 64;
+    constexpr ui64 WriteCount = 2000;
+
+    std::mt19937 rng(42);
+
+    for (ui64 round = 0; round < 20; ++round) {
+        TPageGroupMap pageGroups;
+        TMap<ui64, char> model;
+
+        for (ui64 i = 0; i < WriteCount; ++i) {
+            const ui64 pageNo = rng() % PageCount;
+            const char c = static_cast<char>('a' + rng() % 26);
+            AddPage(pageGroups, pageNo, MakePage(c));
+            model[pageNo] = c;
+
+            //
+            // Build the expected groups from the model: a new group starts
+            // at every page that has no page right before it
+            //
+
+            TString expected;
+            ui64 nextPageNo = 0;
+            for (const auto& [modelPageNo, modelChar]: model) {
+                if (!expected || modelPageNo != nextPageNo) {
+                    if (expected) {
+                        expected += ' ';
+                    }
+                    expected += ToString(modelPageNo) + ':';
+                }
+                expected += modelChar;
+                nextPageNo = modelPageNo + 1;
+            }
+
+            ASSERT_EQ(expected, Describe(pageGroups));
+        }
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 TEST(PageStoreTest, ShouldLoadPageOnce)
 {
     TEnv env;
@@ -209,14 +412,55 @@ TEST(PageStoreTest, ShouldOverwriteDirtyVersionAtSameLsn)
     ASSERT_PAGE('c', env.Update(1, P));
 
     ASSERT_EQ(2U, env.LogRecord.size());
-    ASSERT_EQ(P, env.LogRecord[0].FirstPageNo);
-    ASSERT_EQ(2U, env.LogRecord[0].Content.size());
-    ASSERT_EQ('c', env.LogRecord[0].Content[0].Data()[0]);
-    ASSERT_EQ(P + 3, env.LogRecord[1].FirstPageNo);
+    ASSERT_EQ(P, env.GetPageGroups()[0].FirstPageNo);
+    ASSERT_EQ(2U, env.GetPageGroups()[0].Content.size());
+    ASSERT_EQ('c', env.GetPageGroups()[0].Content[0].Data()[0]);
+    ASSERT_EQ(P + 3, env.GetPageGroups()[1].FirstPageNo);
 
     env.Store->CommitPages(1, {P, P + 1, P + 3});
     ASSERT_PAGE('c', env.Lookup(P));
     ASSERT_EQ(0U, env.Storage->ReadCount);
+}
+
+TEST(PageStoreTest, ShouldKeepPageGroupsSortedAndMerged)
+{
+    TEnv env;
+
+    env.Write(1, 10, 'a');
+    env.Write(1, 4, 'b');
+    env.Write(1, 7, 'c');
+    env.Write(1, 20, 'd');
+
+    ASSERT_EQ(4U, env.LogRecord.size());
+    ASSERT_EQ(4U, env.GetPageGroups()[0].FirstPageNo);
+    ASSERT_EQ(7U, env.GetPageGroups()[1].FirstPageNo);
+    ASSERT_EQ(10U, env.GetPageGroups()[2].FirstPageNo);
+    ASSERT_EQ(20U, env.GetPageGroups()[3].FirstPageNo);
+
+    //
+    // Page 9 extends the group of page 10 backwards, page 5 extends the group
+    // of page 4, page 8 joins the groups of pages 7 and 9, page 6 joins the
+    // groups of pages 4 and 7.
+    //
+
+    env.Write(1, 9, 'e');
+    env.Write(1, 5, 'f');
+    env.Write(1, 8, 'g');
+    ASSERT_EQ(3U, env.LogRecord.size());
+
+    env.Write(1, 6, 'h');
+    env.Write(1, 7, 'i');
+
+    ASSERT_EQ(2U, env.LogRecord.size());
+    ASSERT_EQ(4U, env.GetPageGroups()[0].FirstPageNo);
+    ASSERT_EQ(20U, env.GetPageGroups()[1].FirstPageNo);
+    ASSERT_EQ(1U, env.GetPageGroups()[1].Content.size());
+
+    const TString expected = "bfhigea";
+    ASSERT_EQ(expected.size(), env.GetPageGroups()[0].Content.size());
+    for (ui64 i = 0; i < expected.size(); ++i) {
+        ASSERT_EQ(expected[i], env.GetPageGroups()[0].Content[i].Data()[0]);
+    }
 }
 
 TEST(PageStoreTest, ShouldNotLoadPageWithDirtyVersionForUpdate)

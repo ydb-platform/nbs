@@ -121,7 +121,7 @@ NFileStore::NProto::TSetNodeAttrResponse THashTableIndexShardImpl::SetNodeAttr(
     auto pages = CollectPages(writeContext);
     error = Storage->WriteLogRecord(
         std::move(writeContext.Headers),
-        std::move(writeContext.PageGroups),
+        writeContext.ExtractPageGroups(),
         writeContext.GetLink());
 
     if (HasError(error)) {

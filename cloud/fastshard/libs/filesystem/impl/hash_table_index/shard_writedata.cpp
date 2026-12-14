@@ -301,7 +301,7 @@ THashTableIndexShardImpl::WriteData(
     auto pages = CollectPages(writeContext);
     error = Storage->WriteLogRecord(
         std::move(writeContext.Headers),
-        std::move(writeContext.PageGroups),
+        writeContext.ExtractPageGroups(),
         writeContext.GetLink());
     if (HasError(error)) {
         SILK_LOG(

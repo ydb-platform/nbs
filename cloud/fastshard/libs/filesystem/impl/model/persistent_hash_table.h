@@ -219,7 +219,7 @@ public:
     }
 
     [[nodiscard]] NProto::TError
-    Put(ui64 lsn, const TValue& v, TVector<TPageGroup>& pageGroups)
+    Put(ui64 lsn, const TValue& v, TPageGroupMap& pageGroups)
     {
         if (lsn == 0) {
             return MakeError(E_ARGUMENT, "zero lsn");
@@ -244,7 +244,7 @@ public:
         ui64 lsn,
         const TValue& v,
         const ui64 slotNo,
-        TVector<TPageGroup>& pageGroups)
+        TPageGroupMap& pageGroups)
     {
         if (lsn == 0) {
             return MakeError(E_ARGUMENT, "zero lsn");
@@ -271,7 +271,7 @@ public:
     }
 
     [[nodiscard]] NProto::TError
-    Delete(ui64 lsn, const TKey& k, TValue* v, TVector<TPageGroup>& pageGroups)
+    Delete(ui64 lsn, const TKey& k, TValue* v, TPageGroupMap& pageGroups)
     {
         if (lsn == 0) {
             return MakeError(E_ARGUMENT, "zero lsn");
@@ -336,7 +336,7 @@ private:
         ui64 lsn,
         ui64 slotNo,
         TBuffer page,
-        TVector<TPageGroup>& pageGroups)
+        TPageGroupMap& pageGroups)
     {
         const ui64 pageNo = FirstPageNo + slotNo / SlotsPerPage;
         return PageStore->WritePage(lsn, pageNo, std::move(page), pageGroups);
@@ -476,7 +476,7 @@ private:
         ui64 lsn,
         const TValue& v,
         ui64 slotNo,
-        TVector<TPageGroup>& pageGroups)
+        TPageGroupMap& pageGroups)
     {
         TBuffer page;
 
@@ -517,7 +517,7 @@ private:
     }
 
     [[nodiscard]] NProto::TError
-    DoDelete(ui64 lsn, ui64 slotNo, TVector<TPageGroup>& pageGroups)
+    DoDelete(ui64 lsn, ui64 slotNo, TPageGroupMap& pageGroups)
     {
         const ui64 nextSlotNo = (slotNo + 1) % SlotCount;
 

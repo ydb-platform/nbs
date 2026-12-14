@@ -130,7 +130,7 @@ NProto::TError TPersistentBitmap::GetForLookup(ui64 bit, bool* result) const
 }
 
 NProto::TError
-TPersistentBitmap::Set(ui64 lsn, ui64 bit, TVector<TPageGroup>& pageGroups)
+TPersistentBitmap::Set(ui64 lsn, ui64 bit, TPageGroupMap& pageGroups)
 {
     NProto::TError error;
     if (!Validate(bit, &error)) {
@@ -160,7 +160,7 @@ TPersistentBitmap::Set(ui64 lsn, ui64 bit, TVector<TPageGroup>& pageGroups)
 }
 
 NProto::TError
-TPersistentBitmap::Reset(ui64 lsn, ui64 bit, TVector<TPageGroup>& pageGroups)
+TPersistentBitmap::Reset(ui64 lsn, ui64 bit, TPageGroupMap& pageGroups)
 {
     NProto::TError error;
     if (!Validate(bit, &error)) {
@@ -197,7 +197,7 @@ TPersistentBitmap::Reset(ui64 lsn, ui64 bit, TVector<TPageGroup>& pageGroups)
 NProto::TError TPersistentBitmap::AllocateImpl(
     ui64 lsn,
     ui64* bit,
-    TVector<TPageGroup>& pageGroups)
+    TPageGroupMap& pageGroups)
 {
     if (lsn == 0) {
         return MakeError(E_ARGUMENT, "zero lsn");
@@ -238,7 +238,7 @@ NProto::TError TPersistentBitmap::AllocateImpl(
 NProto::TError TPersistentBitmap::Allocate(
     ui64 lsn,
     ui64* bit,
-    TVector<TPageGroup>& pageGroups)
+    TPageGroupMap& pageGroups)
 {
     if (lsn == 0) {
         return MakeError(E_ARGUMENT, "zero lsn");
