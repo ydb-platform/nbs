@@ -178,6 +178,7 @@ struct TTabletMetrics: TAtomicRefCount<TTabletMetrics>
     std::atomic<i64> FastShardTotalPageCount{0};
     std::atomic<i64> FastShardUsedSessionCount{0};
     std::atomic<i64> FastShardTotalSessionCount{0};
+    std::atomic<i64> FastShardStatsCollectionErrors{0};
 
     std::atomic<i64> AllocatedCompactionRangesCount{0};
     std::atomic<i64> UsedCompactionRangesCount{0};

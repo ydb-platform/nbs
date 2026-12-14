@@ -215,6 +215,9 @@ void TTabletMetrics::Register(
     REGISTER_AGGREGATABLE_SUM(
         FastShardTotalSessionCount,
         EMetricType::MT_ABSOLUTE);
+    REGISTER_AGGREGATABLE_SUM(
+        FastShardStatsCollectionErrors,
+        EMetricType::MT_DERIVATIVE);
 
     REGISTER_LOCAL(
         StrictFileSystemSizeEnforcementEnabled,

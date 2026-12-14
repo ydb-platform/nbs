@@ -1398,6 +1398,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
             {label("FastShardTotalPageCount"), 8},
             {label("FastShardTotalSessionCount"), 9},
             {label("FastShardUsedSessionCount"), 10},
+            {label("FastShardStatsCollectionErrors"), 0},
         });
 
         //
@@ -1410,6 +1411,20 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         registry->Visit(TInstant::Zero(), visitor);
         visitor.ValidateExpectedCounters({
             {label("FastShardUsedNodeCount"), 11},
+        });
+
+        //
+        // A failed collection is counted, the stats keep the last values.
+        //
+
+        shard.BasicStats.UsedNodeCount = 12;
+        shard.BasicStatsError = MakeError(E_REJECTED);
+        updateCounters();
+
+        registry->Visit(TInstant::Zero(), visitor);
+        visitor.ValidateExpectedCounters({
+            {label("FastShardUsedNodeCount"), 11},
+            {label("FastShardStatsCollectionErrors"), 1},
         });
     }
 

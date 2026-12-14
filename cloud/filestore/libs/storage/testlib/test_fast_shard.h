@@ -62,6 +62,7 @@ struct TTestFastShard: TNotImplementedFastShard
     NProto::TError ValidateConfigUpdateResult;
     // Returned by CollectBasicStats.
     NFastShard::TFileSystemShardStats BasicStats;
+    NCloud::NProto::TError BasicStatsError;
     mutable ui32 CollectBasicStatsCallCount = 0;
 
     NThreading::TFuture<NProto::TCreateSessionInternalResponse>

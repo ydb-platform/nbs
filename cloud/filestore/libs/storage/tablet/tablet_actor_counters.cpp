@@ -1005,7 +1005,9 @@ void TIndexTabletActor::HandleGetDiagnosticStats(
 //
 // Runs only in Adapter mode: the first collection starts when the tablet
 // enters it, and each next one is scheduled when the previous one
-// completes, so at most one collection is in flight.
+// completes, so at most one collection is in flight. The collection stops
+// if the shard doesn't support it (the stub shard, which is used when the
+// FastShard runtime is disabled).
 //
 
 void TIndexTabletActor::CollectFastShardStats(const TActorContext& ctx)
@@ -1043,17 +1045,49 @@ void TIndexTabletActor::HandleFastShardStatsCollected(
     const TEvIndexTabletPrivate::TEvFastShardStatsCollected::TPtr& ev,
     const TActorContext& ctx)
 {
+    const auto* msg = ev->Get();
+    const auto& error = msg->GetError();
+
+    if (error.GetCode() == E_NOT_IMPLEMENTED) {
+        LOG_INFO(ctx, TFileStoreComponents::TABLET,
+            "%s FastShard stats unsupported, collection stopped: %s",
+            LogTag.c_str(),
+            FormatError(error).c_str());
+        return;
+    }
+
     ctx.Schedule(
         UpdateCountersInterval,
         new TEvIndexTabletPrivate::TEvCollectFastShardStats());
 
-    const auto* msg = ev->Get();
-    if (HasError(msg->GetError())) {
-        LOG_WARN(ctx, TFileStoreComponents::TABLET,
-            "%s FastShard stats collection failed: %s",
-            LogTag.c_str(),
-            FormatError(msg->GetError()).c_str());
+    //
+    // Some errors persist, e.g. E_INVALID_STATE of a shard which is not
+    // formatted yet, so the same error is logged only once. The error
+    // counter shows that the stats are stale.
+    //
+
+    const bool codeChanged = error.GetCode() != FastShardStatsCollectionCode;
+    FastShardStatsCollectionCode = error.GetCode();
+
+    if (HasError(error)) {
+        Metrics->FastShardStatsCollectionErrors.fetch_add(
+            1,
+            std::memory_order_relaxed);
+
+        if (codeChanged) {
+            LOG_WARN(ctx, TFileStoreComponents::TABLET,
+                "%s FastShard stats collection failed: %s",
+                LogTag.c_str(),
+                FormatError(error).c_str());
+        }
+
         return;
+    }
+
+    if (codeChanged) {
+        LOG_INFO(ctx, TFileStoreComponents::TABLET,
+            "%s FastShard stats collection succeeded",
+            LogTag.c_str());
     }
 
     const auto& stats = msg->Stats;

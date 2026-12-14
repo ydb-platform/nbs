@@ -61,7 +61,7 @@ TFuture<NCloud::NProto::TError> TTestFastShard::CollectBasicStats(
 {
     ++CollectBasicStatsCallCount;
     *stats = BasicStats;
-    return MakeFuture(NCloud::NProto::TError{});
+    return MakeFuture(BasicStatsError);
 }
 
 void TTestFastShard::DumpLayoutHtml(IOutputStream& out) const

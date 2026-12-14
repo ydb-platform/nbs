@@ -188,6 +188,9 @@ private:
 
     NKikimr::TTabletCountersWithTxTypes* Counters = nullptr;
     bool UpdateCountersScheduled = false;
+    // The code of the last FastShard stats collection result - an error is
+    // logged only when it differs from the previous one.
+    ui32 FastShardStatsCollectionCode = S_OK;
     bool UpdateLeakyBucketCountersScheduled = false;
     bool SyncSessionsScheduled = false;
     bool CleanupSessionsScheduled = false;
