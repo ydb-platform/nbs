@@ -29,7 +29,6 @@
 #include <cloud/blockstore/libs/storage/disk_agent/model/bootstrap.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/config.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/device_generator.h>
-#include <cloud/blockstore/libs/storage/disk_agent/model/device_scanner.h>
 #include <cloud/blockstore/libs/storage/disk_agent/model/probes.h>
 #include <cloud/blockstore/libs/storage/disk_registry_proxy/model/config.h>
 #include <cloud/blockstore/libs/storage/init/disk_agent/actorsystem.h>
@@ -124,19 +123,18 @@ bool AgentHasDevices(
         return true;
     }
 
-    NStorage::TDeviceGenerator gen{Log, agentConfig->GetAgentId()};
+    auto [devices, discoveryErrors] = NStorage::GenerateDeviceConfigs(
+        Log,
+        agentConfig->GetAgentId(),
+        agentConfig->GetStorageDiscoveryConfig());
 
-    if (const auto& discoveryErrors = FindDevices(
-            agentConfig->GetStorageDiscoveryConfig(),
-            {},   // allowedPaths
-            std::ref(gen)))
-    {
+    if (discoveryErrors) {
         STORAGE_WARN(
             "Can't discover device: "
             << JoinSeq("; ", MakeMappedRange(discoveryErrors, FormatError)));
     }
 
-    return !gen.ExtractResult().empty();
+    return !devices.empty();
 }
 
 ////////////////////////////////////////////////////////////////////////////////

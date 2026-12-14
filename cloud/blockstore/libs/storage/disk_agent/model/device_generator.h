@@ -6,6 +6,7 @@
 
 #include <library/cpp/logger/log.h>
 
+#include <util/generic/hash_set.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 
@@ -60,5 +61,21 @@ private:
         const TString& suffix,
         ui32 deviceIndex) const;
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+struct TDeviceGenerationResult
+{
+    TVector<NProto::TFileDeviceArgs> Devices;
+    TVector<NProto::TError> Errors;
+};
+
+// Returns successfully generated device configurations together with any
+// discovery or generation errors encountered along the way.
+TDeviceGenerationResult GenerateDeviceConfigs(
+    TLog log,
+    TString agentId,
+    const NProto::TStorageDiscoveryConfig& config,
+    const THashSet<TString>& allowedPaths = {});
 
 }   // namespace NCloud::NBlockStore::NStorage
