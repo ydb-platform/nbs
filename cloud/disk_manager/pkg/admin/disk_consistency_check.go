@@ -68,18 +68,20 @@ func checkDiskConsistency(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+
 	result := &diskConsistencyCheckResult{
 		ZoneID:                  zoneID,
 		DesynchronizedBaseDisks: []diskConsistencyBaseDisk{},
 		UncheckedDisks:          []diskConsistencyUncheckedDisk{},
 		Warnings:                []string{},
 	}
-	inventory, err := collectDiskConsistencyNBSInventory(ctx, nbsClient, describeParallelism, result)
+
+	inventory, err := collectNBSInventory(ctx, nbsClient, describeParallelism, result)
 	if err != nil {
 		return nil, err
 	}
 
-	disks, err := poolStorage.ListAllBaseDisksInZone(ctx, zoneID)
+	disks, err := poolStorage.ListAllBaseDiskStatesInZone(ctx, zoneID)
 	if err != nil {
 		return nil, fmt.Errorf("reading DM base disks: %w", err)
 	}
@@ -87,7 +89,7 @@ func checkDiskConsistency(
 		return nil, fmt.Errorf("reading DM base disks: %w", err)
 	}
 
-	dmDisks := make(map[string]pool_storage.BaseDiskForConsistencyCheck, len(disks))
+	dmDisks := make(map[string]pool_storage.BaseDiskState, len(disks))
 	for _, disk := range disks {
 		if ctx.Err() != nil {
 			break
@@ -122,7 +124,7 @@ func checkDiskConsistency(
 	return result, nil
 }
 
-func collectDiskConsistencyNBSInventory(
+func collectNBSInventory(
 	ctx context.Context,
 	nbsClient diskConsistencyNBSClient,
 	parallelism int,
@@ -134,10 +136,12 @@ func collectDiskConsistencyNBSInventory(
 		unknownIDs:                 make(map[string]bool),
 		overlayDiskIDsByBaseDiskID: make(map[string][]string),
 	}
+
 	ids, err := nbsClient.List(ctx)
 	if err != nil {
 		return inventory, fmt.Errorf("listing NBS volumes: %w", err)
 	}
+
 	err = describeDisksForConsistency(ctx, nbsClient, ids, parallelism,
 		func(id string, params nbs.DiskParams, err error) {
 			if err != nil {
@@ -151,6 +155,7 @@ func collectDiskConsistencyNBSInventory(
 				})
 				return
 			}
+
 			inventory.volumesByID[id] = params
 			if params.BaseDiskID != "" {
 				inventory.overlayDiskIDsByBaseDiskID[params.BaseDiskID] = append(
@@ -159,6 +164,7 @@ func collectDiskConsistencyNBSInventory(
 			}
 		},
 	)
+
 	if err != nil {
 		return inventory, fmt.Errorf("describing NBS volumes: %w", err)
 	}
@@ -167,13 +173,14 @@ func collectDiskConsistencyNBSInventory(
 			"Overlay references may be incomplete: some volumes could not be described.",
 		)
 	}
+
 	return inventory, nil
 }
 
 func findBaseDiskDesynchronizationCandidates(
 	ctx context.Context,
 	inventory diskConsistencyNBSInventory,
-	dmDisks map[string]pool_storage.BaseDiskForConsistencyCheck,
+	dmDisks map[string]pool_storage.BaseDiskState,
 ) map[string]string {
 
 	desynchronizationCandidates := make(map[string]string)
@@ -207,32 +214,27 @@ func confirmBaseDiskDesynchronization(
 	ctx context.Context,
 	nbsClient diskConsistencyNBSClient,
 	parallelism int,
-	dmDisks map[string]pool_storage.BaseDiskForConsistencyCheck,
+	dmDisks map[string]pool_storage.BaseDiskState,
 	overlayDiskIDsByBaseDiskID map[string][]string,
 	desynchronizationCandidates map[string]string,
 	result *diskConsistencyCheckResult,
 ) error {
 
 	desynchronizationCandidateIDs := make([]string, 0, len(desynchronizationCandidates))
-	directions := []string{"nbs", "dm"}
-	for _, direction := range directions {
-		for id, candidateDirection := range desynchronizationCandidates {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if candidateDirection == direction {
-				desynchronizationCandidateIDs = append(desynchronizationCandidateIDs, id)
-			}
+	for id := range desynchronizationCandidates {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+		desynchronizationCandidateIDs = append(desynchronizationCandidateIDs, id)
 	}
 
 	return describeDisksForConsistency(ctx, nbsClient, desynchronizationCandidateIDs, parallelism,
 		func(id string, params nbs.DiskParams, err error) {
-			direction := desynchronizationCandidates[id]
+			existsIn := desynchronizationCandidates[id]
 
 			if err != nil && !nbs.IsNotFoundError(err) {
 				operation := "confirming describe NBS -> DM"
-				if direction == "dm" {
+				if existsIn == "dm" {
 					operation = "confirming describe DM -> NBS"
 				}
 
@@ -242,15 +244,19 @@ func confirmBaseDiskDesynchronization(
 				return
 			}
 
-			if direction == "nbs" && err != nil || direction == "dm" && err == nil {
+			diskDisappearedFromNBS := existsIn == "nbs" && nbs.IsNotFoundError(err)
+			diskAppearedInNBS := existsIn == "dm" && err == nil
+			if diskDisappearedFromNBS || diskAppearedInNBS {
 				return
 			}
+
 			links := overlayDiskIDsByBaseDiskID[id]
 			if links == nil {
 				links = []string{}
 			}
+
 			result.DesynchronizedBaseDisks = append(result.DesynchronizedBaseDisks, diskConsistencyBaseDisk{
-				DiskID: id, ExistsIn: direction, DMStatus: dmDisks[id].Status,
+				DiskID: id, ExistsIn: existsIn, DMStatus: dmDisks[id].Status,
 				OverlayDiskIDs: links,
 			})
 		},
@@ -273,16 +279,19 @@ func describeDisksForConsistency(
 	if len(ids) == 0 {
 		return nil
 	}
+
 	type description struct {
 		id     string
 		params nbs.DiskParams
 		err    error
 	}
+
 	jobs := make(chan string)
 	results := make(chan description)
 	workerCount := min(parallelism, len(ids))
 	var wg sync.WaitGroup
 	wg.Add(workerCount + 1)
+
 	for i := 0; i < workerCount; i++ {
 		go func() {
 			defer wg.Done()
@@ -296,13 +305,16 @@ func describeDisksForConsistency(
 			}
 		}()
 	}
+
 	go func() {
 		defer wg.Done()
 		defer close(jobs)
+
 		for _, id := range ids {
 			if ctx.Err() != nil {
 				return
 			}
+
 			select {
 			case jobs <- id:
 			case <-ctx.Done():
@@ -310,13 +322,16 @@ func describeDisksForConsistency(
 			}
 		}
 	}()
+
 	go func() {
 		wg.Wait()
 		close(results)
 	}()
+
 	for description := range results {
 		consume(description.id, description.params, description.err)
 	}
+
 	return ctx.Err()
 }
 
@@ -336,11 +351,13 @@ func (c *diskConsistencyCheck) run(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+
 	nbsClient, err := nbs.NewTestingClient(ctx, c.zoneID, c.serverConfig.GetNbsConfig())
 	if err != nil {
 		return nil, fmt.Errorf("failed to create NBS client: %w", err)
 	}
 	defer nbsClient.Close()
+
 	poolStorage, db, err := newPoolStorage(ctx, c.serverConfig)
 	if db != nil {
 		defer db.Close(ctx)
@@ -348,6 +365,7 @@ func (c *diskConsistencyCheck) run(
 	if err != nil {
 		return nil, err
 	}
+
 	return checkDiskConsistency(ctx, nbsClient, poolStorage, c.zoneID, c.describeParallelism)
 }
 
@@ -363,12 +381,15 @@ func (c *diskConsistencyCheck) command(
 			if c.zoneID == "" {
 				return fmt.Errorf("--zone-id must not be empty")
 			}
+
 			if c.describeParallelism < 1 {
 				return fmt.Errorf("--describe-parallelism must be at least 1")
 			}
+
 			cmd.SilenceUsage = true
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+
 			ctx = logging.SetLogger(ctx, newExportLogger(logging.Level(c.clientConfig.GetLoggingConfig().GetLevel())))
 			ctx = addAuthHeader(ctx)
 
@@ -383,8 +404,10 @@ func (c *diskConsistencyCheck) command(
 			return checkErr
 		},
 	}
+
 	cmd.Flags().StringVar(&c.zoneID, "zone-id", "", "Configured zone/cell to check; required")
 	cmd.Flags().IntVar(&c.describeParallelism, "describe-parallelism", 0, "Maximum concurrent describes, at least 1; required")
+
 	for _, name := range []string{"zone-id", "describe-parallelism"} {
 		if err := cmd.MarkFlagRequired(name); err != nil {
 			log.Fatalf("Error setting flag %s as required: %v", name, err)

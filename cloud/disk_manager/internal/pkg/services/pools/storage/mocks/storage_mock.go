@@ -233,13 +233,13 @@ func (s *StorageMock) ListBaseDisks(
 	return args.Get(0).([]storage.BaseDisk), args.Error(0)
 }
 
-func (s *StorageMock) ListAllBaseDisksInZone(
+func (s *StorageMock) ListAllBaseDiskStatesInZone(
 	ctx context.Context,
 	zoneID string,
-) ([]storage.BaseDiskForConsistencyCheck, error) {
+) ([]storage.BaseDiskState, error) {
 
 	args := s.Called(ctx, zoneID)
-	return args.Get(0).([]storage.BaseDiskForConsistencyCheck), args.Error(1)
+	return args.Get(0).([]storage.BaseDiskState), args.Error(1)
 }
 
 func (s *StorageMock) LockPool(

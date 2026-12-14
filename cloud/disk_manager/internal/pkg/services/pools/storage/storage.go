@@ -27,7 +27,7 @@ type BaseDisk struct {
 	Ready               bool
 }
 
-type BaseDiskForConsistencyCheck struct {
+type BaseDiskState struct {
 	ID           string
 	ZoneID       string
 	Status       string
@@ -186,10 +186,10 @@ type Storage interface {
 	) ([]BaseDisk, error)
 
 	// Lists all persisted base disks in the zone, including deleted disks.
-	ListAllBaseDisksInZone(
+	ListAllBaseDiskStatesInZone(
 		ctx context.Context,
 		zoneID string,
-	) ([]BaseDiskForConsistencyCheck, error)
+	) ([]BaseDiskState, error)
 
 	// Locks pool deletion.
 	LockPool(

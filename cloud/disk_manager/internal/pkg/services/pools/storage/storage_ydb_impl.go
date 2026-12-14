@@ -6,12 +6,13 @@ import (
 	"sort"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
-	"golang.org/x/sync/errgroup"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -3739,13 +3740,13 @@ func (s *storageYDB) listBaseDisks(
 	return baseDisks, nil
 }
 
-func (s *storageYDB) listAllBaseDisksInZone(
+func (s *storageYDB) listAllBaseDiskStatesInZone(
 	ctx context.Context,
 	session *persistence.Session,
 	zoneID string,
-) (baseDisks []BaseDiskForConsistencyCheck, err error) {
+) (baseDisks []BaseDiskState, err error) {
 
-	defer s.metrics.StatCall("listAllBaseDisksInZone")(&err)
+	defer s.metrics.StatCall("listAllBaseDiskStatesInZone")(&err)
 
 	res, err := session.StreamExecuteRO(ctx, fmt.Sprintf(`
 		--!syntax_v1
@@ -3758,6 +3759,7 @@ func (s *storageYDB) listAllBaseDisksInZone(
 	`, s.tablesPath),
 		persistence.ValueParam("$zone_id", persistence.UTF8Value(zoneID)),
 	)
+
 	if err != nil {
 		return nil, err
 	}
@@ -3765,7 +3767,7 @@ func (s *storageYDB) listAllBaseDisksInZone(
 
 	for res.NextResultSet(ctx) {
 		for res.NextRow() {
-			var disk BaseDiskForConsistencyCheck
+			var disk BaseDiskState
 			var status baseDiskStatus
 			err = res.ScanNamed(
 				persistence.OptionalWithDefault("id", &disk.ID),
@@ -3774,13 +3776,16 @@ func (s *storageYDB) listAllBaseDisksInZone(
 				persistence.OptionalWithDefault("create_task_id", &disk.CreateTaskID),
 				persistence.OptionalWithDefault("deleted_at", &disk.DeletedAt),
 			)
+
 			if err != nil {
 				return nil, err
 			}
+
 			disk.Status = baseDiskStatusToString(status)
 			baseDisks = append(baseDisks, disk)
 		}
 	}
+
 	if err = res.Err(); err != nil {
 		return nil, errors.NewRetriableError(err)
 	}

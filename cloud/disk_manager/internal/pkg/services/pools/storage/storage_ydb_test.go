@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	performance_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance/config"
@@ -175,7 +176,7 @@ func normalizeBaseDisks(disks []BaseDisk) []BaseDisk {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func TestStorageYDBListAllBaseDisksInZone(t *testing.T) {
+func TestStorageYDBListAllBaseDiskStatesInZone(t *testing.T) {
 	ctx := newContext()
 	db, err := newYDB(ctx)
 	require.NoError(t, err)
@@ -183,8 +184,9 @@ func TestStorageYDBListAllBaseDisksInZone(t *testing.T) {
 	storage := newStorage(t, ctx, db)
 
 	var values []persistence.Value
-	var expected []BaseDiskForConsistencyCheck
+	var expected []BaseDiskState
 	zoneIDs := []string{"zone-a", "zone-b"}
+
 	statuses := []struct {
 		status baseDiskStatus
 		name   string
@@ -196,12 +198,14 @@ func TestStorageYDBListAllBaseDisksInZone(t *testing.T) {
 		{baseDiskStatusDeleted, "deleted"},
 		{baseDiskStatusCreationFailed, "creation_failed"},
 	}
+
 	for _, zoneID := range zoneIDs {
 		for i, tc := range statuses {
 			deletedAt := time.Unix(0, 0).UTC()
 			if tc.status == baseDiskStatusDeleted {
-				deletedAt = time.Unix(1_700_000_000, 123_456_000).UTC()
+				deletedAt = time.Date(2024, time.January, 1, 0, 0, 0, int(time.Microsecond), time.UTC)
 			}
+
 			disk := baseDisk{
 				id:           zoneID + "-" + tc.name,
 				imageID:      fmt.Sprintf("image-%d", i%2),
@@ -211,9 +215,11 @@ func TestStorageYDBListAllBaseDisksInZone(t *testing.T) {
 				createTaskID: "create-" + tc.name,
 				deletedAt:    deletedAt,
 			}
+
 			values = append(values, disk.structValue())
+
 			if zoneID == "zone-a" {
-				expected = append(expected, BaseDiskForConsistencyCheck{
+				expected = append(expected, BaseDiskState{
 					ID:           disk.id,
 					ZoneID:       zoneID,
 					Status:       tc.name,
@@ -239,7 +245,7 @@ func TestStorageYDBListAllBaseDisksInZone(t *testing.T) {
 	require.NoError(t, res.Close())
 
 	t.Run("all states in selected cell", func(t *testing.T) {
-		disks, err := storage.ListAllBaseDisksInZone(ctx, "zone-a")
+		disks, err := storage.ListAllBaseDiskStatesInZone(ctx, "zone-a")
 		require.NoError(t, err)
 		for i := range disks {
 			disks[i].DeletedAt = disks[i].DeletedAt.UTC()
@@ -247,14 +253,15 @@ func TestStorageYDBListAllBaseDisksInZone(t *testing.T) {
 		require.ElementsMatch(t, expected, disks)
 	})
 	t.Run("empty cell", func(t *testing.T) {
-		disks, err := storage.ListAllBaseDisksInZone(ctx, "zone-empty")
+		disks, err := storage.ListAllBaseDiskStatesInZone(ctx, "zone-empty")
 		require.NoError(t, err)
 		require.Empty(t, disks)
 	})
+
 	t.Run("cancelled read", func(t *testing.T) {
 		cancelledCtx, cancel := context.WithCancel(ctx)
 		cancel()
-		disks, err := storage.ListAllBaseDisksInZone(cancelledCtx, "zone-a")
+		disks, err := storage.ListAllBaseDiskStatesInZone(cancelledCtx, "zone-a")
 		require.Error(t, err)
 		require.Nil(t, disks)
 	})
