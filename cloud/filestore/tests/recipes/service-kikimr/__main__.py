@@ -47,6 +47,7 @@ def start(argv):
     parser.add_argument("--use-fast-shard-port", action="store_true", default=False)
     parser.add_argument("--bs-failure-probability", action="store", default=None, type=float)
     parser.add_argument("--rdma-config", action="store", default=None)
+    parser.add_argument("--ic-rdma-interface", default="")
     args = parser.parse_args(argv)
 
     ydb = Ydb.from_recipe()
@@ -137,6 +138,7 @@ def start(argv):
         use_fast_shard_port=args.use_fast_shard_port,
         enable_external_data_channel=args.enable_external_data_channel,
         rdma_config=rdma_config,
+        use_ic_rdma_interface=args.ic_rdma_interface,
     )
     filestore_configurator.generate_configs(ydb.domains_txt, ydb.names_txt)
 
