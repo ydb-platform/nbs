@@ -2,8 +2,8 @@
 #include <cloud/fastshard/libs/storage_group/storage_group_nonrepl.h>
 #include <cloud/fastshard/libs/storage_group/storage_group_quorum.h>
 
+#include <cloud/fastshard/libs/fiber/testlib/fiber_test.h>
 #include <cloud/fastshard/libs/journal/iface/journalled_device.h>
-#include <cloud/fastshard/libs/sn/testlib/fiber_test.h>
 #include <cloud/fastshard/libs/sn/testlib/journalled_storage_node.h>
 #include <cloud/fastshard/public/api/protos/device.pb.h>
 #include <cloud/storage/core/libs/common/error.h>

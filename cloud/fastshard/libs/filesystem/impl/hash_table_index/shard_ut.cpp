@@ -3,10 +3,10 @@
 #include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard.h>
 #include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard_ut_helpers.h>
 
+#include <cloud/fastshard/libs/fiber/testlib/silk_env.h>
 #include <cloud/fastshard/libs/sn/impl/storage_node.h>
 #include <cloud/fastshard/libs/sn/server/server.h>
 #include <cloud/fastshard/libs/sn/testlib/fake_storage_node.h>
-#include <cloud/fastshard/libs/sn/testlib/silk_env.h>
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
