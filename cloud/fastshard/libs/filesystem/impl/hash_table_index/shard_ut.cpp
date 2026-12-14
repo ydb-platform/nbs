@@ -1121,6 +1121,203 @@ TEST(HashTableIndexShardTest, UnalignedAppend)
     }
 }
 
+TEST(HashTableIndexShardTest, UpdatesTimes)
+{
+    silk::Logger::setLevel(silk::LogLevel::DEBUG);
+
+    TStorageFixture fx;
+
+    auto shard = fx.Shard;
+    {
+        auto e = shard->Init().GetValueSync();
+        ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
+    }
+
+    InitSession(*fx.Shard);
+
+    const TString file1 = "file1";
+
+    const ui32 createHandleFlags = ProtoFlag(TCreateHandleRequest::E_CREATE) |
+                                   ProtoFlag(TCreateHandleRequest::E_READ) |
+                                   ProtoFlag(TCreateHandleRequest::E_WRITE);
+
+    ui64 nodeId = 0;
+    ui64 handle = 0;
+    {
+        TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName(file1);
+        request.SetFlags(createHandleFlags);
+        request.SetMode(0644);
+        auto response = shard->CreateHandle(request).GetValueSync();
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        handle = response.GetHandle();
+        nodeId = response.GetNodeAttr().GetId();
+    }
+
+    //
+    // The tests below set the times to this old value and then check which
+    // of them an operation changes. This doesn't depend on the clock.
+    //
+
+    constexpr ui64 OldTime = 1;
+
+    auto resetTimes = [&]()
+    {
+        TSetNodeAttrRequest request;
+        request.SetNodeId(nodeId);
+        request.SetFlags(
+            ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_ATIME) |
+            ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_MTIME) |
+            ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_CTIME));
+        auto* update = request.MutableUpdate();
+        update->SetATime(OldTime);
+        update->SetMTime(OldTime);
+        update->SetCTime(OldTime);
+        auto response = shard->SetNodeAttr(request).GetValueSync();
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+
+        //
+        // The times from the request have priority over the current time.
+        //
+
+        EXPECT_EQ(OldTime, response.GetNode().GetATime());
+        EXPECT_EQ(OldTime, response.GetNode().GetMTime());
+        EXPECT_EQ(OldTime, response.GetNode().GetCTime());
+    };
+
+    auto getAttr = [&]()
+    {
+        TGetNodeAttrRequest request;
+        request.SetNodeId(nodeId);
+        auto response = shard->GetNodeAttr(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        return response.GetNode();
+    };
+
+    auto write = [&]()
+    {
+        TWriteDataRequest request;
+        request.SetHandle(handle);
+        request.SetOffset(0);
+        *request.MutableBuffer() = GenerateValidateData(4_KB);
+        auto response = shard->WriteData(request).GetValueSync();
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    };
+
+    //
+    // A write which grows the file changes mtime and ctime.
+    //
+
+    resetTimes();
+    write();
+    {
+        const auto attr = getAttr();
+        EXPECT_EQ(4_KB, attr.GetSize());
+        EXPECT_EQ(OldTime, attr.GetATime());
+        EXPECT_NE(OldTime, attr.GetMTime());
+        EXPECT_NE(OldTime, attr.GetCTime());
+    }
+
+    //
+    // A write which keeps the size changes mtime and ctime too.
+    //
+
+    resetTimes();
+    write();
+    {
+        const auto attr = getAttr();
+        EXPECT_EQ(4_KB, attr.GetSize());
+        EXPECT_EQ(OldTime, attr.GetATime());
+        EXPECT_NE(OldTime, attr.GetMTime());
+        EXPECT_NE(OldTime, attr.GetCTime());
+    }
+
+    //
+    // A change of the mode changes only ctime.
+    //
+
+    resetTimes();
+    {
+        TSetNodeAttrRequest request;
+        request.SetNodeId(nodeId);
+        request.SetFlags(ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_MODE));
+        request.MutableUpdate()->SetMode(S_IFREG | 0600);
+        auto response = shard->SetNodeAttr(request).GetValueSync();
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        EXPECT_EQ(OldTime, response.GetNode().GetMTime());
+        EXPECT_NE(OldTime, response.GetNode().GetCTime());
+    }
+    {
+        const auto attr = getAttr();
+        EXPECT_EQ(OldTime, attr.GetATime());
+        EXPECT_EQ(OldTime, attr.GetMTime());
+        EXPECT_NE(OldTime, attr.GetCTime());
+    }
+
+    //
+    // A truncate changes mtime and ctime.
+    //
+
+    resetTimes();
+    {
+        TSetNodeAttrRequest request;
+        request.SetNodeId(nodeId);
+        request.SetFlags(ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_SIZE));
+        request.MutableUpdate()->SetSize(0);
+        auto response = shard->SetNodeAttr(request).GetValueSync();
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    }
+    {
+        const auto attr = getAttr();
+        EXPECT_EQ(0ULL, attr.GetSize());
+        EXPECT_EQ(OldTime, attr.GetATime());
+        EXPECT_NE(OldTime, attr.GetMTime());
+        EXPECT_NE(OldTime, attr.GetCTime());
+    }
+
+    //
+    // An unlink of a node with an open handle keeps the node and changes
+    // only ctime.
+    //
+
+    resetTimes();
+    {
+        TUnlinkNodeRequest request;
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName(file1);
+        auto response = shard->UnlinkNode(request).GetValueSync();
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    }
+    {
+        const auto attr = getAttr();
+        EXPECT_EQ(0U, attr.GetLinks());
+        EXPECT_EQ(OldTime, attr.GetATime());
+        EXPECT_EQ(OldTime, attr.GetMTime());
+        EXPECT_NE(OldTime, attr.GetCTime());
+    }
+
+    //
+    // Cleanup.
+    //
+
+    {
+        TDestroyHandleRequest request;
+        request.SetHandle(handle);
+        auto response = shard->DestroyHandle(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    }
+}
+
 TEST(HashTableIndexShardTest, DeallocatesPagesUponUnlink)
 {
     silk::Logger::setLevel(silk::LogLevel::DEBUG);
