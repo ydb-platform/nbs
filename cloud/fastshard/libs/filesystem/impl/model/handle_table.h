@@ -13,15 +13,17 @@ namespace NCloud::NFastShard {
 ////////////////////////////////////////////////////////////////////////////////
 // handle table layout
 
-constexpr ui32 HandleTableLayoutMinVersion = 1;
-constexpr ui32 HandleTableLayoutVersion = 1;
+constexpr ui32 HandleTableLayoutMinVersion = 2;
+constexpr ui32 HandleTableLayoutVersion = 2;
 
-constexpr ui64 HandleSlotSize = 16;
+constexpr ui64 HandleSlotSize = 32;
 
 struct THandleSlot
 {
     ui64 Handle;
     ui64 NodeId;
+    ui64 SessionKey;
+    ui64 SessionGeneration;
 };
 
 static_assert(sizeof(THandleSlot) <= HandleSlotSize);

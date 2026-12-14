@@ -426,4 +426,35 @@ NProto::TError THashTableIndexShardImpl::InitSession(
     return {};
 }
 
+NProto::TError THashTableIndexShardImpl::EnsureSession(
+    const TLoggingContext& lc,
+    const char* methodName,
+    const NFileStore::NProto::THeaders& headers,
+    TWriteContext& writeContext,
+    TSessionTableSlot* session)
+{
+    ui64 sessionSlotNo = 0;
+    auto error = Sessions.GetForUpdate(
+        headers.GetClientId(),
+        headers.GetSessionId(),
+        writeContext,
+        session,
+        &sessionSlotNo);
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] %s::Sessions.GetForUpdate error=%s",
+            lc.Describe().c_str(),
+            methodName,
+            FormatError(error).c_str());
+        if (error.GetCode() == E_FS_NOENT) {
+            error.SetCode(E_FS_INVALID_SESSION);
+        }
+
+        return error;
+    }
+
+    return {};
+}
+
 }   // namespace NCloud::NFastShard
