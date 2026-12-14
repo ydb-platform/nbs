@@ -124,7 +124,9 @@ message TCellsIcV2Config
 
     optional uint32 NetworkIoThreads = 14;
     // Reports results of outgoing requests and connection attempts.
+    // Zero publishes results inline.
     optional uint32 OutgoingCompletionThreads = 15;
+    // Zero processes incoming data requests on the receiving thread.
     optional uint32 IncomingRequestThreads = 16;
     // How long request and completion workers spin before parking, in microseconds.
     // Zero disables spinning.

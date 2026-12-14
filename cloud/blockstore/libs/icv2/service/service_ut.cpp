@@ -339,6 +339,7 @@ struct TPairConfig
     bool SecondXdc = false;
     ui32 MaxIncomingConnections = 128;
     ui32 FirstMaxOutgoingConnections = 128;
+    bool FirstHasNoDataWorkers = false;
 };
 
 void StartPair(TFixture& first, TFixture& second, TPairConfig config = {})
@@ -351,6 +352,10 @@ void StartPair(TFixture& first, TFixture& second, TPairConfig config = {})
         config.MaxIncomingConnections);
     firstConfig.MutableIcV2()->SetMaxOutgoingConnections(
         config.FirstMaxOutgoingConnections);
+    if (config.FirstHasNoDataWorkers) {
+        firstConfig.MutableIcV2()->SetOutgoingCompletionThreads(0);
+        firstConfig.MutableIcV2()->SetIncomingRequestThreads(0);
+    }
     auto& firstPeer = *firstConfig.MutableCells(0);
     firstPeer.SetCellId("cell-2");
     firstPeer.SetIcV2Port(secondPort);
@@ -430,6 +435,7 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
                         .FirstXdc = firstXdc,
                         .SecondXdc = secondXdc,
                         .MaxIncomingConnections = 1,
+                        .FirstHasNoDataWorkers = true,
                     });
                 TVector<IBlockStorePtr> endpoints;
                 for (const auto& [service, peer]:
@@ -720,43 +726,52 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         if (!HasIoUring(ut_context)) {
             return;
         }
-        TFixture first;
-        TFixture second;
-        auto entered = NThreading::NewPromise<void>();
-        auto completed = NThreading::NewPromise<NProto::TZeroBlocksResponse>();
-        std::future<void> stopped;
-        Y_DEFER
-        {
-            completed.TrySetValue(NProto::TZeroBlocksResponse{});
-        };
-        second.DataService->ZeroBlocksHandler = [&](auto)
-        {
-            entered.SetValue();
-            return completed.GetFuture();
-        };
-        StartPair(first, second);
-        auto handler = std::make_shared<TDataConnectionHandler>();
-        auto [endpoint, error] =
-            first.Service->CreateDataEndpoint("cell-2", "127.0.0.1", handler);
-        UNIT_ASSERT_C(!HasError(error), FormatError(error));
-        UNIT_ASSERT(handler->Connected.GetFuture().Wait(TDuration::Seconds(5)));
-        auto zero = std::make_shared<NProto::TZeroBlocksRequest>();
-        zero->SetDiskId("disk");
-        zero->SetBlocksCount(1);
-        zero->MutableHeaders()->SetRequestTimeout(5000);
-        auto response =
-            endpoint->ZeroBlocks(MakeIntrusive<TCallContext>(), zero);
-        UNIT_ASSERT(entered.GetFuture().Wait(TDuration::Seconds(5)));
-        stopped =
-            std::async(std::launch::async, [&] { second.Service->Stop(); });
-        WaitCounter(second.Counters->GetCounter("ActiveConnections", false), 0);
-        UNIT_ASSERT(response.Wait(TDuration::Seconds(5)));
-        UNIT_ASSERT(HasError(response.GetValue()));
-        UNIT_ASSERT(stopped.wait_for(50ms) == std::future_status::timeout);
+        for (bool noDataWorkers: {false, true}) {
+            TFixture first;
+            TFixture second;
+            auto entered = NThreading::NewPromise<void>();
+            auto completed =
+                NThreading::NewPromise<NProto::TZeroBlocksResponse>();
+            std::future<void> stopped;
+            Y_DEFER
+            {
+                completed.TrySetValue(NProto::TZeroBlocksResponse{});
+            };
+            first.DataService->ZeroBlocksHandler = [&](auto)
+            {
+                entered.SetValue();
+                return completed.GetFuture();
+            };
+            StartPair(
+                first,
+                second,
+                {.FirstHasNoDataWorkers = noDataWorkers});
+            auto handler = std::make_shared<TDataConnectionHandler>();
+            auto [endpoint, error] =
+                second.Service->CreateDataEndpoint("cell-1", "127.0.0.1", handler);
+            UNIT_ASSERT_C(!HasError(error), FormatError(error));
+            UNIT_ASSERT(handler->Connected.GetFuture().Wait(
+                TDuration::Seconds(5)));
+            auto zero = std::make_shared<NProto::TZeroBlocksRequest>();
+            zero->SetDiskId("disk");
+            zero->SetBlocksCount(1);
+            zero->MutableHeaders()->SetRequestTimeout(5000);
+            auto response =
+                endpoint->ZeroBlocks(MakeIntrusive<TCallContext>(), zero);
+            UNIT_ASSERT(entered.GetFuture().Wait(TDuration::Seconds(5)));
+            stopped =
+                std::async(std::launch::async, [&] { first.Service->Stop(); });
+            WaitCounter(
+                first.Counters->GetCounter("ActiveConnections", false),
+                0);
+            UNIT_ASSERT(response.Wait(TDuration::Seconds(5)));
+            UNIT_ASSERT(HasError(response.GetValue()));
+            UNIT_ASSERT(stopped.wait_for(50ms) == std::future_status::timeout);
 
-        completed.SetValue({});
-        UNIT_ASSERT(stopped.wait_for(5s) == std::future_status::ready);
-        stopped.get();
+            completed.SetValue({});
+            UNIT_ASSERT(stopped.wait_for(5s) == std::future_status::ready);
+            stopped.get();
+        }
     }
 
     Y_UNIT_TEST(DataRequestBeforeConnectionFailsWithoutSending)
@@ -1213,7 +1228,7 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
     Y_UNIT_TEST(RejectsInvalidConfigurationBeforeEngineCreation)
     {
         TFixture fixture;
-        for (size_t variant = 0; variant < 16; ++variant) {
+        for (size_t variant = 0; variant < 14; ++variant) {
             auto config = MakeConfig();
             auto& icv2 = *config.MutableIcV2();
             switch (variant) {
@@ -1239,31 +1254,25 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
                     icv2.SetHandshakeTimeout(0);
                     break;
                 case 7:
-                    icv2.SetIncomingRequestThreads(0);
-                    break;
-                case 8:
                     icv2.SetMaxIncomingConnections(0);
                     break;
-                case 9:
+                case 8:
                     icv2.SetMaxOutgoingConnections(0);
                     break;
-                case 10:
+                case 9:
                     icv2.SetMaxOutgoingInflightRequests(0);
                     break;
-                case 11:
+                case 10:
                     icv2.SetMaxOutgoingInflightBytes(0);
                     break;
-                case 12:
+                case 11:
                     icv2.SetMaxIncomingInflightRequests(0);
                     break;
-                case 13:
+                case 12:
                     icv2.SetMaxIncomingInflightBytes(0);
                     break;
-                case 14:
+                case 13:
                     icv2.SetMaxTotalOutputQueueBytes(0);
-                    break;
-                case 15:
-                    icv2.SetOutgoingCompletionThreads(0);
                     break;
             }
             auto result = fixture.Create(std::move(config));

@@ -219,40 +219,44 @@ private:
             ReplyError<typename TEventMethod::TResponse>(*request, error);
             return;
         }
-        Executor->ExecuteSimple(
-            [weak = weak_from_this(),
-             reservation = std::move(reservation),
-             request = std::move(request)]() mutable
-            {
-                auto self = weak.lock();
-                if (!self) {
+        auto execute = [weak = weak_from_this(),
+                        reservation = std::move(reservation),
+                        request = std::move(request)]() mutable
+        {
+            auto self = weak.lock();
+            if (!self) {
+                ReplyError<typename TEventMethod::TResponse>(
+                    *request,
+                    MakeError(E_REJECTED, "IC V2 data target is gone"));
+                return;
+            }
+            NProto::TError error;
+            try {
+                error = self->Tracker->CheckRunning();
+                if (!HasError(error)) {
+                    error = self->ExecuteRequest<TEventMethod, TMethod>(
+                        request,
+                        reservation);
+                }
+            } catch (...) {
+                if (request) {
                     ReplyError<typename TEventMethod::TResponse>(
                         *request,
-                        MakeError(E_REJECTED, "IC V2 data target is gone"));
-                    return;
+                        MakeError(E_FAIL, CurrentExceptionMessage()));
                 }
-                NProto::TError error;
-                try {
-                    error = self->Tracker->CheckRunning();
-                    if (!HasError(error)) {
-                        error = self->ExecuteRequest<TEventMethod, TMethod>(
-                            request,
-                            reservation);
-                    }
-                } catch (...) {
-                    if (request) {
-                        ReplyError<typename TEventMethod::TResponse>(
-                            *request,
-                            MakeError(E_FAIL, CurrentExceptionMessage()));
-                    }
-                    return;
-                }
-                if (HasError(error)) {
-                    ReplyError<typename TEventMethod::TResponse>(
-                        *request,
-                        error);
-                }
-            });
+                return;
+            }
+            if (HasError(error)) {
+                ReplyError<typename TEventMethod::TResponse>(
+                    *request,
+                    error);
+            }
+        };
+        if (!Executor) {
+            execute();
+            return;
+        }
+        Executor->ExecuteSimple(std::move(execute));
     }
 
     template <typename TEventMethod, typename TMethod>
@@ -286,33 +290,27 @@ private:
             auto future =
                 TMethod::Execute(op->Service.get(), op->Context, op->Request);
             future.Subscribe(
-                [executor = Executor, op]   //
-                (const auto& future) mutable
+                [op](const auto& future)
                 {
-                    executor->ExecuteSimple(
-                        [op = std::move(op), future]() mutable
-                        {
-                            auto response = ExtractResponse(future);
-                            if (!op->Sglist.Empty()) {
-                                op->Sglist.Close();
-                            }
-                            auto& info =
-                                *response.MutableHeaders()->MutableThrottler();
-                            info.SetDelay(
-                                op->Context->Time(EProcessingStage::Postponed)
-                                    .MicroSeconds());
-                            info.SetShapingDelay(
-                                op->Context->Time(EProcessingStage::Shaping)
-                                    .MicroSeconds());
-                            auto event = std::make_unique<
-                                typename TOperation::TResponseEvent>();
-                            PrepareStorageResponse(
-                                *event,
-                                response,
-                                op->Payload);
-                            op->Incoming->Reply(std::move(event));
-                            op.reset();
-                        });
+                    auto response = ExtractResponse(future);
+                    if (!op->Sglist.Empty()) {
+                        op->Sglist.Close();
+                    }
+                    auto& info =
+                        *response.MutableHeaders()->MutableThrottler();
+                    info.SetDelay(
+                        op->Context->Time(EProcessingStage::Postponed)
+                            .MicroSeconds());
+                    info.SetShapingDelay(
+                        op->Context->Time(EProcessingStage::Shaping)
+                            .MicroSeconds());
+                    auto event = std::make_unique<
+                        typename TOperation::TResponseEvent>();
+                    PrepareStorageResponse(
+                        *event,
+                        response,
+                        op->Payload);
+                    op->Incoming->Reply(std::move(event));
                 });
         } catch (...) {
             ReplyError<typename TOperation::TResponseEvent>(
@@ -333,7 +331,7 @@ TResultOrError<IDataTargetPtr> CreateDataTarget(
     ITaskQueuePtr executor,
     TDataConfig config)
 {
-    if (!service || !executor || !config.IsValid()) {
+    if (!service || !config.IsValid()) {
         return MakeError(E_ARGUMENT, "invalid IC V2 data target configuration");
     }
     return IDataTargetPtr(

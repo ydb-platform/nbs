@@ -32,7 +32,9 @@ struct IDataTarget: public NCloud::NIcV2::IRequestChannelHandler
 
 using IDataTargetPtr = std::shared_ptr<IDataTarget>;
 
-// The executor must enqueue tasks asynchronously.
+// Pass a null executor to process requests inline. A non-null executor must
+// enqueue tasks asynchronously. The storage future must complete after
+// releasing any guards acquired from the request's scatter-gather list.
 TResultOrError<IDataTargetPtr> CreateDataTarget(
     IBlockStorePtr service,
     ITaskQueuePtr executor,

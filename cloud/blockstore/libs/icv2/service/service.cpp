@@ -10,6 +10,7 @@
 #include <cloud/blockstore/libs/icv2/data/protocol.h>
 #include <cloud/blockstore/libs/icv2/data/target.h>
 
+#include <cloud/storage/core/libs/common/task_queue.h>
 #include <cloud/storage/core/libs/common/thread_pool.h>
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/icv2/handshake/handshake.h>
@@ -131,14 +132,20 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
         , Timer(std::move(timer))
         , Scheduler(std::move(scheduler))
         , Log(std::move(log))
-        , Completions(CreateThreadPool(
-              "ICV2Result",
-              Config->GetIcV2Config().GetOutgoingCompletionThreads(),
-              Config->GetIcV2Config().GetWorkerSpinTimeout()))
-        , DataExecutor(CreateThreadPool(
-              "ICV2Data",
-              Config->GetIcV2Config().GetIncomingRequestThreads(),
-              Config->GetIcV2Config().GetWorkerSpinTimeout()))
+        , Completions(
+              Config->GetIcV2Config().GetOutgoingCompletionThreads()
+                  ? CreateThreadPool(
+                        "ICV2Result",
+                        Config->GetIcV2Config().GetOutgoingCompletionThreads(),
+                        Config->GetIcV2Config().GetWorkerSpinTimeout())
+                  : CreateTaskQueueStub())
+        , DataExecutor(
+              Config->GetIcV2Config().GetIncomingRequestThreads()
+                  ? CreateThreadPool(
+                        "ICV2Data",
+                        Config->GetIcV2Config().GetIncomingRequestThreads(),
+                        Config->GetIcV2Config().GetWorkerSpinTimeout())
+                  : nullptr)
         , AcceptedConnections(counters->GetCounter("AcceptedConnections", true))
         , RejectedConnections(counters->GetCounter("RejectedConnections", true))
         , ListenerErrors(counters->GetCounter("ListenerErrors", true))
@@ -492,7 +499,9 @@ public:
         }
 
         State->Completions->Start();
-        State->DataExecutor->Start();
+        if (State->DataExecutor) {
+            State->DataExecutor->Start();
+        }
         State->Handshake->Start();
         State->Peers->Start();
         *State->Listening = 1;
@@ -555,7 +564,9 @@ public:
             closed.Wait();
         }
         State->DataTarget->Stop();
-        State->DataExecutor->Stop();
+        if (State->DataExecutor) {
+            State->DataExecutor->Stop();
+        }
         State->Completions->Stop();
         TGuard<TMutex> guard(State->Mutex);
         State->Phase = EServicePhase::Stopped;
@@ -615,9 +626,7 @@ TResultOrError<IServicePtr> NPrivate::CreateService(
         !options.GetMaxIncomingInflightRequests() ||
         !options.GetMaxIncomingInflightBytes() ||
         !options.GetMaxTotalOutputQueueBytes() ||
-        !options.GetNetworkIoThreads() ||
-        !options.GetOutgoingCompletionThreads() ||
-        !options.GetIncomingRequestThreads())
+        !options.GetNetworkIoThreads())
     {
         return MakeError(E_ARGUMENT, "invalid IC V2 service configuration");
     }

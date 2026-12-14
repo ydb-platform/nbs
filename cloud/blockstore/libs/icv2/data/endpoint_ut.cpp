@@ -397,13 +397,16 @@ struct TFixture
 
     explicit TFixture(
         TDataConfig endpointConfig = {},
-        TDataConfig targetConfig = {})
+        TDataConfig targetConfig = {},
+        bool inlineRequests = false)
     {
         Endpoint = CreateDataEndpoint(
             std::make_shared<TTestDataRequestSender>(Channel),
             endpointConfig);
-        auto [target, targetError] =
-            CreateDataTarget(Service, Executor, targetConfig);
+        auto [target, targetError] = CreateDataTarget(
+            Service,
+            inlineRequests ? nullptr : Executor,
+            targetConfig);
         UNIT_ASSERT_C(!HasError(targetError), FormatError(targetError));
         Target = std::move(target);
         Service->ReadBlocksLocalHandler = [&](const auto& request)
@@ -642,6 +645,29 @@ struct TNetworkFixture
 
 Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
 {
+    Y_UNIT_TEST(RepliesInlineWithAndWithoutRequestQueue)
+    {
+        for (bool inlineRequest: {false, true}) {
+            TFixture f({}, {}, inlineRequest);
+            f.DelayWrite();
+            TString data(2 * BlockSize, 'w');
+            auto write = f.Endpoint->WriteBlocksLocal(
+                MakeIntrusive<TCallContext>(),
+                MakeWrite(data));
+            f.Target->HandleRequest(std::make_unique<TTestIncomingRequest>(
+                f.Channel,
+                f.Channel->Take(0)));
+            UNIT_ASSERT_VALUES_EQUAL(inlineRequest ? 1u : 0u, f.Writes);
+            f.Executor->Run();
+            UNIT_ASSERT_VALUES_EQUAL(1u, f.Writes);
+            UNIT_ASSERT(!write.HasValue());
+
+            f.WriteCompletion.SetValue(NProto::TWriteBlocksLocalResponse{});
+            UNIT_ASSERT(write.HasValue());
+            UNIT_ASSERT(!HasError(Wait(write)));
+        }
+    }
+
     Y_UNIT_TEST(WriteReadAndZeroPreserveDataAndRequestMetadata)
     {
         TFixture f;
