@@ -1896,4 +1896,7 @@ message TStorageServiceConfig
 
     // Reboot the tablet when this many BlobStorage PatchBlob errors accumulate.
     optional uint32 MaxPatchBlobErrorsBeforeSuicide = 581 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    //
+    optional uint32 CpuLackThresholdDelta = 582 [(NMarkers.AllowRuntimeUpdate) = true];
 }

@@ -679,6 +679,7 @@ public:
     ui64 GetCpuMatBenchNsSystemThreshold() const;
     ui64 GetCpuMatBenchNsUserThreshold() const;
     ui32 GetCpuLackThreshold() const;
+    ui32 GetCpuLackThresholdDelta() const;
     TDuration GetInitialPullDelay() const;
 
     ui32 GetLogicalUsedBlocksUpdateBlockCount() const;

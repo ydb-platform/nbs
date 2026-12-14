@@ -83,7 +83,7 @@ TVolumeBalancerState::TVolumeBalancerState(
 void TVolumeBalancerState::UpdateVolumeStats(
     TVector<NProto::TVolumeBalancerDiskStats> stats,
     const TPerfGuaranteesMap& perfMap,
-    ui64 cpuLack,
+    std::optional<ui64> cpuLack,
     TInstant now)
 {
     CpuLack = cpuLack;
@@ -104,18 +104,27 @@ void TVolumeBalancerState::UpdateVolumeStats(
     SwitchToWarningIfNeeded();
 
     // Push the volume, if balancer is in ENABLE state and if the CPU is in
-    // emergency state. Otherwise, pull the volume
+    // emergency state
     const bool pushVolume =
-        Status == NPrivateProto::EBalancerOpStatus::ENABLE &&
-        cpuLack >= StorageConfig->GetCpuLackThreshold();
+        Status == NPrivateProto::EBalancerOpStatus::ENABLE && cpuLack &&
+        *cpuLack >= StorageConfig->GetCpuLackThreshold();
+
+    // Pull the volume if balancer is in WARNING state, or
+    // if balancer is in ENABLE state and the CPU is in normal state
+    const bool pullVolume =
+        Status == NPrivateProto::EBalancerOpStatus::WARNING ||
+        (Status == NPrivateProto::EBalancerOpStatus::ENABLE && cpuLack &&
+         *cpuLack < StorageConfig->GetCpuLackThreshold() -
+                        StorageConfig->GetCpuLackThresholdDelta());
+
+    VolumeToPull = {};
+    VolumeToPush = {};
 
     PushSuppressedByLoad = pushVolume && SuppressPushByLoad();
 
     if (pushVolume) {
-        VolumeToPull = {};
         UpdateVolumeToPush();
-    } else {
-        VolumeToPush = {};
+    } else if (pullVolume) {
         UpdateVolumeToPull(now);
     }
 }
@@ -362,7 +371,11 @@ void TVolumeBalancerState::RenderState(TStringStream& out) const
                 }
                 TABLER() {
                     TABLED() { out << "CPUs needed"; }
-                    TABLED() { out << CpuLack; }
+                    if (CpuLack) {
+                        out << *CpuLack;
+                    } else {
+                        out << "Undefined";
+                    }
                 }
             }
         }
@@ -443,8 +456,6 @@ void TVolumeBalancerState::UpdateVolumeToPush()
 
 void TVolumeBalancerState::UpdateVolumeToPull(TInstant now)
 {
-    VolumeToPull = {};
-
     for (const auto& v: Volumes) {
         if (IsVolumePreemptibleToPull(v.first, v.second, now)) {
             VolumeToPull = v.first;
