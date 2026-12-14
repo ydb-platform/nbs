@@ -126,7 +126,12 @@ class QemuWithWorkload:
             touch_file_in_background(ssh, virtiofs_mount_path, "file")
 
     def stop(self):
-        self.qemu.stop()
+        try:
+            daemon = self.qemu.daemon
+            if daemon is not None and daemon.is_alive():
+                daemon.stop()
+        finally:
+            self.qemu.stop()
 
 
 def query_monitoring(ydb, path):
@@ -382,17 +387,18 @@ def test_vhost_lease_expiration():
     )
 
     qemu = QemuWithWorkload(vhost_socket)
-    qemu.start()
+    try:
+        qemu.start()
 
-    # Stop YDB to force subsequent lease expiration
-    ydb.stop()
+        # Stop YDB to force subsequent lease expiration
+        ydb.stop()
 
-    # Wait until the lease expires
-    for service in [filestore_vhost, filestore_server]:
-        assert wait_for(
-            lambda: not service.is_alive(),
-            NODE_LEASE_EXPIRATION_TIMEOUT_SECONDS,
-        )
-        assert NODE_LEASE_EXPIRATION_EXIT_CODE == service.daemon.exit_code
-
-    qemu.stop()
+        # Wait until the lease expires
+        for service in [filestore_vhost, filestore_server]:
+            assert wait_for(
+                lambda: not service.is_alive(),
+                NODE_LEASE_EXPIRATION_TIMEOUT_SECONDS,
+            )
+            assert NODE_LEASE_EXPIRATION_EXIT_CODE == service.daemon.exit_code
+    finally:
+        qemu.stop()
