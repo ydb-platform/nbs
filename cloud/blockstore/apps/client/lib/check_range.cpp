@@ -55,6 +55,8 @@ class TResultManager
     NJsonWriter::TBuf Buffer;
     ui32 ErrorCount{0};
     ui32 RequestCount{0};
+    ui64 IntegrityCheckedBlobCount{0};
+    ui64 IntegrityCheckedBlockCount{0};
     TVector<TBlockRange64> ProblemRanges;
 
     bool HasBootstrapError{false};
@@ -324,7 +326,19 @@ void TResultManager::SetRangeResult(
             res["InconsistentChecksums"] =
                 std::move(response["InconsistentChecksums"]["Replicas"]);
         }
+        if (response.Has("FailedBlobs")) {
+            res["FailedBlobs"] = std::move(response["FailedBlobs"]);
+        }
     }
+
+    const ui64 checkedBlobCount =
+        std::as_const(response)["IntegrityCheckedBlobCount"].GetUInteger();
+    const ui64 checkedBlockCount =
+        std::as_const(response)["IntegrityCheckedBlockCount"].GetUInteger();
+    res["IntegrityCheckedBlobCount"] = checkedBlobCount;
+    res["IntegrityCheckedBlockCount"] = checkedBlockCount;
+    IntegrityCheckedBlobCount += checkedBlobCount;
+    IntegrityCheckedBlockCount += checkedBlockCount;
 
     if (res.Has("Error")) {
         AddProblemRangeWithMerging(range);
@@ -364,6 +378,8 @@ void TResultManager::WriteSummary()
     NJson::TJsonValue summary;
     summary["ErrorsNum"] = ErrorCount;
     summary["RequestsNum"] = RequestCount;
+    summary["IntegrityCheckedBlobCount"] = IntegrityCheckedBlobCount;
+    summary["IntegrityCheckedBlockCount"] = IntegrityCheckedBlockCount;
     if (ErrorCount) {
         for (const auto& r: ProblemRanges) {
             NJson::TJsonValue range;

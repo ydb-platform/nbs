@@ -302,6 +302,16 @@ private:
         ui32 requestNo,
         NProto::TCheckRangeResponse& dst)
     {
+        for (auto& failedBlob: *src.MutableFailedBlobs()) {
+            *dst.AddFailedBlobs() = std::move(failedBlob);
+        }
+        dst.SetIntegrityCheckedBlobCount(
+            dst.GetIntegrityCheckedBlobCount() +
+            src.GetIntegrityCheckedBlobCount());
+        dst.SetIntegrityCheckedBlockCount(
+            dst.GetIntegrityCheckedBlockCount() +
+            src.GetIntegrityCheckedBlockCount());
+
         if (HasError(src)) {
             MergeCommonFields(src, dst);
             dst.ClearDiskChecksums();
@@ -451,7 +461,7 @@ void TMultiPartitionRequestActor<TMethod>::ProcessPartitionResponse(
     typename TMethod::TResponse::ProtoRecordType& response,
     const NActors::TActorContext& ctx)
 {
-    // CheckRange reports the failed ranges of every partition.
+    // CheckRange collects results from every partition, including failures.
     constexpr bool waitsForAllPartitions = IsCheckRangeMethod<TMethod>;
     const bool repliesWithThisFailure =
         !waitsForAllPartitions && HasError(response.GetError());

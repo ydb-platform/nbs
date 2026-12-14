@@ -51,6 +51,9 @@ protected:
 
     virtual bool OnMessage(TAutoPtr<NActors::IEventHandle>& ev);
     virtual void SendReadBlocksRequest(const NActors::TActorContext& ctx);
+    virtual void OnReadBlocksResponse(
+        const NProto::TReadBlocksLocalResponse& readResponse,
+        NProto::TCheckRangeResponse& response);
 
 private:
     STFUNC(StateWork);

@@ -131,6 +131,14 @@ bool TCheckRangeActor::OnMessage(TAutoPtr<NActors::IEventHandle>& ev)
     return false;
 }
 
+void TCheckRangeActor::OnReadBlocksResponse(
+    const NProto::TReadBlocksLocalResponse& readResponse,
+    NProto::TCheckRangeResponse& response)
+{
+    Y_UNUSED(readResponse);
+    Y_UNUSED(response);
+}
+
 STFUNC(TCheckRangeActor::StateWork)
 {
     TRequestScope timer(*RequestInfo);
@@ -186,6 +194,7 @@ void TCheckRangeActor::HandleReadBlocksResponse(
         }
     }
 
+    OnReadBlocksResponse(msg->Record, response->Record);
     ReplyAndDie(ctx, std::move(response));
 }
 

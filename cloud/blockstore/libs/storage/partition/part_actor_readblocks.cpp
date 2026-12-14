@@ -354,10 +354,9 @@ private:
 
     void ReplyWithDataOrFailedBlobsAndDie(const TActorContext& ctx);
 
-    bool VerifyChecksums(
-        const TActorContext& ctx,
+    NProto::TError VerifyChecksums(
         const TVector<ui32>& actualChecksums,
-        const TBatchRequest& batch);
+        const TBatchRequest& batch) const;
 
 private:
     STFUNC(StateWork);
@@ -643,10 +642,9 @@ void TReadBlocksActor::ReplyWithDataOrFailedBlobsAndDie(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-bool TReadBlocksActor::VerifyChecksums(
-    const TActorContext& ctx,
+NProto::TError TReadBlocksActor::VerifyChecksums(
     const TVector<ui32>& actualChecksums,
-    const TBatchRequest& batch)
+    const TBatchRequest& batch) const
 {
     const size_t n = Min(batch.Requests.size(), actualChecksums.size());
     for (ui32 i = 0; i < n; ++i) {
@@ -662,12 +660,11 @@ bool TReadBlocksActor::VerifyChecksums(
             VolumeLabels);
 
         if (HasError(error)) {
-            HandleError(ctx, error);
-            return false;
+            return error;
         }
     }
 
-    return true;
+    return {};
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -688,12 +685,11 @@ void TReadBlocksActor::HandleReadBlobResponse(
     RequestsCompleted += batch.Requests.size();
     Y_ABORT_UNLESS(RequestsCompleted <= RequestsScheduled);
 
-    const auto& error = msg->GetError();
+    const auto& readError = msg->GetError();
+    const auto error = HasError(readError)
+                           ? readError
+                           : VerifyChecksums(msg->BlockChecksums, batch);
     if (HandleError(ctx, error, batch)) {
-        return;
-    }
-
-    if (!VerifyChecksums(ctx, msg->BlockChecksums, batch)) {
         return;
     }
 
