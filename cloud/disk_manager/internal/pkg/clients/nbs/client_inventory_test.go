@@ -2,6 +2,7 @@ package nbs
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/golang/protobuf/proto"
@@ -14,6 +15,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	core_protos "github.com/ydb-platform/nbs/cloud/storage/core/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
+	"google.golang.org/grpc"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -145,4 +147,93 @@ func TestClientDescribeErrors(t *testing.T) {
 			service.AssertNumberOfCalls(t, "DescribeVolume", 1)
 		})
 	}
+}
+
+const (
+	testVolumeIDLength        = 128
+	sdkDefaultMaxResponseSize = 8 * 1024 * 1024
+)
+
+func listVolumesTestResponse(volumeCount int) *protos.TListVolumesResponse {
+	// Left-pad the index with zeroes to produce unique, fixed-length IDs.
+	// Longer IDs need fewer entries to exceed the response size limits.
+	volumes := make([]string, volumeCount)
+	for i := range volumes {
+		volumes[i] = fmt.Sprintf("%0*d", testVolumeIDLength, i)
+	}
+
+	return &protos.TListVolumesResponse{Volumes: volumes}
+}
+
+func TestTestingClientListLargeResponse(t *testing.T) {
+	const volumeCountForLargeResponse = 70_000
+
+	ctx, c, service := newInventoryTestClient(t)
+	response := listVolumesTestResponse(volumeCountForLargeResponse)
+	require.Greater(t, proto.Size(response), sdkDefaultMaxResponseSize)
+	require.Less(t, proto.Size(response), listVolumesMaxResponseSize)
+	service.On("ListVolumes", mock.Anything, mock.Anything).
+		Return(response, nil).Once()
+
+	volumes, err := c.List(ctx)
+	require.NoError(t, err)
+	require.Equal(t, response.Volumes, volumes)
+
+	service.AssertNumberOfCalls(t, "ListVolumes", 1)
+}
+
+func TestListVolumesResponseSizeLimit(t *testing.T) {
+	ctx := logging.SetLogger(
+		context.Background(),
+		logging.NewStderrLogger(logging.DebugLevel),
+	)
+	service, endpoint := startBlockStoreServiceMock(t)
+
+	// Use the transport client to observe the size error without SDK retries.
+	c, err := nbs_client.NewGrpcClient(&nbs_client.GrpcClientOpts{
+		Endpoint: endpoint,
+		DialOptions: []grpc.DialOption{
+			grpc.WithChainUnaryInterceptor(limitListVolumesResponseSize),
+		},
+	}, logging.GetLogger(ctx))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, c.Close())
+	})
+
+	t.Run("ListVolumes above 64 MiB", func(t *testing.T) {
+		const volumeCountForOversizedResponse = 520_000
+
+		response := listVolumesTestResponse(volumeCountForOversizedResponse)
+		require.Greater(t, proto.Size(response), listVolumesMaxResponseSize)
+		service.On("ListVolumes", mock.Anything, mock.Anything).
+			Return(response, nil).Once()
+
+		_, err := c.ListVolumes(ctx, &protos.TListVolumesRequest{})
+		require.Error(t, err)
+
+		var clientErr *nbs_client.ClientError
+		require.ErrorAs(t, err, &clientErr)
+		require.Equal(t, nbs_client.E_GRPC_RESOURCE_EXHAUSTED, clientErr.Code)
+
+		service.AssertNumberOfCalls(t, "ListVolumes", 1)
+	})
+
+	t.Run("other RPC above 8 MiB", func(t *testing.T) {
+		const oversizedActionOutputSize = 9 * 1024 * 1024
+
+		service.On("ExecuteAction", mock.Anything, mock.Anything).
+			Return(&protos.TExecuteActionResponse{
+				Output: make([]byte, oversizedActionOutputSize),
+			}, nil).Once()
+
+		_, err := c.ExecuteAction(ctx, &protos.TExecuteActionRequest{})
+		require.Error(t, err)
+
+		var clientErr *nbs_client.ClientError
+		require.ErrorAs(t, err, &clientErr)
+		require.Equal(t, nbs_client.E_GRPC_RESOURCE_EXHAUSTED, clientErr.Code)
+
+		service.AssertNumberOfCalls(t, "ExecuteAction", 1)
+	})
 }
