@@ -88,31 +88,19 @@ fuse_file_info MakeFuseFileInfo(
     return fi;
 }
 
-TFuture<NProto::TError> WaitForFSyncQueueAndCacheFlush(
-    const TFuture<NProto::TError>& fsyncQueueFuture,
-    const TFuture<NProto::TError>& writeBackCacheFlushFuture)
+// Waits for both futures. Returns the error from the first future if it
+// failed, otherwise the result of the second one.
+TFuture<NProto::TError> WaitAllAndPreferFirstError(
+    const TFuture<NProto::TError>& first,
+    const TFuture<NProto::TError>& second)
 {
-    return NWait::WaitAll(fsyncQueueFuture, writeBackCacheFlushFuture)
+    return NWait::WaitAll(first, second)
         .Apply(
             [=](const auto&)
             {
-                const auto& flushError = writeBackCacheFlushFuture.GetValue();
-                const auto& fsyncQueueError = fsyncQueueFuture.GetValue();
-                return HasError(flushError) ? flushError : fsyncQueueError;
+                const auto& firstError = first.GetValue();
+                return HasError(firstError) ? firstError : second.GetValue();
             });
-}
-
-// The directory sync error takes priority over the write sync error
-TFuture<NProto::TError> MergeFSyncDirAndWriteSyncErrors(
-    const TFuture<NProto::TFsyncDirResponse>& fsyncDirFuture,
-    NProto::TError writeSyncError)
-{
-    return fsyncDirFuture.Apply(
-        [writeSyncError = std::move(writeSyncError)](const auto& future)
-        {
-            const auto& fsyncDirError = future.GetValue().GetError();
-            return HasError(fsyncDirError) ? fsyncDirError : writeSyncError;
-        });
 }
 
 }   // namespace
@@ -1049,9 +1037,9 @@ void TFileSystem::Flush(
     auto future = fsyncQueueFuture;
 
     if (WriteBackCache) {
-        future = WaitForFSyncQueueAndCacheFlush(
-            fsyncQueueFuture,
-            WriteBackCache.FlushNodeData(ino));
+        future = WaitAllAndPreferFirstError(
+            WriteBackCache.FlushNodeData(ino),
+            fsyncQueueFuture);
     }
 
     future.Subscribe(std::move(callback));
@@ -1159,10 +1147,10 @@ void TFileSystem::FSync(
     auto future = fsyncQueueFuture;
 
     if (WriteBackCache) {
-        future = WaitForFSyncQueueAndCacheFlush(
-            fsyncQueueFuture,
+        future = WaitAllAndPreferFirstError(
             fi ? WriteBackCache.FlushNodeData(ino)
-               : WriteBackCache.FlushAllData());
+               : WriteBackCache.FlushAllData(),
+            fsyncQueueFuture);
     }
 
     future.Subscribe(std::move(callback));
@@ -1208,9 +1196,9 @@ void TFileSystem::FSyncDir(
     // directory membership, so flush all cached writes before syncing the
     // directory. An error from an unrelated file is preferable to reporting
     // success when a write to a file in this directory failed to flush.
-    auto writeSyncFuture = WriteBackCache ? WaitForFSyncQueueAndCacheFlush(
-                                                fsyncQueueFuture,
-                                                WriteBackCache.FlushAllData())
+    auto writeSyncFuture = WriteBackCache ? WaitAllAndPreferFirstError(
+                                                WriteBackCache.FlushAllData(),
+                                                fsyncQueueFuture)
                                           : fsyncQueueFuture;
 
     auto syncDirectory = [ptr = weak_from_this(), callContext, ino, datasync](
@@ -1229,11 +1217,12 @@ void TFileSystem::FSyncDir(
         request->SetDataSync(datasync);
 
         auto fsyncDirFuture =
-            self->Session->FsyncDir(callContext, std::move(request));
+            self->Session->FsyncDir(callContext, std::move(request))
+                .Apply([](const auto& future)
+                       { return future.GetValue().GetError(); });
 
-        return MergeFSyncDirAndWriteSyncErrors(
-            fsyncDirFuture,
-            writeSyncFuture.GetValue());
+        // The directory sync error takes priority over the write sync error
+        return WaitAllAndPreferFirstError(fsyncDirFuture, writeSyncFuture);
     };
 
     auto replyToFuse =
