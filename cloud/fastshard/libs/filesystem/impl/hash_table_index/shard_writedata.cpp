@@ -292,15 +292,15 @@ THashTableIndexShardImpl::WriteData(
 
     //
     // Write operation is done at this point (but not committed). We should
-    // update file size.
+    // update file size and times.
     //
 
-    error = Nodes.ResizeNode(nodeId, endOffset, writeContext);
+    error = Nodes.UpdateNodeOnWrite(nodeId, endOffset, writeContext);
 
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
-            "[%s] WriteData::Nodes.ResizeNode error=%s",
+            "[%s] WriteData::Nodes.UpdateNodeOnWrite error=%s",
             lc.Describe().c_str(),
             FormatError(error).c_str());
 

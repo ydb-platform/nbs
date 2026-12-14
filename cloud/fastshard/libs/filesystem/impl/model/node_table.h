@@ -68,9 +68,9 @@ public:
         return Slots->GetSlotCount();
     }
 
-    NProto::TError ResizeNode(
+    NProto::TError UpdateNodeOnWrite(
         ui64 nodeId,
-        ui64 newSize,
+        ui64 endOffset,
         TWriteContext& writeContext);
 
     NProto::TError UpdateNode(

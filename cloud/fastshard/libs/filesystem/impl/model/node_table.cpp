@@ -5,6 +5,8 @@
 #include <cloud/storage/core/libs/common/helpers.h>
 #include <cloud/storage/core/libs/filesystem/error.h>
 
+#include <util/datetime/base.h>
+
 namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -118,9 +120,9 @@ ui64 TNodeTable::Init(
     return totalPageCount;
 }
 
-NProto::TError TNodeTable::ResizeNode(
+NProto::TError TNodeTable::UpdateNodeOnWrite(
     ui64 nodeId,
-    ui64 newSize,
+    ui64 endOffset,
     TWriteContext& writeContext)
 {
     TNodeTableSlot slot{};
@@ -130,11 +132,14 @@ NProto::TError TNodeTable::ResizeNode(
         return error;
     }
 
-    if (slot.Size == newSize) {
-        return {};
-    }
+    //
+    // Set mtime and ctime on each write, as POSIX requires.
+    //
 
-    slot.Size = Max(slot.Size, newSize);
+    const ui64 now = MicroSeconds();
+    slot.MTime = now;
+    slot.CTime = now;
+    slot.Size = Max(slot.Size, endOffset);
 
     return Slots
         ->Update(writeContext.Lsn, slot, slotNo, writeContext.PageGroups);
@@ -168,6 +173,12 @@ NProto::TError TNodeTable::UpdateNode(
     }
 
     using TRequest = NFileStore::NProto::TSetNodeAttrRequest;
+
+    const ui64 now = MicroSeconds();
+    slot.CTime = now;
+    if (HasProtoFlag(flags, TRequest::F_SET_ATTR_SIZE)) {
+        slot.MTime = now;
+    }
 
     if (HasProtoFlag(flags, TRequest::F_SET_ATTR_MODE)) {
         slot.Mode = update.GetMode();
