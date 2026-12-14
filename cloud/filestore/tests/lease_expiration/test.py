@@ -126,12 +126,7 @@ class QemuWithWorkload:
             touch_file_in_background(ssh, virtiofs_mount_path, "file")
 
     def stop(self):
-        try:
-            daemon = self.qemu.daemon
-            if daemon is not None and daemon.is_alive():
-                daemon.stop()
-        finally:
-            self.qemu.stop()
+        self.qemu.stop()
 
 
 def query_monitoring(ydb, path):

@@ -6,6 +6,36 @@ import pytest
 from cloud.storage.core.tools.testing.qemu.lib import qemu as qemu_module
 
 
+def test_stop_terminates_qemu_and_clears_connection_state():
+    qemu = object.__new__(qemu_module.Qemu)
+    daemon = qemu.qemu_bin = mock.Mock()
+    monitor = qemu.qmp = mock.Mock()
+    qemu.ssh_port = 12345
+
+    qemu.stop()
+    qemu.stop()
+
+    daemon.stop.assert_called_once_with()
+    monitor.close.assert_called_once_with()
+    assert qemu.daemon is None
+    assert qemu.qmp is None
+    assert qemu.ssh_port == 0
+
+
+def test_stop_closes_monitor_when_daemon_stop_fails():
+    qemu = object.__new__(qemu_module.Qemu)
+    daemon = qemu.qemu_bin = mock.Mock()
+    monitor = qemu.qmp = mock.Mock()
+    daemon.stop.side_effect = TimeoutError("QEMU did not stop")
+
+    with pytest.raises(TimeoutError, match="QEMU did not stop"):
+        qemu.stop()
+
+    monitor.close.assert_called_once_with()
+    assert qemu.daemon is daemon
+    assert qemu.qmp is None
+
+
 def test_start_kills_qemu_when_qmp_initialization_fails():
     qemu = object.__new__(qemu_module.Qemu)
     qemu.qemu_bin = None
