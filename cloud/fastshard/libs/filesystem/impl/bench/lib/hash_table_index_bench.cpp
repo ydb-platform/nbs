@@ -4,6 +4,7 @@
 #include "shard_bench.h"
 
 #include <cloud/fastshard/libs/bootstrap/core.h>
+#include <cloud/fastshard/libs/fiber/testlib/crash_dumper.h>
 #include <cloud/fastshard/libs/sn/testlib/delay_policy.h>
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
@@ -99,6 +100,8 @@ cpu_set_t SelectCpus(ui32 maxCpuCount)
 // The google benchmark module owns main(), so the silk runtime is
 // brought up lazily on first use and torn down via atexit: a scheduler
 // thread still running during static destruction segfaults the process.
+// The crash dumper is installed right before it: the benchmarks run on the
+// main thread, so the process is still single-threaded at this point.
 
 void EnsureSilk(const TMaybe<cpu_set_t>& cpuMask)
 {
@@ -107,6 +110,8 @@ void EnsureSilk(const TMaybe<cpu_set_t>& cpuMask)
         initialized,
         [&]
         {
+            InstallCrashDumper();
+
             if (cpuMask) {
                 NCloud::NFastShard::Init(*cpuMask);
             } else {

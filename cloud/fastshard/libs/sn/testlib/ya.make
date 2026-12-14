@@ -7,14 +7,11 @@ SRCS(
 
 IF (OPENSOURCE AND NOT FORCE_FASTSHARD_IPC_STUB)
     SRCS(
-        fiber_test.cpp
         journalled_storage_node.cpp
-        silk_env.cpp
     )
 ELSE()
     SRCS(
         journalled_storage_node_stub.cpp
-        silk_env_stub.cpp
     )
 ENDIF()
 
@@ -35,9 +32,7 @@ IF (OPENSOURCE AND NOT FORCE_FASTSHARD_IPC_STUB)
         cloud/fastshard/libs/journal/server
 
         contrib/libs/silk/src/fibers
-        contrib/restricted/googletest/googletest
 
-        library/cpp/testing/common
         library/cpp/threading/future
     )
 ENDIF()

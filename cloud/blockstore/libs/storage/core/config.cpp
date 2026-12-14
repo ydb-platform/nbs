@@ -130,6 +130,7 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
 // clang-format off
 #define BLOCKSTORE_STORAGE_CONFIG_RO(xxx)                                      \
     xxx(SchemeShardDir,                TString,   "/Root"                     )\
+    xxx(WriteBlobThreshold,            ui32,      1_MB                        )\
     xxx(ListVolumesConcurrency,        ui32,      100                         )\
     xxx(DisableLocalService,           bool,      false                       )\
     xxx(AllowBlobDepotTablets,         bool,      false                       )\
@@ -232,6 +233,7 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
 /* Safety-critical section of settings that must not be changed at runtime. */ \
     xxx(FlushToDevNull,                                      bool, false      )\
     xxx(AcquireNonReplicatedDevices,                         bool, false      )\
+    xxx(WriteBlobThresholdSSD,                               ui32, 128_KB     )\
     xxx(NonReplicatedDontSuspendDevices,                     bool, false      )\
     xxx(NonReplicatedVolumeDirectAcquireEnabled,             bool, false      )\
     xxx(DisableUsingIntermediateWriteBuffer,                 bool, false      )\
@@ -262,8 +264,6 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
 
 // clang-format off
 #define BLOCKSTORE_STORAGE_CONFIG_RW(xxx)                                      \
-    xxx(WriteBlobThreshold,            ui32,      1_MB                        )\
-    xxx(WriteBlobThresholdSSD,         ui32,      128_KB                      )\
     xxx(WriteMixedBlobThresholdHDD,    ui32,      0                           )\
     xxx(FlushThresholdHDD,             ui32,      4_MB                        )\
     xxx(FlushThresholdSSD,             ui32,      4_MB                        )\

@@ -26,8 +26,8 @@ namespace NCloud::NBlockStore {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Create a minimal storage configuration with the requested blob threshold.
-NProto::TBlockstoreConfig MakeConfig(ui32 writeBlobThreshold);
+// Create a minimal storage configuration with the requested cleanup threshold.
+NProto::TBlockstoreConfig MakeConfig(ui32 cleanupThreshold);
 
 // A per-test ConfigsManager environment owning its runtime, captured logs,
 // configuration holder, and ICB controls. Start one manager after SetUp;

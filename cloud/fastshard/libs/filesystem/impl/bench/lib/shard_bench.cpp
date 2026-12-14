@@ -204,33 +204,44 @@ void SetSession(TRequest& request)
 }
 
 //
-// The shard is leaked deliberately: the last request fiber of an
-// implementation may still hold a reference to the shard internals
-// when the benchmark returns, and letting the shard die on such a
-// fiber races with process teardown.
+// Tears down the shard at the end of a scenario run. A leaked shard keeps
+// its cleanup fiber suspended, and the fiber scheduler aborts at exit.
 //
 
-IFileSystemShard& BuildShard(const TShardFactory& factory)
+class TShardHolder
 {
-    auto* holder = new IFileSystemShardPtr(factory());
-    auto& shard = **holder;
+private:
+    IFileSystemShardPtr Shard;
 
-    auto error = shard.Init().GetValueSync();
-    Y_ABORT_UNLESS(
-        !HasError(error),
-        "shard init failed: %s",
-        FormatError(error).c_str());
+public:
+    explicit TShardHolder(const TShardFactory& factory)
+        : Shard(factory())
+    {
+        auto error = Shard->Init().GetValueSync();
+        Y_ABORT_UNLESS(
+            !HasError(error),
+            "shard init failed: %s",
+            FormatError(error).c_str());
 
-    NFileStore::NProto::TCreateSessionInternalRequest request;
-    SetSession(request);
-    error = shard.CreateSessionInternal(request).GetValueSync().GetError();
-    Y_ABORT_UNLESS(
-        !HasError(error),
-        "session creation failed: %s",
-        FormatError(error).c_str());
+        NFileStore::NProto::TCreateSessionInternalRequest request;
+        SetSession(request);
+        error = Shard->CreateSessionInternal(request).GetValueSync().GetError();
+        Y_ABORT_UNLESS(
+            !HasError(error),
+            "session creation failed: %s",
+            FormatError(error).c_str());
+    }
 
-    return shard;
-}
+    ~TShardHolder()
+    {
+        Shard->TearDown();
+    }
+
+    IFileSystemShard& Get()
+    {
+        return *Shard;
+    }
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 // Scenario 1: every slot creates its node and unlinks it, over and over,
@@ -238,7 +249,8 @@ IFileSystemShard& BuildShard(const TShardFactory& factory)
 
 void CreateUnlinkNodeBench(benchmark::State& state, const TShardFactory& factory)
 {
-    IFileSystemShard& shard = BuildShard(factory);
+    TShardHolder holder(factory);
+    IFileSystemShard& shard = holder.Get();
     const ui32 parallelism = static_cast<ui32>(state.range(0));
 
     TInflightDriver driver(
@@ -299,7 +311,8 @@ void DataBench(
     const TShardFactory& factory,
     const TDataBenchParams& params)
 {
-    IFileSystemShard& shard = BuildShard(factory);
+    TShardHolder holder(factory);
+    IFileSystemShard& shard = holder.Get();
     const ui32 parallelism = static_cast<ui32>(state.range(0));
     const ui32 requestSize = params.RequestSize;
     const ui32 requestsPerNode = params.RequestsPerNode;
@@ -419,7 +432,8 @@ TString GetFileName(ui64 i)
 
 void GetNodeAttrBench(benchmark::State& state, const TShardFactory& factory)
 {
-    IFileSystemShard& shard = BuildShard(factory);
+    TShardHolder holder(factory);
+    IFileSystemShard& shard = holder.Get();
     const ui32 parallelism = static_cast<ui32>(state.range(0));
 
     CreateFiles(shard);
@@ -457,7 +471,8 @@ void CreateDestroyHandleBench(
     benchmark::State& state,
     const TShardFactory& factory)
 {
-    IFileSystemShard& shard = BuildShard(factory);
+    TShardHolder holder(factory);
+    IFileSystemShard& shard = holder.Get();
     const ui32 parallelism = static_cast<ui32>(state.range(0));
     Y_ENSURE(parallelism <= PrecreatedFileCount);
 

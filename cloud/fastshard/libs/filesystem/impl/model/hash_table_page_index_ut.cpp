@@ -37,9 +37,9 @@ struct TFixture
         auto error = f(writeContext);
 
         TVector<ui64> pages;
-        for (const auto& pg: writeContext.PageGroups) {
-            for (ui64 i = 0; i < pg.Content.size(); ++i) {
-                pages.push_back(pg.FirstPageNo + i);
+        for (const auto& [firstPageNo, content]: writeContext.PageGroups) {
+            for (ui64 i = 0; i < content.size(); ++i) {
+                pages.push_back(firstPageNo + i);
             }
         }
         PageStore->CommitPages(writeContext.Lsn, pages);

@@ -2,6 +2,7 @@
 
 #include "device_page_store.h"
 #include "key_buffer_store.h"
+#include "key_buffer_store_format.h"
 #include "log_chain.h"
 #include "log_index.h"
 #include "lsn_barrier.h"
@@ -64,10 +65,14 @@ bool IsInsideDevice(ui64 firstPageNo, ui64 pageCount, ui64 devicePageCount)
            pageCount <= devicePageCount - firstPageNo;
 }
 
+// The ranges must be sorted by page number and must not intersect.
 template <typename TRanges>
 NProto::TError ValidatePageRanges(const TRanges& ranges, ui64 devicePageCount)
 {
     const auto count = static_cast<ui64>(ranges.size());
+
+    ui64 prevBegin = 0;
+    ui64 prevEnd = 0;
 
     for (ui64 i = 0; i < count; ++i) {
         const ui64 begin = FirstPageNoOf(ranges[i]);
@@ -93,26 +98,23 @@ NProto::TError ValidatePageRanges(const TRanges& ranges, ui64 devicePageCount)
                     << " pages");
         }
 
-        const ui64 end = begin + pageCount;
-
         //
-        // Check that the range does not intersect the ones before it
+        // Check that the range goes after the previous one
         //
 
-        for (ui64 j = 0; j < i; ++j) {
-            const ui64 otherPageCount = PageCountOf(ranges[j]);
-            const ui64 otherBegin = FirstPageNoOf(ranges[j]);
-            const ui64 otherEnd = otherBegin + otherPageCount;
-
-            if (begin < otherEnd && otherBegin < end) {
-                return MakeError(
-                    E_ARGUMENT,
-                    TStringBuilder()
-                        << "page ranges " << otherBegin << "x" << otherPageCount
-                        << " and " << begin << "x" << pageCount
-                        << " intersect");
-            }
+        if (begin < prevEnd) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "page range #" << i << " " << begin << "x" << pageCount
+                    << " of " << count << " starts before the end of the"
+                    << " previous one " << prevBegin << "x"
+                    << (prevEnd - prevBegin)
+                    << ": the ranges are not sorted or intersect");
         }
+
+        prevBegin = begin;
+        prevEnd = begin + pageCount;
     }
 
     return {};
@@ -339,6 +341,12 @@ TVector<TPageMapping> CreatePageMappings(
     return mappings;
 }
 
+ui32 GetMaxPageBufferSize(ui32 pageSize)
+{
+    const ui32 headerSize = GetPageHeaderSize() + GetSerializedEntrySize(0);
+    return pageSize < headerSize ? 0 : pageSize - headerSize;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 class TJournal final
@@ -353,6 +361,7 @@ private:
     const TString DeviceUUID;
     const ui64 DevicePageCount;
     const ui32 PageSize;
+    const ui32 MaxPageMappingCount;
 
     TLog Log;
 
@@ -450,6 +459,8 @@ TJournal::TJournal(
     , DeviceUUID(std::move(deviceUUID))
     , DevicePageCount(devicePageCount)
     , PageSize(pageSize)
+    , MaxPageMappingCount(
+          CalculateMaxPageMappingCount(GetMaxPageBufferSize(pageSize)))
     , Log(Logging->CreateLog("BLOCKSTORE_JOURNALLED_DEVICE"))
 {}
 
@@ -714,6 +725,15 @@ TFuture<NProto::TError> TJournal::Write(
         return MakeFuture(std::move(error));
     }
 
+    if (ranges.size() > MaxPageMappingCount) {
+        return MakeFuture(MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "record with lsn " << lsn << " holds " << ranges.size()
+                << " page ranges, a record fits at most "
+                << MaxPageMappingCount));
+    }
+
     auto record = CreateRecord(lsn, prevLsn);
 
     //
@@ -828,6 +848,25 @@ TFuture<NProto::TError> TJournal::WriteLogRecord(
         locations,
         DeviceUUID,
         record.Lsn);
+
+    //
+    // Fragmented free journal pages split the ranges of the request - the
+    // flush defragments them, so the writer may retry
+    //
+
+    if (record.PageMappings.size() > MaxPageMappingCount) {
+        FreePages(locations, record.Lsn);
+        return MakeFuture(MakeError(
+            E_REJECTED,
+            TStringBuilder()
+                << "record with lsn " << record.Lsn << " of "
+                << requestPageRanges.size() << " page ranges and "
+                << pages.size() << " pages needs "
+                << record.PageMappings.size() << " page mappings over "
+                << locations.size() << " runs of free journal pages, a"
+                << " record fits at most " << MaxPageMappingCount));
+    }
+
     record.PagesCrc = CalculatePagesCrc(pages);
 
     //

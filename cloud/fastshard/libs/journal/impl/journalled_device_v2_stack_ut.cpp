@@ -35,9 +35,13 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// The page size of the journal and of the data device - a page holds exactly
-// one tagged content string, see MakeContent.
-constexpr ui32 DataPageSize = 4;
+// The page size of the journal, of its metadata and of the data device - a
+// record must fit one page of the metadata, so the size sets how many page
+// mappings a record holds.
+constexpr ui32 PageSize = 256;
+
+// The pages are told apart by their first bytes, see MakeContent.
+constexpr ui32 ContentSize = 4;
 constexpr ui64 DefaultJournalPageCount = 32;
 
 // The size of the data device - the journal rejects the pages outside of it.
@@ -45,7 +49,6 @@ constexpr ui64 DataDevicePageCount = 1024;
 
 // The metadata store keeps one entry per in-flight record plus the journal
 // metadata, and its pages carry a 48 byte header.
-constexpr ui32 MetaPageSize = 256;
 constexpr ui64 DefaultMetaPageCount = 64;
 
 constexpr TStringBuf DeviceUUID = "test-device";
@@ -58,11 +61,21 @@ using TGroups = TVector<std::pair<ui64 /*firstPageNo*/, ui64 /*pageCount*/>>;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Exactly DataPageSize bytes - the tag says which record wrote the page,
-// e.g. "A010".
+// Says which record wrote the page, e.g. "A010" - what a page is described
+// with.
+TString MakeTag(char tag, ui64 pageNo)
+{
+    auto content = Sprintf("%c%03u", tag, static_cast<ui32>(pageNo % 1000));
+    UNIT_ASSERT_VALUES_EQUAL(ContentSize, content.size());
+    return content;
+}
+
+// Exactly PageSize bytes - the page starts with its tag, zeroes follow.
 TString MakeContent(char tag, ui64 pageNo)
 {
-    return Sprintf("%c%03u", tag, static_cast<ui32>(pageNo % 1000));
+    auto content = MakeTag(tag, pageNo);
+    content.resize(PageSize, 0);
+    return content;
 }
 
 TVector<TPageRange> MakeRanges(char tag, const TGroups& groups)
@@ -101,7 +114,7 @@ TString DescribeContent(TStringBuf content)
         return "----";
     }
 
-    return TString{content};
+    return TString{content.Head(ContentSize)};
 }
 
 // "10:[A010,A011] 20:[A020]"
@@ -177,7 +190,7 @@ TString DescribeRecords(const TResultOrError<TJournalTail>& tail)
 // test can look at the shape of the ones the flush cycle makes up on its own.
 struct TRecordingDevice final: public IDevice
 {
-    const IDevicePtr Impl = CreateInMemoryDevice(DataPageSize);
+    const IDevicePtr Impl = CreateInMemoryDevice(PageSize);
 
     mutable TMutex Mutex;
     TVector<TVector<TPageRange>> Writes;
@@ -246,8 +259,8 @@ struct TFixture: public NUnitTest::TBaseFixture
         Executor = TExecutor::Create("TestExecutor");
         Executor->Start();
 
-        LogMetaDevice = CreateInMemoryDevice(MetaPageSize);
-        LogDataDevice = CreateInMemoryDevice(DataPageSize);
+        LogMetaDevice = CreateInMemoryDevice(PageSize);
+        LogDataDevice = CreateInMemoryDevice(PageSize);
         DataDevice = std::make_shared<TRecordingDevice>();
 
         Restart();
@@ -272,7 +285,7 @@ struct TFixture: public NUnitTest::TBaseFixture
             Logging,
             LogMetaDevice,
             MetaPageCount,
-            MetaPageSize,
+            PageSize,
             CalculateMinRecordBufferSize());
 
         // the journal is the only caller and hands the store back the pages
@@ -281,7 +294,7 @@ struct TFixture: public NUnitTest::TBaseFixture
         PageStore = CreateDevicePageStore(
             LogDataDevice,
             JournalPageCount,
-            DataPageSize,
+            PageSize,
             EDevicePageStoreMode::Trusted);
         Journal = CreateJournal(
             Logging,
@@ -290,7 +303,7 @@ struct TFixture: public NUnitTest::TBaseFixture
             PageStore,
             TString{DeviceUUID},
             DataDevicePageCount,
-            DataPageSize);
+            PageSize);
         Device = CreateJournalledDeviceV2(
             Logging,
             Executor,
@@ -343,7 +356,7 @@ struct TFixture: public NUnitTest::TBaseFixture
 
         const auto result = Device
             ->ReadPages(
-                MakePageRangeViews(MakeRangeRefs(refs), DataPageSize, &pages))
+                MakePageRangeViews(MakeRangeRefs(refs), PageSize, &pages))
             .GetValueSync();
         if (HasError(result)) {
             return result.GetError();
@@ -381,7 +394,7 @@ struct TFixture: public NUnitTest::TBaseFixture
     {
         const auto rangeRefs = MakeRangeRefs(refs);
         const auto result =
-            NJournalled::ReadPages(*DataDevice, rangeRefs, DataPageSize);
+            NJournalled::ReadPages(*DataDevice, rangeRefs, PageSize);
 
         UNIT_ASSERT_VALUES_EQUAL_C(
             S_OK,
@@ -628,7 +641,7 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2StackTest)
         WaitForDataDevice(
             {{lastPageNo, 1}},
             TStringBuilder()
-                << lastPageNo << ":[" << MakeContent('A', lastPageNo) << "]");
+                << lastPageNo << ":[" << MakeTag('A', lastPageNo) << "]");
 
         // every record went to the data device in the one write, as a single
         // range of pages next to each other
@@ -641,7 +654,7 @@ Y_UNIT_TEST_SUITE(TJournalledDeviceV2StackTest)
 
         UNIT_ASSERT_VALUES_EQUAL(
             TStringBuilder()
-                << firstPageNo << ":[" << MakeContent('A', firstPageNo) << "]",
+                << firstPageNo << ":[" << MakeTag('A', firstPageNo) << "]",
             ReadDataDevice({{firstPageNo, 1}}));
 
         // and the journal has let go of all of them

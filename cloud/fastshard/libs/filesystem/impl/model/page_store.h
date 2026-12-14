@@ -5,6 +5,8 @@
 #include <cloud/storage/core/libs/common/error.h>
 
 #include <util/generic/buffer.h>
+#include <util/generic/deque.h>
+#include <util/generic/map.h>
 
 #include <memory>
 
@@ -15,6 +17,15 @@ using NCloud::NFastShard::IStorageGroupPtr;
 using NCloud::NFastShard::TLsnLink;
 using NCloud::NFastShard::TPageGroup;
 using NCloud::NFastShard::TPageGroupRef;
+
+////////////////////////////////////////////////////////////////////////////////
+
+using TPageGroupMap = TMap<ui64 /* firstPageNo */, TDeque<TBuffer>>;
+
+// Adds the page to the groups or replaces it if it is already there. Extends
+// the group that touches the page. Joins two groups if the page fills the gap
+// between them.
+void AddPage(TPageGroupMap& pageGroups, ui64 pageNo, const TBuffer& page);
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -48,7 +59,7 @@ public:
         ui64 lsn,
         ui64 pageNo,
         TBuffer page,
-        TVector<TPageGroup>& logRecord) = 0;
+        TPageGroupMap& logRecord) = 0;
     [[nodiscard]] virtual NProto::TError
     ReadPageForLookup(ui64 pageNo, TBuffer* page) const = 0;
     [[nodiscard]] virtual NProto::TError
@@ -71,7 +82,7 @@ using IPageStorePtr = std::shared_ptr<IPageStore>;
 struct TWriteContext
 {
     NProto::TDeviceRequestHeaders Headers;
-    TVector<TPageGroup> PageGroups;
+    TPageGroupMap PageGroups;
     ui64 Lsn = 0;
     ui64 PrevLsn = 0;
     bool PagesCollected = false;
@@ -84,14 +95,31 @@ struct TWriteContext
             .PrevLsn = PrevLsn,
         };
     }
+
+    // Moves the page groups out in the order of their page numbers.
+    TVector<TPageGroup> ExtractPageGroups()
+    {
+        TVector<TPageGroup> pageGroups;
+        pageGroups.reserve(PageGroups.size());
+        for (auto& [firstPageNo, content]: PageGroups) {
+            auto& pg = pageGroups.emplace_back();
+            pg.FirstPageNo = firstPageNo;
+            pg.Content.assign(
+                std::make_move_iterator(content.begin()),
+                std::make_move_iterator(content.end()));
+        }
+
+        PageGroups.clear();
+        return pageGroups;
+    }
 };
 
 inline TVector<ui64> CollectPages(TWriteContext& writeContext)
 {
     TVector<ui64> pages;
-    for (const auto& pg: writeContext.PageGroups) {
-        for (ui64 i = 0; i < pg.Content.size(); ++i) {
-            pages.push_back(pg.FirstPageNo + i);
+    for (const auto& [firstPageNo, content]: writeContext.PageGroups) {
+        for (ui64 i = 0; i < content.size(); ++i) {
+            pages.push_back(firstPageNo + i);
         }
     }
 

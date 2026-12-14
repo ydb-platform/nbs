@@ -6,6 +6,7 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/fastshard/libs/fiber/testlib
     cloud/fastshard/libs/sn/testlib
     cloud/fastshard/libs/storage_group
 
@@ -13,7 +14,7 @@ PEERDIR(
 )
 
 # The silk crash dumper sources its gdb scripts from the source tree
-# (see SetUpCrashDumperScriptDir in cloud/fastshard/libs/sn/testlib).
+# (see SetUpCrashDumperScriptDir in cloud/fastshard/libs/fiber/testlib).
 DATA(arcadia/contrib/libs/silk/src/gdb)
 
 END()

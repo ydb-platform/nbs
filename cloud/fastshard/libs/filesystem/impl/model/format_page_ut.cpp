@@ -22,12 +22,12 @@ constexpr ui64 MaxCachedPageCount = 1024;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TVector<ui64> CollectPages(const TVector<TPageGroup>& groups)
+TVector<ui64> CollectPages(const TPageGroupMap& groups)
 {
     TVector<ui64> res;
-    for (const auto& pg: groups) {
-        for (ui64 i = 0; i < pg.Content.size(); ++i) {
-            res.push_back(pg.FirstPageNo + i);
+    for (const auto& [firstPageNo, content]: groups) {
+        for (ui64 i = 0; i < content.size(); ++i) {
+            res.push_back(firstPageNo + i);
         }
     }
 
@@ -217,7 +217,7 @@ TEST(FormatPageTest, ErrorsOnWrongPageNo)
         TBuffer page;
         page.Resize(PageSize);
         memcpy(page.Data(), originalPage.Data(), PageSize);
-        TVector<TPageGroup> pageGroups;
+        TPageGroupMap pageGroups;
         e = pageStore->WritePage(
             pageStore->AllocateLsn(),
             pageNo2,

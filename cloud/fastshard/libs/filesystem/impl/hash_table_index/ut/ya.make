@@ -12,6 +12,7 @@ PEERDIR(
     cloud/fastshard/libs/filesystem/impl/factory
     cloud/fastshard/libs/filesystem/impl/hash_table_index
 
+    cloud/fastshard/libs/fiber/testlib
     cloud/fastshard/libs/sn/impl
     cloud/fastshard/libs/sn/server
     cloud/fastshard/libs/sn/testlib
@@ -27,7 +28,7 @@ PEERDIR(
 )
 
 # The silk crash dumper sources its gdb scripts from the source tree
-# (see SetUpCrashDumperScriptDir in cloud/fastshard/libs/sn/testlib).
+# (see SetUpCrashDumperScriptDir in cloud/fastshard/libs/fiber/testlib).
 DATA(arcadia/contrib/libs/silk/src/gdb)
 
 END()
