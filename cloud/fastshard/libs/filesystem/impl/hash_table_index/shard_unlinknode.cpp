@@ -130,7 +130,9 @@ NProto::TError THashTableIndexShardImpl::UnrefNode(
 
     if (slot.Links > 1 || handleCount > 0) {
         slot.Links -= 1;
+        slot.CTime = MicroSeconds();
         attr.SetLinks(slot.Links);
+        attr.SetCTime(slot.CTime);
         error = Nodes.UpdateNode(slot, slotNo, writeContext);
         if (HasError(error)) {
             SILK_LOG(

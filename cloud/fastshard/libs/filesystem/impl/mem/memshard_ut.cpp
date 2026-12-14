@@ -7,6 +7,7 @@
 #include <cloud/fastshard/public/api/protos/shard.pb.h>
 
 #include <cloud/storage/core/libs/common/error.h>
+#include <cloud/storage/core/libs/common/helpers.h>
 #include <cloud/storage/core/libs/filesystem/ids.h>
 
 #include <library/cpp/testing/unittest/registar.h>
@@ -101,6 +102,217 @@ Y_UNIT_TEST_SUITE(TMemShardTest)
                 S_OK,
                 response.GetError().GetCode(),
                 FormatError(response.GetError()));
+        }
+    }
+
+    Y_UNIT_TEST(ShouldUpdateTimes)
+    {
+        constexpr ui32 ShardNo = 77;
+
+        NCloud::NProto::NFastShard::TMemFastShardConfig config;
+        auto s = CreateMemFileSystemShard(ShardNo, config);
+
+        using TCreateHandleRequest = NFileStore::NProto::TCreateHandleRequest;
+        using TSetNodeAttrRequest = NFileStore::NProto::TSetNodeAttrRequest;
+
+        ui64 nodeId = 0;
+        ui64 handle = 0;
+        {
+            TCreateHandleRequest request;
+            request.SetNodeId(NFileSystem::RootNodeId);
+            request.SetName("f0");
+            request.SetFlags(ProtoFlag(TCreateHandleRequest::E_CREATE));
+            request.SetMode(0644);
+            auto response = s->CreateHandle(request).GetValue();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response.GetError().GetCode(),
+                FormatError(response.GetError()));
+            nodeId = response.GetNodeAttr().GetId();
+            handle = response.GetHandle();
+        }
+
+        //
+        // The tests below set the times to this old value and then check
+        // which of them an operation changes. This doesn't depend on the
+        // clock.
+        //
+
+        constexpr ui64 OldTime = 1;
+
+        auto resetTimes = [&]()
+        {
+            TSetNodeAttrRequest request;
+            request.SetNodeId(nodeId);
+            request.SetFlags(
+                ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_ATIME) |
+                ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_MTIME) |
+                ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_CTIME));
+            auto* update = request.MutableUpdate();
+            update->SetATime(OldTime);
+            update->SetMTime(OldTime);
+            update->SetCTime(OldTime);
+            auto response = s->SetNodeAttr(request).GetValue();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response.GetError().GetCode(),
+                FormatError(response.GetError()));
+
+            //
+            // The times from the request have priority over the current
+            // time.
+            //
+
+            const auto& attr = response.GetNode();
+            UNIT_ASSERT_VALUES_EQUAL(OldTime, attr.GetATime());
+            UNIT_ASSERT_VALUES_EQUAL(OldTime, attr.GetMTime());
+            UNIT_ASSERT_VALUES_EQUAL(OldTime, attr.GetCTime());
+        };
+
+        auto getAttr = [&]()
+        {
+            NFileStore::NProto::TGetNodeAttrRequest request;
+            request.SetNodeId(nodeId);
+            auto response = s->GetNodeAttr(request).GetValue();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response.GetError().GetCode(),
+                FormatError(response.GetError()));
+            return response.GetNode();
+        };
+
+        auto write = [&]()
+        {
+            NFileStore::NProto::TWriteDataRequest request;
+            request.SetHandle(handle);
+            request.SetBuffer(TString(4_KB, 'x'));
+            auto response = s->WriteData(request).GetValue();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response.GetError().GetCode(),
+                FormatError(response.GetError()));
+        };
+
+        //
+        // A write which grows the file changes mtime and ctime.
+        //
+
+        resetTimes();
+        write();
+        {
+            const auto attr = getAttr();
+            UNIT_ASSERT_VALUES_EQUAL(4_KB, attr.GetSize());
+            UNIT_ASSERT_VALUES_EQUAL(OldTime, attr.GetATime());
+            UNIT_ASSERT_VALUES_UNEQUAL(OldTime, attr.GetMTime());
+            UNIT_ASSERT_VALUES_UNEQUAL(OldTime, attr.GetCTime());
+        }
+
+        //
+        // A write which keeps the size changes mtime and ctime too.
+        //
+
+        resetTimes();
+        write();
+        {
+            const auto attr = getAttr();
+            UNIT_ASSERT_VALUES_EQUAL(4_KB, attr.GetSize());
+            UNIT_ASSERT_VALUES_EQUAL(OldTime, attr.GetATime());
+            UNIT_ASSERT_VALUES_UNEQUAL(OldTime, attr.GetMTime());
+            UNIT_ASSERT_VALUES_UNEQUAL(OldTime, attr.GetCTime());
+        }
+
+        //
+        // A change of the mode changes only ctime.
+        //
+
+        resetTimes();
+        {
+            TSetNodeAttrRequest request;
+            request.SetNodeId(nodeId);
+            request.SetFlags(ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_MODE));
+            request.MutableUpdate()->SetMode(S_IFREG | 0600);
+            auto response = s->SetNodeAttr(request).GetValue();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response.GetError().GetCode(),
+                FormatError(response.GetError()));
+        }
+        {
+            const auto attr = getAttr();
+            UNIT_ASSERT_VALUES_EQUAL(OldTime, attr.GetATime());
+            UNIT_ASSERT_VALUES_EQUAL(OldTime, attr.GetMTime());
+            UNIT_ASSERT_VALUES_UNEQUAL(OldTime, attr.GetCTime());
+        }
+
+        //
+        // A truncate changes mtime and ctime.
+        //
+
+        resetTimes();
+        {
+            TSetNodeAttrRequest request;
+            request.SetNodeId(nodeId);
+            request.SetFlags(ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_SIZE));
+            request.MutableUpdate()->SetSize(0);
+            auto response = s->SetNodeAttr(request).GetValue();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response.GetError().GetCode(),
+                FormatError(response.GetError()));
+        }
+        {
+            const auto attr = getAttr();
+            UNIT_ASSERT_VALUES_EQUAL(0, attr.GetSize());
+            UNIT_ASSERT_VALUES_EQUAL(OldTime, attr.GetATime());
+            UNIT_ASSERT_VALUES_UNEQUAL(OldTime, attr.GetMTime());
+            UNIT_ASSERT_VALUES_UNEQUAL(OldTime, attr.GetCTime());
+        }
+
+        //
+        // AllocateData changes mtime and ctime.
+        //
+
+        resetTimes();
+        {
+            NFileStore::NProto::TAllocateDataRequest request;
+            request.SetHandle(handle);
+            request.SetOffset(0);
+            request.SetLength(8_KB);
+            auto response = s->AllocateData(request).GetValue();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response.GetError().GetCode(),
+                FormatError(response.GetError()));
+        }
+        {
+            const auto attr = getAttr();
+            UNIT_ASSERT_VALUES_EQUAL(8_KB, attr.GetSize());
+            UNIT_ASSERT_VALUES_EQUAL(OldTime, attr.GetATime());
+            UNIT_ASSERT_VALUES_UNEQUAL(OldTime, attr.GetMTime());
+            UNIT_ASSERT_VALUES_UNEQUAL(OldTime, attr.GetCTime());
+        }
+
+        //
+        // An unlink of a node with an open handle keeps the node and changes
+        // only ctime.
+        //
+
+        resetTimes();
+        {
+            NFileStore::NProto::TUnlinkNodeRequest request;
+            request.SetNodeId(NFileSystem::RootNodeId);
+            request.SetName("f0");
+            auto response = s->UnlinkNode(request).GetValue();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                S_OK,
+                response.GetError().GetCode(),
+                FormatError(response.GetError()));
+        }
+        {
+            const auto attr = getAttr();
+            UNIT_ASSERT_VALUES_EQUAL(OldTime, attr.GetATime());
+            UNIT_ASSERT_VALUES_EQUAL(OldTime, attr.GetMTime());
+            UNIT_ASSERT_VALUES_UNEQUAL(OldTime, attr.GetCTime());
         }
     }
 

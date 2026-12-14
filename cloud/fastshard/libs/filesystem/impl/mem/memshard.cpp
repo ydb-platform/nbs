@@ -185,6 +185,12 @@ public:
 
         using TRequest = NFileStore::NProto::TSetNodeAttrRequest;
 
+        const ui64 now = MicroSeconds();
+        a->SetCTime(now);
+        if (HasProtoFlag(flags, TRequest::F_SET_ATTR_SIZE)) {
+            a->SetMTime(now);
+        }
+
         if (HasProtoFlag(flags, TRequest::F_SET_ATTR_MODE)) {
             a->SetMode(update.GetMode());
         }
@@ -281,6 +287,7 @@ public:
             Files.erase(it->second);
         } else {
             ait->second.SetLinks(ait->second.GetLinks() - 1);
+            ait->second.SetCTime(MicroSeconds());
         }
         Root.Name2Id.erase(it);
 
@@ -438,6 +445,10 @@ public:
             a.SetSize(size);
         }
 
+        const ui64 now = MicroSeconds();
+        a.SetMTime(now);
+        a.SetCTime(now);
+
         return MakeFuture(std::move(response));
     }
 
@@ -491,6 +502,13 @@ public:
             }
         }
 
+        //
+        // Set mtime and ctime on each write, as POSIX requires
+        //
+
+        const ui64 now = MicroSeconds();
+        a.SetMTime(now);
+        a.SetCTime(now);
         if (a.GetSize() < end) {
             a.SetSize(end);
         }
