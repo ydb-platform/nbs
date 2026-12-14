@@ -32,12 +32,12 @@ const TSlot tombstone{.B = Max<ui64>()};
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TVector<ui64> CollectPages(const TVector<TPageGroup>& groups)
+TVector<ui64> CollectPages(const TPageGroupMap& groups)
 {
     TVector<ui64> res;
-    for (const auto& pg: groups) {
-        for (ui64 i = 0; i < pg.Content.size(); ++i) {
-            res.push_back(pg.FirstPageNo + i);
+    for (const auto& [firstPageNo, content]: groups) {
+        for (ui64 i = 0; i < content.size(); ++i) {
+            res.push_back(firstPageNo + i);
         }
     }
 

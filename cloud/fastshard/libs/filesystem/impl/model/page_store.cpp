@@ -6,6 +6,7 @@
 #include <util/generic/scope.h>
 #include <util/string/builder.h>
 
+#include <algorithm>
 #include <mutex>
 
 namespace NCloud::NFastShard {
@@ -314,7 +315,7 @@ public:
         ui64 lsn,
         ui64 pageNo,
         TBuffer page,
-        TVector<TPageGroup>& logRecord) override;
+        TPageGroupMap& logRecord) override;
     NProto::TError ReadPageForLookup(ui64 pageNo, TBuffer* page) const override;
     NProto::TError
     ReadPageForUpdate(ui64 lsn, ui64 pageNo, TBuffer* page) const override;
@@ -460,7 +461,7 @@ NProto::TError TPageStore::WritePage(
     ui64 lsn,
     ui64 pageNo,
     TBuffer page,
-    TVector<TPageGroup>& logRecord)
+    TPageGroupMap& logRecord)
 {
     std::lock_guard g(Mutex);
     TPageCache::TSlot* cacheSlot;
@@ -469,37 +470,7 @@ NProto::TError TPageStore::WritePage(
         return error;
     }
 
-    //
-    // Linear search is ok because we don't expect to have more than a couple
-    // page groups in log-record.
-    //
-
-    bool found = false;
-
-    for (auto& pg: logRecord) {
-        const ui64 endPageNo = pg.FirstPageNo + pg.Content.size();
-        if (pg.FirstPageNo <= pageNo && endPageNo > pageNo) {
-            pg.Content[pageNo - pg.FirstPageNo] = page;
-            found = true;
-        }
-    }
-
-    if (!found) {
-        bool added = false;
-        if (logRecord.size()) {
-            const ui64 nextPageNo =
-                logRecord.back().FirstPageNo + logRecord.back().Content.size();
-            if (nextPageNo == pageNo) {
-                logRecord.back().Content.push_back(page);
-                added = true;
-            }
-        }
-
-        if (!added) {
-            logRecord.push_back(
-                {.FirstPageNo = pageNo, .Content = TVector<TBuffer>({page})});
-        }
-    }
+    AddPage(logRecord, pageNo, page);
 
     //
     // Updating page cache.
@@ -760,6 +731,88 @@ public:
 };
 
 }   // namespace
+
+////////////////////////////////////////////////////////////////////////////////
+
+void AddPage(TPageGroupMap& pageGroups, ui64 pageNo, const TBuffer& page)
+{
+    //
+    // Find the first group that starts after the page. Skip the search when
+    // the page is not before the last group: pages are mostly written in
+    // ascending order
+    //
+
+    const bool afterLastGroup =
+        pageGroups.empty() || pageNo >= pageGroups.rbegin()->first;
+    auto next =
+        afterLastGroup ? pageGroups.end() : pageGroups.upper_bound(pageNo);
+
+    const bool hasNext = next != pageGroups.end();
+    const bool hasPrev = next != pageGroups.begin();
+    auto prev = hasPrev ? std::prev(next) : pageGroups.end();
+
+    bool merged = false;
+
+    if (hasPrev) {
+        auto& content = prev->second;
+        const ui64 endPageNo = prev->first + content.size();
+
+        if (pageNo < endPageNo) {
+            content[pageNo - prev->first] = page;
+            return;
+        }
+
+        if (pageNo == endPageNo) {
+            content.push_back(page);
+            merged = true;
+        }
+    }
+
+    if (hasNext && !merged && pageNo + 1 == next->first) {
+        //
+        // Reuse the node of the next group: the new first page changes the
+        // key, and the hint puts the node back without a search or an
+        // allocation
+        //
+
+        const auto hint = std::next(next);
+        auto node = pageGroups.extract(next);
+        node.key() = pageNo;
+        node.mapped().push_front(page);
+        next = pageGroups.insert(hint, std::move(node));
+        merged = true;
+    }
+
+    if (!merged) {
+        auto group = pageGroups.emplace_hint(next, pageNo, TDeque<TBuffer>());
+        group->second.push_back(page);
+        return;
+    }
+
+    if (hasPrev && hasNext && prev->first + prev->second.size() == next->first)
+    {
+        //
+        // Join the two groups: the page filled the gap between them. Move
+        // the pages of the smaller group into the bigger one, so a join
+        // costs as little as possible
+        //
+
+        auto& content = prev->second;
+        auto& nextContent = next->second;
+        if (content.size() < nextContent.size()) {
+            for (auto it = content.rbegin(); it != content.rend(); ++it) {
+                nextContent.push_front(std::move(*it));
+            }
+            content = std::move(nextContent);
+        } else {
+            for (auto& buffer: nextContent) {
+                content.push_back(std::move(buffer));
+            }
+        }
+
+        pageGroups.erase(next);
+    }
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 

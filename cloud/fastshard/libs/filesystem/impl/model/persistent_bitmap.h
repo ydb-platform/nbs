@@ -40,10 +40,10 @@ public:
 
 public:
     NProto::TError GetForLookup(ui64 bit, bool* result) const;
-    NProto::TError Set(ui64 lsn, ui64 bit, TVector<TPageGroup>& pageGroups);
-    NProto::TError Reset(ui64 lsn, ui64 bit, TVector<TPageGroup>& pageGroups);
+    NProto::TError Set(ui64 lsn, ui64 bit, TPageGroupMap& pageGroups);
+    NProto::TError Reset(ui64 lsn, ui64 bit, TPageGroupMap& pageGroups);
     NProto::TError
-    Allocate(ui64 lsn, ui64* bit, TVector<TPageGroup>& pageGroups);
+    Allocate(ui64 lsn, ui64* bit, TPageGroupMap& pageGroups);
     [[nodiscard]] NProto::TError CountBits(ui64* bits) const;
 
     [[nodiscard]] ui64 GetMaxBits() const
@@ -71,7 +71,7 @@ private:
         TBuffer* page) const;
     [[nodiscard]] NProto::TError UpdateFreeStack(ui64 lsn) const;
     NProto::TError
-    AllocateImpl(ui64 lsn, ui64* bit, TVector<TPageGroup>& pageGroups);
+    AllocateImpl(ui64 lsn, ui64* bit, TPageGroupMap& pageGroups);
 
     [[nodiscard]] static ui64 CalcBitsPerPage(ui64 pageSize)
     {
