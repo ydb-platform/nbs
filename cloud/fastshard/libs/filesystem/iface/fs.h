@@ -102,8 +102,33 @@ struct IFileSystemShard
      */
     virtual void TearDown() = 0;
 
+    /**
+     * Collects the stats by scanning the shard's persistent data structures.
+     * The scan is O(n) in the size of the structures, and the shard operations
+     * wait for it - this is a diagnostic tool, not for regular reporting.
+     *
+     * @param stats - (out) The stats. Must stay alive until the future is
+     *  set.
+     * @return - Error code future.
+     */
     [[nodiscard]] virtual NThreading::TFuture<NCloud::NProto::TError>
     CollectStats(TFileSystemShardStats* stats) const = 0;
+
+    /**
+     * Collects the same stats as CollectStats in O(1), from the counters
+     * maintained by the shard operations. Cheap enough for regular reporting.
+     *
+     * @param stats - (out) The stats. Must stay alive until the future is
+     *  set.
+     * @return - Error code future.
+     */
+    [[nodiscard]] virtual NThreading::TFuture<NCloud::NProto::TError>
+    CollectBasicStats(TFileSystemShardStats* stats) const
+    {
+        // XXX temp stub, will remove soon
+        Y_UNUSED(stats);
+        return NThreading::MakeFuture(MakeError(E_NOT_IMPLEMENTED));
+    }
 
     /**
      * Writes an html page describing the layout of the shard's
@@ -150,5 +175,15 @@ struct IFileSystemShardFactory
 ////////////////////////////////////////////////////////////////////////////////
 
 IFileSystemShardPtr CreateFileSystemShardStub();
+
+/**
+ * Converts the shard stats into their proto representation.
+ *
+ * @param stats - The stats.
+ * @param proto - (out) The proto filled in with all the stats.
+ */
+void FillFastShardStats(
+    const TFileSystemShardStats& stats,
+    NCloud::NProto::NFastShard::TFastShardStats* proto);
 
 }   // namespace NCloud::NFastShard

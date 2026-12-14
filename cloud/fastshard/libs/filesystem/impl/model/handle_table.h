@@ -67,6 +67,17 @@ public:
         return Handles->GetSlotCount() + NodeId2HandleCount->GetSlotCount();
     }
 
+    /**
+     * Returns the capacity of the table of the handles, i.e. the max number of
+     * the handles, without the table of the per-node handle counts.
+     *
+     * @return - The number of the slots for the handles.
+     */
+    [[nodiscard]] ui64 GetHandleSlotCount() const
+    {
+        return Handles->GetSlotCount();
+    }
+
     NProto::TError Put(THandleSlot handle, TWriteContext& writeContext);
 
     NProto::TError Delete(

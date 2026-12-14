@@ -104,6 +104,21 @@ NFileStore::NProto::TSetNodeAttrResponse THashTableIndexShardImpl::SetNodeAttr(
             }
         }
 
+        if (!HasError(error) && !storagePageClusterIdsToDeallocate.empty()) {
+            const i64 pageClusterCount =
+                storagePageClusterIdsToDeallocate.size();
+            error = SuperBlock.UpdateCounters(
+                writeContext,
+                {.PageClusterCount = -pageClusterCount});
+            if (HasError(error)) {
+                SILK_LOG(
+                    LogLevel(error),
+                    "[%s] SetNodeAttr::SuperBlock.UpdateCounters error=%s",
+                    lc.Describe().c_str(),
+                    FormatError(error).c_str());
+            }
+        }
+
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),

@@ -47,6 +47,7 @@ function fslRenderStats(data, result) {
         ["Names", data.usedNameCount, data.totalNameCount],
         ["Handles", data.usedHandleCount, data.totalHandleCount],
         ["Pages", data.usedPageCount, data.totalPageCount],
+        ["Sessions", data.usedSessionCount, data.totalSessionCount],
     ];
 
     var table = document.createElement("table");
@@ -68,5 +69,27 @@ function fslRenderStats(data, result) {
         });
     });
 
-    result.replaceChildren(table);
+    var ids = document.createElement("table");
+    ids.className = "fsl-table";
+
+    var idsHead = ids.createTHead().insertRow();
+    ["Counter", "Last value"].forEach(function (text) {
+        var th = document.createElement("th");
+        th.textContent = text;
+        idsHead.appendChild(th);
+    });
+
+    var idsBody = ids.createTBody();
+    [
+        ["Node id", data.lastNodeId],
+        ["Handle id", data.lastHandleId],
+        ["Session key", data.lastSessionKey],
+    ].forEach(function (row) {
+        var tr = idsBody.insertRow();
+        row.forEach(function (value) {
+            tr.insertCell().textContent = String(value);
+        });
+    });
+
+    result.replaceChildren(table, ids);
 }

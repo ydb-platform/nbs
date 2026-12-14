@@ -73,6 +73,18 @@ NProto::TError THashTableIndexShardImpl::CreateNodeImpl(
         return error;
     }
 
+    error = SuperBlock.UpdateCounters(
+        writeContext,
+        {.NodeCount = 1, .NameCount = 1});
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] CreateNodeImpl::SuperBlock.UpdateCounters error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        return error;
+    }
+
     SILK_DEBUG(
         "[%s] CreateNodeImpl complete, ino=%lu",
         lc.Describe().c_str(),

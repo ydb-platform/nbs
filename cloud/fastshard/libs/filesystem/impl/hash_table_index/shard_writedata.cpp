@@ -119,6 +119,19 @@ THashTableIndexShardImpl::WriteData(
 
         Y_ABORT_UNLESS(
             newStoragePageClusterIds.size() == pageClusterIdsToAllocate);
+
+        error = SuperBlock.UpdateCounters(
+            writeContext,
+            {.PageClusterCount = static_cast<i64>(pageClusterIdsToAllocate)});
+        if (HasError(error)) {
+            SILK_LOG(
+                LogLevel(error),
+                "[%s] WriteData::SuperBlock.UpdateCounters error=%s",
+                lc.Describe().c_str(),
+                FormatError(error).c_str());
+            *response.MutableError() = std::move(error);
+            return response;
+        }
     }
 
     //

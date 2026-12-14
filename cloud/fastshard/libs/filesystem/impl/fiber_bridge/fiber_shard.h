@@ -170,12 +170,16 @@ private:
         std::shared_ptr<TFiberShardImpl> Impl;
         TFileSystemShardStats* Stats;
         NThreading::TPromise<NProto::TError> Promise;
+        // CollectBasicStats instead of CollectStats.
+        bool Basic = false;
     };
 
     static int CollectStatsFiberMain(
         TFiberShardCollectStatsParams* params) noexcept
     {
-        auto e = params->Impl->CollectStats(params->Stats);
+        auto e = params->Basic
+            ? params->Impl->CollectBasicStats(params->Stats)
+            : params->Impl->CollectStats(params->Stats);
 
         //
         // See the comment about SetValue in the request method fiber main.
@@ -184,6 +188,34 @@ private:
         silk::FiberScheduler::ThreadModeScope threadModeScope;
         params->Promise.SetValue(std::move(e));
         return 0;
+    }
+
+    NThreading::TFuture<NProto::TError> RunCollectStats(
+        TFileSystemShardStats* stats,
+        bool basic) const
+    {
+        auto promise = NThreading::NewPromise<NProto::TError>();
+        auto future = promise.GetFuture();
+
+        auto* fiberFuture = InflightFibers.Acquire();
+        int r = silk::FiberScheduler::run(
+            CollectStatsFiberMain,
+            TFiberShardCollectStatsParams{
+                .Impl = Impl,
+                .Stats = stats,
+                .Promise = promise,
+                .Basic = basic,
+            },
+            fiberFuture);
+        if (r) {
+            InflightFibers.Remove(fiberFuture);
+            promise.SetValue(MakeError(
+                E_FAIL,
+                TStringBuilder() << "failed to spawn fiber: "
+                                 << NCloud::NFastShard::SystemErrorText(r)));
+        }
+
+        return future;
     }
 
     struct TFiberShardInitParams
@@ -357,27 +389,13 @@ public:
     [[nodiscard]] NThreading::TFuture<NProto::TError> CollectStats(
         TFileSystemShardStats* stats) const override
     {
-        auto promise = NThreading::NewPromise<NProto::TError>();
-        auto future = promise.GetFuture();
+        return RunCollectStats(stats, false /* basic */);
+    }
 
-        auto* fiberFuture = InflightFibers.Acquire();
-        int r = silk::FiberScheduler::run(
-            CollectStatsFiberMain,
-            TFiberShardCollectStatsParams{
-                .Impl = Impl,
-                .Stats = stats,
-                .Promise = promise,
-            },
-            fiberFuture);
-        if (r) {
-            InflightFibers.Remove(fiberFuture);
-            promise.SetValue(MakeError(
-                E_FAIL,
-                TStringBuilder() << "failed to spawn fiber: "
-                                 << NCloud::NFastShard::SystemErrorText(r)));
-        }
-
-        return future;
+    [[nodiscard]] NThreading::TFuture<NProto::TError> CollectBasicStats(
+        TFileSystemShardStats* stats) const override
+    {
+        return RunCollectStats(stats, true /* basic */);
     }
 
     //

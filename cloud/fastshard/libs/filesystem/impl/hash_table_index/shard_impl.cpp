@@ -440,6 +440,17 @@ NProto::TError THashTableIndexShardImpl::CollectStats(
 {
     *stats = {};
 
+    //
+    // The scan has to see a stable shard: the data structures keep in-memory
+    // state which the operations change under Mutex (e.g. the free bit
+    // tracking of the page allocator), and Format recreates the structures
+    // under Mutex. The scan is O(n) in the size of the structures, so it
+    // stalls the operations for its whole duration - the regular reporting
+    // uses CollectBasicStats.
+    //
+
+    std::lock_guard g(Mutex);
+
     auto e = CheckReady();
     if (HasError(e)) {
         return e;
@@ -479,6 +490,49 @@ NProto::TError THashTableIndexShardImpl::CollectStats(
     if (HasError(e)) {
         return e;
     }
+
+    return {};
+}
+
+NProto::TError THashTableIndexShardImpl::CollectBasicStats(
+    TFileSystemShardStats* stats) const
+{
+    *stats = {};
+
+    std::lock_guard g(Mutex);
+
+    auto e = CheckReady();
+    if (HasError(e)) {
+        return e;
+    }
+
+    TSuperBlockSlot slot{};
+    e = SuperBlock.ReadSlot(&slot);
+    if (HasError(e)) {
+        return e;
+    }
+
+    stats->LastNodeId = slot.LastNodeId;
+    stats->LastHandleId = slot.LastHandleId;
+    stats->LastSessionKey = slot.LastSessionKey;
+
+    stats->UsedNodeCount = slot.UsedNodeCount;
+    stats->UsedNameCount = slot.UsedNameCount;
+    stats->UsedHandleCount = slot.UsedHandleCount;
+    stats->UsedPageCount = slot.UsedPageClusterCount * PageClusterPageCount;
+    stats->UsedSessionCount = slot.UsedSessionCount;
+
+    //
+    // The capacities are the same as the ones reported by CollectStats.
+    //
+
+    stats->TotalNodeCount = Nodes.GetSlotCount();
+    stats->TotalNameCount = Names.GetSlotCount();
+    stats->TotalHandleCount = Handles.GetHandleSlotCount();
+    stats->TotalSessionCount = Sessions.GetSlotCount();
+    stats->TotalPageCount =
+        Min(PageIndex.GetSlotCount(), PageAllocator.GetBitCount())
+        * PageClusterPageCount;
 
     return {};
 }
