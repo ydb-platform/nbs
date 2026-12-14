@@ -789,6 +789,59 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Data)
         tablet.DestroyHandle(handle);
     }
 
+    TABLET_TEST(ShouldUpdateTimestampsUponFreshWrite)
+    {
+        const auto block = tabletConfig.BlockSize;
+
+        NProto::TStorageConfig storageConfig;
+        // single-block writes should go to fresh blocks for all block sizes
+        storageConfig.SetWriteBlobThreshold(2 * block);
+
+        TTestEnv env(testEnvConfig, std::move(storageConfig));
+
+        ui32 nodeIdx = env.AddDynamicNode();
+        ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+        TIndexTabletClient tablet(
+            env.GetRuntime(),
+            nodeIdx,
+            tabletId,
+            tabletConfig);
+        tablet.InitSession("client", "session");
+
+        auto id = CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+        ui64 handle = CreateHandle(tablet, id);
+
+        const ui64 oldTime = 1;
+        const auto resetTimes = TSetNodeAttrArgs(id)
+            .SetMTime(oldTime)
+            .SetCTime(oldTime);
+
+        // in-place overwrite: both mtime and ctime change
+        tablet.SetNodeAttr(TSetNodeAttrArgs(id).SetSize(block));
+        tablet.SetNodeAttr(resetTimes);
+        tablet.WriteData(handle, 0, block, 'a');
+
+        auto response = tablet.GetStorageStats();
+        const auto& stats = response->Record.GetStats();
+        UNIT_ASSERT_VALUES_EQUAL(1, stats.GetFreshBlocksCount());
+        UNIT_ASSERT_VALUES_EQUAL(0, stats.GetMixedBlobsCount());
+
+        auto attrs = GetNodeAttrs(tablet, id);
+        UNIT_ASSERT_VALUES_EQUAL(block, attrs.GetSize());
+        UNIT_ASSERT_GT(attrs.GetMTime(), oldTime);
+        UNIT_ASSERT_GT(attrs.GetCTime(), oldTime);
+
+        // the file grows: both mtime and ctime change
+        tablet.SetNodeAttr(resetTimes);
+        tablet.WriteData(handle, block, block, 'b');
+
+        attrs = GetNodeAttrs(tablet, id);
+        UNIT_ASSERT_VALUES_EQUAL(2 * block, attrs.GetSize());
+        UNIT_ASSERT_GT(attrs.GetMTime(), oldTime);
+        UNIT_ASSERT_GT(attrs.GetCTime(), oldTime);
+    }
+
     TABLET_TEST(ShouldUpdateTimestampsUponBlobWrite)
     {
         const auto block = tabletConfig.BlockSize;
@@ -817,7 +870,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Data)
             .SetMTime(oldTime)
             .SetCTime(oldTime);
 
-        // in-place overwrite: only mtime changes
+        // in-place overwrite: both mtime and ctime change
         tablet.SetNodeAttr(TSetNodeAttrArgs(id).SetSize(size));
         tablet.SetNodeAttr(resetTimes);
         tablet.WriteData(handle, 0, size, 'a');
@@ -829,7 +882,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Data)
         auto attrs = GetNodeAttrs(tablet, id);
         UNIT_ASSERT_VALUES_EQUAL(size, attrs.GetSize());
         UNIT_ASSERT_GT(attrs.GetMTime(), oldTime);
-        UNIT_ASSERT_VALUES_EQUAL(oldTime, attrs.GetCTime());
+        UNIT_ASSERT_GT(attrs.GetCTime(), oldTime);
 
         // the file grows: both mtime and ctime change
         tablet.SetNodeAttr(resetTimes);
@@ -895,7 +948,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Data)
             .SetMTime(oldTime)
             .SetCTime(oldTime);
 
-        // in-place overwrite: only mtime changes
+        // in-place overwrite: both mtime and ctime change
         tablet.SetNodeAttr(TSetNodeAttrArgs(id).SetSize(block));
         tablet.SetNodeAttr(resetTimes);
         addData(0);
@@ -903,7 +956,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Data)
         auto attrs = GetNodeAttrs(tablet, id);
         UNIT_ASSERT_VALUES_EQUAL(block, attrs.GetSize());
         UNIT_ASSERT_GT(attrs.GetMTime(), oldTime);
-        UNIT_ASSERT_VALUES_EQUAL(oldTime, attrs.GetCTime());
+        UNIT_ASSERT_GT(attrs.GetCTime(), oldTime);
 
         // the file grows: both mtime and ctime change
         tablet.SetNodeAttr(resetTimes);

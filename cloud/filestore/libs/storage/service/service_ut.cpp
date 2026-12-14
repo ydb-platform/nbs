@@ -3396,7 +3396,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
                 ->Record.GetNode();
         };
 
-        // in-place overwrite: only mtime changes
+        // in-place overwrite: both mtime and ctime change
         service.SetNodeAttr(headers, fs, nodeId, size);
         service.SetNodeAttr(headers, fs, resetTimes);
         service.WriteData(headers, fs, nodeId, handle, 0, data);
@@ -3407,7 +3407,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceTest)
         auto attrs = getAttrs();
         UNIT_ASSERT_VALUES_EQUAL(size, attrs.GetSize());
         UNIT_ASSERT_GT(attrs.GetMTime(), oldTime);
-        UNIT_ASSERT_VALUES_EQUAL(oldTime, attrs.GetCTime());
+        UNIT_ASSERT_GT(attrs.GetCTime(), oldTime);
 
         // the file grows: both mtime and ctime change
         service.SetNodeAttr(headers, fs, resetTimes);

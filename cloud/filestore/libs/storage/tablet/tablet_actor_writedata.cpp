@@ -381,7 +381,8 @@ void TIndexTabletActor::ExecuteTx_WriteData(
         }
     }
 
-    auto attrs = CopyAttrs(args.Node->Attrs, E_CM_MTIME);
+    // each write updates both mtime and ctime, as POSIX requires
+    auto attrs = CopyAttrs(args.Node->Attrs, E_CM_CMTIME);
     const bool sizeGrows = args.ByteRange.End() > args.Node->Attrs.GetSize();
     if (sizeGrows) {
         attrs.SetSize(args.ByteRange.End());
