@@ -655,3 +655,40 @@ TEST(PageStoreTest, ShouldProcessOutOfOrderEvictedSlotReadForUpdate)
 
     ASSERT_PAGE('+', env.Update(3, pageNo));
 }
+
+TEST(PageStoreTest, ShouldLoadPagesWithOneRequest)
+{
+    TEnv env;
+    Fill(env);
+
+    const ui64 pageCount = 16;
+
+    // A cached page is not read again.
+    ASSERT_PAGE('d', env.Lookup(3));
+    ASSERT_EQ(1U, env.Storage->ReadCount);
+
+    ASSERT_OK(env.Store->LoadPages(0, pageCount));
+    ASSERT_EQ(2U, env.Storage->ReadCount);
+
+    for (ui64 pageNo = 0; pageNo < pageCount; ++pageNo) {
+        ASSERT_PAGE(static_cast<char>('a' + pageNo), env.Lookup(pageNo));
+    }
+    ASSERT_EQ(2U, env.Storage->ReadCount);
+
+    // Nothing to read.
+    ASSERT_OK(env.Store->LoadPages(0, pageCount));
+    ASSERT_EQ(2U, env.Storage->ReadCount);
+}
+
+TEST(PageStoreTest, ShouldLeavePagesNotLoadedUponLoadError)
+{
+    TEnv env;
+    Fill(env);
+
+    env.Storage->ReadError = MakeError(E_IO, "read failed");
+    ASSERT_EQ(E_IO, env.Store->LoadPages(0, 4).GetCode());
+    ASSERT_EQ(1U, env.Storage->ReadCount);
+
+    ASSERT_PAGE('b', env.Lookup(1));
+    ASSERT_EQ(2U, env.Storage->ReadCount);
+}

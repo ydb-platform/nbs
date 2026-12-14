@@ -55,6 +55,14 @@ public:
     ReadPageForUpdate(ui64 lsn, ui64 pageNo, TBuffer* page) const = 0;
 
     /**
+     * Reads those of the pages [firstPageNo, firstPageNo + pageCount) which
+     * are not cached into the cache with one request. Skips the pages for
+     * which there is no room in the cache.
+     */
+    [[nodiscard]] virtual NProto::TError
+    LoadPages(ui64 firstPageNo, ui64 pageCount) const = 0;
+
+    /**
      * Drops all cached pages. Only committed pages may be cached at the
      * moment of the call, otherwise an error is returned and all page store
      * contents are dropped.
