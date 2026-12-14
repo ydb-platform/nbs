@@ -72,7 +72,7 @@ Y_UNIT_TEST_SUITE(TFreshBlob)
         const auto writeTimestamp = TInstant::MicroSeconds(1234567);
 
         const TString blobContent = BuildZeroFreshBlocksBlobContent(
-            ZeroFreshBlocksRange,
+            {ZeroFreshBlocksRange},
             writeTimestamp);
 
         TVector<TOwningFreshBlock> result;
@@ -99,6 +99,47 @@ Y_UNIT_TEST_SUITE(TFreshBlob)
         }
     }
 
+    Y_UNIT_TEST(ShouldEstimateSerializedZeroBlobSize)
+    {
+        for (const auto timestamp:
+             {TInstant::Zero(),
+              TInstant::MicroSeconds(1234567),
+              TInstant::Max()})
+        {
+            TZeroFreshBlocksBlobSizeEstimator estimator;
+            TVector<TBlockRange32> ranges;
+            auto checkSize = [&]
+            {
+                UNIT_ASSERT_VALUES_EQUAL(
+                    BuildZeroFreshBlocksBlobContent(ranges, timestamp).size(),
+                    estimator.GetSize(timestamp));
+            };
+            checkSize();
+
+            // Exercise block-index varints and packed-array length prefixes.
+            for (const ui32 index:
+                 {0u, 127u, 128u, 16383u, 16384u, 1u << 28, Max<ui32>()})
+            {
+                const auto range = TBlockRange32::MakeOneBlock(index);
+                ranges.push_back(range);
+                estimator.AddBlockRange(range);
+                checkSize();
+            }
+            for (const size_t count: {25u, 26u, 127u, 128u, 3276u, 3277u}) {
+                while (ranges.size() < count) {
+                    const auto range =
+                        TBlockRange32::MakeClosedInterval(0, Max<ui32>());
+                    ranges.push_back(range);
+                    estimator.AddBlockRange(range);
+                }
+                checkSize();
+            }
+            ranges.clear();
+            estimator = {};
+            checkSize();
+        }
+    }
+
     Y_UNIT_TEST(ShouldFailToParseTruncatedFreshBlob)
     {
         constexpr ui32 blockSize = 4;
@@ -106,7 +147,7 @@ Y_UNIT_TEST_SUITE(TFreshBlob)
         // A zero blob has no block data, so its content is the header
         // followed by the meta protobuf.
         const TString blobContent = BuildZeroFreshBlocksBlobContent(
-            ZeroFreshBlocksRange,
+            {ZeroFreshBlocksRange},
             TInstant::MicroSeconds(1234567));
 
         for (const size_t size: {0UL, 3UL, blobContent.size() - 1}) {
@@ -219,7 +260,7 @@ Y_UNIT_TEST_SUITE(TFreshBlob)
         }
 
         auto newBlobContent = BuildZeroFreshBlocksBlobContent(
-            ZeroFreshBlocksRange,
+            {ZeroFreshBlocksRange},
             TInstant::Zero());
 
         UNIT_ASSERT_VALUES_EQUAL(oldBlobContent.size(), newBlobContent.size());

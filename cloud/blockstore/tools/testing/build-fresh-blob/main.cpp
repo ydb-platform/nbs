@@ -32,7 +32,7 @@ int main(int argc, char** argv)
         using namespace NCloud::NBlockStore::NStorage;
 
         const auto blob = BuildZeroFreshBlocksBlobContent(
-            ZeroFreshBlocksRange,
+            {ZeroFreshBlocksRange},
             TInstant::Zero());
 
         TFile file(

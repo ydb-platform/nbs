@@ -61,6 +61,22 @@ TString ToString(
 
 Y_UNIT_TEST_SUITE(TWriteBufferRequestTest)
 {
+    Y_UNIT_TEST(ShouldMergeOverlappingZeroRanges)
+    {
+        UNIT_ASSERT(GetZeroBlockRanges({}).empty());
+        const TVector<TRequestInBuffer<TWriteBufferRequestData>> requests =
+            {Req(8, 10), Req(1, 2), Req(5, 5), Req(2, 5), Req(11, 11)};
+        const auto ranges = GetZeroBlockRanges(requests);
+        UNIT_ASSERT_VALUES_EQUAL(3, ranges.size());
+        UNIT_ASSERT_VALUES_EQUAL(
+            TBlockRange32::MakeClosedInterval(1, 5),
+            ranges[0]);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TBlockRange32::MakeClosedInterval(8, 10),
+            ranges[1]);
+        UNIT_ASSERT_VALUES_EQUAL(TBlockRange32::MakeOneBlock(11), ranges[2]);
+    }
+
     Y_UNIT_TEST(TestGrouping)
     {
         TVector<TRequestInBuffer<TWriteBufferRequestData>> requests {

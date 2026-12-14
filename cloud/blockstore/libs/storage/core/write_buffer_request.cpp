@@ -25,6 +25,31 @@ ui32 CalculateRequestCount(
 
 }   // namespace
 
+TVector<TBlockRange32> GetZeroBlockRanges(TConstArrayRef<TRequest> requests)
+{
+    TVector<TBlockRange32> ranges(Reserve(requests.size()));
+    for (const auto& request: requests) {
+        ranges.push_back(request.Data.Range);
+    }
+    if (ranges.empty()) {
+        return ranges;
+    }
+
+    Sort(
+        ranges,
+        [](const auto& lhs, const auto& rhs) { return lhs.Start < rhs.Start; });
+    auto* merged = ranges.begin();
+    for (auto* it = ranges.begin() + 1; it != ranges.end(); ++it) {
+        if (merged->Overlaps(*it)) {
+            *merged = merged->Union(*it);
+        } else {
+            *++merged = *it;
+        }
+    }
+    ranges.erase(merged + 1, ranges.end());
+    return ranges;
+}
+
 TRequestGrouping GroupRequests(
     TVector<TRequest>& requests,
     ui32 totalWeight,

@@ -1,10 +1,13 @@
 #pragma once
 
 #include "public.h"
+
 #include "request_buffer.h"
 #include "request_info.h"
 
 #include <cloud/blockstore/libs/common/block_range.h>
+
+#include <util/generic/array_ref.h>
 
 namespace NCloud::NBlockStore::NStorage {
 
@@ -43,6 +46,10 @@ struct TRequestGrouping
 };
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// Merge overlapping zero ranges to avoid duplicate blocks in a fresh blob.
+TVector<TBlockRange32> GetZeroBlockRanges(
+    TConstArrayRef<TRequestInBuffer<TWriteBufferRequestData>> requests);
 
 TRequestGrouping GroupRequests(
     TVector<TRequestInBuffer<TWriteBufferRequestData>>& requests,

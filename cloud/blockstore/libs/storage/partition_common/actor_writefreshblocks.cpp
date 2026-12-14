@@ -18,20 +18,20 @@ LWTRACE_USING(BLOCKSTORE_STORAGE_PROVIDER);
 ////////////////////////////////////////////////////////////////////////////////
 
 TWriteFreshBlocksActor::TWriteFreshBlocksActor(
-        const NActors::TActorId& owner,
-        const NActors::TActorId& actorToAddFreshBlocks,
-        ui64 commitId,
-        TInstant timestamp,
-        ui32 channel,
-        ui32 blockCount,
-        TVector<TRequest> requests,
-        TVector<TBlockRange32> blockRanges,
-        TVector<IWriteBlocksHandlerPtr> writeHandlers,
-        IBlockDigestGeneratorPtr blockDigestGenerator,
-        bool waitForAddFreshBlocksResponseBeforeResponse,
-        ui64 tabletId,
-        TVolumeLabelsConstPtr volumeLabels,
-        TPartitionThreadSafeStatePtr sharedState)
+    const NActors::TActorId& owner,
+    const NActors::TActorId& actorToAddFreshBlocks,
+    ui64 commitId,
+    TInstant timestamp,
+    ui32 channel,
+    ui32 blockCount,
+    TVector<TRequest> requests,
+    TVector<TBlockRange32> blockRanges,
+    TVector<IWriteBlocksHandlerPtr> writeHandlers,
+    IBlockDigestGeneratorPtr blockDigestGenerator,
+    bool waitForAddFreshBlocksResponseBeforeResponse,
+    ui64 tabletId,
+    TVolumeLabelsConstPtr volumeLabels,
+    TPartitionThreadSafeStatePtr sharedState)
     : Owner(owner)
     , ActorToAddFreshBlocks(actorToAddFreshBlocks)
     , CommitId(commitId)
@@ -42,9 +42,10 @@ TWriteFreshBlocksActor::TWriteFreshBlocksActor(
     , BlockRanges(std::move(blockRanges))
     , WriteHandlers(std::move(writeHandlers))
     , BlockDigestGenerator(std::move(blockDigestGenerator))
-    , IsZeroRequest(
-          Requests.size() == 1 &&
-          Requests.front().RequestType == EFreshRequestType::ZeroBlocks)
+    , IsZeroRequest(AllOf(
+          Requests,
+          [](const auto& r)
+          { return r.RequestType == EFreshRequestType::ZeroBlocks; }))
     , WaitForAddFreshBlocksResponseBeforeResponse(
           waitForAddFreshBlocksResponseBeforeResponse)
     , TabletId(tabletId)
@@ -54,7 +55,8 @@ TWriteFreshBlocksActor::TWriteFreshBlocksActor(
     if (!IsZeroRequest) {
         const bool hasAnyZeroRequest = AnyOf(
             Requests,
-            [](auto r) { return r.RequestType == EFreshRequestType::ZeroBlocks; });
+            [](auto r)
+            { return r.RequestType == EFreshRequestType::ZeroBlocks; });
 
         STORAGE_VERIFY(
             !hasAnyZeroRequest && BlockRanges.size() == WriteHandlers.size(),
@@ -62,7 +64,7 @@ TWriteFreshBlocksActor::TWriteFreshBlocksActor(
             tabletId);
     } else {
         STORAGE_VERIFY(
-            WriteHandlers.empty() && BlockRanges.size() == 1,
+            WriteHandlers.empty(),
             TWellKnownEntityTypes::TABLET,
             tabletId);
     }
@@ -105,8 +107,7 @@ void TWriteFreshBlocksActor::Bootstrap(const NActors::TActorContext& ctx)
 NProto::TError TWriteFreshBlocksActor::BuildBlobContentAndComputeDigest()
 {
     if (IsZeroRequest) {
-        BlobContent =
-            BuildZeroFreshBlocksBlobContent(BlockRanges.front(), Timestamp);
+        BlobContent = BuildZeroFreshBlocksBlobContent(BlockRanges, Timestamp);
         BlobSize = BlobContent.size();
 
         return {};
