@@ -135,8 +135,11 @@ private:
 
     void ZeroFreshBlocks(
         const NActors::TActorContext& ctx,
-        TRequestInfoPtr requestInfo,
-        TBlockRange32 writeRange);
+        TRequestInBuffer<TWriteBufferRequestData> requestInBuffer);
+
+    void ZeroFreshBlocks(
+        const NActors::TActorContext& ctx,
+        TArrayRef<TRequestInBuffer<TWriteBufferRequestData>> requestsInBuffer);
 
     void RebootOnCommitIdOverflow(
         const NActors::TActorContext& ctx,

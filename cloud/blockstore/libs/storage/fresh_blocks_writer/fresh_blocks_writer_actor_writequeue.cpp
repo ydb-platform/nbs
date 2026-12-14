@@ -1,6 +1,9 @@
 #include "fresh_blocks_writer_actor.h"
 
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
+#include <cloud/blockstore/libs/storage/partition_common/model/fresh_blob.h>
+
+#include <algorithm>
 
 namespace NCloud::NBlockStore::NStorage::NFreshBlocksWriter {
 
@@ -43,10 +46,36 @@ void TFreshBlocksWriterActor::HandleProcessWriteQueue(
         TWellKnownEntityTypes::TABLET,
         PartitionTabletID);
 
-    auto* batchStartIt = requests.begin();
-    ui64 currentBatchWeight = requests.begin()->Weight;
+    auto* writesBegin = std::stable_partition(
+        requests.begin(),
+        requests.end(),
+        [](const auto& request) { return !request.Data.Handler; });
+    if (writesBegin != requests.begin()) {
+        auto* zeroBatchStart = requests.begin();
+        TZeroFreshBlocksBlobSizeEstimator sizeEstimator;
+        for (auto* it = requests.begin(); it != writesBegin; ++it) {
+            sizeEstimator.AddBlockRange(it->Data.Range);
+            // Reserve the largest encoded timestamp: each batch obtains its
+            // timestamp later, when ZeroFreshBlocks starts the write.
+            if (it != zeroBatchStart &&
+                sizeEstimator.GetSize(TInstant::Max()) >= writeBlobThreshold)
+            {
+                ZeroFreshBlocks(ctx, MakeArrayRef(zeroBatchStart, it));
+                zeroBatchStart = it;
+                sizeEstimator = {};
+                sizeEstimator.AddBlockRange(it->Data.Range);
+            }
+        }
+        ZeroFreshBlocks(ctx, MakeArrayRef(zeroBatchStart, writesBegin));
+    }
+    if (writesBegin == requests.end()) {
+        return;
+    }
 
-    for (auto* it = requests.begin() + 1; it != requests.end(); ++it) {
+    auto* batchStartIt = writesBegin;
+    ui64 currentBatchWeight = writesBegin->Weight;
+
+    for (auto* it = writesBegin + 1; it != requests.end(); ++it) {
         if (currentBatchWeight + it->Weight >= maxBlocksInBlob) {
             WriteFreshBlocks(ctx, MakeArrayRef(batchStartIt, it));
 

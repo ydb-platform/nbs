@@ -992,6 +992,200 @@ Y_UNIT_TEST_SUITE(TFreshBlocksWriterTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldBatchZeroRequestsSeparatelyFromWrites)
+    {
+        for (const bool withWrites: {false, true}) {
+            auto config = DefaultConfig();
+            config.SetWriteBlobThresholdSSD(16_KB);
+            config.SetWriteRequestBatchingEnabled(true);
+            config.SetZeroRequestBatchingEnabled(true);
+
+            TMyTestEnv testEnv;
+            InitTestActorRuntime(testEnv, config);
+            auto& runtime = testEnv.GetRuntime();
+            auto partition = testEnv.GetPartitionClient();
+            partition.WaitReady();
+            auto fbwClient = testEnv.GetFreshBlocksWriterClient();
+            fbwClient.WaitReady();
+
+            constexpr ui32 requestCount = 10;
+            fbwClient.WriteBlocks(
+                TBlockRange32::WithLength(0, 2 * requestCount),
+                'x');
+            partition.Flush();
+
+            ui32 zeroBlobCount = 0;
+            ui32 writeBlobCount = 0;
+            runtime.SetObserverFunc(
+                [&](TAutoPtr<IEventHandle>& event)
+                {
+                    if (event->GetTypeRewrite() ==
+                        TEvPartitionCommonPrivate::EvAddFreshBlocksRequest)
+                    {
+                        const auto* msg =
+                            event->Get<TEvPartitionCommonPrivate::
+                                           TEvAddFreshBlocksRequest>();
+                        if (msg->WriteHandlers.empty()) {
+                            ++zeroBlobCount;
+                            UNIT_ASSERT_VALUES_EQUAL(
+                                requestCount,
+                                msg->BlockRanges.size());
+                        } else {
+                            ++writeBlobCount;
+                            UNIT_ASSERT_LT(msg->BlockRanges.size(), 4);
+                        }
+                    }
+                    return TTestActorRuntime::DefaultObserverFunc(event);
+                });
+
+            for (ui32 i = 0; i < requestCount; ++i) {
+                if (withWrites) {
+                    fbwClient.SendWriteBlocksRequest(2 * i + 1, 'a' + i);
+                }
+                fbwClient.SendZeroBlocksRequest(2 * i);
+            }
+            for (ui32 i = 0; i < requestCount; ++i) {
+                UNIT_ASSERT_C(
+                    SUCCEEDED(fbwClient.RecvZeroBlocksResponse()->GetStatus()),
+                    i);
+                if (withWrites) {
+                    UNIT_ASSERT_C(
+                        SUCCEEDED(
+                            fbwClient.RecvWriteBlocksResponse()->GetStatus()),
+                        i);
+                }
+            }
+            fbwClient.Drain();
+
+            UNIT_ASSERT_VALUES_EQUAL(1, zeroBlobCount);
+            UNIT_ASSERT_VALUES_EQUAL(withWrites ? 4 : 0, writeBlobCount);
+            for (ui32 i = 0; i < requestCount; ++i) {
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    TString(),
+                    GetBlockContent(fbwClient.ReadBlocks(2 * i)),
+                    i);
+                UNIT_ASSERT_VALUES_EQUAL_C(
+                    GetBlockContent(withWrites ? 'a' + i : 'x'),
+                    GetBlockContent(fbwClient.ReadBlocks(2 * i + 1)),
+                    i);
+            }
+        }
+    }
+
+    Y_UNIT_TEST(ShouldLimitSerializedZeroBlobSize)
+    {
+        constexpr ui32 requestCount = 1100;
+        auto config = DefaultConfig();
+        config.SetWriteBlobThresholdSSD(4_KB + 16);
+        config.SetZeroRequestBatchingEnabled(true);
+        config.SetFlushThresholdSSD(16_MB);
+
+        TMyTestEnv testEnv;
+        InitTestActorRuntime(testEnv, config, requestCount);
+        auto& runtime = testEnv.GetRuntime();
+        auto partition = testEnv.GetPartitionClient();
+        partition.WaitReady();
+        auto fbwClient = testEnv.GetFreshBlocksWriterClient();
+        fbwClient.WaitReady();
+
+        const auto range = TBlockRange32::WithLength(0, requestCount);
+        fbwClient.WriteBlocks(range, 'x');
+        partition.Flush();
+
+        ui32 zeroBlobCount = 0;
+        ui32 persistedRangeCount = 0;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                    TEvPartitionCommonPrivate::EvAddFreshBlocksRequest)
+                {
+                    using TRequest =
+                        TEvPartitionCommonPrivate::TEvAddFreshBlocksRequest;
+                    const auto* msg = event->Get<TRequest>();
+                    UNIT_ASSERT(msg->WriteHandlers.empty());
+                    UNIT_ASSERT_LT(
+                        msg->BlobSize,
+                        config.GetWriteBlobThresholdSSD());
+                    ++zeroBlobCount;
+                    persistedRangeCount += msg->BlockRanges.size();
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        for (ui32 i = 0; i < requestCount; ++i) {
+            fbwClient.SendZeroBlocksRequest(i);
+        }
+        for (ui32 i = 0; i < requestCount; ++i) {
+            const auto response = fbwClient.RecvZeroBlocksResponse();
+            UNIT_ASSERT_C(
+                SUCCEEDED(response->GetStatus()),
+                response->GetErrorReason());
+        }
+        fbwClient.Drain();
+        UNIT_ASSERT_VALUES_EQUAL(2, zeroBlobCount);
+        UNIT_ASSERT_VALUES_EQUAL(requestCount, persistedRangeCount);
+        UNIT_ASSERT_VALUES_EQUAL(
+            TString(),
+            GetBlocksContent(fbwClient.ReadBlocks(range)));
+
+        partition.RebootTablet();
+        partition.WaitReady();
+        auto recoveredClient = testEnv.GetFreshBlocksWriterClient();
+        recoveredClient.WaitReady();
+        UNIT_ASSERT_VALUES_EQUAL(
+            TString(),
+            GetBlocksContent(recoveredClient.ReadBlocks(range)));
+    }
+
+    Y_UNIT_TEST(ShouldRecoverOverlappingZeroRequestsOnReboot)
+    {
+        auto config = DefaultConfig();
+        config.SetZeroRequestBatchingEnabled(true);
+        TMyTestEnv testEnv;
+        InitTestActorRuntime(testEnv, config);
+        auto partition = testEnv.GetPartitionClient();
+        partition.WaitReady();
+        auto client = testEnv.GetFreshBlocksWriterClient();
+        client.WaitReady();
+
+        const auto writtenRange = TBlockRange32::WithLength(0, 12);
+        client.WriteBlocks(writtenRange, 'x');
+        partition.Flush();
+        const TVector<TBlockRange32> ranges = {
+            TBlockRange32::WithLength(1, 2),
+            TBlockRange32::MakeOneBlock(5),
+            TBlockRange32::WithLength(8, 3),
+            TBlockRange32::WithLength(2, 4)};
+        for (const auto& range: ranges) {
+            client.SendZeroBlocksRequest(range);
+        }
+        for (size_t i = 0; i < ranges.size(); ++i) {
+            const auto response = client.RecvZeroBlocksResponse();
+            UNIT_ASSERT_C(
+                SUCCEEDED(response->GetStatus()),
+                response->GetErrorReason());
+        }
+        client.Drain();
+        const auto stats = partition.StatPartition()->Record.GetStats();
+        UNIT_ASSERT_VALUES_EQUAL(8, stats.GetFreshBlocksCount());
+        UNIT_ASSERT_VALUES_EQUAL(1, stats.GetFreshBlobsCount());
+        const TString expected = GetBlockContent('x') + GetBlocksContent(0, 5) +
+                                 GetBlocksContent('x', 2) +
+                                 GetBlocksContent(0, 3) + GetBlockContent('x');
+        UNIT_ASSERT_VALUES_EQUAL(
+            expected,
+            GetBlocksContent(client.ReadBlocks(writtenRange)));
+
+        partition.RebootTablet();
+        partition.WaitReady();
+        auto recovered = testEnv.GetFreshBlocksWriterClient();
+        recovered.WaitReady();
+        UNIT_ASSERT_VALUES_EQUAL(
+            expected,
+            GetBlocksContent(recovered.ReadBlocks(writtenRange)));
+    }
+
     Y_UNIT_TEST(ShouldSupportFreshZeroRequests)
     {
         TMyTestEnv testEnv;
@@ -2317,7 +2511,140 @@ Y_UNIT_TEST_SUITE(TFreshBlocksWriterTest)
         UNIT_ASSERT(
             HasProtoFlag(response->GetError().GetFlags(), NProto::EF_SILENT));
 
+        fbwClient.SendZeroBlocksRequest(1);
+        const auto zeroResponse = fbwClient.RecvZeroBlocksResponse();
+        UNIT_ASSERT_VALUES_EQUAL_C(
+            E_REJECTED,
+            zeroResponse->GetStatus(),
+            zeroResponse->GetErrorReason());
+
         fbwClient.Drain();
+    }
+
+    Y_UNIT_TEST(ShouldDrainQueuedZeroRequests)
+    {
+        for (const bool rejectRequests: {false, true}) {
+            auto config = DefaultConfig();
+            config.SetZeroRequestBatchingEnabled(true);
+            config.SetFreshLogicalBlocksByteCountHardLimit(
+                rejectRequests ? 4_KB : 0);
+
+            TMyTestEnv testEnv;
+            InitTestActorRuntime(testEnv, config);
+            auto& runtime = testEnv.GetRuntime();
+
+            TPartitionThreadSafeStatePtr sharedState;
+            auto observer = runtime.AddObserver<
+                TEvPartitionCommonPrivate::TEvGetFreshChannelsInfoResponse>(
+                [&](const auto& event)
+                { sharedState = event->Get()->SharedState; });
+
+            auto partition = testEnv.GetPartitionClient();
+            partition.WaitReady();
+            auto fbwClient = testEnv.GetFreshBlocksWriterClient();
+            fbwClient.WaitReady();
+            UNIT_ASSERT(sharedState);
+            if (rejectRequests) {
+                fbwClient.WriteBlocks(20, 'x');
+            }
+
+            bool holdQueue = true;
+            bool drainResponseObserved = false;
+            std::unique_ptr<IEventHandle> processQueue;
+            runtime.SetObserverFunc(
+                [&](TAutoPtr<IEventHandle>& event)
+                {
+                    if (holdQueue &&
+                        event->GetTypeRewrite() ==
+                            TEvPartitionPrivate::EvProcessWriteQueue)
+                    {
+                        holdQueue = false;
+                        processQueue.reset(event.Release());
+                        return TTestActorRuntime::EEventAction::DROP;
+                    }
+                    drainResponseObserved |= event->GetTypeRewrite() ==
+                                             TEvPartition::EvDrainResponse;
+                    return TTestActorRuntime::DefaultObserverFunc(event);
+                });
+
+            fbwClient.SendZeroBlocksRequest(0);
+            fbwClient.SendZeroBlocksRequest(1);
+            fbwClient.SendDrainRequest();
+            runtime.DispatchEvents({}, 10ms);
+            UNIT_ASSERT(processQueue);
+            UNIT_ASSERT(!drainResponseObserved);
+            UNIT_ASSERT_VALUES_EQUAL(
+                2,
+                sharedState->WriteAndZeroRequestsInProgress.load());
+
+            runtime.SendAsync(processQueue.release());
+            for (ui32 i = 0; i < 2; ++i) {
+                const auto response = fbwClient.RecvZeroBlocksResponse();
+                UNIT_ASSERT_VALUES_EQUAL(
+                    rejectRequests ? E_REJECTED : S_OK,
+                    response->GetStatus());
+            }
+            const auto response = fbwClient.RecvDrainResponse();
+            UNIT_ASSERT_C(
+                SUCCEEDED(response->GetStatus()),
+                response->GetErrorReason());
+            UNIT_ASSERT_VALUES_EQUAL(
+                0,
+                sharedState->WriteAndZeroRequestsInProgress.load());
+            sharedState->PartCounters.Access(
+                [&](const auto& counters)
+                {
+                    const auto& zeros = counters->RequestCounters.ZeroBlocks;
+                    const ui64 expectedCount = rejectRequests ? 0 : 2;
+                    UNIT_ASSERT_VALUES_EQUAL(expectedCount, zeros.Count);
+                    ui64 histogramCount = 0;
+                    for (const auto count: zeros.Total.Buckets) {
+                        histogramCount += count;
+                    }
+                    UNIT_ASSERT_VALUES_EQUAL(expectedCount, histogramCount);
+                });
+        }
+    }
+
+    Y_UNIT_TEST(ShouldCancelQueuedZeroRequestsOnShutdown)
+    {
+        auto config = DefaultConfig();
+        config.SetZeroRequestBatchingEnabled(true);
+
+        TMyTestEnv testEnv;
+        InitTestActorRuntime(testEnv, config);
+        auto& runtime = testEnv.GetRuntime();
+        auto partition = testEnv.GetPartitionClient();
+        partition.WaitReady();
+        auto fbwClient = testEnv.GetFreshBlocksWriterClient();
+        fbwClient.WaitReady();
+
+        std::unique_ptr<IEventHandle> processQueue;
+        runtime.SetObserverFunc(
+            [&](TAutoPtr<IEventHandle>& event)
+            {
+                if (event->GetTypeRewrite() ==
+                    TEvPartitionPrivate::EvProcessWriteQueue)
+                {
+                    processQueue.reset(event.Release());
+                    return TTestActorRuntime::EEventAction::DROP;
+                }
+                return TTestActorRuntime::DefaultObserverFunc(event);
+            });
+
+        fbwClient.SendZeroBlocksRequest(0);
+        fbwClient.SendZeroBlocksRequest(1);
+        runtime.DispatchEvents({}, 10ms);
+        UNIT_ASSERT(processQueue);
+
+        fbwClient.Send(std::make_unique<TEvents::TEvPoisonPill>());
+        for (ui32 i = 0; i < 2; ++i) {
+            const auto response = fbwClient.RecvZeroBlocksResponse();
+            UNIT_ASSERT_VALUES_EQUAL(E_REJECTED, response->GetStatus());
+            UNIT_ASSERT_STRING_CONTAINS(
+                response->GetErrorReason(),
+                "shutting down");
+        }
     }
 
     Y_UNIT_TEST(ShouldDrainWhenHasZeroBlocksRequestsInProgress)
