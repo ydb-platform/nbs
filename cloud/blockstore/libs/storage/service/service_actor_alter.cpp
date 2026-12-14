@@ -285,10 +285,6 @@ NProto::TError TAlterVolumeActor::ValidateSsdDirectMirror3Of5GroupVolumeResize(
         return MakeError(E_ARGUMENT, "Cannot decrease volume size");
     }
 
-    if (NewBlocksCount == oldBlocksCount) {
-        return MakeError(S_ALREADY);
-    }
-
     return {};
 }
 
@@ -418,106 +414,106 @@ void TAlterVolumeActor::HandleDescribeVolumeResponse(
         ConfigVersion = oldVolumeConfig.GetVersion();
     }
 
-    if (NewBlocksCount || SetupChannelsRequested) {
-        const auto mediaKind = static_cast<NCloud::NProto::EStorageMediaKind>(
-            oldVolumeConfig.GetStorageMediaKind());
-        const bool isDirectVolume =
-            IsSsdDirectMirror3Of5GroupMediaKind(mediaKind);
-        TVolumeParams volumeParams;
-        NProto::TError validationError;
+    const bool isDirectVolume = IsSsdDirectMirror3Of5GroupMediaKind(
+        static_cast<NCloud::NProto::EStorageMediaKind>(
+            oldVolumeConfig.GetStorageMediaKind()));
 
-        if (isDirectVolume) {
-            validationError =
-                ValidateSsdDirectMirror3Of5GroupVolumeResize(oldVolumeConfig);
-        } else {
-            ui32 oldBlocksCount = 0;
-            for (const auto& partition: oldVolumeConfig.GetPartitions()) {
-                oldBlocksCount += partition.GetBlockCount();
-                Y_ABORT_UNLESS(
-                    oldVolumeConfig.GetPartitions(0).GetBlockCount() ==
-                    partition.GetBlockCount());
-            }
-
-            volumeParams = BuildVolumeParams(oldVolumeConfig, oldBlocksCount);
-            if (NewBlocksCount) {
-                validationError =
-                    ValidateVolumeResize(volumeParams, oldBlocksCount);
-            }
-        }
-
-        if (FAILED(validationError.GetCode())) {
-            Error = std::move(validationError);
+    if (isDirectVolume && (NewBlocksCount || SetupChannelsRequested)) {
+        auto error =
+            ValidateSsdDirectMirror3Of5GroupVolumeResize(oldVolumeConfig);
+        if (HasError(error)) {
+            Error = std::move(error);
             ReplyAndDie(ctx);
             return;
         }
 
-        bool volumeConfigChanged;
-        if (isDirectVolume) {
-            volumeConfigChanged = validationError.GetCode() != S_ALREADY;
-            if (volumeConfigChanged) {
-                VolumeConfig.AddPartitions()->SetBlockCount(NewBlocksCount);
-            }
-        } else {
-            Y_ABORT_UNLESS(
-                VolumeConfig.GetCloudId().empty() &&
-                VolumeConfig.GetFolderId().empty() &&
-                VolumeConfig.GetProjectId().empty());
-
-            VolumeConfig.SetCloudId(oldVolumeConfig.GetCloudId());
-            VolumeConfig.SetFolderId(oldVolumeConfig.GetFolderId());
-            VolumeConfig.SetProjectId(oldVolumeConfig.GetProjectId());
-
-            if (SetupChannelsRequested) {
-                VolumeConfig.SetPoolKindChangeAllowed(true);
-            } else if (oldVolumeConfig.HasIsPartitionsPoolKindSetManually()) {
-                if (!oldVolumeConfig.GetIsPartitionsPoolKindSetManually()) {
-                    VolumeConfig.SetPoolKindChangeAllowed(true);
-                } else {
-                    VolumeConfig.SetIsPartitionsPoolKindSetManually(true);
-                }
-            }
-
-            if (oldVolumeConfig.GetIsPartitionsPoolKindSetManually()) {
-                for (ui32 i = 0;
-                     i < oldVolumeConfig.ExplicitChannelProfilesSize();
-                     ++i)
-                {
-                    while (i >= VolumeConfig.ExplicitChannelProfilesSize()) {
-                        VolumeConfig.AddExplicitChannelProfiles();
-                    }
-                    auto* existingProfile =
-                        VolumeConfig.MutableExplicitChannelProfiles(i);
-                    const auto& oldProfile =
-                        oldVolumeConfig.GetExplicitChannelProfiles(i);
-                    existingProfile->SetPoolKind(oldProfile.GetPoolKind());
-                }
-            }
-
-            ResizeVolume(
-                *Config,
-                volumeParams,
-                Flags,
-                PerformanceProfile,
-                VolumeConfig);
-
-            volumeConfigChanged =
-                !NewBlocksCount ||
-                SetMissingParams(volumeParams, oldVolumeConfig, VolumeConfig) ||
-                !CompareVolumeConfigs(oldVolumeConfig, VolumeConfig);
-        }
-
-        if (!volumeConfigChanged) {
+        if (NewBlocksCount == oldVolumeConfig.GetPartitions(0).GetBlockCount())
+        {
             LOG_DEBUG(
                 ctx,
                 TBlockStoreComponents::SERVICE,
-                "Volume %s already has the required settings, requested "
-                "size=%lu",
+                "Volume %s already has the required settings, size=%lu",
                 DiskId.Quote().c_str(),
                 NewBlocksCount);
 
             Error = MakeError(
                 S_ALREADY,
                 "Volume already has the required settings");
+            WaitReady(ctx);
+            return;
+        }
+
+        VolumeConfig.AddPartitions()->SetBlockCount(NewBlocksCount);
+    } else if (NewBlocksCount || SetupChannelsRequested) {
+        ui32 oldBlocksCount = 0;
+        for (const auto& partition: oldVolumeConfig.GetPartitions()) {
+            oldBlocksCount += partition.GetBlockCount();
+            Y_ABORT_UNLESS(oldVolumeConfig.GetPartitions(0).GetBlockCount()
+                    == partition.GetBlockCount());
+        }
+
+        auto volumeParams = BuildVolumeParams(oldVolumeConfig, oldBlocksCount);
+
+        if (NewBlocksCount) {
+            auto error = ValidateVolumeResize(volumeParams, oldBlocksCount);
+            if (HasError(error)) {
+                Error = std::move(error);
+                ReplyAndDie(ctx);
+                return;
+            }
+        }
+
+        Y_ABORT_UNLESS(
+            VolumeConfig.GetCloudId().empty() &&
+            VolumeConfig.GetFolderId().empty() &&
+            VolumeConfig.GetProjectId().empty());
+
+        VolumeConfig.SetCloudId(oldVolumeConfig.GetCloudId());
+        VolumeConfig.SetFolderId(oldVolumeConfig.GetFolderId());
+        VolumeConfig.SetProjectId(oldVolumeConfig.GetProjectId());
+
+        if (SetupChannelsRequested) {
+            VolumeConfig.SetPoolKindChangeAllowed(true);
+        } else if (oldVolumeConfig.HasIsPartitionsPoolKindSetManually()) {
+            if (!oldVolumeConfig.GetIsPartitionsPoolKindSetManually()) {
+                VolumeConfig.SetPoolKindChangeAllowed(true);
+            } else {
+                VolumeConfig.SetIsPartitionsPoolKindSetManually(true);
+            }
+        }
+
+        if (oldVolumeConfig.GetIsPartitionsPoolKindSetManually()) {
+            for (ui32 i = 0; i < oldVolumeConfig.ExplicitChannelProfilesSize(); ++i) {
+                while (i >= VolumeConfig.ExplicitChannelProfilesSize()) {
+                    VolumeConfig.AddExplicitChannelProfiles();
+                }
+                auto* existingProfile = VolumeConfig.MutableExplicitChannelProfiles(i);
+                const auto& oldProfile =
+                    oldVolumeConfig.GetExplicitChannelProfiles(i);
+                existingProfile->SetPoolKind(oldProfile.GetPoolKind());
+            }
+        }
+
+        ResizeVolume(
+            *Config,
+            volumeParams,
+            Flags,
+            PerformanceProfile,
+            VolumeConfig
+        );
+
+        if (
+                NewBlocksCount
+                && !SetMissingParams(volumeParams, oldVolumeConfig, VolumeConfig)
+                && CompareVolumeConfigs(oldVolumeConfig, VolumeConfig)
+           )
+        {
+            LOG_DEBUG(ctx, TBlockStoreComponents::SERVICE,
+                "Volume %s already has the required settings, size=%lu",
+                DiskId.Quote().c_str(),
+                volumeParams.GetBlocksCount());
+
+            Error = MakeError(S_ALREADY, "Volume already has the required settings");
             WaitReady(ctx);
             return;
         }
