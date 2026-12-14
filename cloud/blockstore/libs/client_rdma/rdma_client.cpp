@@ -231,6 +231,16 @@ public:
 
         auto& responseMsg = static_cast<NProto::TReadBlocksResponse&>(
             *response.Proto);
+
+        if (CallContext->LWOrbit.HasShuttles()) {
+            TraceSerializer->HandleTraceInfo(
+                responseMsg.GetHeaders().GetTrace(),
+                CallContext->LWOrbit,
+                StartTime,
+                GetCycleCount());
+            responseMsg.MutableHeaders()->ClearTrace();
+        }
+
         TResponse localResponse;
         localResponse.CopyFrom(responseMsg);
 
@@ -241,15 +251,6 @@ public:
                 SetResponse(std::move(localResponse));
                 return;
             }
-        }
-
-        if (CallContext->LWOrbit.HasShuttles()) {
-            TraceSerializer->HandleTraceInfo(
-                responseMsg.GetHeaders().GetTrace(),
-                CallContext->LWOrbit,
-                StartTime,
-                GetCycleCount());
-            responseMsg.MutableHeaders()->ClearTrace();
         }
 
         ProcessThrottleTime(CallContext, localResponse);
@@ -294,7 +295,7 @@ private:
             dst);
 
         STORAGE_VERIFY(
-            bytesRead == dstSize,
+            bytesRead == srcSize,
             TWellKnownEntityTypes::DISK,
             GetDiskId(Request->GetDiskId()));
 
