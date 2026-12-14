@@ -17,6 +17,7 @@ SET(RECIPE_ARGS
 
 IF (OPENSOURCE)
     SET_APPEND(RECIPE_ARGS --enable-external-data-channel)
+    SET_APPEND(RECIPE_ARGS --use-ic-rdma)
 ENDIF()
 
 IF (VHOST_RESTART_FLAG_ON_DEMAND)

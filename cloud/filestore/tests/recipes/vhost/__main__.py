@@ -54,6 +54,7 @@ def start(argv):
     parser.add_argument("--trace-sampling-rate", action="store", default=None, type=int)
     parser.add_argument("--bs-failure-probability", action="store", default=None, type=float)
     parser.add_argument("--rdma-config", action="store", default=None)
+    parser.add_argument("--use-ic-rdma", action="store_true", default=False)
 
     args = parser.parse_args(argv)
 
@@ -183,6 +184,7 @@ def start(argv):
         bs_failure_probability=args.bs_failure_probability,
         enable_external_data_channel=args.enable_external_data_channel,
         rdma_config=rdma_config,
+        use_ic_rdma=args.use_ic_rdma,
     )
     if service_type != "kikimr":
         vhost_configurator.generate_configs()
