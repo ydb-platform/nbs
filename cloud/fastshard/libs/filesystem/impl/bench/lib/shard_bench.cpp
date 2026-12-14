@@ -193,6 +193,17 @@ void RunInflight(
 }
 
 //
+// Initializes session params.
+//
+
+template <typename TRequest>
+void SetSession(TRequest& request)
+{
+    request.MutableHeaders()->SetClientId("bench-client");
+    request.MutableHeaders()->SetSessionId("bench-session");
+}
+
+//
 // Tears down the shard at the end of a scenario run. A leaked shard keeps
 // its cleanup fiber suspended, and the fiber scheduler aborts at exit.
 //
@@ -206,10 +217,18 @@ public:
     explicit TShardHolder(const TShardFactory& factory)
         : Shard(factory())
     {
-        const auto error = Shard->Init().GetValueSync();
+        auto error = Shard->Init().GetValueSync();
         Y_ABORT_UNLESS(
             !HasError(error),
             "shard init failed: %s",
+            FormatError(error).c_str());
+
+        NFileStore::NProto::TCreateSessionInternalRequest request;
+        SetSession(request);
+        error = Shard->CreateSessionInternal(request).GetValueSync().GetError();
+        Y_ABORT_UNLESS(
+            !HasError(error),
+            "session creation failed: %s",
             FormatError(error).c_str());
     }
 
@@ -307,6 +326,7 @@ void DataBench(
     handles.reserve(PrecreatedNodeCount);
     for (ui32 i = 0; i < PrecreatedNodeCount; ++i) {
         TCreateHandleRequest request;
+        SetSession(request);
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName("node-" + ToString(i));
         request.SetMode(0644);
@@ -465,6 +485,7 @@ void CreateDestroyHandleBench(
         {
             if (step % 2 == 0) {
                 TCreateHandleRequest request;
+                SetSession(request);
                 request.SetNodeId(NFileSystem::RootNodeId);
                 request.SetName(GetFileName(slot));
                 request.SetFlags(OpenFlags);
