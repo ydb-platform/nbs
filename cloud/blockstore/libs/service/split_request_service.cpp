@@ -21,8 +21,10 @@ using namespace NThreading;
 
 namespace NCloud::NBlockStore {
 
-void TParallelRequestLatency::AddPart(TDuration start, TDuration finish,
-                                      std::optional<TDuration> throttleDelay)
+void TParallelRequestLatency::AddPart(
+    TDuration start,
+    TDuration finish,
+    std::optional<TDuration> throttleDelay)
 {
     if (!throttleDelay || finish < start || *throttleDelay > finish - start) {
         Complete = false;

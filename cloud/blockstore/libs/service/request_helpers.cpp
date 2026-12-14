@@ -4,8 +4,12 @@ namespace NCloud::NBlockStore {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TRequestInfo::TRequestInfo(EBlockStoreRequest request, ui64 requestId,
-                           TString diskId, TString clientId, TString instanceId)
+TRequestInfo::TRequestInfo(
+        EBlockStoreRequest request,
+        ui64 requestId,
+        TString diskId,
+        TString clientId,
+        TString instanceId)
     : Request(request)
     , RequestId(requestId)
     , DiskId(std::move(diskId))
@@ -36,9 +40,10 @@ IOutputStream& operator<<(IOutputStream& out, const TRequestInfo& info)
     return out;
 }
 
-void ConsumeRemoteThrottlerInfo(TCallContext& callContext,
-                                NProto::TResponseHeaders& headers,
-                                bool parallelSplitPart)
+void ConsumeRemoteThrottlerInfo(
+    TCallContext& callContext,
+    NProto::TResponseHeaders& headers,
+    bool parallelSplitPart)
 {
     auto& throttler = *headers.MutableThrottler();
     const ui64 delay = throttler.GetDelay();
@@ -47,14 +52,16 @@ void ConsumeRemoteThrottlerInfo(TCallContext& callContext,
             headers.SetSplitPostponedUs(headers.GetSplitPostponedUs() + delay);
         }
     } else {
-        callContext.AddTime(EProcessingStage::Postponed,
-                            TDuration::MicroSeconds(delay));
+        callContext.AddTime(
+            EProcessingStage::Postponed,
+            TDuration::MicroSeconds(delay));
     }
     throttler.SetDelay(0);
     callContext.SetPossiblePostponeDuration(TDuration::Zero());
 
-    callContext.AddTime(EProcessingStage::Shaping,
-                        TDuration::MicroSeconds(throttler.GetShapingDelay()));
+    callContext.AddTime(
+        EProcessingStage::Shaping,
+        TDuration::MicroSeconds(throttler.GetShapingDelay()));
     throttler.SetShapingDelay(0);
 }
 

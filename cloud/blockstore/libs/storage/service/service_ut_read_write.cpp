@@ -704,9 +704,11 @@ Y_UNIT_TEST_SUITE(TServiceReadWriteZeroBlocksTest)
             service.SendRequest(MakeStorageServiceId(), std::move(part));
             auto response = service.RecvReadBlocksResponse();
             UNIT_ASSERT_VALUES_EQUAL(
-                1'000'000, response->Record.GetHeaders().GetSplitPostponedUs());
+                1'000'000,
+                response->Record.GetHeaders().GetSplitPostponedUs());
             UNIT_ASSERT_VALUES_EQUAL(
-                TDuration::Zero(), context->Time(EProcessingStage::Postponed));
+                TDuration::Zero(),
+                context->Time(EProcessingStage::Postponed));
         }
 
         {

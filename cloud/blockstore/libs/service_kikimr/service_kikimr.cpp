@@ -111,8 +111,10 @@ public:
             error.SetCode(E_REJECTED);
 
             try {
-                ConsumeVolumeLatencyTiming<T>(ConsumeLatencyTiming,
-                                              *CallContext, response);
+                ConsumeVolumeLatencyTiming<T>(
+                    ConsumeLatencyTiming,
+                    *CallContext,
+                    response);
                 Response.SetValue(std::move(response));
             } catch (...) {
                 // no way to log error message
@@ -158,8 +160,10 @@ private:
 
     void CompleteRequest(const TActorContext& ctx, TResponseProto&& response)
     {
-        ConsumeVolumeLatencyTiming<T>(ConsumeLatencyTiming, *CallContext,
-                                      response);
+        ConsumeVolumeLatencyTiming<T>(
+            ConsumeLatencyTiming,
+            *CallContext,
+            response);
         try {
             Response.SetValue(std::move(response));
         } catch (...) {

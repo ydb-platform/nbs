@@ -226,10 +226,12 @@ private:
                 callContext->Postpone(cycles);
                 callContext->SetPostponeTs(now);
             }
-            PostponedRequests.push_back(
-                {requestInfo, std::move(callContext), std::move(ev),
-                 requestInfo.Parallel ? now : TInstant::Zero(),
-                 requestInfo.Parallel ? cycles : 0});
+            PostponedRequests.push_back({
+                requestInfo,
+                std::move(callContext),
+                std::move(ev),
+                requestInfo.Parallel ? now : TInstant::Zero(),
+                requestInfo.Parallel ? cycles : 0});
         }
     }
 };

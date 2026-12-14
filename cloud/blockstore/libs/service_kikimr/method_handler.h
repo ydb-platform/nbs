@@ -32,8 +32,9 @@ namespace NCloud::NBlockStore::NServer {
 // context for the existing statistics and traces. A plain request consumes the
 // volume timing here, once, even when the volume lives on another node.
 template <typename T>
-bool RequestVolumeLatencyTiming(const TCallContext& callContext,
-                                typename T::TRequestProto& request)
+bool RequestVolumeLatencyTiming(
+    const TCallContext& callContext,
+    typename T::TRequestProto& request)
 {
     if constexpr (IsReadRequest(T::Request) || IsWriteRequest(T::Request)) {
         if (callContext.IsLatencyTimingEnabled()) {
@@ -50,8 +51,10 @@ bool RequestVolumeLatencyTiming(const TCallContext& callContext,
 }
 
 template <typename T>
-void ConsumeVolumeLatencyTiming(bool consume, TCallContext& callContext,
-                                typename T::TResponseProto& response)
+void ConsumeVolumeLatencyTiming(
+    bool consume,
+    TCallContext& callContext,
+    typename T::TResponseProto& response)
 {
     if constexpr (IsReadRequest(T::Request) || IsWriteRequest(T::Request)) {
         if (consume) {
@@ -334,8 +337,10 @@ private:
         TResponseProto&& response)
     {
         try {
-            ConsumeVolumeLatencyTiming<T>(state.ConsumeLatencyTiming,
-                                          *state.CallContext, response);
+            ConsumeVolumeLatencyTiming<T>(
+                state.ConsumeLatencyTiming,
+                *state.CallContext,
+                response);
             state.Response.SetValue(std::move(response));
         } catch (...) {
             LOG_ERROR_S(
@@ -356,8 +361,10 @@ private:
         response.MutableError()->SetCode(E_REJECTED);
 
         try {
-            ConsumeVolumeLatencyTiming<T>(state.ConsumeLatencyTiming,
-                                          *state.CallContext, response);
+            ConsumeVolumeLatencyTiming<T>(
+                state.ConsumeLatencyTiming,
+                *state.CallContext,
+                response);
             state.Response.SetValue(std::move(response));
         } catch (...) {
             STORAGE_ERROR(

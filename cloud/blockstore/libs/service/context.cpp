@@ -46,8 +46,10 @@ void TCallContext::AddLatencyThrottleDelay(TDuration delay)
             delay.MicroSeconds() > static_cast<ui64>(Max<i64>() - us)
                 ? LatencyTimingIncomplete
                 : us + static_cast<i64>(delay.MicroSeconds());
-        if (LatencyThrottleUs.compare_exchange_weak(us, next,
-                                                    std::memory_order_relaxed))
+        if (LatencyThrottleUs.compare_exchange_weak(
+            us,
+            next,
+            std::memory_order_relaxed))
         {
             return;
         }
@@ -57,8 +59,9 @@ void TCallContext::AddLatencyThrottleDelay(TDuration delay)
 void TCallContext::MarkLatencyTimingIncomplete()
 {
     if (LatencyTimingRequested.load(std::memory_order_relaxed)) {
-        LatencyThrottleUs.store(LatencyTimingIncomplete,
-                                std::memory_order_relaxed);
+        LatencyThrottleUs.store(
+            LatencyTimingIncomplete,
+            std::memory_order_relaxed);
     }
 }
 

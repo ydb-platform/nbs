@@ -19,8 +19,10 @@ private:
     bool Complete = true;
 
 public:
-    void AddPart(TDuration start, TDuration finish,
-                 std::optional<TDuration> throttleDelay);
+    void AddPart(
+        TDuration start,
+        TDuration finish,
+        std::optional<TDuration> throttleDelay);
 
     std::optional<TDuration> GetThrottleDelay() const;
 };

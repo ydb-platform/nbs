@@ -360,8 +360,9 @@ Y_UNIT_TEST_SUITE(TSplitRequestServiceTest)
         ctx->EnableLatencyTiming();
         ctx->AddLatencyThrottleDelay(ms);
         ctx->AddLatencyThrottleDelay(ms);
-        UNIT_ASSERT_VALUES_EQUAL(ms * 2,
-                                 ctx->GetLatencyThrottleDelay().value());
+        UNIT_ASSERT_VALUES_EQUAL(
+            ms * 2,
+            ctx->GetLatencyThrottleDelay().value());
         ctx->MarkLatencyTimingIncomplete();
         ctx->EnableLatencyTiming();
         ctx->AddLatencyThrottleDelay(ms);
@@ -1044,7 +1045,9 @@ Y_UNIT_TEST_SUITE(TSplitRequestServiceTest)
         ctx->AddTime(EProcessingStage::Postponed, priorDelay);
         auto request = std::make_shared<NProto::TWriteBlocksRequest>();
         env.SetupRequest(
-            request, TBlockRange64::WithLength(StripeSize - 1, 2), "aabb");
+            request,
+            TBlockRange64::WithLength(StripeSize - 1, 2),
+            "aabb");
         auto future =
             env.SplitRequestService->WriteBlocks(ctx, std::move(request));
         UNIT_ASSERT_VALUES_EQUAL(2, storage->WriteBlocksPromises.size());
@@ -1064,7 +1067,8 @@ Y_UNIT_TEST_SUITE(TSplitRequestServiceTest)
         UNIT_ASSERT(!HasError(result));
         UNIT_ASSERT_VALUES_EQUAL(0, result.GetHeaders().GetSplitPostponedUs());
         UNIT_ASSERT_VALUES_EQUAL(
-            priorDelay + queueDelay, ctx->Time(EProcessingStage::Postponed));
+            priorDelay + queueDelay,
+            ctx->Time(EProcessingStage::Postponed));
         UNIT_ASSERT(!ctx->GetLatencyThrottleDelay());
     }
 
@@ -1083,8 +1087,9 @@ Y_UNIT_TEST_SUITE(TSplitRequestServiceTest)
                 UNIT_ASSERT(headers.GetLatencyTimingRequested());
                 UNIT_ASSERT(
                     headers.GetInternal().GetReturnVolumeLatencyTiming());
-                return TTestBlockStore::WriteBlocks(std::move(callContext),
-                                                    std::move(request));
+                return TTestBlockStore::WriteBlocks(
+                    std::move(callContext),
+                    std::move(request));
             }
         };
 
@@ -1102,7 +1107,9 @@ Y_UNIT_TEST_SUITE(TSplitRequestServiceTest)
 
             auto request = std::make_shared<NProto::TWriteBlocksRequest>();
             env.SetupRequest(
-                request, TBlockRange64::WithLength(StripeSize - 1, 2), "aabb");
+                request,
+                TBlockRange64::WithLength(StripeSize - 1, 2),
+                "aabb");
             auto future =
                 env.SplitRequestService->WriteBlocks(ctx, std::move(request));
             UNIT_ASSERT_VALUES_EQUAL(2, storage->WriteBlocksPromises.size());

@@ -25,8 +25,9 @@ using namespace NActors;
 class TSampleActorWithThrottler final: public TActor<TSampleActorWithThrottler>
 {
 public:
-    explicit TSampleActorWithThrottler(ui32 requestsToPostpone = 1,
-                                       TCallContextBasePtr sharedContext = {})
+    TSampleActorWithThrottler(
+            ui32 requestsToPostpone,
+            TCallContextBasePtr sharedContext)
         : TActor(&TThis::StateWork)
         , RequestsToPostpone(requestsToPostpone)
         , SharedContext(std::move(sharedContext))
@@ -176,7 +177,9 @@ Y_UNIT_TEST_SUITE(TTabletThrottlerTest)
         // drains the queue on shutdown. Only the splitter updates the parent.
         for (size_t i = 0; i < 3; ++i) {
             runtime.Send(TAutoPtr<IEventHandle>(new IEventHandle(
-                id, sender, new NActors::TEvents::TEvWakeup())));
+                id,
+                sender,
+                new NActors::TEvents::TEvWakeup())));
         }
         UNIT_ASSERT_VALUES_EQUAL(TInstant::Zero(), context->GetPostponeTs());
         UNIT_ASSERT_VALUES_EQUAL(
@@ -200,7 +203,7 @@ Y_UNIT_TEST_SUITE(TTabletThrottlerTest)
         TTabletThrottlerPolicyAlwaysPostpone policy;
 
         std::unique_ptr<TSampleActorWithThrottler> actor =
-            std::make_unique<TSampleActorWithThrottler>();
+            std::make_unique<TSampleActorWithThrottler>(1, nullptr);
         auto throttler = CreateTabletThrottler(*actor, logger, policy);
         actor->ResetThrottler(std::move(throttler));
 

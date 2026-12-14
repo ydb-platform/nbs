@@ -59,7 +59,7 @@ void StoreVolumeThrottleTiming(
     typename TMethod::TResponse& response,
     const TCallContext& callContext,
     TVolumeThrottleTiming timing,
-    TDuration shapingDelay = {})
+    TDuration shapingDelay)
 {
     if constexpr (IsReadOrWriteMethod<TMethod>) {
         if (timing.LatencyRequested) {
@@ -88,15 +88,22 @@ void StoreVolumeThrottleTiming(
 ////////////////////////////////////////////////////////////////////////////////
 
 template <typename TMethod>
-void RejectVolumeRequest(const TActorContext& ctx, NActors::TActorId caller,
-                         ui64 callerCookie, TCallContext& callContext,
-                         TVolumeThrottleTiming throttleTiming,
-                         NProto::TError error)
+void RejectVolumeRequest(
+    const TActorContext& ctx,
+    NActors::TActorId caller,
+    ui64 callerCookie,
+    TCallContext& callContext,
+    TVolumeThrottleTiming throttleTiming,
+    NProto::TError error)
 {
     auto response =
         std::make_unique<typename TMethod::TResponse>(std::move(error));
 
-    StoreVolumeThrottleTiming<TMethod>(*response, callContext, throttleTiming);
+    StoreVolumeThrottleTiming<TMethod>(
+        *response,
+        callContext,
+        throttleTiming,
+        TDuration::Zero());
 
     NCloud::Send(ctx, caller, std::move(response), callerCookie);
 }
@@ -212,10 +219,16 @@ typename TMethod::TRequest::TPtr TVolumeActor::WrapRequest(
     VolumeRequests.emplace(
         volumeRequestId,
         TVolumeRequest(
-            ev->Sender, ev->Cookie, std::move(originalContext),
-            forkTraces ? msg->CallContext : nullptr, traceTime, GetCycleCount(),
-            throttlingRequestInfo, GetVolumeThrottleTiming(*msg),
-            &RejectVolumeRequest<TMethod>, isMultipartitionWriteOrZero));
+            ev->Sender,
+            ev->Cookie,
+            std::move(originalContext),
+            forkTraces ? msg->CallContext : nullptr,
+            traceTime,
+            GetCycleCount(),
+            throttlingRequestInfo,
+            GetVolumeThrottleTiming(*msg),
+            &RejectVolumeRequest<TMethod>,
+            isMultipartitionWriteOrZero));
 
     if (isMultipartitionWriteOrZero) {
         ++MultipartitionWriteAndZeroRequestsInProgress;
@@ -593,7 +606,8 @@ void TVolumeActor::ReplyToDuplicateRequests(
                     *response,
                     *duplicateRequest.CallContext,
                     duplicateRequest.ReceiveTime,
-                    duplicateRequest.ThrottleTiming);
+                    duplicateRequest.ThrottleTiming,
+                    TDuration::Zero());
 
                 NCloud::Reply(ctx, *duplicateRequest.Event, std::move(response));
                 break;
@@ -605,7 +619,8 @@ void TVolumeActor::ReplyToDuplicateRequests(
                     *response,
                     *duplicateRequest.CallContext,
                     duplicateRequest.ReceiveTime,
-                    duplicateRequest.ThrottleTiming);
+                    duplicateRequest.ThrottleTiming,
+                    TDuration::Zero());
                 NCloud::Reply(ctx, *duplicateRequest.Event, std::move(response));
                 break;
             }
@@ -616,7 +631,8 @@ void TVolumeActor::ReplyToDuplicateRequests(
                     *response,
                     *duplicateRequest.CallContext,
                     duplicateRequest.ReceiveTime,
-                    duplicateRequest.ThrottleTiming);
+                    duplicateRequest.ThrottleTiming,
+                    TDuration::Zero());
                 NCloud::Reply(ctx, *duplicateRequest.Event, std::move(response));
                 break;
             }
@@ -714,7 +730,8 @@ void TVolumeActor::ForwardRequest(
             *response,
             *msg->CallContext,
             now,
-            GetVolumeThrottleTiming(*msg));
+            GetVolumeThrottleTiming(*msg),
+            TDuration::Zero());
 
         NCloud::Reply(ctx, *ev, std::move(response));
     };
@@ -1100,7 +1117,8 @@ void TVolumeActor::ForwardRequest(
                         {ev->Get()->CallContext,
                          static_cast<TEvService::EEvents>(
                              TMethod::TRequest::EventType),
-                         NActors::IEventHandlePtr(ev.Release()), now,
+                         NActors::IEventHandlePtr(ev.Release()),
+                         now,
                          GetVolumeThrottleTiming(*msg)});
                 ++DuplicateRequestCount;
 

@@ -148,8 +148,10 @@ class TVolumeActor final
     struct TVolumeRequest
     {
         using TCancelRoutine = void(
-            const NActors::TActorContext& ctx, NActors::TActorId caller,
-            ui64 callerCookie, TCallContext& callContext,
+            const NActors::TActorContext& ctx,
+            NActors::TActorId caller,
+            ui64 callerCookie,
+            TCallContext& callContext,
             TVolumeThrottleTiming throttleTiming,
             NProto::TError error);
 
@@ -165,12 +167,16 @@ class TVolumeActor final
         const bool IsMultipartitionWriteOrZero;
 
         TVolumeRequest(
-            const NActors::TActorId& caller, ui64 callerCookie,
-            TCallContextPtr callContext, TCallContextPtr forkedContext,
-            ui64 receiveTime, ui64 executionStartTime,
-            TThrottlingRequestInfo throttlingRequestInfo,
-            TVolumeThrottleTiming throttleTiming,
-            TCancelRoutine cancelRoutine, bool isMultipartitionWriteOrZero)
+                const NActors::TActorId& caller,
+                ui64 callerCookie,
+                TCallContextPtr callContext,
+                TCallContextPtr forkedContext,
+                ui64 receiveTime,
+                ui64 executionStartTime,
+                TThrottlingRequestInfo throttlingRequestInfo,
+                TVolumeThrottleTiming throttleTiming,
+                TCancelRoutine cancelRoutine,
+                bool isMultipartitionWriteOrZero)
             : Caller(caller)
             , CallerCookie(callerCookie)
             , CallContext(std::move(callContext))
@@ -187,8 +193,13 @@ class TVolumeActor final
             const NActors::TActorContext& ctx,
             NProto::TError error)
         {
-            CancelRoutine(ctx, Caller, CallerCookie, *CallContext,
-                          ThrottleTiming, std::move(error));
+            CancelRoutine(
+                ctx,
+                Caller,
+                CallerCookie,
+                *CallContext,
+                ThrottleTiming,
+                std::move(error));
         }
     };
 
@@ -1156,7 +1167,7 @@ private:
         TCallContext& callContext,
         ui64 startTime,
         TVolumeThrottleTiming throttleTiming,
-        TDuration shapingDelay = {});
+        TDuration shapingDelay);
 
     template <typename TMethod>
     typename TMethod::TRequest::TPtr WrapRequest(
