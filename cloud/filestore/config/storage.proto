@@ -1072,4 +1072,8 @@ message TStorageConfig
     // Queue requests that encounter a locked node reference until
     // the reference is unlocked.
     optional bool WaitForLockedNodeRefsEnabled = 576;
+
+    // The minimum fast shard count of a filesystem with fast shards,
+    // regardless of its size.
+    optional uint32 MinFastShardCount = 577;
 }

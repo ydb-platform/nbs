@@ -64,7 +64,8 @@ struct TEvServicePrivate
     {
         TMultiShardFileStoreConfig Config;
         NProtoPrivate::TGetFileSystemTopologyResponse Topology;
-        std::optional<NProtoPrivate::TFileSystemShardCreationState> ShardCreationState;
+        std::optional<NProtoPrivate::TFileSystemShardCreationState>
+            ShardCreationState;
     };
 
     struct TMultiShardCreateResponse
@@ -123,10 +124,18 @@ struct TEvServicePrivate
     {
     };
 
-    using TEvMultiShardDescribeResponse = TResponseEvent<TMultiShardDescribeResponse, EvMultiShardDescribeResponse>;
-    using TEvMultiShardAlterResponse = TResponseEvent<TEmpty, EvMultiShardAlterResponse>;
-    using TEvMultiShardCreateResponse = TResponseEvent<TMultiShardCreateResponse, EvMultiShardCreateResponse>;
-    using TEvMultiShardConfigureResponse = TResponseEvent<TEmpty, EvMultiShardConfigureResponse>;
+    using TEvMultiShardDescribeResponse = TResponseEvent<
+        TMultiShardDescribeResponse,
+        EvMultiShardDescribeResponse>;
+    using TEvMultiShardAlterResponse = TResponseEvent<
+        TEmpty,
+        EvMultiShardAlterResponse>;
+    using TEvMultiShardCreateResponse = TResponseEvent<
+        TMultiShardCreateResponse,
+        EvMultiShardCreateResponse>;
+    using TEvMultiShardConfigureResponse = TResponseEvent<
+        TEmpty,
+        EvMultiShardConfigureResponse>;
 };
 
 }   // namespace NCloud::NFileStore::NStorage
