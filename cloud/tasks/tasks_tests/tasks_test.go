@@ -2551,6 +2551,7 @@ func TestTasksShouldExecuteScheduledTaskOfDisabledType(t *testing.T) {
 	require.Equal(t, tasks_storage.TaskStatusReadyToRun, state.Status)
 	require.EqualValues(t, 0, state.GenerationID)
 
+	// Not refused: the task with this idempotency key is already scheduled.
 	actualID, err := scheduleDoublerTask(reqCtx, s.scheduler, 123)
 	require.NoError(t, err)
 	require.Equal(t, id, actualID)
