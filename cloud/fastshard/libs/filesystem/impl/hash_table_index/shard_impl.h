@@ -54,6 +54,10 @@ struct TComponentLayout
     ui64 SlotCount = 0;
 
     IComponent* Component = nullptr;
+
+    // Init reads the whole component into the page cache before the shard
+    // gets ready.
+    bool LoadUponInit = false;
 };
 
 silk::LogLevel LogLevel(const NProto::TError& e);
@@ -287,6 +291,8 @@ public:
     void TearDown();
 
     NProto::TError CheckFormat();
+
+    NProto::TError LoadComponents();
 
     NProto::TError Format();
 };
