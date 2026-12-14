@@ -1388,16 +1388,16 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
         TTestRegistryVisitor visitor;
         registry->Visit(TInstant::Zero(), visitor);
         visitor.ValidateExpectedCounters({
-            {label("FastShardUsedNodeCount"), 1},
-            {label("FastShardTotalNodeCount"), 2},
-            {label("FastShardUsedNameCount"), 3},
-            {label("FastShardTotalNameCount"), 4},
-            {label("FastShardUsedHandleCount"), 5},
-            {label("FastShardTotalHandleCount"), 6},
-            {label("FastShardUsedPageCount"), 7},
-            {label("FastShardTotalPageCount"), 8},
-            {label("FastShardTotalSessionCount"), 9},
-            {label("FastShardUsedSessionCount"), 10},
+            {label("FastShardUsedNodesCount"), 1},
+            {label("FastShardTotalNodesCount"), 2},
+            {label("FastShardUsedNamesCount"), 3},
+            {label("FastShardTotalNamesCount"), 4},
+            {label("FastShardUsedHandlesCount"), 5},
+            {label("FastShardTotalHandlesCount"), 6},
+            {label("FastShardUsedPagesCount"), 7},
+            {label("FastShardTotalPagesCount"), 8},
+            {label("FastShardTotalSessionsCount"), 9},
+            {label("FastShardUsedSessionsCount"), 10},
             {label("FastShardStatsCollectionErrors"), 0},
         });
 
@@ -1410,7 +1410,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
 
         registry->Visit(TInstant::Zero(), visitor);
         visitor.ValidateExpectedCounters({
-            {label("FastShardUsedNodeCount"), 11},
+            {label("FastShardUsedNodesCount"), 11},
         });
 
         //
@@ -1423,7 +1423,7 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_Adapter)
 
         registry->Visit(TInstant::Zero(), visitor);
         visitor.ValidateExpectedCounters({
-            {label("FastShardUsedNodeCount"), 11},
+            {label("FastShardUsedNodesCount"), 11},
             {label("FastShardStatsCollectionErrors"), 1},
         });
     }

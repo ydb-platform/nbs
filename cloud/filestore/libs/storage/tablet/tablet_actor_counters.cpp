@@ -1092,17 +1092,17 @@ void TIndexTabletActor::HandleFastShardStatsCollected(
     }
 
     const auto& stats = msg->Stats;
-    Store(Metrics->FastShardUsedNodeCount, stats.GetUsedNodeCount());
-    Store(Metrics->FastShardTotalNodeCount, stats.GetTotalNodeCount());
-    Store(Metrics->FastShardUsedNameCount, stats.GetUsedNameCount());
-    Store(Metrics->FastShardTotalNameCount, stats.GetTotalNameCount());
-    Store(Metrics->FastShardUsedHandleCount, stats.GetUsedHandleCount());
-    Store(Metrics->FastShardTotalHandleCount, stats.GetTotalHandleCount());
-    Store(Metrics->FastShardUsedPageCount, stats.GetUsedPageCount());
-    Store(Metrics->FastShardTotalPageCount, stats.GetTotalPageCount());
-    Store(Metrics->FastShardUsedSessionCount, stats.GetUsedSessionCount());
+    Store(Metrics->FastShardUsedNodesCount, stats.GetUsedNodeCount());
+    Store(Metrics->FastShardTotalNodesCount, stats.GetTotalNodeCount());
+    Store(Metrics->FastShardUsedNamesCount, stats.GetUsedNameCount());
+    Store(Metrics->FastShardTotalNamesCount, stats.GetTotalNameCount());
+    Store(Metrics->FastShardUsedHandlesCount, stats.GetUsedHandleCount());
+    Store(Metrics->FastShardTotalHandlesCount, stats.GetTotalHandleCount());
+    Store(Metrics->FastShardUsedPagesCount, stats.GetUsedPageCount());
+    Store(Metrics->FastShardTotalPagesCount, stats.GetTotalPageCount());
+    Store(Metrics->FastShardUsedSessionsCount, stats.GetUsedSessionCount());
     Store(
-        Metrics->FastShardTotalSessionCount,
+        Metrics->FastShardTotalSessionsCount,
         stats.GetTotalSessionCount());
 }
 

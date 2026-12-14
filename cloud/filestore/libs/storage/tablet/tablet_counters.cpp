@@ -200,34 +200,34 @@ void TTabletMetrics::Register(
 
     if (isFastShard) {
         REGISTER_AGGREGATABLE_SUM(
-            FastShardUsedNodeCount,
+            FastShardUsedNodesCount,
             EMetricType::MT_ABSOLUTE);
         REGISTER_AGGREGATABLE_SUM(
-            FastShardTotalNodeCount,
+            FastShardTotalNodesCount,
             EMetricType::MT_ABSOLUTE);
         REGISTER_AGGREGATABLE_SUM(
-            FastShardUsedNameCount,
+            FastShardUsedNamesCount,
             EMetricType::MT_ABSOLUTE);
         REGISTER_AGGREGATABLE_SUM(
-            FastShardTotalNameCount,
+            FastShardTotalNamesCount,
             EMetricType::MT_ABSOLUTE);
         REGISTER_AGGREGATABLE_SUM(
-            FastShardUsedHandleCount,
+            FastShardUsedHandlesCount,
             EMetricType::MT_ABSOLUTE);
         REGISTER_AGGREGATABLE_SUM(
-            FastShardTotalHandleCount,
+            FastShardTotalHandlesCount,
             EMetricType::MT_ABSOLUTE);
         REGISTER_AGGREGATABLE_SUM(
-            FastShardUsedPageCount,
+            FastShardUsedPagesCount,
             EMetricType::MT_ABSOLUTE);
         REGISTER_AGGREGATABLE_SUM(
-            FastShardTotalPageCount,
+            FastShardTotalPagesCount,
             EMetricType::MT_ABSOLUTE);
         REGISTER_AGGREGATABLE_SUM(
-            FastShardUsedSessionCount,
+            FastShardUsedSessionsCount,
             EMetricType::MT_ABSOLUTE);
         REGISTER_AGGREGATABLE_SUM(
-            FastShardTotalSessionCount,
+            FastShardTotalSessionsCount,
             EMetricType::MT_ABSOLUTE);
         REGISTER_AGGREGATABLE_SUM(
             FastShardStatsCollectionErrors,

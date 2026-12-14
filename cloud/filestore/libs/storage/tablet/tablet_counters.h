@@ -168,16 +168,16 @@ struct TTabletMetrics: TAtomicRefCount<TTabletMetrics>
     std::atomic<i64> SessionCleanupAttempts{0};
 
     // FastShard basic stats (Adapter mode)
-    std::atomic<i64> FastShardUsedNodeCount{0};
-    std::atomic<i64> FastShardTotalNodeCount{0};
-    std::atomic<i64> FastShardUsedNameCount{0};
-    std::atomic<i64> FastShardTotalNameCount{0};
-    std::atomic<i64> FastShardUsedHandleCount{0};
-    std::atomic<i64> FastShardTotalHandleCount{0};
-    std::atomic<i64> FastShardUsedPageCount{0};
-    std::atomic<i64> FastShardTotalPageCount{0};
-    std::atomic<i64> FastShardUsedSessionCount{0};
-    std::atomic<i64> FastShardTotalSessionCount{0};
+    std::atomic<i64> FastShardUsedNodesCount{0};
+    std::atomic<i64> FastShardTotalNodesCount{0};
+    std::atomic<i64> FastShardUsedNamesCount{0};
+    std::atomic<i64> FastShardTotalNamesCount{0};
+    std::atomic<i64> FastShardUsedHandlesCount{0};
+    std::atomic<i64> FastShardTotalHandlesCount{0};
+    std::atomic<i64> FastShardUsedPagesCount{0};
+    std::atomic<i64> FastShardTotalPagesCount{0};
+    std::atomic<i64> FastShardUsedSessionsCount{0};
+    std::atomic<i64> FastShardTotalSessionsCount{0};
     std::atomic<i64> FastShardStatsCollectionErrors{0};
 
     std::atomic<i64> AllocatedCompactionRangesCount{0};
