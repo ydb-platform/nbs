@@ -51,7 +51,8 @@ NProto::TError THashTableIndexShardImpl::CleanupStep(bool* idle)
 
     ui64 nodeId = 0;
 
-    with_lock (OrphanLock) {
+    {
+        std::lock_guard g(OrphanMutex);
         if (OrphanNodeIds.empty()) {
             *idle = true;
             return {};
@@ -67,7 +68,8 @@ NProto::TError THashTableIndexShardImpl::CleanupStep(bool* idle)
     }
 
     if (done) {
-        with_lock (OrphanLock) {
+        {
+            std::lock_guard g(OrphanMutex);
             OrphanNodeIds.pop_front();
         }
     }

@@ -87,23 +87,30 @@ V2 mostly keeps this design; a more sophisticated allocator is a possible
 future change. Large files will also need to address storage pages from other
 groups.
 
+## Cleanup fiber
+
+The shard has one background fiber for the deferred work. `TFiberShard` starts
+it along with `Init`, `TearDown` stops it. The fiber sleeps while the shard is
+not ready or there is nothing to do. The only work it has now is the
+destruction of orphan nodes, see below.
+
 ## Destroying nodes
 
-A node is destroyed when its last link and its last handle are gone. One log
-record cannot release all the page clusters of a big file - it would not fit
-the journal - so they are released from the tail in chunks: up to 1024 page
-clusters and up to 64 page groups per log record.
+A node is destroyed when its last link and its last handle are gone. The
+release of all the page clusters of a big file does not fit a single log
+record because of the per-log-record page group limit in the journalled
+device implementation, so they are released from the tail in chunks: up to
+1024 page clusters and up to 64 page groups per log record.
 
-* The log record of `UnlinkNode` / `DestroyHandle` releases the first chunk.
-  If nothing is left, it deletes the node as well - small files are destroyed
-  atomically.
+* The log record of `UnlinkNode` / `DestroyHandle` releases the page clusters
+  at the tail of the file, as many as the limits allow. If nothing is left, it
+  deletes the node as well - small files are destroyed atomically.
 * Otherwise the node becomes an orphan: `NodeFlagOrphan` is set in its node
   table slot and `Size` is lowered to the offset below which page clusters
   may remain. An orphan is not found by any request.
-* The cleanup fiber releases the rest, one chunk and one log record at a
-  time, taking the shard mutex per chunk. The last chunk deletes the node.
-  `TFiberShard` starts the fiber along with `Init`, `TearDown` stops it; the
-  fiber sleeps while the shard is not ready or there are no orphans.
+* The cleanup fiber releases the rest the same way, moving towards the start
+  of the file: one log record at a time, taking the shard mutex per log
+  record. The last log record deletes the node.
 * `Init` looks through the node table for the orphans left by the previous
   generation of the shard before the shard gets ready. The node table has
   `LoadUponInit` in the component layout, so `Init` has read it into the

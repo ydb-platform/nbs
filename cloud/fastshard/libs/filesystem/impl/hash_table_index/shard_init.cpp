@@ -49,7 +49,8 @@ NProto::TError THashTableIndexShardImpl::Init()
         return error;
     }
 
-    with_lock (OrphanLock) {
+    {
+        std::lock_guard g(OrphanMutex);
         for (const ui64 nodeId: orphanNodeIds) {
             OrphanNodeIds.push_back(nodeId);
         }

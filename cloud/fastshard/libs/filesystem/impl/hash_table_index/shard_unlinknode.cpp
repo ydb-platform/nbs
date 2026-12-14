@@ -130,7 +130,7 @@ NProto::TError THashTableIndexShardImpl::DestroyNode(
     }
 
     slot.Size = pageClusterCount * PageClusterSize;
-    slot.Flags |= NodeFlagOrphan;
+    SetNodeFlag(slot.Flags, NodeFlagOrphan);
     error = Nodes.UpdateNode(slot, slotNo, writeContext);
     if (HasError(error)) {
         SILK_LOG(

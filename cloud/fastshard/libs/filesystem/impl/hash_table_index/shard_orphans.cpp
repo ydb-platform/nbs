@@ -6,7 +6,8 @@ namespace NCloud::NFastShard {
 
 void THashTableIndexShardImpl::EnqueueOrphan(ui64 nodeId)
 {
-    with_lock (OrphanLock) {
+    {
+        std::lock_guard g(OrphanMutex);
         OrphanNodeIds.push_back(nodeId);
     }
 
@@ -15,9 +16,8 @@ void THashTableIndexShardImpl::EnqueueOrphan(ui64 nodeId)
 
 bool THashTableIndexShardImpl::HasOrphans()
 {
-    with_lock (OrphanLock) {
-        return !OrphanNodeIds.empty();
-    }
+    std::lock_guard g(OrphanMutex);
+    return !OrphanNodeIds.empty();
 }
 
 NProto::TError THashTableIndexShardImpl::CleanupOrphan(ui64 nodeId, bool* done)

@@ -40,7 +40,18 @@ struct TNodeTableSlot
 
 // The node is unlinked and has no handles, its page clusters are being
 // released from the tail, Size is the offset below which they may remain.
-constexpr ui32 NodeFlagOrphan = 1;
+constexpr ui32 NodeFlagOrphan = 0;
+
+// Node flags are bit numbers in TNodeTableSlot::Flags.
+constexpr bool HasNodeFlag(ui32 flags, ui32 flag)
+{
+    return flags & (1U << flag);
+}
+
+constexpr void SetNodeFlag(ui32& flags, ui32 flag)
+{
+    flags |= 1U << flag;
+}
 
 static_assert(sizeof(TNodeTableSlot) <= NodeSlotSize);
 static_assert(NodeSlotSize % alignof(TNodeTableSlot) == 0);

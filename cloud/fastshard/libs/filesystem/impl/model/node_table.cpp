@@ -243,7 +243,7 @@ NProto::TError TNodeTable::CollectOrphans(TVector<ui64>* nodeIds) const
 {
     return Slots->Scan(
         [&] (const TNodeTableSlot& slot) {
-            if (slot.Flags & NodeFlagOrphan) {
+            if (HasNodeFlag(slot.Flags, NodeFlagOrphan)) {
                 nodeIds->push_back(slot.Id);
             }
         });
@@ -255,7 +255,7 @@ NProto::TError TNodeTable::FindForLookup(
     ui64* slotNo) const
 {
     auto error = Slots->GetForLookup(nodeId, slot, slotNo);
-    if (!HasError(error) && (slot->Flags & NodeFlagOrphan)) {
+    if (!HasError(error) && HasNodeFlag(slot->Flags, NodeFlagOrphan)) {
         return MakeError(E_FS_NOENT);
     }
 
@@ -269,7 +269,7 @@ NProto::TError TNodeTable::FindForUpdate(
     ui64* slotNo) const
 {
     auto error = Slots->GetForUpdate(writeContext.Lsn, nodeId, slot, slotNo);
-    if (!HasError(error) && (slot->Flags & NodeFlagOrphan)) {
+    if (!HasError(error) && HasNodeFlag(slot->Flags, NodeFlagOrphan)) {
         return MakeError(E_FS_NOENT);
     }
 

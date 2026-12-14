@@ -94,7 +94,7 @@ private:
     TVector<TComponentLayout> Layout;
     mutable silk::FiberMutex LayoutMutex;
 
-    TAdaptiveLock OrphanLock;
+    silk::FiberMutex OrphanMutex;
     TDeque<ui64> OrphanNodeIds;
 
     std::atomic<bool> CleanupStopRequested = false;
