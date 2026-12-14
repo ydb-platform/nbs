@@ -6,8 +6,10 @@
 
 #include <library/cpp/testing/unittest/registar.h>
 
+#include <util/generic/scope.h>
 #include <util/generic/size_literals.h>
 #include <util/generic/vector.h>
+#include <util/string/cast.h>
 
 #include <barrier>
 #include <cmath>
@@ -687,6 +689,142 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         copy.SetFeaturesConfig(MakeRdmaFeaturesConfig("copy"));
         UNIT_ASSERT(first->IsUseRdmaFeatureEnabled({}, {}, "initial"));
         UNIT_ASSERT(copy.IsUseRdmaFeatureEnabled({}, {}, "copy"));
+    }
+
+    // Verify that snapshots and copies captured during concurrent joint updates
+    // contain complete states and remain unchanged after later updates.
+    Y_UNIT_TEST(ShouldKeepSnapshotsAndCopiesConsistentDuringConcurrentUpdates)
+    {
+        // Disable ICB. Only raw Storage and Features must be compared.
+        constexpr ui32 Iterations = 1000;
+        TStorageProto initialProto;
+        initialProto.SetCleanupThreshold(0);
+        TStorageConfig config(
+            std::move(initialProto),
+            MakeRdmaFeaturesConfig("0"),
+            nullptr);
+
+        // Retain captured states. Their values must be preserved through all
+        // subsequent updates, including the initial state.
+        TVector<std::pair<TStorageConfigPtr, ui32>> retained;
+        retained.reserve(2 * (Iterations + 1));
+        retained.emplace_back(config.GetConsistentConfig(), 0);
+        retained.emplace_back(std::make_shared<TStorageConfig>(config), 0);
+
+        const auto checkState =
+            [](const TStorageConfig& captured, ui32 generation)
+        {
+            UNIT_ASSERT_VALUES_EQUAL(
+                generation,
+                captured.GetCleanupThreshold());
+            UNIT_ASSERT(
+                captured.IsUseRdmaFeatureEnabled({}, {}, ToString(generation)));
+        };
+
+        // Publish correlated values concurrently with capture. Each observed
+        // pair must be taken from one complete configuration state.
+        std::latch start{2};
+        std::thread writer(
+            [&]
+            {
+                start.arrive_and_wait();
+                for (ui32 i = 1; i <= Iterations; ++i) {
+                    TStorageProto update;
+                    update.SetCleanupThreshold(i);
+                    config.SetRwStorageAndFeaturesConfig(
+                        std::move(update),
+                        MakeRdmaFeaturesConfig(ToString(i)));
+                }
+            });
+
+        Y_DEFER
+        {
+            if (writer.joinable()) {
+                writer.join();
+            }
+        };
+
+        start.arrive_and_wait();
+        for (ui32 i = 0; i < Iterations; ++i) {
+            const auto snapshot = config.GetConsistentConfig();
+            UNIT_ASSERT(snapshot);
+            const auto snapshotGeneration = snapshot->GetCleanupThreshold();
+            checkState(*snapshot, snapshotGeneration);
+            retained.emplace_back(snapshot, snapshotGeneration);
+
+            auto copy = std::make_shared<TStorageConfig>(config);
+            const auto copyGeneration = copy->GetCleanupThreshold();
+            checkState(*copy, copyGeneration);
+            retained.emplace_back(std::move(copy), copyGeneration);
+        }
+
+        // Every captured state must still match its original values.
+        writer.join();
+        for (const auto& [captured, generation]: retained) {
+            checkState(*captured, generation);
+        }
+        checkState(*config.GetConsistentConfig(), Iterations);
+    }
+
+    // Verify that changes to both Storage and Features are preserved after
+    // independent concurrent updates.
+    Y_UNIT_TEST(ShouldKeepConcurrentStorageAndFeaturesUpdates)
+    {
+        // Disable ICB. Each completed round must retain both raw updates.
+        constexpr ui32 Iterations = 1000;
+        TStorageProto initial;
+        initial.SetCleanupThreshold(0);
+        TStorageConfig config(
+            std::move(initial),
+            MakeRdmaFeaturesConfig("0"),
+            nullptr);
+
+        // Start independent updates together. Their changes must be preserved
+        // regardless of which writer finishes first.
+        std::barrier round{3};
+        std::thread storageWriter(
+            [&]
+            {
+                for (ui32 i = 1; i <= Iterations; ++i) {
+                    round.arrive_and_wait();
+                    TStorageProto update;
+                    update.SetCleanupThreshold(i);
+                    config.SetRwStorageConfig(std::move(update));
+                    round.arrive_and_wait();
+                }
+            });
+        std::thread featuresWriter(
+            [&]
+            {
+                for (ui32 i = 1; i <= Iterations; ++i) {
+                    round.arrive_and_wait();
+                    config.SetFeaturesConfig(
+                        MakeRdmaFeaturesConfig(ToString(i)));
+                    round.arrive_and_wait();
+                }
+            });
+
+        // Observe each round after both writers finish. Both updates must be
+        // retained before either writer can start the next round.
+        std::optional<ui32> failedIteration;
+        for (ui32 i = 1; i <= Iterations; ++i) {
+            round.arrive_and_wait();
+            round.arrive_and_wait();
+            const auto snapshot = config.GetConsistentConfig();
+            if (!snapshot || snapshot->GetCleanupThreshold() != i ||
+                !snapshot->IsUseRdmaFeatureEnabled({}, {}, ToString(i)))
+            {
+                failedIteration = failedIteration.value_or(i);
+            }
+        }
+
+        // Join both writers. Changes from both updates must be preserved.
+        storageWriter.join();
+        featuresWriter.join();
+        UNIT_ASSERT_C(
+            !failedIteration,
+            "Lost an independent update at iteration " +
+                ToString(failedIteration.value_or(0)));
     }
 
     // Verify RO/RW composition and field presence after updates.
