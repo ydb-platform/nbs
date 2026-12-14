@@ -319,6 +319,7 @@ public:
     NProto::TError ReadPageForLookup(ui64 pageNo, TBuffer* page) const override;
     NProto::TError
     ReadPageForUpdate(ui64 lsn, ui64 pageNo, TBuffer* page) const override;
+    NProto::TError LoadPages(ui64 firstPageNo, ui64 pageCount) const override;
     NProto::TError Clear() override;
     TPageStoreStats CollectStats() const override;
 
@@ -328,6 +329,10 @@ private:
         ui64 lsn,
         ui64 pageNo,
         TBuffer* page) const;
+
+    NProto::TError DoReadPages(
+        const TVector<TPageGroupRef>& pageGroupRefs,
+        TVector<TBuffer>* pages) const;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -692,6 +697,140 @@ NProto::TError TPageStore::DoReadPage(
     }
 
     *page = std::move(rpg.Content[0]);
+    return {};
+}
+
+NProto::TError TPageStore::LoadPages(ui64 firstPageNo, ui64 pageCount) const
+{
+    if (!Storage) {
+        return {};
+    }
+
+    TVector<TPageCache::TSlot*> cacheSlots;
+    TVector<TPageGroupRef> pageGroupRefs;
+
+    {
+        std::lock_guard g(Mutex);
+
+        for (ui64 i = 0; i < pageCount; ++i) {
+            const ui64 pageNo = firstPageNo + i;
+
+            TPageCache::TSlot* cacheSlot;
+            auto error = PageCache.Acquire(pageNo, &cacheSlot);
+            if (HasError(error)) {
+                break;
+            }
+
+            auto& pv = cacheSlot->AccessPV();
+            if (pv.State != EPageState::NotLoaded) {
+                continue;
+            }
+
+            pv.State = EPageState::Loading;
+            pv.Committed.Lsn = LastCommittedLsn;
+            TPageCache::Lock(*cacheSlot);
+            cacheSlots.push_back(cacheSlot);
+
+            if (pageGroupRefs) {
+                auto lastPageNo = pageGroupRefs.back().FirstPageNo +
+                                  pageGroupRefs.back().PageCount;
+                if (lastPageNo == pageNo) {
+                    ++pageGroupRefs.back().PageCount;
+                    continue;
+                }
+            }
+
+            pageGroupRefs.push_back({
+                .FirstPageNo = pageNo,
+                .PageCount = 1,
+            });
+        }
+    }
+
+    if (!cacheSlots) {
+        return {};
+    }
+
+    TVector<TBuffer> pages;
+    auto error = DoReadPages(pageGroupRefs, &pages);
+
+    std::lock_guard g(Mutex);
+
+    for (ui64 i = 0; i < cacheSlots.size(); ++i) {
+        //
+        // A parallel write may have completed and replaced the Committed page
+        // version already.
+        //
+
+        auto& pv = cacheSlots[i]->AccessPV();
+        if (pv.State != EPageState::Loaded) {
+            if (HasError(error)) {
+                pv.Committed = {};
+                pv.State = EPageState::NotLoaded;
+            } else {
+                pv.Committed.Content = std::move(pages[i]);
+                pv.State = EPageState::Loaded;
+            }
+        }
+
+        TPageCache::Unlock(*cacheSlots[i]);
+    }
+
+    return error;
+}
+
+NProto::TError TPageStore::DoReadPages(
+    const TVector<TPageGroupRef>& pageGroupRefs,
+    TVector<TBuffer>* pages) const
+{
+    TVector<TPageGroup> pageGroups;
+
+    auto error =
+        Storage->ReadPages({} /* headers */, pageGroupRefs, &pageGroups);
+    if (HasError(error)) {
+        return error;
+    }
+
+    if (pageGroups.size() != pageGroupRefs.size()) {
+        return MakeError(
+            E_BADMSG,
+            TStringBuilder() << "unexpected pg count: " << pageGroups.size()
+                << " != " << pageGroupRefs.size());
+    }
+
+    ui64 pageCount = 0;
+    for (const auto& ref: pageGroupRefs) {
+        pageCount += ref.PageCount;
+    }
+    pages->reserve(pageCount);
+
+    for (ui64 i = 0; i < pageGroups.size(); ++i) {
+        auto& pg = pageGroups[i];
+        const auto& ref = pageGroupRefs[i];
+
+        if (pg.FirstPageNo != ref.FirstPageNo
+            || pg.Content.size() != ref.PageCount)
+        {
+            return MakeError(
+                E_BADMSG,
+                TStringBuilder() << "unexpected pg " << pg.FirstPageNo
+                    << "+" << pg.Content.size() << " instead of "
+                    << ref.FirstPageNo << "+" << ref.PageCount);
+        }
+
+        for (ui64 j = 0; j < pg.Content.size(); ++j) {
+            if (pg.Content[j].Size() < Config.PageSize) {
+                return MakeError(
+                    E_BADMSG,
+                    TStringBuilder() << "pageNo=" << ref.FirstPageNo + j
+                        << ", unexpected page size: "
+                        << pg.Content[j].Size());
+            }
+
+            pages->push_back(std::move(pg.Content[j]));
+        }
+    }
+
     return {};
 }
 

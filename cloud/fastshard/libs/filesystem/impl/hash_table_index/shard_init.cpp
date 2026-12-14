@@ -2,6 +2,14 @@
 
 namespace NCloud::NFastShard {
 
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+constexpr ui64 LoadRequestPageCount = 256;
+
+}   // namespace
+
 ////////////////////////////////////////////////////////////////////////////////
 
 NProto::TError THashTableIndexShardImpl::Init()
@@ -25,6 +33,11 @@ NProto::TError THashTableIndexShardImpl::Init()
         return MakeError(S_FALSE);
     }
 
+    error = LoadComponents();
+    if (HasError(error)) {
+        return error;
+    }
+
     Ready = true;
     CleanupWakeup.set();
 
@@ -41,6 +54,39 @@ void THashTableIndexShardImpl::TearDown()
     }
 
     Storage->TearDown();
+}
+
+NProto::TError THashTableIndexShardImpl::LoadComponents()
+{
+    std::lock_guard g(LayoutMutex);
+
+    for (auto& c: Layout) {
+        if (!c.LoadUponInit) {
+            continue;
+        }
+
+        const ui64 firstPageNo = c.OffsetBytes / PageSize;
+        const ui64 pageCount = c.SizeBytes / PageSize;
+
+        for (ui64 i = 0; i < pageCount; i += LoadRequestPageCount) {
+            auto error = PageStore->LoadPages(
+                firstPageNo + i,
+                Min(LoadRequestPageCount, pageCount - i));
+            if (HasError(error)) {
+                SILK_LOG(
+                    LogLevel(error),
+                    "[F=%s] LoadComponents::LoadPages component=%s"
+                    " firstPageNo=%lu error=%s",
+                    FileSystemId.c_str(),
+                    c.Name.c_str(),
+                    firstPageNo + i,
+                    FormatError(error).c_str());
+                return error;
+            }
+        }
+    }
+
+    return {};
 }
 
 NProto::TError THashTableIndexShardImpl::CheckFormat()

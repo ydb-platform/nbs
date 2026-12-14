@@ -334,6 +334,7 @@ void THashTableIndexShardImpl::InitDataStructures()
             .SlotSize = NodeSlotSize,
             .SlotCount = Nodes.GetSlotCount(),
             .Component = &Nodes,
+            .LoadUponInit = true,
         },
         {
             .Name = "NameTable",
