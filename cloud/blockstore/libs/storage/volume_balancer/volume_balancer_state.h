@@ -85,7 +85,7 @@ private:
     TStorageConfigPtr StorageConfig;
     const TDiagnosticsConfigPtr DiagnosticsConfig;
 
-    ui64 CpuLack = 0;
+    std::optional<ui64> CpuLack = 0;
 
     THashMap<TString, TVolumeInfo> Volumes;
     THashSet<TString> VolumesInProgress;
@@ -117,7 +117,7 @@ public:
     void UpdateVolumeStats(
         TVector<NProto::TVolumeBalancerDiskStats> stats,
         const TPerfGuaranteesMap& perfMap,
-        ui64 cpuLack,
+        std::optional<ui64> cpuLack,
         TInstant now);
 
     void RenderHtml(TStringStream& out, TInstant now) const;

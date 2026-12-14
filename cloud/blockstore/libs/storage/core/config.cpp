@@ -586,6 +586,7 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
     xxx(CpuMatBenchNsSystemThreshold,              ui64,      3000            )\
     xxx(CpuMatBenchNsUserThreshold,                ui64,      3000            )\
     xxx(CpuLackThreshold,                          ui32,      70              )\
+    xxx(CpuLackThresholdDelta,                     ui32,      2               )\
     xxx(InitialPullDelay,                          TDuration, Minutes(10)     )\
                                                                                \
     xxx(LogicalUsedBlocksUpdateBlockCount,         ui32,      128'000'000     )\

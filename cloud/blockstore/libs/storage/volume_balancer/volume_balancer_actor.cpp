@@ -220,10 +220,11 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
 
         const auto prevStatus = State->GetStatus();
 
+        ui64 cpuLack = *CpuWaitCounter;
         State->UpdateVolumeStats(
             std::move(msg->VolumeStats),
             statusMap,
-            *CpuWaitCounter,
+            HasError(error) ? std::nullopt : std::optional(cpuLack),
             ctx.Now());
 
         if (State->IsPushSuppressed()) {
