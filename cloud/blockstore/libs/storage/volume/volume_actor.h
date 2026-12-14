@@ -9,6 +9,7 @@
 #include "volume_throttler_logger.h"
 #include "volume_tx.h"
 
+#include <cloud/blockstore/libs/configs_manager/events.h>
 #include <cloud/blockstore/libs/diagnostics/config.h>
 #include <cloud/blockstore/libs/diagnostics/public.h>
 #include <cloud/blockstore/libs/kikimr/helpers.h>
@@ -38,8 +39,8 @@
 #include <cloud/blockstore/libs/storage/volume/model/requests_time_tracker.h>
 
 #include <cloud/storage/core/libs/api/hive_proxy.h>
-#include <cloud/storage/core/protos/trace.pb.h>
 #include <cloud/storage/core/libs/rdma/iface/public.h>
+#include <cloud/storage/core/protos/trace.pb.h>
 
 #include <contrib/ydb/core/base/tablet_pipe.h>
 #include <contrib/ydb/core/blockstore/core/blockstore.h>
@@ -205,9 +206,24 @@ public:
 private:
     const ui64 StartTime = GetCycleCount();
     const TInstant VolumeStartTime = TInstant::Now();
-    TStorageConfigPtr GlobalStorageConfig;
+    // Live global configuration received at startup.
+    TStorageConfigPtr GlobalLiveStorageConfig;
+    // Global raw storage values and feature rules from startup or the last
+    // processed configuration publication.
+    TStorageConfigPtr GlobalLastStorageConfig;
+    // Persisted local patch; null when absent.
+    std::unique_ptr<NProto::TStorageServiceConfig> StorageConfigPatch;
+    // Volume-owned configuration with the local patch; null when
+    // HasStorageConfigPatch() is false.
+    TStorageConfigMutablePtr PrivateStorageConfig;
+    // Working storage configuration:
+    //  - GlobalLiveStorageConfig when no local patch is present
+    //  - otherwise PrivateStorageConfig, with private RO and RW values
+    //    composed from GlobalLastStorageConfig and StorageConfigPatch
+    //  - dynamic configuration updates change raw RW values and feature
+    //    rules in the private object and leave its RO values unchanged
+    //  - ICB controls are shared with the live global configuration
     TStorageConfigPtr Config;
-    bool HasStorageConfigPatch = false;
     bool HasPerformanceProfileModifications = false;
     const TDiagnosticsConfigPtr DiagnosticsConfig;
     const IProfileLogPtr ProfileLog;
@@ -530,6 +546,19 @@ private:
         const NActors::TActorContext& ctx,
         const TString& diskId);
     void SendSelfStatsToService(const NActors::TActorContext& ctx);
+
+    bool HasStorageConfigPatch() const;
+
+    // Create a private StorageServiceConfig proto by applying the persisted
+    // local patch to a copy of the global proto.
+    NProto::TStorageServiceConfig MakePrivateStorageServiceConfig() const;
+
+    // Replace the local patch and update Config.
+    void SetStorageConfigPatch(NProto::TStorageServiceConfig patch);
+
+    void HandleStorageConfigChanged(
+        const TEvConfigsManager::TEvConfigChanged::TPtr& ev,
+        const NActors::TActorContext& ctx);
 
     void OnActivateExecutor(const NActors::TActorContext& ctx) override;
 
