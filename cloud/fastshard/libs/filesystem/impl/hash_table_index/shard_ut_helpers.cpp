@@ -1,5 +1,7 @@
 #include "shard_ut_helpers.h"
 
+#include <gtest/gtest.h>
+
 namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -88,6 +90,37 @@ NCloud::NProto::TError TInMemoryStorageGroup::ReadPages(
     }
 
     return {};
+}
+
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+constexpr TStringBuf ClientId = "the-client";
+constexpr TStringBuf SessionId = "the-session";
+
+}   // namespace
+
+NProto::TError TryInitSession(IFileSystemShard& shard)
+{
+    NFileStore::NProto::TCreateSessionInternalRequest request;
+    request.MutableHeaders()->SetClientId(TString(ClientId));
+    request.MutableHeaders()->SetSessionId(TString(SessionId));
+    request.SetRestoreClientSession(true);
+    auto response = shard.CreateSessionInternal(request).GetValueSync();
+    return response.GetError();
+}
+
+void InitSession(IFileSystemShard& shard)
+{
+    auto error = TryInitSession(shard);
+    EXPECT_EQ(S_OK, error.GetCode()) << FormatError(error);
+}
+
+void SetSession(NFileStore::NProto::THeaders& headers)
+{
+    headers.SetClientId(TString(ClientId));
+    headers.SetSessionId(TString(SessionId));
 }
 
 }   // namespace NCloud::NFastShard

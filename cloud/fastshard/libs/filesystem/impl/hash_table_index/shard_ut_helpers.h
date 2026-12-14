@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cloud/fastshard/libs/filesystem/iface/fs.h>
 #include <cloud/fastshard/libs/storage_group/storage_group.h>
 
 #include <cloud/storage/core/libs/common/error.h>
@@ -68,5 +69,14 @@ struct TInMemoryStorageGroup: IStorageGroup
         const TVector<TPageGroupRef>& pageGroupRefs,
         TVector<TPageGroup>* pageGroups) override;
 };
+
+////////////////////////////////////////////////////////////////////////////////
+
+/**
+ * Session setup helpers.
+ */
+NProto::TError TryInitSession(IFileSystemShard& shard);
+void InitSession(IFileSystemShard& shard);
+void SetSession(NFileStore::NProto::THeaders& headers);
 
 }   // namespace NCloud::NFastShard

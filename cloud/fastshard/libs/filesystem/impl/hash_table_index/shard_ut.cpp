@@ -1,6 +1,7 @@
 #include <cloud/fastshard/libs/filesystem/iface/fs.h>
 #include <cloud/fastshard/libs/filesystem/impl/factory/group_factory.h>
 #include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard.h>
+#include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard_ut_helpers.h>
 
 #include <cloud/fastshard/libs/sn/impl/storage_node.h>
 #include <cloud/fastshard/libs/sn/server/server.h>
@@ -298,6 +299,8 @@ TEST(HashTableIndexShardTest, CreatesHandles)
         ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
     }
 
+    InitSession(*fx.Shard);
+
     const TString file1 = "file1";
     const ui32 mode = 0644;
     const ui32 expectedMode = S_IFREG | 0644;
@@ -308,10 +311,27 @@ TEST(HashTableIndexShardTest, CreatesHandles)
     const ui32 createExcl =
         create | ProtoFlag(TCreateHandleRequest::E_EXCLUSIVE);
 
+    {
+        TCreateHandleRequest request;
+        request.MutableHeaders()->SetClientId("no-such-client");
+        request.MutableHeaders()->SetSessionId("no-such-session");
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName(file1);
+        request.SetMode(mode);
+        request.SetUid(uid);
+        request.SetGid(gid);
+        request.SetFlags(createExcl);
+        auto f = shard->CreateHandle(request);
+        auto response = f.GetValueSync();
+        EXPECT_EQ(E_FS_INVALID_SESSION, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    }
+
     ui64 nodeId = 0;
     ui64 handle1 = 0;
     {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(mode);
@@ -353,6 +373,7 @@ TEST(HashTableIndexShardTest, CreatesHandles)
     ui64 handle2 = 0;
     {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(mode);
@@ -505,6 +526,8 @@ TEST(HashTableIndexShardTest, Formats)
         ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
     }
 
+    InitSession(*fx.Shard);
+
     const TString file1 = "file1";
     const ui32 createHandleFlags = ProtoFlag(TCreateHandleRequest::E_CREATE) |
                                    ProtoFlag(TCreateHandleRequest::E_READ) |
@@ -517,6 +540,7 @@ TEST(HashTableIndexShardTest, Formats)
     ui64 handle = 0;
     {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(0644);
@@ -558,6 +582,8 @@ TEST(HashTableIndexShardTest, Formats)
     // handle is dead.
     //
 
+    InitSession(*fx.Shard);
+
     {
         TFileSystemShardStats stats;
         auto e = shard->CollectStats(&stats).GetValueSync();
@@ -593,6 +619,7 @@ TEST(HashTableIndexShardTest, Formats)
 
     {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetMode(0644);
@@ -637,6 +664,8 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
     }
 
+    InitSession(*fx.Shard);
+
     const TString file1 = "file1";
     const ui32 mode = 0644;
 
@@ -654,7 +683,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(0ULL, stats.UsedNameCount);
         EXPECT_EQ(85ULL, stats.TotalNameCount);
         EXPECT_EQ(0ULL, stats.UsedHandleCount);
-        EXPECT_EQ(768ULL, stats.TotalHandleCount);
+        EXPECT_EQ(640ULL, stats.TotalHandleCount);
         EXPECT_EQ(0ULL, stats.UsedPageCount);
         EXPECT_EQ(16384ULL, stats.TotalPageCount);
     }
@@ -675,6 +704,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
     ui64 handle = 0;
     {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(nodeId);
         request.SetFlags(createHandleFlags);
         auto f = shard->CreateHandle(request);
@@ -719,7 +749,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(1ULL, stats.UsedNameCount);
         EXPECT_EQ(85ULL, stats.TotalNameCount);
         EXPECT_EQ(1ULL, stats.UsedHandleCount);
-        EXPECT_EQ(768ULL, stats.TotalHandleCount);
+        EXPECT_EQ(640ULL, stats.TotalHandleCount);
         EXPECT_EQ(8ULL, stats.UsedPageCount);
         EXPECT_EQ(16384ULL, stats.TotalPageCount);
     }
@@ -743,7 +773,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(1ULL, stats.UsedNameCount);
         EXPECT_EQ(85ULL, stats.TotalNameCount);
         EXPECT_EQ(0ULL, stats.UsedHandleCount);
-        EXPECT_EQ(768ULL, stats.TotalHandleCount);
+        EXPECT_EQ(640ULL, stats.TotalHandleCount);
         EXPECT_EQ(8ULL, stats.UsedPageCount);
         EXPECT_EQ(16384ULL, stats.TotalPageCount);
     }
@@ -761,6 +791,8 @@ TEST(HashTableIndexShardTest, WritesAndReadsLongUnalignedRangesWithHoles)
         ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
     }
 
+    InitSession(*fx.Shard);
+
     const TString file1 = "file1";
     const ui32 mode = 0644;
     const ui32 expectedMode = S_IFREG | 0644;
@@ -775,6 +807,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsLongUnalignedRangesWithHoles)
     ui64 handle = 0;
     {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetFlags(createHandleFlags);
@@ -993,6 +1026,8 @@ TEST(HashTableIndexShardTest, UnalignedAppend)
         ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
     }
 
+    InitSession(*fx.Shard);
+
     const TString file1 = "file1";
     const ui32 mode = 0644;
     const ui64 uid = 111;
@@ -1006,6 +1041,7 @@ TEST(HashTableIndexShardTest, UnalignedAppend)
     ui64 handle = 0;
     {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetFlags(createHandleFlags);
@@ -1097,6 +1133,8 @@ TEST(HashTableIndexShardTest, DeallocatesPagesUponUnlink)
         ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
     }
 
+    InitSession(*fx.Shard);
+
     const TString file1 = "file1";
     const ui32 mode = 0644;
     const ui64 uid = 111;
@@ -1110,6 +1148,7 @@ TEST(HashTableIndexShardTest, DeallocatesPagesUponUnlink)
     ui64 handle = 0;
     {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetFlags(createHandleFlags);
@@ -1239,6 +1278,8 @@ TEST(HashTableIndexShardTest, DeallocatesPagesUponTruncate)
         ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
     }
 
+    InitSession(*fx.Shard);
+
     const TString file1 = "file1";
     const ui32 mode = 0644;
     const ui64 uid = 111;
@@ -1252,6 +1293,7 @@ TEST(HashTableIndexShardTest, DeallocatesPagesUponTruncate)
     ui64 handle = 0;
     {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(file1);
         request.SetFlags(createHandleFlags);
