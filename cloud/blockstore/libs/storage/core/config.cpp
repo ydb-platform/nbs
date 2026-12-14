@@ -1,11 +1,5 @@
 /*******************************************************************************
 
-Storage configuration wrappers keep raw protobuf values and share live ICB
-controls. Read-write getters use ICB Value when it differs from Default and,
-for enums, matches a declared value. Otherwise they return their own raw value
-or the compiled fallback.
-
-
 DOUBLE VALUES PROCESSING
 
 Double defaults use a saturating integer representation in ICB. Finite values
@@ -43,16 +37,21 @@ resumes reading the raw value; it does not clamp the value returned by a getter.
 #include <contrib/ydb/core/control/immediate_control_board_impl.h>
 
 #include <library/cpp/monlib/service/pages/templates.h>
+#include <library/cpp/threading/hot_swap/hot_swap.h>
 
 #include <util/generic/size_literals.h>
+#include <util/generic/store_policy.h>
 #include <util/string/builder.h>
-#include <util/system/mutex.h>
+#include <util/system/guard.h>
+#include <util/system/spinlock.h>
 
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/generated_enum_reflection.h>
 #include <google/protobuf/text_format.h>
 #include <google/protobuf/util/message_differencer.h>
 
+#include <atomic>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <type_traits>
@@ -859,11 +858,11 @@ NProto::TLinkedDiskFillBandwidth GetBandwidth(
 #define BLOCKSTORE_STORAGE_CONFIG(xxx)                                         \
     BLOCKSTORE_STORAGE_CONFIG_RO(xxx)                                          \
     BLOCKSTORE_STORAGE_CONFIG_RW(xxx)                                          \
-// BLOCKSTORE_STORAGE_CONFIG
+    // BLOCKSTORE_STORAGE_CONFIG
 
 #define BLOCKSTORE_STORAGE_DECLARE_CONFIG(name, type, value)                   \
     Y_DECLARE_UNUSED static const type Default##name = value;                  \
-// BLOCKSTORE_STORAGE_DECLARE_CONFIG
+    // BLOCKSTORE_STORAGE_DECLARE_CONFIG
 
 BLOCKSTORE_STORAGE_CONFIG(BLOCKSTORE_STORAGE_DECLARE_CONFIG)
 
@@ -903,16 +902,15 @@ BLOCKSTORE_STORAGE_CONFIG(BLOCKSTORE_STORAGE_DECLARE_CONFIG)
 
 // BLOCKSTORE_BINARY_FEATURES
 
-#define BLOCKSTORE_DURATION_FEATURES(xxx)                                      \
-    xxx(MaxTimedOutDeviceStateDuration)                                        \
+#define BLOCKSTORE_DURATION_FEATURES(xxx) xxx(MaxTimedOutDeviceStateDuration)
 
 // BLOCKSTORE_DURATION_FEATURES
 
 #define BLOCKSTORE_STRING_FEATURES(xxx)                                        \
-    xxx(SSDSystemChannelPoolKind                                              )\
-    xxx(SSDLogChannelPoolKind                                                 )\
-    xxx(SSDIndexChannelPoolKind                                               )\
-    xxx(SSDFreshChannelPoolKind                                               )\
+    xxx(SSDSystemChannelPoolKind)                                              \
+    xxx(SSDLogChannelPoolKind)                                                 \
+    xxx(SSDIndexChannelPoolKind)                                               \
+    xxx(SSDFreshChannelPoolKind)
 
 // BLOCKSTORE_STRING_FEATURES
 
@@ -1171,8 +1169,9 @@ TAtomicBase ConvertToAtomicBase(const double& value)
     return static_cast<TAtomicBase>(value);
 }
 
-// ICB wrapper owned by a storage control set that retains the unconverted
-// double default. Initialize and update it through UpdateControlDefault().
+// ICB wrapper that retains the double default before ICB integer conversion.
+// The wrapper is owned by a storage control set. Initialization and updates
+// use UpdateControlDefault().
 struct TDoubleControlWrapper: TControlWrapper
 {
     // Last configuration value after compiled fallback and before ICB
@@ -1218,6 +1217,143 @@ void UpdateControlDefault(
     control = defaultValue;
 }
 
+////////////////////////////////////////////////////////////////////////////////
+
+// Holder for a feature configuration pointer.
+// Intrusive reference counting allows this holder to be stored in THotSwap.
+using TFeaturesConfigHolder = TWithRefCount<
+    TEmbedPolicy<const NFeatures::TFeaturesConfigPtr>,
+    TAtomicCounter>;
+
+// Holder for a consistent configuration pointer.
+using TStorageConfigHolder =
+    TWithRefCount<TEmbedPolicy<const TStorageConfigPtr>, TAtomicCounter>;
+
+// Combine RO and RW fields, preserving field presence.
+TStorageServiceConfigPtr MakeStorageConfigProto(
+    const TStorageServiceConfigPtr& roConfig,
+    const TStorageServiceConfigPtr& rwConfig)
+{
+    if (roConfig == rwConfig) {
+        return roConfig;
+    }
+
+    // Replace RW fields completely so absent fields do not retain old values.
+    auto config = std::make_shared<NProto::TStorageServiceConfig>(*roConfig);
+#define BLOCKSTORE_COPY_RW_FIELD(name, ...)                                    \
+    if (rwConfig->Has##name()) {                                               \
+        config->Set##name(rwConfig->Get##name());                              \
+    } else {                                                                   \
+        config->Clear##name();                                                 \
+    }
+
+    BLOCKSTORE_STORAGE_CONFIG_RW(BLOCKSTORE_COPY_RW_FIELD)
+#undef BLOCKSTORE_COPY_RW_FIELD
+
+    return config;
+}
+
+// Preserve double bits and native duration precision in the same scalar cell.
+template <typename T>
+ui64 EncodeRawValue(T value)
+{
+    if constexpr (std::is_same_v<T, double>) {
+        return std::bit_cast<ui64>(value);
+    } else if constexpr (std::is_same_v<T, TDuration>) {
+        return value.GetValue();
+    } else {
+        return static_cast<ui64>(value);
+    }
+}
+
+// Recover the getter type without scaling or truncating the stored value.
+template <typename T>
+T DecodeRawValue(ui64 value)
+{
+    if constexpr (std::is_same_v<T, double>) {
+        return std::bit_cast<double>(value);
+    } else if constexpr (std::is_same_v<T, TDuration>) {
+        return TDuration::FromValue(value);
+    } else {
+        return static_cast<T>(value);
+    }
+}
+
+// Raw RW values resolved from a configuration, using compiled defaults for
+// absent fields.
+class TRwStorageConfig
+{
+public:
+    // Each atomic scalar contains the resolved raw RW value.
+#define BLOCKSTORE_DECLARE_RAW_VALUE(name, ...)                                \
+    std::atomic<ui64> name##RawValue{0};
+    // BLOCKSTORE_DECLARE_RAW_VALUE
+
+    BLOCKSTORE_STORAGE_CONFIG_RW(BLOCKSTORE_DECLARE_RAW_VALUE)
+
+#undef BLOCKSTORE_DECLARE_RAW_VALUE
+
+    // Initialize raw RW values from the supplied proto.
+    explicit TRwStorageConfig(TStorageServiceConfigPtr config);
+
+    // Set raw RW values from 'config' and retain the input proto.
+    // Raw RW values are replaced, with compiled defaults used for absent
+    // RW fields. Updates and access to the stored proto pointer are serialized.
+    void Set(TStorageServiceConfigPtr config);
+
+    // Return the RW proto.
+    [[nodiscard]] TStorageServiceConfigPtr Get() const;
+
+private:
+    // Lock protecting updates and access to the raw configuration pointer.
+    mutable TAdaptiveLock ConfigLock;
+    // RW proto, with all input fields preserved.
+    // Readers can retain previous versions returned by Get().
+    TStorageServiceConfigPtr Config;
+
+    // Resolve all raw RW values, using compiled defaults for absent fields.
+    void StoreRawValues(const NProto::TStorageServiceConfig& config);
+};
+
+TRwStorageConfig::TRwStorageConfig(TStorageServiceConfigPtr config)
+    : Config(std::move(config))
+{
+    StoreRawValues(*Config);
+}
+
+void TRwStorageConfig::Set(TStorageServiceConfigPtr config)
+{
+    with_lock (ConfigLock) {
+        Config = std::move(config);
+        StoreRawValues(*Config);
+    }
+}
+
+TStorageServiceConfigPtr TRwStorageConfig::Get() const
+{
+    with_lock (ConfigLock) {
+        return Config;
+    }
+}
+
+void TRwStorageConfig::StoreRawValues(
+    const NProto::TStorageServiceConfig& config)
+{
+#define BLOCKSTORE_STORE_RAW_VALUE(name, type, ...)                            \
+    {                                                                          \
+        const ui64 value =                                                     \
+            EncodeRawValue<type>(BLOCKSTORE_CONFIG_GET_CONFIG_VALUE(           \
+                config,                                                        \
+                name,                                                          \
+                type,                                                          \
+                Default##name));                                               \
+        name##RawValue.store(value, std::memory_order_relaxed);                \
+    }
+
+    BLOCKSTORE_STORAGE_CONFIG_RW(BLOCKSTORE_STORE_RAW_VALUE)
+#undef BLOCKSTORE_STORE_RAW_VALUE
+}
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1229,7 +1365,7 @@ struct TStorageConfigControls::TImpl
 {
     // Registration-state lock. It serializes the first registration and
     // protects RegisteredBoard.
-    TMutex RegistrationLock;
+    TAdaptiveLock RegistrationLock;
 
     // Non-owning address of the registered board. It is null before Register(),
     // then remains equal to that board for the lifetime of this control set.
@@ -1300,7 +1436,7 @@ TStorageConfigControls::~TStorageConfigControls() = default;
 
 void TStorageConfigControls::Register(TControlBoard& controlBoard)
 {
-    TGuard<TMutex> guard(Impl->RegistrationLock);
+    TGuard<TAdaptiveLock> guard(Impl->RegistrationLock);
 
     // Another board could replace wrappers with controls registered under the
     // same names there, so this control set remains bound to its first board.
@@ -1349,6 +1485,19 @@ void TStorageConfigControls::UpdateDefaults(
 #undef BLOCKSTORE_CONFIG_UPDATE_DEFAULT
 }
 
+void TStorageConfigControls::ApplyOverridesTo(
+    NProto::TStorageServiceConfig& config) const
+{
+#define BLOCKSTORE_APPLY_OVERRIDE(name, type, ...)                             \
+    if (const auto value = Impl->ReadOverride<type>(Impl->Control##name)) {    \
+        using T = decltype(config.Get##name());                                \
+        config.Set##name(ConvertValue<T>(*value));                             \
+    }
+
+    BLOCKSTORE_STORAGE_CONFIG_RW(BLOCKSTORE_APPLY_OVERRIDE)
+#undef BLOCKSTORE_APPLY_OVERRIDE
+}
+
 // Capture an override and its validation result using the field's declared
 // type.
 std::optional<TStorageConfigControls::TOverrideInfo>
@@ -1371,49 +1520,67 @@ TStorageConfigControls::GetOverrideInfo(TStringBuf name) const
 
 struct TStorageConfig::TImpl
 {
-    NProto::TStorageServiceConfig StorageServiceConfig;
-    NFeatures::TFeaturesConfigPtr FeaturesConfig;
-
-    // Non-null ICB controls shared by copies and Merge results.
+    // Lock serializing updates of:
+    //  - RwConfig
+    //  - Features
+    //  - ConsistentConfig
+    TAdaptiveLock UpdateLock;
+    // Construction-time proto used by RO getters throughout this lifetime.
+    TStorageServiceConfigPtr RoConfig;
+    // RW config containing atomic raw values and the input proto.
+    std::unique_ptr<TRwStorageConfig> RwConfig;
+    // Latest feature rules.
+    THotSwap<TFeaturesConfigHolder> Features;
+    // ICB controls, or nullptr if ICB is disabled.
+    // May be shared between several TStorageConfig instances.
     TStorageConfigControlsPtr Controls;
+    // Prepared consistent configuration; empty within a consistent
+    // configuration itself.
+    THotSwap<TStorageConfigHolder> ConsistentConfig;
+    // Reference used by a consistent configuration to return itself without
+    // creating an ownership cycle.
+    std::weak_ptr<const TStorageConfig> Self;
 
-    TImpl(
-        NProto::TStorageServiceConfig storageServiceConfig,
-        NFeatures::TFeaturesConfigPtr featuresConfig,
-        TStorageConfigControlsPtr controls)
-        : StorageServiceConfig(std::move(storageServiceConfig))
-        , FeaturesConfig(std::move(featuresConfig))
-        , Controls(std::move(controls))
-    {
-        Y_ABORT_UNLESS(Controls);
-    }
-
-    void SetFeaturesConfig(NFeatures::TFeaturesConfigPtr featuresConfig)
-    {
-        FeaturesConfig = std::move(featuresConfig);
-    }
-
-    NProto::TStorageServiceConfig GetEffectiveStorageConfigProto() const
-    {
-        NProto::TStorageServiceConfig proto = StorageServiceConfig;
-
-    // Apply current ICB overrides to the returned proto copy.
-#define BLOCKSTORE_CONFIG_COPY(name, type, ...)                                \
-    if (const auto value =                                                     \
-            Controls->Impl->ReadOverride<type>(Controls->Impl->Control##name)) \
-    {                                                                          \
-        using T = decltype(StorageServiceConfig.Get##name());                  \
-        proto.Set##name(ConvertValue<T>(*value));                              \
-    }                                                                          \
-    // BLOCKSTORE_CONFIG_COPY
-
-        BLOCKSTORE_STORAGE_CONFIG_RW(BLOCKSTORE_CONFIG_COPY)
-
-#undef BLOCKSTORE_CONFIG_COPY
-
-        return proto;
-    }
+    // Prepare both parts before changing live state, then publish the result.
+    // Hold UpdateLock when updating an instance already visible to readers.
+    void Update(
+        TStorageServiceConfigPtr rwConfig,
+        NFeatures::TFeaturesConfigPtr featuresConfig);
 };
+
+void TStorageConfig::TImpl::Update(
+    TStorageServiceConfigPtr rwConfig,
+    NFeatures::TFeaturesConfigPtr featuresConfig)
+{
+    // Prepare the consistent configuration before modifying live values.
+    const bool storageChanged = rwConfig != RwConfig->Get();
+    const auto current = ConsistentConfig.AtomicLoad();
+    const auto configProto = current && !storageChanged
+                                 ? (*current->Ptr())->Impl->RoConfig
+                                 : MakeStorageConfigProto(RoConfig, rwConfig);
+
+    auto config = TStorageConfigMutablePtr(new TStorageConfig(
+        std::make_unique<TImpl>(TImpl{
+            .RoConfig = configProto,
+            .RwConfig = std::make_unique<TRwStorageConfig>(configProto),
+            .Features = THotSwap<TFeaturesConfigHolder>(
+                MakeIntrusive<TFeaturesConfigHolder>(featuresConfig)),
+            .Controls = Controls})));
+
+    config->Impl->Self = config;
+
+    const auto configHolder =
+        MakeIntrusive<TStorageConfigHolder>(std::move(config));
+    const auto featuresHolder =
+        MakeIntrusive<TFeaturesConfigHolder>(std::move(featuresConfig));
+
+    // Commit without allocating after either live part has changed.
+    if (storageChanged) {
+        RwConfig->Set(std::move(rwConfig));
+    }
+    Features.AtomicStore(featuresHolder);
+    ConsistentConfig.AtomicStore(configHolder);
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -1470,9 +1637,9 @@ TStorageConfig::TStorageConfig(
     NProto::TStorageServiceConfig storageServiceConfig,
     NFeatures::TFeaturesConfigPtr featuresConfig)
     : TStorageConfig(
-          std::move(storageServiceConfig),
+          storageServiceConfig,
           std::move(featuresConfig),
-          nullptr)
+          std::make_shared<TStorageConfigControls>(storageServiceConfig))
 {}
 
 TStorageConfig::TStorageConfig(
@@ -1480,29 +1647,61 @@ TStorageConfig::TStorageConfig(
     NFeatures::TFeaturesConfigPtr featuresConfig,
     TStorageConfigControlsPtr controls)
 {
-    if (!controls) {
-        controls =
-            std::make_shared<TStorageConfigControls>(storageServiceConfig);
-    }
+    auto config = std::make_shared<const NProto::TStorageServiceConfig>(
+        std::move(storageServiceConfig));
+    Impl = std::make_unique<TImpl>(TImpl{
+        .RoConfig = config,
+        .RwConfig = std::make_unique<TRwStorageConfig>(config),
+        .Features = THotSwap<TFeaturesConfigHolder>(
+            MakeIntrusive<TFeaturesConfigHolder>(std::move(featuresConfig))),
+        .Controls = std::move(controls)});
 
-    Impl = std::make_unique<TImpl>(
-        std::move(storageServiceConfig),
-        std::move(featuresConfig),
-        std::move(controls));
+    Impl->Update(std::move(config), GetFeaturesConfig());
 }
 
-TStorageConfig::TStorageConfig(const TStorageConfig& other)
-    : Impl(std::make_unique<TImpl>(
-          other.Impl->StorageServiceConfig,
-          other.Impl->FeaturesConfig,
-          other.Impl->Controls))
+TStorageConfig::TStorageConfig(std::unique_ptr<TImpl> impl)
+    : Impl(std::move(impl))
 {}
+
+TStorageConfig::TStorageConfig(
+    const TStorageConfig& other,
+    NProto::TStorageServiceConfig storageServiceConfig)
+    : TStorageConfig(
+          std::move(storageServiceConfig),
+          other.GetFeaturesConfig(),
+          other.GetControls())
+{}
+
+TStorageConfig::TStorageConfig(const TStorageConfig& other)
+{
+    TStorageServiceConfigPtr roConfig;
+    TStorageServiceConfigPtr rwConfig;
+    NFeatures::TFeaturesConfigPtr featuresConfig;
+    TStorageConfigControlsPtr controls;
+
+    // Capture the consistent state under the source update lock.
+    with_lock (other.Impl->UpdateLock) {
+        roConfig = other.Impl->RoConfig;
+        rwConfig = other.Impl->RwConfig->Get();
+        featuresConfig = other.GetFeaturesConfig();
+        controls = other.GetControls();
+    }
+
+    Impl = std::make_unique<TImpl>(TImpl{
+        .RoConfig = std::move(roConfig),
+        .RwConfig = std::make_unique<TRwStorageConfig>(rwConfig),
+        .Features = THotSwap<TFeaturesConfigHolder>(
+            MakeIntrusive<TFeaturesConfigHolder>(std::move(featuresConfig))),
+        .Controls = std::move(controls)});
+
+    Impl->Update(std::move(rwConfig), GetFeaturesConfig());
+}
 
 TStorageConfig::~TStorageConfig() = default;
 
 const TStorageConfigControls::TImpl* TStorageConfig::ControlsImpl() const
 {
-    return Impl->Controls->Impl.get();
+    return Impl->Controls ? Impl->Controls->Impl.get() : nullptr;
 }
 
 TStorageConfigControlsPtr TStorageConfig::GetControls() const
@@ -1512,20 +1711,63 @@ TStorageConfigControlsPtr TStorageConfig::GetControls() const
 
 void TStorageConfig::UpdateControlsDefaults() const
 {
-    Impl->Controls->UpdateDefaults(Impl->StorageServiceConfig);
+    if (Impl->Controls) {
+        Impl->Controls->UpdateDefaults(*GetRwStorageConfigProto());
+    }
 }
 
 void TStorageConfig::SetFeaturesConfig(
     NFeatures::TFeaturesConfigPtr featuresConfig)
 {
-    Impl->SetFeaturesConfig(std::move(featuresConfig));
+    with_lock (Impl->UpdateLock) {
+        Impl->Update(Impl->RwConfig->Get(), std::move(featuresConfig));
+    }
+}
+
+NFeatures::TFeaturesConfigPtr TStorageConfig::GetFeaturesConfig() const
+{
+    const TIntrusivePtr<TFeaturesConfigHolder> featuresHolder =
+        Impl->Features.AtomicLoad();
+    return *featuresHolder->Ptr();
+}
+
+void TStorageConfig::SetRwStorageConfig(NProto::TStorageServiceConfig config)
+{
+    auto rwConfig = std::make_shared<const NProto::TStorageServiceConfig>(
+        std::move(config));
+
+    with_lock (Impl->UpdateLock) {
+        Impl->Update(std::move(rwConfig), GetFeaturesConfig());
+    }
+}
+
+void TStorageConfig::SetRwStorageAndFeaturesConfig(
+    NProto::TStorageServiceConfig config,
+    NFeatures::TFeaturesConfigPtr featuresConfig)
+{
+    auto rwConfig = std::make_shared<const NProto::TStorageServiceConfig>(
+        std::move(config));
+
+    with_lock (Impl->UpdateLock) {
+        Impl->Update(std::move(rwConfig), std::move(featuresConfig));
+    }
+}
+
+TStorageConfigPtr TStorageConfig::GetConsistentConfig() const
+{
+    if (const auto config = Impl->ConsistentConfig.AtomicLoad()) {
+        return *config->Ptr();
+    }
+
+    // Return this instance because it is already a consistent configuration.
+    return Impl->Self.lock();
 }
 
 #define BLOCKSTORE_CONFIG_GETTER(name, type, ...)                              \
     type TStorageConfig::Get##name() const                                     \
     {                                                                          \
         return BLOCKSTORE_CONFIG_GET_CONFIG_VALUE(                             \
-            Impl->StorageServiceConfig,                                        \
+            (*Impl->RoConfig),                                                 \
             name,                                                              \
             type,                                                              \
             Default##name);                                                    \
@@ -1540,16 +1782,15 @@ BLOCKSTORE_STORAGE_CONFIG_RO(BLOCKSTORE_CONFIG_GETTER)
 #define BLOCKSTORE_CONFIG_GETTER(name, type, ...)                              \
     type TStorageConfig::Get##name() const                                     \
     {                                                                          \
-        if (const auto value = ControlsImpl()->ReadOverride<type>(             \
-                ControlsImpl()->Control##name))                                \
-        {                                                                      \
-            return ConvertValue<type>(*value);                                 \
+        if (const auto* controls = ControlsImpl()) {                           \
+            if (const auto value =                                             \
+                    controls->ReadOverride<type>(controls->Control##name))     \
+            {                                                                  \
+                return ConvertValue<type>(*value);                             \
+            }                                                                  \
         }                                                                      \
-        return BLOCKSTORE_CONFIG_GET_CONFIG_VALUE(                             \
-            Impl->StorageServiceConfig,                                        \
-            name,                                                              \
-            type,                                                              \
-            Default##name);                                                    \
+        return DecodeRawValue<type>(                                           \
+            Impl->RwConfig->name##RawValue.load(std::memory_order_relaxed));   \
     }                                                                          \
     // BLOCKSTORE_CONFIG_GETTER
 
@@ -1563,7 +1804,7 @@ void TStorageConfig::Dump(IOutputStream& out) const
     out << #name << ": ";                                                      \
     DumpImpl(Get##name(), out);                                                \
     out << Endl;                                                               \
-// BLOCKSTORE_CONFIG_DUMP
+    // BLOCKSTORE_CONFIG_DUMP
 
     BLOCKSTORE_STORAGE_CONFIG(BLOCKSTORE_CONFIG_DUMP);
 
@@ -1573,15 +1814,19 @@ void TStorageConfig::Dump(IOutputStream& out) const
 void TStorageConfig::DumpHtml(IOutputStream& out) const
 {
 #define BLOCKSTORE_CONFIG_DUMP(name, ...)                                      \
-    TABLER() {                                                                 \
-        TABLED() { out << #name; }                                             \
-        TABLED() { DumpImpl(Get##name(), out); }                               \
+    TABLER () {                                                                \
+        TABLED () {                                                            \
+            out << #name;                                                      \
+        }                                                                      \
+        TABLED () {                                                            \
+            DumpImpl(Get##name(), out);                                        \
+        }                                                                      \
     }                                                                          \
-// BLOCKSTORE_CONFIG_DUMP
+    // BLOCKSTORE_CONFIG_DUMP
 
-    HTML(out) {
-        TABLE_CLASS("table table-condensed") {
-            TABLEBODY() {
+    HTML (out) {
+        TABLE_CLASS ("table table-condensed") {
+            TABLEBODY () {
                 BLOCKSTORE_STORAGE_CONFIG(BLOCKSTORE_CONFIG_DUMP);
             }
         }
@@ -1591,87 +1836,87 @@ void TStorageConfig::DumpHtml(IOutputStream& out) const
 }
 
 #define BLOCKSTORE_BINARY_FEATURE_GETTER(name)                                 \
-bool TStorageConfig::Is##name##FeatureEnabled(                                 \
-    const TString& cloudId,                                                    \
-    const TString& folderId,                                                   \
-    const TString& diskId) const                                               \
-{                                                                              \
-    return Impl->FeaturesConfig->IsFeatureEnabled(                             \
-        cloudId,                                                               \
-        folderId,                                                              \
-        diskId,                                                                \
-        #name);                                                                \
-}                                                                              \
+    bool TStorageConfig::Is##name##FeatureEnabled(                             \
+        const TString& cloudId,                                                \
+        const TString& folderId,                                               \
+        const TString& diskId) const                                           \
+    {                                                                          \
+        const TIntrusivePtr<TFeaturesConfigHolder> featuresHolder =            \
+            Impl->Features.AtomicLoad();                                       \
+        const NFeatures::TFeaturesConfigPtr& features =                        \
+            *(featuresHolder->Ptr());                                          \
+        return features->IsFeatureEnabled(cloudId, folderId, diskId, #name);   \
+    }
 
 // BLOCKSTORE_BINARY_FEATURE_GETTER
 
-    BLOCKSTORE_BINARY_FEATURES(BLOCKSTORE_BINARY_FEATURE_GETTER)
+BLOCKSTORE_BINARY_FEATURES(BLOCKSTORE_BINARY_FEATURE_GETTER)
 
 #undef BLOCKSTORE_BINARY_FEATURE_GETTER
 
 #define BLOCKSTORE_DURATION_FEATURE_GETTER(name)                               \
-TDuration TStorageConfig::Get##name##FeatureValue(                             \
-    const TString& cloudId,                                                    \
-    const TString& folderId,                                                   \
-    const TString& diskId) const                                               \
-{                                                                              \
-    const auto v = Impl->FeaturesConfig->GetFeatureValue(                      \
-        cloudId,                                                               \
-        folderId,                                                              \
-        diskId,                                                                \
-        #name);                                                                \
-    if (v) {                                                                   \
-        return TDuration::Parse(v);                                            \
-    }                                                                          \
+    TDuration TStorageConfig::Get##name##FeatureValue(                         \
+        const TString& cloudId,                                                \
+        const TString& folderId,                                               \
+        const TString& diskId) const                                           \
+    {                                                                          \
+        const TIntrusivePtr<TFeaturesConfigHolder> featuresHolder =            \
+            Impl->Features.AtomicLoad();                                       \
+        const NFeatures::TFeaturesConfigPtr& features =                        \
+            *(featuresHolder->Ptr());                                          \
+        const auto v =                                                         \
+            features->GetFeatureValue(cloudId, folderId, diskId, #name);       \
+        if (v) {                                                               \
+            return TDuration::Parse(v);                                        \
+        }                                                                      \
                                                                                \
-    return TDuration::Zero();                                                  \
-}                                                                              \
+        return TDuration::Zero();                                              \
+    }
 
 // BLOCKSTORE_DURATION_FEATURE_GETTER
 
-    BLOCKSTORE_DURATION_FEATURES(BLOCKSTORE_DURATION_FEATURE_GETTER)
+BLOCKSTORE_DURATION_FEATURES(BLOCKSTORE_DURATION_FEATURE_GETTER)
 
 #undef BLOCKSTORE_DURATION_FEATURE_GETTER
 
 #define BLOCKSTORE_STRING_FEATURE_GETTER(name)                                 \
-TString TStorageConfig::Get##name##FeatureValue(                               \
-    const TString& cloudId,                                                    \
-    const TString& folderId,                                                   \
-    const TString& diskId) const                                               \
-{                                                                              \
-    return Impl->FeaturesConfig->GetFeatureValue(                              \
-        cloudId,                                                               \
-        folderId,                                                              \
-        diskId,                                                                \
-        #name);                                                                \
-}                                                                              \
+    TString TStorageConfig::Get##name##FeatureValue(                           \
+        const TString& cloudId,                                                \
+        const TString& folderId,                                               \
+        const TString& diskId) const                                           \
+    {                                                                          \
+        const TIntrusivePtr<TFeaturesConfigHolder> featuresHolder =            \
+            Impl->Features.AtomicLoad();                                       \
+        const NFeatures::TFeaturesConfigPtr& features =                        \
+            *(featuresHolder->Ptr());                                          \
+        return features->GetFeatureValue(cloudId, folderId, diskId, #name);    \
+    }
 
 // BLOCKSTORE_STRING_FEATURE_GETTER
 
-    BLOCKSTORE_STRING_FEATURES(BLOCKSTORE_STRING_FEATURE_GETTER)
+BLOCKSTORE_STRING_FEATURES(BLOCKSTORE_STRING_FEATURE_GETTER)
 
 #undef BLOCKSTORE_STRING_FEATURE_GETTER
 
-// Apply the patch without materializing ICB overrides into the raw proto.
-// Reuse unchanged configurations and retain live controls when creating a copy.
 TStorageConfigPtr TStorageConfig::Merge(
     TStorageConfigPtr config,
     const NProto::TStorageServiceConfig& patch)
 {
-    const auto& configProto = config->Impl->StorageServiceConfig;
-    auto patchedConfigProto = configProto;
+    // Use one configuration state for the patch base and feature rules.
+    const auto consistentConfig = config->GetConsistentConfig();
+    const auto configProto = consistentConfig->GetStorageConfigProto();
+    auto patchedConfigProto = *configProto;
     patchedConfigProto.MergeFrom(patch);
     if (google::protobuf::util::MessageDifferencer::Equals(
             patchedConfigProto,
-            configProto))
+            *configProto))
     {
         return config;
     }
 
     return std::make_shared<TStorageConfig>(
-        std::move(patchedConfigProto),
-        config->Impl->FeaturesConfig,
-        config->Impl->Controls);
+        *consistentConfig,
+        std::move(patchedConfigProto));
 }
 
 ui64 GetAllocationUnit(
@@ -1704,7 +1949,7 @@ ui64 GetAllocationUnit(
 
         case STORAGE_MEDIA_SSD_LOCAL:
         case STORAGE_MEDIA_HDD_LOCAL:
-            unit = 4_KB;    // custom pool can have any size
+            unit = 4_KB;   // custom pool can have any size
             break;
 
         default:
@@ -1712,7 +1957,8 @@ ui64 GetAllocationUnit(
             break;
     }
 
-    Y_ABORT_UNLESS(unit != 0); // TODO: this check should be moved to nbs startup
+    Y_ABORT_UNLESS(
+        unit != 0);   // TODO: this check should be moved to nbs startup
 
     return unit;
 }
@@ -1745,39 +1991,58 @@ ui32 GetFlushThreshold(
 TStorageConfig::TValueByName TStorageConfig::GetValueByName(
     const TString& name) const
 {
-    auto descriptor =
-        Impl->StorageServiceConfig.GetDescriptor()->FindFieldByName(name);
+    const auto config = GetStorageConfigProto();
+    auto descriptor = config->GetDescriptor()->FindFieldByName(name);
     using TStatus = TStorageConfig::TValueByName::ENameStatus;
 
     if (descriptor == nullptr) {
-        return TStorageConfig::TValueByName {TStatus::NotFound};
+        return TStorageConfig::TValueByName{TStatus::NotFound};
     }
 
     const auto* reflection = NProto::TStorageServiceConfig::GetReflection();
-    if (!reflection->HasField(Impl->StorageServiceConfig, descriptor)) {
-        return TStorageConfig::TValueByName {TStatus::FoundInDefaults};
+    if (!reflection->HasField(*config, descriptor)) {
+        return TStorageConfig::TValueByName{TStatus::FoundInDefaults};
     }
 
     TString value;
     google::protobuf::TextFormat::PrintFieldValueToString(
-        Impl->StorageServiceConfig,
+        *config,
         descriptor,
         -1,
-        &value
-    );
+        &value);
 
     return {value};
 }
 
-const NProto::TStorageServiceConfig& TStorageConfig::GetConfigProto() const
+TStorageServiceConfigPtr TStorageConfig::GetStorageConfigProto() const
 {
-    return Impl->StorageServiceConfig;
+    // A consistent configuration is built from the combined raw RO/RW proto,
+    // retained in its RoConfig with field presence preserved. That proto has
+    // the construction-time RO and current RW fields required by this method.
+    const auto config = Impl->ConsistentConfig.AtomicLoad();
+    // When called on a consistent configuration, ConsistentConfig is empty, so
+    // read RoConfig directly.
+    return config ? (*config->Ptr())->Impl->RoConfig : Impl->RoConfig;
+}
+
+TStorageServiceConfigPtr TStorageConfig::GetRoStorageConfigProto() const
+{
+    return Impl->RoConfig;
+}
+
+TStorageServiceConfigPtr TStorageConfig::GetRwStorageConfigProto() const
+{
+    return Impl->RwConfig->Get();
 }
 
 NProto::TStorageServiceConfig
 TStorageConfig::GetEffectiveStorageConfigProto() const
 {
-    return Impl->GetEffectiveStorageConfigProto();
+    auto proto = *GetStorageConfigProto();
+    if (Impl->Controls) {
+        Impl->Controls->ApplyOverridesTo(proto);
+    }
+    return proto;
 }
 
 void AdaptNodeRegistrationParams(

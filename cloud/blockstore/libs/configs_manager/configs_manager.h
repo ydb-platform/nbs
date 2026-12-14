@@ -64,8 +64,8 @@ struct TConfigsManagerArgs
     // by bootstrap. Empty if no sections were rejected.
     TString StartupRejectedSectionsReason;
 
-    // The non-null ICB controls reused by every storage adapter.
-    NStorage::TStorageConfigControlsPtr StorageConfigControls;
+    // Live storage configuration updated in runtime; non-null.
+    NStorage::TStorageConfigMutablePtr LiveStorageConfig;
 
     // The dispatcher override; zero selects the node-local service.
     // Required for tests

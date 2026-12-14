@@ -1,3 +1,100 @@
+/*******************************************************************************
+
+TStorageConfig combines two configuration parts:
+  - StorageServiceConfig
+  - Features
+
+Runtime updates can replace Features, StorageServiceConfig, or both together.
+Instances may share ICB controls.
+
+Within this module, "raw values" are parameter values from proto fields, or
+compiled defaults for absent fields. They do not include ICB overrides.
+
+StorageServiceConfig
+--------------------
+
+The StorageServiceConfig part uses four layers:
+  - Compiled defaults: module-defined values for absent proto fields.
+  - RO config: construction-time proto used by RO getters.
+  - RW config supports runtime updates and contains:
+    - atomic raw values used by RW getters
+    - the RW proto with all input fields preserved
+  - ICB overrides: control RW values that take priority over raw RW values.
+
+The RO and RW protos retain all input fields. Their RO fields may differ.
+RO getters always use the construction-time RO proto, regardless of RO fields
+in later inputs.
+
+RO and RW getters use different sources:
+  - RO getters:
+    - the field value from the RO proto is returned if present
+    - otherwise its compiled default is returned
+  - RW getters:
+    - an ICB override is returned when set;
+      enum overrides must also be valid for the parameter's enum type
+    - otherwise the field value from the RW proto is returned if present
+    - otherwise its compiled default is returned
+
+Raw RW values are resolved and stored in atomic cells when the instance is
+constructed or SetRwStorageConfig() is called. An RW getter checks ICB overrides
+when controls are present. If no applicable override is set, the raw RW value
+is read with one relaxed atomic load.
+
+Runtime updates and raw proto access work as follows:
+  - SetRwStorageConfig():
+    - the input proto is retained with all fields preserved
+    - its values are used for present RW fields
+    - compiled defaults are used for absent RW fields
+    - the instance's RO config is preserved; RO getters are unaffected by
+      RO fields in the input RW proto
+  - SetRwStorageConfig() writes RW values one at a time. Calls to getters for
+    different parameters can return a mix of old and new values while an
+    update is in progress.
+  - SetRwStorageConfig() modifies the existing TStorageConfig object. Consumers
+    can keep using their pointers to read the updated raw RW values.
+    Applicable ICB overrides continue to take priority.
+  - UpdateControlsDefaults():
+    - shared ICB defaults are updated from the RW input proto, with compiled
+      defaults used for absent RW fields
+    - overrides for unchanged parameters are preserved
+
+Features
+--------
+
+Feature rules are replaced with SetFeaturesConfig().
+
+Feature lookups require non-null rules. Each lookup retains the rules object
+until it finishes. A lookup already in progress may finish using
+the previous rules after a runtime update.
+
+Internally, Features use a THotSwap to replace the rules atomically.
+
+Consistent configuration
+------------------------
+
+A consistent configuration is a set of storage raw values and feature rules
+that describe one complete configuration state. It does not mix values from
+before and after a joint Storage and Features configuration update via
+SetRwStorageAndFeaturesConfig().
+
+USE a consistent configuration when a decision depends on multiple
+configuration values, whether they come from Storage, Features, or both.
+Read all related values from the same returned configuration to avoid mixing
+raw storage values and feature rules from different configuration states.
+
+For example, functionality may be enabled by either a storage flag or a
+feature rule. Updating their values from {true, false} to {false, true}
+keeps it enabled. Reading the two parts from different states may produce
+{false, false} or {true, true}, neither of which was configured.
+The {false, false} combination would incorrectly disable the functionality.
+
+Consistent configurations share the source's live ICB controls. Their getters
+continue to reflect ICB overrides.
+
+Access to a consistent configuration is provided via GetConsistentConfig().
+
+*******************************************************************************/
+
 #pragma once
 
 #include "public.h"
@@ -40,15 +137,18 @@ using TPoolKindToMediaKindMapping =
 ////////////////////////////////////////////////////////////////////////////////
 
 // Immediate Control Board controls for read-write storage settings.
-// Each set owns live controls shared by TStorageConfig instances and keeps a
-// non-owning reference to its registered board. Create one set per board from
-// raw configuration values or compiled defaults. TStorageConfig copies and
-// Merge results retain the same controls without changing their defaults.
+// Each set owns live controls that may be shared by TStorageConfig instances.
+// The set keeps a non-owning reference to its registered board.
+// Control defaults are initialized from proto values or compiled defaults for
+// absent fields.
+// Registration is limited to one board per set and one set per board.
+// TStorageConfig copies and Merge results reuse their source's controls,
+// with existing defaults preserved.
 class TStorageConfigControls
 {
 public:
-    // An ICB override copied with its validation result. Obtain it through
-    // GetOverrideInfo(); later control changes do not alter this value.
+    // ICB override and validation result captured by GetOverrideInfo().
+    // The captured values are unchanged by later control updates.
     struct TOverrideInfo
     {
         // Integer captured from the control, including invalid enum numbers.
@@ -84,6 +184,9 @@ public:
     // value even when ICB already shows the new default.
     void UpdateDefaults(const NProto::TStorageServiceConfig& config);
 
+    // Overlay the currently applicable ICB overrides on a raw configuration.
+    void ApplyOverridesTo(NProto::TStorageServiceConfig& config) const;
+
     // Return ICB override for a known read-write field with its validation
     // result, including invalid enum values; return empty for an unknown field
     // or no override.
@@ -101,52 +204,23 @@ private:
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Storage configuration with:
+//  - construction-time RO values
+//  - atomic raw RW values
+//  - feature rules
+//  - ICB controls that may be shared between instances;
+//    their updates are visible to every instance sharing them
 class TStorageConfig
 {
 private:
     struct TImpl;
     std::unique_ptr<TImpl> Impl;
 
-    const TStorageConfigControls::TImpl* ControlsImpl() const;
+    explicit TStorageConfig(std::unique_ptr<TImpl> impl);
+
+    [[nodiscard]] const TStorageConfigControls::TImpl* ControlsImpl() const;
 
 public:
-    // Verify that every RW parameter has AllowRuntimeUpdate=true
-    // and every RO parameter has no AllowRuntimeUpdate=true proto marker.
-    // Return the first inconsistency, or success if all markers match.
-    [[nodiscard]] static NCloud::NProto::TError VerifyParameterMarkers();
-
-    TStorageConfig(
-        NProto::TStorageServiceConfig storageServiceConfig,
-        NFeatures::TFeaturesConfigPtr featuresConfig);
-
-    // Reuse the supplied controls without changing their defaults. If controls
-    // is null, create controls from storageServiceConfig.
-    TStorageConfig(
-        NProto::TStorageServiceConfig storageServiceConfig,
-        NFeatures::TFeaturesConfigPtr featuresConfig,
-        TStorageConfigControlsPtr controls);
-
-    // Create a raw-proto copy that shares Features and the live ICB controls.
-    TStorageConfig(const TStorageConfig& other);
-    TStorageConfig& operator=(const TStorageConfig&) = delete;
-
-    ~TStorageConfig();
-
-    // Return the non-null controls shared by this configuration and its copies.
-    TStorageConfigControlsPtr GetControls() const;
-
-    // Update shared ICB defaults from this configuration's raw values.
-    // See TStorageConfigControls::UpdateDefaults().
-    void UpdateControlsDefaults() const;
-
-    void SetFeaturesConfig(NFeatures::TFeaturesConfigPtr featuresConfig);
-
-    // Apply a patch to the raw proto while retaining the same live ICB
-    // controls without changing their defaults.
-    static TStorageConfigPtr Merge(
-        TStorageConfigPtr config,
-        const NProto::TStorageServiceConfig& patch);
-
     struct TValueByName
     {
         enum class ENameStatus
@@ -159,22 +233,131 @@ public:
         ENameStatus Status;
         TString Value;
 
-        explicit TValueByName(ENameStatus status) : Status(status) {}
+        explicit TValueByName(ENameStatus status)
+            : Status(status)
+        {}
 
-        TValueByName(const TString& value)
+        TValueByName(TString value)
             : Status(ENameStatus::FoundInProto)
-            , Value(value) {}
+            , Value(std::move(value))
+        {}
     };
 
-    TValueByName GetValueByName(const TString& name) const;
+public:
+    // Verify that every RW parameter has AllowRuntimeUpdate=true
+    // and every RO parameter has no AllowRuntimeUpdate=true proto marker.
+    // The first inconsistency is reported; success is returned if all markers
+    // match.
+    [[nodiscard]] static NCloud::NProto::TError VerifyParameterMarkers();
 
-    // Return the stored proto without ICB overrides; valid while this adapter
-    // lives and suitable for updating control defaults.
-    [[nodiscard]] const NProto::TStorageServiceConfig& GetConfigProto() const;
+    // Create a config with:
+    //  - RO and RW values from 'storageServiceConfig'
+    //  - feature rules from 'featuresConfig'
+    //  - new ICB controls
+    TStorageConfig(
+        NProto::TStorageServiceConfig storageServiceConfig,
+        NFeatures::TFeaturesConfigPtr featuresConfig);
 
-    // Return a proto copy with current ICB overrides applied.
+    // Create a config with:
+    //  - RO and RW values from 'storageServiceConfig'
+    //  - feature rules from 'featuresConfig'
+    //  - ICB controls from 'controls' with their defaults preserved;
+    //    nullptr disables ICB
+    TStorageConfig(
+        NProto::TStorageServiceConfig storageServiceConfig,
+        NFeatures::TFeaturesConfigPtr featuresConfig,
+        TStorageConfigControlsPtr controls);
+
+    // Create a config with:
+    //  - RO and RW values from 'storageServiceConfig'
+    //  - feature rules from 'other'
+    //  - ICB controls shared with 'other'
+    TStorageConfig(
+        const TStorageConfig& other,
+        NProto::TStorageServiceConfig storageServiceConfig);
+
+    // Create a config with:
+    //  - RO and RW values from 'other'
+    //  - feature rules from 'other'
+    //  - ICB controls shared with 'other'
+    TStorageConfig(const TStorageConfig& other);
+
+    TStorageConfig& operator=(const TStorageConfig&) = delete;
+
+    ~TStorageConfig();
+
+    // Return the ICB controls shared by this configuration and its copies.
+    // Return nullptr if ICB is disabled for this configuration.
+    [[nodiscard]] TStorageConfigControlsPtr GetControls() const;
+
+    // Update shared ICB defaults from the RW proto, using compiled defaults for
+    // absent RW fields. Do nothing if ICB is disabled.
+    // See TStorageConfigControls::UpdateDefaults().
+    void UpdateControlsDefaults() const;
+
+    // Replace feature rules and update the consistent configuration.
+    void SetFeaturesConfig(NFeatures::TFeaturesConfigPtr featuresConfig);
+
+    // Return an owning pointer to the current feature rules.
+    [[nodiscard]] NFeatures::TFeaturesConfigPtr GetFeaturesConfig() const;
+
+    // Set raw RW values from 'config' and retain the proto.
+    // Input values are used for present RW fields and compiled defaults for
+    // absent RW fields. RO values remain unchanged, even if 'config' contains
+    // different RO values. Concurrent updates are serialized.
+    void SetRwStorageConfig(NProto::TStorageServiceConfig config);
+
+    // Replace raw RW values and feature rules together.
+    // Preserve construction-time RO values and publish a consistent
+    // configuration only after both parts are ready.
+    void SetRwStorageAndFeaturesConfig(
+        NProto::TStorageServiceConfig config,
+        NFeatures::TFeaturesConfigPtr featuresConfig);
+
+    // Return the stored consistent configuration with fixed raw storage
+    // values and feature rules.
+    //
+    //  - Keep the same live ICB controls, including nullptr if disabled.
+    //  - Return the same instance when called on a configuration previously
+    //    returned by this method.
+    //
+    // NOTE:
+    // Read related storage settings and feature rules from the same returned
+    // configuration. Separate calls may return different configuration states.
+    [[nodiscard]] TStorageConfigPtr GetConsistentConfig() const;
+
+    // Apply 'patch' to the current raw configuration of 'config'.
+    // 'config' is returned if the proto is unchanged. Otherwise a new instance
+    // is created from the patched proto, retaining the current feature rules
+    // and sharing ICB controls with 'config'.
+    [[nodiscard]] static TStorageConfigPtr Merge(
+        TStorageConfigPtr config,
+        const NProto::TStorageServiceConfig& patch);
+
+    // Return the actual raw proto:
+    //  - construction-time RO fields
+    //  - current RW fields
+    // Preserve field presence and exclude ICB overrides.
+    [[nodiscard]] TStorageServiceConfigPtr GetStorageConfigProto() const;
+
+    // Return the RO proto.
+    // Input fields and their presence are preserved from construction.
+    // Neither runtime updates nor ICB changes alter this proto.
+    [[nodiscard]] TStorageServiceConfigPtr GetRoStorageConfigProto() const;
+
+    // Return the RW proto.
+    // RO fields may differ from this instance's RO config.
+    // Earlier proto versions remain valid and unchanged while previously
+    // returned pointers are held.
+    [[nodiscard]] TStorageServiceConfigPtr GetRwStorageConfigProto() const;
+
+    // Return a copy of the raw proto with current applicable ICB
+    // overrides set (even for absent proto fields). Return the raw proto copy
+    // unchanged if ICB is disabled.
     [[nodiscard]] NProto::TStorageServiceConfig
     GetEffectiveStorageConfigProto() const;
+
+    [[nodiscard]] TValueByName GetValueByName(const TString& name) const;
 
     TString GetSchemeShardDir() const;
     [[nodiscard]] ui32 GetListVolumesConcurrency() const;

@@ -75,7 +75,7 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
         dynamicConfig.MutableStorageService()->SetListVolumesConcurrency(20);
         dynamicConfig.MutableStorageService()->SetSchemeShardDir("/forbidden");
         NormalizeDynamicBlockstoreConfig(staticConfig, dynamicConfig);
-        const auto startup = MergeBlockstoreConfigSources(
+        const auto startup = MergeBlockstoreConfigProtos(
             staticConfig,
             dynamicConfig);
         UNIT_ASSERT_VALUES_EQUAL(
@@ -122,7 +122,7 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
         UNIT_ASSERT_VALUES_EQUAL(1, removedDiagnostics.IgnoredPaths.size());
 
         // Start a new node from the current source and accept its new RO value.
-        const auto restarted = MergeBlockstoreConfigSources(
+        const auto restarted = MergeBlockstoreConfigProtos(
             staticConfig,
             dynamicConfig);
         UNIT_ASSERT_VALUES_EQUAL(
@@ -143,7 +143,7 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
         dynamicConfig.MutableStorageService()->AddKnownSpareNodes(
             "startup-node");
         AddFeature(dynamicConfig, "A", "startup", "startup-cloud");
-        const auto startup = MergeBlockstoreConfigSources(
+        const auto startup = MergeBlockstoreConfigProtos(
             staticConfig,
             dynamicConfig);
 
@@ -246,7 +246,7 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
         UNIT_ASSERT(!config->GetDiskAgentConfig()->GetEnabled());
         UNIT_ASSERT_VALUES_EQUAL(
             "/static",
-            config->GetStorageConfig()->GetSchemeShardDir());
+            config->GetLiveStorageConfig()->GetSchemeShardDir());
         // Keep normalization and merging isolated from both source messages.
         UNIT_ASSERT_VALUES_EQUAL(staticBytes, staticConfig.SerializeAsString());
         UNIT_ASSERT_VALUES_EQUAL(
@@ -268,8 +268,8 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
             staticStartup.Proto.SerializeAsString());
     }
 
-    // Verify that the runtime factory preserves its sources, filters overrides,
-    // returns combined diagnostics, and leaves live ICB defaults unchanged.
+    // Verify that the runtime factory retains the supplied storage object,
+    // filters overrides, and preserves sources and live ICB defaults.
     Y_UNIT_TEST(ShouldBuildRuntimeConfigWithoutChangingSourcesOrControls)
     {
         // Keep distinct static, startup, and operator values.
@@ -283,6 +283,11 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
         startupConfig.MutableStorageService()->SetListVolumesConcurrency(20);
         auto controls = std::make_shared<NStorage::TStorageConfigControls>(
             startupConfig.GetStorageService());
+        const auto sharedStorageConfig =
+            MakeBlockstoreConfig(
+                startupConfig,
+                controls,
+                /*extraParameters=*/{}).StorageConfig;
         NKikimr::TControlBoard board;
         controls->Register(board);
         NKikimr::TControlWrapper control;
@@ -309,15 +314,20 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
             staticConfig,
             startupConfig,
             dynamicConfig,
-            controls,
+            sharedStorageConfig,
             extraParameters,
             diagnostics);
 
         // Keep host restrictions and startup-only values in the ready adapters.
-        const auto& storage = *config->GetStorageConfig();
+        const auto& storage = *config->GetLiveStorageConfig();
+        UNIT_ASSERT_EQUAL(sharedStorageConfig, config->GetLiveStorageConfig());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            storage.GetConfigProto().GetWriteBlobThreshold());
+            config->GetStorageConfig()->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            200,
+            sharedStorageConfig->GetStorageConfigProto()
+                ->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(20, storage.GetListVolumesConcurrency());
         UNIT_ASSERT_VALUES_EQUAL("/static", storage.GetSchemeShardDir());
         UNIT_ASSERT_VALUES_EQUAL(100, config->GetServerConfig()->GetPort());
@@ -364,17 +374,15 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
             staticConfig,
             startupConfig,
             {},
-            controls,
+            sharedStorageConfig,
             /*extraParameters=*/{},
             diagnostics);
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            removed->GetStorageConfig()
-                ->GetConfigProto()
-                .GetWriteBlobThreshold());
+            removed->GetStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             20,
-            removed->GetStorageConfig()->GetListVolumesConcurrency());
+            removed->GetLiveStorageConfig()->GetListVolumesConcurrency());
         UNIT_ASSERT_VALUES_EQUAL(1, diagnostics.IgnoredPaths.size());
         UNIT_ASSERT_VALUES_EQUAL(200, control.GetDefault());
         UNIT_ASSERT_VALUES_EQUAL(400, static_cast<i64>(control));
@@ -382,21 +390,26 @@ Y_UNIT_TEST_SUITE(TBlockstoreConfigTest)
         // Make both stages report SchemeShardDir by changing its startup value.
         auto inconsistentStartup = startupConfig;
         inconsistentStartup.MutableStorageService()->SetSchemeShardDir("/old");
+        const auto rebuiltSharedStorageConfig =
+            MakeBlockstoreConfig(
+                inconsistentStartup,
+                controls,
+                /*extraParameters=*/{}).StorageConfig;
 
         // Build the configuration despite the diagnostic overlap.
         const auto rebuilt = MakeRuntimeBlockstoreConfig(
             staticConfig,
             inconsistentStartup,
             dynamicConfig,
-            controls,
+            rebuiltSharedStorageConfig,
             /*extraParameters=*/{},
             diagnostics);
 
         // Keep filtered values and prefer StaticOnly for the shared path.
-        const auto& rebuiltStorage = *rebuilt->GetStorageConfig();
+        const auto& rebuiltStorage = *rebuilt->GetLiveStorageConfig();
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            rebuiltStorage.GetConfigProto().GetWriteBlobThreshold());
+            rebuilt->GetStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL("/old", rebuiltStorage.GetSchemeShardDir());
         UNIT_ASSERT_VALUES_EQUAL(5, diagnostics.IgnoredPaths.size());
         UNIT_ASSERT(
@@ -579,7 +592,7 @@ root_kms: {address: kms}
         auto* dynamicFeature = dynamicConfig.MutableFeatures()->AddFeatures();
         dynamicFeature->SetName("dynamic");
 
-        const auto result = MergeBlockstoreConfigSources(
+        const auto result = MergeBlockstoreConfigProtos(
             staticConfig,
             dynamicConfig);
 
@@ -623,7 +636,7 @@ root_kms: {address: kms}
 
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            first->GetStorageConfig()->GetWriteBlobThreshold());
+            first->GetLiveStorageConfig()->GetWriteBlobThreshold());
 
         // Apply an ICB override and verify the effective proto.
         TAtomic previous = 0;
@@ -633,10 +646,10 @@ root_kms: {address: kms}
             previous));
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            first->GetStorageConfig()->GetWriteBlobThreshold());
+            first->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            first->GetStorageConfig()
+            first->GetLiveStorageConfig()
                 ->GetEffectiveStorageConfigProto()
                 .GetWriteBlobThreshold());
 
@@ -653,10 +666,10 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(100, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            second->GetStorageConfig()->GetWriteBlobThreshold());
+            second->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            second->GetStorageConfig()
+            second->GetLiveStorageConfig()
                 ->GetEffectiveStorageConfigProto()
                 .GetWriteBlobThreshold());
 
@@ -667,7 +680,7 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(100, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            currentConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            currentConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
 
         // Change the override and verify that both configs use the shared
         // controls.
@@ -677,10 +690,10 @@ root_kms: {address: kms}
             previous));
         UNIT_ASSERT_VALUES_EQUAL(
             150,
-            first->GetStorageConfig()->GetWriteBlobThreshold());
+            first->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             150,
-            currentConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            currentConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
 
         // Clear the override and read each config's own raw value.
         controlBoard.RestoreDefault("BlockStore_WriteBlobThreshold");
@@ -688,13 +701,13 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(nativeDefault, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            first->GetStorageConfig()->GetWriteBlobThreshold());
+            first->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            second->GetStorageConfig()->GetWriteBlobThreshold());
+            second->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            holder.Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            holder.Get()->GetLiveStorageConfig()->GetWriteBlobThreshold());
 
         // Build without dynamic overrides and read the static configuration
         // value.
@@ -707,7 +720,7 @@ root_kms: {address: kms}
 
         UNIT_ASSERT_VALUES_EQUAL(
             100,
-            third->GetStorageConfig()->GetWriteBlobThreshold());
+            third->GetLiveStorageConfig()->GetWriteBlobThreshold());
     }
 
     // Supply Server and Diagnostics fields from both config layers. Check
@@ -765,6 +778,13 @@ root_kms: {address: kms}
             config.GetStorageService(),
             features,
             controls);
+
+        // Keep construction-time RO values when copying updated RW values.
+        auto updatedStorage = config.GetStorageService();
+        updatedStorage.SetSchemeShardDir("/ignored");
+        updatedStorage.SetWriteBlobThreshold(150);
+        storage->SetRwStorageConfig(std::move(updatedStorage));
+
         config.MutableStorageService()->SetWriteBlobThreshold(300);
         NKikimr::TControlBoard controlBoard;
         controls->Register(controlBoard);
@@ -778,48 +798,55 @@ root_kms: {address: kms}
         auto blockstoreConfig = MakeBlockstoreConfig(
             config,
             *storage,
-            diskAgent);
+            diskAgent).Config;
+
+        const auto& publishedStorage =
+            blockstoreConfig->GetStorageConfig();
+        const auto publishedFeatures = publishedStorage->GetFeaturesConfig();
+        UNIT_ASSERT(!publishedStorage->GetControls());
 
         UNIT_ASSERT_UNEQUAL(
             features.get(),
-            blockstoreConfig->GetFeaturesConfig().get());
+            publishedFeatures.get());
         UNIT_ASSERT_UNEQUAL(
             storage.get(),
-            blockstoreConfig->GetStorageConfig().get());
+            blockstoreConfig->GetLiveStorageConfig().get());
         UNIT_ASSERT_UNEQUAL(
             &diskAgent,
             blockstoreConfig->GetDiskAgentConfig().get());
         UNIT_ASSERT_VALUES_EQUAL(
             "config-feature",
-            blockstoreConfig->GetFeaturesConfig()
-                ->GetConfigProto()
+            publishedFeatures->GetConfigProto()
                 .GetFeatures(0)
                 .GetName());
         UNIT_ASSERT_VALUES_EQUAL(
             config.GetFeatures().SerializeAsString(),
-            blockstoreConfig->GetFeaturesConfig()
-                ->GetConfigProto()
+            publishedFeatures->GetConfigProto()
                 .SerializeAsString());
         UNIT_ASSERT_VALUES_EQUAL(
             "first",
-            blockstoreConfig->GetFeaturesConfig()->GetFeatureValue(
+            publishedFeatures->GetFeatureValue(
                 "first-cloud",
                 {},
                 {},
                 "config-feature"));
-        UNIT_ASSERT(!blockstoreConfig->GetFeaturesConfig()->IsFeatureEnabled(
+        UNIT_ASSERT(!publishedFeatures->IsFeatureEnabled(
             "second-cloud",
             {},
             {},
             "config-feature"));
         UNIT_ASSERT_VALUES_EQUAL(
-            100,
-            blockstoreConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            150,
+            blockstoreConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
-            100,
-            blockstoreConfig->GetStorageConfig()
-                ->GetConfigProto()
-                .GetWriteBlobThreshold());
+            150,
+            publishedStorage->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "/Root",
+            blockstoreConfig->GetLiveStorageConfig()->GetSchemeShardDir());
+        UNIT_ASSERT_VALUES_EQUAL(
+            "/Root",
+            publishedStorage->GetSchemeShardDir());
         UNIT_ASSERT_VALUES_EQUAL(
             "bootstrap-agent",
             blockstoreConfig->GetDiskAgentConfig()->GetAgentId());
@@ -837,8 +864,11 @@ root_kms: {address: kms}
             previous));
         UNIT_ASSERT_VALUES_EQUAL(200, storage->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
+            150,
+            publishedStorage->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
             200,
-            blockstoreConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            blockstoreConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
     }
 
     // Store an owning pointer to a top-level configuration section and release
@@ -850,7 +880,7 @@ root_kms: {address: kms}
             const auto config = MakeBlockstoreConfig(
                 MakeConfig(100),
                 std::make_shared<NStorage::TStorageConfigControls>(),
-                /*extraParameters=*/{});
+                /*extraParameters=*/{}).Config;
             serverConfig = config->GetServerConfig();
         }
 
@@ -864,14 +894,14 @@ root_kms: {address: kms}
         const auto currentConfig = MakeBlockstoreConfig(
             {},
             NStorage::TStorageConfig({}, nullptr),
-            NStorage::TDiskAgentConfig({}, "rack-1", 42));
+            NStorage::TDiskAgentConfig({}, "rack-1", 42)).Config;
         NProto::TBlockstoreConfig dynamicConfig;
         dynamicConfig.MutableDiskAgent()->SetAgentId("updated-agent");
 
         const auto config = MakeBlockstoreConfig(
             dynamicConfig,
             std::make_shared<NStorage::TStorageConfigControls>(),
-            GetBlockstoreConfigExtraParameters(*currentConfig));
+            GetBlockstoreConfigExtraParameters(*currentConfig)).Config;
 
         UNIT_ASSERT_VALUES_EQUAL(
             "updated-agent",
@@ -893,7 +923,7 @@ root_kms: {address: kms}
         auto initial = MakeBlockstoreConfig(
             MakeConfig(1),
             controls,
-            /*extraParameters=*/{});
+            /*extraParameters=*/{}).Config;
         auto retained = IBlockstoreConfigPtr(initial);
         auto holder =
             std::make_shared<TBlockstoreConfigHolder>(std::move(initial));
@@ -910,7 +940,8 @@ root_kms: {address: kms}
                     while (!stop.load()) {
                         const auto config = getter->Get();
                         if (config->GetServerConfig()->GetPort() !=
-                            config->GetStorageConfig()->GetWriteBlobThreshold())
+                            config->GetLiveStorageConfig()
+                                ->GetWriteBlobThreshold())
                         {
                             consistent.store(false);
                         }
@@ -922,7 +953,7 @@ root_kms: {address: kms}
             holder->Set(MakeBlockstoreConfig(
                 MakeConfig(value),
                 controls,
-                /*extraParameters=*/{}));
+                /*extraParameters=*/{}).Config);
         }
 
         stop.store(true);
@@ -934,10 +965,10 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(1, retained->GetServerConfig()->GetPort());
         UNIT_ASSERT_VALUES_EQUAL(
             1,
-            retained->GetStorageConfig()->GetWriteBlobThreshold());
+            retained->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             99,
-            getter->Get()->GetStorageConfig()->GetWriteBlobThreshold());
+            getter->Get()->GetLiveStorageConfig()->GetWriteBlobThreshold());
     }
 
     // Check that updating one holder preserves the other holder's configuration
@@ -954,12 +985,12 @@ root_kms: {address: kms}
             MakeBlockstoreConfig(
                 MakeConfig(100),
                 firstControls,
-                /*extraParameters=*/{}));
+                /*extraParameters=*/{}).Config);
         auto secondHolder = std::make_shared<TBlockstoreConfigHolder>(
             MakeBlockstoreConfig(
                 MakeConfig(200),
                 secondControls,
-                /*extraParameters=*/{}));
+                /*extraParameters=*/{}).Config);
         IBlockstoreConfigGetterPtr firstGetter = firstHolder;
         const IBlockstoreConfigGetterPtr secondGetter = secondHolder;
         const auto retained = firstGetter->Get();
@@ -969,7 +1000,7 @@ root_kms: {address: kms}
         firstHolder->Set(MakeBlockstoreConfig(
             MakeConfig(300),
             firstControls,
-            /*extraParameters=*/{}));
+            /*extraParameters=*/{}).Config);
         UNIT_ASSERT_VALUES_EQUAL(
             300,
             firstGetter->Get()->GetServerConfig()->GetPort());
@@ -989,7 +1020,7 @@ root_kms: {address: kms}
             MakeBlockstoreConfig(
                 MakeConfig(100),
                 controls,
-                /*extraParameters=*/{}));
+                /*extraParameters=*/{}).Config);
         const IBlockstoreConfigGetterPtr getter = holder;
         Y_DEFER
         {
@@ -1003,7 +1034,7 @@ root_kms: {address: kms}
         holder->Set(MakeBlockstoreConfig(
             MakeConfig(200),
             controls,
-            /*extraParameters=*/{}));
+            /*extraParameters=*/{}).Config);
 
         const auto current = GetCurrentBlockstoreConfig();
         UNIT_ASSERT_EQUAL(current.Get(), getter->Get().Get());
@@ -1024,7 +1055,7 @@ root_kms: {address: kms}
                                        controls,
                                        /*extraParameters=*/{})
                                        .Config;
-        initialConfig->GetStorageConfig()->UpdateControlsDefaults();
+        initialConfig->GetLiveStorageConfig()->UpdateControlsDefaults();
         TBlockstoreConfigHolder holder(initialConfig);
         NKikimr::TControlBoard controlBoard;
         controls->Register(controlBoard);
@@ -1041,7 +1072,7 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(500, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             500,
-            initialConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            initialConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
 
         // Build a config with a new raw value without changing the ICB
         // controls.
@@ -1055,7 +1086,7 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(500, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             500,
-            newConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            newConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
 
         // Publish new raw values without changing the shared ICB defaults or
         // override.
@@ -1065,35 +1096,35 @@ root_kms: {address: kms}
         UNIT_ASSERT_VALUES_EQUAL(500, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             500,
-            currentConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            currentConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
 
         // Reset the override using the new raw value and preserve the old
         // config's fallback.
-        currentConfig->GetStorageConfig()->UpdateControlsDefaults();
+        currentConfig->GetLiveStorageConfig()->UpdateControlsDefaults();
         UNIT_ASSERT_VALUES_EQUAL(300, control.GetDefault());
         UNIT_ASSERT_VALUES_EQUAL(300, static_cast<i64>(control));
         UNIT_ASSERT(!controls->GetOverrideInfo("WriteBlobThreshold"));
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            currentConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            currentConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             200,
-            initialConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            initialConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
 
         // Preserve a new override when the raw configuration remains unchanged.
         UNIT_ASSERT(!controlBoard.SetValue(
             "BlockStore_WriteBlobThreshold",
             600,
             previous));
-        currentConfig->GetStorageConfig()->UpdateControlsDefaults();
+        currentConfig->GetLiveStorageConfig()->UpdateControlsDefaults();
         UNIT_ASSERT_VALUES_EQUAL(300, control.GetDefault());
         UNIT_ASSERT_VALUES_EQUAL(600, static_cast<i64>(control));
         UNIT_ASSERT_VALUES_EQUAL(
             600,
-            currentConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            currentConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
         UNIT_ASSERT_VALUES_EQUAL(
             600,
-            initialConfig->GetStorageConfig()->GetWriteBlobThreshold());
+            initialConfig->GetLiveStorageConfig()->GetWriteBlobThreshold());
     }
 
     // Verify that normalization reports only present fields removed from CMS,
@@ -1139,7 +1170,7 @@ root_kms: {address: kms}
             staticConfig,
             startup.Proto,
             dynamicConfig,
-            controls,
+            startup.StorageConfig,
             /*extraParameters=*/{},
             diagnostics);
         for (const auto& report:
@@ -1165,7 +1196,7 @@ root_kms: {address: kms}
             staticConfig,
             startup.Proto,
             {},
-            controls,
+            startup.StorageConfig,
             /*extraParameters=*/{},
             diagnostics);
         UNIT_ASSERT_VALUES_EQUAL(2, diagnostics.IgnoredPaths.size());

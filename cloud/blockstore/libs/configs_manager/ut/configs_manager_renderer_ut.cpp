@@ -45,6 +45,17 @@ namespace {
 constexpr ui32 PrivateDatabaseConfigKind =
     NKikimrConsole::TConfigItem::PrivateDatabaseConfigItem;
 
+// Reproduce ConfigsManager's update of Storage and Features during test setup.
+void ApplyStorageConfig(
+    const IBlockstoreConfig& config,
+    NStorage::TStorageConfig& liveStorageConfig)
+{
+    const auto& storageConfig = config.GetStorageConfig();
+    liveStorageConfig.SetRwStorageAndFeaturesConfig(
+        *storageConfig->GetStorageConfigProto(),
+        storageConfig->GetFeaturesConfig());
+}
+
 // Presentation flags extracted by GetParameterRow from cell classes and labels.
 // Default flags describe a row without highlights or ignored-value labels.
 struct TParameterRowStyle
@@ -319,6 +330,59 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         }
     }
 
+    // Verify that Effective uses live Storage and Features with current ICB.
+    Y_UNIT_TEST(ShouldBuildEffectiveConfigFromLiveStorageAndFeatures)
+    {
+        // Build the initial configuration and retain its snapshot.
+        const auto controls =
+            std::make_shared<NStorage::TStorageConfigControls>();
+        const auto startup = MakeStartupBlockstoreConfig(
+            MakeConfig(100),
+            {},
+            controls,
+            /*extraParameters=*/{});
+        const auto config = startup.Config;
+
+        // Apply new Storage values and Features to the live configuration.
+        auto storage = *config->GetStorageConfig()->GetStorageConfigProto();
+        storage.SetWriteBlobThreshold(200);
+        storage.SetMaxMigrationBandwidth(250);
+        NCloud::NProto::TFeaturesConfig features;
+        auto* feature = features.AddFeatures();
+        feature->SetName("UseRdma");
+        feature->MutableWhitelist()->AddEntityIds("updated");
+        startup.StorageConfig->SetRwStorageAndFeaturesConfig(
+            std::move(storage),
+            std::make_shared<NFeatures::TFeaturesConfig>(features));
+
+        // Apply an ICB override and assemble the Effective configuration.
+        startup.StorageConfig->UpdateControlsDefaults();
+        NKikimr::TControlBoard board;
+        controls->Register(board);
+        TAtomic previous = 0;
+        UNIT_ASSERT(
+            !board.SetValue("BlockStore_WriteBlobThreshold", 300, previous));
+        const auto effective = NPrivate::BuildEffectiveConfig(*config);
+
+        // Check live values and rules while the retained snapshot stays unchanged.
+        UNIT_ASSERT_VALUES_EQUAL(
+            300,
+            effective.GetStorageService().GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            250,
+            effective.GetStorageService().GetMaxMigrationBandwidth());
+        UNIT_ASSERT_VALUES_EQUAL(
+            features.SerializeAsString(),
+            effective.GetFeatures().SerializeAsString());
+        UNIT_ASSERT_VALUES_EQUAL(
+            100,
+            config->GetStorageConfig()->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            config->GetStorageConfig()->GetFeaturesConfig()
+                ->GetConfigProto().FeaturesSize());
+    }
+
     // Verify that ignored static-only values are labeled only in their startup
     // or runtime Dynamic cells, without labels in Static or Effective cells.
     Y_UNIT_TEST(ShouldMarkIgnoredStaticOnlyValuesInDynamicCells)
@@ -402,9 +466,10 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             staticConfig,
             startup.Proto,
             dynamicConfig,
-            controls,
+            startup.StorageConfig,
             /*extraParameters=*/{},
             renderer.Data.CurrentConfigPreparationDiagnostics);
+        ApplyStorageConfig(*config, *startup.StorageConfig);
         renderer.Data.UpdateStatus = EConfigUpdateStatus::Runtime;
         html = renderer.RenderHtml(*config, staticConfig, dynamicConfig);
 
@@ -506,9 +571,10 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             staticConfig,
             startup.Proto,
             dynamicConfig,
-            controls,
+            startup.StorageConfig,
             /*extraParameters=*/{},
             renderer.Data.CurrentConfigPreparationDiagnostics);
+        ApplyStorageConfig(*config, *startup.StorageConfig);
         const auto html = renderer.RenderHtml(
             *config,
             staticConfig,
@@ -606,9 +672,10 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             staticConfig,
             startup.Proto,
             {},
-            controls,
+            startup.StorageConfig,
             /*extraParameters=*/{},
             renderer.Data.CurrentConfigPreparationDiagnostics);
+        ApplyStorageConfig(*config, *startup.StorageConfig);
         renderer.Data.UpdateStatus = EConfigUpdateStatus::Runtime;
         renderer.Data.DynamicConfigPresent = false;
         html = renderer.RenderHtml(*config, staticConfig, {});
@@ -883,7 +950,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
                     /*extraParameters=*/{})
                     .Config;
             controls->UpdateDefaults(
-                config->GetStorageConfig()->GetConfigProto());
+                *config->GetStorageConfig()->GetStorageConfigProto());
             NKikimr::TControlBoard board;
             controls->Register(board);
 
@@ -934,17 +1001,24 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         dynamicConfig.MutableStorageService()->SetSSDCompactionType(
             NProto::CT_DEFAULT);
         const auto startupConfig =
-            MergeBlockstoreConfigSources(staticConfig, startupDynamicConfig);
+            MergeBlockstoreConfigProtos(staticConfig, startupDynamicConfig);
         auto controls = std::make_shared<NStorage::TStorageConfigControls>();
+        const auto sharedStorageConfig = MakeBlockstoreConfig(
+                                             startupConfig,
+                                             controls,
+                                             /*extraParameters=*/{})
+                                             .StorageConfig;
         NConfig::TConfigPreparationDiagnostics diagnostics;
         const auto config = MakeRuntimeBlockstoreConfig(
             staticConfig,
             startupConfig,
             dynamicConfig,
-            controls,
+            sharedStorageConfig,
             /*extraParameters=*/{},
             diagnostics);
-        controls->UpdateDefaults(config->GetStorageConfig()->GetConfigProto());
+        ApplyStorageConfig(*config, *sharedStorageConfig);
+        controls->UpdateDefaults(
+            *config->GetStorageConfig()->GetStorageConfigProto());
         NKikimr::TControlBoard board;
         controls->Register(board);
         TAtomic previous = 0;
@@ -1029,7 +1103,8 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
                 controls,
                 /*extraParameters=*/{})
                 .Config;
-        controls->UpdateDefaults(config->GetStorageConfig()->GetConfigProto());
+        controls->UpdateDefaults(
+            *config->GetStorageConfig()->GetStorageConfigProto());
         NKikimr::TControlBoard controlBoard;
         controls->Register(controlBoard);
         TAtomic previous = 0;
@@ -1177,7 +1252,8 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
                 controls,
                 /*extraParameters=*/{})
                 .Config;
-        controls->UpdateDefaults(config->GetStorageConfig()->GetConfigProto());
+        controls->UpdateDefaults(
+            *config->GetStorageConfig()->GetStorageConfigProto());
         NKikimr::TControlBoard board;
         controls->Register(board);
         TAtomic previous = 0;
@@ -1308,13 +1384,13 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         startupDynamicConfig.MutableSpdkEnv();
         auto controls = std::make_shared<NStorage::TStorageConfigControls>();
         const auto startupConfig =
-            MergeBlockstoreConfigSources(staticConfig, startupDynamicConfig);
-        auto config = MakeStartupBlockstoreConfig(
-                          staticConfig,
-                          startupDynamicConfig,
-                          controls,
-                          /*extraParameters=*/{})
-                          .Config;
+            MergeBlockstoreConfigProtos(staticConfig, startupDynamicConfig);
+        const auto startup = MakeStartupBlockstoreConfig(
+            staticConfig,
+            startupDynamicConfig,
+            controls,
+            /*extraParameters=*/{});
+        auto config = startup.Config;
         TBlockstoreConfigRenderer renderer{
             .Data =
                 {
@@ -1362,9 +1438,10 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             staticConfig,
             startupConfig,
             dynamicConfig,
-            controls,
+            startup.StorageConfig,
             /*extraParameters=*/{},
             renderer.Data.CurrentConfigPreparationDiagnostics);
+        ApplyStorageConfig(*config, *startup.StorageConfig);
         renderer.Data.UpdateStatus = EConfigUpdateStatus::Runtime;
         const auto html = renderer.RenderHtml(
             *config,
@@ -1408,7 +1485,12 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             ->SetEndpoint("runtime-endpoint");
         auto controls = std::make_shared<NStorage::TStorageConfigControls>();
         const auto startupConfig =
-            MergeBlockstoreConfigSources(staticConfig, startupDynamicConfig);
+            MergeBlockstoreConfigProtos(staticConfig, startupDynamicConfig);
+        const auto sharedStorageConfig = MakeBlockstoreConfig(
+                                             startupConfig,
+                                             controls,
+                                             /*extraParameters=*/{})
+                                             .StorageConfig;
         TBlockstoreConfigRenderer renderer{
             .Data =
                 {
@@ -1423,9 +1505,10 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             staticConfig,
             startupConfig,
             dynamicConfig,
-            controls,
+            sharedStorageConfig,
             /*extraParameters=*/{},
             renderer.Data.CurrentConfigPreparationDiagnostics);
+        ApplyStorageConfig(*config, *sharedStorageConfig);
         const auto html = renderer.RenderHtml(
             *config,
             staticConfig,
@@ -1542,7 +1625,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         staticConfig.MutableStorageService()->SetListVolumesConcurrency(10);
         staticConfig.MutableStorageService()->SetMaxSSDGroupReadIops(12000);
         const auto startupConfig =
-            MergeBlockstoreConfigSources(staticConfig, MakeConfig(200));
+            MergeBlockstoreConfigProtos(staticConfig, MakeConfig(200));
         auto dynamicConfig = MakeConfig(300);
         auto* storage = dynamicConfig.MutableStorageService();
         storage->SetListVolumesConcurrency(30);
@@ -1551,17 +1634,24 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         storage->AddKnownSpareNodes("node-a");
         storage->AddKnownSpareNodes("node-b");
         auto controls = std::make_shared<NStorage::TStorageConfigControls>();
+        const auto sharedStorageConfig = MakeBlockstoreConfig(
+                                             startupConfig,
+                                             controls,
+                                             /*extraParameters=*/{})
+                                             .StorageConfig;
         NConfig::TConfigPreparationDiagnostics diagnostics;
         auto config = MakeRuntimeBlockstoreConfig(
             staticConfig,
             startupConfig,
             dynamicConfig,
-            controls,
+            sharedStorageConfig,
             /*extraParameters=*/{},
             diagnostics);
+        ApplyStorageConfig(*config, *sharedStorageConfig);
 
         // Override a permitted field after publishing its configured default.
-        controls->UpdateDefaults(config->GetStorageConfig()->GetConfigProto());
+        controls->UpdateDefaults(
+            *config->GetStorageConfig()->GetStorageConfigProto());
         NKikimr::TControlBoard board;
         controls->Register(board);
         TAtomic previous = 0;
@@ -1703,9 +1793,10 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             staticConfig,
             startup.Proto,
             dynamicConfig,
-            controls,
+            startup.StorageConfig,
             /*extraParameters=*/{},
             diagnostics);
+        ApplyStorageConfig(*config, *startup.StorageConfig);
 
         // Render every element, including a zero map value and the seventeenth
         // item.
