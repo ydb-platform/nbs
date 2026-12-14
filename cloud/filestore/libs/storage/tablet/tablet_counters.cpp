@@ -104,7 +104,8 @@ void TTabletMetrics::Register(
     const TString& fsId,
     const TString& cloudId,
     const TString& folderId,
-    const TString& mediaKind)
+    const TString& mediaKind,
+    bool isFastShard)
 {
     if (Initialized) {
         return;
@@ -190,6 +191,48 @@ void TTabletMetrics::Register(
     REGISTER_AGGREGATABLE_SUM(OrphanSessionsCount, EMetricType::MT_ABSOLUTE);
     REGISTER_AGGREGATABLE_SUM(SessionTimeouts, EMetricType::MT_DERIVATIVE);
     REGISTER_AGGREGATABLE_SUM(SessionCleanupAttempts, EMetricType::MT_DERIVATIVE);
+
+    //
+    // Only FastShard tablets report the FastShard stats. IsFastShard doesn't
+    // change during the life of the tablet actor: the tablet restarts when it
+    // becomes a FastShard.
+    //
+
+    if (isFastShard) {
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardUsedNodesCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardTotalNodesCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardUsedNamesCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardTotalNamesCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardUsedHandlesCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardTotalHandlesCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardUsedPagesCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardTotalPagesCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardUsedSessionsCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardTotalSessionsCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardStatsCollectionErrors,
+            EMetricType::MT_DERIVATIVE);
+    }
 
     REGISTER_LOCAL(
         StrictFileSystemSizeEnforcementEnabled,
