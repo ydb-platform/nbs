@@ -2,6 +2,8 @@
 
 #include "critical_event.h"
 
+#include <cloud/blockstore/libs/common/latency_sli_report.h>
+
 #include <library/cpp/json/json_writer.h>
 
 #include <util/datetime/cputimer.h>
@@ -77,9 +79,14 @@ void WriteSizes(NJsonWriter::TBuf& buf, const auto& hist, const auto& prevHist)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void DumpStats(const TCompleteStats& completeStats, TSimpleStats& old,
-               TDuration elapsed, IOutputStream& stream, ui64 cyclesPerMs,
-               const TLatencySliTable* latencySli, bool final)
+void DumpStats(
+    const TCompleteStats& completeStats,
+    TSimpleStats& old,
+    TDuration elapsed,
+    IOutputStream& stream,
+    ui64 cyclesPerMs,
+    const TLatencySliTable* latencySli,
+    bool final)
 {
     const auto & stats = completeStats.SimpleStats;
 
@@ -123,7 +130,7 @@ void DumpStats(const TCompleteStats& completeStats, TSimpleStats& old,
     if (latencySli && latencySli->GetEnabled()) {
         buf.WriteKey("latency_sli");
         buf.BeginObject();
-        write("version", 3);
+        write("version", LatencySliReportVersion);
         write("fresh", completeStats.Fresh);
         buf.WriteKey("config_id");
         buf.WriteString(latencySli->GetFingerprint());

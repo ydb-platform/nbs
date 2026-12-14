@@ -314,9 +314,14 @@ int main(int argc, char** argv)
                 auto completeStats = server->GetStats(prevStats);
                 auto now = Now();
                 try {
-                    DumpStats(completeStats, prevStats, now - ts, Cout,
-                              GetCyclesPerMillisecond(),
-                              options.LatencySli.get(), false);
+                    DumpStats(
+                        completeStats,
+                        prevStats,
+                        now - ts,
+                        Cout,
+                        GetCyclesPerMillisecond(),
+                        options.LatencySli.get(),
+                        false);
                 } catch (const TSystemError& e) {
                     STORAGE_INFO("DumpStats error: " << e.AsStrBuf());
                 }
@@ -360,7 +365,9 @@ int main(int argc, char** argv)
             prevStats,
             Now() - ts,
             finalStats,
-            GetCyclesPerMillisecond(), options.LatencySli.get(), true);
+            GetCyclesPerMillisecond(),
+            options.LatencySli.get(),
+            true);
         if (!WriteFinalStats(finalStats.Str())) {
             STORAGE_INFO("Could not deliver final stats to parent");
         }

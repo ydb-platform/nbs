@@ -167,8 +167,15 @@ public:
     {
         TVector<iocb*> batch;
         TSimpleStats queueStats;
-        PrepareIO(Log, encryptor, Devices, &bio.io, batch, GetCycleCount(),
-                  queueStats, nullptr);
+        PrepareIO(
+            Log,
+            encryptor,
+            Devices,
+            &bio.io,
+            batch,
+            GetCycleCount(),
+            queueStats,
+            nullptr);
 
         TVector<TAioSubRequestHolder> subs;
         for (iocb* cb: batch) {
@@ -177,10 +184,12 @@ public:
         return subs;
     }
 
-    void CompleteSubRequest(TAioSubRequestHolder& sub,
-                            vhd_bdev_io_result status, TAtomicStats& stats,
-                            IEncryptor* encryptor,
-                            const TLatencySliTable* latencySli)
+    void CompleteSubRequest(
+        TAioSubRequestHolder& sub,
+        vhd_bdev_io_result status,
+        TAtomicStats& stats,
+        IEncryptor* encryptor,
+        const TLatencySliTable* latencySli)
     {
         CompleteCompoundRequestImpl(
             Log,
@@ -475,8 +484,15 @@ TEST_P(TRequestAIOTest, ShouldPrepareIOForSplitDevices)
         TVector<iocb*> batch;
 
         TSimpleStats queueStats;
-        PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats,
-                  nullptr);
+        PrepareIO(
+            Log,
+            nullptr,
+            Devices,
+            &bio.io,
+            batch,
+            now,
+            queueStats,
+            nullptr);
 
         EXPECT_EQ(1u, batch.size());
         auto req = TAioRequest::FromIocb(batch[0]);
@@ -526,8 +542,15 @@ TEST_P(TRequestAIOTest, ShouldPrepareIOForSplitDevices)
 
         TVector<iocb*> batch;
         TSimpleStats queueStats;
-        PrepareIO(Log, nullptr, Devices, &bio.io, batch, now, queueStats,
-                  nullptr);
+        PrepareIO(
+            Log,
+            nullptr,
+            Devices,
+            &bio.io,
+            batch,
+            now,
+            queueStats,
+            nullptr);
 
         EXPECT_EQ(1u, batch.size());
         auto req = TAioRequest::FromIocb(batch[0]);
@@ -883,13 +906,17 @@ TEST_P(TRequestAIOTest, ShouldCompleteCompoundRequestOnceInAnyOrder)
                 }
             }
 
-            EXPECT_EQ(failedPart == -1 ? 1u : 0u,
+            EXPECT_EQ(
+                failedPart == -1 ? 1u : 0u,
                 stats.Requests[VHD_BDEV_WRITE].LatencyGood.load());
-            EXPECT_EQ(failedPart == -1 ? 0u : 1u,
+            EXPECT_EQ(
+                failedPart == -1 ? 0u : 1u,
                 stats.Requests[VHD_BDEV_WRITE].LatencyBad.load());
-            EXPECT_EQ(failedPart < 0 ? 1u : 0u,
+            EXPECT_EQ(
+                failedPart < 0 ? 1u : 0u,
                 stats.Requests[VHD_BDEV_WRITE].FinalCount.load());
-            EXPECT_EQ(failedPart < 0 ? 0u : 1u,
+            EXPECT_EQ(
+                failedPart < 0 ? 0u : 1u,
                 stats.Requests[VHD_BDEV_WRITE].FinalErrors.load());
             EXPECT_EQ(0u, stats.Requests[VHD_BDEV_WRITE].LatencyUnknown.load());
             ASSERT_EQ(1u, CompletedBios.size());

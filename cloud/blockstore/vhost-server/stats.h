@@ -119,9 +119,13 @@ struct TStats
     std::array<TTimeHistogram<T>, 2> Times = {};
     std::array<TSizeHistogram<T>, 2> Sizes = {};
 
-    void RecordLatency(bool write, ui64 bytes, ui64 elapsedCycles, bool failed,
-                       const TLatencySliTable* latencySli,
-                       bool measurable) noexcept;
+    void RecordLatency(
+        bool write,
+        ui64 bytes,
+        ui64 elapsedCycles,
+        bool failed,
+        const TLatencySliTable* latencySli,
+        bool measurable) noexcept;
 
     TStats() = default;
 
@@ -181,9 +185,13 @@ struct TStats
 };
 
 template <typename T>
-void TStats<T>::RecordLatency(bool write, ui64 bytes, ui64 elapsedCycles,
-                              bool failed, const TLatencySliTable* latencySli,
-                              bool measurable) noexcept
+void TStats<T>::RecordLatency(
+    bool write,
+    ui64 bytes,
+    ui64 elapsedCycles,
+    bool failed,
+    const TLatencySliTable* latencySli,
+    bool measurable) noexcept
 {
     auto& stats = Requests[write];
     ++(failed ? stats.FinalErrors : stats.FinalCount);
@@ -220,8 +228,13 @@ struct TCompleteStats {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void DumpStats(const TCompleteStats& completeStats, TSimpleStats& old,
-               TDuration elapsed, IOutputStream& stream, ui64 cyclesPerMs,
-               const TLatencySliTable* latencySli, bool final);
+void DumpStats(
+    const TCompleteStats& completeStats,
+    TSimpleStats& old,
+    TDuration elapsed,
+    IOutputStream& stream,
+    ui64 cyclesPerMs,
+    const TLatencySliTable* latencySli,
+    bool final);
 
 }   // namespace NCloud::NBlockStore::NVHostServer

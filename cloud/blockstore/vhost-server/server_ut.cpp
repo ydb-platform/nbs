@@ -516,11 +516,11 @@ TEST(TBackendLatencySliTest, ShouldAccountOriginalRequestsAtBackendBoundary)
         };
         ASSERT_TRUE(client.Init());
         TMonotonicBufferResource memory(client.GetMemory());
-        auto header =
-            Hdr(memory,
-                {.type = static_cast<ui32>(
-                     write ? VIRTIO_BLK_T_OUT : VIRTIO_BLK_T_IN),
-                 .sector = (64_KB - 8_KB) / VHD_SECTOR_SIZE});
+        auto header = Hdr(
+            memory,
+            {.type = static_cast<ui32>(
+                 write ? VIRTIO_BLK_T_OUT : VIRTIO_BLK_T_IN),
+             .sector = (64_KB - 8_KB) / VHD_SECTOR_SIZE});
         auto data = memory.Allocate(requestBytes, 4096);
         auto status = memory.Allocate(1);
         std::fill(data.begin(), data.end(), 'w');

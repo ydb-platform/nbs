@@ -41,8 +41,14 @@ Y_UNIT_TEST_SUITE(TStatsTest)
                 curStats.SimpleStats += s;
             }
 
-            DumpStats(curStats, prevStats, dt, ss, GetCyclesPerMillisecond(),
-                      nullptr, false);
+            DumpStats(
+                curStats,
+                prevStats,
+                dt,
+                ss,
+                GetCyclesPerMillisecond(),
+                nullptr,
+                false);
 
             NJson::TJsonValue stats;
             NJson::ReadJsonTree(ss.Str(), &stats, true);
@@ -376,8 +382,13 @@ Y_UNIT_TEST_SUITE(TStatsTest)
                         producer.Times[write].Increment(elapsed);
                         producer.Sizes[write].Increment(bytes);
                     }
-                    producer.RecordLatency(write, bytes, elapsed, failed,
-                                           config.get(), true);
+                    producer.RecordLatency(
+                        write,
+                        bytes,
+                        elapsed,
+                        failed,
+                        config.get(),
+                        true);
                 }
                 --running;
             });
@@ -435,23 +446,45 @@ Y_UNIT_TEST_SUITE(TStatsTest)
         UNIT_ASSERT(config);
         TAtomicStats producer;
         producer.RecordLatency(
-            false, 4096, DurationToCyclesSafe(TDuration::MicroSeconds(500)),
-            false, config.get(), true);
+            false,
+            4096,
+            DurationToCyclesSafe(TDuration::MicroSeconds(500)),
+            false,
+            config.get(),
+            true);
         producer.RecordLatency(
-            false, 4096, DurationToCyclesSafe(TDuration::MicroSeconds(1500)),
-            false, config.get(), true);
+            false,
+            4096,
+            DurationToCyclesSafe(TDuration::MicroSeconds(1500)),
+            false,
+            config.get(),
+            true);
         producer.RecordLatency(
-            false, 4096, DurationToCyclesSafe(TDuration::MicroSeconds(500)),
-            true, config.get(), true);
-        producer.RecordLatency(true, 4096,
-                               DurationToCyclesSafe(TDuration::MicroSeconds(0)),
-                               false, config.get(), true);
+            false,
+            4096,
+            DurationToCyclesSafe(TDuration::MicroSeconds(500)),
+            true,
+            config.get(),
+            true);
+        producer.RecordLatency(
+            true,
+            4096,
+            DurationToCyclesSafe(TDuration::MicroSeconds(0)),
+            false,
+            config.get(),
+            true);
         TSimpleStats previous;
         TCompleteStats complete;
         complete.SimpleStats += producer;
         TStringStream stream;
-        DumpStats(complete, previous, TDuration::Seconds(1), stream,
-                  GetCyclesPerMillisecond(), config.get(), false);
+        DumpStats(
+            complete,
+            previous,
+            TDuration::Seconds(1),
+            stream,
+            GetCyclesPerMillisecond(),
+            config.get(),
+            false);
         NJson::TJsonValue first;
         NJson::ReadJsonTree(stream.Str(), &first, true);
         UNIT_ASSERT_VALUES_EQUAL(
@@ -461,16 +494,24 @@ Y_UNIT_TEST_SUITE(TStatsTest)
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             first["write"]["latency_unknown"].GetUInteger());
-        UNIT_ASSERT_VALUES_EQUAL(1,
-                                 first["latency_sli"]["fresh"].GetUInteger());
-        UNIT_ASSERT_VALUES_EQUAL(3,
-                                 first["latency_sli"]["version"].GetUInteger());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            first["latency_sli"]["fresh"].GetUInteger());
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            first["latency_sli"]["version"].GetUInteger());
         UNIT_ASSERT_VALUES_EQUAL(
             "city128-v1:10251683818829023257:8940669223961903873",
             first["latency_sli"]["config_id"].GetString());
         TStringStream next;
-        DumpStats(complete, previous, TDuration::Seconds(1), next,
-                  GetCyclesPerMillisecond(), config.get(), false);
+        DumpStats(
+            complete,
+            previous,
+            TDuration::Seconds(1),
+            next,
+            GetCyclesPerMillisecond(),
+            config.get(),
+            false);
         NJson::TJsonValue second;
         NJson::ReadJsonTree(next.Str(), &second, true);
         UNIT_ASSERT_VALUES_EQUAL(
@@ -482,8 +523,9 @@ Y_UNIT_TEST_SUITE(TStatsTest)
         UNIT_ASSERT_VALUES_EQUAL(
             1,
             second["write"]["latency_unknown"].GetUInteger());
-        UNIT_ASSERT_VALUES_EQUAL(1,
-                                 second["latency_sli"]["fresh"].GetUInteger());
+        UNIT_ASSERT_VALUES_EQUAL(
+            1,
+            second["latency_sli"]["fresh"].GetUInteger());
         UNIT_ASSERT_VALUES_EQUAL(
             config->GetFingerprint(),
             second["latency_sli"]["config_id"].GetString());
@@ -508,13 +550,17 @@ Y_UNIT_TEST_SUITE(TStatsTest)
             current,
             previous,
             TDuration::Seconds(1),
-            output, GetCyclesPerMillisecond(), config.get(), true);
+            output,
+            GetCyclesPerMillisecond(),
+            config.get(),
+            true);
         // A frame must fit even the minimum nonblocking pipe capacity.
         UNIT_ASSERT_C(output.Str().size() <= 4096, output.Str().size());
         NJson::TJsonValue value;
         UNIT_ASSERT(NJson::ReadJsonTree(output.Str(), &value));
         UNIT_ASSERT_VALUES_EQUAL(1, value["final"].GetUInteger());
-        UNIT_ASSERT_VALUES_EQUAL(config->GetFingerprint(),
-                                 value["latency_sli"]["config_id"].GetString());
+        UNIT_ASSERT_VALUES_EQUAL(
+            config->GetFingerprint(),
+            value["latency_sli"]["config_id"].GetString());
     }
 }

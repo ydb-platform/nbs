@@ -28,10 +28,13 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void CompleteRequestImpl(TLog& log, IEncryptor* encryptor,
-                         TAioRequestHolder req, vhd_bdev_io_result status,
-                         TAtomicStats& stats,
-                         const TLatencySliTable* latencySli)
+void CompleteRequestImpl(
+    TLog& log,
+    IEncryptor* encryptor,
+    TAioRequestHolder req,
+    vhd_bdev_io_result status,
+    TAtomicStats& stats,
+    const TLatencySliTable* latencySli)
 {
     auto* bio = vhd_get_bdev_io(req->Io);
     const ui64 bytes = bio->total_sectors * VHD_SECTOR_SIZE;
@@ -66,8 +69,13 @@ void CompleteRequestImpl(TLog& log, IEncryptor* encryptor,
         stats.Sizes[bio->type].Increment(bytes);
     }
 
-    stats.RecordLatency(bio->type == VHD_BDEV_WRITE, bytes, now - req->SubmitTs,
-                        status != VHD_BDEV_SUCCESS, latencySli, true);
+    stats.RecordLatency(
+        bio->type == VHD_BDEV_WRITE,
+        bytes,
+        now - req->SubmitTs,
+        status != VHD_BDEV_SUCCESS,
+        latencySli,
+        true);
     vhd_complete_bio(req->Io, status);
 }
 

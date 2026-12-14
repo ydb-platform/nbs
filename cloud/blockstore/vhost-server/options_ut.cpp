@@ -67,9 +67,12 @@ Y_UNIT_TEST_SUITE(TOptionsTest)
             }
         };
         SetEnv("NBS_LATENCY_SLI_CONFIG", "1;0:1:8193:1000");
-        TVector<TString> params{
-            "binary-path", "--socket-path", "vhost.sock", "--serial", "id",
-            "--device", "disk:1048576:0"};
+        TVector<TString> params {
+            "binary-path",
+            "--socket-path", "vhost.sock",
+            "--serial", "id",
+            "--device", "disk:1048576:0"
+        };
         auto parse = [&] {
             TVector<char*> argv;
             for (auto& value: params) {
