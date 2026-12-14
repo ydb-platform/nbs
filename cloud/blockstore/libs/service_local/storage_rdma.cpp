@@ -35,12 +35,61 @@ struct IRequestHandler: public NCloud::NStorage::NRdma::TNullContext
 {
     virtual void HandleResponse(TStringBuf buffer) = 0;
     virtual void HandleError(ui32 error, TStringBuf message) = 0;
+    virtual void Complete() = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////
 
+template <typename TResponse>
+class TRequestHandlerBase: public IRequestHandler
+{
+private:
+    TPromise<TResponse> Promise = NewPromise<TResponse>();
+    TResponse Response;
+
+public:
+    TFuture<TResponse> GetResponse() const
+    {
+        return Promise.GetFuture();
+    }
+
+    void HandleError(ui32 error, TStringBuf message) final
+    {
+        SetResponse(TErrorResponse(error, TString(message)));
+    }
+
+    void Complete() final
+    {
+        Promise.SetValue(std::move(Response));
+    }
+
+protected:
+    void SetResponse(TResponse response)
+    {
+        Response = std::move(response);
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
+void HandleResponseBuffer(
+    IRequestHandler& handler,
+    ui32 status,
+    TStringBuf buffer)
+{
+    if (status == NCloud::NStorage::NRdma::RDMA_PROTO_OK) {
+        handler.HandleResponse(buffer);
+        return;
+    }
+
+    auto error = NCloud::NStorage::NRdma::ParseError(buffer);
+    handler.HandleError(error.GetCode(), error.GetMessage());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 class TReadBlocksHandler final
-    : public IRequestHandler
+    : public TRequestHandlerBase<NProto::TReadBlocksLocalResponse>
 {
 public:
     using TRequest = NProto::TReadBlocksLocalRequest;
@@ -51,7 +100,6 @@ private:
     const std::shared_ptr<TRequest> Request;
 
     NProto::TReadDeviceBlocksRequest Proto;
-    TPromise<TResponse> Response = NewPromise<TResponse>();
     NCloud::NStorage::NRdma::TProtoMessageSerializer* Serializer =
         TBlockStoreProtocol::Serializer();
 
@@ -82,11 +130,6 @@ public:
         return MAX_PROTO_SIZE + Proto.GetBlockSize() * Proto.GetBlocksCount();
     }
 
-    TFuture<TResponse> GetResponse() const
-    {
-        return Response.GetFuture();
-    }
-
     size_t PrepareRequest(TStringBuf buffer, bool isAlignedDataEnabled)
     {
         ui32 flags = 0;
@@ -107,7 +150,7 @@ public:
     {
         auto resultOrError = Serializer->Parse(buffer);
         if (HasError(resultOrError)) {
-            Response.SetValue(TErrorResponse(resultOrError.GetError()));
+            SetResponse(TErrorResponse(resultOrError.GetError()));
             return;
         }
 
@@ -119,12 +162,7 @@ public:
         auto orig = static_cast<NProto::TReadDeviceBlocksResponse&>(*response.Proto);
         TResponse proto;
         proto.MutableError()->Swap(orig.MutableError());
-        Response.SetValue(std::move(proto));
-    }
-
-    void HandleError(ui32 error, TStringBuf message) override
-    {
-        Response.SetValue(TErrorResponse(error, TString(message)));
+        SetResponse(std::move(proto));
     }
 
 private:
@@ -153,7 +191,7 @@ private:
 ////////////////////////////////////////////////////////////////////////////////
 
 class TWriteBlocksHandler final
-    : public IRequestHandler
+    : public TRequestHandlerBase<NProto::TWriteBlocksLocalResponse>
 {
 public:
     using TRequest = NProto::TWriteBlocksLocalRequest;
@@ -164,7 +202,6 @@ private:
     const std::shared_ptr<TRequest> Request;
 
     NProto::TWriteDeviceBlocksRequest Proto;
-    TPromise<TResponse> Response = NewPromise<TResponse>();
     NCloud::NStorage::NRdma::TProtoMessageSerializer* Serializer =
         TBlockStoreProtocol::Serializer();
 
@@ -197,11 +234,6 @@ public:
         return MAX_PROTO_SIZE;
     }
 
-    TFuture<TResponse> GetResponse() const
-    {
-        return Response.GetFuture();
-    }
-
     size_t PrepareRequest(TStringBuf buffer, bool isAlignedDataEnabled)
     {
         auto guard = Request->Sglist.Acquire();
@@ -227,7 +259,7 @@ public:
     {
         auto resultOrError = Serializer->Parse(buffer);
         if (HasError(resultOrError)) {
-            Response.SetValue(TErrorResponse(resultOrError.GetError()));
+            SetResponse(TErrorResponse(resultOrError.GetError()));
             return;
         }
 
@@ -238,19 +270,14 @@ public:
         auto orig = static_cast<NProto::TWriteDeviceBlocksResponse&>(*response.Proto);
         TResponse proto;
         proto.MutableError()->Swap(orig.MutableError());
-        Response.SetValue(std::move(proto));
-    }
-
-    void HandleError(ui32 error, TStringBuf message) override
-    {
-        Response.SetValue(TErrorResponse(error, TString(message)));
+        SetResponse(std::move(proto));
     }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
 
 class TZeroBlocksHandler final
-    : public IRequestHandler
+    : public TRequestHandlerBase<NProto::TZeroBlocksResponse>
 {
 public:
     using TRequest = NProto::TZeroBlocksRequest;
@@ -261,7 +288,6 @@ private:
     const std::shared_ptr<TRequest> Request;
 
     NProto::TZeroDeviceBlocksRequest Proto;
-    TPromise<TResponse> Response = NewPromise<TResponse>();
     NCloud::NStorage::NRdma::TProtoMessageSerializer* Serializer =
         TBlockStoreProtocol::Serializer();
 
@@ -292,11 +318,6 @@ public:
         return MAX_PROTO_SIZE;
     }
 
-    TFuture<TResponse> GetResponse() const
-    {
-        return Response.GetFuture();
-    }
-
     size_t PrepareRequest(TStringBuf buffer, bool isAlignedDataEnabled)
     {
         Y_UNUSED(isAlignedDataEnabled);
@@ -312,7 +333,7 @@ public:
     {
         auto resultOrError = Serializer->Parse(buffer);
         if (HasError(resultOrError)) {
-            Response.SetValue(TErrorResponse(resultOrError.GetError()));
+            SetResponse(TErrorResponse(resultOrError.GetError()));
             return;
         }
 
@@ -323,12 +344,7 @@ public:
         auto orig = static_cast<NProto::TZeroDeviceBlocksResponse&>(*response.Proto);
         TResponse proto;
         proto.MutableError()->Swap(orig.MutableError());
-        Response.SetValue(std::move(proto));
-    }
-
-    void HandleError(ui32 error, TStringBuf message) override
-    {
-        Response.SetValue(TErrorResponse(error, TString(message)));
+        SetResponse(std::move(proto));
     }
 };
 
@@ -468,29 +484,27 @@ private:
         ui32 status,
         size_t responseBytes) override
     {
-        TaskQueue->ExecuteSimple([=, this, req = std::move(req)] () mutable {
-            DoHandleResponse(std::move(req), status, responseBytes);
-        });
-    }
-
-    void DoHandleResponse(
-        NCloud::NStorage::NRdma::TClientRequestPtr req,
-        ui32 status,
-        size_t responseBytes)
-    {
         auto* handler = static_cast<IRequestHandler*>(req->Context.get());
 
-        try {
-            auto buffer = req->ResponseBuffer.Head(responseBytes);
-            if (status == NCloud::NStorage::NRdma::RDMA_PROTO_OK) {
-                handler->HandleResponse(buffer);
-            } else {
-                auto error = NCloud::NStorage::NRdma::ParseError(buffer);
-                handler->HandleError(error.GetCode(), error.GetMessage());
-            }
-        } catch (...) {
-            handler->HandleError(E_FAIL, CurrentExceptionMessage());
+        auto error = SafeExecute<NProto::TError>(
+            [&]
+            {
+                HandleResponseBuffer(
+                    *handler,
+                    status,
+                    req->ResponseBuffer.Head(responseBytes));
+                return NProto::TError();
+            });
+
+        if (HasError(error)) {
+            handler->HandleError(E_FAIL, error.GetMessage());
         }
+
+        // a reconnect may reuse the response buffer as soon as this callback
+        // returns, so only the completion, which needs none of it, is queued
+        TaskQueue->ExecuteSimple(
+            [context = std::move(req->Context)]
+            { static_cast<IRequestHandler&>(*context).Complete(); });
     }
 };
 
