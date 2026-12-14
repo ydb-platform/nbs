@@ -1438,6 +1438,236 @@ TEST(HashTableIndexShardTest, UpdatesTimes)
     }
 }
 
+TEST(HashTableIndexShardTest, AllocatesData)
+{
+    silk::Logger::setLevel(silk::LogLevel::DEBUG);
+
+    TStorageFixture fx;
+
+    auto shard = fx.Shard;
+    {
+        auto e = shard->Init().GetValueSync();
+        ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
+    }
+
+    InitSession(*fx.Shard);
+
+    const TString file1 = "file1";
+
+    const ui32 createHandleFlags = ProtoFlag(TCreateHandleRequest::E_CREATE) |
+                                   ProtoFlag(TCreateHandleRequest::E_READ) |
+                                   ProtoFlag(TCreateHandleRequest::E_WRITE);
+
+    const ui32 keepSize = ProtoFlag(TAllocateDataRequest::F_KEEP_SIZE);
+    const ui32 punchHole = ProtoFlag(TAllocateDataRequest::F_PUNCH_HOLE);
+    const ui32 zeroRange = ProtoFlag(TAllocateDataRequest::F_ZERO_RANGE);
+
+    ui64 nodeId = 0;
+    ui64 handle = 0;
+    {
+        TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName(file1);
+        request.SetFlags(createHandleFlags);
+        request.SetMode(0644);
+        auto response = shard->CreateHandle(request).GetValueSync();
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        handle = response.GetHandle();
+        nodeId = response.GetNodeAttr().GetId();
+    }
+
+    auto allocate = [&](ui64 h, ui64 offset, ui64 length, ui32 flags)
+    {
+        TAllocateDataRequest request;
+        request.SetHandle(h);
+        request.SetOffset(offset);
+        request.SetLength(length);
+        request.SetFlags(flags);
+        return shard->AllocateData(request).GetValueSync().GetError();
+    };
+
+    auto getSize = [&]()
+    {
+        TGetNodeAttrRequest request;
+        request.SetNodeId(nodeId);
+        auto response = shard->GetNodeAttr(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        return response.GetNode().GetSize();
+    };
+
+    auto read = [&](ui64 length)
+    {
+        TReadDataRequest request;
+        request.SetHandle(handle);
+        request.SetOffset(0);
+        request.SetLength(length);
+        auto response = shard->ReadData(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        return response.GetBuffer();
+    };
+
+    auto getUsedPageCount = [&]()
+    {
+        TFileSystemShardStats stats;
+        auto e = shard->CollectStats(&stats).GetValueSync();
+        EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
+        return stats.UsedPageCount;
+    };
+
+    //
+    // The file takes 3 page clusters of 32KiB.
+    //
+
+    TString expectedData = GenerateValidateData(96_KB);
+    {
+        TWriteDataRequest request;
+        request.SetHandle(handle);
+        request.SetOffset(0);
+        *request.MutableBuffer() = expectedData;
+        auto response = shard->WriteData(request).GetValueSync();
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    }
+
+    EXPECT_EQ(24ULL, getUsedPageCount());
+
+    //
+    // Bad requests are rejected and change nothing.
+    //
+
+    EXPECT_EQ(E_FS_INVAL, allocate(handle, 0, 0, 0).GetCode());
+    EXPECT_EQ(E_FS_FBIG, allocate(handle, Max<ui64>(), 1, 0).GetCode());
+    EXPECT_EQ(E_FS_NOTSUPP, allocate(handle, 0, 4_KB, punchHole).GetCode());
+    EXPECT_EQ(
+        E_FS_NOTSUPP,
+        allocate(
+            handle,
+            0,
+            4_KB,
+            ProtoFlag(TAllocateDataRequest::F_COLLAPSE_RANGE)).GetCode());
+    EXPECT_EQ(
+        E_FS_NOTSUPP,
+        allocate(
+            handle,
+            0,
+            4_KB,
+            ProtoFlag(TAllocateDataRequest::F_INSERT_RANGE)).GetCode());
+    EXPECT_EQ(E_FS_BADHANDLE, allocate(handle + 1, 0, 4_KB, 0).GetCode());
+
+    EXPECT_EQ(96_KB, getSize());
+    EXPECT_EQ(expectedData, read(96_KB));
+
+    //
+    // A request with the keep size flag doesn't grow the file.
+    //
+
+    {
+        const auto e = allocate(handle, 0, 128_KB, keepSize);
+        EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
+    }
+
+    EXPECT_EQ(96_KB, getSize());
+
+    //
+    // A request without flags grows the file. The new part reads as zeroes
+    // and takes no pages.
+    //
+
+    {
+        const auto e = allocate(handle, 64_KB, 64_KB, 0);
+        EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
+    }
+
+    expectedData.resize(128_KB, 0);
+
+    EXPECT_EQ(128_KB, getSize());
+    EXPECT_EQ(expectedData, read(128_KB));
+    EXPECT_EQ(24ULL, getUsedPageCount());
+
+    //
+    // A request which doesn't reach the end of the file changes nothing.
+    //
+
+    {
+        const auto e = allocate(handle, 0, 4_KB, 0);
+        EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
+    }
+
+    EXPECT_EQ(128_KB, getSize());
+    EXPECT_EQ(expectedData, read(128_KB));
+
+    //
+    // An unaligned zero range which covers parts of 2 page clusters. Both
+    // page clusters stay allocated.
+    //
+
+    {
+        const ui64 offset = 4_KB + 100;
+        const ui64 length = 40_KB - offset;
+        const auto e = allocate(handle, offset, length, zeroRange | keepSize);
+        EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
+
+        memset(expectedData.begin() + offset, 0, length);
+    }
+
+    EXPECT_EQ(128_KB, getSize());
+    EXPECT_EQ(expectedData, read(128_KB));
+    EXPECT_EQ(24ULL, getUsedPageCount());
+
+    //
+    // A hole which covers a whole page cluster and a part of the next one.
+    // The first page cluster is released.
+    //
+
+    {
+        const ui64 offset = 32_KB;
+        const ui64 length = 36_KB;
+        const auto e = allocate(handle, offset, length, punchHole | keepSize);
+        EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
+
+        memset(expectedData.begin() + offset, 0, length);
+    }
+
+    EXPECT_EQ(128_KB, getSize());
+    EXPECT_EQ(expectedData, read(128_KB));
+    EXPECT_EQ(16ULL, getUsedPageCount());
+
+    //
+    // A zero range which goes over the end of the file zeroes the data and
+    // grows the file.
+    //
+
+    {
+        const ui64 offset = 80_KB;
+        const ui64 length = 80_KB;
+        const auto e = allocate(handle, offset, length, zeroRange);
+        EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
+
+        expectedData.resize(160_KB, 0);
+        memset(expectedData.begin() + offset, 0, length);
+    }
+
+    EXPECT_EQ(160_KB, getSize());
+    EXPECT_EQ(expectedData, read(160_KB));
+    EXPECT_EQ(16ULL, getUsedPageCount());
+
+    //
+    // Cleanup.
+    //
+
+    {
+        TDestroyHandleRequest request;
+        request.SetHandle(handle);
+        auto response = shard->DestroyHandle(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    }
+}
+
 TEST(HashTableIndexShardTest, DeallocatesPagesUponUnlink)
 {
     silk::Logger::setLevel(silk::LogLevel::DEBUG);
@@ -2061,6 +2291,20 @@ TEST(HashTableIndexShardTest, ChecksOpenFlagsOfHandleUponReadAndWrite)
         return shard->ReadData(request).GetValueSync().GetError().GetCode();
     };
 
+    auto punchHole = [&](ui64 handle) {
+        TAllocateDataRequest request;
+        request.SetHandle(handle);
+        request.SetOffset(0);
+        request.SetLength(4_KB);
+        request.SetFlags(
+            ProtoFlag(TAllocateDataRequest::F_PUNCH_HOLE) |
+            ProtoFlag(TAllocateDataRequest::F_KEEP_SIZE));
+        return shard->AllocateData(request)
+            .GetValueSync()
+            .GetError()
+            .GetCode();
+    };
+
     // The file is open three times: for reading, for writing and for both.
     const ui64 readHandle = open(ProtoFlag(TCreateHandleRequest::E_READ));
     const ui64 writeHandle = open(ProtoFlag(TCreateHandleRequest::E_WRITE));
@@ -2072,6 +2316,10 @@ TEST(HashTableIndexShardTest, ChecksOpenFlagsOfHandleUponReadAndWrite)
     ASSERT_EQ(E_FS_BADHANDLE, write(readHandle));
     ASSERT_EQ(S_OK, write(writeHandle));
     ASSERT_EQ(S_OK, write(readWriteHandle));
+
+    ASSERT_EQ(E_FS_BADHANDLE, punchHole(readHandle));
+    ASSERT_EQ(S_OK, punchHole(writeHandle));
+    ASSERT_EQ(S_OK, punchHole(readWriteHandle));
 
     // A read should need a handle which is open for reading.
     ASSERT_EQ(E_FS_BADHANDLE, read(writeHandle));

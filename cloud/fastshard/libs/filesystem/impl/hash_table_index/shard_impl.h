@@ -41,6 +41,13 @@
 namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
+// Limits of a single log record which releases the page clusters of a node.
+
+constexpr ui64 MaxReleasedPageClusterCount = 1024;
+constexpr ui64 MaxReleaseLookupCount = 16384;
+constexpr ui64 MaxReleasePageGroupCount = 64;
+
+////////////////////////////////////////////////////////////////////////////////
 
 struct TComponentLayout
 {
@@ -229,6 +236,33 @@ public:
 
     NFileStore::NProto::TAccessNodeResponse AccessNode(
         NFileStore::NProto::TAccessNodeRequest request);
+
+    // Writes zeroes to the range [begin, end) of a storage page cluster. The
+    // offsets are relative to the start of the page cluster.
+    NProto::TError ZeroPageClusterRange(
+        TLoggingContext& lc,
+        ui64 storagePageClusterId,
+        ui64 begin,
+        ui64 end,
+        TWriteContext& writeContext);
+
+    // Zeroes the data of the node in [*offset, end). Stops early if the rest
+    // does not fit the log record, *offset tells where to continue.
+    NProto::TError ZeroNodeDataRange(
+        TLoggingContext& lc,
+        ui64 nodeId,
+        ui64 dataEnd,
+        ui64 end,
+        TWriteContext& writeContext,
+        ui64* offset);
+
+    // Does the part of the request which fits a single log record. *offset is
+    // the start of the range which is not zeroed yet.
+    NProto::TError AllocateDataStep(
+        TLoggingContext& lc,
+        const NFileStore::NProto::TAllocateDataRequest& request,
+        ui64* offset,
+        bool* done);
 
     NFileStore::NProto::TAllocateDataResponse AllocateData(
         NFileStore::NProto::TAllocateDataRequest request);
