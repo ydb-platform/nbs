@@ -1452,41 +1452,48 @@ func (s *storageYDB) getSnapshotMeta(
 func (s *storageYDB) listSnapshots(
 	ctx context.Context,
 	session *persistence.Session,
-) (tasks_common.StringSet, error) {
+) (SnapshotIDs, error) {
 
-	snapshots := tasks_common.NewStringSet()
+	var snapshots SnapshotIDs
 	res, err := session.StreamExecuteRO(ctx, fmt.Sprintf(`
 		--!syntax_v1
 		pragma TablePathPrefix = "%v";
-		declare $snapshotStatusReady as Int64;
-		select id
-		from snapshots where status = $snapshotStatusReady
+		declare $snapshotStatusDeleting as Int64;
+		select id, status
+		from snapshots where status < $snapshotStatusDeleting
 	`, s.tablesPath),
 		persistence.ValueParam(
-			"$snapshotStatusReady",
-			persistence.Int64Value(int64(snapshotStatusReady)),
+			"$snapshotStatusDeleting",
+			persistence.Int64Value(int64(snapshotStatusDeleting)),
 		),
 	)
 	if err != nil {
-		return snapshots, err
+		return SnapshotIDs{}, err
 	}
 	defer res.Close()
 
 	for res.NextResultSet(ctx) {
 		for res.NextRow() {
-			var id *string
-			err := res.Scan(&id)
+			var id string
+			var status snapshotStatus
+			err := res.ScanNamed(
+				persistence.OptionalWithDefault("id", &id),
+				persistence.OptionalWithDefault("status", &status),
+			)
 			if err != nil {
-				return snapshots, err
+				return SnapshotIDs{}, err
 			}
 
-			snapshots.Add(*id)
+			snapshots.Alive.Add(id)
+			if status == snapshotStatusReady {
+				snapshots.Ready.Add(id)
+			}
 		}
 	}
 
 	err = res.Err()
 	if err != nil {
-		return snapshots, task_errors.NewRetriableError(err)
+		return SnapshotIDs{}, task_errors.NewRetriableError(err)
 	}
 
 	return snapshots, nil
