@@ -115,9 +115,18 @@ private:
     // and shared ICB controls, and never replaced by a runtime notification.
     const NProto::TBlockstoreConfig StartupConfig;
 
-    // Last accepted PrivateDatabaseConfig before normalization or merging;
-    // empty without a dynamic source.
+    // Last accepted PrivateDatabaseConfig after section preparation and before
+    // normalization or merging; empty without a dynamic source.
     NProto::TBlockstoreConfig DynamicConfig;
+
+    // Diagnostics from preparing the last accepted dynamic source.
+    NConfig::TConfigPreparationDiagnostics
+        DynamicConfigPreparationDiagnostics;
+
+    // Diagnostics from normalizing and filtering the current configuration.
+    // Preserve them when source preparation produces the same configuration
+    // with different skipped input elements.
+    NConfig::TConfigPreparationDiagnostics RuntimePreparationDiagnostics;
 
     // Monitoring metadata owned by the renderer and changed only by this actor.
     TBlockstoreConfigRenderer ConfigRenderer;
@@ -144,7 +153,7 @@ private:
     void InitRenderer(
         TString startupRejectedSectionsReason,
         NConfig::TConfigPreparationDiagnostics
-            startupDynamicConfigNormalizationDiagnostics);
+            initialDynamicConfigNormalizationDiagnostics);
 
     // Initialize monitoring time and register the configuration page.
     void InitMonitoring(const TActorContext& ctx);
@@ -157,7 +166,8 @@ private:
     void UpdateRendererOnUnchangedConfig(
         const TEvConsole::TEvConfigNotificationRequest::TPtr& ev,
         const TActorContext& ctx,
-        TString rejectedSectionsReason);
+        TString rejectedSectionsReason,
+        bool preparationDiagnosticsChanged);
 
     // Record a published runtime configuration and its preparation diagnostics.
     void UpdateRendererOnAppliedConfig(
@@ -209,12 +219,14 @@ TConfigsManagerActor::TConfigsManagerActor(TConfigsManagerArgs args)
     , StaticConfig(std::move(args.StaticConfig))
     , StartupConfig(std::move(args.StartupConfig))
     , DynamicConfig(std::move(args.InitialDynamicConfig))
+    , DynamicConfigPreparationDiagnostics(
+          std::move(args.InitialDynamicConfigPreparationDiagnostics))
     , LiveStorageConfig(std::move(args.LiveStorageConfig))
     , ConfigsDispatcherId(args.ConfigsDispatcherId)
 {
     InitRenderer(
         std::move(args.StartupRejectedSectionsReason),
-        std::move(args.StartupDynamicConfigNormalizationDiagnostics));
+        std::move(args.InitialDynamicConfigNormalizationDiagnostics));
 }
 
 void TConfigsManagerActor::Bootstrap(const TActorContext& ctx)
@@ -253,7 +265,7 @@ STFUNC(TConfigsManagerActor::StateWork)
 void TConfigsManagerActor::InitRenderer(
     TString startupRejectedSectionsReason,
     NConfig::TConfigPreparationDiagnostics
-        startupDynamicConfigNormalizationDiagnostics)
+        initialDynamicConfigNormalizationDiagnostics)
 {
     // Preserve the accepted startup source before runtime updates replace it.
     ConfigRenderer.Data.StartupDynamicConfig = DynamicConfig;
@@ -261,10 +273,14 @@ void TConfigsManagerActor::InitRenderer(
         HasKnownFields(DynamicConfig);
 
     // Preserve startup diagnostics until a runtime configuration is published.
-    ConfigRenderer.Data.StartupDynamicConfigNormalizationDiagnostics =
-        std::move(startupDynamicConfigNormalizationDiagnostics);
+    ConfigRenderer.Data.StartupDynamicConfigPreparationDiagnostics =
+        std::move(initialDynamicConfigNormalizationDiagnostics);
+    RuntimePreparationDiagnostics =
+        ConfigRenderer.Data.StartupDynamicConfigPreparationDiagnostics;
+    ConfigRenderer.Data.StartupDynamicConfigPreparationDiagnostics.Append(
+        DynamicConfigPreparationDiagnostics);
     ConfigRenderer.Data.CurrentConfigPreparationDiagnostics =
-        ConfigRenderer.Data.StartupDynamicConfigNormalizationDiagnostics;
+        ConfigRenderer.Data.StartupDynamicConfigPreparationDiagnostics;
 
     // Show section rejections already reported by bootstrap.
     ConfigRenderer.Data.RejectedSectionsReason =
@@ -292,7 +308,8 @@ void TConfigsManagerActor::RememberStartupDelivery(ui64 cookie)
 void TConfigsManagerActor::UpdateRendererOnUnchangedConfig(
     const TEvConsole::TEvConfigNotificationRequest::TPtr& ev,
     const TActorContext& ctx,
-    TString rejectedSectionsReason)
+    TString rejectedSectionsReason,
+    bool preparationDiagnosticsChanged)
 {
     // Preserve accepted runtime diagnostics for unchanged deliveries.
     const TEvConsole::TEvConfigNotificationRequest* request = ev->Get();
@@ -305,6 +322,7 @@ void TConfigsManagerActor::UpdateRendererOnUnchangedConfig(
     // startup even if the CMS version is newer: the label describes
     // the configuration values applied at startup.
     const bool isStartupDelivery =
+        !preparationDiagnosticsChanged &&
         (ConfigRenderer.Data.UpdateStatus == EConfigUpdateStatus::Startup ||
          ConfigRenderer.Data.UpdateStatus ==
              EConfigUpdateStatus::StartupPartiallyApplied) &&
@@ -472,6 +490,7 @@ void TConfigsManagerActor::Handle(
 
     NProto::TBlockstoreConfig newDynamicConfig;
     NConfig::TConfigPreparationDiagnostics diagnostics;
+    NConfig::TConfigPreparationDiagnostics runtimeDiagnostics;
     IBlockstoreConfigMutablePtr newConfig;
     TConfigSectionsUpdateReport report;
     TString rejectedSectionsReason;
@@ -500,8 +519,10 @@ void TConfigsManagerActor::Handle(
                 return;
             }
 
-            report =
-                PrepareDynamicConfigSectionsUpdate(config, &DynamicConfig);
+            report = PrepareDynamicConfigSectionsUpdate(
+                config,
+                &DynamicConfig,
+                DynamicConfigPreparationDiagnostics);
             newDynamicConfig = std::move(config);
         }
 
@@ -509,6 +530,14 @@ void TConfigsManagerActor::Handle(
                 newDynamicConfig,
                 DynamicConfig))
         {
+            // Update skipped-element diagnostics even when preparation produces
+            // the same configuration and no new publication is needed.
+            const bool preparationDiagnosticsChanged =
+                report.Diagnostics != DynamicConfigPreparationDiagnostics;
+            if (preparationDiagnosticsChanged) {
+                diagnostics = RuntimePreparationDiagnostics;
+                diagnostics.Append(report.Diagnostics);
+            }
             LOG_INFO_S(
                 ctx,
                 TBlockStoreComponents::CONFIGS_MANAGER,
@@ -519,7 +548,14 @@ void TConfigsManagerActor::Handle(
             UpdateRendererOnUnchangedConfig(
                 ev,
                 ctx,
-                std::move(rejectedSectionsReason));
+                std::move(rejectedSectionsReason),
+                preparationDiagnosticsChanged);
+            if (preparationDiagnosticsChanged) {
+                DynamicConfigPreparationDiagnostics =
+                    std::move(report.Diagnostics);
+                ConfigRenderer.Data.CurrentConfigPreparationDiagnostics =
+                    std::move(diagnostics);
+            }
 
             ReplyConfigNotificationResponse(ev, ctx);
 
@@ -543,6 +579,8 @@ void TConfigsManagerActor::Handle(
             LiveStorageConfig,
             GetBlockstoreConfigExtraParameters(*currentConfig),
             diagnostics);
+        runtimeDiagnostics = diagnostics;
+        diagnostics.Append(report.Diagnostics);
         rejectedSectionsReason = ReportConfigSectionsIssues(report, ctx);
 
         const auto& storageConfig = newConfig->GetStorageConfig();
@@ -565,6 +603,8 @@ void TConfigsManagerActor::Handle(
 
     ConfigHolder->Set(newConfig);
     DynamicConfig = std::move(newDynamicConfig);
+    DynamicConfigPreparationDiagnostics = std::move(report.Diagnostics);
+    RuntimePreparationDiagnostics = std::move(runtimeDiagnostics);
 
     UpdateRendererOnAppliedConfig(
         ev,

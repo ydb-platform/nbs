@@ -1,6 +1,7 @@
 #include "configs_manager_test_helpers.h"
 
 #include <cloud/blockstore/libs/config/blockstore_config_management.h>
+#include <cloud/blockstore/libs/config/sections_update.h>
 #include <cloud/blockstore/libs/configs_manager/configs_manager.h>
 #include <cloud/blockstore/libs/configs_manager/events.h>
 #include <cloud/blockstore/libs/kikimr/components.h>
@@ -93,7 +94,10 @@ void TConfigsManagerFixture::StartManager(
 {
     UNIT_ASSERT(!Manager);
 
-    // Build the startup snapshot without changing the received dynamic source.
+    auto prepared =
+        PrepareDynamicConfigSectionsUpdate(dynamicConfig, nullptr, {});
+
+    // Build the startup snapshot from the prepared dynamic source.
     auto startupConfig = MakeStartupBlockstoreConfig(
         staticConfig,
         dynamicConfig,
@@ -111,7 +115,9 @@ void TConfigsManagerFixture::StartManager(
         .StaticConfig = std::move(staticConfig),
         .StartupConfig = std::move(startupConfig.Proto),
         .InitialDynamicConfig = std::move(dynamicConfig),
-        .StartupDynamicConfigNormalizationDiagnostics =
+        .InitialDynamicConfigPreparationDiagnostics =
+            std::move(prepared.Diagnostics),
+        .InitialDynamicConfigNormalizationDiagnostics =
             std::move(startupConfig.NormalizationDiagnostics),
         .StartupRejectedSectionsReason = StartupRejectedSectionsReason,
         .LiveStorageConfig = std::move(startupConfig.StorageConfig),

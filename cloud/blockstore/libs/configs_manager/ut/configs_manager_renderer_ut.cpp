@@ -279,6 +279,218 @@ void AssertParameterRowStyle(
 
 Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
 {
+    // Preserve startup skip diagnostics while clearing the same diagnostics
+    // from a later accepted input that produces identical prepared values.
+    Y_UNIT_TEST_F(
+        ShouldKeepStartupElementDiagnosticsAfterRuntimeCleanup,
+        TConfigsManagerFixture)
+    {
+        // Prepare a startup source with one skipped rule and one valid rule.
+        NProto::TBlockstoreConfig startup;
+        startup.MutableVolumeThrottling()->AddRules();
+        auto* rule = startup.MutableVolumeThrottling()->AddRules();
+        rule->MutableFilter();
+        rule->MutableCoefficients()->SetMaxReadIops(0.5);
+        StartManager({}, startup);
+        const auto accepted = ConfigHolder->Get();
+
+        // Remove the skipped input without changing the prepared configuration.
+        auto update = std::make_shared<NProto::TBlockstoreConfig>();
+        update->MutableVolumeThrottling()->AddRules()->CopyFrom(*rule);
+        SendNotification(update, 105);
+        WaitForAck(105);
+        UNIT_ASSERT_EQUAL(accepted.Get(), ConfigHolder->Get().Get());
+
+        // Retain startup history without labeling its skipped rule as current.
+        const auto html = GetMonitoringPage();
+        UNIT_ASSERT_STRING_CONTAINS(
+            html,
+            "<li>VolumeThrottling [startup]<ul>"
+            "<li>Rules[]: input rule #0: unsupported content</li>"
+            "</ul></li>");
+        UNIT_ASSERT(!html.Contains("<li>VolumeThrottling [runtime]<ul>"));
+    }
+
+    // Merge reasons into deferred and ignored lists above the value tables,
+    // preserving per-element reasons, sources, escaping and removal markers.
+    Y_UNIT_TEST(ShouldRenderGenericElementDiagnosticsWithoutSourceValues)
+    {
+        // Supply diagnostics independently of the protobuf source contents.
+        const auto config =
+            MakeStartupBlockstoreConfig(
+                {},
+                {},
+                std::make_shared<NStorage::TStorageConfigControls>(),
+                {})
+                .Config;
+        TBlockstoreConfigRenderer renderer;
+        renderer.Data.UpdateStatus = EConfigUpdateStatus::Runtime;
+        auto& elements =
+            renderer.Data.CurrentConfigPreparationDiagnostics.IgnoredElements;
+        elements.push_back({
+            .CollectionPath = "Features.Features[]",
+            .Element = "writer<&",
+            .Reason = NConfig::EConfigIgnoreReason::RuntimeUpdateForbidden,
+            .Removed = true,
+        });
+        elements.push_back({
+            .CollectionPath = "VolumeThrottling.Rules[]",
+            .Element = "input rule #5",
+            .Reason = NConfig::EConfigIgnoreReason::RuntimeUpdateForbidden,
+        });
+        elements.push_back(elements.front());
+        elements.push_back({
+            .CollectionPath = "Features.Features[]",
+            .Element = "selector",
+            .Reason = NConfig::EConfigIgnoreReason::OneofSwitchForbidden,
+        });
+        elements.push_back({
+            .CollectionPath = "Features.Features[]",
+            .Element = "selector-removed",
+            .Reason = NConfig::EConfigIgnoreReason::OneofSwitchForbidden,
+            .Removed = true,
+        });
+        elements.push_back({
+            .CollectionPath = "Features.Features[]",
+            .Element = "static-feature",
+            .Reason = NConfig::EConfigIgnoreReason::StaticOnly,
+        });
+        elements.push_back({
+            .CollectionPath = "VolumeThrottling.Rules[]",
+            .Element = "input rule #2",
+            .Reason = NConfig::EConfigIgnoreReason::UnsupportedElement,
+        });
+        elements.push_back({
+            .CollectionPath = "VolumeThrottling.Rules[]",
+            .Element = "input rule #0",
+            .Reason = NConfig::EConfigIgnoreReason::UnsupportedElement,
+        });
+        renderer.Data.CurrentConfigPreparationDiagnostics.IgnoredPaths.emplace(
+            "StorageService.NodeType",
+            NConfig::EConfigIgnoreReason::StaticOnly);
+
+        // Render global lists even when the sections have no source values.
+        const auto html = renderer.RenderHtml(*config, {}, {});
+
+        // Keep two lists with section groups and reasons next to each element.
+        const TString deferred =
+            "<div class='config-dynamic-deferred'>"
+            "Next config elements are deferred:<ul>"
+            "<li>Features [runtime]<ul>"
+            "<li>Features[]: selector: oneof selection fixed at startup"
+            "</li>"
+            "<li>Features[]: selector-removed (removed)"
+            ": oneof selection fixed at startup</li>"
+            "<li>Features[]: writer&lt;&amp; (removed)"
+            ": runtime update forbidden</li>"
+            "</ul></li>"
+            "<li>VolumeThrottling [runtime]<ul>"
+            "<li>Rules[]: input rule #5: runtime update forbidden</li>"
+            "</ul></li></ul></div>";
+        const TString ignored =
+            "<div class='config-dynamic-ignored'>"
+            "Next config elements are ignored:<ul>"
+            "<li>Features [runtime]<ul>"
+            "<li>Features[]: static-feature: static-only</li>"
+            "</ul></li>"
+            "<li>VolumeThrottling [runtime]<ul>"
+            "<li>Rules[]: input rule #0: unsupported content</li>"
+            "<li>Rules[]: input rule #2: unsupported content</li>"
+            "</ul></li></ul></div>";
+        UNIT_ASSERT_STRING_CONTAINS(html, deferred);
+        UNIT_ASSERT_STRING_CONTAINS(html, ignored);
+        UNIT_ASSERT(!html.Contains("writer<&"));
+        UNIT_ASSERT(!html.Contains("(diagnostics)</td>"));
+
+        // Place both groups after the hints and before the section tables.
+        const auto deferredHint = html.find(
+            "parameters cannot be updated at runtime and take effect after "
+            "restart.");
+        const auto staticOnlyHint =
+            html.find("Set them in the static configuration.</p>");
+        const auto deferredGroup = html.find(deferred);
+        const auto ignoredGroup = html.find(ignored);
+        UNIT_ASSERT(deferredHint != TString::npos);
+        UNIT_ASSERT(staticOnlyHint != TString::npos);
+        UNIT_ASSERT(deferredGroup > deferredHint);
+        UNIT_ASSERT(deferredGroup > staticOnlyHint);
+        UNIT_ASSERT(ignoredGroup > deferredGroup);
+        const auto sectionTable = html.find("id='config-sections'");
+        UNIT_ASSERT(sectionTable != TString::npos);
+        UNIT_ASSERT(ignoredGroup < sectionTable);
+    }
+
+    // Keep each section/source group contiguous across multiple collections,
+    // and omit runtime groups before any runtime delivery.
+    Y_UNIT_TEST(ShouldLabelStartupAndRuntimeElementDiagnostics)
+    {
+        // Record startup diagnostics in several sections and collections.
+        const auto config =
+            MakeStartupBlockstoreConfig(
+                {},
+                {},
+                std::make_shared<NStorage::TStorageConfigControls>(),
+                {})
+                .Config;
+        TBlockstoreConfigRenderer renderer;
+        auto& startupElements =
+            renderer.Data.StartupDynamicConfigPreparationDiagnostics
+                .IgnoredElements;
+        startupElements.push_back({
+            .CollectionPath = "VolumeThrottling.Rules[]",
+            .Element = "input rule #0",
+            .Reason = NConfig::EConfigIgnoreReason::UnsupportedElement,
+        });
+        startupElements.push_back({
+            .CollectionPath = "StorageService.KnownSpareNodes[]",
+            .Element = "node #0",
+            .Reason = NConfig::EConfigIgnoreReason::UnsupportedElement,
+        });
+        startupElements.push_back({
+            .CollectionPath = "StorageService.HugeBlobSlotSizes[]",
+            .Element = "slot #0",
+            .Reason = NConfig::EConfigIgnoreReason::UnsupportedElement,
+        });
+        renderer.Data.CurrentConfigPreparationDiagnostics =
+            renderer.Data.StartupDynamicConfigPreparationDiagnostics;
+
+        // Startup diagnostics must remain visible with no runtime source.
+        auto html = renderer.RenderHtml(*config, {}, {});
+        UNIT_ASSERT_STRING_CONTAINS(
+            html, "<li>VolumeThrottling [startup]<ul>");
+        UNIT_ASSERT(!html.Contains("<li>VolumeThrottling [runtime]<ul>"));
+
+        // Keep identical records from both sources without duplicating either.
+        renderer.Data.UpdateStatus = EConfigUpdateStatus::Runtime;
+        auto& currentElements =
+            renderer.Data.CurrentConfigPreparationDiagnostics.IgnoredElements;
+        currentElements.push_back(currentElements.front());
+        html = renderer.RenderHtml(*config, {}, {});
+        const TString startup =
+            "<li>VolumeThrottling [startup]<ul>"
+            "<li>Rules[]: input rule #0: unsupported content</li>"
+            "</ul></li>";
+        const TString runtime =
+            "<li>VolumeThrottling [runtime]<ul>"
+            "<li>Rules[]: input rule #0: unsupported content</li>"
+            "</ul></li>";
+        const TString storage =
+            "<li>StorageService [startup]<ul>"
+            "<li>HugeBlobSlotSizes[]: slot #0: unsupported content</li>"
+            "<li>KnownSpareNodes[]: node #0: unsupported content</li>"
+            "</ul></li>"
+            "<li>StorageService [runtime]<ul>"
+            "<li>HugeBlobSlotSizes[]: slot #0: unsupported content</li>"
+            "<li>KnownSpareNodes[]: node #0: unsupported content</li>"
+            "</ul></li>";
+        UNIT_ASSERT_STRING_CONTAINS(html, startup);
+        UNIT_ASSERT_STRING_CONTAINS(html, runtime);
+        UNIT_ASSERT_STRING_CONTAINS(html, storage);
+        UNIT_ASSERT(html.find(startup) < html.find(runtime));
+        UNIT_ASSERT_VALUES_EQUAL(html.find(startup), html.rfind(startup));
+        UNIT_ASSERT_VALUES_EQUAL(html.find(runtime), html.rfind(runtime));
+    }
+
     // Verify that every top-level field is a singular message: the renderer
     // traverses all configuration sections using singular message accessors.
     Y_UNIT_TEST(ShouldHaveOnlySingularMessageTopLevelSections)
@@ -411,7 +623,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
                     .DynamicConfigPresent = true,
                     .CurrentConfigPreparationDiagnostics =
                         startup.NormalizationDiagnostics,
-                    .StartupDynamicConfigNormalizationDiagnostics =
+                    .StartupDynamicConfigPreparationDiagnostics =
                         startup.NormalizationDiagnostics,
                 },
         };
@@ -629,7 +841,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
                     .DynamicConfigPresent = true,
                     .CurrentConfigPreparationDiagnostics =
                         startup.NormalizationDiagnostics,
-                    .StartupDynamicConfigNormalizationDiagnostics =
+                    .StartupDynamicConfigPreparationDiagnostics =
                         startup.NormalizationDiagnostics,
                 },
         };

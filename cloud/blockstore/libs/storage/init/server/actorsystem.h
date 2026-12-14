@@ -50,15 +50,19 @@ struct TServerActorSystemArgs
     // initialized from its own file or legacy fields.
     NProto::TBlockstoreConfig StaticBlockstoreConfigProto;
 
-    // Original PrivateDatabaseConfig received from CMS in YAML mode.
-    // Empty in PROTO mode, for temporary servers, or without accepted
+    // Accepted PrivateDatabaseConfig from CMS after section preparation in YAML
+    // mode. Empty in PROTO mode, for temporary servers, or without accepted
     // PrivateDatabaseConfig overrides.
     NProto::TBlockstoreConfig CmsBlockstoreConfig;
+
+    // Diagnostics from the accepted startup dynamic source preparation.
+    NConfig::TConfigPreparationDiagnostics
+        CmsBlockstoreConfigPreparationDiagnostics;
 
     // Static-only fields removed from CmsBlockstoreConfig when building the
     // startup snapshot.
     NConfig::TConfigPreparationDiagnostics
-        StartupDynamicConfigNormalizationDiagnostics;
+        CmsBlockstoreConfigNormalizationDiagnostics;
 
     // Reasons for rejecting dynamic sections at startup.
     // Empty if no sections were rejected.

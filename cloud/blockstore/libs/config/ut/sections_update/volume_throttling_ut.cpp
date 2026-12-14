@@ -230,10 +230,12 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingConfigSectionTest)
             auto [config, error] = ExtractBlockstoreConfig(*message);
             UNIT_ASSERT_C(!HasError(error), yaml);
             TVector<TString> issues;
+            NConfig::TConfigPreparationDiagnostics diagnostics;
             UNIT_ASSERT_C(
                 !HasError(PrepareDynamicVolumeThrottlingConfig(
                     *config.MutableVolumeThrottling(),
-                    issues)),
+                    issues,
+                    diagnostics)),
                 yaml);
 
             // Preserve explicit default values while omitting deletion rules.
@@ -270,11 +272,13 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingConfigSectionTest)
             auto [config, error] = ExtractBlockstoreConfig(*message);
             UNIT_ASSERT_C(!HasError(error), yaml);
             TVector<TString> issues;
+            NConfig::TConfigPreparationDiagnostics diagnostics;
             const auto original =
                 config.GetVolumeThrottling().SerializeAsString();
             const auto validationError = PrepareDynamicVolumeThrottlingConfig(
                 *config.MutableVolumeThrottling(),
-                issues);
+                issues,
+                diagnostics);
             UNIT_ASSERT_C(HasError(validationError), yaml);
             UNIT_ASSERT_STRING_CONTAINS(
                 validationError.GetMessage(),
@@ -290,9 +294,11 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingConfigSectionTest)
         rule->MutableFilter();
         rule->MutableCoefficients()->SetMaxReadIops(2.0);
         TVector<TString> issues;
+        NConfig::TConfigPreparationDiagnostics diagnostics;
         UNIT_ASSERT(HasError(PrepareDynamicVolumeThrottlingConfig(
             *invalid.MutableVolumeThrottling(),
-            issues)));
+            issues,
+            diagnostics)));
 
         // Skip unknown-only coefficients instead of turning them into deletes.
         auto* coefficients = rule->MutableCoefficients();
@@ -302,7 +308,8 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingConfigSectionTest)
             ->AddVarint(100, 1);
         const auto unknownError = PrepareDynamicVolumeThrottlingConfig(
             *invalid.MutableVolumeThrottling(),
-            issues);
+            issues,
+            diagnostics);
         UNIT_ASSERT(!HasError(unknownError));
         UNIT_ASSERT_VALUES_EQUAL(0, invalid.GetVolumeThrottling().RulesSize());
         UNIT_ASSERT_VALUES_EQUAL(1, issues.size());
@@ -330,8 +337,10 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingConfigSectionTest)
 
         // Skip both unusable entries in dynamic and retain the false value.
         TVector<TString> issues;
+        NConfig::TConfigPreparationDiagnostics diagnostics;
         UNIT_ASSERT(
-            !HasError(PrepareDynamicVolumeThrottlingConfig(config, issues)));
+            !HasError(PrepareDynamicVolumeThrottlingConfig(
+                config, issues, diagnostics)));
         UNIT_ASSERT_VALUES_EQUAL(2, issues.size());
         UNIT_ASSERT_STRING_CONTAINS(
             issues[0],
@@ -367,8 +376,10 @@ Y_UNIT_TEST_SUITE(TVolumeThrottlingConfigSectionTest)
 
         // Check that preparation reports both rules and commits no changes.
         TVector<TString> issues;
+        NConfig::TConfigPreparationDiagnostics diagnostics;
         const auto error =
-            GetVolumeThrottlingSectionUpdater().Prepare(candidate, issues);
+            GetVolumeThrottlingSectionUpdater().Prepare(
+                candidate, issues, diagnostics);
         UNIT_ASSERT(HasError(error));
         UNIT_ASSERT_STRING_CONTAINS(
             error.GetMessage(),

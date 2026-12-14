@@ -10,6 +10,7 @@ SRCS(
     opaque_config_parser.cpp
     sections_update.cpp
     sections_update/features.cpp
+    sections_update/section_updater.cpp
     sections_update/volume_throttling.cpp
 )
 
