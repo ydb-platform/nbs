@@ -1159,10 +1159,8 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
 
         injector->AcceptError = EBADF;
         const auto address = fixture.Service->GetAddress();
-        const int connected =
-            connect(client, address.SockAddr(), address.Size());
-        // The previous accept loop may observe the error and close first.
-        UNIT_ASSERT(connected == 0 || errno == ECONNREFUSED);
+        // Trigger accept(). The listener may close during connect().
+        connect(client, address.SockAddr(), address.Size());
         WaitCounter(fixture.Counters->GetCounter("ListenerErrors", true), 1);
         UNIT_ASSERT_VALUES_EQUAL(
             MAKE_SYSTEM_ERROR(EBADF),
