@@ -85,6 +85,7 @@ void TIndexTabletActor::HandleFastShardInitCompleted(
 
     ScheduleUpdateCounters(ctx);
     ScheduleCleanupSessions(ctx);
+    CollectFastShardStats(ctx);
     RegisterFileStore(ctx);
 
     LOG_INFO_S(ctx, TFileStoreComponents::TABLET,

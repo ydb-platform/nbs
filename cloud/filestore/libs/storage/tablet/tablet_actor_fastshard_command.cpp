@@ -79,15 +79,9 @@ void TIndexTabletActor::HandleFastShardCommand(
                 [actorSystem, sender, cookie, stats] (const auto& f) {
                     auto response = std::make_unique<TResponse>(f.GetValue());
                     if (!HasError(response->Record.GetError())) {
-                        auto* s = response->Record.MutableStats();
-                        s->SetUsedNodeCount(stats->UsedNodeCount);
-                        s->SetTotalNodeCount(stats->TotalNodeCount);
-                        s->SetUsedNameCount(stats->UsedNameCount);
-                        s->SetTotalNameCount(stats->TotalNameCount);
-                        s->SetUsedHandleCount(stats->UsedHandleCount);
-                        s->SetTotalHandleCount(stats->TotalHandleCount);
-                        s->SetUsedPageCount(stats->UsedPageCount);
-                        s->SetTotalPageCount(stats->TotalPageCount);
+                        NFastShard::FillFastShardStats(
+                            *stats,
+                            response->Record.MutableStats());
                     }
                     actorSystem->Send(
                         sender,

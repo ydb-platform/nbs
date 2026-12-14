@@ -6,6 +6,8 @@
 #include <cloud/filestore/libs/service/request.h>
 #include <cloud/filestore/libs/storage/api/tablet_proxy.h>
 
+#include <cloud/fastshard/libs/filesystem/iface/fs.h>
+
 #include <contrib/ydb/library/actors/core/actorsystem.h>
 #include <contrib/ydb/library/actors/core/executor_thread.h>
 
@@ -658,7 +660,8 @@ void TIndexTabletActor::RegisterStatCounters(TInstant now)
         fsId,
         fs.GetCloudId(),
         fs.GetFolderId(),
-        storageMediaKind);
+        storageMediaKind,
+        fs.GetIsFastShard());
 }
 
 void TIndexTabletActor::ScheduleUpdateCounters(const TActorContext& ctx)
@@ -996,6 +999,111 @@ void TIndexTabletActor::HandleGetDiagnosticStats(
     }
 
     NCloud::Reply(ctx, *ev, std::move(response));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+//
+// Runs only in Adapter mode: the first collection starts when the tablet
+// enters it, and each next one is scheduled when the previous one
+// completes, so at most one collection is in flight. The collection stops
+// if the shard doesn't support it (the stub shard, which is used when the
+// FastShard runtime is disabled).
+//
+
+void TIndexTabletActor::CollectFastShardStats(const TActorContext& ctx)
+{
+    auto stats = std::make_shared<NFastShard::TFileSystemShardStats>();
+    auto* actorSystem = ctx.ActorSystem();
+    const auto selfId = SelfId();
+
+    //
+    // The shard must not be captured here - see the comment in
+    // HandleFastShardCommand.
+    //
+
+    FastShard->CollectBasicStats(stats.get()).Subscribe(
+        [actorSystem, selfId, stats] (const auto& f) {
+            using TEvent = TEvIndexTabletPrivate::TEvFastShardStatsCollected;
+            auto event = std::make_unique<TEvent>(f.GetValue());
+            if (!HasError(event->GetError())) {
+                NFastShard::FillFastShardStats(*stats, &event->Stats);
+            }
+            actorSystem->Send(selfId, event.release());
+        });
+}
+
+void TIndexTabletActor::HandleCollectFastShardStats(
+    const TEvIndexTabletPrivate::TEvCollectFastShardStats::TPtr& ev,
+    const TActorContext& ctx)
+{
+    Y_UNUSED(ev);
+
+    CollectFastShardStats(ctx);
+}
+
+void TIndexTabletActor::HandleFastShardStatsCollected(
+    const TEvIndexTabletPrivate::TEvFastShardStatsCollected::TPtr& ev,
+    const TActorContext& ctx)
+{
+    const auto* msg = ev->Get();
+    const auto& error = msg->GetError();
+
+    if (error.GetCode() == E_NOT_IMPLEMENTED) {
+        LOG_INFO(ctx, TFileStoreComponents::TABLET,
+            "%s FastShard stats unsupported, collection stopped: %s",
+            LogTag.c_str(),
+            FormatError(error).c_str());
+        return;
+    }
+
+    ctx.Schedule(
+        UpdateCountersInterval,
+        new TEvIndexTabletPrivate::TEvCollectFastShardStats());
+
+    //
+    // Some errors persist, e.g. E_INVALID_STATE of a shard which is not
+    // formatted yet, so the same error is logged only once. The error
+    // counter shows that the stats are stale.
+    //
+
+    const bool codeChanged = error.GetCode() != FastShardStatsCollectionCode;
+    FastShardStatsCollectionCode = error.GetCode();
+
+    if (HasError(error)) {
+        Metrics->FastShardStatsCollectionErrors.fetch_add(
+            1,
+            std::memory_order_relaxed);
+
+        if (codeChanged) {
+            LOG_WARN(ctx, TFileStoreComponents::TABLET,
+                "%s FastShard stats collection failed: %s",
+                LogTag.c_str(),
+                FormatError(error).c_str());
+        }
+
+        return;
+    }
+
+    if (codeChanged) {
+        LOG_INFO(ctx, TFileStoreComponents::TABLET,
+            "%s FastShard stats collection succeeded",
+            LogTag.c_str());
+    }
+
+    const auto& stats = msg->Stats;
+    Store(Metrics->FastShardUsedNodesCount, stats.GetUsedNodeCount());
+    Store(Metrics->FastShardTotalNodesCount, stats.GetTotalNodeCount());
+    Store(Metrics->FastShardUsedNamesCount, stats.GetUsedNameCount());
+    Store(Metrics->FastShardTotalNamesCount, stats.GetTotalNameCount());
+    Store(Metrics->FastShardUsedHandlesCount, stats.GetUsedHandleCount());
+    Store(Metrics->FastShardTotalHandlesCount, stats.GetTotalHandleCount());
+    Store(Metrics->FastShardUsedPagesCount, stats.GetUsedPageCount());
+    Store(Metrics->FastShardTotalPagesCount, stats.GetTotalPageCount());
+    Store(Metrics->FastShardUsedSessionsCount, stats.GetUsedSessionCount());
+    Store(
+        Metrics->FastShardTotalSessionsCount,
+        stats.GetTotalSessionCount());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -188,6 +188,9 @@ private:
 
     NKikimr::TTabletCountersWithTxTypes* Counters = nullptr;
     bool UpdateCountersScheduled = false;
+    // The code of the last FastShard stats collection result - an error is
+    // logged only when it differs from the previous one.
+    ui32 FastShardStatsCollectionCode = S_OK;
     bool UpdateLeakyBucketCountersScheduled = false;
     bool SyncSessionsScheduled = false;
     bool CleanupSessionsScheduled = false;
@@ -673,6 +676,7 @@ private:
     //
 
     void CreateFastShard(const NActors::TActorContext& ctx);
+    void CollectFastShardStats(const NActors::TActorContext& ctx);
 
     void ReplayOpLog(
         const NActors::TActorContext& ctx,
@@ -911,6 +915,14 @@ private:
 
     void HandleFastShardInitCompleted(
         const TEvIndexTabletPrivate::TEvFastShardInitCompleted::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    void HandleCollectFastShardStats(
+        const TEvIndexTabletPrivate::TEvCollectFastShardStats::TPtr& ev,
+        const NActors::TActorContext& ctx);
+
+    void HandleFastShardStatsCollected(
+        const TEvIndexTabletPrivate::TEvFastShardStatsCollected::TPtr& ev,
         const NActors::TActorContext& ctx);
 
     void HandleWriteDataCompleted(

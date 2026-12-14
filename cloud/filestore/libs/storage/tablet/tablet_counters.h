@@ -167,6 +167,19 @@ struct TTabletMetrics: TAtomicRefCount<TTabletMetrics>
     std::atomic<i64> SessionTimeouts{0};
     std::atomic<i64> SessionCleanupAttempts{0};
 
+    // FastShard basic stats (Adapter mode)
+    std::atomic<i64> FastShardUsedNodesCount{0};
+    std::atomic<i64> FastShardTotalNodesCount{0};
+    std::atomic<i64> FastShardUsedNamesCount{0};
+    std::atomic<i64> FastShardTotalNamesCount{0};
+    std::atomic<i64> FastShardUsedHandlesCount{0};
+    std::atomic<i64> FastShardTotalHandlesCount{0};
+    std::atomic<i64> FastShardUsedPagesCount{0};
+    std::atomic<i64> FastShardTotalPagesCount{0};
+    std::atomic<i64> FastShardUsedSessionsCount{0};
+    std::atomic<i64> FastShardTotalSessionsCount{0};
+    std::atomic<i64> FastShardStatsCollectionErrors{0};
+
     std::atomic<i64> AllocatedCompactionRangesCount{0};
     std::atomic<i64> UsedCompactionRangesCount{0};
 
@@ -380,7 +393,8 @@ struct TTabletMetrics: TAtomicRefCount<TTabletMetrics>
         const TString& fsId,
         const TString& cloudId,
         const TString& folderId,
-        const TString& mediaKind);
+        const TString& mediaKind,
+        bool isFastShard);
 
     void UpdatePerformanceMetrics(
         TInstant now,
