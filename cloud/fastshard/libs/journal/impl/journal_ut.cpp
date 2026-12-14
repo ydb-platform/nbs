@@ -2,6 +2,7 @@
 
 #include "device_page_store.h"
 #include "key_buffer_store.h"
+#include "key_buffer_store_format.h"
 #include "log_record.h"
 #include "memory_device.h"
 #include "ut_helpers.h"
@@ -37,7 +38,11 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-constexpr ui32 DefaultPageSize = 4;
+// A metadata page of this size holds a record of 167 page mappings.
+constexpr ui32 DefaultPageSize = 4096;
+
+// The pages are told apart by their first bytes, see MakeContent.
+constexpr ui32 ContentSize = 4;
 constexpr ui64 DefaultPageCount = 64;
 constexpr ui64 DevicePageCount = 1024;
 
@@ -46,18 +51,23 @@ using TGroups = TVector<std::pair<ui64 /*firstPageNo*/, ui64 /*pageCount*/>>;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Exactly DefaultPageSize bytes, the only size the page store accepts - the
-// tag says which record wrote the page, e.g. "A010".
-TString MakeContent(char tag, ui64 pageNo)
+// Exactly |pageSize| bytes, the only size the page store accepts - the page
+// starts with a tag that says which record wrote it, e.g. "A010", zeroes
+// follow.
+TString MakeContent(char tag, ui64 pageNo, ui32 pageSize)
 {
-    return Sprintf("%c%03u", tag, static_cast<ui32>(pageNo % 1000));
+    auto content = Sprintf("%c%03u", tag, static_cast<ui32>(pageNo % 1000));
+    UNIT_ASSERT_VALUES_EQUAL(ContentSize, content.size());
+    content.resize(pageSize, 0);
+    return content;
 }
 
 TJournalRecord MakeRecord(
     ui64 lsn,
     ui64 prevLsn,
     char tag,
-    const TGroups& groups)
+    const TGroups& groups,
+    ui32 pageSize)
 {
     TJournalRecord record{.Lsn = lsn, .PrevLsn = prevLsn};
 
@@ -66,7 +76,7 @@ TJournalRecord MakeRecord(
         range.FirstPageNo = firstPageNo;
 
         for (ui64 i = 0; i < pageCount; ++i) {
-            const auto content = MakeContent(tag, firstPageNo + i);
+            const auto content = MakeContent(tag, firstPageNo + i, pageSize);
             range.Pages.emplace_back(content.data(), content.size());
         }
     }
@@ -99,7 +109,9 @@ TString DescribeRanges(const TVector<TPageRange>& ranges)
     for (const auto& range: ranges) {
         TVector<TStringBuf> pages;
         for (const auto& page: range.Pages) {
-            pages.emplace_back(page.Data(), page.Size());
+            pages.emplace_back(
+                page.Data(),
+                Min<size_t>(page.Size(), ContentSize));
         }
 
         groups.push_back(
@@ -215,7 +227,11 @@ TReadResponse DescribeRead(
 // reads or the writes until the test lets them through.
 struct TTestDevice final: public IDevice
 {
-    const IDevicePtr Impl = CreateInMemoryDevice(DefaultPageSize);
+    const IDevicePtr Impl;
+
+    explicit TTestDevice(ui32 pageSize)
+        : Impl(CreateInMemoryDevice(pageSize))
+    {}
 
     std::atomic<bool> FailReads = false;
     std::atomic<bool> FailWrites = false;
@@ -480,6 +496,9 @@ struct TFixture: public NUnitTest::TBaseFixture
     // the number of journal pages the next journal is given
     ui64 PageCount = DefaultPageCount;
 
+    // the page size of the device and of the journal
+    ui32 PageSize = DefaultPageSize;
+
     IDevicePageStorePtr DataStore;
     IJournalPtr Journal;
 
@@ -496,7 +515,7 @@ struct TFixture: public NUnitTest::TBaseFixture
         Counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
         InitCriticalEventsCounter(Counters);
 
-        Device = std::make_shared<TTestDevice>();
+        Device = std::make_shared<TTestDevice>(PageSize);
         MetaStore = std::make_shared<TTestKeyBufferStore>();
 
         RecreateJournal();
@@ -516,7 +535,7 @@ struct TFixture: public NUnitTest::TBaseFixture
         DataStore = CreateDevicePageStore(
             Device,
             PageCount,
-            DefaultPageSize,
+            PageSize,
             EDevicePageStoreMode::Checked);
         Journal = CreateJournal(
             Logging,
@@ -525,7 +544,23 @@ struct TFixture: public NUnitTest::TBaseFixture
             DataStore,
             "test-device",
             DevicePageCount,
-            DefaultPageSize);
+            PageSize);
+    }
+
+    // Builds a journal of the given page size over a new device. The page
+    // size sets how many page mappings a record holds: it must fit one page
+    // of the journal metadata.
+    void RecreateJournalWithPageSize(ui32 pageSize)
+    {
+        PageSize = pageSize;
+        Device = std::make_shared<TTestDevice>(PageSize);
+        RecreateJournal();
+    }
+
+    TJournalRecord
+    MakeRecord(ui64 lsn, ui64 prevLsn, char tag, const TGroups& groups) const
+    {
+        return NJournalled::MakeRecord(lsn, prevLsn, tag, groups, PageSize);
     }
 
     // The number of times the journal has reported the given critical event
@@ -617,7 +652,7 @@ struct TFixture: public NUnitTest::TBaseFixture
             {
                 return Journal->Read(MakePageRangeViews(
                     MakeRangeRefs(refs),
-                    DefaultPageSize,
+                    PageSize,
                     pages));
             });
     }
@@ -772,7 +807,7 @@ struct TFixture: public NUnitTest::TBaseFixture
         }
 
         auto response =
-            NJournalled::ReadPages(*Device->Impl, locations, DefaultPageSize);
+            NJournalled::ReadPages(*Device->Impl, locations, PageSize);
         UNIT_ASSERT_C(!HasError(response), FormatError(response.GetError()));
         return CalculatePagesCrc(response.GetResult());
     }
@@ -1471,6 +1506,56 @@ Y_UNIT_TEST_SUITE(TJournalTest)
 
         // the rejected record has taken nothing, the journal still fits four
         UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteRecord(1, 0, 'A', {{10, 4}}));
+    }
+
+    Y_UNIT_TEST_F(ShouldRejectRecordWithTooManyPageGroups, TFixture)
+    {
+        // a page of the journal metadata holds a record of two page mappings
+        // at most
+        RecreateJournalWithPageSize(
+            GetPageHeaderSize() +
+            GetSerializedEntrySize(CalculateMinRecordBufferSize() + 24));
+
+        UNIT_ASSERT_VALUES_EQUAL(0, RestoreOrFail());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            WriteRecord(1, 0, 'A', {{10, 1}, {20, 1}, {30, 1}}));
+
+        // the rejected record has taken nothing: no chain entry, no pages
+        UNIT_ASSERT_VALUES_EQUAL("", DescribeRecords(ReadTail(0)));
+        UNIT_ASSERT_VALUES_EQUAL("", StoredKeys());
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            WriteRecord(1, 0, 'A', {{10, 1}, {20, 1}}));
+    }
+
+    Y_UNIT_TEST_F(ShouldRejectRecordSplitByFragmentedFreePages, TFixture)
+    {
+        // a page of the journal metadata holds a record of one page mapping
+        // at most
+        PageCount = 4;
+        RecreateJournalWithPageSize(
+            GetPageHeaderSize() +
+            GetSerializedEntrySize(CalculateMinRecordBufferSize()));
+
+        UNIT_ASSERT_VALUES_EQUAL(0, RestoreOrFail());
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteRecord(1, 0, 'A', {{10, 1}}));
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteRecord(2, 1, 'B', {{20, 2}}));
+
+        // journal pages 0 and 3 are free now, pages 1 and 2 are not
+        FlushUpTo(1);
+
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_REJECTED,
+            WriteRecord(3, 2, 'C', {{30, 2}}));
+
+        // the rejected record has released its pages, a flush joins them
+        FlushUpTo(2);
+
+        UNIT_ASSERT_VALUES_EQUAL(S_OK, WriteRecord(3, 2, 'C', {{30, 4}}));
     }
 
     Y_UNIT_TEST_F(ShouldReleasePagesOfFailedDataWrite, TFixture)
