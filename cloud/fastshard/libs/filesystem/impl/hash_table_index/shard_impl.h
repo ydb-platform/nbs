@@ -138,6 +138,20 @@ public:
     NFileStore::NProto::TSetNodeAttrResponse SetNodeAttr(
         NFileStore::NProto::TSetNodeAttrRequest request);
 
+    NProto::TError ZeroNodeDataTail(
+        TLoggingContext& lc,
+        ui64 nodeId,
+        ui64 prevSize,
+        ui64 newSize,
+        TWriteContext& writeContext);
+
+    NProto::TError DeallocateNodeData(
+        TLoggingContext& lc,
+        ui64 nodeId,
+        ui64 prevSize,
+        ui64 newSize,
+        TWriteContext& writeContext);
+
     NProto::TError CreateNodeImpl(
         TLoggingContext& lc,
         const TString& name,
