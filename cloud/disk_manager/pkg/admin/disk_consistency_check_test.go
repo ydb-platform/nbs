@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -607,6 +608,16 @@ func TestDiskConsistencyParallelism(t *testing.T) {
 				var describedIDs []string
 
 				storage := newDiskConsistencyStorage(t, disks, nil)
+				storage.ExpectedCalls[0].Run(func(mock.Arguments) {
+					mu.Lock()
+					defer mu.Unlock()
+
+					if active != 0 || len(describedIDs) != len(tc.nbsIDs) {
+						t.Errorf("DM read before initial descriptions completed: described=%d expected=%d active=%d",
+							len(describedIDs), len(tc.nbsIDs), active)
+					}
+				})
+
 				client := diskConsistencyNBSStub{
 					list: func(context.Context) ([]string, error) { return tc.nbsIDs, nil },
 					describe: func(ctx context.Context, id string) (nbs.DiskParams, error) {
@@ -717,26 +728,49 @@ func TestDiskConsistencyCancellationDuringConfirmation(t *testing.T) {
 		{ID: "c", ZoneID: "cell", Status: "ready"},
 	}, nil)
 
-	calls := 0
+	var calls atomic.Int32
 	confirmed := ""
+	secondStarted := make(chan struct{})
 	client := diskConsistencyNBSStub{
 		list: func(context.Context) ([]string, error) { return nil, nil },
 		describe: func(ctx context.Context, id string) (nbs.DiskParams, error) {
-			calls++
-			if calls == 1 {
+			switch calls.Add(1) {
+			case 1:
 				confirmed = id
-				return nbs.DiskParams{}, diskConsistencyNotFound()
+				select {
+				case <-secondStarted:
+					cancel()
+					return nbs.DiskParams{}, diskConsistencyNotFound()
+				case <-ctx.Done():
+					return nbs.DiskParams{}, ctx.Err()
+				}
+			case 2:
+				close(secondStarted)
+				<-ctx.Done()
+				return nbs.DiskParams{}, ctx.Err()
+			default:
+				return nbs.DiskParams{}, fmt.Errorf("unexpected describe for %q", id)
 			}
-
-			cancel()
-			return nbs.DiskParams{}, ctx.Err()
 		},
 	}
 
-	result, err := checkDiskConsistency(ctx, client, storage, "cell", 1)
+	var result *diskConsistencyCheckResult
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		result, err = checkDiskConsistency(ctx, client, storage, "cell", 2)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("consistency check did not finish after cancellation")
+	}
+
 	require.ErrorIs(t, err, context.Canceled)
 	require.True(t, result.Interrupted)
-	require.Equal(t, 2, calls)
+	require.EqualValues(t, 2, calls.Load())
 	require.Equal(t, []diskConsistencyBaseDisk{{
 		DiskID: confirmed, ExistsIn: "dm", DMStatus: "ready", OverlayDiskIDs: []string{},
 	}}, result.DesynchronizedBaseDisks)
