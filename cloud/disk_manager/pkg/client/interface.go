@@ -71,4 +71,10 @@ type Client interface {
 	ListQuotas(ctx context.Context, req *disk_manager.ListQuotasRequest) (*disk_manager.ListQuotasResponse, error)
 
 	Close() error
+
+	// Transfers a disk within its public zone using an NBS volume link.
+	TransferVolumeViaLink(
+		ctx context.Context,
+		req *disk_manager.TransferVolumeViaLinkRequest,
+	) (*disk_manager.Operation, error)
 }

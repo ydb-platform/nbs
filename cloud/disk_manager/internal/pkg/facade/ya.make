@@ -34,6 +34,7 @@ RECURSE_FOR_TESTS(
     placement_group_service_test
     private_service_nemesis_test
     private_service_test
+    volume_link_transfer_test
     with_broken_checkpoints_test
     with_broken_checkpoints_nemesis_test
     without_shadow_disks_test
