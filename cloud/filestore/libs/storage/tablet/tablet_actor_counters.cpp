@@ -660,7 +660,8 @@ void TIndexTabletActor::RegisterStatCounters(TInstant now)
         fsId,
         fs.GetCloudId(),
         fs.GetFolderId(),
-        storageMediaKind);
+        storageMediaKind,
+        fs.GetIsFastShard());
 }
 
 void TIndexTabletActor::ScheduleUpdateCounters(const TActorContext& ctx)

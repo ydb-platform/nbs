@@ -393,7 +393,8 @@ struct TTabletMetrics: TAtomicRefCount<TTabletMetrics>
         const TString& fsId,
         const TString& cloudId,
         const TString& folderId,
-        const TString& mediaKind);
+        const TString& mediaKind,
+        bool isFastShard);
 
     void UpdatePerformanceMetrics(
         TInstant now,

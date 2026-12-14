@@ -104,7 +104,8 @@ void TTabletMetrics::Register(
     const TString& fsId,
     const TString& cloudId,
     const TString& folderId,
-    const TString& mediaKind)
+    const TString& mediaKind,
+    bool isFastShard)
 {
     if (Initialized) {
         return;
@@ -191,33 +192,47 @@ void TTabletMetrics::Register(
     REGISTER_AGGREGATABLE_SUM(SessionTimeouts, EMetricType::MT_DERIVATIVE);
     REGISTER_AGGREGATABLE_SUM(SessionCleanupAttempts, EMetricType::MT_DERIVATIVE);
 
-    REGISTER_AGGREGATABLE_SUM(FastShardUsedNodeCount, EMetricType::MT_ABSOLUTE);
-    REGISTER_AGGREGATABLE_SUM(
-        FastShardTotalNodeCount,
-        EMetricType::MT_ABSOLUTE);
-    REGISTER_AGGREGATABLE_SUM(FastShardUsedNameCount, EMetricType::MT_ABSOLUTE);
-    REGISTER_AGGREGATABLE_SUM(
-        FastShardTotalNameCount,
-        EMetricType::MT_ABSOLUTE);
-    REGISTER_AGGREGATABLE_SUM(
-        FastShardUsedHandleCount,
-        EMetricType::MT_ABSOLUTE);
-    REGISTER_AGGREGATABLE_SUM(
-        FastShardTotalHandleCount,
-        EMetricType::MT_ABSOLUTE);
-    REGISTER_AGGREGATABLE_SUM(FastShardUsedPageCount, EMetricType::MT_ABSOLUTE);
-    REGISTER_AGGREGATABLE_SUM(
-        FastShardTotalPageCount,
-        EMetricType::MT_ABSOLUTE);
-    REGISTER_AGGREGATABLE_SUM(
-        FastShardUsedSessionCount,
-        EMetricType::MT_ABSOLUTE);
-    REGISTER_AGGREGATABLE_SUM(
-        FastShardTotalSessionCount,
-        EMetricType::MT_ABSOLUTE);
-    REGISTER_AGGREGATABLE_SUM(
-        FastShardStatsCollectionErrors,
-        EMetricType::MT_DERIVATIVE);
+    //
+    // Only FastShard tablets report the FastShard stats. IsFastShard doesn't
+    // change during the life of the tablet actor: the tablet restarts when it
+    // becomes a FastShard.
+    //
+
+    if (isFastShard) {
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardUsedNodeCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardTotalNodeCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardUsedNameCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardTotalNameCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardUsedHandleCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardTotalHandleCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardUsedPageCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardTotalPageCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardUsedSessionCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardTotalSessionCount,
+            EMetricType::MT_ABSOLUTE);
+        REGISTER_AGGREGATABLE_SUM(
+            FastShardStatsCollectionErrors,
+            EMetricType::MT_DERIVATIVE);
+    }
 
     REGISTER_LOCAL(
         StrictFileSystemSizeEnforcementEnabled,
