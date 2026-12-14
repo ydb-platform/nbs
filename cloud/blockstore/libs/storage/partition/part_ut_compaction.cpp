@@ -1480,7 +1480,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                 ->Val());
     }
 
-    Y_UNIT_TEST(ShouldOnlyKillTabletOnBlobStoragePatchErrors)
+    void DoTestOnlyKillTabletOnBlobStoragePatchErrors(ui32 maxPatchBlobErrors)
     {
         const auto abortGuard = DisableImpossibleEventsAbortForCurrentTest();
 
@@ -1492,6 +1492,7 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
         config.SetCompactionGarbageThreshold(999);
         config.SetCompactionRangeGarbageThreshold(999);
         config.SetMaxIORequestsInFlight(1);
+        config.SetMaxPatchBlobErrorsBeforeSuicide(maxPatchBlobErrors);
         auto runtime = PrepareTestActorRuntime(config, MaxPartitionBlocksCount);
 
         auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
@@ -1505,6 +1506,10 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
         partition.WriteBlocks(TBlockRange32::WithLength(0, 1024), 1);
         partition.WriteBlocks(TBlockRange32::WithLength(0, 512), 2);
         partition.WriteBlocks(TBlockRange32::WithLength(0, 256), 3);
+
+        constexpr ui32 statusFlags = NKikimrBlobStorage::StatusIsValid |
+                                     NKikimrBlobStorage::StatusDiskSpaceCyan;
+        constexpr float freeSpaceShare = 0.25f;
 
         UNIT_ASSERT_VALUES_EQUAL(0, contractViolationErrors->Val());
         ui64 expectedContractViolationErrors = 0;
@@ -1527,9 +1532,9 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                         blobStorageError ? NKikimrProto::ERROR
                                          : NKikimrProto::OK,
                         TLogoBlobID(),
-                        0,
+                        statusFlags,
                         TGroupId::FromValue(0),
-                        0);
+                        freeSpaceShare);
                 runtime->Schedule(
                     new IEventHandle(
                         ev->Sender,
@@ -1561,6 +1566,12 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                         const auto* msg = ev->Get<
                             TEvPartitionCommonPrivate::TEvPatchBlobCompleted>();
                         UNIT_ASSERT(HasError(msg->GetError()));
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            statusFlags,
+                            msg->StorageStatusFlags.Raw);
+                        UNIT_ASSERT_VALUES_EQUAL(
+                            freeSpaceShare,
+                            msg->ApproximateFreeSpaceShare);
                         UNIT_ASSERT(
                             msg->ErrorSource ==
                             (blobStorageError
@@ -1582,7 +1593,8 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
                 return TTestActorRuntime::DefaultObserverFunc(ev);
             });
 
-        for (ui32 i = 0; i < 3; ++i) {
+        const ui32 contractViolationCount = maxPatchBlobErrors + 1;
+        for (ui32 i = 0; i < contractViolationCount; ++i) {
             partition.SendCompactionRequest();
             auto response = partition.RecvCompactionResponse();
             UNIT_ASSERT(FAILED(response->GetStatus()));
@@ -1593,12 +1605,40 @@ Y_UNIT_TEST_SUITE(TPartitionCompactionTest)
         }
 
         blobStorageError = true;
+        for (ui32 i = 1; i < maxPatchBlobErrors; ++i) {
+            partition.SendCompactionRequest();
+            auto response = partition.RecvCompactionResponse();
+            UNIT_ASSERT(FAILED(response->GetStatus()));
+            UNIT_ASSERT(!suicideHappened);
+            UNIT_ASSERT_VALUES_EQUAL(contractViolationCount + i, patchRequests);
+            UNIT_ASSERT_VALUES_EQUAL(
+                contractViolationCount + i,
+                patchResponses);
+            UNIT_ASSERT_VALUES_EQUAL(
+                contractViolationCount + i,
+                patchCompletions);
+        }
+
         partition.SendCompactionRequest();
         auto response = partition.RecvCompactionResponse();
         UNIT_ASSERT(FAILED(response->GetStatus()));
-        UNIT_ASSERT_VALUES_EQUAL(4, patchRequests);
-        UNIT_ASSERT_VALUES_EQUAL(4, patchCompletions);
+        UNIT_ASSERT_VALUES_EQUAL(
+            contractViolationCount + maxPatchBlobErrors,
+            patchRequests);
+        UNIT_ASSERT_VALUES_EQUAL(
+            contractViolationCount + maxPatchBlobErrors,
+            patchCompletions);
         UNIT_ASSERT(suicideHappened);
+    }
+
+    Y_UNIT_TEST(ShouldOnlyKillTabletOnBlobStoragePatchErrors)
+    {
+        DoTestOnlyKillTabletOnBlobStoragePatchErrors(1);
+    }
+
+    Y_UNIT_TEST(ShouldNotKillTabletBeforeMaxPatchBlobErrorsHappen)
+    {
+        DoTestOnlyKillTabletOnBlobStoragePatchErrors(5);
     }
 
     Y_UNIT_TEST(WritingBlobsInsteadOfPatchingIfDiffIsGreaterThanThreshold)

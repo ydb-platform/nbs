@@ -724,6 +724,7 @@ public:
 
     ui32 GetMaxReadBlobErrorsBeforeSuicide() const;
     ui32 GetMaxWriteBlobErrorsBeforeSuicide() const;
+    ui32 GetMaxPatchBlobErrorsBeforeSuicide() const;
 
     bool GetRejectMountOnAddClientTimeout() const;
 

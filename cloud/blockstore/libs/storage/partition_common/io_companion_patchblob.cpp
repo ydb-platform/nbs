@@ -242,6 +242,9 @@ void TPatchBlobActor::HandlePatchResult(
 
     const auto* msg = ev->Get();
 
+    StorageStatusFlags = msg->StatusFlags;
+    ApproximateFreeSpaceShare = msg->ApproximateFreeSpaceShare;
+
     if (msg->Status != NKikimrProto::OK) {
         ReplyError(ctx, *msg, msg->ErrorReason, EErrorSource::BlobStorage);
         return;
@@ -256,9 +259,6 @@ void TPatchBlobActor::HandlePatchResult(
             EErrorSource::ContractViolation);
         return;
     }
-
-    StorageStatusFlags = msg->StatusFlags;
-    ApproximateFreeSpaceShare = msg->ApproximateFreeSpaceShare;
 
     auto response = std::make_unique<TResponse>();
     response->ExecCycles = RequestInfo->GetExecCycles();
@@ -373,17 +373,29 @@ void TIOCompanion::HandlePatchBlobCompleted(
         msg->PatchedBlobId.Generation(),
         msg->ApproximateFreeSpaceShare);
 
-    if (FAILED(msg->GetStatus()) &&
-        msg->ErrorSource == EErrorSource::BlobStorage)
-    {
-        ReportTabletBSFailure(
-            PartitionConfig.GetDiskId(),
-            PartitionConfig.GetCloudId(),
-            PartitionConfig.GetFolderId(),
-            TStringBuilder() << "Stop tablet because of PatchBlob error: "
-                             << FormatError(msg->GetError()));
-        Client.Poison(ctx);
-        return;
+    if (FAILED(msg->GetStatus())) {
+        LOG_WARN(
+            ctx,
+            TBlockStoreComponents::PARTITION,
+            "%s PatchBlob error happened: %s",
+            LogTitle.GetWithTime().c_str(),
+            FormatError(msg->GetError()).c_str());
+
+        if (msg->ErrorSource == EErrorSource::BlobStorage &&
+            ++PatchBlobErrorCount >=
+                Config->GetMaxPatchBlobErrorsBeforeSuicide())
+        {
+            ReportTabletBSFailure(
+                PartitionConfig.GetDiskId(),
+                PartitionConfig.GetCloudId(),
+                PartitionConfig.GetFolderId(),
+                TStringBuilder()
+                    << "Stop tablet because of too many PatchBlob errors: "
+                    << FormatError(msg->GetError()),
+                {{"actor", ev->Sender.ToString()}, {"group", patchedGroup}});
+            Client.Poison(ctx);
+            return;
+        }
     }
 
     if (patchedGroup == Max<ui32>()) {

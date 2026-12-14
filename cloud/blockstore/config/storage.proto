@@ -1895,4 +1895,7 @@ message TStorageServiceConfig
     // I/O from both locally bound and Hive-managed volumes on this node.
     // At the threshold or with zero total load, the usual push rules apply.
     optional uint32 VolumeBalancerMinLoadPercentage = 580 [(NMarkers.AllowRuntimeUpdate) = true];
+
+    // Reboot the tablet when this many BlobStorage PatchBlob errors accumulate.
+    optional uint32 MaxPatchBlobErrorsBeforeSuicide = 581 [(NMarkers.AllowRuntimeUpdate) = true];
 }

@@ -60,6 +60,8 @@ private:
 
     ui32 ReadBlobErrorCount = 0;
 
+    ui32 PatchBlobErrorCount = 0;
+
     TLogTitle& LogTitle;
 
     TRunningActors Actors;
