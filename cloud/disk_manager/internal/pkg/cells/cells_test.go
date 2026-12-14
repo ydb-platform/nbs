@@ -940,3 +940,47 @@ func TestReplaceZoneIdWithCellIdInDiskMetaIfConfigIsNotSet(t *testing.T) {
 
 	mock.AssertExpectationsForObjects(t, storage)
 }
+
+func TestCellsSharePublicZone(t *testing.T) {
+	// Each public zone lists its main cell under the zone ID.
+	selector := &cellSelector{
+		config: &cells_config.CellsConfig{
+			Cells: map[string]*cells_config.ZoneCells{
+				"zone-a": {
+					Cells: []string{"zone-a", "a-1", "a-2"},
+					DiskKindToDedicatedCell: map[string]string{
+						"ssd": "a-dedicated",
+					},
+				},
+				"zone-b": {Cells: []string{"zone-b", "b-1"}},
+			},
+		},
+	}
+
+	// Match regular, main, and dedicated cells against the zone map.
+	for _, test := range []struct {
+		source, target string
+		expected       bool
+	}{
+		{"a-1", "a-2", true},
+		{"zone-a", "a-1", true},
+		{"a-1", "zone-a", true},
+		{"a-dedicated", "a-2", true},
+		{"a-1", "b-1", false},
+		{"a-1", "zone-b", false},
+		{"unknown", "a-1", false},
+		{"", "", false},
+	} {
+		require.Equal(
+			t,
+			test.expected,
+			selector.CellsShareZone(test.source, test.target),
+			test,
+		)
+	}
+
+	// Without a cell map, only identical nonempty IDs match.
+	withoutConfig := &cellSelector{}
+	require.True(t, withoutConfig.CellsShareZone("cell", "cell"))
+	require.False(t, withoutConfig.CellsShareZone("a", "b"))
+}
