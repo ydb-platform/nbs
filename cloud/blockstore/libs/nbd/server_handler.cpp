@@ -582,6 +582,7 @@ void TServerHandler::ProcessRequests(
                 auto requestCtx = RegisterRequest(
                     request,
                     EBlockStoreRequest::WriteBlocks);
+
                 if (!ctx->AcquireRequest(request.Length)) {
                     // no need to reply, cause server is shutting down
                     UnregisterRequest(requestCtx, cancelError);

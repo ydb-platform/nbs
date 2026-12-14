@@ -26,8 +26,9 @@ private:
     std::array<TCounters, 2> ByOperation;
 
 public:
-    TLatencySliCounters(TLatencySliTablePtr table,
-                        NMonitoring::TDynamicCountersPtr group);
+    TLatencySliCounters(
+        TLatencySliTablePtr table,
+        NMonitoring::TDynamicCountersPtr group);
 
     void Add(bool write, ui64 good, ui64 bad, ui64 unknown);
     void Complete(bool write, ui64 bytes, ui64 elapsedUs, bool failed);

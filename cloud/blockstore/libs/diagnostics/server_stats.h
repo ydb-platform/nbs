@@ -126,9 +126,12 @@ struct IServerStats
 ////////////////////////////////////////////////////////////////////////////////
 
 IServerStatsPtr CreateServerStats(
-    IDumpablePtr config, TDiagnosticsConfigPtr diagnosticsConfig,
-    TLatencySliConfigPtr latencySliConfig, IMonitoringServicePtr monitoring,
-    IProfileLogPtr profileLog, IRequestStatsPtr requestStats,
+    IDumpablePtr config,
+    TDiagnosticsConfigPtr diagnosticsConfig,
+    TLatencySliConfigPtr latencySliConfig,
+    IMonitoringServicePtr monitoring,
+    IProfileLogPtr profileLog,
+    IRequestStatsPtr requestStats,
     IVolumeStatsPtr volumeStats);
 
 IServerStatsPtr CreateServerStats(

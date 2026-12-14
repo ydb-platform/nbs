@@ -63,11 +63,16 @@ private:
     TDynamicCounters::TCounterPtr EndpointCounters[NProto::EClientIpcType_ARRAYSIZE];
 
 public:
-    TServerStats(IDumpablePtr config, TDiagnosticsConfigPtr diagnosticsConfig,
-                 TLatencySliConfigPtr latencySliConfig,
-                 IMonitoringServicePtr monitoring, IProfileLogPtr profileLog,
-                 IRequestStatsPtr requestStats, IVolumeStatsPtr volumeStats,
-                 const TString& componentName, TString instanceId);
+    TServerStats(
+        IDumpablePtr config,
+        TDiagnosticsConfigPtr diagnosticsConfig,
+        TLatencySliConfigPtr latencySliConfig,
+        IMonitoringServicePtr monitoring,
+        IProfileLogPtr profileLog,
+        IRequestStatsPtr requestStats,
+        IVolumeStatsPtr volumeStats,
+        const TString& componentName,
+        TString instanceId);
 
     TExecutorCounters::TExecutorScope StartExecutor() override;
 
@@ -195,11 +200,15 @@ public:
 ////////////////////////////////////////////////////////////////////////////////
 
 TServerStats::TServerStats(
-    IDumpablePtr config, TDiagnosticsConfigPtr diagnosticsConfig,
-    TLatencySliConfigPtr latencySliConfig, IMonitoringServicePtr monitoring,
-    IProfileLogPtr profileLog, IRequestStatsPtr requestStats,
-    IVolumeStatsPtr volumeStats, const TString& componentName,
-    TString requestInstanceId)
+        IDumpablePtr config,
+        TDiagnosticsConfigPtr diagnosticsConfig,
+        TLatencySliConfigPtr latencySliConfig,
+        IMonitoringServicePtr monitoring,
+        IProfileLogPtr profileLog,
+        IRequestStatsPtr requestStats,
+        IVolumeStatsPtr volumeStats,
+        const TString& componentName,
+        TString requestInstanceId)
     : Config(std::move(config))
     , DiagnosticsConfig(std::move(diagnosticsConfig))
     , LatencySliConfig(std::move(latencySliConfig))
@@ -466,9 +475,11 @@ void TServerStats::RequestCompleted(
         {
             req.LatencyCounters->Add(write, 0, 0, 1);
         } else {
-            req.LatencyCounters->Complete(write, req.OriginalRequestBytes,
-                                          (requestTime - *delay).MicroSeconds(),
-                                          HasError(error));
+            req.LatencyCounters->Complete(
+                write,
+                req.OriginalRequestBytes,
+                (requestTime - *delay).MicroSeconds(),
+                HasError(error));
         }
     }
 
@@ -973,22 +984,33 @@ IServerStatsPtr CreateServerStats(
     IRequestStatsPtr requestStats,
     IVolumeStatsPtr volumeStats)
 {
-    return CreateServerStats(std::move(config), std::move(diagnosticsConfig),
-                             std::make_shared<const TLatencySliConfig>(),
-                             std::move(monitoring), std::move(profileLog),
-                             std::move(requestStats), std::move(volumeStats));
+    return CreateServerStats(
+        std::move(config),
+        std::move(diagnosticsConfig),
+        std::make_shared<const TLatencySliConfig>(),
+        std::move(monitoring),
+        std::move(profileLog),
+        std::move(requestStats),
+        std::move(volumeStats));
 }
 
 IServerStatsPtr CreateServerStats(
-    IDumpablePtr config, TDiagnosticsConfigPtr diagnosticsConfig,
-    TLatencySliConfigPtr latencySliConfig, IMonitoringServicePtr monitoring,
-    IProfileLogPtr profileLog, IRequestStatsPtr requestStats,
+    IDumpablePtr config,
+    TDiagnosticsConfigPtr diagnosticsConfig,
+    TLatencySliConfigPtr latencySliConfig,
+    IMonitoringServicePtr monitoring,
+    IProfileLogPtr profileLog,
+    IRequestStatsPtr requestStats,
     IVolumeStatsPtr volumeStats)
 {
     auto serverStats = std::make_shared<TServerStats>(
-        std::move(config), std::move(diagnosticsConfig),
-        std::move(latencySliConfig), std::move(monitoring),
-        std::move(profileLog), std::move(requestStats), std::move(volumeStats),
+        std::move(config),
+        std::move(diagnosticsConfig),
+        std::move(latencySliConfig),
+        std::move(monitoring),
+        std::move(profileLog),
+        std::move(requestStats),
+        std::move(volumeStats),
         "server",
         TString{});
 
@@ -1005,9 +1027,15 @@ IServerStatsPtr CreateClientStats(
     TString instanceId)
 {
     return std::make_shared<TServerStats>(
-        std::move(config), nullptr, std::make_shared<const TLatencySliConfig>(),
-        std::move(monitoring), nullptr, std::move(requestStats),
-        std::move(volumeStats), "client", std::move(instanceId));
+        std::move(config),
+        nullptr,
+        std::make_shared<const TLatencySliConfig>(),
+        std::move(monitoring),
+        nullptr,
+        std::move(requestStats),
+        std::move(volumeStats),
+        "client",
+        std::move(instanceId));
 }
 
 IServerStatsPtr CreateServerStatsStub()

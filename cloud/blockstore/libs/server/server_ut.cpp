@@ -1993,10 +1993,19 @@ Y_UNIT_TEST_SUITE(TServerTest)
         serverProto.MutableServerConfig()->SetSecurePort(securePort);
         auto config = std::make_shared<TServerAppConfig>(serverProto);
         auto stats = CreateServerStats(
-            config, diagnostics, latencySli, factory.Monitoring,
-            factory.ProfileLog, factory.RequestStats,
-            CreateVolumeStats(factory.Monitoring, diagnostics, latencySli, {},
-                              EVolumeStatsType::EServerStats, factory.Timer));
+            config,
+            diagnostics,
+            latencySli,
+            factory.Monitoring,
+            factory.ProfileLog,
+            factory.RequestStats,
+            CreateVolumeStats(
+                factory.Monitoring,
+                diagnostics,
+                latencySli,
+                {},
+                EVolumeStatsType::EServerStats,
+                factory.Timer));
         NProto::TVolume volume;
         volume.SetDiskId("disk");
         volume.SetBlockSize(4096);
@@ -2027,7 +2036,9 @@ Y_UNIT_TEST_SUITE(TServerTest)
             promise = NewPromise<TObservation>();
         }
         observed->RequestCompletedHandler = [&](
-            TLog& log, TMetricRequest& metric, TCallContext& context,
+            TLog& log,
+            TMetricRequest& metric,
+            TCallContext& context,
             const NProto::TError& error)
         {
             stats->RequestCompleted(log, metric, context, error);
@@ -2150,8 +2161,9 @@ Y_UNIT_TEST_SUITE(TServerTest)
                 const auto delay = clientContext->GetLatencyThrottleDelay();
                 UNIT_ASSERT_VALUES_EQUAL(forwarded, delay.has_value());
                 if (delay) {
-                    UNIT_ASSERT_VALUES_EQUAL(TDuration::MilliSeconds(5),
-                                             *delay);
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        TDuration::MilliSeconds(5),
+                        *delay);
                 }
             }
             const auto [requestId, forwardedFlag, cellFlag, serverTiming] =
@@ -2178,13 +2190,17 @@ Y_UNIT_TEST_SUITE(TServerTest)
         for (const auto* operation: {"ReadBlocks", "WriteBlocks"}) {
             auto counters = group->GetSubgroup("request", operation);
             UNIT_ASSERT_VALUES_EQUAL(
-                3, counters->GetCounter("LatencyGoodOps", true)->Val());
+                3,
+                counters->GetCounter("LatencyGoodOps", true)->Val());
             UNIT_ASSERT_VALUES_EQUAL(
-                3, counters->GetCounter("LatencyBadOps", true)->Val());
+                3,
+                counters->GetCounter("LatencyBadOps", true)->Val());
             UNIT_ASSERT_VALUES_EQUAL(
-                6, counters->GetCounter("LatencyTotalOps", true)->Val());
+                6,
+                counters->GetCounter("LatencyTotalOps", true)->Val());
             UNIT_ASSERT_VALUES_EQUAL(
-                0, counters->GetCounter("LatencyUnknownOps", true)->Val());
+                0,
+                counters->GetCounter("LatencyUnknownOps", true)->Val());
         }
     }
 
@@ -2220,7 +2236,8 @@ Y_UNIT_TEST_SUITE(TServerTest)
             stats,
             service,
             nullptr,
-            {}, nullptr);
+            {},
+            nullptr);
         auto client = factory.CreateClientBuilder()
                           .SetPort(port)
                           .SetDataPort(0)

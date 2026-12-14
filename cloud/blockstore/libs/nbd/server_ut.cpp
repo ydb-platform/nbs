@@ -974,8 +974,13 @@ Y_UNIT_TEST_SUITE(TServerTest)
                 }
             };
         auto bootstrap = CreateBootstrap(
-            connectAddress, storage, DefaultStorageOptions, {}, nullptr,
-            nullptr, stats);
+            connectAddress,
+            storage,
+            DefaultStorageOptions,
+            {},
+            nullptr,
+            nullptr,
+            stats);
 
         auto error = bootstrap->Start();
         UNIT_ASSERT_C(!HasError(error), error);

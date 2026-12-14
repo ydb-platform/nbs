@@ -1233,10 +1233,15 @@ Y_UNIT_TEST_SUITE(TServerTest)
         };
 
         ui32 startedRequests = 0;
-        serverStats->RequestStartedHandler = [&](TLog&, TMetricRequest& request,
-                                                TCallContext&, const TString&) {
+        serverStats->RequestStartedHandler = [&](
+            TLog&,
+            TMetricRequest& request,
+            TCallContext&,
+            const TString&)
+        {
             UNIT_ASSERT_VALUES_EQUAL(
-                totalSectors * sectorSize, request.OriginalRequestBytes);
+                totalSectors * sectorSize,
+                request.OriginalRequestBytes);
             ++startedRequests;
         };
 

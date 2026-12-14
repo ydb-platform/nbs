@@ -1,8 +1,7 @@
 #include "volume_stats.h"
 
-#include "latency_sli.h"
-
 #include "config.h"
+#include "latency_sli.h"
 #include "stats_helpers.h"
 #include "user_counter.h"
 #include "volume_perf.h"
@@ -689,30 +688,31 @@ private:
     TDynamicCounters::TCounterPtr TotalDownDisksCounter;
 
 public:
-    TVolumeStats(IMonitoringServicePtr monitoring,
-                 TDuration inactiveClientsTimeout,
-                 TDiagnosticsConfigPtr diagnosticsConfig,
-                 TLatencySliConfigPtr latencySliConfig, EVolumeStatsType type,
-                 ITimerPtr timer)
+    TVolumeStats(
+            IMonitoringServicePtr monitoring,
+            TDuration inactiveClientsTimeout,
+            TDiagnosticsConfigPtr diagnosticsConfig,
+            TLatencySliConfigPtr latencySliConfig,
+            EVolumeStatsType type,
+            ITimerPtr timer)
         : Monitoring(std::move(monitoring))
         , InactiveClientsTimeout(inactiveClientsTimeout)
         , DiagnosticsConfig(std::move(diagnosticsConfig))
         , LatencySliConfig(std::move(latencySliConfig))
         , Type(type)
         , Timer(std::move(timer))
-        , CloudIdsWithStrictSLA(
-              [](const TVector<TString>& v)
-              {
-                  return THashSet<TString>(v.begin(), v.end());
-              }(DiagnosticsConfig->GetCloudIdsWithStrictSLA()))
+        , CloudIdsWithStrictSLA([] (const TVector<TString>& v) {
+            return THashSet<TString>(v.begin(), v.end());
+        }(DiagnosticsConfig->GetCloudIdsWithStrictSLA()))
         , UserCounters(CreateUserCounterSupplier())
     {}
 
     // Not thread-safe
-    bool MountVolumeImpl(NProto::TVolume volume,
-                         const TRealInstanceId& realInstanceId,
-                         size_t pinCountForNewInstance,
-                         TDynamicCountersPtr latencyCountersFolder = {})
+    bool MountVolumeImpl(
+        NProto::TVolume volume,
+        const TRealInstanceId& realInstanceId,
+        size_t pinCountForNewInstance,
+        TDynamicCountersPtr latencyCountersFolder)
     {
         bool inserted = false;
 
@@ -729,9 +729,10 @@ public:
 
         auto volumeInfoIt = infos.find(realInstanceId);
         if (volumeInfoIt == infos.end()) {
-            auto volumeInfo =
-                RegisterInstance(volumeIt->second.VolumeBase, realInstanceId,
-                                 std::move(latencyCountersFolder));
+            auto volumeInfo = RegisterInstance(
+                volumeIt->second.VolumeBase,
+                realInstanceId,
+                std::move(latencyCountersFolder));
             volumeInfoIt = infos.emplace(realInstanceId, volumeInfo).first;
             inserted = true;
             volumeInfoIt->second->PinCount = pinCountForNewInstance;
@@ -765,7 +766,8 @@ public:
         return MountVolumeImpl(
             std::move(logicalVolume),
             it->second,
-            0 /* pinCountForNewInstance */);
+            0 /* pinCountForNewInstance */,
+            {});
     }
 
     void UnmountVolume(
@@ -832,8 +834,11 @@ public:
                 oldType->RemoveCounter("AvailableSeconds");
                 oldType->RemoveCounter("HealthySeconds");
             }
-            MountVolumeImpl(volumeConfig, info.RealInstanceId, info.PinCount,
-                            info.LatencyCountersFolder);
+            MountVolumeImpl(
+                volumeConfig,
+                info.RealInstanceId,
+                info.PinCount,
+                info.LatencyCountersFolder);
 
             Volumes.at(volumeConfig.GetDiskId())
                 .VolumeInfos.at(info.RealInstanceId)
@@ -1293,9 +1298,10 @@ private:
             .VolumeInfos = {}};
     }
 
-    TVolumeInfoPtr RegisterInstance(TVolumeBasePtr volumeBase,
-                                    const TRealInstanceId& realInstanceId,
-                                    TDynamicCountersPtr previousLatencyFolder)
+    TVolumeInfoPtr RegisterInstance(
+        TVolumeBasePtr volumeBase,
+        const TRealInstanceId& realInstanceId,
+        TDynamicCountersPtr previousLatencyFolder)
     {
         auto info = std::make_shared<TVolumeInfo>(
             volumeBase,
@@ -1343,8 +1349,10 @@ private:
                 ->GetSubgroup("instance", realInstanceId.GetRealInstanceId())
                 ->GetSubgroup("cloud", volumeConfig.GetCloudId());
         if (previousLatencyFolder) {
-            sliCloud->RegisterSubgroup("folder", volumeConfig.GetFolderId(),
-                                       std::move(previousLatencyFolder));
+            sliCloud->RegisterSubgroup(
+                "folder",
+                volumeConfig.GetFolderId(),
+                std::move(previousLatencyFolder));
         }
         auto sliFolder =
             sliCloud->GetSubgroup("folder", volumeConfig.GetFolderId());
@@ -1603,21 +1611,30 @@ IVolumeStatsPtr CreateVolumeStats(
     EVolumeStatsType type,
     ITimerPtr timer)
 {
-    return CreateVolumeStats(std::move(monitoring),
-                             std::move(diagnosticsConfig),
-                             std::make_shared<const TLatencySliConfig>(),
-                             inactiveClientsTimeout, type, std::move(timer));
+    return CreateVolumeStats(
+        std::move(monitoring),
+        std::move(diagnosticsConfig),
+        std::make_shared<const TLatencySliConfig>(),
+        inactiveClientsTimeout,
+        type,
+        std::move(timer));
 }
 
 IVolumeStatsPtr CreateVolumeStats(
-    IMonitoringServicePtr monitoring, TDiagnosticsConfigPtr diagnosticsConfig,
-    TLatencySliConfigPtr latencySliConfig, TDuration inactiveClientsTimeout,
-    EVolumeStatsType type, ITimerPtr timer)
+    IMonitoringServicePtr monitoring,
+    TDiagnosticsConfigPtr diagnosticsConfig,
+    TLatencySliConfigPtr latencySliConfig,
+    TDuration inactiveClientsTimeout,
+    EVolumeStatsType type,
+    ITimerPtr timer)
 {
     Y_DEBUG_ABORT_UNLESS(diagnosticsConfig && latencySliConfig);
     return std::make_shared<TVolumeStats>(
-        std::move(monitoring), inactiveClientsTimeout,
-        std::move(diagnosticsConfig), std::move(latencySliConfig), type,
+        std::move(monitoring),
+        inactiveClientsTimeout,
+        std::move(diagnosticsConfig),
+        std::move(latencySliConfig),
+        type,
         std::move(timer));
 }
 
@@ -1627,9 +1644,12 @@ IVolumeStatsPtr CreateVolumeStats(
     EVolumeStatsType type,
     ITimerPtr timer)
 {
-    return CreateVolumeStats(std::move(monitoring),
-                             std::make_shared<TDiagnosticsConfig>(),
-                             inactiveClientsTimeout, type, std::move(timer));
+    return CreateVolumeStats(
+        std::move(monitoring),
+        std::make_shared<TDiagnosticsConfig>(),
+        inactiveClientsTimeout,
+        type,
+        std::move(timer));
 }
 
 

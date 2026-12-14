@@ -234,10 +234,10 @@ void TBootstrapBase::SetBootstrapConfig(TBootstrapConfig config)
     Y_ABORT_UNLESS(!BootstrapConfig, "Bootstrap configuration is already set");
     Y_ABORT_UNLESS(
         config.ServerConfig && config.EndpointConfig &&
-            config.DiagnosticsConfig && config.LatencySliConfig &&
-            config.DiskAgentConfig && config.RdmaConfig && config.CellsConfig &&
-            config.SpdkEnvConfig &&
-            config.DiscoveryConfig, "Bootstrap configuration is incomplete");
+        config.DiagnosticsConfig && config.LatencySliConfig &&
+        config.DiskAgentConfig && config.RdmaConfig && config.CellsConfig &&
+        config.SpdkEnvConfig && config.DiscoveryConfig,
+        "Bootstrap configuration is incomplete");
 
     // Retain the selected wrappers and values for the bootstrap lifetime.
     BootstrapConfig =
@@ -406,14 +406,21 @@ void TBootstrapBase::Init()
 
     if (!VolumeStats) {
         VolumeStats = CreateVolumeStats(
-            Monitoring, BootstrapConfig->DiagnosticsConfig,
-            BootstrapConfig->LatencySliConfig, inactiveClientsTimeout,
-            EVolumeStatsType::EServerStats, Timer);
+            Monitoring,
+            BootstrapConfig->DiagnosticsConfig,
+            BootstrapConfig->LatencySliConfig,
+            inactiveClientsTimeout,
+            EVolumeStatsType::EServerStats,
+            Timer);
     }
 
     ServerStats = CreateServerStats(
-        BootstrapConfig->ServerConfig, BootstrapConfig->DiagnosticsConfig,
-        BootstrapConfig->LatencySliConfig, Monitoring, ProfileLog, RequestStats,
+        BootstrapConfig->ServerConfig,
+        BootstrapConfig->DiagnosticsConfig,
+        BootstrapConfig->LatencySliConfig,
+        Monitoring,
+        ProfileLog,
+        RequestStats,
         VolumeStats);
 
     STORAGE_INFO("Stats initialized");
@@ -896,10 +903,8 @@ void TBootstrapBase::InitDbgConfigs()
         .CellsConfig = ConfigInitializer->CellsConfig,
         .SpdkEnvConfig = ConfigInitializer->SpdkEnvConfig,
         .DiscoveryConfig = ConfigInitializer->DiscoveryConfig,
-        .UseNonreplicatedRdmaActor =
-            ConfigInitializer->GetUseNonreplicatedRdmaActor(),
-        .InactiveClientsTimeout =
-            ConfigInitializer->GetInactiveClientsTimeout(),
+        .UseNonreplicatedRdmaActor = ConfigInitializer->GetUseNonreplicatedRdmaActor(),
+        .InactiveClientsTimeout = ConfigInitializer->GetInactiveClientsTimeout(),
     });
 
     TLogSettings logSettings;

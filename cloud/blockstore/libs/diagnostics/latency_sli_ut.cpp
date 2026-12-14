@@ -46,7 +46,11 @@ struct TControlledRequestStats final: IRequestStats
         NProto::EVolumeMountMode mountMode) override
     {
         return Delegate->RequestStarted(
-            mediaKind, requestType, requestBytes, accessMode, mountMode);
+            mediaKind,
+            requestType,
+            requestBytes,
+            accessMode,
+            mountMode);
     }
 
     TDuration RequestCompleted(
@@ -75,13 +79,18 @@ struct TControlledRequestStats final: IRequestStats
             requestBytes,
             errorKind,
             errorFlags,
-            unaligned, calcMaxTime, responseSent, accessMode, mountMode);
+            unaligned,
+            calcMaxTime,
+            responseSent,
+            accessMode,
+            mountMode);
         return Elapsed;
     }
 
     void AddIncompleteStats(
         const TMetricRequest& metricRequest,
-        TRequestTime requestTime, ECalcMaxTime calcMaxTime) override
+        TRequestTime requestTime,
+        ECalcMaxTime calcMaxTime) override
     {
         Delegate->AddIncompleteStats(metricRequest, requestTime, calcMaxTime);
     }
@@ -89,7 +98,8 @@ struct TControlledRequestStats final: IRequestStats
     void AddRetryStats(
         NCloud::NProto::EStorageMediaKind mediaKind,
         EBlockStoreRequest requestType,
-        EDiagnosticsErrorKind errorKind, ui32 errorFlags) override
+        EDiagnosticsErrorKind errorKind,
+        ui32 errorFlags) override
     {
         Delegate->AddRetryStats(mediaKind, requestType, errorKind, errorFlags);
     }
@@ -129,7 +139,13 @@ struct TControlledRequestStats final: IRequestStats
         std::span<TSizeBucket> sizeHist) override
     {
         Delegate->BatchCompleted(
-            mediaKind, requestType, count, bytes, errors, timeHist, sizeHist);
+            mediaKind,
+            requestType,
+            count,
+            bytes,
+            errors,
+            timeHist,
+            sizeHist);
     }
 
     void UpdateStats(bool updateIntervalFinished) override
@@ -160,11 +176,14 @@ struct TFixture
     std::shared_ptr<TControlledRequestStats> RequestStats;
     NMonitoring::TDynamicCountersPtr Sli;
 
-    explicit TFixture(
-        std::optional<bool> enabled = true,
-        NProto::EStorageMediaKind mediaKind =
-            NProto::STORAGE_MEDIA_SSD_NONREPLICATED,
-        bool isSystem = false)
+    TFixture()
+        : TFixture(true, NProto::STORAGE_MEDIA_SSD_NONREPLICATED, false)
+    {}
+
+    TFixture(
+            std::optional<bool> enabled,
+            NProto::EStorageMediaKind mediaKind,
+            bool isSystem)
     {
         NProto::TLatencySliConfig proto;
         if (enabled) {
@@ -185,18 +204,27 @@ struct TFixture
         auto config = std::make_shared<TDiagnosticsConfig>();
         auto latencySliConfig =
             std::make_shared<TLatencySliConfig>(std::move(proto));
-        Volumes = CreateVolumeStats(Monitoring, config, latencySliConfig,
-                                    TDuration::Minutes(15),
-                                    EVolumeStatsType::EServerStats, Timer);
+        Volumes = CreateVolumeStats(
+            Monitoring,
+            config,
+            latencySliConfig,
+            TDuration::Minutes(15),
+            EVolumeStatsType::EServerStats,
+            Timer);
         RequestStats =
             std::make_shared<TControlledRequestStats>(CreateServerRequestStats(
                 Monitoring->GetCounters(),
                 Timer,
                 EHistogramCounterOption::ReportMultipleCounters,
                 {}));
-        Server = CreateServerStats(std::make_shared<TDumpable>(), config,
-                                   latencySliConfig, Monitoring, nullptr,
-                                   RequestStats, Volumes);
+        Server = CreateServerStats(
+            std::make_shared<TDumpable>(),
+            config,
+            latencySliConfig,
+            Monitoring,
+            nullptr,
+            RequestStats,
+            Volumes);
         NProto::TVolume volume;
         volume.SetDiskId("disk");
         volume.SetBlockSize(4096);
@@ -207,8 +235,10 @@ struct TFixture
             ->GetSubgroup("counters", "blockstore")
             ->GetSubgroup("component", "sli_volume")
             ->GetSubgroup("host", "cluster")
-            ->GetSubgroup("volume", "disk")->GetSubgroup("instance", "instance")
-            ->GetSubgroup("cloud", "")->GetSubgroup("folder", "")
+            ->GetSubgroup("volume", "disk")
+            ->GetSubgroup("instance", "instance")
+            ->GetSubgroup("cloud", "")
+            ->GetSubgroup("folder", "")
             ->GetSubgroup("type", MediaKindToComputeType(mediaKind));
         Sli = group;
     }
@@ -223,13 +253,18 @@ struct TFixture
         return Sli->FindSubgroup("request", "WriteBlocks");
     }
 
-    void Complete(ui64 elapsedUs, TCompletion op = {})
+    void Complete(ui64 elapsedUs, TCompletion op)
     {
         TMetricRequest metric{
             op.Write ? EBlockStoreRequest::WriteBlocksLocal
                      : EBlockStoreRequest::ReadBlocksLocal};
-        Server->PrepareMetricRequest(metric, "client", "disk", 0, op.Bytes,
-                                     false);
+        Server->PrepareMetricRequest(
+            metric,
+            "client",
+            "disk",
+            0,
+            op.Bytes,
+            false);
         metric.ForwardedRequest = op.Forwarded;
         if (op.OriginalBytes) {
             metric.OriginalRequestBytes = op.OriginalBytes;
@@ -240,12 +275,14 @@ struct TFixture
         const auto start =
             GetCycleCount() - DurationToCyclesSafe(TDuration::Seconds(10));
         ctx->SetRequestStartedCycles(start);
-        ctx->SetResponseSentCycles(start + DurationToCyclesSafe(
-            TDuration::MicroSeconds(elapsedUs)));
-        ctx->AddTime(EProcessingStage::Postponed,
-                     TDuration::MicroSeconds(op.PostponedUs));
-        ctx->AddTime(EProcessingStage::Backoff,
-                     TDuration::MicroSeconds(op.BackoffUs));
+        ctx->SetResponseSentCycles(
+            start + DurationToCyclesSafe(TDuration::MicroSeconds(elapsedUs)));
+        ctx->AddTime(
+            EProcessingStage::Postponed,
+            TDuration::MicroSeconds(op.PostponedUs));
+        ctx->AddTime(
+            EProcessingStage::Backoff,
+            TDuration::MicroSeconds(op.BackoffUs));
         if (op.ThrottleUs) {
             ctx->AddLatencyThrottleDelay(
                 TDuration::MicroSeconds(*op.ThrottleUs));
@@ -266,7 +303,7 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
     Y_UNIT_TEST(ShouldPublishLatencyCountersOnlyInSliVolume)
     {
         TFixture f;
-        f.Complete(500);
+        f.Complete(500, {});
         f.Server->UpdateStats(true);
         auto legacy = f.Monitoring->GetCounters()
             ->GetSubgroup("counters", "blockstore")
@@ -274,7 +311,8 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
             ->GetSubgroup("host", "cluster")
             ->GetSubgroup("volume", "disk")
             ->GetSubgroup("instance", "instance")
-            ->GetSubgroup("cloud", "")->GetSubgroup("folder", "")
+            ->GetSubgroup("cloud", "")
+            ->GetSubgroup("folder", "")
             ->GetSubgroup("type", "ssd_nonrepl");
         for (const auto* name:
              {"LatencyGoodOps",
@@ -287,10 +325,13 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
             UNIT_ASSERT(!legacy->FindCounter(name));
         }
         UNIT_ASSERT_VALUES_EQUAL(
-            1, f.Reads()->FindCounter("LatencyGoodOps")->Val());
+            1,
+            f.Reads()->FindCounter("LatencyGoodOps")->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            1, legacy->GetSubgroup("request", "ReadBlocks")
-                   ->GetCounter("Count", true)->Val());
+            1,
+            legacy->GetSubgroup("request", "ReadBlocks")
+                ->GetCounter("Count", true)
+                ->Val());
     }
 
     Y_UNIT_TEST(ShouldRelabelAndTrimLatencyCountersWithTheirVolume)
@@ -300,7 +341,12 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
         auto context = CreateCallContext();
         TLog log;
         f.Server->PrepareMetricRequest(
-            pending, "client", "disk", 0, 4096, false);
+            pending,
+            "client",
+            "disk",
+            0,
+            4096,
+            false);
         f.Server->RequestStarted(log, pending, *context);
         auto root = f.Monitoring->GetCounters()
             ->GetSubgroup("counters", "blockstore")
@@ -320,10 +366,11 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
         UNIT_ASSERT(group->FindCounter("LatencyTotalOps"));
         f.Server->RequestCompleted(log, pending, *context, MakeError(E_IO));
         UNIT_ASSERT_VALUES_EQUAL(1, group->FindCounter("LatencyBadOps")->Val());
-        f.Complete(500);
+        f.Complete(500, {});
         f.Server->UpdateStats(false);
         UNIT_ASSERT_VALUES_EQUAL(
-            2, group->FindCounter("LatencyTotalOps")->Val());
+            2,
+            group->FindCounter("LatencyTotalOps")->Val());
 
         f.Timer->AdvanceTime(TDuration::Minutes(8));
         auto volume = f.Volumes->GetVolumeInfo("disk", "client")->GetInfo();
@@ -351,7 +398,7 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
                 static_cast<NProto::EStorageMediaKind>(value);
             for (bool isSystem: {false, true}) {
                 TFixture f(true, mediaKind, isSystem);
-                f.Complete(500);
+                f.Complete(500, {});
                 f.Timer->AdvanceTime(TDuration::Seconds(15));
                 f.Server->UpdateStats(true);
                 for (const auto* name:
@@ -360,9 +407,11 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
                     UNIT_ASSERT_C(f.Sli->FindCounter(name), name);
                 }
                 UNIT_ASSERT_VALUES_EQUAL(
-                    15, f.Sli->FindCounter("ObservedSeconds")->Val());
+                    15,
+                    f.Sli->FindCounter("ObservedSeconds")->Val());
                 UNIT_ASSERT_VALUES_EQUAL(
-                    1, f.Reads()->FindCounter("LatencyGoodOps")->Val());
+                    1,
+                    f.Reads()->FindCounter("LatencyGoodOps")->Val());
 
                 auto folder = f.Monitoring->GetCounters()
                     ->GetSubgroup("counters", "blockstore")
@@ -370,7 +419,8 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
                     ->GetSubgroup("host", "cluster")
                     ->GetSubgroup("volume", "disk")
                     ->GetSubgroup("instance", "instance")
-                    ->GetSubgroup("cloud", "")->GetSubgroup("folder", "");
+                    ->GetSubgroup("cloud", "")
+                    ->GetSubgroup("folder", "");
                 const auto legacyType =
                     MediaKindToStatsString(isSystem, mediaKind);
                 if (legacyType != MediaKindToComputeType(mediaKind)) {
@@ -393,17 +443,23 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
         f.Complete(500, {.ThrottleUs = 501});
         f.Complete(500, {.Error = E_IO, .ThrottleUs = std::nullopt});
         UNIT_ASSERT_VALUES_EQUAL(
-            1, f.Reads()->FindCounter("LatencyGoodOps")->Val());
+            1,
+            f.Reads()->FindCounter("LatencyGoodOps")->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            1, f.Reads()->FindCounter("LatencyBadOps")->Val());
+            1,
+            f.Reads()->FindCounter("LatencyBadOps")->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            2, f.Reads()->FindCounter("LatencyTotalOps")->Val());
+            2,
+            f.Reads()->FindCounter("LatencyTotalOps")->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            2, f.Reads()->FindCounter("LatencyUnknownOps")->Val());
+            2,
+            f.Reads()->FindCounter("LatencyUnknownOps")->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            1, f.Writes()->FindCounter("LatencyGoodOps")->Val());
+            1,
+            f.Writes()->FindCounter("LatencyGoodOps")->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            1, f.Writes()->FindCounter("LatencyTotalOps")->Val());
+            1,
+            f.Writes()->FindCounter("LatencyTotalOps")->Val());
     }
 
     Y_UNIT_TEST(ShouldFinishPendingRequestUnderItsOriginalDiskType)
@@ -412,15 +468,20 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
         TMetricRequest pending{EBlockStoreRequest::ReadBlocks};
         auto context = CreateCallContext();
         TLog log;
-        f.Server->PrepareMetricRequest(pending, "client", "disk", 0, 4096,
-                                       false);
+        f.Server->PrepareMetricRequest(
+            pending,
+            "client",
+            "disk",
+            0,
+            4096,
+            false);
         f.Server->RequestStarted(log, pending, *context);
 
         auto volume = pending.VolumeInfo->GetInfo();
         volume.SetStorageMediaKind(NProto::STORAGE_MEDIA_HDD);
         f.Server->MountVolume(volume, "client", "instance");
         f.Server->RequestCompleted(log, pending, *context, MakeError(E_IO));
-        f.Complete(500);
+        f.Complete(500, {});
 
         auto folder = f.Monitoring->GetCounters()
                           ->GetSubgroup("counters", "blockstore")
@@ -434,7 +495,8 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
             "type",
             MediaKindToComputeType(NProto::STORAGE_MEDIA_SSD_NONREPLICATED));
         const auto newType = folder->FindSubgroup(
-            "type", MediaKindToComputeType(NProto::STORAGE_MEDIA_HDD));
+            "type",
+            MediaKindToComputeType(NProto::STORAGE_MEDIA_HDD));
         UNIT_ASSERT(oldType && newType);
         UNIT_ASSERT(!oldType->FindCounter("ObservedSeconds"));
         UNIT_ASSERT(newType->FindCounter("ObservedSeconds"));
@@ -467,7 +529,8 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
             ->GetSubgroup("host", "cluster")
             ->GetSubgroup("volume", "disk")
             ->GetSubgroup("instance", "instance")
-            ->GetSubgroup("cloud", "")->GetSubgroup("folder", "")
+            ->GetSubgroup("cloud", "")
+            ->GetSubgroup("folder", "")
             ->GetSubgroup("type", "ssd_nonrepl")
             ->GetSubgroup("request", "ReadBlocks");
         UNIT_ASSERT_VALUES_EQUAL(
@@ -475,9 +538,11 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
             legacy->GetCounter("RequestBytes", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(2, legacy->GetCounter("Count", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            1, f.Reads()->GetCounter("LatencyGoodOps", true)->Val());
+            1,
+            f.Reads()->GetCounter("LatencyGoodOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            1, f.Reads()->GetCounter("LatencyUnknownOps", true)->Val());
+            1,
+            f.Reads()->GetCounter("LatencyUnknownOps", true)->Val());
     }
 
     Y_UNIT_TEST(ShouldJudgeServiceErrorsOnlyForConfiguredSizes)
@@ -492,13 +557,17 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
         f.Complete(2000, {.PostponedUs = 1500, .Error = E_REJECTED});
         f.Server->UpdateStats(true);
         UNIT_ASSERT_VALUES_EQUAL(
-            5, f.Reads()->GetCounter("LatencyBadOps", true)->Val());
+            5,
+            f.Reads()->GetCounter("LatencyBadOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            6, f.Reads()->GetCounter("LatencyTotalOps", true)->Val());
+            6,
+            f.Reads()->GetCounter("LatencyTotalOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            2, f.Reads()->GetCounter("LatencyUnknownOps", true)->Val());
+            2,
+            f.Reads()->GetCounter("LatencyUnknownOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            1, f.Reads()->GetCounter("LatencyGoodOps", true)->Val());
+            1,
+            f.Reads()->GetCounter("LatencyGoodOps", true)->Val());
     }
 
     Y_UNIT_TEST(ShouldIncludeResponseDeliveryTime)
@@ -506,34 +575,43 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
         TFixture f;
         f.Complete(500, {.SendDelayUs = 1500});
         UNIT_ASSERT_VALUES_EQUAL(
-            0, f.Reads()->GetCounter("LatencyGoodOps", true)->Val());
+            0,
+            f.Reads()->GetCounter("LatencyGoodOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            1, f.Reads()->GetCounter("LatencyBadOps", true)->Val());
+            1,
+            f.Reads()->GetCounter("LatencyBadOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            1, f.Reads()->GetCounter("LatencyTotalOps", true)->Val());
+            1,
+            f.Reads()->GetCounter("LatencyTotalOps", true)->Val());
     }
 
     Y_UNIT_TEST(ShouldPublishAllOutcomesImmediately)
     {
         TFixture f;
-        f.Complete(500);
-        f.Complete(1500);
+        f.Complete(500, {});
+        f.Complete(1500, {});
         f.Complete(500, {.Bytes = 16384});
         UNIT_ASSERT_VALUES_EQUAL(
-            1, f.Reads()->GetCounter("LatencyGoodOps", true)->Val());
+            1,
+            f.Reads()->GetCounter("LatencyGoodOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            1, f.Reads()->GetCounter("LatencyBadOps", true)->Val());
+            1,
+            f.Reads()->GetCounter("LatencyBadOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            2, f.Reads()->GetCounter("LatencyTotalOps", true)->Val());
+            2,
+            f.Reads()->GetCounter("LatencyTotalOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            1, f.Reads()->GetCounter("LatencyUnknownOps", true)->Val());
-        f.Complete(500);
+            1,
+            f.Reads()->GetCounter("LatencyUnknownOps", true)->Val());
+        f.Complete(500, {});
         f.Server->UpdateStats(true);
         f.Server->UpdateStats(true);
         UNIT_ASSERT_VALUES_EQUAL(
-            2, f.Reads()->GetCounter("LatencyGoodOps", true)->Val());
+            2,
+            f.Reads()->GetCounter("LatencyGoodOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            3, f.Reads()->GetCounter("LatencyTotalOps", true)->Val());
+            3,
+            f.Reads()->GetCounter("LatencyTotalOps", true)->Val());
     }
 
     Y_UNIT_TEST(ShouldPreserveReusedCounters)
@@ -552,13 +630,17 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
         }
         const auto reads = group->FindSubgroup("request", "ReadBlocks");
         UNIT_ASSERT_VALUES_EQUAL(
-            14, reads->GetCounter("LatencyGoodOps", true)->Val());
+            14,
+            reads->GetCounter("LatencyGoodOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            7, reads->GetCounter("LatencyBadOps", true)->Val());
+            7,
+            reads->GetCounter("LatencyBadOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            21, reads->GetCounter("LatencyTotalOps", true)->Val());
+            21,
+            reads->GetCounter("LatencyTotalOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            11, reads->GetCounter("LatencyUnknownOps", true)->Val());
+            11,
+            reads->GetCounter("LatencyUnknownOps", true)->Val());
     }
 
     Y_UNIT_TEST(ShouldNotLoseConcurrentCompletions)
@@ -594,13 +676,17 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
         unknown.join();
         const auto reads = group->FindSubgroup("request", "ReadBlocks");
         UNIT_ASSERT_VALUES_EQUAL(
-            iterations, reads->GetCounter("LatencyGoodOps", true)->Val());
+            iterations,
+            reads->GetCounter("LatencyGoodOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            iterations, reads->GetCounter("LatencyBadOps", true)->Val());
+            iterations,
+            reads->GetCounter("LatencyBadOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            iterations * 2, reads->GetCounter("LatencyTotalOps", true)->Val());
+            iterations * 2,
+            reads->GetCounter("LatencyTotalOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            iterations, reads->GetCounter("LatencyUnknownOps", true)->Val());
+            iterations,
+            reads->GetCounter("LatencyUnknownOps", true)->Val());
     }
 
     Y_UNIT_TEST(ShouldBeDisabledByDefaultAndLeaveClientStatsUsable)
@@ -608,8 +694,8 @@ Y_UNIT_TEST_SUITE(TLatencySliCountersTest)
         for (const auto enabled:
              {std::optional<bool>{}, std::optional<bool>{false}})
         {
-            TFixture f(enabled);
-            f.Complete(500);
+            TFixture f(enabled, NProto::STORAGE_MEDIA_SSD_NONREPLICATED, false);
+            f.Complete(500, {});
             f.Server->UpdateStats(true);
             UNIT_ASSERT(!f.Reads());
             UNIT_ASSERT(!f.Writes());

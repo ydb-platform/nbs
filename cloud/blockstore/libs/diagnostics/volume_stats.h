@@ -169,9 +169,12 @@ struct IVolumeStats
 ////////////////////////////////////////////////////////////////////////////////
 
 IVolumeStatsPtr CreateVolumeStats(
-    IMonitoringServicePtr monitoring, TDiagnosticsConfigPtr diagnosticsConfig,
-    TLatencySliConfigPtr latencySliConfig, TDuration inactiveClientsTimeout,
-    EVolumeStatsType type, ITimerPtr timer);
+    IMonitoringServicePtr monitoring,
+    TDiagnosticsConfigPtr diagnosticsConfig,
+    TLatencySliConfigPtr latencySliConfig,
+    TDuration inactiveClientsTimeout,
+    EVolumeStatsType type,
+    ITimerPtr timer);
 
 IVolumeStatsPtr CreateVolumeStats(
     IMonitoringServicePtr monitoring,
