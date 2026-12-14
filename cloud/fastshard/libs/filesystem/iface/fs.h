@@ -123,7 +123,12 @@ struct IFileSystemShard
      * @return - Error code future.
      */
     [[nodiscard]] virtual NThreading::TFuture<NCloud::NProto::TError>
-    CollectBasicStats(TFileSystemShardStats* stats) const = 0;
+    CollectBasicStats(TFileSystemShardStats* stats) const
+    {
+        // XXX temp stub, will remove soon
+        Y_UNUSED(stats);
+        return NThreading::MakeFuture(MakeError(E_NOT_IMPLEMENTED));
+    }
 
     /**
      * Writes an html page describing the layout of the shard's

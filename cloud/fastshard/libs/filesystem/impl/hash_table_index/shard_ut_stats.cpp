@@ -104,9 +104,14 @@ struct TShardFixture
         return Shard->CreateNode(request).GetValueSync().GetError();
     }
 
-    TCreateHandleResponse CreateHandle(const TString& name)
+    TCreateHandleResponse CreateHandle(
+        const TString& clientId,
+        const TString& sessionId,
+        const TString& name)
     {
         TCreateHandleRequest request;
+        request.MutableHeaders()->SetClientId(clientId);
+        request.MutableHeaders()->SetSessionId(sessionId);
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(name);
         request.SetMode(0644);
@@ -220,12 +225,12 @@ TEST(HashTableIndexShardStatsTest, BasicStatsMatchFullScan)
     error = fx.CreateNode("file1");
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
-    auto response = fx.CreateHandle("file1");
+    auto response = fx.CreateHandle("client1", "session1-new", "file1");
     ASSERT_EQ(S_OK, response.GetError().GetCode())
         << FormatError(response.GetError());
     const ui64 handle1 = response.GetHandle();
 
-    response = fx.CreateHandle("file2");
+    response = fx.CreateHandle("client1", "session1-new", "file2");
     ASSERT_EQ(S_OK, response.GetError().GetCode())
         << FormatError(response.GetError());
     const ui64 handle2 = response.GetHandle();
