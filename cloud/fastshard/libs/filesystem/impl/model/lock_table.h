@@ -117,13 +117,11 @@ public:
         i64* lockCount);
 
     /**
-     * Checks whether Acquire would lock the range for the owner.
+     * Checks whether the owner can lock the range.
      *
      * @param nodeId - Node.
      * @param origin - Origin of the lock.
      * @param lock - Owner, range [Offset, End) and mode.
-     * @param writeContext - Write context to read with: the check sees the
-     *  locks which Acquire sees.
      * @param conflict - (out) The lock of another owner which conflicts with
      *  the lock if E_FS_WOULDBLOCK is returned.
      * @param nodeOrigin - (out) The origin of the node's locks if
@@ -136,7 +134,6 @@ public:
         ui64 nodeId,
         ui8 origin,
         const TLockEntry& lock,
-        TWriteContext& writeContext,
         TLockEntry* conflict,
         ui8* nodeOrigin) const;
 

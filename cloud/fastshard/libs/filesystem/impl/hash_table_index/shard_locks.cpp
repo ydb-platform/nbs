@@ -16,7 +16,9 @@ NProto::TError ValidateLockType(NFileStore::NProto::ELockType lockType)
     if (lockType != NFileStore::NProto::E_SHARED &&
         lockType != NFileStore::NProto::E_EXCLUSIVE)
     {
-        return NFileSystem::ErrorIncompatibleLockType(lockType);
+        return NFileSystem::ErrorInvalidArgument(
+            TStringBuilder()
+                << "invalid lock type " << static_cast<int>(lockType));
     }
 
     return {};
@@ -328,25 +330,20 @@ THashTableIndexShardImpl::TestLock(NFileStore::NProto::TTestLockRequest request)
 
     std::lock_guard l(Mutex);
 
-    // Nothing is written: the context gives the view of AcquireLock.
-    TWriteContext writeContext;
-    TWriteContextGuard wcg(writeContext, *PageStore);
-    wcg.Init();
-
     TSessionTableSlot session{};
-    auto error = EnsureSession(
-        lc,
-        "TestLock",
-        request.GetHeaders(),
-        writeContext,
+    auto error = Sessions.GetForLookup(
+        request.GetHeaders().GetClientId(),
+        request.GetHeaders().GetSessionId(),
         &session);
-    if (HasError(error)) {
-        *response.MutableError() = std::move(error);
-        return response;
+    if (error.GetCode() == E_FS_NOENT) {
+        error.SetCode(E_FS_INVALID_SESSION);
     }
 
     THandleSlot handle{};
-    error = Handles.GetForUpdate(request.GetHandle(), writeContext, &handle);
+    if (!HasError(error)) {
+        error = Handles.GetForLookup(request.GetHandle(), &handle);
+    }
+
     if (!HasError(error)) {
         error = CheckSession(handle, session);
     }
@@ -354,7 +351,7 @@ THashTableIndexShardImpl::TestLock(NFileStore::NProto::TTestLockRequest request)
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
-            "[%s] TestLock::Handles.GetForUpdate error=%s",
+            "[%s] TestLock::Handles.GetForLookup error=%s",
             lc.Describe().c_str(),
             FormatError(error).c_str());
         *response.MutableError() = std::move(error);
@@ -372,7 +369,6 @@ THashTableIndexShardImpl::TestLock(NFileStore::NProto::TTestLockRequest request)
         handle.NodeId,
         static_cast<ui8>(request.GetLockOrigin()),
         lock,
-        writeContext,
         &conflict,
         &nodeOrigin);
 
@@ -384,11 +380,7 @@ THashTableIndexShardImpl::TestLock(NFileStore::NProto::TTestLockRequest request)
 
         response.SetOwner(conflict.OwnerId);
         response.SetOffset(conflict.Offset);
-        // A zero length is a lock to the end of the file.
-        if (conflict.End != Max<ui64>()) {
-            response.SetLength(conflict.End - conflict.Offset);
-        }
-
+        response.SetLength(conflict.End - conflict.Offset);
         response.SetLockType(lockType);
         response.SetPid(conflict.Pid);
     }

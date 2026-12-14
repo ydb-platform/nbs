@@ -85,6 +85,7 @@ public:
         TWriteContext& writeContext,
         TNodeHandlesSlot* nodeHandles);
 
+    NProto::TError GetForLookup(ui64 handle, THandleSlot* slot) const;
     NProto::TError GetForUpdate(
         ui64 handle,
         TWriteContext& writeContext,

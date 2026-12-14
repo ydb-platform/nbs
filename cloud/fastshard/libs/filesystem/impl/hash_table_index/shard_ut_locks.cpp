@@ -11,6 +11,7 @@
 #include <cloud/storage/core/libs/filesystem/ids.h>
 
 #include <util/generic/size_literals.h>
+#include <util/generic/ylimits.h>
 
 #include <gtest/gtest.h>
 
@@ -217,13 +218,13 @@ TEST(HashTableIndexShardLocksTest, ReleasesLocksUponDestroyHandle)
 {
     TShardFixture fx;
 
-    // A zero length locks the whole file and is reported as zero.
+    // A zero length locks the whole file.
     ASSERT_EQ(S_OK, fx.Acquire(fx.Handle1, 0, 0, E_EXCLUSIVE, E_FLOCK));
     auto response = fx.Test(fx.Handle2, 1_TB, 1, E_EXCLUSIVE, E_FLOCK);
     ASSERT_EQ(E_FS_WOULDBLOCK, response.GetError().GetCode())
         << FormatError(response.GetError());
     ASSERT_EQ(0U, response.GetOffset());
-    ASSERT_EQ(0U, response.GetLength());
+    ASSERT_EQ(Max<ui64>(), response.GetLength());
     ASSERT_EQ(1U, fx.LockCount());
 
     ASSERT_EQ(S_OK, fx.Close(fx.Handle1));
@@ -280,7 +281,7 @@ TEST(HashTableIndexShardLocksTest, LocksToTheEndOfFile)
     ASSERT_EQ(E_FS_WOULDBLOCK, response.GetError().GetCode())
         << FormatError(response.GetError());
     ASSERT_EQ(100U, response.GetOffset());
-    ASSERT_EQ(0U, response.GetLength());
+    ASSERT_EQ(Max<ui64>() - 100, response.GetLength());
 
     // An unlock of the tail should keep the head of the lock.
     ASSERT_EQ(S_OK, fx.Release(fx.Handle1, 200, 0));

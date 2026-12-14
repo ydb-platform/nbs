@@ -102,16 +102,9 @@ struct TFixture
 
     ui32 Test(const TLockEntry& lock, ui8 origin = 0)
     {
-        return Write(
-            [&](TWriteContext& wc) {
-                return Table.Test(
-                    NodeId,
-                    origin,
-                    lock,
-                    wc,
-                    &Conflict,
-                    &NodeOrigin);
-            });
+        auto error =
+            Table.Test(NodeId, origin, lock, &Conflict, &NodeOrigin);
+        return error.GetCode();
     }
 };
 
@@ -292,7 +285,7 @@ TEST(LockTableTest, ReleasesHandleLocks)
     ASSERT_EQ(S_OK, fx.ReleaseHandleLocks(11));
 }
 
-TEST(LockTableTest, TestsAgainstUnfinishedUpdates)
+TEST(LockTableTest, TestsAgainstCommittedLocks)
 {
     TFixture fx;
 
@@ -308,14 +301,12 @@ TEST(LockTableTest, TestsAgainstUnfinishedUpdates)
         &lockCount);
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
-    // Test and Acquire should give the same answer.
-    ASSERT_EQ(E_FS_WOULDBLOCK, fx.Test(MakeLock(2, 0, 100, Shared)));
-    ASSERT_EQ(E_FS_WOULDBLOCK, fx.Acquire(MakeLock(2, 0, 100, Shared)));
-
-    fx.PageStore->RollbackPages(writeContext.Lsn, CollectPages(writeContext));
-
+    // It should not be reported until it is committed.
     ASSERT_EQ(S_OK, fx.Test(MakeLock(2, 0, 100, Shared)));
-    ASSERT_EQ(S_OK, fx.Acquire(MakeLock(2, 0, 100, Shared)));
+
+    fx.PageStore->CommitPages(writeContext.Lsn, CollectPages(writeContext));
+
+    ASSERT_EQ(E_FS_WOULDBLOCK, fx.Test(MakeLock(2, 0, 100, Shared)));
 }
 
 TEST(LockTableTest, KeepsLocksAfterRestart)
@@ -328,15 +319,12 @@ TEST(LockTableTest, KeepsLocksAfterRestart)
     TLockTable restarted;
     restarted.Init(NodesPerGroup, FirstPageNo, fx.PageStore);
 
-    TWriteContext writeContext;
-    writeContext.Lsn = fx.PageStore->AllocateLsn();
     TLockEntry conflict;
     ui8 nodeOrigin = 0;
     auto error = restarted.Test(
         NodeId,
         0,
         MakeLock(2, 0, 100, Exclusive),
-        writeContext,
         &conflict,
         &nodeOrigin);
     ASSERT_EQ(E_FS_WOULDBLOCK, error.GetCode()) << FormatError(error);

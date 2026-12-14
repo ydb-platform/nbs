@@ -209,6 +209,19 @@ NProto::TError THandleTable::Delete(
     return error;
 }
 
+NProto::TError THandleTable::GetForLookup(
+    ui64 handle,
+    THandleSlot* slot) const
+{
+    ui64 slotNo = 0;
+    auto error = Handles->GetForLookup(handle, slot, &slotNo);
+    if (error.GetCode() == E_FS_NOENT) {
+        return NFileSystem::ErrorInvalidHandle(handle);
+    }
+
+    return error;
+}
+
 NProto::TError THandleTable::GetForUpdate(
     ui64 handle,
     TWriteContext& writeContext,

@@ -355,7 +355,6 @@ NProto::TError TLockTable::Test(
     ui64 nodeId,
     ui8 origin,
     const TLockEntry& lock,
-    TWriteContext& writeContext,
     TLockEntry* conflict,
     ui8* nodeOrigin) const
 {
@@ -365,7 +364,7 @@ NProto::TError TLockTable::Test(
 
     TLockTableSlot slot{};
     ui64 slotNo = 0;
-    auto error = Slots->GetForUpdate(writeContext.Lsn, nodeId, &slot, &slotNo);
+    auto error = Slots->GetForLookup(nodeId, &slot, &slotNo);
     if (error.GetCode() == E_FS_NOENT) {
         return {};
     }
