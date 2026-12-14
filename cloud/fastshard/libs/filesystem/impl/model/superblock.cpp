@@ -4,6 +4,22 @@
 
 namespace NCloud::NFastShard {
 
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+void ApplyDelta(ui64& counter, i64 delta)
+{
+    if (delta < 0 && static_cast<ui64>(-delta) > counter) {
+        counter = 0;
+        return;
+    }
+
+    counter += delta;
+}
+
+}   // namespace
+
 ////////////////////////////////////////////////////////////////////////////////
 
 /* static */ ui64 TSuperBlock::CalcRequiredPageCount()
@@ -165,7 +181,43 @@ NProto::TError TSuperBlock::AllocateSessionKey(
         writeContext.PageGroups);
 }
 
-NProto::TError TSuperBlock::CollectStats(TFileSystemShardStats* stats) const
+NProto::TError TSuperBlock::UpdateCounters(
+    TWriteContext& writeContext,
+    const TSuperBlockCounterDelta& delta)
+{
+    TBuffer page;
+    TSuperBlockSlot slot;
+    auto error = AccessSlot(writeContext.Lsn, page, &slot);
+    if (HasError(error)) {
+        return error;
+    }
+
+    ApplyDelta(slot.UsedNodeCount, delta.NodeCount);
+    ApplyDelta(slot.UsedNameCount, delta.NameCount);
+    ApplyDelta(slot.UsedHandleCount, delta.HandleCount);
+    ApplyDelta(slot.UsedPageClusterCount, delta.PageClusterCount);
+    ApplyDelta(slot.UsedSessionCount, delta.SessionCount);
+
+    return WriteSlot(writeContext, slot);
+}
+
+NProto::TError TSuperBlock::WriteSlot(
+    TWriteContext& writeContext,
+    const TSuperBlockSlot& slot)
+{
+    TBuffer page;
+    page.Resize(PageStore->GetPageSize());
+    memset(page.Data(), 0, page.Size());
+    memcpy(page.Data(), reinterpret_cast<const char*>(&slot), sizeof(slot));
+
+    return PageStore->WritePage(
+        writeContext.Lsn,
+        PageNo,
+        std::move(page),
+        writeContext.PageGroups);
+}
+
+NProto::TError TSuperBlock::ReadSlot(TSuperBlockSlot* slot) const
 {
     TBuffer page;
     auto error = PageStore->ReadPageForLookup(PageNo, &page);
@@ -175,9 +227,18 @@ NProto::TError TSuperBlock::CollectStats(TFileSystemShardStats* stats) const
 
     Y_ABORT_UNLESS(page.Size() == PageStore->GetPageSize());
 
+    memcpy(reinterpret_cast<char*>(slot), page.Data(), sizeof(*slot));
+    return {};
+}
+
+NProto::TError TSuperBlock::CollectStats(TFileSystemShardStats* stats) const
+{
     TSuperBlockSlot slot;
-    char* slotPtr = reinterpret_cast<char*>(&slot);
-    memcpy(slotPtr, page.Data(), sizeof(slot));
+    auto error = ReadSlot(&slot);
+    if (HasError(error)) {
+        return error;
+    }
+
     stats->LastNodeId = slot.LastNodeId;
     stats->LastHandleId = slot.LastHandleId;
     stats->LastSessionKey = slot.LastSessionKey;

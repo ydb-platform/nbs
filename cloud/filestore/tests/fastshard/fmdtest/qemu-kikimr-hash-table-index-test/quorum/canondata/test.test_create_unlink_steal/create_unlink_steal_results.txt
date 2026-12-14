@@ -21,7 +21,7 @@
             "sizeBytes": 8192,
             "slotSize": 4096,
             "slotCount": 1,
-            "description": "G=1 P=0 MV=1 V=1 D={C=SuperBlock O[Content]=1}"
+            "description": "G=1 P=0 MV=2 V=2 D={C=SuperBlock O[Content]=1}"
         },
         {
             "name": "NodeTable",
@@ -110,7 +110,7 @@
             "sizeBytes": 8192,
             "slotSize": 4096,
             "slotCount": 1,
-            "description": "G=1 P=0 MV=1 V=1 D={C=SuperBlock O[Content]=1}"
+            "description": "G=1 P=0 MV=2 V=2 D={C=SuperBlock O[Content]=1}"
         },
         {
             "name": "NodeTable",
@@ -199,7 +199,7 @@
             "sizeBytes": 8192,
             "slotSize": 4096,
             "slotCount": 1,
-            "description": "G=1 P=0 MV=1 V=1 D={C=SuperBlock O[Content]=1}"
+            "description": "G=1 P=0 MV=2 V=2 D={C=SuperBlock O[Content]=1}"
         },
         {
             "name": "NodeTable",

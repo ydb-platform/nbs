@@ -163,6 +163,19 @@ THashTableIndexShardImpl::CreateHandle(
         return response;
     }
 
+    error = SuperBlock.UpdateCounters(
+        writeContext,
+        {.HandleCount = 1});
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] CreateHandle::SuperBlock.UpdateCounters error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        *response.MutableError() = std::move(error);
+        return response;
+    }
+
     wcg.Link();
     l.unlock();
 

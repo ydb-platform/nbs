@@ -56,6 +56,14 @@ struct TFileSystemShardStub: IFileSystemShard
         return NThreading::MakeFuture(MakeError(E_NOT_IMPLEMENTED));
     }
 
+    [[nodiscard]] NThreading::TFuture<NCloud::NProto::TError>
+    CollectBasicStats(TFileSystemShardStats* stats) const override
+    {
+        Y_UNUSED(stats);
+
+        return NThreading::MakeFuture(MakeError(E_NOT_IMPLEMENTED));
+    }
+
     void DumpLayoutHtml(IOutputStream& out) const override
     {
         Y_UNUSED(out);
@@ -79,6 +87,27 @@ struct TFileSystemShardStub: IFileSystemShard
 IFileSystemShardPtr CreateFileSystemShardStub()
 {
     return std::make_shared<TFileSystemShardStub>();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+void FillFastShardStats(
+    const TFileSystemShardStats& stats,
+    NCloud::NProto::NFastShard::TFastShardStats* proto)
+{
+    proto->SetUsedNodeCount(stats.UsedNodeCount);
+    proto->SetTotalNodeCount(stats.TotalNodeCount);
+    proto->SetUsedNameCount(stats.UsedNameCount);
+    proto->SetTotalNameCount(stats.TotalNameCount);
+    proto->SetUsedHandleCount(stats.UsedHandleCount);
+    proto->SetTotalHandleCount(stats.TotalHandleCount);
+    proto->SetUsedPageCount(stats.UsedPageCount);
+    proto->SetTotalPageCount(stats.TotalPageCount);
+    proto->SetLastNodeId(stats.LastNodeId);
+    proto->SetLastHandleId(stats.LastHandleId);
+    proto->SetLastSessionKey(stats.LastSessionKey);
+    proto->SetUsedSessionCount(stats.UsedSessionCount);
+    proto->SetTotalSessionCount(stats.TotalSessionCount);
 }
 
 }   // namespace NCloud::NFastShard
