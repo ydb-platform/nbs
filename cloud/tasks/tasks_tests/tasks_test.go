@@ -2322,133 +2322,49 @@ func TestTasksNonCancellableTaskIsAllowedToFailWithNonCancellableError(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func waitForTaskState(
-	t *testing.T,
-	ctx context.Context,
-	storage tasks_storage.Storage,
-	id string,
-	description string,
-	predicate func(tasks_storage.TaskState) bool,
-) tasks_storage.TaskState {
-
-	timeout := time.After(defaultTimeout)
-
-	for {
-		state, err := storage.GetTask(ctx, id)
-		require.NoError(t, err)
-
-		if predicate(state) {
-			return state
-		}
-
-		select {
-		case <-timeout:
-			require.FailNowf(
-				t,
-				"task has unexpected state",
-				"task %v has status %v and generation %v, expected %v",
-				id,
-				tasks_storage.TaskStatusToString(state.Status),
-				state.GenerationID,
-				description,
-			)
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
-}
-
-func waitForTaskStatus(
-	t *testing.T,
-	ctx context.Context,
-	storage tasks_storage.Storage,
-	id string,
-	status tasks_storage.TaskStatus,
-) tasks_storage.TaskState {
-
-	return waitForTaskState(
-		t,
-		ctx,
-		storage,
-		id,
-		fmt.Sprintf("status %v", tasks_storage.TaskStatusToString(status)),
-		func(state tasks_storage.TaskState) bool {
-			return state.Status == status
-		},
-	)
-}
-
-func waitForTaskGeneration(
-	t *testing.T,
-	ctx context.Context,
-	storage tasks_storage.Storage,
-	id string,
-	generationID uint64,
-) tasks_storage.TaskState {
-
-	return waitForTaskState(
-		t,
-		ctx,
-		storage,
-		id,
-		fmt.Sprintf("generation %v or greater", generationID),
-		func(state tasks_storage.TaskState) bool {
-			return state.GenerationID >= generationID
-		},
-	)
-}
-
-func requireTaskIsNotScheduled(
-	t *testing.T,
-	ctx context.Context,
-	storage tasks_storage.Storage,
-	idempotencyKey string,
-) {
-
-	_, err := storage.GetTaskByIdempotencyKey(
-		ctx,
-		idempotencyKey,
-		"", // accountID
-	)
-	require.ErrorIs(t, err, errors.NewEmptyNotFoundError())
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-// Fails and then schedules doubler task (and waits for it) on cancellation.
-type failureWithCleanupTask struct {
+// Schedules doubler task and waits for it, both in Run and in Cancel.
+// Keeps the number of restarts caused by refused scheduling in its state and
+// passes it to the callback before each attempt.
+type schedulingTask struct {
 	scheduler tasks.Scheduler
+	callback  func(restartCount uint64) error
+	state     *wrappers.UInt64Value
 }
 
-func (t *failureWithCleanupTask) Save() ([]byte, error) {
-	return nil, nil
+func (t *schedulingTask) Save() ([]byte, error) {
+	return proto.Marshal(t.state)
 }
 
-func (t *failureWithCleanupTask) Load(_, _ []byte) error {
-	return nil
+func (t *schedulingTask) Load(_, state []byte) error {
+	t.state = &wrappers.UInt64Value{}
+	return proto.Unmarshal(state, t.state)
 }
 
-func (t *failureWithCleanupTask) Run(
+func (t *schedulingTask) scheduleDoublerTask(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	return errors.NewNonRetriableErrorf("failureWithCleanup")
-}
-
-func (t *failureWithCleanupTask) Cancel(
-	ctx context.Context,
-	execCtx tasks.ExecutionContext,
-) error {
+	err := t.callback(t.state.Value)
+	if err != nil {
+		return err
+	}
 
 	id, err := scheduleDoublerTask(
-		headers.SetIncomingIdempotencyKey(
-			ctx,
-			getCleanupIdempotencyKey(execCtx.GetTaskID()),
-		),
+		headers.SetIncomingIdempotencyKey(ctx, execCtx.GetTaskID()),
 		t.scheduler,
 		123,
 	)
 	if err != nil {
+		if errors.Is(err, errors.NewInterruptExecutionError()) {
+			t.state.Value++
+
+			saveErr := execCtx.SaveState(ctx)
+			if saveErr != nil {
+				return saveErr
+			}
+		}
+
 		return err
 	}
 
@@ -2456,19 +2372,45 @@ func (t *failureWithCleanupTask) Cancel(
 	return err
 }
 
-func (t *failureWithCleanupTask) GetMetadata(
+func (t *schedulingTask) Run(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) error {
+
+	return t.scheduleDoublerTask(ctx, execCtx)
+}
+
+func (t *schedulingTask) Cancel(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) error {
+
+	return t.scheduleDoublerTask(ctx, execCtx)
+}
+
+func (t *schedulingTask) GetMetadata(
 	ctx context.Context,
 ) (proto.Message, error) {
 
-	return &empty.Empty{}, nil
+	return t.state, nil
 }
 
-func (t *failureWithCleanupTask) GetResponse() proto.Message {
-	return &empty.Empty{}
+func (t *schedulingTask) GetResponse() proto.Message {
+	return t.state
 }
 
-func getCleanupIdempotencyKey(taskID string) string {
-	return taskID + "_cleanup"
+func registerSchedulingTask(
+	registry *tasks.Registry,
+	scheduler tasks.Scheduler,
+	callback func(restartCount uint64) error,
+) error {
+
+	return registry.RegisterForExecution("scheduling", func() tasks.Task {
+		return &schedulingTask{
+			scheduler: scheduler,
+			callback:  callback,
+		}
+	})
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -2580,7 +2522,20 @@ func TestTasksShouldRetrySchedulingOfTaskOfDisabledType(t *testing.T) {
 	err := registerDoublerTask(s.registry)
 	require.NoError(t, err)
 
-	err = registerSixTimesTask(s.registry, s.scheduler)
+	// A task with that many retriable errors would fail.
+	expectedRestartCount := newDefaultConfig().GetMaxRetriableErrorCount() + 1
+
+	err = registerSchedulingTask(
+		s.registry,
+		s.scheduler,
+		func(restartCount uint64) error {
+			if restartCount < expectedRestartCount {
+				return nil
+			}
+
+			return s.storage.EnableTaskType(ctx, "doubler")
+		},
+	)
 	require.NoError(t, err)
 
 	err = s.startRunners(ctx)
@@ -2589,30 +2544,18 @@ func TestTasksShouldRetrySchedulingOfTaskOfDisabledType(t *testing.T) {
 	err = s.storage.DisableTaskType(ctx, "doubler")
 	require.NoError(t, err)
 
-	// SixTimes task schedules doubler task and waits for it.
 	reqCtx := getRequestContext(t, ctx)
-	id, err := scheduleSixTimesTask(reqCtx, s.scheduler, 123)
+	id, err := s.scheduler.ScheduleTask(
+		reqCtx,
+		"scheduling",
+		"Scheduling task",
+		&empty.Empty{},
+	)
 	require.NoError(t, err)
 
-	// Wait until sixTimes task is interrupted several times.
-	state := waitForTaskGeneration(t, ctx, s.storage, id, 3)
-
-	require.Equal(t, tasks_storage.TaskStatusRunning, state.Status)
-	require.EqualValues(t, 0, state.RetriableErrorCount)
-	require.Zero(t, state.Dependencies.Size())
-
-	err = s.scheduler.GetTaskError(ctx, id)
+	restartCount, err := waitTask(ctx, s.scheduler, id)
 	require.NoError(t, err)
-
-	// SixTimes task uses its id as the idempotency key of doubler task.
-	requireTaskIsNotScheduled(t, ctx, s.storage, id)
-
-	err = s.storage.EnableTaskType(ctx, "doubler")
-	require.NoError(t, err)
-
-	response, err := waitTask(ctx, s.scheduler, id)
-	require.NoError(t, err)
-	require.EqualValues(t, 6*123, response)
+	require.EqualValues(t, expectedRestartCount, restartCount)
 }
 
 func TestTasksShouldRetryCancellationThatSchedulesTaskOfDisabledType(
@@ -2630,15 +2573,19 @@ func TestTasksShouldRetryCancellationThatSchedulesTaskOfDisabledType(
 	err := registerDoublerTask(s.registry)
 	require.NoError(t, err)
 
-	err = s.registry.RegisterForExecution(
-		"failureWithCleanup",
-		func() tasks.Task {
-			return &failureWithCleanupTask{scheduler: s.scheduler}
+	expectedRestartCount := uint64(3)
+
+	err = registerSchedulingTask(
+		s.registry,
+		s.scheduler,
+		func(restartCount uint64) error {
+			if restartCount < expectedRestartCount {
+				return nil
+			}
+
+			return s.storage.EnableTaskType(ctx, "doubler")
 		},
 	)
-	require.NoError(t, err)
-
-	err = s.startRunners(ctx)
 	require.NoError(t, err)
 
 	err = s.storage.DisableTaskType(ctx, "doubler")
@@ -2647,54 +2594,27 @@ func TestTasksShouldRetryCancellationThatSchedulesTaskOfDisabledType(
 	reqCtx := getRequestContext(t, ctx)
 	id, err := s.scheduler.ScheduleTask(
 		reqCtx,
-		"failureWithCleanup",
-		"FailureWithCleanup task",
+		"scheduling",
+		"Scheduling task",
 		&empty.Empty{},
 	)
 	require.NoError(t, err)
 
-	// Wait until the cancellation is interrupted several times.
-	state := waitForTaskStatus(
-		t,
-		ctx,
-		s.storage,
-		id,
-		tasks_storage.TaskStatusCancelling,
-	)
-	state = waitForTaskGeneration(
-		t,
-		ctx,
-		s.storage,
-		id,
-		state.GenerationID+2,
-	)
-
-	require.Equal(t, tasks_storage.TaskStatusCancelling, state.Status)
-	require.Zero(t, state.Dependencies.Size())
-
-	requireTaskIsNotScheduled(t, ctx, s.storage, getCleanupIdempotencyKey(id))
-
-	err = s.storage.EnableTaskType(ctx, "doubler")
+	// Runners are not started yet, so the task is cancelled before it runs.
+	_, err = s.scheduler.CancelTask(ctx, id)
 	require.NoError(t, err)
 
-	waitForTaskStatus(
-		t,
-		ctx,
-		s.storage,
-		id,
-		tasks_storage.TaskStatusCancelled,
-	)
-
-	doublerState, err := s.storage.GetTaskByIdempotencyKey(
-		ctx,
-		getCleanupIdempotencyKey(id),
-		"", // accountID
-	)
+	err = s.startRunners(ctx)
 	require.NoError(t, err)
-	require.Equal(t, "doubler", doublerState.TaskType)
-	require.Equal(t, tasks_storage.TaskStatusFinished, doublerState.Status)
 
-	err = s.scheduler.GetTaskError(ctx, id)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "failureWithCleanup")
+	err = s.scheduler.WaitTaskEndedWithTimeout(ctx, id, defaultTimeout)
+	require.NoError(t, err)
+
+	state, err := s.storage.GetTask(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, tasks_storage.TaskStatusCancelled, state.Status)
+
+	restartCount, err := getTaskMetadata(ctx, s.scheduler, id)
+	require.NoError(t, err)
+	require.EqualValues(t, expectedRestartCount, restartCount)
 }
