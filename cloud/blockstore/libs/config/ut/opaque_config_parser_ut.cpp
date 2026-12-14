@@ -18,7 +18,7 @@ Y_UNIT_TEST_SUITE(TBlockstoreOpaqueConfigParserTest)
         const auto parser = CreateBlockstoreOpaqueConfigParser();
         const auto message = parser(R"(
 storage_service:
-  write_blob_threshold: 300
+  cleanup_threshold: 300
 )");
 
         UNIT_ASSERT(message);
@@ -30,7 +30,7 @@ storage_service:
         config.CopyFrom(*message);
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            config.GetStorageService().GetWriteBlobThreshold());
+            config.GetStorageService().GetCleanupThreshold());
 
         const auto result = parser("storage_service: invalid");
         UNIT_ASSERT(result);
@@ -96,7 +96,7 @@ diagnostics:
     {
         const auto parser = CreateBlockstoreOpaqueConfigParser();
         for (const TString yaml: {
-                 "storage_service: {write_blob_threshold: 300}",
+                 "storage_service: {cleanup_threshold: 300}",
                  "diagnostics: {}",
                  "diagnostics: {execution_time_size_classes: []}",
                  "diagnostics: {execution_time_size_classes: "
