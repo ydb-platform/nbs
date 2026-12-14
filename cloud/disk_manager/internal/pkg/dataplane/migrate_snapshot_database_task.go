@@ -14,6 +14,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	tasks_common "github.com/ydb-platform/nbs/cloud/tasks/common"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
+	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -106,21 +107,30 @@ func (m *migrateSnapshotDatabaseTask) Run(
 	for {
 		// Infinite loop to synchronize state between src and dst storages.
 		// The task implies manual forceful finish, after all snapshots are migrated,
-		// because before the task can be finished, we need to ensure no new snapshots
-		// are created by disabling snapshot creation tasks.
-		// Disabling snapshot creation is error-prone, thus we should perform
+		// because before the task can be finished, we need to ensure no snapshots
+		// are created or deleted by disabling snapshot creation and deletion tasks.
+		// Disabling them is error-prone, thus we should perform
 		// it manually by disabling respective tasks in config.
-		srcSnapshots, err := m.srcStorage.ListSnapshots(ctx)
-		if err != nil {
-			return err
-		}
-
 		dstSnapshots, err := m.dstStorage.ListSnapshots(ctx)
 		if err != nil {
 			return err
 		}
 
-		snapshotsToMigrate := srcSnapshots.Subtract(dstSnapshots)
+		srcSnapshots, err := m.srcStorage.ListSnapshots(ctx)
+		if err != nil {
+			return err
+		}
+
+		err = m.markSnapshotsDeletedInDst(
+			ctx,
+			execCtx,
+			dstSnapshots.Alive.Subtract(srcSnapshots.Ready),
+		)
+		if err != nil {
+			return err
+		}
+
+		snapshotsToMigrate := srcSnapshots.Ready.Subtract(dstSnapshots.Ready)
 		snapshotsToProcessCount := snapshotsToMigrate.Size()
 		subregistry.Gauge(
 			"snapshots/migratingCount",
@@ -151,7 +161,48 @@ func (m *migrateSnapshotDatabaseTask) GetResponse() proto.Message {
 	return &empty.Empty{}
 }
 
+// Snapshot database migration task can span multiple days (potentially weeks),
+// a several hours downtime within that period should not discard the migration progress.
+func (m *migrateSnapshotDatabaseTask) IgnoreRetryLimit() bool {
+	return true
+}
+
 ////////////////////////////////////////////////////////////////////////////////
+
+func (m *migrateSnapshotDatabaseTask) markSnapshotsDeletedInDst(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+	snapshotIDs tasks_common.StringSet,
+) error {
+
+	for snapshotID := range snapshotIDs.Vals() {
+		srcSnapshotMeta, err := m.srcStorage.GetSnapshotMeta(ctx, snapshotID)
+		if err != nil {
+			return err
+		}
+
+		if srcSnapshotMeta != nil && srcSnapshotMeta.Ready {
+			continue
+		}
+
+		logging.Info(
+			ctx,
+			"marking the copy of deleted snapshot %v as deleting",
+			snapshotID,
+		)
+
+		_, err = m.dstStorage.DeletingSnapshot(
+			ctx,
+			snapshotID,
+			execCtx.GetTaskID(),
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
 
 func (m *migrateSnapshotDatabaseTask) migrateSnapshots(
 	ctx context.Context,
