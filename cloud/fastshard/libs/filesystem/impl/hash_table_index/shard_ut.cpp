@@ -1460,6 +1460,8 @@ TEST(HashTableIndexShardTest, ZeroesReusedPageClustersUponAllocation)
         ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
     }
 
+    InitSession(*fx.Shard);
+
     const ui32 mode = 0644;
     const ui64 uid = 111;
     const ui64 gid = 222;
@@ -1470,6 +1472,7 @@ TEST(HashTableIndexShardTest, ZeroesReusedPageClustersUponAllocation)
 
     auto createHandle = [&](const TString& name) {
         TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(name);
         request.SetFlags(createHandleFlags);
