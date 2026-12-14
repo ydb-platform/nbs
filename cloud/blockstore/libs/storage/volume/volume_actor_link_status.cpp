@@ -96,6 +96,14 @@ void TVolumeActor::HandleGetLinkStatus(
     }
 
     if (follower) {
+        // FindFollower matched both addresses with an empty UUID. A UUID-only
+        // match could have accepted a different endpoint of the same link.
+        if (msg->Record.GetLinkUUID() &&
+            msg->Record.GetLinkUUID() == follower->Link.LinkUUID &&
+            State->GetDiskId() == follower->Link.LeaderDiskId)
+        {
+            response->Record.SetSourceVolumeTabletId(TabletID());
+        }
         response->Record.SetStatus(TranslateState(follower->State));
         response->Record.SetMigratedBytes(follower->MigratedBytes.value_or(0));
         response->Record.SetErrorMessage(follower->ErrorMessage);

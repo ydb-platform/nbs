@@ -20,6 +20,7 @@ SRCS(
     service_actor_actions_describe_blob.cpp
     service_actor_actions_describe_blocks.cpp
     service_actor_actions_describe.cpp
+    service_actor_actions_destroy_link_source.cpp
     service_actor_actions_disk_registry_change_state.cpp
     service_actor_actions_disk_registry_describe_disk.cpp
     service_actor_actions_disk_registry_ensure_state_integrity.cpp
