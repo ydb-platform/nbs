@@ -417,25 +417,34 @@ private:
         Reader->Finish(&Response, &Status, AcquireCompletionTag());
     }
 
+    void ConsumeThrottleDelay()
+    {
+        // Shutdown can cancel a queued request before the RPC starts.
+        if (!Status.ok()) {
+            CallContext->MarkLatencyTimingIncomplete();
+            return;
+        }
+
+        const auto& metadata = Context.GetServerTrailingMetadata();
+        const auto [first, last] =
+            metadata.equal_range(GrpcThrottleDelayHeader);
+        ui64 delayUs = 0;
+        if (first == last || std::next(first) != last ||
+            !TryFromString(first->second.data(), first->second.size(), delayUs))
+        {
+            // Old peers and unauthenticated routes do not confirm the delay.
+            CallContext->MarkLatencyTimingIncomplete();
+            return;
+        }
+
+        CallContext->AddLatencyThrottleDelay(TDuration::MicroSeconds(delayUs));
+    }
+
     void ProcessResponse()
     {
         if constexpr (IsReadWriteRequest(TMethod::Request)) {
             if (CallContext->IsLatencyTimingEnabled()) {
-                const auto& metadata = Context.GetServerTrailingMetadata();
-                const auto [first, last] =
-                    metadata.equal_range(GrpcThrottleDelayHeader);
-                ui64 delayUs = 0;
-                if (Status.ok() && first != last && std::next(first) == last &&
-                    TryFromString(first->second.data(), first->second.size(),
-                                  delayUs))
-                {
-                    CallContext->AddLatencyThrottleDelay(
-                        TDuration::MicroSeconds(delayUs));
-                } else {
-                    // Old peers and unauthenticated routes do not confirm who
-                    // counted this attempt or how much throttling occurred.
-                    CallContext->MarkLatencyTimingIncomplete();
-                }
+                ConsumeThrottleDelay();
             }
         }
 

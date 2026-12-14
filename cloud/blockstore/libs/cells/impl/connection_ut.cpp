@@ -503,7 +503,8 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
         auto read = std::make_shared<NProto::TReadBlocksLocalRequest>();
         read->MutableHeaders()->MutableInternal()->SetAuthToken("local");
         UNIT_ASSERT(!HasError(storage->ReadBlocksLocal(
-            MakeIntrusive<TCallContext>(), read).GetValue()));
+            MakeIntrusive<TCallContext>(),
+            read).GetValue()));
         UNIT_ASSERT_VALUES_EQUAL(
             "cell-1",
             env.GrpcClient->Service->LastRequestCellId);
@@ -512,7 +513,8 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
         auto write = std::make_shared<NProto::TWriteBlocksLocalRequest>();
         write->MutableHeaders()->MutableInternal()->SetAuthToken("local");
         UNIT_ASSERT(!HasError(storage->WriteBlocksLocal(
-            MakeIntrusive<TCallContext>(), write).GetValue()));
+            MakeIntrusive<TCallContext>(),
+            write).GetValue()));
         UNIT_ASSERT_VALUES_EQUAL(
             "cell-1",
             env.GrpcClient->Service->LastRequestCellId);
@@ -523,7 +525,8 @@ Y_UNIT_TEST_SUITE(TCellConnectionTest)
         retry->MutableHeaders()->SetRetryNumber(1);
         env.GrpcClient->Service->LastRequestCellId.clear();
         UNIT_ASSERT(!HasError(storage->ReadBlocksLocal(
-            MakeIntrusive<TCallContext>(), retry).GetValue()));
+            MakeIntrusive<TCallContext>(),
+            retry).GetValue()));
         UNIT_ASSERT_VALUES_EQUAL(
             "cell-1",
             env.GrpcClient->Service->LastRequestCellId);

@@ -103,8 +103,17 @@ Y_UNIT_TEST_SUITE(TClientTest)
                 std::make_shared<NProto::TPingRequest>()));
         }
 
+        auto context = MakeIntrusive<TCallContext>();
+        context->EnableLatencyTiming();
+        auto read = endpoint->ReadBlocks(
+            context,
+            std::make_shared<NProto::TReadBlocksRequest>());
+
         client->Stop();
 
+        UNIT_ASSERT(read.HasValue());
+        UNIT_ASSERT(HasError(read.GetValue()));
+        UNIT_ASSERT(!context->GetLatencyThrottleDelay());
         for (const auto& future: futures) {
             UNIT_ASSERT(future.HasValue());
             UNIT_ASSERT_C(

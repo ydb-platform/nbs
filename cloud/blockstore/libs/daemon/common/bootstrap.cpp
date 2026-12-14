@@ -820,9 +820,14 @@ void TBootstrapBase::Init()
         }
     }
 
-    Server = CreateServer(BootstrapConfig->ServerConfig, Logging, ServerStats,
-                          Service, std::move(udsService),
-                          std::move(serverOptions), CertificateProvider);
+    Server = CreateServer(
+        BootstrapConfig->ServerConfig,
+        Logging,
+        ServerStats,
+        Service,
+        std::move(udsService),
+        std::move(serverOptions),
+        CertificateProvider);
 
     STORAGE_INFO("Server initialized");
 

@@ -83,7 +83,9 @@ Y_UNIT_TEST_SUITE(TServerTest)
             promise = NewPromise<TObservation>();
         }
         observed->RequestCompletedHandler = [&](
-            TLog&, TMetricRequest& metric, TCallContext& context,
+            TLog&,
+            TMetricRequest& metric,
+            TCallContext& context,
             const NProto::TError&)
         {
             const auto index = completionIndex.fetch_add(1);
@@ -203,8 +205,9 @@ Y_UNIT_TEST_SUITE(TServerTest)
                 const auto delay = clientContext->GetLatencyThrottleDelay();
                 UNIT_ASSERT_VALUES_EQUAL(forwarded, delay.has_value());
                 if (delay) {
-                    UNIT_ASSERT_VALUES_EQUAL(TDuration::MilliSeconds(5),
-                                             *delay);
+                    UNIT_ASSERT_VALUES_EQUAL(
+                        TDuration::MilliSeconds(5),
+                        *delay);
                 }
             }
             const auto [requestId, forwardedFlag, cellFlag] =
