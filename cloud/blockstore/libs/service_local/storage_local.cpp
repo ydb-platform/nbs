@@ -269,23 +269,29 @@ void ProcessRequest(std::unique_ptr<TRequest> request)
 {
     Y_UNUSED(request->CallContext);  // TODO
 
-    if (auto context = request->Context.lock()) {
-        auto& service = *context->FileIOService;
-        const ui64 offset = request->FileOffset + request->BytesTransferred;
-        const auto buffer = request->GetNextBuffer();
-        const auto& file = context->File;
-
-        TFileHandleRef handle(file);
-
-        TRequest::TMethod::Execute(
-            service,
-            handle,
-            offset,
-            buffer,
-            request.get());
-
-        Y_UNUSED(request.release());    // ownership transferred
+    auto context = request->Context.lock();
+    if (!context) {
+        CompleteRequest(
+            std::move(request),
+            MakeError(E_REJECTED, "local storage is destroyed"));
+        return;
     }
+
+    auto& service = *context->FileIOService;
+    const ui64 offset = request->FileOffset + request->BytesTransferred;
+    const auto buffer = request->GetNextBuffer();
+    const auto& file = context->File;
+
+    TFileHandleRef handle(file);
+
+    TRequest::TMethod::Execute(
+        service,
+        handle,
+        offset,
+        buffer,
+        request.get());
+
+    Y_UNUSED(request.release());    // ownership transferred
 }
 
 template <typename TRequest>
@@ -533,6 +539,30 @@ private:
         TCallContextPtr callContext,
         std::shared_ptr<NProto::TWriteBlocksLocalRequest> request);
 
+    template <typename TRequest, typename TResponse>
+    TFuture<TResponse> Submit(
+        TFuture<TResponse> (TLocalStorage::*method)(
+            TCallContextPtr,
+            std::shared_ptr<TRequest>),
+        TCallContextPtr callContext,
+        std::shared_ptr<TRequest> request)
+    {
+        return SubmitQueue->Execute(
+            [weak = weak_from_this(),
+             method,
+             ctx = std::move(callContext),
+             req = std::move(request)]() mutable
+            {
+                auto self = weak.lock();
+                if (!self) {
+                    return MakeFuture(ErrorResponse<TResponse>(
+                        E_REJECTED,
+                        "local storage is destroyed"));
+                }
+                auto& storage = static_cast<TLocalStorage&>(*self);
+                return (storage.*method)(std::move(ctx), std::move(req));
+            });
+    }
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -738,30 +768,30 @@ TFuture<NProto::TZeroBlocksResponse> TLocalStorage::ZeroBlocks(
     TCallContextPtr callContext,
     std::shared_ptr<NProto::TZeroBlocksRequest> request)
 {
-    return SubmitQueue->Execute(
-        [this, ctx = std::move(callContext), req = std::move(request)] () mutable {
-            return DoZeroBlocks(std::move(ctx), std::move(req));
-        });
+    return Submit(
+        &TLocalStorage::DoZeroBlocks,
+        std::move(callContext),
+        std::move(request));
 }
 
 TFuture<NProto::TReadBlocksLocalResponse> TLocalStorage::ReadBlocksLocal(
     TCallContextPtr callContext,
     std::shared_ptr<NProto::TReadBlocksLocalRequest> request)
 {
-    return SubmitQueue->Execute(
-        [this, ctx = std::move(callContext), req = std::move(request)] () mutable {
-            return DoReadBlocksLocal(std::move(ctx), std::move(req));
-        });
+    return Submit(
+        &TLocalStorage::DoReadBlocksLocal,
+        std::move(callContext),
+        std::move(request));
 }
 
 TFuture<NProto::TWriteBlocksLocalResponse> TLocalStorage::WriteBlocksLocal(
     TCallContextPtr callContext,
     std::shared_ptr<NProto::TWriteBlocksLocalRequest> request)
 {
-    return SubmitQueue->Execute(
-        [this, ctx = std::move(callContext), req = std::move(request)] () mutable {
-            return DoWriteBlocksLocal(std::move(ctx), std::move(req));
-        });
+    return Submit(
+        &TLocalStorage::DoWriteBlocksLocal,
+        std::move(callContext),
+        std::move(request));
 }
 
 TFuture<NProto::TError> TLocalStorage::EraseDevice(
