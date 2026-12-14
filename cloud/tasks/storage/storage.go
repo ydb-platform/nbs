@@ -341,6 +341,18 @@ type Storage interface {
 	// NOTE: used for SRE operations only.
 	ResumeTask(ctx context.Context, taskID string) error
 
+	// NOTE: used for SRE operations only.
+	// Makes CreateTask fail with InterruptExecutionError for new tasks of the
+	// given type until EnableTaskType is called. Existing tasks and regular
+	// tasks are not affected.
+	DisableTaskType(ctx context.Context, taskType string) error
+
+	// NOTE: used for SRE operations only.
+	EnableTaskType(ctx context.Context, taskType string) error
+
+	// NOTE: used for SRE operations only.
+	ListDisabledTaskTypes(ctx context.Context) ([]string, error)
+
 	// Update last heartbeat column.
 	HeartbeatNode(ctx context.Context, host string, ts time.Time, inflightTaskCount uint32) error
 

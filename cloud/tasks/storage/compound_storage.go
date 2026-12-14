@@ -429,6 +429,33 @@ func (s *compoundStorage) ResumeTask(ctx context.Context, taskID string) error {
 	return errors.NewNonRetriableErrorf("not implemented")
 }
 
+func (s *compoundStorage) DisableTaskType(
+	ctx context.Context,
+	taskType string,
+) error {
+
+	return s.visit(ctx, func(storage Storage) error {
+		return storage.DisableTaskType(ctx, taskType)
+	})
+}
+
+func (s *compoundStorage) EnableTaskType(
+	ctx context.Context,
+	taskType string,
+) error {
+
+	return s.visit(ctx, func(storage Storage) error {
+		return storage.EnableTaskType(ctx, taskType)
+	})
+}
+
+func (s *compoundStorage) ListDisabledTaskTypes(
+	ctx context.Context,
+) ([]string, error) {
+
+	return s.storage.ListDisabledTaskTypes(ctx)
+}
+
 func (s *compoundStorage) HeartbeatNode(
 	ctx context.Context,
 	host string,

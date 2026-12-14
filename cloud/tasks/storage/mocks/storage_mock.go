@@ -247,6 +247,33 @@ func (s *StorageMock) ResumeTask(ctx context.Context, taskID string) error {
 	return args.Error(0)
 }
 
+func (s *StorageMock) DisableTaskType(
+	ctx context.Context,
+	taskType string,
+) error {
+
+	args := s.Called(ctx, taskType)
+	return args.Error(0)
+}
+
+func (s *StorageMock) EnableTaskType(
+	ctx context.Context,
+	taskType string,
+) error {
+
+	args := s.Called(ctx, taskType)
+	return args.Error(0)
+}
+
+func (s *StorageMock) ListDisabledTaskTypes(
+	ctx context.Context,
+) ([]string, error) {
+
+	args := s.Called(ctx)
+	res, _ := args.Get(0).([]string)
+	return res, args.Error(1)
+}
+
 func (s *StorageMock) HeartbeatNode(
 	ctx context.Context,
 	host string,

@@ -28,6 +28,7 @@ func (s *storageYDB) getTaskID(
 	session *persistence.Session,
 	idempotencyKey string,
 	accountID string,
+	taskType string,
 ) (string, error) {
 
 	tx, err := session.BeginRWTransaction(ctx)
@@ -75,6 +76,11 @@ func (s *storageYDB) getTaskID(
 			accountID,
 		)
 		return id, nil
+	}
+
+	err = s.checkTaskTypeIsEnabled(ctx, tx, taskType)
+	if err != nil {
+		return "", err
 	}
 
 	id := generateTaskID()
@@ -612,6 +618,7 @@ func (s *storageYDB) createTask(
 		session,
 		state.IdempotencyKey,
 		state.AccountID,
+		state.TaskType,
 	)
 	if err != nil {
 		return "", err
@@ -633,6 +640,12 @@ func (s *storageYDB) createTask(
 	created := false
 
 	if len(transitions) != 0 {
+		// The type could have been disabled after getTaskID.
+		err = s.checkTaskTypeIsEnabled(ctx, tx, state.TaskType)
+		if err != nil {
+			return "", err
+		}
+
 		err = s.updateTaskStates(ctx, tx, transitions)
 		if err != nil {
 			return "", err
@@ -2190,6 +2203,114 @@ func (s *storageYDB) resumeTask(
 	}
 
 	return tx.Commit(ctx)
+}
+
+func (s *storageYDB) disableTaskType(
+	ctx context.Context,
+	session *persistence.Session,
+	taskType string,
+) error {
+
+	_, err := session.ExecuteRW(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $task_type as Utf8;
+
+		upsert into disabled_task_types (task_type)
+		values ($task_type)
+	`, s.tablesPath),
+		persistence.ValueParam("$task_type", persistence.UTF8Value(taskType)),
+	)
+	return err
+}
+
+func (s *storageYDB) enableTaskType(
+	ctx context.Context,
+	session *persistence.Session,
+	taskType string,
+) error {
+
+	_, err := session.ExecuteRW(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $task_type as Utf8;
+
+		delete from disabled_task_types
+		where task_type = $task_type
+	`, s.tablesPath),
+		persistence.ValueParam("$task_type", persistence.UTF8Value(taskType)),
+	)
+	return err
+}
+
+func (s *storageYDB) listDisabledTaskTypes(
+	ctx context.Context,
+	session *persistence.Session,
+) ([]string, error) {
+
+	res, err := session.ExecuteRO(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+
+		select task_type
+		from disabled_task_types
+		order by task_type
+	`, s.tablesPath))
+	if err != nil {
+		return nil, err
+	}
+	defer res.Close()
+
+	taskTypes := []string{}
+	for res.NextResultSet(ctx) {
+		for res.NextRow() {
+			var taskType string
+			err = res.ScanNamed(
+				persistence.OptionalWithDefault("task_type", &taskType),
+			)
+			if err != nil {
+				return nil, err
+			}
+
+			taskTypes = append(taskTypes, taskType)
+		}
+	}
+
+	return taskTypes, nil
+}
+
+func (s *storageYDB) checkTaskTypeIsEnabled(
+	ctx context.Context,
+	tx *persistence.Transaction,
+	taskType string,
+) error {
+
+	res, err := tx.Execute(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $task_type as Utf8;
+
+		select task_type
+		from disabled_task_types
+		where task_type = $task_type
+	`, s.tablesPath),
+		persistence.ValueParam("$task_type", persistence.UTF8Value(taskType)),
+	)
+	if err != nil {
+		return err
+	}
+	defer res.Close()
+
+	if res.NextResultSet(ctx) && res.NextRow() {
+		logging.Info(
+			ctx,
+			"task of type %v is not created, because this type is disabled",
+			taskType,
+		)
+		return errors.NewInterruptExecutionError()
+	}
+
+	return nil
 }
 
 func (s *storageYDB) isTaskEnded(
