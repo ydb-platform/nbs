@@ -43,7 +43,6 @@ PEERDIR(
     contrib/ydb/library/actors/util
 
     contrib/ydb/core/base
-    contrib/ydb/core/load_test
     contrib/ydb/core/mind
     contrib/ydb/core/mon
     contrib/ydb/core/node_whiteboard
