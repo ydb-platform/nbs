@@ -3,7 +3,6 @@ LIBRARY()
 #INCLUDE(${ARCADIA_ROOT}/cloud/storage/deny_ydb_dependency.inc)
 
 GENERATE_ENUM_SERIALIZATION(alloc.h)
-GENERATE_ENUM_SERIALIZATION(range_locks.h)
 
 SRCS(
     alloc.cpp
@@ -37,7 +36,6 @@ SRCS(
     operation.cpp
     profile_log_events.cpp
     quota.cpp
-    range_locks.cpp
     read_ahead.cpp
     request_metrics.cpp
     shard_balancer.cpp
@@ -55,6 +53,7 @@ PEERDIR(
     cloud/filestore/private/api/protos
 
     cloud/storage/core/libs/common
+    cloud/storage/core/libs/filesystem
     cloud/storage/core/libs/tablet/model
     cloud/storage/core/libs/throttling
     cloud/storage/core/protos

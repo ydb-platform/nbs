@@ -2,7 +2,7 @@
 
 #include <library/cpp/testing/unittest/registar.h>
 
-namespace NCloud::NFileStore::NStorage {
+namespace NCloud::NFileSystem {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -280,4 +280,4 @@ Y_UNIT_TEST_SUITE(TRangeLocksTest)
     }
 }
 
-}   // namespace NCloud::NFileStore::NStorage
+}   // namespace NCloud::NFileSystem

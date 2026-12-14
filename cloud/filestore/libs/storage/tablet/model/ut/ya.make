@@ -20,7 +20,6 @@ SRCS(
     node_session_stat_ut.cpp
     operation_ut.cpp
     profile_log_events_ut.cpp
-    range_locks_ut.cpp
     ranking_ut.cpp
     read_ahead_ut.cpp
     shard_balancer_ut.cpp

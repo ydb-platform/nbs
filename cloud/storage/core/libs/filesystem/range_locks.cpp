@@ -1,5 +1,7 @@
 #include "range_locks.h"
 
+#include "error.h"
+
 #include <util/digest/multi.h>
 #include <util/generic/hash.h>
 #include <util/generic/map.h>
@@ -7,7 +9,9 @@
 #include <util/generic/set.h>
 #include <util/string/cast.h>
 
-namespace NCloud::NFileStore::NStorage {
+#include <optional>
+
+namespace NCloud::NFileSystem {
 
 namespace {
 
@@ -389,4 +393,4 @@ bool TRangeLockOperationResult::Succeeded() const
     return Error.GetCode() == S_OK;
 }
 
-}   // namespace NCloud::NFileStore::NStorage
+}   // namespace NCloud::NFileSystem
