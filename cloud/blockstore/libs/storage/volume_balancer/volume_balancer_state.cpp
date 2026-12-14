@@ -103,19 +103,24 @@ void TVolumeBalancerState::UpdateVolumeStats(
 
     SwitchToWarningIfNeeded();
 
+    const ui32 pushThreshold = StorageConfig->GetCpuLackThreshold();
+
     // Push the volume, if balancer is in ENABLE state and if the CPU is in
     // emergency state
     const bool pushVolume =
         Status == NPrivateProto::EBalancerOpStatus::ENABLE && cpuLack &&
-        *cpuLack >= StorageConfig->GetCpuLackThreshold();
+        *cpuLack >= pushThreshold;
+
+    const ui32 delta = StorageConfig->GetCpuLackThresholdDelta();
+    const ui32 pullThreshold =
+        pushThreshold > delta ? pushThreshold - delta : pushThreshold;
 
     // Pull the volume if balancer is in WARNING state, or
     // if balancer is in ENABLE state and the CPU is in normal state
     const bool pullVolume =
         Status == NPrivateProto::EBalancerOpStatus::WARNING ||
         (Status == NPrivateProto::EBalancerOpStatus::ENABLE && cpuLack &&
-         *cpuLack < StorageConfig->GetCpuLackThreshold() -
-                        StorageConfig->GetCpuLackThresholdDelta());
+         *cpuLack < pullThreshold);
 
     VolumeToPull = {};
     VolumeToPush = {};
