@@ -2319,3 +2319,381 @@ func TestTasksNonCancellableTaskIsAllowedToFailWithNonCancellableError(
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "nonCancellableFailure")
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+func waitForTaskState(
+	t *testing.T,
+	ctx context.Context,
+	storage tasks_storage.Storage,
+	id string,
+	description string,
+	predicate func(tasks_storage.TaskState) bool,
+) tasks_storage.TaskState {
+
+	timeout := time.After(defaultTimeout)
+
+	for {
+		state, err := storage.GetTask(ctx, id)
+		require.NoError(t, err)
+
+		if predicate(state) {
+			return state
+		}
+
+		select {
+		case <-timeout:
+			require.FailNowf(
+				t,
+				"task has unexpected state",
+				"task %v has status %v and generation %v, expected %v",
+				id,
+				tasks_storage.TaskStatusToString(state.Status),
+				state.GenerationID,
+				description,
+			)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+func waitForTaskStatus(
+	t *testing.T,
+	ctx context.Context,
+	storage tasks_storage.Storage,
+	id string,
+	status tasks_storage.TaskStatus,
+) tasks_storage.TaskState {
+
+	return waitForTaskState(
+		t,
+		ctx,
+		storage,
+		id,
+		fmt.Sprintf("status %v", tasks_storage.TaskStatusToString(status)),
+		func(state tasks_storage.TaskState) bool {
+			return state.Status == status
+		},
+	)
+}
+
+func waitForTaskGeneration(
+	t *testing.T,
+	ctx context.Context,
+	storage tasks_storage.Storage,
+	id string,
+	generationID uint64,
+) tasks_storage.TaskState {
+
+	return waitForTaskState(
+		t,
+		ctx,
+		storage,
+		id,
+		fmt.Sprintf("generation %v or greater", generationID),
+		func(state tasks_storage.TaskState) bool {
+			return state.GenerationID >= generationID
+		},
+	)
+}
+
+func requireTaskIsNotScheduled(
+	t *testing.T,
+	ctx context.Context,
+	storage tasks_storage.Storage,
+	idempotencyKey string,
+) {
+
+	_, err := storage.GetTaskByIdempotencyKey(
+		ctx,
+		idempotencyKey,
+		"", // accountID
+	)
+	require.ErrorIs(t, err, errors.NewEmptyNotFoundError())
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Fails and then schedules doubler task (and waits for it) on cancellation.
+type failureWithCleanupTask struct {
+	scheduler tasks.Scheduler
+}
+
+func (t *failureWithCleanupTask) Save() ([]byte, error) {
+	return nil, nil
+}
+
+func (t *failureWithCleanupTask) Load(_, _ []byte) error {
+	return nil
+}
+
+func (t *failureWithCleanupTask) Run(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) error {
+
+	return errors.NewNonRetriableErrorf("failureWithCleanup")
+}
+
+func (t *failureWithCleanupTask) Cancel(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) error {
+
+	id, err := scheduleDoublerTask(
+		headers.SetIncomingIdempotencyKey(
+			ctx,
+			getCleanupIdempotencyKey(execCtx.GetTaskID()),
+		),
+		t.scheduler,
+		123,
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = t.scheduler.WaitTask(ctx, execCtx, id)
+	return err
+}
+
+func (t *failureWithCleanupTask) GetMetadata(
+	ctx context.Context,
+) (proto.Message, error) {
+
+	return &empty.Empty{}, nil
+}
+
+func (t *failureWithCleanupTask) GetResponse() proto.Message {
+	return &empty.Empty{}
+}
+
+func getCleanupIdempotencyKey(taskID string) string {
+	return taskID + "_cleanup"
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func TestTasksShouldNotScheduleTaskOfDisabledType(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db := newYDB(ctx, t)
+	defer db.Close(ctx)
+
+	s := createServices(t, ctx, db, 2)
+
+	err := registerDoublerTask(s.registry)
+	require.NoError(t, err)
+
+	err = registerUnstableTask(s.registry)
+	require.NoError(t, err)
+
+	err = s.startRunners(ctx)
+	require.NoError(t, err)
+
+	err = s.storage.DisableTaskType(ctx, "doubler")
+	require.NoError(t, err)
+
+	doublerReqCtx := getRequestContext(t, ctx)
+	_, err = scheduleDoublerTask(doublerReqCtx, s.scheduler, 123)
+	require.Error(t, err)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+	require.True(t, errors.CanRetry(err))
+
+	reqCtx := getRequestContext(t, ctx)
+	unstableID, err := scheduleUnstableTask(
+		reqCtx,
+		s.scheduler,
+		newDefaultConfig().GetMaxRetriableErrorCount(),
+	)
+	require.NoError(t, err)
+
+	response, err := waitTask(ctx, s.scheduler, unstableID)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, response)
+
+	_, err = scheduleDoublerTask(doublerReqCtx, s.scheduler, 123)
+	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
+
+	err = s.storage.EnableTaskType(ctx, "doubler")
+	require.NoError(t, err)
+
+	doublerID, err := scheduleDoublerTask(doublerReqCtx, s.scheduler, 123)
+	require.NoError(t, err)
+
+	response, err = waitTask(ctx, s.scheduler, doublerID)
+	require.NoError(t, err)
+	require.EqualValues(t, 2*123, response)
+}
+
+func TestTasksShouldExecuteScheduledTaskOfDisabledType(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db := newYDB(ctx, t)
+	defer db.Close(ctx)
+
+	s := createServices(t, ctx, db, 2)
+
+	err := registerDoublerTask(s.registry)
+	require.NoError(t, err)
+
+	// Runners are not started yet.
+	reqCtx := getRequestContext(t, ctx)
+	id, err := scheduleDoublerTask(reqCtx, s.scheduler, 123)
+	require.NoError(t, err)
+
+	err = s.storage.DisableTaskType(ctx, "doubler")
+	require.NoError(t, err)
+
+	state, err := s.storage.GetTask(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, tasks_storage.TaskStatusReadyToRun, state.Status)
+	require.EqualValues(t, 0, state.GenerationID)
+
+	actualID, err := scheduleDoublerTask(reqCtx, s.scheduler, 123)
+	require.NoError(t, err)
+	require.Equal(t, id, actualID)
+
+	err = s.startRunners(ctx)
+	require.NoError(t, err)
+
+	response, err := waitTask(ctx, s.scheduler, id)
+	require.NoError(t, err)
+	require.EqualValues(t, 2*123, response)
+
+	taskTypes, err := s.storage.ListDisabledTaskTypes(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"doubler"}, taskTypes)
+}
+
+func TestTasksShouldRetrySchedulingOfTaskOfDisabledType(t *testing.T) {
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db := newYDB(ctx, t)
+	defer db.Close(ctx)
+
+	s := createServices(t, ctx, db, 2)
+
+	err := registerDoublerTask(s.registry)
+	require.NoError(t, err)
+
+	err = registerSixTimesTask(s.registry, s.scheduler)
+	require.NoError(t, err)
+
+	err = s.startRunners(ctx)
+	require.NoError(t, err)
+
+	err = s.storage.DisableTaskType(ctx, "doubler")
+	require.NoError(t, err)
+
+	// SixTimes task schedules doubler task and waits for it.
+	reqCtx := getRequestContext(t, ctx)
+	id, err := scheduleSixTimesTask(reqCtx, s.scheduler, 123)
+	require.NoError(t, err)
+
+	// Wait until sixTimes task is interrupted several times.
+	state := waitForTaskGeneration(t, ctx, s.storage, id, 3)
+
+	require.Equal(t, tasks_storage.TaskStatusRunning, state.Status)
+	require.EqualValues(t, 0, state.RetriableErrorCount)
+	require.Zero(t, state.Dependencies.Size())
+
+	err = s.scheduler.GetTaskError(ctx, id)
+	require.NoError(t, err)
+
+	// SixTimes task uses its id as the idempotency key of doubler task.
+	requireTaskIsNotScheduled(t, ctx, s.storage, id)
+
+	err = s.storage.EnableTaskType(ctx, "doubler")
+	require.NoError(t, err)
+
+	response, err := waitTask(ctx, s.scheduler, id)
+	require.NoError(t, err)
+	require.EqualValues(t, 6*123, response)
+}
+
+func TestTasksShouldRetryCancellationThatSchedulesTaskOfDisabledType(
+	t *testing.T,
+) {
+
+	ctx, cancel := context.WithCancel(newContext())
+	defer cancel()
+
+	db := newYDB(ctx, t)
+	defer db.Close(ctx)
+
+	s := createServices(t, ctx, db, 2)
+
+	err := registerDoublerTask(s.registry)
+	require.NoError(t, err)
+
+	err = s.registry.RegisterForExecution(
+		"failureWithCleanup",
+		func() tasks.Task {
+			return &failureWithCleanupTask{scheduler: s.scheduler}
+		},
+	)
+	require.NoError(t, err)
+
+	err = s.startRunners(ctx)
+	require.NoError(t, err)
+
+	err = s.storage.DisableTaskType(ctx, "doubler")
+	require.NoError(t, err)
+
+	reqCtx := getRequestContext(t, ctx)
+	id, err := s.scheduler.ScheduleTask(
+		reqCtx,
+		"failureWithCleanup",
+		"FailureWithCleanup task",
+		&empty.Empty{},
+	)
+	require.NoError(t, err)
+
+	// Wait until the cancellation is interrupted several times.
+	state := waitForTaskStatus(
+		t,
+		ctx,
+		s.storage,
+		id,
+		tasks_storage.TaskStatusCancelling,
+	)
+	state = waitForTaskGeneration(
+		t,
+		ctx,
+		s.storage,
+		id,
+		state.GenerationID+2,
+	)
+
+	require.Equal(t, tasks_storage.TaskStatusCancelling, state.Status)
+	require.Zero(t, state.Dependencies.Size())
+
+	requireTaskIsNotScheduled(t, ctx, s.storage, getCleanupIdempotencyKey(id))
+
+	err = s.storage.EnableTaskType(ctx, "doubler")
+	require.NoError(t, err)
+
+	waitForTaskStatus(
+		t,
+		ctx,
+		s.storage,
+		id,
+		tasks_storage.TaskStatusCancelled,
+	)
+
+	doublerState, err := s.storage.GetTaskByIdempotencyKey(
+		ctx,
+		getCleanupIdempotencyKey(id),
+		"", // accountID
+	)
+	require.NoError(t, err)
+	require.Equal(t, "doubler", doublerState.TaskType)
+	require.Equal(t, tasks_storage.TaskStatusFinished, doublerState.Status)
+
+	err = s.scheduler.GetTaskError(ctx, id)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "failureWithCleanup")
+}
