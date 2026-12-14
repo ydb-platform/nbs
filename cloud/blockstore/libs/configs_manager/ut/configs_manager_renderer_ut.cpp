@@ -727,7 +727,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         AssertParameterRow(
             html,
             {
-                .ParameterName = "StorageService.WriteBlobThreshold",
+                .ParameterName = "StorageService.CleanupThreshold",
                 .StaticValue = "100",
                 .StartupDynamicValue = "200",
                 .RuntimeDynamicValue = "—",
@@ -762,7 +762,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             AssertParameterRow(
                 html,
                 {
-                    .ParameterName = "StorageService.WriteBlobThreshold",
+                    .ParameterName = "StorageService.CleanupThreshold",
                     .StaticValue = "100",
                     .StartupDynamicValue = "200",
                     .RuntimeDynamicValue = ToString(value),
@@ -798,7 +798,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         AssertParameterRow(
             html,
             {
-                .ParameterName = "StorageService.WriteBlobThreshold",
+                .ParameterName = "StorageService.CleanupThreshold",
                 .StaticValue = "100",
                 .StartupDynamicValue = "200",
                 .RuntimeDynamicValue = "200",
@@ -829,7 +829,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         AssertParameterRow(
             html,
             {
-                .ParameterName = "StorageService.WriteBlobThreshold",
+                .ParameterName = "StorageService.CleanupThreshold",
                 .StaticValue = "100",
                 .StartupDynamicValue = "200",
                 .RuntimeDynamicValue = "—",
@@ -1034,7 +1034,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         controls->Register(controlBoard);
         TAtomic previous = 0;
         UNIT_ASSERT(!controlBoard.SetValue(
-            "BlockStore_WriteBlobThreshold",
+            "BlockStore_CleanupThreshold",
             300,
             previous));
 
@@ -1071,7 +1071,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         AssertParameterRow(
             html,
             {
-                .ParameterName = "StorageService.WriteBlobThreshold",
+                .ParameterName = "StorageService.CleanupThreshold",
                 .StaticValue = "100",
                 .StartupDynamicValue = "200",
                 .RuntimeDynamicValue = "—",
@@ -1566,7 +1566,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         controls->Register(board);
         TAtomic previous = 0;
         UNIT_ASSERT(
-            !board.SetValue("BlockStore_WriteBlobThreshold", 600, previous));
+            !board.SetValue("BlockStore_CleanupThreshold", 600, previous));
         const TBlockstoreConfigRenderer renderer{
             .Data =
                 {
@@ -1619,9 +1619,9 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             secondSpareNodeRow,
             {.Deferred = true, .IcbUnavailable = true});
 
-        const auto writeBlobThresholdRow =
-            GetParameterRow(html, "StorageService.WriteBlobThreshold");
-        AssertParameterRowStyle(writeBlobThresholdRow, {});
+        const auto cleanupThresholdRow =
+            GetParameterRow(html, "StorageService.CleanupThreshold");
+        AssertParameterRowStyle(cleanupThresholdRow, {});
 
         const auto maxSsdGroupReadIopsRow =
             GetParameterRow(html, "StorageService.MaxSSDGroupReadIops");
@@ -1900,7 +1900,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             AssertParameterRow(
                 html,
                 {
-                    .ParameterName = "StorageService.WriteBlobThreshold",
+                    .ParameterName = "StorageService.CleanupThreshold",
                     .StaticValue = "100",
                     .StartupDynamicValue = "200",
                     .RuntimeDynamicValue = "—",
@@ -2008,7 +2008,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         AssertParameterRow(
             html,
             {
-                .ParameterName = "StorageService.WriteBlobThreshold",
+                .ParameterName = "StorageService.CleanupThreshold",
                 .StaticValue = "100",
                 .StartupDynamicValue = "200",
                 .RuntimeDynamicValue = "—",
@@ -2050,7 +2050,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         AssertParameterRow(
             html,
             {
-                .ParameterName = "StorageService.WriteBlobThreshold",
+                .ParameterName = "StorageService.CleanupThreshold",
                 .StaticValue = "100",
                 .StartupDynamicValue = "200",
                 .RuntimeDynamicValue = "—",
@@ -2094,7 +2094,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         AssertParameterRow(
             html,
             {
-                .ParameterName = "StorageService.WriteBlobThreshold",
+                .ParameterName = "StorageService.CleanupThreshold",
                 .StaticValue = "100",
                 .StartupDynamicValue = "200",
                 .RuntimeDynamicValue = "300",
@@ -2320,7 +2320,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         AssertParameterRow(
             html,
             {
-                .ParameterName = "StorageService.WriteBlobThreshold",
+                .ParameterName = "StorageService.CleanupThreshold",
                 .StaticValue = "100",
                 .StartupDynamicValue = "200",
                 .RuntimeDynamicValue = "—",
@@ -2399,7 +2399,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             AssertParameterRow(
                 html,
                 {
-                    .ParameterName = "StorageService.WriteBlobThreshold",
+                    .ParameterName = "StorageService.CleanupThreshold",
                     .StaticValue = "100",
                     .StartupDynamicValue = "200",
                     .RuntimeDynamicValue = "—",
@@ -2424,7 +2424,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         AssertParameterRow(
             html,
             {
-                .ParameterName = "StorageService.WriteBlobThreshold",
+                .ParameterName = "StorageService.CleanupThreshold",
                 .StaticValue = "100",
                 .StartupDynamicValue = "200",
                 .RuntimeDynamicValue = "200",
@@ -2469,7 +2469,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             AssertParameterRow(
                 html,
                 {
-                    .ParameterName = "StorageService.WriteBlobThreshold",
+                    .ParameterName = "StorageService.CleanupThreshold",
                     .StaticValue = "100",
                     .StartupDynamicValue = "200",
                     .RuntimeDynamicValue = "300",
@@ -2514,7 +2514,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
             AssertParameterRow(
                 html,
                 {
-                    .ParameterName = "StorageService.WriteBlobThreshold",
+                    .ParameterName = "StorageService.CleanupThreshold",
                     .StaticValue = "100",
                     .StartupDynamicValue = "200",
                     .RuntimeDynamicValue = "—",
@@ -2541,7 +2541,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         AssertParameterRow(
             runtimeHtml,
             {
-                .ParameterName = "StorageService.WriteBlobThreshold",
+                .ParameterName = "StorageService.CleanupThreshold",
                 .StaticValue = "100",
                 .StartupDynamicValue = "200",
                 .RuntimeDynamicValue = "200",
@@ -2563,7 +2563,7 @@ Y_UNIT_TEST_SUITE(TConfigsManagerRendererTest)
         AssertParameterRow(
             acceptedHtml,
             {
-                .ParameterName = "StorageService.WriteBlobThreshold",
+                .ParameterName = "StorageService.CleanupThreshold",
                 .StaticValue = "100",
                 .StartupDynamicValue = "200",
                 .RuntimeDynamicValue = "200",

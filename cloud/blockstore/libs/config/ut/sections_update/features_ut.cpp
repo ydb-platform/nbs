@@ -129,7 +129,7 @@ Y_UNIT_TEST_SUITE(TFeaturesConfigSectionTest)
             1);
         NProto::TBlockstoreConfig dynamicConfig;
         AddFeature(dynamicConfig, "A", "dynamic", "cloud");
-        dynamicConfig.MutableStorageService()->SetWriteBlobThreshold(300);
+        dynamicConfig.MutableStorageService()->SetCleanupThreshold(300);
         features = dynamicConfig.MutableFeatures();
         features->GetReflection()->MutableUnknownFields(features)->AddVarint(
             101,
@@ -153,7 +153,7 @@ Y_UNIT_TEST_SUITE(TFeaturesConfigSectionTest)
                 .field_count());
         UNIT_ASSERT_VALUES_EQUAL(
             300,
-            result.GetStorageService().GetWriteBlobThreshold());
+            result.GetStorageService().GetCleanupThreshold());
         UNIT_ASSERT_VALUES_EQUAL(staticBytes, staticConfig.SerializeAsString());
         UNIT_ASSERT_VALUES_EQUAL(
             dynamicBytes,

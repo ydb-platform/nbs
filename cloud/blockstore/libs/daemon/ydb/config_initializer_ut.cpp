@@ -292,7 +292,7 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
 
             // Reuse controls and update their defaults for startup CMS changes
             // regardless of whether runtime dynamic configuration is enabled.
-            ci.ApplyStorageServiceConfig("WriteBlobThreshold: 123");
+            ci.ApplyStorageServiceConfig("CleanupThreshold: 123");
             UNIT_ASSERT_EQUAL(controls, ci.StorageConfigControls.get());
             UNIT_ASSERT_EQUAL(
                 controls,
@@ -302,7 +302,7 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
             NKikimr::TControlWrapper control;
             UNIT_ASSERT(!board.RegisterSharedControl(
                 control,
-                "BlockStore_WriteBlobThreshold"));
+                "BlockStore_CleanupThreshold"));
             UNIT_ASSERT_VALUES_EQUAL(123, control.GetDefault());
         }
     }
@@ -315,7 +315,7 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
         auto ci = TConfigInitializerYdb(CreateOptions());
         ci.InitKikimrConfig();
         InitStaticConfigs(ci);
-        const auto initialThreshold = ci.StorageConfig->GetWriteBlobThreshold();
+        const auto initialThreshold = ci.StorageConfig->GetCleanupThreshold();
         ci.KikimrConfig->MutableFeatureFlags()
             ->SetEnableNodeBrokerDeltaProtocol(false);
 
@@ -333,14 +333,14 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
         auto* storage = secondCms.AddNamedConfigs();
         storage->SetName("Cloud.NBS.StorageServiceConfig");
         storage->SetConfig(TStringBuilder()
-            << "WriteBlobThreshold: " << initialThreshold + 1);
+            << "CleanupThreshold: " << initialThreshold + 1);
         secondCms.MutableFeatureFlags()->SetEnableNodeBrokerDeltaProtocol(true);
         ci.ApplyCMSConfigs(secondCms);
 
         // Preserve PROTO mode while applying both parts of the second update.
         UNIT_ASSERT_VALUES_EQUAL(
             initialThreshold + 1,
-            ci.StorageConfig->GetWriteBlobThreshold());
+            ci.StorageConfig->GetCleanupThreshold());
         UNIT_ASSERT(ci.KikimrConfig->GetFeatureFlags()
             .GetEnableNodeBrokerDeltaProtocol());
         UNIT_ASSERT(!ci.GetDynamicYamlConfigurationStaticallyEnabled());
@@ -369,7 +369,7 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
             ci.KikimrConfig->MutableFeatureFlags()
                 ->SetEnableNodeBrokerDeltaProtocol(true);
             const auto localThreshold =
-                ci.StorageConfig->GetWriteBlobThreshold();
+                ci.StorageConfig->GetCleanupThreshold();
 
             // Supply supported sections and conflicting direct/named values.
             NKikimrConfig::TAppConfig cms;
@@ -393,7 +393,7 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
                 }
                 NamedConfigs {
                     Name: "Cloud.NBS.StorageServiceConfig"
-                    Config: "WriteBlobThreshold: 42"
+                    Config: "CleanupThreshold: 42"
                 }
             )", cms);
 
@@ -421,7 +421,7 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
             UNIT_ASSERT(config.GetInterconnectConfig().GetStartTcp());
             UNIT_ASSERT_VALUES_EQUAL(
                 useYamlConfig ? localThreshold : 42,
-                ci.StorageConfig->GetWriteBlobThreshold());
+                ci.StorageConfig->GetCleanupThreshold());
             UNIT_ASSERT_VALUES_EQUAL(
                 useYamlConfig,
                 config.GetFeatureFlags().GetEnableNodeBrokerDeltaProtocol());
@@ -587,7 +587,7 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
 
             // Preserve local RDMA settings when only StorageService changes.
             {
-                dynamicConfig.MutableStorageService()->SetWriteBlobThreshold(
+                dynamicConfig.MutableStorageService()->SetCleanupThreshold(
                     300);
                 const auto config = MakeStartupBlockstoreConfig(
                     staticConfig,
@@ -599,7 +599,7 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
                     config->GetRdmaConfig()->GetConfigProto().DebugString());
                 UNIT_ASSERT_VALUES_EQUAL(
                     300,
-                    config->GetStorageConfig()->GetWriteBlobThreshold());
+                    config->GetStorageConfig()->GetCleanupThreshold());
             }
 
             // Apply explicit RDMA overrides over the same local base.
@@ -620,7 +620,7 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
                     config->GetRdmaConfig()->GetConfigProto().DebugString());
                 UNIT_ASSERT_VALUES_EQUAL(
                     300,
-                    config->GetStorageConfig()->GetWriteBlobThreshold());
+                    config->GetStorageConfig()->GetCleanupThreshold());
             }
 
             // Restore local settings after removing the entire dynamic source.
@@ -635,8 +635,8 @@ Y_UNIT_TEST_SUITE(TConfigInitializerTest)
                     localRdma.DebugString(),
                     config->GetRdmaConfig()->GetConfigProto().DebugString());
                 UNIT_ASSERT_VALUES_EQUAL(
-                    ci.StorageConfig->GetWriteBlobThreshold(),
-                    config->GetStorageConfig()->GetWriteBlobThreshold());
+                    ci.StorageConfig->GetCleanupThreshold(),
+                    config->GetStorageConfig()->GetCleanupThreshold());
             }
         }
     }

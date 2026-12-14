@@ -111,9 +111,9 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
     Y_UNIT_TEST(ShouldUpdateDefaultsForUint32)
     {
         CheckUpdateDefaults<ui32>(
-            "WriteBlobThreshold",
-            &TStorageProto::SetWriteBlobThreshold,
-            &TStorageConfig::GetWriteBlobThreshold,
+            "CleanupThreshold",
+            &TStorageProto::SetCleanupThreshold,
+            &TStorageConfig::GetCleanupThreshold,
             100,
             0,
             300);
@@ -464,25 +464,25 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         NKikimr::TControlWrapper control;
         UNIT_ASSERT(!controlBoard.RegisterSharedControl(
             control,
-            "BlockStore_WriteBlobThreshold"));
+            "BlockStore_CleanupThreshold"));
         const TStorageConfig defaultConfig({}, nullptr);
-        const auto defaultValue = defaultConfig.GetWriteBlobThreshold();
+        const auto defaultValue = defaultConfig.GetCleanupThreshold();
         UNIT_ASSERT_VALUES_EQUAL(defaultValue, control.GetDefault());
         UNIT_ASSERT_VALUES_EQUAL(defaultValue, static_cast<i64>(control));
 
         // Keep a distinct raw value to expose the equal-to-default limitation.
         NProto::TStorageServiceConfig proto;
-        proto.SetWriteBlobThreshold(defaultValue + 1);
+        proto.SetCleanupThreshold(defaultValue + 1);
         const TStorageConfig config(proto, nullptr, controls);
         TAtomic previousValue = {};
         controlBoard.SetValue(
-            "BlockStore_WriteBlobThreshold",
+            "BlockStore_CleanupThreshold",
             defaultValue,
             previousValue);
-        UNIT_ASSERT(!controls->GetOverrideInfo("WriteBlobThreshold"));
+        UNIT_ASSERT(!controls->GetOverrideInfo("CleanupThreshold"));
         UNIT_ASSERT_VALUES_EQUAL(
             defaultValue + 1,
-            config.GetWriteBlobThreshold());
+            config.GetCleanupThreshold());
     }
 
     // Check native defaults, explicit zero and false, compiled fallback, and
@@ -492,7 +492,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         // Initialize the shared controls from a startup configuration.
         auto controls = std::make_shared<TStorageConfigControls>();
         NProto::TStorageServiceConfig proto;
-        proto.SetWriteBlobThreshold(100);
+        proto.SetCleanupThreshold(100);
         proto.SetHiveLockExpireTimeout(4321);
         proto.SetHiveProxyFallbackMode(true);
         controls->UpdateDefaults(proto);
@@ -504,7 +504,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         NKikimr::TControlWrapper fallbackMode;
         UNIT_ASSERT(!board.RegisterSharedControl(
             threshold,
-            "BlockStore_WriteBlobThreshold"));
+            "BlockStore_CleanupThreshold"));
         UNIT_ASSERT(!board.RegisterSharedControl(
             timeout,
             "BlockStore_HiveLockExpireTimeout"));
@@ -517,24 +517,24 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
         // Update Default even when the operator already selected the new base.
         TAtomic previousValue = {};
-        board.SetValue("BlockStore_WriteBlobThreshold", 200, previousValue);
-        proto.SetWriteBlobThreshold(200);
+        board.SetValue("BlockStore_CleanupThreshold", 200, previousValue);
+        proto.SetCleanupThreshold(200);
         controls->UpdateDefaults(proto);
         UNIT_ASSERT_VALUES_EQUAL(200, threshold.GetDefault());
-        UNIT_ASSERT(!controls->GetOverrideInfo("WriteBlobThreshold"));
-        UNIT_ASSERT_VALUES_EQUAL(100, retained.GetWriteBlobThreshold());
+        UNIT_ASSERT(!controls->GetOverrideInfo("CleanupThreshold"));
+        UNIT_ASSERT_VALUES_EQUAL(100, retained.GetCleanupThreshold());
 
         // Preserve an override on an unchanged base, then restore only Value.
-        board.SetValue("BlockStore_WriteBlobThreshold", 300, previousValue);
+        board.SetValue("BlockStore_CleanupThreshold", 300, previousValue);
         controls->UpdateDefaults(proto);
-        UNIT_ASSERT_VALUES_EQUAL(300, retained.GetWriteBlobThreshold());
-        board.RestoreDefault("BlockStore_WriteBlobThreshold");
+        UNIT_ASSERT_VALUES_EQUAL(300, retained.GetCleanupThreshold());
+        board.RestoreDefault("BlockStore_CleanupThreshold");
         UNIT_ASSERT_VALUES_EQUAL(200, threshold.GetDefault());
         UNIT_ASSERT_VALUES_EQUAL(200, static_cast<i64>(threshold));
-        UNIT_ASSERT_VALUES_EQUAL(100, retained.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(100, retained.GetCleanupThreshold());
 
         // Honor explicit zero and false instead of compiled defaults.
-        proto.SetWriteBlobThreshold(0);
+        proto.SetCleanupThreshold(0);
         proto.SetHiveLockExpireTimeout(0);
         proto.SetHiveProxyFallbackMode(false);
         controls->UpdateDefaults(proto);
@@ -546,12 +546,12 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         controls->UpdateDefaults({});
         const TStorageConfig defaults({}, nullptr);
         UNIT_ASSERT_VALUES_EQUAL(
-            defaults.GetWriteBlobThreshold(),
+            defaults.GetCleanupThreshold(),
             threshold.GetDefault());
         UNIT_ASSERT_VALUES_EQUAL(
             defaults.GetHiveLockExpireTimeout().MilliSeconds(),
             timeout.GetDefault());
-        UNIT_ASSERT_VALUES_EQUAL(100, retained.GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(100, retained.GetCleanupThreshold());
     }
 
     Y_UNIT_TEST(ShouldUpdateHiveProxyFallbackModeViaImmediateControlBoard)
@@ -580,7 +580,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         // Verify that ICB overrides all configurations when one configuration
         // default equals the ICB value and the other two defaults differ.
         NProto::TStorageServiceConfig firstProto;
-        firstProto.SetWriteBlobThreshold(100);
+        firstProto.SetCleanupThreshold(100);
         auto first = std::make_shared<TStorageConfig>(
             firstProto,
             std::make_shared<NFeatures::TFeaturesConfig>());
@@ -588,7 +588,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT(controls);
 
         NProto::TStorageServiceConfig secondProto;
-        secondProto.SetWriteBlobThreshold(200);
+        secondProto.SetCleanupThreshold(200);
         auto second = std::make_shared<TStorageConfig>(
             secondProto,
             std::make_shared<NFeatures::TFeaturesConfig>(),
@@ -596,7 +596,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT(second->GetControls() == controls);
 
         NProto::TStorageServiceConfig thirdProto;
-        thirdProto.SetWriteBlobThreshold(300);
+        thirdProto.SetCleanupThreshold(300);
         auto third = std::make_shared<TStorageConfig>(
             thirdProto,
             std::make_shared<NFeatures::TFeaturesConfig>(),
@@ -610,18 +610,18 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
         TAtomic previousValue = {};
         UNIT_ASSERT(!controlBoard.SetValue(
-            "BlockStore_WriteBlobThreshold",
+            "BlockStore_CleanupThreshold",
             200,
             previousValue));
         UNIT_ASSERT_VALUES_EQUAL(100, AtomicGet(previousValue));
-        UNIT_ASSERT_VALUES_EQUAL(200, first->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, second->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, third->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(200, first->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(200, second->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(200, third->GetCleanupThreshold());
 
-        controlBoard.RestoreDefault("BlockStore_WriteBlobThreshold");
-        UNIT_ASSERT_VALUES_EQUAL(100, first->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, second->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(300, third->GetWriteBlobThreshold());
+        controlBoard.RestoreDefault("BlockStore_CleanupThreshold");
+        UNIT_ASSERT_VALUES_EQUAL(100, first->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(200, second->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(300, third->GetCleanupThreshold());
     }
 
     // Check explicit control sharing and per-config raw fallback after Restore.
@@ -630,14 +630,14 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         // Verify that ICB overrides all configurations when one configuration
         // default equals the ICB value and the other two defaults differ.
         auto controls = std::make_shared<TStorageConfigControls>();
-        UNIT_ASSERT(!controls->GetOverrideInfo("WriteBlobThreshold"));
+        UNIT_ASSERT(!controls->GetOverrideInfo("CleanupThreshold"));
 
         NKikimr::TControlBoard controlBoard;
         controls->Register(controlBoard);
         controls->Register(controlBoard);
 
         NProto::TStorageServiceConfig firstProto;
-        firstProto.SetWriteBlobThreshold(100);
+        firstProto.SetCleanupThreshold(100);
         auto first = std::make_shared<TStorageConfig>(
             firstProto,
             std::make_shared<NFeatures::TFeaturesConfig>(),
@@ -645,7 +645,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT(first->GetControls() == controls);
 
         NProto::TStorageServiceConfig secondProto;
-        secondProto.SetWriteBlobThreshold(200);
+        secondProto.SetCleanupThreshold(200);
         auto second = std::make_shared<TStorageConfig>(
             secondProto,
             std::make_shared<NFeatures::TFeaturesConfig>(),
@@ -653,33 +653,33 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
         UNIT_ASSERT(second->GetControls() == controls);
 
         NProto::TStorageServiceConfig thirdProto;
-        thirdProto.SetWriteBlobThreshold(300);
+        thirdProto.SetCleanupThreshold(300);
         auto third = std::make_shared<TStorageConfig>(
             thirdProto,
             std::make_shared<NFeatures::TFeaturesConfig>(),
             controls);
         UNIT_ASSERT(third->GetControls() == controls);
 
-        UNIT_ASSERT_VALUES_EQUAL(100, first->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, second->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(300, third->GetWriteBlobThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(100, first->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(200, second->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(300, third->GetCleanupThreshold());
 
         TAtomic previousValue = {};
         UNIT_ASSERT(!controlBoard.SetValue(
-            "BlockStore_WriteBlobThreshold",
+            "BlockStore_CleanupThreshold",
             200,
             previousValue));
 
-        AssertOverrideValue(*controls, "WriteBlobThreshold", 200);
-        UNIT_ASSERT_VALUES_EQUAL(200, first->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, second->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, third->GetWriteBlobThreshold());
+        AssertOverrideValue(*controls, "CleanupThreshold", 200);
+        UNIT_ASSERT_VALUES_EQUAL(200, first->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(200, second->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(200, third->GetCleanupThreshold());
 
-        controlBoard.RestoreDefault("BlockStore_WriteBlobThreshold");
-        UNIT_ASSERT(!controls->GetOverrideInfo("WriteBlobThreshold"));
-        UNIT_ASSERT_VALUES_EQUAL(100, first->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(200, second->GetWriteBlobThreshold());
-        UNIT_ASSERT_VALUES_EQUAL(300, third->GetWriteBlobThreshold());
+        controlBoard.RestoreDefault("BlockStore_CleanupThreshold");
+        UNIT_ASSERT(!controls->GetOverrideInfo("CleanupThreshold"));
+        UNIT_ASSERT_VALUES_EQUAL(100, first->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(200, second->GetCleanupThreshold());
+        UNIT_ASSERT_VALUES_EQUAL(300, third->GetCleanupThreshold());
     }
 
     // Check that concurrent registration of the same controls is idempotent.
@@ -707,11 +707,11 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
         TAtomic previousValue = {};
         UNIT_ASSERT(!controlBoard.SetValue(
-            "BlockStore_WriteBlobThreshold",
+            "BlockStore_CleanupThreshold",
             100,
             previousValue));
 
-        AssertOverrideValue(*controls, "WriteBlobThreshold", 100);
+        AssertOverrideValue(*controls, "CleanupThreshold", 100);
     }
 
     // Check that copies keep live controls and independent raw protos after
@@ -720,7 +720,7 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
     {
         const auto test = [](TStorageConfigControlsPtr controls) {
             NProto::TStorageServiceConfig proto;
-            proto.SetWriteBlobThreshold(100);
+            proto.SetCleanupThreshold(100);
             proto.SetVolumePreemptionType(NProto::PREEMPTION_NONE);
 
             NKikimr::TControlBoard controlBoard;
@@ -735,12 +735,12 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
                 TAtomic previousValue = {};
                 UNIT_ASSERT(!controlBoard.SetValue(
-                    "BlockStore_WriteBlobThreshold",
+                    "BlockStore_CleanupThreshold",
                     200,
                     previousValue));
 
                 copy = std::make_shared<TStorageConfig>(*source);
-                UNIT_ASSERT_VALUES_EQUAL(200, copy->GetWriteBlobThreshold());
+                UNIT_ASSERT_VALUES_EQUAL(200, copy->GetCleanupThreshold());
                 UNIT_ASSERT(copy->GetControls() == controls);
 
                 UNIT_ASSERT(
@@ -749,14 +749,14 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
 
             TAtomic previousValue = {};
             UNIT_ASSERT(!controlBoard.SetValue(
-                "BlockStore_WriteBlobThreshold",
+                "BlockStore_CleanupThreshold",
                 300,
                 previousValue));
             UNIT_ASSERT_VALUES_EQUAL(200, AtomicGet(previousValue));
-            UNIT_ASSERT_VALUES_EQUAL(300, copy->GetWriteBlobThreshold());
+            UNIT_ASSERT_VALUES_EQUAL(300, copy->GetCleanupThreshold());
 
-            controlBoard.RestoreDefault("BlockStore_WriteBlobThreshold");
-            UNIT_ASSERT_VALUES_EQUAL(100, copy->GetWriteBlobThreshold());
+            controlBoard.RestoreDefault("BlockStore_CleanupThreshold");
+            UNIT_ASSERT_VALUES_EQUAL(100, copy->GetCleanupThreshold());
         };
 
         test(std::make_shared<TStorageConfigControls>());
