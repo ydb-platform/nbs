@@ -1,7 +1,6 @@
 package client
 
 import (
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -20,7 +19,14 @@ import (
 //     instances. If it fails (or none is chosen yet), all balancers are
 //     pinged and the first one to answer is chosen and asked. Each discovery
 //     request to a balancer is limited by softTimeout.
-//     See "Choosing a balancer" below.
+//     See balancers in discovery_balancers.go.
+//
+//     With UseRand2Balancing, all balancers are pinged in the background
+//     every Rand2PingPeriod, and the less loaded of two random ones among
+//     those that answered their last ping is asked. If it fails, another one
+//     is picked the same way. If no balancer is available, the chosen
+//     balancer is used as above: that's the only case when a discovery pings
+//     the balancers.
 //
 //  2. Main shot: try the instances in order until one succeeds or fails with
 //     a non-retriable error. If they all fail with retriable errors, wait
@@ -51,6 +57,20 @@ type DiscoveryClientOpts struct {
 	HardTimeout time.Duration
 	SoftTimeout time.Duration
 	RetryDelay  time.Duration
+
+	// Choose a balancer for every discovery by "power of two choices": ask
+	// the less loaded of two random available balancers. To know which
+	// balancers are available and how loaded they are, all of them are pinged
+	// in the background until the client is closed. Otherwise the balancer
+	// that answers a ping first is chosen and kept until it fails.
+	UseRand2Balancing bool
+
+	// How long to wait between two pings of a balancer in rand2 balancing.
+	// 1s by default.
+	Rand2PingPeriod time.Duration
+
+	// Timeout of each ping in rand2 balancing. 2s by default.
+	Rand2PingTimeout time.Duration
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -82,53 +102,10 @@ func orDefault[T comparable](value T, defaultValue T) T {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// balancerCache holds the chosen balancer.
-type balancerCache struct {
-	mutex    sync.Mutex
-	balancer ClientIface
-}
-
-func (c *balancerCache) get() ClientIface {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	return c.balancer
-}
-
-// remember keeps the balancer, unless another one is already remembered.
-func (c *balancerCache) remember(balancer ClientIface) {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	if c.balancer == nil {
-		c.balancer = balancer
-	}
-}
-
-// forget drops the balancer, unless another one has replaced it.
-func (c *balancerCache) forget(balancer ClientIface) {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	if c.balancer == balancer {
-		c.balancer = nil
-	}
-}
-
-func (c *balancerCache) reset() {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	c.balancer = nil
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
 type instanceAddress = protos.TDiscoveredInstance
 
 type discoveryClient struct {
-	balancers              []ClientIface
-	chosenBalancer         balancerCache
+	balancers              *balancers
 	clientFactory          CreateClientFunc
 	logger                 Logger
 	discoverInstancesLimit uint32
@@ -152,7 +129,7 @@ func newDiscoveryClient(
 	}
 
 	return &discoveryClient{
-		balancers:     balancers,
+		balancers:     newBalancers(balancers, opts, log),
 		clientFactory: factory,
 		logger:        log,
 		portFilter:    portFilter,
@@ -167,19 +144,7 @@ func newDiscoveryClient(
 }
 
 func (client *discoveryClient) Close() error {
-	var res error
-
-	for _, balancer := range client.balancers {
-		if err := balancer.Close(); err != nil {
-			res = err
-		}
-	}
-
-	client.balancers = nil
-
-	client.chosenBalancer.reset()
-
-	return res
+	return client.balancers.close()
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -279,106 +244,6 @@ func (client *discoveryClient) shoot(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Choosing a balancer.
-//
-// To get instances, call discoverViaChosenBalancer: it keeps using the chosen
-// balancer and calls findClosestBalancer to choose a new one only when none is
-// chosen yet or the chosen one has failed. Don't use findClosestBalancer on
-// its own: it doesn't remember its choice, so every request would ping every
-// balancer.
-//
-// findClosestBalancer pings all balancers in parallel and returns the first
-// one to answer. Pings still in flight are cancelled on return. If all pings
-// fail, it returns the last error.
-func findClosestBalancer(
-	ctx context.Context,
-	balancers []ClientIface,
-) (ClientIface, error) {
-
-	if len(balancers) == 0 {
-		return nil, errors.New("no clients specified")
-	}
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	type pong struct {
-		balancer ClientIface
-		err      error
-	}
-
-	pongs := make(chan pong, len(balancers))
-
-	for _, balancer := range balancers {
-		go func(balancer ClientIface) {
-			_, err := balancer.Ping(ctx, &protos.TPingRequest{})
-			pongs <- pong{balancer, err}
-		}(balancer)
-	}
-
-	var err error
-
-	for range balancers {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-
-		case p := <-pongs:
-			if p.err == nil {
-				return p.balancer, nil
-			}
-			err = p.err
-		}
-	}
-
-	return nil, err
-}
-
-// discoverVia asks one particular balancer, within softTimeout.
-func (client *discoveryClient) discoverVia(
-	ctx context.Context,
-	balancer ClientIface,
-	req *protos.TDiscoverInstancesRequest,
-) (*protos.TDiscoverInstancesResponse, error) {
-
-	ctx, cancel := context.WithTimeout(ctx, client.softTimeout)
-	defer cancel()
-
-	return balancer.DiscoverInstances(ctx, req)
-}
-
-// discoverViaChosenBalancer sends req to the chosen balancer. If none is chosen
-// yet, or the chosen one fails, it chooses the closest one with
-// findClosestBalancer and sends req there. Each request to a balancer is
-// limited by softTimeout.
-//
-// An error means no balancer answered the ping, or the newly chosen one failed
-// too. In the latter case it stays chosen until it fails on a later call.
-func (client *discoveryClient) discoverViaChosenBalancer(
-	ctx context.Context,
-	req *protos.TDiscoverInstancesRequest,
-) (*protos.TDiscoverInstancesResponse, error) {
-
-	if balancer := client.chosenBalancer.get(); balancer != nil {
-		resp, err := client.discoverVia(ctx, balancer, req)
-		if err == nil {
-			client.chosenBalancer.remember(balancer)
-			return resp, nil
-		}
-
-		client.chosenBalancer.forget(balancer)
-	}
-
-	balancer, err := findClosestBalancer(ctx, client.balancers)
-	if err != nil {
-		return nil, err
-	}
-
-	client.chosenBalancer.remember(balancer)
-
-	return client.discoverVia(ctx, balancer, req)
-}
-
 // discoverInstances asks a balancer for up to `discoverInstancesLimit`
 // instances.
 func (client *discoveryClient) discoverInstances(
@@ -390,7 +255,7 @@ func (client *discoveryClient) discoverInstances(
 		InstanceFilter: client.portFilter,
 	}
 
-	resp, err := client.discoverViaChosenBalancer(ctx, req)
+	resp, err := client.balancers.discover(ctx, req)
 	if err != nil {
 		client.logger.Errorf("discovery error: %v", err)
 		return nil, err

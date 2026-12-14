@@ -1048,11 +1048,13 @@ func testFindClosest(t *testing.T, endpoints []string, expected string, timeout 
 	ctx, cancel := context.WithTimeout(context.TODO(), timeout*time.Millisecond)
 	defer cancel()
 
+	balancers := newBalancers(clients, &DiscoveryClientOpts{}, newStderrLog())
+
 	val_chan := make(chan ClientIface)
 	err_chan := make(chan error)
 
 	go func() {
-		val, err := findClosestBalancer(ctx, clients)
+		val, err := balancers.findClosest(ctx)
 		val_chan <- val
 		err_chan <- err
 	}()
