@@ -38,6 +38,23 @@ NProto::TError THashTableIndexShardImpl::Init()
         return error;
     }
 
+    TVector<ui64> orphanNodeIds;
+    error = Nodes.CollectOrphans(&orphanNodeIds);
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[F=%s] Init::Nodes.CollectOrphans error=%s",
+            FileSystemId.c_str(),
+            FormatError(error).c_str());
+        return error;
+    }
+
+    with_lock (OrphanLock) {
+        for (const ui64 nodeId: orphanNodeIds) {
+            OrphanNodeIds.push_back(nodeId);
+        }
+    }
+
     Ready = true;
     CleanupWakeup.set();
 

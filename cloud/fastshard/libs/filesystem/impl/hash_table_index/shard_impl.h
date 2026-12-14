@@ -4,6 +4,7 @@
 #include <cloud/filestore/public/api/protos/session.pb.h>
 
 #include <cloud/fastshard/libs/filesystem/iface/fs.h>
+#include <cloud/fastshard/libs/filesystem/impl/fiber_bridge/fiber_shard.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/component.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/handle_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/hash_table_page_index.h>
@@ -26,10 +27,12 @@
 #include <silk/util/logger.h>
 
 #include <util/generic/buffer.h>
+#include <util/generic/deque.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 #include <util/stream/output.h>
 #include <util/string/builder.h>
+#include <util/system/spinlock.h>
 
 #include <atomic>
 #include <mutex>
@@ -90,6 +93,9 @@ private:
 
     TVector<TComponentLayout> Layout;
     mutable silk::FiberMutex LayoutMutex;
+
+    TAdaptiveLock OrphanLock;
+    TDeque<ui64> OrphanNodeIds;
 
     std::atomic<bool> CleanupStopRequested = false;
     std::atomic<bool> CleanupStarted = false;
@@ -153,12 +159,16 @@ public:
     NProto::TError DestroyNode(
         TLoggingContext& lc,
         ui64 nodeId,
-        TWriteContext& writeContext);
+        TWriteContext& writeContext,
+        bool* done);
 
     NProto::TError UnrefNode(
         TLoggingContext& lc,
         ui64 nodeId,
-        TWriteContext& writeContext);
+        TWriteContext& writeContext,
+        bool* orphaned);
+
+    void EnqueueOrphan(ui64 nodeId);
 
     void RunCleanup();
     void StopCleanup();
@@ -246,6 +256,10 @@ private:
     }
 
     NProto::TError CleanupStep(bool* idle);
+
+    NProto::TError CleanupOrphan(ui64 nodeId, bool* done);
+
+    bool HasOrphans();
 
     NProto::TError CheckReady() const;
 
