@@ -27,6 +27,11 @@ type factory struct {
 
 type TlsConfigProvider = nfs_client.TlsConfigProvider
 
+func (f *factory) HasZone(zoneID string) bool {
+	_, ok := f.config.GetZones()[zoneID]
+	return ok
+}
+
 func (f *factory) NewClient(
 	ctx context.Context,
 	zoneID string,
