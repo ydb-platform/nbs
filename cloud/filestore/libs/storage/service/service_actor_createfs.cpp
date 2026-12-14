@@ -17,6 +17,7 @@
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
 #include <util/generic/bitops.h>
+#include <util/generic/utility.h>
 
 #include <memory>
 #include <utility>
@@ -31,26 +32,13 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Without an explicit count a filesystem gets the fast shards its size needs.
-ui64 GetFastShardCount(
-    const TStorageConfig& config,
-    const NProto::TCreateFileStoreRequest& request)
+struct TShardCount
 {
-    if (!request.HasFastShardStorageKind()) {
-        return 0;
-    }
+    ui32 Ordinary = 0;
+    ui32 Fast = 0;
+};
 
-    if (request.GetFastShardCount()) {
-        return request.GetFastShardCount();
-    }
-
-    return CalculateFastShardCount(
-        config,
-        request.GetBlocksCount(),
-        request.GetBlockSize());
-}
-
-NProto::TError ValidateFastShards(
+TResultOrError<ui32> GetFastShardCount(
     const TStorageConfig& config,
     const NProto::TCreateFileStoreRequest& request)
 {
@@ -59,7 +47,20 @@ NProto::TError ValidateFastShards(
     }
 
     if (!request.HasFastShardStorageKind()) {
-        return {};
+        return 0;
+    }
+
+    const auto storageKind = request.GetFastShardStorageKind();
+    if (!NCloud::NProto::NFastShard::EFastShardStorageKind_IsValid(storageKind)) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "invalid fast shard storage kind: "
+                << static_cast<int>(storageKind));
+    }
+
+    if (request.HasFastShardCount() && !request.GetFastShardCount()) {
+        return 0;
     }
 
     if (!config.GetDirectoryCreationInShardsEnabled()) {
@@ -68,60 +69,115 @@ NProto::TError ValidateFastShards(
             "fast shards need directory creation in shards");
     }
 
-    // The directories are not created in the fast shards.
-    if (!request.GetShardCount()) {
-        return MakeError(
-            E_ARGUMENT,
-            "fast shards need an explicit non-zero shard count");
-    }
-
-    const auto storageKind = request.GetFastShardStorageKind();
-    if (!NCloud::NProto::NFastShard::EFastShardStorageKind_IsValid(
-            storageKind))
-    {
-        return MakeError(
-            E_ARGUMENT,
-            TStringBuilder()
-                << "invalid fast shard storage kind: "
-                << static_cast<int>(storageKind));
-    }
-
-    const ui64 requiredFastShardCount = CalculateFastShardCount(
+    auto result = CalculateFastShardCount(
         config,
         request.GetBlocksCount(),
         request.GetBlockSize());
-    if (request.GetFastShardCount() &&
-        request.GetFastShardCount() < requiredFastShardCount)
-    {
+    if (HasError(result)) {
+        return result.GetError();
+    }
+
+    const ui32 requiredFastShardCount = result.GetResult();
+    ui32 count = request.GetFastShardCount();
+    if (!count) {
+        ui32 minCount = 0;
+        if (config.GetAutomaticShardCreationEnabled()) {
+            // MinFastShardCount applies only within the shards that
+            // MaxShardCount leaves after the ordinary ones.
+            ui32 ordinaryShardCount = 1;
+            if (request.HasShardCount()) {
+                ordinaryShardCount = request.GetShardCount();
+            }
+
+            ui32 maxShardCount = config.GetMaxShardCount();
+            ui32 room = maxShardCount - Min(maxShardCount, ordinaryShardCount);
+            minCount = Min(config.GetMinFastShardCount(), room);
+        }
+
+        count = Max(requiredFastShardCount, minCount);
+    }
+
+    if (count < requiredFastShardCount) {
         return MakeError(
             E_ARGUMENT,
             TStringBuilder()
-                << "fast shard count " << request.GetFastShardCount()
+                << "fast shard count " << count
                 << " cannot hold the filesystem, " << requiredFastShardCount
                 << " needed");
     }
 
-    return {};
-}
-
-NProto::TError ValidateTotalShards(
-    const TStorageConfig& config,
-    const NProto::TCreateFileStoreRequest& request)
-{
-    ui64 shardCount = request.GetShardCount();
-    shardCount += GetFastShardCount(config, request);
-    if (shardCount > config.GetMaxShardCount()) {
+    // Directories live only in ordinary shards: at least one is needed.
+    if (count >= config.GetMaxShardCount()) {
         return MakeError(
             E_ARGUMENT,
             TStringBuilder()
-                << "shard count " << shardCount << " should not be bigger than "
+                << "fast shard count " << count
+                << " leaves no room for an ordinary shard, the shard limit is "
                 << config.GetMaxShardCount());
     }
 
-    return {};
+    return count;
 }
 
-NProto::TError ValidateCreateFileSystemRequest(
+TResultOrError<ui32> GetOrdinaryShardCount(
+    const TStorageConfig& config,
+    const NProto::TCreateFileStoreRequest& request,
+    ui32 fastShardCount)
+{
+    ui32 count = 0;
+    if (request.HasShardCount()) {
+        count = request.GetShardCount();
+    } else {
+        count = CalculateOrdinaryShardCount(
+            config,
+            request.GetBlocksCount(),
+            request.GetBlockSize(),
+            fastShardCount);
+    }
+
+    if (fastShardCount && !count) {
+        return MakeError(
+            E_ARGUMENT,
+            "fast shards need a non-zero shard count");
+    }
+
+    return count;
+}
+
+TResultOrError<TShardCount> GetShardCount(
+    const TStorageConfig& config,
+    const NProto::TCreateFileStoreRequest& request)
+{
+    auto fastShardCount = GetFastShardCount(config, request);
+    if (HasError(fastShardCount)) {
+        return fastShardCount.GetError();
+    }
+
+    auto ordinaryShardCount = GetOrdinaryShardCount(
+        config,
+        request,
+        fastShardCount.GetResult());
+    if (HasError(ordinaryShardCount)) {
+        return ordinaryShardCount.GetError();
+    }
+
+    TShardCount shardCount;
+    shardCount.Fast = fastShardCount.GetResult();
+    shardCount.Ordinary = ordinaryShardCount.GetResult();
+
+    const ui64 total = static_cast<ui64>(shardCount.Ordinary) + shardCount.Fast;
+    if (total > config.GetMaxShardCount()) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "shard count " << total
+                << " should not be bigger than " << config.GetMaxShardCount());
+    }
+
+    return shardCount;
+}
+
+TResultOrError<TShardCount> ValidateCreateFileSystemRequest(
     const TStorageConfig& config,
     const NProto::TCreateFileStoreRequest& request)
 {
@@ -148,13 +204,9 @@ NProto::TError ValidateCreateFileSystemRequest(
             << "missing folder identifier");
     }
 
-    // The block arithmetic all over the tablet and the client masks by the
-    // block size, so it has to be a power of two.
+    // The block arithmetic inside the tablet expects a power of 2.
     ui32 blockSize = request.GetBlockSize();
-    if (!IsPowerOf2(blockSize)
-            || blockSize < 4_KB
-            || blockSize > 128_KB)
-    {
+    if (!IsPowerOf2(blockSize) || blockSize < 4_KB || blockSize > 128_KB) {
         return MakeError(E_ARGUMENT, TStringBuilder()
             << "invalid block size: " << blockSize);
     }
@@ -165,11 +217,7 @@ NProto::TError ValidateCreateFileSystemRequest(
             << "invalid blocks count: " << blocksCount);
     }
 
-    if (auto error = ValidateFastShards(config, request); HasError(error)) {
-        return error;
-    }
-
-    return ValidateTotalShards(config, request);
+    return GetShardCount(config, request);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -181,16 +229,17 @@ private:
     const TStorageConfigPtr StorageConfig;
     const TRequestInfoPtr RequestInfo;
     const NProto::TCreateFileStoreRequest Request;
+    const TShardCount ShardCount;
 
     TMultiShardCreateConfig ShardsConfig;
-    // The step actor in flight.
     TActorId Worker;
 
 public:
     TCreateFileStoreActor(
         TStorageConfigPtr storageConfig,
         TRequestInfoPtr requestInfo,
-        NProto::TCreateFileStoreRequest request);
+        NProto::TCreateFileStoreRequest request,
+        TShardCount shardCount);
 
     void Bootstrap(const TActorContext& ctx);
 
@@ -233,10 +282,12 @@ private:
 TCreateFileStoreActor::TCreateFileStoreActor(
         TStorageConfigPtr storageConfig,
         TRequestInfoPtr requestInfo,
-        NProto::TCreateFileStoreRequest request)
+        NProto::TCreateFileStoreRequest request,
+        TShardCount shardCount)
     : StorageConfig(std::move(storageConfig))
     , RequestInfo(std::move(requestInfo))
     , Request(std::move(request))
+    , ShardCount(shardCount)
 {}
 
 void TCreateFileStoreActor::Bootstrap(const TActorContext& ctx)
@@ -259,24 +310,16 @@ void TCreateFileStoreActor::CreateMainFileStore(const TActorContext& ctx)
     config.SetStorageMediaKind(Request.GetStorageMediaKind());
     config.SetRangeIdHasherType(1);
 
-    // An explicit shard count, zero included, takes precedence over automatic
-    // shard creation.
-    const bool isSharded =
-        Request.HasShardCount()
-            ? Request.GetShardCount() > 0
-            : StorageConfig->GetAutomaticShardCreationEnabled();
-    if (isSharded) {
-        const ui32 fastShardCount = GetFastShardCount(*StorageConfig, Request);
+    if (ShardCount.Ordinary > 0) {
         auto fileStoreConfig = SetupMultiShardFileStorePerformanceAndChannels(
             *StorageConfig,
             config,
             Request.GetPerformanceProfile(),
-            Request.GetShardCount() + fastShardCount);
+            ShardCount.Ordinary + ShardCount.Fast);
         config = fileStoreConfig.MainFileSystemConfig;
 
-        // The fast shards are the last ones.
         const auto& shardConfigs = fileStoreConfig.ShardConfigs;
-        const auto fastShardsBegin = shardConfigs.end() - fastShardCount;
+        const auto fastShardsBegin = shardConfigs.end() - ShardCount.Fast;
         ShardsConfig.ShardsToCreate = ConvertToShardConfigs(
             {shardConfigs.begin(), fastShardsBegin},
             {fastShardsBegin, shardConfigs.end()},
@@ -285,9 +328,10 @@ void TCreateFileStoreActor::CreateMainFileStore(const TActorContext& ctx)
         LOG_INFO(
             ctx,
             TFileStoreComponents::SERVICE,
-            "[%s] Will create filesystem with %lu shards",
+            "[%s] Will create filesystem: %u ordinary shards, %u fast shards",
             Request.GetFileSystemId().c_str(),
-            ShardsConfig.ShardsToCreate.size());
+            ShardCount.Ordinary,
+            ShardCount.Fast);
     } else {
         SetupFileStorePerformanceAndChannels(
             false,  // do not allocate mixed0 channel
@@ -365,6 +409,7 @@ void TCreateFileStoreActor::HandleCreateFileStoreResponse(
         return;
     }
 
+    // If inflight management is off, we can skip directly to shard creation.
     if (!StorageConfig->GetMaxShardManagementRequestsInFlight()) {
         CreateShards(ctx);
         return;
@@ -379,6 +424,7 @@ void TCreateFileStoreActor::HandleCreateFileStoreResponse(
     auto request =
         std::make_unique<TEvIndexTablet::TEvUnsafeChangeTabletStateRequest>();
     request->Record.SetFileSystemId(Request.GetFileSystemId());
+
     // Without a version the tablet only returns the state.
     request->Record.MutableShardCreationState();
     NCloud::Send(ctx, MakeIndexTabletProxyServiceId(), std::move(request));
@@ -530,8 +576,11 @@ void TStorageServiceActor::HandleCreateFileStore(
 
     InitProfileLogRequestInfo(inflight->AccessProfileLogRequest(), msg->Record);
 
-    auto error = ValidateCreateFileSystemRequest(*StorageConfig, msg->Record);
-    if (HasError(error)) {
+    auto shardCount = ValidateCreateFileSystemRequest(
+        *StorageConfig,
+        msg->Record);
+    if (HasError(shardCount)) {
+        const auto& error = shardCount.GetError();
         auto response = std::make_unique<TEvService::TEvCreateFileStoreResponse>(
             error);
 
@@ -552,7 +601,8 @@ void TStorageServiceActor::HandleCreateFileStore(
     auto actor = std::make_unique<TCreateFileStoreActor>(
         StorageConfig,
         std::move(requestInfo),
-        msg->Record);
+        msg->Record,
+        shardCount.GetResult());
 
     NCloud::Register(ctx, std::move(actor));
 }

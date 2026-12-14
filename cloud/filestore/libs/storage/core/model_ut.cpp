@@ -2532,6 +2532,36 @@ Y_UNIT_TEST_SUITE(TModel)
             UNIT_ASSERT_VALUES_EQUAL(5_TB / 4_KB, sc.GetBlocksCount());
         }
     }
+
+    Y_UNIT_TEST(ShouldComputeShardCount)
+    {
+        // A filesystem smaller than the unit should get no shards unless a
+        // minimum is set.
+        UNIT_ASSERT_VALUES_EQUAL(
+            0,
+            ComputeShardCount(1_GB / 4_KB, 4_KB, 4_GB, 0, 10));
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            ComputeShardCount(1_GB / 4_KB, 4_KB, 4_GB, 2, 10));
+
+        // The count should be the size divided by the unit, rounded up.
+        UNIT_ASSERT_VALUES_EQUAL(
+            3,
+            ComputeShardCount(9_GB / 4_KB, 4_KB, 4_GB, 0, 10));
+
+        // The maximum should cap both the count and the minimum.
+        UNIT_ASSERT_VALUES_EQUAL(
+            10,
+            ComputeShardCount(100_GB / 4_KB, 4_KB, 4_GB, 0, 10));
+        UNIT_ASSERT_VALUES_EQUAL(
+            10,
+            ComputeShardCount(1_GB / 4_KB, 4_KB, 4_GB, 20, 10));
+
+        // A zero unit should give the maximum.
+        UNIT_ASSERT_VALUES_EQUAL(
+            10,
+            ComputeShardCount(1_GB / 4_KB, 4_KB, 0, 0, 10));
+    }
 }
 
 }   // namespace NCloud::NFileStore::NStorage
