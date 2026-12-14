@@ -20,8 +20,8 @@ echo "Patching protos..."
 
 find $FOLDER -type f -name *.proto | while read f;do
     $sed -i -E 's/(^\s*import\s*)(\"ydb\/)/\1\"'$LOC_SED'\//g;
-        s/github.com\/ydb-platform\/ydb\/ydb/a.yandex-team.ru\/contrib\/ydb/g;
-        s/(option \s*go_package\s*=\s*\"a.yandex-team.ru\/)(ydb\/)/\1'$LOC_SED'\//g' $f
+        s/github.com\/ydb-platform\/ydb\/ydb/github.com\/ydb-platform\/nbs\/contrib\/ydb/g;
+        s/(option \s*go_package\s*=\s*\")a\.yandex-team\.ru\/ydb\//\1github.com\/ydb-platform\/nbs\/'$LOC_SED'\//g' $f
 done
 
 echo 'import sys

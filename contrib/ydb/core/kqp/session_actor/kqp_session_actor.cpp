@@ -22,6 +22,7 @@
 #include <contrib/ydb/core/kqp/provider/yql_kikimr_provider.h>
 #include <contrib/ydb/core/kqp/provider/yql_kikimr_results.h>
 #include <contrib/ydb/core/kqp/rm_service/kqp_snapshot_manager.h>
+#include <contrib/ydb/core/kqp/session_actor/kqp_snapshot_tables.h>
 #include <contrib/ydb/core/ydb_convert/ydb_convert.h>
 #include <contrib/ydb/core/tx/schemeshard/schemeshard.h>
 #include <contrib/ydb/core/kqp/rm_service/kqp_rm_service.h>
@@ -216,10 +217,11 @@ public:
         auto optSessionId = TryDecodeYdbSessionId(SessionId);
         YQL_ENSURE(optSessionId, "Can't decode ydb session Id");
 
-        TempTablesState.SessionId = *optSessionId;
         TempTablesState.Database = Settings.Database;
-        STLOG_D("Create session actor with id",
+        TempTablesState.TempDirName = TAppData::RandomProvider->GenUuid4().AsUuidString();
+        STLOG_D("Create session actor",
             (ydb_session_id, *optSessionId),
+            (temp_dir_name, TempTablesState.TempDirName),
             (trace_id, TraceId()));
     }
 
@@ -269,7 +271,7 @@ public:
 
     void PassRequestToResourcePool() {
         if (QueryState->UserRequestContext->PoolConfig) {
-            STLOG_D("Request placed into pool from cache", 
+            STLOG_D("Request placed into pool from cache",
                 (pool_id, QueryState->UserRequestContext->PoolId),
                 (trace_id, TraceId()));
             CompileQuery();
@@ -340,7 +342,7 @@ public:
         STLOG_D("QueryRequest",
             (tx_control, txControl.DebugString()),
             (tx_ctx, (uintptr_t)txCtx.Get()),
-            (trace_id, TraceId()));    
+            (trace_id, TraceId()));
         if (!txCtx) {
             ReplyTransactionNotFound(txControl.tx_id());
             return;
@@ -381,7 +383,7 @@ public:
     }
 
     void HandleClientLost(NGRpcService::TEvClientLost::TPtr&) {
-        STLOG_D("Got ClientLost event, send AbortExecution to executer", 
+        STLOG_D("Got ClientLost event, send AbortExecution to executer",
             (executer_id, ExecuterId),
             (trace_id, TraceId()));
 
@@ -412,7 +414,7 @@ public:
             TString errMsg = issues.ToString();
             auto status = ev->Get()->GetYdbStatus();
 
-            STLOG_N("Got invalid query request, reply with error", 
+            STLOG_N("Got invalid query request, reply with error",
                 (status, status),
                 (error_msg, errMsg),
                 (trace_id, TraceId()));
@@ -443,16 +445,16 @@ public:
             action,
             QueryState->GetQuery());
 
-        STLOG_D("Received request", 
+        STLOG_D("Received request",
             (proxy_request_id, proxyRequestId),
             (prepared, QueryState->HasPreparedQuery()),
             (has_tx_control, QueryState->HasTxControl()),
             (action, action),
             (type, QueryState->GetType()),
-            (text, QueryState->GetQuery()), 
-            (rpc_actor, QueryState->RequestActorId), 
+            (text, QueryState->GetQuery()),
+            (rpc_actor, QueryState->RequestActorId),
             (database, QueryState->GetDatabase()),
-            (database_id, QueryState->UserRequestContext->DatabaseId), 
+            (database_id, QueryState->UserRequestContext->DatabaseId),
             (pool_id, QueryState->UserRequestContext->PoolId),
             (trace_id, TraceId()));
 
@@ -540,7 +542,7 @@ public:
             return;
         }
 
-        STLOG_D("Continue request", 
+        STLOG_D("Continue request",
             (pool_id, poolId),
             (trace_id, TraceId()));
         QueryState->PoolHandlerActor = ev->Sender;
@@ -833,7 +835,15 @@ public:
         auto* snapMgr = CreateKqpSnapshotManager(Settings.Database, timeout);
         auto snapMgrActorId = RegisterWithSameMailbox(snapMgr);
 
-        auto ev = std::make_unique<TEvKqpSnapshot::TEvCreateSnapshotRequest>(QueryState->PreparedQuery->GetQueryTables(), QueryId, std::move(QueryState->Orbit));
+        auto tables = BuildSnapshotTables(*QueryState->PreparedQuery, *QueryState->QueryData);
+        STLOG_D("Acquire persistent snapshot tables",
+            (tables, tables.size()),
+            (bounded_tables, CountBoundedTables(tables)),
+            (trace_id, TraceId()));
+        AcquireSnapshotSpan.Attribute("tables", static_cast<i64>(tables.size()))
+            .Attribute("bounded_tables", static_cast<i64>(CountBoundedTables(tables)));
+        auto ev = std::make_unique<TEvKqpSnapshot::TEvCreateSnapshotRequest>(
+            std::move(tables), QueryId, std::move(QueryState->Orbit));
         Send(snapMgrActorId, ev.release());
 
         QueryState->TxCtx->SnapshotHandle.ManagingActor = snapMgrActorId;
@@ -886,9 +896,9 @@ public:
             QueryState->Orbit = std::move(response->Orbit);
         }
 
-        STLOG_T("Read snapshot result", 
-            (status, StatusForSnapshotError(response->Status)), 
-            (step, response->Snapshot.Step), 
+        STLOG_T("Read snapshot result",
+            (status, StatusForSnapshotError(response->Status)),
+            (step, response->Snapshot.Step),
             (tx_id, response->Snapshot.TxId),
             (trace_id, TraceId()));
         if (response->Status != NKikimrIssues::TStatusIds::SUCCESS) {
@@ -920,8 +930,8 @@ public:
         alloc->Alloc->SetLimit(mkqlInitialLimit);
         alloc->Alloc->Ref().SetIncreaseMemoryLimitCallback([this, &alloc, mkqlMaxLimit](ui64 currentLimit, ui64 required) {
             if (required < mkqlMaxLimit) {
-                STLOG_D("Increase memory limit", 
-                    (current_limit, currentLimit), 
+                STLOG_D("Increase memory limit",
+                    (current_limit, currentLimit),
                     (required, required),
                     (trace_id, TraceId()));
                 alloc->Alloc->SetLimit(required);
@@ -1071,13 +1081,26 @@ public:
         if (QueryState->TxCtx->HasOlapTable && QueryState->TxCtx->HasOltpTable && QueryState->TxCtx->HasTableWrite
                 && !QueryState->TxCtx->EnableHtapTx.value_or(false) && !QueryState->IsSplitted()) {
             ReplyQueryError(Ydb::StatusIds::PRECONDITION_FAILED,
-                            "Write transactions between column and row tables are disabled at current time.");
+                            "Write transactions that use both row-oriented and column-oriented tables are disabled at current time.");
             return false;
         }
         if (QueryState->TxCtx->EffectiveIsolationLevel == NKikimrKqp::ISOLATION_LEVEL_SNAPSHOT_RW
             && QueryState->TxCtx->HasOltpTable) {
             ReplyQueryError(Ydb::StatusIds::PRECONDITION_FAILED,
                             "SnapshotRW can only be used with olap tables.");
+            return false;
+        }
+
+        if (QueryState->TxCtx->EffectiveIsolationLevel != NKikimrKqp::ISOLATION_LEVEL_SERIALIZABLE
+                && QueryState->TxCtx->EffectiveIsolationLevel != NKikimrKqp::ISOLATION_LEVEL_SNAPSHOT_RO
+                && QueryState->GetType() != NKikimrKqp::QUERY_TYPE_SQL_SCAN
+                && QueryState->GetType() != NKikimrKqp::QUERY_TYPE_AST_SCAN
+                && QueryState->GetType() != NKikimrKqp::QUERY_TYPE_SQL_GENERIC_SCRIPT
+                && QueryState->TxCtx->HasOlapTable) {
+            ReplyQueryError(Ydb::StatusIds::PRECONDITION_FAILED,
+                            TStringBuilder()
+                                << "Read from column tables is not supported in Online Read-Only or Stale Read-Only transaction modes. "
+                                << "Use Serializable or Snapshot Read-Only mode instead.");
             return false;
         }
 
@@ -1358,7 +1381,7 @@ public:
 
         for (const auto& effect : txCtx.DeferredEffects) {
             request.Transactions.emplace_back(effect.PhysicalTx, effect.Params);
-            STLOG_D("TExecPhysicalRequest, add DeferredEffect to Transaction", 
+            STLOG_D("TExecPhysicalRequest, add DeferredEffect to Transaction",
                 (transactions_size, request.Transactions.size()),
                 (trace_id, TraceId()));
         }
@@ -1376,7 +1399,7 @@ public:
         for (const auto& effect : txCtx.DeferredEffects) {
             request.Transactions.emplace_back(effect.PhysicalTx, effect.Params);
 
-            STLOG_D("TExecPhysicalRequest, add DeferredEffect to Transaction", 
+            STLOG_D("TExecPhysicalRequest, add DeferredEffect to Transaction",
                 (transactions_size, request.Transactions.size()),
                 (trace_id, TraceId()));
         }
@@ -1440,7 +1463,7 @@ public:
 
         auto request = PrepareRequest(tx, literal, QueryState.get());
 
-        STLOG_D("ExecutePhyTx", 
+        STLOG_D("ExecutePhyTx",
             (literal, literal),
             (commit, commit),
             (deferred_effects_size, txCtx.DeferredEffects.Size()),
@@ -1490,7 +1513,7 @@ public:
             for (const auto& effect : txCtx.DeferredEffects) {
                 request.Transactions.emplace_back(effect.PhysicalTx, effect.Params);
 
-                STLOG_D("TExecPhysicalRequest, add DeferredEffect to Transaction", 
+                STLOG_D("TExecPhysicalRequest, add DeferredEffect to Transaction",
                     (transactions_size, request.Transactions.size()),
                     (trace_id, TraceId()));
             }
@@ -1578,8 +1601,10 @@ public:
         const TString requestType = QueryState->GetRequestType();
         const bool temporary = GetTemporaryTableInfo(tx).has_value();
 
-        auto executerActor = CreateKqpSchemeExecuter(tx, QueryState->GetType(), SelfId(), requestType, Settings.Database, userToken, clientAddress,
-            temporary, TempTablesState.SessionId, QueryState->UserRequestContext, KqpTempTablesAgentActor);
+        auto executerActor = CreateKqpSchemeExecuter(
+            tx, QueryState->GetType(), SelfId(), requestType, Settings.Database, userToken, clientAddress,
+            temporary, /* createTmpDir */ temporary && !TempTablesState.NeedCleaning,
+            QueryState->IsCreateTableAs(), TempTablesState.TempDirName, QueryState->UserRequestContext, KqpTempTablesAgentActor);
 
         ExecuterId = RegisterWithSameMailbox(executerActor);
 
@@ -1604,7 +1629,7 @@ public:
         request.TraceId = QueryState ? QueryState->KqpSessionSpan.GetTraceId() : NWilson::TTraceId();
         request.CaFactory_ = CaFactory_;
         request.ResourceManager_ = ResourceManager_;
-        STLOG_D("Sending to Executer", 
+        STLOG_D("Sending to Executer",
             (span_id_size, request.TraceId.GetSpanIdSize()),
             (trace_id, TraceId()));
 
@@ -1633,7 +1658,7 @@ public:
             alloc->SetLimit(writeBufferInitialMemoryLimit);
             alloc->Ref().SetIncreaseMemoryLimitCallback([this, alloc=alloc.get(), writeBufferMemoryLimit](ui64 currentLimit, ui64 required) {
                 if (required < writeBufferMemoryLimit) {
-                    STLOG_D("Increase memory limit", 
+                    STLOG_D("Increase memory limit",
                         (current_limit, currentLimit),
                         (required, required),
                         (trace_id, TraceId()));
@@ -1667,7 +1692,7 @@ public:
             txCtx->ShardIdToTableInfo, txCtx->TxManager, txCtx->BufferActorId);
 
         auto exId = RegisterWithSameMailbox(executerActor);
-        STLOG_D("Created new KQP executer", 
+        STLOG_D("Created new KQP executer",
             (executer_id, exId),
             (is_rollback, isRollback),
             (trace_id, TraceId()));
@@ -1742,7 +1767,7 @@ public:
         auto executerActor = CreateKqpPartitionedExecuter(std::move(settings));
 
         ExecuterId = RegisterWithSameMailbox(executerActor);
-        STLOG_D("Created new KQP partitioned executer", 
+        STLOG_D("Created new KQP partitioned executer",
             (executer_id, ExecuterId),
             (trace_id, TraceId()));
     }
@@ -1847,7 +1872,7 @@ public:
             return;
         }
         if (QueryState->IsCreateTableAs()) {
-            TempTablesState.HasCreateTableAs = true;
+            TempTablesState.NeedCleaning = true;
             QueryState->UpdateTempTablesState(TempTablesState);
             return;
         }
@@ -1856,6 +1881,7 @@ public:
         if (optInfo) {
             auto [isCreate, info] = *optInfo;
             if (isCreate) {
+                TempTablesState.NeedCleaning = true;
                 TempTablesState.TempTables[info.first] = info.second;
             } else {
                 TempTablesState.TempTables.erase(info.first);
@@ -1869,7 +1895,7 @@ public:
 
         auto* response = ev->Record.MutableResponse();
 
-        STLOG_D("TEvTxResponse", 
+        STLOG_D("TEvTxResponse",
             (current_tx, QueryState->CurrentTx),
             (transactions_size, QueryState->PreparedQuery ? QueryState->PreparedQuery->GetPhysicalQuery().TransactionsSize() : 0),
             (status, response->GetStatus()),
@@ -1894,7 +1920,7 @@ public:
         if (response->GetStatus() != Ydb::StatusIds::SUCCESS) {
             const auto executionType = ev->ExecutionType;
 
-            STLOG_D("TEvTxResponse has non-success status", 
+            STLOG_D("TEvTxResponse has non-success status",
                 (current_tx, QueryState->CurrentTx),
                 (execution_type, executionType),
                 (status, response->GetStatus()),
@@ -1987,7 +2013,7 @@ public:
     void HandleExecute(TEvKqp::TEvAbortExecution::TPtr& ev) {
         auto& msg = ev->Get()->Record;
 
-        STLOG_I("Got TEvAbortExecution, send it to Executer", 
+        STLOG_I("Got TEvAbortExecution, send it to Executer",
             (status_code, NYql::NDqProto::StatusIds_StatusCode_Name(msg.GetStatusCode())),
             (executer_id, ExecuterId),
             (trace_id, TraceId()));
@@ -2137,7 +2163,7 @@ public:
 
         if (QueryState->TxCtx) {
             auto txInfo = QueryState->TxCtx->GetInfo();
-            STLOG_I("TxInfo", 
+            STLOG_I("TxInfo",
                 (status, txInfo.Status),
                 (kind, txInfo.Kind),
                 (total_duration, txInfo.TotalDuration.SecondsFloat()*1e3),
@@ -2298,7 +2324,7 @@ public:
         }
 
             resEv->Record.SetYdbStatus(Ydb::StatusIds::SUCCESS);
-            STLOG_D("Create QueryResponse for action with SUCCESS status", 
+            STLOG_D("Create QueryResponse for action with SUCCESS status",
                 (action, QueryState->GetAction()),
                 (trace_id, TraceId()));
 
@@ -2463,13 +2489,13 @@ public:
         );
 
         Send<ESendingType::Tail>(QueryState->Sender, QueryResponse.release(), 0, QueryState->ProxyRequestId);
-        STLOG_D("Sent query response back to proxy", 
+        STLOG_D("Sent query response back to proxy",
             (proxy_request_id, QueryState->ProxyRequestId),
             (proxy_id, QueryState->Sender.ToString()),
             (trace_id, TraceId()));
 
         if (IsFatalError(status)) {
-            STLOG_N("SessionActor destroyed", 
+            STLOG_N("SessionActor destroyed",
             (status, status),
             (trace_id, TraceId()));
             Counters->ReportSessionActorClosedError(Settings.DbCounters);
@@ -2672,7 +2698,7 @@ public:
             }
         }
 
-        STLOG_I("Cleanup start", 
+        STLOG_I("Cleanup start",
             (is_final, isFinal),
             (has_cleanup_ctx, bool{CleanupCtx}),
             (transactions_to_be_aborted_size, CleanupCtx ? CleanupCtx->TransactionsToBeAborted.size() : 0),
@@ -2732,7 +2758,7 @@ public:
         CleanupCtx->IsWaitingForWorkloadServiceCleanup = false;
 
         if (ev->Get()->Status != Ydb::StatusIds::SUCCESS && ev->Get()->Status != Ydb::StatusIds::NOT_FOUND) {
-            STLOG_E("Failed to cleanup workload service", 
+            STLOG_E("Failed to cleanup workload service",
                 (status, ev->Get()->Status),
                 (issues, ev->Get()->Issues.ToOneLineString()),
                 (trace_id, TraceId()));
@@ -2744,7 +2770,7 @@ public:
     }
 
     void EndCleanup(bool isFinal) {
-        STLOG_D("EndCleanup", 
+        STLOG_D("EndCleanup",
             (is_final, isFinal),
             (trace_id, TraceId()));
 
@@ -2758,7 +2784,7 @@ public:
             auto userToken = QueryState ? QueryState->UserToken : TIntrusiveConstPtr<NACLib::TUserToken>();
             Become(&TKqpSessionActor::FinalCleanupState);
 
-            STLOG_D("Cleanup temp tables", 
+            STLOG_D("Cleanup temp tables",
                 (temp_tables_size, TempTablesState.TempTables.size()),
                 (trace_id, TraceId()));
             auto tempTablesManager = CreateKqpTempTablesManager(

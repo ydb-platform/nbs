@@ -1,0 +1,16 @@
+diff a/contrib/ydb/public/api/client/yc_private/compute/inner/disk_service.proto b/contrib/ydb/public/api/client/yc_private/compute/inner/disk_service.proto	(rejected hunks)
+@@ -17,3 +22,14 @@ message CreateTokenRequest {
+ message CreateTokenResponse {
+   string token = 1;
+ }
++
++message GetExportCredentialsRequest {
++  // Compute export task ID passed to Disk Manager in x-task-id.
++  string task_id = 1;
++  string snapshot_id = 2;
++  string image_id = 3;
++}
++
++message GetExportCredentialsResponse {
++  yandex.cloud.priv.compute.v1.ExportS3Credentials credentials = 1;
++}

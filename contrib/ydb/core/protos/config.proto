@@ -42,6 +42,7 @@ import "contrib/ydb/library/actors/protos/interconnect.proto";
 import "yql/essentials/core/file_storage/proto/file_storage.proto";
 import "yql/essentials/providers/common/proto/gateways_config.proto";
 import "contrib/ydb/public/api/protos/annotations/sensitive.proto";
+import "contrib/ydb/core/protos/s3_settings.proto";
 
 package NKikimrConfig;
 option java_package = "ru.yandex.kikimr.proto";
@@ -500,6 +501,8 @@ message TInterconnectConfig {
     optional uint32 RdmaPayloadCopySizeThreshold = 60 [default = 65536]; // 0 disables copying RDMA payload to regular memory
     optional uint32 MaxRdmaRetryBackoffLevel = 61 [default = 8]; // 5s * 2^8 = 1280s, about 21 minutes by default
     optional bool EnableRdmaSendReceive = 69 [default = false];
+    optional string RdmaQpCachePoolName = 71; // Specify name of pool for qp creation/destruction
+    optional uint32 RdmaQpPoolSize = 72 [default = 1024];
     // Prefer the RDMA context whose GID corresponds to this local IP address.
     // Falls back to the local TCP interconnect address when no matching context is found.
     optional string RdmaAddress = 73;
@@ -1171,7 +1174,7 @@ message TQueryServiceConfig {
     optional NYql.TGenericGatewayConfig Generic = 11;
     optional TFinalizeScriptServiceConfig FinalizeScriptServiceConfig = 12;
     optional uint64 ProgressStatsPeriodMs = 14 [default = 0]; // 0 = disabled
-    optional uint32 QueryTimeoutDefaultSeconds = 19 [default = 1800];
+    optional uint32 QueryTimeoutDefaultSeconds = 19 [default = 7200];
     optional bool EnableMatchRecognize = 20 [default = false];
     repeated string AvailableExternalDataSources = 22;                  // Ignored if AllExternalDataSourcesAreAvailable is true
     optional bool AllExternalDataSourcesAreAvailable = 23 [default = true];
@@ -1611,6 +1614,12 @@ message TImmediateControlsConfig {
             MaxValue: 604800, // 1 week
             DefaultValue: 0 }];
 
+        optional uint64 HullCompStorageRatioSkipRank = 51 [(ControlOptions) = {
+            Description: "Skip storage ratio calculation when the maximum LSM rank reaches this value; 0 disables skipping",
+            MinValue: 0,
+            MaxValue: 1000000,
+            DefaultValue: 0 }];
+
         optional uint64 HullCompThrottlerBytesRate = 35 [(ControlOptions) = {
             Description: "Rate bytes in 1 second for requests (sum of write and read) in compaction throttler",
             MinValue: 0,
@@ -1646,6 +1655,55 @@ message TImmediateControlsConfig {
           MinValue: 0,
           MaxValue: 10000,
           DefaultValue: 0 }];
+
+        optional uint64 ReplTotalRequestBytesPerSecond = 57 [(ControlOptions) = {
+            Description: "Node-wide byte rate for requests issued by group replication; 0 disables throttling",
+            MinValue: 0,
+            MaxValue: 1000000000000,
+            DefaultValue: 500000000,
+        }];
+        optional uint64 ReplTotalResponseBytesPerSecond = 58 [(ControlOptions) = {
+            Description: "Node-wide byte rate for responses issued by group replication; 0 disables throttling",
+            MinValue: 0,
+            MaxValue: 1000000000000,
+            DefaultValue: 500000000,
+        }];
+        optional uint64 ReplPDiskReadBytesPerSecondHDD = 59 [(ControlOptions) = {
+            Description: "Group replication read byte rate per HDD PDisk; 0 disables throttling",
+            MinValue: 0,
+            MaxValue: 1000000000000,
+            DefaultValue: 100000000,
+        }];
+        optional uint64 ReplPDiskWriteBytesPerSecondHDD = 60 [(ControlOptions) = {
+            Description: "Group replication write byte rate per HDD PDisk; 0 disables throttling",
+            MinValue: 0,
+            MaxValue: 1000000000000,
+            DefaultValue: 100000000,
+        }];
+        optional uint64 ReplPDiskReadBytesPerSecondSSD = 61 [(ControlOptions) = {
+            Description: "Group replication read byte rate per SSD PDisk; 0 disables throttling",
+            MinValue: 0,
+            MaxValue: 1000000000000,
+            DefaultValue: 200000000,
+        }];
+        optional uint64 ReplPDiskWriteBytesPerSecondSSD = 62 [(ControlOptions) = {
+            Description: "Group replication write byte rate per SSD PDisk; 0 disables throttling",
+            MinValue: 0,
+            MaxValue: 1000000000000,
+            DefaultValue: 200000000,
+        }];
+        optional uint64 ReplPDiskReadBytesPerSecondNVME = 63 [(ControlOptions) = {
+            Description: "Group replication read byte rate per NVMe PDisk; 0 disables throttling",
+            MinValue: 0,
+            MaxValue: 1000000000000,
+            DefaultValue: 300000000,
+        }];
+        optional uint64 ReplPDiskWriteBytesPerSecondNVME = 64 [(ControlOptions) = {
+            Description: "Group replication write byte rate per NVMe PDisk; 0 disables throttling",
+            MinValue: 0,
+            MaxValue: 1000000000000,
+            DefaultValue: 300000000,
+        }];
     }
 
     message TTabletControls {
@@ -2071,8 +2129,12 @@ message THiveConfig {
     optional double DryRunTargetTrackingCPU = 84 [(ParamDescription) = "Target CPU utilization value for testing how autoscaling would work, as a normalized fraction. For example, 0.6 means 60%."]; // percent
     optional uint64 NodeRestartsForPenalty = 85 [default = 3, (ParamDescription) = "Number of restarts in the node restart watch period window after which nodes receive priority reduction."];
     repeated TBootPriority TabletTypeToBootPriority = 87;
+    optional bool LockedTabletsSendMetrics = 89 [default = false]; // if true then hive will process metrics from locked tablets
     optional uint64 MaxDeleteTabletInProgress = 90 [default = 100];
     repeated THiveTabletAllowedMetrics DefaultTabletAllowedMetrics = 92;
+    optional uint64 TabletEventHistorySize = 95 [default = 20, (ParamDescription) = "Number of recent events kept in memory per tablet for debugging, shown on the tablet page in Hive UI. 0 disables per-tablet history, values above 5000 are capped."];
+    optional uint64 NodeEventHistorySize = 96 [default = 50, (ParamDescription) = "Number of recent events kept in memory per node for debugging, shown on the node page in Hive UI. 0 disables per-node history, values above 5000 are capped."];
+    optional ECountersExportMode CountersExportMode = 98 [default = COUNTERS_EXPORT_MODE_BASIC, (ParamDescription) = "Which balancing counters Hive and Locals of its nodes export. Each mode includes the previous ones. Per-node counters produce one counter group per node."];
 }
 
 message THealthCheckConfig {
@@ -2105,7 +2167,7 @@ message TColumnShardConfig {
         }
     }
     optional TTablesStorageLayoutPolicy TablesStorageLayoutPolicy = 1;
-    optional bool DisabledOnSchemeShard = 2 [default = true];
+    optional bool DisabledOnSchemeShard = 2 [default = false];
     optional bool IndexationEnabled = 4 [default = true];
     optional bool CompactionEnabled = 5 [default = true];
     optional bool TTLEnabled = 6 [default = true];
@@ -2143,8 +2205,8 @@ message TColumnShardConfig {
     optional uint32 LagForCompactionBeforeTieringsMs = 22 [default = 3600000];
     optional uint32 OptimizerFreshnessCheckDurationMs = 23 [default = 300000];
     optional uint32 SmallPortionDetectSizeLimit = 24 [default = 1048576];  // 1 << 20
-    optional bool ColumnChunksV0Usage = 25 [default = true];
-    optional bool ColumnChunksV1Usage = 26 [default = true];
+    optional bool ColumnChunksV0Usage = 25 [default = false];
+    optional bool ColumnChunksV1Usage = 26 [default = false];
     optional uint64 MemoryLimitScanPortion = 27 [default = 100000000];
     optional string ReaderClassName = 28;
     optional bool AllowNullableColumnsInPK = 29 [default = false];
@@ -2161,7 +2223,7 @@ message TColumnShardConfig {
     optional EJsonDoubleOutOfRangeHandlingPolicy DoubleOutOfRangeHandling = 40 [default = REJECT];
     optional bool PortionMetaV0Usage = 41 [default = true];
     optional uint32 PeriodicWakeupActivationPeriodMs = 42 [default = 60000];
-    optional bool GenerateInternalPathId = 43 [default = false]; //Be aware! IRREVERSIBLE(if set, can not be unset for a dababase)
+    optional bool GenerateInternalPathId = 43 [default = true]; //Be aware! IRREVERSIBLE(if set, can not be unset for a dababase)
     optional bool AllowExtraSymbolsForColumnTableColumns = 45 [default = false];
     optional bool DeduplicationEnabled = 46 [default = true];
     optional bool BulkUpsertRequireAllColumns = 47 [default = true];
@@ -2171,6 +2233,7 @@ message TColumnShardConfig {
     optional uint64 BadPortionSizeLimit = 51 [default = 524288];
     optional uint64 BadPortionsLimit = 52;
     optional bool CombineChunksInResult = 54 [default = true];
+    optional NKikimrSchemeOp.TS3Settings S3Client = 58;
 }
 
 message TSchemeShardConfig {
@@ -2500,6 +2563,7 @@ message TKafkaProxyConfig {
     optional bool AutoCreateTopicsEnable = 13 [default = false];
     optional uint32 TopicCreationDefaultPartitions = 14 [default = 1];
     optional bool AutoCreateConsumersEnable = 15 [default = true];
+    optional string PublicHost = 16;
 }
 
 message TAwsCompatibilityConfig {

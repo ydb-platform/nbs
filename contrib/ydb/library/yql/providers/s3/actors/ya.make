@@ -29,11 +29,9 @@ PEERDIR(
     contrib/ydb/core/base
     contrib/ydb/core/fq/libs/events
     contrib/ydb/library/yql/dq/actors/compute
-    yql/essentials/minikql/computation
     contrib/ydb/library/yql/providers/common/arrow
     contrib/ydb/library/yql/providers/common/arrow/interface
     contrib/ydb/library/yql/providers/common/http_gateway
-    yql/essentials/providers/common/schema/mkql
     contrib/ydb/library/yql/providers/common/token_accessor/client
     contrib/ydb/library/yql/providers/generic/pushdown
     contrib/ydb/library/yql/providers/s3/actors_factory
@@ -44,9 +42,12 @@ PEERDIR(
     contrib/ydb/library/yql/providers/s3/object_listers
     contrib/ydb/library/yql/providers/s3/proto
     contrib/ydb/library/yql/providers/s3/range_helpers
+    contrib/ydb/library/yql/udfs/common/clickhouse/client
+    yql/essentials/minikql
+    yql/essentials/minikql/computation
+    yql/essentials/providers/common/schema/mkql
     yql/essentials/public/issue
     yql/essentials/public/types
-    contrib/ydb/library/yql/udfs/common/clickhouse/client
     yql/essentials/utils
 )
 
