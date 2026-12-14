@@ -1,6 +1,9 @@
 #include "part_actor.h"
 
 #include <cloud/blockstore/libs/storage/core/proto_helpers.h>
+#include <cloud/blockstore/libs/storage/partition_common/model/fresh_blob.h>
+
+#include <algorithm>
 
 namespace NCloud::NBlockStore::NStorage::NPartition {
 
@@ -25,7 +28,7 @@ void TPartitionActor::HandleProcessWriteQueue(
 {
     Y_UNUSED(ev);
 
-    const size_t totalWeight = State->AccessWriteBuffer().GetWeight();
+    size_t totalWeight = State->AccessWriteBuffer().GetWeight();
     if (!totalWeight) {
         return;
     }
@@ -33,8 +36,36 @@ void TPartitionActor::HandleProcessWriteQueue(
     auto guard = State->AccessWriteBuffer().Flush();
     auto& requests = guard.Get();
 
-    // building mixed blob requests
     const auto mediaKind = PartitionConfig.GetStorageMediaKind();
+    const auto zeroBlobThreshold = GetWriteBlobThreshold(*Config, mediaKind);
+    auto* zerosBegin = std::stable_partition(
+        requests.begin(),
+        requests.end(),
+        [](const auto& request) { return bool(request.Data.Handler); });
+    if (zerosBegin != requests.end()) {
+        auto* zeroBatchStart = zerosBegin;
+        TZeroFreshBlocksBlobSizeEstimator sizeEstimator;
+        for (auto* it = zerosBegin; it != requests.end(); ++it) {
+            totalWeight -= it->Weight;
+            sizeEstimator.AddBlockRange(it->Data.Range);
+            // Reserve the timestamp that ZeroFreshBlocks assigns later.
+            if (it != zeroBatchStart &&
+                sizeEstimator.GetSize(TInstant::Max()) >= zeroBlobThreshold)
+            {
+                ZeroFreshBlocks(ctx, MakeArrayRef(zeroBatchStart, it));
+                zeroBatchStart = it;
+                sizeEstimator = {};
+                sizeEstimator.AddBlockRange(it->Data.Range);
+            }
+        }
+        ZeroFreshBlocks(ctx, MakeArrayRef(zeroBatchStart, requests.end()));
+        requests.erase(zerosBegin, requests.end());
+    }
+    if (requests.empty()) {
+        return;
+    }
+
+    // building mixed blob requests
     const ui32 writeMixedBlobThreshold =
         GetWriteMixedBlobThreshold(*Config, mediaKind);
     ui32 writeBlobThreshold = GetWriteBlobThreshold(*Config, mediaKind);

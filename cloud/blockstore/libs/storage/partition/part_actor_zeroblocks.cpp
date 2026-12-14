@@ -236,7 +236,7 @@ void TPartitionActor::HandleZeroBlocks(
 {
     auto* msg = ev->Get();
 
-    auto requestInfo = CreateRequestInfo(
+    auto requestInfo = CreateRequestInfo<TEvService::TZeroBlocksMethod>(
         ev->Sender,
         ev->Cookie,
         msg->CallContext);
@@ -282,6 +282,22 @@ void TPartitionActor::HandleZeroBlocks(
         requestSize);
 
     if (!IsFreshBlocksWriterEnabled() && isFreshRequest) {
+        SharedState->WriteAndZeroRequestsInProgress.fetch_add(1);
+
+        if (Config->GetZeroRequestBatchingEnabled() &&
+            Config->GetFreshChannelZeroRequestsEnabled() &&
+            State->GetFreshChannelCount() > 0)
+        {
+            EnqueueProcessWriteQueueIfNeeded(ctx);
+            State->AccessWriteBuffer().Put(
+                {writeRange.Size(),
+                 {std::move(requestInfo),
+                  ConvertRangeSafe(writeRange),
+                  {},
+                  false}});
+            return;
+        }
+
         // small writes will be accumulated in FreshBlocks table
         ZeroFreshBlocks(
             ctx,
@@ -399,7 +415,12 @@ void TPartitionActor::HandleZeroBlocksCompletedImpl(
     UpdateCPUUsageStat(ctx.Now(), opCompleted.ExecCycles);
 
     ui64 time = CyclesToDurationSafe(opCompleted.TotalCycles).MicroSeconds();
-    PartCounters->RequestCounters.ZeroBlocks.AddRequest(time, requestBytes);
+    const auto requestCount =
+        opCompleted.Stats.GetUserWriteCounters().GetRequestsCount();
+    PartCounters->RequestCounters.ZeroBlocks.AddRequest(
+        time,
+        requestBytes,
+        requestCount);
 
     if (freshBlocksRequest) {
         SharedState->FinishFreshWrite(ctx, commitId, blocksCount, HasError(error));
@@ -409,8 +430,9 @@ void TPartitionActor::HandleZeroBlocksCompletedImpl(
 
     Actors.Erase(sender);
 
-    Y_DEBUG_ABORT_UNLESS(SharedState->WriteAndZeroRequestsInProgress.load() > 0);
-    SharedState->WriteAndZeroRequestsInProgress.fetch_sub(1);
+    Y_DEBUG_ABORT_UNLESS(
+        SharedState->WriteAndZeroRequestsInProgress.load() >= requestCount);
+    SharedState->WriteAndZeroRequestsInProgress.fetch_sub(requestCount);
 
     SharedState->AccessDrainActorCompanion()->ProcessDrainRequests(ctx);
     ProcessCommitQueue(ctx);
