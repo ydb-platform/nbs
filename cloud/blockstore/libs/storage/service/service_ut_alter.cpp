@@ -9,8 +9,11 @@
 #include <cloud/blockstore/libs/storage/core/config.h>
 #include <cloud/blockstore/libs/storage/model/volume_label.h>
 #include <cloud/blockstore/libs/storage/testlib/test_runtime.h>
+#include <cloud/blockstore/private/api/protos/volume.pb.h>
 
 #include <util/generic/size_literals.h>
+
+#include <google/protobuf/util/json_util.h>
 
 namespace NCloud::NBlockStore::NStorage {
 
@@ -1127,11 +1130,13 @@ Y_UNIT_TEST_SUITE(TServiceAlterTest)
                 return TTestActorRuntime::DefaultObserverFunc(event);
             });
 
+        // blockstore-client and the Python SDK send empty profile and flags.
         auto createResizeRequest = [&](ui64 blocksCount)
         {
             auto request =
                 service.CreateResizeVolumeRequest(DefaultDiskId, blocksCount);
-            request->Record.ClearPerformanceProfile();
+            request->Record.MutablePerformanceProfile();
+            request->Record.MutableFlags();
             return request;
         };
 
@@ -1145,22 +1150,8 @@ Y_UNIT_TEST_SUITE(TServiceAlterTest)
             UNIT_ASSERT(!alterVolumeConfig);
 
             request = createResizeRequest(blocksCount);
-            request->Record.MutablePerformanceProfile();
-            service.SendRequest(MakeStorageServiceId(), std::move(request));
-            response = service.RecvResizeVolumeResponse();
-            UNIT_ASSERT_VALUES_EQUAL(E_NOT_IMPLEMENTED, response->GetStatus());
-            UNIT_ASSERT(!alterVolumeConfig);
-
-            request = createResizeRequest(blocksCount);
             request->Record.MutableFlags()->SetNoSeparateMixedChannelAllocation(
                 true /* noSeparateMixedChannelAllocation */);
-            service.SendRequest(MakeStorageServiceId(), std::move(request));
-            response = service.RecvResizeVolumeResponse();
-            UNIT_ASSERT_VALUES_EQUAL(E_NOT_IMPLEMENTED, response->GetStatus());
-            UNIT_ASSERT(!alterVolumeConfig);
-
-            request = createResizeRequest(blocksCount);
-            request->Record.MutableFlags();
             service.SendRequest(MakeStorageServiceId(), std::move(request));
             response = service.RecvResizeVolumeResponse();
             UNIT_ASSERT_VALUES_EQUAL(E_NOT_IMPLEMENTED, response->GetStatus());
@@ -1170,6 +1161,19 @@ Y_UNIT_TEST_SUITE(TServiceAlterTest)
         // Unsupported options are rejected before the same-size shortcut.
         checkUnsupportedResizeOptions(DefaultBlocksCount);
         checkUnsupportedResizeOptions(DefaultBlocksCount * 2);
+
+        {
+            NPrivateProto::TSetupChannelsRequest request;
+            request.SetDiskId(DefaultDiskId);
+
+            TString buf;
+            google::protobuf::util::MessageToJsonString(request, &buf);
+
+            service.SendExecuteActionRequest("setupchannels", buf);
+            auto response = service.RecvExecuteActionResponse();
+            UNIT_ASSERT_VALUES_EQUAL(E_NOT_IMPLEMENTED, response->GetStatus());
+            UNIT_ASSERT(!alterVolumeConfig);
+        }
 
         service.SendRequest(
             MakeStorageServiceId(),
@@ -1255,11 +1259,7 @@ Y_UNIT_TEST_SUITE(TServiceAlterTest)
                 return TTestActorRuntime::DefaultObserverFunc(event);
             });
 
-        auto request = service.CreateResizeVolumeRequest(
-            DefaultDiskId,
-            DefaultBlocksCount * 2);
-        request->Record.ClearPerformanceProfile();
-        service.SendRequest(MakeStorageServiceId(), std::move(request));
+        service.SendResizeVolumeRequest(DefaultDiskId, DefaultBlocksCount * 2);
         auto response = service.RecvResizeVolumeResponse();
         UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, response->GetStatus());
 

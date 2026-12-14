@@ -32,7 +32,8 @@ private:
 
     const TStorageConfigPtr Config;
 
-    const NProto::TResizeVolumeRequest ResizeRequest;
+    const NProto::TResizeVolumeRequestFlags Flags;
+    const NProto::TVolumePerformanceProfile PerformanceProfile;
     NKikimrBlockStore::TVolumeConfig VolumeConfig;
     NProto::TError Error;
 
@@ -176,7 +177,8 @@ TAlterVolumeActor::TAlterVolumeActor(
     : Sender(sender)
     , Cookie(cookie)
     , Config(std::move(config))
-    , ResizeRequest(request)
+    , Flags(request.GetFlags())
+    , PerformanceProfile(request.GetPerformanceProfile())
     , NewBlocksCount(request.GetBlocksCount())
     , DiskId(request.GetDiskId())
     , ConfigVersion(request.GetConfigVersion())
@@ -253,14 +255,15 @@ NProto::TError TAlterVolumeActor::ValidateSsdDirectMirror3Of5GroupVolumeResize(
             "volumes");
     }
 
-    if (ResizeRequest.HasPerformanceProfile()) {
+    // blockstore-client and the Python SDK always send these messages empty.
+    if (PerformanceProfile.ByteSizeLong() != 0) {
         return MakeError(
             E_NOT_IMPLEMENTED,
             "PerformanceProfile is not supported for "
             "ssd-direct-mirror3of5-group volumes");
     }
 
-    if (ResizeRequest.HasFlags()) {
+    if (Flags.ByteSizeLong() != 0) {
         return MakeError(
             E_NOT_IMPLEMENTED,
             "Resize flags are not supported for ssd-direct-mirror3of5-group "
@@ -493,8 +496,8 @@ void TAlterVolumeActor::HandleDescribeVolumeResponse(
             ResizeVolume(
                 *Config,
                 volumeParams,
-                ResizeRequest.GetFlags(),
-                ResizeRequest.GetPerformanceProfile(),
+                Flags,
+                PerformanceProfile,
                 VolumeConfig);
 
             volumeConfigChanged =

@@ -459,6 +459,7 @@ void TCreateVolumeActor::HandleCreateVolumeResponse(
         "Sending WaitReady request to volume %s",
         Request.GetDiskId().Quote().c_str());
 
+    // TODO: NBS-7763 WaitReady does not wait for direct volume partitions.
     auto request = std::make_unique<TEvVolume::TEvWaitReadyRequest>();
     request->Record.SetDiskId(Request.GetDiskId());
 
