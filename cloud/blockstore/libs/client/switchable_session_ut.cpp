@@ -242,7 +242,8 @@ TTestSession CreateTestSession(
         logging,
         ISessionSwitcherWeakPtr(),
         diskId,
-        client);
+        client,
+        {});   // cellId
 
     auto durable = CreateDurableClient(
         config,

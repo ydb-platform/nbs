@@ -1,6 +1,7 @@
 #include "session_manager.h"
 
 #include <cloud/blockstore/libs/cells/iface/cell_manager.h>
+#include <cloud/blockstore/libs/cells/iface/config.h>
 #include <cloud/blockstore/libs/cells/iface/serving_host_observer.h>
 #include <cloud/blockstore/libs/client/client.h>
 #include <cloud/blockstore/libs/client/config.h>
@@ -70,6 +71,7 @@ private:
 
     std::weak_ptr<TSessionSwitchingGuard> SwitchingGuard;
     TString SessionId;
+    TString RedirectCellId;
 
 public:
     TEndpoint(
@@ -95,7 +97,10 @@ public:
         , CellId(std::move(cellId))
     {}
 
-    NProto::TError Start(TCallContextPtr callContext, NProto::THeaders headers)
+    NProto::TMountVolumeResponse Start(
+        TCallContextPtr callContext,
+        NProto::THeaders headers,
+        const TString& redirectCellId)
     {
         DataClient->Start();
 
@@ -107,9 +112,10 @@ public:
             DataClient->Stop();
         } else {
             SessionId = response.GetSessionId();
+            RedirectCellId = redirectCellId;
         }
 
-        return response.GetError();
+        return response;
     }
 
     NProto::TError Stop(TCallContextPtr callContext, NProto::THeaders headers)
@@ -169,6 +175,17 @@ public:
         return ThrottlerProvider->GetPerformanceProfile(ClientId);
     }
 
+    // Only an explicit redirect pins future metadata requests to a cell.
+    const TString& GetRedirectCellId() const
+    {
+        return RedirectCellId;
+    }
+
+    const NProto::THeaders& GetMountHeaders() const
+    {
+        return StartRequest.GetHeaders();
+    }
+
     NProto::TStartEndpointRequest GetStartRequest() const
     {
         return StartRequest;
@@ -203,6 +220,12 @@ public:
 };
 
 using TEndpointPtr = std::shared_ptr<TEndpoint>;
+
+struct TMountedEndpoint
+{
+    TEndpointPtr Endpoint;
+    NProto::TVolume Description;
+};
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -529,13 +552,22 @@ public:
 
     // implementation ISessionSwitcher
     void SwitchSession(
-        const TString& diskId,
-        const TString& newDiskId) override;
+        const TSessionLocation& source,
+        const TSessionLocation& target) override;
 
 private:
     TSessionOrError CreateSessionImpl(
         TCallContextPtr callContext,
         NProto::TStartEndpointRequest request);
+
+    // Directed lookups need the actual cell name even for local storage.
+    TString ResolveCellId(const TString& cellId) const;
+
+    // Follow Describe and Mount redirects before publishing a session.
+    TResultOrError<TMountedEndpoint> MountEndpoint(
+        TCallContextPtr callContext,
+        NProto::TStartEndpointRequest request,
+        TSessionLocation redirect);
 
     NProto::TError RemoveSessionImpl(
         TCallContextPtr callContext,
@@ -558,7 +590,8 @@ private:
     NProto::TDescribeVolumeResponse DescribeVolume(
         TCallContextPtr callContext,
         const TString& diskId,
-        const NProto::THeaders& headers);
+        const NProto::THeaders& headers,
+        const TString& targetCellId);
 
     TResultOrError<TEndpointPtr> CreateEndpoint(
         const NProto::TStartEndpointRequest& request,
@@ -587,8 +620,8 @@ private:
     void SwitchSessionForEndpoint(
         const TString& socketPath,
         TEndpointPtr endpoint,
-        const TString& diskId,
-        const TString& newDiskId);
+        const TSessionLocation& target);
+
     void StopEndpoint(TCallContextPtr callContext, TEndpointPtr oldEndpoint);
     void StopEndpointImpl(
         TCallContextPtr callContext,
@@ -613,57 +646,139 @@ TSessionManager::TSessionOrError TSessionManager::CreateSessionImpl(
     TCallContextPtr callContext,
     NProto::TStartEndpointRequest request)
 {
-    auto describeResponse = DescribeVolume(
-        callContext,
-        request.GetDiskId(),
-        request.GetHeaders());
-    if (HasError(describeResponse)) {
-        return TErrorResponse(describeResponse.GetError());
-    }
-    const auto& volume = describeResponse.GetVolume();
-    const auto& cellId = describeResponse.GetCellId();
-
-    if (volume.GetDiskId() != request.GetDiskId()) {
-        // The original volume no longer exists. Use principal volume instead.
-        request.SetDiskId(volume.GetDiskId());
-    } else if (volume.GetPrincipalDiskId()) {
-        // The original volume has lost leadership. Use principal volume instead.
-        request.SetDiskId(volume.GetPrincipalDiskId());
-        return CreateSessionImpl(std::move(callContext), std::move(request));
-    }
-
-    auto result = CreateEndpoint(request, volume, cellId);
-    if (HasError(result)) {
-        return TErrorResponse(result.GetError());
-    }
-    const auto& endpoint = result.GetResult();
-
-    auto error = endpoint->Start(std::move(callContext), request.GetHeaders());
+    const auto socketPath = request.GetUnixSocketPath();
+    auto [mounted, error] = MountEndpoint(
+        std::move(callContext),
+        std::move(request),
+        {});   // initial discovery
     if (HasError(error)) {
         return TErrorResponse(error);
     }
 
+    auto session = mounted.Endpoint->GetSession();
     with_lock (EndpointLock) {
-        auto [it, inserted] = Endpoints.emplace(
-            request.GetUnixSocketPath(),
-            endpoint);
-        STORAGE_VERIFY(
-            inserted,
-            TWellKnownEntityTypes::ENDPOINT,
-            request.GetUnixSocketPath());
+        const auto [it, inserted] =
+            Endpoints.emplace(socketPath, std::move(mounted.Endpoint));
+        STORAGE_VERIFY(inserted, TWellKnownEntityTypes::ENDPOINT, socketPath);
     }
 
-    return TSessionInfo {
-        .Volume = volume,
-        .Session = endpoint->GetSession()
-    };
+    return TSessionInfo{
+        .Volume = std::move(mounted.Description),
+        .Session = std::move(session)};
+}
+
+TString TSessionManager::ResolveCellId(const TString& cellId) const
+{
+    if (!cellId && CellManager->Config &&
+        CellManager->Config->GetCellsEnabled())
+    {
+        return CellManager->Config->GetCellId();
+    }
+    return cellId;
+}
+
+TResultOrError<TMountedEndpoint> TSessionManager::MountEndpoint(
+    TCallContextPtr callContext,
+    NProto::TStartEndpointRequest request,
+    TSessionLocation redirect)
+{
+    // Bound redirect chains if two stale volumes point at each other.
+    constexpr ui32 MaxMountAttempts = 8;
+    for (ui32 attempt = 0; attempt < MaxMountAttempts; ++attempt) {
+        // Incoming headers describe the caller. Only a principal returned
+        // by NBS selects a destination, independently of exact name matching.
+        if (redirect.DiskId) {
+            request.SetDiskId(redirect.DiskId);
+            request.MutableHeaders()->SetExactDiskIdMatch(true);
+            redirect.CellId = ResolveCellId(redirect.CellId);
+        }
+
+        auto describe = DescribeVolume(
+            callContext,
+            request.GetDiskId(),
+            request.GetHeaders(),
+            redirect.CellId);
+        if (HasError(describe)) {
+            return describe.GetError();
+        }
+
+        const auto& volume = describe.GetVolume();
+        const auto& cellId = describe.GetCellId();
+        if (request.GetHeaders().GetExactDiskIdMatch() &&
+            volume.GetDiskId() != request.GetDiskId())
+        {
+            return MakeError(
+                E_REJECTED,
+                TStringBuilder() << "Expected physical disk "
+                                 << request.GetDiskId().Quote() << ", got "
+                                 << volume.GetDiskId().Quote());
+        }
+
+        // An empty principal cell means the cell that answered this request.
+        auto redirectTo = [&](const NProto::TVolume& info)
+        {
+            const auto& nextCell = info.GetPrincipalCellId();
+            redirect = {
+                .DiskId = info.GetPrincipalDiskId(),
+                .CellId = nextCell ? nextCell : cellId};
+        };
+
+        if (volume.GetPrincipalDiskId()) {
+            redirectTo(volume);
+            continue;
+        }
+
+        // Initial discovery may return the physical copy of a logical disk.
+        request.SetDiskId(volume.GetDiskId());
+        auto [endpoint, error] = CreateEndpoint(request, volume, cellId);
+        if (HasError(error)) {
+            return error;
+        }
+
+        auto mount = endpoint->Start(
+            callContext,
+            request.GetHeaders(),
+            redirect.CellId);
+        if (HasError(mount)) {
+            return mount.GetError();
+        }
+        if (!mount.GetVolume().GetPrincipalDiskId()) {
+            return TMountedEndpoint{
+                .Endpoint = std::move(endpoint),
+                .Description = std::move(*describe.MutableVolume())};
+        }
+
+        // A handover between Describe and Mount invalidates this session.
+        auto stopError = endpoint->Stop(callContext, request.GetHeaders());
+        if (HasError(stopError)) {
+            return stopError;
+        }
+        redirectTo(mount.GetVolume());
+    }
+
+    return MakeError(
+        E_REJECTED,
+        TStringBuilder() << "Too many principal redirects for "
+                         << request.GetDiskId().Quote());
 }
 
 NProto::TDescribeVolumeResponse TSessionManager::DescribeVolume(
     TCallContextPtr callContext,
     const TString& diskId,
-    const NProto::THeaders& headers)
+    const NProto::THeaders& headers,
+    const TString& targetCellId)
 {
+    if (targetCellId) {
+        NProto::TDescribeVolumeRequest request;
+        request.SetDiskId(diskId);
+        *request.MutableHeaders() = headers;
+        auto future = CellManager->DescribeVolumeInCell(
+            std::move(callContext),
+            targetCellId,
+            std::move(request));
+        return Executor->WaitFor(future);
+    }
+
     auto cellDescribeFuture = CellManager->DescribeVolume(
         std::move(callContext),
         diskId,
@@ -806,18 +921,34 @@ TSessionManager::TSessionOrError TSessionManager::GetSessionImpl(
         endpoint = it->second;
     }
 
+    // Query the address selected at mount, even with empty caller headers.
+    auto lookup = headers;
+    const auto& route = endpoint->GetMountHeaders();
+    if (route.GetExactDiskIdMatch()) {
+        lookup.SetExactDiskIdMatch(true);
+    }
     auto describeResponse = DescribeVolume(
         std::move(callContext),
         endpoint->GetDiskId(),
-        headers);
+        lookup,
+        endpoint->GetRedirectCellId());
     if (HasError(describeResponse)) {
         return TErrorResponse(describeResponse.GetError());
     }
 
-    return TSessionInfo {
-        .Volume = describeResponse.GetVolume(),
-        .Session = endpoint->GetSession()
-    };
+    // A concurrent switch moves the session out of the old endpoint.
+    // Always return metadata and a session from the same mount.
+    ISessionPtr session;
+    with_lock (EndpointLock) {
+        auto it = Endpoints.find(socketPath);
+        if (it == Endpoints.end() || it->second != endpoint) {
+            return TErrorResponse(E_REJECTED, "Endpoint changed during lookup");
+        }
+        session = endpoint->GetSession();
+    }
+    return TSessionInfo{
+        .Volume = std::move(*describeResponse.MutableVolume()),
+        .Session = std::move(session)};
 }
 
 TResultOrError<NProto::TClientPerformanceProfile> TSessionManager::GetProfile(
@@ -841,49 +972,39 @@ TResultOrError<NProto::TClientPerformanceProfile> TSessionManager::GetProfile(
 }
 
 void TSessionManager::SwitchSession(
-    const TString& diskId,
-    const TString& newDiskId)
+    const TSessionLocation& source,
+    const TSessionLocation& target)
 {
-    bool endpointFound = false;
     with_lock (EndpointLock) {
         for (const auto& [socketPath, endpoint]: Endpoints) {
-            if (endpoint->GetDiskId() != diskId) {
+            // Different cells may serve independent disks with the same id.
+            if (endpoint->GetDiskId() != source.DiskId ||
+                endpoint->GetCellId() != source.CellId)
+            {
                 continue;
             }
-            endpointFound = true;
 
-            auto switchingGuard = endpoint->AcquireSwitchingGuard();
-            if (!switchingGuard) {
-                STORAGE_INFO(
-                    "Session swithing in progress: " << diskId.Quote() << " -> "
-                                                     << newDiskId.Quote());
+            auto guard = endpoint->AcquireSwitchingGuard();
+            if (!guard) {
                 continue;
             }
 
             Executor->Execute(
                 [socketPath = socketPath,
                  endpoint = endpoint,
-                 switchingGuard = std::move(switchingGuard),
-                 diskId = diskId,
-                 newDiskId = newDiskId,
+                 guard = std::move(guard),
+                 target,
                  weakSelf = weak_from_this()]() mutable
                 {
                     if (auto self = weakSelf.lock()) {
                         self->SwitchSessionForEndpoint(
                             socketPath,
                             std::move(endpoint),
-                            diskId,
-                            newDiskId);
+                            target);
                     }
-                    switchingGuard.reset();
+                    guard.reset();
                 });
         }
-    }
-
-    if (!endpointFound) {
-        STORAGE_WARN(
-            "Session for " << diskId.Quote() << " not found. Can't switch to "
-                           << newDiskId.Quote());
     }
 }
 
@@ -958,7 +1079,8 @@ TResultOrError<TEndpointPtr> TSessionManager::CreateEndpoint(
         Logging,
         weak_from_this(),
         volume.GetDiskId(),
-        std::move(client));
+        std::move(client),
+        cellId);
     client = switchableClient;
 
     if (Options.TemporaryServer) {
@@ -1120,90 +1242,64 @@ TSessionConfig TSessionManager::CreateSessionConfig(
     config.IpcType = request.GetIpcType();
     config.ClientVersionInfo = request.GetClientVersionInfo();
     config.MountSeqNumber = request.GetMountSeqNumber();
+    // A replacement session stays bound to the named physical volume on
+    // remount, even when the caller provides no routing headers.
+    config.ExactDiskIdMatch = request.GetHeaders().GetExactDiskIdMatch();
     return config;
 }
 
 void TSessionManager::SwitchSessionForEndpoint(
     const TString& socketPath,
     TEndpointPtr endpoint,
-    const TString& diskId,
-    const TString& newDiskId)
+    const TSessionLocation& target)
 {
     STORAGE_INFO(
-        "Start session switching: " << diskId.Quote() << " -> "
-                                    << newDiskId.Quote());
+        "Switching endpoint " << socketPath.Quote() << " from "
+                              << endpoint->GetCellId() << "/"
+                              << endpoint->GetDiskId() << " to "
+                              << target.CellId << "/" << target.DiskId);
 
     auto callContext = MakeIntrusive<TCallContext>(CreateRequestId());
-
-    // Prepare request for new endpoint
-    auto newStartRequest = endpoint->GetStartRequest();
-    newStartRequest.SetDiskId(newDiskId);
-
-    // Describe new disk
-    auto describeResponse =
-        DescribeVolume(callContext, newDiskId, newStartRequest.GetHeaders());
-    if (HasError(describeResponse)) {
-        STORAGE_WARN(
-            "Describe volume " << newDiskId.Quote() << " failed: "
-                               << describeResponse.GetError().GetMessage());
-        return;
-    }
-
-    // Start new endpoint
-    auto result = CreateEndpoint(
-        newStartRequest,
-        describeResponse.GetVolume(),
-        describeResponse.GetCellId());
-
-    if (HasError(result)) {
-        STORAGE_WARN(
-            "Can't create new Session for " << newDiskId.Quote() << " "
-                                            << FormatError(result.GetError()));
-        return;
-    }
-
-    auto newEndpoint = std::move(result.ExtractResult());
-    auto error = newEndpoint->Start(
-        callContext,
-        newEndpoint->GetStartRequest().GetHeaders());
-
+    auto request = endpoint->GetStartRequest();
+    auto [mounted, error] =
+        MountEndpoint(callContext, std::move(request), target);
     if (HasError(error)) {
         STORAGE_WARN(
-            "Can't start new endpoint for " << newEndpoint->GetDiskId().Quote()
-                                            << " " << FormatError(error));
+            "Cannot switch endpoint " << socketPath.Quote() << ": "
+                                      << FormatError(error));
         return;
     }
 
-    // Switch to new endpoint
+    // A concurrent Stop or Start can reuse the same socket while Mount waits.
+    auto& replacement = mounted.Endpoint;
+    TFuture<void> switched;
     with_lock (EndpointLock) {
-        if (!Endpoints.contains(socketPath)) {
-            STORAGE_WARN("Endpoint " << socketPath.Quote() << " not found");
-            return;
+        auto it = Endpoints.find(socketPath);
+        if (it != Endpoints.end() && it->second == endpoint) {
+            it->second = replacement;
+            switched = replacement->SwitchSession(*endpoint);
         }
-
-        if (Endpoints[socketPath] != endpoint) {
-            STORAGE_WARN(
-                "Endpoint on " << socketPath.Quote()
-                               << " is not the same as before");
-            return;
-        }
-
-        Endpoints[socketPath] = newEndpoint;
-        auto future = newEndpoint->SwitchSession(*endpoint);
-        future.Subscribe(
-            [callContext = std::move(callContext),
-             oldEndpoint = std::move(endpoint),
-             weakSelf = weak_from_this()](const TFuture<void>& future) mutable
-            {
-                Y_UNUSED(future);
-                // Stop old endpoint when switch finished
-                if (auto self = weakSelf.lock()) {
-                    self->StopEndpoint(
-                        std::move(callContext),
-                        std::move(oldEndpoint));
-                }
-            });
     }
+    if (!switched.Initialized()) {
+        replacement->Stop(
+            callContext,
+            replacement->GetMountHeaders());
+        STORAGE_WARN("Endpoint changed during switching: " << socketPath);
+        return;
+    }
+
+    // A ready future may run the callback inline. Subscribe outside the lock.
+    switched.Subscribe(
+        [callContext = std::move(callContext),
+         oldEndpoint = std::move(endpoint),
+         weakSelf = weak_from_this()](const TFuture<void>&) mutable
+        {
+            if (auto self = weakSelf.lock()) {
+                self->StopEndpoint(
+                    std::move(callContext),
+                    std::move(oldEndpoint));
+            }
+        });
 
     ThrottlerProvider->Clean();
 }
@@ -1229,7 +1325,7 @@ void TSessionManager::StopEndpointImpl(
 {
     auto error = oldEndpoint->Stop(
         std::move(callContext),
-        oldEndpoint->GetStartRequest().GetHeaders());
+        oldEndpoint->GetMountHeaders());
 
     if (HasError(error)) {
         STORAGE_WARN(

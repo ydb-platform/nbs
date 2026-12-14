@@ -47,6 +47,15 @@ struct TCellManagerStub: public ICellManager
             std::move(req));
     }
 
+    [[nodiscard]] TDescribeVolumeFuture DescribeVolumeInCell(
+        TCallContextPtr,
+        const TString&,
+        NProto::TDescribeVolumeRequest) override
+    {
+        return NThreading::MakeFuture<NProto::TDescribeVolumeResponse>(
+            TErrorResponse(E_NOT_IMPLEMENTED, "Cell routing is disabled"));
+    }
+
     [[nodiscard]] std::shared_ptr<TCellInboundActivity>
         GetInboundActivity() override
     {

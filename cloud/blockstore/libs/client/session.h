@@ -62,6 +62,7 @@ struct TSessionConfig
     ui64 MountSeqNumber = 0;
 
     NProto::TEncryptionSpec EncryptionSpec;
+    bool ExactDiskIdMatch = false;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

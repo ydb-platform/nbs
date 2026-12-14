@@ -41,10 +41,17 @@ struct TTestSessionSwitcher
     TString DiskId;
     TString NewDiskId;
 
-    void SwitchSession(const TString& diskId, const TString& newDiskId) override
+    TString CellId;
+    TString NewCellId;
+
+    void SwitchSession(
+        const TSessionLocation& source,
+        const TSessionLocation& target) override
     {
-        DiskId = diskId;
-        NewDiskId = newDiskId;
+        DiskId = source.DiskId;
+        NewDiskId = target.DiskId;
+        CellId = source.CellId;
+        NewCellId = target.CellId;
     }
 };
 
@@ -223,7 +230,8 @@ Y_UNIT_TEST_SUITE(TSwitchableClientTest)
             CreateLoggingService("console"),
             sessionSwitcher,
             PrimaryDiskId,
-            client1);
+            client1,
+            {});   // cellId
 
         Check<NProto::TReadBlocksRequest, NProto::TReadBlocksResponse>(
             client1,
@@ -273,7 +281,8 @@ Y_UNIT_TEST_SUITE(TSwitchableClientTest)
             CreateLoggingService("console"),
             sessionSwitcher,
             PrimaryDiskId,
-            client1);
+            client1,
+            {});   // cellId
 
         // Disable request forwarding
         switchableClient->BeforeSwitching();
@@ -361,7 +370,8 @@ Y_UNIT_TEST_SUITE(TSwitchableClientTest)
             CreateLoggingService("console"),
             sessionSwitcher,
             PrimaryDiskId,
-            client1);
+            client1,
+            {});   // cellId
 
         switchableClient->BeforeSwitching();
 
@@ -418,7 +428,8 @@ Y_UNIT_TEST_SUITE(TSwitchableClientTest)
             CreateLoggingService("console"),
             sessionSwitcher,
             PrimaryDiskId,
-            client1);
+            client1,
+            {});   // cellId
 
         {
             // Switch client to secondary client.
@@ -493,7 +504,8 @@ Y_UNIT_TEST_SUITE(TSwitchableClientTest)
             CreateLoggingService("console"),
             sessionSwitcher,
             PrimaryDiskId,
-            client1);
+            client1,
+            {});   // cellId
 
         size_t sessionNum = 0;
         bool setPrincipalDisk = false;
@@ -545,6 +557,36 @@ Y_UNIT_TEST_SUITE(TSwitchableClientTest)
                 NStorage::GetNextDiskId(PrimaryDiskId),
                 sessionSwitcher->NewDiskId);
         }
+    }
+
+    Y_UNIT_TEST(ShouldSwitchCellWhenPrincipalDiskIdIsUnchanged)
+    {
+        // A transfer can change just the cell, leaving the disk id intact.
+        auto service = std::make_shared<TTestService>();
+        service->MountVolumeHandler = [](auto)
+        {
+            NProto::TMountVolumeResponse response;
+            response.MutableVolume()->SetDiskId("disk");
+            response.MutableVolume()->SetPrincipalDiskId("disk");
+            response.MutableVolume()->SetPrincipalCellId("cell-b");
+            return MakeFuture(std::move(response));
+        };
+
+        auto switcher = std::make_shared<TTestSessionSwitcher>();
+        auto client = CreateSwitchableClient(
+            CreateLoggingService("console"),
+            switcher,
+            "disk",
+            service,
+            "cell-a");
+        auto request = std::make_shared<NProto::TMountVolumeRequest>();
+        request->SetDiskId("disk");
+        client->MountVolume(MakeIntrusive<TCallContext>(), request).GetValue();
+
+        UNIT_ASSERT_VALUES_EQUAL("disk", switcher->DiskId);
+        UNIT_ASSERT_VALUES_EQUAL("disk", switcher->NewDiskId);
+        UNIT_ASSERT_VALUES_EQUAL("cell-a", switcher->CellId);
+        UNIT_ASSERT_VALUES_EQUAL("cell-b", switcher->NewCellId);
     }
 }
 
