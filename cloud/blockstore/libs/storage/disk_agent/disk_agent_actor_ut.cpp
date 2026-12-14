@@ -4882,7 +4882,13 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
         TDiskAgentClient diskAgent(runtime);
         diskAgent.WaitReady();
 
-        UNIT_ASSERT_VALUES_EQUAL(0, env.DiskRegistryState->Devices.size());
+        UNIT_ASSERT_VALUES_EQUAL(1, env.DiskRegistryState->Devices.size());
+        const auto& device = env.DiskRegistryState->Devices.begin()->second;
+        UNIT_ASSERT_VALUES_EQUAL(
+            rootDir / "NVMECOMPUTE01",
+            device.GetDeviceName());
+        UNIT_ASSERT_VALUES_EQUAL("local", device.GetPoolName());
+        UNIT_ASSERT(device.GetState() == NProto::DEVICE_STATE_ONLINE);
         UNIT_ASSERT_VALUES_EQUAL(1, mismatch->Val());
     }
 
@@ -5009,16 +5015,19 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
         TDiskAgentClient diskAgent(*Runtime);
         diskAgent.WaitReady();
 
-        // "NVMENBS02 is not a file or a block device" + "Current config doesn't
-        // match the cached one"
-        UNIT_ASSERT_VALUES_EQUAL(2, mismatch->Val());
+        // Report the broken symlink while accepting the remaining devices.
+        // The missing device is allowed when comparing with the cached config.
+        UNIT_ASSERT_VALUES_EQUAL(1, mismatch->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            PartLabels.size(),
+            PartLabels.size() - 1,
             env.DiskRegistryState->Devices.size());
+        UNIT_ASSERT(
+            !env.DiskRegistryState->Devices.contains(PartLabels[1].GetPath()));
 
         // check the config cache
         {
             TVector<TString> expected(PartLabels.begin(), PartLabels.end());
+            Erase(expected, PartLabels[1].GetPath());
             Sort(expected);
 
             auto [config, error] = LoadDiskAgentConfig(CachedConfigPath);
@@ -5033,6 +5042,10 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
 
             for (ui32 i = 0; i != expected.size(); ++i) {
                 UNIT_ASSERT_VALUES_EQUAL(expected[i], paths[i]);
+
+                const auto& device =
+                    env.DiskRegistryState->Devices.at(expected[i]);
+                UNIT_ASSERT(device.GetState() == NProto::DEVICE_STATE_ONLINE);
             }
         }
     }
