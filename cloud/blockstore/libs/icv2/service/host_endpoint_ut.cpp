@@ -965,7 +965,8 @@ Y_UNIT_TEST_SUITE(TIcV2HostDataEndpointTest)
                 {},
                 "disk",
                 source.Endpoint,
-                {});   // cellId
+                {},   // cellId
+                {});   // mountRecoveryHandler
             const auto durable = source.MakeDurable(switchable);
             auto future = durable->ZeroBlocks(
                 MakeIntrusive<TCallContext>(),
