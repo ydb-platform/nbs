@@ -8,6 +8,7 @@ SRCS(
 
 PEERDIR(
     cloud/fastshard/libs/bootstrap
+    cloud/fastshard/libs/fiber/testlib
     cloud/fastshard/libs/sn/testlib
     cloud/fastshard/libs/storage_group
     cloud/fastshard/public/api/protos
