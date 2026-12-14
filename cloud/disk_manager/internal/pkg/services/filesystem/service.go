@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"context"
+	"fmt"
 	"math"
 
 	disk_manager "github.com/ydb-platform/nbs/cloud/disk_manager/api"
@@ -12,7 +13,11 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/filesystem/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/codes"
 	"github.com/ydb-platform/nbs/cloud/tasks"
+	task_errors "github.com/ydb-platform/nbs/cloud/tasks/errors"
+	grpc_codes "google.golang.org/grpc/codes"
+	grpc_status "google.golang.org/grpc/status"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -72,6 +77,38 @@ type service struct {
 	cellSelector    cells.CellSelector
 }
 
+func (s *service) validateFilesystemZone(zoneID string) error {
+	if s.factory.HasZone(zoneID) {
+		return nil
+	}
+
+	message := fmt.Sprintf(
+		"filesystem operations are not supported in zone %q",
+		zoneID,
+	)
+	details := &disk_manager.ErrorDetails{
+		Code:     codes.InvalidArgument,
+		Message:  message,
+		Internal: false,
+	}
+	status, err := grpc_status.New(
+		grpc_codes.InvalidArgument,
+		message,
+	).WithDetails(details)
+	if err != nil {
+		return err
+	}
+
+	return task_errors.NewDetailedError(
+		status.Err(),
+		&task_errors.ErrorDetails{
+			Code:     codes.InvalidArgument,
+			Message:  message,
+			Internal: false,
+		},
+	)
+}
+
 func (s *service) getZoneIDForExistingFilesystem(
 	ctx context.Context,
 	filesystemID *disk_manager.FilesystemId,
@@ -120,6 +157,10 @@ func (s *service) CreateFilesystem(
 			"some of parameters are empty: %v",
 			req.FilesystemId,
 		)
+	}
+
+	if err := s.validateFilesystemZone(req.FilesystemId.ZoneId); err != nil {
+		return "", err
 	}
 
 	if req.Size < 0 {
@@ -208,6 +249,13 @@ func (s *service) DeleteFilesystem(
 			"filesystem id is empty, req=%v",
 			req,
 		)
+	}
+
+	zoneID := req.FilesystemId.ZoneId
+	if len(zoneID) != 0 {
+		if err := s.validateFilesystemZone(zoneID); err != nil {
+			return "", err
+		}
 	}
 
 	return s.scheduler.ScheduleNonCancellableTask(
