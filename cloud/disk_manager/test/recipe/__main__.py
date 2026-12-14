@@ -49,6 +49,8 @@ def parse_args(args):
         required=False,
         dest='max_restart_period_sec'
     )
+    parser.add_argument("--snapshot-backup", action="store_true", default=False)
+    parser.add_argument("--snapshot-backup-schedule-interval", default=None)
     parser.add_argument("--ydb-only", action=argparse.BooleanOptionalAction)
     parser.add_argument("--encryption", action=argparse.BooleanOptionalAction)
     parser.add_argument("--multiple-nbs", action=argparse.BooleanOptionalAction)
@@ -76,6 +78,7 @@ def parse_args(args):
         type=str,
         default="",
     )
+    parser.add_argument("--backup-s3", action="store_true", default=False)
     parser.add_argument("--s3-quota", action='append', default=[])
     parser.add_argument(
         "--regular-filesystem-scrubbing-config",
@@ -383,8 +386,14 @@ def start(argv):
             root_certs_file=root_certs_file,
             idx=idx,
             is_dataplane=False,
+            snapshot_backup_enabled=args.snapshot_backup,
+            snapshot_backup_schedule_interval=args.snapshot_backup_schedule_interval,
+            s3_port=s3.port if args.snapshot_backup else None,
+            s3_credentials_file=s3_credentials_file if args.snapshot_backup else None,
             disk_manager_binary_path=disk_manager_binary_path,
             with_nemesis=args.nemesis,
+            backup_s3_port=s3.port if args.backup_s3 else None,
+            backup_s3_credentials_file=s3_credentials_file,
             nfs_port=nfs.secure_port,
             nfs2_port=nfs2.secure_port,
             nfs3_port=nfs3.secure_port,
@@ -429,8 +438,11 @@ def start(argv):
             root_certs_file=root_certs_file,
             idx=idx,
             is_dataplane=True,
+            snapshot_backup_enabled=args.snapshot_backup,
             disk_manager_binary_path=disk_manager_binary_path,
             with_nemesis=args.nemesis,
+            backup_s3_port=s3.port if args.backup_s3 else None,
+            backup_s3_credentials_file=s3_credentials_file,
             nfs_port=nfs.secure_port,
             nfs2_port=nfs2.secure_port,
             nfs3_port=nfs3.secure_port,

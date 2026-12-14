@@ -266,6 +266,7 @@ SnapshotsConfig: <
     DeletedSnapshotExpirationTimeout: "1s"
     ClearDeletedSnapshotsTaskScheduleInterval: "2s"
     UseS3Percentage: {use_s3_percentage}
+    {snapshot_backup_schedule_config}
     UseProxyOverlayDisk: true
     RetryBrokenDRBasedDiskCheckpoint: {retry_broken_disk_registry_based_disk_checkpoint}
     {snapshot_backup_schedule}
@@ -415,9 +416,11 @@ DataplaneConfig: <
         ShallowCopyWorkerCount: 10
         ShallowCopyInflightLimit: 100
         ChunkCompression: "lz4"
+        {snapshot_restore_storage_config}
         S3Bucket: "snapshot"
         ChunkBlobsS3KeyPrefix: "snapshot/chunks"
     >
+    {snapshot_restore_config}
     ReaderCount: 50
     WriterCount: 50
     ChunksInflightLimit: 100
@@ -607,6 +610,8 @@ class DiskManagerLauncher:
         snapshot_list_nodes_max_bytes=100,
         scrubbing_config_content="",
         image_s3_default_storage_class="",
+        backup_s3_port=None,
+        backup_s3_credentials_file=None,
         # 100s is long enough in tests with concurrent resource creation and deletion to prevent
         # creating an already deleted resourse (see #5539).
         deleted_disk_expiration_timeout="100s",
@@ -615,6 +620,8 @@ class DiskManagerLauncher:
         backup_schedule_interval=None,
         # Appended to the server config before the database is initialized.
         extra_config="",
+        snapshot_backup_enabled=False,
+        snapshot_backup_schedule_interval=None,
     ):
         self.__idx = idx
 
@@ -647,9 +654,27 @@ class DiskManagerLauncher:
             'disk_manager_client_config_{}.txt'.format(idx)
         )
         self.__server_config = None
+        snapshot_backup_config = ""
+        snapshot_restore_config = ""
+        if snapshot_backup_enabled:
+            store_config = S3_CONFIG_TEMPLATE.format(
+                s3_port=s3_port,
+                s3_credentials_file=s3_credentials_file,
+            ) + 'S3Bucket: "snapshot"\nS3KeyPrefix: "backup"\n'
+            snapshot_backup_config = "SnapshotStorageBackupConfig: <\n" + store_config + ">\n"
+            snapshot_restore_config = (
+                'BackupChunksTaskScheduleInterval: "1s"\n'
+                "BackupSnapshotDataBatchSize: 1\n"
+                "RestoreSnapshotDataBatchSize: 1\n"
+            )
         if is_dataplane:
             with open(self.config_file, "w") as f:
                 f.write(DATAPLANE_CONFIG_TEMPLATE.format(
+                    snapshot_restore_config=snapshot_restore_config,
+                    snapshot_restore_storage_config=(
+                        'ChunkBlobsTableName: "chunk_blobs_v2" ChunkBlobsStoreExternalBlobs: false'
+                        if snapshot_backup_enabled else ""
+                    ),
                     root_certs_file=root_certs_file,
                     nbs_port=nbs_port,
                     nbs2_port=nbs2_port,
@@ -687,7 +712,7 @@ class DiskManagerLauncher:
                         nfs3_port=nfs3_port,
                         root_certs_file=root_certs_file,
                     ),
-                ) + extra_config)
+                ) + extra_config + snapshot_backup_config)
         else:
             with open(self.client_config_file, "w") as f:
                 f.write(
@@ -729,6 +754,12 @@ class DiskManagerLauncher:
                     creation_and_deletion_allowed_only_for_disks_with_id_prefix=creation_and_deletion_allowed_only_for_disks_with_id_prefix,
                     disable_disk_registry_based_disks="true" if disable_disk_registry_based_disks else "false",
                     use_s3_percentage="0" if s3_port is None else "100",
+                    snapshot_backup_schedule_config=(
+                        'ScheduleBackupSnapshotTasksScheduleInterval: "{}"'.format(
+                            snapshot_backup_schedule_interval,
+                        )
+                        if snapshot_backup_schedule_interval is not None else ""
+                    ),
                     retry_broken_disk_registry_based_disk_checkpoint=retry_broken_disk_registry_based_disk_checkpoint,
                     cell_selection_policy=cell_selection_policy,
                     image_s3_default_storage_class=image_s3_default_storage_class,
@@ -741,8 +772,55 @@ class DiskManagerLauncher:
                     snapshot_backup_schedule="" if backup_schedule_interval is None else (
                         f'ScheduleBackupSnapshotTasksScheduleInterval: "{backup_schedule_interval}"'
                     ),
-                ) + extra_config
+                ) + extra_config + snapshot_backup_config
                 f.write(self.__server_config)
+
+        if backup_s3_port is not None:
+            if not is_dataplane:
+                with open(self.config_file) as f:
+                    config = f.read()
+                restore_settings = (
+                    "\n    RestoreMetadataWorkerCount: 2"
+                    "\n    RestoreMetadataBatchSize: 1"
+                )
+                for message in ("ImagesConfig", "SnapshotsConfig"):
+                    config = config.replace(
+                        message + ": <",
+                        message + ": <" + restore_settings,
+                        1,
+                    )
+                self.__server_config = config
+                with open(self.config_file, "w") as f:
+                    f.write(config)
+            backup_configs = [
+                ("SnapshotStorageBackupConfig",
+                 "metadata-backup", "restore-metadata-tests"),
+                ("ReadOnlySnapshotStorageBackupConfigs",
+                 "metadata-backup", "restore-metadata-tests"),
+                ("ReadOnlySnapshotStorageBackupConfigs",
+                 "metadata-read-only-1", "read-only-metadata"),
+                ("ReadOnlySnapshotStorageBackupConfigs",
+                 "metadata-read-only-2", "read-only-metadata"),
+            ]
+            with open(self.config_file, "a") as f:
+                for message, bucket, prefix in backup_configs:
+                    f.write("""
+{message}: <
+    S3Config: <
+        Endpoint: "http://localhost:{port}"
+        Region: "test"
+        CredentialsFilePath: "{credentials}"
+    >
+    S3Bucket: "{bucket}"
+    S3KeyPrefix: "{prefix}"
+>
+""".format(
+                        message=message,
+                        port=backup_s3_port,
+                        credentials=backup_s3_credentials_file,
+                        bucket=bucket,
+                        prefix=prefix,
+                    ))
 
         init_database_command = [
             yatest_common.binary_path(

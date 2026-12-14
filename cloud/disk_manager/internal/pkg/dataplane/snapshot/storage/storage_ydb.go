@@ -14,6 +14,9 @@ import (
 
 type storageYDB struct {
 	backupEnabled            bool
+	backupSyncStorage        *BackupSyncStorage
+	recoveryID               string
+	chunkBlobsTableName      string
 	db                       *persistence.YDBClient
 	tablesPath               string
 	metrics                  metrics.Metrics
@@ -82,6 +85,25 @@ func (s *storageYDB) DeletingSnapshot(
 	taskID string,
 ) (*SnapshotMeta, error) {
 
+	return s.markSnapshotDeleting(ctx, snapshotID, taskID, false)
+}
+
+func (s *storageYDB) DeletingSnapshotOrPostpone(
+	ctx context.Context,
+	snapshotID string,
+	taskID string,
+) (*SnapshotMeta, error) {
+
+	return s.markSnapshotDeleting(ctx, snapshotID, taskID, true)
+}
+
+func (s *storageYDB) markSnapshotDeleting(
+	ctx context.Context,
+	snapshotID string,
+	taskID string,
+	allowPostponement bool,
+) (*SnapshotMeta, error) {
+
 	var snapshotMeta *SnapshotMeta
 
 	err := s.db.Execute(
@@ -93,6 +115,7 @@ func (s *storageYDB) DeletingSnapshot(
 				session,
 				snapshotID,
 				taskID,
+				allowPostponement,
 			)
 			return err
 		},

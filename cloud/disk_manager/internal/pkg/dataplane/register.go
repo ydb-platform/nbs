@@ -36,6 +36,7 @@ func RegisterForExecution(
 	migrationDstStorage storage.Storage,
 	useS3InMigration bool,
 	backupS3 *backup.S3,
+	backupReader backup.ObjectReader,
 ) error {
 
 	err := taskRegistry.RegisterForExecution("dataplane.CreateSnapshotFromDisk", func() tasks.Task {
@@ -126,6 +127,7 @@ func RegisterForExecution(
 
 	err = taskRegistry.RegisterForExecution("dataplane.TransferFromSnapshotToDisk", func() tasks.Task {
 		return &transferFromSnapshotToDiskTask{
+			scheduler:         taskScheduler,
 			config:            config,
 			performanceConfig: performanceConfig,
 			nbsFactory:        nbsFactory,
@@ -297,6 +299,26 @@ func RegisterForExecution(
 		return err
 	}
 
+	if backupReader != nil {
+		backupMetrics := storage_metrics.New(metricsRegistry, "backup")
+
+		err = taskRegistry.RegisterForExecution(
+			"dataplane.TransferFromBackupToDisk",
+			func() tasks.Task {
+				return &transferFromBackupToDiskTask{
+					config:            config,
+					performanceConfig: performanceConfig,
+					nbsFactory:        nbsFactory,
+					backupReader:      backupReader,
+					metrics:           backupMetrics,
+				}
+			},
+		)
+		if err != nil {
+			return err
+		}
+	}
+
 	if backupS3 != nil {
 		backupChunksTaskScheduleInterval, err := time.ParseDuration(
 			config.GetBackupChunksTaskScheduleInterval(),
@@ -374,24 +396,6 @@ func RegisterForExecution(
 			},
 		)
 
-		backupMetrics := storage_metrics.New(metricsRegistry, "backup")
-
-		err = taskRegistry.RegisterForExecution(
-			"dataplane.TransferFromBackupToDisk",
-			func() tasks.Task {
-				return &transferFromBackupToDiskTask{
-					config:            config,
-					performanceConfig: performanceConfig,
-					nbsFactory:        nbsFactory,
-					backupReader:      backupS3,
-					metrics:           backupMetrics,
-				}
-			},
-		)
-		if err != nil {
-			return err
-		}
-
 		err = taskRegistry.RegisterForExecution(
 			"dataplane.DeleteBackupSnapshotData",
 			func() tasks.Task {
@@ -439,8 +443,19 @@ func RegisterForExecution(
 	return nil
 }
 
-func Register(ctx context.Context, taskRegistry *tasks.Registry) error {
+func Register(
+	ctx context.Context,
+	taskRegistry *tasks.Registry,
+	scheduler tasks.Scheduler,
+) error {
+
 	for taskType, newTask := range newTaskByTaskType {
+		if taskType == "dataplane.TransferFromSnapshotToDisk" {
+			newTask = func() tasks.Task {
+				return &transferFromSnapshotToDiskTask{scheduler: scheduler}
+			}
+		}
+
 		err := taskRegistry.Register(taskType, newTask)
 		if err != nil {
 			return err
@@ -453,6 +468,7 @@ func Register(ctx context.Context, taskRegistry *tasks.Registry) error {
 ////////////////////////////////////////////////////////////////////////////////
 
 var newTaskByTaskType = map[string]func() tasks.Task{
+	"dataplane.SyncBackupS3":                func() tasks.Task { return &syncBackupS3Task{} },
 	"dataplane.CreateSnapshotFromDisk":      func() tasks.Task { return &createSnapshotFromDiskTask{} },
 	"dataplane.CreateSnapshotFromSnapshot":  func() tasks.Task { return &createSnapshotFromSnapshotTask{} },
 	"dataplane.CreateSnapshotFromURL":       func() tasks.Task { return &createSnapshotFromURLTask{} },

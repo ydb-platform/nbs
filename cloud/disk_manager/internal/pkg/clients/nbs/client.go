@@ -9,6 +9,7 @@ import (
 
 	"github.com/golang/protobuf/jsonpb"
 	"github.com/golang/protobuf/proto"
+
 	private_protos "github.com/ydb-platform/nbs/cloud/blockstore/private/api/protos"
 	"github.com/ydb-platform/nbs/cloud/blockstore/public/api/protos"
 	nbs_client "github.com/ydb-platform/nbs/cloud/blockstore/public/sdk/go/client"
@@ -1349,6 +1350,11 @@ func (c *client) Describe(
 		IsFillFinished: volume.IsFillFinished,
 
 		IsDiskRegistryBasedDisk: isDiskRegistryBasedDisk(volume.StorageMediaKind),
+
+		IsSystem:             volume.IsSystem,
+		BaseDiskCheckpointID: volume.BaseDiskCheckpointId,
+		PlacementGroupID:     volume.PlacementGroupId,
+		CreationTs:           volume.CreationTs,
 	}, nil
 }
 
@@ -2518,4 +2524,23 @@ func (c *client) statVolume(
 		return nil, nil, wrapError(err)
 	}
 	return volume, stats, nil
+}
+
+func (c *client) List(ctx context.Context) (ids []string, err error) {
+	defer c.metrics.StatRequest("List")(&err)
+	ids, err = c.nbs.ListVolumes(c.withTimeoutHeader(ctx))
+	return ids, wrapError(err)
+}
+
+func (c *client) GetCheckpoints(
+	ctx context.Context,
+	diskID string,
+) (
+	ids []string,
+	err error,
+) {
+
+	defer c.metrics.StatRequest("GetCheckpoints")(&err)
+	ids, err = c.nbs.GetCheckpoints(c.withTimeoutHeader(ctx), diskID)
+	return ids, wrapError(err)
 }

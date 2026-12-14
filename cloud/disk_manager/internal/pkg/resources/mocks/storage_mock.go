@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
@@ -737,4 +738,48 @@ func (s *StorageMock) UnlockDisk(
 ) error {
 
 	return s.Called(ctx, tx, diskID, taskID).Error(0)
+}
+
+func (s *StorageMock) RestoreImagesMetadata(
+	ctx context.Context,
+	meta []resources.ImageMeta,
+) error {
+
+	return s.Called(ctx, meta).Error(0)
+}
+
+func (s *StorageMock) RestoreSnapshotsMetadata(
+	ctx context.Context,
+	meta []resources.SnapshotMeta,
+) error {
+
+	return s.Called(ctx, meta).Error(0)
+}
+
+func (s *StorageMock) ListImageIDs(ctx context.Context) ([]string, error) {
+	args := s.Called(ctx)
+	return args.Get(0).([]string), args.Error(1)
+}
+
+func (s *StorageMock) ListSnapshotIDs(ctx context.Context) ([]string, error) {
+	args := s.Called(ctx)
+	return args.Get(0).([]string), args.Error(1)
+}
+
+func (s *StorageMock) InsertMissingReadyDisks(
+	ctx context.Context,
+	disks []resources.DiskMeta,
+) ([]resources.DiskRestoreFailure, error) {
+
+	args := s.Called(ctx, disks)
+	var failed []resources.DiskRestoreFailure
+	if args.Get(0) != nil {
+		failed = args.Get(0).([]resources.DiskRestoreFailure)
+	}
+	return failed, args.Error(1)
+}
+
+func (s *StorageMock) ListDiskIDs(ctx context.Context) ([]string, error) {
+	args := s.Called(ctx)
+	return args.Get(0).([]string), args.Error(1)
 }

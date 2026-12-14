@@ -9,6 +9,7 @@ import (
 	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/backup"
+	dataplane_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/config"
 	filesystem_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/filesystem/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/filesystem/scrubbing"
 	filesystem_snapshot "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/filesystem/snapshot"
@@ -41,6 +42,7 @@ func initDataplane(
 	migrationDstDB *persistence.YDBClient,
 	migrationDstS3 *persistence.S3Client,
 	backupS3 *backup.S3,
+	backupReader backup.ObjectReader,
 ) error {
 
 	dataplaneConfig := config.GetDataplaneConfig()
@@ -92,6 +94,35 @@ func initDataplane(
 		}
 	}
 
+	copyConfig := dataplaneConfig.GetBackupChunksCopyConfig()
+	if err := dataplane.RegisterBackupChunksCopy(
+		taskRegistry,
+		snapshot_storage.NewBackupChunksCopyStorage(
+			dataplaneConfig.GetSnapshotConfig(), snapshotDB, s3,
+			copyConfig.GetTemporaryTablesFolder(),
+		),
+		dataplane.NewRecoveryBackupFactory(mon.NewRegistry("copy_backup_s3"), creds),
+		taskScheduler,
+		int(copyConfig.GetBatchSize()),
+		int(copyConfig.GetInflightLimit()),
+		int(copyConfig.GetIoDepth()),
+		mon.NewRegistry("backup_chunks_copy"),
+	); err != nil {
+		return err
+	}
+
+	if err := initSnapshotRecovery(
+		dataplaneConfig,
+		mon,
+		creds,
+		taskRegistry,
+		taskScheduler,
+		snapshotDB,
+		s3,
+	); err != nil {
+		return err
+	}
+
 	return dataplane.RegisterForExecution(
 		ctx,
 		dataplaneConfig,
@@ -108,6 +139,7 @@ func initDataplane(
 		migrationDstStorage,
 		useS3InSnapshotMigration,
 		backupS3,
+		backupReader,
 	)
 }
 
@@ -235,5 +267,46 @@ func initFilesystemSnapshot(
 		snapshotStorage,
 		traversalStorage,
 		nodesStorage,
+	)
+}
+
+func initSnapshotRecovery(
+	config *dataplane_config.DataplaneConfig,
+	mon *monitoring.Monitoring,
+	creds auth.Credentials,
+	registry *tasks.Registry,
+	taskScheduler tasks.Scheduler,
+	snapshotDB *persistence.YDBClient,
+	normalS3 *persistence.S3Client,
+) error {
+
+	backupFactory := dataplane.NewRecoveryBackupFactory(
+		mon.NewRegistry("restore_backup_s3"), creds,
+	)
+
+	syncStore := snapshot_storage.NewBackupSyncStorage(
+		config.GetSnapshotConfig(),
+		mon.NewRegistry("backup_sync"),
+		snapshotDB,
+		normalS3,
+		config.GetSyncBackupS3Config().GetTemporaryTablesFolder(),
+	)
+	if err := dataplane.RegisterSnapshotRecovery(
+		registry,
+		syncStore,
+		backupFactory,
+		int(config.GetRestoreSnapshotDataBatchSize()),
+		taskScheduler,
+		int(config.GetRestoreSnapshotsDataplaneDataInflightLimit()),
+	); err != nil {
+		return err
+	}
+
+	return dataplane.RegisterBackupSync(
+		registry,
+		syncStore,
+		backupFactory,
+		taskScheduler,
+		int(config.GetSyncBackupS3Config().GetBatchSize()),
 	)
 }

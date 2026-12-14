@@ -787,3 +787,103 @@ func TestSchedulerGetOperationCancelled(t *testing.T) {
 		},
 	})
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+func TestSchedulerWaitAnyTasksEnded(t *testing.T) {
+	storage := mocks.NewStorageMock()
+	s := &scheduler{
+		storage:                  storage,
+		pollForTaskUpdatesPeriod: time.Millisecond,
+		taskWaitingTimeout:       time.Second,
+	}
+	statuses := map[string]tasks_storage.TaskStatus{
+		"running":    tasks_storage.TaskStatusRunning,
+		"cancelling": tasks_storage.TaskStatusCancelling,
+		"finished":   tasks_storage.TaskStatusFinished,
+		"cancelled":  tasks_storage.TaskStatusCancelled,
+	}
+	for taskID, status := range statuses {
+		storage.On("GetTask", mock.Anything, taskID).Return(
+			tasks_storage.TaskState{
+				ID: taskID, Status: status,
+				ErrorCode: grpc_codes.DataLoss, ErrorMessage: "child failed",
+			},
+			nil,
+		)
+	}
+
+	storage.On("GetTask", mock.Anything, "cleared").Return(
+		tasks_storage.TaskState{},
+		errors.NewNotFoundErrorWithTaskID("cleared"),
+	)
+	ended, err := s.WaitAnyTasksEnded(newContext(), []string{
+		"running", "cancelling", "finished", "cancelled", "cleared",
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"finished", "cancelled", "cleared"}, ended)
+	storage.AssertExpectations(t)
+}
+
+func TestSchedulerWaitAnyTasksEndedWaitsForCancellation(t *testing.T) {
+	storage := mocks.NewStorageMock()
+	s := &scheduler{
+		storage:                  storage,
+		pollForTaskUpdatesPeriod: time.Millisecond,
+		taskWaitingTimeout:       time.Second,
+	}
+	for _, status := range []tasks_storage.TaskStatus{
+		tasks_storage.TaskStatusReadyToCancel,
+		tasks_storage.TaskStatusCancelling,
+		tasks_storage.TaskStatusCancelled,
+	} {
+		storage.On("GetTask", mock.Anything, "child").Return(
+			tasks_storage.TaskState{
+				ID: "child", Status: status, ErrorCode: grpc_codes.DataLoss,
+			},
+			nil,
+		).Once()
+	}
+
+	ended, err := s.WaitAnyTasksEnded(newContext(), []string{"child"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"child"}, ended)
+	storage.AssertExpectations(t)
+}
+
+func TestSchedulerWaitAnyTasksEndedPropagatesReadError(t *testing.T) {
+	storage := mocks.NewStorageMock()
+	s := &scheduler{
+		storage:                  storage,
+		pollForTaskUpdatesPeriod: time.Millisecond,
+		taskWaitingTimeout:       time.Second,
+	}
+	expected := grpc_status.Error(grpc_codes.Unavailable, "storage unavailable")
+	storage.On("GetTask", mock.Anything, "child").Return(
+		tasks_storage.TaskState{}, expected,
+	)
+	_, err := s.WaitAnyTasksEnded(newContext(), []string{"child"})
+	require.Equal(t, expected, err)
+	storage.AssertExpectations(t)
+}
+
+func TestSchedulerWaitAnyTasksEndedTimeoutAndContext(t *testing.T) {
+	storage := mocks.NewStorageMock()
+	s := &scheduler{
+		storage:                  storage,
+		pollForTaskUpdatesPeriod: time.Millisecond,
+		taskWaitingTimeout:       0,
+	}
+	storage.On("GetTask", mock.Anything, "child").Return(
+		tasks_storage.TaskState{Status: tasks_storage.TaskStatusRunning}, nil,
+	)
+	_, err := s.WaitAnyTasksEnded(newContext(), []string{"child"})
+	require.True(t, errors.Is(err, errors.NewInterruptExecutionError()))
+
+	ctx, cancel := context.WithCancel(newContext())
+	cancel()
+	_, err = s.WaitAnyTasksEnded(ctx, []string{"child"})
+	require.Equal(t, context.Canceled, err)
+	_, err = s.WaitAnyTasksEnded(newContext(), nil)
+	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+}

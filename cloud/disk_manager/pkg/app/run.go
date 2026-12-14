@@ -267,61 +267,44 @@ func run(
 	if backupConfig != nil {
 		var s3Registry, backupRegistry metrics.Registry
 		if exportRegistry != nil {
-			s3Registry = exportRegistry.WithPrefix("s3").WithTags(map[string]string{
-				"s3_role": "source", "resource_kind": "all",
-			})
+			s3Registry = exportRegistry.WithPrefix("s3").WithTags(map[string]string{"s3_role": "source", "resource_kind": "all"})
 			backupRegistry = exportRegistry
 		} else {
 			s3Registry = mon.NewRegistry("backup_s3_client")
 			backupRegistry = mon.NewRegistry("backup")
 		}
-		var s3Client *persistence.S3Client
-		s3Client, err = persistence.NewS3ClientFromConfig(
-			backupConfig.GetS3Config(),
-			s3Registry,
-			nil, // availabilityMonitoring
-			creds,
-		)
+		backupS3, err = newBackupS3(backupConfig, creds, s3Registry, backupRegistry, performance.ConvertMiBsToBytes(backupConfig.GetUploadBandwidthMiBsPerHost()))
 		if err != nil {
 			return err
 		}
-
-		kekFile := backupConfig.GetKekFile()
-		kekID := backupConfig.GetKekId()
-		var kek []byte
-		if len(kekFile) != 0 || len(kekID) != 0 {
-			if len(kekFile) == 0 || len(kekID) == 0 {
-				return fmt.Errorf(
-					"set kek file and kek id together",
-				)
-			}
-
-			kek, err = os.ReadFile(kekFile)
-			if err != nil {
-				return err
-			}
-		}
-
-		backupS3, err = backup.NewS3(
-			s3Client,
-			backupConfig.GetS3Bucket(),
-			backupConfig.GetS3KeyPrefix(),
-			kekID,
-			kek,
-			performance.ConvertMiBsToBytes(
-				backupConfig.GetUploadBandwidthMiBsPerHost(),
-			),
-			backupRegistry,
-		)
+	}
+	var restorationBackpuS3s []*backup.S3
+	for index, readOnlyConfig := range config.GetReadOnlySnapshotStorageBackupConfigs() {
+		reader, err := newBackupS3(readOnlyConfig, creds, mon.NewRegistry(fmt.Sprintf("read_only_backup_s3_client_%v", index)), mon.NewRegistry(fmt.Sprintf("read_only_backup_%v", index)), 0)
 		if err != nil {
 			return err
 		}
+		restorationBackpuS3s = append(restorationBackpuS3s, reader)
+	}
+
+	var backupReader backup.ObjectReader
+	if len(restorationBackpuS3s) != 0 {
+		readers := make([]backup.ObjectReader, 0, len(restorationBackpuS3s))
+		for _, reader := range restorationBackpuS3s {
+			readers = append(readers, reader)
+		}
+		backupReader, err = backup.NewMultiS3ObjectReader(readers)
+		if err != nil {
+			return err
+		}
+	} else if backupS3 != nil {
+		backupReader = backupS3
 	}
 
 	dataplaneConfig := config.GetDataplaneConfig()
 	if dataplaneConfig == nil {
 		logging.Info(ctx, "Registering dataplane tasks")
-		err = dataplane.Register(ctx, taskRegistry)
+		err = dataplane.Register(ctx, taskRegistry, taskScheduler)
 		if err != nil {
 			logging.Error(ctx, "Failed to register dataplane tasks: %v", err)
 			return err
@@ -438,6 +421,7 @@ func run(
 			migrationDstDB,
 			migrationDstS3,
 			backupS3,
+			backupReader,
 		)
 		if err != nil {
 			logging.Error(ctx, "Failed to initialize dataplane: %v", err)
@@ -520,6 +504,7 @@ func run(
 			nfsClientMetricsRegistry,
 			nfsTlsProvider,
 			backupS3,
+			restorationBackpuS3s,
 		)
 		if err != nil {
 			logging.Error(ctx, "Failed to initialize GRPC services: %v", err)

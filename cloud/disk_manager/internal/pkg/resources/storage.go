@@ -47,7 +47,9 @@ type DiskMeta struct {
 	FillGeneration uint64 `json:"fill_generation"`
 
 	// LockTaskID identifies the task holding exclusive disk access.
-	LockTaskID string `json:"lock_task_id"`
+	LockTaskID           string `json:"lock_task_id"`
+	BaseDiskID           string `json:"base_disk_id"`
+	BaseDiskCheckpointID string `json:"base_disk_checkpoint_id"`
 }
 
 type ImageMeta struct {
@@ -142,6 +144,11 @@ type SnapshotBackupRequest struct {
 	BackupID   string
 }
 
+type SnapshotBackupID struct {
+	DiskID     string
+	SnapshotID string
+}
+
 type ImageBackupRequest struct {
 	ImageID  string
 	BackupID string
@@ -174,7 +181,19 @@ type SnapshotBackupQueueStats struct {
 	Scheduled uint64
 }
 
+// DiskRestoreFailure identifies a disk whose metadata could not be restored.
+type DiskRestoreFailure struct {
+	DiskID string
+	Error  error
+}
+
 type Storage interface {
+	// InsertMissingReadyDisks inserts ready records.
+	// Existing records are never overwritten.
+	InsertMissingReadyDisks(
+		ctx context.Context,
+		disks []DiskMeta,
+	) ([]DiskRestoreFailure, error)
 	// Returns disk if action has been accepted by storage and nil otherwise.
 	CreateDisk(ctx context.Context, disk DiskMeta) (*DiskMeta, error)
 
@@ -193,6 +212,9 @@ type Storage interface {
 	DiskDeleted(ctx context.Context, diskID string, deletedAt time.Time) error
 
 	ClearDeletedDisks(ctx context.Context, deletedBefore time.Time, limit int) error
+
+	// Lists all disk IDs, including records being created or deleted.
+	ListDiskIDs(ctx context.Context) ([]string, error)
 
 	// Lists all existing disk ids in specified |folderID|.
 	// Lists all existing disk ids if |folderID| is not set.
@@ -215,6 +237,12 @@ type Storage interface {
 	) error
 
 	GetImageMeta(ctx context.Context, imageID string) (*ImageMeta, error)
+
+	// Upserts completed backup metadata in a single batch.
+	RestoreImagesMetadata(ctx context.Context, metadata []ImageMeta) error
+
+	// Lists every row, including creating and deleting resources.
+	ListImageIDs(ctx context.Context) ([]string, error)
 
 	// Returns image if action has been accepted by storage and nil otherwise.
 	DeleteImage(
@@ -297,6 +325,12 @@ type Storage interface {
 	) error
 
 	GetSnapshotMeta(ctx context.Context, snapshotID string) (*SnapshotMeta, error)
+
+	// Upserts completed backup metadata in a single batch.
+	RestoreSnapshotsMetadata(ctx context.Context, metadata []SnapshotMeta) error
+
+	// Lists every row, including creating and deleting resources.
+	ListSnapshotIDs(ctx context.Context) ([]string, error)
 
 	// Returns snapshot if action has been accepted by storage and nil otherwise.
 	DeleteSnapshot(

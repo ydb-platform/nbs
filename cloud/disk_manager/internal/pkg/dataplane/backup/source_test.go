@@ -3,14 +3,17 @@ package backup
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/golang/protobuf/proto"
 	"github.com/stretchr/testify/require"
 
 	dataplane_common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/common"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/compressor"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/metrics"
@@ -651,4 +654,58 @@ func TestBackupSourceMilestoneDoesNotSkipFailedChunk(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, chunkCount, transferredChunkCount)
 	require.True(t, bytes.Equal(diskData, disk.data))
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type snapshotDataTestReader struct {
+	objects map[string][]byte
+	keys    []string
+}
+
+func (s *snapshotDataTestReader) GetObject(_ context.Context, key string) (persistence.S3Object, error) {
+	s.keys = append(s.keys, key)
+	data, ok := s.objects[key]
+	if !ok {
+		return persistence.S3Object{}, errors.NewNonRetriableErrorf("missing object %s", key)
+	}
+	return persistence.S3Object{Data: data}, nil
+}
+
+func TestReadSnapshotMetaData(t *testing.T) {
+	for _, kind := range []protos.BackupSourceKind{protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT, protos.BackupSourceKind_BACKUP_SOURCE_KIND_IMAGE} {
+		t.Run(kind.String(), func(t *testing.T) {
+			meta := SnapshotMeta{ID: "snapshot", DiskID: "disk", CreatingAt: time.Unix(10, 0), Size: 12}
+			key := SnapshotMetaKey("disk", "snapshot")
+			encodedMeta, err := json.Marshal(meta)
+			require.NoError(t, err)
+			if kind == protos.BackupSourceKind_BACKUP_SOURCE_KIND_IMAGE {
+				key = ImageMetaKey("snapshot")
+				encodedMeta, err = json.Marshal(ImageMeta{ID: meta.ID, SrcDiskID: meta.DiskID, CreatingAt: meta.CreatingAt, Size: meta.Size})
+				require.NoError(t, err)
+			}
+			ids := []string{"shared", "", "shared"}
+			encodedMap, err := proto.Marshal(&protos.BackupChunkMap{ChunkIds: ids})
+			require.NoError(t, err)
+			reader := &snapshotDataTestReader{objects: map[string][]byte{key: encodedMeta, ChunkMapKey(meta.ID): encodedMap}}
+			data, err := ReadSnapshotMetaData(context.Background(), reader, "disk", "snapshot", kind)
+			require.NoError(t, err)
+			require.Equal(t, meta.ID, data.Meta.ID)
+			require.Equal(t, meta.DiskID, data.Meta.DiskID)
+			require.Equal(t, ids, data.ChunkIDs)
+			require.Equal(t, []string{key, ChunkMapKey(meta.ID)}, reader.keys)
+			delete(reader.objects, ChunkMapKey(meta.ID))
+			_, err = ReadSnapshotMetaData(context.Background(), reader, "disk", "snapshot", kind)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestReadSnapshotMetaDataRejectsInvalidMetadata(t *testing.T) {
+	for _, body := range []string{`invalid`, `{"ID":"other"}`, `{"ID":"snapshot","DiskID":"disk"}`} {
+		reader := &snapshotDataTestReader{objects: map[string][]byte{SnapshotMetaKey("disk", "snapshot"): []byte(body)}}
+		_, err := ReadSnapshotMetaData(context.Background(), reader, "disk", "snapshot", protos.BackupSourceKind_BACKUP_SOURCE_KIND_SNAPSHOT)
+		require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+		require.Len(t, reader.keys, 1)
+	}
 }

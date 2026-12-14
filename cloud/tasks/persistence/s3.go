@@ -111,9 +111,10 @@ func (t *s3TokenAuthTransport) RoundTrip(
 ////////////////////////////////////////////////////////////////////////////////
 
 type S3Client struct {
-	s3          *aws_s3.S3
-	callTimeout time.Duration
-	metrics     *s3Metrics
+	s3                 *aws_s3.S3
+	callTimeout        time.Duration
+	metrics            *s3Metrics
+	listObjectsMaxKeys uint32
 	// Nil does not limit PutObject.
 	putObjectLimiter *s3AttemptLimiter
 }
@@ -308,6 +309,7 @@ func NewS3Client(
 				s3Metrics.OnAttemptRate("PutObject", rate)
 			},
 		),
+		listObjectsMaxKeys: 1000,
 	}, nil
 }
 
@@ -345,6 +347,12 @@ func NewS3ClientFromConfig(
 	availabilityMonitoring *AvailabilityMonitoring,
 	tokenProvider credentials.Credentials,
 ) (*S3Client, error) {
+
+	if config.GetListObjectsMaxKeys() == 0 || config.GetListObjectsMaxKeys() > 1000 {
+		return nil, errors.NewNonRetriableErrorf(
+			"S3 ListObjectsMaxKeys must be between 1 and 1000",
+		)
+	}
 
 	credentials, err := newS3CredentialsFromConfig(config)
 	if err != nil {
@@ -400,7 +408,7 @@ func NewS3ClientFromConfig(
 		maxThrottleRetryDelay,
 	))
 
-	return NewS3Client(
+	client, err := NewS3Client(
 		config.GetEndpoint(),
 		config.GetRegion(),
 		credentials,
@@ -412,6 +420,12 @@ func NewS3ClientFromConfig(
 		config.GetMaxIdleConnsPerHost(),
 		options...,
 	)
+	if err != nil {
+		return nil, err
+	}
+
+	client.listObjectsMaxKeys = config.GetListObjectsMaxKeys()
+	return client, nil
 }
 
 // The SDK draws a pause from [min, 2*min) and, past the max, from
@@ -981,3 +995,5 @@ func NewS3CredentialsFromFile(filePath string) (S3Credentials, error) {
 
 	return credentials, nil
 }
+
+////////////////////////////////////////////////////////////////////////////////

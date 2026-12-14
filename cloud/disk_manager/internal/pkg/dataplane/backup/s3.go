@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/snapshot/storage/chunks"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
+
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/persistence"
 )
@@ -318,4 +320,32 @@ func (s *S3) Key(key string) string {
 	}
 
 	return fmt.Sprintf("%v/%v", s.keyPrefix, key)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type ChunkMetadataReader interface {
+	GetChunkMetadata(context.Context, string) (chunks.ChunkBlob, error)
+}
+
+func (s *S3) GetChunkMetadata(
+	ctx context.Context,
+	chunkID string,
+) (chunks.ChunkBlob, error) {
+
+	metadata, err := s.s3.GetObjectMetadata(
+		ctx, s.bucket, s.Key(ChunkKey(chunkID)),
+	)
+	if err != nil {
+		return chunks.ChunkBlob{}, err
+	}
+
+	checksum, compression, err := chunks.ParseS3Metadata(metadata)
+	if err != nil {
+		return chunks.ChunkBlob{}, err
+	}
+
+	return chunks.ChunkBlob{
+		Checksum: checksum, Compression: compression,
+	}, nil
 }

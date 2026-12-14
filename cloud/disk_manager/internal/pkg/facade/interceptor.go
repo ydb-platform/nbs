@@ -10,6 +10,7 @@ import (
 	grpc_codes "google.golang.org/grpc/codes"
 	grpc_status "google.golang.org/grpc/status"
 
+	server_config "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/configs/server/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/monitoring/metrics"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/auth"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
@@ -199,10 +200,11 @@ func (m *requestMetrics) getForRequest(requestName string) (*requestStats, error
 ////////////////////////////////////////////////////////////////////////////////
 
 type interceptor struct {
-	logger      logging.Logger
-	metrics     requestMetrics
-	authorizer  auth.Authorizer
-	permissions map[string]string
+	logger         logging.Logger
+	metrics        requestMetrics
+	authorizer     auth.Authorizer
+	permissions    map[string]string
+	recoveryConfig *server_config.RecoveryConfig
 }
 
 func (i *interceptor) intercept(
@@ -274,6 +276,10 @@ func (i *interceptor) handleRequest(
 
 	ctx = headers.SetAccountID(ctx, accountID)
 
+	if err := i.checkRecovery(requestName, req); err != nil {
+		return nil, err
+	}
+
 	resp, err := handler(ctx, req)
 	if err == nil {
 		// Don't log DiskService.Assign, ImageService.Create requests because of
@@ -317,6 +323,7 @@ func NewInterceptor(
 	logger logging.Logger,
 	metricsRegistry metrics.Registry,
 	authorizer auth.Authorizer,
+	recoveryConfig *server_config.RecoveryConfig,
 ) grpc.UnaryServerInterceptor {
 
 	permissions := make(map[string]string)
@@ -326,9 +333,10 @@ func NewInterceptor(
 	}
 
 	return (&interceptor{
-		logger:      logger,
-		metrics:     newRequestMetrics(metricsRegistry),
-		authorizer:  authorizer,
-		permissions: permissions,
+		logger:         logger,
+		metrics:        newRequestMetrics(metricsRegistry),
+		authorizer:     authorizer,
+		permissions:    permissions,
+		recoveryConfig: recoveryConfig,
 	}).intercept
 }

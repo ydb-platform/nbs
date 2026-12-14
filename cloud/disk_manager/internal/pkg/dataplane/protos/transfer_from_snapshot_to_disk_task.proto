@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package dataplane;
 
+import "cloud/disk_manager/internal/pkg/dataplane/protos/backup_source_kind.proto";
 import "cloud/disk_manager/internal/pkg/types/types.proto";
 
 option go_package = "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/dataplane/protos";
@@ -12,9 +13,20 @@ message TransferFromSnapshotToDiskRequest {
     string SrcSnapshotId = 1;
     types.Disk DstDisk = 2;
     types.EncryptionDesc DstEncryption = 3;
+    BackupSourceKind SrcKind = 4;
+    // Original disk id, required to locate a snapshot backup.
+    string SrcDiskId = 5;
+    string ExpectedFolderId = 6;
 }
 
 message TransferFromSnapshotToDiskTaskState {
+    enum Source {
+        UNDECIDED = 0;
+        SNAPSHOT_STORAGE = 1;
+        BACKUP_S3 = 2;
+    }
+    Source SelectedSource = 6;
+    string TransferFromBackupTaskId = 7;
     uint32 MilestoneChunkIndex = 2;
     uint32 TransferredChunkCount = 5;
     double Progress = 4;
@@ -23,4 +35,5 @@ message TransferFromSnapshotToDiskTaskState {
 
 message TransferFromSnapshotToDiskMetadata {
     double Progress = 1;
+    string TransferFromBackupTaskId = 2;
 }
