@@ -2,6 +2,8 @@
 
 #include "stats_fetcher.h"
 
+#include <util/system/yassert.h>
+
 namespace NCloud::NStorage {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -10,8 +12,25 @@ TCpuWaitCalculator::TCpuWaitCalculator(IStatsFetcherPtr statsFetcher)
     : StatsFetcher(std::move(statsFetcher))
 {}
 
+NProto::TError TCpuWaitCalculator::Init(TMonotonic now)
+{
+    Initialized = true;
+    if (!StatsFetcher) {
+        return MakeError(E_INVALID_STATE, "CPU wait stats fetcher is missing");
+    }
+
+    auto [value, error] = StatsFetcher->ReadCpuWaitTotal();
+    if (HasError(error)) {
+        return error;
+    }
+    Last = TMeasurement{value, now};
+    return {};
+}
+
 TResultOrError<ui64> TCpuWaitCalculator::CalculateCpuWait(TMonotonic now)
 {
+    Y_DEBUG_ABORT_UNLESS(Initialized, "Call Init() before CalculateCpuWait()");
+
     if (!StatsFetcher) {
         return MakeError(E_INVALID_STATE, "CPU wait stats fetcher is missing");
     }

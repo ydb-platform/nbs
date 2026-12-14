@@ -46,11 +46,8 @@ Y_UNIT_TEST_SUITE(TaskStatsFetcherTest)
             TLog{},
             CreateTaskQueueStub()));
 
-        const auto first = calculator.CalculateCpuWait(TMonotonic::Zero());
-        UNIT_ASSERT_VALUES_EQUAL_C(
-            E_INVALID_STATE,
-            first.GetError().GetCode(),
-            first.GetError());
+        const auto error = calculator.Init(TMonotonic::Zero());
+        UNIT_ASSERT_C(!HasError(error), error);
 
         const auto second =
             calculator.CalculateCpuWait(TMonotonic::Seconds(15));

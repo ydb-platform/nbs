@@ -23,12 +23,16 @@ private:
 
     std::optional<TMeasurement> Last;
     IStatsFetcherPtr StatsFetcher;
+    bool Initialized = false;
 
 public:
     explicit TCpuWaitCalculator(IStatsFetcherPtr statsFetcher);
 
+    // Call before CalculateCpuWait() to record the initial measurement.
+    NProto::TError Init(TMonotonic now);
+
     // Returns 100 * delta CPU wait / elapsed time, rounded down.
-    // Returns E_INVALID_STATE if data is incomplete or not valid.
+    // Returns E_INVALID_STATE if data is incomplete or invalid.
     TResultOrError<ui64> CalculateCpuWait(TMonotonic now);
 };
 

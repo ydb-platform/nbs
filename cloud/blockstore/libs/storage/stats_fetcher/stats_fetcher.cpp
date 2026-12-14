@@ -31,8 +31,13 @@ TStatsFetcherActor::TStatsFetcherActor(
 
 void TStatsFetcherActor::Bootstrap(const TActorContext& ctx)
 {
-    // To initialize the first measurement
-    CpuWaitCalculator.CalculateCpuWait(ctx.Monotonic());
+    const auto error = CpuWaitCalculator.Init(ctx.Monotonic());
+    if (HasError(error)) {
+        LOG_WARN_S(
+            ctx,
+            TBlockStoreComponents::STATS_SERVICE,
+            "CpuWaitCalculator initialization error: " << FormatError(error));
+    }
 
     RegisterCounters(ctx);
     Become(&TThis::StateWork);

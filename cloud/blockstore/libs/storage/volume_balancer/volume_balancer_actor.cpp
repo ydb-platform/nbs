@@ -59,8 +59,13 @@ TVolumeBalancerActor::TVolumeBalancerActor(
 
 void TVolumeBalancerActor::Bootstrap(const TActorContext& ctx)
 {
-    // To initialize the first measurement
-    CpuWaitCalculator.CalculateCpuWait(ctx.Monotonic());
+    const auto error = CpuWaitCalculator.Init(ctx.Monotonic());
+    if (HasError(error)) {
+        LOG_WARN_S(
+            ctx,
+            TBlockStoreComponents::VOLUME_BALANCER,
+            "CpuWaitCalculator initialization error: " << FormatError(error));
+    }
 
     RegisterPages(ctx);
     RegisterCounters(ctx);

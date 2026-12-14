@@ -27,6 +27,12 @@ struct TCpuWaitFixture
             .Write(ToString(TDuration::Seconds(total).NanoSeconds()));
     }
 
+    void InitAt(ui64 second, ui32 expectedCode = S_OK)
+    {
+        const auto error = Calculator.Init(TMonotonic::Seconds(second));
+        UNIT_ASSERT_VALUES_EQUAL_C(expectedCode, error.GetCode(), error);
+    }
+
     void AssertPercentAt(ui64 second, ui64 expected)
     {
         const auto result =
@@ -55,6 +61,9 @@ Y_UNIT_TEST_SUITE(TCpuWaitCalculatorTest)
     Y_UNIT_TEST(ShouldReportMissingFetcher)
     {
         TCpuWaitCalculator calculator(nullptr);
+        const auto error = calculator.Init(TMonotonic::Zero());
+        UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, error.GetCode());
+
         const auto result = calculator.CalculateCpuWait(TMonotonic::Zero());
         UNIT_ASSERT_VALUES_EQUAL(E_INVALID_STATE, result.GetError().GetCode());
     }
@@ -62,7 +71,7 @@ Y_UNIT_TEST_SUITE(TCpuWaitCalculatorTest)
     Y_UNIT_TEST(ShouldCalculateCpuWaitBetweenSuccessfulReads)
     {
         TCpuWaitFixture fixture;
-        fixture.AssertErrorAt(0, E_FAIL);
+        fixture.InitAt(0, E_FAIL);
         fixture.SetTotalSeconds(600);
         fixture.AssertErrorAt(15, E_INVALID_STATE);
         fixture.SetTotalSeconds(603);
@@ -85,7 +94,7 @@ Y_UNIT_TEST_SUITE(TCpuWaitCalculatorTest)
     {
         TCpuWaitFixture fixture;
         fixture.SetTotalSeconds(600);
-        fixture.AssertErrorAt(0, E_INVALID_STATE);
+        fixture.InitAt(0);
         fixture.SetTotalSeconds(5);
         fixture.AssertErrorAt(15, E_INVALID_STATE);
         fixture.SetTotalSeconds(8);
@@ -96,7 +105,7 @@ Y_UNIT_TEST_SUITE(TCpuWaitCalculatorTest)
     {
         TCpuWaitFixture fixture;
         fixture.SetTotalSeconds(600);
-        fixture.AssertErrorAt(20, E_INVALID_STATE);
+        fixture.InitAt(20);
         fixture.SetTotalSeconds(602);
         fixture.AssertErrorAt(20, E_INVALID_STATE);
         fixture.SetTotalSeconds(603);
@@ -114,7 +123,7 @@ Y_UNIT_TEST_SUITE(TCpuWaitCalculatorTest)
         UNIT_ASSERT_VALUES_EQUAL(TDuration::Seconds(600), delta.GetResult());
 
         fixture.SetTotalSeconds(601);
-        fixture.AssertErrorAt(0, E_INVALID_STATE);
+        fixture.InitAt(0);
         fixture.SetTotalSeconds(604);
         delta = fixture.Fetcher->GetCpuWait();
         UNIT_ASSERT_C(!HasError(delta), delta.GetError());
@@ -134,13 +143,10 @@ Y_UNIT_TEST_SUITE(TCpuWaitCalculatorTest)
         TCpuWaitCalculator second(fixture.Fetcher);
 
         fixture.SetTotalSeconds(600);
-        fixture.AssertErrorAt(0, E_INVALID_STATE);
+        fixture.InitAt(0);
         fixture.SetTotalSeconds(603);
-        const auto firstSample =
-            second.CalculateCpuWait(TMonotonic::Seconds(5));
-        UNIT_ASSERT_VALUES_EQUAL(
-            E_INVALID_STATE,
-            firstSample.GetError().GetCode());
+        const auto error = second.Init(TMonotonic::Seconds(5));
+        UNIT_ASSERT_C(!HasError(error), error);
 
         fixture.SetTotalSeconds(606);
         fixture.AssertPercentAt(15, 40);
