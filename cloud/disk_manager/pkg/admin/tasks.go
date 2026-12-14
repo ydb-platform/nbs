@@ -708,6 +708,155 @@ func newResumeTaskCmd(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+type disableTaskType struct {
+	clientConfig *client_config.ClientConfig
+	serverConfig *server_config.ServerConfig
+	taskType     string
+}
+
+func (c *disableTaskType) run() error {
+	ctx := newContext(c.clientConfig)
+
+	taskStorage, db, err := newTaskStorage(ctx, c.serverConfig)
+	if err != nil {
+		return err
+	}
+	defer db.Close(ctx)
+
+	return taskStorage.DisableTaskType(ctx, c.taskType)
+}
+
+func newDisableTaskTypeCmd(
+	clientConfig *client_config.ClientConfig,
+	serverConfig *server_config.ServerConfig,
+) *cobra.Command {
+
+	c := &disableTaskType{
+		clientConfig: clientConfig,
+		serverConfig: serverConfig,
+	}
+
+	cmd := &cobra.Command{
+		Use:   "disable-type",
+		Short: "Stops new tasks of the given type from being scheduled until 'enable-type' is called",
+		Long: "Stops new tasks of the given type from being scheduled until " +
+			"'enable-type' is called.\n\n" +
+			"Scheduling of such a task fails with a retriable error: a request " +
+			"gets UNAVAILABLE and should be retried by its client, a task that " +
+			"schedules such a task is not failed, its execution is interrupted " +
+			"and retried later.\n\n" +
+			"Tasks that are already scheduled and regular tasks are not " +
+			"affected.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return c.run()
+		},
+	}
+
+	cmd.Flags().StringVar(&c.taskType, "type", "", "Task type to disable")
+	if err := cmd.MarkFlagRequired("type"); err != nil {
+		log.Fatalf("Error setting flag type as required: %v", err)
+	}
+
+	return cmd
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type enableTaskType struct {
+	clientConfig *client_config.ClientConfig
+	serverConfig *server_config.ServerConfig
+	taskType     string
+}
+
+func (c *enableTaskType) run() error {
+	ctx := newContext(c.clientConfig)
+
+	taskStorage, db, err := newTaskStorage(ctx, c.serverConfig)
+	if err != nil {
+		return err
+	}
+	defer db.Close(ctx)
+
+	return taskStorage.EnableTaskType(ctx, c.taskType)
+}
+
+func newEnableTaskTypeCmd(
+	clientConfig *client_config.ClientConfig,
+	serverConfig *server_config.ServerConfig,
+) *cobra.Command {
+
+	c := &enableTaskType{
+		clientConfig: clientConfig,
+		serverConfig: serverConfig,
+	}
+
+	cmd := &cobra.Command{
+		Use:   "enable-type",
+		Short: "Allows tasks of the given type to be scheduled again",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return c.run()
+		},
+	}
+
+	cmd.Flags().StringVar(&c.taskType, "type", "", "Task type to enable")
+	if err := cmd.MarkFlagRequired("type"); err != nil {
+		log.Fatalf("Error setting flag type as required: %v", err)
+	}
+
+	return cmd
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type listDisabledTaskTypes struct {
+	clientConfig *client_config.ClientConfig
+	serverConfig *server_config.ServerConfig
+}
+
+func (c *listDisabledTaskTypes) run() error {
+	ctx := newContext(c.clientConfig)
+
+	taskStorage, db, err := newTaskStorage(ctx, c.serverConfig)
+	if err != nil {
+		return err
+	}
+	defer db.Close(ctx)
+
+	taskTypes, err := taskStorage.ListDisabledTaskTypes(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to list disabled task types: %w", err)
+	}
+
+	for _, taskType := range taskTypes {
+		fmt.Println(taskType)
+	}
+
+	return nil
+}
+
+func newListDisabledTaskTypesCmd(
+	clientConfig *client_config.ClientConfig,
+	serverConfig *server_config.ServerConfig,
+) *cobra.Command {
+
+	c := &listDisabledTaskTypes{
+		clientConfig: clientConfig,
+		serverConfig: serverConfig,
+	}
+
+	cmd := &cobra.Command{
+		Use:   "list-disabled-types",
+		Short: "Lists task types disabled by 'disable-type'",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return c.run()
+		},
+	}
+
+	return cmd
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 type scheduleBlankTask struct {
 	config *client_config.ClientConfig
 }
@@ -766,6 +915,9 @@ func newTasksCmd(
 		newForceFinishTaskCmd(clientConfig, serverConfig),
 		newPauseTaskCmd(clientConfig, serverConfig),
 		newResumeTaskCmd(clientConfig, serverConfig),
+		newDisableTaskTypeCmd(clientConfig, serverConfig),
+		newEnableTaskTypeCmd(clientConfig, serverConfig),
+		newListDisabledTaskTypesCmd(clientConfig, serverConfig),
 		newScheduleBlankTaskCmd(clientConfig),
 	)
 
