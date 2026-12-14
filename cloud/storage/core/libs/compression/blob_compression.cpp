@@ -147,6 +147,17 @@ bool IsWorthStoringCompressed(
 }
 
 TBlobCompressionConfig::TBlobCompressionConfig(
+    NProto::ECompressionCodec codec,
+    ui32 blockSize,
+    ui64 chunkSize,
+    ui64 minSavingsPercent)
+    : Codec(codec)
+    , BlockSize(blockSize)
+    , ChunkSize(chunkSize)
+    , MinSavingsPercent(minSavingsPercent)
+{}
+
+TBlobCompressionConfig::TBlobCompressionConfig(
     ui32 blockSize,
     ui64 chunkSize,
     TVector<ui32> hugeBlobSlotSizes,
@@ -156,12 +167,49 @@ TBlobCompressionConfig::TBlobCompressionConfig(
     ui64 minSavingsPercent)
     : BlockSize(blockSize)
     , ChunkSize(chunkSize)
-    , HugeBlobSlotSizes(std::move(hugeBlobSlotSizes))
-    , HugeBlobHeaderSize(hugeBlobHeaderSize)
-    , MinHugeBlobPartSizeHDD(minHugeBlobPartSizeHDD)
-    , MinHugeBlobPartSizeSSD(minHugeBlobPartSizeSSD)
     , MinSavingsPercent(minSavingsPercent)
+    , HugeBlobs(THugeBlobParams{
+          .SlotSizes = std::move(hugeBlobSlotSizes),
+          .HeaderSize = hugeBlobHeaderSize,
+          .MinPartSizeHDD = minHugeBlobPartSizeHDD,
+          .MinPartSizeSSD = minHugeBlobPartSizeSSD})
 {}
+
+NProto::TError NormalizeBlobCompressionConfig(TBlobCompressionConfig& config)
+{
+    const auto codec = GetCompressionCodec(config.Codec);
+    if (HasError(codec.GetError())) {
+        return codec.GetError();
+    }
+    if (!config.BlockSize) {
+        return MakeError(E_ARGUMENT, "Block size must be nonzero");
+    }
+    if (config.ChunkSize <= Max<ui32>()) {
+        const ui64 blockSize = config.BlockSize;
+        config.ChunkSize =
+            (Max(config.ChunkSize, blockSize) + blockSize - 1) / blockSize *
+            blockSize;
+    }
+    if (config.ChunkSize > Max<ui32>()) {
+        return MakeError(E_ARGUMENT, "Compression chunk size exceeds ui32");
+    }
+    if (config.HugeBlobs) {
+        SortUnique(config.HugeBlobs->SlotSizes);
+    }
+    return {};
+}
+
+bool ShouldKeepCompressedBlob(
+    ui64 originalSize,
+    ui64 compressedSize,
+    ui64 minSavingsPercent)
+{
+    if (minSavingsPercent >= 100 || compressedSize >= originalSize) {
+        return false;
+    }
+    const ui64 minSavings = PercentOf(originalSize, minSavingsPercent);
+    return originalSize - compressedSize > minSavings;
+}
 
 bool ShouldKeepCompressedBlob(
     ui64 originalSize,
@@ -174,47 +222,52 @@ bool ShouldKeepCompressedBlob(
     if (originalSize > Max<ui32>() || compressedSize > Max<ui32>()) {
         return false;
     }
-    const ui32 hugeBlobThreshold = config.GetMinHugeBlobPartSize(isSsd);
+    if (!config.HugeBlobs) {
+        return ShouldKeepCompressedBlob(
+            originalSize,
+            compressedSize,
+            config.MinSavingsPercent);
+    }
+    const auto& hugeBlobs = *config.HugeBlobs;
+    const ui32 hugeBlobThreshold = hugeBlobs.GetMinPartSize(isSsd);
     if (!IsHugeBlob(
             originalSize,
             groupType,
             crcMode,
-            config.HugeBlobHeaderSize,
+            hugeBlobs.HeaderSize,
             hugeBlobThreshold))
     {
-        if (config.MinSavingsPercent >= 100 || compressedSize >= originalSize) {
-            return false;
-        }
-        const ui64 minSavings =
-            PercentOf(originalSize, config.MinSavingsPercent);
-        return originalSize - compressedSize > minSavings;
+        return ShouldKeepCompressedBlob(
+            originalSize,
+            compressedSize,
+            config.MinSavingsPercent);
     }
 
     if (!IsHugeBlob(
             compressedSize,
             groupType,
             crcMode,
-            config.HugeBlobHeaderSize,
+            hugeBlobs.HeaderSize,
             hugeBlobThreshold))
     {
         return false;
     }
     const ui64 originalPartSize =
         groupType.MaxPartSize(crcMode, static_cast<ui32>(originalSize)) +
-        config.HugeBlobHeaderSize;
+        hugeBlobs.HeaderSize;
     const ui64 compressedPartSize =
         groupType.MaxPartSize(crcMode, static_cast<ui32>(compressedSize)) +
-        config.HugeBlobHeaderSize;
+        hugeBlobs.HeaderSize;
     const auto originalSlot = LowerBound(
-        config.HugeBlobSlotSizes.begin(),
-        config.HugeBlobSlotSizes.end(),
+        hugeBlobs.SlotSizes.begin(),
+        hugeBlobs.SlotSizes.end(),
         originalPartSize);
     const auto compressedSlot = LowerBound(
-        config.HugeBlobSlotSizes.begin(),
-        config.HugeBlobSlotSizes.end(),
+        hugeBlobs.SlotSizes.begin(),
+        hugeBlobs.SlotSizes.end(),
         compressedPartSize);
-    return originalSlot != config.HugeBlobSlotSizes.end() &&
-           compressedSlot != config.HugeBlobSlotSizes.end() &&
+    return originalSlot != hugeBlobs.SlotSizes.end() &&
+           compressedSlot != hugeBlobs.SlotSizes.end() &&
            *compressedSlot < *originalSlot;
 }
 

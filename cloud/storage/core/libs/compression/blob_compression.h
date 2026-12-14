@@ -29,28 +29,50 @@ bool IsWorthStoringCompressed(
     ui64 size,
     ui32 minSavedPercent);
 
-struct TBlobCompressionConfig
+struct THugeBlobParams
 {
-    ui32 BlockSize;
-    // Rounded up to a positive multiple of BlockSize during compressor
-    // initialization.
-    ui64 ChunkSize;
     // Encoded part slot sizes in bytes; must be sorted for compression
-    // decisions. Normalized once during compressor initialization.
-    TVector<ui32> HugeBlobSlotSizes;
+    // decisions. Sorted by NormalizeBlobCompressionConfig.
+    TVector<ui32> SlotSizes;
 
     // On-disk header bytes added after erasure alignment and CRC.
-    ui32 HugeBlobHeaderSize;
+    ui32 HeaderSize = 0;
 
     // Effective VDisk thresholds, after append-block alignment and +1,
     // including the on-disk header but before slot rounding.
     // Zero treats every blob as huge for that media kind.
-    // MinHugeBlobPartSizeHDD covers HDD/hybrid.
-    ui32 MinHugeBlobPartSizeHDD;
-    ui32 MinHugeBlobPartSizeSSD;
+    // MinPartSizeHDD covers HDD/hybrid.
+    ui32 MinPartSizeHDD = 0;
+    ui32 MinPartSizeSSD = 0;
 
-    // For non-huge blobs, require savings strictly above this percentage.
-    ui64 MinSavingsPercent;
+    ui32 GetMinPartSize(bool isSsd) const
+    {
+        return isSsd ? MinPartSizeSSD : MinPartSizeHDD;
+    }
+};
+
+struct TBlobCompressionConfig
+{
+    NProto::ECompressionCodec Codec = NProto::COMPRESSION_CODEC_NONE;
+    ui32 BlockSize = 0;
+    // Rounded up to a positive multiple of BlockSize by
+    // NormalizeBlobCompressionConfig.
+    ui64 ChunkSize = 0;
+
+    // A blob keeps the compressed format only if it saves strictly more than
+    // this percentage. With HugeBlobs it applies to non-huge blobs.
+    ui64 MinSavingsPercent = 0;
+
+    // Set if huge blobs are kept compressed by the huge blob rule.
+    std::optional<THugeBlobParams> HugeBlobs;
+
+    TBlobCompressionConfig() = default;
+
+    TBlobCompressionConfig(
+        NProto::ECompressionCodec codec,
+        ui32 blockSize,
+        ui64 chunkSize,
+        ui64 minSavingsPercent);
 
     TBlobCompressionConfig(
         ui32 blockSize,
@@ -60,16 +82,21 @@ struct TBlobCompressionConfig
         ui32 minHugeBlobPartSizeHDD,
         ui32 minHugeBlobPartSizeSSD,
         ui64 minSavingsPercent);
-
-    ui32 GetMinHugeBlobPartSize(bool isSsd) const
-    {
-        return isSsd ? MinHugeBlobPartSizeSSD : MinHugeBlobPartSizeHDD;
-    }
 };
+
+// Checks the codec, the block size and the chunk size, rounds the chunk size
+// up and sorts the huge blob slot sizes.
+NProto::TError NormalizeBlobCompressionConfig(TBlobCompressionConfig& config);
+
+bool ShouldKeepCompressedBlob(
+    ui64 originalSize,
+    ui64 compressedSize,
+    ui64 minSavingsPercent);
 
 // Compares payload savings or encoded part sizes, including the on-disk header.
 // isSsd selects the SSD threshold; false selects the HDD/hybrid threshold.
 // groupType and crcMode must be valid; payloads larger than ui32 are rejected.
+// Without config.HugeBlobs only the payload savings are compared.
 bool ShouldKeepCompressedBlob(
     ui64 originalSize,
     ui64 compressedSize,
