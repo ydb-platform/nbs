@@ -19,7 +19,6 @@ SRCS(
     find_garbage.cpp
     forced_compaction.cpp
     get_node_xattr.cpp
-    helpers.cpp
     kick_endpoint.cpp
     list_cluster_nodes.cpp
     list_endpoints.cpp
@@ -54,6 +53,7 @@ SRCS(
 PEERDIR(
     cloud/filestore/libs/client
     cloud/filestore/libs/diagnostics
+    cloud/filestore/libs/service
     cloud/filestore/libs/vfs
     cloud/filestore/libs/vfs_fuse
 

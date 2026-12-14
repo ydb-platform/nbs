@@ -1,13 +1,16 @@
 #include "command.h"
-#include "helpers.h"
-#include "latency_normalization.h"
 
 #include <cloud/filestore/libs/diagnostics/aggregate.h>
+#include <cloud/filestore/libs/diagnostics/latency_normalization.h>
+#include <cloud/filestore/libs/service/helpers.h>
 #include <cloud/filestore/private/api/protos/tablet.pb.h>
+
+#include <cloud/storage/core/libs/common/error.h>
 
 #include <library/cpp/json/json_writer.h>
 
 #include <util/generic/hash.h>
+#include <util/string/builder.h>
 
 #include <google/protobuf/util/json_util.h>
 
@@ -93,10 +96,17 @@ private:
             return row;
         }
 
-        static TLatencyRow FromAggregationResult(
+        static TResultOrError<TLatencyRow> FromAggregationResult(
             NAggregation::TResult<TLatency> result)
         {
-            Y_ABORT_UNLESS(result.Labels.size() == LABEL_COUNT);
+            if (result.Labels.size() != LABEL_COUNT) {
+                return MakeError(
+                    E_INVALID_STATE,
+                    TStringBuilder()
+                        << "Invalid diagnostic latency aggregation: expected "
+                        << static_cast<size_t>(LABEL_COUNT) << " labels, got "
+                        << result.Labels.size());
+            }
             TLatencyRow row;
             row.NodeId = std::move(result.Labels[NODE_ID_LABEL]);
             row.ShardId = std::move(result.Labels[SHARD_ID_LABEL]);
@@ -107,7 +117,7 @@ private:
         }
     };
 
-    static TVector<TLatencyRow> AggregateLatencyStats(
+    static TResultOrError<TVector<TLatencyRow>> AggregateLatencyStats(
         const TVector<TLatencyRow>& rows)
     {
         TVector<NAggregation::TRow<TLatency>> aggregationRows;
@@ -120,8 +130,11 @@ private:
         TVector<TLatencyRow> result;
         result.reserve(aggregates.size());
         for (auto& aggregate: aggregates) {
-            result.push_back(
-                TLatencyRow::FromAggregationResult(std::move(aggregate)));
+            auto row = TLatencyRow::FromAggregationResult(std::move(aggregate));
+            if (HasError(row.GetError())) {
+                return row.GetError();
+            }
+            result.push_back(row.ExtractResult());
         }
         return result;
     }
@@ -405,8 +418,9 @@ private:
 
             const auto& totals = it->second;
 
-            // Since we normalize against a prior estimate, calculate the average
-            // latency of this request type excluding the requests to this node.
+            // Since we normalize against a prior estimate, calculate the
+            // average latency of this request type excluding the requests to
+            // this node.
             const ui64 otherRequestCount =
                 totals.RequestCount - row.Data.RequestCount;
             const ui64 otherTotalLatencyUs =
@@ -426,12 +440,11 @@ private:
                     ? row.Data.GetAverageDecayedLatencyUs() / rawAvgLatencyUs
                     : 1.0;
 
-            row.Data.NormalizedAverageLatencyUs =
-                NormalizeLatencyUs(
-                    row.Data.TotalLatencyUs,
-                    row.Data.RequestCount,
-                    priorAvgLatencyUs,
-                    decayFactor);
+            row.Data.NormalizedAverageLatencyUs = NDiagnostics::NormalizeLatencyUs(
+                row.Data.TotalLatencyUs,
+                row.Data.RequestCount,
+                priorAvgLatencyUs,
+                decayFactor);
         }
     }
 
@@ -877,13 +890,16 @@ public:
         NormalizeNodeLatencyStats(latencyRows, requestTypeTotals);
 
         auto latencyAggregates = AggregateLatencyStats(latencyRows);
+        if (HasError(latencyAggregates.GetError())) {
+            STORAGE_THROW_SERVICE_ERROR(latencyAggregates.GetError());
+        }
 
         TVector<TLatencyRow> nodeLatencyRows;
         TVector<TLatencyRow> requestLatencyRows;
         TVector<TLatencyRow> shardLatencyRows;
 
         GroupLatencyCombinations(
-            latencyAggregates,
+            latencyAggregates.GetResult(),
             nodeLatencyRows,
             requestLatencyRows,
             shardLatencyRows);

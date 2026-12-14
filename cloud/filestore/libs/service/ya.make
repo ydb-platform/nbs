@@ -10,6 +10,7 @@ SRCS(
     filestore.cpp
     filestore_test.cpp
     filesystem_event.cpp
+    helpers.cpp
     mask.cpp
     mediakind.cpp
     request.cpp

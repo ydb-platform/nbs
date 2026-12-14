@@ -1,4 +1,4 @@
-function diagnosticsRenderTable(container, title, columns, rows, controls, onChange) {
+function diagnosticsRenderTable(container, title, columns, rows, controls, onChange, sortKey) {
     var heading = document.createElement('div');
     heading.className = 'diagnostics-table-heading';
 
@@ -46,11 +46,24 @@ function diagnosticsRenderTable(container, title, columns, rows, controls, onCha
     columns.forEach(function(column) {
         var th = document.createElement('th');
         th.textContent = column.title;
+        if (column.key === sortKey) {
+            var underline = document.createElement('u');
+            underline.textContent = column.title;
+            th.textContent = '';
+            th.appendChild(underline);
+            th.setAttribute('aria-sort', 'descending');
+        }
         head.appendChild(th);
     });
 
-    rows.forEach(function(row) {
+    var highlightedRows = Math.floor(rows.length * 0.3);
+    rows.forEach(function(row, index) {
         var tr = table.insertRow();
+        if (index < highlightedRows) {
+            tr.className = index === 0
+                ? 'diagnostics-highlight diagnostics-highlight-first'
+                : 'diagnostics-highlight';
+        }
         columns.forEach(function(column) {
             var td = tr.insertCell();
             var value = row[column.key];
@@ -58,6 +71,17 @@ function diagnosticsRenderTable(container, title, columns, rows, controls, onCha
         });
     });
     container.appendChild(table);
+}
+
+function diagnosticsRenderExplanation(container, title, explanation) {
+    var paragraph = document.createElement('p');
+    var label = document.createElement('strong');
+    var underline = document.createElement('u');
+    underline.textContent = title;
+    label.appendChild(underline);
+    paragraph.appendChild(label);
+    paragraph.appendChild(document.createTextNode(' ' + explanation));
+    container.appendChild(paragraph);
 }
 
 function diagnosticsInit(tabletId) {
@@ -125,25 +149,44 @@ function diagnosticsInit(tabletId) {
                     {key: 'nodes', title: 'Nodes'}], data.shards, [
                         control('Top', 'topLoaded', topOptions),
                         control('Sort by', 'sortBy', sortOptions)
-                    ], load);
+                    ], load, settings.sortBy);
+                diagnosticsRenderExplanation(content, 'Load',
+                    'estimates shard demand relative to the configured SSD or HDD performance profile. '
+                    + 'If the performance profile has no throughput configured, '
+                    + 'load is the ratio of observed requests per second (rps) to expected rps of the profile, multiplied by 1000. '
+                    + 'Otherwise it is (observed rps / expected rps) + (observed throughput / expected throughput) × 1000. '
+                    + 'For data requests, throughput is measured in bytes per second; for ListNodes, in returned entries per second.');
                 diagnosticsRenderTable(content, 'Node access stats', [
                     {key: 'rank', title: '#'}, {key: 'shard_id', title: 'Shard'},
-                    {key: 'node_id', title: 'Node'}, {key: 'requests', title: 'Requests'},
+                    {key: 'node_id', title: 'Node'}, {key: 'node_type', title: 'Type'},
+                    {key: 'requests', title: 'Requests'},
                     {key: 'access_score', title: 'Access score'},
                     {key: 'last_accessed', title: 'Last accessed'}], data.node_access, [
                         control('Top', 'topAccessed', topOptions)
-                    ], load);
+                    ], load, 'access_score');
+                diagnosticsRenderExplanation(content, 'Access score',
+                    'measures how frequently and recently a node is accessed. '
+                    + 'It is given by: score = previous score × 2^(-elapsed / half-life) + 1, '
+                    + 'where elapsed is the time since the previous access and half-life is configured by NodeAccessCountHalfLife. '
+                    + 'The displayed score also decays up to the time the stats are collected.');
                 diagnosticsRenderTable(content, 'Node latency stats', [
                     {key: 'rank', title: '#'}, {key: 'shard_id', title: 'Shard'},
-                    {key: 'node_id', title: 'Node'},
+                    {key: 'node_id', title: 'Node'}, {key: 'node_type', title: 'Type'},
                     {key: 'request_type', title: 'Request type'},
                     {key: 'requests', title: 'Requests'},
                     {key: 'avg_decayed_us', title: 'Avg decayed (us)'},
+                    {key: 'normalized_avg_us', title: 'Normalized avg (us)'},
                     {key: 'total_decayed_us', title: 'Total decayed (us)'},
                     {key: 'total_us', title: 'Total (us)'},
                     {key: 'last_accessed', title: 'Last accessed'}], data.node_latency, [
                         control('Top', 'slowestNodes', topOptions)
-                    ], load);
+                    ], load, 'normalized_avg_us');
+                diagnosticsRenderExplanation(content, 'Normalized avg',
+                    'is the average latency adjusted toward the mean for other requests of the same type, '
+                    + 'so a small number of slow requests has less influence on the ranking. '
+                    + 'It is calculated as ((total latency + 20 × prior mean) / (request count + 20)) × decay factor. '
+                    + 'The prior mean excludes this row but falls back to this row\'s mean when no other requests are available. '
+                    + 'The decay factor is 2^(-elapsed / NodeLatencyHalfLife).');
                 diagnosticsRenderTable(content, 'Request latency stats', [
                     {key: 'rank', title: '#'}, {key: 'shard_id', title: 'Shard'},
                     {key: 'request_type', title: 'Request type'},
@@ -153,7 +196,11 @@ function diagnosticsInit(tabletId) {
                     {key: 'total_us', title: 'Total (us)'},
                     {key: 'last_accessed', title: 'Last accessed'}], data.request_latency, [
                         control('Top', 'slowestRequests', topOptions)
-                    ], load);
+                    ], load, 'total_decayed_us');
+                diagnosticsRenderExplanation(content, 'Total decayed',
+                    'is the sum of decayed total latencies for the tracked node entries of this request type within this shard. '
+                    + 'Each entry contributes total latency × 2^(-elapsed / NodeLatencyHalfLife), '
+                    + 'equivalently its decayed average latency × request count.');
                 diagnosticsRenderTable(content, 'Shard latency stats', [
                     {key: 'rank', title: '#'}, {key: 'shard_id', title: 'Shard'},
                     {key: 'requests', title: 'Requests'},
@@ -162,7 +209,11 @@ function diagnosticsInit(tabletId) {
                     {key: 'total_us', title: 'Total (us)'},
                     {key: 'last_accessed', title: 'Last accessed'}], data.shard_latency, [
                         control('Top', 'slowestShards', topOptions)
-                    ], load);
+                    ], load, 'total_decayed_us');
+                diagnosticsRenderExplanation(content, 'Total decayed',
+                    'is the sum of decayed total latencies across all tracked node and request type entries in this shard. '
+                    + 'Each entry contributes total latency × 2^(-time since its last access / NodeLatencyHalfLife), '
+                    + 'equivalently its decayed average latency × request count.');
 
                 (data.warnings || []).forEach(function(warning) {
                     var item = document.createElement('div');
