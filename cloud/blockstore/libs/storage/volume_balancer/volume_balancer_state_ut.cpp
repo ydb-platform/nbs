@@ -1029,6 +1029,66 @@ Y_UNIT_TEST_SUITE(TVolumeBalancerStateTest)
                 test.ExpectedPushSuppressed,
                 testEnv.IsPushSuppressed(),
                 test.Name);
+    }
+
+    Y_UNIT_TEST(ShouldRespectCpuLackHysteresis)
+    {
+        NProto::TStorageServiceConfig config;
+        config.SetCpuLackThresholdDelta(5);
+        TVolumeBalancerStateTestEnv env = {
+            CreateStorageConfig(
+                NProto::PREEMPTION_MOVE_MOST_HEAVY,
+                /*volumeBalancerEnabled=*/true,
+                DefaultCpuThreshold,
+                nullptr,
+                UpdateCountersInterval,
+                std::move(config)),
+            CreateDiagnosticsConfig(),
+            {
+                {.DiskId = "local", .SufferCount = 1},
+                {.DiskId = "remote", .IsLocal = false},
+            }};
+
+        auto check = [&](ui64 cpuLack, const TString& push, const TString& pull)
+        {
+            env.Simulate(UpdateCountersInterval, cpuLack);
+            UNIT_ASSERT_VALUES_EQUAL_C(push, env.GetVolumeToPush(), cpuLack);
+            UNIT_ASSERT_VALUES_EQUAL_C(pull, env.GetVolumeToPull(), cpuLack);
+        };
+
+        check(70, "local", "");
+        check(69, "", "");
+        check(65, "", "");
+        check(64, "", "remote");
+        check(65, "", "");
+    }
+
+    Y_UNIT_TEST(ShouldHandleDeltaExceedingCpuLackThreshold)
+    {
+        for (ui32 delta: {70u, 71u}) {
+            NProto::TStorageServiceConfig config;
+            config.SetCpuLackThresholdDelta(delta);
+
+            TVolumeBalancerStateTestEnv env = {
+                CreateStorageConfig(
+                    NProto::PREEMPTION_MOVE_MOST_HEAVY,
+                    /*volumeBalancerEnabled=*/true,
+                    DefaultCpuThreshold,
+                    nullptr,
+                    UpdateCountersInterval,
+                    std::move(config)),
+                CreateDiagnosticsConfig(),
+                {
+                    {.DiskId = "local", .SufferCount = 1},
+                    {.DiskId = "remote", .IsLocal = false},
+                }};
+
+            env.Simulate(UpdateCountersInterval, 0);
+            UNIT_ASSERT(!env.GetVolumeToPush());
+            UNIT_ASSERT_VALUES_EQUAL(env.GetVolumeToPull(), "remote");
+
+            env.Simulate(UpdateCountersInterval, DefaultCpuThreshold);
+            UNIT_ASSERT_VALUES_EQUAL("local", env.GetVolumeToPush());
         }
     }
 }
