@@ -2867,6 +2867,82 @@ Y_UNIT_TEST_SUITE(TVolumeStateTest)
         UNIT_ASSERT(!volumeState.IsCopyingToFollower());
         UNIT_ASSERT(volumeState.ShouldStartPartitionsForGc(TInstant::Now()));
     }
+
+    ////////////////////////////////////////////////////////////////////////////
+    // Principal location in tablet responses.
+
+    TLeaderFollowerLink MakeCrossCellLink()
+    {
+        return {
+            .LinkUUID = "link",
+            .LeaderDiskId = "disk",
+            .LeaderCellId = "cell-a",
+            .FollowerDiskId = "disk",
+            .FollowerCellId = "cell-b"};
+    }
+
+    Y_UNIT_TEST(ShouldExposePrincipalCellAfterCrossCellHandover)
+    {
+        auto state = CreateVolumeState();
+        NProto::TVolume volume;
+        TFollowerDiskInfo follower{
+            .Link = MakeCrossCellLink(),
+            .State = TFollowerDiskInfo::EState::LeadershipTransferred,
+            .MediaKind = NProto::STORAGE_MEDIA_SSD};
+
+        // A local redirect must still return only the physical disk id.
+        auto local = CreateVolumeState();
+        auto localFollower = follower;
+        localFollower.Link.FollowerCellId = localFollower.Link.LeaderCellId;
+        localFollower.Link.FollowerDiskId = "disk-copy";
+        local.AddOrUpdateFollower(localFollower);
+        local.FillVolumeConfig(volume);
+        UNIT_ASSERT_VALUES_EQUAL("disk-copy", volume.GetPrincipalDiskId());
+        UNIT_ASSERT(!volume.GetPrincipalCellId());
+
+        // Same name, different cell. The old source must redirect to B.
+        state.AddOrUpdateFollower(follower);
+        state.FillVolumeConfig(volume);
+        UNIT_ASSERT_VALUES_EQUAL("disk", volume.GetPrincipalDiskId());
+        UNIT_ASSERT_VALUES_EQUAL("cell-b", volume.GetPrincipalCellId());
+
+        // Reusing the response must not leak the previous redirect.
+        follower.State = TFollowerDiskInfo::EState::Error;
+        state.AddOrUpdateFollower(follower);
+        state.FillVolumeConfig(volume);
+        UNIT_ASSERT(!volume.GetPrincipalDiskId());
+        UNIT_ASSERT(!volume.GetPrincipalCellId());
+    }
+
+    Y_UNIT_TEST(ShouldUseStoredCrossCellLeaderInsteadOfRawSourceTag)
+    {
+        auto state = CreateVolumeState();
+        NProto::TVolume volume;
+        auto meta = state.GetMeta();
+        meta.MutableVolumeConfig()->SetTagsStr("source-disk-id=cell-a/disk");
+        state.ResetMeta(meta);
+
+        // A slash alone is valid in a legacy disk name.
+        state.FillVolumeConfig(volume);
+        UNIT_ASSERT_VALUES_EQUAL("cell-a/disk", volume.GetPrincipalDiskId());
+        UNIT_ASSERT(!volume.GetPrincipalCellId());
+
+        // Once the link is stored, the follower can name the source exactly.
+        TLeaderDiskInfo leader{
+            .Link = MakeCrossCellLink(),
+            .State = TLeaderDiskInfo::EState::Following};
+        state.AddOrUpdateLeader(leader);
+        state.FillVolumeConfig(volume);
+        UNIT_ASSERT_VALUES_EQUAL("disk", volume.GetPrincipalDiskId());
+        UNIT_ASSERT_VALUES_EQUAL("cell-a", volume.GetPrincipalCellId());
+
+        // Promotion closes the redirect even before tag cleanup completes.
+        leader.State = TLeaderDiskInfo::EState::Leader;
+        state.AddOrUpdateLeader(leader);
+        state.FillVolumeConfig(volume);
+        UNIT_ASSERT(!volume.GetPrincipalDiskId());
+        UNIT_ASSERT(!volume.GetPrincipalCellId());
+    }
 }
 
 }   // namespace NCloud::NBlockStore::NStorage

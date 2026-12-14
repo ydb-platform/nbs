@@ -275,10 +275,7 @@ void TVolumeActor::HandleStatVolume(
     auto* volume = record.MutableVolume();
     record.SetMountSeqNumber(
         State->GetMountSeqNumber());
-    VolumeConfigToVolume(
-        State->GetMeta().GetVolumeConfig(),
-        State->GetPrincipalDiskId(),
-        *volume);
+    State->FillVolumeConfig(*volume);
 
     auto* stats = record.MutableStats();
     stats->SetWriteAndZeroRequestsInFlight(WriteAndZeroRequestsInFlight.Size());
@@ -369,10 +366,7 @@ void TVolumeActor::HandleGetVolumeInfo(
 
     auto* volume = response->Record.MutableVolume();
     State->FillDeviceInfo(*volume);
-    VolumeConfigToVolume(
-        State->GetMeta().GetVolumeConfig(),
-        State->GetPrincipalDiskId(),
-        *volume);
+    State->FillVolumeConfig(*volume);
     volume->SetResyncInProgress(State->IsMirrorResyncNeeded());
 
     auto requestInfo = CreateRequestInfo(
