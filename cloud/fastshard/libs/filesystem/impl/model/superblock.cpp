@@ -197,6 +197,7 @@ NProto::TError TSuperBlock::UpdateCounters(
     ApplyDelta(slot.UsedHandleCount, delta.HandleCount);
     ApplyDelta(slot.UsedPageClusterCount, delta.PageClusterCount);
     ApplyDelta(slot.UsedSessionCount, delta.SessionCount);
+    ApplyDelta(slot.UsedLockCount, delta.LockCount);
 
     return WriteSlot(writeContext, slot);
 }

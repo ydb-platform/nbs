@@ -250,6 +250,7 @@ TEST(SuperBlockTest, UpdatesCounters)
         .HandleCount = 5,
         .PageClusterCount = 6,
         .SessionCount = 7,
+        .LockCount = 8,
     });
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
 
@@ -278,6 +279,7 @@ TEST(SuperBlockTest, UpdatesCounters)
     ASSERT_EQ(6U, slot.UsedHandleCount);
     ASSERT_EQ(0U, slot.UsedPageClusterCount);
     ASSERT_EQ(7U, slot.UsedSessionCount);
+    ASSERT_EQ(8U, slot.UsedLockCount);
 }
 
 TEST(SuperBlockTest, ClampsCountersAtZero)

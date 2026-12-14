@@ -142,7 +142,8 @@ silk::LogLevel LogLevel(const NProto::TError& e)
 {
     switch (e.GetCode()) {
         case E_FS_EXIST:
-        case E_FS_NOENT: return silk::LogLevel::DEBUG;
+        case E_FS_NOENT:
+        case E_FS_WOULDBLOCK: return silk::LogLevel::DEBUG;
         case E_REJECTED: return silk::LogLevel::WARN;
         default: break;
     }
@@ -225,6 +226,12 @@ THashTableIndexShardImpl::THashTableIndexShardImpl(
     SILK_INFO("handle table metadata pages=%lu", handleTablePageCount);
     totalPageCount += handleTablePageCount;
 
+    const ui64 lockTablePageCount = TLockTable::CalcRequiredPageCount(
+        config.GetNodesPerGroup(),
+        pageSize);
+    SILK_INFO("lock table metadata pages=%lu", lockTablePageCount);
+    totalPageCount += lockTablePageCount;
+
     const ui64 sessionTablePageCount = TSessionTable::CalcRequiredPageCount(
         pageSize);
     SILK_INFO("session table metadata pages=%lu", sessionTablePageCount);
@@ -285,6 +292,14 @@ void THashTableIndexShardImpl::InitDataStructures()
         PageStore);
     firstPageNo += handleTablePageCount;
 
+    const ui64 lockTableOffset = firstPageNo * PageSize;
+    SILK_INFO("lock table offset=%lu", lockTableOffset);
+    const ui64 lockTablePageCount = Locks.Init(
+        Config.GetNodesPerGroup(),
+        firstPageNo,
+        PageStore);
+    firstPageNo += lockTablePageCount;
+
     const ui64 sessionTableOffset = firstPageNo * PageSize;
     SILK_INFO("session table offset=%lu", sessionTableOffset);
     const ui64 sessionTablePageCount = Sessions.Init(firstPageNo, PageStore);
@@ -312,6 +327,7 @@ void THashTableIndexShardImpl::InitDataStructures()
     SILK_INFO("node table slots=%lu", Nodes.GetSlotCount());
     SILK_INFO("name table slots=%lu", Names.GetSlotCount());
     SILK_INFO("handle table slots=%lu", Handles.GetSlotCount());
+    SILK_INFO("lock table slots=%lu", Locks.GetSlotCount());
     SILK_INFO("session table slots=%lu", Sessions.GetSlotCount());
     SILK_INFO("page index table slots=%lu", PageIndex.GetSlotCount());
     SILK_INFO("page allocator bits=%lu", PageAllocator.GetBitCount());
@@ -351,6 +367,14 @@ void THashTableIndexShardImpl::InitDataStructures()
             .SlotSize = HandleSlotSize,
             .SlotCount = Handles.GetSlotCount(),
             .Component = &Handles,
+        },
+        {
+            .Name = "LockTable",
+            .OffsetBytes = lockTableOffset,
+            .SizeBytes = lockTablePageCount * PageSize,
+            .SlotSize = LockTableSlotSize,
+            .SlotCount = Locks.GetSlotCount(),
+            .Component = &Locks,
         },
         {
             .Name = "SessionTable",
@@ -477,6 +501,11 @@ NProto::TError THashTableIndexShardImpl::CollectStats(
         return e;
     }
 
+    e = Locks.CollectStats(stats);
+    if (HasError(e)) {
+        return e;
+    }
+
     e = Sessions.CollectStats(stats);
     if (HasError(e)) {
         return e;
@@ -522,6 +551,7 @@ NProto::TError THashTableIndexShardImpl::CollectBasicStats(
     stats->UsedHandleCount = slot.UsedHandleCount;
     stats->UsedPageCount = slot.UsedPageClusterCount * PageClusterPageCount;
     stats->UsedSessionCount = slot.UsedSessionCount;
+    stats->UsedLockCount = slot.UsedLockCount;
 
     //
     // The capacities are the same as the ones reported by CollectStats.
@@ -531,6 +561,7 @@ NProto::TError THashTableIndexShardImpl::CollectBasicStats(
     stats->TotalNameCount = Names.GetSlotCount();
     stats->TotalHandleCount = Handles.GetHandleSlotCount();
     stats->TotalSessionCount = Sessions.GetSlotCount();
+    stats->TotalLockCount = Locks.GetSlotCount();
     stats->TotalPageCount =
         Min(PageIndex.GetSlotCount(), PageAllocator.GetBitCount())
         * PageClusterPageCount;
