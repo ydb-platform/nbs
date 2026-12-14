@@ -431,17 +431,17 @@ func (s *storageYDB) ListBaseDisks(
 	return baseDisks, err
 }
 
-func (s *storageYDB) ListBaseDisksForCheck(
+func (s *storageYDB) ListAllBaseDisksInZone(
 	ctx context.Context,
 	zoneID string,
-) ([]BaseDiskForCheck, error) {
+) ([]BaseDiskForConsistencyCheck, error) {
 
-	var baseDisks []BaseDiskForCheck
+	var baseDisks []BaseDiskForConsistencyCheck
 	err := s.db.Execute(
 		ctx,
 		func(ctx context.Context, session *persistence.Session) error {
 			var err error
-			baseDisks, err = s.listBaseDisksForCheck(ctx, session, zoneID)
+			baseDisks, err = s.listAllBaseDisksInZone(ctx, session, zoneID)
 			return err
 		},
 	)

@@ -175,7 +175,7 @@ func normalizeBaseDisks(disks []BaseDisk) []BaseDisk {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-func TestStorageYDBListBaseDisksForCheck(t *testing.T) {
+func TestStorageYDBListAllBaseDisksInZone(t *testing.T) {
 	ctx := newContext()
 	db, err := newYDB(ctx)
 	require.NoError(t, err)
@@ -183,19 +183,21 @@ func TestStorageYDBListBaseDisksForCheck(t *testing.T) {
 	storage := newStorage(t, ctx, db)
 
 	var values []persistence.Value
-	var expected []BaseDiskForCheck
-	for _, zoneID := range []string{"zone-a", "zone-b"} {
-		for i, tc := range []struct {
-			status baseDiskStatus
-			name   string
-		}{
-			{baseDiskStatusScheduling, "scheduling"},
-			{baseDiskStatusCreating, "creating"},
-			{baseDiskStatusReady, "ready"},
-			{baseDiskStatusDeleting, "deleting"},
-			{baseDiskStatusDeleted, "deleted"},
-			{baseDiskStatusCreationFailed, "creation_failed"},
-		} {
+	var expected []BaseDiskForConsistencyCheck
+	zoneIDs := []string{"zone-a", "zone-b"}
+	statuses := []struct {
+		status baseDiskStatus
+		name   string
+	}{
+		{baseDiskStatusScheduling, "scheduling"},
+		{baseDiskStatusCreating, "creating"},
+		{baseDiskStatusReady, "ready"},
+		{baseDiskStatusDeleting, "deleting"},
+		{baseDiskStatusDeleted, "deleted"},
+		{baseDiskStatusCreationFailed, "creation_failed"},
+	}
+	for _, zoneID := range zoneIDs {
+		for i, tc := range statuses {
 			deletedAt := time.Unix(0, 0).UTC()
 			if tc.status == baseDiskStatusDeleted {
 				deletedAt = time.Unix(1_700_000_000, 123_456_000).UTC()
@@ -211,7 +213,7 @@ func TestStorageYDBListBaseDisksForCheck(t *testing.T) {
 			}
 			values = append(values, disk.structValue())
 			if zoneID == "zone-a" {
-				expected = append(expected, BaseDiskForCheck{
+				expected = append(expected, BaseDiskForConsistencyCheck{
 					ID:           disk.id,
 					ZoneID:       zoneID,
 					Status:       tc.name,
@@ -237,7 +239,7 @@ func TestStorageYDBListBaseDisksForCheck(t *testing.T) {
 	require.NoError(t, res.Close())
 
 	t.Run("all states in selected cell", func(t *testing.T) {
-		disks, err := storage.ListBaseDisksForCheck(ctx, "zone-a")
+		disks, err := storage.ListAllBaseDisksInZone(ctx, "zone-a")
 		require.NoError(t, err)
 		for i := range disks {
 			disks[i].DeletedAt = disks[i].DeletedAt.UTC()
@@ -245,14 +247,14 @@ func TestStorageYDBListBaseDisksForCheck(t *testing.T) {
 		require.ElementsMatch(t, expected, disks)
 	})
 	t.Run("empty cell", func(t *testing.T) {
-		disks, err := storage.ListBaseDisksForCheck(ctx, "zone-empty")
+		disks, err := storage.ListAllBaseDisksInZone(ctx, "zone-empty")
 		require.NoError(t, err)
 		require.Empty(t, disks)
 	})
 	t.Run("cancelled read", func(t *testing.T) {
 		cancelledCtx, cancel := context.WithCancel(ctx)
 		cancel()
-		disks, err := storage.ListBaseDisksForCheck(cancelledCtx, "zone-a")
+		disks, err := storage.ListAllBaseDisksInZone(cancelledCtx, "zone-a")
 		require.Error(t, err)
 		require.Nil(t, disks)
 	})

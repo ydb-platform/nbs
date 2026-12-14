@@ -3739,13 +3739,13 @@ func (s *storageYDB) listBaseDisks(
 	return baseDisks, nil
 }
 
-func (s *storageYDB) listBaseDisksForCheck(
+func (s *storageYDB) listAllBaseDisksInZone(
 	ctx context.Context,
 	session *persistence.Session,
 	zoneID string,
-) (baseDisks []BaseDiskForCheck, err error) {
+) (baseDisks []BaseDiskForConsistencyCheck, err error) {
 
-	defer s.metrics.StatCall("listBaseDisksForCheck")(&err)
+	defer s.metrics.StatCall("listAllBaseDisksInZone")(&err)
 
 	res, err := session.StreamExecuteRO(ctx, fmt.Sprintf(`
 		--!syntax_v1
@@ -3765,7 +3765,7 @@ func (s *storageYDB) listBaseDisksForCheck(
 
 	for res.NextResultSet(ctx) {
 		for res.NextRow() {
-			var disk BaseDiskForCheck
+			var disk BaseDiskForConsistencyCheck
 			var status baseDiskStatus
 			err = res.ScanNamed(
 				persistence.OptionalWithDefault("id", &disk.ID),

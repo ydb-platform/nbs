@@ -46,6 +46,12 @@ type diskConsistencyCheckResult struct {
 	Interrupted             bool                           `json:"interrupted"`
 }
 
+type diskConsistencyNBSInventory struct {
+	volumesByID                map[string]nbs.DiskParams
+	unknownIDs                 map[string]bool
+	overlayDiskIDsByBaseDiskID map[string][]string
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func checkDiskConsistency(
@@ -62,47 +68,18 @@ func checkDiskConsistency(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	ids, err := nbsClient.List(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("listing NBS volumes: %w", err)
-	}
-
 	result := &diskConsistencyCheckResult{
 		ZoneID:                  zoneID,
 		DesynchronizedBaseDisks: []diskConsistencyBaseDisk{},
 		UncheckedDisks:          []diskConsistencyUncheckedDisk{},
 		Warnings:                []string{},
 	}
-	volumes := make(map[string]nbs.DiskParams)
-	unknownIDs := make(map[string]bool)
-	overlays := make(map[string][]string)
-	err = describeDisksForConsistency(ctx, nbsClient, ids, describeParallelism,
-		func(id string, params nbs.DiskParams, err error) {
-			if err != nil {
-				if !nbs.IsNotFoundError(err) {
-					unknownIDs[id] = true
-					result.UncheckedDisks = append(result.UncheckedDisks, diskConsistencyUncheckedDisk{
-						DiskID: id, Error: fmt.Sprintf("initial describe: %v", err),
-					})
-				}
-				return
-			}
-			volumes[id] = params
-			if params.BaseDiskID != "" {
-				overlays[params.BaseDiskID] = append(overlays[params.BaseDiskID], id)
-			}
-		},
-	)
+	inventory, err := collectDiskConsistencyNBSInventory(ctx, nbsClient, describeParallelism, result)
 	if err != nil {
-		return nil, fmt.Errorf("describing NBS volumes: %w", err)
-	}
-	if len(unknownIDs) != 0 {
-		result.Warnings = append(result.Warnings,
-			"Overlay references may be incomplete: some volumes could not be described.",
-		)
+		return nil, err
 	}
 
-	disks, err := poolStorage.ListBaseDisksForCheck(ctx, zoneID)
+	disks, err := poolStorage.ListAllBaseDisksInZone(ctx, zoneID)
 	if err != nil {
 		return nil, fmt.Errorf("reading DM base disks: %w", err)
 	}
@@ -110,71 +87,27 @@ func checkDiskConsistency(
 		return nil, fmt.Errorf("reading DM base disks: %w", err)
 	}
 
-	dmDisks := make(map[string]pool_storage.BaseDiskForCheck, len(disks))
+	dmDisks := make(map[string]pool_storage.BaseDiskForConsistencyCheck, len(disks))
 	for _, disk := range disks {
 		if ctx.Err() != nil {
 			break
 		}
 		dmDisks[disk.ID] = disk
 	}
-	candidates := make(map[string]string)
-	var candidateIDs []string
-	for id, volume := range volumes {
-		if ctx.Err() != nil {
-			break
-		}
-		if !volume.IsSystem || volume.BaseDiskID != "" {
-			continue
-		}
-		if disk, ok := dmDisks[id]; !ok || disk.Status == "deleted" {
-			candidates[id] = "nbs"
-			candidateIDs = append(candidateIDs, id)
-		}
-	}
-	for id, disk := range dmDisks {
-		if ctx.Err() != nil {
-			break
-		}
-		if disk.Status != "ready" || unknownIDs[id] {
-			continue
-		}
-		if _, ok := volumes[id]; !ok {
-			candidates[id] = "dm"
-			candidateIDs = append(candidateIDs, id)
-		}
-	}
 
+	desynchronizationCandidates := findBaseDiskDesynchronizationCandidates(
+		ctx, inventory, dmDisks,
+	)
 	stage := "base disk comparison"
 	err = ctx.Err()
 	if err == nil {
 		stage = "confirming describe"
-		err = describeDisksForConsistency(ctx, nbsClient, candidateIDs, describeParallelism,
-			func(id string, params nbs.DiskParams, err error) {
-				direction := candidates[id]
-				if err != nil && !nbs.IsNotFoundError(err) {
-					operation := "confirming describe NBS -> DM"
-					if direction == "dm" {
-						operation = "confirming describe DM -> NBS"
-					}
-					result.UncheckedDisks = append(result.UncheckedDisks, diskConsistencyUncheckedDisk{
-						DiskID: id, Error: fmt.Sprintf("%s: %v", operation, err),
-					})
-					return
-				}
-				if direction == "nbs" && err != nil || direction == "dm" && err == nil {
-					return
-				}
-				links := overlays[id]
-				if links == nil {
-					links = []string{}
-				}
-				result.DesynchronizedBaseDisks = append(result.DesynchronizedBaseDisks, diskConsistencyBaseDisk{
-					DiskID: id, ExistsIn: direction, DMStatus: dmDisks[id].Status,
-					OverlayDiskIDs: links,
-				})
-			},
+		err = confirmBaseDiskDesynchronization(
+			ctx, nbsClient, describeParallelism, dmDisks, inventory.overlayDiskIDsByBaseDiskID,
+			desynchronizationCandidates, result,
 		)
 	}
+
 	if err != nil {
 		result.Interrupted = true
 		result.Warnings = append(result.Warnings,
@@ -182,10 +115,146 @@ func checkDiskConsistency(
 		)
 		return result, fmt.Errorf("disk consistency check interrupted: %w", err)
 	}
+
 	if len(result.UncheckedDisks) != 0 {
 		return result, fmt.Errorf("disk consistency check is incomplete: %d disks could not be checked", len(result.UncheckedDisks))
 	}
 	return result, nil
+}
+
+func collectDiskConsistencyNBSInventory(
+	ctx context.Context,
+	nbsClient diskConsistencyNBSClient,
+	parallelism int,
+	result *diskConsistencyCheckResult,
+) (diskConsistencyNBSInventory, error) {
+
+	inventory := diskConsistencyNBSInventory{
+		volumesByID:                make(map[string]nbs.DiskParams),
+		unknownIDs:                 make(map[string]bool),
+		overlayDiskIDsByBaseDiskID: make(map[string][]string),
+	}
+	ids, err := nbsClient.List(ctx)
+	if err != nil {
+		return inventory, fmt.Errorf("listing NBS volumes: %w", err)
+	}
+	err = describeDisksForConsistency(ctx, nbsClient, ids, parallelism,
+		func(id string, params nbs.DiskParams, err error) {
+			if err != nil {
+				// NotFound IDs never enter the working inventory.
+				if nbs.IsNotFoundError(err) {
+					return
+				}
+				inventory.unknownIDs[id] = true
+				result.UncheckedDisks = append(result.UncheckedDisks, diskConsistencyUncheckedDisk{
+					DiskID: id, Error: fmt.Sprintf("initial describe: %v", err),
+				})
+				return
+			}
+			inventory.volumesByID[id] = params
+			if params.BaseDiskID != "" {
+				inventory.overlayDiskIDsByBaseDiskID[params.BaseDiskID] = append(
+					inventory.overlayDiskIDsByBaseDiskID[params.BaseDiskID], id,
+				)
+			}
+		},
+	)
+	if err != nil {
+		return inventory, fmt.Errorf("describing NBS volumes: %w", err)
+	}
+	if len(inventory.unknownIDs) != 0 {
+		result.Warnings = append(result.Warnings,
+			"Overlay references may be incomplete: some volumes could not be described.",
+		)
+	}
+	return inventory, nil
+}
+
+func findBaseDiskDesynchronizationCandidates(
+	ctx context.Context,
+	inventory diskConsistencyNBSInventory,
+	dmDisks map[string]pool_storage.BaseDiskForConsistencyCheck,
+) map[string]string {
+
+	desynchronizationCandidates := make(map[string]string)
+	for id, volume := range inventory.volumesByID {
+		if ctx.Err() != nil {
+			break
+		}
+		if !volume.IsSystem || volume.BaseDiskID != "" {
+			continue
+		}
+		if disk, ok := dmDisks[id]; !ok || disk.Status == "deleted" {
+			desynchronizationCandidates[id] = "nbs"
+		}
+	}
+
+	for id, disk := range dmDisks {
+		if ctx.Err() != nil {
+			break
+		}
+		if disk.Status != "ready" || inventory.unknownIDs[id] {
+			continue
+		}
+		if _, ok := inventory.volumesByID[id]; !ok {
+			desynchronizationCandidates[id] = "dm"
+		}
+	}
+	return desynchronizationCandidates
+}
+
+func confirmBaseDiskDesynchronization(
+	ctx context.Context,
+	nbsClient diskConsistencyNBSClient,
+	parallelism int,
+	dmDisks map[string]pool_storage.BaseDiskForConsistencyCheck,
+	overlayDiskIDsByBaseDiskID map[string][]string,
+	desynchronizationCandidates map[string]string,
+	result *diskConsistencyCheckResult,
+) error {
+
+	desynchronizationCandidateIDs := make([]string, 0, len(desynchronizationCandidates))
+	directions := []string{"nbs", "dm"}
+	for _, direction := range directions {
+		for id, candidateDirection := range desynchronizationCandidates {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if candidateDirection == direction {
+				desynchronizationCandidateIDs = append(desynchronizationCandidateIDs, id)
+			}
+		}
+	}
+
+	return describeDisksForConsistency(ctx, nbsClient, desynchronizationCandidateIDs, parallelism,
+		func(id string, params nbs.DiskParams, err error) {
+			direction := desynchronizationCandidates[id]
+
+			if err != nil && !nbs.IsNotFoundError(err) {
+				operation := "confirming describe NBS -> DM"
+				if direction == "dm" {
+					operation = "confirming describe DM -> NBS"
+				}
+
+				result.UncheckedDisks = append(result.UncheckedDisks, diskConsistencyUncheckedDisk{
+					DiskID: id, Error: fmt.Sprintf("%s: %v", operation, err),
+				})
+				return
+			}
+
+			if direction == "nbs" && err != nil || direction == "dm" && err == nil {
+				return
+			}
+			links := overlayDiskIDsByBaseDiskID[id]
+			if links == nil {
+				links = []string{}
+			}
+			result.DesynchronizedBaseDisks = append(result.DesynchronizedBaseDisks, diskConsistencyBaseDisk{
+				DiskID: id, ExistsIn: direction, DMStatus: dmDisks[id].Status,
+				OverlayDiskIDs: links,
+			})
+		},
+	)
 }
 
 ////////////////////////////////////////////////////////////////////////////////

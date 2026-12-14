@@ -35,7 +35,7 @@ func (c *testingCloseClient) Close() error {
 func TestTestingClientClose(t *testing.T) {
 	errA := errors.New("zone-a close failed")
 	errB := errors.New("zone-b close failed")
-	for _, tc := range []struct {
+	testCases := []struct {
 		name string
 		errA error
 		errB error
@@ -43,7 +43,8 @@ func TestTestingClientClose(t *testing.T) {
 		{name: "success"},
 		{name: "one error", errA: errA},
 		{name: "two errors", errA: errA, errB: errB},
-	} {
+	}
+	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &testingCloseClient{err: tc.errA}
 			b := &testingCloseClient{err: tc.errB}

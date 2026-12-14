@@ -44,13 +44,13 @@ func (s diskConsistencyNBSStub) DescribeExact(
 
 func newDiskConsistencyStorage(
 	t *testing.T,
-	disks []pool_storage.BaseDiskForCheck,
+	disks []pool_storage.BaseDiskForConsistencyCheck,
 	err error,
 ) *pool_mocks.StorageMock {
 
 	t.Helper()
 	storage := pool_mocks.NewStorageMock()
-	storage.On("ListBaseDisksForCheck", mock.Anything, "cell").
+	storage.On("ListAllBaseDisksInZone", mock.Anything, "cell").
 		Return(disks, err).Once()
 	t.Cleanup(func() { storage.AssertExpectations(t) })
 	return storage
@@ -90,7 +90,7 @@ func TestDiskConsistencyCommandRegistration(t *testing.T) {
 }
 
 func TestDiskConsistencyCommandFlags(t *testing.T) {
-	for _, tc := range []struct {
+	testCases := []struct {
 		name string
 		args []string
 		err  string
@@ -104,7 +104,8 @@ func TestDiskConsistencyCommandFlags(t *testing.T) {
 		{name: "negative", args: []string{"--zone-id=cell", "--describe-parallelism=-1"}, err: "at least 1"},
 		{name: "unexpected argument", args: []string{"--zone-id=cell", "--describe-parallelism=1", "extra"}, err: "unknown command"},
 		{name: "valid", args: []string{"--zone-id=cell", "--describe-parallelism=3"}},
-	} {
+	}
+	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &diskConsistencyCheck{}
 			called := false
@@ -132,7 +133,8 @@ func TestDiskConsistencyCommandFlags(t *testing.T) {
 }
 
 func TestDiskConsistencyCommandReports(t *testing.T) {
-	for _, outcome := range []string{"complete", "mismatch", "incomplete", "interrupted", "source error"} {
+	outcomes := []string{"complete", "mismatch", "incomplete", "interrupted", "source error"}
+	for _, outcome := range outcomes {
 		t.Run(outcome, func(t *testing.T) {
 			report := newDiskConsistencyTestReport()
 			var checkErr error
@@ -220,7 +222,8 @@ func TestDiskConsistencyCommandJSON(t *testing.T) {
 }
 
 func TestDiskConsistencyCommandOutputError(t *testing.T) {
-	for _, checkErr := range []error{nil, errors.New("check incomplete")} {
+	checkErrors := []error{nil, errors.New("check incomplete")}
+	for _, checkErr := range checkErrors {
 		t.Run(fmt.Sprint(checkErr), func(t *testing.T) {
 			writeErr := errors.New("output unavailable")
 			cmd := (&diskConsistencyCheck{}).command(func(context.Context) (*diskConsistencyCheckResult, error) {
@@ -307,14 +310,16 @@ func TestDiskConsistencyCommandSetupErrors(t *testing.T) {
 ////////////////////////////////////////////////////////////////////////////////
 
 func TestDiskConsistencyStates(t *testing.T) {
-	for _, exists := range []bool{false, true} {
-		for _, status := range []string{
-			"", "scheduling", "creating", "ready", "deleting", "deleted", "creation_failed",
-		} {
+	nbsPresence := []bool{false, true}
+	statuses := []string{
+		"", "scheduling", "creating", "ready", "deleting", "deleted", "creation_failed",
+	}
+	for _, exists := range nbsPresence {
+		for _, status := range statuses {
 			t.Run(fmt.Sprintf("nbs=%v/dm=%s", exists, status), func(t *testing.T) {
-				var disks []pool_storage.BaseDiskForCheck
+				var disks []pool_storage.BaseDiskForConsistencyCheck
 				if status != "" {
-					disks = append(disks, pool_storage.BaseDiskForCheck{
+					disks = append(disks, pool_storage.BaseDiskForConsistencyCheck{
 						ID: "arbitrary-id", ZoneID: "cell", Status: status,
 					})
 				}
@@ -379,7 +384,7 @@ func TestDiskConsistencyClassificationAndOverlayReferences(t *testing.T) {
 	for id := range volumes {
 		ids = append(ids, id)
 	}
-	storage := newDiskConsistencyStorage(t, []pool_storage.BaseDiskForCheck{
+	storage := newDiskConsistencyStorage(t, []pool_storage.BaseDiskForConsistencyCheck{
 		{ID: "missing", ZoneID: "cell", Status: "ready"},
 		// Presence is checked against every described volume, regardless of type.
 		{ID: "user-flat", ZoneID: "cell", Status: "ready"},
@@ -415,14 +420,16 @@ func TestDiskConsistencyClassificationAndOverlayReferences(t *testing.T) {
 }
 
 func TestDiskConsistencyConfirmation(t *testing.T) {
-	for _, direction := range []string{"nbs", "dm"} {
-		for _, outcome := range []string{"exists", "not found", "error"} {
+	directions := []string{"nbs", "dm"}
+	outcomes := []string{"exists", "not found", "error"}
+	for _, direction := range directions {
+		for _, outcome := range outcomes {
 			t.Run(direction+"/"+outcome, func(t *testing.T) {
 				status := "ready"
 				if direction == "nbs" {
 					status = "deleted"
 				}
-				storage := newDiskConsistencyStorage(t, []pool_storage.BaseDiskForCheck{
+				storage := newDiskConsistencyStorage(t, []pool_storage.BaseDiskForConsistencyCheck{
 					{ID: "disk", ZoneID: "cell", Status: status},
 				}, nil)
 				calls := 0
@@ -479,9 +486,10 @@ func TestDiskConsistencyConfirmation(t *testing.T) {
 }
 
 func TestDiskConsistencyInitialDescribeFailures(t *testing.T) {
-	for _, notFound := range []bool{false, true} {
+	notFoundResults := []bool{false, true}
+	for _, notFound := range notFoundResults {
 		t.Run(fmt.Sprintf("not-found=%v", notFound), func(t *testing.T) {
-			storage := newDiskConsistencyStorage(t, []pool_storage.BaseDiskForCheck{
+			storage := newDiskConsistencyStorage(t, []pool_storage.BaseDiskForConsistencyCheck{
 				{ID: "disk", ZoneID: "cell", Status: "ready"},
 			}, nil)
 			var mu sync.Mutex
@@ -537,7 +545,8 @@ func TestDiskConsistencyInitialDescribeFailures(t *testing.T) {
 }
 
 func TestDiskConsistencyInputErrors(t *testing.T) {
-	for _, listErr := range []error{errors.New("list failed"), diskConsistencyNotFound()} {
+	listErrors := []error{errors.New("list failed"), diskConsistencyNotFound()}
+	for _, listErr := range listErrors {
 		t.Run("list/"+listErr.Error(), func(t *testing.T) {
 			client := diskConsistencyNBSStub{
 				list: func(context.Context) ([]string, error) { return nil, listErr },
@@ -549,7 +558,7 @@ func TestDiskConsistencyInputErrors(t *testing.T) {
 	}
 	t.Run("partial DM read", func(t *testing.T) {
 		readErr := errors.New("stream failed after a row")
-		storage := newDiskConsistencyStorage(t, []pool_storage.BaseDiskForCheck{
+		storage := newDiskConsistencyStorage(t, []pool_storage.BaseDiskForConsistencyCheck{
 			{ID: "disk", ZoneID: "cell", Status: "ready"},
 		}, readErr)
 		client := diskConsistencyNBSStub{
@@ -598,7 +607,8 @@ func TestDiskConsistencyInputErrors(t *testing.T) {
 }
 
 func TestDiskConsistencyParallelismAndOrder(t *testing.T) {
-	for _, parallelism := range []int{1, 3} {
+	parallelismValues := []int{1, 3}
+	for _, parallelism := range parallelismValues {
 		t.Run(fmt.Sprint(parallelism), func(t *testing.T) {
 			const count = 7
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -686,7 +696,7 @@ func TestDiskConsistencyParallelismAndOrder(t *testing.T) {
 func TestDiskConsistencyCancellationDuringConfirmation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	storage := newDiskConsistencyStorage(t, []pool_storage.BaseDiskForCheck{
+	storage := newDiskConsistencyStorage(t, []pool_storage.BaseDiskForConsistencyCheck{
 		{ID: "a", ZoneID: "cell", Status: "ready"},
 		{ID: "b", ZoneID: "cell", Status: "ready"},
 		{ID: "c", ZoneID: "cell", Status: "ready"},
@@ -760,7 +770,8 @@ func TestDiskConsistencyEmptyAndInvalidParallelism(t *testing.T) {
 		require.Empty(t, result.Warnings)
 		require.False(t, result.Interrupted)
 	})
-	for _, parallelism := range []int{-1, 0} {
+	invalidParallelismValues := []int{-1, 0}
+	for _, parallelism := range invalidParallelismValues {
 		t.Run(fmt.Sprint(parallelism), func(t *testing.T) {
 			result, err := checkDiskConsistency(context.Background(), nil, nil, "cell", parallelism)
 			require.Error(t, err)

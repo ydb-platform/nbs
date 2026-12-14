@@ -27,7 +27,7 @@ type BaseDisk struct {
 	Ready               bool
 }
 
-type BaseDiskForCheck struct {
+type BaseDiskForConsistencyCheck struct {
 	ID           string
 	ZoneID       string
 	Status       string
@@ -185,11 +185,11 @@ type Storage interface {
 		zoneID string,
 	) ([]BaseDisk, error)
 
-	// Lists all persisted base disks in the zone for read-only consistency checks.
-	ListBaseDisksForCheck(
+	// Lists all persisted base disks in the zone, including deleted disks.
+	ListAllBaseDisksInZone(
 		ctx context.Context,
 		zoneID string,
-	) ([]BaseDiskForCheck, error)
+	) ([]BaseDiskForConsistencyCheck, error)
 
 	// Locks pool deletion.
 	LockPool(

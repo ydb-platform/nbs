@@ -42,13 +42,14 @@ func newInventoryTestClient(
 }
 
 func TestClientDescribeMetadata(t *testing.T) {
-	for _, method := range []struct {
+	methods := []struct {
 		name  string
 		exact bool
 	}{
 		{name: "Describe"},
 		{name: "DescribeExact", exact: true},
-	} {
+	}
+	for _, method := range methods {
 		t.Run(method.name, func(t *testing.T) {
 			ctx, c, service := newInventoryTestClient(t)
 			physicalDiskID := "disk"
@@ -103,21 +104,23 @@ func TestClientDescribeMetadata(t *testing.T) {
 }
 
 func TestClientDescribeErrors(t *testing.T) {
-	for _, method := range []struct {
+	methods := []struct {
 		name  string
 		exact bool
 	}{
 		{name: "Describe"},
 		{name: "DescribeExact", exact: true},
-	} {
-		for _, tc := range []struct {
-			name     string
-			code     uint32
-			notFound bool
-		}{
-			{name: "not found", code: nbs_client.E_NOT_FOUND, notFound: true},
-			{name: "invalid argument", code: nbs_client.E_ARGUMENT},
-		} {
+	}
+	testCases := []struct {
+		name     string
+		code     uint32
+		notFound bool
+	}{
+		{name: "not found", code: nbs_client.E_NOT_FOUND, notFound: true},
+		{name: "invalid argument", code: nbs_client.E_ARGUMENT},
+	}
+	for _, method := range methods {
+		for _, tc := range testCases {
 			t.Run(method.name+"/"+tc.name, func(t *testing.T) {
 				ctx, c, service := newInventoryTestClient(t)
 				service.On("DescribeVolume", mock.Anything, mock.MatchedBy(
