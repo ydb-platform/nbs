@@ -2,7 +2,7 @@
 
 #include <library/cpp/testing/unittest/registar.h>
 
-namespace NCloud::NFileStore::NClient {
+namespace NCloud::NFileStore::NDiagnostics {
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -43,4 +43,4 @@ Y_UNIT_TEST_SUITE(TLatencyNormalizationTest)
     }
 }
 
-}   // namespace NCloud::NFileStore::NClient
+}   // namespace NCloud::NFileStore::NDiagnostics
