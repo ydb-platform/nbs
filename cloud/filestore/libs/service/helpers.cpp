@@ -1,7 +1,5 @@
 #include "helpers.h"
 
-#include <util/generic/yexception.h>
-
 namespace NCloud::NFileStore {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -27,9 +25,11 @@ TString NodeTypeToString(NProto::ENodeType nodeType)
             return "c";
         case NProto::E_BLOCKDEV_NODE:
             return "b";
-        default:
-            ythrow yexception() << "must be unreachable";
+        case NProto::ENodeType_INT_MIN_SENTINEL_DO_NOT_USE_:
+        case NProto::ENodeType_INT_MAX_SENTINEL_DO_NOT_USE_:
+            break;
     }
+    return "unknown";
 }
 
 }   // namespace NCloud::NFileStore
