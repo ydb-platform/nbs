@@ -59,6 +59,6 @@ TIntrusivePtr<IEndpointProcess> CreateEndpointProcess(
     ILoggingServicePtr logging,
     TEndpointStats stats,
     TChild child,
-    EEndpointStartMode mode = EEndpointStartMode::Initial);
+    EEndpointStartMode mode);
 
 }   // namespace NCloud::NBlockStore::NServer::NPrivate

@@ -1,5 +1,6 @@
 #include "external_endpoint_stats.h"
 
+#include <cloud/blockstore/libs/common/latency_sli_report.h>
 #include <cloud/blockstore/libs/diagnostics/latency_sli.h>
 #include <cloud/blockstore/libs/diagnostics/server_stats.h>
 #include <cloud/blockstore/libs/diagnostics/volume_stats.h>
@@ -114,15 +115,18 @@ void TEndpointStats::UpdateLatency(const NJson::TJsonValue& stats)
     auto* counters = ExternalVolume ? ExternalVolume->GetLatencySli() : nullptr;
     const auto& meta = stats["latency_sli"];
     const auto version = meta["version"].GetUInteger();
+    const bool currentVersion = version == LatencySliReportVersion;
+    const bool cumulative =
+        currentVersion || version == LegacyLatencySliReportVersion;
     const bool matching =
-        counters && version == 3 && meta["config_id"].IsString() &&
+        counters && currentVersion && meta["config_id"].IsString() &&
         meta["config_id"].GetString() == counters->GetConfigFingerprint();
 
-    if (version == 3 &&
+    if (currentVersion &&
         (!meta["fresh"].IsUInteger() || meta["fresh"].GetUInteger() != 1))
     {
-        // A backend timeout returns the previous snapshot. The next fresh
-        // cumulative report will cover the missing interval.
+        // No new backend snapshot was available. The next fresh cumulative
+        // report will cover the missing interval.
         return;
     }
     bool complete = matching;
@@ -133,7 +137,7 @@ void TEndpointStats::UpdateLatency(const NJson::TJsonValue& stats)
     const ui64 encryptorErrors = stats["encryptor_errors"].GetUInteger();
     ui64 readEncryptorErrors = 0;
     const auto& times = stats["read"]["times"];
-    if (version != 2 && version != 3 && encryptorErrors && times.IsArray()) {
+    if (!cumulative && encryptorErrors && times.IsArray()) {
         ui64 successfulReads = 0;
         bool valid = true;
         const ui64 reads = stats["read"]["count"].GetUInteger();
@@ -162,9 +166,6 @@ void TEndpointStats::UpdateLatency(const NJson::TJsonValue& stats)
         const bool present = value["latency_good"].IsUInteger() &&
             value["latency_bad"].IsUInteger() &&
             value["latency_unknown"].IsUInteger();
-        // Versions 2 and 3 both publish cumulative counts. Only v3 uses
-        // the throttle-excluding model and the same eligibility for failures.
-        const bool cumulative = version == 2 || version == 3;
         if (cumulative && !present) {
             // A later cumulative snapshot can recover this direction.
             complete = false;

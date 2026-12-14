@@ -106,7 +106,11 @@ struct TFixture
     TString ClientId = "client";
     TString DiskId = "volume";
 
-    TFixture(bool latencySli = false)
+    TFixture()
+        : TFixture(false)
+    {}
+
+    explicit TFixture(bool latencySli)
     {
         auto monitoring = CreateMonitoringServiceStub();
 
@@ -127,9 +131,13 @@ struct TFixture
         auto config = std::make_shared<TDiagnosticsConfig>();
         auto latencyConfig =
             std::make_shared<TLatencySliConfig>(std::move(proto));
-        auto volumeStats = CreateVolumeStats(Monitoring, config, latencyConfig,
-                                             {}, EVolumeStatsType::EServerStats,
-                                             CreateWallClockTimer());
+        auto volumeStats = CreateVolumeStats(
+            Monitoring,
+            config,
+            latencyConfig,
+            {},
+            EVolumeStatsType::EServerStats,
+            CreateWallClockTimer());
 
         ServerStats = CreateServerStats(
             std::make_shared<TTestDumpable>(),
@@ -138,9 +146,11 @@ struct TFixture
             Monitoring,
             CreateProfileLogStub(),
             CreateServerRequestStats(
-                serverGroup, Timer,
+                serverGroup,
+                Timer,
                 EHistogramCounterOption::ReportMultipleCounters,
-                {}), std::move(volumeStats));
+                {}),
+            std::move(volumeStats));
 
         NProto::TVolume volume;
         volume.SetDiskId(DiskId);
@@ -161,10 +171,11 @@ struct TFixture
                 MediaKindToComputeType(NProto::STORAGE_MEDIA_SSD_LOCAL));
     }
 
-    NMonitoring::TDynamicCountersPtr GetLatencyCounters(bool write = false)
+    NMonitoring::TDynamicCountersPtr GetLatencyCounters(bool write)
     {
         return GetLatencyRoot()->GetSubgroup(
-            "request", write ? "WriteBlocks" : "ReadBlocks");
+            "request",
+            write ? "WriteBlocks" : "ReadBlocks");
     }
 
     void UpdateStats(
@@ -178,7 +189,7 @@ struct TFixture
     }
 };
 
-auto LatencySnapshot(ui64 good, ui64 bad = 0)
+auto LatencySnapshot(ui64 good, ui64 bad)
 {
     const auto table = TLatencySliTable::Deserialize("1;0:1:8193:1000");
     UNIT_ASSERT(table);
@@ -362,8 +373,8 @@ Y_UNIT_TEST_SUITE(TEndpointStatsTest)
     {
         TFixture f(true);
         TEndpointStats reader{f.ClientId, f.DiskId, f.ServerStats};
-        auto group = f.GetLatencyCounters();
-        reader.Update(LatencySnapshot(0)); // idle before the first request
+        auto group = f.GetLatencyCounters(false);
+        reader.Update(LatencySnapshot(0, 0)); // idle before the first request
         reader.Update(LatencySnapshot(0, 1));
         reader.Update(LatencySnapshot(0, 1)); // idle between failures
         reader.Update(LatencySnapshot(0, 2));
@@ -384,7 +395,7 @@ Y_UNIT_TEST_SUITE(TEndpointStatsTest)
         for (bool finalOutcomes: {false, true}) {
             TFixture f(true);
             TEndpointStats reader{f.ClientId, f.DiskId, f.ServerStats};
-            auto snapshot = LatencySnapshot(0);
+            auto snapshot = LatencySnapshot(0, 0);
             snapshot["latency_sli"]["version"] = ui64(0);
             snapshot["encryptor_errors"] = ui64(3);
             // Five reads reached decryption; two failed. One write failed
@@ -406,7 +417,8 @@ Y_UNIT_TEST_SUITE(TEndpointStatsTest)
             for (bool write: {false, true}) {
                 auto group = f.GetLatencyCounters(write);
                 UNIT_ASSERT_VALUES_EQUAL(
-                    0, group->GetCounter("LatencyTotalOps", true)->Val());
+                    0,
+                    group->GetCounter("LatencyTotalOps", true)->Val());
                 UNIT_ASSERT_VALUES_EQUAL(
                     write ? 7 : 6,
                     group->GetCounter("LatencyUnknownOps", true)->Val());
@@ -418,18 +430,18 @@ Y_UNIT_TEST_SUITE(TEndpointStatsTest)
     {
         TFixture f(true);
         TEndpointStats reader{f.ClientId, f.DiskId, f.ServerStats};
-        auto group = f.GetLatencyCounters();
-        reader.Update(LatencySnapshot(5));
-        reader.Update(LatencySnapshot(5)); // duplicate
-        reader.Update(LatencySnapshot(7));
+        auto group = f.GetLatencyCounters(false);
+        reader.Update(LatencySnapshot(5, 0));
+        reader.Update(LatencySnapshot(5, 0)); // duplicate
+        reader.Update(LatencySnapshot(7, 0));
         // regression: retain the old baseline
-        reader.Update(LatencySnapshot(5));
-        reader.Update(LatencySnapshot(8));
+        reader.Update(LatencySnapshot(5, 0));
+        reader.Update(LatencySnapshot(8, 0));
         UNIT_ASSERT_VALUES_EQUAL(
             8,
             group->GetCounter("LatencyGoodOps", true)->Val());
 
-        auto delayed = LatencySnapshot(11);
+        auto delayed = LatencySnapshot(11, 0);
         delayed["elapsed_ms"] = ui64(60000);
         // cumulative counts preserve decisions across gaps
         reader.Update(delayed);
@@ -439,25 +451,28 @@ Y_UNIT_TEST_SUITE(TEndpointStatsTest)
         UNIT_ASSERT_VALUES_EQUAL(
             0,
             group->GetCounter("LatencyUnknownOps", true)->Val());
-        auto mismatched = LatencySnapshot(12);
+        auto mismatched = LatencySnapshot(12, 0);
         mismatched["latency_sli"]["config_id"] = "different-config";
         mismatched["read"]["count"] = ui64(1);
         reader.Update(mismatched);
-        auto matching = LatencySnapshot(13);
+        auto matching = LatencySnapshot(13, 0);
         matching["read"]["count"] = ui64(1);
         reader.Update(matching);
-        reader.Update(LatencySnapshot(0)); // no unsigned underflow or replay
-        reader.Update(LatencySnapshot(13));
+        reader.Update(LatencySnapshot(0, 0)); // no unsigned underflow or replay
+        reader.Update(LatencySnapshot(13, 0));
         UNIT_ASSERT_VALUES_EQUAL(
-            12, group->GetCounter("LatencyGoodOps", true)->Val());
+            12,
+            group->GetCounter("LatencyGoodOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            1, group->GetCounter("LatencyUnknownOps", true)->Val());
+            1,
+            group->GetCounter("LatencyUnknownOps", true)->Val());
 
         // A restarted child owns a fresh stats pipe and a new reader.
         TEndpointStats restarted{f.ClientId, f.DiskId, f.ServerStats};
-        restarted.Update(LatencySnapshot(3));
+        restarted.Update(LatencySnapshot(3, 0));
         UNIT_ASSERT_VALUES_EQUAL(
-            15, group->GetCounter("LatencyGoodOps", true)->Val());
+            15,
+            group->GetCounter("LatencyGoodOps", true)->Val());
         auto legacy = NJson::TJsonMap{{"read", NJson::TJsonMap{
             {"count", ui64(2)}, {"errors", ui64(1)}}}};
         restarted.Update(legacy);
@@ -465,18 +480,21 @@ Y_UNIT_TEST_SUITE(TEndpointStatsTest)
             4,
             group->GetCounter("LatencyUnknownOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            0, group->GetCounter("LatencyBadOps", true)->Val());
-        auto baseline = LatencySnapshot(5);
+            0,
+            group->GetCounter("LatencyBadOps", true)->Val());
+        auto baseline = LatencySnapshot(5, 0);
         baseline["read"]["count"] = ui64(1);
         restarted.Update(baseline); // do not replay legacy operations as Good
-        restarted.Update(LatencySnapshot(6));
+        restarted.Update(LatencySnapshot(6, 0));
         UNIT_ASSERT_VALUES_EQUAL(
-            16, group->GetCounter("LatencyGoodOps", true)->Val());
+            16,
+            group->GetCounter("LatencyGoodOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             5,
             group->GetCounter("LatencyUnknownOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
-            0, group->GetCounter("LatencyBadOps", true)->Val());
+            0,
+            group->GetCounter("LatencyBadOps", true)->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             16,
             group->GetCounter("LatencyTotalOps", true)->Val());
@@ -488,7 +506,7 @@ Y_UNIT_TEST_SUITE(TEndpointStatsTest)
             for (const char* configId: {"", "different-config"}) {
                 TFixture f(true);
                 TEndpointStats reader{f.ClientId, f.DiskId, f.ServerStats};
-                auto snapshot = LatencySnapshot(0);
+                auto snapshot = LatencySnapshot(0, 0);
                 snapshot["latency_sli"]["config_id"] = configId;
                 snapshot[operation]["count"] = ui64(3);
                 snapshot[operation]["errors"] = ui64(2);
@@ -500,11 +518,14 @@ Y_UNIT_TEST_SUITE(TEndpointStatsTest)
                     0,
                     group->GetCounter("LatencyGoodOps", true)->Val());
                 UNIT_ASSERT_VALUES_EQUAL(
-                    0, group->GetCounter("LatencyBadOps", true)->Val());
+                    0,
+                    group->GetCounter("LatencyBadOps", true)->Val());
                 UNIT_ASSERT_VALUES_EQUAL(
-                    0, group->GetCounter("LatencyTotalOps", true)->Val());
+                    0,
+                    group->GetCounter("LatencyTotalOps", true)->Val());
                 UNIT_ASSERT_VALUES_EQUAL(
-                    5, group->GetCounter("LatencyUnknownOps", true)->Val());
+                    5,
+                    group->GetCounter("LatencyUnknownOps", true)->Val());
             }
         }
     }
@@ -524,7 +545,7 @@ Y_UNIT_TEST_SUITE(TEndpointStatsTest)
         first.Update(old);
         UNIT_ASSERT_VALUES_EQUAL(
             3,
-            f.GetLatencyCounters()
+            f.GetLatencyCounters(false)
                 ->GetCounter("LatencyUnknownOps", true)
                 ->Val());
         UNIT_ASSERT_VALUES_EQUAL(0, last->Val());
@@ -541,14 +562,16 @@ Y_UNIT_TEST_SUITE(TEndpointStatsTest)
 
         TEndpointStats next{f.ClientId, f.DiskId, f.ServerStats, "socket"};
         next.RegisterExternalStats();
-        auto final = LatencySnapshot(1);
+        auto final = LatencySnapshot(1, 0);
         final["final"] = ui64(1);
         next.Update(final);
         next.FinishExternalStats();
         UNIT_ASSERT_VALUES_EQUAL(1, gaps->Val());
         UNIT_ASSERT_VALUES_EQUAL(
             3,
-            f.GetLatencyCounters()->GetCounter("LatencyGoodOps", true)->Val());
+            f.GetLatencyCounters(false)
+                ->GetCounter("LatencyGoodOps", true)
+                ->Val());
     }
 
     Y_UNIT_TEST(ShouldKeepExternalDecisionsWithEndpointMediaType)
@@ -557,18 +580,20 @@ Y_UNIT_TEST_SUITE(TEndpointStatsTest)
         TEndpointStats endpoint{f.ClientId, f.DiskId, f.ServerStats, "socket"};
         endpoint.RegisterExternalStats();
         auto first = endpoint;
-        first.Update(LatencySnapshot(1));
+        first.Update(LatencySnapshot(1, 0));
 
         NProto::TVolume volume;
         volume.SetDiskId(f.DiskId);
         volume.SetStorageMediaKind(NProto::STORAGE_MEDIA_HDD);
         f.ServerStats->MountVolume(volume, f.ClientId, "instance");
-        first.Update(LatencySnapshot(2));
+        first.Update(LatencySnapshot(2, 0));
         auto restarted = endpoint;
-        restarted.Update(LatencySnapshot(1));
+        restarted.Update(LatencySnapshot(1, 0));
         UNIT_ASSERT_VALUES_EQUAL(
             3,
-            f.GetLatencyCounters()->GetCounter("LatencyGoodOps", true)->Val());
+            f.GetLatencyCounters(false)
+                ->GetCounter("LatencyGoodOps", true)
+                ->Val());
     }
 
     Y_UNIT_TEST(ShouldRecoverFromMalformedLatencyCounts)
@@ -582,8 +607,8 @@ Y_UNIT_TEST_SUITE(TEndpointStatsTest)
             {
                 TFixture f(true);
                 TEndpointStats reader{f.ClientId, f.DiskId, f.ServerStats};
-                auto group = f.GetLatencyCounters();
-                reader.Update(LatencySnapshot(2));
+                auto group = f.GetLatencyCounters(false);
+                reader.Update(LatencySnapshot(2, 0));
                 auto malformed = LatencySnapshot(3, 1);
                 malformed["read"][field] = invalid;
                 malformed["read"]["count"] = ui64(1);
@@ -598,14 +623,17 @@ Y_UNIT_TEST_SUITE(TEndpointStatsTest)
                 next["read"]["latency_good"] = i64(5);
                 reader.Update(next);
                 UNIT_ASSERT_VALUES_EQUAL(
-                    5, group->GetCounter("LatencyGoodOps", true)->Val());
+                    5,
+                    group->GetCounter("LatencyGoodOps", true)->Val());
                 UNIT_ASSERT_VALUES_EQUAL(
-                    0, group->GetCounter("LatencyUnknownOps", true)->Val());
+                    0,
+                    group->GetCounter("LatencyUnknownOps", true)->Val());
                 UNIT_ASSERT_VALUES_EQUAL(
                     2,
                     group->GetCounter("LatencyBadOps", true)->Val());
                 UNIT_ASSERT_VALUES_EQUAL(
-                    7, group->GetCounter("LatencyTotalOps", true)->Val());
+                    7,
+                    group->GetCounter("LatencyTotalOps", true)->Val());
             }
         }
     }

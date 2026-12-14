@@ -1,5 +1,6 @@
 #include "external_vhost_server.h"
 
+#include "cont_io_with_timeout.h"
 #include "external_vhost_process.h"
 
 #include <cloud/blockstore/libs/client/session_test.h>
@@ -17,14 +18,17 @@
 #include <cloud/storage/core/libs/diagnostics/logging.h>
 #include <cloud/storage/core/libs/diagnostics/monitoring.h>
 
+#include <library/cpp/coroutine/engine/poller.h>
 #include <library/cpp/json/json_reader.h>
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/generic/scope.h>
+#include <util/generic/yexception.h>
 #include <util/string/builder.h>
 #include <util/string/vector.h>
 #include <util/system/env.h>
 
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -281,13 +285,13 @@ struct TFixture
     THistory History;
 
     IEndpointListenerPtr Listener =
-        CreateEndpointListener(false, {});   // no rdma aligned data
+        CreateEndpointListener(false, {}, ServerStats);   // No RDMA alignment
 
 public:
     IEndpointListenerPtr CreateEndpointListener(
         bool isAlignedDataEnabled,
         const NProto::TServerConfig& configPatch,
-        IServerStatsPtr serverStats = {})
+        IServerStatsPtr serverStats)
     {
         TServerAppConfigPtr serverConfigPtr;
         NProto::TServerAppConfig config;
@@ -301,7 +305,7 @@ public:
         return CreateExternalVhostEndpointListener(
             std::make_shared<TServerAppConfig>(config),
             Logging,
-            serverStats ? std::move(serverStats) : ServerStats,
+            std::move(serverStats),
             Executor,
             LocalAgentId,
             isAlignedDataEnabled,
@@ -716,7 +720,8 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         }
 
         {
-            auto alignedDataListener = CreateEndpointListener(true, {});
+            auto alignedDataListener =
+                CreateEndpointListener(true, {}, ServerStats);
 
             auto request = CreateDefaultStartEndpointRequest();
 
@@ -899,7 +904,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
             NProto::TServerConfig serverConfig;
             serverConfig.SetVhostPteFlushByteThreshold(
                 vhostPteFlushByteThreshold);
-            Listener = CreateEndpointListener(false, serverConfig);
+            Listener = CreateEndpointListener(false, serverConfig, ServerStats);
             auto request = CreateDefaultStartEndpointRequest();
 
             auto error = Listener->StartEndpoint(request, Volume, Session)
@@ -976,7 +981,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
             const ui64 threadPoolSize = RandInt<ui64>() % 10 + 1;
             NProto::TServerConfig serverConfig;
             serverConfig.SetExternalVhostServerThreadPoolSize(threadPoolSize);
-            Listener = CreateEndpointListener(false, serverConfig);
+            Listener = CreateEndpointListener(false, serverConfig, ServerStats);
             auto request = CreateDefaultStartEndpointRequest();
 
             auto error = Listener->StartEndpoint(request, Volume, Session)
@@ -1052,7 +1057,7 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         const ui64 vhostPteFlushByteThreshold = RandInt<ui64>();
         NProto::TServerConfig serverConfig;
         serverConfig.SetVhostPteFlushByteThreshold(vhostPteFlushByteThreshold);
-        Listener = CreateEndpointListener(false, serverConfig);
+        Listener = CreateEndpointListener(false, serverConfig, ServerStats);
         auto request = CreateDefaultStartEndpointRequest();
         request.SetVolumeAccessMode(NProto::VOLUME_ACCESS_USER_READ_ONLY);
 
@@ -1084,9 +1089,12 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         row->SetEndBytes(8193);
         row->SetThresholdUs(1000);
         auto stats = CreateServerStats(
-            nullptr, std::make_shared<TDiagnosticsConfig>(),
+            nullptr,
+            std::make_shared<TDiagnosticsConfig>(),
             std::make_shared<TLatencySliConfig>(std::move(proto)),
-            CreateMonitoringServiceStub(), nullptr, CreateRequestStatsStub(),
+            CreateMonitoringServiceStub(),
+            nullptr,
+            CreateRequestStatsStub(),
             CreateVolumeStatsStub());
         auto listener = CreateEndpointListener(false, {}, stats);
         const auto error = listener->StartEndpoint(
@@ -1120,7 +1128,8 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
                 "client",
                 CreateLoggingService("console"),
                 TEndpointStats{"client", "disk", stats},
-                std::move(child)),
+                std::move(child),
+                NPrivate::EEndpointStartMode::Initial),
             TServiceError,
             "endpoint executor is stopped");
         const auto waited = ::waitpid(pid, &status, WNOHANG);
@@ -1177,6 +1186,53 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
         UNIT_ASSERT_VALUES_EQUAL(1, gaps->Val());
     }
 
+    Y_UNIT_TEST(ShouldReadFinalStatsWhenWriterClosesDuringRead)
+    {
+        int fds[2];
+        const int status = ::pipe2(fds, O_CLOEXEC | O_NONBLOCK);
+        UNIT_ASSERT_VALUES_EQUAL(0, status);
+        TFileHandle reader{fds[0]};
+        TFileHandle writer{fds[1]};
+
+        const auto written = writer.Write("{", 1);
+        UNIT_ASSERT_VALUES_EQUAL(1, written);
+
+        TString line;
+        TString error;
+        bool eof = false;
+        TContExecutor executor(
+            128_KB,
+            IPollerFace::Construct(EContPoller::Epoll));
+        auto read = [&](TCont* c) {
+            // The writer cannot run until ReadLine consumes the prefix and
+            // waits for more data. It closes the pipe before the next poll.
+            executor.CreateOwned(
+                [&writer](TCont*) {
+                    constexpr char tail[] =
+                        R"("final":1,"read":{"errors":3},"write":{}})" "\n";
+                    writer.Write(tail, sizeof(tail) - 1);
+                    writer.Close();
+                },
+                "writer");
+
+            TContIOWithTimeout io{reader, c, TDuration::Seconds(5)};
+            try {
+                line = io.ReadLine();
+                TString extra;
+                eof = io.ReadLine(extra) == 0;
+            } catch (...) {
+                error = CurrentExceptionMessage();
+            }
+        };
+        executor.Execute(read);
+
+        UNIT_ASSERT_C(!error, error);
+        UNIT_ASSERT_VALUES_EQUAL(
+            R"({"final":1,"read":{"errors":3},"write":{}})",
+            line);
+        UNIT_ASSERT(eof);
+    }
+
     Y_UNIT_TEST(ShouldDrainFinalStatsWhenChildExitsBeforeReadersStart)
     {
         auto executor = TExecutor::Create("stats-test");
@@ -1213,7 +1269,8 @@ Y_UNIT_TEST_SUITE(TExternalEndpointTest)
             "client",
             CreateLoggingService("console"),
             TEndpointStats{"client", "disk", stats},
-            std::move(child));
+            std::move(child),
+            NPrivate::EEndpointStartMode::Initial);
 
         auto drained = NewPromise<bool>();
         std::thread([process, finalRead, drained]() mutable {
@@ -1293,7 +1350,8 @@ trap stats USR1
             // poller.
             pollfd descriptor{child.StdErr, POLLIN, 0};
             UNIT_ASSERT_C(
-                poll(&descriptor, 1, 5000) > 0, "child did not start");
+                poll(&descriptor, 1, 5000) > 0,
+                "child did not start");
             char ready[16];
             UNIT_ASSERT(child.StdErr.Read(ready, sizeof(ready)) > 0);
             auto executor = TExecutor::Create("stats-test");
@@ -1302,7 +1360,9 @@ trap stats USR1
                 *executor,
                 "client",
                 CreateLoggingService("console"),
-                TEndpointStats{"client", "disk", stats}, std::move(child));
+                TEndpointStats{"client", "disk", stats},
+                std::move(child),
+                NPrivate::EEndpointStartMode::Initial);
             auto stopped = NewPromise<NProto::TError>();
             std::thread stopExecutor;
             std::thread waiter([=]() mutable

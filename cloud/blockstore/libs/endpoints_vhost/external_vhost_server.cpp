@@ -770,7 +770,12 @@ private:
         try {
             AddToCGroups(process.Pid, Cgroups);
             return CreateEndpointProcess(
-                *Executor, ClientId, Logging, Stats, std::move(process), mode);
+                *Executor,
+                ClientId,
+                Logging,
+                Stats,
+                std::move(process),
+                mode);
         } catch (...) {
             ShouldStop = true;
             throw;
@@ -1207,9 +1212,12 @@ private:
             volume.GetStorageMediaKind());
         auto serialized = table->Serialize();
         auto ep = EndpointFactory
-                      ? EndpointFactory(clientId, request.GetDiskId(),
-                                        std::move(args), std::move(cgroups),
-                                        std::move(serialized))
+                      ? EndpointFactory(
+                            clientId,
+                            request.GetDiskId(),
+                            std::move(args),
+                            std::move(cgroups),
+                            std::move(serialized))
                       : std::make_shared<TEndpoint>(
                             clientId,
                             Logging,
@@ -1220,8 +1228,10 @@ private:
                                 .ServerStats = ServerStats,
                                 .SocketPath = table->GetEnabled() ? socketPath
                                                                   : TString{}},
-                            ServerConfig->GetVhostServerPath(), std::move(args),
-                            std::move(cgroups), std::move(serialized));
+                            ServerConfig->GetVhostServerPath(),
+                            std::move(args),
+                            std::move(cgroups),
+                            std::move(serialized));
 
         ep->PrepareToStart();
         ShutdownOldEndpoint(request.GetDiskId());
@@ -1342,8 +1352,12 @@ IEndpointListenerPtr CreateExternalVhostEndpointListener(
     IEndpointListenerPtr fallbackListener)
 {
     return std::make_shared<TExternalVhostEndpointListener>(
-        std::move(serverConfig), std::move(logging), std::move(serverStats),
-        std::move(executor), std::move(localAgentId), isAlignedDataEnabled,
+        std::move(serverConfig),
+        std::move(logging),
+        std::move(serverStats),
+        std::move(executor),
+        std::move(localAgentId),
+        isAlignedDataEnabled,
         std::move(fallbackListener),
         TExternalEndpointFactory{});
 }
