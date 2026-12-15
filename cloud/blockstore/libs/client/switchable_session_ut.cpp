@@ -390,9 +390,13 @@ void CheckRetriedRequestAfterSwitch(bool destinationSessionChanged)
     UNIT_ASSERT_VALUES_EQUAL(false, readFuture.HasValue());
     UNIT_ASSERT_VALUES_EQUAL(1, primaryReadCount);
 
+    size_t sourceRemounts = 0;
     session1.DataClient->MountVolumeHandler =
-        [](const std::shared_ptr<NProto::TMountVolumeRequest>&)
+        [&sourceRemounts](std::shared_ptr<NProto::TMountVolumeRequest> request)
     {
+        Y_UNUSED(request);
+
+        ++sourceRemounts;
         return MakeFuture<NProto::TMountVolumeResponse>(
             TErrorResponse(E_FAIL, "Unexpected source remount"));
     };
@@ -480,6 +484,7 @@ void CheckRetriedRequestAfterSwitch(bool destinationSessionChanged)
     scheduler->RunAllScheduledTasks();
     UNIT_ASSERT(drainFuture.HasValue());
     UNIT_ASSERT_VALUES_EQUAL(1, successfulDestinationReads);
+    UNIT_ASSERT_VALUES_EQUAL(0, sourceRemounts);
 }
 
 }   // namespace
@@ -629,10 +634,14 @@ Y_UNIT_TEST_SUITE(TSwitchableSessionTest)
             Y_UNUSED(request);
             return pending.GetFuture();
         };
+        size_t sourceRemounts = 0;
         source.DataClient->MountVolumeHandler =
-            [](std::shared_ptr<NProto::TMountVolumeRequest> request)
+            [&sourceRemounts]   //
+            (std::shared_ptr<NProto::TMountVolumeRequest> request)
         {
             Y_UNUSED(request);
+
+            ++sourceRemounts;
             return MakeFuture<NProto::TMountVolumeResponse>(
                 TErrorResponse(E_FAIL, "Unexpected source remount"));
         };
@@ -672,6 +681,7 @@ Y_UNIT_TEST_SUITE(TSwitchableSessionTest)
 
         const auto& response = read.GetValue(TDuration::Seconds(3));
         UNIT_ASSERT_C(!HasError(response), FormatError(response.GetError()));
+        UNIT_ASSERT_VALUES_EQUAL(0, sourceRemounts);
     }
 
     Y_UNIT_TEST(ShouldRetryIoWhenSourceRemountFailsAfterSwitch)

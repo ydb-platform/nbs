@@ -11,15 +11,15 @@ namespace NCloud::NBlockStore::NClient {
 ////////////////////////////////////////////////////////////////////////////////
 // The scheme of switching to a new session at runtime is as follows:
 //
-// 1. The new session is created.
-// 2. The SwitchableSession is switched to the new session.
-// 3. The old SwitchableClient is switched to the new SwitchableClient.
-// 4. All new requests from Vhost redirected to new session.
-// 5. Old requests that retried by old DurableClient and old Session are
-//    redirected to the new SwitchableClient.
-// 6. The old session stops doing periodic remounts.
-// 7. The old session is drained.
-// 8. The old session and all its underlying clients are deleted.
+// 1. Create and mount the destination session.
+// 2. Publish it in SwitchableSession so new I/O uses the destination.
+// 3. Disable automatic remounts on the source session.
+// 4. Switch the source SwitchableClient so queued I/O and retries from the
+//    source DurableClient are forwarded to the destination SwitchableClient.
+// 5. If an old I/O request returns E_BS_INVALID_SESSION, SwitchableSession
+//    retries it through the current session.
+// 6. Wait for in-flight requests to leave the source session before unmounting
+//    it. An already started source mount can still complete.
 /*
 Diagram
          Vhost
