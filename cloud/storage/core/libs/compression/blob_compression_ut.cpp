@@ -361,6 +361,99 @@ Y_UNIT_TEST_SUITE(TBlobCompressionTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldApplyOnlyMinSavingsPolicyWithoutHugeBlobParams)
+    {
+        const TVector<ui32> slots = {64, 128};
+
+        // a huge blob which becomes a non-huge one
+        const ui64 originalSize = 128;
+        const ui64 compressedSize = 32;
+
+        const TBlobCompressionConfig hugeBlobRule{
+            0 /* blockSize */,
+            0 /* chunkSize */,
+            slots,
+            0 /* hugeBlobHeaderSize */,
+            64 /* minHugeBlobPartSizeHDD */,
+            64 /* minHugeBlobPartSizeSSD */,
+            10 /* minSavingsPercent */};
+        UNIT_ASSERT(!ShouldKeepCompressedBlob(
+            originalSize,
+            compressedSize,
+            true /* isSsd */,
+            {},
+            NKikimr::TErasureType::CrcModeNone,
+            hugeBlobRule));
+
+        const TBlobCompressionConfig percentRule(
+            Lz4,
+            0 /* blockSize */,
+            0 /* chunkSize */,
+            10 /* minSavingsPercent */);
+        UNIT_ASSERT(!percentRule.HugeBlobs);
+        UNIT_ASSERT(ShouldKeepCompressedBlob(
+            originalSize,
+            compressedSize,
+            true /* isSsd */,
+            {},
+            NKikimr::TErasureType::CrcModeNone,
+            percentRule));
+
+        UNIT_ASSERT(ShouldKeepCompressedBlob(100, 89, 10));
+        UNIT_ASSERT(!ShouldKeepCompressedBlob(100, 90, 10));
+        UNIT_ASSERT(!ShouldKeepCompressedBlob(100, 100, 10));
+    }
+
+    Y_UNIT_TEST(ShouldNormalizeConfig)
+    {
+        TBlobCompressionConfig config(
+            Lz4,
+            BlockSize,
+            10000 /* chunkSize */,
+            0 /* minSavingsPercent */);
+        UNIT_ASSERT(!HasError(NormalizeBlobCompressionConfig(config)));
+        UNIT_ASSERT_VALUES_EQUAL(12_KB, config.ChunkSize);
+
+        config.ChunkSize = 0;
+        UNIT_ASSERT(!HasError(NormalizeBlobCompressionConfig(config)));
+        UNIT_ASSERT_VALUES_EQUAL(BlockSize, config.ChunkSize);
+
+        config.ChunkSize = 16_KB;
+        UNIT_ASSERT(!HasError(NormalizeBlobCompressionConfig(config)));
+        UNIT_ASSERT_VALUES_EQUAL(16_KB, config.ChunkSize);
+
+        config.ChunkSize = static_cast<ui64>(Max<ui32>()) + 1;
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            NormalizeBlobCompressionConfig(config).GetCode());
+
+        config.ChunkSize = 16_KB;
+        config.BlockSize = 0;
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            NormalizeBlobCompressionConfig(config).GetCode());
+
+        config.BlockSize = BlockSize;
+        config.Codec = NProto::COMPRESSION_CODEC_NONE;
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_ARGUMENT,
+            NormalizeBlobCompressionConfig(config).GetCode());
+
+        TBlobCompressionConfig hugeBlobRule{
+            BlockSize,
+            16_KB /* chunkSize */,
+            {128, 64, 128} /* hugeBlobSlotSizes */,
+            0 /* hugeBlobHeaderSize */,
+            64 /* minHugeBlobPartSizeHDD */,
+            64 /* minHugeBlobPartSizeSSD */,
+            0 /* minSavingsPercent */};
+        hugeBlobRule.Codec = Lz4;
+        UNIT_ASSERT(!HasError(NormalizeBlobCompressionConfig(hugeBlobRule)));
+        UNIT_ASSERT_VALUES_EQUAL(
+            (TVector<ui32>{64, 128}),
+            hugeBlobRule.HugeBlobs->SlotSizes);
+    }
+
     Y_UNIT_TEST(ShouldSplitIntoChunks)
     {
         UNIT_ASSERT_VALUES_EQUAL(
