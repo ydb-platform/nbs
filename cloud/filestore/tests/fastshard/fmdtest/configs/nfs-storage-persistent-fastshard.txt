@@ -13,3 +13,4 @@ FastShardDevicePoolName: "fastshard"
 FastShardAllocationSize: 1073741824
 FastShardReservedSize: 212231782
 SizeToNodesRatio: 8192
+GidPropagationEnabled: true
