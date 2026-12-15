@@ -68,6 +68,7 @@ def parse_args(args):
     parser.add_argument("--cell-selection-policy", type=str, default="FIRST_IN_CONFIG")
     parser.add_argument("--allow-filestore-force-destroy", action='store_true', default=False)
     parser.add_argument("--without-shadow-disks", action='store_true', default=False)
+    parser.add_argument("--nbs-client-use-rand2-balancing", action='store_true', default=False)
     parser.add_argument("--filesystem-dataplane-enabled", action='store_true', default=False)
     parser.add_argument("--list-nodes-max-bytes", type=int, default=0)
     parser.add_argument(
@@ -400,6 +401,7 @@ def start(argv):
             retry_broken_disk_registry_based_disk_checkpoint=args.retry_broken_disk_registry_based_disk_checkpoint,
             cell_selection_policy=args.cell_selection_policy,
             image_s3_default_storage_class=args.image_s3_default_storage_class,
+            nbs_client_use_rand2_balancing=args.nbs_client_use_rand2_balancing,
         )
         disk_managers.append(disk_manager)
         disk_manager.start()
@@ -444,6 +446,7 @@ def start(argv):
             scrubbing_config_content=read_regular_filesystem_scrubbing_config(
                 args.regular_filesystem_scrubbing_config,
             ),
+            nbs_client_use_rand2_balancing=args.nbs_client_use_rand2_balancing,
         )
         disk_managers.append(disk_manager)
         disk_manager.start()

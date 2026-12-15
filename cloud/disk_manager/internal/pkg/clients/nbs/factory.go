@@ -158,9 +158,10 @@ func (f *factory) initClients(
 				},
 			},
 			&nbs_client.DiscoveryClientOpts{
-				HardTimeout: discoveryClientHardTimeout,
-				SoftTimeout: discoveryClientSoftTimeout,
-				RetryDelay:  discoveryClientRetryDelay,
+				HardTimeout:       discoveryClientHardTimeout,
+				SoftTimeout:       discoveryClientSoftTimeout,
+				RetryDelay:        discoveryClientRetryDelay,
+				UseRand2Balancing: f.config.GetDiscoveryClientUseRand2Balancing(),
 			},
 			logging.GetLogger(ctx),
 		)
