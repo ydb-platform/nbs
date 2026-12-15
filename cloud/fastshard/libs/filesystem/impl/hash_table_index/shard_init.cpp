@@ -67,11 +67,11 @@ void THashTableIndexShardImpl::TearDown()
     Ready = false;
 
     StopCleanup();
+    Storage->TearDown();
+
     if (CleanupStarted) {
         CleanupExited.wait();
     }
-
-    Storage->TearDown();
 }
 
 NProto::TError THashTableIndexShardImpl::LoadComponents()
