@@ -8,6 +8,7 @@
 
 #include <cloud/storage/core/libs/api/hive_proxy.h>
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
+#include <cloud/storage/core/libs/diagnostics/testlib/critical_events_helpers.h>
 
 #include <contrib/ydb/core/blobstorage/pdisk/blobstorage_pdisk_util_space_color.h>
 #include <contrib/ydb/core/blobstorage/vdisk/common/vdisk_events.h>
