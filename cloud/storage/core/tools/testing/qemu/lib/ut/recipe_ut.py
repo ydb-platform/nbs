@@ -1,8 +1,12 @@
 import os
 from contextlib import ExitStack
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
+import library.python.retry as retry_module
 from cloud.storage.core.tools.testing.qemu.lib import recipe
 
 
@@ -65,8 +69,9 @@ def test_process_coredumps_uses_same_process_recipe_env():
     )
 
 
-def test_start_instance_sets_up_coredumps_immediately_after_ssh():
-    args = SimpleNamespace(shared_nic_port=0, invoke_test=False)
+@pytest.mark.parametrize("ssh_ready", [True, False])
+def test_start_instance_only_enables_coredump_collection_when_ssh_is_ready(ssh_ready):
+    args = SimpleNamespace(instance_count=1, shared_nic_port=0, invoke_test=False, ssh_user="qemu")
     events = []
 
     qemu = mock.Mock()
@@ -74,8 +79,14 @@ def test_start_instance_sets_up_coredumps_immediately_after_ssh():
     qemu.qemu_bin.daemon.process.pid = 123
     qemu.get_ssh_port.return_value = 45757
 
+    def wait_for_ssh(*_):
+        if not ssh_ready:
+            raise TimeoutError("Guest SSH did not become ready")
+        events.append("ssh-ready")
+
     patches = [
-        mock.patch.object(recipe, "recipe_set_env"),
+        mock.patch.dict(os.environ, {"QEMU_SSH_KEY": "/test/id_rsa", "QEMU_FORWARDING_PORT": "12345"}),
+        mock.patch.object(recipe.library.python.testing.recipe, "set_env"),
         mock.patch.object(recipe, "_get_vm_virtio", return_value="none"),
         mock.patch.object(recipe, "get_mount_paths", return_value=[]),
         mock.patch.object(recipe, "_get_vm_use_virtiofs_server", return_value=False),
@@ -97,12 +108,8 @@ def test_start_instance_sets_up_coredumps_immediately_after_ssh():
         mock.patch.object(recipe, "append_recipe_err_files"),
         mock.patch.object(recipe, "_get_ssh_user", return_value="qemu"),
         mock.patch.object(recipe, "_get_ssh_key", return_value="/test/id_rsa"),
-        mock.patch.object(recipe, "SshToGuest"),
-        mock.patch.object(
-            recipe,
-            "_wait_ssh",
-            side_effect=lambda *_: events.append("ssh-ready"),
-        ),
+        mock.patch.object(recipe, "SshToGuest", return_value=SimpleNamespace(port=45757)),
+        mock.patch.object(recipe, "_wait_ssh", side_effect=wait_for_ssh),
         mock.patch.object(
             recipe,
             "setup_coredumps",
@@ -120,6 +127,47 @@ def test_start_instance_sets_up_coredumps_immediately_after_ssh():
     with ExitStack() as stack:
         for patch in patches:
             stack.enter_context(patch)
-        recipe.start_instance(args, 0)
 
-    assert events == ["ssh-ready", "coredumps", "guest-setup"]
+        if ssh_ready:
+            recipe.start_instance(args, 0)
+            assert os.environ["QEMU_FORWARDING_PORT"] == "45757"
+            assert events == ["ssh-ready", "coredumps", "guest-setup"]
+        else:
+            with pytest.raises(TimeoutError, match="Guest SSH did not become ready"):
+                recipe.start_instance(args, 0)
+            with mock.patch.object(recipe, "_process_instance_coredumps") as collect:
+                recipe._process_coredumps(args)
+            collect.assert_not_called()
+
+
+def test_start_retries_three_times_after_ssh_timeouts():
+    start_time = datetime(2026, 1, 1)
+    clock = mock.Mock(side_effect=[start_time + timedelta(minutes=6 * attempt) for attempt in range(5)])
+    retry_datetime = SimpleNamespace(datetime=SimpleNamespace(now=clock), timedelta=timedelta)
+    error = TimeoutError("Guest SSH did not become ready")
+
+    with mock.patch.object(retry_module, "datetime", retry_datetime), mock.patch.object(
+        recipe, "_start", side_effect=error
+    ) as start, mock.patch.object(recipe, "stop") as stop:
+        with pytest.raises(TimeoutError, match="Guest SSH did not become ready"):
+            recipe.start([])
+
+    assert start.call_count == 4
+    assert stop.call_count == 4
+
+
+def test_stop_continues_after_a_guest_has_exited(tmp_path, monkeypatch):
+    pid_file = tmp_path / "qemu.pid"
+    pid_file.write_text("123\n456\n")
+    monkeypatch.setattr(recipe, "PID_FILE", pid_file)
+    monkeypatch.setattr(recipe, "_parse_args", lambda _: SimpleNamespace(instance_count=2))
+    monkeypatch.setattr(recipe, "recipe_set_env", mock.Mock())
+    monkeypatch.setattr(recipe, "_process_coredumps", mock.Mock())
+    monkeypatch.setattr(recipe, "process_recipe_err_files", lambda _: [])
+    kill = mock.Mock(side_effect=[ProcessLookupError(), None])
+    monkeypatch.setattr(recipe.os, "kill", kill)
+
+    recipe.stop([])
+
+    assert kill.call_args_list == [mock.call(123, recipe.signal.SIGTERM), mock.call(456, recipe.signal.SIGTERM)]
+    assert not pid_file.exists()

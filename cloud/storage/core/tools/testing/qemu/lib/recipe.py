@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 
 SSH_PORT = 22
+SSH_READY_TIMEOUT_SECONDS = 360
 
 QEMU_NET = "10.0.2.0/24"
 QEMU_HOST = "10.0.2.2"
@@ -69,7 +70,7 @@ def _start(argv):
 
 # Retry is a workaround for the issue when ssh onto the qemu instance fails
 # with "Connection timed out during banner exchange". See CLOUD-142732
-@retry(max_times=10)
+@retry(max_times=3)
 def start(argv):
     try:
         logger.info("Trying to start qemu")
@@ -133,9 +134,9 @@ def start_instance(args, inst_index):
                      port=qemu.get_ssh_port(),
                      key=_get_ssh_key(args))
 
-    recipe_set_env("QEMU_FORWARDING_PORT", str(ssh.port), inst_index)
-
     _wait_ssh(qemu, ssh)
+    # Teardown uses the published port to collect guest core dumps.
+    recipe_set_env("QEMU_FORWARDING_PORT", str(ssh.port), inst_index)
     # Install coredump handling as soon as SSH is available. Any later setup
     # step may fail and trigger cleanup, including mounting shared filesystems.
     setup_coredumps(ssh)
@@ -222,6 +223,8 @@ def stop(argv):
             logger.info("will kill process with pid `%s`", pid)
             try:
                 os.kill(int(pid), signal.SIGTERM)
+            except ProcessLookupError:
+                logger.info("QEMU process %s already exited", pid)
             except OSError:
                 logger.exception("While killing pid `%s`", pid)
                 raise
@@ -611,12 +614,12 @@ def _should_retry(exception):
     return not isinstance(exception, QemuKvmRecipeException)
 
 
-@retrying.retry(stop_max_delay=360000, wait_fixed=1000, retry_on_exception=_should_retry)
+@retrying.retry(stop_max_delay=SSH_READY_TIMEOUT_SECONDS * 1000, wait_fixed=1000, retry_on_exception=_should_retry)
 def _wait_ssh(daemon, ssh):
     if not daemon.qemu_bin.is_alive():
         raise QemuKvmRecipeException("qemu is dead")
 
-    ssh("exit 0")
+    ssh("exit 0", timeout=15)
 
 
 def recipe_set_env(key, val, guest_index=0):
