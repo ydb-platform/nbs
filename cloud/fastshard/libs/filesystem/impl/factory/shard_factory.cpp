@@ -26,6 +26,7 @@ public:
 
     TResultOrError<IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
+        const TString& clientId,
         const NCloud::NProto::NFastShard::TFastShardConfig& config,
         ui32 shardNo,
         ui64 generation) override
@@ -39,7 +40,7 @@ public:
         }
 
         auto storageGroup = CreateStorageGroup(
-            fileSystemId,
+            clientId,
             config.GetPersistentConfig());
         if (HasError(storageGroup)) {
             return storageGroup.GetError();

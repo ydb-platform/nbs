@@ -12,8 +12,12 @@ using namespace NActors;
 
 void TIndexTabletActor::CreateFastShard(const TActorContext& ctx)
 {
+    const TString clientId = TStringBuilder()
+        << GetFileSystemId() << "-" << TabletID();
+
     auto shard = FastShardFactory->CreateShard(
         GetFileSystemId(),
+        clientId,
         GetFileSystem().GetFastShardConfig(),
         GetFileSystem().GetShardNo(),
         Executor()->Generation());

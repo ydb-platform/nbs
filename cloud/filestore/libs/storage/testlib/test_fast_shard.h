@@ -57,6 +57,7 @@ struct TTestFastShard: TNotImplementedFastShard
     NThreading::TPromise<NCloud::NProto::TError> InitResult =
         NThreading::NewPromise<NCloud::NProto::TError>();
     bool TornDown = false;
+    TString ClientId;
     ui64 Generation = 0;
     NCloud::NProto::NFastShard::TFastShardConfig Config;
     NProto::TError ValidateConfigUpdateResult;
@@ -115,6 +116,7 @@ struct TTestFastShards: NFastShard::IFileSystemShardFactory
 
     TResultOrError<NFastShard::IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
+        const TString& clientId,
         const NCloud::NProto::NFastShard::TFastShardConfig& config,
         ui32 shardNo,
         ui64 generation) override;

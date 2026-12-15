@@ -1,5 +1,6 @@
 #include <cloud/fastshard/libs/filesystem/iface/fs.h>
 #include <cloud/fastshard/libs/filesystem/impl/factory/group_factory.h>
+#include <cloud/fastshard/libs/filesystem/impl/factory/shard_factory.h>
 #include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard.h>
 #include <cloud/fastshard/libs/filesystem/impl/hash_table_index/shard_ut_helpers.h>
 
@@ -2076,4 +2077,42 @@ TEST(HashTableIndexShardTest, ChecksOpenFlagsOfHandleUponReadAndWrite)
     ASSERT_EQ(E_FS_BADHANDLE, read(writeHandle));
     ASSERT_EQ(S_OK, read(readHandle));
     ASSERT_EQ(S_OK, read(readWriteHandle));
+}
+
+TEST(ShardFactoryTest, AcquiresDevicesWithClientId)
+{
+    // Fail the acquire: the test needs only the request.
+    auto node = std::make_shared<TFakeStorageNode>();
+    *node->AcquireResp.MutableError() = MakeError(E_ARGUMENT, "stop");
+
+    auto port = NTesting::GetFreePort();
+    auto server = CreateServer(port, node);
+    server->Start();
+
+    NCloud::NProto::NFastShard::TFastShardConfig config;
+    auto& persistent = *config.MutablePersistentConfig();
+    auto* device = persistent.AddStorageGroups()->AddDevices();
+    device->SetHost("localhost");
+    device->SetPort(port);
+    device->SetDeviceId("device");
+    persistent.SetNodesPerGroup(NodesPerGroup);
+    persistent.SetExpectedGroupCapacity(FileSize / 2);
+    persistent.SetPageSize(PageSize);
+
+    auto shard = CreateFileSystemShardFactory(true /* runtimeEnabled */)
+                     ->CreateShard(
+                         "fs0",
+                         "fs0:100",
+                         config,
+                         ShardNo,
+                         1 /* generation */)
+                     .ExtractResult();
+    EXPECT_EQ(E_ARGUMENT, shard->Init().GetValueSync().GetCode());
+    shard->TearDown();
+    server->Stop();
+
+    ASSERT_EQ(1U, node->AcquireCalls.size());
+    const auto& request = node->AcquireCalls[0];
+    EXPECT_EQ("fs0:100", request.GetFastshardId());
+    EXPECT_EQ("fs0:100", request.GetHeaders().GetClientId());
 }

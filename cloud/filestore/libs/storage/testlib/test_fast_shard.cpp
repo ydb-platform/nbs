@@ -85,6 +85,7 @@ NProto::TError TTestFastShard::ValidateConfigUpdate(
 
 auto TTestFastShards::CreateShard(
     const TString& fileSystemId,
+    const TString& clientId,
     const NCloud::NProto::NFastShard::TFastShardConfig& config,
     ui32 shardNo,
     ui64 generation) -> TResultOrError<NFastShard::IFileSystemShardPtr>
@@ -96,6 +97,7 @@ auto TTestFastShards::CreateShard(
     }
 
     Created.push_back(std::make_shared<TTestFastShard>());
+    Created.back()->ClientId = clientId;
     Created.back()->Generation = generation;
     Created.back()->Config = config;
     return NFastShard::IFileSystemShardPtr(Created.back());
