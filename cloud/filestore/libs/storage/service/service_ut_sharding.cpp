@@ -2069,6 +2069,79 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
     }
 
     SERVICE_TEST_ALL_SHARDING_MODES(
+        ShouldRemoveAbsentPosixAcls,
+        [](NProto::TStorageConfig& config)
+        { config.SetGuestPosixAclEnabled(true); })
+    {
+        const auto headers = service.InitSession(fileSystemId, "client");
+        const auto dir = service
+                             .CreateNode(
+                                 headers,
+                                 TCreateNodeArgs::Directory(RootNodeId, "dir"))
+                             ->Record.GetNode();
+        const auto file =
+            service
+                .CreateNode(headers, TCreateNodeArgs::File(dir.GetId(), "file"))
+                ->Record.GetNode();
+        const auto symlinkId =
+            service
+                .CreateNode(
+                    headers,
+                    TCreateNodeArgs::SymLink(dir.GetId(), "link", "file"))
+                ->Record.GetNode()
+                .GetId();
+
+        const auto getCTime = [&](ui64 nodeId)
+        {
+            return service.GetNodeAttr(headers, fileSystemId, nodeId, "")
+                ->Record.GetNode()
+                .GetCTime();
+        };
+        const auto dirCTime = getCTime(dir.GetId());
+        const auto fileCTime = getCTime(file.GetId());
+
+        // On ext4, removing an absent POSIX ACL succeeds without changing
+        // ctime.
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            service
+                .RemoveNodeXAttr(headers, fileSystemId, file.GetId(), AccessAcl)
+                ->GetStatus());
+        UNIT_ASSERT_VALUES_EQUAL(
+            S_OK,
+            service
+                .RemoveNodeXAttr(headers, fileSystemId, dir.GetId(), DefaultAcl)
+                ->GetStatus());
+
+        // Linux rejects POSIX ACL removal on symlinks with EOPNOTSUPP.
+        for (const auto& acl : {AccessAcl, DefaultAcl}) {
+            UNIT_ASSERT_VALUES_EQUAL(
+                E_FS_NOTSUPP,
+                service
+                    .AssertRemoveNodeXAttrFailed(
+                        headers,
+                        fileSystemId,
+                        symlinkId,
+                        acl)
+                    ->GetStatus());
+        }
+
+        // Ordinary xattrs must exist before removal.
+        UNIT_ASSERT_VALUES_EQUAL(
+            MAKE_FILESTORE_ERROR(NProto::E_FS_NOXATTR),
+            service
+                .AssertRemoveNodeXAttrFailed(
+                    headers,
+                    fileSystemId,
+                    file.GetId(),
+                    "user.missing")
+                ->GetStatus());
+
+        UNIT_ASSERT_VALUES_EQUAL(dirCTime, getCTime(dir.GetId()));
+        UNIT_ASSERT_VALUES_EQUAL(fileCTime, getCTime(file.GetId()));
+    }
+
+    SERVICE_TEST_ALL_SHARDING_MODES(
         ShouldStoreMalformedPosixAclXAttrWithPosixAclDisabled,
         [](NProto::TStorageConfig& config)
         {
@@ -2081,6 +2154,13 @@ Y_UNIT_TEST_SUITE(TStorageServiceShardingTest)
                                 headers,
                                 TCreateNodeArgs::File(RootNodeId, "file", 0600))
                             ->Record.GetNode().GetId();
+
+        // With ACL processing disabled, ACL names use ordinary xattr semantics.
+        UNIT_ASSERT_VALUES_EQUAL(
+            MAKE_FILESTORE_ERROR(NProto::E_FS_NOXATTR),
+            service
+                .AssertRemoveNodeXAttrFailed(headers, fileSystemId, id, AccessAcl)
+                ->GetStatus());
 
         // With ACL processing disabled, a malformed access ACL can be stored.
         const TString malformedValue = "malformed value";

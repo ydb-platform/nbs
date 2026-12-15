@@ -66,4 +66,9 @@ inline TResultOrError<TNodeXattrAcl> GetModeByXattrAcl(const TString& xattrAcl)
 constexpr TStringBuf PosixAclAccessXAttr = "system.posix_acl_access";
 constexpr TStringBuf PosixAclDefaultXAttr = "system.posix_acl_default";
 
+inline bool IsPosixAcl(const TString& name)
+{
+    return name == PosixAclAccessXAttr || name == PosixAclDefaultXAttr;
+}
+
 }   // namespace NCloud::NFileStore::NStorage
