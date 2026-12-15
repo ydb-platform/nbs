@@ -543,7 +543,7 @@ void TBootstrapYdb::InitRdmaClient()
             << CurrentExceptionMessage().c_str());
 
         RdmaClient = nullptr;
-        ReportRdmaError();
+        ReportRdmaError(CurrentExceptionMessage());
     }
 }
 
