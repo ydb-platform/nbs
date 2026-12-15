@@ -2276,6 +2276,11 @@ func (s *storageYDB) listDisabledTaskTypes(
 		}
 	}
 
+	err = res.Err()
+	if err != nil {
+		return nil, errors.NewRetriableError(err)
+	}
+
 	return taskTypes, nil
 }
 

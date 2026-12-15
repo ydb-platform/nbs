@@ -715,6 +715,10 @@ type disableTaskType struct {
 }
 
 func (c *disableTaskType) run() error {
+	if len(c.taskType) == 0 {
+		return fmt.Errorf("type should not be empty")
+	}
+
 	ctx := newContext(c.clientConfig)
 
 	taskStorage, db, err := newTaskStorage(ctx, c.serverConfig)
