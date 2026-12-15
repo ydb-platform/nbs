@@ -214,12 +214,9 @@ public:
     using TCompressionConfig = TBlobCompressionConfig;
 
 private:
-    const NCloud::NProto::ECompressionCodec Codec;
     const TCompressionConfig CompressionConfig;
 
-    TBlobCompressor(
-        NCloud::NProto::ECompressionCodec codec,
-        TCompressionConfig compressionConfig);
+    explicit TBlobCompressor(TCompressionConfig compressionConfig);
 
 public:
     /**

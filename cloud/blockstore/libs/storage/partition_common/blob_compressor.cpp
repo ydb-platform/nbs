@@ -55,6 +55,7 @@ TError ValidateDecompressionBuffers(
 
 struct TCompressedChunkVisitor
 {
+    const bool HugeBlobRuleEnabled;
     const ui32 HugeThreshold;
     const ui32 HugeBlobHeaderSize;
     const NKikimr::TBlobStorageGroupType& GroupType;
@@ -68,8 +69,11 @@ struct TCompressedChunkVisitor
         const NKikimr::TBlobStorageGroupType& groupType,
         NKikimr::TErasureType::ECrcMode crcMode,
         const TBlobCompressionConfig& config)
-        : HugeThreshold(config.GetMinHugeBlobPartSize(isSsd))
-        , HugeBlobHeaderSize(config.HugeBlobHeaderSize)
+        : HugeBlobRuleEnabled(config.HugeBlobs.has_value())
+        , HugeThreshold(
+              HugeBlobRuleEnabled ? config.HugeBlobs->GetMinPartSize(isSsd) : 0)
+        , HugeBlobHeaderSize(
+              HugeBlobRuleEnabled ? config.HugeBlobs->HeaderSize : 0)
         , GroupType(groupType)
         , CrcMode(crcMode)
         , OriginallyHuge(IsHuge(originalBlobSize))
@@ -78,12 +82,13 @@ struct TCompressedChunkVisitor
 
     bool IsHuge(ui64 blobSize) const
     {
-        return IsHugeBlob(
-            blobSize,
-            GroupType,
-            CrcMode,
-            HugeBlobHeaderSize,
-            HugeThreshold);
+        return HugeBlobRuleEnabled &&
+               IsHugeBlob(
+                   blobSize,
+                   GroupType,
+                   CrcMode,
+                   HugeBlobHeaderSize,
+                   HugeThreshold);
     }
 
     ECompressDecision operator()(ui64 compressedSize, ui64 size)
@@ -321,36 +326,21 @@ TError DecompressBlob(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TBlobCompressor::TBlobCompressor(
-    NCloud::NProto::ECompressionCodec codec,
-    TCompressionConfig compressionConfig)
-    : Codec(codec)
-    , CompressionConfig(std::move(compressionConfig))
+TBlobCompressor::TBlobCompressor(TCompressionConfig compressionConfig)
+    : CompressionConfig(std::move(compressionConfig))
 {}
 
 TResultOrError<TBlobCompressorPtr> TBlobCompressor::Create(
     NCloud::NProto::ECompressionCodec codec,
     TCompressionConfig compressionConfig)
 {
-    const auto blobCodec = GetCompressionCodec(codec);
-    if (HasError(blobCodec.GetError())) {
-        return blobCodec.GetError();
+    compressionConfig.Codec = codec;
+    const auto error = NormalizeBlobCompressionConfig(compressionConfig);
+    if (HasError(error)) {
+        return error;
     }
-    if (!compressionConfig.BlockSize) {
-        return MakeError(E_ARGUMENT, "Block size must be nonzero");
-    }
-    if (compressionConfig.ChunkSize <= Max<ui32>()) {
-        const ui64 blockSize = compressionConfig.BlockSize;
-        compressionConfig.ChunkSize =
-            (Max(compressionConfig.ChunkSize, blockSize) + blockSize - 1) /
-            blockSize * blockSize;
-    }
-    if (compressionConfig.ChunkSize > Max<ui32>()) {
-        return MakeError(E_ARGUMENT, "Compression chunk size exceeds ui32");
-    }
-    SortUnique(compressionConfig.HugeBlobSlotSizes);
     return TBlobCompressorPtr(
-        new TBlobCompressor(codec, std::move(compressionConfig)));
+        new TBlobCompressor(std::move(compressionConfig)));
 }
 
 TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlob(
@@ -395,7 +385,7 @@ TResultOrError<TCompressedBlob> TBlobCompressor::CompressBlob(
 
     const auto chunkSize = static_cast<ui32>(config.ChunkSize);
     auto compressed = CompressChunks(
-        Codec,
+        config.Codec,
         config.BlockSize,
         chunkSize,
         TCompressedChunkVisitor(
