@@ -108,6 +108,8 @@ void FillFastShardStats(
     proto->SetLastSessionKey(stats.LastSessionKey);
     proto->SetUsedSessionCount(stats.UsedSessionCount);
     proto->SetTotalSessionCount(stats.TotalSessionCount);
+    proto->SetUsedLockCount(stats.UsedLockCount);
+    proto->SetTotalLockCount(stats.TotalLockCount);
 }
 
 }   // namespace NCloud::NFastShard

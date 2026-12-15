@@ -5,6 +5,7 @@ SRCS(
     ../shard_ut_error.cpp
     ../shard_ut_helpers.cpp
     ../shard_ut_layout.cpp
+    ../shard_ut_locks.cpp
     ../shard_ut_sessions.cpp
     ../shard_ut_stats.cpp
 )

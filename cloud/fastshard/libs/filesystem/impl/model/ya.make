@@ -8,6 +8,7 @@ SRCS(
     handle_table.cpp
     hash_table_page_index.cpp
     helpers.cpp
+    lock_table.cpp
     name_table.cpp
     node_table.cpp
     page_store.cpp

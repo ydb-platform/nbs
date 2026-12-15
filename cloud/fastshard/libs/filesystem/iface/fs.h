@@ -58,6 +58,8 @@ struct TFileSystemShardStats
     ui64 LastSessionKey = 0;
     ui64 TotalSessionCount = 0;
     ui64 UsedSessionCount = 0;
+    ui64 UsedLockCount = 0;
+    ui64 TotalLockCount = 0;
 };
 
 struct IFileSystemShard
