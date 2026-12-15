@@ -18,16 +18,25 @@ NProto::TError THashTableIndexShardImpl::ZeroNodeDataTail(
     }
 
     //
-    // The page cluster which contains newSize stays allocated. Its pages
-    // past newSize should be zeroed - otherwise the old data will show up
-    // again when the node grows. The data past prevSize is already zeroed.
+    // The page cluster which contains newSize becomes the last one of the
+    // node and stays allocated. Its pages past newSize should be zeroed -
+    // otherwise the old data will show up again when the node grows. The
+    // data past prevSize is already zeroed.
     //
 
     const ui64 pageClusterId = newSize / PageClusterSize;
     const ui64 pageClusterStart = pageClusterId * PageClusterSize;
-    const ui64 zeroEnd = Min(
-        RoundUp(prevSize, PageSize),
-        pageClusterStart + PageClusterSize);
+
+    //
+    // The range to zero is [zeroBeginInLastCluster, zeroEndInLastCluster).
+    // These offsets are relative to the start of the last page cluster:
+    // rounding up a size which is close to Max<ui64>() would overflow.
+    //
+
+    const ui64 zeroBeginInLastCluster = newSize - pageClusterStart;
+    const ui64 zeroEndInLastCluster = RoundUp(
+        Min<ui64>(prevSize - pageClusterStart, PageClusterSize),
+        PageSize);
 
     lc.PageClusterIds.push_back(pageClusterId);
 
@@ -57,14 +66,16 @@ NProto::TError THashTableIndexShardImpl::ZeroNodeDataTail(
 
     lc.StoragePageClusterIds.push_back(storagePageClusterId);
 
-    ui64 pageStart = RoundDown(newSize, PageSize);
-    for (; pageStart < zeroEnd; pageStart += PageSize) {
+    ui64 pageStartInLastCluster = RoundDown(zeroBeginInLastCluster, PageSize);
+    for (; pageStartInLastCluster < zeroEndInLastCluster;
+         pageStartInLastCluster += PageSize)
+    {
         const ui64 storagePageNo =
             storagePageClusterId * PageClusterPageCount +
-            (pageStart - pageClusterStart) / PageSize;
+            pageStartInLastCluster / PageSize;
 
         TBuffer page;
-        if (pageStart < newSize) {
+        if (pageStartInLastCluster < zeroBeginInLastCluster) {
             error = PageStore->ReadPageForUpdate(
                 writeContext.Lsn,
                 storagePageNo,
@@ -78,7 +89,8 @@ NProto::TError THashTableIndexShardImpl::ZeroNodeDataTail(
                 return error;
             }
 
-            const ui64 offsetInPage = newSize - pageStart;
+            const ui64 offsetInPage =
+                zeroBeginInLastCluster - pageStartInLastCluster;
             memset(
                 page.Data() + offsetInPage,
                 0,
@@ -112,34 +124,48 @@ NProto::TError THashTableIndexShardImpl::ZeroNodeDataTail(
 NProto::TError THashTableIndexShardImpl::DeallocateNodeData(
     TLoggingContext& lc,
     ui64 nodeId,
-    ui64 prevSize,
-    ui64 newSize,
     TWriteContext& writeContext)
 {
-    Y_ABORT_UNLESS(newSize < prevSize);
+    TNodeTableSlot slot{};
+    ui64 slotNo = 0;
+    auto error = Nodes.GetNodeForRelease(nodeId, writeContext, &slot, &slotNo);
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] DeallocateNodeData::Nodes.GetNodeForRelease error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        return error;
+    }
+
+    if (slot.AllocatedSize <= slot.Size) {
+        return {};
+    }
 
     //
-    // The page cluster which contains newSize stays allocated - only the
-    // page clusters which are completely past newSize get deallocated.
+    // The page cluster which contains Size stays allocated - only the page
+    // clusters which are completely past Size get deallocated.
     //
 
     const ui64 firstPageClusterId =
-        RoundUp(newSize, PageClusterSize) / PageClusterSize;
+        slot.Size / PageClusterSize + (slot.Size % PageClusterSize ? 1 : 0);
+    const ui64 endPageClusterId = slot.AllocatedSize / PageClusterSize +
+        (slot.AllocatedSize % PageClusterSize ? 1 : 0);
 
     TVector<ui64> storagePageClusterIds;
     ui64 pageClusterId = firstPageClusterId;
 
-    for (; pageClusterId * PageClusterSize < prevSize; ++pageClusterId) {
+    for (; pageClusterId < endPageClusterId; ++pageClusterId) {
         lc.PageClusterIds.push_back(pageClusterId);
 
-        TNodePageClusterSlot slot{};
-        auto error = PageIndex.Delete(
+        TNodePageClusterSlot pageClusterSlot{};
+        error = PageIndex.Delete(
             {
                 .NodeId = nodeId,
                 .PageClusterId = pageClusterId,
             },
             writeContext,
-            &slot);
+            &pageClusterSlot);
 
         if (error.GetCode() == E_FS_NOENT) {
             //
@@ -159,12 +185,12 @@ NProto::TError THashTableIndexShardImpl::DeallocateNodeData(
             return error;
         }
 
-        storagePageClusterIds.push_back(slot.StoragePageClusterId);
-        lc.StoragePageClusterIds.push_back(slot.StoragePageClusterId);
+        storagePageClusterIds.push_back(pageClusterSlot.StoragePageClusterId);
+        lc.StoragePageClusterIds.push_back(
+            pageClusterSlot.StoragePageClusterId);
     }
 
-    auto error =
-        PageAllocator.Deallocate(lc, storagePageClusterIds, writeContext);
+    error = PageAllocator.Deallocate(lc, storagePageClusterIds, writeContext);
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
@@ -185,7 +211,18 @@ NProto::TError THashTableIndexShardImpl::DeallocateNodeData(
                 "[%s] DeallocateNodeData::SuperBlock.UpdateCounters error=%s",
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
+            return error;
         }
+    }
+
+    slot.AllocatedSize = slot.Size;
+    error = Nodes.UpdateNode(slot, slotNo, writeContext);
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] DeallocateNodeData::Nodes.UpdateNode error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
     }
 
     return error;
@@ -242,8 +279,6 @@ NFileStore::NProto::TSetNodeAttrResponse THashTableIndexShardImpl::SetNodeAttr(
                 error = DeallocateNodeData(
                     lc,
                     request.GetNodeId(),
-                    prevSize,
-                    newSize,
                     writeContext);
             }
         }

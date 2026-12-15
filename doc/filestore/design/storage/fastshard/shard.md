@@ -96,6 +96,11 @@ destruction of orphan nodes, see below.
 
 ## Destroying nodes
 
+Each node table slot has `AllocatedSize` - the offset below which the node may
+have page clusters. `WriteData` raises it along with `Size`, `SetNodeAttr`
+which makes the node bigger does not, so only the part of the file which has
+been written is looked through when the page clusters are released.
+
 A node is destroyed when its last link and its last handle are gone. The
 release of all the page clusters of a big file does not fit a single log
 record because of the per-log-record page group limit in the journalled
@@ -106,11 +111,11 @@ device implementation, so they are released from the tail in chunks: up to
   at the tail of the file, as many as the limits allow. If nothing is left, it
   deletes the node as well - small files are destroyed atomically.
 * Otherwise the node becomes an orphan: `NodeFlagOrphan` is set in its node
-  table slot and `Size` is lowered to the offset below which page clusters
-  may remain. An orphan is not found by any request.
+  table slot, `Size` is set to 0 and `AllocatedSize` is lowered to the offset
+  below which page clusters may remain. An orphan is not found by any request.
 * The cleanup fiber releases the rest the same way, moving towards the start
-  of the file: one log record at a time, taking the shard mutex per log
-  record. The last log record deletes the node.
+  of the file and lowering `AllocatedSize`: one log record at a time, taking
+  the shard mutex per log record. The last log record deletes the node.
 * `Init` looks through the node table for the orphans left by the previous
   generation of the shard before the shard gets ready. The node table has
   `LoadUponInit` in the component layout, so `Init` has read it into the
