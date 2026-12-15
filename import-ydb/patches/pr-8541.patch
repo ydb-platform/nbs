@@ -1,0 +1,3338 @@
+diff --git a/contrib/ydb/core/driver_lib/run/kikimr_services_initializers.cpp b/contrib/ydb/core/driver_lib/run/kikimr_services_initializers.cpp
+index bc69124b16..f4701fcea4 100644
+--- a/contrib/ydb/core/driver_lib/run/kikimr_services_initializers.cpp
++++ b/contrib/ydb/core/driver_lib/run/kikimr_services_initializers.cpp
+@@ -326,6 +326,21 @@ static ui32 GetInterconnectThreadPoolId(const NKikimr::TAppData* appData) {
+         return appData->SystemPoolId;
+ }
+ 
++static ui32 GetPoolIdForQpCache(const NActors::TActorSystemSetup* setup,
++        const NKikimr::TAppData* appData, const TString& poolName) {
++    Y_DEBUG_ABORT_UNLESS(setup != nullptr);
++    Y_DEBUG_ABORT_UNLESS(appData != nullptr);
++    if (!poolName) {
++        return appData->BatchPoolId;
++    }
++    for (ui32 poolId = 0; poolId < setup->GetExecutorsCount(); ++poolId) {
++        if (setup->GetPoolName(poolId) == poolName) {
++            return poolId;
++        }
++    }
++    return appData->BatchPoolId;
++}
++
+ static TInterconnectSettings GetInterconnectSettings(const NKikimrConfig::TInterconnectConfig& config, ui32 numNodes, ui32 numDataCenters) {
+     TInterconnectSettings result;
+ 
+@@ -693,9 +708,16 @@ void TBasicServicesInitializer::InitializeServices(NActors::TActorSystemSetup* s
+                             break;
+                     }
+                 }
++                const ui32 qpCachePoolId = GetPoolIdForQpCache(setup, appData, icConfig.GetRdmaQpCachePoolName());
++                if (icConfig.GetRdmaQpPoolSize() > RdmaRuntimeMaxQpPoolSize) {
++                    Cerr << "Warning: RDMA QP pool size " << icConfig.GetRdmaQpPoolSize()
++                        << " exceeds the supported limit " << RdmaRuntimeMaxQpPoolSize
++                        << " and will be clamped" << Endl;
++                }
+                 setup->LocalServices.emplace_back(NInterconnect::NRdma::MakeCqActorId(),
+                     TActorSetupCmd(NInterconnect::NRdma::CreateCqActor(
+-                        CreateRdmaRuntimeParams(static_cast<int>(icConfig.GetRdmaMaxWr()), icConfig.GetEnableRdmaSendReceive()),
++                        CreateRdmaRuntimeParams(static_cast<int>(icConfig.GetRdmaMaxWr()),
++                            icConfig.GetEnableRdmaSendReceive(), icConfig.GetRdmaQpPoolSize(), qpCachePoolId),
+                         rdmaCqMode,
+                         interconectCounters.Get()),
+                         TMailboxType::ReadAsFilled, interconnectPoolId));
+diff --git a/contrib/ydb/core/protos/config.proto b/contrib/ydb/core/protos/config.proto
+index 97c57726c4..4a53b70766 100644
+--- a/contrib/ydb/core/protos/config.proto
++++ b/contrib/ydb/core/protos/config.proto
+@@ -500,6 +500,8 @@ message TInterconnectConfig {
+     optional uint32 RdmaPayloadCopySizeThreshold = 60 [default = 65536]; // 0 disables copying RDMA payload to regular memory
+     optional uint32 MaxRdmaRetryBackoffLevel = 61 [default = 8]; // 5s * 2^8 = 1280s, about 21 minutes by default
+     optional bool EnableRdmaSendReceive = 69 [default = false];
++    optional string RdmaQpCachePoolName = 71; // Specify name of pool for qp creation/destruction
++    optional uint32 RdmaQpPoolSize = 72 [default = 1024];
+     // Prefer the RDMA context whose GID corresponds to this local IP address.
+     // Falls back to the local TCP interconnect address when no matching context is found.
+     optional string RdmaAddress = 73;
+diff --git a/contrib/ydb/library/actors/interconnect/interconnect_handshake.cpp b/contrib/ydb/library/actors/interconnect/interconnect_handshake.cpp
+index 0809adb0a9..77db9f21d7 100644
+--- a/contrib/ydb/library/actors/interconnect/interconnect_handshake.cpp
++++ b/contrib/ydb/library/actors/interconnect/interconnect_handshake.cpp
+@@ -379,9 +379,10 @@ namespace NActors {
+             NInterconnect::NRdma::ICq::TPtr Cq;
+             NInterconnect::NRdma::TQueuePair::TPtr Qp;
+             NInterconnect::NRdma::TMemRegionPtr HandShakeMemRegion;
++            TActorId SyncActor;
+             void Clear() noexcept {
+-                Cq.reset();
+                 Qp.reset();
++                Cq.reset();
+             }
+             operator bool() const noexcept {
+                 return Cq && Qp;
+@@ -447,11 +448,18 @@ namespace NActors {
+             } catch (...) {
+                 Y_ABORT("unhandled exception");
+             }
++            StopRdmaSyncActor();
+             if (SubscribedForConnection) {
+                 SendToProxy(MakeHolder<TEvSubscribeForConnection>(*HandshakeId, false));
+             }
+         }
+ 
++        void StopRdmaSyncActor() {
++            if (const TActorId actorId = std::exchange(Rdma.SyncActor, TActorId())) {
++                Send(actorId, new TEvents::TEvPoisonPill);
++            }
++        }
++
+         void RunImpl() {
+             UpdatePrefix();
+ 
+@@ -621,6 +629,11 @@ namespace NActors {
+                     PendingXdcConnection.Reset(static_cast<TEvReportConnection::THandle*>(ev.Release()));
+                     break;
+ 
++                case NInterconnect::NRdma::TEvQpCacheReady::EventType:
++                case NInterconnect::NRdma::TEvQpCacheNoResources::EventType:
++                case NInterconnect::NRdma::TEvQpCacheError::EventType:
++                    break; // stale notification after the local QP cache wait timed out
++
+                 case TEvents::TSystem::Poison:
+                    throw TExPoison();
+ 
+@@ -887,10 +900,11 @@ namespace NActors {
+ 
+         TRdmaPreinitedSessionPtr RunRdmaIncomingHandshakePart() {
+             MainChannel.ResetPollerToken();
+-            Register(NInterconnect::NRdma::CreateRdmaIncommingSyncActor(
++            Rdma.SyncActor = Register(NInterconnect::NRdma::CreateRdmaIncommingSyncActor(
+                 Common, SelfVirtualId, PeerVirtualId, PeerNodeId, MainChannel.GetSocketRef(), Rdma.Qp, Rdma.Cq));
+ 
+             auto ev = WaitForSpecificEvent<TEvRdmaSyncResult>("TEvRdmaSyncResult");
++            Rdma.SyncActor = TActorId();
+             MainChannel.RegisterInPoller();
+ 
+             if (auto err = ev->Get()->Error()) {
+@@ -932,10 +946,11 @@ namespace NActors {
+                     // 2. perform barrier to make sure sessions are ready to handle receive
+                     MainChannel.ResetPollerToken();
+ 
+-                    Register(NInterconnect::NRdma::CreateRdmaOutgoingSyncActor(
++                    Rdma.SyncActor = Register(NInterconnect::NRdma::CreateRdmaOutgoingSyncActor(
+                         Common, SelfVirtualId, PeerVirtualId, PeerNodeId, MainChannel.GetSocketRef(), Rdma.Qp, Rdma.Cq));
+ 
+                     auto ev = WaitForSpecificEvent<TEvRdmaSyncResult>("TEvRdmaSyncResult");
++                    Rdma.SyncActor = TActorId();
+                     MainChannel.RegisterInPoller();
+                     if (auto err = ev->Get()->Error()) {
+                         LOG_LOG_IC_X(NActorsServices::INTERCONNECT, "ICRDMA", NLog::PRI_ERROR,
+@@ -1118,6 +1133,7 @@ namespace NActors {
+                             "Non success qp response from remote side");
+                         Rdma.HandShakeMemRegion.Reset();
+                         Rdma.Clear();
++                        RunDelayedRdmaHandshake = success.GetRdmaRetryable();
+                     }
+                 }
+ 
+@@ -1397,8 +1413,9 @@ namespace NActors {
+                 // remember program info (assuming successful handshake)
+                 ProgramInfo = GetProgramInfo(request);
+ 
++                const bool peerRequestedRdma = request.HasRdmaHandshake();
+                 std::optional<NActorsInterconnect::TRdmaHandshake> rdmaIncomingHandshake;
+-                if (Rdma && request.HasRdmaHandshake()) {
++                if (Rdma && peerRequestedRdma) {
+                     rdmaIncomingHandshake = request.GetRdmaHandshake();
+                 } else {
+                     Rdma.Clear();
+@@ -1445,6 +1462,9 @@ namespace NActors {
+                     } else {
+                         success.SetRdmaErr("Rdma is not ready on the incoming side");
+                     }
++                    if (peerRequestedRdma && RunDelayedRdmaHandshake) {
++                        success.SetRdmaRetryable(true);
++                    }
+ 
+                     success.SetUseModernFrame(true);
+                     success.SetAuthOnly(Params.AuthOnly);
+@@ -1577,15 +1597,49 @@ namespace NActors {
+ 
+             if (rdmaCtx) {
+                 if (ICq::TPtr cqPtr = CreateRdmaCq(rdmaCtx)) {
+-                    LOG_TRACE_IC("ICRDMA", "Got CQ handle at: %p", (void*)cqPtr.get());
+-                    Rdma.Qp.reset(new NInterconnect::NRdma::TQueuePair);
+-                    int err = Rdma.Qp->Init(rdmaCtx, cqPtr.get(), 1024); //TODO: move in to settings
+-                    if (err) {
+-                        LOG_ERROR_IC("ICRDMA", "Unable to initialize QP, no more attempt to use RDMA on this session");
+-                        Rdma.Qp.reset();
++                    LOG_TRACE_IC("ICRDMA", "Got CQ handle at: %p", static_cast<void*>(cqPtr.get()));
++
++                    const TMonotonic now = TActivationContext::Monotonic();
++                    const TMonotonic qpCacheDeadline = now + (Deadline - now) / 2;
++                    for (;;) {
++                        ICq::TGetQpResult result = cqPtr->GetQp(GetActorContext());
++                        if (auto* qp = std::get_if<TQueuePair::TPtr>(&result)) {
++                            Rdma.Qp = std::move(*qp);
++                            Rdma.Cq = std::move(cqPtr);
++                            break;
++                        }
++
++                        if (std::holds_alternative<ICq::TQpCacheEmpty>(result)) {
++                            auto ev = WaitForSpecificEvent<TEvQpCacheReady, TEvQpCacheNoResources, TEvQpCacheError>(
++                                "WaitRdmaQpCache", qpCacheDeadline);
++                            if (!ev) {
++                                LOG_WARN_IC("ICRDMA",
++                                    "Timed out waiting for RDMA QP cache, continue handshake without RDMA");
++                                RunDelayedRdmaHandshake = true;
++                                break;
++                            }
++                            if (ev->GetTypeRewrite() == TEvQpCacheReady::EventType) {
++                                // The notification does not reserve a QP for this handshake.
++                                // Retry because another consumer may have taken it already.
++                                continue;
++                            }
++                            if (ev->GetTypeRewrite() == TEvQpCacheNoResources::EventType) {
++                                LOG_WARN_IC("ICRDMA",
++                                    "Unable to fill RDMA QP cache due to temporary resource exhaustion");
++                            } else {
++                                Y_ABORT_UNLESS(ev->GetTypeRewrite() == TEvQpCacheError::EventType);
++                                LOG_ERROR_IC("ICRDMA", "Unable to get QP due to RDMA QP cache error");
++                            }
++                        } else if (std::holds_alternative<ICq::TQpNoResources>(result)) {
++                            LOG_WARN_IC("ICRDMA",
++                                "Unable to get QP due to temporary RDMA resource exhaustion");
++                        } else {
++                            Y_ABORT_UNLESS(std::holds_alternative<ICq::TQpCacheError>(result));
++                            LOG_ERROR_IC("ICRDMA", "Unable to get QP due to RDMA QP cache error");
++                        }
++
+                         RunDelayedRdmaHandshake = true;
+-                    } else {
+-                        Rdma.Cq = cqPtr;
++                        break;
+                     }
+                 } else {
+                     LOG_ERROR_IC("ICRDMA", "Unable to get CQ handle, no more attempt to use RDMA on this session");
+diff --git a/contrib/ydb/library/actors/interconnect/interconnect_tcp_input_session.cpp b/contrib/ydb/library/actors/interconnect/interconnect_tcp_input_session.cpp
+index 36adf3b762..81a75dcf43 100644
+--- a/contrib/ydb/library/actors/interconnect/interconnect_tcp_input_session.cpp
++++ b/contrib/ydb/library/actors/interconnect/interconnect_tcp_input_session.cpp
+@@ -324,7 +324,9 @@ namespace NActors {
+         while (!EarlyRdmaRecvs.empty()) {
+             auto pending = std::move(EarlyRdmaRecvs.front());
+             EarlyRdmaRecvs.pop_front();
+-            TInputSessionTCP::WorkingState(pending);
++            if (!ProcessWorkingEvent(pending)) {
++                return;
++            }
+         }
+         Become(&TInterconnectSessionRdma::WorkingState);
+     }
+@@ -334,12 +336,18 @@ namespace NActors {
+     }
+ 
+     STATEFN(TInputSessionTCP::WorkingState) {
++        ProcessWorkingEvent(ev);
++    }
++
++    bool TInputSessionTCP::ProcessWorkingEvent(TAutoPtr<IEventHandle>& ev) {
+         std::unique_ptr<IEventBase> termEv;
+ 
+         if (Context->Terminated) {
+-            return PassAway();
++            PassAway();
++            return false;
+         }
+ 
++        const bool poisonPill = ev->GetTypeRewrite() == TEvents::TSystem::PoisonPill;
+         try {
+             WorkingStateImpl(ev);
+         } catch (const TExReestablishConnection& ex) {
+@@ -355,7 +363,10 @@ namespace NActors {
+             Send(SessionId, termEv.release());
+             PassAway();
+             Socket.Reset();
++            return false;
+         }
++
++        return !poisonPill;
+     }
+ 
+     void TInputSessionTCP::CloseInputSession() {
+diff --git a/contrib/ydb/library/actors/interconnect/interconnect_tcp_proxy.cpp b/contrib/ydb/library/actors/interconnect/interconnect_tcp_proxy.cpp
+index 62dfff2d46..154fb9d138 100644
+--- a/contrib/ydb/library/actors/interconnect/interconnect_tcp_proxy.cpp
++++ b/contrib/ydb/library/actors/interconnect/interconnect_tcp_proxy.cpp
+@@ -8,14 +8,24 @@
+ #include <library/cpp/monlib/service/pages/templates.h>
+ #include <util/system/getpid.h>
+ 
++#include <algorithm>
++#include <limits>
++
+ namespace NActors {
+-    NInterconnect::NRdma::TRdmaRuntimeParams CreateRdmaRuntimeParams(int maxWr, bool enableSendReceive) noexcept {
++    const ui32 RdmaRuntimeMaxQpPoolSize = std::numeric_limits<ui16>::max();
++
++    NInterconnect::NRdma::TRdmaRuntimeParams CreateRdmaRuntimeParams(
++            int maxWr, bool enableSendReceive, ui32 qpPoolSize, ui32 qpCachePoolId) noexcept {
++        qpPoolSize = std::min(qpPoolSize, RdmaRuntimeMaxQpPoolSize);
+         const int rdmaReceiveBufSize = TTcpPacketBuf::FullPacketSize;
+         return {
+             -1,
+             maxWr,
+             enableSendReceive ? maxWr : 0,
+             enableSendReceive ? rdmaReceiveBufSize : 0,
++            static_cast<ui16>(qpPoolSize),
++            1024,
++            qpCachePoolId,
+         };
+     }
+ 
+@@ -371,7 +381,7 @@ namespace NActors {
+             DropOutgoingHandshake();
+         } else if (ev->Sender == OutgoingHandshakeActor) {
+             LOG_LOG_IC(NActorsServices::INTERCONNECT, "ICP20", handshakeSuccessLogPriority, "outgoing handshake succeeded");
+-            if (auto rdmaDisabled = ev->Get()->RdmaHanshakeResult.GetDisabled()) {
++            if (auto rdmaDisabled = msg->RdmaHanshakeResult.GetDisabled()) {
+                 runDelayedRdmaHandshakeTimer = rdmaDisabled->RunDelayedHandshake;
+             }
+             DropIncomingHandshake();
+diff --git a/contrib/ydb/library/actors/interconnect/interconnect_tcp_proxy.h b/contrib/ydb/library/actors/interconnect/interconnect_tcp_proxy.h
+index f1d2fe8c8e..9af346ea03 100644
+--- a/contrib/ydb/library/actors/interconnect/interconnect_tcp_proxy.h
++++ b/contrib/ydb/library/actors/interconnect/interconnect_tcp_proxy.h
+@@ -14,8 +14,9 @@
+ #define ICPROXY_PROFILED TFunction func(*this, __func__, __LINE__)
+ 
+ namespace NActors {
+-
+-    NInterconnect::NRdma::TRdmaRuntimeParams CreateRdmaRuntimeParams(int maxWr, bool enableSendReceive) noexcept;
++    extern const ui32 RdmaRuntimeMaxQpPoolSize;
++    NInterconnect::NRdma::TRdmaRuntimeParams CreateRdmaRuntimeParams(
++        int maxWr, bool enableSendReceive, ui32 qpPoolSize, ui32 qpCachePoolId) noexcept;
+ 
+     /* WARNING: all proxy actors should be alive during actorsystem activity */
+     class TInterconnectProxyTCP
+diff --git a/contrib/ydb/library/actors/interconnect/interconnect_tcp_session.h b/contrib/ydb/library/actors/interconnect/interconnect_tcp_session.h
+index d0a6582e9e..ebef1e6ea0 100644
+--- a/contrib/ydb/library/actors/interconnect/interconnect_tcp_session.h
++++ b/contrib/ydb/library/actors/interconnect/interconnect_tcp_session.h
+@@ -247,6 +247,7 @@ namespace NActors {
+                           TSessionParams params);
+     protected:
+         STATEFN(WorkingState);
++        bool ProcessWorkingEvent(TAutoPtr<IEventHandle>& ev);
+         bool ReadyToReceive() const noexcept {
+             return bool(Context);
+         }
+diff --git a/contrib/ydb/library/actors/interconnect/rdma/cq_actor/cq_actor.cpp b/contrib/ydb/library/actors/interconnect/rdma/cq_actor/cq_actor.cpp
+index 936cfad512..bb27906fd2 100644
+--- a/contrib/ydb/library/actors/interconnect/rdma/cq_actor/cq_actor.cpp
++++ b/contrib/ydb/library/actors/interconnect/rdma/cq_actor/cq_actor.cpp
+@@ -9,20 +9,369 @@
+ #include <contrib/ydb/library/actors/interconnect/rdma/events.h>
+ #include <contrib/ydb/library/actors/interconnect/rdma/mem_pool.h>
+ #include <contrib/ydb/library/actors/interconnect/rdma/rdma.h>
++#include <contrib/ydb/library/actors/interconnect/rdma/rdma_qp_cache_impl.h>
++
++#include <library/cpp/monlib/dynamic_counters/counters.h>
++#include <library/cpp/monlib/metrics/histogram_collector.h>
++#include <library/cpp/threading/bounded_queue/bounded_queue.h>
+ 
+ #include <contrib/libs/ibdrv/include/infiniband/verbs.h>
+ 
++#include <atomic>
+ #include <cerrno>
+ 
++#include <util/system/hp_timer.h>
++
+ #define YDB_LOG_THIS_FILE_COMPONENT ::NActorsServices::INTERCONNECT
+ using namespace NActors;
+ 
+ namespace NInterconnect::NRdma {
+ 
+-using TCqFactory = std::function<ICq::TPtr(const TRdmaCtx*, std::shared_ptr<IMemPool>)>;
++using TCqFactory = std::function<ICq::TPtr(const TRdmaCtx*, std::shared_ptr<IMemPool>, IQpCache::TPtr qpCache, TCqDestroyer cqDestroyer)>;
+ 
+ static const TDuration PeriodicActionInterval = TDuration::Seconds(1);
+ 
++struct TRdmaActorParams {
++    TRdmaActorParams(const TRdmaRuntimeParams& params) noexcept
++        : KeepQpPreinited(params.KeepQpPreinited)
++        , MaxWrPerQp(params.MaxWrPerQp)
++        , QpActorPoolId(params.QpActorPoolId)
++    {}
++    ui16 KeepQpPreinited;
++    ui16 MaxWrPerQp;
++    ui32 QpActorPoolId;
++};
++
++struct TQpCacheCounters {
++    explicit TQpCacheCounters(NMonitoring::TDynamicCounters* counters)
++        : Counters(counters ? counters : new NMonitoring::TDynamicCounters())
++        , Hits(Counters->GetCounter("RdmaQpCacheHits", true))
++        , Misses(Counters->GetCounter("RdmaQpCacheMisses", true))
++        , QpsCreated(Counters->GetCounter("RdmaQpCacheQpsCreated", true))
++        , FillTimeUs(Counters->GetHistogram(
++            "RdmaQpCacheFillTimeUs", NMonitoring::ExponentialHistogram(13, 2, 1024)))
++    {}
++
++    NMonitoring::TDynamicCounterPtr Counters;
++    NMonitoring::TDynamicCounters::TCounterPtr Hits;
++    NMonitoring::TDynamicCounters::TCounterPtr Misses;
++    NMonitoring::TDynamicCounters::TCounterPtr QpsCreated;
++    NMonitoring::THistogramPtr FillTimeUs;
++};
++
++struct TEvPrivateFillCache : NActors::TEventLocal<TEvPrivateFillCache, (ui32)ERdma::EvPrivateFillCache> {
++    explicit TEvPrivateFillCache(ICq::TPtr cq)
++        : Cq(std::move(cq))
++    {}
++
++    ICq::TPtr Cq;
++};
++
++struct TEvPrivateDoFillCache : NActors::TEventLocal<TEvPrivateDoFillCache, (ui32)ERdma::EvPrivateDoFillCache> {
++};
++
++struct TEvPrivateStopCache : NActors::TEventLocal<TEvPrivateStopCache, (ui32)ERdma::EvPrivateStopCache> {
++};
++
++class TQpDeleter {
++public:
++    TQpDeleter(const TActorSystem* actorSystem, TActorId destroyerActorId)
++        : ActorSystem(actorSystem)
++        , DestroyerActorId(destroyerActorId)
++    {}
++
++    void operator()(TQueuePair* qp) noexcept {
++        ActorSystem->Send(DestroyerActorId,
++            new TEvPrivateDestroyQp(std::unique_ptr<TQueuePair>(qp)));
++    }
++
++private:
++    const TActorSystem* const ActorSystem;
++    const TActorId DestroyerActorId;
++};
++
++class TQpCache final : public IQpCache {
++public:
++    enum class EFillStatus {
++        Ready,
++        NoResources,
++        Error,
++    };
++
++    TQpCache(ui16 keepQpPreinited, TActorId filler, const TActorSystem* actorSystem,
++            std::shared_ptr<TQpCacheCounters> counters)
++        : Cache(Max<size_t>(2, FastClp2(static_cast<size_t>(keepQpPreinited))))
++        , MaxCachedQps(keepQpPreinited)
++        , CacheFiller(filler)
++        , ActorSystem(actorSystem)
++        , Counters(std::move(counters))
++    {}
++
++    ICq::TGetQpResult GetQp(const NActors::TActorContext& actorCtx, ICq::TPtr cq) noexcept {
++        TQueuePair::TPtr qp;
++        if (Cache.Dequeue(qp)) {
++            const size_t cachedQps = CachedQps.fetch_sub(1, std::memory_order_acq_rel);
++            Y_DEBUG_ABORT_UNLESS(cachedQps > 0);
++            Counters->Hits->Inc();
++            return qp;
++        }
++
++        if (Stopped.load(std::memory_order_acquire)) {
++            return ICq::TQpCacheError();
++        }
++
++        Counters->Misses->Inc();
++        FillRequested.store(true, std::memory_order_release);
++        if (!actorCtx.Send(CacheFiller, new TEvPrivateFillCache(std::move(cq)))) {
++            return ICq::TQpCacheError();
++        }
++        return ICq::TQpCacheEmpty();
++    }
++
++    void Stop() noexcept {
++        if (Stopped.exchange(true, std::memory_order_acq_rel)) {
++            return;
++        }
++        DrainLock.Acquire();
++        TQueuePair::TPtr qp;
++        while(Cache.Dequeue(qp)) {
++            const size_t cachedQps = CachedQps.fetch_sub(1, std::memory_order_relaxed);
++            Y_DEBUG_ABORT_UNLESS(cachedQps > 0);
++            qp.reset();
++        }
++        ActorSystem->Send(CacheFiller, new TEvPrivateStopCache);
++    }
++
++    bool IsStopped() const noexcept {
++        return Stopped.load(std::memory_order_acquire);
++    }
++
++    bool IsFillRequested() const noexcept {
++        return FillRequested.load(std::memory_order_acquire);
++    }
++
++    bool HasCachedQps() const noexcept {
++        return CachedQps.load(std::memory_order_acquire) != 0;
++    }
++
++    bool TryEnqueue(TQueuePair::TPtr qp) noexcept {
++        size_t cachedQps = CachedQps.load(std::memory_order_relaxed);
++        while (cachedQps < MaxCachedQps) {
++            if (CachedQps.compare_exchange_weak(cachedQps, cachedQps + 1,
++                    std::memory_order_acq_rel, std::memory_order_relaxed)) {
++                if (Cache.Enqueue(std::move(qp))) {
++                    return true;
++                }
++                CachedQps.fetch_sub(1, std::memory_order_release);
++                return false;
++            }
++        }
++        return false;
++    }
++
++    template<typename TCb>
++    EFillStatus TryAcquireAndFeed(TCb cb) noexcept {
++        // Do not start a refill concurrently with cache draining.
++        if (DrainLock.TryAcquire()) {
++            // Requests arriving during the fill must remain visible after this
++            // cycle completes and trigger another refill if consumers drain it.
++            FillRequested.store(false, std::memory_order_release);
++            EFillStatus fillStatus = cb();
++            DrainLock.Release();
++            return fillStatus;
++        }
++        return EFillStatus::Error;
++    }
++private:
++    NThreading::TBoundedQueue<TQueuePair::TPtr> Cache;
++    const size_t MaxCachedQps;
++    NActors::TActorId CacheFiller;
++    const TActorSystem* const ActorSystem;
++    std::shared_ptr<TQpCacheCounters> Counters;
++    std::atomic<bool> FillRequested = false;
++    std::atomic<bool> Stopped = false;
++    std::atomic<size_t> CachedQps = 0;
++    TSpinLock DrainLock;
++};
++
++struct TEvPrivateRegisterCache : NActors::TEventLocal<TEvPrivateRegisterCache, (ui32)ERdma::EvPrivateRegisterCache> {
++    TEvPrivateRegisterCache(std::weak_ptr<TQpCache> cache)
++        : Cache(cache)
++    {}
++    std::weak_ptr<TQpCache> Cache;
++};
++
++class TQpCacheFillerActor : public TActor<TQpCacheFillerActor> {
++public:
++    TQpCacheFillerActor(const TRdmaCtx* ctx, ui16 cacheSize, ui16 maxWr, TActorId cqActorId,
++            TActorId verbsDestroyerActorId, std::shared_ptr<TQpCacheCounters> counters)
++        : TActor(&TQpCacheFillerActor::StateFunc)
++        , Ctx(ctx)
++        , CacheSize(cacheSize)
++        , MaxWr(maxWr)
++        , CqActorId(cqActorId)
++        , VerbsDestroyerActorId(verbsDestroyerActorId)
++        , Counters(std::move(counters))
++    {}
++
++private:
++    STRICT_STFUNC(StateFunc,
++        hFunc(TEvPrivateFillCache, Handle);
++        hFunc(TEvPrivateDoFillCache, Handle);
++        hFunc(TEvPrivateRegisterCache, Handle);
++        hFunc(TEvPrivateStopCache, Handle);
++    )
++
++    void Handle(TEvPrivateFillCache::TPtr& ev) {
++        auto cache = Cache.lock();
++        if (!cache || cache->IsStopped()) {
++            Notify(ev->Sender, TQpCache::EFillStatus::Error);
++            return;
++        }
++        if (cache->HasCachedQps()) {
++            Notify(ev->Sender, TQpCache::EFillStatus::Ready);
++            return;
++        }
++        // The request may have been queued while the previous fill was in progress
++        // and handled after it completed. Notify it with that fill result instead
++        // of starting another fill for an already replenished cache.
++        if (!cache->IsFillRequested()) {
++            Notify(ev->Sender, LastFillStatus);
++            return;
++        }
++
++        Waiters.push_back(ev->Sender);
++        if (!FillScheduled) {
++            FillScheduled = true;
++            FillCq = std::move(ev->Get()->Cq);
++            Send(SelfId(), new TEvPrivateDoFillCache);
++        }
++    }
++
++    void Handle(TEvPrivateDoFillCache::TPtr&) {
++        FillScheduled = false;
++        auto cq = std::move(FillCq);
++        auto cache = Cache.lock();
++        int terminalError = 0;
++        if (cache) {
++            const ui64 fillStart = GetCycleCountFast();
++            LastFillStatus = cache->TryAcquireAndFeed([&] {
++                bool ready = false;
++                for (size_t i = 0; i < CacheSize; ++i) {
++                    auto qp = std::unique_ptr<TQueuePair>(new TQueuePair());
++                    const int error = qp->Init(const_cast<TRdmaCtx*>(Ctx), cq.get(), MaxWr);
++                    if (error) {
++                        if (!IsResourceExhaustion(error)) {
++                            terminalError = error;
++                            return TQpCache::EFillStatus::Error;
++                        }
++                        return ready
++                            ? TQpCache::EFillStatus::Ready
++                            : TQpCache::EFillStatus::NoResources;
++                    }
++                    Counters->QpsCreated->Inc();
++                    TQueuePair::TPtr sharedQp(qp.release(), TQpDeleter(
++                        TlsActivationContext->ActorSystem(), VerbsDestroyerActorId));
++                    if (!cache->TryEnqueue(std::move(sharedQp))) {
++                        return TQpCache::EFillStatus::Ready;
++                    }
++                    ready = true;
++                    // A notification does not reserve the QP, but waking one
++                    // waiter per new QP avoids a thundering herd during refill.
++                    NotifyOneWaiter(TQpCache::EFillStatus::Ready);
++                }
++                return TQpCache::EFillStatus::Ready;
++            });
++            if (LastFillStatus != TQpCache::EFillStatus::Error) {
++                Counters->FillTimeUs->Collect(
++                    NHPTimer::GetSeconds(GetCycleCountFast() - fillStart) * 1'000'000.0);
++            }
++        } else {
++            LastFillStatus = TQpCache::EFillStatus::Error;
++        }
++        // If there are more waiters than the refill produced QPs, let them
++        // retry and request the next cycle after the cache is drained.
++        NotifyWaiters(LastFillStatus);
++        if (terminalError) {
++            Send(CqActorId, new TEvPrivateInvalidateCq(Ctx, std::move(cq), terminalError));
++        }
++    }
++
++    static bool IsResourceExhaustion(int error) noexcept {
++        return error == ENOMEM || error == ENOSPC || error == EAGAIN || error == ENOBUFS;
++    }
++
++    void NotifyOneWaiter(TQpCache::EFillStatus status) {
++        if (!Waiters.empty()) {
++            const TActorId waiter = Waiters.back();
++            Waiters.pop_back();
++            Notify(waiter, status);
++        }
++    }
++
++    void NotifyWaiters(TQpCache::EFillStatus status) {
++        for (const auto& waiter : Waiters) {
++            Notify(waiter, status);
++        }
++        Waiters.clear();
++    }
++
++    void Notify(TActorId waiter, TQpCache::EFillStatus status) {
++        switch (status) {
++            case TQpCache::EFillStatus::Ready:
++                Send(waiter, new TEvQpCacheReady);
++                break;
++            case TQpCache::EFillStatus::NoResources:
++                Send(waiter, new TEvQpCacheNoResources);
++                break;
++            case TQpCache::EFillStatus::Error:
++                Send(waiter, new TEvQpCacheError);
++                break;
++        }
++    }
++
++    void Handle(TEvPrivateRegisterCache::TPtr& ev) {
++        Cache = ev->Get()->Cache;
++    }
++
++    void Handle(TEvPrivateStopCache::TPtr&) {
++        NotifyWaiters(TQpCache::EFillStatus::Error);
++        PassAway();
++    }
++    const TRdmaCtx* const Ctx;
++    const ui16 CacheSize;
++    const ui16 MaxWr;
++    const TActorId CqActorId;
++    const TActorId VerbsDestroyerActorId;
++    std::shared_ptr<TQpCacheCounters> Counters;
++    std::weak_ptr<TQpCache> Cache;
++    std::vector<TActorId> Waiters;
++    ICq::TPtr FillCq;
++    TQpCache::EFillStatus LastFillStatus = TQpCache::EFillStatus::Error;
++    bool FillScheduled = false;
++};
++
++class TVerbsDestroyerActor : public TActor<TVerbsDestroyerActor> {
++public:
++    TVerbsDestroyerActor()
++        : TActor(&TVerbsDestroyerActor::StateFunc)
++    {}
++
++private:
++    STRICT_STFUNC(StateFunc,
++        hFunc(TEvPrivateDestroyQp, Handle);
++        hFunc(TEvPrivateDestroyCq, Handle);
++    )
++
++    void Handle(TEvPrivateDestroyQp::TPtr& ev) {
++        ev->Get()->Qp.reset();
++    }
++
++    void Handle(TEvPrivateDestroyCq::TPtr& ev) {
++        ev->Get()->Cq.reset();
++    }
++};
++
+ class TCqActor: public TInterconnectLoggingBase, public TActorBootstrapped<TCqActor> {
+     class TAsyncEventDesctiptor : public TSharedDescriptor {
+     public:
+@@ -40,11 +389,22 @@ class TCqActor: public TInterconnectLoggingBase, public TActorBootstrapped<TCqAc
+     };
+ 
+ public:
+-    TCqActor(TCqFactory cqFactory)
++    TCqActor(TCqFactory cqFactory, TRdmaActorParams params, NMonitoring::TDynamicCounters* counters)
+         : TInterconnectLoggingBase("CqActor")
+         , CqFactory(std::move(cqFactory))
++        , RdmaActorParams(params)
++        , QpCacheCounters(std::make_shared<TQpCacheCounters>(counters))
+     {}
+ 
++    ~TCqActor() {
++        for (auto& [ctx, state] : CqMap) {
++            Y_UNUSED(ctx);
++            if (auto* data = std::get_if<TCtxData>(&state)) {
++                data->Cq->StopQpCache();
++            }
++        }
++    }
++
+     static constexpr IActor::EActivityType ActorActivityType() {
+         return IActor::EActivityType::INTERCONNECT_RDMA_CQ;
+     }
+@@ -60,6 +420,9 @@ public:
+             }
+         }
+ 
++        VerbsDestroyerActorId = Register(new TVerbsDestroyerActor(),
++                TMailboxType::HTSwap, RdmaActorParams.QpActorPoolId);
++
+         Schedule(PeriodicActionInterval, new TEvents::TEvWakeup());
+     }
+ 
+@@ -68,6 +431,7 @@ public:
+         hFunc(NActors::TEvPollerRegisterResult, Handle);
+         hFunc(NActors::TEvPollerReady, Handle);
+         hFunc(TEvents::TEvWakeup, Handle);
++        hFunc(TEvPrivateInvalidateCq, Handle);
+     )
+ 
+     bool RegisterForAsyncEvent(const TRdmaCtx* ctx) {
+@@ -112,7 +476,25 @@ public:
+         LOG_DEBUG_IC("ICRDMA", "Got TEvPollerRegisterResult for fd: %d",
+                 ev->Get()->Socket.Get()->GetDescriptor());
+         auto rdmaCtx = static_cast<TAsyncEventDesctiptor*>(ev->Get()->Socket.Get())->GetContext();
+-        auto cqPtr = CqFactory(rdmaCtx, MemPool);
++        std::shared_ptr<TQpCache> qpCache;
++        if (RdmaActorParams.KeepQpPreinited > 0) {
++            auto fillerActor = Register(new TQpCacheFillerActor(rdmaCtx,
++                RdmaActorParams.KeepQpPreinited, RdmaActorParams.MaxWrPerQp,
++                SelfId(), VerbsDestroyerActorId, QpCacheCounters),
++                TMailboxType::HTSwap, RdmaActorParams.QpActorPoolId);
++            const TActorSystem* actorSystem = TlsActivationContext->ActorSystem();
++            qpCache = std::make_shared<TQpCache>(RdmaActorParams.KeepQpPreinited,
++                fillerActor, actorSystem, QpCacheCounters);
++            Send(fillerActor, new TEvPrivateRegisterCache(qpCache));
++        }
++
++        const TActorSystem* actorSystem = TlsActivationContext->ActorSystem();
++        const TActorId destroyerActorId = VerbsDestroyerActorId;
++        TCqDestroyer cqDestroyer = [actorSystem, destroyerActorId](ICq* cq) noexcept {
++            actorSystem->Send(destroyerActorId,
++                new TEvPrivateDestroyCq(std::unique_ptr<ICq>(cq)));
++        };
++        auto cqPtr = CqFactory(rdmaCtx, MemPool, qpCache, std::move(cqDestroyer));
+         auto it = CqMap.find(rdmaCtx);
+         Y_ABORT_UNLESS(it != CqMap.end());
+         Y_ABORT_UNLESS(it->second.index() == 1);
+@@ -128,6 +510,9 @@ public:
+             }
+             std::get<0>(it->second).AsyncEventToken->Request(true, false);
+         } else {
++            if (qpCache) {
++                qpCache->Stop();
++            }
+             for (auto p : waiters) {
+                 TlsActivationContext->Send(p->Sender, std::unique_ptr<TEvGetCqHandle>(p->Release().Release()));
+             }
+@@ -230,6 +615,23 @@ private:
+         c.Cq->NotifyErr();
+     }
+ 
++    void Handle(TEvPrivateInvalidateCq::TPtr& ev) {
++        auto it = CqMap.find(ev->Get()->Ctx);
++        if (it == CqMap.end() || it->second.index() != 0) {
++            return;
++        }
++
++        TCtxData& data = std::get<0>(it->second);
++        if (data.Cq != ev->Get()->Cq) {
++            return;
++        }
++
++        LOG_ERROR_IC("ICRDMA", "Terminal error while filling RDMA QP cache for ctx %s, error: %d (%s)",
++            ev->Get()->Ctx->ToString().data(), ev->Get()->Error, strerror(ev->Get()->Error));
++        data.Cq->NotifyErr();
++        CqMap.erase(it);
++    }
++
+     enum class EProcessAsyncEventResult {
+         Processed,
+         WouldBlock,
+@@ -296,19 +698,23 @@ private:
+     std::map<const TRdmaCtx*, std::variant<TCtxData, TWaitPollerReg>> CqMap;
+     TCqFactory CqFactory;
+     std::shared_ptr<NInterconnect::NRdma::IMemPool> MemPool;
++    const TRdmaActorParams RdmaActorParams;
++    std::shared_ptr<TQpCacheCounters> QpCacheCounters;
++
++    TActorId VerbsDestroyerActorId;
+ };
+ 
+ NActors::IActor* CreateCqActor(const TRdmaRuntimeParams& runtimeParams, ECqMode mode, NMonitoring::TDynamicCounters* counters) {
+     switch (mode) {
+         case NInterconnect::NRdma::ECqMode::POLLING:
+-            return new TCqActor([runtimeParams, counters](const TRdmaCtx* ctx, std::shared_ptr<IMemPool> memPool) {
+-                return CreateSimpleCq(ctx, TlsActivationContext->AsActorContext().ActorSystem(), runtimeParams, std::move(memPool), counters);
+-            });
++            return new TCqActor([runtimeParams, counters](const TRdmaCtx* ctx, std::shared_ptr<IMemPool> memPool, IQpCache::TPtr qpCache, TCqDestroyer cqDestroyer) {
++                return CreateSimpleCq(ctx, TlsActivationContext->AsActorContext().ActorSystem(), runtimeParams, std::move(memPool), counters, std::move(qpCache), std::move(cqDestroyer));
++            }, runtimeParams, counters);
+ 
+         case NInterconnect::NRdma::ECqMode::EVENT:
+-            return new TCqActor([runtimeParams, counters](const TRdmaCtx* ctx, std::shared_ptr<IMemPool> memPool) {
+-                return CreateSimpleEventDrivenCq(ctx, TlsActivationContext->AsActorContext().ActorSystem(), runtimeParams, std::move(memPool), counters);
+-            });
++            return new TCqActor([runtimeParams, counters](const TRdmaCtx* ctx, std::shared_ptr<IMemPool> memPool, IQpCache::TPtr qpCache, TCqDestroyer cqDestroyer) {
++                return CreateSimpleEventDrivenCq(ctx, TlsActivationContext->AsActorContext().ActorSystem(), runtimeParams, std::move(memPool), counters, std::move(qpCache), std::move(cqDestroyer));
++            }, runtimeParams, counters);
+     }
+ }
+ 
+diff --git a/contrib/ydb/library/actors/interconnect/rdma/dummy.cpp b/contrib/ydb/library/actors/interconnect/rdma/dummy.cpp
+index 45f08a13c3..f93d27d58c 100644
+--- a/contrib/ydb/library/actors/interconnect/rdma/dummy.cpp
++++ b/contrib/ydb/library/actors/interconnect/rdma/dummy.cpp
+@@ -27,6 +27,8 @@ ui32 TQueuePair::GetMinMtuIndex(ui32) const noexcept { return 0; }
+ 
+ size_t TQueuePair::GetDeviceIndex() const noexcept { return 0; }
+ 
++TRdmaCtx* TQueuePair::GetCtx() const noexcept { return nullptr; }
++
+ ui32 TQueuePair::GetQpNum() const noexcept { return 0; }
+ 
+ int TQueuePair::ToRtsState(const THandshakeData&) noexcept { return 0; }
+@@ -35,6 +37,8 @@ THandshakeData TQueuePair::GetHandshakeData() const noexcept {
+     return THandshakeData {0, 0, 0, 0};
+ }
+ 
++int TRdmaCtx::GetMaxSge() const noexcept { return 0; }
++
+ namespace NLinkMgr {
+     TRdmaCtx* GetCtx(NInterconnect::TAddress const&) { return nullptr; }
+     TRdmaCtx* GetCtxByInterface(const TString&) { return nullptr; }
+diff --git a/contrib/ydb/library/actors/interconnect/rdma/events.h b/contrib/ydb/library/actors/interconnect/rdma/events.h
+index db886fd95a..ac108176b7 100644
+--- a/contrib/ydb/library/actors/interconnect/rdma/events.h
++++ b/contrib/ydb/library/actors/interconnect/rdma/events.h
+@@ -18,6 +18,59 @@ namespace NInterconnect::NRdma {
+         EvRdmaIoDone,
+         EvRdmaReadDone,
+         EvRdmaIoReceiveDone,
++        EvQpCacheReady,
++        EvQpCacheNoResources,
++        EvQpCacheError,
++        EvPrivateFillCache,
++        EvPrivateRegisterCache,
++        EvPrivateDestroyQp,
++        EvPrivateDoFillCache,
++        EvPrivateStopCache,
++        EvPrivateInvalidateCq,
++        EvPrivateDestroyCq,
++    };
++
++    struct TEvQpCacheReady: public NActors::TEventLocal<TEvQpCacheReady, ui32(ERdma::EvQpCacheReady)> {
++    };
++
++    struct TEvQpCacheNoResources: public NActors::TEventLocal<TEvQpCacheNoResources, ui32(ERdma::EvQpCacheNoResources)> {
++    };
++
++    struct TEvQpCacheError: public NActors::TEventLocal<TEvQpCacheError, ui32(ERdma::EvQpCacheError)> {
++    };
++
++    struct TEvPrivateInvalidateCq
++        : public NActors::TEventLocal<TEvPrivateInvalidateCq, ui32(ERdma::EvPrivateInvalidateCq)>
++    {
++        TEvPrivateInvalidateCq(const TRdmaCtx* ctx, ICq::TPtr cq, int error)
++            : Ctx(ctx)
++            , Cq(std::move(cq))
++            , Error(error)
++        {}
++
++        const TRdmaCtx* const Ctx;
++        ICq::TPtr Cq;
++        const int Error;
++    };
++
++    struct TEvPrivateDestroyQp
++        : public NActors::TEventLocal<TEvPrivateDestroyQp, ui32(ERdma::EvPrivateDestroyQp)>
++    {
++        explicit TEvPrivateDestroyQp(std::unique_ptr<TQueuePair> qp)
++            : Qp(std::move(qp))
++        {}
++
++        std::unique_ptr<TQueuePair> Qp;
++    };
++
++    struct TEvPrivateDestroyCq
++        : public NActors::TEventLocal<TEvPrivateDestroyCq, ui32(ERdma::EvPrivateDestroyCq)>
++    {
++        explicit TEvPrivateDestroyCq(std::unique_ptr<ICq> cq)
++            : Cq(std::move(cq))
++        {}
++
++        std::unique_ptr<ICq> Cq;
+     };
+ 
+     struct TEvGetCqHandle: public NActors::TEventLocal<TEvGetCqHandle, ui32(ERdma::EvGetCqHandle)> {
+diff --git a/contrib/ydb/library/actors/interconnect/rdma/mem_pool.cpp b/contrib/ydb/library/actors/interconnect/rdma/mem_pool.cpp
+index cb6dffe4db..fcdd33bf56 100644
+--- a/contrib/ydb/library/actors/interconnect/rdma/mem_pool.cpp
++++ b/contrib/ydb/library/actors/interconnect/rdma/mem_pool.cpp
+@@ -20,6 +20,10 @@ struct ibv_mr {
+ 
+ #endif
+ 
++#if !defined(PLATFORM_CACHE_LINE)
++    #define PLATFORM_CACHE_LINE 64
++#endif
++
+ #include <library/cpp/monlib/dynamic_counters/counters.h>
+ 
+ #include <util/thread/lfstack.h>
+@@ -183,7 +187,7 @@ namespace NInterconnect::NRdma {
+         IMemPool* MemPool;
+         std::atomic<ui32> SlotSize;
+         std::atomic<ui32> MaxUseCount; //For monitoring and stats
+-        class TChunkUseLock {
++        class alignas(PLATFORM_CACHE_LINE) TChunkUseLock {
+             // Prevent reclaming just after new chunk allocation
+             std::atomic<ui64> Lock = ReclaimingBitMask;
+             static constexpr ui64 ReclaimingBitMask = 1ul << 63;
+@@ -262,7 +266,7 @@ namespace NInterconnect::NRdma {
+             ui32 GetUseCount() const noexcept {
+                 return Lock.load(std::memory_order_relaxed) & UseCountMask;
+             }
+-        } __attribute__((aligned(64))) ReclaimSemaphore;
++        } ReclaimSemaphore;
+     private:
+         void TrackMaxUseCount(ui32 newUseCount) noexcept {
+             ui32 maxUseCount = MaxUseCount.load(std::memory_order_relaxed);
+diff --git a/contrib/ydb/library/actors/interconnect/rdma/rdma.cpp b/contrib/ydb/library/actors/interconnect/rdma/rdma.cpp
+index 69f18ab014..549018f0d3 100644
+--- a/contrib/ydb/library/actors/interconnect/rdma/rdma.cpp
++++ b/contrib/ydb/library/actors/interconnect/rdma/rdma.cpp
+@@ -40,18 +40,19 @@ public:
+         : TSimpleCqBase(as, sz, c, true)
+     {}
+ 
+-    int Init(const TRdmaCtx* ctx, const TRdmaRuntimeParams& params, std::shared_ptr<IMemPool> memPool) noexcept {
+-        return TSimpleCqBase::Init(ctx, params, std::move(memPool), nullptr);
++    int Init(const TRdmaCtx* ctx, const TRdmaRuntimeParams& params, std::shared_ptr<IMemPool> memPool, IQpCache::TPtr qpCache) noexcept {
++        return TSimpleCqBase::Init(ctx, params, std::move(memPool), nullptr, qpCache);
+     }
+ 
+     virtual ~TSimpleCq() {
+-        // For simple polling mode CQ, we just can destroy ibv CQ without any issues just aftre joining to the thread
++        // Stop the polling thread before releasing this wrapper's verbs-resource reference.
+         Cont.store(false, std::memory_order_relaxed);
+         if (Thread.Running()) {
+             Thread.Join();
+         }
+ 
+-        Y_UNUSED(DestroyCq());
++        DrainWaiters();
++        DrainQpCache();
+     }
+ };
+ 
+@@ -61,18 +62,18 @@ public:
+         : TSimpleCqBase(as, sz, c, false)
+     {}
+ 
+-    int Init(const TRdmaCtx* ctx, const TRdmaRuntimeParams& params, std::shared_ptr<IMemPool> memPool) noexcept {
+-        CompChannel = ibv_create_comp_channel(ctx->GetContext());
+-        if (!CompChannel) {
++    int Init(const TRdmaCtx* ctx, const TRdmaRuntimeParams& params, std::shared_ptr<IMemPool> memPool, IQpCache::TPtr qpCache) noexcept {
++        VerbsResources->CompChannel = ibv_create_comp_channel(ctx->GetContext());
++        if (!VerbsResources->CompChannel) {
+             return errno;
+         }
+ 
+-        int err = TSimpleCqBase::Init(ctx, params, std::move(memPool), CompChannel);
++        int err = TSimpleCqBase::Init(ctx, params, std::move(memPool), VerbsResources->CompChannel, qpCache);
+         if (err) {
+             return err;
+         }
+ 
+-        err = ibv_req_notify_cq(Cq, 0);
++        err = ibv_req_notify_cq(VerbsResources->Cq, 0);
+         if (err) {
+             return errno;
+         }
+@@ -89,7 +90,7 @@ public:
+         struct ibv_cq *evCq = nullptr;
+         void *evCtx = nullptr;
+ 
+-        int err = ibv_get_cq_event(CompChannel, &evCq, &evCtx);
++        int err = ibv_get_cq_event(VerbsResources->CompChannel, &evCq, &evCtx);
+         if (err) {
+             if (errno != EINTR) {
+                 DoNotifyErr();
+@@ -125,30 +126,22 @@ public:
+         // so in this case repeat send signal until cq thread finished
+         if (Thread.Running()) {
+             WakeUntilFinished();
+-            // 4. As usual, join and destroy CQ
++            // 4. Join the thread. Native verbs resources may outlive this wrapper
++            // while associated QPs still exist.
+             Thread.Join();
+         }
+ 
+-        const int destroyErr = DestroyCq();
+-
+-        // 5. Destroy completion event channel
+-        if (!destroyErr && CompChannel && ibv_destroy_comp_channel(CompChannel)) {
+-            // https://www.rdmamojo.com/2012/10/26/ibv_destroy_comp_channel
+-            Cerr << "Unable to destroy completion event channel, errno: " << errno << Endl;
+-            // it should not happen, but if it happens it is not a fatal error for production
+-            Y_DEBUG_ABORT_UNLESS(false);
+-        }
++        DrainWaiters();
++        DrainQpCache();
+     }
+-private:
+-    ibv_comp_channel* CompChannel = nullptr;
+ };
+ 
+-ICq::TPtr CreateSimpleCq(const TRdmaCtx* ctx, NActors::TActorSystem* as, TRdmaRuntimeParams runtimeParams, std::shared_ptr<IMemPool> memPool, NMonitoring::TDynamicCounters* counter) noexcept {
+-    return CreateCq<TSimpleCq>(ctx, as, runtimeParams, std::move(memPool), counter);
++ICq::TPtr CreateSimpleCq(const TRdmaCtx* ctx, NActors::TActorSystem* as, TRdmaRuntimeParams runtimeParams, std::shared_ptr<IMemPool> memPool, NMonitoring::TDynamicCounters* counter, IQpCache::TPtr qpCache, TCqDestroyer cqDestroyer) noexcept {
++    return CreateCq<TSimpleCq>(ctx, as, runtimeParams, std::move(memPool), counter, std::move(qpCache), std::move(cqDestroyer));
+ }
+ 
+-ICq::TPtr CreateSimpleEventDrivenCq(const TRdmaCtx* ctx, NActors::TActorSystem* as, TRdmaRuntimeParams runtimeParams, std::shared_ptr<IMemPool> memPool, NMonitoring::TDynamicCounters* counter) noexcept {
+-    return CreateCq<TSimpleEventDrivenCq>(ctx, as, runtimeParams, std::move(memPool), counter);
++ICq::TPtr CreateSimpleEventDrivenCq(const TRdmaCtx* ctx, NActors::TActorSystem* as, TRdmaRuntimeParams runtimeParams, std::shared_ptr<IMemPool> memPool, NMonitoring::TDynamicCounters* counter, IQpCache::TPtr qpCache, TCqDestroyer cqDestroyer) noexcept {
++    return CreateCq<TSimpleEventDrivenCq>(ctx, as, runtimeParams, std::move(memPool), counter, std::move(qpCache), std::move(cqDestroyer));
+ }
+ 
+ const int TQueuePair::UnknownQpState = IBV_QPS_UNKNOWN;
+@@ -161,6 +154,7 @@ TQueuePair::~TQueuePair() {
+ 
+ int TQueuePair::Init(TRdmaCtx* ctx, ICq* icq, int maxWr) noexcept {
+     Ctx = ctx;
++    VerbsResources = icq->GetVerbsResources();
+     ibv_cq* cq = icq->GetCq();
+     Y_ABORT_UNLESS(cq);
+     const ibv_device_attr& attr = ctx->GetDevAttr();
+@@ -190,6 +184,7 @@ int TQueuePair::Init(TRdmaCtx* ctx, ICq* icq, int maxWr) noexcept {
+     if (Qp) {
+         return 0;
+     } else {
++        VerbsResources.reset();
+         return errno;
+     }
+ }
+@@ -421,7 +416,9 @@ void TIbVerbsBuilderImpl::AddSendVerb(std::span<const TSendSge> sgList,
+     item.IoCb = std::move(ioCb);
+ }
+ 
+-ibv_send_wr* TIbVerbsBuilderImpl::BuildListOfVerbs(std::vector<TWr*>& wr, size_t deviceIndex) noexcept {
++ibv_send_wr* TIbVerbsBuilderImpl::BuildListOfVerbs(std::vector<TWr*>& wr) noexcept {
++    Y_ABORT_UNLESS(HoldedQp);
++    size_t deviceIndex = HoldedQp->GetDeviceIndex();
+     Y_ABORT_UNLESS(wr.size() == WorkBuf.size());
+     Y_ABORT_UNLESS(wr.size());
+ 
+diff --git a/contrib/ydb/library/actors/interconnect/rdma/rdma.h b/contrib/ydb/library/actors/interconnect/rdma/rdma.h
+index 0ec333bb24..63423fb0a5 100644
+--- a/contrib/ydb/library/actors/interconnect/rdma/rdma.h
++++ b/contrib/ydb/library/actors/interconnect/rdma/rdma.h
+@@ -20,6 +20,7 @@ struct ibv_send_wr;
+ 
+ namespace NActors {
+     class TActorSystem;
++    struct TActorContext;
+ }
+ 
+ namespace NMonitoring {
+@@ -33,6 +34,7 @@ namespace NInterconnect::NRdma {
+ 
+ class TRdmaCtx;
+ class TCqCommon;
++class TCqVerbsResources;
+ class TCqActor;
+ class IMemPool;
+ class TMemRegion;
+@@ -52,15 +54,19 @@ struct TRdmaRuntimeParams {
+     int MaxWr;    // max number of work request in the pool (for READ verbs)
+     int MaxSrqWr; // max number of work request for shared recieve queue
+     int RecieveBufSz; // Size of one wr buffer
++    ui16 KeepQpPreinited;
++    ui16 MaxWrPerQp;
++    ui32 QpActorPoolId;
+ };
+ 
+ // Wrapper for ibv Completion Queue
+ // Hides logic to controll work request count
+ // https://www.rdmamojo.com/2012/11/03/ibv_create_cq/ 
+-class ICq {
++class ICq : public std::enable_shared_from_this<ICq>{
+     ICq() {};
+     friend class TCqCommon;
+     friend class TCqActor;
++    friend class TQueuePair;
+ public:
+     class IWr {
+     public:
+@@ -98,12 +104,24 @@ public:
+     static bool IsWrErr(const TAllocResult& ar) {
+         return std::holds_alternative<TErr>(ar);
+     }
++
++    // QP cache part
++    struct TQpCacheEmpty {}; // The cache is being filled asynchronously.
++    struct TQpNoResources {}; // Temporary resource exhaustion; the caller should back off.
++    struct TQpCacheError {}; // Terminal cache or CQ error.
++    using TGetQpResult = std::variant<std::shared_ptr<TQueuePair>, TQpCacheEmpty, TQpNoResources, TQpCacheError>;
++    virtual TGetQpResult GetQp(const NActors::TActorContext& actorCtx) noexcept = 0;
+ private:
++    virtual std::shared_ptr<TCqVerbsResources> GetVerbsResources() noexcept = 0;
+     virtual void NotifyErr() noexcept = 0;
++    virtual void StopQpCache() noexcept = 0;
+ };
+ 
+-ICq::TPtr CreateSimpleCq(const TRdmaCtx* ctx, NActors::TActorSystem* as, TRdmaRuntimeParams runtimeParams, std::shared_ptr<IMemPool> memPool, NMonitoring::TDynamicCounters* counter) noexcept;
+-ICq::TPtr CreateSimpleEventDrivenCq(const TRdmaCtx* ctx, NActors::TActorSystem* as, TRdmaRuntimeParams runtimeParams, std::shared_ptr<IMemPool> memPool, NMonitoring::TDynamicCounters* counter) noexcept;
++class IQpCache;
++using TCqDestroyer = std::function<void(ICq*)>;
++
++ICq::TPtr CreateSimpleCq(const TRdmaCtx* ctx, NActors::TActorSystem* as, TRdmaRuntimeParams runtimeParams, std::shared_ptr<IMemPool> memPool, NMonitoring::TDynamicCounters* counter, std::shared_ptr<IQpCache> qpCache = {}, TCqDestroyer cqDestroyer = {}) noexcept;
++ICq::TPtr CreateSimpleEventDrivenCq(const TRdmaCtx* ctx, NActors::TActorSystem* as, TRdmaRuntimeParams runtimeParams, std::shared_ptr<IMemPool> memPool, NMonitoring::TDynamicCounters* counter, std::shared_ptr<IQpCache> qpCache = {}, TCqDestroyer cqDestroyer = {}) noexcept;
+ 
+ struct THandshakeData {
+     ui32 QpNum;
+@@ -147,6 +165,7 @@ private:
+     ibv_qp* Qp = nullptr;
+     TRdmaCtx* Ctx = nullptr;
+     mutable int LastState = UnknownQpState;
++    std::shared_ptr<TCqVerbsResources> VerbsResources;
+ };
+ 
+ class TIbVerbsBuilderImpl;
+diff --git a/contrib/ydb/library/actors/interconnect/rdma/rdma_impl.h b/contrib/ydb/library/actors/interconnect/rdma/rdma_impl.h
+index 31b03b64a0..d4fda3bfd9 100644
+--- a/contrib/ydb/library/actors/interconnect/rdma/rdma_impl.h
++++ b/contrib/ydb/library/actors/interconnect/rdma/rdma_impl.h
+@@ -3,11 +3,13 @@
+ #include "ctx.h"
+ #include "events.h"
+ #include "rdma.h"
++#include "rdma_qp_cache_impl.h"
+ #include "mem_pool.h"
+ 
+ #include <contrib/libs/ibdrv/include/infiniband/verbs.h>
+ #include <library/cpp/containers/absl_flat_hash/flat_hash_map.h>
+ #include <contrib/ydb/library/actors/core/actorsystem.h>
++#include <contrib/ydb/library/actors/util/intrusive_funnel_queue.h>
+ #include <library/cpp/monlib/metrics/metric_registry.h>
+ #include <library/cpp/monlib/metrics/metric_sub_registry.h>
+ #include <library/cpp/threading/bounded_queue/bounded_queue.h>
+@@ -18,6 +20,7 @@
+ #include <util/generic/bitops.h>
+ #include <util/thread/lfqueue.h>
+ #include <util/system/guard.h>
++#include <util/system/rwlock.h>
+ #include <util/system/spinlock.h>
+ #include <util/system/thread.h>
+ #include <util/system/yield.h>
+@@ -54,7 +57,9 @@ NMonitoring::TDynamicCounterPtr MakeCounters(NMonitoring::TDynamicCounters* coun
+ 
+ class TWr;
+ 
+-class TIbVerbsBuilderImpl final : public IIbVerbsBuilder {
++class TIbVerbsBuilderImpl final
++    : public IIbVerbsBuilder
++    , public TIntrusiveFunnelQueueItem<TIbVerbsBuilderImpl> {
+ public:
+     TIbVerbsBuilderImpl(size_t hint) noexcept {
+         WorkBuf.reserve(hint);
+@@ -67,7 +72,15 @@ public:
+     void AddSendVerb(std::span<const TSendSge> sgList,
+         std::function<void(NActors::TActorSystem* as, TEvRdmaIoDone*)> ioCb) noexcept;
+     size_t GetVerbsNum() const noexcept;
+-    ibv_send_wr* BuildListOfVerbs(std::vector<TWr*>& preparedWr, size_t deviceIndex) noexcept;
++    ibv_send_wr* BuildListOfVerbs(std::vector<TWr*>& preparedWr) noexcept;
++
++    void AttachQp(std::shared_ptr<TQueuePair> qp) noexcept {
++        HoldedQp = std::move(qp);
++    }
++
++    int PostSend(struct ::ibv_send_wr *wr, struct ::ibv_send_wr **bad_wr) noexcept {
++        return HoldedQp->PostSend(wr, bad_wr);
++    }
+ 
+ private:
+     struct TWrVerbData {
+@@ -77,6 +90,8 @@ private:
+         std::function<void(NActors::TActorSystem* as, TEvRdmaIoDone*)> IoCb;
+     };
+     std::vector<TWrVerbData> WorkBuf;
++
++    std::shared_ptr<TQueuePair> HoldedQp;
+ };
+ 
+ void SetSigHandler() noexcept;
+@@ -387,32 +402,78 @@ private:
+     absl::flat_hash_map<ui32, NActors::TActorId> QpActors;
+ };
+ 
++// Native verbs resources must outlive every QP created against them, but they
++// do not need to keep the ICq wrapper, its poller thread or pending builders
++// alive. TQueuePair holds this object directly to express that dependency.
++class TCqVerbsResources {
++public:
++    ~TCqVerbsResources() {
++        Y_UNUSED(Destroy());
++    }
++
++    int Destroy() noexcept {
++        int result = Srq.Destroy();
++
++        if (Cq) {
++            if (const int err = ibv_destroy_cq(Cq)) {
++                Cerr << "Unable to destroy CQ, err: " << err << ", errno: " << errno << Endl;
++                Y_DEBUG_ABORT_UNLESS(false);
++                if (!result) {
++                    result = err;
++                }
++            } else {
++                Cq = nullptr;
++            }
++        }
++
++        // The completion channel must be destroyed after its CQ.
++        if (!Cq && CompChannel) {
++            if (ibv_destroy_comp_channel(CompChannel)) {
++                Cerr << "Unable to destroy completion event channel, errno: " << errno << Endl;
++                Y_DEBUG_ABORT_UNLESS(false);
++                if (!result) {
++                    result = errno;
++                }
++            } else {
++                CompChannel = nullptr;
++            }
++        }
++
++        return result;
++    }
++
++    ibv_cq* Cq = nullptr;
++    TSrq Srq;
++    ibv_comp_channel* CompChannel = nullptr;
++};
++
+ class TCqCommon : public ICq {
+ public:
+     TCqCommon(NActors::TActorSystem* as)
+         : As(as)
+-        , Cq(nullptr)
++        , VerbsResources(std::make_shared<TCqVerbsResources>())
+     {}
+ 
+     virtual ~TCqCommon() = default;
+ 
+     virtual void ReturnWr(IWr*) noexcept = 0;
+ 
+-    ibv_cq* GetCq() noexcept {
+-        return Cq;
++    ibv_cq* GetCq() noexcept override {
++        return VerbsResources->Cq;
+     }
+ 
+-    ibv_srq* GetSrq() noexcept {
+-        return Srq.Get();
++    ibv_srq* GetSrq() noexcept override {
++        return VerbsResources->Srq.Get();
+     }
+ 
+-    int Init(const TRdmaCtx* ctx, const TRdmaRuntimeParams& params, std::shared_ptr<IMemPool> memPool, struct ibv_comp_channel* ch) noexcept {
+-        Cq = ibv_create_cq(ctx->GetContext(), params.MaxCqe, nullptr, ch, 0);
+-        if (!Cq) {
++    int Init(const TRdmaCtx* ctx, const TRdmaRuntimeParams& params, std::shared_ptr<IMemPool> memPool, struct ibv_comp_channel* ch, IQpCache::TPtr qpCache) noexcept {
++        QpCache = std::move(qpCache);
++        VerbsResources->Cq = ibv_create_cq(ctx->GetContext(), params.MaxCqe, nullptr, ch, 0);
++        if (!VerbsResources->Cq) {
+             return errno;
+         }
+         if (params.MaxSrqWr > 0) {
+-            if (const int err = Srq.Init(ctx, params, std::move(memPool))) {
++            if (const int err = VerbsResources->Srq.Init(ctx, params, std::move(memPool))) {
+                 if (const int destroyErr = DestroyCq()) {
+                     return destroyErr;
+                 }
+@@ -423,7 +484,7 @@ public:
+     }
+ 
+     int Do(std::span<ibv_wc> wc) noexcept {
+-        return ibv_poll_cq(Cq, wc.size(), &wc.front());
++        return ibv_poll_cq(VerbsResources->Cq, wc.size(), &wc.front());
+     }
+ 
+     virtual void Idle() noexcept {
+@@ -431,24 +492,44 @@ public:
+     }
+ 
+     int DestroyCq() noexcept {
+-        if (const int err = Srq.Destroy()) {
+-            return err;
+-        }
+-        if (Cq) {
+-            if (const int err = ibv_destroy_cq(Cq)) {
+-                Cerr << "Unable to destroy CQ, err: " << err << ", errno: " << errno << Endl;
+-                Y_DEBUG_ABORT_UNLESS(false);
+-                return err;
+-            }
+-            Cq = nullptr;
++        DrainQpCache();
++        return VerbsResources->Destroy();
++    }
++
++    TGetQpResult GetQp(const NActors::TActorContext& actorCtx) noexcept override {
++        TReadGuard guard(QpCacheLock);
++        if (!QpCache) {
++            return TQpNoResources();
+         }
+-        return 0;
++        return QpCache->GetQp(actorCtx, shared_from_this());
++    }
++
++    void StopQpCache() noexcept override {
++        DrainQpCache();
+     }
+ 
+ protected:
++    std::shared_ptr<TCqVerbsResources> GetVerbsResources() noexcept override {
++        return VerbsResources;
++    }
++
++    void DrainQpCache() {
++        IQpCache::TPtr cache;
++        {
++            TWriteGuard guard(QpCacheLock);
++            cache.swap(QpCache);
++        }
++        if (cache) {
++            cache->Stop();
++        }
++    }
++
+     NActors::TActorSystem* const As;
+-    ibv_cq* Cq;
+-    TSrq Srq;
++    std::shared_ptr<TCqVerbsResources> VerbsResources;
++private:
++    TRWMutex QpCacheLock;
++    IQpCache::TPtr QpCache;
++
+ };
+ 
+ class TWr : public ICq::IWr {
+@@ -534,7 +615,7 @@ private:
+ };
+ 
+ template<class TCq>
+-static ICq::TPtr CreateCq(const TRdmaCtx* ctx, NActors::TActorSystem* as, TRdmaRuntimeParams runtimeParams, std::shared_ptr<IMemPool> memPool, NMonitoring::TDynamicCounters* counter) noexcept {
++static ICq::TPtr CreateCq(const TRdmaCtx* ctx, NActors::TActorSystem* as, TRdmaRuntimeParams runtimeParams, std::shared_ptr<IMemPool> memPool, NMonitoring::TDynamicCounters* counter, IQpCache::TPtr qpCache, TCqDestroyer cqDestroyer) noexcept {
+     const ibv_device_attr& attr = ctx->GetDevAttr();
+     if (runtimeParams.MaxCqe <= 0) {
+         runtimeParams.MaxCqe = attr.max_cqe;
+@@ -554,8 +635,8 @@ static ICq::TPtr CreateCq(const TRdmaCtx* ctx, NActors::TActorSystem* as, TRdmaR
+         runtimeParams.MaxSrqWr = Min(runtimeParams.MaxSrqWr, attr.max_srq_wr);
+     }
+ 
+-    auto p = std::make_shared<TCq>(as, runtimeParams.MaxWr, counter);
+-    int err = p->Init(ctx, runtimeParams, std::move(memPool));
++    auto p = std::make_unique<TCq>(as, runtimeParams.MaxWr, counter);
++    int err = p->Init(ctx, runtimeParams, std::move(memPool), std::move(qpCache));
+     if (err) {
+         return nullptr;
+     }
+@@ -564,28 +645,14 @@ static ICq::TPtr CreateCq(const TRdmaCtx* ctx, NActors::TActorSystem* as, TRdmaR
+        return nullptr;
+     }
+ 
+-    return p;
++    TCq* raw = p.release();
++    if (cqDestroyer) {
++        return ICq::TPtr(raw, std::move(cqDestroyer));
++    }
++    return ICq::TPtr(raw);
+ }
+ 
+ class TSimpleCqBase : public TCqCommon {
+-protected:
+-    struct TWaiterCtx {
+-        TWaiterCtx(std::shared_ptr<TQueuePair> qp, std::unique_ptr<IIbVerbsBuilder> verbsBuilder) noexcept
+-            : Qp(std::move(qp))
+-            , VerbsBuilder(std::move(verbsBuilder))
+-        {}
+-        size_t GetVerbsNum() const noexcept {
+-            return static_cast<TIbVerbsBuilderImpl*>(VerbsBuilder.get())->GetVerbsNum();
+-        }
+-
+-        ibv_send_wr* BuildListOfVerbs(std::vector<TWr*>& preparedWr) noexcept {
+-            return static_cast<TIbVerbsBuilderImpl*>(VerbsBuilder.get())->BuildListOfVerbs(preparedWr, Qp->GetDeviceIndex());
+-        }
+-
+-        std::shared_ptr<TQueuePair> Qp;
+-        std::unique_ptr<IIbVerbsBuilder> VerbsBuilder;
+-    };
+-
+ public:
+     TSimpleCqBase(NActors::TActorSystem* as, size_t sz, NMonitoring::TDynamicCounters* c, bool nonBlockingPolling) noexcept
+         : TCqCommon(as)
+@@ -629,6 +696,7 @@ public:
+ 
+     void SetTerminalError(int error) noexcept {
+         TerminalError.store(error ? error : TSrq::CqTerminalError, std::memory_order_relaxed);
++        DrainQpCache();
+     }
+ 
+     TWrStats GetWrStats() const noexcept override {
+@@ -644,7 +712,9 @@ public:
+         if (TerminalError.load(std::memory_order_relaxed)) {
+             return TErr();
+         }
+-        Waiters.Enqueue(new TWaiterCtx(std::move(qp), std::move(builder)));
++        TIbVerbsBuilderImpl* b = static_cast<TIbVerbsBuilderImpl*>(builder.release());
++        b->AttachQp(std::move(qp));
++        Waiters.Push(b);
+         // If the thread may sleep we need to start Wr processing from caller thread. It is not a problem due to thread safe ibverbs api.
+         // If we can't finish wr prosessing (no more wr to allocate without waiting) it means there are some verbs infligh so we can process it
+         // from cq thread.
+@@ -667,7 +737,7 @@ public:
+             return false;
+         }
+         auto cmd = new TSrq::TCmd{qpNum, TSrq::TCmd::RegQp, actorId};
+-        return Srq.EnqueueCmd(cmd);
++        return VerbsResources->Srq.EnqueueCmd(cmd);
+     }
+ 
+     bool DeregisterQpAsync(ui32 qpNum) noexcept override {
+@@ -675,12 +745,12 @@ public:
+             return false;
+         }
+         auto cmd = new TSrq::TCmd{qpNum, TSrq::TCmd::DeregQp, NActors::TActorId()};
+-        return Srq.EnqueueCmd(cmd);
++        return VerbsResources->Srq.EnqueueCmd(cmd);
+     }
+ 
+     // Builds and posts pending RDMA send WRs.
+     // Returns false when there is no pending send work and the CQ thread may idle.
+-    bool ProcessWr(std::unique_ptr<TWaiterCtx>& ctx, std::vector<TWr*>& preparedWr, bool tryBuildAtOnce) noexcept {
++    bool ProcessWr(std::unique_ptr<TIbVerbsBuilderImpl>& ctx, std::vector<TWr*>& preparedWr, bool tryBuildAtOnce) noexcept {
+         while (true) {
+             if (ctx) {
+                 TWr* wr = nullptr;
+@@ -703,7 +773,7 @@ public:
+                     } else {
+                         Allocated.fetch_add(preparedWr.size());
+                         ibv_send_wr* wrErr = nullptr;
+-                        int err = ctx->Qp->PostSend(wrList, &wrErr);
++                        int err = ctx->PostSend(wrList, &wrErr);
+                         if (err) {
+                             while (wrErr) {
+                                 TWr* x = &WrBuf[wrErr->wr_id];
+@@ -720,8 +790,7 @@ public:
+                     return false;
+                 }
+             } else {
+-                TWaiterCtx* p = nullptr;
+-                Waiters.Dequeue(&p);
++                TIbVerbsBuilderImpl* p = Waiters.Pop();
+                 if (p == nullptr) {
+                     // No wr to build
+                     return false;
+@@ -763,16 +832,16 @@ public:
+                         }
+                         VerbsBuildingState.Lock.Release();
+                     }
+-                    if (Srq.HasPendingRefillSlots()) {
++                    if (VerbsResources->Srq.HasPendingRefillSlots()) {
+                         static constexpr ui64 SrqRefillRetryPeriod = 1024;
+                         if ((++SrqRefillRetryCounter & (SrqRefillRetryPeriod - 1)) == 0) {
+-                            if (auto error = Srq.RetryPendingRefillSlots(1)) {
++                            if (auto error = VerbsResources->Srq.RetryPendingRefillSlots(1)) {
+                                 SetTerminalError(error);
+                                 idleAllowed = false;
+                                 MaybeIdle.store(false);
+                             }
+                         }
+-                        if (Srq.HasPendingRefillSlots()) {
++                        if (VerbsResources->Srq.HasPendingRefillSlots()) {
+                             idleAllowed = false;
+                             MaybeIdle.store(false);
+                             SpinLockPause();
+@@ -796,10 +865,10 @@ public:
+     }
+ 
+     void HandleErr() noexcept {
+-        Srq.CloseCommands();
+-        Srq.ProcessCommands();
++        VerbsResources->Srq.CloseCommands();
++        VerbsResources->Srq.ProcessCommands();
+         const int terminalError = TerminalError.load(std::memory_order_relaxed);
+-        Srq.NotifyTerminalError(As, terminalError);
++        VerbsResources->Srq.NotifyTerminalError(As, terminalError);
+         for (size_t i = 0; i < WrBuf.size(); i++) {
+             TWr* wr = &WrBuf[i];
+             wr->ReplyCqErr(As);
+@@ -814,8 +883,8 @@ public:
+         atomic_thread_fence(std::memory_order_acquire);
+         for (size_t i = 0; i < sz; i++, wc++) {
+             if (wc->wr_id & TSrq::SRQ_WR_MASK) {
+-                Srq.ProcessCommands();
+-                if (auto error = Srq.HandleWc(As, wc)) {
++                VerbsResources->Srq.ProcessCommands();
++                if (auto error = VerbsResources->Srq.HandleWc(As, wc)) {
+                     SetTerminalError(error);
+                 }
+             } else {
+@@ -869,6 +938,18 @@ protected:
+             ThreadYield();
+         }
+     }
++
++    // The intrusive queue does not own its items. This must be called only
++    // after the poller has stopped and submissions have been externally
++    // serialized with CQ destruction.
++    void DrainWaiters() noexcept {
++        VerbsBuildingState.CurCtx.reset();
++        VerbsBuildingState.PreparedWr.clear();
++        while (TIbVerbsBuilderImpl* waiter = Waiters.Pop()) {
++            delete waiter;
++        }
++    }
++
+     TThread Thread;
+     std::atomic<bool> Finished;
+     std::atomic<bool> Cont;
+@@ -880,10 +961,10 @@ protected:
+     // imlementation of Release() methos on IWr* will be musch more difficult
+     NThreading::TBoundedQueue<TWr*> Queue;
+ 
+-    TLockFreeQueue<TWaiterCtx*> Waiters;
++    TIntrusiveFunnelQueue<TIbVerbsBuilderImpl> Waiters;
+ 
+     struct {
+-        std::unique_ptr<TWaiterCtx> CurCtx;
++        std::unique_ptr<TIbVerbsBuilderImpl> CurCtx;
+         std::vector<TWr*> PreparedWr;
+         TSpinLock Lock; // Is used to protect VerbsBulding due to cuncurrent access from one poller thred and multiple actor system threads
+     } VerbsBuildingState;
+diff --git a/contrib/ydb/library/actors/interconnect/rdma/rdma_qp_cache_impl.h b/contrib/ydb/library/actors/interconnect/rdma/rdma_qp_cache_impl.h
+new file mode 100644
+index 0000000000..e784a0d85b
+--- /dev/null
++++ b/contrib/ydb/library/actors/interconnect/rdma/rdma_qp_cache_impl.h
+@@ -0,0 +1,16 @@
++#pragma once
++
++#include <memory>
++#include "rdma.h"
++
++namespace NInterconnect::NRdma {
++
++class IQpCache {
++public:
++    using TPtr = std::shared_ptr<IQpCache>;
++    virtual ~IQpCache() = default;
++    virtual ICq::TGetQpResult GetQp(const NActors::TActorContext& actorCtx, ICq::TPtr cq) noexcept = 0;
++    virtual void Stop() noexcept = 0;
++};
++
++}
+\ No newline at end of file
+diff --git a/contrib/ydb/library/actors/interconnect/rdma/ut/qp_cache_ut.cpp b/contrib/ydb/library/actors/interconnect/rdma/ut/qp_cache_ut.cpp
+new file mode 100644
+index 0000000000..1a39e37509
+--- /dev/null
++++ b/contrib/ydb/library/actors/interconnect/rdma/ut/qp_cache_ut.cpp
+@@ -0,0 +1,377 @@
++#include "utils.h"
++
++#include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
++#include <contrib/ydb/library/actors/core/hfunc.h>
++#include <contrib/ydb/library/actors/interconnect/rdma/events.h>
++
++#include <library/cpp/monlib/dynamic_counters/counters.h>
++
++#include <util/generic/hash_set.h>
++#include <util/system/yield.h>
++
++#include <atomic>
++#include <cerrno>
++#include <memory>
++#include <variant>
++#include <vector>
++
++using namespace NActors;
++using namespace NInterconnect::NRdma;
++using namespace NRdmaTest;
++
++namespace {
++
++struct TEvQpCacheTestResult
++    : public TEventLocal<TEvQpCacheTestResult, EventSpaceBegin(TEvents::ES_PRIVATE) + 100>
++{
++    bool Success = false;
++    bool ProbeFoundEmptyCache = false;
++    ui32 EmptyResults = 0;
++    ui32 ReadyNotifications = 0;
++    TString Error;
++    std::vector<TQueuePair::TPtr> Qps;
++};
++
++struct TEvStartQpCacheTest
++    : public TEventLocal<TEvStartQpCacheTest, EventSpaceBegin(TEvents::ES_PRIVATE) + 101>
++{};
++
++struct TStartBarrier {
++    std::atomic<ui32> Ready = 0;
++};
++
++class TQpCacheClientActor : public TActorBootstrapped<TQpCacheClientActor> {
++public:
++    TQpCacheClientActor(ICq::TPtr cq, TActorId edge, ui32 qpCount, bool probeEmptyCache,
++            std::shared_ptr<TStartBarrier> startBarrier = {})
++        : Cq(std::move(cq))
++        , Edge(edge)
++        , QpCount(qpCount)
++        , ProbeEmptyCache(probeEmptyCache)
++        , StartBarrier(std::move(startBarrier))
++    {}
++
++    void Bootstrap(const TActorContext& ctx) {
++        Become(&TQpCacheClientActor::StateFunc);
++        if (StartBarrier) {
++            StartBarrier->Ready.fetch_add(1, std::memory_order_release);
++            return;
++        }
++        GetQps(ctx);
++    }
++
++private:
++    void GetQps(const TActorContext& ctx) {
++        while (Qps.size() < QpCount) {
++            auto result = Cq->GetQp(ctx);
++            if (auto* qp = std::get_if<TQueuePair::TPtr>(&result)) {
++                Qps.push_back(std::move(*qp));
++            } else if (std::holds_alternative<ICq::TQpCacheEmpty>(result)) {
++                ++EmptyResults;
++                return;
++            } else if (std::holds_alternative<ICq::TQpNoResources>(result)) {
++                return Finish(ctx, false, "QP cache has no resources");
++            } else {
++                return Finish(ctx, false, "QP cache terminal error");
++            }
++        }
++
++        if (ProbeEmptyCache) {
++            auto result = Cq->GetQp(ctx);
++            if (std::holds_alternative<ICq::TQpCacheEmpty>(result)) {
++                ++EmptyResults;
++                ProbeFoundEmptyCache = true;
++            } else if (auto* qp = std::get_if<TQueuePair::TPtr>(&result)) {
++                Qps.push_back(std::move(*qp));
++                return Finish(ctx, false, "QP cache contains more QPs than configured");
++            } else if (std::holds_alternative<ICq::TQpNoResources>(result)) {
++                return Finish(ctx, false, "QP cache has no resources during empty-cache probe");
++            } else {
++                return Finish(ctx, false, "QP cache terminal error during empty-cache probe");
++            }
++        }
++
++        Finish(ctx, true, {});
++    }
++
++    void Handle(TEvQpCacheReady::TPtr&) {
++        ++ReadyNotifications;
++        GetQps(TActivationContext::AsActorContext());
++    }
++
++    void Handle(TEvQpCacheNoResources::TPtr&) {
++        Finish(TActivationContext::AsActorContext(), false, "QP cache refill has no resources");
++    }
++
++    void Handle(TEvQpCacheError::TPtr&) {
++        Finish(TActivationContext::AsActorContext(), false, "QP cache refill terminal error");
++    }
++
++    void Handle(TEvStartQpCacheTest::TPtr&) {
++        GetQps(TActivationContext::AsActorContext());
++    }
++
++    void Finish(const TActorContext& ctx, bool success, TString error) {
++        auto result = MakeHolder<TEvQpCacheTestResult>();
++        result->Success = success;
++        result->ProbeFoundEmptyCache = ProbeFoundEmptyCache;
++        result->EmptyResults = EmptyResults;
++        result->ReadyNotifications = ReadyNotifications;
++        result->Error = std::move(error);
++        result->Qps = std::move(Qps);
++        Send(Edge, result.Release());
++        Die(ctx);
++    }
++
++    STRICT_STFUNC(StateFunc,
++        hFunc(TEvQpCacheReady, Handle);
++        hFunc(TEvQpCacheNoResources, Handle);
++        hFunc(TEvQpCacheError, Handle);
++        hFunc(TEvStartQpCacheTest, Handle);
++    )
++
++private:
++    ICq::TPtr Cq;
++    const TActorId Edge;
++    const ui32 QpCount;
++    const bool ProbeEmptyCache;
++    const std::shared_ptr<TStartBarrier> StartBarrier;
++    ui32 EmptyResults = 0;
++    ui32 ReadyNotifications = 0;
++    bool ProbeFoundEmptyCache = false;
++    std::vector<TQueuePair::TPtr> Qps;
++};
++
++struct TQpCacheTestEnvironment {
++    NMonitoring::TDynamicCounterPtr Counters;
++    THolder<TTestActorRuntimeBase> ActorSystem;
++    TRdmaCtx* Ctx;
++    TActorId CqActor;
++    ICq::TPtr Cq;
++};
++
++TQpCacheTestEnvironment CreateQpCacheTestEnvironment(ui16 cacheSize, bool useRealThreads = true) {
++    auto [actorSystem, ctx] = PrepareTestRuntime("127.0.0.1", useRealThreads);
++    auto counters = MakeIntrusive<NMonitoring::TDynamicCounters>();
++    const TRdmaRuntimeParams params{
++        .MaxCqe = -1,
++        .MaxWr = 128,
++        .MaxSrqWr = 0,
++        .RecieveBufSz = 0,
++        .KeepQpPreinited = cacheSize,
++        .MaxWrPerQp = 16,
++    };
++    const TActorId cqActor = actorSystem->Register(CreateCqActor(params, ECqMode::POLLING, counters.Get()));
++    if (!useRealThreads) {
++        TDispatchOptions opts;
++        opts.FinalEvents.emplace_back(TEvents::TSystem::Bootstrap, 1);
++        actorSystem->DispatchEvents(opts);
++    }
++    ICq::TPtr cq = GetCqHandle(actorSystem.Get(), ctx, cqActor);
++    return {
++        .Counters = std::move(counters),
++        .ActorSystem = std::move(actorSystem),
++        .Ctx = ctx,
++        .CqActor = cqActor,
++        .Cq = std::move(cq),
++    };
++}
++
++class TQpCacheTest : public TSkipFixture {
++};
++
++ui64 GetHistogramSamples(const NMonitoring::THistogramPtr& histogram) {
++    auto snapshot = histogram->Snapshot();
++    ui64 samples = 0;
++    for (ui32 i = 0; i < snapshot->Count(); ++i) {
++        samples += snapshot->Value(i);
++    }
++    return samples;
++}
++
++template <typename TPredicate>
++bool WaitFor(TPredicate predicate, TDuration timeout = TDuration::Seconds(10)) {
++    const TInstant deadline = TInstant::Now() + timeout;
++    while (!predicate() && TInstant::Now() < deadline) {
++        ThreadYield();
++    }
++    return predicate();
++}
++
++TEST_F(TQpCacheTest, EmptyResultIsFollowedByNotification) {
++    auto env = CreateQpCacheTestEnvironment(4);
++    const TActorId edge = env.ActorSystem->AllocateEdgeActor();
++    env.ActorSystem->Register(new TQpCacheClientActor(env.Cq, edge, 1, false));
++
++    auto ev = env.ActorSystem->GrabEdgeEvent<TEvQpCacheTestResult>(edge, TDuration::Seconds(10));
++    ASSERT_TRUE(ev);
++    ASSERT_TRUE(ev->Get()->Success) << ev->Get()->Error;
++    EXPECT_EQ(ev->Get()->EmptyResults, 1u);
++    EXPECT_EQ(ev->Get()->ReadyNotifications, 1u);
++    EXPECT_EQ(ev->Get()->Qps.size(), 1u);
++}
++
++TEST_F(TQpCacheTest, FillsConfiguredNumberOfQps) {
++    constexpr ui16 CacheSize = 17;
++    auto env = CreateQpCacheTestEnvironment(CacheSize);
++    const TActorId edge = env.ActorSystem->AllocateEdgeActor();
++    env.ActorSystem->Register(new TQpCacheClientActor(env.Cq, edge, 1, false));
++
++    auto first = env.ActorSystem->GrabEdgeEvent<TEvQpCacheTestResult>(edge, TDuration::Seconds(10));
++    ASSERT_TRUE(first);
++    ASSERT_TRUE(first->Get()->Success) << first->Get()->Error;
++
++    auto qpsCreated = env.Counters->FindCounter("RdmaQpCacheQpsCreated");
++    auto fillTime = env.Counters->FindHistogram("RdmaQpCacheFillTimeUs");
++    ASSERT_TRUE(qpsCreated);
++    ASSERT_TRUE(fillTime);
++    ASSERT_TRUE(WaitFor([&] {
++        return qpsCreated->Val() == CacheSize && GetHistogramSamples(fillTime) == 1;
++    }));
++
++    env.ActorSystem->Register(new TQpCacheClientActor(env.Cq, edge, CacheSize - 1, true));
++    auto rest = env.ActorSystem->GrabEdgeEvent<TEvQpCacheTestResult>(edge, TDuration::Seconds(10));
++    ASSERT_TRUE(rest);
++    ASSERT_TRUE(rest->Get()->Success) << rest->Get()->Error;
++    EXPECT_TRUE(rest->Get()->ProbeFoundEmptyCache);
++
++    std::vector<TQueuePair::TPtr> qps = std::move(first->Get()->Qps);
++    for (auto& qp : rest->Get()->Qps) {
++        qps.push_back(std::move(qp));
++    }
++    ASSERT_EQ(qps.size(), CacheSize);
++
++    THashSet<const TQueuePair*> uniqueQps;
++    for (const auto& qp : qps) {
++        uniqueQps.insert(qp.get());
++    }
++    EXPECT_EQ(uniqueQps.size(), CacheSize);
++}
++
++TEST_F(TQpCacheTest, ReportsMetrics) {
++    constexpr ui16 CacheSize = 4;
++    auto env = CreateQpCacheTestEnvironment(CacheSize);
++    const TActorId edge = env.ActorSystem->AllocateEdgeActor();
++    env.ActorSystem->Register(new TQpCacheClientActor(env.Cq, edge, 1, false));
++
++    auto ev = env.ActorSystem->GrabEdgeEvent<TEvQpCacheTestResult>(edge, TDuration::Seconds(10));
++    ASSERT_TRUE(ev);
++    ASSERT_TRUE(ev->Get()->Success) << ev->Get()->Error;
++
++    auto hits = env.Counters->FindCounter("RdmaQpCacheHits");
++    auto misses = env.Counters->FindCounter("RdmaQpCacheMisses");
++    auto qpsCreated = env.Counters->FindCounter("RdmaQpCacheQpsCreated");
++    ASSERT_TRUE(hits);
++    ASSERT_TRUE(misses);
++    ASSERT_TRUE(qpsCreated);
++    auto fillTime = env.Counters->FindHistogram("RdmaQpCacheFillTimeUs");
++    ASSERT_TRUE(fillTime);
++    ASSERT_TRUE(WaitFor([&] {
++        return qpsCreated->Val() == CacheSize && GetHistogramSamples(fillTime) == 1;
++    }));
++    EXPECT_EQ(hits->Val(), 1);
++    EXPECT_EQ(misses->Val(), 1);
++    EXPECT_EQ(qpsCreated->Val(), CacheSize);
++}
++
++TEST_F(TQpCacheTest, ConcurrentConsumers) {
++    constexpr ui16 CacheSize = 16;
++    constexpr ui32 ClientCount = 2;
++    constexpr ui32 QpsPerClient = 32;
++
++    auto env = CreateQpCacheTestEnvironment(CacheSize);
++    const TActorId edge = env.ActorSystem->AllocateEdgeActor();
++    auto startBarrier = std::make_shared<TStartBarrier>();
++    std::vector<TActorId> clients;
++    for (ui32 i = 0; i < ClientCount; ++i) {
++        clients.push_back(env.ActorSystem->Register(
++            new TQpCacheClientActor(env.Cq, edge, QpsPerClient, false, startBarrier)));
++    }
++
++    ASSERT_TRUE(WaitFor([&] {
++        return startBarrier->Ready.load(std::memory_order_acquire) == ClientCount;
++    }));
++    for (const TActorId client : clients) {
++        env.ActorSystem->Send(new IEventHandle(client, edge, new TEvStartQpCacheTest), 0);
++    }
++
++    std::vector<TQueuePair::TPtr> qps;
++    ui32 emptyResults = 0;
++    ui32 readyNotifications = 0;
++    for (ui32 i = 0; i < ClientCount; ++i) {
++        auto ev = env.ActorSystem->GrabEdgeEvent<TEvQpCacheTestResult>(edge, TDuration::Seconds(30));
++        ASSERT_TRUE(ev);
++        ASSERT_TRUE(ev->Get()->Success) << ev->Get()->Error;
++        emptyResults += ev->Get()->EmptyResults;
++        readyNotifications += ev->Get()->ReadyNotifications;
++        for (auto& qp : ev->Get()->Qps) {
++            qps.push_back(std::move(qp));
++        }
++    }
++
++    ASSERT_EQ(qps.size(), ClientCount * QpsPerClient);
++    EXPECT_GT(emptyResults, 0u);
++    EXPECT_GT(readyNotifications, 0u);
++
++    THashSet<const TQueuePair*> uniqueQps;
++    for (const auto& qp : qps) {
++        uniqueQps.insert(qp.get());
++    }
++    EXPECT_EQ(uniqueQps.size(), qps.size());
++}
++
++// A QP must not keep its ICq wrapper alive after a terminal error. It keeps only
++// the shared native verbs resources alive, so the wrapper is sent for destruction
++// before a still-referenced QP, while the verbs resources remain valid until that
++// QP is destroyed.
++TEST_F(TQpCacheTest, TerminalErrorDestroysCqWrapperBeforeQp) {
++    std::atomic<ui32> eventSequence = 0;
++    std::atomic<ui32> destroyCqEventAt = 0;
++    std::atomic<ui32> destroyQpEventAt = 0;
++
++    auto env = CreateQpCacheTestEnvironment(1, false);
++    const TActorId edge = env.ActorSystem->AllocateEdgeActor();
++    env.ActorSystem->Register(new TQpCacheClientActor(env.Cq, edge, 1, false));
++
++    auto ev = env.ActorSystem->GrabEdgeEvent<TEvQpCacheTestResult>(edge, TDuration::Seconds(10));
++    ASSERT_TRUE(ev);
++    ASSERT_TRUE(ev->Get()->Success) << ev->Get()->Error;
++    ASSERT_EQ(ev->Get()->Qps.size(), 1u);
++    TQueuePair::TPtr qp = std::move(ev->Get()->Qps.front());
++
++    env.ActorSystem->SetEventFilter([&](TTestActorRuntimeBase&, TAutoPtr<IEventHandle>& ev) {
++        if (ev->GetTypeRewrite() == TEvPrivateDestroyCq::EventType) {
++            destroyCqEventAt.store(eventSequence.fetch_add(1, std::memory_order_relaxed) + 1,
++                std::memory_order_release);
++        } else if (ev->GetTypeRewrite() == TEvPrivateDestroyQp::EventType) {
++            destroyQpEventAt.store(eventSequence.fetch_add(1, std::memory_order_relaxed) + 1,
++                std::memory_order_release);
++        }
++        return false;
++    });
++
++    env.ActorSystem->Send(new IEventHandle(env.CqActor, edge,
++        new TEvPrivateInvalidateCq(env.Ctx, env.Cq, EIO)), 0);
++
++    // A newly returned handle proves that the invalidation was processed and
++    // the old wrapper was removed from TCqActor's map.
++    ICq::TPtr newCq = GetCqHandle(env.ActorSystem.Get(), env.Ctx, env.CqActor);
++    ASSERT_TRUE(newCq);
++    ASSERT_NE(newCq, env.Cq);
++
++    env.Cq.reset();
++    ASSERT_TRUE(WaitFor([&] {
++        return destroyCqEventAt.load(std::memory_order_acquire) != 0;
++    })) << "QP keeps the terminal CQ wrapper alive, destroy event was not sent";
++    EXPECT_EQ(destroyQpEventAt.load(std::memory_order_acquire), 0u);
++
++    qp.reset();
++
++    ASSERT_TRUE(WaitFor([&] {
++        return destroyQpEventAt.load(std::memory_order_acquire) != 0;
++    })) << "QP destroy event was not sent";
++    EXPECT_LT(destroyCqEventAt.load(std::memory_order_acquire),
++        destroyQpEventAt.load(std::memory_order_acquire));
++}
++
++} // anonymous namespace
+diff --git a/contrib/ydb/library/actors/interconnect/rdma/ut/utils.cpp b/contrib/ydb/library/actors/interconnect/rdma/ut/utils.cpp
+index 23cf55ac2a..1f2fe754d6 100644
+--- a/contrib/ydb/library/actors/interconnect/rdma/ut/utils.cpp
++++ b/contrib/ydb/library/actors/interconnect/rdma/ut/utils.cpp
+@@ -29,8 +29,9 @@ ICq::TPtr GetCqHandle(NActors::TTestActorRuntimeBase* actorSystem, TRdmaCtx* ctx
+     return cqHandle->CqPtr;
+ }
+ 
+-std::tuple<THolder<NActors::TTestActorRuntimeBase>, TRdmaCtx*> PrepareTestRuntime(TString defIp) {
+-    auto actorSystem = MakeHolder<NActors::TTestActorRuntimeBase>(1, 1, true);
++std::tuple<THolder<NActors::TTestActorRuntimeBase>, TRdmaCtx*> PrepareTestRuntime(
++        TString defIp, bool useRealThreads) {
++    auto actorSystem = MakeHolder<NActors::TTestActorRuntimeBase>(1, 1, useRealThreads);
+     actorSystem->Initialize();
+ 
+     TDispatchOptions opts;
+diff --git a/contrib/ydb/library/actors/interconnect/rdma/ut/utils.h b/contrib/ydb/library/actors/interconnect/rdma/ut/utils.h
+index 50a6ed56e3..b94808ce09 100644
+--- a/contrib/ydb/library/actors/interconnect/rdma/ut/utils.h
++++ b/contrib/ydb/library/actors/interconnect/rdma/ut/utils.h
+@@ -36,7 +36,8 @@ enum class EReadResult {
+     READ_ERR
+ };
+ 
+-std::tuple<THolder<NActors::TTestActorRuntimeBase>, NInterconnect::NRdma::TRdmaCtx*> PrepareTestRuntime(TString defIp);
++std::tuple<THolder<NActors::TTestActorRuntimeBase>, NInterconnect::NRdma::TRdmaCtx*> PrepareTestRuntime(
++    TString defIp, bool useRealThreads = true);
+ 
+ std::shared_ptr<TLocalRdmaStuff> InitLocalRdmaStuff(TString bindTo, NInterconnect::NRdma::ECqMode cqMode);
+ 
+diff --git a/contrib/ydb/library/actors/interconnect/rdma/ut/ya.make b/contrib/ydb/library/actors/interconnect/rdma/ut/ya.make
+index 283a2f149e..bca3de58f9 100644
+--- a/contrib/ydb/library/actors/interconnect/rdma/ut/ya.make
++++ b/contrib/ydb/library/actors/interconnect/rdma/ut/ya.make
+@@ -12,6 +12,7 @@ ENDIF()
+ SRCS(
+     allocator_ut.cpp
+     ibv_ut.cpp
++    qp_cache_ut.cpp
+     utils.cpp
+     rdma_low_ut.cpp
+ )
+diff --git a/contrib/ydb/library/actors/interconnect/rdma_sync_actor.cpp b/contrib/ydb/library/actors/interconnect/rdma_sync_actor.cpp
+index 75a4757234..37255e4fae 100644
+--- a/contrib/ydb/library/actors/interconnect/rdma_sync_actor.cpp
++++ b/contrib/ydb/library/actors/interconnect/rdma_sync_actor.cpp
+@@ -191,6 +191,8 @@ namespace {
+        : public NActors::TActorCoroImpl
+        , public NActors::TInterconnectLoggingBase
+     {
++        struct TExPoison {};
++
+         NActors::TInterconnectProxyCommon::TPtr Common;
+         const TActorId SelfVirtualId;
+         const TActorId PeerVirtualId;
+@@ -268,9 +270,18 @@ namespace {
+             LOG_LOG_IC_X(NActorsServices::INTERCONNECT, "ICRDMA", NActors::NLog::PRI_DEBUG,
+                 "starting rdma sync actor");
+ 
++            try {
++                RunImpl();
++            } catch (const TExPoison&) {
++                PollerToken.Reset();
++            }
++        }
++
++    private:
++        void RunImpl() {
+             Send(GetActorSystem()->InterconnectProxy(PeerNodeId),
+                 new TSessionCreatorDelegate(SelfActorId, Qp, Cq, PeerNodeId));
+-            auto ev = TActorCoroImpl::WaitForEvent();
++            auto ev = WaitForEvent();
+             auto* result = static_cast<TSessionCreatorDelegate*>(ev->GetBase());
+             if (const TString* error = result->GetError()) {
+                 LOG_LOG_IC_X(NActorsServices::INTERCONNECT, "ICRDMA", NActors::NLog::PRI_ERROR,
+@@ -355,7 +366,14 @@ namespace {
+             Send(Creator, new TEvRdmaSyncResult(std::move(session)));
+         }
+ 
+-    private:
++        THolder<IEventHandle> WaitForEvent() {
++            auto ev = TActorCoroImpl::WaitForEvent();
++            if (ev && ev->GetTypeRewrite() == TEvents::TSystem::Poison) {
++                throw TExPoison();
++            }
++            return ev;
++        }
++
+         void Finish(TString error) {
+             PollerToken.Reset();
+             Send(Creator, new TEvRdmaSyncResult(std::move(error)));
+@@ -371,7 +389,7 @@ namespace {
+                 return false;
+             }
+ 
+-            auto ev = TActorCoroImpl::WaitForEvent();
++            auto ev = WaitForEvent();
+             if (!ev || ev->GetTypeRewrite() != TEvPollerRegisterResult::EventType) {
+                 error = Sprintf("unexpected event while waiting for TEvPollerRegisterResult: 0x%08" PRIx32,
+                     ev ? ev->GetTypeRewrite() : 0);
+@@ -390,7 +408,7 @@ namespace {
+         bool Y_NO_INLINE WaitPoller(bool read, bool write, const char* state, TString& error) {
+             if (!PollerToken->RequestNotificationAfterWouldBlock(read, write)) {
+                 for (;;) {
+-                    auto ev = TActorCoroImpl::WaitForEvent();
++                    auto ev = WaitForEvent();
+                     if (!ev) {
+                         error = Sprintf("unable to wait for TEvPollerReady in %s", state);
+                         return false;
+@@ -636,7 +654,7 @@ namespace {
+                     return true;
+                 }
+ 
+-                if (!HandleEvent(TActorCoroImpl::WaitForEvent(), error)) {
++                if (!HandleEvent(WaitForEvent(), error)) {
+                     return false;
+                 }
+             }
+@@ -1086,7 +1104,7 @@ namespace {
+             Send(GetActorSystem()->InterconnectProxy(PeerNodeId), new TSwitchToTransitionModeDelegate(session));
+ 
+             for (;;) {
+-                auto ev = TActorCoroImpl::WaitForEvent();
++                auto ev = WaitForEvent();
+                 if (!ev) {
+                     error = "unable to wait switch to transition mode result";
+                     return false;
+diff --git a/contrib/ydb/library/actors/interconnect/ut/lib/node.h b/contrib/ydb/library/actors/interconnect/ut/lib/node.h
+index 138d36e1c0..8ba93cf774 100644
+--- a/contrib/ydb/library/actors/interconnect/ut/lib/node.h
++++ b/contrib/ydb/library/actors/interconnect/ut/lib/node.h
+@@ -119,7 +119,7 @@ public:
+             TMailboxType::ReadAsFilled, 0));
+         setup.LocalServices.emplace_back(NInterconnect::NRdma::MakeCqActorId(),
+             TActorSetupCmd(NInterconnect::NRdma::CreateCqActor(
+-                CreateRdmaRuntimeParams(1024, common->Settings.EnableRdmaSendReceive), rdmaCqMode, nullptr),
++                CreateRdmaRuntimeParams(1024, common->Settings.EnableRdmaSendReceive, 8, 0), rdmaCqMode, nullptr),
+             TMailboxType::ReadAsFilled, 0));
+ 
+         const TActorId loggerActorId = loggerSettings ? loggerSettings->LoggerActorId : TActorId(0, "logger");
+diff --git a/contrib/ydb/library/actors/interconnect/ut_rdma/sync_actor_ut.cpp b/contrib/ydb/library/actors/interconnect/ut_rdma/sync_actor_ut.cpp
+index 91016723a2..3a707e7803 100644
+--- a/contrib/ydb/library/actors/interconnect/ut_rdma/sync_actor_ut.cpp
++++ b/contrib/ydb/library/actors/interconnect/ut_rdma/sync_actor_ut.cpp
+@@ -1,6 +1,10 @@
+ #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
+ #include <contrib/ydb/library/actors/interconnect/events_local.h>
++#include <contrib/ydb/library/actors/interconnect/interconnect.h>
+ #include <contrib/ydb/library/actors/interconnect/interconnect_stream.h>
++#include <contrib/ydb/library/actors/interconnect/interconnect_tcp_proxy.h>
++#include <contrib/ydb/library/actors/interconnect/interconnect_tcp_server.h>
++#include <contrib/ydb/library/actors/interconnect/rdma/cq_actor/cq_actor.h>
+ #include <contrib/ydb/library/actors/interconnect/rdma/ctx.h>
+ #include <contrib/ydb/library/actors/interconnect/rdma/link_manager.h>
+ #include <contrib/ydb/library/actors/interconnect/rdma/mem_pool.h>
+@@ -8,6 +12,8 @@
+ #include <contrib/ydb/library/actors/interconnect/rdma_sync_actor.h>
+ #include <contrib/ydb/library/actors/interconnect/rdma/ut/utils/utils.h>
+ #include <contrib/ydb/library/actors/interconnect/ut/lib/ic_test_cluster.h>
++#include <contrib/ydb/library/actors/interconnect/ut/lib/port_manager.h>
++#include <contrib/ydb/library/actors/testlib/test_runtime.h>
+ 
+ #include <library/cpp/testing/gtest/gtest.h>
+ #include <contrib/ydb/library/testlib/unittest_gtest_macro_subst.h>
+@@ -95,6 +101,45 @@ static TInterconnectProxyCommon::TPtr CreateSyncCommon() {
+     return common;
+ }
+ 
++class TRdmaHandshakeLifecycleRuntime : public TTestActorRuntimeBase {
++public:
++    static constexpr ui32 NodeCount = 2;
++
++    TRdmaHandshakeLifecycleRuntime()
++        : TTestActorRuntimeBase(NodeCount, false)
++    {
++        for (ui32 nodeIndex = 0; nodeIndex < NodeCount; ++nodeIndex) {
++            RdmaMemPools.emplace_back(CreateDummyMemPool());
++        }
++    }
++
++    const std::shared_ptr<IMemPool>& GetRdmaMemPool(ui32 nodeIndex) const {
++        return RdmaMemPools.at(nodeIndex);
++    }
++
++private:
++    void InitActorSystemSetup(TActorSystemSetup& setup, TNodeDataBase*) override {
++        const ui32 nodeIndex = setup.NodeId - GetNodeId();
++        Y_ABORT_UNLESS(nodeIndex < RdmaMemPools.size());
++        setup.RcBufAllocator = std::make_shared<TRdmaAllocatorWithFallback>(RdmaMemPools[nodeIndex]);
++    }
++
++private:
++    TVector<std::shared_ptr<IMemPool>> RdmaMemPools;
++};
++
++static void ConfigureRdmaHandshakeCommon(
++        const TInterconnectProxyCommon::TPtr& common,
++        std::shared_ptr<IMemPool> rdmaMemPool)
++{
++    common->ClusterUUID = "rdma-handshake-lifecycle-test";
++    common->AcceptUUID = {common->ClusterUUID};
++    common->TechnicalSelfHostName = "::1";
++    common->RdmaMemPool = std::move(rdmaMemPool);
++    common->Settings.EnableRdmaSendReceive = true;
++    common->Settings.Handshake = TDuration::Max();
++}
++
+ class TRunRdmaSyncActor : public TActorBootstrapped<TRunRdmaSyncActor> {
+ public:
+     struct TResult {
+@@ -168,6 +213,44 @@ private:
+     NThreading::TPromise<TResult> Promise;
+ };
+ 
++class TPoisonableRdmaSyncOwner : public TActorBootstrapped<TPoisonableRdmaSyncOwner> {
++public:
++    TPoisonableRdmaSyncOwner(
++            TInterconnectProxyCommon::TPtr common,
++            ui32 peerNodeId,
++            TIntrusivePtr<NInterconnect::TStreamSocket> socket)
++        : Common(std::move(common))
++        , PeerNodeId(peerNodeId)
++        , Socket(std::move(socket))
++    {}
++
++    void Bootstrap() {
++        const TActorId selfVirtualId(SelfId().NodeId(), 0, 1, 1);
++        const TActorId peerVirtualId(PeerNodeId, 0, 1, 2);
++        SyncActor = Register(CreateRdmaOutgoingSyncActor(
++            Common, selfVirtualId, peerVirtualId, PeerNodeId, std::move(Socket), {}, {}));
++        Become(&TPoisonableRdmaSyncOwner::StateFunc);
++    }
++
++private:
++    void HandlePoison() {
++        if (SyncActor) {
++            Send(SyncActor, new TEvents::TEvPoisonPill);
++        }
++        PassAway();
++    }
++
++    STRICT_STFUNC(StateFunc,
++        cFunc(TEvents::TSystem::Poison, HandlePoison);
++    )
++
++private:
++    TInterconnectProxyCommon::TPtr Common;
++    const ui32 PeerNodeId;
++    TIntrusivePtr<NInterconnect::TStreamSocket> Socket;
++    TActorId SyncActor;
++};
++
+ struct TSyncRunResult {
+     TString Error1;
+     TString Error2;
+@@ -260,6 +343,190 @@ static void RunSyncActors(
+ 
+ } // namespace
+ 
++TEST(RdmaSyncActorLifecycleTest, StopsAndReleasesSocketWhenOwnerDiesWhileSessionIsBeingCreated) {
++    TTestActorRuntimeBase runtime;
++    runtime.Initialize();
++
++    TActorId ownerId;
++    TActorId syncActorId;
++    runtime.SetRegistrationObserverFunc([&](TTestActorRuntimeBase&, const TActorId& parentId, const TActorId& actorId) {
++        if (parentId == ownerId && !syncActorId) {
++            syncActorId = actorId;
++        }
++    });
++
++    bool sessionCreationRequested = false;
++    runtime.SetObserverFunc([&](TAutoPtr<IEventHandle>& ev) {
++        if (ev->GetTypeRewrite() == TEvProxyCall::EventType) {
++            sessionCreationRequested = true;
++            return TTestActorRuntimeBase::EEventAction::DROP;
++        }
++        return TTestActorRuntimeBase::EEventAction::PROCESS;
++    });
++
++    auto [syncSocket, peerSocket] = CreateSocketPair();
++    auto common = CreateSyncCommon();
++    const ui32 peerNodeId = runtime.GetNodeId() + 1;
++    ownerId = runtime.Register(new TPoisonableRdmaSyncOwner(
++        std::move(common), peerNodeId, std::move(syncSocket)));
++
++    TDispatchOptions waitForSessionCreation;
++    waitForSessionCreation.CustomFinalCondition = [&] {
++        return sessionCreationRequested;
++    };
++    waitForSessionCreation.Quiet = true;
++    ASSERT_TRUE(runtime.DispatchEvents(waitForSessionCreation, TDuration::Seconds(1)));
++    ASSERT_TRUE(syncActorId);
++    ASSERT_NE(runtime.FindActor(syncActorId), nullptr);
++
++    runtime.Send(ownerId, {}, new TEvents::TEvPoisonPill);
++
++    TDispatchOptions waitForSyncActorTermination;
++    waitForSyncActorTermination.CustomFinalCondition = [&] {
++        return runtime.FindActor(syncActorId) == nullptr;
++    };
++    waitForSyncActorTermination.Quiet = true;
++    ASSERT_TRUE(runtime.DispatchEvents(waitForSyncActorTermination, TDuration::Seconds(1)));
++
++    char byte;
++    TString error;
++    EXPECT_EQ(peerSocket->Recv(&byte, sizeof(byte), &error), 0) << error;
++}
++
++TEST_P(TRdmaSyncActorTest, HandshakeStopsSyncActorWhenProxyDisconnects) {
++    TRdmaHandshakeLifecycleRuntime runtime;
++    runtime.SetUseRealInterconnect();
++
++    auto portManager = NInterconnectTest::CreatePortmanager();
++    auto names = MakeIntrusive<TTableNameserverSetup>();
++    ui32 readyListeners = 0;
++    for (ui32 nodeIndex = 0; nodeIndex < runtime.NodeCount; ++nodeIndex) {
++        names->StaticNodeTable[runtime.GetNodeId(nodeIndex)] = TTableNameserverSetup::TNodeInfo(
++            "::1", "::1", portManager->GetPort());
++    }
++
++    runtime.SetICCommonSetupper([&runtime](ui32 nodeIndex, TInterconnectProxyCommon::TPtr common) {
++        ConfigureRdmaHandshakeCommon(common, runtime.GetRdmaMemPool(nodeIndex));
++    });
++
++    for (ui32 nodeIndex = 0; nodeIndex < runtime.NodeCount; ++nodeIndex) {
++        auto common = MakeIntrusive<TInterconnectProxyCommon>();
++        common->NameserviceId = GetNameserviceActorId();
++        common->MonCounters = MakeIntrusive<NMonitoring::TDynamicCounters>();
++        common->InitWhiteboard = [&readyListeners](ui16, TActorSystem*) {
++            ++readyListeners;
++        };
++        ConfigureRdmaHandshakeCommon(common, runtime.GetRdmaMemPool(nodeIndex));
++
++        const auto& node = names->StaticNodeTable.at(runtime.GetNodeId(nodeIndex));
++        runtime.AddLocalService(
++            MakeInterconnectListenerActorId(false),
++            TActorSetupCmd(
++                new TInterconnectListenerTCP(node.Address, node.Port, std::move(common)),
++                TMailboxType::Simple,
++                runtime.InterconnectPoolId()),
++            nodeIndex);
++        runtime.AddLocalService(
++            GetNameserviceActorId(),
++            TActorSetupCmd(CreateNameserverTable(names), TMailboxType::ReadAsFilled, runtime.InterconnectPoolId()),
++            nodeIndex);
++        runtime.AddLocalService(
++            MakeCqActorId(),
++            TActorSetupCmd(
++                CreateCqActor(CreateRdmaRuntimeParams(16, true, 8, 0), GetParam(), nullptr),
++                TMailboxType::ReadAsFilled,
++                runtime.InterconnectPoolId()),
++            nodeIndex);
++    }
++
++    runtime.Initialize();
++
++    // The listener is bootstrapped through the deterministic event queue. Do
++    // not let the outgoing handshake race with bind(): a refused connection is
++    // retried using a scheduled event, while Quiet dispatch intentionally does
++    // not advance scheduled events.
++    TDispatchOptions waitForListeners;
++    waitForListeners.CustomFinalCondition = [&] {
++        return readyListeners == runtime.NodeCount;
++    };
++    waitForListeners.Quiet = true;
++    ASSERT_TRUE(runtime.DispatchEvents(waitForListeners, TDuration::Seconds(1)));
++
++    const TActorId proxyId = runtime.GetInterconnectProxy(0, 1);
++    const TActorId peerProxyId = runtime.GetInterconnectProxy(1, 0);
++    TActorId outgoingHandshakeId;
++    TActorId syncActorId;
++    TActorId peerHandshakeId;
++    TActorId peerSyncActorId;
++    TActorId preinitializedSessionId;
++    bool localSessionCreationInProgress = false;
++    THashMap<TActorId, TActorId> parents;
++    runtime.SetRegistrationObserverFunc([&](TTestActorRuntimeBase&, const TActorId& parentId, const TActorId& actorId) {
++        parents.emplace(actorId, parentId);
++        if (localSessionCreationInProgress && !preinitializedSessionId) {
++            preinitializedSessionId = actorId;
++        }
++    });
++
++    bool peerSessionCreationBlocked = false;
++    bool localSessionCreated = false;
++    runtime.SetObserverFunc([&](TAutoPtr<IEventHandle>& ev) {
++        if (!syncActorId && ev->Recipient == proxyId && ev->GetTypeRewrite() == TEvProxyCall::EventType) {
++            syncActorId = ev->Sender;
++            outgoingHandshakeId = parents.at(syncActorId);
++            localSessionCreationInProgress = true;
++        } else if (ev->Recipient == peerProxyId && ev->GetTypeRewrite() == TEvProxyCall::EventType) {
++            // Do not let the peer create its preinitialized session, so it cannot
++            // send StartSync back over the real TCP connection.
++            peerSyncActorId = ev->Sender;
++            peerHandshakeId = parents.at(peerSyncActorId);
++            peerSessionCreationBlocked = true;
++            return TTestActorRuntimeBase::EEventAction::DROP;
++        } else if (syncActorId && ev->Recipient == syncActorId && ev->GetTypeRewrite() == TEvProxyCall::EventType) {
++            // The local sync actor will process this response, send StartSync and
++            // suspend waiting for the peer's StartSync.
++            localSessionCreated = true;
++            localSessionCreationInProgress = false;
++        }
++        return TTestActorRuntimeBase::EEventAction::PROCESS;
++    });
++
++    const TActorId edge = runtime.AllocateEdgeActor(0);
++    runtime.Send(new IEventHandle(proxyId, edge, new TEvInterconnect::TEvConnectNode), 0, true);
++
++    TDispatchOptions waitForSessionCreation;
++    waitForSessionCreation.CustomFinalCondition = [&] {
++        return peerSessionCreationBlocked && localSessionCreated;
++    };
++    waitForSessionCreation.Quiet = true;
++    ASSERT_TRUE(runtime.DispatchEvents(waitForSessionCreation, TDuration::Seconds(30)));
++    ASSERT_TRUE(outgoingHandshakeId);
++    ASSERT_TRUE(syncActorId);
++    ASSERT_TRUE(peerHandshakeId);
++    ASSERT_TRUE(peerSyncActorId);
++    ASSERT_TRUE(preinitializedSessionId);
++    ASSERT_NE(runtime.FindActor(outgoingHandshakeId), nullptr);
++    ASSERT_NE(runtime.FindActor(syncActorId), nullptr);
++    ASSERT_NE(runtime.FindActor(peerHandshakeId), nullptr);
++    ASSERT_NE(runtime.FindActor(peerSyncActorId), nullptr);
++    ASSERT_NE(runtime.FindActor(preinitializedSessionId), nullptr);
++
++    // Exercise the production ownership chain: proxy -> handshake -> RDMA sync actor.
++    runtime.Send(new IEventHandle(proxyId, edge, new TEvInterconnect::TEvDisconnect), 0, true);
++    runtime.Send(new IEventHandle(peerProxyId, edge, new TEvInterconnect::TEvDisconnect), 1, true);
++
++    TDispatchOptions waitForActorsTermination;
++    waitForActorsTermination.CustomFinalCondition = [&] {
++        return runtime.FindActor(outgoingHandshakeId) == nullptr
++            && runtime.FindActor(syncActorId) == nullptr
++            && runtime.FindActor(peerHandshakeId) == nullptr
++            && runtime.FindActor(peerSyncActorId) == nullptr
++            && runtime.FindActor(preinitializedSessionId) == nullptr;
++    };
++    waitForActorsTermination.Quiet = true;
++    ASSERT_TRUE(runtime.DispatchEvents(waitForActorsTermination, TDuration::Seconds(1)));
++}
++
+ TEST_P(TRdmaSyncActorTest, CompletesSyncProtocol) {
+     const TActorId virtualId1(1, 0, 1, 1);
+     const TActorId virtualId2(2, 0, 1, 2);
+diff --git a/contrib/ydb/library/actors/protos/interconnect.proto b/contrib/ydb/library/actors/protos/interconnect.proto
+index f237d16f15..6f40dd36d4 100644
+--- a/contrib/ydb/library/actors/protos/interconnect.proto
++++ b/contrib/ydb/library/actors/protos/interconnect.proto
+@@ -199,6 +199,10 @@ message THandshakeSuccess {
+         TRdmaHandshake QpPrepared = 19; // Set and contains QP of incoming handshaker
+         string RdmaErr = 20;
+     }
++
++    // The peer supports RDMA, but could not initialize it due to a temporary
++    // local condition. The outgoing side should retry RDMA later.
++    optional bool RdmaRetryable = 23;
+ }
+ 
+ message THandshakeReply {
+diff --git a/contrib/ydb/library/actors/util/benchmark/mpsc_queue_benchmark.cpp b/contrib/ydb/library/actors/util/benchmark/mpsc_queue_benchmark.cpp
+new file mode 100644
+index 0000000000..b98eaf2dce
+--- /dev/null
++++ b/contrib/ydb/library/actors/util/benchmark/mpsc_queue_benchmark.cpp
+@@ -0,0 +1,430 @@
++#include <library/cpp/testing/gbenchmark/benchmark.h>
++
++#include <library/cpp/threading/bounded_queue/bounded_queue.h>
++#include <library/cpp/threading/queue/mpsc_intrusive_unordered.h>
++#include <contrib/ydb/library/actors/util/funnel_queue.h>
++#include <contrib/ydb/library/actors/util/intrusive_funnel_queue.h>
++
++#include <util/generic/vector.h>
++#include <util/thread/lfqueue.h>
++
++#include <atomic>
++#include <barrier>
++#include <cstddef>
++#include <cstdint>
++#include <thread>
++#include <utility>
++
++namespace {
++
++constexpr int ItemsPerProducer = 1 << 20;
++
++struct TNode
++    : NThreading::TIntrusiveNode
++    , TIntrusiveFunnelQueueItem<TNode>
++{
++    ui64 Value = 0;
++};
++
++class TFunnelQueueAdapter
++{
++public:
++    void Push(TNode* node) noexcept
++    {
++        Queue_.Push(std::move(node));
++    }
++
++    TNode* Pop() noexcept
++    {
++        if (Queue_.IsEmpty()) {
++            return nullptr;
++        }
++
++        auto* node = Queue_.Top();
++        Queue_.Pop();
++        return node;
++    }
++
++private:
++    TFunnelQueue<TNode*> Queue_;
++};
++
++class TPooledFunnelQueueAdapter
++{
++public:
++    void Push(TNode* node) noexcept
++    {
++        Queue_.Push(std::move(node));
++    }
++
++    TNode* Pop() noexcept
++    {
++        if (Queue_.IsEmpty()) {
++            return nullptr;
++        }
++
++        auto* node = Queue_.Top();
++        Queue_.Pop();
++        return node;
++    }
++
++private:
++    TPooledFunnelQueue<TNode*> Queue_;
++};
++
++class TMpscIntrusiveUnorderedAdapter
++{
++public:
++    void Push(TNode* node) noexcept
++    {
++        Queue_.Push(node);
++    }
++
++    TNode* Pop() noexcept
++    {
++        return static_cast<TNode*>(Queue_.Pop());
++    }
++
++private:
++    NThreading::TMPSCIntrusiveUnordered Queue_;
++};
++
++class TIntrusiveFunnelQueueAdapter
++{
++public:
++    void Push(TNode* node) noexcept
++    {
++        Queue_.Push(node);
++    }
++
++    TNode* Pop() noexcept
++    {
++        return Queue_.Pop();
++    }
++
++private:
++    TIntrusiveFunnelQueue<TNode> Queue_;
++};
++
++class TIntrusiveFunnelQueueTryPopAdapter
++{
++public:
++    void Push(TNode* node) noexcept
++    {
++        Queue_.Push(node);
++    }
++
++    TNode* Pop() noexcept
++    {
++        return Queue_.TryPop().Item;
++    }
++
++private:
++    TIntrusiveFunnelQueue<TNode> Queue_;
++};
++
++class TLockFreeQueueAdapter
++{
++public:
++    TLockFreeQueueAdapter() = default;
++
++    explicit TLockFreeQueueAdapter(size_t)
++    { }
++
++    void Push(TNode* node)
++    {
++        Queue_.Enqueue(node);
++    }
++
++    TNode* Pop()
++    {
++        TNode* node = nullptr;
++        Queue_.Dequeue(&node);
++        return node;
++    }
++
++private:
++    TLockFreeQueue<TNode*> Queue_;
++};
++
++class TBoundedQueueAdapter
++{
++public:
++    explicit TBoundedQueueAdapter(size_t size)
++        : Queue_(size)
++    { }
++
++    void Push(TNode* node) noexcept
++    {
++        while (!Queue_.Enqueue(node)) {
++            std::this_thread::yield();
++        }
++    }
++
++    TNode* Pop() noexcept
++    {
++        TNode* node = nullptr;
++        return Queue_.Dequeue(node) ? node : nullptr;
++    }
++
++private:
++    NThreading::TBoundedQueue<TNode*> Queue_;
++};
++
++// Runs one consumer concurrently with N producers. Every producer owns a fixed
++// set of nodes; the end-of-round barrier ensures that intrusive nodes are only
++// reused after the consumer has removed all of them from the queue.
++template <class TQueue>
++void RunMpsc(benchmark::State& state)
++{
++    const auto producerCount = static_cast<size_t>(state.range(0));
++    const auto itemsPerProducer = static_cast<size_t>(state.range(1));
++    const auto totalItems = producerCount * itemsPerProducer;
++
++    TQueue queue;
++    TVector<TNode> nodes(totalItems);
++    for (size_t index = 0; index < nodes.size(); ++index) {
++        nodes[index].Value = index;
++    }
++
++    std::atomic<bool> stopping = false;
++    std::barrier roundStart(static_cast<std::ptrdiff_t>(producerCount + 2));
++    std::barrier roundEnd(static_cast<std::ptrdiff_t>(producerCount + 2));
++
++    TVector<std::thread> threads;
++    threads.reserve(producerCount + 1);
++
++    for (size_t producer = 0; producer < producerCount; ++producer) {
++        threads.emplace_back([&, producer] {
++            auto* const first = nodes.data() + producer * itemsPerProducer;
++            for (;;) {
++                roundStart.arrive_and_wait();
++                if (stopping.load(std::memory_order_relaxed)) {
++                    return;
++                }
++
++                for (size_t index = 0; index < itemsPerProducer; ++index) {
++                    queue.Push(first + index);
++                }
++                roundEnd.arrive_and_wait();
++            }
++        });
++    }
++
++    threads.emplace_back([&] {
++        for (;;) {
++            roundStart.arrive_and_wait();
++            if (stopping.load(std::memory_order_relaxed)) {
++                return;
++            }
++
++            size_t consumed = 0;
++            while (consumed < totalItems) {
++                if (auto* node = queue.Pop()) {
++                    benchmark::DoNotOptimize(node->Value);
++                    ++consumed;
++                } else {
++                    std::this_thread::yield();
++                }
++            }
++            roundEnd.arrive_and_wait();
++        }
++    });
++
++    for (auto _ : state) {
++        roundStart.arrive_and_wait();
++        roundEnd.arrive_and_wait();
++    }
++
++    stopping.store(true, std::memory_order_relaxed);
++    roundStart.arrive_and_wait();
++    for (auto& thread : threads) {
++        thread.join();
++    }
++
++    state.SetItemsProcessed(state.iterations() * totalItems);
++}
++
++void BM_FunnelQueue(benchmark::State& state)
++{
++    RunMpsc<TFunnelQueueAdapter>(state);
++}
++
++void BM_TMPSCIntrusiveUnordered(benchmark::State& state)
++{
++    RunMpsc<TMpscIntrusiveUnorderedAdapter>(state);
++}
++
++void BM_TPooledFunnelQueue(benchmark::State& state)
++{
++    RunMpsc<TPooledFunnelQueueAdapter>(state);
++}
++
++void BM_TIntrusiveFunnelQueue(benchmark::State& state)
++{
++    RunMpsc<TIntrusiveFunnelQueueAdapter>(state);
++}
++
++void BM_TIntrusiveFunnelQueueTryPop(benchmark::State& state)
++{
++    RunMpsc<TIntrusiveFunnelQueueTryPopAdapter>(state);
++}
++
++void BM_TLockFreeQueue(benchmark::State& state)
++{
++    RunMpsc<TLockFreeQueueAdapter>(state);
++}
++
++// Runs one producer concurrently with N consumers. A shared counter lets each
++// consumer leave the round once all nodes have been removed from the queue.
++template <class TQueue>
++void RunSpmc(benchmark::State& state)
++{
++    const auto consumerCount = static_cast<size_t>(state.range(0));
++    const auto itemCount = static_cast<size_t>(state.range(1));
++
++    TQueue queue(itemCount);
++    TVector<TNode> nodes(itemCount);
++    for (size_t index = 0; index < nodes.size(); ++index) {
++        nodes[index].Value = index;
++    }
++
++    std::atomic<bool> stopping = false;
++    std::atomic<size_t> consumed = 0;
++    std::barrier roundStart(static_cast<std::ptrdiff_t>(consumerCount + 2));
++    std::barrier roundEnd(static_cast<std::ptrdiff_t>(consumerCount + 2));
++
++    TVector<std::thread> threads;
++    threads.reserve(consumerCount + 1);
++
++    threads.emplace_back([&] {
++        for (;;) {
++            roundStart.arrive_and_wait();
++            if (stopping.load(std::memory_order_relaxed)) {
++                return;
++            }
++
++            for (auto& node : nodes) {
++                queue.Push(&node);
++            }
++            roundEnd.arrive_and_wait();
++        }
++    });
++
++    for (size_t consumer = 0; consumer < consumerCount; ++consumer) {
++        threads.emplace_back([&] {
++            for (;;) {
++                roundStart.arrive_and_wait();
++                if (stopping.load(std::memory_order_relaxed)) {
++                    return;
++                }
++
++                while (consumed.load(std::memory_order_relaxed) < itemCount) {
++                    if (auto* node = queue.Pop()) {
++                        benchmark::DoNotOptimize(node->Value);
++                        consumed.fetch_add(1, std::memory_order_relaxed);
++                    } else {
++                        std::this_thread::yield();
++                    }
++                }
++                roundEnd.arrive_and_wait();
++            }
++        });
++    }
++
++    for (auto _ : state) {
++        consumed.store(0, std::memory_order_relaxed);
++        roundStart.arrive_and_wait();
++        roundEnd.arrive_and_wait();
++    }
++
++    stopping.store(true, std::memory_order_relaxed);
++    roundStart.arrive_and_wait();
++    for (auto& thread : threads) {
++        thread.join();
++    }
++
++    state.SetItemsProcessed(state.iterations() * itemCount);
++}
++
++void BM_TLockFreeQueueSpmc(benchmark::State& state)
++{
++    RunSpmc<TLockFreeQueueAdapter>(state);
++}
++
++void BM_TBoundedQueueSpmc(benchmark::State& state)
++{
++    RunSpmc<TBoundedQueueAdapter>(state);
++}
++
++void MpscArguments(benchmark::internal::Benchmark* benchmark)
++{
++    for (int producers : {1, 4, 16}) {
++        benchmark->Args({producers, ItemsPerProducer});
++    }
++}
++
++void PooledFunnelQueueArguments(benchmark::internal::Benchmark* benchmark)
++{
++    // The freelist in TPooledFunnelQueue is subject to ABA when multiple
++    // producers take entries while the consumer returns entries to the pool.
++    // Keep this benchmark single-producer until the freelist is fixed.
++    benchmark->Args({1, ItemsPerProducer});
++}
++
++void SpmcArguments(benchmark::internal::Benchmark* benchmark)
++{
++    for (int consumers : {1, 4, 16}) {
++        benchmark->Args({consumers, ItemsPerProducer});
++    }
++}
++
++BENCHMARK(BM_FunnelQueue)
++    ->Apply(MpscArguments)
++    ->ArgNames({"producers", "items_per_producer"})
++    ->UseRealTime()
++    ->Unit(benchmark::kNanosecond);
++
++BENCHMARK(BM_TMPSCIntrusiveUnordered)
++    ->Apply(MpscArguments)
++    ->ArgNames({"producers", "items_per_producer"})
++    ->UseRealTime()
++    ->Unit(benchmark::kNanosecond);
++
++BENCHMARK(BM_TPooledFunnelQueue)
++    ->Apply(PooledFunnelQueueArguments)
++    ->ArgNames({"producers", "items_per_producer"})
++    ->UseRealTime()
++    ->Unit(benchmark::kNanosecond);
++
++BENCHMARK(BM_TIntrusiveFunnelQueue)
++    ->Apply(MpscArguments)
++    ->ArgNames({"producers", "items_per_producer"})
++    ->UseRealTime()
++    ->Unit(benchmark::kNanosecond);
++
++BENCHMARK(BM_TIntrusiveFunnelQueueTryPop)
++    ->Apply(MpscArguments)
++    ->ArgNames({"producers", "items_per_producer"})
++    ->UseRealTime()
++    ->Unit(benchmark::kNanosecond);
++
++BENCHMARK(BM_TLockFreeQueue)
++    ->Apply(MpscArguments)
++    ->ArgNames({"producers", "items_per_producer"})
++    ->UseRealTime()
++    ->Unit(benchmark::kNanosecond);
++
++BENCHMARK(BM_TLockFreeQueueSpmc)
++    ->Apply(SpmcArguments)
++    ->ArgNames({"consumers", "items_per_producer"})
++    ->UseRealTime()
++    ->Unit(benchmark::kNanosecond);
++
++BENCHMARK(BM_TBoundedQueueSpmc)
++    ->Apply(SpmcArguments)
++    ->ArgNames({"consumers", "items_per_producer"})
++    ->UseRealTime()
++    ->Unit(benchmark::kNanosecond);
++
++} // namespace
+diff --git a/contrib/ydb/library/actors/util/benchmark/ya.make b/contrib/ydb/library/actors/util/benchmark/ya.make
+new file mode 100644
+index 0000000000..1600ae49e1
+--- /dev/null
++++ b/contrib/ydb/library/actors/util/benchmark/ya.make
+@@ -0,0 +1,19 @@
++G_BENCHMARK()
++
++SRCS(
++    mpsc_queue_benchmark.cpp
++)
++
++PEERDIR(
++    library/cpp/threading/bounded_queue
++    library/cpp/threading/queue
++    contrib/ydb/library/actors/util
++)
++
++BENCHMARK_OPTS(
++    --benchmark_min_time=0.05s
++)
++
++SIZE(SMALL)
++
++END()
+diff --git a/contrib/ydb/library/actors/util/cpu.h b/contrib/ydb/library/actors/util/cpu.h
+new file mode 100644
+index 0000000000..83dd9e7a37
+--- /dev/null
++++ b/contrib/ydb/library/actors/util/cpu.h
+@@ -0,0 +1,5 @@
++#pragma once
++
++#if !defined(PLATFORM_CACHE_LINE)
++    #define PLATFORM_CACHE_LINE 64
++#endif
+diff --git a/contrib/ydb/library/actors/util/intrusive_funnel_queue.h b/contrib/ydb/library/actors/util/intrusive_funnel_queue.h
+new file mode 100644
+index 0000000000..1f7c483f2b
+--- /dev/null
++++ b/contrib/ydb/library/actors/util/intrusive_funnel_queue.h
+@@ -0,0 +1,191 @@
++#pragma once
++
++#include "cpu.h"
++#include <util/system/spinlock.h>
++
++#include <atomic>
++#include <concepts>
++
++template <class T, class TTag = void>
++class TIntrusiveFunnelQueue;
++
++// Hook for an allocation-free FIFO MPSC queue. An item may inherit from hooks
++// with different tags to participate in several queues independently.
++template <class T, class TTag = void>
++class TIntrusiveFunnelQueueItem
++{
++    friend class TIntrusiveFunnelQueue<T, TTag>;
++
++public:
++    TIntrusiveFunnelQueueItem() noexcept = default;
++
++    TIntrusiveFunnelQueueItem(const TIntrusiveFunnelQueueItem&) = delete;
++    TIntrusiveFunnelQueueItem& operator=(const TIntrusiveFunnelQueueItem&) = delete;
++    TIntrusiveFunnelQueueItem(TIntrusiveFunnelQueueItem&&) = delete;
++    TIntrusiveFunnelQueueItem& operator=(TIntrusiveFunnelQueueItem&&) = delete;
++
++private:
++    std::atomic<T*> Next_ = nullptr;
++};
++
++// Multiple-producer single-consumer intrusive FIFO queue.
++//
++// Algorithm
++// ---------
++//
++// Front points to the next item to consume and Back points to the last item
++// reserved by a producer:
++//
++//     Front -> A -> B -> C <- Back
++//
++// A producer first exchanges Back with its item. The exchange totally orders
++// producers and is the producer-side linearization point. The producer then
++// publishes the item either through previous->Next, or through Front when the
++// queue was empty. Consequently, there is a short intermediate state in which
++// Back already points to a new item but the preceding item does not point to it
++// yet:
++//
++//     Front -> A -> null       B <- Back
++//
++// The consumer distinguishes the last item by changing Back from Front to null.
++// If that compare-exchange fails, a successor has already been reserved and the
++// consumer waits until its producer publishes Front->Next. TryPop reports this
++// transient state as Retry instead of waiting. This is why the queue preserves
++// FIFO order without locks, but is not lock-free as a whole: a producer suspended
++// between reserving Back and publishing Next temporarily blocks removal of the
++// front item.
++//
++// When removal of the last item races with a new push, Front is cleared with a
++// compare-exchange. It either succeeds before the producer publishes the new
++// front, or fails because that publication has already happened. In both cases
++// the empty-to-nonempty transition is not lost. Push returns true for this
++// transition so that a caller can wake a sleeping consumer.
++//
++// Memory ordering
++// ---------------
++//
++// A producer initializes the item before the acq_rel exchange of Back, and then
++// publishes it with a release store to Front or Next. The consumer uses acquire
++// loads before reading the item. The acquire part of the Back exchange also lets
++// a producer safely access the preceding item reserved by another producer.
++//
++// Ownership and lifetime
++// ----------------------
++//
++// The queue performs no allocation and does not own its items. An item must stay
++// alive from the beginning of Push until it is returned by Pop or TryPop, and it
++// must not be pushed twice concurrently. A successfully returned item is fully
++// detached, allowing it to be destroyed or pushed again immediately.
++//
++// Pop and TryPop calls must be serialized with each other. Destruction of the
++// queue must be externally serialized with all operations.
++template <class T, class TTag>
++class TIntrusiveFunnelQueue
++{
++    using TItem = TIntrusiveFunnelQueueItem<T, TTag>;
++
++public:
++    enum class ETryPopStatus {
++        Item,
++        Empty,
++        Retry,
++    };
++
++    struct TTryPopResult {
++        ETryPopStatus Status;
++        T* Item;
++    };
++
++    TIntrusiveFunnelQueue() noexcept
++    {
++        static_assert(std::derived_from<T, TItem>);
++    }
++
++    TIntrusiveFunnelQueue(const TIntrusiveFunnelQueue&) = delete;
++    TIntrusiveFunnelQueue& operator=(const TIntrusiveFunnelQueue&) = delete;
++    TIntrusiveFunnelQueue(TIntrusiveFunnelQueue&&) = delete;
++    TIntrusiveFunnelQueue& operator=(TIntrusiveFunnelQueue&&) = delete;
++
++    // Returns true if the queue was empty before this push. This may be used to
++    // wake the consumer on the empty-to-nonempty transition.
++    bool Push(T* item) noexcept
++    {
++        item->Next_.store(nullptr, std::memory_order_relaxed);
++
++        T* const previous = Back_.exchange(item, std::memory_order_acq_rel);
++        if (previous) {
++            previous->Next_.store(item, std::memory_order_release);
++        } else {
++            Front_.store(item, std::memory_order_release);
++        }
++        return !previous;
++    }
++
++    // Returns a detached item or nullptr. Must only be called by one consumer.
++    T* Pop() noexcept
++    {
++        return PopImpl<true>().Item;
++    }
++
++    // Makes one attempt to remove an item without waiting for a producer.
++    // Retry means that the queue is not empty, but a producer has not published
++    // the link to the next item yet. A caller receiving Retry must arrange a
++    // later attempt and must not treat it as an empty queue notification.
++    TTryPopResult TryPop() noexcept
++    {
++        return PopImpl<false>();
++    }
++
++    bool IsEmpty() const noexcept
++    {
++        return Front_.load(std::memory_order_acquire) == nullptr;
++    }
++
++private:
++    template <bool Wait>
++    TTryPopResult PopImpl() noexcept
++    {
++        T* const front = Front_.load(std::memory_order_acquire);
++        if (!front) {
++            return {ETryPopStatus::Empty, nullptr};
++        }
++
++        T* expected = front;
++        if (Back_.load(std::memory_order_acquire) == front &&
++            Back_.compare_exchange_strong(
++                expected,
++                nullptr,
++                std::memory_order_acq_rel,
++                std::memory_order_acquire))
++        {
++            expected = front;
++            // If this CAS fails, a producer has already published a new front.
++            // Either outcome leaves the queue in a valid state, so the result
++            // does not affect removal of the old front item.
++            Front_.compare_exchange_strong(
++                expected,
++                nullptr,
++                std::memory_order_acq_rel,
++                std::memory_order_acquire);
++        } else {
++            T* next = front->Next_.load(std::memory_order_acquire);
++            if (!next) {
++                if constexpr (Wait) {
++                    do {
++                        SpinLockPause();
++                        next = front->Next_.load(std::memory_order_acquire);
++                    } while (!next);
++                } else {
++                    return {ETryPopStatus::Retry, nullptr};
++                }
++            }
++            Front_.store(next, std::memory_order_release);
++        }
++
++        front->Next_.store(nullptr, std::memory_order_relaxed);
++        return {ETryPopStatus::Item, front};
++    }
++
++    alignas(PLATFORM_CACHE_LINE) std::atomic<T*> Front_ = nullptr;
++    alignas(PLATFORM_CACHE_LINE) std::atomic<T*> Back_ = nullptr;
++};
+diff --git a/contrib/ydb/library/actors/util/intrusive_funnel_queue_ut.cpp b/contrib/ydb/library/actors/util/intrusive_funnel_queue_ut.cpp
+new file mode 100644
+index 0000000000..bfef87c398
+--- /dev/null
++++ b/contrib/ydb/library/actors/util/intrusive_funnel_queue_ut.cpp
+@@ -0,0 +1,193 @@
++#include "intrusive_funnel_queue.h"
++
++#include <library/cpp/testing/unittest/registar.h>
++
++#include <array>
++#include <atomic>
++#include <memory>
++#include <thread>
++#include <vector>
++
++namespace {
++
++struct TItem
++    : TIntrusiveFunnelQueueItem<TItem>
++{
++    size_t Producer = 0;
++    size_t Sequence = 0;
++};
++
++} // namespace
++
++Y_UNIT_TEST_SUITE(TIntrusiveFunnelQueueTest) {
++
++    Y_UNIT_TEST(FifoAndReuse) {
++        TIntrusiveFunnelQueue<TItem> queue;
++        TItem first;
++        TItem second;
++        TItem third;
++
++        UNIT_ASSERT(queue.IsEmpty());
++        UNIT_ASSERT(queue.Push(&first));
++        UNIT_ASSERT(!queue.Push(&second));
++        UNIT_ASSERT(!queue.Push(&third));
++
++        UNIT_ASSERT_VALUES_EQUAL(queue.Pop(), &first);
++        UNIT_ASSERT_VALUES_EQUAL(queue.Pop(), &second);
++        UNIT_ASSERT_VALUES_EQUAL(queue.Pop(), &third);
++        UNIT_ASSERT_VALUES_EQUAL(queue.Pop(), nullptr);
++        UNIT_ASSERT(queue.IsEmpty());
++
++        UNIT_ASSERT(queue.Push(&first));
++        UNIT_ASSERT_VALUES_EQUAL(queue.Pop(), &first);
++    }
++
++    Y_UNIT_TEST(TryPopFifoAndReuse) {
++        using TQueue = TIntrusiveFunnelQueue<TItem>;
++
++        TQueue queue;
++        TItem first;
++        TItem second;
++
++        auto result = queue.TryPop();
++        UNIT_ASSERT(result.Status == TQueue::ETryPopStatus::Empty);
++        UNIT_ASSERT_VALUES_EQUAL(result.Item, nullptr);
++
++        UNIT_ASSERT(queue.Push(&first));
++        UNIT_ASSERT(!queue.Push(&second));
++
++        result = queue.TryPop();
++        UNIT_ASSERT(result.Status == TQueue::ETryPopStatus::Item);
++        UNIT_ASSERT_VALUES_EQUAL(result.Item, &first);
++
++        result = queue.TryPop();
++        UNIT_ASSERT(result.Status == TQueue::ETryPopStatus::Item);
++        UNIT_ASSERT_VALUES_EQUAL(result.Item, &second);
++
++        result = queue.TryPop();
++        UNIT_ASSERT(result.Status == TQueue::ETryPopStatus::Empty);
++        UNIT_ASSERT_VALUES_EQUAL(result.Item, nullptr);
++
++        UNIT_ASSERT(queue.Push(&first));
++        result = queue.TryPop();
++        UNIT_ASSERT(result.Status == TQueue::ETryPopStatus::Item);
++        UNIT_ASSERT_VALUES_EQUAL(result.Item, &first);
++    }
++
++    Y_UNIT_TEST(MultipleProducersSingleConsumer) {
++        constexpr size_t ProducerCount = 4;
++        constexpr size_t ItemsPerProducer = 10000;
++
++        TIntrusiveFunnelQueue<TItem> queue;
++        std::array<std::unique_ptr<TItem[]>, ProducerCount> items;
++        std::atomic<bool> start = false;
++        std::vector<std::thread> producers;
++        producers.reserve(ProducerCount);
++
++        for (size_t producer = 0; producer < ProducerCount; ++producer) {
++            items[producer] = std::make_unique<TItem[]>(ItemsPerProducer);
++            for (size_t sequence = 0; sequence < ItemsPerProducer; ++sequence) {
++                items[producer][sequence].Producer = producer;
++                items[producer][sequence].Sequence = sequence;
++            }
++
++            producers.emplace_back([&, producer] {
++                while (!start.load(std::memory_order_acquire)) {
++                    std::this_thread::yield();
++                }
++                for (size_t sequence = 0; sequence < ItemsPerProducer; ++sequence) {
++                    queue.Push(&items[producer][sequence]);
++                }
++            });
++        }
++
++        start.store(true, std::memory_order_release);
++
++        std::array<size_t, ProducerCount> nextSequence{};
++        bool fifo = true;
++        size_t consumed = 0;
++        while (consumed < ProducerCount * ItemsPerProducer) {
++            if (TItem* item = queue.Pop()) {
++                if (item->Producer < ProducerCount) {
++                    fifo &= item->Sequence == nextSequence[item->Producer];
++                    ++nextSequence[item->Producer];
++                } else {
++                    fifo = false;
++                }
++                ++consumed;
++            } else {
++                std::this_thread::yield();
++            }
++        }
++
++        for (auto& producer : producers) {
++            producer.join();
++        }
++        UNIT_ASSERT(fifo);
++        for (size_t sequence : nextSequence) {
++            UNIT_ASSERT_VALUES_EQUAL(sequence, ItemsPerProducer);
++        }
++        UNIT_ASSERT(queue.IsEmpty());
++    }
++
++    Y_UNIT_TEST(TryPopMultipleProducersSingleConsumer) {
++        using TQueue = TIntrusiveFunnelQueue<TItem>;
++
++        constexpr size_t ProducerCount = 4;
++        constexpr size_t ItemsPerProducer = 10000;
++
++        TQueue queue;
++        std::array<std::unique_ptr<TItem[]>, ProducerCount> items;
++        std::atomic<bool> start = false;
++        std::vector<std::thread> producers;
++        producers.reserve(ProducerCount);
++
++        for (size_t producer = 0; producer < ProducerCount; ++producer) {
++            items[producer] = std::make_unique<TItem[]>(ItemsPerProducer);
++            for (size_t sequence = 0; sequence < ItemsPerProducer; ++sequence) {
++                items[producer][sequence].Producer = producer;
++                items[producer][sequence].Sequence = sequence;
++            }
++
++            producers.emplace_back([&, producer] {
++                while (!start.load(std::memory_order_acquire)) {
++                    std::this_thread::yield();
++                }
++                for (size_t sequence = 0; sequence < ItemsPerProducer; ++sequence) {
++                    queue.Push(&items[producer][sequence]);
++                }
++            });
++        }
++
++        start.store(true, std::memory_order_release);
++
++        std::array<size_t, ProducerCount> nextSequence{};
++        bool fifo = true;
++        size_t consumed = 0;
++        while (consumed < ProducerCount * ItemsPerProducer) {
++            const auto result = queue.TryPop();
++            if (result.Status == TQueue::ETryPopStatus::Item) {
++                TItem* const item = result.Item;
++                if (item->Producer < ProducerCount) {
++                    fifo &= item->Sequence == nextSequence[item->Producer];
++                    ++nextSequence[item->Producer];
++                } else {
++                    fifo = false;
++                }
++                ++consumed;
++            } else {
++                UNIT_ASSERT_VALUES_EQUAL(result.Item, nullptr);
++                std::this_thread::yield();
++            }
++        }
++
++        for (auto& producer : producers) {
++            producer.join();
++        }
++        UNIT_ASSERT(fifo);
++        for (size_t sequence : nextSequence) {
++            UNIT_ASSERT_VALUES_EQUAL(sequence, ItemsPerProducer);
++        }
++        UNIT_ASSERT(queue.IsEmpty());
++    }
++}
+diff --git a/contrib/ydb/library/actors/util/ut/ya.make b/contrib/ydb/library/actors/util/ut/ya.make
+index bf6572c54b..1adb83537b 100644
+--- a/contrib/ydb/library/actors/util/ut/ya.make
++++ b/contrib/ydb/library/actors/util/ut/ya.make
+@@ -7,6 +7,7 @@ ENDIF()
+ SRCS(
+     cpu_load_log_ut.cpp
+     cpu_topology_ut.cpp
++    intrusive_funnel_queue_ut.cpp
+     memory_tracker_ut.cpp
+     thread_load_log_ut.cpp
+     rope_ut.cpp
+diff --git a/contrib/ydb/library/actors/util/ya.make b/contrib/ydb/library/actors/util/ya.make
+index 5aabc1b19e..76a30deeea 100644
+--- a/contrib/ydb/library/actors/util/ya.make
++++ b/contrib/ydb/library/actors/util/ya.make
+@@ -12,6 +12,7 @@ SRCS(
+     funnel_queue.h
+     futex.h
+     intrinsics.h
++    intrusive_funnel_queue.h
+     local_process_key.h
+     named_tuple.h
+     queue_chunk.h
+@@ -51,3 +52,7 @@ END()
+ RECURSE_FOR_TESTS(
+     ut
+ )
++
++RECURSE(
++    benchmark
++)
