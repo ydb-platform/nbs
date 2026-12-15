@@ -5,6 +5,7 @@
 #include <silk/util/logger.h>
 
 #include <util/digest/city.h>
+#include <util/generic/algorithm.h>
 #include <util/string/builder.h>
 
 namespace NCloud::NFastShard {
@@ -257,6 +258,7 @@ ui64 TPageAllocator::Init(
 {
     MetadataSize = 0;
     PinCounts.clear();
+    PendingDeallocations.clear();
 
     TDescriptionBuilder debuilder("PageAllocator");
 
@@ -309,13 +311,15 @@ NProto::TError TPageAllocator::Allocate(
     TWriteContext& writeContext)
 {
     //
-    // A pinned page cluster may be free in the bitmap, so the bitmap may
-    // return its bit. Such bits are kept set until the allocation completes,
-    // so that the bitmap returns other bits, and are reset afterwards.
+    // A free page cluster may still be unavailable: pinned by a reader or
+    // deallocated by a write which is not committed yet, see
+    // IsAvailable. The bitmap may return the bit of such a page cluster -
+    // these bits are kept set until the allocation completes, so that the
+    // bitmap returns other bits, and are reset afterwards.
     //
 
     TVector<ui64> allocatedBits;
-    TVector<ui64> pinnedBits;
+    TVector<ui64> skippedBits;
     NProto::TError error;
     while (allocatedBits.size() < pageClusterCount) {
         ui64 bit = 0;
@@ -327,27 +331,27 @@ NProto::TError TPageAllocator::Allocate(
             break;
         }
 
-        if (PinCounts.contains(bit + FirstStoragePageClusterId)) {
-            pinnedBits.push_back(bit);
-        } else {
+        if (IsAvailable(bit + FirstStoragePageClusterId, writeContext)) {
             allocatedBits.push_back(bit);
+        } else {
+            skippedBits.push_back(bit);
         }
     }
 
-    ResetBits(pinnedBits, writeContext);
+    ResetBits(skippedBits, writeContext);
 
     if (HasError(error)) {
         ResetBits(allocatedBits, writeContext);
 
         //
-        // The pinned page clusters become available once their readers
-        // complete, so the request can be retried.
+        // The skipped page clusters become available once their readers and
+        // writes complete, so the request can be retried.
         //
 
-        if (error.GetCode() == E_FS_OUT_OF_SPACE && !pinnedBits.empty()) {
+        if (error.GetCode() == E_FS_OUT_OF_SPACE && !skippedBits.empty()) {
             error = MakeError(E_REJECTED, TStringBuilder()
-                << "free page clusters are pinned by readers: "
-                << pinnedBits.size());
+                << "free page clusters are not available yet: "
+                << skippedBits.size());
         }
 
         SILK_WARN(
@@ -409,9 +413,25 @@ NProto::TError TPageAllocator::Deallocate(
             "[%s] TPageAllocator.Deallocate storagePageCluster=%lu",
             lc.Describe().c_str(),
             storagePageClusterId);
+
+        writeContext.DeallocatedPageClusterIds.push_back(storagePageClusterId);
     }
 
     return {};
+}
+
+void TPageAllocator::AddPendingDeallocations(const TWriteContext& writeContext)
+{
+    for (const ui64 id: writeContext.DeallocatedPageClusterIds) {
+        PendingDeallocations.insert(id);
+    }
+}
+
+void TPageAllocator::CompleteDeallocations(const TWriteContext& writeContext)
+{
+    for (const ui64 id: writeContext.DeallocatedPageClusterIds) {
+        PendingDeallocations.erase(id);
+    }
 }
 
 void TPageAllocator::Pin(ui64 storagePageClusterId)
@@ -429,6 +449,22 @@ void TPageAllocator::Unpin(ui64 storagePageClusterId)
     if (--it->second == 0) {
         PinCounts.erase(it);
     }
+}
+
+bool TPageAllocator::IsAvailable(
+    ui64 storagePageClusterId,
+    const TWriteContext& writeContext) const
+{
+    if (PinCounts.contains(storagePageClusterId)) {
+        return false;
+    }
+
+    if (PendingDeallocations.contains(storagePageClusterId)) {
+        return false;
+    }
+
+    const auto& deallocated = writeContext.DeallocatedPageClusterIds;
+    return Find(deallocated, storagePageClusterId) == deallocated.end();
 }
 
 void TPageAllocator::ResetBits(

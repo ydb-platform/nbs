@@ -569,6 +569,24 @@ NProto::TError THashTableIndexShardImpl::CollectBasicStats(
     return {};
 }
 
+//
+// Called after the log record of the write is committed or rolled back, see
+// TPageAllocator::CompleteDeallocations. The committed page index has to be
+// updated before the page clusters become available: a reader which has
+// looked them up in the previous committed version has pinned them by then.
+//
+
+void THashTableIndexShardImpl::CompleteDeallocations(
+    const TWriteContext& writeContext)
+{
+    if (writeContext.DeallocatedPageClusterIds.empty()) {
+        return;
+    }
+
+    std::lock_guard g(Mutex);
+    PageAllocator.CompleteDeallocations(writeContext);
+}
+
 NProto::TError THashTableIndexShardImpl::CheckInitialized() const
 {
     if (Initialized) {

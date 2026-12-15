@@ -110,6 +110,8 @@ struct TWriteContext
     ui64 PrevLsn = 0;
     bool PagesCollected = false;
     bool RolledBack = false;
+    // Storage page clusters deallocated by the write, see TPageAllocator.
+    TVector<ui64> DeallocatedPageClusterIds;
 
     TLsnLink GetLink() const
     {

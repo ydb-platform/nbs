@@ -116,6 +116,7 @@ THashTableIndexShardImpl::DestroyHandle(
             return response;
         }
 
+        PageAllocator.AddPendingDeallocations(writeContext);
         wcg.Link();
     }
 
@@ -132,12 +133,14 @@ THashTableIndexShardImpl::DestroyHandle(
             FormatError(error).c_str());
         *response.MutableError() = std::move(error);
         PageStore->RollbackPages(writeContext.Lsn, pages);
+        CompleteDeallocations(writeContext);
         return response;
     }
 
     SILK_DEBUG("[%s] DestroyHandle complete", lc.Describe().c_str());
 
     PageStore->CommitPages(writeContext.Lsn, pages);
+    CompleteDeallocations(writeContext);
 
     if (orphanNodeId) {
         EnqueueNodeForCleanup(orphanNodeId);

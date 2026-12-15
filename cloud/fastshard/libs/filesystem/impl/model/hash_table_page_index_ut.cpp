@@ -225,3 +225,52 @@ TEST(PageAllocatorTest, DoesNotReusePinnedDeallocatedClusters)
     ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
     ASSERT_EQ(TVector<ui64>{ids[0]}, newIds);
 }
+
+TEST(PageAllocatorTest, DoesNotReuseClustersOfUncommittedDeallocation)
+{
+    TFixture fx;
+    TPageAllocator allocator;
+    allocator.Init(ExpectedGroupCapacity, 0 /* firstPageNo */, fx.PageStore);
+
+    TVector<ui64> ids;
+    auto error = fx.Write(
+        [&](TWriteContext& wc)
+        { return allocator.Allocate({}, PageClusterCount, &ids, wc); });
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    //
+    // The deallocating write can't reuse the page cluster either.
+    //
+
+    TWriteContext deallocation;
+    deallocation.Lsn = fx.PageStore->AllocateLsn();
+    error = allocator.Deallocate({}, {ids[0]}, deallocation);
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    TVector<ui64> newIds;
+    error = allocator.Allocate({}, 1, &newIds, deallocation);
+    ASSERT_EQ(E_REJECTED, error.GetCode()) << FormatError(error);
+    ASSERT_TRUE(newIds.empty());
+
+    allocator.AddPendingDeallocations(deallocation);
+
+    //
+    // The page cluster is free in the latest bitmap version but stays
+    // unavailable until the deallocation completes.
+    //
+
+    error = fx.Write(
+        [&](TWriteContext& wc)
+        { return allocator.Allocate({}, 1, &newIds, wc); });
+    ASSERT_EQ(E_REJECTED, error.GetCode()) << FormatError(error);
+    ASSERT_TRUE(newIds.empty());
+
+    fx.PageStore->CommitPages(deallocation.Lsn, CollectPages(deallocation));
+    allocator.CompleteDeallocations(deallocation);
+
+    error = fx.Write(
+        [&](TWriteContext& wc)
+        { return allocator.Allocate({}, 1, &newIds, wc); });
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+    ASSERT_EQ(TVector<ui64>{ids[0]}, newIds);
+}
