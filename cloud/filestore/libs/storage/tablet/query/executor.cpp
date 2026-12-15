@@ -211,6 +211,139 @@ public:
     }
 };
 
+////////////////////////////////////////////////////////////////////////////////
+
+TQueryValue ReadValue(const TCell& cell, NScheme::TTypeId type)
+{
+    if (cell.IsNull()) {
+        return std::monostate{};
+    }
+
+    switch (type) {
+        case NScheme::NTypeIds::Uint32:
+            return static_cast<ui64>(cell.AsValue<ui32>());
+        case NScheme::NTypeIds::Uint64:
+            return cell.AsValue<ui64>();
+        case NScheme::NTypeIds::String:
+            return TString(cell.Data(), cell.Size());
+        default:
+            Y_ABORT("Unsupported type in bound query");
+    }
+}
+
+class TEvaluator
+{
+private:
+    const TBoundSelect& Bound;
+    const TVector<TQueryValue>& Row;
+
+public:
+    TEvaluator(const TBoundSelect& bound, const TVector<TQueryValue>& row)
+        : Bound(bound)
+        , Row(row)
+    {}
+
+    const TQueryValue& GetColumnValue(const TString& name) const
+    {
+        return Row[Bound.Columns.at(name).IndexInReadColumnIds];
+    }
+
+    TQueryValue ResolveValue(ui64 value) const
+    {
+        return value;
+    }
+
+    TQueryValue ResolveValue(const TString& value) const
+    {
+        return value;
+    }
+
+    TQueryValue ResolveValue(const TColumnRef& column) const
+    {
+        return GetColumnValue(column.Name);
+    }
+
+    TQueryValue EvaluateValue(const TValue& value) const
+    {
+        return std::visit(
+            [this](const auto& operand) { return ResolveValue(operand); },
+            value);
+    }
+
+    template <typename TPredicate>
+    bool EvaluatePredicate(const TPredicate& predicate) const
+    {
+        const auto& left = GetColumnValue(predicate.Column);
+        const auto right = EvaluateValue(predicate.Value);
+
+        // Currently we don't support IS NULL comparisons
+        if (std::holds_alternative<std::monostate>(left) ||
+            std::holds_alternative<std::monostate>(right))
+        {
+            return false;
+        }
+
+        // Binder makes sure that left and right are of the same type
+        if constexpr (std::is_same_v<TPredicate, TEqualPredicate>) {
+            return left == right;
+        } else if constexpr (std::is_same_v<TPredicate, TNotEqualPredicate>) {
+            return left != right;
+        } else if constexpr (std::is_same_v<TPredicate, TGreaterPredicate>) {
+            return left > right;
+        } else if constexpr (
+            std::is_same_v<TPredicate, TGreaterOrEqualPredicate>)
+        {
+            return left >= right;
+        } else if constexpr (std::is_same_v<TPredicate, TLessPredicate>) {
+            return left < right;
+        } else if constexpr (std::is_same_v<TPredicate, TLessOrEqualPredicate>)
+        {
+            return left <= right;
+        } else {
+            static_assert(std::is_same_v<TPredicate, TSubstrPredicate>);
+            return std::get<TString>(left).Contains(std::get<TString>(right));
+        }
+    }
+
+    bool EvaluatePredicate(const TInPredicate& predicate) const
+    {
+        const auto& left = GetColumnValue(predicate.Column);
+        if (std::holds_alternative<std::monostate>(left)) {
+            return false;
+        }
+        for (const auto& value: predicate.Values) {
+            if (left == EvaluateValue(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool EvaluatePredicate(const TLogicalExpression& logical) const
+    {
+        if (logical.Operator == ELogicalOperator::And) {
+            return Evaluate(*logical.Left) && Evaluate(*logical.Right);
+        }
+        return Evaluate(*logical.Left) || Evaluate(*logical.Right);
+    }
+
+    template <typename TNode>
+    bool EvaluateNode(const TNode& node) const
+    {
+        return std::visit(
+            [this](const auto& predicate)
+            { return this->EvaluatePredicate(predicate); },
+            node.Operator);
+    }
+
+    bool Evaluate(const TExpression& expression) const
+    {
+        return std::visit(
+            [this](const auto& node) { return EvaluateNode(node); },
+            expression.Node);
+    }
+};
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -240,6 +373,54 @@ TResultOrError<TBoundSelect> Bind(
     TBinder binder(*table, bound);
 
     return binder.Run();
+}
+
+TMaybe<TQueryResult> Execute(
+    NKikimr::NTable::TDatabase& db,
+    const TBoundSelect& query)
+{
+    using namespace NKikimr::NTable;
+
+    TQueryResult output;
+    output.Columns = query.Query.Columns;
+
+    const ui64 limit = query.Query.Limit.GetOrElse(Max<ui64>());
+    if (limit == 0) {
+        return output;
+    }
+
+    auto iterator = db.IterateRange(query.TableId, {}, query.ReadColumnIds);
+    TVector<TQueryValue> row;
+    row.reserve(query.ReadColumnIds.size());
+    TEvaluator evaluator(query, row);
+
+    while (output.Rows.size() < limit) {
+        const auto ready = iterator->Next(ENext::Data);
+        if (ready == EReady::Page) {
+            return Nothing();
+        }
+        if (ready == EReady::Gone) {
+            break;
+        }
+
+        const auto values = iterator->GetValues();
+        row.clear();
+        for (ui32 i = 0; i < values.ColumnCount; ++i) {
+            row.push_back(
+                ReadValue(values.Columns[i], values.Types[i].GetTypeId()));
+        }
+        if (query.Query.Where && !evaluator.Evaluate(*query.Query.Where)) {
+            continue;
+        }
+
+        auto& projected = output.Rows.emplace_back();
+        projected.reserve(query.OutputPositions.size());
+        for (const auto position: query.OutputPositions) {
+            projected.push_back(row[position]);
+        }
+    }
+
+    return output;
 }
 
 }   // namespace NCloud::NFileStore::NStorage::NQuery

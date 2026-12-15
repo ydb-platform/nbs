@@ -4,9 +4,11 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
+#include <contrib/ydb/core/tablet_flat/flat_database.h>
 #include <contrib/ydb/core/tablet_flat/flat_dbase_scheme.h>
 
 #include <util/generic/hash.h>
+#include <util/generic/maybe.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 
@@ -33,6 +35,19 @@ struct TBoundSelect
 };
 
 TResultOrError<TBoundSelect> Bind(
-    TSelect query, const NKikimr::NTable::TScheme& schema);
+    TSelect query,
+    const NKikimr::NTable::TScheme& schema);
+
+using TQueryValue = std::variant<std::monostate, ui64, TString>;
+
+struct TQueryResult
+{
+    TVector<TString> Columns;
+    TVector<TVector<TQueryValue>> Rows;
+};
+
+TMaybe<TQueryResult> Execute(
+    NKikimr::NTable::TDatabase& db,
+    const TBoundSelect& query);
 
 }   // namespace NCloud::NFileStore::NStorage::NQuery
