@@ -1,7 +1,7 @@
 #include "service.h"
 
 #include <cloud/filestore/libs/storage/api/ss_proxy.h>
-#include <cloud/filestore/libs/storage/testlib/compaction_compressor.h>
+#include <cloud/filestore/libs/storage/testlib/compressed_blobs.h>
 #include <cloud/filestore/libs/storage/testlib/service_client.h>
 #include <cloud/filestore/libs/storage/testlib/tablet_client.h>
 #include <cloud/filestore/libs/storage/testlib/test_env.h>
@@ -21,12 +21,13 @@ namespace {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-constexpr ui32 ChunkSize = TCompactionCompressor::ChunkSize;
+constexpr ui32 ChunkSize = 16_KB;
 
 NProto::TStorageConfig MakeStorageConfig()
 {
     NProto::TStorageConfig config;
     config.SetTwoStageReadEnabled(true);
+    config.SetBlobCompressionEnabled(true);
     return config;
 }
 
@@ -38,7 +39,6 @@ struct TTestFile
     const TString Data = MakeCompressibleData(256_KB);
 
     TTestEnv Env;
-    TCompactionCompressor Compressor;
     ui32 NodeIdx;
     TServiceClient Service;
     ui64 TabletId = 0;
@@ -53,7 +53,6 @@ struct TTestFile
 
     TTestFile()
         : Env({}, MakeStorageConfig())
-        , Compressor(Env)
         , NodeIdx(Env.AddDynamicNode())
         , Service(Env.GetRuntime(), NodeIdx)
     {
@@ -214,10 +213,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceCompressionTest)
     Y_UNIT_TEST(ShouldFallbackToReadDataIfChunkIsCorrupted)
     {
         TTestFile file;
-        file.Compressor.Spoil = [] (TString& content, auto&) {
-            // the header of the first chunk
-            memset(content.begin(), 0xFF, 8);
-        };
+        const auto spoiler = SpoilCompactionBlobContent(file.Env);
         file.Compact();
 
         // the tablet does not decompress the chunk either
@@ -235,10 +231,7 @@ Y_UNIT_TEST_SUITE(TStorageServiceCompressionTest)
     Y_UNIT_TEST(ShouldFallbackToReadDataIfCompressionInfoIsInvalid)
     {
         TTestFile file;
-        file.Compressor.Spoil = [] (TString&, auto& info) {
-            // the chunks do not add up to the blob size any more
-            info.MutableCompressedChunkSizes()->RemoveLast();
-        };
+        const auto spoiler = SpoilCompactionBlobCompressionInfo(file.Env);
         file.Compact();
 
         UNIT_ASSERT_VALUES_EQUAL(

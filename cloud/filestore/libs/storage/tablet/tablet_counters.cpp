@@ -447,6 +447,9 @@ void TTabletMetrics::Register(
         CompressedBytesWritten,
         EMetricType::MT_DERIVATIVE);
     REGISTER_AGGREGATABLE_SUM(
+        CompressedBytesCalculated,
+        EMetricType::MT_DERIVATIVE);
+    REGISTER_AGGREGATABLE_SUM(
         ZeroBytesWritten,
         EMetricType::MT_DERIVATIVE);
 

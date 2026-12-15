@@ -5,6 +5,7 @@
 #include <cloud/filestore/libs/service/filestore.h>
 #include <cloud/filestore/libs/storage/api/components.h>
 #include <cloud/filestore/libs/storage/api/events.h>
+#include <cloud/filestore/libs/storage/core/compressed_blob_write.h>
 #include <cloud/filestore/libs/storage/core/request_info.h>
 #include <cloud/filestore/libs/storage/model/public.h>
 #include <cloud/filestore/libs/storage/tablet/model/blob.h>
@@ -519,7 +520,27 @@ struct TEvIndexTabletPrivate
     {
     };
 
-    using TCompactionCompleted = TOperationCompleted;
+    struct TCompactionCompleted: TOperationCompleted
+    {
+        const TBlobCompressionStats CompressionStats;
+
+        TCompactionCompleted(
+                TSet<ui32> mixedBlocksRanges,
+                ui64 commitId,
+                ui32 requestCount,
+                ui32 requestBytes,
+                TDuration d,
+                const TBlobCompressionStats& compressionStats)
+            : TOperationCompleted(
+                std::move(mixedBlocksRanges),
+                commitId,
+                requestCount,
+                requestBytes,
+                d)
+            , CompressionStats(compressionStats)
+        {
+        }
+    };
 
     //
     // DeleteZeroCompactionRanges

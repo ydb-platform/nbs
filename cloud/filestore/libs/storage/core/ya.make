@@ -3,6 +3,7 @@ LIBRARY(filestore-libs-storage-core)
 SRCS(
     blob_id.cpp
     compressed_blob_read.cpp
+    compressed_blob_write.cpp
     config.cpp
     cpu_timer.cpp
     helpers.cpp
@@ -44,5 +45,6 @@ PEERDIR(
 END()
 
 RECURSE_FOR_TESTS(
+   gtest
    ut
 )

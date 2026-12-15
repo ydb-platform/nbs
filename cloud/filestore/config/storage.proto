@@ -1051,8 +1051,7 @@ message TStorageConfig
 
     // Minimum saving in percent. A chunk is stored compressed only if it saves
     // at least this share of its size, and a blob keeps the compressed format
-    // only if it saves at least this share in total. Should be at least 1,
-    // with 0 nothing is compressed.
+    // only if it saves more than this share in total.
     optional uint32 BlobCompressionMinSavedPercent = 572;
 
     // Blobs smaller than this size (in bytes) are stored raw without

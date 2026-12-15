@@ -310,38 +310,6 @@ void TIndexTabletActor::HandleWriteBlob(
             return;
         }
 
-        const auto compRate = Config->GetBlobCompressionRate();
-        if (msg->Mode == TEvIndexTabletPrivate::EWriteBlobMode::Compaction &&
-            BlobCodec && compRate && blob.BlobId.GetHash() % compRate == 0)
-        {
-            size_t compressedSize = 0;
-
-            const auto chunkSize = Config->GetBlobCompressionChunkSize();
-            TString chunk;
-
-            const auto& data = blob.BlobContent;
-            for (auto begin = data.begin(); begin < data.end(); begin += chunkSize) {
-                const auto end = Min(begin + chunkSize, data.end());
-                const TStringBuf src(begin, end);
-                const size_t maxCompressedLength =
-                    BlobCodec->MaxCompressedLength(src);
-                if (chunk.size() < maxCompressedLength) {
-                    chunk.ReserveAndResize(maxCompressedLength);
-                }
-                compressedSize += BlobCodec->Compress(src, chunk.begin());
-            }
-
-            Metrics->UncompressedBytesWritten.fetch_add(
-                data.size(),
-                std::memory_order_relaxed);
-            Metrics->CompressedBytesWritten.fetch_add(
-                compressedSize,
-                std::memory_order_relaxed);
-            Metrics->ZeroBytesWritten.fetch_add(
-                Count(data, '\0'),
-                std::memory_order_relaxed);
-        }
-
         auto blobId = MakeBlobId(TabletID(), blob.BlobId);
 
         auto proxy = Info()->BSProxyIDForChannel(
