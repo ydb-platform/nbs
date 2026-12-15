@@ -56,6 +56,14 @@ NCloud::NProto::TError TInMemoryStorageGroup::WriteLogRecord(
         return e;
     }
 
+    if (WritesBeforeRejection == 0) {
+        return MakeError(E_REJECTED, "write rejected");
+    }
+
+    if (WritesBeforeRejection != Max<ui64>()) {
+        --WritesBeforeRejection;
+    }
+
     WriteLinks.push_back(link);
     for (auto& pg: pageGroups) {
         for (ui64 i = 0; i < pg.Content.size(); ++i) {
