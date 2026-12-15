@@ -43,6 +43,11 @@ struct TNodeTableSlot
 // clusters are being released, see AllocatedSize.
 constexpr ui32 NodeFlagOrphan = 0;
 
+constexpr bool HasUnreleasedData(const TNodeTableSlot& slot)
+{
+    return slot.AllocatedSize > slot.Size;
+}
+
 // Node flags are bit numbers in TNodeTableSlot::Flags.
 constexpr bool HasNodeFlag(ui32 flags, ui32 flag)
 {
@@ -119,6 +124,12 @@ public:
         ui64* slotNo) const;
 
     NProto::TError CollectNodesForCleanup(TVector<ui64>* nodeIds) const;
+
+    NProto::TError GetUnreleasedPageClusters(
+        ui64 nodeId,
+        ui64 pageClusterSize,
+        ui64* begin,
+        ui64* end) const;
 
     NProto::TError GetNodeForLookup(
         ui64 nodeId,

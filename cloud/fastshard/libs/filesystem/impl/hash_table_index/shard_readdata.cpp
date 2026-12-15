@@ -99,14 +99,43 @@ THashTableIndexShardImpl::ReadData(NFileStore::NProto::TReadDataRequest request)
 
         lc.NodeId = request.GetNodeId();
 
+        //
+        // The page clusters which a truncate has not released yet are read as
+        // zeroes - like the released ones.
+        //
+
+        ui64 unreleasedBegin = 0;
+        ui64 unreleasedEnd = 0;
+        error = Nodes.GetUnreleasedPageClusters(
+            nodeId,
+            PageClusterSize,
+            &unreleasedBegin,
+            &unreleasedEnd);
+        if (HasError(error)) {
+            SILK_LOG(
+                LogLevel(error),
+                "[%s] ReadData::Nodes.GetUnreleasedPageClusters error=%s",
+                lc.Describe().c_str(),
+                FormatError(error).c_str());
+            *response.MutableError() = std::move(error);
+            return response;
+        }
+
         for (ui64 i = 0; i < pageClusterCount; ++i) {
             const ui64 pageClusterId = firstPageClusterId + i;
             lc.PageClusterIds.push_back(pageClusterId);
 
             ui64 storagePageClusterId = 0;
-            error = PageIndex.GetForLookup(
-                {.NodeId = nodeId, .PageClusterId = pageClusterId},
-                &storagePageClusterId);
+            if (unreleasedBegin <= pageClusterId
+                && pageClusterId < unreleasedEnd)
+            {
+                error = MakeError(E_FS_NOENT);
+            } else {
+                error = PageIndex.GetForLookup(
+                    {.NodeId = nodeId, .PageClusterId = pageClusterId},
+                    &storagePageClusterId);
+            }
+
             if (error.GetCode() == E_FS_NOENT) {
                 storagePageClusterId = InvalidStoragePageClusterId;
                 error = {};

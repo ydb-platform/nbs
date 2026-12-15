@@ -121,106 +121,81 @@ NProto::TError THashTableIndexShardImpl::ZeroNodeDataTail(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProto::TError THashTableIndexShardImpl::DeallocateNodeData(
+NProto::TError THashTableIndexShardImpl::TruncateNode(
     TLoggingContext& lc,
     ui64 nodeId,
-    TWriteContext& writeContext)
+    TWriteContext& writeContext,
+    bool* done)
 {
+    *done = true;
+
     TNodeTableSlot slot{};
     ui64 slotNo = 0;
     auto error = Nodes.GetNodeForRelease(nodeId, writeContext, &slot, &slotNo);
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
-            "[%s] DeallocateNodeData::Nodes.GetNodeForRelease error=%s",
+            "[%s] TruncateNode::Nodes.GetNodeForRelease error=%s",
             lc.Describe().c_str(),
             FormatError(error).c_str());
         return error;
-    }
-
-    if (slot.AllocatedSize <= slot.Size) {
-        return {};
     }
 
     //
     // The page cluster which contains Size stays allocated - only the page
-    // clusters which are completely past Size get deallocated.
+    // clusters which are completely past Size get released.
     //
 
     const ui64 firstPageClusterId =
         slot.Size / PageClusterSize + (slot.Size % PageClusterSize ? 1 : 0);
-    const ui64 endPageClusterId = slot.AllocatedSize / PageClusterSize +
+    ui64 endPageClusterId = slot.AllocatedSize / PageClusterSize +
         (slot.AllocatedSize % PageClusterSize ? 1 : 0);
-
-    TVector<ui64> storagePageClusterIds;
-    ui64 pageClusterId = firstPageClusterId;
-
-    for (; pageClusterId < endPageClusterId; ++pageClusterId) {
-        lc.PageClusterIds.push_back(pageClusterId);
-
-        TNodePageClusterSlot pageClusterSlot{};
-        error = PageIndex.Delete(
-            {
-                .NodeId = nodeId,
-                .PageClusterId = pageClusterId,
-            },
-            writeContext,
-            &pageClusterSlot);
-
-        if (error.GetCode() == E_FS_NOENT) {
-            //
-            // This page cluster is not allocated.
-            //
-
-            lc.StoragePageClusterIds.push_back(InvalidStoragePageClusterId);
-            continue;
-        }
-
-        if (HasError(error)) {
-            SILK_LOG(
-                LogLevel(error),
-                "[%s] DeallocateNodeData::PageIndex.Delete error=%s",
-                lc.Describe().c_str(),
-                FormatError(error).c_str());
-            return error;
-        }
-
-        storagePageClusterIds.push_back(pageClusterSlot.StoragePageClusterId);
-        lc.StoragePageClusterIds.push_back(
-            pageClusterSlot.StoragePageClusterId);
-    }
-
-    error = PageAllocator.Deallocate(lc, storagePageClusterIds, writeContext);
+    ui64 releasedCount = 0;
+    error = ReleasePageClusters(
+        lc,
+        nodeId,
+        firstPageClusterId,
+        writeContext,
+        &endPageClusterId,
+        &releasedCount);
     if (HasError(error)) {
-        SILK_LOG(
-            LogLevel(error),
-            "[%s] DeallocateNodeData::PageAllocator.Deallocate error=%s",
-            lc.Describe().c_str(),
-            FormatError(error).c_str());
         return error;
     }
 
-    if (!storagePageClusterIds.empty()) {
-        const i64 pageClusterCount = storagePageClusterIds.size();
+    if (releasedCount) {
         error = SuperBlock.UpdateCounters(
             writeContext,
-            {.PageClusterCount = -pageClusterCount});
+            {.PageClusterCount = -static_cast<i64>(releasedCount)});
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),
-                "[%s] DeallocateNodeData::SuperBlock.UpdateCounters error=%s",
+                "[%s] TruncateNode::SuperBlock.UpdateCounters"
+                " error=%s",
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
             return error;
         }
     }
 
-    slot.AllocatedSize = slot.Size;
+    //
+    // If the rest does not fit this log record, AllocatedSize tells the
+    // cleanup fiber where to continue.
+    //
+
+    *done = endPageClusterId <= firstPageClusterId;
+    const ui64 newAllocatedSize = *done
+        ? Min(slot.AllocatedSize, slot.Size)
+        : endPageClusterId * PageClusterSize;
+    if (newAllocatedSize == slot.AllocatedSize) {
+        return {};
+    }
+
+    slot.AllocatedSize = newAllocatedSize;
     error = Nodes.UpdateNode(slot, slotNo, writeContext);
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
-            "[%s] DeallocateNodeData::Nodes.UpdateNode error=%s",
+            "[%s] TruncateNode::Nodes.UpdateNode error=%s",
             lc.Describe().c_str(),
             FormatError(error).c_str());
     }
@@ -245,6 +220,7 @@ NFileStore::NProto::TSetNodeAttrResponse THashTableIndexShardImpl::SetNodeAttr(
     TWriteContextGuard wcg(writeContext, *PageStore);
 
     NProto::TError error;
+    bool truncateDone = true;
 
     {
         std::lock_guard g(Mutex);
@@ -276,10 +252,11 @@ NFileStore::NProto::TSetNodeAttrResponse THashTableIndexShardImpl::SetNodeAttr(
                 writeContext);
 
             if (!HasError(error)) {
-                error = DeallocateNodeData(
+                error = TruncateNode(
                     lc,
                     request.GetNodeId(),
-                    writeContext);
+                    writeContext,
+                    &truncateDone);
             }
         }
 
@@ -314,6 +291,10 @@ NFileStore::NProto::TSetNodeAttrResponse THashTableIndexShardImpl::SetNodeAttr(
         PageStore->RollbackPages(writeContext.Lsn, pages);
     } else {
         PageStore->CommitPages(writeContext.Lsn, pages);
+
+        if (!truncateDone) {
+            EnqueueNodeForCleanup(request.GetNodeId());
+        }
     }
 
     CompleteDeallocations(writeContext);

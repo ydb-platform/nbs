@@ -153,11 +153,6 @@ public:
         ui64 newSize,
         TWriteContext& writeContext);
 
-    NProto::TError DeallocateNodeData(
-        TLoggingContext& lc,
-        ui64 nodeId,
-        TWriteContext& writeContext);
-
     NProto::TError CreateNodeImpl(
         TLoggingContext& lc,
         const TString& name,
@@ -184,6 +179,12 @@ public:
         TWriteContext& writeContext,
         ui64* endPageClusterId,
         ui64* releasedCount);
+
+    NProto::TError TruncateNode(
+        TLoggingContext& lc,
+        ui64 nodeId,
+        TWriteContext& writeContext,
+        bool* done);
 
     NProto::TError DestroyNode(
         TLoggingContext& lc,

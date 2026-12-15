@@ -668,6 +668,127 @@ TEST(HashTableIndexShardErrorTest, TearsDownStorageWhenCleanupWriteHangs)
     ASSERT_TRUE(WaitUntil([&] { return fx.Group->TornDown.isSet(); }));
 }
 
+TEST(HashTableIndexShardErrorTest, ReleasesPagesOfBigTruncatedFileInBackground)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    //
+    // More page clusters than a single log record releases.
+    //
+
+    const ui64 fileSize = 40_MB;
+    const ui64 pageCount = fileSize / PageSize;
+    const ui64 pagesPerCluster = PageClusterSize / PageSize;
+
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    const ui64 nodeId = GetNodeAttr(*shard, "file1").GetId();
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pageCount));
+
+    //
+    // The new size is seen at once, the pages are released later.
+    //
+
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, PageClusterSize));
+    ASSERT_EQ(PageClusterSize, GetNodeAttr(*shard, "file1").GetSize());
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pagesPerCluster));
+
+    //
+    // The file can grow again.
+    //
+
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, fileSize));
+    ASSERT_EQ(TString(PageSize, 0), ReadData(*shard, handle, 1_MB, PageSize));
+
+    ASSERT_EQ(S_OK, DestroyHandle(*shard, handle));
+    shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, ReleasesPagesOfTruncatedFileAfterRestart)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    const ui64 fileSize = 40_MB;
+    const ui64 pageCount = fileSize / PageSize;
+    const ui64 pagesPerCluster = PageClusterSize / PageSize;
+
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    const ui64 nodeId = GetNodeAttr(*shard, "file1").GetId();
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pageCount));
+
+    //
+    // SetNodeAttr succeeds and releases a part of the tail, the background
+    // release of the rest is rejected.
+    //
+
+    fx.Group->WritesBeforeRejection = 1;
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, PageClusterSize));
+    ASSERT_EQ(PageClusterSize, GetNodeAttr(*shard, "file1").GetSize());
+
+    const auto stats = CollectStats(*shard);
+    ASSERT_LT(pagesPerCluster, stats.UsedPageCount);
+    ASSERT_GT(pageCount, stats.UsedPageCount);
+
+    //
+    // The data which is not released yet is not seen, and the file cannot
+    // grow over it. Another error code is injected to tell that the shard
+    // rejects the request before it gets to the storage.
+    //
+
+    fx.Group->WriteError.Set(MakeError(E_IO), Max<ui64>());
+
+    ASSERT_EQ(
+        TString(PageSize, 0),
+        ReadData(*shard, handle, PageClusterSize, PageSize));
+    ASSERT_EQ(E_REJECTED, Truncate(*shard, nodeId, 2 * PageClusterSize));
+    ASSERT_EQ(E_IO, Truncate(*shard, nodeId, PageClusterSize));
+
+    shard->TearDown();
+    shard.reset();
+
+    //
+    // The next generation of the shard finds the truncated node and
+    // finishes the release.
+    //
+
+    fx.Group->WriteError.Set({}, 0);
+    fx.Group->WritesBeforeRejection = Max<ui64>();
+    shard = CreateShard(fx);
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pagesPerCluster));
+
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, 2 * PageClusterSize));
+
+    shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, ReleasesPagesOfUnlinkedTruncatedFile)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    const ui64 fileSize = 40_MB;
+    const ui64 pageCount = fileSize / PageSize;
+
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    const ui64 nodeId = GetNodeAttr(*shard, "file1").GetId();
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pageCount));
+
+    //
+    // The file is destroyed while it has pages to release past its size.
+    //
+
+    fx.Group->WritesBeforeRejection = 1;
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, PageClusterSize));
+
+    fx.Group->WritesBeforeRejection = Max<ui64>();
+    ASSERT_EQ(S_OK, DestroyHandle(*shard, handle));
+    ASSERT_EQ(S_OK, UnlinkNode(*shard, "file1"));
+    ASSERT_TRUE(WaitForUsage(*shard, 0, 0));
+
+    shard->TearDown();
+}
+
 TEST(HashTableIndexShardErrorTest, KeepsDataUponResizeToSizeCloseToMax)
 {
     TStorageFixture fx;

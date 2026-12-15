@@ -6,6 +6,7 @@
 #include <cloud/storage/core/libs/filesystem/error.h>
 
 #include <util/datetime/base.h>
+#include <util/string/builder.h>
 
 namespace NCloud::NFastShard {
 
@@ -42,6 +43,29 @@ TNodeTableSlot Convert(const NFileStore::NProto::TNodeAttr& attr)
     slot.Links = attr.GetLinks();
     return slot;
 }
+
+////////////////////////////////////////////////////////////////////////////////
+
+namespace {
+
+ui64 PageClusterCount(ui64 size, ui64 pageClusterSize)
+{
+    return size / pageClusterSize + (size % pageClusterSize ? 1 : 0);
+}
+
+NProto::TError MakeNodeGrowthError(
+    const TNodeTableSlot& slot,
+    ui64 newSize)
+{
+    return MakeError(
+        E_REJECTED,
+        TStringBuilder()
+            << "node " << slot.Id << " cannot grow from " << slot.Size
+            << " to " << newSize << " until its page clusters below "
+            << slot.AllocatedSize << " are released");
+}
+
+}   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -136,6 +160,10 @@ NProto::TError TNodeTable::UpdateNodeOnWrite(
     // Set mtime and ctime on each write, as POSIX requires.
     //
 
+    if (endOffset > slot.Size && HasUnreleasedData(slot)) {
+        return MakeNodeGrowthError(slot, endOffset);
+    }
+
     const ui64 now = MicroSeconds();
     slot.MTime = now;
     slot.CTime = now;
@@ -202,6 +230,10 @@ NProto::TError TNodeTable::UpdateNode(
     *prevSize = slot.Size;
 
     if (HasProtoFlag(flags, TRequest::F_SET_ATTR_SIZE)) {
+        if (update.GetSize() > slot.Size && HasUnreleasedData(slot)) {
+            return MakeNodeGrowthError(slot, update.GetSize());
+        }
+
         slot.Size = update.GetSize();
     }
 
@@ -248,10 +280,30 @@ NProto::TError TNodeTable::CollectNodesForCleanup(TVector<ui64>* nodeIds) const
 {
     return Slots->Scan(
         [&] (const TNodeTableSlot& slot) {
-            if (HasNodeFlag(slot.Flags, NodeFlagOrphan)) {
+            if (HasNodeFlag(slot.Flags, NodeFlagOrphan)
+                || HasUnreleasedData(slot))
+            {
                 nodeIds->push_back(slot.Id);
             }
         });
+}
+
+NProto::TError TNodeTable::GetUnreleasedPageClusters(
+    ui64 nodeId,
+    ui64 pageClusterSize,
+    ui64* begin,
+    ui64* end) const
+{
+    TNodeTableSlot slot{};
+    ui64 slotNo = 0;
+    auto error = FindForLookup(nodeId, &slot, &slotNo);
+    if (HasError(error)) {
+        return error;
+    }
+
+    *begin = PageClusterCount(slot.Size, pageClusterSize);
+    *end = Max(*begin, PageClusterCount(slot.AllocatedSize, pageClusterSize));
+    return {};
 }
 
 NProto::TError TNodeTable::FindForLookup(

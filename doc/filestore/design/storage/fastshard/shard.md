@@ -91,8 +91,8 @@ groups.
 
 The shard has one background fiber for the deferred work. `TFiberShard` starts
 it along with `Init`, `TearDown` stops it. The fiber sleeps while the shard is
-not ready or there is nothing to do. The only work it has now is the
-destruction of orphan nodes, see below.
+not ready or there is nothing to do. It finishes the destruction of orphan
+nodes and the release of the page clusters of truncated nodes, see below.
 
 ## Destroying nodes
 
@@ -116,12 +116,35 @@ device implementation, so they are released from the tail in chunks: up to
 * The cleanup fiber releases the rest the same way, moving towards the start
   of the file and lowering `AllocatedSize`: one log record at a time, taking
   the shard mutex per log record. The last log record deletes the node.
-* `Init` looks through the node table for the orphans left by the previous
-  generation of the shard before the shard gets ready. The node table has
-  `LoadUponInit` in the component layout, so `Init` has read it into the
-  page cache with big requests by that moment.
-* While there are orphans, `WriteData` which finds no free page clusters is
-  answered `E_REJECTED` instead of `E_FS_OUT_OF_SPACE`.
+* `Init` looks through the node table for the orphans and the truncated nodes
+  left by the previous generation of the shard before the shard gets ready.
+  The node table has `LoadUponInit` in the component layout, so `Init` has
+  read it into the page cache with big requests by that moment.
+* While there are orphans or truncated nodes with page clusters to release,
+  `WriteData` which finds no free page clusters is answered `E_REJECTED`
+  instead of `E_FS_OUT_OF_SPACE`.
+
+## Truncating nodes
+
+`SetNodeAttr` which lowers the size releases the page clusters past the new
+size the same way - from the tail, with the same limits per log record:
+
+* The log record of `SetNodeAttr` updates the attributes, the size among
+  them, zeroes the rest of the page cluster which contains the new size and
+  releases the page clusters at the tail of the file, as many as the limits
+  allow. A small file is truncated with this single log record.
+* If something is left, `AllocatedSize` is lowered to the offset below which
+  page clusters may remain - it stays bigger than `Size` - and the cleanup
+  fiber releases the rest. The last log record lowers `AllocatedSize` to
+  `Size`.
+* Other requests see the new size at once. Until the release is done:
+  * `ReadData` returns zeroes for the page clusters which are not released
+    yet;
+  * `WriteData` and `SetNodeAttr` which make the node bigger are answered
+    `E_REJECTED` - otherwise the node would get the old data back or lose
+    the new one. Those which do not are served as usual.
+* If the node is destroyed in the meantime, the release goes on as a part of
+  the destruction.
 
 ## Per-group layout
 

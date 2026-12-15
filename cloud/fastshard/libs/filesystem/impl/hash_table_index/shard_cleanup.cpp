@@ -103,10 +103,23 @@ NProto::TError THashTableIndexShardImpl::CleanupNode(ui64 nodeId, bool* done)
         std::lock_guard g(Mutex);
         wcg.Init();
 
-        auto error = DestroyNode(lc, nodeId, writeContext, done);
+        TNodeTableSlot slot{};
+        ui64 slotNo = 0;
+        auto error =
+            Nodes.GetNodeForRelease(nodeId, writeContext, &slot, &slotNo);
+        if (!HasError(error)) {
+            if (HasNodeFlag(slot.Flags, NodeFlagOrphan)) {
+                error = DestroyNode(lc, nodeId, writeContext, done);
+            } else if (HasUnreleasedData(slot)) {
+                error = TruncateNode(lc, nodeId, writeContext, done);
+            } else {
+                error = MakeError(E_FS_NOENT);
+            }
+        }
+
         if (error.GetCode() == E_FS_NOENT) {
             //
-            // Already destroyed - the node was enqueued twice or the shard
+            // Nothing to release - the node was enqueued twice or the shard
             // was formatted.
             //
 
@@ -118,7 +131,7 @@ NProto::TError THashTableIndexShardImpl::CleanupNode(ui64 nodeId, bool* done)
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),
-                "[%s] CleanupNode::DestroyNode error=%s",
+                "[%s] CleanupNode error=%s",
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
             wcg.Rollback();
