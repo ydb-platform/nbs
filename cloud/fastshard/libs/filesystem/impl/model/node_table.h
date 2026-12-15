@@ -36,10 +36,11 @@ struct TNodeTableSlot
     ui64 Size;
     ui32 Links;
     ui32 Flags;
+    ui64 AllocatedSize;
 };
 
-// The node is unlinked and has no handles, its page clusters are being
-// released from the tail, Size is the offset below which they may remain.
+// The node is unlinked and has no handles, its Size is 0 and its page
+// clusters are being released, see AllocatedSize.
 constexpr ui32 NodeFlagOrphan = 0;
 
 // Node flags are bit numbers in TNodeTableSlot::Flags.
