@@ -10,7 +10,6 @@
 #include <cloud/storage/core/libs/common/error.h>
 
 #include <util/generic/hash.h>
-#include <util/generic/hash_set.h>
 #include <util/generic/size_literals.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
@@ -206,14 +205,12 @@ private:
     ui64 MetadataSize = 0;
 
     //
-    // Pinned storage page clusters, see Pin. A pinned page cluster which
-    // gets deallocated stays in Quarantine until it's unpinned and is not
-    // allocated meanwhile. Both are kept in memory only: nothing is pinned
+    // Pinned storage page clusters, see Pin. A pinned page cluster is not
+    // allocated even if it's free. Kept in memory only: nothing is pinned
     // after a restart.
     //
 
     THashMap<ui64, ui32> PinCounts;
-    THashSet<ui64> Quarantine;
 
 public:
     /**

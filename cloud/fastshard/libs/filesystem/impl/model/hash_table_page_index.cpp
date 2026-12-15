@@ -257,7 +257,6 @@ ui64 TPageAllocator::Init(
 {
     MetadataSize = 0;
     PinCounts.clear();
-    Quarantine.clear();
 
     TDescriptionBuilder debuilder("PageAllocator");
 
@@ -310,14 +309,13 @@ NProto::TError TPageAllocator::Allocate(
     TWriteContext& writeContext)
 {
     //
-    // The bit of a quarantined page cluster is free in the bitmap, so the
-    // bitmap may return it. Such bits are kept set until the allocation
-    // completes, so that the bitmap returns other bits, and are reset
-    // afterwards.
+    // A pinned page cluster may be free in the bitmap, so the bitmap may
+    // return its bit. Such bits are kept set until the allocation completes,
+    // so that the bitmap returns other bits, and are reset afterwards.
     //
 
     TVector<ui64> allocatedBits;
-    TVector<ui64> quarantinedBits;
+    TVector<ui64> pinnedBits;
     NProto::TError error;
     while (allocatedBits.size() < pageClusterCount) {
         ui64 bit = 0;
@@ -329,27 +327,27 @@ NProto::TError TPageAllocator::Allocate(
             break;
         }
 
-        if (Quarantine.contains(bit + FirstStoragePageClusterId)) {
-            quarantinedBits.push_back(bit);
+        if (PinCounts.contains(bit + FirstStoragePageClusterId)) {
+            pinnedBits.push_back(bit);
         } else {
             allocatedBits.push_back(bit);
         }
     }
 
-    ResetBits(quarantinedBits, writeContext);
+    ResetBits(pinnedBits, writeContext);
 
     if (HasError(error)) {
         ResetBits(allocatedBits, writeContext);
 
         //
-        // The quarantined page clusters become free once their readers
+        // The pinned page clusters become available once their readers
         // complete, so the request can be retried.
         //
 
-        if (error.GetCode() == E_FS_OUT_OF_SPACE && !quarantinedBits.empty()) {
+        if (error.GetCode() == E_FS_OUT_OF_SPACE && !pinnedBits.empty()) {
             error = MakeError(E_REJECTED, TStringBuilder()
                 << "free page clusters are pinned by readers: "
-                << quarantinedBits.size());
+                << pinnedBits.size());
         }
 
         SILK_WARN(
@@ -411,10 +409,6 @@ NProto::TError TPageAllocator::Deallocate(
             "[%s] TPageAllocator.Deallocate storagePageCluster=%lu",
             lc.Describe().c_str(),
             storagePageClusterId);
-
-        if (PinCounts.contains(storagePageClusterId)) {
-            Quarantine.insert(storagePageClusterId);
-        }
     }
 
     return {};
@@ -434,7 +428,6 @@ void TPageAllocator::Unpin(ui64 storagePageClusterId)
 
     if (--it->second == 0) {
         PinCounts.erase(it);
-        Quarantine.erase(storagePageClusterId);
     }
 }
 
