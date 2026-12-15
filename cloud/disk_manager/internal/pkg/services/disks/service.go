@@ -993,6 +993,61 @@ func (s *service) MigrateDisk(
 	)
 }
 
+func (s *service) TransferVolumeViaLink(
+	ctx context.Context,
+	req *disk_manager.TransferVolumeViaLinkRequest,
+) (string, error) {
+
+	if req.GetSrcDiskId() == "" {
+		return "", common.NewInvalidArgumentError(
+			"source disk ID is required",
+		)
+	}
+
+	// Workers always lock for an admitted transfer, even after a config change.
+	if !s.config.GetPreventConcurrentDiskModifications() {
+		return "", common.NewInvalidArgumentError(
+			"volume-link transfers are disabled: " +
+				"PreventConcurrentDiskModifications must be enabled",
+		)
+	}
+
+	meta, err := s.resourceStorage.GetDiskMeta(ctx, req.GetSrcDiskId())
+	if err != nil {
+		return "", err
+	}
+
+	if meta == nil || meta.DeleteTaskID != "" {
+		return "", common.NewInvalidArgumentError(
+			"source disk %q does not exist or is being deleted",
+			req.GetSrcDiskId(),
+		)
+	}
+
+	if meta.CreateTaskID == "" || meta.ZoneID == "" {
+		return "", common.NewInvalidArgumentError(
+			"source disk %q is missing create task ID or "+
+				"current cell ID in DM metadata",
+			req.GetSrcDiskId(),
+		)
+	}
+
+	// Pin the source before queuing. The worker rechecks it under the lock.
+	return s.taskScheduler.ScheduleNonCancellableTask(
+		ctx,
+		TransferVolumeViaLinkTaskType,
+		"",
+		"",
+		&protos.TransferVolumeViaLinkRequest{
+			LogicalDiskId:              req.GetSrcDiskId(),
+			DstCellId:                  req.GetDstCellId(),
+			ZoneId:                     req.GetZoneId(),
+			ExpectedSourceCreateTaskId: meta.CreateTaskID,
+			ExpectedSourceCellId:       meta.ZoneID,
+		},
+	)
+}
+
 func (s *service) SendMigrationSignal(
 	ctx context.Context,
 	req *disk_manager.SendMigrationSignalRequest,

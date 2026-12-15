@@ -58,4 +58,7 @@ type CellSelector interface {
 	// If no cells config is set, returns []string{zoneID}.
 	// If zoneId is cell ID, returns []string{zoneID}.
 	ResolveCells(zoneID string) ([]string, error)
+
+	// Reports whether both physical cells belong to the same public zone.
+	CellsShareZone(sourceCellID string, targetCellID string) bool
 }

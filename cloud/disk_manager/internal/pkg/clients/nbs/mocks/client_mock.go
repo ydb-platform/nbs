@@ -458,6 +458,33 @@ func (c *ClientMock) GetVolumeLinkInfo(
 	return info, args.Error(1)
 }
 
+func (c *ClientMock) DescribePhysicalVolume(
+	ctx context.Context,
+	diskID string,
+) (nbs.PhysicalVolume, error) {
+
+	args := c.Called(ctx, diskID)
+	return args.Get(0).(nbs.PhysicalVolume), args.Error(1)
+}
+
+func (c *ClientMock) DeletePhysicalVolume(
+	ctx context.Context,
+	diskID string,
+) error {
+
+	return c.Called(ctx, diskID).Error(0)
+}
+
+func (c *ClientMock) RemoveVolumeTags(
+	ctx context.Context,
+	diskID string,
+	configVersion uint32,
+	tags []string,
+) error {
+
+	return c.Called(ctx, diskID, configVersion, tags).Error(0)
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func NewClientMock() *ClientMock {

@@ -4,6 +4,9 @@ import (
 	"context"
 
 	storage_protos "github.com/ydb-platform/nbs/cloud/blockstore/libs/storage/protos"
+	private_protos "github.com/ydb-platform/nbs/cloud/blockstore/private/api/protos"
+	"github.com/ydb-platform/nbs/cloud/blockstore/public/api/protos"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/types"
 	core_protos "github.com/ydb-platform/nbs/cloud/storage/core/protos"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/tracing"
@@ -30,10 +33,26 @@ const (
 	VolumeLinkStatusError                  VolumeLinkStatus = "LINK_STATUS_ERROR"
 )
 
+type PhysicalVolume struct {
+	MediaKind     core_protos.EStorageMediaKind
+	BlockSize     uint32
+	BlocksCount   uint64
+	Tags          map[string]string
+	ConfigVersion uint32
+}
+
 type VolumeLinkInfo struct {
 	Status       VolumeLinkStatus
 	LinkUUID     string
 	ErrorMessage string
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Unknown physical media kinds never match a supported DM disk kind.
+func (v PhysicalVolume) HasKind(kind types.DiskKind) bool {
+	actual, err := getDiskKind(v.MediaKind)
+	return err == nil && actual == kind
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -163,6 +182,81 @@ func (c *client) GetVolumeLinkInfo(
 		LinkUUID:     response.GetLinkUUID(),
 		ErrorMessage: response.GetErrorMessage(),
 	}, nil
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+func (c *client) DescribePhysicalVolume(
+	ctx context.Context,
+	diskID string,
+) (physical PhysicalVolume, err error) {
+
+	defer c.metrics.StatRequest("DescribePhysicalVolume")(&err)
+
+	volume, err := c.describeVolume(ctx, diskID, true /* exactDiskIDMatch */)
+	if err != nil {
+		return PhysicalVolume{}, err
+	}
+
+	return PhysicalVolume{
+		BlockSize:     volume.GetBlockSize(),
+		BlocksCount:   volume.GetBlocksCount(),
+		MediaKind:     volume.GetStorageMediaKind(),
+		Tags:          volume.GetTags(),
+		ConfigVersion: volume.GetConfigVersion(),
+	}, nil
+}
+
+func (c *client) DeletePhysicalVolume(
+	ctx context.Context,
+	diskID string,
+) (err error) {
+
+	defer c.metrics.StatRequest("DeletePhysicalVolume")(&err)
+
+	_, err = c.nbs.Impl.DestroyVolume(
+		c.withTimeoutHeader(ctx),
+		&protos.TDestroyVolumeRequest{
+			Headers: &protos.THeaders{ExactDiskIdMatch: true},
+			DiskId:  diskID,
+			Sync:    true,
+		},
+	)
+	return wrapError(err)
+}
+
+func (c *client) RemoveVolumeTags(
+	ctx context.Context,
+	diskID string,
+	configVersion uint32,
+	tags []string,
+) (err error) {
+
+	defer c.metrics.StatRequest("RemoveVolumeTags")(&err)
+
+	// NBS treats zero as "use the latest version", which would drop the
+	// precondition established by the caller's ownership check.
+	if configVersion == 0 {
+		return errors.NewNonRetriableErrorf("missing config version for %q", diskID)
+	}
+
+	err = c.executeAction(
+		ctx,
+		"ModifyTags",
+		&private_protos.TModifyTagsRequest{
+			DiskId:        diskID,
+			ConfigVersion: configVersion,
+			TagsToRemove:  tags,
+		},
+		&private_protos.TModifyTagsResponse{},
+		true, // exactDiskIDMatch
+	)
+	if isAbortedError(err) {
+		// The caller must read the new owner before retrying.
+		return errors.NewRetriableError(err)
+	}
+
+	return err
 }
 
 ////////////////////////////////////////////////////////////////////////////////

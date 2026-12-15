@@ -237,6 +237,29 @@ func (s *cellSelector) ResolveCells(zoneID string) ([]string, error) {
 	return s.resolveCells(zoneID)
 }
 
+func (s *cellSelector) CellsShareZone(sourceCellID, targetCellID string) bool {
+	if sourceCellID == "" || targetCellID == "" {
+		return false
+	}
+
+	if sourceCellID == targetCellID {
+		return true
+	}
+
+	// The main cell of a public zone can be addressed by the zone ID.
+	for zoneID := range s.config.GetCells() {
+		contains := func(cellID string) bool {
+			return cellID == zoneID || s.ZoneContainsCell(zoneID, cellID)
+		}
+
+		if contains(sourceCellID) && contains(targetCellID) {
+			return true
+		}
+	}
+
+	return false
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 func (s *cellSelector) getCells(zoneID string) []string {
