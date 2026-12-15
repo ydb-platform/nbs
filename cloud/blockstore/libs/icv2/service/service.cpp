@@ -145,7 +145,7 @@ struct TServiceState: public std::enable_shared_from_this<TServiceState>
                         "ICV2Data",
                         Config->GetIcV2Config().GetIncomingRequestThreads(),
                         Config->GetIcV2Config().GetWorkerSpinTimeout())
-                  : nullptr)
+                  : CreateThreadPool("ICV2Close", 1))
         , AcceptedConnections(counters->GetCounter("AcceptedConnections", true))
         , RejectedConnections(counters->GetCounter("RejectedConnections", true))
         , ListenerErrors(counters->GetCounter("ListenerErrors", true))
@@ -499,9 +499,7 @@ public:
         }
 
         State->Completions->Start();
-        if (State->DataExecutor) {
-            State->DataExecutor->Start();
-        }
+        State->DataExecutor->Start();
         State->Handshake->Start();
         State->Peers->Start();
         *State->Listening = 1;
@@ -564,9 +562,7 @@ public:
             closed.Wait();
         }
         State->DataTarget->Stop();
-        if (State->DataExecutor) {
-            State->DataExecutor->Stop();
-        }
+        State->DataExecutor->Stop();
         State->Completions->Stop();
         TGuard<TMutex> guard(State->Mutex);
         State->Phase = EServicePhase::Stopped;
@@ -661,6 +657,7 @@ TResultOrError<IServicePtr> NPrivate::CreateService(
         {
             .MaxInflightRequests = options.GetMaxIncomingInflightRequests(),
             .MaxInflightBytes = options.GetMaxIncomingInflightBytes(),
+            .SyncExecute = options.GetIncomingRequestThreads() == 0,
         });
     if (HasError(targetError)) {
         return targetError;

@@ -162,6 +162,7 @@ class TDataTarget final
 {
     const IBlockStorePtr Service;
     const ITaskQueuePtr Executor;
+    const bool SyncExecute;
     const std::shared_ptr<TRequestTracker> Tracker;
 
 public:
@@ -171,6 +172,7 @@ public:
         TDataConfig config)
         : Service(std::move(service))
         , Executor(std::move(executor))
+        , SyncExecute(config.SyncExecute)
         , Tracker(std::make_shared<TRequestTracker>(config))
     {}
 
@@ -252,7 +254,7 @@ private:
                     error);
             }
         };
-        if (!Executor) {
+        if (SyncExecute) {
             execute();
             return;
         }
@@ -290,33 +292,39 @@ private:
             auto future =
                 TMethod::Execute(op->Service.get(), op->Context, op->Request);
             future.Subscribe(
-                [op](const auto& future)
+                [op, executor = Executor](const auto& future)
                 {
-                    auto response = ExtractResponse(future);
-                    if (!op->Sglist.Empty()) {
-                        op->Sglist.Close();
+                    if (op->Sglist.Empty() || op->Sglist.TryClose()) {
+                        SendReply(*op, ExtractResponse(future));
+                        return;
                     }
-                    auto& info =
-                        *response.MutableHeaders()->MutableThrottler();
-                    info.SetDelay(
-                        op->Context->Time(EProcessingStage::Postponed)
-                            .MicroSeconds());
-                    info.SetShapingDelay(
-                        op->Context->Time(EProcessingStage::Shaping)
-                            .MicroSeconds());
-                    auto event = std::make_unique<
-                        typename TOperation::TResponseEvent>();
-                    PrepareStorageResponse(
-                        *event,
-                        response,
-                        op->Payload);
-                    op->Incoming->Reply(std::move(event));
+
+                    // The thread completing the future may still hold a guard.
+                    executor->ExecuteSimple(
+                        [op, future]
+                        {
+                            op->Sglist.Close();
+                            SendReply(*op, ExtractResponse(future));
+                        });
                 });
         } catch (...) {
             ReplyError<typename TOperation::TResponseEvent>(
                 *op->Incoming,
                 MakeError(E_FAIL, CurrentExceptionMessage()));
         }
+    }
+
+    template <typename TOperation, typename TResponse>
+    static void SendReply(TOperation& op, TResponse response)
+    {
+        auto& info = *response.MutableHeaders()->MutableThrottler();
+        info.SetDelay(
+            op.Context->Time(EProcessingStage::Postponed).MicroSeconds());
+        info.SetShapingDelay(
+            op.Context->Time(EProcessingStage::Shaping).MicroSeconds());
+        auto event = std::make_unique<typename TOperation::TResponseEvent>();
+        PrepareStorageResponse(*event, response, op.Payload);
+        op.Incoming->Reply(std::move(event));
     }
 };
 
@@ -331,7 +339,7 @@ TResultOrError<IDataTargetPtr> CreateDataTarget(
     ITaskQueuePtr executor,
     TDataConfig config)
 {
-    if (!service || !config.IsValid()) {
+    if (!service || !executor || !config.IsValid()) {
         return MakeError(E_ARGUMENT, "invalid IC V2 data target configuration");
     }
     return IDataTargetPtr(

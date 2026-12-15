@@ -340,6 +340,7 @@ struct TPairConfig
     ui32 MaxIncomingConnections = 128;
     ui32 FirstMaxOutgoingConnections = 128;
     bool FirstHasNoDataWorkers = false;
+    bool SecondHasNoDataWorkers = false;
 };
 
 void StartPair(TFixture& first, TFixture& second, TPairConfig config = {})
@@ -366,6 +367,10 @@ void StartPair(TFixture& first, TFixture& second, TPairConfig config = {})
     auto secondConfig = MakeConfig(config.SecondChecksums);
     secondConfig.MutableIcV2()->SetPort(secondPort);
     secondConfig.MutableIcV2()->SetEnableXdc(config.SecondXdc);
+    if (config.SecondHasNoDataWorkers) {
+        secondConfig.MutableIcV2()->SetOutgoingCompletionThreads(0);
+        secondConfig.MutableIcV2()->SetIncomingRequestThreads(0);
+    }
     secondConfig.MutableIcV2()->SetMaxIncomingConnections(
         config.MaxIncomingConnections);
     auto& secondPeer = *secondConfig.MutableCells(0);
@@ -423,7 +428,12 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         if (!HasIoUring(ut_context)) {
             return;
         }
-        for (bool firstXdc: {false, true}) {
+        for (const auto [firstXdc, noDataWorkers]:
+             {std::pair{false, false},
+              std::pair{true, false},
+              std::pair{false, true},
+              std::pair{true, true}})
+        {
             for (bool secondXdc: {false, true}) {
                 TFixture first;
                 TFixture second;
@@ -435,7 +445,7 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
                         .FirstXdc = firstXdc,
                         .SecondXdc = secondXdc,
                         .MaxIncomingConnections = 1,
-                        .FirstHasNoDataWorkers = true,
+                        .FirstHasNoDataWorkers = noDataWorkers,
                     });
                 TVector<IBlockStorePtr> endpoints;
                 for (const auto& [service, peer]:
@@ -501,7 +511,12 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         if (!HasIoUring(ut_context)) {
             return;
         }
-        for (bool checksums: {false, true}) {
+        for (const auto [checksums, noDataWorkers]:
+             {std::pair{false, false},
+              std::pair{true, false},
+              std::pair{false, true},
+              std::pair{true, true}})
+        {
             TMutex storedMutex;
             TString stored(8192, 'x');
             TFixture first;
@@ -538,7 +553,12 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
             StartPair(
                 first,
                 second,
-                {.FirstChecksums = checksums, .SecondChecksums = checksums});
+                {
+                    .FirstChecksums = checksums,
+                    .SecondChecksums = checksums,
+                    .FirstHasNoDataWorkers = noDataWorkers,
+                    .SecondHasNoDataWorkers = noDataWorkers,
+                });
             IDataEndpointFactoryPtr factory = first.Service;
             auto handler = std::make_shared<TDataConnectionHandler>();
             auto [endpoint, error] =
@@ -719,6 +739,62 @@ Y_UNIT_TEST_SUITE(TIcV2ServiceTest)
         const auto next =
             first.Service->CreateDataEndpoint("cell-2", "127.0.0.1", {});
         UNIT_ASSERT_C(!HasError(next.GetError()), FormatError(next.GetError()));
+    }
+
+    Y_UNIT_TEST(DeliversTimeoutInlineWithoutCompletionWorkers)
+    {
+        if (!HasIoUring(ut_context)) {
+            return;
+        }
+
+        TFixture first;
+        TFixture second;
+        auto entered = NThreading::NewPromise<void>();
+        auto completed = NThreading::NewPromise<NProto::TZeroBlocksResponse>();
+        Y_DEFER
+        {
+            completed.TrySetValue(NProto::TZeroBlocksResponse{});
+        };
+        second.DataService->ZeroBlocksHandler =
+            [entered, completed](auto) mutable
+            {
+                entered.SetValue();
+                return completed.GetFuture();
+            };
+        StartPair(first, second, {.FirstHasNoDataWorkers = true});
+
+        auto handler = std::make_shared<TDataConnectionHandler>();
+        auto [endpoint, error] =
+            first.Service->CreateDataEndpoint("cell-2", "127.0.0.1", handler);
+        UNIT_ASSERT_C(!HasError(error), FormatError(error));
+        UNIT_ASSERT(handler->Connected.GetFuture().Wait(TDuration::Seconds(5)));
+
+        const auto timeout = TDuration::Seconds(1);
+        auto zero = std::make_shared<NProto::TZeroBlocksRequest>();
+        zero->SetDiskId("disk");
+        zero->SetBlocksCount(1);
+        zero->MutableHeaders()->SetRequestTimeout(timeout.MilliSeconds());
+        auto response = endpoint->ZeroBlocks(MakeIntrusive<TCallContext>(), zero);
+        UNIT_ASSERT(entered.GetFuture().Wait(TDuration::Seconds(5)));
+
+        auto completionThread = NThreading::NewPromise<std::thread::id>();
+        response.Subscribe(
+            [completionThread](const auto&) mutable
+            {
+                completionThread.SetValue(std::this_thread::get_id());
+            });
+        UNIT_ASSERT(!response.HasValue());
+        first.Timer->AdvanceTime(timeout);
+        first.Scheduler->AdvanceTime(timeout);
+        first.Scheduler->RunAllScheduledTasksUntilNow();
+
+        UNIT_ASSERT(response.HasValue());
+        UNIT_ASSERT_VALUES_EQUAL(
+            E_TIMEOUT,
+            response.GetValue().GetError().GetCode());
+        UNIT_ASSERT(completionThread.GetFuture().HasValue());
+        UNIT_ASSERT(
+            completionThread.GetFuture().GetValue() == std::this_thread::get_id());
     }
 
     Y_UNIT_TEST(StopWaitsForAdmittedStorageOperation)

@@ -84,7 +84,8 @@ struct IRequestChannel
         std::unique_ptr<NActors::IEventBase> event,
         TDuration timeout) = 0;
 
-    // Closes the connection and fails pending requests without waiting.
+    // Initiates connection closure and fails pending requests. May invoke
+    // their callbacks before returning if completions run inline.
     // Safe in callbacks. Callbacks must not throw, await WhenClosed(), or
     // stop or destroy the completion executor.
     virtual void Close() = 0;
@@ -100,7 +101,10 @@ using IRequestChannelPtr = std::shared_ptr<IRequestChannel>;
 
 // Pass sockets after handshake; call Activate() when the handler is ready.
 // Use the same clock for timer and scheduler. Keep scheduler and completions
-// alive and running until WhenClosed(). Completions must not run tasks inline.
+// alive and running until WhenClosed() is ready. With an inline completion
+// executor, pending request callbacks can run on a transport thread, on the
+// scheduler thread, or in the caller of Request() or Close(). These callbacks
+// must return promptly and must not wait for another channel result.
 TResultOrError<IRequestChannelPtr> CreateRequestChannel(
     const ITransportPtr& transport,
     TSocketPtr socket,

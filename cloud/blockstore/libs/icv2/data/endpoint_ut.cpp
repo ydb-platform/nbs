@@ -397,16 +397,13 @@ struct TFixture
 
     explicit TFixture(
         TDataConfig endpointConfig = {},
-        TDataConfig targetConfig = {},
-        bool inlineRequests = false)
+        TDataConfig targetConfig = {})
     {
         Endpoint = CreateDataEndpoint(
             std::make_shared<TTestDataRequestSender>(Channel),
             endpointConfig);
-        auto [target, targetError] = CreateDataTarget(
-            Service,
-            inlineRequests ? nullptr : Executor,
-            targetConfig);
+        auto [target, targetError] =
+            CreateDataTarget(Service, Executor, targetConfig);
         UNIT_ASSERT_C(!HasError(targetError), FormatError(targetError));
         Target = std::move(target);
         Service->ReadBlocksLocalHandler = [&](const auto& request)
@@ -648,7 +645,7 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
     Y_UNIT_TEST(RepliesInlineWithAndWithoutRequestQueue)
     {
         for (bool inlineRequest: {false, true}) {
-            TFixture f({}, {}, inlineRequest);
+            TFixture f({}, {.SyncExecute = inlineRequest});
             f.DelayWrite();
             TString data(2 * BlockSize, 'w');
             auto write = f.Endpoint->WriteBlocksLocal(
@@ -665,6 +662,30 @@ Y_UNIT_TEST_SUITE(TIcV2DataEndpointTest)
             f.WriteCompletion.SetValue(NProto::TWriteBlocksLocalResponse{});
             UNIT_ASSERT(write.HasValue());
             UNIT_ASSERT(!HasError(Wait(write)));
+        }
+    }
+
+    Y_UNIT_TEST(DefersStorageErrorUntilWriteGuardIsReleased)
+    {
+        for (bool inlineRequest: {false, true}) {
+            TFixture f({}, {.SyncExecute = inlineRequest});
+            f.DelayWrite();
+            TString data(2 * BlockSize, 'w');
+            auto write = f.Endpoint->WriteBlocksLocal(
+                MakeIntrusive<TCallContext>(),
+                MakeWrite(data));
+            f.Run(0);
+            {
+                auto guard = f.DelayedWrite->Sglist.Acquire();
+                UNIT_ASSERT(guard);
+                f.WriteCompletion.SetValue(TErrorResponse(E_IO, "write failed"));
+                UNIT_ASSERT(!write.HasValue());
+                UNIT_ASSERT_VALUES_EQUAL('w', guard.Get().front().Data()[0]);
+            }
+
+            f.Executor->Run();
+            UNIT_ASSERT_VALUES_EQUAL(E_IO, Wait(write).GetError().GetCode());
+            UNIT_ASSERT(!f.DelayedWrite->Sglist.Acquire());
         }
     }
 
