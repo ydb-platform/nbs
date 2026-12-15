@@ -267,6 +267,68 @@ func TestStorageYDBListAllBaseDiskStatesInZone(t *testing.T) {
 	})
 }
 
+func TestStorageYDBGetBaseDiskStates(t *testing.T) {
+	ctx := newContext()
+	db, err := newYDB(ctx)
+	require.NoError(t, err)
+	defer db.Close(ctx)
+
+	storage := newStorage(t, ctx, db)
+
+	epoch := time.Unix(0, 0).UTC()
+	deletedAt := time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)
+	disks := []baseDisk{
+		{id: "ready", zoneID: "zone-a", status: baseDiskStatusReady, createTaskID: "create-ready", deletedAt: epoch},
+		{id: "deleted", zoneID: "zone-b", status: baseDiskStatusDeleted, createTaskID: "create-deleted", deletedAt: deletedAt},
+		{id: "not-requested", zoneID: "zone-a", status: baseDiskStatusReady, deletedAt: epoch},
+	}
+	var values []persistence.Value
+	for _, disk := range disks {
+		values = append(values, disk.structValue())
+	}
+
+	res, err := db.ExecuteRW(ctx, fmt.Sprintf(`
+		--!syntax_v1
+		pragma TablePathPrefix = "%v";
+		declare $base_disks as List<%v>;
+
+		upsert into base_disks
+		select * from AS_TABLE($base_disks)
+	`, storage.(*storageYDB).tablesPath, baseDiskStructTypeString()),
+		persistence.ValueParam("$base_disks", persistence.ListValue(values...)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, res.Close())
+
+	t.Run("requested IDs across cells and statuses", func(t *testing.T) {
+		states, err := storage.GetBaseDiskStates(ctx, []string{"ready", "deleted", "missing"})
+		require.NoError(t, err)
+		for i := range states {
+			states[i].DeletedAt = states[i].DeletedAt.UTC()
+		}
+
+		require.ElementsMatch(t, []BaseDiskState{
+			{ID: "ready", ZoneID: "zone-a", Status: "ready", CreateTaskID: "create-ready", DeletedAt: epoch},
+			{ID: "deleted", ZoneID: "zone-b", Status: "deleted", CreateTaskID: "create-deleted", DeletedAt: deletedAt},
+		}, states)
+	})
+
+	t.Run("missing IDs", func(t *testing.T) {
+		states, err := storage.GetBaseDiskStates(ctx, []string{"missing"})
+		require.NoError(t, err)
+		require.Empty(t, states)
+	})
+
+	t.Run("cancelled read", func(t *testing.T) {
+		cancelledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+
+		states, err := storage.GetBaseDiskStates(cancelledCtx, []string{"ready", "deleted"})
+		require.Error(t, err)
+		require.Nil(t, states)
+	})
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 // Reproduce the persisted idle candidate becoming busy before retirement in

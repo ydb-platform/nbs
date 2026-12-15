@@ -452,6 +452,42 @@ func (s *storageYDB) ListAllBaseDiskStatesInZone(
 	return baseDisks, nil
 }
 
+func (s *storageYDB) GetBaseDiskStates(
+	ctx context.Context,
+	ids []string,
+) ([]BaseDiskState, error) {
+
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	var disks []baseDisk
+	err := s.db.Execute(
+		ctx,
+		func(ctx context.Context, session *persistence.Session) error {
+			var err error
+			disks, err = s.findBaseDisks(ctx, session, ids)
+			return err
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	states := make([]BaseDiskState, 0, len(disks))
+	for _, disk := range disks {
+		states = append(states, BaseDiskState{
+			ID:           disk.id,
+			ZoneID:       disk.zoneID,
+			Status:       baseDiskStatusToString(disk.status),
+			CreateTaskID: disk.createTaskID,
+			DeletedAt:    disk.deletedAt,
+		})
+	}
+
+	return states, nil
+}
+
 func (s *storageYDB) LockPool(
 	ctx context.Context,
 	imageID string,

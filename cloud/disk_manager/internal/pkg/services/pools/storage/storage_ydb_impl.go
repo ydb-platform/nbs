@@ -59,6 +59,9 @@ func (s *storageYDB) findBaseDisks(
 	if err != nil {
 		return nil, err
 	}
+	if err = res.Err(); err != nil {
+		return nil, errors.NewRetriableError(err)
+	}
 
 	return baseDisks, nil
 }

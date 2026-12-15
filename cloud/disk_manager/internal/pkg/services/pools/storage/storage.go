@@ -191,6 +191,12 @@ type Storage interface {
 		zoneID string,
 	) ([]BaseDiskState, error)
 
+	// Returns persisted states for the requested IDs, including deleted disks.
+	GetBaseDiskStates(
+		ctx context.Context,
+		ids []string,
+	) ([]BaseDiskState, error)
+
 	// Locks pool deletion.
 	LockPool(
 		ctx context.Context,

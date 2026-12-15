@@ -242,6 +242,15 @@ func (s *StorageMock) ListAllBaseDiskStatesInZone(
 	return args.Get(0).([]storage.BaseDiskState), args.Error(1)
 }
 
+func (s *StorageMock) GetBaseDiskStates(
+	ctx context.Context,
+	ids []string,
+) ([]storage.BaseDiskState, error) {
+
+	args := s.Called(ctx, ids)
+	return args.Get(0).([]storage.BaseDiskState), args.Error(1)
+}
+
 func (s *StorageMock) LockPool(
 	ctx context.Context,
 	imageID string,
