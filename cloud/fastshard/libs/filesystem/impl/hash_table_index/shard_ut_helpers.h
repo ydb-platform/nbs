@@ -8,6 +8,8 @@
 #include <util/generic/buffer.h>
 #include <util/generic/vector.h>
 
+#include <atomic>
+
 namespace NCloud::NFastShard {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -51,6 +53,8 @@ struct TInMemoryStorageGroup: IStorageGroup
     TVector<TBuffer> Pages;
     TInjectedError ReadError;
     TInjectedError WriteError;
+    // Once the given number of writes succeeds, the rest are rejected.
+    std::atomic<ui64> WritesBeforeRejection = Max<ui64>();
     ui64 LastLsn = 0;
     TVector<TLsnLink> WriteLinks;
 

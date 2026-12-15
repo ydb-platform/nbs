@@ -331,6 +331,40 @@ public:
         return {};
     }
 
+    // Visits the committed values of all the slots.
+    [[nodiscard]] NProto::TError Scan(
+        const std::function<void(const TValue&)>& visit) const
+    {
+        TSlotIterator it(
+            *PageStore,
+            0 /* lsn */,
+            FirstPageNo,
+            SlotSize,
+            SlotCount,
+            SlotsPerPage,
+            0 /* slotNo */);
+
+        auto error = it.Init();
+        if (HasError(error)) {
+            return error;
+        }
+
+        for (ui64 i = 0; i < SlotCount; ++i) {
+            if (i) {
+                error = it.ToNextSlot();
+                if (HasError(error)) {
+                    return error;
+                }
+            }
+
+            if (!IsEmpty(it.GetRaw()) && MakeKey(it.Get()) != TombstoneKey) {
+                visit(it.Get());
+            }
+        }
+
+        return {};
+    }
+
 private:
     [[nodiscard]] NProto::TError WritePage(
         ui64 lsn,

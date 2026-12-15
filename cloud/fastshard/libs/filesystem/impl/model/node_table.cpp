@@ -127,7 +127,7 @@ NProto::TError TNodeTable::UpdateNodeOnWrite(
 {
     TNodeTableSlot slot{};
     ui64 slotNo = 0;
-    auto error = Slots->GetForUpdate(writeContext.Lsn, nodeId, &slot, &slotNo);
+    auto error = FindForUpdate(nodeId, writeContext, &slot, &slotNo);
     if (HasError(error)) {
         return error;
     }
@@ -167,7 +167,7 @@ NProto::TError TNodeTable::UpdateNode(
 {
     TNodeTableSlot slot{};
     ui64 slotNo = 0;
-    auto error = Slots->GetForUpdate(writeContext.Lsn, nodeId, &slot, &slotNo);
+    auto error = FindForUpdate(nodeId, writeContext, &slot, &slotNo);
     if (HasError(error)) {
         return error;
     }
@@ -234,13 +234,59 @@ NProto::TError TNodeTable::DeleteNode(
         ->Delete(writeContext.Lsn, nodeId, slot, writeContext.PageGroups);
 }
 
+NProto::TError TNodeTable::GetNodeForDestroy(
+    ui64 nodeId,
+    TWriteContext& writeContext,
+    TNodeTableSlot* slot,
+    ui64* slotNo) const
+{
+    return Slots->GetForUpdate(writeContext.Lsn, nodeId, slot, slotNo);
+}
+
+NProto::TError TNodeTable::CollectOrphans(TVector<ui64>* nodeIds) const
+{
+    return Slots->Scan(
+        [&] (const TNodeTableSlot& slot) {
+            if (HasNodeFlag(slot.Flags, NodeFlagOrphan)) {
+                nodeIds->push_back(slot.Id);
+            }
+        });
+}
+
+NProto::TError TNodeTable::FindForLookup(
+    ui64 nodeId,
+    TNodeTableSlot* slot,
+    ui64* slotNo) const
+{
+    auto error = Slots->GetForLookup(nodeId, slot, slotNo);
+    if (!HasError(error) && HasNodeFlag(slot->Flags, NodeFlagOrphan)) {
+        return MakeError(E_FS_NOENT);
+    }
+
+    return error;
+}
+
+NProto::TError TNodeTable::FindForUpdate(
+    ui64 nodeId,
+    TWriteContext& writeContext,
+    TNodeTableSlot* slot,
+    ui64* slotNo) const
+{
+    auto error = Slots->GetForUpdate(writeContext.Lsn, nodeId, slot, slotNo);
+    if (!HasError(error) && HasNodeFlag(slot->Flags, NodeFlagOrphan)) {
+        return MakeError(E_FS_NOENT);
+    }
+
+    return error;
+}
+
 NProto::TError TNodeTable::GetNodeForLookup(
     ui64 nodeId,
     NFileStore::NProto::TNodeAttr* attr) const
 {
     TNodeTableSlot slot{};
     ui64 slotNo = 0;
-    auto error = Slots->GetForLookup(nodeId, &slot, &slotNo);
+    auto error = FindForLookup(nodeId, &slot, &slotNo);
     if (HasError(error)) {
         return error;
     }
@@ -256,7 +302,7 @@ NProto::TError TNodeTable::GetNodeForUpdate(
 {
     TNodeTableSlot slot{};
     ui64 slotNo = 0;
-    auto error = Slots->GetForUpdate(writeContext.Lsn, nodeId, &slot, &slotNo);
+    auto error = FindForUpdate(nodeId, writeContext, &slot, &slotNo);
     if (HasError(error)) {
         return error;
     }
@@ -272,7 +318,7 @@ NProto::TError TNodeTable::GetNodeForUpdate(
     ui64* slotNo,
     NFileStore::NProto::TNodeAttr* attr) const
 {
-    auto error = Slots->GetForUpdate(writeContext.Lsn, nodeId, slot, slotNo);
+    auto error = FindForUpdate(nodeId, writeContext, slot, slotNo);
     if (HasError(error)) {
         return error;
     }

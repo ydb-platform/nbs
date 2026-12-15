@@ -49,7 +49,32 @@ NProto::TError THashTableIndexShardImpl::CleanupStep(bool* idle)
         return {};
     }
 
-    return MakeError(E_NOT_IMPLEMENTED, "CleanupStep not implemented");
+    ui64 nodeId = 0;
+
+    {
+        std::lock_guard g(OrphanMutex);
+        if (OrphanNodeIds.empty()) {
+            *idle = true;
+            return {};
+        }
+
+        nodeId = OrphanNodeIds.front();
+    }
+
+    bool done = false;
+    auto error = CleanupOrphan(nodeId, &done);
+    if (HasError(error)) {
+        return error;
+    }
+
+    if (done) {
+        {
+            std::lock_guard g(OrphanMutex);
+            OrphanNodeIds.pop_front();
+        }
+    }
+
+    return {};
 }
 
 }   // namespace NCloud::NFastShard
