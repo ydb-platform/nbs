@@ -26,10 +26,6 @@ message TransferFromDiskToDiskRequest {
     // An optimization that limits how much data is enumerated, and therefore
     // the number of |GetChangedBlocks| calls, before the task persists its
     // progress.
-    //
-    // Should not be added to the requests of the tasks that already exist in
-    // the previous release: the request of a child task should stay byte for
-    // byte the same while hosts of different versions execute its parent.
     uint64 MaxSizeBytes = 8;
 }
 
