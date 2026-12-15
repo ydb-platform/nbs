@@ -449,6 +449,8 @@ Y_UNIT_TEST_SUITE(TRdmaTabletEndpointTest)
         UNIT_ASSERT_VALUES_EQUAL(2, env.RequestHandler->Calls);
         UNIT_ASSERT_VALUES_EQUAL("request-body", env.RequestHandler->Body);
         UNIT_ASSERT_VALUES_EQUAL("", env.RequestHandler->Payload);
+
+        env.RequestHandler->Response.SetValue(TTabletTransportResponse());
     }
 
     Y_UNIT_TEST(ShouldRejectPayloadThatDoesNotFitRequest)
