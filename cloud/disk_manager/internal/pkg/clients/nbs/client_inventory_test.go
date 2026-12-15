@@ -150,8 +150,9 @@ func TestClientDescribeErrors(t *testing.T) {
 }
 
 const (
-	testVolumeIDLength        = 128
-	sdkDefaultMaxResponseSize = 8 * 1024 * 1024
+	testVolumeIDLength                 = 128
+	sdkDefaultMaxResponseSize          = 8 * 1024 * 1024
+	expectedListVolumesMaxResponseSize = 64 * 1024 * 1024
 )
 
 func listVolumesTestResponse(volumeCount int) *protos.TListVolumesResponse {
@@ -166,12 +167,15 @@ func listVolumesTestResponse(volumeCount int) *protos.TListVolumesResponse {
 }
 
 func TestTestingClientListLargeResponse(t *testing.T) {
-	const volumeCountForLargeResponse = 70_000
-
 	ctx, c, service := newInventoryTestClient(t)
+
+	singleVolumeResponseSize := proto.Size(listVolumesTestResponse(1))
+	volumeCountForLargeResponse := expectedListVolumesMaxResponseSize / singleVolumeResponseSize
 	response := listVolumesTestResponse(volumeCountForLargeResponse)
-	require.Greater(t, proto.Size(response), sdkDefaultMaxResponseSize)
-	require.Less(t, proto.Size(response), listVolumesMaxResponseSize)
+	responseSize := proto.Size(response)
+	require.Greater(t, responseSize, sdkDefaultMaxResponseSize)
+	require.Greater(t, responseSize, expectedListVolumesMaxResponseSize-singleVolumeResponseSize)
+	require.LessOrEqual(t, responseSize, expectedListVolumesMaxResponseSize)
 	service.On("ListVolumes", mock.Anything, mock.Anything).
 		Return(response, nil).Once()
 
@@ -205,7 +209,7 @@ func TestListVolumesResponseSizeLimit(t *testing.T) {
 		const volumeCountForOversizedResponse = 520_000
 
 		response := listVolumesTestResponse(volumeCountForOversizedResponse)
-		require.Greater(t, proto.Size(response), listVolumesMaxResponseSize)
+		require.Greater(t, proto.Size(response), expectedListVolumesMaxResponseSize)
 		service.On("ListVolumes", mock.Anything, mock.Anything).
 			Return(response, nil).Once()
 
