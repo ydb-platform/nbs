@@ -46,6 +46,94 @@ func (t *exportSnapshotTask) Load(request, state []byte) error {
 	return proto.Unmarshal(state, t.state)
 }
 
+// Checks the snapshot and builds the request of the dataplane task.
+func (t *exportSnapshotTask) newDataplaneRequest(
+	ctx context.Context,
+) (*dataplane_protos.ExportSnapshotRequest, error) {
+
+	// The scheduler persists x-task-id and restores it in the runner.
+	// It identifies the Compute task, not this one.
+	computeTaskID := headers.GetTaskID(ctx)
+	if computeTaskID == "" {
+		return nil, errors.NewNonRetriableErrorf(
+			"Compute export task ID is missing from x-task-id",
+		)
+	}
+
+	meta, err := t.storage.GetSnapshotMeta(ctx, t.request.SnapshotId)
+	if err != nil {
+		return nil, err
+	}
+
+	if meta == nil || !meta.Ready {
+		return nil, services_common.NewPublicNotReadyForExportError(
+			"snapshot",
+			t.request.SnapshotId,
+			meta != nil,
+		)
+	}
+
+	if meta.FolderID != t.request.FolderId {
+		return nil, errors.NewNonRetriableErrorf(
+			"snapshot folder does not match export request",
+		)
+	}
+
+	if common.Find(t.config.GetForbiddenFolderIds(), meta.FolderID) {
+		return nil, errors.NewNonRetriableErrorf(
+			"snapshot export is forbidden for folder %v",
+			meta.FolderID,
+		)
+	}
+
+	var diskID string
+	if meta.Disk != nil {
+		diskID = meta.Disk.DiskId
+	}
+
+	blockSize := meta.BlockSize
+	if blockSize == 0 && diskID != "" {
+		// Older snapshots lack block_size. The disk row remains available
+		// after disk deletion until resource metadata is cleaned up.
+		disk, err := t.storage.GetDiskMeta(ctx, diskID)
+		if err != nil {
+			return nil, err
+		}
+
+		if disk != nil {
+			blockSize = disk.BlockSize
+		}
+	}
+
+	return &dataplane_protos.ExportSnapshotRequest{
+		SnapshotId:       t.request.SnapshotId,
+		ComputeTaskId:    computeTaskID,
+		FolderId:         meta.FolderID,
+		BlockSize:        blockSize,
+		SkipSnapshotLock: t.state.HoldResource,
+		Destination:      t.request.Dst,
+		DecryptionInfo:   t.request.DecryptionInfo,
+	}, nil
+}
+
+// Returns the dataplane task scheduled first with the saved request: the
+// idempotency key is the same for every call.
+func (t *exportSnapshotTask) scheduleDataplaneTask(
+	ctx context.Context,
+	execCtx tasks.ExecutionContext,
+) (string, error) {
+
+	return t.scheduler.ScheduleTask(
+		headers.SetIncomingIdempotencyKey(
+			ctx,
+			execCtx.GetTaskID()+"_export",
+		),
+		"dataplane.ExportSnapshotToS3",
+		"",
+		t.state.DataplaneRequest,
+	)
+}
+
 func (t *exportSnapshotTask) Run(
 	ctx context.Context,
 	execCtx tasks.ExecutionContext,
@@ -56,77 +144,21 @@ func (t *exportSnapshotTask) Run(
 	}
 
 	if t.state.DataplaneTaskId == "" {
-		// The scheduler persists x-task-id and restores it in the runner.
-		// It identifies the Compute task; execCtx.GetTaskID is our task.
-		computeTaskID := headers.GetTaskID(ctx)
-		if computeTaskID == "" {
-			return errors.NewNonRetriableErrorf(
-				"Compute export task ID is missing from x-task-id",
-			)
-		}
-
-		meta, err := t.storage.GetSnapshotMeta(ctx, t.request.SnapshotId)
-		if err != nil {
-			return err
-		}
-
-		if meta == nil || !meta.Ready {
-			return services_common.NewPublicNotReadyForExportError(
-				"snapshot",
-				t.request.SnapshotId,
-				meta != nil,
-			)
-		}
-
-		if meta.FolderID != t.request.FolderId {
-			return errors.NewNonRetriableErrorf(
-				"snapshot folder does not match export request",
-			)
-		}
-
-		if common.Find(t.config.GetForbiddenFolderIds(), meta.FolderID) {
-			return errors.NewNonRetriableErrorf(
-				"snapshot export is forbidden for folder %v",
-				meta.FolderID,
-			)
-		}
-
-		var diskID string
-		if meta.Disk != nil {
-			diskID = meta.Disk.DiskId
-		}
-
-		blockSize := meta.BlockSize
-		if blockSize == 0 && diskID != "" {
-			// Older snapshots lack block_size. The disk row remains available
-			// after disk deletion until resource metadata is cleaned up.
-			disk, err := t.storage.GetDiskMeta(ctx, diskID)
+		if t.state.DataplaneRequest == nil {
+			request, err := t.newDataplaneRequest(ctx)
 			if err != nil {
 				return err
 			}
 
-			if disk != nil {
-				blockSize = disk.BlockSize
+			// Saved before the dataplane task is scheduled: Cancel looks for
+			// the task by this request.
+			t.state.DataplaneRequest = request
+			if err := execCtx.SaveState(ctx); err != nil {
+				return err
 			}
 		}
 
-		taskID, err := t.scheduler.ScheduleTask(
-			headers.SetIncomingIdempotencyKey(
-				ctx,
-				execCtx.GetTaskID()+"_export",
-			),
-			"dataplane.ExportSnapshotToS3",
-			"",
-			&dataplane_protos.ExportSnapshotRequest{
-				SnapshotId:       t.request.SnapshotId,
-				ComputeTaskId:    computeTaskID,
-				FolderId:         meta.FolderID,
-				BlockSize:        blockSize,
-				SkipSnapshotLock: t.state.HoldResource,
-				Destination:      t.request.Dst,
-				DecryptionInfo:   t.request.DecryptionInfo,
-			},
-		)
+		taskID, err := t.scheduleDataplaneTask(ctx, execCtx)
 		if err != nil {
 			return err
 		}
@@ -158,16 +190,31 @@ func (t *exportSnapshotTask) Cancel(
 	execCtx tasks.ExecutionContext,
 ) error {
 
-	if t.state.DataplaneTaskId == "" {
-		return nil
+	taskID := t.state.DataplaneTaskId
+	if taskID == "" {
+		if t.state.DataplaneRequest == nil {
+			// Run schedules the dataplane task only after it saves the request,
+			// and the save of an earlier run fails once the cancellation has
+			// started.
+			return nil
+		}
+
+		// The dataplane task may be scheduled without its ID saved. Scheduling
+		// it again finds it, or creates it to be cancelled at once: an earlier
+		// run that schedules it later gets the same task.
+		var err error
+		taskID, err = t.scheduleDataplaneTask(ctx, execCtx)
+		if err != nil {
+			return err
+		}
 	}
 
-	_, err := t.scheduler.CancelTask(ctx, t.state.DataplaneTaskId)
+	_, err := t.scheduler.CancelTask(ctx, taskID)
 	if err != nil {
 		return err
 	}
 
-	return t.scheduler.WaitTaskEnded(ctx, t.state.DataplaneTaskId)
+	return t.scheduler.WaitTaskEnded(ctx, taskID)
 }
 
 func (t *exportSnapshotTask) GetMetadata(

@@ -20,8 +20,9 @@ func (c *exclusiveAccessCalls) add(call string) {
 	*c = append(*c, call)
 }
 
-// Runs a preparation as the task storage does, with a nil transaction. Like
-// executionContext, it ignores a finish after a successful one.
+// Runs a preparation as the task storage does, with a nil transaction.
+// SaveStateWithPreparation wraps the error of the preparation as the YDB client
+// does. Like executionContext, it ignores a finish after a successful one.
 type preparingExecutionContext struct {
 	*executionContextMock
 	calls    *exclusiveAccessCalls
@@ -34,7 +35,12 @@ func (c *preparingExecutionContext) SaveStateWithPreparation(
 ) error {
 
 	c.calls.add("save")
-	return preparation(ctx, nil)
+	err := preparation(ctx, nil)
+	if err != nil {
+		return errors.NewRetriableError(err)
+	}
+
+	return nil
 }
 
 func (c *preparingExecutionContext) finish(
@@ -222,6 +228,19 @@ func TestExclusiveAccessTaskDoesNotRunWithoutResource(t *testing.T) {
 	// The mock fails the test if the inner task runs.
 	err := f.wrapped.Run(f.ctx, f.execCtx)
 	require.True(t, errors.Is(err, errors.NewInterruptExecutionError()))
+	require.Equal(t, exclusiveAccessCalls{"save", "lock task"}, *f.calls)
+	f.task.AssertExpectations(t)
+}
+
+// The task fails with the error of Lock itself, so that its message reaches
+// the client.
+func TestExclusiveAccessTaskReturnsNonRetriableErrorOfLock(t *testing.T) {
+	f := newExclusiveAccessFixture(true)
+	f.access.lockErr = errors.NewNonRetriableErrorf("refused")
+
+	// The mock fails the test if the inner task runs.
+	err := f.wrapped.Run(f.ctx, f.execCtx)
+	require.Equal(t, f.access.lockErr, err)
 	require.Equal(t, exclusiveAccessCalls{"save", "lock task"}, *f.calls)
 	f.task.AssertExpectations(t)
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
 	tasks_mocks "github.com/ydb-platform/nbs/cloud/tasks/mocks"
+	tasks_storage "github.com/ydb-platform/nbs/cloud/tasks/storage"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -153,7 +154,7 @@ func TestExportSnapshotHoldsSnapshotUntilTaskEnds(t *testing.T) {
 			return req.SkipSnapshotLock
 		}),
 	).Return("copy-task", nil).Once()
-	execCtx.On("SaveState", ctx).Return(nil).Twice()
+	execCtx.On("SaveState", ctx).Return(nil).Times(3)
 	scheduler.On("WaitTask", ctx, mock.Anything, "copy-task").Return(
 		&api.ExportResponse{},
 		nil,
@@ -227,6 +228,12 @@ func TestExportSnapshotHoldErrorsArePublic(t *testing.T) {
 			require.Equal(t, tc.message, grpc_status.Convert(err).Message())
 			require.True(t, errors.IsPublic(err))
 			require.True(t, errors.IsSilent(err))
+
+			// The operation gets the same message.
+			var state tasks_storage.TaskState
+			state.SetError(err)
+			require.Equal(t, grpc_codes.Aborted, state.ErrorCode)
+			require.Equal(t, tc.message, state.ErrorMessage)
 			require.False(t, errors.CanRetry(err))
 			mock.AssertExpectationsForObjects(
 				t,
@@ -308,6 +315,134 @@ func TestExportSnapshotReleasesSnapshotAfterCopyEnds(t *testing.T) {
 	require.ErrorIs(t, err, errors.NewInterruptExecutionError())
 
 	scheduler.On("WaitTaskEnded", ctx, "copy-task").Return(nil).Once()
+	execCtx.On("GetTaskID").Return("export-task").Once()
+	storage.On(
+		"ReleaseSnapshotForExport",
+		ctx,
+		mock.Anything,
+		"snapshot",
+		"export-task",
+	).Return(nil).Once()
+	require.NoError(t, wrapped.Cancel(ctx, execCtx))
+	mock.AssertExpectationsForObjects(
+		t,
+		storage,
+		scheduler,
+		execCtx.ExecutionContextMock,
+	)
+}
+
+// The state can be lost after the copy is scheduled. The restored task finds
+// the copy by the saved request and releases the snapshot only after the copy
+// has ended.
+func TestExportSnapshotCancelsCopyWithUnsavedID(t *testing.T) {
+	ctx := headers.Append(context.Background(), map[string]string{
+		"x-task-id": "compute-export-task",
+	})
+	storage := resources_mocks.NewStorageMock()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	execCtx := tasks_mocks.NewPreparingExecutionContextMock()
+	task, wrapped := newHoldingExportSnapshotTask(
+		scheduler,
+		storage,
+		&protos.ExportSnapshotTaskState{},
+	)
+
+	var calls []string
+	var requests []proto.Message
+	execCtx.On("GetTaskID").Return("export-task")
+	storage.On(
+		"HoldSnapshotForExport",
+		ctx,
+		mock.Anything,
+		"snapshot",
+		"export-task",
+	).Return(nil).Once()
+	storage.On("GetSnapshotMeta", ctx, "snapshot").Return(
+		&resources.SnapshotMeta{
+			ID:       "snapshot",
+			FolderID: "folder",
+			Ready:    true,
+		},
+		nil,
+	).Once()
+	scheduler.On(
+		"ScheduleTask",
+		mock.MatchedBy(func(ctx context.Context) bool {
+			return headers.GetIdempotencyKey(ctx) == "export-task_export"
+		}),
+		"dataplane.ExportSnapshotToS3",
+		"",
+		mock.Anything,
+	).Run(func(args mock.Arguments) {
+		calls = append(calls, "schedule")
+		requests = append(requests, args.Get(3).(proto.Message))
+	}).Return("copy-task", nil).Twice()
+
+	// The state with the request is saved, the one with the ID of the copy
+	// is lost.
+	var saved []byte
+	execCtx.On("SaveState", ctx).Run(func(mock.Arguments) {
+		var err error
+		saved, err = task.Save()
+		require.NoError(t, err)
+	}).Return(nil).Once()
+	execCtx.On("SaveState", ctx).Return(
+		errors.NewRetriableErrorf("lost"),
+	).Once()
+	require.Error(t, wrapped.Run(ctx, execCtx))
+
+	state := &protos.ExportSnapshotTaskState{}
+	require.NoError(t, proto.Unmarshal(saved, state))
+	require.Empty(t, state.DataplaneTaskId)
+	_, restored := newHoldingExportSnapshotTask(scheduler, storage, state)
+
+	scheduler.On("CancelTask", ctx, "copy-task").Run(func(mock.Arguments) {
+		calls = append(calls, "cancel")
+	}).Return(true, nil).Once()
+	scheduler.On("WaitTaskEnded", ctx, "copy-task").Run(func(mock.Arguments) {
+		calls = append(calls, "wait")
+	}).Return(nil).Once()
+	storage.On(
+		"ReleaseSnapshotForExport",
+		ctx,
+		mock.Anything,
+		"snapshot",
+		"export-task",
+	).Run(func(mock.Arguments) {
+		calls = append(calls, "release")
+	}).Return(nil).Once()
+
+	require.NoError(t, restored.Cancel(ctx, execCtx))
+	require.Equal(
+		t,
+		[]string{"schedule", "schedule", "cancel", "wait", "release"},
+		calls,
+	)
+	require.True(t, proto.Equal(requests[0], requests[1]))
+	mock.AssertExpectationsForObjects(
+		t,
+		storage,
+		scheduler,
+		execCtx.ExecutionContextMock,
+	)
+}
+
+// The task saves the request before it schedules the copy, so without the
+// request there is no copy to cancel.
+func TestExportSnapshotReleasesWithoutCopy(t *testing.T) {
+	ctx := context.Background()
+	storage := resources_mocks.NewStorageMock()
+	scheduler := tasks_mocks.NewSchedulerMock()
+	execCtx := tasks_mocks.NewPreparingExecutionContextMock()
+	_, wrapped := newHoldingExportSnapshotTask(
+		scheduler,
+		storage,
+		&protos.ExportSnapshotTaskState{},
+	)
+
+	// The scheduler mock fails the test if the task schedules or cancels a
+	// copy.
 	execCtx.On("GetTaskID").Return("export-task").Once()
 	storage.On(
 		"ReleaseSnapshotForExport",

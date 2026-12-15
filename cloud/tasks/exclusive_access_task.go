@@ -65,13 +65,24 @@ func (t *exclusiveAccessTask) Run(
 	taskID := execCtx.GetTaskID()
 
 	// Fence the acquisition with the current task execution generation.
+	var lockErr error
 	err := execCtx.SaveStateWithPreparation(
 		ctx,
 		func(ctx context.Context, tx *persistence.Transaction) error {
-			return t.access.Lock(ctx, tx, taskID)
+			lockErr = t.access.Lock(ctx, tx, taskID)
+			return lockErr
 		},
 	)
 	if err != nil {
+		// The storage wraps the error of Lock in RetriableError, which takes
+		// the message of the NonRetriableError inside and would hide the
+		// message of a public error. A non-retriable error is final anyway.
+		if lockErr != nil &&
+			errors.Is(lockErr, errors.NewEmptyNonRetriableError()) {
+
+			return lockErr
+		}
+
 		return err
 	}
 
