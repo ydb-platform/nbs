@@ -6,7 +6,7 @@
 #include <cloud/blockstore/libs/storage/core/compaction_options.h>
 #include <cloud/blockstore/libs/storage/testlib/part_client.h>
 
-#include <cloud/storage/core/libs/diagnostics/critical_events.h>
+#include <cloud/storage/core/libs/diagnostics/testlib/critical_events_helpers.h>
 
 #include <contrib/ydb/core/blobstorage/vdisk/common/vdisk_events.h>
 

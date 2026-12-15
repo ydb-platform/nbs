@@ -4,7 +4,7 @@
 
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
-#include <cloud/blockstore/libs/diagnostics/critical_events_ut_helpers.h>
+#include <cloud/blockstore/libs/diagnostics/testlib/critical_events_helpers.h>
 
 #include <cloud/storage/core/libs/common/error.h>
 

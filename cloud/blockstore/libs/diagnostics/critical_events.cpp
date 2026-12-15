@@ -3,7 +3,7 @@
 #include "public.h"
 
 #include "critical_events_init.h"
-#include "critical_events_ut_helpers.h"
+#include "critical_events_private.h"
 
 #include <cloud/storage/core/libs/diagnostics/critical_events.h>
 #include <cloud/storage/core/libs/diagnostics/stats_handler.h>
@@ -235,13 +235,7 @@ NCloud::IStatsHandlerPtr CreateCriticalEventsStatsHandler()
     return std::make_shared<TCriticalEventsStatsHandler>();
 }
 
-TBlockstoreCriticalEventsReportingGuard::
-    TBlockstoreCriticalEventsReportingGuard(ITimerPtr timer)
-    : CriticalEventsTestGuard(std::move(timer))
-{}
-
-TBlockstoreCriticalEventsReportingGuard::
-    ~TBlockstoreCriticalEventsReportingGuard()
+void NPrivate::ResetVolumeCriticalEventsReporting()
 {
     with_lock (VolumeCriticalEvents.Lock) {
         VolumeCriticalEvents.Counters.clear();
