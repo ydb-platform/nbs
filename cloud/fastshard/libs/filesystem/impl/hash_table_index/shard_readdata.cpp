@@ -131,103 +131,83 @@ THashTableIndexShardImpl::ReadData(NFileStore::NProto::TReadDataRequest request)
         }
     }
 
-    auto& buffer = *response.MutableBuffer();
-    buffer.resize(request.GetLength(), 0);
+    //
+    // The storage pages of the requested range, merged into groups of
+    // consecutive pages. The holes are not read.
+    //
 
-    NProto::TError error;
-    ui64 bufferOffset = 0;
-
-    while (bufferOffset < buffer.size()) {
-        const ui64 fileOffset = bufferOffset + request.GetOffset();
-        const ui64 pageClusterId = fileOffset / PageClusterSize;
-        const ui64 pageClusterOffset = fileOffset % PageClusterSize;
-        const ui64 storagePageClusterId =
-            storagePageClusterIds[pageClusterId - firstPageClusterId];
-
+    const ui64 firstPageStart = RoundDown(request.GetOffset(), PageSize);
+    TVector<TPageGroupRef> pageGroupRefs;
+    for (ui64 pageStart = firstPageStart; pageStart < endOffset;
+            pageStart += PageSize)
+    {
+        const ui64 storagePageClusterId = storagePageClusterIds[
+            pageStart / PageClusterSize - firstPageClusterId];
         if (storagePageClusterId == InvalidStoragePageClusterId) {
-            //
-            // Page cluster mapping not found - filling the corresponding
-            // part of the buffer with zeroes.
-            //
-
-            const ui64 toSet =
-                Min(PageClusterSize - pageClusterOffset,
-                    buffer.size() - bufferOffset);
-            memset(buffer.begin() + bufferOffset, 0, toSet);
-            bufferOffset += toSet;
             continue;
         }
 
-        //
-        // Page cluster mapping found - reading the pages into the buffer.
-        //
-
-        const ui64 firstPageInCluster =
-            storagePageClusterId * PageClusterPageCount;
-
-        const ui32 pageNoOffsetInCluster = pageClusterOffset / PageSize;
-        ui32 pageNoInCluster = pageNoOffsetInCluster;
-        while (pageNoInCluster < PageClusterPageCount) {
-            const ui64 storagePageNo = firstPageInCluster + pageNoInCluster;
-            const ui64 pageStart =
-                RoundDown(fileOffset, PageSize) +
-                (pageNoInCluster - pageNoOffsetInCluster) * PageSize;
-            const ui64 pageEnd = pageStart + PageSize;
-
-            if (pageStart >= endOffset) {
-                break;
-            }
-
-            TBuffer page;
-            error = PageStore->ReadPageForLookup(storagePageNo, &page);
-
-            SILK_DEBUG(
-                "[%s] ReadData storagePage=%lu",
-                lc.Describe().c_str(),
-                storagePageNo);
-
-            if (HasError(error)) {
-                SILK_LOG(
-                    LogLevel(error),
-                    "[%s] ReadData::PageStore.ReadPage error=%s",
-                    lc.Describe().c_str(),
-                    FormatError(error).c_str());
-                break;
-            }
-
-            const ui64 offsetInPage =
-                pageNoInCluster == pageNoOffsetInCluster
-                    ? fileOffset - pageStart
-                    : 0;
-            const ui64 toCopy =
-                Min(pageEnd, endOffset) - (pageStart + offsetInPage);
-            memcpy(
-                buffer.begin() + bufferOffset,
-                page.Data() + offsetInPage,
-                toCopy);
-
-            bufferOffset += toCopy;
-            ++pageNoInCluster;
-        }
-
-        if (HasError(error)) {
-            SILK_LOG(
-                LogLevel(error),
-                "[%s] ReadData error=%s",
-                lc.Describe().c_str(),
-                FormatError(error).c_str());
-            break;
+        const ui64 storagePageNo =
+            storagePageClusterId * PageClusterPageCount
+            + pageStart % PageClusterSize / PageSize;
+        const bool extendsLastRef = !pageGroupRefs.empty()
+            && pageGroupRefs.back().FirstPageNo
+                + pageGroupRefs.back().PageCount == storagePageNo;
+        if (extendsLastRef) {
+            ++pageGroupRefs.back().PageCount;
+        } else {
+            pageGroupRefs.push_back({
+                .FirstPageNo = storagePageNo,
+                .PageCount = 1,
+            });
         }
     }
 
-    if (HasError(error)) {
-        SILK_LOG(
-            LogLevel(error),
-            "[%s] ReadData error=%s",
-            lc.Describe().c_str(),
-            FormatError(error).c_str());
-        buffer.clear();
-        *response.MutableError() = std::move(error);
+    TVector<TBuffer> pages;
+    if (!pageGroupRefs.empty()) {
+        auto error = PageStore->ReadPagesForLookup(pageGroupRefs, &pages);
+        if (HasError(error)) {
+            SILK_LOG(
+                LogLevel(error),
+                "[%s] ReadData::PageStore.ReadPagesForLookup error=%s",
+                lc.Describe().c_str(),
+                FormatError(error).c_str());
+            *response.MutableError() = std::move(error);
+            return response;
+        }
+    }
+
+    SILK_DEBUG(
+        "[%s] ReadData pageGroups=%lu pages=%lu",
+        lc.Describe().c_str(),
+        pageGroupRefs.size(),
+        pages.size());
+
+    auto& buffer = *response.MutableBuffer();
+    buffer.resize(request.GetLength(), 0);
+
+    //
+    // Copying the pages into the buffer, which is zero-filled for the holes.
+    // The pages come in the order of the requested range.
+    //
+
+    ui64 pageIndex = 0;
+    for (ui64 pageStart = firstPageStart; pageStart < endOffset;
+            pageStart += PageSize)
+    {
+        const ui64 storagePageClusterId = storagePageClusterIds[
+            pageStart / PageClusterSize - firstPageClusterId];
+        if (storagePageClusterId == InvalidStoragePageClusterId) {
+            continue;
+        }
+
+        const ui64 copyStart = Max(pageStart, request.GetOffset());
+        const ui64 copyEnd = Min(pageStart + PageSize, endOffset);
+        memcpy(
+            buffer.begin() + (copyStart - request.GetOffset()),
+            pages[pageIndex].Data() + (copyStart - pageStart),
+            copyEnd - copyStart);
+        ++pageIndex;
     }
 
     SILK_DEBUG("[%s] ReadData complete", lc.Describe().c_str());

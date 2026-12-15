@@ -319,6 +319,9 @@ public:
     NProto::TError ReadPageForLookup(ui64 pageNo, TBuffer* page) const override;
     NProto::TError
     ReadPageForUpdate(ui64 lsn, ui64 pageNo, TBuffer* page) const override;
+    NProto::TError ReadPagesForLookup(
+        const TVector<TPageGroupRef>& pageGroupRefs,
+        TVector<TBuffer>* pages) const override;
     NProto::TError LoadPages(ui64 firstPageNo, ui64 pageCount) const override;
     NProto::TError Clear() override;
     TPageStoreStats CollectStats() const override;
@@ -698,6 +701,142 @@ NProto::TError TPageStore::DoReadPage(
 
     *page = std::move(rpg.Content[0]);
     return {};
+}
+
+NProto::TError TPageStore::ReadPagesForLookup(
+    const TVector<TPageGroupRef>& pageGroupRefs,
+    TVector<TBuffer>* pages) const
+{
+    pages->clear();
+
+    if (!Storage) {
+        //
+        // Nothing to batch: an in-memory store reads the pages one by one,
+        // see TMemPageStore.
+        //
+
+        for (const auto& ref: pageGroupRefs) {
+            for (ui64 i = 0; i < ref.PageCount; ++i) {
+                auto error = ReadPageForLookup(
+                    ref.FirstPageNo + i,
+                    &pages->emplace_back());
+                if (HasError(error)) {
+                    pages->clear();
+                    return error;
+                }
+            }
+        }
+
+        return {};
+    }
+
+    //
+    // The pages which are not cached are marked as loading and get read with
+    // one request. loadIndices are the positions of these pages in pages.
+    //
+
+    TVector<TPageCache::TSlot*> cacheSlots;
+    TVector<ui64> loadIndices;
+    TVector<TPageGroupRef> loadRefs;
+    {
+        std::lock_guard g(Mutex);
+
+        NProto::TError error;
+        for (const auto& ref: pageGroupRefs) {
+            for (ui64 i = 0; i < ref.PageCount; ++i) {
+                const ui64 pageNo = ref.FirstPageNo + i;
+                auto& page = pages->emplace_back();
+
+                TPageCache::TSlot* cacheSlot = nullptr;
+                error = PageCache.Acquire(pageNo, &cacheSlot);
+                if (HasError(error)) {
+                    break;
+                }
+
+                auto& pv = cacheSlot->AccessPV();
+                if (pv.State == EPageState::Loaded) {
+                    page = pv.Committed.Content;
+                    continue;
+                }
+
+                if (pv.State == EPageState::Loading) {
+                    error = MakeError(E_REJECTED, TStringBuilder() << "page "
+                        << pageNo << " is loading");
+                    break;
+                }
+
+                pv.State = EPageState::Loading;
+                pv.Committed.Lsn = LastCommittedLsn;
+                TPageCache::Lock(*cacheSlot);
+                cacheSlots.push_back(cacheSlot);
+                loadIndices.push_back(pages->size() - 1);
+
+                const bool extendsLastRef = !loadRefs.empty()
+                    && loadRefs.back().FirstPageNo + loadRefs.back().PageCount
+                        == pageNo;
+                if (extendsLastRef) {
+                    ++loadRefs.back().PageCount;
+                } else {
+                    loadRefs.push_back({.FirstPageNo = pageNo, .PageCount = 1});
+                }
+            }
+
+            if (HasError(error)) {
+                break;
+            }
+        }
+
+        if (HasError(error)) {
+            for (auto* cacheSlot: cacheSlots) {
+                auto& pv = cacheSlot->AccessPV();
+                pv.Committed = {};
+                pv.State = EPageState::NotLoaded;
+                TPageCache::Unlock(*cacheSlot);
+            }
+
+            pages->clear();
+            return error;
+        }
+    }
+
+    if (cacheSlots.empty()) {
+        return {};
+    }
+
+    TVector<TBuffer> loadedPages;
+    auto error = DoReadPages(loadRefs, &loadedPages);
+
+    std::lock_guard g(Mutex);
+
+    for (ui64 i = 0; i < cacheSlots.size(); ++i) {
+        //
+        // A parallel write may have completed and replaced the Committed page
+        // version already.
+        //
+
+        auto& pv = cacheSlots[i]->AccessPV();
+        if (pv.State != EPageState::Loaded) {
+            if (HasError(error)) {
+                pv.Committed = {};
+                pv.State = EPageState::NotLoaded;
+            } else {
+                pv.Committed.Content = loadedPages[i];
+                pv.State = EPageState::Loaded;
+            }
+        }
+
+        TPageCache::Unlock(*cacheSlots[i]);
+
+        if (!HasError(error)) {
+            (*pages)[loadIndices[i]] = std::move(loadedPages[i]);
+        }
+    }
+
+    if (HasError(error)) {
+        pages->clear();
+    }
+
+    return error;
 }
 
 NProto::TError TPageStore::LoadPages(ui64 firstPageNo, ui64 pageCount) const
