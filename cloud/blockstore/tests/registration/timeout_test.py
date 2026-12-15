@@ -1,4 +1,5 @@
 import grpc
+import pytest
 import time
 import threading
 
@@ -15,12 +16,15 @@ from cloud.blockstore.config.storage_pb2 import TStorageServiceConfig
 
 from cloud.blockstore.tests.python.lib.config import (
     NbsConfigurator,
+    generate_disk_agent_txt,
 )
 
 from cloud.blockstore.tests.python.lib.client import NbsClient
 from cloud.blockstore.tests.python.lib.daemon import (
     start_ydb,
     start_nbs,
+    start_disk_agent,
+    get_counters,
 )
 
 from contrib.ydb.core.protos import msgbus_pb2 as msgbus
@@ -182,6 +186,35 @@ class DiscoverService(ydb_discovery_v1_pb2_grpc.DiscoveryServiceServicer):
                 return ydb_discovery_pb2.NodeRegistrationResponse()
 
 
+def get_startup_in_progress(mon_port):
+    sensor = get_counters(mon_port).find(
+        {"component": "bootstrap", "sensor": "StartupInProgress"})
+    return sensor and sensor["value"]
+
+
+# Reads StartupInProgress from the startup monitoring listener while the first
+# NodeRegistration call is pending, then forwards registration to YDB.
+class StartupCountersDiscoverService(DiscoverService):
+
+    def __init__(self, mon_port, ydb):
+        super().__init__(
+            max_node_registration_count=0,
+            stop_event=threading.Event(),
+            ydb=ydb,
+        )
+        self.mon_port = mon_port
+        self.startup_in_progress = None
+
+    def NodeRegistration(self, request, context):
+        if self.startup_in_progress is None:
+            try:
+                self.startup_in_progress = get_startup_in_progress(self.mon_port)
+            except Exception as e:
+                self.startup_in_progress = f"error: {e}"
+
+        return super().NodeRegistration(request, context)
+
+
 class ServerThread(threading.Thread):
     def __init__(self, server):
         threading.Thread.__init__(self)
@@ -192,7 +225,7 @@ class ServerThread(threading.Thread):
         self.server.start()
 
 
-def serve(not_responding_server_port, ydb):
+def serve(not_responding_server_port, ydb, service=None):
     with open(ydb.tls_key_path, "rb") as f:
         private_key = f.read()
     with open(ydb.tls_cert_path, "rb") as f:
@@ -244,14 +277,15 @@ def serve(not_responding_server_port, ydb):
         interceptors=(interceptor,),
     )
 
-    stop_event = threading.Event()
+    if service is None:
+        service = DiscoverService(
+            max_node_registration_count=2,
+            stop_event=threading.Event(),
+            ydb=ydb,
+        )
 
     ydb_discovery_v1_pb2_grpc.add_DiscoveryServiceServicer_to_server(
-        DiscoverService(
-            max_node_registration_count=2,
-            stop_event=stop_event,
-            ydb=ydb,
-        ),
+        service,
         server,
     )
 
@@ -264,7 +298,7 @@ def serve(not_responding_server_port, ydb):
 
     time.sleep(1)
 
-    return server, server_thread, stop_event
+    return server, server_thread, service.stop_event
 
 
 def update_cms_config(ydb_client, name, config, node_type):
@@ -375,3 +409,42 @@ def setup_and_run_test_for_server(node_type):
 
 def test_server_registration_with_timeout():
     assert setup_and_run_test_for_server("nbs")
+
+
+@pytest.mark.parametrize("node_type", ["nbs", "disk-agent"])
+def test_startup_counters_during_registration(node_type):
+    ydb = start_ydb(grpc_ssl_enable=True)
+    setup_cms_configs(ydb.client)
+
+    configurator = prepare(ydb, node_type)
+    # Leave time to read the counters while the registration call is pending.
+    configurator.files["storage"].NodeRegistrationTimeout = 10000  # 10 seconds
+
+    service = StartupCountersDiscoverService(configurator.mon_port, ydb)
+    port = PortManager().get_port()
+    server, server_thread, stop_event = serve(port, ydb, service)
+
+    daemons = []
+    try:
+        # Both return once Kikimr monitoring serves the daemon's own page.
+        if node_type == "disk-agent":
+            daemons.append(start_nbs(prepare(ydb, "nbs_control")))
+            configurator.files["disk-agent"] = generate_disk_agent_txt(
+                agent_id="")
+            daemons.append(start_disk_agent(configurator, ydb_ssl_port=port))
+        else:
+            daemons.append(start_nbs(configurator, ydb_ssl_port=port))
+
+        assert service.startup_in_progress == 1
+
+        # Start() resets the gauge after Kikimr monitoring is already serving.
+        deadline = time.monotonic() + 60
+        while get_startup_in_progress(daemons[-1].mon_port) != 0:
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+    finally:
+        for daemon in reversed(daemons):
+            daemon.kill()
+        stop_event.set()
+        server.stop(0)
+        server_thread.join(timeout=1)

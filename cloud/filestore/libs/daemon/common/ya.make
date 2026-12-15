@@ -33,7 +33,6 @@ PEERDIR(
 
     library/cpp/lwtrace
     library/cpp/monlib/dynamic_counters
-    library/cpp/monlib/service
 )
 
 END()

@@ -13,6 +13,7 @@
 #include <cloud/blockstore/libs/spdk/iface/public.h>
 #include <cloud/blockstore/libs/storage/disk_agent/public.h>
 
+#include <cloud/storage/core/libs/diagnostics/startup_monitoring.h>
 #include <cloud/storage/core/libs/diagnostics/stats_fetcher.h>
 #include <cloud/storage/core/libs/http/simple_http_server.h>
 #include <cloud/storage/core/libs/rdma/iface/public.h>
@@ -68,6 +69,7 @@ private:
     NCloud::NStorage::IStatsFetcherPtr StatsFetcher;
     IStatsUpdaterPtr CriticalEventsStatsUpdater;
     IMonitoringServicePtr Monitoring;
+    IStartupMonitoringPtr StartupMonitoring;
     TVector<ITraceReaderPtr> TraceReaders;
     ITraceProcessorPtr TraceProcessor;
     IProfileLogPtr ProfileLog;

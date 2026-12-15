@@ -14,6 +14,7 @@ SRCS(
     node.cpp
     options.cpp
     proxy.cpp
+    startup_monitoring.cpp
     tenant.cpp
 )
 
@@ -26,6 +27,8 @@ PEERDIR(
 
     library/cpp/getopt/small
     library/cpp/lwtrace
+    library/cpp/monlib/dynamic_counters
+    library/cpp/monlib/service
 
     contrib/ydb/library/actors/core
     contrib/ydb/library/actors/util
