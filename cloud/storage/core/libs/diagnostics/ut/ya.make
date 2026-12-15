@@ -6,6 +6,7 @@ IF (SANITIZER_TYPE == "thread")
 ENDIF()
 
 PEERDIR(
+    cloud/storage/core/libs/diagnostics/testlib
     library/cpp/json
 )
 

@@ -6,7 +6,7 @@
 #include <cloud/blockstore/libs/common/iovector.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events.h>
 #include <cloud/blockstore/libs/diagnostics/critical_events_init.h>
-#include <cloud/blockstore/libs/diagnostics/critical_events_ut_helpers.h>
+#include <cloud/blockstore/libs/diagnostics/testlib/critical_events_helpers.h>
 #include <cloud/blockstore/libs/nvme/nvme.h>
 #include <cloud/blockstore/libs/storage/disk_agent/actors/device_integrity_check_actor.h>
 #include <cloud/blockstore/libs/storage/disk_agent/actors/multi_agent_write_handler.h>
@@ -1339,8 +1339,6 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
 
     Y_UNIT_TEST(ShouldDenyOverlappedRequests)
     {
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
-
         TTestBasicRuntime runtime;
 
         auto env = TTestEnvBuilder(runtime)
@@ -2005,8 +2003,6 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
 
     Y_UNIT_TEST(ShouldRespectDeviceErasure)
     {
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
-
         TTestBasicRuntime runtime;
         NMonitoring::TDynamicCountersPtr counters =
             new NMonitoring::TDynamicCounters();
@@ -3695,8 +3691,6 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
 
     Y_UNIT_TEST(ShouldSecureEraseDeviceWithExpiredClient)
     {
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
-
         TTestBasicRuntime runtime;
 
         const TVector<TString> uuids {
@@ -3739,8 +3733,6 @@ Y_UNIT_TEST_SUITE(TDiskAgentTest)
 
     Y_UNIT_TEST(ShouldRetryFailedSecureEraseWithSameIdempotencyKey)
     {
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
-
         TTestBasicRuntime runtime;
 
         const TString deviceId = "MemoryDevice1";

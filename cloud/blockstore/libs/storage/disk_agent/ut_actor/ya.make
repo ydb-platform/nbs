@@ -7,6 +7,7 @@ SRCS(
 )
 
 PEERDIR(
+    cloud/blockstore/libs/diagnostics/testlib
     cloud/blockstore/libs/storage/api
     cloud/blockstore/libs/storage/core
     cloud/blockstore/libs/storage/disk_agent/testlib

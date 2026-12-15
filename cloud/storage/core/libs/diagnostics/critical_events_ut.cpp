@@ -8,12 +8,12 @@ delays. Updater callbacks expire before shared reporting state is reset.
 
 #include "critical_events.h"
 
-#include "critical_events_ut_helpers.h"
 #include "stats_handler.h"
 #include "stats_updater.h"
 
 #include <cloud/storage/core/libs/common/scheduler_test.h>
 #include <cloud/storage/core/libs/common/timer_test.h>
+#include <cloud/storage/core/libs/diagnostics/testlib/critical_events_helpers.h>
 
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>

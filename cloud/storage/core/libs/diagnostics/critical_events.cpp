@@ -3,7 +3,7 @@
 #include "logging.h"
 #include "public.h"
 
-#include "critical_events_ut_helpers.h"
+#include "critical_events_private.h"
 
 #include <cloud/storage/core/libs/common/timer.h>
 
@@ -15,6 +15,7 @@
 #include <util/generic/yexception.h>
 #include <util/stream/output.h>
 #include <util/string/builder.h>
+#include <util/system/compiler.h>
 #include <util/system/guard.h>
 #include <util/system/spinlock.h>
 
@@ -80,23 +81,6 @@ void PublishInitialCriticalEvents(TCriticalEvents& criticalEvents)
 }  // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
-
-std::atomic<ui32> TImpossibleEventsAbortGuard::ActiveGuardCount{0};
-
-TImpossibleEventsAbortGuard::TImpossibleEventsAbortGuard()
-{
-    ActiveGuardCount.fetch_add(1, std::memory_order_relaxed);
-}
-
-TImpossibleEventsAbortGuard::~TImpossibleEventsAbortGuard()
-{
-    ActiveGuardCount.fetch_sub(1, std::memory_order_relaxed);
-}
-
-TImpossibleEventsAbortGuard DisableImpossibleEventsAbortForCurrentTest()
-{
-    return TImpossibleEventsAbortGuard();
-}
 
 void SetCriticalEventsLog(TLog log)
 {
@@ -179,11 +163,7 @@ void UpdateCriticalEventsCounters()
     }
 }
 
-TCriticalEventsReportingGuard::TCriticalEventsReportingGuard()
-    : TCriticalEventsReportingGuard(CreateCpuCycleTimer())
-{}
-
-TCriticalEventsReportingGuard::TCriticalEventsReportingGuard(ITimerPtr timer)
+void NPrivate::SetCriticalEventsTimer(ITimerPtr timer)
 {
     auto& criticalEvents = GetCriticalEvents();
     with_lock (criticalEvents.Lock) {
@@ -191,7 +171,7 @@ TCriticalEventsReportingGuard::TCriticalEventsReportingGuard(ITimerPtr timer)
     }
 }
 
-TCriticalEventsReportingGuard::~TCriticalEventsReportingGuard()
+void NPrivate::ResetCriticalEventsReporting()
 {
     auto& criticalEvents = GetCriticalEvents();
     with_lock (criticalEvents.Lock) {
@@ -203,6 +183,12 @@ TCriticalEventsReportingGuard::~TCriticalEventsReportingGuard()
         criticalEvents.Timer = CreateCpuCycleTimer();
         Log = TLog();
     }
+}
+
+// Keep only this definition weak so the test library can override it.
+Y_WEAK bool NPrivate::ShouldAbortOnImpossibleEvent()
+{
+    return true;
 }
 
 TString GetCriticalEventFullName(const TString& name)
@@ -220,9 +206,7 @@ TString ReportCriticalEvent(
     const TString& message,
     bool verifyDebug)
 {
-    if (verifyDebug && TImpossibleEventsAbortGuard::ActiveGuardCount.load(
-                           std::memory_order_relaxed) == 0)
-    {
+    if (verifyDebug && NPrivate::ShouldAbortOnImpossibleEvent()) {
         Y_DEBUG_ABORT_UNLESS(
             false,
             "sensorName: \"%s\"; message: \"%s\"",

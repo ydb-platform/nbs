@@ -1,10 +1,11 @@
 #include "critical_events.h"
 
 #include "critical_events_init.h"
-#include "critical_events_ut_helpers.h"
 
-#include <cloud/storage/core/libs/diagnostics/critical_events.h>
+#include <cloud/blockstore/libs/diagnostics/testlib/critical_events_helpers.h>
+
 #include <cloud/storage/core/libs/diagnostics/stats_handler.h>
+#include <cloud/storage/core/libs/diagnostics/testlib/critical_events_helpers.h>
 
 #include <library/cpp/monlib/dynamic_counters/counters.h>
 #include <library/cpp/testing/unittest/registar.h>
@@ -183,8 +184,6 @@ Y_UNIT_TEST_SUITE(TCriticalEventsTest)
 #if defined(_unix_) && !defined(NDEBUG)
     Y_UNIT_TEST(ShouldAbortOnImpossibleEventWithMessageAndParams)
     {
-        TBlockstoreCriticalEventsReportingGuard criticalEventsTestGuard;
-
         const pid_t child = fork();
         UNIT_ASSERT(child >= 0);
         if (!child) {

@@ -1,25 +1,21 @@
-/*******************************************************************************
-
-Test-only lifetime guard for Blockstore critical-event reporting.
-Select the clock before attaching roots. Finish reporters and statistics
-updates before leaving the scope, and keep logger resources alive until then.
-
-*******************************************************************************/
-
 #pragma once
 
-#include <cloud/storage/core/libs/diagnostics/critical_events_ut_helpers.h>
+#include <cloud/storage/core/libs/diagnostics/testlib/critical_events_helpers.h>
 
 namespace NCloud::NBlockStore {
 
-// Process reporting clock initialization and process/volume cleanup for a test.
-// Use CPU-cycle time by default, or supply a non-null clock. Initialize roots
-// explicitly. Scopes must not overlap or nest; startup state is restored, not
-// previous.
+// Test-only lifetime guard for Blockstore process and volume critical events.
+// Construction and destruction reset reporting to startup defaults.
+// Create the guard before configuring reporting or reporting any events.
+// Use the default CPU-cycle clock or supply a non-null clock for process
+// reporting. Reporting scopes must not overlap or nest.
+// Destroy test statistics updaters and wait for all reports and updates to
+// finish before destroying the guard. Logger resources must outlive the guard.
+// No previous state is saved.
 class TBlockstoreCriticalEventsReportingGuard
 {
 public:
-    TBlockstoreCriticalEventsReportingGuard() = default;
+    TBlockstoreCriticalEventsReportingGuard();
 
     // Use the supplied clock for process reporting.
     explicit TBlockstoreCriticalEventsReportingGuard(ITimerPtr timer);
