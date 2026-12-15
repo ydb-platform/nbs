@@ -51,6 +51,12 @@ struct TStorageFixture
 ////////////////////////////////////////////////////////////////////////////////
 
 constexpr ui64 PageClusterSize = 8 * PageSize;
+constexpr ui64 OldTime = 1;
+
+constexpr ui32 CreateFlag = ProtoFlag(TCreateHandleRequest::E_CREATE);
+constexpr ui32 ExclusiveFlag = ProtoFlag(TCreateHandleRequest::E_EXCLUSIVE);
+constexpr ui32 WriteFlag = ProtoFlag(TCreateHandleRequest::E_WRITE);
+constexpr ui32 TruncateFlag = ProtoFlag(TCreateHandleRequest::E_TRUNCATE);
 
 IFileSystemShardPtr CreateShard(TStorageFixture& fx)
 {
@@ -146,6 +152,36 @@ ui32 Truncate(IFileSystemShard& shard, ui64 nodeId, ui64 size)
     request.SetFlags(ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_SIZE));
     request.MutableUpdate()->SetSize(size);
     return shard.SetNodeAttr(request).GetValueSync().GetError().GetCode();
+}
+
+TCreateHandleResponse OpenNode(
+    IFileSystemShard& shard,
+    ui64 nodeId,
+    const TString& name,
+    ui32 flags)
+{
+    TCreateHandleRequest request;
+    SetSession(*request.MutableHeaders());
+    request.SetNodeId(nodeId);
+    request.SetName(name);
+    request.SetMode(0644);
+    request.SetFlags(flags);
+    return shard.CreateHandle(request).GetValueSync();
+}
+
+// Sets mtime and ctime to a value which is never equal to the current time.
+void SetOldTime(IFileSystemShard& shard, ui64 nodeId)
+{
+    TSetNodeAttrRequest request;
+    request.SetNodeId(nodeId);
+    request.SetFlags(
+        ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_MTIME) |
+        ProtoFlag(TSetNodeAttrRequest::F_SET_ATTR_CTIME));
+    request.MutableUpdate()->SetMTime(OldTime);
+    request.MutableUpdate()->SetCTime(OldTime);
+    auto response = shard.SetNodeAttr(request).GetValueSync();
+    EXPECT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
 }
 
 TFileSystemShardStats CollectStats(IFileSystemShard& shard)
@@ -668,6 +704,127 @@ TEST(HashTableIndexShardErrorTest, TearsDownStorageWhenCleanupWriteHangs)
     ASSERT_TRUE(WaitUntil([&] { return fx.Group->TornDown.isSet(); }));
 }
 
+TEST(HashTableIndexShardErrorTest, ReleasesPagesOfBigTruncatedFileInBackground)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    //
+    // More page clusters than a single log record releases.
+    //
+
+    const ui64 fileSize = 40_MB;
+    const ui64 pageCount = fileSize / PageSize;
+    const ui64 pagesPerCluster = PageClusterSize / PageSize;
+
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    const ui64 nodeId = GetNodeAttr(*shard, "file1").GetId();
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pageCount));
+
+    //
+    // The new size is seen at once, the pages are released later.
+    //
+
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, PageClusterSize));
+    ASSERT_EQ(PageClusterSize, GetNodeAttr(*shard, "file1").GetSize());
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pagesPerCluster));
+
+    //
+    // The file can grow again.
+    //
+
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, fileSize));
+    ASSERT_EQ(TString(PageSize, 0), ReadData(*shard, handle, 1_MB, PageSize));
+
+    ASSERT_EQ(S_OK, DestroyHandle(*shard, handle));
+    shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, ReleasesPagesOfTruncatedFileAfterRestart)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    const ui64 fileSize = 40_MB;
+    const ui64 pageCount = fileSize / PageSize;
+    const ui64 pagesPerCluster = PageClusterSize / PageSize;
+
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    const ui64 nodeId = GetNodeAttr(*shard, "file1").GetId();
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pageCount));
+
+    //
+    // SetNodeAttr succeeds and releases a part of the tail, the background
+    // release of the rest is rejected.
+    //
+
+    fx.Group->WritesBeforeRejection = 1;
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, PageClusterSize));
+    ASSERT_EQ(PageClusterSize, GetNodeAttr(*shard, "file1").GetSize());
+
+    const auto stats = CollectStats(*shard);
+    ASSERT_LT(pagesPerCluster, stats.UsedPageCount);
+    ASSERT_GT(pageCount, stats.UsedPageCount);
+
+    //
+    // The data which is not released yet is not seen, and the file cannot
+    // grow over it. Another error code is injected to tell that the shard
+    // rejects the request before it gets to the storage.
+    //
+
+    fx.Group->WriteError.Set(MakeError(E_IO), Max<ui64>());
+
+    ASSERT_EQ(
+        TString(PageSize, 0),
+        ReadData(*shard, handle, PageClusterSize, PageSize));
+    ASSERT_EQ(E_REJECTED, Truncate(*shard, nodeId, 2 * PageClusterSize));
+    ASSERT_EQ(E_IO, Truncate(*shard, nodeId, PageClusterSize));
+
+    shard->TearDown();
+    shard.reset();
+
+    //
+    // The next generation of the shard finds the truncated node and
+    // finishes the release.
+    //
+
+    fx.Group->WriteError.Set({}, 0);
+    fx.Group->WritesBeforeRejection = Max<ui64>();
+    shard = CreateShard(fx);
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pagesPerCluster));
+
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, 2 * PageClusterSize));
+
+    shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, ReleasesPagesOfUnlinkedTruncatedFile)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    const ui64 fileSize = 40_MB;
+    const ui64 pageCount = fileSize / PageSize;
+
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    const ui64 nodeId = GetNodeAttr(*shard, "file1").GetId();
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pageCount));
+
+    //
+    // The file is destroyed while it has pages to release past its size.
+    //
+
+    fx.Group->WritesBeforeRejection = 1;
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, PageClusterSize));
+
+    fx.Group->WritesBeforeRejection = Max<ui64>();
+    ASSERT_EQ(S_OK, DestroyHandle(*shard, handle));
+    ASSERT_EQ(S_OK, UnlinkNode(*shard, "file1"));
+    ASSERT_TRUE(WaitForUsage(*shard, 0, 0));
+
+    shard->TearDown();
+}
+
 TEST(HashTableIndexShardErrorTest, KeepsDataUponResizeToSizeCloseToMax)
 {
     TStorageFixture fx;
@@ -746,6 +903,182 @@ TEST(HashTableIndexShardErrorTest, ZeroesTailUponTruncateFromSizeCloseToMax)
     ASSERT_EQ(
         TString(PageClusterSize - newSize, 0),
         ReadData(*shard, handle, newSize, PageClusterSize - newSize));
+
+    shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, TruncatesFileUponCreateHandle)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    const ui64 fileSize = 1_MB;
+    const ui64 pageCount = fileSize / PageSize;
+
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    const ui64 nodeId = GetNodeAttr(*shard, "file1").GetId();
+
+    //
+    // The node is opened by id and by name. The last iteration truncates
+    // an empty file.
+    //
+
+    struct TCase
+    {
+        ui64 NodeId;
+        TString Name;
+        ui32 Flags;
+        ui64 Size;
+    };
+
+    const TVector<TCase> cases = {
+        {nodeId, "", WriteFlag | TruncateFlag, fileSize},
+        {NFileSystem::RootNodeId,
+         "file1",
+         CreateFlag | WriteFlag | TruncateFlag,
+         fileSize},
+        {nodeId, "", WriteFlag | TruncateFlag, 0},
+    };
+
+    for (const auto& c: cases) {
+        if (c.Size) {
+            TWriteDataRequest request;
+            request.SetHandle(handle);
+            *request.MutableBuffer() = TString(c.Size, 'a');
+            auto response = shard->WriteData(request).GetValueSync();
+            ASSERT_EQ(S_OK, response.GetError().GetCode())
+                << FormatError(response.GetError());
+            ASSERT_TRUE(WaitForUsage(*shard, 1, pageCount));
+        }
+
+        SetOldTime(*shard, nodeId);
+        ASSERT_EQ(c.Size, GetNodeAttr(*shard, "file1").GetSize());
+
+        auto response = OpenNode(*shard, c.NodeId, c.Name, c.Flags);
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+
+        const auto attr = GetNodeAttr(*shard, "file1");
+        for (const auto& a: {attr, response.GetNodeAttr()}) {
+            ASSERT_EQ(nodeId, a.GetId());
+            ASSERT_EQ(0u, a.GetSize());
+            ASSERT_LT(OldTime, a.GetMTime());
+            ASSERT_LT(OldTime, a.GetCTime());
+        }
+
+        ASSERT_TRUE(WaitForUsage(*shard, 1, 0));
+        ASSERT_EQ(S_OK, DestroyHandle(*shard, response.GetHandle()));
+    }
+
+    //
+    // The old data does not show up after a shorter write.
+    //
+
+    TWriteDataRequest request;
+    request.SetHandle(handle);
+    *request.MutableBuffer() = "bbb";
+    auto response = shard->WriteData(request).GetValueSync();
+    ASSERT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
+    ASSERT_EQ(3u, GetNodeAttr(*shard, "file1").GetSize());
+    ASSERT_EQ(S_OK, Truncate(*shard, nodeId, PageSize));
+    ASSERT_EQ(
+        "bbb" + TString(PageSize - 3, 0),
+        ReadData(*shard, handle, 0, PageSize));
+
+    shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, KeepsDataUponFailedCreateHandleWithTruncate)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    const ui64 fileSize = 1_MB;
+    const ui64 pageCount = fileSize / PageSize;
+
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    const ui64 nodeId = GetNodeAttr(*shard, "file1").GetId();
+    ASSERT_TRUE(WaitForUsage(*shard, 1, pageCount));
+    SetOldTime(*shard, nodeId);
+    const ui64 handleCount = CollectStats(*shard).UsedHandleCount;
+
+    auto check = [&]
+    {
+        const auto attr = GetNodeAttr(*shard, "file1");
+        ASSERT_EQ(fileSize, attr.GetSize());
+        ASSERT_EQ(OldTime, attr.GetMTime());
+        ASSERT_EQ(OldTime, attr.GetCTime());
+
+        const auto stats = CollectStats(*shard);
+        ASSERT_EQ(pageCount, stats.UsedPageCount);
+        ASSERT_EQ(handleCount, stats.UsedHandleCount);
+
+        ASSERT_EQ(
+            TString(fileSize, 'a'),
+            ReadData(*shard, handle, 0, fileSize));
+    };
+
+    //
+    // No write access.
+    //
+
+    ASSERT_EQ(
+        E_FS_INVAL,
+        OpenNode(*shard, nodeId, "", TruncateFlag).GetError().GetCode());
+    ASSERT_NO_FATAL_FAILURE(check());
+
+    //
+    // The file exists.
+    //
+
+    ASSERT_EQ(
+        E_FS_EXIST,
+        OpenNode(
+            *shard,
+            NFileSystem::RootNodeId,
+            "file1",
+            CreateFlag | ExclusiveFlag | WriteFlag | TruncateFlag)
+            .GetError()
+            .GetCode());
+    ASSERT_NO_FATAL_FAILURE(check());
+
+    //
+    // The log record is not written.
+    //
+
+    fx.Group->WriteError.Set(MakeError(E_IO), Max<ui64>());
+    ASSERT_EQ(
+        E_IO,
+        OpenNode(*shard, nodeId, "", WriteFlag | TruncateFlag)
+            .GetError()
+            .GetCode());
+    ASSERT_NO_FATAL_FAILURE(check());
+    fx.Group->WriteError.Set({}, 0);
+
+    shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, ReleasesPagesInBackgroundUponCreateHandle)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    //
+    // More page clusters than a single log record releases.
+    //
+
+    const ui64 fileSize = 40_MB;
+
+    CreateFile(*shard, "file1", fileSize);
+    const ui64 nodeId = GetNodeAttr(*shard, "file1").GetId();
+    ASSERT_TRUE(WaitForUsage(*shard, 1, fileSize / PageSize));
+
+    auto response = OpenNode(*shard, nodeId, "", WriteFlag | TruncateFlag);
+    ASSERT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
+    ASSERT_EQ(0u, GetNodeAttr(*shard, "file1").GetSize());
+    ASSERT_TRUE(WaitForUsage(*shard, 1, 0));
 
     shard->TearDown();
 }

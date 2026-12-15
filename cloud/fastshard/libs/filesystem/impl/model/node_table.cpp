@@ -6,8 +6,28 @@
 #include <cloud/storage/core/libs/filesystem/error.h>
 
 #include <util/datetime/base.h>
+#include <util/string/builder.h>
 
 namespace NCloud::NFastShard {
+
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+NProto::TError MakeNodeGrowthError(
+    const TNodeTableSlot& slot,
+    ui64 newSize)
+{
+    return MakeError(
+        E_REJECTED,
+        TStringBuilder()
+            << "node " << slot.Id << " cannot grow from " << slot.Size
+            << " to " << newSize << " until its data below offset "
+            << slot.AllocatedSize << " is released");
+}
+
+}   // namespace
+
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -42,7 +62,6 @@ TNodeTableSlot Convert(const NFileStore::NProto::TNodeAttr& attr)
     slot.Links = attr.GetLinks();
     return slot;
 }
-
 ////////////////////////////////////////////////////////////////////////////////
 
 /* static */ ui64 TNodeTable::CalcRequiredPageCount(
@@ -136,6 +155,10 @@ NProto::TError TNodeTable::UpdateNodeOnWrite(
     // Set mtime and ctime on each write, as POSIX requires.
     //
 
+    if (endOffset > slot.Size && HasUnreleasedData(slot)) {
+        return MakeNodeGrowthError(slot, endOffset);
+    }
+
     const ui64 now = MicroSeconds();
     slot.MTime = now;
     slot.CTime = now;
@@ -202,6 +225,10 @@ NProto::TError TNodeTable::UpdateNode(
     *prevSize = slot.Size;
 
     if (HasProtoFlag(flags, TRequest::F_SET_ATTR_SIZE)) {
+        if (update.GetSize() > slot.Size && HasUnreleasedData(slot)) {
+            return MakeNodeGrowthError(slot, update.GetSize());
+        }
+
         slot.Size = update.GetSize();
     }
 
@@ -248,7 +275,9 @@ NProto::TError TNodeTable::CollectNodesForCleanup(TVector<ui64>* nodeIds) const
 {
     return Slots->Scan(
         [&] (const TNodeTableSlot& slot) {
-            if (HasNodeFlag(slot.Flags, NodeFlagOrphan)) {
+            if (HasNodeFlag(slot.Flags, NodeFlagOrphan)
+                || HasUnreleasedData(slot))
+            {
                 nodeIds->push_back(slot.Id);
             }
         });
@@ -279,6 +308,14 @@ NProto::TError TNodeTable::FindForUpdate(
     }
 
     return error;
+}
+
+NProto::TError TNodeTable::GetNodeForLookup(
+    ui64 nodeId,
+    TNodeTableSlot* slot) const
+{
+    ui64 slotNo = 0;
+    return FindForLookup(nodeId, slot, &slotNo);
 }
 
 NProto::TError TNodeTable::GetNodeForLookup(
