@@ -16,6 +16,8 @@
 
 #include <gtest/gtest.h>
 
+#include <functional>
+
 using namespace NCloud;
 using namespace NFileStore;
 using namespace NFileStore::NProto;
@@ -152,6 +154,21 @@ TFileSystemShardStats CollectStats(IFileSystemShard& shard)
     auto e = shard.CollectStats(&stats).GetValueSync();
     EXPECT_EQ(S_OK, e.GetCode()) << FormatError(e);
     return stats;
+}
+
+// Waits for the condition for less time than a hung write waits for TearDown.
+bool WaitUntil(const std::function<bool()>& condition)
+{
+    const TInstant deadline = TInstant::Now() + TDuration::Seconds(10);
+    while (!condition()) {
+        if (TInstant::Now() >= deadline) {
+            return false;
+        }
+
+        Sleep(TDuration::MilliSeconds(10));
+    }
+
+    return true;
 }
 
 // Waits until the shard holds the given number of nodes and data pages.
@@ -622,6 +639,33 @@ TEST(HashTableIndexShardErrorTest, ReleasesPagesOfOrphanNodeAfterRestart)
     ASSERT_TRUE(WaitForUsage(*shard, 0, 0));
 
     shard->TearDown();
+}
+
+TEST(HashTableIndexShardErrorTest, TearsDownStorageWhenCleanupWriteHangs)
+{
+    TStorageFixture fx;
+    auto shard = CreateShard(fx);
+
+    const ui64 fileSize = 40_MB;
+    const ui64 handle = CreateFile(*shard, "file1", fileSize);
+    ASSERT_EQ(S_OK, DestroyHandle(*shard, handle));
+
+    //
+    // UnlinkNode succeeds and releases a part of the file, the background
+    // cleanup of the rest hangs.
+    //
+
+    fx.Group->WritesBeforeHang = 1;
+    ASSERT_EQ(S_OK, UnlinkNode(*shard, "file1"));
+    ASSERT_TRUE(WaitUntil([&] { return fx.Group->HasHungWrite.load(); }));
+
+    //
+    // TearDown should reach the storage while the write still hangs: only the
+    // storage can cancel the write and release the devices.
+    //
+
+    shard->TearDown();
+    ASSERT_TRUE(WaitUntil([&] { return fx.Group->TornDown.isSet(); }));
 }
 
 TEST(HashTableIndexShardErrorTest, KeepsDataUponResizeToSizeCloseToMax)

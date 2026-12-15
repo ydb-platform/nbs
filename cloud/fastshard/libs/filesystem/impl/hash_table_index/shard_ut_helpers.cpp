@@ -1,5 +1,7 @@
 #include "shard_ut_helpers.h"
 
+#include <cloud/fastshard/libs/fiber/event.h>
+
 #include <gtest/gtest.h>
 
 namespace NCloud::NFastShard {
@@ -42,7 +44,9 @@ TResultOrError<ui64> TInMemoryStorageGroup::Init(ui64 generation)
 }
 
 void TInMemoryStorageGroup::TearDown()
-{}
+{
+    TornDown.set();
+}
 
 NCloud::NProto::TError TInMemoryStorageGroup::WriteLogRecord(
     NCloud::NProto::TDeviceRequestHeaders headers,
@@ -62,6 +66,21 @@ NCloud::NProto::TError TInMemoryStorageGroup::WriteLogRecord(
 
     if (WritesBeforeRejection != Max<ui64>()) {
         --WritesBeforeRejection;
+    }
+
+    if (WritesBeforeHang == 0) {
+        HasHungWrite = true;
+
+        //
+        // Limit the wait, so a broken shard fails the test and does not hang it
+        //
+
+        WaitFor(TornDown, TDuration::Seconds(30));
+        return MakeError(E_REJECTED, "write cancelled");
+    }
+
+    if (WritesBeforeHang != Max<ui64>()) {
+        --WritesBeforeHang;
     }
 
     WriteLinks.push_back(link);
