@@ -234,7 +234,7 @@ NProto::TError TNodeTable::DeleteNode(
         ->Delete(writeContext.Lsn, nodeId, slot, writeContext.PageGroups);
 }
 
-NProto::TError TNodeTable::GetNodeForDestroy(
+NProto::TError TNodeTable::GetNodeForRelease(
     ui64 nodeId,
     TWriteContext& writeContext,
     TNodeTableSlot* slot,
@@ -243,7 +243,7 @@ NProto::TError TNodeTable::GetNodeForDestroy(
     return Slots->GetForUpdate(writeContext.Lsn, nodeId, slot, slotNo);
 }
 
-NProto::TError TNodeTable::CollectOrphans(TVector<ui64>* nodeIds) const
+NProto::TError TNodeTable::CollectNodesForCleanup(TVector<ui64>* nodeIds) const
 {
     return Slots->Scan(
         [&] (const TNodeTableSlot& slot) {

@@ -15,7 +15,6 @@ IF (OPENSOURCE AND NOT FORCE_FASTSHARD_IPC_STUB)
         shard_impl.cpp
         shard_init.cpp
         shard_locks.cpp
-        shard_orphans.cpp
         shard_readdata.cpp
         shard_sessions.cpp
         shard_setnodeattr.cpp

@@ -140,7 +140,7 @@ THashTableIndexShardImpl::DestroyHandle(
     PageStore->CommitPages(writeContext.Lsn, pages);
 
     if (orphanNodeId) {
-        EnqueueOrphan(orphanNodeId);
+        EnqueueNodeForCleanup(orphanNodeId);
     }
 
     return response;

@@ -96,8 +96,8 @@ private:
     TVector<TComponentLayout> Layout;
     mutable silk::FiberMutex LayoutMutex;
 
-    silk::FiberMutex OrphanMutex;
-    TDeque<ui64> OrphanNodeIds;
+    silk::FiberMutex CleanupMutex;
+    TDeque<ui64> CleanupNodeIds;
 
     std::atomic<bool> CleanupStopRequested = false;
     std::atomic<bool> CleanupStarted = false;
@@ -179,6 +179,14 @@ public:
     NFileStore::NProto::TCreateNodeResponse CreateNode(
         NFileStore::NProto::TCreateNodeRequest request);
 
+    NProto::TError ReleasePageClusters(
+        TLoggingContext& lc,
+        ui64 nodeId,
+        ui64 firstPageClusterId,
+        TWriteContext& writeContext,
+        ui64* endPageClusterId,
+        ui64* releasedCount);
+
     NProto::TError DestroyNode(
         TLoggingContext& lc,
         ui64 nodeId,
@@ -191,7 +199,7 @@ public:
         TWriteContext& writeContext,
         bool* orphaned);
 
-    void EnqueueOrphan(ui64 nodeId);
+    void EnqueueNodeForCleanup(ui64 nodeId);
 
     void RunCleanup();
     void StopCleanup();
@@ -280,9 +288,9 @@ private:
 
     NProto::TError CleanupStep(bool* idle);
 
-    NProto::TError CleanupOrphan(ui64 nodeId, bool* done);
+    NProto::TError CleanupNode(ui64 nodeId, bool* done);
 
-    bool HasOrphans();
+    bool HasNodesForCleanup();
 
     NProto::TError CheckReady() const;
 
