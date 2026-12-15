@@ -117,6 +117,15 @@ NProto::TError THashTableIndexShardImpl::LinkNode(
         return error;
     }
 
+    if (slot.Links == 0) {
+        //
+        // The node is alive only because of handles. We shouldn't allow link
+        // creation in this case.
+        //
+
+        return NFileSystem::ErrorInvalidTarget(targetNodeId);
+    }
+
     error = Names.Put(name, attr->GetId(), writeContext);
     if (HasError(error)) {
         SILK_LOG(
@@ -128,7 +137,9 @@ NProto::TError THashTableIndexShardImpl::LinkNode(
     }
 
     slot.Links += 1;
+    slot.CTime = MicroSeconds();
     attr->SetLinks(slot.Links);
+    attr->SetCTime(slot.CTime);
     error = Nodes.UpdateNode(slot, slotNo, writeContext);
     if (HasError(error)) {
         SILK_LOG(

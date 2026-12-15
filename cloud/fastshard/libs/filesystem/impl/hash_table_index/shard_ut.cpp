@@ -233,6 +233,7 @@ TEST(HashTableIndexShardTest, CreatesLinks)
     const ui64 gid = 222;
 
     ui64 nodeId = 0;
+    ui64 ctime = 0;
     {
         TCreateNodeRequest request;
         request.SetNodeId(NFileSystem::RootNodeId);
@@ -245,10 +246,12 @@ TEST(HashTableIndexShardTest, CreatesLinks)
         EXPECT_EQ(S_OK, response.GetError().GetCode())
             << FormatError(response.GetError());
         nodeId = response.GetNode().GetId();
+        ctime = response.GetNode().GetCTime();
     }
 
     const TString link1 = "link1";
 
+    ui64 ctime2 = 0;
     {
         TCreateNodeRequest request;
         request.SetNodeId(NFileSystem::RootNodeId);
@@ -259,6 +262,8 @@ TEST(HashTableIndexShardTest, CreatesLinks)
         EXPECT_EQ(S_OK, response.GetError().GetCode())
             << FormatError(response.GetError());
         EXPECT_EQ(nodeId, response.GetNode().GetId());
+        ctime2 = response.GetNode().GetCTime();
+        EXPECT_GT(ctime2, ctime);
     }
 
     {
@@ -277,6 +282,7 @@ TEST(HashTableIndexShardTest, CreatesLinks)
             response.GetNode().GetType());
         EXPECT_EQ(expectedMode, response.GetNode().GetMode());
         EXPECT_EQ(2U, response.GetNode().GetLinks());
+        EXPECT_EQ(ctime2, response.GetNode().GetCTime());
     }
 
     {
