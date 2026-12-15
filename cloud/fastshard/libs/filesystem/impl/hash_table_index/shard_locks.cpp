@@ -50,6 +50,27 @@ NProto::TError CheckSession(
     return {};
 }
 
+NProto::TError CheckOpenMode(
+    const THandleSlot& handle,
+    NFileStore::NProto::ELockType lockType,
+    NFileStore::NProto::ELockOrigin origin)
+{
+    if (origin == NFileStore::NProto::E_FLOCK) {
+        return {};
+    }
+
+    auto flag = NFileStore::NProto::TCreateHandleRequest::E_READ;
+    if (lockType == NFileStore::NProto::E_EXCLUSIVE) {
+        flag = NFileStore::NProto::TCreateHandleRequest::E_WRITE;
+    }
+
+    if (!HasProtoFlag(handle.Flags, flag)) {
+        return NFileSystem::ErrorIncompatibleFileOpenMode();
+    }
+
+    return {};
+}
+
 template <typename TRequest>
 TLockEntry MakeLock(const TRequest& request, const THandleSlot& handle)
 {
@@ -118,6 +139,13 @@ NFileStore::NProto::TAcquireLockResponse THashTableIndexShardImpl::AcquireLock(
         error = CheckSession(handle, session);
     }
 
+    if (!HasError(error)) {
+        error = CheckOpenMode(
+            handle,
+            request.GetLockType(),
+            request.GetLockOrigin());
+    }
+
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
@@ -130,7 +158,6 @@ NFileStore::NProto::TAcquireLockResponse THashTableIndexShardImpl::AcquireLock(
 
     lc.NodeId = handle.NodeId;
 
-    // TODO(#6958): check the lock type against the open flags of the handle
     TLockEntry lock = MakeLock(request, handle);
     lock.Exclusive =
         request.GetLockType() == NFileStore::NProto::E_EXCLUSIVE;
@@ -346,6 +373,13 @@ THashTableIndexShardImpl::TestLock(NFileStore::NProto::TTestLockRequest request)
 
     if (!HasError(error)) {
         error = CheckSession(handle, session);
+    }
+
+    if (!HasError(error)) {
+        error = CheckOpenMode(
+            handle,
+            request.GetLockType(),
+            request.GetLockOrigin());
     }
 
     if (HasError(error)) {

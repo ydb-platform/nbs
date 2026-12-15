@@ -236,44 +236,6 @@ NProto::TError THandleTable::GetForUpdate(
     return error;
 }
 
-NProto::TError THandleTable::GetNodeIdForLookup(ui64 handle, ui64* nodeId) const
-{
-    ui64 slotNo = 0;
-    THandleSlot slot{};
-    auto error = Handles->GetForLookup(handle, &slot, &slotNo);
-    if (error.GetCode() == E_FS_NOENT) {
-        return NFileSystem::ErrorInvalidHandle(handle);
-    }
-
-    if (HasError(error)) {
-        return error;
-    }
-
-    *nodeId = slot.NodeId;
-    return {};
-}
-
-NProto::TError THandleTable::GetNodeIdForUpdate(
-    ui64 handle,
-    TWriteContext& writeContext,
-    ui64* nodeId) const
-{
-    ui64 slotNo = 0;
-    THandleSlot slot{};
-    auto error =
-        Handles->GetForUpdate(writeContext.Lsn, handle, &slot, &slotNo);
-    if (error.GetCode() == E_FS_NOENT) {
-        return NFileSystem::ErrorInvalidHandle(handle);
-    }
-
-    if (HasError(error)) {
-        return error;
-    }
-
-    *nodeId = slot.NodeId;
-    return {};
-}
-
 NProto::TError THandleTable::GetNodeHandleCountForUpdate(
     ui64 nodeId,
     TWriteContext& writeContext,

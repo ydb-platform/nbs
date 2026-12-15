@@ -18,26 +18,32 @@ THashTableIndexShardImpl::WriteData(
 
     std::unique_lock l(Mutex);
 
-    ui64 nodeId = 0;
-
     TWriteContext writeContext;
     TWriteContextGuard wcg(writeContext, *PageStore);
     wcg.Init();
 
-    auto error = Handles.GetNodeIdForUpdate(
+    THandleSlot handle{};
+    auto error = Handles.GetForUpdate(
         request.GetHandle(),
         writeContext,
-        &nodeId);
+        &handle);
+
+    const auto writeFlag = NFileStore::NProto::TCreateHandleRequest::E_WRITE;
+    if (!HasError(error) && !HasProtoFlag(handle.Flags, writeFlag)) {
+        error = NFileSystem::ErrorInvalidHandle(request.GetHandle());
+    }
+
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
-            "[%s] WriteData::Handles.GetNodeIdForUpdate error=%s",
+            "[%s] WriteData::Handles.GetForUpdate error=%s",
             lc.Describe().c_str(),
             FormatError(error).c_str());
         *response.MutableError() = std::move(error);
         return response;
     }
 
+    ui64 nodeId = handle.NodeId;
     lc.NodeId = nodeId;
 
     //

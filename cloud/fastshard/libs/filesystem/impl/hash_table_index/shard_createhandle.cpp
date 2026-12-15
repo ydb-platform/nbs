@@ -152,6 +152,7 @@ THashTableIndexShardImpl::CreateHandle(
         .NodeId = nodeId,
         .SessionKey = session.SessionKey,
         .SessionGeneration = session.Generation,
+        .Flags = flags,
     }, writeContext);
     if (HasError(error)) {
         SILK_LOG(
