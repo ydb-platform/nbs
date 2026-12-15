@@ -5,6 +5,8 @@
 
 #include <cloud/storage/core/libs/common/format.h>
 
+#include <google/protobuf/util/json_util.h>
+
 #include <util/generic/algorithm.h>
 
 namespace NCloud::NBlockStore::NStorage {
@@ -227,9 +229,20 @@ void TVolumeActor::UpdateLeaderLink(
     TRequestInfoPtr requestInfo,
     TLeaderFollowerLink link,
     TLeaderDiskInfo::EState state,
+    bool requireExactMatch,
     const NActors::TActorContext& ctx)
 {
     auto currentLeader = State->FindLeader(link);
+    if (requireExactMatch && (!currentLeader || currentLeader->Link != link)) {
+        ReplyToLinkUpdate(
+            ctx,
+            *requestInfo,
+            MakeError(
+                E_PRECONDITION_FAILED,
+                TStringBuilder() << "Unexpected link for promotion "
+                                 << link.Describe()));
+        return;
+    }
 
     if (!currentLeader || State->IsLeaderLinkBeingRemoved(currentLeader->Link))
     {
@@ -291,6 +304,11 @@ void TVolumeActor::DestroyOutdatedLeaderIfNeeded(
             continue;
         }
 
+        if (leader.Link.IsCrossCell()) {
+            ScheduleRemoteSourceCleanup(ctx, leader.Link);
+            continue;
+        }
+
         const auto& destruction =
             State->StartOutdatedLeaderDestructionAttempt();
 
@@ -318,6 +336,58 @@ void TVolumeActor::DestroyOutdatedLeaderIfNeeded(
 
         ctx.Schedule(destruction.DelayProvider.GetDelay(), std::move(event));
     }
+}
+
+// Both tablet recovery and partition startup can revisit the same link.
+void TVolumeActor::ScheduleRemoteSourceCleanup(
+    const TActorContext& ctx,
+    const TLeaderFollowerLink& link)
+{
+    const bool pending = AnyOf(
+        RemoteCleanupRequests,
+        [&](const auto& request) { return request.second == link; });
+    if (pending) {
+        return;
+    }
+
+    NProto::TGetLinkStatusRequest lookup;
+    lookup.SetLeaderDiskId(link.LeaderDiskId);
+    lookup.SetLeaderCellId(link.LeaderCellId);
+    lookup.SetFollowerDiskId(link.FollowerDiskId);
+    lookup.SetFollowerCellId(link.FollowerCellId);
+    lookup.SetLinkUUID(link.LinkUUID);
+
+    NProto::TExecuteActionRequest action;
+    action.SetAction("destroylinksource");
+    const auto encoded = google::protobuf::util::MessageToJsonString(
+        lookup,
+        action.MutableInput());
+    if (!encoded.ok()) {
+        LOG_ERROR(
+            ctx,
+            TBlockStoreComponents::VOLUME,
+            "%s Cannot encode source cleanup for %s: %s",
+            LogTitle.GetWithTime().c_str(),
+            link.Describe().c_str(),
+            encoded.ToString().c_str());
+        return;
+    }
+
+    const auto& attempt = State->StartOutdatedLeaderDestructionAttempt();
+    RemoteCleanupRequests.emplace(attempt.TryCount, link);
+    auto request = std::make_unique<TEvCellProxy::TEvExecuteActionRequest>(
+        link.LeaderCellId,
+        std::move(action),
+        Config->GetDestroyVolumeTimeout());
+    ctx.Schedule(
+        attempt.DelayProvider.GetDelay(),
+        std::make_unique<IEventHandle>(
+            MakeCellProxyServiceId(),
+            SelfId(),
+            request.release(),
+            IEventHandle::FlagForwardOnNondelivery,
+            attempt.TryCount,
+            &ctx.SelfID));
 }
 
 void TVolumeActor::AddPendingLeadershipTransferRequest(
@@ -459,19 +529,61 @@ void TVolumeActor::HandleDestroyOutdatedLeaderVolumeResponse(
     const TEvService::TEvDestroyVolumeResponse::TPtr& ev,
     const NActors::TActorContext& ctx)
 {
-    const auto* msg = ev->Get();
+    ProcessSourceCleanupResponse(
+        ctx,
+        State->FindLeaderByHash(ev->Cookie),
+        ev->Get()->GetError());
+}
 
-    auto leader = State->FindLeaderByHash(ev->Cookie);
-    TString diskId = leader ? leader->Link.LeaderDiskId : "unknown";
+void TVolumeActor::FinishRemoteSourceCleanup(
+    const TActorContext& ctx,
+    ui64 cookie,
+    const NProto::TError& error)
+{
+    const auto it = RemoteCleanupRequests.find(cookie);
+    if (it == RemoteCleanupRequests.end()) {
+        return;
+    }
 
-    if (HasError(msg->GetError())) {
+    const auto link = std::move(it->second);
+    RemoteCleanupRequests.erase(it);
+    const auto leader = State->FindLeader(link);
+    if (!leader || leader->State != TLeaderDiskInfo::EState::Leader ||
+        leader->Link != link)
+    {
+        return;
+    }
+
+    // Only confirmed removal or an already absent source completes the link.
+    if (!HasError(error) && error.GetCode() != S_OK &&
+        error.GetCode() != S_ALREADY)
+    {
+        ProcessSourceCleanupResponse(
+            ctx,
+            leader,
+            MakeError(E_REJECTED, "Source removal was not confirmed"));
+        return;
+    }
+
+    ProcessSourceCleanupResponse(ctx, leader, error);
+}
+
+void TVolumeActor::ProcessSourceCleanupResponse(
+    const TActorContext& ctx,
+    const std::optional<TLeaderDiskInfo>& leader,
+    const NProto::TError& error)
+{
+    const TString diskId =
+        leader ? leader->Link.LeaderDiskIdForPrint() : "unknown";
+
+    if (HasError(error)) {
         LOG_ERROR(
             ctx,
             TBlockStoreComponents::VOLUME,
             "%s Destroy leader volume %s error: %s",
             LogTitle.GetWithTime().c_str(),
             diskId.Quote().c_str(),
-            FormatError(msg->GetError()).c_str());
+            FormatError(error).c_str());
 
         if (leader) {
             State->IncreaseOutdatedLeaderDestructionDelay();
@@ -492,6 +604,7 @@ void TVolumeActor::HandleDestroyOutdatedLeaderVolumeResponse(
             CreateRequestInfo({}, 0, MakeIntrusive<TCallContext>()),
             leader->Link,
             TLeaderDiskInfo::EState::Principal,
+            leader->Link.IsCrossCell(),
             ctx);
     }
 }
@@ -549,10 +662,13 @@ void TVolumeActor::HandleUpdateLinkOnFollower(
             break;
         }
         case NProto::LINK_ACTION_COMPLETED: {
+            // The remote service stamps CellId. Keep legacy local updates
+            // compatible with missing UUIDs and partial addresses.
             UpdateLeaderLink(
                 std::move(requestInfo),
                 std::move(link),
                 TLeaderDiskInfo::EState::Leader,
+                !msg->Record.GetHeaders().GetCellId().empty(),
                 ctx);
             break;
         }

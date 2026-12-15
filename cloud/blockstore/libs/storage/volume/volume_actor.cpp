@@ -1247,6 +1247,20 @@ STFUNC(TVolumeActor::StateWork)
             TEvService::TEvDestroyVolumeResponse,
             HandleDestroyOutdatedLeaderVolumeResponse);
 
+        case TEvCellProxy::EvExecuteActionResponse:
+            FinishRemoteSourceCleanup(
+                ActorContext(),
+                ev->Cookie,
+                ev->Get<TEvCellProxy::TEvExecuteActionResponse>()->GetError());
+            break;
+        case TEvCellProxy::EvExecuteActionRequest:
+            // Scheduled cleanup was returned on local non-delivery.
+            FinishRemoteSourceCleanup(
+                ActorContext(),
+                ev->Cookie,
+                MakeError(E_REJECTED, "CellProxy unavailable for cleanup"));
+            break;
+
         HFunc(
             TEvService::TEvRemoveTagsResponse,
             HandleRemoveSourceDiskIdTagResponse);
@@ -1346,6 +1360,8 @@ STFUNC(TVolumeActor::StateZombie)
         IgnoreFunc(TEvPartitionCommonPrivate::TEvPartCountersCombined);
 
         IgnoreFunc(TEvService::TEvDestroyVolumeResponse);
+        IgnoreFunc(TEvCellProxy::TEvExecuteActionRequest);
+        IgnoreFunc(TEvCellProxy::TEvExecuteActionResponse);
         IgnoreFunc(TEvService::TEvRemoveTagsResponse);
         IgnoreFunc(TEvVolumePrivate::TEvRetryRemoveSourceDiskIdTag);
         IgnoreFunc(TEvNonreplPartitionPrivate::

@@ -480,6 +480,10 @@ private:
         TRequestInfoPtr requestInfo,
         TString input);
 
+    TResultOrError<NActors::IActorPtr> CreateDestroyLinkSourceActionActor(
+        TRequestInfoPtr requestInfo,
+        TString input);
+
     TResultOrError<NActors::IActorPtr> CreateGetLinkStatusActionActor(
         TRequestInfoPtr requestInfo,
         TString input);

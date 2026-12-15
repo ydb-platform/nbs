@@ -13,6 +13,7 @@
 #include <cloud/blockstore/libs/diagnostics/public.h>
 #include <cloud/blockstore/libs/kikimr/helpers.h>
 #include <cloud/blockstore/libs/storage/api/bootstrapper.h>
+#include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/api/disk_registry.h>
 #include <cloud/blockstore/libs/storage/api/disk_registry_proxy.h>
 #include <cloud/blockstore/libs/storage/api/fresh_blocks_writer.h>
@@ -226,6 +227,8 @@ private:
     TBackoffDelayProvider SourceDiskIdTagRemovalDelayProvider{
         TDuration::Seconds(1),
         TDuration::Seconds(15)};
+    // A reply belongs to a specific attempt, even if the addresses are reused.
+    THashMap<ui64, TLeaderFollowerLink> RemoteCleanupRequests;
     bool StateLoadFinished = false;
     TInstant ExecutorActivationTimestamp;
     TInstant StateLoadTimestamp;
@@ -1382,6 +1385,7 @@ private:
         TRequestInfoPtr requestInfo,
         TLeaderFollowerLink link,
         TLeaderDiskInfo::EState state,
+        bool requireExactMatch,
         const NActors::TActorContext& ctx);
 
     // Destroy old leader after leadership transferred to follower (happens on
@@ -1404,6 +1408,17 @@ private:
     void HandleRetryRemoveSourceDiskIdTag(
         const TEvVolumePrivate::TEvRetryRemoveSourceDiskIdTag::TPtr& ev,
         const NActors::TActorContext& ctx);
+    void ScheduleRemoteSourceCleanup(
+        const NActors::TActorContext& ctx,
+        const TLeaderFollowerLink& link);
+    void FinishRemoteSourceCleanup(
+        const NActors::TActorContext& ctx,
+        ui64 cookie,
+        const NProto::TError& error);
+    void ProcessSourceCleanupResponse(
+        const NActors::TActorContext& ctx,
+        const std::optional<TLeaderDiskInfo>& leader,
+        const NProto::TError& error);
     void HandleDestroyOutdatedLeaderVolumeResponse(
         const TEvService::TEvDestroyVolumeResponse::TPtr& ev,
         const NActors::TActorContext& ctx);

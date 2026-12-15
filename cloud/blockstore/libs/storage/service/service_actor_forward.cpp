@@ -85,13 +85,6 @@ NProto::TError ValidateUpdateLinkOnFollowerRequest(
                 << ", Action=" << static_cast<int>(action));
     }
 
-    // Promotion starts source cleanup, which still targets the local cell.
-    if (action == NProto::LINK_ACTION_COMPLETED) {
-        return MakeError(
-            E_NOT_IMPLEMENTED,
-            "LINK_ACTION_COMPLETED is not supported by this method yet");
-    }
-
     return {};
 }
 
@@ -309,6 +302,7 @@ void TServiceActor::HandleUpdateLinkOnFollower(
     }
 
     record.MutableHeaders()->SetExactDiskIdMatch(true);
+    record.MutableHeaders()->SetCellId(CellId);
     ForwardRequest<TEvService::TUpdateLinkOnFollowerMethod>(ctx, ev);
 }
 

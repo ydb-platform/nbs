@@ -7,6 +7,8 @@
 
 #include <cloud/storage/core/libs/common/format.h>
 
+#include <util/generic/algorithm.h>
+
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
@@ -221,6 +223,20 @@ void TVolumeActor::CompleteLoadState(
 
     if (State) {
         SendEnableVhostDiscardFlagIfNeeded(ctx);
+
+        // A passive follower can reboot without starting partitions. Restore
+        // the remote cleanup timer from the persisted promotion in that case.
+        const bool resumeCleanup = AnyOf(
+            State->GetAllLeaders(),
+            [](const TLeaderDiskInfo& leader)
+            {
+                return leader.State == TLeaderDiskInfo::EState::Leader &&
+                       leader.Link.IsCrossCell();
+            });
+        if (resumeCleanup) {
+            DestroyOutdatedLeaderIfNeeded(ctx);
+        }
+
         ProcessNextPendingClientRequest(ctx);
     }
 }
