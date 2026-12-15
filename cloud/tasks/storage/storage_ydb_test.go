@@ -5651,13 +5651,7 @@ func TestStorageYDBCreateTaskOfDisabledTypeWithSavedTaskID(t *testing.T) {
 		ctx,
 		func(ctx context.Context, session *persistence.Session) error {
 			var err error
-			taskID, err = storage.(*storageYDB).getTaskID(
-				ctx,
-				session,
-				task.IdempotencyKey,
-				task.AccountID,
-				task.TaskType,
-			)
+			taskID, err = storage.(*storageYDB).getTaskID(ctx, session, &task)
 			return err
 		},
 	)

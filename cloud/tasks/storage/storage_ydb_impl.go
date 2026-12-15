@@ -26,9 +26,7 @@ type stateTransition struct {
 func (s *storageYDB) getTaskID(
 	ctx context.Context,
 	session *persistence.Session,
-	idempotencyKey string,
-	accountID string,
-	taskType string,
+	state *TaskState,
 ) (string, error) {
 
 	tx, err := session.BeginRWTransaction(ctx)
@@ -47,7 +45,7 @@ func (s *storageYDB) getTaskID(
 		from task_ids
 		where idempotency_key = $idempotency_key
 	`, s.tablesPath),
-		persistence.ValueParam("$idempotency_key", persistence.UTF8Value(idempotencyKey)),
+		persistence.ValueParam("$idempotency_key", persistence.UTF8Value(state.IdempotencyKey)),
 	)
 	if err != nil {
 		return "", err
@@ -72,13 +70,13 @@ func (s *storageYDB) getTaskID(
 			ctx,
 			"Existing taskID %v for idempotencyKey %v accountID %v",
 			id,
-			idempotencyKey,
-			accountID,
+			state.IdempotencyKey,
+			state.AccountID,
 		)
 		return id, nil
 	}
 
-	err = s.checkTaskTypeIsEnabled(ctx, tx, taskType)
+	err = s.checkTaskTypeIsEnabled(ctx, tx, state.TaskType)
 	if err != nil {
 		return "", err
 	}
@@ -102,8 +100,8 @@ func (s *storageYDB) getTaskID(
 			 $account_id)
 	`, s.tablesPath),
 		persistence.ValueParam("$task_id", persistence.UTF8Value(id)),
-		persistence.ValueParam("$idempotency_key", persistence.UTF8Value(idempotencyKey)),
-		persistence.ValueParam("$account_id", persistence.UTF8Value(accountID)),
+		persistence.ValueParam("$idempotency_key", persistence.UTF8Value(state.IdempotencyKey)),
+		persistence.ValueParam("$account_id", persistence.UTF8Value(state.AccountID)),
 	)
 	if err != nil {
 		return "", err
@@ -118,8 +116,8 @@ func (s *storageYDB) getTaskID(
 		ctx,
 		"New taskID %v for idempotencyKey %v accountID %v",
 		id,
-		idempotencyKey,
-		accountID,
+		state.IdempotencyKey,
+		state.AccountID,
 	)
 
 	return id, nil
@@ -613,13 +611,7 @@ func (s *storageYDB) createTask(
 	// idempotency problem.
 	state.AccountID = ""
 
-	taskID, err := s.getTaskID(
-		ctx,
-		session,
-		state.IdempotencyKey,
-		state.AccountID,
-		state.TaskType,
-	)
+	taskID, err := s.getTaskID(ctx, session, &state)
 	if err != nil {
 		return "", err
 	}
