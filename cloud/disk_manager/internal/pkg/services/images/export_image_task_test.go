@@ -182,6 +182,31 @@ func TestExportImageDisabledReturnsUnimplemented(t *testing.T) {
 	require.False(t, errors.CanRetry(err))
 }
 
+// Compute gets InvalidArgument with what is wrong, so that it does not retry
+// the request.
+func TestExportImageRejectsInvalidEndpoint(t *testing.T) {
+	ctx := headers.Append(context.Background(), map[string]string{
+		"x-task-id": "compute-export-task",
+	})
+	s := &service{exportConfig: &server_config.ExportConfig{}}
+	taskID, err := s.ExportImage(ctx, &api.ExportImageRequest{
+		ImageId:  "image",
+		FolderId: "folder",
+		Dst: &api.ExportDestination{
+			Endpoint: "storage.example.com",
+			Bucket:   "bucket",
+		},
+	})
+	require.Empty(t, taskID)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.Equal(
+		t,
+		"invalid S3 endpoint: it must start with https:// or http://",
+		status.Convert(err).Message(),
+	)
+	require.False(t, errors.CanRetry(err))
+}
+
 func TestImageExportRegistrationRequiresConfig(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		registry := tasks.NewRegistry()

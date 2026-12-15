@@ -8,9 +8,41 @@ import (
 	grpc_status "google.golang.org/grpc/status"
 
 	api "github.com/ydb-platform/nbs/cloud/disk_manager/api"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/codes"
+	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
+
+// The client gets InvalidArgument rather than Unknown, which Compute retries.
+func TestExportInvalidArgumentErrorHasGRPCCode(t *testing.T) {
+	err := NewExportInvalidArgumentError("invalid %v", "S3 endpoint")
+
+	status := grpc_status.Convert(err)
+	require.Equal(t, grpc_codes.InvalidArgument, status.Code())
+	require.Equal(t, "invalid S3 endpoint", status.Message())
+
+	// Neither the facade nor the task runner retries it.
+	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+	require.False(t, errors.CanRetry(err))
+
+	var detailed *errors.DetailedError
+	require.True(t, errors.As(err, &detailed))
+	require.EqualValues(t, codes.InvalidArgument, detailed.Details.Code)
+	require.Equal(t, "invalid S3 endpoint", detailed.Details.Message)
+	require.True(t, detailed.Details.Internal)
+}
+
+func TestExportInvalidArgumentErrorKeepsPercentSigns(t *testing.T) {
+	err := NewExportInvalidArgumentError("%v", "size 100% of quota")
+
+	require.Equal(
+		t,
+		"size 100% of quota",
+		grpc_status.Convert(err).Message(),
+	)
+	require.Contains(t, err.Error(), "size 100% of quota")
+}
 
 func TestParseExportDestinationAcceptsHTTPEndpoints(t *testing.T) {
 	for _, value := range []string{

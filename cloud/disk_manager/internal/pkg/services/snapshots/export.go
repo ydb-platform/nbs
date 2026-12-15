@@ -9,7 +9,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	api "github.com/ydb-platform/nbs/cloud/disk_manager/api"
-	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
 	services_common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/common"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
@@ -27,15 +26,19 @@ func (s *service) ExportSnapshot(
 	}
 
 	if req.GetSnapshotId() == "" {
-		return "", common.NewInvalidArgumentError("snapshot_id is required")
+		return "", services_common.NewExportInvalidArgumentError(
+			"snapshot_id is required",
+		)
 	}
 
 	if req.GetFolderId() == "" {
-		return "", common.NewInvalidArgumentError("folder_id is required")
+		return "", services_common.NewExportInvalidArgumentError(
+			"folder_id is required",
+		)
 	}
 
 	if headers.GetTaskID(ctx) == "" {
-		return "", common.NewInvalidArgumentError(
+		return "", services_common.NewExportInvalidArgumentError(
 			"x-task-id must contain the Compute export task ID",
 		)
 	}

@@ -4,9 +4,56 @@ import (
 	"fmt"
 	"net/url"
 
+	grpc_codes "google.golang.org/grpc/codes"
+	grpc_status "google.golang.org/grpc/status"
+
 	api "github.com/ydb-platform/nbs/cloud/disk_manager/api"
-	internal_common "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/common"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/client/codes"
+	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 )
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Rejects an export request with the gRPC code InvalidArgument. The details
+// are the same as in common.NewInvalidArgumentError, but that error reaches
+// the client as Unknown, which Compute retries.
+func NewExportInvalidArgumentError(
+	format string,
+	args ...interface{},
+) error {
+
+	message := fmt.Sprintf(format, args...)
+	return errors.NewDetailedError(
+		&statusError{
+			err:    errors.NewNonRetriableErrorf("%s", message),
+			status: grpc_status.New(grpc_codes.InvalidArgument, message),
+		},
+		&errors.ErrorDetails{
+			Code:     codes.InvalidArgument,
+			Message:  message,
+			Internal: true,
+		},
+	)
+}
+
+// DetailedError reports the gRPC status of the error it wraps. statusError
+// gives err a status; err keeps deciding whether the error is retried.
+type statusError struct {
+	err    error
+	status *grpc_status.Status
+}
+
+func (e *statusError) Error() string {
+	return e.err.Error()
+}
+
+func (e *statusError) Unwrap() error {
+	return e.err
+}
+
+func (e *statusError) GRPCStatus() *grpc_status.Status {
+	return e.status
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -19,7 +66,7 @@ func ParseExportDestination(
 ) (*url.URL, error) {
 
 	if dst.GetBucket() == "" {
-		return nil, internal_common.NewInvalidArgumentError(
+		return nil, NewExportInvalidArgumentError(
 			"destination bucket is required",
 		)
 	}
@@ -31,13 +78,13 @@ func ParseExportDestination(
 
 	if info != nil {
 		if info.GetKekId() == "" {
-			return nil, internal_common.NewInvalidArgumentError(
+			return nil, NewExportInvalidArgumentError(
 				"decryption_info requires kek_id",
 			)
 		}
 
 		if len(info.GetEncryptedDek()) == 0 {
-			return nil, internal_common.NewInvalidArgumentError(
+			return nil, NewExportInvalidArgumentError(
 				"decryption_info requires encrypted_dek",
 			)
 		}
@@ -76,7 +123,7 @@ func parseExportEndpoint(value string) (*url.URL, error) {
 		return endpoint, nil
 	}
 
-	return nil, internal_common.NewInvalidArgumentError(
+	return nil, NewExportInvalidArgumentError(
 		"invalid S3 endpoint: %v",
 		reason,
 	)
