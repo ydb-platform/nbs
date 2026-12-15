@@ -56,25 +56,13 @@ struct TSchema: NKikimr::NIceDb::Schema
 
 NKikimr::NTable::TScheme MakeSchema()
 {
-    using namespace NKikimr;
-    NTable::TScheme schema;
-    schema.TableNames.emplace("NodeRefs", 9);
-    auto& table =
-        schema.Tables.emplace(9, NTable::TScheme::TTableInfo("NodeRefs", 9))
-            .first->second;
-    const auto addColumn = [&](ui32 id, TString name, NScheme::TTypeId type)
-    {
-        table.ColumnNames.emplace(name, id);
-        table.Columns.emplace(
-            id,
-            NTable::TColumn(name, id, NScheme::TTypeInfo(type), ""));
-    };
-    addColumn(1, "NodeId", NScheme::NTypeIds::Uint64);
-    addColumn(3, "Name", NScheme::NTypeIds::String);
-    addColumn(4, "ChildId", NScheme::NTypeIds::Uint64);
-    addColumn(7, "Count", NScheme::NTypeIds::Uint32);
-    table.KeyColumns = {1, 3};
-    return schema;
+    NKikimr::NTable::TDummyEnv env;
+    NKikimr::NTable::TDatabase database;
+    NKikimr::NIceDb::TNiceDb db(database);
+    database.Begin(1, env);
+    db.Materialize<TSchema>();
+    database.Commit(1, true);
+    return database.GetScheme();
 }
 
 TResultOrError<TBoundSelect> BindQuery(TStringBuf text)
