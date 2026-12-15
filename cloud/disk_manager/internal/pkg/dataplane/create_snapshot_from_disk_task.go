@@ -244,8 +244,9 @@ func (t *createSnapshotFromDiskTask) run(
 
 	selfTaskID := execCtx.GetTaskID()
 
-	// Older task requests and image creation do not carry BlockSize. Resolve it
-	// while the source disk still exists, never at export time.
+	// Snapshot and image creation do not pass BlockSize: only requests stored
+	// by versions that passed it carry one. Resolve it while the source disk
+	// still exists, never at export time.
 	blockSize := t.request.BlockSize
 	if blockSize == 0 {
 		existing, err := t.storage.GetSnapshotMeta(ctx, t.request.DstSnapshotId)
