@@ -23,6 +23,8 @@ constexpr ui32 LockTableLayoutVersion = 1;
 
 constexpr ui64 LockTableSlotSize = 4_KB;
 constexpr ui64 LockTableSize = 256_MB;
+// The table has room for the locks of one node in ten.
+constexpr ui64 LockTableNodesPerSlot = 10;
 constexpr ui32 LockTableSlotEntryCount = 63;
 
 struct TLockEntry

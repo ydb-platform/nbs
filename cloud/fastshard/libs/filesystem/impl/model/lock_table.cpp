@@ -7,6 +7,7 @@
 #include <util/digest/city.h>
 #include <util/generic/utility.h>
 #include <util/generic/ylimits.h>
+#include <util/generic/ymath.h>
 #include <util/string/builder.h>
 
 #include <algorithm>
@@ -35,10 +36,14 @@ NProto::TError ErrorEmptyRange(const TLockEntry& lock)
 
 ui64 CalcSlotPageCount(ui64 nodesPerGroup, ui64 pageSize)
 {
-    const ui64 slotsPerPage = pageSize / LockTableSlotSize;
-    const ui64 maxSlotCount = (LockTableSize / pageSize) * slotsPerPage;
-    const ui64 slotCount =
-        Min(RoundUp(nodesPerGroup, slotsPerPage), maxSlotCount);
+    ui64 slotsPerPage = pageSize / LockTableSlotSize;
+    ui64 maxSlotCount = (LockTableSize / pageSize) * slotsPerPage;
+
+    ui64 nodeSlotCount = CeilDiv(nodesPerGroup, LockTableNodesPerSlot);
+    ui64 slotCount = Min(
+        RoundUp(nodeSlotCount, slotsPerPage),
+        maxSlotCount);
+
     return slotCount / slotsPerPage;
 }
 
