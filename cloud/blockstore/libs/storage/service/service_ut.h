@@ -12,6 +12,7 @@
 #include <library/cpp/testing/unittest/registar.h>
 
 #include <util/datetime/base.h>
+#include <util/generic/hash.h>
 #include <util/generic/string.h>
 
 namespace NCloud::NBlockStore::NStorage {
@@ -27,6 +28,15 @@ ui32 SetupTestEnv(
     NProto::TFeaturesConfig featuresConfig = {});
 
 ui32 SetupTestEnvWithCellId(TTestEnv& env, TString cellId);
+
+// Give each cell its own SchemeShard directory so disk names can overlap.
+ui32 CreateCellNode(TTestEnv& env, const TString& cellId);
+
+// Only the transport is mocked. Requests run on the destination service.
+void InitializeCellProxy(
+    TServiceClient& service,
+    NActors::TTestActorRuntime& runtime,
+    THashMap<TString, ui32> cellNodes);
 
 ui32 SetupTestEnvWithMultipleMount(
     TTestEnv& env,

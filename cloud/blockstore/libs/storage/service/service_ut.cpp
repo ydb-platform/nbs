@@ -1,7 +1,9 @@
 #include "service_ut.h"
 
 #include <cloud/blockstore/libs/diagnostics/config.h>
+#include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/core/config.h>
+#include <cloud/blockstore/libs/storage/testlib/cell_manager_mock.h>
 #include <cloud/blockstore/libs/storage/testlib/test_runtime.h>
 #include <cloud/blockstore/libs/ydbstats/ydbstats.h>
 #include "cloud/blockstore/private/api/protos/volume.pb.h"
@@ -55,6 +57,37 @@ ui32 SetupTestEnvWithCellId(TTestEnv& env, TString cellId)
         NYdbStats::CreateVolumesStatsUploaderStub(),
         CreateManuallyPreemptedVolumes(),
         std::move(cellId));
+}
+
+ui32 CreateCellNode(TTestEnv& env, const TString& cellId)
+{
+    env.CreateSubDomain(cellId);
+    NProto::TStorageServiceConfig config;
+    config.SetSchemeShardDir("/local/" + cellId);
+    return env.CreateBlockStoreNode(
+        cellId,
+        CreateTestStorageConfig(std::move(config)),
+        CreateTestDiagnosticsConfig(),
+        NYdbStats::CreateVolumesStatsUploaderStub(),
+        CreateManuallyPreemptedVolumes(),
+        cellId);
+}
+
+void InitializeCellProxy(
+    TServiceClient& service,
+    NActors::TTestActorRuntime& runtime,
+    THashMap<TString, ui32> cellNodes)
+{
+    service.SendRequest(
+        MakeCellProxyServiceId(),
+        std::make_unique<TEvCellProxy::TEvInitializeRequest>(
+            CreateCellManagerMock(runtime, std::move(cellNodes))));
+    const auto response =
+        service.RecvResponse<TEvCellProxy::TEvInitializeResponse>();
+    UNIT_ASSERT_VALUES_EQUAL_C(
+        S_OK,
+        response->GetStatus(),
+        FormatError(response->GetError()));
 }
 
 ui32 SetupTestEnvWithYdbStats(
