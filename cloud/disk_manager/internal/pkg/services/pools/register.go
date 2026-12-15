@@ -9,6 +9,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/resources"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/config"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 )
 
@@ -21,6 +22,7 @@ func RegisterForExecution(
 	taskScheduler tasks.Scheduler,
 	storage storage.Storage,
 	nbsFactory nbs.Factory,
+	zonePolicy *zones.Policy,
 	resourceStorage resources.Storage,
 ) error {
 
@@ -140,6 +142,7 @@ func RegisterForExecution(
 		return &rebaseOverlayDiskTask{
 			storage:    storage,
 			nbsFactory: nbsFactory,
+			zonePolicy: zonePolicy,
 		}
 	})
 	if err != nil {
@@ -150,6 +153,18 @@ func RegisterForExecution(
 		return &configurePoolTask{
 			storage:         storage,
 			resourceStorage: resourceStorage,
+			zonePolicy:      zonePolicy,
+		}
+	})
+	if err != nil {
+		return err
+	}
+
+	err = taskRegistry.RegisterForExecution("pools.DeleteZonePools", func() tasks.Task {
+		return &deleteZonePoolsTask{
+			scheduler:  taskScheduler,
+			storage:    storage,
+			zonePolicy: zonePolicy,
 		}
 	})
 	if err != nil {
@@ -179,6 +194,7 @@ func RegisterForExecution(
 			scheduler:  taskScheduler,
 			nbsFactory: nbsFactory,
 			storage:    storage,
+			zonePolicy: zonePolicy,
 		}
 	})
 	if err != nil {
@@ -187,8 +203,9 @@ func RegisterForExecution(
 
 	err = taskRegistry.RegisterForExecution("pools.RetireBaseDisks", func() tasks.Task {
 		return &retireBaseDisksTask{
-			scheduler: taskScheduler,
-			storage:   storage,
+			scheduler:  taskScheduler,
+			storage:    storage,
+			zonePolicy: zonePolicy,
 		}
 	})
 	if err != nil {
@@ -197,8 +214,9 @@ func RegisterForExecution(
 
 	err = taskRegistry.RegisterForExecution("pools.ScheduleBaseDisks", func() tasks.Task {
 		return &scheduleBaseDisksTask{
-			scheduler: taskScheduler,
-			storage:   storage,
+			scheduler:  taskScheduler,
+			storage:    storage,
+			zonePolicy: zonePolicy,
 		}
 	})
 	if err != nil {

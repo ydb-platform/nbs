@@ -715,6 +715,65 @@ func newDeletePoolCmd(config *client_config.ClientConfig) *cobra.Command {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+type disableZone struct {
+	config *client_config.ClientConfig
+	zoneID string
+}
+
+func (c *disableZone) run() error {
+	ctx := newContext(c.config)
+
+	client, err := internal_client.NewPrivateClientForCLI(ctx, c.config)
+	if err != nil {
+		return fmt.Errorf("failed to create client: %w", err)
+	}
+	defer client.Close()
+
+	resp, err := client.DisableZone(
+		getRequestContext(ctx),
+		&api.DisableZoneRequest{
+			ZoneId: c.zoneID,
+		},
+	)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("Operation: %v\n", resp.Id)
+
+	return internal_client.WaitOperation(ctx, client, resp.Id)
+}
+
+func newDisableZoneCmd(config *client_config.ClientConfig) *cobra.Command {
+	c := &disableZone{
+		config: config,
+	}
+
+	cmd := &cobra.Command{
+		Use:     "disable-zone",
+		Aliases: []string{"disable_zone"},
+		Short: "Deletes pools of a permanently unavailable zone; " +
+			"the zone should be already disabled in the server config",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return c.run()
+		},
+	}
+
+	cmd.Flags().StringVar(
+		&c.zoneID,
+		"zone-id",
+		"",
+		"ID of the disabled zone, as it is listed in the server config; required",
+	)
+	if err := cmd.MarkFlagRequired("zone-id"); err != nil {
+		log.Fatalf("Error setting flag zone-id as required: %v", err)
+	}
+
+	return cmd
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 type getAliveNodes struct {
 	config *client_config.ClientConfig
 }
@@ -1367,6 +1426,7 @@ func newPrivateCmd(
 		newOptimizeBaseDisksCmd(clientConfig),
 		newConfigurePoolCmd(clientConfig),
 		newDeletePoolCmd(clientConfig),
+		newDisableZoneCmd(clientConfig),
 		newGetAliveNodesCmd(clientConfig),
 		newGetCheckpointSizeCmd(clientConfig, serverConfig),
 		newFinishExternalFilesystemCreationCmd(clientConfig),

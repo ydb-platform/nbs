@@ -9,9 +9,11 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/clients/nbs"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/protos"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/errors"
 	"github.com/ydb-platform/nbs/cloud/tasks/headers"
+	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -20,6 +22,7 @@ type retireBaseDiskTask struct {
 	scheduler  tasks.Scheduler
 	storage    storage.Storage
 	nbsFactory nbs.Factory
+	zonePolicy *zones.Policy
 	request    *protos.RetireBaseDiskRequest
 	state      *protos.RetireBaseDiskTaskState
 }
@@ -71,6 +74,23 @@ func (t *retireBaseDiskTask) Run(
 	}
 	if err != nil {
 		return err
+	}
+
+	// The request does not tell the zone of the base disk, but its overlay
+	// disks are in the same zone. In a disabled zone they are gone together
+	// with the base disk, so there is nothing to rebase and nothing to wait
+	// for.
+	for _, info := range rebaseInfos {
+		zoneID := info.OverlayDisk.ZoneId
+		if t.zonePolicy.IsDisabled(zoneID) {
+			logging.Warn(
+				ctx,
+				"Not retiring base disk %v: zone %v is disabled",
+				baseDiskID,
+				zoneID,
+			)
+			return nil
+		}
 	}
 
 	rebaseTasks := make([]string, 0)

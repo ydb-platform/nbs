@@ -70,6 +70,7 @@ var (
 		{name: "PrivateService.OptimizeBaseDisks", permission: "disk-manager.disks.delete"},
 		{name: "PrivateService.ConfigurePool", permission: "disk-manager.disks.create"},
 		{name: "PrivateService.DeletePool", permission: "disk-manager.disks.delete"},
+		{name: "PrivateService.DisableZone", permission: "disk-manager.disks.delete"},
 		{name: "PrivateService.ListDisks", permission: "disk-manager.disks.list"},
 		{name: "PrivateService.ListImages", permission: "disk-manager.images.list"},
 		{name: "PrivateService.ListSnapshots", permission: "disk-manager.snapshots.list"},
