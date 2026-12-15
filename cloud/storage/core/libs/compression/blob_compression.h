@@ -310,6 +310,17 @@ public:
         return GetStoredChunkLength(chunk) == GetChunkLength(chunk);
     }
 
+    // Returns the chunk containing a byte of the stored blob.
+    ui64 GetChunkIdxByStoredOffset(ui64 offset) const
+    {
+        Y_ABORT_UNLESS(ChunkCount && offset < StoredOffsets.back());
+        const auto next = std::upper_bound(
+            StoredOffsets.begin(),
+            StoredOffsets.end(),
+            offset);
+        return next - StoredOffsets.begin() - 1;
+    }
+
 private:
     ui32 FindExplicitChunk(ui64 offset) const;
 };
@@ -357,41 +368,72 @@ TStringBuf ExtractContiguous(
     size_t size,
     TBuffer& buffer);
 
-// Reads complete chunks and requested raw ranges in rope order. The layout
-// and the rope outlive the reader.
+struct TStoredReadOptions
+{
+    // Maximum gap in stored bytes between consecutive requested pieces.
+    ui64 MaxGap;
+};
+
+// One contiguous read of the stored blob, e.g. one TEvGet query.
+struct TStoredRead
+{
+    size_t Offset;
+    size_t Length;
+
+    // Slice of the original sequence of uncompressed ranges.
+    size_t FirstRange;
+    size_t RangeCount;
+};
+
+// The layout, rope and any supplied read plan must outlive the reader.
 class TStoredChunkReader
 {
 private:
     const TBlobChunkLayout& Layout;
+    const TConstArrayRef<TStoredRead> Reads;
     TRope::TConstIterator Iter;
     size_t RemainingBytes;
     TBuffer Stored;
     TBuffer Decoded;
 
+    size_t ReadIndex;
+    size_t OffsetInRead;
+
 public:
+    // Consume the next bytes in rope order, even for disjoint chunks.
     TStoredChunkReader(const TBlobChunkLayout& layout, const TRope& data);
+
+    // The rope contains the concatenated responses. Skip gaps within each
+    // planned read. An empty plan consumes bytes in rope order.
+    TStoredChunkReader(
+        const TBlobChunkLayout& layout,
+        const TRope& data,
+        TConstArrayRef<TStoredRead> reads);
 
     size_t GetRemainingBytes() const
     {
         return RemainingBytes;
     }
 
-    // Returns the uncompressed data of the chunk whose stored bytes are next
-    // in the rope. The data is valid until the next call.
+    // Returns the uncompressed data of a complete stored chunk.
+    // The data is valid until the next call.
     TResultOrError<TStringBuf> ReadChunk(ui32 chunk);
 
-    // Reads size bytes of a raw chunk at byte offset offsetInChunk. The next
-    // rope bytes must already be this range, with unrequested prefixes and
-    // gaps omitted. The data is valid until the next call.
+    // Reads size bytes of a raw chunk at byte offset offsetInChunk. Without a
+    // plan the rope must already be positioned at the first requested byte.
+    // The data is valid until the next call.
     // Returns E_ARGUMENT for a missing or compressed chunk, an empty or
     // out-of-bounds range, or insufficient rope bytes.
     TResultOrError<TStringBuf>
     ReadRawBlocks(ui32 chunk, ui64 offsetInChunk, ui64 size);
+
+private:
+    TResultOrError<TStringBuf>
+    ReadStoredBytes(ui32 chunk, ui64 offsetInChunk, size_t size);
 };
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// Bytes of the uncompressed blob.
 struct TBlobRange
 {
     ui64 Offset = 0;
@@ -434,17 +476,6 @@ concept TChunkPieceVisitor = requires(
     TStringBuf piece)
 {
     { visitor(rangeIndex, offsetInRange, piece) } -> std::same_as<void>;
-};
-
-// Receives a requested uncompressed range and the stored bytes it depends on.
-template <typename T>
-concept TBlobRangeMappingConsumer = requires(
-    T consumer,
-    TBlobRange uncompressedRange,
-    TBlobRange compressedRange) {
-    {
-        consumer(uncompressedRange, compressedRange)
-    } -> std::same_as<void>;
 };
 
 /**
@@ -490,71 +521,82 @@ TResultOrError<TVector<TChunkSpan>> FindChunkSpans(
     return spans;
 }
 
+namespace NDetail {
+
+inline ui64
+StoredRangeBegin(const TBlobChunkLayout& layout, ui32 chunk, ui64 offset)
+{
+    const ui64 begin = layout.GetStoredChunkOffset(chunk);
+    return layout.IsRawChunk(chunk)
+               ? begin + (offset - layout.GetChunkOffset(chunk))
+               : begin;
+}
+
+}   // namespace NDetail
+
 /**
- * Maps uncompressed byte ranges to reads of the stored blob. Compressed chunks
- * are read in full, raw chunks only for the requested bytes. Overlapping and
- * adjacent reads are joined, so each stored byte is read at most once.
+ * Maps uncompressed byte ranges to reads of the stored blob. Compressed
+ * chunks are read in full. Raw chunks contribute the requested bytes.
+ * Overlapping and adjacent reads are joined.
  *
  * @param layout - Chunk layout of the blob.
- * @param uncompressedBlobRanges - Nonempty byte ranges in ascending order
- *  without overlap. An empty sequence does not call the consumer.
- * @param consumer - Called as consumer(uncompressedRange, compressedRange)
- *  for each completed pair, in ascending order. The uncompressed range runs
- *  from the first requested byte to the last byte depending on the stored
- *  range and may include gaps between requests.
+ * @param ranges - Nonempty uncompressed byte ranges in ascending order
+ *  without overlap.
+ * @param options - Join reads separated by at most options.MaxGap stored
+ *  bytes, including those bytes in the resulting read.
  *
- * @return - Success or E_ARGUMENT for an invalid range. The consumer may
- *  already have received earlier pairs when an invalid range is encountered.
+ * @return - Disjoint reads in stored byte order, each identifying the slice
+ *  of ranges it covers, or E_ARGUMENT for an invalid range.
  */
-template <TBlobRanges TRanges, TBlobRangeMappingConsumer TConsumer>
-NProto::TError MapUncompressedBlobRangesToCompressedBlobRanges(
+template <TBlobRanges TRanges>
+TResultOrError<TVector<TStoredRead>> PlanStoredReads(
     const TBlobChunkLayout& layout,
-    TRanges&& uncompressedBlobRanges,
-    TConsumer&& consumer)
+    TRanges&& ranges,
+    TStoredReadOptions options)
 {
-    TBlobRange stored{0, 0};
-    TBlobRange uncompressed{0, 0};
-
+    TVector<TStoredRead> reads;
     ui64 prevEnd = 0;
+    ui64 prevStoredEnd = 0;
+    size_t rangeIndex = 0;
     std::optional<ui32> chunk;
-    for (const TBlobRange range: uncompressedBlobRanges) {
+    for (const TBlobRange range: ranges) {
         auto error = ValidateBlobRange(layout, range, prevEnd);
         if (HasError(error)) {
             return error;
         }
-        prevEnd = range.Offset + range.Length;
-
+        const ui64 rangeEnd = range.Offset + range.Length;
         const ui32 firstChunk = FindChunk(layout, chunk, range.Offset);
-        const ui32 lastChunk = FindChunk(layout, firstChunk, prevEnd - 1);
-        chunk = lastChunk;
+        const ui32 lastChunk = FindChunk(layout, firstChunk, rangeEnd - 1);
 
-        ui64 storedBegin = layout.GetStoredChunkOffset(firstChunk);
-        if (layout.IsRawChunk(firstChunk)) {
-            storedBegin += range.Offset - layout.GetChunkOffset(firstChunk);
-        }
+        const ui64 storedBegin =
+            NDetail::StoredRangeBegin(layout, firstChunk, range.Offset);
+        const ui64 storedEnd =
+            layout.GetStoredChunkOffset(lastChunk) +
+            (layout.IsRawChunk(lastChunk)
+                 ? rangeEnd - layout.GetChunkOffset(lastChunk)
+                 : layout.GetStoredChunkLength(lastChunk));
 
-        const ui64 storedEnd = layout.GetStoredChunkOffset(lastChunk) +
-                               (layout.IsRawChunk(lastChunk)
-                                    ? prevEnd - layout.GetChunkOffset(lastChunk)
-                                    : layout.GetStoredChunkLength(lastChunk));
-
-        if (stored.Length && storedBegin <= stored.Offset + stored.Length) {
-            stored.Length = storedEnd - stored.Offset;
-            uncompressed.Length = prevEnd - uncompressed.Offset;
+        if (reads && (storedBegin <= prevStoredEnd ||
+                      storedBegin - prevStoredEnd <= options.MaxGap))
+        {
+            auto& read = reads.back();
+            read.Length = storedEnd - read.Offset;
+            ++read.RangeCount;
         } else {
-            if (stored.Length) {
-                consumer(uncompressed, stored);
-            }
-            stored = {storedBegin, storedEnd - storedBegin};
-            uncompressed = range;
+            reads.push_back(
+                {.Offset = storedBegin,
+                 .Length = storedEnd - storedBegin,
+                 .FirstRange = rangeIndex,
+                 .RangeCount = 1});
         }
+
+        chunk = lastChunk;
+        prevEnd = rangeEnd;
+        prevStoredEnd = storedEnd;
+        ++rangeIndex;
     }
 
-    if (stored.Length) {
-        consumer(uncompressed, stored);
-    }
-
-    return {};
+    return reads;
 }
 
 namespace NDetail {
@@ -565,21 +607,18 @@ template <
     TChunkPieceVisitor TVisitor>
 NProto::TError ReadBlobRanges(
     const TBlobChunkLayout& layout,
+    TConstArrayRef<TStoredRead> reads,
     const TRope& data,
     TRanges&& ranges,
     TVisitor&& visitor)
 {
-    TStoredChunkReader reader(layout, data);
+    auto reader = ReadWholeChunks ? TStoredChunkReader(layout, data)
+                                  : TStoredChunkReader(layout, data, reads);
 
     size_t rangeIndex = 0;
-    ui64 prevEnd = 0;
     std::optional<ui32> chunk;
     TStringBuf chunkData;
     for (const TBlobRange range: ranges) {
-        auto error = ValidateBlobRange(layout, range, prevEnd);
-        if (HasError(error)) {
-            return error;
-        }
         const ui64 rangeEnd = range.Offset + range.Length;
 
         // Goes through the range chunk by chunk. A compressed chunk stays
@@ -619,7 +658,6 @@ NProto::TError ReadBlobRanges(
             offset += piece.size();
         }
 
-        prevEnd = rangeEnd;
         ++rangeIndex;
     }
 
@@ -640,13 +678,14 @@ NProto::TError ReadBlobRanges(
  * @param layout - Chunk layout of the blob.
  * @param data - Stored bytes of the spans returned by FindChunkSpans for these
  *  ranges, concatenated in span order. Raw chunks are included in full.
- * @param ranges - Nonempty byte ranges in ascending order without overlap.
+ * @param ranges - Exactly the uncompressed ranges validated by FindChunkSpans,
+ *  in the same order. Decoding skips range validation.
  * @param visitor - Called as visitor(rangeIndex, offsetInRange, piece).
  *  A range crossing a chunk boundary is delivered in several pieces.
  *  Each piece is valid until the visitor returns.
  *
- * @return - Success or E_ARGUMENT for invalid ranges, missing or extra stored
- *  bytes, or decompression failures. Some pieces may already be delivered.
+ * @return - Success or E_ARGUMENT for missing or extra stored bytes or
+ *  decompression failures. Some pieces may already be delivered.
  */
 template <TBlobRanges TRanges, TChunkPieceVisitor TVisitor>
 NProto::TError ReadRangesFromChunks(
@@ -657,36 +696,40 @@ NProto::TError ReadRangesFromChunks(
 {
     return NDetail::ReadBlobRanges<true>(
         layout,
+        {},
         data,
         std::forward<TRanges>(ranges),
         std::forward<TVisitor>(visitor));
 }
 
 /**
- * Restores requested byte ranges from the reads planned by
- * MapUncompressedBlobRangesToCompressedBlobRanges. Each compressed chunk is
- * decompressed once; raw chunks contain only the requested bytes.
+ * Restores the requested byte ranges from planned reads. Each requested
+ * compressed chunk is decompressed once.
  *
  * @param layout - Chunk layout of the blob.
- * @param data - Planned stored byte ranges concatenated in read order.
- * @param ranges - The uncompressed byte ranges used for planning, in ascending
- *  order without overlap. Each range must be nonempty.
+ * @param reads - Reads from PlanStoredReads in their original order.
+ * @param data - Stored bytes concatenated in read order. Include gaps within
+ *  each read and omit gaps between reads.
+ * @param ranges - Exactly the uncompressed ranges validated by PlanStoredReads
+ *  for the supplied reads, in the same order. Decoding skips range validation.
  * @param visitor - Called as visitor(rangeIndex, offsetInRange, piece).
  *  Pieces follow range and byte order. A range crossing a chunk boundary is
  *  delivered in several pieces. Each piece is valid until the visitor returns.
  *
- * @return - Success or E_ARGUMENT for invalid ranges, missing or extra stored
- *  bytes, or decompression failures. Some pieces may already be delivered.
+ * @return - Success or E_ARGUMENT for missing or extra stored bytes or
+ *  decompression failures. Some pieces may already be delivered.
  */
 template <TBlobRanges TRanges, TChunkPieceVisitor TVisitor>
-NProto::TError DecompressBlob(
+NProto::TError DecodeStoredReads(
     const TBlobChunkLayout& layout,
+    TConstArrayRef<TStoredRead> reads,
     const TRope& data,
     TRanges&& ranges,
     TVisitor&& visitor)
 {
     return NDetail::ReadBlobRanges<false>(
         layout,
+        reads,
         data,
         std::forward<TRanges>(ranges),
         std::forward<TVisitor>(visitor));

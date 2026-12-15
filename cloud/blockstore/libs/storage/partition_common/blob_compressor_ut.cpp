@@ -1102,26 +1102,19 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
             false /* calculateChecksums */));
         const auto blobId = MakeBlobId(blob.Content.size());
         const TVector<ui16> validBlocks = {8};
-        const auto read = GetResultOrFail(ValidateReadBlobInput(
+        const auto read = GetResultOrFail(ValidateAndPlanBlobRead(
             BlockSize,
             blob.Info,
             blob.Content.size(),
-            validBlocks));
+            validBlocks,
+            0 /* maxGapBlocks */));
 
-        const auto plan = GetResultOrFail(PlanReadBlob(read, blobId));
+        const auto plan = MakeReadBlobQueries(read, blobId);
         UNIT_ASSERT_VALUES_EQUAL(1, plan.Queries.size());
         UNIT_ASSERT_VALUES_EQUAL(1, plan.QueryBlockRanges.size());
         UNIT_ASSERT_VALUES_EQUAL(
             TBlockRange32::MakeOneBlock(8),
             plan.QueryBlockRanges[0]);
-
-        TRope inputs;
-        for (const auto& query: plan.Queries) {
-            inputs.Insert(
-                inputs.End(),
-                TRope(TString(
-                    TStringBuf(blob.Content).SubStr(query.Shift, query.Size))));
-        }
 
         // Block 9 is inside the nominal size of the last chunk, the others
         // are in no chunk at all.
@@ -1130,39 +1123,28 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
             AssertArgumentError(
                 [&]
                 {
-                    return ValidateReadBlobInput(
+                    return ValidateAndPlanBlobRead(
                                BlockSize,
                                blob.Info,
                                blob.Content.size(),
-                               blocks)
+                               blocks,
+                               0 /* maxGapBlocks */)
                         .GetError();
                 });
-
-            TString result(blocks.size() * BlockSize, '?');
-            const auto error = DecompressBlob(
-                read,
-                inputs,
-                blocks,
-                MakeSgList(result),
-                nullptr);
-            UNIT_ASSERT_VALUES_EQUAL_C(
-                E_REJECTED,
-                error.GetCode(),
-                FormatError(error));
-            UNIT_ASSERT_STRING_CONTAINS(error.GetMessage(), "invalid range");
         }
     }
 
-    Y_UNIT_TEST(ShouldStoreCoalescedBlobRangesDuringValidation)
+    Y_UNIT_TEST(ShouldKeepCoalescedBlobRangesForQueryConstruction)
     {
         const auto compression = MakeCompression();
         const auto blobId = MakeBlobId();
         TVector<ui16> offsets = {0, 1, 7, 8, 9, 32, 39};
-        const auto read = GetResultOrFail(ValidateReadBlobInput(
+        const auto read = GetResultOrFail(ValidateAndPlanBlobRead(
             BlockSize,
             compression,
             blobId.BlobSize(),
-            offsets));
+            offsets,
+            0 /* maxGapBlocks */));
 
         const TVector<TBlobRange> expected = {
             {0, 2 * BlockSize},
@@ -1179,22 +1161,23 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
                 read.BlobRanges[i].Length);
         }
 
-        // Planning uses the owned ranges even after the input offsets change.
+        // Query construction uses the owned ranges after the offsets change.
         offsets.clear();
-        const auto plan = GetResultOrFail(PlanReadBlob(read, blobId));
+        const auto plan = MakeReadBlobQueries(read, blobId);
         UNIT_ASSERT_VALUES_EQUAL(2, plan.Queries.size());
         UNIT_ASSERT_VALUES_EQUAL(0, plan.Queries[0].Shift);
         UNIT_ASSERT_VALUES_EQUAL(300, plan.Queries[0].Size);
         UNIT_ASSERT_VALUES_EQUAL(1000, plan.Queries[1].Shift);
         UNIT_ASSERT_VALUES_EQUAL(500, plan.Queries[1].Size);
 
-        const auto emptyRead = GetResultOrFail(ValidateReadBlobInput(
+        const auto emptyRead = GetResultOrFail(ValidateAndPlanBlobRead(
             BlockSize,
             compression,
             blobId.BlobSize(),
-            {}));
+            {},
+            0 /* maxGapBlocks */));
         UNIT_ASSERT(emptyRead.BlobRanges.empty());
-        const auto emptyPlan = GetResultOrFail(PlanReadBlob(emptyRead, blobId));
+        const auto emptyPlan = MakeReadBlobQueries(emptyRead, blobId);
         UNIT_ASSERT(emptyPlan.Queries.empty());
         UNIT_ASSERT(emptyPlan.QueryBlockRanges.empty());
     }
@@ -1203,23 +1186,77 @@ Y_UNIT_TEST_SUITE(TBlobCompressorTest)
     {
         const auto compression = MakeCompression();
         const auto blobId = MakeBlobId();
-        auto read = GetResultOrFail(ValidateReadBlobInput(
-            BlockSize,
-            compression,
-            blobId.BlobSize(),
-            TVector<ui16>{0}));
-
-        // Corrupt the stored ranges to exercise errors before and after an
-        // earlier query has already been produced internally.
-        const TVector<TBlobRange> cases[] = {
-            {{40 * BlockSize, BlockSize}},
-            {{0, BlockSize},
-             {16 * BlockSize, BlockSize},
-             {40 * BlockSize, BlockSize}}};
-        for (const auto& ranges: cases) {
-            read.BlobRanges = ranges;
+        for (const auto& offsets:
+             TVector<TVector<ui16>>{{40}, {0, 16, 40}, {0, 16, 16}, {0, 16, 8}})
+        {
             AssertArgumentError(
-                [&] { return PlanReadBlob(read, blobId).GetError(); });
+                [&]
+                {
+                    return ValidateAndPlanBlobRead(
+                               BlockSize,
+                               compression,
+                               blobId.BlobSize(),
+                               offsets,
+                               0 /* maxGapBlocks */)
+                        .GetError();
+                });
+        }
+    }
+
+    Y_UNIT_TEST(ShouldReadAcrossOneBlockGapAndReturnOnlyRequestedBlocks)
+    {
+        const TString payload = TString(BlockSize, 'a') +
+                                TString(BlockSize, 'b') +
+                                TString(BlockSize, 'c');
+        NProto::TBlobCompressionInfo compression;
+        compression.SetCodec(NCloud::NProto::COMPRESSION_CODEC_LZ4_FAST14_SAFE);
+        compression.AddCompressedChunkSizes(0);
+        SetRegularChunks(compression, ChunkSize, payload.size());
+        const auto blobId = MakeBlobId(payload.size());
+        const TVector<ui16> blocks = {0, 2};
+        const auto plan = [&](ui32 maxGapBlocks)
+        {
+            return GetResultOrFail(ValidateAndPlanBlobRead(
+                BlockSize,
+                compression,
+                payload.size(),
+                blocks,
+                maxGapBlocks));
+        };
+
+        const auto split = plan(0);
+        UNIT_ASSERT_VALUES_EQUAL(
+            2,
+            MakeReadBlobQueries(split, blobId).Queries.size());
+
+        for (const ui32 maxGapBlocks: {1, 2}) {
+            const auto read = plan(maxGapBlocks);
+            const auto queries = MakeReadBlobQueries(read, blobId);
+            UNIT_ASSERT_VALUES_EQUAL(1, queries.Queries.size());
+            UNIT_ASSERT_VALUES_EQUAL(0, queries.Queries[0].Shift);
+            UNIT_ASSERT_VALUES_EQUAL(3 * BlockSize, queries.Queries[0].Size);
+            UNIT_ASSERT_VALUES_EQUAL(
+                TBlockRange32::MakeClosedInterval(0, 2),
+                queries.QueryBlockRanges[0]);
+
+            TString result(2 * BlockSize, '?');
+            TVector<ui32> checksums;
+            const auto error = DecompressBlob(
+                read,
+                TRope(payload),
+                MakeSgList(result),
+                &checksums);
+            UNIT_ASSERT_C(!HasError(error), FormatError(error));
+            UNIT_ASSERT_VALUES_EQUAL(
+                TString(BlockSize, 'a') + TString(BlockSize, 'c'),
+                result);
+            UNIT_ASSERT_VALUES_EQUAL(2, checksums.size());
+            for (size_t i = 0; i < blocks.size(); ++i) {
+                UNIT_ASSERT_VALUES_EQUAL(
+                    ComputeDefaultDigest(
+                        {payload.data() + blocks[i] * BlockSize, BlockSize}),
+                    checksums[i]);
+            }
         }
     }
 

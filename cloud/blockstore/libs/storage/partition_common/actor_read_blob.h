@@ -76,7 +76,7 @@ public:
     void Bootstrap(const NActors::TActorContext& ctx);
 
 private:
-    TResultOrError<TReadPlan> GetQueries() const;
+    TReadPlan GetQueries() const;
 
     void SendGetRequest(const NActors::TActorContext& ctx);
     void NotifyCompleted(
@@ -98,6 +98,7 @@ private:
         TSgList Sglist;
         TVector<ui16> BlockOffsets;
         TVector<NKikimr::TEvBlobStorage::TEvGetResult::TResponse> Responses;
+        std::optional<TValidatedBlobRead> ValidatedCompressedBlobRead;
     };
 
     bool FillBrokenDataAndFilterItOut(
@@ -110,7 +111,7 @@ private:
         std::span<const NKikimr::TEvBlobStorage::TEvGetResult::TResponse>
             responses,
         std::span<const TBlockDataRef> sglist,
-        std::span<const ui16> blockOffsets);
+        TValidatedBlobRead& compressedBlobRead) const;
 
     TResultOrError<TVector<ui32>> CopyReadResultToSglist(
         std::span<NKikimr::TEvBlobStorage::TEvGetResult::TResponse> responses,

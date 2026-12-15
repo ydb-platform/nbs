@@ -44,34 +44,6 @@ TVector<TBlobRange> MakeBlobRanges(
 
 ////////////////////////////////////////////////////////////////////////////////
 
-TError ValidateDecompressionBuffers(
-    ui32 blockSize,
-    const TRope& compressedData,
-    std::span<const ui16> blockOffsets,
-    std::span<const TBlockDataRef> outputBuffers)
-{
-    if (outputBuffers.size() != blockOffsets.size()) {
-        return MakeError(
-            E_ARGUMENT,
-            "Output buffer count must match block offset count");
-    }
-    for (const auto& buffer: outputBuffers) {
-        if (!buffer.Data()) {
-            return MakeError(E_ARGUMENT, "Output buffer must be non-null");
-        }
-        if (buffer.Size() != blockSize) {
-            return MakeError(
-                E_ARGUMENT,
-                "Output buffer size must match block size");
-        }
-    }
-
-    if (compressedData.empty() && !blockOffsets.empty()) {
-        return MakeError(E_REJECTED, "Missing compressed buffers");
-    }
-    return {};
-}
-
 struct TCompressedChunkVisitor
 {
     const ui32 HugeThreshold;
@@ -166,11 +138,12 @@ TError ValidateCompressionMetadata(
     return {};
 }
 
-TResultOrError<TValidatedBlobRead> ValidateReadBlobInput(
+TResultOrError<TValidatedBlobRead> ValidateAndPlanBlobRead(
     ui32 blockSize,
     const NProto::TBlobCompressionInfo& compression,
     ui32 blobSize,
-    std::span<const ui16> blockOffsets)
+    std::span<const ui16> blockOffsets,
+    ui32 maxGapBlocks)
 {
     auto layout = TBlobChunkLayout::Create(compression, blobSize, blockSize);
     if (HasError(layout.GetError())) {
@@ -185,10 +158,19 @@ TResultOrError<TValidatedBlobRead> ValidateReadBlobInput(
             TStringBuilder() << "Block offset " << blockOffsets.back()
                              << " is outside the uncompressed blob");
     }
+    auto ranges = MakeBlobRanges(blockOffsets, blockSize);
+    auto reads = PlanStoredReads(
+        layout.GetResult(),
+        ranges,
+        {.MaxGap = static_cast<ui64>(maxGapBlocks) * blockSize});
+    if (HasError(reads)) {
+        return reads.GetError();
+    }
     return TValidatedBlobRead{
         blockSize,
         layout.ExtractResult(),
-        MakeBlobRanges(blockOffsets, blockSize)};
+        std::move(ranges),
+        reads.ExtractResult()};
 }
 
 TResultOrError<TReadPlan> PlanReadBlob(
@@ -201,45 +183,39 @@ TResultOrError<TReadPlan> PlanReadBlob(
         return TReadPlan{};
     }
 
-    auto read = ValidateReadBlobInput(
+    auto read = ValidateAndPlanBlobRead(
         blockSize,
         compression,
         blobId.BlobSize(),
-        blockOffsets);
-    if (HasError(read.GetError())) {
+        blockOffsets,
+        0 /* maxGapBlocks */);
+    if (HasError(read)) {
         return read.GetError();
     }
-    return PlanReadBlob(read.GetResult(), blobId);
+    return MakeReadBlobQueries(read.GetResult(), blobId);
 }
 
-TResultOrError<TReadPlan> PlanReadBlob(
+TReadPlan MakeReadBlobQueries(
     const TValidatedBlobRead& read,
     const NKikimr::TLogoBlobID& blobId)
 {
-    const auto& layout = read.Layout;
-
-    // Each request range needs at most one query. A raw chunk can need several.
     TReadPlan plan;
-    plan.Queries.reserve(read.BlobRanges.size());
-    plan.QueryBlockRanges.reserve(read.BlobRanges.size());
+    plan.Queries.reserve(read.StoredReads.size());
+    plan.QueryBlockRanges.reserve(read.StoredReads.size());
+    for (const auto& stored: read.StoredReads) {
+        plan.Queries.emplace_back().Set(
+            blobId,
+            SafeIntegerCast<ui32>(stored.Offset),
+            SafeIntegerCast<ui32>(stored.Length));
 
-    const auto error = MapUncompressedBlobRangesToCompressedBlobRanges(
-        layout,
-        read.BlobRanges,
-        [&](TBlobRange uncompressed, TBlobRange compressed)
-        {
-            plan.Queries.emplace_back().Set(
-                blobId,
-                SafeIntegerCast<ui32>(compressed.Offset),
-                SafeIntegerCast<ui32>(compressed.Length));
-            plan.QueryBlockRanges.push_back(TBlockRange32::WithLength(
-                SafeIntegerCast<ui32>(uncompressed.Offset / read.BlockSize),
-                SafeIntegerCast<ui32>(uncompressed.Length / read.BlockSize)));
-        });
-    if (HasError(error)) {
-        return error;
+        const auto& first = read.BlobRanges[stored.FirstRange];
+        const auto& last =
+            read.BlobRanges[stored.FirstRange + stored.RangeCount - 1];
+        plan.QueryBlockRanges.push_back(TBlockRange32::MakeClosedInterval(
+            SafeIntegerCast<ui32>(first.Offset / read.BlockSize),
+            SafeIntegerCast<ui32>(
+                (last.Offset + last.Length) / read.BlockSize - 1)));
     }
-
     return plan;
 }
 
@@ -252,48 +228,41 @@ TError DecompressBlob(
     std::span<const TBlockDataRef> outputBuffers,
     TVector<ui32>* blockChecksums)
 {
-    auto read =
-        ValidateReadBlobInput(blockSize, compression, blobSize, blockOffsets);
-    if (HasError(read.GetError())) {
+    auto read = ValidateAndPlanBlobRead(
+        blockSize,
+        compression,
+        blobSize,
+        blockOffsets,
+        0 /* maxGapBlocks */);
+    if (HasError(read)) {
         return read.GetError();
     }
     return DecompressBlob(
         read.GetResult(),
         compressedData,
-        blockOffsets,
         outputBuffers,
         blockChecksums);
 }
 
 TError DecompressBlob(
     const TValidatedBlobRead& read,
-    const TRope& compressedData,
-    std::span<const ui16> blockOffsets,
+    const TRope& data,
     std::span<const TBlockDataRef> outputBuffers,
     TVector<ui32>* blockChecksums)
 {
-    if (auto error = ValidateDecompressionBuffers(
-            read.BlockSize,
-            compressedData,
-            blockOffsets,
-            outputBuffers);
-        HasError(error))
-    {
-        return error;
-    }
-
-    const auto& layout = read.Layout;
-
-    ui64 validatedBytes = 0;
+    size_t blockCount = 0;
     for (const auto& range: read.BlobRanges) {
-        validatedBytes += range.Length;
+        blockCount += range.Length / read.BlockSize;
     }
-    TConstArrayRef<TBlobRange> ranges = read.BlobRanges;
-    TVector<TBlobRange> subsetRanges;
-    if (validatedBytes != blockOffsets.size() * ui64(read.BlockSize)) {
-        // Repair mode can read a subset of the validated request.
-        subsetRanges = MakeBlobRanges(blockOffsets, read.BlockSize);
-        ranges = subsetRanges;
+    if (outputBuffers.size() != blockCount) {
+        return MakeError(
+            E_ARGUMENT,
+            "Output buffer count must match block count");
+    }
+    for (const auto& buffer: outputBuffers) {
+        if (!buffer.Data() || buffer.Size() != read.BlockSize) {
+            return MakeError(E_ARGUMENT, "Invalid output buffer");
+        }
     }
 
     size_t blockIndex = 0;
@@ -314,10 +283,11 @@ TError DecompressBlob(
         }
     };
 
-    const auto error = NCloud::DecompressBlob(
-        layout,
-        compressedData,
-        ranges,
+    const auto error = DecodeStoredReads(
+        read.Layout,
+        read.StoredReads,
+        data,
+        read.BlobRanges,
         putPieceIntoSgList);
     if (HasError(error)) {
         return MakeError(E_REJECTED, error.GetMessage());

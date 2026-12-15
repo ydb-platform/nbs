@@ -67,24 +67,30 @@ struct TValidatedBlobRead
     TBlobChunkLayout Layout;
     // Coalesced ranges of the requested bytes in the uncompressed blob.
     TVector<TBlobRange> BlobRanges;
+    // One entry per query, in stored byte order.
+    TVector<TStoredRead> StoredReads;
 };
 
 /**
- * Validates the codec, chunk layout and bounds of strictly increasing offsets.
+ * Validates the codec, chunk layout and block offsets, then plans the stored
+ * byte ranges needed to read the requested blocks.
  *
  * @param blockSize - Block size used for compression.
  * @param compression - Metadata describing the compressed blob.
  * @param blobSize - Total compressed blob size in bytes.
  * @param blockOffsets - Requested block positions, sorted in strictly
  *  increasing order.
+ * @param maxGapBlocks - Maximum gap between stored ranges in units of
+ *  blockSize bytes.
  *
- * @return - A validated read layout with coalesced request ranges, or an error.
+ * @return - Validated layout, coalesced ranges and planned reads, or an error.
  */
-[[nodiscard]] TResultOrError<TValidatedBlobRead> ValidateReadBlobInput(
+[[nodiscard]] TResultOrError<TValidatedBlobRead> ValidateAndPlanBlobRead(
     ui32 blockSize,
     const NProto::TBlobCompressionInfo& compression,
     ui32 blobSize,
-    std::span<const ui16> blockOffsets);
+    std::span<const ui16> blockOffsets,
+    ui32 maxGapBlocks);
 
 struct TCompressedBlob
 {
@@ -177,38 +183,38 @@ struct TReadPlan
     std::span<const ui16> blockOffsets);
 
 /**
- * Plans reads using the result of ValidateReadBlobInput for the same blob.
+ * Builds one query per stored read and records which blocks depend on each
+ * query for repair mode.
  *
- * @param read - Validated layout and request ranges for the blob.
+ * @param read - Result of ValidateAndPlanBlobRead for the same blob.
  * @param blobId - ID of the compressed blob to read.
  *
- * @return - A read plan, or an error if the requested blob ranges are invalid.
+ * @return - Queries in stored byte order and the range from the first to
+ *  the last requested block covered by each query.
  */
-[[nodiscard]] TResultOrError<TReadPlan> PlanReadBlob(
+[[nodiscard]] TReadPlan MakeReadBlobQueries(
     const TValidatedBlobRead& read,
     const NKikimr::TLogoBlobID& blobId);
 
 /**
- * Restores requested blocks using the result of ValidateReadBlobInput for
- * the same blob.
+ * Restores the requested blocks from the planned reads.
  *
- * @param read - Validated read layout for the blob.
- * @param compressedData - Exact planned bytes for the supplied blockOffsets,
- *  concatenated in query order: full compressed chunks and only requested raw
- *  block bytes. Unrequested raw prefixes, suffixes and gaps must be omitted.
- * @param blockOffsets - Sorted subset of the validated block offsets.
- *  Offsets outside the blob are rejected.
+ * @param read - Validated layout, requested ranges and matching stored reads.
+ *  In repair mode, include only successful reads and their ranges.
+ * @param data - Responses for read.StoredReads concatenated in query order,
+ *  including any gaps within each read.
  * @param outputBuffers - One writable buffer of exactly read.BlockSize bytes
- *  per requested block.
- * @param blockChecksums - Optional output; appends one checksum per block.
+ *  per requested block, in read.BlobRanges order.
+ * @param blockChecksums - If non-null, appends one checksum per block in
+ *  output buffer order.
  *
- * @return - Success or an error if the inputs or compressed data are invalid.
- *  Output buffers and blockChecksums may already be modified on failure.
+ * @return - Success, E_ARGUMENT for invalid output buffers or E_REJECTED
+ *  for decoding failures. Output buffers and blockChecksums may already
+ *  have been modified on failure.
  */
 [[nodiscard]] NProto::TError DecompressBlob(
     const TValidatedBlobRead& read,
-    const TRope& compressedData,
-    std::span<const ui16> blockOffsets,
+    const TRope& data,
     std::span<const TBlockDataRef> outputBuffers,
     TVector<ui32>* blockChecksums);
 
