@@ -1,97 +1,86 @@
-# Persistent fastshards in the local setup
+# Fast shards in the local setup
 
 Fastshard is the YDB-BlobStorage-free storage backend for file shards (see
 [doc/filestore/design/storage/fastshard](../../doc/filestore/design/storage/fastshard/README.md)).
-This document lists the extra steps needed to run the local filestore setup
-([README.md](README.md)) with persistent fastshards, whose devices are hosted
-by blockstore-disk-agent from the [example](../../example) NBS setup.
+`bin/fastshard.sh` runs the local filestore setup ([README.md](README.md))
+together with the NBS services fast shards store their data on. It manages
+the services locally, the same way `initctl.sh` does.
+
+## How it works
+
+* A fast shard keeps its data on devices served by NBS disk agents, not in
+  YDB.
+* For a fast shard filestore service allocates these journalled
+  devices through the NBS disk registry.
+* There are two storage implementations for the fastshards: quorum and nonrepl.
 
 ## Prerequisites
 
-* Linux 5.17 or newer.
-  There is no runtime fallback - the whole setup below needs a newer kernel.
-* the local filestore setup is up and running as described in
-  [README.md](README.md) - its ydbd will also serve as the storage node for
-  NBS, do not start a second one
-* NBS binaries are built:
+* Linux 5.17 or newer; there is no fallback.
+* the filestore and the NBS binaries are built, `setup` prepares the `bin`
+  directory for both and keeps the data of the stand in `bin/tmp`:
 
 ```bash
-./ya make --build=profile -- cloud/blockstore/buildall
-```
-
-* `configurefastshards.py` drives NBS through `blockstore-client`:
-
-```bash
-ln -svf ../../blockstore/buildall/cloud/blockstore/apps/client/blockstore-client \
-    cloud/filestore/bin/
-```
-
-## 1. Enable the fastshard runtime
-
-Add to `cloud/filestore/bin/nfs/nfs-storage.txt`:
-
-```
-FastShardRuntimeEnabled: true
-```
-
-and restart filestore-server. Without this flag persistent fastshard configs
-silently degrade to stub shards.
-
-## 2. Launch the NBS example on the shared ydbd
-
-```bash
-cd example
-
-# prepare dirs, certs, device files and configs; the generated disk agent
-# configs include JournalledDeviceTcpServerListenAddress - the journalled
-# device servers fastshard talks to
-./0-setup.sh
-
-# do NOT run 1-start_storage.sh - the filestore ydbd on grpc://localhost:9001
-# is the storage node
-
-# create the /Root/NBS tenant on the running storage node
-./2-init_nbs_storage_tenant.sh
-
-# start nbsd (keep the tab open)
-./3-start_nbs.sh
-
-# start the disk agents (keep the tab open); the port override is needed
-# because agent 0 would otherwise collide with filestore-vhost on 29012
-IC_PORT=30100 ./4-start_disk_agent.sh
-```
-
-Agent N gets interconnect port `IC_PORT + N*100`, so the base must keep all
-five clear of the journalled device ports 29900..29904.
-
-## 3. Create the filesystem and configure fastshards
-
-```bash
+./ya make --build=profile -- cloud/filestore/buildall cloud/blockstore/buildall
 cd cloud/filestore/bin
-
-./initctl.sh create
-./configurefastshards.py --file-shard-count 4 # --storage-group-type FAST_SHARD_STORAGE_NONREPL
-./initctl.sh mount
+./fastshard.sh setup
 ```
 
-`configurefastshards.py` creates one mirrored NBS volume (`fastshard0`) as an
-allocation holder, reads its device layout from the DiskRegistry and turns
-the trailing shards of the filesystem into persistent fastshards - shard k
-mirrors across the k-th device of every replica of the volume. Run it with
-`--help` for the knobs (shard counts, ports, volume geometry).
+## Running
 
-When re-running the script, destroying `fastshard0` marks its devices dirty;
-they only become allocatable again after the DiskRegistry finishes their
-secure erase (~1 min).
+```bash
+./fastshard.sh format initialize    # first run and after each format
+./fastshard.sh create startendpoint # or mount
 
-## Notes
+./fastshard.sh stop
+./fastshard.sh start
+```
 
-* the `fastshard0` volume must never be mounted - fastshards write to its
-  devices directly over the journalled device protocol
-* restarting the disk agents drops their device acquisitions
-  (`AcquireRequired: true`) - restart filestore-server afterwards, or the
-  fastshards keep stale sessions and every request fails with
-  `E_BS_INVALID_SESSION`
-* monitoring: filestore-server http://localhost:8767, nbsd
-  http://localhost:8766/blockstore/service, disk agents
-  http://localhost:9100..9104/blockstore/disk_agent
+* `format` wipes ydbd and the devices and lays out new ones
+* `initialize` starts the services and returns when the devices are ready to
+  be allocated, which takes about a minute
+* `start` starts the services of an initialized stand; the filestores and
+  their data stay in place
+* `create` creates a filestore with fast shards
+
+A stand made by `fastshard.sh` is started and stopped by `fastshard.sh`.
+
+## Examples
+
+The stand has 3 disk agents with 8 devices of 8GiB each, enough for the
+default 40GiB filestore of either kind. `create` makes a `quorum_mirror`
+filestore; for a non-replicated one:
+
+```bash
+FAST_SHARD_STORAGE_KIND=nonrepl ./fastshard.sh create startendpoint
+```
+
+A bigger filestore needs more devices on the disk agents. The devices are
+sparse files, so disk space is taken only as data is written:
+
+```bash
+# 32 devices on each disk agent
+DEVICE_COUNT=32 ./fastshard.sh format initialize
+
+# 200GiB
+BLOCK_COUNT=$((200 * 1024**3 / 4096)) ./fastshard.sh create startendpoint
+```
+
+The disk agent settings, the device size included, are in
+`bin/nbs/nbs-disk-agent-N.txt`.
+
+## Limitations
+
+* A device returned by a destroyed filestore is not erased before it is
+  allocated again. To get clean devices, start from `format`.
+* `stop` and `start` work on the whole stand; there are no commands for a
+  single service.
+
+## Where to look
+
+* logs in `bin/data`: `nbs-server-log.txt`, `disk-agent-N-log.txt` next to
+  the filestore ones
+* monitoring: filestore-server http://localhost:8767, NBS server
+  http://localhost:8766/blockstore/service (the disk registry page lists the
+  devices and who holds them), disk agents
+  http://localhost:9100..9102/blockstore/disk_agent

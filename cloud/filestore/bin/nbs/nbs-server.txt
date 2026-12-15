@@ -1,0 +1,7 @@
+ServerConfig {
+  Host: "*"
+  Port: 9766
+  DataHost: "localhost"
+  DataPort: 9767
+  ThreadsCount: 2
+}

@@ -1,0 +1,6 @@
+IgnoreVersion: true
+KnownDevicePools {
+  Name: "fastshard"
+  Kind: DEVICE_POOL_KIND_GLOBAL
+  AllocationUnit: 8589934592
+}

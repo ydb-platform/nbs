@@ -1,0 +1,26 @@
+AgentId: "agent-1"
+Enabled: true
+DedicatedDiskAgent: true
+Backend: DISK_AGENT_BACKEND_AIO
+AcquireRequired: true
+DeviceEraseMethod: DEVICE_ERASE_METHOD_NONE
+JournalEnabled: true
+JournalledDeviceTcpServerListenAddress: "0.0.0.0:29901"
+CachedSessionsPath: "data/nbs/agent-1/sessions.txt"
+StorageDiscoveryConfig {
+  PathConfigs {
+    PathRegExp: "data/nbs/agent-1/NVMEFS([0-9]+)"
+    BlockSize: 4096
+    PoolConfigs {
+      PoolName: "fastshard"
+      JournalConfig {
+        Enabled: true
+        LogMetaSize: 4194304
+        LogDataSize: 100663296
+      }
+      Layout {
+        DeviceSize: 8589934592
+      }
+    }
+  }
+}

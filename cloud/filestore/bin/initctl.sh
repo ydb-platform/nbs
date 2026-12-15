@@ -126,7 +126,8 @@ if [[ "$1" == "create" ]]; then
         --blocks-count          "$BLOCK_COUNT"  \
         --block-size            "$BLOCK_SIZE"   \
         --shard-count           "$SHARD_COUNT"  \
-        --storage-media-kind    "ssd"
+        --storage-media-kind    "ssd"           \
+        $CREATE_ARGS
     shift
 fi
 
