@@ -415,8 +415,8 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_FileSystemEvents)
             env.GetCounter(*tablet1, "InvalidateNodeEventSendCount"));
 
         //
-        // A write that extends the file changes its size and MTime, an
-        // overwrite within the file size changes only its MTime.
+        // A write that extends the file changes its size and MTime/CTime, an
+        // overwrite within the file size changes only its MTime/CTime.
         //
 
         const ui64 handle = CreateHandle(*tablet1, nodeId);

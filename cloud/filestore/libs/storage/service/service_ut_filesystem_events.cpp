@@ -484,8 +484,8 @@ Y_UNIT_TEST_SUITE(TStorageServiceFileSystemEventsTest)
         UNIT_ASSERT(handler->HasInvalidateNode(nodeId));
 
         //
-        // Overwrites the data within the file size - only MTime changes,
-        // InvalidateNode is expected as well. The subscription has been
+        // Overwrites the data within the file size - only MTime and CTime
+        // change, InvalidateNode is expected as well. The subscription has been
         // consumed by the previous event, so the client reads the node again.
         //
 
