@@ -28,6 +28,8 @@ Y_UNIT_TEST_SUITE(TRangeIdHasherTest)
         UNIT_ASSERT(locality);
         UNIT_ASSERT_VALUES_EQUAL(BlockGroupSize, legacy->GetBlockGroupSize());
         UNIT_ASSERT_VALUES_EQUAL(BlockGroupSize, locality->GetBlockGroupSize());
+        UNIT_ASSERT_VALUES_EQUAL(1, legacy->GetCompactionThresholdScale());
+        UNIT_ASSERT_VALUES_EQUAL(1, locality->GetCompactionThresholdScale());
 
         for (ui64 nodeId: NodeIds) {
             for (ui32 blockIndex: BlockIndices) {
@@ -46,11 +48,21 @@ Y_UNIT_TEST_SUITE(TRangeIdHasherTest)
 
     Y_UNIT_TEST(ShouldGroupBlocksByRangeBlockGroupSize)
     {
-        const std::pair<ui32, ui32> layouts[] = {{2, 128}, {3, 256}};
-        for (auto [type, group]: layouts) {
+        struct TLayout
+        {
+            ui32 Type = 0;
+            ui32 Group = 0;
+            ui32 Scale = 0;
+        };
+
+        const TLayout layouts[] = {{2, 128, 2}, {3, 256, 4}, {4, 256, 2}};
+        for (const auto& [type, group, scale]: layouts) {
             auto hasher = CreateRangeIdHasher(type);
             UNIT_ASSERT(hasher);
             UNIT_ASSERT_VALUES_EQUAL(group, hasher->GetBlockGroupSize());
+            UNIT_ASSERT_VALUES_EQUAL(
+                scale,
+                hasher->GetCompactionThresholdScale());
 
             for (ui64 nodeId: NodeIds) {
                 for (ui32 blockIndex: BlockIndices) {
@@ -76,9 +88,25 @@ Y_UNIT_TEST_SUITE(TRangeIdHasherTest)
         }
     }
 
+    Y_UNIT_TEST(ShouldUseSameRangeIdsForTypes3And4)
+    {
+        auto type3 = CreateRangeIdHasher(3);
+        auto type4 = CreateRangeIdHasher(4);
+        UNIT_ASSERT(type3);
+        UNIT_ASSERT(type4);
+
+        for (ui64 nodeId: NodeIds) {
+            for (ui32 blockIndex: BlockIndices) {
+                UNIT_ASSERT_VALUES_EQUAL(
+                    type3->Calc(nodeId, blockIndex),
+                    type4->Calc(nodeId, blockIndex));
+            }
+        }
+    }
+
     Y_UNIT_TEST(ShouldRejectUnknownType)
     {
-        UNIT_ASSERT(!CreateRangeIdHasher(4));
+        UNIT_ASSERT(!CreateRangeIdHasher(5));
         UNIT_ASSERT(!CreateRangeIdHasher(7));
         UNIT_ASSERT(!CreateRangeIdHasher(Max<ui32>()));
     }

@@ -1094,7 +1094,8 @@ message TUnsafeChangeTabletStateRequest
     // operations, potentially involving thousands of shards.
     TFileSystemShardCreationState ShardCreationState = 5;
 
-    // Range layout: 1 - 64 blocks per range, 2 - 128, 3 - 256. Can be changed
+    // Range layout: 1 - 64 blocks per range, 2 - 128, 3 - 256, 4 - 256 with
+    // the compaction thresholds scaled x2 instead of x4. Can be changed
     // only on a configured tablet with no nodes ever created and no sessions,
     // and only if a range (BlockSize * blocks per range) fits MaxBlobSize.
     // Has to be sent to each shard of a sharded filesystem.

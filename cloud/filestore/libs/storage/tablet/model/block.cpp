@@ -32,9 +32,13 @@ struct TLegacyHasher: IBlockLocation2RangeIndex
 
 ////////////////////////////////////////////////////////////////////////////////
 
-template <ui32 RangeBlockGroupSize>
+template <
+    ui32 RangeBlockGroupSize,
+    ui32 CompactionThresholdScale = RangeBlockGroupSize / BlockGroupSize>
 struct TBlockLocalityHasher: IBlockLocation2RangeIndex
 {
+    static_assert(CompactionThresholdScale > 0);
+
     ui32 Calc(ui64 nodeId, ui32 blockIndex) const override
     {
         // 1. just ignore high bits of node index
@@ -53,6 +57,11 @@ struct TBlockLocalityHasher: IBlockLocation2RangeIndex
     {
         return RangeBlockGroupSize;
     }
+
+    ui32 GetCompactionThresholdScale() const override
+    {
+        return CompactionThresholdScale;
+    }
 };
 
 }   // namespace
@@ -67,6 +76,7 @@ IBlockLocation2RangeIndexPtr CreateRangeIdHasher(ui32 type)
             return std::make_shared<TBlockLocalityHasher<BlockGroupSize>>();
         case 2: return std::make_shared<TBlockLocalityHasher<128>>();
         case 3: return std::make_shared<TBlockLocalityHasher<256>>();
+        case 4: return std::make_shared<TBlockLocalityHasher<256, 2>>();
     }
 
     return nullptr;

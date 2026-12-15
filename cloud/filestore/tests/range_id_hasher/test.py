@@ -15,7 +15,7 @@ FILE_SIZE = 1024 * 1024
 FILE_COUNT = 4
 
 # RangeIdHasherType -> blocks per range (and per blob for aligned writes)
-BLOCK_GROUP_SIZES = {1: 64, 2: 128, 3: 256}
+BLOCK_GROUP_SIZES = {1: 64, 2: 128, 3: 256, 4: 256}
 
 
 def _init_test():
@@ -74,7 +74,7 @@ def _check_files(client, fs_id, files):
 
 
 @pytest.mark.parametrize("shard_count", [0, 2])
-@pytest.mark.parametrize("hasher_type", [2, 3])
+@pytest.mark.parametrize("hasher_type", [2, 3, 4])
 def test_set_range_id_hasher_type(hasher_type, shard_count):
     client = _init_test()
     fs_id = f"fs_{hasher_type}_{shard_count}"

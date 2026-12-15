@@ -268,11 +268,22 @@ struct IBlockLocation2RangeIndex
 
     // Number of consecutive blocks of a node that map to the same range.
     [[nodiscard]] virtual ui32 GetBlockGroupSize() const = 0;
+
+    // Factor for the blob count compaction thresholds (CompactionThreshold,
+    // CompactionThresholdAverage and their backpressure variants). By default
+    // it is proportional to the range size: a larger range holds more blobs
+    // for the same data.
+    [[nodiscard]] virtual ui32 GetCompactionThresholdScale() const
+    {
+        return GetBlockGroupSize() / BlockGroupSize;
+    }
 };
 
 // RangeIdHasherType values are persisted, never change their meaning:
 // 0 - legacy, 1 - block locality, BlockGroupSize blocks per range;
-// 2 / 3 - block locality, 128 / 256 blocks per range.
+// 2 / 3 - block locality, 128 / 256 blocks per range;
+// 4 - block locality, 256 blocks per range (same range ids as 3), compaction
+//     thresholds scaled x2 instead of x4.
 // Returns nullptr for an unknown type.
 IBlockLocation2RangeIndexPtr CreateRangeIdHasher(ui32 type);
 

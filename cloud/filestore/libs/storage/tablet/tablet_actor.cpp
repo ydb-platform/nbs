@@ -900,9 +900,10 @@ ui32 TIndexTabletActor::ScaleCompactionThreshold(ui32 t) const
     // See issue #95.
     //
     // The same applies to the range block group size: a range of a larger
-    // layout (RangeIdHasherType 2 / 3) holds proportionally more blobs.
+    // layout (RangeIdHasherType 2 / 3 / 4) holds more blobs. The hasher
+    // defines the factor, proportional to the range size by default.
     const ui64 factor = (blockSize / DefaultBlockSize)
-        * (GetBlockGroupSize() / BlockGroupSize);
+        * GetRangeIdHasher().GetCompactionThresholdScale();
     return Min<ui64>(Max<ui32>(), factor * t);
 }
 

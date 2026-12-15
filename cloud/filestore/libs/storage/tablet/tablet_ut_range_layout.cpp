@@ -94,6 +94,53 @@ void TestReadWrite(ui32 hasherType, ui32 groupSize)
         GetFileSystemConfig(tablet).GetRangeIdHasherType());
 }
 
+void TestCompactionThresholdScale(ui32 hasherType, ui32 scale)
+{
+    const ui32 threshold = 2;
+
+    NProto::TStorageConfig storageConfig;
+    storageConfig.SetCompactionThreshold(threshold);
+    storageConfig.SetCleanupThreshold(999'999);
+    // every 4 KiB write is a separate blob
+    storageConfig.SetWriteBlobThreshold(4_KB);
+
+    TTestEnv env({}, std::move(storageConfig));
+    ui32 nodeIdx = env.AddDynamicNode();
+    ui64 tabletId = env.BootIndexTablet(nodeIdx);
+
+    TIndexTabletClient tablet(env.GetRuntime(), nodeIdx, tabletId);
+    tablet.UnsafeChangeTabletState(MakeHasherTypeRequest(hasherType));
+
+    tablet.InitSession("client", "session");
+    auto id = CreateNode(tablet, TCreateNodeArgs::File(RootNodeId, "test"));
+    ui64 handle = CreateHandle(tablet, id);
+
+    // all the blobs go to the first range of the file
+    const ui32 blobs = threshold * scale;
+    for (ui32 i = 0; i + 1 < blobs; ++i) {
+        tablet.WriteData(handle, i * 4_KB, 4_KB, static_cast<char>('a' + i));
+        UNIT_ASSERT_VALUES_EQUAL(
+            i + 1,
+            GetStorageStats(tablet).GetMixedBlobsCount());
+    }
+
+    // the scaled threshold is reached, compaction makes one blob
+    tablet.WriteData(
+        handle,
+        (blobs - 1) * 4_KB,
+        4_KB,
+        static_cast<char>('a' + blobs - 1));
+    UNIT_ASSERT_VALUES_EQUAL(1, GetStorageStats(tablet).GetMixedBlobsCount());
+
+    TString expected;
+    for (ui32 i = 0; i < blobs; ++i) {
+        expected += TString(4_KB, static_cast<char>('a' + i));
+    }
+    UNIT_ASSERT_VALUES_EQUAL(
+        expected,
+        ReadData(tablet, handle, blobs * 4_KB));
+}
+
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -108,6 +155,19 @@ Y_UNIT_TEST_SUITE(TIndexTabletTest_RangeLayout)
     Y_UNIT_TEST(ShouldReadAndWriteWithRangeIdHasherType3)
     {
         TestReadWrite(3, 256);
+    }
+
+    Y_UNIT_TEST(ShouldReadAndWriteWithRangeIdHasherType4)
+    {
+        TestReadWrite(4, 256);
+    }
+
+    Y_UNIT_TEST(ShouldScaleCompactionThresholdByRangeIdHasherType)
+    {
+        TestCompactionThresholdScale(1, 1);
+        TestCompactionThresholdScale(2, 2);
+        TestCompactionThresholdScale(3, 4);
+        TestCompactionThresholdScale(4, 2);
     }
 
     Y_UNIT_TEST(ShouldRejectRangeIdHasherTypeChange)
