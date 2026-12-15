@@ -140,6 +140,12 @@ func TestExportSnapshotRejectsInvalidEndpoint(t *testing.T) {
 		status.Convert(err).Message(),
 	)
 	require.False(t, errors.CanRetry(err))
+
+	// Compute shows the message to the user.
+	details := status.Convert(err).Details()
+	require.Len(t, details, 1)
+	require.IsType(t, &api.ErrorDetails{}, details[0])
+	require.False(t, details[0].(*api.ErrorDetails).Internal)
 }
 
 func TestSnapshotExportRegistrationRequiresConfig(t *testing.T) {

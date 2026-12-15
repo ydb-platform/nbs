@@ -14,28 +14,72 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// The client gets InvalidArgument rather than Unknown, which Compute retries.
-func TestExportInvalidArgumentErrorHasGRPCCode(t *testing.T) {
-	err := NewExportInvalidArgumentError("invalid %v", "S3 endpoint")
+func requireExportError(
+	t *testing.T,
+	err error,
+	message string,
+	internal bool,
+) {
+
+	t.Helper()
 
 	status := grpc_status.Convert(err)
 	require.Equal(t, grpc_codes.InvalidArgument, status.Code())
-	require.Equal(t, "invalid S3 endpoint", status.Message())
+	require.Equal(t, message, status.Message())
 
-	// Neither the facade nor the task runner retries it.
-	require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
-	require.False(t, errors.CanRetry(err))
+	// Compute reads these details.
+	require.Len(t, status.Details(), 1)
+	details, ok := status.Details()[0].(*api.ErrorDetails)
+	require.True(t, ok)
+	require.EqualValues(t, codes.InvalidArgument, details.Code)
+	require.Equal(t, message, details.Message)
+	require.Equal(t, internal, details.Internal)
 
 	var detailed *errors.DetailedError
 	require.True(t, errors.As(err, &detailed))
 	require.EqualValues(t, codes.InvalidArgument, detailed.Details.Code)
-	require.Equal(t, "invalid S3 endpoint", detailed.Details.Message)
-	require.True(t, detailed.Details.Internal)
+	require.Equal(t, message, detailed.Details.Message)
+	require.Equal(t, internal, detailed.Details.Internal)
+}
 
-	// Tracing gets the message without the stack trace.
-	tracing := errors.ErrorForTracing(err)
-	require.Contains(t, tracing, "invalid S3 endpoint")
-	require.NotContains(t, tracing, "goroutine")
+////////////////////////////////////////////////////////////////////////////////
+
+// Compute shows the message of a public error to the user and reports an
+// internal one as an internal error. It does not retry either of them.
+func TestExportInvalidArgumentErrorHasGRPCCodeAndDetails(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		newError func(string, ...interface{}) error
+		internal bool
+	}{
+		{
+			name:     "internal",
+			newError: NewExportInvalidArgumentError,
+			internal: true,
+		},
+		{
+			name:     "public",
+			newError: NewExportPublicInvalidArgumentError,
+			internal: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.newError("invalid %v", "S3 endpoint")
+			requireExportError(t, err, "invalid S3 endpoint", tc.internal)
+
+			// Neither the facade nor the task runner retries it.
+			require.True(t, errors.Is(err, errors.NewEmptyNonRetriableError()))
+			require.False(t, errors.CanRetry(err))
+
+			require.Equal(t, !tc.internal, errors.IsPublic(err))
+			require.Equal(t, !tc.internal, errors.IsSilent(err))
+
+			// Tracing gets the message without the stack trace.
+			tracing := errors.ErrorForTracing(err)
+			require.Contains(t, tracing, "invalid S3 endpoint")
+			require.NotContains(t, tracing, "goroutine")
+		})
+	}
 }
 
 func TestExportInvalidArgumentErrorKeepsPercentSigns(t *testing.T) {
@@ -74,6 +118,7 @@ func TestParseExportDestinationNamesTheProblem(t *testing.T) {
 		noBucket bool
 		info     *api.DecryptionInfo
 		message  string
+		internal bool
 	}{
 		{
 			endpoint: "https://storage.example.com",
@@ -124,11 +169,13 @@ func TestParseExportDestinationNamesTheProblem(t *testing.T) {
 			endpoint: "https://storage.example.com",
 			info:     &api.DecryptionInfo{EncryptedDek: []byte("dek")},
 			message:  "decryption_info requires kek_id",
+			internal: true,
 		},
 		{
 			endpoint: "https://storage.example.com",
 			info:     &api.DecryptionInfo{KekId: "kek"},
 			message:  "decryption_info requires encrypted_dek",
+			internal: true,
 		},
 	} {
 		t.Run(tc.message, func(t *testing.T) {
@@ -141,10 +188,8 @@ func TestParseExportDestinationNamesTheProblem(t *testing.T) {
 				&api.ExportDestination{Endpoint: tc.endpoint, Bucket: bucket},
 				tc.info,
 			)
-			status := grpc_status.Convert(err)
-			require.Equal(t, grpc_codes.InvalidArgument, status.Code())
-			require.Equal(t, tc.message, status.Message())
-			require.NotContains(t, status.Message(), "secret")
+			requireExportError(t, err, tc.message, tc.internal)
+			require.NotContains(t, err.Error(), "secret")
 		})
 	}
 }
