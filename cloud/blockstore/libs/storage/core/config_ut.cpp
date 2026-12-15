@@ -150,6 +150,12 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
             UNIT_ASSERT(config.GetControls());
             UNIT_ASSERT(anotherConfig.GetControls());
             UNIT_ASSERT(config.GetControls() != anotherConfig.GetControls());
+
+            // Preserve absent feature rules in the consistent configuration.
+            const TStorageConfig configWithoutFeatures(initialProto, nullptr);
+            UNIT_ASSERT(!configWithoutFeatures.GetFeaturesConfig());
+            UNIT_ASSERT(!configWithoutFeatures.GetConsistentConfig()
+                             ->GetFeaturesConfig());
         }
 
         // TStorageConfig(NProto::TStorageServiceConfig,
@@ -658,37 +664,105 @@ Y_UNIT_TEST_SUITE(TStorageConfigTest)
     Y_UNIT_TEST(ShouldRetainConsistentConfigAcrossUpdates)
     {
         // Retain the initial consistent configuration.
-        TStorageProto initial;
-        initial.SetSchemeShardDir("/initial");
-        initial.SetCleanupThreshold(100);
-        TStorageConfig config(initial, MakeRdmaFeaturesConfig("initial"));
+        const auto makeConfig = [](const TString& storageRoString,
+                                   ui32 storageRwNum,
+                                   const TString& featureEntityId,
+                                   TDuration featureDuration,
+                                   const TString& featureString)
+        {
+            TStorageProto storageProto;
+            storageProto.SetSchemeShardDir(storageRoString);
+            storageProto.SetCleanupThreshold(storageRwNum);
+
+            auto proto =
+                MakeRdmaFeaturesConfig(featureEntityId)->GetConfigProto();
+
+            auto* durationFeature = proto.AddFeatures();
+            durationFeature->SetName("MaxTimedOutDeviceStateDuration");
+            durationFeature->MutableWhitelist()->AddEntityIds(featureEntityId);
+            durationFeature->SetValue(featureDuration.ToString());
+
+            auto* poolFeature = proto.AddFeatures();
+            poolFeature->SetName("SSDSystemChannelPoolKind");
+            poolFeature->MutableWhitelist()->AddEntityIds(featureEntityId);
+            poolFeature->SetValue(featureString);
+
+            return std::pair<TStorageProto, NFeatures::TFeaturesConfigPtr>{
+                std::move(storageProto),
+                std::make_shared<NFeatures::TFeaturesConfig>(std::move(proto))};
+        };
+
+        auto [initial, initialFeatures] = makeConfig(
+            "/initial",
+            100,
+            "initial",
+            TDuration::Seconds(1),
+            "ssd-initial");
+        TStorageConfig config(std::move(initial), initialFeatures);
         const auto first = config.GetConsistentConfig();
         UNIT_ASSERT(first);
         UNIT_ASSERT_EQUAL(first, config.GetConsistentConfig());
         UNIT_ASSERT_EQUAL(first, first->GetConsistentConfig());
         UNIT_ASSERT_EQUAL(config.GetControls(), first->GetControls());
+        UNIT_ASSERT_EQUAL(initialFeatures, first->GetFeaturesConfig());
 
         // Publish both new parts while keeping construction-time RO values.
-        TStorageProto update;
-        update.SetSchemeShardDir("/ignored");
-        update.SetCleanupThreshold(200);
+        auto [update, updatedFeatures] = makeConfig(
+            "/ignored",
+            200,
+            "updated",
+            TDuration::Seconds(2),
+            "ssd-updated");
         config.SetRwStorageAndFeaturesConfig(
             std::move(update),
-            MakeRdmaFeaturesConfig("updated"));
+            updatedFeatures);
         const auto second = config.GetConsistentConfig();
         UNIT_ASSERT(second != first);
         UNIT_ASSERT_EQUAL(second, config.GetConsistentConfig());
         UNIT_ASSERT_VALUES_EQUAL("/initial", second->GetSchemeShardDir());
-        UNIT_ASSERT_VALUES_EQUAL(200, second->GetCleanupThreshold());
-        UNIT_ASSERT(second->IsUseRdmaFeatureEnabled({}, {}, "updated"));
+
+        for (const auto* current: {&std::as_const(config), second.get()}) {
+            UNIT_ASSERT_VALUES_EQUAL(200, current->GetCleanupThreshold());
+            UNIT_ASSERT_EQUAL(updatedFeatures, current->GetFeaturesConfig());
+            UNIT_ASSERT(current->IsUseRdmaFeatureEnabled({}, {}, "updated"));
+            UNIT_ASSERT_VALUES_EQUAL(
+                TDuration::Seconds(2),
+                current->GetMaxTimedOutDeviceStateDurationFeatureValue(
+                    {},
+                    {},
+                    "updated"));
+            UNIT_ASSERT_VALUES_EQUAL(
+                "ssd-updated",
+                current->GetSSDSystemChannelPoolKindFeatureValue(
+                    {},
+                    {},
+                    "updated"));
+        }
+
         UNIT_ASSERT_VALUES_EQUAL(100, first->GetCleanupThreshold());
         UNIT_ASSERT(first->IsUseRdmaFeatureEnabled({}, {}, "initial"));
+        UNIT_ASSERT_VALUES_EQUAL(
+            TDuration::Seconds(1),
+            first->GetMaxTimedOutDeviceStateDurationFeatureValue(
+                {},
+                {},
+                "initial"));
+        UNIT_ASSERT_VALUES_EQUAL(
+            "ssd-initial",
+            first->GetSSDSystemChannelPoolKindFeatureValue({}, {}, "initial"));
 
         // Keep the consistent configuration unchanged when a copy is updated.
         TStorageConfig copy(*first);
         copy.SetFeaturesConfig(MakeRdmaFeaturesConfig("copy"));
         UNIT_ASSERT(first->IsUseRdmaFeatureEnabled({}, {}, "initial"));
         UNIT_ASSERT(copy.IsUseRdmaFeatureEnabled({}, {}, "copy"));
+
+        // Clear live rules while preserving both retained configurations.
+        config.SetFeaturesConfig(nullptr);
+        UNIT_ASSERT(!config.GetFeaturesConfig());
+        UNIT_ASSERT(!config.GetConsistentConfig()->GetFeaturesConfig());
+        UNIT_ASSERT_EQUAL(initialFeatures, first->GetFeaturesConfig());
+        UNIT_ASSERT_EQUAL(updatedFeatures, second->GetFeaturesConfig());
     }
 
     // Verify that snapshots and copies captured during concurrent joint updates

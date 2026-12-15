@@ -63,11 +63,12 @@ Features
 
 Feature rules are replaced with SetFeaturesConfig().
 
-Feature lookups require non-null rules. Each lookup retains the rules object
-until it finishes. A lookup already in progress may finish using
-the previous rules after a runtime update.
+Feature lookups require non-null rules. In live configurations, each lookup
+retains the rules object until it finishes. A lookup already in progress may
+finish using the previous rules after a runtime update.
 
-Internally, Features use a THotSwap to replace the rules atomically.
+Internally, live configurations use a THotSwap to replace the rules atomically.
+Consistent configurations retain their feature rules and read them directly.
 
 Consistent configuration
 ------------------------

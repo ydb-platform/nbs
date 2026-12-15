@@ -1525,6 +1525,7 @@ struct TStorageConfig::TImpl
     //  - Features
     //  - ConsistentConfig
     TAdaptiveLock UpdateLock;
+
     // Construction-time proto used by RO getters throughout this lifetime.
     TStorageServiceConfigPtr RoConfig;
     // RW config containing atomic raw values and the input proto.
@@ -1534,9 +1535,13 @@ struct TStorageConfig::TImpl
     // ICB controls, or nullptr if ICB is disabled.
     // May be shared between several TStorageConfig instances.
     TStorageConfigControlsPtr Controls;
+
     // Prepared consistent configuration; empty within a consistent
     // configuration itself.
     THotSwap<TStorageConfigHolder> ConsistentConfig;
+    // Feature rules retained for direct lookup in a consistent
+    // configuration. Unset in a live configuration.
+    std::optional<NFeatures::TFeaturesConfigPtr> ConsistentFeatures;
     // Reference used by a consistent configuration to return itself without
     // creating an ownership cycle.
     std::weak_ptr<const TStorageConfig> Self;
@@ -1563,9 +1568,8 @@ void TStorageConfig::TImpl::Update(
         std::make_unique<TImpl>(TImpl{
             .RoConfig = configProto,
             .RwConfig = std::make_unique<TRwStorageConfig>(configProto),
-            .Features = THotSwap<TFeaturesConfigHolder>(
-                MakeIntrusive<TFeaturesConfigHolder>(featuresConfig)),
-            .Controls = Controls})));
+            .Controls = Controls,
+            .ConsistentFeatures = featuresConfig})));
 
     config->Impl->Self = config;
 
@@ -1726,6 +1730,10 @@ void TStorageConfig::SetFeaturesConfig(
 
 NFeatures::TFeaturesConfigPtr TStorageConfig::GetFeaturesConfig() const
 {
+    if (Impl->ConsistentFeatures) {
+        return *Impl->ConsistentFeatures;
+    }
+
     const TIntrusivePtr<TFeaturesConfigHolder> featuresHolder =
         Impl->Features.AtomicLoad();
     return *featuresHolder->Ptr();
@@ -1841,10 +1849,13 @@ void TStorageConfig::DumpHtml(IOutputStream& out) const
         const TString& folderId,                                               \
         const TString& diskId) const                                           \
     {                                                                          \
+        /* Accessing ConsistentFeatures without lock */                        \
         const TIntrusivePtr<TFeaturesConfigHolder> featuresHolder =            \
-            Impl->Features.AtomicLoad();                                       \
-        const NFeatures::TFeaturesConfigPtr& features =                        \
-            *(featuresHolder->Ptr());                                          \
+            Impl->ConsistentFeatures ? TIntrusivePtr<TFeaturesConfigHolder>()  \
+                                     : Impl->Features.AtomicLoad();            \
+        const auto& features = Impl->ConsistentFeatures                        \
+                                   ? *Impl->ConsistentFeatures                 \
+                                   : *featuresHolder->Ptr();                   \
         return features->IsFeatureEnabled(cloudId, folderId, diskId, #name);   \
     }
 
@@ -1860,10 +1871,13 @@ BLOCKSTORE_BINARY_FEATURES(BLOCKSTORE_BINARY_FEATURE_GETTER)
         const TString& folderId,                                               \
         const TString& diskId) const                                           \
     {                                                                          \
+        /* Accessing ConsistentFeatures without lock */                        \
         const TIntrusivePtr<TFeaturesConfigHolder> featuresHolder =            \
-            Impl->Features.AtomicLoad();                                       \
-        const NFeatures::TFeaturesConfigPtr& features =                        \
-            *(featuresHolder->Ptr());                                          \
+            Impl->ConsistentFeatures ? TIntrusivePtr<TFeaturesConfigHolder>()  \
+                                     : Impl->Features.AtomicLoad();            \
+        const auto& features = Impl->ConsistentFeatures                        \
+                                   ? *Impl->ConsistentFeatures                 \
+                                   : *featuresHolder->Ptr();                   \
         const auto v =                                                         \
             features->GetFeatureValue(cloudId, folderId, diskId, #name);       \
         if (v) {                                                               \
@@ -1885,10 +1899,13 @@ BLOCKSTORE_DURATION_FEATURES(BLOCKSTORE_DURATION_FEATURE_GETTER)
         const TString& folderId,                                               \
         const TString& diskId) const                                           \
     {                                                                          \
+        /* Accessing ConsistentFeatures without lock */                        \
         const TIntrusivePtr<TFeaturesConfigHolder> featuresHolder =            \
-            Impl->Features.AtomicLoad();                                       \
-        const NFeatures::TFeaturesConfigPtr& features =                        \
-            *(featuresHolder->Ptr());                                          \
+            Impl->ConsistentFeatures ? TIntrusivePtr<TFeaturesConfigHolder>()  \
+                                     : Impl->Features.AtomicLoad();            \
+        const auto& features = Impl->ConsistentFeatures                        \
+                                   ? *Impl->ConsistentFeatures                 \
+                                   : *featuresHolder->Ptr();                   \
         return features->GetFeatureValue(cloudId, folderId, diskId, #name);    \
     }
 
