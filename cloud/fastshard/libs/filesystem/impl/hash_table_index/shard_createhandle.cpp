@@ -65,6 +65,10 @@ THashTableIndexShardImpl::CreateHandle(
         }
     }
 
+    if (ReplayCreateHandle(lc, request, session, writeContext, &response)) {
+        return response;
+    }
+
     ui64 nodeId = request.GetNodeId();
     NFileStore::NProto::TNodeAttr attr;
     bool nodeCreated = false;
@@ -217,7 +221,30 @@ THashTableIndexShardImpl::CreateHandle(
         return response;
     }
 
+    response.SetHandle(handle);
+    *response.MutableNodeAttr() = std::move(attr);
+
+    ui64 dupCacheEntryId = 0;
+    error = AddDupCacheEntry(
+        lc,
+        session,
+        request.GetHeaders().GetRequestId(),
+        response,
+        writeContext,
+        &dupCacheEntryId);
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] CreateHandle::AddDupCacheEntry error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        response.Clear();
+        *response.MutableError() = std::move(error);
+        return response;
+    }
+
     PageAllocator.AddPendingDeallocations(writeContext);
+
     wcg.Link();
     l.unlock();
 
@@ -232,23 +259,36 @@ THashTableIndexShardImpl::CreateHandle(
             "[%s] CreateHandle::WriteLogRecord error=%s",
             lc.Describe().c_str(),
             FormatError(error).c_str());
+        response.Clear();
         *response.MutableError() = std::move(error);
         PageStore->RollbackPages(writeContext.Lsn, pages);
         CompleteDeallocations(writeContext);
-        return response;
+    } else {
+        SILK_DEBUG("[%s] CreateHandle complete", lc.Describe().c_str());
+        PageStore->CommitPages(writeContext.Lsn, pages);
+        CompleteDeallocations(writeContext);
+
+        if (!truncateDone) {
+            EnqueueNodeForCleanup(nodeId);
+        }
     }
 
-    SILK_DEBUG("[%s] CreateHandle complete", lc.Describe().c_str());
+    // XXX safe to first commit and then to update dupcache?
+    //
+    // The dup cache entry is visible since it's added: a retry which comes
+    // before the outcome of the log record is applied gets E_REJECTED.
+    //
 
-    PageStore->CommitPages(writeContext.Lsn, pages);
-    CompleteDeallocations(writeContext);
+    l.lock();
 
-    if (!truncateDone) {
-        EnqueueNodeForCleanup(nodeId);
+    if (dupCacheEntryId) {
+        if (HasError(response.GetError())) {
+            DupCache.Drop(session.SessionKey, dupCacheEntryId);
+        } else {
+            DupCache.Commit(session.SessionKey, dupCacheEntryId);
+        }
     }
 
-    response.SetHandle(handle);
-    *response.MutableNodeAttr() = std::move(attr);
     return response;
 }
 

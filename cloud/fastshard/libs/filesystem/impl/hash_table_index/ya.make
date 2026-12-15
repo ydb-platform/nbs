@@ -11,6 +11,7 @@ IF (OPENSOURCE AND NOT FORCE_FASTSHARD_IPC_STUB)
         shard_createhandle.cpp
         shard_createnode.cpp
         shard_destroyhandle.cpp
+        shard_dupcache.cpp
         shard_getnodeattr.cpp
         shard_impl.cpp
         shard_init.cpp

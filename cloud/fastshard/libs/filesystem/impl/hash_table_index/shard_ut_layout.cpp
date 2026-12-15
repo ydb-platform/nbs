@@ -133,7 +133,7 @@ TEST(HashTableIndexShardLayoutTest, DumpsLayout)
     NJson::TJsonValue parsed;
     ASSERT_TRUE(NJson::ReadJsonTree(json.Str(), &parsed)) << json.Str();
     const auto& components = parsed["components"].GetArray();
-    ASSERT_EQ(9u, components.size()) << json.Str();
+    ASSERT_EQ(10u, components.size()) << json.Str();
 
     //
     // The components must cover the group contiguously in the
@@ -190,6 +190,14 @@ TEST(HashTableIndexShardLayoutTest, DumpsLayout)
 
     {
         const auto& c = components[6];
+        EXPECT_EQ("DupCacheTable", c["name"].GetString());
+        EXPECT_EQ(32_MB + 92_KB, c["offsetBytes"].GetUInteger());
+        EXPECT_EQ(16_MB + 4_KB, c["sizeBytes"].GetUInteger());
+        EXPECT_EQ(65536ULL, c["slotCount"].GetUInteger());
+    }
+
+    {
+        const auto& c = components[7];
         EXPECT_EQ("PageIndex", c["name"].GetString());
         EXPECT_EQ(32_MB + 108_KB, c["offsetBytes"].GetUInteger());
         EXPECT_EQ(32_KB, c["sizeBytes"].GetUInteger());
@@ -197,7 +205,7 @@ TEST(HashTableIndexShardLayoutTest, DumpsLayout)
     }
 
     {
-        const auto& c = components[7];
+        const auto& c = components[8];
         EXPECT_EQ("PageAllocatorBitmap", c["name"].GetString());
         EXPECT_EQ(32_MB + 140_KB, c["offsetBytes"].GetUInteger());
         EXPECT_EQ(8_KB, c["sizeBytes"].GetUInteger());
@@ -210,7 +218,7 @@ TEST(HashTableIndexShardLayoutTest, DumpsLayout)
     //
 
     {
-        const auto& c = components[8];
+        const auto& c = components[9];
         EXPECT_EQ("DataPages", c["name"].GetString());
         EXPECT_EQ(32_MB + 160_KB, c["offsetBytes"].GetUInteger());
         EXPECT_EQ(1016 * 32_KB, c["sizeBytes"].GetUInteger());
@@ -250,6 +258,7 @@ TEST(HashTableIndexShardLayoutTest, DumpsLayout)
         "HandleTable",
         "LockTable",
         "SessionTable",
+        "DupCacheTable",
         "PageIndex",
         "PageAllocatorBitmap",
         "DataPages",

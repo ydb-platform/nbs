@@ -56,6 +56,11 @@ NProto::TError THashTableIndexShardImpl::Init()
         }
     }
 
+    error = LoadDupCache();
+    if (HasError(error)) {
+        return error;
+    }
+
     Ready = true;
     CleanupWakeup.set();
 
