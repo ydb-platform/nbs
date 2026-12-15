@@ -189,8 +189,15 @@ class Qemu:
         return cmd
 
     def stop(self):
-        if self.qmp is not None:
-            self.qmp.close()
+        try:
+            if self.qemu_bin is not None and self.qemu_bin.is_alive():
+                self.qemu_bin.stop()
+            self.qemu_bin = None
+            self.ssh_port = 0
+        finally:
+            if self.qmp is not None:
+                self.qmp.close()
+                self.qmp = None
 
     def set_ssh_port(self, port=0):
         self.ssh_port = port

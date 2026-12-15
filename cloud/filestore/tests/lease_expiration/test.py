@@ -382,17 +382,18 @@ def test_vhost_lease_expiration():
     )
 
     qemu = QemuWithWorkload(vhost_socket)
-    qemu.start()
+    try:
+        qemu.start()
 
-    # Stop YDB to force subsequent lease expiration
-    ydb.stop()
+        # Stop YDB to force subsequent lease expiration
+        ydb.stop()
 
-    # Wait until the lease expires
-    for service in [filestore_vhost, filestore_server]:
-        assert wait_for(
-            lambda: not service.is_alive(),
-            NODE_LEASE_EXPIRATION_TIMEOUT_SECONDS,
-        )
-        assert NODE_LEASE_EXPIRATION_EXIT_CODE == service.daemon.exit_code
-
-    qemu.stop()
+        # Wait until the lease expires
+        for service in [filestore_vhost, filestore_server]:
+            assert wait_for(
+                lambda: not service.is_alive(),
+                NODE_LEASE_EXPIRATION_TIMEOUT_SECONDS,
+            )
+            assert NODE_LEASE_EXPIRATION_EXIT_CODE == service.daemon.exit_code
+    finally:
+        qemu.stop()
