@@ -46,6 +46,10 @@ struct TServerActorSystemArgs
     NActors::TScopeId ScopeId;
     NKikimrConfig::TAppConfigPtr AppConfig;
 
+    // Bootstrap creates these counters for startup monitoring before node
+    // registration. Kikimr monitoring reuses them after handover.
+    NMonitoring::TDynamicCountersPtr StartupCounters;
+
     // Local configuration with CLI overrides, captured before CMS. RDMA is
     // initialized from its own file or legacy fields.
     NProto::TBlockstoreConfig StaticBlockstoreConfigProto;

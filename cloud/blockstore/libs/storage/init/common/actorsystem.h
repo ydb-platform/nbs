@@ -27,6 +27,9 @@ struct TActorSystemArgs
     ui32 NodeId;
     NActors::TScopeId ScopeId;
     NKikimrConfig::TAppConfigPtr AppConfig;
+    // Bootstrap creates these counters for startup monitoring before node
+    // registration. Kikimr monitoring reuses them after handover.
+    NMonitoring::TDynamicCountersPtr StartupCounters;
     IAsyncLoggerPtr AsyncLogger;
     std::function<void(
         NKikimr::TKikimrRunConfig&,

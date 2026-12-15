@@ -54,6 +54,7 @@
 #include <cloud/storage/core/libs/io_uring/service.h>
 #include <cloud/storage/core/libs/kikimr/actorsystem.h>
 #include <cloud/storage/core/libs/kikimr/node.h>
+#include <cloud/storage/core/libs/kikimr/startup_monitoring.h>
 #include <cloud/storage/core/libs/rdma/iface/probes.h>
 #include <cloud/storage/core/libs/rdma/iface/server.h>
 #include <cloud/storage/core/libs/version/version.h>
@@ -478,6 +479,14 @@ bool TBootstrap::InitKikimrService()
         }
     }
 
+    // Kikimr monitoring starts only with the actor system, after registration.
+    // Serve /counters from a temporary listener until then, so a stalled
+    // registration or config fetch is visible. See IStartupMonitoring.
+    StartupMonitoring = CreateStartupMonitoring(
+        Log,
+        Configs->KikimrConfig->GetMonitoringConfig(),
+        "blockstore");
+
     auto registrant =
         CreateNodeRegistrant(Configs->KikimrConfig, registerOpts, Log);
 
@@ -557,6 +566,7 @@ bool TBootstrap::InitKikimrService()
     args.NodeId = nodeId;
     args.ScopeId = scopeId;
     args.AppConfig = Configs->KikimrConfig;
+    args.StartupCounters = StartupMonitoring->GetCounters();
     args.StorageConfig = Configs->StorageConfig;
     args.DiskAgentConfig = Configs->DiskAgentConfig;
     args.RdmaConfig = Configs->RdmaConfig;
@@ -689,6 +699,11 @@ void TBootstrap::Start()
     START_COMPONENT(RdmaServer);
     START_COMPONENT(FileIOServiceProvider);
     START_COMPONENT(LocalNVMeService);
+    // Close the listening sockets asynchronously so in-flight scrapes cannot
+    // delay startup. Kikimr retries if it binds before the port is released.
+    if (StartupMonitoring) {
+        StartupMonitoring->Shutdown();
+    }
     START_COMPONENT(ActorSystem);
     START_COMPONENT(CriticalEventsStatsUpdater);
 
@@ -704,11 +719,19 @@ void TBootstrap::Start()
         STORAGE_INFO("Process memory locked");
     }
 
+    if (StartupMonitoring) {
+        StartupMonitoring->MarkStartupComplete();
+    }
+
 #undef START_COMPONENT
 }
 
 void TBootstrap::Stop()
 {
+    if (StartupMonitoring) {
+        StartupMonitoring->Stop();
+    }
+
     if (!Initialized) {
         if (StubMonPageServer) {
             StubMonPageServer->Stop();

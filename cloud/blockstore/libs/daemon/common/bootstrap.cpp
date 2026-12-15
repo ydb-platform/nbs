@@ -1108,6 +1108,13 @@ void TBootstrapBase::Start()
     START_COMMON_COMPONENT(Spdk);
     START_COMMON_COMPONENT(FileIOServiceProvider);
     START_COMMON_COMPONENT(CellsRdmaTaskQueue);
+
+    // Close the listening sockets asynchronously so in-flight scrapes cannot
+    // delay startup. Kikimr retries if it binds before the port is released.
+    if (StartupMonitoring) {
+        StartupMonitoring->Shutdown();
+    }
+
     START_KIKIMR_COMPONENT(ActorSystem);
     START_COMMON_COMPONENT(EndpointManager);
     START_COMMON_COMPONENT(Service);
@@ -1165,12 +1172,20 @@ void TBootstrapBase::Start()
         STORAGE_INFO("Process memory locked");
     }
 
+    if (StartupMonitoring) {
+        StartupMonitoring->MarkStartupComplete();
+    }
+
 #undef START_COMMON_COMPONENT
 #undef START_KIKIMR_COMPONENT
 }
 
 void TBootstrapBase::Stop()
 {
+    if (StartupMonitoring) {
+        StartupMonitoring->Stop();
+    }
+
 #define STOP_COMMON_COMPONENT(c)                                               \
     if (c) {                                                                   \
         STORAGE_INFO("Stopping " << #c << "...");                              \

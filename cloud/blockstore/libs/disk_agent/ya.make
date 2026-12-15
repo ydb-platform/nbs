@@ -24,6 +24,7 @@ PEERDIR(
     cloud/storage/core/libs/diagnostics
     cloud/storage/core/libs/http
     cloud/storage/core/libs/io_uring
+    cloud/storage/core/libs/kikimr
     cloud/storage/core/libs/version
     cloud/storage/core/libs/rdma/iface
 
