@@ -1,11 +1,3 @@
-/*******************************************************************************
-
-Tests for early critical-event retention and one-time RATE publication.
-Controlled time and ordinary statistics updaters exercise zero and positive
-delays. Updater callbacks expire before shared reporting state is reset.
-
-*******************************************************************************/
-
 #include "critical_events.h"
 
 #include "stats_handler.h"
