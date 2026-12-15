@@ -418,6 +418,63 @@ TEST(TRdmaClientTest, ShouldUseConfiguredResolveTimeoutAndQpParamsOnConnect)
     ASSERT_TRUE(ackTimeoutCalled.load());
 }
 
+TEST(TRdmaClientTest, ShouldUseNewConnectionOnReconnectWhileResolving)
+{
+    auto testContext = MakeIntrusive<NVerbs::TTestContext>();
+    testContext->AllowConnect = true;
+
+    auto verbs = NVerbs::CreateTestVerbs(testContext);
+    auto monitoring = CreateMonitoringServiceStub();
+    auto clientConfig = std::make_shared<TClientConfig>();
+
+    TMutex lock;
+    TVector<rdma_cm_id*> resolveAddressIds;
+
+    testContext->HandleResolveAddress =
+        [&](rdma_cm_id* id, sockaddr* srcAddr, sockaddr* dstAddr, TDuration t)
+    {
+        Y_UNUSED(srcAddr);
+        Y_UNUSED(dstAddr);
+        Y_UNUSED(t);
+
+        with_lock (lock) {
+            resolveAddressIds.push_back(id);
+        }
+    };
+
+    // fail the first route query, so the endpoint reconnects while it is in
+    // the ResolvingRoute state
+    std::atomic<bool> routeFailed = false;
+    testContext->HandleResolveRoute = [&](rdma_cm_id* id, TDuration t)
+    {
+        Y_UNUSED(id);
+        Y_UNUSED(t);
+
+        if (!routeFailed.exchange(true)) {
+            STORAGE_THROW_SERVICE_ERROR(MAKE_SYSTEM_ERROR(EAGAIN));
+        }
+    };
+
+    auto logging =
+        CreateLoggingService("console", TLogSettings{TLOG_RESOURCES});
+
+    auto client = CreateTestClient(verbs, logging, monitoring, clientConfig);
+
+    client->Start();
+    Y_DEFER {
+        client->Stop();
+    };
+
+    auto ep = client->StartEndpoint("::", 10020).ExtractValueSync();
+    ASSERT_TRUE(ep);
+
+    with_lock (lock) {
+        ASSERT_EQ(2u, resolveAddressIds.size());
+        // the kernel can't resolve an address twice on the same cm_id
+        ASSERT_NE(resolveAddressIds[0], resolveAddressIds[1]);
+    }
+}
+
 TEST(TRdmaClientTest, ShouldDetachFromPoller)
 {
     auto testContext = MakeIntrusive<NVerbs::TTestContext>();
