@@ -81,7 +81,7 @@ func (t *transferFromDiskToDiskTask) Run(
 		// 4 TiB, chunk by chunk) to estimate the amount of data to transfer,
 		// and it does that from scratch on every restart, which may take
 		// longer than the interval between restarts.
-		dstDiskSize, // maxSizeBytes
+		dstDiskSize,
 		false, // useLowPriorityBlobStorageReads
 	)
 	if err != nil {
