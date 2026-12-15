@@ -39,19 +39,17 @@ struct TRequestCounters
     TMaxCalculator<DEFAULT_BUCKET_COUNT> MaxTimeCalc;
     TMaxPerSecondCalculator<DEFAULT_BUCKET_COUNT> MaxRequestBytesCalc;
 
-    ui64 PrevRequestBytes = 0;
+    ui64 PrevRequestBytes = Max<ui64>();
 
     TRequestCounters(
             const ITimerPtr& timer,
             TDynamicCounters& serviceGroup,
-            const TFileIOStats& stats,
             EFileIORequest request)
         : TRequestCounters(
               timer,
               *serviceGroup.GetSubgroup(
                   "request",
-                  TString(GetFileIORequestName(request))),
-              stats.GetStats(request).RequestBytes)
+                  TString(GetFileIORequestName(request))))
     {}
 
     void Update(TFileIOStats& stats, EFileIORequest request)
@@ -67,7 +65,9 @@ struct TRequestCounters
         MaxTimeCalc.Add(stats.ResetMaxTime(request));
         *MaxTime = MaxTimeCalc.NextValue();
 
-        MaxRequestBytesCalc.Add(snapshot.RequestBytes - PrevRequestBytes);
+        if (PrevRequestBytes != Max<ui64>()) {
+            MaxRequestBytesCalc.Add(snapshot.RequestBytes - PrevRequestBytes);
+        }
         PrevRequestBytes = snapshot.RequestBytes;
         *MaxRequestBytes = MaxRequestBytesCalc.NextValue();
     }
@@ -75,8 +75,7 @@ struct TRequestCounters
 private:
     TRequestCounters(
             const ITimerPtr& timer,
-            TDynamicCounters& group,
-            ui64 requestBytes)
+            TDynamicCounters& group)
         : Count(group.GetCounter("Count", true))
         , Errors(group.GetCounter("Errors", true))
         , Time(group.GetCounter("Time", true))
@@ -87,7 +86,6 @@ private:
         , MaxTimeCalc(timer)
         // traffic from before the publisher started is not a part of the rate
         , MaxRequestBytesCalc(timer)
-        , PrevRequestBytes(requestBytes)
     {}
 };
 
@@ -102,8 +100,8 @@ struct TServiceCounters
             TDynamicCounters& group,
             TFileIOStatsPtr stats)
         : Stats(std::move(stats))
-        , Read(timer, group, *Stats, EFileIORequest::Read)
-        , Write(timer, group, *Stats, EFileIORequest::Write)
+        , Read(timer, group, EFileIORequest::Read)
+        , Write(timer, group, EFileIORequest::Write)
     {}
 
     void Update()
