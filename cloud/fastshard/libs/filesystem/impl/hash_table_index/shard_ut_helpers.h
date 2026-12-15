@@ -5,6 +5,8 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
+#include <silk/fibers/event.h>
+
 #include <util/generic/buffer.h>
 #include <util/generic/vector.h>
 
@@ -55,6 +57,10 @@ struct TInMemoryStorageGroup: IStorageGroup
     TInjectedError WriteError;
     // Once the given number of writes succeeds, the rest are rejected.
     std::atomic<ui64> WritesBeforeRejection = Max<ui64>();
+    // Once the given number of writes succeeds, the rest hang until TearDown.
+    std::atomic<ui64> WritesBeforeHang = Max<ui64>();
+    std::atomic<bool> HasHungWrite = false;
+    silk::FiberEvent TornDown;
     ui64 LastLsn = 0;
     TVector<TLsnLink> WriteLinks;
 
