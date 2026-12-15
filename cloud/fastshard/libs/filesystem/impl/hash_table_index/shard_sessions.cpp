@@ -76,6 +76,7 @@ THashTableIndexShardImpl::CreateSessionInternal(
 
     TSessionTableSlot slot{};
     ui64 slotNo = 0;
+    ui64 replacedSessionKey = 0;
     error = Sessions.GetByClientIdForUpdate(
         clientId,
         writeContext,
@@ -99,6 +100,7 @@ THashTableIndexShardImpl::CreateSessionInternal(
                 lc.Describe().c_str(),
                 storedSessionId.Quote().c_str(),
                 sessionId.Quote().c_str());
+            replacedSessionKey = slot.SessionKey;
             error = ReplaceSession(sessionId, slotNo, writeContext, &slot);
         }
     }
@@ -121,6 +123,12 @@ THashTableIndexShardImpl::CreateSessionInternal(
         std::move(writeContext.Headers),
         writeContext.ExtractPageGroups(),
         writeContext.GetLink());
+    if (replacedSessionKey && !HasError(error)) {
+        l.lock();
+        DupCache.DeleteSession(replacedSessionKey);
+        l.unlock();
+    }
+
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
@@ -328,10 +336,14 @@ THashTableIndexShardImpl::DestroySessionInternal(
         error = SuperBlock.UpdateCounters(writeContext, {.SessionCount = -1});
     }
 
+    if (!HasError(error)) {
+        error = DupCacheTable.DeleteSession(slot.SessionKey, writeContext);
+    }
+
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
-            "[%s] DestroySessionInternal::Sessions.Delete error=%s",
+            "[%s] DestroySessionInternal error=%s",
             lc.Describe().c_str(),
             FormatError(error).c_str());
         *response.MutableError() = std::move(error);
@@ -346,6 +358,12 @@ THashTableIndexShardImpl::DestroySessionInternal(
         std::move(writeContext.Headers),
         writeContext.ExtractPageGroups(),
         writeContext.GetLink());
+    if (!HasError(error)) {
+        l.lock();
+        DupCache.DeleteSession(slot.SessionKey);
+        l.unlock();
+    }
+
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
@@ -403,7 +421,17 @@ NProto::TError THashTableIndexShardImpl::ReplaceSession(
     TWriteContext& writeContext,
     TSessionTableSlot* slot)
 {
-    auto error = InitSession(sessionId, writeContext, slot);
+    //
+    // The new session gets a new key, so the dup cache entries of the
+    // replaced session would never be used again.
+    //
+
+    auto error = DupCacheTable.DeleteSession(slot->SessionKey, writeContext);
+    if (HasError(error)) {
+        return error;
+    }
+
+    error = InitSession(sessionId, writeContext, slot);
     if (HasError(error)) {
         return error;
     }

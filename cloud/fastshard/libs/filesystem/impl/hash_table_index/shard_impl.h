@@ -6,6 +6,8 @@
 #include <cloud/fastshard/libs/filesystem/iface/fs.h>
 #include <cloud/fastshard/libs/filesystem/impl/fiber_bridge/fiber_shard.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/component.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/dup_cache.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/dup_cache_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/handle_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/hash_table_page_index.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/helpers.h>
@@ -88,10 +90,14 @@ private:
     THandleTable Handles;
     TLockTable Locks;
     TSessionTable Sessions;
+    TDupCacheTable DupCacheTable;
     THashTablePageIndex PageIndex;
     TPageAllocator PageAllocator;
 
     mutable silk::FiberMutex Mutex;
+
+    // The in-memory copy of DupCacheTable, guarded by Mutex.
+    TDupCache DupCache;
 
     TVector<TComponentLayout> Layout;
     mutable silk::FiberMutex LayoutMutex;
@@ -321,6 +327,23 @@ private:
         const NFileStore::NProto::THeaders& headers,
         TWriteContext& writeContext,
         TSessionTableSlot* session);
+
+    bool ReplayCreateHandle(
+        const TLoggingContext& lc,
+        const NFileStore::NProto::TCreateHandleRequest& request,
+        const TSessionTableSlot& session,
+        TWriteContext& writeContext,
+        NFileStore::NProto::TCreateHandleResponse* response);
+
+    NProto::TError AddDupCacheEntry(
+        const TLoggingContext& lc,
+        const TSessionTableSlot& session,
+        ui64 requestId,
+        const NFileStore::NProto::TCreateHandleResponse& response,
+        TWriteContext& writeContext,
+        ui64* entryId);
+
+    NProto::TError LoadDupCache();
 
 public:
     NProto::TError Init();

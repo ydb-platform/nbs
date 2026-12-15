@@ -54,6 +54,10 @@ THashTableIndexShardImpl::CreateHandle(
         }
     }
 
+    if (ReplayCreateHandle(lc, request, session, writeContext, &response)) {
+        return response;
+    }
+
     ui64 nodeId = request.GetNodeId();
     NFileStore::NProto::TNodeAttr attr;
     if (request.GetName().empty()) {
@@ -176,6 +180,28 @@ THashTableIndexShardImpl::CreateHandle(
         return response;
     }
 
+    response.SetHandle(handle);
+    *response.MutableNodeAttr() = std::move(attr);
+
+    ui64 dupCacheEntryId = 0;
+    error = AddDupCacheEntry(
+        lc,
+        session,
+        request.GetHeaders().GetRequestId(),
+        response,
+        writeContext,
+        &dupCacheEntryId);
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] CreateHandle::AddDupCacheEntry error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        response.Clear();
+        *response.MutableError() = std::move(error);
+        return response;
+    }
+
     wcg.Link();
     l.unlock();
 
@@ -190,17 +216,28 @@ THashTableIndexShardImpl::CreateHandle(
             "[%s] CreateHandle::WriteLogRecord error=%s",
             lc.Describe().c_str(),
             FormatError(error).c_str());
+        response.Clear();
         *response.MutableError() = std::move(error);
         PageStore->RollbackPages(writeContext.Lsn, pages);
-        return response;
+    } else {
+        SILK_DEBUG("[%s] CreateHandle complete", lc.Describe().c_str());
+        PageStore->CommitPages(writeContext.Lsn, pages);
     }
 
-    SILK_DEBUG("[%s] CreateHandle complete", lc.Describe().c_str());
+    //
+    // The dup cache entry is visible since it's added: a retry which comes
+    // before the outcome of the log record is applied gets E_REJECTED.
+    //
 
-    PageStore->CommitPages(writeContext.Lsn, pages);
+    if (dupCacheEntryId) {
+        l.lock();
+        if (HasError(response.GetError())) {
+            DupCache.Drop(session.SessionKey, dupCacheEntryId);
+        } else {
+            DupCache.Commit(session.SessionKey, dupCacheEntryId);
+        }
+    }
 
-    response.SetHandle(handle);
-    *response.MutableNodeAttr() = std::move(attr);
     return response;
 }
 
