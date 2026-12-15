@@ -115,7 +115,9 @@ struct TShardFixture
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName(name);
         request.SetMode(0644);
-        request.SetFlags(ProtoFlag(TCreateHandleRequest::E_CREATE));
+        request.SetFlags(
+            ProtoFlag(TCreateHandleRequest::E_CREATE) |
+            ProtoFlag(TCreateHandleRequest::E_WRITE));
         return Shard->CreateHandle(request).GetValueSync();
     }
 
