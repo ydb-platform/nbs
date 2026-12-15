@@ -85,7 +85,7 @@ private:
     TStorageConfigPtr StorageConfig;
     const TDiagnosticsConfigPtr DiagnosticsConfig;
 
-    std::optional<ui64> CpuLack = 0;
+    std::optional<ui64> CpuLack;
 
     THashMap<TString, TVolumeInfo> Volumes;
     THashSet<TString> VolumesInProgress;

@@ -1898,7 +1898,7 @@ message TStorageServiceConfig
     optional uint32 MaxPatchBlobErrorsBeforeSuicide = 581 [(NMarkers.AllowRuntimeUpdate) = true];
 
     // Hysteresis margin for CPU wait, in percentage points.
-    // In ENABLE mode, the balancer pulls volumes only when CPU wait
-    // is below (CpuLackThreshold - CpuLackThresholdDelta).
+    // In ENABLE mode, the balancer pulls volumes only when CPU wait is below
+    // CpuLackThreshold - CpuLackThresholdDelta.
     optional uint32 CpuLackThresholdDelta = 582 [(NMarkers.AllowRuntimeUpdate) = true];
 }

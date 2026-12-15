@@ -105,7 +105,7 @@ void TVolumeBalancerState::UpdateVolumeStats(
 
     const ui32 pushThreshold = StorageConfig->GetCpuLackThreshold();
 
-    // Push the volume, if balancer is in ENABLE state and if the CPU is in
+    // Push the volume, if balancer is in ENABLE state and if CPU is in
     // emergency state
     const bool pushVolume =
         Status == NPrivateProto::EBalancerOpStatus::ENABLE && cpuLack &&
@@ -116,7 +116,7 @@ void TVolumeBalancerState::UpdateVolumeStats(
         pushThreshold > delta ? pushThreshold - delta : pushThreshold;
 
     // Pull the volume if balancer is in WARNING state, or
-    // if balancer is in ENABLE state and the CPU is in normal state
+    // if balancer is in ENABLE state and CPU is in normal state
     const bool pullVolume =
         Status == NPrivateProto::EBalancerOpStatus::WARNING ||
         (Status == NPrivateProto::EBalancerOpStatus::ENABLE && cpuLack &&
@@ -334,6 +334,12 @@ void TVolumeBalancerState::RenderConfig(TStringStream& out) const
                     TABLED() { out << StorageConfig->GetCpuLackThreshold(); }
                 }
                 TABLER() {
+                    TABLED() { out << "CpuLackThresholdDelta"; }
+                    TABLED() {
+                        out << StorageConfig->GetCpuLackThresholdDelta();
+                    }
+                }
+                TABLER() {
                     TABLED() { out << "Initial pull delay"; }
                     TABLED() { out << StorageConfig->GetInitialPullDelay(); }
                 }
@@ -376,10 +382,12 @@ void TVolumeBalancerState::RenderState(TStringStream& out) const
                 }
                 TABLER() {
                     TABLED() { out << "CPUs needed"; }
-                    if (CpuLack) {
-                        out << *CpuLack;
-                    } else {
-                        out << "Undefined";
+                    TABLED() {
+                        if (CpuLack) {
+                            out << *CpuLack;
+                        } else {
+                            out << "Undefined";
+                        }
                     }
                 }
             }
