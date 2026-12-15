@@ -66,7 +66,10 @@ private:
 
         TSufferStatistics SufferStatistics;
 
-        TVolumeInfo(TDuration pullInterval, ui32 sufferStatsNumSamples);
+        TVolumeInfo(
+            TDuration pullInterval,
+            TInstant now,
+            ui32 sufferStatsNumSamples);
 
         bool IsPreemptedByBalancer() const;
     };
@@ -113,26 +116,11 @@ public:
     void RenderHtml(TStringStream& out, TInstant now) const;
 
     void SetStatus(NPrivateProto::EBalancerOpStatus status);
+    NPrivateProto::EBalancerOpStatus GetStatus() const;
 
-    NPrivateProto::EBalancerOpStatus GetStatus() const
-    {
-        return Status;
-    }
-
-    void SetVolumeInProgress(TString volume)
-    {
-        VolumesInProgress.emplace(std::move(volume));
-    }
-
-    void SetVolumeInProgressCompleted(TString volume)
-    {
-        VolumesInProgress.erase(std::move(volume));
-    }
-
-    auto GetVolumesInProgressCount() const
-    {
-        return VolumesInProgress.size();
-    }
+    void SetVolumeInProgress(TString volume);
+    void SetVolumeInProgressCompleted(const TString& volume);
+    size_t GetVolumesInProgressCount() const;
 
 private:
     void UpdateVolumeInfo(

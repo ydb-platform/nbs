@@ -1,7 +1,5 @@
 #include "volume_balancer_actor.h"
 
-#include "volume_balancer_events_private.h"
-
 #include <cloud/blockstore/libs/diagnostics/volume_stats.h>
 #include <cloud/blockstore/libs/kikimr/helpers.h>
 #include <cloud/blockstore/libs/service/request_helpers.h>
@@ -38,104 +36,7 @@ constexpr ui32 CpuLackPercentsMultiplier = 100;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-class TRemoteVolumeStatActor final
-    : public TActorBootstrapped<TRemoteVolumeStatActor>
-{
-private:
-    const TActorId VolumeBalancerActorId;
-    const TVector<TString> RemoteVolumes;
-    const TDuration Timeout;
-
-    ui32 Responses = 0;
-
-    TVector<NProto::TVolumeBalancerDiskStats> Stats;
-
-public:
-    TRemoteVolumeStatActor(
-            TActorId volumeBalancerActorId,
-            TVector<TString> remoteVolumes,
-            TDuration timeout)
-        : VolumeBalancerActorId(volumeBalancerActorId)
-        , RemoteVolumes(std::move(remoteVolumes))
-        , Timeout(timeout)
-    {}
-
-    void Bootstrap(const TActorContext& ctx)
-    {
-        Y_UNUSED(ctx);
-
-        for (const auto& v: RemoteVolumes) {
-            auto request = std::make_unique<TEvVolume::TEvGetVolumeLoadInfoRequest>();
-            request->Record.SetDiskId(v);
-        }
-        Become(&TThis::StateWork);
-
-        ctx.Schedule(
-            Timeout,
-            new TEvents::TEvWakeup()
-        );
-
-    }
-
-private:
-    STFUNC(StateWork);
-
-    void HandleGetVolumeLoadInfoResponse(
-        const TEvVolume::TEvGetVolumeLoadInfoResponse::TPtr& ev,
-        const TActorContext& ctx)
-    {
-        const auto* msg = ev->Get();
-
-        if (FAILED(msg->GetStatus())) {
-            LOG_ERROR(ctx, TBlockStoreComponents::VOLUME_BALANCER,
-                "Failed to get stats for remote volume %s",
-                msg->Record.GetStats().GetDiskId().c_str());
-        } else {
-            LOG_INFO(ctx, TBlockStoreComponents::VOLUME_BALANCER,
-                "Got stats for remote volume %s",
-                msg->Record.GetStats().GetDiskId().c_str());
-            Stats.push_back(msg->Record.GetStats());
-        }
-        if (++Responses == RemoteVolumes.size()) {
-            ReplyAndDie(ctx);
-        }
-    }
-
-    void HandleWakeup(
-        const TEvents::TEvWakeup::TPtr& ev,
-        const TActorContext& ctx)
-    {
-        Y_UNUSED(ev);
-        ReplyAndDie(ctx);
-    }
-
-    void ReplyAndDie(const TActorContext& ctx)
-    {
-        auto response = std::make_unique<TEvVolumeBalancerPrivate::TEvRemoteVolumeStats>();
-        response->Stats = std::move(Stats);
-        Die(ctx);
-    }
-};
-
-////////////////////////////////////////////////////////////////////////////////
-
-
-STFUNC(TRemoteVolumeStatActor::StateWork)
-{
-    switch (ev->GetTypeRewrite()) {
-        HFunc(TEvVolume::TEvGetVolumeLoadInfoResponse, HandleGetVolumeLoadInfoResponse);
-        HFunc(TEvents::TEvWakeup, HandleWakeup);
-
-        default:
-            HandleUnexpectedEvent(
-                ev,
-                TBlockStoreComponents::VOLUME_BALANCER,
-                __PRETTY_FUNCTION__);
-            break;
-    }
-}
-
-}  // namespace
+}   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -219,7 +120,7 @@ void TVolumeBalancerActor::PullVolumeFromHive(
 
     PullCount->Add(1);
 
-    State->SetVolumeInProgress(volume);
+    State->SetVolumeInProgress(std::move(volume));
 }
 
 void TVolumeBalancerActor::SendVolumeToHive(
@@ -241,7 +142,7 @@ void TVolumeBalancerActor::SendVolumeToHive(
 
     PushCount->Add(1);
 
-    State->SetVolumeInProgress(volume);
+    State->SetVolumeInProgress(std::move(volume));
 }
 
 bool TVolumeBalancerActor::IsMaxInProgressLimitReached() const
@@ -257,7 +158,7 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
     const TActorContext& ctx)
 {
     if (State) {
-        const auto *msg = ev->Get();
+        auto *msg = ev->Get();
 
         auto [cpuWait, error] = StatsFetcher->GetCpuWait();
         if (HasError(error)) {
@@ -323,7 +224,7 @@ void TVolumeBalancerActor::HandleGetVolumeStatsResponse(
 
         State->UpdateVolumeStats(
             std::move(msg->VolumeStats),
-            std::move(statusMap),
+            statusMap,
             *CpuWaitCounter,
             ctx.Now());
 
