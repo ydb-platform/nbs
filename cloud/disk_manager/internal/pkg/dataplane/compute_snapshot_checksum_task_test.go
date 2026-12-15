@@ -398,7 +398,8 @@ func (f *checksumTestFixture) damageChunk(
 ////////////////////////////////////////////////////////////////////////////////
 
 // Real storage of tasks, real scheduler and real runners that execute
-// dataplane.ComputeSnapshotChecksum tasks.
+// dataplane.ComputeSnapshotChecksum tasks and, if the snapshot migration is
+// configured, dataplane.MigrateSnapshotTask tasks.
 type checksumTestRunners struct {
 	ctx         context.Context
 	taskStorage tasks_storage.Storage
@@ -411,6 +412,21 @@ type checksumTestRunners struct {
 func (f *checksumTestFixture) startRunners(
 	t *testing.T,
 	storage snapshot_storage.Storage,
+) *checksumTestRunners {
+
+	return f.startRunnersWithMigration(
+		t,
+		storage,
+		nil, // migrationDstStorage
+	)
+}
+
+// The snapshot migration is configured if |migrationDstStorage| is not nil:
+// snapshots are migrated from |storage| to it.
+func (f *checksumTestFixture) startRunnersWithMigration(
+	t *testing.T,
+	storage snapshot_storage.Storage,
+	migrationDstStorage snapshot_storage.Storage,
 ) *checksumTestRunners {
 
 	f.tasksStorageCount++
@@ -493,21 +509,39 @@ func (f *checksumTestFixture) startRunners(
 	writerCount := uint32(4)
 	chunksInflightLimit := uint32(8)
 
+	dataplaneConfig := &config.DataplaneConfig{
+		ReaderCount:         &readerCount,
+		WriterCount:         &writerCount,
+		ChunksInflightLimit: &chunksInflightLimit,
+	}
+
 	err = registry.RegisterForExecution(
 		checksumTestTaskType,
 		func() tasks.Task {
 			return &computeSnapshotChecksumTask{
-				config: &config.DataplaneConfig{
-					ReaderCount:         &readerCount,
-					WriterCount:         &writerCount,
-					ChunksInflightLimit: &chunksInflightLimit,
-				},
-				performanceConfig: &performance_config.PerformanceConfig{},
-				storage:           storage,
+				config:              dataplaneConfig,
+				performanceConfig:   &performance_config.PerformanceConfig{},
+				storage:             storage,
+				migrationDstStorage: migrationDstStorage,
 			}
 		},
 	)
 	require.NoError(t, err)
+
+	if migrationDstStorage != nil {
+		err = registry.RegisterForExecution(
+			migrateSnapshotTestTaskType,
+			func() tasks.Task {
+				return &migrateSnapshotTask{
+					config:     dataplaneConfig,
+					scheduler:  scheduler,
+					srcStorage: storage,
+					dstStorage: migrationDstStorage,
+				}
+			},
+		)
+		require.NoError(t, err)
+	}
 
 	err = tasks.StartRunners(
 		ctx,
@@ -527,9 +561,10 @@ func (f *checksumTestFixture) startRunners(
 }
 
 // Every call schedules a new task.
-func (r *checksumTestRunners) scheduleTask(
+func (r *checksumTestRunners) schedule(
 	t *testing.T,
-	snapshotID string,
+	taskType string,
+	request proto.Message,
 ) string {
 
 	r.scheduledTaskCount++
@@ -539,12 +574,41 @@ func (r *checksumTestRunners) scheduleTask(
 			r.ctx,
 			fmt.Sprintf("%v_%v", t.Name(), r.scheduledTaskCount),
 		),
-		checksumTestTaskType,
+		taskType,
 		"", // description
-		&protos.ComputeSnapshotChecksumRequest{SnapshotId: snapshotID},
+		request,
 	)
 	require.NoError(t, err)
 	return taskID
+}
+
+func (r *checksumTestRunners) scheduleTask(
+	t *testing.T,
+	snapshotID string,
+) string {
+
+	return r.schedule(
+		t,
+		checksumTestTaskType,
+		&protos.ComputeSnapshotChecksumRequest{SnapshotId: snapshotID},
+	)
+}
+
+// The task reads the snapshot from the destination storage of the snapshot
+// migration.
+func (r *checksumTestRunners) scheduleTaskInMigrationDstStorage(
+	t *testing.T,
+	snapshotID string,
+) string {
+
+	return r.schedule(
+		t,
+		checksumTestTaskType,
+		&protos.ComputeSnapshotChecksumRequest{
+			SnapshotId:             snapshotID,
+			UseMigrationDstStorage: true,
+		},
+	)
 }
 
 // Returns the checksum from the response of the task.
@@ -624,7 +688,8 @@ func (r *checksumTestRunners) requireTaskFailed(
 	)
 	require.NoError(t, err)
 
-	taskState, _ := r.getTaskState(t, taskID)
+	taskState, err := r.taskStorage.GetTask(r.ctx, taskID)
+	require.NoError(t, err)
 	require.Equal(t, tasks_storage.TaskStatusCancelled, taskState.Status)
 	require.Contains(t, taskState.ErrorMessage, "Non retriable error")
 	require.Contains(t, taskState.ErrorMessage, expectedErrorMessage)
@@ -1410,5 +1475,70 @@ func TestComputeSnapshotChecksumTaskFailsOnMissingChunk(t *testing.T) {
 		t,
 		runners.scheduleTask(t, snapshotID),
 		"s3 object not found",
+	)
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// The storages have snapshots with the same id and different data: the task
+// should read the one that the request asks for.
+func TestComputeSnapshotChecksumTaskReadsMigrationDstStorage(t *testing.T) {
+	src := newChecksumTestFixture(t)
+	dst := newChecksumTestFixture(t)
+	runners := src.startRunnersWithMigration(t, src.storage, dst.storage)
+
+	snapshotID := "snapshot"
+	srcChunks := []dataplane_common.Chunk{checksumTestDataChunk(0, 1)}
+	dstChunks := []dataplane_common.Chunk{checksumTestDataChunk(0, 2)}
+
+	src.createSnapshot(t, checksumTestSnapshot{
+		id:         snapshotID,
+		chunkCount: 1,
+		chunks:     srcChunks,
+	})
+	dst.createSnapshot(t, checksumTestSnapshot{
+		id:         snapshotID,
+		chunkCount: 1,
+		chunks:     dstChunks,
+	})
+
+	require.NotEqual(
+		t,
+		checksumTestReference(srcChunks),
+		checksumTestReference(dstChunks),
+	)
+
+	require.Equal(
+		t,
+		checksumTestReference(srcChunks),
+		runners.computeChecksum(t, snapshotID),
+	)
+
+	actual, err := runners.waitTask(
+		t,
+		runners.scheduleTaskInMigrationDstStorage(t, snapshotID),
+	)
+	require.NoError(t, err)
+	require.Equal(t, checksumTestReference(dstChunks), actual)
+}
+
+func TestComputeSnapshotChecksumTaskFailsWithoutMigrationDstStorage(
+	t *testing.T,
+) {
+
+	f := newChecksumTestFixture(t)
+	runners := f.startRunners(t, f.storage)
+
+	snapshotID := "snapshot"
+	f.createSnapshot(t, checksumTestSnapshot{
+		id:         snapshotID,
+		chunkCount: 1,
+		chunks:     []dataplane_common.Chunk{checksumTestDataChunk(0, 1)},
+	})
+
+	runners.requireTaskFailed(
+		t,
+		runners.scheduleTaskInMigrationDstStorage(t, snapshotID),
+		"migration destination storage is not configured",
 	)
 }
