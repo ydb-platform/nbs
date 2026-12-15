@@ -18,6 +18,8 @@
 #include <util/system/guard.h>
 #include <util/system/spinlock.h>
 
+#include <optional>
+
 namespace NCloud {
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -30,9 +32,10 @@ namespace {
 
 // Process-wide RATE counters with startup event accumulation.
 // Initialize known counters to zero when attaching the root.
-// For a positive InitialPublishDelay, publish accumulated counts once, on the
-// first statistics update at least InitialPublishDelay after the first root
-// attachment. With zero delay, publish them during root initialization.
+// For a positive InitialPublishDelay, start the delay on the first statistics
+// update after attaching the root. Publish accumulated counts once, on the
+// first update at least InitialPublishDelay later. With zero delay, publish
+// them during root initialization.
 // Subsequent reports after initial publication increment counters immediately.
 // Access all fields under Lock.
 struct TCriticalEvents
@@ -43,14 +46,15 @@ struct TCriticalEvents
     // Event counts retained before initial publication, keyed by full event
     // name.
     THashMap<TString, i64> Unpublished;
-    // Delay from first root attachment; zero publishes during initialization.
+    // Delay from the first statistics update after root attachment; zero
+    // publishes during initialization.
     TDuration InitialPublishDelay;
-    // First root attachment time; meaningful while CountersRoot is non-null.
-    TInstant InitialTime;
+    // First statistics update time after root attachment; unset until then.
+    std::optional<TInstant> InitialTime;
     // Initial publication state; true until buffered counts have been added.
     bool InitialPublicationPending = true;
-    // Clock shared by root initialization and publication checks; tests replace
-    // it before attaching counters. Production time advances with CPU cycles.
+    // Clock used by publication checks; tests replace it before attaching
+    // counters. Production time advances with CPU cycles.
     ITimerPtr Timer = CreateCpuCycleTimer();
 };
 
@@ -120,7 +124,6 @@ void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters)
     auto& criticalEvents = GetCriticalEvents();
     TGuard<TAdaptiveLock> guard(criticalEvents.Lock);
 
-    const bool firstRoot = !criticalEvents.CountersRoot;
     criticalEvents.CountersRoot = std::move(counters);
 
 #define STORAGE_INIT_CRITICAL_EVENT_COUNTER(name)                              \
@@ -143,11 +146,6 @@ void InitCriticalEventsCounter(NMonitoring::TDynamicCountersPtr counters)
 
     *criticalEvents.CountersRoot->GetCounter("PreconditionFailed", true) = 0;
 
-    // Preserve the original deadline when replacing or reusing the root.
-    if (firstRoot) {
-        criticalEvents.InitialTime = criticalEvents.Timer->Now();
-    }
-
     if (criticalEvents.InitialPublicationPending &&
         criticalEvents.InitialPublishDelay == TDuration::Zero())
     {
@@ -160,9 +158,20 @@ void UpdateCriticalEventsCounters()
     auto& criticalEvents = GetCriticalEvents();
     with_lock (criticalEvents.Lock) {
         if (!criticalEvents.InitialPublicationPending ||
-            !criticalEvents.CountersRoot ||
-            criticalEvents.Timer->Now() <
-                criticalEvents.InitialTime + criticalEvents.InitialPublishDelay)
+            !criticalEvents.CountersRoot)
+        {
+            return;
+        }
+
+        // Keep the full delay after updates start, even if root init was early.
+        const auto now = criticalEvents.Timer->Now();
+        if (!criticalEvents.InitialTime) {
+            criticalEvents.InitialTime = now;
+            return;
+        }
+
+        if (now <
+            *criticalEvents.InitialTime + criticalEvents.InitialPublishDelay)
         {
             return;
         }
@@ -189,7 +198,7 @@ TCriticalEventsReportingGuard::~TCriticalEventsReportingGuard()
         criticalEvents.CountersRoot.Reset();
         criticalEvents.Unpublished.clear();
         criticalEvents.InitialPublishDelay = TDuration::Zero();
-        criticalEvents.InitialTime = TInstant::Zero();
+        criticalEvents.InitialTime.reset();
         criticalEvents.InitialPublicationPending = true;
         criticalEvents.Timer = CreateCpuCycleTimer();
         Log = TLog();
