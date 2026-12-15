@@ -7,54 +7,35 @@ namespace {
 ////////////////////////////////////////////////////////////////////////////////
 // Limits of a single log record which releases the page clusters of a node.
 
-constexpr ui64 MaxDestroyedPageClusterCount = 1024;
-constexpr ui64 MaxDestroyLookupCount = 16384;
-constexpr ui64 MaxDestroyPageGroupCount = 64;
+constexpr ui64 MaxReleasedPageClusterCount = 1024;
+constexpr ui64 MaxReleaseLookupCount = 16384;
+constexpr ui64 MaxReleasePageGroupCount = 64;
 
 }   // namespace
 
 ////////////////////////////////////////////////////////////////////////////////
 
-NProto::TError THashTableIndexShardImpl::DestroyNode(
+NProto::TError THashTableIndexShardImpl::ReleasePageClusters(
     TLoggingContext& lc,
     ui64 nodeId,
+    ui64 firstPageClusterId,
     TWriteContext& writeContext,
-    bool* done)
+    ui64* endPageClusterId,
+    ui64* releasedCount)
 {
-    *done = false;
-
-    TNodeTableSlot slot{};
-    ui64 slotNo = 0;
-    auto error = Nodes.GetNodeForDestroy(nodeId, writeContext, &slot, &slotNo);
-    if (HasError(error)) {
-        SILK_LOG(
-            LogLevel(error),
-            "[%s] DestroyNode::Nodes.GetNodeForDestroy error=%s",
-            lc.Describe().c_str(),
-            FormatError(error).c_str());
-        return error;
-    }
-
-    //
-    // Releasing from the tail - Size of an orphan tells where to continue.
-    //
-
-    ui64 pageClusterCount =
-        slot.Size / PageClusterSize + (slot.Size % PageClusterSize ? 1 : 0);
-    ui64 destroyedCount = 0;
     ui64 lookupCount = 0;
 
-    while (pageClusterCount
-        && destroyedCount < MaxDestroyedPageClusterCount
-        && lookupCount < MaxDestroyLookupCount
-        && writeContext.PageGroups.size() < MaxDestroyPageGroupCount)
+    while (*endPageClusterId > firstPageClusterId
+        && *releasedCount < MaxReleasedPageClusterCount
+        && lookupCount < MaxReleaseLookupCount
+        && writeContext.PageGroups.size() < MaxReleasePageGroupCount)
     {
-        const ui64 pageClusterId = pageClusterCount - 1;
-        --pageClusterCount;
+        const ui64 pageClusterId = *endPageClusterId - 1;
+        --*endPageClusterId;
         ++lookupCount;
 
         TNodePageClusterSlot pageClusterSlot{};
-        error = PageIndex.Delete(
+        auto error = PageIndex.Delete(
             {
                 .NodeId = nodeId,
                 .PageClusterId = pageClusterId,
@@ -73,7 +54,8 @@ NProto::TError THashTableIndexShardImpl::DestroyNode(
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),
-                "[%s] DestroyNode::PageIndex.Delete pageCluster=%lu error=%s",
+                "[%s] ReleasePageClusters::PageIndex.Delete pageCluster=%lu"
+                " error=%s",
                 lc.Describe().c_str(),
                 pageClusterId,
                 FormatError(error).c_str());
@@ -87,23 +69,64 @@ NProto::TError THashTableIndexShardImpl::DestroyNode(
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),
-                "[%s] DestroyNode::PageAllocator.Deallocate pageCluster=%lu"
-                " error=%s",
+                "[%s] ReleasePageClusters::PageAllocator.Deallocate"
+                " pageCluster=%lu error=%s",
                 lc.Describe().c_str(),
                 pageClusterId,
                 FormatError(error).c_str());
             return error;
         }
 
-        ++destroyedCount;
+        ++*releasedCount;
+    }
+
+    return {};
+}
+
+NProto::TError THashTableIndexShardImpl::DestroyNode(
+    TLoggingContext& lc,
+    ui64 nodeId,
+    TWriteContext& writeContext,
+    bool* done)
+{
+    *done = false;
+
+    TNodeTableSlot slot{};
+    ui64 slotNo = 0;
+    auto error = Nodes.GetNodeForRelease(nodeId, writeContext, &slot, &slotNo);
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] DestroyNode::Nodes.GetNodeForRelease error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        return error;
+    }
+
+    //
+    // Releasing from the tail - Size of an orphan tells where to continue.
+    //
+
+    ui64 endPageClusterId =
+        slot.Size / PageClusterSize + (slot.Size % PageClusterSize ? 1 : 0);
+    ui64 releasedCount = 0;
+    error = ReleasePageClusters(
+        lc,
+        nodeId,
+        0,
+        writeContext,
+        &endPageClusterId,
+        &releasedCount);
+    if (HasError(error)) {
+        return error;
     }
 
     // An orphan is still counted as a node.
     error = SuperBlock.UpdateCounters(
         writeContext,
         {
-            .NodeCount = pageClusterCount ? 0 : -1,
-            .PageClusterCount = -static_cast<i64>(destroyedCount),
+            .NodeCount = endPageClusterId ? 0 : -1,
+            .PageClusterCount = -static_cast<i64>(releasedCount),
         });
     if (HasError(error)) {
         SILK_LOG(
@@ -114,7 +137,7 @@ NProto::TError THashTableIndexShardImpl::DestroyNode(
         return error;
     }
 
-    if (!pageClusterCount) {
+    if (!endPageClusterId) {
         error = Nodes.DeleteNode(nodeId, writeContext, &slot);
         if (HasError(error)) {
             SILK_LOG(
@@ -129,7 +152,7 @@ NProto::TError THashTableIndexShardImpl::DestroyNode(
         return {};
     }
 
-    slot.Size = pageClusterCount * PageClusterSize;
+    slot.Size = endPageClusterId * PageClusterSize;
     SetNodeFlag(slot.Flags, NodeFlagOrphan);
     error = Nodes.UpdateNode(slot, slotNo, writeContext);
     if (HasError(error)) {
@@ -144,7 +167,7 @@ NProto::TError THashTableIndexShardImpl::DestroyNode(
     SILK_DEBUG(
         "[%s] DestroyNode: %lu page clusters left",
         lc.Describe().c_str(),
-        pageClusterCount);
+        endPageClusterId);
 
     return {};
 }
@@ -330,7 +353,7 @@ THashTableIndexShardImpl::UnlinkNode(
     PageStore->CommitPages(writeContext.Lsn, pages);
 
     if (orphaned) {
-        EnqueueOrphan(nodeId);
+        EnqueueNodeForCleanup(nodeId);
     }
 
     return response;

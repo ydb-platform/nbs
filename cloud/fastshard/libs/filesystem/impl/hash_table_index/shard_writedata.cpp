@@ -107,7 +107,7 @@ THashTableIndexShardImpl::WriteData(
             pageClusterIdsToAllocate,
             &newStoragePageClusterIds,
             writeContext);
-        if (error.GetCode() == E_FS_OUT_OF_SPACE && HasOrphans()) {
+        if (error.GetCode() == E_FS_OUT_OF_SPACE && HasNodesForCleanup()) {
             error = MakeError(
                 E_REJECTED,
                 TStringBuilder()

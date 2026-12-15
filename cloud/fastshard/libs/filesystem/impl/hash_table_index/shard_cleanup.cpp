@@ -52,28 +52,103 @@ NProto::TError THashTableIndexShardImpl::CleanupStep(bool* idle)
     ui64 nodeId = 0;
 
     {
-        std::lock_guard g(OrphanMutex);
-        if (OrphanNodeIds.empty()) {
+        std::lock_guard g(CleanupMutex);
+        if (CleanupNodeIds.empty()) {
             *idle = true;
             return {};
         }
 
-        nodeId = OrphanNodeIds.front();
+        nodeId = CleanupNodeIds.front();
     }
 
     bool done = false;
-    auto error = CleanupOrphan(nodeId, &done);
+    auto error = CleanupNode(nodeId, &done);
     if (HasError(error)) {
         return error;
     }
 
     if (done) {
-        {
-            std::lock_guard g(OrphanMutex);
-            OrphanNodeIds.pop_front();
-        }
+        std::lock_guard g(CleanupMutex);
+        CleanupNodeIds.pop_front();
     }
 
+    return {};
+}
+
+void THashTableIndexShardImpl::EnqueueNodeForCleanup(ui64 nodeId)
+{
+    {
+        std::lock_guard g(CleanupMutex);
+        CleanupNodeIds.push_back(nodeId);
+    }
+
+    CleanupWakeup.set();
+}
+
+bool THashTableIndexShardImpl::HasNodesForCleanup()
+{
+    std::lock_guard g(CleanupMutex);
+    return !CleanupNodeIds.empty();
+}
+
+NProto::TError THashTableIndexShardImpl::CleanupNode(ui64 nodeId, bool* done)
+{
+    auto lc = MakeLoggingContext();
+    lc.NodeId = nodeId;
+
+    TWriteContext writeContext;
+    TWriteContextGuard wcg(writeContext, *PageStore);
+
+    {
+        std::lock_guard g(Mutex);
+        wcg.Init();
+
+        auto error = DestroyNode(lc, nodeId, writeContext, done);
+        if (error.GetCode() == E_FS_NOENT) {
+            //
+            // Already destroyed - the node was enqueued twice or the shard
+            // was formatted.
+            //
+
+            wcg.Rollback();
+            *done = true;
+            return {};
+        }
+
+        if (HasError(error)) {
+            SILK_LOG(
+                LogLevel(error),
+                "[%s] CleanupNode::DestroyNode error=%s",
+                lc.Describe().c_str(),
+                FormatError(error).c_str());
+            wcg.Rollback();
+            return error;
+        }
+
+        wcg.Link();
+    }
+
+    auto pages = CollectPages(writeContext);
+    auto error = Storage->WriteLogRecord(
+        std::move(writeContext.Headers),
+        writeContext.ExtractPageGroups(),
+        writeContext.GetLink());
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] CleanupNode::WriteLogRecord error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        PageStore->RollbackPages(writeContext.Lsn, pages);
+        return error;
+    }
+
+    SILK_DEBUG(
+        "[%s] CleanupNode chunk complete, done=%d",
+        lc.Describe().c_str(),
+        static_cast<int>(*done));
+
+    PageStore->CommitPages(writeContext.Lsn, pages);
     return {};
 }
 
