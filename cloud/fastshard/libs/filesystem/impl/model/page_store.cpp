@@ -759,6 +759,16 @@ NProto::TError TPageStore::ReadPagesForLookup(
                     continue;
                 }
 
+                //
+                // TODO(#6958): ReadData loads the pages without the shard
+                // lock, so the Loading state is visible to the other
+                // requests: an overlapping cold read is rejected whole, and
+                // so are the partial-page writes and the truncate tail
+                // zeroing on these pages. Many readers of one cold file get
+                // client retries and WARN lines. Wait for the load or read
+                // the Loading pages from storage without caching them.
+                //
+
                 if (pv.State == EPageState::Loading) {
                     error = MakeError(E_REJECTED, TStringBuilder() << "page "
                         << pageNo << " is loading");
