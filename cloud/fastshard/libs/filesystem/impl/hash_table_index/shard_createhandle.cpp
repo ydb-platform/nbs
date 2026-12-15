@@ -21,13 +21,24 @@ THashTableIndexShardImpl::CreateHandle(
         return response;
     }
 
-    auto lc = MakeLoggingContext();
-    lc.Name = request.GetName();
-    lc.NodeId = request.GetNodeId();
-
     const ui32 flags = request.GetFlags();
     const auto createFlag = NFileStore::NProto::TCreateHandleRequest::E_CREATE;
     const auto exclFlag = NFileStore::NProto::TCreateHandleRequest::E_EXCLUSIVE;
+    const auto writeFlag = NFileStore::NProto::TCreateHandleRequest::E_WRITE;
+    const auto truncateFlag =
+        NFileStore::NProto::TCreateHandleRequest::E_TRUNCATE;
+
+    if (HasProtoFlag(flags, truncateFlag) && !HasProtoFlag(flags, writeFlag)) {
+        *response.MutableError() = NFileSystem::ErrorInvalidArgument(
+            TStringBuilder()
+            << "truncate without write access, node " << request.GetNodeId()
+            << ", name " << request.GetName().Quote() << ", flags " << flags);
+        return response;
+    }
+
+    auto lc = MakeLoggingContext();
+    lc.Name = request.GetName();
+    lc.NodeId = request.GetNodeId();
 
     std::unique_lock l(Mutex);
 
@@ -56,6 +67,7 @@ THashTableIndexShardImpl::CreateHandle(
 
     ui64 nodeId = request.GetNodeId();
     NFileStore::NProto::TNodeAttr attr;
+    bool nodeCreated = false;
     if (request.GetName().empty()) {
         auto error = Nodes.GetNodeForUpdate(nodeId, writeContext, &attr);
         if (HasError(error)) {
@@ -91,6 +103,7 @@ THashTableIndexShardImpl::CreateHandle(
                 }
 
                 nodeId = attr.GetId();
+                nodeCreated = true;
             } else {
                 *response.MutableError() = NFileSystem::ErrorInvalidTarget(
                     request.GetNodeId(),
@@ -130,6 +143,33 @@ THashTableIndexShardImpl::CreateHandle(
             lc.Describe().c_str(),
             FormatError(response.GetError()).c_str());
         return response;
+    }
+
+    bool truncateDone = true;
+    if (HasProtoFlag(flags, truncateFlag) && !nodeCreated) {
+        //
+        // mtime and ctime are updated even if the node is already empty.
+        //
+
+        NFileStore::NProto::TSetNodeAttrRequest::TUpdate update;
+        update.SetSize(0);
+        auto error = UpdateNodeAttr(
+            lc,
+            nodeId,
+            ProtoFlag(NFileStore::NProto::TSetNodeAttrRequest::F_SET_ATTR_SIZE),
+            update,
+            writeContext,
+            &attr,
+            &truncateDone);
+        if (HasError(error)) {
+            SILK_LOG(
+                LogLevel(error),
+                "[%s] CreateHandle::UpdateNodeAttr error=%s",
+                lc.Describe().c_str(),
+                FormatError(error).c_str());
+            *response.MutableError() = std::move(error);
+            return response;
+        }
     }
 
     ui64 handle = 0;
@@ -199,6 +239,10 @@ THashTableIndexShardImpl::CreateHandle(
     SILK_DEBUG("[%s] CreateHandle complete", lc.Describe().c_str());
 
     PageStore->CommitPages(writeContext.Lsn, pages);
+
+    if (!truncateDone) {
+        EnqueueNodeForCleanup(nodeId);
+    }
 
     response.SetHandle(handle);
     *response.MutableNodeAttr() = std::move(attr);

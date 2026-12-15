@@ -205,6 +205,49 @@ NProto::TError THashTableIndexShardImpl::TruncateNode(
 
 ////////////////////////////////////////////////////////////////////////////////
 
+NProto::TError THashTableIndexShardImpl::UpdateNodeAttr(
+    TLoggingContext& lc,
+    ui64 nodeId,
+    ui32 flags,
+    const NFileStore::NProto::TSetNodeAttrRequest::TUpdate& update,
+    TWriteContext& writeContext,
+    NFileStore::NProto::TNodeAttr* attr,
+    bool* truncateDone)
+{
+    *truncateDone = true;
+
+    ui64 prevSize = 0;
+    auto error = Nodes.UpdateNode(
+        nodeId,
+        flags,
+        update,
+        attr,
+        &prevSize,
+        writeContext);
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] UpdateNodeAttr::Nodes.UpdateNode error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        return error;
+    }
+
+    const ui64 newSize = attr->GetSize();
+    if (newSize >= prevSize) {
+        return {};
+    }
+
+    error = ZeroNodeDataTail(lc, nodeId, prevSize, newSize, writeContext);
+    if (HasError(error)) {
+        return error;
+    }
+
+    return TruncateNode(lc, nodeId, writeContext, truncateDone);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
 NFileStore::NProto::TSetNodeAttrResponse THashTableIndexShardImpl::SetNodeAttr(
     NFileStore::NProto::TSetNodeAttrRequest request)
 {
@@ -226,40 +269,14 @@ NFileStore::NProto::TSetNodeAttrResponse THashTableIndexShardImpl::SetNodeAttr(
         std::lock_guard g(Mutex);
         wcg.Init();
 
-        ui64 prevSize = 0;
-
-        error = Nodes.UpdateNode(
+        error = UpdateNodeAttr(
+            lc,
             request.GetNodeId(),
             request.GetFlags(),
             request.GetUpdate(),
+            writeContext,
             response.MutableNode(),
-            &prevSize,
-            writeContext);
-        if (HasError(error)) {
-            SILK_LOG(
-                LogLevel(error),
-                "[%s] SetNodeAttr::Nodes.UpdateNode error=%s",
-                lc.Describe().c_str(),
-                FormatError(error).c_str());
-        } else if (response.GetNode().GetSize() < prevSize) {
-            const ui64 newSize = response.GetNode().GetSize();
-
-            error = ZeroNodeDataTail(
-                lc,
-                request.GetNodeId(),
-                prevSize,
-                newSize,
-                writeContext);
-
-            if (!HasError(error)) {
-                error = TruncateNode(
-                    lc,
-                    request.GetNodeId(),
-                    writeContext,
-                    &truncateDone);
-            }
-        }
-
+            &truncateDone);
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),

@@ -146,6 +146,11 @@ size the same way - from the tail, with the same limits per log record:
 * If the node is destroyed in the meantime, the release goes on as a part of
   the destruction.
 
+`CreateHandle` with `E_TRUNCATE` (`O_TRUNC`) truncates an existing node to 0
+the same way, in the log record which adds the handle. It updates `mtime` and
+`ctime` even if the node is already empty. `E_TRUNCATE` without `E_WRITE` is
+answered `E_FS_INVAL`.
+
 ## Per-group layout
 
 Offsets are in bytes; the implementation rounds each region up to `PageSize`.
