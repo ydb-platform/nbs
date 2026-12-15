@@ -164,6 +164,7 @@ struct IFileSystemShardFactory
 
     virtual TResultOrError<IFileSystemShardPtr> CreateShard(
         const TString& fileSystemId,
+        const TString& clientId,
         const NCloud::NProto::NFastShard::TFastShardConfig& config,
         ui32 shardNo,
         ui64 generation) = 0;
