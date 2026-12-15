@@ -3,6 +3,7 @@ GTEST()
 SRCS(
     ../format_page_ut.cpp
     ../hash_table_page_index_ut.cpp
+    ../lock_table_ut.cpp
     ../page_store_ut.cpp
     ../persistent_bitmap_ut.cpp
     ../persistent_hash_table_ut.cpp

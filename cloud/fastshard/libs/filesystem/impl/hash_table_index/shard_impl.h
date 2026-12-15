@@ -9,6 +9,7 @@
 #include <cloud/fastshard/libs/filesystem/impl/model/handle_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/hash_table_page_index.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/helpers.h>
+#include <cloud/fastshard/libs/filesystem/impl/model/lock_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/name_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/node_table.h>
 #include <cloud/fastshard/libs/filesystem/impl/model/page_store.h>
@@ -85,6 +86,7 @@ private:
     TNodeTable Nodes;
     TNameTable Names;
     THandleTable Handles;
+    TLockTable Locks;
     TSessionTable Sessions;
     THashTablePageIndex PageIndex;
     TPageAllocator PageAllocator;

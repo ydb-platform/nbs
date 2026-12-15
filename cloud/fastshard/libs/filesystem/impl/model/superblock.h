@@ -40,6 +40,7 @@ struct TSuperBlockSlot
     ui64 UsedHandleCount;
     ui64 UsedPageClusterCount;
     ui64 UsedSessionCount;
+    ui64 UsedLockCount;
 };
 
 static_assert(sizeof(TSuperBlockSlot) <= SuperBlockSlotSize);
@@ -55,6 +56,7 @@ struct TSuperBlockCounterDelta
     i64 HandleCount = 0;
     i64 PageClusterCount = 0;
     i64 SessionCount = 0;
+    i64 LockCount = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////

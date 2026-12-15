@@ -26,8 +26,13 @@ THashTableIndexShardImpl::DestroyHandle(
         wcg.Init();
 
         TNodeHandlesSlot nodeHandles{};
-        auto error =
-            Handles.Delete(request.GetHandle(), writeContext, &nodeHandles);
+        i64 lockCount = 0;
+
+        auto error = Handles.Delete(
+            request.GetHandle(),
+            writeContext,
+            &nodeHandles);
+
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),
@@ -35,7 +40,23 @@ THashTableIndexShardImpl::DestroyHandle(
                 lc.Describe().c_str(),
                 FormatError(error).c_str());
             *response.MutableError() = std::move(error);
-        } else if (nodeHandles.HandleCount == 0) {
+        } else {
+            error = Locks.ReleaseHandleLocks(
+                nodeHandles.NodeId,
+                request.GetHandle(),
+                writeContext,
+                &lockCount);
+            if (HasError(error)) {
+                SILK_LOG(
+                    LogLevel(error),
+                    "[%s] DestroyHandle::Locks.ReleaseHandleLocks error=%s",
+                    lc.Describe().c_str(),
+                    FormatError(error).c_str());
+                *response.MutableError() = std::move(error);
+            }
+        }
+
+        if (!HasError(response.GetError()) && nodeHandles.HandleCount == 0) {
             lc.NodeId = nodeHandles.NodeId;
 
             TNodeTableSlot slot{};
@@ -74,7 +95,7 @@ THashTableIndexShardImpl::DestroyHandle(
         if (!HasError(response.GetError())) {
             error = SuperBlock.UpdateCounters(
                 writeContext,
-                {.HandleCount = -1});
+                {.HandleCount = -1, .LockCount = lockCount});
             if (HasError(error)) {
                 SILK_LOG(
                     LogLevel(error),

@@ -188,6 +188,8 @@ void ExpectEqual(
     EXPECT_EQ(expected.LastSessionKey, actual.LastSessionKey);
     EXPECT_EQ(expected.UsedSessionCount, actual.UsedSessionCount);
     EXPECT_EQ(expected.TotalSessionCount, actual.TotalSessionCount);
+    EXPECT_EQ(expected.UsedLockCount, actual.UsedLockCount);
+    EXPECT_EQ(expected.TotalLockCount, actual.TotalLockCount);
 }
 
 }   // namespace
