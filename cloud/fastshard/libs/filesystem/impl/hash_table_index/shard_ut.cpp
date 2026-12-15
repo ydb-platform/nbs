@@ -802,7 +802,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(0ULL, stats.UsedNameCount);
         EXPECT_EQ(85ULL, stats.TotalNameCount);
         EXPECT_EQ(0ULL, stats.UsedHandleCount);
-        EXPECT_EQ(640ULL, stats.TotalHandleCount);
+        EXPECT_EQ(714ULL, stats.TotalHandleCount);
         EXPECT_EQ(0ULL, stats.UsedPageCount);
         EXPECT_EQ(16384ULL, stats.TotalPageCount);
     }
@@ -868,7 +868,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(1ULL, stats.UsedNameCount);
         EXPECT_EQ(85ULL, stats.TotalNameCount);
         EXPECT_EQ(1ULL, stats.UsedHandleCount);
-        EXPECT_EQ(640ULL, stats.TotalHandleCount);
+        EXPECT_EQ(714ULL, stats.TotalHandleCount);
         EXPECT_EQ(8ULL, stats.UsedPageCount);
         EXPECT_EQ(16384ULL, stats.TotalPageCount);
     }
@@ -892,7 +892,7 @@ TEST(HashTableIndexShardTest, WritesAndReadsFiles)
         EXPECT_EQ(1ULL, stats.UsedNameCount);
         EXPECT_EQ(85ULL, stats.TotalNameCount);
         EXPECT_EQ(0ULL, stats.UsedHandleCount);
-        EXPECT_EQ(640ULL, stats.TotalHandleCount);
+        EXPECT_EQ(714ULL, stats.TotalHandleCount);
         EXPECT_EQ(8ULL, stats.UsedPageCount);
         EXPECT_EQ(16384ULL, stats.TotalPageCount);
     }
@@ -2017,4 +2017,63 @@ TEST(HashTableIndexShardTest, TruncatesInTheMiddleOfPageCluster)
     // in the last page of the 1st page cluster
     truncateAndCheck(clusterSize - 1, 8);
     truncateAndCheck(0, 0);
+}
+
+TEST(HashTableIndexShardTest, ChecksOpenFlagsOfHandleUponReadAndWrite)
+{
+    TStorageFixture fx;
+
+    auto shard = fx.Shard;
+    {
+        auto e = shard->Init().GetValueSync();
+        ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
+    }
+
+    InitSession(*fx.Shard);
+
+    auto open = [&](ui32 flags) {
+        TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName("file1");
+        request.SetFlags(flags | ProtoFlag(TCreateHandleRequest::E_CREATE));
+        request.SetMode(0644);
+        auto response = shard->CreateHandle(request).GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        return response.GetHandle();
+    };
+
+    auto write = [&](ui64 handle) {
+        TWriteDataRequest request;
+        request.SetHandle(handle);
+        request.SetOffset(0);
+        *request.MutableBuffer() = TString(4_KB, 'a');
+        return shard->WriteData(request).GetValueSync().GetError().GetCode();
+    };
+
+    auto read = [&](ui64 handle) {
+        TReadDataRequest request;
+        request.SetHandle(handle);
+        request.SetOffset(0);
+        request.SetLength(4_KB);
+        return shard->ReadData(request).GetValueSync().GetError().GetCode();
+    };
+
+    // The file is open three times: for reading, for writing and for both.
+    const ui64 readHandle = open(ProtoFlag(TCreateHandleRequest::E_READ));
+    const ui64 writeHandle = open(ProtoFlag(TCreateHandleRequest::E_WRITE));
+    const ui64 readWriteHandle = open(
+        ProtoFlag(TCreateHandleRequest::E_READ) |
+        ProtoFlag(TCreateHandleRequest::E_WRITE));
+
+    // A write should need a handle which is open for writing.
+    ASSERT_EQ(E_FS_BADHANDLE, write(readHandle));
+    ASSERT_EQ(S_OK, write(writeHandle));
+    ASSERT_EQ(S_OK, write(readWriteHandle));
+
+    // A read should need a handle which is open for reading.
+    ASSERT_EQ(E_FS_BADHANDLE, read(writeHandle));
+    ASSERT_EQ(S_OK, read(readHandle));
+    ASSERT_EQ(S_OK, read(readWriteHandle));
 }

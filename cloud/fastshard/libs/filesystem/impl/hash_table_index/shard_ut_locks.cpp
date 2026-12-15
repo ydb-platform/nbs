@@ -50,8 +50,11 @@ struct TShardFixture
         Config.SetPageSize(PageSize);
 
         Start();
-        Handle1 = Open("client1");
-        Handle2 = Open("client2");
+        const ui32 readWrite = ProtoFlag(TCreateHandleRequest::E_READ)
+            | ProtoFlag(TCreateHandleRequest::E_WRITE);
+
+        Handle1 = Open("client1", readWrite);
+        Handle2 = Open("client2", readWrite);
     }
 
     ~TShardFixture()
@@ -80,7 +83,7 @@ struct TShardFixture
     }
 
     // Creates the session of the client and opens the file.
-    ui64 Open(const TString& clientId)
+    ui64 Open(const TString& clientId, ui32 flags)
     {
         TCreateSessionInternalRequest sessionRequest;
         sessionRequest.MutableHeaders()->SetClientId(clientId);
@@ -94,7 +97,7 @@ struct TShardFixture
         request.MutableHeaders()->SetSessionId(clientId);
         request.SetNodeId(NFileSystem::RootNodeId);
         request.SetName("file");
-        request.SetFlags(ProtoFlag(TCreateHandleRequest::E_CREATE));
+        request.SetFlags(flags | ProtoFlag(TCreateHandleRequest::E_CREATE));
         auto response = Shard->CreateHandle(request).GetValueSync();
         Y_ABORT_UNLESS(!HasError(response.GetError()));
         return response.GetHandle();
@@ -375,6 +378,42 @@ TEST(HashTableIndexShardLocksTest, RejectsInvalidRequests)
     ASSERT_EQ(
         E_FS_BADHANDLE,
         fx.Test(unknownHandle, 0, 10, E_SHARED).GetError().GetCode());
+}
+
+TEST(HashTableIndexShardLocksTest, ChecksOpenFlagsOfHandle)
+{
+    TShardFixture fx;
+
+    const ui64 readHandle = fx.Open(
+        "client1",
+        ProtoFlag(TCreateHandleRequest::E_READ));
+
+    const ui64 writeHandle = fx.Open(
+        "client1",
+        ProtoFlag(TCreateHandleRequest::E_WRITE));
+
+    // An exclusive fcntl lock should need a handle which is open for writing.
+    ASSERT_EQ(E_FS_INVAL, fx.Acquire(readHandle, 0, 100, E_EXCLUSIVE));
+
+    auto error = fx.Test(readHandle, 0, 100, E_EXCLUSIVE);
+    ASSERT_EQ(E_FS_INVAL, error.GetError().GetCode());
+
+    ASSERT_EQ(S_OK, fx.Acquire(writeHandle, 0, 100, E_EXCLUSIVE));
+    ASSERT_EQ(S_OK, fx.Release(writeHandle, 0, 100));
+
+    // A shared fcntl lock should need a handle which is open for reading.
+    ASSERT_EQ(E_FS_INVAL, fx.Acquire(writeHandle, 0, 100, E_SHARED));
+
+    error = fx.Test(writeHandle, 0, 100, E_SHARED);
+    ASSERT_EQ(E_FS_INVAL, error.GetError().GetCode());
+
+    ASSERT_EQ(S_OK, fx.Acquire(readHandle, 0, 100, E_SHARED));
+    ASSERT_EQ(S_OK, fx.Release(readHandle, 0, 100));
+
+    // A flock should not depend on the open flags.
+    ASSERT_EQ(S_OK, fx.Acquire(readHandle, 0, 0, E_EXCLUSIVE, E_FLOCK));
+    ASSERT_EQ(S_OK, fx.Release(readHandle, 0, 0, E_FLOCK));
+    ASSERT_EQ(S_OK, fx.Acquire(writeHandle, 0, 0, E_SHARED, E_FLOCK));
 }
 
 TEST(HashTableIndexShardLocksTest, WritesOneLogRecordPerChange)

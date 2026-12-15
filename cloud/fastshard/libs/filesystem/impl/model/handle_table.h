@@ -16,7 +16,7 @@ namespace NCloud::NFastShard {
 constexpr ui32 HandleTableLayoutMinVersion = 2;
 constexpr ui32 HandleTableLayoutVersion = 2;
 
-constexpr ui64 HandleSlotSize = 32;
+constexpr ui64 HandleSlotSize = 40;
 
 struct THandleSlot
 {
@@ -24,6 +24,7 @@ struct THandleSlot
     ui64 NodeId;
     ui64 SessionKey;
     ui64 SessionGeneration;
+    ui32 Flags;
 };
 
 static_assert(sizeof(THandleSlot) <= HandleSlotSize);
@@ -91,11 +92,6 @@ public:
         TWriteContext& writeContext,
         THandleSlot* slot) const;
 
-    NProto::TError GetNodeIdForLookup(ui64 handle, ui64* nodeId) const;
-    NProto::TError GetNodeIdForUpdate(
-        ui64 handle,
-        TWriteContext& writeContext,
-        ui64* nodeId) const;
     NProto::TError GetNodeHandleCountForUpdate(
         ui64 nodeId,
         TWriteContext& writeContext,

@@ -17,17 +17,24 @@ THashTableIndexShardImpl::ReadData(NFileStore::NProto::TReadDataRequest request)
 
     std::lock_guard l(Mutex);
 
-    ui64 nodeId = 0;
-    auto error = Handles.GetNodeIdForLookup(request.GetHandle(), &nodeId);
+    THandleSlot handle{};
+    auto error = Handles.GetForLookup(request.GetHandle(), &handle);
+    const auto readFlag = NFileStore::NProto::TCreateHandleRequest::E_READ;
+    if (!HasError(error) && !HasProtoFlag(handle.Flags, readFlag)) {
+        error = NFileSystem::ErrorInvalidHandle(request.GetHandle());
+    }
+
     if (HasError(error)) {
         SILK_LOG(
             LogLevel(error),
-            "[%s] ReadData::Handles.GetNodeIdForLookup error=%s",
+            "[%s] ReadData::Handles.GetForLookup error=%s",
             lc.Describe().c_str(),
             FormatError(error).c_str());
         *response.MutableError() = std::move(error);
         return response;
     }
+
+    ui64 nodeId = handle.NodeId;
 
     lc.NodeId = request.GetNodeId();
 
