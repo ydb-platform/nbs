@@ -378,7 +378,7 @@ void TBootstrap::InitRdmaServer(const NRdma::TRdmaConfig& config)
             << CurrentExceptionMessage().c_str());
 
         RdmaServer = nullptr;
-        ReportRdmaError();
+        ReportRdmaError(CurrentExceptionMessage());
     }
 }
 

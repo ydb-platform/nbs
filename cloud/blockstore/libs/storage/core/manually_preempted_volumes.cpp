@@ -165,7 +165,7 @@ TManuallyPreemptedVolumesPtr CreateManuallyPreemptedVolumes(
     auto status = InitializeFromFile(filePath, *result);
 
     if (FAILED(status.GetCode())) {
-        ReportManuallyPreemptedVolumesFileError();
+        ReportManuallyPreemptedVolumesFileError(status.GetMessage());
         STORAGE_ERROR(
             TStringBuilder()
                 << "Failed to load manually preempted volumes: "
