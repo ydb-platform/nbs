@@ -3395,9 +3395,13 @@ struct TTxIndexTablet
         const TString Cookie;
         const ui64 MaxNodeRefs;
         const TDuration SchedulePeriod;
+        const ui64 RowsToPrecharge;
 
         ui64 NextNodeId = 0;
         TString NextCookie;
+        ui64 LoadedNodeRefs = 0;
+
+        ui32 PrepareAttempts = 1;
 
         TLoadNodeRefs(
                 TRequestInfoPtr requestInfo,
@@ -3410,6 +3414,8 @@ struct TTxIndexTablet
             , Cookie(std::move(cookie))
             , MaxNodeRefs(maxNodeRefs)
             , SchedulePeriod(schedulePeriod)
+            // one extra row is read to calculate the next cursor
+            , RowsToPrecharge(MaxNodeRefs + 1)
         {}
 
         void Clear() override
@@ -3418,6 +3424,12 @@ struct TTxIndexTablet
 
             NextNodeId = 0;
             NextCookie.clear();
+            LoadedNodeRefs = 0;
+        }
+
+        void OnRestart() override
+        {
+            ++PrepareAttempts;
         }
     };
 
@@ -3467,10 +3479,13 @@ struct TTxIndexTablet
         const ui64 NodeId;
         const TString Cookie;
         const ui64 Limit;
+        const ui64 RowsToPrecharge;
 
         TVector<INodeIndexTabletDatabase::TNodeRef> Refs;
         ui64 NextNodeId = 0;
         TString NextCookie;
+
+        ui32 PrepareAttempts = 1;
 
         TReadNodeRefs(
                 TRequestInfoPtr requestInfo,
@@ -3480,6 +3495,8 @@ struct TTxIndexTablet
             , NodeId(request.GetNodeId())
             , Cookie(request.GetCookie())
             , Limit(request.GetLimit())
+            // one extra row is read to calculate the next cursor
+            , RowsToPrecharge(Limit + 1)
             , Refs(Limit)
         {}
 
@@ -3489,6 +3506,11 @@ struct TTxIndexTablet
             Refs.clear();
             NextNodeId = 0;
             NextCookie.clear();
+        }
+
+        void OnRestart() override
+        {
+            ++PrepareAttempts;
         }
    };
 };

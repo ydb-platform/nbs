@@ -294,7 +294,7 @@ bool TIndexTabletDatabaseWithFailureInjection::ReadNodeRefs(
         sizeMode);
 }
 
-bool TIndexTabletDatabaseWithFailureInjection::ReadNodeRefs(
+bool TIndexTabletDatabaseWithFailureInjection::ReadNodeRefsAtMost(
     ui64 startNodeId,
     const TString& startCookie,
     ui64 maxCount,
@@ -306,7 +306,7 @@ bool TIndexTabletDatabaseWithFailureInjection::ReadNodeRefs(
         return false;
     }
 
-    return Real->ReadNodeRefs(
+    return Real->ReadNodeRefsAtMost(
         startNodeId,
         startCookie,
         maxCount,
@@ -328,6 +328,23 @@ bool TIndexTabletDatabaseWithFailureInjection::PrechargeNodeRefs(
     return Real->PrechargeNodeRefs(
         nodeId,
         cookie,
+        rowsToPrecharge,
+        bytesToPrecharge);
+}
+
+bool TIndexTabletDatabaseWithFailureInjection::PrechargeNodeRefsFrom(
+    ui64 startNodeId,
+    const TString& startCookie,
+    ui64 rowsToPrecharge,
+    ui64 bytesToPrecharge)
+{
+    if (Y_UNLIKELY(ShouldFailReadInTest())) {
+        return false;
+    }
+
+    return Real->PrechargeNodeRefsFrom(
+        startNodeId,
+        startCookie,
         rowsToPrecharge,
         bytesToPrecharge);
 }
