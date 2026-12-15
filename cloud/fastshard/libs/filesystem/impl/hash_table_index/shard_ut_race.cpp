@@ -165,6 +165,18 @@ struct TShardFixture
         return Shard->SetNodeAttr(request);
     }
 
+    NThreading::TFuture<TCreateHandleResponse> OpenWithTruncate(
+        const TFile& file)
+    {
+        TCreateHandleRequest request;
+        SetSession(*request.MutableHeaders());
+        request.SetNodeId(file.NodeId);
+        request.SetFlags(
+            ProtoFlag(TCreateHandleRequest::E_WRITE) |
+            ProtoFlag(TCreateHandleRequest::E_TRUNCATE));
+        return Shard->CreateHandle(request);
+    }
+
     NThreading::TFuture<TReadDataResponse> Read(const TFile& file)
     {
         TReadDataRequest request;
@@ -288,4 +300,70 @@ TEST(HashTableIndexShardRaceTest, DoesNotReuseClustersOfUncommittedTruncate)
     const auto truncateResponse = truncate.GetValueSync();
     ASSERT_EQ(S_OK, truncateResponse.GetError().GetCode())
         << FormatError(truncateResponse.GetError());
+}
+
+TEST(
+    HashTableIndexShardRaceTest,
+    DoesNotReuseClustersOfUncommittedCreateHandleWithTruncate)
+{
+    TShardFixture fx;
+
+    const auto a = fx.CreateFile("a");
+    auto error = fx.Write(a, 'a');
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    const auto b = fx.CreateFile("b");
+
+    //
+    // Same as above, but A is truncated by CreateHandle.
+    //
+
+    TGate gate;
+    fx.Group->OnWriteLogRecord = [&](const TLsnLink&) { gate.Pass(); };
+
+    auto open = fx.OpenWithTruncate(a);
+    gate.WaitEntered();
+
+    error = fx.Write(b, 'b');
+    ASSERT_EQ(S_OK, error.GetCode()) << FormatError(error);
+
+    auto response = fx.Read(a).GetValueSync();
+    ASSERT_EQ(S_OK, response.GetError().GetCode())
+        << FormatError(response.GetError());
+    ASSERT_EQ(TString::npos, response.GetBuffer().find('b'));
+
+    gate.Release();
+    const auto openResponse = open.GetValueSync();
+    ASSERT_EQ(S_OK, openResponse.GetError().GetCode())
+        << FormatError(openResponse.GetError());
+}
+
+TEST(
+    HashTableIndexShardRaceTest,
+    ReusesClustersOfCommittedCreateHandleWithTruncate)
+{
+    TShardFixture fx;
+
+    const auto a = fx.CreateFile("a");
+
+    //
+    // Writes more than the shard can hold in total: the page clusters must
+    // become available once the truncate is committed.
+    //
+
+    const ui64 fileSize = 1_MB;
+    const ui64 iterations = 2 * fx.Config.GetExpectedGroupCapacity() / fileSize;
+    for (ui64 i = 0; i < iterations; ++i) {
+        TWriteDataRequest request;
+        request.SetHandle(a.Handle);
+        request.SetOffset(0);
+        *request.MutableBuffer() = TString(fileSize, 'a');
+        const auto error =
+            fx.Shard->WriteData(request).GetValueSync().GetError();
+        ASSERT_EQ(S_OK, error.GetCode()) << i << ": " << FormatError(error);
+
+        const auto response = fx.OpenWithTruncate(a).GetValueSync();
+        ASSERT_EQ(S_OK, response.GetError().GetCode())
+            << i << ": " << FormatError(response.GetError());
+    }
 }

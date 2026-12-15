@@ -125,11 +125,9 @@ public:
 
     NProto::TError CollectNodesForCleanup(TVector<ui64>* nodeIds) const;
 
-    NProto::TError GetUnreleasedPageClusters(
+    NProto::TError GetNodeForLookup(
         ui64 nodeId,
-        ui64 pageClusterSize,
-        ui64* begin,
-        ui64* end) const;
+        TNodeTableSlot* slot) const;
 
     NProto::TError GetNodeForLookup(
         ui64 nodeId,

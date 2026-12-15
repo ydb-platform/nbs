@@ -10,6 +10,25 @@
 
 namespace NCloud::NFastShard {
 
+namespace {
+
+////////////////////////////////////////////////////////////////////////////////
+
+NProto::TError MakeNodeGrowthError(
+    const TNodeTableSlot& slot,
+    ui64 newSize)
+{
+    return MakeError(
+        E_REJECTED,
+        TStringBuilder()
+            << "node " << slot.Id << " cannot grow from " << slot.Size
+            << " to " << newSize << " until its data below offset "
+            << slot.AllocatedSize << " is released");
+}
+
+}   // namespace
+
+
 ////////////////////////////////////////////////////////////////////////////////
 
 NFileStore::NProto::TNodeAttr Convert(const TNodeTableSlot& slot)
@@ -43,30 +62,6 @@ TNodeTableSlot Convert(const NFileStore::NProto::TNodeAttr& attr)
     slot.Links = attr.GetLinks();
     return slot;
 }
-
-////////////////////////////////////////////////////////////////////////////////
-
-namespace {
-
-ui64 PageClusterCount(ui64 size, ui64 pageClusterSize)
-{
-    return size / pageClusterSize + (size % pageClusterSize ? 1 : 0);
-}
-
-NProto::TError MakeNodeGrowthError(
-    const TNodeTableSlot& slot,
-    ui64 newSize)
-{
-    return MakeError(
-        E_REJECTED,
-        TStringBuilder()
-            << "node " << slot.Id << " cannot grow from " << slot.Size
-            << " to " << newSize << " until its page clusters below "
-            << slot.AllocatedSize << " are released");
-}
-
-}   // namespace
-
 ////////////////////////////////////////////////////////////////////////////////
 
 /* static */ ui64 TNodeTable::CalcRequiredPageCount(
@@ -288,24 +283,6 @@ NProto::TError TNodeTable::CollectNodesForCleanup(TVector<ui64>* nodeIds) const
         });
 }
 
-NProto::TError TNodeTable::GetUnreleasedPageClusters(
-    ui64 nodeId,
-    ui64 pageClusterSize,
-    ui64* begin,
-    ui64* end) const
-{
-    TNodeTableSlot slot{};
-    ui64 slotNo = 0;
-    auto error = FindForLookup(nodeId, &slot, &slotNo);
-    if (HasError(error)) {
-        return error;
-    }
-
-    *begin = PageClusterCount(slot.Size, pageClusterSize);
-    *end = Max(*begin, PageClusterCount(slot.AllocatedSize, pageClusterSize));
-    return {};
-}
-
 NProto::TError TNodeTable::FindForLookup(
     ui64 nodeId,
     TNodeTableSlot* slot,
@@ -331,6 +308,14 @@ NProto::TError TNodeTable::FindForUpdate(
     }
 
     return error;
+}
+
+NProto::TError TNodeTable::GetNodeForLookup(
+    ui64 nodeId,
+    TNodeTableSlot* slot) const
+{
+    ui64 slotNo = 0;
+    return FindForLookup(nodeId, slot, &slotNo);
 }
 
 NProto::TError TNodeTable::GetNodeForLookup(

@@ -217,6 +217,7 @@ THashTableIndexShardImpl::CreateHandle(
         return response;
     }
 
+    PageAllocator.AddPendingDeallocations(writeContext);
     wcg.Link();
     l.unlock();
 
@@ -233,12 +234,14 @@ THashTableIndexShardImpl::CreateHandle(
             FormatError(error).c_str());
         *response.MutableError() = std::move(error);
         PageStore->RollbackPages(writeContext.Lsn, pages);
+        CompleteDeallocations(writeContext);
         return response;
     }
 
     SILK_DEBUG("[%s] CreateHandle complete", lc.Describe().c_str());
 
     PageStore->CommitPages(writeContext.Lsn, pages);
+    CompleteDeallocations(writeContext);
 
     if (!truncateDone) {
         EnqueueNodeForCleanup(nodeId);
