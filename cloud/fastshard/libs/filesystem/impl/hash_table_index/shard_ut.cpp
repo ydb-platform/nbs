@@ -2099,16 +2099,20 @@ TEST(ShardFactoryTest, AcquiresDevicesWithClientId)
     persistent.SetExpectedGroupCapacity(FileSize / 2);
     persistent.SetPageSize(PageSize);
 
-    auto shard = CreateFileSystemShardFactory(true /* runtimeEnabled */)
-                     ->CreateShard(
-                         "fs0",
-                         "fs0:100",
-                         config,
-                         ShardNo,
-                         1 /* generation */)
-                     .ExtractResult();
+    auto shard =
+        CreateFileSystemShardFactory(true /* runtimeEnabled */)
+            ->CreateShard("fs0", "fs0:100", config, ShardNo, 1 /* generation */)
+            .ExtractResult();
     EXPECT_EQ(E_ARGUMENT, shard->Init().GetValueSync().GetCode());
     shard->TearDown();
+
+    //
+    // TearDown is asynchronous, the destructor waits for it. The server should
+    // be running until then: a stopped server keeps its listening socket open,
+    // so the release of the devices would connect and wait forever.
+    //
+
+    shard.reset();
     server->Stop();
 
     ASSERT_EQ(1U, node->AcquireCalls.size());
