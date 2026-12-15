@@ -5,6 +5,7 @@
 #include <silk/util/logger.h>
 
 #include <util/digest/city.h>
+#include <util/generic/algorithm.h>
 #include <util/string/builder.h>
 
 namespace NCloud::NFastShard {
@@ -256,6 +257,8 @@ ui64 TPageAllocator::Init(
     IPageStorePtr pageStore)
 {
     MetadataSize = 0;
+    PinCounts.clear();
+    PendingDeallocations.clear();
 
     TDescriptionBuilder debuilder("PageAllocator");
 
@@ -307,38 +310,65 @@ NProto::TError TPageAllocator::Allocate(
     TVector<ui64>* storagePageClusterIds,
     TWriteContext& writeContext)
 {
-    for (ui64 i = 0; i < pageClusterCount; ++i) {
-        storagePageClusterIds->push_back(InvalidStoragePageClusterId);
-        auto error = Bitmap->Allocate(
+    //
+    // A free page cluster may still be unavailable: pinned by a reader or
+    // deallocated by a write which is not committed yet, see
+    // IsAvailable. The bitmap may return the bit of such a page cluster -
+    // these bits are kept set until the allocation completes, so that the
+    // bitmap returns other bits, and are reset afterwards.
+    //
+
+    TVector<ui64> allocatedBits;
+    TVector<ui64> skippedBits;
+    NProto::TError error;
+    while (allocatedBits.size() < pageClusterCount) {
+        ui64 bit = 0;
+        error = Bitmap->Allocate(
             writeContext.Lsn,
-            &(*storagePageClusterIds)[i],
+            &bit,
             writeContext.PageGroups);
         if (HasError(error)) {
-            SILK_WARN(
-                "[%s] TPageAllocator.Allocate error=%s",
-                lc.Describe().c_str(),
-                FormatError(error).c_str());
+            break;
+        }
 
-            for (ui64 j = 0; j < i; ++j) {
-                auto error2 = Bitmap->Reset(
-                    writeContext.Lsn,
-                    (*storagePageClusterIds)[j],
-                    writeContext.PageGroups);
-                Y_ABORT_UNLESS(
-                    !HasError(error2),
-                    "failed to rollback page allocator bitmap changes"
-                    ", pageClusterId=%lu, error=%s",
-                    (*storagePageClusterIds)[j],
-                    FormatError(error2).c_str());
-            }
+        //
+        // TODO(#6958) - this is pretty inefficient in presense of a large
+        // number of skipped bits. Consider skipping inside the bitmap code.
+        //
 
-            storagePageClusterIds->clear();
-            return error;
+        if (IsAvailable(bit + FirstStoragePageClusterId, writeContext)) {
+            allocatedBits.push_back(bit);
+        } else {
+            skippedBits.push_back(bit);
         }
     }
 
-    for (ui64& storagePageClusterId: *storagePageClusterIds) {
-        storagePageClusterId += FirstStoragePageClusterId;
+    ResetBits(skippedBits, writeContext);
+
+    if (HasError(error)) {
+        ResetBits(allocatedBits, writeContext);
+
+        //
+        // The skipped page clusters become available once their readers and
+        // writes complete, so the request can be retried.
+        //
+
+        if (error.GetCode() == E_FS_OUT_OF_SPACE && !skippedBits.empty()) {
+            error = MakeError(E_REJECTED, TStringBuilder()
+                << "free page clusters are not available yet: "
+                << skippedBits.size());
+        }
+
+        SILK_WARN(
+            "[%s] TPageAllocator.Allocate error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        return error;
+    }
+
+    for (const ui64 bit: allocatedBits) {
+        const ui64 storagePageClusterId = bit + FirstStoragePageClusterId;
+        storagePageClusterIds->push_back(storagePageClusterId);
 
         SILK_DEBUG(
             "[%s] TPageAllocator.Allocate storagePageCluster=%lu",
@@ -388,9 +418,76 @@ NProto::TError TPageAllocator::Deallocate(
             "[%s] TPageAllocator.Deallocate storagePageCluster=%lu",
             lc.Describe().c_str(),
             storagePageClusterId);
+
+        writeContext.DeallocatedPageClusterIds.push_back(storagePageClusterId);
     }
 
     return {};
+}
+
+void TPageAllocator::AddPendingDeallocations(const TWriteContext& writeContext)
+{
+    for (const ui64 id: writeContext.DeallocatedPageClusterIds) {
+        PendingDeallocations.insert(id);
+    }
+}
+
+void TPageAllocator::CompleteDeallocations(const TWriteContext& writeContext)
+{
+    for (const ui64 id: writeContext.DeallocatedPageClusterIds) {
+        PendingDeallocations.erase(id);
+    }
+}
+
+void TPageAllocator::Pin(ui64 storagePageClusterId)
+{
+    ++PinCounts[storagePageClusterId];
+}
+
+void TPageAllocator::Unpin(ui64 storagePageClusterId)
+{
+    auto it = PinCounts.find(storagePageClusterId);
+    if (it == PinCounts.end()) {
+        return;
+    }
+
+    if (--it->second == 0) {
+        PinCounts.erase(it);
+    }
+}
+
+bool TPageAllocator::IsAvailable(
+    ui64 storagePageClusterId,
+    const TWriteContext& writeContext) const
+{
+    if (PinCounts.contains(storagePageClusterId)) {
+        return false;
+    }
+
+    if (PendingDeallocations.contains(storagePageClusterId)) {
+        return false;
+    }
+
+    const auto& deallocated = writeContext.DeallocatedPageClusterIds;
+    return Find(deallocated, storagePageClusterId) == deallocated.end();
+}
+
+void TPageAllocator::ResetBits(
+    const TVector<ui64>& bits,
+    TWriteContext& writeContext)
+{
+    for (const ui64 bit: bits) {
+        auto error = Bitmap->Reset(
+            writeContext.Lsn,
+            bit,
+            writeContext.PageGroups);
+        Y_ABORT_UNLESS(
+            !HasError(error),
+            "failed to rollback page allocator bitmap changes"
+            ", pageClusterId=%lu, error=%s",
+            bit + FirstStoragePageClusterId,
+            FormatError(error).c_str());
+    }
 }
 
 NProto::TError TPageAllocator::CollectStats(

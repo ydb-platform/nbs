@@ -290,6 +290,8 @@ private:
 
     bool HasNodesForCleanup();
 
+    void CompleteDeallocations(const TWriteContext& writeContext);
+
     NProto::TError CheckReady() const;
 
     template <typename TResponse>

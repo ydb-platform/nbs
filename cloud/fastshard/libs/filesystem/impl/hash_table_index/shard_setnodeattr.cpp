@@ -294,6 +294,7 @@ NFileStore::NProto::TSetNodeAttrResponse THashTableIndexShardImpl::SetNodeAttr(
             return response;
         }
 
+        PageAllocator.AddPendingDeallocations(writeContext);
         wcg.Link();
     }
 
@@ -314,6 +315,8 @@ NFileStore::NProto::TSetNodeAttrResponse THashTableIndexShardImpl::SetNodeAttr(
     } else {
         PageStore->CommitPages(writeContext.Lsn, pages);
     }
+
+    CompleteDeallocations(writeContext);
 
     SILK_DEBUG(
         "[%s] SetNodeAttr complete, update=%s",

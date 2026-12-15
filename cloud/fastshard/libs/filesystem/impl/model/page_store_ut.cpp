@@ -936,3 +936,65 @@ TEST(PageStoreTest, ShouldLeavePagesNotLoadedUponLoadError)
     ASSERT_PAGE('b', env.Lookup(1));
     ASSERT_EQ(2U, env.Storage->ReadCount);
 }
+
+TEST(PageStoreTest, ShouldReadPagesWithOneRequest)
+{
+    TEnv env;
+    Fill(env);
+
+    const auto read = [&](const TVector<TPageGroupRef>& refs)
+    {
+        TVector<TBuffer> pages;
+        auto error = env.Store->ReadPagesForLookup(refs, &pages);
+        EXPECT_FALSE(HasError(error)) << FormatError(error);
+
+        TString result;
+        for (const auto& page: pages) {
+            result += page.Data()[0];
+        }
+        return result;
+    };
+
+    // A cached page is not read again.
+    ASSERT_PAGE('d', env.Lookup(3));
+    ASSERT_EQ(1U, env.Storage->ReadCount);
+
+    const TVector<TPageGroupRef> refs = {
+        {.FirstPageNo = 0, .PageCount = 2},
+        {.FirstPageNo = 3, .PageCount = 3},
+        {.FirstPageNo = 10, .PageCount = 2},
+    };
+    ASSERT_EQ("abdefkl", read(refs));
+    ASSERT_EQ(2U, env.Storage->ReadCount);
+
+    // Nothing to read.
+    ASSERT_EQ("abdefkl", read(refs));
+    ASSERT_EQ(2U, env.Storage->ReadCount);
+}
+
+TEST(PageStoreTest, ShouldReleasePagesOfRejectedRead)
+{
+    TEnv env;
+    Fill(env);
+
+    const TVector<TPageGroupRef> refs = {{.FirstPageNo = 4, .PageCount = 3}};
+    TVector<TBuffer> pages;
+
+    //
+    // Page 6 is being loaded by another reader: the read is rejected and
+    // pages 4 and 5, which it has marked as loading, are released.
+    //
+
+    env.Storage->OnRead = [&] {
+        auto error = env.Store->ReadPagesForLookup(refs, &pages);
+        ASSERT_EQ(E_REJECTED, error.GetCode()) << FormatError(error);
+        ASSERT_TRUE(pages.empty());
+    };
+    ASSERT_PAGE('g', env.Lookup(6));
+
+    auto error = env.Store->ReadPagesForLookup(refs, &pages);
+    ASSERT_OK(error);
+    ASSERT_EQ(3U, pages.size());
+    ASSERT_EQ('e', pages[0].Data()[0]);
+    ASSERT_EQ('g', pages[2].Data()[0]);
+}

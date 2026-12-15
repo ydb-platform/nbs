@@ -66,6 +66,21 @@ public:
     ReadPageForUpdate(ui64 lsn, ui64 pageNo, TBuffer* page) const = 0;
 
     /**
+     * Reads the committed versions of the pages of the page groups, like
+     * ReadPageForLookup does for one page. The cached pages are taken from
+     * the cache, the rest are read with one storage request and get cached.
+     *
+     * @param pageGroupRefs - The page groups. They must not overlap.
+     * @param pages - (out) The pages of all the groups, in the order of the
+     *  groups.
+     * @return - S_OK, E_REJECTED if one of the pages is being loaded by
+     *  another reader, or the error of the storage request.
+     */
+    [[nodiscard]] virtual NProto::TError ReadPagesForLookup(
+        const TVector<TPageGroupRef>& pageGroupRefs,
+        TVector<TBuffer>* pages) const = 0;
+
+    /**
      * Reads those of the pages [firstPageNo, firstPageNo + pageCount) which
      * are not cached into the cache with one request. Skips the pages for
      * which there is no room in the cache.
@@ -95,6 +110,8 @@ struct TWriteContext
     ui64 PrevLsn = 0;
     bool PagesCollected = false;
     bool RolledBack = false;
+    // Storage page clusters deallocated by the write, see TPageAllocator.
+    TVector<ui64> DeallocatedPageClusterIds;
 
     TLsnLink GetLink() const
     {

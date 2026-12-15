@@ -9,6 +9,8 @@
 
 #include <cloud/storage/core/libs/common/error.h>
 
+#include <util/generic/hash.h>
+#include <util/generic/hash_set.h>
 #include <util/generic/size_literals.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
@@ -203,6 +205,22 @@ private:
     ui64 BitCount = 0;
     ui64 MetadataSize = 0;
 
+    //
+    // Pinned storage page clusters, see Pin. A pinned page cluster is not
+    // allocated even if it's free. Kept in memory only: nothing is pinned
+    // after a restart.
+    //
+
+    THashMap<ui64, ui32> PinCounts;
+
+    //
+    // Storage page clusters deallocated by the writes whose log records are
+    // not committed yet, see AddPendingDeallocations. Such a page cluster is
+    // not allocated even though it's free.
+    //
+
+    THashSet<ui64> PendingDeallocations;
+
 public:
     /**
      * Calculates the number of the metadata pages occupied by the allocator.
@@ -279,7 +297,9 @@ public:
         TWriteContext& writeContext);
 
     /**
-     * Deallocates page clusters, all or none.
+     * Deallocates page clusters, all or none. The page clusters are added to
+     * writeContext.DeallocatedPageClusterIds and are not allocated within
+     * the same write context.
      *
      * @param lc - Logging context.
      * @param storagePageClusterIds - Storage page clusters to deallocate.
@@ -292,6 +312,47 @@ public:
         TWriteContext& writeContext);
 
     /**
+     * Makes the page clusters deallocated by the write unavailable for
+     * allocation until CompleteDeallocations: until the log record of the
+     * write is committed, the readers find these page clusters in the
+     * committed page index, so another node must not get them meanwhile.
+     * Must be called once the write can't be rolled back without writing its
+     * log record, before the lock under which the allocator is used is
+     * released.
+     *
+     * @param writeContext - Write context of the write.
+     */
+    void AddPendingDeallocations(const TWriteContext& writeContext);
+
+    /**
+     * Makes the page clusters deallocated by the write available for
+     * allocation unless they are pinned. Must be called after the log record
+     * of the write is committed or rolled back.
+     *
+     * @param writeContext - Write context of the write.
+     */
+    void CompleteDeallocations(const TWriteContext& writeContext);
+
+    /**
+     * Pins a storage page cluster for a reader which has looked it up and
+     * reads its pages without holding the lock under which the mapping can
+     * change. If the page cluster gets deallocated, it's not allocated again
+     * until it's unpinned, so the reader doesn't observe the data of another
+     * node. A page cluster may be pinned several times.
+     *
+     * @param storagePageClusterId - Storage page cluster.
+     */
+    void Pin(ui64 storagePageClusterId);
+
+    /**
+     * Unpins a storage page cluster pinned by Pin. A page cluster which is
+     * not pinned is ignored: the pins are dropped by Init.
+     *
+     * @param storagePageClusterId - Storage page cluster.
+     */
+    void Unpin(ui64 storagePageClusterId);
+
+    /**
      * Fills the page counts of the stats.
      *
      * @param stats - (out) Stats.
@@ -299,6 +360,13 @@ public:
      */
     [[nodiscard]] NProto::TError CollectStats(
         TFileSystemShardStats* stats) const;
+
+private:
+    [[nodiscard]] bool IsAvailable(
+        ui64 storagePageClusterId,
+        const TWriteContext& writeContext) const;
+
+    void ResetBits(const TVector<ui64>& bits, TWriteContext& writeContext);
 };
 
 }   // namespace NCloud::NFastShard

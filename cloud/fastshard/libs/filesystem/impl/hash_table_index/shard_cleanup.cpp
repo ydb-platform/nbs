@@ -125,6 +125,7 @@ NProto::TError THashTableIndexShardImpl::CleanupNode(ui64 nodeId, bool* done)
             return error;
         }
 
+        PageAllocator.AddPendingDeallocations(writeContext);
         wcg.Link();
     }
 
@@ -140,6 +141,7 @@ NProto::TError THashTableIndexShardImpl::CleanupNode(ui64 nodeId, bool* done)
             lc.Describe().c_str(),
             FormatError(error).c_str());
         PageStore->RollbackPages(writeContext.Lsn, pages);
+        CompleteDeallocations(writeContext);
         return error;
     }
 
@@ -149,6 +151,7 @@ NProto::TError THashTableIndexShardImpl::CleanupNode(ui64 nodeId, bool* done)
         static_cast<int>(*done));
 
     PageStore->CommitPages(writeContext.Lsn, pages);
+    CompleteDeallocations(writeContext);
     return {};
 }
 

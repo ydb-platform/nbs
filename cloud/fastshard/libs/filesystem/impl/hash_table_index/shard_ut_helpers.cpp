@@ -55,6 +55,10 @@ NCloud::NProto::TError TInMemoryStorageGroup::WriteLogRecord(
 {
     Y_UNUSED(headers);
 
+    if (OnWriteLogRecord) {
+        OnWriteLogRecord(link);
+    }
+
     auto e = WriteError.Get();
     if (HasError(e)) {
         return e;
@@ -99,6 +103,10 @@ NCloud::NProto::TError TInMemoryStorageGroup::ReadPages(
     TVector<TPageGroup>* pageGroups)
 {
     Y_UNUSED(headers);
+
+    if (OnReadPages) {
+        OnReadPages(pageGroupRefs);
+    }
 
     auto e = ReadError.Get();
     if (HasError(e)) {

@@ -331,6 +331,7 @@ THashTableIndexShardImpl::UnlinkNode(
             return response;
         }
 
+        PageAllocator.AddPendingDeallocations(writeContext);
         wcg.Link();
     }
 
@@ -347,12 +348,14 @@ THashTableIndexShardImpl::UnlinkNode(
             FormatError(error).c_str());
         *response.MutableError() = std::move(error);
         PageStore->RollbackPages(writeContext.Lsn, pages);
+        CompleteDeallocations(writeContext);
         return response;
     }
 
     SILK_DEBUG("[%s] UnlinkNode complete", lc.Describe().c_str());
 
     PageStore->CommitPages(writeContext.Lsn, pages);
+    CompleteDeallocations(writeContext);
 
     if (orphaned) {
         EnqueueNodeForCleanup(nodeId);
