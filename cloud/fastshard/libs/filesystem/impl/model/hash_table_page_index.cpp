@@ -331,6 +331,11 @@ NProto::TError TPageAllocator::Allocate(
             break;
         }
 
+        //
+        // TODO(#6958) - this is pretty inefficient in presense of a large
+        // number of skipped bits. Consider skipping inside the bitmap code.
+        //
+
         if (IsAvailable(bit + FirstStoragePageClusterId, writeContext)) {
             allocatedBits.push_back(bit);
         } else {

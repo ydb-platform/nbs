@@ -9,6 +9,7 @@
 #include <util/generic/vector.h>
 
 #include <atomic>
+#include <functional>
 
 namespace NCloud::NFastShard {
 
@@ -57,6 +58,14 @@ struct TInMemoryStorageGroup: IStorageGroup
     std::atomic<ui64> WritesBeforeRejection = Max<ui64>();
     ui64 LastLsn = 0;
     TVector<TLsnLink> WriteLinks;
+
+    //
+    // Called by the requests before they do anything, e.g. to block them.
+    // Set before the requests which may call them are sent.
+    //
+
+    std::function<void(const TVector<TPageGroupRef>&)> OnReadPages;
+    std::function<void(const TLsnLink&)> OnWriteLogRecord;
 
     TInMemoryStorageGroup(ui64 pageSize, ui64 pageCount);
 
