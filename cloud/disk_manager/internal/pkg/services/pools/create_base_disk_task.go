@@ -89,16 +89,12 @@ func (t *createBaseDiskTask) Run(
 						SrcDiskBaseCheckpointId: "",
 						SrcDiskCheckpointId:     t.request.SrcDiskCheckpointId,
 						DstDisk:                 t.request.BaseDisk,
-						// The source base disk may be larger than the base
-						// disk being created (an image sized base disk
-						// created from a default sized one), the image fits
-						// into both. Without this bound the transfer would
-						// scan the unused tail of the source (up to 4 TiB,
-						// chunk by chunk) to estimate the amount of data to
-						// transfer, and it does that from scratch on every
-						// restart, which may take longer than the interval
-						// between restarts.
-						MaxSizeBytes: t.baseDiskSize(),
+						// MaxSizeBytes should not be set here: this request
+						// should stay byte for byte the same as the one
+						// sent by the older versions, otherwise the task
+						// storage rejects it when the task is executed by
+						// hosts of different versions. The transfer is
+						// bounded by the size of DstDisk anyway.
 					},
 				)
 				if err != nil {

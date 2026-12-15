@@ -21,14 +21,15 @@ message TransferFromDiskToDiskRequest {
     // disks), not for user disks.
     bool MountSrcDiskLocally = 7;
     // Transfer the first MaxSizeBytes of SrcDisk only (rounded up to the
-    // transfer chunk size), zero means the whole disk.
+    // transfer chunk size), zero means the size of DstDisk.
     //
     // An optimization that limits how much data is enumerated, and therefore
     // the number of |GetChangedBlocks| calls, before the task persists its
     // progress.
     //
-    // Should be set when DstDisk is smaller than SrcDisk and the data is known
-    // to fit into DstDisk.
+    // Should not be added to the requests of the tasks that already exist in
+    // the previous release: the request of a child task should stay byte for
+    // byte the same while hosts of different versions execute its parent.
     uint64 MaxSizeBytes = 8;
 }
 

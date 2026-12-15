@@ -45,6 +45,7 @@ GO_TEST_SRCS(
     replicate_disk_task_test.go
     schedule_backup_chunks_tasks_test.go
     transfer_from_backup_to_disk_task_test.go
+    transfer_from_disk_to_disk_task_test.go
 )
 
 END()

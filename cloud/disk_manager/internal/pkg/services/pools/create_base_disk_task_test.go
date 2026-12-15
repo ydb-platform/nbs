@@ -19,10 +19,13 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// The transfer from the source base disk is bounded by the size of the base
-// disk being created: the source may be a default sized (4 TB) base disk
-// while an image sized base disk is being created from it.
-func TestCreateBaseDiskTaskFromSrcDiskBoundsTransferByBaseDiskSize(
+// The transfer request should stay byte for byte the same as the one sent by
+// the older versions: the task schedules the transfer on every run with the
+// same idempotency key and the task storage rejects a request whose bytes
+// differ from the stored one. So the request should not carry MaxSizeBytes,
+// the transfer is bounded by the size of the base disk being created anyway
+// (see dataplane.TransferFromDiskToDisk).
+func TestCreateBaseDiskTaskFromSrcDiskDoesNotPassMaxSizeBytes(
 	t *testing.T,
 ) {
 
@@ -96,7 +99,6 @@ func TestCreateBaseDiskTaskFromSrcDiskBoundsTransferByBaseDiskSize(
 					SrcDiskBaseCheckpointId: "",
 					SrcDiskCheckpointId:     "image",
 					DstDisk:                 baseDisk,
-					MaxSizeBytes:            tc.expectedSize,
 				},
 			).Return("transfer", nil)
 			scheduler.On("WaitTask", ctx, execCtx, "transfer").Return(
