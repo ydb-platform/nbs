@@ -199,7 +199,7 @@ private:
         NProto::EListNodesSizeMode sizeMode);
 
 public:
-    bool ReadNodeRefs(
+    bool ReadNodeRefsAtMost(
         ui64 startNodeId,
         const TString& startCookie,
         ui64 maxCount,
@@ -210,6 +210,12 @@ public:
     bool PrechargeNodeRefs(
         ui64 nodeId,
         const TString& cookie,
+        ui64 rowsToPrecharge,
+        ui64 bytesToPrecharge) override;
+
+    bool PrechargeNodeRefsFrom(
+        ui64 startNodeId,
+        const TString& startCookie,
         ui64 rowsToPrecharge,
         ui64 bytesToPrecharge) override;
 
@@ -659,7 +665,7 @@ public:
         bool noAutoPrecharge,
         NProto::EListNodesSizeMode) override;
 
-    bool ReadNodeRefs(
+    bool ReadNodeRefsAtMost(
         ui64 startNodeId,
         const TString& startCookie,
         ui64 maxCount,

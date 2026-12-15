@@ -28,17 +28,17 @@ bool TIndexTabletActor::PrepareTx_LoadNodeRefs(
 {
     TVector<TIndexTabletDatabase::TNodeRef> nodeRefs;
 
-    if (!PrechargeNodeRefs(
+    if (!PrechargeNodeRefsFrom(
             db,
             args.NodeId,
             args.Cookie,
-            args.MaxNodeRefs,
+            args.RowsToPrecharge,
             Max<ui64>()))
     {
         return false;   // not ready
     }
 
-    bool ready = ReadNodeRefs(
+    bool ready = ReadNodeRefsAtMost(
         db,
         args.NodeId,
         args.Cookie,
@@ -46,6 +46,7 @@ bool TIndexTabletActor::PrepareTx_LoadNodeRefs(
         nodeRefs,
         args.NextNodeId,
         args.NextCookie);
+    args.LoadedNodeRefs = nodeRefs.size();
 
     LOG_DEBUG(
         ctx,
@@ -70,10 +71,22 @@ void TIndexTabletActor::CompleteTx_LoadNodeRefs(
         ctx,
         TFileStoreComponents::TABLET,
         "%s LoadNodeRefs iteration completed, next nodeId: %lu, next cookie: "
-        "%s",
+        "%s, attempts: %u, rows precharged: %lu",
         LogTag.c_str(),
         args.NextNodeId,
-        args.NextCookie.c_str());
+        args.NextCookie.c_str(),
+        args.PrepareAttempts,
+        args.RowsToPrecharge);
+
+    Metrics->LoadNodeRefsExtra.RequestedRowsPrecharge.fetch_add(
+        args.RowsToPrecharge,
+        std::memory_order_relaxed);
+    Metrics->LoadNodeRefsExtra.PrepareAttempts.fetch_add(
+        args.PrepareAttempts,
+        std::memory_order_relaxed);
+    Metrics->LoadNodeRefsExtra.LoadedNodeRefs.fetch_add(
+        args.LoadedNodeRefs,
+        std::memory_order_relaxed);
 
     if (args.NextCookie || args.NextNodeId) {
         ctx.Schedule(

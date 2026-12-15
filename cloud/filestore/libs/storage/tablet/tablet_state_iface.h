@@ -200,8 +200,12 @@ public:
      * (startNodeId, startCookie). Populates refs with the nodeRefs that have
      * been read. If there are more nodeRefs to read, nextNodeId and nextCookie
      * will be populated with the key to continue reading from
+     *
+     * Reads only loaded pages and stops at the first missing one, so fewer
+     * than maxCount refs doesn't mean the end. Doesn't precharge, call
+     * PrechargeNodeRefsFrom first
      */
-    virtual bool ReadNodeRefs(
+    virtual bool ReadNodeRefsAtMost(
         ui64 startNodeId,
         const TString& startCookie,
         ui64 maxCount,
@@ -209,9 +213,22 @@ public:
         ui64& nextNodeId,
         TString& nextCookie) = 0;
 
+    /**
+     * @brief precharge refs of nodeId starting from (nodeId, cookie)
+     */
     virtual bool PrechargeNodeRefs(
         ui64 nodeId,
         const TString& cookie,
+        ui64 rowsToPrecharge,
+        ui64 bytesToPrecharge) = 0;
+
+    /**
+     * @brief precharge refs starting from (startNodeId, startCookie), not
+     * limited to startNodeId
+     */
+    virtual bool PrechargeNodeRefsFrom(
+        ui64 startNodeId,
+        const TString& startCookie,
         ui64 rowsToPrecharge,
         ui64 bytesToPrecharge) = 0;
 

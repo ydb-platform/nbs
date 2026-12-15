@@ -355,7 +355,7 @@ bool TInMemoryIndexState<TNodeRefsImpl>::ReadNodeRefs(
 }
 
 template <typename TNodeRefsImpl>
-bool TInMemoryIndexState<TNodeRefsImpl>::ReadNodeRefs(
+bool TInMemoryIndexState<TNodeRefsImpl>::ReadNodeRefsAtMost(
     ui64 startNodeId,
     const TString& startCookie,
     ui64 maxCount,
@@ -379,6 +379,18 @@ bool TInMemoryIndexState<TNodeRefsImpl>::PrechargeNodeRefs(
 {
     Y_UNUSED(nodeId, cookie, rowsToPrecharge, bytesToPrecharge);
     return true;
+}
+
+template <typename TNodeRefsImpl>
+bool TInMemoryIndexState<TNodeRefsImpl>::PrechargeNodeRefsFrom(
+    ui64 startNodeId,
+    const TString& startCookie,
+    ui64 rowsToPrecharge,
+    ui64 bytesToPrecharge)
+{
+    Y_UNUSED(startNodeId, startCookie, rowsToPrecharge, bytesToPrecharge);
+    // not supported, same as ReadNodeRefsAtMost
+    return false;
 }
 
 template <typename TNodeRefsImpl>

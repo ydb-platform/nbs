@@ -155,7 +155,7 @@ FILESTORE_FILESYSTEM_STATS(FILESTORE_DECLARE_STATS)
         ui32* skippedRefs,
         bool noAutoPrecharge,
         NProto::EListNodesSizeMode sizeMode) override;
-    bool ReadNodeRefs(
+    bool ReadNodeRefsAtMost(
         ui64 startNodeId,
         const TString& startCookie,
         ui64 maxCount,
@@ -165,6 +165,11 @@ FILESTORE_FILESYSTEM_STATS(FILESTORE_DECLARE_STATS)
     bool PrechargeNodeRefs(
         ui64 nodeId,
         const TString& cookie,
+        ui64 rowsToPrecharge,
+        ui64 bytesToPrecharge) override;
+    bool PrechargeNodeRefsFrom(
+        ui64 startNodeId,
+        const TString& startCookie,
         ui64 rowsToPrecharge,
         ui64 bytesToPrecharge) override;
 
