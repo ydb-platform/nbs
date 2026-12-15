@@ -214,6 +214,125 @@ TEST(HashTableIndexShardTest, CreatesFiles)
     }
 }
 
+TEST(HashTableIndexShardTest, CreatesLinks)
+{
+    silk::Logger::setLevel(silk::LogLevel::DEBUG);
+
+    TStorageFixture fx;
+
+    auto shard = fx.Shard;
+    {
+        auto e = shard->Init().GetValueSync();
+        ASSERT_EQ(S_OK, e.GetCode()) << e.GetMessage();
+    }
+
+    const TString file1 = "file1";
+    const ui32 mode = 0644;
+    const ui32 expectedMode = S_IFREG | 0644;
+    const ui64 uid = 111;
+    const ui64 gid = 222;
+
+    ui64 nodeId = 0;
+    ui64 ctime = 0;
+    {
+        TCreateNodeRequest request;
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName(file1);
+        request.SetUid(uid);
+        request.SetGid(gid);
+        request.MutableFile()->SetMode(mode);
+        auto f = shard->CreateNode(request);
+        auto response = f.GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        nodeId = response.GetNode().GetId();
+        ctime = response.GetNode().GetCTime();
+    }
+
+    const TString link1 = "link1";
+
+    ui64 ctime2 = 0;
+    {
+        TCreateNodeRequest request;
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName(link1);
+        request.MutableLink()->SetTargetNode(nodeId);
+        auto f = shard->CreateNode(request);
+        auto response = f.GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        EXPECT_EQ(nodeId, response.GetNode().GetId());
+        ctime2 = response.GetNode().GetCTime();
+        EXPECT_GT(ctime2, ctime);
+    }
+
+    {
+        TGetNodeAttrRequest request;
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName(link1);
+        auto f = shard->GetNodeAttr(request);
+        auto response = f.GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        EXPECT_EQ(nodeId, response.GetNode().GetId());
+        EXPECT_EQ(uid, response.GetNode().GetUid());
+        EXPECT_EQ(gid, response.GetNode().GetGid());
+        EXPECT_EQ(
+            static_cast<ui32>(E_REGULAR_NODE),
+            response.GetNode().GetType());
+        EXPECT_EQ(expectedMode, response.GetNode().GetMode());
+        EXPECT_EQ(2U, response.GetNode().GetLinks());
+        EXPECT_EQ(ctime2, response.GetNode().GetCTime());
+    }
+
+    {
+        TUnlinkNodeRequest request;
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName(file1);
+        auto f = shard->UnlinkNode(request);
+        auto response = f.GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    }
+
+    {
+        TGetNodeAttrRequest request;
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName(link1);
+        auto f = shard->GetNodeAttr(request);
+        auto response = f.GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+        EXPECT_EQ(nodeId, response.GetNode().GetId());
+        EXPECT_EQ(uid, response.GetNode().GetUid());
+        EXPECT_EQ(gid, response.GetNode().GetGid());
+        EXPECT_EQ(
+            static_cast<ui32>(E_REGULAR_NODE),
+            response.GetNode().GetType());
+        EXPECT_EQ(expectedMode, response.GetNode().GetMode());
+        EXPECT_EQ(1U, response.GetNode().GetLinks());
+    }
+
+    {
+        TUnlinkNodeRequest request;
+        request.SetNodeId(NFileSystem::RootNodeId);
+        request.SetName(link1);
+        auto f = shard->UnlinkNode(request);
+        auto response = f.GetValueSync();
+        EXPECT_EQ(S_OK, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    }
+
+    {
+        TGetNodeAttrRequest request;
+        request.SetNodeId(nodeId);
+        auto f = shard->GetNodeAttr(request);
+        auto response = f.GetValueSync();
+        EXPECT_EQ(NCloud::E_FS_NOENT, response.GetError().GetCode())
+            << FormatError(response.GetError());
+    }
+}
+
 TEST(HashTableIndexShardTest, ValidatesRequests)
 {
     silk::Logger::setLevel(silk::LogLevel::DEBUG);
