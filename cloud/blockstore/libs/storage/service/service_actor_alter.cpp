@@ -13,8 +13,6 @@
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
-#include <util/generic/size_literals.h>
-
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
@@ -126,6 +124,13 @@ private:
     }
 
     void DescribeVolume(const TActorContext& ctx);
+
+    NProto::TError ValidateSsdDirectMirror3Of5GroupVolumeResize(
+        const NKikimrBlockStore::TVolumeConfig& oldVolumeConfig) const;
+
+    NProto::TError ValidateVolumeResize(
+        const TVolumeParams& volumeParams,
+        ui64 oldBlocksCount) const;
 
     void StatVolume(const TActorContext& ctx);
 
@@ -240,6 +245,89 @@ void TAlterVolumeActor::DescribeVolume(const TActorContext& ctx)
             /*exactDiskIdMatch=*/false));
 }
 
+NProto::TError TAlterVolumeActor::ValidateSsdDirectMirror3Of5GroupVolumeResize(
+    const NKikimrBlockStore::TVolumeConfig& oldVolumeConfig) const
+{
+    if (SetupChannelsRequested) {
+        return MakeError(
+            E_NOT_IMPLEMENTED,
+            "SetupChannels is not supported for ssd-direct-mirror3of5-group "
+            "volumes");
+    }
+
+    // blockstore-client and the Python SDK always send these messages empty.
+    if (PerformanceProfile.ByteSizeLong() != 0) {
+        return MakeError(
+            E_NOT_IMPLEMENTED,
+            "PerformanceProfile is not supported for "
+            "ssd-direct-mirror3of5-group volumes");
+    }
+
+    if (Flags.ByteSizeLong() != 0) {
+        return MakeError(
+            E_NOT_IMPLEMENTED,
+            "Resize flags are not supported for ssd-direct-mirror3of5-group "
+            "volumes");
+    }
+
+    if (oldVolumeConfig.PartitionsSize() != 1) {
+        return MakeError(
+            E_INVALID_STATE,
+            TStringBuilder()
+                << "ssd-direct-mirror3of5-group volume should have exactly "
+                   "one partition, got "
+                << oldVolumeConfig.PartitionsSize());
+    }
+
+    const ui64 oldBlocksCount =
+        oldVolumeConfig.GetPartitions(0).GetBlockCount();
+    if (NewBlocksCount < oldBlocksCount) {
+        return MakeError(E_ARGUMENT, "Cannot decrease volume size");
+    }
+
+    return {};
+}
+
+NProto::TError TAlterVolumeActor::ValidateVolumeResize(
+    const TVolumeParams& volumeParams,
+    ui64 oldBlocksCount) const
+{
+    if (volumeParams.GetBlocksCount() < oldBlocksCount) {
+        return MakeError(E_ARGUMENT, "Cannot decrease volume size");
+    }
+
+    const auto maxBlocks = ComputeMaxBlocks(
+        *Config,
+        volumeParams.MediaKind,
+        volumeParams.PartitionsCount);
+
+    if (volumeParams.GetBlocksCount() > maxBlocks) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder() << "disk size for media kind "
+                             << MediaKindToString(volumeParams.MediaKind)
+                             << " should be <= " << maxBlocks << " blocks");
+    }
+
+    const auto mediaKind = volumeParams.MediaKind;
+    if (IsDiskRegistryMediaKind(mediaKind) &&
+        !IsDiskRegistryLocalMediaKind(mediaKind))
+    {
+        const ui64 size =
+            volumeParams.GetBlocksCount() * volumeParams.BlockSize;
+        const ui64 unit = GetAllocationUnit(*Config, mediaKind);
+
+        if (size % unit != 0) {
+            return MakeError(
+                E_ARGUMENT,
+                TStringBuilder()
+                    << "volume size should be divisible by " << unit);
+        }
+    }
+
+    return {};
+}
+
 void TAlterVolumeActor::StatVolume(const TActorContext& ctx)
 {
     Become(&TThis::StateStatVolume);
@@ -326,7 +414,37 @@ void TAlterVolumeActor::HandleDescribeVolumeResponse(
         ConfigVersion = oldVolumeConfig.GetVersion();
     }
 
-    if (NewBlocksCount || SetupChannelsRequested) {
+    const bool isDirectVolume = IsSsdDirectMirror3Of5GroupMediaKind(
+        static_cast<NCloud::NProto::EStorageMediaKind>(
+            oldVolumeConfig.GetStorageMediaKind()));
+
+    if (isDirectVolume && (NewBlocksCount || SetupChannelsRequested)) {
+        auto error =
+            ValidateSsdDirectMirror3Of5GroupVolumeResize(oldVolumeConfig);
+        if (HasError(error)) {
+            Error = std::move(error);
+            ReplyAndDie(ctx);
+            return;
+        }
+
+        if (NewBlocksCount == oldVolumeConfig.GetPartitions(0).GetBlockCount())
+        {
+            LOG_DEBUG(
+                ctx,
+                TBlockStoreComponents::SERVICE,
+                "Volume %s already has the required settings, size=%lu",
+                DiskId.Quote().c_str(),
+                NewBlocksCount);
+
+            Error = MakeError(
+                S_ALREADY,
+                "Volume already has the required settings");
+            WaitReady(ctx);
+            return;
+        }
+
+        VolumeConfig.AddPartitions()->SetBlockCount(NewBlocksCount);
+    } else if (NewBlocksCount || SetupChannelsRequested) {
         ui32 oldBlocksCount = 0;
         for (const auto& partition: oldVolumeConfig.GetPartitions()) {
             oldBlocksCount += partition.GetBlockCount();
@@ -337,75 +455,9 @@ void TAlterVolumeActor::HandleDescribeVolumeResponse(
         auto volumeParams = BuildVolumeParams(oldVolumeConfig, oldBlocksCount);
 
         if (NewBlocksCount) {
-            if (volumeParams.GetBlocksCount() < oldBlocksCount) {
-                Error = MakeError(E_ARGUMENT, "Cannot decrease volume size");
-                ReplyAndDie(ctx);
-                return;
-            }
-
-            const auto maxBlocks = ComputeMaxBlocks(
-                *Config,
-                volumeParams.MediaKind,
-                volumeParams.PartitionsCount
-            );
-
-            if (volumeParams.GetBlocksCount() > maxBlocks) {
-                Error = MakeError(
-                    E_ARGUMENT,
-                    TStringBuilder() << "disk size for media kind "
-                        << MediaKindToString(volumeParams.MediaKind)
-                        << " should be <= " << maxBlocks << " blocks"
-                );
-                ReplyAndDie(ctx);
-                return;
-            }
-
-            const auto size = volumeParams.GetBlocksCount() * volumeParams.BlockSize;
-
-            if (volumeParams.MediaKind == NCloud::NProto::STORAGE_MEDIA_SSD_NONREPLICATED
-                    && size % (Config->GetAllocationUnitNonReplicatedSSD() * 1_GB) != 0)
-            {
-                Error = MakeError(
-                    E_ARGUMENT,
-                    TStringBuilder() << "volume size should be divisible by "
-                        << (Config->GetAllocationUnitNonReplicatedSSD() * 1_GB)
-                );
-                ReplyAndDie(ctx);
-                return;
-            }
-
-            if (volumeParams.MediaKind == NCloud::NProto::STORAGE_MEDIA_HDD_NONREPLICATED
-                    && size % (Config->GetAllocationUnitNonReplicatedHDD() * 1_GB) != 0)
-            {
-                Error = MakeError(
-                    E_ARGUMENT,
-                    TStringBuilder() << "volume size should be divisible by "
-                        << (Config->GetAllocationUnitNonReplicatedHDD() * 1_GB)
-                );
-                ReplyAndDie(ctx);
-                return;
-            }
-
-            if (volumeParams.MediaKind == NCloud::NProto::STORAGE_MEDIA_SSD_MIRROR2
-                    && size % (Config->GetAllocationUnitMirror2SSD() * 1_GB) != 0)
-            {
-                Error = MakeError(
-                    E_ARGUMENT,
-                    TStringBuilder() << "volume size should be divisible by "
-                        << (Config->GetAllocationUnitMirror2SSD() * 1_GB)
-                );
-                ReplyAndDie(ctx);
-                return;
-            }
-
-            if (volumeParams.MediaKind == NCloud::NProto::STORAGE_MEDIA_SSD_MIRROR3
-                    && size % (Config->GetAllocationUnitMirror3SSD() * 1_GB) != 0)
-            {
-                Error = MakeError(
-                    E_ARGUMENT,
-                    TStringBuilder() << "volume size should be divisible by "
-                        << (Config->GetAllocationUnitMirror3SSD() * 1_GB)
-                );
+            auto error = ValidateVolumeResize(volumeParams, oldBlocksCount);
+            if (HasError(error)) {
+                Error = std::move(error);
                 ReplyAndDie(ctx);
                 return;
             }
