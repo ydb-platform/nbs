@@ -74,6 +74,7 @@ ui64 CreateFile(IFileSystemShard& shard, const TString& name, ui64 size)
     request.SetMode(0644);
     request.SetFlags(
         ProtoFlag(TCreateHandleRequest::E_CREATE) |
+        ProtoFlag(TCreateHandleRequest::E_READ) |
         ProtoFlag(TCreateHandleRequest::E_WRITE));
     auto response = shard.CreateHandle(request).GetValueSync();
     EXPECT_EQ(S_OK, response.GetError().GetCode())
