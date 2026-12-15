@@ -108,6 +108,8 @@ void TIndexTabletActor::ExecuteTx_RemoveNodeXAttr(
         {
             args.Error = ErrorAttributeDoesNotExist(args.Name);
         } else if (args.Node->Attrs.GetType() == NProto::E_LINK_NODE) {
+            // Match ext4, where symlinks lack a set_acl callback and Linux
+            // returns EOPNOTSUPP even when the POSIX ACL is absent.
             args.Error = MakeError(
                 E_FS_NOTSUPP,
                 "POSIX ACL removal is unsupported on symlinks");
