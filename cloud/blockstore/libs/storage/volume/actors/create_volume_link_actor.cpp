@@ -49,19 +49,32 @@ void TCreateVolumeLinkActor::Bootstrap(const TActorContext& ctx)
 {
     Become(&TThis::StateWork);
 
+    auto describeLocal = [&](const TString& diskId, EDescribeKind kind)
+    {
+        NCloud::Send(
+            ctx,
+            MakeSSProxyServiceId(),
+            std::make_unique<TEvSSProxy::TEvDescribeVolumeRequest>(
+                diskId,
+                true),
+            kind);
+    };
+
+    const auto& link = Follower.Link;
+    describeLocal(link.LeaderDiskId, DESCRIBE_KIND_LEADER);
+    if (!link.IsCrossCell()) {
+        describeLocal(link.FollowerDiskId, DESCRIBE_KIND_FOLLOWER);
+        return;
+    }
+
+    // Disk IDs may coincide. Resolve the physical follower in its own cell.
     NCloud::Send(
         ctx,
-        MakeSSProxyServiceId(),
-        std::make_unique<TEvSSProxy::TEvDescribeVolumeRequest>(
-            Follower.Link.LeaderDiskId,
-            true),
-        DESCRIBE_KIND_LEADER);
-    NCloud::Send(
-        ctx,
-        MakeSSProxyServiceId(),
-        std::make_unique<TEvSSProxy::TEvDescribeVolumeRequest>(
-            Follower.Link.FollowerDiskId,
-            true),
+        MakeCellProxyServiceId(),
+        std::make_unique<TEvCellProxy::TEvDescribeVolumeRequest>(
+            link.FollowerCellId,
+            link.FollowerDiskId,
+            TDuration::Seconds(30)),
         DESCRIBE_KIND_FOLLOWER);
 }
 
@@ -171,6 +184,32 @@ void TCreateVolumeLinkActor::HandleDescribeVolumeResponse(
     LinkVolumes(ctx);
 }
 
+void TCreateVolumeLinkActor::HandleRemoteDescribeVolumeResponse(
+    const TEvCellProxy::TEvDescribeVolumeResponse::TPtr& ev,
+    const TActorContext& ctx)
+{
+    const auto* msg = ev->Get();
+    if (HasError(msg->GetError())) {
+        ReplyAndDie(ctx, msg->GetError());
+        return;
+    }
+
+    if (msg->Volume.GetDiskId() != Follower.Link.FollowerDiskId) {
+        ReplyAndDie(
+            ctx,
+            MakeError(
+                E_INVALID_STATE,
+                TStringBuilder()
+                    << "Describe of "
+                    << Follower.Link.FollowerDiskIdForPrint().Quote()
+                    << " returned disk " << msg->Volume.GetDiskId().Quote()));
+        return;
+    }
+
+    FollowerVolume = msg->Volume;
+    LinkVolumes(ctx);
+}
+
 void TCreateVolumeLinkActor::HandlePersistedOnLeader(
     const TEvVolumePrivate::TEvUpdateFollowerStateResponse::TPtr& ev,
     const NActors::TActorContext& ctx)
@@ -266,6 +305,10 @@ STFUNC(TCreateVolumeLinkActor::StateWork)
         HFunc(
             TEvSSProxy::TEvDescribeVolumeResponse,
             HandleDescribeVolumeResponse);
+
+        HFunc(
+            TEvCellProxy::TEvDescribeVolumeResponse,
+            HandleRemoteDescribeVolumeResponse);
 
         HFunc(
             TEvVolumePrivate::TEvUpdateFollowerStateResponse,

@@ -1,5 +1,6 @@
 #include "propagate_to_follower.h"
 
+#include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/api/volume_proxy.h>
 #include <cloud/blockstore/libs/storage/volume/volume_events_private.h>
 
@@ -12,6 +13,43 @@
 namespace NCloud::NBlockStore::NStorage {
 
 ///////////////////////////////////////////////////////////////////////////////
+
+void SendUpdateLinkOnFollower(
+    const NActors::TActorContext& ctx,
+    const TCallContextPtr& callContext,
+    const TLeaderFollowerLink& link,
+    NProto::ELinkAction action)
+{
+    NProto::TUpdateLinkOnFollowerRequest record;
+    record.MutableHeaders()->SetExactDiskIdMatch(true);
+    record.SetLinkUUID(link.LinkUUID);
+    record.SetDiskId(link.FollowerDiskId);
+    record.SetFollowerCellId(link.FollowerCellId);
+    record.SetLeaderDiskId(link.LeaderDiskId);
+    record.SetLeaderCellId(link.LeaderCellId);
+    record.SetAction(action);
+
+    if (link.IsCrossCell()) {
+        NCloud::Send(
+            ctx,
+            MakeCellProxyServiceId(),
+            std::make_unique<TEvCellProxy::TEvUpdateLinkOnFollowerRequest>(
+                callContext,
+                link.FollowerCellId,
+                std::move(record),
+                TDuration::Seconds(30)));
+        return;
+    }
+
+    NCloud::Send(
+        ctx,
+        MakeVolumeProxyServiceId(),
+        std::make_unique<TEvService::TEvUpdateLinkOnFollowerRequest>(
+            MakeIntrusive<TCallContext>(),
+            std::move(record)));
+}
+
+////////////////////////////////////////////////////////////////////////////////
 
 TPropagateLinkToFollowerActor::TPropagateLinkToFollowerActor(
         TString logPrefix,
@@ -44,40 +82,29 @@ void TPropagateLinkToFollowerActor::PersistOnFollower(
         Link.Describe().c_str(),
         TryCount);
 
-    auto request =
-        std::make_unique<TEvService::TEvUpdateLinkOnFollowerRequest>();
-    request->Record.MutableHeaders()->SetExactDiskIdMatch(true);
-    request->Record.SetLinkUUID(Link.LinkUUID);
-    request->Record.SetDiskId(Link.FollowerDiskId);
-    request->Record.SetFollowerCellId(Link.FollowerCellId);
-    request->Record.SetLeaderDiskId(Link.LeaderDiskId);
-    request->Record.SetLeaderCellId(Link.LeaderCellId);
-
+    auto action = NProto::LINK_ACTION_UNSPECIFIED;
     switch (Reason) {
-        case EReason::Creation: {
-            request->Record.SetAction(NProto::ELinkAction::LINK_ACTION_CREATE);
+        case EReason::Creation:
+            action = NProto::LINK_ACTION_CREATE;
             break;
-        }
-        case EReason::Destruction: {
-            request->Record.SetAction(NProto::ELinkAction::LINK_ACTION_DESTROY);
+        case EReason::Destruction:
+            action = NProto::LINK_ACTION_DESTROY;
             break;
-        }
-        case EReason::DataTransferred: {
-            request->Record.SetAction(
-                NProto::ELinkAction::LINK_ACTION_COMPLETED);
+        case EReason::DataTransferred:
+            action = NProto::LINK_ACTION_COMPLETED;
             break;
-        }
     }
 
-    NCloud::Send(ctx, MakeVolumeProxyServiceId(), std::move(request));
+    SendUpdateLinkOnFollower(ctx, RequestInfo->CallContext, Link, action);
 
     ctx.Schedule(
         DelayProvider.GetDelayAndIncrease(),
         new NActors::TEvents::TEvWakeup());
 }
 
+template <typename TEventPtr>
 void TPropagateLinkToFollowerActor::HandlePersistedOnFollower(
-    const TEvService::TEvUpdateLinkOnFollowerResponse::TPtr& ev,
+    const TEventPtr& ev,
     const NActors::TActorContext& ctx)
 {
     auto* message = ev->Get();
@@ -99,7 +126,7 @@ void TPropagateLinkToFollowerActor::HandlePersistedOnFollower(
         return;
     }
 
-    ReplyAndDie(ctx, message->GetError());
+    ReplyAndDie(ctx, error);
 }
 
 void TPropagateLinkToFollowerActor::HandleWakeup(
@@ -162,6 +189,10 @@ STFUNC(TPropagateLinkToFollowerActor::StateWork)
     switch (ev->GetTypeRewrite()) {
         HFunc(
             TEvService::TEvUpdateLinkOnFollowerResponse,
+            HandlePersistedOnFollower);
+
+        HFunc(
+            TEvCellProxy::TEvUpdateLinkOnFollowerResponse,
             HandlePersistedOnFollower);
 
         HFunc(NActors::TEvents::TEvWakeup, HandleWakeup);
