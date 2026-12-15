@@ -2,6 +2,7 @@
 
 #include "public.h"
 
+#include <cloud/blockstore/libs/cells/iface/forward_service.h>
 #include <cloud/blockstore/libs/cells/iface/public.h>
 #include <cloud/blockstore/libs/client/public.h>
 #include <cloud/blockstore/libs/common/public.h>
@@ -183,12 +184,13 @@ protected:
 
     void InitLWTrace(const TString& serviceNameForExporter);
 
-    virtual void SetupCellManager() = 0;
+    virtual void SetupCellManager(IBlockStorePtr cellDataService) = 0;
     virtual void SetupCellProxy() = 0;
     virtual void SetupCellMonitoringActor() = 0;
     virtual IBlockStorePtr WrapServiceForInterCellForward(
         IBlockStorePtr authorized,
-        IBlockStorePtr trusted) = 0;
+        IBlockStorePtr trusted,
+        NCells::ECellIngress ingress) = 0;
 
     void InitProfileLog();
 

@@ -52,12 +52,13 @@ protected:
 
     void InitRdmaRequestServer() override;
 
-    void SetupCellManager() override;
+    void SetupCellManager(IBlockStorePtr cellDataService) override;
     void SetupCellProxy() override;
     void SetupCellMonitoringActor() override;
     IBlockStorePtr WrapServiceForInterCellForward(
         IBlockStorePtr authorized,
-        IBlockStorePtr trusted) override;
+        IBlockStorePtr trusted,
+        NCells::ECellIngress ingress) override;
 };
 
 }   // namespace NCloud::NBlockStore::NServer

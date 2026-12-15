@@ -1239,7 +1239,7 @@ void TBootstrapYdb::InitRdmaRequestServer()
         std::move(rdmaConfig));
 }
 
-void TBootstrapYdb::SetupCellManager()
+void TBootstrapYdb::SetupCellManager(IBlockStorePtr cellDataService)
 {
     const auto& cellsConfig = BootstrapConfig->CellsConfig;
     if (!cellsConfig->GetCellsEnabled()) {
@@ -1258,7 +1258,7 @@ void TBootstrapYdb::SetupCellManager()
         IcV2AddressResolver = resolver;
         auto [service, error] = NIcV2::CreateService(
             cellsConfig,
-            Service,
+            std::move(cellDataService),
             std::move(resolver),
             Timer,
             Scheduler,
@@ -1345,12 +1345,14 @@ void TBootstrapYdb::SetupCellMonitoringActor()
 
 IBlockStorePtr TBootstrapYdb::WrapServiceForInterCellForward(
     IBlockStorePtr authorized,
-    IBlockStorePtr trusted)
+    IBlockStorePtr trusted,
+    NCells::ECellIngress ingress)
 {
     auto service = NCells::CreateCellForwardService(
         std::move(authorized),
         std::move(trusted),
-        Logging);
+        Logging,
+        ingress);
 
     STORAGE_INFO("CellForwardService initialized");
 

@@ -1,5 +1,6 @@
 #include "service_actor.h"
 
+#include <cloud/blockstore/libs/common/constants.h>
 #include <cloud/blockstore/libs/service/request_helpers.h>
 #include <cloud/blockstore/libs/storage/api/undelivered.h>
 #include <cloud/blockstore/libs/storage/api/volume_proxy.h>
@@ -57,6 +58,57 @@ bool ConvertToRemoteRequestAndForward<TEvService::TWriteBlocksLocalMethod>(
         volume.VolumeInfo->GetBlockSize(),
         volume.VolumeClientActor));
     return true;
+}
+
+// Only the receiving cell service can mark a write for sessionless delivery.
+// Volume still checks the link when the request reaches the tablet.
+template <typename TMethod>
+NProto::TError ForwardCellCopyWrite(
+    const TActorContext& ctx,
+    const typename TMethod::TRequest::TPtr& ev,
+    const TString& localCellId)
+{
+    if constexpr (!IsWriteMethod<TMethod>) {
+        return MakeError(E_ARGUMENT, "Copy context is valid only for writes");
+    }
+
+    const auto* msg = ev->Get();
+    const auto& headers = msg->Record.GetHeaders();
+    if (!IsCellCopyWrite(msg->CallContext, headers)) {
+        return MakeError(
+            E_UNAUTHORIZED,
+            "Expected an internal cell copy write");
+    }
+    if (!headers.GetExactDiskIdMatch()) {
+        return MakeError(E_ARGUMENT, "Cell copy requires an exact disk ID");
+    }
+    if (headers.GetClientId() != CopyVolumeClientId) {
+        return MakeError(E_ARGUMENT, "Cell copy requires the copy client ID");
+    }
+
+    const auto& diskId = GetDiskId(*msg);
+    if (!diskId || !headers.GetCellId() || headers.GetCellId() != localCellId) {
+        return MakeError(
+            E_ARGUMENT,
+            TStringBuilder()
+                << "Invalid copy destination " << headers.GetCellId() << "/"
+                << diskId << " in cell " << localCellId);
+    }
+
+    if constexpr (std::is_same_v<TMethod, TEvService::TWriteBlocksLocalMethod>)
+    {
+        // A tablet pipe cannot carry local SG buffers. Use the same
+        // conversion actor as a remote write from a mounted client.
+        NCloud::Register(
+            ctx,
+            CreateWriteBlocksRemoteActor(
+                ev,
+                msg->Record.GetBlockSize(),
+                MakeVolumeProxyServiceId()));
+    } else {
+        ctx.Send(ev->Forward(MakeVolumeProxyServiceId()));
+    }
+    return {};
 }
 
 NProto::TError ValidateUpdateLinkOnFollowerRequest(
@@ -120,6 +172,14 @@ void TServiceActor::ForwardRequest(
 
         NCloud::Reply(ctx, *ev, std::move(response));
     };
+
+    if (msg->Record.GetHeaders().GetCopyLinkUUID()) {
+        auto error = ForwardCellCopyWrite<TMethod>(ctx, ev, CellId);
+        if (HasError(error)) {
+            replyError(ctx, ev, error.GetCode(), error.GetMessage());
+        }
+        return;
+    }
 
     if constexpr (!RequiresMount<TMethod>) {
         auto volume = State.GetVolume(diskId);
