@@ -238,7 +238,7 @@ func (t *createImageFromDiskTask) Cancel(
 		return err
 	}
 
-	checkpointID, err := common.CancelCheckpointCreation(
+	checkpointIDs, err := common.CancelCheckpointCreation(
 		ctx,
 		t.scheduler,
 		t.nbsFactory,
@@ -251,7 +251,7 @@ func (t *createImageFromDiskTask) Cancel(
 		return err
 	}
 
-	if checkpointID != "" {
+	for _, checkpointID := range checkpointIDs {
 		deleter, err := t.nbsFactory.GetDeleter(ctx, disk.ZoneId)
 		if err != nil {
 			return err

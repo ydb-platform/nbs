@@ -27,6 +27,7 @@ import (
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/performance"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/util"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
+	zones_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/auth"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/snapshot"
 	"github.com/ydb-platform/nbs/cloud/tasks"
@@ -219,10 +220,18 @@ func run(
 		return err
 	}
 
+	// Tasks of both controlplane and dataplane defer deletions in temporarily
+	// unavailable zones.
+	deletionQueue := zones_storage.NewDeletionQueue(
+		config.GetDisabledZonesConfig(),
+		db,
+	)
+
 	nbsFactory, err := nbs.NewFactoryWithCreds(
 		ctx,
 		nbsConfig,
 		zonePolicy,
+		deletionQueue,
 		creds,
 		nbsClientMetricsRegistry,
 		nbsSessionMetricsRegistry,
@@ -461,6 +470,7 @@ func run(
 				ctx,
 				config.GetNfsConfig(),
 				zonePolicy,
+				deletionQueue,
 				creds,
 				nfsDataplaneClientMetricsRegistry,
 				nfsSessionMetricsRegistry,
@@ -511,6 +521,7 @@ func run(
 			ctx,
 			config,
 			zonePolicy,
+			deletionQueue,
 			mon,
 			creds,
 			newAuthorizer,

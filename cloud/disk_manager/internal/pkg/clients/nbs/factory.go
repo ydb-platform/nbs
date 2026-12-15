@@ -24,6 +24,7 @@ import (
 type factory struct {
 	config                 *nbs_config.ClientConfig
 	zonePolicy             *zones.Policy
+	deletionQueue          zones.DeletionQueue
 	credentials            auth.Credentials
 	tlsProvider            TlsConfigProvider
 	sessionMetricsRegistry metrics.Registry
@@ -227,8 +228,9 @@ func (f *factory) getClient(
 	zoneID string,
 ) (*client, error) {
 
-	if f.zonePolicy.IsDisabled(zoneID) {
-		return nil, zones.NewZoneError(zoneID, zones.Disabled)
+	state := f.zonePolicy.State(zoneID)
+	if state != zones.Available {
+		return nil, zones.NewZoneError(zoneID, state)
 	}
 
 	client, ok := f.clients[zoneID]
@@ -248,7 +250,7 @@ func (f *factory) GetZones() []string {
 }
 
 func (f *factory) HasClient(zoneID string) bool {
-	if f.zonePolicy.IsDisabled(zoneID) {
+	if !f.zonePolicy.IsAvailable(zoneID) {
 		return false
 	}
 
@@ -269,8 +271,14 @@ func (f *factory) GetDeleter(
 	zoneID string,
 ) (Deleter, error) {
 
-	if f.zonePolicy.IsDisabled(zoneID) {
+	switch f.zonePolicy.State(zoneID) {
+	case zones.Disabled:
 		return &disabledZoneDeleter{zoneID: zoneID}, nil
+	case zones.Unavailable:
+		return &unavailableZoneDeleter{
+			zoneID: zoneID,
+			queue:  f.deletionQueue,
+		}, nil
 	}
 
 	client, err := f.getClient(ctx, zoneID)
@@ -288,7 +296,7 @@ func (f *factory) GetClientFromDefaultZone(
 	var zoneID string
 
 	for id := range f.config.GetZones() {
-		if f.zonePolicy.IsDisabled(id) {
+		if !f.zonePolicy.IsAvailable(id) {
 			continue
 		}
 
@@ -306,8 +314,9 @@ func (f *factory) GetMultiZoneClient(
 ) (MultiZoneClient, error) {
 
 	for _, zoneID := range []string{srcZoneID, dstZoneID} {
-		if f.zonePolicy.IsDisabled(zoneID) {
-			return nil, zones.NewZoneError(zoneID, zones.Disabled)
+		state := f.zonePolicy.State(zoneID)
+		if state != zones.Available {
+			return nil, zones.NewZoneError(zoneID, state)
 		}
 	}
 
@@ -339,6 +348,7 @@ func newFactoryWithCreds(
 	ctx context.Context,
 	config *nbs_config.ClientConfig,
 	zonePolicy *zones.Policy,
+	deletionQueue zones.DeletionQueue,
 	creds auth.Credentials,
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
@@ -352,6 +362,7 @@ func newFactoryWithCreds(
 	f := &factory{
 		config:                 config,
 		zonePolicy:             zonePolicy,
+		deletionQueue:          deletionQueue,
 		credentials:            creds,
 		tlsProvider:            tlsProvider,
 		sessionMetricsRegistry: sessionMetricsRegistry,
@@ -369,6 +380,7 @@ func NewFactoryWithCreds(
 	ctx context.Context,
 	config *nbs_config.ClientConfig,
 	zonePolicy *zones.Policy,
+	deletionQueue zones.DeletionQueue,
 	creds auth.Credentials,
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
@@ -379,6 +391,7 @@ func NewFactoryWithCreds(
 		ctx,
 		config,
 		zonePolicy,
+		deletionQueue,
 		creds,
 		clientMetricsRegistry,
 		sessionMetricsRegistry,
@@ -390,6 +403,7 @@ func NewFactory(
 	ctx context.Context,
 	config *nbs_config.ClientConfig,
 	zonePolicy *zones.Policy,
+	deletionQueue zones.DeletionQueue,
 	clientMetricsRegistry metrics.Registry,
 	sessionMetricsRegistry metrics.Registry,
 	tlsProvider TlsConfigProvider,
@@ -399,6 +413,7 @@ func NewFactory(
 		ctx,
 		config,
 		zonePolicy,
+		deletionQueue,
 		nil,
 		clientMetricsRegistry,
 		sessionMetricsRegistry,

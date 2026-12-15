@@ -29,6 +29,7 @@ import (
 	pools_storage "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/pools/storage"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/services/snapshots"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
+	zones_collector "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones/collector"
 	"github.com/ydb-platform/nbs/cloud/disk_manager/pkg/auth"
 	"github.com/ydb-platform/nbs/cloud/tasks"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
@@ -146,6 +147,7 @@ func registerControlplaneTasks(
 	ctx context.Context,
 	config *server_config.ServerConfig,
 	zonePolicy *zones.Policy,
+	deletionQueue zones.DeletionQueue,
 	mon *monitoring.Monitoring,
 	creds auth.Credentials,
 	db *persistence.YDBClient,
@@ -299,6 +301,23 @@ func registerControlplaneTasks(
 		return err
 	}
 
+	logging.Info(ctx, "Registering zones tasks")
+	err = zones_collector.RegisterForExecution(
+		ctx,
+		config.GetDisabledZonesConfig(),
+		zonePolicy,
+		deletionQueue,
+		taskRegistry,
+		taskScheduler,
+		nbsFactory,
+		nfsFactory,
+		resourceStorage,
+	)
+	if err != nil {
+		logging.Error(ctx, "Failed to register zones tasks: %v", err)
+		return err
+	}
+
 	if config.GetCellsConfig() != nil {
 		logging.Info(ctx, "Registering cells tasks")
 
@@ -323,6 +342,7 @@ func initControlplane(
 	ctx context.Context,
 	config *server_config.ServerConfig,
 	zonePolicy *zones.Policy,
+	deletionQueue zones.DeletionQueue,
 	mon *monitoring.Monitoring,
 	creds auth.Credentials,
 	newAuthorizer auth.NewAuthorizer,
@@ -354,6 +374,7 @@ func initControlplane(
 		ctx,
 		config.GetNfsConfig(),
 		zonePolicy,
+		deletionQueue,
 		creds,
 		nfsClientMetricsRegistry,
 		nfsSessionMetricsRegistry,
@@ -435,6 +456,7 @@ func initControlplane(
 		ctx,
 		config,
 		zonePolicy,
+		deletionQueue,
 		mon,
 		creds,
 		db,

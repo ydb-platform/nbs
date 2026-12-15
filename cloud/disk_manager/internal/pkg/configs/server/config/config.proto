@@ -62,6 +62,17 @@ message DisabledZonesConfig {
     // Zones that are permanently unavailable. For a zone with cells, list its
     // cells.
     repeated string Zones = 1;
+
+    // Cells that will come back together with their resources. Deletions in
+    // such a cell are queued and made after the cell is removed from this
+    // list. A cell listed in both lists is treated as disabled.
+    repeated string UnavailableZones = 2;
+
+    // Folder of the deletion queue table.
+    optional string StorageFolder = 3 [default = "zones"];
+    optional string CollectDeletionQueueTaskScheduleInterval = 4 [default = "1m"];
+    // Max entries handled by one run of the deletion queue collector.
+    optional uint64 CollectDeletionQueueLimit = 5 [default = 100];
 }
 
 ////////////////////////////////////////////////////////////////////////////////

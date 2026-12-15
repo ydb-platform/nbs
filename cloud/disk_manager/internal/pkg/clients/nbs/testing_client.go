@@ -36,6 +36,7 @@ func newFactory(
 		ctx,
 		client_config,
 		zones.NewPolicy(nil),
+		nil, // deletionQueue
 		nil, // creds
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),

@@ -3,6 +3,7 @@ package nfs
 import (
 	"context"
 
+	"github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg/zones"
 	"github.com/ydb-platform/nbs/cloud/tasks/logging"
 )
 
@@ -55,4 +56,34 @@ func (d *disabledZoneDeleter) Delete(
 		d.zoneID,
 	)
 	return nil
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+// Deleter of a temporarily unavailable zone. The filesystems of such a zone
+// come back together with it, so a deletion is saved to the deletion queue
+// and is made after that. Delete succeeds without calls to the zone, and the
+// task goes on with its metadata. A deletion never succeeds without being
+// saved.
+type unavailableZoneDeleter struct {
+	zoneID string
+	queue  zones.DeletionQueue
+}
+
+func (d *unavailableZoneDeleter) Close() error {
+	return nil
+}
+
+// Tasks never force a deletion, so force is not saved.
+func (d *unavailableZoneDeleter) Delete(
+	ctx context.Context,
+	filesystemID string,
+	force bool,
+) error {
+
+	return zones.DeferDeletion(ctx, d.queue, zones.DeletionEntry{
+		ZoneID: d.zoneID,
+		Kind:   zones.DeletionKindFilesystem,
+		ID:     filesystemID,
+	})
 }

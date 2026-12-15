@@ -421,6 +421,7 @@ func NewNfsTestingClient(
 		ctx,
 		newNfsClientConfig(),
 		zones.NewPolicy(nil),
+		nil, // deletionQueue
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider

@@ -29,6 +29,7 @@ func TestFactoryInDisabledZone(t *testing.T) {
 		zones.NewPolicy(&server_config.DisabledZonesConfig{
 			Zones: []string{"zone-b"},
 		}),
+		nil, // deletionQueue
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
@@ -50,4 +51,55 @@ func TestFactoryInDisabledZone(t *testing.T) {
 	_, err = factory.NewDeleter(ctx, "zone-x")
 	require.Error(t, err)
 	require.False(t, zones.IsZoneError(err))
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+type testDeletionQueue struct {
+	zones.DeletionQueue
+	entries []zones.DeletionEntry
+}
+
+func (q *testDeletionQueue) Put(
+	ctx context.Context,
+	entry zones.DeletionEntry,
+) error {
+
+	q.entries = append(q.entries, entry)
+	return nil
+}
+
+// The factory does not give a client of a temporarily unavailable zone. The
+// deleter of such a zone saves the deletion to the deletion queue and succeeds
+// without calls to the zone.
+func TestFactoryInUnavailableZone(t *testing.T) {
+	ctx := logging.SetLogger(
+		context.Background(),
+		logging.NewStderrLogger(logging.DebugLevel),
+	)
+	queue := &testDeletionQueue{}
+
+	factory := NewFactory(
+		ctx,
+		&nfs_config.ClientConfig{},
+		zones.NewPolicy(&server_config.DisabledZonesConfig{
+			UnavailableZones: []string{"zone-u"},
+		}),
+		queue,
+		metrics.NewEmptyRegistry(),
+		metrics.NewEmptyRegistry(),
+		nil, // tlsProvider
+	)
+
+	_, err := factory.NewClient(ctx, "zone-u")
+	require.True(t, zones.IsUnavailableError(err), "%v", err)
+
+	deleter, err := factory.NewDeleter(ctx, "zone-u")
+	require.NoError(t, err)
+	require.NoError(t, deleter.Delete(ctx, "filesystem", false /* force */))
+	require.NoError(t, deleter.Close())
+
+	require.Equal(t, []zones.DeletionEntry{
+		{ZoneID: "zone-u", Kind: zones.DeletionKindFilesystem, ID: "filesystem"},
+	}, queue.entries)
 }

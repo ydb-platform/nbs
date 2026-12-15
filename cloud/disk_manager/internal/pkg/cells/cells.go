@@ -350,8 +350,15 @@ func (s *cellSelector) getAvailableCells(
 	}
 
 	if len(available) == 0 {
-		// All cells of the zone are disabled.
-		return nil, zones.NewZoneError(zoneID, zones.Disabled)
+		// The zone is disabled only if all of its cells are.
+		state := zones.Disabled
+		for _, cellID := range cells {
+			if s.zonePolicy.State(cellID) == zones.Unavailable {
+				state = zones.Unavailable
+			}
+		}
+
+		return nil, zones.NewZoneError(zoneID, state)
 	}
 
 	return available, nil

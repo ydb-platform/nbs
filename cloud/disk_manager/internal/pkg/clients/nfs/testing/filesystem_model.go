@@ -57,6 +57,7 @@ func NewFactory(ctx context.Context) nfs.Factory {
 			DurableClientTimeout: &clientTimeout,
 		},
 		zones.NewPolicy(nil),
+		nil, // deletionQueue
 		metrics.NewEmptyRegistry(),
 		metrics.NewEmptyRegistry(),
 		nil, // tlsProvider
