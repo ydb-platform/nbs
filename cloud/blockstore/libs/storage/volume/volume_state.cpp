@@ -1253,6 +1253,29 @@ const TLeaderDisks& TVolumeState::GetAllLeaders() const
     return LeaderDisks;
 }
 
+bool TVolumeState::IsFollowingRemoteLink(
+    const TString& linkUUID,
+    const TString& followerCellId) const
+{
+    // Match() also allows legacy address-only lookups. A remote write needs
+    // both the UUID and the target address of a live cross-cell link.
+    if (!linkUUID || !followerCellId) {
+        return false;
+    }
+    return AnyOf(
+        LeaderDisks,
+        [&](const TLeaderDiskInfo& leader)
+        {
+            const auto& link = leader.Link;
+            return leader.State == TLeaderDiskInfo::EState::Following &&
+                   link.IsCrossCell() && link.LeaderCellId &&
+                   link.LinkUUID == linkUUID &&
+                   link.FollowerDiskId == GetDiskId() &&
+                   link.FollowerCellId == followerCellId &&
+                   !IsLeaderLinkBeingRemoved(link);
+        });
+}
+
 TString TVolumeState::GetPrincipalDiskId() const
 {
     return PrincipalDiskId;

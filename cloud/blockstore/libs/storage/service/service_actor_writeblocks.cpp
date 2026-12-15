@@ -12,6 +12,8 @@
 
 #include <contrib/ydb/library/actors/core/actor_bootstrapped.h>
 
+#include <util/string/builder.h>
+
 namespace NCloud::NBlockStore::NStorage {
 
 using namespace NActors;
@@ -53,9 +55,9 @@ private:
         const auto& clientId = GetClientId(*msg);
         const auto& diskId = GetDiskId(*msg);
 
-        auto request = CreateRemoteRequest();
-        if (!request) {
-            ReplyAndDie(ctx, MakeError(E_REJECTED, "failed to create remote request"));
+        auto [request, error] = CreateRemoteRequest();
+        if (HasError(error)) {
+            ReplyAndDie(ctx, error);
             return;
         }
 
@@ -77,26 +79,57 @@ private:
         ctx.Send(event.release());
     }
 
-    std::unique_ptr<TEvService::TEvWriteBlocksRequest> CreateRemoteRequest()
+    TResultOrError<std::unique_ptr<TEvService::TEvWriteBlocksRequest>>
+    CreateRemoteRequest()
     {
         const auto* msg = Request->Get();
-
+        const auto& local = msg->Record;
+        const bool isCellCopy = !local.GetHeaders().GetCopyLinkUUID().empty();
         auto request = std::make_unique<TEvService::TEvWriteBlocksRequest>(
-            msg->CallContext,
-            msg->Record);
+            msg->CallContext);
+        auto allocateBuffers = [&]
+        {
+            return ResizeIOVector(
+                *request->Record.MutableBlocks(),
+                local.BlocksCount,
+                BlockSize);
+        };
 
-        auto dst = ResizeIOVector(
-            *request->Record.MutableBlocks(),
-            msg->Record.BlocksCount,
-            BlockSize);
-
-        if (auto guard = msg->Record.Sglist.Acquire()) {
-            size_t bytesWritten = SgListCopy(guard.Get(), dst);
-            Y_ABORT_UNLESS(bytesWritten == msg->Record.BlocksCount * BlockSize);
-            return request;
+        // Preserve the short SG guard lifetime for ordinary mounted writes.
+        TSgList dst;
+        if (!isCellCopy) {
+            request->Record = local;
+            dst = allocateBuffers();
+        }
+        auto guard = local.Sglist.Acquire();
+        if (!guard) {
+            if (isCellCopy) {
+                return MakeError(E_CANCELLED, "Cell copy buffer is closed");
+            }
+            return MakeError(E_REJECTED, "failed to create remote request");
         }
 
-        return nullptr;
+        // Without a mount the size comes from the sender. Validate the same
+        // buffers we are about to serialize before allocating the destination.
+        const ui64 bytes = local.BlocksCount * BlockSize;
+        if (isCellCopy) {
+            const auto bufferSize = SgListGetSize(guard.Get());
+            if (!bytes || bytes > Max<ui32>() || bytes != bufferSize) {
+                return MakeError(
+                    E_ARGUMENT,
+                    TStringBuilder()
+                        << "Invalid copy buffer for disk "
+                        << local.GetDiskId().Quote() << ": " << bufferSize
+                        << " bytes for " << local.BlocksCount << " blocks of "
+                        << BlockSize << " bytes");
+            }
+            NProto::CopyWriteRequestMetadata(local, request->Record);
+            dst = allocateBuffers();
+        }
+
+        const size_t bytesWritten = SgListCopy(guard.Get(), dst);
+        Y_ABORT_UNLESS(bytesWritten == bytes);
+        return request;
     }
 
     void ReplyAndDie(const TActorContext& ctx, const NProto::TError& error)

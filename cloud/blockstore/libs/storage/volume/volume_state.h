@@ -905,6 +905,9 @@ public:
     void AddOrUpdateLeader(TLeaderDiskInfo leader);
     void RemoveLeader(const TLeaderFollowerLink& link);
     const TLeaderDisks& GetAllLeaders() const;
+    bool IsFollowingRemoteLink(
+        const TString& linkUUID,
+        const TString& followerCellId) const;
     TString GetPrincipalDiskId() const;
     ELeadershipStatus GetLeadershipStatus() const;
 

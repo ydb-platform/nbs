@@ -175,6 +175,16 @@ TString GetDiskId(const T& request)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Distinguish peer link actions from ordinary client actions.
+bool IsCellLinkAction(const NProto::TExecuteActionRequest& request);
+
+inline bool IsCellCopyWrite(
+    const TCallContextPtr& callContext,
+    const NProto::THeaders& headers)
+{
+    return callContext && callContext->IsCellCopy && headers.GetCopyLinkUUID();
+}
+
 template <typename T>
 TString GetClientId(const T& request)
 {

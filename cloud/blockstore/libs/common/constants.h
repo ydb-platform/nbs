@@ -1,7 +1,7 @@
 #pragma once
 
-#include <util/generic/fwd.h>
 #include <util/generic/size_literals.h>
+#include <util/generic/strbuf.h>
 
 namespace NCloud::NBlockStore {
 
@@ -26,6 +26,9 @@ constexpr TStringBuf IntermediateWriteBufferTagName =
 // If the tag is set, it means that this disk is being copied and the name of
 // the disk from where the copy is being made should be taken from the tag.
 constexpr TStringBuf SourceDiskIdTagName = "source-disk-id";
+
+// Client ID used by the volume copier when writing to its follower.
+constexpr TStringBuf CopyVolumeClientId = "copy-volume-client";
 
 constexpr TStringBuf UseFastPathTagName = "use-fastpath";
 

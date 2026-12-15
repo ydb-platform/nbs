@@ -1,5 +1,6 @@
 #include "service_ut.h"
 
+#include <cloud/blockstore/libs/common/constants.h>
 #include <cloud/blockstore/libs/storage/api/cell_proxy.h>
 #include <cloud/blockstore/libs/storage/api/ss_proxy.h>
 #include <cloud/blockstore/libs/storage/api/volume.h>
@@ -2509,6 +2510,246 @@ Y_UNIT_TEST_SUITE(TServiceLinkVolumeTest)
             response->GetErrorReason());
         UNIT_ASSERT_VALUES_UNEQUAL(E_TIMEOUT, response->GetStatus());
         f.A.DescribeVolume(f.Link.GetLeaderDiskId());
+    }
+
+    ////////////////////////////////////////////////////////////////////////////
+    // Copy requests arrive without a user mount. Only the target is needed.
+
+    struct TCopyWriteFixture
+    {
+        const NProto::TGetLinkStatusRequest Link =
+            MakeCrossCellStatusRequest("leader", "follower");
+        const TString UUID = "link-uuid";
+        TTestEnv Env{1, 1, 4};
+        TServiceClient Service{
+            Env.GetRuntime(),
+            SetupTestEnvWithCellId(Env, Link.GetFollowerCellId())};
+
+        TCopyWriteFixture()
+        {
+            Service.CreateVolume(Link.GetFollowerDiskId(), DefaultBlocksCount);
+            Service.WaitForVolume(Link.GetFollowerDiskId());
+        }
+
+        // Exercise the same typed update that arrives from the source cell.
+        void Update(NProto::ELinkAction action)
+        {
+            Service.UpdateLinkOnFollower(
+                MakeFollowerUpdate(Link, UUID, action));
+        }
+
+        void MarkCopy(auto& request) const
+        {
+            auto* headers = request.Record.MutableHeaders();
+            headers->SetClientId(TString(CopyVolumeClientId));
+            headers->SetCellId(Link.GetFollowerCellId());
+            headers->SetExactDiskIdMatch(true);
+            headers->SetCopyLinkUUID(UUID);
+            request.CallContext->IsCellCopy = true;
+        }
+
+        auto MakeWrite()
+        {
+            auto request = Service.CreateWriteBlocksRequest(
+                Link.GetFollowerDiskId(),
+                TBlockRange64::WithLength(0, 2),
+                {},
+                'a');
+            MarkCopy(*request);
+            return request;
+        }
+
+        auto MakeLocalWrite(const TString& data)
+        {
+            auto request =
+                std::make_unique<TEvService::TEvWriteBlocksLocalRequest>();
+            request->Record.SetDiskId(Link.GetFollowerDiskId());
+            request->Record.SetStartIndex(1);
+            request->Record.SetBlockSize(DefaultBlockSize);
+            request->Record.BlocksCount = data.size() / DefaultBlockSize;
+            request->Record.Sglist =
+                TGuardedSgList({TBlockDataRef(data.data(), data.size())});
+            MarkCopy(*request);
+            return request;
+        }
+
+        template <typename TMethod>
+        void Send(
+            std::unique_ptr<typename TMethod::TRequest> request,
+            ui32 expected)
+        {
+            Service.SendRequest(MakeStorageServiceId(), std::move(request));
+            const auto response =
+                Service.RecvResponse<typename TMethod::TResponse>();
+            UNIT_ASSERT_VALUES_EQUAL_C(
+                expected,
+                response->GetStatus(),
+                response->GetErrorReason());
+        }
+    };
+
+    Y_UNIT_TEST(ShouldValidateCopyDestinationBeforeForwarding)
+    {
+        TCopyWriteFixture f;
+        f.Update(NProto::LINK_ACTION_CREATE);
+        using TWrite = TEvService::TWriteBlocksMethod;
+
+        // A wire UUID cannot substitute for the local receiver marker.
+        auto untrusted = f.MakeWrite();
+        untrusted->CallContext->IsCellCopy = false;
+        f.Send<TWrite>(std::move(untrusted), E_UNAUTHORIZED);
+
+        // A marked request must identify the exact target and reserved client.
+        auto unnamed = f.MakeWrite();
+        unnamed->Record.ClearDiskId();
+        f.Send<TWrite>(std::move(unnamed), E_ARGUMENT);
+
+        auto misrouted = f.MakeWrite();
+        misrouted->Record.MutableHeaders()->SetCellId("cell-c");
+        f.Send<TWrite>(std::move(misrouted), E_ARGUMENT);
+
+        auto inexact = f.MakeWrite();
+        inexact->Record.MutableHeaders()->SetExactDiskIdMatch(false);
+        f.Send<TWrite>(std::move(inexact), E_ARGUMENT);
+
+        auto ordinary = f.MakeWrite();
+        ordinary->Record.MutableHeaders()->SetClientId("ordinary-client");
+        f.Send<TWrite>(std::move(ordinary), E_ARGUMENT);
+    }
+
+    Y_UNIT_TEST(ShouldRejectRemoteWritesForALocalLink)
+    {
+        TCopyWriteFixture f;
+        auto local = f.Link;
+        local.SetLeaderCellId(local.GetFollowerCellId());
+        UpdateFollower(f.Service, local, NProto::LINK_ACTION_CREATE);
+
+        // Even a matching UUID does not turn a local link into a remote one.
+        f.Send<TEvService::TWriteBlocksMethod>(
+            f.MakeWrite(),
+            E_PRECONDITION_FAILED);
+    }
+
+    Y_UNIT_TEST(ShouldValidateCopyBlocksWithoutMountGeometry)
+    {
+        TCopyWriteFixture f;
+        f.Update(NProto::LINK_ACTION_CREATE);
+        using TWrite = TEvService::TWriteBlocksMethod;
+
+        // Correctly sized buffers cannot override a wrong declared block size.
+        auto wrongSize = f.MakeWrite();
+        wrongSize->Record.SetBlockSize(2 * DefaultBlockSize);
+        f.Send<TWrite>(std::move(wrongSize), E_ARGUMENT);
+
+        // Two blocks packed into one buffer violate the wire format.
+        auto packed = f.MakeWrite();
+        *packed->Record.MutableBlocks()->MutableBuffers(1) =
+            TString(2 * DefaultBlockSize, 'a');
+        f.Send<TWrite>(std::move(packed), E_ARGUMENT);
+
+        // The total byte count is aligned but neither buffer is a whole block.
+        auto unaligned = f.MakeWrite();
+        auto* blocks = unaligned->Record.MutableBlocks();
+        blocks->MutableBuffers(0)->pop_back();
+        blocks->MutableBuffers(1)->push_back('a');
+        f.Send<TWrite>(std::move(unaligned), E_ARGUMENT);
+
+        auto empty = f.MakeWrite();
+        empty->Record.ClearBlocks();
+        f.Send<TWrite>(std::move(empty), E_ARGUMENT);
+
+        // The common range check still enforces the end of the follower.
+        auto outside = f.MakeWrite();
+        outside->Record.SetStartIndex(DefaultBlocksCount - 1);
+        f.Send<TWrite>(std::move(outside), E_ARGUMENT);
+
+        auto zero = f.Service.CreateZeroBlocksRequest(
+            f.Link.GetFollowerDiskId(),
+            0,
+            {});
+        f.MarkCopy(*zero);
+        zero->Record.SetBlocksCount(0);
+        f.Send<TEvService::TZeroBlocksMethod>(std::move(zero), E_ARGUMENT);
+    }
+
+    Y_UNIT_TEST(ShouldRejectInvalidLocalCopyBuffers)
+    {
+        TCopyWriteFixture f;
+        f.Update(NProto::LINK_ACTION_CREATE);
+        using TLocal = TEvService::TWriteBlocksLocalMethod;
+        const TString block(DefaultBlockSize, 'b');
+
+        // Reject inconsistent geometry before the conversion actor copies data.
+        auto shortBuffer = f.MakeLocalWrite(block);
+        shortBuffer->Record.BlocksCount = 2;
+        f.Send<TLocal>(std::move(shortBuffer), E_ARGUMENT);
+
+        // A cancelled request no longer owns readable memory.
+        auto closed = f.MakeLocalWrite(block);
+        closed->Record.Sglist.Close();
+        f.Send<TLocal>(std::move(closed), E_CANCELLED);
+    }
+
+    Y_UNIT_TEST(ShouldAcceptCopyWritesOnlyForTheActiveFollowerLink)
+    {
+        TCopyWriteFixture f;
+        const auto& target = f.Link.GetFollowerDiskId();
+        f.Update(NProto::LINK_ACTION_CREATE);
+
+        // Write both blocks and zero the first one without a session.
+        f.Send<TEvService::TWriteBlocksMethod>(f.MakeWrite(), S_OK);
+        auto zero = f.Service.CreateZeroBlocksRequest(target, 0, {});
+        f.MarkCopy(*zero);
+        f.Send<TEvService::TZeroBlocksMethod>(std::move(zero), S_OK);
+
+        // Observe the serialized write before it enters VolumeProxy.
+        ui32 bufferCount = 0;
+        auto observer =
+            f.Env.GetRuntime().AddObserver<TEvService::TEvWriteBlocksRequest>(
+                [&](auto& ev)
+                {
+                    if (ev->Recipient == MakeVolumeProxyServiceId() &&
+                        ev->Get()->Record.GetHeaders().GetCopyLinkUUID() ==
+                            f.UUID)
+                    {
+                        bufferCount =
+                            ev->Get()->Record.GetBlocks().BuffersSize();
+                    }
+                });
+
+        // One local SG segment must become two distinct target blocks.
+        const TString first(DefaultBlockSize, 'b');
+        const TString second(DefaultBlockSize, 'c');
+        const TString localData = first + second;
+        using TLocal = TEvService::TWriteBlocksLocalMethod;
+        f.Send<TLocal>(f.MakeLocalWrite(localData), S_OK);
+        UNIT_ASSERT_VALUES_EQUAL(2, bufferCount);
+
+        // Neither another link nor the old writer after promotion may mutate B.
+        auto stale = f.Service.CreateZeroBlocksRequest(target, 1, {});
+        f.MarkCopy(*stale);
+        stale->Record.MutableHeaders()->SetCopyLinkUUID("stale-link");
+        f.Send<TEvService::TZeroBlocksMethod>(
+            std::move(stale),
+            E_PRECONDITION_FAILED);
+        f.Update(NProto::LINK_ACTION_COMPLETED);
+        const auto mount = f.Service.MountVolume(target);
+        f.Send<TEvService::TWriteBlocksMethod>(
+            f.MakeWrite(),
+            E_PRECONDITION_FAILED);
+
+        // A normal client must see the zero and both locally written blocks.
+        const auto& sessionId = mount->Record.GetSessionId();
+        auto read = [&](ui32 blockIndex)
+        {
+            auto response = f.Service.ReadBlocks(target, blockIndex, sessionId);
+            return response->Record.GetBlocks().GetBuffers(0);
+        };
+        const auto zeroed = read(0);
+        UNIT_ASSERT(
+            zeroed.empty() || zeroed == TString(DefaultBlockSize, '\0'));
+        UNIT_ASSERT_VALUES_EQUAL(first, read(1));
+        UNIT_ASSERT_VALUES_EQUAL(second, read(2));
     }
 }
 

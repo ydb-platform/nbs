@@ -1,6 +1,7 @@
 #include "overlapping_requests_guard_service.h"
 
 #include "overlapping_requests_guard.h"
+#include "request_helpers.h"
 #include "service.h"
 #include "service_method.h"
 
@@ -140,6 +141,15 @@ private:
         TCallContextPtr callContext,
         std::shared_ptr<TRequest> request)
     {
+        // The copier orders its writes. Coalescing by range here could ACK
+        // a request before the follower has checked that request's link UUID.
+        if (IsCellCopyWrite(callContext, request->GetHeaders())) {
+            return TBlockStoreAdapter::Execute(
+                Service.get(),
+                std::move(callContext),
+                std::move(request));
+        }
+
         const auto& diskId = request->GetDiskId();
 
         TOverlappingRequestsServicesRegistryPtr servicesRegistry =
