@@ -56,7 +56,7 @@ func (t *transferFromDiskToDiskTask) Run(
 		return err
 	}
 
-	maxSizeBytes, err := t.maxSizeBytes(ctx)
+	dstDiskSize, err := t.dstDiskSize(ctx)
 	if err != nil {
 		return err
 	}
@@ -74,7 +74,14 @@ func (t *transferFromDiskToDiskTask) Run(
 		false, // duplicateChunkIndices
 		false, // ignoreBaseDisk
 		false, // dontReadFromCheckpoint
-		maxSizeBytes,
+		// The transfer never needs more than DstDisk can hold. SrcDisk may be
+		// much larger than DstDisk (e.g. an image sized base disk created
+		// from a default sized one, the image fits into both): without the
+		// bound the transfer would scan the unused tail of SrcDisk (up to
+		// 4 TiB, chunk by chunk) to estimate the amount of data to transfer,
+		// and it does that from scratch on every restart, which may take
+		// longer than the interval between restarts.
+		dstDiskSize, // maxSizeBytes
 		false, // useLowPriorityBlobStorageReads
 	)
 	if err != nil {
@@ -139,26 +146,9 @@ func (t *transferFromDiskToDiskTask) Run(
 	return nil
 }
 
-// Returns the number of bytes of SrcDisk to transfer.
-//
-// The transfer never needs more than DstDisk can hold, so a request without
-// MaxSizeBytes is bounded by the size of DstDisk. SrcDisk may be much larger
-// than DstDisk (e.g. an image sized base disk created from a default sized
-// one, the image fits into both): without the bound the transfer would scan
-// the unused tail of SrcDisk (up to 4 TiB, chunk by chunk) to estimate the
-// amount of data to transfer, and it does that from scratch on every restart,
-// which may take longer than the interval between restarts.
-//
-// The bound is computed here and not passed in the request, because adding a
-// field to the request of an already existing parent task breaks that task
-// when it is executed by hosts of different versions.
-func (t *transferFromDiskToDiskTask) maxSizeBytes(
+func (t *transferFromDiskToDiskTask) dstDiskSize(
 	ctx context.Context,
 ) (uint64, error) {
-
-	if t.request.MaxSizeBytes != 0 {
-		return t.request.MaxSizeBytes, nil
-	}
 
 	client, err := t.nbsFactory.GetClient(ctx, t.request.DstDisk.ZoneId)
 	if err != nil {

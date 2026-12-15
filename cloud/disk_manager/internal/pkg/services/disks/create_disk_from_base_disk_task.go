@@ -392,13 +392,6 @@ func (t *createDiskFromBaseDiskTask) scheduleTransferFromProxyOverlayDisk(
 			SrcDiskCheckpointId: baseDiskCheckpointID,
 			MountSrcDiskLocally: true,
 			DstDisk:             disk,
-			// The proxy overlay disk has the size of the base disk (4 TiB
-			// by default), which may be much larger than the disk being
-			// created, the image fits into both. Without this bound the
-			// transfer would scan the unused tail of the proxy overlay disk
-			// (chunk by chunk) to estimate the amount of data to transfer,
-			// and it does that from scratch on every restart.
-			MaxSizeBytes: params.BlocksCount * uint64(params.BlockSize),
 		},
 	)
 }

@@ -156,7 +156,6 @@ func TestCreateDiskFromBaseDiskTask(t *testing.T) {
 				ZoneId: "zone",
 				DiskId: "disk",
 			},
-			MaxSizeBytes: uint64(1<<20) * 4096, // Size of the disk being created.
 		},
 	).Return("transfer", nil)
 	scheduler.On("WaitTask", ctx, execCtx, "transfer").Return(

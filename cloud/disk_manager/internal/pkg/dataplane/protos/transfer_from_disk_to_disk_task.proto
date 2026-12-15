@@ -9,6 +9,8 @@ option go_package = "github.com/ydb-platform/nbs/cloud/disk_manager/internal/pkg
 ////////////////////////////////////////////////////////////////////////////////
 
 message TransferFromDiskToDiskRequest {
+    reserved 8;
+
     types.Disk SrcDisk = 1;
     string SrcDiskCheckpointId = 2;
     types.Disk DstDisk = 3;
@@ -20,13 +22,6 @@ message TransferFromDiskToDiskRequest {
     // session, so it is meant for one-shot disks only (e.g. proxy overlay
     // disks), not for user disks.
     bool MountSrcDiskLocally = 7;
-    // Transfer the first MaxSizeBytes of SrcDisk only (rounded up to the
-    // transfer chunk size), zero means the size of DstDisk.
-    //
-    // An optimization that limits how much data is enumerated, and therefore
-    // the number of |GetChangedBlocks| calls, before the task persists its
-    // progress.
-    uint64 MaxSizeBytes = 8;
 }
 
 message TransferFromDiskToDiskTaskState {

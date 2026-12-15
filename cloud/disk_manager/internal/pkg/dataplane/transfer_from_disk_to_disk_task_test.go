@@ -14,9 +14,9 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// A request without MaxSizeBytes (e.g. the one from pools.CreateBaseDisk) is
-// bounded by the size of DstDisk: the source may be a default sized (4 TB)
-// base disk while an image sized base disk is being created from it.
+// The transfer is bounded by the size of DstDisk: SrcDisk may be a default
+// sized (4 TiB) base disk while an image sized base disk is being created
+// from it.
 func TestTransferFromDiskToDiskTaskBoundsTransferByDstDiskSize(t *testing.T) {
 	ctx := newContext()
 	nbsFactory := nbs_mocks.NewFactoryMock()
@@ -37,30 +37,8 @@ func TestTransferFromDiskToDiskTaskBoundsTransferByDstDiskSize(t *testing.T) {
 		BlocksCount: (32 << 30) / 4096,
 	}, nil).Once()
 
-	maxSizeBytes, err := task.maxSizeBytes(ctx)
+	dstDiskSize, err := task.dstDiskSize(ctx)
 	require.NoError(t, err)
-	require.Equal(t, uint64(32<<30), maxSizeBytes)
-	mock.AssertExpectationsForObjects(t, nbsFactory, nbsClient)
-}
-
-func TestTransferFromDiskToDiskTaskUsesMaxSizeBytesFromRequest(t *testing.T) {
-	ctx := newContext()
-	nbsFactory := nbs_mocks.NewFactoryMock()
-	nbsClient := nbs_mocks.NewClientMock()
-
-	task := &transferFromDiskToDiskTask{
-		nbsFactory: nbsFactory,
-		request: &protos.TransferFromDiskToDiskRequest{
-			SrcDisk:      &types.Disk{ZoneId: "zone", DiskId: "src"},
-			DstDisk:      &types.Disk{ZoneId: "other", DiskId: "dst"},
-			MaxSizeBytes: 93 << 30,
-		},
-		state: &protos.TransferFromDiskToDiskTaskState{},
-	}
-
-	maxSizeBytes, err := task.maxSizeBytes(ctx)
-	require.NoError(t, err)
-	require.Equal(t, uint64(93<<30), maxSizeBytes)
-	// DstDisk should not be described.
+	require.Equal(t, uint64(32<<30), dstDiskSize)
 	mock.AssertExpectationsForObjects(t, nbsFactory, nbsClient)
 }

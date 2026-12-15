@@ -19,15 +19,9 @@ import (
 
 ////////////////////////////////////////////////////////////////////////////////
 
-// The transfer request should stay byte for byte the same as the one sent by
-// the older versions: the task schedules the transfer on every run with the
-// same idempotency key and the task storage rejects a request whose bytes
-// differ from the stored one. So the request should not carry MaxSizeBytes,
-// the transfer is bounded by the size of the base disk being created anyway
-// (see dataplane.TransferFromDiskToDisk).
-func TestCreateBaseDiskTaskFromSrcDiskDoesNotPassMaxSizeBytes(
-	t *testing.T,
-) {
+// A base disk created from a source base disk has the requested size (the
+// default one if not specified) and is filled by a disk to disk transfer.
+func TestCreateBaseDiskTaskFromSrcDisk(t *testing.T) {
 
 	for _, tc := range []struct {
 		name         string
