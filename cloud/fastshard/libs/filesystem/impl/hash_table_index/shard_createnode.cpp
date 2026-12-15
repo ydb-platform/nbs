@@ -93,6 +93,73 @@ NProto::TError THashTableIndexShardImpl::CreateNodeImpl(
     return {};
 }
 
+NProto::TError THashTableIndexShardImpl::LinkNode(
+    TLoggingContext& lc,
+    const TString& name,
+    ui64 targetNodeId,
+    TWriteContext& writeContext,
+    NFileStore::NProto::TNodeAttr* attr)
+{
+    TNodeTableSlot slot{};
+    ui64 slotNo = 0;
+    auto error = Nodes.GetNodeForUpdate(
+        targetNodeId,
+        writeContext,
+        &slot,
+        &slotNo,
+        attr);
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] LinkNode::Nodes.GetNodeForUpdate error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        return error;
+    }
+
+    error = Names.Put(name, attr->GetId(), writeContext);
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] LinkNode::Names.Put error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        return error;
+    }
+
+    slot.Links += 1;
+    attr->SetLinks(slot.Links);
+    error = Nodes.UpdateNode(slot, slotNo, writeContext);
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] LinkNode::Nodes.UpdateNode error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        return error;
+    }
+
+    error = SuperBlock.UpdateCounters(
+        writeContext,
+        {.NameCount = 1});
+    if (HasError(error)) {
+        SILK_LOG(
+            LogLevel(error),
+            "[%s] LinkNode::SuperBlock.UpdateCounters error=%s",
+            lc.Describe().c_str(),
+            FormatError(error).c_str());
+        return error;
+    }
+
+    SILK_DEBUG(
+        "[%s] LinkNode complete, ino=%lu, links=%u",
+        lc.Describe().c_str(),
+        targetNodeId,
+        slot.Links);
+    lc.NodeId = targetNodeId;
+    return {};
+}
+
 NFileStore::NProto::TCreateNodeResponse
 THashTableIndexShardImpl::CreateNode(
     NFileStore::NProto::TCreateNodeRequest request)
@@ -108,10 +175,17 @@ THashTableIndexShardImpl::CreateNode(
         return response;
     }
 
-    if (!request.HasFile()) {
+    if (!request.HasFile() && !request.HasLink()) {
         *response.MutableError() = MakeError(
             E_NOT_IMPLEMENTED,
-            "non-file create requests not supported");
+            "non-file and non-link create requests not supported");
+        return response;
+    }
+
+    if (request.HasLink() && request.GetLink().GetTargetNode() == 0) {
+        *response.MutableError() = MakeError(
+            E_NOT_IMPLEMENTED,
+            "link requests without target node are not supported");
         return response;
     }
 
@@ -127,20 +201,36 @@ THashTableIndexShardImpl::CreateNode(
     {
         std::lock_guard g(Mutex);
         wcg.Init();
-        error = CreateNodeImpl(
-            lc,
-            request.GetName(),
-            request.GetFile().GetMode(),
-            request.GetUid(),
-            request.GetGid(),
-            writeContext,
-            &attr);
+
+        const char* helperName = nullptr;
+        if (request.HasFile()) {
+            error = CreateNodeImpl(
+                lc,
+                request.GetName(),
+                request.GetFile().GetMode(),
+                request.GetUid(),
+                request.GetGid(),
+                writeContext,
+                &attr);
+
+            helperName = "CreateNodeImpl";
+        } else {
+            error = LinkNode(
+                lc,
+                request.GetName(),
+                request.GetLink().GetTargetNode(),
+                writeContext,
+                &attr);
+
+            helperName = "LinkNode";
+        }
 
         if (HasError(error)) {
             SILK_LOG(
                 LogLevel(error),
-                "[%s] CreateNode::CreateNodeImpl error=%s",
+                "[%s] CreateNode::%s error=%s",
                 lc.Describe().c_str(),
+                helperName,
                 FormatError(error).c_str());
             *response.MutableError() = std::move(error);
             wcg.Rollback();

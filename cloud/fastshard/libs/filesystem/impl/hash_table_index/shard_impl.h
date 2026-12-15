@@ -167,6 +167,13 @@ public:
         TWriteContext& writeContext,
         NFileStore::NProto::TNodeAttr* attr);
 
+    NProto::TError LinkNode(
+        TLoggingContext& lc,
+        const TString& name,
+        ui64 targetNodeId,
+        TWriteContext& writeContext,
+        NFileStore::NProto::TNodeAttr* attr);
+
     NFileStore::NProto::TCreateNodeResponse CreateNode(
         NFileStore::NProto::TCreateNodeRequest request);
 
